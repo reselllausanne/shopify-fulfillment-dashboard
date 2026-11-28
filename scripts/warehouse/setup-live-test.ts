@@ -2,7 +2,7 @@
  * Empty site for a physical test with real pairs — LOCAL TEST DATABASE ONLY.
  *
  *   WAREHOUSE_TEST_DATABASE_URL=postgresql://warehouse:warehouse@127.0.0.1:54329/warehouse_live?schema=public \
- *     npx tsx scripts/warehouse/setup-live-test.ts [--cups-queue Inateck_PR40 | --qz "Inateck PR40"] [--labels-out ~/Downloads/niveaux-CH01.pdf]
+ *     npx tsx scripts/warehouse/setup-live-test.ts [--bare] [--cups-queue Inateck_PR40 | --qz "Inateck PR40"] [--labels-out ~/Downloads/niveaux-CH01.pdf]
  *
  * Unlike seed-demo.ts it creates NO pair, NO catalogue entry and no demo partner price: only the
  * structure a real test needs — site CH01 (Etoy), one small rack in each of sectors A, B and C,
@@ -33,6 +33,8 @@ const arg = (name: string) => {
 const qzName = arg("--qz");
 const printerSystemName = qzName ?? arg("--cups-queue") ?? "Inateck_PR40";
 const labelsOut = arg("--labels-out");
+// --bare: no sector, rack, level or zone at all; they are created by hand from the Emplacements screen.
+const bare = process.argv.includes("--bare");
 
 const db = new PrismaClient({ datasources: { db: { url } } });
 
@@ -42,12 +44,14 @@ async function main() {
     console.log("CH01 existe déjà : rien à créer.");
   } else {
     const site = await locations.createSite(db, { code: "CH01", name: "Etoy", countryCode: "CH" });
-    for (const sector of ["A", "B", "C"]) {
-      await locations.generateRacks(db, { siteId: site.id, sector, rowFrom: 1, rowTo: 1, racksPerRow: 1, levelsPerRack: 2, capacityPerLevel: 12 });
+    if (!bare) {
+      for (const sector of ["A", "B", "C"]) {
+        await locations.generateRacks(db, { siteId: site.id, sector, rowFrom: 1, rowTo: 1, racksPerRow: 1, levelsPerRack: 2, capacityPerLevel: 12 });
+      }
+      await locations.createSpecialLocation(db, { siteId: site.id, kind: "RECEIVING" });
+      await locations.createSpecialLocation(db, { siteId: site.id, kind: "CART" });
+      await locations.createSpecialLocation(db, { siteId: site.id, kind: "QUARANTINE" });
     }
-    await locations.createSpecialLocation(db, { siteId: site.id, kind: "RECEIVING" });
-    await locations.createSpecialLocation(db, { siteId: site.id, kind: "CART" });
-    await locations.createSpecialLocation(db, { siteId: site.id, kind: "QUARANTINE" });
 
     // The owner choices of the test: Resell Lausanne itself, or the pilot partner (a test row, no agreement, no price).
     await db.$executeRaw`
@@ -73,7 +77,7 @@ async function main() {
     });
     await printing.setStationRoute(db, { stationId: station.id, labelKind: "PAIR", printerId: printer.id });
     await printing.setStationRoute(db, { stationId: station.id, labelKind: "LOCATION", printerId: printer.id });
-    console.log(`Créé : site CH01 (Etoy), niveaux A/B/C, poste « ${station.name} », imprimante « ${printer.name} » (50 × 30).`);
+    console.log(`Créé : site CH01 (Etoy), ${bare ? "aucun emplacement" : "niveaux A/B/C"}, poste « ${station.name} », imprimante « ${printer.name} » (50 × 30).`);
   }
 
   if (labelsOut) {
