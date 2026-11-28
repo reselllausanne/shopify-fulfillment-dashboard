@@ -735,6 +735,7 @@ const routes: StaffRoute[] = [
       });
     },
   },
+  { method: "GET", path: "printers/cups-queues", handler: () => printing.listCupsQueueNames() },
   { method: "POST", path: "stations/:id/delete", admin: true, handler: (c) => printing.removeStation(c.db, c.params.id) },
   { method: "POST", path: "printers/:id/delete", admin: true, handler: (c) => printing.removePrinter(c.db, c.params.id) },
   { method: "POST", path: "stations/:id/pair", admin: true, handler: (c) => printing.pairStation(c.db, c.params.id) },

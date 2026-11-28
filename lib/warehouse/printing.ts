@@ -823,6 +823,15 @@ export type LocalPrintSender = (request: LocalPrintRequest) => Promise<void>;
 
 let localPrintSender: LocalPrintSender | null = null;
 /** Registered by the Next route of the app (the only place allowed to know how this machine prints). */
+/** Lists the CUPS queues of the machine the server runs on (injected: this module runs no process). */
+let cupsQueueLister: (() => Promise<string[]>) | null = null;
+export function setCupsQueueLister(fn: (() => Promise<string[]>) | null): void {
+  cupsQueueLister = fn;
+}
+export async function listCupsQueueNames(): Promise<string[]> {
+  return cupsQueueLister ? cupsQueueLister() : [];
+}
+
 export function setLocalPrintSender(sender: LocalPrintSender | null): void {
   localPrintSender = sender;
 }

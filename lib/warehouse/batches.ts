@@ -417,7 +417,10 @@ export async function receiveUnit(db: WarehouseDb, input: ReceiveUnitInput, ctx:
       line = rows[0] ?? null;
     }
     const surplus = batch.expectedKnown && !line;
-    const hold = Boolean(input.hold) || loc.kind === "QUARANTINE";
+    // A pair that is not new, or whose box is not perfect, is not for sale as is: it is set aside until the
+    // depositor has validated it (condition drives the hold, no second tick for the operator).
+    const needsCheck = (input.condition ?? "NEW") !== "NEW" || (input.boxCondition ?? "GOOD") !== "GOOD";
+    const hold = Boolean(input.hold) || needsCheck || loc.kind === "QUARANTINE";
 
     const { unit } = await createUnitTx(
       tx,

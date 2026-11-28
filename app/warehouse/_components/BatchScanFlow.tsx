@@ -375,7 +375,7 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
             opKey: newOpKey("stc"),
             extra: { kind: "create" },
           })
-        : await gesture.send(`batches/${batch.id}/receive`, { ...common, hold: options.flag, locationId: destination?.id ?? null }, `Réception : ${label}`, {
+        : await gesture.send(`batches/${batch.id}/receive`, { ...common, locationId: destination?.id ?? null }, `Réception : ${label}`, {
             prefix: "rcv",
             opKey: newOpKey("rcv"),
             extra: { kind: "create" },
@@ -463,7 +463,7 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
           ident={ident}
           options={options}
           onOptions={setOptions}
-          flagLabel={stockTake ? "Propriétaire incertain" : "Mettre de côté (contrôle)"}
+          flagLabel={stockTake ? "Propriétaire incertain" : undefined}
           confirmLabel="Créer la paire et imprimer"
           onConfirm={() => void confirmBox()}
           onCancel={cancelBox}

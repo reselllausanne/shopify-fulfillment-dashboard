@@ -49,6 +49,7 @@ function PrinterModal({ open, printer, siteId, withStation, onClose, onSaved }: 
   const [stationName, setStationName] = useState("");
   const [pairHere, setPairHere] = useState(true);
   const [qzPrinters, setQzPrinters] = useState<string[] | null>(null);
+  const [cupsQueues, setCupsQueues] = useState<string[] | null>(null);
   const [qzBusy, setQzBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -76,6 +77,18 @@ function PrinterModal({ open, printer, siteId, withStation, onClose, onSaved }: 
         : emptyDraft
     );
   }, [open, printer]);
+
+  // Direct printing: ask the Mac which printers it has, instead of typing a name.
+  useEffect(() => {
+    if (!open || draft.adapter !== "CUPS_LOCAL") return;
+    let live = true;
+    whGet<string[]>("printers/cups-queues")
+      .then((q) => live && setCupsQueues(q))
+      .catch(() => live && setCupsQueues([]));
+    return () => {
+      live = false;
+    };
+  }, [open, draft.adapter]);
 
   const preset = MEDIA_PRESETS.find((p) => String(p.w) === draft.mediaWidthMm && String(p.h) === draft.mediaHeightMm)?.id ?? "custom";
 
@@ -164,10 +177,25 @@ function PrinterModal({ open, printer, siteId, withStation, onClose, onSaved }: 
         {draft.adapter === "CUPS_LOCAL" ? (
           <div className="sm:col-span-2">
             <Field
-              label="Nom de la file CUPS de ce serveur"
-              hint="Le serveur doit tourner sur le Mac relié à l'imprimante, avec LOCAL_STATION=1. Le nom exact : « lpstat -p », ou Réglages → Imprimantes et scanners (ex. Inateck_PR40). Le format de la file doit être celui de l'étiquette."
+              label="Imprimante de ce Mac"
+              hint={
+                cupsQueues && cupsQueues.length === 0
+                  ? "Aucune imprimante détectée : ce serveur n'est pas le Mac relié à l'imprimante (LOCAL_STATION=1 requis)."
+                  : "Détectée automatiquement parmi les imprimantes installées sur le Mac. Le format de la file doit être celui de l'étiquette."
+              }
             >
-              <input value={draft.systemName} onChange={(e) => setDraft({ ...draft, systemName: e.target.value })} className={inputCls + " font-mono"} placeholder="ex. Inateck_PR40" />
+              {cupsQueues && cupsQueues.length > 0 ? (
+                <select value={draft.systemName} onChange={(e) => setDraft({ ...draft, systemName: e.target.value, name: draft.name.trim() ? draft.name : e.target.value.replace(/_/g, " ") })} className={inputCls}>
+                  <option value="">Choisir…</option>
+                  {[...new Set([...(draft.systemName ? [draft.systemName] : []), ...cupsQueues])].map((q) => (
+                    <option key={q} value={q}>
+                      {q.replace(/_/g, " ")}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input value={draft.systemName} onChange={(e) => setDraft({ ...draft, systemName: e.target.value })} className={inputCls + " font-mono"} placeholder="ex. Inateck_PR40" />
+              )}
             </Field>
           </div>
         ) : null}

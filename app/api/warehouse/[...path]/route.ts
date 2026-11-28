@@ -1,10 +1,11 @@
 import type { NextRequest } from "next/server";
+import { listCupsQueues, matchCupsQueue } from "@/lib/cupsQueues";
 import { isLocalStation, printLabelLocally } from "@/lib/printEnv";
 import { cachedLookupGtinOnline } from "@/lib/warehouseGtinLookup";
 import { handleStaffRequest } from "@/lib/warehouse/api/http";
 import { staffRoutes } from "@/lib/warehouse/api/staff";
 import { setLiveCatalogLookup } from "@/lib/warehouse/items";
-import { setLocalPrintSender } from "@/lib/warehouse/printing";
+import { setCupsQueueLister, setLocalPrintSender } from "@/lib/warehouse/printing";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -18,9 +19,15 @@ export const dynamic = "force-dynamic";
  */
 setLocalPrintSender(async ({ pdf, queue, widthMm, heightMm, jobName }) => {
   if (!isLocalStation()) throw new Error("Ce serveur n'est pas un poste d'impression (LOCAL_STATION non activé).");
-  const result = await printLabelLocally({ base64: pdf.toString("base64"), extension: "pdf", jobName, printerName: queue, widthMm, heightMm, fitToPage: false, scale: 100, offsetX: 0, offsetY: 0 });
+  // The name was typed by a person ("Inateck PR40"); the queue is "Inateck_PR40". Resolve it, or say what exists.
+  const queues = await listCupsQueues();
+  const real = queues.length ? matchCupsQueue(queue, queues) : queue;
+  if (!real) throw new Error(`Aucune file CUPS nommée « ${queue} » sur ce Mac. Files disponibles : ${queues.join(", ")}. Choisissez-la dans la liste de l'imprimante.`);
+  const result = await printLabelLocally({ base64: pdf.toString("base64"), extension: "pdf", jobName, printerName: real, widthMm, heightMm, fitToPage: false, scale: 100, offsetX: 0, offsetY: 0 });
   if (!result.ok || result.skipped) throw new Error(result.error || result.message || "CUPS a refusé l'impression.");
 });
+
+setCupsQueueLister(async () => (isLocalStation() ? listCupsQueues() : []));
 
 /**
  * A scanned GTIN none of our tables knows is identified online (shop barcode, KickDB, brand page — same

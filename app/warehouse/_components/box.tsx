@@ -344,6 +344,9 @@ export function IdentifyPanel({ ident, onPick, onCancel, busy }: { ident: Ident;
 export type BoxOptions = { condition: UnitCondition; boxCondition: BoxCondition; boxProfile: "STANDARD" | "LARGE"; flag: boolean };
 export const DEFAULT_BOX_OPTIONS: BoxOptions = { condition: "NEW", boxCondition: "GOOD", boxProfile: "STANDARD", flag: false };
 
+/** Same rule as the server (receiveUnit): anything but new + good box waits for the depositor's OK. */
+export const needsCheck = (o: Pick<BoxOptions, "condition" | "boxCondition">) => o.condition !== "NEW" || o.boxCondition !== "GOOD";
+
 /** The single explicit confirmation of a box: large variant, state toggles, one big button. */
 export function ConfirmBoxCard({
   ident,
@@ -360,7 +363,8 @@ export function ConfirmBoxCard({
   ident: Ident;
   options: BoxOptions;
   onOptions: (next: BoxOptions) => void;
-  flagLabel: string;
+  /** Extra toggle (stock-take: owner uncertain). Absent at reception: a pair that is not new + good box is set aside by itself. */
+  flagLabel?: string;
   confirmLabel: string;
   onConfirm: () => void;
   onCancel: () => void;
@@ -415,10 +419,17 @@ export function ConfirmBoxCard({
             ]}
           />
         </div>
-        <div>
-          <Toggle checked={options.flag} onChange={(flag) => onOptions({ ...options, flag })} label={flagLabel} />
-        </div>
+        {flagLabel ? (
+          <div>
+            <Toggle checked={options.flag} onChange={(flag) => onOptions({ ...options, flag })} label={flagLabel} />
+          </div>
+        ) : null}
       </div>
+      {!flagLabel && needsCheck(options) ? (
+        <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          Paire pas neuve ou boîte pas parfaite : mise de côté automatiquement, sans rangement ni vente, jusqu'à validation avec le déposant.
+        </p>
+      ) : null}
 
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <Btn variant="primary" size="xl" className="min-w-[260px] flex-1 sm:flex-none" busy={busy} disabled={disabled} onClick={onConfirm}>
