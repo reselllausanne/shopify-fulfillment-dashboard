@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, describe, expect, it } from "vitest";
+import * as partnerView from "../partnerView";
 import * as pricing from "../pricing";
 import { HAS_DB, closeTestDb, makeItem, makeReceivingBatch, makeWorld, op, randomGtin, receiveOne, type World } from "./harness";
 
@@ -119,6 +120,19 @@ d("the depositor sets his own prices", () => {
     expect(await pricing.listPricingRules(w.db, w.partner.id, [item.id])).toEqual({});
     expect(await pricing.refreshAutoPrices(w.db, w.partner.id, { force: true })).toEqual({ changed: 0 });
     expect(await price()).toBe("140.00");
+  });
+
+  it("filter priced / unpriced, payout value, and a wanted payout as a one-line price", async () => {
+    const w = await makeWorld();
+    const a = await setup(w, 1);
+    const b = await setup(w, 1);
+    await pricing.applyPartnerPricing(w.db, { opKey: op("pp"), ...base(w, a.id, "NET", 175) }, sys);
+    const ids = async (priced?: "PRICED" | "UNPRICED") => (await partnerView.listPartnerStockByItem(w.db, w.partner.id, { priced })).items.map((g) => g.itemId);
+    expect(await ids("PRICED")).toEqual([a.id]);
+    expect(await ids("UNPRICED")).toEqual([b.id]);
+    expect((await ids()).sort()).toEqual([a.id, b.id].sort());
+    const summary = await partnerView.getPartnerStockSummary(w.db, w.partner.id);
+    expect(summary.payoutValue).toEqual([{ currency: "CHF", amount: "175.00", units: 1 }]);
   });
 
   it("a partner never prices pairs he does not own, and the same action key is applied once", async () => {

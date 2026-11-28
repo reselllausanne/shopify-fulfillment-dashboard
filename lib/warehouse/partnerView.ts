@@ -73,6 +73,8 @@ export type PartnerStockSummary = {
   pricedUnits: number;
   /** Sum of validated public prices of held pairs, per currency. */
   publicValue: { currency: string; amount: string; units: number }[];
+  /** Sum of the seller nets of held pairs (what the depositor receives), per currency. */
+  payoutValue: { currency: string; amount: string; units: number }[];
   sites: { siteCode: string; siteName: string; held: number }[];
   openRequests: number;
   lastReceivedAt: string | null;
@@ -94,6 +96,10 @@ export async function getPartnerStockSummary(conn: WarehouseConn, partnerId: str
     SELECT v."currency", sum(v."publicPrice")::text AS "amount", count(*)::int AS "units"
     FROM "WarehouseUnit" u JOIN "WarehouseUnitPrice" v ON v."unitId" = u."id" AND v."status" = 'VALIDATED' AND v."publicPrice" IS NOT NULL
     WHERE ${owned(partnerId)} AND u."presence" = 'PRESENT' GROUP BY v."currency" ORDER BY v."currency"`);
+  const payout = await conn.$queryRaw<{ currency: string; amount: string; units: number }[]>(Prisma.sql`
+    SELECT v."currency", sum(v."sellerNet")::text AS "amount", count(*)::int AS "units"
+    FROM "WarehouseUnit" u JOIN "WarehouseUnitPrice" v ON v."unitId" = u."id" AND v."status" = 'VALIDATED' AND v."sellerNet" IS NOT NULL
+    WHERE ${owned(partnerId)} AND u."presence" = 'PRESENT' GROUP BY v."currency" ORDER BY v."currency"`);
   const sites = await conn.$queryRaw<{ siteCode: string; siteName: string; held: number }[]>(Prisma.sql`
     SELECT s."code" AS "siteCode", s."name" AS "siteName", count(*)::int AS "held"
     FROM "WarehouseUnit" u JOIN "WarehouseSite" s ON s."id" = u."currentSiteId"
@@ -113,6 +119,7 @@ export async function getPartnerStockSummary(conn: WarehouseConn, partnerId: str
     publishedReason: "Aucune publication sur un canal de vente n'est active pour le stock en dépôt à ce stade.",
     pricedUnits: value.reduce((n, v) => n + v.units, 0),
     publicValue: value,
+    payoutValue: payout,
     sites,
     openRequests: requests[0].n,
     lastReceivedAt: c.lastReceivedAt ? new Date(c.lastReceivedAt).toISOString() : null,
@@ -163,6 +170,8 @@ export type PartnerUnitFilters = {
   status?: PartnerUnitStatus;
   itemId?: string;
   includeOut?: boolean;
+  /** Only pairs that have (PRICED) or lack (UNPRICED) a validated public price. */
+  priced?: "PRICED" | "UNPRICED";
 };
 
 function partnerFilters(partnerId: string, f: PartnerUnitFilters): Prisma.Sql[] {
@@ -170,6 +179,10 @@ function partnerFilters(partnerId: string, f: PartnerUnitFilters): Prisma.Sql[] 
   if (f.status) where.push(Prisma.sql`${STATUS_SQL} = ${f.status}`);
   else if (!f.includeOut) where.push(Prisma.sql`u."presence" <> 'OUT'`);
   if (f.itemId) where.push(Prisma.sql`u."itemId" = ${f.itemId}`);
+  if (f.priced) {
+    const has = Prisma.sql`EXISTS (SELECT 1 FROM "WarehouseUnitPrice" pv WHERE pv."unitId" = u."id" AND pv."status" = 'VALIDATED' AND pv."publicPrice" IS NOT NULL)`;
+    where.push(f.priced === "PRICED" ? has : Prisma.sql`NOT ${has}`);
+  }
   const q = String(f.search ?? "").trim();
   if (q) {
     const scan = classifyScan(q);

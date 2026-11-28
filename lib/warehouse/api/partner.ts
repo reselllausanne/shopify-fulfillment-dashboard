@@ -33,6 +33,7 @@ const filters = (q: URLSearchParams): partnerView.PartnerUnitFilters => ({
   status: str(q.get("status")) as any,
   itemId: str(q.get("itemId")),
   includeOut: bool(q.get("includeOut")),
+  priced: q.get("priced") === "PRICED" || q.get("priced") === "UNPRICED" ? (q.get("priced") as "PRICED" | "UNPRICED") : undefined,
 });
 
 const routes: PartnerRoute[] = [

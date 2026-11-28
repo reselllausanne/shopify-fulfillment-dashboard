@@ -33,9 +33,10 @@ const CHANNELS = [
 
 const sourceLabel = (key: string | null) => (key && /^stx/i.test(key) ? "StockX" : "fournisseurs");
 
-type LineMode = "FIXED" | "UNDERCUT_CHF" | "UNDERCUT_PCT";
+type LineMode = "FIXED" | "NET" | "UNDERCUT_CHF" | "UNDERCUT_PCT";
 const LINE_MODES: { id: LineMode; label: string }[] = [
-  { id: "FIXED", label: "Mon prix" },
+  { id: "FIXED", label: "Mon prix public" },
+  { id: "NET", label: "Je veux recevoir" },
   { id: "UNDERCUT_CHF", label: "Moins cher de CHF" },
   { id: "UNDERCUT_PCT", label: "Moins cher de %" },
 ];
@@ -72,13 +73,13 @@ function PriceLine({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
-  const valid = Number(value.replace(",", ".")) > 0 && (mode === "FIXED" || Number(floor.replace(",", ".")) > 0);
+  const auto = mode.startsWith("UNDERCUT");
+  const valid = Number(value.replace(",", ".")) > 0 && (!auto || Number(floor.replace(",", ".")) > 0);
   const changed = mode !== initial.mode || value !== initial.value || floor !== initial.floor;
   const save = () => {
     if (!valid || !changed || disabled) return;
     onSave(itemIds, mode, value.trim().replace(",", "."), floor.trim().replace(",", "."));
   };
-  const auto = mode !== "FIXED";
   return (
     <div
       className="flex flex-nowrap items-center justify-end gap-2"
@@ -97,8 +98,11 @@ function PriceLine({
         onChange={(e) => {
           const next = e.target.value as LineMode;
           setMode(next);
-          if (next === "FIXED" && mode !== "FIXED") setValue(currentPrice ? Number(currentPrice).toFixed(2) : "");
-          if (next !== "FIXED" && mode === "FIXED") setValue(next === "UNDERCUT_CHF" ? "1" : "2");
+          const wasAuto = mode.startsWith("UNDERCUT");
+          const isAutoNext = next.startsWith("UNDERCUT");
+          if (!isAutoNext && wasAuto) setValue(currentPrice && next === "FIXED" ? Number(currentPrice).toFixed(2) : "");
+          if (isAutoNext && !wasAuto) setValue(next === "UNDERCUT_CHF" ? "1" : "2");
+          if (next === "NET" && mode === "FIXED") setValue("");
         }}
         className={cx(INPUT, "w-44 shrink-0")}
       >
@@ -112,8 +116,8 @@ function PriceLine({
         inputMode="decimal"
         value={value}
         disabled={disabled}
-        placeholder={auto ? "Écart" : "Prix"}
-        aria-label={auto ? "Écart avec le prix le plus bas" : "Prix public"}
+        placeholder={auto ? "Écart" : mode === "NET" ? "Net" : "Prix"}
+        aria-label={auto ? "Écart avec le prix le plus bas" : mode === "NET" ? "Montant que je veux recevoir" : "Prix public"}
         onChange={(e) => setValue(e.target.value)}
         className={cx(INPUT, "w-24 shrink-0 text-right tabular-nums")}
       />
@@ -271,6 +275,7 @@ function PricesScreen() {
   const { summary, refreshSummary } = usePartnerPortal();
   const searchId = useId();
   const [term, setTerm] = useState("");
+  const [priced, setPriced] = useState<"ALL" | "PRICED" | "UNPRICED">("ALL");
   const search = useDebounced(term.trim(), 300);
 
   const [groups, setGroups] = useState<PartnerItemGroup[]>([]);
@@ -291,7 +296,7 @@ function PricesScreen() {
     setLoading(true);
     setError(null);
     partnerApi
-      .unitGroups({ search: search || undefined, limit: PAGE_SIZE })
+      .unitGroups({ search: search || undefined, priced: priced === "ALL" ? undefined : priced, limit: PAGE_SIZE })
       .then((page) => {
         if (seq !== requestSeq.current) return;
         setGroups(page.items);
@@ -303,14 +308,14 @@ function PricesScreen() {
       .finally(() => {
         if (seq === requestSeq.current) setLoading(false);
       });
-  }, [search, reloadTick]);
+  }, [search, priced, reloadTick]);
 
   const loadMore = useCallback(async () => {
     const seq = requestSeq.current;
     setLoadingMore(true);
     setError(null);
     try {
-      const page = await partnerApi.unitGroups({ search: search || undefined, limit: PAGE_SIZE, offset: groups.length });
+      const page = await partnerApi.unitGroups({ search: search || undefined, priced: priced === "ALL" ? undefined : priced, limit: PAGE_SIZE, offset: groups.length });
       if (seq !== requestSeq.current) return;
       setGroups((prev) => [...prev, ...page.items]);
       setHasMore(page.hasMore);
@@ -319,7 +324,7 @@ function PricesScreen() {
     } finally {
       setLoadingMore(false);
     }
-  }, [search, groups.length]);
+  }, [search, priced, groups.length]);
 
   // Market reference + automatic rules for the models on screen. Asking for the market also brings the automatic
   // prices up to date, so the rules are read after it.
@@ -343,7 +348,7 @@ function PricesScreen() {
     setSaving(true);
     setError(null);
     try {
-      const r = await partnerApi.applyPrices({ itemIds, mode, value, floor: mode === "FIXED" ? undefined : floor });
+      const r = await partnerApi.applyPrices({ itemIds, mode, value, floor: mode.startsWith("UNDERCUT") ? floor : undefined });
       const skipped = r.lines.filter((l) => l.skipped);
       setFlash(
         r.updated > 0
@@ -417,10 +422,20 @@ function PricesScreen() {
             hint={summary.pricedUnits > 0 ? `Sur ${pairs(summary.pricedUnits)} avec prix` : "Aucun prix défini pour l'instant."}
           />
           <KpiTile
-            label="Publiées sur les canaux"
-            value="—"
-            unavailable
-            hint={summary.publishedReason}
+            label="Payout (net pour moi)"
+            unavailable={summary.payoutValue.length === 0}
+            value={
+              summary.payoutValue.length > 0 ? (
+                <span className="flex flex-col">
+                  {summary.payoutValue.map((v) => (
+                    <Money key={v.currency} amount={v.amount} currency={v.currency} />
+                  ))}
+                </span>
+              ) : (
+                "—"
+              )
+            }
+            hint={summary.payoutValue.length > 0 ? `Ce que vous recevez si tout se vend au prix affiché (${pairs(summary.payoutValue.reduce((n, v) => n + v.units, 0))})` : "Aucun net calculé pour l'instant."}
             className="col-span-2 lg:col-span-1"
           />
         </div>
@@ -445,6 +460,23 @@ function PricesScreen() {
           <h2 id="price-list" className={cx("text-[15px] font-semibold", TEXT)}>
             Vos prix par modèle et pointure
           </h2>
+          <div role="group" aria-label="Filtrer par prix" className="flex overflow-hidden rounded-lg border border-[#D9DDD9] text-[13px] dark:border-slate-700">
+            {([
+              ["ALL", "Tous"],
+              ["UNPRICED", "Sans prix"],
+              ["PRICED", "Avec prix"],
+            ] as const).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={priced === id}
+                onClick={() => setPriced(id)}
+                className={cx("min-h-[36px] px-3 font-medium", priced === id ? "bg-[#02C73A] text-[#04220D]" : "bg-white text-[#141A16] hover:bg-[#F7F8F7] dark:bg-slate-900 dark:text-slate-100")}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <div className="relative w-full sm:w-72">
             <label htmlFor={searchId} className="sr-only">
               Rechercher un modèle

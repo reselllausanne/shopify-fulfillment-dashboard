@@ -118,6 +118,7 @@ export type UnitFilters = {
   status?: PartnerUnitStatus | null;
   itemId?: string | null;
   includeOut?: boolean;
+  priced?: "PRICED" | "UNPRICED" | null;
 };
 
 export type UnitPage = { items: PartnerUnitRow[]; nextCursor: string | null };
@@ -150,6 +151,7 @@ export const partnerApi = {
     request<ItemGroupPage>(
       `units${query({
         group: "item",
+        priced: filters.priced,
         search: filters.search,
         status: filters.status,
         itemId: filters.itemId,
