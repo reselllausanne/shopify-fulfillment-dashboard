@@ -1,7 +1,9 @@
 import type { NextRequest } from "next/server";
 import { isLocalStation, printLabelLocally } from "@/lib/printEnv";
+import { cachedLookupGtinOnline } from "@/lib/warehouseGtinLookup";
 import { handleStaffRequest } from "@/lib/warehouse/api/http";
 import { staffRoutes } from "@/lib/warehouse/api/staff";
+import { setLiveCatalogLookup } from "@/lib/warehouse/items";
 import { setLocalPrintSender } from "@/lib/warehouse/printing";
 
 export const runtime = "nodejs";
@@ -19,6 +21,12 @@ setLocalPrintSender(async ({ pdf, queue, widthMm, heightMm, jobName }) => {
   const result = await printLabelLocally({ base64: pdf.toString("base64"), extension: "pdf", jobName, printerName: queue, widthMm, heightMm, fitToPage: false, scale: 100, offsetX: 0, offsetY: 0 });
   if (!result.ok || result.skipped) throw new Error(result.error || result.message || "CUPS a refusé l'impression.");
 });
+
+/**
+ * A scanned GTIN none of our tables knows is identified online (shop barcode, KickDB, brand page — same
+ * cascade as the restock scan) before the operator is asked to search by hand. Read-only; see warehouseGtinLookup.
+ */
+setLiveCatalogLookup(cachedLookupGtinOnline);
 
 type Ctx = { params: Promise<{ path: string[] }> };
 

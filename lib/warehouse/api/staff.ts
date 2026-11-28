@@ -295,7 +295,7 @@ const routes: StaffRoute[] = [
     operator: true,
     handler: (c) => {
       if (!c.body.candidate || typeof c.body.candidate !== "object") throw invalid("Candidat catalogue requis.");
-      return items.createItemFromCandidate(c.db, c.body.candidate);
+      return items.createItemFromCandidate(c.db, c.body.candidate, str(c.body.scannedGtin) ?? null);
     },
   },
   {

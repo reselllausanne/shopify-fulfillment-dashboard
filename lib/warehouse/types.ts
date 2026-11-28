@@ -218,7 +218,8 @@ export type ItemSummary = {
 
 /** Catalog candidate found for a GTIN before the warehouse item exists. */
 export type CatalogCandidate = {
-  source: "KICKDB" | "SUPPLIER_VARIANT";
+  /** ONLINE = found live outside our tables (brand page, shop barcode…): shown to the operator like any candidate. */
+  source: "KICKDB" | "SUPPLIER_VARIANT" | "ONLINE";
   gtin: string;
   brand: string | null;
   name: string;

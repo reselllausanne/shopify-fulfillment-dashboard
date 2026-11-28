@@ -147,6 +147,8 @@ Colonnes : **A** = réservé à l'administration ; **O** = geste physique (opér
 | POST | `batches/:id/receive` · `sessions/:id/create-unit` · `units/:id/condition` | O | champ ajouté `boxProfile?` (`STANDARD` par défaut, `LARGE`, `^[A-Z0-9_]{2,16}$`) | `unit.boxProfile` (A37) |
 | POST | `putaway/confirm` · `units/:id/relocate` | O | champ ajouté `acceptProfileMismatch?` | sans lui : 409 `SIZE_PROFILE_MISMATCH`, `details.confirm = "acceptProfileMismatch"` (A37) |
 | GET | `items/gtin?gtin=` · `scan?code=` | | | `GtinResolution.status` peut valoir `PACKAGING` (`containedGtin`, `message`) : code de carton, jamais une boîte (A15) |
+| GET | `items/gtin?gtin=` · `scan?code=` | | | code inconnu des tables : recherche en ligne (W-37) ; candidats `source: "ONLINE"` possibles ; `UNKNOWN` porte `liveLookup` : `OFF` (non branchée) · `MISS` (cherché, rien) · `ERROR` (indisponible : clé ou réseau) |
+| POST | `items/from-candidate` | O | champ ajouté `scannedGtin?` | le code lu sur la boîte devient alias GTIN de la variante (sauf s'il appartient déjà à une autre) |
 | GET | `batches/:id` | | | `pace` : `{ pairs, firstPairAt, lastPairAt, elapsedMinutes, activeMinutes, pairsPerActiveHour, reprints, levelsCounted, recounts, exceptionsByType }` ; repris dans le résumé de clôture (C49) |
 | GET | `overview?site=` | | | champs ajoutés `today { day, timezone, pairsEntered, pairsShelved }`, `health { databaseReadOnly, journalSinkFreeMb, journalSinkWritable }` ; alertes `DATABASE_READ_ONLY`, `JOURNAL_SINK_UNWRITABLE`, `JOURNAL_SINK_LOW_SPACE`, `COUNTERS_INCONSISTENT` (C29, C34, C44) |
 | GET | `units/:id/label` · `print-jobs/:id/label` | | | 409 `JOURNAL_NOT_EXPORTED` si le journal est imposé et l'entrée pas encore exportée (C01) |

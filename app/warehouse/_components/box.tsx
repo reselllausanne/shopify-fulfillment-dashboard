@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { GtinResolution } from "@/lib/warehouse/items";
+import type { GtinResolution, LiveLookupOutcome } from "@/lib/warehouse/items";
 import type { BoxCondition, CatalogCandidate, ItemSummary, UnitCondition } from "@/lib/warehouse/types";
 import { errorMessage, whGet, whPost } from "../_lib/api";
 import { itemTitle } from "../_lib/format";
@@ -17,7 +17,7 @@ export type Ident =
   | { step: "none" }
   | { step: "candidates"; gtin: string; checksumValid: boolean; candidates: CatalogCandidate[]; agree: boolean }
   | { step: "items"; gtin: string; checksumValid: boolean; items: ItemSummary[] }
-  | { step: "unknown"; gtin: string | null; checksumValid: boolean }
+  | { step: "unknown"; gtin: string | null; checksumValid: boolean; liveLookup?: LiveLookupOutcome }
   | { step: "ready"; gtin: string | null; item: ItemSummary | null; candidate: CatalogCandidate | null };
 
 export const NO_IDENT: Ident = { step: "none" };
@@ -33,7 +33,7 @@ export function identFromGtin(res: GtinResolution): Ident {
       if (res.agree && res.candidates.length > 0) return { step: "ready", gtin: res.gtin, item: null, candidate: res.candidates[0] };
       return { step: "candidates", gtin: res.gtin, checksumValid: res.checksumValid, candidates: res.candidates, agree: res.agree };
     default:
-      return { step: "unknown", gtin: res.gtin, checksumValid: res.checksumValid };
+      return { step: "unknown", gtin: res.gtin, checksumValid: res.checksumValid, liveLookup: res.status === "UNKNOWN" ? res.liveLookup : undefined };
   }
 }
 
@@ -52,7 +52,7 @@ export async function materializeItem(ident: Ident): Promise<ItemSummary> {
   if (ident.step !== "ready") throw new Error("Aucune variante identifiée.");
   if (ident.item) return ident.item;
   if (!ident.candidate) throw new Error("Aucune variante identifiée.");
-  const res = await whPost<{ item: ItemSummary; created: boolean }>("items/from-candidate", { candidate: ident.candidate });
+  const res = await whPost<{ item: ItemSummary; created: boolean }>("items/from-candidate", { candidate: ident.candidate, scannedGtin: ident.gtin ?? undefined });
   return res.item;
 }
 
@@ -103,7 +103,13 @@ function ChoiceRow({
   );
 }
 
-const SOURCE_LABEL: Record<string, string> = { KICKDB: "Catalogue", SUPPLIER_VARIANT: "Fournisseur", MANUAL: "Saisie" };
+const SOURCE_LABEL: Record<string, string> = { KICKDB: "Catalogue", SUPPLIER_VARIANT: "Fournisseur", ONLINE: "En ligne", MANUAL: "Saisie" };
+
+const LIVE_LOOKUP_NOTE: Record<LiveLookupOutcome, string | null> = {
+  OFF: null,
+  MISS: "Recherche en ligne faite (boutique, KickDB, page marque) : aucune fiche ne porte ce code. Cherchez le modèle ci-dessous.",
+  ERROR: "La recherche en ligne n'a pas pu aboutir (clé ou réseau indisponible). Cherchez le modèle ci-dessous ; le code sera retenu à la confirmation.",
+};
 
 /** Manual search in known variants and in the catalogue, or a provisional variant. */
 function ManualIdentify({ gtin, onPick, busy }: { gtin: string | null; onPick: (ident: Ident) => void; busy: boolean }) {
@@ -323,6 +329,10 @@ export function IdentifyPanel({ ident, onPick, onCancel, busy }: { ident: Ident;
             />
           ))}
         </div>
+      ) : null}
+
+      {ident.step === "unknown" && ident.liveLookup && LIVE_LOOKUP_NOTE[ident.liveLookup] ? (
+        <div className="mb-3 text-sm text-slate-600 dark:text-slate-300">{LIVE_LOOKUP_NOTE[ident.liveLookup]}</div>
       ) : null}
 
       {ident.step === "unknown" ? <ManualIdentify gtin={ident.gtin} onPick={onPick} busy={busy} /> : null}

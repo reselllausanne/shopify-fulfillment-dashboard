@@ -84,3 +84,16 @@ Un code retiré ne disparaît pas et ne se réutilise jamais (un déclencheur de
 **Emplacements → Ajouter une zone → Zone de stockage** (type par défaut). Une palette, un coin de sol, une cage : un code `CH01-STO-01`, un libellé libre (ex. `PALETTE-1`), une capacité facultative (vide = sans limite). Pas de secteur, de rack ni de niveau.
 
 On y met des paires en scannant son code : à la reprise de stock existant (comme un niveau), au Rangement, ou par « Déplacer ». Ses paires comptent « en rayon » ; en sortir demande un motif, comme pour un niveau. Le système ne la propose jamais tout seul au rangement automatique : seuls les niveaux de rack le sont.
+
+## 9. Retrouver la paire à l'instant (code-barres inconnu de la base)
+
+Ordre à chaque scan : variantes déjà connues de l'entrepôt (instantané) → catalogue (KickDB, fournisseurs) → **recherche en ligne** seulement si rien : tables élargies, code-barres de la boutique, KickDB, puis Google → référence du modèle → KickDB (ou la page Nike, une pointure par code). Seule une fiche dont la pointure est liée à ce code exact est proposée : tu vérifies et confirmes. À la confirmation le code scanné est retenu : le scan suivant du même code-barres est une lecture de table.
+
+La base de test locale a un catalogue **vide** : sans recherche en ligne, tout code y est inconnu (c'est ce que montrait « Code-barres inconnu »). Pour l'activer sur ce Mac, sans rien copier dans le dépôt :
+
+```bash
+WAREHOUSE_CATALOG_ENV_FILE=~/Projects/shopify-fulfillment-dashboard/.env scripts/warehouse/live-server.sh start 3112
+```
+
+Seules `KICKDB_API_KEY`, `KICKDB_API_BASE_URL` et `SERPAPI_KEY` sont lues dans ce fichier, par leur nom. Le serveur affiche au démarrage lesquelles sont présentes. Sans clé : l'écran dit « la recherche en ligne n'a pas pu aboutir » et la recherche manuelle reste possible.
+

@@ -13,6 +13,8 @@ import type { ActorContext, CatalogCandidate, ItemSummary } from "./types";
  *   1. warehouse alias registry (WarehouseItemAlias, unique per namespace+value);
  *   2. existing catalog, READ-ONLY (KickDBVariant / KickDBProduct, SupplierVariant) → candidates
  *      the operator confirms. Nothing is written to catalog tables.
+ *   3. live lookup (optional, injected by the API layer: wider catalog tables, shop barcode, KickDB,
+ *      brand page) — only when 1 and 2 found nothing, so a known code never waits for the network.
  * Unknown or ambiguous → assisted search or exception, never a silent guess.
  */
 
@@ -143,7 +145,7 @@ export function candidatesAgree(candidates: CatalogCandidate[]): boolean {
   // KickDB (US / EU) and supplier rows (raw label) write sizes differently: compare within a source
   // only. A row without any size next to a sized one is a disagreement too.
   const sizesOf = (source: CatalogCandidate["source"]) => new Set(candidates.filter((c) => c.source === source).map(sizeKey));
-  return styles.size <= 1 && sizesOf("KICKDB").size <= 1 && sizesOf("SUPPLIER_VARIANT").size <= 1;
+  return styles.size <= 1 && sizesOf("KICKDB").size <= 1 && sizesOf("SUPPLIER_VARIANT").size <= 1 && sizesOf("ONLINE").size <= 1;
 }
 
 export type GtinResolution =
@@ -152,7 +154,44 @@ export type GtinResolution =
   | { status: "CANDIDATES"; gtin: string; checksumValid: boolean; candidates: CatalogCandidate[]; agree: boolean }
   /** Carton / inner-pack code: ask for the box barcode. `containedGtin` is shown as a hint only (A15). */
   | { status: "PACKAGING"; gtin: string; checksumValid: boolean; containedGtin: string | null; message: string }
-  | { status: "UNKNOWN"; gtin: string; checksumValid: boolean };
+  | { status: "UNKNOWN"; gtin: string; checksumValid: boolean; liveLookup: LiveLookupOutcome };
+
+/** What the live lookup did for an unknown code: not wired, searched and found nothing, or failed / timed out. */
+export type LiveLookupOutcome = "OFF" | "MISS" | "ERROR";
+
+/**
+ * Online identification of a GTIN our own tables do not know. Injected by the API layer (this module
+ * imports no catalog or network code). Returns candidates only; never writes anything.
+ */
+export type LiveCatalogLookup = (gtin: string) => Promise<CatalogCandidate[]>;
+
+/** The whole live lookup has this long: a scan must never hang on a slow third party. */
+export const LIVE_LOOKUP_BUDGET_MS = 15_000;
+
+let liveCatalogLookup: LiveCatalogLookup | null = null;
+export function setLiveCatalogLookup(fn: LiveCatalogLookup | null): void {
+  liveCatalogLookup = fn;
+}
+
+async function runLiveLookup(gtin: string): Promise<{ outcome: LiveLookupOutcome; candidates: CatalogCandidate[] }> {
+  if (!liveCatalogLookup) return { outcome: "OFF", candidates: [] };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const found = await Promise.race([
+      liveCatalogLookup(gtin),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("live lookup timeout")), LIVE_LOOKUP_BUDGET_MS);
+      }),
+    ]);
+    // The scanned code is the identity: a candidate without a name is unusable, and its GTIN is the one scanned.
+    const candidates = found.filter((c) => c && String(c.name ?? "").trim()).map((c) => ({ ...c, gtin }));
+    return { outcome: "MISS", candidates };
+  } catch {
+    return { outcome: "ERROR", candidates: [] };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 export const PACKAGING_GTIN_MESSAGE = "Code de carton (emballage collectif) : scanner le code-barres de la boîte, ou chercher le modèle.";
 
@@ -166,8 +205,14 @@ export async function resolveGtin(conn: WarehouseConn, rawGtin: string): Promise
   if (items.length > 1) return { status: "AMBIGUOUS_ITEMS", gtin, checksumValid, items };
   // A carton code never identifies one box — unless someone registered it deliberately as an alias (handled above).
   if (isPackagingGtin(gtin)) return { status: "PACKAGING", gtin, checksumValid, containedGtin: containedUnitGtin(gtin), message: PACKAGING_GTIN_MESSAGE };
-  const candidates = await findCatalogCandidatesByGtin(conn, gtin);
-  if (candidates.length === 0) return { status: "UNKNOWN", gtin, checksumValid };
+  let candidates = await findCatalogCandidatesByGtin(conn, gtin);
+  let liveLookup: LiveLookupOutcome = "OFF";
+  if (candidates.length === 0) {
+    const live = await runLiveLookup(gtin);
+    candidates = live.candidates;
+    liveLookup = live.outcome;
+  }
+  if (candidates.length === 0) return { status: "UNKNOWN", gtin, checksumValid, liveLookup };
   return { status: "CANDIDATES", gtin, checksumValid, candidates, agree: candidatesAgree(candidates) };
 }
 
@@ -184,7 +229,7 @@ export type CreateItemInput = {
   imageUrl?: string | null;
   kickdbVariantId?: string | null;
   supplierVariantId?: string | null;
-  catalogSource?: "KICKDB" | "SUPPLIER_VARIANT" | "MANUAL";
+  catalogSource?: "KICKDB" | "SUPPLIER_VARIANT" | "ONLINE" | "MANUAL";
   /** No GTIN / unconfirmed identification: stays PROVISIONAL and blocks sale until confirmed (A10). */
   provisional?: boolean;
 };
@@ -320,25 +365,42 @@ export async function confirmItem(
   });
 }
 
-/** Create (or reuse) the warehouse item for a confirmed catalog candidate. */
+/**
+ * Create (or reuse) the warehouse item for a confirmed catalog candidate.
+ * `scannedGtin` is the code actually read on the box: when the operator picked a candidate whose own code is
+ * different (or none), the scanned one is registered as an alias of the same item in the same transaction, so
+ * the next box with that barcode is found instantly instead of asking again. An alias already owned by another
+ * item is left alone (first owner wins; an admin arbitrates), like every alias written here.
+ */
 export async function createItemFromCandidate(
   db: WarehouseDb,
-  candidate: CatalogCandidate
+  candidate: CatalogCandidate,
+  scannedGtin?: string | null
 ): Promise<{ item: ItemSummary; created: boolean }> {
-  return createItem(db, {
-    gtin: candidate.gtin,
-    brand: candidate.brand,
-    name: candidate.name,
-    styleCode: candidate.styleCode,
-    colorway: candidate.colorway,
-    sizeSystem: candidate.sizeSystem,
-    sizeLabel: candidate.sizeLabel,
-    sizeEu: candidate.sizeEu,
-    sizeUs: candidate.sizeUs,
-    imageUrl: candidate.imageUrl,
-    kickdbVariantId: candidate.kickdbVariantId,
-    supplierVariantId: candidate.supplierVariantId,
-    catalogSource: candidate.source,
+  assertWritesEnabled();
+  return withTx(db, async (tx) => {
+    const res = await createItemTx(tx, {
+      gtin: candidate.gtin,
+      brand: candidate.brand,
+      name: candidate.name,
+      styleCode: candidate.styleCode,
+      colorway: candidate.colorway,
+      sizeSystem: candidate.sizeSystem,
+      sizeLabel: candidate.sizeLabel,
+      sizeEu: candidate.sizeEu,
+      sizeUs: candidate.sizeUs,
+      imageUrl: candidate.imageUrl,
+      kickdbVariantId: candidate.kickdbVariantId,
+      supplierVariantId: candidate.supplierVariantId,
+      catalogSource: candidate.source,
+    });
+    const scanned = scannedGtin ? normalizeGtin(scannedGtin) : null;
+    if (scanned && !isPackagingGtin(scanned)) {
+      await tx.$executeRaw(Prisma.sql`
+        INSERT INTO "WarehouseItemAlias" ("id", "itemId", "namespace", "value")
+        VALUES (${randomUUID()}, ${res.item.id}, 'GTIN', ${scanned}) ON CONFLICT ("namespace", "value") DO NOTHING`);
+    }
+    return res;
   });
 }
 
