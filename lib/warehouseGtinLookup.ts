@@ -1,5 +1,6 @@
 import { extractBrand, extractImageUrl, pickPersistedKickdbSizes, pickString } from "@/galaxus/kickdb/extract";
 import { kickdbVariantMatchesGtin, searchStockxProducts } from "@/galaxus/kickdb/client";
+import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { gtinEquals } from "@/shopify/restock/gtinNormalize";
 import { findBrandPageByGtin, serpApiSearch } from "@/shopify/restock/findBrandPageByGtin";
 import { fetchNikeProduct } from "@/shopify/restock/parseNikeProduct";
@@ -38,6 +39,8 @@ type LiveDeps = {
   kickdbSearch: typeof searchStockxProducts;
   brandPage: (gtin: string) => ReturnType<typeof findBrandPageByGtin> | null;
   nikePage: typeof fetchNikeProduct;
+  /** Main picture of a shop product (the operator checks the box against it). Null when none / unavailable. */
+  shopImage: (productId: string) => Promise<string | null>;
 };
 
 /** https://barcodes.gg/guide/docs/api-instructions/lookup-barcode/ : not found is HTTP 200 with `error: true`. */
@@ -58,6 +61,14 @@ async function barcodesGgLookup(gtin: string): Promise<any | null> {
   return data?.error ? null : data;
 }
 
+async function shopProductImage(productId: string): Promise<string | null> {
+  const { data } = await shopifyGraphQL<{ product: { featuredImage: { url: string } | null } | null }>(
+    `query WarehouseProductImage($id: ID!) { product(id: $id) { featuredImage { url } } }`,
+    { id: productId }
+  );
+  return data?.product?.featuredImage?.url ?? null;
+}
+
 const defaultDeps: LiveDeps = {
   localSources: resolveGtinFromLocalSources,
   barcodesGg: barcodesGgLookup,
@@ -68,6 +79,7 @@ const defaultDeps: LiveDeps = {
     return key ? findBrandPageByGtin(gtin, serpApiSearch(key)) : null;
   },
   nikePage: fetchNikeProduct,
+  shopImage: shopProductImage,
 };
 
 function withBudget<T>(work: Promise<T>, ms = TIER_BUDGET_MS): Promise<T> {
@@ -152,11 +164,14 @@ async function tierShop(gtin: string, d: LiveDeps): Promise<CatalogCandidate[]> 
   const name = match.productTitle ?? match.sku;
   const size = match.variantTitle?.trim();
   if (!name || !size || /^default title$/i.test(size)) return [];
+  // The picture is a courtesy: a failure or a slow answer never costs the identification.
+  const imageUrl = await withBudget(d.shopImage(match.productId), 3_000).catch(() => null);
   return [
     {
       ...base(gtin, "ONLINE"),
       name,
       styleCode: match.sku,
+      imageUrl,
       // The shop catalog titles its variants with the EU size.
       ...sizeFields(null, size),
     },

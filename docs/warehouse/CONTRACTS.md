@@ -121,6 +121,7 @@ Colonnes : **A** = réservé à l'administration ; **O** = geste physique (opér
 | GET/POST | `exceptions` · `exceptions/:id/resolve` | O (POST) | `{ status: RESOLVED\|DISMISSED, resolution, reason, proofRef? }` | `{ items, nextCursor, openByType }` |
 | GET | `stations?siteId=` | | | `{ stations[], printers[], journal }` |
 | POST/PATCH | `stations` · `stations/:id` · `stations/:id/pair` · `unpair` · `route` | A | `{ siteId, name }` · `{ labelKind, printerId, fallbackPrinterId? }` | `pair` renvoie `credential` une seule fois |
+| POST | `stations/quick-setup` · `stations/:id/delete` · `printers/:id/delete` | A | `{ siteId, stationName, pair?, printer:{…} }` | quick-setup crée poste + imprimante + routes (+ appairage, `credential` une fois), défait tout si une étape échoue. `delete` : `DELETED` si jamais imprimé, `RETIRED` sinon (masqué, code/nom libérés, jamais réutilisé) ; refus `CONFLICT` s'il reste des étiquettes en attente/incertaines |
 | POST | `stations/:id/test-print` | | `{ opKey, printerId }` | `PrintOutcome` |
 | GET/POST/PATCH | `printers` · `printers/:id` · `printers/:id/verified` | A | `PrinterInput` | `PrinterRow` |
 | GET | `print-jobs?siteId=&stationId=&status=&objectId=` · `print-jobs/:id/label` | | | `PrintJobRow[]` · PDF |

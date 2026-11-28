@@ -712,6 +712,31 @@ const routes: StaffRoute[] = [
     admin: true,
     handler: (c) => printing.updateStation(c.db, c.params.id, { name: str(c.body.name), status: str(c.body.status) as any }),
   },
+  {
+    // A desk and its printer in one gesture (creates both, routes them, optionally pairs this browser).
+    method: "POST",
+    path: "stations/quick-setup",
+    admin: true,
+    handler: (c) => {
+      const p = (c.body.printer ?? {}) as Record<string, unknown>;
+      return printing.quickSetup(c.db, {
+        siteId: reqStr(c.body.siteId, "Site"),
+        stationName: reqStr(c.body.stationName, "Nom du poste"),
+        pair: c.body.pair === undefined ? false : bool(c.body.pair),
+        printer: {
+          siteId: reqStr(c.body.siteId, "Site"),
+          name: reqStr(p.name, "Nom de l'imprimante"),
+          adapter: (str(p.adapter) as any) ?? "CUPS_LOCAL",
+          systemName: str(p.systemName) ?? null,
+          mediaWidthMm: Number(p.mediaWidthMm ?? 50),
+          mediaHeightMm: Number(p.mediaHeightMm ?? 30),
+          supportedKinds: list(p.supportedKinds),
+        },
+      });
+    },
+  },
+  { method: "POST", path: "stations/:id/delete", admin: true, handler: (c) => printing.removeStation(c.db, c.params.id) },
+  { method: "POST", path: "printers/:id/delete", admin: true, handler: (c) => printing.removePrinter(c.db, c.params.id) },
   { method: "POST", path: "stations/:id/pair", admin: true, handler: (c) => printing.pairStation(c.db, c.params.id) },
   { method: "POST", path: "stations/:id/unpair", admin: true, handler: (c) => printing.unpairStation(c.db, c.params.id) },
   {

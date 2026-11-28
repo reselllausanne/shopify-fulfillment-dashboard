@@ -52,7 +52,7 @@ export async function listStations(conn: WarehouseConn, siteId?: string): Promis
     SELECT st."id", st."siteId", s."code" AS "siteCode", st."code", st."name", st."status",
            (st."tokenHash" IS NOT NULL) AS "paired", st."pairedAt", st."lastSeenAt"
     FROM "WarehouseStation" st JOIN "WarehouseSite" s ON s."id" = st."siteId"
-    ${siteId ? Prisma.sql`WHERE st."siteId" = ${siteId}` : Prisma.empty}
+    WHERE st."status" <> 'RETIRED' ${siteId ? Prisma.sql`AND st."siteId" = ${siteId}` : Prisma.empty}
     ORDER BY st."code"`);
   if (stations.length === 0) return [];
   const routes = await conn.$queryRaw<any[]>(Prisma.sql`
@@ -72,7 +72,8 @@ export async function listStations(conn: WarehouseConn, siteId?: string): Promis
 }
 
 export async function getStation(conn: WarehouseConn, stationId: string): Promise<StationRow> {
-  const rows = await conn.$queryRaw<{ siteId: string }[]>(Prisma.sql`SELECT "siteId" FROM "WarehouseStation" WHERE "id" = ${stationId}`);
+  const rows = await conn.$queryRaw<{ siteId: string }[]>(Prisma.sql`
+    SELECT "siteId" FROM "WarehouseStation" WHERE "id" = ${stationId} AND "status" <> 'RETIRED'`);
   if (!rows[0]) throw notFound("Poste");
   const all = await listStations(conn, rows[0].siteId);
   return all.find((s) => s.id === stationId) as StationRow;
@@ -86,8 +87,11 @@ export async function createStation(db: WarehouseDb, input: { siteId: string; co
   if (!site[0]) throw notFound("Site");
   let code = String(input.code ?? "").trim().toUpperCase();
   if (!code) {
-    const n = await db.$queryRaw<{ n: number }[]>(Prisma.sql`SELECT count(*)::int AS n FROM "WarehouseStation" WHERE "siteId" = ${input.siteId}`);
-    code = `${site[0].code}-P${n[0].n + 1}`;
+    // First free number: codes of deleted / retired stations are never handed out again.
+    const taken = new Set((await db.$queryRaw<{ code: string }[]>(Prisma.sql`SELECT "code" FROM "WarehouseStation" WHERE "siteId" = ${input.siteId}`)).map((r) => r.code));
+    let n = 1;
+    while (taken.has(`${site[0].code}-P${n}`)) n++;
+    code = `${site[0].code}-P${n}`;
   }
   if (!/^[A-Z0-9][A-Z0-9-]{1,23}$/.test(code)) throw invalid("Code de poste : lettres, chiffres et tirets (ex. CH01-P1).");
   const id = randomUUID();
@@ -195,12 +199,12 @@ const toPrinter = (p: any): PrinterRow => ({ ...p, verifiedAt: iso(p.verifiedAt)
 
 export async function listPrinters(conn: WarehouseConn, siteId?: string): Promise<PrinterRow[]> {
   const rows = await conn.$queryRaw<any[]>(Prisma.sql`
-    SELECT ${PRINTER_COLUMNS} FROM "WarehousePrinter" ${siteId ? Prisma.sql`WHERE "siteId" = ${siteId}` : Prisma.empty} ORDER BY "name"`);
+    SELECT ${PRINTER_COLUMNS} FROM "WarehousePrinter" WHERE "status" <> 'RETIRED' ${siteId ? Prisma.sql`AND "siteId" = ${siteId}` : Prisma.empty} ORDER BY "name"`);
   return rows.map(toPrinter);
 }
 
 export async function getPrinter(conn: WarehouseConn, printerId: string): Promise<PrinterRow> {
-  const rows = await conn.$queryRaw<any[]>(Prisma.sql`SELECT ${PRINTER_COLUMNS} FROM "WarehousePrinter" WHERE "id" = ${printerId}`);
+  const rows = await conn.$queryRaw<any[]>(Prisma.sql`SELECT ${PRINTER_COLUMNS} FROM "WarehousePrinter" WHERE "id" = ${printerId} AND "status" <> 'RETIRED'`);
   if (!rows[0]) throw notFound("Imprimante");
   return toPrinter(rows[0]);
 }
@@ -331,6 +335,106 @@ export async function setStationRoute(
     ON CONFLICT ("stationId", "labelKind") DO UPDATE
       SET "printerId" = EXCLUDED."printerId", "fallbackPrinterId" = EXCLUDED."fallbackPrinterId", "updatedAt" = now()`);
   return getStation(db, station.id);
+}
+
+// ───────────────────────────── Removal & one-step setup ─────────────────────────────
+
+/** Jobs that still need the station / printer: a label may come out of it, so it cannot disappear yet. */
+const BUSY_STATUSES = ["QUEUED", "CLAIMED", "UNCERTAIN"];
+
+export type RemovalResult = {
+  /** DELETED: never printed, gone for good. RETIRED: has print history, hidden and never reusable. */
+  result: "DELETED" | "RETIRED";
+  name: string;
+  /** Routes that pointed at it and were cleared (printer) / printers it was routed to (station). */
+  routesCleared: number;
+};
+
+/**
+ * Remove a station. Its routes go with it. A station that never printed is deleted; one with history
+ * (print jobs reference it) is retired: pairing revoked, hidden from the screens, code reserved.
+ * Refused while labels are waiting on it, so nothing is lost silently.
+ */
+export async function removeStation(db: WarehouseDb, stationId: string): Promise<RemovalResult> {
+  assertWritesEnabled();
+  return withTx(db, async (tx) => {
+    const rows = await tx.$queryRaw<{ id: string; code: string; name: string }[]>(Prisma.sql`
+      SELECT "id", "code", "name" FROM "WarehouseStation" WHERE "id" = ${stationId} AND "status" <> 'RETIRED' FOR UPDATE`);
+    const st = rows[0];
+    if (!st) throw notFound("Poste");
+    const busy = await tx.$queryRaw<{ n: number }[]>(Prisma.sql`
+      SELECT count(*)::int AS n FROM "WarehousePrintJob" WHERE "stationId" = ${st.id} AND "status" IN (${Prisma.join(BUSY_STATUSES)})`);
+    if (busy[0].n > 0) {
+      throw conflict("CONFLICT", `${st.code} a encore ${busy[0].n} étiquette(s) en attente ou incertaine(s) : les imprimer, rediriger ou annuler d'abord.`, { pending: busy[0].n });
+    }
+    const routes = (await tx.$queryRaw<{ n: number }[]>(Prisma.sql`SELECT count(*)::int AS n FROM "WarehouseStationRoute" WHERE "stationId" = ${st.id}`))[0].n;
+    const history = (await tx.$queryRaw<{ n: number }[]>(Prisma.sql`SELECT count(*)::int AS n FROM "WarehousePrintJob" WHERE "stationId" = ${st.id}`))[0].n;
+    if (history === 0) {
+      await tx.$executeRaw(Prisma.sql`DELETE FROM "WarehouseStation" WHERE "id" = ${st.id}`);
+      return { result: "DELETED" as const, name: st.name, routesCleared: routes };
+    }
+    await tx.$executeRaw(Prisma.sql`DELETE FROM "WarehouseStationRoute" WHERE "stationId" = ${st.id}`);
+    await tx.$executeRaw(Prisma.sql`UPDATE "WarehouseStation" SET "status" = 'RETIRED', "tokenHash" = NULL, "updatedAt" = now() WHERE "id" = ${st.id}`);
+    return { result: "RETIRED" as const, name: st.name, routesCleared: routes };
+  });
+}
+
+/**
+ * Remove a printer. Stations routed to it simply lose that route (their labels fall back to the PDF until
+ * another printer is chosen). Deleted when it never printed, retired (renamed, hidden) otherwise.
+ */
+export async function removePrinter(db: WarehouseDb, printerId: string): Promise<RemovalResult> {
+  assertWritesEnabled();
+  return withTx(db, async (tx) => {
+    const rows = await tx.$queryRaw<{ id: string; name: string }[]>(Prisma.sql`
+      SELECT "id", "name" FROM "WarehousePrinter" WHERE "id" = ${printerId} AND "status" <> 'RETIRED' FOR UPDATE`);
+    const pr = rows[0];
+    if (!pr) throw notFound("Imprimante");
+    const busy = await tx.$queryRaw<{ n: number }[]>(Prisma.sql`
+      SELECT count(*)::int AS n FROM "WarehousePrintJob" WHERE "printerId" = ${pr.id} AND "status" IN (${Prisma.join(BUSY_STATUSES)})`);
+    if (busy[0].n > 0) {
+      throw conflict("CONFLICT", `${pr.name} a encore ${busy[0].n} étiquette(s) en attente ou incertaine(s) : les imprimer, rediriger ou annuler d'abord.`, { pending: busy[0].n });
+    }
+    // A route using it as secours only loses the secours; one using it as main printer is removed.
+    await tx.$executeRaw(Prisma.sql`UPDATE "WarehouseStationRoute" SET "fallbackPrinterId" = NULL, "updatedAt" = now() WHERE "fallbackPrinterId" = ${pr.id}`);
+    const cleared = Number(await tx.$executeRaw(Prisma.sql`DELETE FROM "WarehouseStationRoute" WHERE "printerId" = ${pr.id}`));
+    const history = (await tx.$queryRaw<{ n: number }[]>(Prisma.sql`SELECT count(*)::int AS n FROM "WarehousePrintJob" WHERE "printerId" = ${pr.id}`))[0].n;
+    if (history === 0) {
+      await tx.$executeRaw(Prisma.sql`DELETE FROM "WarehousePrinter" WHERE "id" = ${pr.id}`);
+      return { result: "DELETED" as const, name: pr.name, routesCleared: cleared };
+    }
+    await tx.$executeRaw(Prisma.sql`
+      UPDATE "WarehousePrinter" SET "status" = 'RETIRED', "name" = ${`${pr.name} (retirée ${pr.id.slice(0, 8)})`}, "updatedAt" = now()
+      WHERE "id" = ${pr.id}`);
+    return { result: "RETIRED" as const, name: pr.name, routesCleared: cleared };
+  });
+}
+
+/**
+ * One gesture for the usual case: a desk and its printer. Creates the station, the printer, routes every
+ * label type the printer handles to it, and optionally pairs the calling browser. If a step fails, what the
+ * earlier steps created is removed again (nothing has printed yet): no half-configured desk is left behind.
+ */
+export async function quickSetup(
+  db: WarehouseDb,
+  input: { siteId: string; stationName: string; printer: PrinterInput; pair?: boolean }
+): Promise<{ station: StationRow; printer: PrinterRow; credential: string | null }> {
+  assertWritesEnabled();
+  validatePrinter(input.printer);
+  const station = await createStation(db, { siteId: input.siteId, name: input.stationName });
+  let printer: PrinterRow | null = null;
+  try {
+    printer = await createPrinter(db, { ...input.printer, siteId: input.siteId });
+    for (const kind of printer.supportedKinds as LabelKind[]) {
+      await setStationRoute(db, { stationId: station.id, labelKind: kind, printerId: printer.id });
+    }
+    const credential = input.pair ? (await pairStation(db, station.id)).credential : null;
+    return { station: await getStation(db, station.id), printer, credential };
+  } catch (err) {
+    await removeStation(db, station.id).catch(() => undefined);
+    if (printer) await removePrinter(db, printer.id).catch(() => undefined);
+    throw err;
+  }
 }
 
 // ───────────────────────────── Jobs ─────────────────────────────

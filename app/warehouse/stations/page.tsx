@@ -38,8 +38,16 @@ type PrinterDraft = {
 
 const emptyDraft: PrinterDraft = { name: "", adapter: "QZ_TRAY", systemName: "", mediaWidthMm: "50", mediaHeightMm: "30", dpi: "203", orientation: "landscape", marginMm: "0", useDriverPaperSize: false, supportedKinds: ["PAIR"] };
 
-function PrinterModal({ open, printer, siteId, onClose, onSaved }: { open: boolean; printer: PrinterRow | null; siteId: string; onClose: () => void; onSaved: () => void }) {
+type QuickResult = { station: StationRow; printer: PrinterRow; credential: string | null };
+
+/**
+ * Edit a printer, add one alone, or (withStation) add a desk AND its printer in one go: the desk is created,
+ * the printer is routed to it for every label type it prints, and this browser can be paired to it.
+ */
+function PrinterModal({ open, printer, siteId, withStation, onClose, onSaved }: { open: boolean; printer: PrinterRow | null; siteId: string; withStation?: boolean; onClose: () => void; onSaved: (quick?: QuickResult) => void }) {
   const [draft, setDraft] = useState<PrinterDraft>(emptyDraft);
+  const [stationName, setStationName] = useState("");
+  const [pairHere, setPairHere] = useState(true);
   const [qzPrinters, setQzPrinters] = useState<string[] | null>(null);
   const [qzBusy, setQzBusy] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -49,6 +57,8 @@ function PrinterModal({ open, printer, siteId, onClose, onSaved }: { open: boole
     if (!open) return;
     setError(null);
     setQzPrinters(null);
+    setStationName("");
+    setPairHere(true);
     setDraft(
       printer
         ? {
@@ -95,9 +105,16 @@ function PrinterModal({ open, printer, siteId, onClose, onSaved }: { open: boole
       supportedKinds: draft.supportedKinds,
     };
     try {
-      if (printer) await whPatch(`printers/${printer.id}`, body);
-      else await whPost("printers", body);
-      onSaved();
+      if (printer) {
+        await whPatch(`printers/${printer.id}`, body);
+        onSaved();
+      } else if (withStation) {
+        const { siteId: _s, ...printerBody } = body;
+        onSaved(await whPost<QuickResult>("stations/quick-setup", { siteId, stationName: stationName.trim(), pair: pairHere, printer: printerBody }));
+      } else {
+        await whPost("printers", body);
+        onSaved();
+      }
       onClose();
     } catch (err) {
       setError(errorMessage(err));
@@ -111,16 +128,27 @@ function PrinterModal({ open, printer, siteId, onClose, onSaved }: { open: boole
       open={open}
       onClose={onClose}
       wide
-      title={printer ? `Modifier ${printer.name}` : "Ajouter une imprimante"}
+      title={printer ? `Modifier ${printer.name}` : withStation ? "Configurer un poste et son imprimante" : "Ajouter une imprimante"}
       footer={
         <>
           <Btn onClick={onClose}>Annuler</Btn>
-          <Btn variant="primary" busy={busy} disabled={!draft.name.trim() || draft.supportedKinds.length === 0} onClick={() => void save()}>
-            {printer ? "Enregistrer" : "Ajouter"}
+          <Btn variant="primary" busy={busy} disabled={!draft.name.trim() || draft.supportedKinds.length === 0 || (Boolean(withStation) && !printer && !stationName.trim())} onClick={() => void save()}>
+            {printer ? "Enregistrer" : withStation ? "Créer le poste et l'imprimante" : "Ajouter"}
           </Btn>
         </>
       }
     >
+      {withStation && !printer ? (
+        <div className="mb-3 space-y-2 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+          <Field label="Nom du poste" hint="Un poste = un bureau avec son navigateur. Le code (ex. CH01-P2) est automatique.">
+            <input autoFocus value={stationName} onChange={(e) => setStationName(e.target.value)} className={inputCls} placeholder="ex. Poste réception" />
+          </Field>
+          <label className="flex min-h-[44px] items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
+            <input type="checkbox" className="h-5 w-5" checked={pairHere} onChange={(e) => setPairHere(e.target.checked)} />
+            Appairer ce navigateur à ce poste (à cocher si vous êtes sur le Mac de ce bureau)
+          </label>
+        </div>
+      ) : null}
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Nom affiché">
           <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} className={inputCls} placeholder="ex. Zebra réception" />
@@ -263,7 +291,7 @@ export default function StationsPage() {
   const { siteId, isAdmin, readOnly } = wh;
   const [flash, setFlash] = useState<Flash>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [printerModal, setPrinterModal] = useState<{ printer: PrinterRow | null } | null>(null);
+  const [printerModal, setPrinterModal] = useState<{ printer: PrinterRow | null; withStation?: boolean } | null>(null);
   const [newStation, setNewStation] = useState<{ name: string; code: string } | null>(null);
   const [paired, setPaired] = useState<{ station: StationRow; credential: string } | null>(null);
   const [test, setTest] = useState<{ printer: PrinterRow; stationId: string; outcome: PrintOutcome | null } | null>(null);
@@ -316,6 +344,26 @@ export default function StationsPage() {
     );
   };
 
+  const removeStation = (st: StationRow) => {
+    if (!window.confirm(`Supprimer le poste ${st.code} (${st.name}) ? Ses réglages d'imprimante disparaissent, les imprimantes restent. Un poste qui a déjà imprimé est archivé : son code ne sera pas réutilisé.`)) return;
+    void act(
+      `del-st-${st.id}`,
+      async () => {
+        await whPost(`stations/${st.id}/delete`);
+        if (wh.station?.stationId === st.id) wh.setStation(null);
+        await wh.reloadConfig();
+      },
+      `Poste ${st.code} supprimé.`
+    );
+  };
+
+  const removePrinter = (p: PrinterRow) => {
+    const users = stations.filter((s) => s.routes.some((r) => r.printerId === p.id || r.fallbackPrinterId === p.id)).map((s) => s.code);
+    const warn = users.length ? ` Elle est utilisée par ${users.join(", ")} : ces postes n'auront plus d'imprimante (PDF à la main) jusqu'à ce que vous en choisissiez une autre.` : "";
+    if (!window.confirm(`Supprimer l'imprimante ${p.name} ?${warn}`)) return;
+    void act(`del-pr-${p.id}`, () => whPost(`printers/${p.id}/delete`), `Imprimante ${p.name} supprimée.`);
+  };
+
   const jobAction = (job: PrintJobRow, action: string, extra: Record<string, unknown> = {}, okText?: string) =>
     act(`job-${job.id}`, () => whPost(`print-jobs/${job.id}/action`, { action, ...extra }), okText);
 
@@ -352,15 +400,18 @@ export default function StationsPage() {
     <div className="space-y-4">
       <PageHeader
         title="Postes et imprimantes"
-        subtitle="Un poste est un navigateur appairé. Il imprime les étiquettes de ses propres gestes sur les imprimantes qu'on lui attribue."
+        subtitle="Un poste = un bureau (son navigateur appairé). Une imprimante ne sort rien tant qu'aucun poste ne l'utilise ; un poste sans imprimante garde le PDF à la main."
         actions={
           isAdmin ? (
             <>
-              <Btn disabled={readOnly} onClick={() => setNewStation({ name: "", code: "" })}>
-                Ajouter un poste
+              <Btn variant="primary" disabled={readOnly} onClick={() => setPrinterModal({ printer: null, withStation: true })}>
+                Configurer un poste + son imprimante
               </Btn>
-              <Btn variant="primary" disabled={readOnly} onClick={() => setPrinterModal({ printer: null })}>
-                Ajouter une imprimante
+              <Btn disabled={readOnly} onClick={() => setNewStation({ name: "", code: "" })}>
+                Poste seul
+              </Btn>
+              <Btn disabled={readOnly} onClick={() => setPrinterModal({ printer: null })}>
+                Imprimante seule
               </Btn>
             </>
           ) : undefined
@@ -438,9 +489,15 @@ export default function StationsPage() {
                         >
                           {st.status === "ACTIVE" ? "Désactiver" : "Réactiver"}
                         </Btn>
+                        <Btn size="sm" variant="ghost" busy={busyKey === `del-st-${st.id}`} disabled={readOnly} onClick={() => removeStation(st)}>
+                          Supprimer
+                        </Btn>
                       </div>
                     ) : null}
                   </div>
+                  {st.routes.length === 0 ? (
+                    <p className="mt-2 text-xs text-amber-700 dark:text-amber-400">Aucune imprimante attribuée : les étiquettes de ce poste restent en PDF à la main. Choisissez une imprimante ci-dessous.</p>
+                  ) : null}
 
                   <div className="mt-3 grid gap-3 md:grid-cols-2">
                     {ROUTED_KINDS.map((kind) => {
@@ -525,6 +582,14 @@ export default function StationsPage() {
                     <Td>
                       <div className="font-medium text-slate-900 dark:text-slate-100">{p.name}</div>
                       {p.systemName ? <div className="font-mono text-xs text-slate-500">{p.systemName}</div> : null}
+                      {(() => {
+                        const users = stations.filter((s) => s.routes.some((r) => r.printerId === p.id || r.fallbackPrinterId === p.id)).map((s) => s.code);
+                        return users.length ? (
+                          <div className="text-xs text-slate-500">Utilisée par {users.join(", ")}</div>
+                        ) : (
+                          <div className="text-xs text-amber-700 dark:text-amber-400">Aucun poste ne l'utilise : elle ne sort rien. Attribuez-la à un poste.</div>
+                        );
+                      })()}
                       {p.lastError ? (
                         <div className="text-xs text-red-700 dark:text-red-400">
                           {p.lastError} ({fmtAge(p.lastErrorAt)})
@@ -576,6 +641,9 @@ export default function StationsPage() {
                               onClick={() => void act(`pr-${p.id}`, () => whPatch(`printers/${p.id}`, { status: p.status === "ACTIVE" ? "DISABLED" : "ACTIVE" }))}
                             >
                               {p.status === "ACTIVE" ? "Désactiver" : "Réactiver"}
+                            </Btn>
+                            <Btn size="sm" variant="ghost" busy={busyKey === `del-pr-${p.id}`} disabled={readOnly} onClick={() => removePrinter(p)}>
+                              Supprimer
                             </Btn>
                           </>
                         ) : null}
@@ -782,7 +850,24 @@ export default function StationsPage() {
       </Card>
 
       {/* Dialogs */}
-      {siteId ? <PrinterModal open={Boolean(printerModal)} printer={printerModal?.printer ?? null} siteId={siteId} onClose={() => setPrinterModal(null)} onSaved={() => void data.reload()} /> : null}
+      {siteId ? <PrinterModal
+          open={Boolean(printerModal)}
+          printer={printerModal?.printer ?? null}
+          withStation={printerModal?.withStation}
+          siteId={siteId}
+          onClose={() => setPrinterModal(null)}
+          onSaved={(quick) => {
+            void data.reload();
+            if (quick?.credential) {
+              // Stored on THIS browser only; the server keeps a hash.
+              wh.setStation({ stationId: quick.station.id, code: quick.station.code, name: quick.station.name, credential: quick.credential });
+              setPaired({ station: quick.station, credential: quick.credential });
+              void wh.reloadConfig();
+            } else if (quick) {
+              setFlash({ tone: "green", text: `Poste ${quick.station.code} et imprimante ${quick.printer.name} créés.` });
+            }
+          }}
+        /> : null}
 
       <Modal
         open={Boolean(newStation)}

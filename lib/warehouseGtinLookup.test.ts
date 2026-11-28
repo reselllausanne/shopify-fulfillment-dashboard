@@ -92,9 +92,22 @@ describe("lookupGtinOnline", () => {
     const found = await lookupGtinOnline(GTIN, {
       barcodesGg: noBarcodes,
       localSources: noLocal,
-      shopifyByGtin: (async () => ({ match: { productTitle: "Jordan 1 Chicago", variantTitle: "42.5", sku: "DZ5485-612" }, ambiguous: false, rawMatches: [] })) as any,
+      shopifyByGtin: (async () => ({ match: { productId: "gid://shopify/Product/1", productTitle: "Jordan 1 Chicago", variantTitle: "42.5", sku: "DZ5485-612" }, ambiguous: false, rawMatches: [] })) as any,
+      shopImage: async () => "https://cdn.shopify.com/jordan.jpg",
     });
-    expect(found[0]).toMatchObject({ source: "ONLINE", name: "Jordan 1 Chicago", sizeLabel: "EU 42.5", sizeEu: "42.5" });
+    expect(found[0]).toMatchObject({ source: "ONLINE", name: "Jordan 1 Chicago", sizeLabel: "EU 42.5", sizeEu: "42.5", imageUrl: "https://cdn.shopify.com/jordan.jpg" });
+  });
+
+  it("keeps the shop identification when the picture cannot be fetched", async () => {
+    const found = await lookupGtinOnline(GTIN, {
+      barcodesGg: noBarcodes,
+      localSources: noLocal,
+      shopifyByGtin: (async () => ({ match: { productId: "gid://shopify/Product/1", productTitle: "Jordan 1 Chicago", variantTitle: "42.5", sku: "DZ5485-612" }, ambiguous: false, rawMatches: [] })) as any,
+      shopImage: async () => {
+        throw new Error("Shopify 429");
+      },
+    });
+    expect(found[0]).toMatchObject({ name: "Jordan 1 Chicago", imageUrl: null });
   });
 
   it("goes Google → style code → KickDB and keeps only the size whose barcode is the scanned one", async () => {
