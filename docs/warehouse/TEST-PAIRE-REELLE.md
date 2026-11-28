@@ -89,11 +89,6 @@ On y met des paires en scannant son code : à la reprise de stock existant (comm
 
 Ordre à chaque scan : variantes déjà connues de l'entrepôt (instantané) → catalogue (KickDB, fournisseurs) → **recherche en ligne** seulement si rien : tables élargies, code-barres de la boutique, KickDB, puis Google → référence du modèle → KickDB (ou la page Nike, une pointure par code). Seule une fiche dont la pointure est liée à ce code exact est proposée : tu vérifies et confirmes. À la confirmation le code scanné est retenu : le scan suivant du même code-barres est une lecture de table.
 
-La base de test locale a un catalogue **vide** : sans recherche en ligne, tout code y est inconnu (c'est ce que montrait « Code-barres inconnu »). Pour l'activer sur ce Mac, sans rien copier dans le dépôt :
+La base de test locale a un catalogue **vide** : sans recherche en ligne, tout code y est inconnu (c'est ce que montrait « Code-barres inconnu »). La recherche en ligne : Barcodes.gg (catalogue de codes-barres de sneakers : modèle, coloris et pointure de CE code en un appel), code-barres des variantes de la boutique, KickDB, puis Google → référence → KickDB / page Nike.
 
-```bash
-WAREHOUSE_CATALOG_ENV_FILE=~/Projects/shopify-fulfillment-dashboard/.env scripts/warehouse/live-server.sh start 3112
-```
-
-Seules `KICKDB_API_KEY`, `KICKDB_API_BASE_URL` et `SERPAPI_KEY` sont lues dans ce fichier, par leur nom. Le serveur affiche au démarrage lesquelles sont présentes. Sans clé : l'écran dit « la recherche en ligne n'a pas pu aboutir » et la recherche manuelle reste possible.
-
+`scripts/warehouse/live-server.sh` lit, **par leur nom**, les abonnements dont ces appels ont besoin (`BARCODES_GG_API_KEY`, `KICKDB_*`, `SERPAPI_KEY`, accès Shopify en lecture) dans le `.env` du dépôt principal ; `WAREHOUSE_CATALOG_ENV_FILE=<fichier>` change de fichier, `=none` coupe tout. Rien d'autre de ce fichier n'atteint le serveur (ni base, ni mots de passe, ni e-mail, transporteur, SFTP, places de marché) et rien n'est copié dans le dépôt. Le serveur affiche au démarrage lesquelles sont présentes. Un appel en échec (jeton épuisé, limite) est ignoré et le suivant prend le relais ; la raison est dans le journal du serveur. Sans aucune source : « la recherche en ligne n'a pas pu aboutir » et la recherche manuelle reste possible.

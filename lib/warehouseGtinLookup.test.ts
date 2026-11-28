@@ -11,6 +11,7 @@ import { cachedLookupGtinOnline, clearGtinLookupCache, lookupGtinOnline } from "
 
 const GTIN = "196152183019";
 const noLocal = async () => null;
+const noBarcodes = async () => null;
 const noShop = async () => ({ match: null, ambiguous: false, rawMatches: [] });
 const noKick = async () => ({ data: [] });
 const noPage = () => null;
@@ -28,10 +29,33 @@ beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
 });
 
+const ggHit = {
+  error: false,
+  product: { product_name: "Air Jordan 1 Retro High OG", product_brand: "Jordan", product_style_code: "DZ5485-612", product_colorway: "Chicago", product_image: "https://barcodes.gg/api/image/uid/x" },
+  barcode: { barcode_type: "GTIN12", barcode_value: GTIN, product_size: { us: "9", uk: "8", eu: "42.5" } },
+};
+
 describe("lookupGtinOnline", () => {
+  it("Barcodes.gg answers model, colourway and the size of this exact code in one call", async () => {
+    const kick = vi.fn(noKick);
+    const found = await lookupGtinOnline(GTIN, { localSources: noLocal, barcodesGg: async () => ggHit, kickdbSearch: kick as any });
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ source: "ONLINE", brand: "Jordan", name: "Air Jordan 1 Retro High OG", styleCode: "DZ5485-612", colorway: "Chicago", sizeUs: "9", sizeEu: "42.5", sizeLabel: "US 9", gtin: GTIN });
+    expect(kick).not.toHaveBeenCalled();
+  });
+
+  it("ignores a Barcodes.gg record without size, and a code they do not hold", async () => {
+    const shop = vi.fn(noShop);
+    const noSize = { ...ggHit, barcode: { ...ggHit.barcode, product_size: { us: null, uk: null, eu: null } } };
+    await lookupGtinOnline(GTIN, { localSources: noLocal, barcodesGg: async () => noSize, shopifyByGtin: shop as any, kickdbSearch: noKick as any, brandPage: noPage });
+    expect(shop).toHaveBeenCalledTimes(1);
+    expect(await lookupGtinOnline(GTIN, { localSources: noLocal, barcodesGg: noBarcodes, shopifyByGtin: noShop as any, kickdbSearch: noKick as any, brandPage: noPage })).toEqual([]);
+  });
+
   it("answers from the wider local tables first, without any network call", async () => {
     const kick = vi.fn(noKick);
     const found = await lookupGtinOnline(GTIN, {
+      barcodesGg: noBarcodes,
       localSources: async () => ({ slug: null, styleSku: "HQ2157-110", title: "Samba OG", brand: "adidas", image: null, sizeEu: "42", sizeUs: null, source: "supplier-variant-stx" }),
       kickdbSearch: kick as any,
     });
@@ -43,6 +67,7 @@ describe("lookupGtinOnline", () => {
 
   it("never offers a model without its size", async () => {
     const found = await lookupGtinOnline(GTIN, {
+      barcodesGg: noBarcodes,
       localSources: async () => ({ slug: null, styleSku: "X", title: "Samba OG", brand: null, image: null, sizeEu: null, sizeUs: null, source: "partner-variant" }),
       shopifyByGtin: noShop as any,
       kickdbSearch: noKick as any,
@@ -53,6 +78,7 @@ describe("lookupGtinOnline", () => {
 
   it("finds the shop variant carrying the barcode, size from its EU title", async () => {
     const found = await lookupGtinOnline(GTIN, {
+      barcodesGg: noBarcodes,
       localSources: noLocal,
       shopifyByGtin: (async () => ({ match: { productTitle: "Jordan 1 Chicago", variantTitle: "42.5", sku: "DZ5485-612" }, ambiguous: false, rawMatches: [] })) as any,
     });
@@ -66,6 +92,7 @@ describe("lookupGtinOnline", () => {
         : { data: [] }
     );
     const found = await lookupGtinOnline(GTIN, {
+      barcodesGg: noBarcodes,
       localSources: noLocal,
       shopifyByGtin: noShop as any,
       kickdbSearch: search as any,
@@ -77,6 +104,7 @@ describe("lookupGtinOnline", () => {
 
   it("falls back to the Nike page (one GTIN per size) when KickDB has no such size", async () => {
     const found = await lookupGtinOnline(GTIN, {
+      barcodesGg: noBarcodes,
       localSources: noLocal,
       shopifyByGtin: noShop as any,
       kickdbSearch: noKick as any,
@@ -99,6 +127,7 @@ describe("lookupGtinOnline", () => {
 
   it("a failing tier never blocks the next one", async () => {
     const found = await lookupGtinOnline(GTIN, {
+      barcodesGg: noBarcodes,
       localSources: async () => {
         throw new Error("db down");
       },
@@ -114,8 +143,8 @@ describe("lookupGtinOnline", () => {
     const dead = (async () => {
       throw new Error("Missing KICKDB_API_KEY");
     }) as any;
-    await expect(lookupGtinOnline(GTIN, { localSources: noLocal, shopifyByGtin: dead, kickdbSearch: dead, brandPage: noPage })).rejects.toThrow();
-    await expect(lookupGtinOnline(GTIN, { localSources: noLocal, shopifyByGtin: noShop as any, kickdbSearch: dead, brandPage: noPage })).resolves.toEqual([]);
+    await expect(lookupGtinOnline(GTIN, { localSources: noLocal, barcodesGg: dead, shopifyByGtin: dead, kickdbSearch: dead, brandPage: noPage })).rejects.toThrow();
+    await expect(lookupGtinOnline(GTIN, { localSources: noLocal, barcodesGg: dead, shopifyByGtin: noShop as any, kickdbSearch: dead, brandPage: noPage })).resolves.toEqual([]);
   });
 });
 

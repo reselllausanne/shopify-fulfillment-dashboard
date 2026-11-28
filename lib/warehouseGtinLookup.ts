@@ -13,9 +13,10 @@ import type { CatalogCandidate } from "@/lib/warehouse/types";
  * key or a slow third party only skips that tier:
  *
  *   1. wider local tables (VariantMapping, STX/partner catalogs) — database, milliseconds;
- *   2. shop barcode (Shopify variant carrying that GTIN);
- *   3. KickDB search on the raw code (rarely indexed, kept because it costs one call);
- *   4. Google (SerpAPI) → official style code → KickDB search on that style → the variant whose barcode matches
+ *   2. Barcodes.gg: a sneaker barcode catalogue, one call gives model + colourway + the size of THIS code;
+ *   3. shop barcode (Shopify variant carrying that GTIN);
+ *   4. KickDB search on the raw code (rarely indexed, kept because it costs one call);
+ *   5. Google (SerpAPI) → official style code → KickDB search on that style → the variant whose barcode matches
  *      → else, for Nike, the brand page itself (one GTIN per size).
  *
  * Only a candidate whose size is tied to THIS exact code is returned: a model without its size is never offered.
@@ -30,14 +31,35 @@ const MAX_CACHE = 500;
 
 type LiveDeps = {
   localSources: typeof resolveGtinFromLocalSources;
+  /** Raw Barcodes.gg answer for a code (null = not in their catalogue). Throws when not configured. */
+  barcodesGg: (gtin: string) => Promise<any | null>;
   shopifyByGtin: typeof findShopifyVariantByGtin;
   kickdbSearch: typeof searchStockxProducts;
   brandPage: (gtin: string) => ReturnType<typeof findBrandPageByGtin> | null;
   nikePage: typeof fetchNikeProduct;
 };
 
+/** https://barcodes.gg/guide/docs/api-instructions/lookup-barcode/ : not found is HTTP 200 with `error: true`. */
+async function barcodesGgLookup(gtin: string): Promise<any | null> {
+  const token = process.env.BARCODES_GG_API_KEY?.trim();
+  if (!token) throw new Error("BARCODES_GG_API_KEY missing");
+  const res = await fetch(`https://barcodes.gg/api/v2/barcode/lookup/${encodeURIComponent(gtin)}?fields=*`, {
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+    signal: AbortSignal.timeout(TIER_BUDGET_MS - 500),
+  });
+  if (res.status === 400) return null; // not a valid barcode for them
+  if (!res.ok) {
+    // 403 = token out of requests (their message says so): surfaced in the server log, never the token.
+    const detail = await res.json().then((j: any) => String(j?.message ?? "")).catch(() => "");
+    throw new Error(`Barcodes.gg HTTP ${res.status}${detail ? ` : ${detail.slice(0, 120)}` : ""}`);
+  }
+  const data = await res.json();
+  return data?.error ? null : data;
+}
+
 const defaultDeps: LiveDeps = {
   localSources: resolveGtinFromLocalSources,
+  barcodesGg: barcodesGgLookup,
   shopifyByGtin: findShopifyVariantByGtin,
   kickdbSearch: searchStockxProducts,
   brandPage: (gtin) => {
@@ -96,6 +118,29 @@ async function tierLocal(gtin: string, d: LiveDeps): Promise<CatalogCandidate[]>
       imageUrl: hit.image,
       // KickDB gives typed sizes; supplier / partner labels are kept exactly as written (no blind conversion).
       ...(kick ? sizeFields(hit.sizeUs, hit.sizeEu) : { sizeLabel: size }),
+    },
+  ];
+}
+
+async function tierBarcodesGg(gtin: string, d: LiveDeps): Promise<CatalogCandidate[]> {
+  const data = await d.barcodesGg(gtin);
+  const product = data?.product;
+  const name = pickString(product?.product_name);
+  if (!product || !name) return [];
+  const size = data?.barcode?.product_size ?? {};
+  const label = (v: unknown) => (v === null || v === undefined || v === "" ? null : String(v).trim());
+  const sizeUs = label(size.us);
+  const sizeEu = label(size.eu);
+  if (!sizeUs && !sizeEu) return []; // the size is what makes the code a pair, not a model
+  return [
+    {
+      ...base(gtin, "ONLINE"),
+      brand: pickString(product.product_brand),
+      name,
+      styleCode: pickString(product.product_style_code),
+      colorway: pickString(product.product_colorway),
+      imageUrl: pickString(product.product_image),
+      ...sizeFields(sizeUs, sizeEu),
     },
   ];
 }
@@ -188,6 +233,7 @@ export async function lookupGtinOnline(gtin: string, deps: Partial<LiveDeps> = {
   let onlineAnswered = 0;
   const tiers: [(g: string, deps: LiveDeps) => Promise<CatalogCandidate[]>, boolean][] = [
     [tierLocal, false],
+    [tierBarcodesGg, true],
     [tierShop, true],
     [tierKickdbRaw, true],
     [tierBrandPage, true],
