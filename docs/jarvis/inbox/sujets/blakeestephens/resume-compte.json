@@ -1,20 +1,21 @@
 {
   "handle": "blakeestephens",
-  "updated": "2026-11-28T02:39:50+00:00",
+  "updated": "2026-11-28T17:26:17+00:00",
   "stats": {
     "posts": 6,
     "span_days": 767.7,
     "median_gap_days": 216.0,
     "posts_with_cta": 0,
-    "avg_likes": 294.7,
-    "avg_comments": 26.2,
+    "avg_likes": 314.8,
+    "avg_comments": 29.2,
     "visual_ok": 6,
-    "transcripts_ok": 0
+    "transcripts_ok": 1,
+    "transcripts_uncertain": 1
   },
   "profile": {
     "username": "blakeestephens",
     "full_name": "Blake stephens",
-    "followers": 47486,
+    "followers": 47715,
     "posts_count": 10,
     "seen": "2026-11-28"
   },
@@ -76,7 +77,7 @@
       ]
     },
     {
-      "text": "Moyenne 294.7 likes et 26.2 commentaires par post, taux d'engagement moyen ~0.68% des 47486 abonnés.",
+      "text": "Moyenne 314.8 likes et 29.2 commentaires par post, taux d'engagement moyen ~0.72% des 47715 abonnés.",
       "posts": [
         "DgQ6DimIP_s",
         "Dfmw8ezEsgi",

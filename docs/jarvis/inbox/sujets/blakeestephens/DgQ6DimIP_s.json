@@ -5,13 +5,18 @@
     "tane.b",
     "harryeykyn"
   ],
-  "comments_count": 29,
+  "comments_count": 47,
   "ctas": [],
   "engagement_history": [
     {
       "comments": 29,
       "date": "2026-11-28",
       "likes": 159
+    },
+    {
+      "comments": 47,
+      "date": "2026-11-28",
+      "likes": 275
     }
   ],
   "first_seen": "2026-11-28",
@@ -19,7 +24,7 @@
   "hashtags": [],
   "id": "DgQ6DimIP_s",
   "last_seen": "2026-11-28",
-  "likes": 159,
+  "likes": 275,
   "links": {
     "link_hub": [],
     "other": [],
@@ -32,7 +37,7 @@
   "offer_signal_in_caption": [],
   "page_status": "ok",
   "posted_at": "2026-11-27T23:57:52+00:00",
-  "runs": 2,
+  "runs": 5,
   "sources": [
     "embedded_json",
     "og_meta",
@@ -57,25 +62,82 @@
   ],
   "top_comments": [
     {
-      "text": "Wild"
+      "text": "aura"
     },
     {
-      "text": "This is🔥"
+      "text": "🔥🔥🔥🔥"
     },
     {
-      "text": "🔥🔥🔥"
+      "text": "This is tuff asf 🔥"
     },
     {
-      "text": "Top G"
+      "text": "PROJECT X VIBES 🤯"
     },
     {
-      "text": "Now how’s he done that"
+      "text": "💴"
     }
   ],
   "transcript": {
+    "audio_seconds": 17.86,
     "confidence": "incertain",
-    "reason": "no local speech-to-text model; Instagram exposes no captions",
-    "status": "unavailable"
+    "engine": "faster-whisper (local, no API)",
+    "flags": [
+      "low_avg_logprob",
+      "high_no_speech_prob"
+    ],
+    "language": "en",
+    "media_index": 0,
+    "model": "base",
+    "reason": null,
+    "segments": [
+      {
+        "end": 3.1,
+        "start": 1.26,
+        "text": "I bitch across the cralla name"
+      },
+      {
+        "end": 4.9,
+        "start": 3.1,
+        "text": "The demon and the cut you made"
+      },
+      {
+        "end": 6.3,
+        "start": 4.9,
+        "text": "For raided at the church"
+      },
+      {
+        "end": 7.86,
+        "start": 6.3,
+        "text": "I think you move around me"
+      },
+      {
+        "end": 9.9,
+        "start": 7.86,
+        "text": "Clack and cash, now we share a slag"
+      },
+      {
+        "end": 10.94,
+        "start": 9.9,
+        "text": "That's the last name of the city"
+      },
+      {
+        "end": 11.82,
+        "start": 10.94,
+        "text": "It's all the us"
+      },
+      {
+        "end": 14.06,
+        "start": 11.82,
+        "text": "We chant on cladin' the fuck on bachelot"
+      },
+      {
+        "end": 17.78,
+        "start": 14.06,
+        "text": "And the cut you made"
+      }
+    ],
+    "status": "ok",
+    "text": "I bitch across the cralla name The demon and the cut you made For raided at the church I think you move around me Clack and cash, now we share a slag That's the last name of the city It's all the us We chant on cladin' the fuck on bachelot And the cut you made"
   },
   "url": "https://www.instagram.com/p/DgQ6DimIP_s/",
   "visual": {

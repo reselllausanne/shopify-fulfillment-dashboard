@@ -29,7 +29,7 @@
   "offer_signal_in_caption": [],
   "page_status": "ok",
   "posted_at": "2025-06-18T07:21:00+00:00",
-  "runs": 2,
+  "runs": 5,
   "sources": [
     "embedded_json",
     "og_meta",
@@ -62,8 +62,8 @@
   ],
   "transcript": {
     "confidence": "incertain",
-    "reason": "no local speech-to-text model; Instagram exposes no captions",
-    "status": "unavailable"
+    "reason": "post has no public video to transcribe",
+    "status": "no_video"
   },
   "url": "https://www.instagram.com/p/DLCJcM5RYje/",
   "visual": {

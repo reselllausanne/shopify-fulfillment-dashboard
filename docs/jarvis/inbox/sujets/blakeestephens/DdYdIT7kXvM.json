@@ -1,5 +1,5 @@
 {
-  "alt_text_auto": "Photo by Blake stephens on September 17, 2026. May be an image of text.",
+  "alt_text_auto": "Photo by Blake stephens on September 17, 2026.",
   "caption": "In motion.",
   "coauthors": [],
   "comments_count": 49,
@@ -29,7 +29,7 @@
   "offer_signal_in_caption": [],
   "page_status": "ok",
   "posted_at": "2026-09-17T08:41:26+00:00",
-  "runs": 2,
+  "runs": 5,
   "sources": [
     "embedded_json",
     "og_meta",
@@ -71,8 +71,8 @@
   ],
   "transcript": {
     "confidence": "incertain",
-    "reason": "no local speech-to-text model; Instagram exposes no captions",
-    "status": "unavailable"
+    "reason": "post has no public video to transcribe",
+    "status": "no_video"
   },
   "url": "https://www.instagram.com/p/DdYdIT7kXvM/",
   "visual": {

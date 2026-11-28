@@ -9,6 +9,11 @@
       "comments": 41,
       "date": "2026-11-28",
       "likes": 1393
+    },
+    {
+      "comments": 41,
+      "date": "2026-11-28",
+      "likes": 1398
     }
   ],
   "first_seen": "2026-11-28",
@@ -16,7 +21,7 @@
   "hashtags": [],
   "id": "Dfmw8ezEsgi",
   "last_seen": "2026-11-28",
-  "likes": 1393,
+  "likes": 1398,
   "links": {
     "link_hub": [],
     "other": [],
@@ -29,7 +34,7 @@
   "offer_signal_in_caption": [],
   "page_status": "ok",
   "posted_at": "2026-11-11T15:06:44+00:00",
-  "runs": 2,
+  "runs": 5,
   "sources": [
     "embedded_json",
     "og_meta",
@@ -64,9 +69,17 @@
     }
   ],
   "transcript": {
+    "audio_seconds": 0.0,
     "confidence": "incertain",
-    "reason": "no local speech-to-text model; Instagram exposes no captions",
-    "status": "unavailable"
+    "engine": "faster-whisper (local, no API)",
+    "flags": [],
+    "language": null,
+    "media_index": 2,
+    "model": "base",
+    "reason": "the file has no audio stream",
+    "segments": [],
+    "status": "no_audio",
+    "text": ""
   },
   "url": "https://www.instagram.com/p/Dfmw8ezEsgi/",
   "visual": {
