@@ -98,7 +98,12 @@ export function layoutLabel(payload: LabelPayload, widthMm: number, heightMm: nu
   const pad = Math.max(1, Math.min(widthMm, heightMm) * 0.04);
 
   if (payload.kind === "PAIR") {
-    const footer = 3.2;
+    // The full code is printed in clear text under the QR, in bold on two lines, so it can be read (or typed)
+    // when the QR is damaged. The two halves share one size: the largest that fits the longer one.
+    const half = Math.ceil(payload.code.length / 2);
+    const codeLines = [payload.code.slice(0, half), payload.code.slice(half)];
+    const codePt = fitSize(codeLines[0], true, widthMm - 2 * pad, 8, 4.5);
+    const footer = 2 * codePt * MM_PER_PT * 1.1 + 0.9;
     const qrSide = Math.min(heightMm - footer - pad, widthMm * 0.52);
     rects.push(...qrRects(payload.code, pad * 0.5, pad * 0.5, qrSide));
     const tx = pad * 0.5 + qrSide + 0.8;
@@ -136,9 +141,9 @@ export function layoutLabel(payload: LabelPayload, widthMm: number, heightMm: nu
       y += linePt * MM_PER_PT * 1.15;
       texts.push({ x: tx, y, sizePt: linePt, text: fit(sanitize(payload.styleCode), linePt, true, tw), bold: true });
     }
-    // Full code in clear text: the label stays usable if the QR is damaged.
-    const codePt = fitSize(payload.code, false, widthMm - 2 * pad, 5, 3.2);
-    texts.push({ x: pad, y: heightMm - 1, sizePt: codePt, text: payload.code, bold: false });
+    codeLines.forEach((line, i) => {
+      texts.push({ x: pad, y: heightMm - 0.8 - (1 - i) * codePt * MM_PER_PT * 1.1, sizePt: codePt, text: line, bold: true });
+    });
     return { widthMm, heightMm, rects, texts };
   }
 
@@ -168,9 +173,9 @@ export function layoutLabel(payload: LabelPayload, widthMm: number, heightMm: nu
   const lines = ["TEST", sanitize(payload.stationCode), sanitize(payload.printerName), `${widthMm} x ${heightMm} mm`];
   let y = pad;
   lines.forEach((line, i) => {
-    const pt = i === 0 ? 11 : 6;
+    const pt = i === 0 ? 11 : 7;
     y += pt * MM_PER_PT * 1.2;
-    texts.push({ x: tx, y, sizePt: pt, text: fit(line, pt, i === 0, tw), bold: i === 0 });
+    texts.push({ x: tx, y, sizePt: pt, text: fit(line, pt, true, tw), bold: true });
   });
   return { widthMm, heightMm, rects, texts };
 }
