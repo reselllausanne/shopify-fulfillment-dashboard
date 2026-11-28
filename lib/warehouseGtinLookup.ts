@@ -13,9 +13,10 @@ import type { CatalogCandidate } from "@/lib/warehouse/types";
  * key or a slow third party only skips that tier:
  *
  *   1. wider local tables (VariantMapping, STX/partner catalogs) — database, milliseconds;
- *   2. Barcodes.gg: a sneaker barcode catalogue, one call gives model + colourway + the size of THIS code;
- *   3. shop barcode (Shopify variant carrying that GTIN);
- *   4. KickDB search on the raw code (rarely indexed, kept because it costs one call);
+ *   2. shop barcode (Shopify variant carrying that GTIN);
+ *   3. KickDB search on the raw code (rarely indexed, kept because it costs one call);
+ *   4. Barcodes.gg: a sneaker barcode catalogue, one call gives model + colourway + the size of THIS code. Metered
+ *      (plan allowance), so it is the fallback when our tables, the shop and KickDB all miss;
  *   5. Google (SerpAPI) → official style code → KickDB search on that style → the variant whose barcode matches
  *      → else, for Nike, the brand page itself (one GTIN per size).
  *
@@ -233,9 +234,9 @@ export async function lookupGtinOnline(gtin: string, deps: Partial<LiveDeps> = {
   let onlineAnswered = 0;
   const tiers: [(g: string, deps: LiveDeps) => Promise<CatalogCandidate[]>, boolean][] = [
     [tierLocal, false],
-    [tierBarcodesGg, true],
     [tierShop, true],
     [tierKickdbRaw, true],
+    [tierBarcodesGg, true],
     [tierBrandPage, true],
   ];
   for (const [tier, online] of tiers) {

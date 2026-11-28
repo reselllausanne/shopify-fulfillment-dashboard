@@ -36,12 +36,24 @@ const ggHit = {
 };
 
 describe("lookupGtinOnline", () => {
-  it("Barcodes.gg answers model, colourway and the size of this exact code in one call", async () => {
+  it("Barcodes.gg answers model, colourway and the size of this exact code in one call, after the shop and KickDB miss", async () => {
     const kick = vi.fn(noKick);
-    const found = await lookupGtinOnline(GTIN, { localSources: noLocal, barcodesGg: async () => ggHit, kickdbSearch: kick as any });
+    const found = await lookupGtinOnline(GTIN, { localSources: noLocal, shopifyByGtin: noShop as any, barcodesGg: async () => ggHit, kickdbSearch: kick as any });
     expect(found).toHaveLength(1);
     expect(found[0]).toMatchObject({ source: "ONLINE", brand: "Jordan", name: "Air Jordan 1 Retro High OG", styleCode: "DZ5485-612", colorway: "Chicago", sizeUs: "9", sizeEu: "42.5", sizeLabel: "US 9", gtin: GTIN });
-    expect(kick).not.toHaveBeenCalled();
+    expect(kick).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not spend a Barcodes.gg request when KickDB already knows the code", async () => {
+    const gg = vi.fn(async () => ggHit);
+    const found = await lookupGtinOnline(GTIN, {
+      localSources: noLocal,
+      shopifyByGtin: noShop as any,
+      barcodesGg: gg,
+      kickdbSearch: (async () => ({ data: [kickProduct([{ size_us: "9", size_eu: "42.5", gtin: GTIN }])] })) as any,
+    });
+    expect(found[0]).toMatchObject({ source: "KICKDB" });
+    expect(gg).not.toHaveBeenCalled();
   });
 
   it("ignores a Barcodes.gg record without size, and a code they do not hold", async () => {
