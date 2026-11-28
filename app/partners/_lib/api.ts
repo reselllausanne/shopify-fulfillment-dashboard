@@ -12,10 +12,11 @@ import type {
   PartnerUnitRow,
   PartnerUnitStatus,
 } from "@/lib/warehouse/partnerView";
-import type { MarketRef, PartnerPricingLine, PartnerPricingMode, PartnerRequestRow } from "@/lib/warehouse/pricing";
+import type { MarketRef, PartnerPricingLine, PartnerPricingMode, PartnerRequestRow, PricingRuleRow } from "@/lib/warehouse/pricing";
 
 export type {
   MarketRef,
+  PricingRuleRow,
   PartnerPricingLine,
   PartnerPricingMode,
   PartnerItemGroup,
@@ -161,12 +162,15 @@ export const partnerApi = {
   /** Lowest price found for the same GTIN (read-only reference). */
   marketPrices: (itemIds: string[]) => request<Record<string, MarketRef>>(`prices/market${query({ itemIds: itemIds.join(",") })}`),
 
+  /** Automatic rules of the models shown. */
+  priceRules: (itemIds: string[]) => request<Record<string, PricingRuleRow>>(`prices/rules${query({ itemIds: itemIds.join(",") })}`),
+
   /** What the prices would become: nothing is written. */
   previewPrices: (input: { itemIds: string[]; mode: PartnerPricingMode; value: number | string }) =>
     request<{ lines: PartnerPricingLine[] }>("prices/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) }),
 
   /** Sets the depositor's own prices; the net is recomputed by the server from his agreement. */
-  applyPrices: (input: { itemIds: string[]; mode: PartnerPricingMode; value: number | string }) =>
+  applyPrices: (input: { itemIds: string[]; mode: PartnerPricingMode; value: number | string; floor?: number | string | null }) =>
     request<{ updated: number; units: number; lines: PartnerPricingLine[] }>("prices/apply", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

@@ -442,7 +442,9 @@ export type PartnerPricingMode =
   | "FIXED" // value = public price
   | "NET" // value = what he wants to receive; the public price is derived from the agreement
   | "PERCENT" // value = % change of the current public price (-5 = 5 % cheaper)
-  | "MARKET"; // value = % against the lowest market price (0 = same, -3 = 3 % under)
+  | "MARKET" // value = % against the lowest market price (0 = same, -3 = 3 % under)
+  | "UNDERCUT_CHF" // automatic: lowest market price minus value CHF, never under the floor
+  | "UNDERCUT_PCT"; // automatic: lowest market price minus value %, never under the floor
 
 export type MarketRef = { itemId: string; lowest: number; currency: string; offers: number; providerKey: string | null; observedAt: string | null };
 
@@ -489,7 +491,7 @@ export async function marketForItems(conn: WarehouseConn, itemIds: string[]): Pr
   return out;
 }
 
-export type PartnerPricingInput = { partnerId: string; itemIds: string[]; mode: PartnerPricingMode; value: number | string };
+export type PartnerPricingInput = { partnerId: string; itemIds: string[]; mode: PartnerPricingMode; value: number | string; /** Minimum price, required for the automatic modes. */ floor?: number | string | null };
 
 export type PartnerPricingLine = {
   itemId: string;
@@ -509,7 +511,7 @@ type Terms = Awaited<ReturnType<typeof agreementTermsTx>>;
 export function priceForMode(
   mode: PartnerPricingMode,
   value: number,
-  ctx: { current: number | null; market: number | null; terms: { commissionRate: number | null; fixedFee: number | null } | null }
+  ctx: { current: number | null; market: number | null; terms: { commissionRate: number | null; fixedFee: number | null } | null; floor?: number | null }
 ): { price: number | null; skipped: string | null } {
   const whole = (v: number) => Math.max(1, Math.round(v));
   let price: number | null = null;
@@ -526,16 +528,26 @@ export function priceForMode(
     if (ctx.market === null) return { price: null, skipped: "Aucun prix du marché trouvé" };
     price = whole(ctx.market * (1 + value / 100));
   }
+  else if (mode === "UNDERCUT_CHF" || mode === "UNDERCUT_PCT") {
+    if (ctx.market === null) return { price: null, skipped: "Aucun prix du marché trouvé" };
+    // To the nearest 5 centimes (Swiss rounding), and never under the minimum the depositor set.
+    const raw = mode === "UNDERCUT_CHF" ? ctx.market - value : ctx.market * (1 - value / 100);
+    price = Math.max(ctx.floor ?? 0, Math.round(raw * 20) / 20);
+  }
   if (price === null || !Number.isFinite(price) || price <= 0 || price > 1_000_000) return { price: null, skipped: "Prix invalide" };
   return { price, skipped: null };
 }
 
 async function planPartnerPricing(conn: WarehouseConn, input: PartnerPricingInput, terms: Terms) {
-  if (!["FIXED", "NET", "PERCENT", "MARKET"].includes(input.mode)) throw invalid("Méthode de prix inconnue.");
+  if (!["FIXED", "NET", "PERCENT", "MARKET", "UNDERCUT_CHF", "UNDERCUT_PCT"].includes(input.mode)) throw invalid("Méthode de prix inconnue.");
+  const auto = input.mode === "UNDERCUT_CHF" || input.mode === "UNDERCUT_PCT";
+  const floor = auto ? Number(String(input.floor ?? "").replace(",", ".")) : null;
+  if (auto && !(floor! > 0 && floor! <= 1_000_000)) throw invalid("Indiquez le prix minimum en dessous duquel vous ne descendez jamais.");
   const value = Number(String(input.value ?? "").replace(",", "."));
   if (!Number.isFinite(value)) throw invalid("Valeur invalide.");
-  if ((input.mode === "FIXED" || input.mode === "NET") && value <= 0) throw invalid("Le montant doit être supérieur à zéro.");
+  if ((input.mode === "FIXED" || input.mode === "NET" || auto) && value <= 0) throw invalid("Le montant doit être supérieur à zéro.");
   if ((input.mode === "PERCENT" || input.mode === "MARKET") && (value < -90 || value > 500)) throw invalid("Pourcentage hors limites.");
+  if (input.mode === "UNDERCUT_PCT" && value >= 100) throw invalid("Pourcentage hors limites.");
   const ids = [...new Set((input.itemIds ?? []).filter(Boolean))].slice(0, 300);
   if (ids.length === 0) throw invalid("Aucun modèle sélectionné.");
   const groups = await conn.$queryRaw<{ itemId: string; units: number; current: string | null }[]>(Prisma.sql`
@@ -547,7 +559,7 @@ async function planPartnerPricing(conn: WarehouseConn, input: PartnerPricingInpu
   const market = await marketForItems(conn, groups.map((g) => g.itemId));
   const lines: PartnerPricingLine[] = groups.map((g) => {
     const m = market[g.itemId]?.lowest ?? null;
-    const { price, skipped } = priceForMode(input.mode, value, { current: g.current === null ? null : Number(g.current), market: m, terms });
+    const { price, skipped } = priceForMode(input.mode, value, { current: g.current === null ? null : Number(g.current), market: m, terms, floor });
     const b = price === null ? null : computeBreakdown(price, terms);
     return {
       itemId: g.itemId,
@@ -560,7 +572,7 @@ async function planPartnerPricing(conn: WarehouseConn, input: PartnerPricingInpu
       skipped,
     };
   });
-  return { lines, value };
+  return { lines, value, floor };
 }
 
 /** What the new prices would be, without writing anything. */
@@ -573,7 +585,48 @@ export async function previewPartnerPricing(conn: WarehouseConn, input: PartnerP
   return { lines: (await planPartnerPricing(conn, input, terms)).lines };
 }
 
-/** Apply: every pair of the chosen variants owned by the partner gets the new validated price. */
+const isAuto = (mode: string) => mode === "UNDERCUT_CHF" || mode === "UNDERCUT_PCT";
+
+async function writePricesTx(tx: WarehouseTx, input: PartnerPricingInput, terms: Terms, plan: { lines: PartnerPricingLine[]; value: number }, ctx: ActorContext) {
+  const currency = terms?.currency ?? "CHF";
+  const fromMarket = input.mode === "MARKET" || isAuto(input.mode);
+  let updated = 0;
+  let units = 0;
+  for (const line of plan.lines) {
+    if (line.newPublicPrice === null) continue;
+    const breakdown = computeBreakdown(Number(line.newPublicPrice), terms);
+    const pairs = await tx.$queryRaw<PricedUnit[]>(Prisma.sql`
+      SELECT "id", "itemId", "ownerKind", "ownerPartnerId", "presence" FROM "WarehouseUnit"
+      WHERE "ownerPartnerId" = ${input.partnerId} AND "ownerKind" = 'PARTNER' AND "itemId" = ${line.itemId} AND "presence" <> 'OUT'
+      ORDER BY "id" FOR UPDATE`);
+    for (const unit of pairs) {
+      await insertPriceTx(
+        tx,
+        {
+          unit,
+          agreementId: terms?.id ?? null,
+          currency,
+          breakdown,
+          source: fromMarket ? "PARTNER_MARKET" : "PARTNER",
+          status: "VALIDATED",
+          basisAmount: fromMarket ? line.market : null,
+          basisCurrency: fromMarket ? "CHF" : null,
+          note: `Fixé par le déposant (${input.mode}${input.mode === "FIXED" ? "" : ` ${plan.value}`})`,
+        },
+        ctx
+      );
+    }
+    updated += 1;
+    units += pairs.length;
+  }
+  return { updated, units };
+}
+
+/**
+ * Apply: every pair of the chosen variants owned by the partner gets the new validated price.
+ * An automatic mode also keeps a rule (kept in line with the market later, see refreshAutoPrices); any
+ * hand-set or one-shot price cancels the rule of those variants: the last word is the depositor's.
+ */
 export async function applyPartnerPricing(
   db: WarehouseDb,
   input: PartnerPricingInput & { opKey: string },
@@ -581,39 +634,65 @@ export async function applyPartnerPricing(
 ): Promise<OperationResult<{ updated: number; units: number; lines: PartnerPricingLine[] }>> {
   return runOperation(db, { opKey: input.opKey, kind: "PRICE_PARTNER_SET", request: input, ctx }, async (tx) => {
     const terms = await agreementTermsTx(tx, input.partnerId);
-    const { lines, value } = await planPartnerPricing(tx, input, terms);
-    const currency = terms?.currency ?? "CHF";
-    let updated = 0;
-    let units = 0;
-    for (const line of lines) {
-      if (line.newPublicPrice === null) continue;
-      const breakdown = computeBreakdown(Number(line.newPublicPrice), terms);
-      const pairs = await tx.$queryRaw<PricedUnit[]>(Prisma.sql`
-        SELECT "id", "itemId", "ownerKind", "ownerPartnerId", "presence" FROM "WarehouseUnit"
-        WHERE "ownerPartnerId" = ${input.partnerId} AND "ownerKind" = 'PARTNER' AND "itemId" = ${line.itemId} AND "presence" <> 'OUT'
-        ORDER BY "id" FOR UPDATE`);
-      for (const unit of pairs) {
-        await insertPriceTx(
-          tx,
-          {
-            unit,
-            agreementId: terms?.id ?? null,
-            currency,
-            breakdown,
-            source: input.mode === "MARKET" ? "PARTNER_MARKET" : "PARTNER",
-            status: "VALIDATED",
-            basisAmount: input.mode === "MARKET" ? line.market : null,
-            basisCurrency: input.mode === "MARKET" ? "CHF" : null,
-            note: `Fixé par le déposant (${input.mode}${input.mode === "FIXED" ? "" : ` ${value}`})`,
-          },
-          ctx
-        );
+    const plan = await planPartnerPricing(tx, input, terms);
+    const ownedIds = plan.lines.map((l) => l.itemId);
+    if (ownedIds.length) {
+      if (isAuto(input.mode)) {
+        for (const itemId of ownedIds) {
+          await tx.$executeRaw(Prisma.sql`
+            INSERT INTO "WarehousePricingRule" ("id", "partnerId", "itemId", "mode", "amount", "floor", "lastAppliedAt")
+            VALUES (${randomUUID()}, ${input.partnerId}, ${itemId}, ${input.mode}, ${plan.value}, ${plan.floor}, now())
+            ON CONFLICT ("partnerId", "itemId") DO UPDATE SET "mode" = EXCLUDED."mode", "amount" = EXCLUDED."amount", "floor" = EXCLUDED."floor",
+              "lastAppliedAt" = now(), "updatedAt" = now()`);
+        }
+      } else {
+        await tx.$executeRaw(Prisma.sql`DELETE FROM "WarehousePricingRule" WHERE "partnerId" = ${input.partnerId} AND "itemId" IN (${Prisma.join(ownedIds)})`);
       }
-      updated += 1;
-      units += pairs.length;
     }
-    return { updated, units, lines };
+    const written = await writePricesTx(tx, input, terms, plan, ctx);
+    return { ...written, lines: plan.lines };
   });
+}
+
+export type PricingRuleRow = { itemId: string; mode: "UNDERCUT_CHF" | "UNDERCUT_PCT"; amount: string; floor: string };
+
+/** The automatic rules of a depositor, for the variants shown. */
+export async function listPricingRules(conn: WarehouseConn, partnerId: string, itemIds: string[]): Promise<Record<string, PricingRuleRow>> {
+  const ids = [...new Set(itemIds.filter(Boolean))].slice(0, 300);
+  if (ids.length === 0) return {};
+  const rows = await conn.$queryRaw<PricingRuleRow[]>(Prisma.sql`
+    SELECT "itemId", "mode", "amount"::text AS "amount", "floor"::text AS "floor" FROM "WarehousePricingRule"
+    WHERE "partnerId" = ${partnerId} AND "itemId" IN (${Prisma.join(ids)})`);
+  return Object.fromEntries(rows.map((r) => [r.itemId, r]));
+}
+
+const lastRefresh = new Map<string, number>();
+
+/**
+ * Keeps the automatic prices of a depositor in line with the market: each rule is recomputed from the current
+ * lowest price, and a price is only rewritten when it actually changes (no history noise). Called when the
+ * depositor opens his prices; throttled per partner. `force` skips the throttle (tests, a scheduled job).
+ */
+export async function refreshAutoPrices(db: WarehouseDb, partnerId: string, opts: { force?: boolean } = {}): Promise<{ changed: number }> {
+  const now = Date.now();
+  if (!opts.force && now - (lastRefresh.get(partnerId) ?? 0) < 120_000) return { changed: 0 };
+  lastRefresh.set(partnerId, now);
+  const rules = await db.$queryRaw<{ itemId: string; mode: PartnerPricingMode; amount: string; floor: string }[]>(Prisma.sql`
+    SELECT "itemId", "mode", "amount"::text AS "amount", "floor"::text AS "floor" FROM "WarehousePricingRule" WHERE "partnerId" = ${partnerId}`);
+  let changed = 0;
+  for (const rule of rules) {
+    const input: PartnerPricingInput = { partnerId, itemIds: [rule.itemId], mode: rule.mode, value: rule.amount, floor: rule.floor };
+    await withTx(db, async (tx) => {
+      const terms = await agreementTermsTx(tx, partnerId);
+      const plan = await planPartnerPricing(tx, input, terms);
+      const line = plan.lines[0];
+      if (!line || line.newPublicPrice === null || (line.currentPublicPrice !== null && Number(line.currentPublicPrice) === Number(line.newPublicPrice))) return;
+      await writePricesTx(tx, input, terms, plan, { role: "system", operatorId: null, stationId: null });
+      await tx.$executeRaw(Prisma.sql`UPDATE "WarehousePricingRule" SET "lastAppliedAt" = now() WHERE "partnerId" = ${partnerId} AND "itemId" = ${rule.itemId}`);
+      changed += 1;
+    }).catch(() => undefined);
+  }
+  return { changed };
 }
 
 // ───────────────────────────── Partner requests ─────────────────────────────

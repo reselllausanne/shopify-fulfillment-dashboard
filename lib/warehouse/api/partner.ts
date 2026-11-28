@@ -64,17 +64,24 @@ const routes: PartnerRoute[] = [
       if (ids.length === 0) return {};
       const owned = await c.db.$queryRaw<{ itemId: string }[]>`
         SELECT DISTINCT "itemId" FROM "WarehouseUnit" WHERE "ownerPartnerId" = ${c.partnerId} AND "ownerKind" = 'PARTNER' AND "itemId" = ANY(${ids}::text[])`;
+      // Automatic prices follow the market: recomputed when the depositor looks at his prices.
+      await pricing.refreshAutoPrices(c.db, c.partnerId).catch(() => undefined);
       return pricing.marketForItems(c.db, owned.map((o) => o.itemId));
     },
   },
-  { method: "POST", path: "prices/preview", handler: (c) => pricing.previewPartnerPricing(c.db, { partnerId: c.partnerId, itemIds: list(c.body.itemIds), mode: c.body.mode, value: c.body.value }) },
+  {
+    method: "GET",
+    path: "prices/rules",
+    handler: (c) => pricing.listPricingRules(c.db, c.partnerId, (str(c.query.get("itemIds")) ?? "").split(",").filter(Boolean)),
+  },
+  { method: "POST", path: "prices/preview", handler: (c) => pricing.previewPartnerPricing(c.db, { partnerId: c.partnerId, itemIds: list(c.body.itemIds), mode: c.body.mode, value: c.body.value, floor: c.body.floor }) },
   {
     method: "POST",
     path: "prices/apply",
     handler: (c) =>
       pricing.applyPartnerPricing(
         c.db,
-        { opKey: reqStr(c.body.opKey, "Clé d'action"), partnerId: c.partnerId, itemIds: list(c.body.itemIds), mode: c.body.mode, value: c.body.value },
+        { opKey: reqStr(c.body.opKey, "Clé d'action"), partnerId: c.partnerId, itemIds: list(c.body.itemIds), mode: c.body.mode, value: c.body.value, floor: c.body.floor },
         { role: "system", operatorId: null, stationId: null }
       ),
   },

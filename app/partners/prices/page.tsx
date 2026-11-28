@@ -15,7 +15,7 @@ import { SkeletonRows } from "../_components/Skeleton";
 import { Chip } from "../_components/StatusChip";
 import { StockModuleGate } from "../_components/StockModuleGate";
 import { HAIRLINE, INPUT, TABLE_HEAD, TEXT, TEXT_FAINT, TEXT_MUTED, cx } from "../_components/ui";
-import { errorMessage, partnerApi, type MarketRef, type PartnerItemGroup, type PartnerPricingLine, type PartnerPricingMode } from "../_lib/api";
+import { errorMessage, partnerApi, type MarketRef, type PartnerItemGroup, type PricingRuleRow } from "../_lib/api";
 import { formatCount, pairs, productTitle } from "../_lib/format";
 import { NO_PRICE_LABEL } from "../_lib/labels";
 import { usePartnerPortal } from "../_lib/portal";
@@ -31,46 +31,117 @@ const CHANNELS = [
   { id: "decathlon", name: "Decathlon" },
 ];
 
-const MODES: { id: PartnerPricingMode; label: string; unit: string; hint: string; initial: string }[] = [
-  { id: "MARKET", label: "M'aligner sur le marché", unit: "%", hint: "0 = au prix le plus bas trouvé ; -3 = 3 % moins cher ; 5 = 5 % plus cher.", initial: "0" },
-  { id: "PERCENT", label: "Baisser / monter de…", unit: "%", hint: "-10 = 10 % moins cher que votre prix actuel.", initial: "-10" },
-  { id: "FIXED", label: "Prix public fixe", unit: "CHF", hint: "Le même prix public pour tous les modèles choisis.", initial: "" },
-  { id: "NET", label: "Net que je veux recevoir", unit: "CHF", hint: "Le prix public est calculé pour que vous receviez ce montant.", initial: "" },
-];
-
 const sourceLabel = (key: string | null) => (key && /^stx/i.test(key) ? "StockX" : "fournisseurs");
 
-/** One price field per row: type a public price, press Entrée. The net is recomputed by the server. */
-function PriceInput({ group, disabled, onSave }: { group: PartnerItemGroup; disabled: boolean; onSave: (itemId: string, value: string) => void }) {
-  const current = group.minPublicPrice && group.minPublicPrice === group.maxPublicPrice ? Number(group.minPublicPrice).toFixed(2) : "";
-  const [text, setText] = useState(current);
-  useEffect(() => setText(current), [current]);
-  const commit = () => {
-    const v = text.trim().replace(",", ".");
-    if (!v || v === current || !(Number(v) > 0)) return setText(current);
-    onSave(group.itemId, v);
+type LineMode = "FIXED" | "UNDERCUT_CHF" | "UNDERCUT_PCT";
+const LINE_MODES: { id: LineMode; label: string }[] = [
+  { id: "FIXED", label: "Mon prix" },
+  { id: "UNDERCUT_CHF", label: "Moins cher de CHF" },
+  { id: "UNDERCUT_PCT", label: "Moins cher de %" },
+];
+
+/**
+ * The whole pricing of a model on ONE line: either my own price, or "stay X CHF / X % under the lowest market
+ * price, never below my minimum". It saves by itself (Entrée, or leaving the line): no preview, no apply step.
+ * The automatic prices then follow the market whenever the depositor opens this page.
+ */
+function PriceLine({
+  itemIds,
+  rule,
+  currentPrice,
+  disabled,
+  onSave,
+  bulk,
+}: {
+  itemIds: string[];
+  rule: PricingRuleRow | undefined;
+  currentPrice: string | null;
+  disabled: boolean;
+  onSave: (itemIds: string[], mode: LineMode, value: string, floor: string) => void;
+  bulk?: boolean;
+}) {
+  const initial = rule ? { mode: rule.mode as LineMode, value: Number(rule.amount).toString(), floor: Number(rule.floor).toString() } : { mode: "FIXED" as LineMode, value: currentPrice ? Number(currentPrice).toFixed(2) : "", floor: "" };
+  const [mode, setMode] = useState<LineMode>(initial.mode);
+  const [value, setValue] = useState(initial.value);
+  const [floor, setFloor] = useState(initial.floor);
+  const key = `${initial.mode}|${initial.value}|${initial.floor}`;
+  useEffect(() => {
+    setMode(initial.mode);
+    setValue(initial.value);
+    setFloor(initial.floor);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+
+  const valid = Number(value.replace(",", ".")) > 0 && (mode === "FIXED" || Number(floor.replace(",", ".")) > 0);
+  const changed = mode !== initial.mode || value !== initial.value || floor !== initial.floor;
+  const save = () => {
+    if (!valid || !changed || disabled) return;
+    onSave(itemIds, mode, value.trim().replace(",", "."), floor.trim().replace(",", "."));
   };
+  const auto = mode !== "FIXED";
   return (
-    <input
-      inputMode="decimal"
-      value={text}
-      disabled={disabled}
-      placeholder={group.minPublicPrice ? `${Number(group.minPublicPrice).toFixed(0)}–${Number(group.maxPublicPrice).toFixed(0)}` : "Prix"}
-      aria-label={`Prix public, ${productTitle(group.itemBrand, group.itemName)}, pointure ${group.itemSizeLabel ?? ""}`}
-      onChange={(e) => setText(e.target.value)}
-      onBlur={commit}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-        if (e.key === "Escape") setText(current);
+    <div
+      className="flex flex-nowrap items-center justify-end gap-2"
+      onBlur={(e) => {
+        // Save when the focus leaves the whole line (not when moving between its fields).
+        if (!bulk && !e.currentTarget.contains(e.relatedTarget as Node | null)) save();
       }}
-      className={cx(INPUT, "w-28 text-right tabular-nums")}
-    />
+      onKeyDown={(e) => {
+        if (e.key === "Enter") save();
+      }}
+    >
+      <select
+        value={mode}
+        disabled={disabled}
+        aria-label="Méthode de prix"
+        onChange={(e) => {
+          const next = e.target.value as LineMode;
+          setMode(next);
+          if (next === "FIXED" && mode !== "FIXED") setValue(currentPrice ? Number(currentPrice).toFixed(2) : "");
+          if (next !== "FIXED" && mode === "FIXED") setValue(next === "UNDERCUT_CHF" ? "1" : "2");
+        }}
+        className={cx(INPUT, "w-44 shrink-0")}
+      >
+        {LINE_MODES.map((m) => (
+          <option key={m.id} value={m.id}>
+            {m.label}
+          </option>
+        ))}
+      </select>
+      <input
+        inputMode="decimal"
+        value={value}
+        disabled={disabled}
+        placeholder={auto ? "Écart" : "Prix"}
+        aria-label={auto ? "Écart avec le prix le plus bas" : "Prix public"}
+        onChange={(e) => setValue(e.target.value)}
+        className={cx(INPUT, "w-24 shrink-0 text-right tabular-nums")}
+      />
+      {auto ? (
+        <input
+          inputMode="decimal"
+          value={floor}
+          disabled={disabled}
+          placeholder="Prix min"
+          aria-label="Prix minimum : je ne descends jamais en dessous"
+          title="Prix minimum : je ne descends jamais en dessous"
+          onChange={(e) => setFloor(e.target.value)}
+          className={cx(INPUT, "w-24 shrink-0 text-right tabular-nums")}
+        />
+      ) : null}
+      {bulk ? (
+        <Button size="sm" variant="primary" disabled={!valid || disabled} onClick={save}>
+          Appliquer
+        </Button>
+      ) : null}
+    </div>
   );
 }
 
 function PriceTable({
   groups,
   market,
+  rules,
   selected,
   onToggle,
   onToggleAll,
@@ -79,10 +150,11 @@ function PriceTable({
 }: {
   groups: PartnerItemGroup[];
   market: Record<string, MarketRef>;
+  rules: Record<string, PricingRuleRow>;
   selected: Set<string>;
   onToggle: (itemId: string) => void;
   onToggleAll: () => void;
-  onSave: (itemId: string, value: string) => void;
+  onSave: (itemIds: string[], mode: LineMode, value: string, floor: string) => void;
   saving: boolean;
 }) {
   const all = groups.length > 0 && groups.every((g) => selected.has(g.itemId));
@@ -96,16 +168,17 @@ function PriceTable({
               <input type="checkbox" checked={all} onChange={onToggleAll} aria-label="Tout sélectionner" className="h-4 w-4" />
             </th>
             <th scope="col" className={TABLE_HEAD}>Modèle</th>
-            <th scope="col" className={TABLE_HEAD}>Pointure</th>
             <th scope="col" className={cx(TABLE_HEAD, "text-right")}>Paires</th>
-            <th scope="col" className={cx(TABLE_HEAD, "text-right")}>Marché (le moins cher)</th>
-            <th scope="col" className={cx(TABLE_HEAD, "text-right")}>Votre prix public</th>
-            <th scope="col" className={cx(TABLE_HEAD, "text-right")}>Net pour vous</th>
+            <th scope="col" className={cx(TABLE_HEAD, "text-right")}>Prix le plus bas</th>
+            <th scope="col" className={cx(TABLE_HEAD, "text-right")}>Mon prix</th>
+            <th scope="col" className={cx(TABLE_HEAD, "text-right")}>Prix affiché</th>
+            <th scope="col" className={cx(TABLE_HEAD, "text-right")}>Net pour moi</th>
           </tr>
         </thead>
         <tbody>
           {groups.map((group) => {
             const m = market[group.itemId];
+            const single = group.minPublicPrice && group.minPublicPrice === group.maxPublicPrice ? group.minPublicPrice : null;
             return (
               <tr key={group.itemId} className={cx("border-b last:border-b-0", HAIRLINE, selected.has(group.itemId) && "bg-[#E6F9EB]/50 dark:bg-[#02C73A]/5")}>
                 <td className="px-4 py-2.5">
@@ -115,12 +188,13 @@ function PriceTable({
                   <div className="flex items-center gap-3">
                     <ProductThumb src={group.itemImageUrl} />
                     <div className="min-w-0">
-                      <div className={cx("max-w-[260px] truncate font-medium", TEXT)}>{productTitle(group.itemBrand, group.itemName)}</div>
-                      <div className={cx("text-xs", TEXT_FAINT)}>{group.itemStyleCode ?? "Référence fabricant non renseignée"}</div>
+                      <div className={cx("max-w-[240px] truncate font-medium", TEXT)}>{productTitle(group.itemBrand, group.itemName)}</div>
+                      <div className={cx("text-xs", TEXT_FAINT)}>
+                        {group.itemStyleCode ?? "—"} · EU {group.itemSizeLabel?.replace(/^EU\s*/i, "") ?? "—"}
+                      </div>
                     </div>
                   </div>
                 </td>
-                <td className={cx("whitespace-nowrap px-4 py-2.5 tabular-nums", TEXT)}>{group.itemSizeLabel ?? "—"}</td>
                 <td className={cx("px-4 py-2.5 text-right tabular-nums", TEXT)}>{formatCount(group.quantity)}</td>
                 <td className="px-4 py-2.5 text-right">
                   {m ? (
@@ -134,8 +208,11 @@ function PriceTable({
                     <span className={cx("text-xs", TEXT_FAINT)}>Aucun prix trouvé</span>
                   )}
                 </td>
-                <td className="px-4 py-2.5 text-right">
-                  <PriceInput group={group} disabled={saving} onSave={onSave} />
+                <td className="px-4 py-2.5">
+                  <PriceLine itemIds={[group.itemId]} rule={rules[group.itemId]} currentPrice={single} disabled={saving} onSave={onSave} />
+                </td>
+                <td className={cx("px-4 py-2.5 text-right font-semibold", TEXT)}>
+                  <MoneyRange min={group.minPublicPrice} max={group.maxPublicPrice} currency={group.currency} emptyHint={NO_PRICE_LABEL} className="items-end" />
                 </td>
                 <td className="px-4 py-2.5 text-right font-semibold text-[#017723] dark:text-[#5BE584]">
                   <MoneyRange min={group.minSellerNet} max={group.maxSellerNet} currency={group.currency} emptyHint={group.minPublicPrice ? "Net à préciser" : NO_PRICE_LABEL} className="items-end" />
@@ -146,127 +223,6 @@ function PriceTable({
         </tbody>
       </table>
     </div>
-  );
-}
-
-/** Bulk bar: choose a method for the selected models, look at the result, apply. */
-function BulkPricing({
-  groups,
-  selected,
-  onClear,
-  onDone,
-}: {
-  groups: PartnerItemGroup[];
-  selected: Set<string>;
-  onClear: () => void;
-  onDone: (message: string) => void;
-}) {
-  const [mode, setMode] = useState<PartnerPricingMode>("MARKET");
-  const [value, setValue] = useState("0");
-  const [lines, setLines] = useState<PartnerPricingLine[] | null>(null);
-  const [busy, setBusy] = useState<"preview" | "apply" | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const def = MODES.find((m) => m.id === mode)!;
-  const ids = [...selected];
-  const byId = new Map(groups.map((g) => [g.itemId, g]));
-
-  // Any change of selection or method invalidates the shown result.
-  useEffect(() => setLines(null), [mode, value, selected]);
-
-  const run = async (kind: "preview" | "apply") => {
-    setBusy(kind);
-    setError(null);
-    try {
-      if (kind === "preview") setLines((await partnerApi.previewPrices({ itemIds: ids, mode, value })).lines);
-      else {
-        const r = await partnerApi.applyPrices({ itemIds: ids, mode, value });
-        onDone(`${r.updated} modèle${r.updated > 1 ? "s" : ""} mis à jour (${pairs(r.units)}).${r.lines.some((l) => l.skipped) ? ` ${r.lines.filter((l) => l.skipped).length} ignoré(s).` : ""}`);
-      }
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(null);
-    }
-  };
-  const ok = lines?.filter((l) => !l.skipped).length ?? 0;
-
-  return (
-    <Card as="section" aria-label="Modifier les prix sélectionnés">
-      <div className="flex flex-wrap items-end gap-3">
-        <div className={cx("text-sm font-semibold", TEXT)}>{selected.size} modèle{selected.size > 1 ? "s" : ""} sélectionné{selected.size > 1 ? "s" : ""}</div>
-        <label className="flex flex-col gap-1 text-xs">
-          <span className={TEXT_MUTED}>Méthode</span>
-          <select
-            value={mode}
-            onChange={(e) => {
-              const next = MODES.find((m) => m.id === e.target.value)!;
-              setMode(next.id);
-              setValue(next.initial);
-            }}
-            className={cx(INPUT, "min-w-[220px]")}
-          >
-            {MODES.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="flex flex-col gap-1 text-xs">
-          <span className={TEXT_MUTED}>{def.unit === "%" ? "Écart (%)" : "Montant (CHF)"}</span>
-          <input inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} className={cx(INPUT, "w-28 text-right tabular-nums")} />
-        </label>
-        <Button onClick={() => void run("preview")} busy={busy === "preview"} disabled={!value.trim()}>
-          Voir le résultat
-        </Button>
-        <Button variant="primary" onClick={() => void run("apply")} busy={busy === "apply"} disabled={!lines || ok === 0}>
-          Appliquer à {ok || selected.size}
-        </Button>
-        <Button variant="ghost" onClick={onClear}>
-          Désélectionner
-        </Button>
-      </div>
-      <p className={cx("mt-2 text-xs", TEXT_MUTED)}>{def.hint}</p>
-      {error ? <Notice tone="error" className="mt-3">{error}</Notice> : null}
-      {lines ? (
-        <div className="mt-3 overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr>
-                <th className={TABLE_HEAD}>Modèle</th>
-                <th className={cx(TABLE_HEAD, "text-right")}>Avant</th>
-                <th className={cx(TABLE_HEAD, "text-right")}>Marché</th>
-                <th className={cx(TABLE_HEAD, "text-right")}>Nouveau prix</th>
-                <th className={cx(TABLE_HEAD, "text-right")}>Net pour vous</th>
-              </tr>
-            </thead>
-            <tbody>
-              {lines.map((l) => {
-                const g = byId.get(l.itemId);
-                return (
-                  <tr key={l.itemId} className={cx("border-b last:border-b-0", HAIRLINE)}>
-                    <td className={cx("px-4 py-2", TEXT)}>
-                      {g ? `${productTitle(g.itemBrand, g.itemName)} · ${g.itemSizeLabel ?? "—"}` : l.itemId}
-                      <span className={cx("ml-2 text-xs", TEXT_FAINT)}>{pairs(l.units)}</span>
-                    </td>
-                    <td className="px-4 py-2 text-right"><Money amount={l.currentPublicPrice} currency="CHF" /></td>
-                    <td className="px-4 py-2 text-right"><Money amount={l.market === null ? null : l.market.toFixed(2)} currency="CHF" /></td>
-                    {l.skipped ? (
-                      <td colSpan={2} className={cx("px-4 py-2 text-right text-xs", TEXT_FAINT)}>Inchangé : {l.skipped}</td>
-                    ) : (
-                      <>
-                        <td className={cx("px-4 py-2 text-right font-semibold", TEXT)}><Money amount={l.newPublicPrice} currency="CHF" /></td>
-                        <td className="px-4 py-2 text-right font-semibold text-[#017723] dark:text-[#5BE584]"><Money amount={l.newSellerNet} currency="CHF" emptyHint="Net à préciser" /></td>
-                      </>
-                    )}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      ) : null}
-    </Card>
   );
 }
 
@@ -325,6 +281,7 @@ function PricesScreen() {
   const [reloadTick, setReloadTick] = useState(0);
   const requestSeq = useRef(0);
   const [market, setMarket] = useState<Record<string, MarketRef>>({});
+  const [rules, setRules] = useState<Record<string, PricingRuleRow>>({});
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [saving, setSaving] = useState(false);
   const [flash, setFlash] = useState<string | null>(null);
@@ -364,33 +321,38 @@ function PricesScreen() {
     }
   }, [search, groups.length]);
 
-  // Market reference for the models on screen (read-only, from our own tables).
+  // Market reference + automatic rules for the models on screen. Asking for the market also brings the automatic
+  // prices up to date, so the rules are read after it.
   useEffect(() => {
     const ids = groups.map((g) => g.itemId);
     if (ids.length === 0) return;
     let live = true;
-    partnerApi
-      .marketPrices(ids)
-      .then((m) => live && setMarket((prev) => ({ ...prev, ...m })))
-      .catch(() => undefined);
+    (async () => {
+      const m = await partnerApi.marketPrices(ids).catch(() => ({}) as Record<string, MarketRef>);
+      const r = await partnerApi.priceRules(ids).catch(() => ({}) as Record<string, PricingRuleRow>);
+      if (!live) return;
+      setMarket((prev) => ({ ...prev, ...m }));
+      setRules((prev) => ({ ...Object.fromEntries(Object.entries(prev).filter(([id]) => !ids.includes(id))), ...r }));
+    })();
     return () => {
       live = false;
     };
   }, [groups]);
 
-  const afterChange = (message: string) => {
-    setFlash(message);
-    setSelected(new Set());
-    setReloadTick((t) => t + 1);
-    refreshSummary();
-  };
-
-  const saveOne = async (itemId: string, value: string) => {
+  const saveLine = async (itemIds: string[], mode: LineMode, value: string, floor: string) => {
     setSaving(true);
     setError(null);
     try {
-      const r = await partnerApi.applyPrices({ itemIds: [itemId], mode: "FIXED", value });
-      setFlash(`Prix enregistré (${pairs(r.units)}).`);
+      const r = await partnerApi.applyPrices({ itemIds, mode, value, floor: mode === "FIXED" ? undefined : floor });
+      const skipped = r.lines.filter((l) => l.skipped);
+      setFlash(
+        r.updated > 0
+          ? `Enregistré : ${r.updated} modèle${r.updated > 1 ? "s" : ""}${skipped.length ? ` (${skipped.length} sans prix du marché, inchangé${skipped.length > 1 ? "s" : ""})` : ""}.`
+          : skipped[0]
+            ? `Inchangé : ${skipped[0].skipped}.`
+            : "Rien à modifier."
+      );
+      setSelected(new Set());
       setReloadTick((t) => t + 1);
       refreshSummary();
     } catch (err) {
@@ -416,9 +378,9 @@ function PricesScreen() {
       <PageHeader title="Mes prix" description="Vous fixez le prix public de vos paires ; ce qui vous revient est recalculé tout de suite." />
 
       <Notice tone="info" title="Comment ça marche">
-        Tapez un prix public dans la ligne d'un modèle, puis Entrée. Pour plusieurs modèles à la fois, cochez-les : vous pouvez{" "}
-        <strong className="font-semibold">vous aligner sur le prix le plus bas du marché</strong>, baisser ou monter de quelques %, fixer un prix, ou
-        indiquer le <strong className="font-semibold">net que vous voulez recevoir</strong>. Le net tient compte de la commission et des frais de votre accord de dépôt.
+        Sur chaque ligne : soit <strong className="font-semibold">votre prix</strong>, soit un prix <strong className="font-semibold">automatiquement moins cher</strong> que
+        le plus bas du marché (de X CHF ou X %), avec un <strong className="font-semibold">prix minimum</strong> sous lequel vous ne descendez jamais. Entrée pour enregistrer ; le net
+        est recalculé avec la commission de votre accord. Cochez plusieurs modèles pour leur donner la même règle.
       </Notice>
       {flash ? (
         <Notice tone="success" action={<Button size="sm" variant="ghost" onClick={() => setFlash(null)}>Fermer</Button>}>
@@ -464,7 +426,19 @@ function PricesScreen() {
         </div>
       ) : null}
 
-      {selected.size > 0 ? <BulkPricing groups={groups} selected={selected} onClear={() => setSelected(new Set())} onDone={afterChange} /> : null}
+      {selected.size > 0 ? (
+        <Card as="section" aria-label="Modifier les modèles cochés">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className={cx("text-sm font-semibold", TEXT)}>
+              {selected.size} modèle{selected.size > 1 ? "s" : ""} coché{selected.size > 1 ? "s" : ""}
+            </span>
+            <PriceLine bulk itemIds={[...selected]} rule={undefined} currentPrice={null} disabled={saving} onSave={(ids, m, v, f) => void saveLine(ids, m, v, f)} />
+            <Button variant="ghost" onClick={() => setSelected(new Set())}>
+              Décocher
+            </Button>
+          </div>
+        </Card>
+      ) : null}
 
       <Card as="section" flush aria-labelledby="price-list">
         <div className={cx("flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 sm:px-5", HAIRLINE)}>
@@ -517,7 +491,7 @@ function PricesScreen() {
           )
         ) : (
           <div className={cx("transition-opacity", stale && "opacity-60")} aria-busy={stale || undefined}>
-            <PriceTable groups={groups} market={market} selected={selected} onToggle={toggle} onToggleAll={toggleAll} onSave={(id, v) => void saveOne(id, v)} saving={saving} />
+            <PriceTable groups={groups} market={market} rules={rules} selected={selected} onToggle={toggle} onToggleAll={toggleAll} onSave={(ids, m, v, f) => void saveLine(ids, m, v, f)} saving={saving} />
           </div>
         )}
 

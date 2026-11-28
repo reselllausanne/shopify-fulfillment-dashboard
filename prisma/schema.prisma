@@ -4401,6 +4401,23 @@ model WarehouseUnitPrice {
   @@schema("public")
 }
 
+/// Depositor's automatic price for one variant: stay below the lowest market price, never under `floor`.
+model WarehousePricingRule {
+  id            String    @id @default(uuid())
+  partnerId     String
+  itemId        String
+  /// UNDERCUT_CHF | UNDERCUT_PCT
+  mode          String
+  amount        Decimal   @db.Decimal(10, 2)
+  floor         Decimal   @db.Decimal(10, 2)
+  lastAppliedAt DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @default(now()) @updatedAt
+
+  @@unique([partnerId, itemId])
+  @@schema("public")
+}
+
 /// Partner → team request (price change, discrepancy). Handled by an admin.
 model WarehousePartnerRequest {
   id                   String    @id @default(uuid())

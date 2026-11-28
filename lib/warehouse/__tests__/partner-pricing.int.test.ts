@@ -84,6 +84,43 @@ d("the depositor sets his own prices", () => {
     }
   });
 
+  it("automatic undercut: CHF or %, rounded to 5 centimes, never under the minimum", async () => {
+    const w = await makeWorld();
+    const item = await setup(w, 1);
+    const gtin = await gtinOf(w, item.id);
+    await offer(w, gtin, 130.65);
+    const pr = () => pricing.listPartnerPrices(w.db, { partnerId: w.partner.id }).then((r) => r.items[0].publicPrice);
+    const auto = (mode: "UNDERCUT_CHF" | "UNDERCUT_PCT", value: number, floor: number | null) =>
+      pricing.applyPartnerPricing(w.db, { opKey: op("pp"), ...base(w, item.id, mode, value), floor }, sys);
+
+    await expect(auto("UNDERCUT_CHF", 1, null)).rejects.toThrow(/minimum/);
+    await auto("UNDERCUT_CHF", 1, 100);
+    expect(await pr()).toBe("129.65");
+    await auto("UNDERCUT_PCT", 5, 100);
+    expect(await pr()).toBe("124.10"); // 130.65 x 0.95 = 124.1175, to the nearest 5 centimes
+  });
+
+  it("the minimum wins: a rival at CHF 90 never drags the price below 110; a market move is followed once, without noise", async () => {
+    const w = await makeWorld();
+    const item = await setup(w, 1);
+    const gtin = await gtinOf(w, item.id);
+    await offer(w, gtin, 150);
+    await pricing.applyPartnerPricing(w.db, { opKey: op("pp"), ...base(w, item.id, "UNDERCUT_CHF", 1), floor: 110 }, sys);
+    const price = async () => (await pricing.listPartnerPrices(w.db, { partnerId: w.partner.id })).items[0].publicPrice;
+    expect(await price()).toBe("149.00");
+    expect((await pricing.listPricingRules(w.db, w.partner.id, [item.id]))[item.id]).toMatchObject({ mode: "UNDERCUT_CHF", amount: "1.00", floor: "110.00" });
+
+    await offer(w, gtin, 90); // a rival far below
+    expect(await pricing.refreshAutoPrices(w.db, w.partner.id, { force: true })).toEqual({ changed: 1 });
+    expect(await price()).toBe("110.00");
+    expect(await pricing.refreshAutoPrices(w.db, w.partner.id, { force: true })).toEqual({ changed: 0 }); // already there: nothing rewritten
+
+    await pricing.applyPartnerPricing(w.db, { opKey: op("pp"), ...base(w, item.id, "FIXED", 140) }, sys);
+    expect(await pricing.listPricingRules(w.db, w.partner.id, [item.id])).toEqual({});
+    expect(await pricing.refreshAutoPrices(w.db, w.partner.id, { force: true })).toEqual({ changed: 0 });
+    expect(await price()).toBe("140.00");
+  });
+
   it("a partner never prices pairs he does not own, and the same action key is applied once", async () => {
     const w = await makeWorld();
     const item = await setup(w, 1);
