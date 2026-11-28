@@ -37,8 +37,8 @@ type LineMode = "FIXED" | "NET" | "UNDERCUT_CHF" | "UNDERCUT_PCT";
 const LINE_MODES: { id: LineMode; label: string }[] = [
   { id: "FIXED", label: "Mon prix public" },
   { id: "NET", label: "Je veux recevoir" },
-  { id: "UNDERCUT_CHF", label: "Moins cher de CHF" },
-  { id: "UNDERCUT_PCT", label: "Moins cher de %" },
+  { id: "UNDERCUT_CHF", label: "Auto : sous le plus bas (CHF)" },
+  { id: "UNDERCUT_PCT", label: "Auto : sous le plus bas (%)" },
 ];
 
 /**
@@ -104,7 +104,7 @@ function PriceLine({
           if (isAutoNext && !wasAuto) setValue(next === "UNDERCUT_CHF" ? "1" : "2");
           if (next === "NET" && mode === "FIXED") setValue("");
         }}
-        className={cx(INPUT, "w-44 shrink-0")}
+        className={cx(INPUT, "w-56 shrink-0")}
       >
         {LINE_MODES.map((m) => (
           <option key={m.id} value={m.id}>
@@ -116,8 +116,8 @@ function PriceLine({
         inputMode="decimal"
         value={value}
         disabled={disabled}
-        placeholder={auto ? "Écart" : mode === "NET" ? "Net" : "Prix"}
-        aria-label={auto ? "Écart avec le prix le plus bas" : mode === "NET" ? "Montant que je veux recevoir" : "Prix public"}
+        placeholder={auto ? (mode === "UNDERCUT_PCT" ? "− %" : "− CHF") : mode === "NET" ? "Net" : "Prix"}
+        aria-label={auto ? "Écart sous le prix le plus bas" : mode === "NET" ? "Montant que je veux recevoir" : "Prix public"}
         onChange={(e) => setValue(e.target.value)}
         className={cx(INPUT, "w-24 shrink-0 text-right tabular-nums")}
       />
@@ -164,7 +164,7 @@ function PriceTable({
   const all = groups.length > 0 && groups.every((g) => selected.has(g.itemId));
   return (
     <div className="overflow-x-auto">
-      <table className="w-full border-collapse text-sm">
+      <table className="w-full min-w-[1000px] border-collapse text-sm">
         <caption className="sr-only">Vos prix par modèle et pointure</caption>
         <thead>
           <tr>
@@ -200,7 +200,7 @@ function PriceTable({
                   </div>
                 </td>
                 <td className={cx("px-4 py-2.5 text-right tabular-nums", TEXT)}>{formatCount(group.quantity)}</td>
-                <td className="px-4 py-2.5 text-right">
+                <td className="whitespace-nowrap px-4 py-2.5 text-right">
                   {m ? (
                     <>
                       <Money amount={m.lowest.toFixed(2)} currency={m.currency} className={cx("font-medium", TEXT)} />
@@ -212,7 +212,7 @@ function PriceTable({
                     <span className={cx("text-xs", TEXT_FAINT)}>Aucun prix trouvé</span>
                   )}
                 </td>
-                <td className="px-4 py-2.5">
+                <td className="min-w-[480px] px-4 py-2.5">
                   <PriceLine itemIds={[group.itemId]} rule={rules[group.itemId]} currentPrice={single} disabled={saving} onSave={onSave} />
                 </td>
                 <td className={cx("px-4 py-2.5 text-right font-semibold", TEXT)}>
@@ -383,8 +383,8 @@ function PricesScreen() {
       <PageHeader title="Mes prix" description="Vous fixez le prix public de vos paires ; ce qui vous revient est recalculé tout de suite." />
 
       <Notice tone="info" title="Comment ça marche">
-        Sur chaque ligne : soit <strong className="font-semibold">votre prix</strong>, soit un prix <strong className="font-semibold">automatiquement moins cher</strong> que
-        le plus bas du marché (de X CHF ou X %), avec un <strong className="font-semibold">prix minimum</strong> sous lequel vous ne descendez jamais. Entrée pour enregistrer ; le net
+        Sur chaque ligne : soit <strong className="font-semibold">votre prix</strong>, soit un <strong className="font-semibold">prix automatique</strong> : toujours sous le prix le plus bas du marché
+        (de X CHF ou X %), avec un <strong className="font-semibold">prix minimum</strong> sous lequel vous ne descendez jamais. Entrée pour enregistrer ; le net
         est recalculé avec la commission de votre accord. Cochez plusieurs modèles pour leur donner la même règle.
       </Notice>
       {flash ? (
