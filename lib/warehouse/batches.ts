@@ -1113,7 +1113,7 @@ export async function getBatchDetail(conn: WarehouseConn, batchId: string): Prom
     conn.$queryRaw<any[]>(Prisma.sql`
       SELECT count(*)::int AS "identified",
              count(*) FILTER (WHERE u."presence" = 'PRESENT' AND l."kind" IN ('RECEIVING', 'CART'))::int AS "atTemporary",
-             count(*) FILTER (WHERE u."presence" = 'PRESENT' AND l."kind" = 'LEVEL')::int AS "shelved",
+             count(*) FILTER (WHERE u."presence" = 'PRESENT' AND l."kind" IN ('LEVEL', 'STORAGE'))::int AS "shelved",
              count(*) FILTER (WHERE u."qcState" = 'QUARANTINE')::int AS "quarantine",
              count(*) FILTER (WHERE u."presence" = 'MISSING')::int AS "missing",
              count(*) FILTER (WHERE u."labelVerifiedAt" IS NOT NULL)::int AS "labelsVerified"

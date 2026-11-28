@@ -5,7 +5,7 @@ import { withTx, type WarehouseConn, type WarehouseDb, type WarehouseTx } from "
 import { WarehouseError, conflict, invalid, notFound } from "./errors";
 import { openExceptionTx } from "./exceptions";
 import { assertWritesEnabled, runOperation, type OperationResult } from "./operations";
-import type { ActorContext, LocationKind, UnitSummary } from "./types";
+import { isStorageKind, type ActorContext, type LocationKind, type UnitSummary } from "./types";
 import {
   applyUnitChangeTx,
   assertExpectedVersion,
@@ -376,8 +376,8 @@ export async function confirmPutaway(
         unitSiteId: unit.currentSiteId,
       });
     }
-    if (loc.kind !== "LEVEL") {
-      throw conflict("WRONG_CODE_TYPE", `${loc.code} n'est pas un niveau de rayonnage. Pour un chariot ou une zone, utiliser « Déplacer ».`);
+    if (!isStorageKind(loc.kind)) {
+      throw conflict("WRONG_CODE_TYPE", `${loc.code} n'est ni un niveau de rayonnage ni une zone de stockage. Pour un chariot ou une autre zone, utiliser « Déplacer ».`);
     }
     if (unit.qcState === "QUARANTINE") {
       throw conflict("UNIT_STATE_CONFLICT", "Paire en quarantaine : elle ne se range pas en rayon avant décision.");
@@ -475,7 +475,7 @@ export async function relocateUnit(
 
     const fromKind = unit.currentLocationId ? (await getLocTx(tx, unit.currentLocationId)).kind : null;
     const reason = String(input.reason ?? "").trim();
-    if ((fromKind === "LEVEL" || input.force || found) && reason.length < 3) {
+    if ((isStorageKind(fromKind) || input.force || found) && reason.length < 3) {
       throw invalid(found ? "Motif requis : où et comment la paire a été retrouvée." : "Motif requis pour sortir une paire de son niveau ou forcer une position.");
     }
     if (input.force && ctx.role !== "admin" && ctx.role !== "system") {
@@ -485,7 +485,7 @@ export async function relocateUnit(
 
     const temporary = loc.kind === "RECEIVING" || loc.kind === "CART";
     let taskId: string | null = null;
-    if (!temporary) await releaseActiveTaskTx(tx, unit.id, loc.kind === "LEVEL" ? "MANUAL_MOVE" : `MOVED_TO_${loc.kind}`);
+    if (!temporary) await releaseActiveTaskTx(tx, unit.id, isStorageKind(loc.kind) ? "MANUAL_MOVE" : `MOVED_TO_${loc.kind}`);
 
     const { overCapacity } = await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: loc.id, force: Boolean(input.force) });
     const quarantine = loc.kind === "QUARANTINE";

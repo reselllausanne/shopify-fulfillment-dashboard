@@ -501,6 +501,7 @@ export async function buildPairLabelPayload(conn: WarehouseConn, unitId: string,
 
 const KIND_FR: Record<string, string> = {
   LEVEL: "Niveau",
+  STORAGE: "Stockage",
   RECEIVING: "Réception",
   CART: "Chariot",
   PACKING: "Préparation",

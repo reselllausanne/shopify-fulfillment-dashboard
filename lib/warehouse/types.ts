@@ -9,6 +9,7 @@ export const LOCATION_KINDS = [
   "ROW",
   "RACK",
   "LEVEL",
+  "STORAGE",
   "RECEIVING",
   "CART",
   "PACKING",
@@ -19,12 +20,19 @@ export type LocationKind = (typeof LOCATION_KINDS)[number];
 /** Kinds that can physically hold units. */
 export const UNIT_HOLDING_KINDS: readonly LocationKind[] = [
   "LEVEL",
+  "STORAGE",
   "RECEIVING",
   "CART",
   "PACKING",
   "RETURNS",
   "QUARANTINE",
 ];
+
+/**
+ * Where a pair is STORED (as opposed to waiting in reception, on a cart, in quarantine…): a rack level or a
+ * free-form storage zone. Leaving it needs a reason; it counts as "en rayon" in the stock figures.
+ */
+export const isStorageKind = (kind: LocationKind | null | undefined): boolean => kind === "LEVEL" || kind === "STORAGE";
 
 export type LocationStatus = "ACTIVE" | "BLOCKED" | "RETIRED";
 

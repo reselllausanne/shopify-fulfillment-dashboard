@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { PrintOutcome } from "@/lib/warehouse/printing";
-import type { ItemSummary, LocationSummary } from "@/lib/warehouse/types";
+import { isStorageKind, type ItemSummary, type LocationSummary } from "@/lib/warehouse/types";
 import type { ScanResolution, UnitDetail } from "@/lib/warehouse/units";
 import { errorMessage, isWhError, lookupOperation, newOpKey, whGet, whPost } from "../_lib/api";
 import { useWarehouse } from "../_lib/context";
@@ -129,7 +129,7 @@ export default function UnitActionModal({ action, detail, onClose, onDone }: { a
     if (action === "relocate") {
       const siteId = unit.currentSiteId;
       if (siteId)
-        whGet<{ items: LocationSummary[] }>("locations", { siteId, kinds: "RECEIVING,CART,QUARANTINE,RETURNS,PACKING", status: "ACTIVE", limit: 100 })
+        whGet<{ items: LocationSummary[] }>("locations", { siteId, kinds: "STORAGE,RECEIVING,CART,QUARANTINE,RETURNS,PACKING", status: "ACTIVE", limit: 100 })
           .then((r) => setZones(r.items))
           .catch(() => undefined);
     }
@@ -139,7 +139,7 @@ export default function UnitActionModal({ action, detail, onClose, onDone }: { a
   if (!action) return null;
   const meta = META[action];
   const found = action === "relocate" && unit.presence === "MISSING";
-  const reasonRequired = meta.reason === "required" || (action === "relocate" && (unit.currentLocationKind === "LEVEL" || force || found));
+  const reasonRequired = meta.reason === "required" || (action === "relocate" && (isStorageKind(unit.currentLocationKind) || force || found));
 
   const resolveDest = async () => {
     const code = cleanScan(destCode);

@@ -59,6 +59,7 @@ export const LOCATION_KIND_LABELS: Record<string, string> = {
   ROW: "Rangée",
   RACK: "Rack",
   LEVEL: "Niveau",
+  STORAGE: "Zone de stockage",
   RECEIVING: "Zone de réception",
   CART: "Chariot",
   PACKING: "Emballage",

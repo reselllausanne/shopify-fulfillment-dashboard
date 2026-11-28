@@ -4,7 +4,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import type { BatchRow } from "@/lib/warehouse/batches";
 import type { ConfirmPutawayResult, PutawayTaskView, RelocateResult } from "@/lib/warehouse/putaway";
-import type { LocationSummary, UnitSummary } from "@/lib/warehouse/types";
+import { isStorageKind, type LocationSummary, type UnitSummary } from "@/lib/warehouse/types";
 import type { ScanResolution } from "@/lib/warehouse/units";
 import { isWhError, newOpKey, whGet, whPost } from "../_lib/api";
 import { useWarehouse } from "../_lib/context";
@@ -168,7 +168,7 @@ function PutawayInner() {
     const flags = opts.flags ?? {};
     try {
       if (mode === "move") {
-        if ((h.unit.currentLocationKind === "LEVEL" || opts.force) && moveReason.trim().length < 3) {
+        if ((isStorageKind(h.unit.currentLocationKind) || opts.force) && moveReason.trim().length < 3) {
           // Nothing is sent without the reason the server would refuse anyway.
           flow.notify("warn", "Indiquez le motif du déplacement (bouton ou champ sous la paire), puis rescannez la destination.");
           return;
@@ -312,7 +312,7 @@ function PutawayInner() {
         ? "Scannez la destination"
         : "Scannez le niveau"
       : "Scannez l'étiquette de la paire";
-  const moveNeedsReason = mode === "move" && held?.unit.currentLocationKind === "LEVEL";
+  const moveNeedsReason = mode === "move" && isStorageKind(held?.unit.currentLocationKind);
 
   return (
     <div className="space-y-4">

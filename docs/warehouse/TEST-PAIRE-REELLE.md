@@ -78,3 +78,9 @@ Le serveur local n'a pas `QZ_PUBLIC_CERT` / `QZ_PRIVATE_KEY` : QZ voit une deman
 **Entrepôt → Emplacements** → ouvrir la rangée → cocher le rack (case de son en-tête) ou des niveaux → **Retirer (N)** → motif. Réservé à l'administration. Tout ou rien : si un seul niveau contient encore des paires ou est en cours de comptage, rien n'est retiré et la réponse le nomme.
 
 Un code retiré ne disparaît pas et ne se réutilise jamais (un déclencheur de la base l'interdit : l'étiquette collée désigne toujours le même endroit). Il reste lisible à la douchette, qui répond « retiré », et n'est plus proposé. Régénérer le même rack ne le recrée pas et le dit ; utiliser un autre numéro de rack. La case « Afficher les niveaux retirés » les montre.
+
+## 8. Zone de stockage (sans rack)
+
+**Emplacements → Ajouter une zone → Zone de stockage** (type par défaut). Une palette, un coin de sol, une cage : un code `CH01-STO-01`, un libellé libre (ex. `PALETTE-1`), une capacité facultative (vide = sans limite). Pas de secteur, de rack ni de niveau.
+
+On y met des paires en scannant son code : à la reprise de stock existant (comme un niveau), au Rangement, ou par « Déplacer ». Ses paires comptent « en rayon » ; en sortir demande un motif, comme pour un niveau. Le système ne la propose jamais tout seul au rangement automatique : seuls les niveaux de rack le sont.

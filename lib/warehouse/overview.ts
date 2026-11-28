@@ -50,7 +50,7 @@ export async function getOverview(conn: WarehouseConn, siteIdOrCode: string): Pr
   const [stock, capacity, putaway, exceptions, printing, journal, requests, openBatches, today, dbState, sink] = await Promise.all([
     conn.$queryRaw<any[]>(Prisma.sql`
       SELECT count(*) FILTER (WHERE u."presence" = 'PRESENT')::int AS "present",
-             count(*) FILTER (WHERE u."presence" = 'PRESENT' AND l."kind" = 'LEVEL')::int AS "shelved",
+             count(*) FILTER (WHERE u."presence" = 'PRESENT' AND l."kind" IN ('LEVEL', 'STORAGE'))::int AS "shelved",
              count(*) FILTER (WHERE u."presence" = 'PRESENT' AND l."kind" IN ('RECEIVING', 'CART'))::int AS "atTemporary",
              count(*) FILTER (WHERE u."presence" = 'PRESENT' AND u."qcState" = 'QUARANTINE')::int AS "quarantine",
              count(*) FILTER (WHERE u."presence" = 'MISSING')::int AS "missing",

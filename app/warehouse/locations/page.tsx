@@ -19,7 +19,7 @@ type Tool = "generate" | "special" | "import" | "reconcile" | null;
 type Flash = { tone: "green" | "red" | "amber"; text: string } | null;
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
-const SPECIAL_KINDS = ["RECEIVING", "CART", "PACKING", "RETURNS", "QUARANTINE"] as const;
+const SPECIAL_KINDS = ["STORAGE", "RECEIVING", "CART", "PACKING", "RETURNS", "QUARANTINE"] as const;
 
 // ───────────── level drawer ─────────────
 
@@ -433,7 +433,7 @@ function GenerateModal({ open, onClose, onDone }: { open: boolean; onClose: () =
 
 function SpecialModal({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
   const { siteId } = useWarehouse();
-  const [kind, setKind] = useState<(typeof SPECIAL_KINDS)[number]>("CART");
+  const [kind, setKind] = useState<(typeof SPECIAL_KINDS)[number]>("STORAGE");
   const [number, setNumber] = useState("");
   const [capacity, setCapacity] = useState("");
   const [label, setLabel] = useState("");
@@ -488,7 +488,11 @@ function SpecialModal({ open, onClose, onDone }: { open: boolean; onClose: () =>
         <Field label="Capacité (facultatif)" hint="Vide = sans limite.">
           <input inputMode="numeric" value={capacity} onChange={(e) => setCapacity(e.target.value.replace(/[^0-9]/g, ""))} className={inputCls + " tabular-nums"} />
         </Field>
-        <Field label="Libellé (facultatif)" className="sm:col-span-2">
+        <Field
+          label="Libellé (facultatif)"
+          className="sm:col-span-2"
+          hint={kind === "STORAGE" ? "Le nom lu à l'écran et sur l'étiquette, ex. PALETTE-1. Une zone de stockage garde les paires durablement, sans rack ni niveau ; on y range en scannant son code." : undefined}
+        >
           <input value={label} onChange={(e) => setLabel(e.target.value)} className={inputCls} />
         </Field>
       </div>

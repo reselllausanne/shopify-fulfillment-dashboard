@@ -362,6 +362,7 @@ export async function createLevel(db: WarehouseDb, input: Parameters<typeof crea
 }
 
 const SPECIAL_PREFIX: Partial<Record<LocationKind, string>> = {
+  STORAGE: "STO",
   RECEIVING: "REC",
   CART: "CART",
   PACKING: "PACK",
@@ -369,14 +370,14 @@ const SPECIAL_PREFIX: Partial<Record<LocationKind, string>> = {
   QUARANTINE: "QUA",
 };
 
-/** Create a non-rack position: receiving zone, cart, packing table, returns bin, quarantine. */
+/** Create a non-rack position: storage zone, receiving zone, cart, packing table, returns bin, quarantine. */
 export async function createSpecialLocation(
   db: WarehouseDb,
   input: { siteId: string; kind: LocationKind; number?: number; capacity?: number | null; label?: string }
 ): Promise<LocationSummary> {
   assertWritesEnabled();
   const prefix = SPECIAL_PREFIX[input.kind];
-  if (!prefix) throw invalid("Type attendu : RECEIVING, CART, PACKING, RETURNS ou QUARANTINE.");
+  if (!prefix) throw invalid("Type attendu : STORAGE, RECEIVING, CART, PACKING, RETURNS ou QUARANTINE.");
   if (input.capacity !== undefined && input.capacity !== null && (!Number.isInteger(input.capacity) || input.capacity < 0)) {
     throw invalid("Capacité : entier positif ou vide.");
   }

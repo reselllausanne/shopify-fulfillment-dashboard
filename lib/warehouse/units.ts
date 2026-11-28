@@ -217,7 +217,7 @@ export async function aggregateUnitsByItem(
            u."ownerKind", u."ownerPartnerId", p."name" AS "ownerName",
            count(*)::int AS "total",
            count(*) FILTER (WHERE u."presence" = 'PRESENT')::int AS "present",
-           count(*) FILTER (WHERE u."presence" = 'PRESENT' AND l."kind" = 'LEVEL')::int AS "shelved",
+           count(*) FILTER (WHERE u."presence" = 'PRESENT' AND l."kind" IN ('LEVEL', 'STORAGE'))::int AS "shelved",
            count(*) FILTER (WHERE u."presence" = 'PRESENT' AND l."kind" IN ('RECEIVING', 'CART'))::int AS "toPutAway",
            count(*) FILTER (WHERE u."qcState" = 'PENDING')::int AS "qcPending",
            count(*) FILTER (WHERE u."qcState" = 'QUARANTINE')::int AS "quarantine",
