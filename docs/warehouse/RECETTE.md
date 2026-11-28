@@ -176,6 +176,7 @@ Côté responsable : `WAREHOUSE_WRITES_ENABLED=false` arrête toutes les écritu
 
 ## 10. Limites connues
 
+- Le test avec une vraie paire (`TEST-PAIRE-REELLE.md`) : l'impression sur l'Inateck PR40 est corrigée d'après le journal de QZ Tray (taille explicite, jamais pivotée) et couverte par un test des options envoyées ; le cadrage de l'étiquette sur le papier reste à constater sur place.
 - Les mesures viennent d'un poste de développement (§3). Elles valident le code et les index, pas le VPS.
 - L'impression n'a été exercée que jusqu'à la file et au rendu PDF / SVG ; QZ Tray et l'imprimante réelle restent à brancher.
 - Les écrans n'ont pas de tests dans la suite automatique. `scripts/warehouse/ui-smoke.mjs` les charge tous dans un navigateur sans affichage (erreurs de script, appels API en échec, captures) ; les gestes n'ont été joués dans le navigateur que sur la réception, le rangement et la reprise de stock (§1).

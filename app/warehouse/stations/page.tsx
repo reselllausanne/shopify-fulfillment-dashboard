@@ -199,7 +199,7 @@ function PrinterModal({ open, printer, siteId, onClose, onSaved }: { open: boole
         <Field label="Résolution (dpi)" hint="Vide = réglage du pilote. 203 ou 300 pour une thermique.">
           <input inputMode="numeric" value={draft.dpi} onChange={(e) => setDraft({ ...draft, dpi: e.target.value })} className={inputCls + " tabular-nums"} />
         </Field>
-        <Field label="Orientation">
+        <Field label="Orientation" hint="Sans « papier du pilote », l'étiquette n'est jamais pivotée : sa page a déjà la forme du support (50 × 30 en paysage). Ce réglage ne compte qu'avec le papier du pilote.">
           <select value={draft.orientation} onChange={(e) => setDraft({ ...draft, orientation: e.target.value as PrinterDraft["orientation"] })} className={inputCls}>
             <option value="landscape">Paysage</option>
             <option value="portrait">Portrait</option>

@@ -2,8 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { ClaimedJob } from "@/lib/warehouse/printing";
-import { ensureQzConnected, listQzPrinters } from "@/app/lib/printStationClient";
-import { QZ_TRAY_DOWNLOAD_URL, buildQzPdfDataOptions, buildQzPixelConfigOptions, defaultPrintStationConfig } from "@/lib/printStation";
+import { ensureQzConnected, isQzSigningWired, listQzPrinters } from "@/app/lib/printStationClient";
+import { QZ_TRAY_DOWNLOAD_URL } from "@/lib/printStation";
+import { warehouseQzOptions } from "@/lib/warehouse/qzPrintConfig";
 import { AGENT_PAUSE_STORAGE_KEY, errorMessage, isWhError, whPost } from "../_lib/api";
 import { useWarehouse } from "../_lib/context";
 import { useLocalFlag } from "../_lib/hooks";
@@ -87,23 +88,10 @@ async function printJob(job: AgentJob): Promise<void> {
   const match = printers.find((p) => p.trim().toLowerCase() === systemName.toLowerCase());
   if (!match) throw new Error(`Imprimante introuvable sur ce poste : ${systemName}`);
 
-  const margin = Number(job.printer.marginMm) || 0;
-  const cfg = defaultPrintStationConfig({
-    printerName: match,
-    labelWidthMm: job.widthMm,
-    labelHeightMm: job.heightMm,
-    orientation: job.printer.orientation === "portrait" ? "portrait" : "landscape",
-    dpi: job.printer.dpi ?? null,
-    marginTopMm: margin,
-    marginRightMm: margin,
-    marginBottomMm: margin,
-    marginLeftMm: margin,
-    // The PDF page already has the label size: fit it to the media.
-    scaleContent: true,
-    useDriverPaperSize: Boolean(job.printer.useDriverPaperSize),
-  });
-  const config = qz.configs.create(match, { ...buildQzPixelConfigOptions(cfg, 1), jobName: `entrepot-${job.id.slice(0, 8)}` });
-  const pdfOptions = buildQzPdfDataOptions(cfg);
+  // Same QZ option builders as the /scan auto-print; the settings come from lib/warehouse/qzPrintConfig.ts
+  // (explicit media size, never rotated: the label PDF already has the media's shape).
+  const { config: pixelOptions, pdf: pdfOptions } = warehouseQzOptions(job, match);
+  const config = qz.configs.create(match, { ...pixelOptions, jobName: `entrepot-${job.id.slice(0, 8)}` });
   const data = [{ type: "pixel", format: "pdf", flavor: "base64", data: job.pdfBase64, ...(pdfOptions ? { options: pdfOptions } : {}) }];
   await qz.print(config, data);
 }
@@ -315,7 +303,7 @@ export default function PrintAgent() {
   return (
     <div
       className="inline-flex min-h-[36px] items-center gap-2 rounded-lg border border-slate-200 bg-white pl-3 pr-1 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-      title={lastError ? `Dernière erreur : ${lastError}` : `${printed} étiquette(s) envoyée(s) depuis l'ouverture`}
+      title={lastError ? `Dernière erreur : ${lastError}` : `${printed} étiquette(s) envoyée(s) depuis l'ouverture · QZ ${isQzSigningWired() ? "signé" : "anonyme (certificat non configuré sur ce serveur)"}`}
     >
       <span className={cx("h-2 w-2 shrink-0 rounded-full", shown.dot)} aria-hidden />
       <span className="whitespace-nowrap">

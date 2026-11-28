@@ -39,6 +39,8 @@ const ALLOWED_IMPORTS = [
   /^jose$/,
   /^next\/server$/,
   /^@\/app\/lib\/(staffAuth|partnerAuth|prisma)$/,
+  // Pure QZ option builders shared with the /scan auto-print (no I/O): the same QZ chain, not a copy.
+  /^@\/lib\/printStation$/,
 ];
 
 describe("module isolation — static", () => {

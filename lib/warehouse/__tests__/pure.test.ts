@@ -158,3 +158,36 @@ describe("CSV parsing (A07, C28)", () => {
     expect(rows).toEqual([["line1\nline2", "x"]]);
   });
 });
+
+describe("QZ options of a warehouse label (same builders as the /scan auto-print)", () => {
+  const printer = { systemName: "Inateck PR40", mediaWidthMm: 50, mediaHeightMm: 30, dpi: 203, orientation: "landscape", marginMm: 0, useDriverPaperSize: false };
+  const job = { widthMm: 50, heightMm: 30, printer };
+
+  it("sends the media size, never rotated, even when the printer record says landscape", async () => {
+    const { warehouseQzOptions } = await import("../qzPrintConfig");
+    const { config, pdf } = warehouseQzOptions(job, "Inateck PR40");
+    // The combination QZ's log shows on the Inateck as paper area 0,0:141,85 (50 x 30 mm).
+    expect(config).toMatchObject({ units: "mm", orientation: "portrait", scaleContent: true, size: { width: 50, height: 30 }, margins: { top: 0, right: 0, bottom: 0, left: 0 } });
+    expect(config.density as number).toBeCloseTo(203 / 25.4, 5);
+    expect(pdf).toEqual({ pageWidth: 50, pageHeight: 30, ignoreTransparency: true });
+    // Same result when the record already says portrait.
+    expect(warehouseQzOptions({ ...job, printer: { ...printer, orientation: "portrait" } }, "x").config).toEqual(config);
+  });
+
+  it("matches the size of the PDF page it prints", () => {
+    const pdf = renderLabelsPdf([{ payload: { kind: "TEST", text: "t", stationCode: "S", printerName: "P" }, widthMm: 50, heightMm: 30 }]).toString("latin1");
+    const box = /\/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]/.exec(pdf);
+    expect(box).not.toBeNull();
+    expect(Number(box![1]) * (25.4 / 72)).toBeCloseTo(50, 1);
+    expect(Number(box![2]) * (25.4 / 72)).toBeCloseTo(30, 1);
+  });
+
+  it("keeps the driver-paper path as it was: no size, the stored orientation, the stored margin", async () => {
+    const { warehouseQzOptions } = await import("../qzPrintConfig");
+    const { config, pdf } = warehouseQzOptions({ ...job, printer: { ...printer, useDriverPaperSize: true, marginMm: 2 } }, "Brother QL");
+    expect(config.size).toBeUndefined();
+    expect(config.orientation).toBe("landscape");
+    expect(config.margins).toEqual({ top: 2, right: 2, bottom: 2, left: 2 });
+    expect(pdf).toBeUndefined();
+  });
+});
