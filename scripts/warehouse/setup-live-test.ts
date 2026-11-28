@@ -2,7 +2,7 @@
  * Empty site for a physical test with real pairs — LOCAL TEST DATABASE ONLY.
  *
  *   WAREHOUSE_TEST_DATABASE_URL=postgresql://warehouse:warehouse@127.0.0.1:54329/warehouse_live?schema=public \
- *     npx tsx scripts/warehouse/setup-live-test.ts [--printer "Inateck PR40"] [--labels-out ~/Downloads/niveaux-CH01.pdf]
+ *     npx tsx scripts/warehouse/setup-live-test.ts [--cups-queue Inateck_PR40 | --qz "Inateck PR40"] [--labels-out ~/Downloads/niveaux-CH01.pdf]
  *
  * Unlike seed-demo.ts it creates NO pair, NO catalogue entry and no demo partner price: only the
  * structure a real test needs — site CH01 (Etoy), one small rack in each of sectors A, B and C,
@@ -29,7 +29,9 @@ const arg = (name: string) => {
   const i = process.argv.indexOf(name);
   return i >= 0 ? process.argv[i + 1] : undefined;
 };
-const printerSystemName = arg("--printer") ?? "Inateck PR40";
+// Default: the server prints straight into the CUPS queue of this Mac (no QZ Tray). `--qz <name>` = QZ Tray instead.
+const qzName = arg("--qz");
+const printerSystemName = qzName ?? arg("--cups-queue") ?? "Inateck_PR40";
 const labelsOut = arg("--labels-out");
 
 const db = new PrismaClient({ datasources: { db: { url } } });
@@ -54,11 +56,12 @@ async function main() {
 
     await operators.createOperator(db, { name: "Test entrepôt", code: "TEST01" });
     const station = await printing.createStation(db, { siteId: site.id, name: "Poste Mac" });
-    // Settings proven on this printer by QZ Tray's own log: explicit 50 x 30 size, 203 dpi, no margin.
+    // QZ settings proven on this printer by QZ Tray's own log: explicit 50 x 30 size, 203 dpi, no margin.
+    // (The CUPS queue Inateck_PR40 already has PageSize=Custom.50x30mm; the server sends that size too.)
     const printer = await printing.createPrinter(db, {
       siteId: site.id,
-      name: printerSystemName,
-      adapter: "QZ_TRAY",
+      name: "Inateck PR40",
+      adapter: qzName ? "QZ_TRAY" : "CUPS_LOCAL",
       systemName: printerSystemName,
       mediaWidthMm: 50,
       mediaHeightMm: 30,
@@ -69,6 +72,7 @@ async function main() {
       supportedKinds: ["PAIR", "LOCATION"],
     });
     await printing.setStationRoute(db, { stationId: station.id, labelKind: "PAIR", printerId: printer.id });
+    await printing.setStationRoute(db, { stationId: station.id, labelKind: "LOCATION", printerId: printer.id });
     console.log(`Créé : site CH01 (Etoy), niveaux A/B/C, poste « ${station.name} », imprimante « ${printer.name} » (50 × 30).`);
   }
 

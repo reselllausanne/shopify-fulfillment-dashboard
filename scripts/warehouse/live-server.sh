@@ -12,6 +12,9 @@ export DATABASE_URL="$DB_URL" DIRECT_URL="$DB_URL"
 export JWT_SECRET="local-warehouse-live-secret" ADMIN_PASSWORD="admin-local" LOGISTICS_PASSWORD="logistics-local"
 export WAREHOUSE_MODULE_ENABLED="true" WAREHOUSE_WRITES_ENABLED="true" WAREHOUSE_PARTNER_ALLOWLIST="*"
 export WAREHOUSE_LABEL_JOURNAL_DIR="${WAREHOUSE_LABEL_JOURNAL_DIR:-$HOME/.cache/resell-warehouse-journal-live}"
+# This server runs on the Mac the label printer is plugged into: it may hand label PDFs to its CUPS queues
+# (printers of adapter CUPS_LOCAL), exactly like the packing-station auto-print. Never set this on a VPS.
+export LOCAL_STATION=1
 export NEXT_TELEMETRY_DISABLED=1
 case "$MODE" in
   build) exec npx next build ;;

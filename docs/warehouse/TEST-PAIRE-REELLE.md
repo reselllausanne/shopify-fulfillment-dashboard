@@ -24,10 +24,13 @@ Niveaux créés (un par secteur A, B, C, deux hauteurs chacun) : `CH01-A-R01-T01
 
 ## 2. Brancher l'impression (une fois)
 
-1. QZ Tray ouvert sur le Mac. La première fois, QZ demande d'autoriser le site : cocher « Remember » puis Allow.
-2. **Entrepôt → Postes et imprimantes** → poste « Poste Mac » → **Appairer ce navigateur**. L'indicateur « Agent d'impression » doit passer à « connecté ».
-3. Imprimante « Inateck PR40 » : 50 × 30 mm, 203 dpi, marge 0, « papier du pilote » décoché. Ne rien changer.
-4. Bouton « Test » de l'imprimante : une étiquette de test avec un cadre au bord. Le cadre doit être visible des quatre côtés.
+Impression **directe, sans QZ Tray** : le serveur (lancé sur ce Mac avec `LOCAL_STATION=1`, ce que fait `live-server.sh`) envoie le PDF de l'étiquette à la file CUPS `Inateck_PR40`, par le même `lp` que l'impression automatique de `/scan`. Format `Custom.50x30mm`, aucune échelle ni décalage (ceux de la Brother ne s'appliquent pas ici).
+
+1. **Entrepôt → Postes et imprimantes** → poste « Poste Mac » → **Appairer ce navigateur**. L'indicateur « Agent d'impression » doit passer à « prêt » : l'onglet doit rester ouvert, c'est lui qui relance le serveur toutes les 2 secondes.
+2. Imprimante « Inateck PR40 » : mode « Impression directe depuis ce serveur », file `Inateck_PR40`, 50 × 30 mm. Le nom de la file : `lpstat -p`.
+3. Bouton « Test » de l'imprimante : une étiquette de test avec un cadre au bord. Le cadre doit être visible des quatre côtés.
+
+QZ Tray n'est plus nécessaire. Il reste disponible (mode « QZ Tray ») pour un poste sans serveur local : l'agent ne le contacte alors que lorsqu'une étiquette l'attend, jamais sinon, donc plus de fenêtre d'autorisation tant qu'aucune imprimante QZ n'est utilisée.
 
 ## 3. Le parcours
 
@@ -49,7 +52,7 @@ Si l'impression ne sort pas ou sort mal : sur la ligne « Étiquette non envoyé
 WAREHOUSE_TEST_DATABASE_URL="$(WAREHOUSE_PG_DB=warehouse_live scripts/warehouse/dev-db.sh url)" npx tsx scripts/warehouse/prove-pair-qr.ts
 ```
 
-## 5. Impression : ce que le journal de QZ Tray montre
+## 5. Impression par QZ Tray : ce que son journal montre (si ce mode est utilisé)
 
 Le journal de QZ Tray (`~/Library/Application Support/qz/debug.log`) garde les options reçues et la zone de papier retenue pour chaque envoi vers l'Inateck PR40 :
 
@@ -65,7 +68,13 @@ Le serveur local n'a pas `QZ_PUBLIC_CERT` / `QZ_PRIVATE_KEY` : QZ voit une deman
 
 ## 6. Ce qui demande un geste sur place
 
-- Autoriser QZ Tray la première fois, appairer le navigateur.
+- Appairer le navigateur et garder l'onglet ouvert.
 - Coller l'étiquette de niveau, poser la Jordan, scanner avec la douchette ou la caméra.
 - Regarder l'étiquette imprimée : cadrage, QR lisible.
 - Rescanner le QR collé sur la boîte.
+
+## 7. Retirer un rack fait par erreur
+
+**Entrepôt → Emplacements** → ouvrir la rangée → cocher le rack (case de son en-tête) ou des niveaux → **Retirer (N)** → motif. Réservé à l'administration. Tout ou rien : si un seul niveau contient encore des paires ou est en cours de comptage, rien n'est retiré et la réponse le nomme.
+
+Un code retiré ne disparaît pas et ne se réutilise jamais (un déclencheur de la base l'interdit : l'étiquette collée désigne toujours le même endroit). Il reste lisible à la douchette, qui répond « retiré », et n'est plus proposé. Régénérer le même rack ne le recrée pas et le dit ; utiliser un autre numéro de rack. La case « Afficher les niveaux retirés » les montre.

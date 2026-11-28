@@ -4,7 +4,7 @@ import { isLabelJournalEnforced, printClaimTimeoutSeconds } from "./config";
 import { withTx, type WarehouseConn, type WarehouseDb, type WarehouseTx } from "./db";
 import { conflict, invalid, isUniqueViolation, notFound } from "./errors";
 import { openExceptionTx } from "./exceptions";
-import { LABEL_PROFILES, type LabelPayload, type LocationLabelPayload, type PairLabelPayload } from "./labels";
+import { LABEL_PROFILES, renderLabelsPdf, type LabelPayload, type LocationLabelPayload, type PairLabelPayload } from "./labels";
 import { assertValidOpKey, assertWritesEnabled, runOperation, type OperationResult } from "./operations";
 import type { ActorContext, LabelKind, PrintJobKind, PrintJobStatus, PrinterAdapter } from "./types";
 import { applyUnitChangeTx, lockUnitTx } from "./units";
@@ -209,7 +209,7 @@ export type PrinterInput = {
   siteId: string;
   name: string;
   adapter: PrinterAdapter;
-  /** Exact OS / QZ printer name (required for QZ_TRAY). */
+  /** Exact name of the printer: as QZ Tray lists it (QZ_TRAY) or the CUPS queue of the server (CUPS_LOCAL). */
   systemName?: string | null;
   mediaWidthMm: number;
   mediaHeightMm: number;
@@ -221,8 +221,8 @@ export type PrinterInput = {
 };
 
 function validatePrinter(input: Partial<PrinterInput>): void {
-  if (input.adapter !== undefined && !["QZ_TRAY", "PDF_MANUAL"].includes(input.adapter)) {
-    throw invalid("Adaptateur supporté : QZ_TRAY (imprimante vue par le poste) ou PDF_MANUAL (secours).");
+  if (input.adapter !== undefined && !["QZ_TRAY", "CUPS_LOCAL", "PDF_MANUAL"].includes(input.adapter)) {
+    throw invalid("Adaptateur supporté : QZ_TRAY (imprimante vue par le poste), CUPS_LOCAL (file d'impression du serveur) ou PDF_MANUAL (secours).");
   }
   for (const k of ["mediaWidthMm", "mediaHeightMm"] as const) {
     const v = input[k];
@@ -243,6 +243,7 @@ export async function createPrinter(db: WarehouseDb, input: PrinterInput): Promi
   const name = String(input.name ?? "").trim();
   if (!name) throw invalid("Nom de l'imprimante requis.");
   if (input.adapter === "QZ_TRAY" && !input.systemName?.trim()) throw invalid("Nom système de l'imprimante requis pour QZ Tray.");
+  if (input.adapter === "CUPS_LOCAL" && !input.systemName?.trim()) throw invalid("Nom de la file CUPS requis (voir « lpstat -p » ou Imprimantes et scanners).");
   const id = randomUUID();
   try {
     await db.$executeRaw(Prisma.sql`
@@ -268,6 +269,9 @@ export async function updatePrinter(
   assertWritesEnabled();
   validatePrinter(patch);
   const cur = await getPrinter(db, printerId);
+  const nextAdapter = patch.adapter ?? cur.adapter;
+  const nextSystemName = patch.systemName === undefined ? cur.systemName : patch.systemName?.trim() || null;
+  if (nextAdapter !== "PDF_MANUAL" && !nextSystemName) throw invalid("Nom de l'imprimante requis pour cet adaptateur.");
   const mediaChanged =
     (patch.mediaWidthMm !== undefined && patch.mediaWidthMm !== cur.mediaWidthMm) ||
     (patch.mediaHeightMm !== undefined && patch.mediaHeightMm !== cur.mediaHeightMm) ||
@@ -655,7 +659,10 @@ export type ClaimedJob = PrintJobRow & {
  * The station agent asks for its next job. Atomic claim (FOR UPDATE SKIP LOCKED): two agents or
  * two tabs can never take the same job. Only jobs of THIS station are visible.
  */
-export async function claimNextPrintJob(db: WarehouseDb, input: { stationId: string }): Promise<ClaimedJob | null> {
+export async function claimNextPrintJob(
+  db: WarehouseDb,
+  input: { stationId: string; adapter?: Exclude<PrinterAdapter, "PDF_MANUAL"> }
+): Promise<ClaimedJob | null> {
   assertWritesEnabled();
   await sweepPrintTimeouts(db);
   const claimToken = randomBytes(16).toString("hex");
@@ -668,7 +675,7 @@ export async function claimNextPrintJob(db: WarehouseDb, input: { stationId: str
     WHERE "id" = (
       SELECT j."id" FROM "WarehousePrintJob" j
       JOIN "WarehousePrinter" p ON p."id" = j."printerId"
-      WHERE j."stationId" = ${input.stationId} AND j."status" = 'QUEUED' AND p."status" = 'ACTIVE' AND p."adapter" = 'QZ_TRAY'
+      WHERE j."stationId" = ${input.stationId} AND j."status" = 'QUEUED' AND p."status" = 'ACTIVE' AND p."adapter" = ${input.adapter ?? "QZ_TRAY"}
         AND (${!enforce} OR j."labelKind" <> 'PAIR' OR EXISTS (
               SELECT 1 FROM "WarehouseLabelJournal" lj WHERE lj."code" = j."labelCode" AND lj."exportedAt" IS NOT NULL))
       ORDER BY j."createdAt", j."id"
@@ -693,6 +700,62 @@ export async function claimNextPrintJob(db: WarehouseDb, input: { stationId: str
       useDriverPaperSize: printer.useDriverPaperSize,
     },
   };
+}
+
+/** True when a job of this station waits for a printer of this adapter (the agent then knows it must bring QZ up). */
+export async function hasQueuedJobs(db: WarehouseDb, input: { stationId: string; adapter: PrinterAdapter }): Promise<boolean> {
+  const rows = await db.$queryRaw<{ one: number }[]>(Prisma.sql`
+    SELECT 1 AS "one" FROM "WarehousePrintJob" j JOIN "WarehousePrinter" p ON p."id" = j."printerId"
+    WHERE j."stationId" = ${input.stationId} AND j."status" = 'QUEUED' AND p."status" = 'ACTIVE' AND p."adapter" = ${input.adapter}
+    LIMIT 1`);
+  return rows.length > 0;
+}
+
+/** What the server hands to a CUPS queue: the exact label PDF, and the size of the media it was drawn for. */
+export type LocalPrintRequest = { pdf: Buffer; queue: string; widthMm: number; heightMm: number; jobName: string };
+/** Resolves when CUPS accepted the file; rejects (with a readable message) when nothing was sent. */
+export type LocalPrintSender = (request: LocalPrintRequest) => Promise<void>;
+
+let localPrintSender: LocalPrintSender | null = null;
+/** Registered by the Next route of the app (the only place allowed to know how this machine prints). */
+export function setLocalPrintSender(sender: LocalPrintSender | null): void {
+  localPrintSender = sender;
+}
+
+const MAX_LOCAL_JOBS_PER_CALL = 10;
+
+/**
+ * Print the QUEUED jobs of a station whose printer is a CUPS queue of THIS server, without any browser
+ * bridge. Same life cycle as an agent job: atomic claim, then SENT (spooler accepted) or FAILED (nothing
+ * sent, safe to retry). A server that cannot print (no sender, not a print station) fails the job with a
+ * clear reason instead of leaving it claimed.
+ */
+export async function runLocalPrintJobs(
+  db: WarehouseDb,
+  input: { stationId: string; send?: LocalPrintSender | null },
+  ctx: ActorContext
+): Promise<{ sent: number; failed: number }> {
+  const send = input.send === undefined ? localPrintSender : input.send;
+  let sent = 0;
+  let failed = 0;
+  for (let i = 0; i < MAX_LOCAL_JOBS_PER_CALL; i += 1) {
+    const job = await claimNextPrintJob(db, { stationId: input.stationId, adapter: "CUPS_LOCAL" });
+    if (!job) break;
+    let error: string | null = null;
+    try {
+      if (!send) throw new Error("Ce serveur n'imprime pas en local (poste d'impression non configuré).");
+      const queue = String(job.printer.systemName ?? "").trim();
+      if (!queue) throw new Error("Nom de la file CUPS manquant sur l'imprimante.");
+      const pdf = renderLabelsPdf([{ payload: job.payload, widthMm: job.widthMm, heightMm: job.heightMm }]);
+      await send({ pdf, queue, widthMm: job.widthMm, heightMm: job.heightMm, jobName: `entrepot-${job.id.slice(0, 8)}` });
+    } catch (err) {
+      error = (err instanceof Error ? err.message : String(err)).slice(0, 280) || "Échec d'impression";
+    }
+    await reportPrintJob(db, { jobId: job.id, claimToken: job.claimToken, outcome: error ? "FAILED" : "SENT", error }, ctx);
+    if (error) failed += 1;
+    else sent += 1;
+  }
+  return { sent, failed };
 }
 
 /**

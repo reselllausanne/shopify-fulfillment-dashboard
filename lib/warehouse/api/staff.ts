@@ -139,6 +139,7 @@ const routes: StaffRoute[] = [
         kinds: list(c.query.get("kinds")) as any,
         holdsUnits: c.query.has("holdsUnits") ? bool(c.query.get("holdsUnits")) : undefined,
         status: str(c.query.get("status")) as any,
+        hideRetired: bool(c.query.get("hideRetired")),
         sector: str(c.query.get("sector")),
         rowNo: int(c.query.get("rowNo")),
         rackNo: int(c.query.get("rackNo")),
@@ -189,6 +190,12 @@ const routes: StaffRoute[] = [
         serpentine: c.body.serpentine === undefined ? undefined : bool(c.body.serpentine),
         sectorIndex: int(c.body.sectorIndex),
       }),
+  },
+  {
+    method: "POST",
+    path: "locations/retire",
+    admin: true,
+    handler: (c) => locations.retireLevels(c.db, { ids: list(c.body.ids) ?? [], reason: reqStr(c.body.reason, "Motif") }, c.ctx),
   },
   {
     method: "POST",
@@ -810,10 +817,15 @@ const routes: StaffRoute[] = [
     station: true,
     handler: async (c) => {
       await journal.flushJournalAfterIssue(c.db);
-      const job = await printing.claimNextPrintJob(c.db, { stationId: c.station!.id });
-      if (!job) return { job: null };
+      const stationId = c.station!.id;
+      // Jobs for a CUPS queue of this server print right here, whatever the browser bridge is doing.
+      const local = await printing.runLocalPrintJobs(c.db, { stationId }, c.ctx);
+      // `qz: false` = the agent has no QZ Tray up (and never connects to it unless it is needed).
+      const qzUp = c.body.qz === undefined ? true : bool(c.body.qz);
+      const job = qzUp ? await printing.claimNextPrintJob(c.db, { stationId }) : null;
+      if (!job) return { job: null, local, qzWaiting: !qzUp && (await printing.hasQueuedJobs(c.db, { stationId, adapter: "QZ_TRAY" })) };
       const pdf = renderLabelsPdf([{ payload: job.payload, widthMm: job.widthMm, heightMm: job.heightMm }]);
-      return { job: { ...job, pdfBase64: pdf.toString("base64") } };
+      return { job: { ...job, pdfBase64: pdf.toString("base64") }, local, qzWaiting: false };
     },
   },
   {

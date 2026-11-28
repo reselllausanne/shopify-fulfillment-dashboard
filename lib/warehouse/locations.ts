@@ -197,7 +197,7 @@ export type GenerateRacksInput = {
 export async function generateRacks(
   db: WarehouseDb,
   input: GenerateRacksInput
-): Promise<{ created: number; skipped: number; levelCodes: string[] }> {
+): Promise<{ created: number; skipped: number; levelCodes: string[]; retiredSkipped: number }> {
   assertWritesEnabled();
   const sector = String(input.sector ?? "").trim().toUpperCase();
   if (!/^[A-Z0-9]{1,4}$/.test(sector)) throw invalid("Secteur attendu : 1 à 4 lettres/chiffres (ex. A).");
@@ -300,7 +300,12 @@ export async function generateRacks(
           }
         }
       }
-      return { created, skipped, levelCodes };
+      // A retired code is never recreated: say so, instead of silently skipping it like an existing one.
+      const retired = await tx.$queryRaw<{ n: number }[]>(Prisma.sql`
+        SELECT count(*)::int AS n FROM "WarehouseLocation"
+        WHERE "siteId" = ${site.id} AND "kind" = 'LEVEL' AND "status" = 'RETIRED' AND "sector" = ${sector}
+          AND "rowNo" BETWEEN ${input.rowFrom} AND ${input.rowTo} AND "rackNo" <= ${input.racksPerRow} AND "levelNo" <= ${input.levelsPerRack}`);
+      return { created, skipped, levelCodes, retiredSkipped: retired[0]?.n ?? 0 };
     },
     { timeoutMs: 120_000 }
   );
@@ -462,6 +467,18 @@ export async function renameLocation(
   return getLocation(db, locationId);
 }
 
+/** Capacity reservations that targeted these locations go back to the putaway queue, to be proposed again. */
+async function releaseReservationsTx(tx: WarehouseTx, locationIds: string[]): Promise<number> {
+  if (locationIds.length === 0) return 0;
+  const tasks = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+    UPDATE "WarehousePutawayTask"
+    SET "status" = 'PENDING', "proposedLocationId" = NULL, "reservedAt" = NULL, "reservationExpiresAt" = NULL,
+        "holdReason" = 'DESTINATION_BLOCKED', "updatedAt" = now()
+    WHERE "proposedLocationId" IN (${Prisma.join(locationIds)}) AND "status" = 'RESERVED'
+    RETURNING "id"`);
+  return tasks.length;
+}
+
 /**
  * ACTIVE ⇄ BLOCKED (maintenance, reported full) or RETIRED (obsolete level, history kept).
  * Blocking releases the capacity reservations that targeted the location: their tasks go back
@@ -487,16 +504,7 @@ export async function setLocationStatus(
         occupiedCount: rows[0].occupiedCount,
       });
     }
-    let releasedCount = 0;
-    if (input.status !== "ACTIVE") {
-      const tasks = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
-        UPDATE "WarehousePutawayTask"
-        SET "status" = 'PENDING', "proposedLocationId" = NULL, "reservedAt" = NULL, "reservationExpiresAt" = NULL,
-            "holdReason" = 'DESTINATION_BLOCKED', "updatedAt" = now()
-        WHERE "proposedLocationId" = ${locationId} AND "status" = 'RESERVED'
-        RETURNING "id"`);
-      releasedCount = tasks.length;
-    }
+    const releasedCount = input.status !== "ACTIVE" ? await releaseReservationsTx(tx, [locationId]) : 0;
     await tx.$executeRaw(Prisma.sql`
       UPDATE "WarehouseLocation" SET
         "status" = ${input.status},
@@ -510,11 +518,71 @@ export async function setLocationStatus(
   return { ...(await getLocation(db, locationId)), releasedReservations: released };
 }
 
+export const MAX_RETIRE_BATCH = 500;
+
+/**
+ * Retire several levels at once (a rack, an aisle, a mistaken generation). Same rule as retiring one
+ * level, applied to all-or-nothing: if a single level still holds pairs or is being counted, nothing
+ * is retired and the answer names the culprits. Codes are never deleted or reused (a printed label
+ * must keep resolving), so the levels stay readable by the scanner but are no longer proposed.
+ */
+export async function retireLevels(
+  db: WarehouseDb,
+  input: { ids: string[]; reason: string },
+  _ctx?: ActorContext
+): Promise<{ retired: number; alreadyRetired: number; releasedReservations: number }> {
+  assertWritesEnabled();
+  const ids = [...new Set((input.ids ?? []).map((id) => String(id).trim()).filter(Boolean))].sort();
+  const reason = String(input.reason ?? "").trim();
+  if (ids.length === 0) throw invalid("Choisissez au moins un niveau.");
+  if (ids.length > MAX_RETIRE_BATCH) throw invalid(`${MAX_RETIRE_BATCH} niveaux au maximum par retrait.`);
+  if (reason.length < 3) throw invalid("Indiquez le motif du retrait.");
+  return withTx(db, async (tx) => {
+    // Locked in id order, like every multi-row lock of this module.
+    const rows = await tx.$queryRaw<{ id: string; code: string; kind: string; status: string; occupiedCount: number }[]>(Prisma.sql`
+      SELECT "id", "code", "kind", "status", "occupiedCount" FROM "WarehouseLocation"
+      WHERE "id" IN (${Prisma.join(ids)}) ORDER BY "id" FOR UPDATE`);
+    if (rows.length !== ids.length) throw notFound("Emplacement");
+    const notLevel = rows.find((r) => r.kind !== "LEVEL");
+    if (notLevel) throw invalid(`${notLevel.code} n'est pas un niveau : seuls les niveaux se retirent ici.`);
+    const live = rows.filter((r) => r.status !== "RETIRED");
+    const occupied = live.filter((r) => r.occupiedCount > 0);
+    if (occupied.length > 0) {
+      throw conflict(
+        "LOCATION_NOT_USABLE",
+        `${occupied.length} niveau(x) encore occupé(s) : déplacez les paires avant de retirer (${occupied.slice(0, 5).map((r) => r.code).join(", ")}${occupied.length > 5 ? "…" : ""}). Rien n'a été retiré.`,
+        { codes: occupied.map((r) => r.code) }
+      );
+    }
+    const counting = live.length
+      ? await tx.$queryRaw<{ code: string }[]>(Prisma.sql`
+          SELECT l."code" FROM "WarehouseCountSession" s JOIN "WarehouseLocation" l ON l."id" = s."locationId"
+          WHERE s."locationId" IN (${Prisma.join(live.map((r) => r.id))}) AND s."status" = 'OPEN'`)
+      : [];
+    if (counting.length > 0) {
+      throw conflict("LOCATION_NOT_USABLE", `Comptage en cours sur ${counting.map((r) => r.code).join(", ")} : terminez-le avant de retirer. Rien n'a été retiré.`, {
+        codes: counting.map((r) => r.code),
+      });
+    }
+    const liveIds = live.map((r) => r.id);
+    const released = await releaseReservationsTx(tx, liveIds);
+    if (liveIds.length > 0) {
+      await tx.$executeRaw(Prisma.sql`
+        UPDATE "WarehouseLocation"
+        SET "status" = 'RETIRED', "statusReason" = ${reason}, "reservedCount" = 0, "retiredAt" = now(), "updatedAt" = now()
+        WHERE "id" IN (${Prisma.join(liveIds)})`);
+    }
+    return { retired: liveIds.length, alreadyRetired: rows.length - liveIds.length, releasedReservations: released };
+  });
+}
+
 export type ListLocationsInput = {
   siteId: string;
   kinds?: LocationKind[];
   holdsUnits?: boolean;
   status?: LocationStatus;
+  /** Leave out retired locations (screens that browse live addresses). Ignored when `status` is given. */
+  hideRetired?: boolean;
   sector?: string;
   rowNo?: number;
   rackNo?: number;
@@ -536,6 +604,7 @@ export async function listLocations(
   if (input.kinds?.length) where.push(Prisma.sql`l."kind" IN (${Prisma.join(input.kinds)})`);
   if (input.holdsUnits !== undefined) where.push(Prisma.sql`l."holdsUnits" = ${input.holdsUnits}`);
   if (input.status) where.push(Prisma.sql`l."status" = ${input.status}`);
+  else if (input.hideRetired) where.push(Prisma.sql`l."status" <> 'RETIRED'`);
   if (input.sector) where.push(Prisma.sql`l."sector" = ${input.sector.toUpperCase()}`);
   if (input.rowNo !== undefined) where.push(Prisma.sql`l."rowNo" = ${input.rowNo}`);
   if (input.rackNo !== undefined) where.push(Prisma.sql`l."rackNo" = ${input.rackNo}`);

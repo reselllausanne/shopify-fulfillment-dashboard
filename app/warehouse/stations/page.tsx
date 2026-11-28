@@ -25,7 +25,7 @@ const MEDIA_PRESETS = [
 
 type PrinterDraft = {
   name: string;
-  adapter: "QZ_TRAY" | "PDF_MANUAL";
+  adapter: "QZ_TRAY" | "CUPS_LOCAL" | "PDF_MANUAL";
   systemName: string;
   mediaWidthMm: string;
   mediaHeightMm: string;
@@ -85,7 +85,7 @@ function PrinterModal({ open, printer, siteId, onClose, onSaved }: { open: boole
       siteId,
       name: draft.name.trim(),
       adapter: draft.adapter,
-      systemName: draft.adapter === "QZ_TRAY" ? draft.systemName.trim() : null,
+      systemName: draft.adapter === "PDF_MANUAL" ? null : draft.systemName.trim(),
       mediaWidthMm: Number(draft.mediaWidthMm.replace(",", ".")),
       mediaHeightMm: Number(draft.mediaHeightMm.replace(",", ".")),
       dpi: draft.dpi.trim() ? Number(draft.dpi) : null,
@@ -127,10 +127,22 @@ function PrinterModal({ open, printer, siteId, onClose, onSaved }: { open: boole
         </Field>
         <Field label="Mode d'impression">
           <select value={draft.adapter} onChange={(e) => setDraft({ ...draft, adapter: e.target.value as PrinterDraft["adapter"] })} className={inputCls}>
+            <option value="CUPS_LOCAL">Impression directe depuis ce serveur (file CUPS, sans QZ Tray)</option>
             <option value="QZ_TRAY">Impression silencieuse (QZ Tray)</option>
             <option value="PDF_MANUAL">PDF ouvert à la main (secours)</option>
           </select>
         </Field>
+
+        {draft.adapter === "CUPS_LOCAL" ? (
+          <div className="sm:col-span-2">
+            <Field
+              label="Nom de la file CUPS de ce serveur"
+              hint="Le serveur doit tourner sur le Mac relié à l'imprimante, avec LOCAL_STATION=1. Le nom exact : « lpstat -p », ou Réglages → Imprimantes et scanners (ex. Inateck_PR40). Le format de la file doit être celui de l'étiquette."
+            >
+              <input value={draft.systemName} onChange={(e) => setDraft({ ...draft, systemName: e.target.value })} className={inputCls + " font-mono"} placeholder="ex. Inateck_PR40" />
+            </Field>
+          </div>
+        ) : null}
 
         {draft.adapter === "QZ_TRAY" ? (
           <div className="sm:col-span-2">
@@ -196,18 +208,22 @@ function PrinterModal({ open, printer, siteId, onClose, onSaved }: { open: boole
             <input inputMode="decimal" value={draft.mediaHeightMm} onChange={(e) => setDraft({ ...draft, mediaHeightMm: e.target.value })} className={inputCls + " tabular-nums"} />
           </Field>
         </div>
-        <Field label="Résolution (dpi)" hint="Vide = réglage du pilote. 203 ou 300 pour une thermique.">
-          <input inputMode="numeric" value={draft.dpi} onChange={(e) => setDraft({ ...draft, dpi: e.target.value })} className={inputCls + " tabular-nums"} />
-        </Field>
-        <Field label="Orientation" hint="Sans « papier du pilote », l'étiquette n'est jamais pivotée : sa page a déjà la forme du support (50 × 30 en paysage). Ce réglage ne compte qu'avec le papier du pilote.">
-          <select value={draft.orientation} onChange={(e) => setDraft({ ...draft, orientation: e.target.value as PrinterDraft["orientation"] })} className={inputCls}>
-            <option value="landscape">Paysage</option>
-            <option value="portrait">Portrait</option>
-          </select>
-        </Field>
-        <Field label="Marge (mm)">
-          <input inputMode="decimal" value={draft.marginMm} onChange={(e) => setDraft({ ...draft, marginMm: e.target.value })} className={inputCls + " tabular-nums"} />
-        </Field>
+        {draft.adapter === "QZ_TRAY" ? (
+          <>
+            <Field label="Résolution (dpi)" hint="Vide = réglage du pilote. 203 ou 300 pour une thermique.">
+              <input inputMode="numeric" value={draft.dpi} onChange={(e) => setDraft({ ...draft, dpi: e.target.value })} className={inputCls + " tabular-nums"} />
+            </Field>
+            <Field label="Orientation" hint="Sans « papier du pilote », l'étiquette n'est jamais pivotée : sa page a déjà la forme du support (50 × 30 en paysage). Ce réglage ne compte qu'avec le papier du pilote.">
+              <select value={draft.orientation} onChange={(e) => setDraft({ ...draft, orientation: e.target.value as PrinterDraft["orientation"] })} className={inputCls}>
+                <option value="landscape">Paysage</option>
+                <option value="portrait">Portrait</option>
+              </select>
+            </Field>
+            <Field label="Marge (mm)">
+              <input inputMode="decimal" value={draft.marginMm} onChange={(e) => setDraft({ ...draft, marginMm: e.target.value })} className={inputCls + " tabular-nums"} />
+            </Field>
+          </>
+        ) : null}
         <div>
           <span className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">Étiquettes imprimées</span>
           <div className="flex flex-wrap gap-4">
@@ -224,10 +240,12 @@ function PrinterModal({ open, printer, siteId, onClose, onSaved }: { open: boole
             ))}
           </div>
         </div>
-        <label className="flex min-h-[44px] items-center gap-2 text-sm text-slate-700 dark:text-slate-200 sm:col-span-2">
-          <input type="checkbox" className="h-5 w-5" checked={draft.useDriverPaperSize} onChange={(e) => setDraft({ ...draft, useDriverPaperSize: e.target.checked })} />
-          Laisser le pilote choisir le format du papier (ne pas envoyer la taille)
-        </label>
+        {draft.adapter === "QZ_TRAY" ? (
+          <label className="flex min-h-[44px] items-center gap-2 text-sm text-slate-700 dark:text-slate-200 sm:col-span-2">
+            <input type="checkbox" className="h-5 w-5" checked={draft.useDriverPaperSize} onChange={(e) => setDraft({ ...draft, useDriverPaperSize: e.target.checked })} />
+            Laisser le pilote choisir le format du papier (ne pas envoyer la taille)
+          </label>
+        ) : null}
       </div>
       {error ? (
         <Notice tone="red" className="mt-3">
@@ -513,13 +531,19 @@ export default function StationsPage() {
                         </div>
                       ) : null}
                     </Td>
-                    <Td>{p.adapter === "QZ_TRAY" ? "QZ Tray (silencieuse)" : "PDF à la main"}</Td>
+                    <Td>{p.adapter === "QZ_TRAY" ? "QZ Tray (silencieuse)" : p.adapter === "CUPS_LOCAL" ? "Directe (CUPS du serveur)" : "PDF à la main"}</Td>
                     <Td className="whitespace-nowrap tabular-nums">
                       {p.mediaWidthMm} × {p.mediaHeightMm} mm
                       <div className="text-xs text-slate-500">
-                        {p.dpi ? `${p.dpi} dpi · ` : ""}
-                        {p.orientation === "portrait" ? "portrait" : "paysage"}
-                        {p.marginMm ? ` · marge ${p.marginMm} mm` : ""}
+                        {p.adapter === "QZ_TRAY" ? (
+                          <>
+                            {p.dpi ? `${p.dpi} dpi · ` : ""}
+                            {p.orientation === "portrait" ? "portrait" : "paysage"}
+                            {p.marginMm ? ` · marge ${p.marginMm} mm` : ""}
+                          </>
+                        ) : (
+                          "format de la file"
+                        )}
                       </div>
                     </Td>
                     <Td>{p.supportedKinds.map((k) => LABEL_KIND_LABELS[k] ?? k).join(", ")}</Td>

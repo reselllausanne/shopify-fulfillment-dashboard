@@ -180,7 +180,7 @@ jamais renvoyée ni reroutée automatiquement) ; `CANCELLED`.
 - `SENT` = le spouleur local a accepté. La preuve physique est le **scan de l'étiquette** (`confirm-label` ou tout geste suivant sur la paire).
 - Réimpression = nouvelle tâche avec motif, **même code**, jamais une nouvelle paire.
 - Pas de route configurée = la paire existe, l'étiquette reste « à imprimer » (`NOT_QUEUED`) avec le message à afficher ; le PDF est disponible en repli.
-- Adaptateurs : `QZ_TRAY` (impression silencieuse via le pont QZ Tray existant) et `PDF_MANUAL` (PDF ouvert par l'opérateur).
+- Adaptateurs : `CUPS_LOCAL` (le serveur imprime lui-même dans une file CUPS : `agent/claim` traite ces jobs sans navigateur QZ ; sur un serveur sans `LOCAL_STATION=1` le job passe en échec avec la raison), `QZ_TRAY` (impression silencieuse via le pont QZ Tray existant ; l'agent ne contacte QZ que si un job QZ attend, `agent/claim { qz }`) et `PDF_MANUAL` (PDF ouvert par l'opérateur).
 
 ## 9. Prix (lot 1)
 

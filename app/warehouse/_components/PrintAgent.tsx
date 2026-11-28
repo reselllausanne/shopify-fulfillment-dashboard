@@ -12,14 +12,19 @@ import { cx } from "./ui";
 
 /**
  * Print agent of a paired station. One loop per browser profile (Web Lock, or a localStorage
- * lease where locks are unavailable):
+ * lease where locks are unavailable). Each turn it asks the server for work:
  *
- *   QZ Tray connected ? → claim ONE job → print the PDF through QZ → report SENT / FAILED.
+ *   - jobs for a CUPS queue of the server (adapter CUPS_LOCAL) are printed by the server itself, in the
+ *     same call: no browser bridge, so nothing to install or authorize;
+ *   - jobs for a QZ Tray printer (adapter QZ_TRAY) come back as a PDF, printed through QZ, then reported.
  *
- * Nothing is claimed while QZ is not connected: jobs stay QUEUED instead of becoming UNCERTAIN.
+ * QZ Tray is only contacted when a QZ job is waiting (the server says so): a desk that prints through
+ * CUPS never opens a socket to QZ, never triggers its authorization dialog. A QZ job is never claimed
+ * while QZ is not answering: it stays QUEUED instead of becoming UNCERTAIN.
  */
 
 type AgentJob = ClaimedJob & { pdfBase64: string };
+type ClaimAnswer = { job: AgentJob | null; local?: { sent: number; failed: number }; qzWaiting?: boolean };
 type AgentState = "idle" | "starting" | "connected" | "printing" | "no-qz" | "qz-wait" | "paused" | "revoked" | "standby" | "read-only" | "offline";
 
 const CLAIM_INTERVAL_MS = 2000;
@@ -155,6 +160,8 @@ export default function PrintAgent() {
     const loop = async () => {
       let qzFailures = 0;
       let qzReady = false;
+      let qzRetryAt = 0;
+      let qzProblem: "no-qz" | "qz-wait" = "no-qz";
       while (!signal.aborted) {
         if (pausedRef.current) {
           setState("paused");
@@ -171,39 +178,12 @@ export default function PrintAgent() {
           await sleep(3000, signal);
           continue;
         }
-        let connected: boolean | typeof TIMED_OUT = false;
-        try {
-          connected = await withTimeout(ensureQzConnected(), QZ_ANSWER_TIMEOUT_MS);
-        } catch {
-          connected = false;
-        }
-        if (signal.aborted) return;
-        if (connected !== true) {
-          // Never claim without QZ: the jobs must stay queued.
-          qzFailures += 1;
-          qzReady = false;
-          setState(connected === TIMED_OUT ? "qz-wait" : "no-qz");
-          await sleep(Math.min(30_000, QZ_RETRY_MS * Math.min(qzFailures, 3)), signal);
-          continue;
-        }
-        if (!qzReady) {
-          // First contact (or reconnection): make sure QZ really answers before taking a job.
-          qzReady = await qzAnswers();
-          if (signal.aborted) return;
-          if (!qzReady) {
-            qzFailures += 1;
-            setState("qz-wait");
-            await sleep(Math.min(30_000, QZ_RETRY_MS * Math.min(qzFailures, 3)), signal);
-            continue;
-          }
-        }
-        qzFailures = 0;
-        setState("connected");
+        // A QZ socket that dropped since the last turn is not ready any more.
+        if (qzReady && !window.qz?.websocket.isActive()) qzReady = false;
 
-        let job: AgentJob | null = null;
+        let answer: ClaimAnswer;
         try {
-          const res = await whPost<{ job: AgentJob | null }>("agent/claim", {}, { silent: true });
-          job = res.job;
+          answer = await whPost<ClaimAnswer>("agent/claim", { qz: qzReady }, { silent: true });
         } catch (err) {
           if (isWhError(err) && err.status === 401) {
             setState("revoked");
@@ -219,7 +199,39 @@ export default function PrintAgent() {
           }
           continue;
         }
+        if (answer.local && answer.local.sent + answer.local.failed > 0) {
+          setPrinted((n) => n + answer.local!.sent);
+          setLastError(answer.local.failed > 0 ? "Impression directe refusée : voir la file des étiquettes." : null);
+        }
+
+        const job = answer.job;
         if (!job) {
+          if (answer.qzWaiting && !qzReady) {
+            // A job waits for a QZ printer and QZ is not up: bring it up (with a growing pause between tries).
+            setState(qzProblem);
+            if (Date.now() >= qzRetryAt) {
+              let connected: boolean | typeof TIMED_OUT = false;
+              try {
+                connected = await withTimeout(ensureQzConnected(), QZ_ANSWER_TIMEOUT_MS);
+              } catch {
+                connected = false;
+              }
+              if (signal.aborted) return;
+              qzReady = connected === true && (await qzAnswers());
+              if (signal.aborted) return;
+              if (qzReady) {
+                qzFailures = 0;
+                setState("connected");
+                continue;
+              }
+              qzFailures += 1;
+              qzProblem = connected === TIMED_OUT || connected === true ? "qz-wait" : "no-qz";
+              setState(qzProblem);
+              qzRetryAt = Date.now() + Math.min(30_000, QZ_RETRY_MS * Math.min(qzFailures, 3));
+            }
+          } else {
+            setState("connected");
+          }
           await sleep(CLAIM_INTERVAL_MS, signal);
           continue;
         }
@@ -234,7 +246,7 @@ export default function PrintAgent() {
           const message = errorMessage(err) || "Échec d'impression";
           setLastError(message);
           await report(job, "FAILED", message, signal);
-          // Check QZ again before the next claim.
+          // Check QZ again before the next QZ job.
           qzReady = false;
           await sleep(1500, signal);
         }
@@ -288,10 +300,10 @@ export default function PrintAgent() {
   const view: Record<AgentState, { label: string; dot: string }> = {
     idle: { label: "inactif", dot: "bg-slate-400" },
     starting: { label: "démarrage…", dot: "bg-slate-400" },
-    connected: { label: "connecté", dot: "bg-[#02C73A]" },
+    connected: { label: "prêt", dot: "bg-[#02C73A]" },
     printing: { label: "impression…", dot: "bg-[#02C73A] animate-pulse" },
-    "no-qz": { label: "QZ Tray absent", dot: "bg-red-500" },
-    "qz-wait": { label: "QZ Tray ne répond pas (autorisation à donner sur le poste ?)", dot: "bg-amber-400" },
+    "no-qz": { label: "étiquettes en attente : QZ Tray absent", dot: "bg-red-500" },
+    "qz-wait": { label: "étiquettes en attente : QZ Tray ne répond pas (autorisation à donner sur le poste ?)", dot: "bg-amber-400" },
     paused: { label: "en pause", dot: "bg-amber-400" },
     revoked: { label: "appairage révoqué", dot: "bg-red-500" },
     standby: { label: "actif dans un autre onglet", dot: "bg-slate-400" },
@@ -303,7 +315,7 @@ export default function PrintAgent() {
   return (
     <div
       className="inline-flex min-h-[36px] items-center gap-2 rounded-lg border border-slate-200 bg-white pl-3 pr-1 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-      title={lastError ? `Dernière erreur : ${lastError}` : `${printed} étiquette(s) envoyée(s) depuis l'ouverture · QZ ${isQzSigningWired() ? "signé" : "anonyme (certificat non configuré sur ce serveur)"}`}
+      title={lastError ? `Dernière erreur : ${lastError}` : `${printed} étiquette(s) envoyée(s) depuis l'ouverture · QZ Tray (si utilisé) ${isQzSigningWired() ? "signé" : "anonyme : certificat non configuré sur ce serveur"}`}
     >
       <span className={cx("h-2 w-2 shrink-0 rounded-full", shown.dot)} aria-hidden />
       <span className="whitespace-nowrap">

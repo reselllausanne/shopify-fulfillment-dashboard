@@ -1,9 +1,24 @@
 import type { NextRequest } from "next/server";
+import { isLocalStation, printLabelLocally } from "@/lib/printEnv";
 import { handleStaffRequest } from "@/lib/warehouse/api/http";
 import { staffRoutes } from "@/lib/warehouse/api/staff";
+import { setLocalPrintSender } from "@/lib/warehouse/printing";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+/**
+ * CUPS_LOCAL printers: the label PDF goes to a CUPS queue of the machine this server runs on, through the
+ * same `lp` helper as the packing-station auto-print. Only a print station (LOCAL_STATION=1, the Mac with
+ * the printers) does it: any other server (VPS) refuses, and the job fails with that reason.
+ * The size is the label's own and nothing is scaled or shifted: the PDF page already has the media's shape,
+ * and the Swiss Post offsets / scale of the shipping printer must not leak onto the label printer.
+ */
+setLocalPrintSender(async ({ pdf, queue, widthMm, heightMm, jobName }) => {
+  if (!isLocalStation()) throw new Error("Ce serveur n'est pas un poste d'impression (LOCAL_STATION non activé).");
+  const result = await printLabelLocally({ base64: pdf.toString("base64"), extension: "pdf", jobName, printerName: queue, widthMm, heightMm, fitToPage: false, scale: 100, offsetX: 0, offsetY: 0 });
+  if (!result.ok || result.skipped) throw new Error(result.error || result.message || "CUPS a refusé l'impression.");
+});
 
 type Ctx = { params: Promise<{ path: string[] }> };
 

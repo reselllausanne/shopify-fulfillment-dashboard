@@ -321,6 +321,36 @@ d("staff API — access rules", () => {
     expect(list.json.data.items.map((u: any) => u.id)).toEqual([ua.unit.id]);
   });
 
+  it("agent/claim prints CUPS jobs on the server and only hands out QZ jobs when the agent has QZ up", async () => {
+    const world = await makeWorld();
+    const { credential } = await printing.pairStation(world.db, world.station.id);
+    const headers = { "x-warehouse-station": credential };
+    const cups = await printing.createPrinter(world.db, { siteId: world.site.id, name: "Inateck CUPS", adapter: "CUPS_LOCAL", systemName: "Inateck_PR40", mediaWidthMm: 50, mediaHeightMm: 30 });
+    const cupsOut = await printing.enqueueTestPrint(world.db, { opKey: op("tp"), stationId: world.station.id, printerId: cups.id }, world.ctx);
+    const qzOut = await printing.enqueueTestPrint(world.db, { opKey: op("tp"), stationId: world.station.id, printerId: world.printer.id }, world.ctx);
+    if (cupsOut.status !== "QUEUED" || qzOut.status !== "QUEUED") throw new Error("not queued");
+
+    const sent: string[] = [];
+    printing.setLocalPrintSender(async ({ queue }) => void sent.push(queue));
+    try {
+      // No QZ on the desk: the CUPS job is printed by the server, the QZ job stays queued and is announced.
+      const noQz = await staff("agent/claim", { method: "POST", cookie: logisticsCookie, body: { qz: false }, headers });
+      expect(noQz.status).toBe(200);
+      expect(noQz.json.data).toMatchObject({ job: null, local: { sent: 1, failed: 0 }, qzWaiting: true });
+      expect(sent).toEqual(["Inateck_PR40"]);
+      expect((await printing.getPrintJob(world.db, cupsOut.jobId)).status).toBe("SENT");
+      expect((await printing.getPrintJob(world.db, qzOut.jobId)).status).toBe("QUEUED");
+
+      // QZ up: the same call hands the QZ job out, and prints nothing else locally.
+      const withQz = await staff("agent/claim", { method: "POST", cookie: logisticsCookie, body: { qz: true }, headers });
+      expect(withQz.json.data.job.id).toBe(qzOut.jobId);
+      expect(withQz.json.data).toMatchObject({ local: { sent: 0, failed: 0 }, qzWaiting: false });
+      expect(sent).toHaveLength(1);
+    } finally {
+      printing.setLocalPrintSender(null);
+    }
+  });
+
   it("the print agent must prove its station; it only gets and reports its own jobs", async () => {
     const world = await makeWorld();
     const item = await makeItem(world.db);

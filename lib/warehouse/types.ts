@@ -101,7 +101,12 @@ export type ExceptionStatus = "OPEN" | "RESOLVED" | "DISMISSED";
 
 export type LabelKind = "PAIR" | "LOCATION" | "PARCEL" | "SHIPPING" | "RETURN";
 export type PrintJobKind = "PAIR" | "LOCATION" | "TEST";
-export type PrinterAdapter = "QZ_TRAY" | "PDF_MANUAL";
+/**
+ * QZ_TRAY    the desk browser prints through QZ Tray (silent);
+ * CUPS_LOCAL the server itself hands the PDF to a CUPS queue of the machine it runs on (`lp`);
+ * PDF_MANUAL the PDF is opened and printed by hand.
+ */
+export type PrinterAdapter = "QZ_TRAY" | "CUPS_LOCAL" | "PDF_MANUAL";
 export type PrintJobStatus =
   | "QUEUED"
   | "CLAIMED"

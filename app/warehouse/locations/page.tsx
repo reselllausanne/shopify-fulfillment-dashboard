@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import type { CounterDrift, SiteStructure } from "@/lib/warehouse/locations";
 import type { PrintOutcome } from "@/lib/warehouse/printing";
 import type { LocationSummary, UnitSummary } from "@/lib/warehouse/types";
@@ -295,7 +295,7 @@ function GenerateModal({ open, onClose, onDone }: { open: boolean; onClose: () =
   const [f, setF] = useState({ sector: "A", rowFrom: "1", rowTo: "1", racksPerRow: "4", levelsPerRack: "5", capacityPerLevel: "12", serpentine: true });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<{ created: number; skipped: number; levelCodes: string[] } | null>(null);
+  const [result, setResult] = useState<{ created: number; skipped: number; levelCodes: string[]; retiredSkipped: number } | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -325,7 +325,7 @@ function GenerateModal({ open, onClose, onDone }: { open: boolean; onClose: () =
     setBusy(true);
     setError(null);
     try {
-      const r = await whPost<{ created: number; skipped: number; levelCodes: string[] }>(
+      const r = await whPost<{ created: number; skipped: number; levelCodes: string[]; retiredSkipped: number }>(
         "locations/generate",
         { siteId, sector, rowFrom, rowTo, racksPerRow: racks, levelsPerRack: levels, capacityPerLevel: cap, serpentine: f.serpentine },
         { timeoutMs: 180_000 }
@@ -371,6 +371,12 @@ function GenerateModal({ open, onClose, onDone }: { open: boolean; onClose: () =
           <div className="font-semibold">
             {result.created} emplacement(s) créé(s), {result.skipped} déjà existant(s).
           </div>
+          {result.retiredSkipped > 0 ? (
+            <div className="mt-1 text-amber-800 dark:text-amber-300">
+              {plural(result.retiredSkipped, "adresse", "adresses")} de cette zone {result.retiredSkipped > 1 ? "sont retirées" : "est retirée"} et ne {result.retiredSkipped > 1 ? "sont" : "est"} pas recréée{result.retiredSkipped > 1 ? "s" : ""} : un code retiré
+              ne se réutilise jamais, une étiquette collée doit toujours désigner le même endroit. Prenez un autre numéro de rack.
+            </div>
+          ) : null}
           <div className="mt-1">Sélectionnez ensuite les niveaux pour imprimer leurs étiquettes.</div>
         </Notice>
       ) : (
@@ -588,6 +594,71 @@ function ReconcileModal({ open, onClose, onDone }: { open: boolean; onClose: () 
   );
 }
 
+function RetireModal({ open, levels, onClose, onDone }: { open: boolean; levels: LocationSummary[]; onClose: () => void; onDone: (retired: number) => void }) {
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setReason("");
+      setError(null);
+    }
+  }, [open]);
+
+  const occupied = levels.filter((l) => l.status !== "RETIRED" && l.occupiedCount > 0);
+  const racks = new Set(levels.map((l) => l.rackNo)).size;
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await whPost<{ retired: number }>("locations/retire", { ids: levels.map((l) => l.id), reason: reason.trim() });
+      onDone(r.retired);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={`Retirer ${plural(levels.length, "niveau", "niveaux")}`}
+      footer={
+        <>
+          <Btn onClick={onClose}>Annuler</Btn>
+          <Btn variant="danger" busy={busy} disabled={occupied.length > 0 || reason.trim().length < 3} onClick={() => void submit()}>
+            Retirer {plural(levels.length, "niveau", "niveaux")}
+          </Btn>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <p className="text-sm text-slate-700 dark:text-slate-200">
+          {levels.length > 0 ? `${levels[0].code}${levels.length > 1 ? ` … ${levels[levels.length - 1].code}` : ""}` : ""} · {plural(racks, "rack", "racks")}
+        </p>
+        {occupied.length > 0 ? (
+          <Notice tone="red">
+            {plural(occupied.length, "niveau", "niveaux")} {occupied.length > 1 ? "contiennent" : "contient"} encore des paires ({occupied.slice(0, 4).map((l) => l.shortCode).join(", ")}
+            {occupied.length > 4 ? "…" : ""}). Déplacez-les d'abord : rien ne peut être retiré tant qu'une paire y est.
+          </Notice>
+        ) : (
+          <Notice tone="amber">
+            Ces niveaux ne recevront plus de paires. Leur code reste lisible à la douchette et n'est jamais réutilisé, car une étiquette collée doit toujours désigner le même endroit. Ce retrait ne
+            s'annule pas.
+          </Notice>
+        )}
+        <Field label="Motif (obligatoire)">
+          <input value={reason} onChange={(e) => setReason(e.target.value)} className={inputCls} placeholder="Ex. rack de test démonté" maxLength={200} />
+        </Field>
+        {error ? <Notice tone="red">{error}</Notice> : null}
+      </div>
+    </Modal>
+  );
+}
+
 // ───────────── page ─────────────
 
 function LocationsInner() {
@@ -604,6 +675,8 @@ function LocationsInner() {
   const [tool, setTool] = useState<Tool>(null);
   const [flash, setFlash] = useState<Flash>(null);
   const [printBusy, setPrintBusy] = useState(false);
+  const [showRetired, setShowRetired] = useState(false);
+  const [retireOpen, setRetireOpen] = useState(false);
 
   const structure = useLoad<SiteStructure>(() => whGet<SiteStructure>("locations/structure", { siteId }), [siteId], { enabled: Boolean(siteId) });
 
@@ -623,7 +696,7 @@ function LocationsInner() {
       if (!siteId) return;
       setLevelsLoading(true);
       try {
-        const res = await whGet<{ items: LocationSummary[]; nextCursor: string | null }>("locations", { siteId, kinds: "LEVEL", sector: key.sector, rowNo: key.rowNo, limit: 200, cursor });
+        const res = await whGet<{ items: LocationSummary[]; nextCursor: string | null }>("locations", { siteId, kinds: "LEVEL", sector: key.sector, rowNo: key.rowNo, hideRetired: showRetired ? undefined : true, limit: 200, cursor });
         setLevels((prev) => (cursor ? [...prev, ...res.items] : res.items));
         setLevelsCursor(res.nextCursor);
         setLevelsError(null);
@@ -633,8 +706,13 @@ function LocationsInner() {
         setLevelsLoading(false);
       }
     },
-    [siteId]
+    [siteId, showRetired]
   );
+
+  useEffect(() => {
+    if (row) void loadLevels(row, null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showRetired]);
 
   const openRow = (key: RowKey) => {
     setRow(key);
@@ -674,6 +752,26 @@ function LocationsInner() {
 
   const s = structure.data;
   const allSelected = levels.length > 0 && levels.every((l) => selected.has(l.id));
+  const selectedLevels = levels.filter((l) => selected.has(l.id));
+  const retirable = selectedLevels.filter((l) => l.status !== "RETIRED");
+  // Levels grouped by rack, in walk order: the unit of a mistaken generation is the rack.
+  const rackGroups = useMemo(() => {
+    const groups: { rackNo: number | null; levels: LocationSummary[] }[] = [];
+    for (const l of levels) {
+      const last = groups[groups.length - 1];
+      if (last && last.rackNo === l.rackNo) last.levels.push(l);
+      else groups.push({ rackNo: l.rackNo, levels: [l] });
+    }
+    return groups;
+  }, [levels]);
+  const toggleRack = (ids: string[], on: boolean) => {
+    const next = new Set(selected);
+    for (const id of ids) {
+      if (on) next.add(id);
+      else next.delete(id);
+    }
+    setSelected(next);
+  };
 
   return (
     <div className="space-y-4">
@@ -807,7 +905,17 @@ function LocationsInner() {
                     >
                       Ouvrir le PDF
                     </a>
+                    {isAdmin && retirable.length > 0 ? (
+                      <Btn size="sm" variant="ghost" disabled={readOnly} onClick={() => setRetireOpen(true)}>
+                        Retirer ({retirable.length})
+                      </Btn>
+                    ) : null}
                   </>
+                ) : row ? (
+                  <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                    <input type="checkbox" className="h-4 w-4" checked={showRetired} onChange={(e) => setShowRetired(e.target.checked)} />
+                    Afficher les niveaux retirés
+                  </label>
                 ) : undefined
               }
               flush
@@ -848,7 +956,26 @@ function LocationsInner() {
                         </tr>
                       </thead>
                       <tbody>
-                        {levels.map((l) => {
+                        {rackGroups.map((group) => {
+                          const groupIds = group.levels.map((l) => l.id);
+                          const groupAll = groupIds.every((id) => selected.has(id));
+                          return (
+                            <Fragment key={group.rackNo ?? "none"}>
+                              <tr className="bg-slate-50 dark:bg-slate-800/50">
+                                <Td>
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`Sélectionner tout le rack ${group.rackNo !== null ? pad2(group.rackNo) : ""}`}
+                                    className="h-5 w-5"
+                                    checked={groupAll}
+                                    onChange={(e) => toggleRack(groupIds, e.target.checked)}
+                                  />
+                                </Td>
+                                <Td colSpan={8} className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                  Rack {group.rackNo !== null ? pad2(group.rackNo) : "—"} · {plural(group.levels.length, "niveau", "niveaux")}
+                                </Td>
+                              </tr>
+                        {group.levels.map((l) => {
                           const st = LOCATION_STATUS[l.status] ?? { label: l.status, tone: "slate" as const };
                           return (
                             <tr key={l.id} className={rowCls + " hover:bg-slate-50/70 dark:hover:bg-slate-800/40"}>
@@ -887,6 +1014,9 @@ function LocationsInner() {
                             </tr>
                           );
                         })}
+                            </Fragment>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -906,6 +1036,17 @@ function LocationsInner() {
 
       <LocationDrawer id={drawer} onClose={closeDrawer} onChanged={refresh} />
       <GenerateModal open={tool === "generate"} onClose={() => setTool(null)} onDone={refresh} />
+      <RetireModal
+        open={retireOpen}
+        levels={retirable}
+        onClose={() => setRetireOpen(false)}
+        onDone={(retired) => {
+          setRetireOpen(false);
+          setSelected(new Set());
+          setFlash({ tone: "green", text: `${plural(retired, "niveau retiré", "niveaux retirés")}. Leurs codes restent lisibles, mais ne reçoivent plus de paires.` });
+          refresh();
+        }}
+      />
       <SpecialModal open={tool === "special"} onClose={() => setTool(null)} onDone={refresh} />
       <ReconcileModal open={tool === "reconcile"} onClose={() => setTool(null)} onDone={refresh} />
       <Modal open={tool === "import"} onClose={() => setTool(null)} wide title="Importer des emplacements (CSV)" footer={<Btn onClick={() => setTool(null)}>Fermer</Btn>}>
