@@ -1,0 +1,10 @@
+# Local speech-to-text for insta_audio_transcript.py (and insta_account.py --audio-transcript). No API key, no cloud inference.
+# Own venv, outside the repo:
+#   python3 -m venv ~/.venvs/jarvis-audio && ~/.venvs/jarvis-audio/bin/pip install -r docs/jarvis/bin/requirements-audio.txt
+# System: ffmpeg + ffprobe (sudo apt install ffmpeg).
+# Model weights are downloaded ONCE from Hugging Face on first use (public repo, anonymous): the only network access of the tool.
+#   base ~145 MB (default), small ~485 MB. Use --model-dir DIR to choose where they live (never inside the repo) and --offline afterwards.
+#   Pre-fetch without running a transcript:  ~/.venvs/jarvis-audio/bin/python -c "from faster_whisper import WhisperModel; WhisperModel('base', download_root='$HOME/.cache/jarvis-whisper')"
+# Unit tests and --help need none of this (stdlib only).
+faster-whisper>=1.1,<2
+numpy>=1.26

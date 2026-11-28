@@ -61,6 +61,8 @@ def mask(text, extra=()):
         s = s.replace(v, "***")
     s = re.sub(r"(api_key=)[^&\s\"']+", r"\1***", s, flags=re.I)
     s = re.sub(r"(//[^/\s:@]+:)[^@\s/]+@", r"\1***@", s)
+    s = re.sub(r"((?:token|secret|passwd|password)=)[^&\s\"']+", r"\1***", s, flags=re.I)
+    s = re.sub(r"\b(?:sk-|hf_)[A-Za-z0-9_-]{10,}", "***", s)
     return s
 
 
