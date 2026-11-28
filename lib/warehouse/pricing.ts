@@ -518,7 +518,7 @@ export function priceForMode(
   if (mode === "FIXED") price = round2(value);
   else if (mode === "NET") {
     const rate = ctx.terms?.commissionRate ?? null;
-    if (!ctx.terms || (rate === null && ctx.terms.fixedFee === null)) return { price: null, skipped: "Accord sans commission : net non calculable" };
+    if (!ctx.terms || (rate === null && ctx.terms.fixedFee === null)) return { price: null, skipped: "pas d'accord de dépôt avec commission, donc pas de calcul du net : l'entrepôt doit le saisir, ou choisissez « Prix public affiché »" };
     if ((rate ?? 0) >= 1) return { price: null, skipped: "Commission de 100 % ou plus" };
     price = round2((value + (ctx.terms.fixedFee ?? 0)) / (1 - (rate ?? 0)));
   } else if (mode === "PERCENT") {

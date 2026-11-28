@@ -35,8 +35,8 @@ const sourceLabel = (key: string | null) => (key && /^stx/i.test(key) ? "StockX"
 
 type LineMode = "FIXED" | "NET" | "UNDERCUT_CHF" | "UNDERCUT_PCT";
 const LINE_MODES: { id: LineMode; label: string }[] = [
-  { id: "FIXED", label: "Mon prix public" },
-  { id: "NET", label: "Je veux recevoir" },
+  { id: "NET", label: "Je reçois (après frais)" },
+  { id: "FIXED", label: "Prix public affiché" },
   { id: "UNDERCUT_CHF", label: "Auto : sous le plus bas (CHF)" },
   { id: "UNDERCUT_PCT", label: "Auto : sous le plus bas (%)" },
 ];
@@ -50,6 +50,7 @@ function PriceLine({
   itemIds,
   rule,
   currentPrice,
+  currentNet,
   disabled,
   onSave,
   bulk,
@@ -57,11 +58,12 @@ function PriceLine({
   itemIds: string[];
   rule: PricingRuleRow | undefined;
   currentPrice: string | null;
+  currentNet: string | null;
   disabled: boolean;
   onSave: (itemIds: string[], mode: LineMode, value: string, floor: string) => void;
   bulk?: boolean;
 }) {
-  const initial = rule ? { mode: rule.mode as LineMode, value: Number(rule.amount).toString(), floor: Number(rule.floor).toString() } : { mode: "FIXED" as LineMode, value: currentPrice ? Number(currentPrice).toFixed(2) : "", floor: "" };
+  const initial = rule ? { mode: rule.mode as LineMode, value: Number(rule.amount).toString(), floor: Number(rule.floor).toString() } : { mode: "NET" as LineMode, value: currentNet ? Number(currentNet).toFixed(2) : "", floor: "" };
   const [mode, setMode] = useState<LineMode>(initial.mode);
   const [value, setValue] = useState(initial.value);
   const [floor, setFloor] = useState(initial.floor);
@@ -100,9 +102,9 @@ function PriceLine({
           setMode(next);
           const wasAuto = mode.startsWith("UNDERCUT");
           const isAutoNext = next.startsWith("UNDERCUT");
-          if (!isAutoNext && wasAuto) setValue(currentPrice && next === "FIXED" ? Number(currentPrice).toFixed(2) : "");
+          const seed = next === "NET" ? currentNet : currentPrice;
+          if (!isAutoNext && (wasAuto || mode === "NET" || mode === "FIXED")) setValue(seed ? Number(seed).toFixed(2) : "");
           if (isAutoNext && !wasAuto) setValue(next === "UNDERCUT_CHF" ? "1" : "2");
-          if (next === "NET" && mode === "FIXED") setValue("");
         }}
         className={cx(INPUT, "w-56 shrink-0")}
       >
@@ -164,7 +166,7 @@ function PriceTable({
   const all = groups.length > 0 && groups.every((g) => selected.has(g.itemId));
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[1000px] border-collapse text-sm">
+      <table className="w-full min-w-[900px] border-collapse text-sm">
         <caption className="sr-only">Vos prix par modèle et pointure</caption>
         <thead>
           <tr>
@@ -175,14 +177,14 @@ function PriceTable({
             <th scope="col" className={cx(TABLE_HEAD, "text-right")}>Paires</th>
             <th scope="col" className={cx(TABLE_HEAD, "text-right")}>Prix le plus bas</th>
             <th scope="col" className={cx(TABLE_HEAD, "text-right")}>Mon prix</th>
-            <th scope="col" className={cx(TABLE_HEAD, "text-right")}>Prix affiché</th>
-            <th scope="col" className={cx(TABLE_HEAD, "text-right")}>Net pour moi</th>
+            <th scope="col" className={cx(TABLE_HEAD, "text-right")}>Net pour moi (après frais)</th>
           </tr>
         </thead>
         <tbody>
           {groups.map((group) => {
             const m = market[group.itemId];
             const single = group.minPublicPrice && group.minPublicPrice === group.maxPublicPrice ? group.minPublicPrice : null;
+            const singleNet = group.minSellerNet && group.minSellerNet === group.maxSellerNet ? group.minSellerNet : null;
             return (
               <tr key={group.itemId} className={cx("border-b last:border-b-0", HAIRLINE, selected.has(group.itemId) && "bg-[#E6F9EB]/50 dark:bg-[#02C73A]/5")}>
                 <td className="px-4 py-2.5">
@@ -213,10 +215,7 @@ function PriceTable({
                   )}
                 </td>
                 <td className="min-w-[480px] px-4 py-2.5">
-                  <PriceLine itemIds={[group.itemId]} rule={rules[group.itemId]} currentPrice={single} disabled={saving} onSave={onSave} />
-                </td>
-                <td className={cx("px-4 py-2.5 text-right font-semibold", TEXT)}>
-                  <MoneyRange min={group.minPublicPrice} max={group.maxPublicPrice} currency={group.currency} emptyHint={NO_PRICE_LABEL} className="items-end" />
+                  <PriceLine itemIds={[group.itemId]} rule={rules[group.itemId]} currentPrice={single} currentNet={singleNet} disabled={saving} onSave={onSave} />
                 </td>
                 <td className="px-4 py-2.5 text-right font-semibold text-[#017723] dark:text-[#5BE584]">
                   <MoneyRange min={group.minSellerNet} max={group.maxSellerNet} currency={group.currency} emptyHint={group.minPublicPrice ? "Net à préciser" : NO_PRICE_LABEL} className="items-end" />
@@ -383,7 +382,7 @@ function PricesScreen() {
       <PageHeader title="Mes prix" description="Vous fixez le prix public de vos paires ; ce qui vous revient est recalculé tout de suite." />
 
       <Notice tone="info" title="Comment ça marche">
-        Sur chaque ligne : soit <strong className="font-semibold">votre prix</strong>, soit un <strong className="font-semibold">prix automatique</strong> : toujours sous le prix le plus bas du marché
+        Sur chaque ligne : soit <strong className="font-semibold">ce que vous voulez recevoir</strong> (après commission et frais), soit un <strong className="font-semibold">prix automatique</strong> : toujours sous le prix le plus bas du marché
         (de X CHF ou X %), avec un <strong className="font-semibold">prix minimum</strong> sous lequel vous ne descendez jamais. Entrée pour enregistrer ; le net
         est recalculé avec la commission de votre accord. Cochez plusieurs modèles pour leur donner la même règle.
       </Notice>
@@ -447,7 +446,7 @@ function PricesScreen() {
             <span className={cx("text-sm font-semibold", TEXT)}>
               {selected.size} modèle{selected.size > 1 ? "s" : ""} coché{selected.size > 1 ? "s" : ""}
             </span>
-            <PriceLine bulk itemIds={[...selected]} rule={undefined} currentPrice={null} disabled={saving} onSave={(ids, m, v, f) => void saveLine(ids, m, v, f)} />
+            <PriceLine bulk itemIds={[...selected]} rule={undefined} currentPrice={null} currentNet={null} disabled={saving} onSave={(ids, m, v, f) => void saveLine(ids, m, v, f)} />
             <Button variant="ghost" onClick={() => setSelected(new Set())}>
               Décocher
             </Button>
