@@ -395,9 +395,10 @@ def shrink_image(path, out, run=run_tool):
     return path
 
 
-def analyze_media(items, env, tools, budget, max_video_bytes, log, dl=download_capped, run=run_tool, workdir=None):
+def analyze_media(items, env, tools, budget, max_video_bytes, log, dl=download_capped, run=run_tool, workdir=None, transcribe=None):
     """Best-effort frames + OCR for the public media of one post. Never raises. Every result is 'incertain'."""
-    res = {"status": "skipped", "reason": None, "media": [], "ocr_lines": [], "vision_model": vision_status(env), "confidence": "incertain"}
+    res = {"status": "skipped", "reason": None, "media": [], "ocr_lines": [], "vision_model": vision_status(env), "confidence": "incertain",
+           "transcripts": []}
     if not items:
         res["reason"] = "no public media url in the page JSON"
         return res
@@ -429,6 +430,11 @@ def analyze_media(items, env, tools, budget, max_video_bytes, log, dl=download_c
             path = os.path.join(td, f"m{idx}." + ("mp4" if it["type"] == "video" else "jpg"))
             with open(path, "wb") as f:
                 f.write(data)
+            if transcribe is not None and it["type"] == "video":
+                try:
+                    res["transcripts"].append(dict(transcribe(path), media_index=idx))
+                except Exception as e:  # noqa: BLE001 - audio transcript is opt-in and must never break the post
+                    res["transcripts"].append({"status": "failed", "confidence": "incertain", "reason": f"transcriber error: {jw.mask(e)}"[:200], "media_index": idx})
             targets = [path]
             if it["type"] == "video":
                 if not tools.get("ffmpeg"):
@@ -474,7 +480,7 @@ def media_kind_from(alt, stub_kind):
     return "video" if a.startswith("video by") else "image" if a.startswith("photo by") else "inconnu"
 
 
-def build_post_record(code, url, handle, res, stub, visual, today):
+def build_post_record(code, url, handle, res, stub, visual, today, transcript=None):
     """Merge insta_reel result (preferred) with the embed stub (fallback). No transient/signed URL is kept."""
     res = res or {}
     stub = stub or {}
@@ -494,7 +500,7 @@ def build_post_record(code, url, handle, res, stub, visual, today):
         "top_comments": [{"text": (c.get("text") or "")[:200]} for c in (res.get("top_comments") or [])[:5]],  # commenter handles not stored
         "ctas": ctas, "structure": caption_structure(caption),
         "offer_signal_in_caption": sorted({m.lower() for m in OFFER_RE.findall(caption)}),
-        "transcript": {"status": "unavailable", "reason": "no local speech-to-text model; Instagram exposes no captions", "confidence": "incertain"},
+        "transcript": transcript or {"status": "unavailable", "reason": "not requested (--audio-transcript) ; Instagram exposes no captions", "confidence": "incertain"},
         "visual": visual or {"status": "skipped", "reason": "--no-visual or media not reached", "media": [], "ocr_lines": [],
                              "vision_model": vision_status({}), "confidence": "incertain"},
         "page_status": "ok" if res and not res.get("login_wall") else ("login_wall" if res else "not_fetched"),
@@ -502,6 +508,20 @@ def build_post_record(code, url, handle, res, stub, visual, today):
     }
     rec["engagement_history"] = [{"date": today, "likes": rec["likes"], "comments": rec["comments_count"]}]
     return rec
+
+
+def transcript_record(transcripts, has_video):
+    """One compact transcript field for a post from insta_audio_transcript results. Local Whisper only; always approximate."""
+    if not has_video:
+        return {"status": "no_video", "reason": "post has no public video to transcribe", "confidence": "incertain"}
+    if not transcripts:
+        return {"status": "failed", "reason": "video not downloaded (cap, error or tool missing)", "confidence": "incertain"}
+    t = next((x for x in transcripts if x.get("status") == "ok"), transcripts[0])
+    out = {"status": t.get("status"), "confidence": t.get("confidence", "incertain"), "reason": t.get("reason"), "language": t.get("language"),
+           "text": t.get("text", ""), "segments": [{"start": x["start"], "end": x["end"], "text": x["text"]} for x in t.get("segments", [])],
+           "audio_seconds": t.get("audio_seconds"), "engine": ((t.get("model") or {}).get("engine")), "model": ((t.get("model") or {}).get("name")),
+           "media_index": t.get("media_index"), "flags": t.get("confidence_flags", [])}
+    return out
 
 
 def merge_record(old, new):
@@ -526,6 +546,9 @@ def merge_record(old, new):
     ov, nv = old.get("visual") or {}, new.get("visual") or {}
     rank = {"ok": 3, "partial": 2, "failed": 1, "skipped": 0}
     out["visual"] = nv if rank.get(nv.get("status"), 0) >= rank.get(ov.get("status"), 0) else ov
+    ot, nt = old.get("transcript") or {}, new.get("transcript") or {}
+    if nt.get("status") == "unavailable" and ot.get("status") not in (None, "unavailable"):
+        out["transcript"] = ot  # not requested this run: keep the earlier result
     return out
 
 
@@ -687,6 +710,7 @@ def analyze_account(posts, profile=None):
         claim(f"Texte à l'écran lu par OCR sur {len(ocr_posts)}/{n} posts (bruité, à relire).", ocr_posts, force_uncertain=True)
     stats["visual_ok"] = sum((p.get("visual") or {}).get("status") == "ok" for p in posts)
     stats["transcripts_ok"] = sum((p.get("transcript") or {}).get("status") == "ok" for p in posts)
+    stats["transcripts_uncertain"] = sum((p.get("transcript") or {}).get("status") == "ok" and (p.get("transcript") or {}).get("confidence") != "probable" for p in posts)
     return {"confirmed": conf, "uncertain": unc, "stats": stats}
 
 
@@ -697,7 +721,7 @@ def render_summary(handle, posts, analysis, profile, journal_lines, now, tools):
          "> Confirmé = >= 2 posts, champs Instagram de première main (légende, date, compteurs). Incertain = 1 post, OCR, alt-text auto ou échantillon trop petit.", ""]
     if profile:
         L += [f"**Profil (embed public, {profile.get('seen', now[:10])}) :** {profile.get('full_name') or ''} · {profile.get('followers')} abonnés · {profile.get('posts_count')} posts au total.", ""]
-    L += [f"**Échantillon :** {len(posts)} posts/reels. Statut visuel : {analysis['stats'].get('visual_ok', 0)} analysés (frames+OCR), transcripts audio : {analysis['stats'].get('transcripts_ok', 0)} (aucun outil de transcription local).", ""]
+    L += [f"**Échantillon :** {len(posts)} posts/reels. Statut visuel : {analysis['stats'].get('visual_ok', 0)} analysés (frames+OCR), transcripts audio : {analysis['stats'].get('transcripts_ok', 0)} dont {analysis['stats'].get('transcripts_uncertain', 0)} incertain(s) (opt-in `--audio-transcript`).", ""]
 
     L += ["## Stratégie en bref (déduite par règles, à lire avec les sources ci-dessous)", ""] + [f"- {x}" for x in strategy_brief(analysis)] + [""]
 
@@ -711,7 +735,7 @@ def render_summary(handle, posts, analysis, profile, journal_lines, now, tools):
                  f"{', '.join(sorted({c['type'] for c in p['ctas']})) or '-'} | {(p.get('visual') or {}).get('status')} |")
     L += ["", "## Limites et non testé", "",
           "- Liste des posts : embed public du profil (quelques posts seulement) ; le profil et `/reels/` renvoient un login wall depuis une IP datacenter (non contourné).",
-          "- Pas de transcript audio (aucun modèle ASR local). Pas de description d'image par modèle (aucune clé/modèle fourni) : frames + OCR + alt-text auto seulement, tous Incertain.",
+          "- Transcript audio : seulement avec `--audio-transcript` (Whisper local via `insta_audio_transcript.py`, approximatif, toujours Incertain si musique/peu clair). Pas de description d'image par modèle (aucune clé/modèle fourni) : frames + OCR + alt-text auto seulement, tous Incertain.",
           f"- Outils locaux détectés : ffmpeg={tools.get('ffmpeg')}, tesseract={tools.get('tesseract')} (langues OCR : {tools.get('ocr_lang')}).", "",
           "## Journal", ""]
     for j in journal_lines:
@@ -771,7 +795,7 @@ def run(args, env=None, now=None, deps=None):
     mode = "seed-urls" if refs else ("embed hors ligne" if args.from_embed else "embed public du profil")
     tools = deps.get("tools") or detect_tools()
     summary = {"handle": handle, "mode": mode, "limit": limit, "out_dir": out_dir, "dry_run": bool(args.dry_run), "visual": not args.no_visual,
-               "tools": tools, "vision_model": vision_status(env), "seed_refs": [c for _, c in refs],
+               "audio_transcript": bool(getattr(args, "audio_transcript", False)), "tools": tools, "vision_model": vision_status(env), "seed_refs": [c for _, c in refs],
                "embed_url": None if refs or args.from_embed else f"https://www.instagram.com/{handle}/embed/",
                "caps": {"page_mb": args.page_mb, "total_mb": args.max_total_mb, "video_mb": args.max_video_mb, "attempts_per_page": jw.MAX_ATTEMPTS}}
     if args.dry_run:
@@ -785,6 +809,20 @@ def run(args, env=None, now=None, deps=None):
     profile, stubs = None, {}
     fetch_page = deps.get("fetch_page")
     own_browser = None
+    audio_on = bool(getattr(args, "audio_transcript", False))
+    _tr = {}
+
+    def get_transcribe():
+        """Opt-in local Whisper transcriber (one model load per run). Imported lazily: never needed without --audio-transcript."""
+        if "fn" not in _tr:
+            if deps.get("transcribe"):
+                _tr["fn"] = deps["transcribe"]
+            else:
+                import insta_audio_transcript as iat
+                tr = iat.Transcriber(getattr(args, "asr_model", "base"), getattr(args, "asr_model_dir", None), getattr(args, "asr_offline", False),
+                                     None, getattr(args, "asr_max_seconds", 120.0), log=args.log)
+                _tr["fn"] = tr.transcribe
+        return _tr["fn"]
     code = EXIT_OK
 
     def page(url, wait_ms=4000):
@@ -864,14 +902,26 @@ def run(args, env=None, now=None, deps=None):
                     continue
                 if res is None and code_ not in stubs:
                     continue
-                visual = None
+                visual = transcript = None
                 prev = (existing.get(code_) or {}).get("visual") or {}
-                if res and not args.no_visual and prev.get("status") == "ok" and not args.refresh_visual:
+                media = (res or {}).get("_media") or []
+                has_video = any(m_["type"] == "video" for m_ in media)
+                prev_tr = ((existing.get(code_) or {}).get("transcript") or {}).get("status")
+                need_audio = bool(audio_on and res and has_video and prev_tr in (None, "unavailable"))
+                if res and not args.no_visual and prev.get("status") == "ok" and not args.refresh_visual and not need_audio:
                     journal.append(f"{code_}: visual already ok, media not downloaded again")
-                elif res and not args.no_visual:
-                    visual = (deps.get("analyze_media") or analyze_media)(res.get("_media") or [], env, tools, budget,
-                                                                         int(args.max_video_mb * 1024 * 1024), log)
-                rec = build_post_record(code_, url, handle, res, stubs.get(code_), visual, today)
+                elif res and (not args.no_visual or need_audio):
+                    kw = {"transcribe": get_transcribe()} if need_audio else {}
+                    visual = (deps.get("analyze_media") or analyze_media)(media, env, tools, budget, int(args.max_video_mb * 1024 * 1024), log, **kw)
+                    if need_audio:
+                        transcript = transcript_record(visual.pop("transcripts", []), has_video)
+                    if args.no_visual:
+                        visual = None  # media was fetched for the audio only: frames/OCR results are discarded
+                if audio_on and res and not has_video and prev_tr in (None, "unavailable") and transcript is None:
+                    transcript = transcript_record([], False)
+                if visual is not None:
+                    visual.pop("transcripts", None)
+                rec = build_post_record(code_, url, handle, res, stubs.get(code_), visual, today, transcript)
                 if res is None:
                     rec["page_status"] = "embed_only"
                 new_posts[code_] = merge_record(existing.get(code_), rec)
@@ -891,6 +941,9 @@ def run(args, env=None, now=None, deps=None):
         J.append(f"- embed : {len(profile['posts'])} posts exposés, {len(refs)} traités (limite {limit})")
     J.append(f"- posts traités : {len(new_posts)} ({sum(1 for p in new_posts.values() if p['page_status'] == 'ok')} page complète, "
              f"{sum(1 for p in new_posts.values() if p['page_status'] == 'embed_only')} embed seul), nouveaux : {len([c for c in new_posts if c not in existing])}")
+    if audio_on:
+        trs = [(p.get("transcript") or {}).get("status") for p in new_posts.values()]
+        J.append("- transcript audio (Whisper local) : " + ", ".join(f"{k}={trs.count(k)}" for k in sorted(set(trs), key=str)))
     J.append(f"- visuel : {sum(1 for p in new_posts.values() if (p.get('visual') or {}).get('status') == 'ok')} ok, "
              f"{sum(1 for p in new_posts.values() if (p.get('visual') or {}).get('status') in ('partial', 'failed'))} partiel/échec ; octets utilisés {budget.used}")
     for e in errors + journal:
@@ -925,6 +978,11 @@ def main(argv=None):
     ap.add_argument("--seed-urls", nargs="*", metavar="URL", help="post URLs/shortcodes given inline")
     ap.add_argument("--from-embed", metavar="FILE", help="offline: parse a saved <handle>/embed/ page")
     ap.add_argument("--no-visual", action="store_true", help="skip media download, frames and OCR")
+    ap.add_argument("--audio-transcript", action="store_true", help="opt-in: local Whisper transcript of post videos via insta_audio_transcript.py (needs requirements-audio.txt)")
+    ap.add_argument("--asr-model", default="base", help="Whisper model for --audio-transcript (base|small|... or a local folder)")
+    ap.add_argument("--asr-model-dir", default=None, help="folder holding/receiving the model weights (outside the repo)")
+    ap.add_argument("--asr-offline", action="store_true", help="strict offline ASR: never download weights")
+    ap.add_argument("--asr-max-seconds", type=float, default=120.0, help="max audio seconds transcribed per video")
     ap.add_argument("--refresh-visual", action="store_true", help="redo frames+OCR even for posts already analysed (default: reuse)")
     ap.add_argument("--dry-run", action="store_true", help="print the plan only: no network, no file")
     ap.add_argument("--engine", choices=["camoufox", "patchright"], default="camoufox")

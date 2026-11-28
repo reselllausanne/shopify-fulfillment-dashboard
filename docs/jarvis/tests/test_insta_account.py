@@ -328,6 +328,105 @@ class VisualTest(unittest.TestCase):
         self.assertEqual(n, [])
 
 
+def fake_visual_with_media(items, env, tools, budget, cap, log, transcribe=None):
+    r = fake_visual(items, env, tools, budget, cap, log)
+    r["transcripts"] = []
+    if transcribe:
+        r["transcripts"].append(dict(transcribe("/tmp/fake.mp4"), media_index=0))
+    return r
+
+
+def fake_tr(path):
+    return {"status": "ok", "confidence": "probable", "reason": None, "language": "fr", "text": "bonjour voici mon offre", "audio_seconds": 12.0,
+            "segments": [{"start": 0.0, "end": 2.0, "text": "bonjour voici mon offre", "avg_logprob": -0.2, "no_speech_prob": 0.1}],
+            "model": {"name": "base", "engine": "faster-whisper (local, no API)"}, "confidence_flags": []}
+
+
+class AudioIntegrationTest(unittest.TestCase):
+    def fetcher(self):
+        f = page_fetcher()
+        orig = f.__call__
+
+        def g(url):
+            r = orig(url)
+            if "/p/" in url:  # carry a public video media url like the real page JSON does
+                r["html"] = r["html"]
+            return r
+        g.calls = f.calls
+        return g
+
+    def run_flag(self, d, flag, calls=None, tr=fake_tr, **kw):
+        a = args(d, **kw)
+        a.audio_transcript, a.asr_model, a.asr_model_dir, a.asr_offline, a.asr_max_seconds = flag, "base", None, False, 120.0
+        dp = {"fetch_page": self.fetcher(), "analyze_media": fake_visual_with_media, "tools": TOOLS, "transcribe": (lambda p: calls.append(p) or tr(p)) if calls is not None else tr}
+        return ia.run(a, env={}, deps=dp)
+
+    def test_flag_off_leaves_transcript_unavailable_and_never_calls_asr(self):
+        with tempfile.TemporaryDirectory() as d:
+            calls = []
+            self.run_flag(d, False, calls)
+            self.assertEqual(calls, [])
+            with open(os.path.join(d, "AAAAAAAAA01.json"), encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh)["transcript"]["status"], "unavailable")
+
+    def test_flag_on_sets_transcript_and_reuses_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            calls = []
+            self.run_flag(d, True, calls)
+            self.assertEqual(len(calls), 4)
+            with open(os.path.join(d, "AAAAAAAAA01.json"), encoding="utf-8") as fh:
+                rec = json.load(fh)
+            self.assertEqual((rec["transcript"]["status"], rec["transcript"]["language"], rec["transcript"]["confidence"]), ("ok", "fr", "probable"))
+            self.assertEqual(rec["transcript"]["segments"][0], {"start": 0.0, "end": 2.0, "text": "bonjour voici mon offre"})
+            self.assertNotIn("avg_logprob", json.dumps(rec["transcript"]))
+            self.assertNotIn("transcripts", rec["visual"])
+            self.run_flag(d, True, calls)
+            self.assertEqual(len(calls), 4)  # already transcribed: not redone
+            self.run_flag(d, False, calls)  # a later run without the flag must not erase it
+            with open(os.path.join(d, "AAAAAAAAA01.json"), encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh)["transcript"]["status"], "ok")
+
+    def test_post_without_video_marked_no_video_even_if_visual_reused(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.run_flag(d, False)  # visual stored, transcript "unavailable"
+            real_page = page_fetcher()
+
+            def img_only(url):
+                r = real_page(url)
+                r["html"] = r["html"].replace('"video_versions": [{"url": "https://scontent-x.cdninstagram.com/v/a.mp4"}]', '"video_versions": []')
+                return r
+            a = args(d)
+            a.audio_transcript, a.asr_model, a.asr_model_dir, a.asr_offline, a.asr_max_seconds = True, "base", None, False, 120.0
+            calls = []
+            ia.run(a, env={}, deps={"fetch_page": img_only, "analyze_media": fake_visual_with_media, "tools": TOOLS, "transcribe": lambda p: calls.append(p) or fake_tr(p)})
+            self.assertEqual(calls, [])
+            with open(os.path.join(d, "AAAAAAAAA01.json"), encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh)["transcript"]["status"], "no_video")
+
+    def test_transcriber_exception_does_not_break_post(self):
+        def boom(p):
+            raise RuntimeError("asr exploded token=sk-abcdef0123456789")
+        items = [{"type": "video", "versions": [{"url": "https://scontent-x.cdninstagram.com/v/a.mp4"}]}]
+        r = ia.analyze_media(items, {}, TOOLS, ia.Budget(10_000_000), 1_000_000, os.devnull, dl=lambda *a, **k: b"vid",
+                             run=lambda cmd, t: type("R", (), {"stdout": ""})(), transcribe=boom)
+        self.assertEqual(len(r["transcripts"]), 1)
+        self.assertEqual((r["transcripts"][0]["status"], r["transcripts"][0]["media_index"]), ("failed", 0))
+        self.assertNotIn("sk-abcdef", json.dumps(r["transcripts"]))
+
+    def test_transcript_record_shapes(self):
+        self.assertEqual(ia.transcript_record([], False)["status"], "no_video")
+        self.assertEqual(ia.transcript_record([], True)["status"], "failed")
+        both = [{"status": "no_speech", "confidence": "incertain"}, dict(fake_tr("x"), media_index=2)]
+        self.assertEqual(ia.transcript_record(both, True)["status"], "ok")
+
+    def test_uncertain_statuses_propagate(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.run_flag(d, True, None, tr=lambda p: {"status": "no_speech", "confidence": "incertain", "reason": "music", "text": "", "segments": []})
+            with open(os.path.join(d, "AAAAAAAAA01.json"), encoding="utf-8") as fh:
+                t = json.load(fh)["transcript"]
+            self.assertEqual((t["status"], t["confidence"]), ("no_speech", "incertain"))
+
+
 class RunTest(unittest.TestCase):
     def test_dry_run_no_network_no_files(self):
         with tempfile.TemporaryDirectory() as d:
