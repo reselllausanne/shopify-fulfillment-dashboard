@@ -1,8 +1,13 @@
 import type { NextRequest } from "next/server";
+import { marketOffersReader } from "@/lib/warehouseMarketSource";
 import { handlePartnerRequest } from "@/lib/warehouse/api/partner";
+import { setMarketOffersReader } from "@/lib/warehouse/pricing";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+/** Market reference: the main database's supplier offers when this module runs on a database of its own. */
+setMarketOffersReader(marketOffersReader());
 
 type Ctx = { params: Promise<{ path: string[] }> };
 

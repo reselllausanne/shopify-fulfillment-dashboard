@@ -446,6 +446,13 @@ export type PartnerPricingMode =
 
 export type MarketRef = { itemId: string; lowest: number; currency: string; offers: number; providerKey: string | null; observedAt: string | null };
 
+export type MarketOffer = { gtin: string; price: string; providerKey: string | null; lastSyncAt: Date | null };
+let marketOffersReader: ((gtins: string[]) => Promise<MarketOffer[]>) | null = null;
+/** Where the supplier offers are read when they are not in this database (injected by the API route). */
+export function setMarketOffersReader(fn: ((gtins: string[]) => Promise<MarketOffer[]>) | null): void {
+  marketOffersReader = fn;
+}
+
 /** Lowest price at which the same GTIN is on offer in our supplier tables (StockX and others, in stock). Read-only. */
 export async function marketForItems(conn: WarehouseConn, itemIds: string[]): Promise<Record<string, MarketRef>> {
   const ids = [...new Set(itemIds.filter(Boolean))].slice(0, 300);
@@ -455,9 +462,18 @@ export async function marketForItems(conn: WarehouseConn, itemIds: string[]): Pr
   const byGtin = new Map<string, string>();
   for (const a of aliases) for (const g of gtinLookupVariants(a.value)) byGtin.set(g, a.itemId);
   if (byGtin.size === 0) return {};
-  const offers = await conn.$queryRaw<{ gtin: string; price: string; providerKey: string | null; lastSyncAt: Date | null }[]>(Prisma.sql`
-    SELECT "gtin", "price"::text AS "price", "providerKey", "lastSyncAt" FROM "SupplierVariant"
-    WHERE "gtin" IN (${Prisma.join([...byGtin.keys()])}) AND "stock" > 0 AND "price" > 0`);
+  const gtins = [...byGtin.keys()];
+  let offers: MarketOffer[];
+  try {
+    offers = marketOffersReader
+      ? await marketOffersReader(gtins)
+      : await conn.$queryRaw<MarketOffer[]>(Prisma.sql`
+          SELECT "gtin", "price"::text AS "price", "providerKey", "lastSyncAt" FROM "SupplierVariant"
+          WHERE "gtin" IN (${Prisma.join(gtins)}) AND "stock" > 0 AND "price" > 0`);
+  } catch {
+    // A reference, not a gesture: when the offers cannot be read, "no market price" is shown, nothing fails.
+    return {};
+  }
   const out: Record<string, MarketRef> = {};
   for (const o of offers) {
     const itemId = byGtin.get(o.gtin);

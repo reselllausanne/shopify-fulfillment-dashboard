@@ -70,6 +70,20 @@ d("the depositor sets his own prices", () => {
     expect((await pricing.listPartnerPrices(w.db, { partnerId: w.partner.id, itemId: item.id })).items[0].priceSource).toBe("PARTNER_MARKET");
   });
 
+  it("offers can come from another database (injected reader); a failing reader shows no price instead of failing", async () => {
+    const w = await makeWorld();
+    const item = await setup(w, 1);
+    const gtin = await gtinOf(w, item.id);
+    try {
+      pricing.setMarketOffersReader(async (gtins) => (gtins.includes(gtin) ? [{ gtin, price: "130.65", providerKey: "STX_1", lastSyncAt: null }] : []));
+      expect((await pricing.marketForItems(w.db, [item.id]))[item.id]).toMatchObject({ lowest: 130.65, providerKey: "STX_1" });
+      pricing.setMarketOffersReader(async () => Promise.reject(new Error("db down")));
+      expect(await pricing.marketForItems(w.db, [item.id])).toEqual({});
+    } finally {
+      pricing.setMarketOffersReader(null);
+    }
+  });
+
   it("a partner never prices pairs he does not own, and the same action key is applied once", async () => {
     const w = await makeWorld();
     const item = await setup(w, 1);

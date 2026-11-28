@@ -38,7 +38,7 @@ const MODES: { id: PartnerPricingMode; label: string; unit: string; hint: string
   { id: "NET", label: "Net que je veux recevoir", unit: "CHF", hint: "Le prix public est calculé pour que vous receviez ce montant.", initial: "" },
 ];
 
-const sourceLabel = (key: string | null) => (key ? key.replace(/^stx$/i, "StockX").toUpperCase() : "fournisseurs");
+const sourceLabel = (key: string | null) => (key && /^stx/i.test(key) ? "StockX" : "fournisseurs");
 
 /** One price field per row: type a public price, press Entrée. The net is recomputed by the server. */
 function PriceInput({ group, disabled, onSave }: { group: PartnerItemGroup; disabled: boolean; onSave: (itemId: string, value: string) => void }) {

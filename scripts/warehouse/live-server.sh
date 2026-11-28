@@ -15,6 +15,16 @@ export WAREHOUSE_LABEL_JOURNAL_DIR="${WAREHOUSE_LABEL_JOURNAL_DIR:-$HOME/.cache/
 # This server runs on the Mac the label printer is plugged into: it may hand label PDFs to its CUPS queues
 # (printers of adapter CUPS_LOCAL), exactly like the packing-station auto-print. Never set this on a VPS.
 export LOCAL_STATION=1
+# Market price reference ("Mes prix" screen): the supplier offers (StockX and others) are in the MAIN database, not in
+# this local one. It is read from there READ ONLY (lib/warehouseMarketSource.ts: one SELECT on SupplierVariant, a
+# session that refuses writes). WAREHOUSE_MARKET_DATABASE_URL overrides it, "none" disables it.
+MAIN_ENV_FOR_MARKET="$(cd "$(git rev-parse --git-common-dir)/.." && pwd)/.env"
+if [ "${WAREHOUSE_MARKET_DATABASE_URL:-}" = "none" ]; then
+  unset WAREHOUSE_MARKET_DATABASE_URL
+elif [ -z "${WAREHOUSE_MARKET_DATABASE_URL:-}" ] && [ -r "$MAIN_ENV_FOR_MARKET" ]; then
+  mv_url="$(grep -E "^DATABASE_URL=" "$MAIN_ENV_FOR_MARKET" | tail -1 | cut -d= -f2- | sed -e "s/^[\"']//" -e "s/[\"']\$//" || true)"
+  if [ -n "$mv_url" ]; then export WAREHOUSE_MARKET_DATABASE_URL="$mv_url"; fi
+fi
 # Online identification of a scanned code our tables do not know (lib/warehouseGtinLookup.ts): Barcodes.gg, the
 # shop barcode, KickDB, Google (SerpAPI) + brand page. The subscriptions those calls need are read BY NAME from the
 # main checkout's .env (override with WAREHOUSE_CATALOG_ENV_FILE, "none" to disable). Nothing else from that file
