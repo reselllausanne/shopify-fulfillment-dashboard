@@ -67,7 +67,7 @@ function StatusCard({ unit }: { unit: PartnerUnitDetail }) {
   );
 }
 
-function PriceCard({ unit, onAskPriceChange }: { unit: PartnerUnitDetail; onAskPriceChange: () => void }) {
+function PriceCard({ unit }: { unit: PartnerUnitDetail }) {
   const priced = Boolean(unit.publicPrice);
   return (
     <Card as="section" aria-labelledby="unit-price">
@@ -86,9 +86,9 @@ function PriceCard({ unit, onAskPriceChange }: { unit: PartnerUnitDetail; onAskP
         <p>{PRICE_OWNER_SENTENCE}</p>
       </div>
       <div className="mt-3">
-        <Button onClick={onAskPriceChange} icon={<TagIcon size={17} />}>
-          Demander une modification de prix
-        </Button>
+        <ButtonLink href="/partners/prices" icon={<TagIcon size={17} />}>
+          Modifier mes prix
+        </ButtonLink>
       </div>
     </Card>
   );
@@ -272,7 +272,7 @@ function UnitScreen({ unitId }: { unitId: string }) {
 
         <div className="space-y-5 lg:col-start-2 lg:row-span-2 lg:row-start-1">
           <StatusCard unit={unit} />
-          <PriceCard unit={unit} onAskPriceChange={() => openForm("PRICE_CHANGE")} />
+          <PriceCard unit={unit} />
           <Timeline unit={unit} />
           <div ref={requestsRef} className="scroll-mt-20">
             <UnitRequests unit={unit} formType={formType} onOpenForm={openForm} onCloseForm={() => setFormType(null)} onCreated={reload} />

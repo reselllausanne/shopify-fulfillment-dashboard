@@ -12,9 +12,12 @@ import type {
   PartnerUnitRow,
   PartnerUnitStatus,
 } from "@/lib/warehouse/partnerView";
-import type { PartnerRequestRow } from "@/lib/warehouse/pricing";
+import type { MarketRef, PartnerPricingLine, PartnerPricingMode, PartnerRequestRow } from "@/lib/warehouse/pricing";
 
 export type {
+  MarketRef,
+  PartnerPricingLine,
+  PartnerPricingMode,
   PartnerItemGroup,
   PartnerRequestRow,
   PartnerStockSummary,
@@ -154,6 +157,21 @@ export const partnerApi = {
         offset: filters.offset,
       })}`
     ),
+
+  /** Lowest price found for the same GTIN (read-only reference). */
+  marketPrices: (itemIds: string[]) => request<Record<string, MarketRef>>(`prices/market${query({ itemIds: itemIds.join(",") })}`),
+
+  /** What the prices would become: nothing is written. */
+  previewPrices: (input: { itemIds: string[]; mode: PartnerPricingMode; value: number | string }) =>
+    request<{ lines: PartnerPricingLine[] }>("prices/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) }),
+
+  /** Sets the depositor's own prices; the net is recomputed by the server from his agreement. */
+  applyPrices: (input: { itemIds: string[]; mode: PartnerPricingMode; value: number | string }) =>
+    request<{ updated: number; units: number; lines: PartnerPricingLine[] }>("prices/apply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...input, opKey: `ppr-${crypto.randomUUID()}` }),
+    }),
 
   unit: (unitId: string) => request<PartnerUnitDetail>(`units/${encodeURIComponent(unitId)}`),
 

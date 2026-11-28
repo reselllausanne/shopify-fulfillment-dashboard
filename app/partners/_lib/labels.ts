@@ -81,5 +81,5 @@ export const REQUEST_STATUS: Record<PartnerRequestStatus, { label: string; tone:
   CLOSED: { label: "Close", tone: "neutral" },
 };
 
-export const PRICE_OWNER_SENTENCE = "Les prix sont définis par Resell Lausanne ; vous pouvez demander une modification.";
+export const PRICE_OWNER_SENTENCE = "Vous fixez vos prix vous-même, dans l'onglet Prix : le net qui vous revient est recalculé à chaque changement.";
 export const NO_PRICE_LABEL = "Prix à définir";

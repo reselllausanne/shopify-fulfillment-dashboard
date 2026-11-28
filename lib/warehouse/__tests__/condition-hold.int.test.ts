@@ -20,7 +20,7 @@ d("a pair that is not new / a box that is not perfect is set aside by itself", (
       const item = await makeItem(w.db);
       const r = await batches.receiveUnit(w.db, { opKey: op("rcv"), batchId: batch.id, itemId: item.id, ...patch }, w.ctx);
       const res: any = (r as any).result ?? r;
-      expect(res.unit.qcState).toBe(held ? "QUARANTINE" : "PENDING");
+      expect(res.unit.qcState).toBe(held ? "QUARANTINE" : "PASSED");
       expect(res.unit.saleState).toBe(held ? "BLOCKED" : "STORAGE_ONLY");
       expect(Boolean(res.taskId)).toBe(!held);
     });

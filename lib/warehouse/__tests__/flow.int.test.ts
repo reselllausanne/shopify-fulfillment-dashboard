@@ -28,7 +28,8 @@ d("receiving — one confirmed box = one permanent identity", () => {
       expect(r.unit.labelCode).toBe(`${r.unit.id}-${w.site.code}`);
       expect(r.unit.currentLocationCode).toBe(w.cart.code);
       expect(r.unit.ownerPartnerId).toBe(w.partner.id);
-      expect(r.unit.qcState).toBe("PENDING");
+      // Filling in the pair's state at reception is the control: a normal box needs no extra click.
+      expect(r.unit.qcState).toBe("PASSED");
       expect(r.unit.saleState).toBe("STORAGE_ONLY");
       expect(r.print.status).toBe("QUEUED");
       expect(r.taskId).toBeTruthy();
@@ -320,6 +321,8 @@ d("unit state — versions, audit and guarded corrections", () => {
     const batch = await makeReceivingBatch(w);
     const r = await receiveOne(w, batch.id, item.id);
     await expectCode(units.setUnitSaleState(w.db, { opKey: op("sale"), unitId: r.unit.id, saleState: "SALE_AUTHORIZED" }, w.ctx), "FORBIDDEN");
+    // Put back under control: the sale cannot be authorised until the control passes again.
+    await units.setUnitQcState(w.db, { opKey: op("qc"), unitId: r.unit.id, qcState: "PENDING" }, w.ctx);
     await expectCode(units.setUnitSaleState(w.db, { opKey: op("sale"), unitId: r.unit.id, saleState: "SALE_AUTHORIZED" }, admin), "UNIT_STATE_CONFLICT");
     await units.setUnitQcState(w.db, { opKey: op("qc"), unitId: r.unit.id, qcState: "PASSED" }, w.ctx);
     const ok = await units.setUnitSaleState(w.db, { opKey: op("sale"), unitId: r.unit.id, saleState: "SALE_AUTHORIZED" }, admin);

@@ -12,8 +12,8 @@ import { bool, compileRoutes, fail, fileResponse, int, matchRoute, moduleDisable
  *
  * Isolation rule: the partner id comes from the signed session cookie ONLY. No route accepts a
  * partner id, an owner filter or a site-wide scope from the client; a foreign or unknown unit id
- * answers the same NOT_FOUND. The partner can read its stock and prices and send requests —
- * prices are set by the administration.
+ * answers the same NOT_FOUND. The partner reads its stock, sets its OWN prices (only on pairs it owns:
+ * every price query is filtered by the session partner) and sends requests.
  */
 
 type PartnerCall = {
@@ -25,6 +25,8 @@ type PartnerCall = {
 };
 
 type PartnerRoute = { method: Method; path: string; handler: (call: PartnerCall) => Promise<unknown> };
+
+const list = (v: unknown): string[] => (Array.isArray(v) ? v.map((x) => String(x)).filter(Boolean) : []);
 
 const filters = (q: URLSearchParams): partnerView.PartnerUnitFilters => ({
   search: str(q.get("search")),
@@ -52,6 +54,30 @@ const routes: PartnerRoute[] = [
     },
   },
   { method: "GET", path: "units/:id", handler: (c) => partnerView.getPartnerUnit(c.db, c.partnerId, c.params.id) },
+  // Prices are the depositor's own: he picks the public price (or a method), fees and net follow his agreement.
+  {
+    method: "GET",
+    path: "prices/market",
+    handler: async (c) => {
+      // Only variants he owns: a foreign item id simply has no line.
+      const ids = (str(c.query.get("itemIds")) ?? "").split(",").filter(Boolean).slice(0, 300);
+      if (ids.length === 0) return {};
+      const owned = await c.db.$queryRaw<{ itemId: string }[]>`
+        SELECT DISTINCT "itemId" FROM "WarehouseUnit" WHERE "ownerPartnerId" = ${c.partnerId} AND "ownerKind" = 'PARTNER' AND "itemId" = ANY(${ids}::text[])`;
+      return pricing.marketForItems(c.db, owned.map((o) => o.itemId));
+    },
+  },
+  { method: "POST", path: "prices/preview", handler: (c) => pricing.previewPartnerPricing(c.db, { partnerId: c.partnerId, itemIds: list(c.body.itemIds), mode: c.body.mode, value: c.body.value }) },
+  {
+    method: "POST",
+    path: "prices/apply",
+    handler: (c) =>
+      pricing.applyPartnerPricing(
+        c.db,
+        { opKey: reqStr(c.body.opKey, "Clé d'action"), partnerId: c.partnerId, itemIds: list(c.body.itemIds), mode: c.body.mode, value: c.body.value },
+        { role: "system", operatorId: null, stationId: null }
+      ),
+  },
   { method: "GET", path: "requests", handler: (c) => pricing.listPartnerRequests(c.db, { partnerId: c.partnerId, status: str(c.query.get("status")) as any, limit: int(c.query.get("limit")) }) },
   {
     method: "POST",

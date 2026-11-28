@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { withTx, type WarehouseConn, type WarehouseDb, type WarehouseTx } from "./db";
+import { gtinLookupVariants } from "./codes";
 import { WarehouseError, conflict, invalid, notFound } from "./errors";
 import { assertWritesEnabled, runOperation, type OperationResult } from "./operations";
 import type { ActorContext } from "./types";
@@ -202,7 +203,7 @@ async function insertPriceTx(
     agreementId: string | null;
     currency: string;
     breakdown: PriceBreakdown;
-    source: "MANUAL" | "STOCKX_BUYNOW_FACTOR";
+    source: "MANUAL" | "STOCKX_BUYNOW_FACTOR" | "PARTNER" | "PARTNER_MARKET";
     status: "PROPOSED" | "VALIDATED";
     basisAmount?: number | null;
     basisCurrency?: string | null;
@@ -429,6 +430,174 @@ export async function listPartnerPrices(
   const page = rows.slice(0, limit);
   const last = page[page.length - 1];
   return { items: page, nextCursor: rows.length > limit && last ? `${last.itemName}|${last.unitId}` : null };
+}
+
+// ───────────────────────────── Prices set by the depositor ─────────────────────────────
+
+/**
+ * The depositor chooses his public prices; the fees and his net follow from his agreement, at once.
+ * Prices are set per variant (model + size): every pair of the variant he owns gets the same price.
+ */
+export type PartnerPricingMode =
+  | "FIXED" // value = public price
+  | "NET" // value = what he wants to receive; the public price is derived from the agreement
+  | "PERCENT" // value = % change of the current public price (-5 = 5 % cheaper)
+  | "MARKET"; // value = % against the lowest market price (0 = same, -3 = 3 % under)
+
+export type MarketRef = { itemId: string; lowest: number; currency: string; offers: number; providerKey: string | null; observedAt: string | null };
+
+/** Lowest price at which the same GTIN is on offer in our supplier tables (StockX and others, in stock). Read-only. */
+export async function marketForItems(conn: WarehouseConn, itemIds: string[]): Promise<Record<string, MarketRef>> {
+  const ids = [...new Set(itemIds.filter(Boolean))].slice(0, 300);
+  if (ids.length === 0) return {};
+  const aliases = await conn.$queryRaw<{ itemId: string; value: string }[]>(Prisma.sql`
+    SELECT "itemId", "value" FROM "WarehouseItemAlias" WHERE "namespace" = 'GTIN' AND "itemId" IN (${Prisma.join(ids)})`);
+  const byGtin = new Map<string, string>();
+  for (const a of aliases) for (const g of gtinLookupVariants(a.value)) byGtin.set(g, a.itemId);
+  if (byGtin.size === 0) return {};
+  const offers = await conn.$queryRaw<{ gtin: string; price: string; providerKey: string | null; lastSyncAt: Date | null }[]>(Prisma.sql`
+    SELECT "gtin", "price"::text AS "price", "providerKey", "lastSyncAt" FROM "SupplierVariant"
+    WHERE "gtin" IN (${Prisma.join([...byGtin.keys()])}) AND "stock" > 0 AND "price" > 0`);
+  const out: Record<string, MarketRef> = {};
+  for (const o of offers) {
+    const itemId = byGtin.get(o.gtin);
+    if (!itemId) continue;
+    const price = Number(o.price);
+    const cur = out[itemId];
+    if (!cur) out[itemId] = { itemId, lowest: price, currency: "CHF", offers: 1, providerKey: o.providerKey, observedAt: iso(o.lastSyncAt) };
+    else {
+      cur.offers += 1;
+      if (price < cur.lowest) Object.assign(cur, { lowest: price, providerKey: o.providerKey, observedAt: iso(o.lastSyncAt) });
+    }
+  }
+  return out;
+}
+
+export type PartnerPricingInput = { partnerId: string; itemIds: string[]; mode: PartnerPricingMode; value: number | string };
+
+export type PartnerPricingLine = {
+  itemId: string;
+  units: number;
+  currentPublicPrice: string | null;
+  market: number | null;
+  newPublicPrice: string | null;
+  newSellerNet: string | null;
+  newFees: string | null;
+  /** Why this variant is left unchanged. */
+  skipped: string | null;
+};
+
+type Terms = Awaited<ReturnType<typeof agreementTermsTx>>;
+
+/** Pure: the new public price for one variant, or why there is none. */
+export function priceForMode(
+  mode: PartnerPricingMode,
+  value: number,
+  ctx: { current: number | null; market: number | null; terms: { commissionRate: number | null; fixedFee: number | null } | null }
+): { price: number | null; skipped: string | null } {
+  const whole = (v: number) => Math.max(1, Math.round(v));
+  let price: number | null = null;
+  if (mode === "FIXED") price = round2(value);
+  else if (mode === "NET") {
+    const rate = ctx.terms?.commissionRate ?? null;
+    if (!ctx.terms || (rate === null && ctx.terms.fixedFee === null)) return { price: null, skipped: "Accord sans commission : net non calculable" };
+    if ((rate ?? 0) >= 1) return { price: null, skipped: "Commission de 100 % ou plus" };
+    price = round2((value + (ctx.terms.fixedFee ?? 0)) / (1 - (rate ?? 0)));
+  } else if (mode === "PERCENT") {
+    if (ctx.current === null) return { price: null, skipped: "Pas de prix actuel" };
+    price = whole(ctx.current * (1 + value / 100));
+  } else if (mode === "MARKET") {
+    if (ctx.market === null) return { price: null, skipped: "Aucun prix du marché trouvé" };
+    price = whole(ctx.market * (1 + value / 100));
+  }
+  if (price === null || !Number.isFinite(price) || price <= 0 || price > 1_000_000) return { price: null, skipped: "Prix invalide" };
+  return { price, skipped: null };
+}
+
+async function planPartnerPricing(conn: WarehouseConn, input: PartnerPricingInput, terms: Terms) {
+  if (!["FIXED", "NET", "PERCENT", "MARKET"].includes(input.mode)) throw invalid("Méthode de prix inconnue.");
+  const value = Number(String(input.value ?? "").replace(",", "."));
+  if (!Number.isFinite(value)) throw invalid("Valeur invalide.");
+  if ((input.mode === "FIXED" || input.mode === "NET") && value <= 0) throw invalid("Le montant doit être supérieur à zéro.");
+  if ((input.mode === "PERCENT" || input.mode === "MARKET") && (value < -90 || value > 500)) throw invalid("Pourcentage hors limites.");
+  const ids = [...new Set((input.itemIds ?? []).filter(Boolean))].slice(0, 300);
+  if (ids.length === 0) throw invalid("Aucun modèle sélectionné.");
+  const groups = await conn.$queryRaw<{ itemId: string; units: number; current: string | null }[]>(Prisma.sql`
+    SELECT u."itemId", count(*)::int AS "units", max(v."publicPrice")::text AS "current"
+    FROM "WarehouseUnit" u
+    LEFT JOIN "WarehouseUnitPrice" v ON v."unitId" = u."id" AND v."status" = 'VALIDATED'
+    WHERE u."ownerPartnerId" = ${input.partnerId} AND u."ownerKind" = 'PARTNER' AND u."presence" <> 'OUT' AND u."itemId" IN (${Prisma.join(ids)})
+    GROUP BY u."itemId"`);
+  const market = await marketForItems(conn, groups.map((g) => g.itemId));
+  const lines: PartnerPricingLine[] = groups.map((g) => {
+    const m = market[g.itemId]?.lowest ?? null;
+    const { price, skipped } = priceForMode(input.mode, value, { current: g.current === null ? null : Number(g.current), market: m, terms });
+    const b = price === null ? null : computeBreakdown(price, terms);
+    return {
+      itemId: g.itemId,
+      units: g.units,
+      currentPublicPrice: g.current,
+      market: m,
+      newPublicPrice: price === null ? null : price.toFixed(2),
+      newSellerNet: b?.sellerNet === null || b === null ? null : b.sellerNet!.toFixed(2),
+      newFees: b?.fees === null || b === null ? null : b.fees!.toFixed(2),
+      skipped,
+    };
+  });
+  return { lines, value };
+}
+
+/** What the new prices would be, without writing anything. */
+export async function previewPartnerPricing(conn: WarehouseConn, input: PartnerPricingInput): Promise<{ lines: PartnerPricingLine[] }> {
+  const rows = await conn.$queryRaw<any[]>(Prisma.sql`
+    SELECT "id", "commissionRate"::text AS "commissionRate", "fixedFee"::text AS "fixedFee", "currency", "pricingBasisIs", "pricingFactor"::text AS "pricingFactor"
+    FROM "WarehouseDepositAgreement" WHERE "partnerId" = ${input.partnerId} AND "status" = 'ACTIVE' LIMIT 1`);
+  const a = rows[0];
+  const terms = a ? { id: a.id, currency: a.currency, pricingBasisIs: a.pricingBasisIs, pricingFactor: a.pricingFactor === null ? null : Number(a.pricingFactor), commissionRate: a.commissionRate === null ? null : Number(a.commissionRate), fixedFee: a.fixedFee === null ? null : Number(a.fixedFee) } : null;
+  return { lines: (await planPartnerPricing(conn, input, terms)).lines };
+}
+
+/** Apply: every pair of the chosen variants owned by the partner gets the new validated price. */
+export async function applyPartnerPricing(
+  db: WarehouseDb,
+  input: PartnerPricingInput & { opKey: string },
+  ctx: ActorContext
+): Promise<OperationResult<{ updated: number; units: number; lines: PartnerPricingLine[] }>> {
+  return runOperation(db, { opKey: input.opKey, kind: "PRICE_PARTNER_SET", request: input, ctx }, async (tx) => {
+    const terms = await agreementTermsTx(tx, input.partnerId);
+    const { lines, value } = await planPartnerPricing(tx, input, terms);
+    const currency = terms?.currency ?? "CHF";
+    let updated = 0;
+    let units = 0;
+    for (const line of lines) {
+      if (line.newPublicPrice === null) continue;
+      const breakdown = computeBreakdown(Number(line.newPublicPrice), terms);
+      const pairs = await tx.$queryRaw<PricedUnit[]>(Prisma.sql`
+        SELECT "id", "itemId", "ownerKind", "ownerPartnerId", "presence" FROM "WarehouseUnit"
+        WHERE "ownerPartnerId" = ${input.partnerId} AND "ownerKind" = 'PARTNER' AND "itemId" = ${line.itemId} AND "presence" <> 'OUT'
+        ORDER BY "id" FOR UPDATE`);
+      for (const unit of pairs) {
+        await insertPriceTx(
+          tx,
+          {
+            unit,
+            agreementId: terms?.id ?? null,
+            currency,
+            breakdown,
+            source: input.mode === "MARKET" ? "PARTNER_MARKET" : "PARTNER",
+            status: "VALIDATED",
+            basisAmount: input.mode === "MARKET" ? line.market : null,
+            basisCurrency: input.mode === "MARKET" ? "CHF" : null,
+            note: `Fixé par le déposant (${input.mode}${input.mode === "FIXED" ? "" : ` ${value}`})`,
+          },
+          ctx
+        );
+      }
+      updated += 1;
+      units += pairs.length;
+    }
+    return { updated, units, lines };
+  });
 }
 
 // ───────────────────────────── Partner requests ─────────────────────────────

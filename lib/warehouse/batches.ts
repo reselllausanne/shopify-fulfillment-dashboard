@@ -440,7 +440,9 @@ export async function receiveUnit(db: WarehouseDb, input: ReceiveUnitInput, ctx:
         boxCondition: input.boxCondition,
         boxProfile: input.boxProfile,
         conditionNote: input.conditionNote?.trim() || null,
-        qcState: hold ? "QUARANTINE" : "PENDING",
+        // The operator just looked at the pair and its box to fill in their state: that IS the control. A pair
+        // with a doubt waits in quarantine, an unexpected box waits for its owner; nothing else needs a click.
+        qcState: hold ? "QUARANTINE" : surplus ? "PENDING" : "PASSED",
         saleState: hold || surplus ? "BLOCKED" : "STORAGE_ONLY",
         movementType: "RECEIVE",
       },
