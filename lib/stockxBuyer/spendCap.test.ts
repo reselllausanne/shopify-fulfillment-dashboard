@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { isCardDeclined } from "@/lib/stockxPaymentDiag";
 import {
   addPurchaseSpend,
+  isSpendCapHalt,
   parseSpendCapChf,
   resumeSessionSpend,
   sessionSpendReached,
@@ -35,11 +36,18 @@ describe("session spend cap", () => {
     expect(spendCapHaltReason(6000)).not.toMatch(/declin|refus|payment method/i);
   });
 
-  it("resumes spend only for the same relaunch session and cap", () => {
-    const saved = { session: "2026-11-27T14:00:00.000Z", spentChf: 400, capChf: 6000 };
-    expect(resumeSessionSpend(saved, saved.session, 6000)).toBe(400);
-    expect(resumeSessionSpend(saved, "other-session", 6000)).toBe(0);
-    expect(resumeSessionSpend(saved, saved.session, 1000)).toBe(0);
-    expect(resumeSessionSpend(null, saved.session, 6000)).toBe(0);
+  it("keeps spend for the same session when the cap is raised", () => {
+    const saved = { session: "2026-11-27T14:00:00.000Z", spentChf: 6155.28, capChf: 6000 };
+    expect(resumeSessionSpend(saved, saved.session, 6000)).toBe(6155.28);
+    expect(resumeSessionSpend(saved, saved.session, 9200)).toBe(6155.28);
+    expect(resumeSessionSpend(saved, "other-session", 9200)).toBe(0);
+    expect(resumeSessionSpend(null, saved.session, 9200)).toBe(0);
+  });
+
+  it("recognises a spend-cap halt and ignores a card decline", () => {
+    expect(isSpendCapHalt("2026-11-28T02:26:17.799Z cap 6k")).toBe(true);
+    expect(isSpendCapHalt("cap 9200chf")).toBe(true);
+    expect(isSpendCapHalt("card declined — fund/unlock card")).toBe(false);
+    expect(isSpendCapHalt(null)).toBe(false);
   });
 });

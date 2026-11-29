@@ -22,3 +22,36 @@ export function shopifyResultStreakOutcome(result: {
   if (result.kind === "aborted") return "fail";
   return "ignore";
 }
+
+/**
+ * Galaxus night-state → streak bucket.
+ * A margin refusal is not a broken checkout: it must not yield the queue
+ * after three losses and starve the lines behind it.
+ */
+export function galaxusStateStreakOutcome(status: string | null | undefined): "fail" | "success" | "ignore" {
+  if (status === "bought") return "success";
+  if (status == null || status === "too_expensive" || status === "not_stockx" || status === "done") return "ignore";
+  return "fail";
+}
+
+/** Stable: priority keys (just released refunds) stay in front, the rest keep their order. */
+export function orderReleasedFirst<T>(items: T[], priority: readonly string[], keyOf: (item: T) => string): T[] {
+  const rank = new Map(priority.map((k, i) => [k, i]));
+  return items
+    .map((item, i) => ({ item, i, p: rank.has(keyOf(item)) ? (rank.get(keyOf(item)) as number) : Number.POSITIVE_INFINITY }))
+    .sort((a, b) => a.p - b.p || a.i - b.i)
+    .map((x) => x.item);
+}
+
+export function addPriority(existing: readonly string[], added: readonly string[], max = 200): string[] {
+  const out = [...existing];
+  for (const k of added) {
+    if (!k || out.includes(k)) continue;
+    out.push(k);
+  }
+  return out.slice(-max);
+}
+
+export function dropPriority(existing: readonly string[], key: string): string[] {
+  return existing.filter((k) => k !== key);
+}

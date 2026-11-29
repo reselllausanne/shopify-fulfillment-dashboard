@@ -9,8 +9,10 @@ import { prisma } from "@/app/lib/prisma";
 import { isPackageProtectionShopifyLine } from "@/app/utils/matching";
 import { detectShopifyExpress } from "@/lib/stockxAutoCheckout/detectShopifyExpress";
 import { isClearlyNotStockxBuyable } from "@/lib/stockxAutoCheckout/nonStockxBuyable";
+import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { BUYER_DIR, readJson, writeJsonAtomic } from "@/lib/stockxBuyer/ledger";
 import { jobKey, shouldRebuyCancelled } from "@/lib/stockxBuyer/policy";
+import { lineIsFulfilled, REBUY_WINDOW_DAYS, rebuyWindowAllows } from "@/lib/stockxBuyer/rebuyWindow";
 
 export type ShopifyJob = {
   key: string;
@@ -282,15 +284,30 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
         continue;
       }
     }
-    if (!lines.length) continue;
+    if (!lines.length) {
+      log(`shopify skip ${orderName} no_lines`);
+      continue;
+    }
     for (const line of lines) {
-      if (line.skip) continue;
+      if (line.skip) {
+        log(`shopify skip ${orderName} line_skip ${line.title.slice(0, 60)}`);
+        continue;
+      }
       const nb = isClearlyNotStockxBuyable({ title: line.title, sku: line.sku });
-      if (nb.notBuyable) continue;
+      if (nb.notBuyable) {
+        log(`shopify skip ${orderName} not_stockx ${line.sku}`);
+        continue;
+      }
       if (line.lineItemId && (await lineLinkState(line.lineItemId)) !== "none") continue;
-      if (!line.sizeEU) continue;
+      if (!line.sizeEU) {
+        log(`shopify skip ${orderName} no_size ${line.sku}`);
+        continue;
+      }
       const slug = line.sku ? await urlKeyForSku(line.sku) : null;
-      if (!slug) continue;
+      if (!slug) {
+        log(`shopify skip ${orderName} no_slug ${line.sku}`);
+        continue;
+      }
       jobs.push({
         key: jobKey("shopify", { lineItemId: line.lineItemId, orderRef: orderName }),
         source: "shopify",
@@ -316,48 +333,144 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
  * Cancelled StockX orders (Shopify order still alive) that should be bought again.
  * Sold-out / over-margin / excluded pairs are NOT rebought (see shouldRebuyCancelled).
  */
+const MATCH_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function lineGid(id: string): string {
+  return id.startsWith("gid://") ? id : `gid://shopify/LineItem/${id.replace(/\D/g, "")}`;
+}
+
+/** Live line fulfillment. Empty map on failure: unknown does not block a rebuy. */
+export async function fulfillmentByLineId(ids: string[]): Promise<Map<string, string | null>> {
+  const map = new Map<string, string | null>();
+  const gids = [...new Set(ids.map(lineGid).filter((id) => id.length > "gid://shopify/LineItem/".length))];
+  for (let i = 0; i < gids.length; i += 40) {
+    const chunk = gids.slice(i, i + 40);
+    const res = await shopifyGraphQL<{ nodes: Array<{ id?: string; fulfillmentStatus?: string | null } | null> }>(
+      `query($ids:[ID!]!){ nodes(ids:$ids){ ... on LineItem { id fulfillmentStatus } } }`,
+      { ids: chunk },
+      { estimatedQueryCost: 15 }
+    );
+    for (const n of res.data?.nodes ?? []) {
+      if (!n?.id) continue;
+      map.set(n.id, n.fulfillmentStatus ?? null);
+      map.set(n.id.replace(/\D/g, ""), n.fulfillmentStatus ?? null);
+    }
+  }
+  return map;
+}
+
 export async function buildCancelRebuyJobs(opts: {
   sinceDays?: number;
   log?: (msg: string) => void;
 }): Promise<ShopifyJob[]> {
   const log = opts.log ?? (() => undefined);
-  const since = new Date(Date.now() - (opts.sinceDays ?? 30) * 86400_000);
-  const matches = await prisma.orderMatch.findMany({
+  const windowDays = opts.sinceDays ?? REBUY_WINDOW_DAYS;
+  const now = Date.now();
+  const lookback = new Date(now - windowDays * 2 * 86_400_000);
+  const cancelSince = new Date(now - windowDays * 86_400_000);
+  const recentAlerts = await prisma.stockxOrderAlert.findMany({
     where: {
-      OR: [
-        { stockxStatus: { contains: "CANCEL", mode: "insensitive" } },
-        { stockxStatus: { contains: "REFUND", mode: "insensitive" } },
-      ],
-      stockxOrderNumber: { not: "" },
-      NOT: { stockxOrderNumber: { startsWith: "pp:" } },
-      shopifyCreatedAt: { gte: since },
+      scope: "shopify",
+      alertType: { in: ["CANCELLED", "REFUNDED"] },
+      sentAt: { gte: cancelSince },
     },
-    select: {
-      id: true,
-      shopifyOrderName: true,
-      shopifyLineItemId: true,
-      shopifyProductTitle: true,
-      shopifySku: true,
-      shopifySizeEU: true,
-      shopifyCreatedAt: true,
-      shopifyTotalPrice: true,
-      stockxStatus: true,
-    },
-    orderBy: { shopifyCreatedAt: "asc" },
+    select: { refKey: true, sentAt: true },
   });
+  const cancelAtById = new Map<string, number>();
+  const extraIds: string[] = [];
+  for (const a of recentAlerts) {
+    if (!MATCH_UUID.test(a.refKey)) continue;
+    extraIds.push(a.refKey);
+    const ts = a.sentAt.getTime();
+    const prev = cancelAtById.get(a.refKey);
+    if (prev == null || ts < prev) cancelAtById.set(a.refKey, ts);
+  }
+  const cancelledWhere = {
+    OR: [
+      { stockxStatus: { contains: "CANCEL", mode: "insensitive" as const } },
+      { stockxStatus: { contains: "REFUND", mode: "insensitive" as const } },
+    ],
+    stockxOrderNumber: { not: "" },
+    NOT: { stockxOrderNumber: { startsWith: "pp:" } },
+  };
+  const select = {
+    id: true,
+    shopifyOrderName: true,
+    shopifyLineItemId: true,
+    shopifyProductTitle: true,
+    shopifySku: true,
+    shopifySizeEU: true,
+    shopifyCreatedAt: true,
+    shopifyTotalPrice: true,
+    stockxStatus: true,
+  };
+  const [byAge, byAlert] = await Promise.all([
+    prisma.orderMatch.findMany({
+      where: { ...cancelledWhere, shopifyCreatedAt: { gte: lookback } },
+      select,
+      orderBy: { shopifyCreatedAt: "asc" },
+    }),
+    extraIds.length
+      ? prisma.orderMatch.findMany({ where: { ...cancelledWhere, id: { in: extraIds } }, select })
+      : Promise.resolve([]),
+  ]);
+  const seen = new Set<string>();
+  const matches = [...byAge, ...byAlert].filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
   const out: ShopifyJob[] = [];
-  const { precheckStockxBuyability } = await import("@/lib/stockxAutoCheckout/precheckAvailability");
+  const ready: typeof matches = [];
   for (const m of matches) {
+    const window = rebuyWindowAllows({
+      orderCreatedAt: m.shopifyCreatedAt ? m.shopifyCreatedAt.getTime() : null,
+      cancelledAt: cancelAtById.get(m.id) ?? null,
+      now,
+      windowDays,
+    });
+    if (!window.ok) {
+      log(`rebuy skip ${m.shopifyOrderName}: ${window.reason}`);
+      continue;
+    }
     const order = await prisma.shopifyOrder.findFirst({
       where: { orderName: { in: [m.shopifyOrderName, normName(m.shopifyOrderName)] } },
       select: { cancelledAt: true, netSalesChf: true, totalSalesChf: true, financialStatus: true, refundedAmountChf: true },
     });
-    if (!order || order.cancelledAt || !orderIsBuyable(order)) continue;
+    if (!order) {
+      log(`rebuy skip ${m.shopifyOrderName}: no_shopify_order`);
+      continue;
+    }
+    if (order.cancelledAt || !orderIsBuyable(order)) {
+      log(`rebuy skip ${m.shopifyOrderName}: shopify_not_buyable`);
+      continue;
+    }
     const sku = m.shopifySku ?? "";
     const sizeEU = String(m.shopifySizeEU ?? "").replace(/^EU\s*/i, "").trim();
-    if (!sku || !sizeEU) continue;
+    if (!sku || !sizeEU) {
+      log(`rebuy skip ${m.shopifyOrderName}: no_sku_or_size`);
+      continue;
+    }
+    const slug = await urlKeyForSku(sku);
+    if (!slug) {
+      log(`rebuy skip ${m.shopifyOrderName}: no_slug ${sku}`);
+      continue;
+    }
+    ready.push(m);
+  }
+  let fulfilled = new Map<string, string | null>();
+  try {
+    fulfilled = await fulfillmentByLineId(ready.map((m) => m.shopifyLineItemId));
+  } catch (e: any) {
+    log(`rebuy fulfillment unknown ${e?.message || e}`);
+  }
+  const { precheckStockxBuyability } = await import("@/lib/stockxAutoCheckout/precheckAvailability");
+  for (const m of ready) {
+    const sku = m.shopifySku ?? "";
+    const sizeEU = String(m.shopifySizeEU ?? "").replace(/^EU\s*/i, "").trim();
     const slug = await urlKeyForSku(sku);
     if (!slug) continue;
+    const lineStatus = fulfilled.get(m.shopifyLineItemId) ?? fulfilled.get(m.shopifyLineItemId.replace(/\D/g, ""));
+    if (lineIsFulfilled(lineStatus)) {
+      log(`rebuy skip ${m.shopifyOrderName}: shopify_fulfilled`);
+      continue;
+    }
     let precheck: string | null = null;
     try {
       const p = await precheckStockxBuyability({
@@ -370,7 +483,7 @@ export async function buildCancelRebuyJobs(opts: {
     }
     const verdict = shouldRebuyCancelled({
       stockxStatus: m.stockxStatus,
-      shopifyCancelled: Boolean(order.cancelledAt),
+      shopifyCancelled: false,
       precheckStatus: precheck,
       alreadyRebought: false,
     });

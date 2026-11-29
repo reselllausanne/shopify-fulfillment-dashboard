@@ -78,16 +78,20 @@ import {
 import {
   addPurchaseSpend,
   parseSpendCapChf,
+  isSpendCapHalt,
   resumeSessionSpend,
   sessionSpendReached,
   spendCapHaltReason,
 } from "@/lib/stockxBuyer/spendCap";
 import { watchRefunds } from "@/lib/stockxBuyer/refundWatch";
 import {
+  galaxusStateStreakOutcome,
   nextFailStreak,
+  orderReleasedFirst,
   shopifyResultStreakOutcome,
   shouldYieldQueue,
 } from "@/lib/stockxBuyer/queueFairness";
+import { forgetReleased, readReleasedPriority, rememberReleased } from "@/lib/stockxBuyer/refundPriority";
 import { shopifyStockxAccount } from "@/lib/stockxBuyer/shopifyStockxAccount";
 import {
   buildCancelRebuyJobs,
@@ -464,14 +468,21 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
         await appendEvent({ t: Date.now(), ev: "release", key: `galaxus:${key}`, by: "stockx_refund" });
         rt.states.delete(`galaxus:${key}`);
       }
+      await rememberReleased(released);
     }
   }
   const queue = await buildNightQueue({
     since: rt.cfg.galaxusSince,
     until: effectiveGalaxusUntil(rt.cfg.galaxusUntil),
     skipOrders: rt.cfg.skipGalaxusOrders,
+    log,
   });
-  const todo = queue.filter((p) => !nightStateBlocks(night[pairKey(p)], Date.now()));
+  const priority = new Set(await readReleasedPriority());
+  const todo = orderReleasedFirst(
+    queue.filter((p) => !nightStateBlocks(night[pairKey(p)], Date.now())),
+    [...priority],
+    pairKey
+  );
   if (!todo.length) return 0;
   log(`galaxus queue=${queue.length} todo=${todo.length}`);
   let done = 0;
@@ -504,13 +515,12 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
     handled += 1;
     const after = night[pairKey(pair)];
     if (after && after !== before) await mirrorGalaxus(rt, pair, key, after);
+    if (priority.has(pairKey(pair))) await forgetReleased(pairKey(pair)).catch(() => undefined);
     if (after?.status === "bought") {
       const stop = await noteSpend(rt, after.totalChf ?? null);
-      rt.galaxusFailStreak = nextFailStreak(rt.galaxusFailStreak, "success");
       if (stop === "stop") break;
-    } else if (after && after.status !== "not_stockx" && after.status !== "done") {
-      rt.galaxusFailStreak = nextFailStreak(rt.galaxusFailStreak, "fail");
     }
+    rt.galaxusFailStreak = nextFailStreak(rt.galaxusFailStreak, galaxusStateStreakOutcome(after?.status));
     if (shouldYieldQueue(rt.galaxusFailStreak)) {
       log(`galaxus yield after ${rt.galaxusFailStreak} failures`);
       break;
@@ -699,20 +709,17 @@ async function writeStatus(rt: Runtime, extra: Record<string, unknown> = {}): Pr
 
 export type CycleResult = { shopifyTried: number; galaxusTried: number; shopifyQueue: number; rebuyQueue: number };
 
-/** One pass. Exported so the CLI (--once) and tests can drive it. */
-export async function runCycle(rt: Runtime): Promise<CycleResult> {
+/**
+ * Mail + StockX history + release of cancelled buys, and the rebuy scan.
+ * No checkout. A spend-cap halt still runs this.
+ */
+async function runRefundAndRebuyWatch(rt: Runtime): Promise<void> {
   const cfg = rt.cfg;
   const now = Date.now();
-  let shopifyTried = 0;
-  let galaxusTried = 0;
-  let shopifyQueue = 0;
-
-  // Pick up manual `release` events written by the control CLI while we run.
   if (!cfg.dryRun) {
     const fresh = await loadReduced().catch(() => null);
     if (fresh) for (const k of [...rt.states.keys()]) if (!fresh.states.has(k)) rt.states.delete(k);
   }
-
   if (!cfg.dryRun && now - rt.lastRefundWatchAt > cfg.refundWatchMs) {
     rt.lastRefundWatchAt = now;
     rt.phase = "refund-watch";
@@ -726,9 +733,9 @@ export async function runCycle(rt: Runtime): Promise<CycleResult> {
         await appendEvent({ t: Date.now(), ev: "release", key: `galaxus:${key}`, by: "stockx_refund" });
         rt.states.delete(`galaxus:${key}`);
       }
+      await rememberReleased(released);
     }
   }
-
   if (cfg.rebuy && now - rt.lastRebuyAt > cfg.rebuyEveryMs) {
     rt.lastRebuyAt = now;
     rt.phase = "rebuy-sweep";
@@ -739,6 +746,16 @@ export async function runCycle(rt: Runtime): Promise<CycleResult> {
     if (cfg.onlyOrders) rt.rebuyJobs = rt.rebuyJobs.filter((j) => cfg.onlyOrders!.has(j.orderName));
     if (rt.rebuyJobs.length) log(`rebuy sweep: ${rt.rebuyJobs.length} cancelled pair(s) to rebuy`);
   }
+}
+
+/** One pass. Exported so the CLI (--once) and tests can drive it. */
+export async function runCycle(rt: Runtime): Promise<CycleResult> {
+  const cfg = rt.cfg;
+  let shopifyTried = 0;
+  let galaxusTried = 0;
+  let shopifyQueue = 0;
+
+  await runRefundAndRebuyWatch(rt);
 
   if (await capAlreadyHit(rt)) {
     rt.phase = "idle";
@@ -837,9 +854,23 @@ export async function runSupervisor(cfg: SupervisorConfig): Promise<void> {
         break;
       }
       if ((await isHalted()) || (await exists(NIGHT_HALT_FILE))) {
-        log(`halted: ${(await readHalt()) ?? "night-buyer halt"}`);
+        const haltText = await readHalt();
+        log(`halted: ${haltText ?? "night-buyer halt"}`);
         if (await autoHealHalt().catch(() => false)) continue;
         if (!(await exists(NIGHT_HALT_FILE)) && (await healBuyerHalt(rt).catch(() => false))) continue;
+        // Spend cap stops checkout only. Cancel detection and the release still run.
+        if (isSpendCapHalt(haltText)) {
+          try {
+            await runRefundAndRebuyWatch(rt);
+          } catch (e: any) {
+            rt.lastError = String(e?.message || e).slice(0, 300);
+            log(`watch error ${rt.lastError}`);
+          }
+          await writeStatus(rt);
+          if (cfg.once) break;
+          await sleep(60_000);
+          continue;
+        }
         if (cfg.once) break;
         await writeStatus(rt);
         await sleep(60_000);
