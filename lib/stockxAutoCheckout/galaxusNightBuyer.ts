@@ -709,13 +709,15 @@ async function getSession(): Promise<Session> {
 
 async function runOnce(
   candidate: GalaxusBuyCandidate,
-  unitIndex: number
+  unitIndex: number,
+  lineCapChf?: number
 ): Promise<GalaxusAutoCheckoutResult> {
   const s = await getSession();
   return runStockxAutoCheckoutForGalaxusLine({
     candidate,
     unitIndex,
     noLoss: true,
+    lineCapChf,
     dryRun: process.env.NIGHT_BUYER_DRY === "1",
     reuse: { ctx: s.launched.ctx, page: s.launched.page },
     skipGoto: false,
@@ -727,7 +729,7 @@ export const MAX_TRIES = Number(process.env.NIGHT_BUYER_MAX_TRIES || 6);
 export async function processPair(
   pair: NightPair,
   state: Record<string, PairState>,
-  opts?: { isOn?: () => Promise<boolean> }
+  opts?: { isOn?: () => Promise<boolean>; lineCapChf?: number }
 ): Promise<void> {
   const isOn =
     opts?.isOn ?? (() => fs.stat(ON_FILE).then(() => true).catch(() => false));
@@ -766,7 +768,7 @@ export async function processPair(
     await writeJson(INFLIGHT_FILE, { key, startedAt, candidate });
     let result: GalaxusAutoCheckoutResult;
     try {
-      result = await runOnce(candidate, pair.unitIndex);
+      result = await runOnce(candidate, pair.unitIndex, opts?.lineCapChf);
     } catch (e: any) {
       result = { kind: "needs_human", reason: "bot_fail", detail: e?.message || String(e) };
     }

@@ -92,6 +92,7 @@ import {
   shouldYieldQueue,
 } from "@/lib/stockxBuyer/queueFairness";
 import { forgetReleased, readReleasedPriority, rememberReleased } from "@/lib/stockxBuyer/refundPriority";
+import { lineCapBypassesBlock, readLineCaps } from "@/lib/stockxBuyer/lineCap";
 import { shopifyStockxAccount } from "@/lib/stockxBuyer/shopifyStockxAccount";
 import {
   buildCancelRebuyJobs,
@@ -477,10 +478,16 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
     skipOrders: rt.cfg.skipGalaxusOrders,
     log,
   });
+  const caps = await readLineCaps();
   const priority = new Set(await readReleasedPriority());
+  const capKeys = queue.filter((p) => caps.has(String(p.galaxusOrderId))).map(pairKey);
   const todo = orderReleasedFirst(
-    queue.filter((p) => !nightStateBlocks(night[pairKey(p)], Date.now())),
-    [...priority],
+    queue.filter((p) => {
+      const st = night[pairKey(p)];
+      if (!nightStateBlocks(st, Date.now())) return true;
+      return lineCapBypassesBlock(st?.status, st?.reason, caps.has(String(p.galaxusOrderId)));
+    }),
+    [...capKeys, ...priority],
     pairKey
   );
   if (!todo.length) return 0;
@@ -497,7 +504,7 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
     if (await capAlreadyHit(rt)) break;
     const key = jobKey("galaxus", { orderRef: pair.galaxusOrderId, lineId: pair.lineId, unitIndex: pair.unitIndex });
     rt.phase = `galaxus:${pair.galaxusOrderId}:${pair.unitIndex}`;
-    if (await galaxusGoatHold(rt, pair, key)) continue;
+    if (!caps.has(String(pair.galaxusOrderId)) && (await galaxusGoatHold(rt, pair, key))) continue;
     const before = night[pairKey(pair)];
     if (!rt.cfg.dryRun) {
       await appendEvent({
@@ -509,7 +516,9 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
         title: pair.productName,
       });
     }
-    await processPair(pair, night, { isOn: isOnSup });
+    const lineCapChf = caps.get(String(pair.galaxusOrderId));
+    if (lineCapChf != null) log(`line-cap ${pair.galaxusOrderId} max=${lineCapChf}`);
+    await processPair(pair, night, { isOn: isOnSup, lineCapChf });
     await saveNightState(night);
     done += 1;
     handled += 1;
