@@ -878,7 +878,7 @@ export async function selectAndVerifyStockxLane(
     | { policy: "galaxus_csat"; sellChf: number; maxAllInChf?: number }
     | { policy: "galaxus_express_first"; maxAllInChf?: number }
     /** Night buyer: Express if no loss, else Standard if loss <= 5 %. */
-    | { policy: "galaxus_noloss"; sellChf: number; maxAllInChf?: number }
+    | { policy: "galaxus_noloss"; sellChf: number; maxAllInChf?: number; ignoreMargin?: boolean }
 ): Promise<
   | { ok: true; lane: StockxLaneCard; lanes: StockxLaneCard[]; pickReason: string; subtotalChf: number }
   | { ok: false; reason: string; lanes: StockxLaneCard[]; detail?: string }
@@ -1022,7 +1022,16 @@ export async function selectAndVerifyStockxLane(
       const sub = extractCheckoutSubtotalChf(body);
       if (sub != null) {
         const m1 = laneMarginPct(options.sellChf, sub);
-        if (m1 < -MAX_LOSS_PCT) {
+        const ignoreMargin = options.policy === "galaxus_noloss" && options.ignoreMargin === true;
+        if (sub > maxAllInChf) {
+          return {
+            ok: false,
+            reason: "cap",
+            lanes,
+            detail: `single-price subtotal ${sub} > cap ${maxAllInChf}`,
+          };
+        }
+        if (!ignoreMargin && m1 < -MAX_LOSS_PCT) {
           return {
             ok: false,
             reason: "margin_abort",
@@ -1043,7 +1052,10 @@ export async function selectAndVerifyStockxLane(
     }
     const pick = picked
       ? ({ ok: true, lane: picked, reason: pickReason } as const)
-      : chooseLaneByGalaxusNoLoss(options.sellChf, lanes, { maxAllInChf });
+      : chooseLaneByGalaxusNoLoss(options.sellChf, lanes, {
+          maxAllInChf,
+          ignoreMargin: options.policy === "galaxus_noloss" && options.ignoreMargin === true,
+        });
     if (!pick.ok) {
       // Never synthesize a lane on margin abort (would bypass the no-loss rule).
       if (pick.reason === "margin_abort" || !trySynthSingleXpress()) {
@@ -2431,20 +2443,29 @@ export async function runStockxAutoCheckoutForGalaxusLine(options: {
   minMargin?: number;
   /** Express if margin >= 0, else Standard if loss <= 5 %. Ignores minMargin. */
   noLoss?: boolean;
+  /**
+   * Per-line all-in ceiling. Ignores the global loss %. Above this, the buy stops
+   * and the live total is reported. Does not change the rule for other lines.
+   */
+  lineCapChf?: number;
   /** Which unit of a qty>1 line (0-based). Default 0. */
   unitIndex?: number;
 }): Promise<GalaxusAutoCheckoutResult> {
   const c = options.candidate;
   // High-ticket lines (sell > cap, e.g. LEGO 968 CHF): the flat 400 cap blocked every lane.
   // noLoss buys keep the 10 % loss guard, so the cap scales to sell × (1 + MAX_LOSS_PCT).
+  const lineCapChf = Number(options.lineCapChf);
+  const hasLineCap = Number.isFinite(lineCapChf) && lineCapChf > 0;
   const sellBasedCap =
     options.noLoss && Number.isFinite(c.sellChf) && c.sellChf > 0
       ? Math.ceil(c.sellChf * (1 + MAX_LOSS_PCT))
       : 0;
-  const maxAllInChf = Math.min(
-    Math.max(MAX_ALL_IN_CHF, sellBasedCap),
-    Number(options.maxAllInChf ?? Math.max(MAX_ALL_IN_CHF, sellBasedCap))
-  );
+  const maxAllInChf = hasLineCap
+    ? lineCapChf
+    : Math.min(
+        Math.max(MAX_ALL_IN_CHF, sellBasedCap),
+        Number(options.maxAllInChf ?? Math.max(MAX_ALL_IN_CHF, sellBasedCap))
+      );
   const dryRun = Boolean(options.dryRun);
   const minMargin = options.minMargin ?? GALAXUS_CSAT_MIN_MARGIN;
 
@@ -2557,7 +2578,7 @@ export async function runStockxAutoCheckoutForGalaxusLine(options: {
     const selected = await selectAndVerifyStockxLane(
       page,
       options.noLoss
-        ? { policy: "galaxus_noloss", sellChf: c.sellChf, maxAllInChf }
+        ? { policy: "galaxus_noloss", sellChf: c.sellChf, maxAllInChf, ignoreMargin: hasLineCap }
         : { policy: "galaxus_express_first", maxAllInChf }
     );
     if (!selected.ok) {
@@ -2616,7 +2637,7 @@ export async function runStockxAutoCheckoutForGalaxusLine(options: {
     // MAX_LOSS_PCT. Final guard must use the same limit (was hard-coded 0 / -5 %, which
     // rejected valid -5..-10 % buys with a misleading "floor 5%" message).
     const marginFloor = options.noLoss ? -MAX_LOSS_PCT : minMargin;
-    if (options.noLoss ? m < marginFloor - 1e-9 : !(m > minMargin)) {
+    if (!hasLineCap && (options.noLoss ? m < marginFloor - 1e-9 : !(m > minMargin))) {
       return {
         kind: "needs_human",
         reason: "margin",

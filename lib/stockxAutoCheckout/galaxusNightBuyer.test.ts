@@ -38,6 +38,16 @@ describe("night buyer lane rule", () => {
     const r = chooseLaneByGalaxusNoLoss(100, [lane("STANDARD", 125), lane("EXPRESS", 109)]);
     expect(r.ok && r.lane.label).toBe("EXPRESS");
   });
+  it("line cap buys the cheapest lane under the ceiling and ignores the loss", () => {
+    const ok = chooseLaneByGalaxusNoLoss(145, [lane("STANDARD", 200), lane("EXPRESS", 218)], {
+      maxAllInChf: 260,
+      ignoreMargin: true,
+    });
+    expect(ok.ok && ok.lane.totalChf).toBe(200);
+    const over = chooseLaneByGalaxusNoLoss(145, [lane("EXPRESS", 270)], { maxAllInChf: 260, ignoreMargin: true });
+    expect(over.ok).toBe(false);
+    if (!over.ok) expect(over.detail).toContain("270");
+  });
   it("Standard-only page buys at no loss", () => {
     const r = chooseLaneByGalaxusNoLoss(106.64, [lane("STANDARD", 88.67)]);
     expect(r.ok && r.lane.label).toBe("STANDARD");

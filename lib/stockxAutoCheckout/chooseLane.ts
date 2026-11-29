@@ -590,7 +590,7 @@ export const GALAXUS_NOLOSS_MAX_STANDARD_LOSS = MAX_LOSS_PCT;
 export function chooseLaneByGalaxusNoLoss(
   sellChf: number,
   lanes: StockxLaneCard[],
-  options?: { maxAllInChf?: number }
+  options?: { maxAllInChf?: number; ignoreMargin?: boolean }
 ): ChooseGalaxusLaneResult {
   const maxAllInChf = options?.maxAllInChf ?? MAX_ALL_IN_CHF;
   const under = lanes
@@ -602,7 +602,16 @@ export function chooseLaneByGalaxusNoLoss(
     )
     .sort((a, b) => a.totalChf - b.totalChf);
   if (!under.length) {
-    return { ok: false, reason: "no_lane_under_cap", detail: `sell=${sellChf}` };
+    const seen = lanes.map((l) => `${l.label}:${l.totalChf}`).join(",") || "none";
+    return { ok: false, reason: "no_lane_under_cap", detail: `sell=${sellChf} cap=${maxAllInChf} lanes=${seen}` };
+  }
+  if (options?.ignoreMargin) {
+    const cheapest = under[0]!;
+    return {
+      ok: true,
+      lane: cheapest,
+      reason: `line_cap ${cheapest.label} ${cheapest.totalChf}<=${maxAllInChf}`,
+    };
   }
   const exp = under.filter((l) => isExpressFamily(l.label))[0] ?? null;
   const std = under.filter((l) => l.label === "STANDARD")[0] ?? null;
