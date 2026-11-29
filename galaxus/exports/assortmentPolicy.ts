@@ -227,7 +227,7 @@ const GIFT_CARD_RE = /gutschein|geschenkkarte|gift ?card|carte[- ]cadeau|bon[- ]
 const FOOD_TEXT_RE =
   /[ée]nerg[ée]tiques?|\b(?:gels?|poudres?|pastilles|comprim[ée]s|g[ée]lules|tablettes?)\s+(?:de r[ée]cup|r[ée]cup|isotoniques?|hypotoniques?|prot[ée]in|d'effort|d'hydratation|hydratante?s?|[ée]lectrolytes?|de sel|sal[ée]e?s?|sportive)|\bboissons?\b|[ée]lectrolytes?\b|\bprot[ée]ines?\b|\bwhey\b|isotonique|maltr?odextrine|\bbcaa\b|cr[ée]atine|p[aâ]tes? de fruits?|lyophilis[ée]|d[ée]shydrat[ée]|multivitamin|spiruline|barres? (?:c[ée]r[ée]ales|prot|[ée]nerg)|compotes?|caf[ée]ine|\bchews\b|shot bloks|bonbons/i;
 const FOOD_NOT_RE =
-  /\b(bidons?|flasques?|gourdes?|ceintures?|porte-?dossard|chaussures?|sacs?|gilets?|shorts?|sweats?|t-?shirts?|maillots?|vestes?|casquettes?|harnais|gants?|selles?|ruban)\b/i;
+  /\b(bidons?|flasques?|gourdes?|ceintures?|porte-?dossard|chaussures?|sacs?|gilets?|shorts?|sweats?|t-?shirts?|maillots?|vestes?|casquettes?|harnais|gants?|selles?|ruban|hoodies?|jerseys?|socks?|caps?|beanies?|headbands?|warmers?|slides|windbreakers?|jackets?|sweatshirts?|bags?|backpacks?)\b/i;
 const FOOD_BRANDS = new Set([
   "226ers", "decathlon nutrition", "overstims", "powerbar", "tā energy", "ta energy", "goldnutrition", "meltonic",
   "baouw", "santa madre", "näak", "naak", "apurna", "nduranz", "chimpanzee", "isostar", "styrkr",
@@ -256,16 +256,32 @@ const OFFSHEET_TOY_RE = /\b(figures?|vinyl|plushieverse|plush(?:ie)?s?|blind\s?b
 function isOffSheetCollectible(input: GalaxusAssortmentInput): boolean {
   const text = `${input.title ?? ""} ${input.brand ?? ""}`;
   if (OFFSHEET_COLLECTIBLE_RE.test(text)) {
-    return !(APPAREL_TEXT_RE.test(text) || FOOTWEAR_TEXT_RE.test(text));
+    return !(APPAREL_TEXT_RE.test(text) || FOOTWEAR_TEXT_RE.test(text) || BAG_NOUN_RE.test(text));
   }
   return OFFSHEET_SPONGEBOB_RE.test(text) && OFFSHEET_TOY_RE.test(text);
 }
 const PLUSH_SOFT_TOY_BRANDS = new Set(["jellycat"]);
 
+/** Bags, wallets and purses: a plush-shaped backpack is still a bag, not a toy. */
+const BAG_NOUN_RE = /\b(backpacks?|rucksacks?|bags?|crossbody|wallets?|purses?|coin purse|tote)\b/i;
+
+/** Licensed merch that is a garment, accessory or bag, not a toy (Pokémon wallet, Barbie pyjama, "Dice" sunglasses). */
+const MERCH_KEEP_RE =
+  /\b(sunglasses|glasses|pyjamas?|pajamas?|poncho|neck warmers?|tour de cou|neoprene|suit|balaclavas?|mittens?|clogs?|slippers?|wallets?|purses?|waist bags?|crossbody)\b/i;
+function isLicensedMerchNotToy(input: GalaxusAssortmentInput): boolean {
+  const text = `${input.title ?? ""} ${input.supplierProductType ?? ""}`;
+  return hasFashionEvidence(input) || BAG_NOUN_RE.test(text) || FOOTWEAR_TEXT_RE.test(text) || MERCH_KEEP_RE.test(text);
+}
+
+/** Explicit toy words. NER has no toy catalog: for NER a bare "Plush" is a fabric. */
+const PLUSH_EXPLICIT_TOY_RE = /\b(soft ?toys?|stuffed (?:animal|toy)|kuscheltiere?|stofftiere?|peluches?|doudous?|plushieverse)\b/i;
+
 function isPlushSoftToy(input: GalaxusAssortmentInput): boolean {
   if (PLUSH_SOFT_TOY_BRANDS.has(normalizeStxBrand(input.brand))) return true;
   const text = `${input.title ?? ""} ${input.supplierProductType ?? ""}`;
-  return PLUSH_SOFT_TOY_RE.test(text);
+  if (!PLUSH_SOFT_TOY_RE.test(text)) return false;
+  // "Plush" is also a fabric ("Plush Pile jacket", "Plush beanie", "Plush flip flops") and a bag shape.
+  return !isLicensedMerchNotToy(input);
 }
 
 /** Title / type patterns for hobby toys misclassified as sneakers (Mode keep hole). */
@@ -277,19 +293,22 @@ const HOBBY_HELMET_RE =
 const HOBBY_BLOCKED_BRANDS = new Set(["asus"]);
 
 function isHobbyToyBlocked(input: GalaxusAssortmentInput, kind: GalaxusProductKind): boolean {
-  if (HOBBY_TOY_BLOCKED_KINDS.has(kind)) return true;
+  const text0 = `${input.title ?? ""} ${input.brand ?? ""} ${input.supplierProductType ?? ""}`;
+  const hardTcg = /\b(booster\s*(?:box|pack)|elite\s*trainer|trading\s*cards?|\btcg\b|sammelkarten?)\b/i.test(text0);
+  if (HOBBY_TOY_BLOCKED_KINDS.has(kind) && (hardTcg || !isLicensedMerchNotToy(input))) return true;
   if (HOBBY_BLOCKED_BRANDS.has(normalizeStxBrand(input.brand))) return true;
   const text = `${input.title ?? ""} ${input.brand ?? ""} ${input.supplierProductType ?? ""}`;
-  if (HOBBY_HELMET_RE.test(text)) return true;
+  // "Under helmet cap", "Helmet hoodie": garments named after the helmet they go with.
+  if (HOBBY_HELMET_RE.test(text) && !(isLicensedMerchNotToy(input) || APPAREL_TEXT_RE.test(text))) return true;
   // "Doll" colorways on sneakers stay; real dolls go.
-  if (HOBBY_DOLL_RE.test(text) && !hasFashionEvidence(input)) return true;
+  if (HOBBY_DOLL_RE.test(text) && !isLicensedMerchNotToy(input)) return true;
   if (!HOBBY_TOY_TITLE_RE.test(text)) return false;
   // TCG tokens always block even on a fashion title.
   if (/\b(booster\s*(?:box|pack)|elite\s*trainer|trading\s*cards?|\btcg\b|sammelkarten?)\b/i.test(text)) {
     return true;
   }
-  // Fashion collabs (e.g. apparel mentioning "vinyl") stay.
-  if (hasFashionEvidence(input) || APPAREL_TEXT_RE.test(text) || FOOTWEAR_TEXT_RE.test(text)) return false;
+  // Fashion collabs (e.g. apparel mentioning "vinyl") stay; licensed bags (Barbie / Squishmallows backpack) too.
+  if (hasFashionEvidence(input) || APPAREL_TEXT_RE.test(text) || FOOTWEAR_TEXT_RE.test(text) || isLicensedMerchNotToy(input)) return false;
   return true;
 }
 
@@ -315,8 +334,11 @@ const IT_COMPONENT_BRANDS = new Set([
   "verbatim",
 ]);
 
+/** "Pool slides" / water shoes are footwear; the SM "pool" product-type block is for pool gear. */
+const POOL_FOOTWEAR_RE = /\b(slides?|flip[- ]?flops?|sandals?|clogs?|water shoes?|pool shoes?)\b/i;
+
 const FOOTWEAR_TEXT_RE =
-  /\b(sneakers?|shoes?|chaussures?|schuhe?|trainers?|boots?|sandals?|sandales?|slippers?|clogs?|dunk|jordan|yeezy|air ?max|air ?force|af1|cortez|vomero|pegasus|p-6000|samba|gazelle|superstar|asics|gel-\w+|new ?balance|salomon|xt-6|hoka|on running|birkenstock|ugg|crocs|converse|chuck taylor|timberland|foamposite|kobe|lebron)\b/i;
+  /\b(sneakers?|shoes?|chaussures?|schuhe?|trainers?|boots?|sandals?|sandales?|slippers?|clogs?|flip[- ]?flops?|dunk|jordan|yeezy|air ?max|air ?force|af1|cortez|vomero|pegasus|p-6000|samba|gazelle|superstar|asics|gel-\w+|new ?balance|salomon|xt-6|hoka|on running|birkenstock|ugg|crocs|converse|chuck taylor|timberland|foamposite|kobe|lebron)\b/i;
 
 const FOCUS_SHOE_BRAND_TITLE_RE =
   /\b(nike|jordan|asics|new balance|hoka|salomon|saucony|puma|ugg|brooks|converse|mizuno|birkenstock|crocs|autry|on running)\b/i;
@@ -706,7 +728,12 @@ export function galaxusAssortmentBlockReason(
   // Toys pulled 2026-11-02. Unknown STX kind would otherwise keep a new GTIN.
   if (isOffSheetCollectible(input)) return "non_fashion";
   // Soft toys: always delist (independent of GALAXUS_FASHION_ONLY).
-  if (kind === "plush" || isPlushSoftToy(input)) return "plush";
+  if (isPlushSoftToy(input)) return "plush";
+  if (kind === "plush") {
+    const text = `${input.title ?? ""} ${input.supplierProductType ?? ""}`;
+    const bareFabricWord = supplierKey === "ner" && !PLUSH_EXPLICIT_TOY_RE.test(text);
+    if (!bareFabricWord && !isLicensedMerchNotToy(input)) return "plush";
+  }
   // LEGO relisted 2026-11-24 (Christmas long tail). Kind "lego" is fashion-exempt again;
   // 300 CHF price cap still applies. Block reason "lego" kept in the type for stats header.
   // Hobby / toy sweep 2026-11-09 (TCG, games, dolls, fidget, helmets, ASUS, …).
@@ -729,6 +756,7 @@ export function galaxusAssortmentBlockReason(
     !reiAllowlisted &&
     !isLegoSet &&
     !FASHION_EXEMPT_PROVIDER_KEYS.has(providerKeyNorm) &&
+    !POOL_FOOTWEAR_RE.test(String(input.title ?? "")) &&
     matchesGalaxusProductTypeBlocklist({
       supplierProductType: input.supplierProductType,
       categoryPath,
