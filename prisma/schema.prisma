@@ -4401,6 +4401,46 @@ model WarehouseUnitPrice {
   @@schema("public")
 }
 
+/// Shipment announced by a depositor (what he sends). The warehouse opens a receiving batch from it.
+model WarehouseInboundShipment {
+  id             String   @id @default(uuid())
+  partnerId      String
+  siteId         String
+  reference      String   @unique
+  carrier        String?
+  trackingNumber String?
+  shipDate       DateTime? @db.Date
+  note           String?
+  /// ANNOUNCED | RECEIVING | CANCELLED (received = its batch is closed)
+  status         String   @default("ANNOUNCED")
+  batchId        String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @default(now()) @updatedAt
+
+  lines WarehouseInboundLine[]
+
+  @@index([partnerId, createdAt])
+  @@index([siteId, status])
+  @@schema("public")
+}
+
+model WarehouseInboundLine {
+  id          String  @id @default(uuid())
+  shipmentId  String
+  lineNo      Int
+  itemId      String?
+  gtin        String?
+  description String?
+  sizeLabel   String?
+  imageUrl    String?
+  qty         Int
+
+  shipment WarehouseInboundShipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+
+  @@unique([shipmentId, lineNo])
+  @@schema("public")
+}
+
 /// Depositor's automatic price for one variant: stay below the lowest market price, never under `floor`.
 model WarehousePricingRule {
   id            String    @id @default(uuid())

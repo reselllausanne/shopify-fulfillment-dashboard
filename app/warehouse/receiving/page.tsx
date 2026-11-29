@@ -3,13 +3,14 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import type { BatchRow } from "@/lib/warehouse/batches";
+import type { InboundShipmentView } from "@/lib/warehouse/inbound";
 import type { BatchFlow, BatchKind, LocationSummary, OwnerKind } from "@/lib/warehouse/types";
 import { errorMessage, whGet, whPost } from "../_lib/api";
 import { useWarehouse } from "../_lib/context";
 import { LOCATION_KIND_LABELS } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
 import { BatchTable } from "../_components/BatchTable";
-import { Btn, Card, ErrorNote, Field, Loading, Modal, Notice, PageHeader, Segmented, inputCls } from "../_components/ui";
+import { Btn, Card, Chip, ErrorNote, Field, Loading, Modal, Notice, PageHeader, Segmented, inputCls } from "../_components/ui";
 
 type PartnerOption = { id: string; key: string; name: string; active: boolean };
 
@@ -182,6 +183,58 @@ function NewBatchModal({ open, onClose }: { open: boolean; onClose: () => void }
   );
 }
 
+/** Shipments announced by depositors that no one has opened yet: one button turns an announcement into a reception. */
+function AnnouncedShipments() {
+  const router = useRouter();
+  const { siteId, readOnly } = useWarehouse();
+  const list = useLoad<InboundShipmentView[]>(() => whGet<InboundShipmentView[]>("shipments", { siteId, status: "ANNOUNCED" }), [siteId], { enabled: Boolean(siteId), intervalMs: 30_000 });
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const items = list.data ?? [];
+  if (list.data && items.length === 0) return null;
+  const openIt = async (s: InboundShipmentView) => {
+    setBusy(s.id);
+    setError(null);
+    try {
+      const r = await whPost<InboundShipmentView>(`shipments/${s.id}/open`, {});
+      router.push(`/warehouse/receiving/${r.batchId}`);
+    } catch (err) {
+      setError(errorMessage(err));
+      setBusy(null);
+    }
+  };
+  return (
+    <Card title="Envois annoncés" subtitle="Annoncés par les déposants, pas encore reçus. Ouvrir la réception pointe chaque boîte contre la liste annoncée." flush>
+      <ErrorNote error={list.error} onRetry={() => void list.reload()} />
+      {error ? <Notice tone="red" className="m-3">{error}</Notice> : null}
+      {!list.data ? (
+        <Loading />
+      ) : (
+        <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+          {items.map((s) => (
+            <li key={s.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-sm font-semibold text-slate-900 dark:text-slate-100">{s.reference}</span>
+                  <Chip tone="blue">{s.partnerName ?? "Déposant"}</Chip>
+                  <span className="text-sm text-slate-700 dark:text-slate-200">{s.totalExpected} paire(s) · {s.lines.length} ligne(s)</span>
+                </div>
+                <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  {[s.carrier, s.trackingNumber, s.shipDate ? `envoyé le ${s.shipDate}` : null].filter(Boolean).join(" · ") || "Transport non précisé"}
+                  {s.note ? ` — ${s.note}` : ""}
+                </div>
+              </div>
+              <Btn variant="primary" busy={busy === s.id} disabled={readOnly} onClick={() => void openIt(s)}>
+                Ouvrir la réception
+              </Btn>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
 export default function ReceivingPage() {
   const { siteId, readOnly } = useWarehouse();
   const [creating, setCreating] = useState(false);
@@ -199,6 +252,7 @@ export default function ReceivingPage() {
           </Btn>
         }
       />
+      <AnnouncedShipments />
       <ErrorNote error={open.error} onRetry={() => void open.reload()} />
       <Card title="Lots en cours" flush>
         {open.data ? <BatchTable batches={open.data} emptyLabel="Aucun lot en cours sur ce site." /> : open.loading ? <Loading /> : null}

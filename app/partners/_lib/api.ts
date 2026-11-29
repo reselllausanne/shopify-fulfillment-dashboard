@@ -12,9 +12,11 @@ import type {
   PartnerUnitRow,
   PartnerUnitStatus,
 } from "@/lib/warehouse/partnerView";
+import type { InboundShipmentView } from "@/lib/warehouse/inbound";
 import type { MarketRef, PartnerPricingLine, PartnerPricingMode, PartnerRequestRow, PricingRuleRow } from "@/lib/warehouse/pricing";
 
 export type {
+  InboundShipmentView,
   MarketRef,
   PricingRuleRow,
   PartnerPricingLine,
@@ -124,6 +126,15 @@ export type UnitFilters = {
 export type UnitPage = { items: PartnerUnitRow[]; nextCursor: string | null };
 export type ItemGroupPage = { items: PartnerItemGroup[]; hasMore: boolean };
 
+export type ModelHit = { gtin: string; itemId: string | null; name: string; brand: string | null; sizeLabel: string | null; imageUrl: string | null };
+export type ShipmentInput = {
+  carrier?: string | null;
+  trackingNumber?: string | null;
+  shipDate?: string | null;
+  note?: string | null;
+  lines: { gtin?: string | null; itemId?: string | null; description: string; sizeLabel?: string | null; imageUrl?: string | null; qty: number }[];
+};
+
 export type CreateRequestInput = {
   unitId?: string | null;
   type: PartnerRequestType;
@@ -160,6 +171,13 @@ export const partnerApi = {
         offset: filters.offset,
       })}`
     ),
+
+  /** Shipments the depositor announced to the warehouse. */
+  shipments: () => request<InboundShipmentView[]>("shipments"),
+  findModels: (q: string) => request<ModelHit[]>(`shipments/find${query({ q })}`),
+  createShipment: (input: ShipmentInput) =>
+    request<InboundShipmentView>("shipments", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) }),
+  cancelShipment: (id: string) => request<{ id: string; status: string }>(`shipments/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
 
   /** Lowest price found for the same GTIN (read-only reference). */
   marketPrices: (itemIds: string[]) => request<Record<string, MarketRef>>(`prices/market${query({ itemIds: itemIds.join(",") })}`),

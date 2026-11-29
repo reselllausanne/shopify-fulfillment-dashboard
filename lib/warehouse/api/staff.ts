@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import * as batches from "../batches";
+import * as inbound from "../inbound";
 import { isWarehouseWritesEnabled, warehouseFlagsSnapshot } from "../config";
 import { WarehouseError, invalid } from "../errors";
 import * as exceptions from "../exceptions";
@@ -471,6 +472,13 @@ const routes: StaffRoute[] = [
         c.ctx
       ),
   },
+  // Shipments announced by depositors: the warehouse opens the reception from one.
+  {
+    method: "GET",
+    path: "shipments",
+    handler: (c) => inbound.listInboundShipments(c.db, { staff: true, siteId: str(c.query.get("siteId")) ?? undefined, status: (str(c.query.get("status")) as any) ?? undefined }),
+  },
+  { method: "POST", path: "shipments/:id/open", operator: true, handler: (c) => inbound.openInboundReception(c.db, c.params.id, c.ctx, str(c.body.receivingLocationId) ?? null) },
   { method: "GET", path: "batches/:id", handler: (c) => batches.getBatchDetail(c.db, c.params.id) },
   {
     method: "POST",

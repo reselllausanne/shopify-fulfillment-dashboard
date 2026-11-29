@@ -194,3 +194,6 @@ jamais renvoyée ni reroutée automatiquement) ; `CANCELLED`.
 - Mode « StockX × coefficient » : `montant StockX observé × coefficient` produit une **proposition**.
   Tant que l'accord indique `pricingBasisIs = UNCONFIRMED`, le résultat est proposé comme prix public
   et signalé « base à confirmer ». Jamais appliqué à une autre pointure, jamais sans date et référence de l'observation.
+
+| GET/POST | `/api/partners/warehouse/shipments` · `shipments/:id/cancel` · `shipments/find?q=` | P | `{ carrier?, trackingNumber?, shipDate?, note?, lines:[{gtin?,itemId?,description,sizeLabel?,qty}] }` | envois annoncés par le déposant ; `find` identifie un modèle (GTIN ou mots) |
+| GET/POST | `shipments` · `shipments/:id/open` | O | — | staff : envois annoncés ; `open` crée le lot de réception attendu |

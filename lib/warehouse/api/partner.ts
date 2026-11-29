@@ -3,6 +3,8 @@ import { getPartnerSession } from "@/app/lib/partnerAuth";
 import { isPartnerAllowedForWarehouse, isWarehouseModuleEnabled } from "../config";
 import { getWarehouseDb, type WarehouseDb } from "../db";
 import { WarehouseError } from "../errors";
+import * as inbound from "../inbound";
+import * as items from "../items";
 import * as partnerView from "../partnerView";
 import * as pricing from "../pricing";
 import { bool, compileRoutes, fail, fileResponse, int, matchRoute, moduleDisabledResponse, ok, reqStr, str, type Method } from "./http";
@@ -85,6 +87,40 @@ const routes: PartnerRoute[] = [
         { opKey: reqStr(c.body.opKey, "Clé d'action"), partnerId: c.partnerId, itemIds: list(c.body.itemIds), mode: c.body.mode, value: c.body.value, floor: c.body.floor },
         { role: "system", operatorId: null, stationId: null }
       ),
+  },
+  // ---- shipments announced by the depositor ----
+  { method: "GET", path: "shipments", handler: (c) => inbound.listInboundShipments(c.db, { partnerId: c.partnerId }) },
+  {
+    method: "POST",
+    path: "shipments",
+    handler: (c) =>
+      inbound.createInboundShipment(c.db, {
+        partnerId: c.partnerId,
+        carrier: str(c.body.carrier) ?? null,
+        trackingNumber: str(c.body.trackingNumber) ?? null,
+        shipDate: str(c.body.shipDate) ?? null,
+        note: str(c.body.note) ?? null,
+        lines: Array.isArray(c.body.lines) ? c.body.lines : [],
+      }),
+  },
+  { method: "POST", path: "shipments/:id/cancel", handler: (c) => inbound.cancelInboundShipment(c.db, c.partnerId, c.params.id) },
+  {
+    // Name / size / picture of a model, from a GTIN or a few words: what the depositor picks in the announcement form.
+    method: "GET",
+    path: "shipments/find",
+    handler: async (c) => {
+      const q = (str(c.query.get("q")) ?? "").trim();
+      const digits = q.replace(/\s/g, "");
+      if (/^\d{8,14}$/.test(digits)) {
+        const r = await items.resolveGtin(c.db, digits);
+        if (r.status === "ITEM") return [{ gtin: digits, itemId: r.item.id, name: r.item.name, brand: r.item.brand, sizeLabel: r.item.sizeLabel, imageUrl: r.item.imageUrl }];
+        if (r.status === "CANDIDATES") return r.candidates.slice(0, 5).map((x) => ({ gtin: x.gtin, itemId: null, name: x.name, brand: x.brand, sizeLabel: x.sizeLabel, imageUrl: x.imageUrl }));
+        if (r.status === "AMBIGUOUS_ITEMS") return r.items.slice(0, 5).map((i) => ({ gtin: digits, itemId: i.id, name: i.name, brand: i.brand, sizeLabel: i.sizeLabel, imageUrl: i.imageUrl }));
+        return [];
+      }
+      const found = await items.searchCatalog(c.db, q, 12);
+      return found.map((x) => ({ gtin: x.gtin, itemId: null, name: x.name, brand: x.brand, sizeLabel: x.sizeLabel, imageUrl: x.imageUrl }));
+    },
   },
   { method: "GET", path: "requests", handler: (c) => pricing.listPartnerRequests(c.db, { partnerId: c.partnerId, status: str(c.query.get("status")) as any, limit: int(c.query.get("limit")) }) },
   {
