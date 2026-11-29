@@ -225,7 +225,9 @@ export async function buildNightQueue(opts: {
   /** Exclusive upper bound (Zurich day end = next day 00:00). Omit = no ceiling. */
   until?: Date | null;
   skipOrders: Set<string>;
+  log?: (msg: string) => void;
 }): Promise<NightPair[]> {
+  const log = opts.log ?? (() => undefined);
   const until = opts.until ?? new Date("2099-01-01T00:00:00+02:00");
   const rows = await prisma.$queryRawUnsafe<
     Array<{
@@ -262,9 +264,19 @@ export async function buildNightQueue(opts: {
   }
   const out: NightPair[] = [];
   for (const r of rows) {
-    if (opts.skipOrders.has(String(r.galaxusOrderId))) continue;
-    if (/zippo|briquet|lighter|feuerzeug/i.test(r.productName)) continue;
-    if (isNeverBuyStockx({ title: r.productName, gtin: r.gtin }).blocked) continue;
+    const orderId = String(r.galaxusOrderId);
+    if (opts.skipOrders.has(orderId)) {
+      log(`galaxus skip ${orderId} user_skip`);
+      continue;
+    }
+    if (/zippo|briquet|lighter|feuerzeug/i.test(r.productName)) {
+      log(`galaxus skip ${orderId} zippo`);
+      continue;
+    }
+    if (isNeverBuyStockx({ title: r.productName, gtin: r.gtin }).blocked) {
+      log(`galaxus skip ${orderId} never_buy`);
+      continue;
+    }
     const qty = Number(r.qty) || 0;
     for (const unitIndex of missingUnitIndexes(qty, taken.get(r.lineId) ?? [])) {
       out.push({

@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { nextFailStreak, shopifyResultStreakOutcome, shouldYieldQueue } from "@/lib/stockxBuyer/queueFairness";
+import {
+  addPriority,
+  dropPriority,
+  galaxusStateStreakOutcome,
+  nextFailStreak,
+  orderReleasedFirst,
+  shopifyResultStreakOutcome,
+  shouldYieldQueue,
+} from "@/lib/stockxBuyer/queueFairness";
 
 describe("queue fairness", () => {
   it("yields to the other queue after 3 hard failures in a row", () => {
@@ -14,6 +22,33 @@ describe("queue fairness", () => {
   it("a successful buy resets the streak", () => {
     expect(nextFailStreak(2, "success")).toBe(0);
     expect(nextFailStreak(2, "ignore")).toBe(2);
+  });
+
+  it("does not count a Galaxus margin refusal toward the yield streak", () => {
+    expect(galaxusStateStreakOutcome("too_expensive")).toBe("ignore");
+    expect(galaxusStateStreakOutcome("not_stockx")).toBe("ignore");
+    expect(galaxusStateStreakOutcome("bought")).toBe("success");
+    expect(galaxusStateStreakOutcome("parked")).toBe("fail");
+    let streak = 0;
+    streak = nextFailStreak(streak, galaxusStateStreakOutcome("too_expensive"));
+    streak = nextFailStreak(streak, galaxusStateStreakOutcome("too_expensive"));
+    streak = nextFailStreak(streak, galaxusStateStreakOutcome("too_expensive"));
+    expect(shouldYieldQueue(streak)).toBe(false);
+    streak = nextFailStreak(streak, galaxusStateStreakOutcome("parked"));
+    streak = nextFailStreak(streak, galaxusStateStreakOutcome("parked"));
+    streak = nextFailStreak(streak, galaxusStateStreakOutcome("parked"));
+    expect(shouldYieldQueue(streak)).toBe(true);
+  });
+
+  it("puts just-released lines first and keeps the rest in order", () => {
+    const items = [
+      { id: "a", key: "old" },
+      { id: "b", key: "fresh" },
+      { id: "c", key: "mid" },
+    ];
+    expect(orderReleasedFirst(items, ["fresh"], (x) => x.key).map((x) => x.id)).toEqual(["b", "a", "c"]);
+    expect(addPriority(["a"], ["b", "a"])).toEqual(["a", "b"]);
+    expect(dropPriority(["a", "b"], "a")).toEqual(["b"]);
   });
 
   it("counts bot_fail and currency_eur, not a skipped line", () => {

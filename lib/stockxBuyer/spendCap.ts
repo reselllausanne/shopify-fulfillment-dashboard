@@ -38,7 +38,15 @@ export function resumeSessionSpend(
 ): number {
   if (capChf == null || !saved) return 0;
   if (saved.session !== session) return 0;
-  if (Math.abs(Number(saved.capChf) - capChf) > 0.001) return 0;
+  // Raising the ceiling (6000 → 9200) must keep the money already spent.
   const n = Number(saved.spentChf);
   return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/** Halt file written by a spend ceiling. Card declines are not this. */
+export function isSpendCapHalt(text: string | null | undefined): boolean {
+  const s = String(text ?? "");
+  if (!s.trim()) return false;
+  if (/declin|refus|payment method/i.test(s)) return false;
+  return /\bcap\s+\d/.test(s);
 }
