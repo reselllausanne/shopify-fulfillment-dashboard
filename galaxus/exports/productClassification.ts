@@ -113,6 +113,9 @@ const LEGO_RE = /\b(lego set|lego duplo|building block|construction toy)\b/i;
 /** Soft toys / stuffed animals (Jellycat et al.). Not art figures (Bearbrick / KAWS hard). */
 const PLUSH_RE =
   /\b(plushieverse|plush(?:ie)?s?|soft ?toys?|stuffed (?:animal|toy)|kuscheltiere?|stofftiere?|peluches?|doudous?)\b/i;
+/** Wallet / garment words: "Pokémon wallet", "Plush neck warmer" are merch, not toys. */
+const TOY_CARRIER_RE =
+  /\b(wallets?|purses?|coin purse|crossbody|waist bags?|neck warmers?|tour de cou|balaclavas?|pyjamas?|pajamas?|poncho|mittens?|neoprene|loose set|clogs?|flip[- ]?flops?|sunglasses)\b/i;
 const TRADINGCARD_RE = /\b(trading card|booster box|blaster box|card box|elite trainer box|pokemon|pokémon|tcg)\b/i;
 const STICKER_RE = /\bstickers?\b/i;
 const SKATEBOARD_RE = /\b(skateboard|skate deck|grip tape)\b/i;
@@ -418,7 +421,12 @@ export function classifyGalaxusProductKind(input: ClassificationInput): GalaxusP
     return "unknown";
   }
 
-  if (brand && BRAND_CATEGORY[brand]) return BRAND_CATEGORY[brand];
+  if (brand && BRAND_CATEGORY[brand]) {
+    const brandKind = BRAND_CATEGORY[brand];
+    // Pokémon / Jellycat-style brand → toy kind, except wallets, bags-on-body, garments.
+    const merch = (brandKind === "tradingcard" || brandKind === "plush") && TOY_CARRIER_RE.test(combinedText(input));
+    if (!merch) return brandKind;
+  }
   if (brand === "ugg") return classifyUggFootwearKind(input.title);
 
   const refineSneakers = (kind: GalaxusProductKind): GalaxusProductKind =>
@@ -447,9 +455,10 @@ export function classifyGalaxusProductKind(input: ClassificationInput): GalaxusP
   if (CONSOLE_RE.test(text)) return "console";
   if (LEGO_RE.test(text)) return "lego";
   // Before footwear / default sneakers — StockX plush titles otherwise fall into Mode.
-  if (PLUSH_RE.test(text)) return "plush";
+  const toyCarrier = TOY_CARRIER_RE.test(text);
+  if (PLUSH_RE.test(text) && !toyCarrier) return "plush";
   // Sized "Pokémon" rows are collab sneakers / apparel (adidas, Puma, Levi's), not cards.
-  if (TRADINGCARD_RE.test(text) && !classifyFromSizeRaw(input.sizeRaw)) return "tradingcard";
+  if (TRADINGCARD_RE.test(text) && !toyCarrier && !classifyFromSizeRaw(input.sizeRaw)) return "tradingcard";
   if (STICKER_RE.test(text)) return "sticker";
   if (SKATEBOARD_RE.test(text)) return "skateboard";
   if (WATCH_RE.test(text)) return "watch";

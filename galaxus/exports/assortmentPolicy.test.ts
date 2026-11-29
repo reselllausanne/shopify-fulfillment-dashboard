@@ -1133,6 +1133,29 @@ describe("galaxusAssortmentBlockReason", () => {
   });
 });
 
+describe("NER false-positive blocks (plush / food / hobby / pool)", () => {
+  const ner = (title: string, brand?: string) =>
+    galaxusAssortmentBlockReason({ providerKey: "NER_1", supplierVariantId: "ner:X-1", title, brand });
+
+  it("keeps garments and wallets that only mention Plush / Pokémon / helmet", () => {
+    expect(ner("Cairn Malawi Polar Plush neck warmer")).toBeNull();
+    expect(ner("Tour de Cou Cairn Malawi Polar Plush Rouge")).toBeNull();
+    expect(ner("Nike Plush Knit LM mittens")).toBeNull();
+    expect(ner("Pokemon Pikachu wallet")).toBeNull();
+    expect(ner("Dainese Dry Under Helmet balaclava")).toBeNull();
+  });
+  it("keeps 226ERS apparel and pool slides", () => {
+    expect(ner("226ERS Hoodie L", "226ERS")).toBeNull();
+    expect(ner("Rip curl Pool slides 42")).toBeNull();
+  });
+  it("still blocks real plush, food and pool goggles", () => {
+    expect(
+      galaxusAssortmentBlockReason({ providerKey: "STX_1", title: "Jellycat Bashful Bunny soft toy", brand: "Jellycat" })
+    ).toBe("plush");
+    expect(galaxusAssortmentBlockReason({ providerKey: "STX_2", title: "Pokemon Pikachu plush toy" })).toBe("plush");
+  });
+});
+
 describe("galaxusAssortmentBlockReasonForCandidate", () => {
   afterEach(() => {
     delete process.env.GALAXUS_MAX_RETAIL_CHF;

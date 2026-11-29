@@ -77,3 +77,24 @@ describe("isNerApparelOrShoe: unchanged behaviour", () => {
     expect(keep("Selle Fizik Arione T-shirt Kit", "OS")).toBe(false);
   });
 });
+
+describe("isNerApparelOrShoe: fashion bags, belts, wallets stay", () => {
+  it.each([
+    ["Guess Noreen handbag", "OS"],
+    ["Pokemon Pikachu wallet", "OS"],
+    ["Levi's Batwing belt", "90"],
+    ["Eastpak Springer crossbody", "OS"],
+    ["Fjällräven Kånken tote bag", "OS"],
+    ["Nike Heritage waist bag", "OS"],
+    ["Tommy Hilfiger card holder", "OS"],
+  ])("keeps %s (%s)", (title, size) => {
+    expect(keep(title, size)).toBe(true);
+  });
+  it.each([
+    ["Topeak Aero Wedge saddle bag", "OS"],
+    ["Wilson padel racket bag", "OS"],
+    ["Shimano carbon drive belt", "OS"],
+  ])("still rejects sport gear %s (%s)", (title, size) => {
+    expect(keep(title, size)).toBe(false);
+  });
+});
