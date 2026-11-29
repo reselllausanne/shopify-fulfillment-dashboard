@@ -90,9 +90,9 @@ const STICKY_UNBUYABLE: ReadonlySet<StockxPrecheckStatus> = new Set([
   "excluded_brand",
 ]);
 
-/** First day of October of the given date's year (default scan window start). */
+/** Default scan window start: rolling 45 days (a fixed calendar date drops older open orders). */
 export function defaultSinceDate(now: Date = new Date()): Date {
-  return new Date(Date.UTC(now.getUTCFullYear(), 9, 1, 0, 0, 0, 0));
+  return new Date(now.getTime() - 45 * 86_400_000);
 }
 
 /**

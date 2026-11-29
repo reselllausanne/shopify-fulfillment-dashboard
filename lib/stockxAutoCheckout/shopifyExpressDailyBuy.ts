@@ -54,7 +54,17 @@ async function listUnmatchedShopifyOrderNames(days: number, limit: number): Prom
     where: {
       createdAt: { gte: since },
       cancelledAt: null,
-      financialStatus: { in: ["paid", "partially_paid", "PAID", "PARTIALLY_PAID"] },
+      // PARTIALLY_REFUNDED stays buyable (e.g. protection fee refunded); full REFUNDED is not.
+      financialStatus: {
+        in: [
+          "paid",
+          "partially_paid",
+          "partially_refunded",
+          "PAID",
+          "PARTIALLY_PAID",
+          "PARTIALLY_REFUNDED",
+        ],
+      },
     },
     select: { orderName: true, shopifyOrderId: true, createdAt: true },
     orderBy: { createdAt: "asc" },
