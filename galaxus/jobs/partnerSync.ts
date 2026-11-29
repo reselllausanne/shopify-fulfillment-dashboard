@@ -52,6 +52,22 @@ const emptyPartnerSyncResult = (startedAt: number): PartnerSyncResult => ({
   durationMs: Date.now() - startedAt,
 });
 
+/**
+ * Newest upload per partner. Older uploads are history: replaying their RESOLVED rows re-creates
+ * SupplierVariants the latest import already removed (NER: ~88k stale rows per cycle, stock up
+ * to 5815, no catalog identity). Inbox rows (`uploadId` null) stay eligible.
+ */
+export async function loadLatestPartnerUploadIds(partnerKeyFilter?: string | null): Promise<string[]> {
+  const rows = await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+    SELECT DISTINCT ON (u."partnerId") u."id"
+    FROM "public"."PartnerUpload" u
+    JOIN "public"."Partner" p ON p."id" = u."partnerId"
+    ${partnerKeyFilter ? Prisma.sql`WHERE lower(p."key") = ${partnerKeyFilter.toLowerCase()}` : Prisma.empty}
+    ORDER BY u."partnerId", u."createdAt" DESC
+  `);
+  return rows.map((row) => row.id);
+}
+
 export async function runPartnerSync(options: PartnerSyncOptions = {}): Promise<PartnerSyncResult> {
   const limit = Math.min(Math.max(options.limit ?? 500, 1), 2000);
   const offset = Math.max(options.offset ?? 0, 0);
@@ -64,10 +80,12 @@ export async function runPartnerSync(options: PartnerSyncOptions = {}): Promise<
     return emptyPartnerSyncResult(startedAt);
   }
 
+  const latestUploadIds = await loadLatestPartnerUploadIds(partnerKeyFilter);
   const rows = await (prisma as any).partnerUploadRow.findMany({
     where: {
       status: "RESOLVED",
       gtinResolved: { not: null },
+      OR: [{ uploadId: null }, { uploadId: { in: latestUploadIds } }],
       ...(partnerKeyFilter ? { providerKey: partnerKeyFilter } : {}),
     },
     orderBy: { updatedAt: "desc" },
