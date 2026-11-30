@@ -34,23 +34,70 @@ const CHANNELS = [
 const sourceLabel = (key: string | null) => (key && /^stx/i.test(key) ? "StockX" : "fournisseurs");
 
 type LineMode = "FIXED" | "NET" | "UNDERCUT_CHF" | "UNDERCUT_PCT";
-const LINE_MODES: { id: LineMode; label: string }[] = [
-  { id: "NET", label: "Je reçois (après frais)" },
-  { id: "FIXED", label: "Prix public affiché" },
-  { id: "UNDERCUT_CHF", label: "Auto : sous le plus bas (CHF)" },
-  { id: "UNDERCUT_PCT", label: "Auto : sous le plus bas (%)" },
+type UiMode = "NET" | "FIXED" | "AUTO";
+type Terms = { commissionRate: number | null; fixedFee: number | null } | null;
+const UI_MODES: { id: UiMode; label: string; hint: string }[] = [
+  { id: "NET", label: "Je reçois", hint: "Montant que je veux recevoir" },
+  { id: "FIXED", label: "Prix de vente", hint: "Prix de vente" },
+  { id: "AUTO", label: "Auto", hint: "Auto : sous le plus bas" },
 ];
 
+const toNum = (v: string) => Number(v.replace(",", "."));
+
+/** Estimated payout of a public price under the agreement: price − (price × commission + fixed fee), never below 0. */
+function estimatePayout(price: number, terms: Terms): number | null {
+  if (!terms || (terms.commissionRate === null && terms.fixedFee === null)) return null;
+  const fees = Math.round((price * (terms.commissionRate ?? 0) + (terms.fixedFee ?? 0)) * 100) / 100;
+  return Math.max(0, Math.round((price - fees) * 100) / 100);
+}
+
+const FIELD = "h-11 sm:h-9 !py-0 text-base sm:text-sm";
+
+/** Number field with its unit written inside, on the right. */
+function AmountInput({ unit, className, ...rest }: { unit: string } & React.InputHTMLAttributes<HTMLInputElement>) {
+  return (
+    <div className={cx("relative", className)}>
+      <input inputMode="decimal" {...rest} className={cx(INPUT, FIELD, "pr-11 text-right tabular-nums")} />
+      <span className={cx("pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs", TEXT_FAINT)}>{unit}</span>
+    </div>
+  );
+}
+
+/** Small segmented control (radio group): big tap targets on a phone, compact on desktop. */
+function Segmented<T extends string>({ value, options, onChange, label, disabled, className }: { value: T; options: { id: T; label: string }[]; onChange: (id: T) => void; label: string; disabled?: boolean; className?: string }) {
+  return (
+    <div role="radiogroup" aria-label={label} className={cx("flex overflow-hidden rounded-lg border border-[#D9DDD9] text-[13px] dark:border-slate-700", className)}>
+      {options.map((o) => (
+        <button
+          key={o.id}
+          type="button"
+          role="radio"
+          aria-checked={value === o.id}
+          disabled={disabled}
+          onClick={() => onChange(o.id)}
+          className={cx(
+            "min-h-[44px] flex-1 whitespace-nowrap px-3 font-medium disabled:opacity-60 sm:min-h-[36px]",
+            value === o.id ? "bg-[#02C73A] text-[#04220D]" : "bg-white text-[#141A16] hover:bg-[#F7F8F7] dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+          )}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /**
- * The whole pricing of a model on ONE line: either my own price, or "stay X CHF / X % under the lowest market
- * price, never below my minimum". It saves by itself (Entrée, or leaving the line): no preview, no apply step.
- * The automatic prices then follow the market whenever the depositor opens this page.
+ * The whole pricing of a model on ONE compact control: "Je reçois" (wanted payout), "Prix de vente" (typed price,
+ * the estimated payout is always shown) or "Auto" (stay X CHF / X % under the lowest market price, never below my
+ * minimum). It saves by itself (Entrée, or leaving the control) or with the button. API modes are unchanged.
  */
 function PriceLine({
   itemIds,
   rule,
   currentPrice,
   currentNet,
+  terms,
   disabled,
   onSave,
   bulk,
@@ -59,86 +106,115 @@ function PriceLine({
   rule: PricingRuleRow | undefined;
   currentPrice: string | null;
   currentNet: string | null;
+  terms: Terms;
   disabled: boolean;
   onSave: (itemIds: string[], mode: LineMode, value: string, floor: string) => void;
   bulk?: boolean;
 }) {
-  const initial = rule ? { mode: rule.mode as LineMode, value: Number(rule.amount).toString(), floor: Number(rule.floor).toString() } : { mode: "NET" as LineMode, value: currentNet ? Number(currentNet).toFixed(2) : "", floor: "" };
-  const [mode, setMode] = useState<LineMode>(initial.mode);
+  const ruleMode = rule?.mode as LineMode | undefined;
+  const initialUi: UiMode = ruleMode === "UNDERCUT_CHF" || ruleMode === "UNDERCUT_PCT" ? "AUTO" : ruleMode === "FIXED" ? "FIXED" : ruleMode === "NET" || !currentPrice ? "NET" : "FIXED";
+  const initial = {
+    ui: initialUi,
+    unit: (ruleMode === "UNDERCUT_PCT" ? "PCT" : "CHF") as "CHF" | "PCT",
+    value:
+      rule && (initialUi === "AUTO" || ruleMode === initialUi)
+        ? Number(rule.amount).toString()
+        : initialUi === "FIXED"
+          ? currentPrice
+            ? Number(currentPrice).toFixed(2)
+            : ""
+          : currentNet
+            ? Number(currentNet).toFixed(2)
+            : "",
+    floor: rule && initialUi === "AUTO" ? Number(rule.floor).toString() : "",
+  };
+  const [ui, setUi] = useState<UiMode>(initial.ui);
+  const [unit, setUnit] = useState<"CHF" | "PCT">(initial.unit);
   const [value, setValue] = useState(initial.value);
   const [floor, setFloor] = useState(initial.floor);
-  const key = `${initial.mode}|${initial.value}|${initial.floor}`;
+  const key = `${initial.ui}|${initial.unit}|${initial.value}|${initial.floor}`;
   useEffect(() => {
-    setMode(initial.mode);
+    setUi(initial.ui);
+    setUnit(initial.unit);
     setValue(initial.value);
     setFloor(initial.floor);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
-  const auto = mode.startsWith("UNDERCUT");
-  const valid = Number(value.replace(",", ".")) > 0 && (!auto || Number(floor.replace(",", ".")) > 0);
-  const changed = mode !== initial.mode || value !== initial.value || floor !== initial.floor;
+  const auto = ui === "AUTO";
+  const apiMode: LineMode = ui === "NET" ? "NET" : ui === "FIXED" ? "FIXED" : unit === "PCT" ? "UNDERCUT_PCT" : "UNDERCUT_CHF";
+  const valid = toNum(value) > 0 && (!auto || toNum(floor) > 0);
+  const changed = ui !== initial.ui || unit !== initial.unit || value !== initial.value || floor !== initial.floor;
   const save = () => {
     if (!valid || !changed || disabled) return;
-    onSave(itemIds, mode, value.trim().replace(",", "."), floor.trim().replace(",", "."));
+    onSave(itemIds, apiMode, value.trim().replace(",", "."), floor.trim().replace(",", "."));
   };
+  const pick = (next: UiMode) => {
+    if (next === ui) return;
+    setUi(next);
+    if (next === "AUTO") {
+      if (ui !== "AUTO") setValue(unit === "CHF" ? "1" : "2");
+    } else {
+      const seed = next === "NET" ? currentNet : currentPrice;
+      if (ui === "AUTO" || value === "") setValue(seed ? Number(seed).toFixed(2) : "");
+      else if (ui !== next) setValue(seed ? Number(seed).toFixed(2) : "");
+    }
+  };
+  const payout = ui === "FIXED" && toNum(value) > 0 ? estimatePayout(toNum(value), terms) : null;
+  const rate = terms?.commissionRate ?? null;
   return (
     <div
-      className="flex flex-nowrap items-center justify-end gap-2"
+      className="flex flex-col gap-2"
       onBlur={(e) => {
-        // Save when the focus leaves the whole line (not when moving between its fields).
+        // Save when the focus leaves the whole control (not when moving between its fields).
         if (!bulk && !e.currentTarget.contains(e.relatedTarget as Node | null)) save();
       }}
       onKeyDown={(e) => {
         if (e.key === "Enter") save();
       }}
     >
-      <select
-        value={mode}
-        disabled={disabled}
-        aria-label="Méthode de prix"
-        onChange={(e) => {
-          const next = e.target.value as LineMode;
-          setMode(next);
-          const wasAuto = mode.startsWith("UNDERCUT");
-          const isAutoNext = next.startsWith("UNDERCUT");
-          const seed = next === "NET" ? currentNet : currentPrice;
-          if (!isAutoNext && (wasAuto || mode === "NET" || mode === "FIXED")) setValue(seed ? Number(seed).toFixed(2) : "");
-          if (isAutoNext && !wasAuto) setValue(next === "UNDERCUT_CHF" ? "1" : "2");
-        }}
-        className={cx(INPUT, "w-56 shrink-0")}
-      >
-        {LINE_MODES.map((m) => (
-          <option key={m.id} value={m.id}>
-            {m.label}
-          </option>
-        ))}
-      </select>
-      <input
-        inputMode="decimal"
-        value={value}
-        disabled={disabled}
-        placeholder={auto ? (mode === "UNDERCUT_PCT" ? "− %" : "− CHF") : mode === "NET" ? "Net" : "Prix"}
-        aria-label={auto ? "Écart sous le prix le plus bas" : mode === "NET" ? "Montant que je veux recevoir" : "Prix public"}
-        onChange={(e) => setValue(e.target.value)}
-        className={cx(INPUT, "w-24 shrink-0 text-right tabular-nums")}
-      />
-      {auto ? (
-        <input
-          inputMode="decimal"
-          value={floor}
+      <div className="flex flex-wrap items-center gap-2">
+        <Segmented value={ui} options={UI_MODES} onChange={pick} label="Méthode de prix" disabled={disabled} className="w-full sm:w-[236px]" />
+        <AmountInput
+          unit={auto ? (unit === "PCT" ? "%" : "CHF") : "CHF"}
+          value={value}
           disabled={disabled}
-          placeholder="Prix min"
-          aria-label="Prix minimum : je ne descends jamais en dessous"
-          title="Prix minimum : je ne descends jamais en dessous"
-          onChange={(e) => setFloor(e.target.value)}
-          className={cx(INPUT, "w-24 shrink-0 text-right tabular-nums")}
+          placeholder={auto ? "− 1" : ui === "NET" ? "Net" : "Prix"}
+          aria-label={auto ? "Écart sous le prix le plus bas" : UI_MODES.find((m) => m.id === ui)!.hint}
+          onChange={(e) => setValue(e.target.value)}
+          className="min-w-0 flex-1 sm:w-28 sm:flex-none"
         />
-      ) : null}
-      {bulk ? (
-        <Button size="sm" variant="primary" disabled={!valid || disabled} onClick={save}>
-          Appliquer
-        </Button>
+        {auto ? (
+          <>
+            <Segmented value={unit} options={[{ id: "CHF", label: "CHF" }, { id: "PCT", label: "%" }]} onChange={(u) => { setUnit(u); if (value === "1" || value === "2") setValue(u === "CHF" ? "1" : "2"); }} label="Unité de l'écart" disabled={disabled} className="w-24 shrink-0" />
+            <AmountInput
+              unit="CHF"
+              value={floor}
+              disabled={disabled}
+              placeholder="Prix min"
+              aria-label="Prix minimum : je ne descends jamais en dessous"
+              title="Prix minimum : je ne descends jamais en dessous"
+              onChange={(e) => setFloor(e.target.value)}
+              className="min-w-0 flex-1 sm:w-32 sm:flex-none"
+            />
+          </>
+        ) : null}
+        {bulk ? (
+          <Button variant="primary" disabled={!valid || disabled} onClick={save} className="min-h-[44px] w-full sm:min-h-[36px] sm:w-auto">
+            Appliquer
+          </Button>
+        ) : (
+          <Button variant="primary" disabled={!valid || !changed || disabled} onClick={save} className="min-h-[44px] w-full sm:min-h-[36px] sm:w-auto">
+            Enregistrer
+          </Button>
+        )}
+      </div>
+      {ui === "FIXED" ? (
+        <p className={cx("text-xs", payout !== null ? "font-semibold text-[#017723] dark:text-[#5BE584]" : TEXT_FAINT)} aria-live="polite">
+          {payout !== null ? `Vous recevrez environ CHF ${payout.toFixed(2)}${rate !== null ? ` (commission Resell ${Math.round(rate * 1000) / 10} %)` : ""}` : toNum(value) > 0 ? "Net à préciser (pas d'accord actif)" : "Entrez un prix : votre net estimé s'affiche ici"}
+        </p>
+      ) : auto ? (
+        <p className={cx("text-xs", TEXT_FAINT)}>Toujours {unit === "PCT" ? "X %" : "X CHF"} sous le plus bas, jamais sous votre prix minimum.</p>
       ) : null}
     </div>
   );
@@ -148,6 +224,7 @@ function PriceTable({
   groups,
   market,
   rules,
+  terms,
   selected,
   onToggle,
   onToggleAll,
@@ -157,6 +234,7 @@ function PriceTable({
   groups: PartnerItemGroup[];
   market: Record<string, MarketRef>;
   rules: Record<string, PricingRuleRow>;
+  terms: Terms;
   selected: Set<string>;
   onToggle: (itemId: string) => void;
   onToggleAll: () => void;
@@ -165,66 +243,54 @@ function PriceTable({
 }) {
   const all = groups.length > 0 && groups.every((g) => selected.has(g.itemId));
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full min-w-[900px] border-collapse text-sm">
-        <caption className="sr-only">Vos prix par modèle et pointure</caption>
-        <thead>
-          <tr>
-            <th scope="col" className={cx(TABLE_HEAD, "w-10")}>
-              <input type="checkbox" checked={all} onChange={onToggleAll} aria-label="Tout sélectionner" className="h-4 w-4" />
-            </th>
-            <th scope="col" className={TABLE_HEAD}>Modèle</th>
-            <th scope="col" className={cx(TABLE_HEAD, "text-right")}>Paires</th>
-            <th scope="col" className={cx(TABLE_HEAD, "text-right")}>Prix le plus bas</th>
-            <th scope="col" className={cx(TABLE_HEAD, "text-right")}>Mon prix</th>
-            <th scope="col" className={cx(TABLE_HEAD, "text-right")}>Net pour moi (après frais)</th>
-          </tr>
-        </thead>
-        <tbody>
-          {groups.map((group) => {
-            const m = market[group.itemId];
-            const single = group.minPublicPrice && group.minPublicPrice === group.maxPublicPrice ? group.minPublicPrice : null;
-            const singleNet = group.minSellerNet && group.minSellerNet === group.maxSellerNet ? group.minSellerNet : null;
-            return (
-              <tr key={group.itemId} className={cx("border-b last:border-b-0", HAIRLINE, selected.has(group.itemId) && "bg-[#E6F9EB]/50 dark:bg-[#02C73A]/5")}>
-                <td className="px-4 py-2.5">
-                  <input type="checkbox" checked={selected.has(group.itemId)} onChange={() => onToggle(group.itemId)} aria-label={`Sélectionner ${productTitle(group.itemBrand, group.itemName)}`} className="h-4 w-4" />
-                </td>
-                <td className="px-4 py-2.5">
-                  <div className="flex items-center gap-3">
-                    <ProductThumb src={group.itemImageUrl} />
-                    <div className="min-w-0">
-                      <div className={cx("max-w-[240px] truncate font-medium", TEXT)}>{productTitle(group.itemBrand, group.itemName)}</div>
-                      <div className={cx("text-xs", TEXT_FAINT)}>
-                        {group.itemStyleCode ?? "—"} · EU {group.itemSizeLabel?.replace(/^EU\s*/i, "") ?? "—"}
-                      </div>
-                    </div>
+    <div>
+      <label className={cx("flex min-h-[44px] items-center gap-3 border-b px-4 py-2 text-xs font-medium sm:px-5", HAIRLINE, TEXT_MUTED)}>
+        <input type="checkbox" checked={all} onChange={onToggleAll} aria-label="Tout sélectionner" className="h-5 w-5" />
+        Tout sélectionner
+      </label>
+      <ul className={cx("divide-y", "divide-[#EEF0EE] dark:divide-slate-800")} aria-label="Vos prix par modèle et pointure">
+        {groups.map((group) => {
+          const m = market[group.itemId];
+          const single = group.minPublicPrice && group.minPublicPrice === group.maxPublicPrice ? group.minPublicPrice : null;
+          const singleNet = group.minSellerNet && group.minSellerNet === group.maxSellerNet ? group.minSellerNet : null;
+          return (
+            <li key={group.itemId} className={cx("grid gap-3 px-4 py-3.5 sm:px-5 2xl:grid-cols-[minmax(0,1fr)_auto] 2xl:items-start", selected.has(group.itemId) && "bg-[#E6F9EB]/50 dark:bg-[#02C73A]/5")}>
+              <div className="flex min-w-0 items-start gap-3">
+                <input type="checkbox" checked={selected.has(group.itemId)} onChange={() => onToggle(group.itemId)} aria-label={`Sélectionner ${productTitle(group.itemBrand, group.itemName)}`} className="mt-3 h-5 w-5 shrink-0" />
+                <ProductThumb src={group.itemImageUrl} size="md" />
+                <div className="min-w-0 flex-1">
+                  <div className={cx("line-clamp-2 break-words text-sm font-medium", TEXT)}>{productTitle(group.itemBrand, group.itemName)}</div>
+                  <div className={cx("text-xs", TEXT_FAINT)}>
+                    EU {group.itemSizeLabel?.replace(/^EU\s*/i, "") ?? "—"} · {pairs(group.quantity)}
+                    {group.itemStyleCode ? ` · ${group.itemStyleCode}` : ""}
                   </div>
-                </td>
-                <td className={cx("px-4 py-2.5 text-right tabular-nums", TEXT)}>{formatCount(group.quantity)}</td>
-                <td className="whitespace-nowrap px-4 py-2.5 text-right">
-                  {m ? (
-                    <>
-                      <Money amount={m.lowest.toFixed(2)} currency={m.currency} className={cx("font-medium", TEXT)} />
-                      <div className={cx("text-xs", TEXT_FAINT)}>
-                        {m.offers} offre{m.offers > 1 ? "s" : ""} · {sourceLabel(m.providerKey)}
-                      </div>
-                    </>
-                  ) : (
-                    <span className={cx("text-xs", TEXT_FAINT)}>Aucun prix trouvé</span>
-                  )}
-                </td>
-                <td className="min-w-[480px] px-4 py-2.5">
-                  <PriceLine itemIds={[group.itemId]} rule={rules[group.itemId]} currentPrice={single} currentNet={singleNet} disabled={saving} onSave={onSave} />
-                </td>
-                <td className="px-4 py-2.5 text-right font-semibold text-[#017723] dark:text-[#5BE584]">
-                  <MoneyRange min={group.minSellerNet} max={group.maxSellerNet} currency={group.currency} emptyHint={group.minPublicPrice ? "Net à préciser" : NO_PRICE_LABEL} className="items-end" />
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+                  <div className="mt-1 flex flex-wrap items-baseline gap-x-4 gap-y-0.5 text-xs">
+                    <span className={TEXT_FAINT}>
+                      Plus bas :{" "}
+                      {m ? (
+                        <>
+                          <Money amount={m.lowest.toFixed(2)} currency={m.currency} className={cx("font-medium", TEXT)} /> ({sourceLabel(m.providerKey)})
+                        </>
+                      ) : (
+                        "aucun prix trouvé"
+                      )}
+                    </span>
+                    <span className={TEXT_FAINT}>
+                      Net pour moi :{" "}
+                      <span className="font-semibold text-[#017723] dark:text-[#5BE584]">
+                        {group.minSellerNet ? <MoneyRange min={group.minSellerNet} max={group.maxSellerNet} currency={group.currency} className="inline-flex" /> : group.minPublicPrice ? "à préciser" : NO_PRICE_LABEL}
+                      </span>
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <div className="min-w-0 2xl:w-[700px]">
+                <PriceLine itemIds={[group.itemId]} rule={rules[group.itemId]} currentPrice={single} currentNet={singleNet} terms={terms} disabled={saving} onSave={onSave} />
+              </div>
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }
@@ -379,12 +445,11 @@ function PricesScreen() {
 
   return (
     <div className="space-y-5">
-      <PageHeader title="Mes prix" description="Vous fixez le prix public de vos paires ; ce qui vous revient est recalculé tout de suite." />
+      <PageHeader title="Mes prix" description="Vous fixez le prix de vos paires ; ce qui vous revient est recalculé tout de suite." />
 
       <Notice tone="info" title="Comment ça marche">
-        Sur chaque ligne : soit <strong className="font-semibold">ce que vous voulez recevoir</strong> (après commission et frais), soit un <strong className="font-semibold">prix automatique</strong> : toujours sous le prix le plus bas du marché
-        (de X CHF ou X %), avec un <strong className="font-semibold">prix minimum</strong> sous lequel vous ne descendez jamais. Entrée pour enregistrer ; le net
-        est recalculé avec la commission de votre accord. Cochez plusieurs modèles pour leur donner la même règle.
+        Pour chaque modèle, choisissez : <strong className="font-semibold">Je reçois</strong> (le montant net voulu), <strong className="font-semibold">Prix de vente</strong> (votre net estimé s'affiche : prix moins la commission de Resell) ou{" "}
+        <strong className="font-semibold">Auto</strong> (toujours sous le prix le plus bas, sans jamais passer sous votre prix minimum). Cochez plusieurs modèles pour leur donner la même règle.
       </Notice>
       {flash ? (
         <Notice tone="success" action={<Button size="sm" variant="ghost" onClick={() => setFlash(null)}>Fermer</Button>}>
@@ -442,12 +507,12 @@ function PricesScreen() {
 
       {selected.size > 0 ? (
         <Card as="section" aria-label="Modifier les modèles cochés">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-col gap-3">
             <span className={cx("text-sm font-semibold", TEXT)}>
               {selected.size} modèle{selected.size > 1 ? "s" : ""} coché{selected.size > 1 ? "s" : ""}
             </span>
-            <PriceLine bulk itemIds={[...selected]} rule={undefined} currentPrice={null} currentNet={null} disabled={saving} onSave={(ids, m, v, f) => void saveLine(ids, m, v, f)} />
-            <Button variant="ghost" onClick={() => setSelected(new Set())}>
+            <PriceLine bulk itemIds={[...selected]} rule={undefined} currentPrice={null} currentNet={null} terms={summary?.terms ?? null} disabled={saving} onSave={(ids, m, v, f) => void saveLine(ids, m, v, f)} />
+            <Button variant="ghost" onClick={() => setSelected(new Set())} className="self-start">
               Décocher
             </Button>
           </div>
@@ -459,7 +524,7 @@ function PricesScreen() {
           <h2 id="price-list" className={cx("text-[15px] font-semibold", TEXT)}>
             Vos prix par modèle et pointure
           </h2>
-          <div role="group" aria-label="Filtrer par prix" className="flex overflow-hidden rounded-lg border border-[#D9DDD9] text-[13px] dark:border-slate-700">
+          <div role="group" aria-label="Filtrer par prix" className="flex w-full overflow-hidden rounded-lg border border-[#D9DDD9] text-[13px] sm:w-auto dark:border-slate-700">
             {([
               ["ALL", "Tous"],
               ["UNPRICED", "Sans prix"],
@@ -470,7 +535,7 @@ function PricesScreen() {
                 type="button"
                 aria-pressed={priced === id}
                 onClick={() => setPriced(id)}
-                className={cx("min-h-[36px] px-3 font-medium", priced === id ? "bg-[#02C73A] text-[#04220D]" : "bg-white text-[#141A16] hover:bg-[#F7F8F7] dark:bg-slate-900 dark:text-slate-100")}
+                className={cx("min-h-[44px] flex-1 whitespace-nowrap px-3 font-medium sm:min-h-[36px]", priced === id ? "bg-[#02C73A] text-[#04220D]" : "bg-white text-[#141A16] hover:bg-[#F7F8F7] dark:bg-slate-900 dark:text-slate-100")}
               >
                 {label}
               </button>
@@ -488,7 +553,7 @@ function PricesScreen() {
               onChange={(event) => setTerm(event.target.value)}
               placeholder="Modèle, référence fabricant ou GTIN"
               autoComplete="off"
-              className={cx(INPUT, "pl-9")}
+              className={cx(INPUT, "min-h-[44px] pl-9 text-base sm:min-h-0 sm:text-sm")}
             />
           </div>
         </div>
@@ -522,7 +587,7 @@ function PricesScreen() {
           )
         ) : (
           <div className={cx("transition-opacity", stale && "opacity-60")} aria-busy={stale || undefined}>
-            <PriceTable groups={groups} market={market} rules={rules} selected={selected} onToggle={toggle} onToggleAll={toggleAll} onSave={(ids, m, v, f) => void saveLine(ids, m, v, f)} saving={saving} />
+            <PriceTable groups={groups} market={market} rules={rules} terms={summary?.terms ?? null} selected={selected} onToggle={toggle} onToggleAll={toggleAll} onSave={(ids, m, v, f) => void saveLine(ids, m, v, f)} saving={saving} />
           </div>
         )}
 

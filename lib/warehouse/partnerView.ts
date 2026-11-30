@@ -75,6 +75,8 @@ export type PartnerStockSummary = {
   publicValue: { currency: string; amount: string; units: number }[];
   /** Sum of the seller nets of held pairs (what the depositor receives), per currency. */
   payoutValue: { currency: string; amount: string; units: number }[];
+  /** Terms of the active agreement, to show the estimated payout of a typed price (null = no agreement). */
+  terms: { commissionRate: number | null; fixedFee: number | null } | null;
   sites: { siteCode: string; siteName: string; held: number }[];
   openRequests: number;
   lastReceivedAt: string | null;
@@ -107,6 +109,9 @@ export async function getPartnerStockSummary(conn: WarehouseConn, partnerId: str
   const requests = await conn.$queryRaw<{ n: number }[]>(Prisma.sql`
     SELECT count(*)::int AS n FROM "WarehousePartnerRequest" WHERE "partnerId" = ${partnerId} AND "status" = 'OPEN'`);
   const c = counts[0];
+  const agr = await conn.$queryRaw<{ commissionRate: string | null; fixedFee: string | null }[]>(Prisma.sql`
+    SELECT "commissionRate"::text AS "commissionRate", "fixedFee"::text AS "fixedFee" FROM "WarehouseDepositAgreement"
+    WHERE "partnerId" = ${partnerId} AND "status" = 'ACTIVE' LIMIT 1`);
   return {
     held: c.held,
     inControl: c.inControl,
@@ -120,6 +125,7 @@ export async function getPartnerStockSummary(conn: WarehouseConn, partnerId: str
     pricedUnits: value.reduce((n, v) => n + v.units, 0),
     publicValue: value,
     payoutValue: payout,
+    terms: agr[0] ? { commissionRate: agr[0].commissionRate === null ? null : Number(agr[0].commissionRate), fixedFee: agr[0].fixedFee === null ? null : Number(agr[0].fixedFee) } : null,
     sites,
     openRequests: requests[0].n,
     lastReceivedAt: c.lastReceivedAt ? new Date(c.lastReceivedAt).toISOString() : null,
