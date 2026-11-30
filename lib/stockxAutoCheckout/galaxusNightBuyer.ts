@@ -225,10 +225,19 @@ export async function buildNightQueue(opts: {
   /** Exclusive upper bound (Zurich day end = next day 00:00). Omit = no ceiling. */
   until?: Date | null;
   skipOrders: Set<string>;
+  /** Order ids that stay eligible even when orderDate is past `until`. */
+  includeOrders?: string[];
   log?: (msg: string) => void;
 }): Promise<NightPair[]> {
   const log = opts.log ?? (() => undefined);
   const until = opts.until ?? new Date("2099-01-01T00:00:00+02:00");
+  const include = (opts.includeOrders ?? []).map((s) => s.trim()).filter((s) => /^\d{6,}$/.test(s));
+  const sql = include.length
+    ? QUEUE_SQL.replace(
+        'AND o."orderDate" < $2',
+        'AND (o."orderDate" < $2 OR o."galaxusOrderId" = ANY(string_to_array($3, \',\')))'
+      )
+    : QUEUE_SQL;
   const rows = await prisma.$queryRawUnsafe<
     Array<{
       galaxusOrderId: string;
@@ -239,7 +248,7 @@ export async function buildNightQueue(opts: {
       productName: string;
       qty: number | bigint;
     }>
-  >(QUEUE_SQL, opts.since, until);
+  >(...(include.length ? [sql, opts.since, until, include.join(",")] : [QUEUE_SQL, opts.since, until]));
   const lineIds = rows.map((r) => r.lineId);
   if (!lineIds.length) return [];
   const [matches, externals] = await Promise.all([

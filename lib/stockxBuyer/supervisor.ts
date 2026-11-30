@@ -93,6 +93,7 @@ import {
 } from "@/lib/stockxBuyer/queueFairness";
 import { forgetReleased, readReleasedPriority, rememberReleased } from "@/lib/stockxBuyer/refundPriority";
 import { lineCapBypassesBlock, readLineCaps } from "@/lib/stockxBuyer/lineCap";
+import { readUntilInclude } from "@/lib/stockxBuyer/untilInclude";
 import { shopifyStockxAccount } from "@/lib/stockxBuyer/shopifyStockxAccount";
 import {
   buildCancelRebuyJobs,
@@ -472,22 +473,29 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
       await rememberReleased(released);
     }
   }
+  const untilInclude = await readUntilInclude();
   const queue = await buildNightQueue({
     since: rt.cfg.galaxusSince,
     until: effectiveGalaxusUntil(rt.cfg.galaxusUntil),
     skipOrders: rt.cfg.skipGalaxusOrders,
+    includeOrders: untilInclude,
     log,
   });
   const caps = await readLineCaps();
   const priority = new Set(await readReleasedPriority());
+  const includeSet = new Set(untilInclude);
   const capKeys = queue.filter((p) => caps.has(String(p.galaxusOrderId))).map(pairKey);
+  const includeKeys = queue
+    .filter((p) => includeSet.has(String(p.galaxusOrderId)) && !caps.has(String(p.galaxusOrderId)))
+    .map(pairKey);
+  if (includeKeys.length) log(`until-include ${untilInclude.join(",")}`);
   const todo = orderReleasedFirst(
     queue.filter((p) => {
       const st = night[pairKey(p)];
       if (!nightStateBlocks(st, Date.now())) return true;
       return lineCapBypassesBlock(st?.status, st?.reason, caps.has(String(p.galaxusOrderId)));
     }),
-    [...capKeys, ...priority],
+    [...capKeys, ...includeKeys, ...priority],
     pairKey
   );
   if (!todo.length) return 0;

@@ -12,6 +12,7 @@ describe("line caps", () => {
     expect(lineCapBypassesBlock("too_expensive", "margin_abort", true)).toBe(true);
     expect(lineCapBypassesBlock("too_expensive", "cap", true)).toBe(false);
     expect(lineCapBypassesBlock("too_expensive", "margin_abort", false)).toBe(false);
-    expect(lineCapBypassesBlock("bought", "bought", true)).toBe(false);
+    expect(lineCapBypassesBlock("needs_review", "payment_declined", true)).toBe(true);
+    expect(lineCapBypassesBlock("needs_review", "payment_declined", false)).toBe(false);
   });
 });

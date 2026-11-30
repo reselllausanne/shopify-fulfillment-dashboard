@@ -27,8 +27,8 @@ export function lineCapBypassesBlock(
   hasCap: boolean
 ): boolean {
   if (!hasCap) return false;
-  if (status !== "too_expensive") return false;
-  return reason === "margin_abort" || reason === "margin";
+  if (status === "too_expensive" && (reason === "margin_abort" || reason === "margin")) return true;
+  return status === "needs_review" && reason === "payment_declined";
 }
 
 export async function readLineCaps(file = LINE_CAPS_FILE): Promise<Map<string, number>> {
