@@ -992,7 +992,7 @@ function LocationsInner() {
                       const rackShort = rackShortCode(group.levels[0]);
                       return (
                         <li key={group.rackNo ?? "none"} className="flex flex-wrap items-stretch gap-x-4 gap-y-2 px-3 py-3">
-                          <div className="flex min-w-[8.5rem] items-center gap-2">
+                          <div className="flex min-w-[8.5rem] flex-1 items-center gap-2 sm:flex-none">
                             <input
                               type="checkbox"
                               aria-label={`Sélectionner tout le rack ${rackShort}`}
@@ -1008,12 +1008,12 @@ function LocationsInner() {
                               <div className="text-xs text-slate-500 dark:text-slate-400">Rack {group.rackNo ?? "—"}</div>
                             </div>
                           </div>
-                          <div className="flex min-w-0 flex-1 flex-wrap gap-2">
+                          <div className="order-last grid w-full grid-cols-[repeat(auto-fill,minmax(4.5rem,1fr))] gap-2 sm:order-none sm:w-auto sm:min-w-0 sm:flex-1 sm:grid-cols-[repeat(auto-fill,minmax(4.5rem,5.25rem))]">
                             {group.levels.map((l) => {
                               const tone = levelTone(l);
                               const on = selected.has(l.id);
                               return (
-                                <div key={l.id} className={cx("relative w-[5.25rem] rounded-lg border px-2 pb-1.5 pt-1", tone.box, on && "ring-2 ring-sky-500")}>
+                                <div key={l.id} className={cx("relative rounded-lg border px-2 pb-1.5 pt-1", tone.box, on && "ring-2 ring-sky-500")}>
                                   <div className="flex items-center justify-between">
                                     <label className="flex items-center gap-1 text-xs font-semibold text-slate-600 dark:text-slate-300">
                                       <input
@@ -1054,7 +1054,7 @@ function LocationsInner() {
                               );
                             })}
                           </div>
-                          <div className="ml-auto self-center text-right text-xs leading-tight text-slate-500 dark:text-slate-400">
+                          <div className="ml-auto self-center text-right sm:order-last text-xs leading-tight text-slate-500 dark:text-slate-400">
                             <div className="text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                               {occ} / {cap}
                             </div>
