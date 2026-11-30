@@ -11,7 +11,9 @@ import {
 import {
   listGalaxusDirectOpenUnits,
   type GalaxusDirectOpenUnit,
+  type GalaxusDirectProcurementInfo,
 } from "@/lib/galaxusDirectOpenUnits";
+import { loadShopifyOpenUnitProcurement } from "@/lib/shopifyOpenUnitProcurement";
 import {
   decideFulfillUnitSelection,
   type UnitSelectionDecision,
@@ -124,6 +126,8 @@ export type GtinFallbackPayload = {
       title: string;
       remainingQuantity: number;
       isScannedLine?: boolean;
+      size?: string | null;
+      procurement?: GalaxusDirectProcurementInfo[];
     }>;
   } | null;
   autoDecathlon: {
@@ -721,14 +725,24 @@ export async function resolveGtinFallback(
         ]);
         if (orderInfo?.lineItems?.nodes && fulfillmentMap.order) {
           const lineId = autoShopifyRow.shopifyLineItemId;
-          const openUnits = listAllOpenUnits({
+          const baseUnits = listAllOpenUnits({
             orderLineItems: orderInfo.lineItems.nodes,
             fulfillmentOrders: fulfillmentMap.order.fulfillmentOrders.nodes,
-          }).map((u) => ({
+          });
+          const procurementByLine =
+            baseUnits.length > 1
+              ? await loadShopifyOpenUnitProcurement(
+                  autoShopifyRow.shopifyOrderId,
+                  baseUnits.map((u) => u.lineItemId)
+                ).catch(() => new Map())
+              : new Map();
+          const openUnits = baseUnits.map((u) => ({
             lineItemId: u.lineItemId,
             title: u.title,
             remainingQuantity: u.remainingQuantity,
             isScannedLine: u.lineItemId === lineId,
+            size: u.variantTitle ?? null,
+            procurement: procurementByLine.get(u.lineItemId) ?? [],
           }));
           autoShopifyPayload = {
             ...autoShopifyPayload,

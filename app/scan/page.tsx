@@ -96,7 +96,28 @@ type ScanMatchPayload = {
     title: string;
     remainingQuantity: number;
     isScannedLine?: boolean;
+    size?: string | null;
+    variantTitle?: string | null;
+    procurement?: DirectProcurementInfo[];
   }>;
+};
+
+type ScanUnitSelectionPayload = {
+  requiresPopup?: boolean;
+  reason?: string;
+  totalOpenUnits?: number;
+  openLineCount?: number;
+} | null;
+
+type ScanDirectOpenUnitPayload = {
+  lineItemId: string;
+  lineId?: string;
+  title: string;
+  remainingQuantity: number;
+  isScannedLine?: boolean;
+  size?: string | null;
+  variantTitle?: string | null;
+  procurement?: DirectProcurementInfo[];
 };
 
 type ScanDemoChannel = "decathlon" | "galaxus";
@@ -145,6 +166,9 @@ type ScanResult = {
     orderNumber?: string | null;
     /** Scanned AWB's Galaxus order line — required for partial ship. */
     lineId?: string | null;
+    /** Every open pair on the order (direct delivery) + where each one is. */
+    openUnits?: ScanDirectOpenUnitPayload[];
+    unitSelection?: ScanUnitSelectionPayload;
     deliveryType?: string | null;
     isDirectDelivery?: boolean;
     physicalDeliveryNoteRequired?: boolean;
@@ -219,6 +243,8 @@ type ScanResult = {
         title: string;
         remainingQuantity: number;
         isScannedLine?: boolean;
+        size?: string | null;
+        procurement?: DirectProcurementInfo[];
       }>;
     } | null;
     autoDecathlon?: {
@@ -295,6 +321,8 @@ type ScanResult = {
     awb: string | null;
     gtin?: string | null;
     lineId?: string | null;
+    openUnits?: ScanDirectOpenUnitPayload[];
+    unitSelection?: ScanUnitSelectionPayload;
     deliveryType: string | null;
     isDirectDelivery: boolean;
     isWarehouse: boolean;
@@ -430,6 +458,8 @@ type DirectProcurementInfo = {
 };
 
 type DirectShipPromptState = {
+  /** galaxus = DELR partial label; shopify = partial fulfillment of selected lines. */
+  channel: "galaxus" | "shopify";
   orderDbId: string;
   scannedLineId: string;
   orderLabel: string;
@@ -1124,11 +1154,74 @@ export default function ScanPage() {
       );
       return;
     }
-    await runDirectLabelForOrder(
+    const requiresDeliveryNote = Boolean(scan.galaxus?.physicalDeliveryNoteRequired);
+    await shipDirectOrderWithPicker({
       orderDbId,
-      { lineId, quantity: 1 },
-      { requiresDeliveryNote: Boolean(scan.galaxus?.physicalDeliveryNoteRequired) }
+      lineId,
+      orderLabel: galaxusOrderRef(scan.galaxus!),
+      requiresDeliveryNote,
+      openUnits: scan.galaxus?.openUnits ?? [],
+      unitSelection: scan.galaxus?.unitSelection ?? null,
+    });
+  };
+
+  /**
+   * Galaxus direct, AWB path: one open pair → label straight away; several open pairs
+   * (or qty > 1) → picker with the other pairs' procurement / ETA, then partial DELR.
+   */
+  const shipDirectOrderWithPicker = async (params: {
+    orderDbId: string;
+    lineId: string;
+    orderLabel: string;
+    requiresDeliveryNote: boolean;
+    openUnits: ScanDirectOpenUnitPayload[];
+    unitSelection: ScanUnitSelectionPayload;
+  }) => {
+    const openUnits = params.openUnits.filter(
+      (u) => Math.max(0, Number(u.remainingQuantity)) > 0
     );
+    const needsPopup =
+      params.unitSelection?.requiresPopup === true ||
+      (!params.unitSelection &&
+        (openUnits.length > 1 ||
+          openUnits.some((u) => Math.max(0, Number(u.remainingQuantity)) > 1)));
+    if (!needsPopup) {
+      await runDirectLabelForOrder(
+        params.orderDbId,
+        { lineId: params.lineId, quantity: 1 },
+        { requiresDeliveryNote: params.requiresDeliveryNote }
+      );
+      return;
+    }
+    const mappedUnits: DirectOpenUnit[] = openUnits.map((u) => ({
+      lineId: String(u.lineId || u.lineItemId || ""),
+      title: String(u.title || "Item").trim() || "Item",
+      remainingQuantity: Math.max(0, Number(u.remainingQuantity) || 0),
+      isScannedLine:
+        Boolean(u.isScannedLine) || String(u.lineId || u.lineItemId) === params.lineId,
+      size: u.size ?? u.variantTitle ?? null,
+      procurement: u.procurement ?? [],
+    }));
+    if (mappedUnits.length === 0) {
+      mappedUnits.push({
+        lineId: params.lineId,
+        title: "Item",
+        remainingQuantity: 1,
+        isScannedLine: true,
+      });
+    }
+    const selection = await promptDirectShipSelection({
+      channel: "galaxus",
+      orderDbId: params.orderDbId,
+      scannedLineId: params.lineId,
+      orderLabel: params.orderLabel,
+      requiresDeliveryNote: params.requiresDeliveryNote,
+      openUnits: mappedUnits,
+    });
+    if (!selection || selection.length === 0) return;
+    await runDirectLabelForOrder(params.orderDbId, selection, {
+      requiresDeliveryNote: params.requiresDeliveryNote,
+    });
   };
 
   const closeDirectShipPrompt = (selection: DirectShipSelection | null) => {
@@ -1150,6 +1243,7 @@ export default function ScanPage() {
    * (partial DELR), same idea as Direct Delivery / warehouse packing.
    */
   const promptDirectShipSelection = (params: {
+    channel?: "galaxus" | "shopify";
     orderDbId: string;
     scannedLineId: string;
     orderLabel: string;
@@ -1169,6 +1263,7 @@ export default function ScanPage() {
       }
       directShipPromptResolver.current = resolve;
       setDirectShipPrompt({
+        channel: params.channel ?? "galaxus",
         orderDbId: params.orderDbId,
         scannedLineId: params.scannedLineId,
         orderLabel: params.orderLabel,
@@ -1694,9 +1789,16 @@ export default function ScanPage() {
       // payload was missing — still auto-print Swiss Post label for THAT pair only.
       const lineId = String(scan.stxInboundBuy.lineId ?? "").trim();
       if (lineId) {
-        await runDirectLabelForOrder(scan.stxInboundBuy.galaxusOrderDbId, {
+        await shipDirectOrderWithPicker({
+          orderDbId: scan.stxInboundBuy.galaxusOrderDbId,
           lineId,
-          quantity: 1,
+          orderLabel:
+            String(
+              scan.stxInboundBuy.galaxusOrderNumber ?? scan.stxInboundBuy.galaxusOrderId ?? ""
+            ).trim() || scan.stxInboundBuy.galaxusOrderDbId,
+          requiresDeliveryNote: false,
+          openUnits: scan.stxInboundBuy.openUnits ?? [],
+          unitSelection: scan.stxInboundBuy.unitSelection ?? null,
         });
       } else {
         window.alert(
@@ -2445,51 +2547,47 @@ export default function ScanPage() {
     const unitSelection = (scan.match as any)?.unitSelection as
       | { requiresPopup?: boolean; reason?: string; totalOpenUnits?: number }
       | undefined;
-    const openUnits = ((scan.match as any)?.openUnits as Array<{
-      lineItemId: string;
-      title: string;
-      remainingQuantity: number;
-      isScannedLine?: boolean;
-    }>) || [];
+    const openUnits = (scan.match?.openUnits ?? []) as NonNullable<ScanMatchPayload["openUnits"]>;
 
-    // Multi-line / qty>1: force operator to confirm exact units before fulfill.
+    // Multi-product / qty>1: operator picks exactly which items go in THIS parcel.
+    // Unselected items stay open on Shopify (partial fulfillment).
     if (
       unitSelection?.requiresPopup &&
       !options?.unitSelectionConfirmed &&
       !(options?.selectedUnits && options.selectedUnits.length > 0)
     ) {
-      const scanned =
-        openUnits.find((u) => u.isScannedLine) ||
-        openUnits.find((u) => u.lineItemId === scan.match?.shopifyLineItemId) ||
-        openUnits[0];
-      const others = openUnits.filter((u) => u !== scanned);
-      const summary = openUnits
-        .map((u) => {
-          const mark = u === scanned || u.isScannedLine ? " ← scanned now" : "";
-          return `• ${u.title} ×${u.remainingQuantity}${mark}`;
-        })
-        .join("\n");
-      const otherNote =
-        others.length > 0
-          ? `\n\n⚠️ Other open pairs on this order (do NOT forget):\n` +
-            others.map((u) => `• ${u.title} ×${u.remainingQuantity}`).join("\n")
-          : "";
-      const ok = window.confirm(
-        `Multi-product / qty>1 order — select units for THIS parcel only.\n\n` +
-          `${summary || "(open units)"}${otherNote}\n\n` +
-          `OK = ship 1× scanned line only` +
-          (scanned ? ` (${scanned.title})` : "") +
-          `\nCancel = abort (no whole-order fulfill).`
-      );
-      if (!ok) return;
+      const scannedId =
+        openUnits.find((u) => u.isScannedLine)?.lineItemId ||
+        openUnits.find((u) => u.lineItemId === scan.match?.shopifyLineItemId)?.lineItemId ||
+        scan.match?.shopifyLineItemId ||
+        openUnits[0]?.lineItemId ||
+        "";
+      const shopifyUnits: DirectOpenUnit[] = openUnits.map((u) => ({
+        lineId: u.lineItemId,
+        title: u.title,
+        remainingQuantity: Math.max(0, Number(u.remainingQuantity) || 0),
+        isScannedLine: u.lineItemId === scannedId,
+        size: u.size ?? u.variantTitle ?? null,
+        procurement: u.procurement ?? [],
+      }));
+      const selection = await promptDirectShipSelection({
+        channel: "shopify",
+        orderDbId: String(scan.match?.shopifyOrderId ?? ""),
+        scannedLineId: scannedId,
+        orderLabel:
+          String(scan.match?.shopifyOrderName ?? scan.match?.shopifyOrderId ?? "").trim() ||
+          "Shopify",
+        requiresDeliveryNote: false,
+        openUnits: shopifyUnits,
+      });
+      if (!selection || selection.length === 0) return;
       options = {
         ...options,
         unitSelectionConfirmed: true,
-        selectedUnits: scanned
-          ? [{ lineItemId: scanned.lineItemId, quantity: 1 }]
-          : scan.match?.shopifyLineItemId
-            ? [{ lineItemId: scan.match.shopifyLineItemId, quantity: 1 }]
-            : [],
+        selectedUnits: selection.map((row) => ({
+          lineItemId: row.lineId,
+          quantity: row.quantity,
+        })),
       };
     }
 
@@ -2499,7 +2597,12 @@ export default function ScanPage() {
       "scan",
       String(scan.awb).toUpperCase(),
       String(scan.match?.shopifyLineItemId ?? ""),
-      String(options?.selectedUnits?.[0]?.quantity ?? 1),
+      (options?.selectedUnits ?? []).length > 0
+        ? (options?.selectedUnits ?? [])
+            .map((u) => `${u.lineItemId}x${u.quantity}`)
+            .sort()
+            .join("+")
+        : "1",
     ].join(":");
     try {
       const res = await fetch("/api/fulfill-from-awb", {
@@ -2509,10 +2612,10 @@ export default function ScanPage() {
           awb: scan.awb,
           trackingUrl: scan.match?.trackingUrl || null,
           shopifyOrderId: scan.match?.shopifyOrderId || null,
+          // Keep the AWB-matched line: the server resolves the order from it; the exact
+          // lines to ship travel in selectedUnits (may exclude the scanned line).
           shopifyLineItemId:
-            options?.selectedUnits?.[0]?.lineItemId ||
-            scan.match?.shopifyLineItemId ||
-            null,
+            scan.match?.shopifyLineItemId || options?.selectedUnits?.[0]?.lineItemId || null,
           selectedUnits: options?.selectedUnits ?? [],
           unitSelectionConfirmed: Boolean(options?.unitSelectionConfirmed),
           idempotencyKey,
@@ -3934,15 +4037,27 @@ export default function ScanPage() {
               }}
             >
               <h2 id="direct-ship-prompt-title" className="text-lg font-semibold text-gray-900">
-                Galaxus direct — quelles paires dans ce colis ?
+                {directShipPrompt.channel === "shopify"
+                  ? "Shopify — commande multi-produits : quels articles dans ce colis ?"
+                  : "Galaxus direct — quelles paires dans ce colis ?"}
               </h2>
               <p className="mt-1 text-sm text-gray-600">
                 Order{" "}
                 <span className="font-mono font-medium">{directShipPrompt.orderLabel}</span>
               </p>
               <p className="mt-2 text-xs text-gray-500">
-                Comme un warehouse shipment : coche les paires que tu mets dans{" "}
-                <strong>cette</strong> boîte. Les autres restent ouvertes (partial DELR).
+                {directShipPrompt.channel === "shopify" ? (
+                  <>
+                    Coche les articles que tu mets dans <strong>cette</strong> boîte. Les autres
+                    restent ouverts sur Shopify (expédition partielle, tracking sur les articles
+                    cochés seulement).
+                  </>
+                ) : (
+                  <>
+                    Comme un warehouse shipment : coche les paires que tu mets dans{" "}
+                    <strong>cette</strong> boîte. Les autres restent ouvertes (partial DELR).
+                  </>
+                )}
               </p>
               {(() => {
                 const totalOpen = directShipPrompt.openUnits.reduce(

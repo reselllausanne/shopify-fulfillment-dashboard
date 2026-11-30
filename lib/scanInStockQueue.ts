@@ -9,6 +9,8 @@ import { isLocalOrManualStockxRef } from "@/galaxus/orders/localStockMatch";
 import { shopifyMatchMinCreatedAt } from "@/app/lib/shopifyMatchEligibility";
 import { galaxusScanDisplayRecipient } from "@/lib/swissPostRecipient";
 import { cleanGtin } from "@/shopify/restock/gtinNormalize";
+import { BUSSIGNY_LOCATION_NAME_MATCH } from "@/shopify/orders/physicalFulfillmentLocations";
+import { fetchShopifyLiveOrderStatuses, toOrderGid } from "@/lib/shopifyInStockLive";
 
 export type InStockShipChannel = "galaxus_direct" | "galaxus_warehouse" | "shopify";
 
@@ -27,6 +29,8 @@ export type InStockShipItem = {
   customerName: string | null;
   orderDate: string;
   localMatch: boolean;
+  /** Shopify only: true = Express, false = Standard. null = unknown / not applicable. */
+  express: boolean | null;
 };
 
 const MAX_ITEMS = 80;
@@ -44,7 +48,8 @@ function gtinNorm(raw: string): string {
 type PhysRow = { gtin: string; qty: number; locationName: string };
 
 /**
- * Open sales that still need shipping from our WH / magasin stock.
+ * Open sales that still need shipping from our AAA / Bussigny warehouse stock.
+ * Other locations (magasins, Essentials…) are not shown on the scan rail.
  * Includes:
  * - Galaxus LOCAL_STOCK / MANUAL (mirror qty often already 0 after sale)
  * - Galaxus lines whose GTIN still has mirror qty > 0
@@ -86,6 +91,7 @@ export async function listInStockShipQueue(): Promise<InStockShipItem[]> {
     return 4;
   };
   return Array.from(byKey.values())
+    .filter((item) => BUSSIGNY_LOCATION_NAME_MATCH.test(item.locationName))
     .sort((a, b) => {
       const byRank = rank(a) - rank(b);
       if (byRank !== 0) return byRank;
@@ -150,6 +156,7 @@ async function listGalaxusShipFromStock(): Promise<InStockShipItem[]> {
           orderNumber: true,
           orderDate: true,
           deliveryType: true,
+          expressDelivery: true,
           recipientName: true,
           customerName: true,
           referencePerson: true,
@@ -246,6 +253,7 @@ async function listGalaxusShipFromStock(): Promise<InStockShipItem[]> {
       customerName: text(recipient?.name) ?? text(m.order.referencePerson),
       orderDate: new Date(m.order.orderDate).toISOString(),
       localMatch: true,
+      express: Boolean(m.order.expressDelivery),
     });
   }
   return out;
@@ -329,6 +337,7 @@ async function listGalaxusForPhysicalGtins(
           orderNumber: true,
           orderDate: true,
           deliveryType: true,
+          expressDelivery: true,
           recipientName: true,
           customerName: true,
           referencePerson: true,
@@ -407,6 +416,7 @@ async function listGalaxusForPhysicalGtins(
       customerName: text(recipient?.name) ?? text(line.order.referencePerson),
       orderDate: line.order.orderDate.toISOString(),
       localMatch,
+      express: Boolean(line.order.expressDelivery),
     });
   }
   return out;
@@ -464,8 +474,9 @@ async function listShopifyShipFromStock(): Promise<InStockShipItem[]> {
   // Drop sales we already shipped. Once fulfilled from our flow a ShopifyFulfillmentRecord exists
   // for the order (Swiss Post label created), so these pairs must leave the "to ship" rail — they
   // were lingering because this path had no fulfillment check (Galaxus uses shipment coverage).
-  // Order-level is fine here: ship-from-stock sales are single-pair orders.
+  // Order-level record is only a fallback now (multi-product orders use live per-line qty below).
   const fulfilledOrderIds = new Set<string>();
+  const deadOrderIds = new Set<string>();
   const matchOrderIds = Array.from(
     new Set(matches.map((m) => text(m.shopifyOrderId)).filter((s): s is string => Boolean(s)))
   );
@@ -483,7 +494,29 @@ async function listShopifyShipFromStock(): Promise<InStockShipItem[]> {
       },
       select: { shopifyOrderId: true },
     });
-    for (const r of dead) fulfilledOrderIds.add(String(r.shopifyOrderId));
+    for (const r of dead) deadOrderIds.add(String(r.shopifyOrderId));
+  }
+
+  // Drop cancelled Shopify orders (or refunded in full) — nothing to ship.
+  const cancelledOrderIds = new Set<string>();
+  const matchOrderNames = Array.from(
+    new Set(matches.map((m) => text(m.shopifyOrderName)).filter((s): s is string => Boolean(s)))
+  );
+  if (matchOrderIds.length > 0 || matchOrderNames.length > 0) {
+    const cancelled = await prisma.shopifyOrder.findMany({
+      where: {
+        cancelledAt: { not: null },
+        OR: [
+          ...(matchOrderIds.length ? [{ shopifyOrderId: { in: matchOrderIds } }] : []),
+          ...(matchOrderNames.length ? [{ orderName: { in: matchOrderNames } }] : []),
+        ],
+      },
+      select: { shopifyOrderId: true, orderName: true },
+    });
+    for (const o of cancelled) {
+      cancelledOrderIds.add(String(o.shopifyOrderId));
+      cancelledOrderIds.add(`name:${o.orderName}`);
+    }
   }
 
   const skus = Array.from(
@@ -491,11 +524,26 @@ async function listShopifyShipFromStock(): Promise<InStockShipItem[]> {
   );
   const skuMeta = await loadPhysicalMetaBySku(skus);
 
+  // Live Shopify truth: per-line unfulfilled qty (multi-product orders: one pair shipped,
+  // the other still open) + Express/Standard. Falls back to DB records if Shopify is down.
+  const liveByOrder = await fetchShopifyLiveOrderStatuses(matchOrderIds);
+
   const out: InStockShipItem[] = [];
   const seenOrders = new Set<string>();
 
   for (const m of matches) {
-    if (m.shopifyOrderId && fulfilledOrderIds.has(String(m.shopifyOrderId))) continue;
+    const live = m.shopifyOrderId ? liveByOrder.get(toOrderGid(String(m.shopifyOrderId))) : null;
+    if (live) {
+      if (live.cancelled) continue;
+      const liveLine = m.shopifyLineItemId ? live.lines.get(String(m.shopifyLineItemId)) : null;
+      // Line gone from the order or fully fulfilled → nothing left to ship.
+      if (liveLine && liveLine.unfulfilledQuantity <= 0) continue;
+    }
+    if (m.shopifyOrderId && deadOrderIds.has(String(m.shopifyOrderId))) continue;
+    // No live data: order-level fulfillment record is the best signal we have.
+    if (!live && m.shopifyOrderId && fulfilledOrderIds.has(String(m.shopifyOrderId))) continue;
+    if (m.shopifyOrderId && cancelledOrderIds.has(String(m.shopifyOrderId))) continue;
+    if (m.shopifyOrderName && cancelledOrderIds.has(`name:${m.shopifyOrderName}`)) continue;
     const dedupeKey = `${m.shopifyOrderId}|${m.shopifyLineItemId}`;
     if (seenOrders.has(dedupeKey)) continue;
     seenOrders.add(dedupeKey);
@@ -545,6 +593,7 @@ async function listShopifyShipFromStock(): Promise<InStockShipItem[]> {
       customerName: customer || null,
       orderDate: (m.shopifyCreatedAt ?? new Date()).toISOString(),
       localMatch: true,
+      express: live?.lines.get(String(m.shopifyLineItemId ?? ""))?.express ?? null,
     });
   }
   return out;
