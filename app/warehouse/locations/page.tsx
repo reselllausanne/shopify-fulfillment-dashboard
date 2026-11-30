@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Fragment, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import type { CounterDrift, SiteStructure } from "@/lib/warehouse/locations";
 import type { PrintOutcome } from "@/lib/warehouse/printing";
 import type { LocationSummary, UnitSummary } from "@/lib/warehouse/types";
@@ -19,6 +19,19 @@ type Tool = "generate" | "special" | "import" | "reconcile" | null;
 type Flash = { tone: "green" | "red" | "amber"; text: string } | null;
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
+/** Rack short code (A-01-01) = level short code without its last segment. */
+const rackShortCode = (l: LocationSummary) => (l.shortCode.includes("-") ? l.shortCode.replace(/-[^-]*$/, "") : l.shortCode);
+
+function levelTone(l: LocationSummary): { box: string; icon: string | null; label: string } {
+  if (l.status === "RETIRED") return { box: "border-slate-200 bg-slate-100 opacity-60 dark:border-slate-700 dark:bg-slate-800", icon: "✕", label: "retiré" };
+  if (l.status === "BLOCKED") return { box: "border-red-300 bg-red-50 dark:border-red-500/50 dark:bg-red-950/30", icon: "⛔", label: "bloqué" };
+  const cap = l.capacity;
+  if (cap !== null && cap > 0 && l.occupiedCount >= cap) return { box: "border-red-200 bg-red-50/60 dark:border-red-500/40 dark:bg-red-950/20", icon: null, label: "complet" };
+  if (l.reservedCount > 0) return { box: "border-amber-300 bg-amber-50 dark:border-amber-500/50 dark:bg-amber-950/20", icon: null, label: "réservé" };
+  if (l.occupiedCount > 0) return { box: "border-emerald-300 bg-emerald-50/70 dark:border-emerald-600/50 dark:bg-emerald-950/20", icon: null, label: "partiellement occupé" };
+  return { box: "border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900", icon: null, label: "libre" };
+}
+
 const SPECIAL_KINDS = ["STORAGE", "RECEIVING", "CART", "PACKING", "RETURNS", "QUARANTINE"] as const;
 
 // ───────────── level drawer ─────────────
@@ -91,7 +104,12 @@ function LocationDrawer({ id, onClose, onChanged }: { id: string | null; onClose
         loc ? (
           <span className="flex flex-wrap items-center gap-3">
             <span className="font-mono text-2xl font-bold tracking-tight">{loc.shortCode}</span>
-            <span className="font-mono text-xs font-normal text-slate-500">{loc.code}</span>
+            <span className="flex items-center gap-1 font-mono text-xs font-normal text-slate-500">
+              {loc.code}
+              <button type="button" className="rounded border border-slate-300 px-1.5 py-0.5 text-[11px] hover:bg-slate-50 dark:border-slate-600 dark:hover:bg-slate-800" onClick={() => void navigator.clipboard?.writeText(loc.code)} title="Copier le code complet (celui du QR)">
+                Copier
+              </button>
+            </span>
           </span>
         ) : (
           "Emplacement"
@@ -681,6 +699,7 @@ function LocationsInner() {
   const [printBusy, setPrintBusy] = useState(false);
   const [showRetired, setShowRetired] = useState(false);
   const [retireOpen, setRetireOpen] = useState(false);
+  const [query, setQuery] = useState("");
 
   const structure = useLoad<SiteStructure>(() => whGet<SiteStructure>("locations/structure", { siteId }), [siteId], { enabled: Boolean(siteId) });
 
@@ -758,16 +777,23 @@ function LocationsInner() {
   const allSelected = levels.length > 0 && levels.every((l) => selected.has(l.id));
   const selectedLevels = levels.filter((l) => selected.has(l.id));
   const retirable = selectedLevels.filter((l) => l.status !== "RETIRED");
-  // Levels grouped by rack, in walk order: the unit of a mistaken generation is the rack.
+  // One group per rack (grouped client-side over the loaded pages), racks and levels in numeric order.
   const rackGroups = useMemo(() => {
-    const groups: { rackNo: number | null; levels: LocationSummary[] }[] = [];
+    const map = new Map<number | null, LocationSummary[]>();
     for (const l of levels) {
-      const last = groups[groups.length - 1];
-      if (last && last.rackNo === l.rackNo) last.levels.push(l);
-      else groups.push({ rackNo: l.rackNo, levels: [l] });
+      const g = map.get(l.rackNo);
+      if (g) g.push(l);
+      else map.set(l.rackNo, [l]);
     }
-    return groups;
+    return [...map.entries()]
+      .map(([rackNo, ls]) => ({ rackNo, levels: ls.sort((x, y) => (x.levelNo ?? 0) - (y.levelNo ?? 0)) }))
+      .sort((x, y) => (x.rackNo ?? 0) - (y.rackNo ?? 0));
   }, [levels]);
+  const visibleGroups = useMemo(() => {
+    const q = query.trim().toUpperCase();
+    if (!q) return rackGroups;
+    return rackGroups.filter((g) => g.levels.some((l) => l.shortCode.toUpperCase().includes(q) || l.code.toUpperCase().includes(q)));
+  }, [rackGroups, query]);
   const toggleRack = (ids: string[], on: boolean) => {
     const next = new Set(selected);
     for (const id of ids) {
@@ -875,7 +901,7 @@ function LocationsInner() {
                         <li key={z.id}>
                           <button type="button" onClick={() => setDrawer(z.id)} className="flex min-h-[56px] w-full items-center gap-3 px-4 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800/50">
                             <span className="min-w-0 flex-1">
-                              <span className="block font-mono text-sm font-semibold text-slate-900 dark:text-slate-100">{z.code}</span>
+                              <span className="block font-mono text-sm font-semibold text-slate-900 dark:text-slate-100" title={z.code}>{z.shortCode}</span>
                               <span className="block text-xs text-slate-500 dark:text-slate-400">{LOCATION_KIND_LABELS[z.kind] ?? z.kind}</span>
                             </span>
                             {z.status !== "ACTIVE" ? <Chip tone={st.tone}>{st.label}</Chip> : null}
@@ -936,93 +962,114 @@ function LocationsInner() {
                 )
               ) : (
                 <>
-                  <div className="overflow-x-auto">
-                    <table className={tableCls}>
-                      <thead className={theadCls}>
-                        <tr>
-                          <Th className="w-12">
+                  <div className="border-b border-slate-200 px-3 py-2 dark:border-slate-800">
+                    <input
+                      type="search"
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      placeholder="Chercher un code (court ou complet)"
+                      aria-label="Chercher un emplacement"
+                      className={inputCls + " w-full sm:max-w-xs"}
+                    />
+                  </div>
+                  <div className="flex items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-600 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-300">
+                    <input type="checkbox" aria-label="Tout sélectionner" className="h-5 w-5" checked={allSelected} onChange={(e) => setSelected(e.target.checked ? new Set(levels.map((l) => l.id)) : new Set())} />
+                    <span>
+                      Rangée {row.sector}-{pad2(row.rowNo)} · {plural(visibleGroups.length, "rack", "racks")}
+                    </span>
+                    <span className="ml-auto hidden font-normal text-slate-500 sm:inline">niveaux 1 → {Math.max(...levels.map((l) => l.levelNo ?? 0))} · occupées / capacité</span>
+                  </div>
+                  {visibleGroups.length === 0 ? <EmptyState title="Aucun code ne correspond" /> : null}
+                  <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {visibleGroups.map((group) => {
+                      const groupIds = group.levels.map((l) => l.id);
+                      const groupAll = groupIds.every((id) => selected.has(id));
+                      const groupSome = !groupAll && groupIds.some((id) => selected.has(id));
+                      const live = group.levels.filter((l) => l.status !== "RETIRED");
+                      const cap = live.reduce((n, l) => n + (l.capacity ?? 0), 0);
+                      const occ = live.reduce((n, l) => n + l.occupiedCount, 0);
+                      const res = live.reduce((n, l) => n + l.reservedCount, 0);
+                      const rackShort = rackShortCode(group.levels[0]);
+                      return (
+                        <li key={group.rackNo ?? "none"} className="flex flex-wrap items-stretch gap-x-4 gap-y-2 px-3 py-3">
+                          <div className="flex min-w-[8.5rem] items-center gap-2">
                             <input
                               type="checkbox"
-                              aria-label="Tout sélectionner"
-                              className="h-5 w-5"
-                              checked={allSelected}
-                              onChange={(e) => setSelected(e.target.checked ? new Set(levels.map((l) => l.id)) : new Set())}
+                              aria-label={`Sélectionner tout le rack ${rackShort}`}
+                              className="h-5 w-5 shrink-0"
+                              checked={groupAll}
+                              ref={(el) => {
+                                if (el) el.indeterminate = groupSome;
+                              }}
+                              onChange={(e) => toggleRack(groupIds, e.target.checked)}
                             />
-                          </Th>
-                          <Th>Code court</Th>
-                          <Th>Code</Th>
-                          <Th className="text-right">Capacité</Th>
-                          <Th className="text-right">Occupées</Th>
-                          <Th className="text-right">Réservées</Th>
-                          <Th className="w-40">Occupation</Th>
-                          <Th>Statut</Th>
-                          <Th />
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {rackGroups.map((group) => {
-                          const groupIds = group.levels.map((l) => l.id);
-                          const groupAll = groupIds.every((id) => selected.has(id));
-                          return (
-                            <Fragment key={group.rackNo ?? "none"}>
-                              <tr className="bg-slate-50 dark:bg-slate-800/50">
-                                <Td>
-                                  <input
-                                    type="checkbox"
-                                    aria-label={`Sélectionner tout le rack ${group.rackNo !== null ? pad2(group.rackNo) : ""}`}
-                                    className="h-5 w-5"
-                                    checked={groupAll}
-                                    onChange={(e) => toggleRack(groupIds, e.target.checked)}
-                                  />
-                                </Td>
-                                <Td colSpan={8} className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                                  Rack {group.rackNo !== null ? pad2(group.rackNo) : "—"} · {plural(group.levels.length, "niveau", "niveaux")}
-                                </Td>
-                              </tr>
-                        {group.levels.map((l) => {
-                          const st = LOCATION_STATUS[l.status] ?? { label: l.status, tone: "slate" as const };
-                          return (
-                            <tr key={l.id} className={rowCls + " hover:bg-slate-50/70 dark:hover:bg-slate-800/40"}>
-                              <Td>
-                                <input
-                                  type="checkbox"
-                                  aria-label={`Sélectionner ${l.shortCode}`}
-                                  className="h-5 w-5"
-                                  checked={selected.has(l.id)}
-                                  onChange={(e) => {
-                                    const next = new Set(selected);
-                                    if (e.target.checked) next.add(l.id);
-                                    else next.delete(l.id);
-                                    setSelected(next);
-                                  }}
-                                />
-                              </Td>
-                              <Td className="font-mono text-base font-semibold text-slate-900 dark:text-slate-100">{l.shortCode}</Td>
-                              <Td className="font-mono text-xs text-slate-500">{l.code}</Td>
-                              <Td className="text-right tabular-nums">{l.capacity ?? "∞"}</Td>
-                              <Td className="text-right font-semibold tabular-nums">{l.occupiedCount}</Td>
-                              <Td className="text-right tabular-nums">{l.reservedCount || "—"}</Td>
-                              <Td>
-                                <OccupancyBar occupied={l.occupiedCount} reserved={l.reservedCount} capacity={l.capacity} />
-                              </Td>
-                              <Td>
-                                <Chip tone={st.tone} title={l.statusReason ?? undefined}>
-                                  {st.label}
-                                </Chip>
-                              </Td>
-                              <Td className="text-right">
-                                <Btn size="sm" onClick={() => setDrawer(l.id)}>
-                                  Ouvrir
-                                </Btn>
-                              </Td>
-                            </tr>
-                          );
-                        })}
-                            </Fragment>
-                          );
-                        })}
-                      </tbody>
-                    </table>
+                            <div className="leading-tight">
+                              <div className="font-mono text-base font-bold text-slate-900 dark:text-slate-100">{rackShort}</div>
+                              <div className="text-xs text-slate-500 dark:text-slate-400">Rack {group.rackNo ?? "—"}</div>
+                            </div>
+                          </div>
+                          <div className="flex min-w-0 flex-1 flex-wrap gap-2">
+                            {group.levels.map((l) => {
+                              const tone = levelTone(l);
+                              const on = selected.has(l.id);
+                              return (
+                                <div key={l.id} className={cx("relative w-[5.25rem] rounded-lg border px-2 pb-1.5 pt-1", tone.box, on && "ring-2 ring-sky-500")}>
+                                  <div className="flex items-center justify-between">
+                                    <label className="flex items-center gap-1 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                                      <input
+                                        type="checkbox"
+                                        aria-label={`Sélectionner ${l.shortCode}`}
+                                        className="h-4 w-4"
+                                        checked={on}
+                                        onChange={(e) => {
+                                          const next = new Set(selected);
+                                          if (e.target.checked) next.add(l.id);
+                                          else next.delete(l.id);
+                                          setSelected(next);
+                                        }}
+                                      />
+                                      {l.levelNo ?? "?"}
+                                    </label>
+                                    {tone.icon ? (
+                                      <span aria-hidden className="text-xs">
+                                        {tone.icon}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => setDrawer(l.id)}
+                                    title={`${l.shortCode} · ${l.code} · ${tone.label}${l.statusReason ? ` (${l.statusReason})` : ""}`}
+                                    aria-label={`Ouvrir ${l.shortCode}, ${l.occupiedCount} sur ${l.capacity ?? "illimité"}, ${tone.label}`}
+                                    className="mt-0.5 block min-h-[32px] w-full text-left"
+                                  >
+                                    <div className="text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                                      {l.occupiedCount}
+                                      <span className="font-normal text-slate-500">/{l.capacity ?? "∞"}</span>
+                                      {l.reservedCount > 0 ? <span className="ml-1 text-xs font-medium text-amber-600 dark:text-amber-400">+{l.reservedCount}</span> : null}
+                                    </div>
+                                    <OccupancyBar className="mt-1 !h-1.5" occupied={l.occupiedCount} reserved={l.reservedCount} capacity={l.capacity} />
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <div className="ml-auto self-center text-right text-xs leading-tight text-slate-500 dark:text-slate-400">
+                            <div className="text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                              {occ} / {cap}
+                            </div>
+                            <div>{res > 0 ? `${res} réservée(s)` : "capacité"}</div>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-slate-200 px-3 py-2 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                    <span>Cellule = niveau : occupées/capacité</span>
+                    <span>⛔ bloqué</span>
+                    <span>complet = rouge</span>
+                    <span>réservé = ambre</span>
+                    <span>Clic = ouvrir (code complet dans le détail)</span>
                   </div>
                   {levelsCursor ? (
                     <div className="flex justify-center border-t border-slate-200 p-3 dark:border-slate-800">

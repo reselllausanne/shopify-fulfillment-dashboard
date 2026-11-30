@@ -168,6 +168,14 @@ async function insertLocationTx(tx: WarehouseTx, loc: NewLocation): Promise<stri
   return id;
 }
 
+/** Short codes are what humans read and type: two live locations of one site must never share one (also guarded by a partial UNIQUE index). */
+async function assertShortCodeFree(tx: WarehouseTx | WarehouseDb, siteId: string, shortCode: string, exceptId: string): Promise<void> {
+  const rows = await tx.$queryRaw<{ code: string }[]>(Prisma.sql`
+    SELECT "code" FROM "WarehouseLocation"
+    WHERE "siteId" = ${siteId} AND "shortCode" = ${shortCode} AND "status" <> 'RETIRED' AND "id" <> ${exceptId} LIMIT 1`);
+  if (rows[0]) throw conflict("CONFLICT", `Le code court ${shortCode} est déjà pris par ${rows[0].code}.`);
+}
+
 async function findLocationIdByCode(tx: WarehouseTx, code: string): Promise<string> {
   const rows = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
     SELECT "id" FROM "WarehouseLocation" WHERE "code" = ${code}`);
@@ -391,11 +399,13 @@ export async function createSpecialLocation(
     }
     if (!Number.isInteger(number) || number < 1 || number > 999) throw invalid("Numéro attendu entre 1 et 999.");
     const code = `${site.code}-${prefix}-${String(number).padStart(2, "0")}`;
+    const shortCode = input.label?.trim() || `${prefix}-${String(number).padStart(2, "0")}`;
+    await assertShortCodeFree(tx, site.id, shortCode, "");
     const created = await insertLocationTx(tx, {
       siteId: site.id,
       parentId: null,
       code,
-      shortCode: input.label?.trim() || `${prefix}-${String(number).padStart(2, "0")}`,
+      shortCode,
       kind: input.kind,
       capacity: input.capacity ?? null,
       // Temporary positions come first in any walk.
@@ -417,6 +427,7 @@ export async function updateLocation(
     throw invalid("Capacité : entier positif ou vide.");
   }
   const current = await getLocation(db, locationId);
+  if (patch.shortCode?.trim() && patch.shortCode.trim() !== current.shortCode) await assertShortCodeFree(db, current.siteId, patch.shortCode.trim(), locationId);
   await db.$executeRaw(Prisma.sql`
     UPDATE "WarehouseLocation" SET
       "capacity" = ${patch.capacity === undefined ? current.capacity : patch.capacity},
@@ -445,7 +456,9 @@ export async function renameLocation(
     if (!newCode.startsWith(`${current.siteCode}-`)) {
       throw invalid(`Le code doit commencer par le site ${current.siteCode}.`);
     }
-    if (newCode === current.code) return;
+    const newShort = input.newShortCode?.trim();
+    if (newShort && newShort !== current.shortCode) await assertShortCodeFree(tx, current.siteId, newShort, locationId);
+    if (newCode === current.code && !newShort) return;
     const existing = await tx.$queryRaw<{ locationId: string }[]>(Prisma.sql`
       SELECT "locationId" FROM "WarehouseLocationCode" WHERE "code" = ${newCode}`);
     if (existing[0] && existing[0].locationId !== locationId) {
