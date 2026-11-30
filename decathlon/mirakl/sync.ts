@@ -41,7 +41,10 @@ export async function runDecathlonOfferSync(params?: {
   });
 }
 
-/** Daily: physical location stock only, list = liquidation sell / 0.75. NORMAL mode. */
+/**
+ * Warehouse stock only (Bussigny / Lab / COLD BIEN).
+ * 2026-11-27: reopened for owned units. Full catalog sync stays blocked (D-011, 2026-08-24).
+ */
 export async function runDecathlonPhysicalLiquidationOfferSync(params?: {
   limit?: number;
   mode?: MiraklImportMode;

@@ -14,7 +14,7 @@ export const DEFAULT_DECATHLON_JOBS: Array<{
   { jobKey: "decathlon-price-sync", intervalMs: 1 * HOUR_MS, enabled: false },
   /** Legacy full-catalog OF01 — keep off; Decathlon lane = STX express_expedited + instock. */
   { jobKey: "decathlon-offer-sync", intervalMs: 24 * HOUR_MS, enabled: false },
-  /** Physical liquidation OF01 — DISABLED (was publishing NER/BAE/REI/WEL/GLD/SNL at wrong prices). */
+  /** Physical OF01 — DISABLED. Decathlon = Nike Pro Therma-Fit only (2026-11-30), managed manually. */
   { jobKey: "decathlon-physical-offer-sync", intervalMs: 24 * HOUR_MS, enabled: false },
   /** Daily active Decathlon return sync for receipt/refund workflow. */
   { jobKey: "decathlon-return-sync", intervalMs: 24 * HOUR_MS, enabled: true },

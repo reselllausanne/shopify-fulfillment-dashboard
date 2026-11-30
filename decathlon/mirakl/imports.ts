@@ -26,6 +26,7 @@ import { buildMiraklClient } from "@/decathlon/mirakl/client";
 import { detectDelimiter, parseDelimitedCsv } from "./csvParse";
 import { buildOf01Csv, buildPri01Csv, buildSto01Csv } from "./csv";
 import { buildDecathlonDeltas, DecathlonSyncRow, miraklOfferSku } from "./deltas";
+import { buildPhysicalLiquidationOfferRows } from "./physicalLiquidationOffers";
 import { prepareProductOnboarding, resolveProductStatus, type ProductStatusLookup } from "./products";
 import { isDecathlonSalesPaused } from "@/decathlon/exports/catalogPolicy";
 import type {
@@ -743,18 +744,50 @@ export async function runPhysicalLiquidationOf01Import(params?: {
   limit?: number;
   mode?: MiraklImportMode;
 }) {
-  // Hard kill: never re-publish NER/SNL/BAE/… via OF01. Instock rides STX SKU merge.
-  void params;
-  return {
-    ok: true,
-    skipped: true,
-    reason: "decathlon_stx_express_only",
-    flow: "OF01" as const,
-    mode: "NORMAL" as MiraklImportMode,
-    importId: null,
-    rowCount: 0,
-    summary: { physicalLiquidation: true, disabled: true },
-  };
+  // Warehouse only. Full STX catalog stays paused (D-011). NORMAL never wipes other offers.
+  // List TTC = sale price + 20% for Decathlon fees.
+  const built = await buildPhysicalLiquidationOfferRows({ limit: params?.limit });
+  const syncRows: DecathlonSyncRow[] = built.rows.map((row) => ({
+    providerKey: row.providerKey,
+    gtin: row.gtin,
+    offerSku: row.offerSku,
+    supplierVariantId: row.supplierVariantId,
+    price: row.listPrice,
+    stock: row.stock,
+  }));
+  const { csv } = buildOf01Csv(
+    built.rows.map((row) => ({
+      offerSku: row.offerSku,
+      productId: row.gtin,
+      productIdType: "EAN",
+      price: row.listPrice,
+      quantity: row.stock,
+      state: row.state,
+      logisticClass: "",
+      leadtimeToShip: row.leadtimeToShip,
+      minOrderQuantity: "1",
+      maxOrderQuantity: "",
+      discountPrice: "",
+      discountStartDate: "",
+      discountEndDate: "",
+      description: "",
+    }))
+  );
+  const mode: MiraklImportMode = "NORMAL";
+  void params?.mode;
+  return runImportFlow({
+    flow: "OF01",
+    mode,
+    rows: syncRows,
+    csv,
+    withProducts: false,
+    summary: {
+      physicalLiquidation: true,
+      warehouseOnly: true,
+      ...built.summary,
+      skipped: built.skipped.slice(0, 40),
+    },
+  });
 }
 
 export async function runOf01Import(params?: {
