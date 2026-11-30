@@ -35,6 +35,8 @@ import { resolveVerifiedShopifyAwbFallback } from "@/app/lib/shopifyOpenLineCand
 import type { OpenShopifyLineCandidate } from "@/app/lib/shopifyAwbFallback";
 import { resolveScannedAwbViaStockxLive } from "@/galaxus/stx/scanLiveAwbResolve";
 import { galaxusScanDisplayRecipient } from "@/lib/swissPostRecipient";
+import { listGalaxusDirectOpenUnits } from "@/lib/galaxusDirectOpenUnits";
+import { loadShopifyOpenUnitProcurement } from "@/lib/shopifyOpenUnitProcurement";
 import { expandGtinCandidates } from "@/lib/gtinCandidates";
 
 export const runtime = "nodejs";
@@ -92,7 +94,7 @@ async function enrichOrderMatchFromShopify(match: {
         })
       : [];
 
-    const openUnits: FulfillOpenUnit[] = fulfillmentMap.order
+    const baseOpenUnits: FulfillOpenUnit[] = fulfillmentMap.order
       ? listAllOpenUnits({
           orderLineItems: lineNodes,
           fulfillmentOrders: fulfillmentMap.order.fulfillmentOrders.nodes,
@@ -101,7 +103,20 @@ async function enrichOrderMatchFromShopify(match: {
           isScannedLine: Boolean(targetId && u.lineItemId === targetId),
         }))
       : [];
-    const unitSelection = decideFulfillUnitSelection(openUnits);
+    const unitSelection = decideFulfillUnitSelection(baseOpenUnits);
+    // Multi-product order: show where each other pair is (StockX status / ETA / local stock).
+    const procurementByLine =
+      baseOpenUnits.length > 1
+        ? await loadShopifyOpenUnitProcurement(
+            match.shopifyOrderId,
+            baseOpenUnits.map((u) => u.lineItemId)
+          ).catch(() => new Map())
+        : new Map();
+    const openUnits = baseOpenUnits.map((u) => ({
+      ...u,
+      size: u.variantTitle ?? null,
+      procurement: procurementByLine.get(u.lineItemId) ?? [],
+    }));
 
     return {
       openSiblingLines,
@@ -515,6 +530,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // where the incoming parcel is going and (b) suppress Shopify auto-fulfill
     // driven by any stale `OrderMatch` row that happens to share the same AWB.
     let stxInboundBuy: {
+      openUnits?: Awaited<ReturnType<typeof listGalaxusDirectOpenUnits>>["openUnits"];
+      unitSelection?: Awaited<ReturnType<typeof listGalaxusDirectOpenUnits>>["unitSelection"] | null;
       unitId: string;
       galaxusOrderDbId: string | null;
       galaxusOrderId: string | null;
@@ -549,7 +566,16 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         (parent?.lines ?? []).find((l) => String(l.gtin ?? "").trim() === unitGtin) ??
         (parent?.lines ?? []).find((l) => String(l.providerKey ?? "").trim() === unitGtin) ??
         null;
+      const stxDirectOpen =
+        isDirect && parent?.id
+          ? await listGalaxusDirectOpenUnits({
+              orderDbId: parent.id,
+              scannedLineId: matchedLine?.id ?? null,
+            }).catch(() => null)
+          : null;
       stxInboundBuy = {
+        openUnits: stxDirectOpen?.openUnits ?? [],
+        unitSelection: stxDirectOpen?.unitSelection ?? null,
         unitId: stxInboundBuyUnit.id,
         galaxusOrderDbId: parent?.id ?? null,
         galaxusOrderId: parent?.galaxusOrderId ?? stxInboundBuyUnit.galaxusOrderId ?? null,
@@ -801,15 +827,28 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         (s) => Boolean(s.delrSentAt) || String(s.delrStatus ?? "").toUpperCase() === "UPLOADED"
       );
       const deliveryType = String(galaxusOrder?.deliveryType ?? "").toLowerCase();
+      const galaxusOrderDbId = galaxusOrder?.id ?? galaxusMatch.galaxusOrderId ?? null;
+      const isDirectGalaxus = deliveryType === "direct_delivery";
+      // Multi-pair direct order: ship the full open-unit list (with procurement / ETA of the
+      // pairs still on the way) so the scan page can ask which pairs go in this parcel.
+      const directOpen =
+        isDirectGalaxus && galaxusOrderDbId
+          ? await listGalaxusDirectOpenUnits({
+              orderDbId: galaxusOrderDbId,
+              scannedLineId: galaxusMatch.galaxusOrderLineId ?? null,
+            }).catch(() => null)
+          : null;
       galaxusPayload = {
         matchId: galaxusMatch.id,
         orderId: galaxusOrder?.galaxusOrderId ?? null,
-        orderDbId: galaxusOrder?.id ?? galaxusMatch.galaxusOrderId ?? null,
+        orderDbId: galaxusOrderDbId,
         orderNumber: galaxusOrder?.orderNumber ?? null,
         // Pair the scanned AWB belongs to — required for partial Swiss Post label.
         lineId: galaxusMatch.galaxusOrderLineId ?? null,
+        openUnits: directOpen?.openUnits ?? [],
+        unitSelection: directOpen?.unitSelection ?? null,
         deliveryType: galaxusOrder?.deliveryType ?? null,
-        isDirectDelivery: deliveryType === "direct_delivery",
+        isDirectDelivery: isDirectGalaxus,
         physicalDeliveryNoteRequired: Boolean(galaxusOrder?.physicalDeliveryNoteRequired),
         allLinked: linkStatus?.allLinked ?? null,
         alreadyFulfilled,

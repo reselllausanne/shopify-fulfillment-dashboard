@@ -17,6 +17,8 @@ export type InStockShipItem = {
   customerName: string | null;
   orderDate: string;
   localMatch: boolean;
+  /** true = Express, false = Standard, null = unknown. */
+  express?: boolean | null;
 };
 
 type Props = {
@@ -83,7 +85,7 @@ export default function InStockShipPanel({ onPickGtin }: Props) {
         <div>
           <div className="text-sm font-semibold text-emerald-950">In stock → ship</div>
           <div className="text-[10px] text-emerald-800">
-            Galaxus local + Shopify WH · click GTIN
+            AAA / Bussigny stock only · click GTIN
           </div>
         </div>
         <div className="flex items-center gap-1">
@@ -126,17 +128,35 @@ export default function InStockShipPanel({ onPickGtin }: Props) {
                 className="w-full rounded border border-emerald-200 bg-emerald-50/60 px-2 py-1.5 text-left hover:border-emerald-400 hover:bg-emerald-100"
               >
                 <div className="flex items-center justify-between gap-1">
-                  <span className="text-[10px] font-semibold uppercase tracking-wide text-emerald-800">
-                    {CHANNEL_LABEL[item.channel]}
+                  <span className="flex items-center gap-1">
+                    <span className="text-[10px] font-semibold uppercase tracking-wide text-emerald-800">
+                      {CHANNEL_LABEL[item.channel]}
+                    </span>
+                    {item.express === true ? (
+                      <span className="rounded bg-amber-400 px-1 py-px text-[9px] font-bold uppercase text-amber-950">
+                        ⚡ Express
+                      </span>
+                    ) : item.express === false ? (
+                      <span className="rounded bg-gray-200 px-1 py-px text-[9px] font-semibold uppercase text-gray-700">
+                        Standard
+                      </span>
+                    ) : null}
                   </span>
-                  <span className="truncate text-[10px] text-emerald-900" title={item.locationName}>
-                    {item.locationName}
-                    {item.stockQty > 0 ? ` · ×${item.stockQty}` : ""}
+                  <span className="shrink-0 text-[10px] text-emerald-900" title={item.locationName}>
+                    {item.stockQty > 0 ? `×${item.stockQty}` : ""}
                   </span>
                 </div>
-                <div className="mt-0.5 truncate text-xs font-medium text-gray-900" title={item.productName}>
+                <div className="mt-0.5 break-words text-xs font-semibold leading-snug text-gray-900">
                   {item.productName}
-                  {item.size ? ` · ${item.size}` : ""}
+                </div>
+                <div className="mt-0.5">
+                  <span
+                    className={`inline-block rounded px-1.5 py-0.5 text-sm font-bold ${
+                      item.size ? "bg-emerald-700 text-white" : "bg-red-100 text-red-700"
+                    }`}
+                  >
+                    {item.size ?? "?"}
+                  </span>
                 </div>
                 <div className="mt-0.5 font-mono text-[11px] font-semibold text-blue-800">
                   {item.gtin}
