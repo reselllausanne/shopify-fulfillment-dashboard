@@ -1,8 +1,9 @@
 import { prisma } from "@/app/lib/prisma";
 import { galaxusLineNetRevenueChf } from "@/galaxus/orders/margin";
 import {
-  isGalaxusStxSupplierLine,
   galaxusLineWarehouseStockHint,
+  isCrocsMcQueenStxPurchase,
+  isGalaxusStxSupplierLine,
 } from "@/galaxus/warehouse/lineInventorySource";
 import { chooseGalaxusDesiredLane } from "@/lib/stockxAutoCheckout/galaxusLanePolicy";
 import { isNeverBuyStockx, NEVER_BUY_STOCKX_REASON } from "@/lib/stockxAutoCheckout/neverBuyStockx";
@@ -178,7 +179,7 @@ export async function resolveGalaxusStxBuyCandidate(input: {
   ) {
     return { ok: false, reason: NEVER_BUY_STOCKX_REASON };
   }
-  if (!isGalaxusStxSupplierLine(line)) {
+  if (!isGalaxusStxSupplierLine(line) && !isCrocsMcQueenStxPurchase(line)) {
     return { ok: false, reason: "not_stx_line" };
   }
   if (galaxusLineWarehouseStockHint(line)) {
@@ -384,7 +385,7 @@ export async function listUnboughtGalaxusStxCandidates(opts?: {
     });
     const line = order?.lines?.[0];
     if (!order || !line) continue;
-    if (!isGalaxusStxSupplierLine(line)) continue;
+    if (!isGalaxusStxSupplierLine(line) && !isCrocsMcQueenStxPurchase(line)) continue;
     if (galaxusLineWarehouseStockHint(line)) continue;
 
     const linked = await prisma.galaxusStockxMatch.count({

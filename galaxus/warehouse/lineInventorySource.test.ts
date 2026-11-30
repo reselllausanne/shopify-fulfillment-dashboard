@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   galaxusLineWarehouseStockHint,
   isCrocsLightningMcQueenLine,
+  isCrocsMcQueenStxPurchase,
   isGalaxusGldSupplierLine,
   isGalaxusStxSupplierLine,
 } from "@/galaxus/warehouse/lineInventorySource";
@@ -55,6 +56,19 @@ describe("GLD / Golden line detection", () => {
         providerKey: "STX_191448430945",
         gtin: "191448430945",
         productName: "Crocs Lightning McQueen (41, 42)",
+      })
+    ).toBe(false);
+    expect(
+      isCrocsMcQueenStxPurchase({
+        providerKey: "STX_191448430945",
+        gtin: "191448430945",
+        productName: "Crocs Lightning McQueen (41, 42)",
+      })
+    ).toBe(true);
+    expect(
+      isCrocsMcQueenStxPurchase({
+        productName: "Crocs Classic Clog South Park The Boys (38)",
+        providerKey: "STX_198445243165",
       })
     ).toBe(false);
   });

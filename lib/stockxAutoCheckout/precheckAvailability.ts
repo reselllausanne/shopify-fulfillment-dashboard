@@ -77,6 +77,17 @@ const DEFAULT_STALE_HOURS = 24;
  */
 const BASE_EXCLUDE_KEYWORDS = ["bape", "bathing ape", "essentials", "crocs"] as const;
 
+/**
+ * Crocs collabs that are real StockX buys. The bare "crocs" keyword must not
+ * cover them. Classic Crocs, NFL, fruit clogs stay excluded.
+ * Alexander McQueen sneakers do not match (no "crocs" in the title).
+ */
+export function isCrocsCollabStockxBuy(line: { title?: string | null; sku?: string | null }): boolean {
+  const hay = `${line.title ?? ""} ${line.sku ?? ""}`;
+  if (!/crocs/i.test(hay)) return false;
+  return /lightning\s*mcqueen/i.test(hay) || /\bsouth\s*park\b/i.test(hay) || /\bbarbie\b/i.test(hay);
+}
+
 function excludeKeywords(): string[] {
   const extra = (process.env.STOCKX_AUTOBUY_EXCLUDE_KEYWORDS ?? "")
     .split(",")
@@ -91,7 +102,9 @@ export function isStockxAutoBuyExcluded(line: { title?: string | null; sku?: str
   keyword?: string;
 } {
   const hay = `${line.title ?? ""} ${line.sku ?? ""}`.toLowerCase();
+  const collab = isCrocsCollabStockxBuy(line);
   for (const kw of excludeKeywords()) {
+    if (kw === "crocs" && collab) continue;
     if (kw && hay.includes(kw)) return { excluded: true, keyword: kw };
   }
   return { excluded: false };
