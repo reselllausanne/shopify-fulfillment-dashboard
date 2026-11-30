@@ -18,7 +18,7 @@
 #   GALAXUS_OPS_IMAGE_SYNC_WAIT_SEC default 5400
 #   GALAXUS_OPS_IMAGE_SYNC_BLOCK_FEEDS default 0
 #   GALAXUS_OPS_SNAPSHOT_WAIT_SEC     default 4500
-#   GALAXUS_MASTER_SPECS_SKIP_REBUILD_IF_FRESH_HOURS default 36
+#   GALAXUS_MASTER_SPECS_SKIP_REBUILD_IF_FRESH_HOURS default 12
 #
 set -euo pipefail
 
@@ -404,9 +404,10 @@ run_master_specs_copy_push() {
   log "DONE master-specs COPY dump + SFTP"
 }
 
-# Skip snap rebuild when meta is fresh (default 20h → nightly 04:00 always rebuilds; 36h skipped every other night).
+# Skip snap rebuild when meta is fresh. Rebuild takes ~5h and meta stamps its END (~09:00 UTC), so the next 04:00 run sees ~19h.
+# Threshold must stay <19h or the nightly rebuild is skipped every other day (portal shows stale stamps).
 master_specs_snapshot_is_fresh() {
-  local max_hours="${GALAXUS_MASTER_SPECS_SKIP_REBUILD_IF_FRESH_HOURS:-20}"
+  local max_hours="${GALAXUS_MASTER_SPECS_SKIP_REBUILD_IF_FRESH_HOURS:-12}"
   docker compose exec -T web node -e "
 const {PrismaClient}=require('@prisma/client');
 const p=new PrismaClient();
@@ -452,7 +453,7 @@ case "$ACTION" in
     # aborting with zero push left Galaxus on stale portal stamps for days.
     rebuild_ok=1
     if master_specs_snapshot_is_fresh; then
-      log "SKIP master/specs snapshot rebuild — meta fresh (<${GALAXUS_MASTER_SPECS_SKIP_REBUILD_IF_FRESH_HOURS:-20}h)"
+      log "SKIP master/specs snapshot rebuild — meta fresh (<${GALAXUS_MASTER_SPECS_SKIP_REBUILD_IF_FRESH_HOURS:-12}h)"
     elif ! run_master_specs_snapshot_rebuild; then
       rebuild_ok=0
       log "WARN: snapshot rebuild failed — falling back to last-good CSV SFTP"
