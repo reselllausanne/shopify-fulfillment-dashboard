@@ -261,6 +261,10 @@ function pdfString(text: string): string {
  */
 export function renderLabelsPdf(labels: { payload: LabelPayload; widthMm: number; heightMm: number }[]): Buffer {
   if (labels.length === 0) throw new Error("No label to render");
+  return buildPdf(labels.map((label) => layoutLabel(label.payload, label.widthMm, label.heightMm)));
+}
+
+function buildPdf(layouts: LabelLayout[]): Buffer {
   const PT = 72 / 25.4;
   const objects: string[] = [];
   const add = (body: string) => {
@@ -273,8 +277,7 @@ export function renderLabelsPdf(labels: { payload: LabelPayload; widthMm: number
   const fontBold = add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>");
   const pageIds: number[] = [];
 
-  for (const label of labels) {
-    const l = layoutLabel(label.payload, label.widthMm, label.heightMm);
+  for (const l of layouts) {
     const W = l.widthMm * PT;
     const H = l.heightMm * PT;
     const ops: string[] = ["0 0 0 rg"];
@@ -307,4 +310,63 @@ export function renderLabelsPdf(labels: { payload: LabelPayload; widthMm: number
   for (const off of offsets) pdf += `${String(off).padStart(10, "0")} 00000 n \n`;
   pdf += `trailer\n<< /Size ${objects.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
   return Buffer.from(pdf, "latin1");
+}
+
+export type AisleSignInput = {
+  sector: string;
+  rowNo: number;
+  /** Aisle short code, e.g. "A-01". */
+  rowShortCode: string;
+  /** Racks of the aisle in walking order: short code "A-01-01" + level numbers. */
+  racks: { shortCode: string; levels: number[] }[];
+};
+
+const pushCentered = (texts: Text[], text: string, cx: number, y: number, sizePt: number) =>
+  texts.push({ x: cx - boldWidthMm(text, sizePt) / 2, y, sizePt, text, bold: true });
+const pushFrame = (rects: Rect[], x: number, y: number, w: number, h: number, t: number) =>
+  rects.push({ x, y, w, h: t }, { x, y: y + h - t, w, h: t }, { x, y, w: t, h }, { x: x + w - t, y, w: t, h });
+
+/** A4 landscape wayfinding sign for the START of an aisle (plain paper, no QR: scan of a ROW code only opens a generic drawer). */
+export function layoutAisleSign(input: AisleSignInput): LabelLayout {
+  const W = 297;
+  const H = 210;
+  const M = 10;
+  const rects: Rect[] = [];
+  const texts: Text[] = [];
+  const title = sanitize(input.rowShortCode);
+  const capMm = (pt: number) => 0.72 * pt * MM_PER_PT;
+  const titlePt = Math.min(fitBoldSize(title, W - 2 * M, 400, 20), 70 / (0.72 * MM_PER_PT));
+  pushCentered(texts, title, W / 2, M + capMm(titlePt), titlePt);
+  const sub = `Secteur ${sanitize(input.sector)} \u00b7 Rang\u00e9e ${input.rowNo}`;
+  pushCentered(texts, sub, W / 2, 100, fitBoldSize(sub, W - 2 * M, 44, 12));
+
+  const n = Math.max(1, input.racks.length);
+  const gap = 8;
+  const bw = (W - 2 * M - gap * (n - 1)) / n;
+  const top = 108;
+  const bh = H - M - top;
+  input.racks.forEach((rack, i) => {
+    const x = M + i * (bw + gap);
+    const cx = x + bw / 2;
+    pushFrame(rects, x, top, bw, bh, 1.5);
+    const rackNo = Number(rack.shortCode.split("-").pop());
+    const inner = bw - 10;
+    pushCentered(texts, `Rack ${Number.isFinite(rackNo) ? rackNo : i + 1}`, cx, top + 24, fitBoldSize("Rack 0", inner, 54, 12));
+    const code = sanitize(rack.shortCode);
+    const codePt = fitBoldSize(code, inner, 60, 12);
+    pushCentered(texts, code, cx, top + 24 + 6 + capMm(codePt), codePt);
+    const lv = rack.levels.join(" \u00b7 ");
+    const etages = `\u00c9tages ${lv}`;
+    pushCentered(texts, etages, cx, top + 68, fitBoldSize(etages, inner, 24, 8));
+    const codes = rack.levels.map((l) => `${code}-${l}`);
+    for (let k = 0; k < codes.length; k += 2) {
+      const line = codes.slice(k, k + 2).join("  \u00b7  ");
+      pushCentered(texts, line, cx, top + 77 + (k / 2) * 6.5, fitBoldSize(line, inner, 11, 6));
+    }
+  });
+  return { widthMm: W, heightMm: H, rects, texts };
+}
+
+export function renderAisleSignPdf(input: AisleSignInput): Buffer {
+  return buildPdf([layoutAisleSign(input)]);
 }
