@@ -58,6 +58,8 @@ import {
   buildStockxBuyUrl,
   buildStockxCheckoutBuyUrl,
   convertEuToUs,
+  isStockxOneSizeToken,
+  stockxCheckoutSizeToken,
   stockxSizeQueryFromKickdbLabel,
   inferBrandFromTitle,
 } from "@/lib/stockxAutoCheckout/sizeUsFallback";
@@ -309,6 +311,22 @@ async function selectSizeEuOrUs(
   sizeUS: string | null
 ): Promise<{ ok: boolean; used: "EU" | "US" | null }> {
   const size = sizeEU.replace(/^EU\s*/i, "").trim();
+  // Cagoule / LEGO / plush: no size, or a single One Size tile. Do not walk the EU chart.
+  if (isStockxOneSizeToken(size) && isStockxOneSizeToken(sizeUS)) {
+    await dismissNoise(page);
+    const body = await page.locator("body").innerText().catch(() => "");
+    if (!isSizeGridBody(body)) return { ok: true, used: null };
+    const tile = page
+      .getByRole("button", { name: /^(?:one[\s-]*size|os|o\/s|taille unique)$/i })
+      .first();
+    if (await tile.isVisible({ timeout: 1500 }).catch(() => false)) {
+      await tile.click().catch(() => undefined);
+      return { ok: true, used: null };
+    }
+    const buy = page.getByRole("button", { name: /Acheter maintenant|Buy Now|Buy$/i }).first();
+    if (await buy.isVisible({ timeout: 1500 }).catch(() => false)) return { ok: true, used: null };
+    return { ok: false, used: null };
+  }
   // Apparel letter sizes (S/M/L…) — StockX shows "S" / "US S", not EU footwear tabs.
   // Prefer letter click before EU numeric path (convertEuToUs already passthroughs these).
   const letter =
@@ -2501,7 +2519,7 @@ export async function runStockxAutoCheckoutForGalaxusLine(options: {
     slug: c.slug,
   });
   // Hard checkout deep-link — same path every time (lane pick + Place Order).
-  const checkoutUrl = buildStockxCheckoutBuyUrl(c.slug, sizeUS || c.sizeEU);
+  const checkoutUrl = buildStockxCheckoutBuyUrl(c.slug, stockxCheckoutSizeToken(sizeUS, c.sizeEU));
 
   let ctx: BrowserContext | null = null;
   let ownsContext = false;

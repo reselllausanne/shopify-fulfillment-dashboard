@@ -5,6 +5,8 @@ import {
   buildStockxCheckoutBuyUrl,
   convertEuToUs,
   inferBrandFromTitle,
+  isStockxOneSizeToken,
+  stockxCheckoutSizeToken,
   stockxSizeQueryFromKickdbLabel,
 } from "@/lib/stockxAutoCheckout/sizeUsFallback";
 
@@ -135,5 +137,26 @@ describe("stockxSizeQueryFromKickdbLabel", () => {
     expect(stockxSizeQueryFromKickdbLabel("US M 7")).toBe("7");
     expect(stockxSizeQueryFromKickdbLabel("US W 8")).toBe("8W");
     expect(stockxSizeQueryFromKickdbLabel("US 6")).toBe(null);
+  });
+});
+
+describe("one size checkout token", () => {
+  it("drops OS / One Size / empty / bare US and keeps real sizes", () => {
+    expect(isStockxOneSizeToken("OS")).toBe(true);
+    expect(isStockxOneSizeToken("One Size")).toBe(true);
+    expect(isStockxOneSizeToken("")).toBe(true);
+    expect(isStockxOneSizeToken("US")).toBe(true);
+    expect(isStockxOneSizeToken("42.5")).toBe(false);
+    expect(isStockxOneSizeToken("S")).toBe(false);
+    expect(isStockxOneSizeToken("8W")).toBe(false);
+    expect(isStockxOneSizeToken("US 10")).toBe(false);
+    expect(stockxCheckoutSizeToken(null, "OS")).toBeNull();
+    expect(stockxCheckoutSizeToken("US", "OS")).toBeNull();
+    expect(stockxCheckoutSizeToken(null, "42.5")).toBe("42.5");
+    expect(stockxCheckoutSizeToken("8.5", "42")).toBe("8.5");
+    expect(stockxCheckoutSizeToken("S", "S")).toBe("S");
+    expect(buildStockxCheckoutBuyUrl("nike-pro-hyperwarm-hood-balaclava-white-black", null)).toBe(
+      "https://stockx.com/fr-fr/buy/nike-pro-hyperwarm-hood-balaclava-white-black"
+    );
   });
 });
