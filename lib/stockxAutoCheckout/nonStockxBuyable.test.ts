@@ -33,16 +33,16 @@ describe("classifySlugMissingOutcome", () => {
 
   it("excluded brands skip even without pattern match", () => {
     expect(classifySlugMissingOutcome({ title: "BAPE Shark Full Zip Hoodie" })).toBe("skipped");
-    expect(classifySlugMissingOutcome({ title: "Crocs Classic Clog Black" })).toBe("skipped");
-    expect(classifySlugMissingOutcome({ title: "Crocs Classic Lined Clog NFL Minnesota Vikings" })).toBe(
-      "skipped"
-    );
+    expect(classifySlugMissingOutcome({ title: "Crocs Classic Clog Black" })).toBe("needs_human");
   });
 
-  it("Crocs Lightning McQueen, South Park and Barbie clogs stay buyable", () => {
-    expect(isClearlyNotStockxBuyable({ title: "Crocs Lightning McQueen (42, 43)" }).notBuyable).toBe(
-      false
+  it("blocks only Flash / Lightning McQueen clogs, not other Crocs or Alexander McQueen", () => {
+    expect(isClearlyNotStockxBuyable({ title: "Crocs Lightning McQueen (42, 43)" }).label).toBe(
+      "flash_mcqueen_crocs"
     );
+    expect(
+      isClearlyNotStockxBuyable({ title: "Crocs Classic Clog", gtin: "191448430952" }).notBuyable
+    ).toBe(true);
     expect(
       isClearlyNotStockxBuyable({ title: "Crocs Classic Clog South Park The Boys (38)" }).notBuyable
     ).toBe(false);

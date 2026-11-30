@@ -34,6 +34,7 @@ import {
   shouldSkipOrderForFulfillmentMatching,
 } from "@/app/lib/shopifyOrderFulfillmentFilters";
 import { isStockxAutoBuyExcluded } from "@/lib/stockxAutoCheckout/precheckAvailability";
+import { isNeverBuyStockx } from "@/lib/stockxAutoCheckout/neverBuyStockx";
 import { syncLinkedMatchesFromStockxHistory } from "@/lib/stockxHistoricalCancelSync";
 import {
   processShopifyCustomerMailsFromOpsAlerts,
@@ -178,6 +179,7 @@ export function isShopifyLineStockxIneligibleForAlert(line: {
   const sku = line.sku ?? null;
   if (isInStockEssentialLine(sku, title)) return true;
   if (isPackageProtectionShopifyLine(title, sku)) return true;
+  if (isNeverBuyStockx({ title, sku }).blocked) return true;
   if (isStockxAutoBuyExcluded({ title, sku }).excluded) return true;
   if (/\bfear of god\b/i.test(title)) return true;
   if (/\bwatch(?:es)?\b/i.test(title)) return true;

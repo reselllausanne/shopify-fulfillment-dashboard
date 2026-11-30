@@ -30,6 +30,7 @@ import {
 import { linkStockxBuyToGalaxus } from "@/lib/stockxAutoCheckout/linkAfterBuyGalaxus";
 import { isNeverBuyStockx } from "@/lib/stockxAutoCheckout/neverBuyStockx";
 import { isClearlyNotStockxBuyable } from "@/lib/stockxAutoCheckout/nonStockxBuyable";
+import { loadOwnedStockIndex, ownedStockBlocks } from "@/lib/stockxBuyer/ownedStock";
 import { raiseCardDeclined } from "@/lib/stockxBuyer/cardAlert";
 import { addFail, capHit, failureClass, maxAttemptsBlocks, maxAttemptsReason } from "@/lib/stockxBuyer/attemptCap";
 import { noteStuckLine } from "@/lib/stockxBuyer/stuckAlert";
@@ -273,6 +274,10 @@ export async function buildNightQueue(opts: {
     taken.set(m.galaxusOrderLineId, arr);
   }
   const out: NightPair[] = [];
+  const owned = await loadOwnedStockIndex().catch((e: Error) => {
+    log(`galaxus owned-stock lookup failed: ${e.message}`);
+    return null;
+  });
   for (const r of rows) {
     const orderId = String(r.galaxusOrderId);
     if (opts.skipOrders.has(orderId)) {
@@ -285,6 +290,10 @@ export async function buildNightQueue(opts: {
     }
     if (isNeverBuyStockx({ title: r.productName, gtin: r.gtin }).blocked) {
       log(`galaxus skip ${orderId} never_buy`);
+      continue;
+    }
+    if (owned && ownedStockBlocks(owned, { gtin: r.gtin })) {
+      log(`galaxus skip ${orderId} local_stock`);
       continue;
     }
     const qty = Number(r.qty) || 0;
@@ -652,6 +661,9 @@ export async function resolvePair(
     supplierPid: line.supplierPid,
   });
   if (nb.notBuyable) return { ok: false, status: "not_stockx", reason: nb.label ?? "not_stockx" };
+  if (line.gtin && ownedStockBlocks(await loadOwnedStockIndex(), { gtin: line.gtin })) {
+    return { ok: false, status: "not_stockx", reason: "local_stock" };
+  }
   const r = await resolveGalaxusStxBuyCandidate({ order, line });
   if (r.ok) return r;
   const notStockx = ["not_stx_line", "warehouse_stock_hint", "never_buy_stockx"].includes(r.reason);

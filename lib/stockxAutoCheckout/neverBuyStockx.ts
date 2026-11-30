@@ -16,6 +16,27 @@ export const NEVER_BUY_STOCKX: ReadonlyArray<{ token: string; label: string }> =
 
 export const NEVER_BUY_STOCKX_REASON = "never_buy_stockx";
 
+/** Vintage Flash / Lightning McQueen clogs. Local stock, sold at 77 CHF. Never StockX. */
+export const FLASH_MCQUEEN_CROCS_GTINS = ["191448538825", "191448430907", "191448430952"] as const;
+
+const FLASH_MCQUEEN_GTIN_SET = new Set<string>(FLASH_MCQUEEN_CROCS_GTINS);
+
+function gtinDigits(raw: string | null | undefined): string {
+  return String(raw ?? "").replace(/\D/g, "").replace(/^0+/, "");
+}
+
+/** Crocs Flash / Lightning McQueen only. Other Crocs, and Alexander McQueen sneakers, stay buyable. */
+export function isFlashMcQueenCrocs(line: NeverBuyLine): boolean {
+  const ids = [line.gtin, line.sku, line.mpn, line.supplierPid, line.providerKey];
+  for (const raw of ids) {
+    const digits = gtinDigits(raw);
+    if (digits && FLASH_MCQUEEN_GTIN_SET.has(digits)) return true;
+  }
+  const hay = `${line.title ?? ""} ${line.sku ?? ""}`;
+  if (!/crocs/i.test(hay)) return false;
+  return /lightning\s*mcqueen|flash\s*mcqueen|\bmcqueen\b/i.test(hay);
+}
+
 export type NeverBuyLine = {
   title?: string | null;
   sku?: string | null;
@@ -31,6 +52,7 @@ export function isNeverBuyStockx(line: NeverBuyLine): { blocked: boolean; label?
     .filter(Boolean)
     .join(" ")
     .toUpperCase();
+  if (isFlashMcQueenCrocs(line)) return { blocked: true, label: "flash_mcqueen_crocs" };
   if (!hay) return { blocked: false };
   for (const e of NEVER_BUY_STOCKX) {
     if (hay.includes(e.token.toUpperCase())) return { blocked: true, label: e.label };
