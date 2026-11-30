@@ -143,7 +143,7 @@ describe("detectUnlinkedShopifyOrders", () => {
     const titles = [
       "BAPE A Bathing Ape Shark Hoodie",
       "Fear of God Essentials Fleece Hoodie",
-      "Crocs Classic Clog Black",
+      "Crocs Lightning McQueen (42)",
       "Fear of God 1977 Sneaker",
       "Rolex Submariner Watch",
     ];

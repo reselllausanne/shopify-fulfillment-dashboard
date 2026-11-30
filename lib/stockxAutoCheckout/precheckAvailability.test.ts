@@ -151,25 +151,19 @@ describe("evaluatePrecheck", () => {
     expect(r.detail).toContain("no usable price");
   });
 
-  it("excludes non-website brands (BAPE / Essentials / Crocs)", () => {
+  it("does not keyword-exclude Crocs. Flash McQueen is a never-buy, other Crocs are not", () => {
     expect(isStockxAutoBuyExcluded({ title: "Fear of God Essentials Fleece Hoodie" }).excluded).toBe(
       true
     );
     expect(isStockxAutoBuyExcluded({ title: "BAPE Shark Full Zip Hoodie" }).excluded).toBe(true);
-    expect(isStockxAutoBuyExcluded({ title: "Crocs Classic Clog Black" }).excluded).toBe(true);
-    expect(isStockxAutoBuyExcluded({ title: "Nike Dunk Low Panda" }).excluded).toBe(false);
-    expect(
-      isStockxAutoBuyExcluded({ title: "Crocs Classic Clog Lightning McQueen (42)" }).excluded
-    ).toBe(false);
-    expect(
-      isStockxAutoBuyExcluded({ title: "Crocs Classic Clog South Park The Boys (38)" }).excluded
-    ).toBe(false);
+    expect(isStockxAutoBuyExcluded({ title: "Crocs Classic Clog Black" }).excluded).toBe(false);
+    expect(isStockxAutoBuyExcluded({ title: "Crocs Classic Lined Clog NFL Minnesota Vikings" }).excluded).toBe(
+      false
+    );
     expect(isStockxAutoBuyExcluded({ title: "Crocs Mattel Pink Barbie Cls Clg (40)" }).excluded).toBe(
       false
     );
-    expect(
-      isStockxAutoBuyExcluded({ title: "Crocs Classic Lined Clog NFL Minnesota Vikings" }).excluded
-    ).toBe(true);
+    expect(isStockxAutoBuyExcluded({ title: "Nike Dunk Low Panda" }).excluded).toBe(false);
     expect(
       isStockxAutoBuyExcluded({ title: "Alexander McQueen Oversized White Black" }).excluded
     ).toBe(false);

@@ -9,6 +9,7 @@ import { prisma } from "@/app/lib/prisma";
 import { isPackageProtectionShopifyLine } from "@/app/utils/matching";
 import { detectShopifyExpress } from "@/lib/stockxAutoCheckout/detectShopifyExpress";
 import { isClearlyNotStockxBuyable } from "@/lib/stockxAutoCheckout/nonStockxBuyable";
+import { loadOwnedStockIndex, ownedStockBlocks } from "@/lib/stockxBuyer/ownedStock";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { BUYER_DIR, readJson, writeJsonAtomic } from "@/lib/stockxBuyer/ledger";
 import { jobKey, shouldRebuyCancelled } from "@/lib/stockxBuyer/policy";
@@ -35,6 +36,7 @@ export type CachedLine = {
   lineItemId: string | null;
   title: string;
   sku: string;
+  gtin?: string | null;
   sizeEU: string;
   express: boolean;
   skip: boolean;
@@ -137,6 +139,7 @@ async function fetchLines(orderName: string): Promise<CachedLine[]> {
       lineItemId: String(line.lineItemId || "") || null,
       title,
       sku,
+      gtin: String(line.gtin || "").trim() || null,
       sizeEU: String(line.sizeEU || line.variantTitle || "")
         .replace(/^EU\s*/i, "")
         .trim(),
@@ -220,6 +223,10 @@ export type BuildOpts = {
 /** Open Shopify lines that need a StockX buy. Oldest first (caller re-orders with Express). */
 export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
   const log = opts.log ?? (() => undefined);
+  const owned = await loadOwnedStockIndex().catch((e: Error) => {
+    log(`shopify owned-stock lookup failed: ${e.message}`);
+    return null;
+  });
   const cache = await readJson<Cache>(LINES_CACHE, {});
   const names = opts.only ? Array.from(new Set([...opts.only].flatMap((n) => [n, n.replace(/^#/, ""), normName(n)]))) : null;
   const orders = await prisma.shopifyOrder.findMany({
@@ -291,6 +298,10 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
     for (const line of lines) {
       if (line.skip) {
         log(`shopify skip ${orderName} line_skip ${line.title.slice(0, 60)}`);
+        continue;
+      }
+      if (owned && ownedStockBlocks(owned, { gtin: line.gtin, sku: line.sku })) {
+        log(`shopify skip ${orderName} local_stock ${line.title.slice(0, 60)}`);
         continue;
       }
       const nb = isClearlyNotStockxBuyable({ title: line.title, sku: line.sku });

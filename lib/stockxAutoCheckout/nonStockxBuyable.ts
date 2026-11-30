@@ -6,10 +6,7 @@
  * map the slug manually.
  */
 import { isNeverBuyStockx, NEVER_BUY_STOCKX_REASON } from "@/lib/stockxAutoCheckout/neverBuyStockx";
-import {
-  isCrocsCollabStockxBuy,
-  isStockxAutoBuyExcluded,
-} from "@/lib/stockxAutoCheckout/precheckAvailability";
+import { isStockxAutoBuyExcluded } from "@/lib/stockxAutoCheckout/precheckAvailability";
 import { isInStockFixedPriceProduct } from "@/shopify/inventory/inStockFixedPrice";
 
 export type NonStockxBuyableLine = {
@@ -74,7 +71,7 @@ export function isClearlyNotStockxBuyable(line: NonStockxBuyableLine): {
   const hay = `${line.title ?? ""} ${line.sku ?? ""}`;
   // Hard never-buy list first: beats the StockX-plausible short-circuit.
   const never = isNeverBuyStockx(line);
-  if (never.blocked) return { notBuyable: true, label: NEVER_BUY_STOCKX_REASON };
+  if (never.blocked) return { notBuyable: true, label: never.label ?? NEVER_BUY_STOCKX_REASON };
   for (const p of MANUAL_GOAT_HOLD) {
     if (p.re.test(hay)) return { notBuyable: true, label: p.label };
   }
@@ -83,8 +80,7 @@ export function isClearlyNotStockxBuyable(line: NonStockxBuyableLine): {
     return { notBuyable: false };
   }
 
-  // Warehouse fixed-price still prices the shop. These collabs are StockX buys.
-  if (!isCrocsCollabStockxBuy(line) && isInStockFixedPriceProduct(line)) {
+  if (isInStockFixedPriceProduct(line)) {
     return { notBuyable: true, label: "in_stock_fixed_price" };
   }
 

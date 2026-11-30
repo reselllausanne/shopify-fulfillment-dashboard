@@ -30,10 +30,20 @@ describe("NEVER_BUY_STOCKX", () => {
     expect(isNeverBuyStockx({}).blocked).toBe(false);
   });
 
+  it("blocks Flash McQueen Crocs by GTIN or title, not other Crocs or Alexander McQueen", () => {
+    expect(isNeverBuyStockx({ gtin: "191448538825" }).label).toBe("flash_mcqueen_crocs");
+    expect(isNeverBuyStockx({ title: "Crocs Lightning McQueen (46, 47)" }).blocked).toBe(true);
+    expect(isNeverBuyStockx({ title: "Crocs Classic Clog Black" }).blocked).toBe(false);
+    expect(isNeverBuyStockx({ title: "Crocs Classic Lined Clog NFL Minnesota Vikings" }).blocked).toBe(
+      false
+    );
+    expect(isNeverBuyStockx({ title: "Alexander McQueen Oversized White Black" }).blocked).toBe(false);
+  });
+
   it("feeds isClearlyNotStockxBuyable (even with a StockX-plausible title) and skips slug-missing", () => {
     const hit = isClearlyNotStockxBuyable({ title: `${TITLE} Jordan Dunk`, sku: "STX_198480965312" });
     expect(hit.notBuyable).toBe(true);
-    expect(hit.label).toBe("never_buy_stockx");
+    expect(hit.label).toBe("nike_varsity_elite_backpack_hm9965");
     expect(isClearlyNotStockxBuyable({ title: TITLE, gtin: "198480965312" }).notBuyable).toBe(true);
     expect(classifySlugMissingOutcome({ title: TITLE, sku: "HM9965-010" })).toBe("skipped");
   });
