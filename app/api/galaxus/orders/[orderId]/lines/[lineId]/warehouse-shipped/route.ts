@@ -1,13 +1,8 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
-import { resolveAppOriginForPartnerJobs } from "@/app/lib/partnerJobOrigin";
-import { requestFeedPush } from "@/galaxus/ops/feedPipeline";
 import { getStxLinkStatusForOrder } from "@/galaxus/stx/purchaseUnits";
 import { galaxusLineWarehouseStockHint } from "@/galaxus/warehouse/lineInventorySource";
-import {
-  deductTheCatalogStockForGalaxusLines,
-  isTheWarehouseGalaxusLine,
-} from "@/galaxus/warehouse/theCatalogStock";
+import { shipWarehouseLinesWithDelr } from "@/galaxus/warehouse/shipLinesWithDelr";
 import {
   buildPhysicalStockByGtinMap,
   resolvePhysicalStockForGtin,
@@ -31,7 +26,7 @@ async function resolveOrder(orderIdOrRef: string) {
   );
 }
 
-/** True if line can be marked shipped: StockX-linked, or THE_/NER_ warehouse stock. */
+/** True if line can be shipped: StockX-linked, or THE_/NER_ warehouse stock. */
 async function isLineReadyToShip(
   order: { id: string; galaxusOrderId: string },
   line: {
@@ -82,8 +77,8 @@ async function isLineReadyToShip(
 }
 
 /**
- * Mark a single order line as shipped in the warehouse (persisted).
- * Only allowed when the line is procurement-linked and not already marked.
+ * Ship a single warehouse line: creates Shipment+ShipmentItem, Swiss Post label, DELR.
+ * The line is marked shipped by DELR success only. Needs procurement link, not already marked.
  */
 export async function POST(
   request: Request,
@@ -136,46 +131,26 @@ export async function POST(
       }
     }
 
-    const updated = await prisma.galaxusOrderLine.update({
-      where: { id: lineId },
-      data: { warehouseMarkedShippedAt: new Date() },
-      select: {
-        id: true,
-        warehouseMarkedShippedAt: true,
-        gtin: true,
-        supplierSku: true,
-        providerKey: true,
-        supplierVariantId: true,
-        quantity: true,
-      },
+    // Never set warehouseMarkedShippedAt here. Shipment + Swiss Post label + DELR run through the
+    // shared pipeline; DELR upload success is what marks the line (and deducts THE_ catalog stock).
+    const result = await shipWarehouseLinesWithDelr({
+      orderDbId: order.id,
+      lineIds: [lineId],
+      actor: { type: "staff" },
     });
 
-    let stockResult: { adjusted: number; details: string[] } | null = null;
-    if (isTheWarehouseGalaxusLine(updated)) {
-      stockResult = await deductTheCatalogStockForGalaxusLines({
-        lines: [{ line: updated, quantity: updated.quantity }],
-      });
-      if (stockResult.adjusted > 0) {
-        const origin = resolveAppOriginForPartnerJobs(new URL(request.url).origin);
-        if (origin) {
-          await requestFeedPush({
-            origin,
-            scope: "full",
-            triggerSource: "admin",
-            runNow: true,
-          });
-        }
-      }
-    }
-
-    return NextResponse.json({
-      ok: true,
-      line: {
-        id: updated.id,
-        warehouseMarkedShippedAt: updated.warehouseMarkedShippedAt?.toISOString() ?? null,
+    return NextResponse.json(
+      {
+        ok: result.ok,
+        status: result.status,
+        error: result.ok ? undefined : result.message,
+        shipmentId: result.shipmentId ?? null,
+        trackingNumber: result.trackingNumber ?? null,
+        labelUrl: result.labelUrl ?? null,
+        delrStatus: result.delrStatus ?? null,
       },
-      stock: stockResult,
-    });
+      { status: result.httpStatus }
+    );
   } catch (error: any) {
     console.error("[GALAXUS][LINE_WAREHOUSE_SHIPPED]", error);
     return NextResponse.json({ ok: false, error: error?.message ?? "Failed" }, { status: 500 });

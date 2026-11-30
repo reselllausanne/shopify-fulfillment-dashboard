@@ -420,8 +420,14 @@ export default function PartnerOrdersPage() {
     setError(null);
     setMarkingGalaxus(true);
     try {
+      const trackingNumber = (window.prompt("Tracking number (required for DELR)") ?? "").trim();
+      if (!trackingNumber) throw new Error("Tracking number required");
+      const carrierFinal = (window.prompt("Carrier (e.g. Swiss Post, DHL)") ?? "").trim();
+      if (!carrierFinal) throw new Error("Carrier required");
       const res = await fetch(`/api/partners/galaxus/orders/${selectedGalaxusOrderId}/mark-shipped`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ trackingNumber, carrierFinal }),
       });
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error ?? "Mark shipped failed");
