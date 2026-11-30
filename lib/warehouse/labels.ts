@@ -92,6 +92,35 @@ function qrRects(text: string, x: number, y: number, sideMm: number): Rect[] {
   return rects;
 }
 
+const stripZeros = (v: string) => (/^\d+$/.test(v) ? String(Number(v)) : v);
+
+/**
+ * Human reading lines for a shelf/rack label ("Secteur A · Rangée 1" / "Rack 1 · Étage 1").
+ * Parsed from the full code (CH01-A-R01-T01-N01), else from the short code (A-01-01-1); leading zeros stripped.
+ * Row is kept: A-01-01-1 and A-02-01-1 must not read the same. Returns [] when not a rack/level
+ * (receiving, cart, zones, free-form codes): the caller falls back to the kind word.
+ */
+export function locationReadingLines(payload: { code: string; shortCode: string; locationKind: string }): string[] {
+  const kind = String(payload.locationKind ?? "").toLowerCase();
+  const isLevel = kind === "niveau" || kind === "level";
+  const isRack = kind === "rack";
+  if (!isLevel && !isRack) return [];
+  let sector: string | undefined;
+  let row: string | undefined;
+  let rack: string | undefined;
+  let level: string | undefined;
+  const c = /-([A-Z0-9]{1,6})-R(\d+)-T(\d+)(?:-N(\d+))?$/i.exec(String(payload.code ?? ""));
+  if (c) [, sector, row, rack, level] = c;
+  else {
+    const sc = /^([A-Z0-9]{1,6})-(\d+)-(\d+)(?:-(\d+))?$/i.exec(String(payload.shortCode ?? "").trim());
+    if (sc) [, sector, row, rack, level] = sc;
+  }
+  if (!sector || !row || !rack) return [];
+  if (isLevel && !level) return [];
+  const head = sanitize(`Secteur ${sector.toUpperCase()} \u00b7 Rang\u00e9e ${stripZeros(row)}`);
+  return isLevel ? [head, sanitize(`Rack ${stripZeros(rack)} \u00b7 \u00c9tage ${stripZeros(level!)}`)] : [head, sanitize(`Rack ${stripZeros(rack)}`)];
+}
+
 export function layoutLabel(payload: LabelPayload, widthMm: number, heightMm: number): LabelLayout {
   const rects: Rect[] = [];
   const texts: Text[] = [];
@@ -156,8 +185,22 @@ export function layoutLabel(payload: LabelPayload, widthMm: number, heightMm: nu
     const short = sanitize(payload.shortCode);
     const shortPt = fitSize(short, true, tw, Math.min(64, (heightMm * 0.5) / MM_PER_PT), 8);
     texts.push({ x: tx, y: pad + shortPt * MM_PER_PT, sizePt: shortPt, text: short, bold: true });
-    const kindPt = Math.max(5, Math.min(9, heightMm * 0.16));
-    texts.push({ x: tx, y: pad + shortPt * MM_PER_PT + kindPt * MM_PER_PT + 1.5, sizePt: kindPt, text: sanitize(payload.locationKind), bold: false });
+    const lines = locationReadingLines(payload);
+    const shortBottom = pad + shortPt * MM_PER_PT;
+    if (lines.length) {
+      // Human reading lines replace the useless "Niveau" word: bold, same size, as big as the column allows (8..14 pt).
+      const longest = lines.reduce((a, b) => (b.length > a.length ? b : a), "");
+      const linePt = fitSize(longest, true, tw, Math.min(14, (heightMm * 0.28) / MM_PER_PT), 8);
+      let y = shortBottom + 1.8;
+      for (const line of lines) {
+        y += linePt * MM_PER_PT;
+        texts.push({ x: tx, y, sizePt: linePt, text: fit(line, linePt, true, tw), bold: true });
+        y += linePt * MM_PER_PT * 0.3;
+      }
+    } else {
+      const kindPt = Math.max(8, Math.min(11, heightMm * 0.2));
+      texts.push({ x: tx, y: shortBottom + kindPt * MM_PER_PT + 1.5, sizePt: kindPt, text: fit(sanitize(payload.locationKind), kindPt, true, tw), bold: true });
+    }
     const codePt = fitSize(payload.code, true, widthMm - 2 * pad, Math.min(11, footer / MM_PER_PT - 1), 4);
     texts.push({ x: pad, y: heightMm - 1.2, sizePt: codePt, text: payload.code, bold: true });
     return { widthMm, heightMm, rects, texts };

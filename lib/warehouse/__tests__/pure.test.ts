@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildLevelCode, buildLevelShortCode, buildUnitLabelCode, classifyScan, isValidGtinChecksum, stripScannerTransport, toCsv, unitShortRef } from "../codes";
 import { parseCsv } from "../imports";
-import { LABEL_PROFILES, layoutLabel, qrMatrix, renderLabelSvg, renderLabelsPdf, type PairLabelPayload } from "../labels";
+import { LABEL_PROFILES, layoutLabel, locationReadingLines, qrMatrix, renderLabelSvg, renderLabelsPdf, type PairLabelPayload } from "../labels";
 import { assertValidOpKey, hashRequest } from "../operations";
 import { computeBreakdown, computeStockxProposal } from "../pricing";
 
@@ -102,6 +102,57 @@ describe("labels (A31–A40)", () => {
     const texts = layout.texts.map((t) => t.text).join(" ");
     expect(texts).toContain("2F6C-1A7E");
     expect(texts).toContain("42.5");
+  });
+
+  describe("location labels (W-43)", () => {
+    const lvl = { kind: "LOCATION" as const, code: "CH01-A-R01-T01-N01", shortCode: "A-01-01-1", locationKind: "Niveau" };
+    const { widthMm, heightMm } = LABEL_PROFILES.LOCATION;
+    const texts = (p: Parameters<typeof layoutLabel>[0]) => layoutLabel(p, widthMm, heightMm).texts;
+
+    it("level: big short code, bold reading lines >= 8 pt, no 'Niveau' word, full code kept, QR unchanged", () => {
+      const l = layoutLabel(lvl, widthMm, heightMm);
+      const t = l.texts;
+      expect(t.map((x) => x.text)).toEqual(["A-01-01-1", "Secteur A \u00b7 Rang\u00e9e 1", "Rack 1 \u00b7 \u00c9tage 1", "CH01-A-R01-T01-N01"]);
+      expect(t[0].sizePt).toBeGreaterThan(20);
+      for (const x of t.slice(1, 3)) {
+        expect(x.bold).toBe(true);
+        expect(x.sizePt).toBeGreaterThanOrEqual(8);
+        expect(x.sizePt).toBeLessThan(t[0].sizePt);
+      }
+      expect(t.some((x) => x.text === "Niveau")).toBe(false);
+      for (const x of t) expect(x.y).toBeLessThanOrEqual(heightMm);
+      // same QR as the code-only layout: encodes the full code
+      expect(l.rects).toEqual(layoutLabel({ ...lvl, shortCode: "ZZ", locationKind: "Niveau" }, widthMm, heightMm).rects);
+      expect(renderLabelsPdf([{ payload: lvl, widthMm, heightMm }]).toString("latin1")).toContain("(Secteur A \\267 Rang\\351e 1)");
+    });
+
+    it("parses leading zeros and falls back to the short code", () => {
+      expect(locationReadingLines({ code: "CH01-B-R12-T03-N10", shortCode: "B-12-03-10", locationKind: "LEVEL" })).toEqual(["Secteur B \u00b7 Rang\u00e9e 12", "Rack 3 \u00b7 \u00c9tage 10"]);
+      expect(locationReadingLines({ code: "LEGACY", shortCode: "C-02-07-4", locationKind: "Niveau" })).toEqual(["Secteur C \u00b7 Rang\u00e9e 2", "Rack 7 \u00b7 \u00c9tage 4"]);
+    });
+
+    it("rack label: sector, row, rack", () => {
+      expect(locationReadingLines({ code: "CH01-A-R01-T02", shortCode: "A-01-02", locationKind: "Rack" })).toEqual(["Secteur A \u00b7 Rang\u00e9e 1", "Rack 2"]);
+    });
+
+    it("non-matching / other kinds fall back to the kind word and never break", () => {
+      expect(locationReadingLines({ code: "X", shortCode: "weird code", locationKind: "Niveau" })).toEqual([]);
+      const t = texts({ kind: "LOCATION", code: "CH01-REC-01", shortCode: "REC-01", locationKind: "R\u00e9ception" });
+      expect(t.map((x) => x.text)).toEqual(["REC-01", "R\u00e9ception", "CH01-REC-01"]);
+      expect(t[1].sizePt).toBeGreaterThanOrEqual(8);
+      const odd = texts({ kind: "LOCATION", code: "CH01-A-R01-T01-N01", shortCode: "level-x", locationKind: "Niveau" });
+      expect(odd[1].text).toBe("Secteur A \u00b7 Rang\u00e9e 1");
+    });
+
+    it("long sector name is truncated, not overflowing", () => {
+      const t = texts({ kind: "LOCATION", code: "CH01-ABCDEF-R01-T01-N01", shortCode: "ABCDEF-01-01-1", locationKind: "Niveau" });
+      const tx = t[1].x;
+      for (const x of t.slice(0, 3)) expect(tx + x.text.length * x.sizePt * 0.6 * (25.4 / 72)).toBeLessThanOrEqual(widthMm + 1);
+    });
+
+    it("PAIR label unchanged by location logic", () => {
+      expect(layoutLabel(payload, 50, 30).texts.some((x) => x.text.includes("Secteur"))).toBe(false);
+    });
   });
 
   it("SVG and PDF render; a reprint is marked; one page per label", () => {
