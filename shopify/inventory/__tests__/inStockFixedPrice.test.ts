@@ -68,7 +68,7 @@ describe("inStockFixedPrice", () => {
     const r = resolveInStockFixedPrice({
       title: "Travis Scott CJ x Audemars Piguet Vintage Tee Black",
     });
-    expect(r?.costChf).toBe(40);
+    expect(r?.costChf).toBe(41);
     expect(r?.sellChf).toBe(89);
     expect(r?.expressChf).toBe(109);
   });
@@ -155,5 +155,23 @@ describe("inStockFixedPrice", () => {
     for (const sku of ["CU4495-063-XL", "FB8002-063-2XL", "FB7921-063-XXXL", "281c30b7-d092-4607-a39d-37d27b5a3ac9-XS"]) {
       expect(resolveInStockFixedPrice({ sku }), sku).toBeNull();
     }
+  });
+
+  it("resolves Arc'teryx Eden/Black + Arctic Silk/Rune beanies at 52 all-in (productId or GTIN)", () => {
+    expect(resolveInStockFixedPrice({ productId: "15233996095874" })?.costChf).toBe(52);
+    expect(resolveInStockFixedPrice({ productId: "15240946155906" })?.costChf).toBe(52);
+    expect(resolveInStockFixedPrice({ gtin: "623555527589" })?.costChf).toBe(52);
+    expect(resolveInStockFixedPrice({ gtin: "623555572947" })?.costChf).toBe(52);
+    // Other Bird Head colorways are dropship: no fixed cost.
+    expect(resolveInStockFixedPrice({ gtin: "623555000000" })).toBeNull();
+  });
+
+  it("resolves Nike Tech grey windrunner + joggers at 49 all-in (SKU or GTIN)", () => {
+    expect(resolveInStockFixedPrice({ sku: "CU4495-063-M" })?.costChf).toBe(49);
+    expect(
+      resolveInStockFixedPrice({ sku: "281c30b7-d092-4607-a39d-37d27b5a3ac9-S" })?.costChf
+    ).toBe(49);
+    expect(resolveInStockFixedPrice({ gtin: "196607415078" })?.costChf).toBe(49);
+    expect(resolveInStockFixedPrice({ gtin: "196607413258" })?.costChf).toBe(49);
   });
 });

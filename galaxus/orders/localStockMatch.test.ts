@@ -39,11 +39,43 @@ describe("resolveGalaxusLocalStockCostChf", () => {
     expect(r?.costChf).toBeUndefined();
   });
 
-  it("returns Audemars x Travis tee hard COGS 40", () => {
+  it("returns Audemars x Travis tee hard COGS 41", () => {
     const r = resolveGalaxusLocalStockCostChf({
       productName: "Travis Scott x Audemars Piguet Vintage Tee Black",
     });
-    expect(r?.costChf).toBe(40);
+    expect(r?.costChf).toBe(41);
+  });
+
+  it("returns Arc'teryx Eden/Black + Arctic Silk/Rune beanie hard COGS 52 (43 + 9 shipping) by GTIN", () => {
+    expect(
+      resolveGalaxusLocalStockCostChf({
+        productName: "Arc'teryx Bird Head (One size)",
+        gtin: "623555527589",
+      })?.costChf,
+    ).toBe(52);
+    expect(
+      resolveGalaxusLocalStockCostChf({
+        productName: "Arc'teryx Bird Head Toque (One size)",
+        gtin: "623555572947",
+      })?.costChf,
+    ).toBe(52);
+    expect(
+      resolveGalaxusLocalStockCostChf({
+        productName: "Arc'teryx Bird Head Toque (One size)",
+        gtin: "623555000000",
+      }),
+    ).toBeNull();
+  });
+
+  it("returns Nike Tech grey windrunner + joggers hard COGS 49", () => {
+    expect(
+      resolveGalaxusLocalStockCostChf({ supplierSku: "CU4495-063-M" })?.costChf,
+    ).toBe(49);
+    expect(
+      resolveGalaxusLocalStockCostChf({
+        supplierSku: "281c30b7-d092-4607-a39d-37d27b5a3ac9-L",
+      })?.costChf,
+    ).toBe(49);
   });
 
   it("returns Supreme boxers hard COGS 20", () => {
@@ -63,6 +95,26 @@ describe("shouldAutoLocalStockMatch", () => {
     });
     expect(d.ok).toBe(true);
     expect(d.costChf).toBe(42);
+  });
+
+  it("beanie GTIN with live stock links LOCAL_STOCK at 52", () => {
+    const d = shouldAutoLocalStockMatch({
+      productName: "Arc'teryx Bird Head (One size)",
+      gtin: "623555527589",
+      physicalStock: { qty: 9, locationName: "Warehouse Bussigny" },
+    });
+    expect(d.ok).toBe(true);
+    expect(d.costChf).toBe(52);
+    expect(d.reason).toBe("LOCAL_PHYSICAL_STOCK");
+  });
+
+  it("beanie GTIN with no stock is NOT forced to LOCAL_STOCK (StockX buy stays possible)", () => {
+    const d = shouldAutoLocalStockMatch({
+      productName: "Arc'teryx Bird Head (One size)",
+      gtin: "623555527589",
+      physicalStock: { qty: 0 },
+    });
+    expect(d.ok).toBe(false);
   });
 
   it("auto-links generic STX line when physical stock > 0 at cost 0", () => {
