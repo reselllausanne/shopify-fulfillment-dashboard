@@ -6,7 +6,10 @@
  * map the slug manually.
  */
 import { isNeverBuyStockx, NEVER_BUY_STOCKX_REASON } from "@/lib/stockxAutoCheckout/neverBuyStockx";
-import { isStockxAutoBuyExcluded } from "@/lib/stockxAutoCheckout/precheckAvailability";
+import {
+  isCrocsCollabStockxBuy,
+  isStockxAutoBuyExcluded,
+} from "@/lib/stockxAutoCheckout/precheckAvailability";
 import { isInStockFixedPriceProduct } from "@/shopify/inventory/inStockFixedPrice";
 
 export type NonStockxBuyableLine = {
@@ -80,7 +83,8 @@ export function isClearlyNotStockxBuyable(line: NonStockxBuyableLine): {
     return { notBuyable: false };
   }
 
-  if (isInStockFixedPriceProduct(line)) {
+  // Warehouse fixed-price still prices the shop. These collabs are StockX buys.
+  if (!isCrocsCollabStockxBuy(line) && isInStockFixedPriceProduct(line)) {
     return { notBuyable: true, label: "in_stock_fixed_price" };
   }
 

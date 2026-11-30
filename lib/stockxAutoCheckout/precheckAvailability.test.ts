@@ -158,6 +158,21 @@ describe("evaluatePrecheck", () => {
     expect(isStockxAutoBuyExcluded({ title: "BAPE Shark Full Zip Hoodie" }).excluded).toBe(true);
     expect(isStockxAutoBuyExcluded({ title: "Crocs Classic Clog Black" }).excluded).toBe(true);
     expect(isStockxAutoBuyExcluded({ title: "Nike Dunk Low Panda" }).excluded).toBe(false);
+    expect(
+      isStockxAutoBuyExcluded({ title: "Crocs Classic Clog Lightning McQueen (42)" }).excluded
+    ).toBe(false);
+    expect(
+      isStockxAutoBuyExcluded({ title: "Crocs Classic Clog South Park The Boys (38)" }).excluded
+    ).toBe(false);
+    expect(isStockxAutoBuyExcluded({ title: "Crocs Mattel Pink Barbie Cls Clg (40)" }).excluded).toBe(
+      false
+    );
+    expect(
+      isStockxAutoBuyExcluded({ title: "Crocs Classic Lined Clog NFL Minnesota Vikings" }).excluded
+    ).toBe(true);
+    expect(
+      isStockxAutoBuyExcluded({ title: "Alexander McQueen Oversized White Black" }).excluded
+    ).toBe(false);
   });
 
   it("sellChf 0 → cannot make margin → too_expensive", () => {

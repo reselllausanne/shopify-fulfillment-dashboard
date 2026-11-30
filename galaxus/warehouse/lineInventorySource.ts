@@ -1,6 +1,10 @@
 import { resolveGalaxusBuySourceOverride } from "@/galaxus/warehouse/buySourceOverride";
 
-/** Money Kickz / Bussigny Crocs Lightning McQueen GTINs — never StockX auto-buy. */
+/**
+ * Crocs Lightning McQueen GTINs. Still not an auto-link / warehouse reserve
+ * (isGalaxusStxSupplierLine stays false). Direct-delivery STX_ lines are
+ * bought on StockX via isCrocsMcQueenStxPurchase.
+ */
 const CROCS_LIGHTNING_MCQUEEN_GTINS = new Set([
   "191448430891",
   "191448430907",
@@ -15,7 +19,7 @@ function digitsNoLeadingZeros(raw: string | null | undefined): string {
   return digits.replace(/^0+/, "") || "";
 }
 
-/** Crocs Lightning McQueen — warehouse/MK bulk. Do not reserve or auto-link StockX. */
+/** Crocs Lightning McQueen. Do not reserve or auto-link; purchase uses isCrocsMcQueenStxPurchase. */
 export function isCrocsLightningMcQueenLine(line: {
   productName?: string | null;
   description?: string | null;
@@ -32,6 +36,23 @@ export function isCrocsLightningMcQueenLine(line: {
   }
   const title = `${line.productName ?? ""} ${line.description ?? ""}`;
   return /lightning\s*mcqueen/i.test(title) && /crocs/i.test(title);
+}
+
+/** STX_-listed Lightning McQueen: the buyer may purchase it. Auto-link stays off. */
+export function isCrocsMcQueenStxPurchase(line: {
+  productName?: string | null;
+  description?: string | null;
+  gtin?: string | null;
+  providerKey?: string | null;
+  supplierSku?: string | null;
+  supplierPid?: string | null;
+  supplierVariantId?: string | null;
+}): boolean {
+  if (!isCrocsLightningMcQueenLine(line)) return false;
+  const hay = [line.providerKey, line.supplierPid, line.supplierSku, line.supplierVariantId]
+    .map((v) => String(v ?? "").toUpperCase())
+    .join(" ");
+  return hay.includes("STX_");
 }
 
 /** True when the Galaxus line is the StockX (STX) supplier channel (vs TRM/GLD, etc.). */

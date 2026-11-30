@@ -34,6 +34,24 @@ describe("classifySlugMissingOutcome", () => {
   it("excluded brands skip even without pattern match", () => {
     expect(classifySlugMissingOutcome({ title: "BAPE Shark Full Zip Hoodie" })).toBe("skipped");
     expect(classifySlugMissingOutcome({ title: "Crocs Classic Clog Black" })).toBe("skipped");
+    expect(classifySlugMissingOutcome({ title: "Crocs Classic Lined Clog NFL Minnesota Vikings" })).toBe(
+      "skipped"
+    );
+  });
+
+  it("Crocs Lightning McQueen, South Park and Barbie clogs stay buyable", () => {
+    expect(isClearlyNotStockxBuyable({ title: "Crocs Lightning McQueen (42, 43)" }).notBuyable).toBe(
+      false
+    );
+    expect(
+      isClearlyNotStockxBuyable({ title: "Crocs Classic Clog South Park The Boys (38)" }).notBuyable
+    ).toBe(false);
+    expect(
+      isClearlyNotStockxBuyable({ title: "Crocs Mattel Pink Barbie Cls Clg (40)" }).notBuyable
+    ).toBe(false);
+    expect(
+      isClearlyNotStockxBuyable({ title: "Alexander McQueen Sprint Runner White Black" }).notBuyable
+    ).toBe(false);
   });
 
   it("unknown apparel without strong denylist stays needs_human", () => {
