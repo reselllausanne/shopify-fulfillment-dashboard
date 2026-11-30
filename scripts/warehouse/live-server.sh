@@ -43,6 +43,7 @@ for k in BARCODES_GG_API_KEY KICKDB_API_KEY SERPAPI_KEY ACCESS_TOKEN_SHOPIFY; do
   if [ -n "${!k:-}" ]; then echo "recherche en ligne : $k présent"; else echo "recherche en ligne : $k absent"; fi
 done
 export NEXT_TELEMETRY_DISABLED=1
+export NEXT_DIST_DIR=".next-live"  # own build dir: a `next dev` on this checkout rewrites .next and kills the build
 case "$MODE" in
   build) exec npx next build ;;
   start) exec npx next start -p "$PORT" ;;

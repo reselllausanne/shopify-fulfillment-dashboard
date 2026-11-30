@@ -1,5 +1,7 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  // Local live server (scripts/warehouse/live-server.sh) builds into its own dir so a `next dev` on the same checkout cannot wipe it.
+  ...(process.env.NEXT_DIST_DIR ? { distDir: process.env.NEXT_DIST_DIR } : {}),
   // Prisma must stay external: Turbopack bundling the query engine causes
   // intermittent "Response from the Engine was empty" crashes in `next dev`.
   // Patchright (StockX stealth browser) must stay external: webpack cannot bundle
