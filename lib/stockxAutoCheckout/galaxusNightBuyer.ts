@@ -238,17 +238,18 @@ export async function buildNightQueue(opts: {
         'AND (o."orderDate" < $2 OR o."galaxusOrderId" = ANY(string_to_array($3, \',\')))'
       )
     : QUEUE_SQL;
-  const rows = await prisma.$queryRawUnsafe<
-    Array<{
-      galaxusOrderId: string;
-      orderDate: Date;
-      lineId: string;
-      lineNumber: number;
-      gtin: string | null;
-      productName: string;
-      qty: number | bigint;
-    }>
-  >(...(include.length ? [sql, opts.since, until, include.join(",")] : [QUEUE_SQL, opts.since, until]));
+  type QueueRow = {
+    galaxusOrderId: string;
+    orderDate: Date;
+    lineId: string;
+    lineNumber: number;
+    gtin: string | null;
+    productName: string;
+    qty: number | bigint;
+  };
+  const rows = include.length
+    ? await prisma.$queryRawUnsafe<QueueRow[]>(sql, opts.since, until, include.join(","))
+    : await prisma.$queryRawUnsafe<QueueRow[]>(QUEUE_SQL, opts.since, until);
   const lineIds = rows.map((r) => r.lineId);
   if (!lineIds.length) return [];
   const [matches, externals] = await Promise.all([
