@@ -131,6 +131,32 @@ export function stockxSizeQueryFromKickdbLabel(raw: string | null | undefined): 
   return null;
 }
 
+/**
+ * No wearable size: empty, OS, One Size, or KickDB's bare "US" placeholder.
+ * A real size ("US 10", "S", "42.5") is not this.
+ */
+export function isStockxOneSizeToken(raw: string | null | undefined): boolean {
+  const t = String(raw ?? "").trim();
+  if (!t) return true;
+  if (/^US$/i.test(t)) return true;
+  const bare = t.replace(/^EU\s*/i, "").trim();
+  return /^(os|o\/s|one[\s-]*size|onesize|taille\s*unique)$/i.test(bare);
+}
+
+/** /buy/?size= value. Null omits the param so a one-size page is not sent ?size=OS. */
+export function stockxCheckoutSizeToken(
+  sizeUS: string | null | undefined,
+  sizeEU: string | null | undefined
+): string | null {
+  const us = String(sizeUS ?? "").trim();
+  if (us && !isStockxOneSizeToken(us)) return us;
+  const eu = String(sizeEU ?? "")
+    .replace(/^EU\s*/i, "")
+    .trim();
+  if (eu && !isStockxOneSizeToken(eu)) return eu;
+  return null;
+}
+
 export function buildStockxBuyUrl(slug: string, sizeUS?: string | null): string {
   const base = `https://stockx.com/fr-fr/${slug.replace(/^\/+/, "")}`;
   if (!sizeUS) return base;
