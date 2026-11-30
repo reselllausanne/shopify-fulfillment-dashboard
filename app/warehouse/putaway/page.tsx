@@ -291,6 +291,9 @@ function PutawayInner() {
         locationId: locationId || undefined,
       });
       setFull(null);
+      // The other pairs that held a place on this level are proposed elsewhere right away.
+      if (scope) await propose(scope);
+      else if (siteId) await whPost("putaway/propose", { siteId }).catch(() => undefined);
       const fresh = await whGet<Queue>("putaway", { siteId, limit: 500 });
       queue.setData(fresh);
       setHeld({ unit, task: fresh.tasks.find((t) => t.unit.id === unit.id) ?? null });
