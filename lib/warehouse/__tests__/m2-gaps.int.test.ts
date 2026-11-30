@@ -418,7 +418,8 @@ d("M2 — putaway (A35, A36, A37)", () => {
     const replay = await putaway.reportLevelFull(w.db, { opKey: key, locationId: fullId, note: "Rayon déjà plein de cartons" }, w.ctx);
     expect(replay.exceptionId).toBe(reported.exceptionId);
     const level = await locations.getLocation(w.db, fullId);
-    expect(level.status).toBe("BLOCKED");
+    expect(level.status).toBe("ACTIVE");
+    expect(level.manuallyFull).toBe(true);
     expect(level.reservedCount).toBe(0);
     expect((await exceptions.listExceptions(w.db, { siteId: w.site.id, status: "OPEN" })).openByType.LEVEL_FULL).toBe(1);
 

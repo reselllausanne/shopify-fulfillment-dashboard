@@ -88,16 +88,17 @@ export async function setSiteStatus(db: WarehouseDb, siteId: string, status: "AC
 
 // ───────────────────────────── Locations ─────────────────────────────
 
-type LocationDbRow = Omit<LocationSummary, "freeCount">;
+type LocationDbRow = Omit<LocationSummary, "freeCount" | "fullSetAt"> & { fullSetAt: Date | string | null };
 
 const LOCATION_COLUMNS = Prisma.sql`
   l."id", l."siteId", s."code" AS "siteCode", l."code", l."shortCode", l."kind", l."holdsUnits",
   l."sector", l."rowNo", l."rackNo", l."levelNo", l."walkSequence", l."capacity", l."sizeProfile",
-  l."status", l."statusReason", l."occupiedCount", l."reservedCount"`;
+  l."status", l."statusReason", l."manuallyFull", l."fullSetAt", l."fullReason", l."occupiedCount", l."reservedCount"`;
 
 export function toLocationSummary(row: LocationDbRow): LocationSummary {
   return {
     ...row,
+    fullSetAt: row.fullSetAt ? new Date(row.fullSetAt).toISOString() : null,
     freeCount: row.capacity === null ? null : Math.max(0, row.capacity - row.occupiedCount - row.reservedCount),
   };
 }
@@ -439,6 +440,21 @@ export async function updateLocation(
   return getLocation(db, locationId);
 }
 
+/** Set the capacity of several levels at once (a rack, a row). All-or-nothing, same rule as one level. */
+export async function setLevelsCapacity(db: WarehouseDb, input: { ids: string[]; capacity: number | null }): Promise<{ updated: number }> {
+  assertWritesEnabled();
+  const ids = [...new Set((input.ids ?? []).map(String))];
+  if (ids.length === 0) throw invalid("Aucun niveau choisi.");
+  if (ids.length > 500) throw invalid("500 niveaux au plus par action.");
+  if (input.capacity !== null && (!Number.isInteger(input.capacity) || input.capacity < 0 || input.capacity > 10_000)) throw invalid("Capacité : entier positif ou vide.");
+  return withTx(db, async (tx) => {
+    const n = await tx.$executeRaw(Prisma.sql`
+      UPDATE "WarehouseLocation" SET "capacity" = ${input.capacity}, "updatedAt" = now()
+      WHERE "id" IN (${Prisma.join(ids)}) AND "holdsUnits" = true AND "status" <> 'RETIRED'`);
+    return { updated: Number(n) };
+  });
+}
+
 /**
  * Rename a level. The old scannable code stays as an alias of the same location forever
  * (never reused for another destination); pair QR codes are unaffected.
@@ -627,7 +643,7 @@ export async function listLocations(
     where.push(Prisma.sql`(l."code" LIKE ${q} OR upper(l."shortCode") LIKE ${q})`);
   }
   if (input.onlyFree) {
-    where.push(Prisma.sql`(l."capacity" IS NULL OR l."occupiedCount" + l."reservedCount" < l."capacity")`);
+    where.push(Prisma.sql`(l."capacity" IS NULL OR l."occupiedCount" + l."reservedCount" < l."capacity") AND l."manuallyFull" = false`);
   }
   if (input.cursor) {
     const idx = input.cursor.indexOf(":");

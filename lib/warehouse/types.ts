@@ -194,6 +194,10 @@ export type LocationSummary = {
   sizeProfile: string;
   status: LocationStatus;
   statusReason: string | null;
+  /** W-49: marked full by hand; cleared automatically when a pair leaves the level. */
+  manuallyFull: boolean;
+  fullSetAt: string | null;
+  fullReason: string | null;
   occupiedCount: number;
   reservedCount: number;
   /** capacity - occupied - reserved, null when unbounded. */

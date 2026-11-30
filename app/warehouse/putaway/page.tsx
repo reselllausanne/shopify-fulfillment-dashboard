@@ -19,8 +19,8 @@ type Queue = { tasks: PutawayTaskView[]; counts: { total: number; reserved: numb
 type Scope = { kind: "site" } | { kind: "batch"; id: string; label: string } | { kind: "cart"; id: string; label: string };
 type Mode = "putaway" | "move";
 type Held = { unit: UnitSummary; task: PutawayTaskView | null };
-type ConfirmFlags = { acceptMismatch?: boolean; acceptProfileMismatch?: boolean };
-type Mismatch = { opKey: string; unit: UnitSummary; location: LocationSummary; message: string; plannedShortCode: string | null; flags: ConfirmFlags; kind: "destination" | "profile" };
+type ConfirmFlags = { acceptMismatch?: boolean; acceptProfileMismatch?: boolean; acceptManualFull?: boolean };
+type Mismatch = { opKey: string; unit: UnitSummary; location: LocationSummary; message: string; plannedShortCode: string | null; flags: ConfirmFlags; kind: "destination" | "profile" | "manualFull" };
 type Full = { unit: UnitSummary; location: LocationSummary; message: string; opKey: string };
 
 const HOLD_LABELS: Record<string, string> = {
@@ -175,7 +175,7 @@ function PutawayInner() {
         }
         const r = await gesture.send(
           `units/${h.unit.id}/relocate`,
-          { toLocationId: location.id, reason: moveReason.trim() || null, force: opts.force ? true : undefined, acceptProfileMismatch: flags.acceptProfileMismatch ? true : undefined, expectedVersion: h.unit.version },
+          { toLocationId: location.id, reason: moveReason.trim() || null, force: opts.force ? true : undefined, acceptProfileMismatch: flags.acceptProfileMismatch ? true : undefined, acceptManualFull: flags.acceptManualFull ? true : undefined, expectedVersion: h.unit.version },
           `Déplacement de ${h.unit.shortRef} vers ${location.shortCode}`,
           { prefix: "mov", opKey: opts.opKey }
         );
@@ -184,7 +184,7 @@ function PutawayInner() {
       }
       const r = await gesture.send(
         "putaway/confirm",
-        { unitId: h.unit.id, locationId: location.id, acceptMismatch: flags.acceptMismatch ? true : undefined, acceptProfileMismatch: flags.acceptProfileMismatch ? true : undefined },
+        { unitId: h.unit.id, locationId: location.id, acceptMismatch: flags.acceptMismatch ? true : undefined, acceptProfileMismatch: flags.acceptProfileMismatch ? true : undefined, acceptManualFull: flags.acceptManualFull ? true : undefined },
         `Rangement de ${h.unit.shortRef} en ${location.shortCode}`,
         { prefix: "put", opKey: opts.opKey }
       );
@@ -199,6 +199,12 @@ function PutawayInner() {
       if (err.code === "SIZE_PROFILE_MISMATCH" && !flags.acceptProfileMismatch) {
         // Box format and level format differ: same key, resent with the explicit confirmation.
         setMismatch({ opKey: opts.opKey, unit: h.unit, location, message: err.message, plannedShortCode: null, flags, kind: "profile" });
+        flow.notify("warn", err.message);
+        return;
+      }
+      if (err.code === "LEVEL_FULL" && err.details?.confirm === "acceptManualFull" && !flags.acceptManualFull) {
+        // Level marked full by hand: same key, resent with the explicit confirmation.
+        setMismatch({ opKey: opts.opKey, unit: h.unit, location, message: err.message, plannedShortCode: null, flags, kind: "manualFull" });
         flow.notify("warn", err.message);
         return;
       }
@@ -276,16 +282,21 @@ function PutawayInner() {
       else flow.notify("ok", `Nouvelle place : ${r.proposedLocationShortCode}. Scannez ce niveau.`);
     });
 
-  const reportFull = (f: Full) =>
+  /** « Pas de place ici »: mark the level full (it frees itself when a pair leaves) and propose the next one, in one operation. */
+  const noRoom = (unit: UnitSummary, locationId: string | null) =>
     flow.run(async () => {
-      const r = await whPost<{ locationCode: string; releasedReservations: number }>("putaway/level-full", { opKey: newOpKey("lvf"), locationId: f.location.id, note: null });
+      const r = await whPost<{ fullLocationCode: string | null; proposedLocationShortCode: string | null; noSlot: boolean }>("putaway/no-room", {
+        opKey: newOpKey("nor"),
+        unitId: unit.id,
+        locationId: locationId || undefined,
+      });
       setFull(null);
-      if (scope) await propose(scope);
-      else if (siteId) await whPost("putaway/propose", { siteId, unitIds: [f.unit.id] }).catch(() => undefined);
       const fresh = await whGet<Queue>("putaway", { siteId, limit: 500 });
-      setHeld({ unit: f.unit, task: fresh.tasks.find((t) => t.unit.id === f.unit.id) ?? null });
+      queue.setData(fresh);
+      setHeld({ unit, task: fresh.tasks.find((t) => t.unit.id === unit.id) ?? null });
       await queue.reload();
-      flow.notify("warn", `${r.locationCode} signalé plein et bloqué. ${r.releasedReservations} place(s) réservée(s) libérée(s).`, "Un écart est ouvert pour revoir la capacité. Suivez la nouvelle place proposée.");
+      if (r.noSlot || !r.proposedLocationShortCode) flow.notify("warn", `${r.fullLocationCode ?? "Niveau"} marqué plein. Aucune autre place libre : scannez le niveau où vous posez la paire.`, "Le niveau se libère tout seul dès qu'une paire en sort.");
+      else flow.notify("ok", `${r.fullLocationCode ?? "Niveau"} marqué plein. Nouvelle place : ${r.proposedLocationShortCode}. Scannez ce niveau.`, "Le niveau se libère tout seul dès qu'une paire en sort.");
     });
 
   // ----- render -----
@@ -482,9 +493,14 @@ function PutawayInner() {
                 </div>
               ) : null}
               <div className="mt-4 flex flex-wrap gap-2">
+                {mode === "putaway" && held.task?.proposedLocationId ? (
+                  <Btn variant="warn" busy={flow.busy} disabled={readOnly} onClick={() => void noRoom(held.unit, held.task?.proposedLocationId ?? null)} title="Marque ce niveau plein et propose le suivant. Il se libère tout seul dès qu'une paire en sort.">
+                    Pas de place ici
+                  </Btn>
+                ) : null}
                 {mode === "putaway" && held.task ? (
                   <Btn disabled={flow.busy || readOnly} onClick={() => setFull({ unit: held.unit, location: { shortCode: held.task?.proposedLocationShortCode ?? "", code: held.task?.proposedLocationCode ?? "", id: held.task?.proposedLocationId ?? "" } as LocationSummary, message: "", opKey: "" })}>
-                    Cette place ne convient pas
+                    Autre place…
                   </Btn>
                 ) : null}
                 <Btn
@@ -597,7 +613,7 @@ function PutawayInner() {
                 flow.notify("info", "Rangement non enregistré : la paire est toujours à ranger.");
               }}
             >
-              {mismatch?.kind === "profile" ? "Non, je choisis un autre niveau" : `Non, je vais en ${mismatch?.plannedShortCode ?? "place prévue"}`}
+              {mismatch?.kind === "profile" || mismatch?.kind === "manualFull" ? "Non, je choisis un autre niveau" : `Non, je vais en ${mismatch?.plannedShortCode ?? "place prévue"}`}
             </Btn>
             <Btn
               variant="warn"
@@ -605,7 +621,7 @@ function PutawayInner() {
               busy={flow.busy}
               onClick={() => {
                 const m = mismatch;
-                if (m && held) void flow.run(() => confirmAt(held, m.location, { opKey: m.opKey, flags: { ...m.flags, ...(m.kind === "profile" ? { acceptProfileMismatch: true } : { acceptMismatch: true }) } }));
+                if (m && held) void flow.run(() => confirmAt(held, m.location, { opKey: m.opKey, flags: { ...m.flags, ...(m.kind === "profile" ? { acceptProfileMismatch: true } : m.kind === "manualFull" ? { acceptManualFull: true } : { acceptMismatch: true }) } }));
               }}
             >
               Ranger en {mismatch?.location.shortCode}
@@ -614,7 +630,7 @@ function PutawayInner() {
         }
       >
         <p className="text-base text-slate-800 dark:text-slate-100">{mismatch?.message}</p>
-        <div className={mismatch?.kind === "profile" ? "hidden" : "mt-4 grid grid-cols-2 gap-3 text-center"}>
+        <div className={mismatch?.kind === "profile" || mismatch?.kind === "manualFull" ? "hidden" : "mt-4 grid grid-cols-2 gap-3 text-center"}>
           <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
             <div className="text-xs text-slate-500 dark:text-slate-400">Prévu</div>
             <div className="font-mono text-3xl font-bold text-slate-900 dark:text-slate-100">{mismatch?.plannedShortCode ?? "—"}</div>
@@ -651,10 +667,10 @@ function PutawayInner() {
             {full.location.id && (full.location.kind === "LEVEL" || !full.location.kind) ? (
               <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
                 <p className="text-sm text-slate-600 dark:text-slate-300">
-                  Si <span className="font-mono font-semibold">{full.location.shortCode}</span> est physiquement plein : il sera bloqué pour les prochains rangements et un écart sera ouvert pour revoir sa capacité.
+                  Si <span className="font-mono font-semibold">{full.location.shortCode}</span> est physiquement plein : il ne sera plus proposé. Il se libère tout seul dès qu'une paire en sort.
                 </p>
-                <Btn variant="warn" size="lg" className="mt-3 w-full" busy={flow.busy} onClick={() => void reportFull(full)}>
-                  Signaler niveau plein
+                <Btn variant="warn" size="lg" className="mt-3 w-full" busy={flow.busy} onClick={() => void noRoom(full.unit, full.location.id)}>
+                  Pas de place ici
                 </Btn>
               </div>
             ) : null}

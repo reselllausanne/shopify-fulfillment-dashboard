@@ -82,13 +82,13 @@ async function reserveSlotTx(
     : Prisma.empty;
   const free = Prisma.sql`
     l."siteId" = ${input.siteId} AND l."holdsUnits" = true AND l."status" = 'ACTIVE' AND l."kind" = 'LEVEL'
-    AND l."capacity" IS NOT NULL AND l."occupiedCount" + l."reservedCount" < l."capacity"
+    AND l."capacity" IS NOT NULL AND l."occupiedCount" + l."reservedCount" < l."capacity" AND l."manuallyFull" = false
     AND l."sizeProfile" IN (${input.sizeProfile}, 'ANY') ${exclude}`;
   const reserve = async (candidate: Prisma.Sql, skipLocked: boolean) =>
     tx.$queryRaw<Slot[]>(Prisma.sql`
       UPDATE "WarehouseLocation" SET "reservedCount" = "reservedCount" + 1, "updatedAt" = now()
       WHERE "id" = (${candidate} FOR UPDATE OF l ${skipLocked ? Prisma.sql`SKIP LOCKED` : Prisma.empty})
-        AND "status" = 'ACTIVE' AND "occupiedCount" + "reservedCount" < "capacity"
+        AND "status" = 'ACTIVE' AND "manuallyFull" = false AND "occupiedCount" + "reservedCount" < "capacity"
       RETURNING "id", "code", "shortCode"`);
 
   const sameItem = Prisma.sql`
@@ -349,7 +349,7 @@ export type ConfirmPutawayResult = {
  */
 export async function confirmPutaway(
   db: WarehouseDb,
-  input: { opKey: string; unitId: string; locationId: string; acceptMismatch?: boolean; acceptProfileMismatch?: boolean; expectedVersion?: number | null; note?: string | null },
+  input: { opKey: string; unitId: string; locationId: string; acceptMismatch?: boolean; acceptProfileMismatch?: boolean; acceptManualFull?: boolean; expectedVersion?: number | null; note?: string | null },
   ctx: ActorContext
 ): Promise<OperationResult<ConfirmPutawayResult>> {
   return runOperation(db, { opKey: input.opKey, kind: "PUTAWAY_CONFIRM", request: input, ctx }, async (tx) => {
@@ -401,7 +401,7 @@ export async function confirmPutaway(
       deviated = true;
     }
 
-    await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: loc.id, consumeReservation: consume });
+    await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: loc.id, consumeReservation: consume, acceptManualFull: input.acceptManualFull });
     if (task) {
       await tx.$executeRaw(Prisma.sql`
         UPDATE "WarehousePutawayTask"
@@ -456,7 +456,7 @@ export type RelocateResult = { result: "MOVED" | "ALREADY_THERE"; unit: UnitSumm
  */
 export async function relocateUnit(
   db: WarehouseDb,
-  input: { opKey: string; unitId: string; toLocationId: string; reason?: string | null; force?: boolean; acceptProfileMismatch?: boolean; expectedVersion?: number | null; note?: string | null },
+  input: { opKey: string; unitId: string; toLocationId: string; reason?: string | null; force?: boolean; acceptProfileMismatch?: boolean; acceptManualFull?: boolean; expectedVersion?: number | null; note?: string | null },
   ctx: ActorContext
 ): Promise<OperationResult<RelocateResult>> {
   return runOperation(db, { opKey: input.opKey, kind: "UNIT_RELOCATE", request: input, ctx }, async (tx) => {
@@ -487,7 +487,7 @@ export async function relocateUnit(
     let taskId: string | null = null;
     if (!temporary) await releaseActiveTaskTx(tx, unit.id, isStorageKind(loc.kind) ? "MANUAL_MOVE" : `MOVED_TO_${loc.kind}`);
 
-    const { overCapacity } = await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: loc.id, force: Boolean(input.force) });
+    const { overCapacity } = await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: loc.id, force: Boolean(input.force), acceptManualFull: input.acceptManualFull });
     const quarantine = loc.kind === "QUARANTINE";
     await applyUnitChangeTx(
       tx,
@@ -556,10 +556,109 @@ export async function cancelPutawayTask(
   });
 }
 
+type FullLevelRow = { id: string; siteId: string; code: string; shortCode: string; kind: string; status: string; manuallyFull: boolean; capacity: number | null; occupiedCount: number; reservedCount: number };
+
+async function lockFullLevelTx(tx: WarehouseTx, locationId: string): Promise<FullLevelRow> {
+  const rows = await tx.$queryRaw<FullLevelRow[]>(
+    Prisma.sql`SELECT "id", "siteId", "code", "shortCode", "kind", "status", "manuallyFull", "capacity", "occupiedCount", "reservedCount" FROM "WarehouseLocation" WHERE "id" = ${locationId} FOR UPDATE`
+  );
+  const loc = rows[0];
+  if (!loc) throw notFound("Emplacement");
+  if (loc.kind !== "LEVEL") throw conflict("WRONG_CODE_TYPE", "Seul un niveau de rayonnage peut être marqué plein.");
+  if (loc.status === "RETIRED") throw conflict("LOCATION_NOT_USABLE", `${loc.code} est retiré.`);
+  return loc;
+}
+
 /**
- * "Emplacement plein" raised at the shelf (A36): the level is blocked for new assignments, the
- * places reserved on it are released (their tasks go back to PENDING and get re-proposed), and
- * a discrepancy is opened so capacity is reviewed. Pairs already there are not touched.
+ * W-49 — mark a level full by hand (nothing more fits on the shelf). It is never proposed again,
+ * the places reserved on it are given back (their tasks go back to PENDING and are re-proposed).
+ * Pairs already there stay. The mark clears itself when a pair leaves the level (moveOccupancyTx),
+ * or by hand (`setLevelFullTx(…, false)`). Different from BLOCKED (shelf unusable).
+ */
+async function setLevelFullTx(tx: WarehouseTx, loc: FullLevelRow, full: boolean, reason: string | null): Promise<number> {
+  if (!full) {
+    await tx.$executeRaw(Prisma.sql`
+      UPDATE "WarehouseLocation" SET "manuallyFull" = false, "fullSetAt" = NULL, "fullReason" = NULL, "updatedAt" = now() WHERE "id" = ${loc.id}`);
+    return 0;
+  }
+  const released = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+    UPDATE "WarehousePutawayTask"
+    SET "status" = 'PENDING', "proposedLocationId" = NULL, "reservedAt" = NULL, "reservationExpiresAt" = NULL,
+        "holdReason" = 'LEVEL_FULL', "updatedAt" = now()
+    WHERE "proposedLocationId" = ${loc.id} AND "status" = 'RESERVED' RETURNING "id"`);
+  await tx.$executeRaw(Prisma.sql`
+    UPDATE "WarehouseLocation"
+    SET "manuallyFull" = true, "fullSetAt" = CASE WHEN "manuallyFull" THEN "fullSetAt" ELSE now() END,
+        "fullReason" = ${reason}, "reservedCount" = 0, "updatedAt" = now()
+    WHERE "id" = ${loc.id}`);
+  return released.length;
+}
+
+/** "Marquer plein" / "Libérer" from the locations list (one or several levels) or the level detail. */
+export async function setLevelFull(
+  db: WarehouseDb,
+  input: { opKey: string; locationIds: string[]; full: boolean; reason?: string | null },
+  ctx: ActorContext
+): Promise<OperationResult<{ locationCodes: string[]; manuallyFull: boolean; releasedReservations: number }>> {
+  const ids = [...new Set((input.locationIds ?? []).map(String))].sort();
+  if (ids.length === 0) throw invalid("Aucun niveau choisi.");
+  if (ids.length > 500) throw invalid("500 niveaux au plus par action.");
+  return runOperation(db, { opKey: input.opKey, kind: "LEVEL_SET_FULL", request: { ...input, locationIds: ids }, ctx }, async (tx) => {
+    const reason = String(input.reason ?? "").trim().slice(0, 200) || null;
+    const codes: string[] = [];
+    let releasedReservations = 0;
+    for (const id of ids) {
+      const loc = await lockFullLevelTx(tx, id);
+      releasedReservations += await setLevelFullTx(tx, loc, Boolean(input.full), reason);
+      codes.push(loc.shortCode);
+    }
+    return { locationCodes: codes, manuallyFull: Boolean(input.full), releasedReservations };
+  });
+}
+
+/**
+ * "Pas de place ici" at the shelf: the proposed level (or the one named) does not take the pair.
+ * It is marked full (W-49) and the next usable level is proposed, in ONE operation (one opKey:
+ * a replay returns the same answer, never marks or proposes twice). The pair does not move.
+ */
+export async function noRoomHere(
+  db: WarehouseDb,
+  input: { opKey: string; unitId: string; locationId?: string | null; reason?: string | null; sizeProfile?: string },
+  ctx: ActorContext
+): Promise<
+  OperationResult<{ unitId: string; fullLocationCode: string | null; proposedLocationId: string | null; proposedLocationCode: string | null; proposedLocationShortCode: string | null; noSlot: boolean }>
+> {
+  return runOperation(db, { opKey: input.opKey, kind: "PUTAWAY_NO_ROOM", request: input, ctx }, async (tx) => {
+    const unit = await lockUnitTx(tx, input.unitId);
+    const task = await getActiveTaskTx(tx, unit.id);
+    if (!task) throw conflict("UNIT_STATE_CONFLICT", "Aucune tâche de rangement active pour cette paire.");
+    const levelId = input.locationId || task.proposedLocationId;
+    if (!levelId) throw conflict("UNIT_STATE_CONFLICT", "Aucune place proposée pour cette paire : rien à marquer plein.");
+    const loc = await lockFullLevelTx(tx, levelId);
+    await setLevelFullTx(tx, loc, true, String(input.reason ?? "").trim().slice(0, 200) || "Pas de place (rangement)");
+    let fresh = (await getActiveTaskTx(tx, unit.id)) as TaskRow;
+    // The pair held a place on ANOTHER level (the scanned one was not the proposal): give it back first.
+    if (fresh.status === "RESERVED") {
+      await unreserveTaskTx(tx, fresh, "NO_ROOM");
+      fresh = (await getActiveTaskTx(tx, unit.id)) as TaskRow;
+    }
+    const slot = await reserveForTaskTx(tx, fresh, unit.itemId, { sizeProfile: input.sizeProfile ?? unit.boxProfile, excludeLocationIds: [loc.id] });
+    return {
+      unitId: unit.id,
+      fullLocationCode: loc.shortCode,
+      proposedLocationId: slot?.id ?? null,
+      proposedLocationCode: slot?.code ?? null,
+      proposedLocationShortCode: slot?.shortCode ?? null,
+      noSlot: !slot,
+    };
+  });
+}
+
+/**
+ * "Emplacement plein" raised at the shelf (A36): the level is marked full by hand (W-49, not blocked:
+ * it frees itself when a pair leaves), the places reserved on it are released (their tasks go back
+ * to PENDING and get re-proposed), and a discrepancy is opened so capacity is reviewed.
+ * Pairs already there are not touched.
  */
 export async function reportLevelFull(
   db: WarehouseDb,
@@ -567,35 +666,19 @@ export async function reportLevelFull(
   ctx: ActorContext
 ): Promise<OperationResult<{ locationCode: string; releasedReservations: number; exceptionId: string }>> {
   return runOperation(db, { opKey: input.opKey, kind: "LEVEL_FULL", request: input, ctx }, async (tx) => {
-    const rows = await tx.$queryRaw<{ id: string; siteId: string; code: string; kind: string; status: string; capacity: number | null; occupiedCount: number; reservedCount: number }[]>(
-      Prisma.sql`SELECT "id", "siteId", "code", "kind", "status", "capacity", "occupiedCount", "reservedCount" FROM "WarehouseLocation" WHERE "id" = ${input.locationId} FOR UPDATE`
-    );
-    const loc = rows[0];
-    if (!loc) throw notFound("Emplacement");
-    if (loc.kind !== "LEVEL") throw conflict("WRONG_CODE_TYPE", "Seul un niveau de rayonnage peut être signalé plein.");
-    const released = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
-      UPDATE "WarehousePutawayTask"
-      SET "status" = 'PENDING', "proposedLocationId" = NULL, "reservedAt" = NULL, "reservationExpiresAt" = NULL,
-          "holdReason" = 'LEVEL_FULL', "updatedAt" = now()
-      WHERE "proposedLocationId" = ${loc.id} AND "status" = 'RESERVED' RETURNING "id"`);
-    if (loc.status === "ACTIVE") {
-      await tx.$executeRaw(Prisma.sql`
-        UPDATE "WarehouseLocation" SET "status" = 'BLOCKED', "statusReason" = 'Signalé plein sur place', "reservedCount" = 0, "updatedAt" = now()
-        WHERE "id" = ${loc.id}`);
-    } else {
-      await tx.$executeRaw(Prisma.sql`UPDATE "WarehouseLocation" SET "reservedCount" = 0, "updatedAt" = now() WHERE "id" = ${loc.id}`);
-    }
+    const loc = await lockFullLevelTx(tx, input.locationId);
+    const releasedReservations = await setLevelFullTx(tx, loc, true, String(input.note ?? "").trim().slice(0, 200) || "Signalé plein sur place");
     const exceptionId = await openExceptionTx(
       tx,
       {
         siteId: loc.siteId,
         type: "LEVEL_FULL",
         locationId: loc.id,
-        details: { capacity: loc.capacity, occupiedCount: loc.occupiedCount, reservedCount: loc.reservedCount, note: input.note ?? null, releasedTasks: released.length },
+        details: { capacity: loc.capacity, occupiedCount: loc.occupiedCount, reservedCount: loc.reservedCount, note: input.note ?? null, releasedTasks: releasedReservations },
         opKey: `${input.opKey}:exc`,
       },
       ctx
     );
-    return { locationCode: loc.code, releasedReservations: released.length, exceptionId };
+    return { locationCode: loc.code, releasedReservations, exceptionId };
   });
 }

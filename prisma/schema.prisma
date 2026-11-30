@@ -3721,6 +3721,10 @@ model WarehouseLocation {
   /// ACTIVE | BLOCKED | RETIRED
   status        String    @default("ACTIVE")
   statusReason  String?
+  /// W-49: marked full by hand (no pair fits physically). Never proposed; auto-cleared when a pair leaves.
+  manuallyFull  Boolean   @default(false)
+  fullSetAt     DateTime?
+  fullReason    String?
   /// Denormalized counters, updated in the same transaction as the unit / task change.
   occupiedCount Int       @default(0)
   reservedCount Int       @default(0)

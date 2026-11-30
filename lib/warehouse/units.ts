@@ -510,10 +510,16 @@ export function assertExpectedVersion(unit: UnitRow, expectedVersion?: number | 
  *
  * consumeReservation: the unit holds a RESERVED putaway task on `toId` (reserved → occupied).
  * force: record reality (stock-take, found pair, admin correction) even if blocked / over capacity.
+ * acceptManualFull: the operator explicitly confirmed putting the pair on a level marked full by hand.
+ *
+ * W-49: a pair leaving a level marked full by hand clears the mark (a freed place means room again).
+ * The released level is noted on the movement written next by applyUnitChangeTx (same transaction).
  */
+const releasedFullLevels = new WeakMap<object, { id: string; code: string }[]>();
+
 export async function moveOccupancyTx(
   tx: WarehouseTx,
-  input: { fromId: string | null; toId: string | null; consumeReservation?: boolean; force?: boolean }
+  input: { fromId: string | null; toId: string | null; consumeReservation?: boolean; force?: boolean; acceptManualFull?: boolean }
 ): Promise<{ overCapacity: boolean }> {
   const { fromId, toId } = input;
   if (fromId === toId) return { overCapacity: false };
@@ -525,9 +531,13 @@ export async function moveOccupancyTx(
 
   for (const op of ops) {
     if (op.dir === -1) {
-      await tx.$executeRaw(Prisma.sql`
-        UPDATE "WarehouseLocation" SET "occupiedCount" = GREATEST("occupiedCount" - 1, 0), "updatedAt" = now()
-        WHERE "id" = ${op.id}`);
+      const left = await tx.$queryRaw<{ code: string; wasFull: boolean }[]>(Prisma.sql`
+        UPDATE "WarehouseLocation" l
+        SET "occupiedCount" = GREATEST(l."occupiedCount" - 1, 0), "manuallyFull" = false, "fullSetAt" = NULL, "fullReason" = NULL, "updatedAt" = now()
+        FROM (SELECT "id", "manuallyFull" FROM "WarehouseLocation" WHERE "id" = ${op.id} FOR UPDATE) old
+        WHERE l."id" = old."id"
+        RETURNING l."code", old."manuallyFull" AS "wasFull"`);
+      if (left[0]?.wasFull) releasedFullLevels.set(tx, [...(releasedFullLevels.get(tx) ?? []), { id: op.id, code: left[0].code }]);
       continue;
     }
     const consume = input.consumeReservation ? 1 : 0;
@@ -539,11 +549,12 @@ export async function moveOccupancyTx(
       WHERE "id" = ${op.id} AND "holdsUnits" = true AND "status" <> 'RETIRED'
         AND (${Boolean(input.force)} OR (
           "status" = 'ACTIVE'
-          AND ("capacity" IS NULL OR "occupiedCount" + "reservedCount" - ${consume} < "capacity")))
+          AND ("capacity" IS NULL OR "occupiedCount" + "reservedCount" - ${consume} < "capacity")
+          AND (NOT "manuallyFull" OR ${Boolean(input.acceptManualFull)})))
       RETURNING "capacity", "occupiedCount", "reservedCount"`);
     if (updated.length === 0) {
-      const loc = await tx.$queryRaw<{ code: string; status: string; holdsUnits: boolean; capacity: number | null; occupiedCount: number; reservedCount: number }[]>(
-        Prisma.sql`SELECT "code", "status", "holdsUnits", "capacity", "occupiedCount", "reservedCount" FROM "WarehouseLocation" WHERE "id" = ${op.id}`
+      const loc = await tx.$queryRaw<{ code: string; shortCode: string; status: string; holdsUnits: boolean; capacity: number | null; occupiedCount: number; reservedCount: number; manuallyFull: boolean }[]>(
+        Prisma.sql`SELECT "code", "shortCode", "status", "holdsUnits", "capacity", "occupiedCount", "reservedCount", "manuallyFull" FROM "WarehouseLocation" WHERE "id" = ${op.id}`
       );
       const l = loc[0];
       if (!l) throw notFound("Emplacement");
@@ -551,6 +562,17 @@ export async function moveOccupancyTx(
       if (l.status !== "ACTIVE") {
         throw conflict("LOCATION_NOT_USABLE", `${l.code} est ${l.status === "BLOCKED" ? "bloqué" : "retiré"} : choisir un autre emplacement.`, {
           locationStatus: l.status,
+        });
+      }
+      const countFull = l.capacity !== null && l.occupiedCount + l.reservedCount - consume >= l.capacity;
+      if (l.manuallyFull && !countFull) {
+        throw conflict("LEVEL_FULL", `${l.shortCode} est marqué plein à la main (plus de place sur l'étagère). Confirmer pour y ranger quand même.`, {
+          confirm: "acceptManualFull",
+          manual: true,
+          locationCode: l.code,
+          capacity: l.capacity,
+          occupiedCount: l.occupiedCount,
+          reservedCount: l.reservedCount,
         });
       }
       throw conflict("LEVEL_FULL", `${l.code} est plein (${l.occupiedCount} occupées + ${l.reservedCount} réservées / ${l.capacity}).`, {
@@ -622,6 +644,11 @@ export async function applyUnitChangeTx(
     throw conflict("VERSION_CONFLICT", "Un constat plus récent existe déjà pour cette paire : ce relevé antérieur n'écrase pas l'état courant.", {
       currentObservedAt: iso(unit.observedAt),
     });
+  }
+  const released = releasedFullLevels.get(tx);
+  if (released?.length) {
+    releasedFullLevels.delete(tx);
+    movement = { ...movement, changes: { ...(movement.changes ?? {}), levelFullReleased: released.map((r) => r.code) } };
   }
   const { labelPrintIncrement, ...fields } = patch;
   const next: UnitRow = { ...unit, ...fields, version: unit.version + 1, observedAt: movesLocation ? observedAt : unit.observedAt };

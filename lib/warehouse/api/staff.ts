@@ -226,6 +226,18 @@ const routes: StaffRoute[] = [
         label: str(c.body.label),
       }),
   },
+  {
+    method: "POST",
+    path: "locations/capacity",
+    admin: true,
+    handler: (c) => locations.setLevelsCapacity(c.db, { ids: list(c.body.ids) ?? [], capacity: c.body.capacity === null ? null : reqInt(c.body.capacity, "Capacité") }),
+  },
+  {
+    method: "POST",
+    path: "locations/full",
+    operator: true,
+    handler: (c) => putaway.setLevelFull(c.db, { opKey: reqStr(c.body.opKey, "opKey"), locationIds: list(c.body.ids) ?? [], full: c.body.full === undefined ? true : bool(c.body.full), reason: str(c.body.reason) ?? null }, c.ctx),
+  },
   { method: "POST", path: "locations/reconcile", admin: true, handler: (c) => locations.reconcileLocationCounters(c.db, { siteId: reqStr(c.body.siteId, "Site"), fix: bool(c.body.fix) }) },
   {
     method: "POST",
@@ -418,7 +430,7 @@ const routes: StaffRoute[] = [
         case "relocate":
           return putaway.relocateUnit(
             c.db,
-            { ...base, toLocationId: reqStr(c.body.toLocationId, "Destination"), force: bool(c.body.force), acceptProfileMismatch: bool(c.body.acceptProfileMismatch) },
+            { ...base, toLocationId: reqStr(c.body.toLocationId, "Destination"), force: bool(c.body.force), acceptProfileMismatch: bool(c.body.acceptProfileMismatch), acceptManualFull: bool(c.body.acceptManualFull) },
             c.ctx
           );
         case "duplicate-label":
@@ -617,9 +629,21 @@ const routes: StaffRoute[] = [
           locationId: reqStr(c.body.locationId, "Niveau"),
           acceptMismatch: bool(c.body.acceptMismatch),
           acceptProfileMismatch: bool(c.body.acceptProfileMismatch),
+          acceptManualFull: bool(c.body.acceptManualFull),
           expectedVersion: int(c.body.expectedVersion) ?? null,
           note: str(c.body.note) ?? null,
         },
+        c.ctx
+      ),
+  },
+  {
+    method: "POST",
+    path: "putaway/no-room",
+    operator: true,
+    handler: (c) =>
+      putaway.noRoomHere(
+        c.db,
+        { opKey: reqStr(c.body.opKey, "opKey"), unitId: reqStr(c.body.unitId, "Paire"), locationId: str(c.body.locationId) ?? null, reason: str(c.body.reason) ?? null, sizeProfile: str(c.body.sizeProfile) },
         c.ctx
       ),
   },

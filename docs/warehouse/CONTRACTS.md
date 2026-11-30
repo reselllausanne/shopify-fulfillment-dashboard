@@ -97,6 +97,8 @@ Colonnes : **A** = réservé à l'administration ; **O** = geste physique (opér
 | POST | `locations/:id/rename` | A | `{ newCode, newShortCode? }` | ancien code conservé en alias |
 | POST | `locations/:id/status` | O (`RETIRED` : A) | `{ status: ACTIVE\|BLOCKED\|RETIRED, reason? }` | libère les réservations ; `RETIRED` est définitif, 403 hors administration |
 | POST | `locations/print-labels` | | `{ opKey, locationIds[], stationId? }` | `{ queued, notQueued, jobs }` ; le poste est celui du navigateur, `stationId` n'est lu que pour un administrateur |
+| POST | `locations/full` | O | `{ opKey, ids[], full?: true, reason? }` | `{ locationCodes[], manuallyFull, releasedReservations }` ; « Marquer plein » / « Libérer » (W-49), `full: false` libère ; rejouable par `opKey` ; niveau seulement (`WRONG_CODE_TYPE`) |
+| POST | `locations/capacity` | A | `{ ids[], capacity: int\|null }` | `{ updated }` ; capacité en masse (≤ 500 niveaux), tout ou rien |
 | POST | `locations/reconcile` | A | `{ siteId, fix? }` | écarts compteur / réalité |
 | GET | `items/search?q=` · `items/catalog?q=` · `items/gtin?gtin=` · `items/:id` | | | variantes internes · candidats catalogue · `GtinResolution` |
 | POST | `items` · `items/from-candidate` | O | `CreateItemInput` · `{ candidate }` | `{ item, created }` |
@@ -117,6 +119,7 @@ Colonnes : **A** = réservé à l'administration ; **O** = geste physique (opér
 | GET | `putaway?siteId=&batchId=&cartLocationId=` | | | `{ tasks: PutawayTaskView[], counts }` (ordre de marche) |
 | POST | `putaway/propose` | O | `{ siteId, batchId?, cartLocationId?, unitIds? }` | `{ reserved, noSlot, remainingPending }` |
 | POST | `putaway/confirm` | O | `{ opKey, unitId, locationId, acceptMismatch? }` | `{ result: MOVED\|ALREADY_THERE, unit, locationCode, deviated, remainingInScope }` ; `DESTINATION_MISMATCH`, `LEVEL_FULL` |
+| POST | `putaway/no-room` | O | `{ opKey, unitId, locationId?, reason?, sizeProfile? }` | `{ unitId, fullLocationCode, proposedLocationId, proposedLocationCode, proposedLocationShortCode, noSlot }` ; « Pas de place ici » (W-49) : marque plein le niveau proposé (ou `locationId`) et propose le suivant, une seule opération, rejouable par `opKey` |
 | POST | `putaway/reassign` · `cancel` · `level-full` | O | `{ opKey, unitId, reason }` · `{ opKey, locationId, note? }` | |
 | GET/POST | `exceptions` · `exceptions/:id/resolve` | O (POST) | `{ status: RESOLVED\|DISMISSED, resolution, reason, proofRef? }` | `{ items, nextCursor, openByType }` |
 | GET | `stations?siteId=` | | | `{ stations[], printers[], journal }` |
@@ -146,6 +149,7 @@ Colonnes : **A** = réservé à l'administration ; **O** = geste physique (opér
 | POST | `items/:id/confirm` | A | `{ opKey, note, gtin?, brand?, name?, styleCode?, colorway?, sizeLabel?, sizeEu?, sizeUs? }` | `{ item, confirmed, pairs, note }` — article provisoire → confirmé (A10) |
 | POST | `units/:id/duplicate-label` | O | `{ opKey, note?, seenAtLocationId?, expectedVersion? }` | `{ unit, exceptionId }` — vente bloquée, écart `DUPLICATE_LABEL` (A28) |
 | POST | `batches/:id/receive` · `sessions/:id/create-unit` · `units/:id/condition` | O | champ ajouté `boxProfile?` (`STANDARD` par défaut, `LARGE`, `^[A-Z0-9_]{2,16}$`) | `unit.boxProfile` (A37) |
+| POST | `putaway/confirm` · `units/:id/relocate` | O | champ ajouté `acceptManualFull?` (W-49) | niveau marqué plein à la main : 409 `LEVEL_FULL`, `details = { confirm: "acceptManualFull", manual: true }` ; une paire qui sort d'un niveau plein à la main le libère (`levelFullReleased` dans les `changes` du mouvement) |
 | POST | `putaway/confirm` · `units/:id/relocate` | O | champ ajouté `acceptProfileMismatch?` | sans lui : 409 `SIZE_PROFILE_MISMATCH`, `details.confirm = "acceptProfileMismatch"` (A37) |
 | GET | `items/gtin?gtin=` · `scan?code=` | | | `GtinResolution.status` peut valoir `PACKAGING` (`containedGtin`, `message`) : code de carton, jamais une boîte (A15) |
 | GET | `items/gtin?gtin=` · `scan?code=` | | | code inconnu des tables : recherche en ligne (W-37) ; candidats `source: "ONLINE"` possibles ; `UNKNOWN` porte `liveLookup` : `OFF` (non branchée) · `MISS` (cherché, rien) · `ERROR` (indisponible : clé ou réseau) |

@@ -25,6 +25,7 @@ const rackShortCode = (l: LocationSummary) => (l.shortCode.includes("-") ? l.sho
 function levelTone(l: LocationSummary): { box: string; icon: string | null; label: string } {
   if (l.status === "RETIRED") return { box: "border-slate-200 bg-slate-100 opacity-60 dark:border-slate-700 dark:bg-slate-800", icon: "✕", label: "retiré" };
   if (l.status === "BLOCKED") return { box: "border-red-300 bg-red-50 dark:border-red-500/50 dark:bg-red-950/30", icon: "⛔", label: "bloqué" };
+  if (l.manuallyFull) return { box: "border-violet-400 bg-violet-100 dark:border-violet-500/60 dark:bg-violet-950/40", icon: "▣", label: "plein (manuel)" };
   const cap = l.capacity;
   if (cap !== null && cap > 0 && l.occupiedCount >= cap) return { box: "border-red-200 bg-red-50/60 dark:border-red-500/40 dark:bg-red-950/20", icon: null, label: "complet" };
   if (l.reservedCount > 0) return { box: "border-amber-300 bg-amber-50 dark:border-amber-500/50 dark:bg-amber-950/20", icon: null, label: "réservé" };
@@ -41,6 +42,7 @@ function LocationDrawer({ id, onClose, onChanged }: { id: string | null; onClose
   const detail = useLoad<{ location: LocationSummary; units: UnitSummary[]; hasMore: boolean }>(() => whGet(`locations/${id}`), [id], { enabled: Boolean(id) });
   const [capacity, setCapacity] = useState("");
   const [reason, setReason] = useState("");
+  const [fullReason, setFullReason] = useState("");
   const [newCode, setNewCode] = useState("");
   const [newShort, setNewShort] = useState("");
   const [renaming, setRenaming] = useState(false);
@@ -55,6 +57,7 @@ function LocationDrawer({ id, onClose, onChanged }: { id: string | null; onClose
       setNewShort(loc.shortCode);
     }
     setReason("");
+    setFullReason("");
     setRenaming(false);
     setFlash(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -127,6 +130,7 @@ function LocationDrawer({ id, onClose, onChanged }: { id: string | null; onClose
           <div className="flex flex-wrap items-center gap-2">
             <Chip>{LOCATION_KIND_LABELS[loc.kind] ?? loc.kind}</Chip>
             {st ? <Chip tone={st.tone}>{st.label}</Chip> : null}
+            {loc.manuallyFull ? <Chip className="border-violet-300 bg-violet-100 text-violet-800 dark:border-violet-500/50 dark:bg-violet-950/40 dark:text-violet-200">Plein (manuel)</Chip> : null}
             {loc.statusReason ? <span className="text-xs text-slate-500">{loc.statusReason}</span> : null}
           </div>
 
@@ -142,6 +146,7 @@ function LocationDrawer({ id, onClose, onChanged }: { id: string | null; onClose
             <div className="rounded-lg border border-slate-200 px-3 py-2 dark:border-slate-700">
               <div className="text-xs text-slate-500 dark:text-slate-400">Capacité</div>
               <div className="text-2xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">{loc.capacity ?? "∞"}</div>
+              {loc.freeCount !== null ? <div className="text-xs text-slate-500 dark:text-slate-400">libre : {loc.freeCount}</div> : null}
             </div>
           </div>
           <OccupancyBar occupied={loc.occupiedCount} reserved={loc.reservedCount} capacity={loc.capacity} />
@@ -166,6 +171,36 @@ function LocationDrawer({ id, onClose, onChanged }: { id: string | null; onClose
               Voir dans le stock
             </Link>
           </div>
+
+          {loc.kind === "LEVEL" && loc.status !== "RETIRED" ? (
+            <section className={cx("rounded-lg border p-3", loc.manuallyFull ? "border-violet-300 bg-violet-50 dark:border-violet-500/50 dark:bg-violet-950/30" : "border-slate-200 dark:border-slate-700")}>
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Plein à la main</h3>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                Plus rien ne rentre sur l'étagère : ce niveau n'est plus proposé au rangement. Les paires déjà dedans restent. <strong>Se libère tout seul dès qu'une paire en sort</strong> (vendue, déplacée, introuvable).
+              </p>
+              {loc.manuallyFull ? (
+                <p className="mt-2 text-xs text-violet-800 dark:text-violet-200">
+                  Marqué plein{loc.fullSetAt ? ` le ${new Date(loc.fullSetAt).toLocaleString("fr-CH")}` : ""}
+                  {loc.fullReason ? ` · ${loc.fullReason}` : ""}.
+                </p>
+              ) : (
+                <Field label="Motif (facultatif)" className="mt-2">
+                  <input value={fullReason} onChange={(e) => setFullReason(e.target.value)} className={inputCls} placeholder="ex. boîtes trop grandes" maxLength={200} />
+                </Field>
+              )}
+              <div className="mt-3">
+                {loc.manuallyFull ? (
+                  <Btn variant="primary" busy={busy === "full"} disabled={readOnly} onClick={() => void run("full", () => whPost("locations/full", { opKey: newOpKey("lvf"), ids: [loc.id], full: false }), "Niveau libéré : il peut de nouveau recevoir des paires.")}>
+                    Libérer
+                  </Btn>
+                ) : (
+                  <Btn variant="warn" busy={busy === "full"} disabled={readOnly || loc.status !== "ACTIVE"} onClick={() => void run("full", () => whPost("locations/full", { opKey: newOpKey("lvf"), ids: [loc.id], full: true, reason: fullReason.trim() || null }), "Niveau marqué plein : il ne sera plus proposé.")}>
+                    Marquer plein
+                  </Btn>
+                )}
+              </div>
+            </section>
+          ) : null}
 
           {loc.status !== "RETIRED" ? (
             <section className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
@@ -681,6 +716,57 @@ function RetireModal({ open, levels, onClose, onDone }: { open: boolean; levels:
   );
 }
 
+function CapacityModal({ open, levels, onClose, onDone }: { open: boolean; levels: LocationSummary[]; onClose: () => void; onDone: (n: number, capacity: number | null) => void }) {
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (open) {
+      setValue(levels.length > 0 && levels.every((l) => l.capacity === levels[0].capacity) && levels[0].capacity !== null ? String(levels[0].capacity) : "");
+      setError(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+  const cap = value === "" ? null : Number(value);
+  const tooLow = cap !== null ? levels.filter((l) => l.occupiedCount + l.reservedCount > cap) : [];
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await whPost("locations/capacity", { ids: levels.map((l) => l.id), capacity: cap });
+      onDone(levels.length, cap);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={`Capacité de ${plural(levels.length, "niveau", "niveaux")}`}
+      footer={
+        <>
+          <Btn onClick={onClose}>Annuler</Btn>
+          <Btn variant="primary" busy={busy} disabled={levels.length === 0} onClick={() => void submit()}>
+            Appliquer
+          </Btn>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <p className="text-sm text-slate-700 dark:text-slate-200">{levels.length > 0 ? `${levels[0].shortCode}${levels.length > 1 ? ` … ${levels[levels.length - 1].shortCode}` : ""}` : ""}</p>
+        <Field label="Nombre de paires par niveau (vide = sans limite)">
+          <input inputMode="numeric" value={value} onChange={(e) => setValue(e.target.value.replace(/[^0-9]/g, ""))} className={inputCls + " w-40 tabular-nums"} />
+        </Field>
+        {tooLow.length > 0 ? <Notice tone="amber">{plural(tooLow.length, "niveau contient", "niveaux contiennent")} déjà plus de paires (ou de places réservées) : aucun nouveau rangement n'y sera proposé.</Notice> : null}
+        {error ? <Notice tone="red">{error}</Notice> : null}
+      </div>
+    </Modal>
+  );
+}
+
 // ───────────── page ─────────────
 
 function LocationsInner() {
@@ -699,6 +785,7 @@ function LocationsInner() {
   const [printBusy, setPrintBusy] = useState(false);
   const [showRetired, setShowRetired] = useState(false);
   const [retireOpen, setRetireOpen] = useState(false);
+  const [capacityOpen, setCapacityOpen] = useState(false);
   const [query, setQuery] = useState("");
 
   const structure = useLoad<SiteStructure>(() => whGet<SiteStructure>("locations/structure", { siteId }), [siteId], { enabled: Boolean(siteId) });
@@ -755,6 +842,16 @@ function LocationsInner() {
   };
 
   const selectedIds = useMemo(() => [...selected], [selected]);
+  const setFullFor = async (ids: string[], full: boolean) => {
+    setFlash(null);
+    try {
+      await whPost("locations/full", { opKey: newOpKey("lvf"), ids, full });
+      setFlash({ tone: "green", text: full ? `${plural(ids.length, "niveau marqué plein", "niveaux marqués pleins")} : plus proposé au rangement. Se libère tout seul dès qu'une paire en sort.` : `${plural(ids.length, "niveau libéré", "niveaux libérés")}.` });
+      refresh();
+    } catch (err) {
+      setFlash({ tone: "red", text: errorMessage(err) });
+    }
+  };
   const queueLabels = async () => {
     setPrintBusy(true);
     setFlash(null);
@@ -935,6 +1032,17 @@ function LocationsInner() {
                     >
                       Ouvrir le PDF
                     </a>
+                    <Btn size="sm" variant="warn" disabled={readOnly} onClick={() => void setFullFor(selectedIds, true)}>
+                      Marquer plein ({selected.size})
+                    </Btn>
+                    <Btn size="sm" disabled={readOnly} onClick={() => void setFullFor(selectedIds, false)}>
+                      Libérer
+                    </Btn>
+                    {isAdmin ? (
+                      <Btn size="sm" disabled={readOnly} onClick={() => setCapacityOpen(true)}>
+                        Capacité…
+                      </Btn>
+                    ) : null}
                     {isAdmin && retirable.length > 0 ? (
                       <Btn size="sm" variant="ghost" disabled={readOnly} onClick={() => setRetireOpen(true)}>
                         Retirer ({retirable.length})
@@ -1048,8 +1156,22 @@ function LocationsInner() {
                                       <span className="font-normal text-slate-500">/{l.capacity ?? "∞"}</span>
                                       {l.reservedCount > 0 ? <span className="ml-1 text-xs font-medium text-amber-600 dark:text-amber-400">+{l.reservedCount}</span> : null}
                                     </div>
+                                    <div className={cx("text-[10px] font-semibold leading-tight", l.manuallyFull ? "text-violet-700 dark:text-violet-300" : "text-slate-500 dark:text-slate-400")}>
+                                      {l.manuallyFull ? "Plein (manuel)" : l.freeCount !== null && l.status === "ACTIVE" ? `libre ${l.freeCount}` : "\u00a0"}
+                                    </div>
                                     <OccupancyBar className="mt-1 !h-1.5" occupied={l.occupiedCount} reserved={l.reservedCount} capacity={l.capacity} />
                                   </button>
+                                  {l.status === "ACTIVE" && !readOnly ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => void setFullFor([l.id], !l.manuallyFull)}
+                                      aria-label={`${l.manuallyFull ? "Libérer" : "Marquer plein"} ${l.shortCode}`}
+                                      title={l.manuallyFull ? "Libérer ce niveau" : "Marquer ce niveau plein (se libère tout seul dès qu'une paire en sort)"}
+                                      className="mt-1 min-h-[28px] w-full rounded border border-slate-300 bg-white/70 px-1 text-[11px] font-semibold text-slate-700 hover:bg-white dark:border-slate-600 dark:bg-slate-900/60 dark:text-slate-200"
+                                    >
+                                      {l.manuallyFull ? "Libérer" : "Plein"}
+                                    </button>
+                                  ) : null}
                                 </div>
                               );
                             })}
@@ -1067,6 +1189,7 @@ function LocationsInner() {
                   <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-slate-200 px-3 py-2 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
                     <span>Cellule = niveau : occupées/capacité</span>
                     <span>⛔ bloqué</span>
+                    <span>▣ violet = plein à la main (se libère dès qu'une paire sort)</span>
                     <span>complet = rouge</span>
                     <span>réservé = ambre</span>
                     <span>Clic = ouvrir (code complet dans le détail)</span>
@@ -1095,6 +1218,16 @@ function LocationsInner() {
           setRetireOpen(false);
           setSelected(new Set());
           setFlash({ tone: "green", text: `${plural(retired, "niveau retiré", "niveaux retirés")}. Leurs codes restent lisibles, mais ne reçoivent plus de paires.` });
+          refresh();
+        }}
+      />
+      <CapacityModal
+        open={capacityOpen}
+        levels={selectedLevels.filter((l) => l.status !== "RETIRED")}
+        onClose={() => setCapacityOpen(false)}
+        onDone={(n, cap) => {
+          setCapacityOpen(false);
+          setFlash({ tone: "green", text: `Capacité ${cap === null ? "illimitée" : cap} appliquée à ${plural(n, "niveau", "niveaux")}.` });
           refresh();
         }}
       />
