@@ -42,6 +42,10 @@ const MM_PER_PT = 25.4 / 72;
 const glyphEm = (bold: boolean) => (bold ? 0.6 : 0.54);
 const textWidthMm = (text: string, sizePt: number, bold: boolean) => text.length * sizePt * glyphEm(bold) * MM_PER_PT;
 
+/** Helvetica-Bold advance widths (em) for the hex alphabet used by the short ref. */
+const HEX_BOLD_EM: Record<string, number> = { "0": 0.556, "1": 0.556, "2": 0.556, "3": 0.556, "4": 0.556, "5": 0.556, "6": 0.556, "7": 0.556, "8": 0.556, "9": 0.556, A: 0.722, B: 0.722, C: 0.722, D: 0.722, E: 0.667, F: 0.611 };
+const boldHexWidthEm = (text: string) => [...text].reduce((w, ch) => w + (HEX_BOLD_EM[ch] ?? 0.78), 0);
+
 function fit(text: string, sizePt: number, bold: boolean, maxMm: number): string {
   const max = Math.max(1, Math.floor(maxMm / (sizePt * glyphEm(bold) * MM_PER_PT)));
   if (text.length <= max) return text;
@@ -127,52 +131,26 @@ export function layoutLabel(payload: LabelPayload, widthMm: number, heightMm: nu
   const pad = Math.max(1, Math.min(widthMm, heightMm) * 0.04);
 
   if (payload.kind === "PAIR") {
-    // The full code is printed in clear text under the QR, in bold on two lines, so it can be read (or typed)
-    // when the QR is damaged. The two halves share one size: the largest that fits the longer one.
-    const half = Math.ceil(payload.code.length / 2);
-    const codeLines = [payload.code.slice(0, half), payload.code.slice(half)];
-    const codePt = fitSize(codeLines[0], true, widthMm - 2 * pad, 8, 4.5);
-    const footer = 2 * codePt * MM_PER_PT * 1.1 + 0.9;
-    const qrSide = Math.min(heightMm - footer - pad, widthMm * 0.52);
-    rects.push(...qrRects(payload.code, pad * 0.5, pad * 0.5, qrSide));
-    const tx = pad * 0.5 + qrSide + 0.8;
-    const tw = widthMm - tx - pad;
-    const shortRef = unitShortRef(payload.unitId);
-    const refSize = fitSize(shortRef, true, tw, 12, 6);
-    let y = pad + refSize * MM_PER_PT;
-    texts.push({ x: tx, y, sizePt: refSize, text: shortRef, bold: true });
-    if (payload.sizeLabel) {
-      const size = sanitize(payload.sizeLabel);
-      const sizePt = fitSize(size, true, tw, 15, 7);
-      y += sizePt * MM_PER_PT + 1.2;
-      texts.push({ x: tx, y, sizePt, text: fit(size, sizePt, true, tw), bold: true });
-    }
-    const title = sanitize(payload.title);
-    const linePt = 5.6;
-    const perLine = Math.max(4, Math.floor(tw / (linePt * glyphEm(false) * MM_PER_PT)));
-    const words = title.split(" ");
-    const lines: string[] = [];
-    let current = "";
-    for (const w of words) {
-      if ((current ? `${current} ${w}` : w).length <= perLine) current = current ? `${current} ${w}` : w;
-      else {
-        if (current) lines.push(current);
-        current = w;
-      }
-    }
-    if (current) lines.push(current);
-    const maxLines = Math.max(1, Math.floor((heightMm - footer - y - 1) / (linePt * MM_PER_PT * 1.15)));
-    for (const line of lines.slice(0, Math.min(3, maxLines))) {
-      y += linePt * MM_PER_PT * 1.15;
-      texts.push({ x: tx, y, sizePt: linePt, text: fit(line, linePt, false, tw), bold: false });
-    }
-    if (payload.styleCode && y + linePt * MM_PER_PT * 1.15 < heightMm - footer) {
-      y += linePt * MM_PER_PT * 1.15;
-      texts.push({ x: tx, y, sizePt: linePt, text: fit(sanitize(payload.styleCode), linePt, true, tw), bold: true });
-    }
-    codeLines.forEach((line, i) => {
-      texts.push({ x: pad, y: heightMm - 0.8 - (1 - i) * codePt * MM_PER_PT * 1.1, sizePt: codePt, text: line, bold: true });
-    });
+    // W-44: QR + the pair CODE only. No model, size or style (already written on the box). The code is the
+    // short ref (first 8 hex chars of the unit id), as big and bold as the right column allows, on two
+    // 4-character lines with a visible bar between them, so it can be retyped when the scanner fails.
+    // The QR content (payload.code) is unchanged. Hex alphabet 0-9 A-F has no letter O/I/L: only 0/8/B/D
+    // are close, which bold uppercase Helvetica keeps distinct.
+    const [top, bottom] = unitShortRef(payload.unitId).split("-");
+    const qrSide = Math.min(heightMm - pad, widthMm * 0.6);
+    rects.push(...qrRects(payload.code, pad * 0.25, (heightMm - qrSide) / 2, qrSide));
+    // Quiet zone is inside the QR square: text may start right after the dark modules' margin.
+    const tx = pad * 0.25 + qrSide + 0.2;
+    const tw = widthMm - tx - 1.4;
+    const widest = Math.max(boldHexWidthEm(top), boldHexWidthEm(bottom));
+    const codePt = Math.floor((tw / (widest * MM_PER_PT)) * 10) / 10;
+    const cap = codePt * MM_PER_PT * 0.72;
+    const gap = Math.max(1.6, cap * 0.35);
+    const block = 2 * cap + gap;
+    const y0 = (heightMm - block) / 2;
+    texts.push({ x: tx, y: y0 + cap, sizePt: codePt, text: top, bold: true });
+    rects.push({ x: tx, y: y0 + cap + gap / 2 - 0.2, w: Math.min(tw, widest * codePt * MM_PER_PT), h: 0.4 });
+    texts.push({ x: tx, y: y0 + 2 * cap + gap, sizePt: codePt, text: bottom, bold: true });
     return { widthMm, heightMm, rects, texts };
   }
 

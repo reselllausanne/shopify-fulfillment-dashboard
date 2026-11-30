@@ -100,8 +100,24 @@ describe("labels (A31–A40)", () => {
     const moduleMm = Math.min(...layout.rects.map((r) => r.h));
     expect(moduleMm).toBeGreaterThanOrEqual(0.33);
     const texts = layout.texts.map((t) => t.text).join(" ");
-    expect(texts).toContain("2F6C-1A7E");
-    expect(texts).toContain("42.5");
+  });
+
+  it("pair label (W-44): QR + big code only, no name/size/style, QR content unchanged", () => {
+    const l = layoutLabel(payload, 50, 30);
+    const ref = unitShortRef(UUID);
+    const [a, b] = ref.split("-");
+    expect(l.texts.map((t) => t.text)).toEqual([a, b]);
+    const all = l.texts.map((t) => t.text).join(" ");
+    expect(all).not.toMatch(/Nike|42|CW2288|EU/);
+    expect(l.texts.every((t) => t.bold && t.sizePt >= 16)).toBe(true);
+    // QR still encodes the registered code (layout changes with the code only through the unit id)
+    expect(layoutLabel({ ...payload, unitId: UUID }, 50, 30).rects).toEqual(l.rects);
+    const tx = l.texts[0].x;
+    for (const r of l.rects) expect(r.x + r.w).toBeLessThanOrEqual(50);
+    for (const t of l.texts) expect(t.x + 2.6 * t.sizePt * (25.4 / 72)).toBeLessThanOrEqual(50);
+    expect(tx).toBeGreaterThan(25);
+    // payload without title/size/style gives the very same layout
+    expect(layoutLabel({ ...payload, title: "", sizeLabel: null, styleCode: null }, 50, 30)).toEqual(l);
   });
 
   describe("location labels (W-43)", () => {
