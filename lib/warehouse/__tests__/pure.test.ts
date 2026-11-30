@@ -1,3 +1,4 @@
+import { BinaryBitmap, HybridBinarizer, QRCodeReader, RGBLuminanceSource } from "@zxing/library";
 import { describe, expect, it } from "vitest";
 import { buildLevelCode, buildLevelShortCode, buildUnitLabelCode, classifyScan, isValidGtinChecksum, stripScannerTransport, toCsv, unitShortRef } from "../codes";
 import { parseCsv } from "../imports";
@@ -102,42 +103,77 @@ describe("labels (A31–A40)", () => {
     const texts = layout.texts.map((t) => t.text).join(" ");
   });
 
-  it("pair label (W-44): QR + big code only, no name/size/style, QR content unchanged", () => {
+  /** Paint the label rects (that is all a QR is) and decode with zxing: proves the QR text on the printed label. */
+  const decodeQr = (layout: ReturnType<typeof layoutLabel>) => {
+    const px = 10;
+    const W = Math.ceil(layout.widthMm * px);
+    const H = Math.ceil(layout.heightMm * px);
+    const lum = new Uint8ClampedArray(W * H).fill(255);
+    for (const r of layout.rects)
+      for (let y = Math.round(r.y * px); y < Math.round((r.y + r.h) * px); y += 1)
+        for (let x = Math.round(r.x * px); x < Math.round((r.x + r.w) * px); x += 1) lum[y * W + x] = 0;
+    return new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(lum, W, H)))).getText();
+  };
+  const boldMm = (t: { text: string; sizePt: number }) => t.text.length * t.sizePt * 0.5 * (25.4 / 72); // lower bound only
+
+  it("pair label (W-45): QR + FULL code like StockX, 3 bold lines, QR content unchanged and decodable", () => {
     const l = layoutLabel(payload, 50, 30);
-    const ref = unitShortRef(UUID);
-    const [a, b] = ref.split("-");
-    expect(l.texts.map((t) => t.text)).toEqual([a, b]);
+    const [g1, g2, g3, g4, g5] = UUID.toUpperCase().split("-");
+    expect(l.texts.map((t) => t.text)).toEqual([`${g1}-`, `${g2}-${g3}-${g4}-`, `${g5}-CH01`]);
+    expect(l.texts.every((t) => t.bold)).toBe(true);
+    expect(l.texts[0].sizePt).toBeGreaterThanOrEqual(12);
+    expect(l.texts[0].sizePt).toBeGreaterThan(l.texts[1].sizePt * 1.5);
+    for (const t of l.texts.slice(1)) expect(t.sizePt).toBeGreaterThanOrEqual(6.5);
     const all = l.texts.map((t) => t.text).join(" ");
     expect(all).not.toMatch(/Nike|42|CW2288|EU/);
-    expect(l.texts.every((t) => t.bold && t.sizePt >= 16)).toBe(true);
-    // QR still encodes the registered code (layout changes with the code only through the unit id)
-    expect(layoutLabel({ ...payload, unitId: UUID }, 50, 30).rects).toEqual(l.rects);
-    const tx = l.texts[0].x;
-    for (const r of l.rects) expect(r.x + r.w).toBeLessThanOrEqual(50);
-    for (const t of l.texts) expect(t.x + 2.6 * t.sizePt * (25.4 / 72)).toBeLessThanOrEqual(50);
-    expect(tx).toBeGreaterThan(25);
-    // payload without title/size/style gives the very same layout
+    // QR: modules >= 0.5 mm, decodes to EXACTLY the registered code, whole drawing inside the label
+    expect(Math.min(...l.rects.map((r) => r.h))).toBeGreaterThanOrEqual(0.5);
+    expect(decodeQr(l)).toBe(`${UUID}-CH01`);
+    const qrRight = Math.max(...l.rects.map((r) => r.x + r.w));
+    for (const r of l.rects) {
+      expect(r.x).toBeGreaterThanOrEqual(0);
+      expect(r.y).toBeGreaterThanOrEqual(0);
+      expect(r.y + r.h).toBeLessThanOrEqual(30);
+    }
+    expect(qrRight).toBeLessThanOrEqual(26);
+    for (const t of l.texts) {
+      expect(t.x).toBeGreaterThan(qrRight);
+      expect(t.y).toBeLessThanOrEqual(30);
+      expect(boldMm(t) + t.x).toBeLessThanOrEqual(50);
+    }
     expect(layoutLabel({ ...payload, title: "", sizeLabel: null, styleCode: null }, 50, 30)).toEqual(l);
   });
 
-  describe("location labels (W-43)", () => {
+  describe("location labels (W-43, 50 x 30 since W-45)", () => {
     const lvl = { kind: "LOCATION" as const, code: "CH01-A-R01-T01-N01", shortCode: "A-01-01-1", locationKind: "Niveau" };
     const { widthMm, heightMm } = LABEL_PROFILES.LOCATION;
     const texts = (p: Parameters<typeof layoutLabel>[0]) => layoutLabel(p, widthMm, heightMm).texts;
 
-    it("level: big short code, bold reading lines >= 8 pt, no 'Niveau' word, full code kept, QR unchanged", () => {
+    it("level 50 x 30: big short code, bold reading lines >= 7 pt, full code small, QR decodes to the code", () => {
+      expect({ widthMm, heightMm }).toEqual({ widthMm: 50, heightMm: 30 });
       const l = layoutLabel(lvl, widthMm, heightMm);
       const t = l.texts;
       expect(t.map((x) => x.text)).toEqual(["A-01-01-1", "Secteur A \u00b7 Rang\u00e9e 1", "Rack 1 \u00b7 \u00c9tage 1", "CH01-A-R01-T01-N01"]);
-      expect(t[0].sizePt).toBeGreaterThan(20);
+      expect(t[0].sizePt).toBeGreaterThanOrEqual(12);
       for (const x of t.slice(1, 3)) {
         expect(x.bold).toBe(true);
-        expect(x.sizePt).toBeGreaterThanOrEqual(8);
+        expect(x.sizePt).toBeGreaterThanOrEqual(7);
         expect(x.sizePt).toBeLessThan(t[0].sizePt);
       }
+      expect(t[3].sizePt).toBeGreaterThanOrEqual(5.5);
       expect(t.some((x) => x.text === "Niveau")).toBe(false);
-      for (const x of t) expect(x.y).toBeLessThanOrEqual(heightMm);
-      // same QR as the code-only layout: encodes the full code
+      for (const x of t) {
+        expect(x.y).toBeLessThanOrEqual(heightMm);
+        expect(x.y).toBeGreaterThan(0);
+      }
+      expect(Math.min(...l.rects.map((r) => r.h))).toBeGreaterThanOrEqual(0.5);
+      for (const r of l.rects) {
+        expect(r.x).toBeGreaterThanOrEqual(0);
+        expect(r.x + r.w).toBeLessThanOrEqual(widthMm);
+        expect(r.y).toBeGreaterThanOrEqual(0);
+        expect(r.y + r.h).toBeLessThanOrEqual(heightMm);
+      }
+      expect(decodeQr(l)).toBe("CH01-A-R01-T01-N01");
       expect(l.rects).toEqual(layoutLabel({ ...lvl, shortCode: "ZZ", locationKind: "Niveau" }, widthMm, heightMm).rects);
       expect(renderLabelsPdf([{ payload: lvl, widthMm, heightMm }]).toString("latin1")).toContain("(Secteur A \\267 Rang\\351e 1)");
     });
@@ -163,10 +199,10 @@ describe("labels (A31–A40)", () => {
     it("long sector name is truncated, not overflowing", () => {
       const t = texts({ kind: "LOCATION", code: "CH01-ABCDEF-R01-T01-N01", shortCode: "ABCDEF-01-01-1", locationKind: "Niveau" });
       const tx = t[1].x;
-      for (const x of t.slice(0, 3)) expect(tx + x.text.length * x.sizePt * 0.6 * (25.4 / 72)).toBeLessThanOrEqual(widthMm + 1);
+      for (const x of t.slice(0, 3)) expect(tx + x.text.length * x.sizePt * 0.55 * (25.4 / 72)).toBeLessThanOrEqual(widthMm);
     });
 
-    it("PAIR label unchanged by location logic", () => {
+    it("PAIR label unaffected by location logic", () => {
       expect(layoutLabel(payload, 50, 30).texts.some((x) => x.text.includes("Secteur"))).toBe(false);
     });
   });
@@ -178,7 +214,7 @@ describe("labels (A31–A40)", () => {
     const pdf = renderLabelsPdf([
       { payload, widthMm: 50, heightMm: 30 },
       { payload: { ...payload, isReprint: true }, widthMm: 50, heightMm: 30 },
-      { payload: { kind: "LOCATION", code: "CH01-A-R01-T01-N01", shortCode: "A-01-01-1", locationKind: "LEVEL" }, widthMm: 100, heightMm: 50 },
+      { payload: { kind: "LOCATION", code: "CH01-A-R01-T01-N01", shortCode: "A-01-01-1", locationKind: "LEVEL" }, widthMm: 50, heightMm: 30 },
     ]);
     const text = pdf.toString("latin1");
     expect(text.startsWith("%PDF-1.")).toBe(true);

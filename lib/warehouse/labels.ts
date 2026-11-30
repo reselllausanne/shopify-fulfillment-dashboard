@@ -1,5 +1,4 @@
 import bwipjs from "bwip-js";
-import { unitShortRef } from "./codes";
 
 /**
  * Label rendering — pure, deterministic, no I/O.
@@ -27,7 +26,7 @@ export type LabelPayload = PairLabelPayload | LocationLabelPayload | TestLabelPa
 
 export const LABEL_PROFILES = {
   PAIR: { widthMm: 50, heightMm: 30 },
-  LOCATION: { widthMm: 100, heightMm: 50 },
+  LOCATION: { widthMm: 50, heightMm: 30 },
   TEST: { widthMm: 50, heightMm: 30 },
   /** Reserved for the existing carrier circuit (not printed by this module in lot 1). */
   SHIPPING: { widthMm: 102, heightMm: 150 },
@@ -38,24 +37,30 @@ type Text = { x: number; y: number; sizePt: number; text: string; bold: boolean 
 export type LabelLayout = { widthMm: number; heightMm: number; rects: Rect[]; texts: Text[] };
 
 const MM_PER_PT = 25.4 / 72;
-/** Conservative average glyph width of Helvetica (bold / regular) in em. */
-const glyphEm = (bold: boolean) => (bold ? 0.6 : 0.54);
-const textWidthMm = (text: string, sizePt: number, bold: boolean) => text.length * sizePt * glyphEm(bold) * MM_PER_PT;
 
-/** Helvetica-Bold advance widths (em) for the hex alphabet used by the short ref. */
-const HEX_BOLD_EM: Record<string, number> = { "0": 0.556, "1": 0.556, "2": 0.556, "3": 0.556, "4": 0.556, "5": 0.556, "6": 0.556, "7": 0.556, "8": 0.556, "9": 0.556, A: 0.722, B: 0.722, C: 0.722, D: 0.722, E: 0.667, F: 0.611 };
-const boldHexWidthEm = (text: string) => [...text].reduce((w, ch) => w + (HEX_BOLD_EM[ch] ?? 0.78), 0);
-
-function fit(text: string, sizePt: number, bold: boolean, maxMm: number): string {
-  const max = Math.max(1, Math.floor(maxMm / (sizePt * glyphEm(bold) * MM_PER_PT)));
-  if (text.length <= max) return text;
-  return max <= 1 ? text.slice(0, 1) : `${text.slice(0, max - 1)}…`;
-}
-
-/** Largest size (pt) at which `text` fits in `maxMm`, clamped. */
-function fitSize(text: string, bold: boolean, maxMm: number, maxPt: number, minPt: number): number {
-  const size = maxMm / (Math.max(1, text.length) * glyphEm(bold) * MM_PER_PT);
+/** Helvetica-Bold advance widths (AFM, 1/1000 em). Exact widths let small bold text fill the label without overflow. */
+const BOLD_AFM: Record<string, number> = {
+  " ": 278, "!": 333, '"': 474, "#": 556, $: 556, "%": 889, "&": 722, "'": 238, "(": 333, ")": 333, "*": 389, "+": 584, ",": 278, "-": 333, ".": 278, "/": 278,
+  "0": 556, "1": 556, "2": 556, "3": 556, "4": 556, "5": 556, "6": 556, "7": 556, "8": 556, "9": 556, ":": 333, ";": 333, "<": 584, "=": 584, ">": 584, "?": 611, "@": 975,
+  A: 722, B: 722, C: 722, D: 722, E: 667, F: 611, G: 778, H: 722, I: 278, J: 556, K: 722, L: 611, M: 833, N: 722, O: 778, P: 667, Q: 778, R: 722, S: 667, T: 611, U: 722, V: 667, W: 944, X: 667, Y: 667, Z: 611,
+  "[": 333, "\\": 278, "]": 333, "^": 584, _: 556, "`": 333,
+  a: 556, b: 611, c: 556, d: 611, e: 556, f: 333, g: 611, h: 611, i: 278, j: 278, k: 556, l: 278, m: 889, n: 611, o: 611, p: 611, q: 611, r: 389, s: 556, t: 333, u: 611, v: 556, w: 778, x: 556, y: 556, z: 500,
+  "\u00b7": 278, "\u00e9": 556, "\u00c9": 667, "\u2026": 1000,
+};
+/** Width in em of bold Helvetica text (unknown glyphs counted wide, 0.78). */
+const boldWidthEm = (text: string) => [...text].reduce((w, ch) => w + (BOLD_AFM[ch] ?? 780) / 1000, 0);
+const boldWidthMm = (text: string, sizePt: number) => boldWidthEm(text) * sizePt * MM_PER_PT;
+/** Largest bold size (pt, 0.1 steps) at which `text` fits `maxMm`, clamped to [minPt, maxPt]. */
+function fitBoldSize(text: string, maxMm: number, maxPt: number, minPt: number): number {
+  const size = maxMm / (Math.max(0.1, boldWidthEm(text)) * MM_PER_PT);
   return Math.max(minPt, Math.min(maxPt, Math.floor(size * 10) / 10));
+}
+/** Truncate (with an ellipsis) until the bold text fits. */
+function fitBold(text: string, sizePt: number, maxMm: number): string {
+  if (boldWidthMm(text, sizePt) <= maxMm) return text;
+  let t = text;
+  while (t.length > 1 && boldWidthMm(`${t}\u2026`, sizePt) > maxMm) t = t.slice(0, -1);
+  return `${t}\u2026`;
 }
 
 /** Latin-1 printable text only (base-14 PDF font); anything else becomes "?". */
@@ -96,6 +101,24 @@ function qrRects(text: string, x: number, y: number, sideMm: number): Rect[] {
   return rects;
 }
 
+/** Dot pitch of the target printer (203 dpi): QR modules are a whole number of dots so they print crisp. */
+const DOT_MM = 25.4 / 203;
+
+/**
+ * QR placed by its DARK area (the quiet zone is the white around it, shared with the label edge and the
+ * text column). Module = `dots` printer dots (reduced if the symbol would exceed `maxDarkMm`).
+ * Returns the rects, the dark side and the module size.
+ */
+function qrDark(text: string, darkX: number, centerY: number, dots: number, maxDarkMm: number) {
+  const { size } = qrMatrix(text);
+  let d = dots;
+  while (d > 4 && size * d * DOT_MM > maxDarkMm) d -= 1;
+  const module = d * DOT_MM;
+  const side = size * module;
+  const rects = qrRects(text, darkX - 4 * module, centerY - side / 2 - 4 * module, side + 8 * module);
+  return { rects, side, module };
+}
+
 const stripZeros = (v: string) => (/^\d+$/.test(v) ? String(Number(v)) : v);
 
 /**
@@ -131,56 +154,60 @@ export function layoutLabel(payload: LabelPayload, widthMm: number, heightMm: nu
   const pad = Math.max(1, Math.min(widthMm, heightMm) * 0.04);
 
   if (payload.kind === "PAIR") {
-    // W-44: QR + the pair CODE only. No model, size or style (already written on the box). The code is the
-    // short ref (first 8 hex chars of the unit id), as big and bold as the right column allows, on two
-    // 4-character lines with a visible bar between them, so it can be retyped when the scanner fails.
-    // The QR content (payload.code) is unchanged. Hex alphabet 0-9 A-F has no letter O/I/L: only 0/8/B/D
-    // are close, which bold uppercase Helvetica keeps distinct.
-    const [top, bottom] = unitShortRef(payload.unitId).split("-");
-    const qrSide = Math.min(heightMm - pad, widthMm * 0.6);
-    rects.push(...qrRects(payload.code, pad * 0.25, (heightMm - qrSide) / 2, qrSide));
-    // Quiet zone is inside the QR square: text may start right after the dark modules' margin.
-    const tx = pad * 0.25 + qrSide + 0.2;
-    const tw = widthMm - tx - 1.4;
-    const widest = Math.max(boldHexWidthEm(top), boldHexWidthEm(bottom));
-    const codePt = Math.floor((tw / (widest * MM_PER_PT)) * 10) / 10;
-    const cap = codePt * MM_PER_PT * 0.72;
-    const gap = Math.max(1.6, cap * 0.35);
-    const block = 2 * cap + gap;
-    const y0 = (heightMm - block) / 2;
-    texts.push({ x: tx, y: y0 + cap, sizePt: codePt, text: top, bold: true });
-    rects.push({ x: tx, y: y0 + cap + gap / 2 - 0.2, w: Math.min(tw, widest * codePt * MM_PER_PT), h: 0.4 });
-    texts.push({ x: tx, y: y0 + 2 * cap + gap, sizePt: codePt, text: bottom, bold: true });
+    // W-45: QR + the FULL code like a StockX label. The first 8 hex chars are what the operator types first
+    // (prefix search): line 1, as big as the column allows. Lines 2-3 carry the remaining groups and the site.
+    // The QR content (payload.code) is unchanged. Layout: QR at left (5-dot modules = 0.63 mm at 203 dpi),
+    // text column right of the QR, ~23-26 mm wide. No model, no size.
+    const parts = String(payload.code).toUpperCase().split("-");
+    const [g1, g2, g3, g4, g5, ...rest] = parts;
+    const lines =
+      parts.length >= 6
+        ? [`${g1}-`, `${g2}-${g3}-${g4}-`, `${[g5, ...rest].join("-")}`.replace(/^([0-9A-F]{12})-/, "$1-")]
+        : [`${parts[0]}-`, parts.slice(1).join("-")];
+    const qr = qrDark(payload.code, 1.2, heightMm / 2, 5, 22);
+    rects.push(...qr.rects);
+    const tx = 1.2 + qr.side + 2 * qr.module;
+    const tw = widthMm - tx - 1.5;
+    const bigPt = fitBoldSize(lines[0], tw, 20, 8);
+    const smallLines = lines.slice(1);
+    const smallPt = Math.min(8.5, ...smallLines.map((l) => fitBoldSize(l, tw, 8.5, 6.5)));
+    const capMm = (pt: number) => pt * MM_PER_PT * 0.72;
+    const gap = 1.9;
+    const block = capMm(bigPt) + smallLines.length * (gap + capMm(smallPt));
+    let y = (heightMm - block) / 2 + capMm(bigPt);
+    texts.push({ x: tx, y, sizePt: bigPt, text: lines[0], bold: true });
+    for (const line of smallLines) {
+      y += gap + capMm(smallPt);
+      texts.push({ x: tx, y, sizePt: smallPt, text: fitBold(line, smallPt, tw), bold: true });
+    }
     return { widthMm, heightMm, rects, texts };
   }
 
   if (payload.kind === "LOCATION") {
-    const footer = Math.max(3.5, heightMm * 0.12);
-    const qrSide = Math.min(heightMm - footer - pad, widthMm * 0.42);
-    rects.push(...qrRects(payload.code, pad * 0.5, pad * 0.5, qrSide));
-    const tx = pad * 0.5 + qrSide + 1.5;
-    const tw = widthMm - tx - pad;
+    // W-45: 50 x 30 mm. QR left (6-dot modules = 0.75 mm), right column: short code as big as fits, reading
+    // lines (same size for both, >= 7 pt), full code very small along the bottom of the column (>= 5.5 pt) if it fits.
+    const qr = qrDark(payload.code, 1.2, heightMm / 2, 6, 22);
+    rects.push(...qr.rects);
+    const tx = 1.2 + qr.side + 2 * qr.module;
+    const tw = widthMm - tx - 1.5;
+    const capMm = (pt: number) => pt * MM_PER_PT * 0.72;
     const short = sanitize(payload.shortCode);
-    const shortPt = fitSize(short, true, tw, Math.min(64, (heightMm * 0.5) / MM_PER_PT), 8);
-    texts.push({ x: tx, y: pad + shortPt * MM_PER_PT, sizePt: shortPt, text: short, bold: true });
+    const shortPt = fitBoldSize(short, tw, 20, 9);
     const lines = locationReadingLines(payload);
-    const shortBottom = pad + shortPt * MM_PER_PT;
-    if (lines.length) {
-      // Human reading lines replace the useless "Niveau" word: bold, same size, as big as the column allows (8..14 pt).
-      const longest = lines.reduce((a, b) => (b.length > a.length ? b : a), "");
-      const linePt = fitSize(longest, true, tw, Math.min(14, (heightMm * 0.28) / MM_PER_PT), 8);
-      let y = shortBottom + 1.8;
-      for (const line of lines) {
-        y += linePt * MM_PER_PT;
-        texts.push({ x: tx, y, sizePt: linePt, text: fit(line, linePt, true, tw), bold: true });
-        y += linePt * MM_PER_PT * 0.3;
-      }
-    } else {
-      const kindPt = Math.max(8, Math.min(11, heightMm * 0.2));
-      texts.push({ x: tx, y: shortBottom + kindPt * MM_PER_PT + 1.5, sizePt: kindPt, text: fit(sanitize(payload.locationKind), kindPt, true, tw), bold: true });
+    const body = lines.length ? lines : [sanitize(payload.locationKind)];
+    const bodyPt = lines.length ? Math.min(9, fitBoldSize(lines.reduce((a, b) => (boldWidthEm(b) > boldWidthEm(a) ? b : a), ""), tw, 9, 7)) : Math.min(11, fitBoldSize(body[0], tw, 11, 8));
+    const code = sanitize(payload.code);
+    const codePt = fitBoldSize(code, tw, 6.5, 5.5);
+    const codeFits = boldWidthMm(code, codePt) <= tw;
+    const gap = 1.7;
+    const block = capMm(shortPt) + body.length * (gap + capMm(bodyPt)) + (codeFits ? gap + capMm(codePt) : 0);
+    let y = (heightMm - block) / 2 + capMm(shortPt);
+    texts.push({ x: tx, y, sizePt: shortPt, text: fitBold(short, shortPt, tw), bold: true });
+    for (const line of body) {
+      y += gap + capMm(bodyPt);
+      texts.push({ x: tx, y, sizePt: bodyPt, text: fitBold(line, bodyPt, tw), bold: true });
     }
-    const codePt = fitSize(payload.code, true, widthMm - 2 * pad, Math.min(11, footer / MM_PER_PT - 1), 4);
-    texts.push({ x: pad, y: heightMm - 1.2, sizePt: codePt, text: payload.code, bold: true });
+    if (codeFits) texts.push({ x: tx, y: y + gap + capMm(codePt), sizePt: codePt, text: code, bold: true });
     return { widthMm, heightMm, rects, texts };
   }
 
@@ -196,7 +223,7 @@ export function layoutLabel(payload: LabelPayload, widthMm: number, heightMm: nu
   lines.forEach((line, i) => {
     const pt = i === 0 ? 11 : 7;
     y += pt * MM_PER_PT * 1.2;
-    texts.push({ x: tx, y, sizePt: pt, text: fit(line, pt, true, tw), bold: true });
+    texts.push({ x: tx, y, sizePt: pt, text: fitBold(line, pt, tw), bold: true });
   });
   return { widthMm, heightMm, rects, texts };
 }

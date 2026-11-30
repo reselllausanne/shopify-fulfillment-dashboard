@@ -16,8 +16,7 @@ type Flash = { tone: "green" | "red" | "amber"; text: string } | null;
 
 const ROUTED_KINDS = ["PAIR", "LOCATION"] as const;
 const MEDIA_PRESETS = [
-  { id: "pair", label: "50 × 30 mm (paire)", w: 50, h: 30 },
-  { id: "location", label: "100 × 50 mm (emplacement)", w: 100, h: 50 },
+  { id: "pair", label: "50 × 30 mm (paire et emplacement)", w: 50, h: 30 },
   { id: "custom", label: "Autre format", w: 0, h: 0 },
 ];
 
