@@ -40,6 +40,16 @@ describe("NEVER_BUY_STOCKX", () => {
     expect(isNeverBuyStockx({ title: "Alexander McQueen Oversized White Black" }).blocked).toBe(false);
   });
 
+  it("blocks Lowmel Sand 38 and 39 by GTIN or title, not other colors or sizes", () => {
+    expect(isNeverBuyStockx({ gtin: "196565724335" }).label).toBe("lowmel_sand_38_39");
+    expect(isNeverBuyStockx({ gtin: "196565724373" }).blocked).toBe(true);
+    expect(isNeverBuyStockx({ title: "UGG Lowmel Sand (Women's)", sku: "1144032-SAN-39" }).blocked).toBe(true);
+    expect(isNeverBuyStockx({ title: "Ugg Lowmel Sand (Kids) EU 38" }).blocked).toBe(true);
+    expect(isNeverBuyStockx({ title: "UGG Lowmel Sand (Women's)", sku: "1144032-SAN-40" }).blocked).toBe(false);
+    expect(isNeverBuyStockx({ title: "UGG Lowmel Black (Women's) EU 38" }).blocked).toBe(false);
+    expect(isNeverBuyStockx({ title: "UGG Lowmel Meadow Sand Castle (Women's) EU 38" }).blocked).toBe(false);
+  });
+
   it("feeds isClearlyNotStockxBuyable (even with a StockX-plausible title) and skips slug-missing", () => {
     const hit = isClearlyNotStockxBuyable({ title: `${TITLE} Jordan Dunk`, sku: "STX_198480965312" });
     expect(hit.notBuyable).toBe(true);

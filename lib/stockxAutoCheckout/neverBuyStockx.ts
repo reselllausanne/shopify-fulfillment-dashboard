@@ -21,6 +21,24 @@ export const FLASH_MCQUEEN_CROCS_GTINS = ["191448538825", "191448430907", "19144
 
 const FLASH_MCQUEEN_GTIN_SET = new Set<string>(FLASH_MCQUEEN_CROCS_GTINS);
 
+/** UGG Lowmel colorway Sand, sizes 38 and 39 (women's 1144032-SAN, kids 1152410K-SAN). */
+export const LOWMEL_SAND_3839_GTINS = ["196565724335", "196565724373", "196565669575"] as const;
+
+const LOWMEL_SAND_3839_SET = new Set<string>(LOWMEL_SAND_3839_GTINS);
+
+/** Lowmel Sand 38/39 only. Other Lowmel colors and Sand sizes stay buyable. */
+export function isLowmelSand38or39(line: NeverBuyLine): boolean {
+  const ids = [line.gtin, line.sku, line.mpn, line.supplierPid, line.providerKey];
+  for (const raw of ids) {
+    const digits = gtinDigits(raw);
+    if (digits && LOWMEL_SAND_3839_SET.has(digits)) return true;
+  }
+  const hay = `${line.title ?? ""} ${line.sku ?? ""}`;
+  if (!/lowmel/i.test(hay) || !/\bsand\b/i.test(hay)) return false;
+  if (/meadow|regal|castle/i.test(hay)) return false;
+  return /(?:^|[^0-9])(?:eu\s*)?(?:38|39)(?:[^0-9]|$)/i.test(hay);
+}
+
 function gtinDigits(raw: string | null | undefined): string {
   return String(raw ?? "").replace(/\D/g, "").replace(/^0+/, "");
 }
@@ -53,6 +71,7 @@ export function isNeverBuyStockx(line: NeverBuyLine): { blocked: boolean; label?
     .join(" ")
     .toUpperCase();
   if (isFlashMcQueenCrocs(line)) return { blocked: true, label: "flash_mcqueen_crocs" };
+  if (isLowmelSand38or39(line)) return { blocked: true, label: "lowmel_sand_38_39" };
   if (!hay) return { blocked: false };
   for (const e of NEVER_BUY_STOCKX) {
     if (hay.includes(e.token.toUpperCase())) return { blocked: true, label: e.label };
