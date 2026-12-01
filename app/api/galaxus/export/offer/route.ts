@@ -420,7 +420,10 @@ export async function GET(request: Request) {
       continue;
     }
 
-    const routeId = galaxusDeliveryRouteIdForBussignyQty(Number(physical?.bussignyQty ?? 0));
+    const routeId = galaxusDeliveryRouteIdForBussignyQty(
+      Number(physical?.bussignyQty ?? 0),
+      gtinKey
+    );
     if (isMerchant) {
       rows.push({
         ProviderKey: providerKey,

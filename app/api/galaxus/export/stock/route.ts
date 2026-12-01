@@ -592,7 +592,10 @@ export async function GET(request: Request) {
 
     // Bussigny (1030) on-hand is the 48h route. One ProviderKey cannot promise
     // 48h and dropship at once, so that row publishes Bussigny qty only.
-    const warehouseFields = galaxusStockWarehouseFields(Number(physical?.bussignyQty ?? 0));
+    const warehouseFields = galaxusStockWarehouseFields(
+      Number(physical?.bussignyQty ?? 0),
+      gtinKey
+    );
     if (warehouseFields.ship48h && warehouseFields.quantity != null) {
       stock = warehouseFields.quantity;
     }
