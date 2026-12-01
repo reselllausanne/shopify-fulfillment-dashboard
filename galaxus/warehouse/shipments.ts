@@ -12,6 +12,10 @@ import {
 } from "@/galaxus/warehouse/deliverySites";
 import { getStorageAdapter } from "@/galaxus/storage/storage";
 import { packOrderLines } from "./packing";
+import {
+  CANCELLED_ORDER_SHIP_MESSAGE,
+  shipmentBlockedByCancelledOrder,
+} from "@/galaxus/warehouse/cancelledShipmentGuard";
 import { buildProviderKey, extractProviderKeyFromOrderKey, normalizeProviderKey, resolveSupplierCode } from "@/galaxus/supplier/providerKey";
 import { accumulateBestCandidates } from "@/galaxus/exports/gtinSelection";
 import { renderDeliveryNoteHtml } from "@/galaxus/documents/templates/deliveryNote";
@@ -84,6 +88,9 @@ export async function createShipmentsForOrder(options: CreateShipmentsOptions): 
   const order = await resolveOrder(options.orderId);
   if (!order) {
     return { status: "error", shipments: [], message: "Order not found" };
+  }
+  if (shipmentBlockedByCancelledOrder([order])) {
+    return { status: "error", shipments: [], message: CANCELLED_ORDER_SHIP_MESSAGE };
   }
 
   const existingShipments = await prisma.shipment.findMany({
@@ -247,6 +254,9 @@ export async function createManualShipmentsForOrder(
   const order = await resolveOrder(options.orderId);
   if (!order) {
     return { status: "error", shipments: [], message: "Order not found" };
+  }
+  if (shipmentBlockedByCancelledOrder([order])) {
+    return { status: "error", shipments: [], message: CANCELLED_ORDER_SHIP_MESSAGE };
   }
   const existingShipments = await prisma.shipment.findMany({
     where: { orderId: order.id },
@@ -693,6 +703,10 @@ export async function createCompositeWarehouseShipment(
       }
       orderMap.set(o.id, o);
     }
+  }
+
+  if (shipmentBlockedByCancelledOrder([...orderMap.values()])) {
+    return { status: "error", shipments: [], message: CANCELLED_ORDER_SHIP_MESSAGE };
   }
 
   const lineById = new Map<string, any>();
