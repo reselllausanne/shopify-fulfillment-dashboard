@@ -78,7 +78,6 @@ import {
 import {
   addPurchaseSpend,
   parseSpendCapChf,
-  isSpendCapHalt,
   resumeSessionSpend,
   sessionSpendReached,
   spendCapHaltReason,
@@ -875,21 +874,15 @@ export async function runSupervisor(cfg: SupervisorConfig): Promise<void> {
         log(`halted: ${haltText ?? "night-buyer halt"}`);
         if (await autoHealHalt().catch(() => false)) continue;
         if (!(await exists(NIGHT_HALT_FILE)) && (await healBuyerHalt(rt).catch(() => false))) continue;
-        // Spend cap stops checkout only. Cancel detection and the release still run.
-        if (isSpendCapHalt(haltText)) {
-          try {
-            await runRefundAndRebuyWatch(rt);
-          } catch (e: any) {
-            rt.lastError = String(e?.message || e).slice(0, 300);
-            log(`watch error ${rt.lastError}`);
-          }
-          await writeStatus(rt);
-          if (cfg.once) break;
-          await sleep(60_000);
-          continue;
+        // Any halt stops checkout. Cancel mail + StockX history still run.
+        try {
+          await runRefundAndRebuyWatch(rt);
+        } catch (e: any) {
+          rt.lastError = String(e?.message || e).slice(0, 300);
+          log(`watch error ${rt.lastError}`);
         }
-        if (cfg.once) break;
         await writeStatus(rt);
+        if (cfg.once) break;
         await sleep(60_000);
         continue;
       }

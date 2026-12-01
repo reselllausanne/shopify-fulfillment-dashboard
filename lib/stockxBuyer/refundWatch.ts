@@ -17,6 +17,8 @@ import {
   type RefundLink,
   type RefundMail,
 } from "@/lib/stockxBuyer/refundMail";
+import { noteUnrebuyable, unrebuyableKey, type UnrebuyableCancel } from "@/lib/stockxBuyer/unrebuyableAlert";
+import { rebuyBlockReason } from "@/lib/stockxBuyer/rebuyBlock";
 
 const SEARCH = ["remboursement", "refund issued", "order canceled", "order cancelled", "annulation", "commande annulee"];
 
@@ -160,23 +162,55 @@ async function markTerminal(link: RefundLink, status: "CANCELLED" | "REFUNDED"):
   });
 }
 
-export async function applyRefundMails(mails: ScannedRefund[]): Promise<string[]> {
-  if (!mails.length) return [];
+export async function applyRefundMails(mails: ScannedRefund[]): Promise<{ notes: string[]; blocked: UnrebuyableCancel[] }> {
+  if (!mails.length) return { notes: [], blocked: [] };
   const links = await loadLinks();
   const notes: string[] = [];
+  const blocked: UnrebuyableCancel[] = [];
   for (const mail of mails) {
     const pool = mail.stockxOrderNumber ? links : links.filter((l) => l.source === mail.account);
     const decision = decideRefundRelease(mail, pool);
     if (!decision.release || !decision.link) {
       notes.push(`mail ${mail.kind} ${mail.stockxOrderNumber ?? mail.product ?? "?"} → ${decision.reason}`);
+      if (decision.reason === "ambiguous_product" || decision.reason === "product_not_linked" || decision.reason === "manual" || decision.reason === "no_product") {
+        blocked.push({
+          key: unrebuyableKey({
+            source: mail.account,
+            stockxOrderNumber: mail.stockxOrderNumber ?? "",
+            title: mail.product ?? "",
+            reason: decision.reason,
+          }),
+          source: mail.account,
+          orderRef: decision.link?.orderRef ?? "",
+          title: mail.product ?? decision.link?.product ?? "",
+          stockxOrderNumber: mail.stockxOrderNumber ?? "",
+          reason: decision.reason,
+        });
+      }
       continue;
     }
     const status = mail.kind === "cancel" ? "CANCELLED" : "REFUNDED";
-    await markTerminal(decision.link, status);
+    if (decision.reason !== "already_terminal") await markTerminal(decision.link, status);
     decision.link.stockxStatus = status;
     notes.push(`mail ${mail.kind} ${decision.link.source} ${decision.link.orderRef} ${decision.link.stockxOrderNumber} → ${status}`);
+    const block = await rebuyBlockReason(decision.link).catch(() => null);
+    if (block && !block.startsWith("deja_rachete")) {
+      blocked.push({
+        key: unrebuyableKey({
+          source: decision.link.source,
+          stockxOrderNumber: decision.link.stockxOrderNumber,
+          title: decision.link.product,
+          reason: block,
+        }),
+        source: decision.link.source,
+        orderRef: decision.link.orderRef,
+        title: decision.link.product,
+        stockxOrderNumber: decision.link.stockxOrderNumber,
+        reason: block,
+      });
+    }
   }
-  return notes;
+  return { notes, blocked };
 }
 
 /** Mail (7 days) then both StockX accounts' recent HISTORICAL. Never throws. */
@@ -184,8 +218,10 @@ export async function watchRefunds(log: (msg: string) => void = () => undefined)
   try {
     const mails = await scanRefundMails(7);
     log(`refund mail=${mails.length}`);
-    const notes = await applyRefundMails(mails);
-    for (const n of notes) log(n);
+    const result = await applyRefundMails(mails);
+    for (const n of result.notes) log(n);
+    const sent = await noteUnrebuyable(result.blocked);
+    if (sent) log(`unrebuyable alert ${sent}`);
   } catch (e: any) {
     log(`refund mail failed ${e?.message || e}`);
   }
