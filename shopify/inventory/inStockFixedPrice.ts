@@ -4,7 +4,8 @@
  * Express 48h ship while physical > 0; price is manual — never StockX −30%.
  * Match by productId first (sizes share one product), then SKU base, then title.
  *
- * COGS: Essentials 42 all-in, Crocs Lightning McQueen 42, Bape 40, AP×Travis 40, boxers 20.
+ * COGS: Essentials 42 all-in, Crocs Lightning McQueen 42, Bape 40, AP×Travis 41, boxers 20,
+ * Arc'teryx Eden/Arctic Silk beanies 46 (37 + 9 shipping), Nike Tech grey 49.
  * Sell prices stay fixed (Essentials tee/shorts 59/89, hoodies 129/169, Bape 69/99, AP×Travis 89/109, boxers 49/69).
  * Never StockX −30% soldes / never soldes-48h collection (`delivery_48h`).
  */
@@ -66,6 +67,11 @@ export type InStockFixedPriceRule = InStockFixedPriceConfig & {
   /** Model SKU base (same for S/M/L) — `125HO244368F` or `125HO244368F-M`. */
   skuBases?: string[];
   titlePatterns?: RegExp[];
+  /**
+   * Exact GTINs. Only used for COGS on lines that carry a GTIN but a generic name
+   * (Galaxus: "Arc'teryx Bird Head Toque (One size)"). Never forces the local-stock lane.
+   */
+  gtins?: string[];
 };
 
 /** Owned warehouse cost per unit (CHF). Essentials 42 all-in, Crocs 42, Bape 40. */
@@ -73,11 +79,13 @@ const ESSENTIALS_COST_CHF = 42;
 const ESSENTIALS_HOODIE_COST_CHF = 42;
 const CROCS_MCQUEEN_COST_CHF = 42;
 const BAPE_COST_CHF = 40;
-const AUDEMARS_TRAVIS_COST_CHF = 40;
+/** AP×Travis tees: 41 all-in per unit (user, 2026-12-01). */
+const AUDEMARS_TRAVIS_COST_CHF = 41;
 const SUPREME_BOXER_COST_CHF = 20;
-/** Placeholder COGS (CHF) — owned units, real invoice cost not in repo. Used for Galaxus local-stock margin only. */
-const EDEN_BEANIE_COST_CHF = 40;
-const NIKE_TECH_GREY_COST_CHF = 60;
+/** Arc'teryx beanies Eden/Black + Arctic Silk/Rune: USD 45 = CHF 37 purchase + 9 shipping = 46 all-in per unit (user, 2026-12-01). */
+const EDEN_BEANIE_COST_CHF = 46;
+/** Nike Tech grey windrunner + joggers: 49 all-in per unit (user, 2026-12-01). */
+const NIKE_TECH_GREY_COST_CHF = 49;
 
 export const IN_STOCK_FIXED_PRICE_RULES: InStockFixedPriceRule[] = [
   {
@@ -156,7 +164,7 @@ export const IN_STOCK_FIXED_PRICE_RULES: InStockFixedPriceRule[] = [
     sellChf: AUDEMARS_TRAVIS_SELL_CHF,
     expressChf: AUDEMARS_TRAVIS_EXPRESS_CHF,
     label: "Audemars x Travis Tee (in stock)",
-    matchReason: "Audemars x Travis Tee (fixed 89/109, cost 40)",
+    matchReason: "Audemars x Travis Tee (fixed 89/109, cost 41)",
     productIds: [
       "15115016733058", // Vintage Tee Black
       "15115016831362", // Watch Face Tee Green
@@ -194,6 +202,10 @@ export const IN_STOCK_FIXED_PRICE_RULES: InStockFixedPriceRule[] = [
       "15233996095874", // Arc'teryx Bird Head Toque Beanie Eden/Black (single One Size variant)
       "15240946155906", // Arc'teryx Bird Head Toque Beanie Arctic Silk/Rune (owned stock, bought 27 Nov)
     ],
+    gtins: [
+      "623555527589", // Eden/Black
+      "623555572947", // Arctic Silk/Rune
+    ],
   },
   {
     costChf: NIKE_TECH_GREY_COST_CHF,
@@ -211,6 +223,14 @@ export const IN_STOCK_FIXED_PRICE_RULES: InStockFixedPriceRule[] = [
       "281c30b7-d092-4607-a39d-37d27b5a3ac9-S", // Windrunner FB7921-063
       "FB7921-063-M",
       "281c30b7-d092-4607-a39d-37d27b5a3ac9-L",
+    ],
+    gtins: [
+      "196607415061", // Joggers S
+      "196607415078", // Joggers M
+      "196607415085", // Joggers L
+      "196607413241", // Windrunner S
+      "196607413258", // Windrunner M (FB7921-063-M)
+      "196607413265", // Windrunner L
     ],
   },
   {
@@ -244,6 +264,8 @@ export function resolveInStockFixedPriceRule(input: {
   sku?: string | null;
   title?: string | null;
   productId?: string | null;
+  /** Optional exact GTIN (last resort, after productId / title / SKU). */
+  gtin?: string | null;
 }): InStockFixedPriceRule | null {
   const productId = normalizeShopifyNumericId(input.productId);
   const sku = input.sku?.trim() ?? "";
@@ -269,6 +291,13 @@ export function resolveInStockFixedPriceRule(input: {
     }
   }
 
+  const gtin = input.gtin?.trim() ?? "";
+  if (gtin) {
+    for (const rule of IN_STOCK_FIXED_PRICE_RULES) {
+      if (rule.gtins?.includes(gtin)) return rule;
+    }
+  }
+
   return null;
 }
 
@@ -276,6 +305,7 @@ export function resolveInStockFixedPrice(input: {
   sku?: string | null;
   title?: string | null;
   productId?: string | null;
+  gtin?: string | null;
 }): InStockFixedPriceConfig | null {
   const rule = resolveInStockFixedPriceRule(input);
   if (!rule) return null;

@@ -7,7 +7,7 @@
  * Ordre de résolution du coût par ligne:
  *   1. Ligne déjà matchée (MANUAL / StockX réel / manualCostOverride) → skip
  *   2. Fulfillment location NON physical/money-kickz → skip (laisse StockX auto-match faire)
- *   3. `inventoryItem.unitCost` > 0 (Essentials 26.45, Bape 35.20, AP 40, MK 59.96…) → cost = unitCost
+ *   3. `inventoryItem.unitCost` > 0 (Essentials 26.45, Bape 35.20, AP 41, MK 59.96…) → cost = unitCost
  *   4. Sinon (chaussures physical, retour, warehouse) → cost = 0 (already expensed)
  *
  * Format `shopifyLineItemId` = GID complet (`gid://shopify/LineItem/…`) pour matcher la
