@@ -46,19 +46,19 @@ describe("resolveGalaxusLocalStockCostChf", () => {
     expect(r?.costChf).toBe(41);
   });
 
-  it("returns Arc'teryx Eden/Black + Arctic Silk/Rune beanie hard COGS 52 (43 + 9 shipping) by GTIN", () => {
+  it("returns Arc'teryx Eden/Black + Arctic Silk/Rune beanie hard COGS 46 (37 + 9 shipping) by GTIN", () => {
     expect(
       resolveGalaxusLocalStockCostChf({
         productName: "Arc'teryx Bird Head (One size)",
         gtin: "623555527589",
       })?.costChf,
-    ).toBe(52);
+    ).toBe(46);
     expect(
       resolveGalaxusLocalStockCostChf({
         productName: "Arc'teryx Bird Head Toque (One size)",
         gtin: "623555572947",
       })?.costChf,
-    ).toBe(52);
+    ).toBe(46);
     expect(
       resolveGalaxusLocalStockCostChf({
         productName: "Arc'teryx Bird Head Toque (One size)",
@@ -97,14 +97,14 @@ describe("shouldAutoLocalStockMatch", () => {
     expect(d.costChf).toBe(42);
   });
 
-  it("beanie GTIN with live stock links LOCAL_STOCK at 52", () => {
+  it("beanie GTIN with live stock links LOCAL_STOCK at 46", () => {
     const d = shouldAutoLocalStockMatch({
       productName: "Arc'teryx Bird Head (One size)",
       gtin: "623555527589",
       physicalStock: { qty: 9, locationName: "Warehouse Bussigny" },
     });
     expect(d.ok).toBe(true);
-    expect(d.costChf).toBe(52);
+    expect(d.costChf).toBe(46);
     expect(d.reason).toBe("LOCAL_PHYSICAL_STOCK");
   });
 

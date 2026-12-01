@@ -5,7 +5,7 @@
  * Match by productId first (sizes share one product), then SKU base, then title.
  *
  * COGS: Essentials 42 all-in, Crocs Lightning McQueen 42, Bape 40, AP×Travis 41, boxers 20,
- * Arc'teryx Eden/Arctic Silk beanies 52 (43 + 9 shipping), Nike Tech grey 49.
+ * Arc'teryx Eden/Arctic Silk beanies 46 (37 + 9 shipping), Nike Tech grey 49.
  * Sell prices stay fixed (Essentials tee/shorts 59/89, hoodies 129/169, Bape 69/99, AP×Travis 89/109, boxers 49/69).
  * Never StockX −30% soldes / never soldes-48h collection (`delivery_48h`).
  */
@@ -82,8 +82,8 @@ const BAPE_COST_CHF = 40;
 /** AP×Travis tees: 41 all-in per unit (user, 2026-12-01). */
 const AUDEMARS_TRAVIS_COST_CHF = 41;
 const SUPREME_BOXER_COST_CHF = 20;
-/** Arc'teryx beanies Eden/Black + Arctic Silk/Rune: 43 purchase + 9 shipping = 52 all-in per unit (user, 2026-12-01). */
-const EDEN_BEANIE_COST_CHF = 52;
+/** Arc'teryx beanies Eden/Black + Arctic Silk/Rune: USD 45 = CHF 37 purchase + 9 shipping = 46 all-in per unit (user, 2026-12-01). */
+const EDEN_BEANIE_COST_CHF = 46;
 /** Nike Tech grey windrunner + joggers: 49 all-in per unit (user, 2026-12-01). */
 const NIKE_TECH_GREY_COST_CHF = 49;
 
