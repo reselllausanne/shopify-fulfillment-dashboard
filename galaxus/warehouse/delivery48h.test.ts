@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   GALAXUS_48H_ROUTE_ENABLED,
+  GALAXUS_DELIVERY_ROUTE_48H,
   GALAXUS_WAREHOUSE_COUNTRY_CH,
   GALAXUS_DEFAULT_DELIVERY_ROUTE_ID,
   galaxusDeliveryRouteIdForBussignyQty,
@@ -38,6 +39,17 @@ describe("galaxus 48h Bussigny warehouse", () => {
     expect(galaxusDeliveryRouteIdForBussignyQty(undefined as unknown as number)).toBe(
       GALAXUS_DEFAULT_DELIVERY_ROUTE_ID
     );
+  });
+
+  it("allowlisted GTINs use the 48h route (price + stock) while the global switch is off", () => {
+    expect(GALAXUS_48H_ROUTE_ENABLED).toBe(false);
+    expect(galaxusDeliveryRouteIdForBussignyQty(5, "191448430914")).toBe(GALAXUS_DELIVERY_ROUTE_48H);
+    expect(galaxusDeliveryRouteIdForBussignyQty(1, "0623555527589")).toBe(GALAXUS_DELIVERY_ROUTE_48H);
+    expect(galaxusDeliveryRouteIdForBussignyQty(0, "191448430914")).toBe(GALAXUS_DEFAULT_DELIVERY_ROUTE_ID);
+    expect(galaxusDeliveryRouteIdForBussignyQty(5, "123456789012")).toBe(GALAXUS_DEFAULT_DELIVERY_ROUTE_ID);
+    expect(galaxusDeliveryRouteIdForBussignyQty(5)).toBe(GALAXUS_DEFAULT_DELIVERY_ROUTE_ID);
+    expect(galaxusStockWarehouseFields(15, "887791072221").deliveryRouteId).toBe(GALAXUS_DELIVERY_ROUTE_48H);
+    expect(galaxusStockWarehouseFields(15, "999").deliveryRouteId).toBe("");
   });
 
   it("flags Bussigny by id or name, not other shops", () => {
