@@ -143,7 +143,7 @@ export default function BoxRulesPage() {
                         inputMode="numeric"
                         defaultValue={r.priority}
                         disabled={readOnly}
-                        className={inputCls + " w-20 tabular-nums"}
+                        className={inputCls + " !w-20 tabular-nums"}
                         onBlur={(e) => {
                           const v = Number(e.target.value);
                           if (Number.isInteger(v) && v !== r.priority) void run(`p-${r.id}`, () => whPatch(`box-rules/${r.id}`, { priority: v }), "Priorité enregistrée.");

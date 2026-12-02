@@ -553,8 +553,8 @@ function PutawayInner() {
                   <Notice key={r.profile} tone="amber" className="text-base" >
                     <span data-testid={`no-level-${r.profile}`}>{r.message}</span>
                     <span className="mt-1 block text-sm text-amber-800 dark:text-amber-200">
-                      Une place libérée (vente, « Libérer ») ou un niveau réglé en « {boxProfileLabel(r.profile)} » débloque ces boîtes tout seul.{" "}
-                      {isAdmin ? "Réglage : Emplacements → sélection → Format de boîte…" : "Demandez au gestionnaire de régler un niveau."} Vous pouvez aussi ranger une boîte sur un autre niveau : scannez-la puis le niveau, avec confirmation.
+                      Ça se débloque tout seul dès qu'une place se libère (vente, « Libérer ») ou qu'un niveau est réglé en « {boxProfileLabel(r.profile)} »
+                      {isAdmin ? " (Emplacements → sélection → Format de boîte…)" : " : demandez au gestionnaire"}. Sinon, scannez la boîte puis un autre niveau, avec confirmation.
                     </span>
                   </Notice>
                 ))

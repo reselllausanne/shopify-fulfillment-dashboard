@@ -230,6 +230,9 @@ d("pre-flight: 10 real-looking pairs through the staff API", () => {
         expect(res.unit.id, `${id} typed as ${t}`).toBe(id);
       }
     }
+    // The Stock page search follows the same rule: 8 digits find the pair as well as the GTIN-8.
+    const found = await ok(`units?siteId=${w.site.id}&search=${gtin8}`);
+    expect(found.items.map((u: any) => u.id)).toContain(made[0]);
     // The short reference printed on the label of a real pair is never mistaken for a location, even when it looks like one.
     // A GTIN-8 we know still wins over a pair that happens to start with the same digits.
     const known8 = pick("123456789", 1) + pick("0123456789", 7);

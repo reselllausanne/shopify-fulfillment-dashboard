@@ -140,6 +140,6 @@ describe("W-50 — wording", () => {
     expect(backlogMessage({ profile: "SMALL", noRoom: 7, levels: 0, otherFormatFree: 0 })).toBe(
       "Aucun niveau « Petite boîte » avec de la place : 7 boîtes en attente — réglez un niveau en « Petite boîte » ou créez une zone."
     );
-    expect(backlogMessage({ profile: "LARGE", noRoom: 1, levels: 2, otherFormatFree: 3 })).toContain("Plus de place sur les niveaux « Grande boîte »");
+    expect(backlogMessage({ profile: "LARGE", noRoom: 1, levels: 2, otherFormatFree: 3 })).toContain("Aucun niveau « Grande boîte » avec de la place : 1 boîte en attente — libérez une place");
   });
 });

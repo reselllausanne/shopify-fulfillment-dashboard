@@ -115,8 +115,13 @@ function unitFilters(input: ListUnitsInput): Prisma.Sql[] {
     if (scan.kind === "UNIT_LABEL") {
       where.push(Prisma.sql`u."id" = ${scan.unitId}`);
     } else if (scan.kind === "GTIN") {
-      where.push(Prisma.sql`u."itemId" IN (
-        SELECT "itemId" FROM "WarehouseItemAlias" WHERE "namespace" = 'GTIN' AND "value" = ${scan.gtin})`);
+      // Eight digits are a GTIN-8 or the first 8 characters of a pair id (2 % of ids are all digits): both are searched.
+      where.push(
+        /^[0-9]{8}$/.test(scan.gtin)
+          ? Prisma.sql`(u."itemId" IN (SELECT "itemId" FROM "WarehouseItemAlias" WHERE "namespace" = 'GTIN' AND "value" = ${scan.gtin}) OR u."id" LIKE ${`${scan.gtin}%`})`
+          : Prisma.sql`u."itemId" IN (
+        SELECT "itemId" FROM "WarehouseItemAlias" WHERE "namespace" = 'GTIN' AND "value" = ${scan.gtin})`
+      );
     } else if (/^[0-9a-fA-F-]{4,36}$/.test(q) && hex.length >= 4 && /^[0-9a-f]+$/.test(hex)) {
       // Short ref (75D2-7E3F) or UUID prefix: indexed prefix search on the id.
       const prefix = hex.length > 8 ? `${hex.slice(0, 8)}-${hex.slice(8, 12)}`.replace(/-$/, "") : hex;

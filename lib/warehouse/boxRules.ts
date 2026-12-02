@@ -314,9 +314,9 @@ export function backlogMessage(row: Pick<FormatBacklogRow, "profile" | "noRoom" 
   if (row.noRoom <= 0) return null;
   const name = boxProfileLabel(row.profile);
   const boxes = `${row.noRoom} boîte${row.noRoom > 1 ? "s" : ""} en attente`;
-  const head = row.levels === 0 ? `Aucun niveau « ${name} »` : `Plus de place sur les niveaux « ${name} »`;
+  const head = `Aucun niveau « ${name} » avec de la place`;
   const tail = row.levels === 0 ? `réglez un niveau en « ${name} » ou créez une zone` : `libérez une place, réglez un autre niveau en « ${name} » ou créez une zone`;
-  return `${head} avec de la place : ${boxes} — ${tail}.${row.otherFormatFree > 0 ? ` (${row.otherFormatFree} place(s) existent sur d'autres formats : rangement possible avec confirmation.)` : ""}`;
+  return `${head} : ${boxes} — ${tail}.${row.otherFormatFree > 0 ? ` (${row.otherFormatFree} place(s) existent sur d'autres formats : rangement possible avec confirmation.)` : ""}`;
 }
 
 /**

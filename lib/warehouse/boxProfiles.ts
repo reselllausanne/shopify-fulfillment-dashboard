@@ -17,7 +17,7 @@ export const BOX_PROFILE_LABEL: Record<string, string> = {
   STANDARD: "Standard",
   LARGE: "Grande boîte",
   SMALL: "Petite boîte",
-  OTHER: "Autre (hors chaussures)",
+  OTHER: "Autre",
   ANY: "Tous formats",
 };
 /** Short label for a level cell; STANDARD and ANY (the normal case) show nothing. */

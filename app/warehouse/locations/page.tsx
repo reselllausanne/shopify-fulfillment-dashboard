@@ -824,7 +824,7 @@ function FormatModal({ open, levels, onClose, onDone }: { open: boolean; levels:
           ))}
         </div>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          Seules les boîtes de ce format sont proposées sur ces niveaux (Tous formats = toutes). Les places déjà réservées pour une autre boîte sont rendues et reproposées ailleurs. Les paires déjà rangées ne bougent pas.
+          Grande = pointure 46 et plus, Yeezy, bottes · Petite = Birkenstock, enfants · Autre = hors chaussures (Pokémon, cartes). Seules les boîtes de ce format sont proposées sur ces niveaux (Tous formats = toutes). Les places déjà réservées pour une autre boîte sont rendues et reproposées ailleurs. Les paires déjà rangées ne bougent pas.
         </p>
         {withPairs.length > 0 ? <Notice tone="amber">{plural(withPairs.length, "niveau contient", "niveaux contiennent")} déjà des paires d'un autre format : elles restent en place.</Notice> : null}
         {error ? <Notice tone="red">{error}</Notice> : null}
