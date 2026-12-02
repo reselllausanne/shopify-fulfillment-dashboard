@@ -22,6 +22,7 @@ import {
   PAYMENT_NOT_COMPLETED_PREFIX,
 } from "@/lib/stockxPaymentDiag";
 import { linkedBuyBlocksNewPurchase } from "@/lib/stockxBuyer/refundRelease";
+import { reviewPageStillOpen } from "@/lib/stockxBuyer/policy";
 import { promoAccountForShopifyCheckout } from "@/lib/stockxBuyer/shopifyStockxAccount";
 import { applyOneStockxPromo } from "@/lib/stockxPromo/apply";
 import { markPromoUsed, releasePromoHold } from "@/lib/stockxPromo/store";
@@ -2353,6 +2354,13 @@ export async function runStockxAutoCheckoutForOrder(options: {
           lanes,
           recommended: pick.lane,
           detail: `${PAYMENT_NOT_COMPLETED_PREFIX} (no charge): ${shopifyClickSnippet.slice(0, 200)}`,
+        });
+      }
+      if (reviewPageStillOpen(page.url(), afterBody)) {
+        return fail("bot_fail", {
+          lanes,
+          recommended: pick.lane,
+          detail: "Place Order click stayed on the review page (Passer commande still visible, no charge)",
         });
       }
       return fail("bot_fail", {
