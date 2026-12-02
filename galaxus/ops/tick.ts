@@ -20,7 +20,7 @@ import type { OpsJobKey } from "./types";
 import { runInventoryReconciliation, runMultiChannelStockSync } from "@/inventory/sync";
 import { runShopifyOrdersSync } from "@/shopify/orders/sync";
 import { recoverPhysicalStockForGalaxus } from "@/galaxus/jobs/physicalStockRecovery";
-import { retryStuckDirectDelrs } from "@/galaxus/warehouse/delrRetry";
+import { retryStuckDirectDelrs, retryStuckWarehouseDelrs } from "@/galaxus/warehouse/delrRetry";
 import {
   gatePartnerSyncForTheSupplier,
 } from "@/galaxus/supplier/theSupplierPolicy";
@@ -181,7 +181,11 @@ async function executeJob(jobKey: OpsJobKey, origin: string, tickOptions?: OpsTi
     );
   }
   if (jobKey === "delr-retry") {
-    return runOpsJob(jobKey, async () => retryStuckDirectDelrs());
+    return runOpsJob(jobKey, async () => {
+      const direct = await retryStuckDirectDelrs();
+      const warehouse = await retryStuckWarehouseDelrs();
+      return { direct, warehouse };
+    });
   }
   throw new Error(`Unknown jobKey ${jobKey}`);
 }
