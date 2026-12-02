@@ -13,6 +13,7 @@
  *   --keep=N                 retention: after import keep error rows for the N newest reports (default 3, 0=off)
  *   --sent=auto|files|db|none  source of "what we sent" for the cross-check (default auto)
  *   --sent-price=<csv> --sent-stock=<csv>   archived PriceData_/StockData_ files (portal import history)
+ *   --sent-dir=<dir>         folder searched for archived *_Processed_On_* feed files (default ~/Downloads)
  *   --json=<file>            also write the full result as JSON
  *   --allow-remote           allow a non-local DATABASE_URL (default: refuse)
  */
@@ -45,6 +46,7 @@ type Args = {
   sent: "auto" | "files" | "db" | "none";
   sentPrice: string | null;
   sentStock: string | null;
+  sentDir: string | null;
   json: string | null;
   allowRemote: boolean;
 };
@@ -58,6 +60,7 @@ function parseArgs(argv: string[]): Args {
     sent: "auto",
     sentPrice: null,
     sentStock: null,
+    sentDir: null,
     json: null,
     allowRemote: process.env.GALAXUS_AUDIT_ALLOW_REMOTE_DB === "1",
   };
@@ -69,6 +72,7 @@ function parseArgs(argv: string[]): Args {
     else if (k === "--sent") a.sent = v as Args["sent"];
     else if (k === "--sent-price") a.sentPrice = resolve(v);
     else if (k === "--sent-stock") a.sentStock = resolve(v);
+    else if (k === "--sent-dir") a.sentDir = resolve(v);
     else if (k === "--json") a.json = resolve(v);
     else if (k === "--allow-remote") a.allowRemote = true;
     else if (k.startsWith("--")) throw new Error(`unknown option ${k}`);
@@ -276,7 +280,7 @@ async function main() {
       if (!keyCodes) {
         console.log("\n--- cross-check skipped: latest report rows not stored ---");
       } else {
-        const dir = join(homedir(), "Downloads");
+        const dir = args.sentDir ?? join(homedir(), "Downloads");
         const priceCsv = args.sentPrice ?? (args.sent !== "db" ? pickArchivedFile(dir, "PriceData_", latest.reportDate) : null);
         const stockCsv = args.sentStock ?? (args.sent !== "db" ? pickArchivedFile(dir, "StockData_", latest.reportDate) : null);
         const acc = new SentAccumulator(new Set(keyCodes.keys()));

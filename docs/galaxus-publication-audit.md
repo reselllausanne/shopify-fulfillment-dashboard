@@ -134,6 +134,64 @@ Récupérer le cookie: Chrome connecté au portail → DevTools → Network → 
 
 Verdict fragilité: moyen à fragile (session courte, balisage Razor non documenté, redirections SSO). **Upload manuel du Excel = chemin principal.** Le téléchargeur sert surtout aux fichiers archivés CSV (assortiment, stock, master) pour le cross-check.
 
+## Export automatique « Assortment errors » (daily)
+
+Flux capturé par l'utilisateur dans les DevTools (2 déc. 2026, tout en 200, même origine):
+
+1. `POST /ui/providerofferintegration/_framework/stateless/v1/render/Dg.ProviderOfferIntegration.Website/Dg.ProviderOfferIntegration.Website.PartnerPortal.CatalogueItem.IssuesOverview.ReportDownload.DownloadButtonInteractive`: déclenche la génération après le clic, puis se répète (rendu/polling de l'état du bouton) jusqu'à ce que le fichier existe.
+2. `GET /ui/ProviderOfferIntegration/IssuesOverview/DownloadDeferredReport?filePath=CatalogueItemIssues%2F<providerId>%2F<AAAA.MM.JJ.HHMMSS>_AssortmentErrors.xlsx`: le xlsx (nom en UTC; l'en-tête du fichier dit « Created: 26.11.2026 20:14 » heure de Zurich pour un fichier `…191437`, ce qui le confirme).
+3. `POST /_internal/v1/ui-metrics/receive`: télémétrie, ignorée.
+
+**Pagination: non.** L'export est un fichier complet, pas une page. Preuve: la feuille « Error summary » de nos fichiers donne exactement les comptes des lignes (26 nov: `Property value missing` 29 294 = 29 294 lignes) et les exports de 458 k et 317 k lignes existent. Une pagination éventuelle de l'écran n'affecte pas le xlsx.
+
+### Ce qui est implémenté (`scripts/galaxus-portal-download.ts errors`)
+
+Échelle de repli:
+
+| Mode | Commande | Besoin |
+|---|---|---|
+| Fichier connu | `errors --file-path=CatalogueItemIssues/<id>/<nom>.xlsx` | cookie |
+| Déjà listé par la page | `errors --use-listed` (fichier le plus récent lié dans la page, **pas** généré à neuf) | cookie + `--page-url` correct |
+| Déclenchement complet | `errors --post-body-file=capture.json` : GET page → jetons → POST → re-POST toutes les 3 s jusqu'à un `filePath` frais (`--poll-seconds`, défaut 180) → GET `DownloadDeferredReport` → xlsx vérifié (magic zip) → `.data/galaxus-portal/` | cookie + capture |
+| Diagnostic | `errors-discover [--debug-dir=…]` : jetons de la page (noms et longueurs seulement), extraits mentionnant `DownloadButtonInteractive`, fichiers listés | cookie |
+
+Le `filePath` est cherché dans **toute** réponse (HTML, JSON échappé `\/`, URL-encodé), donc on n'a pas besoin de connaître le format exact de la réponse du framework « stateless render ».
+
+**Ce qui n'a pas pu être déterminé sans session** (aucun `GALAXUS_PORTAL_COOKIE` dans l'environnement, aucun onglet Chrome touché): le format du corps du POST du framework (non public), la présence de jetons antiforgery dans le HTML de la page, l'URL exacte de la page qui héberge le bouton (défaut deviné: `/en/ui/ProviderOfferIntegration/IssuesOverview`, surcharge `--page-url=` ou `GALAXUS_PORTAL_ERRORS_PAGE`), et si la réponse du POST contient le `filePath`. Aucune de ces étapes n'a été exécutée contre le portail: les parseurs sont testés sur fixtures, le flux réseau est **non testé en réel**.
+
+### Fichier de capture (une fois)
+
+Dans Chrome connecté au portail, page « Assortment errors » (noter l'URL de la barre d'adresse → `--page-url`):
+
+1. DevTools → Network, vider, **cliquer le bouton Download**.
+2. Requête `…DownloadButtonInteractive` (la première POST) → onglet **Payload** → *view source* → copier le texte entier.
+3. Onglet **Headers** → *Request Headers*: relever les **noms** des en-têtes hors habituels (`content-type`, tout en-tête `x-…` / antiforgery / `…token…`) et leurs valeurs **sauf cookie**. Ne jamais copier la valeur de `cookie`.
+4. Si une valeur change à chaque chargement de page (jeton), la chercher dans l'onglet Elements (Cmd+F): si elle y figure en `<input type="hidden" name="X" value="…">` ou `<meta name="X" content="…">`, la remplacer dans le corps/les en-têtes par `{{hidden:X}}` ou `{{meta:X}}` (le script la relit sur la page fraîche).
+
+`~/.galaxus-portal-trigger.json` (hors repo, contient des jetons de session):
+
+```json
+{
+  "contentType": "application/json",
+  "headers": { "x-example-header": "{{hidden:__RequestVerificationToken}}" },
+  "body": "<le Payload copié tel quel>"
+}
+```
+
+Un corps lié à un état de composant éphémère peut expirer: si le déclenchement échoue (« no report file path… »), relancer avec `--debug-dir=/tmp/gx` et regarder `trigger-1.txt` (réponse brute, jetons éventuels, jamais le cookie).
+
+### Run quotidien (local)
+
+```bash
+export GALAXUS_PORTAL_COOKIE='<en-tête Cookie du navigateur>'          # expire, jamais committé
+export GALAXUS_PORTAL_TRIGGER_FILE=~/.galaxus-portal-trigger.json
+export GALAXUS_AUDIT_DATABASE_URL='postgresql://warehouse:warehouse@127.0.0.1:54329/galaxus_audit_dev?schema=public'
+# optionnel (côté « envoyé »): GALAXUS_PORTAL_PRICE_GUID / GALAXUS_PORTAL_STOCK_GUID (voir `feeds`)
+npm run galaxus:audit:daily
+```
+
+Enchaîne: téléchargement → import (`--rows=all --keep=3`, idempotent par sha256) → tableau fournisseur × erreur, delta, cross-check envoyé vs rapporté. Si le téléchargement échoue (code 2): `npm run galaxus:audit:daily -- --file-path=…`, `-- --use-listed`, ou déposer l'Excel à la main dans `.data/galaxus-portal/` puis `-- --import-only`. Autres options passées à l'importeur (`--json=…`, `--sent=none`). Cron macOS possible, mais le cookie expire: tant qu'il n'y a pas de session durable, le run reste manuel (une commande par jour).
+
 ## Limites
 
 - Le rapport liste **uniquement** les produits en erreur/hors ligne. Absent du rapport ≠ en ligne. Pas de preuve positive de mise en ligne en phase 1.

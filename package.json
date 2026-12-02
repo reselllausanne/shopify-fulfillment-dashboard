@@ -21,7 +21,10 @@
     "ads": "tsx scripts/ads-analytics.ts",
     "galaxus:delr-fees": "tsx scripts/sync-galaxus-delr-fulfillment-expenses.ts",
     "shopify:fulfill-fees": "tsx scripts/sync-shopify-fulfillment-expenses.ts",
-    "health": "tsx scripts/health-data.ts"
+    "health": "tsx scripts/health-data.ts",
+    "galaxus:audit:daily": "tsx scripts/galaxus-portal-daily.ts",
+    "galaxus:audit:import": "tsx scripts/galaxus-portal-report-import.ts",
+    "galaxus:portal:download": "tsx scripts/galaxus-portal-download.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

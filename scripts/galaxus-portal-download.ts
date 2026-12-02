@@ -237,7 +237,9 @@ async function main() {
     const out = resolve((arg("out") ?? join(homedir(), "Downloads")).replace(/^~(?=$|\/)/, homedir()));
     mkdirSync(out, { recursive: true });
     for (const f of files.slice(0, latest)) {
-      const stamp = (f.timestampCet ?? new Date().toISOString()).replace(/[^0-9]/g, "").slice(0, 14);
+      const digits = (f.timestampCet ?? new Date().toISOString()).replace(/[^0-9]/g, "").slice(0, 14).padEnd(14, "0");
+      // same spelling as the portal's own "Processed_On_2026.11.24.135905" names (importer reads it)
+      const stamp = `${digits.slice(0, 4)}.${digits.slice(4, 6)}.${digits.slice(6, 8)}.${digits.slice(8, 14)}`;
       const dest = join(out, `${(f.fileName ?? "archived").replace(/\.csv$/i, "")}_Processed_On_${stamp}.csv`);
       if (existsSync(dest)) {
         console.log(`= exists ${dest}`);
