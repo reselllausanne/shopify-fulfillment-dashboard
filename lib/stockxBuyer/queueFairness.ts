@@ -1,6 +1,14 @@
 /** After this many consecutive hard failures, the other queue gets the rest of the run. */
 export const QUEUE_YIELD_AFTER = 3;
 
+/** Known margin, rupture, or not-StockX: skip the page, try again after 3 h. */
+export const REFUSAL_RECHECK_MS = 3 * 3600_000;
+
+/** Gap only after a line that opened a StockX page. DB refusals go straight on. */
+export function galaxusNeedsCheckoutGap(status: string | null | undefined): boolean {
+  return status === "bought" || status === "no_sellers" || status === "needs_review" || status === "parked";
+}
+
 export function nextFailStreak(streak: number, outcome: "fail" | "success" | "ignore"): number {
   if (outcome === "fail") return streak + 1;
   if (outcome === "success") return 0;

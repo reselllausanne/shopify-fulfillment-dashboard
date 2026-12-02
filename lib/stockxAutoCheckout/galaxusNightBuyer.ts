@@ -47,6 +47,7 @@ import {
 import { postSlack } from "@/lib/stockxAuthAlert";
 import { keysReleasedByRefund, linkedBuyBlocksNewPurchase } from "@/lib/stockxBuyer/refundRelease";
 import { gtinKey, overrideForLine, readLineOverrides, type LineOverride } from "@/lib/stockxBuyer/lineOverride";
+import { REFUSAL_RECHECK_MS } from "@/lib/stockxBuyer/queueFairness";
 import { notifyNtfy } from "@/lib/notify/ntfy";
 
 export const DATA_DIR = process.env.NIGHT_BUYER_DATA_DIR || path.join(process.cwd(), ".data");
@@ -95,9 +96,9 @@ export type PairState = {
 export const RECHECK_MS: Record<PairStatus, number> = {
   bought: Number.POSITIVE_INFINITY,
   done: Number.POSITIVE_INFINITY,
-  too_expensive: 90 * 60_000,
-  no_sellers: 90 * 60_000,
-  not_stockx: 12 * 3600_000,
+  too_expensive: REFUSAL_RECHECK_MS,
+  no_sellers: REFUSAL_RECHECK_MS,
+  not_stockx: REFUSAL_RECHECK_MS,
   needs_review: 3 * 3600_000,
   parked: 15 * 60_000,
 };
@@ -742,6 +743,10 @@ type Session = {
   consecutiveFails: number;
 };
 let session: Session | null = null;
+
+export function galaxusHasSession(): boolean {
+  return session != null;
+}
 
 export async function closeSession(): Promise<void> {
   const s = session;

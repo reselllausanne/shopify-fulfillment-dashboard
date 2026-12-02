@@ -114,8 +114,9 @@ describe("state machine", () => {
     expect(stateBlocks(mk("held"), far)).toBe(true);
     expect(stateBlocks(mk("done"), far)).toBe(true);
     expect(stateBlocks(mk("too_expensive"), t0 + 60_000)).toBe(true);
-    expect(stateBlocks(mk("too_expensive"), t0 + 91 * 60_000)).toBe(false);
-    expect(stateBlocks(mk("no_sellers"), t0 + 91 * 60_000)).toBe(false);
+    expect(stateBlocks(mk("too_expensive"), t0 + 3 * 3600_000 + 1000)).toBe(false);
+    expect(stateBlocks(mk("no_sellers"), t0 + 3 * 3600_000 + 1000)).toBe(false);
+    expect(stateBlocks(mk("not_stockx"), t0 + 3 * 3600_000 - 1000)).toBe(true);
   });
 
   it("retry blocks only until nextAttemptAt", () => {

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   addPriority,
   dropPriority,
+  galaxusNeedsCheckoutGap,
   galaxusStateStreakOutcome,
   nextFailStreak,
   orderReleasedFirst,
@@ -22,6 +23,14 @@ describe("queue fairness", () => {
   it("a successful buy resets the streak", () => {
     expect(nextFailStreak(2, "success")).toBe(0);
     expect(nextFailStreak(2, "ignore")).toBe(2);
+  });
+
+  it("pauses only after a line that opened StockX", () => {
+    expect(galaxusNeedsCheckoutGap("not_stockx")).toBe(false);
+    expect(galaxusNeedsCheckoutGap("too_expensive")).toBe(false);
+    expect(galaxusNeedsCheckoutGap("done")).toBe(false);
+    expect(galaxusNeedsCheckoutGap("bought")).toBe(true);
+    expect(galaxusNeedsCheckoutGap("no_sellers")).toBe(true);
   });
 
   it("does not count a Galaxus margin refusal toward the yield streak", () => {

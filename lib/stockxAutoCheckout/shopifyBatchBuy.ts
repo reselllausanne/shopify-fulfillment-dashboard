@@ -375,9 +375,11 @@ export async function runShopifyBatchBuy(options: {
   );
 
   let session: LiveSession | null = null;
+  const openCheckout = async (): Promise<LiveSession> => {
+    if (!session) session = await ensureWarmSession();
+    return session;
+  };
   try {
-    session = await ensureWarmSession();
-
     for (const item of orderedItems) {
       if (options.shouldStop && (await options.shouldStop())) {
         console.warn("[SHOPIFY-BATCH-BUY] spend cap — stop before next order");
@@ -398,8 +400,8 @@ export async function runShopifyBatchBuy(options: {
           orderName,
           slug,
           sizeEU,
-          stickyRotates: session.stickyUsed,
-          proxyLabel: session.proxy?.label ?? null,
+          stickyRotates: session?.stickyUsed ?? 0,
+          proxyLabel: session?.proxy?.label ?? null,
           navMethod: "skipped",
           result: {
             kind: "skipped",
@@ -413,7 +415,8 @@ export async function runShopifyBatchBuy(options: {
 
       let nav: { ok: boolean; method: "soft_search" | "hard_goto" | "cf" };
       try {
-        nav = await softNavToPdp(session.page, slug, null);
+        const live = await openCheckout();
+        nav = await softNavToPdp(live.page, slug, null);
       } catch (e) {
         if (e instanceof Proxy402Error) {
           stoppedOn402 = true;
@@ -422,8 +425,8 @@ export async function runShopifyBatchBuy(options: {
             orderName,
             slug,
             sizeEU,
-            stickyRotates: session.stickyUsed,
-            proxyLabel: session.proxy?.label ?? null,
+            stickyRotates: session?.stickyUsed ?? 0,
+            proxyLabel: session?.proxy?.label ?? null,
             navMethod: "cf",
             result: { kind: "aborted", reason: "proxy_402", detail: e.message },
           });
@@ -431,6 +434,19 @@ export async function runShopifyBatchBuy(options: {
           break;
         }
         throw e;
+      }
+      if (!session) {
+        aborted += 1;
+        out.push({
+          orderName,
+          slug,
+          sizeEU,
+          stickyRotates: 0,
+          proxyLabel: null,
+          navMethod: "cf",
+          result: { kind: "aborted", reason: "setup", detail: "checkout session did not open" },
+        });
+        continue;
       }
 
       if (!nav.ok) {

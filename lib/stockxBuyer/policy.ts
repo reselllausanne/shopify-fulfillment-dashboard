@@ -1,4 +1,5 @@
 import { redactSecrets } from "@/lib/stockxBuyer/redact";
+import { REFUSAL_RECHECK_MS } from "@/lib/stockxBuyer/queueFairness";
 import { addFail, capHit, failureClass, maxAttemptsBlocks, maxAttemptsReason } from "@/lib/stockxBuyer/attemptCap";
 import { CARD_DECLINED_HALT_REASON, CARD_DECLINED_REASON, isCardDeclined } from "@/lib/stockxPaymentDiag";
 
@@ -46,9 +47,9 @@ export const RECHECK_MS: Record<JobStatus, number> = {
   bought: INF,
   done: INF,
   held: INF,
-  too_expensive: 90 * 60_000,
-  no_sellers: 90 * 60_000,
-  not_stockx: 12 * 3600_000,
+  too_expensive: REFUSAL_RECHECK_MS,
+  no_sellers: REFUSAL_RECHECK_MS,
+  not_stockx: REFUSAL_RECHECK_MS,
   needs_review: 3 * 3600_000,
   retry: 0, // governed by nextAttemptAt
   parked: 15 * 60_000,
