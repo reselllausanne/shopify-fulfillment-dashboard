@@ -5,6 +5,8 @@ export type WarehousePartnerRow = {
   key: string;
   name: string;
   active: boolean;
+  /** W-52: 3-letter code printed on the pair labels (null = not assigned yet). */
+  depositorCode: string | null;
   unitsHeld: number;
   unitsSaleAuthorized: number;
   unitsPriced: number;

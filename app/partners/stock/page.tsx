@@ -463,7 +463,17 @@ function StockScreen() {
     <div className="space-y-5">
       <PageHeader
         title="Mon stock"
-        description="Les paires que notre entrepôt conserve pour vous. Une ligne correspond à une paire physique, avec sa référence."
+        description={
+          <>
+            Les paires que notre entrepôt conserve pour vous. Une ligne correspond à une paire physique, avec sa référence.
+            {summary?.depositorCode ? (
+              <>
+                {" "}
+                Votre code déposant, imprimé en petit sur chaque étiquette : <span className="font-mono font-semibold tracking-wider">{summary.depositorCode}</span>.
+              </>
+            ) : null}
+          </>
+        }
         actions={
           <>
             <ButtonLink href="/partners/requests?nouvelle=1" icon={<MessageIcon size={17} />}>

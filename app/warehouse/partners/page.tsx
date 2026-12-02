@@ -44,6 +44,7 @@ export default function PartnersPage() {
                       </Link>
                       <div className="flex items-center gap-2 font-mono text-xs text-slate-500">
                         {p.key}
+                        {p.depositorCode ? <span className="rounded bg-slate-100 px-1 font-bold tracking-wider text-slate-700 dark:bg-slate-800 dark:text-slate-200" title="Code étiquette">{p.depositorCode}</span> : null}
                         {!p.active ? <Chip>Inactif</Chip> : null}
                       </div>
                     </Td>
