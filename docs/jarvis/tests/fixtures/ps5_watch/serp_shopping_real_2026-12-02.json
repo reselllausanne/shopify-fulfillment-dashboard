@@ -1,0 +1,139 @@
+{
+ "search_parameters": {
+  "engine": "google_shopping",
+  "q": "playstation 5 digital edition",
+  "google_domain": "google.ch",
+  "hl": "fr",
+  "gl": "ch",
+  "device": "desktop"
+ },
+ "shopping_results": [
+  {
+   "position": 1,
+   "title": "Mojang Minecraft",
+   "product_id": "2577157431714526869",
+   "product_link": "https://www.google.ch/search?ibp=oshop&q=playstation 5 digital edition&prds=catalogid:2577157431714526869,productid:8221789149831437284,headlineOfferDocid:12325544710129617426,imageDocid:16094212047583529581,rds:PC_3970185490334703028|PROD_PC_3970185490334703028,gpcid:3970185490334703028,mid:329467566,pvt:hg&hl=fr&gl=ch&udm=28",
+   "source": "eBay - crazystock_italy",
+   "multiple_sources": true,
+   "price": "55.42 CHF",
+   "extracted_price": 55.42,
+   "alternative_price": {
+    "price": "60 €",
+    "extracted_price": 60,
+    "currency": "€"
+   },
+   "rating": 5.0,
+   "reviews": 101
+  },
+  {
+   "position": 3,
+   "title": "Nintendo The Legend of Zelda",
+   "product_id": "6497207709258370828",
+   "product_link": "https://www.google.ch/search?ibp=oshop&q=playstation 5 digital edition&prds=catalogid:6497207709258370828,productid:4701176721876078102,headlineOfferDocid:2031537468841594736,imageDocid:4117035330273856846,rds:PC_12361783944194041314|PROD_PC_12361783944194041314,gpcid:12361783944194041314,mid:576462398895186468,pvt:hg&hl=fr&gl=ch&udm=28",
+   "source": "eBay - el.lupo",
+   "price": "368.99 CHF",
+   "extracted_price": 368.99,
+   "alternative_price": {
+    "price": "400 €",
+    "extracted_price": 400,
+    "currency": "€"
+   },
+   "rating": 5.0,
+   "reviews": 348
+  },
+  {
+   "position": 8,
+   "title": "Nintendo Game & Watch The Legend of Zelda",
+   "product_id": "15481767726341620975",
+   "product_link": "https://www.google.ch/search?ibp=oshop&q=playstation 5 digital edition&prds=catalogid:15481767726341620975,productid:5035922426935683929,headlineOfferDocid:3042882120087377917,imageDocid:17571441211055487246,rds:PC_16842223546472323475|PROD_PC_16842223546472323475,gpcid:16842223546472323475,mid:576462898019442638,pvt:hg&hl=fr&gl=ch&udm=28",
+   "source": "digitec.ch",
+   "price": "78.90 CHF",
+   "extracted_price": 78.9,
+   "rating": 5.0,
+   "reviews": 196
+  },
+  {
+   "position": 24,
+   "title": "Nintendo Switch Minecraft",
+   "product_id": "4415430252008627202",
+   "product_link": "https://www.google.ch/search?ibp=oshop&q=playstation 5 digital edition&prds=catalogid:4415430252008627202,productid:16817511686360947115,headlineOfferDocid:2216584133056870034,imageDocid:13756045635265750779,rds:PC_7376890231106833505|PROD_PC_7376890231106833505,gpcid:7376890231106833505,mid:576462364945423869,pvt:hg&hl=fr&gl=ch&udm=28",
+   "source": "eBay - cmal2_gmbh",
+   "multiple_sources": true,
+   "price": "34.77 CHF",
+   "extracted_price": 34.77,
+   "alternative_price": {
+    "price": "38 €",
+    "extracted_price": 38,
+    "currency": "€"
+   },
+   "rating": 3.0,
+   "reviews": 157
+  },
+  {
+   "position": 8,
+   "title": "Murderous Muses PS5 DI41625",
+   "product_id": "2342272501839322932",
+   "product_link": "https://www.google.ch/search?ibp=oshop&q=playstation 5 console lecteur&prds=catalogid:2342272501839322932,productid:9305493833123709781,headlineOfferDocid:14373981709317694429,imageDocid:2877505547907460669,gpcid:14798582090619629864,mid:576462654901022421,pvt:hg&hl=fr&gl=ch&udm=28",
+   "source": "eBay",
+   "multiple_sources": true,
+   "price": "59.41 CHF",
+   "extracted_price": 59.41,
+   "alternative_price": {
+    "price": "70 $US",
+    "extracted_price": 70,
+    "currency": "$US"
+   }
+  },
+  {
+   "position": 9,
+   "title": "Sony PlayStation 5 Digital Edition",
+   "product_id": "16742162258702997751",
+   "product_link": "https://www.google.ch/search?ibp=oshop&q=playstation 5 console lecteur&prds=catalogid:16742162258702997751,productid:13473627066825133033,headlineOfferDocid:7456254992484381793,imageDocid:14373990719800998629,rds:PC_2144536738745672017|PROD_PC_2144536738745672017,gpcid:2144536738745672017,mid:576462576504034808,pvt:hg&hl=fr&gl=ch&udm=28",
+   "source": "Amazon.fr - Seller",
+   "multiple_sources": true,
+   "price": "1'014.74 CHF",
+   "extracted_price": 1,
+   "alternative_price": {
+    "price": "1'100 €",
+    "extracted_price": 1,
+    "currency": "'"
+   },
+   "rating": 3.2,
+   "reviews": 1200
+  },
+  {
+   "position": 21,
+   "title": "Sony Playstation 5 pro",
+   "product_id": "4297610221921213198",
+   "product_link": "https://www.google.ch/search?ibp=oshop&q=playstation 5 console lecteur&prds=catalogid:4297610221921213198,productid:3350191630678319891,headlineOfferDocid:11131981746975576050,imageDocid:9487007401190851582,rds:PC_2201119563074903676|PROD_PC_2201119563074903676,gpcid:2201119563074903676,mid:576462912486330883,pvt:hg&hl=fr&gl=ch&udm=28",
+   "source": "Amazon.fr - Seller",
+   "multiple_sources": true,
+   "price": "1'835.76 CHF",
+   "extracted_price": 1,
+   "alternative_price": {
+    "price": "1'990 €",
+    "extracted_price": 1,
+    "currency": "'"
+   },
+   "rating": 3.4,
+   "reviews": 296
+  },
+  {
+   "position": 28,
+   "title": "Sony PlayStation 5 Slim, weiß",
+   "product_id": "6122221497932447693",
+   "product_link": "https://www.google.ch/search?ibp=oshop&q=playstation 5 console lecteur&prds=catalogid:6122221497932447693,productid:936287876306928746,headlineOfferDocid:14179135382219699082,imageDocid:8973677443204337979,rds:PC_14339239997475424984|PROD_PC_14339239997475424984,gpcid:14339239997475424984,mid:576462918870522233,pvt:hg&hl=fr&gl=ch&udm=28",
+   "source": "eBay DE",
+   "multiple_sources": true,
+   "price": "959.39 CHF",
+   "extracted_price": 959.39,
+   "alternative_price": {
+    "price": "1'040 €",
+    "extracted_price": 1,
+    "currency": "'"
+   },
+   "rating": 4.6,
+   "reviews": 376
+  }
+ ]
+}

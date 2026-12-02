@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- EXEMPLE, NON INSTALLE. Copier vers ~/Library/LaunchAgents/local.jarvis.ps5-watch.plist puis remplacer
+     /Users/THEO par le vrai dossier home (launchd n'expand ni ~ ni $HOME). Voir ps5_watch_README.md.
+     Toutes les 3 h, source Toppreise uniquement. Mode lecture seule: aucun achat.
+     Retirer l argument dry-run (ligne marquee) pour activer les alertes. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>local.jarvis.ps5-watch</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>/Users/THEO/Projects/shopify-fulfillment-dashboard/docs/jarvis/bin/ps5_watch.py</string>
+    <string>run</string>
+    <string>--config</string>
+    <string>/Users/THEO/Projects/shopify-fulfillment-dashboard/docs/jarvis/bin/ps5_watch.config.json</string>
+    <string>--sources</string>
+    <string>toppreise</string>
+    <string>--dry-run</string> <!-- RETIRER cette ligne apres validation du dry-run -->
+  </array>
+
+  <key>StartInterval</key>
+  <integer>10800</integer>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
+    <key>HOME</key>
+    <string>/Users/THEO</string>
+  </dict>
+
+  <key>StandardOutPath</key>
+  <string>/Users/THEO/Library/Logs/ps5-watch.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/THEO/Library/Logs/ps5-watch.err.log</string>
+
+  <key>Nice</key>
+  <integer>10</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+</dict>
+</plist>
