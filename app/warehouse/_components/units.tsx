@@ -2,14 +2,15 @@
 
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { boxProfileLabel } from "@/lib/warehouse/boxProfiles";
 import type { PrintOutcome } from "@/lib/warehouse/printing";
 import type { ItemSummary, UnitSummary } from "@/lib/warehouse/types";
 import { whUrl } from "../_lib/api";
-import { PRESENCE, QC, SALE, itemTitle, ownerLabel, ownerTone } from "../_lib/format";
+import { PRESENCE, QC, SALE, boxTone, itemTitle, ownerLabel, ownerTone } from "../_lib/format";
 import { Chip, CopyRef, Thumb, cx } from "./ui";
 
 /** Three separate dimensions, never merged into one status. */
-export function UnitChips({ unit }: { unit: Pick<UnitSummary, "presence" | "qcState" | "saleState"> }) {
+export function UnitChips({ unit }: { unit: Pick<UnitSummary, "presence" | "qcState" | "saleState"> & { boxProfile?: string } }) {
   const p = PRESENCE[unit.presence] ?? { label: unit.presence, tone: "slate" as const };
   const q = QC[unit.qcState] ?? { label: unit.qcState, tone: "slate" as const };
   const s = SALE[unit.saleState] ?? { label: unit.saleState, tone: "slate" as const };
@@ -24,6 +25,11 @@ export function UnitChips({ unit }: { unit: Pick<UnitSummary, "presence" | "qcSt
       <Chip tone={s.tone} title="Vente">
         {s.label}
       </Chip>
+      {unit.boxProfile && unit.boxProfile !== "STANDARD" ? (
+        <Chip tone={boxTone(unit.boxProfile)} title="Format de la boîte">
+          {boxProfileLabel(unit.boxProfile)}
+        </Chip>
+      ) : null}
     </span>
   );
 }

@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { BOX_PROFILES, boxProfileLabel, type BoxProfile, type BoxProfileResolution } from "@/lib/warehouse/boxProfiles";
 import type { GtinResolution, LiveLookupOutcome } from "@/lib/warehouse/items";
 import type { BoxCondition, CatalogCandidate, ItemSummary, UnitCondition } from "@/lib/warehouse/types";
 import { errorMessage, whGet, whPost } from "../_lib/api";
-import { itemTitle } from "../_lib/format";
+import { useWarehouse } from "../_lib/context";
+import { boxTone, itemTitle } from "../_lib/format";
 import { ItemHero } from "./units";
 import { Btn, Chip, ErrorNote, Field, Notice, Segmented, Spinner, Thumb, Toggle, inputCls } from "./ui";
 
@@ -340,12 +342,42 @@ export function IdentifyPanel({ ident, onPick, onCancel, busy }: { ident: Ident;
   );
 }
 
-/** `boxProfile`: STANDARD shoe box, or LARGE (boots, double box) — only levels of that format are proposed. */
-export type BoxOptions = { condition: UnitCondition; boxCondition: BoxCondition; boxProfile: "STANDARD" | "LARGE"; flag: boolean };
-export const DEFAULT_BOX_OPTIONS: BoxOptions = { condition: "NEW", boxCondition: "GOOD", boxProfile: "STANDARD", flag: false };
+/**
+ * `boxProfile`: AUTO (the rule table proposes — normal case, nothing to click) or a format chosen by hand
+ * (STANDARD | LARGE | SMALL | OTHER). Only levels of that format are proposed at putaway.
+ */
+export type BoxOptions = { condition: UnitCondition; boxCondition: BoxCondition; boxProfile: "AUTO" | BoxProfile; flag: boolean };
+export const DEFAULT_BOX_OPTIONS: BoxOptions = { condition: "NEW", boxCondition: "GOOD", boxProfile: "AUTO", flag: false };
 
 /** Same rule as the server (receiveUnit): anything but new + good box waits for the depositor's OK. */
 export const needsCheck = (o: Pick<BoxOptions, "condition" | "boxCondition">) => o.condition !== "NEW" || o.boxCondition !== "GOOD";
+
+/** What the rule table says for the identified box: « Format : Grande boîte (règle : Pointure ≥ 46) ». */
+function useFormatSuggestion(ident: Ident): BoxProfileResolution | null {
+  const { siteId } = useWarehouse();
+  const [sugg, setSugg] = useState<BoxProfileResolution | null>(null);
+  const src = ident.step === "ready" ? (ident.item ?? ident.candidate) : null;
+  const key = ident.step === "ready" ? (ident.item ? `i:${ident.item.id}` : ident.candidate ? `c:${ident.candidate.gtin}:${ident.candidate.sizeLabel}:${ident.candidate.name}` : "") : "";
+  useEffect(() => {
+    if (!src) {
+      setSugg(null);
+      return;
+    }
+    let dead = false;
+    const query =
+      ident.step === "ready" && ident.item
+        ? { siteId, itemId: ident.item.id }
+        : { siteId, brand: src.brand, name: src.name, styleCode: src.styleCode, colorway: src.colorway, sizeSystem: src.sizeSystem, sizeLabel: src.sizeLabel, sizeEu: src.sizeEu, sizeUs: src.sizeUs };
+    whGet<BoxProfileResolution>("box-rules/resolve", query)
+      .then((r) => !dead && setSugg(r))
+      .catch(() => !dead && setSugg(null));
+    return () => {
+      dead = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, siteId]);
+  return sugg;
+}
 
 /** The single explicit confirmation of a box: large variant, state toggles, one big button. */
 export function ConfirmBoxCard({
@@ -372,9 +404,16 @@ export function ConfirmBoxCard({
   disabled?: boolean;
   disabledReason?: string;
 }) {
+  const suggestion = useFormatSuggestion(ident);
+  const [formatOpen, setFormatOpen] = useState(false);
+  useEffect(() => {
+    if (ident.step !== "ready") setFormatOpen(false);
+  }, [ident.step]);
   if (ident.step !== "ready") return null;
   const view = ident.item ?? (ident.candidate ? candidateAsItem(ident.candidate) : null);
   if (!view) return null;
+  const auto = options.boxProfile === "AUTO";
+  const shown = auto ? suggestion?.profile : options.boxProfile;
   return (
     <div className="rounded-lg border-2 border-amber-400 bg-white p-4 dark:bg-slate-900">
       <ItemHero item={view} gtin={ident.gtin} />
@@ -407,17 +446,32 @@ export function ConfirmBoxCard({
             ]}
           />
         </div>
-        <div>
-          <div className="mb-1 text-xs font-medium text-slate-600 dark:text-slate-300">Format</div>
-          <Segmented<BoxOptions["boxProfile"]>
-            size="lg"
-            value={options.boxProfile}
-            onChange={(boxProfile) => onOptions({ ...options, boxProfile })}
-            options={[
-              { value: "STANDARD", label: "Standard" },
-              { value: "LARGE", label: "Grande" },
-            ]}
-          />
+        <div className="min-w-[260px]">
+          <div className="mb-1 text-xs font-medium text-slate-600 dark:text-slate-300">Format de la boîte</div>
+          <div className="flex flex-wrap items-center gap-2" data-testid="box-format-line">
+            <Chip tone={boxTone(shown)} className="!text-sm">
+              {shown ? boxProfileLabel(shown) : "…"}
+            </Chip>
+            <span className="text-sm text-slate-600 dark:text-slate-300">
+              {auto ? (suggestion ? (suggestion.source === "RULE" ? `règle : ${suggestion.reason}` : suggestion.reason) : "") : "choisi à la main"}
+            </span>
+            <button type="button" className="text-xs font-medium text-slate-600 underline dark:text-slate-300" onClick={() => setFormatOpen((v) => !v)}>
+              {formatOpen ? "Fermer" : "Changer"}
+            </button>
+          </div>
+          {formatOpen ? (
+            <div className="mt-2">
+              <Segmented<BoxOptions["boxProfile"]>
+                size="lg"
+                value={options.boxProfile}
+                onChange={(boxProfile) => onOptions({ ...options, boxProfile })}
+                options={[
+                  { value: "AUTO", label: "Auto" },
+                  ...BOX_PROFILES.map((p) => ({ value: p, label: p === "OTHER" ? "Autre" : p === "LARGE" ? "Grande" : p === "SMALL" ? "Petite" : "Standard" })),
+                ]}
+              />
+            </div>
+          ) : null}
         </div>
         {flagLabel ? (
           <div>

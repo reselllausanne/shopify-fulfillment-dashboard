@@ -1,21 +1,23 @@
 "use client";
 
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BatchRow } from "@/lib/warehouse/batches";
+import { boxProfileLabel } from "@/lib/warehouse/boxProfiles";
+import type { PutawayBacklog } from "@/lib/warehouse/boxRules";
 import type { ConfirmPutawayResult, PutawayTaskView, RelocateResult } from "@/lib/warehouse/putaway";
 import { isStorageKind, type LocationSummary, type UnitSummary } from "@/lib/warehouse/types";
 import type { ScanResolution } from "@/lib/warehouse/units";
 import { isWhError, newOpKey, whGet, whPost } from "../_lib/api";
 import { useWarehouse } from "../_lib/context";
-import { LOCATION_KIND_LABELS, itemTitle, plural } from "../_lib/format";
+import { LOCATION_KIND_LABELS, boxTone, itemTitle, plural } from "../_lib/format";
 import { PendingGestureCard, useGesture } from "../_lib/gesture";
 import { useLoad, useStockChanged } from "../_lib/hooks";
 import { FeedbackBanner, ScanInput, useScanFlow } from "../_components/scan";
 import { UnitChips, UnitLine } from "../_components/units";
 import { Btn, Card, Chip, EmptyState, ErrorNote, Field, Loading, Modal, Notice, PageHeader, Segmented, Thumb, cx, inputCls } from "../_components/ui";
 
-type Queue = { tasks: PutawayTaskView[]; counts: { total: number; reserved: number; pending: number; blocked: number } };
+type Queue = { tasks: PutawayTaskView[]; counts: { total: number; reserved: number; pending: number; blocked: number }; backlog: PutawayBacklog };
 type Scope = { kind: "site" } | { kind: "batch"; id: string; label: string } | { kind: "cart"; id: string; label: string };
 type Mode = "putaway" | "move";
 type Held = { unit: UnitSummary; task: PutawayTaskView | null };
@@ -26,6 +28,8 @@ type Full = { unit: UnitSummary; location: LocationSummary; message: string; opK
 const HOLD_LABELS: Record<string, string> = {
   LEVEL_FULL: "Niveau signalé plein",
   NO_SLOT: "Aucune place libre",
+  FORMAT_CHANGED: "Format changé : nouvelle place à proposer",
+  HEALED: "Réparé : nouvelle place à proposer",
   QUARANTINE: "Quarantaine",
 };
 
@@ -73,6 +77,19 @@ function PutawayInner() {
     }
   }, [batchParam, cartParam, batches.data, zones.data, scope]);
 
+  // A place was freed (a sale, « Libérer », a new level): boxes that were waiting get proposed without a click.
+  const autoProposed = useRef<string>("");
+  useEffect(() => {
+    const q = queue.data;
+    if (!q || !scope || readOnly || !siteId) return;
+    const canPlace = q.backlog.rows.some((r) => r.waiting > r.noRoom);
+    const sig = `${scope.kind}:${"id" in scope ? scope.id : ""}:${q.counts.pending}:${q.backlog.rows.map((r) => `${r.profile}${r.waiting}${r.freePlaces}`).join(",")}`;
+    if (!canPlace || autoProposed.current === sig) return;
+    autoProposed.current = sig;
+    void propose(scope).then(() => queue.reload());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queue.data, scope, readOnly, siteId]);
+
   const flow = useScanFlow((code) => handleScan(code));
   const gesture = useGesture<ConfirmPutawayResult | RelocateResult>("warehouse.pending.putaway", flow, (result) => {
     setHeld(null);
@@ -103,6 +120,8 @@ function PutawayInner() {
     flow.run(async () => {
       setHeld(null);
       setScope(next);
+      // Self-heal first (a pair that left, a level blocked since, a box forgotten on a cart), then propose places.
+      if (!readOnly && siteId) await whPost("putaway/heal", { siteId }).catch(() => undefined);
       await propose(next);
       flow.notify("ok", next.kind === "site" ? "Rangement de tout le site lancé." : `Rangement lancé : ${next.label}.`);
     });
@@ -132,13 +151,9 @@ function PutawayInner() {
     setHeld({ unit, task });
     if (task.proposedLocationShortCode) flow.notify("ok", `Rangez en ${task.proposedLocationShortCode}, puis scannez le niveau.`, `${itemTitle(unit.itemBrand, unit.itemName)} · ${unit.itemSizeLabel ?? "—"}`);
     else {
-      // A box format no free level accepts is the usual cause: say so instead of "no free place".
-      const formatBlocked = task.holdReason === "NO_SLOT" && unit.boxProfile && unit.boxProfile !== "STANDARD";
-      const why = formatBlocked
-        ? `Aucun niveau libre n'accepte ce format de boîte (${unit.boxProfile === "LARGE" ? "Grande" : unit.boxProfile}). Le format accepté par un niveau se règle dans Emplacements.`
-        : task.holdReason
-          ? HOLD_LABELS[task.holdReason] ?? task.holdReason
-          : undefined;
+      // A box format no compatible level can take is the usual cause: say so, with the way out.
+      const row = queue.data?.backlog.rows.find((r) => r.profile === unit.boxProfile && r.noRoom > 0);
+      const why = row?.message ?? (task.holdReason ? HOLD_LABELS[task.holdReason] ?? task.holdReason : undefined);
       flow.notify("warn", "Aucune place proposée pour cette paire : scannez le niveau où vous la posez.", why);
     }
   };
@@ -531,7 +546,20 @@ function PutawayInner() {
               <p className="mt-1 text-sm text-slate-700 dark:text-slate-300">Aucune paire en attente de rangement {scope.kind === "site" ? "sur ce site" : `pour ${scope.label}`}.</p>
             </div>
           ) : null}
-          {proposeNote && mode === "putaway" && pendingLeft !== 0 ? (
+          {mode === "putaway"
+            ? (queue.data?.backlog.rows ?? [])
+                .filter((r) => r.noRoom > 0 && r.message)
+                .map((r) => (
+                  <Notice key={r.profile} tone="amber" className="text-base" >
+                    <span data-testid={`no-level-${r.profile}`}>{r.message}</span>
+                    <span className="mt-1 block text-sm text-amber-800 dark:text-amber-200">
+                      Une place libérée (vente, « Libérer ») ou un niveau réglé en « {boxProfileLabel(r.profile)} » débloque ces boîtes tout seul.{" "}
+                      {isAdmin ? "Réglage : Emplacements → sélection → Format de boîte…" : "Demandez au gestionnaire de régler un niveau."} Vous pouvez aussi ranger une boîte sur un autre niveau : scannez-la puis le niveau, avec confirmation.
+                    </span>
+                  </Notice>
+                ))
+            : null}
+          {proposeNote && mode === "putaway" && pendingLeft !== 0 && (queue.data?.backlog.noRoomTotal ?? 0) === 0 ? (
             <Notice tone="amber">
               {pendingLeft === null ? proposeNote : `${plural(pendingLeft, "paire", "paires")} sans place proposée : plus de niveau libre compatible. Scannez le niveau de votre choix pour les ranger.`}
             </Notice>
@@ -573,6 +601,7 @@ function PutawayInner() {
                             right={
                               <>
                                 <span className="font-mono text-xs text-slate-500 dark:text-slate-400">{t.fromLocationCode}</span>
+                                {t.unit.boxProfile && t.unit.boxProfile !== "STANDARD" ? <Chip tone={boxTone(t.unit.boxProfile)}>{boxProfileLabel(t.unit.boxProfile)}</Chip> : null}
                                 {t.holdReason ? <Chip tone="amber">{HOLD_LABELS[t.holdReason] ?? t.holdReason}</Chip> : null}
                               </>
                             }

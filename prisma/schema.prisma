@@ -3716,7 +3716,7 @@ model WarehouseLocation {
   walkSequence  Int       @default(0)
   /// Max units. NULL = unbounded (receiving zone, cart).
   capacity      Int?
-  /// Box-size compatibility profile (STANDARD | LARGE | ...).
+  /// Box format accepted by a level: STANDARD | LARGE | SMALL | OTHER | ANY (W-50).
   sizeProfile   String    @default("STANDARD")
   /// ACTIVE | BLOCKED | RETIRED
   status        String    @default("ACTIVE")
@@ -4020,7 +4020,10 @@ model WarehouseUnit {
   condition         String    @default("UNKNOWN")
   /// GOOD | DAMAGED | MISSING | UNKNOWN
   boxCondition      String    @default("UNKNOWN")
+  /// Box format (W-50): STANDARD | LARGE | SMALL | OTHER. Decides which levels are proposed.
   boxProfile        String    @default("STANDARD")
+  /// W-50: where the format came from: RULE | DEFAULT | MANUAL (NULL = recorded before the rule table).
+  boxProfileSource  String?
   conditionNote     String?
   /// SOLD | WITHDRAWN | RETURNED_TO_SUPPLIER | DISPOSED | OTHER (when presence = OUT)
   outReason         String?
@@ -4459,6 +4462,31 @@ model WarehousePricingRule {
   updatedAt     DateTime  @default(now()) @updatedAt
 
   @@unique([partnerId, itemId])
+  @@schema("public")
+}
+
+/// W-50: assigns a box format to an item at reception. Every filled criterion must match (AND); the lowest
+/// `priority` that matches wins. `siteId` NULL = every site. Seeded rules carry a `seedKey`.
+model WarehouseBoxRule {
+  id            String   @id @default(uuid())
+  siteId        String?
+  priority      Int      @default(100)
+  label         String?
+  /// Case/accent-insensitive "contains"; commas = alternatives (OR).
+  brandContains String?
+  nameContains  String?
+  sizeEuMin     Decimal? @db.Decimal(5, 1)
+  sizeEuMax     Decimal? @db.Decimal(5, 1)
+  /// Whole-token match on the size label, commas = alternatives (PS, TD, GS, C, K, Y…).
+  sizeTokens    String?
+  /// STANDARD | LARGE | SMALL | OTHER
+  profile       String
+  active        Boolean  @default(true)
+  seedKey       String?  @unique
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @default(now()) @updatedAt
+
+  @@index([priority])
   @@schema("public")
 }
 

@@ -3,6 +3,8 @@ import { Prisma } from "@prisma/client";
 import { staleTaskHours, warehouseFlagsSnapshot } from "./config";
 import type { WarehouseConn } from "./db";
 import { listBatches, type BatchRow } from "./batches";
+import { getPutawayBacklog, type PutawayBacklog } from "./boxRules";
+import { findPutawayIssues } from "./heal";
 import { getSite, type SiteRow } from "./locations";
 
 /**
@@ -18,7 +20,18 @@ export type Overview = {
   flags: ReturnType<typeof warehouseFlagsSnapshot>;
   stock: { present: number; shelved: number; atTemporary: number; quarantine: number; missing: number; inTransit: number; ownerUnknown: number };
   capacity: { levels: number; capacity: number; occupied: number; reserved: number; blockedLevels: number; negativeCounters: number; reservedTasks: number };
-  putaway: { active: number; reserved: number; pending: number; blocked: number; stale: number; oldestCreatedAt: string | null };
+  putaway: {
+    active: number;
+    reserved: number;
+    pending: number;
+    blocked: number;
+    stale: number;
+    oldestCreatedAt: string | null;
+    /** W-50: per box format, the boxes waiting with no compatible place (the « no hidden backlog » counter). */
+    byFormat: PutawayBacklog;
+    /** Tasks / boxes that no longer make sense (see `heal.ts`); repaired by « Contrôler les compteurs ». */
+    issues: number;
+  };
   exceptions: { open: number; byType: Record<string, number> };
   printing: { queued: number; failed: number; uncertain: number; oldestQueuedAt: string | null };
   labelJournal: { pendingExport: number; oldestPendingAt: string | null };
@@ -47,6 +60,7 @@ async function journalSinkHealth(dir: string | null): Promise<{ freeMb: number |
 export async function getOverview(conn: WarehouseConn, siteIdOrCode: string): Promise<Overview> {
   const site = await getSite(conn, siteIdOrCode);
   const staleHours = staleTaskHours();
+  const [backlog, putawayIssues] = await Promise.all([getPutawayBacklog(conn, site.id), findPutawayIssues(conn, site.id)]);
   const [stock, capacity, putaway, exceptions, printing, journal, requests, openBatches, today, dbState, sink] = await Promise.all([
     conn.$queryRaw<any[]>(Prisma.sql`
       SELECT count(*) FILTER (WHERE u."presence" = 'PRESENT')::int AS "present",
@@ -141,8 +155,22 @@ export async function getOverview(conn: WarehouseConn, siteIdOrCode: string): Pr
   if (pr.oldestQueuedAt && Date.now() - new Date(pr.oldestQueuedAt).getTime() > 10 * 60_000) {
     alerts.push({ level: "warning", code: "PRINT_QUEUE_STUCK", message: "Étiquettes en attente depuis plus de 10 min : le poste d'impression est-il ouvert ?", count: pr.queuedAuto, href: "/warehouse/stations" });
   }
-  if (p.blocked > 0) {
-    alerts.push({ level: "warning", code: "PUTAWAY_BLOCKED", message: "Rangements sans place proposée (niveau plein, bloqué ou plus de capacité).", count: p.blocked, href: "/warehouse/putaway" });
+  for (const row of backlog.rows) {
+    if (row.noRoom > 0 && row.message) {
+      alerts.push({ level: "warning", code: `PUTAWAY_NO_LEVEL_${row.profile}`, message: row.message, count: row.noRoom, href: "/warehouse/putaway" });
+    }
+  }
+  if (p.blocked > backlog.noRoomTotal) {
+    alerts.push({ level: "warning", code: "PUTAWAY_BLOCKED", message: "Rangements sans place proposée (niveau plein, bloqué ou plus de capacité).", count: p.blocked - backlog.noRoomTotal, href: "/warehouse/putaway" });
+  }
+  if (putawayIssues.length > 0) {
+    alerts.push({
+      level: "warning",
+      code: "PUTAWAY_ISSUES",
+      message: "Rangements incohérents (paire sortie, en quarantaine, place sur un niveau bloqué…) : « Emplacements → Vérifier les compteurs » les répare.",
+      count: putawayIssues.length,
+      href: "/warehouse/locations",
+    });
   }
   if (p.stale > 0) {
     alerts.push({ level: "warning", code: "PUTAWAY_STALE", message: `Paires en attente de rangement depuis plus de ${staleHours} h.`, count: p.stale, href: "/warehouse/putaway" });
@@ -168,7 +196,7 @@ export async function getOverview(conn: WarehouseConn, siteIdOrCode: string): Pr
     flags,
     stock: stock[0],
     capacity: capacity[0],
-    putaway: { active: p.active, reserved: p.reserved, pending: p.pending, blocked: p.blocked, stale: p.stale, oldestCreatedAt: iso(p.oldestCreatedAt) },
+    putaway: { active: p.active, reserved: p.reserved, pending: p.pending, blocked: p.blocked, stale: p.stale, oldestCreatedAt: iso(p.oldestCreatedAt), byFormat: backlog, issues: putawayIssues.length },
     exceptions: { open: openExceptions, byType },
     printing: { queued: pr.queued, failed: pr.failed, uncertain: pr.uncertain, oldestQueuedAt: iso(pr.oldestQueuedAt) },
     labelJournal: { pendingExport: j.pendingExport, oldestPendingAt: iso(j.oldestPendingAt) },

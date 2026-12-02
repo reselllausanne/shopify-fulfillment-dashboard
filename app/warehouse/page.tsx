@@ -163,6 +163,23 @@ export default function WarehouseOverviewPage() {
           <Stat label="Bloquées" value={o.putaway.blocked} tone={o.putaway.blocked > 0 ? "red" : undefined} />
           <Stat label="En attente depuis trop longtemps" value={o.putaway.stale} tone={o.putaway.stale > 0 ? "red" : undefined} />
           <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">Plus ancienne : {o.putaway.oldestCreatedAt ? fmtAge(o.putaway.oldestCreatedAt) : "—"}</p>
+          <div className="mt-3 border-t border-slate-100 pt-3 dark:border-slate-800" data-testid="no-compatible-level">
+            <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Boîtes sans niveau compatible</div>
+            {o.putaway.byFormat.noRoomTotal === 0 ? (
+              <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">Aucune : chaque boîte en attente a un niveau de son format avec de la place.</p>
+            ) : (
+              o.putaway.byFormat.rows
+                .filter((r) => r.noRoom > 0)
+                .map((r) => (
+                  <Link key={r.profile} href="/warehouse/putaway" title={r.message ?? undefined} className="block hover:bg-slate-50 dark:hover:bg-slate-800/60">
+                    <Stat label={`${r.label}${r.levels === 0 ? " · aucun niveau" : " · niveaux pleins"}`} value={r.noRoom} tone="red" />
+                  </Link>
+                ))
+            )}
+            <Link href="/warehouse/locations/rules" className="mt-2 inline-block text-xs font-medium text-[#0A7A2C] underline dark:text-emerald-400">
+              Règles de format
+            </Link>
+          </div>
         </Card>
 
         <Card

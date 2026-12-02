@@ -84,7 +84,7 @@ Colonnes : **A** = réservé à l'administration ; **O** = geste physique (opér
 | GET | `config` | | | `{ role, flags, sites[], operators[], operatorId, station, labelProfiles }` |
 | GET | `overview?site=CH01` | | | `Overview` (`lib/warehouse/overview.ts`) |
 | GET | `reconciliation?siteId=` | | | stock reconstruit par site, propriétaire, état |
-| GET | `scan?code=` | | | `ScanResolution` : `UNIT` · `LOCATION` · `GTIN` · `UNIT_CODE_UNKNOWN` · `LOCATION_UNKNOWN` · `EXTERNAL_REF_AMBIGUOUS` · `MANGLED_NUMBER` · `UNKNOWN` · `EMPTY` |
+| GET | `scan?code=` | | | `ScanResolution` (`UNIT.via` : `LABEL` · `ALIAS` · `EXTERNAL_REF` · `PREFIX`, W-50 : 8 premiers caractères, code court `800F-1A00`, code retapé avec des espaces ; plusieurs paires = `EXTERNAL_REF_AMBIGUOUS`, jamais un choix au hasard) : `UNIT` · `LOCATION` · `GTIN` · `UNIT_CODE_UNKNOWN` · `LOCATION_UNKNOWN` · `EXTERNAL_REF_AMBIGUOUS` · `MANGLED_NUMBER` · `UNKNOWN` · `EMPTY` |
 | GET | `operations/:opKey` | | | résultat enregistré d'une clé d'action (reprise après coupure) |
 | GET/POST | `sites` · `sites/:id/status` | A (POST) | `{ code, name, countryCode, timezone?, isTest? }` | `SiteRow` |
 | GET | `locations?siteId=&kinds=&status=&sector=&search=&onlyFree=&cursor=` | | | `{ items: LocationSummary[], nextCursor }` |
@@ -99,7 +99,8 @@ Colonnes : **A** = réservé à l'administration ; **O** = geste physique (opér
 | POST | `locations/print-labels` | | `{ opKey, locationIds[], stationId? }` | `{ queued, notQueued, jobs }` ; le poste est celui du navigateur, `stationId` n'est lu que pour un administrateur |
 | POST | `locations/full` | O | `{ opKey, ids[], full?: true, reason? }` | `{ locationCodes[], manuallyFull, releasedReservations }` ; « Marquer plein » / « Libérer » (W-49), `full: false` libère ; rejouable par `opKey` ; niveau seulement (`WRONG_CODE_TYPE`) |
 | POST | `locations/capacity` | A | `{ ids[], capacity: int\|null }` | `{ updated }` ; capacité en masse (≤ 500 niveaux), tout ou rien |
-| POST | `locations/reconcile` | A | `{ siteId, fix? }` | écarts compteur / réalité |
+| POST | `locations/reconcile` | A | `{ siteId, fix? }` | `{ checked, drifts[], fixed, taskIssues[], taskIssuesByType, tasksFixed }` : écarts compteur / réalité **et** rangements incohérents (W-50) ; `fix` répare, sans proposer de places |
+| POST | `locations/format` | A | `{ ids[], sizeProfile: STANDARD\|LARGE\|SMALL\|OTHER\|ANY }` | `{ updated, releasedReservations }` — format de boîte accepté de plusieurs niveaux (W-50, comme `locations/capacity`) ; rend les places réservées à des boîtes d'un autre format |
 | GET | `items/search?q=` · `items/catalog?q=` · `items/gtin?gtin=` · `items/:id` | | | variantes internes · candidats catalogue · `GtinResolution` |
 | POST | `items` · `items/from-candidate` | O | `CreateItemInput` · `{ candidate }` | `{ item, created }` |
 | GET | `units?siteId=&ownerKind=&ownerPartnerId=&presence=&qcState=&saleState=&itemId=&locationId=&batchId=&search=&cursor=&group=item` | | | `{ items: UnitSummary[], nextCursor }` ou agrégat par variante |
@@ -148,9 +149,15 @@ Colonnes : **A** = réservé à l'administration ; **O** = geste physique (opér
 |---|---|---|---|---|
 | POST | `items/:id/confirm` | A | `{ opKey, note, gtin?, brand?, name?, styleCode?, colorway?, sizeLabel?, sizeEu?, sizeUs? }` | `{ item, confirmed, pairs, note }` — article provisoire → confirmé (A10) |
 | POST | `units/:id/duplicate-label` | O | `{ opKey, note?, seenAtLocationId?, expectedVersion? }` | `{ unit, exceptionId }` — vente bloquée, écart `DUPLICATE_LABEL` (A28) |
-| POST | `batches/:id/receive` · `sessions/:id/create-unit` · `units/:id/condition` | O | champ ajouté `boxProfile?` (`STANDARD` par défaut, `LARGE`, `^[A-Z0-9_]{2,16}$`) | `unit.boxProfile` (A37) |
+| POST | `batches/:id/receive` · `sessions/:id/create-unit` · `units/:id/condition` | O | champ `boxProfile?` : `STANDARD` · `LARGE` · `SMALL` · `OTHER` (noms français acceptés) ; **absent, vide ou `AUTO` = la table de règles propose** (W-50) ; une valeur explicite gagne toujours (source `MANUAL`) ; autre valeur : 400 | `unit.boxProfile` (A37, W-50) |
+| GET | `box-rules?siteId=` | | | `BoxRuleRow[]` (règles globales + celles du site, priorité croissante, `summary` = critères en clair) |
+| GET | `box-rules/resolve?itemId=&siteId=` ou `?brand=&name=&sizeLabel=&sizeEu=&sizeUs=&sizeSystem=` | | | `{ profile, source: RULE\|DEFAULT, ruleId, reason }` — ce que l'écran de réception pré-remplit (« Format : Grande boîte (règle : Pointure ≥ 46) ») ; lecture seule |
+| POST | `box-rules` · PATCH `box-rules/:id` · POST `box-rules/:id/delete` | A | `{ priority?, label?, brandContains?, nameContains?, sizeEuMin?, sizeEuMax?, sizeTokens?, profile, active?, siteId? }` | `BoxRuleRow` ; au moins un critère (400 sinon) ; virgule = « ou » dans un champ ; pointures EU 15 à 60 |
+| POST | `box-rules/defaults` · `box-rules/reapply` | A | `{}` · `{ siteId }` | `{ added }` (règles livrées manquantes, idempotent) · `{ checked, changed, samples }` (boîtes en attente de rangement dont le format vient d'une règle, jamais celles réglées à la main) |
+| GET | `putaway/backlog?siteId=` | | | `{ rows: [{ profile, label, waiting, placed, levels, freePlaces, noRoom, otherFormatFree, message }], noRoomTotal }` — boîtes en attente sans niveau compatible, par format (se vide dès qu'une place se libère) ; le même objet est dans `putaway` (`backlog`) et `overview` (`putaway.byFormat`) |
+| POST | `putaway/heal` | O | `{ siteId }` | `{ issues[], byType, fixed, counters, proposed }` — répare les rangements incohérents puis propose des places ; lancé à l'ouverture d'un chariot / lot / « Tout le site » |
 | POST | `putaway/confirm` · `units/:id/relocate` | O | champ ajouté `acceptManualFull?` (W-49) | niveau marqué plein à la main : 409 `LEVEL_FULL`, `details = { confirm: "acceptManualFull", manual: true }` ; une paire qui sort d'un niveau plein à la main le libère (`levelFullReleased` dans les `changes` du mouvement) |
-| POST | `putaway/confirm` · `units/:id/relocate` | O | champ ajouté `acceptProfileMismatch?` | sans lui : 409 `SIZE_PROFILE_MISMATCH`, `details.confirm = "acceptProfileMismatch"` (A37) |
+| POST | `putaway/confirm` · `units/:id/relocate` | O | champ ajouté `acceptProfileMismatch?` | sans lui : 409 `SIZE_PROFILE_MISMATCH`, `details.confirm = "acceptProfileMismatch"` (A37) ; un niveau accepte son format ou `ANY` (W-50) |
 | GET | `items/gtin?gtin=` · `scan?code=` | | | `GtinResolution.status` peut valoir `PACKAGING` (`containedGtin`, `message`) : code de carton, jamais une boîte (A15) |
 | GET | `items/gtin?gtin=` · `scan?code=` | | | code inconnu des tables : recherche en ligne (W-37) ; candidats `source: "ONLINE"` possibles ; `UNKNOWN` porte `liveLookup` : `OFF` (non branchée) · `MISS` (cherché, rien) · `ERROR` (indisponible : clé ou réseau) |
 | POST | `items/from-candidate` | O | champ ajouté `scannedGtin?` | le code lu sur la boîte devient alias GTIN de la variante (sauf s'il appartient déjà à une autre) |

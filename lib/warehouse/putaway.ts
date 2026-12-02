@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
+import { boxProfileLabel } from "./boxProfiles";
+import { getPutawayBacklog, type PutawayBacklog } from "./boxRules";
 import { reservationTtlMinutes } from "./config";
 import { withTx, type WarehouseConn, type WarehouseDb, type WarehouseTx } from "./db";
 import { WarehouseError, conflict, invalid, notFound } from "./errors";
@@ -9,6 +11,7 @@ import { isStorageKind, type ActorContext, type LocationKind, type UnitSummary }
 import {
   applyUnitChangeTx,
   assertExpectedVersion,
+  ensurePutawayTaskTx,
   getUnitSummary,
   lockUnitTx,
   moveOccupancyTx,
@@ -46,26 +49,7 @@ async function getActiveTaskTx(tx: WarehouseTx, unitId: string): Promise<TaskRow
   return rows[0] ?? null;
 }
 
-/** One active task per unit (partial unique index). Creates it PENDING when missing; updates the start point otherwise. */
-export async function ensurePutawayTaskTx(
-  tx: WarehouseTx,
-  input: { unitId: string; siteId: string; batchId: string | null; fromLocationId: string; fromKind: LocationKind },
-  ctx: ActorContext
-): Promise<string> {
-  const cartLocationId = input.fromKind === "CART" ? input.fromLocationId : null;
-  const existing = await getActiveTaskTx(tx, input.unitId);
-  if (existing) {
-    await tx.$executeRaw(Prisma.sql`
-      UPDATE "WarehousePutawayTask" SET "fromLocationId" = ${input.fromLocationId}, "cartLocationId" = ${cartLocationId}, "updatedAt" = now()
-      WHERE "id" = ${existing.id}`);
-    return existing.id;
-  }
-  const id = randomUUID();
-  await tx.$executeRaw(Prisma.sql`
-    INSERT INTO "WarehousePutawayTask" ("id", "unitId", "siteId", "batchId", "cartLocationId", "fromLocationId", "operatorId")
-    VALUES (${id}, ${input.unitId}, ${input.siteId}, ${input.batchId}, ${cartLocationId}, ${input.fromLocationId}, ${ctx.operatorId ?? null})`);
-  return id;
-}
+export { ensurePutawayTaskTx };
 
 type Slot = { id: string; code: string; shortCode: string };
 
@@ -181,7 +165,7 @@ export type PutawayTaskView = {
   proposedWalkSequence: number | null;
   reservationExpiresAt: string | null;
   createdAt: string;
-  unit: Pick<UnitSummary, "id" | "labelCode" | "shortRef" | "itemName" | "itemBrand" | "itemSizeLabel" | "itemStyleCode" | "itemImageUrl" | "ownerKind" | "ownerName" | "qcState">;
+  unit: Pick<UnitSummary, "id" | "labelCode" | "shortRef" | "itemName" | "itemBrand" | "itemSizeLabel" | "itemStyleCode" | "itemImageUrl" | "ownerKind" | "ownerName" | "qcState" | "boxProfile">;
 };
 
 export type PutawayScope = { siteId: string; batchId?: string | null; cartLocationId?: string | null; fromLocationId?: string | null };
@@ -201,7 +185,7 @@ function scopeSql(scope: PutawayScope): Prisma.Sql {
 export async function listPutawayQueue(
   conn: WarehouseConn,
   scope: PutawayScope & { limit?: number }
-): Promise<{ tasks: PutawayTaskView[]; counts: { total: number; reserved: number; pending: number; blocked: number } }> {
+): Promise<{ tasks: PutawayTaskView[]; counts: { total: number; reserved: number; pending: number; blocked: number }; backlog: PutawayBacklog }> {
   const limit = Math.min(500, Math.max(1, scope.limit ?? 200));
   const rows = await conn.$queryRaw<any[]>(Prisma.sql`
     SELECT t."id" AS "taskId", t."status", t."holdReason", t."batchId", b."reference" AS "batchReference",
@@ -209,7 +193,7 @@ export async function listPutawayQueue(
            t."proposedLocationId", pl."code" AS "proposedLocationCode", pl."shortCode" AS "proposedLocationShortCode",
            pl."walkSequence" AS "proposedWalkSequence", t."reservationExpiresAt", t."createdAt",
            u."id", u."labelCode", i."name" AS "itemName", i."brand" AS "itemBrand", i."sizeLabel" AS "itemSizeLabel",
-           i."styleCode" AS "itemStyleCode", i."imageUrl" AS "itemImageUrl", u."ownerKind", p."name" AS "ownerName", u."qcState"
+           i."styleCode" AS "itemStyleCode", i."imageUrl" AS "itemImageUrl", u."ownerKind", p."name" AS "ownerName", u."qcState", u."boxProfile"
     FROM "WarehousePutawayTask" t
     JOIN "WarehouseUnit" u ON u."id" = t."unitId"
     JOIN "WarehouseItem" i ON i."id" = u."itemId"
@@ -253,9 +237,11 @@ export async function listPutawayQueue(
         ownerKind: r.ownerKind,
         ownerName: r.ownerName,
         qcState: r.qcState,
+        boxProfile: r.boxProfile,
       },
     })),
     counts: counts[0],
+    backlog: await getPutawayBacklog(conn, scope.siteId),
   };
 }
 
@@ -279,21 +265,31 @@ export async function proposeDestinations(
     ORDER BY t."createdAt", t."id" LIMIT ${limit}`);
   let reserved = 0;
   let noSlot = 0;
+  // W-50: « no free level » is a verdict per FORMAT, not per queue: a box format without a place must not stop the
+  // other formats behind it (a large box with no level used to freeze every standard box queued after it).
+  const noRoomFor = new Set<string>();
   for (const p of pending) {
     const slot = await withTx(db, async (tx) => {
       const unit = await lockUnitTx(tx, p.unitId);
       const task = await getActiveTaskTx(tx, p.unitId);
       if (!task || task.id !== p.id || task.status !== "PENDING") return "SKIP" as const;
       if (unit.presence !== "PRESENT" || unit.qcState === "QUARANTINE") return "SKIP" as const;
-      return reserveForTaskTx(tx, task, unit.itemId, { sizeProfile: input.sizeProfile ?? unit.boxProfile });
+      const profile = (input.sizeProfile ?? unit.boxProfile).toUpperCase();
+      if (noRoomFor.has(profile)) {
+        await tx.$executeRaw(Prisma.sql`UPDATE "WarehousePutawayTask" SET "holdReason" = 'NO_SLOT', "updatedAt" = now() WHERE "id" = ${task.id}`);
+        return "NO_ROOM" as const;
+      }
+      const got = await reserveForTaskTx(tx, task, unit.itemId, { sizeProfile: profile });
+      if (!got) noRoomFor.add(profile);
+      return got;
     });
     if (slot === "SKIP") continue;
-    if (slot) reserved += 1;
-    else {
+    if (slot === "NO_ROOM") {
       noSlot += 1;
-      // No compatible free level anywhere on the site: no point trying the rest of the queue.
-      break;
+      continue;
     }
+    if (slot) reserved += 1;
+    else noSlot += 1;
   }
   const remaining = await db.$queryRaw<{ n: number }[]>(Prisma.sql`
     SELECT count(*)::int AS n FROM "WarehousePutawayTask" t WHERE ${scopeSql(input)} AND t."status" = 'PENDING'`);
@@ -314,14 +310,13 @@ async function getLocTx(tx: WarehouseTx, locationId: string): Promise<LocRow> {
  * small-box level is not forbidden (the shelf is what it is) but it is never silent: explicit
  * confirmation, recorded on the movement.
  */
-const BOX_PROFILE_FR: Record<string, string> = { STANDARD: "standard", LARGE: "grande boîte" };
 
 function assertBoxFits(unit: UnitRow, loc: LocRow, accepted: boolean | undefined): boolean {
   if (loc.kind !== "LEVEL" || loc.sizeProfile === "ANY" || loc.sizeProfile === unit.boxProfile) return false;
   if (!accepted) {
     throw conflict(
       "SIZE_PROFILE_MISMATCH",
-      `${loc.shortCode} est prévu pour le format « ${BOX_PROFILE_FR[loc.sizeProfile] ?? loc.sizeProfile} », cette boîte est au format « ${BOX_PROFILE_FR[unit.boxProfile] ?? unit.boxProfile} ». Confirmer pour la ranger ici quand même.`,
+      `${loc.shortCode} est prévu pour le format « ${boxProfileLabel(loc.sizeProfile)} », cette boîte est au format « ${boxProfileLabel(unit.boxProfile)} ». Confirmer pour la ranger ici quand même.`,
       { confirm: "acceptProfileMismatch", levelProfile: loc.sizeProfile, boxProfile: unit.boxProfile, locationCode: loc.code }
     );
   }

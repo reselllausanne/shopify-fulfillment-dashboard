@@ -1,5 +1,7 @@
 import { Prisma } from "@prisma/client";
 import * as batches from "../batches";
+import * as boxRules from "../boxRules";
+import * as heal from "../heal";
 import * as inbound from "../inbound";
 import { isWarehouseWritesEnabled, warehouseFlagsSnapshot } from "../config";
 import { WarehouseError, invalid } from "../errors";
@@ -57,6 +59,25 @@ const labelFile = (payloads: { payload: LabelPayload; widthMm: number; heightMm:
   res.headers.set("Content-Disposition", `inline; filename="${name}.pdf"`);
   return res;
 };
+
+/** Body of a box rule; only the keys present are changed (PATCH), `null` clears a criterion. */
+function ruleBody(c: StaffCall) {
+  const b = c.body;
+  const has = (k: string) => Object.prototype.hasOwnProperty.call(b, k);
+  const numOrNull = (v: unknown) => (v === null || v === "" || v === undefined ? null : Number(String(v).replace(",", ".")));
+  const out: Record<string, unknown> = {};
+  if (has("siteId")) out.siteId = str(b.siteId) ?? null;
+  if (has("priority")) out.priority = Number(b.priority);
+  if (has("label")) out.label = str(b.label) ?? null;
+  if (has("brandContains")) out.brandContains = str(b.brandContains) ?? null;
+  if (has("nameContains")) out.nameContains = str(b.nameContains) ?? null;
+  if (has("sizeEuMin")) out.sizeEuMin = numOrNull(b.sizeEuMin);
+  if (has("sizeEuMax")) out.sizeEuMax = numOrNull(b.sizeEuMax);
+  if (has("sizeTokens")) out.sizeTokens = str(b.sizeTokens) ?? null;
+  if (has("profile")) out.profile = str(b.profile);
+  if (has("active")) out.active = bool(b.active);
+  return out as import("../boxRules").RuleInput;
+}
 
 async function listWarehousePartners(c: StaffCall) {
   return c.db.$queryRaw<any[]>(Prisma.sql`
@@ -238,7 +259,60 @@ const routes: StaffRoute[] = [
     operator: true,
     handler: (c) => putaway.setLevelFull(c.db, { opKey: reqStr(c.body.opKey, "opKey"), locationIds: list(c.body.ids) ?? [], full: c.body.full === undefined ? true : bool(c.body.full), reason: str(c.body.reason) ?? null }, c.ctx),
   },
-  { method: "POST", path: "locations/reconcile", admin: true, handler: (c) => locations.reconcileLocationCounters(c.db, { siteId: reqStr(c.body.siteId, "Site"), fix: bool(c.body.fix) }) },
+  {
+    method: "POST",
+    path: "locations/reconcile",
+    admin: true,
+    // W-50: counters AND putaway tasks / boxes left on a cart (same shape as before, plus `taskIssues`).
+    handler: async (c) => {
+      const r = await heal.healSite(c.db, { siteId: reqStr(c.body.siteId, "Site"), fix: bool(c.body.fix), propose: false }, c.ctx);
+      return { ...r.counters, taskIssues: r.issues, taskIssuesByType: r.byType, tasksFixed: r.fixed };
+    },
+  },
+  {
+    method: "POST",
+    path: "locations/format",
+    admin: true,
+    handler: (c) => locations.setLevelsProfile(c.db, { ids: list(c.body.ids) ?? [], sizeProfile: reqStr(c.body.sizeProfile, "Format") }),
+  },
+  // ---- box formats (W-50) ----
+  { method: "GET", path: "box-rules", handler: (c) => boxRules.listBoxRules(c.db, { siteId: str(c.query.get("siteId")) ?? null }) },
+  {
+    method: "GET",
+    path: "box-rules/resolve",
+    handler: (c) =>
+      boxRules.suggestBoxProfile(c.db, {
+        siteId: str(c.query.get("siteId")) ?? null,
+        itemId: str(c.query.get("itemId")) ?? null,
+        facts: {
+          brand: str(c.query.get("brand")) ?? null,
+          name: str(c.query.get("name")) ?? null,
+          styleCode: str(c.query.get("styleCode")) ?? null,
+          colorway: str(c.query.get("colorway")) ?? null,
+          sizeSystem: str(c.query.get("sizeSystem")) ?? null,
+          sizeLabel: str(c.query.get("sizeLabel")) ?? null,
+          sizeEu: str(c.query.get("sizeEu")) ?? null,
+          sizeUs: str(c.query.get("sizeUs")) ?? null,
+        },
+      }),
+  },
+  {
+    method: "POST",
+    path: "box-rules",
+    admin: true,
+    handler: (c) => boxRules.createBoxRule(c.db, ruleBody(c)),
+  },
+  { method: "POST", path: "box-rules/defaults", admin: true, handler: (c) => boxRules.restoreDefaultBoxRules(c.db) },
+  { method: "POST", path: "box-rules/reapply", admin: true, handler: (c) => boxRules.reapplyBoxRules(c.db, { siteId: reqStr(c.body.siteId, "Site") }) },
+  { method: "PATCH", path: "box-rules/:id", admin: true, handler: (c) => boxRules.updateBoxRule(c.db, c.params.id, ruleBody(c)) },
+  { method: "POST", path: "box-rules/:id/delete", admin: true, handler: (c) => boxRules.deleteBoxRule(c.db, c.params.id) },
+  { method: "GET", path: "putaway/backlog", handler: (c) => boxRules.getPutawayBacklog(c.db, reqStr(c.query.get("siteId"), "Site")) },
+  {
+    method: "POST",
+    path: "putaway/heal",
+    operator: true,
+    handler: (c) => heal.healSite(c.db, { siteId: reqStr(c.body.siteId, "Site"), fix: true }, c.ctx),
+  },
   {
     method: "POST",
     path: "locations/print-labels",

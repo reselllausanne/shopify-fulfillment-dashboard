@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
+import { parseProfile } from "./boxProfiles";
+import { resolveBoxProfileForUnitTx, suggestBoxProfile } from "./boxRules";
 import { UNIT_LABEL_FORMAT_V1, buildUnitLabelCode, classifyScan, isUuidV4, stripScannerTransport, swapYZ, toCsv, unitShortRef } from "./codes";
 import type { WarehouseConn, WarehouseDb, WarehouseTx } from "./db";
 import { WarehouseError, conflict, invalid, notFound } from "./errors";
@@ -10,6 +12,7 @@ import { assertSiteInPilot, assertWritesEnabled, runOperation, type OperationRes
 import type {
   ActorContext,
   BoxCondition,
+  LocationKind,
   LocationSummary,
   MovementType,
   OwnerKind,
@@ -343,7 +346,7 @@ export async function getUnitDetail(conn: WarehouseConn, unitId: string): Promis
 // ───────────────────────────── Scan resolution (read-only) ─────────────────────────────
 
 export type ScanResolution =
-  | { kind: "UNIT"; unit: UnitSummary; scannedCode: string; via: "LABEL" | "ALIAS" | "EXTERNAL_REF" }
+  | { kind: "UNIT"; unit: UnitSummary; scannedCode: string; via: "LABEL" | "ALIAS" | "EXTERNAL_REF" | "PREFIX" }
   | { kind: "UNIT_CODE_UNKNOWN"; scannedCode: string; hint: string }
   | { kind: "EXTERNAL_REF_UNKNOWN"; scannedCode: string; hint: string }
   | { kind: "EXTERNAL_REF_AMBIGUOUS"; scannedCode: string; unitIds: string[]; hint: string }
@@ -360,7 +363,9 @@ export type ScanResolution =
  * row is the authority, not the shape of the text.
  */
 export async function resolveScan(conn: WarehouseConn, raw: string): Promise<ScanResolution> {
-  const scan = classifyScan(raw);
+  // A full code retyped from the three printed lines may carry spaces between the lines: same code, no space.
+  const compact = String(raw ?? "").replace(/\s+/g, "");
+  const scan = classifyScan(/\s/.test(stripScannerTransport(raw)) && classifyScan(compact).kind === "UNIT_LABEL" ? compact : raw);
   switch (scan.kind) {
     case "EMPTY":
       return { kind: "EMPTY" };
@@ -415,23 +420,79 @@ export async function resolveScan(conn: WarehouseConn, raw: string): Promise<Sca
       // An old label may look like an address: it is still only a search alias.
       const legacy = await resolveExternalRef(conn, stripScannerTransport(raw));
       if (legacy) return legacy;
+      // A short reference such as AB12-34CD (hex letters, digits) is shaped like an address too: ask the pairs.
+      const byPrefix = await resolveUnitPrefix(conn, raw);
+      if (byPrefix) return byPrefix;
       return { kind: "LOCATION_UNKNOWN", scannedCode: scan.code, hint: "Code au format emplacement, inconnu sur ce système." };
     }
-    case "GTIN":
+    case "GTIN": {
+      // Eight digits can be the first 8 characters of a pair id (the big line of its label) as well as a GTIN-8:
+      // a GTIN we know wins; otherwise a single pair with that prefix is the answer.
+      if (/^[0-9]{8}$/.test(scan.gtin)) {
+        const known = await conn.$queryRaw<{ n: number }[]>(Prisma.sql`SELECT count(*)::int AS n FROM "WarehouseItemAlias" WHERE "namespace" = 'GTIN' AND "value" = ${scan.gtin}`);
+        if (known[0].n === 0) {
+          const byPrefix = await resolveUnitPrefix(conn, raw);
+          if (byPrefix) return byPrefix;
+        }
+      }
       return { kind: "GTIN", resolution: await resolveGtin(conn, scan.gtin) };
-    case "MANGLED_NUMBER":
+    }
+    case "MANGLED_NUMBER": {
+      // 3080E121 is the start of a pair id as much as « 3.08E+124 » is a mangled GTIN: a pair id prefix wins.
+      const byPrefix = await resolveUnitPrefix(conn, raw);
+      if (byPrefix) return byPrefix;
       return {
         kind: "MANGLED_NUMBER",
         raw: scan.raw,
         hint: "Nombre en notation scientifique : le GTIN a été abîmé par un tableur. Rescanner la boîte ou saisir les chiffres.",
       };
+    }
     default: {
       // Free text: an old label or a partner reference attached to a pair as an alias (C32).
       const legacy = await resolveExternalRef(conn, scan.raw);
       if (legacy) return legacy;
+      // What the operator types when the QR will not scan: the first 8 characters, or the short reference (75D2-7E3F).
+      const byPrefix = await resolveUnitPrefix(conn, scan.raw);
+      if (byPrefix) return byPrefix;
       return { kind: "UNKNOWN", raw: scan.raw, hint: "Code non reconnu : ni paire, ni emplacement, ni GTIN." };
     }
   }
+}
+
+/** Hex characters of a typed pair reference, or null when the text is not one (needs 8 to 32 hex characters, dashes / spaces ignored). */
+export function pairPrefixHex(raw: string): string | null {
+  const t = stripScannerTransport(raw);
+  if (!/^[0-9a-fA-F][0-9a-fA-F\s-]*$/.test(t)) return null;
+  const hex = t.replace(/[\s-]/g, "").toLowerCase();
+  return hex.length >= 8 && hex.length <= 32 ? hex : null;
+}
+
+/**
+ * A pair typed by the start of its id: the 8 characters of the big line of the label (`800F1A00-`), the short
+ * reference (`800F-1A00`), or any longer start. ONE pair → it; several → an explicit ambiguity (never a guess);
+ * none → null. Read only.
+ */
+async function resolveUnitPrefix(conn: WarehouseConn, raw: string): Promise<ScanResolution | null> {
+  const hex = pairPrefixHex(raw);
+  if (!hex) return null;
+  const sizes = [8, 4, 4, 4, 12];
+  const parts: string[] = [];
+  let at = 0;
+  for (const n of sizes) {
+    if (at >= hex.length) break;
+    parts.push(hex.slice(at, at + n));
+    at += n;
+  }
+  const prefix = parts.join("-");
+  const rows = await conn.$queryRaw<{ id: string }[]>(Prisma.sql`SELECT "id" FROM "WarehouseUnit" WHERE "id" LIKE ${`${prefix}%`} ORDER BY "id" LIMIT 6`);
+  if (rows.length === 0) return null;
+  if (rows.length === 1) return { kind: "UNIT", unit: await getUnitSummary(conn, rows[0].id), scannedCode: prefix, via: "PREFIX" };
+  return {
+    kind: "EXTERNAL_REF_AMBIGUOUS",
+    scannedCode: prefix,
+    unitIds: rows.map((r) => r.id),
+    hint: "Plusieurs paires commencent par ces caractères : scanner le QR ou taper plus de caractères du code.",
+  };
 }
 
 /** Exact-match lookup of an external reference. One pair → found; several → explicit choice. Never an identity. */
@@ -710,6 +771,46 @@ export async function insertMovementTx(
 }
 
 /**
+ * One active putaway task per unit (partial unique index). Creates it PENDING when missing; updates the start point
+ * otherwise. Lives here (not in putaway.ts) because the control gestures below must be able to open a task too.
+ */
+export async function ensurePutawayTaskTx(
+  tx: WarehouseTx,
+  input: { unitId: string; siteId: string; batchId: string | null; fromLocationId: string; fromKind: LocationKind },
+  ctx: ActorContext
+): Promise<string> {
+  const cartLocationId = input.fromKind === "CART" ? input.fromLocationId : null;
+  const existing = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+    SELECT "id" FROM "WarehousePutawayTask" WHERE "unitId" = ${input.unitId} AND "status" IN ('PENDING', 'RESERVED') FOR UPDATE`);
+  if (existing[0]) {
+    await tx.$executeRaw(Prisma.sql`
+      UPDATE "WarehousePutawayTask" SET "fromLocationId" = ${input.fromLocationId}, "cartLocationId" = ${cartLocationId}, "updatedAt" = now()
+      WHERE "id" = ${existing[0].id}`);
+    return existing[0].id;
+  }
+  const id = randomUUID();
+  await tx.$executeRaw(Prisma.sql`
+    INSERT INTO "WarehousePutawayTask" ("id", "unitId", "siteId", "batchId", "cartLocationId", "fromLocationId", "operatorId")
+    VALUES (${id}, ${input.unitId}, ${input.siteId}, ${input.batchId}, ${cartLocationId}, ${input.fromLocationId}, ${ctx.operatorId ?? null})`);
+  return id;
+}
+
+/** A RESERVED task goes back to PENDING and its place is given back (the box format changed, the level no longer fits…). */
+export async function resetPutawayProposalTx(tx: WarehouseTx, unitId: string, holdReason: string): Promise<boolean> {
+  const rows = await tx.$queryRaw<{ id: string; proposedLocationId: string | null }[]>(Prisma.sql`
+    SELECT "id", "proposedLocationId" FROM "WarehousePutawayTask" WHERE "unitId" = ${unitId} AND "status" = 'RESERVED' FOR UPDATE`);
+  const t = rows[0];
+  if (!t) return false;
+  await tx.$executeRaw(Prisma.sql`
+    UPDATE "WarehousePutawayTask" SET "status" = 'PENDING', "proposedLocationId" = NULL, "reservedAt" = NULL, "reservationExpiresAt" = NULL,
+      "holdReason" = ${holdReason}, "updatedAt" = now() WHERE "id" = ${t.id}`);
+  if (t.proposedLocationId) {
+    await tx.$executeRaw(Prisma.sql`UPDATE "WarehouseLocation" SET "reservedCount" = GREATEST("reservedCount" - 1, 0), "updatedAt" = now() WHERE "id" = ${t.proposedLocationId}`);
+  }
+  return true;
+}
+
+/**
  * Cancel the active putaway task of a unit (if any) and give its reserved place back.
  * Used whenever the pair leaves the putaway flow (relocated by hand, missing, quarantine, out).
  */
@@ -746,7 +847,7 @@ export type CreateUnitInput = {
   forceOccupancy?: boolean;
   condition?: UnitCondition;
   boxCondition?: BoxCondition;
-  /** Box format (default STANDARD): decides which levels are proposed (A37). */
+  /** Box format (STANDARD | LARGE | SMALL | OTHER; empty / AUTO = the rule table, W-50): decides which levels are proposed (A37). */
   boxProfile?: string | null;
   conditionNote?: string | null;
   qcState?: UnitQcState;
@@ -774,6 +875,8 @@ export async function createUnitTx(
   assertSiteInPilot(input.siteCode);
   const observedAt = input.observedAt ?? new Date();
   const generate = input.generateId ?? randomUUID;
+  // W-50: the operator's choice wins; otherwise the rule table proposes (brand / name / size), STANDARD as a last resort.
+  const format = await resolveBoxProfileForUnitTx(tx, { siteId: input.siteId, itemId: input.itemId, explicit: input.boxProfile });
 
   let unitId: string | null = null;
   let labelCode = "";
@@ -793,13 +896,13 @@ export async function createUnitTx(
       INSERT INTO "WarehouseUnit"
         ("id", "labelCode", "issuingSiteId", "issuingSiteCode", "itemId", "ownerKind", "ownerPartnerId", "agreementId",
          "originType", "originBatchId", "originLineId", "presence", "currentSiteId", "currentLocationId",
-         "qcState", "saleState", "condition", "boxCondition", "boxProfile", "conditionNote", "observedAt", "receivedAt")
+         "qcState", "saleState", "condition", "boxCondition", "boxProfile", "boxProfileSource", "conditionNote", "observedAt", "receivedAt")
       VALUES
         (${candidate}, ${code}, ${input.siteId}, ${input.siteCode}, ${input.itemId}, ${input.ownerKind},
          ${input.ownerPartnerId ?? null}, ${input.agreementId ?? null}, ${input.originType}, ${input.originBatchId ?? null},
          ${input.originLineId ?? null}, 'PRESENT', ${input.siteId}, ${input.locationId},
          ${input.qcState ?? "PENDING"}, ${input.saleState ?? "STORAGE_ONLY"}, ${input.condition ?? "UNKNOWN"},
-         ${input.boxCondition ?? "UNKNOWN"}, ${normalizeBoxProfile(input.boxProfile)}, ${input.conditionNote ?? null}, ${observedAt}, now())
+         ${input.boxCondition ?? "UNKNOWN"}, ${format.profile}, ${format.source}, ${input.conditionNote ?? null}, ${observedAt}, now())
       ON CONFLICT ("id") DO NOTHING
       RETURNING "id"`);
     if (inserted.length === 0) {
@@ -855,12 +958,13 @@ export async function createUnitTx(
 
 // ───────────────────────────── Gestures on an existing unit ─────────────────────────────
 
-/** Box format token: STANDARD unless told otherwise; free vocabulary kept short and upper-case (LARGE, BOOT, …). */
+/** Box format of a pair: STANDARD | LARGE | SMALL | OTHER (French names accepted). Empty = STANDARD. Anything else is refused. */
 export function normalizeBoxProfile(value: string | null | undefined): string {
-  const v = String(value ?? "").trim().toUpperCase();
-  if (!v) return "STANDARD";
-  if (!/^[A-Z0-9_]{2,16}$/.test(v)) throw invalid("Format de boîte : 2 à 16 lettres ou chiffres (STANDARD, LARGE…).");
-  return v;
+  const raw = String(value ?? "").trim();
+  if (!raw) return "STANDARD";
+  const p = parseProfile(raw, false);
+  if (!p) throw invalid("Format de boîte : Standard, Grande boîte, Petite boîte ou Autre.");
+  return p;
 }
 
 type GestureBase = { opKey: string; unitId: string; expectedVersion?: number | null; reason?: string | null; note?: string | null };
@@ -893,6 +997,8 @@ export async function setUnitQcState(
     if (input.qcState === "QUARANTINE") requireReason(input.reason, "une mise en quarantaine");
     // Quarantine removes the sale right; leaving quarantine does not give it back by itself.
     const saleState: UnitSaleState = input.qcState === "QUARANTINE" ? "BLOCKED" : unit.saleState;
+    // W-50: a pair in quarantine is not put away, and one released from quarantine must not be forgotten on the cart.
+    if (input.qcState === "QUARANTINE") await releaseActiveTaskTx(tx, unit.id, "QUARANTINE");
     await applyUnitChangeTx(
       tx,
       unit,
@@ -901,6 +1007,12 @@ export async function setUnitQcState(
       ctx,
       input.opKey
     );
+    if (unit.qcState === "QUARANTINE" && input.qcState !== "QUARANTINE" && unit.presence === "PRESENT" && unit.currentLocationId && unit.currentSiteId) {
+      const at = await tx.$queryRaw<{ kind: LocationKind }[]>(Prisma.sql`SELECT "kind" FROM "WarehouseLocation" WHERE "id" = ${unit.currentLocationId}`);
+      if (at[0] && (at[0].kind === "RECEIVING" || at[0].kind === "CART")) {
+        await ensurePutawayTaskTx(tx, { unitId: unit.id, siteId: unit.currentSiteId, batchId: unit.originBatchId, fromLocationId: unit.currentLocationId, fromKind: at[0].kind }, ctx);
+      }
+    }
     return done(tx, unit.id);
   });
 }
@@ -965,7 +1077,8 @@ export async function setUnitCondition(
     assertExpectedVersion(unit, input.expectedVersion);
     const condition = input.condition ?? unit.condition;
     const boxCondition = input.boxCondition ?? unit.boxCondition;
-    const boxProfile = input.boxProfile === undefined || input.boxProfile === null ? unit.boxProfile : normalizeBoxProfile(input.boxProfile);
+    const explicitProfile = !(input.boxProfile === undefined || input.boxProfile === null);
+    const boxProfile = explicitProfile ? normalizeBoxProfile(input.boxProfile) : unit.boxProfile;
     const conditionNote = input.conditionNote === undefined ? unit.conditionNote : input.conditionNote?.trim() || null;
     await applyUnitChangeTx(
       tx,
@@ -984,6 +1097,11 @@ export async function setUnitCondition(
       ctx,
       input.opKey
     );
+    if (explicitProfile && boxProfile !== unit.boxProfile) {
+      // W-50: set by hand = never rewritten by a rule; a place reserved on a level of the old format is given back.
+      await tx.$executeRaw(Prisma.sql`UPDATE "WarehouseUnit" SET "boxProfileSource" = 'MANUAL' WHERE "id" = ${unit.id}`);
+      await resetPutawayProposalTx(tx, unit.id, "FORMAT_CHANGED");
+    }
     return done(tx, unit.id);
   });
 }
@@ -1054,14 +1172,27 @@ export async function correctUnitItem(
     await tx.$executeRaw(Prisma.sql`
       UPDATE "WarehouseUnitPrice" SET "status" = 'SUPERSEDED', "updatedAt" = now()
       WHERE "unitId" = ${unit.id} AND "status" IN ('PROPOSED', 'VALIDATED')`);
+    // W-50: a format that came from a rule follows the corrected variant (size 41 → 47 changes the box); a hand-set one stays.
+    const src = (await tx.$queryRaw<{ boxProfileSource: string | null }[]>(Prisma.sql`SELECT "boxProfileSource" FROM "WarehouseUnit" WHERE "id" = ${unit.id}`))[0]?.boxProfileSource ?? null;
+    const reformat = src === "RULE" || src === "DEFAULT" ? await suggestBoxProfile(tx, { siteId: unit.currentSiteId ?? unit.issuingSiteId, itemId: input.itemId }) : null;
+    const nextProfile = reformat && reformat.profile !== unit.boxProfile ? reformat.profile : unit.boxProfile;
     await applyUnitChangeTx(
       tx,
       unit,
-      { itemId: input.itemId, saleState: unit.saleState === "SALE_AUTHORIZED" ? "STORAGE_ONLY" : unit.saleState },
-      { type: "ITEM_CORRECTION", reason, note: input.note, changes: { itemId: [unit.itemId, input.itemId] } },
+      { itemId: input.itemId, boxProfile: nextProfile, saleState: unit.saleState === "SALE_AUTHORIZED" ? "STORAGE_ONLY" : unit.saleState },
+      {
+        type: "ITEM_CORRECTION",
+        reason,
+        note: input.note,
+        changes: { itemId: [unit.itemId, input.itemId], ...(nextProfile !== unit.boxProfile ? { boxProfile: [unit.boxProfile, nextProfile] } : {}) },
+      },
       ctx,
       input.opKey
     );
+    if (reformat && nextProfile !== unit.boxProfile) {
+      await tx.$executeRaw(Prisma.sql`UPDATE "WarehouseUnit" SET "boxProfileSource" = ${reformat.source} WHERE "id" = ${unit.id}`);
+      await resetPutawayProposalTx(tx, unit.id, "FORMAT_CHANGED");
+    }
     return done(tx, unit.id);
   });
 }

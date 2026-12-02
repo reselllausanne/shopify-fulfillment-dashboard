@@ -227,3 +227,8 @@ export function fmtFactor(value: string | number | null | undefined): string {
   const n = Number(value);
   return Number.isFinite(n) ? String(n) : String(value);
 }
+
+/** Chip colour of a box / level format (Standard stays neutral so the exceptions stand out). */
+export function boxTone(profile: string | null | undefined): "slate" | "amber" | "blue" | "green" {
+  return profile === "LARGE" ? "amber" : profile === "SMALL" ? "blue" : profile === "OTHER" ? "green" : "slate";
+}

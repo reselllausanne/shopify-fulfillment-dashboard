@@ -3,12 +3,14 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { BOX_PROFILE_LABEL, LEVEL_BADGE, LEVEL_PROFILES } from "@/lib/warehouse/boxProfiles";
+import type { PutawayIssue } from "@/lib/warehouse/heal";
 import type { CounterDrift, SiteStructure } from "@/lib/warehouse/locations";
 import type { PrintOutcome } from "@/lib/warehouse/printing";
 import type { LocationSummary, UnitSummary } from "@/lib/warehouse/types";
 import { errorMessage, newOpKey, whGet, whPatch, whPost, whUrl } from "../_lib/api";
 import { useWarehouse } from "../_lib/context";
-import { LOCATION_KIND_LABELS, LOCATION_STATUS, plural } from "../_lib/format";
+import { LOCATION_KIND_LABELS, LOCATION_STATUS, boxTone, plural } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
 import CsvImport from "../_components/CsvImport";
 import { UnitChips, UnitLine } from "../_components/units";
@@ -262,13 +264,7 @@ function LocationDrawer({ id, onClose, onChanged }: { id: string | null; onClose
                 <>
                   <h3 className="mt-4 text-sm font-semibold text-slate-900 dark:text-slate-100">Format de boîte accepté</h3>
                   <div className="mt-2 flex flex-wrap gap-2">
-                    {(
-                      [
-                        ["STANDARD", "Standard"],
-                        ["LARGE", "Grande"],
-                        ["ANY", "Tous formats"],
-                      ] as const
-                    ).map(([value, label]) => (
+                    {LEVEL_PROFILES.map((value) => (
                       <Btn
                         key={value}
                         size="sm"
@@ -277,11 +273,11 @@ function LocationDrawer({ id, onClose, onChanged }: { id: string | null; onClose
                         disabled={readOnly || loc.sizeProfile === value}
                         onClick={() => void run(`profile-${value}`, () => whPatch(`locations/${loc.id}`, { sizeProfile: value }), "Format enregistré.")}
                       >
-                        {label}
+                        {BOX_PROFILE_LABEL[value]}
                       </Btn>
                     ))}
                   </div>
-                  <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">Une boîte d'un autre format n'y est rangée qu'après confirmation explicite au rangement.</p>
+                  <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">Seules les boîtes de ce format y sont proposées (Tous formats = tout). Une boîte d'un autre format n'y est rangée qu'après confirmation explicite au rangement.</p>
                 </>
               ) : null}
 
@@ -560,7 +556,8 @@ function SpecialModal({ open, onClose, onDone }: { open: boolean; onClose: () =>
 
 function ReconcileModal({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
   const { siteId, readOnly } = useWarehouse();
-  const [data, setData] = useState<{ checked: number; drifts: CounterDrift[]; fixed: number } | null>(null);
+  type Reconciled = { checked: number; drifts: CounterDrift[]; fixed: number; taskIssues: PutawayIssue[]; tasksFixed: number };
+  const [data, setData] = useState<Reconciled | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -569,7 +566,7 @@ function ReconcileModal({ open, onClose, onDone }: { open: boolean; onClose: () 
       setBusy(true);
       setError(null);
       try {
-        const r = await whPost<{ checked: number; drifts: CounterDrift[]; fixed: number }>("locations/reconcile", { siteId, fix }, { timeoutMs: 120_000 });
+        const r = await whPost<Reconciled>("locations/reconcile", { siteId, fix }, { timeoutMs: 120_000 });
         setData(r);
         if (fix) onDone();
       } catch (err) {
@@ -594,33 +591,44 @@ function ReconcileModal({ open, onClose, onDone }: { open: boolean; onClose: () 
       open={open}
       onClose={onClose}
       wide
-      title="Vérifier les compteurs"
+      title="Vérifier les compteurs et les rangements"
       footer={
         <>
           <Btn onClick={onClose}>Fermer</Btn>
-          {data && data.drifts.length > 0 && data.fixed === 0 ? (
+          {data && data.drifts.length + data.taskIssues.length > 0 && data.fixed === 0 && data.tasksFixed === 0 ? (
             <Btn variant="primary" busy={busy} disabled={readOnly} onClick={() => void run(true)}>
-              Corriger {plural(data.drifts.length, "compteur", "compteurs")}
+              Corriger ({data.drifts.length} compteur(s), {data.taskIssues.length} rangement(s))
             </Btn>
           ) : null}
         </>
       }
     >
-      <p className="mb-3 text-sm text-slate-600 dark:text-slate-300">Compare les compteurs « occupées / réservées » de chaque emplacement avec les paires et les rangements réellement enregistrés. Aucune paire n'est modifiée.</p>
+      <p className="mb-3 text-sm text-slate-600 dark:text-slate-300">Compare les compteurs « occupées / réservées » de chaque emplacement avec les paires et les rangements réellement enregistrés, et cherche les rangements bloqués : paire sortie ou en quarantaine, place sur un niveau bloqué ou d'un autre format, boîte oubliée sur un chariot. Aucune paire n'est déplacée ni modifiée.</p>
       {error ? <Notice tone="red">{error}</Notice> : null}
       {!data ? (
         busy ? (
           <Loading label="Vérification…" />
         ) : null
-      ) : data.fixed > 0 ? (
-        <Notice tone="green">{data.fixed} compteur(s) corrigé(s) d'après la réalité enregistrée.</Notice>
-      ) : data.drifts.length === 0 ? (
-        <Notice tone="green">{data.checked} emplacement(s) vérifié(s) : tous les compteurs sont justes.</Notice>
+      ) : data.fixed > 0 || data.tasksFixed > 0 ? (
+        <Notice tone="green">
+          {data.fixed} compteur(s) et {data.tasksFixed} rangement(s) corrigé(s) d'après la réalité enregistrée.
+        </Notice>
+      ) : data.drifts.length === 0 && data.taskIssues.length === 0 ? (
+        <Notice tone="green">{data.checked} emplacement(s) vérifié(s) : compteurs justes, aucun rangement bloqué.</Notice>
       ) : (
         <>
           <Notice tone="amber" className="mb-3">
-            {data.drifts.length} compteur(s) faux sur {data.checked} emplacement(s).
+            {data.drifts.length} compteur(s) faux sur {data.checked} emplacement(s) · {data.taskIssues.length} rangement(s) à réparer.
           </Notice>
+          {data.taskIssues.length > 0 ? (
+            <ul className="mb-3 max-h-40 list-inside list-disc overflow-auto text-sm text-slate-700 dark:text-slate-200">
+              {data.taskIssues.slice(0, 50).map((i, n) => (
+                <li key={`${i.unitId}-${n}`}>
+                  <span className="font-mono text-xs">{i.unitId.slice(0, 8).toUpperCase()}</span> · {i.detail}
+                </li>
+              ))}
+            </ul>
+          ) : null}
           <div className="max-h-[50vh] overflow-auto rounded-lg border border-slate-200 dark:border-slate-700">
             <table className={tableCls}>
               <thead className={theadCls + " sticky top-0"}>
@@ -767,6 +775,64 @@ function CapacityModal({ open, levels, onClose, onDone }: { open: boolean; level
   );
 }
 
+/** Bulk « format de boîte accepté » for the selected levels (W-50), same gesture as the bulk capacity. */
+function FormatModal({ open, levels, onClose, onDone }: { open: boolean; levels: LocationSummary[]; onClose: () => void; onDone: (n: number, profile: string, released: number) => void }) {
+  const [value, setValue] = useState<string>("STANDARD");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (open) {
+      setValue(levels.length > 0 && levels.every((l) => l.sizeProfile === levels[0].sizeProfile) ? levels[0].sizeProfile : "STANDARD");
+      setError(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+  const withPairs = levels.filter((l) => l.occupiedCount > 0 && l.sizeProfile !== value && value !== "ANY");
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await whPost<{ updated: number; releasedReservations: number }>("locations/format", { ids: levels.map((l) => l.id), sizeProfile: value });
+      onDone(r.updated, value, r.releasedReservations);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={`Format de boîte de ${plural(levels.length, "niveau", "niveaux")}`}
+      footer={
+        <>
+          <Btn onClick={onClose}>Annuler</Btn>
+          <Btn variant="primary" busy={busy} disabled={levels.length === 0} onClick={() => void submit()}>
+            Appliquer
+          </Btn>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <p className="text-sm text-slate-700 dark:text-slate-200">{levels.length > 0 ? `${levels[0].shortCode}${levels.length > 1 ? ` … ${levels[levels.length - 1].shortCode}` : ""}` : ""}</p>
+        <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Format de boîte accepté">
+          {LEVEL_PROFILES.map((p) => (
+            <Btn key={p} variant={value === p ? "primary" : "secondary"} onClick={() => setValue(p)} aria-pressed={value === p}>
+              {BOX_PROFILE_LABEL[p]}
+            </Btn>
+          ))}
+        </div>
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          Seules les boîtes de ce format sont proposées sur ces niveaux (Tous formats = toutes). Les places déjà réservées pour une autre boîte sont rendues et reproposées ailleurs. Les paires déjà rangées ne bougent pas.
+        </p>
+        {withPairs.length > 0 ? <Notice tone="amber">{plural(withPairs.length, "niveau contient", "niveaux contiennent")} déjà des paires d'un autre format : elles restent en place.</Notice> : null}
+        {error ? <Notice tone="red">{error}</Notice> : null}
+      </div>
+    </Modal>
+  );
+}
+
 // ───────────── page ─────────────
 
 function LocationsInner() {
@@ -786,6 +852,7 @@ function LocationsInner() {
   const [showRetired, setShowRetired] = useState(false);
   const [retireOpen, setRetireOpen] = useState(false);
   const [capacityOpen, setCapacityOpen] = useState(false);
+  const [formatOpen, setFormatOpen] = useState(false);
   const [query, setQuery] = useState("");
 
   const structure = useLoad<SiteStructure>(() => whGet<SiteStructure>("locations/structure", { siteId }), [siteId], { enabled: Boolean(siteId) });
@@ -917,6 +984,12 @@ function LocationsInner() {
               <Btn disabled={readOnly} onClick={() => setTool("import")}>
                 Importer un CSV
               </Btn>
+              <Link
+                href="/warehouse/locations/rules"
+                className="inline-flex min-h-[40px] items-center rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-800"
+              >
+                Règles de format
+              </Link>
               <Btn onClick={() => setTool("reconcile")}>Vérifier les compteurs</Btn>
             </>
           ) : undefined
@@ -1043,6 +1116,11 @@ function LocationsInner() {
                         Capacité…
                       </Btn>
                     ) : null}
+                    {isAdmin ? (
+                      <Btn size="sm" disabled={readOnly} onClick={() => setFormatOpen(true)}>
+                        Format de boîte…
+                      </Btn>
+                    ) : null}
                     {isAdmin && retirable.length > 0 ? (
                       <Btn size="sm" variant="ghost" disabled={readOnly} onClick={() => setRetireOpen(true)}>
                         Retirer ({retirable.length})
@@ -1138,6 +1216,11 @@ function LocationsInner() {
                                       />
                                       {l.levelNo ?? "?"}
                                     </label>
+                                    {LEVEL_BADGE[l.sizeProfile] ? (
+                                      <Chip tone={boxTone(l.sizeProfile)} title={`Accepte : ${BOX_PROFILE_LABEL[l.sizeProfile]}`} className="!px-1 !py-0 !text-[10px]">
+                                        {LEVEL_BADGE[l.sizeProfile]}
+                                      </Chip>
+                                    ) : null}
                                     {tone.icon ? (
                                       <span aria-hidden className="text-xs">
                                         {tone.icon}
@@ -1190,6 +1273,7 @@ function LocationsInner() {
                     <span>Cellule = niveau : occupées/capacité</span>
                     <span>⛔ bloqué</span>
                     <span>▣ violet = plein à la main (se libère dès qu'une paire sort)</span>
+                    <span>badge Grande / Petite / Autre = format de boîte accepté (rien = standard ou tous)</span>
                     <span>complet = rouge</span>
                     <span>réservé = ambre</span>
                     <span>Clic = ouvrir (code complet dans le détail)</span>
@@ -1228,6 +1312,19 @@ function LocationsInner() {
         onDone={(n, cap) => {
           setCapacityOpen(false);
           setFlash({ tone: "green", text: `Capacité ${cap === null ? "illimitée" : cap} appliquée à ${plural(n, "niveau", "niveaux")}.` });
+          refresh();
+        }}
+      />
+      <FormatModal
+        open={formatOpen}
+        levels={selectedLevels.filter((l) => l.status !== "RETIRED")}
+        onClose={() => setFormatOpen(false)}
+        onDone={(n, profile, released) => {
+          setFormatOpen(false);
+          setFlash({
+            tone: "green",
+            text: `Format « ${BOX_PROFILE_LABEL[profile] ?? profile} » appliqué à ${plural(n, "niveau", "niveaux")}${released > 0 ? ` · ${plural(released, "place réservée rendue", "places réservées rendues")}, reproposées ailleurs` : ""}.`,
+          });
           refresh();
         }}
       />

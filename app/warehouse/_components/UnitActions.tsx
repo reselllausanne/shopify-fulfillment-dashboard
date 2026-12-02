@@ -1,5 +1,6 @@
 "use client";
 
+import { BOX_PROFILES, boxProfileLabel } from "@/lib/warehouse/boxProfiles";
 import { useEffect, useState } from "react";
 import type { PrintOutcome } from "@/lib/warehouse/printing";
 import { isStorageKind, type ItemSummary, type LocationSummary } from "@/lib/warehouse/types";
@@ -329,9 +330,12 @@ export default function UnitActionModal({ action, detail, onClose, onDone }: { a
                 </Field>
                 <Field label="Format de la boîte">
                   <select value={boxProfile} onChange={(e) => setBoxProfile(e.target.value)} className={inputCls}>
-                    <option value="STANDARD">Standard</option>
-                    <option value="LARGE">Grande (bottes, double boîte)</option>
-                    {!["STANDARD", "LARGE"].includes(boxProfile) ? <option value={boxProfile}>{boxProfile}</option> : null}
+                    {BOX_PROFILES.map((p) => (
+                      <option key={p} value={p}>
+                        {boxProfileLabel(p)}
+                      </option>
+                    ))}
+                    {!(BOX_PROFILES as readonly string[]).includes(boxProfile) ? <option value={boxProfile}>{boxProfile}</option> : null}
                   </select>
                 </Field>
                 <Field label="Précision sur l'état" className="sm:col-span-2">

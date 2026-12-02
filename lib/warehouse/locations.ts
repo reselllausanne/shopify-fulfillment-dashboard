@@ -10,6 +10,7 @@ import {
   isLocationCode,
   isSiteCode,
 } from "./codes";
+import { BOX_PROFILE_LABEL, parseProfile } from "./boxProfiles";
 import { withTx, type WarehouseConn, type WarehouseDb, type WarehouseTx } from "./db";
 import { WarehouseError, conflict, invalid, isUniqueViolation, notFound } from "./errors";
 import { assertWritesEnabled } from "./operations";
@@ -147,6 +148,15 @@ type NewLocation = {
   sizeProfile?: string;
 };
 
+/** W-50: format a level accepts: STANDARD | LARGE | SMALL | OTHER | ANY. Empty = STANDARD; anything else is refused. */
+export function normalizeLevelProfile(value: string | null | undefined): string {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "STANDARD";
+  const p = parseProfile(raw, true);
+  if (!p) throw invalid(`Format de niveau : ${Object.values(BOX_PROFILE_LABEL).join(", ")}.`);
+  return p;
+}
+
 /** Insert a location + its primary code. Returns null when the code already exists (idempotent generators). */
 async function insertLocationTx(tx: WarehouseTx, loc: NewLocation): Promise<string | null> {
   const id = randomUUID();
@@ -160,7 +170,7 @@ async function insertLocationTx(tx: WarehouseTx, loc: NewLocation): Promise<stri
     VALUES
       (${id}, ${loc.siteId}, ${loc.parentId}, ${loc.code}, ${loc.shortCode}, ${loc.kind},
        ${UNIT_HOLDING_KINDS.includes(loc.kind)}, ${loc.sector ?? null}, ${loc.rowNo ?? null}, ${loc.rackNo ?? null},
-       ${loc.levelNo ?? null}, ${loc.walkSequence ?? 0}, ${loc.capacity ?? null}, ${loc.sizeProfile ?? "STANDARD"})
+       ${loc.levelNo ?? null}, ${loc.walkSequence ?? 0}, ${loc.capacity ?? null}, ${normalizeLevelProfile(loc.sizeProfile)})
     ON CONFLICT ("code") DO NOTHING
     RETURNING "id"`);
   if (inserted.length === 0) return null;
@@ -294,7 +304,7 @@ export async function generateRacks(
               rackNo,
               levelNo,
               capacity: input.capacityPerLevel,
-              sizeProfile: input.sizeProfile ?? "STANDARD",
+              sizeProfile: normalizeLevelProfile(input.sizeProfile),
               walkSequence: computeWalkSequence({
                 sectorIndex: input.sectorIndex ?? 0,
                 rowNo,
@@ -359,7 +369,7 @@ export async function createLevelTx(
     rackNo: input.rackNo,
     levelNo: input.levelNo,
     capacity: input.capacity,
-    sizeProfile: (input.sizeProfile ?? "STANDARD").toUpperCase(),
+    sizeProfile: normalizeLevelProfile(input.sizeProfile),
     walkSequence: walk(input.levelNo),
   });
   return { code, created: Boolean(id) };
@@ -429,15 +439,58 @@ export async function updateLocation(
   }
   const current = await getLocation(db, locationId);
   if (patch.shortCode?.trim() && patch.shortCode.trim() !== current.shortCode) await assertShortCodeFree(db, current.siteId, patch.shortCode.trim(), locationId);
-  await db.$executeRaw(Prisma.sql`
-    UPDATE "WarehouseLocation" SET
-      "capacity" = ${patch.capacity === undefined ? current.capacity : patch.capacity},
-      "sizeProfile" = ${patch.sizeProfile?.trim().toUpperCase() || current.sizeProfile},
-      "walkSequence" = ${patch.walkSequence ?? current.walkSequence},
-      "shortCode" = ${patch.shortCode?.trim() || current.shortCode},
-      "updatedAt" = now()
-    WHERE "id" = ${locationId}`);
+  const sizeProfile = patch.sizeProfile?.trim() ? normalizeLevelProfile(patch.sizeProfile) : current.sizeProfile;
+  await withTx(db, async (tx) => {
+    await tx.$executeRaw(Prisma.sql`
+      UPDATE "WarehouseLocation" SET
+        "capacity" = ${patch.capacity === undefined ? current.capacity : patch.capacity},
+        "sizeProfile" = ${sizeProfile},
+        "walkSequence" = ${patch.walkSequence ?? current.walkSequence},
+        "shortCode" = ${patch.shortCode?.trim() || current.shortCode},
+        "updatedAt" = now()
+      WHERE "id" = ${locationId}`);
+    if (sizeProfile !== current.sizeProfile) await releaseMismatchedReservationsTx(tx, [locationId]);
+  });
   return getLocation(db, locationId);
+}
+
+/**
+ * W-50: a level changed format — the places reserved on it for boxes of another format go back to PENDING (they are
+ * proposed again, on a level that fits). Boxes already on the shelf stay where they are.
+ */
+async function releaseMismatchedReservationsTx(tx: WarehouseTx, locationIds: string[]): Promise<number> {
+  if (locationIds.length === 0) return 0;
+  const released = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+    UPDATE "WarehousePutawayTask" t
+    SET "status" = 'PENDING', "proposedLocationId" = NULL, "reservedAt" = NULL, "reservationExpiresAt" = NULL,
+        "holdReason" = 'FORMAT_CHANGED', "updatedAt" = now()
+    FROM "WarehouseUnit" u, "WarehouseLocation" l
+    WHERE u."id" = t."unitId" AND l."id" = t."proposedLocationId" AND t."status" = 'RESERVED'
+      AND t."proposedLocationId" IN (${Prisma.join(locationIds)}) AND l."sizeProfile" <> 'ANY' AND l."sizeProfile" <> u."boxProfile"
+    RETURNING t."id"`);
+  if (released.length > 0) {
+    // Recount from the tasks that really still hold a place (RETURNING shows the new, empty, value).
+    await tx.$executeRaw(Prisma.sql`
+      UPDATE "WarehouseLocation" l SET "reservedCount" = (SELECT count(*) FROM "WarehousePutawayTask" t WHERE t."proposedLocationId" = l."id" AND t."status" = 'RESERVED'), "updatedAt" = now()
+      WHERE l."id" IN (${Prisma.join(locationIds)})`);
+  }
+  return released.length;
+}
+
+/** Set the accepted box format of several levels at once (bulk action of the Emplacements list). All-or-nothing. */
+export async function setLevelsProfile(db: WarehouseDb, input: { ids: string[]; sizeProfile: string }): Promise<{ updated: number; releasedReservations: number }> {
+  assertWritesEnabled();
+  const ids = [...new Set((input.ids ?? []).map(String))];
+  if (ids.length === 0) throw invalid("Aucun niveau choisi.");
+  if (ids.length > 500) throw invalid("500 niveaux au plus par action.");
+  const profile = normalizeLevelProfile(input.sizeProfile);
+  return withTx(db, async (tx) => {
+    const n = await tx.$executeRaw(Prisma.sql`
+      UPDATE "WarehouseLocation" SET "sizeProfile" = ${profile}, "updatedAt" = now()
+      WHERE "id" IN (${Prisma.join(ids)}) AND "kind" = 'LEVEL' AND "status" <> 'RETIRED'`);
+    const releasedReservations = await releaseMismatchedReservationsTx(tx, ids);
+    return { updated: Number(n), releasedReservations };
+  });
 }
 
 /** Set the capacity of several levels at once (a rack, a row). All-or-nothing, same rule as one level. */
