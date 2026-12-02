@@ -162,6 +162,10 @@ export async function resolveGalaxusStxBuyCandidate(input: {
     priceLineAmount?: unknown;
     unitNetPrice?: unknown;
   };
+  /** Explicit StockX urlKey for this line. Skips catalog slug lookup. */
+  slug?: string | null;
+  /** Collectible / no size chart. Forces OS and drops any KickDB size label. */
+  oneSize?: boolean;
 }): Promise<
   | { ok: true; candidate: GalaxusBuyCandidate }
   | { ok: false; reason: string }
@@ -271,19 +275,24 @@ export async function resolveGalaxusStxBuyCandidate(input: {
     }
   }
 
+  const forcedSlug = String(input.slug ?? "").trim();
+  if (forcedSlug) slug = forcedSlug;
+
   if (!slug) {
     return { ok: false, reason: "slug_unresolved" };
   }
 
   // Slug known → never size_unresolved. Empty / missing size = OS class
   // (LEGO, plush, collectibles, Arc'teryx One size, skate decks).
-  const sizeEU = galaxusBuySizeEuOrOs(
-    sizeEuFromGalaxusLine({
-      size: line.size ?? sv?.sizeRaw ?? null,
-      productName: line.productName,
-      description: line.description,
-    })
-  );
+  const sizeEU = input.oneSize
+    ? "OS"
+    : galaxusBuySizeEuOrOs(
+        sizeEuFromGalaxusLine({
+          size: line.size ?? sv?.sizeRaw ?? null,
+          productName: line.productName,
+          description: line.description,
+        })
+      );
 
   const expressBuyChf = decToNum(sv?.expressBuyPrice);
   const standardBuyChf = decToNum(sv?.standardBuyPrice) ?? decToNum(sv?.price);
@@ -309,7 +318,7 @@ export async function resolveGalaxusStxBuyCandidate(input: {
       standardBuyChf,
       desiredLaneHint,
       supplierVariantId: sv?.supplierVariantId ?? null,
-      sizeUsLabel,
+      sizeUsLabel: input.oneSize ? null : sizeUsLabel,
     },
   };
 }
