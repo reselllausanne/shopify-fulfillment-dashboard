@@ -6,6 +6,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { postSlack, sendStockxEmail } from "@/lib/stockxAuthAlert";
+import { notifyNtfy } from "@/lib/notify/ntfy";
 import { BUYER_DIR } from "@/lib/stockxBuyer/ledger";
 import { redactSecrets } from "@/lib/stockxBuyer/redact";
 
@@ -68,6 +69,13 @@ export async function noteStuckLine(line: Omit<StuckLine, "at">): Promise<boolea
     const { subject, text } = stuckAlertText(Object.values(f.lines));
     const sent = await sendStockxEmail(subject, text).catch(() => false);
     await postSlack(`:no_entry: ${subject}\n${text}`).catch(() => false);
+    await notifyNtfy({
+      title: "Achat en boucle",
+      message: `${line.orderRef} ${line.title} ${line.cls}`.slice(0, 300),
+      priority: "default",
+      tags: ["repeat"],
+      dedupeKey: `stuck:${line.key}`,
+    });
     f.notified.push(line.key);
     await write(f);
     return sent;

@@ -38,6 +38,7 @@ import { raiseCardDeclined, readCardAlert } from "@/lib/stockxBuyer/cardAlert";
 import { isMaxAttemptsReason } from "@/lib/stockxBuyer/attemptCap";
 import { noteStuckLine } from "@/lib/stockxBuyer/stuckAlert";
 import { maybeDailyShopifySla, noteShopifySla, slaCause, type SlaLine } from "@/lib/stockxBuyer/slaAlert";
+import { notifyNtfy } from "@/lib/notify/ntfy";
 import { CARD_DECLINED_HALT_REASON } from "@/lib/stockxPaymentDiag";
 import { redactSecrets } from "@/lib/stockxBuyer/redact";
 import { checkGoat, goatAlertText } from "@/lib/stockxBuyer/goatWatch";
@@ -212,6 +213,16 @@ async function halt(rt: Runtime, rawReason: string): Promise<void> {
   log(`HALT ${reason}`);
   if (!rt.cfg.dryRun) await haltBuyer(reason);
   if (!rt.cfg.dryRun) await postSlack(`:octagonal_sign: StockX buyer HALT: ${reason}`).catch(() => false);
+  const cap = /\bcap\b/i.test(reason);
+  if (!rt.cfg.dryRun) {
+    await notifyNtfy({
+      title: cap ? "Plafond atteint" : "Buyer en halt",
+      message: reason.slice(0, 500),
+      priority: "urgent",
+      tags: ["octagonal_sign"],
+      dedupeKey: `halt:${reason.slice(0, 120)}`,
+    });
+  }
 }
 
 async function saveSessionSpend(rt: Runtime): Promise<void> {
@@ -496,6 +507,13 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
     if (released.length) {
       await saveNightState(night);
       log(`stockx refund release ${released.length}: ${released.slice(0, 8).join(" ")}`);
+      await notifyNtfy({
+        title: "Remboursement StockX",
+        message: released.slice(0, 8).join(" "),
+        priority: "default",
+        tags: ["money_with_wings"],
+        dedupeKey: `refund:${released.slice(0, 6).join(",")}`,
+      });
       for (const key of released) {
         await appendEvent({ t: Date.now(), ev: "release", key: `galaxus:${key}`, by: "stockx_refund" });
         rt.states.delete(`galaxus:${key}`);
@@ -789,6 +807,13 @@ async function runRefundAndRebuyWatch(rt: Runtime): Promise<void> {
     if (released.length) {
       await saveNightState(night);
       log(`refund release ${released.length}`);
+      await notifyNtfy({
+        title: "Remboursement StockX",
+        message: released.slice(0, 8).join(" "),
+        priority: "default",
+        tags: ["money_with_wings"],
+        dedupeKey: `refund:${released.slice(0, 6).join(",")}`,
+      });
       for (const key of released) {
         await appendEvent({ t: Date.now(), ev: "release", key: `galaxus:${key}`, by: "stockx_refund" });
         rt.states.delete(`galaxus:${key}`);
@@ -922,11 +947,17 @@ export async function runSupervisor(cfg: SupervisorConfig): Promise<void> {
     `start dry=${cfg.dryRun} shopify=${cfg.shopify} galaxus=${cfg.galaxus} rebuy=${cfg.rebuy} batch=${cfg.batchSize} shopifyAccount=${shopifyStockxAccount()}` +
       (cfg.spendCapChf != null ? ` spend=${rt.spentChf}/${cfg.spendCapChf}` : "")
   );
+  let beatTimer: ReturnType<typeof setInterval> | null = null;
   try {
     await killLeftoverChrome();
     await reconcileShopifyInflight(rt, reduced.inflight);
     await reconcileInflight().catch((e) => log(`galaxus reconcile: ${e?.message || e}`));
+    const heartbeatFile = path.join(BUYER_DIR, "buyer.heartbeat");
+    const beat = () => fs.writeFile(heartbeatFile, String(Date.now()), "utf8").catch(() => undefined);
+    beatTimer = setInterval(() => void beat(), 60_000);
+    await beat();
     for (;;) {
+      await beat();
       if (!cfg.once && !(await isOn())) {
         log("stopped: buyer.on removed");
         break;
@@ -965,6 +996,7 @@ export async function runSupervisor(cfg: SupervisorConfig): Promise<void> {
       else await sleep(3_000);
     }
   } finally {
+    if (beatTimer) clearInterval(beatTimer);
     await closeGalaxusSession().catch(() => undefined);
     await killLeftoverChrome();
     await writeStatus(rt, { stopped: true });

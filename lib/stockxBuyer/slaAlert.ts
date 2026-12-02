@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { sendStockxEmail } from "@/lib/stockxAuthAlert";
+import { notifyNtfy } from "@/lib/notify/ntfy";
 import { BUYER_DIR } from "@/lib/stockxBuyer/ledger";
 
 /** Express customers: alert if still unbought after 12 h. Standard: 48 h. */
@@ -125,6 +126,13 @@ export async function noteShopifySla(line: SlaLine, now = Date.now()): Promise<b
     }
     const { subject, text } = slaMail([line], "line");
     const sent = await sendStockxEmail(subject, text).catch(() => false);
+    await notifyNtfy({
+      title: line.express ? `SLA express ${line.orderRef}` : `SLA ${line.orderRef}`,
+      message: `${line.title} — ${line.cause}`,
+      priority: line.express ? "high" : "default",
+      tags: ["hourglass"],
+      dedupeKey: `sla:${id}`,
+    });
     if (sent) f.notified.push(id);
     await writeFileState(f);
     return sent;
@@ -147,6 +155,17 @@ export async function maybeDailyShopifySla(lines: SlaLine[], now = Date.now()): 
     }
     const { subject, text } = slaMail(due, "daily");
     const sent = await sendStockxEmail(subject, text).catch(() => false);
+    const day = new Date(now).toISOString().slice(0, 10);
+    await notifyNtfy({
+      title: `SLA du jour (${due.length})`,
+      message: due
+        .slice(0, 12)
+        .map((l) => `${l.orderRef} ${l.cause}`)
+        .join("\n"),
+      priority: "default",
+      tags: ["calendar"],
+      dedupeKey: `sla-daily:${day}`,
+    });
     for (const l of due) {
       const id = slaNotifyId(l.key, l.cause);
       if (!f.notified.includes(id)) f.notified.push(id);
