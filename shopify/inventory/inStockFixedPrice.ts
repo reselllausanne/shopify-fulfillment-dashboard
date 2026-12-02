@@ -36,6 +36,9 @@ export const SUPREME_BOXER_SELL_CHF = 49;
 /** Supreme boxers express metafield. Only when physical location stock > 0. */
 export const SUPREME_BOXER_EXPRESS_CHF = 69;
 
+/** Supreme Hanes Crew Socks (4 Pack) White, One Size, 1 unit on Website stock. Fixed 19 (user, 2026-12-02). */
+export const SUPREME_SOCKS_WHITE_SELL_CHF = 19;
+
 /** Eden/Black Bird Head beanie — owned stock 10, Shopify 79 (hard target), express +20. */
 export const EDEN_BEANIE_SELL_CHF = 79;
 export const EDEN_BEANIE_EXPRESS_CHF = 99;
@@ -82,6 +85,8 @@ const BAPE_COST_CHF = 40;
 /** AP×Travis tees: 41 all-in per unit (user, 2026-12-01). */
 const AUDEMARS_TRAVIS_COST_CHF = 41;
 const SUPREME_BOXER_COST_CHF = 20;
+/** PLACEHOLDER (= boxers): real socks COGS not given yet. Only feeds margin reporting, never the price. */
+const SUPREME_SOCKS_WHITE_COST_CHF = 20;
 /** Arc'teryx beanies Eden/Black + Arctic Silk/Rune: USD 45 = CHF 37 purchase + 9 shipping = 46 all-in per unit (user, 2026-12-01). */
 const EDEN_BEANIE_COST_CHF = 46;
 /** Nike Tech grey windrunner + joggers: 49 all-in per unit (user, 2026-12-01). */
@@ -189,6 +194,17 @@ export const IN_STOCK_FIXED_PRICE_RULES: InStockFixedPriceRule[] = [
       "5ae9ed80-6772-46d8-922d-a7d03b251d01",
     ],
     titlePatterns: [/Supreme Hanes Boxer Briefs \(4 Pack\)/i],
+  },
+  {
+    costChf: SUPREME_SOCKS_WHITE_COST_CHF,
+    sellChf: SUPREME_SOCKS_WHITE_SELL_CHF,
+    hardSell: true,
+    noExpress: true,
+    label: "Supreme Hanes Crew Socks (4 Pack) White (in stock)",
+    matchReason: "Supreme Hanes white crew socks (fixed 19, standard only)",
+    // productId + SKU base only: no title pattern, so other Hanes socks keep StockX pricing.
+    productIds: ["15077869289858"],
+    skuBases: ["39b0e924-ddec-48ea-afb1-0d416d076ee4"],
   },
   {
     costChf: EDEN_BEANIE_COST_CHF,

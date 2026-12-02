@@ -119,6 +119,20 @@ describe("inStockFixedPrice", () => {
       })
     ).toBe(false);
   });
+  it("white Hanes crew socks: fixed 19 by productId, other Hanes socks untouched", () => {
+    const r = resolveInStockFixedPrice({ productId: "15077869289858" });
+    expect(r?.sellChf).toBe(19);
+    expect(r?.hardSell).toBe(true);
+    expect(r?.noExpress).toBe(true);
+    expect(resolveInStockFixedPrice({ productId: "15077869289858" })?.expressChf).toBeUndefined();
+    expect(
+      isInStockFixedPriceProduct({ sku: "39b0e924-ddec-48ea-afb1-0d416d076ee4-OS" })
+    ).toBe(true);
+    expect(isInStockFixedPriceProduct({ productId: "15075733504386" })).toBe(true);
+    expect(
+      isInStockFixedPriceProduct({ title: "Supreme Hanes Crew Socks (4 Pack) Pink" })
+    ).toBe(false);
+  });
   it("resolves Eden/Black beanie by productId at hard 79 / express 99", () => {
     const r = resolveInStockFixedPrice({ productId: "gid://shopify/Product/15233996095874" });
     expect(r?.sellChf).toBe(79);
