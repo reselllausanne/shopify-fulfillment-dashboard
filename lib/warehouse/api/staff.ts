@@ -355,6 +355,7 @@ const routes: StaffRoute[] = [
   { method: "GET", path: "items/search", handler: (c) => items.searchItems(c.db, c.query.get("q") ?? "", int(c.query.get("limit")) ?? 25) },
   { method: "GET", path: "items/catalog", handler: (c) => items.searchCatalog(c.db, c.query.get("q") ?? "", int(c.query.get("limit")) ?? 40) },
   { method: "GET", path: "items/gtin", handler: (c) => items.resolveGtin(c.db, c.query.get("gtin") ?? "") },
+  { method: "GET", path: "items/:id/gtins", handler: (c) => items.listItemGtins(c.db, c.params.id) },
   { method: "GET", path: "items/:id", handler: (c) => items.getItem(c.db, c.params.id) },
   {
     method: "POST",
@@ -374,7 +375,7 @@ const routes: StaffRoute[] = [
         imageUrl: str(c.body.imageUrl) ?? null,
         catalogSource: "MANUAL",
         provisional: bool(c.body.provisional),
-      }),
+      }, c.ctx),
   },
   {
     method: "POST",
@@ -382,7 +383,7 @@ const routes: StaffRoute[] = [
     operator: true,
     handler: (c) => {
       if (!c.body.candidate || typeof c.body.candidate !== "object") throw invalid("Candidat catalogue requis.");
-      return items.createItemFromCandidate(c.db, c.body.candidate, str(c.body.scannedGtin) ?? null);
+      return items.createItemFromCandidate(c.db, c.body.candidate, str(c.body.scannedGtin) ?? null, c.ctx);
     },
   },
   {
@@ -408,6 +409,12 @@ const routes: StaffRoute[] = [
         },
         c.ctx
       ),
+  },
+  {
+    method: "POST",
+    path: "items/:id/gtin",
+    operator: true,
+    handler: (c) => items.linkItemGtin(c.db, { opKey: reqStr(c.body.opKey, "Clé d'opération"), itemId: c.params.id, gtin: reqStr(c.body.gtin, "GTIN") }, c.ctx),
   },
   {
     method: "POST",

@@ -56,6 +56,24 @@ describe("lookupGtinOnline", () => {
     expect(gg).not.toHaveBeenCalled();
   });
 
+  it("W-51: a KickDB hit carries the other GTINs of the same size (gtin, ean, identifiers) as altGtins, never the scanned one", async () => {
+    const found = await lookupGtinOnline(GTIN, {
+      localSources: noLocal,
+      shopifyByGtin: noShop as any,
+      barcodesGg: noBarcodes,
+      kickdbSearch: (async () => ({
+        data: [
+          kickProduct([
+            { size_us: "9", size_eu: "42.5", gtin: GTIN, ean: "4067904972747", identifiers: [{ identifier: GTIN }, { identifier: "4067904972747" }, { identifier: "00196152183019" }, { identifier: "5012345678900" }] },
+            { size_us: "10", size_eu: "44", gtin: "196152183026" },
+          ]),
+        ],
+      })) as any,
+    });
+    expect(found).toHaveLength(1);
+    expect(found[0].altGtins?.sort()).toEqual(["4067904972747", "5012345678900"]) // the zero-padded form of the scanned code is the scanned code;
+  });
+
   it("ignores a Barcodes.gg record without size, and a code they do not hold", async () => {
     const shop = vi.fn(noShop);
     const noSize = { ...ggHit, barcode: { ...ggHit.barcode, product_size: { us: null, uk: null, eu: null } } };

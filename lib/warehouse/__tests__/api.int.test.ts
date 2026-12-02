@@ -512,6 +512,32 @@ d("staff API — access rules", () => {
     expect(await printing.claimNextPrintJob(world.db, { stationId: world.station.id })).toBeNull();
   });
 
+  it("W-51 over HTTP: « Lier un autre GTIN » links, shows on the pair detail, refuses a code bound elsewhere (409 with the owner)", async () => {
+    const world = await makeWorld();
+    const first = await makeItem(world.db, { name: "Modèle A", sizeLabel: "41" });
+    const second = await makeItem(world.db, { name: "Modèle B", sizeLabel: "43" });
+    const batch = await makeReceivingBatch(world);
+    const received = await staff(`batches/${batch.id}/receive`, { method: "POST", cookie: logisticsCookie, body: { opKey: op("rcv"), itemId: second.id, print: false } });
+    expect(received.status).toBe(200);
+    const unitId = received.json.data.unit.id as string;
+    const { randomGtin } = await import("./harness");
+    const g = randomGtin();
+    const body = { opKey: op("lg"), gtin: g };
+    const ok = await staff(`items/${second.id}/gtin`, { method: "POST", cookie: logisticsCookie, body });
+    expect(ok.status).toBe(200);
+    expect(ok.json.data).toMatchObject({ linked: true, gtin: g });
+    expect((await staff(`items/${second.id}/gtin`, { method: "POST", cookie: logisticsCookie, body })).json.data.replayed).toBe(true);
+    const scan = await staff(`items/gtin?gtin=${g}`, { cookie: logisticsCookie });
+    expect(scan.json.data).toMatchObject({ status: "ITEM", item: { id: second.id } });
+    const detail = await staff(`units/${unitId}`, { cookie: logisticsCookie });
+    expect(detail.json.data.itemGtins.map((x: any) => x.gtin)).toEqual([second.gtin, g]);
+    expect(detail.json.data.itemGtins[0].primary).toBe(true);
+    const bound = await staff(`items/${second.id}/gtin`, { method: "POST", cookie: logisticsCookie, body: { opKey: op("lg"), gtin: first.gtin } });
+    expect(bound.status).toBe(409);
+    expect(bound.json.error).toMatchObject({ code: "GTIN_BOUND_ELSEWHERE", details: { ownerItemId: first.id, ownerItemName: "Modèle A" } });
+    expect((await staff(`items/${second.id}/gtins`, { cookie: logisticsCookie })).json.data).toHaveLength(2);
+  });
+
   it("M2 gestures over HTTP: confirm an article (admin), duplicate label, box format on receive and on putaway", async () => {
     const world = await makeWorld();
     const items = await import("../items");

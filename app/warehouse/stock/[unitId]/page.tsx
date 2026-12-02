@@ -26,6 +26,7 @@ import {
   itemTitle,
 } from "../../_lib/format";
 import { useLoad } from "../../_lib/hooks";
+import LinkGtin from "../../_components/LinkGtin";
 import UnitActionModal, { type UnitActionId } from "../../_components/UnitActions";
 import { OwnerChip, UnitChips, unitLabelUrl } from "../../_components/units";
 import { Btn, Card, Chip, CopyRef, DefList, EmptyState, ErrorNote, Loading, Notice, Td, Th, Thumb, rowCls, tableCls, theadCls } from "../../_components/ui";
@@ -344,6 +345,8 @@ export default function UnitDetailPage() {
             </div>
           )}
         </Card>
+
+        <LinkGtin detail={d} onDone={() => void detail.reload()} />
 
         <Card title="Codes de l'étiquette">
           <ul className="space-y-2">

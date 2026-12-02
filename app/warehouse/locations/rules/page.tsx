@@ -91,7 +91,7 @@ export default function BoxRulesPage() {
             <Btn
               busy={busy === "defaults"}
               disabled={readOnly}
-              onClick={() => void run("defaults", async () => { const r = await whPost<{ added: number }>("box-rules/defaults"); if (r.added === 0) throw new Error("Toutes les règles par défaut sont déjà là."); }, "Règles par défaut rétablies.")}
+              onClick={() => void run("defaults", async () => { const r = await whPost<{ added: number; updated: number }>("box-rules/defaults"); if (r.added === 0 && r.updated === 0) throw new Error("Toutes les règles par défaut sont déjà là."); }, "Règles par défaut rétablies.")}
             >
               Rétablir les règles par défaut
             </Btn>
@@ -219,8 +219,8 @@ export default function BoxRulesPage() {
             <Field label="Pointure EU jusqu'à">
               <input inputMode="decimal" value={form.sizeEuMax} onChange={set("sizeEuMax")} className={inputCls} placeholder="ex. 35" />
             </Field>
-            <Field label="Pointure marquée (enfants)" hint="Lettres collées à la pointure : PS, TD, GS, C, K, Y.">
-              <input value={form.sizeTokens} onChange={set("sizeTokens")} className={inputCls} placeholder="ex. PS, TD, GS" />
+            <Field label="Pointure marquée (enfants)" hint="Lettres de la pointure : TD (toddler) et PS (preschool) = petites boîtes ; C = pointure enfant 10C. Les GS (grade school, 3.5Y à 7Y) ont une boîte normale : ne pas les mettre ici.">
+              <input value={form.sizeTokens} onChange={set("sizeTokens")} className={inputCls} placeholder="ex. TD, PS, C" />
             </Field>
             <Field label="Priorité" hint="Le plus petit passe en premier.">
               <input inputMode="numeric" value={form.priority} onChange={set("priority")} className={inputCls + " tabular-nums"} />

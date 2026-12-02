@@ -14,6 +14,7 @@ export type WarehouseErrorCode =
   | "WRONG_CODE_TYPE"
   | "UNKNOWN_GTIN"
   | "AMBIGUOUS_GTIN"
+  | "GTIN_BOUND_ELSEWHERE"
   | "SITE_MISMATCH"
   | "SITE_NOT_IN_PILOT"
   | "LOCATION_NOT_USABLE"

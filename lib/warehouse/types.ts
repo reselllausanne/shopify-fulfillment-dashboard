@@ -236,4 +236,10 @@ export type CatalogCandidate = {
   imageUrl: string | null;
   kickdbVariantId: string | null;
   supplierVariantId: string | null;
+  /**
+   * Other GTINs known for the SAME variant (same model, same size): the US UPC and the EU EAN of one KickDB row, sibling
+   * rows of the same size, the GTINs of the supplier offers mapped to it. Registered as GTIN aliases of the item when it is
+   * created from this candidate, so a scan of any regional code finds the same item. Optional: older clients omit it.
+   */
+  altGtins?: string[];
 };

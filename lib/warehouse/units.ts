@@ -6,7 +6,7 @@ import { UNIT_LABEL_FORMAT_V1, buildUnitLabelCode, classifyScan, isUuidV4, strip
 import type { WarehouseConn, WarehouseDb, WarehouseTx } from "./db";
 import { WarehouseError, conflict, invalid, notFound } from "./errors";
 import { openExceptionTx } from "./exceptions";
-import { resolveGtin, type GtinResolution } from "./items";
+import { listItemGtins, resolveGtin, type GtinResolution } from "./items";
 import { resolveLocationCode } from "./locations";
 import { assertSiteInPilot, assertWritesEnabled, runOperation, type OperationResult } from "./operations";
 import type {
@@ -246,6 +246,8 @@ export type UnitDetail = {
   unit: UnitSummary & { conditionNote: string | null; agreementId: string | null; historyArchivedAt: string | null; historyArchiveRef: string | null };
   labelCodes: { code: string; format: string; isOriginal: boolean; issuedAt: string; note: string | null }[];
   externalRefs: { namespace: string; value: string; note: string | null }[];
+  /** GTIN aliases of the pair's item (primary first): every code that resolves to it when scanned. */
+  itemGtins: { gtin: string; primary: boolean; linkedAt: string }[];
   movements: {
     id: string;
     seq: string;
@@ -339,6 +341,7 @@ export async function getUnitDetail(conn: WarehouseConn, unitId: string): Promis
     },
     labelCodes: dates(labelCodes, ["issuedAt"]) as UnitDetail["labelCodes"],
     externalRefs,
+    itemGtins: await listItemGtins(conn, summary.itemId),
     movements: dates(movements, ["observedAt", "createdAt"]) as UnitDetail["movements"],
     activeTask: tasks[0] ?? null,
     prices: dates(prices, ["createdAt"]) as UnitDetail["prices"],

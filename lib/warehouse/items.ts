@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { containedUnitGtin, gtinLookupVariants, isPackagingGtin, isValidGtinChecksum, normalizeGtin } from "./codes";
 import { withTx, type WarehouseConn, type WarehouseDb, type WarehouseTx } from "./db";
 import { conflict, invalid, notFound } from "./errors";
+import { openExceptionTx } from "./exceptions";
 import { assertWritesEnabled, runOperation, type OperationResult } from "./operations";
 import type { ActorContext, CatalogCandidate, ItemSummary } from "./types";
 
@@ -91,6 +92,7 @@ export async function findCatalogCandidatesByGtin(conn: WarehouseConn, gtin: str
       imageUrl: k.imageUrl,
       kickdbVariantId: k.id,
       supplierVariantId: null,
+      altGtins: [],
     });
   }
 
@@ -127,9 +129,163 @@ export async function findCatalogCandidatesByGtin(conn: WarehouseConn, gtin: str
       imageUrl: s.hostedImageUrl ?? s.sourceImageUrl ?? firstImage(s.images),
       kickdbVariantId: null,
       supplierVariantId: s.supplierVariantId,
+      altGtins: [],
     });
   }
+  // The other GTINs of each variant (US UPC, EU EAN, other suppliers' codes): shown to the operator, registered on creation.
+  for (const c of out.slice(0, 5)) {
+    const known = await findVariantGtins(conn, { kickdbVariantId: c.kickdbVariantId, supplierVariantId: c.supplierVariantId });
+    const own = new Set(gtinLookupVariants(gtin));
+    const alts = new Map<string, string>();
+    for (const g of known) {
+      const n = normalizeGtin(g);
+      if (n && !own.has(n) && !alts.has(gtinKey(n))) alts.set(gtinKey(n), n);
+    }
+    c.altGtins = [...alts.values()].slice(0, MAX_VARIANT_GTINS);
+  }
   return out;
+}
+
+// ───────────────────────────── All GTINs of one variant ─────────────────────────────
+
+/** A mapping row only counts when it was matched by GTIN (or by hand): PENDING / NOT_FOUND / AMBIGUOUS rows prove nothing. */
+const GOOD_MAPPING = Prisma.sql`m."status" IN ('SUPPLIER_GTIN', 'MATCHED')`;
+const MAX_VARIANT_GTINS = 40;
+
+/**
+ * Every GTIN the existing catalog knows for ONE variant (model + size), READ ONLY:
+ *   - the KickDB row itself: `gtin` (usually the US UPC) and `ean` (usually the EU EAN);
+ *   - sibling KickDB rows of the same product and exactly the same size labels (duplicated regional rows);
+ *   - the variant mappings pointing at those rows: their `gtin` and the GTIN of the supplier offer they map
+ *     (StockX US UPC, NER EU EAN, … = the same shoe sold under another country's code).
+ * Starting from a supplier row, the KickDB row is found through its mapping. Values are returned as stored (not yet validated).
+ */
+export async function findVariantGtins(
+  conn: WarehouseConn,
+  input: { kickdbVariantId?: string | null; supplierVariantId?: string | null }
+): Promise<string[]> {
+  const out: string[] = [];
+  const kickIds = new Set<string>();
+  if (input.kickdbVariantId) kickIds.add(input.kickdbVariantId);
+  if (input.supplierVariantId) {
+    const own = await conn.$queryRaw<{ gtin: string | null }[]>(Prisma.sql`
+      SELECT "gtin" FROM "SupplierVariant" WHERE "supplierVariantId" = ${input.supplierVariantId}`);
+    for (const r of own) if (r.gtin) out.push(r.gtin);
+    const mapped = await conn.$queryRaw<{ kickdbVariantId: string | null }[]>(Prisma.sql`
+      SELECT m."kickdbVariantId" FROM "VariantMapping" m WHERE m."supplierVariantId" = ${input.supplierVariantId} AND ${GOOD_MAPPING}`);
+    for (const r of mapped) if (r.kickdbVariantId) kickIds.add(r.kickdbVariantId);
+  }
+  if (kickIds.size === 0) return out;
+  const ids = [...kickIds];
+  const siblings = await conn.$queryRaw<{ id: string; gtin: string | null; ean: string | null }[]>(Prisma.sql`
+    SELECT DISTINCT s."id", s."gtin", s."ean"
+    FROM "KickDBVariant" v
+    JOIN "KickDBVariant" s ON s."productId" = v."productId" AND s."sizeUs" IS NOT DISTINCT FROM v."sizeUs"
+                          AND s."sizeEu" IS NOT DISTINCT FROM v."sizeEu" AND s."notFound" = false
+    WHERE v."id" IN (${Prisma.join(ids)})
+    LIMIT 20`);
+  const allIds = new Set(ids);
+  for (const r of siblings) {
+    allIds.add(r.id);
+    if (r.gtin) out.push(r.gtin);
+    if (r.ean) out.push(r.ean);
+  }
+  const mappings = await conn.$queryRaw<{ gtin: string | null; supplierGtin: string | null }[]>(Prisma.sql`
+    SELECT m."gtin", sv."gtin" AS "supplierGtin"
+    FROM "VariantMapping" m LEFT JOIN "SupplierVariant" sv ON sv."supplierVariantId" = m."supplierVariantId"
+    WHERE m."kickdbVariantId" IN (${Prisma.join([...allIds])}) AND ${GOOD_MAPPING}
+    LIMIT 100`);
+  for (const r of mappings) {
+    if (r.gtin) out.push(r.gtin);
+    if (r.supplierGtin) out.push(r.supplierGtin);
+  }
+  return out;
+}
+
+/** Same trade item whatever the zero padding (UPC-12 / EAN-13 / GTIN-14): one key per code. */
+const gtinKey = (g: string) => g.replace(/^0+/, "");
+
+export type GtinLinkConflict = {
+  gtin: string;
+  /** The item that already owns the code (it is never rebound). */
+  ownerItemId: string;
+  ownerItemName: string;
+  ownerSizeLabel: string | null;
+  ownerStatus: string;
+};
+export type GtinLinkReport = {
+  /** Newly registered as aliases of the item. */
+  linked: string[];
+  /** Already aliases of this same item (idempotent replay). */
+  already: string[];
+  /** Owned by ANOTHER item: reported, never moved. */
+  conflicts: GtinLinkConflict[];
+  /** Not a usable GTIN (bad format, bad check digit, carton code). */
+  skipped: { value: string; reason: "INVALID" | "CHECKSUM" | "PACKAGING" }[];
+};
+
+/**
+ * Register GTINs as aliases of an item. Idempotent; an alias owned by another item is NEVER rebound (first owner wins):
+ * it comes back in `conflicts`, and with a `ctx` it also opens an « GTIN ambigu » discrepancy (one per item + code) for an admin.
+ */
+export async function linkGtinsTx(
+  tx: WarehouseTx,
+  itemId: string,
+  values: (string | null | undefined)[],
+  opts: { ctx?: ActorContext; requireChecksum?: boolean } = {}
+): Promise<GtinLinkReport> {
+  const report: GtinLinkReport = { linked: [], already: [], conflicts: [], skipped: [] };
+  const seen = new Set<string>();
+  for (const raw of values) {
+    if (!raw) continue;
+    const gtin = normalizeGtin(String(raw));
+    if (!gtin) {
+      report.skipped.push({ value: String(raw).slice(0, 40), reason: "INVALID" });
+      continue;
+    }
+    if (seen.has(gtinKey(gtin))) continue;
+    seen.add(gtinKey(gtin));
+    if (isPackagingGtin(gtin)) {
+      report.skipped.push({ value: gtin, reason: "PACKAGING" });
+      continue;
+    }
+    if (opts.requireChecksum !== false && !isValidGtinChecksum(gtin)) {
+      report.skipped.push({ value: gtin, reason: "CHECKSUM" });
+      continue;
+    }
+    const owners = async () =>
+      tx.$queryRaw<{ itemId: string; name: string; sizeLabel: string | null; status: string }[]>(Prisma.sql`
+        SELECT a."itemId", i."name", i."sizeLabel", i."status"
+        FROM "WarehouseItemAlias" a JOIN "WarehouseItem" i ON i."id" = a."itemId"
+        WHERE a."namespace" = 'GTIN' AND a."value" IN (${Prisma.join(gtinLookupVariants(gtin))})`);
+    let owner = await owners();
+    if (owner.length === 0) {
+      const n = await tx.$executeRaw(Prisma.sql`
+        INSERT INTO "WarehouseItemAlias" ("id", "itemId", "namespace", "value")
+        VALUES (${randomUUID()}, ${itemId}, 'GTIN', ${gtin}) ON CONFLICT ("namespace", "value") DO NOTHING`);
+      if (Number(n) > 0) {
+        report.linked.push(gtin);
+        continue;
+      }
+      owner = await owners(); // lost a race with a concurrent writer: look again
+    }
+    if (owner.some((o) => o.itemId === itemId)) {
+      report.already.push(gtin);
+      continue;
+    }
+    const o = owner[0];
+    if (!o) continue;
+    const c: GtinLinkConflict = { gtin, ownerItemId: o.itemId, ownerItemName: o.name, ownerSizeLabel: o.sizeLabel, ownerStatus: o.status };
+    report.conflicts.push(c);
+    if (opts.ctx) {
+      await openExceptionTx(
+        tx,
+        { type: "AMBIGUOUS_GTIN", rawCode: gtin, details: { kind: "GTIN_LINK_CONFLICT", itemId, ...c }, opKey: `gtin-link-conflict:${itemId}:${gtinKey(gtin)}` },
+        opts.ctx
+      );
+    }
+  }
+  return report;
 }
 
 const norm = (v: string | null | undefined) => String(v ?? "").trim().toLowerCase().replace(/[^a-z0-9.]+/g, "");
@@ -232,7 +388,11 @@ export type CreateItemInput = {
   catalogSource?: "KICKDB" | "SUPPLIER_VARIANT" | "ONLINE" | "MANUAL";
   /** No GTIN / unconfirmed identification: stays PROVISIONAL and blocks sale until confirmed (A10). */
   provisional?: boolean;
+  /** Other GTINs of the same variant (regional codes), registered as aliases next to the primary one. */
+  altGtins?: string[];
 };
+
+export type CreateItemResult = { item: ItemSummary; created: boolean; gtinLinks?: GtinLinkReport };
 
 function buildSearchText(i: CreateItemInput): string {
   return [i.brand, i.name, i.styleCode, i.colorway, i.sizeLabel, i.sizeEu ? `eu ${i.sizeEu}` : "", i.sizeUs ? `us ${i.sizeUs}` : "", i.gtin]
@@ -241,7 +401,22 @@ function buildSearchText(i: CreateItemInput): string {
     .toLowerCase();
 }
 
-export async function createItemTx(tx: WarehouseTx, input: CreateItemInput): Promise<{ item: ItemSummary; created: boolean }> {
+/**
+ * Every OTHER code of the variant behind an item being created / identified from a catalogue candidate: the
+ * candidate's `altGtins`, and whatever the catalogue tables say for its KickDB / supplier row. Only when there is a catalogue
+ * reference or explicit alternatives (a hand-made item has nothing to enrich).
+ */
+async function linkVariantGtinsTx(tx: WarehouseTx, itemId: string, input: CreateItemInput, ctx?: ActorContext): Promise<GtinLinkReport | undefined> {
+  if (!input.kickdbVariantId && !input.supplierVariantId && !(input.altGtins && input.altGtins.length > 0)) return undefined;
+  // The primary GTIN is registered by createItemTx itself (or already owned by the existing item).
+  const values: (string | null | undefined)[] = [...(input.altGtins ?? [])];
+  if (input.kickdbVariantId || input.supplierVariantId) {
+    values.push(...(await findVariantGtins(tx, { kickdbVariantId: input.kickdbVariantId, supplierVariantId: input.supplierVariantId })));
+  }
+  return linkGtinsTx(tx, itemId, values, { ctx });
+}
+
+export async function createItemTx(tx: WarehouseTx, input: CreateItemInput, ctx?: ActorContext): Promise<CreateItemResult> {
   const name = String(input.name ?? "").trim();
   if (!name) throw invalid("Nom de l'article requis.");
   const gtin = input.gtin ? normalizeGtin(input.gtin) : null;
@@ -250,7 +425,7 @@ export async function createItemTx(tx: WarehouseTx, input: CreateItemInput): Pro
 
   if (gtin) {
     const existing = await findItemsByGtin(tx, gtin);
-    if (existing.length === 1) return { item: existing[0], created: false };
+    if (existing.length === 1) return { item: existing[0], created: false, gtinLinks: await linkVariantGtinsTx(tx, existing[0].id, input, ctx) };
     if (existing.length > 1) {
       throw conflict("AMBIGUOUS_GTIN", "Ce GTIN désigne déjà plusieurs articles : arbitrage requis.", {
         itemIds: existing.map((e) => e.id),
@@ -284,12 +459,13 @@ export async function createItemTx(tx: WarehouseTx, input: CreateItemInput): Pro
       VALUES (${randomUUID()}, ${id}, ${namespace}, ${value})
       ON CONFLICT ("namespace", "value") DO NOTHING`);
   }
-  return { item: await getItem(tx, id), created: true };
+  const gtinLinks = await linkVariantGtinsTx(tx, id, input, ctx);
+  return { item: await getItem(tx, id), created: true, gtinLinks };
 }
 
-export async function createItem(db: WarehouseDb, input: CreateItemInput): Promise<{ item: ItemSummary; created: boolean }> {
+export async function createItem(db: WarehouseDb, input: CreateItemInput, ctx?: ActorContext): Promise<CreateItemResult> {
   assertWritesEnabled();
-  return withTx(db, (tx) => createItemTx(tx, input));
+  return withTx(db, (tx) => createItemTx(tx, input, ctx));
 }
 
 /**
@@ -366,42 +542,94 @@ export async function confirmItem(
 }
 
 /**
- * Create (or reuse) the warehouse item for a confirmed catalog candidate.
- * `scannedGtin` is the code actually read on the box: when the operator picked a candidate whose own code is
- * different (or none), the scanned one is registered as an alias of the same item in the same transaction, so
- * the next box with that barcode is found instantly instead of asking again. An alias already owned by another
- * item is left alone (first owner wins; an admin arbitrates), like every alias written here.
+ * Create (or reuse) the warehouse item for a confirmed catalog candidate, and register ALL known GTINs of that variant
+ * (W-51): the candidate's own code, its `altGtins` (regional codes of the same size) and everything the catalogue tables
+ * hold for its KickDB / supplier row (`findVariantGtins`), as GTIN aliases of the same item, in the same transaction.
+ * Scanning any of them later finds this item. `scannedGtin` is the code actually read on the box: also registered.
+ * Idempotent (replaying changes nothing: `gtinLinks.already`). An alias owned by another item is NEVER rebound: it comes
+ * back in `gtinLinks.conflicts` and, with `ctx`, opens a « GTIN ambigu » discrepancy for an admin.
  */
 export async function createItemFromCandidate(
   db: WarehouseDb,
   candidate: CatalogCandidate,
-  scannedGtin?: string | null
-): Promise<{ item: ItemSummary; created: boolean }> {
+  scannedGtin?: string | null,
+  ctx?: ActorContext
+): Promise<CreateItemResult> {
   assertWritesEnabled();
   return withTx(db, async (tx) => {
-    const res = await createItemTx(tx, {
-      gtin: candidate.gtin,
-      brand: candidate.brand,
-      name: candidate.name,
-      styleCode: candidate.styleCode,
-      colorway: candidate.colorway,
-      sizeSystem: candidate.sizeSystem,
-      sizeLabel: candidate.sizeLabel,
-      sizeEu: candidate.sizeEu,
-      sizeUs: candidate.sizeUs,
-      imageUrl: candidate.imageUrl,
-      kickdbVariantId: candidate.kickdbVariantId,
-      supplierVariantId: candidate.supplierVariantId,
-      catalogSource: candidate.source,
-    });
     const scanned = scannedGtin ? normalizeGtin(scannedGtin) : null;
+    const res = await createItemTx(
+      tx,
+      {
+        gtin: candidate.gtin,
+        brand: candidate.brand,
+        name: candidate.name,
+        styleCode: candidate.styleCode,
+        colorway: candidate.colorway,
+        sizeSystem: candidate.sizeSystem,
+        sizeLabel: candidate.sizeLabel,
+        sizeEu: candidate.sizeEu,
+        sizeUs: candidate.sizeUs,
+        imageUrl: candidate.imageUrl,
+        kickdbVariantId: candidate.kickdbVariantId,
+        supplierVariantId: candidate.supplierVariantId,
+        catalogSource: candidate.source,
+        altGtins: Array.isArray(candidate.altGtins) ? candidate.altGtins.slice(0, MAX_VARIANT_GTINS) : [],
+      },
+      ctx
+    );
+    // The code read on the box is the operator's own evidence: registered even when its check digit is odd (never for a carton code).
     if (scanned && !isPackagingGtin(scanned)) {
-      await tx.$executeRaw(Prisma.sql`
-        INSERT INTO "WarehouseItemAlias" ("id", "itemId", "namespace", "value")
-        VALUES (${randomUUID()}, ${res.item.id}, 'GTIN', ${scanned}) ON CONFLICT ("namespace", "value") DO NOTHING`);
+      const extra = await linkGtinsTx(tx, res.item.id, [scanned], { ctx, requireChecksum: false });
+      res.gtinLinks = {
+        linked: [...(res.gtinLinks?.linked ?? []), ...extra.linked],
+        already: [...(res.gtinLinks?.already ?? []), ...extra.already.filter((g) => !res.gtinLinks?.already.includes(g) && !res.gtinLinks?.linked.includes(g))],
+        conflicts: [...(res.gtinLinks?.conflicts ?? []), ...extra.conflicts.filter((c) => !res.gtinLinks?.conflicts.some((x) => x.gtin === c.gtin))],
+        skipped: [...(res.gtinLinks?.skipped ?? []), ...extra.skipped],
+      };
     }
     return res;
   });
+}
+
+/**
+ * Staff gesture « Lier un autre GTIN »: attach one more GTIN (typed or scanned) to this item, so that scanning that code
+ * resolves here. Refused when the code already designates ANOTHER item (the error names it; nothing is rebound), when
+ * it is a carton code or when its check digit is wrong (a typo would silently hijack another product's scans). Idempotent.
+ */
+export async function linkItemGtin(
+  db: WarehouseDb,
+  input: { opKey: string; itemId: string; gtin: string },
+  ctx: ActorContext
+): Promise<OperationResult<{ item: ItemSummary; gtin: string; linked: boolean }>> {
+  const gtin = normalizeGtin(String(input.gtin ?? ""));
+  if (!gtin) throw invalid("GTIN attendu : 8 à 14 chiffres, lus comme du texte (zéros initiaux conservés).");
+  if (isPackagingGtin(gtin)) throw invalid(PACKAGING_GTIN_MESSAGE, { gtin, containedGtin: containedUnitGtin(gtin) });
+  if (!isValidGtinChecksum(gtin)) throw invalid("Ce GTIN a une clé de contrôle fausse : relire ou rescanner le code-barres.", { gtin });
+  return runOperation(db, { opKey: input.opKey, kind: "ITEM_LINK_GTIN", request: { itemId: input.itemId, gtin }, ctx }, async (tx) => {
+    const cur = await tx.$queryRaw<{ id: string; status: string }[]>(Prisma.sql`SELECT "id", "status" FROM "WarehouseItem" WHERE "id" = ${input.itemId} FOR UPDATE`);
+    if (!cur[0] || cur[0].status === "MERGED") throw notFound("Article", { itemId: input.itemId });
+    const report = await linkGtinsTx(tx, input.itemId, [gtin]);
+    const c = report.conflicts[0];
+    if (c) {
+      throw conflict(
+        "GTIN_BOUND_ELSEWHERE",
+        `Ce GTIN est déjà lié à un autre article : « ${c.ownerItemName} »${c.ownerSizeLabel ? `, pointure ${c.ownerSizeLabel}` : ""}. Rien n'a été changé.`,
+        { ...c }
+      );
+    }
+    return { item: await getItem(tx, input.itemId), gtin, linked: report.linked.length > 0 };
+  });
+}
+
+/** The GTIN aliases of an item (primary first), for its detail page. */
+export async function listItemGtins(conn: WarehouseConn, itemId: string): Promise<{ gtin: string; primary: boolean; linkedAt: string }[]> {
+  const rows = await conn.$queryRaw<{ value: string; createdAt: Date; primary: boolean }[]>(Prisma.sql`
+    SELECT a."value", a."createdAt", (a."value" = i."gtin") AS "primary"
+    FROM "WarehouseItemAlias" a JOIN "WarehouseItem" i ON i."id" = a."itemId"
+    WHERE a."itemId" = ${itemId} AND a."namespace" = 'GTIN'
+    ORDER BY (a."value" = i."gtin") DESC, a."createdAt", a."value"`);
+  return rows.map((r) => ({ gtin: r.value, primary: Boolean(r.primary), linkedAt: r.createdAt.toISOString() }));
 }
 
 /** Attach another identifier to an item. A value already owned elsewhere is a conflict, never moved silently. */

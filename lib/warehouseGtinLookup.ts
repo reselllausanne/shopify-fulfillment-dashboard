@@ -178,6 +178,21 @@ async function tierShop(gtin: string, d: LiveDeps): Promise<CatalogCandidate[]> 
   ];
 }
 
+/** Every GTIN a KickDB variant lists (gtin, ean, identifiers[] or {type: id}): the regional codes of ONE size (W-51). */
+export function kickdbVariantGtins(variant: any): string[] {
+  const out = new Set<string>();
+  const add = (v: unknown) => {
+    const t = typeof v === "string" ? v.trim() : "";
+    if (/^\d{8,14}$/.test(t)) out.add(t);
+  };
+  add(variant?.gtin);
+  add(variant?.ean);
+  const ids = variant?.identifiers;
+  if (Array.isArray(ids)) for (const i of ids) add(typeof i === "string" ? i : i?.identifier);
+  else if (ids && typeof ids === "object") for (const v of Object.values(ids)) (Array.isArray(v) ? v : [v]).forEach(add);
+  return [...out];
+}
+
 function candidatesFromKickdbProducts(gtin: string, products: any[]): CatalogCandidate[] {
   const out: CatalogCandidate[] = [];
   for (const product of products) {
@@ -194,6 +209,7 @@ function candidatesFromKickdbProducts(gtin: string, products: any[]): CatalogCan
         colorway: pickString(product.colorway, product.color),
         imageUrl: extractImageUrl(product),
         ...sizeFields(sizeUs, sizeEu),
+        altGtins: kickdbVariantGtins(variant).filter((g) => !gtinEquals(g, gtin)),
       });
     }
   }

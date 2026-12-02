@@ -31,7 +31,53 @@ d("W-50 — default rule table (migration seed)", () => {
     const bySeed = new Map(rows.map((r) => [r.seedKey, r]));
     for (const r of DEFAULT_BOX_RULES) expect(bySeed.get(r.seedKey), r.seedKey).toMatchObject({ priority: r.priority, profile: r.profile });
     const again = await boxRules.restoreDefaultBoxRules(testDb());
-    expect(again.added).toBe(0);
+    expect(again).toEqual({ added: 0, updated: 0 });
+  });
+
+  it("W-51: the kids rule is TD / PS / C (no GS) in the live rows; a GS pair gets a normal box, a TD / PS pair a small one", async () => {
+    const kids = (await testDb().$queryRaw<{ sizeTokens: string; label: string }[]>`SELECT "sizeTokens", "label" FROM "WarehouseBoxRule" WHERE "seedKey" = 'kids-label'`)[0];
+    expect(kids).toMatchObject({ sizeTokens: "TD,PS,C", label: "Petite pointure enfant (TD / PS / C)" });
+    const profileOfLabel = async (sizeLabel: string | null, sizeEu: string | null = null) => (await boxRules.suggestBoxProfile(testDb(), { facts: { brand: "Nike", name: "Dunk", sizeLabel, sizeEu } })).profile;
+    expect(await profileOfLabel("GS 4Y")).toBe("STANDARD");
+    expect(await profileOfLabel("6.5Y")).toBe("STANDARD");
+    expect(await profileOfLabel("TD 4C")).toBe("SMALL");
+    expect(await profileOfLabel("PS 2Y")).toBe("SMALL");
+    expect(await profileOfLabel("EU 36")).toBe("STANDARD");
+    expect(await profileOfLabel("EU 28")).toBe("SMALL");
+  });
+
+  it("W-51: an unedited legacy shipped row is rewritten, an edited one is left alone (rolled back: shared table)", async () => {
+    class Rollback extends Error {}
+    const rowsOf = (tx: Parameters<typeof boxRules.upgradeLegacyDefaultRulesTx>[0]) =>
+      tx.$queryRaw<{ seedKey: string; label: string; sizeTokens: string | null }[]>`SELECT "seedKey", "label", "sizeTokens" FROM "WarehouseBoxRule" WHERE "seedKey" IN ('kids-label', 'eu-le-35') ORDER BY "seedKey"`;
+    const legacyize = (tx: Parameters<typeof boxRules.upgradeLegacyDefaultRulesTx>[0]) =>
+      tx.$executeRaw`UPDATE "WarehouseBoxRule" SET "label" = 'Pointure enfant (PS/TD/GS/C/K/Y…)', "sizeTokens" = 'PS,TD,GS,C,K,Y,KIDS,JR' WHERE "seedKey" = 'kids-label'`;
+    let untouched: unknown;
+    let rewritten: unknown;
+    await testDb().$transaction(async (tx) => {
+      await legacyize(tx);
+      expect(await boxRules.upgradeLegacyDefaultRulesTx(tx)).toBe(1);
+      rewritten = await rowsOf(tx);
+      // user edited the marks: not touched
+      await tx.$executeRaw`UPDATE "WarehouseBoxRule" SET "sizeTokens" = 'PS,TD,GS,C' WHERE "seedKey" = 'kids-label'`;
+      await tx.$executeRaw`UPDATE "WarehouseBoxRule" SET "label" = 'Mes enfants' WHERE "seedKey" = 'kids-label'`;
+      await legacyize(tx);
+      await tx.$executeRaw`UPDATE "WarehouseBoxRule" SET "priority" = 11 WHERE "seedKey" = 'kids-label'`;
+      expect(await boxRules.upgradeLegacyDefaultRulesTx(tx)).toBe(0);
+      untouched = await rowsOf(tx);
+      throw new Rollback();
+    }).catch((e) => {
+      if (!(e instanceof Rollback)) throw e;
+    });
+    expect(rewritten).toEqual([
+      { seedKey: "eu-le-35", label: "Pointure ≤ 35 (TD / PS)", sizeTokens: null },
+      { seedKey: "kids-label", label: "Petite pointure enfant (TD / PS / C)", sizeTokens: "TD,PS,C" },
+    ]);
+    expect(untouched).toEqual([
+      { seedKey: "eu-le-35", label: "Pointure ≤ 35 (TD / PS)", sizeTokens: null },
+      { seedKey: "kids-label", label: "Pointure enfant (PS/TD/GS/C/K/Y…)", sizeTokens: "PS,TD,GS,C,K,Y,KIDS,JR" },
+    ]);
+    expect((await testDb().$queryRaw<{ sizeTokens: string }[]>`SELECT "sizeTokens" FROM "WarehouseBoxRule" WHERE "seedKey" = 'kids-label'`)[0].sizeTokens).toBe("TD,PS,C");
   });
 
   it("suggestion on stored items follows the table, from the item or from raw catalogue facts", async () => {
@@ -53,6 +99,10 @@ d("W-50 — reception pre-fills the format from the rules; the operator can alwa
       ["Birkenstock", { brand: "Birkenstock", name: "Arizona" }, "SMALL"],
       ["kids EU 28", { sizeEu: "28", sizeLabel: "28" }, "SMALL"],
       ["kids label", { sizeEu: null, sizeLabel: "10.5C" }, "SMALL"],
+      ["toddler TD", { sizeEu: null, sizeLabel: "TD 4C" }, "SMALL"],
+      ["preschool PS", { sizeEu: null, sizeLabel: "PS 2Y" }, "SMALL"],
+      ["grade school GS", { sizeEu: null, sizeLabel: "GS 4Y" }, "STANDARD"],
+      ["grade school 6.5Y", { sizeEu: null, sizeLabel: "6.5Y" }, "STANDARD"],
       ["Pokémon", { brand: "Pokémon", name: "Booster Display", sizeLabel: null, sizeEu: null }, "OTHER"],
       ["no size, no brand", { brand: null, sizeLabel: null, sizeEu: null }, "STANDARD"],
     ];
@@ -289,6 +339,25 @@ d("W-50 — putaway matches formats, both directions, nothing stuck", () => {
     expect((await taskOf(auto.unit.id)).proposedLocationId).toBe(small.id);
     expect((await lvl(w, std.id)).reservedCount).toBe(1);
     await boxRules.deleteBoxRule(testDb(), rule.id);
+  });
+});
+
+d("W-51 — re-apply after the GS correction", () => {
+  it("a waiting GS pair that the old rule put in a small box goes back to Standard; TD / PS and hand-set boxes stay", async () => {
+    const w = await makeWorld({ levelsPerRack: 1, capacity: 5 });
+    const batch = await makeReceivingBatch(w);
+    const gs = await receive(w, batch.id, (await shoe({ sizeEu: null, sizeLabel: "GS 4Y" })).id);
+    const td = await receive(w, batch.id, (await shoe({ sizeEu: null, sizeLabel: "TD 4C" })).id);
+    const gsHand = await receive(w, batch.id, (await shoe({ sizeEu: null, sizeLabel: "GS 5Y" })).id, "SMALL");
+    expect(gs.unit.boxProfile).toBe("STANDARD");
+    expect(td.unit.boxProfile).toBe("SMALL");
+    // State a pair received under the old rule left behind (small box, source RULE).
+    await testDb().$executeRaw`UPDATE "WarehouseUnit" SET "boxProfile" = 'SMALL', "boxProfileSource" = 'RULE' WHERE "id" = ${gs.unit.id}`;
+    const r = await boxRules.reapplyBoxRules(w.db, { siteId: w.site.id });
+    expect(r.changed).toBe(1);
+    expect((await units.getUnitSummary(w.db, gs.unit.id)).boxProfile).toBe("STANDARD");
+    expect((await units.getUnitSummary(w.db, td.unit.id)).boxProfile).toBe("SMALL");
+    expect((await units.getUnitSummary(w.db, gsHand.unit.id)).boxProfile).toBe("SMALL");
   });
 });
 

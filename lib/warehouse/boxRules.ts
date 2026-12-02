@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import {
   BOX_PROFILES,
   DEFAULT_BOX_RULES,
+  LEGACY_DEFAULT_RULES,
   boxProfileLabel,
   describeRule,
   hasCriteria,
@@ -130,7 +131,7 @@ function clean(input: RuleInput, base: BoxRuleRow | null): Cleaned {
   const profile = parseProfile(String(pick("profile", base?.profile) ?? ""), false);
   if (!profile || !isBoxProfile(profile)) throw invalid(`Format : ${BOX_PROFILES.map(boxProfileLabel).join(", ")}.`);
   const tokens = text(pick("sizeTokens", base?.sizeTokens) as string | null, "Marques de pointure", 60);
-  if (tokens && !/^[A-Za-z0-9, ]+$/.test(tokens)) throw invalid("Marques de pointure : lettres et virgules (ex. PS, TD, GS).");
+  if (tokens && !/^[A-Za-z0-9, ]+$/.test(tokens)) throw invalid("Marques de pointure : lettres et virgules (ex. TD, PS, C).");
   const priority = Number(pick("priority", base?.priority ?? 100));
   if (!Number.isInteger(priority) || priority < 1 || priority > 9999) throw invalid("Priorité : entier de 1 à 9999 (le plus petit passe en premier).");
   const out = {
@@ -184,11 +185,17 @@ export async function deleteBoxRule(db: WarehouseDb, id: string): Promise<{ dele
   return { deleted: Number(n) > 0 };
 }
 
-/** Put back the shipped rules that are missing (never touches a rule that is still there, even edited). Idempotent. */
-export async function restoreDefaultBoxRules(db: WarehouseDb): Promise<{ added: number }> {
+/**
+ * Put back the shipped rules that are missing (never touches a rule that is still there, even edited), and rewrite a shipped
+ * row that still equals its pre-W-51 version (same label / marks / EU bound / priority / format, no brand or name) to the
+ * current shipped one. A row the user edited in any of those fields is left alone. Idempotent.
+ */
+export async function restoreDefaultBoxRules(db: WarehouseDb): Promise<{ added: number; updated: number }> {
   assertWritesEnabled();
   let added = 0;
+  let updated = 0;
   await withTx(db, async (tx) => {
+    updated = await upgradeLegacyDefaultRulesTx(tx);
     for (const r of DEFAULT_BOX_RULES) {
       const n = await tx.$executeRaw(Prisma.sql`
         INSERT INTO "WarehouseBoxRule" ("id", "priority", "label", "brandContains", "nameContains", "sizeEuMin", "sizeEuMax", "sizeTokens", "profile", "seedKey")
@@ -198,7 +205,24 @@ export async function restoreDefaultBoxRules(db: WarehouseDb): Promise<{ added: 
       added += Number(n);
     }
   });
-  return { added };
+  return { added, updated };
+}
+
+/** Rewrites the shipped rows that still hold their pre-W-51 values (see {@link restoreDefaultBoxRules}). Returns the number of rows rewritten. */
+export async function upgradeLegacyDefaultRulesTx(tx: WarehouseTx): Promise<number> {
+  let updated = 0;
+  for (const legacy of LEGACY_DEFAULT_RULES) {
+    const now = DEFAULT_BOX_RULES.find((d) => d.seedKey === legacy.seedKey);
+    if (!now) continue;
+    const n = await tx.$executeRaw(Prisma.sql`
+      UPDATE "WarehouseBoxRule"
+      SET "label" = ${now.label ?? null}, "sizeTokens" = ${now.sizeTokens ?? null}, "sizeEuMax" = ${now.sizeEuMax ?? null}, "updatedAt" = now()
+      WHERE "seedKey" = ${legacy.seedKey} AND "label" = ${legacy.label} AND "sizeTokens" IS NOT DISTINCT FROM ${legacy.sizeTokens}
+        AND "sizeEuMax" IS NOT DISTINCT FROM ${legacy.sizeEuMax} AND "priority" = ${now.priority} AND "profile" = ${now.profile}
+        AND "siteId" IS NULL AND "brandContains" IS NULL AND "nameContains" IS NULL AND "sizeEuMin" IS NULL`);
+    updated += Number(n);
+  }
+  return updated;
 }
 
 // ───────────────────────────── Resolution ─────────────────────────────
