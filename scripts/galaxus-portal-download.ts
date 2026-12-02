@@ -7,16 +7,35 @@
  *   npx tsx scripts/galaxus-portal-download.ts get    --guid=<DataSourceGuid> [--latest=1] [--out=~/Downloads]
  *   npx tsx scripts/galaxus-portal-download.ts lookup --gtin=<GTIN> | --key=<ProviderKey>   # AssortmentOverview search
  *
+ * Assortment ERRORS export (the Excel the audit imports):
+ *   ... errors-discover [--page-url=/en/ui/ProviderOfferIntegration/IssuesOverview]   # what the page exposes (tokens, listed files)
+ *   ... errors --file-path=CatalogueItemIssues/<id>/<yyyy.MM.dd.HHmmss>_AssortmentErrors.xlsx   # direct GET of a known file
+ *   ... errors --post-body-file=<capture.json> [--poll-seconds=180] [--out=.data/galaxus-portal]  # trigger generation, poll, download
+ *   ... errors --use-listed        # newest file the page already links (no trigger)
+ *   Prints `FILE=<path>` on success. See docs/galaxus-publication-audit.md (section "Export automatique").
+ *
  * Safety: GET only, host pinned to partner.galaxus.ch, cookie only read from env (never logged,
  * never stored), nothing is written except the downloaded file. The cookie expires (session): on a
  * login redirect the script stops with a clear message. Manual upload of the Excel
  * (scripts/galaxus-portal-report-import.ts) stays the primary path.
  */
-import { createWriteStream, existsSync, mkdirSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import {
+  DEFAULT_ISSUES_PAGE,
+  buildDeferredReportUrl,
+  buildTriggerRequest,
+  extractPageTokens,
+  extractReportFilePaths,
+  isXlsxBuffer,
+  parseReportFilePath,
+  parseTriggerCapture,
+  redactForLog,
+  type ReportFilePath,
+} from "../galaxus/portalReport/portalExport";
 import {
   PORTAL_ORIGIN,
   extractArchivedFileLinks,
@@ -64,6 +83,136 @@ async function portalHtml(pathOrUrl: string): Promise<string> {
   return body;
 }
 
+async function portalPost(urlStr: string, headers: Record<string, string>, body: string): Promise<{ status: number; text: string; contentType: string | null }> {
+  const url = new URL(urlStr, PORTAL_ORIGIN);
+  if (url.origin !== PORTAL_ORIGIN) throw new Error(`refusing non-portal URL ${url.origin}`);
+  const res = await fetch(url, {
+    method: "POST",
+    redirect: "manual",
+    headers: {
+      ...headers,
+      cookie: cookieHeader(),
+      accept: "*/*",
+      "user-agent": "resell-audit/1.0",
+      origin: PORTAL_ORIGIN,
+      referer: PORTAL_ORIGIN + "/",
+    },
+    body,
+  });
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error(`portal redirected to ${res.headers.get("location")} -> cookie expired? Copy a fresh Cookie header.`);
+  }
+  return { status: res.status, text: await res.text(), contentType: res.headers.get("content-type") };
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function dataDir(): string {
+  const d = resolve((arg("out") ?? ".data/galaxus-portal").replace(/^~(?=$|\/)/, homedir()));
+  mkdirSync(d, { recursive: true });
+  return d;
+}
+
+function debugWrite(name: string, content: string) {
+  const dir = arg("debug-dir");
+  if (!dir) return;
+  mkdirSync(resolve(dir), { recursive: true });
+  writeFileSync(join(resolve(dir), name), content); // may contain page tokens, never the cookie
+}
+
+/** GET DownloadDeferredReport?filePath=... and save the xlsx. Returns the local path. */
+async function downloadDeferredReport(rp: ReportFilePath, out: string): Promise<string> {
+  const dest = join(out, rp.fileName);
+  if (existsSync(dest)) {
+    console.error(`= already on disk ${dest}`);
+    return dest;
+  }
+  const res = await portalGet(buildDeferredReportUrl(rp.filePath));
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (!res.ok || !isXlsxBuffer(buf)) {
+    throw new Error(
+      `DownloadDeferredReport did not return an xlsx (HTTP ${res.status}, ${res.headers.get("content-type")}, ${buf.length} bytes): ` +
+        redactForLog(buf.subarray(0, 300).toString("utf8"))
+    );
+  }
+  writeFileSync(dest, buf);
+  return dest;
+}
+
+async function fetchIssuesPage(): Promise<string> {
+  const pageUrl = arg("page-url") ?? process.env.GALAXUS_PORTAL_ERRORS_PAGE ?? DEFAULT_ISSUES_PAGE;
+  const html = await portalHtml(pageUrl);
+  debugWrite("issues-page.html", html);
+  return html;
+}
+
+async function errorsDiscover() {
+  const html = await fetchIssuesPage();
+  const t = extractPageTokens(html);
+  console.log(`page bytes: ${html.length}`);
+  console.log(`hidden inputs: ${Object.entries(t.hidden).map(([k, v]) => `${k}(${v.length} chars)`).join(", ") || "none"}`);
+  console.log(`meta tokens:   ${Object.entries(t.meta).map(([k, v]) => `${k}(${v.length} chars)`).join(", ") || "none"}`);
+  console.log(`DownloadButtonInteractive mentions: ${t.componentSnippets.length}`);
+  for (const sn of t.componentSnippets) console.log("  - " + redactForLog(sn.replace(/\s+/g, " "), 500));
+  const listed = extractReportFilePaths(html);
+  console.log(`listed report files: ${listed.length}`);
+  for (const l of listed.slice(0, 10)) console.log(`  ${l.fileName} (provider ${l.providerId})`);
+}
+
+async function errorsExport(): Promise<string> {
+  const out = dataDir();
+  const direct = arg("file-path");
+  if (direct) {
+    const rp = parseReportFilePath(direct);
+    if (!rp) throw new Error("--file-path must look like CatalogueItemIssues/<providerId>/<yyyy.MM.dd.HHmmss>_AssortmentErrors.xlsx");
+    return downloadDeferredReport(rp, out);
+  }
+
+  const html = await fetchIssuesPage();
+  const baseline = new Set(extractReportFilePaths(html).map((p) => p.filePath));
+  const bodyFile = arg("post-body-file");
+
+  if (!bodyFile) {
+    if (process.argv.includes("--use-listed")) {
+      const newest = [...baseline].map((p) => parseReportFilePath(p)!).sort((a, b) => (b.timestampUtc?.getTime() ?? 0) - (a.timestampUtc?.getTime() ?? 0))[0];
+      if (!newest) throw new Error("the page lists no report file (run errors-discover); use --post-body-file to trigger a fresh export");
+      console.error(`using newest listed file ${newest.fileName} (NOT freshly generated)`);
+      return downloadDeferredReport(newest, out);
+    }
+    throw new Error(
+      "no trigger body: pass --post-body-file=<capture.json> (see docs: Payload of the DownloadButtonInteractive POST), " +
+        "or --file-path=…, or --use-listed"
+    );
+  }
+
+  const capture = parseTriggerCapture(readFileSync(resolve(bodyFile), "utf8"));
+  const tokens = extractPageTokens(html);
+  const req = buildTriggerRequest(capture, tokens);
+  const started = Date.now();
+  const deadline = started + Math.max(10, Number(arg("poll-seconds") ?? "180")) * 1000;
+  // accept files generated at/after (start - 5 min): clock skew + a report generated by our own click
+  const notBefore = started - 5 * 60_000;
+  for (let attempt = 1; ; attempt += 1) {
+    const r = await portalPost(req.url, req.headers, req.body);
+    debugWrite(`trigger-${attempt}.txt`, r.text);
+    if (looksLikeLoginPage({ status: r.status, url: req.url, contentType: r.contentType, body: r.text })) {
+      throw new Error(`trigger returned a login/forbidden page (HTTP ${r.status}) -> cookie expired, or antiforgery token missing/stale. Body excerpt: ${redactForLog(r.text, 200)}`);
+    }
+    if (r.status >= 400) throw new Error(`trigger HTTP ${r.status}: ${redactForLog(r.text, 300)}`);
+    const fresh = extractReportFilePaths(r.text).filter((p) => !baseline.has(p.filePath) || (p.timestampUtc?.getTime() ?? 0) >= notBefore);
+    const hit = fresh.find((p) => (p.timestampUtc?.getTime() ?? 0) >= notBefore) ?? fresh[0];
+    if (hit) {
+      console.error(`report ready after ${attempt} call(s): ${hit.fileName}`);
+      return downloadDeferredReport(hit, out);
+    }
+    if (Date.now() > deadline) {
+      throw new Error(`no report file path in ${attempt} trigger response(s) within the poll window. Last response: ${redactForLog(r.text, 300)}. Re-run with --debug-dir=<dir> and inspect.`);
+    }
+    console.error(`waiting for report… (call ${attempt}, HTTP ${r.status}, ${r.text.length} bytes)`);
+    await sleep(3000);
+  }
+}
+
 async function main() {
   const cmd = process.argv[2];
   if (cmd === "feeds") {
@@ -102,6 +251,15 @@ async function main() {
     }
     return;
   }
+  if (cmd === "errors-discover") {
+    await errorsDiscover();
+    return;
+  }
+  if (cmd === "errors") {
+    const file = await errorsExport();
+    console.log(`FILE=${file}`);
+    return;
+  }
   if (cmd === "lookup") {
     const gtin = arg("gtin");
     const key = arg("key");
@@ -112,7 +270,7 @@ async function main() {
     for (const r of rows) console.log(JSON.stringify(r));
     return;
   }
-  throw new Error("usage: galaxus-portal-download.ts feeds | list --guid= | get --guid= [--latest=N] [--out=dir] | lookup --gtin=|--key=");
+  throw new Error("usage: galaxus-portal-download.ts errors | errors-discover | feeds | list --guid= | get --guid= [--latest=N] [--out=dir] | lookup --gtin=|--key=");
 }
 
 main().catch((err) => {
