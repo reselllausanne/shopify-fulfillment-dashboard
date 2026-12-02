@@ -248,6 +248,9 @@ export async function runDirectSwissPostLabelForOrder(
   if (!order) {
     return { ok: false, error: "Order not found" };
   }
+  if (order.cancelledAt) {
+    return { ok: false, error: "Order cancelled — DELR and label refused" };
+  }
   if (String(order.deliveryType ?? "").toLowerCase() !== "direct_delivery") {
     return { ok: false, error: "Order is not direct_delivery" };
   }
