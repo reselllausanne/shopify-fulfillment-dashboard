@@ -22,7 +22,7 @@ python3 -m unittest discover -s ../tests -v      # tests offline
 
 | Cle | Role |
 |---|---|
-| `thresholds_chf` | Seuil d'alerte (prix livre) par edition : `digital` 600, `standard` 700, `unknown` 600 (edition non identifiee = seuil prudent), `pro` null (jamais d'alerte). |
+| `thresholds_chf` | Seuil d'alerte (prix livre) par edition : `digital` 580, `standard` 700, `unknown` 580 (edition non identifiee = seuil prudent), `pro` null (jamais d'alerte). |
 | `resale_reference_chf` | Prix de revente, pour afficher la marge estimee dans l'alerte. |
 | `min_plausible_chf` | Sous ce prix, l'offre est `suspect_price` (accessoire, arnaque, erreur d'extraction) : journalisee, pas d'alerte. |
 | `alert_conditions` | `["new","unknown"]` : neuf, ou etat non identifiable (petites annonces). `used` exclu. |

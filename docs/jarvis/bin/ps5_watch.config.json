@@ -2,9 +2,9 @@
   "_doc": "Config ps5_watch.py. Aucun secret ici. Booleens = 1/0. Cle SerpApi: env SERPAPI_KEY ou ~/.config/jarvis-resell/serpapi.key. Tous les seuils sont en CHF, prix livre quand le port est visible.",
   "thresholds_chf": {
     "_doc": "Alerte si prix livre <= seuil. null = jamais d'alerte pour cette edition. 'unknown' (edition non identifiable) = seuil prudent, pris sur le plus bas.",
-    "digital": 600,
+    "digital": 580,
     "standard": 700,
-    "unknown": 600,
+    "unknown": 580,
     "pro": null
   },
   "resale_reference_chf": {

@@ -97,6 +97,8 @@ class TestDecide(unittest.TestCase):
     def test_below_threshold_digital(self):
         o = self.d(offer("Sony PlayStation 5 Digital Edition", 549))
         self.assertEqual((o["decision"], o["edition"], o["total_chf"]), ("below_threshold", "digital", 549))
+        self.assertEqual(self.d(offer("Sony PlayStation 5 Digital Edition", 580))["decision"], "below_threshold")
+        self.assertEqual(self.d(offer("Sony PlayStation 5 Digital Edition", 581))["decision"], "above_threshold")
 
     def test_shipping_added(self):
         o = self.d(offer("Sony PlayStation 5 Digital Edition", 590, ship=15))
@@ -112,6 +114,7 @@ class TestDecide(unittest.TestCase):
         self.assertEqual((o["edition"], o["decision"]), ("unknown", "above_threshold"))
         o = self.d(offer("SONY PlayStation 5 825 GB (DE, IT, FR)", 580))
         self.assertEqual((o["edition"], o["decision"]), ("unknown", "below_threshold"))
+        self.assertEqual(self.d(offer("SONY PlayStation 5 825 GB (DE, IT, FR)", 581))["decision"], "above_threshold")
 
     def test_pro_never_alerts(self):
         self.assertEqual(self.d(offer("PS5 Pro 2 To console", 300))["decision"], "no_threshold")
