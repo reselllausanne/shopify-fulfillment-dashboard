@@ -2,11 +2,26 @@ import type { ShopifyDeliveryMode } from "@/app/lib/shopifyLineItemDelivery";
 import type { StockxDesiredLane } from "@/lib/stockxAutoCheckout/types";
 
 const EXPRESS_RE = /\b(express|xpress)\b/i;
+const STANDARD_RATE_RE = /\b(standard|normale?)\b/i;
+
+/**
+ * Checkout shipping rate titled only Standard (no Express/Xpress in the title).
+ * The shop often stamps `_delivery=express` even when the rate the customer paid
+ * is Standard. The rate title wins, so the buyer does not margin-check StockX Express.
+ */
+export function shippingRateIsStandardOnly(
+  titles: Array<string | null | undefined> | null | undefined
+): boolean {
+  const kept = (titles ?? []).map((t) => String(t ?? "").trim()).filter(Boolean);
+  if (!kept.length) return false;
+  if (kept.some((t) => EXPRESS_RE.test(t))) return false;
+  return kept.every((t) => STANDARD_RATE_RE.test(t));
+}
 
 /**
  * Shopify Express vs Standard for StockX lane targeting.
- * Primary: line `_delivery` / "Mode d'expédition" via parseShopifyLineItemDelivery.
- * Fallback: shipping line titles / FO presentedName containing Express/Xpress.
+ * A Standard-only shipping rate overrides a line `_delivery=express` stamp.
+ * Otherwise: line `_delivery` / "Mode d'expédition", then shipping titles.
  * Ambiguous → Standard (never buy StockX Express without clear Shopify Express).
  */
 export function detectShopifyExpress(input: {
@@ -15,6 +30,8 @@ export function detectShopifyExpress(input: {
   shippingLineTitles?: Array<string | null | undefined> | null;
   fulfillmentPresentedNames?: Array<string | null | undefined> | null;
 }): boolean {
+  if (shippingRateIsStandardOnly(input.shippingLineTitles)) return false;
+
   const mode = String(input.deliveryMode ?? "")
     .trim()
     .toLowerCase();

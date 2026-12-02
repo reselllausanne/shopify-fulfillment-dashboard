@@ -37,6 +37,7 @@ import { postSlack } from "@/lib/stockxAuthAlert";
 import { raiseCardDeclined, readCardAlert } from "@/lib/stockxBuyer/cardAlert";
 import { isMaxAttemptsReason } from "@/lib/stockxBuyer/attemptCap";
 import { noteStuckLine } from "@/lib/stockxBuyer/stuckAlert";
+import { maybeDailyShopifySla, noteShopifySla, slaCause, type SlaLine } from "@/lib/stockxBuyer/slaAlert";
 import { CARD_DECLINED_HALT_REASON } from "@/lib/stockxPaymentDiag";
 import { redactSecrets } from "@/lib/stockxBuyer/redact";
 import { checkGoat, goatAlertText } from "@/lib/stockxBuyer/goatWatch";
@@ -273,7 +274,7 @@ async function learn(rt: Runtime, key: string, out: JobOutcome): Promise<void> {
 
 async function handleOutcome(
   rt: Runtime,
-  base: Pick<JobState, "key" | "source" | "orderRef" | "title">,
+  base: Pick<JobState, "key" | "source" | "orderRef" | "title"> & { express?: boolean; createdAt?: number },
   out: JobOutcome
 ): Promise<void> {
   const next = applyOutcome(rt.states.get(base.key), base, out, Date.now());
@@ -290,6 +291,20 @@ async function handleOutcome(
     `${base.source} ${base.orderRef} ${(base.title || "").slice(0, 40)} → ${next.status} ${next.reason}` +
       (next.stockxOrderNumber ? ` ${next.stockxOrderNumber}` : "")
   );
+  if (base.source === "shopify" && !rt.cfg.dryRun && base.createdAt) {
+    const cause = slaCause(next.status, next.reason);
+    if (cause) {
+      await noteShopifySla({
+        key: base.key,
+        orderRef: base.orderRef ?? "?",
+        title: base.title ?? "",
+        express: Boolean(base.express),
+        createdAt: base.createdAt,
+        cause,
+        detail: next.detail ?? null,
+      }).catch(() => undefined);
+    }
+  }
   if (isMaxAttemptsReason(next.reason) && base.source !== "galaxus" && !rt.cfg.dryRun) {
     const cls = String(next.reason).slice("max_attempts:".length);
     await noteStuckLine({
@@ -431,7 +446,11 @@ async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number>
       used.add(idx);
       const j = batch[idx]!;
       const r = row.result as RawCheckoutResult;
-      await handleOutcome(rt, { key: j.key, source: "shopify", orderRef: j.orderRef, title: j.title }, classifyResult(r));
+      await handleOutcome(
+        rt,
+        { key: j.key, source: "shopify", orderRef: j.orderRef, title: j.title, express: j.express, createdAt: j.createdAt },
+        classifyResult(r)
+      );
     }
     if (summary.stoppedOn402) await halt(rt, "proxy_402: LemonPrime out of credit");
   } catch (e: any) {
@@ -827,6 +846,24 @@ export async function runCycle(rt: Runtime): Promise<CycleResult> {
         all.map((j) => ({ ...j, express: j.express || j.rebuyOfCancelled })) as Array<ShopifyJob & { express: boolean }>
       );
       log(`shopify queue=${ordered.length} (express/rebuy first)`);
+      if (round === 0 && !cfg.dryRun) {
+        const slaLines: SlaLine[] = [];
+        for (const j of ordered) {
+          const st = rt.states.get(j.key);
+          const cause = slaCause(st?.status ?? "open", st?.reason);
+          if (!cause) continue;
+          slaLines.push({
+            key: j.key,
+            orderRef: j.orderRef,
+            title: j.title,
+            express: j.express,
+            createdAt: j.createdAt,
+            cause,
+            detail: st?.detail ?? null,
+          });
+        }
+        await maybeDailyShopifySla(slaLines).catch(() => undefined);
+      }
       if (!ordered.length) break;
       const tried = await shopifyPhase(rt, ordered);
       shopifyTried += tried;

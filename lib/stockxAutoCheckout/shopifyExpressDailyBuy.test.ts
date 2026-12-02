@@ -15,5 +15,18 @@ describe("Shopify Express daily buy gate", () => {
         deliveryModeLabel: "Standard",
       })
     ).toBe(false);
+    expect(
+      detectShopifyExpress({
+        deliveryMode: "express",
+        deliveryModeLabel: "Express-Lieferung 2 bis 5 Werktage",
+        shippingLineTitles: ["Standard"],
+      })
+    ).toBe(false);
+    expect(
+      detectShopifyExpress({
+        deliveryMode: "express",
+        shippingLineTitles: ["Livraison express"],
+      })
+    ).toBe(true);
   });
 });
