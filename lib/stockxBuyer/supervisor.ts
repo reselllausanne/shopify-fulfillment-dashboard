@@ -513,7 +513,8 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
     queue.filter((p) => {
       const st = night[pairKey(p)];
       if (!nightStateBlocks(st, Date.now())) return true;
-      if (overrideForLine(overrides, p) && overrideBypassesBlock(st?.status, st?.reason)) return true;
+      const forced = overrideForLine(overrides, p);
+      if (forced && overrideBypassesBlock(st?.status, st?.reason, Boolean(forced.slug))) return true;
       return lineCapBypassesBlock(st?.status, st?.reason, caps.has(String(p.galaxusOrderId)));
     }),
     [...forceKeys, ...capKeys, ...includeKeys, ...[...priority].filter((k) => !forceKeys.includes(k))],

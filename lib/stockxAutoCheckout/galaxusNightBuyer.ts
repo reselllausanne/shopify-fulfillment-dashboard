@@ -46,7 +46,7 @@ import {
 } from "@/lib/stockxPaymentDiag";
 import { postSlack } from "@/lib/stockxAuthAlert";
 import { keysReleasedByRefund, linkedBuyBlocksNewPurchase } from "@/lib/stockxBuyer/refundRelease";
-import { gtinKey, overrideForLine, type LineOverride } from "@/lib/stockxBuyer/lineOverride";
+import { gtinKey, overrideForLine, readLineOverrides, type LineOverride } from "@/lib/stockxBuyer/lineOverride";
 
 export const DATA_DIR = process.env.NIGHT_BUYER_DATA_DIR || path.join(process.cwd(), ".data");
 export const ON_FILE = path.join(DATA_DIR, "night-buyer.on");
@@ -708,17 +708,27 @@ export async function resolvePair(
   });
   const line = order?.lines.find((l) => l.id === pair.lineId);
   if (!order || !line) return { ok: false, status: "needs_review", reason: "order_or_line_missing" };
+  const forced = overrideForLine(await readLineOverrides(), {
+    lineId: line.id,
+    galaxusOrderId: order.galaxusOrderId,
+    gtin: line.gtin,
+  });
   const nb = isClearlyNotStockxBuyable({
     title: line.productName,
     sku: line.supplierSku,
     gtin: line.gtin,
     supplierPid: line.supplierPid,
   });
-  if (nb.notBuyable) return { ok: false, status: "not_stockx", reason: nb.label ?? "not_stockx" };
-  if (line.gtin && ownedStockBlocks(await loadOwnedStockIndex(), { gtin: line.gtin })) {
+  if (!forced?.slug && nb.notBuyable) return { ok: false, status: "not_stockx", reason: nb.label ?? "not_stockx" };
+  if (!forced?.slug && line.gtin && ownedStockBlocks(await loadOwnedStockIndex(), { gtin: line.gtin })) {
     return { ok: false, status: "not_stockx", reason: "local_stock" };
   }
-  const r = await resolveGalaxusStxBuyCandidate({ order, line });
+  const r = await resolveGalaxusStxBuyCandidate({
+    order,
+    line,
+    slug: forced?.slug,
+    oneSize: forced?.oneSize,
+  });
   if (r.ok) return r;
   const notStockx = ["not_stx_line", "warehouse_stock_hint", "never_buy_stockx"].includes(r.reason);
   return { ok: false, status: notStockx ? "not_stockx" : "needs_review", reason: r.reason };

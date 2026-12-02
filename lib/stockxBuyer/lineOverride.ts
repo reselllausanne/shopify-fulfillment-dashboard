@@ -12,10 +12,27 @@ export type LineOverride = {
   capChf: number;
   /** Buy at most this many units of the line. Omit = every missing unit. */
   maxUnits?: number;
+  /** StockX urlKey. Wins over catalog lookup for this line only. */
+  slug?: string;
+  /** No wearable size: checkout URL omits ?size= and the size grid is skipped. */
+  oneSize?: boolean;
 };
 
 export function gtinKey(raw: string | null | undefined): string {
   return String(raw ?? "").replace(/\D/g, "").replace(/^0+/, "");
+}
+
+/** Pure: urlKey from a slug or a stockx.com URL. Rejects empty / junk. */
+export function normalizeOverrideSlug(raw: unknown): string | undefined {
+  let s = String(raw ?? "").trim();
+  if (!s) return undefined;
+  s = s.replace(/^https?:\/\/[^/]+/i, "").split("?")[0].replace(/\/+$/, "");
+  const parts = s.split("/").filter(Boolean);
+  const buyAt = parts.lastIndexOf("buy");
+  const slug = (buyAt >= 0 ? parts[buyAt + 1] : parts[parts.length - 1]) ?? "";
+  const clean = slug.toLowerCase().replace(/[^a-z0-9-]/g, "");
+  if (clean.length < 3) return undefined;
+  return clean;
 }
 
 /** Pure: array of { lineId?, orderId?, gtin?, capChf, maxUnits? }. Bad rows are dropped. */
@@ -33,12 +50,15 @@ export function parseLineOverrides(raw: unknown): LineOverride[] {
     if (!lineId && !(orderId && gtin)) continue;
     const maxRaw = rec.maxUnits;
     const maxUnits = maxRaw == null || maxRaw === "" ? undefined : Math.floor(Number(maxRaw));
+    const slug = normalizeOverrideSlug(rec.slug);
     out.push({
       lineId: lineId || undefined,
       orderId: orderId || undefined,
       gtin: gtin || undefined,
       capChf: cap,
       maxUnits: maxUnits != null && Number.isFinite(maxUnits) && maxUnits > 0 ? maxUnits : undefined,
+      slug,
+      oneSize: rec.oneSize === true || rec.oneSize === "true" || rec.oneSize === 1,
     });
   }
   return out;
@@ -60,10 +80,18 @@ export function overrideForLine(
   return overrides.find((ov) => overrideMatches(ov, line));
 }
 
-/** A line override retries a previous margin or cap refusal immediately. */
-export function overrideBypassesBlock(status?: string | null, reason?: string | null): boolean {
+/**
+ * A line override retries a previous margin, cap, or slug-missing refusal immediately.
+ * Slug retry only when this override carries a forced slug. Extra-unit holds stay blocked.
+ */
+export function overrideBypassesBlock(
+  status?: string | null,
+  reason?: string | null,
+  hasForcedSlug = false
+): boolean {
   if (status === "too_expensive" && (reason === "margin_abort" || reason === "margin" || reason === "cap")) return true;
-  return status === "needs_review" && reason === "payment_declined";
+  if (status === "needs_review" && reason === "payment_declined") return true;
+  return hasForcedSlug && status === "needs_review" && (reason === "slug" || reason === "slug_unresolved");
 }
 
 export async function readLineOverrides(file = LINE_OVERRIDES_FILE): Promise<LineOverride[]> {
