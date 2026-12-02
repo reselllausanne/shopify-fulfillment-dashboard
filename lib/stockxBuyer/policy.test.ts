@@ -4,6 +4,7 @@ import {
   applyOutcome,
   backoffMs,
   classifyResult,
+  reviewPageStillOpen,
   jobKey,
   laneFromOrderNumber,
   orderQueue,
@@ -24,6 +25,22 @@ describe("classifyResult", () => {
   });
   it("easy_buy without number → paid_no_number (never retried blind)", () => {
     expect(classifyResult({ kind: "easy_buy", detail: "" }).kind).toBe("paid_no_number");
+  });
+  it("review page still showing Place Order is not a paid order", () => {
+    expect(
+      reviewPageStillOpen(
+        "https://stockx.com/fr-fr/buy/nike-air-presto-white-black?size=13",
+        "Total 147,92 CHF Passer commande"
+      )
+    ).toBe(true);
+    expect(reviewPageStillOpen("https://stockx.com/fr-fr/buying", "Merci pour votre commande 03-ABC")).toBe(false);
+    expect(
+      classifyResult({
+        kind: "needs_human",
+        reason: "bot_fail",
+        detail: "Place Order click stayed on the review page",
+      }).kind
+    ).toBe("retry");
   });
   it("needs_human bot_fail 'paid but no stockx order number' → paid_no_number", () => {
     expect(classifyResult({ kind: "needs_human", reason: "bot_fail", detail: "Paid but no StockX order number" }).kind).toBe(

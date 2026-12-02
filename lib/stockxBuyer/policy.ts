@@ -258,6 +258,18 @@ export function shouldRebuyCancelled(input: {
   return { rebuy: true, reason: p === "buyable" ? "buyable" : `precheck_${p || "unknown"}` };
 }
 
+/**
+ * Place Order click that never left the review page. The button is still there,
+ * so nothing was charged. Must not be treated as a paid order with a missing number.
+ */
+export function reviewPageStillOpen(url: string | null | undefined, body: string | null | undefined): boolean {
+  const u = String(url ?? "");
+  const b = String(body ?? "");
+  if (!/\/buy\//i.test(u)) return false;
+  if (/commande confirm[ée]e?|order confirmed|merci pour votre commande|thanks for your order/i.test(b)) return false;
+  return /passer commande|place order/i.test(b);
+}
+
 /** Stable idempotency key per buy job. */
 export function jobKey(src: BuySource, parts: { lineItemId?: string | null; orderRef: string; lineId?: string; unitIndex?: number }): string {
   if (src === "shopify") {
