@@ -17,6 +17,7 @@ import {
   autoHealHalt,
   buildNightQueue,
   closeSession as closeGalaxusSession,
+  galaxusHasSession,
   loadState as loadNightState,
   pairKey,
   processPair,
@@ -30,6 +31,7 @@ import {
   releaseLock,
 } from "@/lib/stockxAutoCheckout/galaxusNightBuyer";
 import { runShopifyBatchBuy, type ShopifyBatchBuyItem } from "@/lib/stockxAutoCheckout/shopifyBatchBuy";
+import { isClearlyNotStockxBuyable } from "@/lib/stockxAutoCheckout/nonStockxBuyable";
 import { findUnlinkedStockxMatches } from "@/lib/stockxAutoCheckout/prebuyDedupe";
 import { precheckStockxBuyability } from "@/lib/stockxAutoCheckout/precheckAvailability";
 import { killChromeForUserDataDir } from "@/lib/stockxBrowserProcess";
@@ -86,6 +88,7 @@ import {
 } from "@/lib/stockxBuyer/spendCap";
 import { watchRefunds } from "@/lib/stockxBuyer/refundWatch";
 import {
+  galaxusNeedsCheckoutGap,
   galaxusStateStreakOutcome,
   nextFailStreak,
   orderReleasedFirst,
@@ -430,14 +433,31 @@ async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number>
       });
     }
   }
-  const items: ShopifyBatchBuyItem[] = batch.map((j) => ({
+  const pageBatch: ShopifyJob[] = [];
+  const used = new Set<number>();
+  for (let i = 0; i < batch.length; i += 1) {
+    const j = batch[i]!;
+    const nb = isClearlyNotStockxBuyable({ title: j.title, sku: j.sku });
+    if (!nb.notBuyable) {
+      pageBatch.push(j);
+      continue;
+    }
+    used.add(i);
+    await handleOutcome(
+      rt,
+      { key: j.key, source: "shopify", orderRef: j.orderRef, title: j.title, express: j.express, createdAt: j.createdAt },
+      classifyResult({ kind: "skipped", reason: "non_stockx", detail: nb.label ?? null })
+    );
+  }
+  if (!pageBatch.length) return batch.length;
+  const items: ShopifyBatchBuyItem[] = pageBatch.map((j) => ({
     orderName: j.orderName,
     slug: j.slug,
     sizeEU: j.sizeEU,
     lineItemId: j.lineItemId,
     allowRebuyOfCancelled: j.rebuyOfCancelled,
   }));
-  const used = new Set<number>();
+  let batchFailed = false;
   try {
     const summary = await runShopifyBatchBuy({
       items,
@@ -465,6 +485,7 @@ async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number>
     }
     if (summary.stoppedOn402) await halt(rt, "proxy_402: LemonPrime out of credit");
   } catch (e: any) {
+    batchFailed = true;
     rt.lastError = String(e?.message || e).slice(0, 300);
     log(`batch exception ${rt.lastError}`);
     for (let i = 0; i < batch.length; i += 1) {
@@ -478,7 +499,7 @@ async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number>
       );
     }
   } finally {
-    await killLeftoverChrome();
+    if (batchFailed) await killLeftoverChrome();
   }
   // Jobs the batch never reached (it stops early on CF / 402): no try consumed, retry next cycle.
   for (let i = 0; i < batch.length; i += 1) {
@@ -603,12 +624,14 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
       log(`galaxus yield after ${rt.galaxusFailStreak} failures`);
       break;
     }
-    if (after?.status === "not_stockx") continue;
-    browserTried += 1;
-    await sleep(2_500);
+    if (galaxusNeedsCheckoutGap(after?.status)) {
+      browserTried += 1;
+      await sleep(2_500);
+    }
   }
+  const usedBrowser = galaxusHasSession();
   await closeGalaxusSession().catch(() => undefined);
-  await killLeftoverChrome();
+  if (usedBrowser) await killLeftoverChrome();
   return done;
 }
 

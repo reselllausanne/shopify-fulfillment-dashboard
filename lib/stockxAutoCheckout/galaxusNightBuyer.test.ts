@@ -102,10 +102,10 @@ describe("units + state + session", () => {
     expect(missingUnitIndexes(2, [{ unitIndex: 0 }])).toEqual([1]);
     expect(missingUnitIndexes(1, [{ unitIndex: 0 }])).toEqual([]);
   });
-  it("too_expensive blocks 90 min then reopens", () => {
+  it("too_expensive blocks 3h then reopens", () => {
     const at = 1_000_000;
     expect(stateBlocks({ status: "too_expensive", reason: "m", at }, at + 60_000)).toBe(true);
-    expect(stateBlocks({ status: "too_expensive", reason: "m", at }, at + 91 * 60_000)).toBe(false);
+    expect(stateBlocks({ status: "too_expensive", reason: "m", at }, at + 3 * 3600_000 + 1000)).toBe(false);
     expect(stateBlocks({ status: "bought", reason: "b", at }, at + 99 * 3600_000)).toBe(true);
   });
   it("keeps the IP until 3 fails or expiry", () => {
