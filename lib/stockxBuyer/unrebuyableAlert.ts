@@ -6,6 +6,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { prisma } from "@/app/lib/prisma";
 import { sendStockxEmail } from "@/lib/stockxAuthAlert";
+import { notifyNtfy } from "@/lib/notify/ntfy";
 import { BUYER_DIR } from "@/lib/stockxBuyer/ledger";
 
 export const UNREBUYABLE_FILE = path.join(BUYER_DIR, "unrebuyable-cancels.json");
@@ -86,6 +87,16 @@ export async function noteUnrebuyable(rows: UnrebuyableCancel[]): Promise<number
     }
     const { subject, text } = unrebuyableAlertText(fresh);
     const sent = await sendStockxEmail(subject, text).catch(() => false);
+    await notifyNtfy({
+      title: "Annulation non rachetable",
+      message: fresh
+        .slice(0, 8)
+        .map((r) => `${r.orderRef || r.stockxOrderNumber || "?"} ${r.reason}`)
+        .join("\n"),
+      priority: "default",
+      tags: ["x"],
+      dedupeKey: `unrebuyable:${fresh.map((r) => r.key).join(",")}`,
+    });
     if (!sent) return 0;
     for (const row of fresh) {
       await prisma.stockxOrderAlert

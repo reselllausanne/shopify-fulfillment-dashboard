@@ -52,6 +52,46 @@ if [ $# -eq 0 ] && [ -f /app/.data/stockx-buyer/buyer.on ]; then
   ) &
 fi
 
+# Buyer heartbeat. The buyer process rewrites buyer.heartbeat every minute.
+# If that file is older than 10 min while buyer.on exists, push once.
+if [ $# -eq 0 ]; then
+  (
+    sleep 180
+    while true; do
+      if [ -f /app/.data/stockx-buyer/buyer.env ]; then
+        set -a
+        # shellcheck disable=SC1091
+        . /app/.data/stockx-buyer/buyer.env
+        set +a
+      fi
+      hb=/app/.data/stockx-buyer/buyer.heartbeat
+      on=/app/.data/stockx-buyer/buyer.on
+      stamp=/app/.data/stockx-buyer/ntfy-heartbeat.sent
+      if [ -n "${NTFY_TOPIC:-}" ] && [ -f "$on" ] && [ -f "$hb" ]; then
+        now=$(date +%s)
+        mtime=$(stat -c %Y "$hb" 2>/dev/null || echo "$now")
+        age=$((now - mtime))
+        if [ "$age" -gt 600 ]; then
+          if [ ! -f "$stamp" ]; then
+            server=${NTFY_SERVER:-https://ntfy.sh}
+            server=${server%/}
+            curl -fsS -m 10 \
+              -H "Title: Buyer arrete" \
+              -H "Priority: default" \
+              -H "Tags: warning" \
+              -d "Pas de heartbeat depuis ${age}s" \
+              "$server/$NTFY_TOPIC" >/dev/null 2>&1 || true
+            echo "$now" > "$stamp"
+          fi
+        else
+          rm -f "$stamp"
+        fi
+      fi
+      sleep 60
+    done
+  ) &
+fi
+
 # StockX promo codes from the OTP Gmail box. Web container only. Does not touch buyer Chrome.
 if [ $# -eq 0 ]; then
   (

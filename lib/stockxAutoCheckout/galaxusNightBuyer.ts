@@ -47,6 +47,7 @@ import {
 import { postSlack } from "@/lib/stockxAuthAlert";
 import { keysReleasedByRefund, linkedBuyBlocksNewPurchase } from "@/lib/stockxBuyer/refundRelease";
 import { gtinKey, overrideForLine, readLineOverrides, type LineOverride } from "@/lib/stockxBuyer/lineOverride";
+import { notifyNtfy } from "@/lib/notify/ntfy";
 
 export const DATA_DIR = process.env.NIGHT_BUYER_DATA_DIR || path.join(process.cwd(), ".data");
 export const ON_FILE = path.join(DATA_DIR, "night-buyer.on");
@@ -767,6 +768,13 @@ async function warmThroughGate(page: import("playwright").Page): Promise<void> {
     if (!gated && !dead) return;
     if (dead) return;
   }
+  await notifyNtfy({
+    title: "Session StockX morte",
+    message: "Login ou verification encore bloque apres 5 essais.",
+    priority: "default",
+    tags: ["lock"],
+    dedupeKey: "stockx-login",
+  });
 }
 
 async function getSession(): Promise<Session> {

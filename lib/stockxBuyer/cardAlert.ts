@@ -15,6 +15,7 @@ import { sendStockxEmail, postSlack } from "@/lib/stockxAuthAlert";
 import { BUYER_DIR, appendEvent, haltBuyer } from "@/lib/stockxBuyer/ledger";
 import { redactSecrets } from "@/lib/stockxBuyer/redact";
 import { CARD_DECLINED_HALT_REASON } from "@/lib/stockxPaymentDiag";
+import { notifyNtfy } from "@/lib/notify/ntfy";
 
 export const CARD_ALERT_FILE = path.join(BUYER_DIR, "card-alert.json");
 const NIGHT_DATA_DIR = process.env.NIGHT_BUYER_DATA_DIR || path.join(process.cwd(), ".data");
@@ -85,6 +86,13 @@ export async function raiseCardDeclined(input: {
   const { subject, text } = cardAlertText(base);
   const emailSent = await sendStockxEmail(subject, text).catch(() => false);
   const slackSent = await postSlack(`:credit_card: ${subject}\n${text}`).catch(() => false);
+  await notifyNtfy({
+    title: "Carte refusee",
+    message: `${input.source} ${input.orderRef} ${input.title}`.slice(0, 300),
+    priority: "urgent",
+    tags: ["credit_card", "rotating_light"],
+    dedupeKey: `card:${input.source}:${input.orderRef}`,
+  });
   const alert: CardAlert = { active: true, ...base, emailSent, slackSent };
   await fs.mkdir(BUYER_DIR, { recursive: true }).catch(() => undefined);
   await fs.writeFile(CARD_ALERT_FILE, JSON.stringify(alert, null, 2), "utf8").catch(() => undefined);
