@@ -1,9 +1,9 @@
 {
-  "_doc": "Config ps5_watch.py. Aucun secret ici. Booleens = 1/0. Cle SerpApi: env SERPAPI_KEY ou $JARVIS_CONFIG_DIR/serpapi.key. Tous les seuils sont en CHF, prix livre quand le port est visible.",
+  "_doc": "Config ps5_watch.py. Aucun secret ici. Booleens = 1/0. Cle SerpApi: env SERPAPI_KEY ou ~/.config/jarvis-resell/serpapi.key. Tous les seuils sont en CHF, prix livre quand le port est visible.",
   "thresholds_chf": {
     "_doc": "Alerte si prix livre <= seuil. null = jamais d'alerte pour cette edition. 'unknown' (edition non identifiable) = seuil prudent, pris sur le plus bas.",
     "digital": 600,
-    "standard": 720,
+    "standard": 700,
     "unknown": 600,
     "pro": null
   },
@@ -30,7 +30,7 @@
   },
   "serpapi": {
     "enabled": 1,
-    "key_file": "$JARVIS_CONFIG_DIR/serpapi.key",
+    "key_file": "~/.config/jarvis-resell/serpapi.key",
     "gl": "ch",
     "hl": "fr",
     "google_domain": "google.ch",
@@ -72,7 +72,8 @@
         "playstation 5 digital edition",
         "playstation 5 slim console"
       ],
-      "default_condition": "new"
+      "default_condition": "new",
+      "fetch_ladder": ["http", "camoufox", "patchright"]
     },
     "amazon_fr": {
       "enabled": 0,
@@ -80,7 +81,8 @@
       "queries": [
         "playstation 5 digital edition"
       ],
-      "default_condition": "new"
+      "default_condition": "new",
+      "fetch_ladder": ["http", "camoufox", "patchright"]
     },
     "manor": {
       "enabled": 0,
@@ -89,7 +91,8 @@
         "playstation 5 console"
       ],
       "default_condition": "new",
-      "_doc": "Desactive: la page SSR ignore q (renvoie des produits sans rapport, constate 2026-12-02); la recherche est faite cote client. A reactiver seulement avec une URL de categorie PS5 ou un moteur navigateur."
+      "_doc": "Desactive: la page SSR ignore q (renvoie des produits sans rapport, constate 2026-12-02); la recherche est faite cote client. A reactiver seulement avec une URL de categorie PS5 ou un moteur navigateur.",
+      "fetch_ladder": ["http"]
     },
     "toppreise": {
       "enabled": 1,
@@ -97,7 +100,8 @@
       "queries": [
         "playstation 5"
       ],
-      "default_condition": "new"
+      "default_condition": "new",
+      "fetch_ladder": ["camoufox", "patchright", "proxy"]
     },
     "galaxus": {
       "enabled": 1,
@@ -106,9 +110,7 @@
         "playstation 5 console"
       ],
       "default_condition": "new",
-      "fetch_ladder": [
-        "camoufox"
-      ]
+      "fetch_ladder": ["camoufox", "proxy"]
     },
     "digitec": {
       "enabled": 0,
@@ -117,7 +119,8 @@
         "playstation 5 console"
       ],
       "default_condition": "new",
-      "_doc": "Meme catalogue que Galaxus: gardee desactivee pour ne pas doubler les requetes."
+      "_doc": "Meme catalogue que Galaxus: gardee desactivee pour ne pas doubler les requetes.",
+      "fetch_ladder": ["camoufox", "proxy"]
     },
     "microspot": {
       "enabled": 1,
@@ -125,7 +128,8 @@
       "queries": [
         "playstation 5 console"
       ],
-      "default_condition": "new"
+      "default_condition": "new",
+      "fetch_ladder": ["camoufox", "patchright", "proxy"]
     },
     "interdiscount": {
       "enabled": 1,
@@ -133,7 +137,8 @@
       "queries": [
         "playstation 5 console"
       ],
-      "default_condition": "new"
+      "default_condition": "new",
+      "fetch_ladder": ["camoufox", "patchright", "proxy"]
     },
     "melectronics": {
       "enabled": 1,
@@ -141,7 +146,8 @@
       "queries": [
         "playstation 5 console"
       ],
-      "default_condition": "new"
+      "default_condition": "new",
+      "fetch_ladder": ["http", "camoufox", "patchright"]
     },
     "mediamarkt": {
       "enabled": 1,
@@ -149,7 +155,8 @@
       "queries": [
         "playstation 5 console"
       ],
-      "default_condition": "new"
+      "default_condition": "new",
+      "fetch_ladder": ["camoufox", "patchright", "proxy"]
     },
     "fnac": {
       "enabled": 1,
@@ -157,7 +164,8 @@
       "queries": [
         "playstation 5 console"
       ],
-      "default_condition": "new"
+      "default_condition": "new",
+      "fetch_ladder": ["camoufox", "patchright", "proxy"]
     },
     "ricardo": {
       "enabled": 1,
@@ -165,7 +173,8 @@
       "queries": [
         "ps5 console"
       ],
-      "default_condition": "unknown"
+      "default_condition": "unknown",
+      "fetch_ladder": ["camoufox", "patchright", "proxy"]
     },
     "tutti": {
       "enabled": 1,
@@ -173,7 +182,8 @@
       "queries": [
         "ps5 console"
       ],
-      "default_condition": "unknown"
+      "default_condition": "unknown",
+      "fetch_ladder": ["camoufox", "patchright", "proxy"]
     },
     "anibis": {
       "enabled": 1,
@@ -181,7 +191,8 @@
       "queries": [
         "ps5 console"
       ],
-      "default_condition": "unknown"
+      "default_condition": "unknown",
+      "fetch_ladder": ["camoufox", "patchright", "proxy"]
     }
   },
   "noise": {
@@ -385,7 +396,7 @@
       "usage"
     ],
     "new": [
-      "\\bneuf\\b",
+      "\\bneu(?:f|fs|ve|ves)\\b",
       "\\bneue?s?\\b",
       "\\bnew\\b",
       "\\bnouveau\\b",
@@ -410,15 +421,15 @@
     "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
     "browser_dir": "~/Projects/jarvis-browser",
     "proxy_url_env": "PS5_WATCH_PROXY",
-    "_doc": "Ladder anti-bot (patterns jarvis_browser.py): http -> camoufox -> patchright, puis proxy residentiel si PS5_WATCH_PROXY est defini (non verifie, voir README). Max 3 essais par site et par passage. Captcha/403 repete = site marque 'blocked' dans le journal, passage suivant."
+    "_doc": "Ladder anti-bot configure par source (patterns jarvis_browser.py): sources ouvertes http -> camoufox -> patchright; sources deja bloquees camoufox -> patchright -> proxy residentiel rotatif. Etape proxy ignoree sans PS5_WATCH_PROXY. Max 3 essais par site et par passage. Voir limites README."
   },
   "dedup": {
-    "state_file": "$JARVIS_DATA_DIR/ps5_watch.state.json",
+    "state_file": "~/.local/share/jarvis-resell/ps5_watch.state.json",
     "ttl_days": 30
   },
-  "log_file": "$JARVIS_DATA_DIR/ps5_watch.jsonl",
+  "log_file": "~/.local/share/jarvis-resell/ps5_watch.jsonl",
   "notify": {
-    "script": "$JARVIS_CONFIG_DIR/notify.sh",
+    "script": "~/.config/jarvis-resell/notify.sh",
     "title": "PS5 sous le prix",
     "priority": "high",
     "max_alerts_per_run": 5

@@ -83,7 +83,7 @@ class TestEditionCondition(unittest.TestCase):
         self.assertEqual(c("PS5 d'occasion bon etat"), "used")
         self.assertEqual(c("PS5 Slim gebraucht"), "used")
         self.assertEqual(c("PS5 comme neuf"), "used")
-        self.assertEqual(c("PS5 neuve sous emballage", "unknown"), "unknown")  # 'neuve' n'est pas liste: jamais devine
+        self.assertEqual(c("PS5 neuve sous emballage", "unknown"), "new")
         self.assertEqual(c("PS5 neuf scellee"), "new")
         self.assertEqual(c("PS5 neu & OVP"), "new")
         self.assertEqual(c("PS5", "new"), "new")

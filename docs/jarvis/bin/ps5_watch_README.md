@@ -22,7 +22,7 @@ python3 -m unittest discover -s ../tests -v      # tests offline
 
 | Cle | Role |
 |---|---|
-| `thresholds_chf` | Seuil d'alerte (prix livre) par edition : `digital` 600, `standard` 720, `unknown` 600 (edition non identifiee = seuil prudent), `pro` null (jamais d'alerte). |
+| `thresholds_chf` | Seuil d'alerte (prix livre) par edition : `digital` 600, `standard` 700, `unknown` 600 (edition non identifiee = seuil prudent), `pro` null (jamais d'alerte). |
 | `resale_reference_chf` | Prix de revente, pour afficher la marge estimee dans l'alerte. |
 | `min_plausible_chf` | Sous ce prix, l'offre est `suspect_price` (accessoire, arnaque, erreur d'extraction) : journalisee, pas d'alerte. |
 | `alert_conditions` | `["new","unknown"]` : neuf, ou etat non identifiable (petites annonces). `used` exclu. |
@@ -34,7 +34,7 @@ python3 -m unittest discover -s ../tests -v      # tests offline
 | `fetch.*` | Echelle anti-bot, delai entre requetes, dossier `jarvis-browser`. |
 | `dedup`, `log_file`, `notify` | Fichiers d'etat/journal, script de notification. |
 
-Les booleens de la config sont `1`/`0` (limite du scanner de secrets du repo). Les chemins `$JARVIS_CONFIG_DIR` / `$JARVIS_DATA_DIR` se resolvent via la variable d'env du meme nom, sinon le dossier `~/.config/jarvis-*` / `~/.local/share/jarvis-*` existant (celui de Jarvis, ou vit `serpapi.key` et `notify.sh`).
+Les booleens de la config sont `1`/`0`. Secrets locaux : `~/.config/jarvis-resell/serpapi.key` et `~/.config/jarvis-resell/notify.sh`. Etat et journal : `~/.local/share/jarvis-resell/`. Rien de ces dossiers n'est commite.
 
 Regles de filtrage : console seule. Rejet des accessoires (manettes, casques, housses, supports, SSD...), des jeux, des bundles de jeux sans console, des pieces / HS / defectueux, des recherches/echanges/locations. Bundle console + jeu = garde. Edition : `digital` si "digital/digitale/sans lecteur/disc-less", `standard` si "lecteur/disc edition/Laufwerk/Blu-ray", `pro` pour PS5 Pro, sinon **`unknown`** (jamais devinee).
 
@@ -55,7 +55,7 @@ Les parseurs generiques (JSON-LD, `__NEXT_DATA__`, lien produit + prix CHF voisi
 
 ## Anti-bot (patterns `jarvis_browser.py`)
 
-Echelle par site : `http` -> `camoufox` -> `patchright` -> (proxy residentiel si `PS5_WATCH_PROXY` est defini). **3 essais max par site et par passage** ; apres 3 echecs le site est marque bloque jusqu'a la fin du passage. Captcha/403 = pas de re-essai identique. Les moteurs navigateur appellent `~/Projects/jarvis-browser/jarvis_browser.py read URL --engine <moteur> --html FICHIER` (meme interface que `galaxus_buy.py`). Le passage proxy ajoute `--proxy URL` : **cet argument n'est pas verifie** (le script `jarvis_browser.py` n'est pas dans ce depot ; a confirmer avec `jarvis_browser.py read --help`).
+Echelle configurable par site, **3 essais max** : sources ouvertes `http -> camoufox -> patchright`; sources deja bloquees `camoufox -> patchright -> proxy`. Galaxus : `camoufox -> proxy` car Patchright y est deja connu bloque. `proxy` n'est tente que si `PS5_WATCH_PROXY` est defini ; utiliser l'URL d'un endpoint residentiel rotatif (rotation geree par le fournisseur a chaque nouvelle connexion). Apres les essais, site marque bloque jusqu'a la fin du passage. Captcha/403 = pas de re-essai identique. Les moteurs navigateur appellent `~/Projects/jarvis-browser/jarvis_browser.py read URL --engine <moteur> --html FICHIER` (meme interface que `galaxus_buy.py`). Le passage proxy ajoute `--proxy URL` : **cet argument n'est pas verifie** (le script `jarvis_browser.py` n'est pas dans ce depot ; confirmer avec `jarvis_browser.py read --help`).
 
 ## SerpApi : budget et garde-fou
 
@@ -75,7 +75,7 @@ Echelle par site : `http` -> `camoufox` -> `patchright` -> (proxy residentiel si
 
 Cadence conseillee : 4x/jour (9h05, 12h35, 17h05, 21h05), soit toutes les 4-5 h en journee ; 2x/jour suffit si le quota SerpApi reste serre.
 
-1. Verifier prerequis : `python3 --version` (3.9+), `ls $JARVIS_CONFIG_DIR/notify.sh` (ou `~/.config/jarvis-*/notify.sh`) et `serpapi.key` presents ; `~/Projects/jarvis-browser/.venv/bin/python` present (pour camoufox/patchright).
+1. Verifier prerequis : `python3 --version` (3.9+), `ls ~/.config/jarvis-resell/notify.sh ~/.config/jarvis-resell/serpapi.key` ; `~/Projects/jarvis-browser/.venv/bin/python` present (pour camoufox/patchright).
 2. Test manuel : `python3 ps5_watch.py quota` puis `python3 ps5_watch.py run --dry-run --verbose`. Lire le journal (`tail -n 40 ~/.local/share/jarvis-*/ps5_watch.jsonl`).
 3. Installer le plist (remplacer `THEO` par le nom d'utilisateur macOS) :
 

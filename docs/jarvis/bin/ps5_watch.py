@@ -700,8 +700,8 @@ class Fetcher:
             raise AntiBotError(f"{host} deja bloque ce passage ({self.blocked[host]})")
         steps = list(ladder or self.f.get("ladder") or ["http"])
         proxy = os.environ.get(self.f.get("proxy_url_env", "PS5_WATCH_PROXY"))
-        if proxy and steps[-1] != "proxy":
-            steps.append("proxy")
+        # "proxy" is a distinct final attempt, never a duplicate Camoufox call without a proxy.
+        steps = [step for step in steps if step != "proxy" or proxy]
         maxn = self.f.get("max_attempts_per_site", 3)
         errs = []
         for step in steps[:maxn]:
