@@ -1,0 +1,426 @@
+{
+  "_doc": "Config ps5_watch.py. Aucun secret ici. Booleens = 1/0. Cle SerpApi: env SERPAPI_KEY ou $JARVIS_CONFIG_DIR/serpapi.key. Tous les seuils sont en CHF, prix livre quand le port est visible.",
+  "thresholds_chf": {
+    "_doc": "Alerte si prix livre <= seuil. null = jamais d'alerte pour cette edition. 'unknown' (edition non identifiable) = seuil prudent, pris sur le plus bas.",
+    "digital": 600,
+    "standard": 720,
+    "unknown": 600,
+    "pro": null
+  },
+  "resale_reference_chf": {
+    "digital": 750,
+    "standard": 800,
+    "_doc": "Info seulement (affichee dans l'alerte comme marge estimee). Prix de revente constate 750-800 CHF."
+  },
+  "min_plausible_chf": 250,
+  "alert_conditions": [
+    "new",
+    "unknown"
+  ],
+  "currency_rates_to_chf": {
+    "CHF": 1.0,
+    "EUR": 0.93,
+    "USD": 0.8,
+    "_doc": "Approximatifs, a ajuster. Devise inconnue = pas de conversion = pas d'alerte."
+  },
+  "cross_border_extra_chf": {
+    "amazon_de": 20,
+    "amazon_fr": 20,
+    "_doc": "Port + TVA/douane estimes pour achats hors CH quand le port n'est pas visible."
+  },
+  "serpapi": {
+    "enabled": 1,
+    "key_file": "$JARVIS_CONFIG_DIR/serpapi.key",
+    "gl": "ch",
+    "hl": "fr",
+    "google_domain": "google.ch",
+    "min_quota_left": 150,
+    "daily_budget": 4,
+    "max_per_run": 3,
+    "_doc": "Quota 1000/mois PARTAGE avec Jarvis. Garde-fou: si plan_searches_left (account.json, gratuit) < min_quota_left => aucune requete SerpApi. daily_budget = requetes max/jour (compteur dans le fichier d'etat). max_per_run = max par passage."
+  },
+  "queries": {
+    "shopping": [
+      "playstation 5 digital edition",
+      "playstation 5 console lecteur"
+    ],
+    "web": [
+      "ps5 console neuve prix suisse"
+    ],
+    "web_site_queries": {
+      "_doc": "Annonces CH via Google (site:) : evite de scraper des sites qui bloquent. Desactive par defaut (coute 1 requete SerpApi chacune).",
+      "enabled": 0,
+      "sites": [
+        "ricardo.ch",
+        "tutti.ch",
+        "anibis.ch"
+      ],
+      "query": "ps5 digital edition"
+    }
+  },
+  "sources": {
+    "serp_shopping": {
+      "enabled": 1
+    },
+    "serp_web": {
+      "enabled": 0
+    },
+    "amazon_de": {
+      "enabled": 1,
+      "url": "https://www.amazon.de/s?k={q}",
+      "queries": [
+        "playstation 5 digital edition",
+        "playstation 5 slim console"
+      ],
+      "default_condition": "new"
+    },
+    "amazon_fr": {
+      "enabled": 0,
+      "url": "https://www.amazon.fr/s?k={q}",
+      "queries": [
+        "playstation 5 digital edition"
+      ],
+      "default_condition": "new"
+    },
+    "manor": {
+      "enabled": 0,
+      "url": "https://www.manor.ch/fr/search?q={q}",
+      "queries": [
+        "playstation 5 console"
+      ],
+      "default_condition": "new",
+      "_doc": "Desactive: la page SSR ignore q (renvoie des produits sans rapport, constate 2026-12-02); la recherche est faite cote client. A reactiver seulement avec une URL de categorie PS5 ou un moteur navigateur."
+    },
+    "toppreise": {
+      "enabled": 1,
+      "url": "https://www.toppreise.ch/index.php?search={q}",
+      "queries": [
+        "playstation 5"
+      ],
+      "default_condition": "new"
+    },
+    "galaxus": {
+      "enabled": 1,
+      "url": "https://www.galaxus.ch/fr/search?q={q}",
+      "queries": [
+        "playstation 5 console"
+      ],
+      "default_condition": "new",
+      "fetch_ladder": [
+        "camoufox"
+      ]
+    },
+    "digitec": {
+      "enabled": 0,
+      "url": "https://www.digitec.ch/fr/search?q={q}",
+      "queries": [
+        "playstation 5 console"
+      ],
+      "default_condition": "new",
+      "_doc": "Meme catalogue que Galaxus: gardee desactivee pour ne pas doubler les requetes."
+    },
+    "microspot": {
+      "enabled": 1,
+      "url": "https://www.microspot.ch/fr/search?query={q}",
+      "queries": [
+        "playstation 5 console"
+      ],
+      "default_condition": "new"
+    },
+    "interdiscount": {
+      "enabled": 1,
+      "url": "https://www.interdiscount.ch/fr/search?query={q}",
+      "queries": [
+        "playstation 5 console"
+      ],
+      "default_condition": "new"
+    },
+    "melectronics": {
+      "enabled": 1,
+      "url": "https://www.melectronics.ch/fr/search?query={q}",
+      "queries": [
+        "playstation 5 console"
+      ],
+      "default_condition": "new"
+    },
+    "mediamarkt": {
+      "enabled": 1,
+      "url": "https://www.mediamarkt.ch/fr/search.html?query={q}",
+      "queries": [
+        "playstation 5 console"
+      ],
+      "default_condition": "new"
+    },
+    "fnac": {
+      "enabled": 1,
+      "url": "https://www.fnac.ch/SearchResult/ResultList.aspx?Search={q}",
+      "queries": [
+        "playstation 5 console"
+      ],
+      "default_condition": "new"
+    },
+    "ricardo": {
+      "enabled": 1,
+      "url": "https://www.ricardo.ch/fr/s/{q}/",
+      "queries": [
+        "ps5 console"
+      ],
+      "default_condition": "unknown"
+    },
+    "tutti": {
+      "enabled": 1,
+      "url": "https://www.tutti.ch/fr/li/ganze-schweiz?q={q}",
+      "queries": [
+        "ps5 console"
+      ],
+      "default_condition": "unknown"
+    },
+    "anibis": {
+      "enabled": 1,
+      "url": "https://www.anibis.ch/fr/q/{q}",
+      "queries": [
+        "ps5 console"
+      ],
+      "default_condition": "unknown"
+    }
+  },
+  "noise": {
+    "_doc": "Titre minuscule. Un mot/expression de exclude_keywords => rejet. console_signals = regex: au moins une requise (sinon c'est probablement un jeu/accessoire). game_keywords: rejet sauf si 'console'/'konsole' est dans le titre (bundle console+jeu = garde).",
+    "exclude_keywords": [
+      "manette",
+      "controller",
+      "controleur",
+      "dualsense",
+      "dualshock",
+      "dual sense",
+      "gamepad",
+      "joystick",
+      "casque",
+      "headset",
+      "pulse 3d",
+      "pulse elite",
+      "ecouteur",
+      "housse",
+      "etui",
+      "coque",
+      "skin",
+      "autocollant",
+      "sticker",
+      "support",
+      "station de charge",
+      "charging",
+      "chargeur",
+      "ladestation",
+      "dock",
+      "stand ",
+      "portal",
+      "psvr",
+      "vr2",
+      "camera",
+      "hd camera",
+      "telecommande",
+      "media remote",
+      "cable",
+      "kabel",
+      "hdmi",
+      "disque dur",
+      "ssd",
+      "nvme",
+      "carte memoire",
+      "speicher",
+      "ventilateur",
+      "cooling",
+      "refroidissement",
+      "volant",
+      "racing wheel",
+      "fight stick",
+      "clavier",
+      "souris",
+      "psn",
+      "guthaben",
+      "carte cadeau",
+      "gift card",
+      "abonnement",
+      "plus essential",
+      "plus extra",
+      "defectueux",
+      "defectueuse",
+      "defekt",
+      "hs ",
+      "hors service",
+      "en panne",
+      "kaputt",
+      "pour pieces",
+      "pour pièces",
+      "ersatzteil",
+      "piece",
+      "pièce",
+      "bastler",
+      "bricoleur",
+      "broken",
+      "for parts",
+      "faulty",
+      "ne demarre",
+      "startet nicht",
+      "ne s'allume",
+      "lecteur hs",
+      "hdmi cassé",
+      "port hdmi",
+      "location",
+      "miete",
+      "recherche",
+      "suche ",
+      "echange",
+      "tausch",
+      "cherche",
+      "wanted",
+      "achat console",
+      "ankauf",
+      "reprise",
+      "emballage seul",
+      "boite vide",
+      "leerkarton",
+      "carton vide",
+      "kartonage",
+      "lego",
+      "figurine",
+      "poster",
+      "t-shirt",
+      "peluche",
+      "porte-cles",
+      "mug "
+    ],
+    "console_signals": [
+      "\\bconsole\\b",
+      "\\bkonsole\\b",
+      "\\bconsola\\b",
+      "\\bps5\\b.*\\b(slim|digital|digitale|standard|disc|pro|825|1\\s?(tb|to))\\b",
+      "playstation\\s?5.*\\b(slim|digital|digitale|disc|pro|825|1\\s?(tb|to)|lecteur|laufwerk|blu-?ray)\\b",
+      "\\b(slim|digital edition|digitale edition|edition digitale)\\b.*\\b(ps5|playstation\\s?5)\\b",
+      "sony playstation\\s?5\\b(?!.*\\bjeu)",
+      "sony ps5\\b"
+    ],
+    "game_title_patterns": [
+      "\\(ps5\\)\\s*$",
+      "\\bps5\\s*[-–]\\s*(jeu|spiel|game)",
+      "-\\s*playstation\\s?5\\s*$"
+    ],
+    "bundle_game_only_patterns": [
+      "^(?!.*\\b(console|konsole)\\b).*\\bbundle\\b.*\\b(jeu|spiel|game)\\b"
+    ],
+    "game_keywords": [
+      "jeu ",
+      "jeux ",
+      "spiel",
+      "game ",
+      "games ",
+      "videogame",
+      "video game",
+      "disc |",
+      "code in der box",
+      "digital code",
+      "fc 2",
+      "fifa",
+      "call of duty",
+      "gta",
+      "grand theft auto",
+      "gran turismo",
+      "hogwarts",
+      "battlefield",
+      "spider-man",
+      "god of war",
+      "elden ring",
+      "astro bot",
+      "ghost of",
+      "horizon",
+      "fortnite",
+      "minecraft"
+    ]
+  },
+  "edition_rules": {
+    "_doc": "Ordre: pro > digital > standard > unknown. Jamais devine: sans mot-cle explicite => unknown.",
+    "pro": [
+      "\\bps5 pro\\b",
+      "playstation\\s?5 pro\\b",
+      "\\bpro\\b.*\\b(2\\s?tb|2\\s?to)\\b"
+    ],
+    "digital": [
+      "\\bdigital\\b",
+      "\\bdigitale\\b",
+      "\\bedition digitale\\b",
+      "\\bdigital edition\\b",
+      "\\ball[- ]?digital\\b",
+      "sans lecteur",
+      "ohne laufwerk",
+      "disc[- ]?less"
+    ],
+    "standard": [
+      "\\blecteur\\b",
+      "\\bdisc edition\\b",
+      "\\bdisc drive\\b",
+      "\\blaufwerk\\b",
+      "\\bultra hd blu-?ray\\b",
+      "\\bblu-?ray\\b",
+      "\\bavec lecteur\\b",
+      "\\bstandard edition\\b.*\\bconsole\\b",
+      "\\bconsole\\b.*\\bstandard\\b",
+      "\\bmit laufwerk\\b"
+    ]
+  },
+  "condition_rules": {
+    "used": [
+      "occasion",
+      "d'occasion",
+      "gebraucht",
+      "used",
+      "refurb",
+      "reconditionn",
+      "second hand",
+      "second-hand",
+      "comme neuf",
+      "wie neu",
+      "open box",
+      "defekt",
+      "usagé",
+      "usage"
+    ],
+    "new": [
+      "\\bneuf\\b",
+      "\\bneue?s?\\b",
+      "\\bnew\\b",
+      "\\bnouveau\\b",
+      "scell",
+      "sealed",
+      "\\bovp\\b",
+      "originalverpackt",
+      "emballage d'origine",
+      "jamais ouvert",
+      "neu & ovp"
+    ]
+  },
+  "fetch": {
+    "ladder": [
+      "http",
+      "camoufox",
+      "patchright"
+    ],
+    "max_attempts_per_site": 3,
+    "min_delay_seconds": 3,
+    "timeout_seconds": 25,
+    "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+    "browser_dir": "~/Projects/jarvis-browser",
+    "proxy_url_env": "PS5_WATCH_PROXY",
+    "_doc": "Ladder anti-bot (patterns jarvis_browser.py): http -> camoufox -> patchright, puis proxy residentiel si PS5_WATCH_PROXY est defini (non verifie, voir README). Max 3 essais par site et par passage. Captcha/403 repete = site marque 'blocked' dans le journal, passage suivant."
+  },
+  "dedup": {
+    "state_file": "$JARVIS_DATA_DIR/ps5_watch.state.json",
+    "ttl_days": 30
+  },
+  "log_file": "$JARVIS_DATA_DIR/ps5_watch.jsonl",
+  "notify": {
+    "script": "$JARVIS_CONFIG_DIR/notify.sh",
+    "title": "PS5 sous le prix",
+    "priority": "high",
+    "max_alerts_per_run": 5
+  }
+}
