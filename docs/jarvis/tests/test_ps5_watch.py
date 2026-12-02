@@ -105,9 +105,10 @@ class TestDecide(unittest.TestCase):
         self.assertEqual(o["total_chf"], 605)
         self.assertEqual(o["decision"], "above_threshold")
 
-    def test_standard_threshold_higher(self):
-        o = self.d(offer("PS5 Slim avec lecteur 1 To", 700))
+    def test_standard_threshold(self):
+        o = self.d(offer("PS5 Slim avec lecteur 1 To", 580))
         self.assertEqual((o["edition"], o["decision"]), ("standard", "below_threshold"))
+        self.assertEqual(self.d(offer("PS5 Slim avec lecteur 1 To", 581))["decision"], "above_threshold")
 
     def test_unknown_edition_conservative(self):
         o = self.d(offer("SONY PlayStation 5 825 GB (DE, IT, FR)", 650))
@@ -144,7 +145,8 @@ class TestDecide(unittest.TestCase):
         c["thresholds_chf"]["digital"] = 500
         self.assertEqual(self.d(offer("PS5 Slim digital console", 549), c)["decision"], "above_threshold")
         c["thresholds_chf"]["digital"] = 650
-        self.assertEqual(self.d(offer("PS5 Slim digital console", 649), c)["decision"], "below_threshold")
+        self.assertEqual(self.d(offer("PS5 Slim digital console", 599), c)["decision"], "below_threshold")
+        self.assertEqual(self.d(offer("PS5 Slim digital console", 601), c)["decision"], "above_threshold")
 
     def test_noise_short_circuits(self):
         self.assertEqual(self.d(offer("Manette PS5", 59))["decision"], "noise")

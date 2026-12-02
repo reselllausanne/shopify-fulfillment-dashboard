@@ -3,10 +3,11 @@
   "thresholds_chf": {
     "_doc": "Alerte si prix livre <= seuil. null = jamais d'alerte pour cette edition. 'unknown' (edition non identifiable) = seuil prudent, pris sur le plus bas.",
     "digital": 580,
-    "standard": 700,
+    "standard": 580,
     "unknown": 580,
     "pro": null
   },
+  "absolute_alert_cap_chf": 600,
   "resale_reference_chf": {
     "digital": 750,
     "standard": 800,
@@ -29,7 +30,7 @@
     "_doc": "Port + TVA/douane estimes pour achats hors CH quand le port n'est pas visible."
   },
   "serpapi": {
-    "enabled": 1,
+    "enabled": 0,
     "key_file": "~/.config/jarvis-resell/serpapi.key",
     "gl": "ch",
     "hl": "fr",
@@ -60,10 +61,65 @@
   },
   "sources": {
     "serp_shopping": {
-      "enabled": 1
+      "enabled": 0
     },
     "serp_web": {
       "enabled": 0
+    },
+    "organic_discovery": {
+      "_doc": "Recherche classique uniquement, sans SerpApi/Shopping/Ads. Tous les domaines vus sont persistes; seuls les gros generalistes/marketplaces/comparateurs de scan_domains sont visites. Les candidats inconnus restent visibles dans l'etat pour revue manuelle.",
+      "enabled": 1,
+      "pages": 5,
+      "search_pages_per_run": 6,
+      "results_per_page": 10,
+      "domains_per_run": 8,
+      "product_pages_per_domain": 1,
+      "product_pages_per_run": 12,
+      "max_urls_per_domain": 12,
+      "known_domains_only": 1,
+      "blacklist_after_failures": 3,
+      "blacklist_days": 7,
+      "non_ch_extra_chf": 35,
+      "site_fetch_ladder": ["http", "camoufox", "patchright"],
+      "engines": {
+        "duckduckgo": {"enabled": 1, "fetch_ladder": ["http", "camoufox", "patchright"]},
+        "bing": {"enabled": 1, "fetch_ladder": ["http", "camoufox", "patchright"]},
+        "brave": {"enabled": 1, "fetch_ladder": ["http", "camoufox", "patchright"]},
+        "startpage": {"enabled": 1, "fetch_ladder": ["http", "camoufox", "patchright"]}
+      },
+      "queries": [
+        "ps5 digital edition acheter suisse marketplace",
+        "ps5 slim prix suisse comparateur",
+        "playstation 5 neuve en stock suisse",
+        "console ps5 marketplace suisse",
+        "playstation 5 kaufen schweiz marktplatz",
+        "ps5 digital edition kaufen preisvergleich",
+        "ps5 slim neu günstig schweiz",
+        "ps5 konsole mit laufwerk kaufen schweiz",
+        "ps5 digital edition buy switzerland marketplace",
+        "ps5 slim price comparison europe",
+        "playstation 5 console in stock switzerland",
+        "ps5 new marketplace europe"
+      ],
+      "allowed_tlds": ["ch", "de", "fr", "it", "at", "be", "nl", "lu", "pl", "cz", "eu"],
+      "allow_domains": ["cdiscount.com", "amazon.com", "aliexpress.com", "pricerunner.com"],
+      "scan_domains": [
+        "venova.ch", "galaxus.ch", "ricardo.ch", "brack.ch", "alltron.ch", "steg-electronics.ch", "competec.ch",
+        "fust.ch", "conrad.ch", "conrad.de", "conrad.fr", "interdiscount.ch", "mediamarkt.ch", "digitec.ch",
+        "cdiscount.com", "rakuten.fr", "rakuten.de", "ebay.ch", "ebay.de", "ebay.fr", "amazon.de", "amazon.fr",
+        "aliexpress.com", "idealo.de", "idealo.fr", "geizhals.ch", "geizhals.de", "geizhals.eu",
+        "toppreise.ch", "preisvergleich.ch", "preisvergleich.de", "pricerunner.ch", "pricerunner.de", "pricerunner.com"
+      ],
+      "marketplace_domains": [
+        "galaxus.ch", "ricardo.ch", "cdiscount.com", "rakuten.fr", "rakuten.de", "ebay.ch", "ebay.de", "ebay.fr",
+        "amazon.de", "amazon.fr", "aliexpress.com"
+      ],
+      "exclude_domains": [
+        "google.com", "google.ch", "bing.com", "duckduckgo.com", "brave.com", "startpage.com",
+        "playstation.com", "sony.com", "youtube.com", "facebook.com", "instagram.com", "tiktok.com",
+        "reddit.com", "wikipedia.org", "pinterest.com"
+      ],
+      "dead_domains": []
     },
     "amazon_de": {
       "enabled": 1,
@@ -93,6 +149,14 @@
       "default_condition": "new",
       "_doc": "Desactive: la page SSR ignore q (renvoie des produits sans rapport, constate 2026-12-02); la recherche est faite cote client. A reactiver seulement avec une URL de categorie PS5 ou un moteur navigateur.",
       "fetch_ladder": ["http"]
+    },
+    "venova": {
+      "_doc": "Generaliste suisse confirme par recherche web le 2026-12-02. Recherche Shopware testee en HTTP reel; aucun PS5 console trouve ce jour-la.",
+      "enabled": 1,
+      "url": "https://www.venova.ch/de/search?sSearch={q}",
+      "queries": ["playstation 5", "ps5 konsole"],
+      "default_condition": "new",
+      "fetch_ladder": ["http", "camoufox", "patchright"]
     },
     "toppreise": {
       "enabled": 1,
@@ -384,7 +448,9 @@
       "d'occasion",
       "gebraucht",
       "used",
+      "usedcondition",
       "refurb",
+      "refurbishedcondition",
       "reconditionn",
       "second hand",
       "second-hand",
@@ -399,6 +465,7 @@
       "\\bneu(?:f|fs|ve|ves)\\b",
       "\\bneue?s?\\b",
       "\\bnew\\b",
+      "newcondition",
       "\\bnouveau\\b",
       "scell",
       "sealed",

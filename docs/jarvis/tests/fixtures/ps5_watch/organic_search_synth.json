@@ -1,0 +1,7 @@
+{
+  "_fixture": "SYNTHETIC: structures minimales pour parseurs; ne prouve pas les formats live.",
+  "duckduckgo": "<div class=\"result results_links\"><a rel=\"nofollow\" class=\"result__a\" href=\"//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.venova.ch%2Fde%2Fps5\">PS5 bei Venova</a></div><div class=\"result--ad\"><a href=\"https://ads.example/x\">Sponsored</a></div>",
+  "bing": "<li class=\"b_ad\"><h2><a href=\"https://ads.example/ps5\">Sponsored PS5</a></h2></li><li class=\"b_algo\"><h2><a href=\"https://www.brack.ch/ps5-digital\">PS5 Digital BRACK.CH</a></h2></li>",
+  "brave": "<a data-testid=\"result-header\" href=\"https://www.toppreise.ch/ps5\">PS5 Preisvergleich Toppreise</a><a data-testid=\"ad-result\" href=\"https://ads.example/ps5\">Ad</a>",
+  "startpage": "<a class=\"w-gl__result-title result-link\" href=\"https://www.geizhals.eu/ps5\">PS5 Preisvergleich Geizhals</a><section class=\"sponsored\"><a href=\"https://ads.example/ps5\">Ad</a></section>"
+}

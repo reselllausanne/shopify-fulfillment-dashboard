@@ -16,6 +16,7 @@ Exit: 0 ok (meme si des sources echouent) | 1 erreur fatale | 2 usage/config.
 """
 import argparse, datetime, glob, hashlib, html as htmllib, json, os, re, subprocess, sys, tempfile, time
 import urllib.error, urllib.parse, urllib.request
+import ps5_organic as organic
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_CONFIG = os.path.join(HERE, "ps5_watch.config.json")
@@ -197,6 +198,9 @@ def price_chf(offer, cfg):
     note = ""
     if ship is not None:
         total += ship * rate
+    elif offer.get("shipping_estimate_chf") is not None:
+        total += float(offer["shipping_estimate_chf"])
+        note = "est_cross_border_extra"
     else:
         extra = cfg.get("cross_border_extra_chf", {}).get(offer.get("source", ""))
         if extra:
@@ -220,12 +224,17 @@ def decide(offer, cfg):
     offer["total_chf"], offer["price_note"] = total, note
     if total is None:
         offer["decision"], offer["reason"] = "no_price", note
+    elif offer.get("require_new") and offer["condition"] != "new":
+        offer["decision"], offer["reason"] = "condition_excluded", f"new_required:{offer['condition']}"
     elif offer["condition"] not in cfg.get("alert_conditions", ["new"]):
         offer["decision"], offer["reason"] = "condition_excluded", offer["condition"]
     elif total < cfg.get("min_plausible_chf", 0):
         offer["decision"], offer["reason"] = "suspect_price", f"{total} < min_plausible"
     else:
         thr = cfg["thresholds_chf"].get(offer["edition"])
+        cap = cfg.get("absolute_alert_cap_chf")
+        if thr is not None and cap is not None:
+            thr = min(float(thr), float(cap))
         if thr is None:
             offer["decision"], offer["reason"] = "no_threshold", offer["edition"]
         elif total <= thr:
@@ -468,6 +477,19 @@ def next_data(html):
         return None
 
 
+def _shipping_from_offer(off):
+    details = off.get("shippingDetails") if isinstance(off, dict) else None
+    if isinstance(details, list):
+        details = details[0] if details else None
+    if not isinstance(details, dict):
+        return None
+    rate = details.get("shippingRate")
+    if isinstance(rate, dict):
+        rate = rate.get("value") if rate.get("value") is not None else rate.get("price")
+    amount, _ = parse_price(rate)
+    return amount
+
+
 def extract_jsonld(html, base, source, default_condition):
     out, seen = [], set()
     for block in _jsonld_blocks(html):
@@ -489,9 +511,31 @@ def extract_jsonld(html, base, source, default_condition):
                 continue
             seen.add(url)
             out.append({"source": source, "title": clean_text(o.get("name")), "price": amount, "currency": off.get("priceCurrency") or "CHF",
-                        "shipping": None, "seller": seller or source, "url": url, "condition_text": cond,
+                        "shipping": _shipping_from_offer(off), "seller": seller or source, "url": url, "condition_text": cond,
                         "default_condition": default_condition})
     return out
+
+
+def extract_open_graph(html, base, source, default_condition):
+    """Open Graph produit, fréquent sur généralistes sans JSON-LD."""
+    props = {}
+    for tag in re.findall(r"<meta\b[^>]*>", html, re.I):
+        key = re.search(r'(?:property|name)=["\']([^"\']+)["\']', tag, re.I)
+        val = re.search(r'content=["\']([^"\']*)["\']', tag, re.I)
+        if key and val:
+            props[key.group(1).lower()] = htmllib.unescape(val.group(1))
+    title = props.get("og:title") or props.get("twitter:title")
+    amount, parsed_cur = parse_price(props.get("product:price:amount") or props.get("og:price:amount"))
+    if not title or amount is None:
+        return []
+    return [{
+        "source": source, "title": clean_text(title), "price": amount,
+        "currency": props.get("product:price:currency") or props.get("og:price:currency") or parsed_cur,
+        "shipping": None, "seller": clean_text(props.get("og:site_name") or source),
+        "url": urllib.parse.urljoin(base, props.get("og:url") or ""),
+        "condition_text": clean_text(props.get("product:condition") or ""),
+        "default_condition": default_condition,
+    }]
 
 
 def extract_anchor_price(html, base, source, default_condition, href_re=r"/(?:product|p|produit|artikel|detail|a|i|d|de|fr|it)/", window=900):
@@ -518,6 +562,9 @@ def extract_anchor_price(html, base, source, default_condition, href_re=r"/(?:pr
 
 def parse_generic(html, base, source, default_condition):
     res = extract_jsonld(html, base, source, default_condition)
+    if res:
+        return res
+    res = extract_open_graph(html, base, source, default_condition)
     if res:
         return res
     nd = next_data(html)
@@ -694,7 +741,7 @@ class Fetcher:
         detect_antibot(meta.get("status") or 200, html[:4000])
         return html
 
-    def fetch(self, url, ladder=None):
+    def fetch(self, url, ladder=None, validator=None):
         host = urllib.parse.urlsplit(url).netloc
         if host in self.blocked:
             raise AntiBotError(f"{host} deja bloque ce passage ({self.blocked[host]})")
@@ -707,10 +754,14 @@ class Fetcher:
         for step in steps[:maxn]:
             try:
                 if step == "http":
-                    return self._http(url)
-                if step == "proxy":
-                    return self._browser(url, "camoufox", proxy)
-                return self._browser(url, step)
+                    body = self._http(url)
+                elif step == "proxy":
+                    body = self._browser(url, "camoufox", proxy)
+                else:
+                    body = self._browser(url, step)
+                if validator and not validator(body):
+                    raise FetchError("page sans résultats organiques exploitables")
+                return body
             except (AntiBotError, FetchError) as e:
                 errs.append(f"{step}:{e}")
         self.blocked[host] = errs[-1] if errs else "?"
@@ -744,6 +795,64 @@ def run_serp_web(cfg, ctx):
     return out
 
 
+def run_organic_discovery(name, scfg, cfg, ctx):
+    """Moteurs classiques -> domaines persistés -> rotation des pages produit.
+
+    Les résultats sponsorisés ne sont jamais parsés. Les domaines inconnus sont
+    mémorisés comme candidats mais pas visités tant qu'ils ne sont pas ajoutés
+    à scan_domains: ciblage gros généralistes, pas petits shops obscurs.
+    """
+    found, errors, search_ok, product_ok = [], [], 0, 0
+    stamp = now_iso(ctx["now"])
+    for engine, query, page in organic.rotation_plan(scfg, ctx["state"]):
+        ecfg = scfg["engines"][engine]
+        url = organic.search_url(engine, query, page)
+        try:
+            validator = lambda body, e=engine: bool(organic.parse_search_results(e, body))
+            body = ctx["fetcher"].fetch(url, ecfg.get("fetch_ladder"), validator=validator)
+            rows = organic.parse_search_results(engine, body)[:int(scfg.get("results_per_page", 10))]
+            organic.record_discoveries(scfg, ctx["state"], rows, stamp)
+            ctx["raw"](f"{name}_{engine}", f"{query}_p{page}", body)
+            search_ok += 1
+        except (AntiBotError, FetchError) as e:
+            errors.append(f"{engine}:p{page}:{str(e)[:120]}")
+
+    marketplace = set(scfg.get("marketplace_domains", []))
+    for domain, url in organic.select_targets(scfg, ctx["state"], stamp):
+        try:
+            body = ctx["fetcher"].fetch(url, scfg.get("site_fetch_ladder"))
+            base = f"{urllib.parse.urlsplit(url).scheme}://{urllib.parse.urlsplit(url).netloc}"
+            is_marketplace = any(domain == d or domain.endswith("." + d) for d in marketplace)
+            rows = parse_generic(body, base, f"organic:{domain}", "unknown" if is_marketplace else "new")
+            extra = organic.cross_border_extra(domain, scfg)
+            for row in rows:
+                row["source"] = f"organic:{domain}"
+                row["seller"] = row.get("seller") or domain
+                row["require_new"] = True
+                if row.get("shipping") is None:
+                    row["shipping_estimate_chf"] = extra
+            found += rows
+            organic.mark_target(scfg, ctx["state"], domain, url, stamp, True)
+            ctx["raw"](f"{name}_product", domain, body)
+            product_ok += 1
+        except (AntiBotError, FetchError, ValueError) as e:
+            organic.mark_target(scfg, ctx["state"], domain, url, stamp, False)
+            errors.append(f"{domain}:{str(e)[:120]}")
+
+    root = organic.organic_state(ctx["state"])
+    approved = set(scfg.get("scan_domains", []))
+    candidate_count = sum(
+        1 for domain in root["domains"]
+        if not any(domain == d or domain.endswith("." + d) for d in approved)
+    )
+    ctx["source_detail"][name] = {
+        "search_pages_ok": search_ok, "product_pages_ok": product_ok,
+        "domains_seen": len(root["domains"]), "unapproved_candidates": candidate_count,
+        "errors": errors[:8],
+    }
+    return found
+
+
 def run_direct(name, scfg, cfg, ctx):
     out = []
     parser = PARSERS.get(name)
@@ -769,7 +878,10 @@ def run_pass(cfg, *, dry_run=False, only=None, now=None, fetcher=None, serp=None
     st = state if state is not None else load_state(state_path)
     prune_state(st, now, cfg["dedup"].get("ttl_days", 30))
     run_id = now.strftime("%Y%m%dT%H%M%S")
-    ctx = {"fetcher": fetcher or Fetcher(cfg), "serp": serp, "raw": raw_hook or (lambda *a: None)}
+    ctx = {
+        "fetcher": fetcher or Fetcher(cfg), "serp": serp, "raw": raw_hook or (lambda *a: None),
+        "state": st, "now": now, "source_detail": {},
+    }
     base_rec = {"run": run_id, "dry_run": bool(dry_run)}
     log_record(log_path, {**base_rec, "ts": now_iso(now), "event": "run_start"})
     stats, offers = {}, []
@@ -781,9 +893,12 @@ def run_pass(cfg, *, dry_run=False, only=None, now=None, fetcher=None, serp=None
                 res = run_serp_shopping(cfg, ctx) if ctx["serp"] else _skip("serp indisponible")
             elif name == "serp_web":
                 res = run_serp_web(cfg, ctx) if ctx["serp"] else _skip("serp indisponible")
+            elif name == "organic_discovery":
+                res = run_organic_discovery(name, cfg["sources"][name], cfg, ctx)
             else:
                 res = run_direct(name, cfg["sources"][name], cfg, ctx)
             stats[name] = {"status": "ok", "offers": len(res), "seconds": round(time.time() - t0, 1)}
+            stats[name].update(ctx["source_detail"].pop(name, {}))
         except _Skip as e:
             res, stats[name] = [], {"status": "skipped", "reason": str(e)}
         except QuotaError as e:
