@@ -1,7 +1,8 @@
 /**
  * Galaxus Partner Portal downloader (OPTIONAL, read-only GETs, fragile by nature).
  *
- *   export GALAXUS_PORTAL_COOKIE='<Cookie header copied from the browser, see docs/galaxus-publication-audit.md>'
+ *   Auth: env GALAXUS_PORTAL_COOKIE, else the file $GALAXUS_PORTAL_COOKIE_FILE (default ~/.galaxus-portal-cookie,
+ *   refreshed by `npm run galaxus:portal:cookie`). See docs/galaxus-publication-audit.md.
  *   npx tsx scripts/galaxus-portal-download.ts feeds                       # list data sources (ShowMyFeedsOverview)
  *   npx tsx scripts/galaxus-portal-download.ts list   --guid=<DataSourceGuid>   # archived files of one feed
  *   npx tsx scripts/galaxus-portal-download.ts get    --guid=<DataSourceGuid> [--latest=1] [--out=~/Downloads]
@@ -10,7 +11,7 @@
  * Assortment ERRORS export (the Excel the audit imports):
  *   ... errors-discover [--page-url=/en/ui/ProviderOfferIntegration/IssuesOverview]   # what the page exposes (tokens, listed files)
  *   ... errors --file-path=CatalogueItemIssues/<id>/<yyyy.MM.dd.HHmmss>_AssortmentErrors.xlsx   # direct GET of a known file
- *   ... errors --post-body-file=<capture.json> [--poll-seconds=180] [--out=.data/galaxus-portal]  # trigger generation, poll, download
+ *   ... errors [--poll-seconds=240] [--out=.data/galaxus-portal]     # click "Download Error Report" (htmx), poll ~35 s, download
  *   ... errors --use-listed        # newest file the page already links (no trigger)
  *   Prints `FILE=<path>` on success. See docs/galaxus-publication-audit.md (section "Export automatique").
  *
@@ -27,15 +28,24 @@ import { pipeline } from "node:stream/promises";
 import {
   DEFAULT_ISSUES_PAGE,
   buildDeferredReportUrl,
-  buildTriggerRequest,
-  extractPageTokens,
   extractReportFilePaths,
   isXlsxBuffer,
   parseReportFilePath,
-  parseTriggerCapture,
   redactForLog,
   type ReportFilePath,
 } from "../galaxus/portalReport/portalExport";
+import {
+  buildInteractionBody,
+  classifyDownloadState,
+  extractLazyTargets,
+  findButtonWrapperTarget,
+  findStlName,
+  interactionHeaders,
+  parseFragmentRoot,
+  parseStlState,
+  type FragmentRoot,
+  type StateInput,
+} from "../galaxus/portalReport/portalHtmx";
 import {
   PORTAL_ORIGIN,
   extractArchivedFileLinks,
@@ -54,23 +64,40 @@ function arg(name: string): string | null {
 }
 
 function cookieHeader(): string {
-  const c = String(process.env.GALAXUS_PORTAL_COOKIE ?? "").trim();
-  if (!c) throw new Error("GALAXUS_PORTAL_COOKIE is not set (copy the Cookie request header from the browser devtools; it expires).");
+  let c = String(process.env.GALAXUS_PORTAL_COOKIE ?? "").trim();
+  if (!c) {
+    const file = (process.env.GALAXUS_PORTAL_COOKIE_FILE || join(homedir(), ".galaxus-portal-cookie")).replace(/^~(?=$|\/)/, homedir());
+    if (existsSync(file)) c = readFileSync(file, "utf8").trim();
+  }
+  if (!c) {
+    throw new Error(
+      "no portal cookie: set GALAXUS_PORTAL_COOKIE, or refresh the file with `npm run galaxus:portal:cookie` (default ~/.galaxus-portal-cookie)."
+    );
+  }
   return c;
 }
 
-async function portalGet(pathOrUrl: string): Promise<Response> {
-  const url = new URL(pathOrUrl, PORTAL_ORIGIN);
-  if (url.origin !== PORTAL_ORIGIN) throw new Error(`refusing non-portal URL ${url.origin}`);
-  const res = await fetch(url, {
-    method: "GET",
-    redirect: "manual",
-    headers: { cookie: cookieHeader(), accept: "text/html,*/*", "user-agent": "resell-audit/1.0 (read-only)" },
-  });
-  if (res.status >= 300 && res.status < 400) {
-    throw new Error(`portal redirected to ${res.headers.get("location")} -> cookie expired? Copy a fresh Cookie header.`);
+async function portalGet(pathOrUrl: string, extraHeaders: Record<string, string> = {}): Promise<Response> {
+  let url = new URL(pathOrUrl, PORTAL_ORIGIN);
+  // Same-origin redirects are followed by hand (the portal adds the /en locale prefix with a 307);
+  // a redirect to a login/other host means the cookie is dead.
+  for (let hop = 0; hop < 4; hop++) {
+    if (url.origin !== PORTAL_ORIGIN) throw new Error(`refusing non-portal URL ${url.origin}`);
+    const res = await fetch(url, {
+      method: "GET",
+      redirect: "manual",
+      headers: { cookie: cookieHeader(), accept: "text/html,*/*", "user-agent": "resell-audit/1.0", referer: PAGE_ABS(), ...extraHeaders },
+    });
+    if (res.status < 300 || res.status >= 400) return res;
+    const loc = res.headers.get("location");
+    const next = loc ? new URL(loc, url) : null;
+    if (!next || next.origin !== PORTAL_ORIGIN || /login|signin|account|oauth|connect\/authorize/i.test(next.pathname)) {
+      throw new Error(`portal redirected to ${next ? next.origin + next.pathname : "?"} -> cookie expired? run \`npm run galaxus:portal:cookie\`.`);
+    }
+    await res.arrayBuffer().catch(() => undefined);
+    url = next;
   }
-  return res;
+  throw new Error("portal redirect loop -> cookie expired? run `npm run galaxus:portal:cookie`.");
 }
 
 async function portalHtml(pathOrUrl: string): Promise<string> {
@@ -148,15 +175,39 @@ async function fetchIssuesPage(): Promise<string> {
 
 async function errorsDiscover() {
   const html = await fetchIssuesPage();
-  const t = extractPageTokens(html);
   console.log(`page bytes: ${html.length}`);
-  console.log(`hidden inputs: ${Object.entries(t.hidden).map(([k, v]) => `${k}(${v.length} chars)`).join(", ") || "none"}`);
-  console.log(`meta tokens:   ${Object.entries(t.meta).map(([k, v]) => `${k}(${v.length} chars)`).join(", ") || "none"}`);
-  console.log(`DownloadButtonInteractive mentions: ${t.componentSnippets.length}`);
-  for (const sn of t.componentSnippets) console.log("  - " + redactForLog(sn.replace(/\s+/g, " "), 500));
+  const targets = extractLazyTargets(html);
+  console.log(`lazy partials: ${targets.length}`);
+  for (const t of targets) console.log(`  ${t}`);
+  const wrapper = findButtonWrapperTarget(html);
+  console.log(`download button partial: ${wrapper ?? "NOT FOUND"}`);
+  if (wrapper) {
+    const root = await loadFragmentRoot(wrapper);
+    console.log(`fragment: ${root.fragment}  post: ${root.post}  vals: ${Object.keys(root.vals).join(", ")}  headers: ${Object.keys(root.headers).join(", ")}`);
+  }
   const listed = extractReportFilePaths(html);
   console.log(`listed report files: ${listed.length}`);
-  for (const l of listed.slice(0, 10)) console.log(`  ${l.fileName} (provider ${l.providerId})`);
+  for (const l of listed.slice(0, 10)) console.log(`  ${l.fileName}`);
+}
+
+async function loadFragmentRoot(target: string): Promise<FragmentRoot> {
+  const res = await portalGet(target, { "x-requested-with": "XMLHttpRequest" });
+  const body = await res.text();
+  debugWrite("button-partial.json", body);
+  if (!res.ok) throw new Error(`button partial HTTP ${res.status}: ${redactForLog(body, 200)}`);
+  return parseFragmentRoot(body);
+}
+
+const PAGE_ABS = () => `${PORTAL_ORIGIN}${arg("page-url") ?? process.env.GALAXUS_PORTAL_ERRORS_PAGE ?? DEFAULT_ISSUES_PAGE}`;
+
+async function interact(root: FragmentRoot, kind: "load" | "click" | "poll", state: StateInput[], names: { button?: string | null; pollTimer?: string | null }, tag: string): Promise<string> {
+  const body = buildInteractionBody(root, kind, state, names);
+  const r = await portalPost(root.post, interactionHeaders(root, PAGE_ABS()), body.toString());
+  debugWrite(`${tag}.html`, r.text);
+  if (r.status >= 400) {
+    throw new Error(`${kind} POST HTTP ${r.status}: ${redactForLog(r.text, 200)}${r.status === 401 || r.status === 403 ? " -> cookie expired? run `npm run galaxus:portal:cookie`" : ""}`);
+  }
+  return r.text;
 }
 
 async function errorsExport(): Promise<string> {
@@ -169,48 +220,39 @@ async function errorsExport(): Promise<string> {
   }
 
   const html = await fetchIssuesPage();
-  const baseline = new Set(extractReportFilePaths(html).map((p) => p.filePath));
-  const bodyFile = arg("post-body-file");
-
-  if (!bodyFile) {
-    if (process.argv.includes("--use-listed")) {
-      const newest = [...baseline].map((p) => parseReportFilePath(p)!).sort((a, b) => (b.timestampUtc?.getTime() ?? 0) - (a.timestampUtc?.getTime() ?? 0))[0];
-      if (!newest) throw new Error("the page lists no report file (run errors-discover); use --post-body-file to trigger a fresh export");
-      console.error(`using newest listed file ${newest.fileName} (NOT freshly generated)`);
-      return downloadDeferredReport(newest, out);
-    }
-    throw new Error(
-      "no trigger body: pass --post-body-file=<capture.json> (see docs: Payload of the DownloadButtonInteractive POST), " +
-        "or --file-path=…, or --use-listed"
-    );
+  if (process.argv.includes("--use-listed")) {
+    const newest = extractReportFilePaths(html)[0];
+    if (!newest) throw new Error("the page lists no report file (the page does not link generated files; drop --use-listed)");
+    console.error(`using newest listed file ${newest.fileName} (NOT freshly generated)`);
+    return downloadDeferredReport(newest, out);
   }
 
-  const capture = parseTriggerCapture(readFileSync(resolve(bodyFile), "utf8"));
-  const tokens = extractPageTokens(html);
-  const req = buildTriggerRequest(capture, tokens);
-  const started = Date.now();
-  const deadline = started + Math.max(10, Number(arg("poll-seconds") ?? "180")) * 1000;
-  // accept files generated at/after (start - 5 min): clock skew + a report generated by our own click
-  const notBefore = started - 5 * 60_000;
-  for (let attempt = 1; ; attempt += 1) {
-    const r = await portalPost(req.url, req.headers, req.body);
-    debugWrite(`trigger-${attempt}.txt`, r.text);
-    if (looksLikeLoginPage({ status: r.status, url: req.url, contentType: r.contentType, body: r.text })) {
-      throw new Error(`trigger returned a login/forbidden page (HTTP ${r.status}) -> cookie expired, or antiforgery token missing/stale. Body excerpt: ${redactForLog(r.text, 200)}`);
-    }
-    if (r.status >= 400) throw new Error(`trigger HTTP ${r.status}: ${redactForLog(r.text, 300)}`);
-    const fresh = extractReportFilePaths(r.text).filter((p) => !baseline.has(p.filePath) || (p.timestampUtc?.getTime() ?? 0) >= notBefore);
-    const hit = fresh.find((p) => (p.timestampUtc?.getTime() ?? 0) >= notBefore) ?? fresh[0];
-    if (hit) {
-      console.error(`report ready after ${attempt} call(s): ${hit.fileName}`);
-      return downloadDeferredReport(hit, out);
-    }
-    if (Date.now() > deadline) {
-      throw new Error(`no report file path in ${attempt} trigger response(s) within the poll window. Last response: ${redactForLog(r.text, 300)}. Re-run with --debug-dir=<dir> and inspect.`);
-    }
-    console.error(`waiting for report… (call ${attempt}, HTTP ${r.status}, ${r.text.length} bytes)`);
-    await sleep(3000);
+  const target = findButtonWrapperTarget(html);
+  if (!target) throw new Error("download button partial (InteractiveButtonWrapper) not found on the page: markup changed, wrong --page-url, or session expired");
+  const root = await loadFragmentRoot(target);
+
+  // 1. initial render of the button, 2. click, 3. poll until the file path shows up
+  let reply = await interact(root, "load", parseStlState(""), {}, "1-load");
+  reply = await interact(root, "load", parseStlState(reply), {}, "1-load");
+  const button = findStlName(reply, /DownloadReportButton$/) ?? `${root.fragment}.DownloadReportButton`;
+  const clickedAt = Date.now();
+  reply = await interact(root, "click", parseStlState(reply), { button }, "2-click");
+  let st = classifyDownloadState(reply);
+  const timer = () => findStlName(reply, /PollTimer$/) ?? `${root.fragment}.PollTimer`;
+  console.error(`export requested (in progress: ${st.inProgress})`);
+  const deadline = clickedAt + Math.max(20, Number(arg("poll-seconds") ?? "240")) * 1000;
+  for (let i = 1; !st.filePath; i += 1) {
+    if (st.failed) throw new Error("the portal reports ExcelGenerationFailed");
+    if (Date.now() > deadline) throw new Error(`report not ready after ${Math.round((Date.now() - clickedAt) / 1000)} s (poll attempts ${st.pollAttempts}). Re-run, or use --file-path later.`);
+    await sleep(2000);
+    reply = await interact(root, "poll", parseStlState(reply), { pollTimer: timer() }, `3-poll-${i}`);
+    st = classifyDownloadState(reply);
+    if (i % 5 === 0) console.error(`waiting… (${Math.round((Date.now() - clickedAt) / 1000)} s, attempts ${st.pollAttempts})`);
   }
+  const rp = parseReportFilePath(st.filePath);
+  if (!rp) throw new Error(`unexpected file path in the response: ${redactForLog(st.filePath, 120)}`);
+  console.error(`report ready after ${Math.round((Date.now() - clickedAt) / 1000)} s: ${rp.fileName}`);
+  return downloadDeferredReport(rp, out);
 }
 
 async function main() {

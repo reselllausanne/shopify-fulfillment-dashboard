@@ -2,10 +2,12 @@
  * Galaxus publication audit - daily run (LOCAL): download the fresh "Assortment errors" export,
  * import it (idempotent, keep 3), print the compare summary (errors vs what we send).
  *
- *   export GALAXUS_PORTAL_COOKIE='<Cookie header, expires>'                # never committed, never logged
+ *   npm run galaxus:portal:cookie      # refresh ~/.galaxus-portal-cookie from Mac Chrome (macOS, Keychain prompt)
  *   export GALAXUS_AUDIT_DATABASE_URL='postgresql://…@127.0.0.1:54329/galaxus_audit_dev?schema=public'
- *   export GALAXUS_PORTAL_TRIGGER_FILE=~/.galaxus-portal-trigger.json       # captured POST (see docs), outside the repo
  *   npm run galaxus:audit:daily
+ *
+ * Cookie: env GALAXUS_PORTAL_COOKIE or file GALAXUS_PORTAL_COOKIE_FILE (default ~/.galaxus-portal-cookie, 0600).
+ * Never committed, never logged. No trigger file needed (htmx flow is replayed from the page).
  *
  * Options:
  *   --import-only            skip the download, import the newest *_AssortmentErrors.xlsx of --dir (default .data/galaxus-portal)
@@ -62,18 +64,11 @@ function main(): number {
     const fp = opt("file-path");
     if (fp) dl.push(`--file-path=${fp}`);
     else if (flag("use-listed")) dl.push("--use-listed");
-    else {
-      const trig = process.env.GALAXUS_PORTAL_TRIGGER_FILE;
-      if (!trig) {
-        console.error("GALAXUS_PORTAL_TRIGGER_FILE not set (captured POST body, see docs/galaxus-publication-audit.md). Alternatives: --file-path=…, --use-listed, --import-only.");
-        return 2;
-      }
-      dl.push(`--post-body-file=${trig.replace(/^~(?=$|\/)/, homedir())}`);
-    }
+
     console.error("== 1/3 download Assortment errors export");
     const r = run("scripts/galaxus-portal-download.ts", dl, true);
     if (r.status !== 0) {
-      console.error("download FAILED (see above). Fallbacks: --file-path=…, --use-listed, or save the Excel by hand in " + dir + " and run with --import-only.");
+      console.error("download FAILED (see above; cookie expired? run `npm run galaxus:portal:cookie`). Fallbacks: --file-path=…, --use-listed, or save the Excel by hand in " + dir + " and run with --import-only.");
       return 2;
     }
     file = /^FILE=(.+)$/m.exec(r.stdout ?? "")?.[1]?.trim() ?? null;

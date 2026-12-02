@@ -24,6 +24,7 @@
     "health": "tsx scripts/health-data.ts",
     "galaxus:audit:daily": "tsx scripts/galaxus-portal-daily.ts",
     "galaxus:audit:import": "tsx scripts/galaxus-portal-report-import.ts",
+    "galaxus:portal:cookie": "tsx scripts/galaxus-portal-cookie-from-chrome.ts",
     "galaxus:portal:download": "tsx scripts/galaxus-portal-download.ts"
   },
   "prisma": {

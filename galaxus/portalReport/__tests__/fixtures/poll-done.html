@@ -1,0 +1,33 @@
+<div style="display: contents" id="InteractiveDownloadButton"><div><script nonce="00000000-0000-0000-0000-000000000000" id="s-66e23c3b41834944804ad1706a05ef5e" type="module">import setup from "https://static.example/InteractiveErpInputAutoc"; setup("");</script>
+    <script nonce="00000000-0000-0000-0000-000000000000" id="s-ffe55f851e6f4afbb8ff9e07f34a4f60" type="module">import setup from "https://static.example/InteractiveErpInputDateT"; setup("");</script>
+    <script nonce="00000000-0000-0000-0000-000000000000" id="s-2fe50e031e6f42178a469e31c327779f" type="module">import setup from "https://static.example/InteractiveErpInputMulti"; setup("");</script>
+    <script nonce="00000000-0000-0000-0000-000000000000" id="s-85fa2b807e9e4e7a8edd448b668e149a" type="module">import setup from "https://static.example/InteractiveErpMultiSelec"; setup("");</script></div><div class="download-button-container" b-rvdi673ui5 razor-isolated ><button class="download-button" type="button" stl-name="InteractiveDownloadButton.DownloadReportButton" b-00faea6437 razor-isolated ><span class="" b-00e9213be8 razor-isolated ><span class="icon save black allow-hover allow-disable" b-00e9213be8 razor-isolated ></span></span><script nonce="00000000-0000-0000-0000-000000000000">
+                $(document).ready(async () => {
+                const url =
+                "/ui/ProviderOfferIntegration/IssuesOverview/DownloadDeferredReport?filePath=CatalogueItemIssues%2F1234567%2F2026.12.02.115057_AssortmentErrors.xlsx";
+                const response = await fetch(url);
+                if (!response.ok)
+                throw new Error('PartnerPortal_Error downloading report!');
+
+                const disposition = response.headers.get('Content-Disposition') ?? '';
+                const fileName = disposition.split(';')
+                .map(part => part.trim())
+                .find(part =>
+                part.toLowerCase().startsWith('filename='))?.split('=').slice(1).join('=').replace(/^"(.*)"$/, '$1')
+                ?? 'download.xlsx';
+
+                const blob = await response.blob();
+                const link = document.createElement('a');
+                link.href = URL.createObjectURL(blob);
+                link.download = fileName;
+                document.body.appendChild(link);
+                link.click();
+                URL.revokeObjectURL(link.href);
+                link.remove();
+                });
+            </script>
+            <span class="link-text" b-rvdi673ui5 razor-isolated >Download Error Report</span></button><span class="info-message" b-rvdi673ui5 razor-isolated >Report Is Ready For Download.</span></div><input type="hidden" stl-state name="__state.InteractiveDownloadButton.ExcelGenerated" value="true" /><input type="hidden" stl-state name="__state.InteractiveDownloadButton.ExcelGenerationFailed" value="false" /><input type="hidden" stl-state name="__state.InteractiveDownloadButton.ExcelGenerationInProgress" value="false" /><input type="hidden" stl-state name="__state.InteractiveDownloadButton.PollAttempts" value="17" /><input type="hidden" stl-state name="__state.InteractiveDownloadButton.JobNotFoundAttempts" value="0" /><input type="hidden" stl-state name="__state.InteractiveDownloadButton.ResultUrl" value="SANITIZED" /><input type="hidden" stl-state name="__state.InteractiveDownloadButton.CorrelationId" value="%22CORRELATION%22" />
+
+    <script src="https://static.example/notify-view-loaded.823a8" defer id="97f428b5553848bfb8c20eecdd2c98d0" nonce="00000000-0000-0000-0000-000000000000"></script></div>
+
+<div hx-swap-oob="beforeend:#gd-toast-container" b-go72696cla razor-isolated ></div>
