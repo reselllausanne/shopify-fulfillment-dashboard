@@ -239,7 +239,7 @@ export default function ReceivingPage() {
   const { siteId, readOnly } = useWarehouse();
   const [creating, setCreating] = useState(false);
   const open = useLoad<BatchRow[]>(() => whGet<BatchRow[]>("batches", { siteId, status: "OPEN,PAUSED" }), [siteId], { enabled: Boolean(siteId), intervalMs: 30_000 });
-  const closed = useLoad<BatchRow[]>(() => whGet<BatchRow[]>("batches", { siteId, status: "CLOSED,CANCELLED", limit: 15 }), [siteId], { enabled: Boolean(siteId) });
+  const closed = useLoad<BatchRow[]>(() => whGet<BatchRow[]>("batches", { siteId, status: "CLOSED", limit: 15 }), [siteId], { enabled: Boolean(siteId) });
 
   return (
     <div className="space-y-4">
