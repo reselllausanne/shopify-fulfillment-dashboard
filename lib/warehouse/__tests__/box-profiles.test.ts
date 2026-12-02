@@ -182,8 +182,8 @@ describe("W-50 — wording", () => {
   it("backlog message is an actionable sentence, silent when nothing is stuck", () => {
     expect(backlogMessage({ profile: "SMALL", noRoom: 0, levels: 0, otherFormatFree: 5 })).toBeNull();
     expect(backlogMessage({ profile: "SMALL", noRoom: 7, levels: 0, otherFormatFree: 0 })).toBe(
-      "Aucun niveau « Petite boîte » avec de la place : 7 boîtes en attente — réglez un niveau en « Petite boîte » ou créez une zone."
+      "Plus aucune place libre sur le site : 7 boîtes « Petite boîte » en attente — libérez un niveau (vente, « Libérer ») ou créez une zone. Un niveau qui paraît plein se marque « Plein » à la main."
     );
-    expect(backlogMessage({ profile: "LARGE", noRoom: 1, levels: 2, otherFormatFree: 3 })).toContain("Aucun niveau « Grande boîte » avec de la place : 1 boîte en attente — libérez une place");
+    expect(backlogMessage({ profile: "LARGE", noRoom: 1, levels: 2, otherFormatFree: 3 })).toContain("Plus aucune place libre sur le site : 1 boîte « Grande boîte » en attente");
   });
 });

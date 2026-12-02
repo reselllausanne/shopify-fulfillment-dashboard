@@ -9,7 +9,7 @@ import { errorMessage, newOpKey, whGet, whPost } from "../../_lib/api";
 import { useWarehouse } from "../../_lib/context";
 import { PRESENCE, QC, SALE, fmtDateTime, fmtFactor, fmtMoney, itemTitle, shortRefOf } from "../../_lib/format";
 import { useLoad } from "../../_lib/hooks";
-import { DepositorCodeEditor } from "../../_components/DepositorCode";
+import { DepositorCodeBadge } from "../../_components/DepositorCode";
 import { agreementSummary, type WarehousePartnerRow } from "../../_lib/partners";
 import { Btn, Card, Chip, EmptyState, ErrorNote, Field, KpiTile, Loading, Modal, Notice, Segmented, Tabs, Td, Th, inputCls, rowCls, tableCls, theadCls } from "../../_components/ui";
 
@@ -800,7 +800,7 @@ export default function PartnerPage() {
           <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">{partner.name}</h1>
           <span className="font-mono text-sm text-slate-500">{partner.key}</span>
           {!partner.active ? <Chip>Inactif</Chip> : null}
-          <DepositorCodeEditor partnerId={partner.id} code={partner.depositorCode} canEdit={canEdit} onSaved={refresh} />
+          <DepositorCodeBadge code={partner.depositorCode} />
           {active?.pricingBasisIs === "UNCONFIRMED" ? <Chip tone="amber">Base de prix à confirmer</Chip> : null}
           {!isAdmin ? <Chip>Lecture seule</Chip> : null}
         </div>

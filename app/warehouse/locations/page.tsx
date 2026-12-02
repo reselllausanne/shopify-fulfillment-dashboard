@@ -262,7 +262,7 @@ function LocationDrawer({ id, onClose, onChanged }: { id: string | null; onClose
 
               {loc.kind === "LEVEL" ? (
                 <>
-                  <h3 className="mt-4 text-sm font-semibold text-slate-900 dark:text-slate-100">Format de boîte accepté</h3>
+                  <h3 className="mt-4 text-sm font-semibold text-slate-900 dark:text-slate-100">Format de boîte (indication)</h3>
                   <div className="mt-2 flex flex-wrap gap-2">
                     {LEVEL_PROFILES.map((value) => (
                       <Btn
@@ -277,7 +277,7 @@ function LocationDrawer({ id, onClose, onChanged }: { id: string | null; onClose
                       </Btn>
                     ))}
                   </div>
-                  <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">Seules les boîtes de ce format y sont proposées (Tous formats = tout). Une boîte d'un autre format n'y est rangée qu'après confirmation explicite au rangement.</p>
+                  <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">Indication seulement : toutes les boîtes y sont proposées, quel que soit leur format. Ça sert à regrouper les boîtes semblables d'un coup d'œil. Un niveau qui paraît plein se marque « Plein » à la main.</p>
                 </>
               ) : null}
 
@@ -824,7 +824,7 @@ function FormatModal({ open, levels, onClose, onDone }: { open: boolean; levels:
           ))}
         </div>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          Grande = pointure 46 et plus, Yeezy, bottes · Petite = Birkenstock, enfants · Autre = hors chaussures (Pokémon, cartes). Seules les boîtes de ce format sont proposées sur ces niveaux (Tous formats = toutes). Les places déjà réservées pour une autre boîte sont rendues et reproposées ailleurs. Les paires déjà rangées ne bougent pas.
+          Grande = pointure 46 et plus, Yeezy, bottes · Petite = Birkenstock, enfants · Autre = hors chaussures (Pokémon, cartes). Indication seulement : toutes les boîtes restent proposées sur ces niveaux, quel que soit leur format. Les paires déjà rangées ne bougent pas.
         </p>
         {withPairs.length > 0 ? <Notice tone="amber">{plural(withPairs.length, "niveau contient", "niveaux contiennent")} déjà des paires d'un autre format : elles restent en place.</Notice> : null}
         {error ? <Notice tone="red">{error}</Notice> : null}

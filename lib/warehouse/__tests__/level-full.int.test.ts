@@ -200,7 +200,7 @@ d("W-49 — « Pas de place ici »", () => {
     expect((await units.getUnitSummary(w.db, p.unitId)).currentLocationId).toBe(w.cart.id);
   });
 
-  it("a big box is proposed levels that take its format first (never a STANDARD-only level)", async () => {
+  it("a big box is proposed the first free level (W-53: the format never decides the place)", async () => {
     const w = await makeWorld({ levelsPerRack: 3, capacity: 5 });
     const [std, large, any] = w.levels.map((l) => l.id);
     await locations.updateLocation(w.db, large, { sizeProfile: "LARGE" });
@@ -209,9 +209,9 @@ d("W-49 — « Pas de place ici »", () => {
     const batch = await makeReceivingBatch(w);
     const r = await (await import("../batches")).receiveUnit(w.db, { opKey: op("rcv"), batchId: batch.id, itemId: item.id, condition: "NEW", boxProfile: "LARGE" }, w.ctx);
     const first = await proposedFor(w, batch.id, r.unit.id);
-    expect(first).toBe(large);
+    expect(first).toBe(std);
     const nor = await putaway.noRoomHere(w.db, { opKey: op("nor"), unitId: r.unit.id }, w.ctx);
-    expect(nor.proposedLocationId).toBe(any);
+    expect(nor.proposedLocationId).toBe(large);
     expect(nor.proposedLocationId).not.toBe(std);
   });
 });

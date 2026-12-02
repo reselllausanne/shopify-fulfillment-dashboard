@@ -803,21 +803,6 @@ export async function ensurePutawayTaskTx(
   return id;
 }
 
-/** A RESERVED task goes back to PENDING and its place is given back (the box format changed, the level no longer fits…). */
-export async function resetPutawayProposalTx(tx: WarehouseTx, unitId: string, holdReason: string): Promise<boolean> {
-  const rows = await tx.$queryRaw<{ id: string; proposedLocationId: string | null }[]>(Prisma.sql`
-    SELECT "id", "proposedLocationId" FROM "WarehousePutawayTask" WHERE "unitId" = ${unitId} AND "status" = 'RESERVED' FOR UPDATE`);
-  const t = rows[0];
-  if (!t) return false;
-  await tx.$executeRaw(Prisma.sql`
-    UPDATE "WarehousePutawayTask" SET "status" = 'PENDING', "proposedLocationId" = NULL, "reservedAt" = NULL, "reservationExpiresAt" = NULL,
-      "holdReason" = ${holdReason}, "updatedAt" = now() WHERE "id" = ${t.id}`);
-  if (t.proposedLocationId) {
-    await tx.$executeRaw(Prisma.sql`UPDATE "WarehouseLocation" SET "reservedCount" = GREATEST("reservedCount" - 1, 0), "updatedAt" = now() WHERE "id" = ${t.proposedLocationId}`);
-  }
-  return true;
-}
-
 /**
  * Cancel the active putaway task of a unit (if any) and give its reserved place back.
  * Used whenever the pair leaves the putaway flow (relocated by hand, missing, quarantine, out).
@@ -1106,9 +1091,8 @@ export async function setUnitCondition(
       input.opKey
     );
     if (explicitProfile && boxProfile !== unit.boxProfile) {
-      // W-50: set by hand = never rewritten by a rule; a place reserved on a level of the old format is given back.
+      // W-50 / W-53: set by hand = never rewritten by a rule. The reserved place stays: the format never decides it.
       await tx.$executeRaw(Prisma.sql`UPDATE "WarehouseUnit" SET "boxProfileSource" = 'MANUAL' WHERE "id" = ${unit.id}`);
-      await resetPutawayProposalTx(tx, unit.id, "FORMAT_CHANGED");
     }
     return done(tx, unit.id);
   });
@@ -1198,8 +1182,8 @@ export async function correctUnitItem(
       input.opKey
     );
     if (reformat && nextProfile !== unit.boxProfile) {
+      // W-53: the label changes, the reserved place stays.
       await tx.$executeRaw(Prisma.sql`UPDATE "WarehouseUnit" SET "boxProfileSource" = ${reformat.source} WHERE "id" = ${unit.id}`);
-      await resetPutawayProposalTx(tx, unit.id, "FORMAT_CHANGED");
     }
     return done(tx, unit.id);
   });

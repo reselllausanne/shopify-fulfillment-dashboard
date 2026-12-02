@@ -449,35 +449,12 @@ export async function updateLocation(
         "shortCode" = ${patch.shortCode?.trim() || current.shortCode},
         "updatedAt" = now()
       WHERE "id" = ${locationId}`);
-    if (sizeProfile !== current.sizeProfile) await releaseMismatchedReservationsTx(tx, [locationId]);
+    // W-53: the format is a label, not a filter, so changing it releases nothing.
   });
   return getLocation(db, locationId);
 }
 
-/**
- * W-50: a level changed format — the places reserved on it for boxes of another format go back to PENDING (they are
- * proposed again, on a level that fits). Boxes already on the shelf stay where they are.
- */
-async function releaseMismatchedReservationsTx(tx: WarehouseTx, locationIds: string[]): Promise<number> {
-  if (locationIds.length === 0) return 0;
-  const released = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
-    UPDATE "WarehousePutawayTask" t
-    SET "status" = 'PENDING', "proposedLocationId" = NULL, "reservedAt" = NULL, "reservationExpiresAt" = NULL,
-        "holdReason" = 'FORMAT_CHANGED', "updatedAt" = now()
-    FROM "WarehouseUnit" u, "WarehouseLocation" l
-    WHERE u."id" = t."unitId" AND l."id" = t."proposedLocationId" AND t."status" = 'RESERVED'
-      AND t."proposedLocationId" IN (${Prisma.join(locationIds)}) AND l."sizeProfile" <> 'ANY' AND l."sizeProfile" <> u."boxProfile"
-    RETURNING t."id"`);
-  if (released.length > 0) {
-    // Recount from the tasks that really still hold a place (RETURNING shows the new, empty, value).
-    await tx.$executeRaw(Prisma.sql`
-      UPDATE "WarehouseLocation" l SET "reservedCount" = (SELECT count(*) FROM "WarehousePutawayTask" t WHERE t."proposedLocationId" = l."id" AND t."status" = 'RESERVED'), "updatedAt" = now()
-      WHERE l."id" IN (${Prisma.join(locationIds)})`);
-  }
-  return released.length;
-}
-
-/** Set the accepted box format of several levels at once (bulk action of the Emplacements list). All-or-nothing. */
+/** Set the box-format hint of several levels at once (bulk action of the Emplacements list). All-or-nothing. W-53: a hint only, it releases no reserved place. */
 export async function setLevelsProfile(db: WarehouseDb, input: { ids: string[]; sizeProfile: string }): Promise<{ updated: number; releasedReservations: number }> {
   assertWritesEnabled();
   const ids = [...new Set((input.ids ?? []).map(String))];
@@ -488,8 +465,7 @@ export async function setLevelsProfile(db: WarehouseDb, input: { ids: string[]; 
     const n = await tx.$executeRaw(Prisma.sql`
       UPDATE "WarehouseLocation" SET "sizeProfile" = ${profile}, "updatedAt" = now()
       WHERE "id" IN (${Prisma.join(ids)}) AND "kind" = 'LEVEL' AND "status" <> 'RETIRED'`);
-    const releasedReservations = await releaseMismatchedReservationsTx(tx, ids);
-    return { updated: Number(n), releasedReservations };
+    return { updated: Number(n), releasedReservations: 0 };
   });
 }
 

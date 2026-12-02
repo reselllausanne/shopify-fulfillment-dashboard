@@ -102,7 +102,6 @@ d("staff API — access rules", () => {
       staff("printers", { method: "POST", cookie: logisticsCookie, body: {} }),
       staff("operators", { method: "POST", cookie: logisticsCookie, body: { name: "x" } }),
       staff(`partners/${w.partner.id}/agreements`, { method: "POST", cookie: logisticsCookie, body: { saleAllowed: true } }),
-      staff(`partners/${w.partner.id}/code`, { method: "POST", cookie: logisticsCookie, body: { opKey: op("code"), code: "ZZZ" } }),
       staff("prices/unit", { method: "POST", cookie: logisticsCookie, body: {} }),
       staff("journal/reconcile", { method: "POST", cookie: logisticsCookie, body: {} }),
     ];
@@ -112,32 +111,20 @@ d("staff API — access rules", () => {
     }
   });
 
-  it("W-52 depositor code over HTTP: listed with the partner, suggested, set by the admin, refused when taken", async () => {
+  it("W-52 depositor code over HTTP: listed with the partner, assigned once automatically, no edit route", async () => {
     const mine = await makePartner(w.db, "Code HTTP");
-    const other = await makePartner(w.db, "Code HTTP 2");
     // not a throw-away harness key: the harness releases the codes of those at the end of each file
-    for (const p of [mine, other]) await w.db.$executeRaw`UPDATE "Partner" SET "key" = ${`DC~${p.id}`} WHERE "id" = ${p.id}`;
-    const info = await staff(`partners/${mine.id}/code`, { cookie: logisticsCookie });
-    expect(info.status).toBe(200);
-    expect(info.json.data.suggestion).toMatch(/^[A-Z]{3}$/);
-    expect(info.json.data.reserved).toEqual(expect.arrayContaining(["STX", "NER"]));
-    let free = "";
-    for (let i = 0; i < 200 && !free; i += 1) {
-      const c = `Q${String.fromCharCode(65 + Math.floor(Math.random() * 26))}${String.fromCharCode(65 + Math.floor(Math.random() * 26))}`;
-      const rows = await w.db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM "WarehouseDepositorCode" WHERE "code" = ${c}`;
-      if (rows[0].n === 0) free = c;
-    }
-    const set = await staff(`partners/${mine.id}/code`, { method: "POST", cookie: adminCookie, body: { opKey: op("code"), code: free.toLowerCase() } });
-    expect(set.status).toBe(200);
-    expect(set.json.data.code).toBe(free);
+    await w.db.$executeRaw`UPDATE "Partner" SET "key" = ${`DC~${mine.id}`} WHERE "id" = ${mine.id}`;
+    const before = await staff("partners", { cookie: logisticsCookie });
+    expect(before.json.data.find((p: any) => p.id === mine.id).depositorCode).toBeNull();
+    // the code route no longer exists: a code is fixed once, at the first label, never edited
+    const gone = await staff(`partners/${mine.id}/code`, { method: "POST", cookie: adminCookie, body: { opKey: op("code"), code: "ZZZ" } });
+    expect(gone.status).toBe(404);
+    const depositorCodes = await import("../depositorCodes");
+    const code = await depositorCodes.ensureDepositorCode(w.db, mine.id);
+    expect(code).toMatch(/^[A-Z]{3}$/);
     const list = await staff("partners", { cookie: logisticsCookie });
-    expect(list.json.data.find((p: any) => p.id === mine.id).depositorCode).toBe(free);
-    const dup = await staff(`partners/${other.id}/code`, { method: "POST", cookie: adminCookie, body: { opKey: op("code"), code: free } });
-    expect(dup.status).toBe(409);
-    expect(dup.json.error.message).toMatch(/Code HTTP/);
-    const bad = await staff(`partners/${other.id}/code`, { method: "POST", cookie: adminCookie, body: { opKey: op("code"), code: "T0N" } });
-    expect(bad.status).toBe(400);
-    expect(bad.json.error.message).toMatch(/3 lettres/);
+    expect(list.json.data.find((p: any) => p.id === mine.id).depositorCode).toBe(code);
   });
 
   it("'Tous formats' on levels (bulk, admin only) works over HTTP and the label of the level keeps its address", async () => {
@@ -602,12 +589,9 @@ d("staff API — access rules", () => {
     expect(confirmed.json.data.item.status).toBe("ACTIVE");
 
     await locations.updateLocation(world.db, world.levels[0].id, { sizeProfile: "STANDARD" });
-    const put = (extra: Record<string, unknown>) =>
-      staff("putaway/confirm", { method: "POST", cookie: logisticsCookie, body: { opKey: op("put"), unitId: unit.id, locationId: world.levels[0].id, acceptMismatch: true, ...extra } });
-    const mismatch = await put({});
-    expect(mismatch.status).toBe(409);
-    expect(mismatch.json.error).toMatchObject({ code: "SIZE_PROFILE_MISMATCH", details: { confirm: "acceptProfileMismatch" } });
-    expect((await put({ acceptProfileMismatch: true })).status).toBe(200);
+    // W-53: a large box on a standard level is placed directly, the format never asks for a confirmation.
+    const put = await staff("putaway/confirm", { method: "POST", cookie: logisticsCookie, body: { opKey: op("put"), unitId: unit.id, locationId: world.levels[0].id, acceptMismatch: true } });
+    expect(put.status).toBe(200);
 
     const dup = await staff(`units/${unit.id}/duplicate-label`, { method: "POST", cookie: logisticsCookie, body: { opKey: op("dup"), note: "Vu sur deux boîtes" } });
     expect(dup.status).toBe(200);

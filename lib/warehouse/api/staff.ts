@@ -5,7 +5,6 @@ import * as heal from "../heal";
 import * as inbound from "../inbound";
 import { isWarehouseWritesEnabled, warehouseFlagsSnapshot } from "../config";
 import { WarehouseError, invalid } from "../errors";
-import * as depositorCodes from "../depositorCodes";
 import * as exceptions from "../exceptions";
 import * as imports from "../imports";
 import * as items from "../items";
@@ -694,7 +693,6 @@ const routes: StaffRoute[] = [
           cartLocationId: str(c.body.cartLocationId) ?? null,
           fromLocationId: str(c.body.fromLocationId) ?? null,
           unitIds: list(c.body.unitIds),
-          sizeProfile: str(c.body.sizeProfile),
           limit: int(c.body.limit),
         },
         c.ctx
@@ -727,7 +725,7 @@ const routes: StaffRoute[] = [
     handler: (c) =>
       putaway.noRoomHere(
         c.db,
-        { opKey: reqStr(c.body.opKey, "opKey"), unitId: reqStr(c.body.unitId, "Paire"), locationId: str(c.body.locationId) ?? null, reason: str(c.body.reason) ?? null, sizeProfile: str(c.body.sizeProfile) },
+        { opKey: reqStr(c.body.opKey, "opKey"), unitId: reqStr(c.body.unitId, "Paire"), locationId: str(c.body.locationId) ?? null, reason: str(c.body.reason) ?? null },
         c.ctx
       ),
   },
@@ -736,7 +734,7 @@ const routes: StaffRoute[] = [
     path: "putaway/reassign",
     operator: true,
     handler: (c) =>
-      putaway.reassignPutaway(c.db, { opKey: reqStr(c.body.opKey, "opKey"), unitId: reqStr(c.body.unitId, "Paire"), reason: reqStr(c.body.reason, "Motif"), sizeProfile: str(c.body.sizeProfile) }, c.ctx),
+      putaway.reassignPutaway(c.db, { opKey: reqStr(c.body.opKey, "opKey"), unitId: reqStr(c.body.unitId, "Paire"), reason: reqStr(c.body.reason, "Motif") }, c.ctx),
   },
   {
     method: "POST",
@@ -1024,18 +1022,6 @@ const routes: StaffRoute[] = [
 
   // ---- partners, agreements, prices, requests ----
   { method: "GET", path: "partners", handler: (c) => listWarehousePartners(c) },
-  { method: "GET", path: "partners/:id/code", handler: (c) => depositorCodes.getDepositorCodeInfo(c.db, c.params.id) },
-  {
-    method: "POST",
-    path: "partners/:id/code",
-    admin: true,
-    handler: (c) =>
-      depositorCodes.setDepositorCode(
-        c.db,
-        { opKey: reqStr(c.body.opKey, "Clé d'action"), partnerId: c.params.id, code: reqStr(c.body.code, "Code déposant"), confirmRelabel: bool(c.body.confirmRelabel) },
-        c.ctx
-      ),
-  },
   { method: "GET", path: "partners/:id/agreements", handler: (c) => pricing.listAgreements(c.db, c.params.id) },
   {
     method: "POST",

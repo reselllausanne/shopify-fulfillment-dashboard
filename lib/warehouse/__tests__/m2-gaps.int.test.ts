@@ -369,7 +369,7 @@ d("M2 — stock-take (A03, A08, A09, A28, A32, C49)", () => {
 });
 
 d("M2 — putaway (A35, A36, A37)", () => {
-  it("A37: a box that does not fit the level's format needs an explicit confirmation, which is kept in the movement", async () => {
+  it("A37 (W-53): the box format never blocks a placement, and a bad format value is still refused", async () => {
     const w = await makeWorld();
     const item = await makeItem(w.db);
     const batch = await makeReceivingBatch(w);
@@ -381,22 +381,16 @@ d("M2 — putaway (A35, A36, A37)", () => {
 
     const small = await locations.updateLocation(w.db, w.levels[0].id, { sizeProfile: "STANDARD" });
     expect(small.sizeProfile).toBe("STANDARD");
-    const refused = await expectCode(
-      putaway.confirmPutaway(w.db, { opKey: op("put"), unitId: large.unit.id, locationId: small.id, acceptMismatch: true }, w.ctx),
-      "SIZE_PROFILE_MISMATCH"
-    );
-    expect(refused.details).toMatchObject({ confirm: "acceptProfileMismatch", levelProfile: "STANDARD", boxProfile: "LARGE" });
-    expect((await units.getUnitSummary(w.db, large.unit.id)).currentLocationId).toBe(w.cart.id);
-
-    const forced = await putaway.confirmPutaway(w.db, { opKey: op("put"), unitId: large.unit.id, locationId: small.id, acceptMismatch: true, acceptProfileMismatch: true }, w.ctx);
-    expect(forced.result).toBe("MOVED");
+    // A large box on a standard level: no question, no mismatch recorded.
+    const placed = await putaway.confirmPutaway(w.db, { opKey: op("put"), unitId: large.unit.id, locationId: small.id, acceptMismatch: true }, w.ctx);
+    expect(placed.result).toBe("MOVED");
     const mv = await w.db.$queryRawUnsafe<{ changes: any }[]>(`SELECT "changes" FROM "WarehouseMovement" WHERE "unitId" = $1 ORDER BY "seq" DESC LIMIT 1`, large.unit.id);
-    expect(JSON.stringify(mv[0].changes)).toContain("profileMismatch");
-    // A matching box goes in without any question; relocation applies the same rule.
+    expect(mv[0].changes ?? null).toBeNull();
     const ok = await putaway.confirmPutaway(w.db, { opKey: op("put"), unitId: standard.unit.id, locationId: small.id, acceptMismatch: true }, w.ctx);
     expect(ok.result).toBe("MOVED");
     await locations.updateLocation(w.db, w.levels[1].id, { sizeProfile: "LARGE" });
-    await expectCode(putaway.relocateUnit(w.db, { opKey: op("rel"), unitId: standard.unit.id, toLocationId: w.levels[1].id, reason: "Réorganisation" }, w.ctx), "SIZE_PROFILE_MISMATCH");
+    const moved = await putaway.relocateUnit(w.db, { opKey: op("rel"), unitId: standard.unit.id, toLocationId: w.levels[1].id, reason: "Réorganisation" }, w.ctx);
+    expect(moved.result).toBe("MOVED");
   });
 
   it("A36: a level reported full on the spot gives its reservations back and is no longer proposed", async () => {

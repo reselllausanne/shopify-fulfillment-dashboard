@@ -1,18 +1,16 @@
 import { Prisma } from "@prisma/client";
 import { ownDepositorCode } from "./config";
-import type { WarehouseConn, WarehouseDb } from "./db";
-import { WarehouseError, conflict, invalid, isUniqueViolation, notFound } from "./errors";
-import { runOperation, type OperationResult } from "./operations";
-import type { ActorContext } from "./types";
+import type { WarehouseConn } from "./db";
+import { WarehouseError, notFound } from "./errors";
 
 /**
  * W-52 — 3-letter depositor code printed discreetly on every pair label, so a pair is recognised by its owner at a glance.
  *
  * - A partner has one code (table `WarehouseDepositorCode`, unique across all partners, active or not: a reprint of an
- *   old label never shows a code that now belongs to someone else). Admin-editable with a uniqueness check.
+ *   old label never shows a code that now belongs to someone else). Assigned ONCE, automatically, the first time it is
+ *   needed (label or screen), with the same deterministic rule as the migration backfill (`suggestDepositorCode`).
+ *   There is no screen to change it: a code printed on stocked pairs must never move.
  * - The shop's own pairs (ownerKind OWN) use `ownDepositorCode()` (default STX). Pairs of unknown owner print no code.
- * - Codes without a row are assigned on first use (label or screen) with the same deterministic rule as the migration
- *   backfill (`suggestDepositorCode`).
  * Pure helpers on top, database on the bottom. The QR content never changes.
  */
 
@@ -151,67 +149,3 @@ export async function resolveOwnerCode(conn: WarehouseConn, owner: { ownerKind: 
   return null;
 }
 
-export type DepositorCodeInfo = { partnerId: string; code: string | null; suggestion: string | null; ownCode: string; reserved: string[]; pairsHeld: number };
-
-/** For the staff editor: current code (null = not assigned yet), the suggestion that would be assigned, the reserved codes. */
-export async function getDepositorCodeInfo(conn: WarehouseConn, partnerId: string): Promise<DepositorCodeInfo> {
-  const partner = await loadPartner(conn, partnerId);
-  const code = await getDepositorCode(conn, partnerId);
-  const held = await conn.$queryRaw<{ n: number }[]>(Prisma.sql`
-    SELECT count(*)::int AS n FROM "WarehouseUnit" WHERE "ownerPartnerId" = ${partnerId} AND "ownerKind" = 'PARTNER' AND "presence" <> 'OUT'`);
-  return {
-    partnerId,
-    code,
-    suggestion: await suggestFree(conn, partner, partnerId),
-    ownCode: ownDepositorCode(),
-    reserved: reservedDepositorCodes(),
-    pairsHeld: held[0]?.n ?? 0,
-  };
-}
-
-export type SetDepositorCodeInput = { opKey: string; partnerId: string; code: string; confirmRelabel?: boolean };
-
-/**
- * Admin sets / changes the code. Refused: bad format, reserved code, code of another partner (named). Changing a code that
- * pairs in stock already carry on their printed label needs `confirmRelabel` (those labels must be reprinted).
- */
-export async function setDepositorCode(
-  db: WarehouseDb,
-  input: SetDepositorCodeInput,
-  ctx: ActorContext
-): Promise<OperationResult<{ partnerId: string; code: string; previous: string | null; pairsToReprint: number }>> {
-  if (ctx.role !== "admin" && ctx.role !== "system") throw new WarehouseError("FORBIDDEN", "Code déposant : réservé au gestionnaire.", 403);
-  const checked = normalizeDepositorCode(input.code);
-  if (!checked.ok) throw invalid(checked.message);
-  const code = checked.code;
-  if (reservedDepositorCodes().includes(code)) {
-    throw invalid(`Le code ${code} est réservé (stock propre ou fournisseur) : choisir un autre code.`, { code });
-  }
-  return runOperation(db, { opKey: input.opKey, kind: "DEPOSITOR_CODE_SET", request: { partnerId: input.partnerId, code, confirmRelabel: Boolean(input.confirmRelabel) }, ctx }, async (tx) => {
-    await loadPartner(tx, input.partnerId);
-    const other = await tx.$queryRaw<{ name: string }[]>(Prisma.sql`
-      SELECT p."name" FROM "WarehouseDepositorCode" w JOIN "Partner" p ON p."id" = w."partnerId"
-      WHERE w."code" = ${code} AND w."partnerId" <> ${input.partnerId}`);
-    if (other[0]) throw conflict("CONFLICT", `Le code ${code} est déjà celui de ${other[0].name} : un code ne sert qu'à un déposant.`, { code, owner: other[0].name });
-    const previous = await getDepositorCode(tx, input.partnerId);
-    const held = await tx.$queryRaw<{ n: number }[]>(Prisma.sql`
-      SELECT count(*)::int AS n FROM "WarehouseUnit" WHERE "ownerPartnerId" = ${input.partnerId} AND "ownerKind" = 'PARTNER' AND "presence" <> 'OUT'`);
-    const pairsToReprint = previous && previous !== code ? (held[0]?.n ?? 0) : 0;
-    if (pairsToReprint > 0 && !input.confirmRelabel) {
-      throw conflict(
-        "CONFIRMATION_REQUIRED",
-        `${pairsToReprint} paire${pairsToReprint > 1 ? "s" : ""} en stock porte${pairsToReprint > 1 ? "nt" : ""} déjà le code ${previous} sur son étiquette : confirmer le changement, puis réimprimer.`,
-        { previous, code, pairsToReprint }
-      );
-    }
-    try {
-      await tx.$executeRaw(Prisma.sql`
-        INSERT INTO "WarehouseDepositorCode" ("partnerId", "code") VALUES (${input.partnerId}, ${code})
-        ON CONFLICT ("partnerId") DO UPDATE SET "code" = EXCLUDED."code", "updatedAt" = now()`);
-    } catch (err) {
-      if (isUniqueViolation(err)) throw conflict("CONFLICT", `Le code ${code} vient d'être pris : en choisir un autre.`, { code });
-      throw err;
-    }
-    return { partnerId: input.partnerId, code, previous, pairsToReprint };
-  });
-}

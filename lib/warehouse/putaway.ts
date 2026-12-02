@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
-import { boxProfileLabel } from "./boxProfiles";
 import { getPutawayBacklog, type PutawayBacklog } from "./boxRules";
 import { reservationTtlMinutes } from "./config";
 import { withTx, type WarehouseConn, type WarehouseDb, type WarehouseTx } from "./db";
@@ -55,19 +54,19 @@ type Slot = { id: string; code: string; shortCode: string };
 
 /**
  * Atomically reserve one place on the first usable level in walk order (same variant first, so
- * identical models end up together). Returns null when the site has no compatible free level.
+ * identical models end up together). The box format is NOT a filter (W-53): any box fits any level, the
+ * format is only shown to the operator. Returns null when the site has no free level.
  */
 async function reserveSlotTx(
   tx: WarehouseTx,
-  input: { siteId: string; itemId: string; sizeProfile: string; excludeLocationIds: string[] }
+  input: { siteId: string; itemId: string; excludeLocationIds: string[] }
 ): Promise<Slot | null> {
   const exclude = input.excludeLocationIds.length
     ? Prisma.sql`AND l."id" NOT IN (${Prisma.join(input.excludeLocationIds)})`
     : Prisma.empty;
   const free = Prisma.sql`
     l."siteId" = ${input.siteId} AND l."holdsUnits" = true AND l."status" = 'ACTIVE' AND l."kind" = 'LEVEL'
-    AND l."capacity" IS NOT NULL AND l."occupiedCount" + l."reservedCount" < l."capacity" AND l."manuallyFull" = false
-    AND l."sizeProfile" IN (${input.sizeProfile}, 'ANY') ${exclude}`;
+    AND l."capacity" IS NOT NULL AND l."occupiedCount" + l."reservedCount" < l."capacity" AND l."manuallyFull" = false ${exclude}`;
   const reserve = async (candidate: Prisma.Sql, skipLocked: boolean) =>
     tx.$queryRaw<Slot[]>(Prisma.sql`
       UPDATE "WarehouseLocation" SET "reservedCount" = "reservedCount" + 1, "updatedAt" = now()
@@ -100,12 +99,11 @@ async function reserveForTaskTx(
   tx: WarehouseTx,
   task: Pick<TaskRow, "id" | "siteId" | "unitId">,
   itemId: string,
-  opts: { sizeProfile?: string; excludeLocationIds?: string[] }
+  opts: { excludeLocationIds?: string[] }
 ): Promise<Slot | null> {
   const slot = await reserveSlotTx(tx, {
     siteId: task.siteId,
     itemId,
-    sizeProfile: (opts.sizeProfile ?? "STANDARD").toUpperCase(),
     excludeLocationIds: opts.excludeLocationIds ?? [],
   });
   if (!slot) {
@@ -252,7 +250,7 @@ export async function listPutawayQueue(
  */
 export async function proposeDestinations(
   db: WarehouseDb,
-  input: PutawayScope & { unitIds?: string[]; sizeProfile?: string; limit?: number },
+  input: PutawayScope & { unitIds?: string[]; limit?: number },
   _ctx: ActorContext
 ): Promise<{ reserved: number; noSlot: number; remainingPending: number }> {
   assertWritesEnabled();
@@ -265,22 +263,21 @@ export async function proposeDestinations(
     ORDER BY t."createdAt", t."id" LIMIT ${limit}`);
   let reserved = 0;
   let noSlot = 0;
-  // W-50: « no free level » is a verdict per FORMAT, not per queue: a box format without a place must not stop the
-  // other formats behind it (a large box with no level used to freeze every standard box queued after it).
-  const noRoomFor = new Set<string>();
+  // W-53: the box format is not a filter, so « no free level » is one verdict for the whole queue: the first box that
+  // finds nothing means the site is full, and the boxes behind it get the same answer without re-scanning every level.
+  let siteFull = false;
   for (const p of pending) {
     const slot = await withTx(db, async (tx) => {
       const unit = await lockUnitTx(tx, p.unitId);
       const task = await getActiveTaskTx(tx, p.unitId);
       if (!task || task.id !== p.id || task.status !== "PENDING") return "SKIP" as const;
       if (unit.presence !== "PRESENT" || unit.qcState === "QUARANTINE") return "SKIP" as const;
-      const profile = (input.sizeProfile ?? unit.boxProfile).toUpperCase();
-      if (noRoomFor.has(profile)) {
+      if (siteFull) {
         await tx.$executeRaw(Prisma.sql`UPDATE "WarehousePutawayTask" SET "holdReason" = 'NO_SLOT', "updatedAt" = now() WHERE "id" = ${task.id}`);
         return "NO_ROOM" as const;
       }
-      const got = await reserveForTaskTx(tx, task, unit.itemId, { sizeProfile: profile });
-      if (!got) noRoomFor.add(profile);
+      const got = await reserveForTaskTx(tx, task, unit.itemId, {});
+      if (!got) siteFull = true;
       return got;
     });
     if (slot === "SKIP") continue;
@@ -306,22 +303,10 @@ async function getLocTx(tx: WarehouseTx, locationId: string): Promise<LocRow> {
 }
 
 /**
- * A37 — a level takes the box formats of its profile (ANY takes all). Putting a big carton on a
- * small-box level is not forbidden (the shelf is what it is) but it is never silent: explicit
- * confirmation, recorded on the movement.
+ * W-53 — the box format never blocks a placement. Any box goes on any level; the format stays visible on the box and on
+ * the level so the operator can group them by eye, and « Plein » (manual) is how a level that looks full is closed.
+ * `acceptProfileMismatch` is kept on the input so older screens that still send it stay valid; it does nothing.
  */
-
-function assertBoxFits(unit: UnitRow, loc: LocRow, accepted: boolean | undefined): boolean {
-  if (loc.kind !== "LEVEL" || loc.sizeProfile === "ANY" || loc.sizeProfile === unit.boxProfile) return false;
-  if (!accepted) {
-    throw conflict(
-      "SIZE_PROFILE_MISMATCH",
-      `${loc.shortCode} est prévu pour le format « ${boxProfileLabel(loc.sizeProfile)} », cette boîte est au format « ${boxProfileLabel(unit.boxProfile)} ». Confirmer pour la ranger ici quand même.`,
-      { confirm: "acceptProfileMismatch", levelProfile: loc.sizeProfile, boxProfile: unit.boxProfile, locationCode: loc.code }
-    );
-  }
-  return true;
-}
 
 export type ConfirmPutawayResult = {
   result: "MOVED" | "ALREADY_THERE";
@@ -377,7 +362,6 @@ export async function confirmPutaway(
     if (unit.qcState === "QUARANTINE") {
       throw conflict("UNIT_STATE_CONFLICT", "Paire en quarantaine : elle ne se range pas en rayon avant décision.");
     }
-    const profileMismatch = assertBoxFits(unit, loc, input.acceptProfileMismatch);
 
     let consume = false;
     let deviated = false;
@@ -413,10 +397,7 @@ export async function confirmPutaway(
         taskId: task?.id ?? null,
         batchId: task?.batchId ?? null,
         note: input.note,
-        changes:
-          deviated || profileMismatch
-            ? { ...(deviated ? { deviatedFrom: task?.proposedLocationId } : {}), ...(profileMismatch ? { profileMismatch: { level: loc.sizeProfile, box: unit.boxProfile } } : {}) }
-            : null,
+        changes: deviated ? { deviatedFrom: task?.proposedLocationId } : null,
       },
       ctx,
       input.opKey
@@ -476,7 +457,6 @@ export async function relocateUnit(
     if (input.force && ctx.role !== "admin" && ctx.role !== "system") {
       throw new WarehouseError("FORBIDDEN", "Forcer une position pleine ou bloquée est réservé au gestionnaire.", 403);
     }
-    const profileMismatch = assertBoxFits(unit, loc, input.acceptProfileMismatch);
 
     const temporary = loc.kind === "RECEIVING" || loc.kind === "CART";
     let taskId: string | null = null;
@@ -497,10 +477,7 @@ export async function relocateUnit(
         type: found ? "FOUND" : "RELOCATE",
         reason: reason || null,
         note: input.note,
-        changes:
-          input.force || profileMismatch
-            ? { ...(input.force ? { forced: true, overCapacity } : {}), ...(profileMismatch ? { profileMismatch: { level: loc.sizeProfile, box: unit.boxProfile } } : {}) }
-            : null,
+        changes: input.force ? { forced: true, overCapacity } : null,
       },
       ctx,
       input.opKey
@@ -521,7 +498,7 @@ export async function relocateUnit(
  */
 export async function reassignPutaway(
   db: WarehouseDb,
-  input: { opKey: string; unitId: string; reason: string; sizeProfile?: string },
+  input: { opKey: string; unitId: string; reason: string },
   ctx: ActorContext
 ): Promise<OperationResult<{ unitId: string; proposedLocationCode: string | null; proposedLocationShortCode: string | null; noSlot: boolean }>> {
   const reason = String(input.reason ?? "").trim();
@@ -532,7 +509,7 @@ export async function reassignPutaway(
     if (!task) throw conflict("UNIT_STATE_CONFLICT", "Aucune tâche de rangement active pour cette paire.");
     const previous = task.proposedLocationId;
     await unreserveTaskTx(tx, task, reason.slice(0, 120));
-    const slot = await reserveForTaskTx(tx, task, unit.itemId, { sizeProfile: input.sizeProfile ?? unit.boxProfile, excludeLocationIds: previous ? [previous] : [] });
+    const slot = await reserveForTaskTx(tx, task, unit.itemId, { excludeLocationIds: previous ? [previous] : [] });
     return { unitId: unit.id, proposedLocationCode: slot?.code ?? null, proposedLocationShortCode: slot?.shortCode ?? null, noSlot: !slot };
   });
 }
@@ -618,7 +595,7 @@ export async function setLevelFull(
  */
 export async function noRoomHere(
   db: WarehouseDb,
-  input: { opKey: string; unitId: string; locationId?: string | null; reason?: string | null; sizeProfile?: string },
+  input: { opKey: string; unitId: string; locationId?: string | null; reason?: string | null },
   ctx: ActorContext
 ): Promise<
   OperationResult<{ unitId: string; fullLocationCode: string | null; proposedLocationId: string | null; proposedLocationCode: string | null; proposedLocationShortCode: string | null; noSlot: boolean }>
@@ -637,7 +614,7 @@ export async function noRoomHere(
       await unreserveTaskTx(tx, fresh, "NO_ROOM");
       fresh = (await getActiveTaskTx(tx, unit.id)) as TaskRow;
     }
-    const slot = await reserveForTaskTx(tx, fresh, unit.itemId, { sizeProfile: input.sizeProfile ?? unit.boxProfile, excludeLocationIds: [loc.id] });
+    const slot = await reserveForTaskTx(tx, fresh, unit.itemId, { excludeLocationIds: [loc.id] });
     return {
       unitId: unit.id,
       fullLocationCode: loc.shortCode,

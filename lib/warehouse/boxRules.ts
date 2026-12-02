@@ -263,8 +263,8 @@ export async function resolveBoxProfileForUnitTx(
 
 /**
  * After the rule table changed: re-evaluate the boxes still waiting for putaway whose format came
- * from a rule (never one the operator set by hand). A reserved place on a level that no longer fits goes back
- * to PENDING and is proposed again. Returns what changed.
+ * from a rule (never one the operator set by hand). W-53: the format is a label, so the reserved place stays.
+ * Returns what changed.
  */
 export async function reapplyBoxRules(db: WarehouseDb, input: { siteId: string }): Promise<{ checked: number; changed: number; samples: { unitId: string; from: string; to: string }[] }> {
   assertWritesEnabled();
@@ -289,16 +289,6 @@ export async function reapplyBoxRules(db: WarehouseDb, input: { siteId: string }
         SELECT "boxProfile", "boxProfileSource" FROM "WarehouseUnit" WHERE "id" = ${w.unitId} FOR UPDATE`);
       if (!cur[0] || cur[0].boxProfileSource === "MANUAL" || cur[0].boxProfile === r.profile) return;
       await tx.$executeRaw(Prisma.sql`UPDATE "WarehouseUnit" SET "boxProfile" = ${r.profile}, "boxProfileSource" = ${r.source}, "updatedAt" = now() WHERE "id" = ${w.unitId}`);
-      const t = await tx.$queryRaw<{ id: string; status: string; proposedLocationId: string | null }[]>(Prisma.sql`
-        SELECT "id", "status", "proposedLocationId" FROM "WarehousePutawayTask" WHERE "id" = ${w.taskId} AND "status" IN ('PENDING', 'RESERVED') FOR UPDATE`);
-      if (t[0]?.status === "RESERVED") {
-        await tx.$executeRaw(Prisma.sql`
-          UPDATE "WarehousePutawayTask" SET "status" = 'PENDING', "proposedLocationId" = NULL, "reservedAt" = NULL, "reservationExpiresAt" = NULL,
-            "holdReason" = 'FORMAT_CHANGED', "updatedAt" = now() WHERE "id" = ${t[0].id}`);
-        if (t[0].proposedLocationId) {
-          await tx.$executeRaw(Prisma.sql`UPDATE "WarehouseLocation" SET "reservedCount" = GREATEST("reservedCount" - 1, 0), "updatedAt" = now() WHERE "id" = ${t[0].proposedLocationId}`);
-        }
-      }
     });
     changed += 1;
     if (samples.length < 20) samples.push({ unitId: w.unitId, from: w.boxProfile, to: r.profile });
@@ -333,14 +323,15 @@ export type PutawayBacklog = {
   noRoomTotal: number;
 };
 
-/** Pure: build the message of one format (kept next to its figures so the screens never reword it). */
+/**
+ * Pure: build the message of one format (kept next to its figures so the screens never reword it).
+ * W-53: the format never blocks, so the only thing reported here is a site with no free place left.
+ */
 export function backlogMessage(row: Pick<FormatBacklogRow, "profile" | "noRoom" | "levels" | "otherFormatFree">): string | null {
   if (row.noRoom <= 0) return null;
   const name = boxProfileLabel(row.profile);
-  const boxes = `${row.noRoom} boîte${row.noRoom > 1 ? "s" : ""} en attente`;
-  const head = `Aucun niveau « ${name} » avec de la place`;
-  const tail = row.levels === 0 ? `réglez un niveau en « ${name} » ou créez une zone` : `libérez une place, réglez un autre niveau en « ${name} » ou créez une zone`;
-  return `${head} : ${boxes} — ${tail}.${row.otherFormatFree > 0 ? ` (${row.otherFormatFree} place(s) existent sur d'autres formats : rangement possible avec confirmation.)` : ""}`;
+  const boxes = `${row.noRoom} boîte${row.noRoom > 1 ? "s" : ""} « ${name} » en attente`;
+  return `Plus aucune place libre sur le site : ${boxes} — libérez un niveau (vente, « Libérer ») ou créez une zone. Un niveau qui paraît plein se marque « Plein » à la main.`;
 }
 
 /**
@@ -364,15 +355,13 @@ export async function getPutawayBacklog(conn: WarehouseConn, siteId: string): Pr
       WHERE l."siteId" = ${siteId} AND l."kind" = 'LEVEL' AND l."holdsUnits" = true AND l."status" = 'ACTIVE' AND l."capacity" IS NOT NULL
       GROUP BY l."sizeProfile"`),
   ]);
-  const lv = new Map(levels.map((l) => [l.profile, l]));
-  const any = lv.get("ANY");
+  // W-53: every active level takes every box, so the free places of the whole site count for each format.
+  const levelsCount = levels.reduce((n, l) => n + l.levels, 0);
+  const freePlaces = levels.reduce((n, l) => n + l.free, 0);
   const rows: FormatBacklogRow[] = [];
   for (const t of tasks) {
     if (!isBoxProfile(t.profile) || t.pending + t.reserved === 0) continue;
-    const own = lv.get(t.profile);
-    const levelsCount = (own?.levels ?? 0) + (any?.levels ?? 0);
-    const freePlaces = (own?.free ?? 0) + (any?.free ?? 0);
-    const otherFree = levels.filter((l) => l.profile !== t.profile && l.profile !== "ANY").reduce((n, l) => n + l.free, 0);
+    const otherFree = 0;
     const row: FormatBacklogRow = {
       profile: t.profile,
       label: boxProfileLabel(t.profile),

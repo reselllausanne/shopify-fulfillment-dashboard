@@ -253,15 +253,14 @@ d("pre-flight: 10 real-looking pairs through the staff API", () => {
     expect((await ok("scan?code=zzzz")).kind).not.toBe("UNIT");
   });
 
-  it("putaway all ten: proposals follow the format, confirm at the proposed level; a double scan changes nothing", async () => {
+  it("putaway all ten: every box gets a place whatever its format, confirm at the proposed level; a double scan changes nothing", async () => {
     await ok("putaway/propose", { method: "POST", body: { siteId: w.site.id, batchId } });
     const queue = await ok(`putaway?siteId=${w.site.id}&batchId=${batchId}&limit=500`);
     expect(queue.backlog.noRoomTotal).toBe(0);
-    const levelProfile = new Map(w.levels.map((l, i) => [l.id, ["STANDARD", "LARGE", "SMALL", "OTHER"][i]]));
     for (const r of received) {
       const task = queue.tasks.find((t: any) => t.unit.id === r.unitId);
+      // W-53: the format is a hint, so the proposal is any free level, not the level marked with the box's format.
       expect(task.proposedLocationId, r.spec.name).toBeTruthy();
-      expect(levelProfile.get(task.proposedLocationId), r.spec.name).toBe(r.expect);
       const first = await ok("putaway/confirm", { method: "POST", body: { opKey: op("put"), unitId: r.unitId, locationId: task.proposedLocationId } });
       expect(first.result).toBe("MOVED");
       // Same pair scanned again at the same level, new action key (the operator scans twice): nothing happens.
@@ -306,7 +305,7 @@ d("pre-flight: 10 real-looking pairs through the staff API", () => {
     expect(refused.body.error.code).toBe("UNIT_NOT_PRESENT");
   });
 
-  it("restock one: a shelved pair goes back to the cart, is put away again on a matching level", async () => {
+  it("restock one: a shelved pair goes back to the cart, is put away again on a free level", async () => {
     const back = received[4]; // Birkenstock, SMALL
     const rel = await ok(`units/${back.unitId}/relocate`, { method: "POST", body: { opKey: op("rel"), toLocationId: w.cart.id, reason: "Retour au chariot (test)" } });
     expect(rel.unit.currentLocationId).toBe(w.cart.id);
@@ -314,7 +313,8 @@ d("pre-flight: 10 real-looking pairs through the staff API", () => {
     await ok("putaway/propose", { method: "POST", body: { siteId: w.site.id, cartLocationId: w.cart.id } });
     const q = await ok(`putaway?siteId=${w.site.id}&cartLocationId=${w.cart.id}`);
     const task = q.tasks.find((t: any) => t.unit.id === back.unitId);
-    expect(task.proposedLocationId).toBe(w.levels[2].id);
+    // W-53: any free level, the SMALL mark on level 3 no longer decides.
+    expect(task.proposedLocationId).toBeTruthy();
     const done = await ok("putaway/confirm", { method: "POST", body: { opKey: op("put"), unitId: back.unitId, locationId: task.proposedLocationId } });
     expect(done.result).toBe("MOVED");
   });

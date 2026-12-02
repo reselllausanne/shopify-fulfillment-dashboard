@@ -17,16 +17,6 @@ const MIGRATION = readFileSync(path.resolve(__dirname, "../../../prisma/migratio
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const randomBase = () => Array.from({ length: 3 }, () => LETTERS[Math.floor(Math.random() * 26)]).join("");
 
-/** A code nobody holds yet (the database is shared with the other suites and keeps earlier runs): Q + 2 random letters, checked. */
-async function freshCode(): Promise<string> {
-  for (let i = 0; i < 200; i += 1) {
-    const code = `Q${randomBase().slice(0, 2)}`;
-    const rows = await testDb().$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM "WarehouseDepositorCode" WHERE "code" = ${code}`;
-    if (rows[0].n === 0) return code;
-  }
-  throw new Error("no free test code");
-}
-
 async function insertPartner(key: string, name: string): Promise<string> {
   const id = randomUUID();
   // The numeric tail keeps the key unique in the shared database and adds no letter to the code base.
@@ -145,7 +135,7 @@ d("W-52 depositor code — migration backfill (the migration file itself, in a s
   });
 });
 
-d("W-52 depositor code — assignment and admin edit", () => {
+d("W-52 depositor code — assignment (once, automatic, never edited)", () => {
   it("assigns a unique code on first use, concurrently, for partners with the same letters", async () => {
     const base = randomBase();
     const ids = await Promise.all([1, 2, 3, 4].map((i) => insertPartner(`${base}${i}`, `P${i}`)));
@@ -156,46 +146,25 @@ d("W-52 depositor code — assignment and admin edit", () => {
     expect(await depositorCodes.ensureDepositorCode(testDb(), ids[0])).toBe(codes[0]);
   });
 
-  it("admin sets a code: validated, uppercased, unique (other partner named), reserved refused, replay idempotent", async () => {
+  it("skips the reserved codes (own stock STX, supplier NER) and never hands one to a partner", async () => {
     const db = testDb();
-    const p1 = await ownPartner(db, "Tony test");
-    const p2 = await ownPartner(db, "Autre déposant");
-    const free = await freshCode();
-    const opKey = op("code");
-    const set = await depositorCodes.setDepositorCode(db, { opKey, partnerId: p1.id, code: free.toLowerCase() }, admin);
-    expect(set).toMatchObject({ code: free, previous: null, pairsToReprint: 0 });
-    expect(await codeOf(p1.id)).toBe(free);
-    const replay = await depositorCodes.setDepositorCode(db, { opKey, partnerId: p1.id, code: free.toLowerCase() }, admin);
-    expect(replay.replayed).toBe(true);
-
-    const dup = await expectCode(depositorCodes.setDepositorCode(db, { opKey: op("code"), partnerId: p2.id, code: free }, admin), "CONFLICT");
-    expect(dup.message).toMatch(/déjà celui de Tony test/);
-    for (const bad of ["AB", "ABCD", "A1B", "É12"]) {
-      const err = await expectCode(depositorCodes.setDepositorCode(db, { opKey: op("code"), partnerId: p2.id, code: bad }, admin), "INVALID_INPUT");
-      expect(err.message).toMatch(/3 lettres/);
-    }
-    for (const reserved of ["STX", "ner"]) {
-      const err = await expectCode(depositorCodes.setDepositorCode(db, { opKey: op("code"), partnerId: p2.id, code: reserved }, admin), "INVALID_INPUT");
-      expect(err.message).toMatch(/réservé/);
-    }
-    // not for logistics, only for the administrator
-    await expectCode(depositorCodes.setDepositorCode(db, { opKey: op("code"), partnerId: p2.id, code: "ZZY" }, { role: "logistics", operatorId: null, stationId: null }), "FORBIDDEN");
-    await expectCode(depositorCodes.setDepositorCode(db, { opKey: op("code"), partnerId: randomUUID(), code: "ZZY" }, admin), "NOT_FOUND");
-    expect(await codeOf(p2.id)).toBeNull();
+    const stx = await ownPartner(db, "Stock propre");
+    await db.$executeRaw`UPDATE "Partner" SET "key" = ${`STX~${stx.id}`} WHERE "id" = ${stx.id}`;
+    const ner = await ownPartner(db, "Fournisseur");
+    await db.$executeRaw`UPDATE "Partner" SET "key" = ${`NER~${ner.id}`} WHERE "id" = ${ner.id}`;
+    expect(await depositorCodes.ensureDepositorCode(db, stx.id)).not.toBe("STX");
+    expect(await depositorCodes.ensureDepositorCode(db, ner.id)).not.toBe("NER");
+    for (const bad of ["AB", "ABCD", "A1B", "É12"]) expect(depositorCodes.normalizeDepositorCode(bad).ok).toBe(false);
   });
 
-  it("changing a code that pairs in stock already carry needs a confirmation (reprint warning)", async () => {
+  it("a code already printed on stocked pairs never changes: the same code comes back on every call", async () => {
     const w = await codeWorld();
     const item = await makeItem(w.db);
     const batch = await makeReceivingBatch(w);
     await receiveOne(w, batch.id, item.id);
-    const old = (await depositorCodes.ensureDepositorCode(w.db, w.partner.id))!;
-    const next = await freshCode();
-    const err = await expectCode(depositorCodes.setDepositorCode(w.db, { opKey: op("code"), partnerId: w.partner.id, code: next }, admin), "CONFIRMATION_REQUIRED");
-    expect(err.details).toMatchObject({ previous: old, pairsToReprint: 1 });
-    expect(await codeOf(w.partner.id)).toBe(old);
-    const done = await depositorCodes.setDepositorCode(w.db, { opKey: op("code"), partnerId: w.partner.id, code: next, confirmRelabel: true }, admin);
-    expect(done).toMatchObject({ code: next, previous: old, pairsToReprint: 1 });
+    const first = await depositorCodes.ensureDepositorCode(w.db, w.partner.id);
+    expect(await depositorCodes.ensureDepositorCode(w.db, w.partner.id)).toBe(first);
+    expect(await codeOf(w.partner.id)).toBe(first);
   });
 });
 
@@ -216,7 +185,7 @@ d("W-52 depositor code — on the label (reception, reprint, owner)", () => {
     expect(payload.code).toMatch(/^[0-9a-f-]{36}-[A-Z0-9]+$/);
   });
 
-  it("reprint resolves the owner NOW: a changed code and a changed owner show on the reprinted label, QR identical", async () => {
+  it("reprint resolves the owner NOW: the same code and a changed owner show on the reprinted label, QR identical", async () => {
     const w = await codeWorld();
     const item = await makeItem(w.db);
     const batch = await makeReceivingBatch(w);
@@ -224,14 +193,11 @@ d("W-52 depositor code — on the label (reception, reprint, owner)", () => {
     const first = await printing.buildPairLabelPayload(w.db, r.unit.id);
     expect(first.depositorCode).toBe(await codeOf(w.partner.id));
 
-    // code changed by the admin (pair in stock: confirmed) → the reprint shows the new one
-    const current = (await codeOf(w.partner.id))!;
-    const next = await freshCode();
-    await depositorCodes.setDepositorCode(w.db, { opKey: op("code"), partnerId: w.partner.id, code: next, confirmRelabel: true }, admin);
+    // the code is fixed once: a reprint shows exactly the same one
     const reprint = await printing.reprintUnitLabel(w.db, { opKey: op("rp"), unitId: r.unit.id, stationId: w.station.id, reason: "étiquette illisible" }, w.ctx);
     expect(reprint.print.status).toBe("QUEUED");
     const reprinted = await jobPayload(w.db, r.unit.id);
-    expect(reprinted.depositorCode).toBe(next);
+    expect(reprinted.depositorCode).toBe(first.depositorCode);
     expect(reprinted.code).toBe(first.code);
 
     // owner changed to the shop itself → STX (default own code)

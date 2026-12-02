@@ -170,30 +170,32 @@ d("W-50 — putaway matches formats, both directions, nothing stuck", () => {
       const b = await receive(w, batch.id, item.id);
       expect(a.unit.boxProfile).toBe(profile);
       await propose(w, batch.id);
-      // Both go to the matching level even though the standard level comes first in walk order.
-      expect((await taskOf(a.unit.id)).proposedLocationId).toBe(special.id);
-      expect((await taskOf(b.unit.id)).proposedLocationId).toBe(special.id);
-      for (const r of [a, b]) await putaway.confirmPutaway(w.db, { opKey: op("put"), unitId: r.unit.id, locationId: special.id }, w.ctx);
-      expect(await lvl(w, special.id)).toMatchObject({ occupiedCount: 2, freeCount: 0 });
+      // W-53: the format is a hint, not a filter. The same variant still lands together, on the first free level.
+      expect((await taskOf(a.unit.id)).proposedLocationId).toBe(std.id);
+      expect((await taskOf(b.unit.id)).proposedLocationId).toBe(std.id);
+      for (const r of [a, b]) await putaway.confirmPutaway(w.db, { opKey: op("put"), unitId: r.unit.id, locationId: std.id }, w.ctx);
+      expect(await lvl(w, std.id)).toMatchObject({ occupiedCount: 2, freeCount: 0 });
 
-      // Level full: the third box has nowhere to go, the counter says so.
+      // The first level is full: the third box of the same variant takes the next free level (the format never blocks).
       const c = await receive(w, batch.id, item.id);
       await propose(w, batch.id);
-      expect((await taskOf(c.unit.id)).proposedLocationId).toBeNull();
+      expect((await taskOf(c.unit.id)).proposedLocationId).toBe(special.id);
       const backlog = await boxRules.getPutawayBacklog(w.db, w.site.id);
-      expect(backlog.rows.find((r) => r.profile === profile)).toMatchObject({ waiting: 1, freePlaces: 0, noRoom: 1, levels: 1 });
-      expect(backlog.rows.find((r) => r.profile === profile)!.message).toContain("1 boîte en attente");
-      expect(backlog.noRoomTotal).toBe(1);
+      // W-53: every level counts for every box. One place is reserved, three stay free, nothing is stuck.
+      expect(backlog.rows.find((r) => r.profile === profile)).toMatchObject({ waiting: 0, freePlaces: 3, noRoom: 0, levels: 3 });
+      expect(backlog.rows.find((r) => r.profile === profile)!.message).toBeNull();
+      expect(backlog.noRoomTotal).toBe(0);
 
-      // A sale frees a place: the counter clears by itself, the next proposal picks that level again.
+      // A sale frees a place on the level the variant already occupies: the next proposal picks it again.
       await unitOut(w, a.unit.id);
       expect((await boxRules.getPutawayBacklog(w.db, w.site.id)).noRoomTotal).toBe(0);
       await propose(w, batch.id);
+      // Already reserved on the second level before the sale: it stays there (a proposal is never moved).
       expect((await taskOf(c.unit.id)).proposedLocationId).toBe(special.id);
       await putaway.confirmPutaway(w.db, { opKey: op("put"), unitId: c.unit.id, locationId: special.id }, w.ctx);
-      expect(await lvl(w, special.id)).toMatchObject({ occupiedCount: 2, reservedCount: 0 });
-      // The other levels were never used by these boxes.
-      expect((await lvl(w, std.id)).occupiedCount + (await lvl(w, spare.id)).occupiedCount).toBe(0);
+      expect(await lvl(w, special.id)).toMatchObject({ occupiedCount: 1, reservedCount: 0 });
+      expect((await lvl(w, std.id)).occupiedCount).toBe(1);
+      expect((await lvl(w, spare.id)).occupiedCount).toBe(0);
     }
   });
 
@@ -208,29 +210,28 @@ d("W-50 — putaway matches formats, both directions, nothing stuck", () => {
     await putaway.setLevelFull(w.db, { opKey: op("full"), locationIds: [small.id], full: true, reason: "Rempli" }, w.ctx);
     const waiting = await receive(w, batch.id, item.id);
     await propose(w, batch.id);
-    expect((await taskOf(waiting.unit.id)).proposedLocationId).toBeNull();
-    expect((await boxRules.getPutawayBacklog(w.db, w.site.id)).rows.find((r) => r.profile === "SMALL")).toMatchObject({ noRoom: 1 });
+    // W-53: the other level (STANDARD) takes the box too, so a full small level blocks nothing.
+    expect((await taskOf(waiting.unit.id)).proposedLocationId).toBe(w.levels[0].id);
+    expect((await boxRules.getPutawayBacklog(w.db, w.site.id)).rows.find((r) => r.profile === "SMALL")).toMatchObject({ noRoom: 0 });
     await unitOut(w, stored.unit.id);
     expect((await lvl(w, small.id)).manuallyFull).toBe(false);
     expect((await boxRules.getPutawayBacklog(w.db, w.site.id)).noRoomTotal).toBe(0);
     await propose(w, batch.id);
-    expect((await taskOf(waiting.unit.id)).proposedLocationId).toBe(small.id);
+    // Already reserved on the first level: the freed level does not steal it back.
+    expect((await taskOf(waiting.unit.id)).proposedLocationId).toBe(w.levels[0].id);
   });
 
-  it("a LARGE box never goes on a STANDARD level without explicit confirmation (recorded on the movement)", async () => {
+  it("a LARGE box goes on a STANDARD level with no question (W-53: the format never blocks)", async () => {
     const w = await makeWorld({ levelsPerRack: 1, capacity: 5 });
     const std = w.levels[0];
     const batch = await makeReceivingBatch(w);
     const big = await receive(w, batch.id, (await shoe({ sizeEu: "49", sizeLabel: "49" })).id);
     await propose(w, batch.id);
-    expect((await taskOf(big.unit.id)).proposedLocationId).toBeNull();
-    const refused = await expectCode(putaway.confirmPutaway(w.db, { opKey: op("put"), unitId: big.unit.id, locationId: std.id }, w.ctx), "SIZE_PROFILE_MISMATCH");
-    expect(refused.details).toMatchObject({ confirm: "acceptProfileMismatch", levelProfile: "STANDARD", boxProfile: "LARGE" });
-    expect(refused.message).toContain("Grande boîte");
-    const ok = await putaway.confirmPutaway(w.db, { opKey: op("put"), unitId: big.unit.id, locationId: std.id, acceptProfileMismatch: true }, w.ctx);
+    expect((await taskOf(big.unit.id)).proposedLocationId).toBe(std.id);
+    const ok = await putaway.confirmPutaway(w.db, { opKey: op("put"), unitId: big.unit.id, locationId: std.id }, w.ctx);
     expect(ok.result).toBe("MOVED");
     const mv = (await testDb().$queryRaw<{ changes: any }[]>`SELECT "changes" FROM "WarehouseMovement" WHERE "unitId" = ${big.unit.id} AND "type" = 'PUTAWAY'`)[0];
-    expect(mv.changes).toMatchObject({ profileMismatch: { level: "STANDARD", box: "LARGE" } });
+    expect(mv.changes ?? null).toBeNull();
   });
 
   it("a level set to ANY takes every format", async () => {
@@ -258,35 +259,34 @@ d("W-50 — putaway matches formats, both directions, nothing stuck", () => {
     const S = [] as Awaited<ReturnType<typeof receive>>[];
     for (let i = 0; i < 5; i += 1) S.push(await receive(w, batch.id, std.id));
     const r = await propose(w, batch.id);
+    // W-53: the format is not a filter, so the level (5 places) takes the first 5 boxes, large ones included.
     expect(r.reserved).toBe(5);
     expect(r.noSlot).toBe(2);
-    for (const s of S) expect((await taskOf(s.unit.id)).status).toBe("RESERVED");
-    for (const l of [L1, L2]) expect(await taskOf(l.unit.id)).toMatchObject({ status: "PENDING", holdReason: "NO_SLOT" });
+    for (const l of [L1, L2]) expect((await taskOf(l.unit.id)).status).toBe("RESERVED");
     const overview = await (await import("../overview")).getOverview(w.db, w.site.id);
-    expect(overview.putaway.byFormat.rows.find((x) => x.profile === "LARGE")).toMatchObject({ noRoom: 2, levels: 0 });
-    expect(overview.alerts.find((a) => a.code === "PUTAWAY_NO_LEVEL_LARGE")).toMatchObject({ count: 2 });
-    expect(overview.alerts.find((a) => a.code === "PUTAWAY_NO_LEVEL_LARGE")!.message).toContain("Aucun niveau « Grande boîte »");
-    // Creating the zone clears the alert and the next proposal places them.
-    await locations.createLevel(w.db, { siteId: w.site.id, sector: "Z", rowNo: 1, rackNo: 1, levelNo: 1, capacity: 4, sizeProfile: "LARGE" });
+    // The level is full: the 2 boxes left over are reported as the site having no free place.
+    expect(overview.putaway.byFormat.rows.find((x) => x.profile === "STANDARD")).toMatchObject({ noRoom: 2, levels: 1 });
+    expect(overview.alerts.find((a) => a.code === "PUTAWAY_NO_LEVEL_STANDARD")).toMatchObject({ count: 2 });
+    expect(overview.alerts.find((a) => a.code === "PUTAWAY_NO_LEVEL_STANDARD")!.message).toContain("Plus aucune place libre sur le site");
+    // A new level clears the alert and the next proposal places them, whatever format it is marked with.
+    await locations.createLevel(w.db, { siteId: w.site.id, sector: "Z", rowNo: 1, rackNo: 1, levelNo: 1, capacity: 4, sizeProfile: "SMALL" });
     expect((await boxRules.getPutawayBacklog(w.db, w.site.id)).noRoomTotal).toBe(0);
     const again = await propose(w, batch.id);
     expect(again.reserved).toBe(2);
   });
 
-  it("changing the format of a level releases the places reserved for boxes it no longer takes", async () => {
+  it("changing the format of a level is a label only (W-53): reserved places stay, bad values are still refused", async () => {
     const w = await makeWorld({ levelsPerRack: 2, capacity: 5 });
-    const [first, second] = w.levels;
+    const [first] = w.levels;
     const batch = await makeReceivingBatch(w);
     const a = await receive(w, batch.id, (await shoe()).id);
     await propose(w, batch.id);
     expect((await taskOf(a.unit.id)).proposedLocationId).toBe(first.id);
     expect((await lvl(w, first.id)).reservedCount).toBe(1);
     const r = await locations.setLevelsProfile(w.db, { ids: [first.id], sizeProfile: "LARGE" });
-    expect(r).toMatchObject({ updated: 1, releasedReservations: 1 });
-    expect(await taskOf(a.unit.id)).toMatchObject({ status: "PENDING", proposedLocationId: null, holdReason: "FORMAT_CHANGED" });
-    expect((await lvl(w, first.id)).reservedCount).toBe(0);
-    await propose(w, batch.id);
-    expect((await taskOf(a.unit.id)).proposedLocationId).toBe(second.id);
+    expect(r).toMatchObject({ updated: 1, releasedReservations: 0 });
+    expect(await taskOf(a.unit.id)).toMatchObject({ status: "RESERVED", proposedLocationId: first.id });
+    expect((await lvl(w, first.id)).reservedCount).toBe(1);
     await expectCode(locations.setLevelsProfile(w.db, { ids: [first.id], sizeProfile: "énorme" }), "INVALID_INPUT");
     await expectCode(locations.updateLocation(w.db, first.id, { sizeProfile: "énorme" }), "INVALID_INPUT");
   });
@@ -301,10 +301,10 @@ d("W-50 — putaway matches formats, both directions, nothing stuck", () => {
     await propose(w, batch.id);
     expect((await taskOf(a.unit.id)).proposedLocationId).toBe(std.id);
     await units.setUnitCondition(w.db, { opKey: op("fmt"), unitId: a.unit.id, boxProfile: "LARGE" }, w.ctx);
-    expect(await taskOf(a.unit.id)).toMatchObject({ status: "PENDING", proposedLocationId: null });
-    expect((await lvl(w, std.id)).reservedCount).toBe(0);
-    await propose(w, batch.id);
-    expect((await taskOf(a.unit.id)).proposedLocationId).toBe(large.id);
+    // W-53: the format changed but the place does not: the reservation stays where it was.
+    expect(await taskOf(a.unit.id)).toMatchObject({ status: "RESERVED", proposedLocationId: std.id });
+    expect((await lvl(w, std.id)).reservedCount).toBe(1);
+    expect((await lvl(w, large.id)).reservedCount).toBe(0);
 
     // Wrong size received, corrected to a 47: a rule-driven format follows the variant.
     const b = await receive(w, batch.id, item.id);
@@ -334,10 +334,9 @@ d("W-50 — putaway matches formats, both directions, nothing stuck", () => {
     expect(r.changed).toBe(1);
     expect((await units.getUnitSummary(w.db, auto.unit.id)).boxProfile).toBe("SMALL");
     expect((await units.getUnitSummary(w.db, manual.unit.id)).boxProfile).toBe("STANDARD");
-    expect(await taskOf(auto.unit.id)).toMatchObject({ status: "PENDING", proposedLocationId: null });
-    await propose(w, batch.id);
-    expect((await taskOf(auto.unit.id)).proposedLocationId).toBe(small.id);
-    expect((await lvl(w, std.id)).reservedCount).toBe(1);
+    // W-53: the format changed on the box, the reserved place stays (the format never decides the place).
+    expect(await taskOf(auto.unit.id)).toMatchObject({ status: "RESERVED", proposedLocationId: std.id });
+    expect((await lvl(w, std.id)).reservedCount).toBe(2);
     await boxRules.deleteBoxRule(testDb(), rule.id);
   });
 });
@@ -467,20 +466,18 @@ d("W-50 — nothing stays orphaned (tasks, quarantine, retired levels, counters)
     expect((await lvl(w, w.levels[0].id)).reservedCount).toBe(1);
   });
 
-  it("level of a format that has no level at all is reported, never silently skipped (overview counter)", async () => {
+  it("a format with no level of its own is still placed: every level takes every box (W-53)", async () => {
     const w = await makeWorld({ levelsPerRack: 1, capacity: 5 });
     const batch = await makeReceivingBatch(w);
     for (let i = 0; i < 3; i += 1) await receive(w, batch.id, (await shoe({ brand: "Birkenstock", name: `Arizona ${i}` })).id);
     await propose(w, batch.id);
     const o = await (await import("../overview")).getOverview(w.db, w.site.id);
     const row = o.putaway.byFormat.rows.find((r) => r.profile === "SMALL")!;
-    expect(row).toMatchObject({ waiting: 3, noRoom: 3, levels: 0, otherFormatFree: 5 });
-    expect(row.message).toBe(
-      "Aucun niveau « Petite boîte » avec de la place : 3 boîtes en attente — réglez un niveau en « Petite boîte » ou créez une zone. (5 place(s) existent sur d'autres formats : rangement possible avec confirmation.)"
-    );
-    // The operator may still place one explicitly on a non-matching level (confirmation gesture).
+    // The standard level has 5 places, so the 3 small boxes all get one and nothing is reported stuck.
+    expect(row).toMatchObject({ waiting: 0, noRoom: 0, levels: 1 });
+    expect(row.message).toBeNull();
     const q = await putaway.listPutawayQueue(w.db, { siteId: w.site.id, batchId: batch.id });
-    expect(q.backlog.noRoomTotal).toBe(3);
-    expect(q.tasks[0].unit.boxProfile).toBe("SMALL");
+    expect(q.backlog.noRoomTotal).toBe(0);
+    expect(q.tasks.every((t) => t.unit.boxProfile === "SMALL" && t.proposedLocationId === w.levels[0].id)).toBe(true);
   });
 });
