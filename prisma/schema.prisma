@@ -2602,6 +2602,56 @@ model GalaxusFeedSpecsSnapshot {
   @@schema("public")
 }
 
+/// Galaxus Partner Portal "Assortment errors" export (what Galaxus REFUSES to publish).
+/// One row per imported file (sha256 unique = idempotent import). Error rows are kept only
+/// for recent reports (`rowsStored`); older ones keep their `summaryJson` (counts, top titles, delta).
+/// Read-only audit data: nothing in the feed/channel pipeline reads or writes these tables.
+model GalaxusPortalReport {
+  id          String    @id @default(uuid())
+  fetchedAt   DateTime  @default(now())
+  /// UPLOAD | FOLDER | DOWNLOAD
+  source      String
+  fileName    String
+  sha256      String    @unique
+  rowCount    Int
+  /// false once the error rows were pruned (retention) or skipped at import (`--rows=none`)
+  rowsStored  Boolean   @default(true)
+  reportDate  DateTime?
+  summaryJson Json?
+
+  errors GalaxusPortalError[]
+
+  @@index([reportDate])
+  @@schema("public")
+}
+
+model GalaxusPortalError {
+  id             BigInt    @id @default(autoincrement())
+  reportId       String
+  providerKey    String
+  gtin           String?
+  /// derived from the ProviderKey prefix (NER, STX, WEL, ...)
+  supplierKey    String?
+  productName    String?
+  errorTitle     String
+  /// normalised taxonomy: SPEC_MISSING, IMAGE_MISSING, ... OTHER (galaxus/portalReport/errorTaxonomy.ts)
+  errorCode      String
+  actionType     String?
+  feedField      String?
+  errorValue     String?
+  /// only stored when it differs from the title's canonical description (kept in report.summaryJson)
+  description    String?
+  failureDate    DateTime?
+  suggestedOrder String?
+
+  report GalaxusPortalReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([reportId])
+  @@index([providerKey, reportId])
+  @@index([errorCode])
+  @@schema("public")
+}
+
 model DecathlonExportRun {
   id             String    @id @default(uuid())
   runId          String    @unique
