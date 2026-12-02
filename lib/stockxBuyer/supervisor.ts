@@ -127,6 +127,15 @@ export type SupervisorConfig = {
   spendCapChf: number | null;
 };
 
+/**
+ * Rolling start of the Shopify scan. A fixed calendar date silently dropped every order
+ * sold before it (#7022, #7073 sat unseen for 44-83 days). Fulfilled lines read empty, so a
+ * wide window only ever picks up lines that are still open.
+ */
+export function shopifyLookbackStart(days: number, nowMs: number = Date.now()): Date {
+  return new Date(nowMs - Math.max(1, days) * 86_400_000);
+}
+
 export function configFromEnv(env: NodeJS.ProcessEnv = process.env): SupervisorConfig {
   const num = (v: string | undefined, d: number) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
   const bool = (v: string | undefined, d: boolean) => (v == null || v === "" ? d : /^(1|true|yes|on)$/i.test(v));
@@ -138,7 +147,9 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): SupervisorC
     shopify: bool(env.STOCKX_BUYER_SHOPIFY, true),
     galaxus: bool(env.STOCKX_BUYER_GALAXUS, true),
     rebuy: bool(env.STOCKX_BUYER_REBUY, true),
-    shopifySince: day(env.STOCKX_BUYER_SHOPIFY_SINCE, "2026-10-01"),
+    shopifySince: env.STOCKX_BUYER_SHOPIFY_SINCE?.trim()
+      ? day(env.STOCKX_BUYER_SHOPIFY_SINCE, "")
+      : shopifyLookbackStart(num(env.STOCKX_BUYER_SHOPIFY_LOOKBACK_DAYS, 45)),
     galaxusSince: day(env.STOCKX_BUYER_GALAXUS_SINCE, "2026-10-22"),
     galaxusUntil: until ? new Date(day(until, until).getTime() + 24 * 3600_000) : null,
     skipGalaxusOrders: new Set(

@@ -123,14 +123,33 @@ function isFullyRefundedOrVoid(status: string): boolean {
   return status === "REFUNDED" || status === "VOIDED";
 }
 
+/** Open-order lookback of the cashflow queue (days). Env: STOCKX_QUEUE_LOOKBACK_DAYS. */
+export function getQueueLookbackDays(envValue?: string | null): number {
+  const n = Number(envValue ?? process.env.STOCKX_QUEUE_LOOKBACK_DAYS);
+  return Number.isFinite(n) && n >= 1 ? Math.min(120, Math.floor(n)) : 45;
+}
+
 /**
- * Shopify orders in the current Zurich calendar month with net>0, not cancelled /
- * fully refunded, and no OrderMatch yet (by name or id).
+ * Pure: queue scan start. The calendar-month start dropped every unlinked order on the
+ * 1st (#7022 sold 4 Sept was never queued in October). Rolling window, never later than
+ * the month start.
+ */
+export function queueScanStart(now: Date, lookbackDays: number): Date {
+  const { start: monthStart } = zurichMonthBounds(now);
+  const rolling = new Date(now.getTime() - lookbackDays * 86_400_000);
+  return rolling < monthStart ? rolling : monthStart;
+}
+
+/**
+ * Shopify orders of the lookback window (default 45 d, covers the current Zurich month)
+ * with net>0, not cancelled / fully refunded, and no OrderMatch yet (by name or id).
+ * Name kept for callers; it is no longer limited to the calendar month.
  */
 export async function listUnlinkedStockxNeededThisMonth(
   now: Date = new Date()
 ): Promise<UnlinkedQueueOrder[]> {
-  const { start, endExclusive } = zurichMonthBounds(now);
+  const { endExclusive } = zurichMonthBounds(now);
+  const start = queueScanStart(now, getQueueLookbackDays());
   const orders = await prisma.shopifyOrder.findMany({
     where: {
       createdAt: { gte: start, lt: endExclusive },

@@ -34,9 +34,9 @@ function candidate(
 }
 
 describe("defaultSinceDate", () => {
-  it("is Oct 1 (UTC) of the given year", () => {
-    const d = defaultSinceDate(new Date("2026-05-15T00:00:00.000Z"));
-    expect(d.toISOString()).toBe("2026-10-01T00:00:00.000Z");
+  it("is a rolling 45 days, not a fixed calendar date", () => {
+    const d = defaultSinceDate(new Date("2026-11-29T12:00:00.000Z"));
+    expect(d.toISOString()).toBe("2026-10-15T12:00:00.000Z");
   });
 });
 

@@ -7,6 +7,8 @@ import {
   oldestCohort,
   planBuyQueueFromOrders,
   zurichMonthBounds,
+  queueScanStart,
+  getQueueLookbackDays,
   zurichSellDateKey,
   zurichTodayKey,
   type UnlinkedQueueOrder,
@@ -116,5 +118,24 @@ describe("filterByLag + oldestCohort", () => {
 describe("oldestCohort", () => {
   it("returns empty for empty input", () => {
     expect(oldestCohort([])).toEqual({ sellDateKey: null, orders: [] });
+  });
+});
+
+describe("queueScanStart", () => {
+  it("reaches back into the previous month (Sept order is still queued on Oct 20)", () => {
+    const now = new Date("2026-10-20T10:00:00.000Z");
+    const start = queueScanStart(now, 45);
+    expect(start.getTime()).toBeLessThan(new Date("2026-09-06T00:00:00.000Z").getTime());
+  });
+  it("never starts later than the calendar month start", () => {
+    const now = new Date("2026-10-31T10:00:00.000Z");
+    const start = queueScanStart(now, 1);
+    expect(start.getTime()).toBeLessThanOrEqual(zurichMonthBounds(now).start.getTime());
+  });
+  it("lookback env parsing: default 45, clamps", () => {
+    expect(getQueueLookbackDays("")).toBe(45);
+    expect(getQueueLookbackDays("abc")).toBe(45);
+    expect(getQueueLookbackDays("30")).toBe(30);
+    expect(getQueueLookbackDays("999")).toBe(120);
   });
 });

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/app/lib/prisma", () => ({ prisma: {} }));
 
-import { EMPTY_LINES_TTL_MS, cacheEntryFresh, isCancelledStatus, normName, orderIsBuyable, skuCandidates } from "@/lib/stockxBuyer/shopifyQueue";
+import { EMPTY_LINES_TTL_MS, EMPTY_LINES_YOUNG_TTL_MS, YOUNG_ORDER_MS, parseLineItemsResponse, cacheEntryFresh, isCancelledStatus, normName, orderIsBuyable, skuCandidates } from "@/lib/stockxBuyer/shopifyQueue";
 
 describe("skuCandidates", () => {
   it("tries the full colour-coded style id first, then shorter prefixes", () => {
@@ -46,6 +46,34 @@ describe("cacheEntryFresh", () => {
     expect(cacheEntryFresh({ at: 0, lines: [] }, 1000)).toBe(true);
     expect(cacheEntryFresh({ at: 0, lines: [] }, EMPTY_LINES_TTL_MS + 1)).toBe(false);
     expect(cacheEntryFresh(undefined, 0)).toBe(false);
+  });
+});
+
+describe("cacheEntryFresh, young orders", () => {
+  it("a fresh order that read empty is re-checked within minutes, not 6 h", () => {
+    const now = 1_000_000_000_000;
+    const created = now - 3600_000; // 1 h old
+    const hit = { at: now - EMPTY_LINES_YOUNG_TTL_MS - 1, lines: [] };
+    expect(cacheEntryFresh(hit, now, created)).toBe(false);
+    expect(cacheEntryFresh({ at: now - 60_000, lines: [] }, now, created)).toBe(true);
+  });
+  it("an old order that read empty keeps the 6 h TTL", () => {
+    const now = 1_000_000_000_000;
+    const created = now - YOUNG_ORDER_MS - 1;
+    expect(cacheEntryFresh({ at: now - EMPTY_LINES_YOUNG_TTL_MS - 1, lines: [] }, now, created)).toBe(true);
+  });
+});
+
+describe("parseLineItemsResponse", () => {
+  it("returns lines, including a genuinely empty list", () => {
+    expect(parseLineItemsResponse(true, { lineItems: [] })).toEqual([]);
+    expect(parseLineItemsResponse(true, { lineItems: [{ lineItemId: "1" }] })).toHaveLength(1);
+  });
+  it("throws on API error so an error is never cached as 'no lines'", () => {
+    expect(() => parseLineItemsResponse(false, { error: "Shopify GraphQL errors" })).toThrow();
+    expect(() => parseLineItemsResponse(true, { error: "boom" })).toThrow();
+    expect(() => parseLineItemsResponse(true, null)).toThrow();
+    expect(() => parseLineItemsResponse(true, {})).toThrow();
   });
 });
 

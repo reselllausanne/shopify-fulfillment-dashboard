@@ -117,6 +117,20 @@ export function orderIsBuyable(o: {
 
 type Cache = Record<string, { at: number; lines: CachedLine[] }>;
 
+/**
+ * Pure. order-by-name answers `{ lineItems: [] }` for a genuinely empty order (fulfilled,
+ * cancelled) but `{ error }` / non-2xx on API trouble. The error case used to be read as
+ * "no lines" and cached empty, hiding a live order from the buyer. Throw instead so the
+ * caller skips the order this cycle and nothing gets cached.
+ */
+export function parseLineItemsResponse(ok: boolean, json: any): any[] {
+  if (!ok || json == null || json.error) {
+    throw new Error(`order-by-name failed: ${String(json?.error ?? "no body").slice(0, 120)}`);
+  }
+  if (!Array.isArray(json.lineItems)) throw new Error("order-by-name: lineItems missing");
+  return json.lineItems;
+}
+
 async function fetchLines(orderName: string): Promise<CachedLine[]> {
   const { POST } = await import("@/app/api/shopify/order-by-name/route");
   const res = await POST(
@@ -126,8 +140,8 @@ async function fetchLines(orderName: string): Promise<CachedLine[]> {
       body: JSON.stringify({ orderName }),
     }) as any
   );
-  const json: any = await res.json();
-  const lines: any[] = Array.isArray(json?.lineItems) ? json.lineItems : [];
+  const json: any = await res.json().catch(() => null);
+  const lines = parseLineItemsResponse(res.ok, json);
   return lines.map((line): CachedLine => {
     const title = String(line.title || "");
     const sku = String(line.sku || "").trim();
@@ -159,21 +173,33 @@ async function fetchLines(orderName: string): Promise<CachedLine[]> {
 
 /** An order with zero lines (fulfilled/removed) is re-checked after this, not every cycle. */
 export const EMPTY_LINES_TTL_MS = 6 * 3600_000;
+/**
+ * A young order can read empty only because Shopify search has not indexed it yet. Do not
+ * hide a fresh (often Express) order for 6 h on that: re-check it quickly.
+ */
+export const YOUNG_ORDER_MS = 48 * 3600_000;
+export const EMPTY_LINES_YOUNG_TTL_MS = 10 * 60_000;
 
 /** Pure: is the cached entry usable right now? Non-empty never expires; empty expires. */
 export function cacheEntryFresh(
   hit: { at: number; lines: unknown[] } | undefined,
-  now: number
+  now: number,
+  orderCreatedAt?: number | null
 ): hit is { at: number; lines: CachedLine[] } {
   if (!hit) return false;
   if (hit.lines.length) return true;
-  return now - hit.at < EMPTY_LINES_TTL_MS;
+  const young = orderCreatedAt != null && now - orderCreatedAt < YOUNG_ORDER_MS;
+  return now - hit.at < (young ? EMPTY_LINES_YOUNG_TTL_MS : EMPTY_LINES_TTL_MS);
 }
 
 /** Lines for an order, from cache when present. Throws on API failure (caller skips order this cycle). */
-export async function loadOrderLines(orderName: string, cache: Cache): Promise<CachedLine[]> {
+export async function loadOrderLines(
+  orderName: string,
+  cache: Cache,
+  orderCreatedAt?: number | null
+): Promise<CachedLine[]> {
   const hit = cache[orderName];
-  if (cacheEntryFresh(hit, Date.now())) return hit.lines;
+  if (cacheEntryFresh(hit, Date.now(), orderCreatedAt)) return hit.lines;
   const lines = await fetchLines(orderName);
   cache[orderName] = { at: Date.now(), lines };
   return lines;
@@ -275,7 +301,7 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
     if (jobs.length >= stopAfter) break;
     const orderName = normName(order.orderName);
     const isLinked = linkedNames.has(order.orderName);
-    let lines: CachedLine[] | undefined = cacheEntryFresh(cache[orderName], Date.now())
+    let lines: CachedLine[] | undefined = cacheEntryFresh(cache[orderName], Date.now(), order.createdAt.getTime())
       ? cache[orderName]!.lines
       : undefined;
     if (!lines) {
@@ -284,7 +310,7 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
       if (isLinked) linkedLoads += 1;
       else apiLoads += 1;
       try {
-        lines = await loadOrderLines(orderName, cache);
+        lines = await loadOrderLines(orderName, cache, order.createdAt.getTime());
         cacheDirty = true;
       } catch (e: any) {
         log(`shopify load fail ${orderName}: ${e?.message || e}`);
