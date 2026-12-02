@@ -50,12 +50,22 @@ Regles de filtrage : console seule. Rejet des accessoires (manettes, casques, ho
 | `serp_web` | SerpApi `google` (+ `site:ricardo.ch` etc. si active) | **Execute en reel** (1 requete). Renvoie des pages categories/produits sans prix (fnac, mediamarkt, interdiscount, toppreise, galaxus...). Prix extrait seulement s'il est explicite. Valeur : decouverte d'URLs. Desactive par defaut. |
 | `amazon_de` / `amazon_fr` | HTTP direct, cartes `data-asin` | Parser **verifie sur page reelle** ; IP datacenter US => prix en USD (non convertible fiablement). 503 intermittent. Depuis une IP suisse on attend CHF/EUR. |
 | `manor` | `__NEXT_DATA__` Apollo | Parser verifie, mais la page SSR **ignore la requete** (produits sans rapport). Desactive. |
-| `toppreise` | HTTP direct | 403 la plupart du temps (200 une fois sur `index.php?search=`). Parser = JSON-LD puis liens produit : **non verifie sur page live**. |
+| `toppreise` | Camoufox dédié, `/produktsuche?q=`, puis fiches `/preisvergleich/PS5-Konsolen/...` | **Chargement réel validé par Theo sur Mac** (2026-12-02 15:22). Parseurs recherche/offres testés seulement sur fixtures synthétiques : HTML réel non exporté. |
 | `galaxus`, `digitec` | camoufox uniquement (cf. `galaxus_buy.py` : urllib 403, patchright bloque) | 403 en HTTP direct ; navigateur indisponible sur la VM. **Non verifie**. `digitec` desactive (meme catalogue). |
 | `microspot`, `interdiscount`, `melectronics`, `mediamarkt`, `fnac` | HTTP puis navigateur | 403/anti-bot en HTTP depuis la VM (melectronics repond 200 mais 0 produit parse). **Parseurs non verifies sur pages live.** |
 | `ricardo`, `tutti`, `anibis` | HTTP puis navigateur | 403 Cloudflare/captcha depuis la VM. **Parseurs non verifies sur pages live.** |
 
 Les parseurs generiques (JSON-LD, Open Graph, `__NEXT_DATA__`, lien produit + prix CHF voisin) sont des heuristiques ; leurs tests utilisent du HTML synthetique (marque SYNTH dans les tests). Chaque source est isolee : une erreur ou un blocage est journalise (`event: source`) et les autres continuent.
+
+### Toppreise toutes les 3 heures
+
+- Requêtes : `PS5 digital`, `PS5 slim`, `PS5 console` sur `https://www.toppreise.ch/produktsuche?q=...`.
+- Curl/urllib ne voient que la vérification JS « Kurze Prüfung ». L'adaptateur lance uniquement Camoufox via `jarvis_browser.py read URL --engine camoufox --html FICHIER --wait-selector "a[href*='/preisvergleich/']"`.
+- Maximum 3 essais bornés par URL, jamais de boucle sans fin. Page HTML refusée au-delà de 1 MiB. Jusqu'à 20 fiches console ouvertes par passage.
+- Filtres avant ouverture : catégorie `/PS5-Konsolen/`, console seule ; jeux/accessoires/PS5 Pro exclus. La fiche produit fournit les offres individuelles. Prix `CHF 1'077.00` pris en charge ; prix traité comme livré (`inkl. Versandkosten`).
+- Dédup Toppreise persistant : clé hashée de **URL fiche + prix livré + titre**. Une offre déjà vue n'alerte plus. Une baisse produit une nouvelle clé, donc une nouvelle alerte. En dry-run, aucune notification et aucune offre n'est marquée vue.
+- Offre nouvelle ≤ 580 CHF : une notification par offre, priorité `4`, message court `modèle — prix CHF livré — lien — heure`. Zéro nouvelle offre = zéro notification.
+- Mesuré réellement par Theo : page Camoufox ~0,6 MiB / 10 s ; Digital 2025 dès 630 CHF, Pro dès 950 CHF. **Non vérifié** : structure HTML réelle des lignes d'offres et présence du nom boutique (absent du texte brut). Fixtures `toppreise_*_synth.html` reproduisent seulement les extraits fournis.
 
 ### Recherche organique généralistes / marketplaces
 
@@ -79,11 +89,11 @@ Echelle configurable par site, **3 essais max** : sources ouvertes `http -> camo
 - Avant toute requete, `account.json` (gratuit) est lu : si `plan_searches_left < min_quota_left` (defaut **150**), **aucune** requete SerpApi (les sources directes continuent). Plus `daily_budget` (4/jour), `max_per_run` (3/passage), compteur dans le fichier d'etat.
 - Avec 4 passages/jour et 3 requetes par passage, SerpApi coute jusqu'a 12/jour (~360/mois). Soit baisser (`max_per_run`, `daily_budget`), soit ne lancer SerpApi qu'1 passage sur 4, soit monter le plan. Au rythme actuel de consommation, le garde-fou coupera SerpApi jusqu'au 2026-12-25.
 
-## Tests : pourquoi 47, 78, maintenant 64/95
+## Tests : pourquoi 47, 78, maintenant 76/107
 
 - `python3 -m unittest discover -s docs/jarvis/tests -p 'test_ps5_watch.py'` = **47** tests du fichier principal. C'est la commande/vue exécutée sur le Mac.
 - L'ancien texte PR disait **78** : il comptait ces 47 + 31 tests préexistants de `galaxus_buy.py` dans toute la suite `docs/jarvis/tests`; il ne s'agissait pas de 78 tests du watcher. Texte corrigé.
-- Après ajout du module organique : `python3 -m unittest discover -s docs/jarvis/tests -p 'test_ps5_*.py'` = **64** tests PS5 ; suite complète = **95** tests (64 PS5 + 31 Galaxus).
+- Après ajout organique + Toppreise : `python3 -m unittest discover -s docs/jarvis/tests -p 'test_ps5_*.py'` = **76** tests PS5 ; suite complète = **107** tests (76 PS5 + 31 Galaxus).
 - Fixtures `*_real_2026-12-02*` = réponses réellement reçues puis tronquées. Fixtures contenant `synth` = structures fabriquées pour tester les parseurs ; elles ne prouvent pas le format live.
 
 ## Journal, dedup, alertes
@@ -95,7 +105,7 @@ Echelle configurable par site, **3 essais max** : sources ouvertes `http -> camo
 
 ## Activer sur le Mac (launchd)
 
-Cadence conseillee : 4x/jour (9h05, 12h35, 17h05, 21h05), soit toutes les 4-5 h en journee. La recherche organique n'utilise aucun quota SerpApi.
+Le plist exemple lance **uniquement Toppreise toutes les 3 h** (`StartInterval=10800`). Il n'est pas installé automatiquement. La recherche organique n'utilise aucun quota SerpApi.
 
 1. Verifier prerequis : `python3 --version` (3.9+), `ls ~/.config/jarvis-resell/notify.sh ~/.config/jarvis-resell/serpapi.key` ; `~/Projects/jarvis-browser/.venv/bin/python` present (pour camoufox/patchright).
 2. Test manuel : `python3 ps5_watch.py quota` puis `python3 ps5_watch.py run --dry-run --verbose`. Lire le journal (`tail -n 40 ~/.local/share/jarvis-*/ps5_watch.jsonl`).
@@ -123,17 +133,16 @@ Le Mac a `jarvis_browser.py`, Camoufox/Patchright et une IP suisse ; la VM cloud
 ```bash
 cd ~/Projects/shopify-fulfillment-dashboard/docs/jarvis/bin
 python3 -m unittest discover -s ../tests -p 'test_ps5_*.py' -v
-python3 ps5_watch.py run --dry-run --verbose \
-  --sources organic_discovery,venova,toppreise,galaxus,ricardo,amazon_de \
-  --save-raw /tmp/ps5-organic-raw
+python3 ps5_watch.py run --dry-run --verbose --sources toppreise \
+  --save-raw /tmp/ps5-toppreise-raw
 tail -n 80 ~/.local/share/jarvis-resell/ps5_watch.jsonl
 ```
 
-Vérifier dans le résumé `organic_discovery`: `search_pages_ok`, `product_pages_ok`, `domains_seen`, `unapproved_candidates`, `errors`. Renvoyer sortie JSON + `/tmp/ps5-organic-raw` pour valider les formats live. Aucun secret n'est écrit dans ce dossier.
+Vérifier dans le résumé Toppreise : `product_links`, `product_pages_read`, `individual_offers`, `errors`. Le dry-run doit imprimer les alertes potentielles sans appeler `notify.sh` et sans remplir `toppreise_seen`. Renvoyer sortie JSON + `/tmp/ps5-toppreise-raw` pour ajuster le parseur aux lignes d'offres réelles. Aucun secret n'est écrit dans ce dossier.
 
 ## Limites connues
 
-- Sources bloquantes depuis le cloud : galaxus, digitec, microspot, interdiscount, mediamarkt, fnac, ricardo, tutti, anibis, toppreise (403/captcha). Leurs parseurs n'ont pas ete valides sur des pages reelles.
+- Sources bloquantes depuis le cloud : galaxus, digitec, microspot, interdiscount, mediamarkt, fnac, ricardo, tutti, anibis, toppreise (403/captcha). Toppreise charge réellement via Camoufox sur le Mac de Theo, mais ses parseurs d'offres restent validés seulement sur fixtures synthétiques.
 - Moteurs organiques cloud : Bing fonctionne en HTTP ; DuckDuckGo renvoie 202 sans résultats, Brave 429, Startpage exige JavaScript. Leur ladder Camoufox/Patchright reste à tester sur Mac.
 - Google Shopping CH : peu de consoles, beaucoup de bruit eBay ; `extracted_price` tronque les milliers (`1'014.74` -> 1) : la chaine du prix est parsee a la place.
 - Prix Google Shopping/Amazon = prix affiche, pas toujours livre ; port inconnu signale dans l'alerte (`shipping_unknown`).

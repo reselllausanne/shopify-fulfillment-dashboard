@@ -159,13 +159,16 @@
       "fetch_ladder": ["http", "camoufox", "patchright"]
     },
     "toppreise": {
+      "_doc": "Camoufox obligatoire: urllib/curl ne voient que 'Kurze Prufung'. Recherche puis ouverture des fiches /preisvergleich/ pour offres individuelles prix port inclus.",
       "enabled": 1,
-      "url": "https://www.toppreise.ch/index.php?search={q}",
-      "queries": [
-        "playstation 5"
-      ],
-      "default_condition": "new",
-      "fetch_ladder": ["camoufox", "patchright", "proxy"]
+      "url": "https://www.toppreise.ch/produktsuche?q={q}",
+      "queries": ["PS5 digital", "PS5 slim", "PS5 console"],
+      "browser_dir": "~/Projects/jarvis-browser",
+      "wait_selector": "a[href*='/preisvergleich/']",
+      "max_attempts": 3,
+      "max_page_bytes": 1048576,
+      "timeout_seconds": 180,
+      "max_product_pages_per_run": 20
     },
     "galaxus": {
       "enabled": 1,

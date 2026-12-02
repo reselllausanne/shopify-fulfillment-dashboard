@@ -214,6 +214,8 @@ def price_chf(offer, cfg):
 def decide(offer, cfg):
     """Remplit offer['edition','condition','total_chf','decision','reason']. N'alerte pas (dedup ailleurs)."""
     reason = noise_reason(offer.get("title"), cfg)
+    if reason == "game_title" and offer.get("trusted_console_category"):
+        reason = None
     if reason:
         offer["decision"], offer["reason"] = "noise", reason
         return offer
@@ -247,6 +249,13 @@ def decide(offer, cfg):
 # ---------- dedup ----------
 def offer_key(offer):
     """Hash stable: source + url sans query/fragment + vendeur + prix arrondi. Un baisse de prix = nouvelle cle."""
+    if offer.get("source") == "toppreise":
+        raw = "|".join([
+            offer.get("url") or "",
+            f"{float(offer.get('total_chf') or offer.get('price') or 0):.2f}",
+            _norm(offer.get("title") or ""),
+        ])
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
     url = offer.get("url") or ""
     pu = urllib.parse.urlsplit(url)
     if pu.netloc and "google." not in pu.netloc.lower():
@@ -264,6 +273,7 @@ def load_state(path):
     except (OSError, ValueError):
         st = {}
     st.setdefault("alerted", {})
+    st.setdefault("toppreise_seen", {})
     st.setdefault("serp_usage", {})
     return st
 
@@ -279,11 +289,14 @@ def save_state(path, st):
 def prune_state(st, now, ttl_days):
     cutoff = (now - datetime.timedelta(days=ttl_days)).isoformat(timespec="seconds")
     st["alerted"] = {k: v for k, v in st["alerted"].items() if v.get("last_seen", "") >= cutoff}
+    st["toppreise_seen"] = {k: v for k, v in st.get("toppreise_seen", {}).items() if v.get("last_seen", "") >= cutoff}
     days = sorted(st["serp_usage"])[-45:]
     st["serp_usage"] = {d: st["serp_usage"][d] for d in days}
 
 
 def is_new_alert(offer, st):
+    if offer.get("source") == "toppreise":
+        return offer_key(offer) not in st["toppreise_seen"]
     return offer_key(offer) not in st["alerted"]
 
 
@@ -300,6 +313,10 @@ def now_iso(now=None):
 
 # ---------- notification ----------
 def format_alert(o, cfg):
+    if o.get("source") == "toppreise":
+        observed = o.get("observed_at") or now_iso()
+        hour = observed[11:16] if len(observed) >= 16 else observed
+        return clean_text(f"{o.get('title')} — {o['total_chf']:.2f} CHF livré — {o.get('url')} — {hour}", 360)
     ref = cfg.get("resale_reference_chf", {}).get(o.get("edition"))
     margin = f" (marge ~{int(ref - o['total_chf'])} CHF vs revente {int(ref)})" if isinstance(ref, (int, float)) else ""
     ship = "" if o.get("shipping") is not None else f" [{o.get('price_note') or 'port inconnu'}]"
@@ -308,12 +325,12 @@ def format_alert(o, cfg):
         f"{o.get('title')} - {o.get('url')}", 480)
 
 
-def send_notify(cfg, message, runner=subprocess.run):
+def send_notify(cfg, message, runner=subprocess.run, title=None, priority=None):
     n = cfg["notify"]
     script = expand_path(n["script"])
     if not os.path.exists(script):
         raise FileNotFoundError(f"notify script absent: {script}")
-    args = [script, message, n.get("title", "PS5"), str(n.get("priority", "high"))]
+    args = [script, message, title or n.get("title", "PS5"), str(priority if priority is not None else n.get("priority", "high"))]
     r = runner(args, capture_output=True, text=True, timeout=30)
     if r.returncode != 0:
         raise RuntimeError(f"notify exit {r.returncode}: {(r.stderr or '')[-200:]}")
@@ -650,28 +667,89 @@ def parse_manor(html, base, source, default_condition="new"):
     return out
 
 
-def parse_toppreise(html, base, source, default_condition="new"):
-    res = extract_jsonld(html, base, source, default_condition)
-    if res:
-        return res
+def parse_toppreise_search(html, base="https://www.toppreise.ch"):
+    """Fiches console depuis /produktsuche. HTML live inaccessible au cloud: parseur défensif."""
     out, seen = [], set()
-    for m in re.finditer(r'<a\b[^>]*href="([^"#]*(?:/preisvergleich/|/prix/|/Produkt/|/product/)[^"#]*)"[^>]*>(.*?)</a>', html, re.S | re.I):
-        title = clean_text(m.group(2), 200)
-        tail = clean_text(html[m.end():m.end() + 600], 600)
-        pm = re.search(r"(?:CHF|Fr\.)?\s*(\d[\d'\u2019.,]*)\s*(?:\.-|\u2013|CHF)?", tail)
-        if len(title) < 8 or not pm:
-            continue
-        amount, _ = parse_price(pm.group(1))
-        url = urllib.parse.urljoin(base, m.group(1))
-        if url in seen or amount is None:
+    pattern = r'<a\b[^>]*href=["\']([^"\']*/preisvergleich/(?:PS5-Konsolen/)?[^"\']*-p\d+[^"\']*)["\'][^>]*>(.*?)</a>'
+    for m in re.finditer(pattern, html, re.S | re.I):
+        url = urllib.parse.urljoin(base, htmllib.unescape(m.group(1)))
+        title = clean_text(m.group(2), 240)
+        if not title:
+            title = clean_text(html[max(0, m.start() - 500):m.end() + 500], 240)
+        if url in seen or not is_ps5_text(_norm(title)):
             continue
         seen.add(url)
-        out.append({"source": source, "title": title, "price": amount, "currency": "CHF", "shipping": None, "seller": "toppreise.ch (meilleur prix)",
-                    "url": url, "condition_text": "", "default_condition": default_condition})
+        out.append({"title": title, "url": url})
     return out
 
 
-PARSERS = {"amazon_de": parse_amazon, "amazon_fr": parse_amazon, "manor": parse_manor, "toppreise": parse_toppreise}
+def _toppreise_jsonld_offers(html, product_url, model_title):
+    out = []
+    for block in _jsonld_blocks(html):
+        for obj in _walk(block):
+            kind = obj.get("@type") if isinstance(obj, dict) else None
+            if not (kind == "Offer" or (isinstance(kind, list) and "Offer" in kind)):
+                continue
+            amount, _ = parse_price(obj.get("price") or obj.get("lowPrice"))
+            currency = obj.get("priceCurrency") or "CHF"
+            if amount is None or currency != "CHF":
+                continue
+            candidate = clean_text(obj.get("name") or "", 240)
+            title = candidate if is_ps5_text(_norm(candidate)) else clean_text(model_title, 240)
+            condition = clean_text(obj.get("itemCondition") or "new")
+            out.append({
+                "source": "toppreise", "title": title, "price": amount, "currency": "CHF",
+                "shipping": 0.0, "seller": "Toppreise offre", "url": product_url,
+                "offer_url": obj.get("url"), "condition_text": condition,
+                "default_condition": "new", "require_new": True, "price_basis": "delivered",
+                "trusted_console_category": True,
+                "notify_priority": 4, "notify_title": "PS5 sous seuil",
+            })
+    return out
+
+
+def parse_toppreise_product(html, product_url, model_title):
+    """Offres individuelles d'une fiche Toppreise.
+
+    Préfère JSON-LD. Fallback limité aux conteneurs explicitement nommés
+    offer/shop/merchant/dealer/anbieter; jamais de balayage de tous les prix.
+    Le prix Toppreise est traité comme livré, conformément au texte
+    « inkl. Versandkosten » mesuré sur Mac.
+    """
+    out = _toppreise_jsonld_offers(html, product_url, model_title)
+    blocks = re.findall(
+        r'<(?:article|li|div|tr)\b[^>]*(?:class|data-testid)=["\'][^"\']*(?:offer|shop|merchant|dealer|anbieter)[^"\']*["\'][^>]*>(.*?)(?:</article>|</li>|</div>|</tr>)',
+        html,
+        re.S | re.I,
+    )
+    for block in blocks:
+        text = clean_text(block, 1600)
+        pm = re.search(r"CHF\s*(\d[\d'\u2019.,]*)", text, re.I)
+        if not pm:
+            continue
+        amount, _ = parse_price(pm.group(1))
+        if amount is None:
+            continue
+        anchor = re.search(r'<a\b[^>]*href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', block, re.S | re.I)
+        anchor_title = clean_text(anchor.group(2), 240) if anchor else ""
+        title = anchor_title if is_ps5_text(_norm(anchor_title)) else clean_text(model_title, 240)
+        offer_url = urllib.parse.urljoin(product_url, htmllib.unescape(anchor.group(1))) if anchor else None
+        out.append({
+            "source": "toppreise", "title": title, "price": amount, "currency": "CHF",
+            "shipping": 0.0, "seller": "Toppreise offre", "url": product_url,
+            "offer_url": offer_url, "condition_text": text, "default_condition": "new",
+            "require_new": True, "price_basis": "delivered",
+            "trusted_console_category": True,
+            "notify_priority": 4, "notify_title": "PS5 sous seuil",
+        })
+    deduped = {}
+    for row in out:
+        key = (row["url"], round(row["price"], 2), _norm(row["title"]))
+        deduped.setdefault(key, row)
+    return list(deduped.values())
+
+
+PARSERS = {"amazon_de": parse_amazon, "amazon_fr": parse_amazon, "manor": parse_manor}
 
 
 # ---------- fetch (echelle anti-bot) ----------
@@ -768,6 +846,57 @@ class Fetcher:
         raise AntiBotError(f"{host} bloque apres {len(errs)} essai(s): " + " | ".join(errs))
 
 
+def fetch_toppreise_camoufox(url, scfg, runner=subprocess.run, sleep=time.sleep):
+    """Camoufox obligatoire. Trois essais bornés, fichier HTML <= 1 Mio."""
+    browser_dir = os.path.expanduser(scfg.get("browser_dir") or "~/Projects/jarvis-browser")
+    py = f"{browser_dir}/.venv/bin/python"
+    script = f"{browser_dir}/jarvis_browser.py"
+    if not (os.path.exists(py) and os.path.exists(script)):
+        raise FetchError(f"jarvis_browser indisponible ({browser_dir})")
+    attempts = min(3, max(1, int(scfg.get("max_attempts", 3))))
+    max_bytes = min(1024 * 1024, int(scfg.get("max_page_bytes", 1024 * 1024)))
+    selector = scfg.get("wait_selector") or "a[href*='/preisvergleich/']"
+    errors = []
+    for attempt in range(attempts):
+        fd, output = tempfile.mkstemp(suffix=".html")
+        os.close(fd)
+        try:
+            cmd = [
+                py, script, "read", url, "--engine", "camoufox", "--html", output,
+                "--wait-selector", selector,
+            ]
+            result = runner(cmd, capture_output=True, text=True, timeout=int(scfg.get("timeout_seconds", 180)))
+            try:
+                meta = json.loads((result.stdout.strip().splitlines() or ["{}"])[-1])
+            except ValueError:
+                raise FetchError(f"sortie navigateur illisible: {(result.stderr or '')[-120:]}")
+            if result.returncode != 0 or meta.get("error") or meta.get("blocked"):
+                raise AntiBotError(
+                    f"camoufox status={meta.get('status')} blocked={bool(meta.get('blocked'))} "
+                    f"error={str(meta.get('error') or '')[:100]}"
+                )
+            size = os.path.getsize(output)
+            if size > max_bytes:
+                raise FetchError(f"page {size} octets > plafond {max_bytes}")
+            with open(output, encoding="utf-8", errors="replace") as f:
+                body = f.read(max_bytes + 1)
+            if len(body.encode("utf-8")) > max_bytes:
+                raise FetchError(f"page decodee > plafond {max_bytes}")
+            if "/preisvergleich/" not in body:
+                raise FetchError("page sans lien /preisvergleich/ après attente JS")
+            return body
+        except (AntiBotError, FetchError, OSError, subprocess.SubprocessError) as exc:
+            errors.append(f"essai {attempt + 1}:{type(exc).__name__}:{str(exc)[:140]}")
+            if attempt + 1 < attempts:
+                sleep(min(2 ** attempt, 2))
+        finally:
+            try:
+                os.remove(output)
+            except OSError:
+                pass
+    raise AntiBotError("Toppreise échec après 3 essais max: " + " | ".join(errors))
+
+
 # ---------- adaptateurs (un par source, isoles) ----------
 def run_serp_shopping(cfg, ctx):
     out = []
@@ -853,6 +982,50 @@ def run_organic_discovery(name, scfg, cfg, ctx):
     return found
 
 
+def run_toppreise(scfg, cfg, ctx):
+    products, errors, search_pages_read, product_pages_read = [], [], 0, 0
+    fetch = ctx.get("toppreise_fetch") or fetch_toppreise_camoufox
+    for query in scfg.get("queries", []):
+        url = scfg["url"].replace("{q}", urllib.parse.quote_plus(query))
+        try:
+            body = fetch(url, scfg)
+            ctx["raw"]("toppreise_search", query, body)
+            products += parse_toppreise_search(body)
+            search_pages_read += 1
+        except (AntiBotError, FetchError) as exc:
+            errors.append(f"recherche {query}:{str(exc)[:180]}")
+    unique = {}
+    for product in products:
+        reason = noise_reason(product["title"], cfg)
+        # Le chemin /PS5-Konsolen/ prouve la catégorie console. Toppreise
+        # termine aussi les noms de consoles par "(PS5)", motif autrement
+        # utilisé pour rejeter les jeux.
+        if reason not in (None, "game_title"):
+            continue
+        if classify_edition(product["title"], cfg) == "pro":
+            continue
+        unique.setdefault(product["url"], product)
+    max_pages = int(scfg.get("max_product_pages_per_run", 20))
+    offers = []
+    for product in list(unique.values())[:max_pages]:
+        try:
+            body = fetch(product["url"], scfg)
+            ctx["raw"]("toppreise_product", product["url"], body)
+            product_pages_read += 1
+            for offer in parse_toppreise_product(body, product["url"], product["title"]):
+                reason = noise_reason(offer["title"], cfg)
+                if reason in (None, "game_title") and classify_edition(offer["title"], cfg) != "pro":
+                    offer["observed_at"] = now_iso(ctx["now"])
+                    offers.append(offer)
+        except (AntiBotError, FetchError) as exc:
+            errors.append(f"produit {product['url']}:{str(exc)[:180]}")
+    ctx["source_detail"]["toppreise"] = {
+        "search_pages_read": search_pages_read, "product_links": len(unique), "product_pages_read": product_pages_read,
+        "individual_offers": len(offers), "errors": errors[:8],
+    }
+    return offers
+
+
 def run_direct(name, scfg, cfg, ctx):
     out = []
     parser = PARSERS.get(name)
@@ -870,17 +1043,21 @@ def run_direct(name, scfg, cfg, ctx):
 
 
 # ---------- passage ----------
-def run_pass(cfg, *, dry_run=False, only=None, now=None, fetcher=None, serp=None, state=None, notifier=None, raw_hook=None, verbose=False, out=sys.stdout):
+def run_pass(cfg, *, dry_run=False, only=None, now=None, fetcher=None, serp=None, state=None, notifier=None,
+             raw_hook=None, toppreise_fetch=None, verbose=False, out=sys.stdout):
     """Un passage complet. Retourne dict(summary). Dependances injectables pour les tests."""
     now = now or datetime.datetime.now().astimezone()
     log_path = expand_path(cfg["log_file"])
     state_path = expand_path(cfg["dedup"]["state_file"])
     st = state if state is not None else load_state(state_path)
+    st.setdefault("alerted", {})
+    st.setdefault("toppreise_seen", {})
+    st.setdefault("serp_usage", {})
     prune_state(st, now, cfg["dedup"].get("ttl_days", 30))
     run_id = now.strftime("%Y%m%dT%H%M%S")
     ctx = {
         "fetcher": fetcher or Fetcher(cfg), "serp": serp, "raw": raw_hook or (lambda *a: None),
-        "state": st, "now": now, "source_detail": {},
+        "state": st, "now": now, "source_detail": {}, "toppreise_fetch": toppreise_fetch,
     }
     base_rec = {"run": run_id, "dry_run": bool(dry_run)}
     log_record(log_path, {**base_rec, "ts": now_iso(now), "event": "run_start"})
@@ -895,6 +1072,8 @@ def run_pass(cfg, *, dry_run=False, only=None, now=None, fetcher=None, serp=None
                 res = run_serp_web(cfg, ctx) if ctx["serp"] else _skip("serp indisponible")
             elif name == "organic_discovery":
                 res = run_organic_discovery(name, cfg["sources"][name], cfg, ctx)
+            elif name == "toppreise":
+                res = run_toppreise(cfg["sources"][name], cfg, ctx)
             else:
                 res = run_direct(name, cfg["sources"][name], cfg, ctx)
             stats[name] = {"status": "ok", "offers": len(res), "seconds": round(time.time() - t0, 1)}
@@ -935,18 +1114,33 @@ def run_pass(cfg, *, dry_run=False, only=None, now=None, fetcher=None, serp=None
         if dry_run:
             print(f"[dry-run] ALERTE (non envoyee): {msg}", file=out)
             continue
-        if sent >= cap:
-            break
+        if sent >= cap and o.get("source") != "toppreise":
+            continue
         try:
-            (notifier or send_notify)(cfg, msg)
+            if notifier:
+                notifier(cfg, msg)
+            else:
+                send_notify(cfg, msg, title=o.get("notify_title"), priority=o.get("notify_priority"))
             sent += 1
+            o["_notified"] = True
             st["alerted"][offer_key(o)] = {"first_seen": now_iso(now), "last_seen": now_iso(now), "total_chf": o["total_chf"], "url": o.get("url")}
+            if o.get("source") == "toppreise":
+                st["toppreise_seen"][offer_key(o)] = {
+                    "first_seen": now_iso(now), "last_seen": now_iso(now), "total_chf": o["total_chf"],
+                    "url": o.get("url"), "title": clean_text(o.get("title"), 240),
+                }
         except Exception as e:
             notify_errors.append(str(e)[:200])
     if not dry_run:
         for o in offers:
             if o.get("decision") == "alert_seen" and offer_key(o) in st["alerted"]:
                 st["alerted"][offer_key(o)]["last_seen"] = now_iso(now)
+            if o.get("source") == "toppreise" and (o.get("decision") != "alert_new" or o.get("_notified")):
+                rec = st["toppreise_seen"].setdefault(offer_key(o), {
+                    "first_seen": now_iso(now), "total_chf": o.get("total_chf"),
+                    "url": o.get("url"), "title": clean_text(o.get("title"), 240),
+                })
+                rec["last_seen"] = now_iso(now)
     save_state(state_path, st)
     summary = {"run": run_id, "dry_run": bool(dry_run), "sources": stats, "offers": len(offers),
                "kept": sum(1 for o in offers if o.get("decision") not in ("noise",)),
