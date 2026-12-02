@@ -46,6 +46,7 @@ import {
 } from "@/lib/stockxPaymentDiag";
 import { postSlack } from "@/lib/stockxAuthAlert";
 import { keysReleasedByRefund, linkedBuyBlocksNewPurchase } from "@/lib/stockxBuyer/refundRelease";
+import { gtinKey, overrideForLine, type LineOverride } from "@/lib/stockxBuyer/lineOverride";
 
 export const DATA_DIR = process.env.NIGHT_BUYER_DATA_DIR || path.join(process.cwd(), ".data");
 export const ON_FILE = path.join(DATA_DIR, "night-buyer.on");
@@ -221,6 +222,39 @@ WHERE o."deliveryType" = 'direct_delivery'
 ORDER BY o."orderDate" ASC, o.id ASC, l."lineNumber" ASC
 `;
 
+const FORCE_LINE_SQL = `
+SELECT o."galaxusOrderId" AS "galaxusOrderId", o."orderDate" AS "orderDate",
+       l.id AS "lineId", l."lineNumber" AS "lineNumber", l.gtin AS gtin,
+       l."productName" AS "productName", COALESCE(l.quantity, 0) AS qty
+FROM "GalaxusOrder" o
+JOIN "GalaxusOrderLine" l ON l."orderId" = o.id
+WHERE o."archivedAt" IS NULL
+  AND o."cancelledAt" IS NULL
+  AND COALESCE(l.quantity, 0) > 0
+  AND l."warehouseMarkedShippedAt" IS NULL
+  AND (
+    l.id = ANY($1::text[])
+    OR (o."galaxusOrderId" || '|' || ltrim(regexp_replace(COALESCE(l.gtin, ''), '[^0-9]', '', 'g'), '0')) = ANY($2::text[])
+  )
+`;
+
+async function loadForceLineRows(forces: LineOverride[]): Promise<
+  Array<{
+    galaxusOrderId: string;
+    orderDate: Date;
+    lineId: string;
+    lineNumber: number;
+    gtin: string | null;
+    productName: string;
+    qty: number | bigint;
+  }>
+> {
+  const lineIds = forces.map((f) => f.lineId).filter((id): id is string => Boolean(id));
+  const pairs = forces.filter((f) => f.orderId && f.gtin).map((f) => `${f.orderId}|${gtinKey(f.gtin)}`);
+  if (!lineIds.length && !pairs.length) return [];
+  return prisma.$queryRawUnsafe(FORCE_LINE_SQL, lineIds, pairs);
+}
+
 export async function buildNightQueue(opts: {
   since: Date;
   /** Exclusive upper bound (Zurich day end = next day 00:00). Omit = no ceiling. */
@@ -228,6 +262,11 @@ export async function buildNightQueue(opts: {
   skipOrders: Set<string>;
   /** Order ids that stay eligible even when orderDate is past `until`. */
   includeOrders?: string[];
+  /**
+   * Explicit lines to buy even when the order is warehouse delivery.
+   * The general queue stays direct-delivery only.
+   */
+  forceLines?: LineOverride[];
   log?: (msg: string) => void;
 }): Promise<NightPair[]> {
   const log = opts.log ?? (() => undefined);
@@ -251,6 +290,13 @@ export async function buildNightQueue(opts: {
   const rows = include.length
     ? await prisma.$queryRawUnsafe<QueueRow[]>(sql, opts.since, until, include.join(","))
     : await prisma.$queryRawUnsafe<QueueRow[]>(QUEUE_SQL, opts.since, until);
+  const forceRows = await loadForceLineRows(opts.forceLines ?? []);
+  const seen = new Set(rows.map((r) => r.lineId));
+  for (const row of forceRows) {
+    if (seen.has(row.lineId)) continue;
+    seen.add(row.lineId);
+    rows.push(row);
+  }
   const lineIds = rows.map((r) => r.lineId);
   if (!lineIds.length) return [];
   const [matches, externals] = await Promise.all([
@@ -278,26 +324,34 @@ export async function buildNightQueue(opts: {
     log(`galaxus owned-stock lookup failed: ${e.message}`);
     return null;
   });
+  const forces = opts.forceLines ?? [];
   for (const r of rows) {
     const orderId = String(r.galaxusOrderId);
-    if (opts.skipOrders.has(orderId)) {
+    const forced = overrideForLine(forces, {
+      lineId: r.lineId,
+      galaxusOrderId: orderId,
+      gtin: r.gtin,
+    });
+    if (!forced && opts.skipOrders.has(orderId)) {
       log(`galaxus skip ${orderId} user_skip`);
       continue;
     }
-    if (/zippo|briquet|lighter|feuerzeug/i.test(r.productName)) {
+    if (!forced && /zippo|briquet|lighter|feuerzeug/i.test(r.productName)) {
       log(`galaxus skip ${orderId} zippo`);
       continue;
     }
-    if (isNeverBuyStockx({ title: r.productName, gtin: r.gtin }).blocked) {
+    if (!forced && isNeverBuyStockx({ title: r.productName, gtin: r.gtin }).blocked) {
       log(`galaxus skip ${orderId} never_buy`);
       continue;
     }
-    if (owned && ownedStockBlocks(owned, { gtin: r.gtin })) {
+    if (!forced && owned && ownedStockBlocks(owned, { gtin: r.gtin })) {
       log(`galaxus skip ${orderId} local_stock`);
       continue;
     }
     const qty = Number(r.qty) || 0;
-    for (const unitIndex of missingUnitIndexes(qty, taken.get(r.lineId) ?? [])) {
+    let units = missingUnitIndexes(qty, taken.get(r.lineId) ?? []);
+    if (forced?.maxUnits != null) units = units.slice(0, forced.maxUnits);
+    for (const unitIndex of units) {
       out.push({
         galaxusOrderId: String(r.galaxusOrderId),
         lineId: r.lineId,
