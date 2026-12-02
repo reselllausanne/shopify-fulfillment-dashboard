@@ -92,6 +92,7 @@ import {
 } from "@/lib/stockxBuyer/queueFairness";
 import { forgetReleased, readReleasedPriority, rememberReleased } from "@/lib/stockxBuyer/refundPriority";
 import { lineCapBypassesBlock, readLineCaps } from "@/lib/stockxBuyer/lineCap";
+import { overrideBypassesBlock, overrideForLine, readLineOverrides } from "@/lib/stockxBuyer/lineOverride";
 import { readUntilInclude } from "@/lib/stockxBuyer/untilInclude";
 import { shopifyStockxAccount } from "@/lib/stockxBuyer/shopifyStockxAccount";
 import {
@@ -473,28 +474,38 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
     }
   }
   const untilInclude = await readUntilInclude();
+  const overrides = await readLineOverrides();
   const queue = await buildNightQueue({
     since: rt.cfg.galaxusSince,
     until: effectiveGalaxusUntil(rt.cfg.galaxusUntil),
     skipOrders: rt.cfg.skipGalaxusOrders,
     includeOrders: untilInclude,
+    forceLines: overrides,
     log,
   });
   const caps = await readLineCaps();
   const priority = new Set(await readReleasedPriority());
   const includeSet = new Set(untilInclude);
-  const capKeys = queue.filter((p) => caps.has(String(p.galaxusOrderId))).map(pairKey);
+  const forceKeys: string[] = [];
+  for (const ov of overrides) {
+    for (const p of queue) {
+      if (overrideForLine([ov], p)) forceKeys.push(pairKey(p));
+    }
+  }
+  const capKeys = queue.filter((p) => caps.has(String(p.galaxusOrderId)) && !forceKeys.includes(pairKey(p))).map(pairKey);
   const includeKeys = queue
-    .filter((p) => includeSet.has(String(p.galaxusOrderId)) && !caps.has(String(p.galaxusOrderId)))
+    .filter((p) => includeSet.has(String(p.galaxusOrderId)) && !caps.has(String(p.galaxusOrderId)) && !forceKeys.includes(pairKey(p)))
     .map(pairKey);
+  if (forceKeys.length) log(`line-override ${forceKeys.length}`);
   if (includeKeys.length) log(`until-include ${untilInclude.join(",")}`);
   const todo = orderReleasedFirst(
     queue.filter((p) => {
       const st = night[pairKey(p)];
       if (!nightStateBlocks(st, Date.now())) return true;
+      if (overrideForLine(overrides, p) && overrideBypassesBlock(st?.status, st?.reason)) return true;
       return lineCapBypassesBlock(st?.status, st?.reason, caps.has(String(p.galaxusOrderId)));
     }),
-    [...capKeys, ...includeKeys, ...priority],
+    [...forceKeys, ...capKeys, ...includeKeys, ...[...priority].filter((k) => !forceKeys.includes(k))],
     pairKey
   );
   if (!todo.length) return 0;
@@ -511,7 +522,8 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
     if (await capAlreadyHit(rt)) break;
     const key = jobKey("galaxus", { orderRef: pair.galaxusOrderId, lineId: pair.lineId, unitIndex: pair.unitIndex });
     rt.phase = `galaxus:${pair.galaxusOrderId}:${pair.unitIndex}`;
-    if (!caps.has(String(pair.galaxusOrderId)) && (await galaxusGoatHold(rt, pair, key))) continue;
+    const forced = overrideForLine(overrides, pair);
+    if (!forced && !caps.has(String(pair.galaxusOrderId)) && (await galaxusGoatHold(rt, pair, key))) continue;
     const before = night[pairKey(pair)];
     if (!rt.cfg.dryRun) {
       await appendEvent({
@@ -523,8 +535,9 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
         title: pair.productName,
       });
     }
-    const lineCapChf = caps.get(String(pair.galaxusOrderId));
-    if (lineCapChf != null) log(`line-cap ${pair.galaxusOrderId} max=${lineCapChf}`);
+    const lineCapChf = forced?.capChf ?? caps.get(String(pair.galaxusOrderId));
+    if (forced) log(`line-override ${pair.galaxusOrderId} ${pair.lineId} max=${lineCapChf}`);
+    else if (lineCapChf != null) log(`line-cap ${pair.galaxusOrderId} max=${lineCapChf}`);
     await processPair(pair, night, { isOn: isOnSup, lineCapChf });
     await saveNightState(night);
     done += 1;
