@@ -1,15 +1,16 @@
 import { prisma } from "@/app/lib/prisma";
-import { decathlonListPriceFromTargetPayout } from "@/decathlon/exports/physicalLiquidationPricing";
+import { decathlonListPriceFromSale } from "@/decathlon/exports/physicalLiquidationPricing";
 import { buildProviderKey } from "@/galaxus/supplier/providerKey";
-import { LIQUIDATION_LOCATION_IDS } from "@/shopify/inventory/locationConfig";
-import { loadPhysicalMirrorStockByGtinAtAnyLocation } from "@/shopify/inventory/physicalAvailability";
+import { loadWarehouseOfferIdentities, type WarehouseStxSibling } from "@/decathlon/mirakl/warehouseOfferIdentity";
+import { resolveInStockFixedPrice } from "@/shopify/inventory/inStockFixedPrice";
 
 const ELIGIBLE_MAPPING_STATUSES = ["MATCHED", "SUPPLIER_GTIN", "PARTNER_GTIN"] as const;
 /** Physical liquidation ships ~48h — same leadtime band as THE warehouse. */
 const PHYSICAL_LEADTIME_TO_SHIP = "2";
 const OFFER_STATE = "11";
-/** Bussigny + Lab + Rare (COLD BIEN). Antica excluded. */
-const DECATHLON_PHYSICAL_LOCATION_IDS = LIQUIDATION_LOCATION_IDS;
+
+/** Only GTINs allowed on Decathlon. Nike Pro Therma-Fit Hood Black/White. */
+export const DECATHLON_PHYSICAL_ALLOWLIST_GTINS = new Set<string>(["887791072221"]);
 
 export type PhysicalLiquidationOfferRow = {
   providerKey: string;
@@ -19,7 +20,7 @@ export type PhysicalLiquidationOfferRow = {
   stock: number;
   payoutSellChf: number;
   listPrice: string;
-  priceSource: "manual_lock" | "shopify_listing";
+  priceSource: "manual_lock" | "shopify_listing" | "stx_srp" | "fixed_shelf";
   leadtimeToShip: string;
   state: string;
 };
@@ -42,7 +43,53 @@ function toFinitePositive(value: unknown): number | null {
   return n;
 }
 
-type PriceHit = { payoutSellChf: number; source: "manual_lock" | "shopify_listing"; supplierVariantId: string | null };
+type PriceHit = {
+  payoutSellChf: number;
+  source: "manual_lock" | "shopify_listing" | "stx_srp" | "fixed_shelf";
+  supplierVariantId: string | null;
+};
+
+function warehouseSalePriceChf(input: {
+  title: string;
+  fixedSellChf: number | null;
+  priceHit: PriceHit | null | undefined;
+}): { saleChf: number; source: PriceHit["source"] } | null {
+  const title = input.title;
+  const hit = input.priceHit;
+  if (/hyper\s?warm/i.test(title) && hit && hit.payoutSellChf > 0) {
+    return { saleChf: hit.payoutSellChf, source: hit.source };
+  }
+  if (/crocs/i.test(title) && /mcqueen/i.test(title)) {
+    if (hit?.source === "manual_lock" && hit.payoutSellChf > 0 && hit.payoutSellChf < 200) {
+      return { saleChf: hit.payoutSellChf, source: "manual_lock" };
+    }
+    return { saleChf: 77, source: "manual_lock" };
+  }
+  if (input.fixedSellChf != null && input.fixedSellChf > 0) {
+    return { saleChf: input.fixedSellChf, source: "fixed_shelf" };
+  }
+  if (!hit || hit.payoutSellChf <= 0) return null;
+  return { saleChf: hit.payoutSellChf, source: hit.source };
+}
+
+function priceFromSibling(sibling: WarehouseStxSibling | null): PriceHit | null {
+  if (!sibling) return null;
+  if (sibling.manualLock && sibling.manualPrice != null && sibling.manualPrice > 0) {
+    return {
+      payoutSellChf: sibling.manualPrice,
+      source: "manual_lock",
+      supplierVariantId: sibling.supplierVariantId,
+    };
+  }
+  if (sibling.suggestedRetail != null && sibling.suggestedRetail > 0) {
+    return {
+      payoutSellChf: sibling.suggestedRetail,
+      source: "stx_srp",
+      supplierVariantId: sibling.supplierVariantId,
+    };
+  }
+  return null;
+}
 
 async function resolvePayoutSellByGtin(gtins: string[]): Promise<Map<string, PriceHit>> {
   const out = new Map<string, PriceHit>();
@@ -188,18 +235,46 @@ async function resolveOfferIdentityByGtin(
 export async function buildPhysicalLiquidationOfferRows(params?: {
   limit?: number;
 }): Promise<PhysicalLiquidationOfferBuildResult> {
-  const physical = await loadPhysicalMirrorStockByGtinAtAnyLocation(DECATHLON_PHYSICAL_LOCATION_IDS);
-  let gtins = [...physical.keys()].sort();
+  const warehouse = await loadWarehouseOfferIdentities();
+  // 2026-11-30: Decathlon = Nike Pro Therma-Fit Hood only.
+  let entries = [...warehouse.values()]
+    .filter((entry) => DECATHLON_PHYSICAL_ALLOWLIST_GTINS.has(entry.offerGtin))
+    .sort((a, b) => a.offerGtin.localeCompare(b.offerGtin));
+  const physicalGtins = entries.reduce((sum, entry) => sum + entry.rawGtins.length, 0);
   if (params?.limit && Number.isFinite(params.limit) && params.limit > 0) {
-    gtins = gtins.slice(0, Math.floor(params.limit));
+    entries = entries.slice(0, Math.floor(params.limit));
   }
 
-  const prices = await resolvePayoutSellByGtin(gtins);
+  const lookupGtins = [
+    ...new Set(
+      entries.flatMap((entry) => [entry.offerGtin, entry.sibling?.gtin].filter((gtin): gtin is string => Boolean(gtin)))
+    ),
+  ];
+  const prices = await resolvePayoutSellByGtin(lookupGtins);
   const preferredSv = new Map<string, string | null>();
-  for (const [gtin, price] of prices) {
-    preferredSv.set(gtin, price.supplierVariantId);
+  for (const entry of entries) {
+    const siblingId = entry.sibling?.supplierVariantId ?? null;
+    const priced = prices.get(entry.offerGtin) ?? (entry.sibling ? prices.get(entry.sibling.gtin) : undefined);
+    preferredSv.set(entry.offerGtin, siblingId ?? priced?.supplierVariantId ?? null);
   }
-  const identities = await resolveOfferIdentityByGtin(gtins, preferredSv);
+  const identities = await resolveOfferIdentityByGtin(
+    entries.map((entry) => entry.offerGtin),
+    preferredSv
+  );
+  const unnamed = entries.map((entry) => entry.offerGtin);
+  const nameRows =
+    unnamed.length > 0
+      ? await prisma.supplierVariant.findMany({
+          where: { gtin: { in: unnamed } },
+          select: { gtin: true, supplierProductName: true },
+        })
+      : [];
+  const titleByGtin = new Map<string, string>();
+  for (const row of nameRows) {
+    const gtin = String(row.gtin ?? "").trim();
+    const title = String(row.supplierProductName ?? "").trim();
+    if (gtin && title && !titleByGtin.has(gtin)) titleByGtin.set(gtin, title);
+  }
 
   const rows: PhysicalLiquidationOfferRow[] = [];
   const skipped: Array<{ gtin: string; reason: string }> = [];
@@ -207,25 +282,44 @@ export async function buildPhysicalLiquidationOfferRows(params?: {
   let skippedNoPrice = 0;
   let skippedBadPrice = 0;
 
-  for (const gtin of gtins) {
-    const qty = Math.max(0, Math.floor(physical.get(gtin)?.qty ?? 0));
+  for (const entry of entries) {
+    const gtin = entry.offerGtin;
+    const qty = entry.qty;
     if (qty <= 0) continue;
+    if (entry.skipOnitsuka) {
+      skippedNoMapping += 1;
+      skipped.push({ gtin, reason: "ONITSUKA" });
+      continue;
+    }
 
-    const identity = identities.get(gtin);
-    if (!identity) {
+    const mapped = identities.get(gtin);
+    const siblingKey = entry.sibling ? buildProviderKey(gtin, entry.sibling.supplierVariantId) : null;
+    const identity = siblingKey
+      ? { providerKey: siblingKey, supplierVariantId: entry.sibling?.supplierVariantId ?? null }
+      : mapped;
+    if (!identity?.providerKey) {
       skippedNoMapping += 1;
       skipped.push({ gtin, reason: "NO_MAPPING" });
       continue;
     }
 
-    const priceHit = prices.get(gtin);
-    if (!priceHit) {
+    const title = entry.sibling?.name || titleByGtin.get(gtin) || "";
+    const fixed = resolveInStockFixedPrice({
+      title,
+      sku: entry.sku,
+    });
+    const priceHit =
+      prices.get(gtin) ??
+      (entry.sibling ? prices.get(entry.sibling.gtin) : undefined) ??
+      priceFromSibling(entry.sibling);
+    const sale = warehouseSalePriceChf({ title, fixedSellChf: fixed?.sellChf ?? null, priceHit });
+    if (!sale) {
       skippedNoPrice += 1;
       skipped.push({ gtin, reason: "NO_SELL_PRICE" });
       continue;
     }
 
-    const list = decathlonListPriceFromTargetPayout(priceHit.payoutSellChf);
+    const list = decathlonListPriceFromSale(sale.saleChf);
     if (list == null || list <= 0) {
       skippedBadPrice += 1;
       skipped.push({ gtin, reason: "BAD_LIST_PRICE" });
@@ -238,9 +332,9 @@ export async function buildPhysicalLiquidationOfferRows(params?: {
       gtin,
       supplierVariantId: identity.supplierVariantId,
       stock: qty,
-      payoutSellChf: priceHit.payoutSellChf,
+      payoutSellChf: sale.saleChf,
       listPrice: list.toFixed(2),
-      priceSource: priceHit.source,
+      priceSource: sale.source,
       leadtimeToShip: PHYSICAL_LEADTIME_TO_SHIP,
       state: OFFER_STATE,
     });
@@ -249,7 +343,7 @@ export async function buildPhysicalLiquidationOfferRows(params?: {
   return {
     rows,
     summary: {
-      physicalGtins: gtins.length,
+      physicalGtins,
       built: rows.length,
       skippedNoMapping,
       skippedNoPrice,
