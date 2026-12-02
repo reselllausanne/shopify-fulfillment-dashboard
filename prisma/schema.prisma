@@ -1580,6 +1580,8 @@ model Partner {
   warehouseBatches          WarehouseBatch[]
   warehouseAgreements       WarehouseDepositAgreement[]
   warehouseRequests         WarehousePartnerRequest[]
+  /// W-52: 3-letter depositor code printed on pair labels.
+  warehouseCode             WarehouseDepositorCode?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -3853,6 +3855,19 @@ model WarehouseDepositAgreement {
   partner Partner @relation(fields: [partnerId], references: [id], onDelete: Restrict)
 
   @@unique([partnerId, version])
+  @@schema("public")
+}
+
+/// W-52: 3-letter depositor code (A-Z) printed discreetly on every pair label. One per partner, unique forever
+/// (a reprint of an old label never shows a code that now belongs to someone else). Own stock uses WAREHOUSE_OWN_CODE.
+model WarehouseDepositorCode {
+  partnerId String   @id
+  code      String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+
+  partner Partner @relation(fields: [partnerId], references: [id], onDelete: Restrict)
+
   @@schema("public")
 }
 

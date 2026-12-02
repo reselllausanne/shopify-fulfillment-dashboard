@@ -37,6 +37,11 @@ export function testDb(): PrismaClient {
   return client;
 }
 export async function closeTestDb(): Promise<void> {
+  // W-52: every throw-away harness partner (key T + 10 hex) gets a depositor code at its first label; there are ~400 of
+  // them per run and only 17 576 codes. Release them (the partner rows stay): the code space never runs dry.
+  await client?.$executeRawUnsafe(
+    `DELETE FROM "WarehouseDepositorCode" WHERE "partnerId" IN (SELECT "id" FROM "Partner" WHERE "key" ~ '^T[0-9A-F]{10}$')`
+  ).catch(() => undefined);
   await client?.$disconnect();
   client = null;
 }

@@ -4,6 +4,7 @@ import { isLabelJournalEnforced, printClaimTimeoutSeconds } from "./config";
 import { withTx, type WarehouseConn, type WarehouseDb, type WarehouseTx } from "./db";
 import { conflict, invalid, isUniqueViolation, notFound } from "./errors";
 import { openExceptionTx } from "./exceptions";
+import { resolveOwnerCode } from "./depositorCodes";
 import { LABEL_PROFILES, renderLabelsPdf, type LabelPayload, type LocationLabelPayload, type PairLabelPayload } from "./labels";
 import { assertValidOpKey, assertWritesEnabled, runOperation, type OperationResult } from "./operations";
 import type { ActorContext, LabelKind, PrintJobKind, PrintJobStatus, PrinterAdapter } from "./types";
@@ -593,14 +594,18 @@ export async function enqueuePrintJobTx(tx: WarehouseTx, input: EnqueueInput, ct
 }
 
 export async function buildPairLabelPayload(conn: WarehouseConn, unitId: string, isReprint = false): Promise<PairLabelPayload> {
-  const rows = await conn.$queryRaw<{ labelCode: string; brand: string | null; name: string; sizeLabel: string | null; styleCode: string | null }[]>(
-    Prisma.sql`SELECT u."labelCode", i."brand", i."name", i."sizeLabel", i."styleCode"
+  const rows = await conn.$queryRaw<
+    { labelCode: string; brand: string | null; name: string; sizeLabel: string | null; styleCode: string | null; ownerKind: string; ownerPartnerId: string | null }[]
+  >(
+    Prisma.sql`SELECT u."labelCode", i."brand", i."name", i."sizeLabel", i."styleCode", u."ownerKind", u."ownerPartnerId"
                FROM "WarehouseUnit" u JOIN "WarehouseItem" i ON i."id" = u."itemId" WHERE u."id" = ${unitId}`
   );
   const r = rows[0];
   if (!r) throw notFound("Paire");
   const title = r.brand && !r.name.toLowerCase().startsWith(r.brand.toLowerCase()) ? `${r.brand} ${r.name}` : r.name;
-  return { kind: "PAIR", code: r.labelCode, unitId, title, sizeLabel: r.sizeLabel, styleCode: r.styleCode, isReprint };
+  // W-52: the owner is resolved NOW (a reprint after an owner change or a code change shows the current code).
+  const depositorCode = await resolveOwnerCode(conn, r);
+  return { kind: "PAIR", code: r.labelCode, unitId, title, sizeLabel: r.sizeLabel, styleCode: r.styleCode, depositorCode, isReprint };
 }
 
 const KIND_FR: Record<string, string> = {

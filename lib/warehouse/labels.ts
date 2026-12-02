@@ -18,6 +18,8 @@ export type PairLabelPayload = {
   title: string;
   sizeLabel: string | null;
   styleCode: string | null;
+  /** W-52: 3-letter depositor code (A-Z), printed small in the bottom corner. Not part of the QR. Absent = nothing printed. */
+  depositorCode?: string | null;
   isReprint?: boolean;
 };
 export type LocationLabelPayload = { kind: "LOCATION"; code: string; shortCode: string; locationKind: string };
@@ -119,6 +121,10 @@ function qrDark(text: string, darkX: number, centerY: number, dots: number, maxD
   return { rects, side, module };
 }
 
+/** W-52 depositor code on the pair label: size (pt) and distance of its baseline from the bottom edge (mm). */
+export const DEPOSITOR_CODE_PT = 7;
+const DEPOSITOR_CODE_BOTTOM_MM = 3;
+
 const stripZeros = (v: string) => (/^\d+$/.test(v) ? String(Number(v)) : v);
 
 /**
@@ -179,6 +185,17 @@ export function layoutLabel(payload: LabelPayload, widthMm: number, heightMm: nu
     for (const line of smallLines) {
       y += gap + capMm(smallPt);
       texts.push({ x: tx, y, sizePt: smallPt, text: fitBold(line, smallPt, tw), bold: true });
+    }
+    // W-52: depositor code, small and discreet, bottom-right of the text column (the code lines stay centred and untouched).
+    // Never overlaps the code block: it is moved down to the edge margin or hidden if the label is too small for both.
+    const owner = String(payload.depositorCode ?? "").trim().toUpperCase();
+    if (/^[A-Z]{3}$/.test(owner)) {
+      const ownerPt = DEPOSITOR_CODE_PT;
+      const ownerW = boldWidthMm(owner, ownerPt);
+      const baseline = heightMm - DEPOSITOR_CODE_BOTTOM_MM;
+      if (baseline - capMm(ownerPt) >= y + 1.2 && ownerW <= tw) {
+        texts.push({ x: widthMm - 1.5 - ownerW, y: baseline, sizePt: ownerPt, text: owner, bold: true });
+      }
     }
     return { widthMm, heightMm, rects, texts };
   }

@@ -102,6 +102,7 @@ d("staff API — access rules", () => {
       staff("printers", { method: "POST", cookie: logisticsCookie, body: {} }),
       staff("operators", { method: "POST", cookie: logisticsCookie, body: { name: "x" } }),
       staff(`partners/${w.partner.id}/agreements`, { method: "POST", cookie: logisticsCookie, body: { saleAllowed: true } }),
+      staff(`partners/${w.partner.id}/code`, { method: "POST", cookie: logisticsCookie, body: { opKey: op("code"), code: "ZZZ" } }),
       staff("prices/unit", { method: "POST", cookie: logisticsCookie, body: {} }),
       staff("journal/reconcile", { method: "POST", cookie: logisticsCookie, body: {} }),
     ];
@@ -109,6 +110,47 @@ d("staff API — access rules", () => {
       expect(r.status).toBe(403);
       expect(r.json.error.code).toBe("FORBIDDEN");
     }
+  });
+
+  it("W-52 depositor code over HTTP: listed with the partner, suggested, set by the admin, refused when taken", async () => {
+    const mine = await makePartner(w.db, "Code HTTP");
+    const other = await makePartner(w.db, "Code HTTP 2");
+    // not a throw-away harness key: the harness releases the codes of those at the end of each file
+    for (const p of [mine, other]) await w.db.$executeRaw`UPDATE "Partner" SET "key" = ${`DC~${p.id}`} WHERE "id" = ${p.id}`;
+    const info = await staff(`partners/${mine.id}/code`, { cookie: logisticsCookie });
+    expect(info.status).toBe(200);
+    expect(info.json.data.suggestion).toMatch(/^[A-Z]{3}$/);
+    expect(info.json.data.reserved).toEqual(expect.arrayContaining(["STX", "NER"]));
+    let free = "";
+    for (let i = 0; i < 200 && !free; i += 1) {
+      const c = `Q${String.fromCharCode(65 + Math.floor(Math.random() * 26))}${String.fromCharCode(65 + Math.floor(Math.random() * 26))}`;
+      const rows = await w.db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM "WarehouseDepositorCode" WHERE "code" = ${c}`;
+      if (rows[0].n === 0) free = c;
+    }
+    const set = await staff(`partners/${mine.id}/code`, { method: "POST", cookie: adminCookie, body: { opKey: op("code"), code: free.toLowerCase() } });
+    expect(set.status).toBe(200);
+    expect(set.json.data.code).toBe(free);
+    const list = await staff("partners", { cookie: logisticsCookie });
+    expect(list.json.data.find((p: any) => p.id === mine.id).depositorCode).toBe(free);
+    const dup = await staff(`partners/${other.id}/code`, { method: "POST", cookie: adminCookie, body: { opKey: op("code"), code: free } });
+    expect(dup.status).toBe(409);
+    expect(dup.json.error.message).toMatch(/Code HTTP/);
+    const bad = await staff(`partners/${other.id}/code`, { method: "POST", cookie: adminCookie, body: { opKey: op("code"), code: "T0N" } });
+    expect(bad.status).toBe(400);
+    expect(bad.json.error.message).toMatch(/3 lettres/);
+  });
+
+  it("'Tous formats' on levels (bulk, admin only) works over HTTP and the label of the level keeps its address", async () => {
+    const ids = w.levels.slice(0, 2).map((l) => l.id);
+    const denied = await staff("locations/format", { method: "POST", cookie: logisticsCookie, body: { ids, sizeProfile: "ANY" } });
+    expect(denied.status).toBe(403);
+    const done = await staff("locations/format", { method: "POST", cookie: adminCookie, body: { ids, sizeProfile: "ANY" } });
+    expect(done.status).toBe(200);
+    expect(done.json.data.updated).toBe(2);
+    const rows = await w.db.$queryRaw<{ sizeProfile: string }[]>`SELECT "sizeProfile" FROM "WarehouseLocation" WHERE "id" = ANY(${ids}::text[])`;
+    expect(rows.map((r) => r.sizeProfile)).toEqual(["ANY", "ANY"]);
+    const bad = await staff("locations/format", { method: "POST", cookie: adminCookie, body: { ids, sizeProfile: "HUGE" } });
+    expect(bad.status).toBe(400);
   });
 
   it("write stop switch: gestures answer 503, reads and scans keep working", async () => {

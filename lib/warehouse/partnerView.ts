@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { classifyScan, toCsv, unitShortRef } from "./codes";
 import type { WarehouseConn } from "./db";
+import { getDepositorCode } from "./depositorCodes";
 import { invalid, notFound } from "./errors";
 
 /**
@@ -59,6 +60,8 @@ const STATUS_SQL = Prisma.sql`
 const owned = (partnerId: string) => Prisma.sql`u."ownerPartnerId" = ${partnerId} AND u."ownerKind" = 'PARTNER'`;
 
 export type PartnerStockSummary = {
+  /** W-52: the depositor code printed on the labels of this partner's pairs (read-only for the partner). */
+  depositorCode: string | null;
   /** Pairs physically held for the partner (present, in control or on the shelf). */
   held: number;
   inControl: number;
@@ -113,6 +116,7 @@ export async function getPartnerStockSummary(conn: WarehouseConn, partnerId: str
     SELECT "commissionRate"::text AS "commissionRate", "fixedFee"::text AS "fixedFee" FROM "WarehouseDepositAgreement"
     WHERE "partnerId" = ${partnerId} AND "status" = 'ACTIVE' LIMIT 1`);
   return {
+    depositorCode: await getDepositorCode(conn, partnerId),
     held: c.held,
     inControl: c.inControl,
     stored: c.stored,

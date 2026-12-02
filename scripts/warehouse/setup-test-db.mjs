@@ -41,7 +41,7 @@ const sectionStart = schema.lastIndexOf("// ────", markerIdx);
 const baseline = schema
   .slice(0, sectionStart)
   .split("\n")
-  .filter((line) => !/^\s*(warehouse\w+\s+Warehouse\w+\[\]|\/\/\/ Warehouse module \(lot 1\))/.test(line))
+  .filter((line) => !/^\s*(warehouse\w+\s+Warehouse\w+(\[\]|\?)|\/\/\/ Warehouse module \(lot 1\))/.test(line))
   .join("\n");
 
 const tmp = mkdtempSync(path.join(tmpdir(), "wh-baseline-"));
@@ -75,7 +75,8 @@ const migrationsDir = path.join(root, "prisma/migrations");
 const names = readdirSync(migrationsDir).filter((n) => existsSync(path.join(migrationsDir, n, "migration.sql"))).sort();
 const pending = [];
 for (const name of names) {
-  if (/_warehouse_lot\d/.test(name)) {
+  // Every warehouse migration from lot 1 on (their tables are not in the baseline); older ones are part of the baseline.
+  if (/_warehouse_/.test(name) && name >= "20261128040000_warehouse_lot1") {
     pending.push(name);
     continue;
   }

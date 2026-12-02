@@ -5,6 +5,7 @@ import * as heal from "../heal";
 import * as inbound from "../inbound";
 import { isWarehouseWritesEnabled, warehouseFlagsSnapshot } from "../config";
 import { WarehouseError, invalid } from "../errors";
+import * as depositorCodes from "../depositorCodes";
 import * as exceptions from "../exceptions";
 import * as imports from "../imports";
 import * as items from "../items";
@@ -88,8 +89,10 @@ async function listWarehousePartners(c: StaffCall) {
            coalesce(u."proposed", 0)::int AS "pricesToValidate",
            coalesce(r."open", 0)::int AS "openRequests",
            a."id" AS "agreementId", a."version" AS "agreementVersion", a."saleAllowed", a."pricingMode", a."pricingFactor",
-           a."pricingBasisIs", a."commissionRate", a."fixedFee", a."currency", a."channels"
+           a."pricingBasisIs", a."commissionRate", a."fixedFee", a."currency", a."channels",
+           dc."code" AS "depositorCode"
     FROM "Partner" p
+    LEFT JOIN "WarehouseDepositorCode" dc ON dc."partnerId" = p."id"
     LEFT JOIN LATERAL (
       SELECT count(*) FILTER (WHERE wu."presence" <> 'OUT') AS "held",
              count(*) FILTER (WHERE wu."presence" <> 'OUT' AND wu."saleState" = 'SALE_AUTHORIZED') AS "saleAuthorized",
@@ -1021,6 +1024,18 @@ const routes: StaffRoute[] = [
 
   // ---- partners, agreements, prices, requests ----
   { method: "GET", path: "partners", handler: (c) => listWarehousePartners(c) },
+  { method: "GET", path: "partners/:id/code", handler: (c) => depositorCodes.getDepositorCodeInfo(c.db, c.params.id) },
+  {
+    method: "POST",
+    path: "partners/:id/code",
+    admin: true,
+    handler: (c) =>
+      depositorCodes.setDepositorCode(
+        c.db,
+        { opKey: reqStr(c.body.opKey, "Clé d'action"), partnerId: c.params.id, code: reqStr(c.body.code, "Code déposant"), confirmRelabel: bool(c.body.confirmRelabel) },
+        c.ctx
+      ),
+  },
   { method: "GET", path: "partners/:id/agreements", handler: (c) => pricing.listAgreements(c.db, c.params.id) },
   {
     method: "POST",

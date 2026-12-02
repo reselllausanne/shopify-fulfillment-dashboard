@@ -104,3 +104,12 @@ export function warehouseFlagsSnapshot() {
     outboundConnectors: "none" as const,
   };
 }
+
+/**
+ * W-52: 3-letter code printed on the labels of the shop's OWN pairs (ownerKind OWN). Default STX (the owner's own
+ * stock); WAREHOUSE_OWN_CODE overrides it (3 letters A-Z, otherwise ignored). A partner can never take this code.
+ */
+export function ownDepositorCode(): string {
+  const raw = String(process.env.WAREHOUSE_OWN_CODE ?? "").trim().toUpperCase();
+  return /^[A-Z]{3}$/.test(raw) ? raw : "STX";
+}
