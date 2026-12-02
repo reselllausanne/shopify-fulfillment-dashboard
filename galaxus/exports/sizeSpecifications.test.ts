@@ -113,6 +113,57 @@ describe("buildGalaxusSizeSpecRow", () => {
     expect(formatGalaxusSizeSpecValue("EU 42", "sneakers")).toBe("42");
   });
 
+  it("converts ANTA US footwear sizes to EU for Galaxus", () => {
+    expect(formatGalaxusSizeSpecValue("6.5", "sneakers", "Anta")).toBe("39"); // pragma: allowlist secret
+    expect(formatGalaxusSizeSpecValue("9.5", "sneakers", "ANTA")).toBe("43"); // pragma: allowlist secret
+    expect(formatGalaxusSizeSpecValue("10.5", "sneakers", "Anta")).toBe("44.5"); // pragma: allowlist secret
+    expect(formatGalaxusSizeSpecValue("12.5", "sneakers", "Anta")).toBe("47"); // pragma: allowlist secret
+  });
+
+  it("does not send unmapped ANTA sizes as US in the EU field", () => {
+    expect(formatGalaxusSizeSpecValue("3Y", "sneakers", "Anta")).toBeNull(); // pragma: allowlist secret
+    expect(formatGalaxusSizeSpecValue("18", "sneakers", "Anta")).toBeNull(); // pragma: allowlist secret
+  });
+
+  it("keeps values already in EU for US-converted brands", () => {
+    expect(formatGalaxusSizeSpecValue("EU 41", "sneakers", "on")).toBe("41"); // pragma: allowlist secret
+    expect(formatGalaxusSizeSpecValue("42.5", "sneakers", "On Running")).toBe("42.5"); // pragma: allowlist secret
+    expect(formatGalaxusSizeSpecValue("40", "sneakers", "timberland")).toBe("40"); // pragma: allowlist secret
+  });
+
+  it("converts On and Timberland US sizes to EU", () => {
+    expect(formatGalaxusSizeSpecValue("9.5", "sneakers", "on running")).toBe("43"); // pragma: allowlist secret
+    expect(formatGalaxusSizeSpecValue("11.5", "sneakers", "On Ag (On Running)")).toBe("46"); // pragma: allowlist secret
+    expect(formatGalaxusSizeSpecValue("9.5", "sneakers", "Timberland")).toBe("43.5"); // pragma: allowlist secret
+    expect(formatGalaxusSizeSpecValue("9.5 Wide", "sneakers", "timberland")).toBe("43.5"); // pragma: allowlist secret
+  });
+
+  it("converts women's US sizes with the W suffix", () => {
+    expect(formatGalaxusSizeSpecValue("6W", "sneakers", "on")).toBe("37"); // pragma: allowlist secret
+    expect(formatGalaxusSizeSpecValue("5.5W Wide", "sneakers", "Timberland")).toBe("36"); // pragma: allowlist secret
+    expect(formatGalaxusSizeSpecValue("6W", "sneakers", "Anta")).toBe("36.5"); // pragma: allowlist secret
+  });
+
+  it("does not convert youth or unmapped US sizes for On and Timberland", () => {
+    expect(formatGalaxusSizeSpecValue("5Y", "sneakers", "timberland")).toBeNull(); // pragma: allowlist secret
+    expect(formatGalaxusSizeSpecValue("12.5", "sneakers", "timberland")).toBeNull(); // pragma: allowlist secret
+  });
+
+  it("builds ANTA shoe size spec row in EU", () => {
+    expect( // pragma: allowlist secret
+      buildGalaxusSizeSpecRow({
+        providerKey: "STX_6901664665731",
+        sizeRaw: "9.5",
+        supplierTitle: "ANTA Shock Wave 6 Black",
+        brand: "Anta",
+      })
+    ).toEqual({
+      ProviderKey: "STX_6901664665731",
+      SpecificationKey: GALAXUS_SHOE_SIZE_KEY,
+      SpecificationValue: "43",
+    });
+  });
+
   it("exports ski length in cm", () => {
     expect(formatGalaxusSizeSpecValue("173 cm", "ski")).toBe("173");
     expect(formatGalaxusSizeSpecValue("183.4", "langlauf_ski")).toBe("183.4");

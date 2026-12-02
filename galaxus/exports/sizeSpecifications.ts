@@ -134,9 +134,84 @@ export function convertFractionalEuSizeForGalaxus(size: string): string {
   return FRACTIONAL_ADIDAS_TO_GALAXUS_EU.get(normalized) ?? normalized;
 }
 
+/**
+ * US -> EU for brands whose StockX/supplier payloads carry US sizes only. Galaxus only
+ * accepts EU in the shoe size field. Women's sizes carry a "W" suffix in our data.
+ * Sources: anta.com size guide, runrepeat.com size charts for On, Timberland and ANTA (men's and women's).
+ */
+type UsToEuChart = {
+  men: Record<string, string>;
+  women: Record<string, string>;
+};
+
+const US_TO_EU_CHARTS_BY_BRAND: Record<string, UsToEuChart> = {
+  anta: {
+    men: {
+      "4": "36", "5": "37.5", "5.5": "38", "6.5": "39", "7": "40", "7.5": "40.5",
+      "8": "41", "8.5": "42", "9": "42.5", "9.5": "43", "10": "44", "10.5": "44.5",
+      "11": "45", "11.5": "45.5", "12": "46", "12.5": "47", "13": "47.5", "13.5": "48",
+      "14": "48.5", "15": "49.5", "16": "50.5", "17": "51.5",
+    },
+    women: {
+      "5": "35.5", "5.5": "36", "6": "36.5", "6.5": "37.5", "7": "38", "7.5": "38.5",
+      "8": "39", "8.5": "40", "9.5": "41",
+    },
+  },
+  on: {
+    men: {
+      "7": "40", "7.5": "40.5", "8": "41", "8.5": "42", "9": "42.5", "9.5": "43",
+      "10": "44", "10.5": "44.5", "11": "45", "11.5": "46", "12": "47", "12.5": "47.5",
+      "13": "48", "14": "49",
+    },
+    women: {
+      "5": "36", "5.5": "36.5", "6": "37", "6.5": "37.5", "7": "38", "7.5": "38.5",
+      "8": "39", "8.5": "40", "9": "40.5", "9.5": "41", "10": "42", "10.5": "42.5",
+      "11": "43",
+    },
+  },
+  timberland: {
+    men: {
+      "6": "39", "6.5": "39.5", "7": "40", "7.5": "41", "8": "41.5", "8.5": "42",
+      "9": "43", "9.5": "43.5", "10": "44", "10.5": "44.5", "11": "45", "11.5": "45.5",
+      "12": "46", "13": "47.5", "14": "49", "15": "50", "16": "51",
+    },
+    women: {
+      "5": "35.5", "5.5": "36", "6": "37", "6.5": "37.5", "7": "38", "7.5": "38.5",
+      "8": "39", "8.5": "39.5", "9": "40", "9.5": "41", "10": "41.5", "11": "42",
+    },
+  },
+};
+
+const US_TO_EU_BRAND_ALIASES: Record<string, string> = {
+  anta: "anta",
+  on: "on",
+  "on running": "on",
+  "on ag (on running)": "on",
+  timberland: "timberland",
+};
+
+function usToEuChartForBrand(brand?: string | null): UsToEuChart | null {
+  const key = US_TO_EU_BRAND_ALIASES[String(brand ?? "").trim().toLowerCase()];
+  return key ? US_TO_EU_CHARTS_BY_BRAND[key] : null;
+}
+
+function lookupUsToEu(chart: UsToEuChart, sizeLabel: string): string | null {
+  const normalized = sizeLabel.replace(/\s+Wide$/i, "").trim();
+  const women = normalized.match(/^(\d+(?:\.\d+)?)W$/i);
+  if (women?.[1]) return chart.women[women[1]] ?? null;
+  return chart.men[normalized] ?? null;
+}
+
+function isEuNumericSize(value: string): boolean {
+  if (!/^\d+(\.\d+)?$/.test(value)) return false; // pragma: allowlist secret
+  const n = Number.parseFloat(value);
+  return n >= 35 && n <= 52;
+}
+
 export function formatGalaxusSizeSpecValue(
   sizeRaw: string | null | undefined,
-  kind: GalaxusProductKind
+  kind: GalaxusProductKind,
+  brand?: string | null
 ): string | null {
   const trimmed = String(sizeRaw ?? "").trim();
   if (!trimmed) return null;
@@ -153,6 +228,14 @@ export function formatGalaxusSizeSpecValue(
     const withoutPrefix = normalizeFootwearEuSizeLabel(trimmed);
     if (!withoutPrefix) return null;
     if (/^(OS|ONE\s*SIZE)$/i.test(withoutPrefix)) return null;
+    const usToEuChart = usToEuChartForBrand(brand);
+    if (usToEuChart) {
+      if (/^EU\s+/i.test(trimmed) || FRACTIONAL_EU_SIZE_RE.test(withoutPrefix)) {
+        return convertFractionalEuSizeForGalaxus(withoutPrefix);
+      }
+      if (isEuNumericSize(withoutPrefix)) return withoutPrefix;
+      return lookupUsToEu(usToEuChart, withoutPrefix);
+    }
     return convertFractionalEuSizeForGalaxus(withoutPrefix);
   }
 
@@ -224,8 +307,8 @@ export function buildGalaxusSizeSpecRow(input: {
   if (!requiresSizeSpec) return null;
 
   const sizeValue =
-    formatGalaxusSizeSpecValue(input.sizeRaw, kind) ??
-    formatGalaxusSizeSpecValue(input.sizeNormalized, kind);
+    formatGalaxusSizeSpecValue(input.sizeRaw, kind, input.brand) ??
+    formatGalaxusSizeSpecValue(input.sizeNormalized, kind, input.brand);
   if (!sizeValue) return null;
   const isNer = String(input.supplierKey ?? "").toLowerCase() === "ner";
 
