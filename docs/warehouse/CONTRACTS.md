@@ -38,6 +38,7 @@ Le module n'écrit dans aucune table existante (lecture seule de `Partner`, `Kic
 - **QR de paire** : `<uuid>-<site d'émission>` (ex. `2f6c…-CH01`), 41 caractères, format `UUID_SITE_V1`.
   Le suffixe est le site d'émission, immuable ; il ne dit rien du site courant.
   Résolution par index unique `WarehouseLabelCode.code` (registre en ajout seul).
+- **Code déposant** (W-52) : 3 lettres A-Z par propriétaire (`WarehouseDepositorCode`, unique), imprimé petit sur l'étiquette de paire, hors QR. Stock propre : `WAREHOUSE_OWN_CODE` (défaut `STX`). Résolu à chaque rendu (réimpression comprise).
 - **Référence courte** affichée : 8 premiers caractères du UUID (`XXXX-XXXX`), pour l'œil et la recherche ; jamais une identité.
 - **Emplacement** : `CH01-A-R03-T02-N04` (site, secteur, rangée, travée, niveau) ; court : `A-03-02-4`.
   Spéciaux : `CH01-REC-01`, `CH01-CART-01`, `CH01-PACK-01`, `CH01-RET-01`, `CH01-QUA-01`.
@@ -132,7 +133,9 @@ Colonnes : **A** = réservé à l'administration ; **O** = geste physique (opér
 | POST | `print-jobs/:id/action` | O | `{ action: RETRY\|CANCEL\|REROUTE\|CONFIRM\|NOT_PRINTED\|MANUAL_SENT, printerId?, stationId? }` | `PrintJobRow` |
 | GET/POST | `agent/me` · `agent/claim` · `agent/report` | P | `{ jobId, claimToken, outcome: SENT\|FAILED, error? }` | `claim` → `{ job \| null }` avec `pdfBase64` et `printer` |
 | GET/POST/PATCH | `operators` · `operators/:id` · `operators/login` | A (écriture) | `{ operatorId, pin? }` | `login` → `{ operator, token }` ; 401 si PIN faux, 429 `details.pinLocked` après 5 essais erronés (5 min) |
-| GET | `partners` · `partners/:id/agreements` | | | partenaires + compteurs + accord actif |
+| GET | `partners` · `partners/:id/agreements` | | | partenaires + compteurs + accord actif + `depositorCode` (W-52, `null` = pas encore attribué) |
+| GET | `partners/:id/code` | | | `DepositorCodeInfo` : code actuel, suggestion libre, codes réservés, code du stock propre, paires détenues |
+| POST | `partners/:id/code` | A | `{ opKey, code, confirmRelabel? }` | `{ partnerId, code, previous, pairsToReprint }` ; 400 si pas 3 lettres A-Z ou code réservé, 409 si le code est celui d'un autre partenaire, 409 `CONFIRMATION_REQUIRED` si des paires en stock portent l'ancien code et que `confirmRelabel` manque |
 | POST | `partners/:id/agreements` | A | `AgreementInput` | nouvelle version, l'ancienne est close |
 | GET | `prices?partnerId=&itemId=&only=UNPRICED\|PROPOSED\|PRICED` | | | `{ items: PartnerPriceRow[], nextCursor }` |
 | POST | `prices/unit` | A | `{ opKey, unitId, publicPrice, sellerNet?, currency? }` | prix validé + décomposition |
@@ -173,7 +176,7 @@ Lecture des codes : un tiret remplacé partout par le même caractère (douchett
 
 | Méthode | Route | Réponse (`data`) |
 |---|---|---|
-| GET | `summary` | `PartnerStockSummary` — pas de montant « à recevoir » : aucun versement n'existe au lot 1 |
+| GET | `summary` | `PartnerStockSummary` (dont `depositorCode`, lecture seule) — pas de montant « à recevoir » : aucun versement n'existe au lot 1 |
 | GET | `units?search=&status=&itemId=&cursor=&group=item` | `{ items: PartnerUnitRow[], nextCursor }` ou groupé par modèle |
 | GET | `units/export` | CSV du stock du partenaire. Au-delà de 50 000 lignes : 400 `INVALID_INPUT` avec `details.maxRows`, jamais un fichier tronqué |
 | GET | `units/:id` | `PartnerUnitDetail` ; paire d'un autre partenaire ou inconnue = même `NOT_FOUND` |
