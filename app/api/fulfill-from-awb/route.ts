@@ -12,7 +12,14 @@ import {
   orderHasTrackingNumber,
 } from "@/lib/shopifyFulfillment";
 import { normalizeSwissPostRecipientPhone, requestSwissPostLabel } from "@/lib/swissPost";
-import { buildSwissPostRecipientNameFields } from "@/lib/swissPostRecipient";
+import {
+  buildSwissPostRecipientNameFields,
+  sanitizeStreetForSwissPost,
+} from "@/lib/swissPostRecipient";
+import {
+  describeSwissPostValidationErrors,
+  parseSwissPostValidationErrors,
+} from "@/lib/swissPostRecipientHeal";
 import { pickLineDeliveryMode, resolveSwissPostPrzl } from "@/lib/swissPostShipping";
 import {
   getStaffRoleFromRequest,
@@ -209,19 +216,15 @@ function normalizeAddressLine(value: unknown, ignore: Set<string>) {
   return text;
 }
 
+/**
+ * Swiss Post street Pattern rejects commas and access notes ("Code bâtiment 1910").
+ * Never join address1/address2 with ", " — sanitize instead.
+ */
 function buildStreetLine(address: any, ignore: Set<string>) {
   const line1 = normalizeAddressLine(address?.address1, ignore);
   const line2 = normalizeAddressLine(address?.address2, ignore);
-  if (line1 && line2) {
-    const lower1 = line1.toLowerCase();
-    const lower2 = line2.toLowerCase();
-    if (lower1.includes(lower2)) return line1;
-    if (lower2.includes(lower1)) return line2;
-    if (line1.length <= 4 && line2.length >= 6) {
-      return `${line1} ${line2}`.trim();
-    }
-    return `${line1}, ${line2}`.trim();
-  }
+  const street = sanitizeStreetForSwissPost(line1 ?? "", line2 ?? "");
+  if (street) return street;
   return line1 ?? line2 ?? null;
 }
 
@@ -395,6 +398,7 @@ type FulfillStatus =
   | "ALREADY_PROCESSING"
   | "FORCE_FULFILL_DISABLED"
   | "RECONCILIATION_REQUIRED"
+  | "SWISS_POST_REJECTED"
   | "LOCK_TABLE_MISSING";
 
 const normalizeAwb = (code?: string | null) => normalizeInboundHomeAwb(code);
@@ -1087,6 +1091,28 @@ export async function POST(req: NextRequest) {
         }
         console.log("[SWISS POST] response", swissRes);
         swissPostStatus = swissRes.ok ? "OK" : `HTTP_${swissRes.status}`;
+        if (!swissRes.ok && swissRes.status === 400) {
+          // Swiss Post validation reject: no item created → safe to fix data and retry with same key.
+          const validationErrors = parseSwissPostValidationErrors(swissRes.data);
+          const rejectMessage = describeSwissPostValidationErrors(validationErrors);
+          await failFulfillAttemptBeforeExternal({
+            idempotencyKey: activeIdempotencyKey,
+            error: rejectMessage,
+          }).catch(() => null);
+          lockResolved = true;
+          return NextResponse.json(
+            {
+              ok: false,
+              status: "SWISS_POST_REJECTED" as FulfillStatus,
+              awb,
+              error: rejectMessage,
+              swissPostStatus,
+              swissPostResponse: swissRes.data,
+              healedFields: swissRes.healedFields ?? [],
+            },
+            { status: 422 }
+          );
+        }
         if (!swissRes.ok) {
           await markExternalSideEffectUnknown({
             idempotencyKey: activeIdempotencyKey,
