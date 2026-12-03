@@ -53,6 +53,12 @@ export function isLowmelSand38or39(line: NeverBuyLine): boolean {
 export const CLASSIC_ULTRA_MINI_STYLES = ["1116109", "1137391"] as const;
 
 /**
+ * Galaxus shortened this kids Platform to "Ugg Classic Ultra Mini (38)".
+ * GTIN is the Platform boot, which stays buyable.
+ */
+const ULTRA_MINI_PLATFORM_GTINS = new Set(["196565964670"]);
+
+/**
  * Plain Classic Ultra Mini (styles 1116109 women's, 1137391 men's).
  * Ultra Mini Platform stays buyable. A title that only says Platform never matches.
  */
@@ -61,6 +67,8 @@ export function isClassicUltraMini(line: NeverBuyLine): boolean {
     .map((v) => String(v ?? ""))
     .join(" ");
   if (/platform/i.test(blob)) return false;
+  const gtin = gtinDigits(line.gtin);
+  if (gtin && ULTRA_MINI_PLATFORM_GTINS.has(gtin)) return false;
   if (/(?:^|[^0-9])(?:1116109|1137391)(?:[^0-9]|$)/.test(blob)) return true;
   const title = String(line.title ?? "");
   return /classic\s+ultra\s+mini/i.test(title) || /ultra\s+classic\s+mini/i.test(title);
