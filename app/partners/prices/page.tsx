@@ -1,0 +1,615 @@
+"use client";
+
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { Button } from "../_components/Button";
+import { Card, CardHeader } from "../_components/Card";
+import { DisabledSwitch } from "../_components/DisabledAction";
+import { EmptyState } from "../_components/EmptyState";
+import { SearchIcon, StoreIcon, TagIcon } from "../_components/icons";
+import { KpiTile } from "../_components/KpiTile";
+import { Money, MoneyRange } from "../_components/Money";
+import { Notice } from "../_components/Notice";
+import { PageHeader } from "../_components/PageHeader";
+import { ProductThumb } from "../_components/ProductThumb";
+import { SkeletonRows } from "../_components/Skeleton";
+import { Chip } from "../_components/StatusChip";
+import { StockModuleGate } from "../_components/StockModuleGate";
+import { HAIRLINE, INPUT, TABLE_HEAD, TEXT, TEXT_FAINT, TEXT_MUTED, cx } from "../_components/ui";
+import { errorMessage, partnerApi, type MarketRef, type PartnerItemGroup, type PricingRuleRow } from "../_lib/api";
+import { formatCount, pairs, productTitle } from "../_lib/format";
+import { NO_PRICE_LABEL } from "../_lib/labels";
+import { usePartnerPortal } from "../_lib/portal";
+import { useDebounced } from "../_lib/useApi";
+
+const PAGE_SIZE = 30;
+
+// Sales channels of Resell Lausanne. None is active for stock in deposit at this stage: every
+// row is shown switched off, with its reason, and without any price.
+const CHANNELS = [
+  { id: "shop", name: "Boutique en ligne Resell Lausanne" },
+  { id: "galaxus", name: "Galaxus" },
+  { id: "decathlon", name: "Decathlon" },
+];
+
+const sourceLabel = (key: string | null) => (key && /^stx/i.test(key) ? "StockX" : "fournisseurs");
+
+type LineMode = "FIXED" | "NET" | "UNDERCUT_CHF" | "UNDERCUT_PCT";
+type UiMode = "NET" | "FIXED" | "AUTO";
+type Terms = { commissionRate: number | null; fixedFee: number | null } | null;
+const UI_MODES: { id: UiMode; label: string; hint: string }[] = [
+  { id: "NET", label: "Je reçois", hint: "Montant que je veux recevoir" },
+  { id: "FIXED", label: "Prix de vente", hint: "Prix de vente" },
+  { id: "AUTO", label: "Auto", hint: "Auto : sous le plus bas" },
+];
+
+const toNum = (v: string) => Number(v.replace(",", "."));
+
+/** Estimated payout of a public price under the agreement: price − (price × commission + fixed fee), never below 0. */
+function estimatePayout(price: number, terms: Terms): number | null {
+  if (!terms || (terms.commissionRate === null && terms.fixedFee === null)) return null;
+  const fees = Math.round((price * (terms.commissionRate ?? 0) + (terms.fixedFee ?? 0)) * 100) / 100;
+  return Math.max(0, Math.round((price - fees) * 100) / 100);
+}
+
+const FIELD = "h-11 sm:h-9 !py-0 text-base sm:text-sm";
+
+/** Number field with its unit written inside, on the right. */
+function AmountInput({ unit, className, ...rest }: { unit: string } & React.InputHTMLAttributes<HTMLInputElement>) {
+  return (
+    <div className={cx("relative", className)}>
+      <input inputMode="decimal" {...rest} className={cx(INPUT, FIELD, "pr-11 text-right tabular-nums")} />
+      <span className={cx("pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs", TEXT_FAINT)}>{unit}</span>
+    </div>
+  );
+}
+
+/** Small segmented control (radio group): big tap targets on a phone, compact on desktop. */
+function Segmented<T extends string>({ value, options, onChange, label, disabled, className }: { value: T; options: { id: T; label: string }[]; onChange: (id: T) => void; label: string; disabled?: boolean; className?: string }) {
+  return (
+    <div role="radiogroup" aria-label={label} className={cx("flex overflow-hidden rounded-lg border border-[#D9DDD9] text-[13px] dark:border-slate-700", className)}>
+      {options.map((o) => (
+        <button
+          key={o.id}
+          type="button"
+          role="radio"
+          aria-checked={value === o.id}
+          disabled={disabled}
+          onClick={() => onChange(o.id)}
+          className={cx(
+            "min-h-[44px] flex-1 whitespace-nowrap px-3 font-medium disabled:opacity-60 sm:min-h-[36px]",
+            value === o.id ? "bg-[#02C73A] text-[#04220D]" : "bg-white text-[#141A16] hover:bg-[#F7F8F7] dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+          )}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * The whole pricing of a model on ONE compact control: "Je reçois" (wanted payout), "Prix de vente" (typed price,
+ * the estimated payout is always shown) or "Auto" (stay X CHF / X % under the lowest market price, never below my
+ * minimum). It saves by itself (Entrée, or leaving the control) or with the button. API modes are unchanged.
+ */
+function PriceLine({
+  itemIds,
+  rule,
+  currentPrice,
+  currentNet,
+  terms,
+  disabled,
+  onSave,
+  bulk,
+}: {
+  itemIds: string[];
+  rule: PricingRuleRow | undefined;
+  currentPrice: string | null;
+  currentNet: string | null;
+  terms: Terms;
+  disabled: boolean;
+  onSave: (itemIds: string[], mode: LineMode, value: string, floor: string) => void;
+  bulk?: boolean;
+}) {
+  const ruleMode = rule?.mode as LineMode | undefined;
+  const initialUi: UiMode = ruleMode === "UNDERCUT_CHF" || ruleMode === "UNDERCUT_PCT" ? "AUTO" : ruleMode === "FIXED" ? "FIXED" : ruleMode === "NET" || !currentPrice ? "NET" : "FIXED";
+  const initial = {
+    ui: initialUi,
+    unit: (ruleMode === "UNDERCUT_PCT" ? "PCT" : "CHF") as "CHF" | "PCT",
+    value:
+      rule && (initialUi === "AUTO" || ruleMode === initialUi)
+        ? Number(rule.amount).toString()
+        : initialUi === "FIXED"
+          ? currentPrice
+            ? Number(currentPrice).toFixed(2)
+            : ""
+          : currentNet
+            ? Number(currentNet).toFixed(2)
+            : "",
+    floor: rule && initialUi === "AUTO" ? Number(rule.floor).toString() : "",
+  };
+  const [ui, setUi] = useState<UiMode>(initial.ui);
+  const [unit, setUnit] = useState<"CHF" | "PCT">(initial.unit);
+  const [value, setValue] = useState(initial.value);
+  const [floor, setFloor] = useState(initial.floor);
+  const key = `${initial.ui}|${initial.unit}|${initial.value}|${initial.floor}`;
+  useEffect(() => {
+    setUi(initial.ui);
+    setUnit(initial.unit);
+    setValue(initial.value);
+    setFloor(initial.floor);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+
+  const auto = ui === "AUTO";
+  const apiMode: LineMode = ui === "NET" ? "NET" : ui === "FIXED" ? "FIXED" : unit === "PCT" ? "UNDERCUT_PCT" : "UNDERCUT_CHF";
+  const valid = toNum(value) > 0 && (!auto || toNum(floor) > 0);
+  const changed = ui !== initial.ui || unit !== initial.unit || value !== initial.value || floor !== initial.floor;
+  const save = () => {
+    if (!valid || !changed || disabled) return;
+    onSave(itemIds, apiMode, value.trim().replace(",", "."), floor.trim().replace(",", "."));
+  };
+  const pick = (next: UiMode) => {
+    if (next === ui) return;
+    setUi(next);
+    if (next === "AUTO") {
+      if (ui !== "AUTO") setValue(unit === "CHF" ? "1" : "2");
+    } else {
+      const seed = next === "NET" ? currentNet : currentPrice;
+      if (ui === "AUTO" || value === "") setValue(seed ? Number(seed).toFixed(2) : "");
+      else if (ui !== next) setValue(seed ? Number(seed).toFixed(2) : "");
+    }
+  };
+  const payout = ui === "FIXED" && toNum(value) > 0 ? estimatePayout(toNum(value), terms) : null;
+  const rate = terms?.commissionRate ?? null;
+  return (
+    <div
+      className="flex flex-col gap-2"
+      onBlur={(e) => {
+        // Save when the focus leaves the whole control (not when moving between its fields).
+        if (!bulk && !e.currentTarget.contains(e.relatedTarget as Node | null)) save();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") save();
+      }}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <Segmented value={ui} options={UI_MODES} onChange={pick} label="Méthode de prix" disabled={disabled} className="w-full sm:w-[236px]" />
+        <AmountInput
+          unit={auto ? (unit === "PCT" ? "%" : "CHF") : "CHF"}
+          value={value}
+          disabled={disabled}
+          placeholder={auto ? "− 1" : ui === "NET" ? "Net" : "Prix"}
+          aria-label={auto ? "Écart sous le prix le plus bas" : UI_MODES.find((m) => m.id === ui)!.hint}
+          onChange={(e) => setValue(e.target.value)}
+          className="min-w-0 flex-1 sm:w-28 sm:flex-none"
+        />
+        {auto ? (
+          <>
+            <Segmented value={unit} options={[{ id: "CHF", label: "CHF" }, { id: "PCT", label: "%" }]} onChange={(u) => { setUnit(u); if (value === "1" || value === "2") setValue(u === "CHF" ? "1" : "2"); }} label="Unité de l'écart" disabled={disabled} className="w-24 shrink-0" />
+            <AmountInput
+              unit="CHF"
+              value={floor}
+              disabled={disabled}
+              placeholder="Prix min"
+              aria-label="Prix minimum : je ne descends jamais en dessous"
+              title="Prix minimum : je ne descends jamais en dessous"
+              onChange={(e) => setFloor(e.target.value)}
+              className="min-w-0 flex-1 sm:w-32 sm:flex-none"
+            />
+          </>
+        ) : null}
+        {bulk ? (
+          <Button variant="primary" disabled={!valid || disabled} onClick={save} className="min-h-[44px] w-full sm:min-h-[36px] sm:w-auto">
+            Appliquer
+          </Button>
+        ) : (
+          <Button variant="primary" disabled={!valid || !changed || disabled} onClick={save} className="min-h-[44px] w-full sm:min-h-[36px] sm:w-auto">
+            Enregistrer
+          </Button>
+        )}
+      </div>
+      {ui === "FIXED" ? (
+        <p className={cx("text-xs", payout !== null ? "font-semibold text-[#017723] dark:text-[#5BE584]" : TEXT_FAINT)} aria-live="polite">
+          {payout !== null ? `Vous recevrez environ CHF ${payout.toFixed(2)}${rate !== null ? ` (commission Resell ${Math.round(rate * 1000) / 10} %)` : ""}` : toNum(value) > 0 ? "Net à préciser (pas d'accord actif)" : "Entrez un prix : votre net estimé s'affiche ici"}
+        </p>
+      ) : auto ? (
+        <p className={cx("text-xs", TEXT_FAINT)}>Toujours {unit === "PCT" ? "X %" : "X CHF"} sous le plus bas, jamais sous votre prix minimum.</p>
+      ) : null}
+    </div>
+  );
+}
+
+function PriceTable({
+  groups,
+  market,
+  rules,
+  terms,
+  selected,
+  onToggle,
+  onToggleAll,
+  onSave,
+  saving,
+}: {
+  groups: PartnerItemGroup[];
+  market: Record<string, MarketRef>;
+  rules: Record<string, PricingRuleRow>;
+  terms: Terms;
+  selected: Set<string>;
+  onToggle: (itemId: string) => void;
+  onToggleAll: () => void;
+  onSave: (itemIds: string[], mode: LineMode, value: string, floor: string) => void;
+  saving: boolean;
+}) {
+  const all = groups.length > 0 && groups.every((g) => selected.has(g.itemId));
+  return (
+    <div>
+      <label className={cx("flex min-h-[44px] items-center gap-3 border-b px-4 py-2 text-xs font-medium sm:px-5", HAIRLINE, TEXT_MUTED)}>
+        <input type="checkbox" checked={all} onChange={onToggleAll} aria-label="Tout sélectionner" className="h-5 w-5" />
+        Tout sélectionner
+      </label>
+      <ul className={cx("divide-y", "divide-[#EEF0EE] dark:divide-slate-800")} aria-label="Vos prix par modèle et pointure">
+        {groups.map((group) => {
+          const m = market[group.itemId];
+          const single = group.minPublicPrice && group.minPublicPrice === group.maxPublicPrice ? group.minPublicPrice : null;
+          const singleNet = group.minSellerNet && group.minSellerNet === group.maxSellerNet ? group.minSellerNet : null;
+          return (
+            <li key={group.itemId} className={cx("grid gap-3 px-4 py-3.5 sm:px-5 2xl:grid-cols-[minmax(0,1fr)_auto] 2xl:items-start", selected.has(group.itemId) && "bg-[#E6F9EB]/50 dark:bg-[#02C73A]/5")}>
+              <div className="flex min-w-0 items-start gap-3">
+                <input type="checkbox" checked={selected.has(group.itemId)} onChange={() => onToggle(group.itemId)} aria-label={`Sélectionner ${productTitle(group.itemBrand, group.itemName)}`} className="mt-3 h-5 w-5 shrink-0" />
+                <ProductThumb src={group.itemImageUrl} size="md" />
+                <div className="min-w-0 flex-1">
+                  <div className={cx("line-clamp-2 break-words text-sm font-medium", TEXT)}>{productTitle(group.itemBrand, group.itemName)}</div>
+                  <div className={cx("text-xs", TEXT_FAINT)}>
+                    EU {group.itemSizeLabel?.replace(/^EU\s*/i, "") ?? "—"} · {pairs(group.quantity)}
+                    {group.itemStyleCode ? ` · ${group.itemStyleCode}` : ""}
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-baseline gap-x-4 gap-y-0.5 text-xs">
+                    <span className={TEXT_FAINT}>
+                      Plus bas :{" "}
+                      {m ? (
+                        <>
+                          <Money amount={m.lowest.toFixed(2)} currency={m.currency} className={cx("font-medium", TEXT)} /> ({sourceLabel(m.providerKey)})
+                        </>
+                      ) : (
+                        "aucun prix trouvé"
+                      )}
+                    </span>
+                    <span className={TEXT_FAINT}>
+                      Net pour moi :{" "}
+                      <span className="font-semibold text-[#017723] dark:text-[#5BE584]">
+                        {group.minSellerNet ? <MoneyRange min={group.minSellerNet} max={group.maxSellerNet} currency={group.currency} className="inline-flex" /> : group.minPublicPrice ? "à préciser" : NO_PRICE_LABEL}
+                      </span>
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <div className="min-w-0 2xl:w-[700px]">
+                <PriceLine itemIds={[group.itemId]} rule={rules[group.itemId]} currentPrice={single} currentNet={singleNet} terms={terms} disabled={saving} onSave={onSave} />
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function ChannelsPanel({ reason }: { reason: string | null }) {
+  const baseId = useId();
+  return (
+    <Card as="section" flush aria-labelledby="channels">
+      <div className="p-4 sm:p-5">
+        <CardHeader
+          id="channels"
+          title="Canaux de vente"
+          description={reason ?? "Aucune publication sur un canal de vente n'est active pour le stock en dépôt à ce stade."}
+          action={<Chip tone="neutral">Non actifs</Chip>}
+        />
+      </div>
+      <ul className={cx("divide-y border-t", HAIRLINE, "divide-[#EEF0EE] dark:divide-slate-800")}>
+        {CHANNELS.map((channel) => {
+          const reasonId = `${baseId}-${channel.id}`;
+          return (
+            <li key={channel.id} className="flex items-start gap-3 px-4 py-3.5 sm:px-5">
+              <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#F2F4F2] text-[#8A948D] dark:bg-slate-800 dark:text-slate-500">
+                <StoreIcon size={18} />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className={cx("text-sm font-medium", TEXT_MUTED)}>{channel.name}</span>
+                  <Chip tone="neutral">Non actif</Chip>
+                </div>
+                <p id={reasonId} className={cx("mt-1 text-xs leading-5", TEXT_MUTED)}>
+                  Publication sur {channel.name} : non active pour le stock en dépôt à ce stade. Prix sur ce canal : aucun, tant que la publication n'est pas
+                  active.
+                </p>
+              </div>
+              <div className="shrink-0 pt-1">
+                <DisabledSwitch label={`Publication sur ${channel.name}`} reasonId={reasonId} />
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </Card>
+  );
+}
+
+function PricesScreen() {
+  const { summary, refreshSummary } = usePartnerPortal();
+  const searchId = useId();
+  const [term, setTerm] = useState("");
+  const [priced, setPriced] = useState<"ALL" | "PRICED" | "UNPRICED">("ALL");
+  const search = useDebounced(term.trim(), 300);
+
+  const [groups, setGroups] = useState<PartnerItemGroup[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
+  const requestSeq = useRef(0);
+  const [market, setMarket] = useState<Record<string, MarketRef>>({});
+  const [rules, setRules] = useState<Record<string, PricingRuleRow>>({});
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [saving, setSaving] = useState(false);
+  const [flash, setFlash] = useState<string | null>(null);
+
+  useEffect(() => {
+    const seq = ++requestSeq.current;
+    setLoading(true);
+    setError(null);
+    partnerApi
+      .unitGroups({ search: search || undefined, priced: priced === "ALL" ? undefined : priced, limit: PAGE_SIZE })
+      .then((page) => {
+        if (seq !== requestSeq.current) return;
+        setGroups(page.items);
+        setHasMore(page.hasMore);
+      })
+      .catch((err) => {
+        if (seq === requestSeq.current) setError(errorMessage(err));
+      })
+      .finally(() => {
+        if (seq === requestSeq.current) setLoading(false);
+      });
+  }, [search, priced, reloadTick]);
+
+  const loadMore = useCallback(async () => {
+    const seq = requestSeq.current;
+    setLoadingMore(true);
+    setError(null);
+    try {
+      const page = await partnerApi.unitGroups({ search: search || undefined, priced: priced === "ALL" ? undefined : priced, limit: PAGE_SIZE, offset: groups.length });
+      if (seq !== requestSeq.current) return;
+      setGroups((prev) => [...prev, ...page.items]);
+      setHasMore(page.hasMore);
+    } catch (err) {
+      if (seq === requestSeq.current) setError(errorMessage(err));
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [search, priced, groups.length]);
+
+  // Market reference + automatic rules for the models on screen. Asking for the market also brings the automatic
+  // prices up to date, so the rules are read after it.
+  useEffect(() => {
+    const ids = groups.map((g) => g.itemId);
+    if (ids.length === 0) return;
+    let live = true;
+    (async () => {
+      const m = await partnerApi.marketPrices(ids).catch(() => ({}) as Record<string, MarketRef>);
+      const r = await partnerApi.priceRules(ids).catch(() => ({}) as Record<string, PricingRuleRow>);
+      if (!live) return;
+      setMarket((prev) => ({ ...prev, ...m }));
+      setRules((prev) => ({ ...Object.fromEntries(Object.entries(prev).filter(([id]) => !ids.includes(id))), ...r }));
+    })();
+    return () => {
+      live = false;
+    };
+  }, [groups]);
+
+  const saveLine = async (itemIds: string[], mode: LineMode, value: string, floor: string) => {
+    setSaving(true);
+    setError(null);
+    try {
+      const r = await partnerApi.applyPrices({ itemIds, mode, value, floor: mode.startsWith("UNDERCUT") ? floor : undefined });
+      const skipped = r.lines.filter((l) => l.skipped);
+      setFlash(
+        r.updated > 0
+          ? `Enregistré : ${r.updated} modèle${r.updated > 1 ? "s" : ""}${skipped.length ? ` (${skipped.length} sans prix du marché, inchangé${skipped.length > 1 ? "s" : ""})` : ""}.`
+          : skipped[0]
+            ? `Inchangé : ${skipped[0].skipped}.`
+            : "Rien à modifier."
+      );
+      setSelected(new Set());
+      setReloadTick((t) => t + 1);
+      refreshSummary();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggle = (id: string) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  const toggleAll = () => setSelected((prev) => (groups.every((g) => prev.has(g.itemId)) ? new Set() : new Set(groups.map((g) => g.itemId))));
+
+  const stale = loading && groups.length > 0;
+
+  return (
+    <div className="space-y-5">
+      <PageHeader title="Mes prix" description="Vous fixez le prix de vos paires ; ce qui vous revient est recalculé tout de suite." />
+
+      <Notice tone="info" title="Comment ça marche">
+        Pour chaque modèle, choisissez : <strong className="font-semibold">Je reçois</strong> (le montant net voulu), <strong className="font-semibold">Prix de vente</strong> (votre net estimé s'affiche : prix moins la commission de Resell) ou{" "}
+        <strong className="font-semibold">Auto</strong> (toujours sous le prix le plus bas, sans jamais passer sous votre prix minimum). Cochez plusieurs modèles pour leur donner la même règle.
+      </Notice>
+      {flash ? (
+        <Notice tone="success" action={<Button size="sm" variant="ghost" onClick={() => setFlash(null)}>Fermer</Button>}>
+          {flash}
+        </Notice>
+      ) : null}
+
+      {summary ? (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
+          <KpiTile
+            label="Paires avec prix"
+            value={
+              <>
+                {formatCount(summary.pricedUnits)}
+                <span className="text-lg font-medium text-[#8A948D] dark:text-slate-500"> / {formatCount(summary.held)}</span>
+              </>
+            }
+            hint="Paires en dépôt dont le prix est défini"
+          />
+          <KpiTile
+            label="Valeur au prix public"
+            unavailable={summary.publicValue.length === 0}
+            value={
+              summary.publicValue.length > 0 ? (
+                <span className="flex flex-col">
+                  {summary.publicValue.map((v) => (
+                    <Money key={v.currency} amount={v.amount} currency={v.currency} />
+                  ))}
+                </span>
+              ) : (
+                "—"
+              )
+            }
+            hint={summary.pricedUnits > 0 ? `Sur ${pairs(summary.pricedUnits)} avec prix` : "Aucun prix défini pour l'instant."}
+          />
+          <KpiTile
+            label="Payout (net pour moi)"
+            unavailable={summary.payoutValue.length === 0}
+            value={
+              summary.payoutValue.length > 0 ? (
+                <span className="flex flex-col">
+                  {summary.payoutValue.map((v) => (
+                    <Money key={v.currency} amount={v.amount} currency={v.currency} />
+                  ))}
+                </span>
+              ) : (
+                "—"
+              )
+            }
+            hint={summary.payoutValue.length > 0 ? `Ce que vous recevez si tout se vend au prix affiché (${pairs(summary.payoutValue.reduce((n, v) => n + v.units, 0))})` : "Aucun net calculé pour l'instant."}
+            className="col-span-2 lg:col-span-1"
+          />
+        </div>
+      ) : null}
+
+      {selected.size > 0 ? (
+        <Card as="section" aria-label="Modifier les modèles cochés">
+          <div className="flex flex-col gap-3">
+            <span className={cx("text-sm font-semibold", TEXT)}>
+              {selected.size} modèle{selected.size > 1 ? "s" : ""} coché{selected.size > 1 ? "s" : ""}
+            </span>
+            <PriceLine bulk itemIds={[...selected]} rule={undefined} currentPrice={null} currentNet={null} terms={summary?.terms ?? null} disabled={saving} onSave={(ids, m, v, f) => void saveLine(ids, m, v, f)} />
+            <Button variant="ghost" onClick={() => setSelected(new Set())} className="self-start">
+              Décocher
+            </Button>
+          </div>
+        </Card>
+      ) : null}
+
+      <Card as="section" flush aria-labelledby="price-list">
+        <div className={cx("flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 sm:px-5", HAIRLINE)}>
+          <h2 id="price-list" className={cx("text-[15px] font-semibold", TEXT)}>
+            Vos prix par modèle et pointure
+          </h2>
+          <div role="group" aria-label="Filtrer par prix" className="flex w-full overflow-hidden rounded-lg border border-[#D9DDD9] text-[13px] sm:w-auto dark:border-slate-700">
+            {([
+              ["ALL", "Tous"],
+              ["UNPRICED", "Sans prix"],
+              ["PRICED", "Avec prix"],
+            ] as const).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={priced === id}
+                onClick={() => setPriced(id)}
+                className={cx("min-h-[44px] flex-1 whitespace-nowrap px-3 font-medium sm:min-h-[36px]", priced === id ? "bg-[#02C73A] text-[#04220D]" : "bg-white text-[#141A16] hover:bg-[#F7F8F7] dark:bg-slate-900 dark:text-slate-100")}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="relative w-full sm:w-72">
+            <label htmlFor={searchId} className="sr-only">
+              Rechercher un modèle
+            </label>
+            <SearchIcon size={16} className={cx("pointer-events-none absolute left-3 top-1/2 -translate-y-1/2", TEXT_FAINT)} />
+            <input
+              id={searchId}
+              type="search"
+              value={term}
+              onChange={(event) => setTerm(event.target.value)}
+              placeholder="Modèle, référence fabricant ou GTIN"
+              autoComplete="off"
+              className={cx(INPUT, "min-h-[44px] pl-9 text-base sm:min-h-0 sm:text-sm")}
+            />
+          </div>
+        </div>
+
+        {error ? (
+          <div className="p-4">
+            <Notice
+              tone="error"
+              action={
+                <Button size="sm" onClick={() => setReloadTick((t) => t + 1)}>
+                  Réessayer
+                </Button>
+              }
+            >
+              {error}
+            </Notice>
+          </div>
+        ) : null}
+
+        {loading && groups.length === 0 ? (
+          <SkeletonRows />
+        ) : groups.length === 0 && !error ? (
+          search ? (
+            <EmptyState compact icon={<SearchIcon size={20} />} title="Aucun modèle ne correspond">
+              Essayez avec la référence fabricant ou le GTIN.
+            </EmptyState>
+          ) : (
+            <EmptyState icon={<TagIcon size={20} />} title="Aucune paire en dépôt pour l'instant">
+              Les prix de vos paires apparaîtront ici dès que l'entrepôt aura enregistré vos paires et que les prix auront été définis.
+            </EmptyState>
+          )
+        ) : (
+          <div className={cx("transition-opacity", stale && "opacity-60")} aria-busy={stale || undefined}>
+            <PriceTable groups={groups} market={market} rules={rules} terms={summary?.terms ?? null} selected={selected} onToggle={toggle} onToggleAll={toggleAll} onSave={(ids, m, v, f) => void saveLine(ids, m, v, f)} saving={saving} />
+          </div>
+        )}
+
+        {hasMore && groups.length > 0 ? (
+          <div className={cx("border-t p-3 text-center", HAIRLINE)}>
+            <Button onClick={() => void loadMore()} busy={loadingMore}>
+              {loadingMore ? "Chargement…" : "Afficher plus"}
+            </Button>
+          </div>
+        ) : null}
+      </Card>
+
+      <ChannelsPanel reason={summary?.publishedReason ?? null} />
+
+    </div>
+  );
+}
+
+export default function PartnerPricesPage() {
+  return (
+    <StockModuleGate>
+      <PricesScreen />
+    </StockModuleGate>
+  );
+}

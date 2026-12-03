@@ -1,0 +1,48 @@
+import type { NextRequest } from "next/server";
+import { listCupsQueues, matchCupsQueue } from "@/lib/cupsQueues";
+import { isLocalStation, printLabelLocally } from "@/lib/printEnv";
+import { cachedLookupGtinOnline } from "@/lib/warehouseGtinLookup";
+import { handleStaffRequest } from "@/lib/warehouse/api/http";
+import { staffRoutes } from "@/lib/warehouse/api/staff";
+import { setLiveCatalogLookup } from "@/lib/warehouse/items";
+import { setCupsQueueLister, setLocalPrintSender } from "@/lib/warehouse/printing";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+/**
+ * CUPS_LOCAL printers: the label PDF goes to a CUPS queue of the machine this server runs on, through the
+ * same `lp` helper as the packing-station auto-print. Only a print station (LOCAL_STATION=1, the Mac with
+ * the printers) does it: any other server (VPS) refuses, and the job fails with that reason.
+ * The size is the label's own and nothing is scaled or shifted: the PDF page already has the media's shape,
+ * and the Swiss Post offsets / scale of the shipping printer must not leak onto the label printer.
+ */
+setLocalPrintSender(async ({ pdf, queue, widthMm, heightMm, jobName }) => {
+  if (!isLocalStation()) throw new Error("Ce serveur n'est pas un poste d'impression (LOCAL_STATION non activé).");
+  // The name was typed by a person ("Inateck PR40"); the queue is "Inateck_PR40". Resolve it, or say what exists.
+  const queues = await listCupsQueues();
+  const real = queues.length ? matchCupsQueue(queue, queues) : queue;
+  if (!real) throw new Error(`Aucune file CUPS nommée « ${queue} » sur ce Mac. Files disponibles : ${queues.join(", ")}. Choisissez-la dans la liste de l'imprimante.`);
+  const result = await printLabelLocally({ base64: pdf.toString("base64"), extension: "pdf", jobName, printerName: real, widthMm, heightMm, fitToPage: false, scale: 100, offsetX: 0, offsetY: 0 });
+  if (!result.ok || result.skipped) throw new Error(result.error || result.message || "CUPS a refusé l'impression.");
+});
+
+setCupsQueueLister(async () => (isLocalStation() ? listCupsQueues() : []));
+
+/**
+ * A scanned GTIN none of our tables knows is identified online (shop barcode, KickDB, brand page — same
+ * cascade as the restock scan) before the operator is asked to search by hand. Read-only; see warehouseGtinLookup.
+ */
+setLiveCatalogLookup(cachedLookupGtinOnline);
+
+type Ctx = { params: Promise<{ path: string[] }> };
+
+/** Staff warehouse API. Route table: lib/warehouse/api/staff.ts. Staff cookie checked by proxy.ts and again here. */
+async function handle(req: NextRequest, ctx: Ctx) {
+  const { path } = await ctx.params;
+  return handleStaffRequest(req, path ?? [], staffRoutes);
+}
+
+export const GET = handle;
+export const POST = handle;
+export const PATCH = handle;
