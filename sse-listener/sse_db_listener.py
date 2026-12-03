@@ -39,7 +39,7 @@ BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_SSE_URL = "https://sse.kicks.dev/v1/stream"
 DEFAULT_TOPICS = os.environ.get("KICKSDB_SSE_TOPICS", "price:stockx:ch")
 DEFAULT_UPSERT_URL = "http://127.0.0.1:3002/api/kickdb/upsert"
-DEFAULT_REFETCH_INTERVAL = 12 * 3600  # 12h after successful upsert
+DEFAULT_REFETCH_INTERVAL = 1 * 3600  # 1h after successful upsert. Poll covers 48h/5d; SSE must not swallow the next ask move.
 DEFAULT_WORKERS = 4
 DEFAULT_QUEUE_SIZE = 1000
 DEFAULT_UPSERT_TIMEOUT = 180
@@ -180,7 +180,7 @@ def should_fetch(uuid, min_interval):
 
 
 def mark_upserted(uuid):
-    """12h dedup starts only after SupplierVariant actually wrote."""
+    """Dedup window starts only after SupplierVariant actually wrote."""
     now = time.time()
     with _cache_lock:
         _uuid_cache[uuid] = now

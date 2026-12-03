@@ -25,6 +25,10 @@ import {
 } from "@/galaxus/jobs/bulkSql";
 import { resolveCanonicalKickdbImageList } from "@/galaxus/kickdb/imageResolver";
 import { scheduleStxRefreshMarketplaceFeedPush } from "@/galaxus/ops/stxRefreshFeedPush";
+import {
+  loadFocusBrandOverdueProducts,
+  mergeStxRefreshTargets,
+} from "@/galaxus/jobs/stxRefreshPriority";
 
 type StxSyncResult = {
   processedProducts: number;
@@ -909,16 +913,42 @@ export async function runStxPriceStockRefresh(options: StxSyncOptions = {}): Pro
     });
   }
 
-  // Stalest first so hourly shards rotate the whole catalog instead of re-hitting the same head.
-  const products = await db.kickDBProduct.findMany({
-    select: { kickdbProductId: true, urlKey: true },
-    where: { notFound: false },
-    orderBy: [
-      { lastFetchedAt: { sort: "asc", nulls: "first" } },
-      { updatedAt: "asc" },
-    ],
-    take: limitProducts,
-  });
+  // Focus brands in stock and older than 48h take the shard first.
+  // Whatever is left stays stalest-first so the whole catalog still rotates (~32h at 8k/h).
+  let focus: Awaited<ReturnType<typeof loadFocusBrandOverdueProducts>> = [];
+  try {
+    focus = await loadFocusBrandOverdueProducts(limitProducts, now);
+  } catch (err: unknown) {
+    console.warn(
+      "[galaxus][sync:stx-price-stock] focus lane failed, stalest-only",
+      err instanceof Error ? err.message : err
+    );
+  }
+  const need = Math.max(0, limitProducts - focus.length);
+  const focusIds = focus.map((row) => row.kickdbProductId);
+  const rest =
+    need > 0
+      ? await db.kickDBProduct.findMany({
+          select: { kickdbProductId: true, urlKey: true },
+          where: {
+            notFound: false,
+            ...(focusIds.length > 0 ? { kickdbProductId: { notIn: focusIds } } : {}),
+          },
+          orderBy: [
+            { lastFetchedAt: { sort: "asc", nulls: "first" } },
+            { updatedAt: "asc" },
+          ],
+          take: need,
+        })
+      : [];
+  const products = mergeStxRefreshTargets(
+    focus,
+    rest.map((row: { kickdbProductId?: string | null; urlKey?: string | null }) => ({
+      kickdbProductId: String(row.kickdbProductId ?? ""),
+      urlKey: row.urlKey ?? null,
+    })),
+    limitProducts
+  );
 
   const limit = createLimiter(concurrency);
   let processedProducts = 0;
