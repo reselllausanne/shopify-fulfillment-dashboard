@@ -21,12 +21,22 @@ export const FLASH_MCQUEEN_CROCS_GTINS = ["191448538825", "191448430907", "19144
 
 const FLASH_MCQUEEN_GTIN_SET = new Set<string>(FLASH_MCQUEEN_CROCS_GTINS);
 
-/** UGG Lowmel colorway Sand, sizes 38 and 39 (women's 1144032-SAN, kids 1152410K-SAN). */
-export const LOWMEL_SAND_3839_GTINS = ["196565724335", "196565724373", "196565669575"] as const;
+/**
+ * UGG Lowmel colorway Sand, sizes 38, 39 and 40
+ * (women's 1144032-SAN 38/39/40, kids 1152410K-SAN 38).
+ * Other Lowmel colors, and Sand in other sizes, stay buyable.
+ * Label stays `lowmel_sand_38_39` so existing night-state reasons still match.
+ */
+export const LOWMEL_SAND_3839_GTINS = [
+  "196565724335",
+  "196565724373",
+  "196565724380",
+  "196565669575",
+] as const;
 
 const LOWMEL_SAND_3839_SET = new Set<string>(LOWMEL_SAND_3839_GTINS);
 
-/** Lowmel Sand 38/39 only. Other Lowmel colors and Sand sizes stay buyable. */
+/** Lowmel Sand 38/39/40 only. Other Lowmel colors and Sand sizes stay buyable. */
 export function isLowmelSand38or39(line: NeverBuyLine): boolean {
   const ids = [line.gtin, line.sku, line.mpn, line.supplierPid, line.providerKey];
   for (const raw of ids) {
@@ -36,7 +46,24 @@ export function isLowmelSand38or39(line: NeverBuyLine): boolean {
   const hay = `${line.title ?? ""} ${line.sku ?? ""}`;
   if (!/lowmel/i.test(hay) || !/\bsand\b/i.test(hay)) return false;
   if (/meadow|regal|castle/i.test(hay)) return false;
-  return /(?:^|[^0-9])(?:eu\s*)?(?:38|39)(?:[^0-9]|$)/i.test(hay);
+  return /(?:^|[^0-9])(?:eu\s*)?(?:38|39|40)(?:[^0-9]|$)/i.test(hay);
+}
+
+/** Classic Ultra Mini boot. Not Ultra Mini Platform, Cityfunc, Biarritz, or Weather Hybrid. */
+export const CLASSIC_ULTRA_MINI_STYLES = ["1116109", "1137391"] as const;
+
+/**
+ * Plain Classic Ultra Mini (styles 1116109 women's, 1137391 men's).
+ * Ultra Mini Platform stays buyable. A title that only says Platform never matches.
+ */
+export function isClassicUltraMini(line: NeverBuyLine): boolean {
+  const blob = [line.title, line.sku, line.mpn, line.supplierPid, line.providerKey]
+    .map((v) => String(v ?? ""))
+    .join(" ");
+  if (/platform/i.test(blob)) return false;
+  if (/(?:^|[^0-9])(?:1116109|1137391)(?:[^0-9]|$)/.test(blob)) return true;
+  const title = String(line.title ?? "");
+  return /classic\s+ultra\s+mini/i.test(title) || /ultra\s+classic\s+mini/i.test(title);
 }
 
 function gtinDigits(raw: string | null | undefined): string {
@@ -71,6 +98,7 @@ export function isNeverBuyStockx(line: NeverBuyLine): { blocked: boolean; label?
     .join(" ")
     .toUpperCase();
   if (isFlashMcQueenCrocs(line)) return { blocked: true, label: "flash_mcqueen_crocs" };
+  if (isClassicUltraMini(line)) return { blocked: true, label: "classic_ultra_mini" };
   if (isLowmelSand38or39(line)) return { blocked: true, label: "lowmel_sand_38_39" };
   if (!hay) return { blocked: false };
   for (const e of NEVER_BUY_STOCKX) {

@@ -40,14 +40,29 @@ describe("NEVER_BUY_STOCKX", () => {
     expect(isNeverBuyStockx({ title: "Alexander McQueen Oversized White Black" }).blocked).toBe(false);
   });
 
-  it("blocks Lowmel Sand 38 and 39 by GTIN or title, not other colors or sizes", () => {
+  it("blocks Lowmel Sand 38, 39 and 40 by GTIN or title, not other colors or sizes", () => {
     expect(isNeverBuyStockx({ gtin: "196565724335" }).label).toBe("lowmel_sand_38_39");
     expect(isNeverBuyStockx({ gtin: "196565724373" }).blocked).toBe(true);
+    expect(isNeverBuyStockx({ gtin: "196565724380" }).blocked).toBe(true);
     expect(isNeverBuyStockx({ title: "UGG Lowmel Sand (Women's)", sku: "1144032-SAN-39" }).blocked).toBe(true);
     expect(isNeverBuyStockx({ title: "Ugg Lowmel Sand (Kids) EU 38" }).blocked).toBe(true);
-    expect(isNeverBuyStockx({ title: "UGG Lowmel Sand (Women's)", sku: "1144032-SAN-40" }).blocked).toBe(false);
+    expect(isNeverBuyStockx({ title: "UGG Lowmel Sand (Women's)", sku: "1144032-SAN-40" }).blocked).toBe(true);
+    expect(isNeverBuyStockx({ title: "UGG Lowmel Sand (Women's) EU 41" }).blocked).toBe(false);
     expect(isNeverBuyStockx({ title: "UGG Lowmel Black (Women's) EU 38" }).blocked).toBe(false);
     expect(isNeverBuyStockx({ title: "UGG Lowmel Meadow Sand Castle (Women's) EU 38" }).blocked).toBe(false);
+    expect(isNeverBuyStockx({ title: "Ugg Lowmel (40)" }).blocked).toBe(false);
+  });
+
+  it("blocks Classic Ultra Mini, not Platform, Dipper, or other UGG", () => {
+    expect(isNeverBuyStockx({ title: "Ugg Classic Ultra Mini (38)" }).label).toBe("classic_ultra_mini");
+    expect(isNeverBuyStockx({ sku: "1116109-CHE", title: "UGG Classic Ultra Mini Boot Chestnut (Women's)" }).blocked).toBe(true);
+    expect(isNeverBuyStockx({ sku: "1137391-BLK" }).blocked).toBe(true);
+    expect(isNeverBuyStockx({ title: "UGG Ultra Classic Mini Chestnut (Women's)" }).blocked).toBe(true);
+    expect(isNeverBuyStockx({ title: "UGG Classic Ultra Mini Platform Boot Chestnut" }).blocked).toBe(false);
+    expect(isNeverBuyStockx({ title: "UGG Classic Mini Dipper (38)" }).blocked).toBe(false);
+    expect(isNeverBuyStockx({ title: "UGG Classic Ultra Mini Platform (Kids)" }).blocked).toBe(false);
+    expect(isNeverBuyStockx({ title: "UGG Cityfunc Ultra Mini Boot Black (Women's)", sku: "1158193-BLK" }).blocked).toBe(false);
+    expect(isNeverBuyStockx({ title: "Ugg Mini Bailey Bow II (38)" }).blocked).toBe(false);
   });
 
   it("feeds isClearlyNotStockxBuyable (even with a StockX-plausible title) and skips slug-missing", () => {

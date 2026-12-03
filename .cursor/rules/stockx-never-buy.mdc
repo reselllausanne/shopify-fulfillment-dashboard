@@ -9,4 +9,6 @@ alwaysApply: true
 - Identifiants: MPN `HM9965-010`, supplier SKU `STX_198480965312`, GTIN `198480965312`, Galaxus product ID `66120208`.
 - Source de vérité code: `NEVER_BUY_STOCKX` dans `lib/stockxAutoCheckout/neverBuyStockx.ts` (branché sur `isClearlyNotStockxBuyable`, `resolveGalaxusStxBuyCandidate`, `buildNightQueue`). Ajouter toute nouvelle entrée là + test.
 - Autre coloris (ex. Playful Pink `198481882373`) n'est pas concerné.
+- UGG Classic Ultra Mini (styles `1116109`, `1137391`) : jamais. Ultra Mini Platform, Cityfunc, Biarritz, Mini Dipper restent achetables.
+- UGG Lowmel Sand tailles 38, 39 et 40 seulement (`196565724335`, `196565724373`, `196565724380`, kids `196565669575`). Autre coloris Lowmel, et Sand hors 38–40, achetables. Label `lowmel_sand_38_39`.
 - Les achats StockX déjà faits ne sont pas annulés automatiquement: décision user.
