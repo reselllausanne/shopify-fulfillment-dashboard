@@ -61,6 +61,9 @@ describe("NEVER_BUY_STOCKX", () => {
     expect(isNeverBuyStockx({ title: "UGG Classic Ultra Mini Platform Boot Chestnut" }).blocked).toBe(false);
     expect(isNeverBuyStockx({ title: "UGG Classic Mini Dipper (38)" }).blocked).toBe(false);
     expect(isNeverBuyStockx({ title: "UGG Classic Ultra Mini Platform (Kids)" }).blocked).toBe(false);
+    expect(
+      isNeverBuyStockx({ title: "Ugg Classic Ultra Mini (38)", gtin: "196565964670" }).blocked
+    ).toBe(false);
     expect(isNeverBuyStockx({ title: "UGG Cityfunc Ultra Mini Boot Black (Women's)", sku: "1158193-BLK" }).blocked).toBe(false);
     expect(isNeverBuyStockx({ title: "Ugg Mini Bailey Bow II (38)" }).blocked).toBe(false);
   });
