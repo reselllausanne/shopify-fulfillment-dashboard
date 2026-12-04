@@ -13,6 +13,10 @@ Several Cursor chats (Cloud + local) may edit this repo at once. **Coordinate on
 
 **Default user prompt for parallel work:** state **topic + branch**; ask agents to stay on that branch and push before stopping.
 
+## Claude Code
+
+- Claude Code lit `CLAUDE.md` (importe ce fichier + `.cursor/rules/*.mdc`). Setup et partage de contexte : [`docs/CLAUDE-CODE-CURSOR.md`](docs/CLAUDE-CODE-CURSOR.md). Mémoire durable = `docs/jarvis/memory/decisions.md`, pas l'auto-memory locale.
+
 ## GitHub source of truth (mandatory)
 
 - **GitHub `main`** is the only shared source of truth for both Macs and the VPS.
