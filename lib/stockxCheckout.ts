@@ -896,7 +896,7 @@ export async function selectAndVerifyStockxLane(
     /** @deprecated Prefer galaxus_express_first (HARD RULE). */
     | { policy: "galaxus_csat"; sellChf: number; maxAllInChf?: number }
     | { policy: "galaxus_express_first"; maxAllInChf?: number }
-    /** Night buyer: Express if no loss, else Standard if loss <= 5 %. */
+    /** Night buyer: Express if no loss, else Standard / Express if loss <= MAX_LOSS_PCT (default 10 %). */
     | { policy: "galaxus_noloss"; sellChf: number; maxAllInChf?: number; ignoreMargin?: boolean }
 ): Promise<
   | { ok: true; lane: StockxLaneCard; lanes: StockxLaneCard[]; pickReason: string; subtotalChf: number }
@@ -2467,7 +2467,7 @@ export async function runStockxAutoCheckoutForGalaxusLine(options: {
   reuse?: { ctx: BrowserContext; page: Page };
   skipGoto?: boolean;
   minMargin?: number;
-  /** Express if margin >= 0, else Standard if loss <= 5 %. Ignores minMargin. */
+  /** Express if margin >= 0, else Standard / Express if loss <= MAX_LOSS_PCT (default 10 %). Ignores minMargin. */
   noLoss?: boolean;
   /**
    * Per-line all-in ceiling. Ignores the global loss %. Above this, the buy stops

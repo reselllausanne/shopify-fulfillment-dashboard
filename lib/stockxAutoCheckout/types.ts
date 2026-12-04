@@ -98,7 +98,7 @@ export const STOCKX_NEEDS_HUMAN_REASON_FR: Record<StockxNeedsHumanReason, string
   wrong_lane_only: "Seule l'autre lane (Express vs Standard) est dispo sous plafond",
   express_unparsed:
     "Plusieurs prix livraison visibles mais Express non parsé — abort (fail closed)",
-  cap: "Prix all-in au-dessus du plafond 250 CHF",
+  cap: `Prix all-in au-dessus du plafond (Shopify ${SHOPIFY_MAX_ALL_IN_CHF} CHF, Galaxus ${MAX_ALL_IN_CHF} CHF ou vente +${Math.round(MAX_LOSS_PCT * 100)} %)`,
   size_us_map: "Taille EU/US non sélectionnable",
   price_moved: "Prix changé entre lane et écran Passer commande",
   bot_fail: "Échec bot (bouton / parsing / numéro commande)",

@@ -577,15 +577,16 @@ export function chooseLaneByGalaxusExpressFirst(
   };
 }
 
-/** Standard may lose at most this share of sell price (5 %). Express must not lose. */
+/** Max loss vs sell price for the night buyer (= MAX_LOSS_PCT, default 10 %, env STOCKX_MAX_LOSS_PCT). */
 export const GALAXUS_NOLOSS_MAX_STANDARD_LOSS = MAX_LOSS_PCT;
 
 /**
  * Galaxus night-buyer lane rule (LIVE checkout cards):
  * - EXPRESS if on page and margin >= 0 (no loss)
- * - else STANDARD if loss <= 5 %
+ * - else STANDARD if loss <= MAX_LOSS_PCT (default 10 %)
+ * - else EXPRESS if loss <= MAX_LOSS_PCT (Standard missing or dearer)
  * - else abort (report sell / ask / margin)
- * Standard-only pages (no Express card) are fine: Standard when loss <= 5 %.
+ * Standard-only pages (no Express card) are fine: Standard when loss <= MAX_LOSS_PCT.
  */
 export function chooseLaneByGalaxusNoLoss(
   sellChf: number,

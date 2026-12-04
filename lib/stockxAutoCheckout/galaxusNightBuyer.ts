@@ -2,7 +2,8 @@
  * Galaxus night buyer: every open Galaxus line (Direct Delivery + Warehouse), oldest first,
  * one pair at a time, StockX deep-link checkout, no human.
  *
- * Lane: Express if on page and margin >= 0, else Standard if loss <= 5 %, else report.
+ * Lane: Express if on page and margin >= 0, else Standard (then Express) if loss <= MAX_LOSS_PCT
+ * (default 10 %), else report. See chooseLaneByGalaxusNoLoss.
  * Verdicts that end a pair: bought, too_expensive, no_sellers, not_stockx, needs_review.
  * Cloudflare / blank / timeout / price moved / lane not verified are NEVER verdicts:
  * same pair, retry. After MAX_TRIES the pair is parked and re-run on the next pass
@@ -29,6 +30,12 @@ import {
 } from "@/lib/stockxAutoCheckout/galaxusBuyCandidates";
 import { linkStockxBuyToGalaxus } from "@/lib/stockxAutoCheckout/linkAfterBuyGalaxus";
 import { isNeverBuyStockx } from "@/lib/stockxAutoCheckout/neverBuyStockx";
+import {
+  GALAXUS_PREBUY_REASON,
+  GALAXUS_PREBUY_UNAVAILABLE_REASON,
+  galaxusPrebuyEnabled,
+  runGalaxusPrebuyCheck,
+} from "@/lib/stockxAutoCheckout/galaxusPrebuyDedupe";
 import { isClearlyNotStockxBuyable } from "@/lib/stockxAutoCheckout/nonStockxBuyable";
 import { loadOwnedStockIndex, ownedStockBlocks } from "@/lib/stockxBuyer/ownedStock";
 import { raiseCardDeclined } from "@/lib/stockxBuyer/cardAlert";
@@ -858,6 +865,29 @@ export async function processPair(
     return;
   }
   const candidate = resolved.candidate;
+  // Pre-buy dedupe (same as Shopify): an unlinked StockX buy of this product + size on either
+  // account means this pair may already be bought. Never buy through it.
+  if (galaxusPrebuyEnabled()) {
+    const prebuy = await runGalaxusPrebuyCheck(candidate, pair.unitIndex);
+    if (prebuy.kind === "block") {
+      const firstTime = state[key]?.reason !== GALAXUS_PREBUY_REASON;
+      state[key] = { ...base, status: "needs_review", reason: GALAXUS_PREBUY_REASON, detail: prebuy.detail.slice(0, 300) };
+      console.warn(`[NIGHT-BUYER] ${pair.galaxusOrderId} u${pair.unitIndex} ${pair.productName} → needs_review ${GALAXUS_PREBUY_REASON} | ${prebuy.detail}`);
+      if (firstTime) {
+        await postSlack(
+          `:warning: Galaxus ${pair.galaxusOrderId} ${pair.productName} EU ${candidate.sizeEU}: pas d'achat, ${prebuy.detail}. Lier l'achat ou release la ligne.`
+        ).catch(() => false);
+      }
+      return;
+    }
+    if (prebuy.kind === "unavailable") {
+      // Cannot prove the pair was not bought already: no buy this pass (fail closed).
+      if (await countAndCap(GALAXUS_PREBUY_UNAVAILABLE_REASON, prebuy.detail)) return;
+      state[key] = { ...base, status: "parked", reason: GALAXUS_PREBUY_UNAVAILABLE_REASON, detail: prebuy.detail };
+      console.warn(`[NIGHT-BUYER] ${pair.galaxusOrderId} ${pair.productName} → parked ${GALAXUS_PREBUY_UNAVAILABLE_REASON} | ${prebuy.detail}`);
+      return;
+    }
+  }
   let lastReason = "";
   let lastDetail: string | null = null;
   let firstNoNumberAt: number | null = null;
