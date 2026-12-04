@@ -35,10 +35,17 @@ Mettre `OPENAI_API_KEY=…` dans `.env` puis `docker compose --profile llm up -d
 ssh -N -L 8000:127.0.0.1:8000 -L 7687:127.0.0.1:7687 resell-vps
 ```
 
-MCP Cursor (`~/.cursor/mcp.json`) : `"graphiti": { "url": "http://127.0.0.1:8000/mcp/" }`.
-Claude Code : `claude mcp add --transport http graphiti http://127.0.0.1:8000/mcp/`.
+MCP Cursor (`~/.cursor/mcp.json`) : `"graphiti": { "url": "http://127.0.0.1:8000/mcp" }`.
+Claude Code : `claude mcp add --transport http --scope user graphiti http://127.0.0.1:8000/mcp`.
 
-Le chemin `/mcp/` et le transport sont à vérifier au premier test (la doc upstream peut changer).
+Endpoint vérifié : `/mcp` (sans slash : `/mcp/` renvoie 307). Tunnel persistant sur le Mac : LaunchAgent `com.resell.graphiti-tunnel` (`ssh -N -L 8000:127.0.0.1:8000 resell-vps`, KeepAlive).
+
+## Fournisseurs (vérifié)
+
+- Base : Neo4j. L'image `zepai/knowledge-graph-mcp:standalone` démarre sur FalkorDB par défaut : la commande force `--database-provider neo4j`.
+- LLM + embeddings : OpenAI (`OPENAI_API_KEY`, `MODEL_NAME=gpt-4.1-mini`). Anthropic n'a pas d'API d'embeddings, donc pas de clé Claude seule.
+- Lancement : `docker compose --profile llm up -d`. Les `already exists` au démarrage sur les index fulltext sont normaux.
+- Test d'écriture + recherche OK (2026-12-04). Les épisodes sont en file d'attente : compter ~30 s avant recherche.
 
 ## Règles
 
