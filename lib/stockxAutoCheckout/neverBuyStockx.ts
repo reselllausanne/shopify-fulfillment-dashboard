@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+
 /**
  * Hard never-buy list: products that must NEVER be bought on StockX (any buyer:
  * Galaxus night buyer, Shopify batch/express buyer, manual checkout helpers).
@@ -15,6 +18,63 @@ export const NEVER_BUY_STOCKX: ReadonlyArray<{ token: string; label: string }> =
 ];
 
 export const NEVER_BUY_STOCKX_REASON = "never_buy_stockx";
+
+/**
+ * Runtime never-buy list, editable on the VPS without a deploy (a deploy kills the Galaxus feed run).
+ * File: $STOCKX_NEVER_BUY_FILE, else <NIGHT_BUYER_DATA_DIR or ./.data>/stockx-never-buy.json.
+ * Format: JSON array of `{ "token": "HM9965-010", "label": "why" }` or plain token strings.
+ * Same substring match as NEVER_BUY_STOCKX. Tokens shorter than 6 chars are ignored (no brand words).
+ * Re-read when the file mtime changes; a missing or broken file means "no extra entries" (code list still applies).
+ */
+export const RUNTIME_NEVER_BUY_MIN_TOKEN = 6;
+
+export function runtimeNeverBuyFile(env: NodeJS.ProcessEnv = process.env): string {
+  const explicit = String(env.STOCKX_NEVER_BUY_FILE ?? "").trim();
+  if (explicit) return explicit;
+  const dir = env.NIGHT_BUYER_DATA_DIR || path.join(process.cwd(), ".data");
+  return path.join(dir, "stockx-never-buy.json");
+}
+
+/** Pure: parse the runtime file content. Invalid rows are dropped. */
+export function parseRuntimeNeverBuy(raw: string): Array<{ token: string; label: string }> {
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(data)) return [];
+  const out: Array<{ token: string; label: string }> = [];
+  for (const row of data) {
+    const token = String(typeof row === "string" ? row : (row as { token?: unknown })?.token ?? "").trim();
+    if (token.length < RUNTIME_NEVER_BUY_MIN_TOKEN) continue;
+    const rawLabel = typeof row === "string" ? "" : String((row as { label?: unknown })?.label ?? "").trim();
+    out.push({ token, label: rawLabel || `runtime:${token}` });
+  }
+  return out;
+}
+
+let runtimeCache: { file: string; mtimeMs: number; entries: Array<{ token: string; label: string }> } | null = null;
+
+export function runtimeNeverBuyEntries(env: NodeJS.ProcessEnv = process.env): Array<{ token: string; label: string }> {
+  const file = runtimeNeverBuyFile(env);
+  let mtimeMs: number;
+  try {
+    mtimeMs = fs.statSync(file).mtimeMs;
+  } catch {
+    runtimeCache = null;
+    return [];
+  }
+  if (runtimeCache && runtimeCache.file === file && runtimeCache.mtimeMs === mtimeMs) return runtimeCache.entries;
+  let entries: Array<{ token: string; label: string }> = [];
+  try {
+    entries = parseRuntimeNeverBuy(fs.readFileSync(file, "utf8"));
+  } catch {
+    entries = [];
+  }
+  runtimeCache = { file, mtimeMs, entries };
+  return entries;
+}
 
 /** Vintage Flash / Lightning McQueen clogs. Local stock, sold at 77 CHF. Never StockX. */
 export const FLASH_MCQUEEN_CROCS_GTINS = ["191448538825", "191448430907", "191448430952"] as const;
@@ -110,6 +170,9 @@ export function isNeverBuyStockx(line: NeverBuyLine): { blocked: boolean; label?
   if (isLowmelSand38or39(line)) return { blocked: true, label: "lowmel_sand_38_39" };
   if (!hay) return { blocked: false };
   for (const e of NEVER_BUY_STOCKX) {
+    if (hay.includes(e.token.toUpperCase())) return { blocked: true, label: e.label };
+  }
+  for (const e of runtimeNeverBuyEntries()) {
     if (hay.includes(e.token.toUpperCase())) return { blocked: true, label: e.label };
   }
   return { blocked: false };

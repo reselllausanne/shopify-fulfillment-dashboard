@@ -1,7 +1,10 @@
 import type { StockxDesiredLane } from "@/lib/stockxAutoCheckout/types";
 
 /**
- * Galaxus StockX buy lane HARD RULE:
+ * Galaxus "express first" lane policy (used by the batch buyer / candidate display hint).
+ * NOTE: the night buyer does NOT use this: it runs chooseLaneByGalaxusNoLoss
+ * (Express if no loss, else Standard / Express within MAX_LOSS_PCT).
+ *
  * 1. Default = EXPRESS (Galaxus sell price is calculated from Express).
  * 2. STANDARD only when Standard all-in is ≈50% (or less) of Express
  *    i.e. standardBuyChf ≤ expressBuyChf * threshold.

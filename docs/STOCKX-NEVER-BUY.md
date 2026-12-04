@@ -14,3 +14,28 @@ Enforced in:
 - `buildNightQueue` (pair never enqueued).
 
 VPS data (not code): `/app/.data/galaxus-skip-orders.txt` + `night-buyer-state.json` entries `status=done reason=never_buy_stockx`.
+
+## Runtime list (no deploy)
+
+Add entries on the VPS without a deploy (a deploy kills the in-flight Galaxus feed run):
+
+```bash
+# /opt/resell/.data is mounted as /app/.data in the containers
+cat /opt/resell/.data/stockx-never-buy.json
+[
+  { "token": "DD1391-100", "label": "panda_in_stock" },
+  "195866143468"
+]
+```
+
+- File: `$STOCKX_NEVER_BUY_FILE`, else `<NIGHT_BUYER_DATA_DIR or ./.data>/stockx-never-buy.json`.
+- Same substring match as the code list (title/sku/mpn/gtin/supplierPid/providerKey). Tokens < 6 chars are ignored.
+- Re-read on mtime change (no restart). Missing / invalid file = code list only.
+- Durable entries still belong in `NEVER_BUY_STOCKX` (code + test) at the next batched merge.
+
+## Galaxus pre-buy dedupe
+
+Before a Galaxus checkout the night buyer now runs the same unlinked-StockX-buy search as Shopify
+(`lib/stockxAutoCheckout/galaxusPrebuyDedupe.ts`, both accounts, product + size, since order date - 24 h).
+Any unlinked hit → `needs_review` / `prebuy_dedupe` + one Slack note; StockX list unreadable → `parked` /
+`prebuy_unavailable` (no buy). Kill switch: `GALAXUS_PREBUY_DEDUPE=0`.

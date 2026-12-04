@@ -17,7 +17,7 @@ import { isPromoCodeRejection } from "@/lib/stockxPromo/codes";
 export const MAX_ATTEMPTS_PREFIX = "max_attempts:";
 
 /** Infra classes hit every line during an outage, so they get a much higher cap than line-specific ones. */
-const INFRA_CLASSES = new Set(["proxy_blank", "network", "cf_abort_45s", "cf_no_sticky", "cf_sticky_abort"]);
+const INFRA_CLASSES = new Set(["proxy_blank", "network", "cf_abort_45s", "cf_no_sticky", "cf_sticky_abort", "prebuy_unavailable"]);
 
 const num = (v: string | undefined, d: number) => {
   const n = Number(v);

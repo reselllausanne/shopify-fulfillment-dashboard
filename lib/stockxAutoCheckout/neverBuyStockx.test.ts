@@ -76,3 +76,41 @@ describe("NEVER_BUY_STOCKX", () => {
     expect(classifySlugMissingOutcome({ title: TITLE, sku: "HM9965-010" })).toBe("skipped");
   });
 });
+
+describe("runtime never-buy file", () => {
+  it("parses objects and plain strings, drops short tokens and junk", async () => {
+    const { parseRuntimeNeverBuy } = await import("@/lib/stockxAutoCheckout/neverBuyStockx");
+    expect(
+      parseRuntimeNeverBuy(JSON.stringify([{ token: "DD1391-100", label: "panda_stock" }, "195866143468", "Nike", { label: "x" }, 42]))
+    ).toEqual([
+      { token: "DD1391-100", label: "panda_stock" },
+      { token: "195866143468", label: "runtime:195866143468" },
+    ]);
+    expect(parseRuntimeNeverBuy("not json")).toEqual([]);
+    expect(parseRuntimeNeverBuy('{"token":"DD1391-100"}')).toEqual([]);
+  });
+
+  it("blocks tokens from the file and picks up edits without restart", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const { isNeverBuyStockx } = await import("@/lib/stockxAutoCheckout/neverBuyStockx");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "neverbuy-"));
+    const file = path.join(dir, "stockx-never-buy.json");
+    const prev = process.env.STOCKX_NEVER_BUY_FILE;
+    process.env.STOCKX_NEVER_BUY_FILE = file;
+    try {
+      const line = { title: "Nike Dunk Low Panda", sku: "DD1391-100-42" };
+      expect(isNeverBuyStockx(line).blocked).toBe(false); // no file yet
+      fs.writeFileSync(file, JSON.stringify([{ token: "DD1391-100", label: "panda_stock" }]));
+      expect(isNeverBuyStockx(line)).toEqual({ blocked: true, label: "panda_stock" });
+      fs.writeFileSync(file, "[]");
+      fs.utimesSync(file, new Date(), new Date(Date.now() + 5000)); // force a new mtime
+      expect(isNeverBuyStockx(line).blocked).toBe(false);
+    } finally {
+      if (prev == null) delete process.env.STOCKX_NEVER_BUY_FILE;
+      else process.env.STOCKX_NEVER_BUY_FILE = prev;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
