@@ -485,9 +485,8 @@ export async function relocateUnit(
     if (temporary && !quarantine && unit.qcState !== "QUARANTINE") {
       taskId = await ensurePutawayTaskTx(tx, { unitId: unit.id, siteId: loc.siteId, batchId: unit.originBatchId, fromLocationId: loc.id, fromKind: loc.kind }, ctx);
     }
-    if (overCapacity) {
-      await openExceptionTx(tx, { siteId: loc.siteId, type: "CAPACITY_MISMATCH", unitId: unit.id, locationId: loc.id, details: { forced: true }, opKey: `${input.opKey}:cap` }, ctx);
-    }
+    // The operator scanned the pair onto this level. A number lower than the shelf is not an exception:
+    // the scan is the stock. « Plein » is how a level that looks full is closed to new proposals.
     return { result: "MOVED" as const, unit: await getUnitSummary(tx, unit.id), taskId, overCapacity };
   });
 }
@@ -564,6 +563,15 @@ async function setLevelFullTx(tx: WarehouseTx, loc: FullLevelRow, full: boolean,
         "fullReason" = ${reason}, "reservedCount" = 0, "updatedAt" = now()
     WHERE "id" = ${loc.id}`);
   return released.length;
+}
+
+/**
+ * Stock-take "Terminer ce niveau": the shelf has no room left. Same mark as "Plein"
+ * (never proposed, clears itself when a pair leaves). A later count on this level still records reality.
+ */
+export async function markCountedLevelFullTx(tx: WarehouseTx, locationId: string): Promise<void> {
+  const loc = await lockFullLevelTx(tx, locationId);
+  await setLevelFullTx(tx, loc, true, "Comptage terminé");
 }
 
 /** "Marquer plein" / "Libérer" from the locations list (one or several levels) or the level detail. */

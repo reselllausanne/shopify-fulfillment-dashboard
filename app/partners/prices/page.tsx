@@ -89,8 +89,8 @@ function Segmented<T extends string>({ value, options, onChange, label, disabled
 
 /**
  * The whole pricing of a model on ONE compact control: "Je reçois" (wanted payout), "Prix de vente" (typed price,
- * the estimated payout is always shown) or "Auto" (stay X CHF / X % under the lowest market price, never below my
- * minimum). It saves by itself (Entrée, or leaving the control) or with the button. API modes are unchanged.
+ * the estimated payout is always shown) or "Auto" (stay X CHF / X % under the lowest market price, never more
+ * than 30 % under that price). It saves by itself (Entrée, or leaving the control) or with the button.
  */
 function PriceLine({
   itemIds,
@@ -126,28 +126,25 @@ function PriceLine({
           : currentNet
             ? Number(currentNet).toFixed(2)
             : "",
-    floor: rule && initialUi === "AUTO" ? Number(rule.floor).toString() : "",
   };
   const [ui, setUi] = useState<UiMode>(initial.ui);
   const [unit, setUnit] = useState<"CHF" | "PCT">(initial.unit);
   const [value, setValue] = useState(initial.value);
-  const [floor, setFloor] = useState(initial.floor);
-  const key = `${initial.ui}|${initial.unit}|${initial.value}|${initial.floor}`;
+  const key = `${initial.ui}|${initial.unit}|${initial.value}`;
   useEffect(() => {
     setUi(initial.ui);
     setUnit(initial.unit);
     setValue(initial.value);
-    setFloor(initial.floor);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
   const auto = ui === "AUTO";
   const apiMode: LineMode = ui === "NET" ? "NET" : ui === "FIXED" ? "FIXED" : unit === "PCT" ? "UNDERCUT_PCT" : "UNDERCUT_CHF";
-  const valid = toNum(value) > 0 && (!auto || toNum(floor) > 0);
-  const changed = ui !== initial.ui || unit !== initial.unit || value !== initial.value || floor !== initial.floor;
+  const valid = toNum(value) > 0;
+  const changed = ui !== initial.ui || unit !== initial.unit || value !== initial.value;
   const save = () => {
     if (!valid || !changed || disabled) return;
-    onSave(itemIds, apiMode, value.trim().replace(",", "."), floor.trim().replace(",", "."));
+    onSave(itemIds, apiMode, value.trim().replace(",", "."), "");
   };
   const pick = (next: UiMode) => {
     if (next === ui) return;
@@ -187,16 +184,6 @@ function PriceLine({
         {auto ? (
           <>
             <Segmented value={unit} options={[{ id: "CHF", label: "CHF" }, { id: "PCT", label: "%" }]} onChange={(u) => { setUnit(u); if (value === "1" || value === "2") setValue(u === "CHF" ? "1" : "2"); }} label="Unité de l'écart" disabled={disabled} className="w-24 shrink-0" />
-            <AmountInput
-              unit="CHF"
-              value={floor}
-              disabled={disabled}
-              placeholder="Prix min"
-              aria-label="Prix minimum : je ne descends jamais en dessous"
-              title="Prix minimum : je ne descends jamais en dessous"
-              onChange={(e) => setFloor(e.target.value)}
-              className="min-w-0 flex-1 sm:w-32 sm:flex-none"
-            />
           </>
         ) : null}
         {bulk ? (
@@ -214,7 +201,7 @@ function PriceLine({
           {payout !== null ? `Vous recevrez environ CHF ${payout.toFixed(2)}${rate !== null ? ` (commission Resell ${Math.round(rate * 1000) / 10} %)` : ""}` : toNum(value) > 0 ? "Net à préciser (pas d'accord actif)" : "Entrez un prix : votre net estimé s'affiche ici"}
         </p>
       ) : auto ? (
-        <p className={cx("text-xs", TEXT_FAINT)}>Toujours {unit === "PCT" ? "X %" : "X CHF"} sous le plus bas, jamais sous votre prix minimum.</p>
+        <p className={cx("text-xs", TEXT_FAINT)}>Toujours {unit === "PCT" ? `${value || "X"} %` : `${value || "X"} CHF`} sous le prix le plus bas. Plancher automatique : jamais plus de 30 % sous ce prix.</p>
       ) : null}
     </div>
   );
@@ -449,7 +436,7 @@ function PricesScreen() {
 
       <Notice tone="info" title="Comment ça marche">
         Pour chaque modèle, choisissez : <strong className="font-semibold">Je reçois</strong> (le montant net voulu), <strong className="font-semibold">Prix de vente</strong> (votre net estimé s'affiche : prix moins la commission de Resell) ou{" "}
-        <strong className="font-semibold">Auto</strong> (toujours sous le prix le plus bas, sans jamais passer sous votre prix minimum). Cochez plusieurs modèles pour leur donner la même règle.
+        <strong className="font-semibold">Auto</strong> (sous le prix le plus bas, jamais de plus de 30 %). Cochez plusieurs modèles pour leur donner la même règle.
       </Notice>
       {flash ? (
         <Notice tone="success" action={<Button size="sm" variant="ghost" onClick={() => setFlash(null)}>Fermer</Button>}>

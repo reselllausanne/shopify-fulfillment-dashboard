@@ -1,10 +1,10 @@
 import type { NextRequest } from "next/server";
 import { listCupsQueues, matchCupsQueue } from "@/lib/cupsQueues";
 import { isLocalStation, printLabelLocally } from "@/lib/printEnv";
-import { cachedLookupGtinOnline } from "@/lib/warehouseGtinLookup";
+import { cachedLookupGtinOnline, lookupStyleOnline } from "@/lib/warehouseGtinLookup";
 import { handleStaffRequest } from "@/lib/warehouse/api/http";
 import { staffRoutes } from "@/lib/warehouse/api/staff";
-import { setLiveCatalogLookup } from "@/lib/warehouse/items";
+import { setLiveCatalogLookup, setStyleCatalogLookup } from "@/lib/warehouse/items";
 import { setCupsQueueLister, setLocalPrintSender } from "@/lib/warehouse/printing";
 
 export const runtime = "nodejs";
@@ -23,7 +23,20 @@ setLocalPrintSender(async ({ pdf, queue, widthMm, heightMm, jobName }) => {
   const queues = await listCupsQueues();
   const real = queues.length ? matchCupsQueue(queue, queues) : queue;
   if (!real) throw new Error(`Aucune file CUPS nommée « ${queue} » sur ce Mac. Files disponibles : ${queues.join(", ")}. Choisissez-la dans la liste de l'imprimante.`);
-  const result = await printLabelLocally({ base64: pdf.toString("base64"), extension: "pdf", jobName, printerName: real, widthMm, heightMm, fitToPage: false, scale: 100, offsetX: 0, offsetY: 0 });
+  const result = await printLabelLocally({
+    base64: pdf.toString("base64"),
+    extension: "pdf",
+    jobName,
+    printerName: real,
+    widthMm,
+    heightMm,
+    fitToPage: false,
+    scale: 100,
+    offsetX: 0,
+    offsetY: 0,
+    // Inateck PR40: 8 is the fastest paper rate (1–8). Darkness stays the queue default.
+    extraOptions: { zePrintRate: "8" },
+  });
   if (!result.ok || result.skipped) throw new Error(result.error || result.message || "CUPS a refusé l'impression.");
 });
 
@@ -34,6 +47,8 @@ setCupsQueueLister(async () => (isLocalStation() ? listCupsQueues() : []));
  * cascade as the restock scan) before the operator is asked to search by hand. Read-only; see warehouseGtinLookup.
  */
 setLiveCatalogLookup(cachedLookupGtinOnline);
+/** A typed style code (HQ8716) asks KickDB for the model and every size. */
+setStyleCatalogLookup(lookupStyleOnline);
 
 type Ctx = { params: Promise<{ path: string[] }> };
 

@@ -126,3 +126,49 @@ export async function isOperatorActive(conn: WarehouseConn, operatorId: string):
   const rows = await conn.$queryRaw<{ active: boolean }[]>(Prisma.sql`SELECT "active" FROM "WarehouseOperator" WHERE "id" = ${operatorId}`);
   return Boolean(rows[0]?.active);
 }
+
+/** Short code from a Google email local part: "theo.manzi" → "THEOMANZ". */
+export function googleOperatorCode(email: string): string {
+  const local = email.split("@")[0] ?? "";
+  const letters = local
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "");
+  return (letters.slice(0, 8) || "GOOGLE").padEnd(2, "X");
+}
+
+/**
+ * The person behind a completed Google sign-in. The same email always returns the same operator.
+ * A new email creates one. An inactive account is refused.
+ */
+export async function operatorFromGoogle(db: WarehouseDb, input: { email: string; name: string }): Promise<OperatorRow> {
+  assertWritesEnabled();
+  const email = String(input.email ?? "").trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw invalid("Compte Google sans adresse e-mail.");
+  const existing = await db.$queryRaw<any[]>(Prisma.sql`
+    SELECT "id", "code", "name", "active", "pinHash", "createdAt" FROM "WarehouseOperator" WHERE "googleEmail" = ${email}`);
+  if (existing[0]) {
+    if (!existing[0].active) throw new WarehouseError("FORBIDDEN", "Ce compte Google est désactivé.", 403);
+    return toRow(existing[0]);
+  }
+  const display = String(input.name ?? "").trim() || email.split("@")[0];
+  const base = googleOperatorCode(email);
+  for (let n = 0; n < 100; n += 1) {
+    const code = (n === 0 ? base : `${base.slice(0, 10)}${n}`).slice(0, 12);
+    const id = randomUUID();
+    try {
+      await db.$executeRaw(Prisma.sql`
+        INSERT INTO "WarehouseOperator" ("id", "code", "name", "googleEmail") VALUES (${id}, ${code}, ${display.slice(0, 80)}, ${email})`);
+      const row = await db.$queryRaw<any[]>(Prisma.sql`
+        SELECT "id", "code", "name", "active", "pinHash", "createdAt" FROM "WarehouseOperator" WHERE "id" = ${id}`);
+      return toRow(row[0]);
+    } catch (err) {
+      if (!isUniqueViolation(err)) throw err;
+      const raced = await db.$queryRaw<any[]>(Prisma.sql`
+        SELECT "id", "code", "name", "active", "pinHash", "createdAt" FROM "WarehouseOperator" WHERE "googleEmail" = ${email}`);
+      if (raced[0]) return toRow(raced[0]);
+    }
+  }
+  throw new WarehouseError("CONFLICT", "Impossible de créer l'opérateur pour ce compte Google.", 409);
+}

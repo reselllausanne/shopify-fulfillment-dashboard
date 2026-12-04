@@ -52,7 +52,11 @@ export function identLabel(ident: Ident): string {
 /** Turn a ready identification into a warehouse variant (creates it from the candidate if needed). */
 export async function materializeItem(ident: Ident): Promise<ItemSummary> {
   if (ident.step !== "ready") throw new Error("Aucune variante identifiée.");
-  if (ident.item) return ident.item;
+  if (ident.item) {
+    // The barcode on the box (often a 4… UPC) is kept on the size that was picked, even when that size was already known.
+    if (ident.gtin) await whPost(`items/${ident.item.id}/remember-gtin`, { gtin: ident.gtin }).catch(() => undefined);
+    return ident.item;
+  }
   if (!ident.candidate) throw new Error("Aucune variante identifiée.");
   const res = await whPost<{ item: ItemSummary; created: boolean }>("items/from-candidate", { candidate: ident.candidate, scannedGtin: ident.gtin ?? undefined });
   return res.item;
@@ -109,7 +113,7 @@ const SOURCE_LABEL: Record<string, string> = { KICKDB: "Catalogue", SUPPLIER_VAR
 
 const LIVE_LOOKUP_NOTE: Record<LiveLookupOutcome, string | null> = {
   OFF: null,
-  MISS: "Recherche en ligne faite (boutique, KickDB, page marque) : aucune fiche ne porte ce code. Cherchez le modèle ci-dessous.",
+  MISS: "KickDB, Barcodes.gg et Google ont été interrogés : aucune fiche ne porte ce code. Cherchez le modèle ci-dessous.",
   ERROR: "La recherche en ligne n'a pas pu aboutir (clé ou réseau indisponible). Cherchez le modèle ci-dessous ; le code sera retenu à la confirmation.",
 };
 
@@ -177,7 +181,7 @@ function ManualIdentify({ gtin, onPick, busy }: { gtin: string | null; onPick: (
     <div className="space-y-3">
       <Field label="Chercher la variante (modèle, référence, pointure)">
         <div className="relative">
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="ex. dunk low panda 42" className={inputCls} autoComplete="off" />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="ex. HQ8716 ou dunk low panda 42" className={inputCls} autoComplete="off" />
           {loading ? (
             <span className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400">
               <Spinner small />
@@ -208,7 +212,7 @@ function ManualIdentify({ gtin, onPick, busy }: { gtin: string | null; onPick: (
       {candidates.length > 0 ? (
         <div className="space-y-2">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Catalogue</div>
-          {candidates.slice(0, 20).map((c, i) => (
+          {candidates.slice(0, 60).map((c, i) => (
             <ChoiceRow
               key={`${c.source}-${c.kickdbVariantId ?? c.supplierVariantId ?? i}`}
               image={c.imageUrl}

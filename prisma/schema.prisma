@@ -3817,13 +3817,15 @@ model WarehouseItemAlias {
 
 /// Individual operator (staff auth is a shared role password; sensitive gestures need a person).
 model WarehouseOperator {
-  id        String   @id @default(uuid())
-  code      String   @unique
-  name      String
-  pinHash   String?
-  active    Boolean  @default(true)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @default(now()) @updatedAt
+  id          String   @id @default(uuid())
+  code        String   @unique
+  name        String
+  pinHash     String?
+  /// Google account email, when the person signed in with Google. One account, one operator.
+  googleEmail String?  @unique
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @default(now()) @updatedAt
 
   @@schema("public")
 }

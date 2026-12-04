@@ -4,7 +4,7 @@ vi.mock("@/shopify/restock/scanRestockOrchestrator", () => ({ resolveGtinFromLoc
 vi.mock("@/shopify/restock/shopifyRestockInventory", () => ({ findShopifyVariantByGtin: vi.fn() }));
 vi.mock("@/galaxus/kickdb/client", async () => {
   const real = await vi.importActual<any>("@/galaxus/kickdb/client").catch(() => ({}));
-  return { ...real, searchStockxProducts: vi.fn() };
+  return { ...real, searchStockxProducts: vi.fn(), searchUnifiedGtins: vi.fn(async () => { throw new Error("Missing KICKDB_API_KEY"); }) };
 });
 
 import { cachedLookupGtinOnline, clearGtinLookupCache, lookupGtinOnline } from "./warehouseGtinLookup";
@@ -42,6 +42,19 @@ describe("lookupGtinOnline", () => {
     expect(found).toHaveLength(1);
     expect(found[0]).toMatchObject({ source: "ONLINE", brand: "Jordan", name: "Air Jordan 1 Retro High OG", styleCode: "DZ5485-612", colorway: "Chicago", sizeUs: "9", sizeEu: "42.5", sizeLabel: "US 9", gtin: GTIN });
     expect(kick).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks KickDB by barcode first and keeps a non-shoe size", async () => {
+    const gg = vi.fn(async () => ggHit);
+    const found = await lookupGtinOnline(GTIN, {
+      localSources: noLocal,
+      shopifyByGtin: noShop as any,
+      barcodesGg: gg,
+      kickdbByGtin: async () => [{ brand: "Send", name: "Tasse", sku: "SEND-CUP", size: "One Size", image: "https://img/cup.jpg", variant_id: "v1", identifier: GTIN, source: "stockx" }],
+    });
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ source: "KICKDB", brand: "Send", name: "Tasse", styleCode: "SEND-CUP", sizeLabel: "One Size", gtin: GTIN });
+    expect(gg).not.toHaveBeenCalled();
   });
 
   it("does not spend a Barcodes.gg request when KickDB already knows the code", async () => {
@@ -143,6 +156,61 @@ describe("lookupGtinOnline", () => {
     });
     expect(found).toHaveLength(1);
     expect(found[0]).toMatchObject({ source: "KICKDB", styleCode: "DZ5485-612", sizeUs: "9", sizeEu: "42.5", sizeLabel: "US 9", gtin: GTIN });
+  });
+
+  it("keeps a Google page that contains the barcode when the hit is not a shoe", async () => {
+    const found = await lookupGtinOnline(GTIN, {
+      localSources: noLocal,
+      shopifyByGtin: noShop as any,
+      barcodesGg: noBarcodes,
+      kickdbSearch: noKick as any,
+      kickdbByGtin: async () => [],
+      brandPage: async () => ({
+        ok: false,
+        brand: "nike",
+        styleCode: null,
+        url: null,
+        evidence: [],
+        error: "style_code_not_found",
+        results: [
+          {
+            link: "https://shop.example/socks",
+            title: "Nike Everyday Elevated IH8522-902",
+            snippet: `38-42 ${GTIN}`,
+          },
+        ],
+      }),
+    });
+    expect(found[0]).toMatchObject({ source: "ONLINE", brand: "Nike", styleCode: "IH8522-902", sizeLabel: "38-42", gtin: GTIN });
+  });
+
+  it("falls back to Google search results when Nike product page returns 404", async () => {
+    const found = await lookupGtinOnline("198729005700", {
+      localSources: noLocal,
+      shopifyByGtin: noShop as any,
+      barcodesGg: noBarcodes,
+      kickdbSearch: noKick as any,
+      kickdbByGtin: async () => [],
+      brandPage: async () => ({
+        ok: true,
+        brand: "nike",
+        styleCode: "IH8522-902",
+        url: "https://www.nike.com/ch/t/x/IH8522-902",
+        evidence: [],
+        results: [
+          {
+            link: "https://www.ebay.co.uk/itm/800973692855",
+            title: "Nike Everyday Elevated Socks 38-42 198729005700",
+            snippet: "Nike Everyday Elevated Socks 3 Pairs Black IH8522 902. UPC. 198729005700.",
+          },
+        ],
+      }),
+      nikePage: async () => {
+        throw new Error("Nike HTTP 404");
+      },
+    });
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ source: "ONLINE", brand: "Nike", styleCode: "IH8522-902", sizeLabel: "38-42", gtin: "198729005700" });
   });
 
   it("falls back to the Nike page (one GTIN per size) when KickDB has no such size", async () => {

@@ -73,6 +73,37 @@ export async function searchStockxProducts(
   return response.json() as Promise<KickDbSearchResponse>;
 }
 
+/** One StockX variant matched by its barcode. Paid KickDB endpoint; product search does not index GTINs. */
+export type UnifiedGtinHit = {
+  brand?: string | null;
+  name?: string | null;
+  sku?: string | null;
+  size?: string | null;
+  image?: string | null;
+  slug?: string | null;
+  variant_id?: string | null;
+  product_id?: string | null;
+  identifier?: string | null;
+  identifier_type?: string | null;
+  source?: string | null;
+};
+
+export async function searchUnifiedGtins(identifier: string): Promise<UnifiedGtinHit[]> {
+  const baseUrl = KICKDB_API_BASE_URL.replace(/\/$/, "");
+  const url = new URL(`${baseUrl}/unified/gtin`);
+  url.searchParams.set("identifier", identifier);
+  url.searchParams.set("source", "stockx");
+  url.searchParams.set("limit", "20");
+  const response = await fetch(url.toString(), { headers: buildHeaders() });
+  if (response.status === 404) return [];
+  if (!response.ok) {
+    const body = await response.text();
+    throw new Error(`KickDB GTIN lookup failed (${response.status}): ${body.slice(0, 180)}`);
+  }
+  const data = (await response.json()) as { data?: UnifiedGtinHit[] };
+  return Array.isArray(data?.data) ? data.data : [];
+}
+
 export async function fetchStockxProductByIdOrSlugRaw(
   idOrSlug: string
 ): Promise<{ product: KickDbProduct; raw: unknown }> {

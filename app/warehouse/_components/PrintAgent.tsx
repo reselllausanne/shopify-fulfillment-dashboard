@@ -205,6 +205,7 @@ export default function PrintAgent() {
         }
 
         const job = answer.job;
+        const drained = (answer.local?.sent ?? 0) + (answer.local?.failed ?? 0) > 0;
         if (!job) {
           if (answer.qzWaiting && !qzReady) {
             // A job waits for a QZ printer and QZ is not up: bring it up (with a growing pause between tries).
@@ -230,9 +231,10 @@ export default function PrintAgent() {
               qzRetryAt = Date.now() + Math.min(30_000, QZ_RETRY_MS * Math.min(qzFailures, 3));
             }
           } else {
-            setState("connected");
+            setState(drained ? "printing" : "connected");
           }
-          await sleep(CLAIM_INTERVAL_MS, signal);
+          // More labels may still be queued. A 2 s pause here is what left the printer behind a fast rack scan.
+          if (!drained) await sleep(CLAIM_INTERVAL_MS, signal);
           continue;
         }
 

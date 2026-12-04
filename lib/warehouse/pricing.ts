@@ -443,8 +443,16 @@ export type PartnerPricingMode =
   | "NET" // value = what he wants to receive; the public price is derived from the agreement
   | "PERCENT" // value = % change of the current public price (-5 = 5 % cheaper)
   | "MARKET" // value = % against the lowest market price (0 = same, -3 = 3 % under)
-  | "UNDERCUT_CHF" // automatic: lowest market price minus value CHF, never under the floor
-  | "UNDERCUT_PCT"; // automatic: lowest market price minus value %, never under the floor
+  | "UNDERCUT_CHF" // automatic: lowest market price minus value CHF, never more than 30 % under that price
+  | "UNDERCUT_PCT"; // automatic: lowest market price minus value %, never more than 30 % under that price
+
+/** Auto never goes further than this far under the current lowest market price. */
+export const AUTO_FLOOR_UNDER_PCT = 30;
+
+/** Swiss 5-centime rounding of "market minus 30 %". */
+export function autoFloorFromMarket(market: number): number {
+  return Math.round(market * (1 - AUTO_FLOOR_UNDER_PCT / 100) * 20) / 20;
+}
 
 export type MarketRef = { itemId: string; lowest: number; currency: string; offers: number; providerKey: string | null; observedAt: string | null };
 
@@ -530,9 +538,9 @@ export function priceForMode(
   }
   else if (mode === "UNDERCUT_CHF" || mode === "UNDERCUT_PCT") {
     if (ctx.market === null) return { price: null, skipped: "Aucun prix du marché trouvé" };
-    // To the nearest 5 centimes (Swiss rounding), and never under the minimum the depositor set.
+    // To the nearest 5 centimes. The floor is 30 % under the current lowest price, not a number typed per model.
     const raw = mode === "UNDERCUT_CHF" ? ctx.market - value : ctx.market * (1 - value / 100);
-    price = Math.max(ctx.floor ?? 0, Math.round(raw * 20) / 20);
+    price = Math.max(autoFloorFromMarket(ctx.market), Math.round(raw * 20) / 20);
   }
   if (price === null || !Number.isFinite(price) || price <= 0 || price > 1_000_000) return { price: null, skipped: "Prix invalide" };
   return { price, skipped: null };
@@ -540,11 +548,9 @@ export function priceForMode(
 
 async function planPartnerPricing(conn: WarehouseConn, input: PartnerPricingInput, terms: Terms) {
   if (!["FIXED", "NET", "PERCENT", "MARKET", "UNDERCUT_CHF", "UNDERCUT_PCT"].includes(input.mode)) throw invalid("Méthode de prix inconnue.");
-  const auto = input.mode === "UNDERCUT_CHF" || input.mode === "UNDERCUT_PCT";
-  const floor = auto ? Number(String(input.floor ?? "").replace(",", ".")) : null;
-  if (auto && !(floor! > 0 && floor! <= 1_000_000)) throw invalid("Indiquez le prix minimum en dessous duquel vous ne descendez jamais.");
   const value = Number(String(input.value ?? "").replace(",", "."));
   if (!Number.isFinite(value)) throw invalid("Valeur invalide.");
+  const auto = input.mode === "UNDERCUT_CHF" || input.mode === "UNDERCUT_PCT";
   if ((input.mode === "FIXED" || input.mode === "NET" || auto) && value <= 0) throw invalid("Le montant doit être supérieur à zéro.");
   if ((input.mode === "PERCENT" || input.mode === "MARKET") && (value < -90 || value > 500)) throw invalid("Pourcentage hors limites.");
   if (input.mode === "UNDERCUT_PCT" && value >= 100) throw invalid("Pourcentage hors limites.");
@@ -559,7 +565,7 @@ async function planPartnerPricing(conn: WarehouseConn, input: PartnerPricingInpu
   const market = await marketForItems(conn, groups.map((g) => g.itemId));
   const lines: PartnerPricingLine[] = groups.map((g) => {
     const m = market[g.itemId]?.lowest ?? null;
-    const { price, skipped } = priceForMode(input.mode, value, { current: g.current === null ? null : Number(g.current), market: m, terms, floor });
+    const { price, skipped } = priceForMode(input.mode, value, { current: g.current === null ? null : Number(g.current), market: m, terms });
     const b = price === null ? null : computeBreakdown(price, terms);
     return {
       itemId: g.itemId,
@@ -572,7 +578,7 @@ async function planPartnerPricing(conn: WarehouseConn, input: PartnerPricingInpu
       skipped,
     };
   });
-  return { lines, value, floor };
+  return { lines, value };
 }
 
 /** What the new prices would be, without writing anything. */
@@ -638,10 +644,12 @@ export async function applyPartnerPricing(
     const ownedIds = plan.lines.map((l) => l.itemId);
     if (ownedIds.length) {
       if (isAuto(input.mode)) {
-        for (const itemId of ownedIds) {
+        for (const line of plan.lines) {
+          if (line.newPublicPrice === null || line.market === null) continue;
+          const floor = autoFloorFromMarket(line.market);
           await tx.$executeRaw(Prisma.sql`
             INSERT INTO "WarehousePricingRule" ("id", "partnerId", "itemId", "mode", "amount", "floor", "lastAppliedAt")
-            VALUES (${randomUUID()}, ${input.partnerId}, ${itemId}, ${input.mode}, ${plan.value}, ${plan.floor}, now())
+            VALUES (${randomUUID()}, ${input.partnerId}, ${line.itemId}, ${input.mode}, ${plan.value}, ${floor}, now())
             ON CONFLICT ("partnerId", "itemId") DO UPDATE SET "mode" = EXCLUDED."mode", "amount" = EXCLUDED."amount", "floor" = EXCLUDED."floor",
               "lastAppliedAt" = now(), "updatedAt" = now()`);
         }

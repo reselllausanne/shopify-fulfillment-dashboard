@@ -322,9 +322,16 @@ export type LiveLookupOutcome = "OFF" | "MISS" | "ERROR";
 export type LiveCatalogLookup = (gtin: string) => Promise<CatalogCandidate[]>;
 
 /** The whole live lookup has this long: a scan must never hang on a slow third party. */
-export const LIVE_LOOKUP_BUDGET_MS = 15_000;
+export const LIVE_LOOKUP_BUDGET_MS = 18_000;
 
 let liveCatalogLookup: LiveCatalogLookup | null = null;
+/** Style / SKU search (HQ8716) against KickDB. Injected by the API layer; the module does not call the network itself. */
+export type StyleCatalogLookup = (query: string) => Promise<CatalogCandidate[]>;
+let styleCatalogLookup: StyleCatalogLookup | null = null;
+export function setStyleCatalogLookup(fn: StyleCatalogLookup | null): void {
+  styleCatalogLookup = fn;
+}
+
 export function setLiveCatalogLookup(fn: LiveCatalogLookup | null): void {
   liveCatalogLookup = fn;
 }
@@ -675,14 +682,59 @@ export async function searchItems(conn: WarehouseConn, query: string, limit = 25
     ORDER BY i."name", i."sizeLabel" LIMIT ${Math.min(100, Math.max(1, limit))}`);
 }
 
+/** "HQ 8716" and "HQ-8716" both become "HQ8716", so a style code matches with or without spaces. */
+export function catalogSearchNeedles(query: string): string[] {
+  const raw = String(query ?? "").trim().replace(/[%_\\]/g, "");
+  const compact = raw.replace(/[\s-]+/g, "");
+  const out: string[] = [];
+  if (raw.length >= 3) out.push(raw);
+  if (compact.length >= 3 && compact.toLowerCase() !== raw.toLowerCase()) out.push(compact);
+  return out;
+}
+
+const styleCodeLike = (value: string) => /^[A-Za-z0-9]{5,16}$/.test(value) && /[A-Za-z]/.test(value) && /\d/.test(value);
+
+function catalogKey(c: CatalogCandidate): string {
+  return `${(c.styleCode ?? "").replace(/[\s-]/g, "").toUpperCase()}|${c.sizeLabel ?? ""}|${c.name}`;
+}
+
 /**
- * Assisted search in the existing catalog when the GTIN is absent or unknown (A10).
- * Read-only on KickDBProduct / KickDBVariant; returns per-size candidates to confirm.
+ * Assisted search when the GTIN is absent or unknown (A10). Local KickDB tables first (spaces ignored on the
+ * style code). A style-code query the local tables do not cover (HQ8716) is asked to KickDB, injected by the
+ * API layer, and comes back as one row per size to pick. Read-only.
  */
-export async function searchCatalog(conn: WarehouseConn, query: string, limit = 40): Promise<CatalogCandidate[]> {
-  const q = String(query ?? "").trim().replace(/[%_\\]/g, "");
-  if (q.length < 3) return [];
-  const like = `%${q}%`;
+export async function searchCatalog(conn: WarehouseConn, query: string, limit = 80): Promise<CatalogCandidate[]> {
+  const needles = catalogSearchNeedles(query);
+  if (needles.length === 0) return [];
+  const cap = Math.min(200, Math.max(1, limit));
+  const local = await searchCatalogTables(conn, needles, cap);
+  const compact = needles[needles.length - 1];
+  const covered = local.some((c) => (c.styleCode ?? "").replace(/[\s-]/g, "").toUpperCase().includes(compact.toUpperCase()));
+  // Local tables miss uncommon products. A name ("tasse send"), a style code, or a typed barcode all ask KickDB.
+  const onlineQuery = styleCodeLike(compact) || /^\d{8,14}$/.test(compact) ? compact : query.trim();
+  if (covered || !styleCatalogLookup || onlineQuery.length < 3) return local.slice(0, cap);
+  try {
+    const online = await Promise.race([
+      styleCatalogLookup(onlineQuery),
+      new Promise<CatalogCandidate[]>((resolve) => setTimeout(() => resolve([]), 8_000)),
+    ]);
+    const seen = new Set(local.map(catalogKey));
+    const merged = [...local];
+    for (const c of online) {
+      const key = catalogKey(c);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(c);
+    }
+    return merged.slice(0, cap);
+  } catch {
+    return local.slice(0, cap);
+  }
+}
+
+async function searchCatalogTables(conn: WarehouseConn, needles: string[], limit: number): Promise<CatalogCandidate[]> {
+  const compact = needles[needles.length - 1];
+  const likes = needles.map((n) => `%${n}%`);
   const rows = await conn.$queryRaw<
     {
       id: string;
@@ -701,10 +753,13 @@ export async function searchCatalog(conn: WarehouseConn, query: string, limit = 
     FROM "KickDBProduct" p JOIN "KickDBVariant" v ON v."productId" = p."id"
     WHERE p."id" IN (
       SELECT "id" FROM "KickDBProduct"
-      WHERE "styleId" ILIKE ${like} OR "name" ILIKE ${like} OR "urlKey" ILIKE ${like}
+      WHERE "styleId" ILIKE ANY(${likes}::text[])
+         OR replace(replace("styleId", ' ', ''), '-', '') ILIKE ${`%${compact}%`}
+         OR "name" ILIKE ANY(${likes}::text[])
+         OR "urlKey" ILIKE ANY(${likes}::text[])
       ORDER BY "name" LIMIT 8)
       AND v."notFound" = false
-    ORDER BY p."name", v."sizeUs" LIMIT ${Math.min(200, Math.max(1, limit))}`);
+    ORDER BY p."name", v."sizeUs" LIMIT ${limit}`);
   return rows.map((k) => ({
     source: "KICKDB" as const,
     gtin: k.gtin ?? k.ean ?? "",
@@ -720,4 +775,19 @@ export async function searchCatalog(conn: WarehouseConn, query: string, limit = 
     kickdbVariantId: k.id,
     supplierVariantId: null,
   }));
+}
+
+/**
+ * The barcode read on the box, kept on the variant the operator picked by hand, so the next scan of that
+ * code (a 4… UPC when the catalogue knows the 191… EAN) finds the same size. A carton code is ignored.
+ * A code already owned by another item is reported and not moved. A wrong check digit is still kept:
+ * it is the code that was on the box.
+ */
+export async function rememberScannedGtin(db: WarehouseDb, input: { itemId: string; gtin: string }): Promise<GtinLinkReport> {
+  assertWritesEnabled();
+  const gtin = normalizeGtin(String(input.gtin ?? ""));
+  const empty: GtinLinkReport = { linked: [], already: [], conflicts: [], skipped: [] };
+  if (!gtin || isPackagingGtin(gtin)) return empty;
+  await getItem(db, input.itemId);
+  return withTx(db, (tx) => linkGtinsTx(tx, input.itemId, [gtin], { requireChecksum: false }));
 }

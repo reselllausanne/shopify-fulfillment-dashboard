@@ -239,7 +239,8 @@ export default function ReceivingPage() {
   const { siteId, readOnly } = useWarehouse();
   const [creating, setCreating] = useState(false);
   const open = useLoad<BatchRow[]>(() => whGet<BatchRow[]>("batches", { siteId, status: "OPEN,PAUSED" }), [siteId], { enabled: Boolean(siteId), intervalMs: 30_000 });
-  const closed = useLoad<BatchRow[]>(() => whGet<BatchRow[]>("batches", { siteId, status: "CLOSED", limit: 15 }), [siteId], { enabled: Boolean(siteId) });
+  const closed = useLoad<BatchRow[]>(() => whGet<BatchRow[]>("batches", { siteId, status: "CLOSED,CANCELLED", limit: 100 }), [siteId], { enabled: Boolean(siteId) });
+  const history = [...(closed.data ?? [])].sort((a, b) => (b.closedAt ?? b.createdAt).localeCompare(a.closedAt ?? a.createdAt));
 
   return (
     <div className="space-y-4">
@@ -257,8 +258,8 @@ export default function ReceivingPage() {
       <Card title="Lots en cours" flush>
         {open.data ? <BatchTable batches={open.data} emptyLabel="Aucun lot en cours sur ce site." /> : open.loading ? <Loading /> : null}
       </Card>
-      <Card title="Lots récemment clos" flush>
-        {closed.data ? <BatchTable batches={closed.data} emptyLabel="Aucun lot clos." /> : closed.loading ? <Loading /> : <ErrorNote error={closed.error} className="m-3" />}
+      <Card title="Historique" subtitle="Lots clos ou annulés. Ils sont figés : les consulter ne rajoute aucune paire, et un nouveau restock se fait dans un lot neuf." flush>
+        {closed.data ? <BatchTable batches={history} history emptyLabel="Aucun lot dans l'historique." /> : closed.loading ? <Loading /> : <ErrorNote error={closed.error} className="m-3" />}
       </Card>
       <NewBatchModal open={creating} onClose={() => setCreating(false)} />
     </div>

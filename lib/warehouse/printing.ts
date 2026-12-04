@@ -674,6 +674,33 @@ export async function reprintUnitLabel(
   });
 }
 
+/**
+ * Reprint every pair label created during one count, same QR, scan order.
+ * One click on the level: the spooler sends them as one run. Stick them over the old labels in that order.
+ */
+export async function reprintSessionLabels(
+  db: WarehouseDb,
+  input: { opKey: string; sessionId: string; reason?: string | null },
+  ctx: ActorContext
+): Promise<{ queued: number; skipped: number }> {
+  assertValidOpKey(input.opKey);
+  const reason = String(input.reason ?? "").trim() || "Réimpression du niveau";
+  const rows = await db.$queryRaw<{ unitId: string }[]>(Prisma.sql`
+    SELECT c."unitId"
+    FROM "WarehouseCountScan" c
+    JOIN "WarehouseUnit" u ON u."id" = c."unitId"
+    WHERE c."sessionId" = ${input.sessionId} AND c."result" = 'CREATED' AND u."presence" <> 'OUT'
+    ORDER BY c."createdAt", c."id"`);
+  let queued = 0;
+  let skipped = 0;
+  for (const row of rows) {
+    const out = await reprintUnitLabel(db, { opKey: `${input.opKey}:${row.unitId}`, unitId: row.unitId, stationId: ctx.stationId ?? null, reason }, ctx);
+    if (out.print.status === "QUEUED") queued += 1;
+    else skipped += 1;
+  }
+  return { queued, skipped };
+}
+
 /** Print level / zone labels one by one or in batch from Emplacements. One job per label, each idempotent. */
 export async function enqueueLocationLabels(
   db: WarehouseDb,
@@ -841,13 +868,24 @@ export function setLocalPrintSender(sender: LocalPrintSender | null): void {
   localPrintSender = sender;
 }
 
-const MAX_LOCAL_JOBS_PER_CALL = 10;
+const MAX_LOCAL_JOBS_PER_CALL = 80;
+
+function sameSpool(a: ClaimedJob, b: ClaimedJob): boolean {
+  return (
+    String(a.printer.systemName ?? "").trim() === String(b.printer.systemName ?? "").trim() &&
+    a.widthMm === b.widthMm &&
+    a.heightMm === b.heightMm
+  );
+}
 
 /**
  * Print the QUEUED jobs of a station whose printer is a CUPS queue of THIS server, without any browser
  * bridge. Same life cycle as an agent job: atomic claim, then SENT (spooler accepted) or FAILED (nothing
  * sent, safe to retry). A server that cannot print (no sender, not a print station) fails the job with a
  * clear reason instead of leaving it claimed.
+ *
+ * Labels that share a queue and a size go out as one multi-page PDF. One `lp` per label makes the
+ * printer stop between pairs; a rack scanned in one go would finish on screen long before the paper.
  */
 export async function runLocalPrintJobs(
   db: WarehouseDb,
@@ -855,24 +893,35 @@ export async function runLocalPrintJobs(
   ctx: ActorContext
 ): Promise<{ sent: number; failed: number }> {
   const send = input.send === undefined ? localPrintSender : input.send;
-  let sent = 0;
-  let failed = 0;
+  const claimed: ClaimedJob[] = [];
   for (let i = 0; i < MAX_LOCAL_JOBS_PER_CALL; i += 1) {
     const job = await claimNextPrintJob(db, { stationId: input.stationId, adapter: "CUPS_LOCAL" });
     if (!job) break;
+    claimed.push(job);
+  }
+  let sent = 0;
+  let failed = 0;
+  for (let i = 0; i < claimed.length; ) {
+    let end = i + 1;
+    while (end < claimed.length && sameSpool(claimed[i], claimed[end])) end += 1;
+    const batch = claimed.slice(i, end);
+    i = end;
     let error: string | null = null;
     try {
       if (!send) throw new Error("Ce serveur n'imprime pas en local (poste d'impression non configuré).");
-      const queue = String(job.printer.systemName ?? "").trim();
+      const queue = String(batch[0].printer.systemName ?? "").trim();
       if (!queue) throw new Error("Nom de la file CUPS manquant sur l'imprimante.");
-      const pdf = renderLabelsPdf([{ payload: job.payload, widthMm: job.widthMm, heightMm: job.heightMm }]);
-      await send({ pdf, queue, widthMm: job.widthMm, heightMm: job.heightMm, jobName: `entrepot-${job.id.slice(0, 8)}` });
+      const pdf = renderLabelsPdf(batch.map((job) => ({ payload: job.payload, widthMm: job.widthMm, heightMm: job.heightMm })));
+      const jobName = batch.length === 1 ? `entrepot-${batch[0].id.slice(0, 8)}` : `entrepot-${batch[0].id.slice(0, 8)}-x${batch.length}`;
+      await send({ pdf, queue, widthMm: batch[0].widthMm, heightMm: batch[0].heightMm, jobName });
     } catch (err) {
       error = (err instanceof Error ? err.message : String(err)).slice(0, 280) || "Échec d'impression";
     }
-    await reportPrintJob(db, { jobId: job.id, claimToken: job.claimToken, outcome: error ? "FAILED" : "SENT", error }, ctx);
-    if (error) failed += 1;
-    else sent += 1;
+    for (const job of batch) {
+      await reportPrintJob(db, { jobId: job.id, claimToken: job.claimToken, outcome: error ? "FAILED" : "SENT", error }, ctx);
+      if (error) failed += 1;
+      else sent += 1;
+    }
   }
   return { sent, failed };
 }

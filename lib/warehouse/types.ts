@@ -82,6 +82,7 @@ export type MovementType =
   | "ALLOCATE"
   | "RELEASE"
   | "OUT"
+  | "VOID_SCAN"
   | "CORRECTION"
   | "RECOVERED";
 

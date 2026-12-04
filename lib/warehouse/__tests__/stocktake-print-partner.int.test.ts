@@ -47,8 +47,8 @@ d("stock-take of pairs already on the shelves (pilot flow)", () => {
     const twice = await batches.stockTakeCreateUnit(w.db, { opKey: key, sessionId: session.id, itemId: item.id }, w.ctx);
     expect(twice.unit.id).toBe(once.unit.id);
     expect(twice.replayed).toBe(true);
-    // Reality over configuration: the 4th box of a 3-place level is recorded and flagged, not refused.
-    expect(once.exceptions.map((e) => e.type)).toContain("CAPACITY_MISMATCH");
+    // Reality over the written number: the 4th box of a 3-place level is recorded, not refused and not an exception.
+    expect(once.exceptions.map((e) => e.type)).not.toContain("CAPACITY_MISMATCH");
 
     const closed = await batches.closeCountSession(w.db, { sessionId: session.id }, w.ctx);
     expect(closed.counted).toBe(4);
@@ -116,31 +116,26 @@ d("stock-take of pairs already on the shelves (pilot flow)", () => {
     expect(dup.countedInSession).toBe(1);
   });
 
-  it("a recount lists the pairs the system places there but nobody scanned — nothing is removed silently (A06)", async () => {
+  it("reopening a level to add a pair does not flag the pairs already counted there", async () => {
     const w = await makeWorld();
     const item = await makeItem(w.db);
     const batch = await stockTakeBatch(w);
     const level = w.levels[0];
     const s1 = await batches.openCountSession(w.db, { batchId: batch.id, locationId: level.id }, w.ctx);
     const a = await batches.stockTakeCreateUnit(w.db, { opKey: op("st"), sessionId: s1.session.id, itemId: item.id }, w.ctx);
-    const b = await batches.stockTakeCreateUnit(w.db, { opKey: op("st"), sessionId: s1.session.id, itemId: item.id }, w.ctx);
+    await batches.stockTakeCreateUnit(w.db, { opKey: op("st"), sessionId: s1.session.id, itemId: item.id }, w.ctx);
     await batches.closeCountSession(w.db, { sessionId: s1.session.id }, w.ctx);
 
     const s2 = await batches.openCountSession(w.db, { batchId: batch.id, locationId: level.id }, w.ctx);
-    expect(s2.session.notYetScanned.length).toBe(2);
-    const found = await batches.stockTakeScanUnit(w.db, { opKey: op("sc"), sessionId: s2.session.id, unitId: a.unit.id }, w.ctx);
-    expect(found.result).toBe("FOUND_HERE");
+    expect(s2.session.notYetScanned).toEqual([]);
+    const added = await batches.stockTakeCreateUnit(w.db, { opKey: op("st"), sessionId: s2.session.id, itemId: item.id }, w.ctx);
     const closed = await batches.closeCountSession(w.db, { sessionId: s2.session.id }, w.ctx);
-    expect(closed.notScanned.map((n) => n.unitId)).toEqual([b.unit.id]);
-    expect(closed.exceptionId).toBeTruthy();
-    // The unscanned pair is still recorded here until someone decides.
-    const still = await units.getUnitSummary(w.db, b.unit.id);
-    expect(still.presence).toBe("PRESENT");
-    expect(still.currentLocationId).toBe(level.id);
-    const open = await exceptions.listExceptions(w.db, { siteId: w.site.id, status: "OPEN" });
-    expect(open.openByType.COUNT_MISMATCH).toBe(1);
-    const resolved = await exceptions.resolveException(w.db, { id: closed.exceptionId!, status: "RESOLVED", resolution: "Recomptée, présente", reason: "Second comptage" }, w.ctx);
-    expect(resolved.status).toBe("RESOLVED");
+    expect(closed.notScanned).toEqual([]);
+    expect(closed.exceptionId).toBeNull();
+    expect(closed.created).toBe(1);
+    expect((await units.getUnitSummary(w.db, a.unit.id)).currentLocationId).toBe(level.id);
+    expect((await units.getUnitSummary(w.db, added.unit.id)).currentLocationId).toBe(level.id);
+    expect((await exceptions.listExceptions(w.db, { siteId: w.site.id, status: "OPEN" })).openByType.COUNT_MISMATCH ?? 0).toBe(0);
   });
 
   it("a count never changes the owner: another owner's pair is counted and flagged (A02)", async () => {
@@ -178,6 +173,45 @@ d("stock-take of pairs already on the shelves (pilot flow)", () => {
     expect(short.batch.status).toBe("CLOSED");
     const open = await exceptions.listExceptions(w.db, { batchId: recv.id, status: "OPEN" });
     expect(open.items.map((e) => e.type)).toContain("MISSING");
+  });
+});
+
+d("stock-take labels print together when the level ends", () => {
+  it("pairs stored without a label are queued in scan order on close, and a label already queued is not sent twice", async () => {
+    const w = await makeWorld();
+    const item = await makeItem(w.db);
+    const batch = await stockTakeBatch(w);
+    const { session } = await batches.openCountSession(w.db, { batchId: batch.id, locationId: w.levels[0].id }, w.ctx);
+    const first = await batches.stockTakeCreateUnit(w.db, { opKey: op("st"), sessionId: session.id, itemId: item.id, print: false }, w.ctx);
+    const second = await batches.stockTakeCreateUnit(w.db, { opKey: op("st"), sessionId: session.id, itemId: item.id, print: false }, w.ctx);
+    expect(first.print.status).toBe("NOT_QUEUED");
+    const closed = await batches.closeCountSession(w.db, { sessionId: session.id }, w.ctx);
+    expect(closed.labelsQueued).toBe(2);
+    expect(closed.labelsSkipped).toBe(0);
+    const jobs = (await printing.listPrintJobs(w.db, { siteId: w.site.id })).filter((j) => j.labelKind === "PAIR");
+    jobs.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    expect(jobs.map((j) => j.objectId)).toEqual([first.unit.id, second.unit.id]);
+    expect(jobs.every((j) => j.status === "QUEUED")).toBe(true);
+    const again = await batches.closeCountSession(w.db, { sessionId: session.id }, w.ctx);
+    expect(again.labelsQueued).toBe(0);
+    expect(await count(w.db, `"WarehousePrintJob" WHERE "siteId" = $1 AND "labelKind" = 'PAIR'`, w.site.id)).toBe(2);
+
+    const live = await batches.openCountSession(w.db, { batchId: (await stockTakeBatch(w)).id, locationId: w.levels[1].id }, w.ctx);
+    const printed = await batches.stockTakeCreateUnit(w.db, { opKey: op("st"), sessionId: live.session.id, itemId: item.id }, w.ctx);
+    expect(printed.print.status).toBe("QUEUED");
+    const end = await batches.closeCountSession(w.db, { sessionId: live.session.id }, w.ctx);
+    expect(end.labelsQueued).toBe(0);
+    expect(await count(w.db, `"WarehousePrintJob" WHERE "objectId" = $1`, printed.unit.id)).toBe(1);
+
+    const key = op("rp");
+    const reprinted = await printing.reprintSessionLabels(w.db, { opKey: key, sessionId: session.id, reason: "Étiquettes décalées" }, w.ctx);
+    expect(reprinted).toEqual({ queued: 2, skipped: 0 });
+    const reprints = (await printing.listPrintJobs(w.db, { siteId: w.site.id })).filter((j) => j.isReprint);
+    reprints.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    expect(reprints.map((j) => j.objectId)).toEqual([first.unit.id, second.unit.id]);
+    expect(reprints.every((j) => j.labelCode && j.labelKind === "PAIR")).toBe(true);
+    await printing.reprintSessionLabels(w.db, { opKey: key, sessionId: session.id, reason: "Étiquettes décalées" }, w.ctx);
+    expect(await count(w.db, `"WarehousePrintJob" WHERE "siteId" = $1 AND "isReprint"`, w.site.id)).toBe(2);
   });
 });
 

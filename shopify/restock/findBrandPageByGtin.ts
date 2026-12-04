@@ -8,7 +8,7 @@
  *   3. Google `site:<brand domain> <style code>` → first PDP URL on the brand domain.
  */
 
-export type SearchResult = { link: string; title?: string; snippet?: string };
+export type SearchResult = { link: string; title?: string; snippet?: string; thumbnail?: string; isShopping?: boolean };
 export type SearchFn = (query: string) => Promise<SearchResult[]>;
 
 type BrandDef = {
@@ -137,49 +137,339 @@ export type FindBrandPageResult = {
   url: string | null;
   evidence: string[];
   error?: string;
+  /** Pages returned by the GTIN search. Kept so a non-shoe (socks, laces, a game) can still be named. */
+  results?: SearchResult[];
 };
 
-export async function findBrandPageByGtin(gtin: string, search: SearchFn): Promise<FindBrandPageResult> {
+const SKIP_HOST = /(?:^|\.)(google|facebook|instagram|pinterest|youtube|tiktok|duckduckgo|bing|yahoo)\./i;
+const GENERIC_DIRECTORY_TITLE = /\b(?:upc codes?\s*&?\s*barcode|barcode\s*lookup|product\s*scanner|ean\s*search|gtin\s*lookup|find\s+.*\s+upc\s*&\s*barcode)\b/i;
+
+const KNOWN_BRANDS: Array<[RegExp, string]> = [
+  [/\b(?:air\s+jordan|jordan)\b/i, "Jordan"],
+  [/\bnike\b/i, "Nike"],
+  [/\badidas\b/i, "adidas"],
+  [/\bpuma\b/i, "Puma"],
+  [/\bnew\s+balance\b/i, "New Balance"],
+  [/\basics\b/i, "ASICS"],
+  [/\bsalomon\b/i, "Salomon"],
+  [/\barc['’]?teryx\b/i, "Arc'teryx"],
+  [/\bthe\s+north\s+face\b/i, "The North Face"],
+  [/\bsupreme\b/i, "Supreme"],
+  [/\bst[uü]ssy\b/i, "Stüssy"],
+  [/\bcarhartt\b/i, "Carhartt"],
+  [/\bugg\b/i, "UGG"],
+  [/\btimberland\b/i, "Timberland"],
+  [/\bcrocs\b/i, "Crocs"],
+  [/\bbirkenstock\b/i, "Birkenstock"],
+  [/\bconverse\b/i, "Converse"],
+  [/\bvans\b/i, "Vans"],
+  [/\byeezy\b/i, "Yeezy"],
+  [/\bhoka\b/i, "Hoka"],
+  [/\bsaucony\b/i, "Saucony"],
+  [/\breebok\b/i, "Reebok"],
+  [/\bmizuno\b/i, "Mizuno"],
+  [/\blacoste\b/i, "Lacoste"],
+  [/\bralph\s+lauren\b/i, "Ralph Lauren"],
+  [/\bstone\s+island\b/i, "Stone Island"],
+  [/\bmoncler\b/i, "Moncler"],
+  [/\boff-white\b/i, "Off-White"],
+  [/\bbalenciaga\b/i, "Balenciaga"],
+  [/\bcrep\s+protect\b/i, "Crep Protect"],
+  [/\bjason\s+markk\b/i, "Jason Markk"],
+  [/\blego\b/i, "LEGO"],
+  [/\bpok[eé]mon\b/i, "Pokémon"],
+  [/\bnintendo\b/i, "Nintendo"],
+  [/\bplaystation\b/i, "PlayStation"],
+  [/\bsony\b/i, "Sony"],
+  [/\bfunko\b/i, "Funko"],
+  [/\bpop\s*mart\b/i, "Pop Mart"],
+  [/\bstanley\b/i, "Stanley"],
+  [/\byeti\b/i, "Yeti"],
+  [/\bapple\b/i, "Apple"],
+  [/\bbeats\b/i, "Beats"],
+  [/\bjbl\b/i, "JBL"],
+  [/\bcasio\b/i, "Casio"],
+  [/\bg-shock\b/i, "G-Shock"],
+  [/\boakley\b/i, "Oakley"],
+  [/\bray-ban\b/i, "Ray-Ban"],
+  [/\bnew\s+era\b/i, "New Era"],
+  [/\bpatagonia\b/i, "Patagonia"],
+  [/\bunder\s+armour\b/i, "Under Armour"],
+  [/\bchampion\b/i, "Champion"],
+  [/\bdickies\b/i, "Dickies"],
+  [/\bdr\.?\s*martens\b/i, "Dr. Martens"],
+  [/\bveja\b/i, "Veja"],
+  [/\bautry\b/i, "Autry"],
+  [/\bfj[aä]llr[aä]ven\b/i, "Fjällräven"],
+  [/\beastpak\b/i, "Eastpak"],
+  [/\bherschel\b/i, "Herschel"],
+  [/\brains\b/i, "Rains"],
+  [/\bessentials\b/i, "Essentials"],
+  [/\bfear\s+of\s+god\b/i, "Fear of God"],
+  [/\bcorteiz\b/i, "Corteiz"],
+  [/\btrapstar\b/i, "Trapstar"],
+  [/\bdiadora\b/i, "Diadora"],
+  [/\bfila\b/i, "Fila"],
+  [/\bkappa\b/i, "Kappa"],
+  [/\bumbro\b/i, "Umbro"],
+  [/\bon\s+running\b/i, "On"],
+];
+
+function detectAnyBrand(blob: string): string | null {
+  for (const [re, label] of KNOWN_BRANDS) {
+    if (re.test(blob)) return label;
+  }
+  const labeled = blob.match(/\b(?:brand(?:\s+name)?|marque|marke)\s*[,:]\s*([A-Za-z0-9'&-]+(?:\s+[A-Za-z0-9'&-]+)?)/i);
+  const candidate = labeled?.[1]?.trim();
+  if (candidate && candidate.length >= 2 && candidate.length <= 28 && !/^(?:na|n\/a|none|unknown)$/i.test(candidate)) {
+    return candidate;
+  }
+  return null;
+}
+
+function cleanResultTitle(title: string, digits: string[]): string {
+  let out = title
+    .split(/\s+[|–—]\s+/)[0]
+    .replace(/\s+-\s+(?:eBay|Amazon\S*|Zalando\S*|Galaxus\S*|Digitec\S*|Allegro\S*|StockX|GOAT|Foot Locker\S*|JD Sports\S*|Snipes\S*|Courir\S*|Manor\S*|Ochsner\S*|Decathlon\S*|FNAC\S*|Cdiscount\S*|Rakuten\S*|Shopify\S*).*$/i, "")
+    .replace(/^(?:buy|acheter|kaufen)\s+/i, "")
+    .replace(/\s*\.\.\.\s*$/, "");
+  for (const d of digits) out = out.replace(new RegExp(`\\b${d}\\b`, "g"), "");
+  return out.replace(/[\s,;-]+$/, "").replace(/^[\s,;-]+/, "").replace(/\s+/g, " ").trim();
+}
+
+type ExtractedSize = { sizeLabel: string | null; sizeEu: string | null; sizeUs: string | null };
+
+function normalizeSizeToken(raw: string): ExtractedSize {
+  const s = raw.replace(/\s+/g, " ").trim();
+  const eu = /^(?:EU|EUR|FR)\s*(\d{2}(?:[.,]\d)?(?:\s*[123]\/[23])?)$/i.exec(s);
+  if (eu) {
+    const v = eu[1].replace(",", ".");
+    return { sizeLabel: `EU ${v}`, sizeEu: v, sizeUs: null };
+  }
+  const us = /^US\s*(\d{1,2}(?:[.,]\d)?[CYW]?)$/i.exec(s);
+  if (us) {
+    const v = us[1].replace(",", ".").toUpperCase();
+    return { sizeLabel: `US ${v}`, sizeEu: null, sizeUs: v };
+  }
+  if (/^(?:one\s*size|taille\s*unique|einheitsgr[oö]sse|os|osfa)$/i.test(s)) {
+    return { sizeLabel: "Unique", sizeEu: null, sizeUs: null };
+  }
+  return { sizeLabel: s, sizeEu: null, sizeUs: null };
+}
+
+function sizeBesideGtin(text: string, digits: string[]): ExtractedSize | null {
+  const candidates: Array<{ index: number; len: number; size: ExtractedSize }> = [];
+  const patterns: Array<[RegExp, (m: RegExpMatchArray) => ExtractedSize]> = [
+    [/\b((?:2[0-9]|3[0-9]|4[0-9])\s*[-–/]\s*(?:2[0-9]|3[0-9]|4[0-9]))\b/g, (m) => ({ sizeLabel: m[1].replace(/\s*[-–/]\s*/, "-"), sizeEu: null, sizeUs: null })],
+    [/\b((?:EU|EUR|FR|US|UK)\s*\d{1,2}(?:[.,]\d)?(?:\s*[123]\/[23])?[CYW]?)\b/gi, (m) => normalizeSizeToken(m[1])],
+    [/\b(XXS|XS|S\/M|M\/L|L\/XL|S-M|M-L|L-XL|XXL|2XL|3XL|XL|ONE\s*SIZE|TAILLE\s*UNIQUE)\b/gi, (m) => normalizeSizeToken(m[1].toUpperCase())],
+    [/\b(\d{2,3}\s*cm)\b/gi, (m) => ({ sizeLabel: m[1].replace(/\s+/g, ""), sizeEu: null, sizeUs: null })],
+  ];
+  for (const [re, build] of patterns) {
+    for (const m of text.matchAll(re)) {
+      if (m.index === undefined) continue;
+      candidates.push({ index: m.index, len: m[0].length, size: build(m) });
+    }
+  }
+  let best: { dist: number; size: ExtractedSize } | null = null;
+  for (const d of digits) {
+    let from = 0;
+    while (from < text.length) {
+      const i = text.indexOf(d, from);
+      if (i < 0) break;
+      from = i + d.length;
+      for (const c of candidates) {
+        const dist = Math.min(Math.abs(c.index + c.len - i), Math.abs(c.index - (i + d.length)));
+        if (dist > 24) continue;
+        if (!best || dist < best.dist) best = { dist, size: c.size };
+      }
+    }
+  }
+  return best?.size ?? null;
+}
+
+function sizeFromBlob(text: string): ExtractedSize {
+  // 1. Sock / EU ranges like 38-42, 42-46, 34-38
+  const range = text.match(/\b((?:2[0-9]|3[0-9]|4[0-9])\s*[-–]\s*(?:2[0-9]|3[0-9]|4[0-9]))\b/);
+  if (range) {
+    const [a, b] = range[1].split(/\s*[-–]\s*/).map(Number);
+    if (a < b && b - a <= 8) return { sizeLabel: `${a}-${b}`, sizeEu: null, sizeUs: null };
+  }
+  // 2. Explicit EU / US / UK / FR shoe size
+  const euUs = text.match(/\b((?:EU|EUR|FR|US)\s*\d{1,2}(?:[.,]\d)?(?:\s*[123]\/[23])?[CYW]?)\b/i);
+  if (euUs) return normalizeSizeToken(euUs[1]);
+  // 3. Labeled size ("Size M", "Taille 42", "Größe XL", "Size: 10")
+  const labeled = text.match(/\b(?:size|taille|gr[oö][ßs]e|pointure)\s*[,:#]?\s*(XXS|XS|S\/M|M\/L|L\/XL|S-M|M-L|L-XL|XXL|2XL|3XL|XL|S|M|L|ONE\s*SIZE|TAILLE\s*UNIQUE|\d{2}(?:[.,]\d)?(?:\s*-\s*\d{2})?)\b/i);
+  if (labeled) {
+    const val = labeled[1].trim();
+    if (/^\d{2}(?:[.,]\d)?$/.test(val) && Number(val.replace(",", ".")) >= 30 && Number(val.replace(",", ".")) <= 52) {
+      return normalizeSizeToken(`EU ${val}`);
+    }
+    return normalizeSizeToken(val.toUpperCase());
+  }
+  // 4. Unambiguous apparel / accessory tokens
+  const apparel = text.match(/\b(ONE\s*SIZE|TAILLE\s*UNIQUE|S\/M|M\/L|L\/XL|S-M|M-L|L-XL|XXS|XS|XXL|2XL|3XL)\b/i);
+  if (apparel) return normalizeSizeToken(apparel[1].toUpperCase());
+  // 5. Laces / strap length ("120cm", "140 cm")
+  const len = text.match(/\b((?:60|70|80|90|100|110|120|130|140|150|160|180|200)\s*cm)\b/i);
+  if (len) return { sizeLabel: len[1].replace(/\s+/g, "").toLowerCase(), sizeEu: null, sizeUs: null };
+  return { sizeLabel: null, sizeEu: null, sizeUs: null };
+}
+
+function extractStyleCode(blob: string): string | null {
+  const nikeStyle = blob.match(/\b([A-Z]{1,2}\d{4,5})[-\s](\d{3})\b/i);
+  if (nikeStyle) return `${nikeStyle[1]}-${nikeStyle[2]}`.toUpperCase();
+  const labeled = blob.match(/\b(?:style(?:\s+number|\s+code)?|mpn|art\.?-?nr\.?|model(?:\s+number)?|r[eé]f[eé]rence|sku)\s*[,:#]\s*([A-Z0-9]{4,14}(?:-[A-Z0-9]{1,5})?)\b/i);
+  if (labeled && /[A-Z]/i.test(labeled[1]) && /\d/.test(labeled[1])) return labeled[1].toUpperCase();
+  return null;
+}
+
+export type GtinSearchProduct = {
+  name: string;
+  brand: string | null;
+  styleCode: string | null;
+  sizeLabel: string | null;
+  sizeEu: string | null;
+  sizeUs: string | null;
+  imageUrl: string | null;
+};
+
+/**
+ * A page that literally contains this barcode (or a Google Shopping result for it).
+ * Used when KickDB and Barcodes.gg miss — works for any article (shoes, socks, laces, beanies, games, cups…).
+ */
+export function productFromGtinSearch(gtin: string, results: SearchResult[]): GtinSearchProduct | null {
+  const digits = gtinSearchVariants(gtin);
+  const validResults = results.filter((r) => {
+    try {
+      if (SKIP_HOST.test(new URL(r.link).hostname)) return false;
+    } catch {
+      return false;
+    }
+    if (GENERIC_DIRECTORY_TITLE.test(r.title ?? "")) return false;
+    return true;
+  });
+  const hits = validResults.filter((r) => {
+    if (r.isShopping) return true;
+    const text = `${r.title ?? ""} ${r.snippet ?? ""} ${decodeURIComponent(r.link)}`;
+    return digits.some((d) => text.includes(d));
+  });
+  if (!hits.length) return null;
+
+  const blob = hits.map((r) => `${r.title ?? ""} ${r.snippet ?? ""}`).join(" \n ");
+  const brand = detectAnyBrand(blob);
+  const styleCode = extractStyleCode(blob);
+
+  // Extract a clean, descriptive name: prefer a brand-prefixed phrase in snippets/titles, else best cleaned title.
+  let named: string | null = null;
+  if (brand) {
+    const escaped = brand.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const m = blob.match(new RegExp(`(${escaped}\\s+[^|\\n.]{6,90})`, "i"));
+    if (m) {
+      const cleaned = cleanResultTitle(m[1], digits);
+      if (cleaned.length >= 8) named = cleaned;
+    }
+  }
+  const titles = hits
+    .map((r) => cleanResultTitle(r.title ?? "", digits))
+    .filter((t) => t.length >= 4 && !digits.includes(t.replace(/\D/g, "")));
+  const bestTitle =
+    titles.find((t) => brand && t.toLowerCase().includes(brand.toLowerCase()) && t.length >= 12) ??
+    titles.sort((a, b) => b.length - a.length)[0] ??
+    "";
+  const name = named ?? bestTitle;
+  if (name.length < 3 || digits.includes(name.replace(/\D/g, ""))) return null;
+
+  const size = sizeBesideGtin(blob, digits) ?? sizeFromBlob(blob);
+  // Only trust Google Shopping thumbnails; organic SerpAPI thumbnails often show wrong colorways and expire.
+  const imageUrl = hits.find((r) => r.isShopping && r.thumbnail)?.thumbnail ?? null;
+
+  return {
+    name,
+    brand,
+    styleCode,
+    sizeLabel: size.sizeLabel,
+    sizeEu: size.sizeEu,
+    sizeUs: size.sizeUs,
+    imageUrl,
+  };
+}
+
+export async function findBrandPageByGtin(
+  gtin: string,
+  search: SearchFn,
+  options: { resolveOfficialPage?: boolean } = {}
+): Promise<FindBrandPageResult> {
   const evidence: string[] = [];
   const found: SearchResult[] = [];
-  for (const v of gtinSearchVariants(gtin)) {
-    // Exact-match quotes: unquoted GTINs return fuzzy junk (usb cables…); quoted hits the product pages.
-    const res = await search(`"${v}"`);
-    found.push(...res);
-    evidence.push(`search ${v}: ${res.length} résultats`);
-    const brand = detectBrand(found);
-    if (brand && voteStyleCode(found, brand)) break;
+  const variants = gtinSearchVariants(gtin).filter((v, idx) => idx === 0 || v.length <= 13);
+
+  // One combined exact-match query covers both 12-digit UPC and 13-digit EAN in a single call.
+  const quotedQuery = variants.map((v) => `"${v}"`).join(" OR ");
+  const firstRes = await search(quotedQuery);
+  found.push(...firstRes);
+  evidence.push(`search ${quotedQuery}: ${firstRes.length} résultats`);
+
+  // If the combined query found nothing at all, try unquoted once (catches formatted/spaced barcodes).
+  if (found.length === 0 && variants[0]) {
+    const unquoted = await search(variants[0]);
+    found.push(...unquoted);
+    evidence.push(`search unquoted ${variants[0]}: ${unquoted.length} résultats`);
   }
+
   const brand = detectBrand(found);
-  if (!brand) return { ok: false, brand: null, styleCode: null, url: null, evidence, error: "brand_not_found" };
+  if (!brand) return { ok: false, brand: null, styleCode: null, url: null, evidence, error: "brand_not_found", results: found };
   const styleCode = voteStyleCode(found, brand);
-  if (!styleCode) return { ok: false, brand: brand.key, styleCode: null, url: null, evidence, error: "style_code_not_found" };
+  if (!styleCode) return { ok: false, brand: brand.key, styleCode: null, url: null, evidence, error: "style_code_not_found", results: found };
   evidence.push(`brand=${brand.key} styleCode=${styleCode}`);
 
   if (brand.directUrl) {
     evidence.push("official page via direct style URL (0 search call)");
-    return { ok: true, brand: brand.key, styleCode, url: brand.directUrl(styleCode), evidence };
+    return { ok: true, brand: brand.key, styleCode, url: brand.directUrl(styleCode), evidence, results: found };
+  }
+
+  if (options.resolveOfficialPage === false) {
+    return { ok: true, brand: brand.key, styleCode, url: null, evidence, results: found };
   }
 
   const official = await search(`${brand.siteQuery} ${styleCode}`);
   const url = pickOfficialPage(official, brand, styleCode);
-  if (!url) return { ok: false, brand: brand.key, styleCode, url: null, evidence, error: "official_page_not_found" };
-  return { ok: true, brand: brand.key, styleCode, url, evidence };
+  if (!url) return { ok: false, brand: brand.key, styleCode, url: null, evidence, error: "official_page_not_found", results: found };
+  return { ok: true, brand: brand.key, styleCode, url, evidence, results: found };
 }
 
-/** SerpAPI Google web search (CH). */
+/** SerpAPI Google web + shopping search. Global scope finds far more UPC/EAN product pages than CH-only. */
 export function serpApiSearch(apiKey: string): SearchFn {
   return async (q) => {
     const url =
       `https://serpapi.com/search.json?engine=google&q=${encodeURIComponent(q)}` +
-      `&gl=ch&hl=de&num=10&api_key=${encodeURIComponent(apiKey)}`;
+      `&num=10&api_key=${encodeURIComponent(apiKey)}`;
     const res = await fetch(url, { signal: AbortSignal.timeout(25_000) });
     if (!res.ok) throw new Error(`SerpAPI HTTP ${res.status}`);
-    const data = (await res.json()) as { organic_results?: Array<{ link: string; title?: string; snippet?: string }>; error?: string };
-    if (data.error && !data.organic_results) {
+    const data = (await res.json()) as {
+      organic_results?: Array<{ link: string; title?: string; snippet?: string; thumbnail?: string }>;
+      shopping_results?: Array<{ link?: string; product_link?: string; title?: string; source?: string; thumbnail?: string }>;
+      error?: string;
+    };
+    if (data.error && !data.organic_results && !data.shopping_results) {
       if (/hasn't returned any results/i.test(data.error)) return [];
       throw new Error(`SerpAPI: ${data.error}`);
     }
-    return (data.organic_results ?? []).map((r) => ({ link: r.link, title: r.title, snippet: r.snippet }));
+    const shopping: SearchResult[] = (data.shopping_results ?? [])
+      .filter((s) => (s.link || s.product_link) && s.title)
+      .map((s) => ({
+        link: (s.link ?? s.product_link) as string,
+        title: s.title,
+        snippet: s.source,
+        thumbnail: s.thumbnail,
+        isShopping: true,
+      }));
+    const organic: SearchResult[] = (data.organic_results ?? []).map((r) => ({
+      link: r.link,
+      title: r.title,
+      snippet: r.snippet,
+      thumbnail: r.thumbnail,
+    }));
+    return [...shopping, ...organic];
   };
 }

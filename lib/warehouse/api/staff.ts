@@ -355,7 +355,13 @@ const routes: StaffRoute[] = [
 
   // ---- catalog / items ----
   { method: "GET", path: "items/search", handler: (c) => items.searchItems(c.db, c.query.get("q") ?? "", int(c.query.get("limit")) ?? 25) },
-  { method: "GET", path: "items/catalog", handler: (c) => items.searchCatalog(c.db, c.query.get("q") ?? "", int(c.query.get("limit")) ?? 40) },
+  { method: "GET", path: "items/catalog", handler: (c) => items.searchCatalog(c.db, c.query.get("q") ?? "", int(c.query.get("limit")) ?? 80) },
+  {
+    method: "POST",
+    path: "items/:id/remember-gtin",
+    operator: true,
+    handler: (c) => items.rememberScannedGtin(c.db, { itemId: c.params.id, gtin: reqStr(c.body.gtin, "GTIN") }),
+  },
   { method: "GET", path: "items/gtin", handler: (c) => items.resolveGtin(c.db, c.query.get("gtin") ?? "") },
   { method: "GET", path: "items/:id/gtins", handler: (c) => items.listItemGtins(c.db, c.params.id) },
   { method: "GET", path: "items/:id", handler: (c) => items.getItem(c.db, c.params.id) },
@@ -510,6 +516,8 @@ const routes: StaffRoute[] = [
           return units.markUnitMissing(c.db, base, c.ctx);
         case "out":
           return units.markUnitOut(c.db, { ...base, outReason: reqStr(c.body.outReason, "Motif de sortie") as any }, c.ctx);
+        case "void-scan":
+          return batches.voidReceivedScan(c.db, base, c.ctx);
         case "relocate":
           return putaway.relocateUnit(
             c.db,
@@ -666,6 +674,12 @@ const routes: StaffRoute[] = [
       ),
   },
   { method: "POST", path: "sessions/:id/close", operator: true, handler: (c) => batches.closeCountSession(c.db, { sessionId: c.params.id }, c.ctx) },
+  {
+    method: "POST",
+    path: "sessions/:id/reprint-labels",
+    operator: true,
+    handler: (c) => printing.reprintSessionLabels(c.db, { opKey: reqStr(c.body.opKey, "opKey"), sessionId: c.params.id, reason: str(c.body.reason) }, c.ctx),
+  },
 
   // ---- putaway ----
   {

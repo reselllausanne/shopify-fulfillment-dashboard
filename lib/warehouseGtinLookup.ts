@@ -1,8 +1,8 @@
 import { extractBrand, extractImageUrl, pickPersistedKickdbSizes, pickString } from "@/galaxus/kickdb/extract";
-import { kickdbVariantMatchesGtin, searchStockxProducts } from "@/galaxus/kickdb/client";
+import { kickdbVariantMatchesGtin, searchStockxProducts, searchUnifiedGtins, type UnifiedGtinHit } from "@/galaxus/kickdb/client";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { gtinEquals } from "@/shopify/restock/gtinNormalize";
-import { findBrandPageByGtin, serpApiSearch } from "@/shopify/restock/findBrandPageByGtin";
+import { findBrandPageByGtin, productFromGtinSearch, serpApiSearch } from "@/shopify/restock/findBrandPageByGtin";
 import { fetchNikeProduct } from "@/shopify/restock/parseNikeProduct";
 import { findShopifyVariantByGtin } from "@/shopify/restock/shopifyRestockInventory";
 import { resolveGtinFromLocalSources } from "@/shopify/restock/scanRestockOrchestrator";
@@ -14,11 +14,12 @@ import type { CatalogCandidate } from "@/lib/warehouse/types";
  * key or a slow third party only skips that tier:
  *
  *   1. wider local tables (VariantMapping, STX/partner catalogs) — database, milliseconds;
- *   2. shop barcode (Shopify variant carrying that GTIN);
- *   3. KickDB search on the raw code (rarely indexed, kept because it costs one call);
- *   4. Barcodes.gg: a sneaker barcode catalogue, one call gives model + colourway + the size of THIS code. Metered
+ *   2. KickDB GTIN index (`/unified/gtin`) — the barcode itself, one call, including cups and other non-shoes;
+ *   3. shop barcode (Shopify variant carrying that GTIN);
+ *   4. KickDB product search on the raw code (title/SKU only; a barcode rarely matches);
+ *   5. Barcodes.gg: a sneaker barcode catalogue, one call gives model + colourway + the size of THIS code. Metered
  *      (plan allowance), so it is the fallback when our tables, the shop and KickDB all miss;
- *   5. Google (SerpAPI) → official style code → KickDB search on that style → the variant whose barcode matches
+ *   6. Google (SerpAPI) → official style code → KickDB search on that style → the variant whose barcode matches
  *      → else, for Nike, the brand page itself (one GTIN per size).
  *
  * Only a candidate whose size is tied to THIS exact code is returned: a model without its size is never offered.
@@ -37,18 +38,35 @@ type LiveDeps = {
   barcodesGg: (gtin: string) => Promise<any | null>;
   shopifyByGtin: typeof findShopifyVariantByGtin;
   kickdbSearch: typeof searchStockxProducts;
+  /** Barcode index. Throws when the key is missing or the call fails. */
+  kickdbByGtin: typeof searchUnifiedGtins;
   brandPage: (gtin: string) => ReturnType<typeof findBrandPageByGtin> | null;
   nikePage: typeof fetchNikeProduct;
   /** Main picture of a shop product (the operator checks the box against it). Null when none / unavailable. */
   shopImage: (productId: string) => Promise<string | null>;
 };
 
+/**
+ * A publishable key (`pk_…`) is refused unless the call names an allowed website.
+ * The warehouse scan runs on the server, so the browser Origin never arrives on its own.
+ */
+function barcodesGgSiteHeaders(token: string): Record<string, string> {
+  const headers: Record<string, string> = { Authorization: `Bearer ${token}`, Accept: "application/json" };
+  if (!token.startsWith("pk_")) return headers;
+  const origin =
+    process.env.BARCODES_GG_ORIGIN?.trim() ||
+    (process.env.LOCAL_STATION === "1" ? `http://localhost:${process.env.PORT || "3112"}` : "https://solution.resell-lausanne.ch");
+  headers.Origin = origin;
+  headers.Referer = origin.endsWith("/") ? origin : `${origin}/`;
+  return headers;
+}
+
 /** https://barcodes.gg/guide/docs/api-instructions/lookup-barcode/ : not found is HTTP 200 with `error: true`. */
 async function barcodesGgLookup(gtin: string): Promise<any | null> {
   const token = process.env.BARCODES_GG_API_KEY?.trim();
   if (!token) throw new Error("BARCODES_GG_API_KEY missing");
   const res = await fetch(`https://barcodes.gg/api/v2/barcode/lookup/${encodeURIComponent(gtin)}?fields=*`, {
-    headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+    headers: barcodesGgSiteHeaders(token),
     signal: AbortSignal.timeout(TIER_BUDGET_MS - 500),
   });
   if (res.status === 400) return null; // not a valid barcode for them
@@ -74,9 +92,10 @@ const defaultDeps: LiveDeps = {
   barcodesGg: barcodesGgLookup,
   shopifyByGtin: findShopifyVariantByGtin,
   kickdbSearch: searchStockxProducts,
+  kickdbByGtin: searchUnifiedGtins,
   brandPage: (gtin) => {
     const key = process.env.SERPAPI_KEY?.trim();
-    return key ? findBrandPageByGtin(gtin, serpApiSearch(key)) : null;
+    return key ? findBrandPageByGtin(gtin, serpApiSearch(key), { resolveOfficialPage: false }) : null;
   },
   nikePage: fetchNikeProduct,
   shopImage: shopProductImage,
@@ -94,7 +113,11 @@ function withBudget<T>(work: Promise<T>, ms = TIER_BUDGET_MS): Promise<T> {
 
 const sizeFields = (sizeUs: string | null, sizeEu: string | null) => ({
   sizeSystem: sizeUs ? "US" : sizeEu ? "EU" : null,
-  sizeLabel: sizeUs ? `US ${sizeUs}` : sizeEu ? `EU ${sizeEu}` : null,
+  sizeLabel: sizeUs
+    ? (/^US\b/i.test(sizeUs) ? sizeUs : `US ${sizeUs}`)
+    : sizeEu
+      ? (/^EU\b/i.test(sizeEu) ? sizeEu : `EU ${sizeEu}`)
+      : null,
   sizeEu,
   sizeUs,
 });
@@ -144,7 +167,21 @@ async function tierBarcodesGg(gtin: string, d: LiveDeps): Promise<CatalogCandida
   const label = (v: unknown) => (v === null || v === undefined || v === "" ? null : String(v).trim());
   const sizeUs = label(size.us);
   const sizeEu = label(size.eu);
-  if (!sizeUs && !sizeEu) return []; // the size is what makes the code a pair, not a model
+  const namedSize = Array.isArray(product.product_sizes) ? label(product.product_sizes.find((s: unknown) => label(s))) : null;
+  // A barcode hit is the product even when it is not a shoe (socks, laces, a game): no EU/US size required.
+  if (!sizeUs && !sizeEu) {
+    return [
+      {
+        ...base(gtin, "ONLINE"),
+        brand: pickString(product.product_brand),
+        name,
+        styleCode: pickString(product.product_style_code),
+        colorway: pickString(product.product_colorway),
+        imageUrl: pickString(product.product_image),
+        sizeLabel: namedSize,
+      },
+    ];
+  }
   return [
     {
       ...base(gtin, "ONLINE"),
@@ -163,7 +200,8 @@ async function tierShop(gtin: string, d: LiveDeps): Promise<CatalogCandidate[]> 
   if (!match) return [];
   const name = match.productTitle ?? match.sku;
   const size = match.variantTitle?.trim();
-  if (!name || !size || /^default title$/i.test(size)) return [];
+  if (!name || !size) return [];
+  const isDefault = /^default title$/i.test(size);
   // The picture is a courtesy: a failure or a slow answer never costs the identification.
   const imageUrl = await withBudget(d.shopImage(match.productId), 3_000).catch(() => null);
   return [
@@ -172,8 +210,8 @@ async function tierShop(gtin: string, d: LiveDeps): Promise<CatalogCandidate[]> 
       name,
       styleCode: match.sku,
       imageUrl,
-      // The shop catalog titles its variants with the EU size.
-      ...sizeFields(null, size),
+      // The shop catalog titles its shoe variants with the EU size; single-variant items use "Default Title".
+      ...(isDefault ? { sizeLabel: "Unique" } : sizeFields(null, size)),
     },
   ];
 }
@@ -216,6 +254,44 @@ function candidatesFromKickdbProducts(gtin: string, products: any[]): CatalogCan
   return out;
 }
 
+function unifiedSize(raw: string | null): Pick<CatalogCandidate, "sizeSystem" | "sizeLabel" | "sizeEu" | "sizeUs"> {
+  if (!raw) return { sizeSystem: null, sizeLabel: null, sizeEu: null, sizeUs: null };
+  const us = /^US\s+(.+)$/i.exec(raw);
+  if (us) return { sizeSystem: "US", sizeLabel: `US ${us[1]}`, sizeEu: null, sizeUs: us[1] };
+  const eu = /^EU\s+(.+)$/i.exec(raw);
+  if (eu) return { sizeSystem: "EU", sizeLabel: `EU ${eu[1]}`, sizeEu: eu[1], sizeUs: null };
+  // StockX returns a bare number ("10.5") for a US size.
+  if (/^\d{1,2}(?:[.,]\d)?[CYW]?$/.test(raw)) return { sizeSystem: "US", sizeLabel: `US ${raw}`, sizeEu: null, sizeUs: raw };
+  return { sizeSystem: null, sizeLabel: raw, sizeEu: null, sizeUs: null };
+}
+
+function candidateFromUnified(gtin: string, row: UnifiedGtinHit): CatalogCandidate | null {
+  const name = pickString(row.name);
+  if (!name) return null;
+  return {
+    ...base(gtin, "KICKDB"),
+    brand: pickString(row.brand),
+    name,
+    styleCode: pickString(row.sku),
+    imageUrl: pickString(row.image),
+    ...unifiedSize(pickString(row.size)),
+    kickdbVariantId: pickString(row.variant_id),
+  };
+}
+
+/** Exact barcode on StockX. One call, then the UPC/EAN twin only if the first is empty (the index is 1 req/s). */
+async function tierKickdbGtin(gtin: string, d: LiveDeps): Promise<CatalogCandidate[]> {
+  const codes = [gtin];
+  const twin = gtin.length === 12 ? `0${gtin}` : gtin.length === 13 && gtin.startsWith("0") ? gtin.slice(1) : null;
+  if (twin) codes.push(twin);
+  for (const code of codes) {
+    const rows = await d.kickdbByGtin(code);
+    const hits = rows.map((row) => candidateFromUnified(gtin, row)).filter((c): c is CatalogCandidate => c !== null);
+    if (hits.length) return hits;
+  }
+  return [];
+}
+
 async function tierKickdbRaw(gtin: string, d: LiveDeps): Promise<CatalogCandidate[]> {
   const res = await d.kickdbSearch(gtin, { includeVariants: true });
   return candidatesFromKickdbProducts(gtin, res?.data ?? []);
@@ -225,34 +301,51 @@ async function tierBrandPage(gtin: string, d: LiveDeps): Promise<CatalogCandidat
   const pending = d.brandPage(gtin);
   if (!pending) throw new Error("SERPAPI_KEY missing");
   const found = await pending;
-  if (!found.ok || !found.styleCode) return [];
+  if (found.ok && found.styleCode) {
+    // Style code → KickDB (full variants) → the size whose barcode is this code.
+    try {
+      const res = await d.kickdbSearch(found.styleCode, { includeVariants: true });
+      const hits = candidatesFromKickdbProducts(gtin, (res?.data ?? []).slice(0, 8));
+      if (hits.length) return hits;
+    } catch {
+      // KickDB unavailable / unknown style: the brand page or search results below may still answer.
+    }
 
-  // Style code → KickDB (full variants) → the size whose barcode is this code.
-  try {
-    const res = await d.kickdbSearch(found.styleCode, { includeVariants: true });
-    const hits = candidatesFromKickdbProducts(gtin, (res?.data ?? []).slice(0, 8));
-    if (hits.length) return hits;
-  } catch {
-    // KickDB unavailable / unknown style: the brand page below may still answer.
+    if (found.brand === "nike" && found.url) {
+      try {
+        const page = await withBudget(d.nikePage(found.url), 4_000);
+        const size = page.sizes.find((s) => gtinEquals(s.gtin, gtin));
+        if (size) {
+          return [
+            {
+              ...base(gtin, "ONLINE"),
+              brand: page.brand || "Nike",
+              name: page.name,
+              styleCode: page.sku || found.styleCode,
+              colorway: page.color,
+              imageUrl: page.images[0] ?? null,
+              ...sizeFields(null, size.euSize),
+            },
+          ];
+        }
+      } catch {
+        // Nike 404 / 403 / timeout: never lose the Google search results already fetched.
+      }
+    }
   }
-
-  if (found.brand === "nike" && found.url) {
-    const page = await d.nikePage(found.url);
-    const size = page.sizes.find((s) => gtinEquals(s.gtin, gtin));
-    if (!size) return [];
-    return [
-      {
-        ...base(gtin, "ONLINE"),
-        brand: page.brand || "Nike",
-        name: page.name,
-        styleCode: page.sku || found.styleCode,
-        colorway: page.color,
-        imageUrl: page.images[0] ?? null,
-        ...sizeFields(null, size.euSize),
-      },
-    ];
-  }
-  return [];
+  // KickDB and the Nike size chart missed. A page that contains the barcode still names the thing.
+  const web = productFromGtinSearch(gtin, found.results ?? []);
+  if (!web) return [];
+  return [
+    {
+      ...base(gtin, "ONLINE"),
+      brand: web.brand,
+      name: web.name,
+      styleCode: web.styleCode ?? found.styleCode,
+      imageUrl: web.imageUrl,
+      ...(web.sizeEu || web.sizeUs ? sizeFields(web.sizeUs, web.sizeEu) : { sizeLabel: web.sizeLabel }),
+    },
+  ];
 }
 
 /**
@@ -263,16 +356,17 @@ async function tierBrandPage(gtin: string, d: LiveDeps): Promise<CatalogCandidat
 export async function lookupGtinOnline(gtin: string, deps: Partial<LiveDeps> = {}): Promise<CatalogCandidate[]> {
   const d: LiveDeps = { ...defaultDeps, ...deps };
   let onlineAnswered = 0;
-  const tiers: [(g: string, deps: LiveDeps) => Promise<CatalogCandidate[]>, boolean][] = [
-    [tierLocal, false],
-    [tierShop, true],
-    [tierKickdbRaw, true],
-    [tierBarcodesGg, true],
-    [tierBrandPage, true],
+  const tiers: [(g: string, deps: LiveDeps) => Promise<CatalogCandidate[]>, boolean, number][] = [
+    [tierLocal, false, TIER_BUDGET_MS],
+    [tierKickdbGtin, true, TIER_BUDGET_MS],
+    [tierShop, true, TIER_BUDGET_MS],
+    [tierKickdbRaw, true, TIER_BUDGET_MS],
+    [tierBarcodesGg, true, TIER_BUDGET_MS],
+    [tierBrandPage, true, 10_000],
   ];
-  for (const [tier, online] of tiers) {
+  for (const [tier, online, budget] of tiers) {
     try {
-      const found = await withBudget(tier(gtin, d));
+      const found = await withBudget(tier(gtin, d), budget);
       if (online) onlineAnswered++;
       if (found.length) return found;
     } catch (error) {
@@ -288,6 +382,54 @@ const cache = new Map<string, { at: number; ttl: number; value: CatalogCandidate
 const inflight = new Map<string, Promise<CatalogCandidate[]>>();
 
 /** Cached + de-duplicated lookup, plugged into the warehouse by the API route. */
+/**
+ * Style code typed by hand ("HQ 8716", "HQ8716") → KickDB → one candidate per size, so the operator picks the size.
+ * The variant's own GTIN (often 191…) is the candidate code; the barcode on the box is stored separately.
+ */
+export async function lookupStyleOnline(query: string): Promise<CatalogCandidate[]> {
+  const trimmed = query.trim();
+  const compact = trimmed.replace(/[\s-]+/g, "").toUpperCase();
+  if (compact.length < 3) return [];
+  if (/^\d{8,14}$/.test(compact)) {
+    const rows = await searchUnifiedGtins(compact);
+    return rows.map((row) => candidateFromUnified(compact, row)).filter((c): c is CatalogCandidate => c !== null).slice(0, 20);
+  }
+  const styleLike = /^[A-Z0-9]{5,16}$/.test(compact) && /[A-Z]/.test(compact) && /\d/.test(compact);
+  const res = await searchStockxProducts(styleLike ? compact : trimmed, { includeVariants: true });
+  const out: CatalogCandidate[] = [];
+  for (const product of (res?.data ?? []).slice(0, 4)) {
+    const raw = product as { sku?: string; style_id?: string; styleId?: string; title?: string; name?: string; colorway?: string; color?: string; variants?: unknown[] };
+    const styleCode = pickString(raw.sku, raw.style_id, raw.styleId) ?? compact;
+    const styleCompact = styleCode.replace(/[\s-]/g, "").toUpperCase();
+    if (styleLike && !styleCompact.includes(compact) && !compact.includes(styleCompact)) continue;
+    const variants: any[] = Array.isArray(product?.variants) ? product.variants : [];
+    const title = pickString(raw.title, raw.name) ?? styleCode;
+    if (variants.length === 0 && !styleLike) {
+      out.push({ ...base("", "KICKDB"), brand: extractBrand(product), name: title, styleCode, colorway: pickString(raw.colorway, raw.color), imageUrl: extractImageUrl(product), sizeLabel: "Unique" });
+      continue;
+    }
+    for (const variant of variants) {
+      const { sizeEu, sizeUs } = pickPersistedKickdbSizes(variant);
+      const rawSize = pickString(variant.size, variant.size_us, variant.size_eu);
+      if (!sizeEu && !sizeUs && styleLike) continue;
+      const gtins = kickdbVariantGtins(variant);
+      out.push({
+        ...base(gtins[0] ?? "", "KICKDB"),
+        brand: extractBrand(product),
+        name: title,
+        styleCode,
+        colorway: pickString(raw.colorway, raw.color),
+        imageUrl: extractImageUrl(product),
+        ...(sizeEu || sizeUs ? sizeFields(sizeUs, sizeEu) : { sizeSystem: null, sizeLabel: rawSize ?? "Unique", sizeEu: null, sizeUs: null }),
+        kickdbVariantId: pickString(variant.id, variant.uuid) ?? null,
+        altGtins: gtins.slice(1),
+      });
+      if (out.length >= 80) return out;
+    }
+  }
+  return out;
+}
+
 export async function cachedLookupGtinOnline(gtin: string): Promise<CatalogCandidate[]> {
   const hit = cache.get(gtin);
   if (hit && Date.now() - hit.at < hit.ttl) return hit.value;

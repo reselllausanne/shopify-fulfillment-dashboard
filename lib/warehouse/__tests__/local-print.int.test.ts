@@ -36,6 +36,13 @@ d("CUPS_LOCAL printers: the server prints the label itself, no browser bridge", 
     expect(Number(box![2])).toBeCloseTo((30 * 72) / 25.4, 1);
 
     expect((await printing.getPrintJob(w.db, jobId)).status).toBe("SENT");
+    // A burst of labels that share the queue and the size is one spooler job (the printer does not stop between them).
+    const burst = [await testPrint(w, printer.id), await testPrint(w, printer.id), await testPrint(w, printer.id)];
+    const burstSent: printing.LocalPrintRequest[] = [];
+    expect(await printing.runLocalPrintJobs(w.db, { stationId: w.station.id, send: async (req) => void burstSent.push(req) }, w.ctx)).toEqual({ sent: 3, failed: 0 });
+    expect(burstSent).toHaveLength(1);
+    expect(burstSent[0].pdf.toString("latin1").match(/\/Type \/Page /g)).toHaveLength(3);
+    for (const id of burst) expect((await printing.getPrintJob(w.db, id)).status).toBe("SENT");
     // Nothing left to do on the next turn: a job is never printed twice.
     expect(await printing.runLocalPrintJobs(w.db, { stationId: w.station.id, send: async (req) => void sent.push(req) }, w.ctx)).toEqual({ sent: 0, failed: 0 });
     expect(sent).toHaveLength(1);

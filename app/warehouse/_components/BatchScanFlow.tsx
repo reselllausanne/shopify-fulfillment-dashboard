@@ -50,10 +50,10 @@ function StepPills({ step }: { step: 1 | 2 | 3 }) {
 
 /**
  * Scan flow of a batch.
- *  - STOCK_TAKE: scan a level → for each box scan its GTIN, confirm once → pair + label;
- *    an existing pair label is counted in place; "Terminer ce niveau" closes the count.
+ *  - STOCK_TAKE: scan a level → a known barcode creates the pair at once (no click). Labels wait
+ *    and print together, in scan order, when the level is finished. An unknown or ambiguous
+ *    barcode still asks for a confirmation. An existing pair label is counted in place.
  *  - RECEIVING: each box → GTIN → confirm once → pair on the receiving zone / cart + label.
- * One scan never creates a pair: creation always goes through the explicit confirmation.
  */
 export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDetail; onChanged: () => void }) {
   const { readOnly, station, stationValid } = useWarehouse();
@@ -92,17 +92,24 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
     setIdent(NO_IDENT);
     setOptions(DEFAULT_BOX_OPTIONS);
     const printed = r.print?.status === "QUEUED";
+    const deferred = stockTake && r.print?.status === "NOT_QUEUED" && r.print.message === "Impression non demandée.";
     notify(
-      printed && !surplus ? "ok" : "warn",
+      surplus ? "warn" : "ok",
       surplus
         ? `Paire créée ${r.unit.shortRef} — excédent : cette boîte ne correspond à aucune ligne attendue.`
-        : printed
-          ? `Paire créée ${r.unit.shortRef} · ${itemTitle(r.unit.itemBrand, r.unit.itemName)} · ${r.unit.itemSizeLabel ?? ""}`
-          : `Paire créée ${r.unit.shortRef} — étiquette à imprimer`,
-      <div className="space-y-1">
-        <PrintOutcomeNote print={r.print} unitId={r.unit.id} />
-        {notes.length ? <div>{notes.join(" · ")}</div> : null}
-      </div>
+        : deferred
+          ? `Paire ${r.unit.shortRef} enregistrée · ${itemTitle(r.unit.itemBrand, r.unit.itemName)} · ${r.unit.itemSizeLabel ?? ""}. Étiquette à la fin du niveau.`
+          : printed
+            ? `Paire créée ${r.unit.shortRef} · ${itemTitle(r.unit.itemBrand, r.unit.itemName)} · ${r.unit.itemSizeLabel ?? ""}`
+            : `Paire créée ${r.unit.shortRef} — étiquette à imprimer`,
+      deferred ? (
+        notes.length ? notes.join(" · ") : undefined
+      ) : (
+        <div className="space-y-1">
+          <PrintOutcomeNote print={r.print} unitId={r.unit.id} />
+          {notes.length ? <div>{notes.join(" · ")}</div> : null}
+        </div>
+      )
     );
     onChanged();
   };
@@ -194,7 +201,17 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
       setCloseSummary(r);
       setSession(null);
       setLevel(null);
-      flow.notify("ok", `Niveau ${r.locationCode} terminé : ${plural(r.counted, "paire comptée", "paires comptées")}`, r.notScanned.length ? `${r.notScanned.length} paire(s) enregistrée(s) ici n'ont pas été scannées : voir le résumé.` : undefined);
+      const labels =
+        r.labelsQueued > 0
+          ? `${plural(r.labelsQueued, "étiquette part maintenant", "étiquettes partent maintenant")}, dans l'ordre des scans.`
+          : r.labelsSkipped > 0
+            ? "Étiquettes non envoyées : aucune imprimante sur ce poste."
+            : null;
+      flow.notify(
+        "ok",
+        `Niveau ${r.locationCode} terminé et marqué plein : ${plural(r.counted, "paire comptée", "paires comptées")}`,
+        [labels, r.notScanned.length ? `${r.notScanned.length} paire(s) enregistrée(s) ici n'ont pas été scannées : voir le résumé.` : "Il ne sera plus proposé. Il se libère tout seul dès qu'une paire en sort."].filter(Boolean).join(" ")
+      );
       onChanged();
     });
 
@@ -220,6 +237,30 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
       setUnitConfirm(null);
       throw err;
     }
+  };
+
+  // ----- one pair -----
+
+  const createReady = async (ready: Ident) => {
+    if (ready.step !== "ready" || gesture.pending || readOnly) return;
+    if (stockTake && !session) return;
+    const label = identLabel(ready);
+    const item = await materializeItem(ready);
+    const common = { itemId: item.id, condition: options.condition, boxCondition: options.boxCondition, boxProfile: options.boxProfile, print: !stockTake };
+    const r = stockTake
+      ? await gesture.send(`sessions/${session!.id}/create-unit`, { ...common, ownerUncertain: options.flag }, `Création : ${label} sur ${session!.locationShortCode}`, {
+          prefix: "stc",
+          opKey: newOpKey("stc"),
+          extra: { kind: "create" },
+        })
+      : await gesture.send(`batches/${batch.id}/receive`, { ...common, locationId: destination?.id ?? null }, `Réception : ${label}`, {
+          prefix: "rcv",
+          opKey: newOpKey("rcv"),
+          extra: { kind: "create" },
+        });
+    if (!r) return;
+    applyCreated(r as StockTakeCreateResult | ReceiveUnitResult, flow.notify);
+    if (stockTake && session) await refreshSession(session.id);
   };
 
   // ----- scan dispatcher -----
@@ -298,9 +339,14 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
           return;
         }
         const next = identFromGtin(res.resolution);
+        const bad = res.resolution.checksumValid ? "" : " Clé de contrôle du code-barres invalide : vérifiez la lecture.";
+        // A single known variant on a stock-take: the pair is the scan. Labels print when the level ends.
+        if (stockTake && session && next.step === "ready" && res.resolution.checksumValid) {
+          await createReady(next);
+          return;
+        }
         setIdent(next);
         setOptions(DEFAULT_BOX_OPTIONS);
-        const bad = res.resolution.checksumValid ? "" : " Clé de contrôle du code-barres invalide : vérifiez la lecture.";
         if (next.step === "ready") flow.notify("warn", `Variante identifiée : vérifiez, puis confirmez.${bad}`);
         else if (next.step === "unknown") flow.notify("warn", `Code-barres inconnu (${res.resolution.gtin}) : identifiez la boîte.${bad}`);
         else flow.notify("warn", `Plusieurs variantes possibles : choisissez la bonne.${bad}`);
@@ -326,7 +372,7 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
               : u.presence === "MISSING"
                 ? "déclarée introuvable"
                 : u.presence === "OUT"
-                  ? "déjà sortie du stock"
+                  ? "déjà sortie du stock. Si c'était un scan en trop et que le lot est encore ouvert, ouvrez la paire et choisissez « Annuler ce scan »"
                   : "en transfert";
           flow.notify(
             "warn",
@@ -359,31 +405,12 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
     }
   }
 
-  // ----- the single confirmation -----
+  // ----- the single confirmation (unknown or ambiguous barcode) -----
 
-  const confirmBox = () =>
-    flow.run(async () => {
-      if (ident.step !== "ready" || gesture.pending || readOnly) return;
-      if (stockTake && !session) return;
-      const label = identLabel(ident);
-      const item = await materializeItem(ident);
-      setIdent({ step: "ready", gtin: ident.gtin, item, candidate: null });
-      const common = { itemId: item.id, condition: options.condition, boxCondition: options.boxCondition, boxProfile: options.boxProfile, print: true };
-      const r = stockTake
-        ? await gesture.send(`sessions/${session!.id}/create-unit`, { ...common, ownerUncertain: options.flag }, `Création : ${label} sur ${session!.locationShortCode}`, {
-            prefix: "stc",
-            opKey: newOpKey("stc"),
-            extra: { kind: "create" },
-          })
-        : await gesture.send(`batches/${batch.id}/receive`, { ...common, locationId: destination?.id ?? null }, `Réception : ${label}`, {
-            prefix: "rcv",
-            opKey: newOpKey("rcv"),
-            extra: { kind: "create" },
-          });
-      if (!r) return;
-      applyCreated(r as StockTakeCreateResult | ReceiveUnitResult, flow.notify);
-      if (stockTake && session) await refreshSession(session.id);
-    });
+  const confirmBox = () => flow.run(async () => {
+    if (ident.step !== "ready") return;
+    await createReady(ident);
+  });
 
   const cancelBox = () => {
     if (flow.busy || ident.step === "none") return;
@@ -426,7 +453,9 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
               stockTake && !session
                 ? "Code du niveau, par exemple CH01-A-R01-T01-N01."
                 : ident.step === "none"
-                  ? "Code-barres de la boîte (GTIN). Une boîte = un scan = une confirmation."
+                  ? stockTake
+                    ? "Code-barres de la boîte. Une variante connue est enregistrée tout de suite. Les étiquettes sortent ensemble à la fin du niveau."
+                    : "Code-barres de la boîte (GTIN). Une boîte = un scan = une confirmation."
                   : "Entrée confirme, Échap annule."
             }
             right={
@@ -464,7 +493,7 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
           options={options}
           onOptions={setOptions}
           flagLabel={stockTake ? "Propriétaire incertain" : undefined}
-          confirmLabel="Créer la paire et imprimer"
+          confirmLabel={stockTake ? "Créer la paire" : "Créer la paire et imprimer"}
           onConfirm={() => void confirmBox()}
           onCancel={cancelBox}
           busy={flow.busy}
@@ -524,6 +553,11 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
                 </Link>
               </p>
             ) : null}
+            {closeSummary.labelsQueued > 0 ? (
+              <p className="mt-3 text-sm font-medium text-slate-700 dark:text-slate-200">
+                {plural(closeSummary.labelsQueued, "étiquette en impression", "étiquettes en impression")}, dans l'ordre des scans.
+              </p>
+            ) : null}
             <p className="mt-3 text-sm font-medium text-slate-700 dark:text-slate-200">Scannez le niveau suivant pour continuer.</p>
           </Card>
         ) : null}
@@ -537,7 +571,13 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
                     unit={e.unit}
                     right={
                       <>
-                        {e.print?.status === "QUEUED" ? <Chip tone="green">Étiquette en file</Chip> : <Chip tone="amber">Étiquette à imprimer</Chip>}
+                        {e.print?.status === "QUEUED" ? (
+                          <Chip tone="green">Étiquette en file</Chip>
+                        ) : stockTake && e.print?.status === "NOT_QUEUED" && e.print.message === "Impression non demandée." ? (
+                          <Chip>Étiquette à la fin du niveau</Chip>
+                        ) : (
+                          <Chip tone="amber">Étiquette à imprimer</Chip>
+                        )}
                         <a
                           href={`/api/warehouse/units/${e.unit.id}/label?format=pdf`}
                           target="_blank"
@@ -583,7 +623,7 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
                   Plus de paires que la capacité déclarée : un écart est ouvert, le comptage continue.
                 </Notice>
               ) : null}
-              <Btn variant="secondary" size="lg" className="mt-4 w-full" disabled={flow.busy || readOnly || Boolean(gesture.pending)} onClick={() => void closeLevel()}>
+              <Btn variant="secondary" size="lg" className="mt-4 w-full" disabled={flow.busy || readOnly || Boolean(gesture.pending)} onClick={() => void closeLevel()} title="Ferme le comptage et marque le niveau plein. Il se libère tout seul dès qu'une paire en sort.">
                 Terminer ce niveau
               </Btn>
             </Card>
