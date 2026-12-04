@@ -246,6 +246,17 @@ export type BuildOpts = {
   log?: (msg: string) => void;
 };
 
+/** Manual never-buy list: STOCKX_BUYER_SHOPIFY_SKIP_ORDERS="#7780,#7821". Survives cache refresh. */
+export function shopifySkipOrders(env: NodeJS.ProcessEnv = process.env): Set<string> {
+  return new Set(
+    String(env.STOCKX_BUYER_SHOPIFY_SKIP_ORDERS || "")
+      .split(/[\s,]+/)
+      .map((n) => n.trim())
+      .filter(Boolean)
+      .map((n) => normName(n))
+  );
+}
+
 /** Open Shopify lines that need a StockX buy. Oldest first (caller re-orders with Express). */
 export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
   const log = opts.log ?? (() => undefined);
@@ -297,9 +308,11 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
     ...buyable.filter((o) => linkedNames.has(o.orderName)),
   ];
 
+  const skipOrders = shopifySkipOrders();
   for (const order of ordered) {
     if (jobs.length >= stopAfter) break;
     const orderName = normName(order.orderName);
+    if (skipOrders.has(orderName)) continue;
     const isLinked = linkedNames.has(order.orderName);
     let lines: CachedLine[] | undefined = cacheEntryFresh(cache[orderName], Date.now(), order.createdAt.getTime())
       ? cache[orderName]!.lines
