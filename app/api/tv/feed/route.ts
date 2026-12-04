@@ -12,6 +12,7 @@ import { isNerGalaxusMarketplaceLine, nerMarginFromCaChf } from "@/galaxus/order
 import { galaxusLineStockxCostChfByLineId } from "@/galaxus/orders/galaxusLineStockxCostMetrics";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { loadStxQuotes, pickBuyChf } from "@/app/lib/tvLiveBuy";
+import { resolveGtinsBySku } from "@/app/lib/tvResolveGtin";
 import { restateStoredBuyChf } from "@/app/lib/stockxAllIn";
 import { detectShopifyExpress } from "@/lib/stockxAutoCheckout/detectShopifyExpress";
 import { isPhysicalFulfillmentLocationName } from "@/shopify/orders/physicalFulfillmentLocations";
@@ -302,6 +303,23 @@ async function build() {
   let shopifyOrders = 0;
   let shopifyMargin = 0;
   let shopifyMarginEstimated = 0;
+
+  // Variants without a barcode: find the GTIN from the sku (Shopify mirror, then KicksDB style + size).
+  if (shopifyLive) {
+    const blank = shopifyLive
+      .filter((o) => !o.cancelledAt)
+      .flatMap((o) => o.lineItems?.nodes ?? [])
+      .filter((li) => !li.variant?.barcode && li.sku);
+    if (blank.length) {
+      const byGtin = await resolveGtinsBySku(
+        blank.map((li) => ({ sku: li.sku, variantTitle: li.variant?.title ?? null }))
+      ).catch(() => new Map<string, string>());
+      for (const li of blank) {
+        const g = byGtin.get(String(li.sku));
+        if (g) li.variant = { ...(li.variant ?? {}), barcode: g };
+      }
+    }
+  }
 
   const costById = await galaxusLineStockxCostChfByLineId(galaxusLines);
   const gxPrices = await loadBuyPrices(
