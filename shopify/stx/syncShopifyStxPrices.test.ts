@@ -8,6 +8,8 @@ vi.mock("@/app/lib/prisma", () => ({
     kickDBVariant: {
       findFirst: vi.fn(),
     },
+    // physical stock lookup before removing an express option: none held
+    $queryRaw: vi.fn().mockResolvedValue([]),
   },
 }));
 
@@ -111,9 +113,9 @@ describe("syncShopifyStxPricesForSupplierVariantIds", () => {
         data: { productVariantsBulkUpdate: { userErrors: [] } },
         errors: undefined,
       })
-      // EXPRESS_METAFIELD_MUTATION (express_price + express_available)
+      // EXPRESS_METAFIELD_DELETE_MUTATION (standard only: no express option)
       .mockResolvedValueOnce({
-        data: { metafieldsSet: { userErrors: [] } },
+        data: { metafieldsDelete: { userErrors: [] } },
         errors: undefined,
       });
 
@@ -125,9 +127,10 @@ describe("syncShopifyStxPricesForSupplierVariantIds", () => {
         ok: true,
         matchedVariantId: "gid://shopify/ProductVariant/1",
         normalPrice: 199,
-        expressPrice: 199,
+        expressPrice: null,
       })
     );
+    expect(String(mockedGraphQL.mock.calls.at(-1)?.[0])).toContain("metafieldsDelete");
   });
 
   it("updates One Size TCG when KickDB has placeholder US size", async () => {

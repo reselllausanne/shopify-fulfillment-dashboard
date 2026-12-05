@@ -41,6 +41,7 @@ import {
   shouldForceGalaxusStockZero,
 } from "@/galaxus/exports/feedEligibility";
 import { shouldForceDeadStockZero } from "@/galaxus/exports/deadSupplierKill";
+import { findUnsafeStxOfferKeys } from "@/galaxus/exports/stxUnsafeOfferKeys";
 import { shouldForceBaeStockZero } from "@/galaxus/exports/baeKill";
 import {
   loadGalaxusDelistZeroEligibleKeys,
@@ -819,6 +820,26 @@ export async function GET(request: Request) {
       });
     }
     finalRows = dedupedRows;
+
+    // Offers last published as buyable that this build dropped (price cap, assortment
+    // gate, sold out): omitting them leaves the old cheap price on sale at Galaxus.
+    if (pushZeroRows && !supplier && (all || providerKeys.length > 0)) {
+      try {
+        const unsafe = await findUnsafeStxOfferKeys(providerKeys.length > 0 ? providerKeys : null);
+        const zeros = unsafe
+          .filter((key) => !seenFinalKeys.has(key))
+          .map((key) => buildForceZeroStockRow(key, "stx", null, null));
+        if (zeros.length > 0) {
+          finalRows = finalRows.concat(zeros);
+          console.warn("[GALAXUS][EXPORT][STOCK] zeroed unsafe STX offers", {
+            count: zeros.length,
+            sampleKeys: zeros.slice(0, 10).map((row) => row.ProviderKey),
+          });
+        }
+      } catch (err: any) {
+        console.error("[GALAXUS][EXPORT][STOCK] unsafe offer check failed", err?.message ?? err);
+      }
+    }
 
     mark("rowsAndAlternatives", tRows);
     timing.total = Date.now() - tStart;

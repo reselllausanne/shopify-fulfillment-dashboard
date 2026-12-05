@@ -1534,7 +1534,7 @@ def update_product_enhanced(url, title, product_info, existing_product):
         variants_to_update = []
         variants_to_create = []
         express_metafields_for_existing = []
-        # Variants whose StockX express lane vanished (asks <= 2 or lane removed):
+        # Variants whose StockX express lane vanished (no express ask left):
         # delete the stale custom.express_price metafield so checkout never charges
         # yesterday's express price on a lane that is now hidden.
         express_variant_ids_to_delete = []
@@ -1746,7 +1746,7 @@ def update_product_enhanced(url, title, product_info, existing_product):
                         "price": express_price,
                     })
                 elif not is_locked:
-                    # No express lane on StockX (< 2 asks) — remove the stale money
+                    # No express lane on StockX (no express ask) — remove the stale money
                     # metafield. Skip price-locked variants (Essentials/Bape/soldes)
                     # whose express_price is managed by liquidation/inStockFixedPrice.
                     express_variant_ids_to_delete.append(matched_variant["id"])
@@ -2864,7 +2864,7 @@ def process_url(url, thread_id=0, prefetched=None):
                 price_type_l = str(price_type or "").lower()
                 if price_type_l == "standard":
                     standard_prices.append(entry)
-                if price_type_l.startswith("express") and asks_value > 2:
+                if price_type_l.startswith("express") and asks_value >= 1:
                     express_prices.append(entry)
         
         if not available_prices:
@@ -2970,7 +2970,8 @@ def process_url(url, thread_id=0, prefetched=None):
 
             # Express sell:
             # - Distinct STX express+standard asks → express=max(calc(express), standard)
-            # - Same ask / single offer → express = standard (same locked calc, no +20)
+            # - Same ask / express only → express = standard (same locked calc, no +20)
+            # - No express ask → no express option
             express_sell_price = None
             if express_prices and standard_prices:
                 lowest_express_entry = min(express_prices, key=lambda x: x["price"])
@@ -2999,13 +3000,9 @@ def process_url(url, thread_id=0, prefetched=None):
                         f"[EXPRESS SAME] {title} - Size {eu_size}: "
                         f"identical STX lanes → express={express_sell_price} (normal={sell_price})"
                     )
-            else:
-                # One StockX offer only: standard = express = locked calc
+            elif express_prices:
+                # Express is the only lane: one price for both options.
                 express_sell_price = apply_stx_express_floor(sell_price, None)
-                print(
-                    f"[EXPRESS SAME] {title} - Size {eu_size}: "
-                    f"single STX offer → express={express_sell_price} (normal={sell_price})"
-                )
         else:
             print(f"[Thread {thread_id}] [WARNING] Invalid price for {title} size {eu_size}, skipping variant.")
             continue

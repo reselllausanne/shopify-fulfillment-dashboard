@@ -322,7 +322,7 @@ def update_single_product(url_slug, allow_new_variants=True, images_only=False, 
                 price_type_l = str(price_type or '').lower()
                 if price_type_l == 'standard':
                     standard_prices.append(entry)
-                if price_type_l.startswith('express') and asks_value > 2:
+                if price_type_l.startswith('express') and asks_value >= 1:
                     express_prices.append(entry)
 
         if not available_prices:
@@ -368,7 +368,8 @@ def update_single_product(url_slug, allow_new_variants=True, images_only=False, 
 
         # Express sell:
         # - Distinct STX express+standard → express=max(calc(express), standard)
-        # - Same ask / single offer → express = standard (same locked calc, no +20)
+        # - Same ask / express only → express = standard (same locked calc, no +20)
+        # - No express ask → no express option
         express_sell_price = None
         if express_prices and standard_prices:
             lowest_express_entry = min(express_prices, key=lambda x: x['price'])
@@ -397,12 +398,9 @@ def update_single_product(url_slug, allow_new_variants=True, images_only=False, 
                     f"[EXPRESS SAME] {title} - Size {eu_size}: identical STX lanes → "
                     f"express={express_sell_price} (normal={sell_price})"
                 )
-        else:
+        elif express_prices:
+            # Express is the only lane: one price for both options.
             express_sell_price = apply_stx_express_floor(sell_price, None)
-            print(
-                f"[EXPRESS SAME] {title} - Size {eu_size}: single STX offer → "
-                f"express={express_sell_price} (normal={sell_price})"
-            )
         
         print(f"[STOCKX PRICE] {title} - Size {eu_size}: RAW STOCKX = {raw_stockx_price} CHF (type: {price_type}, asks: {asks_count})")
         print(f"[CALCULATED] {title} - Size {eu_size}: COST = {cost_value:.2f} CHF, SELL = {sell_price} CHF")

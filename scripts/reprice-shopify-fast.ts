@@ -44,6 +44,8 @@ import { computeStxSellPrices, pickShopifyVariantBySize } from "@/shopify/stx/sy
 import { lotCountFromHandle, sameLotSize } from "@/shopify/stx/lotHandle";
 import { isAdminOnlyShopifyVariant } from "@/shopify/protection/adminOnlyProducts";
 import { cleanGtin } from "@/shopify/restock/gtinNormalize";
+import { loadPhysicalQtyByVariantId } from "@/shopify/inventory/expressRepriceSync";
+import { readLastPushedExpress, sameShopifyPush, shopifyPushMetadata } from "@/shopify/stx/lastPushed";
 
 /** Zero-padding-tolerant GTIN key (UPC-A vs EAN-13 vs GTIN-14). */
 function gtinKey(value: string | null | undefined): string {
@@ -109,6 +111,13 @@ function liveExpressAmount(raw: string | null | undefined): number | null {
   }
 }
 
+const METAFIELDS_DELETE = /* GraphQL */ `
+mutation FastRepriceMetaDelete($metafields: [MetafieldIdentifierInput!]!) {
+  metafieldsDelete(metafields: $metafields) {
+    userErrors { message }
+  }
+}`;
+
 const BULK_UPDATE = /* GraphQL */ `
 mutation FastRepriceBulk($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
   productVariantsBulkUpdate(productId: $productId, variants: $variants) {
@@ -140,6 +149,7 @@ type Row = {
   shopifyProductId: string;
   productHandle: string | null;
   lastPushedPrice: number | null;
+  lastPushedMeta: unknown;
 };
 
 function toProductGid(id: string): string {
@@ -152,6 +162,7 @@ type StampRow = {
   gtin: string;
   variantId: string;
   price: number;
+  expressPrice: number | null;
 };
 
 async function stampListingState(rows: StampRow[], productGid: string): Promise<void> {
@@ -170,6 +181,7 @@ async function stampListingState(rows: StampRow[], productGid: string): Promise<
           externalVariantId: s.variantId,
           externalProductId: productGid,
           lastPushedPrice: s.price,
+          metadataJson: shopifyPushMetadata(s.expressPrice),
           lastSyncedAt: now,
           lastError: null,
         },
@@ -179,6 +191,7 @@ async function stampListingState(rows: StampRow[], productGid: string): Promise<
           externalVariantId: s.variantId,
           externalProductId: productGid,
           lastPushedPrice: s.price,
+          metadataJson: shopifyPushMetadata(s.expressPrice),
           lastSyncedAt: now,
           lastError: null,
         },
@@ -190,7 +203,7 @@ async function stampListingState(rows: StampRow[], productGid: string): Promise<
 }
 
 function isPriceDrifted(r: Row): boolean {
-  const { normalSell } = computeStxSellPrices({
+  const computed = computeStxSellPrices({
     stxRow: {
       deliveryType: r.deliveryType,
       price: r.price,
@@ -201,8 +214,11 @@ function isPriceDrifted(r: Row): boolean {
     },
     productHandle: r.productHandle,
   });
-  if (normalSell == null) return false;
-  return r.lastPushedPrice == null || Math.abs(r.lastPushedPrice - normalSell) >= 0.005;
+  if (computed.normalSell == null) return false;
+  return !sameShopifyPush(
+    { price: r.lastPushedPrice, express: readLastPushedExpress(r.lastPushedMeta) },
+    computed
+  );
 }
 
 function truthy(v: string | null | undefined): boolean {
@@ -269,7 +285,8 @@ async function main() {
            sv."supplierBrand",
            sss."shopifyProductId",
            p."urlKey" AS "productHandle",
-           cls."lastPushedPrice"::float AS "lastPushedPrice"
+           cls."lastPushedPrice"::float AS "lastPushedPrice",
+           cls."metadataJson" AS "lastPushedMeta"
     FROM "SupplierVariant" sv
     JOIN "KickDBVariant" kv
       ON kv."gtin" = sv."gtin" OR kv."ean" = sv."gtin"
@@ -324,7 +341,8 @@ async function main() {
            sv."supplierBrand",
            sss."shopifyProductId",
            p."urlKey" AS "productHandle",
-           cls."lastPushedPrice"::float AS "lastPushedPrice"
+           cls."lastPushedPrice"::float AS "lastPushedPrice",
+           cls."metadataJson" AS "lastPushedMeta"
     FROM "SupplierVariant" sv
     INNER JOIN "VariantMapping" m ON m."supplierVariantId" = sv."supplierVariantId"
     INNER JOIN "KickDBVariant" kv ON kv."id" = m."kickdbVariantId"
@@ -421,6 +439,7 @@ async function main() {
   let variantsMatchedBySize = 0;
   let variantsCeiling = 0;
   let variantsAdminOnly = 0;
+  let expressRemoved = 0;
   let productErrors = 0;
 
   const productEntries = Array.from(byProduct.entries());
@@ -518,6 +537,7 @@ async function main() {
     // Live price already correct: stamp too, so a restarted pass (deploy) skips
     // them via --skip-fresh-hours instead of re-walking from zero.
     const verified: StampRow[] = [];
+    const expressDeletes: Array<{ ownerId: string; namespace: string; key: string }> = [];
     const matchedSv = new Set<string>();
     const claimedVariantIds = new Set<string>();
 
@@ -550,6 +570,9 @@ async function main() {
       variantsMatchedBySize += 1; // single-threaded interleaving OK for +=
     }
 
+    // Pairs we physically hold keep their express option: it is not StockX's.
+    const physicalQty = await loadPhysicalQtyByVariantId(pairings.map((p) => p.node.id));
+
     for (const { row, node, via } of pairings) {
       if (truthy(node.priceLocked?.value)) {
         variantsLocked += 1;
@@ -579,8 +602,12 @@ async function main() {
       // (legacy SSE consumer) may have overwritten it since.
       const livePrice = node.price != null ? Number(node.price) : null;
       const liveExpress = liveExpressAmount(node.expressPrice?.value);
+      const removeExpress =
+        expressSell == null && node.expressPrice?.value != null && !(physicalQty.get(node.id)! > 0);
       const expressCurrent =
-        expressSell == null || (liveExpress != null && Math.abs(liveExpress - expressSell) < 0.005);
+        expressSell == null
+          ? !removeExpress
+          : liveExpress != null && Math.abs(liveExpress - expressSell) < 0.005;
       if (
         livePrice != null &&
         Number.isFinite(livePrice) &&
@@ -589,8 +616,10 @@ async function main() {
       ) {
         variantsUnchanged += 1;
         // Bulk verify walks the whole catalogue: only rewrite rows whose DB view is stale.
-        const dbAlreadyCurrent =
-          row.lastPushedPrice != null && Math.abs(row.lastPushedPrice - normalSell) < 0.005;
+        const dbAlreadyCurrent = sameShopifyPush(
+          { price: row.lastPushedPrice, express: readLastPushedExpress(row.lastPushedMeta) },
+          { normalSell, expressSell }
+        );
         if (VERIFY_BULK && dbAlreadyCurrent) {
           verifiedStampSkipped += 1;
         } else if (row.providerKey) {
@@ -600,6 +629,7 @@ async function main() {
             gtin: String(row.gtin ?? ""),
             variantId: node.id,
             price: normalSell,
+            expressPrice: expressSell,
           });
         }
         continue;
@@ -614,21 +644,8 @@ async function main() {
           type: "money",
           value: JSON.stringify({ amount: expressSell.toFixed(2), currency_code: "CHF" }),
         });
-        metafields.push({
-          ownerId: node.id,
-          namespace: "custom",
-          key: "express_available",
-          type: "boolean",
-          value: "true",
-        });
-      } else {
-        metafields.push({
-          ownerId: node.id,
-          namespace: "custom",
-          key: "express_available",
-          type: "boolean",
-          value: "false",
-        });
+      } else if (removeExpress) {
+        expressDeletes.push({ ownerId: node.id, namespace: "custom", key: "express_price" });
       }
       if (row.providerKey) {
         stamped.push({
@@ -637,6 +654,7 @@ async function main() {
           gtin: String(row.gtin ?? ""),
           variantId: node.id,
           price: normalSell,
+          expressPrice: expressSell,
         });
       }
       void via; // counted above for size; barcode is default
@@ -652,6 +670,7 @@ async function main() {
     }
 
     if (!APPLY) {
+      expressRemoved += expressDeletes.length;
       variantsPushed += bulkVariants.length;
       productsDone += 1;
       if (productsDone % PROGRESS_EVERY === 0) {
@@ -677,16 +696,30 @@ async function main() {
       return;
     }
 
-    for (let i = 0; i < metafields.length; i += 25) {
-      const chunk = metafields.slice(i, i + 25);
-      try {
-        await shopifyGraphQL(METAFIELDS_SET, { metafields: chunk });
-      } catch (err) {
-        console.error(
-          `  product ${productGid} metafields chunk failed:`,
-          err instanceof Error ? err.message : err
+    // A failed express write must not be stamped as done, or it is never retried.
+    try {
+      for (let i = 0; i < metafields.length; i += 25) {
+        const res = await shopifyGraphQL<{ metafieldsSet: { userErrors: Array<{ message: string }> } }>(
+          METAFIELDS_SET,
+          { metafields: metafields.slice(i, i + 25) }
         );
+        const errs = [...(res.errors ?? []), ...(res.data?.metafieldsSet?.userErrors ?? [])];
+        if (errs.length) throw new Error(errs.map((e) => e.message).join("; "));
       }
+      for (let i = 0; i < expressDeletes.length; i += 25) {
+        const slice = expressDeletes.slice(i, i + 25);
+        const res = await shopifyGraphQL<{ metafieldsDelete: { userErrors: Array<{ message: string }> } }>(
+          METAFIELDS_DELETE,
+          { metafields: slice }
+        );
+        const errs = [...(res.errors ?? []), ...(res.data?.metafieldsDelete?.userErrors ?? [])];
+        if (errs.length) throw new Error(errs.map((e) => e.message).join("; "));
+        expressRemoved += slice.length;
+      }
+    } catch (err) {
+      productErrors += 1;
+      console.error(`  product ${productGid} express write failed:`, err instanceof Error ? err.message : err);
+      return;
     }
 
     await stampListingState(stamped, productGid);
@@ -695,7 +728,7 @@ async function main() {
     productsDone += 1;
     if (productsDone % PROGRESS_EVERY === 0) {
       console.log(
-        `  ${productsDone}/${byProduct.size} products | pushed ${variantsPushed} variants | size-fallback ${variantsMatchedBySize} | unchanged ${variantsUnchanged} | errors ${productErrors}`
+        `  ${productsDone}/${byProduct.size} products | pushed ${variantsPushed} variants | size-fallback ${variantsMatchedBySize} | unchanged ${variantsUnchanged} | express removed ${expressRemoved} | errors ${productErrors}`
       );
     }
   }
@@ -711,7 +744,7 @@ async function main() {
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, productEntries.length || 1) }, () => worker()));
 
   console.log(
-    `\nRESUME shard ${SHARD}/${SHARDS}: products=${productsDone} pushedVariants=${variantsPushed} matchedBySize=${variantsMatchedBySize} unchanged=${variantsUnchanged} locked=${variantsLocked} adminOnly=${variantsAdminOnly} ceiling=${variantsCeiling} noMatch=${variantsNoMatch} productErrors=${productErrors}${
+    `\nRESUME shard ${SHARD}/${SHARDS}: products=${productsDone} pushedVariants=${variantsPushed} matchedBySize=${variantsMatchedBySize} unchanged=${variantsUnchanged} locked=${variantsLocked} adminOnly=${variantsAdminOnly} expressRemoved=${expressRemoved} ceiling=${variantsCeiling} noMatch=${variantsNoMatch} productErrors=${productErrors}${
       VERIFY_BULK ? ` missingInSnapshot=${productsMissingInSnapshot} verifiedStampSkipped=${verifiedStampSkipped}` : ""
     } mode=${MODE} durationSec=${Math.round((Date.now() - startedAt) / 1000)}`
   );

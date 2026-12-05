@@ -198,7 +198,7 @@ describe("resolveStxWebsiteSellPrices", () => {
   const calcFromBuy = (buy: number, isExpress: boolean) =>
     isExpress ? Math.round(buy + 40) : Math.round(buy + 20);
 
-  it("single offer → standard = express = calc", () => {
+  it("standard-only → no express option", () => {
     const r = resolveStxWebsiteSellPrices({
       standardBuyPrice: 100,
       expressBuyPrice: null,
@@ -206,7 +206,7 @@ describe("resolveStxWebsiteSellPrices", () => {
     });
     expect(r.mode).toBe("single_lane");
     expect(r.normalSell).toBe(210);
-    expect(r.expressSell).toBe(210);
+    expect(r.expressSell).toBeNull();
   });
 
   it("express-only → standard = express = calc(express)", () => {

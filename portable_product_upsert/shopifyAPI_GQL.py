@@ -1807,7 +1807,7 @@ def set_variant_express_price_metafields(variant_prices, namespace="custom", key
 def delete_variant_express_price_metafields(variant_ids, namespace="custom", key="express_price"):
     """
     Bulk-delete custom.express_price metafield on variants whose express lane is
-    no longer available on StockX (< 2 asks or lane removed). Prevents stale
+    no longer available on StockX (no express ask or lane removed). Prevents stale
     prices from being charged at checkout when the express option is hidden.
     """
     ids = [str(v).strip() for v in (variant_ids or []) if v]
