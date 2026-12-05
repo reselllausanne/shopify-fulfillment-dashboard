@@ -97,6 +97,10 @@ export async function findStaleStxOfferKeys(cfg: StxReconcileConfig): Promise<st
       SELECT s."providerKey" AS "providerKey"
       FROM "GalaxusFeedOfferSnapshot" s
       JOIN "SupplierVariant" sv ON sv."providerKey" = s."providerKey"
+      -- Offers already published at 0 cannot sell: do not let them fill the batch.
+      JOIN "GalaxusFeedStockSnapshot" st
+        ON st."providerKey" = s."providerKey"
+       AND coalesce((st."rowJson"->>'QuantityOnStock')::numeric, 0) > 0
       WHERE s."providerKey" LIKE 'STX\_%'
         AND sv."manualLock" IS DISTINCT FROM true
         AND sv.price > 0

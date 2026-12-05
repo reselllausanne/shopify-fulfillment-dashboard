@@ -31,6 +31,8 @@ import {
 } from "@/galaxus/jobs/stxRefreshPriority";
 
 type StxSyncResult = {
+  /** Products whose StockX fetch failed: their prices were not refreshed. */
+  failedProductIds?: string[];
   processedProducts: number;
   processedVariants: number;
   created: number;
@@ -1240,6 +1242,7 @@ export async function refreshStxProductsByKickdbProductIds(
 
   const limit = createLimiter(concurrency);
   const parsedRows: ParsedStxRow[] = [];
+  const failedProductIds: string[] = [];
 
   const chunks = await Promise.all(
     productIds.map((productId) =>
@@ -1270,6 +1273,7 @@ export async function refreshStxProductsByKickdbProductIds(
           const res = await fetchStockxProductByIdOrSlugRaw(fetchId);
           payload = res.product;
         } catch {
+          failedProductIds.push(cleanId);
           return empty;
         }
         const remappedResult = await parseStxRefreshRows(payload, cleanId);
@@ -1352,6 +1356,7 @@ export async function refreshStxProductsByKickdbProductIds(
     mappingInserted: 0,
     mappingUpdated: 0,
     removedMissingOrIneligible: 0,
+    failedProductIds,
     stockZeroed,
     shopifySoldoutZeroed,
     shopifyStockRestored,

@@ -9,14 +9,14 @@ import { startFeedPushAsync } from "@/galaxus/ops/feedPipelineCore";
 import { buildProviderKey } from "@/galaxus/supplier/providerKey";
 
 const DEBOUNCE_MS = 45_000;
+const ID_CHUNK = 5_000;
 /**
  * Above this, invalidate snapshot instead of per-key HTTP patch (full live until rebuild).
  * A full rebuild takes ~5h, during which every push runs the heavy live export and
- * patches no-op — the old cap of 2000 was routinely exceeded by ordinary stx-refresh
- * waves (~2500 keys), so the snapshot almost never stayed valid. Patching 25k keys is
- * ~2 minutes of bounded per-key exports; prefer it over nuking the snapshot.
+ * patches no-op. Ordinary stx-refresh waves reach 50-75k keys and kept the snapshot
+ * invalid under the old 25k cap; patching 100k keys is ~8 minutes.
  */
-const PATCH_KEY_CAP = Number(process.env.GALAXUS_STX_PATCH_KEY_CAP ?? 25_000);
+const PATCH_KEY_CAP = Number(process.env.GALAXUS_STX_PATCH_KEY_CAP ?? 150_000);
 const PATCH_CHUNK = Number(process.env.GALAXUS_STX_PATCH_CHUNK ?? 200);
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -40,6 +40,16 @@ export async function resolveGalaxusProviderKeysForSupplierVariantIds(
 ): Promise<string[]> {
   const ids = cleanSvIds(supplierVariantIds);
   if (ids.length === 0) return [];
+
+  if (ids.length > ID_CHUNK) {
+    const all = new Set<string>();
+    for (let i = 0; i < ids.length; i += ID_CHUNK) {
+      for (const key of await resolveGalaxusProviderKeysForSupplierVariantIds(ids.slice(i, i + ID_CHUNK))) {
+        all.add(key);
+      }
+    }
+    return Array.from(all);
+  }
 
   const prismaAny = prisma as any;
   const [variants, mappings] = await Promise.all([
@@ -86,6 +96,13 @@ export async function alignStxSupplierVariantKeysToMappings(
 ): Promise<{ aligned: number }> {
   const ids = cleanSvIds(supplierVariantIds);
   if (ids.length === 0) return { aligned: 0 };
+  if (ids.length > ID_CHUNK) {
+    let total = 0;
+    for (let i = 0; i < ids.length; i += ID_CHUNK) {
+      total += (await alignStxSupplierVariantKeysToMappings(ids.slice(i, i + ID_CHUNK))).aligned;
+    }
+    return { aligned: total };
+  }
 
   const prismaAny = prisma as any;
   const mappings = await prismaAny.variantMapping.findMany({

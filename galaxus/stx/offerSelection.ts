@@ -58,7 +58,8 @@ export function selectStxStandardOffer(prices: unknown): SelectedStxOffer | null
     const price = toNumber(row?.price);
     const asks = toInt(row?.asks);
     if (!price || price <= 0) continue;
-    if (asks === null || asks < 0) continue;
+    // A lane with no ask cannot be bought: it is not an offer.
+    if (asks === null || asks < 1) continue;
 
     candidates.push({ deliveryType: "standard", price, asks, idx });
   }
@@ -90,7 +91,8 @@ export function selectStxActiveOffer(prices: unknown): SelectedStxOffer | null {
     const price = toNumber(row?.price);
     const asks = toInt(row?.asks);
     if (!price || price <= 0) continue;
-    if (asks === null || asks < 0) continue;
+    // A lane with no ask cannot be bought: it is not an offer.
+    if (asks === null || asks < 1) continue;
 
     candidates.push({ deliveryType, price, asks, idx });
   }

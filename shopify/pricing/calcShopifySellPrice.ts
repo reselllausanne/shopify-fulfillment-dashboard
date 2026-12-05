@@ -295,8 +295,8 @@ export type StxWebsiteSellPrices = {
   normalSell: number | null;
   expressSell: number | null;
   /**
-   * single_lane = one StockX offer (or identical buys):
-   *   standard = express = locked(calc) — same price
+   * single_lane = one StockX offer (or identical buys): one price;
+   *   express is only set when an express ask exists
    * dual_lane = distinct standard + express buys:
    *   standard = locked(standard); express = max(locked(express), standard)
    */
@@ -309,8 +309,8 @@ export type StxWebsiteSellPrices = {
  * - Distinct standard + express StockX asks:
  *   standard = locked(standard buy); express = locked(express buy).
  *   Never undercut standard. No flat +20.
- * - Same ask / single lane:
- *   standard = express = locked(calc). Same price.
+ * - Same ask on both lanes, or express only: standard = express = locked(calc).
+ * - Standard only: no express option.
  */
 export function resolveStxWebsiteSellPrices(input: {
   standardBuyPrice: number | null;
@@ -344,7 +344,9 @@ export function resolveStxWebsiteSellPrices(input: {
     if (normalSell == null) return { normalSell: null, expressSell: null, mode: "none" };
     return {
       normalSell,
-      expressSell: normalSell,
+      // No express ask on StockX → no express option. Selling express anyway
+      // meant buying a lane that does not exist, at the standard price.
+      expressSell: expressBuy != null && expressBuy > 0 ? normalSell : null,
       mode: "single_lane",
     };
   }

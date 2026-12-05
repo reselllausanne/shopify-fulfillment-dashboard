@@ -32,6 +32,7 @@ const MAX_AGE_HOURS = Math.max(
   1,
   Number(process.env.STX_KEEP_CURRENT_MAX_AGE_HOURS ?? 120)
 );
+const FAILED_RETRY_HOURS = 6;
 const BATCH_PRODUCTS = Math.max(
   1,
   Number(process.env.STX_KEEP_CURRENT_BATCH_PRODUCTS ?? 150)
@@ -303,11 +304,17 @@ async function runTick(cp: Checkpoint): Promise<{ cp: Checkpoint; didWork: boole
       lane: "full" as Lane,
       n: full.length,
     });
-    await refreshStxProductsByKickdbProductIds(full, {
+    const refresh = await refreshStxProductsByKickdbProductIds(full, {
       concurrency: CONCURRENCY,
       skipMarketplaceFeedPush: true,
     });
-    await bumpKickdbLastFetchedAt(full, at);
+    // A failed fetch is not fresh: bring it back in a few hours, not in MAX_AGE.
+    const failed = new Set(refresh.failedProductIds ?? []);
+    await bumpKickdbLastFetchedAt(full.filter((id) => !failed.has(id)), at);
+    await bumpKickdbLastFetchedAt(
+      Array.from(failed),
+      new Date(at.getTime() - Math.max(0, MAX_AGE_HOURS - FAILED_RETRY_HOURS) * 3_600_000)
+    );
     console.info("[WORKER][STX_KEEP_CURRENT] kickdb refresh done", { n: full.length });
 
     next = {

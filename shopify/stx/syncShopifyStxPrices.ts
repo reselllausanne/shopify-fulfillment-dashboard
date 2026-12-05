@@ -9,6 +9,12 @@ import { resolveShopifyStxListingProviderKey } from "@/galaxus/supplier/provider
 import { findShopifyVariantByGtin } from "@/shopify/restock/shopifyRestockInventory";
 import { isAdminOnlyShopifyVariant } from "@/shopify/protection/adminOnlyProducts";
 import { sameLotSize } from "@/shopify/stx/lotHandle";
+import { loadPhysicalQtyByVariantId } from "@/shopify/inventory/expressRepriceSync";
+import {
+  readLastPushedExpress,
+  sameShopifyPush,
+  shopifyPushMetadata,
+} from "@/shopify/stx/lastPushed";
 
 const VARIANT_PRICE_MUTATION = /* GraphQL */ `
 mutation SyncStxVariantPrice($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
@@ -37,18 +43,24 @@ mutation DeleteStxExpressMetafield($metafields: [MetafieldIdentifierInput!]!) {
 }
 `;
 
-/** Best-effort delete — never fails the parent sync if the metafield is absent. */
-async function deleteShopifyExpressPriceMetafield(variantId: string): Promise<void> {
+/**
+ * Remove the express option of a variant whose StockX express lane is gone.
+ * Pairs we physically hold keep theirs (their express price is not StockX's).
+ * Returns an error message so the caller does not record the push as done.
+ */
+async function removeShopifyExpressPrice(variantId: string): Promise<string | null> {
   try {
-    await shopifyGraphQL<{
+    const physical = await loadPhysicalQtyByVariantId([variantId]);
+    if ((physical.get(variantId) ?? 0) > 0) return null;
+    const res = await shopifyGraphQL<{
       metafieldsDelete: { userErrors: Array<{ message: string }> };
     }>(EXPRESS_METAFIELD_DELETE_MUTATION, {
-      metafields: [
-        { ownerId: variantId, namespace: "custom", key: "express_price" },
-      ],
+      metafields: [{ ownerId: variantId, namespace: "custom", key: "express_price" }],
     });
-  } catch {
-    /* swallow — stale metafield removal is opportunistic */
+    const errors = [...(res.errors ?? []), ...(res.data?.metafieldsDelete?.userErrors ?? [])];
+    return errors.length ? errors.map((e) => e.message).join("; ") : null;
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
   }
 }
 
@@ -113,20 +125,24 @@ async function readLastPushedShopifyPrice(input: {
   providerKey?: string | null;
   gtin?: string | null;
   supplierVariantId?: string | null;
-}): Promise<number | null> {
+}): Promise<{ price: number | null; express: number | null | undefined }> {
+  const none = { price: null, express: undefined };
   const key = resolveShopifyStxListingProviderKey(input);
-  if (!key) return null;
+  if (!key) return none;
   const cls = (prisma as any).channelListingState;
-  if (!cls?.findUnique) return null;
+  if (!cls?.findUnique) return none;
   try {
     const row = await cls.findUnique({
       where: { channel_providerKey: { channel: "SHOPIFY", providerKey: key } },
-      select: { lastPushedPrice: true },
+      select: { lastPushedPrice: true, metadataJson: true },
     });
     const v = row?.lastPushedPrice == null ? null : Number(row.lastPushedPrice);
-    return Number.isFinite(v as number) ? (v as number) : null;
+    return {
+      price: Number.isFinite(v as number) ? (v as number) : null,
+      express: readLastPushedExpress(row?.metadataJson),
+    };
   } catch {
-    return null;
+    return none;
   }
 }
 
@@ -144,6 +160,7 @@ async function recordShopifyStxPush(input: {
   variantId?: string | null;
   productId?: string | null;
   price: number;
+  expressPrice: number | null;
 }): Promise<void> {
   const key = resolveShopifyStxListingProviderKey({
     providerKey: input.providerKey,
@@ -160,6 +177,7 @@ async function recordShopifyStxPush(input: {
     externalVariantId: input.variantId ?? undefined,
     externalProductId: input.productId ?? undefined,
     lastPushedPrice: input.price,
+    metadataJson: shopifyPushMetadata(input.expressPrice),
     lastSyncedAt: now,
     lastError: null,
   };
@@ -526,12 +544,13 @@ export async function syncShopifyStxPricesForGtin(gtin: string): Promise<SyncSho
       gtin: cleanGtin,
       supplierVariantId: stxRow.supplierVariantId ?? null,
     });
-    if (lastPushed != null && Math.abs(lastPushed - preview.normalSell) < 0.005) {
+    if (sameShopifyPush(lastPushed, preview)) {
       await recordShopifyStxPush({
         providerKey,
         supplierVariantId: stxRow.supplierVariantId ?? null,
         gtin: cleanGtin,
         price: preview.normalSell,
+        expressPrice: preview.expressSell,
       });
       return {
         gtin: cleanGtin,
@@ -683,8 +702,8 @@ export async function syncShopifyStxPricesForGtin(gtin: string): Promise<SyncSho
       };
     }
   } else {
-    // No sell price → clear stale express so checkout cannot charge inverted totals.
-    await deleteShopifyExpressPriceMetafield(variantId);
+    const err = await removeShopifyExpressPrice(variantId);
+    if (err) return { gtin: cleanGtin, ok: false, reason: err, normalPrice: normalSell };
   }
 
   await recordShopifyStxPush({
@@ -694,6 +713,7 @@ export async function syncShopifyStxPricesForGtin(gtin: string): Promise<SyncSho
     variantId,
     productId,
     price: normalSell,
+    expressPrice: expressSell,
   });
 
   return {
@@ -885,7 +905,7 @@ export async function syncShopifyStxPricesForSupplierVariantIds(
       gtin: null,
       supplierVariantId,
     });
-    if (lastPushed != null && Math.abs(lastPushed - normalSell) < 0.005) {
+    if (sameShopifyPush(lastPushed, { normalSell, expressSell })) {
       await recordShopifyStxPush({
         providerKey: row.providerKey,
         supplierVariantId,
@@ -893,6 +913,7 @@ export async function syncShopifyStxPricesForSupplierVariantIds(
         variantId: match.variantId,
         productId: match.productId,
         price: normalSell,
+        expressPrice: expressSell,
       });
       results.push({
         supplierVariantId,
@@ -949,7 +970,17 @@ export async function syncShopifyStxPricesForSupplierVariantIds(
         continue;
       }
     } else {
-      await deleteShopifyExpressPriceMetafield(match.variantId);
+      const err = await removeShopifyExpressPrice(match.variantId);
+      if (err) {
+        results.push({
+          supplierVariantId,
+          ok: false,
+          reason: err,
+          matchedVariantId: match.variantId,
+          normalPrice: normalSell,
+        });
+        continue;
+      }
     }
 
     await recordShopifyStxPush({
@@ -959,6 +990,7 @@ export async function syncShopifyStxPricesForSupplierVariantIds(
       variantId: match.variantId,
       productId: match.productId,
       price: normalSell,
+      expressPrice: expressSell,
     });
 
     results.push({
