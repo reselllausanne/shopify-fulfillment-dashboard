@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { countSessionIdleMinutes } from "./config";
-import { normalizeGtin } from "./codes";
+import { normalizeGtin, unitShortRef } from "./codes";
 import { withTx, type WarehouseConn, type WarehouseDb, type WarehouseTx } from "./db";
 import { WarehouseError, conflict, invalid, isUniqueViolation, notFound } from "./errors";
 import { openExceptionTx } from "./exceptions";
 import { assertSiteInPilot, assertWritesEnabled, runOperation, type OperationResult } from "./operations";
 import { buildPairLabelPayload, enqueuePrintJobTx, type PrintOutcome } from "./printing";
-import { ensurePutawayTaskTx } from "./putaway";
+import { ensurePutawayTaskTx, markCountedLevelFullTx } from "./putaway";
 import type {
   ActorContext,
   BatchFlow,
@@ -22,6 +22,7 @@ import type {
 } from "./types";
 import {
   applyUnitChangeTx,
+  assertExpectedVersion,
   createUnitTx,
   getUnitSummary,
   lockUnitTx,
@@ -81,7 +82,8 @@ const BATCH_SELECT = Prisma.sql`
          p."name" AS "ownerName", b."agreementId", b."supplierName", b."sourceDocType", b."sourceDocRef",
          b."receivingLocationId", rl."code" AS "receivingLocationCode", b."activeLocationId", al."code" AS "activeLocationCode",
          b."status", b."countedAt", b."expectedKnown", b."notes", b."closedAt", b."closeSummary", b."createdAt",
-         (SELECT count(*)::int FROM "WarehouseUnit" u WHERE u."originBatchId" = b."id") AS "unitCount",
+         (SELECT count(*)::int FROM "WarehouseUnit" u WHERE u."originBatchId" = b."id"
+            AND NOT EXISTS (SELECT 1 FROM "WarehouseMovement" m WHERE m."unitId" = u."id" AND m."type" = 'VOID_SCAN')) AS "unitCount",
          (SELECT count(*)::int FROM "WarehousePutawayTask" t WHERE t."batchId" = b."id" AND t."status" IN ('PENDING', 'RESERVED')) AS "toPutAwayCount",
          (SELECT count(*)::int FROM "WarehouseException" e WHERE e."batchId" = b."id" AND e."status" = 'OPEN') AS "openExceptionCount"
   FROM "WarehouseBatch" b
@@ -294,8 +296,10 @@ export async function setBatchStatus(db: WarehouseDb, input: { batchId: string; 
       next = "OPEN";
     } else if (input.action === "CANCEL") {
       if (status === "CANCELLED") return;
-      const units = await tx.$queryRaw<{ n: number }[]>(Prisma.sql`SELECT count(*)::int AS n FROM "WarehouseUnit" WHERE "originBatchId" = ${input.batchId}`);
-      if (units[0].n > 0) throw conflict("CONFLICT", "Ce lot a déjà des paires identifiées : il se clôture, il ne s'annule pas.");
+      const units = await tx.$queryRaw<{ n: number }[]>(Prisma.sql`
+        SELECT count(*)::int AS n FROM "WarehouseUnit" u WHERE u."originBatchId" = ${input.batchId}
+          AND NOT EXISTS (SELECT 1 FROM "WarehouseMovement" m WHERE m."unitId" = u."id" AND m."type" = 'VOID_SCAN')`);
+      if (units[0].n > 0) throw conflict("CONFLICT", "Ce lot a déjà des paires identifiées : annulez les scans en trop, ou clôturez le lot.");
       if (status === "CLOSED") throw conflict("BATCH_NOT_OPEN", "Lot déjà clos.");
       next = "CANCELLED";
     } else throw invalid("Action inconnue.");
@@ -523,18 +527,27 @@ export async function getCountSession(conn: WarehouseConn, sessionId: string): P
   const s = rows[0];
   if (!s) throw notFound("Session de comptage");
   const scans = await conn.$queryRaw<{ unitId: string; result: any; createdAt: Date }[]>(Prisma.sql`
-    SELECT "unitId", "result", "createdAt" FROM "WarehouseCountScan" WHERE "sessionId" = ${sessionId} ORDER BY "createdAt" DESC LIMIT 500`);
+    SELECT c."unitId", c."result", c."createdAt" FROM "WarehouseCountScan" c
+    WHERE c."sessionId" = ${sessionId}
+      AND NOT EXISTS (SELECT 1 FROM "WarehouseMovement" m WHERE m."unitId" = c."unitId" AND m."type" = 'VOID_SCAN')
+    ORDER BY c."createdAt" DESC LIMIT 500`);
   const scanned = await Promise.all(scans.map(async (sc) => ({ unitId: sc.unitId, result: sc.result, scannedAt: new Date(sc.createdAt).toISOString(), unit: await getUnitSummary(conn, sc.unitId) })));
   const missing = await conn.$queryRaw<{ id: string }[]>(Prisma.sql`
     SELECT u."id" FROM "WarehouseUnit" u
     WHERE u."currentLocationId" = ${s.locationId} AND u."presence" = 'PRESENT'
       AND NOT EXISTS (SELECT 1 FROM "WarehouseCountScan" c WHERE c."sessionId" = ${sessionId} AND c."unitId" = u."id")
+      AND NOT EXISTS (
+        SELECT 1 FROM "WarehouseCountScan" prev
+        JOIN "WarehouseCountSession" ps ON ps."id" = prev."sessionId"
+        WHERE prev."unitId" = u."id" AND ps."locationId" = ${s.locationId} AND ps."status" = 'CLOSED' AND ps."id" <> ${sessionId})
     ORDER BY u."receivedAt" LIMIT 500`);
   return {
     ...s,
     openedAt: iso(s.openedAt),
     closedAt: iso(s.closedAt),
     scans: scanned,
+    // Derived from the scans (voided ones excluded), never from the stored counter: a stored counter drifts.
+    countedUnits: scanned.length,
     notYetScanned: await Promise.all(missing.map((m) => getUnitSummary(conn, m.id))),
   };
 }
@@ -711,7 +724,7 @@ export type StockTakeCreateResult = {
 /**
  * An unidentified box on the counted level: create its unit AT the level (it is already on the
  * shelf — no putaway task, no reservation), under the batch owner, and print its QR.
- * Reality wins over the configured capacity: an over-capacity level raises a discrepancy.
+ * Reality wins over the configured capacity. A new box in hand is controlled by the scan itself.
  */
 export async function stockTakeCreateUnit(db: WarehouseDb, input: StockTakeCreateInput, ctx: ActorContext): Promise<OperationResult<StockTakeCreateResult>> {
   return runOperation(db, { opKey: input.opKey, kind: "STOCK_TAKE_CREATE", request: input, ctx }, async (tx) => {
@@ -724,7 +737,7 @@ export async function stockTakeCreateUnit(db: WarehouseDb, input: StockTakeCreat
     // still recorded where it stands, and flagged.
     const line = await takeDeclaredLineTx(tx, batch.id, item[0].id);
     const undeclared = batch.expectedKnown && !line;
-    const { unit, overCapacity } = await createUnitTx(
+    const { unit } = await createUnitTx(
       tx,
       {
         siteId: batch.siteId,
@@ -743,6 +756,8 @@ export async function stockTakeCreateUnit(db: WarehouseDb, input: StockTakeCreat
         boxProfile: input.boxProfile,
         conditionNote: input.conditionNote?.trim() || null,
         saleState: uncertain ? "BLOCKED" : "STORAGE_ONLY",
+        // The pair is in hand, on the rack, and the label is stuck now: that is the control.
+        qcState: uncertain || (input.condition ?? "NEW") !== "NEW" || (input.boxCondition ?? "GOOD") !== "GOOD" ? "PENDING" : "PASSED",
         movementType: "STOCK_TAKE",
       },
       ctx,
@@ -756,12 +771,7 @@ export async function stockTakeCreateUnit(db: WarehouseDb, input: StockTakeCreat
         id: await openExceptionTx(tx, { siteId: batch.siteId, type: "OWNER_SUSPECT", unitId: unit.id, batchId: batch.id, locationId: session.locationId, opKey: `${input.opKey}:owner` }, ctx),
       });
     }
-    if (overCapacity) {
-      exceptions.push({
-        type: "CAPACITY_MISMATCH",
-        id: await openExceptionTx(tx, { siteId: batch.siteId, type: "CAPACITY_MISMATCH", unitId: unit.id, batchId: batch.id, locationId: session.locationId, opKey: `${input.opKey}:cap` }, ctx),
-      });
-    }
+    // Scanned onto this level: the count may pass the written capacity. No exception, the pair stays.
     if (undeclared) {
       exceptions.push({
         type: "SURPLUS",
@@ -912,7 +922,7 @@ export async function stockTakeScanUnit(
       }
     } else {
       await releaseActiveTaskTx(tx, unit.id, "STOCK_TAKE_MOVE");
-      const { overCapacity } = await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: session.locationId, force: true });
+      await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: session.locationId, force: true });
       await applyUnitChangeTx(
         tx,
         unit,
@@ -932,12 +942,7 @@ export async function stockTakeScanUnit(
           ),
         });
       }
-      if (overCapacity) {
-        exceptions.push({
-          type: "CAPACITY_MISMATCH",
-          id: await openExceptionTx(tx, { siteId: batch.siteId, type: "CAPACITY_MISMATCH", unitId: unit.id, batchId: batch.id, locationId: session.locationId, opKey: `${input.opKey}:cap` }, ctx),
-        });
-      }
+      // Same rule: the scan is the address. Passing the written capacity does not open an exception.
     }
     if (unit.originBatchId !== batch.id && !ownerDiffers) {
       const firstInBatch = await tx.$queryRaw<{ n: number }[]>(Prisma.sql`
@@ -977,17 +982,22 @@ export type CloseSessionResult = {
   /** Movements made on this level by other gestures while it was being counted (A03). */
   movementsDuringCount: number;
   exceptionId: string | null;
+  /** Pair labels created during this count and sent to the printer together, in scan order. */
+  labelsQueued: number;
+  /** Created pairs whose label could not be queued (no station or no printer). */
+  labelsSkipped: number;
 };
 
 /**
- * Close the count of a level. Pairs expected here but not scanned are NOT silently removed:
- * a COUNT_MISMATCH discrepancy lists them for an independent second count (A06).
+ * Close the count of a level. A pair already counted on this level and still there is not a mismatch:
+ * reopening the level to add one pair does not ask for the others to be scanned again.
+ * A pair that is here and was never counted on this level stays listed (nothing is removed).
  */
 export async function closeCountSession(db: WarehouseDb, input: { sessionId: string }, ctx: ActorContext): Promise<CloseSessionResult> {
   assertWritesEnabled();
   return withTx(db, async (tx) => {
     const rows = await tx.$queryRaw<any[]>(Prisma.sql`
-      SELECT cs."id", cs."batchId", cs."locationId", cs."round", cs."status", cs."openedAt", l."code" AS "locationCode", l."siteId"
+      SELECT cs."id", cs."batchId", cs."locationId", cs."round", cs."status", cs."openedAt", l."code" AS "locationCode", l."siteId", l."kind" AS "locationKind"
       FROM "WarehouseCountSession" cs JOIN "WarehouseLocation" l ON l."id" = cs."locationId"
       WHERE cs."id" = ${input.sessionId} FOR UPDATE OF cs`);
     const s = rows[0];
@@ -999,17 +1009,60 @@ export async function closeCountSession(db: WarehouseDb, input: { sessionId: str
       SELECT u."id" AS "unitId", u."labelCode" FROM "WarehouseUnit" u
       WHERE u."currentLocationId" = ${s.locationId} AND u."presence" = 'PRESENT'
         AND NOT EXISTS (SELECT 1 FROM "WarehouseCountScan" c WHERE c."sessionId" = ${s.id} AND c."unitId" = u."id")
+        AND NOT EXISTS (
+          SELECT 1 FROM "WarehouseCountScan" prev
+          JOIN "WarehouseCountSession" ps ON ps."id" = prev."sessionId"
+          WHERE prev."unitId" = u."id" AND ps."locationId" = ${s.locationId} AND ps."status" = 'CLOSED' AND ps."id" <> ${s.id})
       ORDER BY u."receivedAt" LIMIT 1000`);
     const during = await tx.$queryRaw<{ n: number }[]>(Prisma.sql`
       SELECT count(*)::int AS n FROM "WarehouseMovement" m
       WHERE m."createdAt" >= ${s.openedAt} AND (m."fromLocationId" = ${s.locationId} OR m."toLocationId" = ${s.locationId})
         AND m."batchId" IS DISTINCT FROM ${s.batchId} AND m."type" NOT IN ('LABEL_PRINT', 'LABEL_REPRINT', 'LABEL_VERIFIED')`);
     let exceptionId: string | null = null;
+    let labelsQueued = 0;
+    let labelsSkipped = 0;
     if (s.status === "OPEN") {
       await tx.$executeRaw(Prisma.sql`
         UPDATE "WarehouseCountSession" SET "status" = 'CLOSED', "closedAt" = now() WHERE "id" = ${s.id}`);
       await tx.$executeRaw(Prisma.sql`
         UPDATE "WarehouseBatch" SET "activeLocationId" = NULL, "updatedAt" = now() WHERE "id" = ${s.batchId} AND "activeLocationId" = ${s.locationId}`);
+      if (s.locationKind === "LEVEL") await markCountedLevelFullTx(tx, s.locationId);
+      const toPrint = await tx.$queryRaw<{ id: string; labelCode: string; createdAt: Date }[]>(Prisma.sql`
+        SELECT u."id", u."labelCode", c."createdAt"
+        FROM "WarehouseCountScan" c
+        JOIN "WarehouseUnit" u ON u."id" = c."unitId"
+        WHERE c."sessionId" = ${s.id} AND c."result" = 'CREATED'
+          AND u."presence" <> 'OUT' AND u."labelPrintCount" = 0
+          AND NOT EXISTS (
+            SELECT 1 FROM "WarehousePrintJob" j
+            WHERE j."objectType" = 'UNIT' AND j."objectId" = u."id" AND j."labelKind" = 'PAIR'
+              AND j."status" IN ('QUEUED', 'CLAIMED', 'SENT', 'UNCERTAIN', 'CONFIRMED'))
+        ORDER BY c."createdAt", c."id"`);
+      for (let i = 0; i < toPrint.length; i += 1) {
+        const u = toPrint[i];
+        const outcome = await enqueuePrintJobTx(
+          tx,
+          {
+            siteId: s.siteId,
+            stationId: ctx.stationId,
+            labelKind: "PAIR",
+            objectType: "UNIT",
+            objectId: u.id,
+            labelCode: u.labelCode,
+            payload: await buildPairLabelPayload(tx, u.id),
+            opKey: `count-close:${s.id}:print:${u.id}`,
+          },
+          ctx
+        );
+        if (outcome.status !== "QUEUED") {
+          labelsSkipped += 1;
+          continue;
+        }
+        // Same transaction shares one clock. Shift each job by a millisecond so the spooler keeps the scan order.
+        const at = new Date(new Date(u.createdAt).getTime() + i);
+        await tx.$executeRaw(Prisma.sql`UPDATE "WarehousePrintJob" SET "createdAt" = ${at} WHERE "id" = ${outcome.jobId}`);
+        labelsQueued += 1;
+      }
       if (notScanned.length > 0) {
         exceptionId = await openExceptionTx(
           tx,
@@ -1036,6 +1089,8 @@ export async function closeCountSession(db: WarehouseDb, input: { sessionId: str
       notScanned,
       movementsDuringCount: during[0].n,
       exceptionId,
+      labelsQueued,
+      labelsSkipped,
     };
   });
 }
@@ -1060,6 +1115,21 @@ export type BatchDetail = {
   /** Stock-take: counted levels (latest round per level) and the level in progress. */
   sessions: { id: string; locationId: string; locationCode: string; locationShortCode: string; round: number; status: string; countedUnits: number; openedAt: string; closedAt: string | null }[];
   openSession: { id: string; locationCode: string; locationShortCode: string; countedUnits: number } | null;
+  /** Every pair created in this batch, including ones already taken out. */
+  pairs: BatchPairRow[];
+};
+
+export type BatchPairRow = {
+  id: string;
+  shortRef: string;
+  itemName: string;
+  itemBrand: string | null;
+  itemSizeLabel: string | null;
+  presence: string;
+  outReason: string | null;
+  locationShortCode: string | null;
+  /** The scan was cancelled. It no longer counts in the batch. */
+  voided: boolean;
 };
 
 export type BatchPace = {
@@ -1113,10 +1183,10 @@ export async function getBatchPace(conn: WarehouseConn, batchId: string): Promis
 
 export async function getBatchDetail(conn: WarehouseConn, batchId: string): Promise<BatchDetail> {
   const batch = await getBatch(conn, batchId);
-  const [lines, totals, sessions, pace] = await Promise.all([
+  const [lines, totals, sessions, pace, pairRows] = await Promise.all([
     listBatchLines(conn, batchId),
     conn.$queryRaw<any[]>(Prisma.sql`
-      SELECT count(*)::int AS "identified",
+      SELECT count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM "WarehouseMovement" m WHERE m."unitId" = u."id" AND m."type" = 'VOID_SCAN'))::int AS "identified",
              count(*) FILTER (WHERE u."presence" = 'PRESENT' AND l."kind" IN ('RECEIVING', 'CART'))::int AS "atTemporary",
              count(*) FILTER (WHERE u."presence" = 'PRESENT' AND l."kind" IN ('LEVEL', 'STORAGE'))::int AS "shelved",
              count(*) FILTER (WHERE u."qcState" = 'QUARANTINE')::int AS "quarantine",
@@ -1130,6 +1200,16 @@ export async function getBatchDetail(conn: WarehouseConn, batchId: string): Prom
       FROM "WarehouseCountSession" cs JOIN "WarehouseLocation" l ON l."id" = cs."locationId"
       WHERE cs."batchId" = ${batchId} ORDER BY cs."openedAt" DESC LIMIT 500`),
     getBatchPace(conn, batchId),
+    conn.$queryRaw<{ id: string; itemName: string; itemBrand: string | null; itemSizeLabel: string | null; presence: string; outReason: string | null; locationShortCode: string | null; voided: boolean }[]>(Prisma.sql`
+      SELECT u."id", i."name" AS "itemName", i."brand" AS "itemBrand", i."sizeLabel" AS "itemSizeLabel",
+             u."presence", u."outReason", l."shortCode" AS "locationShortCode",
+             EXISTS (SELECT 1 FROM "WarehouseMovement" m WHERE m."unitId" = u."id" AND m."type" = 'VOID_SCAN') AS "voided"
+      FROM "WarehouseUnit" u
+      JOIN "WarehouseItem" i ON i."id" = u."itemId"
+      LEFT JOIN "WarehouseLocation" l ON l."id" = u."currentLocationId"
+      WHERE u."originBatchId" = ${batchId}
+      ORDER BY u."receivedAt" DESC
+      LIMIT 500`),
   ]);
   const expected = batch.expectedKnown ? lines.reduce((sum, l) => sum + (l.expectedQty ?? 0), 0) : null;
   const open = sessions.find((s) => s.status === "OPEN") ?? null;
@@ -1140,7 +1220,89 @@ export async function getBatchDetail(conn: WarehouseConn, batchId: string): Prom
     pace,
     sessions: sessions.map((s) => ({ ...s, openedAt: iso(s.openedAt), closedAt: iso(s.closedAt) })),
     openSession: open ? { id: open.id, locationCode: open.locationCode, locationShortCode: open.locationShortCode, countedUnits: open.countedUnits } : null,
+    pairs: pairRows.map((p) => ({ ...p, shortRef: unitShortRef(p.id), voided: Boolean(p.voided) })),
   };
+}
+
+const VOID_SCAN_REASON = "Scan annulé avant clôture du lot";
+
+/**
+ * A box scanned twice (one physical pair) is cancelled while its receiving batch is still open or paused.
+ * The row stays: the printed QR must keep resolving to this record, now out of stock, and it no longer counts
+ * in the batch. Scanning the barcode again creates a new pair. Refused once the batch is closed.
+ */
+export async function voidReceivedScan(
+  db: WarehouseDb,
+  input: { opKey: string; unitId: string; reason?: string | null; expectedVersion?: number | null },
+  ctx: ActorContext
+): Promise<OperationResult<{ unit: UnitSummary; alreadyVoided: boolean }>> {
+  const reason = String(input.reason ?? "").trim() || VOID_SCAN_REASON;
+  if (reason.length < 3) throw invalid("Motif trop court.");
+  return runOperation(db, { opKey: input.opKey, kind: "VOID_SCAN", request: { unitId: input.unitId, reason }, ctx }, async (tx) => {
+    const unit = await lockUnitTx(tx, input.unitId);
+    assertExpectedVersion(unit, input.expectedVersion);
+    if (!unit.originBatchId) throw conflict("UNIT_STATE_CONFLICT", "Cette paire ne vient d'aucun lot de réception : elle ne s'annule pas comme un scan.");
+    const batch = await tx.$queryRaw<{ status: BatchStatus; kind: BatchKind }[]>(Prisma.sql`
+      SELECT "status", "kind" FROM "WarehouseBatch" WHERE "id" = ${unit.originBatchId} FOR SHARE`);
+    if (!batch[0]) throw notFound("Lot");
+    if (batch[0].kind !== "RECEIVING" && batch[0].kind !== "STOCK_TAKE") {
+      throw conflict("UNIT_STATE_CONFLICT", "Seul un scan de réception ou de comptage s'annule ainsi.");
+    }
+    if (batch[0].status !== "OPEN" && batch[0].status !== "PAUSED") {
+      throw conflict("BATCH_NOT_OPEN", "Lot déjà clos : le scan ne s'annule plus. Une vraie sortie passe par « Sortie ».");
+    }
+    const already = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+      SELECT "id" FROM "WarehouseMovement" WHERE "unitId" = ${unit.id} AND "type" = 'VOID_SCAN' LIMIT 1`);
+    if (already[0]) return { unit: await getUnitSummary(tx, unit.id), alreadyVoided: true };
+    if (unit.presence === "IN_TRANSIT") {
+      throw conflict("UNIT_STATE_CONFLICT", "Paire en transit : la réceptionner ou la déclarer manquante avant d'annuler le scan.");
+    }
+    if (unit.outReason && unit.outReason !== "OTHER") {
+      throw conflict("UNIT_STATE_CONFLICT", "Cette paire a une sortie réelle (vente, retrait, retour) : le scan ne s'annule pas.", { outReason: unit.outReason });
+    }
+    const active = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+      SELECT "id" FROM "WarehouseSaleAllocation" WHERE "unitId" = ${unit.id} AND "status" = 'ACTIVE'`);
+    if (active[0]) throw conflict("ALREADY_ALLOCATED", "Paire engagée sur une vente : traiter la réservation avant d'annuler le scan.");
+
+    if (unit.presence !== "OUT") {
+      await releaseActiveTaskTx(tx, unit.id, "VOID_SCAN");
+      if (unit.presence === "PRESENT") await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: null });
+      await applyUnitChangeTx(
+        tx,
+        unit,
+        { presence: "OUT", currentLocationId: null, currentSiteId: unit.currentSiteId, outReason: "OTHER", outAt: new Date(), saleState: "BLOCKED" },
+        { type: "VOID_SCAN", reason, batchId: unit.originBatchId, changes: { voidedScan: true } },
+        ctx,
+        input.opKey
+      );
+    } else {
+      await applyUnitChangeTx(
+        tx,
+        unit,
+        { saleState: "BLOCKED" },
+        { type: "VOID_SCAN", reason, batchId: unit.originBatchId, changes: { voidedScan: true, alreadyOut: true } },
+        ctx,
+        input.opKey
+      );
+    }
+    if (batch[0].kind === "STOCK_TAKE") {
+      // The count of the level no longer includes this pair.
+      await tx.$executeRaw(Prisma.sql`
+        UPDATE "WarehouseCountSession" cs SET "countedUnits" = GREATEST(cs."countedUnits" - 1, 0)
+        WHERE cs."id" IN (SELECT c."sessionId" FROM "WarehouseCountScan" c WHERE c."unitId" = ${unit.id} AND c."result" = 'CREATED')`);
+    }
+    const line = await tx.$queryRaw<{ originLineId: string | null }[]>(Prisma.sql`SELECT "originLineId" FROM "WarehouseUnit" WHERE "id" = ${unit.id}`);
+    if (line[0]?.originLineId) {
+      await tx.$executeRaw(Prisma.sql`
+        UPDATE "WarehouseBatchLine" SET "receivedQty" = GREATEST("receivedQty" - 1, 0), "updatedAt" = now() WHERE "id" = ${line[0].originLineId}`);
+    }
+    await tx.$executeRaw(Prisma.sql`
+      UPDATE "WarehouseException"
+      SET "status" = 'DISMISSED', "resolution" = 'Scan annulé', "resolutionReason" = ${reason.slice(0, 2000)},
+          "resolvedAt" = now(), "updatedAt" = now()
+      WHERE "unitId" = ${unit.id} AND "status" = 'OPEN'`);
+    return { unit: await getUnitSummary(tx, unit.id), alreadyVoided: false };
+  });
 }
 
 /**

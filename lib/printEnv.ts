@@ -66,6 +66,7 @@ export async function printLabelLocally(options: {
   offsetX?: number;
   offsetY?: number;
   fitToPage?: boolean;
+  extraOptions?: Record<string, string>;
 }): Promise<LpJobResult> {
   const printerName = String(
     options.printerName ?? resolveLocalPrinterName()
@@ -133,6 +134,7 @@ export async function printLabelLocally(options: {
       offsetX,
       offsetY,
       fitToPage,
+      extraOptions: options.extraOptions,
     });
   } catch (err: any) {
     return { ok: false, error: err?.message || String(err) };

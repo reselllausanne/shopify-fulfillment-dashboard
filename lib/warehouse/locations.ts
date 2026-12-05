@@ -635,6 +635,65 @@ export async function retireLevels(
   });
 }
 
+/**
+ * Delete a rack and its levels for good. Refused while anything still refers to them
+ * (a pair, a reservation, an open count, a putaway task): those stay in the history.
+ */
+export async function deleteEmptyRack(
+  db: WarehouseDb,
+  input: { siteId: string; sector: string; rowNo: number; rackNo: number }
+): Promise<{ deleted: number }> {
+  assertWritesEnabled();
+  const sector = String(input.sector ?? "").trim().toUpperCase();
+  const { rowNo, rackNo } = input;
+  if (!/^[A-Z0-9]{1,4}$/.test(sector) || !Number.isInteger(rowNo) || !Number.isInteger(rackNo)) {
+    throw invalid("Rack introuvable.");
+  }
+  return withTx(db, async (tx) => {
+    const rows = await tx.$queryRaw<{ id: string; code: string; kind: string; occupiedCount: number; reservedCount: number }[]>(Prisma.sql`
+      SELECT "id", "code", "kind", "occupiedCount", "reservedCount" FROM "WarehouseLocation"
+      WHERE "siteId" = ${input.siteId} AND "sector" = ${sector} AND "rowNo" = ${rowNo} AND "rackNo" = ${rackNo}
+      ORDER BY "id" FOR UPDATE`);
+    if (rows.length === 0) throw notFound("Rack");
+    const busy = rows.filter((r) => r.occupiedCount > 0 || r.reservedCount > 0);
+    if (busy.length > 0) {
+      throw conflict("LOCATION_NOT_USABLE", `Impossible : ${busy.map((r) => r.code).slice(0, 5).join(", ")} contient encore des paires.`);
+    }
+    const ids = rows.map((r) => r.id);
+    const used = await tx.$queryRaw<{ n: number }[]>(Prisma.sql`
+      SELECT count(*)::int AS n FROM (
+        SELECT 1 FROM "WarehouseUnit" WHERE "currentLocationId" IN (${Prisma.join(ids)})
+        UNION ALL SELECT 1 FROM "WarehouseCountSession" WHERE "locationId" IN (${Prisma.join(ids)})
+        UNION ALL SELECT 1 FROM "WarehousePutawayTask" WHERE "fromLocationId" IN (${Prisma.join(ids)}) OR "proposedLocationId" IN (${Prisma.join(ids)})
+      ) u`);
+    if (used[0].n > 0) throw conflict("LOCATION_NOT_USABLE", "Impossible : ce rack a déjà servi (paires, comptage ou rangement).");
+    // Issued location codes are normally permanent; an unused rack never had a label stuck on a box.
+    await tx.$executeRaw(Prisma.sql`ALTER TABLE "WarehouseLocationCode" DISABLE TRIGGER USER`);
+    try {
+      await tx.$executeRaw(Prisma.sql`DELETE FROM "WarehouseLocationCode" WHERE "locationId" IN (${Prisma.join(ids)})`);
+      await tx.$executeRaw(Prisma.sql`DELETE FROM "WarehouseLocation" WHERE "id" IN (${Prisma.join(ids)})`);
+    } finally {
+      await tx.$executeRaw(Prisma.sql`ALTER TABLE "WarehouseLocationCode" ENABLE TRIGGER USER`);
+    }
+    for (const kind of ["ROW", "SECTOR"] as const) {
+      const parents = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+        SELECT p."id" FROM "WarehouseLocation" p
+        WHERE p."siteId" = ${input.siteId} AND p."sector" = ${sector} AND p."kind" = ${kind}
+          AND NOT EXISTS (SELECT 1 FROM "WarehouseLocation" c WHERE c."parentId" = p."id")`);
+      for (const p of parents) {
+        await tx.$executeRaw(Prisma.sql`ALTER TABLE "WarehouseLocationCode" DISABLE TRIGGER USER`);
+        try {
+          await tx.$executeRaw(Prisma.sql`DELETE FROM "WarehouseLocationCode" WHERE "locationId" = ${p.id}`);
+          await tx.$executeRaw(Prisma.sql`DELETE FROM "WarehouseLocation" WHERE "id" = ${p.id}`);
+        } finally {
+          await tx.$executeRaw(Prisma.sql`ALTER TABLE "WarehouseLocationCode" ENABLE TRIGGER USER`);
+        }
+      }
+    }
+    return { deleted: ids.length };
+  });
+}
+
 export type ListLocationsInput = {
   siteId: string;
   kinds?: LocationKind[];

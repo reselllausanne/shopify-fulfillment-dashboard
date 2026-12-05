@@ -25,6 +25,7 @@ export type UnitActionId =
   | "item"
   | "missing"
   | "out"
+  | "void-scan"
   | "relocate"
   | "reprint"
   | "external-ref"
@@ -45,6 +46,13 @@ const META: Record<UnitActionId, Meta> = {
   item: { title: "Corriger la variante", confirm: "Corriger la variante", reason: "required", intro: "La paire garde son identifiant et son étiquette. Les prix en cours sont annulés." },
   missing: { title: "Déclarer introuvable", confirm: "Déclarer introuvable", reason: "required", danger: true, intro: "La paire quitte son emplacement et un écart est ouvert. Elle se retrouve avec « Paire retrouvée »." },
   out: { title: "Sortie de stock", confirm: "Sortir du stock", reason: "required", danger: true, intro: "La paire reste dans l'historique ; elle ne compte plus dans le stock." },
+  "void-scan": {
+    title: "Annuler ce scan",
+    confirm: "Annuler le scan",
+    reason: "optional",
+    danger: true,
+    intro: "Le lot n'est pas clos. Ce scan sort du lot : il ne compte plus. L'étiquette déjà imprimée ne sert plus (son QR dira « sortie »). Rescannez le code-barres de la boîte pour créer la vraie paire.",
+  },
   relocate: { title: "Déplacer la paire", confirm: "Déplacer", reason: "optional" },
   reprint: { title: "Réimprimer l'étiquette", confirm: "Réimprimer", reason: "required", intro: "C'est le MÊME code qui est réimprimé : aucune nouvelle paire n'est créée. L'étiquette devra être rescannée pour être vérifiée." },
   "duplicate-label": {
@@ -184,6 +192,8 @@ export default function UnitActionModal({ action, detail, onClose, onDone }: { a
         return { path: "missing", body: base };
       case "out":
         return { path: "out", body: { ...base, outReason } };
+      case "void-scan":
+        return { path: "void-scan", body: base };
       case "relocate":
         if (!dest) return "Scannez ou choisissez la destination.";
         return { path: "relocate", body: { ...base, toLocationId: dest.id, force: force ? true : undefined, acceptProfileMismatch: acceptProfile ? true : undefined } };

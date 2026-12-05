@@ -94,26 +94,25 @@ d("the depositor sets his own prices", () => {
     const auto = (mode: "UNDERCUT_CHF" | "UNDERCUT_PCT", value: number, floor: number | null) =>
       pricing.applyPartnerPricing(w.db, { opKey: op("pp"), ...base(w, item.id, mode, value), floor }, sys);
 
-    await expect(auto("UNDERCUT_CHF", 1, null)).rejects.toThrow(/minimum/);
-    await auto("UNDERCUT_CHF", 1, 100);
+    await auto("UNDERCUT_CHF", 1, null);
     expect(await pr()).toBe("129.65");
-    await auto("UNDERCUT_PCT", 5, 100);
-    expect(await pr()).toBe("124.10"); // 130.65 x 0.95 = 124.1175, to the nearest 5 centimes
+    await auto("UNDERCUT_PCT", 5, null);
+    expect(await pr()).toBe("124.10"); // 130.65 x 0.95 = 124.1175, to the nearest 5 centimes. Floor is 30 % under (91.45), not reached.
   });
 
-  it("the minimum wins: a rival at CHF 90 never drags the price below 110; a market move is followed once, without noise", async () => {
+  it("auto follows the market and never goes more than 30 % under it; a market move is followed once, without noise", async () => {
     const w = await makeWorld();
     const item = await setup(w, 1);
     const gtin = await gtinOf(w, item.id);
     await offer(w, gtin, 150);
-    await pricing.applyPartnerPricing(w.db, { opKey: op("pp"), ...base(w, item.id, "UNDERCUT_CHF", 1), floor: 110 }, sys);
+    await pricing.applyPartnerPricing(w.db, { opKey: op("pp"), ...base(w, item.id, "UNDERCUT_CHF", 1) }, sys);
     const price = async () => (await pricing.listPartnerPrices(w.db, { partnerId: w.partner.id })).items[0].publicPrice;
     expect(await price()).toBe("149.00");
-    expect((await pricing.listPricingRules(w.db, w.partner.id, [item.id]))[item.id]).toMatchObject({ mode: "UNDERCUT_CHF", amount: "1.00", floor: "110.00" });
+    expect((await pricing.listPricingRules(w.db, w.partner.id, [item.id]))[item.id]).toMatchObject({ mode: "UNDERCUT_CHF", amount: "1.00", floor: "105.00" });
 
-    await offer(w, gtin, 90); // a rival far below
+    await offer(w, gtin, 90); // a rival far below: 1 CHF under is 89, the 30 % floor is 63, so the price follows
     expect(await pricing.refreshAutoPrices(w.db, w.partner.id, { force: true })).toEqual({ changed: 1 });
-    expect(await price()).toBe("110.00");
+    expect(await price()).toBe("89.00");
     expect(await pricing.refreshAutoPrices(w.db, w.partner.id, { force: true })).toEqual({ changed: 0 }); // already there: nothing rewritten
 
     await pricing.applyPartnerPricing(w.db, { opKey: op("pp"), ...base(w, item.id, "FIXED", 140) }, sys);

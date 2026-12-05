@@ -5,7 +5,7 @@ import type { BatchRow } from "@/lib/warehouse/batches";
 import { BATCH_FLOW_LABELS, BATCH_KIND_LABELS, BATCH_STATUS, fmtDateTime, ownerLabel } from "../_lib/format";
 import { Chip, EmptyState, Td, Th, rowCls, tableCls, theadCls } from "./ui";
 
-export function BatchTable({ batches, emptyLabel }: { batches: BatchRow[]; emptyLabel: string }) {
+export function BatchTable({ batches, emptyLabel, history = false }: { batches: BatchRow[]; emptyLabel: string; history?: boolean }) {
   if (batches.length === 0) return <EmptyState title={emptyLabel} />;
   return (
     <div className="overflow-x-auto">
@@ -19,7 +19,7 @@ export function BatchTable({ batches, emptyLabel }: { batches: BatchRow[]; empty
             <Th className="text-right">À ranger</Th>
             <Th className="text-right">Écarts</Th>
             <Th>Statut</Th>
-            <Th>Créé le</Th>
+            <Th>{history ? "Figé le" : "Créé le"}</Th>
             <Th />
           </tr>
         </thead>
@@ -47,7 +47,7 @@ export function BatchTable({ batches, emptyLabel }: { batches: BatchRow[]; empty
                   <Chip tone={st.tone}>{st.label}</Chip>
                   {b.activeLocationCode ? <div className="mt-1 font-mono text-xs text-slate-500">Niveau en cours : {b.activeLocationCode}</div> : null}
                 </Td>
-                <Td className="whitespace-nowrap text-xs text-slate-500 dark:text-slate-400">{fmtDateTime(b.createdAt)}</Td>
+                <Td className="whitespace-nowrap text-xs text-slate-500 dark:text-slate-400">{fmtDateTime(history ? b.closedAt ?? b.createdAt : b.createdAt)}</Td>
                 <Td className="text-right">
                   <Link
                     href={`/warehouse/receiving/${b.id}`}
@@ -58,7 +58,7 @@ export function BatchTable({ batches, emptyLabel }: { batches: BatchRow[]; empty
                         : "border border-slate-300 text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-200 dark:hover:bg-slate-800")
                     }
                   >
-                    {live ? "Reprendre" : "Ouvrir"}
+                    {live ? "Reprendre" : "Consulter"}
                   </Link>
                 </Td>
               </tr>

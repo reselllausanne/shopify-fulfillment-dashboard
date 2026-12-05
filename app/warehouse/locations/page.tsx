@@ -849,6 +849,7 @@ function LocationsInner() {
   const [tool, setTool] = useState<Tool>(null);
   const [flash, setFlash] = useState<Flash>(null);
   const [printBusy, setPrintBusy] = useState(false);
+  const [deletingRack, setDeletingRack] = useState<number | null>(null);
   const [showRetired, setShowRetired] = useState(false);
   const [retireOpen, setRetireOpen] = useState(false);
   const [capacityOpen, setCapacityOpen] = useState(false);
@@ -958,6 +959,22 @@ function LocationsInner() {
     if (!q) return rackGroups;
     return rackGroups.filter((g) => g.levels.some((l) => l.shortCode.toUpperCase().includes(q) || l.code.toUpperCase().includes(q)));
   }, [rackGroups, query]);
+  const removeRack = async (rackNo: number) => {
+    if (!row || !siteId) return;
+    setDeletingRack(rackNo);
+    try {
+      await whPost("locations/delete-rack", { siteId, sector: row.sector, rowNo: row.rowNo, rackNo });
+      setFlash({ tone: "green", text: `Rack ${row.sector}-${pad2(row.rowNo)}-${pad2(rackNo)} supprimé.` });
+      setSelected(new Set());
+      await loadLevels(row, null);
+      structure.reload();
+    } catch (err) {
+      setFlash({ tone: "red", text: errorMessage(err) });
+    } finally {
+      setDeletingRack(null);
+    }
+  };
+
   const toggleRack = (ids: string[], on: boolean) => {
     const next = new Set(selected);
     for (const id of ids) {
@@ -1259,11 +1276,24 @@ function LocationsInner() {
                               );
                             })}
                           </div>
-                          <div className="ml-auto self-center text-right sm:order-last text-xs leading-tight text-slate-500 dark:text-slate-400">
-                            <div className="text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                              {occ} / {cap}
+                          <div className="ml-auto flex items-center gap-3 self-center text-right sm:order-last">
+                            {isAdmin && occ + res === 0 && group.rackNo !== null && row ? (
+                              <Btn
+                                size="sm"
+                                variant="danger"
+                                busy={deletingRack === group.rackNo}
+                                disabled={readOnly}
+                                onClick={() => void removeRack(group.rackNo as number)}
+                              >
+                                Supprimer
+                              </Btn>
+                            ) : null}
+                            <div className="text-xs leading-tight text-slate-500 dark:text-slate-400">
+                              <div className="text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                                {occ} / {cap}
+                              </div>
+                              <div>{res > 0 ? `${res} réservée(s)` : "capacité"}</div>
                             </div>
-                            <div>{res > 0 ? `${res} réservée(s)` : "capacité"}</div>
                           </div>
                         </li>
                       );

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import type { OperatorRow } from "@/lib/warehouse/operators";
 import type { PrintJobRow, PrintOutcome, PrinterRow, StationRow } from "@/lib/warehouse/printing";
 import { listQzPrinters } from "@/app/lib/printStationClient";
 import { QZ_TRAY_DOWNLOAD_URL } from "@/lib/printStation";
@@ -313,6 +314,113 @@ function PrinterModal({ open, printer, siteId, withStation, onClose, onSaved }: 
 
 // ───────────── page ─────────────
 
+function OperatorModal({
+  open,
+  operator,
+  onClose,
+  onSaved,
+}: {
+  open: boolean;
+  operator: OperatorRow | null;
+  onClose: () => void;
+  onSaved: (message: string) => void;
+}) {
+  const [name, setName] = useState("");
+  const [code, setCode] = useState("");
+  const [pin, setPin] = useState("");
+  const [clearPin, setClearPin] = useState(false);
+  const [active, setActive] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setName(operator?.name ?? "");
+    setCode(operator?.code ?? "");
+    setPin("");
+    setClearPin(false);
+    setActive(operator?.active ?? true);
+    setError(null);
+  }, [open, operator]);
+
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    const trimmed = name.trim();
+    if (trimmed.length < 2) {
+      setError("Nom : au moins 2 caractères.");
+      setBusy(false);
+      return;
+    }
+    if (pin && !/^[0-9]{4,8}$/.test(pin)) {
+      setError("PIN : 4 à 8 chiffres, ou vide.");
+      setBusy(false);
+      return;
+    }
+    try {
+      if (operator) {
+        const patch: { name: string; active: boolean; pin?: string | null } = { name: trimmed, active };
+        if (clearPin) patch.pin = null;
+        else if (pin) patch.pin = pin;
+        await whPatch(`operators/${operator.id}`, patch);
+        onSaved(`${trimmed} enregistré.`);
+      } else {
+        await whPost("operators", { name: trimmed, code: code.trim() || undefined, pin: pin || null });
+        onSaved(`${trimmed} peut s'identifier.`);
+      }
+      onClose();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={operator ? `Modifier ${operator.name}` : "Ajouter une personne"}
+      footer={
+        <>
+          <Btn onClick={onClose}>Annuler</Btn>
+          <Btn variant="primary" busy={busy} onClick={() => void save()}>
+            Enregistrer
+          </Btn>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <p className="text-sm text-slate-600 dark:text-slate-300">
+          Avant de scanner, la personne choisit son nom en haut à droite. Chaque réception et chaque rangement est écrit à ce nom sur la fiche de la paire.
+        </p>
+        <Field label="Nom">
+          <input autoFocus value={name} onChange={(e) => setName(e.target.value)} className={inputCls} placeholder="ex. Théo" />
+        </Field>
+        <Field label="Code court (facultatif)" hint="2 à 12 lettres ou chiffres. Vide : pris sur le nom.">
+          <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} disabled={Boolean(operator)} className={inputCls + " font-mono uppercase"} placeholder="THEO" />
+        </Field>
+        <Field label={operator ? "Nouveau PIN (facultatif)" : "PIN (facultatif)"} hint={operator ? "4 à 8 chiffres. Vide : le PIN actuel ne change pas." : "4 à 8 chiffres. Utile si le poste est partagé. Vide : pas de PIN."}>
+          <input value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 8))} inputMode="numeric" autoComplete="off" type="password" disabled={clearPin} className={inputCls + " w-40"} />
+        </Field>
+        {operator?.hasPin ? (
+          <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
+            <input type="checkbox" checked={clearPin} onChange={(e) => setClearPin(e.target.checked)} />
+            Retirer le PIN
+          </label>
+        ) : null}
+        {operator ? (
+          <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
+            <input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} />
+            Actif (peut s'identifier)
+          </label>
+        ) : null}
+        {error ? <Notice tone="red">{error}</Notice> : null}
+      </div>
+    </Modal>
+  );
+}
+
 export default function StationsPage() {
   const wh = useWarehouse();
   const { siteId, isAdmin, readOnly } = wh;
@@ -325,8 +433,10 @@ export default function StationsPage() {
   const [reroute, setReroute] = useState<{ job: PrintJobRow; printerId: string } | null>(null);
   const [tab, setTab] = useState<QueueTab>("queued");
   const [reconcileReport, setReconcileReport] = useState<{ entries: number; alreadyKnown: number; restored: number; conflicts: { code: string; reason: string }[] } | null>(null);
+  const [operatorModal, setOperatorModal] = useState<OperatorRow | null | "new">(null);
 
   const data = useLoad<StationsData>(() => whGet<StationsData>("stations", { siteId }), [siteId], { enabled: Boolean(siteId), intervalMs: 30_000 });
+  const people = useLoad<OperatorRow[]>(() => whGet<OperatorRow[]>("operators", { all: "1" }), [siteId], { enabled: Boolean(siteId) });
   const jobs = useLoad<PrintJobRow[]>(() => whGet<PrintJobRow[]>("print-jobs", { siteId, limit: 500 }), [siteId], { enabled: Boolean(siteId), intervalMs: 10_000 });
 
   const printers = data.data?.printers ?? [];
@@ -446,6 +556,46 @@ export default function StationsPage() {
       />
       {flash ? <Notice tone={flash.tone}>{flash.text}</Notice> : null}
       <ErrorNote error={data.error} onRetry={() => void data.reload()} />
+
+      <Card
+        title="Personnes qui scannent"
+        subtitle="Avant de scanner, chacun choisit son nom en haut à droite. La fiche de la paire dit qui a reçu et qui a rangé."
+        actions={
+          isAdmin ? (
+            <Btn size="sm" variant="primary" disabled={readOnly} onClick={() => setOperatorModal("new")}>
+              Ajouter une personne
+            </Btn>
+          ) : undefined
+        }
+      >
+        {people.loading && !people.data ? (
+          <Loading />
+        ) : people.error ? (
+          <ErrorNote error={people.error} onRetry={() => void people.reload()} />
+        ) : (people.data ?? []).length === 0 ? (
+          <EmptyState title="Personne pour l'instant">Sans personne active, les gestes ne portent pas de nom.</EmptyState>
+        ) : (
+          <ul className="-mx-4 divide-y divide-slate-100 dark:divide-slate-800">
+            {(people.data ?? []).map((op) => (
+              <li key={op.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-slate-900 dark:text-slate-100">{op.name}</span>
+                    <span className="font-mono text-xs text-slate-500">{op.code}</span>
+                    <Chip tone={op.active ? "green" : "slate"}>{op.active ? "Actif" : "Inactif"}</Chip>
+                    <Chip tone={op.hasPin ? "blue" : "slate"}>{op.hasPin ? "PIN" : "Sans PIN"}</Chip>
+                  </div>
+                </div>
+                {isAdmin ? (
+                  <Btn size="sm" disabled={readOnly} onClick={() => setOperatorModal(op)}>
+                    Modifier
+                  </Btn>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
 
       {wh.station && !wh.stationValid ? (
         <Notice tone="red">
@@ -1077,6 +1227,18 @@ export default function StationsPage() {
           </Field>
         ) : null}
       </Modal>
+
+      <OperatorModal
+        open={operatorModal !== null}
+        operator={operatorModal && operatorModal !== "new" ? operatorModal : null}
+        onClose={() => setOperatorModal(null)}
+        onSaved={(message) => {
+          setOperatorModal(null);
+          setFlash({ tone: "green", text: message });
+          void people.reload();
+          void wh.reloadConfig();
+        }}
+      />
     </div>
   );
 }

@@ -111,7 +111,8 @@ Colonnes : **A** = réservé à l'administration ; **O** = geste physique (opér
 | POST | `units/:id/qc` · `sale` · `condition` · `owner` · `item` · `missing` · `out` · `relocate` · `reprint` · `confirm-label` · `external-ref` | O | `{ opKey, expectedVersion?, reason?, note?, … }` | `{ unit, opKey, replayed }` |
 | GET/POST | `batches` | O (POST) | `CreateBatchInput` | `BatchRow` |
 | GET | `batches/:id` | | | `BatchDetail` (`totals`, `lines`, `sessions`, `openSession`) |
-| POST | `batches/:id/lines` · `status` · `close` | O | `{ lines[] }` · `{ action: PAUSE\|RESUME\|CANCEL }` · `{ reason? }` | |
+| POST | `batches/:id/lines` · `status` · `close` | O | `{ lines[] }` · `{ action: PAUSE\|RESUME\|CANCEL }` · `{ reason? }` | `CANCEL` ignore les scans annulés (W-54) |
+| POST | `units/:id/void-scan` | O | `{ opKey, reason? }` | annule un scan de réception tant que le lot est ouvert ou en pause. `{ unit, alreadyVoided }` |
 | POST | `batches/:id/receive` | O | `{ opKey, itemId, lineId?, locationId?, condition?, boxCondition?, hold?, print? }` | `{ unit, print, taskId, line, exception }` |
 | POST | `batches/:id/sessions` | O | `{ locationId, takeOver? }` | `{ session, resumed }` ; 409 `SESSION_CONFLICT` avec `details.takeOver` si le comptage est tenu par un autre poste ; après reprise, les scans de l'ancien poste reçoivent 409 `details.takenOver` |
 | GET | `sessions/:id` | | | `CountSessionView` |

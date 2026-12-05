@@ -15,6 +15,8 @@ export WAREHOUSE_LABEL_JOURNAL_DIR="${WAREHOUSE_LABEL_JOURNAL_DIR:-$HOME/.cache/
 # This server runs on the Mac the label printer is plugged into: it may hand label PDFs to its CUPS queues
 # (printers of adapter CUPS_LOCAL), exactly like the packing-station auto-print. Never set this on a VPS.
 export LOCAL_STATION=1
+export PORT="$PORT"
+export BARCODES_GG_ORIGIN="http://localhost:${PORT}"
 # Market price reference ("Mes prix" screen): the supplier offers (StockX and others) are in the MAIN database, not in
 # this local one. It is read from there READ ONLY (lib/warehouseMarketSource.ts: one SELECT on SupplierVariant, a
 # session that refuses writes). WAREHOUSE_MARKET_DATABASE_URL overrides it, "none" disables it.
@@ -30,7 +32,7 @@ fi
 # main checkout's .env (override with WAREHOUSE_CATALOG_ENV_FILE, "none" to disable). Nothing else from that file
 # reaches this server (never its database, passwords, mail, carrier, SFTP or marketplace keys) and nothing is copied
 # into the repo.
-CATALOG_KEYS="BARCODES_GG_API_KEY KICKDB_API_KEY KICKDB_API_BASE_URL KICKDB_API_KEY_HEADER KICKDB_API_KEY_PREFIX SERPAPI_KEY SHOP_NAME_SHOPIFY API_VERSION_SHOPIFY ACCESS_TOKEN_SHOPIFY SHOPIFY_ADMIN_ACCESS_TOKEN"
+CATALOG_KEYS="BARCODES_GG_API_KEY KICKDB_API_KEY KICKDB_API_BASE_URL KICKDB_API_KEY_HEADER KICKDB_API_KEY_PREFIX SERPAPI_KEY SHOP_NAME_SHOPIFY API_VERSION_SHOPIFY ACCESS_TOKEN_SHOPIFY SHOPIFY_ADMIN_ACCESS_TOKEN GOOGLE_ADS_CLIENT_ID GOOGLE_ADS_CLIENT_SECRET"
 MAIN_ENV="$(cd "$(git rev-parse --git-common-dir)/.." && pwd)/.env"
 CATALOG_ENV_FILE="${WAREHOUSE_CATALOG_ENV_FILE:-$MAIN_ENV}"
 if [ "$CATALOG_ENV_FILE" != "none" ] && [ -r "$CATALOG_ENV_FILE" ]; then

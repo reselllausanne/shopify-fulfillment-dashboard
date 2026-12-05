@@ -284,6 +284,8 @@ export type UnitDetail = {
   allocations: { id: string; channel: string; orderRef: string; status: string; createdAt: string }[];
   openExceptions: { id: string; type: string; createdAt: string }[];
   printJobs: { id: string; status: string; isReprint: boolean; reason: string | null; stationCode: string | null; printerName: string | null; createdAt: string; lastError: string | null }[];
+  /** The receiving batch is still open: this scan can be cancelled (a double scan of the same box). */
+  scanVoidable: boolean;
 };
 
 /** Full staff view of one pair. Read-only: opening an old pair never puts it back in stock. */
@@ -348,7 +350,20 @@ export async function getUnitDetail(conn: WarehouseConn, unitId: string): Promis
     allocations: dates(allocations, ["createdAt"]) as UnitDetail["allocations"],
     openExceptions: dates(exceptions, ["createdAt"]) as UnitDetail["openExceptions"],
     printJobs: dates(printJobs, ["createdAt"]) as UnitDetail["printJobs"],
+    scanVoidable: await scanVoidable(conn, unitId),
   };
+}
+
+/** True while the pair's receiving batch is still open and the scan has not already been cancelled. */
+async function scanVoidable(conn: WarehouseConn, unitId: string): Promise<boolean> {
+  const rows = await conn.$queryRaw<{ ok: boolean }[]>(Prisma.sql`
+    SELECT true AS ok FROM "WarehouseUnit" u
+    JOIN "WarehouseBatch" b ON b."id" = u."originBatchId"
+    WHERE u."id" = ${unitId} AND b."kind" IN ('RECEIVING', 'STOCK_TAKE') AND b."status" IN ('OPEN', 'PAUSED')
+      AND u."presence" <> 'IN_TRANSIT' AND (u."outReason" IS NULL OR u."outReason" = 'OTHER')
+      AND NOT EXISTS (SELECT 1 FROM "WarehouseSaleAllocation" a WHERE a."unitId" = u."id" AND a."status" = 'ACTIVE')
+      AND NOT EXISTS (SELECT 1 FROM "WarehouseMovement" m WHERE m."unitId" = u."id" AND m."type" = 'VOID_SCAN')`);
+  return Boolean(rows[0]?.ok);
 }
 
 // ───────────────────────────── Scan resolution (read-only) ─────────────────────────────

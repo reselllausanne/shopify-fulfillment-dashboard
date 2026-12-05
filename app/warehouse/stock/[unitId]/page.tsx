@@ -182,7 +182,8 @@ export default function UnitDetailPage() {
           {actionBtn("confirm-item", "Confirmer l'article", { show: isAdmin && u.itemStatus === "PROVISIONAL", variant: "primary" })}
           {actionBtn("duplicate-label", "Étiquette en double", { show: !out })}
           {actionBtn("missing", "Déclarer introuvable", { show: present, variant: "danger" })}
-          {actionBtn("out", "Sortie", { show: isAdmin && !out, variant: "danger" })}
+          {actionBtn("void-scan", "Annuler ce scan", { show: d.scanVoidable, variant: "danger" })}
+          {actionBtn("out", "Sortie", { show: isAdmin && !out && !d.scanVoidable, variant: "danger" })}
         </div>
       </Card>
 
