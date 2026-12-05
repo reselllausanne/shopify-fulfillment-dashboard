@@ -22,7 +22,8 @@ Graphiti (MCP `graphiti`, group_id `resell-lausanne`) relie les chats. Setup : [
 3. **Fin ou pause :** `add_memory` nommé `REPRISE <sujet>` : branche, fait, reste à faire, blocage (10 lignes max).
 4. **Décision confirmée par l'utilisateur :** aussi dans `docs/jarvis/memory/decisions.md`. En cas de conflit, git gagne ; le signaler.
 5. **Jamais :** secrets, données clients, commandes, stock, logs bruts.
-6. **Graphiti injoignable :** le dire et continuer avec git.
+6. **Sans MCP (Cursor Cloud) :** `python3 docs/graphiti/memory.py search "<sujet>"`, `notes`, `add "REPRISE <sujet>" "<texte>"` (secrets Cloud : `GRAPHITI_SSH_KEY`, `SSH_HOST`).
+7. **Graphiti injoignable :** le dire et continuer avec git.
 
 ## GitHub source of truth (mandatory)
 

@@ -53,3 +53,8 @@ Endpoint vérifié : `/mcp` (sans slash : `/mcp/` renvoie 307). Tunnel persistan
 - Pas d'auth sur le serveur MCP : jamais exposé hors tunnel.
 - Mettre à jour l'image : `docker compose pull && docker compose --profile llm up -d` (pas de deploy `/opt/resell`).
 - Sauvegarde : volume `neo4j_data` (à inclure dans le backup VPS).
+
+## Installation et hooks
+
+- Sur chaque Mac : `python3 docs/graphiti/install.py` (tunnel, MCP, hooks Claude Code et Cursor, mode concis).
+- Cursor Cloud : secrets `GRAPHITI_SSH_KEY` (clé limitée au tunnel) et `SSH_HOST`. Hooks du dépôt : `.cursor/hooks.json`.
