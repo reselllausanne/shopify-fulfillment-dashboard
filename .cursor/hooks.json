@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "command": "python3 docs/graphiti/memory.py hook cursor-start --repo",
+        "timeout": 30
+      }
+    ],
+    "afterFileEdit": [
+      {
+        "command": "python3 docs/graphiti/memory.py hook cursor-edit --repo",
+        "timeout": 30
+      }
+    ],
+    "afterMCPExecution": [
+      {
+        "command": "python3 docs/graphiti/memory.py hook cursor-mcp --repo",
+        "timeout": 30
+      }
+    ],
+    "stop": [
+      {
+        "command": "python3 docs/graphiti/memory.py hook cursor-stop --repo",
+        "timeout": 30
+      }
+    ]
+  }
+}
