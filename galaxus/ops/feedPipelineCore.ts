@@ -68,11 +68,12 @@ const STALE_FEED_RUN_MS = 90 * 60 * 1000;
 /** Master+specs export/upload can run long on large catalogs; do not reap mid-flight. */
 const STALE_MASTER_SPECS_RUN_MS = 3 * 60 * 60 * 1000;
 /**
- * Stock/price usually finish in minutes. Was 4h — zombie runs then blocked the worker
- * for a whole nightly window (stock stayed PENDING, cron aborted before master).
- * Healthy pushes finish well under 90m; anything longer is a dead run.
+ * Stock/price usually take 10-15 min but heavy runs reach 2-4h on this catalog. A 90m
+ * reaper marked those live runs failed and started a second export on top of them,
+ * slowing both. Runs killed by a restart are closed by recoverFeedRunsAfterExecutorRestart,
+ * so this window only has to catch a run hung inside a living process.
  */
-const STALE_STOCK_PRICE_RUN_MS = 90 * 60 * 1000;
+const STALE_STOCK_PRICE_RUN_MS = 5 * 60 * 60 * 1000;
 
 /** Triggers that may upload even when GALAXUS_FEED_UPLOADS_MANUAL_ONLY is on. */
 function feedTriggerAllowsUpload(triggerSource?: FeedTriggerSource): boolean {
