@@ -3700,6 +3700,8 @@ model WarehouseSite {
 
 /// Address inside a site. Structural nodes (SECTOR/ROW/RACK) do not hold units.
 model WarehouseLocation {
+  /// W-54: SHOES (general) | POKEMON | GOODS.
+  productFamily String    @default("SHOES")
   id            String    @id @default(uuid())
   siteId        String
   parentId      String?
@@ -3764,6 +3766,8 @@ model WarehouseLocationCode {
 /// Stable warehouse-side snapshot of a catalog variant (model + size). Catalog rows
 /// (SupplierVariant / KickDBVariant) are volatile feed caches, so they are soft refs here.
 model WarehouseItem {
+  /// W-54: family corrected by hand; NULL = read from brand / name.
+  productFamily String?
   id                String   @id @default(uuid())
   /// Primary GTIN as text (leading zeros preserved). NULL for provisional items.
   gtin              String?

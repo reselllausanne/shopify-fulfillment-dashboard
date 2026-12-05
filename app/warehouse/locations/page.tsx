@@ -6,6 +6,7 @@ import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { BOX_PROFILE_LABEL, LEVEL_BADGE, LEVEL_PROFILES } from "@/lib/warehouse/boxProfiles";
 import type { PutawayIssue } from "@/lib/warehouse/heal";
 import type { CounterDrift, SiteStructure } from "@/lib/warehouse/locations";
+import { FAMILY_LABEL, PRODUCT_FAMILIES, familyLabel, type ProductFamily } from "@/lib/warehouse/productFamily";
 import type { PrintOutcome } from "@/lib/warehouse/printing";
 import type { LocationSummary, UnitSummary } from "@/lib/warehouse/types";
 import { errorMessage, newOpKey, whGet, whPatch, whPost, whUrl } from "../_lib/api";
@@ -341,7 +342,7 @@ function LocationDrawer({ id, onClose, onChanged }: { id: string | null; onClose
 
 function GenerateModal({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
   const { siteId, site } = useWarehouse();
-  const [f, setF] = useState({ sector: "A", rowFrom: "1", rowTo: "1", racksPerRow: "4", levelsPerRack: "5", capacityPerLevel: "12", serpentine: true });
+  const [f, setF] = useState({ sector: "A", rowFrom: "1", rowTo: "1", racksPerRow: "4", levelsPerRack: "5", capacityPerLevel: "12", serpentine: true, productFamily: "SHOES" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<{ created: number; skipped: number; levelCodes: string[]; retiredSkipped: number } | null>(null);
@@ -376,7 +377,7 @@ function GenerateModal({ open, onClose, onDone }: { open: boolean; onClose: () =
     try {
       const r = await whPost<{ created: number; skipped: number; levelCodes: string[]; retiredSkipped: number }>(
         "locations/generate",
-        { siteId, sector, rowFrom, rowTo, racksPerRow: racks, levelsPerRack: levels, capacityPerLevel: cap, serpentine: f.serpentine },
+        { siteId, sector, rowFrom, rowTo, racksPerRow: racks, levelsPerRack: levels, capacityPerLevel: cap, serpentine: f.serpentine, productFamily: f.productFamily },
         { timeoutMs: 180_000 }
       );
       setResult(r);
@@ -439,6 +440,13 @@ function GenerateModal({ open, onClose, onDone }: { open: boolean; onClose: () =
             {num("racksPerRow", "Racks par rangée")}
             {num("levelsPerRack", "Niveaux par rack")}
             {num("capacityPerLevel", "Paires par niveau")}
+            <Field label="Type de rack">
+              <select value={f.productFamily} onChange={(e) => setF({ ...f, productFamily: e.target.value })} className={inputCls}>
+                {PRODUCT_FAMILIES.map((v) => (
+                  <option key={v} value={v}>{FAMILY_LABEL[v]}</option>
+                ))}
+              </select>
+            </Field>
           </div>
           <label className="flex min-h-[44px] items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
             <input type="checkbox" className="h-5 w-5" checked={f.serpentine} onChange={(e) => setF({ ...f, serpentine: e.target.checked })} />
@@ -835,6 +843,44 @@ function FormatModal({ open, levels, onClose, onDone }: { open: boolean; levels:
 
 // ───────────── page ─────────────
 
+function FamilyModal({ open, levels, onClose, onDone }: { open: boolean; levels: LocationSummary[]; onClose: () => void; onDone: (n: number, family: ProductFamily) => void }) {
+  const [value, setValue] = useState<ProductFamily>("SHOES");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const occupied = levels.reduce((n, l) => n + l.occupiedCount, 0);
+  const apply = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await whPost<{ updated: number }>("locations/family", { ids: levels.map((l) => l.id), productFamily: value });
+      onDone(r.updated, value);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal open={open} onClose={onClose} title={`Type de rack : ${plural(levels.length, "niveau", "niveaux")}`}>
+      <div className="space-y-3">
+        <Field label="Réservé à" hint="Seuls les articles de ce type seront rangés sur ces niveaux, et ils n'iront pas ailleurs.">
+          <select value={value} onChange={(e) => setValue(e.target.value as ProductFamily)} className={inputCls}>
+            {PRODUCT_FAMILIES.map((f) => (
+              <option key={f} value={f}>{FAMILY_LABEL[f]}</option>
+            ))}
+          </select>
+        </Field>
+        {occupied > 0 ? <Notice tone="amber">{plural(occupied, "article déjà posé", "articles déjà posés")} sur ces niveaux : rien ne bouge, à déplacer à la main si besoin.</Notice> : null}
+        {error ? <Notice tone="red">{error}</Notice> : null}
+        <div className="flex justify-end gap-2">
+          <Btn variant="ghost" onClick={onClose}>Annuler</Btn>
+          <Btn variant="primary" busy={busy} disabled={levels.length === 0} onClick={() => void apply()}>Enregistrer</Btn>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 function LocationsInner() {
   const router = useRouter();
   const params = useSearchParams();
@@ -850,7 +896,7 @@ function LocationsInner() {
   const [flash, setFlash] = useState<Flash>(null);
   const [printBusy, setPrintBusy] = useState(false);
   const [deletingRack, setDeletingRack] = useState<number | null>(null);
-  const [showRetired, setShowRetired] = useState(false);
+  const [familyOpen, setFamilyOpen] = useState(false);
   const [retireOpen, setRetireOpen] = useState(false);
   const [capacityOpen, setCapacityOpen] = useState(false);
   const [formatOpen, setFormatOpen] = useState(false);
@@ -874,7 +920,7 @@ function LocationsInner() {
       if (!siteId) return;
       setLevelsLoading(true);
       try {
-        const res = await whGet<{ items: LocationSummary[]; nextCursor: string | null }>("locations", { siteId, kinds: "LEVEL", sector: key.sector, rowNo: key.rowNo, hideRetired: showRetired ? undefined : true, limit: 200, cursor });
+        const res = await whGet<{ items: LocationSummary[]; nextCursor: string | null }>("locations", { siteId, kinds: "LEVEL", sector: key.sector, rowNo: key.rowNo, hideRetired: true, limit: 200, cursor });
         setLevels((prev) => (cursor ? [...prev, ...res.items] : res.items));
         setLevelsCursor(res.nextCursor);
         setLevelsError(null);
@@ -884,13 +930,8 @@ function LocationsInner() {
         setLevelsLoading(false);
       }
     },
-    [siteId, showRetired]
+    [siteId]
   );
-
-  useEffect(() => {
-    if (row) void loadLevels(row, null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showRetired]);
 
   const openRow = (key: RowKey) => {
     setRow(key);
@@ -1138,17 +1179,17 @@ function LocationsInner() {
                         Format de boîte…
                       </Btn>
                     ) : null}
+                    {isAdmin ? (
+                      <Btn size="sm" disabled={readOnly} onClick={() => setFamilyOpen(true)}>
+                        Type de rack…
+                      </Btn>
+                    ) : null}
                     {isAdmin && retirable.length > 0 ? (
                       <Btn size="sm" variant="ghost" disabled={readOnly} onClick={() => setRetireOpen(true)}>
                         Retirer ({retirable.length})
                       </Btn>
                     ) : null}
                   </>
-                ) : row ? (
-                  <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-                    <input type="checkbox" className="h-4 w-4" checked={showRetired} onChange={(e) => setShowRetired(e.target.checked)} />
-                    Afficher les niveaux retirés
-                  </label>
                 ) : undefined
               }
               flush
@@ -1209,6 +1250,9 @@ function LocationsInner() {
                             <div className="leading-tight">
                               <div className="font-mono text-base font-bold text-slate-900 dark:text-slate-100">{rackShort}</div>
                               <div className="text-xs text-slate-500 dark:text-slate-400">Rack {group.rackNo ?? "—"}</div>
+                              {[...new Set(live.map((l) => l.productFamily))].filter((f) => f !== "SHOES").map((f) => (
+                                <div key={f} className="text-xs font-bold text-sky-700 dark:text-sky-300">{familyLabel(f)}</div>
+                              ))}
                             </div>
                           </div>
                           <div className="order-last grid w-full grid-cols-[repeat(auto-fill,minmax(4.5rem,1fr))] gap-2 sm:order-none sm:w-auto sm:min-w-0 sm:flex-1 sm:grid-cols-[repeat(auto-fill,minmax(4.5rem,5.25rem))]">
@@ -1233,6 +1277,11 @@ function LocationsInner() {
                                       />
                                       {l.levelNo ?? "?"}
                                     </label>
+                                    {l.productFamily !== "SHOES" ? (
+                                      <Chip tone="amber" title={`Réservé à : ${familyLabel(l.productFamily)}`} className="!px-1 !py-0 !text-[10px]">
+                                        {l.productFamily === "POKEMON" ? "Poké" : "Jeux"}
+                                      </Chip>
+                                    ) : null}
                                     {LEVEL_BADGE[l.sizeProfile] ? (
                                       <Chip tone={boxTone(l.sizeProfile)} title={`Accepte : ${BOX_PROFILE_LABEL[l.sizeProfile]}`} className="!px-1 !py-0 !text-[10px]">
                                         {LEVEL_BADGE[l.sizeProfile]}
@@ -1343,6 +1392,17 @@ function LocationsInner() {
           setCapacityOpen(false);
           setFlash({ tone: "green", text: `Capacité ${cap === null ? "illimitée" : cap} appliquée à ${plural(n, "niveau", "niveaux")}.` });
           refresh();
+        }}
+      />
+      <FamilyModal
+        open={familyOpen}
+        levels={selectedLevels.filter((l) => l.status !== "RETIRED")}
+        onClose={() => setFamilyOpen(false)}
+        onDone={(n, family) => {
+          setFamilyOpen(false);
+          setSelected(new Set());
+          setFlash({ tone: "green", text: `${plural(n, "niveau", "niveaux")} : type « ${FAMILY_LABEL[family]} ».` });
+          if (row) void loadLevels(row, null);
         }}
       />
       <FormatModal

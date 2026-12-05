@@ -1,3 +1,5 @@
+import { dedicatedFamilies, effectiveFamily } from "./familyFilter";
+import { familyLabel, type FamilyFacts } from "./productFamily";
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import {
@@ -325,57 +327,71 @@ export type PutawayBacklog = {
 
 /**
  * Pure: build the message of one format (kept next to its figures so the screens never reword it).
- * W-53: the format never blocks, so the only thing reported here is a site with no free place left.
+ * W-53: the format never blocks. W-54: the product family does, so the full family is named.
  */
-export function backlogMessage(row: Pick<FormatBacklogRow, "profile" | "noRoom" | "levels" | "otherFormatFree">): string | null {
+export function backlogMessage(row: Pick<FormatBacklogRow, "profile" | "noRoom" | "levels" | "otherFormatFree"> & { fullFamilies?: string[] }): string | null {
   if (row.noRoom <= 0) return null;
   const name = boxProfileLabel(row.profile);
   const boxes = `${row.noRoom} boîte${row.noRoom > 1 ? "s" : ""} « ${name} » en attente`;
-  return `Plus aucune place libre sur le site : ${boxes} — libérez un niveau (vente, « Libérer ») ou créez une zone. Un niveau qui paraît plein se marque « Plein » à la main.`;
+  const where = row.fullFamilies?.length ? ` dans les racks ${row.fullFamilies.map((f) => `« ${familyLabel(f)} »`).join(" et ")}` : " sur le site";
+  return `Plus aucune place libre${where} : ${boxes} — libérez un niveau (vente, « Libérer ») ou ${row.fullFamilies?.length ? "ajoutez un rack de ce type" : "créez une zone"}. Un niveau qui paraît plein se marque « Plein » à la main.`;
 }
 
 /**
  * Per format: how many boxes wait for a place and how many places exist. Live SQL on the current state,
  * so the figure clears itself as soon as a place is freed (a sale, a manual « Libérer », a new level).
  * Only boxes that can actually be put away are counted (present, not in quarantine).
+ * W-54: a box only counts the free places of its product family.
  */
 export async function getPutawayBacklog(conn: WarehouseConn, siteId: string): Promise<PutawayBacklog> {
-  const [tasks, levels] = await Promise.all([
-    conn.$queryRaw<{ profile: string; pending: number; reserved: number }[]>(Prisma.sql`
-      SELECT u."boxProfile" AS "profile",
+  const [tasks, levels, dedicated] = await Promise.all([
+    conn.$queryRaw<(FamilyFacts & { profile: string; pending: number; reserved: number })[]>(Prisma.sql`
+      SELECT u."boxProfile" AS "profile", i."productFamily" AS "override", i."brand", i."name", i."sizeLabel", i."sizeEu",
              count(*) FILTER (WHERE t."status" = 'PENDING')::int AS "pending",
              count(*) FILTER (WHERE t."status" = 'RESERVED')::int AS "reserved"
-      FROM "WarehousePutawayTask" t JOIN "WarehouseUnit" u ON u."id" = t."unitId"
+      FROM "WarehousePutawayTask" t JOIN "WarehouseUnit" u ON u."id" = t."unitId" JOIN "WarehouseItem" i ON i."id" = u."itemId"
       WHERE t."siteId" = ${siteId} AND t."status" IN ('PENDING', 'RESERVED') AND u."presence" = 'PRESENT' AND u."qcState" <> 'QUARANTINE'
-      GROUP BY u."boxProfile"`),
-    conn.$queryRaw<{ profile: string; levels: number; free: number }[]>(Prisma.sql`
-      SELECT l."sizeProfile" AS "profile", count(*)::int AS "levels",
+      GROUP BY u."boxProfile", i."id"`),
+    conn.$queryRaw<{ family: string; levels: number; free: number }[]>(Prisma.sql`
+      SELECT l."productFamily" AS "family", count(*)::int AS "levels",
              coalesce(sum(CASE WHEN l."manuallyFull" THEN 0 ELSE greatest(l."capacity" - l."occupiedCount" - l."reservedCount", 0) END), 0)::int AS "free"
       FROM "WarehouseLocation" l
       WHERE l."siteId" = ${siteId} AND l."kind" = 'LEVEL' AND l."holdsUnits" = true AND l."status" = 'ACTIVE' AND l."capacity" IS NOT NULL
-      GROUP BY l."sizeProfile"`),
+      GROUP BY l."productFamily"`),
+    dedicatedFamilies(conn, siteId),
   ]);
-  // W-53: every active level takes every box, so the free places of the whole site count for each format.
   const levelsCount = levels.reduce((n, l) => n + l.levels, 0);
   const freePlaces = levels.reduce((n, l) => n + l.free, 0);
-  const rows: FormatBacklogRow[] = [];
+  const left = new Map(levels.map((l) => [l.family, l.free]));
+  const byProfile = new Map<BoxProfile, { waiting: number; placed: number; noRoom: number; full: Set<string> }>();
   for (const t of tasks) {
     if (!isBoxProfile(t.profile) || t.pending + t.reserved === 0) continue;
-    const otherFree = 0;
+    const family = effectiveFamily(t, dedicated);
+    const free = left.get(family) ?? 0;
+    const placeable = Math.min(free, t.pending);
+    left.set(family, free - placeable);
+    const acc = byProfile.get(t.profile) ?? { waiting: 0, placed: 0, noRoom: 0, full: new Set<string>() };
+    acc.waiting += t.pending;
+    acc.placed += t.reserved;
+    acc.noRoom += t.pending - placeable;
+    if (t.pending > placeable && dedicated.size > 1) acc.full.add(family);
+    byProfile.set(t.profile, acc);
+  }
+  const rows: FormatBacklogRow[] = [...byProfile].map(([profile, acc]) => {
     const row: FormatBacklogRow = {
-      profile: t.profile,
-      label: boxProfileLabel(t.profile),
-      waiting: t.pending,
-      placed: t.reserved,
+      profile,
+      label: boxProfileLabel(profile),
+      waiting: acc.waiting,
+      placed: acc.placed,
       levels: levelsCount,
       freePlaces,
-      noRoom: Math.max(0, t.pending - freePlaces),
-      otherFormatFree: otherFree,
+      noRoom: acc.noRoom,
+      otherFormatFree: 0,
       message: null,
     };
-    row.message = backlogMessage(row);
-    rows.push(row);
-  }
+    row.message = backlogMessage({ ...row, fullFamilies: [...acc.full] });
+    return row;
+  });
   rows.sort((a, b) => BOX_PROFILES.indexOf(a.profile) - BOX_PROFILES.indexOf(b.profile));
   return { rows, noRoomTotal: rows.reduce((n, r) => n + r.noRoom, 0) };
 }

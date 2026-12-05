@@ -3,8 +3,9 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState } from "react";
+import { FAMILY_LABEL, PRODUCT_FAMILIES } from "@/lib/warehouse/productFamily";
 import type { UnitDetail } from "@/lib/warehouse/units";
-import { whGet } from "../../_lib/api";
+import { errorMessage, whGet, whPost } from "../../_lib/api";
 import { useWarehouse } from "../../_lib/context";
 import {
   BATCH_FLOW_LABELS,
@@ -76,6 +77,7 @@ export default function UnitDetailPage() {
   const { unitId } = useParams<{ unitId: string }>();
   const { isAdmin, readOnly } = useWarehouse();
   const [action, setAction] = useState<UnitActionId | null>(null);
+  const [familyError, setFamilyError] = useState<string | null>(null);
   const detail = useLoad<UnitDetail>(() => whGet<UnitDetail>(`units/${unitId}`), [unitId]);
 
   if (!detail.data) {
@@ -125,6 +127,25 @@ export default function UnitDetailPage() {
               <CopyRef shortRef={u.shortRef} labelCode={u.labelCode} large />
               <UnitChips unit={u} />
               <OwnerChip ownerKind={u.ownerKind} ownerName={u.ownerName} />
+              <label className="flex items-center gap-1 text-xs text-slate-600 dark:text-slate-300">
+                Type de rack
+                <select
+                  className="min-h-[36px] rounded border border-slate-300 bg-white px-2 text-sm dark:border-slate-600 dark:bg-slate-900"
+                  value={u.productFamily}
+                  disabled={readOnly}
+                  onChange={(e) => {
+                    setFamilyError(null);
+                    whPost(`items/${u.itemId}/family`, { productFamily: e.target.value })
+                      .then(() => detail.reload())
+                      .catch((err) => setFamilyError(errorMessage(err)));
+                  }}
+                >
+                  {PRODUCT_FAMILIES.map((v) => (
+                    <option key={v} value={v}>{FAMILY_LABEL[v]}</option>
+                  ))}
+                </select>
+              </label>
+              {familyError ? <span className="text-xs text-red-600">{familyError}</span> : null}
             </div>
           </div>
           <div className="shrink-0 text-left md:text-right">

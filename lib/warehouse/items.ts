@@ -4,6 +4,8 @@ import { containedUnitGtin, gtinLookupVariants, isPackagingGtin, isValidGtinChec
 import { withTx, type WarehouseConn, type WarehouseDb, type WarehouseTx } from "./db";
 import { conflict, invalid, notFound } from "./errors";
 import { openExceptionTx } from "./exceptions";
+import { releaseWrongFamilyReservationsTx } from "./familyFilter";
+import { isProductFamily } from "./productFamily";
 import { assertWritesEnabled, runOperation, type OperationResult } from "./operations";
 import type { ActorContext, CatalogCandidate, ItemSummary } from "./types";
 
@@ -790,4 +792,20 @@ export async function rememberScannedGtin(db: WarehouseDb, input: { itemId: stri
   if (!gtin || isPackagingGtin(gtin)) return empty;
   await getItem(db, input.itemId);
   return withTx(db, (tx) => linkGtinsTx(tx, input.itemId, [gtin], { requireChecksum: false }));
+}
+
+/** W-54: correct (or reset with null) the product family of an item; applies to all its pairs. */
+export async function setItemFamily(db: WarehouseDb, itemId: string, family: string | null): Promise<{ itemId: string; productFamily: string | null }> {
+  assertWritesEnabled();
+  const value = String(family ?? "").trim().toUpperCase() || null;
+  if (value && !isProductFamily(value)) throw invalid("Type d'article inconnu.");
+  await withTx(db, async (tx) => {
+    const n = await tx.$executeRaw(Prisma.sql`UPDATE "WarehouseItem" SET "productFamily" = ${value}, "updatedAt" = now() WHERE "id" = ${itemId}`);
+    if (!n) throw notFound("Article", { itemId });
+    const sites = await tx.$queryRaw<{ siteId: string }[]>(Prisma.sql`
+      SELECT DISTINCT t."siteId" FROM "WarehousePutawayTask" t JOIN "WarehouseUnit" u ON u."id" = t."unitId"
+      WHERE u."itemId" = ${itemId} AND t."status" = 'RESERVED'`);
+    for (const s of sites) await releaseWrongFamilyReservationsTx(tx, s.siteId);
+  });
+  return { itemId, productFamily: value };
 }

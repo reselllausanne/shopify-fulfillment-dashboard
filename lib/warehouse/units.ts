@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { parseProfile } from "./boxProfiles";
+import { resolveProductFamily } from "./productFamily";
 import { resolveBoxProfileForUnitTx, suggestBoxProfile } from "./boxRules";
 import { UNIT_LABEL_FORMAT_V1, buildUnitLabelCode, classifyScan, isUuidV4, stripScannerTransport, swapYZ, toCsv, unitShortRef } from "./codes";
 import type { WarehouseConn, WarehouseDb, WarehouseTx } from "./db";
@@ -41,6 +42,7 @@ const UNIT_SELECT = Prisma.sql`
   SELECT u."id", u."labelCode", u."issuingSiteCode", u."itemId",
          i."name" AS "itemName", i."brand" AS "itemBrand", i."styleCode" AS "itemStyleCode",
          i."sizeLabel" AS "itemSizeLabel", i."gtin" AS "itemGtin", i."imageUrl" AS "itemImageUrl", i."status" AS "itemStatus",
+         i."productFamily" AS "itemFamilyOverride", i."sizeEu" AS "itemSizeEu",
          u."ownerKind", u."ownerPartnerId", p."name" AS "ownerName", u."originType", u."originBatchId",
          u."presence", u."currentSiteId", s."code" AS "currentSiteCode", u."currentLocationId",
          l."code" AS "currentLocationCode", l."shortCode" AS "currentLocationShortCode", l."kind" AS "currentLocationKind",
@@ -52,7 +54,9 @@ const UNIT_SELECT = Prisma.sql`
   LEFT JOIN "WarehouseSite" s ON s."id" = u."currentSiteId"
   LEFT JOIN "WarehouseLocation" l ON l."id" = u."currentLocationId"`;
 
-type UnitSummaryDb = Omit<UnitSummary, "shortRef" | "labelVerifiedAt" | "observedAt" | "receivedAt"> & {
+type UnitSummaryDb = Omit<UnitSummary, "shortRef" | "productFamily" | "labelVerifiedAt" | "observedAt" | "receivedAt"> & {
+  itemFamilyOverride: string | null;
+  itemSizeEu: string | null;
   labelVerifiedAt: Date | null;
   observedAt: Date;
   receivedAt: Date;
@@ -61,8 +65,10 @@ type UnitSummaryDb = Omit<UnitSummary, "shortRef" | "labelVerifiedAt" | "observe
 const iso = (d: Date | string | null | undefined) => (d ? new Date(d).toISOString() : null);
 
 function toUnitSummary(row: UnitSummaryDb): UnitSummary {
+  const { itemFamilyOverride, itemSizeEu, ...rest } = row;
   return {
-    ...row,
+    ...rest,
+    productFamily: resolveProductFamily({ override: itemFamilyOverride, brand: row.itemBrand, name: row.itemName, sizeLabel: row.itemSizeLabel, sizeEu: itemSizeEu }),
     shortRef: unitShortRef(row.id),
     labelVerifiedAt: iso(row.labelVerifiedAt),
     observedAt: iso(row.observedAt) as string,

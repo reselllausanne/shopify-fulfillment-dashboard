@@ -211,6 +211,7 @@ const routes: StaffRoute[] = [
         levelsPerRack: reqInt(c.body.levelsPerRack, "Niveaux par rack"),
         capacityPerLevel: reqInt(c.body.capacityPerLevel, "Capacité par niveau"),
         sizeProfile: str(c.body.sizeProfile),
+        productFamily: str(c.body.productFamily),
         serpentine: c.body.serpentine === undefined ? undefined : bool(c.body.serpentine),
         sectorIndex: int(c.body.sectorIndex),
       }),
@@ -288,6 +289,18 @@ const routes: StaffRoute[] = [
     path: "locations/format",
     admin: true,
     handler: (c) => locations.setLevelsProfile(c.db, { ids: list(c.body.ids) ?? [], sizeProfile: reqStr(c.body.sizeProfile, "Format") }),
+  },
+  {
+    method: "POST",
+    path: "locations/family",
+    admin: true,
+    handler: (c) => locations.setLevelsFamily(c.db, { ids: list(c.body.ids) ?? [], productFamily: reqStr(c.body.productFamily, "Type de rack") }),
+  },
+  {
+    method: "POST",
+    path: "items/:id/family",
+    operator: true,
+    handler: (c) => items.setItemFamily(c.db, c.params.id, str(c.body.productFamily) ?? null),
   },
   // ---- box formats (W-50) ----
   { method: "GET", path: "box-rules", handler: (c) => boxRules.listBoxRules(c.db, { siteId: str(c.query.get("siteId")) ?? null }) },
