@@ -14,10 +14,10 @@ if ! flock -n 9; then
 fi
 {
   echo "[$(date -Iseconds)] shopify-price-verify start"
-  docker compose run --rm --no-deps -T \
+  docker compose run --rm --no-deps -T --name shopify-price-verify \
     -e NODE_OPTIONS=--max-old-space-size=4096 \
     -e SHOPIFY_API_RESERVE_POINTS=500 \
     web npx tsx scripts/reprice-shopify-fast.ts \
-    --apply --verify-bulk --limit=3000000 --concurrency="${SHOPIFY_PRICE_VERIFY_CONCURRENCY:-6}" --progress-every=2000
+    --apply --verify-bulk --limit=3000000 --concurrency="${SHOPIFY_PRICE_VERIFY_CONCURRENCY:-16}" --progress-every=2000
   echo "[$(date -Iseconds)] shopify-price-verify end"
 } >> "$LOG" 2>&1

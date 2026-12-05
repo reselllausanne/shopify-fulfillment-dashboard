@@ -44,7 +44,7 @@ import { computeStxSellPrices, pickShopifyVariantBySize } from "@/shopify/stx/sy
 import { lotCountFromHandle, sameLotSize } from "@/shopify/stx/lotHandle";
 import { isAdminOnlyShopifyVariant } from "@/shopify/protection/adminOnlyProducts";
 import { cleanGtin } from "@/shopify/restock/gtinNormalize";
-import { loadPhysicalQtyByVariantId } from "@/shopify/inventory/expressRepriceSync";
+import { PHYSICAL_LOCATIONS } from "@/shopify/inventory/locationConfig";
 import { readLastPushedExpress, sameShopifyPush, shopifyPushMetadata } from "@/shopify/stx/lastPushed";
 
 /** Zero-padding-tolerant GTIN key (UPC-A vs EAN-13 vs GTIN-14). */
@@ -69,7 +69,7 @@ const SKIP_FRESH_HOURS = num("skip-fresh-hours", 24);
 const MAX_PRICE = num("max-price", 5000);
 const PROGRESS_EVERY = Math.max(1, Math.floor(num("progress-every", 200)));
 /** Parallel Shopify product pipelines (shared rate limiter). Default 1. */
-const CONCURRENCY = Math.max(1, Math.min(12, Math.floor(num("concurrency", 1))));
+const CONCURRENCY = Math.max(1, Math.min(24, Math.floor(num("concurrency", 1))));
 /**
  * Only sizes whose DB row changed after the last Shopify write AND whose formula
  * price differs from that write. Newest changes first, capped by --max-products.
@@ -165,40 +165,41 @@ type StampRow = {
   expressPrice: number | null;
 };
 
+/** One statement per product: row-by-row upserts made a full pass take days. */
 async function stampListingState(rows: StampRow[], productGid: string): Promise<void> {
-  const cls = (prisma as any).channelListingState;
-  if (!cls?.upsert || rows.length === 0) return;
-  const now = new Date();
-  for (const s of rows) {
-    try {
-      await cls.upsert({
-        where: { channel_providerKey: { channel: "SHOPIFY", providerKey: s.providerKey } },
-        create: {
-          channel: "SHOPIFY",
-          providerKey: s.providerKey,
-          supplierVariantId: s.supplierVariantId,
-          gtin: s.gtin,
-          externalVariantId: s.variantId,
-          externalProductId: productGid,
-          lastPushedPrice: s.price,
-          metadataJson: shopifyPushMetadata(s.expressPrice),
-          lastSyncedAt: now,
-          lastError: null,
-        },
-        update: {
-          supplierVariantId: s.supplierVariantId,
-          gtin: s.gtin,
-          externalVariantId: s.variantId,
-          externalProductId: productGid,
-          lastPushedPrice: s.price,
-          metadataJson: shopifyPushMetadata(s.expressPrice),
-          lastSyncedAt: now,
-          lastError: null,
-        },
-      });
-    } catch {
-      /* best-effort bookkeeping */
-    }
+  if (rows.length === 0) return;
+  const unique = Array.from(new Map(rows.map((r) => [r.providerKey, r])).values());
+  try {
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO "ChannelListingState" AS c
+         ("id", "channel", "providerKey", "supplierVariantId", "gtin", "externalVariantId",
+          "externalProductId", "lastPushedPrice", "metadataJson", "lastSyncedAt", "lastError",
+          "createdAt", "updatedAt")
+       SELECT gen_random_uuid()::text, 'SHOPIFY', v.pk, v.sv, v.gtin, v.vid, $6::text, v.price,
+              jsonb_build_object('expressPrice', v.express), now(), NULL, now(), now()
+       FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::numeric[], $7::numeric[])
+            AS v(pk, sv, gtin, vid, price, express)
+       ON CONFLICT ("channel", "providerKey") DO UPDATE SET
+         "supplierVariantId" = EXCLUDED."supplierVariantId",
+         "gtin" = EXCLUDED."gtin",
+         "externalVariantId" = EXCLUDED."externalVariantId",
+         "externalProductId" = EXCLUDED."externalProductId",
+         "lastPushedPrice" = EXCLUDED."lastPushedPrice",
+         "metadataJson" = EXCLUDED."metadataJson",
+         "lastSyncedAt" = EXCLUDED."lastSyncedAt",
+         "lastError" = NULL,
+         "updatedAt" = EXCLUDED."updatedAt"`,
+      unique.map((r) => r.providerKey),
+      unique.map((r) => r.supplierVariantId),
+      unique.map((r) => r.gtin),
+      unique.map((r) => r.variantId),
+      unique.map((r) => r.price),
+      productGid,
+      unique.map((r) => r.expressPrice)
+    );
+  } catch (err) {
+    // best-effort bookkeeping: the next pass re-reads these rows
+    console.error(`  stamp failed ${productGid}:`, err instanceof Error ? err.message.slice(-200) : err);
   }
 }
 
@@ -442,7 +443,21 @@ async function main() {
   let expressRemoved = 0;
   let productErrors = 0;
 
-  const productEntries = Array.from(byProduct.entries());
+  // Sizes without an express ask first: a wrong express option costs the most.
+  const withoutExpress = (b: { rows: Row[] }) => b.rows.filter((r) => r.expressBuyPrice == null).length;
+  const productEntries = Array.from(byProduct.entries()).sort(
+    (a, b) => withoutExpress(b[1]) - withoutExpress(a[1])
+  );
+  // Physically held variants keep their express option. Loaded once, not per product.
+  const physicalVariantIds = new Set(
+    (
+      await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+        `SELECT DISTINCT "shopifyVariantId" AS id FROM "ShopifyVariantLocationStock"
+         WHERE "sourceType" = 'physical' AND "available" > 0 AND "locationId" = ANY($1::text[])`,
+        PHYSICAL_LOCATIONS.map((l) => l.id)
+      )
+    ).map((r) => r.id)
+  );
   let nextIdx = 0;
 
   async function processOne(rawProductId: string, bucket: { byBarcode: Map<string, Row>; rows: Row[] }) {
@@ -570,9 +585,6 @@ async function main() {
       variantsMatchedBySize += 1; // single-threaded interleaving OK for +=
     }
 
-    // Pairs we physically hold keep their express option: it is not StockX's.
-    const physicalQty = await loadPhysicalQtyByVariantId(pairings.map((p) => p.node.id));
-
     for (const { row, node, via } of pairings) {
       if (truthy(node.priceLocked?.value)) {
         variantsLocked += 1;
@@ -603,7 +615,7 @@ async function main() {
       const livePrice = node.price != null ? Number(node.price) : null;
       const liveExpress = liveExpressAmount(node.expressPrice?.value);
       const removeExpress =
-        expressSell == null && node.expressPrice?.value != null && !(physicalQty.get(node.id)! > 0);
+        expressSell == null && node.expressPrice?.value != null && !physicalVariantIds.has(node.id);
       const expressCurrent =
         expressSell == null
           ? !removeExpress
