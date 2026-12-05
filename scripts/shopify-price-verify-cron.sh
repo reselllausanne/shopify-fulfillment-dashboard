@@ -17,6 +17,8 @@ fi
   docker compose run --rm --no-deps -T --name shopify-price-verify \
     -e NODE_OPTIONS=--max-old-space-size=4096 \
     -e SHOPIFY_API_RESERVE_POINTS=500 \
+    -e SHOPIFY_ALLOW_PARALLEL=1 \
+    -e SHOPIFY_API_METRICS_LOG_MS=60000 \
     web npx tsx scripts/reprice-shopify-fast.ts \
     --apply --verify-bulk --limit=3000000 --concurrency="${SHOPIFY_PRICE_VERIFY_CONCURRENCY:-16}" --progress-every=2000
   echo "[$(date -Iseconds)] shopify-price-verify end"
