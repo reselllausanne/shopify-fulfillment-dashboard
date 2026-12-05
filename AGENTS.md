@@ -13,6 +13,17 @@ Several Cursor chats (Cloud + local) may edit this repo at once. **Coordinate on
 
 **Default user prompt for parallel work:** state **topic + branch**; ask agents to stay on that branch and push before stopping.
 
+## Mémoire partagée (tous les agents, tous les chats)
+
+Graphiti (MCP `graphiti`, group_id `resell-lausanne`) relie les chats. Setup : [`docs/graphiti/README.md`](docs/graphiti/README.md).
+
+1. **Début de tâche :** `search_memory_facts` ciblé sur le sujet (max 5 faits) + chercher `REPRISE <sujet>`. Ne pas charger tout le graphe ni relire d'anciens chats.
+2. **Pendant :** fait durable appris (cause d'un bug, piège, décision) → `add_memory` court, un fait par épisode, nom `<sujet>: <fait>`, avec date et source (commit, PR, fichier, chat).
+3. **Fin ou pause :** `add_memory` nommé `REPRISE <sujet>` : branche, fait, reste à faire, blocage (10 lignes max).
+4. **Décision confirmée par l'utilisateur :** aussi dans `docs/jarvis/memory/decisions.md`. En cas de conflit, git gagne ; le signaler.
+5. **Jamais :** secrets, données clients, commandes, stock, logs bruts.
+6. **Graphiti injoignable :** le dire et continuer avec git.
+
 ## GitHub source of truth (mandatory)
 
 - **GitHub `main`** is the only shared source of truth for both Macs and the VPS.
