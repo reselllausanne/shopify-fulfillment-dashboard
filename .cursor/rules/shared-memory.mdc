@@ -1,0 +1,6 @@
+---
+description: Mémoire partagée Graphiti entre agents
+alwaysApply: true
+---
+
+Suivre la section « Mémoire partagée » de `AGENTS.md` : chercher dans Graphiti au début, y noter les faits durables, écrire `REPRISE <sujet>` à la fin.
