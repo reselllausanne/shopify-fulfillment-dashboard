@@ -275,7 +275,7 @@ async function resolveBuyPageSizeGrid(
       .evaluate(
         `({ srcs }) => {
           const res = srcs.map((s) => new RegExp(s, "i"));
-          const nodes = Array.from(document.querySelectorAll("button,[role=option],[role=radio],li,label,a"));
+          const nodes = Array.from(document.querySelectorAll("button,[role=option],[role=radio],[role=button],li,label,a,div,span"));
           // First pattern with a hit wins (EU tile, then the US tile when the product has no EU tab).
           let hits = [];
           for (const re of res) {
@@ -296,7 +296,12 @@ async function resolveBuyPageSizeGrid(
     if (marked) {
       const tile = page.locator('[data-pw-size-tile="1"]').first();
       await tile.scrollIntoViewIfNeeded().catch(() => undefined);
-      await tile.click({ timeout: 8000 }).catch(() => undefined);
+      const clicked = await tile.click({ timeout: 8000 }).then(() => true).catch(() => false);
+      if (!clicked) {
+        // Div tile (no button/li role) or covered by overlay: click its centre.
+        const box = await tile.boundingBox().catch(() => null);
+        if (box) await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2).catch(() => undefined);
+      }
     }
     await page.waitForTimeout(2500);
     body = await page.locator("body").innerText().catch(() => "");
