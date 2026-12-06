@@ -11,6 +11,7 @@
  *
  * Default dryRun=true — never Place Order unless confirmLive / --go.
  */
+import type { LiveQuoteHint } from "@/lib/stockxAutoCheckout/liveQuote";
 import { prisma } from "@/app/lib/prisma";
 import { pageLooksLikeCloudflare } from "@/lib/stockxAutoLogin";
 import {
@@ -54,6 +55,8 @@ export type ShopifyBatchBuyItem = {
   ship?: StockxDesiredLane;
   /** Rebuy over a CANCELLED StockX match (relinks the Shopify line). */
   allowRebuyOfCancelled?: boolean;
+  /** Live pckt lane totals taken by the supervisor gate; the checkout checks the page against them. */
+  liveQuote?: LiveQuoteHint | null;
 };
 
 export type ShopifyBatchBuyItemResult = {
@@ -539,6 +542,7 @@ export async function runShopifyBatchBuy(options: {
         dryRun,
         desiredLane: itemLane,
         allowRebuyOfCancelled: item.allowRebuyOfCancelled,
+        liveQuote: item.liveQuote ?? null,
         reuse: { ctx: session.ctx, page: session.page },
         skipGoto: true,
       });

@@ -105,6 +105,17 @@ compare-at, `custom.express_price` and `custom.express_available` on existing va
 (`SHOPIFY_PRICE_OWNER=ts`, default in the Python consumer). The Python consumer keeps
 stock, cost, barcodes, new sizes and images.
 
+## Live reads (buyer only)
+
+`/v1/stockx/subtotal?id=<product>&country_code=CH&currency_code=CHF` (1 credit) returns, for
+every size, the delivery methods a Swiss buyer sees at checkout with their all-in `subTotal`
+(`STANDARD`, `EXPRESS_STANDARD` = Xpress/shipped, `EXPRESS_EXPEDITED`). A size with no method
+has no ask. The StockX buyer reads it before opening a browser and checks the page total
+against it before Place Order (`lib/stockxAutoCheckout/liveQuote.ts`, docs/STOCKX-BUYER.md).
+Observed: live totals sit ~1 % under our DB lane estimates. `/v1/stockx/asks` (price levels
+with ask counts) exists but is not used. GOAT watch reads `/v1/catalog/goat/search` +
+`/v1/catalog/goat/product` (0.4 credit each, market US).
+
 ## Probes
 
 - `npx tsx scripts/pckt-probe.ts` — product, prices, kdb bridge, live asks on one product.

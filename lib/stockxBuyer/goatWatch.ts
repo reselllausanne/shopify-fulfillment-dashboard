@@ -1,7 +1,9 @@
 /**
  * GOAT price watch. ALERT ONLY: the buyer never buys on GOAT. When GOAT is clearly
  * cheaper than StockX for a pending pair, ping the human so they can buy it by hand.
- * Source: KicksDB v3 `/goat/products` (USD, US sizes, `lowest_ask`).
+ * Source: pckt cached GOAT catalog (`/v1/catalog/goat/search` + `/product`, 0.4 credit
+ * each, USD, US sizes, `lowest_ask`). The legacy KicksDB v3 `/goat/products` call is kept
+ * only when STX_DATA_SOURCE is not `pckt`.
  */
 import {
   KICKDB_API_BASE_URL,
@@ -10,6 +12,8 @@ import {
   KICKDB_API_KEY_PREFIX,
 } from "@/galaxus/config";
 import { convertEuToUs } from "@/lib/stockxAutoCheckout/sizeUsFallback";
+import { pcktClient } from "@/pckt/client";
+import { stxDataSource } from "@/pckt/config";
 
 export type GoatVariant = {
   size?: string | number | null;
@@ -122,10 +126,48 @@ export function compareGoat(input: {
   return { kind: "stockx_ok", goatChf, stockxChf: input.stockxAllInChf };
 }
 
+/** GOAT market the cached catalog is read in (prices in USD, US sizes). */
+const GOAT_MARKET = (process.env.GOAT_CATALOG_MARKET ?? "US").toUpperCase();
+
+type PcktGoatSearchRow = { id?: number | string; sku?: string | null; slug?: string | null; title?: string | null; lowest_ask?: number | null };
+type PcktGoatProduct = {
+  goat_id?: number | string;
+  sku?: string | null;
+  slug?: string | null;
+  title?: string | null;
+  variants?: Array<{ size?: string | number | null; lowest_ask?: number | null; instant_lowest_ask?: number | null; available?: boolean | null; market?: string | null }> | null;
+};
+
+/**
+ * pckt cached GOAT catalog: search by style id, then read the matching product's sizes.
+ * Search rows carry no variants, so only the sku-matched product costs a second call.
+ */
+export async function fetchGoatProductsViaPckt(sku: string): Promise<GoatProduct[]> {
+  const client = pcktClient();
+  const rows = await client.get<PcktGoatSearchRow[] | { items?: PcktGoatSearchRow[] }>("/v1/catalog/goat/search", {
+    query: sku,
+    market: GOAT_MARKET,
+  });
+  const list: PcktGoatSearchRow[] = Array.isArray(rows) ? rows : Array.isArray(rows?.items) ? rows.items : [];
+  const shaped: GoatProduct[] = list.map((r) => ({ id: r.id, sku: r.sku ?? null, slug: r.slug ?? null, name: r.title ?? null, variants: null }));
+  const hit = pickGoatProduct(shaped, sku);
+  if (!hit || (hit.id == null && !hit.slug)) return shaped;
+  const p = await client.get<PcktGoatProduct>("/v1/catalog/goat/product", { id: String(hit.id ?? hit.slug), market: GOAT_MARKET });
+  const variants: GoatVariant[] = (p?.variants ?? []).map((v) => ({
+    size: v.size ?? null,
+    lowest_ask: v.lowest_ask ?? null,
+    instant_lowest_ask: v.instant_lowest_ask ?? null,
+    currency: "USD",
+    available: v.available ?? null,
+  }));
+  return [{ id: p?.goat_id ?? hit.id, sku: p?.sku ?? hit.sku, slug: p?.slug ?? hit.slug, name: p?.title ?? hit.name, variants }];
+}
+
 export async function fetchGoatProducts(
   sku: string,
   fetchImpl: typeof fetch = fetch
 ): Promise<GoatProduct[]> {
+  if (stxDataSource() === "pckt" && fetchImpl === fetch) return fetchGoatProductsViaPckt(sku);
   if (!KICKDB_API_KEY) throw new Error("Missing KICKDB_API_KEY");
   const url = new URL(`${KICKDB_API_BASE_URL.replace(/\/$/, "")}/goat/products`);
   url.searchParams.set("query", sku);

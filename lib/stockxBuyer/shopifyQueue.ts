@@ -30,6 +30,8 @@ export type ShopifyJob = {
   saleChf: number | null;
   /** Rebuy of a cancelled StockX order (relink over the cancelled match). */
   rebuyOfCancelled: boolean;
+  /** Line barcode when Shopify has one: exact StockX size match for the live pre-check. */
+  gtin?: string | null;
 };
 
 export type CachedLine = {
@@ -372,6 +374,7 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
         createdAt: order.createdAt.getTime(),
         saleChf: line.saleChf,
         rebuyOfCancelled: false,
+        gtin: line.gtin ?? null,
       });
     }
   }

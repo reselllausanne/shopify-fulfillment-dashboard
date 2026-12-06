@@ -21,6 +21,7 @@ import {
   releaseStaleLiquidationLocks,
   type StaleLiquidationSweepResult,
 } from "@/shopify/inventory/staleLiquidationLocks";
+import { reingestStoredStxProductForSupplierVariant } from "@/galaxus/kickdb/reingestStored";
 
 /**
  * Phase 4 — convergence engine.
@@ -867,6 +868,12 @@ export async function convergeVariant(
           ? "DB manualLock=false, cleared manual overrides, stock=0 (STX data stale until next sync)"
           : "DB manualLock=false, cleared manual overrides"
       );
+      // While locked, the STX bulk sync skipped this row, so its stock/price are whatever
+      // the lock left (often 0). Re-apply the stored StockX payload now instead of waiting
+      // hours for the next wave: the size is sellable again as soon as the pair is gone.
+      const reingest = await reingestStoredStxProductForSupplierVariant(stxRow.supplierVariantId);
+      if (reingest.ok) changes.push(`STX live values restored from stored payload (${reingest.touched} sizes)`);
+      else warnings.push(`STX restore after lock release failed: ${reingest.error}`);
     } else if (stxRow && preserveGalaxusLiquidation) {
       warnings.push(`preserved Galaxus liquidation lock (${note || "named"})`);
     } else if (stxRow && preserveJmoneyLock) {
