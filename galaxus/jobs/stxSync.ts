@@ -2,6 +2,7 @@ import { prisma, prismaDirect } from "@/app/lib/prisma";
 import { validateGtin } from "@/app/lib/normalize";
 import { fetchStockxProductByIdOrSlugRaw, extractVariantGtin, extractVariantEan } from "@/galaxus/kickdb/client";
 import { assertMappingIntegrity, buildProviderKey } from "@/galaxus/supplier/providerKey";
+import { stxDataSource } from "@/pckt/config";
 import { listForceImportStxSupplierVariantIds } from "@/galaxus/stx/forceImportSlugs";
 import { type StxDeliveryType } from "@/galaxus/stx/offerSelection";
 import {
@@ -30,7 +31,7 @@ import {
   mergeStxRefreshTargets,
 } from "@/galaxus/jobs/stxRefreshPriority";
 
-type StxSyncResult = {
+export type StxSyncResult = {
   /** Products whose StockX fetch failed: their prices were not refreshed. */
   failedProductIds?: string[];
   processedProducts: number;
@@ -1221,6 +1222,11 @@ export async function refreshStxProductsByKickdbProductIds(
   productIds: string[],
   options: { concurrency?: number; skipMarketplaceFeedPush?: boolean } = {}
 ): Promise<StxSyncResult> {
+  if (stxDataSource() === "pckt") {
+    // 20 products per call on pckt.sh; the ingest schedules the Galaxus feed push itself.
+    const { refreshStxPricesViaPckt } = await import("@/pckt/refresh");
+    return refreshStxPricesViaPckt(productIds);
+  }
   const startedAt = Date.now();
   const concurrency = Math.max(1, options.concurrency ?? 2);
   const skipMarketplaceFeedPush = Boolean(options.skipMarketplaceFeedPush);

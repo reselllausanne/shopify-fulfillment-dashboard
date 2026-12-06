@@ -29,6 +29,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { prisma, prismaDirect } from "../../app/lib/prisma";
+import { stxDataSource } from "../../pckt/config";
 import { refreshStxProductsByKickdbProductIds } from "../../galaxus/jobs/stxSync";
 import { runPlannedShopifyStxPriceSyncForSupplierVariantIds } from "../../shopify/stx/shopifyStxPriceSyncPlan";
 
@@ -408,6 +409,12 @@ async function main(): Promise<void> {
     checkpointPath: CHECKPOINT_PATH,
   });
   await sleep(INITIAL_DELAY_MS);
+  if (stxDataSource() === "pckt") {
+    // worker-pckt-changes owns the daily pass (20 products per call); a per-product
+    // refetch here would cost 0.4 credit each.
+    console.info("[WORKER][STX_KEEP_CURRENT] STX_DATA_SOURCE=pckt — delegated to worker-pckt-changes, idle");
+    for (;;) await sleep(3_600_000);
+  }
 
   let cp = loadCheckpoint();
   console.info("[WORKER][STX_KEEP_CURRENT] checkpoint loaded", {

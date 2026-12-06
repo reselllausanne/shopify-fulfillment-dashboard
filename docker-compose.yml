@@ -236,6 +236,23 @@ services:
     depends_on:
       - web
 
+  # pckt.sh change feed → DB (prices every ~2h per market, products hourly, daily sweep).
+  # Active only with STX_DATA_SOURCE=pckt (idles otherwise). See pckt/README.md.
+  worker-pckt-changes:
+    build: .
+    env_file:
+      - .env
+    environment:
+      - NODE_OPTIONS=${PCKT_WORKER_NODE_OPTIONS:---max-old-space-size=2048}
+      - PCKT_POLL_SEC=${PCKT_POLL_SEC:-120}
+      - PCKT_SWEEP_HOUR_UTC=${PCKT_SWEEP_HOUR_UTC:-1}
+    command: ["npx", "tsx", "scripts/workers/pcktChangesWorker.ts"]
+    volumes:
+      - ./.data:/app/.data
+    restart: unless-stopped
+    depends_on:
+      - web
+
   # Nike Factory Store Aubonne levels. Daily letter-codes, weekly numeric codes.
   worker-aubonne-stock:
     build: .

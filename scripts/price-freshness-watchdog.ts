@@ -25,8 +25,30 @@ async function check(): Promise<{ problems: Problem[]; facts: Record<string, unk
   const problems: Problem[] = [];
   const facts: Record<string, unknown> = {};
 
+  const pcktMode = (process.env.STX_DATA_SOURCE ?? "").trim().toLowerCase() === "pckt";
+  if (pcktMode) {
+    let cp: { lastOkAt?: string | null; creditsRemaining?: number | null; lastError?: string | null } | null = null;
+    try {
+      cp = JSON.parse(readFileSync(process.env.PCKT_CHECKPOINT_PATH ?? ".data/pckt-changes.json", "utf8"));
+    } catch {
+      cp = null;
+    }
+    const okAge = cp?.lastOkAt ? (Date.now() - new Date(cp.lastOkAt).getTime()) / 60_000 : Infinity;
+    facts.pckt = { lastOkAgeMin: Number.isFinite(okAge) ? Math.round(okAge) : null, credits: cp?.creditsRemaining ?? null, lastError: cp?.lastError ?? null };
+    if (okAge > 20) {
+      problems.push({
+        key: "pckt-worker",
+        text: `Le worker pckt (flux de prix StockX) n'a pas réussi de passage depuis ${Number.isFinite(okAge) ? Math.round(okAge) + " min" : "son démarrage"}${cp?.lastError ? ` (dernière erreur : ${cp.lastError.slice(0, 160)})` : ""}.`,
+      });
+    }
+    const minCredits = Number(process.env.PCKT_CREDITS_ALERT_BELOW ?? 20_000);
+    if (cp?.creditsRemaining != null && cp.creditsRemaining < minCredits) {
+      problems.push({ key: "pckt-credits", text: `Crédits pckt.sh restants : ${Math.round(cp.creditsRemaining)} (seuil ${minCredits}). Recharger avant l'arrêt des mises à jour.` });
+    }
+  }
+
   const sseAge = Number(arg("sse-age-min"));
-  if (Number.isFinite(sseAge)) {
+  if (!pcktMode && Number.isFinite(sseAge)) {
     facts.sseAgeMin = sseAge;
     if (sseAge > 15) {
       problems.push({
