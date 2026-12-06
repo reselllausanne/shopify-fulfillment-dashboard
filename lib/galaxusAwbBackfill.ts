@@ -364,13 +364,21 @@ export async function runGalaxusAwbBackfill(
         data: patch,
       });
 
-      if (snapshot.awb && (snapshot.orderId || candidate.stockxOrderId)) {
+      const unitOrderId = snapshot.orderId || candidate.stockxOrderId;
+      if (
+        unitOrderId &&
+        (snapshot.awb || snapshot.estimatedDelivery || snapshot.latestEstimatedDelivery || snapshot.checkoutType)
+      ) {
+        // The StockX order API is the only clean ETA source (checkout text was garbage):
+        // keep the purchase unit's window and lane current even before the AWB exists.
         await prismaAny.stxPurchaseUnit
           .updateMany({
-            where: { stockxOrderId: String(snapshot.orderId || candidate.stockxOrderId) },
+            where: { stockxOrderId: String(unitOrderId) },
             data: {
-              awb: snapshot.awb,
+              ...(snapshot.awb ? { awb: snapshot.awb } : {}),
               ...(snapshot.estimatedDelivery ? { etaMin: snapshot.estimatedDelivery } : {}),
+              ...(snapshot.latestEstimatedDelivery ? { etaMax: snapshot.latestEstimatedDelivery } : {}),
+              ...(snapshot.checkoutType ? { checkoutType: snapshot.checkoutType } : {}),
             },
           })
           .catch(() => null);
