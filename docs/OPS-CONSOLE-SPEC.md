@@ -30,7 +30,7 @@ Les §6, §7, §8 et §11 décrivent le périmètre **maximal**. Le périmètre 
 
 - **Alertes opérateur, 14 jours : ~690 lignes (~49/jour).** Galaxus DELAYED 245, NOT_PURCHASED 185, MISSING_AWB 163 (Galaxus 40 + Shopify 123), UNLINKED 45, CANCELLED 39, NOT_REBUYABLE 10. Inexploitable par un humain : il faut dédoublonner et auto-résoudre.
 - **Galaxus, lignes STX sur 14 jours : 428, dont 220 sans match StockX ni achat externe** (ajouter `StxPurchaseUnit` ne change rien : 219). Avant le 23/11 : 0–25 % de lignes non liées par jour. Depuis le 23/11 : 30–80 %. Rupture nette, mais **la requête est approximative** : elle peut compter des lignes servies par le stock entrepôt ou par un autre lien. Les produits en tête : Ugg (Classic Mini II, Ultra Mini, Lowmel), Alo Yoga tote, Crocs. **[à valider avec `attachProcurementToLines`]**.
-- **Hypothèse à tester** : les « slides jamais liées mais expédiées » viennent du stock entrepôt. Si oui, ce n'est pas un bug d'achat : la page doit afficher « Stock entrepôt », pas « non lié ». C'est le symptôme d'une définition d'« acheté » qui diffère selon la page.
+- **Diagnostic détaillé en §0.9.** Les lignes non liées se répartissent en trois causes distinctes. Les « slides jamais liées mais expédiées » restent à expliquer (hypothèse : stock entrepôt affiché comme « non lié »).
 - Shopify 14 jours : 257 commandes, 245 `OrderMatch`.
 - **`PrecheckResult` : 0 ligne sur 14 jours.** Les refus du buyer ne sont donc pas tracés là aujourd'hui. La raison d'un refus est invisible à l'employé. À instrumenter avant de promettre « pourquoi pas acheté ».
 
@@ -49,16 +49,16 @@ Chaque page calcule « lié / acheté » à sa façon. Un employé ne peut pas d
 
 Retiré du périmètre employé : Santé/feeds, Messages (Gmail + chat SAV suffisent), Galaxus SAV, rachats, Achats détaillé, Health, finance, catalogue.
 
-### 0.6 Décision à prendre : produit réellement inachetable
+### 0.6 Produit réellement inachetable (décision de Théo, 2026-12-07)
 
-Ordre proposé (**[à valider]**) :
-1. Chercher ailleurs : autre taille/coloris du même GTIN sur StockX, autres revendeurs (Amazon, etc.), stock entrepôt.
-2. Toujours rien après N heures :
-   - **Shopify** : annulation + remboursement + mail client automatiques.
-   - **Galaxus** : file manuelle (annulation côté Galaxus à confirmer : conséquences et procédure).
-3. Prix d'achat > prix de vente + tolérance (règle D-002, perte max 10 %) : ne jamais acheter, même file.
+Pas d'auto-remboursement. Une ligne inachetable est **notifiée à la SAV pour traitement manuel**, selon le playbook SAV (en cours d'écriture par Théo).
 
-Dans les deux cas la raison est enregistrée (voir §0.3, `PrecheckResult` vide).
+Ordre :
+1. Le système cherche ailleurs avant de conclure « inachetable » : autre taille/coloris du même GTIN sur StockX, **SerpAPI, Amazon et les autres sources déjà disponibles** dans le projet, stock entrepôt.
+2. Toujours rien : tâche `UNBUYABLE` assignée à la SAV, avec le contexte (prix de vente, meilleurs prix d'achat trouvés, sources testées, raison du refus du buyer).
+3. Prix d'achat > prix de vente + tolérance (règle D-002, perte max 10 %) : même tâche, étiquette « sous l'eau ». Jamais acheté automatiquement.
+
+La SAV décide (annulation + remboursement, alternative, attente) dans son périmètre de §4. Plafond de remboursement SAV : **1 000 CHF**.
 
 ### 0.7 Charge de travail de l'employé (estimation)
 
@@ -74,6 +74,38 @@ Si la file est propre (auto-résolution + règle des 24 h), l'ordre de grandeur 
 | D | Login Google + rôles + audit. |
 | E | Page SAV « Créer un retour » liée à la paire + reconnaissance au scan. |
 | F | Règle inachetable (§0.6) une fois décidée. |
+
+### 0.9 Diagnostic des lignes non achetées (2026-12-07)
+
+Sources : base (lecture seule), `night-buyer-state.json` et `night-buyer.halt` sur le VPS (lecture seule), code `lib/stockxAutoCheckout/galaxusNightBuyer.ts`.
+
+**A. Le buyer est à l'arrêt.** `.data/night-buyer.halt` écrit le 2026-12-06 19:27 UTC : « card declined — fund/unlock card ». Tant que la carte n'est pas rechargée/débloquée et le halt levé, rien n'est acheté. Action humaine requise. Non traité ici.
+
+**B. Le buyer ne traite que `direct_delivery`.** La file de nuit (`QUEUE_SQL`) filtre `o."deliveryType" = 'direct_delivery'`. Les lignes `warehouse_delivery` ne sont achetées que via `forceLines` (commit `#609`, 12-02, « explicit line overrides bypass warehouse filter »).
+
+Sur 14 jours (lignes STX) :
+
+| Type | Lignes | Liées | Non achetées | dont rentables et en stock | dont sous l'eau | dont sans stock |
+| --- | --- | --- | --- | --- | --- | --- |
+| `direct_delivery` | 234 | 185 | 49 (29 > 24 h) | 15 | 13 | 3 |
+| `warehouse_delivery` | 194 | 23 | 171 | 123 | 35 | 17 |
+
+- Les commandes `warehouse_delivery` arrivent ~2 fois par jour vers 10:55 (4 à 24 lignes, `WITHOUT_POSITIONS`, client `company`).
+- Jusqu'au 20/11 ces lignes étaient liées à 85–95 %. Depuis le 24/11 : 0–10 %, et 0 % du 02 au 04/12. La rupture démarre le 23–24/11, avant le commit de 11-27 qui touche cette requête : **avant, un autre chemin les achetait (à retrouver)**.
+- Contrôle croisé : les 288 lignes que le buyer déclare « bought » depuis le 23/11 ont toutes un lien en base. Ce n'est donc pas un défaut d'écriture du lien.
+- Sur les 171 lignes `warehouse_delivery` non achetées depuis le 23/11, **167 sont absentes de l'état du buyer** : jamais tentées, donc aucune raison enregistrée.
+
+**C. Direct delivery : 29 lignes non achetées > 24 h.** État du buyer : 14 jamais tentées, 7 `needs_review / no_lane_under_cap` (aucune voie d'achat sous le plafond, ex. express à ~500 pour un produit vendu ~170), 8 `too_expensive` (`margin_abort`, `cap`). Ce sont les cas « vendu trop bas / buy-now à 500 ».
+
+**D. Tes 5 commandes rouges du 20/11** (Ugg Lowmel ×4, Onitsuka Tiger ×1) : toutes `direct_delivery`, ligne STX, `StxPurchaseUnit` créé sans `stockxOrderId`, alerte `UNLINKED`, aucune trace d'achat. Prix de vente 143–185 CHF. Prix d'achat actuel 114–165 CHF, stock disponible : elles seraient rentables aujourd'hui. Cause au moment du 20/11 : inconnue (état du buyer purgé ou absent).
+Les 4 commandes vertes de ta capture sont des lignes `NER_` (autre fournisseur) : elles se lient par un autre chemin que `GalaxusStockxMatch`. Preuve que « lié » a plusieurs définitions.
+
+**E. Trace des raisons.** La raison de non-achat existe uniquement dans un fichier du VPS (`night-buyer-state.json`), pas en base, et pas pour les lignes jamais tentées. `PrecheckResult` est vide. La file « À lier / à acheter » doit afficher une raison par ligne : lire ce fichier est insuffisant, il faut l'écrire en base.
+
+**Conséquences pour le plan**
+- Étape A (§0.8) : lever le halt carte (Théo), puis décider si `warehouse_delivery` doit être acheté automatiquement ou à la main, et retrouver l'ancien chemin d'achat.
+- La file « À traiter » regroupe par cause : buyer arrêté, hors file (warehouse), sous l'eau, jamais tenté, inachetable.
+- Un état « jamais tenté depuis N heures » devient une alerte système (le buyer a un trou), pas une tâche humaine.
 
 ## 1. Objectif
 
@@ -137,7 +169,7 @@ Règles :
 - **Comptes individuels** (email + mot de passe ou magic link), remplacent les 3 mots de passe partagés. Les anciens restent derrière un flag pendant la migration puis sont supprimés.
 - `proxy.ts` applique les rôles par préfixe de route, pas par liste d'exceptions.
 - **Audit log** : toute action qui écrit (remboursement, rachat, annulation, mail, étiquette, lien d'achat) est enregistrée avec acteur, cible, payload, horodatage.
-- **Plafonds** (valeurs initiales **[à valider]**) : remboursement ≤ 100 CHF par `ops`, au-delà validation `owner`. Rachat avec perte > 10 % (règle D-002) = validation `owner`. Liste never-buy non contournable. Aucune action de masse pour `ops`.
+- **Plafonds** : remboursement ≤ **1 000 CHF** pour `sav` et `ops` (décision Théo 2026-12-07), au-delà validation `owner`. Rachat avec perte > 10 % (règle D-002) = validation `owner`. Liste never-buy non contournable. Aucune action de masse pour `ops`.
 - **Le secret n'apparaît jamais dans l'UI.** Pas de champ token ni cookie. La connexion StockX est gérée par l'agent (voir `.cursor/rules/stockx-self-login.mdc`). En cas de rouge, la tâche part vers `owner` (escalade), jamais « logge-toi » à l'employé.
 
 ## 5. Modèle de données (proposition)
@@ -453,9 +485,14 @@ Répondu (détail en §0.1) :
 7. Langue : FR seul.
 8. Chat SAV : conservé.
 
+Répondu le 2026-12-07 (suite) :
+9. Inachetable : notifier la SAV pour traitement manuel (pas d'auto-remboursement), playbook SAV en cours.
+10. Plafond de remboursement SAV : 1 000 CHF.
+11. Sources de disponibilité : SerpAPI, Amazon et toutes les sources déjà disponibles.
+12. Chat SAV : les réponses SAV ne sont pas critiques, Théo écrit un playbook.
+
 Encore ouvert :
-1. Produit inachetable : auto-remboursement Shopify après N heures ? Galaxus manuel ? Valeur de N ? (§0.6)
-2. Les 4 anomalies de §0.2 : confirmer l'énoncé de la n°3 et fournir des exemples (numéros de commande) pour la n°1, la n°2 et la n°4.
-3. Plafonds de remboursement pour la SAV (valeur proposée : 100 CHF) ?
-4. Autres sources de dispo à vérifier avant « inachetable » (Amazon, autres) ?
-5. Fin de la phrase sur le chat SAV (message coupé : « pour le SAV c'est vraiment… »).
+1. **Carte refusée** : le buyer est à l'arrêt depuis le 2026-12-06 20:27 (heure suisse). À débloquer par Théo.
+2. `warehouse_delivery` : acheté automatiquement, ou à la main ? Qui l'achetait avant le 23/11 ?
+3. Slides « jamais liées mais fully shipped » et « expédié non fulfilled » : un numéro de commande pour chaque cas.
+4. Valeur du délai « jamais tenté » (en heures) avant alerte système.
