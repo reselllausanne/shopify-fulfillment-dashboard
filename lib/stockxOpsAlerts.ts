@@ -24,6 +24,7 @@ import { getMailer } from "@/app/lib/mailer";
 import { filterGalaxusLinesNeedingStockxAutoLink } from "@/galaxus/orders/autoLinkStockxBuys";
 import { buildLinkedCountByOrderId } from "@/galaxus/orders/lineProcurement";
 import { shopifyGraphQL, type ShopifyGraphQLResult } from "@/lib/shopifyAdmin";
+import { businessDaysBetween } from "@/lib/stockxAutoCheckout/etaText";
 import {
   isInStockEssentialLine,
   isPackageProtectionShopifyLine,
@@ -89,7 +90,27 @@ type AlertType =
   | "DELAYED"
   | "NOT_PURCHASED"
   | "UNLINKED"
-  | "MISSING_AWB";
+  | "MISSING_AWB"
+  /** Bought, but StockX promised delivery later than STOCKX_SLOW_ETA_BUSINESS_DAYS (5) business days. */
+  | "SLOW_ETA";
+
+const SLOW_ETA_BUSINESS_DAYS = Math.max(1, Number(process.env.STOCKX_SLOW_ETA_BUSINESS_DAYS ?? 5));
+/** Only recent buys: a long-promised ETA is actionable (cancel/rebuy, warn the customer) for a few days. */
+const SLOW_ETA_LOOKBACK_MS = 7 * 86_400_000;
+
+function slowEtaBusinessDays(
+  purchasedAt: Date | string | null | undefined,
+  eta: Date | string | null | undefined,
+  now: number
+): number | null {
+  if (!purchasedAt || !eta) return null;
+  const p = new Date(purchasedAt);
+  const e = new Date(eta);
+  if (Number.isNaN(p.getTime()) || Number.isNaN(e.getTime())) return null;
+  if (p.getTime() < now - SLOW_ETA_LOOKBACK_MS) return null;
+  const n = businessDaysBetween(p, e);
+  return n > SLOW_ETA_BUSINESS_DAYS ? n : null;
+}
 
 /**
  * Pure detection of dashboard "0/N linked" orders (red cards on the direct-delivery list).
@@ -498,6 +519,7 @@ export async function runStockxOrderOpsAlerts(options?: {
       NOT_PURCHASED: 0,
       UNLINKED: 0,
       MISSING_AWB: 0,
+      SLOW_ETA: 0,
     },
     skippedExisting: 0,
     baselineSeeded: false,
@@ -557,6 +579,8 @@ export async function runStockxOrderOpsAlerts(options?: {
         stockxStatus: true,
         stockxEstimatedDelivery: true,
         stockxLatestEstimatedDelivery: true,
+        stockxPurchaseDate: true,
+        stockxCheckoutType: true,
       },
     });
 
@@ -613,6 +637,18 @@ export async function runStockxOrderOpsAlerts(options?: {
           detail: `ETA ${fmtDate(eta)} passed, not shipped`,
         });
       }
+      const slowDays = slowEtaBusinessDays(m.stockxPurchaseDate, eta, now);
+      if (slowDays != null) {
+        pending.push({
+          scope: "shopify",
+          alertType: "SLOW_ETA",
+          refKey: m.id,
+          orderRef: m.shopifyOrderName ?? null,
+          stockxOrderNumber: m.stockxOrderNumber ?? null,
+          productTitle: m.shopifyProductTitle ?? null,
+          detail: `ETA ${fmtDate(eta)} = J+${slowDays} ouvres apres achat (lane ${m.stockxCheckoutType ?? "?"})`,
+        });
+      }
     }
   } catch (err: any) {
     console.warn("[STOCKX][OPS_ALERT] shopify scan failed:", err?.message ?? err);
@@ -639,6 +675,8 @@ export async function runStockxOrderOpsAlerts(options?: {
         stockxStatus: true,
         stockxEstimatedDelivery: true,
         stockxLatestEstimatedDelivery: true,
+        stockxPurchaseDate: true,
+        stockxCheckoutType: true,
       },
     });
     for (const m of gxMatches) {
@@ -676,6 +714,18 @@ export async function runStockxOrderOpsAlerts(options?: {
           stockxOrderNumber: m.stockxOrderNumber ?? null,
           productTitle: m.galaxusProductName ?? null,
           detail: `ETA ${fmtDate(eta)} passed, not delivered`,
+        });
+      }
+      const slowDays = slowEtaBusinessDays(m.stockxPurchaseDate, eta, now);
+      if (slowDays != null) {
+        pending.push({
+          scope: "galaxus",
+          alertType: "SLOW_ETA",
+          refKey: String(m.id),
+          orderRef: m.galaxusOrderRef ?? null,
+          stockxOrderNumber: m.stockxOrderNumber ?? null,
+          productTitle: m.galaxusProductName ?? null,
+          detail: `ETA ${fmtDate(eta)} = J+${slowDays} ouvres apres achat (lane ${m.stockxCheckoutType ?? "?"})`,
         });
       }
     }
@@ -1341,6 +1391,7 @@ const TYPE_LABEL: Record<AlertType, string> = {
   NOT_PURCHASED: "Non achetes (buy manquant)",
   UNLINKED: "Non lies StockX (0/N linked)",
   MISSING_AWB: "AWB manquant (>48h apres achat)",
+  SLOW_ETA: `ETA promise trop longue a l'achat (> ${SLOW_ETA_BUSINESS_DAYS} jours ouvres)`,
 };
 
 function scopeLabel(scope: AlertScope): string {
@@ -1401,6 +1452,7 @@ export async function notifyGalaxusOrderCancelled(input: {
     NOT_PURCHASED: 0,
     UNLINKED: 0,
     MISSING_AWB: 0,
+    SLOW_ETA: 0,
   });
   try {
     const sendRes = await getMailer().sendRawEmail({
@@ -1434,7 +1486,7 @@ function buildBaselineSummary(
   total: number
 ): { subject: string; text: string; html: string } {
   const rows = (
-    ["CANCELLED", "REFUNDED", "DELAYED", "NOT_PURCHASED", "UNLINKED", "MISSING_AWB"] as AlertType[]
+    ["CANCELLED", "REFUNDED", "DELAYED", "SLOW_ETA", "NOT_PURCHASED", "UNLINKED", "MISSING_AWB"] as AlertType[]
   )
     .filter((t) => byType[t] > 0)
     .map((t) => `${TYPE_LABEL[t]}: ${byType[t]}`);
@@ -1461,6 +1513,7 @@ function buildDigest(
     "CANCELLED",
     "REFUNDED",
     "DELAYED",
+    "SLOW_ETA",
     "MISSING_AWB",
     "NOT_PURCHASED",
     "UNLINKED",
@@ -1469,6 +1522,7 @@ function buildDigest(
   if (byType.CANCELLED) subjParts.push(`${byType.CANCELLED} annul`);
   if (byType.REFUNDED) subjParts.push(`${byType.REFUNDED} remb`);
   if (byType.DELAYED) subjParts.push(`${byType.DELAYED} retard`);
+  if (byType.SLOW_ETA) subjParts.push(`${byType.SLOW_ETA} eta-lente`);
   if (byType.MISSING_AWB) subjParts.push(`${byType.MISSING_AWB} awb`);
   if (byType.NOT_PURCHASED) subjParts.push(`${byType.NOT_PURCHASED} non-achat`);
   if (byType.UNLINKED) subjParts.push(`${byType.UNLINKED} non-lie`);

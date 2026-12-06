@@ -6,6 +6,7 @@ import {
   resolveSupplierVariantIdForGalaxusLine,
 } from "@/galaxus/stx/purchaseUnits";
 import type { StockxDesiredLane } from "@/lib/stockxAutoCheckout/types";
+import { parseStockxEtaText } from "./etaText";
 
 export type LinkGalaxusAfterBuyInput = {
   galaxusOrderDbId: string;
@@ -78,13 +79,17 @@ export async function linkStockxBuyToGalaxus(input: LinkGalaxusAfterBuyInput): P
     };
   }
 
-  const eta =
+  // Checkout gives the promise as text ("by Dec 12", "Dec 12 – Dec 15"); `new Date(text)`
+  // produced year-2001 garbage in StxPurchaseUnit. Parse it, or store nothing: the StockX
+  // order API fills the exact window at the next AWB backfill.
+  const etaWindow =
     input.estimatedDelivery instanceof Date
-      ? input.estimatedDelivery
-      : input.estimatedDelivery
-        ? new Date(input.estimatedDelivery)
-        : null;
-  const etaOk = eta && !Number.isNaN(eta.getTime()) ? eta : null;
+      ? Number.isNaN(input.estimatedDelivery.getTime())
+        ? null
+        : { min: input.estimatedDelivery, max: input.estimatedDelivery }
+      : parseStockxEtaText(input.estimatedDelivery ?? null);
+  const etaOk = etaWindow?.min ?? null;
+  const etaMaxOk = etaWindow?.max ?? null;
 
   const payload = {
     galaxusOrderId: order.id,
@@ -114,7 +119,7 @@ export async function linkStockxBuyToGalaxus(input: LinkGalaxusAfterBuyInput): P
     stockxCurrencyCode: String(order.currencyCode ?? "CHF"),
     stockxStatus: "ORDERED",
     stockxEstimatedDelivery: etaOk,
-    stockxLatestEstimatedDelivery: etaOk,
+    stockxLatestEstimatedDelivery: etaMaxOk,
     stockxCheckoutType: checkoutType,
     matchConfidence: "auto_checkout",
     matchScore: 100,
@@ -146,7 +151,7 @@ export async function linkStockxBuyToGalaxus(input: LinkGalaxusAfterBuyInput): P
         stockxOrderId: stockxOrderNumber,
         stockxOrderNumber,
         etaMin: etaOk,
-        etaMax: etaOk,
+        etaMax: etaMaxOk,
         checkoutType,
         stockxSettledAmount: cost,
         stockxSettledCurrency: payload.stockxCurrencyCode,
