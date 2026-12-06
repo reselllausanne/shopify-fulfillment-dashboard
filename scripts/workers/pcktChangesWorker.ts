@@ -7,10 +7,11 @@
  *      refreshed 20 products per call (ingestPcktPricesForProducts);
  *   2. every PCKT_PRODUCT_POLL_SEC: product changes (new sizes, barcodes, images) →
  *      full refetch of known products;
- *   3. once a day from PCKT_SWEEP_HOUR_UTC: every product we sell whose last fetch is older
- *      than PCKT_SWEEP_MAX_AGE_HOURS → lanes refreshed, PCKT_SWEEP_PER_TICK products per
- *      tick so the price feed keeps being polled meanwhile (safety net for products
- *      pckt's jobs did not touch).
+ *   3. every PCKT_SWEEP_EVERY_HOURS: every product we sell whose last fetch is older than
+ *      PCKT_SWEEP_MAX_AGE_HOURS → lanes refreshed, PCKT_SWEEP_PER_TICK products per tick
+ *      so the price feed keeps being polled meanwhile. This is the existence check: the
+ *      feed never announces a delisting, so a product no wave names is re-read here and a
+ *      404 zeroes its stock on every channel.
  *
  * Shopify prices follow through shopify-price-publish-cron.sh; Galaxus through the
  * feed push scheduled by the ingest. Checkpoint: .data/pckt-changes.json (read by the
@@ -35,8 +36,8 @@ const POLL_SEC = Math.max(30, Number(process.env.PCKT_POLL_SEC ?? 120));
 const PRODUCT_POLL_SEC = Math.max(300, Number(process.env.PCKT_PRODUCT_POLL_SEC ?? 3600));
 const PRODUCT_MAX_PER_TICK = Math.max(1, Number(process.env.PCKT_PRODUCT_MAX_PER_TICK ?? 500));
 const UNKNOWN_MAX_PER_TICK = Math.max(0, Number(process.env.PCKT_INGEST_UNKNOWN_MAX ?? 0));
-const SWEEP_HOUR_UTC = Math.min(23, Math.max(0, Number(process.env.PCKT_SWEEP_HOUR_UTC ?? 1)));
-const SWEEP_MAX_AGE_HOURS = Math.max(2, Number(process.env.PCKT_SWEEP_MAX_AGE_HOURS ?? 26));
+const SWEEP_EVERY_HOURS = Math.max(1, Number(process.env.PCKT_SWEEP_EVERY_HOURS ?? 6));
+const SWEEP_MAX_AGE_HOURS = Math.max(1, Number(process.env.PCKT_SWEEP_MAX_AGE_HOURS ?? 6));
 const SWEEP_MAX_PRODUCTS = Math.max(0, Number(process.env.PCKT_SWEEP_MAX_PRODUCTS ?? 60_000));
 const SWEEP_PER_TICK = Math.max(20, Number(process.env.PCKT_SWEEP_PER_TICK ?? 2_000));
 const CREDITS_PAUSE_MIN = Math.max(5, Number(process.env.PCKT_CREDITS_PAUSE_MIN ?? 30));
@@ -50,7 +51,9 @@ type Checkpoint = {
   lastTickAt: string | null;
   lastOkAt: string | null;
   lastProductPollAt: string | null;
+  /** Legacy daily marker, unused since the sweep became periodic. */
   lastSweepDate: string | null;
+  lastSweepAt: string | null;
   /** Sweep in progress: date and products done so far (resumes across restarts). */
   sweep: { date: string; done: number } | null;
   creditsRemaining: number | null;
@@ -66,6 +69,7 @@ function loadCheckpoint(): Checkpoint {
     lastOkAt: null,
     lastProductPollAt: null,
     lastSweepDate: null,
+    lastSweepAt: null,
     sweep: null,
     creditsRemaining: null,
     lastError: null,
@@ -169,10 +173,11 @@ async function tick(cp: Checkpoint): Promise<Checkpoint> {
     productLog = { changed: products.ids.length, known: knownProducts.length, ok, failed, pages: products.pages };
   }
 
-  // 3. daily sweep, spread over ticks
+  // 3. periodic sweep (existence check), spread over ticks
   const today = new Date().toISOString().slice(0, 10);
   let sweepLog: Record<string, unknown> | null = null;
-  if (!cp.sweep && new Date().getUTCHours() === SWEEP_HOUR_UTC && cp.lastSweepDate !== today && SWEEP_MAX_PRODUCTS > 0) {
+  const sweepDue = !cp.lastSweepAt || Date.now() - new Date(cp.lastSweepAt).getTime() >= SWEEP_EVERY_HOURS * 3_600_000;
+  if (!cp.sweep && sweepDue && SWEEP_MAX_PRODUCTS > 0) {
     next.sweep = { date: today, done: 0 };
   }
   if (next.sweep) {
@@ -192,6 +197,7 @@ async function tick(cp: Checkpoint): Promise<Checkpoint> {
     if (finished) {
       next.sweep = null;
       next.lastSweepDate = today;
+      next.lastSweepAt = new Date().toISOString();
     } else {
       next.sweep = { ...next.sweep, done };
     }
@@ -228,7 +234,8 @@ async function main(): Promise<void> {
     market: PCKT_MARKET,
     pollSec: POLL_SEC,
     productPollSec: PRODUCT_POLL_SEC,
-    sweepHourUtc: SWEEP_HOUR_UTC,
+    sweepEveryHours: SWEEP_EVERY_HOURS,
+    sweepMaxAgeHours: SWEEP_MAX_AGE_HOURS,
     sweepMaxProducts: SWEEP_MAX_PRODUCTS,
     checkpoint: CHECKPOINT_PATH,
   });
