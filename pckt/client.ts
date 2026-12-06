@@ -95,6 +95,24 @@ export class PcktClient {
     return { ...this.metrics };
   }
 
+  private lastMetricsLogAt = Date.now();
+  private lastMetricsLogRequests = 0;
+  /** One line per process every 10 min of activity or 500 requests: who spends the credits. */
+  private maybeLogMetrics(): void {
+    const sinceLog = this.metrics.requests - this.lastMetricsLogRequests;
+    if (sinceLog < 500 && Date.now() - this.lastMetricsLogAt < 600_000) return;
+    if (sinceLog === 0) return;
+    this.lastMetricsLogAt = Date.now();
+    this.lastMetricsLogRequests = this.metrics.requests;
+    console.info("[pckt] metrics", {
+      process: process.env.WORKER_LABEL ?? (process.argv[1] ?? "").split("/").slice(-2).join("/"),
+      requests: this.metrics.requests,
+      sinceLastLog: sinceLog,
+      retries429: this.metrics.retries429,
+      credits: this.metrics.creditsRemaining,
+    });
+  }
+
   private async admit(): Promise<void> {
     const rps = this.options.rps ?? pcktRequestsPerSecond();
     const run = this.pacing.then(async () => {
@@ -140,6 +158,7 @@ export class PcktClient {
       }
       const credits = Number(res.headers.get("x-pckt-credits-remaining"));
       if (Number.isFinite(credits)) this.metrics.creditsRemaining = credits;
+      this.maybeLogMetrics();
 
       if (res.status === 429) {
         if (attempt >= 8) throw new PcktHttpError(429, path, await res.text());

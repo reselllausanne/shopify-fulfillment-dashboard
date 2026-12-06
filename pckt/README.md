@@ -53,9 +53,12 @@ Single entry point for StockX market data. Every `PCKT_POLL_SEC` (120 s):
 
 1. price changes since the last cursor → products we know → lanes refreshed 20 per call;
 2. every hour: product changes → full refetch of known products (cap 500);
-3. once a day from `PCKT_SWEEP_HOUR_UTC` (01:00): every product we sell not refreshed
-   for 26 h → lanes refreshed, `PCKT_SWEEP_PER_TICK` (2 000) products per tick so the
-   price feed is still polled in between (safety net, cap 60 000 products ≈ 1 200 credits).
+3. every `PCKT_SWEEP_EVERY_HOURS` (6 h): every product we sell whose last fetch is older
+   than `PCKT_SWEEP_MAX_AGE_HOURS` (6 h) → lanes refreshed, `PCKT_SWEEP_PER_TICK` (2 000)
+   per tick so the price feed is still polled in between. **This is the existence check**:
+   the change feed only carries NEW/UPDATE, never a delisting, so a product no wave names
+   is re-read here; absent from `/prices` → full fetch → 404 → `notFound`, stock 0 on
+   Shopify and Galaxus. Cost ≈ 1 200 credits per pass worst case.
 
 Products are written `PCKT_INGEST_CONCURRENCY` (8) at a time: one product costs ~10 DB
 round trips (≈2 s through the Supabase pooler) but ~0.2 s of execution. A product
@@ -71,6 +74,21 @@ the ingest. When `STX_DATA_SOURCE=pckt`, `worker-shopify-stx-price-sync` idles.
 
 Budget: ≈ 6 000 credits/day (feed polls ≈ 800, price batches ≈ 1 600, sweep ≈ 1 200
 to 2 800, product refetches ≈ 400) ≈ 180 000/month on the 600 000 Scale allowance.
+
+## No double calls
+
+pckt's cache changes only in waves and the feed names every product of a wave, so
+re-fetching a product between waves returns identical data. Rules:
+
+- `refreshStxProductsByKickdbProductIds` (Galaxus hot sellers, order pipeline) skips
+  products fetched within `PCKT_REFETCH_MIN_AGE_HOURS` (2 h).
+- The Galaxus `ops-stx-refresh` shard no longer walks the catalogue product by product:
+  in pckt mode it refreshes only products no wave touched for `PCKT_STALE_REFRESH_HOURS`
+  (20 h), stalest first, 20 per call.
+- `worker-shopify-stx-price-sync` idles. The Python sweeper cron is disabled.
+- Every process logs `[pckt] metrics` (requests, credits) every 10 min of activity.
+
+Shopify and Galaxus both read the DB; neither triggers a pckt call.
 
 ## Lanes and buying
 
