@@ -22,6 +22,7 @@ import { prisma } from "../../app/lib/prisma";
 import { pcktClient, PcktCreditsExhaustedError } from "../../pckt/client";
 import { PCKT_MARKET, stxDataSource } from "../../pckt/config";
 import { readChangesSince } from "../../pckt/changes";
+import { flushStxRefreshMarketplaceFeedPush } from "../../galaxus/ops/stxRefreshFeedPush";
 import {
   filterKnownKickdbProductIds,
   ingestPcktPricesForProducts,
@@ -39,6 +40,8 @@ const SWEEP_MAX_AGE_HOURS = Math.max(2, Number(process.env.PCKT_SWEEP_MAX_AGE_HO
 const SWEEP_MAX_PRODUCTS = Math.max(0, Number(process.env.PCKT_SWEEP_MAX_PRODUCTS ?? 60_000));
 const SWEEP_PER_TICK = Math.max(20, Number(process.env.PCKT_SWEEP_PER_TICK ?? 2_000));
 const CREDITS_PAUSE_MIN = Math.max(5, Number(process.env.PCKT_CREDITS_PAUSE_MIN ?? 30));
+/** Galaxus patch+push at least this often during a long ingest (debounce never fires while writing). */
+const FEED_FLUSH_SEC = Math.max(60, Number(process.env.PCKT_FEED_FLUSH_SEC ?? 600));
 const CHECKPOINT_PATH = resolve(process.cwd(), process.env.PCKT_CHECKPOINT_PATH ?? ".data/pckt-changes.json");
 
 type Checkpoint = {
@@ -113,6 +116,15 @@ async function sweepCandidates(limit: number): Promise<string[]> {
   return rows.map((r) => r.id);
 }
 
+let lastFeedFlushAt = Date.now();
+function flushFeedIfDue(force = false): void {
+  if (!force && Date.now() - lastFeedFlushAt < FEED_FLUSH_SEC * 1000) return;
+  const { flushed } = flushStxRefreshMarketplaceFeedPush();
+  lastFeedFlushAt = Date.now();
+  if (flushed > 0) console.info("[WORKER][PCKT] galaxus feed flush", { supplierVariants: flushed, forced: force });
+}
+const onIngestProgress = () => flushFeedIfDue();
+
 async function tick(cp: Checkpoint): Promise<Checkpoint> {
   const client = pcktClient();
   const next: Checkpoint = { ...cp, stats: { ...cp.stats, ticks: cp.stats.ticks + 1 }, lastTickAt: new Date().toISOString(), lastError: null };
@@ -122,7 +134,7 @@ async function tick(cp: Checkpoint): Promise<Checkpoint> {
   const { known, unknown } = await filterKnownKickdbProductIds(prices.ids);
   let priceRes = null as Awaited<ReturnType<typeof ingestPcktPricesForProducts>> | null;
   if (known.length > 0) {
-    priceRes = await ingestPcktPricesForProducts(known);
+    priceRes = await ingestPcktPricesForProducts(known, { onProgress: onIngestProgress });
     next.stats.priceProducts += priceRes.updated + priceRes.fullFetched;
     next.stats.stockZeroed += priceRes.stockZeroed;
     next.stats.errors += priceRes.errors.length;
@@ -148,6 +160,7 @@ async function tick(cp: Checkpoint): Promise<Checkpoint> {
       const r = await ingestPcktProduct(id);
       if (r.ok) ok += 1;
       else failed += 1;
+      flushFeedIfDue();
     });
     next.stats.fullProducts += ok;
     next.stats.errors += failed;
@@ -165,7 +178,7 @@ async function tick(cp: Checkpoint): Promise<Checkpoint> {
   if (next.sweep) {
     const room = Math.min(SWEEP_PER_TICK, SWEEP_MAX_PRODUCTS - next.sweep.done);
     const ids = room > 0 ? await sweepCandidates(room) : [];
-    const res = ids.length > 0 ? await ingestPcktPricesForProducts(ids) : null;
+    const res = ids.length > 0 ? await ingestPcktPricesForProducts(ids, { onProgress: onIngestProgress }) : null;
     if (res) {
       next.stats.sweepProducts += res.updated + res.fullFetched;
       next.stats.stockZeroed += res.stockZeroed;
@@ -184,6 +197,7 @@ async function tick(cp: Checkpoint): Promise<Checkpoint> {
     }
   }
 
+  flushFeedIfDue(true);
   next.creditsRemaining = client.getMetrics().creditsRemaining;
   next.lastOkAt = new Date().toISOString();
   console.info("[WORKER][PCKT] tick", {

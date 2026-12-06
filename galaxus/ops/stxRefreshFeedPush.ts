@@ -171,6 +171,25 @@ export function scheduleStxRefreshMarketplaceFeedPush(
   }, DEBOUNCE_MS);
 }
 
+/**
+ * Fire the pending debounced push now. Long-running ingests (worker-pckt-changes writes
+ * ~3 products/s for 20-30 min per price wave) reset the 45 s debounce on every product,
+ * so without this Galaxus would only see the wave once the whole tick ends.
+ */
+export function flushStxRefreshMarketplaceFeedPush(): { flushed: number } {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
+  const ids = Array.from(pendingSupplierVariantIds);
+  pendingSupplierVariantIds.clear();
+  if (ids.length === 0) return { flushed: 0 };
+  void runStxRefreshMarketplaceFeedPush(ids).catch((err) => {
+    console.error("[stx-refresh][galaxus-feed] unhandled", err);
+  });
+  return { flushed: ids.length };
+}
+
 export async function runStxRefreshMarketplaceFeedPush(
   supplierVariantIds: string[]
 ): Promise<{

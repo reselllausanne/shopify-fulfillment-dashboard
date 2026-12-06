@@ -263,7 +263,11 @@ async function main() {
   // Full passes read the whole catalogue; the DB can need more than 5 min when busy.
   const statementTimeout = ONLY_DRIFTED ? "300s" : "900s";
   const txOptions = { timeout: ONLY_DRIFTED ? 330_000 : 930_000, maxWait: 30_000 };
-  const orderBy = ONLY_DRIFTED ? `sv."updatedAt" DESC` : `sss."shopifyProductId"`;
+  // Drift passes are Shopify-rate-bound (~5 000 products per 50 min run) and smaller than
+  // the backlog (36-78k drifted sizes on 2026-12-06). Newest-first re-pushed the same head
+  // every run and starved the rest until it fell out of the window; least-recently-synced
+  // first rotates through everything (a pushed size moves to the back via lastSyncedAt).
+  const orderBy = ONLY_DRIFTED ? `cls."lastSyncedAt" ASC NULLS FIRST, sv."updatedAt" DESC` : `sss."shopifyProductId"`;
 
   const baseLimit = Math.max(1, Math.floor(LIMIT));
   // Pooled 2min statement_timeout cancels the catalogue join when the DB is busy.
