@@ -10,7 +10,10 @@
  *   - Oldest-first — no alphabet cursor wrap, no re-walk of fresh rows.
  *   - Checkpoint on disk (`.data/…`) → survives VPS deploy / container recreate.
  *
- * SSE = hot path. This worker = completeness net (≤5d). Idles when both queues empty.
+ * Daily pass: every Shopify product's KickDB data is refreshed within MAX_AGE (24h).
+ * The refresh only writes the DB; scripts/shopify-price-publish-cron.sh pushes the
+ * changed sizes to Shopify per product (STX_KEEP_CURRENT_SHOPIFY_PUSH=1 restores the
+ * old per-size push here). Galaxus reads the same DB rows.
  *
  * Env:
  *   STX_KEEP_CURRENT_MAX_AGE_HOURS     default 120 (5d)
@@ -20,7 +23,8 @@
  *   STX_KEEP_CURRENT_IDLE_MS           default 30000
  *   STX_KEEP_CURRENT_INITIAL_DELAY_MS  default 15000
  *   STX_KEEP_CURRENT_CHECKPOINT_PATH   default .data/stx-shopify-keep-current.json
- *   STX_KEEP_CURRENT_PRICE_ONLY        default "1" (set "0" to disable price-only lane)
+ *   STX_KEEP_CURRENT_PRICE_ONLY        default "0" (its catalogue scan timed out every tick)
+ *   STX_KEEP_CURRENT_SHOPIFY_PUSH      default "0" (publisher cron pushes instead)
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -30,7 +34,7 @@ import { runPlannedShopifyStxPriceSyncForSupplierVariantIds } from "../../shopif
 
 const MAX_AGE_HOURS = Math.max(
   1,
-  Number(process.env.STX_KEEP_CURRENT_MAX_AGE_HOURS ?? 120)
+  Number(process.env.STX_KEEP_CURRENT_MAX_AGE_HOURS ?? 24)
 );
 const FAILED_RETRY_HOURS = 6;
 const BATCH_PRODUCTS = Math.max(
@@ -54,7 +58,10 @@ const INITIAL_DELAY_MS = Math.max(
   Number(process.env.STX_KEEP_CURRENT_INITIAL_DELAY_MS ?? 15_000)
 );
 const PRICE_ONLY_ENABLED = !["0", "false", "no"].includes(
-  String(process.env.STX_KEEP_CURRENT_PRICE_ONLY ?? "1").toLowerCase()
+  String(process.env.STX_KEEP_CURRENT_PRICE_ONLY ?? "0").toLowerCase()
+);
+const SHOPIFY_PUSH_ENABLED = ["1", "true", "yes"].includes(
+  String(process.env.STX_KEEP_CURRENT_SHOPIFY_PUSH ?? "0").toLowerCase()
 );
 const CHECKPOINT_PATH = resolve(
   process.cwd(),
@@ -328,15 +335,17 @@ async function runTick(cp: Checkpoint): Promise<{ cp: Checkpoint; didWork: boole
     };
     saveCheckpoint(next);
 
-    try {
-      const r = await pushShopifyForKickdbProducts(full);
-      shopifySynced += r.synced;
-      shopifyFailed += r.failed;
-    } catch (err: unknown) {
-      console.error(
-        "[WORKER][STX_KEEP_CURRENT] shopify plan failed after full refresh",
-        err instanceof Error ? err.message : err
-      );
+    if (SHOPIFY_PUSH_ENABLED) {
+      try {
+        const r = await pushShopifyForKickdbProducts(full);
+        shopifySynced += r.synced;
+        shopifyFailed += r.failed;
+      } catch (err: unknown) {
+        console.error(
+          "[WORKER][STX_KEEP_CURRENT] shopify plan failed after full refresh",
+          err instanceof Error ? err.message : err
+        );
+      }
     }
   }
 
@@ -395,6 +404,7 @@ async function main(): Promise<void> {
     tickMs: TICK_MS,
     idleMs: IDLE_MS,
     priceOnlyEnabled: PRICE_ONLY_ENABLED,
+    shopifyPushEnabled: SHOPIFY_PUSH_ENABLED,
     checkpointPath: CHECKPOINT_PATH,
   });
   await sleep(INITIAL_DELAY_MS);
