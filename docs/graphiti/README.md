@@ -58,3 +58,5 @@ Endpoint vérifié : `/mcp` (sans slash : `/mcp/` renvoie 307). Tunnel persistan
 
 - Sur chaque Mac : `python3 docs/graphiti/install.py` (tunnel, MCP, hooks Claude Code et Cursor, mode concis).
 - Cursor Cloud : secrets `GRAPHITI_SSH_KEY` (clé limitée au tunnel) et `SSH_HOST`. Hooks du dépôt : `.cursor/hooks.json`.
+
+- Filet Cloud : `docs/graphiti/cloud_sync.py` (cron VPS, /opt/graphiti) écrit une note `REPRISE (auto)` par run Cloud terminé, même sans note de l'agent.
