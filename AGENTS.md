@@ -1,5 +1,9 @@
 # Agent instructions
 
+## Définition de « terminé » (obligatoire, tous les agents)
+
+Une tâche qui a modifié un fichier n'est PAS terminée tant que la note de reprise n'est pas écrite : `python3 docs/graphiti/memory.py add "REPRISE <sujet>" "<branche, fait, reste, blocage>"` (ou `add_memory` si le MCP existe). À faire avant ta réponse finale, même pour une petite tâche. Détails : section « Mémoire partagée ».
+
 ## Parallel agents & Macs (read first)
 
 Several Cursor chats (Cloud + local) may edit this repo at once. **Coordinate only via GitHub**, not local disk.
