@@ -3,6 +3,78 @@
 Statut : **proposition** (aucun code). Branche : `docs/ops-console-spec`.
 Auteur : audit du 2026-12-06. Les éléments marqués **[à valider]** dépendent de la journée réelle de Théo ou d'un usage non mesuré.
 
+## 0. Révision 2026-12-07 : réponses de Théo (PRIME sur le reste)
+
+Les §6, §7, §8 et §11 décrivent le périmètre **maximal**. Le périmètre **v1** est celui de ce paragraphe. En cas de conflit, §0 gagne.
+
+### 0.1 Ce que Théo a dit
+
+- **Contrôle actuel = 3 pages.** Shopify (commandes liées aux achats), Galaxus Direct Delivery (historique, paires liées ou non, la plus utilisée), Galaxus Warehouse (achetées ou non). Le backfill ne sert plus. Aujourd'hui Théo n'ouvre presque plus rien : l'IA fait quasi tout.
+- **Feeds Galaxus** : Théo les contrôle lui-même sur Galaxus, et un employé ne pourrait rien y faire. **Hors périmètre employé.**
+- **Tickets SAV Galaxus** : Théo répond, ils arrivent aussi dans Gmail. La SAV peut reprendre avec une explication. **Pas de page.**
+- **Retours Shopify** : gérés par la SAV. Le client a une page (label auto). **La SAV n'en a pas** : elle crée le label à la main, **non lié à la paire**. À la réception, Théo ne sait pas ce que c'est, il scanne et renvoie à la main. C'est le plus gros point de friction.
+- **Remboursements** : couverts par le playbook SAV. **Rachats** : aucun à faire, tout est automatique.
+- **Comptes** : login Gmail personnel (entrepôt, SAV).
+- **Chat SAV** : très bien pour la SAV (a réglé ~10 problèmes sans qu'elle pose la question). On le garde.
+- **Langue** : FR seul.
+- **Demande** : un flux de ce qui n'est pas lié et mérite une gestion manuelle. Avant de dire « inachetable », vérifier ailleurs (ex. Amazon).
+
+### 0.2 Anomalies relevées par Théo (à corriger AVANT toute UI)
+
+1. Direct delivery : paires du 19/11 jamais achetées, cause inconnue.
+2. Slides jamais liées mais « fully shipped ».
+3. Paire non liée mais expédiée : ne passe pas en fulfilled **[à reproduire, énoncé à préciser]**.
+4. Commande vendue 143 CHF alors que le buy-now StockX est ≈ 500 : garde-fou de prix à investiguer.
+
+### 0.3 Mesure en base (lecture seule, 2026-12-07)
+
+- **Alertes opérateur, 14 jours : ~690 lignes (~49/jour).** Galaxus DELAYED 245, NOT_PURCHASED 185, MISSING_AWB 163 (Galaxus 40 + Shopify 123), UNLINKED 45, CANCELLED 39, NOT_REBUYABLE 10. Inexploitable par un humain : il faut dédoublonner et auto-résoudre.
+- **Galaxus, lignes STX sur 14 jours : 428, dont 220 sans match StockX ni achat externe** (ajouter `StxPurchaseUnit` ne change rien : 219). Avant le 23/11 : 0–25 % de lignes non liées par jour. Depuis le 23/11 : 30–80 %. Rupture nette, mais **la requête est approximative** : elle peut compter des lignes servies par le stock entrepôt ou par un autre lien. Les produits en tête : Ugg (Classic Mini II, Ultra Mini, Lowmel), Alo Yoga tote, Crocs. **[à valider avec `attachProcurementToLines`]**.
+- **Hypothèse à tester** : les « slides jamais liées mais expédiées » viennent du stock entrepôt. Si oui, ce n'est pas un bug d'achat : la page doit afficher « Stock entrepôt », pas « non lié ». C'est le symptôme d'une définition d'« acheté » qui diffère selon la page.
+- Shopify 14 jours : 257 commandes, 245 `OrderMatch`.
+- **`PrecheckResult` : 0 ligne sur 14 jours.** Les refus du buyer ne sont donc pas tracés là aujourd'hui. La raison d'un refus est invisible à l'employé. À instrumenter avant de promettre « pourquoi pas acheté ».
+
+### 0.4 Pourquoi 3 pages et pas une
+
+Chaque page calcule « lié / acheté » à sa façon. Un employé ne peut pas deviner laquelle croire. Le correctif n'est pas une 4e page mais **une seule définition**, utilisée partout : une fonction d'état par ligne (acheté, en transit, reçu, expédié, stock entrepôt, **à traiter + raison**), basée sur `attachProcurementToLines` (`galaxus/orders/lineProcurement.ts`) et son équivalent Shopify (`OrderMatch`). « Unifié » = **une file unique** alimentée par cette fonction, pas une page qui remplace tout.
+
+### 0.5 Périmètre v1
+
+1. **Login Google** par adresse perso (liste blanche + rôle). Remplace les 3 mots de passe partagés. Audit log.
+2. **File « À lier / à acheter »** : toutes lignes non expédiées sans achat valide, tous canaux (Shopify, Galaxus DD, Galaxus Warehouse, Decathlon). Colonnes : canal, commande, produit/taille, prix de vente, prix d'achat actuel, âge, raison, action. Auto-résolution quand la ligne est liée. Les lignes de moins de 24 h ne comptent pas (le buyer n'est pas encore passé).
+3. **Page SAV « Créer un retour »** : recherche commande → label de retour créé **par le même code que le portail client** et **retour enregistré en base lié à la commande/paire**. À la réception, le scan reconnaît la paire. Supprime le « gros bordel » actuel.
+4. **Chat SAV conservé.**
+5. **`/scan` en login Google** pour l'entrepôt.
+6. **Correction des anomalies §0.2** (travail de données avant l'UI).
+
+Retiré du périmètre employé : Santé/feeds, Messages (Gmail + chat SAV suffisent), Galaxus SAV, rachats, Achats détaillé, Health, finance, catalogue.
+
+### 0.6 Décision à prendre : produit réellement inachetable
+
+Ordre proposé (**[à valider]**) :
+1. Chercher ailleurs : autre taille/coloris du même GTIN sur StockX, autres revendeurs (Amazon, etc.), stock entrepôt.
+2. Toujours rien après N heures :
+   - **Shopify** : annulation + remboursement + mail client automatiques.
+   - **Galaxus** : file manuelle (annulation côté Galaxus à confirmer : conséquences et procédure).
+3. Prix d'achat > prix de vente + tolérance (règle D-002, perte max 10 %) : ne jamais acheter, même file.
+
+Dans les deux cas la raison est enregistrée (voir §0.3, `PrecheckResult` vide).
+
+### 0.7 Charge de travail de l'employé (estimation)
+
+Si la file est propre (auto-résolution + règle des 24 h), l'ordre de grandeur visé est **10–20 éléments par jour, 20–40 minutes**. Avec le flux d'alertes actuel (~49/jour, majoritairement du bruit) ce n'est pas tenable. **[estimation, à recalibrer après le lot 2]**
+
+### 0.8 Plan v1 (remplace §11 pour le démarrage)
+
+| Étape | Contenu |
+| --- | --- |
+| A | Enquête données : §0.2 et §0.3 (rupture au 23/11, stock entrepôt vs non lié, trace des refus du buyer). Aucun UI. |
+| B | Fonction d'état unique par ligne + tests, tous canaux. |
+| C | File « À lier / à acheter » sur cette fonction. |
+| D | Login Google + rôles + audit. |
+| E | Page SAV « Créer un retour » liée à la paire + reconnaissance au scan. |
+| F | Règle inachetable (§0.6) une fois décidée. |
+
 ## 1. Objectif
 
 Un employé arrive, se connecte, et fait ~99 % du travail opérationnel de Théo sans connaître le système, sans demander, sans passer par une URL tapée à la main.
@@ -46,7 +118,7 @@ Problèmes pour un employé :
 | Jargon | `STX`, `AWB`, `OrderMatch`, `SSCC`, `GTIN`, `PHYSICAL_STOCK`, lanes Express/Standard. |
 
 Atouts à réutiliser :
-- `PrecheckResult` stocke déjà pourquoi le buyer refuse (`oos_no_ask`, `too_expensive`, `stale_data`, `no_variant_match`, avec `reason`, marge).
+- `PrecheckResult` est conçu pour stocker pourquoi le buyer refuse (`oos_no_ask`, `too_expensive`, `stale_data`, `no_variant_match`, avec `reason`, marge). **Vide sur 14 jours au 2026-12-07 (voir §0.3)** : à vérifier, la raison n'est pas exploitable aujourd'hui.
 - `StockxOrderAlert` a déjà les types `CANCELLED`, `REFUNDED`, `DELAYED`, `NOT_PURCHASED`, `UNLINKED`, `MISSING_AWB`.
 - `OrderRoutingIssue`, `InventoryReconcileDrift`, `WarehouseScanMiss`, `SupplierStockReviewItem`, `MarketplaceReturn`, `DecathlonReturn`, `GalaxusFeedRun`, `GalaxusEdiFile` existent.
 - `/api/orders/unmatched`, `/api/notifications/*`, `/api/galaxus/ops/status` existent.
@@ -369,17 +441,21 @@ Objectif : décider quoi couper avec des données, pas au feeling.
 - **Miroir DB périmé** : annulations/remboursements Shopify absents de `ShopifyOrder` (`SAV.md`). Toute décision d'annulation/remboursement doit lire Shopify en direct.
 - **Données de tâche sensibles** : ne jamais stocker secrets ni cookies dans `payload`.
 
-## 15. Questions ouvertes **[à remplir avec la journée réelle de Théo]**
+## 15. Questions : état au 2026-12-07
 
-1. Ordre et horaires des contrôles quotidiens aujourd'hui (matin, midi, soir, nuit) ?
-2. Comment vérifies-tu aujourd'hui qu'une commande est bien achetée ? Quels écrans ?
-3. Quelles anomalies reviennent le plus ? Rang par fréquence.
-4. Quels cas te réveillent ou t'interrompent à coup sûr ?
-5. Vérification des feeds : à quelle heure, comment, quel seuil de « en retard » ?
-6. Où vivent les tickets SAV Galaxus (mail, portail) ? Qui répond aujourd'hui ?
-7. Retours Shopify : où est le flux staff actuel ? Qui rembourse ?
-8. Plafonds de remboursement et de rachat acceptables pour un employé ?
-9. Qui d'autre aura un compte (SAV actuelle, entrepôt) ?
-10. Quelles pages utilises-tu vraiment ? Lesquelles n'ont jamais servi depuis la mise à l'échelle ?
-11. Langue de l'UI employé : FR seul ?
-12. Garde-t-on le chat SAV IA pour toi seul ?
+Répondu (détail en §0.1) :
+1. Contrôle actuel : 3 pages (Shopify, Galaxus Direct Delivery, Galaxus Warehouse). Théo n'ouvre presque plus rien, l'IA fait quasi tout.
+2. Feeds : contrôlés par Théo sur Galaxus, hors périmètre employé.
+3. Tickets SAV Galaxus : Théo répond, copie dans Gmail, la SAV pourra reprendre. Pas de page.
+4. Retours Shopify : gérés par la SAV, label manuel non lié à la paire. Page « Créer un retour » nécessaire (§0.5).
+5. Remboursements : playbook SAV. Rachats : aucun, tout automatique.
+6. Comptes : Gmail personnel (entrepôt, SAV).
+7. Langue : FR seul.
+8. Chat SAV : conservé.
+
+Encore ouvert :
+1. Produit inachetable : auto-remboursement Shopify après N heures ? Galaxus manuel ? Valeur de N ? (§0.6)
+2. Les 4 anomalies de §0.2 : confirmer l'énoncé de la n°3 et fournir des exemples (numéros de commande) pour la n°1, la n°2 et la n°4.
+3. Plafonds de remboursement pour la SAV (valeur proposée : 100 CHF) ?
+4. Autres sources de dispo à vérifier avant « inachetable » (Amazon, autres) ?
+5. Fin de la phrase sur le chat SAV (message coupé : « pour le SAV c'est vraiment… »).
