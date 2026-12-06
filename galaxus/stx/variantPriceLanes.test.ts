@@ -110,7 +110,7 @@ describe("buildStxDualPriceFields — outlier asks", () => {
       {
         prices: [
           { type: "standard", price: 63362, asks: 1 },
-          { type: "express_expedited", price: 210, asks: 4 },
+          { type: "express_shipped", price: 210, asks: 4 },
         ],
       },
       { slug: "nike-mercurial", title: "Nike Mercurial" },
@@ -119,7 +119,24 @@ describe("buildStxDualPriceFields — outlier asks", () => {
     );
     expect(lanes?.standardBuyPrice).toBeNull();
     expect(lanes?.expressBuyPrice).toBeGreaterThan(0);
-    expect(lanes?.deliveryType).toBe("express_expedited");
+    expect(lanes?.deliveryType).toBe("express_standard");
+  });
+
+  it("never sells the expedited (seller-ships) lane as express", () => {
+    const lanes = buildStxDualPriceFields(
+      {
+        prices: [
+          { type: "standard", price: 200, asks: 10 },
+          { type: "express_expedited", price: 190, asks: 4 },
+        ],
+      },
+      { slug: "nike-mercurial", title: "Nike Mercurial" },
+      "Nike Mercurial",
+      { productAskMedian: 200 }
+    );
+    expect(lanes?.expressBuyPrice).toBeNull();
+    expect(lanes?.deliveryType).toBe("standard");
+    expect(selectStxActiveOffer([{ type: "express_expedited", price: 190, asks: 4 }])).toBeNull();
   });
 
   it("returns null when every lane of the variant is an outlier", () => {
@@ -149,7 +166,7 @@ describe("buildStxDualPriceFields", () => {
     expect(lanes!.expressBuyPrice).toBeCloseTo(513.65, 1);
     expect(lanes!.standardBuyPrice).toBeCloseTo(474.94, 1);
     expect(lanes!.price).toBe(lanes!.expressBuyPrice);
-    expect(lanes!.deliveryType).toBe("express_expedited");
+    expect(lanes!.deliveryType).toBe("express_standard");
   });
 
   it("ingests standard-only sneakers (no express lane)", () => {

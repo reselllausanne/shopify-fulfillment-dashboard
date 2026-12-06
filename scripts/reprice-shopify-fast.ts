@@ -660,8 +660,11 @@ async function main() {
           type: "money",
           value: JSON.stringify({ amount: expressSell.toFixed(2), currency_code: "CHF" }),
         });
+        metafields.push({ ownerId: node.id, namespace: "custom", key: "express_available", type: "boolean", value: "true" });
       } else if (removeExpress) {
         expressDeletes.push({ ownerId: node.id, namespace: "custom", key: "express_price" });
+        // The Python consumer used to flip this flag with the price; it no longer writes prices.
+        metafields.push({ ownerId: node.id, namespace: "custom", key: "express_available", type: "boolean", value: "false" });
       }
       if (row.providerKey) {
         stamped.push({
