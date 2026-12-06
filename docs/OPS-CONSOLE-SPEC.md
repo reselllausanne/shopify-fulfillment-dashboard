@@ -48,7 +48,6 @@ Chaque page calcule « lié / acheté » à sa façon. Un employé ne peut pas d
 4. **Chat SAV conservé.**
 5. **`/scan` en login Google** pour l'entrepôt.
 6. **Correction des anomalies §0.2** (travail de données avant l'UI).
-7. **Bandeau « cash à prévoir »** en tête de la file : somme des prix d'achat des lignes à acheter, par catégorie (rentables, sous l'eau, sans stock), pour savoir combien créditer sur la carte du buyer. Aujourd'hui ce chiffre n'existe nulle part.
 
 Retiré du périmètre employé : Santé/feeds, Messages (Gmail + chat SAV suffisent), Galaxus SAV, rachats, Achats détaillé, Health, finance, catalogue.
 
@@ -114,6 +113,10 @@ Les 4 commandes vertes de ta capture sont des lignes `NER_` (autre fournisseur) 
 | Sans stock StockX | 7 u. | 46 u. | à traiter côté SAV (§0.6) |
 
 Le stock Shopify « online » est du stock virtuel (un seul emplacement, adresse du magasin) : il ne compte pas comme stock physique. Aucun stock entrepôt disponible (`LocalStockLot`) sur ces lignes.
+
+**Correctif 2026-12-07 (soir).** L'affirmation « le buyer n'a rien acheté depuis le 23/11 » est fausse. Achats Galaxus par jour (heure suisse) : direct delivery 29 le 12-06 (dernier 17:31), 24 le 12-04, 70 le 12-01, 57 le 11-30 ; warehouse 21 le 12-06 (dernier 18:26), 10 le 12-02, 10 le 11-25, 10 le 11-24. Direct delivery est à jour jusqu'au 12-05. **Warehouse** : acheté jusqu'au 23/11 (en partie, 16 u. sur 56 ce jour-là), puis presque rien : 289 unités à acheter (23/11 : 40, du 24/11 au 04/12 : 249). Ces lignes ne sont achetées que par forçage explicite, pas par la file de nuit : l'argent sur la carte ne suffit pas, il faut lancer l'achat des lignes warehouse.
+
+**Shopify (12 jours, lignes payées, non annulées, non expédiées, sans achat lié).** Express : 4 lignes (1 de 1–3 j, 1 de 3–5 j, 2 de plus de 5 j). Standard : 47 lignes (14 de moins de 24 h, 15 de 1–3 j, 5 de 3–5 j, 13 de plus de 5 j). L'achat Shopify standard attend ~5 jours par conception (`STOCKX_BUY_LAG_DAYS`, défaut 5), l'express est acheté chaque jour à 09:15. Les lignes peuvent inclure du stock entrepôt (non détecté ici).
 
 **Conséquences pour le plan**
 - Étape A (§0.8) : lever le halt carte (Théo), puis décider si `warehouse_delivery` doit être acheté automatiquement ou à la main, et retrouver l'ancien chemin d'achat.
