@@ -91,6 +91,7 @@ import {
   galaxusNeedsCheckoutGap,
   galaxusStateStreakOutcome,
   nextFailStreak,
+  orderForcedPairs,
   orderReleasedFirst,
   shopifyResultStreakOutcome,
   shouldYieldQueue,
@@ -555,12 +556,8 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
   const caps = await readLineCaps();
   const priority = new Set(await readReleasedPriority());
   const includeSet = new Set(untilInclude);
-  const forceKeys: string[] = [];
-  for (const ov of overrides) {
-    for (const p of queue) {
-      if (overrideForLine([ov], p)) forceKeys.push(pairKey(p));
-    }
-  }
+  // Forced lines first, oldest order first (warehouse backlog priority), then unit index.
+  const forceKeys = orderForcedPairs(queue.filter((p) => overrideForLine(overrides, p))).map(pairKey);
   const capKeys = queue.filter((p) => caps.has(String(p.galaxusOrderId)) && !forceKeys.includes(pairKey(p))).map(pairKey);
   const includeKeys = queue
     .filter((p) => includeSet.has(String(p.galaxusOrderId)) && !caps.has(String(p.galaxusOrderId)) && !forceKeys.includes(pairKey(p)))
