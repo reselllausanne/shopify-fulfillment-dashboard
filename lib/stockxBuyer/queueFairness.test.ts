@@ -5,6 +5,7 @@ import {
   galaxusNeedsCheckoutGap,
   galaxusStateStreakOutcome,
   nextFailStreak,
+  orderForcedPairs,
   orderReleasedFirst,
   shopifyResultStreakOutcome,
   shouldYieldQueue,
@@ -65,5 +66,14 @@ describe("queue fairness", () => {
     expect(shopifyResultStreakOutcome({ kind: "needs_human", reason: "currency_eur" })).toBe("fail");
     expect(shopifyResultStreakOutcome({ kind: "easy_buy", stockxOrderNumber: "03-A" })).toBe("success");
     expect(shopifyResultStreakOutcome({ kind: "skipped", reason: "already_matched" })).toBe("ignore");
+  });
+});
+
+describe("orderForcedPairs", () => {
+  it("oldest order first, stable on ties", () => {
+    const a = { id: "a", orderDate: new Date("2026-11-20"), unitIndex: 0 };
+    const b = { id: "b", orderDate: new Date("2026-10-01"), unitIndex: 0 };
+    const c = { id: "c", orderDate: new Date("2026-10-01"), unitIndex: 1 };
+    expect(orderForcedPairs([a, c, b]).map((x) => x.id)).toEqual(["c", "b", "a"]);
   });
 });

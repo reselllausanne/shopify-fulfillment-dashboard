@@ -63,3 +63,15 @@ export function addPriority(existing: readonly string[], added: readonly string[
 export function dropPriority(existing: readonly string[], key: string): string[] {
   return existing.filter((k) => k !== key);
 }
+
+/** Forced (line-override) pairs: oldest order first, then unit index. Stable for ties. */
+export function orderForcedPairs<T extends { orderDate: Date; unitIndex: number }>(pairs: readonly T[]): T[] {
+  return pairs
+    .map((p, i) => ({ p, i }))
+    .sort(
+      (a, b) =>
+        new Date(a.p.orderDate).getTime() - new Date(b.p.orderDate).getTime() ||
+        a.i - b.i
+    )
+    .map((x) => x.p);
+}
