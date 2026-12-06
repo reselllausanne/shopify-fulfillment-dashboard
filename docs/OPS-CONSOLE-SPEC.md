@@ -38,6 +38,8 @@ Les §6, §7, §8 et §11 décrivent le périmètre **maximal**. Le périmètre 
 
 Chaque page calcule « lié / acheté » à sa façon. Un employé ne peut pas deviner laquelle croire. Le correctif n'est pas une 4e page mais **une seule définition**, utilisée partout : une fonction d'état par ligne (acheté, en transit, reçu, expédié, stock entrepôt, **à traiter + raison**), basée sur `attachProcurementToLines` (`galaxus/orders/lineProcurement.ts`) et son équivalent Shopify (`OrderMatch`). « Unifié » = **une file unique** alimentée par cette fonction, pas une page qui remplace tout.
 
+**Règle d'état (décision Théo, 2026-12-07) : expédié ⇒ clos.** Une ligne expédiée est traitée, qu'elle soit liée ou non. L'absence de lien sur une ligne expédiée ne doit jamais la laisser « non fulfilled » ni dans la file d'action. Elle devient une tâche de rattachement (compta, coût manquant), faible priorité, séparée de l'opérationnel. La fonction d'état teste d'abord l'expédition, ensuite le lien.
+
 ### 0.5 Périmètre v1
 
 1. **Login Google** par adresse perso (liste blanche + rôle). Remplace les 3 mots de passe partagés. Audit log.
@@ -46,6 +48,7 @@ Chaque page calcule « lié / acheté » à sa façon. Un employé ne peut pas d
 4. **Chat SAV conservé.**
 5. **`/scan` en login Google** pour l'entrepôt.
 6. **Correction des anomalies §0.2** (travail de données avant l'UI).
+7. **Bandeau « cash à prévoir »** en tête de la file : somme des prix d'achat des lignes à acheter, par catégorie (rentables, sous l'eau, sans stock), pour savoir combien créditer sur la carte du buyer. Aujourd'hui ce chiffre n'existe nulle part.
 
 Retiré du périmètre employé : Santé/feeds, Messages (Gmail + chat SAV suffisent), Galaxus SAV, rachats, Achats détaillé, Health, finance, catalogue.
 
@@ -101,6 +104,16 @@ Sur 14 jours (lignes STX) :
 Les 4 commandes vertes de ta capture sont des lignes `NER_` (autre fournisseur) : elles se lient par un autre chemin que `GalaxusStockxMatch`. Preuve que « lié » a plusieurs définitions.
 
 **E. Trace des raisons.** La raison de non-achat existe uniquement dans un fichier du VPS (`night-buyer-state.json`), pas en base, et pas pour les lignes jamais tentées. `PrecheckResult` est vide. La file « À lier / à acheter » doit afficher une raison par ligne : lire ce fichier est insuffisant, il faut l'écrire en base.
+
+**Instantané cash au 2026-12-07** (lignes STX non annulées, non expédiées, non liées, fenêtre 45 jours ; prix d'achat = `standardBuyPrice` sans frais, **ajouter ~10 % de marge de sécurité** : frais, livraison et variation de prix ne sont pas inclus).
+
+| Catégorie | Direct delivery | Warehouse delivery | Total achat |
+| --- | --- | --- | --- |
+| Rentables, stock StockX dispo | 42 u. · 6 255 CHF | 216 u. · 29 469 CHF | **35 724 CHF** (vente 41 220 CHF) |
+| Sous l'eau (prix de vente < prix d'achat) | 25 u. · 5 039 CHF (vente 2 978) | 116 u. · 17 044 CHF (vente 12 115) | 22 083 CHF pour 15 093 CHF de vente, perte ≈ 6 990 CHF |
+| Sans stock StockX | 7 u. | 46 u. | à traiter côté SAV (§0.6) |
+
+Le stock Shopify « online » est du stock virtuel (un seul emplacement, adresse du magasin) : il ne compte pas comme stock physique. Aucun stock entrepôt disponible (`LocalStockLot`) sur ces lignes.
 
 **Conséquences pour le plan**
 - Étape A (§0.8) : lever le halt carte (Théo), puis décider si `warehouse_delivery` doit être acheté automatiquement ou à la main, et retrouver l'ancien chemin d'achat.
