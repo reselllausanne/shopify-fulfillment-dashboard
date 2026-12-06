@@ -1,0 +1,87 @@
+# pckt.sh — StockX market data (replaces KicksDB)
+
+pckt.sh is the successor of KicksDB (same team). Our account is on the Scale plan. The
+API is credit-based: cached catalog reads cost 0.4 credit, change-feed pages and live
+StockX calls 1 credit. Base URL `https://api.pckt.sh`, header `Authorization: Bearer`.
+
+## Switch
+
+| Env | Meaning |
+| --- | --- |
+| `STX_DATA_SOURCE=pckt` | serve StockX data from pckt.sh. Anything else keeps the legacy KicksDB client (`legacy/kickdb/`). |
+| `PCKT_API_KEY` | key (never log it). |
+| `PCKT_MARKET` | market of the cached catalog, default `CH` (prices in CHF). |
+| `PCKT_RPS` | request pacing per second, default 4 (Scale allows 25). |
+
+## What reads what
+
+- **Products** (`/v1/catalog/stockx/product?id|slug&market`): full product with sizes,
+  barcodes, images and per-lane prices. Used for imports/creations and by the hourly
+  product-change poll. `pckt/fetch.ts`.
+- **Prices** (`/v1/catalog/stockx/prices?ids=…≤20&market`): per-variant lanes
+  `STANDARD`, `EXPRESS_SHIPPED`, `EXPRESS_EXPEDITED` (`asks`, `bids`, `lowest_ask`,
+  `highest_bid`, `updated_at`). 20 products per call. `pckt/ingest.ts
+  ingestPcktPricesForProducts`, also behind `refreshStxProductsByKickdbProductIds`
+  (Galaxus ops refresh) via `pckt/refresh.ts`.
+- **Change feed** (`/v1/changes?source=DATA_FEED_SOURCE_STOCKX_PRICE&market=CH`,
+  `…_PRODUCT`): ids changed since a cursor. pckt refreshes CH prices in waves every
+  ~2 h. `pckt/changes.ts`.
+- **KDB bridge** (`/v1/kdb/stockx/*`): KicksDB-compatible JSON, used only by the
+  Python creator (`portable_product_upsert`) and `searchStockxProducts` until they
+  move to the snapshot. Deprecated upstream.
+
+## Data flow
+
+```
+pckt catalog ──► StockxProductSnapshot (pckt/snapshot.ts, normalized, lanes lower-case)
+                    │
+                    ▼ toCompatProductPayload (pckt/compat.ts)
+             KicksDB-shaped JSON (the shape stored in KickDBProduct.rawJson)
+                    │
+                    ▼ upsertKickdbProductPayload (galaxus/kickdb/ingest.ts)
+   KickDBProduct / KickDBVariant / SupplierVariant (stx_*) / VariantMapping / feed push
+```
+
+The compat payload is ours (we own the renderer, tested against a recorded `/v1/kdb`
+response in `pckt/compat.test.ts`), so every existing consumer — Python creator,
+lane selectors in `galaxus/stx/offerSelection.ts`, image resolver — keeps working.
+New code should read the snapshot, not the compat JSON.
+
+## Worker `worker-pckt-changes` (`scripts/workers/pcktChangesWorker.ts`)
+
+Single entry point for StockX market data. Every `PCKT_POLL_SEC` (120 s):
+
+1. price changes since the last cursor → products we know → lanes refreshed 20 per call;
+2. every hour: product changes → full refetch of known products (cap 500);
+3. once a day from `PCKT_SWEEP_HOUR_UTC` (01:00): every product we sell not refreshed
+   for 26 h → lanes refreshed, `PCKT_SWEEP_PER_TICK` (2 000) products per tick so the
+   price feed is still polled in between (safety net, cap 60 000 products ≈ 1 200 credits).
+
+Products are written `PCKT_INGEST_CONCURRENCY` (8) at a time: one product costs ~10 DB
+round trips (≈2 s through the Supabase pooler) but ~0.2 s of execution. A product
+`/prices` does not return is fetched in full, so a delisted id is flagged `notFound`
+and leaves the sweep.
+
+Checkpoint `.data/pckt-changes.json` (cursors, `lastOkAt`, `creditsRemaining`,
+`lastError`) is read by `scripts/price-freshness-watchdog.ts`, which mails when the
+worker has not completed a pass for 20 min or credits fall under
+`PCKT_CREDITS_ALERT_BELOW` (20 000). Shopify follows through
+`scripts/shopify-price-publish-cron.sh`, Galaxus through the feed push scheduled by
+the ingest. When `STX_DATA_SOURCE=pckt`, `worker-shopify-stx-price-sync` idles.
+
+Budget: ≈ 6 000 credits/day (feed polls ≈ 800, price batches ≈ 1 600, sweep ≈ 1 200
+to 2 800, product refetches ≈ 400) ≈ 180 000/month on the 600 000 Scale allowance.
+
+## Lanes and buying
+
+Never sum lanes. `standard` feeds the standard buy price, `express_shipped` the
+express buy price (`express_standard`), `express_expedited` is kept for the
+expedited lane; `EXPRESS_NEXTDAY` is ignored. A lane counts only with `price > 0`
+and `asks ≥ 1`. Check `market` and `updated_at` before publishing an express offer.
+
+## Probes
+
+- `npx tsx scripts/pckt-probe.ts` — product, prices, kdb bridge, live asks on one product.
+- `npx tsx scripts/pckt-probe-feed.ts` — change-feed pages and cursor behaviour.
+
+Both print masked keys only.

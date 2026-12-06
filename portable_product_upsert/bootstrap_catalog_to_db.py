@@ -38,7 +38,12 @@ PROGRESS_FILE = BASE_DIR / "bootstrap_progress.json"
 REVIEW_FILE = BASE_DIR / "bootstrap_review.txt"
 DB_API_DEFAULT = os.environ.get("KICKDB_BUFFER_BASE", os.environ.get("RESELL_API_BASE", "http://127.0.0.1:3002"))
 
-KICKS_SEARCH_URL = "https://api.kicks.dev/v3/stockx/products"
+STX_DATA_SOURCE = (os.environ.get("STX_DATA_SOURCE") or "").strip().lower()
+KICKS_SEARCH_URL = (
+    (os.environ.get("PCKT_KDB_BASE_URL") or "https://api.pckt.sh/v1/kdb").rstrip("/") + "/stockx/products"
+    if STX_DATA_SOURCE == "pckt"
+    else "https://api.kicks.dev/v3/stockx/products"
+)
 
 
 def _auth_headers():
@@ -71,7 +76,7 @@ def search_by_style_id(style_id, api_key):
     try:
         r = requests.get(
             KICKS_SEARCH_URL,
-            headers={"Authorization": api_key},
+            headers={"Authorization": (f"Bearer {api_key}" if STX_DATA_SOURCE == "pckt" else api_key)},
             params={"query": style_id, "limit": 5},
             timeout=25,
         )
@@ -144,7 +149,7 @@ def main():
                         help="seconds between KicksDB calls (quota-friendly)")
     args = parser.parse_args()
 
-    api_key = os.environ.get("KICKSDB_API_KEY", "").strip() or "sd_kRbsuYh7brcMNR5BermZnUhufKUNBnuA"
+    api_key = (os.environ.get("PCKT_API_KEY", "").strip() if STX_DATA_SOURCE == "pckt" else "") or os.environ.get("KICKSDB_API_KEY", "").strip() or "sd_kRbsuYh7brcMNR5BermZnUhufKUNBnuA"
 
     progress = load_progress()
     done = progress["done"]

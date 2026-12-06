@@ -1,0 +1,202 @@
+/**
+ * pckt.sh → our DB. Two entry points:
+ *
+ *   ingestPcktProduct(idOrSlug)      full product (0.4 credit): sizes, barcodes, images, lanes.
+ *   ingestPcktPricesForProducts(ids) lanes only, 20 products per credit-0.4 call; merged into the
+ *                                    stored payload like a KicksDB price tick.
+ *
+ * Both end in `upsertKickdbProductPayload`, which owns the DB write path (KickDBProduct /
+ * KickDBVariant / SupplierVariant / VariantMapping, lost-offer zeroing, Galaxus feed
+ * scheduling, `stockChangedAt` for the Python consumer). Shopify prices are published by
+ * scripts/shopify-price-publish-cron.sh, so the per-size inline push stays off.
+ */
+import { prisma } from "@/app/lib/prisma";
+import { upsertKickdbProductPayload, type KickdbUpsertResult } from "@/galaxus/kickdb/upsertProduct";
+import { pcktClient, PcktNotFoundError } from "./client";
+import { applyLanesToCompatPayload } from "./compat";
+import { fetchPcktProductCompat } from "./fetch";
+import { lanesFromPriceItems } from "./snapshot";
+
+export { fetchPcktProductCompat } from "./fetch";
+
+/**
+ * DB writes per product are ~10 round trips (≈2 s through the Supabase pooler) while
+ * their execution time is ~0.2 s, so products of a batch are written in parallel.
+ */
+export function pcktIngestConcurrency(): number {
+  const n = Number(process.env.PCKT_INGEST_CONCURRENCY ?? 8);
+  return Number.isFinite(n) && n >= 1 ? Math.min(32, Math.floor(n)) : 8;
+}
+
+/** Run `fn` over `items` with at most `limit` in flight; results keep input order. */
+export async function mapPool<T, R>(items: T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+    for (;;) {
+      const i = next++;
+      if (i >= items.length) return;
+      out[i] = await fn(items[i]!, i);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export type PcktProductIngestResult =
+  | { ok: true; kickdbProductId: string; notFound: false; upsert: KickdbUpsertResult }
+  | { ok: true; kickdbProductId: string; notFound: true; stockZeroed: number }
+  | { ok: false; kickdbProductId: string | null; error: string };
+
+export async function ingestPcktProduct(
+  idOrSlug: string,
+  options: { skipShopifyPriceSync?: boolean } = {}
+): Promise<PcktProductIngestResult> {
+  const clean = String(idOrSlug ?? "").trim();
+  if (!clean) return { ok: false, kickdbProductId: null, error: "empty_id" };
+  try {
+    const payload = await fetchPcktProductCompat(clean);
+    const upsert = await upsertKickdbProductPayload({
+      data: payload,
+      skipShopifyPriceSync: options.skipShopifyPriceSync ?? true,
+    });
+    if (!upsert.ok) return { ok: false, kickdbProductId: String(payload.id), error: upsert.error };
+    return { ok: true, kickdbProductId: String(payload.id), notFound: false, upsert };
+  } catch (err) {
+    if (err instanceof PcktNotFoundError && UUID_RE.test(clean)) {
+      // Delisted at StockX: zero every linked STX size (price kept), same as the KicksDB 404 path.
+      const res = await upsertKickdbProductPayload({ data: { id: clean }, notFound: true });
+      const stockZeroed = res.ok && "delisted" in res ? res.stockZeroed : 0;
+      return { ok: true, kickdbProductId: clean, notFound: true, stockZeroed };
+    }
+    return { ok: false, kickdbProductId: UUID_RE.test(clean) ? clean : null, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export type PcktPricesIngestResult = {
+  requested: number;
+  /** Products whose lanes were merged and written. */
+  updated: number;
+  /** Known to us but with no stored payload: fetched in full instead. */
+  fullFetched: number;
+  /**
+   * Not returned by `/prices` for this market (unknown there, or no size has any lane).
+   * With `resolveAbsent` (default) each is fetched in full: a 404 flags it delisted and a
+   * product without lanes zeroes its sizes, so the daily sweep does not re-select it.
+   */
+  absent: string[];
+  errors: Array<{ productId: string; error: string }>;
+  stockZeroed: number;
+  supplierVariantsTouched: number;
+};
+
+function chunk<T>(arr: T[], n: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < arr.length; i += n) out.push(arr.slice(i, i + n));
+  return out;
+}
+
+/**
+ * Lane refresh for known products. Absent products are reported, never zeroed: the
+ * `/prices` endpoint omits products it does not know, which is not "sold out".
+ */
+export async function ingestPcktPricesForProducts(
+  productIds: string[],
+  options: { onProgress?: (done: number, total: number) => void; resolveAbsent?: boolean; concurrency?: number } = {}
+): Promise<PcktPricesIngestResult> {
+  const ids = Array.from(new Set(productIds.map((s) => String(s ?? "").trim()).filter((s) => UUID_RE.test(s))));
+  const result: PcktPricesIngestResult = {
+    requested: ids.length,
+    updated: 0,
+    fullFetched: 0,
+    absent: [],
+    errors: [],
+    stockZeroed: 0,
+    supplierVariantsTouched: 0,
+  };
+  if (ids.length === 0) return result;
+  const client = pcktClient();
+  const tickAt = new Date().toISOString();
+  const resolveAbsent = options.resolveAbsent ?? true;
+  const concurrency = options.concurrency ?? pcktIngestConcurrency();
+  let done = 0;
+
+  const addFull = (full: PcktProductIngestResult, productId: string) => {
+    if (!full.ok) {
+      result.errors.push({ productId, error: full.error });
+      return;
+    }
+    result.fullFetched += 1;
+    if (full.notFound) result.stockZeroed += full.stockZeroed;
+    else if ("supplierVariantSync" in full.upsert) {
+      result.stockZeroed += full.upsert.supplierVariantSync.stockZeroed;
+      result.supplierVariantsTouched += full.upsert.supplierVariantSync.created + full.upsert.supplierVariantSync.updated;
+    }
+  };
+
+  for (const batch of chunk(ids, 20)) {
+    let items;
+    try {
+      items = await client.getCatalogPrices(batch);
+    } catch (err) {
+      for (const productId of batch) result.errors.push({ productId, error: err instanceof Error ? err.message : String(err) });
+      done += batch.length;
+      options.onProgress?.(done, ids.length);
+      continue;
+    }
+    const lanesByProduct = lanesFromPriceItems(items);
+    const stored = await prisma.$queryRawUnsafe<Array<{ kickdbProductId: string; rawJson: unknown }>>(
+      `SELECT "kickdbProductId", "rawJson" FROM "KickDBProduct" WHERE "kickdbProductId" = ANY($1::text[])`,
+      batch
+    );
+    const rawById = new Map(stored.map((r) => [r.kickdbProductId, r.rawJson]));
+
+    await mapPool(batch, concurrency, async (productId) => {
+      const lanes = lanesByProduct.get(productId);
+      try {
+        if (!lanes) {
+          result.absent.push(productId);
+          if (resolveAbsent) addFull(await ingestPcktProduct(productId), productId);
+          return;
+        }
+        const existing = rawById.get(productId);
+        if (!existing || typeof existing !== "object" || !Array.isArray((existing as any).variants)) {
+          addFull(await ingestPcktProduct(productId), productId);
+          return;
+        }
+        const merged = applyLanesToCompatPayload(existing as Record<string, unknown>, lanes, tickAt);
+        const res = await upsertKickdbProductPayload({ data: merged, priceOnly: true, skipShopifyPriceSync: true });
+        if (!res.ok) {
+          result.errors.push({ productId, error: res.error });
+          return;
+        }
+        result.updated += 1;
+        if ("supplierVariantSync" in res) {
+          result.stockZeroed += res.supplierVariantSync.stockZeroed;
+          result.supplierVariantsTouched += res.supplierVariantSync.created + res.supplierVariantSync.updated;
+        }
+      } catch (err) {
+        result.errors.push({ productId, error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+    done += batch.length;
+    options.onProgress?.(done, ids.length);
+  }
+  return result;
+}
+
+/** Known products among `ids` (not flagged delisted). */
+export async function filterKnownKickdbProductIds(ids: string[]): Promise<{ known: string[]; unknown: string[] }> {
+  const clean = Array.from(new Set(ids.map((s) => s.trim()).filter(Boolean)));
+  const known = new Set<string>();
+  for (const batch of chunk(clean, 2000)) {
+    const rows = await prisma.kickDBProduct.findMany({
+      where: { kickdbProductId: { in: batch }, notFound: false },
+      select: { kickdbProductId: true },
+    });
+    for (const r of rows) known.add(r.kickdbProductId);
+  }
+  return { known: clean.filter((id) => known.has(id)), unknown: clean.filter((id) => !known.has(id)) };
+}

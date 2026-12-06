@@ -9,6 +9,15 @@ STOCKX_MAX_RETRIES = int(os.getenv("STOCKX_MAX_RETRIES", "5"))
 STOCKX_TIMEOUT_SEC = float(os.getenv("STOCKX_TIMEOUT_SEC", "25"))
 STOCKX_5XX_RETRIES = int(os.getenv("STOCKX_5XX_RETRIES", "2"))
 KICKS_API_KEY = os.getenv("KICKSDB_API_KEY") or os.getenv("KICKS_API_KEY") or "sd_kRbsuYh7brcMNR5BermZnUhufKUNBnuA"
+PCKT_API_KEY = (os.getenv("PCKT_API_KEY") or "").strip()
+STX_DATA_SOURCE = (os.getenv("STX_DATA_SOURCE") or "").strip().lower()
+if STX_DATA_SOURCE == "pckt":
+    # pckt.sh KicksDB-compatible bridge: same JSON as api.kicks.dev/v3, Bearer auth (pckt/README.md).
+    STOCKX_API_BASE = (os.getenv("PCKT_KDB_BASE_URL") or "https://api.pckt.sh/v1/kdb").rstrip("/")
+    STOCKX_AUTH_HEADER = f"Bearer {PCKT_API_KEY}"
+else:
+    STOCKX_API_BASE = "https://api.kicks.dev/v3"
+    STOCKX_AUTH_HEADER = KICKS_API_KEY
 # Set by getOne on failure: timeout | http_404 | cannot_fetch | http_error | empty_body | None
 last_fetch_error = None
 
@@ -21,8 +30,8 @@ def search(query, limit=10):
     q = (query or "").strip()
     if not q:
         return []
-    url = "https://api.kicks.dev/v3/stockx/products"
-    headers = {"Authorization": KICKS_API_KEY}
+    url = f"{STOCKX_API_BASE}/stockx/products"
+    headers = {"Authorization": STOCKX_AUTH_HEADER}
     params = {
         "query": q,
         "currency": "CHF",
@@ -78,10 +87,10 @@ def getOne(product_id, proxies=None):
     """
 
     # New endpoint URL
-    url = 'https://api.kicks.dev/v3/stockx/products/'+product_id
+    url = f"{STOCKX_API_BASE}/stockx/products/" + product_id
     
     headers = {
-        "Authorization": KICKS_API_KEY,
+        "Authorization": STOCKX_AUTH_HEADER,
     }
 
     # Query parameters: pass product_id as 'url_key'

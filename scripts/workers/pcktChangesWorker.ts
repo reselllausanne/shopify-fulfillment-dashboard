@@ -1,0 +1,252 @@
+#!/usr/bin/env npx tsx
+/**
+ * pckt.sh change-feed worker — the single StockX market-data entry point.
+ *
+ * Every PCKT_POLL_SEC:
+ *   1. price changes (market PCKT_MARKET) since the last tick → known products → lanes
+ *      refreshed 20 products per call (ingestPcktPricesForProducts);
+ *   2. every PCKT_PRODUCT_POLL_SEC: product changes (new sizes, barcodes, images) →
+ *      full refetch of known products;
+ *   3. once a day from PCKT_SWEEP_HOUR_UTC: every product we sell whose last fetch is older
+ *      than PCKT_SWEEP_MAX_AGE_HOURS → lanes refreshed, PCKT_SWEEP_PER_TICK products per
+ *      tick so the price feed keeps being polled meanwhile (safety net for products
+ *      pckt's jobs did not touch).
+ *
+ * Shopify prices follow through shopify-price-publish-cron.sh; Galaxus through the
+ * feed push scheduled by the ingest. Checkpoint: .data/pckt-changes.json (read by the
+ * price watchdog). Idles when STX_DATA_SOURCE != pckt.
+ */
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { prisma } from "../../app/lib/prisma";
+import { pcktClient, PcktCreditsExhaustedError } from "../../pckt/client";
+import { PCKT_MARKET, stxDataSource } from "../../pckt/config";
+import { readChangesSince } from "../../pckt/changes";
+import {
+  filterKnownKickdbProductIds,
+  ingestPcktPricesForProducts,
+  ingestPcktProduct,
+  mapPool,
+  pcktIngestConcurrency,
+} from "../../pckt/ingest";
+
+const POLL_SEC = Math.max(30, Number(process.env.PCKT_POLL_SEC ?? 120));
+const PRODUCT_POLL_SEC = Math.max(300, Number(process.env.PCKT_PRODUCT_POLL_SEC ?? 3600));
+const PRODUCT_MAX_PER_TICK = Math.max(1, Number(process.env.PCKT_PRODUCT_MAX_PER_TICK ?? 500));
+const UNKNOWN_MAX_PER_TICK = Math.max(0, Number(process.env.PCKT_INGEST_UNKNOWN_MAX ?? 0));
+const SWEEP_HOUR_UTC = Math.min(23, Math.max(0, Number(process.env.PCKT_SWEEP_HOUR_UTC ?? 1)));
+const SWEEP_MAX_AGE_HOURS = Math.max(2, Number(process.env.PCKT_SWEEP_MAX_AGE_HOURS ?? 26));
+const SWEEP_MAX_PRODUCTS = Math.max(0, Number(process.env.PCKT_SWEEP_MAX_PRODUCTS ?? 60_000));
+const SWEEP_PER_TICK = Math.max(20, Number(process.env.PCKT_SWEEP_PER_TICK ?? 2_000));
+const CREDITS_PAUSE_MIN = Math.max(5, Number(process.env.PCKT_CREDITS_PAUSE_MIN ?? 30));
+const CHECKPOINT_PATH = resolve(process.cwd(), process.env.PCKT_CHECKPOINT_PATH ?? ".data/pckt-changes.json");
+
+type Checkpoint = {
+  priceCursor: string | null;
+  productCursor: string | null;
+  lastTickAt: string | null;
+  lastOkAt: string | null;
+  lastProductPollAt: string | null;
+  lastSweepDate: string | null;
+  /** Sweep in progress: date and products done so far (resumes across restarts). */
+  sweep: { date: string; done: number } | null;
+  creditsRemaining: number | null;
+  lastError: string | null;
+  stats: { ticks: number; priceProducts: number; fullProducts: number; sweepProducts: number; stockZeroed: number; errors: number };
+};
+
+function loadCheckpoint(): Checkpoint {
+  const base: Checkpoint = {
+    priceCursor: null,
+    productCursor: null,
+    lastTickAt: null,
+    lastOkAt: null,
+    lastProductPollAt: null,
+    lastSweepDate: null,
+    sweep: null,
+    creditsRemaining: null,
+    lastError: null,
+    stats: { ticks: 0, priceProducts: 0, fullProducts: 0, sweepProducts: 0, stockZeroed: 0, errors: 0 },
+  };
+  try {
+    const parsed = JSON.parse(readFileSync(CHECKPOINT_PATH, "utf8")) as Partial<Checkpoint>;
+    return { ...base, ...parsed, stats: { ...base.stats, ...(parsed.stats ?? {}) } };
+  } catch {
+    return base;
+  }
+}
+
+function saveCheckpoint(cp: Checkpoint): void {
+  mkdirSync(dirname(CHECKPOINT_PATH), { recursive: true });
+  const tmp = `${CHECKPOINT_PATH}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(cp, null, 2));
+  renameSync(tmp, CHECKPOINT_PATH);
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+let stopping = false;
+process.on("SIGTERM", () => { stopping = true; });
+process.on("SIGINT", () => { stopping = true; });
+
+async function sweepCandidates(limit: number): Promise<string[]> {
+  if (limit <= 0) return [];
+  const rows = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+    `
+    SELECT p."kickdbProductId" AS id
+    FROM "KickDBProduct" p
+    WHERE COALESCE(p."notFound", false) = false
+      AND (p."lastFetchedAt" IS NULL OR p."lastFetchedAt" < NOW() - ($1::int * INTERVAL '1 hour'))
+      AND (
+        EXISTS (SELECT 1 FROM "ShopifySyncState" s WHERE s."kickdbProductId" = p."kickdbProductId" AND s."syncStatus" = 'synced')
+        OR EXISTS (
+          SELECT 1 FROM "KickDBVariant" kv
+          JOIN "VariantMapping" m ON m."kickdbVariantId" = kv.id
+          JOIN "SupplierVariant" sv ON sv."supplierVariantId" = m."supplierVariantId"
+          WHERE kv."productId" = p.id AND sv."supplierVariantId" LIKE 'stx_%' AND sv.stock > 0
+        )
+      )
+    ORDER BY p."lastFetchedAt" ASC NULLS FIRST
+    LIMIT $2::int`,
+    Math.round(SWEEP_MAX_AGE_HOURS),
+    limit
+  );
+  return rows.map((r) => r.id);
+}
+
+async function tick(cp: Checkpoint): Promise<Checkpoint> {
+  const client = pcktClient();
+  const next: Checkpoint = { ...cp, stats: { ...cp.stats, ticks: cp.stats.ticks + 1 }, lastTickAt: new Date().toISOString(), lastError: null };
+
+  // 1. prices
+  const prices = await readChangesSince("DATA_FEED_SOURCE_STOCKX_PRICE", cp.priceCursor, { market: PCKT_MARKET });
+  const { known, unknown } = await filterKnownKickdbProductIds(prices.ids);
+  let priceRes = null as Awaited<ReturnType<typeof ingestPcktPricesForProducts>> | null;
+  if (known.length > 0) {
+    priceRes = await ingestPcktPricesForProducts(known);
+    next.stats.priceProducts += priceRes.updated + priceRes.fullFetched;
+    next.stats.stockZeroed += priceRes.stockZeroed;
+    next.stats.errors += priceRes.errors.length;
+  }
+  let unknownIngested = 0;
+  for (const id of unknown.slice(0, UNKNOWN_MAX_PER_TICK)) {
+    const r = await ingestPcktProduct(id);
+    if (r.ok) unknownIngested += 1;
+  }
+  next.priceCursor = prices.newestCursor ?? cp.priceCursor;
+
+  // 2. products (hourly)
+  const productDue =
+    !cp.lastProductPollAt || Date.now() - new Date(cp.lastProductPollAt).getTime() >= PRODUCT_POLL_SEC * 1000;
+  let productLog: Record<string, unknown> | null = null;
+  if (productDue) {
+    const products = await readChangesSince("DATA_FEED_SOURCE_STOCKX_PRODUCT", cp.productCursor, { maxPages: 5 });
+    const knownProducts = (await filterKnownKickdbProductIds(products.ids)).known.slice(0, PRODUCT_MAX_PER_TICK);
+    let ok = 0;
+    let failed = 0;
+    await mapPool(knownProducts, pcktIngestConcurrency(), async (id) => {
+      if (stopping) return;
+      const r = await ingestPcktProduct(id);
+      if (r.ok) ok += 1;
+      else failed += 1;
+    });
+    next.stats.fullProducts += ok;
+    next.stats.errors += failed;
+    next.productCursor = products.newestCursor ?? cp.productCursor;
+    next.lastProductPollAt = new Date().toISOString();
+    productLog = { changed: products.ids.length, known: knownProducts.length, ok, failed, pages: products.pages };
+  }
+
+  // 3. daily sweep, spread over ticks
+  const today = new Date().toISOString().slice(0, 10);
+  let sweepLog: Record<string, unknown> | null = null;
+  if (!cp.sweep && new Date().getUTCHours() === SWEEP_HOUR_UTC && cp.lastSweepDate !== today && SWEEP_MAX_PRODUCTS > 0) {
+    next.sweep = { date: today, done: 0 };
+  }
+  if (next.sweep) {
+    const room = Math.min(SWEEP_PER_TICK, SWEEP_MAX_PRODUCTS - next.sweep.done);
+    const ids = room > 0 ? await sweepCandidates(room) : [];
+    const res = ids.length > 0 ? await ingestPcktPricesForProducts(ids) : null;
+    if (res) {
+      next.stats.sweepProducts += res.updated + res.fullFetched;
+      next.stats.stockZeroed += res.stockZeroed;
+      next.stats.errors += res.errors.length;
+    }
+    const done = next.sweep.done + ids.length;
+    // Finished when no candidate is left, the cap is reached, or nothing could be refreshed
+    // (every candidate failed) — otherwise the same ids would be re-selected forever.
+    const finished = ids.length < room || done >= SWEEP_MAX_PRODUCTS || (res != null && res.updated + res.fullFetched === 0);
+    sweepLog = { candidates: ids.length, done, updated: res?.updated ?? 0, fullFetched: res?.fullFetched ?? 0, absent: res?.absent.length ?? 0, errors: res?.errors.length ?? 0, finished };
+    if (finished) {
+      next.sweep = null;
+      next.lastSweepDate = today;
+    } else {
+      next.sweep = { ...next.sweep, done };
+    }
+  }
+
+  next.creditsRemaining = client.getMetrics().creditsRemaining;
+  next.lastOkAt = new Date().toISOString();
+  console.info("[WORKER][PCKT] tick", {
+    priceChanged: prices.ids.length,
+    known: known.length,
+    unknown: unknown.length,
+    unknownIngested,
+    pages: prices.pages,
+    truncated: prices.truncated,
+    updated: priceRes?.updated ?? 0,
+    fullFetched: priceRes?.fullFetched ?? 0,
+    absent: priceRes?.absent.length ?? 0,
+    stockZeroed: priceRes?.stockZeroed ?? 0,
+    errors: priceRes?.errors.length ?? 0,
+    priceCursor: next.priceCursor,
+    products: productLog,
+    sweep: sweepLog,
+    credits: next.creditsRemaining,
+    requests: client.getMetrics().requests,
+  });
+  if (priceRes?.errors.length) console.warn("[WORKER][PCKT] errors sample", priceRes.errors.slice(0, 3));
+  return next;
+}
+
+async function main(): Promise<void> {
+  console.info("[WORKER][PCKT] starting", {
+    source: stxDataSource(),
+    market: PCKT_MARKET,
+    pollSec: POLL_SEC,
+    productPollSec: PRODUCT_POLL_SEC,
+    sweepHourUtc: SWEEP_HOUR_UTC,
+    sweepMaxProducts: SWEEP_MAX_PRODUCTS,
+    checkpoint: CHECKPOINT_PATH,
+  });
+  if (stxDataSource() !== "pckt") {
+    console.info("[WORKER][PCKT] STX_DATA_SOURCE != pckt — idle");
+    while (!stopping) await sleep(60_000);
+    return;
+  }
+  let cp = loadCheckpoint();
+  while (!stopping) {
+    const startedAt = Date.now();
+    try {
+      cp = await tick(cp);
+    } catch (err) {
+      cp.lastError = err instanceof Error ? err.message : String(err);
+      cp.stats.errors += 1;
+      console.error("[WORKER][PCKT] tick failed", cp.lastError);
+      if (err instanceof PcktCreditsExhaustedError) {
+        console.error(`[WORKER][PCKT] credits exhausted — pausing ${CREDITS_PAUSE_MIN} min`);
+        saveCheckpoint(cp);
+        await sleep(CREDITS_PAUSE_MIN * 60_000);
+        continue;
+      }
+    }
+    saveCheckpoint(cp);
+    const elapsed = Date.now() - startedAt;
+    await sleep(Math.max(1_000, POLL_SEC * 1000 - elapsed));
+  }
+  saveCheckpoint(cp);
+}
+
+main().catch((err) => {
+  console.error("[WORKER][PCKT] fatal", err);
+  process.exitCode = 1;
+});
