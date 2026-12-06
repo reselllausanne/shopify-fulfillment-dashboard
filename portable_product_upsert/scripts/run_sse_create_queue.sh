@@ -14,7 +14,7 @@ if [[ ! -x "${PYTHON}" ]]; then PYTHON="$(command -v python3)"; fi
 [[ -f "${ROOT}/.env.sse" ]] && set -a && source "${ROOT}/.env.sse" && set +a
 API="${KICKDB_BUFFER_BASE:-${RESELL_API_BASE:-http://127.0.0.1:3002}}"
 # Product creates are the heaviest Shopify writes — keep reserve + smaller bursts.
-export SHOPIFY_API_RESERVE_POINTS="${SHOPIFY_API_RESERVE_POINTS:-400}"
+export SHOPIFY_API_RESERVE_POINTS="${SHOPIFY_CREATE_API_RESERVE_POINTS:-1200}"
 CREATE_LIMIT="${SSE_CREATE_QUEUE_LIMIT:-80}"
 
 mkdir -p "${ROOT}/logs"
