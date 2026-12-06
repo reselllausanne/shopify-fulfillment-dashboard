@@ -1,6 +1,6 @@
 /** Business-day logic for "parcel has not moved" alerts (Europe/Zurich, Mon–Fri). */
 
-export const LOST_PARCEL_BUSINESS_DAYS = 3;
+export const LOST_PARCEL_BUSINESS_DAYS = 2;
 
 const TERMINAL_STATUSES = new Set(["DELIVERED", "RETURNED", "WAITING_FOR_PICKUP"]);
 

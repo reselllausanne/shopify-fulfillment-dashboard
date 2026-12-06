@@ -1,6 +1,6 @@
 /**
  * Lost-parcel alert (VPS cron, weekdays). A shipped Shopify parcel whose Swiss Post
- * tracking has not moved for 3 business days is pushed to ntfy once, so Théo can chase it
+ * tracking has not moved for 2 business days is pushed to ntfy once, so Théo can chase it
  * (find it, call La Poste, rebuy the pair). Read-only: never touches Shopify or the DB.
  *
  *   npx tsx scripts/lost-parcel-alert.ts [--dry-run] [--days=30]
@@ -8,7 +8,7 @@
 import { prisma } from "@/app/lib/prisma";
 import { fetchSwissPostMailpieceDetail, fetchSwissPostMailpieceEvents } from "@/lib/swissPost";
 import { notifyNtfy } from "@/lib/notify/ntfy";
-import { businessDaysSince, isStuck, lastEventAt } from "@/lib/lostParcel/stuck";
+import { LOST_PARCEL_BUSINESS_DAYS, businessDaysSince, isStuck, lastEventAt } from "@/lib/lostParcel/stuck";
 
 const DRY = process.argv.includes("--dry-run");
 const DAYS = Number(process.argv.find((a) => a.startsWith("--days="))?.split("=")[1] ?? 30);
@@ -54,7 +54,7 @@ async function main() {
       .map((o) => o.shopifyOrderId)
   );
 
-  const todo = rows.filter((r) => !skip.has(r.shopifyOrderId) && businessDaysSince(r.createdAt, now) >= 3);
+  const todo = rows.filter((r) => !skip.has(r.shopifyOrderId) && businessDaysSince(r.createdAt, now) >= LOST_PARCEL_BUSINESS_DAYS);
   let checked = 0;
   let stuck = 0;
   let failed = 0;

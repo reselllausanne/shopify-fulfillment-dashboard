@@ -17,11 +17,15 @@ describe("businessDaysSince", () => {
 
 describe("isStuck", () => {
   const now = d("2026-12-10T10:00:00Z"); // Thursday
-  it("flags a parcel unmoved for 3 business days", () => {
-    expect(isStuck({ status: "ON_GOING_DELIVERY", lastMoveAt: d("2026-12-07T09:00:00Z"), now })).toBe(true);
+  it("flags a parcel unmoved for 2 business days", () => {
+    expect(isStuck({ status: "ON_GOING_DELIVERY", lastMoveAt: d("2026-12-08T09:00:00Z"), now })).toBe(true);
   });
-  it("does not flag a weekend gap", () => {
+  it("does not flag one business day", () => {
     expect(isStuck({ status: "ON_GOING_DELIVERY", lastMoveAt: d("2026-12-09T09:00:00Z"), now })).toBe(false);
+  });
+  it("does not count the weekend", () => {
+    // Fri 12-04 -> Mon 12-07 is 1 business day
+    expect(isStuck({ status: "ON_GOING_DELIVERY", lastMoveAt: d("2026-12-04T09:00:00Z"), now: d("2026-12-07T10:00:00Z") })).toBe(false);
   });
   it("ignores delivered / returned / pickup", () => {
     for (const status of ["DELIVERED", "RETURNED", "WAITING_FOR_PICKUP"]) {
