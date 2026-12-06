@@ -14,6 +14,27 @@ export type SelectedStxOffer = {
   asks: number;
 };
 
+/**
+ * Raw StockX lane types we sell as express. Default: the in-warehouse lane only
+ * (`express_shipped`, legacy KickDB name `express_standard`). `express_expedited` is the
+ * seller-ships-fast lane: 5+ business days observed and customer complaints, so it is
+ * kept as data but never published as express (decision 2026-12-06). Env override:
+ * STX_EXPRESS_LANES="express_shipped,express_standard,express_expedited".
+ */
+export function stxExpressLanes(): Set<string> {
+  const raw = (process.env.STX_EXPRESS_LANES ?? "express_shipped,express_standard")
+    .split(",")
+    .map((t) => t.trim().toLowerCase())
+    .filter(Boolean);
+  return new Set(raw.length > 0 ? raw : ["express_shipped", "express_standard"]);
+}
+
+/** Minimum asks on the lane before it counts as an express offer (STX_EXPRESS_MIN_ASKS, default 1). */
+export function stxExpressMinAsks(): number {
+  const n = Number(process.env.STX_EXPRESS_MIN_ASKS ?? 1);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 1;
+}
+
 const EXPRESS_DELIVERY_RANK: Record<StxDeliveryType, number> = {
   express_expedited: 0,
   express_standard: 1,
@@ -83,16 +104,20 @@ export function selectStxActiveOffer(prices: unknown): SelectedStxOffer | null {
   const list = Array.isArray(prices) ? prices : [];
   const candidates: Array<SelectedStxOffer & { idx: number }> = [];
 
+  const lanes = stxExpressLanes();
+  const minAsks = stxExpressMinAsks();
   for (let idx = 0; idx < list.length; idx += 1) {
     const row = list[idx] as any;
-    const deliveryType = normalizeDeliveryType(row?.type);
+    const rawType = String(row?.type ?? "").trim().toLowerCase();
+    if (!lanes.has(rawType)) continue;
+    const deliveryType = normalizeDeliveryType(rawType);
     if (!deliveryType) continue;
 
     const price = toNumber(row?.price);
     const asks = toInt(row?.asks);
     if (!price || price <= 0) continue;
-    // A lane with no ask cannot be bought: it is not an offer.
-    if (asks === null || asks < 1) continue;
+    // A lane with too few asks cannot be bought reliably: it is not an offer.
+    if (asks === null || asks < minAsks) continue;
 
     candidates.push({ deliveryType, price, asks, idx });
   }
@@ -128,6 +153,7 @@ export function selectStxOfferForImport(
 
   const list = Array.isArray(prices) ? prices : [];
   const candidates: Array<SelectedStxOffer & { idx: number }> = [];
+  const lanes = stxExpressLanes();
 
   for (let idx = 0; idx < list.length; idx += 1) {
     const row = list[idx] as Record<string, unknown>;
@@ -139,6 +165,8 @@ export function selectStxOfferForImport(
     const type = String(row?.type ?? "")
       .trim()
       .toLowerCase();
+    // Forced import may fall back to standard, never to an express lane we do not sell.
+    if (type.startsWith("express") && !lanes.has(type)) continue;
     let deliveryType: StxDeliveryType;
     if (type.includes("expedited")) deliveryType = "express_expedited";
     else if (type.startsWith("express")) deliveryType = "express_standard";

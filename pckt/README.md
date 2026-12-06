@@ -92,10 +92,18 @@ Shopify and Galaxus both read the DB; neither triggers a pckt call.
 
 ## Lanes and buying
 
-Never sum lanes. `standard` feeds the standard buy price, `express_shipped` the
-express buy price (`express_standard`), `express_expedited` is kept for the
-expedited lane; `EXPRESS_NEXTDAY` is ignored. A lane counts only with `price > 0`
-and `asks ≥ 1`. Check `market` and `updated_at` before publishing an express offer.
+Never sum lanes. `standard` feeds the standard buy price. **Express is sold only from
+`express_shipped`** (pair already in StockX's warehouse, 1–3 days; legacy name
+`express_standard`): `express_expedited` is the seller-ships-fast lane, 5+ business days
+observed, so it stays in the data but is never published (decision 2026-12-06;
+`STX_EXPRESS_LANES` / `STX_EXPRESS_MIN_ASKS` override, same env read by the Python
+creator). `EXPRESS_NEXTDAY` is ignored. A lane counts only with `price > 0` and
+`asks ≥ 1`. Check `market` and `updated_at` before publishing an express offer.
+
+Shopify prices: `scripts/reprice-shopify-fast.ts` is the only writer of price,
+compare-at, `custom.express_price` and `custom.express_available` on existing variants
+(`SHOPIFY_PRICE_OWNER=ts`, default in the Python consumer). The Python consumer keeps
+stock, cost, barcodes, new sizes and images.
 
 ## Probes
 
