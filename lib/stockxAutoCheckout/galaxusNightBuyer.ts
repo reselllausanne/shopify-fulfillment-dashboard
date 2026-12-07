@@ -83,6 +83,8 @@ export type NightPair = {
   orderDate: Date;
   unitIndex: number;
   qty: number;
+  /** direct_delivery | warehouse_delivery (null on legacy state entries). */
+  deliveryType?: string | null;
 };
 
 export type PairState = {
@@ -206,13 +208,14 @@ export function shouldRotateSession(s: { startedAt: number; consecutiveFails: nu
   return now - s.startedAt > SESSION_MAX_MS || s.consecutiveFails >= Number(process.env.NIGHT_BUYER_ROTATE_FAILS || 3);
 }
 
+/** `__DELIVERY_TYPES__` is replaced per run: DD only (default) or DD + warehouse (flag). */
 const QUEUE_SQL = `
-SELECT o."galaxusOrderId" AS "galaxusOrderId", o."orderDate" AS "orderDate",
+SELECT o."galaxusOrderId" AS "galaxusOrderId", o."orderDate" AS "orderDate", o."deliveryType" AS "deliveryType",
        l.id AS "lineId", l."lineNumber" AS "lineNumber", l.gtin AS gtin,
        l."productName" AS "productName", COALESCE(l.quantity, 0) AS qty
 FROM "GalaxusOrder" o
 JOIN "GalaxusOrderLine" l ON l."orderId" = o.id
-WHERE o."deliveryType" = 'direct_delivery'
+WHERE o."deliveryType" IN (__DELIVERY_TYPES__)
   AND o."archivedAt" IS NULL
   AND o."cancelledAt" IS NULL
   AND o."orderDate" >= $1
@@ -233,7 +236,7 @@ ORDER BY o."orderDate" ASC, o.id ASC, l."lineNumber" ASC
 `;
 
 const FORCE_LINE_SQL = `
-SELECT o."galaxusOrderId" AS "galaxusOrderId", o."orderDate" AS "orderDate",
+SELECT o."galaxusOrderId" AS "galaxusOrderId", o."orderDate" AS "orderDate", o."deliveryType" AS "deliveryType",
        l.id AS "lineId", l."lineNumber" AS "lineNumber", l.gtin AS gtin,
        l."productName" AS "productName", COALESCE(l.quantity, 0) AS qty
 FROM "GalaxusOrder" o
@@ -248,6 +251,12 @@ WHERE o."archivedAt" IS NULL
   )
 `;
 
+/** Pure: the general-queue SQL for the chosen delivery types. Exported for tests. */
+export function queueSqlFor(opts: { includeWarehouse: boolean }): string {
+  const types = opts.includeWarehouse ? `'direct_delivery', 'warehouse_delivery'` : `'direct_delivery'`;
+  return QUEUE_SQL.replace("__DELIVERY_TYPES__", types);
+}
+
 async function loadForceLineRows(forces: LineOverride[]): Promise<
   Array<{
     galaxusOrderId: string;
@@ -257,6 +266,7 @@ async function loadForceLineRows(forces: LineOverride[]): Promise<
     gtin: string | null;
     productName: string;
     qty: number | bigint;
+    deliveryType?: string | null;
   }>
 > {
   const lineIds = forces.map((f) => f.lineId).filter((id): id is string => Boolean(id));
@@ -273,21 +283,27 @@ export async function buildNightQueue(opts: {
   /** Order ids that stay eligible even when orderDate is past `until`. */
   includeOrders?: string[];
   /**
-   * Explicit lines to buy even when the order is warehouse delivery.
-   * The general queue stays direct-delivery only.
+   * Explicit lines to buy even when the order is warehouse delivery and the general
+   * queue does not include it (`includeWarehouse` false).
    */
   forceLines?: LineOverride[];
+  /**
+   * Put `warehouse_delivery` orders in the general queue (same guards, same order: oldest
+   * first). Default false = direct delivery only; warehouse then needs `forceLines`.
+   */
+  includeWarehouse?: boolean;
   log?: (msg: string) => void;
 }): Promise<NightPair[]> {
   const log = opts.log ?? (() => undefined);
   const until = opts.until ?? new Date("2099-01-01T00:00:00+02:00");
   const include = (opts.includeOrders ?? []).map((s) => s.trim()).filter((s) => /^\d{6,}$/.test(s));
+  const baseSql = queueSqlFor({ includeWarehouse: Boolean(opts.includeWarehouse) });
   const sql = include.length
-    ? QUEUE_SQL.replace(
+    ? baseSql.replace(
         'AND o."orderDate" < $2',
         'AND (o."orderDate" < $2 OR o."galaxusOrderId" = ANY(string_to_array($3, \',\')))'
       )
-    : QUEUE_SQL;
+    : baseSql;
   type QueueRow = {
     galaxusOrderId: string;
     orderDate: Date;
@@ -296,10 +312,11 @@ export async function buildNightQueue(opts: {
     gtin: string | null;
     productName: string;
     qty: number | bigint;
+    deliveryType?: string | null;
   };
   const rows = include.length
     ? await prisma.$queryRawUnsafe<QueueRow[]>(sql, opts.since, until, include.join(","))
-    : await prisma.$queryRawUnsafe<QueueRow[]>(QUEUE_SQL, opts.since, until);
+    : await prisma.$queryRawUnsafe<QueueRow[]>(sql, opts.since, until);
   const forceRows = await loadForceLineRows(opts.forceLines ?? []);
   const seen = new Set(rows.map((r) => r.lineId));
   for (const row of forceRows) {
@@ -371,6 +388,7 @@ export async function buildNightQueue(opts: {
         orderDate: new Date(r.orderDate),
         unitIndex,
         qty,
+        deliveryType: r.deliveryType ?? null,
       });
     }
   }

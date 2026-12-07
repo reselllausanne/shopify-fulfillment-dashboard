@@ -14,6 +14,7 @@ import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { BUYER_DIR, readJson, writeJsonAtomic } from "@/lib/stockxBuyer/ledger";
 import { jobKey, shouldRebuyCancelled } from "@/lib/stockxBuyer/policy";
 import { lineIsFulfilled, REBUY_WINDOW_DAYS, rebuyWindowAllows } from "@/lib/stockxBuyer/rebuyWindow";
+import { recordVerdict } from "@/lib/stockxBuyer/verdictStore";
 
 export type ShopifyJob = {
   key: string;
@@ -345,19 +346,37 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
         log(`shopify skip ${orderName} local_stock ${line.title.slice(0, 60)}`);
         continue;
       }
+      // Lines that never become jobs still get a DB verdict (deduped 24 h): the ops console
+      // must see "taille introuvable" / "pas sur StockX" instead of nothing.
+      const queueSkip = (status: string, reason: string, detail: string | null) =>
+        recordVerdict({
+          channel: "shopify",
+          orderRef: orderName,
+          lineKey: jobKey("shopify", { lineItemId: line.lineItemId, orderRef: orderName }),
+          status,
+          reason,
+          detail,
+          express: line.express,
+          title: line.title,
+          sellChf: line.saleChf,
+          source: "queue_skip",
+        });
       const nb = isClearlyNotStockxBuyable({ title: line.title, sku: line.sku });
       if (nb.notBuyable) {
         log(`shopify skip ${orderName} not_stockx ${line.sku}`);
+        await queueSkip("not_stockx", "non_stockx", nb.label ?? line.sku);
         continue;
       }
       if (line.lineItemId && (await lineLinkState(line.lineItemId)) !== "none") continue;
       if (!line.sizeEU) {
         log(`shopify skip ${orderName} no_size ${line.sku}`);
+        await queueSkip("needs_review", "no_size", line.sku || null);
         continue;
       }
       const slug = line.sku ? await urlKeyForSku(line.sku) : null;
       if (!slug) {
         log(`shopify skip ${orderName} no_slug ${line.sku}`);
+        await queueSkip("needs_review", "no_slug", line.sku || null);
         continue;
       }
       jobs.push({
@@ -456,6 +475,7 @@ export async function buildCancelRebuyJobs(opts: {
     shopifyCreatedAt: true,
     shopifyTotalPrice: true,
     stockxStatus: true,
+    stockxOrderNumber: true,
   };
   const [byAge, byAlert] = await Promise.all([
     prisma.orderMatch.findMany({
@@ -478,8 +498,22 @@ export async function buildCancelRebuyJobs(opts: {
       now,
       windowDays,
     });
+    const rebuySkip = (reason: string, detail: string | null) =>
+      recordVerdict({
+        channel: "shopify",
+        orderRef: m.shopifyOrderName,
+        lineKey: `${jobKey("shopify", { lineItemId: m.shopifyLineItemId, orderRef: m.shopifyOrderName })}:rebuy:${m.id.slice(0, 8)}`,
+        status: "needs_review",
+        reason: `rebuy_${reason}`,
+        detail,
+        title: m.shopifyProductTitle ?? null,
+        sellChf: Number(m.shopifyTotalPrice) || null,
+        stockxOrderNumber: m.stockxOrderNumber ?? null,
+        source: "rebuy_sweep",
+      });
     if (!window.ok) {
       log(`rebuy skip ${m.shopifyOrderName}: ${window.reason}`);
+      await rebuySkip("window", window.reason);
       continue;
     }
     const order = await prisma.shopifyOrder.findFirst({
@@ -498,11 +532,13 @@ export async function buildCancelRebuyJobs(opts: {
     const sizeEU = String(m.shopifySizeEU ?? "").replace(/^EU\s*/i, "").trim();
     if (!sku || !sizeEU) {
       log(`rebuy skip ${m.shopifyOrderName}: no_sku_or_size`);
+      await rebuySkip("no_sku_or_size", sku || null);
       continue;
     }
     const slug = await urlKeyForSku(sku);
     if (!slug) {
       log(`rebuy skip ${m.shopifyOrderName}: no_slug ${sku}`);
+      await rebuySkip("no_slug", sku);
       continue;
     }
     ready.push(m);
@@ -542,6 +578,18 @@ export async function buildCancelRebuyJobs(opts: {
     });
     if (!verdict.rebuy) {
       log(`rebuy skip ${m.shopifyOrderName}: ${verdict.reason}`);
+      await recordVerdict({
+        channel: "shopify",
+        orderRef: m.shopifyOrderName,
+        lineKey: `${jobKey("shopify", { lineItemId: m.shopifyLineItemId, orderRef: m.shopifyOrderName })}:rebuy:${m.id.slice(0, 8)}`,
+        status: precheck === "too_expensive" ? "too_expensive" : precheck === "oos_no_ask" ? "no_sellers" : "needs_review",
+        reason: `rebuy_${verdict.reason}`,
+        detail: precheck,
+        title: m.shopifyProductTitle ?? null,
+        sellChf: Number(m.shopifyTotalPrice) || null,
+        stockxOrderNumber: m.stockxOrderNumber ?? null,
+        source: "rebuy_sweep",
+      });
       continue;
     }
     out.push({

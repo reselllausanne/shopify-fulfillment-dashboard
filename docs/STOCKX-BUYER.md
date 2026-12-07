@@ -103,6 +103,28 @@ Tools: `buyer_status` `buyer_queue` `buyer_report` `buyer_learnings` `buyer_expl
 
 Proxy env stays as before: `STOCKX_PROXY_PIN=1 STOCKX_BROWSER_PROXY_MODE=on_fail DISPLAY=:99`.
 
+## Verdicts in the database (`BuyerLineVerdict`)
+
+Every decision is appended to `BuyerLineVerdict` (`lib/stockxBuyer/verdictStore.ts`), the
+single source the ops console reads to explain *why* a line is not bought and at *what live
+price* (`docs/OPS-CONSOLE-SPEC.md` §0.10 B). The `.data` files stay the buyer's own journal.
+
+| `source` | Written when | Price context |
+| --- | --- | --- |
+| `live_gate` | refused before any browser (pckt live totals) | `sellChf`, `liveLanes`, `cheapestChf` |
+| `checkout` | page result: bought / verdict / retry, Shopify and Galaxus | + `chosenLane`, `pageTotalChf`, `stockxOrderNumber` |
+| `rebuy_sweep` | a cancelled StockX buy the sweep will not rebuy (`rebuy_window`, `rebuy_no_slug`, `rebuy_<precheck>`) | `sellChf` |
+| `queue_skip` | a line that never becomes a job (`no_size`, `no_slug`, `non_stockx`) | `sellChf` |
+
+`queue_skip` / `rebuy_sweep` are deduped in memory per (lineKey, status, reason) for 24 h.
+Writes never throw and are skipped in `--dry`. `channel` is `shopify`, `galaxus_dd` or `galaxus_wh`.
+
+## Galaxus warehouse orders in the general queue
+
+`STOCKX_BUYER_GALAXUS_WAREHOUSE=1` puts `warehouse_delivery` orders in the night queue with the
+same guards and order as direct delivery (oldest first, never-buy, owned stock, live gate,
+spend cap). Default `0`: warehouse lines are bought only through `line-overrides.json`.
+
 ## Not covered yet
 
 - GOAT checkout worker (alert only).
