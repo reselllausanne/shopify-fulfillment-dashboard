@@ -12,6 +12,7 @@
 import { prisma } from "@/app/lib/prisma";
 import { validateGtin } from "@/app/lib/normalize";
 import { normSizeEU, styleIdFromSku } from "@/lib/stockxAutoCheckout/prebuyDedupe";
+import { skuCaseVariants } from "@/lib/stockxAutoCheckout/skuCaseVariants";
 import type { StockxDesiredLane, StockxPrecheckStatus } from "@/lib/stockxAutoCheckout/types";
 
 /** StockX-origin SupplierVariant id prefix (see galaxus/jobs/stxSync.ts). */
@@ -334,10 +335,12 @@ export async function resolveSupplierVariantForLine(
       new Set([styleId, line.sku.trim(), slug].filter((s): s is string => Boolean(s)))
     );
     if (skuCandidates.length) {
+      // Exact `IN` keeps SupplierVariant_supplierSku_idx; the former case-insensitive
+      // `equals` compiled to ILIKE and scanned the whole table per line (12 s, 2.5 GB).
       const rows = await prisma.supplierVariant.findMany({
         where: {
           supplierVariantId: { startsWith: STX_PREFIX },
-          OR: skuCandidates.map((s) => ({ supplierSku: { equals: s, mode: "insensitive" as const } })),
+          supplierSku: { in: skuCaseVariants(skuCandidates) },
         },
         orderBy: [{ lastSyncAt: "desc" }],
         select: SUPPLIER_VARIANT_SELECT,
@@ -366,11 +369,16 @@ export async function getStockxFeedHeartbeat(now: Date = new Date()): Promise<Da
   if (feedHeartbeatCache && now.getTime() - feedHeartbeatCache.at < FEED_HEARTBEAT_TTL_MS) {
     return feedHeartbeatCache.value;
   }
-  const agg = await prisma.supplierVariant.aggregate({
+  // MAX(lastSyncAt) has no index and scanned the whole table (18 s, 2.5 GB per call).
+  // Walk SupplierVariant_updatedAt_idx instead: the most recently updated in-stock StockX
+  // row carries the feed's latest lastSyncAt (a manual edit bumps updatedAt only, so a
+  // dead feed still reads as stale).
+  const newest = await prisma.supplierVariant.findFirst({
     where: { supplierVariantId: { startsWith: STX_PREFIX }, stock: { gt: 0 } },
-    _max: { lastSyncAt: true },
+    orderBy: { updatedAt: "desc" },
+    select: { lastSyncAt: true },
   });
-  const value = agg._max.lastSyncAt ?? null;
+  const value = newest?.lastSyncAt ?? null;
   feedHeartbeatCache = { at: now.getTime(), value };
   return value;
 }
