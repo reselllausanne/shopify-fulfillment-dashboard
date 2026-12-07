@@ -102,7 +102,35 @@ export type Order = {
   returnIds: string[];
 };
 
-export type ReturnState = "requested" | "in_transit" | "received" | "checked" | "refunded" | "restocked";
+/**
+ * received = logistics must inspect; ready = inspected, waits for SAV refund.
+ * The refund is never automatic: SAV confirms or corrects the amount.
+ */
+export type ReturnState = "requested" | "in_transit" | "received" | "ready" | "refunded" | "refused";
+
+export type ReturnCondition = "ok" | "worn" | "damaged" | "wrong_item";
+
+export type RefundMethod = "store_credit" | "original";
+
+export type ReturnInspection = {
+  condition: ReturnCondition;
+  originalBox: boolean;
+  tagsAttached: boolean;
+  note: string;
+  restocked: boolean;
+  by: string;
+  at: string;
+};
+
+export type ReturnRefund = {
+  method: RefundMethod;
+  gross: number;
+  fee: number;
+  amount: number;
+  correction: string | null;
+  by: string;
+  at: string;
+};
 
 export type ReturnCase = {
   id: string;
@@ -117,6 +145,12 @@ export type ReturnCase = {
   createdAt: string;
   tracking: string | null;
   createdBy: string;
+  /** Price paid for the returned unit. */
+  paid: number;
+  receivedAt: string | null;
+  inspection: ReturnInspection | null;
+  refund: ReturnRefund | null;
+  refusal: string | null;
 };
 
 export type SupplierOrderState = "draft" | "ordered" | "paid" | "shipped" | "partial" | "received";

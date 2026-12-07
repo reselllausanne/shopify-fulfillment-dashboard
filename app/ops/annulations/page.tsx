@@ -4,7 +4,8 @@ import * as React from "react";
 import Link from "next/link";
 import type { ColumnDef } from "@tanstack/react-table";
 import { toast } from "sonner";
-import { Ban, Check, MessageCircle, MoreHorizontal, Search, X } from "lucide-react";
+import { Ban, Check, MessageCircle, MoreHorizontal, Plus, Search, X } from "lucide-react";
+import { cn } from "@/lib/cn";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -23,10 +24,11 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input, Textarea } from "@/components/ui/input";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/misc";
+import { Label, Segmented, Tabs, TabsList, TabsTrigger } from "@/components/ui/misc";
 import { DataTable, SortHeader } from "@/components/ops/data-table";
 import { EmptyState, KpiCard } from "@/components/ops/patterns";
 import { ageLabel, NOW, dateTimeLabel } from "../_lib/format";
+import { ORDERS } from "../_lib/mock";
 import { CANCEL_STATE } from "../_lib/vocabulary";
 import type { CancelRequest } from "../_lib/types";
 import { ChannelTag, PageBody, PageTitle, ProductCell, TopBar } from "../_components/parts";
@@ -73,11 +75,121 @@ function PingDialog({ req, onClose }: { req: CancelRequest | null; onClose: () =
   );
 }
 
+const FROM: CancelRequest["from"][] = ["Partenaire", "Client", "Galaxus"];
+const VIA = ["Discord", "WhatsApp", "Mail", "Téléphone"] as const;
+
+function NewCancelDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { addCancel } = useOps();
+  const [from, setFrom] = React.useState<CancelRequest["from"]>("Partenaire");
+  const [via, setVia] = React.useState<(typeof VIA)[number]>("Discord");
+  const [ref, setRef] = React.useState("");
+  const [lineId, setLineId] = React.useState("");
+  const [reason, setReason] = React.useState("");
+
+  const needle = ref.replace(/[#\s]/g, "");
+  const order = needle.length >= 4 ? ORDERS.find((o) => o.ref.replace(/[#\s]/g, "").includes(needle)) : undefined;
+  const line = order?.lines.find((l) => l.id === lineId) ?? (order?.lines.length === 1 ? order.lines[0] : undefined);
+
+  React.useEffect(() => {
+    if (!open) {
+      setRef("");
+      setLineId("");
+      setReason("");
+    }
+  }, [open]);
+
+  const submit = () => {
+    if (!order || !line) return;
+    addCancel({
+      id: `c-new-${Date.now()}`,
+      from,
+      via,
+      orderId: order.id,
+      orderRef: order.ref,
+      channel: order.channel,
+      product: line.product,
+      reason: reason.trim(),
+      state: "new",
+      createdAt: NOW.toISOString(),
+      lastPingAt: null,
+    });
+    toast.success(`Demande ajoutée pour ${order.ref}`);
+    onClose();
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Nouvelle demande d'annulation</DialogTitle>
+          <DialogDescription>Recopier ici une demande reçue sur Discord, WhatsApp ou par mail, pour qu'elle ne se perde pas.</DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4">
+          <div className="grid gap-3">
+            <div className="space-y-1.5">
+              <Label className="block">De qui</Label>
+              <Segmented value={from} onChange={setFrom} options={FROM.map((f) => ({ value: f, label: f }))} />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="block">Reçue par</Label>
+              <Segmented value={via} onChange={setVia} options={VIA.map((v) => ({ value: v, label: v }))} />
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="cancel-ref">N° de commande</Label>
+            <Input id="cancel-ref" value={ref} onChange={(e) => setRef(e.target.value)} placeholder="#58212 ou 207449311" autoFocus />
+            {needle.length >= 4 && !order && <p className="text-xs text-danger">Aucune commande trouvée.</p>}
+          </div>
+          {order && order.lines.length > 1 && (
+            <div className="space-y-1.5">
+              <Label className="block">Article</Label>
+              <div className="grid gap-1.5">
+                {order.lines.map((l) => (
+                  <button
+                    key={l.id}
+                    type="button"
+                    onClick={() => setLineId(l.id)}
+                    className={cn(
+                      "rounded-md border px-3 py-2 text-left transition-colors hover:bg-accent/50",
+                      line?.id === l.id && "border-primary bg-primary/5",
+                    )}
+                  >
+                    <ProductCell product={l.product} compact />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {order && line && order.lines.length === 1 && (
+            <div className="rounded-md border px-3 py-2">
+              <ProductCell product={line.product} compact />
+            </div>
+          )}
+          <div className="space-y-1.5">
+            <Label htmlFor="cancel-reason">Raison</Label>
+            <Textarea id="cancel-reason" rows={2} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Ex. paire introuvable chez le partenaire" />
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="secondary" onClick={onClose}>
+            Annuler
+          </Button>
+          <Button disabled={!order || !line || !reason.trim()} onClick={submit}>
+            <Plus />
+            Ajouter la demande
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export default function CancelsPage() {
   const { cancels, updateCancel, density } = useOps();
   const [tab, setTab] = React.useState<"open" | "all">("open");
   const [query, setQuery] = React.useState("");
   const [pinging, setPinging] = React.useState<CancelRequest | null>(null);
+  const [creating, setCreating] = React.useState(false);
 
   const open = cancels.filter(isOpen);
   const rows = tab === "open" ? open : cancels;
@@ -217,6 +329,12 @@ export default function CancelsPage() {
         <PageTitle
           title="Annulations"
           description="Les demandes d'annulation du partenaire, des clients et de Galaxus au même endroit. Fini les demandes perdues dans le groupe WhatsApp."
+          actions={
+            <Button onClick={() => setCreating(true)}>
+              <Plus />
+              Nouvelle demande
+            </Button>
+          }
         />
         <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-3">
           <KpiCard label="À traiter" value={open.length} tone={open.length ? "warning" : "neutral"} />
@@ -247,6 +365,7 @@ export default function CancelsPage() {
         />
       </PageBody>
       <PingDialog req={pinging} onClose={() => setPinging(null)} />
+      <NewCancelDialog open={creating} onClose={() => setCreating(false)} />
     </>
   );
 }

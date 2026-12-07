@@ -33,7 +33,7 @@ import { CURRENT_USER } from "../_lib/mock";
 import { ROLE } from "../_lib/vocabulary";
 import type { Role } from "../_lib/types";
 import { PRIMARY_NAV, SECONDARY_NAV, navForRole, type NavItem } from "./nav";
-import { isActionable, tasksForRole, useOps } from "./store";
+import { isActionable, returnsForRole, tasksForRole, useOps } from "./store";
 
 const NEW_RETURN: NavItem = { key: "new-return", label: "Créer un retour", href: "/ops/retours/nouveau", icon: Plus, roles: [] };
 
@@ -89,10 +89,15 @@ function NavLink({ item, collapsed, count }: { item: NavItem; collapsed: boolean
 
 export function SidebarContent({ collapsed = false }: { collapsed?: boolean }) {
   const router = useRouter();
-  const { role, setRole, tasks, cancels, setPaletteOpen, setSidebarCollapsed, setMobileNavOpen } = useOps();
+  const { role, setRole, tasks, cancels, returns, setPaletteOpen, setSidebarCollapsed, setMobileNavOpen } = useOps();
   const { theme, toggleTheme } = useTheme();
   const inboxCount = tasksForRole(tasks, role).filter(isActionable).length;
   const openCancels = cancels.filter((c) => c.state === "new" || c.state === "pinged").length;
+  const counts: Record<string, number> = {
+    inbox: inboxCount,
+    cancels: openCancels,
+    returns: returnsForRole(returns, role).length,
+  };
 
   const logout = async () => {
     try {
@@ -153,7 +158,7 @@ export function SidebarContent({ collapsed = false }: { collapsed?: boolean }) {
             key={item.key}
             item={item}
             collapsed={collapsed}
-            count={item.key === "inbox" ? inboxCount : item.key === "cancels" ? openCancels : undefined}
+            count={counts[item.key]}
           />
         ))}
       </nav>

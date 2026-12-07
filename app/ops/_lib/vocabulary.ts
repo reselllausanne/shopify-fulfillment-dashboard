@@ -25,6 +25,8 @@ import type {
   CancelRequestState,
   Channel,
   LineState,
+  RefundMethod,
+  ReturnCondition,
   ReturnState,
   Role,
   Severity,
@@ -78,14 +80,39 @@ export const CHANNEL: Record<Channel, { label: string; short: string; swatch: st
   decathlon: { label: "Decathlon", short: "Decathlon", swatch: "bg-[#3643ba]" },
 };
 
-export const RETURN_STATE: Record<ReturnState, { label: string; tone: BadgeTone; step: number }> = {
-  requested: { label: "Demandé", tone: "warning", step: 0 },
-  in_transit: { label: "En route", tone: "info", step: 1 },
-  received: { label: "Reçu", tone: "primary", step: 2 },
-  checked: { label: "Contrôlé", tone: "primary", step: 3 },
-  refunded: { label: "Remboursé", tone: "success", step: 4 },
-  restocked: { label: "Remis en stock", tone: "stock", step: 4 },
+export const RETURN_STATE: Record<ReturnState, { label: string; tone: BadgeTone; step: number; hint: string }> = {
+  requested: { label: "Demandé", tone: "neutral", step: 0, hint: "Étiquette envoyée au client, colis pas encore déposé." },
+  in_transit: { label: "En route", tone: "info", step: 1, hint: "Le colis est chez la Poste." },
+  received: { label: "À contrôler", tone: "warning", step: 2, hint: "Colis reçu. La logistique contrôle la paire." },
+  ready: { label: "À rembourser", tone: "primary", step: 3, hint: "Paire contrôlée. Le SAV vérifie le montant et rembourse." },
+  refunded: { label: "Remboursé", tone: "success", step: 4, hint: "Remboursement envoyé au client." },
+  refused: { label: "Refusé", tone: "danger", step: 4, hint: "Retour refusé, le client est prévenu." },
 };
+
+export const RETURN_STEPS = ["Demandé", "En route", "Contrôle", "Remboursement", "Terminé"];
+
+export const RETURN_CONDITION: Record<ReturnCondition, { label: string; description: string; tone: BadgeTone }> = {
+  ok: { label: "Conforme", description: "Neuve, jamais portée. Retourne en stock.", tone: "success" },
+  worn: { label: "Portée", description: "Traces d'usure. Le SAV décide d'une retenue.", tone: "warning" },
+  damaged: { label: "Abîmée", description: "Boîte ou paire endommagée.", tone: "danger" },
+  wrong_item: { label: "Mauvais article", description: "Pas la paire vendue.", tone: "danger" },
+};
+
+export const REFUND_METHOD: Record<RefundMethod, { label: string; description: string }> = {
+  store_credit: { label: "Crédit boutique", description: "Utilisable sur la boutique, envoyé tout de suite." },
+  original: { label: "Moyen de paiement d'origine", description: "Remboursé sur la carte ou TWINT du client." },
+};
+
+/**
+ * Today's production rule (shopify/returns/receipt.ts): store credit, 10 % restocking fee.
+ * The SAV playbook draft proposes another rule; this stays editable per return until decided.
+ */
+export const REFUND_POLICY = { feePct: 10, defaultMethod: "store_credit" as RefundMethod };
+
+export function defaultRefund(paid: number, method: RefundMethod) {
+  const fee = Math.round(paid * REFUND_POLICY.feePct) / 100;
+  return { gross: paid, fee, amount: Math.round((paid - fee) * 100) / 100, method };
+}
 
 export const ROLE: Record<Role, { label: string; description: string }> = {
   owner: { label: "Admin", description: "Tout : logistique, arrivages, commandes, finance, outils." },

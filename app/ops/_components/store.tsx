@@ -22,8 +22,10 @@ type OpsStore = {
   updateTasks: (ids: string[], patch: Partial<Task>) => void;
   returns: ReturnCase[];
   addReturn: (r: ReturnCase) => void;
+  updateReturn: (id: string, patch: Partial<ReturnCase>) => void;
   cancels: CancelRequest[];
   updateCancel: (id: string, patch: Partial<CancelRequest>) => void;
+  addCancel: (c: CancelRequest) => void;
 };
 
 const Ctx = React.createContext<OpsStore | null>(null);
@@ -72,8 +74,10 @@ export function OpsStoreProvider({ children }: { children: React.ReactNode }) {
     updateTasks,
     returns,
     addReturn: (r) => setReturns((prev) => [r, ...prev]),
+    updateReturn: (id, patch) => setReturns((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r))),
     cancels,
     updateCancel: (id, patch) => setCancels((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c))),
+    addCancel: (c) => setCancels((prev) => [c, ...prev]),
   };
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
@@ -90,6 +94,13 @@ export function tasksForRole(tasks: Task[], role: Role) {
   const open = tasks.filter((t) => t.status !== "resolved");
   if (role === "owner") return open;
   return open.filter((t) => t.ownerRole === role);
+}
+
+/** Returns waiting on a role: logistics inspects received parcels, SAV refunds inspected ones. */
+export function returnsForRole(returns: ReturnCase[], role: Role) {
+  if (role === "logistics") return returns.filter((r) => r.state === "received");
+  if (role === "sav") return returns.filter((r) => r.state === "ready");
+  return returns.filter((r) => r.state === "received" || r.state === "ready");
 }
 
 /** Accounting links on shipped lines are closed operationally: they never count as open work. */

@@ -90,7 +90,8 @@ function NewReturn() {
 
   const submit = () => {
     if (!order) return;
-    const ref = `R-0${319 + returns.length - 4}`;
+    const lastRef = Math.max(...returns.map((r) => Number(r.ref.replace(/\D/g, "")) || 0));
+    const ref = `R-${String(lastRef + 1).padStart(4, "0")}`;
     for (const l of selectedLines) {
       addReturn({
         id: `r-new-${l.id}-${Date.now()}`,
@@ -105,6 +106,11 @@ function NewReturn() {
         createdAt: hoursAgo(0),
         tracking: label === "prepaid" ? "99.60.123456.00031900" : null,
         createdBy: `${CURRENT_USER.name} (SAV)`,
+        paid: l.price,
+        receivedAt: null,
+        inspection: null,
+        refund: null,
+        refusal: null,
       });
     }
     setCreated(ref);

@@ -1,6 +1,6 @@
 "use client";
 
-import { Ban, BookOpen, EyeOff, PiggyBank, ShieldCheck, Undo2, Wallet } from "lucide-react";
+import { Ban, BookOpen, Clock, EyeOff, PackageCheck, PiggyBank, ShieldCheck, Undo2, Wallet } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { PageBody, PageTitle, TopBar } from "../_components/parts";
 
@@ -29,6 +29,19 @@ const RULES = [
     icon: Wallet,
     title: "Remboursement : plafond 1 000 CHF",
     body: "La SAV et les opérations remboursent seules jusqu'à 1 000 CHF. Au-delà, le bouton demande la validation de Théo.",
+  },
+  {
+    id: "SAV",
+    icon: Clock,
+    title: "Offre fournisseur pas passée après 5 jours : on peut annuler",
+    body: "Quand l'article est trop cher, on place une offre d'achat chez le fournisseur. Si elle n'est pas acceptée 5 jours après, la commande peut être annulée et remboursée.",
+    example: "Tuto avec captures à venir : comment poser l'offre, où voir si elle est passée.",
+  },
+  {
+    id: "RETOURS",
+    icon: PackageCheck,
+    title: "Retour : la logistique contrôle, le SAV rembourse",
+    body: "Aucun remboursement au scan. La logistique contrôle la paire et la marque prête ; le SAV vérifie le montant proposé (frais de 10 % aujourd'hui) et rembourse. Tout montant différent demande une raison.",
   },
   {
     id: "SAV",
