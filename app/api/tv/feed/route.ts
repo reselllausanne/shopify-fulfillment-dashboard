@@ -527,13 +527,7 @@ async function build() {
 
   sales.sort((a, b) => b.at.localeCompare(a.at));
 
-  const monthStartKey = `${todayKey.slice(0, 8)}01`;
-  const monthWindow = shopifySellDateUtcWindow(monthStartKey)!;
-  const month = await buildTvMonthTotals({
-    monthStart: monthWindow.start,
-    monthEnd: window.end,
-    liveShopifySalesToday: shopifySales,
-  }).catch((err) => {
+  const month = await buildTvMonthTotals({ todayKey }).catch((err) => {
     console.warn("[tv/feed] month totals failed", err instanceof Error ? err.message : err);
     return { salesChf: 0, marginChf: 0, adsSpendChf: 0, netMarginChf: 0 };
   });
