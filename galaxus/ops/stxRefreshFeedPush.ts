@@ -5,10 +5,13 @@ import {
   invalidateFeedSnapshot,
   startFeedSnapshotRebuildAsync,
 } from "@/galaxus/exports/feedSnapshot";
-import { startFeedPushAsync } from "@/galaxus/ops/feedPipelineCore";
+import { countPendingFeedPushTriggers, startFeedPushAsync } from "@/galaxus/ops/feedPipelineCore";
+import { decideStxFeedPush, stxPushMinIntervalMs } from "@/galaxus/ops/stxFeedPushDecision";
 import { buildProviderKey } from "@/galaxus/supplier/providerKey";
 
 const DEBOUNCE_MS = 45_000;
+/** Armed when a wave is patched inside the push interval: one push when the slot opens. */
+let deferredPushTimer: ReturnType<typeof setTimeout> | null = null;
 const ID_CHUNK = 5_000;
 /**
  * Above this, invalidate snapshot instead of per-key HTTP patch (full live until rebuild).
@@ -197,6 +200,8 @@ export async function runStxRefreshMarketplaceFeedPush(
   providerKeys: number;
   patched?: number;
   invalidated?: boolean;
+  /** Set when the push waited for the cadence slot (snapshot patched, export later). */
+  deferredMs?: number;
   error?: string;
 }> {
   const ids = cleanSvIds(supplierVariantIds);
@@ -240,7 +245,20 @@ export async function runStxRefreshMarketplaceFeedPush(
       patched = await patchKeysInChunks(origin, providerKeys);
     }
 
-    // One combined upload (stock+offer), not two separate SFTP runs.
+    // One combined upload (stock+offer), not two separate SFTP runs, and not more often
+    // than GALAXUS_STX_PUSH_MIN_INTERVAL_MIN: the snapshot already holds the new prices.
+    const decision = await stxFeedPushDecision();
+    if (!decision.push) {
+      armDeferredStxPush(origin, decision.waitMs);
+      console.info("[stx-refresh][galaxus-feed] patched, stock-price push deferred", {
+        keys: providerKeys.length,
+        patched,
+        invalidated,
+        reason: decision.reason,
+        waitMin: Math.ceil(decision.waitMs / 60_000),
+      });
+      return { ok: true, providerKeys: providerKeys.length, patched, invalidated, deferredMs: decision.waitMs };
+    }
     const push = await startFeedPushAsync({
       origin,
       scope: "stock-price",
@@ -266,9 +284,49 @@ export async function runStxRefreshMarketplaceFeedPush(
   }
 }
 
+/** Newest stx-refresh stock-price run (active or done) + pending triggers → push now or wait. */
+async function stxFeedPushDecision(): Promise<ReturnType<typeof decideStxFeedPush>> {
+  const minIntervalMs = stxPushMinIntervalMs();
+  if (minIntervalMs <= 0) return { push: true, reason: "interval_off" };
+  try {
+    const prismaAny = prisma as any;
+    const [last, pending] = await Promise.all([
+      prismaAny.galaxusFeedRun.findFirst({
+        where: { triggerSource: "stx-refresh", scope: { in: ["stock-price", "full"] } },
+        orderBy: { startedAt: "desc" },
+        select: { startedAt: true },
+      }) as Promise<{ startedAt: Date } | null>,
+      countPendingFeedPushTriggers("stock-price") as Promise<number>,
+    ]);
+    return decideStxFeedPush({ lastRunStartedAt: last?.startedAt ?? null, pendingTriggers: Number(pending ?? 0), minIntervalMs });
+  } catch (err: any) {
+    // Fail open: the old behaviour (push every wave) is the safe side for freshness.
+    console.warn("[stx-refresh][galaxus-feed] push cadence lookup failed — pushing", err?.message ?? err);
+    return { push: true, reason: "no_recent_run" };
+  }
+}
+
+/**
+ * A wave patched inside the interval still has to reach Galaxus once the slot opens, even if
+ * no further wave comes (end of a pckt tick). One timer per process; the queue coalesces
+ * duplicates if two processes fire together.
+ */
+function armDeferredStxPush(origin: string, waitMs: number): void {
+  if (deferredPushTimer || waitMs <= 0) return;
+  deferredPushTimer = setTimeout(() => {
+    deferredPushTimer = null;
+    void startFeedPushAsync({ origin, scope: "stock-price", triggerSource: "stx-refresh" })
+      .then((push) => console.info("[stx-refresh][galaxus-feed] deferred stock-price push", { pushOk: push.ok, queued: push.queued, runId: push.runId }))
+      .catch((err) => console.error("[stx-refresh][galaxus-feed] deferred push failed", err));
+  }, waitMs + 1_000);
+  deferredPushTimer.unref?.();
+}
+
 /** @internal test helper */
 export function resetStxRefreshFeedPushDebounceForTests(): void {
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = null;
+  if (deferredPushTimer) clearTimeout(deferredPushTimer);
+  deferredPushTimer = null;
   pendingSupplierVariantIds.clear();
 }

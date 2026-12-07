@@ -81,6 +81,12 @@ the ingest. When `STX_DATA_SOURCE=pckt`, `worker-shopify-stx-price-sync` idles.
 Budget: ≈ 6 000 credits/day (feed polls ≈ 800, price batches ≈ 1 600, sweep ≈ 1 200
 to 2 800, product refetches ≈ 400) ≈ 180 000/month on the 600 000 Scale allowance.
 
+Galaxus cadence: every `PCKT_FEED_FLUSH_SEC` (600) the refreshed keys are patched into the
+feed snapshot (`galaxus/ops/stxRefreshFeedPush.ts`), and one stock-price export + SFTP goes
+out at most every `GALAXUS_STX_PUSH_MIN_INTERVAL_MIN` (120; 0 = every flush, the old
+behaviour that made 36 full exports a day) via `galaxus/ops/stxFeedPushDecision.ts`. A wave
+patched inside the interval is pushed when the slot opens.
+
 ## No double calls
 
 pckt's cache changes only in waves and the feed names every product of a wave, so
