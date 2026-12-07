@@ -107,22 +107,27 @@ function ShellFrame({ children }: { children: React.ReactNode }) {
   const live = OPS_PROTOTYPE || LIVE_PREFIXES.some((p) => pathname === p || pathname.startsWith(p + "/"));
 
   return (
-    <div className="flex min-h-screen bg-canvas text-foreground">
-      <aside
-        className={cn(
-          "sticky top-0 hidden h-screen shrink-0 border-r border-sidebar-border bg-sidebar transition-[width] duration-200 lg:block",
-          sidebarCollapsed ? "w-[52px]" : "w-60",
-        )}
-      >
-        <SidebarContent collapsed={sidebarCollapsed} />
-      </aside>
+    <div className={cn("flex bg-canvas text-foreground", OPS_PROTOTYPE ? "min-h-screen" : "min-h-[calc(100vh-3.5rem)]")}>
+      {/* Live pages use the single staff menu (AppNav); this sidebar belongs to the prototype. */}
+      {OPS_PROTOTYPE && (
+        <>
+          <aside
+            className={cn(
+              "sticky top-0 hidden h-screen shrink-0 border-r border-sidebar-border bg-sidebar transition-[width] duration-200 lg:block",
+              sidebarCollapsed ? "w-[52px]" : "w-60",
+            )}
+          >
+            <SidebarContent collapsed={sidebarCollapsed} />
+          </aside>
 
-      <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
-        <SheetContent side="left" className="w-64 bg-sidebar p-0">
-          <SheetTitle className="sr-only">Navigation</SheetTitle>
-          <SidebarContent />
-        </SheetContent>
-      </Sheet>
+          <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
+            <SheetContent side="left" className="w-64 bg-sidebar p-0">
+              <SheetTitle className="sr-only">Navigation</SheetTitle>
+              <SidebarContent />
+            </SheetContent>
+          </Sheet>
+        </>
+      )}
 
       <main className="flex min-w-0 flex-1 flex-col">
         <BuyerBanner />
@@ -138,7 +143,7 @@ function ShellFrame({ children }: { children: React.ReactNode }) {
 function ShellSkeleton() {
   return (
     <div className="flex min-h-screen bg-canvas">
-      <div className="hidden w-60 shrink-0 border-r border-sidebar-border bg-sidebar p-3 lg:block">
+      <div className={cn("w-60 shrink-0 border-r border-sidebar-border bg-sidebar p-3", OPS_PROTOTYPE ? "hidden lg:block" : "hidden")}>
         <Skeleton className="h-7 w-32" />
         <Skeleton className="mt-4 h-8 w-full" />
         <div className="mt-5 space-y-2">
