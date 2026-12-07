@@ -187,10 +187,15 @@ export async function POST(req: NextRequest) {
       const totalBudget = remaining();
       const slice = (fraction: number) =>
         Math.max(5_000, Math.min(remaining(), Math.floor(totalBudget * fraction)));
-      const shopify = await runAwbBackfill({ ...sharedBase, budgetMs: slice(0.3) });
+      // Shopify lines may be bought on the Galaxus account (#570): every pass gets all tokens.
       const extraTokens = (await listStockxAccountTokens())
         .map((account) => account.token)
         .filter((t) => t !== token);
+      const shopify = await runAwbBackfill({
+        ...sharedBase,
+        tokens: extraTokens,
+        budgetMs: slice(0.3),
+      });
       const galaxus = await runGalaxusAwbBackfill({
         ...sharedBase,
         extraTokens,

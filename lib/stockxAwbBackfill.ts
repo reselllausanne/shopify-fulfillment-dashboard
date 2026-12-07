@@ -9,6 +9,11 @@ import { POST as stockxProxy } from "@/app/api/stockx/route";
 import { sendMilestoneEmailForMatch } from "@/app/lib/notifications/stockxEmail";
 import { enrichOrderMatchFromStockxOrderNumber } from "@/lib/stockxAutoCheckout/enrichAfterLink";
 import {
+  buildStockxTokenPool,
+  describeStockxGraphqlError,
+  fetchBuyOrderAcrossTokens,
+} from "@/lib/stockxBuyOrderTokens";
+import {
   markOrderMatchMetafieldsSynced,
   setSupplierOrderMetafields,
 } from "@/shopify/orders/setSupplierMetafields";
@@ -55,6 +60,12 @@ export type AwbBackfillResult = {
 
 export type AwbBackfillOptions = {
   token: string;
+  /**
+   * Other StockX account tokens to try when `token` cannot see a buy. Shopify lines may be
+   * bought on the Galaxus account (#570): with the dashboard token alone, getBuyOrder answers
+   * 200 + GraphQL 401 and no AWB is ever written (prod 2026-11-27 → 2026-12-07).
+   */
+  tokens?: string[];
   days?: number;
   limit?: number;
   dryRun?: boolean;
@@ -121,10 +132,16 @@ export async function fetchBuyOrder(token: string, chainId: string, orderId: str
   });
   const response = await stockxProxy(proxyRequest);
   const json = await response.json().catch(() => ({}) as any);
+  const buyOrder = json?.data?.viewer?.order ?? null;
   return {
     httpStatus: response.status,
-    buyOrder: json?.data?.viewer?.order ?? null,
-    error: json?.error ? `${json.error}: ${json.details ?? ""}`.trim() : null,
+    buyOrder,
+    error: json?.error
+      ? `${json.error}: ${json.details ?? ""}`.trim()
+      : // 200 with `errors[]` and no order: typically the buy belongs to another account.
+        buyOrder
+        ? null
+        : describeStockxGraphqlError(json),
   };
 }
 
@@ -335,6 +352,9 @@ export async function runAwbBackfill(options: AwbBackfillOptions): Promise<AwbBa
   let authFailures = 0;
   let consecutiveAuthFailures = 0;
   let abortedReason: string | null = enrichHeal.budgetExhausted ? AWB_BUDGET_EXHAUSTED : null;
+  // Every account that may own the buy; the one that answered last is tried first.
+  const tokenPool = buildStockxTokenPool(token, options.tokens);
+  let preferredTokenIndex = 0;
 
   for (const [index, candidate] of candidates.entries()) {
     if (deadlineAt != null && Date.now() >= deadlineAt) {
@@ -347,11 +367,16 @@ export async function runAwbBackfill(options: AwbBackfillOptions): Promise<AwbBa
     };
 
     try {
-      const { httpStatus, buyOrder, error } = await fetchBuyOrder(
-        token,
-        String(candidate.stockxChainId),
-        String(candidate.stockxOrderId)
-      );
+      const fetched = await fetchBuyOrderAcrossTokens({
+        tokens: tokenPool,
+        chainId: String(candidate.stockxChainId),
+        orderId: String(candidate.stockxOrderId),
+        fetch: fetchBuyOrder,
+        preferredIndex: preferredTokenIndex,
+        shouldStop: () => deadlineAt != null && Date.now() >= deadlineAt,
+      });
+      if (fetched.tokenIndex != null) preferredTokenIndex = fetched.tokenIndex;
+      const { httpStatus, buyOrder, error } = fetched;
 
       if (!buyOrder) {
         const authFailed = httpStatus === 401 || httpStatus === 403;

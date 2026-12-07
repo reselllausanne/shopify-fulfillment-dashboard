@@ -60,6 +60,13 @@ Mid-hour AWB (no remint / autoLink; shares flock with hourly):
 
 `scripts/stockx-awb-only-cron.sh` → `{"awbOnly":true}` every ~30m.
 
+**Two StockX accounts.** Since #570 Shopify lines may be bought on the Galaxus account. A buy is
+visible only from the account that placed it: `getBuyOrder` with the other token answers HTTP 200
+plus a GraphQL 401 (`viewer.order` → `UNAUTHORIZED / ACCESS_DENIED`) and no order. Every AWB pass
+therefore tries all tokens (`lib/stockxBuyOrderTokens.ts`); an item that no account can see reads
+`StockX GraphQL 401 … (tried 2/2 accounts)`. Incident 2026-11-27 → 2026-12-07: the Shopify pass
+used the dashboard token only, wrote no AWB for 10 days and DHL/UPS parcels scanned NOT_FOUND.
+
 autoLink health watch (email once after 2 consecutive hourly autoLink fails/timeouts):
 
 `scripts/stockx-autolink-watch-cron.sh` → `{"autolinkFailAlert":true}` (e.g. `:50` Zurich).

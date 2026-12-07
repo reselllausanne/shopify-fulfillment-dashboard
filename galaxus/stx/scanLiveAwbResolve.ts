@@ -257,12 +257,22 @@ export async function resolveScannedAwbViaStockxLive(
 
   const minPurchase = Date.now() - MAX_BUY_AGE_DAYS * 86_400_000;
   const queue: HitEntry[] = [];
+  // The budget used to be checked only in the detail loop: under StockX 429s the 12 list
+  // pages alone took 5+ min per scan (prod 2026-12-07) and the operator saw nothing pass.
+  const deadlineAt = startedAt + budgetMs;
+  const overBudget = () => Date.now() >= deadlineAt;
   for (const account of tokens) {
     for (const [state, maxPages] of [
       ["PENDING", 4],
       ["HISTORICAL", 2],
     ] as const) {
-      const res = await getCachedStockxBuyingOrders(account.token, { first: 100, maxPages, state }).catch(
+      if (overBudget()) return done({ reason: "budget_exhausted_listing" });
+      const res = await getCachedStockxBuyingOrders(account.token, {
+        first: 100,
+        maxPages,
+        state,
+        shouldStop: () => overBudget(),
+      }).catch(
         (err: any) => {
           console.warn("[SCAN-LIVE] buying list failed", {
             source: account.source,
