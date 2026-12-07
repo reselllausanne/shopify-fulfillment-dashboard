@@ -103,6 +103,18 @@ Tools: `buyer_status` `buyer_queue` `buyer_report` `buyer_learnings` `buyer_expl
 
 Proxy env stays as before: `STOCKX_PROXY_PIN=1 STOCKX_BROWSER_PROXY_MODE=on_fail DISPLAY=:99`.
 
+## Purchases outside the supervisor
+
+`POST /api/admin/stockx-checkout` (admin UI, host crons `shopify-express-daily-buy-cron.sh` 09:15 and
+`shopify-cashflow-lag-buy-cron.sh` 10:00) places orders with the same Chrome profiles but outside the
+supervisor's session: no spend cap, no halt. `lib/stockxBuyer/liveBuyGuard.ts` runs before every live
+action there (`confirm`, `auto_one`, `auto_easy_email_rest`, `shopify_batch_buy`, `express_daily_buy`;
+dry runs pass) and answers `409 { blockedBy }` when `buyer.halt` exists, the card alert is active, the
+night-buyer halt file exists, or the supervisor heartbeat is under 5 min. `force: true` from a signed-in
+admin skips only the heartbeat check; the crons (localhost) cannot force. `STOCKX_LIVE_BUY_GUARD=0`
+disables the guard. The spend cap is still per supervisor session: a purchase made here does not count
+against it.
+
 ## Not covered yet
 
 - GOAT checkout worker (alert only).
