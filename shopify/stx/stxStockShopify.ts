@@ -17,6 +17,7 @@ import crypto from "node:crypto";
 import { prisma } from "@/app/lib/prisma";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { extractVariantEan, extractVariantGtin } from "@/galaxus/kickdb/client";
+import { isStxBuyableLaneType } from "@/galaxus/stx/offerSelection";
 import { ONLINE_LOCATION } from "@/shopify/inventory/locationConfig";
 import { isAdminOnlyShopifyVariant } from "@/shopify/protection/adminOnlyProducts";
 import { cleanGtin } from "@/shopify/restock/gtinNormalize";
@@ -149,7 +150,10 @@ export function liveVariantsFromPayload(payload: any): LiveStxVariant[] {
       if (type === "eu") add(eu, entry?.size);
       else if (type === "us m" || type === "us") add(primary, entry?.size);
     }
-    const lanes = (Array.isArray(v?.prices) ? v.prices : []).filter((p: any) => Number(p?.asks) > 0);
+    // Only lanes the buyer can purchase from count as stock (never express_nextday / unknown).
+    const lanes = (Array.isArray(v?.prices) ? v.prices : []).filter(
+      (p: any) => Number(p?.asks) > 0 && isStxBuyableLaneType(p?.type)
+    );
     const asks = lanes.reduce((sum: number, p: any) => sum + Number(p.asks), 0);
     const askPrices = lanes.map((p: any) => Number(p?.price)).filter((n: number) => Number.isFinite(n) && n > 0);
     const minAsk = askPrices.length > 0 ? Math.min(...askPrices) : null;

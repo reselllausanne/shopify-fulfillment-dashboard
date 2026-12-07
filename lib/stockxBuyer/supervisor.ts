@@ -716,7 +716,7 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
     const lineCapChf = forced?.capChf ?? caps.get(String(pair.galaxusOrderId));
     if (forced) log(`line-override ${pair.galaxusOrderId} ${pair.lineId} max=${lineCapChf}`);
     else if (lineCapChf != null) log(`line-cap ${pair.galaxusOrderId} max=${lineCapChf}`);
-    await processPair(pair, night, { isOn: isOnSup, lineCapChf, liveQuote });
+    await processPair(pair, night, { isOn: isOnSup, lineCapChf, liveQuote, dryRun: rt.cfg.dryRun });
     await saveNightState(night);
     done += 1;
     handled += 1;
@@ -1002,11 +1002,13 @@ export async function runCycle(rt: Runtime): Promise<CycleResult> {
         break;
       }
       rt.phase = "shopify-queue";
+      // No `stopAfterJobs`: that cap counted the oldest open lines before the ledger filter,
+      // so ≥15 blocked old lines hid every Express order of the day. Lines are disk-cached
+      // and API loads are bounded separately (maxApiLoads), so a full scan is cheap.
       const open = await buildShopifyJobs({
         since: cfg.shopifySince,
         only: cfg.onlyOrders,
         log,
-        stopAfterJobs: cfg.batchSize * 3,
       });
       const all = [...rt.rebuyJobs, ...open].filter((j) => !stateBlocks(rt.states.get(j.key), Date.now()));
       shopifyQueue = all.length;
@@ -1040,7 +1042,8 @@ export async function runCycle(rt: Runtime): Promise<CycleResult> {
     }
   }
 
-  if (cfg.galaxus && !(await isHalted()) && !(await exists(NIGHT_HALT_FILE)) && (cfg.once || (await isOn()))) {
+  // `--orders=#…` names Shopify orders: it must never start a real Galaxus phase on the side.
+  if (cfg.galaxus && !cfg.onlyOrders && !(await isHalted()) && !(await exists(NIGHT_HALT_FILE)) && (cfg.once || (await isOn()))) {
     rt.galaxusFailStreak = 0;
     galaxusTried = await galaxusPhase(rt);
   }

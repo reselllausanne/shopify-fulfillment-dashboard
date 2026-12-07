@@ -818,7 +818,8 @@ async function runOnce(
   candidate: GalaxusBuyCandidate,
   unitIndex: number,
   lineCapChf?: number,
-  liveQuote?: LiveQuoteHint | null
+  liveQuote?: LiveQuoteHint | null,
+  dryRun?: boolean
 ): Promise<GalaxusAutoCheckoutResult> {
   const s = await getSession();
   return runStockxAutoCheckoutForGalaxusLine({
@@ -827,7 +828,8 @@ async function runOnce(
     noLoss: true,
     lineCapChf,
     liveQuote: liveQuote ?? null,
-    dryRun: process.env.NIGHT_BUYER_DRY === "1",
+    // The supervisor passes its own --dry / STOCKX_BUYER_DRY; NIGHT_BUYER_DRY stays for the legacy script.
+    dryRun: dryRun ?? process.env.NIGHT_BUYER_DRY === "1",
     reuse: { ctx: s.launched.ctx, page: s.launched.page },
     skipGoto: false,
   });
@@ -838,7 +840,7 @@ export const MAX_TRIES = Number(process.env.NIGHT_BUYER_MAX_TRIES || 6);
 export async function processPair(
   pair: NightPair,
   state: Record<string, PairState>,
-  opts?: { isOn?: () => Promise<boolean>; lineCapChf?: number; liveQuote?: LiveQuoteHint | null }
+  opts?: { isOn?: () => Promise<boolean>; lineCapChf?: number; liveQuote?: LiveQuoteHint | null; dryRun?: boolean }
 ): Promise<void> {
   const isOn =
     opts?.isOn ?? (() => fs.stat(ON_FILE).then(() => true).catch(() => false));
