@@ -553,12 +553,42 @@ async function linkUnlinkedMatch(
   }
 }
 
+/** The cancelled StockX buy a rebuy replaces: its own receipts and history rows are not duplicates. */
+export type PrebuyRebuyOf = { stockxOrderNumber: string; purchasedAt: string | Date | null };
+
+const REBUY_SLACK_MS = 60_000;
+
+/**
+ * Pure. For a rebuy, drop the hits that belong to the cancelled buy itself: the same StockX
+ * order number, and anything dated at or before that purchase. What remains is a purchase made
+ * AFTER the cancellation: a real possible duplicate (a human rebought by hand, a previous rebuy
+ * attempt that paid without linking).
+ */
+export function filterRebuyHits(
+  hits: { gmailHits: PrebuyGmailHit[]; stxCandidates: PrebuyStxHit[] },
+  rebuyOf: PrebuyRebuyOf
+): { gmailHits: PrebuyGmailHit[]; stxCandidates: PrebuyStxHit[] } {
+  const prev = String(rebuyOf.stockxOrderNumber ?? "").trim();
+  const at = rebuyOf.purchasedAt ? new Date(rebuyOf.purchasedAt).getTime() : NaN;
+  const cutoff = Number.isFinite(at) ? at + REBUY_SLACK_MS : null;
+  const after = (d: string | null | undefined): boolean => {
+    if (cutoff == null) return true;
+    const t = d ? new Date(d).getTime() : NaN;
+    return !Number.isFinite(t) || t > cutoff;
+  };
+  return {
+    gmailHits: hits.gmailHits.filter((h) => after(h.date)),
+    stxCandidates: hits.stxCandidates.filter((c) => c.orderNumber.trim() !== prev && after(c.purchaseDate)),
+  };
+}
+
 /**
  * Full pre-buy gate. When `linkIfClear` and exactly one unlinked STX match → save-match.
+ * `rebuyOf`: the line already has a cancelled match; keep checking for a NEWER purchase.
  */
 export async function runPrebuyDedupeCheck(
   input: PrebuyDedupeInput,
-  options?: { linkIfClear?: boolean; skipGmail?: boolean; skipStockx?: boolean }
+  options?: { linkIfClear?: boolean; skipGmail?: boolean; skipStockx?: boolean; rebuyOf?: PrebuyRebuyOf | null }
 ): Promise<PrebuyDedupeResult> {
   const line = input;
   const linkIfClear = options?.linkIfClear !== false;
@@ -567,7 +597,7 @@ export async function runPrebuyDedupeCheck(
     where: { shopifyLineItemId: line.shopifyLineItemId },
     select: { stockxOrderNumber: true, supplierSource: true },
   });
-  if (existing?.stockxOrderNumber) {
+  if (existing?.stockxOrderNumber && !options?.rebuyOf) {
     return {
       verdict: "ALREADY_MATCHED",
       detail: `OrderMatch ${existing.stockxOrderNumber}`,
@@ -585,6 +615,7 @@ export async function runPrebuyDedupeCheck(
       options?.skipStockx ? Promise.resolve([] as PrebuyStxHit[]) : findUnlinkedStockxMatches(line),
       findPeerSameSkuSize(line),
     ]);
+    if (options?.rebuyOf) ({ gmailHits, stxCandidates } = filterRebuyHits({ gmailHits, stxCandidates }, options.rebuyOf));
   } catch (e: any) {
     return {
       verdict: "SKIP_REASON",

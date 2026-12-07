@@ -1922,10 +1922,11 @@ export async function runStockxAutoCheckoutForOrder(options: {
   }
 
   let rebuyOfCancelled = false;
+  let rebuyOf: { stockxOrderNumber: string; purchasedAt: Date | null } | null = null;
   if (shopify.shopifyLineItemId) {
     const existing = await prisma.orderMatch.findUnique({
       where: { shopifyLineItemId: shopify.shopifyLineItemId },
-      select: { id: true, stockxOrderNumber: true, stockxStatus: true },
+      select: { id: true, stockxOrderNumber: true, stockxStatus: true, stockxPurchaseDate: true },
     });
     if (existing?.stockxOrderNumber) {
       const st = String(existing.stockxStatus ?? "").toUpperCase();
@@ -1933,6 +1934,7 @@ export async function runStockxAutoCheckoutForOrder(options: {
         st.includes("CANCEL") || st.includes("REFUND");
       if (options.allowRebuyOfCancelled && cancelled) {
         rebuyOfCancelled = true;
+        rebuyOf = { stockxOrderNumber: existing.stockxOrderNumber, purchasedAt: existing.stockxPurchaseDate ?? null };
         console.log(
           `[STOCKX-AUTO] rebuy-of-cancelled allowed ${shopify.orderName} prev=${existing.stockxOrderNumber} status=${existing.stockxStatus}`
         );
@@ -1949,9 +1951,10 @@ export async function runStockxAutoCheckoutForOrder(options: {
 
   // Pre-buy dedupe: Gmail (StockX+GOAT) + both StockX account histories.
   // Clear unlinked STX match → link (no new purchase). GOAT-only → block.
-  // Cancel→rebuy skips dedupe — the dead buy would otherwise block forever.
+  // Cancel→rebuy: the cancelled buy's own receipt/history row is filtered out (rebuyOf), so
+  // only a purchase made AFTER the cancellation blocks: no double buy, no eternal block.
+  // For a rebuy nothing is auto-linked over the cancelled match: a human confirms the link.
   if (
-    !rebuyOfCancelled &&
     shopify.shopifyLineItemId &&
     shopify.shopifyOrderId &&
     shopify.createdAt
@@ -1972,9 +1975,10 @@ export async function runStockxAutoCheckoutForOrder(options: {
         customerLastName: shopify.customerLastName,
       },
       {
-        linkIfClear: true,
+        linkIfClear: !rebuyOfCancelled,
         // IMAP app-password outage escape: STOCKX_PREBUY_SKIP_GMAIL=1
         skipGmail: prebuySkipGmailFromEnv(),
+        rebuyOf,
       }
     );
     if (prebuyBlocksNewPurchase(prebuy)) {

@@ -13,7 +13,7 @@ import { loadOwnedStockIndex, ownedStockBlocks } from "@/lib/stockxBuyer/ownedSt
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { BUYER_DIR, readJson, writeJsonAtomic } from "@/lib/stockxBuyer/ledger";
 import { jobKey, shouldRebuyCancelled } from "@/lib/stockxBuyer/policy";
-import { lineIsFulfilled, REBUY_WINDOW_DAYS, rebuyWindowAllows } from "@/lib/stockxBuyer/rebuyWindow";
+import { lineIsFulfilled, REBUY_WINDOW_DAYS, rebuyJobKey, rebuyWindowAllows } from "@/lib/stockxBuyer/rebuyWindow";
 import { recordVerdict } from "@/lib/stockxBuyer/verdictStore";
 
 export type ShopifyJob = {
@@ -44,6 +44,8 @@ export type CachedLine = {
   express: boolean;
   skip: boolean;
   saleChf: number | null;
+  /** Units ordered on the line. Absent on entries cached before this field existed (= 1). */
+  quantity?: number;
 };
 
 const LINES_CACHE = path.join(BUYER_DIR, "shopify-lines-cache.json");
@@ -170,6 +172,7 @@ async function fetchLines(orderName: string): Promise<CachedLine[]> {
         String(line.currencyCode || "CHF").toUpperCase() === "CHF" && Number.isFinite(Number(line.price))
           ? Number(line.price)
           : null,
+      quantity: Math.max(1, Math.floor(Number(line.quantity)) || 1),
     };
   });
 }
@@ -395,6 +398,25 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
         rebuyOfCancelled: false,
         gtin: line.gtin ?? null,
       });
+      // One OrderMatch per line item: the buyer buys ONE unit and the others are invisible.
+      // Until multi-unit links exist, each extra unit gets a verdict so the console shows
+      // « 2 paires commandées, 1 achetée » instead of nothing (spec §0.10 A).
+      const qty = line.quantity ?? 1;
+      for (let u = 1; u < qty && u < 10; u += 1) {
+        await recordVerdict({
+          channel: "shopify",
+          orderRef: orderName,
+          lineKey: `${jobKey("shopify", { lineItemId: line.lineItemId, orderRef: orderName })}:u${u}`,
+          unitIndex: u,
+          status: "needs_review",
+          reason: "qty_gt_1",
+          detail: `${qty} unités commandées, 1 achetée automatiquement`,
+          express: line.express,
+          title: line.title,
+          sellChf: line.saleChf,
+          source: "queue_skip",
+        });
+      }
     }
   }
   if (cacheDirty) await writeJsonAtomic(LINES_CACHE, cache).catch(() => undefined);
@@ -502,7 +524,7 @@ export async function buildCancelRebuyJobs(opts: {
       recordVerdict({
         channel: "shopify",
         orderRef: m.shopifyOrderName,
-        lineKey: `${jobKey("shopify", { lineItemId: m.shopifyLineItemId, orderRef: m.shopifyOrderName })}:rebuy:${m.id.slice(0, 8)}`,
+        lineKey: rebuyJobKey(jobKey("shopify", { lineItemId: m.shopifyLineItemId, orderRef: m.shopifyOrderName }), m.id, m.stockxOrderNumber),
         status: "needs_review",
         reason: `rebuy_${reason}`,
         detail,
@@ -581,7 +603,7 @@ export async function buildCancelRebuyJobs(opts: {
       await recordVerdict({
         channel: "shopify",
         orderRef: m.shopifyOrderName,
-        lineKey: `${jobKey("shopify", { lineItemId: m.shopifyLineItemId, orderRef: m.shopifyOrderName })}:rebuy:${m.id.slice(0, 8)}`,
+        lineKey: rebuyJobKey(jobKey("shopify", { lineItemId: m.shopifyLineItemId, orderRef: m.shopifyOrderName }), m.id, m.stockxOrderNumber),
         status: precheck === "too_expensive" ? "too_expensive" : precheck === "oos_no_ask" ? "no_sellers" : "needs_review",
         reason: `rebuy_${verdict.reason}`,
         detail: precheck,
@@ -593,7 +615,7 @@ export async function buildCancelRebuyJobs(opts: {
       continue;
     }
     out.push({
-      key: `${jobKey("shopify", { lineItemId: m.shopifyLineItemId, orderRef: m.shopifyOrderName })}:rebuy:${m.id.slice(0, 8)}`,
+      key: rebuyJobKey(jobKey("shopify", { lineItemId: m.shopifyLineItemId, orderRef: m.shopifyOrderName }), m.id, m.stockxOrderNumber),
       source: "shopify",
       orderName: normName(m.shopifyOrderName),
       orderRef: normName(m.shopifyOrderName),
