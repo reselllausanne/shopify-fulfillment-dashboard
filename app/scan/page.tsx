@@ -804,6 +804,9 @@ export default function ScanPage() {
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [scanSessionKey, setScanSessionKey] = useState<string | null>(null);
   const [awbList, setAwbList] = useState<AwbListItem[]>([]);
+  const [awbListOpen, setAwbListOpen] = useState(false);
+  const [awbListLoading, setAwbListLoading] = useState(false);
+  const [awbListError, setAwbListError] = useState(false);
   const [awbFilter, setAwbFilter] = useState("");
   const [suggestions, setSuggestions] = useState<SuggestItem[]>([]);
   const [suggestOpen, setSuggestOpen] = useState(false);
@@ -987,6 +990,7 @@ export default function ScanPage() {
   }, [packingSession]);
 
   useEffect(() => {
+    const reqId = ++suggestReqIdRef.current;
     if (suggestDebounceRef.current) {
       clearTimeout(suggestDebounceRef.current);
       suggestDebounceRef.current = null;
@@ -1009,12 +1013,12 @@ export default function ScanPage() {
       return;
     }
     setSuggestLoading(true);
-    const reqId = ++suggestReqIdRef.current;
+    const controller = new AbortController();
     suggestDebounceRef.current = setTimeout(async () => {
       try {
         const res = await fetch(
           `/api/scan-awb/suggest?q=${encodeURIComponent(q)}&limit=${SUGGEST_LIMIT}`,
-          { cache: "no-store" }
+          { cache: "no-store", signal: controller.signal }
         );
         const data = await res.json();
         if (reqId !== suggestReqIdRef.current) return;
@@ -1041,6 +1045,8 @@ export default function ScanPage() {
       }
     }, SUGGEST_DEBOUNCE_MS);
     return () => {
+      controller.abort();
+      ++suggestReqIdRef.current;
       if (suggestDebounceRef.current) {
         clearTimeout(suggestDebounceRef.current);
         suggestDebounceRef.current = null;
@@ -1049,17 +1055,25 @@ export default function ScanPage() {
   }, [code]);
 
   useEffect(() => {
+    if (!awbListOpen) return;
+    const controller = new AbortController();
+    setAwbListLoading(true);
+    setAwbListError(false);
     const loadAwbList = async () => {
       try {
-        const res = await fetch("/api/scan-awb?list=1&limit=500");
+        const res = await fetch("/api/scan-awb?list=1&limit=500", { signal: controller.signal });
         const data = await res.json();
-        if (data?.items) setAwbList(data.items);
+        if (!res.ok || !Array.isArray(data?.items)) throw new Error("AWB list unavailable");
+        setAwbList(data.items);
       } catch {
-        // Non-blocking
+        if (!controller.signal.aborted) setAwbListError(true);
+      } finally {
+        if (!controller.signal.aborted) setAwbListLoading(false);
       }
     };
-    loadAwbList();
-  }, []);
+    void loadAwbList();
+    return () => controller.abort();
+  }, [awbListOpen]);
 
   const downloadPdf = async (url: string, fallbackName: string) => {
     const res = await fetch(url, { method: "GET", cache: "no-store" });
@@ -4247,10 +4261,16 @@ export default function ScanPage() {
         ) : null}
 
         {/* AWB List */}
-        <div className="mt-8 bg-white rounded-lg shadow p-4">
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="text-sm font-semibold text-gray-800">AWB List (from DB)</h3>
-            <span className="text-xs text-gray-500">{awbList.length} items</span>
+        <details
+          className="mt-8 bg-white rounded-lg shadow p-4"
+          onToggle={(event) => setAwbListOpen(event.currentTarget.open)}
+        >
+          <summary className="mb-3 cursor-pointer text-sm font-semibold text-gray-800">
+            AWB List (from DB)
+          </summary>
+          {awbListOpen && <>
+          <div className="mb-2 text-xs text-gray-500">
+            {awbListLoading ? "Loading…" : awbListError ? "Failed to load AWBs." : `${awbList.length} items`}
           </div>
           <input
             value={awbFilter}
@@ -4281,11 +4301,12 @@ export default function ScanPage() {
                   </div>
                 </div>
               ))}
-            {awbList.length === 0 && (
+            {!awbListLoading && !awbListError && awbList.length === 0 && (
               <div className="text-gray-500">No AWBs found in DB.</div>
             )}
           </div>
-        </div>
+          </>}
+        </details>
       </div>
 
       <PrintStationWizard

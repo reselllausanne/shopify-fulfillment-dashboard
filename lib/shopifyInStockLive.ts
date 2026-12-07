@@ -61,6 +61,7 @@ query InStockLive($ids: [ID!]!) {
 `;
 
 const CHUNK = 20;
+const LIVE_BUDGET_MS = 4_000;
 
 export function toOrderGid(orderId: string): string {
   const raw = String(orderId ?? "").trim();
@@ -104,13 +105,14 @@ export async function fetchShopifyLiveOrderStatuses(
 ): Promise<Map<string, ShopifyLiveOrderStatus>> {
   const out = new Map<string, ShopifyLiveOrderStatus>();
   const ids = Array.from(new Set(orderIds.map(toOrderGid).filter(Boolean)));
-  for (let i = 0; i < ids.length; i += CHUNK) {
+  const signal = AbortSignal.timeout(LIVE_BUDGET_MS);
+  for (let i = 0; i < ids.length && !signal.aborted; i += CHUNK) {
     const chunk = ids.slice(i, i + CHUNK);
     try {
       const { data, errors } = await shopifyGraphQL<{ nodes: Array<RawOrderNode | null> }>(
         QUERY,
         { ids: chunk },
-        { estimatedQueryCost: 200 }
+        { estimatedQueryCost: 200, signal, bypassQueue: true, maxAttempts: 1 }
       );
       if (errors?.length || !data?.nodes) {
         console.warn("[SCAN][in-stock-live] shopify errors", JSON.stringify(errors ?? []).slice(0, 300));
@@ -121,6 +123,7 @@ export async function fetchShopifyLiveOrderStatuses(
         out.set(node.id, parseLiveOrderNode(node));
       }
     } catch (err: any) {
+      if (signal.aborted) break;
       console.warn("[SCAN][in-stock-live] chunk failed:", err?.message || err);
     }
   }

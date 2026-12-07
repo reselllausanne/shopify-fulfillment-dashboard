@@ -3,6 +3,7 @@ import { listInStockShipQueue } from "@/lib/scanInStockQueue";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+let inFlight: ReturnType<typeof listInStockShipQueue> | undefined;
 
 /**
  * Open ship-from-me units that still sit in warehouse / magasin stock.
@@ -10,7 +11,8 @@ export const dynamic = "force-dynamic";
  */
 export async function GET() {
   try {
-    const items = await listInStockShipQueue();
+    inFlight ??= listInStockShipQueue().finally(() => { inFlight = undefined; });
+    const items = await inFlight;
     return NextResponse.json({
       ok: true,
       count: items.length,

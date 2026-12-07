@@ -62,6 +62,7 @@ type SuggestResponse =
 const MAX_LIMIT = 20;
 const DEFAULT_LIMIT = 8;
 const FETCH_MULTIPLIER = 4;
+const LIVE_SHOPIFY_BUDGET_MS = 3_000;
 const DECATHLON_TERMINAL_STATES = new Set([
   "CANCELED",
   "CANCELLED",
@@ -172,24 +173,24 @@ async function searchGalaxus(
   );
   let remainingByLineId = new Map<string, number>();
   if (orderDbIds.length > 0) {
-    const fullOrders = await prisma.galaxusOrder.findMany({
-      where: { id: { in: orderDbIds } },
-      select: {
-        id: true,
-        galaxusOrderId: true,
-        lines: {
-          select: {
-            id: true,
-            quantity: true,
-            buyerPid: true,
-            supplierPid: true,
-            gtin: true,
-            warehouseMarkedShippedAt: true,
+    const [fullOrders, delrShipmentIds, existingItems] = await Promise.all([
+      prisma.galaxusOrder.findMany({
+        where: { id: { in: orderDbIds } },
+        select: {
+          id: true,
+          galaxusOrderId: true,
+          lines: {
+            select: {
+              id: true,
+              quantity: true,
+              buyerPid: true,
+              supplierPid: true,
+              gtin: true,
+              warehouseMarkedShippedAt: true,
+            },
           },
         },
-      },
-    });
-    const [delrShipmentIds, existingItems] = await Promise.all([
+      }),
       loadDelrShipmentIdsForOrders(orderDbIds, orderRefs),
       loadShipmentItemsForOrders(orderDbIds),
     ]);
@@ -243,7 +244,7 @@ async function searchGalaxus(
   return items;
 }
 
-async function searchShopify(q: string, limit: number): Promise<SuggestItem[]> {
+async function searchShopify(q: string, limit: number, signal: AbortSignal): Promise<SuggestItem[]> {
   const digits = digitsOnly(q);
   const contains: Prisma.StringFilter = { contains: q, mode: "insensitive" };
   const skusFromGtin =
@@ -260,15 +261,18 @@ async function searchShopify(q: string, limit: number): Promise<SuggestItem[]> {
   );
 
   const livePromise =
-    liveSkuNeedles.length > 0
+    liveSkuNeedles.length > 0 && !signal.aborted
       ? searchLiveOpenShopifyLinesBySkus({
           skus: liveSkuNeedles,
           take: limit * FETCH_MULTIPLIER,
+          signal: AbortSignal.any([signal, AbortSignal.timeout(LIVE_SHOPIFY_BUDGET_MS)]),
         }).catch((err) => {
-          console.warn(
-            "[scan-awb/suggest] live Shopify SKU search failed:",
-            err instanceof Error ? err.message : err
-          );
+          if (!signal.aborted) {
+            console.warn(
+              "[scan-awb/suggest] live Shopify SKU search failed:",
+              err instanceof Error ? err.message : err
+            );
+          }
           return [] as Awaited<ReturnType<typeof searchLiveOpenShopifyLinesBySkus>>;
         })
       : Promise.resolve([] as Awaited<ReturnType<typeof searchLiveOpenShopifyLinesBySkus>>);
@@ -478,15 +482,13 @@ export async function GET(req: NextRequest): Promise<NextResponse<SuggestRespons
     }
 
     // Catalog style SKU (MW 3A03GS, …) → GTIN before line search.
-    const catalogHits = /[a-z]/i.test(q)
-      ? await resolveCatalogSkuHits(q, limit * FETCH_MULTIPLIER)
-      : [];
-    const catalog = catalogSkuHitIndexes(catalogHits);
-
+    const catalog = /[a-z]/i.test(q)
+      ? resolveCatalogSkuHits(q, limit * FETCH_MULTIPLIER).then(catalogSkuHitIndexes)
+      : Promise.resolve(undefined);
     const [galaxusItems, decathlonItems, shopifyItems] = await Promise.all([
-      searchGalaxus(q, limit, catalog),
-      searchDecathlon(q, limit, catalog),
-      searchShopify(q, limit),
+      catalog.then((hits) => req.signal.aborted ? [] : searchGalaxus(q, limit, hits)),
+      catalog.then((hits) => req.signal.aborted ? [] : searchDecathlon(q, limit, hits)),
+      searchShopify(q, limit, req.signal),
     ]);
 
     const combined = [...galaxusItems, ...decathlonItems, ...shopifyItems];
