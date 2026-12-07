@@ -17,7 +17,7 @@ Les pauses incident ne veulent pas dire « inutile » : c’est un coupe-circuit
 | `worker-aubonne-stock` | **GARDER** | Stock Nike Aubonne (voulu). |
 | `worker-kickdb-buffer` | **ÉTEINDRE (legacy)** | Sous `pckt`, 0 upsert vu ; SSE/`main_from_db` → :3002 est l’ancien chemin. Garder le code un moment, arrêter le service. |
 | `worker-shopify-stx-price-sync` | **ÉTEINDRE** | Log explicite : délégué à pckt, idle. |
-| `worker-stx-import-slugs` | **ÉTEINDRE en continu** | Outil manuel : file `StxImportSlug` (CSV/API admin) → import produit STX. Lancer à la demande seulement. |
+| `worker-stx-import-slugs` | **SUPPRIMER** | Outil d'import manuel de slugs StockX, jugé inutile (Théo, 2026-12-08). Retirer service, worker, routes `app/api/galaxus/stx/import-slugs`. Table `StxImportSlug` : migration à part. |
 | `worker-kickdb-enrich` | **ÉTEINDRE en continu** | Idem, queue on-demand. |
 | `sav-agent` | **GARDER si utilisé** | Sinon scale 0. |
 | `sgtm-*` | **GARDER** | Ads, hors fulfillment. |
@@ -36,14 +36,17 @@ Les pauses incident ne veulent pas dire « inutile » : c’est un coupe-circuit
 | `galaxus stx-full` | **LAISSER OFF** | Redondant pckt/SSE. |
 | Scrapers (`scrape-cron`, Reichelt, tus, ven, bwz…) | **OFF / archive** | Plus utilisés. Code gardé de côté, pas de cron. |
 | Création produits Shopify (SSE create / deferred) | **PAUSE OK** | Budget API. |
-| Prix Shopify (`price-publish`, `marketplace-price-queue`, `price-verify`, watchdog) | **GARDER un seul chemin clair** au relancement | Éviter 4 filets qui se chevauchent ; pckt + 1 publish + 1 verify. |
+| Prix Shopify (`price-publish`, `marketplace-price-queue`, `price-verify`, watchdog) | **NE PAS TOUCHER sans l'agent prix dédié** | Chantier séparé : un agent fait d'abord l'inventaire de ce qui est en place vs pas fini, puis propose un chemin unique. |
 | `stockx-awb` + `awb-only` | **GARDER 1 des 2** (reprise) | Fusionner cadence. |
 | `stockx-ops-alerts` / `autolink-watch` / `daily-recap` | **GARDER** (reprise) | Ops buyer. |
 | Decathlon catalog / P41 | **OFF** | Relistait warehouse. |
 
-## `worker-stx-import-slugs` — à quoi ça sert
+## Chantier prix Shopify (agent dédié)
 
-File d’attente admin : tu colles des slugs/URLs StockX → table `StxImportSlug` → le worker les importe un par un dans la DB catalogue. **Pas un flux continu.** Pas besoin d’un container 24/7.
+Ne pas simplifier à l'aveugle. Un agent dédié, branche `docs/price-path-audit`, sans modifier la prod :
+1. Inventaire : chaque cron/worker/script qui écrit un prix Shopify (pckt, publish, marketplace-price-queue, verify, watchdog, keep-current, express/soldes reconcile), ce qu'il fait, s'il est fini, en pause, ou doublon. Sources : code, crontab VPS, notes REPRISE, PR #633/#634.
+2. Carte « qui écrit quoi, quand », trous et chevauchements.
+3. Proposition d'un chemin unique + ordre de reprise. Validation de Théo avant tout changement.
 
 ## `worker-kickdb-buffer` — pourquoi plus nécessaire au chaud
 
