@@ -10,6 +10,8 @@ import {
   PackagePlus,
   PackageCheck,
   PackageSearch,
+  PauseCircle,
+  RotateCcw,
   SearchX,
   Send,
   ShoppingCart,
@@ -55,6 +57,8 @@ export const TASK_TYPE: Record<TaskType, Term & { group: "achats" | "logistique"
   buyer_refused: { label: "Achat refusé", tone: "danger", icon: CircleSlash, group: "sav" },
   underwater: { label: "Prix d'achat trop haut", tone: "danger", icon: TrendingDown, group: "sav" },
   unbuyable: { label: "Introuvable", tone: "danger", icon: SearchX, group: "sav" },
+  buy_cancelled: { label: "Annulé par le fournisseur", tone: "danger", icon: RotateCcw, group: "sav" },
+  held: { label: "En attente (manuel)", tone: "neutral", icon: PauseCircle, group: "achats" },
   missing_tracking: { label: "Suivi manquant", tone: "warning", icon: PackageSearch, group: "logistique" },
   delayed: { label: "Retard fournisseur", tone: "warning", icon: Clock, group: "sav" },
   return: { label: "Retour à traiter", tone: "info", icon: Undo2, group: "retours" },
@@ -64,8 +68,20 @@ export const TASK_TYPE: Record<TaskType, Term & { group: "achats" | "logistique"
   cancel_request: { label: "Demande d'annulation", tone: "warning", icon: Ban, group: "sav" },
 };
 
-/** Handled by the system: never shown in a human queue, only in « Fait automatiquement ». */
-export const AUTO_TASK_TYPES: TaskType[] = ["to_buy", "missing_tracking"];
+/**
+ * System alerts (owner only): « jamais tenté » means the buyer has a hole, not that an
+ * employee must buy. Missing tracking is a logistics task after 72 h (spec §0.10 F).
+ */
+export const AUTO_TASK_TYPES: TaskType[] = ["to_buy"];
+
+export const TASK_ACTION_LABEL: Record<"release" | "accept_cap" | "hold" | "to_sav" | "link_manual" | "delay_mail", string> = {
+  release: "Relancer l'achat",
+  accept_cap: "Accepter un plafond",
+  hold: "Mettre en attente",
+  to_sav: "Passer à la SAV",
+  link_manual: "Lier un achat manuel",
+  delay_mail: "Mail client (retard)",
+};
 
 export const SEVERITY: Record<Severity, { label: string; tone: BadgeTone; rank: number }> = {
   urgent: { label: "Urgent", tone: "danger", rank: 0 },

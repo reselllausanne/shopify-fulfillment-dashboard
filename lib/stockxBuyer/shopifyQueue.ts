@@ -580,6 +580,18 @@ export async function buildCancelRebuyJobs(opts: {
     const lineStatus = fulfilled.get(m.shopifyLineItemId) ?? fulfilled.get(m.shopifyLineItemId.replace(/\D/g, ""));
     if (lineIsFulfilled(lineStatus)) {
       log(`rebuy skip ${m.shopifyOrderName}: shopify_fulfilled`);
+      // The console must know this cancelled buy is closed (line already shipped), not pending.
+      await recordVerdict({
+        channel: "shopify",
+        orderRef: m.shopifyOrderName,
+        lineKey: `${jobKey("shopify", { lineItemId: m.shopifyLineItemId, orderRef: m.shopifyOrderName })}:rebuy:${m.id.slice(0, 8)}`,
+        status: "done",
+        reason: "rebuy_fulfilled",
+        detail: lineStatus ?? null,
+        title: m.shopifyProductTitle ?? null,
+        stockxOrderNumber: m.stockxOrderNumber ?? null,
+        source: "rebuy_sweep",
+      });
       continue;
     }
     let precheck: string | null = null;

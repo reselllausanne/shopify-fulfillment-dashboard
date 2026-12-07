@@ -6,19 +6,20 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type { ColumnDef } from "@tanstack/react-table";
 import {
   AlarmClock,
+  AlertTriangle,
   Bot,
   CheckCircle2,
-  Link2,
-  Mail,
-  RefreshCw,
-  ShoppingCart,
   ExternalLink,
   Flag,
+  Link2,
+  Mail,
   MoreHorizontal,
   PartyPopper,
+  RefreshCw,
   Rows3,
   Rows4,
   Search,
+  ShoppingCart,
   UserPlus,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
@@ -33,24 +34,24 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { Avatar, Segmented, Tabs, TabsList, TabsTrigger, Tooltip } from "@/components/ui/misc";
+import { Avatar, Segmented, Skeleton, Tabs, TabsList, TabsTrigger, Tooltip } from "@/components/ui/misc";
 import { DataTable, FacetFilter, ResetFilters, SortHeader, inList, selectionColumn } from "@/components/ops/data-table";
 import { EmptyState, KpiCard } from "@/components/ops/patterns";
 import { Card } from "@/components/ui/card";
-import { ageLabel, dateTimeLabel } from "../_lib/format";
-import { AUTO_EVENTS, CURRENT_USER, TEAM } from "../_lib/mock";
+import { ageLabel, chf, dateTimeLabel } from "../_lib/format";
+import { CURRENT_USER, TEAM } from "../_lib/mock";
 import { CHANNEL, ROLE, SEVERITY, TASK_TYPE } from "../_lib/vocabulary";
-import type { Channel, Role, Task, TaskType } from "../_lib/types";
+import type { AutoEvent, Channel, Role, Task, TaskType } from "../_lib/types";
 import { ChannelTag, PageBody, PageTitle, ProductCell, TaskTypeBadge, TopBar } from "../_components/parts";
-import { isActionable, tasksForRole, useOps } from "../_components/store";
+import { isActionable, orderHref, tasksForRole, useOps } from "../_components/store";
 import { SNOOZE_PRESETS, TaskDrawer, useTaskActions } from "./TaskDrawer";
 
-type View = "all" | "mine" | "urgent" | "sav" | "logistique" | "compta" | "auto";
+type View = "all" | "mine" | "urgent" | "sav" | "logistique" | "compta" | "system" | "auto";
 
 const VIEWS: { value: View; label: string; match: (t: Task) => boolean; roles: Role[] }[] = [
-  { value: "all", label: "Toutes", match: (t) => t.type !== "link_accounting", roles: ["owner", "sav", "logistics"] },
-  { value: "mine", label: "Pour moi", match: (t) => t.assignee === CURRENT_USER.name || t.ownerRole === "owner", roles: ["owner", "sav", "logistics"] },
-  { value: "urgent", label: "Urgentes", match: (t) => t.severity === "urgent", roles: ["owner", "sav", "logistics"] },
+  { value: "all", label: "Toutes", match: (t) => t.type !== "link_accounting" && t.type !== "to_buy", roles: ["owner", "sav", "logistics"] },
+  { value: "mine", label: "Pour moi", match: (t) => t.assignee === CURRENT_USER.name, roles: ["owner", "sav", "logistics"] },
+  { value: "urgent", label: "Urgentes", match: (t) => t.severity === "urgent" && t.type !== "to_buy", roles: ["owner", "sav", "logistics"] },
   { value: "sav", label: "SAV", match: (t) => TASK_TYPE[t.type].group === "sav", roles: ["owner"] },
   {
     value: "logistique",
@@ -59,38 +60,44 @@ const VIEWS: { value: View; label: string; match: (t: Task) => boolean; roles: R
     roles: ["owner"],
   },
   { value: "compta", label: "Non liées", match: (t) => TASK_TYPE[t.type].group === "compta", roles: ["owner", "sav"] },
+  { value: "system", label: "Système", match: (t) => t.type === "to_buy", roles: ["owner"] },
 ];
 
 const AUTO_ICON = { buy: ShoppingCart, tracking: RefreshCw, mail: Mail, closed: CheckCircle2, link: Link2 } as const;
 
-function AutoLog() {
+function AutoLog({ events }: { events: AutoEvent[] }) {
   return (
     <Card>
       <div className="flex items-center gap-2 border-b px-4 py-3 text-sm">
         <Bot className="size-4 text-muted-foreground" />
         <span className="font-medium">Réglé par le système, sans intervention</span>
-        <span className="text-muted-foreground">· pour vérifier, rien à faire</span>
+        <span className="text-muted-foreground">· achats des dernières 24 h, rien à faire</span>
       </div>
-      <ul className="divide-y">
-        {AUTO_EVENTS.map((e) => {
-          const Icon = AUTO_ICON[e.kind];
-          return (
-            <li key={e.id} className="flex items-start gap-3 px-4 py-3">
-              <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full border bg-muted">
-                <Icon className="size-3.5 text-muted-foreground" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="text-sm font-medium">{e.title}</div>
-                <div className="text-sm text-muted-foreground">{e.detail}</div>
-              </div>
-              <Link href={`/ops/commandes/${e.orderId}`} className="shrink-0 text-sm font-medium tabular-nums hover:underline">
-                {e.orderRef}
-              </Link>
-              <span className="w-24 shrink-0 text-right text-xs tabular-nums text-muted-foreground">{dateTimeLabel(e.at)}</span>
-            </li>
-          );
-        })}
-      </ul>
+      {events.length === 0 ? (
+        <div className="px-4 py-6 text-sm text-muted-foreground">Aucun achat automatique sur les dernières 24 h.</div>
+      ) : (
+        <ul className="divide-y">
+          {events.map((e) => {
+            const Icon = AUTO_ICON[e.kind];
+            return (
+              <li key={e.id} className="flex items-start gap-3 px-4 py-3">
+                <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full border bg-muted">
+                  <Icon className="size-3.5 text-muted-foreground" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-medium">{e.title}</div>
+                  <div className="text-sm text-muted-foreground">{e.detail}</div>
+                </div>
+                <div className="shrink-0 text-right leading-tight">
+                  <div className="text-sm font-medium tabular-nums">{e.orderRef}</div>
+                  {e.channel ? <ChannelTag channel={e.channel} /> : null}
+                </div>
+                <span className="w-24 shrink-0 text-right text-xs tabular-nums text-muted-foreground">{dateTimeLabel(e.at)}</span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </Card>
   );
 }
@@ -116,7 +123,7 @@ function RowMenu({ task, onOpen }: { task: Task; onOpen: () => void }) {
           Ouvrir le détail
         </DropdownMenuItem>
         <DropdownMenuItem asChild>
-          <Link href={`/ops/commandes/${task.orderId}`}>
+          <Link href={orderHref(task)} target={task.live ? "_blank" : undefined}>
             <ExternalLink />
             Ouvrir la commande
           </Link>
@@ -144,11 +151,39 @@ function RowMenu({ task, onOpen }: { task: Task; onOpen: () => void }) {
   );
 }
 
+function PriceCell({ task }: { task: Task }) {
+  const n = task.numbers;
+  const sell = n?.sellChf ?? (task.salePrice || null);
+  const buy = n?.bestBuyChf ?? task.bestBuyPrice;
+  const gap = n?.gapPct ?? (sell && buy ? Math.round(((sell - buy) / sell) * 100) : null);
+  return (
+    <div className="leading-tight tabular-nums">
+      <div className="text-sm">{chf(sell)}</div>
+      <div className="text-xs text-muted-foreground">
+        {buy != null ? (
+          <>
+            achat {chf(buy)}
+            {n?.bestLane ? <span className="opacity-70"> {n.bestLane.toLowerCase()}</span> : null}
+            {gap != null ? (
+              <span className={cn("ml-1 font-medium", gap < 0 ? "text-danger" : gap < 10 ? "text-warning" : "text-success")}>
+                {gap > 0 ? "+" : ""}
+                {Math.round(gap)} %
+              </span>
+            ) : null}
+          </>
+        ) : (
+          "achat —"
+        )}
+      </div>
+    </div>
+  );
+}
+
 function InboxPage() {
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
-  const { role, tasks, density, setDensity } = useOps();
+  const { role, tasks, density, setDensity, live } = useOps();
   const { resolve, assign, snooze } = useTaskActions();
   const [view, setView] = React.useState<View>("all");
   const [query, setQuery] = React.useState("");
@@ -171,10 +206,12 @@ function InboxPage() {
   );
 
   const actionable = queue.filter(isActionable);
-  const accountingCount = queue.length - actionable.length;
+  const systemCount = queue.filter((t) => t.type === "to_buy").length;
   const urgent = actionable.filter((t) => t.severity === "urgent").length;
   const overdue = actionable.filter((t) => t.ageHours > t.slaHours).length;
-  const resolvedToday = 7 + tasks.filter((t) => t.status === "resolved").length;
+  const blockedChf = Math.round(actionable.reduce((s, t) => s + (t.numbers?.sellChf ?? t.salePrice ?? 0), 0));
+  const resolvedByHand = tasks.filter((t) => t.status === "resolved").length;
+  const auto = live.auto;
 
   const columns = React.useMemo<ColumnDef<Task, any>[]>(
     () => [
@@ -201,7 +238,16 @@ function InboxPage() {
         size: 190,
         filterFn: inList as never,
         header: ({ column }) => <SortHeader column={column}>Type</SortHeader>,
-        cell: ({ row }) => <TaskTypeBadge type={row.original.type} />,
+        cell: ({ row }) => (
+          <div className="flex flex-col items-start gap-1">
+            <TaskTypeBadge type={row.original.type} />
+            {row.original.express ? (
+              <Badge tone="warning" className="text-[10px]">
+                Express
+              </Badge>
+            ) : null}
+          </div>
+        ),
       },
       {
         id: "channel",
@@ -218,9 +264,16 @@ function InboxPage() {
       },
       {
         id: "product",
-        accessorFn: (t) => `${t.product.name} ${t.product.variant} ${t.product.size} ${t.product.sku} ${t.orderRef}`,
+        accessorFn: (t) => `${t.product.name} ${t.product.variant} ${t.product.size} ${t.product.sku} ${t.product.ean} ${t.orderRef} ${t.reason ?? ""}`,
         header: "Produit",
         cell: ({ row }) => <ProductCell product={row.original.product} compact={density === "compact"} />,
+      },
+      {
+        id: "price",
+        accessorFn: (t) => t.numbers?.gapPct ?? 0,
+        size: 150,
+        header: ({ column }) => <SortHeader column={column}>Vente · achat live</SortHeader>,
+        cell: ({ row }) => <PriceCell task={row.original} />,
       },
       {
         id: "cause",
@@ -303,39 +356,64 @@ function InboxPage() {
       <TopBar
         crumbs={[{ label: "À traiter" }]}
         actions={
-          <Badge tone="outline" className="hidden sm:inline-flex">
-            Vue : {ROLE[role].label}
-          </Badge>
+          <>
+            {live.generatedAt ? (
+              <span className="hidden text-xs tabular-nums text-muted-foreground md:inline">calculé {dateTimeLabel(live.generatedAt)}</span>
+            ) : null}
+            <Button variant="ghost" size="icon-sm" onClick={() => void live.refresh()} aria-label="Actualiser" title="Actualiser">
+              <RefreshCw className={cn(live.loading && "animate-spin")} />
+            </Button>
+            <Badge tone="outline" className="hidden sm:inline-flex">
+              Vue : {ROLE[role].label}
+            </Badge>
+          </>
         }
       />
       <PageBody>
         <PageTitle
           title="À traiter"
-          description="Uniquement ce qui demande une décision humaine. Achats, relances de suivi et mails de retard sont faits par le système : si la file est vide, il n'y a rien à faire."
+          description="Uniquement ce qui demande une décision humaine, calculé depuis les verdicts du buyer et les commandes. Les achats se font seuls : si la file est vide, il n'y a rien à faire."
         />
 
-        <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {live.error ? (
+          <div className="mb-4 flex items-center gap-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-sm">
+            <AlertTriangle className="size-4 text-danger" />
+            <span>Impossible de charger la file : {live.error}</span>
+            <Button variant="secondary" size="sm" className="ml-auto" onClick={() => void live.refresh()}>
+              Réessayer
+            </Button>
+          </div>
+        ) : null}
+        {live.warnings.map((w) => (
+          <div key={w} className="mb-3 flex items-center gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-sm">
+            <AlertTriangle className="size-4 text-warning" />
+            <span>{w}</span>
+          </div>
+        ))}
+
+        <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-5">
           <KpiCard
             label="Ouvertes"
-            value={actionable.length}
-            hint={accountingCount ? `+ ${accountingCount} rattachements sans urgence` : "hors tâches reportées"}
+            value={live.loading ? <Skeleton className="h-7 w-10" /> : actionable.length}
+            hint={role === "owner" && systemCount ? `+ ${systemCount} alertes système` : "hors tâches reportées"}
             active={view === "all"}
             onClick={() => setView("all")}
           />
           <KpiCard
             label="Urgentes"
-            value={urgent}
+            value={live.loading ? <Skeleton className="h-7 w-10" /> : urgent}
             tone={urgent ? "danger" : "neutral"}
             hint="client ou argent en jeu"
             active={view === "urgent"}
             onClick={() => setView("urgent")}
           />
-          <KpiCard label="Hors délai" value={overdue} tone={overdue ? "warning" : "neutral"} hint="âge > délai visé" />
+          <KpiCard label="Hors délai" value={live.loading ? <Skeleton className="h-7 w-10" /> : overdue} tone={overdue ? "warning" : "neutral"} hint="âge > délai visé" />
+          <KpiCard label="Argent bloqué" value={live.loading ? <Skeleton className="h-7 w-16" /> : chf(blockedChf)} hint="ventes des lignes ouvertes" />
           <KpiCard
-            label="Réglées aujourd'hui"
-            value={resolvedToday + AUTO_EVENTS.length}
+            label="Réglées (24 h)"
+            value={live.loading ? <Skeleton className="h-7 w-10" /> : resolvedByHand + auto.length}
             tone="success"
-            hint={`dont ${AUTO_EVENTS.length} par le système`}
+            hint={`dont ${auto.length} par le système`}
             active={view === "auto"}
             onClick={() => setView("auto")}
           />
@@ -355,102 +433,108 @@ function InboxPage() {
             <TabsTrigger value="auto" className="ml-auto">
               <Bot className="size-3.5" />
               Fait automatiquement
-              <span className="rounded bg-muted px-1 text-[11px] tabular-nums text-muted-foreground">{AUTO_EVENTS.length}</span>
+              <span className="rounded bg-muted px-1 text-[11px] tabular-nums text-muted-foreground">{auto.length}</span>
             </TabsTrigger>
           </TabsList>
         </Tabs>
 
         {view === "auto" ? (
-          <AutoLog />
+          <AutoLog events={auto} />
+        ) : live.loading ? (
+          <Card className="space-y-2 p-4">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <Skeleton key={i} className="h-10 w-full" />
+            ))}
+          </Card>
         ) : (
-        <DataTable
-          data={visible}
-          columns={columns}
-          getRowId={(t) => t.id}
-          density={density}
-          globalFilter={query}
-          activeRowId={openId}
-          onRowOpen={(t) => setOpen(t.id)}
-          initialSorting={[{ id: "severity", desc: false }, { id: "age", desc: true }]}
-          toolbar={(table) => (
-            <>
-              <div className="relative w-full sm:w-64">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filtrer…" className="h-7 pl-8 text-xs" />
-              </div>
-              <FacetFilter table={table} columnId="type" title="Type" options={typeOptions} />
-              <FacetFilter table={table} columnId="channel" title="Canal" options={channelOptions} />
-              <FacetFilter table={table} columnId="assignee" title="Responsable" options={assigneeOptions} />
-              <ResetFilters table={table} />
-              <Segmented
-                className="ml-auto h-7"
-                value={density}
-                onChange={setDensity}
-                options={[
-                  { value: "comfortable", label: <Rows3 />, title: "Confortable" },
-                  { value: "compact", label: <Rows4 />, title: "Compact" },
-                ]}
-              />
-            </>
-          )}
-          bulkActions={(rows, clear) => {
-            const ids = rows.map((r) => r.original.id);
-            return (
+          <DataTable
+            data={visible}
+            columns={columns}
+            getRowId={(t) => t.id}
+            density={density}
+            globalFilter={query}
+            activeRowId={openId}
+            onRowOpen={(t) => setOpen(t.id)}
+            initialSorting={[]}
+            toolbar={(table) => (
               <>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    assign(ids, CURRENT_USER.name);
-                    clear();
-                  }}
-                >
-                  <UserPlus />
-                  M'assigner
-                </Button>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button variant="ghost" size="sm">
-                      <AlarmClock />
-                      Reporter
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent side="top">
-                    <DropdownMenuLabel>Revient dans la file…</DropdownMenuLabel>
-                    {SNOOZE_PRESETS.map((p) => (
-                      <DropdownMenuItem
-                        key={p}
-                        onSelect={() => {
-                          snooze(ids, p);
-                          clear();
-                        }}
-                      >
-                        {p}
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    resolve(ids, "");
-                    clear();
-                  }}
-                >
-                  <CheckCircle2 />
-                  Résoudre
-                </Button>
+                <div className="relative w-full sm:w-64">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                  <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filtrer…" className="h-7 pl-8 text-xs" />
+                </div>
+                <FacetFilter table={table} columnId="type" title="Type" options={typeOptions} />
+                <FacetFilter table={table} columnId="channel" title="Canal" options={channelOptions} />
+                <FacetFilter table={table} columnId="assignee" title="Responsable" options={assigneeOptions} />
+                <ResetFilters table={table} />
+                <Segmented
+                  className="ml-auto h-7"
+                  value={density}
+                  onChange={setDensity}
+                  options={[
+                    { value: "comfortable", label: <Rows3 />, title: "Confortable" },
+                    { value: "compact", label: <Rows4 />, title: "Compact" },
+                  ]}
+                />
               </>
-            );
-          }}
-          empty={
-            <EmptyState
-              icon={PartyPopper}
-              title="Rien à traiter ici"
-              description="Toutes les tâches de cette vue sont réglées. Les nouvelles arrivent automatiquement."
-            />
-          }
-        />
+            )}
+            bulkActions={(rows, clear) => {
+              const ids = rows.map((r) => r.original.id);
+              return (
+                <>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      assign(ids, CURRENT_USER.name);
+                      clear();
+                    }}
+                  >
+                    <UserPlus />
+                    M'assigner
+                  </Button>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button variant="ghost" size="sm">
+                        <AlarmClock />
+                        Reporter
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent side="top">
+                      <DropdownMenuLabel>Revient dans la file…</DropdownMenuLabel>
+                      {SNOOZE_PRESETS.map((p) => (
+                        <DropdownMenuItem
+                          key={p}
+                          onSelect={() => {
+                            snooze(ids, p);
+                            clear();
+                          }}
+                        >
+                          {p}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      resolve(ids, "");
+                      clear();
+                    }}
+                  >
+                    <CheckCircle2 />
+                    Résoudre
+                  </Button>
+                </>
+              );
+            }}
+            empty={
+              <EmptyState
+                icon={PartyPopper}
+                title="Rien à traiter ici"
+                description="Toutes les lignes de cette vue sont achetées, expédiées ou en cours d'achat automatique. Les nouvelles arrivent toutes seules."
+              />
+            }
+          />
         )}
       </PageBody>
 
