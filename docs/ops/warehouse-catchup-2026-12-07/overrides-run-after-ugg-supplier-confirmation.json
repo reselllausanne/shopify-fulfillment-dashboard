@@ -1,0 +1,522 @@
+[
+ {
+  "lineId": "d9f59772-d716-44a8-b9fe-75582707d403",
+  "capChf": 142.94,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "78efaa5c-4fce-4428-a51f-7585bac78cfe",
+  "capChf": 272.09,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "a35af6fe-9459-452e-bc0e-52f6fe9d8d3e",
+  "capChf": 145.87,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "b2178ba4-a9bb-49bf-9519-5b5d72b50e59",
+  "capChf": 153.11,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "1fda8f4d-df75-4e37-aca1-e3241575e1b6",
+  "capChf": 150.21,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "9be025da-26fc-4069-9e71-12b2417e016c",
+  "capChf": 253.23,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "03e3410b-211c-46a9-ae8f-aa20506eb83c",
+  "capChf": 227.11,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "b90bd9d1-18b0-4e21-8f81-5f48149ba36a",
+  "capChf": 270.64,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "9445e5f6-231a-4d96-a627-b3463e51d565",
+  "capChf": 200.99,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "888b84c6-82c8-48aa-854d-f4bb325f62a1",
+  "capChf": 112.49,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "cc8c88e6-ba20-4a2c-b9e4-ce9116dcdebc",
+  "capChf": 167.61,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "84e1079c-3c7a-41b4-a5cb-a42baed71123",
+  "capChf": 256.13,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "bb91561a-36d6-42bd-a6d1-9457972bf84e",
+  "capChf": 221.29,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "41e129c0-cd06-4b85-84bd-e0847d6b05da",
+  "capChf": 289.5,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "65c7360c-2658-49f8-9419-6e90f7016a8e",
+  "capChf": 145.87,
+  "maxUnits": 2
+ },
+ {
+  "lineId": "2d629256-b6dc-42c7-8200-a5c99b210d52",
+  "capChf": 235.82,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "9c28858f-4150-41ab-8adf-d1b5bf720fc4",
+  "capChf": 161.82,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "c3c31cbd-f678-4083-831b-69c2d9cc98a4",
+  "capChf": 142.94,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "5bf1eb31-512f-405f-8ddf-4116d8f85b46",
+  "capChf": 187.92,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "255731b1-9770-487f-b194-a40d7934b35f",
+  "capChf": 192.28,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "4d9f5ce7-fda8-4178-af5a-8e21e95c73a3",
+  "capChf": 231.46,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "d13d2133-d419-4890-96c5-ca28ef89079e",
+  "capChf": 235.82,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "396c03ee-49c5-4dc9-8018-fdc5fd9d536c",
+  "capChf": 138.6,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "64b1cc0f-1a7b-4662-be14-41a91fd5bce4",
+  "capChf": 235.82,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "eff78ea8-d610-496b-93ac-c8a83b3324b7",
+  "capChf": 151.66,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "efee40bd-abb4-4180-aa79-fe04b95a1c33",
+  "capChf": 166.17,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "00d51f4c-ee08-4a76-ba9f-cd0c12469a74",
+  "capChf": 157.47,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "af84c473-409e-4c2b-90cc-b2e71a6d2283",
+  "capChf": 140.05,
+  "maxUnits": 4
+ },
+ {
+  "lineId": "c1b54bda-8d6e-4c5f-ae30-c997284f8890",
+  "capChf": 171.97,
+  "maxUnits": 3
+ },
+ {
+  "lineId": "67558add-cd13-46aa-bc75-f850fabc1597",
+  "capChf": 150.21,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "51b60390-f394-4b72-b2a2-e9147c416377",
+  "capChf": 134.24,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "2522cf80-ce77-4cf1-ac73-c7994cb4698f",
+  "capChf": 132.8,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "754f0a79-4d03-41c4-b8a0-7d0b6de8c7e2",
+  "capChf": 206.79,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "442a4e2d-dab7-46bb-8384-7f889fc3d142",
+  "capChf": 214.05,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "0480f648-10f2-46ff-b11d-c72328039278",
+  "capChf": 243.06,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "1df9383a-f611-43e9-9e93-1a76e8b7a723",
+  "capChf": 206.79,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "b4bb7f70-09a0-4a3c-a089-ad85098ed478",
+  "capChf": 148.76,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "63370289-87dc-49fe-b651-72e93633a213",
+  "capChf": 214.05,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "12c1ec8a-50b6-4050-be0f-0a66dbe526fd",
+  "capChf": 277.9,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "f5bdf601-1b39-4621-8134-580bd2839b67",
+  "capChf": 208.25,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "0d5733b8-a975-4e7c-87a0-d87294df9bf2",
+  "capChf": 267.73,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "6ec7fee7-b6d4-4aad-ab36-69d42dbf83f8",
+  "capChf": 273.54,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "25ee213c-e1c8-4272-9d24-7852f5db3dfb",
+  "capChf": 140.05,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "1408268f-681d-41f0-826c-88d6212ea4c3",
+  "capChf": 154.57,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "05cee3f1-473b-40dc-8117-66c98a775e85",
+  "capChf": 118.29,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "0092a9b5-1386-45fd-83e3-82f3e150ccb1",
+  "capChf": 193.74,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "dccc7462-a719-43ec-8c67-cbf645fc0191",
+  "capChf": 373.66,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "f1f8e5c1-19bc-4dde-af18-c5d4cdec97ca",
+  "capChf": 125.55,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "6bae4a3a-a587-4081-989d-658e2635cde3",
+  "capChf": 234.36,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "8ed8542e-8e6d-431a-bef7-f106fb90f026",
+  "capChf": 182.13,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "fb7d290f-4314-4695-ab6e-dbb21799376c",
+  "capChf": 142.94,
+  "maxUnits": 2
+ },
+ {
+  "lineId": "8d0270fa-565d-450d-b6d7-424810ea91db",
+  "capChf": 171.97,
+  "maxUnits": 3
+ },
+ {
+  "lineId": "ce3dba22-b9cf-4304-afed-43c986235b09",
+  "capChf": 198.09,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "337c593c-3186-42e5-b9f0-f7338018a3a3",
+  "capChf": 269.19,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "8e155612-5a12-4c27-a38f-7537f4332bc5",
+  "capChf": 266.29,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "ef3440ff-5b2d-40ce-abf2-bdaab055f9de",
+  "capChf": 171.97,
+  "maxUnits": 3
+ },
+ {
+  "lineId": "58d716a6-9825-41c2-b640-ec38a725c479",
+  "capChf": 176.32,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "718377c1-9e14-489d-a6c8-2c02079776df",
+  "capChf": 164.71,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "0ce7d647-f446-4fe3-887a-5ad5f76abc6d",
+  "capChf": 131.34,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "c7b0a5c9-64ed-41d2-b745-272c0c71387b",
+  "capChf": 166.17,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "e3b6eb9f-ebac-4785-8765-d6505e3871c0",
+  "capChf": 126.99,
+  "maxUnits": 2
+ },
+ {
+  "lineId": "d3719948-2aa2-4cb7-b833-24b2f900896f",
+  "capChf": 208.25,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "413917a5-b2c8-490f-89b6-507535a242df",
+  "capChf": 105.22,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "dce18d4b-bbe1-4a59-8a81-675acb23ebf4",
+  "capChf": 144.41,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "ca0bbbc7-fbc1-496d-97c1-b14261f5eefc",
+  "capChf": 186.48,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "f437eef9-8ec3-42a2-9278-c688d4b4e360",
+  "capChf": 206.79,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "513a2aa1-a32e-4db8-804e-aec24d2d54b7",
+  "capChf": 205.34,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "d8736b62-ed48-447b-bb77-966c86ced99f",
+  "capChf": 158.91,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "3dac54b2-eb9e-4488-93f8-c1a76ce25001",
+  "capChf": 140.05,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "e3a05a69-3630-451b-9261-4c223310bc53",
+  "capChf": 160.37,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "18504ad4-c75f-4c2a-a8b2-0ca333c7b392",
+  "capChf": 288.04,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "400b718c-c9a6-4d6a-bb3a-27890c174992",
+  "capChf": 156.01,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "08587b25-138c-4a08-89b6-c3ad15bacc78",
+  "capChf": 274.99,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "9be75050-417e-49c6-bf74-3f2bd4a7bf52",
+  "capChf": 198.09,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "1b90feba-624f-4857-ba22-96167507f057",
+  "capChf": 176.32,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "277be49d-f433-4c95-b44e-c691718a1a05",
+  "capChf": 131.34,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "5c154d99-8376-4cfa-b922-baa44274b8e8",
+  "capChf": 253.23,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "e285f77e-f880-498a-bed6-2df68a1f1fdc",
+  "capChf": 232.92,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "f04aa2c0-5a76-4843-a3ca-bade5a37737e",
+  "capChf": 153.11,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "297ab98d-cf12-4493-8ab3-71aa844adc15",
+  "capChf": 156.01,
+  "maxUnits": 2
+ },
+ {
+  "lineId": "b6ea4527-ffc2-4979-8762-076c97de3a8d",
+  "capChf": 137.15,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "f6ca2582-54dd-44ca-85f0-e2ae3cc72b81",
+  "capChf": 199.55,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "df200996-93a5-466b-8aa1-c3359e533658",
+  "capChf": 105.22,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "8658be4b-b531-40f1-bc77-06b946c6f544",
+  "capChf": 245.96,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "037ad9a6-7d56-4b71-8bf2-be164202b934",
+  "capChf": 214.05,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "049c09bd-bfd3-458f-b202-7ecd1c1a47e6",
+  "capChf": 122.64,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "3a2d0b0d-9a29-4966-a567-0650445338df",
+  "capChf": 154.57,
+  "maxUnits": 2
+ },
+ {
+  "lineId": "1fe4af4e-8e0b-4873-88fb-5e14510f1200",
+  "capChf": 125.55,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "8dffa105-7ab6-4581-85fb-38d19396339f",
+  "capChf": 125.55,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "499e3fd7-d4d8-4cd4-8e6c-c9de099a3aee",
+  "capChf": 190.84,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "39033cbf-3c4e-4588-88bd-e0ed0f71aec0",
+  "capChf": 145.87,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "2e2187ac-5b9a-4da4-90a3-f1b6ff120c91",
+  "capChf": 211.15,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "71c777c7-1ccc-4cfd-9a26-5c8d47207bd7",
+  "capChf": 288.04,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "c1af3807-f06b-4972-8b9d-ccd6256b2526",
+  "capChf": 167.61,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "d0a16373-1828-4486-84ed-d7beb608f172",
+  "capChf": 221.29,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "e601d507-fe18-4f68-8167-716a057af8a0",
+  "capChf": 214.05,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "fc624a49-921f-4896-9acf-71b85be22f3e",
+  "capChf": 99.43,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "f91dc905-466f-472a-be49-1a301814de05",
+  "capChf": 154.57,
+  "maxUnits": 2
+ },
+ {
+  "lineId": "c02cf86f-55ca-4fb9-a5b0-5ce4cab4aab0",
+  "capChf": 137.15,
+  "maxUnits": 2
+ },
+ {
+  "lineId": "f70614ae-2054-4190-93d8-9bffadddbb65",
+  "capChf": 186.48,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "5423739c-45c3-4b33-95fe-fdad5aa37552",
+  "capChf": 147.3,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "c874101f-bc8b-4eb3-9223-ccd8b144ff9c",
+  "capChf": 245.96,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "24391f07-8862-4a57-a823-1e70147e00e8",
+  "capChf": 142.94,
+  "maxUnits": 1
+ },
+ {
+  "lineId": "38abf4c5-262d-479b-872f-13b0feac3d52",
+  "capChf": 264.83,
+  "maxUnits": 1
+ }
+]
