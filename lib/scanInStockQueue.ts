@@ -10,7 +10,11 @@ import { shopifyMatchMinCreatedAt } from "@/app/lib/shopifyMatchEligibility";
 import { galaxusScanDisplayRecipient } from "@/lib/swissPostRecipient";
 import { cleanGtin } from "@/shopify/restock/gtinNormalize";
 import { BUSSIGNY_LOCATION_NAME_MATCH } from "@/shopify/orders/physicalFulfillmentLocations";
-import { fetchShopifyLiveOrderStatuses, toOrderGid } from "@/lib/shopifyInStockLive";
+import {
+  fetchShopifyLiveOrderStatuses,
+  toOrderGid,
+  type ShopifyLiveOrderStatus,
+} from "@/lib/shopifyInStockLive";
 
 export type InStockShipChannel = "galaxus_direct" | "galaxus_warehouse" | "shopify";
 
@@ -34,6 +38,8 @@ export type InStockShipItem = {
 };
 
 const MAX_ITEMS = 80;
+/** Shopify live lookup budget: the rail must answer well under nginx's 60 s proxy timeout. */
+const LIVE_BUDGET_MS = Number(process.env.SCAN_IN_STOCK_LIVE_BUDGET_MS ?? 8_000);
 
 function text(value: unknown): string | null {
   const s = String(value ?? "").trim();
@@ -525,8 +531,9 @@ async function listShopifyShipFromStock(): Promise<InStockShipItem[]> {
   const skuMeta = await loadPhysicalMetaBySku(skus);
 
   // Live Shopify truth: per-line unfulfilled qty (multi-product orders: one pair shipped,
-  // the other still open) + Express/Standard. Falls back to DB records if Shopify is down.
-  const liveByOrder = await fetchShopifyLiveOrderStatuses(matchOrderIds);
+  // the other still open) + Express/Standard. Falls back to DB records if Shopify is down
+  // or its API bucket is drained by a background job (bounded budget, last good answer reused).
+  const liveByOrder = await loadLiveStatusesWithFallback(matchOrderIds);
 
   const out: InStockShipItem[] = [];
   const seenOrders = new Set<string>();
@@ -597,6 +604,26 @@ async function listShopifyShipFromStock(): Promise<InStockShipItem[]> {
     });
   }
   return out;
+}
+
+const LIVE_CACHE_TTL_MS = 10 * 60_000;
+let liveCache: { at: number; byOrder: Map<string, ShopifyLiveOrderStatus> } | null = null;
+
+/**
+ * Live Shopify statuses within a fixed budget; orders the budget did not cover reuse the last
+ * answer (≤10 min old) so a throttled Admin API degrades the rail instead of timing it out.
+ */
+async function loadLiveStatusesWithFallback(
+  orderIds: string[]
+): Promise<Map<string, ShopifyLiveOrderStatus>> {
+  const fresh = await fetchShopifyLiveOrderStatuses(orderIds, { budgetMs: LIVE_BUDGET_MS });
+  const merged = new Map<string, ShopifyLiveOrderStatus>(fresh);
+  const cached = liveCache && Date.now() - liveCache.at <= LIVE_CACHE_TTL_MS ? liveCache.byOrder : null;
+  if (cached) {
+    for (const [gid, status] of cached) if (!merged.has(gid)) merged.set(gid, status);
+  }
+  if (merged.size > 0) liveCache = { at: Date.now(), byOrder: merged };
+  return merged;
 }
 
 async function loadPhysicalMetaBySku(

@@ -33,13 +33,13 @@ query InStockLive($ids: [ID!]!) {
     ... on Order {
       id
       cancelledAt
-      shippingLines(first: 5) {
+      shippingLines(first: 3) {
         nodes {
           title
           isRemoved
         }
       }
-      lineItems(first: 40) {
+      lineItems(first: 20) {
         nodes {
           id
           unfulfilledQuantity
@@ -60,7 +60,26 @@ query InStockLive($ids: [ID!]!) {
 }
 `;
 
-const CHUNK = 20;
+const CHUNK = 10;
+/** Default wall-clock budget for the whole live lookup (scan rail must answer well under nginx's 60 s). */
+export const DEFAULT_LIVE_BUDGET_MS = 8_000;
+
+export type LiveLookupOptions = {
+  /** Stop issuing chunks once this many ms elapsed; orders not fetched stay absent (DB fallback). */
+  budgetMs?: number;
+  chunkSize?: number;
+  now?: () => number;
+};
+
+function withDeadline<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`live lookup budget exhausted (${ms}ms)`)), Math.max(0, ms));
+    promise.then(
+      (v) => { clearTimeout(timer); resolve(v); },
+      (e) => { clearTimeout(timer); reject(e); }
+    );
+  });
+}
 
 export function toOrderGid(orderId: string): string {
   const raw = String(orderId ?? "").trim();
@@ -96,21 +115,38 @@ export function parseLiveOrderNode(node: RawOrderNode): ShopifyLiveOrderStatus {
 }
 
 /**
- * Batched live lookup. Orders missing from the result (API error / not found) are
- * simply absent: callers must fall back to DB state, never hide rows on failure.
+ * Batched live lookup. Orders missing from the result (API error / not found / budget
+ * exhausted) are simply absent: callers must fall back to DB state, never hide rows on failure.
+ *
+ * Bypasses the process-wide Shopify serial queue and retries at most once: when a background
+ * job (price publisher, location mirror) drains the Admin API bucket, this must degrade to the
+ * DB view instead of holding the /scan rail past nginx's 60 s.
  */
 export async function fetchShopifyLiveOrderStatuses(
-  orderIds: string[]
+  orderIds: string[],
+  options: LiveLookupOptions = {}
 ): Promise<Map<string, ShopifyLiveOrderStatus>> {
   const out = new Map<string, ShopifyLiveOrderStatus>();
   const ids = Array.from(new Set(orderIds.map(toOrderGid).filter(Boolean)));
-  for (let i = 0; i < ids.length; i += CHUNK) {
-    const chunk = ids.slice(i, i + CHUNK);
+  const now = options.now ?? Date.now;
+  const budgetMs = Math.max(0, options.budgetMs ?? DEFAULT_LIVE_BUDGET_MS);
+  const chunkSize = Math.max(1, options.chunkSize ?? CHUNK);
+  const deadlineAt = now() + budgetMs;
+  for (let i = 0; i < ids.length; i += chunkSize) {
+    const remainingMs = deadlineAt - now();
+    if (remainingMs <= 0) {
+      console.warn("[SCAN][in-stock-live] budget exhausted", { fetched: out.size, pending: ids.length - i });
+      break;
+    }
+    const chunk = ids.slice(i, i + chunkSize);
     try {
-      const { data, errors } = await shopifyGraphQL<{ nodes: Array<RawOrderNode | null> }>(
-        QUERY,
-        { ids: chunk },
-        { estimatedQueryCost: 200 }
+      const { data, errors } = await withDeadline(
+        shopifyGraphQL<{ nodes: Array<RawOrderNode | null> }>(
+          QUERY,
+          { ids: chunk },
+          { estimatedQueryCost: 120, bypassQueue: true, maxAttempts: 2 }
+        ),
+        remainingMs
       );
       if (errors?.length || !data?.nodes) {
         console.warn("[SCAN][in-stock-live] shopify errors", JSON.stringify(errors ?? []).slice(0, 300));
@@ -122,6 +158,7 @@ export async function fetchShopifyLiveOrderStatuses(
       }
     } catch (err: any) {
       console.warn("[SCAN][in-stock-live] chunk failed:", err?.message || err);
+      if (deadlineAt - now() <= 0) break;
     }
   }
   return out;
