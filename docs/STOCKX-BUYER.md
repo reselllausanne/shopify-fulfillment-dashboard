@@ -23,6 +23,16 @@ MCP: `scripts/stockx-buyer-mcp.ts`.
 | In-flight marker: `attempt` with no result on restart → buying list check, then `needs_review` | `supervisor.ts` |
 | Paid without order number → halt, never retry blind | `policy.ts`, night buyer |
 | Single instance lock (`night-buyer.lock`), one Chrome per profile | `galaxusNightBuyer.ts` |
+| Rebuy of a cancelled buy: prebuy check still runs, minus the cancelled order's own receipt / history row (`rebuyOf`); a purchase made after the cancellation blocks; nothing is auto-linked over the cancelled match | `prebuyDedupe.ts` `filterRebuyHits`, `stockxCheckout.ts` |
+
+Rebuy keys carry the cancelled StockX order number (`shopify:<line>:rebuy:<match8>:<number>`,
+`rebuyJobKey`): a second cancellation of the same line is a new key, so it is rebought instead of
+hitting the first rebuy's `bought` state for ever.
+
+Quantity > 1 on a Shopify line: one `OrderMatch` per line item, so the buyer buys one unit. Each
+extra unit gets a `BuyerLineVerdict` (`needs_review` / `qty_gt_1`, key `shopify:<line>:u<n>`) so the
+ops console shows « 2 unités commandées, 1 achetée ». Lines cached before this field existed count
+as 1 unit.
 
 ## Live gate (pckt, before any browser)
 

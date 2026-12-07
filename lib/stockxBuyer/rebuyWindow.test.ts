@@ -1,8 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { lineIsFulfilled, rebuyWindowAllows } from "@/lib/stockxBuyer/rebuyWindow";
+import { lineIsFulfilled, rebuyJobKey, rebuyWindowAllows } from "@/lib/stockxBuyer/rebuyWindow";
 
 const DAY = 86_400_000;
 const now = Date.parse("2026-11-29T14:00:00Z");
+
+describe("rebuyJobKey", () => {
+  it("changes with the cancelled StockX order number, so a second cancellation gets a new key", () => {
+    const first = rebuyJobKey("shopify:123", "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", "01-ABC123");
+    const second = rebuyJobKey("shopify:123", "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", "03-XYZ789");
+    expect(first).toBe("shopify:123:rebuy:0f1e2d3c:01-ABC123");
+    expect(second).not.toBe(first);
+    expect(second.startsWith("shopify:123:rebuy:0f1e2d3c")).toBe(true);
+  });
+  it("tolerates a missing number and strips junk", () => {
+    expect(rebuyJobKey("shopify:1", "abcdefgh-0000", null)).toBe("shopify:1:rebuy:abcdefgh");
+    expect(rebuyJobKey("shopify:1", "abcdefgh-0000", " 01/AB C ")).toBe("shopify:1:rebuy:abcdefgh:01ABC");
+  });
+});
 
 describe("rebuy window", () => {
   it("keeps an order inside 60 days", () => {
