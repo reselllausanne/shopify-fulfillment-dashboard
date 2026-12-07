@@ -24,9 +24,29 @@ MCP: `scripts/stockx-buyer-mcp.ts`.
 | Paid without order number → halt, never retry blind | `policy.ts`, night buyer |
 | Single instance lock (`night-buyer.lock`), one Chrome per profile | `galaxusNightBuyer.ts` |
 
+## Live gate (pckt, before any browser)
+
+Before a pair reaches Chrome the supervisor reads the real StockX checkout totals for its exact
+size through pckt `/v1/stockx/subtotal` (`country_code=CH`, `currency_code=CHF`, 1 credit per
+product, cached 4 min in-process): one all-in per lane, the same numbers the lane cards show.
+`lib/stockxAutoCheckout/liveQuote.ts`.
+
+- No delivery method at that size → `no_sellers` verdict, no browser.
+- Cheapest allowed lane above the accepted loss (`STOCKX_MAX_LOSS_PCT`, +2 % tolerance) or above
+  the cap → `too_expensive`, no browser.
+- Customer Express with Standard-only sellers → still goes to the page (ops mail as before).
+- Otherwise the quote travels with the pair: before Place Order the page total must stay within
+  ±8 % / 8 CHF of the live lane total, else `price_moved` (retry with a fresh quote). A lane-card
+  misparse can no longer pay a wrong number.
+- pckt unavailable → the pair goes to the page as before (`liveGateUnavailable` counter).
+
+`STOCKX_BUYER_LIVE_GATE=0` disables it. Counters `liveGatePass` / `liveGateRefused` /
+`liveGateUnavailable` are in `status.json`.
+
 ## GOAT watch (alert only)
 
-Before each buy, KicksDB `/goat/products` gives the lowest ask (USD, US size). All-in estimate =
+Before each buy, the pckt cached GOAT catalog (`/v1/catalog/goat/search` + `/product`, USD, US
+size; KicksDB `/goat/products` only when `STX_DATA_SOURCE` is not `pckt`) gives the lowest ask. All-in estimate =
 `(ask + GOAT_SHIP_USD) * GOAT_USD_CHF * (1 + GOAT_IMPORT_VAT)`. If it beats the StockX all-in by
 `GOAT_MIN_SAVING_CHF` (30) and `GOAT_MIN_SAVING_PCT` (12%): Slack alert, StockX buy of that pair
 pauses `GOAT_HOLD_MINUTES` (30), then resumes by itself. `buyer_hold` blocks it for good.

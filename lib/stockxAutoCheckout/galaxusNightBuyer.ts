@@ -13,6 +13,7 @@
  * Paid without number: recover from the StockX buying API, link, then continue.
  * Anything ambiguous after a payment: HALT file, no further click.
  */
+import type { LiveQuoteHint } from "@/lib/stockxAutoCheckout/liveQuote";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { prisma } from "@/app/lib/prisma";
@@ -816,7 +817,8 @@ async function getSession(): Promise<Session> {
 async function runOnce(
   candidate: GalaxusBuyCandidate,
   unitIndex: number,
-  lineCapChf?: number
+  lineCapChf?: number,
+  liveQuote?: LiveQuoteHint | null
 ): Promise<GalaxusAutoCheckoutResult> {
   const s = await getSession();
   return runStockxAutoCheckoutForGalaxusLine({
@@ -824,6 +826,7 @@ async function runOnce(
     unitIndex,
     noLoss: true,
     lineCapChf,
+    liveQuote: liveQuote ?? null,
     dryRun: process.env.NIGHT_BUYER_DRY === "1",
     reuse: { ctx: s.launched.ctx, page: s.launched.page },
     skipGoto: false,
@@ -835,7 +838,7 @@ export const MAX_TRIES = Number(process.env.NIGHT_BUYER_MAX_TRIES || 6);
 export async function processPair(
   pair: NightPair,
   state: Record<string, PairState>,
-  opts?: { isOn?: () => Promise<boolean>; lineCapChf?: number }
+  opts?: { isOn?: () => Promise<boolean>; lineCapChf?: number; liveQuote?: LiveQuoteHint | null }
 ): Promise<void> {
   const isOn =
     opts?.isOn ?? (() => fs.stat(ON_FILE).then(() => true).catch(() => false));
@@ -897,7 +900,7 @@ export async function processPair(
     await writeJson(INFLIGHT_FILE, { key, startedAt, candidate });
     let result: GalaxusAutoCheckoutResult;
     try {
-      result = await runOnce(candidate, pair.unitIndex, opts?.lineCapChf);
+      result = await runOnce(candidate, pair.unitIndex, opts?.lineCapChf, opts?.liveQuote);
     } catch (e: any) {
       result = { kind: "needs_human", reason: "bot_fail", detail: e?.message || String(e) };
     }

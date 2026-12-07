@@ -49,6 +49,7 @@ import {
   parseLaneCardsFromText,
   parseSingleXpressItemPriceChf,
 } from "@/lib/stockxAutoCheckout/chooseLane";
+import { liveQuoteDrift, type LiveQuoteHint } from "@/lib/stockxAutoCheckout/liveQuote";
 import { ensureStockxDisplayChf } from "@/lib/stockxAutoCheckout/displayCurrency";
 import {
   detectShopifyExpress,
@@ -1859,6 +1860,8 @@ export async function runStockxAutoCheckoutForOrder(options: {
    * but status is CANCELLED/REFUNDED. Skips prebuy block for that dead buy.
    */
   allowRebuyOfCancelled?: boolean;
+  /** Live pckt quote (CH/CHF lane totals) taken before the browser: page total must stay close to it. */
+  liveQuote?: LiveQuoteHint | null;
 }): Promise<StockxAutoCheckoutResult> {
   const maxAllInChf = Math.min(SHOPIFY_MAX_ALL_IN_CHF, Number(options.maxAllInChf ?? SHOPIFY_MAX_ALL_IN_CHF));
   let shopify: ShopifyLineCtx;
@@ -2211,6 +2214,18 @@ export async function runStockxAutoCheckoutForOrder(options: {
       });
     }
 
+    // Page total vs the live pckt quote taken minutes ago: a big gap means a lane-card
+    // misparse or a market jump. Never pay a number the live market does not corroborate.
+    const drift = liveQuoteDrift(options.liveQuote, pick.lane.label, totalChf);
+    if (drift && !drift.ok) {
+      return fail("price_moved", {
+        lanes,
+        recommended: pick.lane,
+        detail: `live quote mismatch — ${drift.detail}`,
+      });
+    }
+    if (drift) console.log(`[STOCKX-CHECKOUT] live quote ok — ${drift.detail}`);
+
     // Last gate before Place Order: block an Express total only when we actually PICKED a
     // STANDARD lane (click didn't stick → stuck-Express protection). A deliberate upgrade
     // or a single-Xpress-only page legitimately has an Express total, so key on the chosen
@@ -2481,6 +2496,8 @@ export async function runStockxAutoCheckoutForGalaxusLine(options: {
   lineCapChf?: number;
   /** Which unit of a qty>1 line (0-based). Default 0. */
   unitIndex?: number;
+  /** Live pckt quote (CH/CHF lane totals) taken before the browser: page total must stay close to it. */
+  liveQuote?: LiveQuoteHint | null;
 }): Promise<GalaxusAutoCheckoutResult> {
   const c = options.candidate;
   // High-ticket lines (sell > cap, e.g. LEGO 968 CHF): the flat 400 cap blocked every lane.
@@ -2654,6 +2671,17 @@ export async function runStockxAutoCheckoutForGalaxusLine(options: {
         pickReason: selected.pickReason,
       };
     }
+    const liveDrift = liveQuoteDrift(options.liveQuote, selected.lane.label, totalChf);
+    if (liveDrift && !liveDrift.ok) {
+      return {
+        kind: "needs_human",
+        reason: "price_moved",
+        detail: `live quote mismatch — ${liveDrift.detail}`,
+        lane: selected.lane.label,
+        pickReason: selected.pickReason,
+      };
+    }
+    if (liveDrift) console.log(`[STOCKX-CHECKOUT] live quote ok — ${liveDrift.detail}`);
 
     if (!dryRun && totalChf != null) {
       const promo = await applyOneStockxPromo(page, "galaxus", totalChf);

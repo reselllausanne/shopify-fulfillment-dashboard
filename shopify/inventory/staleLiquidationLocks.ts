@@ -1,3 +1,4 @@
+import { reingestStoredStxProductForSupplierVariant } from "@/galaxus/kickdb/reingestStored";
 import { prisma } from "@/app/lib/prisma";
 import { LIQUIDATION_LOCATION_IDS } from "@/shopify/inventory/locationConfig";
 
@@ -205,6 +206,9 @@ export async function releaseStaleLiquidationLocks(
           ...(restoredGtin ? { gtin: row.mappingGtin, providerKey: restoreProviderKey } : {}),
         },
       });
+      // The bulk STX sync skipped this row while locked: put the live stock/price back now.
+      const restored = await reingestStoredStxProductForSupplierVariant(row.supplierVariantId);
+      if (!restored.ok) console.warn("[LIQUIDATION][STALE-LOCK-SWEEP] STX restore failed", row.supplierVariantId, restored.error);
     }
     released.push({
       supplierVariantId: row.supplierVariantId,
