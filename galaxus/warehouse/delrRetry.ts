@@ -33,7 +33,7 @@ export async function findStuckDirectDelrShipments(options: {
       trackingNumber: { not: null },
       shippedAt: { not: null, lte: new Date(now - minAgeMs) },
       createdAt: { gte: new Date(now - maxAgeDays * 24 * 60 * 60_000) },
-      order: { deliveryType: "direct_delivery" },
+      order: { deliveryType: "direct_delivery", cancelledAt: null },
       ediFiles: { none: { direction: "OUT", docType: "DELR" } },
     },
     select: {

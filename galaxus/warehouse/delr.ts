@@ -3,6 +3,10 @@ import "server-only";
 import { getUnitScanGuardError } from "@/galaxus/warehouse/unitScans";
 
 import { prisma } from "@/app/lib/prisma";
+import {
+  CANCELLED_ORDER_SHIP_MESSAGE,
+  shipmentBlockedByCancelledOrder,
+} from "@/galaxus/warehouse/cancelledShipmentGuard";
 import { XMLParser } from "fast-xml-parser";
 import { buildDispatchNotification } from "@/galaxus/edi/documents";
 import { upsertEdiFile } from "@/galaxus/edi/ediFiles";
@@ -250,6 +254,9 @@ export async function uploadDelrForShipment(
   if (!shipment || !shipment.order) {
     return { shipmentId, status: "error", message: "Shipment not found" };
   }
+  if (shipmentBlockedByCancelledOrder([shipment.order])) {
+    return { shipmentId, status: "error", httpStatus: 409, message: CANCELLED_ORDER_SHIP_MESSAGE };
+  }
   if (options.actor?.type === "partner") {
     const expectedKey = normalizeProviderKey(options.actor.partnerKey);
     const shipmentProviderKey = normalizeProviderKey(shipment.providerKey ?? null);
@@ -272,6 +279,9 @@ export async function uploadDelrForShipment(
   shipment.order = await refreshOrderRecipientFromOrdp(shipment.order);
 
   const { ordersForMeta, dispatchItems, rawItems } = await resolveDispatchOrdersForShipment(shipment);
+  if (shipmentBlockedByCancelledOrder(ordersForMeta)) {
+    return { shipmentId, status: "error", httpStatus: 409, message: CANCELLED_ORDER_SHIP_MESSAGE };
+  }
 
   if (!shipment.order.ordrSentAt && !options.force) {
     return { shipmentId, status: "error", message: "ORDR not sent yet" };
@@ -633,6 +643,9 @@ export async function buildDelrXmlForShipment(
   if (!shipment || !shipment.order) {
     throw new Error("Shipment not found");
   }
+  if (shipmentBlockedByCancelledOrder([shipment.order])) {
+    throw new Error(CANCELLED_ORDER_SHIP_MESSAGE);
+  }
 
   shipment.order = await refreshOrderRecipientFromOrdp(shipment.order);
 
@@ -641,6 +654,9 @@ export async function buildDelrXmlForShipment(
   }
 
   const { ordersForMeta, dispatchItems: dispatchItemsForStx } = await resolveDispatchOrdersForShipment(shipment);
+  if (shipmentBlockedByCancelledOrder(ordersForMeta)) {
+    throw new Error(CANCELLED_ORDER_SHIP_MESSAGE);
+  }
 
   const stxStatus = await getStxLinkStatusForShipment(shipment.id).catch(() => null);
   const stxMatches = await loadStockxMatchesForOrders(ordersForMeta);
