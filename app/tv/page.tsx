@@ -329,7 +329,7 @@ export default function TvPage() {
               Total du mois
               <span className="tv-label-note normal-case tracking-normal text-amber-100/45">
                 {" "}
-                (somme des jours · déjà après pub)
+                (toutes ventes · après pub)
               </span>
             </div>
             <div className="flex min-w-0 flex-wrap items-baseline gap-[2vw] leading-none">
