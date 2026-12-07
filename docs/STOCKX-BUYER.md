@@ -113,6 +113,24 @@ Tools: `buyer_status` `buyer_queue` `buyer_report` `buyer_learnings` `buyer_expl
 
 Proxy env stays as before: `STOCKX_PROXY_PIN=1 STOCKX_BROWSER_PROXY_MODE=on_fail DISPLAY=:99`.
 
+## Purchases outside the supervisor
+
+`POST /api/admin/stockx-checkout` (admin UI, host crons `shopify-express-daily-buy-cron.sh` 09:15 and
+`shopify-cashflow-lag-buy-cron.sh` 10:00) places orders with the same Chrome profiles but outside the
+supervisor's session: no spend cap, no halt. `lib/stockxBuyer/liveBuyGuard.ts` runs before every live
+action there (`confirm`, `auto_one`, `auto_easy_email_rest`, `shopify_batch_buy`, `express_daily_buy`;
+dry runs pass) and answers `409 { blockedBy }` when `buyer.halt` exists, the card alert is active, the
+night-buyer halt file exists, or the supervisor heartbeat is under 5 min. `force: true` from a signed-in
+admin skips only the heartbeat check; the crons (localhost) cannot force. `STOCKX_LIVE_BUY_GUARD=0`
+disables the guard.
+
+Shared spend cap: every purchase these actions place is appended to
+`.data/stockx-buyer/external-spend.jsonl` (`lib/stockxBuyer/externalSpend.ts`). The supervisor adds the
+external spend since its session began (`session-spend.json.since`) to its own counter before each cap
+check (`noteSpend`, `capAlreadyHit`, batch `shouldStop`) and shows it as `externalChf` in `status.json`.
+While a session is alive the guard refuses a purchase once supervisor + external spend reaches
+`spendCapChf` (`blockedBy: spend_cap`, no force). A stale status from a finished session never blocks.
+
 ## Verdicts in the database (`BuyerLineVerdict`)
 
 Every decision is appended to `BuyerLineVerdict` (`lib/stockxBuyer/verdictStore.ts`), the
