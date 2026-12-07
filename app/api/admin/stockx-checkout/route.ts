@@ -8,6 +8,7 @@ import {
   type ShopifyBatchBuyItem,
 } from "@/lib/stockxAutoCheckout/shopifyBatchBuy";
 import { runShopifyExpressDailyBuy } from "@/lib/stockxAutoCheckout/shopifyExpressDailyBuy";
+import { liveBuyGuard } from "@/lib/stockxBuyer/liveBuyGuard";
 import {
   confirmStockxCheckout,
   getStockxCheckoutState,
@@ -75,6 +76,15 @@ export async function POST(req: NextRequest) {
 
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
   const action = String(body.action ?? "preview");
+  // Live purchases share the buyer's halt / card alert / running state. `force` only skips
+  // the "supervisor running" check and only for a signed-in admin, never for the host crons.
+  const force = body.force === true && !isLocalCron(req);
+  const guardLive = async () => {
+    const g = await liveBuyGuard({ force });
+    if (g.allowed) return null;
+    console.warn(`[STOCKX-CHECKOUT] ${action} refused: ${g.code} — ${g.message}`);
+    return NextResponse.json({ ok: false, error: g.message, blockedBy: g.code }, { status: 409 });
+  };
 
   try {
     if (action === "preview") {
@@ -99,6 +109,8 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
+      const blocked = await guardLive();
+      if (blocked) return blocked;
       const result = await confirmStockxCheckout({ previewId, confirmTotalChf });
       return NextResponse.json({ ...result }, { status: result.ok ? 200 : 409 });
     }
@@ -107,6 +119,10 @@ export async function POST(req: NextRequest) {
       const orderName = String(body.orderName ?? "").trim();
       if (!orderName) {
         return NextResponse.json({ ok: false, error: "Missing orderName" }, { status: 400 });
+      }
+      if (!body.dryRun) {
+        const blocked = await guardLive();
+        if (blocked) return blocked;
       }
       const result = await runStockxAutoCheckoutForOrder({
         orderName,
@@ -144,6 +160,10 @@ export async function POST(req: NextRequest) {
         body.previewOnly === "true";
       const dryRun = confirmLive ? false : explicitDry;
       const useQueue = body.useQueue !== false && body.useQueue !== "false";
+      if (!dryRun) {
+        const blocked = await guardLive();
+        if (blocked) return blocked;
+      }
       const summary = await runStockxAutoEasyAndEmailRest({
         days: body.days != null ? Number(body.days) : undefined,
         orderNames,
@@ -184,6 +204,10 @@ export async function POST(req: NextRequest) {
         const want = new Set(body.orderNames.map((n) => String(n).replace(/^#?/, "#")));
         items = SHOPIFY_STANDARD_BATCH_13.filter((i) => want.has(i.orderName));
       }
+      if (!dryRun) {
+        const blocked = await guardLive();
+        if (blocked) return blocked;
+      }
       const summary = await runShopifyBatchBuy({
         items,
         dryRun,
@@ -199,6 +223,10 @@ export async function POST(req: NextRequest) {
         body.dryRun === "true" ||
         body.previewOnly === true ||
         !(body.confirmLive === true || body.confirmLive === "true" || body.go === true || body.go === "true");
+      if (!dryRun) {
+        const blocked = await guardLive();
+        if (blocked) return blocked;
+      }
       const summary = await runShopifyExpressDailyBuy({
         days: body.days != null ? Number(body.days) : 14,
         maxOrders: body.maxOrders != null ? Number(body.maxOrders) : 20,
