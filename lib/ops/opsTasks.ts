@@ -172,6 +172,24 @@ function splitTitle(title: string | null): { name: string; variant: string } {
   return { name: t, variant: "" };
 }
 
+/**
+ * Latest rebuy verdict for a line + match. Keys are `…:rebuy:<match8>` (before PR #654) or
+ * `…:rebuy:<match8>:<cancelled StockX number>` (one per cancellation), so match by prefix.
+ */
+export function latestRebuyVerdict<T extends { lineKey: string; decidedAt: Date | string }>(
+  last: Map<string, T>,
+  lineKey: string,
+  matchId: string
+): T | null {
+  const prefix = `${lineKey}:rebuy:${matchId.slice(0, 8)}`;
+  let best: T | null = null;
+  for (const [k, v] of last) {
+    if (k !== prefix && !k.startsWith(`${prefix}:`)) continue;
+    if (!best || new Date(v.decidedAt).getTime() > new Date(best.decidedAt).getTime()) best = v;
+  }
+  return best;
+}
+
 /** Last verdict per lineKey in the lookback, one row each (DISTINCT ON). */
 async function loadLastVerdicts(since: Date): Promise<Map<string, VerdictRow>> {
   const rows = await prisma.$queryRawUnsafe<VerdictRow[]>(
@@ -306,6 +324,7 @@ async function shopifyDrafts(now: number, last: Map<string, VerdictRow>, warning
 
   const pushShopify = (p: {
     lineKey: string;
+    unitIndex?: number;
     lineItemId: string | null;
     orderName: string;
     title: string | null;
@@ -328,7 +347,7 @@ async function shopifyDrafts(now: number, last: Map<string, VerdictRow>, warning
       channel: "shopify",
       orderRef: norm(p.orderName),
       lineKey: p.lineKey,
-      unitIndex: 0,
+      unitIndex: p.unitIndex ?? 0,
       lineId: p.lineItemId,
       galaxusOrderId: null,
       product: { name, variant, sku: p.sku ?? "", size: p.size ?? "", ean: "", hue: hue(name) },
@@ -351,17 +370,21 @@ async function shopifyDrafts(now: number, last: Map<string, VerdictRow>, warning
   // 1. Every Shopify line the buyer has seen (verdict), whatever it said.
   for (const v of last.values()) {
     if (v.channel !== "shopify") continue;
-    const m = /^shopify:(\d+)$/.exec(v.lineKey);
-    if (!m) continue; // rebuy keys are handled with their match below
+    // `shopify:<line>` = the unit the buyer buys; `shopify:<line>:u<n>` = extra units of a
+    // quantity > 1 line (never linkable today, PR #654). Rebuy keys are handled with their match.
+    const m = /^shopify:(\d+)(?::u(\d+))?$/.exec(v.lineKey);
+    if (!m) continue;
+    const unitIndex = m[2] ? Number(m[2]) : 0;
     const order = alive(v.orderRef);
     if (!order) continue;
-    const match = matchByLine.get(m[1]) ?? null;
+    const match = unitIndex === 0 ? matchByLine.get(m[1]) ?? null : null;
     const live = match && match.supplierSource === "STOCKX" && !/CANCEL|REFUND/i.test(match.stockxStatus) && !isLocalOrManualStockxRef(match.stockxOrderNumber);
     const served = Boolean(match && (match.supplierSource !== "STOCKX" || isLocalOrManualStockxRef(match.stockxOrderNumber)));
-    seenLine.add(m[1]);
-    const rebuy = match ? [...last.values()].find((r) => r.lineKey === `${v.lineKey}:rebuy:${match.id.slice(0, 8)}`) ?? null : null;
+    if (unitIndex === 0) seenLine.add(m[1]);
+    const rebuy = match ? latestRebuyVerdict(last, v.lineKey, match.id) : null;
     pushShopify({
       lineKey: v.lineKey,
+      unitIndex,
       lineItemId: m[1],
       orderName: v.orderRef,
       title: match?.shopifyProductTitle ?? v.title,
@@ -403,7 +426,7 @@ async function shopifyDrafts(now: number, last: Map<string, VerdictRow>, warning
     if (!order) continue;
     const cancelled = /CANCEL|REFUND/i.test(match.stockxStatus);
     const lineKey = jobKey("shopify", { lineItemId: lineId, orderRef: match.shopifyOrderName });
-    const rebuy = last.get(`${lineKey}:rebuy:${match.id.slice(0, 8)}`) ?? null;
+    const rebuy = latestRebuyVerdict(last, lineKey, match.id);
     if (rebuy && /^rebuy_fulfilled$/.test(String(rebuy.reason))) continue;
     pushShopify({
       lineKey,
@@ -717,7 +740,7 @@ export function groupSystemAlerts(drafts: Draft[]): Draft[] {
       lineId: null,
       ageHours: oldest,
       severity: list.some((d) => d.severity === "urgent") ? "urgent" : first.severity,
-      cause: `${list.length} unités jamais tentées (${first.cause.replace(/^Jamais tenté depuis /, "")})`,
+      cause: `${list.length} unités jamais tentées (${oldest} h)`,
       explanation: `${first.explanation} Produits : ${Array.from(new Set(list.map((d) => `${d.product.name}${d.product.size ? ` ${d.product.size}` : ""}`))).slice(0, 6).join(", ")}${list.length > 6 ? "…" : ""}.`,
       actions: [],
       numbers: { ...first.numbers, sellChf: sell || null },

@@ -584,7 +584,7 @@ export async function buildCancelRebuyJobs(opts: {
       await recordVerdict({
         channel: "shopify",
         orderRef: m.shopifyOrderName,
-        lineKey: `${jobKey("shopify", { lineItemId: m.shopifyLineItemId, orderRef: m.shopifyOrderName })}:rebuy:${m.id.slice(0, 8)}`,
+        lineKey: rebuyJobKey(jobKey("shopify", { lineItemId: m.shopifyLineItemId, orderRef: m.shopifyOrderName }), m.id, m.stockxOrderNumber),
         status: "done",
         reason: "rebuy_fulfilled",
         detail: lineStatus ?? null,
