@@ -66,9 +66,13 @@ round trips (≈2 s through the Supabase pooler) but ~0.2 s of execution. A prod
 and leaves the sweep.
 
 Checkpoint `.data/pckt-changes.json` (cursors, `lastOkAt`, `creditsRemaining`,
-`lastError`) is read by `scripts/price-freshness-watchdog.ts`, which mails when the
-worker has not completed a pass for 20 min or credits fall under
-`PCKT_CREDITS_ALERT_BELOW` (20 000). Shopify follows through
+`lastError`) is written when a tick ends; `.data/pckt-heartbeat.json` (`at`, `phase`,
+`tickStartedAt`, `progress`) at most once a minute while a tick runs. Both are read by
+`scripts/price-freshness-watchdog.ts`, which mails when the worker has not completed a
+pass for 20 min (`pckt-slow` when the heartbeat is fresh: a tick is crawling over a slow
+DB; `pckt-worker` when it is silent) or credits fall under `PCKT_CREDITS_ALERT_BELOW`
+(20 000). Each watchdog check is isolated: a statement timeout on one becomes a
+`watchdog-<check>` problem, the others still report. Shopify follows through
 `scripts/shopify-price-publish-cron.sh`, Galaxus through the feed push scheduled by
 the ingest. When `STX_DATA_SOURCE=pckt`, `worker-shopify-stx-price-sync` idles.
 
