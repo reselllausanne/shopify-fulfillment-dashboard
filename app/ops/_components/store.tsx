@@ -1,8 +1,8 @@
 "use client";
 
 import * as React from "react";
-import { RETURNS, TASKS } from "../_lib/mock";
-import type { ReturnCase, Role, Task } from "../_lib/types";
+import { CANCEL_REQUESTS, RETURNS, TASKS } from "../_lib/mock";
+import type { CancelRequest, ReturnCase, Role, Task } from "../_lib/types";
 
 export type Density = "compact" | "comfortable";
 
@@ -22,6 +22,8 @@ type OpsStore = {
   updateTasks: (ids: string[], patch: Partial<Task>) => void;
   returns: ReturnCase[];
   addReturn: (r: ReturnCase) => void;
+  cancels: CancelRequest[];
+  updateCancel: (id: string, patch: Partial<CancelRequest>) => void;
 };
 
 const Ctx = React.createContext<OpsStore | null>(null);
@@ -40,13 +42,15 @@ function usePersisted<T extends string>(key: string, initial: T): [T, (v: T) => 
 }
 
 export function OpsStoreProvider({ children }: { children: React.ReactNode }) {
-  const [role, setRole] = usePersisted<Role>("ops.role", "owner");
+  const [rawRole, setRole] = usePersisted<Role>("ops.role", "owner");
+  const role: Role = rawRole === "owner" || rawRole === "sav" || rawRole === "logistics" ? rawRole : "owner";
   const [density, setDensity] = usePersisted<Density>("ops.density", "comfortable");
   const [collapsed, setCollapsed] = usePersisted<"0" | "1">("ops.sidebar", "0");
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
   const [paletteOpen, setPaletteOpen] = React.useState(false);
   const [tasks, setTasks] = React.useState<Task[]>(TASKS);
   const [returns, setReturns] = React.useState<ReturnCase[]>(RETURNS);
+  const [cancels, setCancels] = React.useState<CancelRequest[]>(CANCEL_REQUESTS);
 
   const updateTasks = React.useCallback((ids: string[], patch: Partial<Task>) => {
     setTasks((prev) => prev.map((t) => (ids.includes(t.id) ? { ...t, ...patch } : t)));
@@ -68,6 +72,8 @@ export function OpsStoreProvider({ children }: { children: React.ReactNode }) {
     updateTasks,
     returns,
     addReturn: (r) => setReturns((prev) => [r, ...prev]),
+    cancels,
+    updateCancel: (id, patch) => setCancels((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c))),
   };
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
@@ -79,13 +85,11 @@ export function useOps() {
   return ctx;
 }
 
-/** Tasks visible to a role: owner sees all, others see their queue. */
+/** Tasks visible to a role: admin sees all, SAV and logistics see their own queue. */
 export function tasksForRole(tasks: Task[], role: Role) {
   const open = tasks.filter((t) => t.status !== "resolved");
   if (role === "owner") return open;
-  if (role === "sav") return open.filter((t) => t.ownerRole === "sav");
-  if (role === "logistics") return open.filter((t) => t.type === "label_failed" || t.type === "return");
-  return open.filter((t) => t.ownerRole === "ops");
+  return open.filter((t) => t.ownerRole === role);
 }
 
 /** Accounting links on shipped lines are closed operationally: they never count as open work. */

@@ -89,9 +89,10 @@ function NavLink({ item, collapsed, count }: { item: NavItem; collapsed: boolean
 
 export function SidebarContent({ collapsed = false }: { collapsed?: boolean }) {
   const router = useRouter();
-  const { role, setRole, tasks, setPaletteOpen, setSidebarCollapsed, setMobileNavOpen } = useOps();
+  const { role, setRole, tasks, cancels, setPaletteOpen, setSidebarCollapsed, setMobileNavOpen } = useOps();
   const { theme, toggleTheme } = useTheme();
   const inboxCount = tasksForRole(tasks, role).filter(isActionable).length;
+  const openCancels = cancels.filter((c) => c.state === "new" || c.state === "pinged").length;
 
   const logout = async () => {
     try {
@@ -148,11 +149,16 @@ export function SidebarContent({ collapsed = false }: { collapsed?: boolean }) {
 
       <nav className="mt-2 flex flex-col gap-0.5">
         {navForRole(PRIMARY_NAV, role).map((item) => (
-          <NavLink key={item.key} item={item} collapsed={collapsed} count={item.key === "inbox" ? inboxCount : undefined} />
+          <NavLink
+            key={item.key}
+            item={item}
+            collapsed={collapsed}
+            count={item.key === "inbox" ? inboxCount : item.key === "cancels" ? openCancels : undefined}
+          />
         ))}
       </nav>
 
-      {(role === "owner" || role === "ops" || role === "sav") && (
+      {(role === "owner" || role === "sav") && (
         <div className="mt-4">
           {!collapsed && <div className="px-2 pb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Raccourcis</div>}
           <NavLink item={NEW_RETURN} collapsed={collapsed} />

@@ -1,10 +1,11 @@
-export type Role = "owner" | "ops" | "logistics" | "sav";
+export type Role = "owner" | "sav" | "logistics";
 
 export type Channel = "shopify" | "galaxus_dd" | "galaxus_wh" | "decathlon";
 
 /** Single per-line state, computed by one function for every channel (spec §0.4). */
 export type LineState =
   | "to_buy"
+  | "incoming"
   | "bought"
   | "in_transit"
   | "received"
@@ -24,7 +25,9 @@ export type TaskType =
   | "delayed"
   | "return"
   | "label_failed"
-  | "link_accounting";
+  | "link_accounting"
+  | "galaxus_inquiry"
+  | "cancel_request";
 
 export type Severity = "urgent" | "normal" | "low";
 
@@ -114,4 +117,55 @@ export type ReturnCase = {
   createdAt: string;
   tracking: string | null;
   createdBy: string;
+};
+
+export type SupplierOrderState = "draft" | "ordered" | "paid" | "shipped" | "partial" | "received";
+
+export type SupplierOrderLine = {
+  product: Product;
+  ordered: number;
+  received: number;
+  /** Units already promised to customer orders (pre-sold). */
+  allocated: number;
+};
+
+export type SupplierOrder = {
+  id: string;
+  ref: string;
+  supplier: string;
+  state: SupplierOrderState;
+  orderedAt: string;
+  eta: string | null;
+  tracking: string | null;
+  paid: number;
+  lines: SupplierOrderLine[];
+  /** Customer orders waiting on this supplier order, oldest first. */
+  waitingOrders: { orderId: string; orderRef: string; product: string; size: string; promisedAt: string }[];
+  note?: string;
+};
+
+export type CancelRequestState = "new" | "pinged" | "confirmed" | "done" | "refused";
+
+export type CancelRequest = {
+  id: string;
+  from: "Partenaire" | "Client" | "Galaxus";
+  via: string;
+  orderId: string;
+  orderRef: string;
+  channel: Channel;
+  product: Product;
+  reason: string;
+  state: CancelRequestState;
+  createdAt: string;
+  lastPingAt: string | null;
+};
+
+export type AutoEvent = {
+  id: string;
+  at: string;
+  kind: "buy" | "tracking" | "mail" | "closed" | "link";
+  title: string;
+  detail: string;
+  orderId: string;
+  orderRef: string;
 };

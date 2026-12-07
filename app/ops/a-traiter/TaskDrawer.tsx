@@ -44,7 +44,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { DescriptionList, Timeline } from "@/components/ops/patterns";
 import { ageLabel, chf, dateTimeLabel, marginPct } from "../_lib/format";
 import { CURRENT_USER, ORDERS, TEAM } from "../_lib/mock";
-import { CHANNEL, RESOLUTION_CODES, SEVERITY } from "../_lib/vocabulary";
+import { CHANNEL, RESOLUTION_CODES, ROLE, SEVERITY } from "../_lib/vocabulary";
 import type { Task } from "../_lib/types";
 import { ProductCell, TaskTypeBadge } from "../_components/parts";
 import { useOps } from "../_components/store";
@@ -246,7 +246,7 @@ export function TaskDrawer({ task, onClose }: { task: Task | null; onClose: () =
                       <span className="text-muted-foreground">Non assignée</span>
                     ),
                   },
-                  { label: "Équipe", value: task.ownerRole === "sav" ? "SAV" : task.ownerRole === "owner" ? "Théo" : "Opérations" },
+                  { label: "Équipe", value: task.ownerRole === "owner" ? "Théo" : ROLE[task.ownerRole].label },
                 ]}
               />
 

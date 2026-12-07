@@ -234,12 +234,14 @@ export default function OrderPage() {
         crumbs={[{ label: "Commandes", href: "/ops/commandes" }, { label: order.ref }]}
         actions={
           <>
-            <Button variant="secondary" size="sm" asChild>
-              <Link href={`/ops/retours/nouveau?commande=${order.id}`}>
-                <Undo2 />
-                Créer un retour
-              </Link>
-            </Button>
+            {!order.channel.startsWith("galaxus") && (
+              <Button variant="secondary" size="sm" asChild>
+                <Link href={`/ops/retours/nouveau?commande=${order.id}`}>
+                  <Undo2 />
+                  Créer un retour
+                </Link>
+              </Button>
+            )}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="secondary" size="icon-sm" aria-label="Plus d'actions">
@@ -366,11 +368,17 @@ export default function OrderPage() {
                     <EmptyState
                       icon={Undo2}
                       title="Aucun retour"
-                      description="Un retour créé ici est lié à la paire : l'entrepôt le reconnaît au scan."
+                      description={
+                        order.channel.startsWith("galaxus")
+                          ? "Les retours Galaxus sont ouverts par Galaxus et apparaissent ici automatiquement."
+                          : "Un retour créé ici est lié à la paire : l'entrepôt le reconnaît au scan."
+                      }
                       action={
-                        <Button size="sm" asChild>
-                          <Link href={`/ops/retours/nouveau?commande=${order.id}`}>Créer un retour</Link>
-                        </Button>
+                        order.channel.startsWith("galaxus") ? undefined : (
+                          <Button size="sm" asChild>
+                            <Link href={`/ops/retours/nouveau?commande=${order.id}`}>Créer un retour</Link>
+                          </Button>
+                        )
                       }
                     />
                   </Card>

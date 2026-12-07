@@ -31,6 +31,7 @@ import { ChannelTag, LineStateBadge, PageBody, ProductCell, TopBar } from "../..
 import { useOps } from "../../_components/store";
 
 const STEPS = ["Commande", "Articles", "Étiquette", "Confirmer"];
+const isGalaxus = (o: Order) => o.channel.startsWith("galaxus");
 const REASONS = ["Taille trop petite", "Taille trop grande", "Ne correspond pas à la photo", "Défaut", "Rétractation", "Autre"];
 
 function StepNav({ step }: { step: number }) {
@@ -59,7 +60,8 @@ function StepNav({ step }: { step: number }) {
 function NewReturn() {
   const params = useSearchParams();
   const { addReturn, returns } = useOps();
-  const preselected = ORDERS.find((o) => o.id === params.get("commande")) ?? null;
+  const found = ORDERS.find((o) => o.id === params.get("commande")) ?? null;
+  const preselected = found && !isGalaxus(found) ? found : null;
 
   const [step, setStep] = React.useState(preselected ? 1 : 0);
   const [query, setQuery] = React.useState("");
@@ -183,12 +185,14 @@ function NewReturn() {
                   <button
                     key={o.id}
                     type="button"
+                    disabled={isGalaxus(o)}
+                    title={isGalaxus(o) ? "Les retours Galaxus sont ouverts par Galaxus : ils apparaissent tout seuls dans Retours." : undefined}
                     onClick={() => {
                       setOrder(o);
                       setLineIds(o.lines.length === 1 ? [o.lines[0].id] : []);
                     }}
                     className={cn(
-                      "flex w-full items-center gap-3 rounded-lg border p-3 text-left transition-colors hover:bg-accent/50",
+                      "flex w-full items-center gap-3 rounded-lg border p-3 text-left transition-colors hover:bg-accent/50 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent",
                       order?.id === o.id && "border-primary bg-primary/5",
                     )}
                   >
@@ -196,6 +200,7 @@ function NewReturn() {
                       <div className="flex items-center gap-2">
                         <span className="font-medium tabular-nums">{o.ref}</span>
                         <ChannelTag channel={o.channel} />
+                        {isGalaxus(o) && <span className="text-xs text-muted-foreground">· retour ouvert par Galaxus</span>}
                       </div>
                       <div className="truncate text-sm text-muted-foreground">
                         {o.customer.name} · {o.lines.map((l) => `${l.product.name} ${l.product.size}`).join(", ")}

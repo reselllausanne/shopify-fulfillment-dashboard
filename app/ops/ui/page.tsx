@@ -191,7 +191,7 @@ export default function DesignSystemPage() {
                 { label: "Prix de vente", value: "CHF 189.00" },
                 { label: "N° d'achat", value: "75330021-75230010", mono: true },
                 { label: "Marge", value: <span className="font-medium text-success">23 %</span> },
-                { label: "Responsable", value: "Nora" },
+                { label: "Responsable", value: "Inès" },
               ]}
             />
           </Block>

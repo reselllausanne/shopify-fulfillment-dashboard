@@ -4,6 +4,7 @@ import type { LineState, Order } from "./types";
 const PRIORITY: LineState[] = [
   "blocked",
   "to_buy",
+  "incoming",
   "bought",
   "in_transit",
   "received",
@@ -28,6 +29,7 @@ export function stepOf(state: LineState): { current: number; failedAt?: number }
       return { current: 1, failedAt: 1 };
     case "to_buy":
       return { current: 1 };
+    case "incoming":
     case "bought":
       return { current: 2 };
     case "in_transit":

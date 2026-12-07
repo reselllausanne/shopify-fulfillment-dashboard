@@ -6,7 +6,12 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type { ColumnDef } from "@tanstack/react-table";
 import {
   AlarmClock,
+  Bot,
   CheckCircle2,
+  Link2,
+  Mail,
+  RefreshCw,
+  ShoppingCart,
   ExternalLink,
   Flag,
   MoreHorizontal,
@@ -31,26 +36,64 @@ import { Input } from "@/components/ui/input";
 import { Avatar, Segmented, Tabs, TabsList, TabsTrigger, Tooltip } from "@/components/ui/misc";
 import { DataTable, FacetFilter, ResetFilters, SortHeader, inList, selectionColumn } from "@/components/ops/data-table";
 import { EmptyState, KpiCard } from "@/components/ops/patterns";
-import { ageLabel } from "../_lib/format";
-import { CURRENT_USER, TEAM } from "../_lib/mock";
+import { Card } from "@/components/ui/card";
+import { ageLabel, dateTimeLabel } from "../_lib/format";
+import { AUTO_EVENTS, CURRENT_USER, TEAM } from "../_lib/mock";
 import { CHANNEL, ROLE, SEVERITY, TASK_TYPE } from "../_lib/vocabulary";
-import type { Channel, Task, TaskType } from "../_lib/types";
+import type { Channel, Role, Task, TaskType } from "../_lib/types";
 import { ChannelTag, PageBody, PageTitle, ProductCell, TaskTypeBadge, TopBar } from "../_components/parts";
 import { isActionable, tasksForRole, useOps } from "../_components/store";
 import { SNOOZE_PRESETS, TaskDrawer, useTaskActions } from "./TaskDrawer";
 
-type View = "all" | "mine" | "urgent" | "achats" | "logistique" | "retours" | "sav" | "compta";
+type View = "all" | "mine" | "urgent" | "sav" | "logistique" | "compta" | "auto";
 
-const VIEWS: { value: View; label: string; match: (t: Task) => boolean }[] = [
-  { value: "all", label: "Toutes", match: (t) => t.type !== "link_accounting" },
-  { value: "mine", label: "Pour moi", match: (t) => t.assignee === CURRENT_USER.name || t.ownerRole === "owner" },
-  { value: "urgent", label: "Urgentes", match: (t) => t.severity === "urgent" },
-  { value: "achats", label: "Achats", match: (t) => TASK_TYPE[t.type].group === "achats" },
-  { value: "logistique", label: "Logistique", match: (t) => TASK_TYPE[t.type].group === "logistique" },
-  { value: "retours", label: "Retours", match: (t) => TASK_TYPE[t.type].group === "retours" },
-  { value: "sav", label: "SAV", match: (t) => TASK_TYPE[t.type].group === "sav" },
-  { value: "compta", label: "Rattachement", match: (t) => TASK_TYPE[t.type].group === "compta" },
+const VIEWS: { value: View; label: string; match: (t: Task) => boolean; roles: Role[] }[] = [
+  { value: "all", label: "Toutes", match: (t) => t.type !== "link_accounting", roles: ["owner", "sav", "logistics"] },
+  { value: "mine", label: "Pour moi", match: (t) => t.assignee === CURRENT_USER.name || t.ownerRole === "owner", roles: ["owner", "sav", "logistics"] },
+  { value: "urgent", label: "Urgentes", match: (t) => t.severity === "urgent", roles: ["owner", "sav", "logistics"] },
+  { value: "sav", label: "SAV", match: (t) => TASK_TYPE[t.type].group === "sav", roles: ["owner"] },
+  {
+    value: "logistique",
+    label: "Logistique",
+    match: (t) => TASK_TYPE[t.type].group === "logistique" || TASK_TYPE[t.type].group === "retours",
+    roles: ["owner"],
+  },
+  { value: "compta", label: "Non liées", match: (t) => TASK_TYPE[t.type].group === "compta", roles: ["owner", "sav"] },
 ];
+
+const AUTO_ICON = { buy: ShoppingCart, tracking: RefreshCw, mail: Mail, closed: CheckCircle2, link: Link2 } as const;
+
+function AutoLog() {
+  return (
+    <Card>
+      <div className="flex items-center gap-2 border-b px-4 py-3 text-sm">
+        <Bot className="size-4 text-muted-foreground" />
+        <span className="font-medium">Réglé par le système, sans intervention</span>
+        <span className="text-muted-foreground">· pour vérifier, rien à faire</span>
+      </div>
+      <ul className="divide-y">
+        {AUTO_EVENTS.map((e) => {
+          const Icon = AUTO_ICON[e.kind];
+          return (
+            <li key={e.id} className="flex items-start gap-3 px-4 py-3">
+              <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full border bg-muted">
+                <Icon className="size-3.5 text-muted-foreground" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-medium">{e.title}</div>
+                <div className="text-sm text-muted-foreground">{e.detail}</div>
+              </div>
+              <Link href={`/ops/commandes/${e.orderId}`} className="shrink-0 text-sm font-medium tabular-nums hover:underline">
+                {e.orderRef}
+              </Link>
+              <span className="w-24 shrink-0 text-right text-xs tabular-nums text-muted-foreground">{dateTimeLabel(e.at)}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </Card>
+  );
+}
 
 function RowMenu({ task, onOpen }: { task: Task; onOpen: () => void }) {
   const { assign, snooze, escalate, resolve } = useTaskActions();
@@ -113,7 +156,8 @@ function InboxPage() {
   const openId = params.get("t");
   const queue = tasksForRole(tasks, role).filter((t) => t.status !== "snoozed");
   const openTask = tasks.find((t) => t.id === openId) ?? null;
-  const viewDef = VIEWS.find((v) => v.value === view)!;
+  const views = VIEWS.filter((v) => v.roles.includes(role));
+  const viewDef = views.find((v) => v.value === view) ?? views[0];
   const visible = queue.filter(viewDef.match);
 
   const setOpen = React.useCallback(
@@ -267,7 +311,7 @@ function InboxPage() {
       <PageBody>
         <PageTitle
           title="À traiter"
-          description="Tout ce qui demande une décision humaine. Le reste est automatique : si la file est vide, il n'y a rien à faire."
+          description="Uniquement ce qui demande une décision humaine. Achats, relances de suivi et mails de retard sont faits par le système : si la file est vide, il n'y a rien à faire."
         />
 
         <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -287,12 +331,19 @@ function InboxPage() {
             onClick={() => setView("urgent")}
           />
           <KpiCard label="Hors délai" value={overdue} tone={overdue ? "warning" : "neutral"} hint="âge > délai visé" />
-          <KpiCard label="Résolues aujourd'hui" value={resolvedToday} tone="success" hint="dont 4 automatiquement" />
+          <KpiCard
+            label="Réglées aujourd'hui"
+            value={resolvedToday + AUTO_EVENTS.length}
+            tone="success"
+            hint={`dont ${AUTO_EVENTS.length} par le système`}
+            active={view === "auto"}
+            onClick={() => setView("auto")}
+          />
         </div>
 
         <Tabs value={view} onValueChange={(v) => setView(v as View)} className="mb-4">
           <TabsList className="overflow-x-auto">
-            {VIEWS.map((v) => {
+            {views.map((v) => {
               const count = queue.filter(v.match).length;
               return (
                 <TabsTrigger key={v.value} value={v.value}>
@@ -301,9 +352,17 @@ function InboxPage() {
                 </TabsTrigger>
               );
             })}
+            <TabsTrigger value="auto" className="ml-auto">
+              <Bot className="size-3.5" />
+              Fait automatiquement
+              <span className="rounded bg-muted px-1 text-[11px] tabular-nums text-muted-foreground">{AUTO_EVENTS.length}</span>
+            </TabsTrigger>
           </TabsList>
         </Tabs>
 
+        {view === "auto" ? (
+          <AutoLog />
+        ) : (
         <DataTable
           data={visible}
           columns={columns}
@@ -392,6 +451,7 @@ function InboxPage() {
             />
           }
         />
+        )}
       </PageBody>
 
       <TaskDrawer task={openTask} onClose={() => setOpen(null)} />

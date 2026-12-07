@@ -3,6 +3,8 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { Toaster } from "sonner";
+import { PauseCircle } from "lucide-react";
+import { BUYER_STATUS } from "../_lib/mock";
 import { cn } from "@/lib/cn";
 import { useTheme } from "@/app/components/ThemeProvider";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/dialog";
@@ -16,6 +18,7 @@ const GO_SHORTCUTS: Record<string, string> = {
   c: "/ops/commandes",
   r: "/ops/retours",
   l: "/ops/logistique",
+  a: "/ops/arrivages",
 };
 
 function isTyping(target: EventTarget | null) {
@@ -88,7 +91,18 @@ function ShellFrame({ children }: { children: React.ReactNode }) {
         </SheetContent>
       </Sheet>
 
-      <main className="flex min-w-0 flex-1 flex-col">{children}</main>
+      <main className="flex min-w-0 flex-1 flex-col">
+        {BUYER_STATUS.paused && (
+          <div className="flex items-center gap-2 border-b border-warning/30 bg-warning/10 px-4 py-2 text-sm lg:px-6">
+            <PauseCircle className="size-4 shrink-0 text-warning" />
+            <span className="font-medium">Achats automatiques en pause</span>
+            <span className="text-muted-foreground">
+              · {BUYER_STATUS.reason}. Ce qui n'est pas acheté attend la reprise, inutile de le signaler.
+            </span>
+          </div>
+        )}
+        {children}
+      </main>
 
       <CommandPalette />
       <Toaster theme={theme} position="bottom-right" closeButton toastOptions={{ className: "text-sm" }} />
