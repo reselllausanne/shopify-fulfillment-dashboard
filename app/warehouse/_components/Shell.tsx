@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Overview } from "@/lib/warehouse/overview";
 import type { ScanResolution } from "@/lib/warehouse/units";
 import { errorMessage, isWhError, whGet } from "../_lib/api";
+import { Face } from "./face";
 import { useWarehouse } from "../_lib/context";
 import { useLoad, useOnline, useStockChanged } from "../_lib/hooks";
 import PrintAgent from "./PrintAgent";
@@ -247,9 +248,11 @@ export default function Shell({ children }: { children: ReactNode }) {
             )}
             title={wh.operator ? "Changer d'opérateur" : "S'identifier"}
           >
-            <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8">
-              <path strokeLinecap="round" d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-7 8a7 7 0 0 1 14 0" />
-            </svg>
+            {wh.operator ? <Face name={wh.operator.name} size="sm" /> : (
+              <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8">
+                <path strokeLinecap="round" d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-7 8a7 7 0 0 1 14 0" />
+              </svg>
+            )}
             {wh.operator ? wh.operator.name : wh.operators.length > 0 ? "S'identifier" : "Aucun opérateur"}
           </button>
           {wh.operator ? (

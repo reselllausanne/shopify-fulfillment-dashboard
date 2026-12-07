@@ -31,6 +31,8 @@ export async function submitLpJob(options: {
   printCommand?: string;
   /** Pass false for label printers where lp must not stretch to page. Default: true. */
   fitToPage?: boolean;
+  /** Extra CUPS options, e.g. `{ zePrintRate: "8" }` on the Inateck. */
+  extraOptions?: Record<string, string>;
 }): Promise<LpJobResult> {
   const printerName = String(options.printerName ?? "").trim();
   if (!printerName) {
@@ -61,6 +63,9 @@ export async function submitLpJob(options: {
   }
   if (Number.isFinite(offsetY) && offsetY !== 0) {
     args.push("-o", `page-top=${offsetY}`);
+  }
+  for (const [key, value] of Object.entries(options.extraOptions ?? {})) {
+    if (/^[A-Za-z0-9_-]+$/.test(key) && /^[A-Za-z0-9._-]+$/.test(value)) args.push("-o", `${key}=${value}`);
   }
   args.push(options.filePath);
 

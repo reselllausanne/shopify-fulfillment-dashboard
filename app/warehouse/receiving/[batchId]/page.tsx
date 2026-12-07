@@ -3,11 +3,11 @@
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useState } from "react";
-import type { BatchDetail, BatchRow } from "@/lib/warehouse/batches";
+import type { BatchDetail, BatchPairRow, BatchRow } from "@/lib/warehouse/batches";
 import type { ExceptionRow } from "@/lib/warehouse/exceptions";
-import { errorMessage, isWhError, whGet, whPost } from "../../_lib/api";
+import { errorMessage, isWhError, newOpKey, whGet, whPost } from "../../_lib/api";
 import { useWarehouse } from "../../_lib/context";
-import { BATCH_FLOW_LABELS, BATCH_KIND_LABELS, BATCH_STATUS, exceptionLabel, fmtAge, fmtDateTime, ownerLabel } from "../../_lib/format";
+import { BATCH_FLOW_LABELS, BATCH_KIND_LABELS, BATCH_STATUS, PRESENCE, exceptionLabel, fmtAge, fmtDateTime, itemTitle, ownerLabel } from "../../_lib/format";
 import { useLoad } from "../../_lib/hooks";
 import BatchScanFlow from "../../_components/BatchScanFlow";
 import CsvImport from "../../_components/CsvImport";
@@ -111,6 +111,60 @@ function CloseSummary({ summary }: { summary: Record<string, unknown> }) {
   );
 }
 
+function BatchPairs({ live, pairs, readOnly, onChanged }: { live: boolean; pairs: BatchPairRow[]; readOnly: boolean; onChanged: () => void }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const remove = async (id: string) => {
+    setBusy(id);
+    setError(null);
+    try {
+      await whPost(`units/${id}/void-scan`, { opKey: newOpKey("void"), reason: "Retirée du lot avant clôture" });
+      onChanged();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <Card title="Paires identifiées" subtitle={live ? "Tant que le lot n'est pas clos, une paire scannée en trop se retire d'ici." : "Lot figé : la liste est en lecture seule."} flush>
+      {error ? <Notice tone="red" className="m-3">{error}</Notice> : null}
+      {pairs.filter((p) => !p.voided).length === 0 ? (
+        <EmptyState title="Aucune paire identifiée dans ce lot" />
+      ) : (
+        <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+          {pairs.filter((p) => !p.voided).map((p) => {
+            const presence = PRESENCE[p.presence] ?? { label: p.presence, tone: "slate" as const };
+            const removable = live && !p.voided && p.presence !== "IN_TRANSIT" && (p.outReason == null || p.outReason === "OTHER");
+            return (
+              <li key={p.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Link href={`/warehouse/stock/${p.id}`} className="font-mono text-sm font-semibold text-[#0A7A2C] hover:underline dark:text-emerald-400">
+                      {p.shortRef}
+                    </Link>
+                    <span className="text-sm text-slate-800 dark:text-slate-100">{itemTitle(p.itemBrand, p.itemName)}</span>
+                    <span className="text-sm text-slate-500">{p.itemSizeLabel ?? "—"}</span>
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-2">
+                    {p.voided ? <Chip>Retirée du lot</Chip> : <Chip tone={presence.tone}>{presence.label}</Chip>}
+                    <span className="font-mono text-xs text-slate-500">{p.locationShortCode ?? (p.presence === "OUT" ? "sans emplacement" : "—")}</span>
+                  </div>
+                </div>
+                {removable ? (
+                  <Btn size="sm" variant="danger" busy={busy === p.id} disabled={readOnly} onClick={() => void remove(p.id)}>
+                    Retirer du lot
+                  </Btn>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
 export default function BatchPage() {
   const params = useParams<{ batchId: string }>();
   const batchId = params.batchId;
@@ -120,11 +174,31 @@ export default function BatchPage() {
   const [closing, setClosing] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
+  const [reprintId, setReprintId] = useState<string | null>(null);
+  const [reprintNote, setReprintNote] = useState<string | null>(null);
 
   const detail = useLoad<BatchDetail>(() => whGet<BatchDetail>(`batches/${batchId}`), [batchId], { intervalMs: 45_000 });
   const exceptions = useLoad<{ items: ExceptionRow[] }>(() => whGet(`exceptions`, { batchId, status: "OPEN", limit: 100 }), [batchId, detail.data?.totals.openExceptions], {
     enabled: Boolean(detail.data),
   });
+
+  const reprintLevel = async (sessionId: string, code: string) => {
+    setReprintId(sessionId);
+    setReprintNote(null);
+    setActionError(null);
+    try {
+      const r = await whPost<{ queued: number; skipped: number }>(`sessions/${sessionId}/reprint-labels`, { opKey: newOpKey("rp") });
+      setReprintNote(
+        r.queued > 0
+          ? `${code} : ${r.queued} étiquette${r.queued > 1 ? "s" : ""} en impression, dans l'ordre des scans. Colle-les par-dessus, dans le même ordre.`
+          : `${code} : aucune étiquette envoyée${r.skipped ? " (pas d'imprimante sur ce poste)" : ""}.`
+      );
+    } catch (err) {
+      setActionError(errorMessage(err));
+    } finally {
+      setReprintId(null);
+    }
+  };
 
   const setStatus = async (action: "PAUSE" | "RESUME" | "CANCEL") => {
     if (action === "CANCEL" && !window.confirm("Annuler ce lot vide ?")) return;
@@ -182,7 +256,7 @@ export default function BatchPage() {
             </Link>
           ) : null}
           <Link
-            href={`/warehouse/stock?batchId=${batch.id}`}
+            href={`/warehouse/stock?batchId=${batch.id}&tab=all`}
             className="inline-flex min-h-[44px] items-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
           >
             Voir les paires
@@ -211,6 +285,7 @@ export default function BatchPage() {
       </div>
 
       {actionError ? <Notice tone="red">{actionError}</Notice> : null}
+      {reprintNote ? <Notice tone="green">{reprintNote}</Notice> : null}
       <ErrorNote error={detail.error} onRetry={() => void detail.reload()} />
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-8">
@@ -223,6 +298,8 @@ export default function BatchPage() {
         <KpiTile label="Étiquettes vérifiées" value={totals.labelsVerified} sub={`sur ${totals.identified}`} />
         <KpiTile label="Écarts ouverts" value={totals.openExceptions} tone={totals.openExceptions > 0 ? "amber" : undefined} />
       </div>
+
+      <BatchPairs live={live} pairs={detail.data.pairs ?? []} readOnly={readOnly} onChanged={() => void detail.reload()} />
 
       {pace && pace.pairs > 0 ? (
         <p className="text-sm text-slate-500 dark:text-slate-400">
@@ -237,9 +314,14 @@ export default function BatchPage() {
         <BatchScanFlow detail={detail.data} onChanged={() => void detail.reload()} />
       ) : batch.status === "PAUSED" ? (
         <Notice tone="amber">Lot en pause : rien ne peut être scanné tant qu'il n'est pas repris.</Notice>
-      ) : batch.closeSummary && typeof batch.closeSummary === "object" ? (
-        <CloseSummary summary={batch.closeSummary as Record<string, unknown>} />
-      ) : null}
+      ) : (
+        <>
+          <Notice tone="amber">
+            Ce lot est dans l'historique ({st.label.toLowerCase()}). Aucune paire ne peut y être ajoutée ni rescannée. Un nouveau restock se fait dans un lot neuf.
+          </Notice>
+          {batch.closeSummary && typeof batch.closeSummary === "object" ? <CloseSummary summary={batch.closeSummary as Record<string, unknown>} /> : null}
+        </>
+      )}
 
       <Card flush>
         <div className="px-2">
@@ -314,6 +396,7 @@ export default function BatchPage() {
                     <Th>État</Th>
                     <Th>Ouvert</Th>
                     <Th>Clos</Th>
+                    <Th />
                   </tr>
                 </thead>
                 <tbody>
@@ -326,6 +409,11 @@ export default function BatchPage() {
                       <Td>{s.status === "OPEN" ? <Chip tone="amber">En cours</Chip> : <Chip tone="green">Terminé</Chip>}</Td>
                       <Td className="whitespace-nowrap text-xs text-slate-500">{fmtDateTime(s.openedAt)}</Td>
                       <Td className="whitespace-nowrap text-xs text-slate-500">{fmtDateTime(s.closedAt)}</Td>
+                      <Td className="text-right">
+                        <Btn size="sm" busy={reprintId === s.id} disabled={readOnly || Boolean(reprintId)} onClick={() => void reprintLevel(s.id, s.locationShortCode)} title="Même QR, ordre des scans. À coller par-dessus.">
+                          Réimprimer
+                        </Btn>
+                      </Td>
                     </tr>
                   ))}
                 </tbody>

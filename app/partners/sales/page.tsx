@@ -6,15 +6,22 @@ import { EmptyState } from "../_components/EmptyState";
 import { BoxIcon, ReceiptIcon, WalletIcon } from "../_components/icons";
 import { KpiTile } from "../_components/KpiTile";
 import { PageHeader } from "../_components/PageHeader";
+import { StatusChip } from "../_components/StatusChip";
 import { StockModuleGate } from "../_components/StockModuleGate";
 import { TEXT_MUTED, cx } from "../_components/ui";
+import { errorMessage, partnerApi } from "../_lib/api";
+import { formatDate, pairs, productTitle } from "../_lib/format";
+import { useApi } from "../_lib/useApi";
 
-const NO_PAYOUT_REASON = "Les versements seront affichés ici dès qu'une vente de votre stock en dépôt sera enregistrée.";
+const NO_PAYOUT_REASON = "Les montants des versements ne sont pas encore calculés ici.";
 
-// No sale and no payout exists for stock in deposit at this stage: the tiles never show an amount.
+// No payout is computed for stock in deposit at this stage: the tiles never show an amount.
 const WALLET_TILES = ["Solde", "Disponible", "En attente"];
 
 function SalesScreen() {
+  const sales = useApi(() => partnerApi.sales(), []);
+  const items = sales.data?.items ?? [];
+
   return (
     <div className="space-y-5">
       <PageHeader title="Ventes et versements" description="Les ventes de votre stock en dépôt et ce qui vous est versé." />
@@ -31,17 +38,48 @@ function SalesScreen() {
       </section>
 
       <Card as="section" aria-label="Ventes de votre stock en dépôt">
-        <EmptyState
-          icon={<WalletIcon size={22} />}
-          title="Aucune vente de votre stock en dépôt pour l'instant"
-          action={
-            <ButtonLink href="/partners/stock" icon={<BoxIcon size={17} />}>
-              Voir mon stock
-            </ButtonLink>
-          }
-        >
-          Vos paires en dépôt ne sont publiées sur aucun canal de vente à ce stade. Chaque vente apparaîtra ici, avec son prix public et le net pour vous.
-        </EmptyState>
+        {sales.error ? (
+          <p role="alert" className="text-sm">
+            {errorMessage(sales.error)}
+          </p>
+        ) : !sales.data ? (
+          <p className={cx("text-sm", TEXT_MUTED)}>Chargement…</p>
+        ) : items.length === 0 ? (
+          <EmptyState
+            icon={<WalletIcon size={22} />}
+            title="Aucune vente de votre stock en dépôt pour l'instant"
+            action={
+              <ButtonLink href="/partners/stock" icon={<BoxIcon size={17} />}>
+                Voir mon stock
+              </ButtonLink>
+            }
+          >
+            Chaque vente apparaîtra ici.
+          </EmptyState>
+        ) : (
+          <>
+            <p className="text-sm font-medium">{pairs(items.length)} vendue{items.length > 1 ? "s" : ""}</p>
+            <ul className="mt-2 divide-y divide-slate-200 dark:divide-slate-800">
+              {items.map((sale) => (
+                <li key={sale.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium">{productTitle(sale.itemBrand, sale.itemName)}</p>
+                    <p className={cx("text-xs", TEXT_MUTED)}>
+                      {[
+                        sale.itemSizeLabel ? `Pointure ${sale.itemSizeLabel}` : null,
+                        sale.shortRef,
+                        sale.channel ? `${sale.channel}, commande du ${sale.orderDate}` : `Sortie le ${formatDate(sale.soldAt)}`,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                  </div>
+                  <StatusChip status="SOLD" />
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
       </Card>
 
       <Card as="section" aria-labelledby="sales-dropshipping">

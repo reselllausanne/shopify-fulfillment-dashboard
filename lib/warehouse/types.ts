@@ -82,6 +82,7 @@ export type MovementType =
   | "ALLOCATE"
   | "RELEASE"
   | "OUT"
+  | "VOID_SCAN"
   | "CORRECTION"
   | "RECOVERED";
 
@@ -169,6 +170,8 @@ export type UnitSummary = {
   boxCondition: BoxCondition;
   /** Box format used to pick a compatible level (STANDARD, LARGE, …). */
   boxProfile: string;
+  /** W-54: family of the item (manual correction, else read from brand / name). */
+  productFamily: string;
   outReason: UnitOutReason | null;
   labelPrintCount: number;
   labelVerifiedAt: string | null;
@@ -192,6 +195,8 @@ export type LocationSummary = {
   walkSequence: number;
   capacity: number | null;
   sizeProfile: string;
+  /** W-54: product family the level is dedicated to. */
+  productFamily: string;
   status: LocationStatus;
   statusReason: string | null;
   /** W-49: marked full by hand; cleared automatically when a pair leaves the level. */

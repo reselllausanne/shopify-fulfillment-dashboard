@@ -11,6 +11,8 @@ import {
   isSiteCode,
 } from "./codes";
 import { BOX_PROFILE_LABEL, parseProfile } from "./boxProfiles";
+import { releaseWrongFamilyReservationsTx } from "./familyFilter";
+import { FAMILY_LABEL, isProductFamily, type ProductFamily } from "./productFamily";
 import { withTx, type WarehouseConn, type WarehouseDb, type WarehouseTx } from "./db";
 import { WarehouseError, conflict, invalid, isUniqueViolation, notFound } from "./errors";
 import { assertWritesEnabled } from "./operations";
@@ -93,7 +95,7 @@ type LocationDbRow = Omit<LocationSummary, "freeCount" | "fullSetAt"> & { fullSe
 
 const LOCATION_COLUMNS = Prisma.sql`
   l."id", l."siteId", s."code" AS "siteCode", l."code", l."shortCode", l."kind", l."holdsUnits",
-  l."sector", l."rowNo", l."rackNo", l."levelNo", l."walkSequence", l."capacity", l."sizeProfile",
+  l."sector", l."rowNo", l."rackNo", l."levelNo", l."walkSequence", l."capacity", l."sizeProfile", l."productFamily",
   l."status", l."statusReason", l."manuallyFull", l."fullSetAt", l."fullReason", l."occupiedCount", l."reservedCount"`;
 
 export function toLocationSummary(row: LocationDbRow): LocationSummary {
@@ -146,6 +148,7 @@ type NewLocation = {
   walkSequence?: number;
   capacity?: number | null;
   sizeProfile?: string;
+  productFamily?: string;
 };
 
 /** W-50: format a level accepts: STANDARD | LARGE | SMALL | OTHER | ANY. Empty = STANDARD; anything else is refused. */
@@ -157,6 +160,14 @@ export function normalizeLevelProfile(value: string | null | undefined): string 
   return p;
 }
 
+/** W-54: family a level is dedicated to. Empty = SHOES (general); anything else is refused. */
+export function normalizeFamily(value: string | null | undefined): ProductFamily {
+  const raw = String(value ?? "").trim().toUpperCase();
+  if (!raw) return "SHOES";
+  if (!isProductFamily(raw)) throw invalid(`Type de rack : ${Object.values(FAMILY_LABEL).join(", ")}.`);
+  return raw;
+}
+
 /** Insert a location + its primary code. Returns null when the code already exists (idempotent generators). */
 async function insertLocationTx(tx: WarehouseTx, loc: NewLocation): Promise<string | null> {
   const id = randomUUID();
@@ -166,11 +177,11 @@ async function insertLocationTx(tx: WarehouseTx, loc: NewLocation): Promise<stri
   const inserted = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
     INSERT INTO "WarehouseLocation"
       ("id", "siteId", "parentId", "code", "shortCode", "kind", "holdsUnits", "sector", "rowNo", "rackNo", "levelNo",
-       "walkSequence", "capacity", "sizeProfile")
+       "walkSequence", "capacity", "sizeProfile", "productFamily")
     VALUES
       (${id}, ${loc.siteId}, ${loc.parentId}, ${loc.code}, ${loc.shortCode}, ${loc.kind},
        ${UNIT_HOLDING_KINDS.includes(loc.kind)}, ${loc.sector ?? null}, ${loc.rowNo ?? null}, ${loc.rackNo ?? null},
-       ${loc.levelNo ?? null}, ${loc.walkSequence ?? 0}, ${loc.capacity ?? null}, ${normalizeLevelProfile(loc.sizeProfile)})
+       ${loc.levelNo ?? null}, ${loc.walkSequence ?? 0}, ${loc.capacity ?? null}, ${normalizeLevelProfile(loc.sizeProfile)}, ${normalizeFamily(loc.productFamily)})
     ON CONFLICT ("code") DO NOTHING
     RETURNING "id"`);
   if (inserted.length === 0) return null;
@@ -203,6 +214,8 @@ export type GenerateRacksInput = {
   levelsPerRack: number;
   capacityPerLevel: number;
   sizeProfile?: string;
+  /** W-54: type of the racks created (existing levels keep theirs). */
+  productFamily?: string;
   /** Even rows walked in reverse rack order (aisle walked there and back). */
   serpentine?: boolean;
   /** 0-based order of this sector in the site walk. */
@@ -305,6 +318,7 @@ export async function generateRacks(
               levelNo,
               capacity: input.capacityPerLevel,
               sizeProfile: normalizeLevelProfile(input.sizeProfile),
+              productFamily: input.productFamily,
               walkSequence: computeWalkSequence({
                 sectorIndex: input.sectorIndex ?? 0,
                 rowNo,
@@ -319,6 +333,7 @@ export async function generateRacks(
           }
         }
       }
+      if (levelCodes.length) await releaseWrongFamilyReservationsTx(tx, site.id);
       // A retired code is never recreated: say so, instead of silently skipping it like an existing one.
       const retired = await tx.$queryRaw<{ n: number }[]>(Prisma.sql`
         SELECT count(*)::int AS n FROM "WarehouseLocation"
@@ -466,6 +481,23 @@ export async function setLevelsProfile(db: WarehouseDb, input: { ids: string[]; 
       UPDATE "WarehouseLocation" SET "sizeProfile" = ${profile}, "updatedAt" = now()
       WHERE "id" IN (${Prisma.join(ids)}) AND "kind" = 'LEVEL' AND "status" <> 'RETIRED'`);
     return { updated: Number(n), releasedReservations: 0 };
+  });
+}
+
+/** W-54: dedicate levels to a product family. Pairs already there stay; reservations that no longer fit go back to the queue. */
+export async function setLevelsFamily(db: WarehouseDb, input: { ids: string[]; productFamily: string }): Promise<{ updated: number; releasedReservations: number }> {
+  assertWritesEnabled();
+  const ids = [...new Set((input.ids ?? []).map(String))];
+  if (ids.length === 0) throw invalid("Aucun niveau choisi.");
+  if (ids.length > 500) throw invalid("500 niveaux au plus par action.");
+  const family = normalizeFamily(input.productFamily);
+  return withTx(db, async (tx) => {
+    const rows = await tx.$queryRaw<{ siteId: string }[]>(Prisma.sql`
+      UPDATE "WarehouseLocation" SET "productFamily" = ${family}, "updatedAt" = now()
+      WHERE "id" IN (${Prisma.join(ids)}) AND "kind" = 'LEVEL' AND "status" <> 'RETIRED' RETURNING "siteId"`);
+    let released = 0;
+    for (const siteId of new Set(rows.map((r) => r.siteId))) released += await releaseWrongFamilyReservationsTx(tx, siteId);
+    return { updated: rows.length, releasedReservations: released };
   });
 }
 
@@ -632,6 +664,65 @@ export async function retireLevels(
         WHERE "id" IN (${Prisma.join(liveIds)})`);
     }
     return { retired: liveIds.length, alreadyRetired: rows.length - liveIds.length, releasedReservations: released };
+  });
+}
+
+/**
+ * Delete a rack and its levels for good. Refused while anything still refers to them
+ * (a pair, a reservation, an open count, a putaway task): those stay in the history.
+ */
+export async function deleteEmptyRack(
+  db: WarehouseDb,
+  input: { siteId: string; sector: string; rowNo: number; rackNo: number }
+): Promise<{ deleted: number }> {
+  assertWritesEnabled();
+  const sector = String(input.sector ?? "").trim().toUpperCase();
+  const { rowNo, rackNo } = input;
+  if (!/^[A-Z0-9]{1,4}$/.test(sector) || !Number.isInteger(rowNo) || !Number.isInteger(rackNo)) {
+    throw invalid("Rack introuvable.");
+  }
+  return withTx(db, async (tx) => {
+    const rows = await tx.$queryRaw<{ id: string; code: string; kind: string; occupiedCount: number; reservedCount: number }[]>(Prisma.sql`
+      SELECT "id", "code", "kind", "occupiedCount", "reservedCount" FROM "WarehouseLocation"
+      WHERE "siteId" = ${input.siteId} AND "sector" = ${sector} AND "rowNo" = ${rowNo} AND "rackNo" = ${rackNo}
+      ORDER BY "id" FOR UPDATE`);
+    if (rows.length === 0) throw notFound("Rack");
+    const busy = rows.filter((r) => r.occupiedCount > 0 || r.reservedCount > 0);
+    if (busy.length > 0) {
+      throw conflict("LOCATION_NOT_USABLE", `Impossible : ${busy.map((r) => r.code).slice(0, 5).join(", ")} contient encore des paires.`);
+    }
+    const ids = rows.map((r) => r.id);
+    const used = await tx.$queryRaw<{ n: number }[]>(Prisma.sql`
+      SELECT count(*)::int AS n FROM (
+        SELECT 1 FROM "WarehouseUnit" WHERE "currentLocationId" IN (${Prisma.join(ids)})
+        UNION ALL SELECT 1 FROM "WarehouseCountSession" WHERE "locationId" IN (${Prisma.join(ids)})
+        UNION ALL SELECT 1 FROM "WarehousePutawayTask" WHERE "fromLocationId" IN (${Prisma.join(ids)}) OR "proposedLocationId" IN (${Prisma.join(ids)})
+      ) u`);
+    if (used[0].n > 0) throw conflict("LOCATION_NOT_USABLE", "Impossible : ce rack a déjà servi (paires, comptage ou rangement).");
+    // Issued location codes are normally permanent; an unused rack never had a label stuck on a box.
+    await tx.$executeRaw(Prisma.sql`ALTER TABLE "WarehouseLocationCode" DISABLE TRIGGER USER`);
+    try {
+      await tx.$executeRaw(Prisma.sql`DELETE FROM "WarehouseLocationCode" WHERE "locationId" IN (${Prisma.join(ids)})`);
+      await tx.$executeRaw(Prisma.sql`DELETE FROM "WarehouseLocation" WHERE "id" IN (${Prisma.join(ids)})`);
+    } finally {
+      await tx.$executeRaw(Prisma.sql`ALTER TABLE "WarehouseLocationCode" ENABLE TRIGGER USER`);
+    }
+    for (const kind of ["ROW", "SECTOR"] as const) {
+      const parents = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+        SELECT p."id" FROM "WarehouseLocation" p
+        WHERE p."siteId" = ${input.siteId} AND p."sector" = ${sector} AND p."kind" = ${kind}
+          AND NOT EXISTS (SELECT 1 FROM "WarehouseLocation" c WHERE c."parentId" = p."id")`);
+      for (const p of parents) {
+        await tx.$executeRaw(Prisma.sql`ALTER TABLE "WarehouseLocationCode" DISABLE TRIGGER USER`);
+        try {
+          await tx.$executeRaw(Prisma.sql`DELETE FROM "WarehouseLocationCode" WHERE "locationId" = ${p.id}`);
+          await tx.$executeRaw(Prisma.sql`DELETE FROM "WarehouseLocation" WHERE "id" = ${p.id}`);
+        } finally {
+          await tx.$executeRaw(Prisma.sql`ALTER TABLE "WarehouseLocationCode" ENABLE TRIGGER USER`);
+        }
+      }
+    }
+    return { deleted: ids.length };
   });
 }
 

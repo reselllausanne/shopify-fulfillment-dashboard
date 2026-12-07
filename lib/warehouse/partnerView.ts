@@ -23,6 +23,7 @@ export type PartnerUnitStatus =
   | "BLOCKED"
   | "IN_TRANSIT"
   | "CHECKING"
+  | "SOLD"
   | "OUT";
 
 const STATUS_LABELS: Record<PartnerUnitStatus, string> = {
@@ -32,12 +33,13 @@ const STATUS_LABELS: Record<PartnerUnitStatus, string> = {
   BLOCKED: "Bloquée — en vérification",
   IN_TRANSIT: "En transfert entre sites",
   CHECKING: "Localisation en vérification",
+  SOLD: "Vendue",
   OUT: "Sortie du stock",
 };
 
 /** One readable status from the independent internal states. "Publiée" does not exist in lot 1. */
-export function partnerUnitStatus(u: { presence: string; qcState: string; saleState: string }): PartnerUnitStatus {
-  if (u.presence === "OUT") return "OUT";
+export function partnerUnitStatus(u: { presence: string; qcState: string; saleState: string; outReason?: string | null }): PartnerUnitStatus {
+  if (u.presence === "OUT") return u.outReason === "SOLD" ? "SOLD" : "OUT";
   if (u.presence === "IN_TRANSIT" || u.presence === "THIRD_PARTY") return "IN_TRANSIT";
   if (u.presence === "MISSING") return "CHECKING";
   if (u.qcState === "QUARANTINE" || u.saleState === "BLOCKED") return "BLOCKED";
@@ -48,6 +50,7 @@ export function partnerUnitStatus(u: { presence: string; qcState: string; saleSt
 
 const STATUS_SQL = Prisma.sql`
   CASE
+    WHEN u."presence" = 'OUT' AND u."outReason" = 'SOLD' THEN 'SOLD'
     WHEN u."presence" = 'OUT' THEN 'OUT'
     WHEN u."presence" IN ('IN_TRANSIT', 'THIRD_PARTY') THEN 'IN_TRANSIT'
     WHEN u."presence" = 'MISSING' THEN 'CHECKING'
@@ -382,4 +385,40 @@ export async function exportPartnerStockCsv(
     out
   );
   return { csv, rows: out.length };
+}
+
+export type PartnerSaleRow = {
+  id: string;
+  shortRef: string;
+  itemName: string;
+  itemBrand: string | null;
+  itemSizeLabel: string | null;
+  itemImageUrl: string | null;
+  soldAt: string;
+  /** Sales channel, only when the exit was recorded with the standard sale wording. */
+  channel: string | null;
+  /** dd.mm.yyyy of the order, same condition. */
+  orderDate: string | null;
+};
+
+/** The only part of an exit reason a depositor may read: channel and order date, nothing free-form. */
+const SALE_REASON = /^Vente ([A-Za-z]{3,20}) du (\d{2}\.\d{2}\.\d{4})$/;
+
+/** Sold pairs of the depositor. No amount here: no payout is computed in lot 1. */
+export async function listPartnerSales(conn: WarehouseConn, partnerId: string): Promise<{ items: PartnerSaleRow[] }> {
+  const rows = await conn.$queryRaw<any[]>(Prisma.sql`
+    SELECT u."id", i."name" AS "itemName", i."brand" AS "itemBrand", i."sizeLabel" AS "itemSizeLabel",
+           i."imageUrl" AS "itemImageUrl", u."outAt",
+           (SELECT m."reason" FROM "WarehouseMovement" m WHERE m."unitId" = u."id" AND m."type" = 'OUT'
+             ORDER BY m."seq" DESC LIMIT 1) AS "reason"
+    FROM "WarehouseUnit" u
+    JOIN "WarehouseItem" i ON i."id" = u."itemId"
+    WHERE ${owned(partnerId)} AND u."presence" = 'OUT' AND u."outReason" = 'SOLD'
+    ORDER BY u."outAt" DESC, u."id" DESC LIMIT 200`);
+  return {
+    items: rows.map(({ reason, outAt, ...r }) => {
+      const sale = SALE_REASON.exec(String(reason ?? ""));
+      return { ...r, shortRef: unitShortRef(r.id), soldAt: new Date(outAt).toISOString(), channel: sale?.[1] ?? null, orderDate: sale?.[2] ?? null };
+    }),
+  };
 }

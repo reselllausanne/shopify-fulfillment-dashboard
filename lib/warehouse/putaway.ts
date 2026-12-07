@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { getPutawayBacklog, type PutawayBacklog } from "./boxRules";
+import { itemFamilyOnSite } from "./familyFilter";
+import { familyLabel } from "./productFamily";
 import { reservationTtlMinutes } from "./config";
 import { withTx, type WarehouseConn, type WarehouseDb, type WarehouseTx } from "./db";
 import { WarehouseError, conflict, invalid, notFound } from "./errors";
@@ -55,7 +57,7 @@ type Slot = { id: string; code: string; shortCode: string };
 /**
  * Atomically reserve one place on the first usable level in walk order (same variant first, so
  * identical models end up together). The box format is NOT a filter (W-53): any box fits any level, the
- * format is only shown to the operator. Returns null when the site has no free level.
+ * format is only shown to the operator. The product family (W-54) IS a filter. Returns null when no level is free.
  */
 async function reserveSlotTx(
   tx: WarehouseTx,
@@ -64,8 +66,9 @@ async function reserveSlotTx(
   const exclude = input.excludeLocationIds.length
     ? Prisma.sql`AND l."id" NOT IN (${Prisma.join(input.excludeLocationIds)})`
     : Prisma.empty;
+  const family = await itemFamilyOnSite(tx, input.siteId, input.itemId);
   const free = Prisma.sql`
-    l."siteId" = ${input.siteId} AND l."holdsUnits" = true AND l."status" = 'ACTIVE' AND l."kind" = 'LEVEL'
+    l."productFamily" = ${family} AND l."siteId" = ${input.siteId} AND l."holdsUnits" = true AND l."status" = 'ACTIVE' AND l."kind" = 'LEVEL'
     AND l."capacity" IS NOT NULL AND l."occupiedCount" + l."reservedCount" < l."capacity" AND l."manuallyFull" = false ${exclude}`;
   const reserve = async (candidate: Prisma.Sql, skipLocked: boolean) =>
     tx.$queryRaw<Slot[]>(Prisma.sql`
@@ -265,19 +268,20 @@ export async function proposeDestinations(
   let noSlot = 0;
   // W-53: the box format is not a filter, so « no free level » is one verdict for the whole queue: the first box that
   // finds nothing means the site is full, and the boxes behind it get the same answer without re-scanning every level.
-  let siteFull = false;
+  const fullFamilies = new Set<string>(); // W-54: one verdict per product family
   for (const p of pending) {
     const slot = await withTx(db, async (tx) => {
       const unit = await lockUnitTx(tx, p.unitId);
       const task = await getActiveTaskTx(tx, p.unitId);
       if (!task || task.id !== p.id || task.status !== "PENDING") return "SKIP" as const;
       if (unit.presence !== "PRESENT" || unit.qcState === "QUARANTINE") return "SKIP" as const;
-      if (siteFull) {
+      const family = await itemFamilyOnSite(tx, input.siteId, unit.itemId);
+      if (fullFamilies.has(family)) {
         await tx.$executeRaw(Prisma.sql`UPDATE "WarehousePutawayTask" SET "holdReason" = 'NO_SLOT', "updatedAt" = now() WHERE "id" = ${task.id}`);
         return "NO_ROOM" as const;
       }
       const got = await reserveForTaskTx(tx, task, unit.itemId, {});
-      if (!got) siteFull = true;
+      if (!got) fullFamilies.add(family);
       return got;
     });
     if (slot === "SKIP") continue;
@@ -293,11 +297,11 @@ export async function proposeDestinations(
   return { reserved, noSlot, remainingPending: remaining[0].n };
 }
 
-type LocRow = { id: string; siteId: string; code: string; shortCode: string; kind: LocationKind; holdsUnits: boolean; status: string; sizeProfile: string };
+type LocRow = { id: string; siteId: string; code: string; shortCode: string; kind: LocationKind; holdsUnits: boolean; status: string; sizeProfile: string; productFamily: string };
 
 async function getLocTx(tx: WarehouseTx, locationId: string): Promise<LocRow> {
   const rows = await tx.$queryRaw<LocRow[]>(Prisma.sql`
-    SELECT "id", "siteId", "code", "shortCode", "kind", "holdsUnits", "status", "sizeProfile" FROM "WarehouseLocation" WHERE "id" = ${locationId}`);
+    SELECT "id", "siteId", "code", "shortCode", "kind", "holdsUnits", "status", "sizeProfile", "productFamily" FROM "WarehouseLocation" WHERE "id" = ${locationId}`);
   if (!rows[0]) throw notFound("Emplacement", { locationId });
   return rows[0];
 }
@@ -307,6 +311,17 @@ async function getLocTx(tx: WarehouseTx, locationId: string): Promise<LocRow> {
  * the level so the operator can group them by eye, and « Plein » (manual) is how a level that looks full is closed.
  * `acceptProfileMismatch` is kept on the input so older screens that still send it stay valid; it does nothing.
  */
+
+/** W-54: a rack level only takes its own product family. Storage zones, carts and other positions take anything. */
+async function assertFamilyFits(tx: WarehouseTx, loc: LocRow, itemId: string): Promise<void> {
+  if (loc.kind !== "LEVEL") return;
+  const family = await itemFamilyOnSite(tx, loc.siteId, itemId);
+  if (family === loc.productFamily) return;
+  throw conflict("FAMILY_MISMATCH", `${loc.shortCode} est réservé à « ${familyLabel(loc.productFamily)} » : cet article va dans « ${familyLabel(family)} ».`, {
+    locationFamily: loc.productFamily,
+    itemFamily: family,
+  });
+}
 
 export type ConfirmPutawayResult = {
   result: "MOVED" | "ALREADY_THERE";
@@ -362,6 +377,8 @@ export async function confirmPutaway(
     if (unit.qcState === "QUARANTINE") {
       throw conflict("UNIT_STATE_CONFLICT", "Paire en quarantaine : elle ne se range pas en rayon avant décision.");
     }
+
+    await assertFamilyFits(tx, loc, unit.itemId);
 
     let consume = false;
     let deviated = false;
@@ -458,6 +475,8 @@ export async function relocateUnit(
       throw new WarehouseError("FORBIDDEN", "Forcer une position pleine ou bloquée est réservé au gestionnaire.", 403);
     }
 
+    if (!input.force) await assertFamilyFits(tx, loc, unit.itemId);
+
     const temporary = loc.kind === "RECEIVING" || loc.kind === "CART";
     let taskId: string | null = null;
     if (!temporary) await releaseActiveTaskTx(tx, unit.id, isStorageKind(loc.kind) ? "MANUAL_MOVE" : `MOVED_TO_${loc.kind}`);
@@ -485,9 +504,8 @@ export async function relocateUnit(
     if (temporary && !quarantine && unit.qcState !== "QUARANTINE") {
       taskId = await ensurePutawayTaskTx(tx, { unitId: unit.id, siteId: loc.siteId, batchId: unit.originBatchId, fromLocationId: loc.id, fromKind: loc.kind }, ctx);
     }
-    if (overCapacity) {
-      await openExceptionTx(tx, { siteId: loc.siteId, type: "CAPACITY_MISMATCH", unitId: unit.id, locationId: loc.id, details: { forced: true }, opKey: `${input.opKey}:cap` }, ctx);
-    }
+    // The operator scanned the pair onto this level. A number lower than the shelf is not an exception:
+    // the scan is the stock. « Plein » is how a level that looks full is closed to new proposals.
     return { result: "MOVED" as const, unit: await getUnitSummary(tx, unit.id), taskId, overCapacity };
   });
 }
@@ -564,6 +582,15 @@ async function setLevelFullTx(tx: WarehouseTx, loc: FullLevelRow, full: boolean,
         "fullReason" = ${reason}, "reservedCount" = 0, "updatedAt" = now()
     WHERE "id" = ${loc.id}`);
   return released.length;
+}
+
+/**
+ * Stock-take "Terminer ce niveau": the shelf has no room left. Same mark as "Plein"
+ * (never proposed, clears itself when a pair leaves). A later count on this level still records reality.
+ */
+export async function markCountedLevelFullTx(tx: WarehouseTx, locationId: string): Promise<void> {
+  const loc = await lockFullLevelTx(tx, locationId);
+  await setLevelFullTx(tx, loc, true, "Comptage terminé");
 }
 
 /** "Marquer plein" / "Libérer" from the locations list (one or several levels) or the level detail. */

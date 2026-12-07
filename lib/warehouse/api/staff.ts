@@ -211,6 +211,7 @@ const routes: StaffRoute[] = [
         levelsPerRack: reqInt(c.body.levelsPerRack, "Niveaux par rack"),
         capacityPerLevel: reqInt(c.body.capacityPerLevel, "Capacité par niveau"),
         sizeProfile: str(c.body.sizeProfile),
+        productFamily: str(c.body.productFamily),
         serpentine: c.body.serpentine === undefined ? undefined : bool(c.body.serpentine),
         sectorIndex: int(c.body.sectorIndex),
       }),
@@ -220,6 +221,18 @@ const routes: StaffRoute[] = [
     path: "locations/retire",
     admin: true,
     handler: (c) => locations.retireLevels(c.db, { ids: list(c.body.ids) ?? [], reason: reqStr(c.body.reason, "Motif") }, c.ctx),
+  },
+  {
+    method: "POST",
+    path: "locations/delete-rack",
+    admin: true,
+    handler: (c) =>
+      locations.deleteEmptyRack(c.db, {
+        siteId: reqStr(c.body.siteId, "Site"),
+        sector: reqStr(c.body.sector, "Secteur"),
+        rowNo: reqInt(c.body.rowNo, "Rangée"),
+        rackNo: reqInt(c.body.rackNo, "Rack"),
+      }),
   },
   {
     method: "POST",
@@ -276,6 +289,18 @@ const routes: StaffRoute[] = [
     path: "locations/format",
     admin: true,
     handler: (c) => locations.setLevelsProfile(c.db, { ids: list(c.body.ids) ?? [], sizeProfile: reqStr(c.body.sizeProfile, "Format") }),
+  },
+  {
+    method: "POST",
+    path: "locations/family",
+    admin: true,
+    handler: (c) => locations.setLevelsFamily(c.db, { ids: list(c.body.ids) ?? [], productFamily: reqStr(c.body.productFamily, "Type de rack") }),
+  },
+  {
+    method: "POST",
+    path: "items/:id/family",
+    operator: true,
+    handler: (c) => items.setItemFamily(c.db, c.params.id, str(c.body.productFamily) ?? null),
   },
   // ---- box formats (W-50) ----
   { method: "GET", path: "box-rules", handler: (c) => boxRules.listBoxRules(c.db, { siteId: str(c.query.get("siteId")) ?? null }) },
@@ -355,7 +380,13 @@ const routes: StaffRoute[] = [
 
   // ---- catalog / items ----
   { method: "GET", path: "items/search", handler: (c) => items.searchItems(c.db, c.query.get("q") ?? "", int(c.query.get("limit")) ?? 25) },
-  { method: "GET", path: "items/catalog", handler: (c) => items.searchCatalog(c.db, c.query.get("q") ?? "", int(c.query.get("limit")) ?? 40) },
+  { method: "GET", path: "items/catalog", handler: (c) => items.searchCatalog(c.db, c.query.get("q") ?? "", int(c.query.get("limit")) ?? 80) },
+  {
+    method: "POST",
+    path: "items/:id/remember-gtin",
+    operator: true,
+    handler: (c) => items.rememberScannedGtin(c.db, { itemId: c.params.id, gtin: reqStr(c.body.gtin, "GTIN") }),
+  },
   { method: "GET", path: "items/gtin", handler: (c) => items.resolveGtin(c.db, c.query.get("gtin") ?? "") },
   { method: "GET", path: "items/:id/gtins", handler: (c) => items.listItemGtins(c.db, c.params.id) },
   { method: "GET", path: "items/:id", handler: (c) => items.getItem(c.db, c.params.id) },
@@ -510,6 +541,8 @@ const routes: StaffRoute[] = [
           return units.markUnitMissing(c.db, base, c.ctx);
         case "out":
           return units.markUnitOut(c.db, { ...base, outReason: reqStr(c.body.outReason, "Motif de sortie") as any }, c.ctx);
+        case "void-scan":
+          return batches.voidReceivedScan(c.db, base, c.ctx);
         case "relocate":
           return putaway.relocateUnit(
             c.db,
@@ -666,6 +699,12 @@ const routes: StaffRoute[] = [
       ),
   },
   { method: "POST", path: "sessions/:id/close", operator: true, handler: (c) => batches.closeCountSession(c.db, { sessionId: c.params.id }, c.ctx) },
+  {
+    method: "POST",
+    path: "sessions/:id/reprint-labels",
+    operator: true,
+    handler: (c) => printing.reprintSessionLabels(c.db, { opKey: reqStr(c.body.opKey, "opKey"), sessionId: c.params.id, reason: str(c.body.reason) }, c.ctx),
+  },
 
   // ---- putaway ----
   {

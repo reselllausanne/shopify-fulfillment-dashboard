@@ -3743,6 +3743,8 @@ model WarehouseSite {
 
 /// Address inside a site. Structural nodes (SECTOR/ROW/RACK) do not hold units.
 model WarehouseLocation {
+  /// W-54: SHOES (general) | APPAREL | POKEMON | GOODS.
+  productFamily String    @default("SHOES")
   id            String    @id @default(uuid())
   siteId        String
   parentId      String?
@@ -3807,6 +3809,8 @@ model WarehouseLocationCode {
 /// Stable warehouse-side snapshot of a catalog variant (model + size). Catalog rows
 /// (SupplierVariant / KickDBVariant) are volatile feed caches, so they are soft refs here.
 model WarehouseItem {
+  /// W-54: family corrected by hand; NULL = read from brand / name.
+  productFamily String?
   id                String   @id @default(uuid())
   /// Primary GTIN as text (leading zeros preserved). NULL for provisional items.
   gtin              String?
@@ -3860,13 +3864,15 @@ model WarehouseItemAlias {
 
 /// Individual operator (staff auth is a shared role password; sensitive gestures need a person).
 model WarehouseOperator {
-  id        String   @id @default(uuid())
-  code      String   @unique
-  name      String
-  pinHash   String?
-  active    Boolean  @default(true)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @default(now()) @updatedAt
+  id          String   @id @default(uuid())
+  code        String   @unique
+  name        String
+  pinHash     String?
+  /// Google account email, when the person signed in with Google. One account, one operator.
+  googleEmail String?  @unique
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @default(now()) @updatedAt
 
   @@schema("public")
 }

@@ -233,6 +233,7 @@ d("M2 — stock-take (A03, A08, A09, A28, A32, C49)", () => {
     expect(extra.unit.ownerPartnerId).toBe(w.partner.id);
 
     await batches.closeCountSession(w.db, { sessionId: session.id }, w.ctx);
+    expect((await locations.getLocation(w.db, w.levels[0].id)).manuallyFull).toBe(true);
     const detail = await batches.getBatchDetail(w.db, batch.id);
     expect(detail.lines[0]).toMatchObject({ expectedQty: 2, receivedQty: 2 });
     expect(detail.totals.identified).toBe(3);
@@ -625,7 +626,7 @@ d("M2 — count against a reserved place (C39)", () => {
     const session = await batches.openCountSession(w.db, { batchId: take.id, locationId: levelId }, w.ctx);
     const found = await batches.stockTakeCreateUnit(w.db, { opKey: op("st"), sessionId: session.session.id, itemId: item.id }, w.ctx);
     expect(found.unit.currentLocationId).toBe(levelId);
-    expect(found.exceptions.map((e) => e.type)).toContain("CAPACITY_MISMATCH");
+    expect(found.exceptions.map((e) => e.type)).not.toContain("CAPACITY_MISMATCH");
     expect(await counters()).toEqual({ occupiedCount: 1, reservedCount: 1, capacity: 1 });
 
     // The pair holding the reservation is refused there, with the figures, and stays where it was.

@@ -25,7 +25,7 @@ function tone(ctx: AudioContext, freq: number, start: number, duration: number, 
   osc.stop(ctx.currentTime + start + duration + 0.02);
 }
 
-/** Short distinct tones: ok = one high note, warn = two mid notes, error = long low buzz. */
+/** Short distinct tones: ok = one high note, warn = two mid notes, error = long low buzz ×2 (hard to miss on the floor). */
 export function beep(kind: ScanTone): void {
   if (typeof window === "undefined" || kind === "info") return;
   try {
@@ -38,7 +38,8 @@ export function beep(kind: ScanTone): void {
       tone(audioCtx, 587, 0, 0.12, "triangle", 0.16);
       tone(audioCtx, 587, 0.18, 0.12, "triangle", 0.16);
     } else {
-      tone(audioCtx, 165, 0, 0.42, "square", 0.14);
+      tone(audioCtx, 140, 0, 0.55, "square", 0.2);
+      tone(audioCtx, 140, 0.65, 0.55, "square", 0.2);
     }
   } catch {
     /* audio is a comfort, never a blocker */

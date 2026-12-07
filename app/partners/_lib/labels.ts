@@ -40,6 +40,11 @@ export const UNIT_STATUS: Record<PartnerUnitStatus, { label: string; tone: Tone;
     tone: "violet",
     explain: "Nous vérifions actuellement où se trouve cette paire. Son statut sera mis à jour dès la fin de la vérification.",
   },
+  SOLD: {
+    label: "Vendu",
+    tone: "green",
+    explain: "Cette paire a été vendue. Elle apparaît dans « Ventes et versements » ; le montant qui vous revient n'y est pas encore calculé.",
+  },
   OUT: {
     label: "Sorti",
     tone: "neutral",

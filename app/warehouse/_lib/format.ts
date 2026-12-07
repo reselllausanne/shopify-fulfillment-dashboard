@@ -120,6 +120,7 @@ export const MOVEMENT_LABELS: Record<string, string> = {
   ALLOCATE: "Réservée pour une vente",
   RELEASE: "Réservation libérée",
   OUT: "Sortie de stock",
+  VOID_SCAN: "Scan annulé",
   CORRECTION: "Correction",
   RECOVERED: "Récupérée",
 };
