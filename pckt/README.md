@@ -51,7 +51,9 @@ New code should read the snapshot, not the compat JSON.
 
 Single entry point for StockX market data. Every `PCKT_POLL_SEC` (120 s):
 
-1. price changes since the last cursor → products we know → lanes refreshed 20 per call;
+1. price changes since the last cursor → products we know → lanes refreshed 20 per call,
+   newest changes first, at most `PCKT_PRICE_MAX_PER_TICK` (1 000) products per tick (the
+   oldest of a bigger wave wait for the sweep, like a truncated read);
 2. every hour: product changes → full refetch of known products (cap 500);
 3. every `PCKT_SWEEP_EVERY_HOURS` (6 h): every product we sell whose last fetch is older
    than `PCKT_SWEEP_MAX_AGE_HOURS` (6 h) → lanes refreshed, `PCKT_SWEEP_PER_TICK` (2 000)
@@ -66,9 +68,13 @@ round trips (≈2 s through the Supabase pooler) but ~0.2 s of execution. A prod
 and leaves the sweep.
 
 Checkpoint `.data/pckt-changes.json` (cursors, `lastOkAt`, `creditsRemaining`,
-`lastError`) is read by `scripts/price-freshness-watchdog.ts`, which mails when the
-worker has not completed a pass for 20 min or credits fall under
-`PCKT_CREDITS_ALERT_BELOW` (20 000). Shopify follows through
+`lastError`) is written when a tick ends; `.data/pckt-heartbeat.json` (`at`, `phase`,
+`tickStartedAt`, `progress`) at most once a minute while a tick runs. Both are read by
+`scripts/price-freshness-watchdog.ts`, which mails when the worker has not completed a
+pass for 20 min (`pckt-slow` when the heartbeat is fresh: a tick is crawling over a slow
+DB; `pckt-worker` when it is silent) or credits fall under `PCKT_CREDITS_ALERT_BELOW`
+(20 000). Each watchdog check is isolated: a statement timeout on one becomes a
+`watchdog-<check>` problem, the others still report. Shopify follows through
 `scripts/shopify-price-publish-cron.sh`, Galaxus through the feed push scheduled by
 the ingest. When `STX_DATA_SOURCE=pckt`, `worker-shopify-stx-price-sync` idles.
 
