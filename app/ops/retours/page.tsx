@@ -59,6 +59,8 @@ function ReturnsView({ role }: { role: LiveRole }) {
 
   React.useEffect(() => {
     void load();
+    const initial = new URLSearchParams(window.location.search).get("scan");
+    if (initial) void doScan(initial);
   }, [load]);
 
   const all = rows ?? [];
@@ -70,8 +72,8 @@ function ReturnsView({ role }: { role: LiveRole }) {
     view === "todo" ? all.filter((r) => todoStages.includes(stageOf(r))) : all.filter((r) => IN_VIEW[view](stageOf(r)));
   const count = (f: (s: Stage) => boolean) => all.filter((r) => f(stageOf(r))).length;
 
-  const doScan = async () => {
-    const code = scan.trim();
+  const doScan = async (raw: string = scan) => {
+    const code = raw.trim();
     if (!code || scanning) return;
     setScanning(true);
     try {
