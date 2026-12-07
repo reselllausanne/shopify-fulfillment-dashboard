@@ -9,8 +9,6 @@ import {
   rejectMarketplaceReturn,
   retryFailedMarketplaceReturn,
 } from "@/decathlon/returns/receipt/process";
-import { confirmShopifyReturnReceipt } from "@/shopify/returns/receipt";
-
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
@@ -60,8 +58,16 @@ export async function POST(request: Request, { params }: Params) {
             { status: 400 }
           );
         }
-        const result = await confirmShopifyReturnReceipt({ id });
-        return NextResponse.json(result, { status: result.ok ? 200 : 409 });
+        const raw = row.rawJson as { order?: { name?: string } } | null;
+        const scan = row.returnLabelNumber || raw?.order?.name || row.externalOrderId;
+        return NextResponse.json(
+          {
+            ok: false,
+            message: "Shopify returns are now checked in /ops/retours (quality check, then SAV refunds).",
+            redirect: `/ops/retours?scan=${encodeURIComponent(scan ?? "")}`,
+          },
+          { status: 409 }
+        );
       }
       const result = await confirmMarketplaceReturn({ id });
       return NextResponse.json(result, { status: result.ok ? 200 : 409 });
