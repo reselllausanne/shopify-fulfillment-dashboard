@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export type InStockShipItem = {
   id: string;
@@ -23,6 +23,7 @@ export type InStockShipItem = {
 
 type Props = {
   onPickGtin: (gtin: string) => void;
+  shipmentVersion: number;
 };
 
 const CHANNEL_LABEL: Record<InStockShipItem["channel"], string> = {
@@ -33,35 +34,56 @@ const CHANNEL_LABEL: Record<InStockShipItem["channel"], string> = {
 
 const REFRESH_MS = 60_000;
 
-export default function InStockShipPanel({ onPickGtin }: Props) {
+export default function InStockShipPanel({ onPickGtin, shipmentVersion }: Props) {
   const [open, setOpen] = useState(true);
   const [items, setItems] = useState<InStockShipItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [fetchedAt, setFetchedAt] = useState<string | null>(null);
+  const activeRequest = useRef<AbortController | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (afterShip = false) => {
+    if (activeRequest.current && !afterShip) return;
+    activeRequest.current?.abort();
+    const request = new AbortController();
+    activeRequest.current = request;
     try {
       setError(null);
-      const res = await fetch("/api/scan-awb/in-stock-queue", { cache: "no-store" });
+      const res = await fetch(`/api/scan-awb/in-stock-queue${afterShip ? "?afterShip=1" : ""}`, {
+        cache: "no-store",
+        signal: request.signal,
+      });
       const json = await res.json().catch(() => ({}));
+      if (request.signal.aborted) return;
       if (!res.ok || !json.ok) {
         throw new Error(json.error ?? `HTTP ${res.status}`);
       }
       setItems(Array.isArray(json.items) ? json.items : []);
       setFetchedAt(json.fetchedAt ?? new Date().toISOString());
     } catch (err: any) {
-      setError(err?.message ?? "Load failed");
+      if (!request.signal.aborted) setError(err?.message ?? "Load failed");
     } finally {
-      setLoading(false);
+      if (activeRequest.current === request) {
+        activeRequest.current = null;
+        if (!request.signal.aborted) setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     void load();
     const id = window.setInterval(() => void load(), REFRESH_MS);
-    return () => window.clearInterval(id);
+    return () => {
+      window.clearInterval(id);
+      const request = activeRequest.current;
+      activeRequest.current = null;
+      request?.abort();
+    };
   }, [load]);
+
+  useEffect(() => {
+    if (shipmentVersion > 0) void load(true);
+  }, [load, shipmentVersion]);
 
   if (!open) {
     return (

@@ -8,16 +8,20 @@ import { detectShopifyExpress } from "@/lib/stockxAutoCheckout/detectShopifyExpr
 /** Live Shopify state of one order, used to clean the "in stock → ship" rail. */
 export type ShopifyLiveOrderStatus = {
   cancelled: boolean;
+  fulfilled: boolean;
+  allLinesLoaded: boolean;
   /** Per line item GID. */
-  lines: Map<string, { unfulfilledQuantity: number; express: boolean }>;
+  lines: Map<string, { unfulfilledQuantity: number | null; express: boolean }>;
 };
 
 type RawAttr = { key: string; value: string | null };
 type RawOrderNode = {
   id?: string;
   cancelledAt?: string | null;
+  displayFulfillmentStatus?: string | null;
   shippingLines?: { nodes?: Array<{ title?: string | null; isRemoved?: boolean | null }> | null } | null;
   lineItems?: {
+    pageInfo?: { hasNextPage: boolean } | null;
     nodes?: Array<{
       id: string;
       unfulfilledQuantity?: number | null;
@@ -33,6 +37,7 @@ query InStockLive($ids: [ID!]!) {
     ... on Order {
       id
       cancelledAt
+      displayFulfillmentStatus
       shippingLines(first: 5) {
         nodes {
           title
@@ -40,6 +45,7 @@ query InStockLive($ids: [ID!]!) {
         }
       }
       lineItems(first: 40) {
+        pageInfo { hasNextPage }
         nodes {
           id
           unfulfilledQuantity
@@ -60,7 +66,8 @@ query InStockLive($ids: [ID!]!) {
 }
 `;
 
-const CHUNK = 20;
+const CHUNK = 40;
+const LIVE_BUDGET_MS = 4_000;
 
 export function toOrderGid(orderId: string): string {
   const raw = String(orderId ?? "").trim();
@@ -70,12 +77,28 @@ export function toOrderGid(orderId: string): string {
   return raw;
 }
 
+function toLineGid(lineId: string): string {
+  const raw = lineId.trim();
+  return /^\d+$/.test(raw) ? `gid://shopify/LineItem/${raw}` : raw;
+}
+
+/** Null means quantity unknown, not fulfilled. Absence is conclusive only on a complete page. */
+export function resolveInStockShopifyLine(live: ShopifyLiveOrderStatus | null | undefined, lineId?: string | null) {
+  if (live?.cancelled || live?.fulfilled) return { remaining: 0, express: null };
+  const gid = lineId ? toLineGid(lineId) : "";
+  const line = gid ? live?.lines.get(gid) : undefined;
+  return {
+    remaining: line ? line.unfulfilledQuantity : gid && live?.allLinesLoaded ? 0 : null,
+    express: line?.express ?? null,
+  };
+}
+
 /** Pure: raw GraphQL order node → status (testable without Shopify). */
 export function parseLiveOrderNode(node: RawOrderNode): ShopifyLiveOrderStatus {
   const shippingLineTitles = (node.shippingLines?.nodes ?? [])
     .filter((l) => !l?.isRemoved)
     .map((l) => l?.title ?? null);
-  const lines = new Map<string, { unfulfilledQuantity: number; express: boolean }>();
+  const lines: ShopifyLiveOrderStatus["lines"] = new Map();
   for (const li of node.lineItems?.nodes ?? []) {
     const delivery = parseShopifyLineItemDelivery({
       customAttributes: mergeLineItemCustomAttributes(
@@ -83,8 +106,8 @@ export function parseLiveOrderNode(node: RawOrderNode): ShopifyLiveOrderStatus {
         li.lineItemGroup?.customAttributes ?? []
       ),
     });
-    lines.set(li.id, {
-      unfulfilledQuantity: Math.max(0, Number(li.unfulfilledQuantity ?? 0)),
+    lines.set(toLineGid(li.id), {
+      unfulfilledQuantity: li.unfulfilledQuantity == null ? null : Math.max(0, li.unfulfilledQuantity),
       express: detectShopifyExpress({
         deliveryMode: delivery.deliveryMode,
         deliveryModeLabel: delivery.deliveryModeLabel,
@@ -92,7 +115,12 @@ export function parseLiveOrderNode(node: RawOrderNode): ShopifyLiveOrderStatus {
       }),
     });
   }
-  return { cancelled: Boolean(node.cancelledAt), lines };
+  return {
+    cancelled: Boolean(node.cancelledAt),
+    fulfilled: node.displayFulfillmentStatus === "FULFILLED",
+    allLinesLoaded: Array.isArray(node.lineItems?.nodes) && node.lineItems?.pageInfo?.hasNextPage === false,
+    lines,
+  };
 }
 
 /**
@@ -104,13 +132,14 @@ export async function fetchShopifyLiveOrderStatuses(
 ): Promise<Map<string, ShopifyLiveOrderStatus>> {
   const out = new Map<string, ShopifyLiveOrderStatus>();
   const ids = Array.from(new Set(orderIds.map(toOrderGid).filter(Boolean)));
-  for (let i = 0; i < ids.length; i += CHUNK) {
+  const signal = AbortSignal.timeout(LIVE_BUDGET_MS);
+  for (let i = 0; i < ids.length && !signal.aborted; i += CHUNK) {
     const chunk = ids.slice(i, i + CHUNK);
     try {
       const { data, errors } = await shopifyGraphQL<{ nodes: Array<RawOrderNode | null> }>(
         QUERY,
         { ids: chunk },
-        { estimatedQueryCost: 200 }
+        { estimatedQueryCost: 75, signal, bypassQueue: true, maxAttempts: 1 }
       );
       if (errors?.length || !data?.nodes) {
         console.warn("[SCAN][in-stock-live] shopify errors", JSON.stringify(errors ?? []).slice(0, 300));
@@ -121,6 +150,7 @@ export async function fetchShopifyLiveOrderStatuses(
         out.set(node.id, parseLiveOrderNode(node));
       }
     } catch (err: any) {
+      if (signal.aborted) break;
       console.warn("[SCAN][in-stock-live] chunk failed:", err?.message || err);
     }
   }
