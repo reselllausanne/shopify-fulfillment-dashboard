@@ -12,6 +12,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     label: "Overview",
     links: [
+      { label: "Console ops", href: "/ops", badge: "beta" },
       { label: "Orders (Home)", href: "/" },
       { label: "Dashboard", href: "/dashboard" },
       { label: "Scraped websites", href: "/scraper", badge: "new" },
@@ -84,7 +85,7 @@ const NAV_GROUPS: NavGroup[] = [
 
 // Routes that render their own auth/portal chrome — no staff nav there.
 // /returns = public customer portal (Shopify embed + standalone), not ops dashboard.
-const HIDE_PREFIXES = ["/login", "/partners", "/track", "/returns", "/tv"];
+const HIDE_PREFIXES = ["/login", "/partners", "/track", "/returns", "/tv", "/ops"];
 
 function isActive(pathname: string, href: string): boolean {
   if (href === "/") return pathname === "/";
