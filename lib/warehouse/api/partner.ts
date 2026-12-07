@@ -42,6 +42,11 @@ const routes: PartnerRoute[] = [
   { method: "GET", path: "summary", handler: (c) => partnerView.getPartnerStockSummary(c.db, c.partnerId) },
   {
     method: "GET",
+    path: "sales",
+    handler: (c) => partnerView.listPartnerSales(c.db, c.partnerId),
+  },
+  {
+    method: "GET",
     path: "units",
     handler: (c) =>
       c.query.get("group") === "item"

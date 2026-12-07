@@ -7,6 +7,7 @@
  */
 import type {
   PartnerItemGroup,
+  PartnerSaleRow,
   PartnerStockSummary,
   PartnerUnitDetail,
   PartnerUnitRow,
@@ -23,6 +24,7 @@ export type {
   PartnerPricingMode,
   PartnerItemGroup,
   PartnerRequestRow,
+  PartnerSaleRow,
   PartnerStockSummary,
   PartnerUnitDetail,
   PartnerUnitRow,
@@ -145,6 +147,8 @@ export type CreateRequestInput = {
 
 export const partnerApi = {
   summary: () => request<PartnerStockSummary>("summary"),
+
+  sales: () => request<{ items: PartnerSaleRow[] }>("sales"),
 
   units: (filters: UnitFilters & { limit?: number; cursor?: string | null } = {}) =>
     request<UnitPage>(
