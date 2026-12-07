@@ -123,6 +123,119 @@ Le stock Shopify « online » est du stock virtuel (un seul emplacement, adresse
 - La file « À traiter » regroupe par cause : buyer arrêté, hors file (warehouse), sous l'eau, jamais tenté, inachetable.
 - Un état « jamais tenté depuis N heures » devient une alerte système (le buyer a un trou), pas une tâche humaine.
 
+### 0.10 Révision du 2026-12-07 (soir) : ce que le buyer sait vraiment, ce que la file doit montrer
+
+Source : audit complet du buyer, du pipeline prix et de l'ops (`docs/ops/audit-2026-12-07/`, PR #649), code `origin/main` 89c33620, état du VPS. Cette section corrige §0.1, §0.3, §5, §6 et le prototype PR #648 là où ils s'écartent du réel. En cas de conflit avec §0.1–§0.9, **§0.10 gagne**.
+
+#### A. Corrections de faits
+
+| Affirmation | Réel | Conséquence pour la console |
+| --- | --- | --- |
+| « Rachats : aucun à faire, tout est automatique » (§0.1) | Faux dans quatre cas : (1) ligne annulée côté StockX mais refusée par le sweep de rachat (trop cher, épuisé, pas de slug, hors fenêtre 60 j) → **elle sort de la file ouverte et du rachat, personne ne la voit** (`shopifyQueue.ts:353,543-546`) ; (2) deuxième annulation du même achat : clé de rachat déjà `bought`, jamais rachetée ; (3) annulation > 60 j sans alerte ops ; (4) le rachat saute le dédoublonnage d'achat (double achat possible). | Tâche `buy_cancelled` obligatoire, avec sous-raison. C'est la première famille de tâches humaines, pas la dernière. |
+| « `PrecheckResult` vide, à instrumenter » (§0.3) | Normal : le buyer unifié n'écrit **jamais** en base. Ses verdicts vivent dans `.data/stockx-buyer/ledger.jsonl` (Shopify), `night-buyer-state.json` (Galaxus), `sla-alert.json`, `stuck-lines.json`, `unrebuyable-cancels.json`. Depuis #647 le buyer dispose en plus, **avant** le navigateur, du total checkout live par lane et par taille (pckt `subtotal`, CH/CHF). | Ne pas instrumenter `PrecheckResult` : créer `BuyerLineVerdict` (§B) écrit par le superviseur à chaque verdict, avec les chiffres live. La raison « pourquoi pas acheté » devient exacte et chiffrée. |
+| « ~49 alertes/jour, à dédoublonner » (§0.3) | `MISSING_AWB` (163/14 j) part à 48 h alors que StockX met souvent 3–5 j à donner un suivi ; `DELAYED` (245) se déclenche sur promesse > 5 j ouvrés même en standard (corrigé dans #649 : express seul) ; `UNLINKED` compte les lignes servies par le stock entrepôt. Les alertes ntfy étaient dédupliquées **à vie** (corrigé : 24 h). | Seuils §F. Une alerte système n'est pas une tâche employé. |
+| « Le buyer ne traite que `direct_delivery` » (§0.9 B) | Toujours vrai au 07/12 : les lignes entrepôt n'entrent que par `line-overrides.json` à la main. | Mettre l'entrepôt dans la file générale derrière un drapeau **avant** la console ; sinon la console affichera 150 lignes « jamais tentées » en permanence. |
+| « Lignes invisibles » | Au-delà de l'annulation : `no_slug` / `no_size` ne deviennent jamais des jobs (jamais dans le ledger ni le SLA) ; quantité > 1 = une seule paire achetée, la 2e jamais signalée ; commande > 45 j sort de la file sans bruit ; 15 vieilles lignes bloquées cachaient toute commande express du jour (corrigé #649). | Chaque cas = une tâche typée (§C), produite par le superviseur, pas par une requête a posteriori. |
+
+#### B. Une seule source pour « raison » : `BuyerLineVerdict`
+
+Le superviseur écrit une ligne par verdict (Shopify : commande + ligne ; Galaxus : commande + ligne + unité), au moment où il décide. Les fichiers `.data` restent le journal interne du buyer ; la console ne les lit pas.
+
+```prisma
+model BuyerLineVerdict {
+  id              String   @id @default(cuid())
+  channel         String   // shopify | galaxus_dd | galaxus_wh
+  orderRef        String   // #7661 | 212684778
+  lineKey         String   // shopify:<lineItemId> | galaxus:<lineId>:u<unitIndex> | ...:rebuy:<stockxOrderNumber>
+  unitIndex       Int      @default(0)
+  status          String   // bought | too_expensive | no_sellers | not_stockx | needs_review | held | retry | parked | done
+  reason          String?  // margin | cap | oos_no_ask | no_slug | no_size | size_us_map | prebuy_dedupe | max_attempts | paid_no_number | inflight_possible_buy | card_declined | ...
+  detail          String?
+  express         Boolean  @default(false)
+  sellChf         Decimal? @db.Decimal(10, 2)
+  liveLanes       Json?    // { STANDARD: 188.2, EXPRESS: 241.5, EXPEDITED: 230.0 } (pckt subtotal, CH/CHF)
+  cheapestChf     Decimal? @db.Decimal(10, 2)
+  chosenLane      String?  // STANDARD | EXPRESS | EXPEDITED
+  pageTotalChf    Decimal? @db.Decimal(10, 2)
+  stockxOrderNumber String?
+  attempt         Int      @default(1)
+  source          String   // live_gate | checkout | rebuy_sweep | queue_skip
+  decidedAt       DateTime @default(now())
+
+  @@index([lineKey, decidedAt])
+  @@index([status, decidedAt])
+  @@index([orderRef])
+}
+```
+
+Règles :
+- Écrit par `supervisor.ts` (`handleOutcome`, `liveGateFor`, `buildCancelRebuyJobs`, les `skip` de `buildShopifyJobs`) et par `galaxusPhase` (miroir de `night-buyer-state`). Une écriture = un verdict ; on ne met pas à jour, on ajoute.
+- `source = queue_skip` couvre les lignes qui ne deviennent jamais des jobs aujourd'hui (`no_slug`, `no_size`, qty > 1, hors fenêtre, `not_stockx`) : c'est ce qui les rend visibles.
+- La « fonction d'état par ligne » (§0.4) lit **le dernier verdict** de `lineKey` ; `bought` / `done` ferment, le reste ouvre une tâche (§C). Expédié ⇒ clos reste prioritaire.
+- Coût : ~40 verdicts/jour par 38 achats ; négligeable.
+
+#### C. Catalogue v2 des tâches employé (remplace §6 « Achats et commandes » ; aligne `TaskType` du prototype)
+
+Chaque type porte une **raison** (code + libellé FR), les **chiffres** (vente, meilleur achat live, écart), l'**action suggérée** branchée sur une commande existante, l'**auto-résolution**.
+
+| `TaskType` | Déclencheur (dernier verdict / état) | Libellé FR + chiffres affichés | Action suggérée (existante) | Auto-résolu quand |
+| --- | --- | --- | --- | --- |
+| `to_buy` | Aucune tentative : express > 2 h après paiement, standard > `STOCKX_BUY_LAG_DAYS` + 24 h, Galaxus DD > 24 h | « Jamais tenté depuis N h » | Aucune action employé : **alerte système** `owner` (trou du buyer : halt carte, plafond, session morte, hors file entrepôt) | Un verdict existe |
+| `buyer_refused / too_expensive` | `too_expensive` (`margin`, `cap`, `margin_abort`) | « Trop cher : vente 143, meilleur achat 188 (standard), −31 % » | Attendre (re-test auto 90 min) · Accepter la perte → `line-caps` / `line-overrides` (**owner si > 10 %**) · Passer à la SAV (`underwater`) | `bought` |
+| `underwater` | `too_expensive` **et** vente < achat live le moins cher | idem + étiquette « sous l'eau » | SAV : annuler + rembourser ≤ 1 000, alternative, attente (playbook) | `bought` / commande annulée |
+| `buyer_refused / no_sellers` | `no_sellers` (`oos_no_ask`) : aucune lane avec ask | « Plus en stock chez le fournisseur, dernière vérification il y a 20 min » | Attendre (re-test auto) · Chercher ailleurs (GOAT watch, SerpAPI, Amazon : §0.6) · Passer à la SAV (`unbuyable`) | un ask revient et `bought` |
+| `unbuyable` | `no_sellers` > 48 h et sources externes vides, ou `not_stockx` | « Introuvable : sources testées … » | SAV (playbook) | commande annulée / liée |
+| `buyer_refused / needs_review` | `needs_review` : `no_slug`, `no_size`, `size_us_map`, `prebuy_dedupe`, `inflight_possible_buy`, `paid_no_number`, `max_attempts`, **qty > 1**, **hors fenêtre 45 j** | « Taille introuvable », « Achat possible non lié : vérifier le compte StockX », « Payé sans numéro », « 20 échecs de page », « 2 paires commandées, 1 achetée » | Lier un achat manuel (home › liaison) · `release <key>` après correction · `hold` | `bought` / `done` |
+| `buy_cancelled` | `OrderMatch.stockxStatus` CANCEL/REFUND, ou mail d'annulation | « Fournisseur a annulé 01-… ; rachat : en cours / refusé (raison) / impossible (2e annulation, > 60 j) » | Attendre le rachat auto · Forcer le rachat (`release`) · SAV si impossible | nouveau `bought` sur la ligne |
+| `delayed` | ETA dépassée, ou express avec ETA > 5 j ouvrés | « Promis le 12/12, pas expédié » | Mail client (modèle retard) · Proposer annulation si échéance client | expédié / livré |
+| `missing_tracking` | acheté > **72 h**, aucun suivi | « Acheté le 04/12, pas de n° de suivi » | Relancer la sync · Escalader | suivi reçu |
+| `held` | `hold` manuel (GOAT) | « Mis en attente par X : raison » | `release` | `bought` |
+
+Système (`owner` seulement, jamais dans la file employé) : buyer halté (carte, plafond, 402), heartbeat > 10 min avec `buyer.on`, « jamais tenté » > N h, lignes entrepôt hors file, session StockX morte, watchdog prix planté, feed Galaxus en échec.
+
+Prototype PR #648, à ajuster dans `app/ops/_lib/types.ts` et `vocabulary.ts` : ajouter `buy_cancelled` et `held` ; ajouter `reason` (code) et `numbers` (`sellChf`, `bestBuyChf`, `bestLane`, `gapPct`, `checkedAt`) à `Task` ; `sourcesChecked` vient de GOAT watch / SerpAPI / Amazon, pas d'une liste fictive ; `channel` doit distinguer `galaxus_dd` / `galaxus_wh` (déjà fait).
+
+#### D. Ordre de la file « À traiter »
+
+1. Express Shopify et rachats d'annulation, par âge.
+2. Standard Shopify > SLA (48 h après le lag), par âge.
+3. Galaxus DD, par âge.
+4. Galaxus entrepôt, par âge (regroupées par commande : une commande = 4 à 24 lignes).
+5. `delayed`, `missing_tracking`, `held`.
+
+Colonnes : canal · commande · produit / taille · vente · meilleur achat live (+ lane) · écart % · âge · raison · action. Compteurs : ouvertes · hors SLA · argent bloqué (somme des ventes des lignes ouvertes) · résolues aujourd'hui.
+
+#### E. Actions branchées (aucune nouvelle logique d'achat)
+
+| Bouton | Appelle |
+| --- | --- |
+| Relancer l'achat | `stockx-buyer.ts release <key>` (ledger) ; Galaxus : suppression de l'état `night-buyer-state` pour la paire |
+| Accepter la perte / plafond | ajoute la ligne à `line-overrides.json` (`lineId`, `capChf`, `maxUnits`) ; owner si perte > 10 % |
+| Mettre en attente | `hold <key> "raison"` |
+| Lier un achat manuel | API de liaison existante (home › `ManualEntryModal` / `OrderMatchingSection`) |
+| Jamais acheter | `stockx-never-buy.json` (owner) |
+| Passer à la SAV | crée la tâche SAV avec le contexte chiffré (playbook `PLAYBOOK-SAV.pdf`) |
+| Mail client retard | modèle retard existant (Postmark HtmlBody, jamais de nom de fournisseur) |
+
+Tant que ces commandes sont des fichiers `.data` sur le VPS, l'API de la console les écrit via le conteneur `web` (même volume). La migration de `line-overrides` / `line-caps` / `hold` / `never-buy` vers une table `BuyerRule` est le lot suivant, pas un prérequis.
+
+#### F. Seuils anti-bruit
+
+- Une tâche par (`type`, `lineKey`) ; réouverture si le verdict change de famille.
+- `missing_tracking` : 72 h après achat (pas 48).
+- `delayed` : ETA dépassée, ou express > 5 j ouvrés. Jamais sur standard sans ETA dépassée.
+- `to_buy` « jamais tenté » : alerte système après 2 h (express) / 24 h (reste), pas de tâche employé.
+- Lignes servies par le stock entrepôt ou par un autre fournisseur (`NER_`, externes) : `warehouse_stock` / clos, jamais « non lié ».
+- Lignes de moins de 24 h : hors file (§0.5), sauf express.
+
+#### G. Ordre de réalisation recommandé
+
+1. **Entrepôt dans la file générale** (drapeau `STOCKX_BUYER_GALAXUS_WAREHOUSE=1`, mêmes garde-fous) + `BuyerLineVerdict` écrit par le superviseur (y compris `queue_skip`). Pas d'UI. C'est ce qui rend tout le reste vrai.
+2. Fonction d'état par ligne (B de §0.8) lisant `BuyerLineVerdict` + expédition + liens ; tests sur les cas de §A.
+3. À traiter branchée sur le réel (le prototype #648 fournit l'écran), actions §E, ordre §D, seuils §F.
+4. Corrections buyer encore ouvertes (audit) : rachat avec dédoublonnage, 2e annulation, qty > 1, routes admin et crons d'achat sans verrou.
+5. Login Google, Commande 360, retours SAV : inchangés (§0.5).
+
 ## 1. Objectif
 
 Un employé arrive, se connecte, et fait ~99 % du travail opérationnel de Théo sans connaître le système, sans demander, sans passer par une URL tapée à la main.
@@ -509,6 +622,6 @@ Répondu le 2026-12-07 (suite) :
 
 Encore ouvert :
 1. **Carte refusée** : le buyer est à l'arrêt depuis le 2026-12-06 20:27 (heure suisse). À débloquer par Théo.
-2. `warehouse_delivery` : acheté automatiquement, ou à la main ? Qui l'achetait avant le 23/11 ?
+2. `warehouse_delivery` : proposition §0.10 G1 = file générale derrière un drapeau, mêmes garde-fous. À valider par Théo.
 3. Slides « jamais liées mais fully shipped » et « expédié non fulfilled » : un numéro de commande pour chaque cas.
 4. Valeur du délai « jamais tenté » (en heures) avant alerte système.
