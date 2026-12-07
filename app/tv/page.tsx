@@ -325,7 +325,17 @@ export default function TvPage() {
           </div>
 
           <div className="tv-card tv-month rounded-[2vh] border border-amber-300/25 bg-gradient-to-r from-amber-400/15 via-orange-400/10 to-fuchsia-500/15 px-[1.5vw] py-[1.2vh]">
-            <div className="tv-label font-medium uppercase text-amber-100/70">Total du mois</div>
+            <div className="tv-label font-medium uppercase text-amber-100/70">
+              Total du mois
+              <span className="tv-label-note normal-case tracking-normal text-amber-100/45">
+                {" "}
+                (marge confirmée
+                {(feed?.month?.adsSpendChf ?? 0) > 0
+                  ? ` · brut ${chfExact(feed?.month?.marginChf ?? 0)} − pub ${chfExact(feed?.month?.adsSpendChf ?? 0)}`
+                  : ""}
+                )
+              </span>
+            </div>
             <div className="flex min-w-0 flex-wrap items-baseline gap-[2vw] leading-none">
               <div className="flex items-baseline gap-[0.6vw]">
                 <Big value={feed?.month?.salesChf ?? 0} className="tv-month-sales text-[5.5vh] font-black tabular-nums text-amber-100" />
@@ -337,7 +347,7 @@ export default function TvPage() {
                   value={feed?.month?.netMarginChf ?? feed?.month?.marginChf ?? 0}
                   className="tv-month-margin text-[5.5vh] font-black tabular-nums text-amber-200"
                 />
-                <span className="tv-unit-sm font-bold text-amber-100/40">CHF marge</span>
+                <span className="tv-unit-sm font-bold text-amber-100/40">CHF après pub</span>
               </div>
             </div>
           </div>
