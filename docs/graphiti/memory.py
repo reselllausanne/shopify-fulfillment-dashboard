@@ -15,7 +15,19 @@ GROUP = "resell-lausanne"
 STATE = pathlib.Path.home() / ".cache" / "resell-memory"
 ASK = (f"Fichiers modifiés sans note : écris-la avec add_memory (group_id {GROUP}, name 'REPRISE <sujet>') "
        "ou python3 docs/graphiti/memory.py add. Contenu : branche, fait, reste, blocage ; 10 lignes max, "
-       "aucun secret ni donnée client. Si Graphiti est injoignable, dis-le.")
+       "aucun secret ni donnée client. Si une note existe déjà pour ce sujet, n'écris que ce qui a changé. "
+       "Si Graphiti est injoignable, dis-le.")
+EVERY = 1800  # secondes : au plus une demande de note par chat toutes les 30 min
+
+
+def throttled(key):
+    """True si on a déjà demandé une note il y a moins de EVERY secondes ; sinon enregistre la demande."""
+    STATE.mkdir(parents=True, exist_ok=True)
+    f = STATE / f"asked-{key}"
+    if f.exists() and time.time() - f.stat().st_mtime < EVERY:
+        return True
+    f.touch()
+    return False
 
 
 def port_open():
@@ -115,7 +127,8 @@ def hook(kind, inp):
     if kind == "claude-start" and in_project(inp):
         print(notes())
     elif kind == "claude-stop" and in_project(inp):
-        if not inp.get("stop_hook_active") and claude_dirty(inp["transcript_path"]):
+        if not inp.get("stop_hook_active") and claude_dirty(inp["transcript_path"]) \
+                and not throttled(inp.get("session_id", "x")):
             print(json.dumps({"decision": "block", "reason": ASK}))
     elif kind == "cursor-start":
         print(json.dumps({"additional_context": notes()} if in_project(inp) else {}))
@@ -132,7 +145,10 @@ def hook(kind, inp):
             flag.unlink(missing_ok=True)
         print("{}")
     elif kind == "cursor-stop":
-        ask = flag.exists() and not inp.get("loop_count") and inp.get("status") == "completed"
+        ask = flag.exists() and not inp.get("loop_count") and inp.get("status") == "completed" \
+            and not throttled(inp.get("conversation_id", "x"))
+        if ask:
+            flag.unlink(missing_ok=True)
         print(json.dumps({"followup_message": ASK} if ask else {}))
 
 
