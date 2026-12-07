@@ -1,0 +1,103 @@
+import { NextResponse, type NextRequest } from "next/server";
+import { prisma } from "@/app/lib/prisma";
+import { formatSwissPostLabel, normalizeReturnLabelDigits } from "@/decathlon/returns/receipt/mapReturn";
+import { suggestedRefund } from "@/shopify/returns/opsReturnFlow";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const ACTIVE = ["pending_receipt", "failed", "inspecting", "inspected", "refunding"];
+const DONE = ["completed", "rejected"];
+const DONE_WINDOW_DAYS = 45;
+const STALE_DAYS = 30;
+
+function serialize(row: any) {
+  const raw = (row.rawJson as any) || {};
+  const s = suggestedRefund(row);
+  const ageDays = (Date.now() - new Date(row.createdAt).getTime()) / 86_400_000;
+  return {
+    id: row.id,
+    returnName: raw?.return?.name ?? null,
+    orderName: raw?.order?.name ?? row.externalOrderId,
+    customerEmail: raw?.order?.email ?? null,
+    productTitle: row.productTitle,
+    sku: row.sku,
+    quantity: row.quantity,
+    lineItems: (Array.isArray(raw.lineItems) ? raw.lineItems : []).map((l: any) => ({
+      title: l?.title ?? null,
+      variantTitle: l?.variantTitle ?? null,
+      sku: l?.sku ?? null,
+      quantity: l?.quantity ?? 1,
+      unitAmount: l?.unitAmount ?? null,
+    })),
+    reason: row.returnReasonLabel ?? row.returnReasonCode,
+    tracking: row.returnLabelNumber ?? raw?.reverseDelivery?.trackingNumber ?? null,
+    trackingUrl: raw?.reverseDelivery?.trackingUrl ?? null,
+    labelUrl: raw?.reverseDelivery?.labelPublicFileUrl ?? raw?.generatedLabel?.url ?? null,
+    localStatus: row.localStatus,
+    shopifyStatus: row.miraklStatus,
+    createdAt: row.createdAt,
+    receivedAt: row.receivedAt,
+    completedAt: row.completedAt,
+    currency: row.currency ?? "CHF",
+    gross: s.gross,
+    fee: s.fee,
+    suggestedRefund: s.net,
+    inspection: raw.opsInspection ?? null,
+    refund: raw.opsRefund ?? (raw.storeCredit ? { method: "store_credit", amount: raw.storeCredit.amount, legacy: true } : null),
+    refusal: raw.opsRefusal ?? (row.localStatus === "rejected" ? { reason: row.staffNote } : null),
+    failureMessage: row.failureMessage,
+    stale: row.localStatus === "pending_receipt" && ageDays > STALE_DAYS,
+  };
+}
+
+export type OpsReturnRow = ReturnType<typeof serialize>;
+
+// Shopify returns for the ops console: open ones, plus those finished recently.
+// `?scan=<tracking or order>` finds one return from a parcel scan.
+export async function GET(req: NextRequest) {
+  try {
+    const scan = req.nextUrl.searchParams.get("scan")?.trim();
+    if (scan) {
+      const digits = normalizeReturnLabelDigits(scan);
+      const dotted = digits ? formatSwissPostLabel(digits) : null;
+      const order = scan.replace(/^#/, "");
+      const candidates = await prisma.marketplaceReturn.findMany({
+        where: {
+          platform: "shopify",
+          OR: [
+            { returnLabelNumber: scan },
+            ...(dotted ? [{ returnLabelNumber: dotted }] : []),
+            ...(/^\d{3,6}$/.test(order) ? [{ externalOrderId: `#${order}` }, { externalOrderId: order }] : []),
+          ],
+        },
+        orderBy: { createdAt: "desc" },
+        take: 10,
+      });
+      let rows = candidates;
+      if (!rows.length && digits && digits.length >= 10) {
+        const pool = await prisma.marketplaceReturn.findMany({
+          where: { platform: "shopify", returnLabelNumber: { not: null }, localStatus: { in: ACTIVE } },
+          take: 500,
+        });
+        rows = pool.filter((r) => normalizeReturnLabelDigits(r.returnLabelNumber) === digits);
+      }
+      const active = rows.filter((r) => ACTIVE.includes(r.localStatus));
+      return NextResponse.json({ ok: true, rows: (active.length ? active : rows).map(serialize) });
+    }
+
+    const since = new Date(Date.now() - DONE_WINDOW_DAYS * 86_400_000);
+    const rows = await prisma.marketplaceReturn.findMany({
+      where: {
+        platform: "shopify",
+        OR: [{ localStatus: { in: ACTIVE } }, { localStatus: { in: DONE }, completedAt: { gte: since } }],
+      },
+      orderBy: { createdAt: "desc" },
+      take: 400,
+    });
+    return NextResponse.json({ ok: true, rows: rows.map(serialize) });
+  } catch (error) {
+    console.error("[OPS][RETURNS][LIST]", error);
+    return NextResponse.json({ ok: false, message: error instanceof Error ? error.message : "Erreur serveur" }, { status: 500 });
+  }
+}

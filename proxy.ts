@@ -197,9 +197,18 @@ export async function proxy(req: NextRequest) {
       return NextResponse.next();
     }
 
-    // SAV: only the SAV agent page + its API.
+    // SAV: the SAV agent page, the ops console, and their APIs.
     if (role === "sav") {
-      if (pathname === "/sav" || pathname.startsWith("/sav/") || pathname.startsWith("/api/sav/")) {
+      if (
+        pathname === "/sav" ||
+        pathname.startsWith("/sav/") ||
+        pathname.startsWith("/api/sav/") ||
+        pathname === "/ops" ||
+        pathname.startsWith("/ops/") ||
+        pathname === "/api/ops/me" ||
+        pathname === "/api/ops/returns" ||
+        pathname.startsWith("/api/ops/returns/")
+      ) {
         return NextResponse.next();
       }
       if (isApiPath) {

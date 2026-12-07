@@ -58,6 +58,9 @@ type AcceptRequestedResult = {
 const SHOPIFY_ACTIVE_RETURN_ORDER_QUERY =
   "return_status:return_requested OR return_status:in_progress";
 
+/** Rows the ops console is working on (received, awaiting refund, refused); the admin sync leaves them alone. */
+const OPS_CONSOLE_OWNED_STATUSES = new Set(["inspecting", "inspected", "refunding", "rejected"]);
+
 const TERMINAL_SHOPIFY_RETURN_STATUSES = new Set([
   "CLOSED",
   "DECLINED",
@@ -537,6 +540,7 @@ function shouldUpsertShopifyReturnForSync(
   const status = String(returnNode?.status || "").toUpperCase();
   if (TERMINAL_SHOPIFY_RETURN_STATUSES.has(status)) return false;
   if (existing?.localStatus === "completed") return false;
+  if (existing && OPS_CONSOLE_OWNED_STATUSES.has(existing.localStatus)) return false;
   if (status === "OPEN") return true;
   if (status === "REQUESTED" && hasReverseFulfillment(returnNode)) return true;
   return false;
