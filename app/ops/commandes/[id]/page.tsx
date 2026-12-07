@@ -236,7 +236,7 @@ export default function OrderPage() {
           <>
             {!order.channel.startsWith("galaxus") && (
               <Button variant="secondary" size="sm" asChild>
-                <Link href={`/ops/retours/nouveau?commande=${order.id}`}>
+                <Link href={`/ops/retours/nouveau?numero=${encodeURIComponent(order.ref.replace(/^#/, ""))}`}>
                   <Undo2 />
                   Créer un retour
                 </Link>
@@ -376,7 +376,7 @@ export default function OrderPage() {
                       action={
                         order.channel.startsWith("galaxus") ? undefined : (
                           <Button size="sm" asChild>
-                            <Link href={`/ops/retours/nouveau?commande=${order.id}`}>Créer un retour</Link>
+                            <Link href={`/ops/retours/nouveau?numero=${encodeURIComponent(order.ref.replace(/^#/, ""))}`}>Créer un retour</Link>
                           </Button>
                         )
                       }

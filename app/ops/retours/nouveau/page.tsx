@@ -11,10 +11,12 @@ import {
   CircleCheck,
   Download,
   Info,
+  Loader2,
   Mail,
   ScanLine,
   Search,
   Tag,
+  TriangleAlert,
   Truck,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
@@ -22,17 +24,64 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input, Textarea } from "@/components/ui/input";
-import { Checkbox, Label, RadioCard, RadioGroup } from "@/components/ui/misc";
+import { Checkbox, Label, RadioCard, RadioGroup, Segmented } from "@/components/ui/misc";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { chf, dateLabel, hoursAgo } from "../../_lib/format";
-import { CURRENT_USER, ORDERS } from "../../_lib/mock";
-import type { Order } from "../../_lib/types";
-import { ChannelTag, LineStateBadge, PageBody, ProductCell, TopBar } from "../../_components/parts";
-import { useOps } from "../../_components/store";
+import { chf } from "../../_lib/format";
+import { REFUND_POLICY } from "../../_lib/vocabulary";
+import { PageBody, TopBar } from "../../_components/parts";
 
-const STEPS = ["Commande", "Articles", "Étiquette", "Confirmer"];
-const isGalaxus = (o: Order) => o.channel.startsWith("galaxus");
-const REASONS = ["Taille trop petite", "Taille trop grande", "Ne correspond pas à la photo", "Défaut", "Rétractation", "Autre"];
+const STEPS = ["Commande", "Articles", "Conditions", "Confirmer"];
+
+const REASONS = [
+  { value: "SIZE_CHANGE", label: "Taille ne va pas" },
+  { value: "CHANGE_OF_MIND", label: "Rétractation" },
+  { value: "DEFECTIVE_ITEM", label: "Défaut" },
+  { value: "WRONG_ITEM_RECEIVED", label: "Mauvais article reçu" },
+  { value: "NON_CONFORMITY", label: "Ne correspond pas à l'annonce" },
+  { value: "OTHER", label: "Autre" },
+] as const;
+const reasonLabel = (v: string) => REASONS.find((r) => r.value === v)?.label ?? v;
+
+type LabelMode = "return_license" | "standard_license" | "none";
+const LABEL_MODES: Record<LabelMode, { title: string; short: string; description: string }> = {
+  return_license: {
+    title: "Étiquette retour La Poste (comme le formulaire client)",
+    short: "Étiquette retour La Poste",
+    description: "Même étiquette que le portail client aujourd'hui. Shopify l'envoie au client par mail avec le suivi.",
+  },
+  standard_license: {
+    title: "Étiquette prépayée par nous",
+    short: "Étiquette prépayée",
+    description: "Étiquette sur notre licence d'envoi La Poste. Shopify l'envoie au client par mail avec le suivi.",
+  },
+  none: {
+    title: "Pas d'étiquette",
+    short: "Sans étiquette",
+    description: "Le client renvoie à ses frais. Shopify lui envoie les instructions de retour, sans étiquette.",
+  },
+};
+
+type FeeChoice = "default" | "none" | "custom";
+
+type ReturnableItem = {
+  fulfillmentLineItemId: string;
+  lineItemId: string;
+  sku: string | null;
+  title: string;
+  quantity: number;
+  unitAmount: number | null;
+  currencyCode: string | null;
+};
+
+type ExistingReturn = { externalReturnId: string; productTitle: string | null; localStatus: string | null; createdAt: string };
+
+type Lookup = { orderId: string; orderName: string; items: ReturnableItem[]; existingReturns?: ExistingReturn[] };
+
+type Created = {
+  name: string;
+  returnLabelUrl: string | null;
+  returnTrackingNumber: string | null;
+};
 
 function StepNav({ step }: { step: number }) {
   return (
@@ -57,105 +106,159 @@ function StepNav({ step }: { step: number }) {
   );
 }
 
+async function postJson<T>(url: string, body: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data?.ok === false) {
+    throw new Error(String(data?.message || `Erreur ${res.status}`));
+  }
+  return data as T;
+}
+
+function lookupErrorMessage(message: string) {
+  if (/not found|no order/i.test(message)) return "Commande introuvable sur Shopify.";
+  if (/no returnable|nothing to return/i.test(message)) return "Aucun article retournable sur cette commande.";
+  return message;
+}
+
 function NewReturn() {
   const params = useSearchParams();
-  const { addReturn, returns } = useOps();
-  const found = ORDERS.find((o) => o.id === params.get("commande")) ?? null;
-  const preselected = found && !isGalaxus(found) ? found : null;
+  const [step, setStep] = React.useState(0);
+  const [orderNumber, setOrderNumber] = React.useState(params.get("numero") ?? "");
+  const [lookup, setLookup] = React.useState<Lookup | null>(null);
+  const [lookupError, setLookupError] = React.useState<string | null>(null);
+  const [loading, setLoading] = React.useState(false);
 
-  const [step, setStep] = React.useState(preselected ? 1 : 0);
-  const [query, setQuery] = React.useState("");
-  const [order, setOrder] = React.useState<Order | null>(preselected);
-  const [lineIds, setLineIds] = React.useState<string[]>(
-    preselected && preselected.lines.length === 1 ? [preselected.lines[0].id] : [],
-  );
+  const [picked, setPicked] = React.useState<Record<string, number>>({});
   const [reasons, setReasons] = React.useState<Record<string, string>>({});
-  const [label, setLabel] = React.useState("prepaid");
+  const [fee, setFee] = React.useState<FeeChoice>("default");
+  const [customFee, setCustomFee] = React.useState("");
+  const [labelMode, setLabelMode] = React.useState<LabelMode>("return_license");
   const [note, setNote] = React.useState("");
-  const [created, setCreated] = React.useState<string | null>(null);
 
-  const q = query.trim().toLowerCase();
-  const results = q
-    ? ORDERS.filter((o) =>
-        [o.ref, o.customer.name, o.customer.email, ...o.lines.map((l) => l.product.name)].join(" ").toLowerCase().includes(q),
-      )
-    : ORDERS.filter((o) => o.lines.some((l) => l.state === "shipped" || l.state === "delivered")).slice(0, 5);
+  const [submitting, setSubmitting] = React.useState(false);
+  const [submitError, setSubmitError] = React.useState<string | null>(null);
+  const [created, setCreated] = React.useState<Created | null>(null);
 
-  const selectedLines = order?.lines.filter((l) => lineIds.includes(l.id)) ?? [];
-  const canNext =
-    (step === 0 && !!order) ||
-    (step === 1 && selectedLines.length > 0 && selectedLines.every((l) => reasons[l.id])) ||
-    step === 2 ||
-    step === 3;
-
-  const submit = () => {
-    if (!order) return;
-    const lastRef = Math.max(...returns.map((r) => Number(r.ref.replace(/\D/g, "")) || 0));
-    const ref = `R-${String(lastRef + 1).padStart(4, "0")}`;
-    for (const l of selectedLines) {
-      addReturn({
-        id: `r-new-${l.id}-${Date.now()}`,
-        ref,
-        orderId: order.id,
-        orderRef: order.ref,
-        channel: order.channel,
-        customer: order.customer.name,
-        product: l.product,
-        reason: reasons[l.id],
-        state: "requested",
-        createdAt: hoursAgo(0),
-        tracking: label === "prepaid" ? "99.60.123456.00031900" : null,
-        createdBy: `${CURRENT_USER.name} (SAV)`,
-        paid: l.price,
-        receivedAt: null,
-        inspection: null,
-        refund: null,
-        refusal: null,
-      });
+  const search = async () => {
+    const n = orderNumber.trim();
+    if (!n) return;
+    setLoading(true);
+    setLookupError(null);
+    setLookup(null);
+    setPicked({});
+    setReasons({});
+    try {
+      const data = await postJson<Lookup>("/api/ops/returns/returnable", { orderNumber: n });
+      setLookup(data);
+      if (data.items.length === 1) setPicked({ [data.items[0].fulfillmentLineItemId]: data.items[0].quantity });
+      if (data.items.length === 0) setLookupError("Aucun article retournable sur cette commande.");
+    } catch (e) {
+      setLookupError(lookupErrorMessage(e instanceof Error ? e.message : String(e)));
+    } finally {
+      setLoading(false);
     }
-    setCreated(ref);
-    toast.success(`Retour ${ref} créé`);
   };
 
-  if (created && order) {
+  const autoSearched = React.useRef(false);
+  React.useEffect(() => {
+    if (autoSearched.current || !orderNumber.trim()) return;
+    autoSearched.current = true;
+    void search();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const items = lookup?.items ?? [];
+  const selected = items.filter((it) => (picked[it.fulfillmentLineItemId] ?? 0) > 0);
+  const feePercent = fee === "default" ? REFUND_POLICY.feePct : fee === "none" ? 0 : Number(customFee);
+  const feeValid = Number.isFinite(feePercent) && feePercent >= 0 && feePercent <= 100 && (fee !== "custom" || customFee.trim() !== "");
+  const gross = selected.reduce((s, it) => s + (it.unitAmount ?? 0) * (picked[it.fulfillmentLineItemId] ?? 0), 0);
+  const feeAmount = Math.round(gross * feePercent) / 100;
+
+  const canNext =
+    (step === 0 && !!lookup && items.length > 0) ||
+    (step === 1 && selected.length > 0 && selected.every((it) => reasons[it.fulfillmentLineItemId])) ||
+    (step === 2 && feeValid);
+
+  const submit = async () => {
+    if (!lookup || submitting) return;
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      const first = reasons[selected[0].fulfillmentLineItemId] ?? "OTHER";
+      const data = await postJson<Created>("/api/ops/returns/open", {
+        orderNumber: lookup.orderName,
+        reason: first,
+        details: note.trim(),
+        labelMode,
+        restockingFeePercent: feePercent,
+        items: selected.map((it) => ({
+          fulfillmentLineItemId: it.fulfillmentLineItemId,
+          quantity: picked[it.fulfillmentLineItemId],
+          reason: reasons[it.fulfillmentLineItemId],
+        })),
+      });
+      setCreated(data);
+      toast.success(`Retour ${data.name} ouvert sur Shopify`);
+    } catch (e) {
+      setSubmitError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (created && lookup) {
     return (
       <PageBody className="max-w-2xl">
         <Card className="p-8 text-center">
           <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-full bg-success/10">
             <CircleCheck className="size-6 text-success" />
           </div>
-          <h1 className="text-lg font-semibold">Retour {created} créé</h1>
+          <h1 className="text-lg font-semibold">Retour {created.name} ouvert</h1>
           <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">
-            Lié à la commande {order.ref} et à {selectedLines.length > 1 ? `${selectedLines.length} articles` : "la paire"}.
-            {label === "prepaid" ? " L'étiquette est prête." : " Le client envoie le colis lui-même."}
+            Commande {lookup.orderName}, {selected.length > 1 ? `${selected.length} articles` : "1 article"}.{" "}
+            {labelMode === "none"
+              ? "Shopify a envoyé les instructions de retour au client."
+              : "Shopify a envoyé l'étiquette et le suivi au client par mail."}
           </p>
-          <div className="mx-auto mt-6 max-w-md space-y-2 text-left">
-            {selectedLines.map((l) => (
-              <div key={l.id} className="flex items-center gap-3 rounded-lg border px-3 py-2">
-                <ProductCell product={l.product} compact />
-                <Badge tone="outline" className="ml-auto">
-                  {reasons[l.id]}
-                </Badge>
-              </div>
-            ))}
-          </div>
+          {created.returnTrackingNumber && (
+            <div className="mx-auto mt-4 inline-flex items-center gap-2 rounded-md border px-3 py-1.5 text-sm">
+              <Truck className="size-4 text-muted-foreground" />
+              <span className="tabular-nums">{created.returnTrackingNumber}</span>
+            </div>
+          )}
           <div className="mx-auto mt-6 flex max-w-md items-start gap-2.5 rounded-lg border border-info/25 bg-info/[0.06] p-3 text-left text-sm">
-            <ScanLine className="mt-0.5 size-4 shrink-0 text-info" />À la réception, l'entrepôt scanne le colis : le retour {created} est reconnu
-            automatiquement, plus besoin de chercher à qui il appartient.
+            <ScanLine className="mt-0.5 size-4 shrink-0 text-info" />
+            À l&apos;arrivée du colis, l&apos;entrepôt le scanne sur la page Retours : il est reconnu par son n° de suivi
+            ou sa commande.
           </div>
           <div className="mt-6 flex flex-wrap justify-center gap-2">
-            {label === "prepaid" && (
-              <Button onClick={() => toast("Prototype : étiquette PDF")}>
-                <Download />
-                Télécharger l'étiquette
+            {created.returnLabelUrl && (
+              <Button asChild>
+                <a href={created.returnLabelUrl} target="_blank" rel="noreferrer">
+                  <Download />
+                  Étiquette PDF
+                </a>
               </Button>
             )}
-            <Button variant="secondary" onClick={() => toast.success("Prototype : mail envoyé au client")}>
-              <Mail />
-              Envoyer au client
+            <Button variant="secondary" asChild>
+              <Link href="/ops/retours">Voir les retours</Link>
             </Button>
-            <Button variant="ghost" asChild>
-              <Link href={`/ops/commandes/${order.id}`}>Voir la commande</Link>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setCreated(null);
+                setLookup(null);
+                setOrderNumber("");
+                setNote("");
+                setStep(0);
+              }}
+            >
+              Ouvrir un autre retour
             </Button>
           </div>
         </Card>
@@ -165,9 +268,10 @@ function NewReturn() {
 
   return (
     <PageBody className="max-w-3xl">
-      <h1 className="mb-1 text-xl font-semibold tracking-tight">Créer un retour</h1>
+      <h1 className="mb-1 text-xl font-semibold tracking-tight">Ouvrir un retour</h1>
       <p className="mb-6 text-sm text-muted-foreground">
-        Même étiquette que le portail client, mais le retour est enregistré et lié à la paire.
+        Commandes Shopify. Le retour est créé sur Shopify et le client reçoit le mail. Les retours Galaxus et Decathlon sont
+        ouverts par la plateforme.
       </p>
       <StepNav step={step} />
 
@@ -175,90 +279,136 @@ function NewReturn() {
         <div className="p-5">
           {step === 0 && (
             <div className="space-y-4">
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  autoFocus
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="N° de commande, nom ou email du client…"
-                  className="h-10 pl-9"
-                />
-              </div>
-              <div className="text-xs text-muted-foreground">{q ? `${results.length} résultat(s)` : "Commandes expédiées récentes"}</div>
-              <div className="space-y-2">
-                {results.map((o) => (
-                  <button
-                    key={o.id}
-                    type="button"
-                    disabled={isGalaxus(o)}
-                    title={isGalaxus(o) ? "Les retours Galaxus sont ouverts par Galaxus : ils apparaissent tout seuls dans Retours." : undefined}
-                    onClick={() => {
-                      setOrder(o);
-                      setLineIds(o.lines.length === 1 ? [o.lines[0].id] : []);
-                    }}
-                    className={cn(
-                      "flex w-full items-center gap-3 rounded-lg border p-3 text-left transition-colors hover:bg-accent/50 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent",
-                      order?.id === o.id && "border-primary bg-primary/5",
-                    )}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <span className="font-medium tabular-nums">{o.ref}</span>
-                        <ChannelTag channel={o.channel} />
-                        {isGalaxus(o) && <span className="text-xs text-muted-foreground">· retour ouvert par Galaxus</span>}
-                      </div>
-                      <div className="truncate text-sm text-muted-foreground">
-                        {o.customer.name} · {o.lines.map((l) => `${l.product.name} ${l.product.size}`).join(", ")}
-                      </div>
-                    </div>
-                    <div className="text-right text-xs text-muted-foreground">
-                      <div className="text-sm font-medium tabular-nums text-foreground">{chf(o.total)}</div>
-                      {dateLabel(o.createdAt)}
-                    </div>
-                    {order?.id === o.id && <Check className="size-4 text-primary" />}
-                  </button>
-                ))}
-              </div>
+              <form
+                className="flex gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void search();
+                }}
+              >
+                <div className="relative flex-1">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    autoFocus
+                    value={orderNumber}
+                    onChange={(e) => setOrderNumber(e.target.value)}
+                    placeholder="N° de commande Shopify, ex. 7965"
+                    className="h-10 pl-9"
+                  />
+                </div>
+                <Button type="submit" className="h-10" disabled={loading || !orderNumber.trim()}>
+                  {loading ? <Loader2 className="animate-spin" /> : <Search />}
+                  Chercher
+                </Button>
+              </form>
+              {lookupError && (
+                <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/[0.06] p-3 text-sm">
+                  <TriangleAlert className="mt-0.5 size-4 shrink-0 text-destructive" />
+                  {lookupError}
+                </div>
+              )}
+              {lookup && items.length > 0 && (
+                <div className="rounded-lg border p-3">
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium tabular-nums">{lookup.orderName}</span>
+                    <Badge tone="outline">Shopify</Badge>
+                    <span className="ml-auto text-xs text-muted-foreground">
+                      {items.length} article{items.length > 1 ? "s" : ""} retournable{items.length > 1 ? "s" : ""}
+                    </span>
+                  </div>
+                  <ul className="mt-2 space-y-1 text-sm text-muted-foreground">
+                    {items.map((it) => (
+                      <li key={it.fulfillmentLineItemId} className="flex gap-2">
+                        <span className="truncate">{it.title}</span>
+                        <span className="ml-auto shrink-0 tabular-nums">
+                          {it.quantity > 1 ? `${it.quantity} × ` : ""}
+                          {it.unitAmount != null ? chf(it.unitAmount) : "?"}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {lookup && (lookup.existingReturns?.length ?? 0) > 0 && (
+                <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/[0.08] p-3 text-sm">
+                  <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warning" />
+                  <div>
+                    <div className="font-medium">Déjà {lookup.existingReturns!.length} retour(s) sur cette commande</div>
+                    <ul className="mt-1 space-y-0.5 text-muted-foreground">
+                      {lookup.existingReturns!.map((r) => (
+                        <li key={r.externalReturnId}>
+                          {new Date(r.createdAt).toLocaleDateString("fr-CH")} · {r.productTitle ?? "Article"} ·{" "}
+                          {r.localStatus === "pending_receipt" ? "en attente du colis" : r.localStatus ?? "?"}
+                        </li>
+                      ))}
+                    </ul>
+                    <div className="mt-1 text-muted-foreground">Vérifie avant d&apos;en ouvrir un deuxième.</div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
-          {step === 1 && order && (
+          {step === 1 && lookup && (
             <div className="space-y-3">
               <div className="text-sm text-muted-foreground">
-                Commande <span className="font-medium text-foreground">{order.ref}</span> · {order.customer.name}. Coche les
-                articles retournés et indique le motif.
+                Commande <span className="font-medium text-foreground">{lookup.orderName}</span>. Coche les articles
+                retournés et indique le motif.
               </div>
-              {order.lines.map((l) => {
-                const checked = lineIds.includes(l.id);
+              {items.map((it) => {
+                const id = it.fulfillmentLineItemId;
+                const qty = picked[id] ?? 0;
+                const checked = qty > 0;
                 return (
-                  <div key={l.id} className={cn("rounded-lg border p-3 transition-colors", checked && "border-primary/60 bg-primary/[0.03]")}>
+                  <div key={id} className={cn("rounded-lg border p-3 transition-colors", checked && "border-primary/60 bg-primary/[0.03]")}>
                     <label className="flex cursor-pointer items-center gap-3">
                       <Checkbox
                         checked={checked}
-                        onCheckedChange={(v) => setLineIds((p) => (v ? [...p, l.id] : p.filter((x) => x !== l.id)))}
+                        onCheckedChange={(v) => setPicked((p) => ({ ...p, [id]: v ? it.quantity : 0 }))}
                       />
                       <div className="min-w-0 flex-1">
-                        <ProductCell product={l.product} />
+                        <div className="truncate text-sm font-medium">{it.title}</div>
+                        {it.sku && <div className="truncate text-xs text-muted-foreground">{it.sku}</div>}
                       </div>
-                      <LineStateBadge state={l.state} />
-                      <span className="w-20 text-right text-sm tabular-nums">{chf(l.price)}</span>
+                      <span className="w-24 text-right text-sm tabular-nums">
+                        {it.unitAmount != null ? chf(it.unitAmount) : "?"}
+                      </span>
                     </label>
                     {checked && (
-                      <div className="mt-3 grid gap-1.5 pl-7">
-                        <Label>Motif</Label>
-                        <Select value={reasons[l.id] ?? ""} onValueChange={(v) => setReasons((p) => ({ ...p, [l.id]: v }))}>
-                          <SelectTrigger className="max-w-xs">
-                            <SelectValue placeholder="Choisir un motif" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {REASONS.map((r) => (
-                              <SelectItem key={r} value={r}>
-                                {r}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
+                      <div className="mt-3 flex flex-wrap items-end gap-4 pl-7">
+                        <div className="grid gap-1.5">
+                          <Label>Motif</Label>
+                          <Select value={reasons[id] ?? ""} onValueChange={(v) => setReasons((p) => ({ ...p, [id]: v }))}>
+                            <SelectTrigger className="w-64">
+                              <SelectValue placeholder="Choisir un motif" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {REASONS.map((r) => (
+                                <SelectItem key={r.value} value={r.value}>
+                                  {r.label}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        {it.quantity > 1 && (
+                          <div className="grid gap-1.5">
+                            <Label>Quantité</Label>
+                            <Input
+                              type="number"
+                              min={1}
+                              max={it.quantity}
+                              value={qty}
+                              onChange={(e) =>
+                                setPicked((p) => ({
+                                  ...p,
+                                  [id]: Math.min(it.quantity, Math.max(1, Number(e.target.value) || 1)),
+                                }))
+                              }
+                              className="w-20"
+                            />
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -268,62 +418,122 @@ function NewReturn() {
           )}
 
           {step === 2 && (
-            <div className="space-y-4">
-              <RadioGroup value={label} onValueChange={setLabel} className="grid gap-2">
-                <RadioCard
-                  value="prepaid"
-                  icon={<Tag className="size-4 text-muted-foreground" />}
-                  title="Étiquette La Poste générée maintenant"
-                  description="Même étiquette que le portail client. Le n° de suivi est lié au retour."
-                />
-                <RadioCard
-                  value="self"
-                  icon={<Truck className="size-4 text-muted-foreground" />}
-                  title="Le client envoie lui-même"
-                  description="Pas d'étiquette. Le retour est quand même reconnu au scan grâce à la référence."
-                />
-              </RadioGroup>
+            <div className="space-y-5">
               <div className="grid gap-1.5">
-                <Label>Note interne (optionnelle)</Label>
+                <Label className="block">Frais de retour (retenus sur le remboursement)</Label>
+                <div className="flex flex-wrap items-center gap-3">
+                  <Segmented
+                    value={fee}
+                    onChange={setFee}
+                    options={[
+                      { value: "default", label: `${REFUND_POLICY.feePct} % (règle)` },
+                      { value: "none", label: "Aucun" },
+                      { value: "custom", label: "Autre" },
+                    ]}
+                  />
+                  {fee === "custom" && (
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        type="number"
+                        min={0}
+                        max={100}
+                        value={customFee}
+                        onChange={(e) => setCustomFee(e.target.value)}
+                        className="h-8 w-20"
+                        autoFocus
+                      />
+                      <span className="text-sm text-muted-foreground">%</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="grid gap-1.5">
+                <Label className="block">Étiquette envoyée au client</Label>
+                <RadioGroup value={labelMode} onValueChange={(v) => setLabelMode(v as LabelMode)} className="grid gap-2">
+                  {(Object.keys(LABEL_MODES) as LabelMode[]).map((m) => (
+                    <RadioCard
+                      key={m}
+                      value={m}
+                      icon={
+                        m === "none" ? (
+                          <Truck className="size-4 text-muted-foreground" />
+                        ) : (
+                          <Tag className="size-4 text-muted-foreground" />
+                        )
+                      }
+                      title={LABEL_MODES[m].title}
+                      description={LABEL_MODES[m].description}
+                    />
+                  ))}
+                </RadioGroup>
+              </div>
+              <div className="grid gap-1.5">
+                <Label>Note (enregistrée sur le retour Shopify)</Label>
                 <Textarea value={note} onChange={(e) => setNote(e.target.value)} placeholder="Ex. client souhaite un échange en EU 40" />
               </div>
             </div>
           )}
 
-          {step === 3 && order && (
+          {step === 3 && lookup && (
             <div className="space-y-4">
-              <div className="grid gap-3 rounded-lg border p-4 text-sm sm:grid-cols-2">
+              <div className="grid gap-3 rounded-lg border p-4 text-sm sm:grid-cols-3">
                 <div>
                   <div className="text-xs text-muted-foreground">Commande</div>
-                  <div className="font-medium">
-                    {order.ref} · {order.customer.name}
-                  </div>
+                  <div className="font-medium tabular-nums">{lookup.orderName}</div>
                 </div>
                 <div>
                   <div className="text-xs text-muted-foreground">Étiquette</div>
-                  <div className="font-medium">{label === "prepaid" ? "La Poste, générée maintenant" : "Envoi par le client"}</div>
+                  <div className="font-medium">{LABEL_MODES[labelMode].short}</div>
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground">Frais de retour</div>
+                  <div className="font-medium">{feePercent > 0 ? `${feePercent} %` : "Aucun"}</div>
                 </div>
               </div>
               <div className="space-y-2">
-                {selectedLines.map((l) => (
-                  <div key={l.id} className="flex items-center gap-3 rounded-lg border px-3 py-2">
-                    <ProductCell product={l.product} compact />
-                    <Badge tone="outline" className="ml-auto">
-                      {reasons[l.id]}
-                    </Badge>
+                {selected.map((it) => (
+                  <div key={it.fulfillmentLineItemId} className="flex items-center gap-3 rounded-lg border px-3 py-2 text-sm">
+                    <span className="min-w-0 flex-1 truncate">
+                      {(picked[it.fulfillmentLineItemId] ?? 1) > 1 ? `${picked[it.fulfillmentLineItemId]} × ` : ""}
+                      {it.title}
+                    </span>
+                    <Badge tone="outline">{reasonLabel(reasons[it.fulfillmentLineItemId])}</Badge>
                   </div>
                 ))}
               </div>
-              <div className="flex gap-2.5 rounded-lg border border-info/25 bg-info/[0.06] p-3 text-sm">
-                <Info className="mt-0.5 size-4 shrink-0 text-info" />
-                Le remboursement se fait à la réception, après contrôle, selon les règles du playbook SAV.
+              <div className="rounded-lg border p-4 text-sm">
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Valeur des articles</span>
+                  <span className="tabular-nums">{chf(gross)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Frais de retour</span>
+                  <span className="tabular-nums">− {chf(feeAmount)}</span>
+                </div>
+                <div className="mt-1 flex justify-between border-t pt-1 font-medium">
+                  <span>Remboursement prévu</span>
+                  <span className="tabular-nums">{chf(gross - feeAmount)}</span>
+                </div>
+                <div className="mt-2 text-xs text-muted-foreground">
+                  Rien n&apos;est remboursé à l&apos;ouverture. Le remboursement se fait à la réception du colis.
+                </div>
               </div>
+              <div className="flex gap-2.5 rounded-lg border border-warning/30 bg-warning/[0.08] p-3 text-sm">
+                <Mail className="mt-0.5 size-4 shrink-0 text-warning" />
+                Action réelle : le retour est créé sur Shopify et le client reçoit un mail tout de suite.
+              </div>
+              {submitError && (
+                <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/[0.06] p-3 text-sm">
+                  <TriangleAlert className="mt-0.5 size-4 shrink-0 text-destructive" />
+                  {submitError}
+                </div>
+              )}
             </div>
           )}
         </div>
 
         <div className="flex items-center justify-between border-t bg-muted/30 px-5 py-3">
-          <Button variant="ghost" onClick={() => setStep((s) => Math.max(0, s - 1))} disabled={step === 0}>
+          <Button variant="ghost" onClick={() => setStep((s) => Math.max(0, s - 1))} disabled={step === 0 || submitting}>
             <ArrowLeft />
             Retour
           </Button>
@@ -333,13 +543,17 @@ function NewReturn() {
               <ArrowRight />
             </Button>
           ) : (
-            <Button onClick={submit}>
-              <Check />
-              Créer le retour
+            <Button onClick={submit} disabled={submitting}>
+              {submitting ? <Loader2 className="animate-spin" /> : <Check />}
+              Ouvrir le retour et prévenir le client
             </Button>
           )}
         </div>
       </Card>
+      <div className="mt-3 flex items-start gap-2 text-xs text-muted-foreground">
+        <Info className="mt-0.5 size-3.5 shrink-0" />
+        Pas de limite de 14 jours ni d&apos;exclusion soldes ici : le SAV décide.
+      </div>
     </PageBody>
   );
 }
@@ -347,7 +561,7 @@ function NewReturn() {
 export default function Page() {
   return (
     <>
-      <TopBar crumbs={[{ label: "Retours", href: "/ops/retours" }, { label: "Créer un retour" }]} />
+      <TopBar crumbs={[{ label: "Retours", href: "/ops/retours" }, { label: "Ouvrir un retour" }]} />
       <React.Suspense>
         <NewReturn />
       </React.Suspense>

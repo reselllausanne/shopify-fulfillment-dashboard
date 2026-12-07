@@ -30,7 +30,8 @@ import {
   normalizeOrderNumber,
 } from "../createAndOpenReturn";
 
-function setupHappyPathGraphqlMocks() {
+function setupHappyPathGraphqlMocks(opts: { restockingFee?: unknown } = {}) {
+  const expectedFee = "restockingFee" in opts ? opts.restockingFee : { percentage: 10 };
   mockGenerateShopifyReturnLabel.mockResolvedValue({
     labelKey: "abc123.pdf",
     labelPublicUrl: "https://solution.resell-lausanne.ch/api/shopify/returns/label/abc123.pdf",
@@ -103,7 +104,7 @@ function setupHappyPathGraphqlMocks() {
     }
     if (query.includes("mutation ReturnRequestCreate")) {
       expect(variables.input.returnLineItems[0].returnReason).toBe("SIZE_TOO_SMALL");
-      expect(variables.input.returnLineItems[0].restockingFee).toEqual({ percentage: 10 });
+      expect(variables.input.returnLineItems[0].restockingFee).toEqual(expectedFee);
       return {
         data: {
           returnRequest: {
@@ -504,6 +505,76 @@ describe("createAndOpenReturnFromFormData", () => {
 
     expect(result.success).toBe(true);
     expect(mockShopifyGraphQL).toHaveBeenCalled();
+  });
+
+  it("default options keep the return-license label and the 10% restocking fee", async () => {
+    setupHappyPathGraphqlMocks();
+    prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+
+    await createAndOpenReturnFromFormData(
+      { orderNumber: "1234", reason: "WRONG_SIZE", details: "" },
+      { publicBaseUrl: "https://solution.resell-lausanne.ch", staffMode: true }
+    );
+
+    const requestCall = mockShopifyGraphQL.mock.calls.find(([q]) => String(q).includes("mutation ReturnRequestCreate"));
+    expect(requestCall?.[1].input.returnLineItems[0].restockingFee).toEqual({ percentage: 10 });
+    const approveCall = mockShopifyGraphQL.mock.calls.find(([q]) => String(q).includes("mutation ReturnApproveRequest"));
+    expect(approveCall?.[1].input.notifyCustomer).toBe(false);
+    expect(mockGenerateShopifyReturnLabel.mock.calls.at(-1)?.[0].frankingLicenseOverride).toBeUndefined();
+  });
+
+  it("labelMode none opens the return without a label and lets Shopify notify the customer", async () => {
+    setupHappyPathGraphqlMocks();
+    mockGenerateShopifyReturnLabel.mockClear();
+    prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+
+    const result = await createAndOpenReturnFromFormData(
+      { orderNumber: "1234", reason: "WRONG_SIZE", details: "" },
+      { publicBaseUrl: "https://solution.resell-lausanne.ch", staffMode: true, labelMode: "none" }
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.returnLabelUrl).toBeNull();
+    expect(result.returnTrackingNumber).toBeNull();
+    expect(mockGenerateShopifyReturnLabel).not.toHaveBeenCalled();
+    expect(
+      mockShopifyGraphQL.mock.calls.some(([q]) => String(q).includes("mutation CreateReverseDeliveryWithExternalLabel"))
+    ).toBe(false);
+    const approveCall = mockShopifyGraphQL.mock.calls.find(([q]) => String(q).includes("mutation ReturnApproveRequest"));
+    expect(approveCall?.[1].input.notifyCustomer).toBe(true);
+    const upsertArgs = prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)?.[0];
+    expect(upsertArgs.create.returnLabelNumber).toBeNull();
+    expect(upsertArgs.create.auditLogJson[1].step).toBe("shopify_return_opened_without_label");
+  });
+
+  it("labelMode standard_license uses the shipping franking license", async () => {
+    setupHappyPathGraphqlMocks();
+    prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+    const previous = process.env.SWISS_POST_FRANKING_LICENSE;
+    process.env.SWISS_POST_FRANKING_LICENSE = "LIC-STANDARD";
+    try {
+      await createAndOpenReturnFromFormData(
+        { orderNumber: "1234", reason: "WRONG_SIZE", details: "" },
+        { publicBaseUrl: "https://solution.resell-lausanne.ch", staffMode: true, labelMode: "standard_license" }
+      );
+    } finally {
+      if (previous === undefined) delete process.env.SWISS_POST_FRANKING_LICENSE;
+      else process.env.SWISS_POST_FRANKING_LICENSE = previous;
+    }
+    expect(mockGenerateShopifyReturnLabel.mock.calls.at(-1)?.[0].frankingLicenseOverride).toBe("LIC-STANDARD");
+  });
+
+  it("restockingFeePercent 0 sends no restocking fee", async () => {
+    setupHappyPathGraphqlMocks({ restockingFee: undefined });
+    prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+
+    await createAndOpenReturnFromFormData(
+      { orderNumber: "1234", reason: "WRONG_SIZE", details: "" },
+      { publicBaseUrl: "https://solution.resell-lausanne.ch", staffMode: true, restockingFeePercent: 0 }
+    );
+
+    const requestCall = mockShopifyGraphQL.mock.calls.findLast(([q]) => String(q).includes("mutation ReturnRequestCreate"));
+    expect(requestCall?.[1].input.returnLineItems[0]).not.toHaveProperty("restockingFee");
   });
 
   it("staff mode falls back to fulfilled lines when returnableFulfillments is empty", async () => {

@@ -35,7 +35,7 @@ import type { Role } from "../_lib/types";
 import { PRIMARY_NAV, SECONDARY_NAV, navForRole, type NavItem } from "./nav";
 import { isActionable, returnsForRole, tasksForRole, useOps } from "./store";
 
-const NEW_RETURN: NavItem = { key: "new-return", label: "Créer un retour", href: "/ops/retours/nouveau", icon: Plus, roles: [] };
+const NEW_RETURN: NavItem = { key: "new-return", label: "Ouvrir un retour", href: "/ops/retours/nouveau", icon: Plus, roles: [] };
 
 function matches(pathname: string, href: string) {
   return pathname === href || pathname.startsWith(`${href}/`);
