@@ -36,6 +36,13 @@ const POLL_SEC = Math.max(30, Number(process.env.PCKT_POLL_SEC ?? 120));
 const PRODUCT_POLL_SEC = Math.max(300, Number(process.env.PCKT_PRODUCT_POLL_SEC ?? 3600));
 const PRODUCT_MAX_PER_TICK = Math.max(1, Number(process.env.PCKT_PRODUCT_MAX_PER_TICK ?? 500));
 const UNKNOWN_MAX_PER_TICK = Math.max(0, Number(process.env.PCKT_INGEST_UNKNOWN_MAX ?? 0));
+/**
+ * Price wave cap per tick. Changes come newest first, so the cap keeps the freshest
+ * prices and leaves the oldest of an oversized wave to the sweep (same contract as a
+ * truncated read). Without it a wave of 10k products over a slow DB (2026-12-07: 3-4 s
+ * per product) ran one tick for hours with no checkpoint, so every restart began again.
+ */
+const PRICE_MAX_PER_TICK = Math.max(100, Number(process.env.PCKT_PRICE_MAX_PER_TICK ?? 1_000));
 const SWEEP_EVERY_HOURS = Math.max(1, Number(process.env.PCKT_SWEEP_EVERY_HOURS ?? 6));
 const SWEEP_MAX_AGE_HOURS = Math.max(1, Number(process.env.PCKT_SWEEP_MAX_AGE_HOURS ?? 6));
 const SWEEP_MAX_PRODUCTS = Math.max(0, Number(process.env.PCKT_SWEEP_MAX_PRODUCTS ?? 60_000));
@@ -44,6 +51,13 @@ const CREDITS_PAUSE_MIN = Math.max(5, Number(process.env.PCKT_CREDITS_PAUSE_MIN 
 /** Galaxus patch+push at least this often during a long ingest (debounce never fires while writing). */
 const FEED_FLUSH_SEC = Math.max(60, Number(process.env.PCKT_FEED_FLUSH_SEC ?? 600));
 const CHECKPOINT_PATH = resolve(process.cwd(), process.env.PCKT_CHECKPOINT_PATH ?? ".data/pckt-changes.json");
+/**
+ * Liveness stamp, separate from the checkpoint: the checkpoint is only written when a tick
+ * ends, and a tick over a slow DB can run for hours (2026-12-07: 4 h without a checkpoint
+ * while prices were being ingested). The watchdog reads both to tell "slow" from "dead".
+ */
+const HEARTBEAT_PATH = resolve(process.cwd(), process.env.PCKT_HEARTBEAT_PATH ?? ".data/pckt-heartbeat.json");
+const HEARTBEAT_EVERY_MS = 60_000;
 
 type Checkpoint = {
   priceCursor: string | null;
@@ -90,6 +104,24 @@ function saveCheckpoint(cp: Checkpoint): void {
   renameSync(tmp, CHECKPOINT_PATH);
 }
 
+let lastHeartbeatAt = 0;
+let tickStartedAt: string | null = null;
+let tickProgress = 0;
+/** Best effort, at most once a minute unless forced; never throws. */
+function heartbeat(phase: string, force = false): void {
+  const now = Date.now();
+  if (!force && now - lastHeartbeatAt < HEARTBEAT_EVERY_MS) return;
+  lastHeartbeatAt = now;
+  try {
+    mkdirSync(dirname(HEARTBEAT_PATH), { recursive: true });
+    const tmp = `${HEARTBEAT_PATH}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ at: new Date(now).toISOString(), phase, tickStartedAt, progress: tickProgress, pid: process.pid }));
+    renameSync(tmp, HEARTBEAT_PATH);
+  } catch {
+    /* liveness only */
+  }
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let stopping = false;
 process.on("SIGTERM", () => { stopping = true; });
@@ -127,15 +159,26 @@ function flushFeedIfDue(force = false): void {
   lastFeedFlushAt = Date.now();
   if (flushed > 0) console.info("[WORKER][PCKT] galaxus feed flush", { supplierVariants: flushed, forced: force });
 }
-const onIngestProgress = () => flushFeedIfDue();
+const onIngestProgress = () => {
+  tickProgress += 1;
+  heartbeat("ingest");
+  flushFeedIfDue();
+};
 
 async function tick(cp: Checkpoint): Promise<Checkpoint> {
   const client = pcktClient();
   const next: Checkpoint = { ...cp, stats: { ...cp.stats, ticks: cp.stats.ticks + 1 }, lastTickAt: new Date().toISOString(), lastError: null };
+  tickStartedAt = next.lastTickAt;
+  tickProgress = 0;
+  heartbeat("tick", true);
 
   // 1. prices
   const prices = await readChangesSince("DATA_FEED_SOURCE_STOCKX_PRICE", cp.priceCursor, { market: PCKT_MARKET });
-  const { known, unknown } = await filterKnownKickdbProductIds(prices.ids);
+  const { known: knownAll, unknown } = await filterKnownKickdbProductIds(prices.ids);
+  // ids are newest-change first: keep the head, the sweep re-reads the tail within hours.
+  const known = knownAll.slice(0, PRICE_MAX_PER_TICK);
+  const skippedOldest = knownAll.length - known.length;
+  if (skippedOldest > 0) console.warn("[WORKER][PCKT] price wave capped", { known: knownAll.length, cap: PRICE_MAX_PER_TICK, skippedOldest });
   let priceRes = null as Awaited<ReturnType<typeof ingestPcktPricesForProducts>> | null;
   if (known.length > 0) {
     priceRes = await ingestPcktPricesForProducts(known, { onProgress: onIngestProgress });
@@ -206,9 +249,12 @@ async function tick(cp: Checkpoint): Promise<Checkpoint> {
   flushFeedIfDue(true);
   next.creditsRemaining = client.getMetrics().creditsRemaining;
   next.lastOkAt = new Date().toISOString();
+  heartbeat("idle", true);
   console.info("[WORKER][PCKT] tick", {
     priceChanged: prices.ids.length,
-    known: known.length,
+    known: knownAll.length,
+    ingested: known.length,
+    skippedOldest,
     unknown: unknown.length,
     unknownIngested,
     pages: prices.pages,

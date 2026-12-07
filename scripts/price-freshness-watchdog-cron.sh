@@ -13,5 +13,16 @@ SSE_ARG=()
 if [[ -f "$SSE_FILE" ]]; then
   SSE_ARG=("--sse-age-min=$(( ($(date +%s) - $(stat -c %Y "$SSE_FILE")) / 60 ))")
 fi
-timeout 300 docker compose exec -T web npx tsx scripts/price-freshness-watchdog.ts --send "${SSE_ARG[@]}" >> "$LOG" 2>&1 \
-  || echo "[$(date -Iseconds)] watchdog exit=$?" >> "$LOG"
+set +e
+timeout 300 docker compose exec -T web npx tsx scripts/price-freshness-watchdog.ts --send "${SSE_ARG[@]}" >> "$LOG" 2>&1
+rc=$?
+set -e
+# 124 = killed by `timeout`: the script never got to its own ntfy. Say so once per 6 h.
+if [[ "$rc" -ne 0 ]]; then
+  echo "[$(date -Iseconds)] watchdog exit=$rc" >> "$LOG"
+  if [[ "$rc" -eq 124 && -n "${NTFY_TOPIC:-}" ]]; then
+    curl -sS --max-time 10 -H "Title: Watchdog prix: timeout 300 s" -H "Priority: high" \
+      -d "price-freshness-watchdog tué par timeout (base saturée ?)" "${NTFY_SERVER:-https://ntfy.sh}/$NTFY_TOPIC" >/dev/null 2>&1 || true
+  fi
+fi
+exit "$rc"

@@ -98,12 +98,18 @@ const SLOW_ETA_BUSINESS_DAYS = Math.max(1, Number(process.env.STOCKX_SLOW_ETA_BU
 /** Only recent buys: a long-promised ETA is actionable (cancel/rebuy, warn the customer) for a few days. */
 const SLOW_ETA_LOOKBACK_MS = 7 * 86_400_000;
 
+/**
+ * Express buys only: a standard StockX purchase is routinely promised in 5–10 business
+ * days, so alerting on it was daily noise. `checkoutType` is `EXPRESS` / `STANDARD`.
+ */
 function slowEtaBusinessDays(
   purchasedAt: Date | string | null | undefined,
   eta: Date | string | null | undefined,
-  now: number
+  now: number,
+  checkoutType?: string | null
 ): number | null {
   if (!purchasedAt || !eta) return null;
+  if (String(checkoutType ?? "").toUpperCase() !== "EXPRESS") return null;
   const p = new Date(purchasedAt);
   const e = new Date(eta);
   if (Number.isNaN(p.getTime()) || Number.isNaN(e.getTime())) return null;
@@ -637,7 +643,7 @@ export async function runStockxOrderOpsAlerts(options?: {
           detail: `ETA ${fmtDate(eta)} passed, not shipped`,
         });
       }
-      const slowDays = slowEtaBusinessDays(m.stockxPurchaseDate, eta, now);
+      const slowDays = slowEtaBusinessDays(m.stockxPurchaseDate, eta, now, m.stockxCheckoutType);
       if (slowDays != null) {
         pending.push({
           scope: "shopify",
@@ -716,7 +722,7 @@ export async function runStockxOrderOpsAlerts(options?: {
           detail: `ETA ${fmtDate(eta)} passed, not delivered`,
         });
       }
-      const slowDays = slowEtaBusinessDays(m.stockxPurchaseDate, eta, now);
+      const slowDays = slowEtaBusinessDays(m.stockxPurchaseDate, eta, now, m.stockxCheckoutType);
       if (slowDays != null) {
         pending.push({
           scope: "galaxus",
