@@ -12,6 +12,7 @@ import { isNerGalaxusMarketplaceLine, nerMarginFromCaChf } from "@/galaxus/order
 import { galaxusLineStockxCostChfByLineId } from "@/galaxus/orders/galaxusLineStockxCostMetrics";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { loadStxQuotes, pickBuyChf } from "@/app/lib/tvLiveBuy";
+import { buildTvMonthTotals } from "@/app/lib/tvMonthTotals";
 import { resolveGtinsBySku } from "@/app/lib/tvResolveGtin";
 import { restateStoredBuyChf } from "@/app/lib/stockxAllIn";
 import { detectShopifyExpress } from "@/lib/stockxAutoCheckout/detectShopifyExpress";
@@ -526,6 +527,17 @@ async function build() {
 
   sales.sort((a, b) => b.at.localeCompare(a.at));
 
+  const monthStartKey = `${todayKey.slice(0, 8)}01`;
+  const monthWindow = shopifySellDateUtcWindow(monthStartKey)!;
+  const month = await buildTvMonthTotals({
+    monthStart: monthWindow.start,
+    monthEnd: window.end,
+    liveShopifySalesToday: shopifySales,
+  }).catch((err) => {
+    console.warn("[tv/feed] month totals failed", err instanceof Error ? err.message : err);
+    return { salesChf: 0, marginChf: 0, adsSpendChf: 0, netMarginChf: 0 };
+  });
+
   return {
     generatedAt: now.toISOString(),
     day: todayKey,
@@ -551,6 +563,7 @@ async function build() {
       marginEstimatedChf: Math.round(galaxusMarginEstimated * 100) / 100,
       orders: gxOrders.size,
     },
+    month,
     // Every sale of the day: the TV only plays the sound for ids it has never seen.
     allIds: sales.map((x) => x.id),
     sales: sales.slice(0, 15),

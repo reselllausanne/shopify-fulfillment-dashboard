@@ -21,6 +21,7 @@ type Feed = {
   totals: { salesChf: number; marginChf: number; adsSpendChf?: number; netMarginChf?: number; orders: number };
   shopify: { salesChf: number; marginChf: number; orders: number; marginPending: number; marginEstimatedChf?: number; live: boolean };
   galaxus: { salesChf: number; marginChf: number; marginEstimatedChf?: number; orders: number };
+  month?: { salesChf: number; marginChf: number; adsSpendChf?: number; netMarginChf?: number };
   allIds?: string[];
   sales: Sale[];
 };
@@ -320,6 +321,24 @@ export default function TvPage() {
               <span className="tv-pct ml-auto font-bold tabular-nums text-emerald-200">
                 {totalMarginPct.toFixed(1)}%
               </span>
+            </div>
+          </div>
+
+          <div className="tv-card tv-month rounded-[2vh] border border-amber-300/25 bg-gradient-to-r from-amber-400/15 via-orange-400/10 to-fuchsia-500/15 px-[1.5vw] py-[1.2vh]">
+            <div className="tv-label font-medium uppercase text-amber-100/70">Total du mois</div>
+            <div className="flex min-w-0 flex-wrap items-baseline gap-[2vw] leading-none">
+              <div className="flex items-baseline gap-[0.6vw]">
+                <Big value={feed?.month?.salesChf ?? 0} className="tv-month-sales text-[5.5vh] font-black tabular-nums text-amber-100" />
+                <span className="tv-unit-sm font-bold text-amber-100/40">CHF ventes</span>
+              </div>
+              <div className="flex items-baseline gap-[0.6vw]">
+                <Big
+                  digits={2}
+                  value={feed?.month?.netMarginChf ?? feed?.month?.marginChf ?? 0}
+                  className="tv-month-margin text-[5.5vh] font-black tabular-nums text-amber-200"
+                />
+                <span className="tv-unit-sm font-bold text-amber-100/40">CHF marge</span>
+              </div>
             </div>
           </div>
 
