@@ -21,7 +21,7 @@ Les trois pièces de ta vision existent, mais **aucune n'est livrée** :
 
 | Pièce | Où elle est | État |
 |---|---|---|
-| **Entrepôt / consignation / logistique** | PR #585 `feat/warehouse-partners-lot1` : 46 530 lignes, 222 fichiers, 32 tables `Warehouse*`, portail `/partners`, 12 migrations | **Pas sur `main`.** 61 commits, 42 de retard sur `main`. Le lot 1 est « inerte pour les canaux » : rien appliqué en prod, matériel (imprimantes, scanettes) pas testé. |
+| **Entrepôt / consignation / logistique** | PR #585 `feat/warehouse-partners-lot1` : 46 530 lignes, 222 fichiers, 32 tables `Warehouse*`, portail `/partners`, 12 fichiers de migration | **Pas sur `main`.** 61 commits, 42 de retard sur `main`. Le lot 1 est « inerte pour les canaux » : rien appliqué en prod, matériel (imprimantes, scanettes) pas testé. |
 | **SAV** | `/sav` (chat agent), `/returns` (portail client), `sav-agent/` | Le chat marche. **Il manque la page « créer un retour » liée à la paire** : la SAV crée le label à la main, sans lien avec la paire. C'est le plus gros point de friction relevé par Théo. |
 | **Admin / console** | PR #648 (prototype sur données fictives), #651 (spec), #652 (verdicts buyer en base), #653 (« À traiter » sur données réelles) | Empilé, partiellement branché. La spec `docs/OPS-CONSOLE-SPEC.md` (branche `docs/ops-console-spec`) décrit déjà la cible. |
 
@@ -84,7 +84,7 @@ Théo a déjà la liste #649…#662 à merger (rapports REPRISE). Les #661 (audi
 2. Revue ciblée **de la migration** (12 fichiers, 975 lignes de schéma) : `docs/warehouse/MIGRATION.md` a la liste de contrôle.
 3. Merger avec les écrans **derrière un drapeau** (`WAREHOUSE_ENABLED`), migration appliquée sans activer les canaux.
 4. Recette sur le matériel réel (Bixolon/QZ, scanettes) : c'est la partie jamais testée.
-5. Reprise du stock déjà à Etoy (le « catch-up » est déjà décrit dans `docs/warehouse-catchup-runbook` / PR #649).
+5. Reprise du stock déjà à Etoy (le « catch-up » est déjà décrit dans la branche `docs/warehouse-catchup-runbook` (sans PR) et la PR #649).
 
 Point d'attention : `/warehouse` côté équipe et `/scan` existant se recouvrent. Décision à prendre : `/scan` devient une page de `/warehouse` (recommandé) ou reste séparé.
 
