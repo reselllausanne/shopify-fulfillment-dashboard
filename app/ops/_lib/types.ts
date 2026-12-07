@@ -21,6 +21,8 @@ export type TaskType =
   | "buyer_refused"
   | "underwater"
   | "unbuyable"
+  | "buy_cancelled"
+  | "held"
   | "missing_tracking"
   | "delayed"
   | "return"
@@ -62,6 +64,58 @@ export type Task = {
   salePrice: number;
   bestBuyPrice: number | null;
   sourcesChecked: string[];
+  /* ---- Real data (api/ops/tasks). Absent on prototype mock tasks. ---- */
+  /** Buyer reason code (margin, oos_no_ask, no_slug, rebuy_window…). */
+  reason?: string;
+  /** Ledger key: shopify:<lineItemId> | galaxus:<lineId>:<unit>. */
+  lineKey?: string;
+  unitIndex?: number;
+  /** Galaxus line id (line-overrides) or Shopify line item id. */
+  lineId?: string | null;
+  numbers?: TaskNumbers;
+  /** Actions the console can trigger for this task (spec §0.10 E). */
+  actions?: TaskAction[];
+  rank?: number;
+  express?: boolean;
+  stockxOrderNumber?: string | null;
+  links?: { dashboard: string; shopifyAdmin: string | null };
+  history?: VerdictHistoryItem[];
+  orderCreatedAt?: string;
+  live?: boolean;
+};
+
+export type TaskNumbers = {
+  sellChf: number | null;
+  bestBuyChf: number | null;
+  bestLane: string | null;
+  gapPct: number | null;
+  liveLanes: Record<string, number> | null;
+  checkedAt: number | null;
+};
+
+export type TaskAction = "release" | "accept_cap" | "hold" | "to_sav" | "link_manual" | "delay_mail";
+
+export type VerdictHistoryItem = {
+  at: string;
+  status: string;
+  reason: string | null;
+  detail: string | null;
+  source: string;
+  cheapestChf: number | null;
+  chosenLane: string | null;
+  pageTotalChf: number | null;
+};
+
+export type BuyerStatus = {
+  on: boolean;
+  halted: string | null;
+  alive: boolean;
+  heartbeatAt: string | null;
+  phase: string | null;
+  spentChf: number | null;
+  spendCapChf: number | null;
+  cardAlert: { orderRef: string; title: string; at: string } | null;
+  warehouseInQueue: boolean;
 };
 
 export type OrderLine = {
@@ -202,4 +256,5 @@ export type AutoEvent = {
   detail: string;
   orderId: string;
   orderRef: string;
+  channel?: Channel;
 };

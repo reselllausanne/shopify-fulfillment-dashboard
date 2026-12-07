@@ -4,7 +4,6 @@ import * as React from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { Toaster } from "sonner";
 import { PauseCircle } from "lucide-react";
-import { BUYER_STATUS } from "../_lib/mock";
 import { OPS_PROTOTYPE } from "../_lib/flags";
 import { cn } from "@/lib/cn";
 import { useTheme } from "@/app/components/ThemeProvider";
@@ -23,17 +22,15 @@ const GO_SHORTCUTS: Record<string, string> = OPS_PROTOTYPE
       l: "/ops/logistique",
       a: "/ops/arrivages",
     }
-  : { r: "/ops/retours" };
+  : { t: "/ops/a-traiter", r: "/ops/retours" };
 
-/** Pages backed by real data; the rest of the console is mock data shown only in prototype mode. */
-const LIVE_PREFIXES = ["/ops/retours"];
+/** Pages backed by real data; mock pages only with NEXT_PUBLIC_OPS_PROTOTYPE=1. */
+const LIVE_PREFIXES = ["/ops/retours", "/ops/a-traiter"];
 
 function isTyping(target: EventTarget | null) {
   const el = target as HTMLElement | null;
   if (!el) return false;
-  return (
-    el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName)
-  );
+  return el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName);
 }
 
 function useGlobalShortcuts() {
@@ -54,7 +51,7 @@ function useGlobalShortcuts() {
         return;
       }
       if (mod || e.altKey || isTyping(e.target)) return;
-      if (OPS_PROTOTYPE && e.key === "/") {
+      if (e.key === "/") {
         e.preventDefault();
         setPaletteOpen(true);
         return;
@@ -77,18 +74,37 @@ function useGlobalShortcuts() {
   }, [router, setPaletteOpen, sidebarCollapsed, setSidebarCollapsed]);
 }
 
+/** Real buyer state (api/ops/tasks): halted, stopped, dead heartbeat, card alert. */
+function BuyerBanner() {
+  const { live } = useOps();
+  const b = live.buyer;
+  if (!b) return null;
+  let text: string | null = null;
+  if (b.halted) text = `Achats automatiques arrêtés · ${b.halted.replace(/^\S+T\S+\s*/, "")}`;
+  else if (b.cardAlert) text = `Carte refusée sur ${b.cardAlert.orderRef} (${b.cardAlert.title}) · recharger ou débloquer la carte`;
+  else if (!b.on) text = "Achats automatiques éteints (buyer.on absent)";
+  else if (!b.alive) text = "Buyer allumé mais sans battement depuis plus de 10 min";
+  if (!text) return null;
+  return (
+    <div className="flex items-center gap-2 border-b border-warning/30 bg-warning/10 px-4 py-2 text-sm lg:px-6">
+      <PauseCircle className="size-4 shrink-0 text-warning" />
+      <span className="font-medium">{text}</span>
+      <span className="text-muted-foreground">· Ce qui n'est pas acheté attend la reprise, inutile de le signaler.</span>
+      {b.spentChf != null && b.spendCapChf != null ? (
+        <span className="ml-auto hidden text-xs tabular-nums text-muted-foreground sm:inline">
+          Dépensé {Math.round(b.spentChf)} / {Math.round(b.spendCapChf)} CHF
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 function ShellFrame({ children }: { children: React.ReactNode }) {
   const { sidebarCollapsed, mobileNavOpen, setMobileNavOpen } = useOps();
   const { theme } = useTheme();
-  const pathname = usePathname() || "";
-  const router = useRouter();
-  const live =
-    OPS_PROTOTYPE ||
-    LIVE_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+  const pathname = usePathname();
   useGlobalShortcuts();
-  React.useEffect(() => {
-    if (!live) router.replace("/ops/retours");
-  }, [live, router]);
+  const live = OPS_PROTOTYPE || LIVE_PREFIXES.some((p) => pathname === p || pathname.startsWith(p + "/"));
 
   return (
     <div className="flex min-h-screen bg-canvas text-foreground">
@@ -109,26 +125,12 @@ function ShellFrame({ children }: { children: React.ReactNode }) {
       </Sheet>
 
       <main className="flex min-w-0 flex-1 flex-col">
-        {OPS_PROTOTYPE && BUYER_STATUS.paused && (
-          <div className="flex items-center gap-2 border-b border-warning/30 bg-warning/10 px-4 py-2 text-sm lg:px-6">
-            <PauseCircle className="size-4 shrink-0 text-warning" />
-            <span className="font-medium">Achats automatiques en pause</span>
-            <span className="text-muted-foreground">
-              · {BUYER_STATUS.reason}. Ce qui n'est pas acheté attend la
-              reprise, inutile de le signaler.
-            </span>
-          </div>
-        )}
+        <BuyerBanner />
         {live ? children : null}
       </main>
 
       {OPS_PROTOTYPE && <CommandPalette />}
-      <Toaster
-        theme={theme}
-        position="bottom-right"
-        closeButton
-        toastOptions={{ className: "text-sm" }}
-      />
+      <Toaster theme={theme} position="bottom-right" closeButton toastOptions={{ className: "text-sm" }} />
     </div>
   );
 }

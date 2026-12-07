@@ -19,7 +19,7 @@ import { prisma } from "@/app/lib/prisma";
 import type { LiveLaneTotals } from "@/lib/stockxAutoCheckout/liveQuote";
 
 export type VerdictChannel = "shopify" | "galaxus_dd" | "galaxus_wh";
-export type VerdictSource = "live_gate" | "checkout" | "rebuy_sweep" | "queue_skip";
+export type VerdictSource = "live_gate" | "checkout" | "rebuy_sweep" | "queue_skip" | "manual";
 
 export type VerdictInput = {
   channel: VerdictChannel;
