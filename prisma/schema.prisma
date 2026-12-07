@@ -71,6 +71,44 @@ model PrecheckResult {
   @@schema("public")
 }
 
+/// One row per unified StockX buyer decision (Shopify line, Galaxus unit, rebuy, queue skip).
+/// Append-only mirror for humans: the ops console reads the last row per lineKey to explain
+/// why a line is not bought and at what live price (docs/OPS-CONSOLE-SPEC.md §0.10 B).
+model BuyerLineVerdict {
+  id                String   @id @default(cuid())
+  /// shopify | galaxus_dd | galaxus_wh
+  channel           String
+  /// #7661 | 212684778
+  orderRef          String
+  /// Ledger key: shopify:<lineItemId> | galaxus:<lineId>:u<unitIndex> | ...:rebuy:<id>
+  lineKey           String
+  unitIndex         Int      @default(0)
+  /// JobStatus: bought | too_expensive | no_sellers | not_stockx | needs_review | held | retry | parked | done
+  status            String
+  /// margin | cap | oos_no_ask | no_slug | no_size | prebuy_dedupe | max_attempts:<cls> | ...
+  reason            String?
+  detail            String?
+  express           Boolean  @default(false)
+  title             String?
+  sellChf           Decimal? @db.Decimal(10, 2)
+  /// Live pckt checkout totals per lane, CH/CHF: { STANDARD, EXPRESS, EXPEDITED }
+  liveLanes         Json?
+  cheapestChf       Decimal? @db.Decimal(10, 2)
+  /// STANDARD | EXPRESS | EXPEDITED
+  chosenLane        String?
+  pageTotalChf      Decimal? @db.Decimal(10, 2)
+  stockxOrderNumber String?
+  /// live_gate | checkout | rebuy_sweep | queue_skip
+  source            String
+  decidedAt         DateTime @default(now())
+
+  @@index([lineKey, decidedAt])
+  @@index([status, decidedAt])
+  @@index([orderRef])
+  @@index([decidedAt])
+  @@schema("public")
+}
+
 enum SupplierSource {
   STOCKX
   MANUAL

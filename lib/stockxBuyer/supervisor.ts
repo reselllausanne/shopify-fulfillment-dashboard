@@ -52,6 +52,8 @@ import { notifyNtfy } from "@/lib/notify/ntfy";
 import { CARD_DECLINED_HALT_REASON } from "@/lib/stockxPaymentDiag";
 import { redactSecrets } from "@/lib/stockxBuyer/redact";
 import { checkGoat, goatAlertText } from "@/lib/stockxBuyer/goatWatch";
+import { galaxusChannel, recordVerdict, type VerdictChannel, type VerdictSource } from "@/lib/stockxBuyer/verdictStore";
+import type { LiveLaneTotals } from "@/lib/stockxAutoCheckout/liveQuote";
 import {
   BUYER_DIR,
   ON_FILE,
@@ -142,6 +144,8 @@ export type SupervisorConfig = {
   liveGate: boolean;
   /** Session all-in ceiling (both accounts). Null = no cap. */
   spendCapChf: number | null;
+  /** Galaxus `warehouse_delivery` orders in the general night queue (else only via line-overrides). */
+  galaxusWarehouse: boolean;
 };
 
 /**
@@ -186,6 +190,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): SupervisorC
     liveGate: bool(env.STOCKX_BUYER_LIVE_GATE, true),
     goatHoldMs: num(env.GOAT_HOLD_MINUTES, 30) * 60_000,
     spendCapChf: parseSpendCapChf(env.STOCKX_BUYER_SPEND_CAP_CHF),
+    galaxusWarehouse: bool(env.STOCKX_BUYER_GALAXUS_WAREHOUSE, false),
   };
 }
 
@@ -332,9 +337,20 @@ async function learn(rt: Runtime, key: string, out: JobOutcome): Promise<void> {
   }
 }
 
+/** Price context carried into the DB verdict row (what the console shows next to the reason). */
+type VerdictCtx = {
+  channel?: VerdictChannel;
+  unitIndex?: number;
+  sellChf?: number | null;
+  liveLanes?: LiveLaneTotals | null;
+  chosenLane?: string | null;
+  pageTotalChf?: number | null;
+  source?: VerdictSource;
+};
+
 async function handleOutcome(
   rt: Runtime,
-  base: Pick<JobState, "key" | "source" | "orderRef" | "title"> & { express?: boolean; createdAt?: number },
+  base: Pick<JobState, "key" | "source" | "orderRef" | "title"> & { express?: boolean; createdAt?: number; ctx?: VerdictCtx },
   out: JobOutcome
 ): Promise<void> {
   const next = applyOutcome(rt.states.get(base.key), base, out, Date.now());
@@ -344,6 +360,26 @@ async function handleOutcome(
     next.nextAttemptAt = null;
   }
   await persistState(rt, next);
+  await recordVerdict(
+    {
+      channel: base.ctx?.channel ?? (base.source === "galaxus" ? "galaxus_dd" : "shopify"),
+      orderRef: base.orderRef ?? "?",
+      lineKey: base.key,
+      unitIndex: base.ctx?.unitIndex,
+      status: next.status,
+      reason: next.reason,
+      detail: next.detail ?? null,
+      express: Boolean(base.express),
+      title: base.title ?? null,
+      sellChf: base.ctx?.sellChf,
+      liveLanes: base.ctx?.liveLanes,
+      chosenLane: base.ctx?.chosenLane ?? (out.kind === "bought" || out.kind === "paid_no_number" ? out.lane : null),
+      pageTotalChf: base.ctx?.pageTotalChf ?? (out.kind === "bought" || out.kind === "paid_no_number" ? out.totalChf : null),
+      stockxOrderNumber: next.stockxOrderNumber ?? null,
+      source: base.ctx?.source ?? "checkout",
+    },
+    { dryRun: rt.cfg.dryRun }
+  );
   if (out.kind === "bought") rt.counters.bought += 1;
   else if (out.kind === "verdict") rt.counters.verdicts += 1;
   else if (out.kind === "retry") rt.counters.retries += 1;
@@ -515,7 +551,15 @@ async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number>
         }
         await handleOutcome(
           rt,
-          { key: j.key, source: "shopify", orderRef: j.orderRef, title: j.title, express: j.express, createdAt: j.createdAt },
+          {
+            key: j.key,
+            source: "shopify",
+            orderRef: j.orderRef,
+            title: j.title,
+            express: j.express,
+            createdAt: j.createdAt,
+            ctx: { sellChf: j.saleChf, liveLanes: gate.hint.lanes, source: "live_gate" },
+          },
           classifyResult(liveGateRawResult(gate.verdict))
         );
         continue;
@@ -592,7 +636,20 @@ async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number>
       const r = row.result as RawCheckoutResult;
       await handleOutcome(
         rt,
-        { key: j.key, source: "shopify", orderRef: j.orderRef, title: j.title, express: j.express, createdAt: j.createdAt },
+        {
+          key: j.key,
+          source: "shopify",
+          orderRef: j.orderRef,
+          title: j.title,
+          express: j.express,
+          createdAt: j.createdAt,
+          ctx: {
+            sellChf: j.saleChf,
+            liveLanes: hints.get(j.key)?.lanes ?? null,
+            chosenLane: r.lane ?? null,
+            pageTotalChf: r.totalChf ?? null,
+          },
+        },
         classifyResult(r)
       );
     }
@@ -663,6 +720,7 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
     skipOrders: rt.cfg.skipGalaxusOrders,
     includeOrders: untilInclude,
     forceLines: overrides,
+    includeWarehouse: rt.cfg.galaxusWarehouse,
     log,
   });
   const caps = await readLineCaps();
@@ -718,7 +776,7 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
         };
         await saveNightState(night);
         log(`live gate galaxus ${pair.galaxusOrderId} u${pair.unitIndex} ${gated.verdict.status} — ${gated.verdict.detail}`);
-        await mirrorGalaxus(rt, pair, key, night[k]!);
+        await mirrorGalaxus(rt, pair, key, night[k]!, { liveLanes: gated.hint.lanes, source: "live_gate" });
         handled += 1;
         continue;
       }
@@ -803,8 +861,26 @@ async function galaxusGoatHold(rt: Runtime, pair: NightPair, key: string): Promi
 }
 
 /** Night-buyer state → unified ledger + learnings. */
-async function mirrorGalaxus(rt: Runtime, pair: NightPair, key: string, s: PairState): Promise<void> {
-  const base = { key, source: "galaxus" as const, orderRef: pair.galaxusOrderId, title: pair.productName };
+async function mirrorGalaxus(
+  rt: Runtime,
+  pair: NightPair,
+  key: string,
+  s: PairState,
+  ctx?: Pick<VerdictCtx, "sellChf" | "liveLanes" | "source">
+): Promise<void> {
+  const base = {
+    key,
+    source: "galaxus" as const,
+    orderRef: pair.galaxusOrderId,
+    title: pair.productName,
+    ctx: {
+      channel: galaxusChannel(pair.deliveryType),
+      unitIndex: pair.unitIndex,
+      chosenLane: s.lane ?? null,
+      pageTotalChf: s.totalChf ?? null,
+      ...ctx,
+    } satisfies VerdictCtx,
+  };
   let out: JobOutcome;
   if (s.status === "bought") {
     out = {
