@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/shopifyAdmin", () => ({ shopifyGraphQL: vi.fn() }));
 
-import { parseLiveOrderNode, toOrderGid } from "./shopifyInStockLive";
+import { parseLiveOrderNode, resolveInStockShopifyLine, toOrderGid } from "./shopifyInStockLive";
 
 describe("parseLiveOrderNode", () => {
   it("keeps per-line unfulfilled qty so a 2-product order shows only the open pair", () => {
@@ -49,5 +49,36 @@ describe("parseLiveOrderNode", () => {
   it("toOrderGid wraps numeric ids", () => {
     expect(toOrderGid("123")).toBe("gid://shopify/Order/123");
     expect(toOrderGid("gid://shopify/Order/9")).toBe("gid://shopify/Order/9");
+  });
+});
+
+describe("resolveInStockShopifyLine", () => {
+  it("removes a fully fulfilled order even when its line is not in the live payload", () => {
+    const live = parseLiveOrderNode({ displayFulfillmentStatus: "FULFILLED" });
+    expect(resolveInStockShopifyLine(live, "11").remaining).toBe(0);
+  });
+
+  it("removes the shipped line from a partial order and preserves remaining quantities", () => {
+    const live = parseLiveOrderNode({
+      displayFulfillmentStatus: "PARTIALLY_FULFILLED",
+      lineItems: {
+        nodes: [
+          { id: "gid://shopify/LineItem/11", unfulfilledQuantity: 0 },
+          { id: "gid://shopify/LineItem/22", unfulfilledQuantity: 2 },
+        ],
+      },
+    });
+    expect(resolveInStockShopifyLine(live, "11").remaining).toBe(0);
+    expect(resolveInStockShopifyLine(live, "22").remaining).toBe(2);
+  });
+
+  it("distinguishes a removed line from a missing Shopify page or unknown quantity", () => {
+    const live = parseLiveOrderNode({
+      lineItems: { pageInfo: { hasNextPage: false }, nodes: [{ id: "11", unfulfilledQuantity: null }] },
+    });
+    expect(resolveInStockShopifyLine(live, "11").remaining).toBeNull();
+    expect(resolveInStockShopifyLine(live, "22").remaining).toBe(0);
+    expect(resolveInStockShopifyLine({ ...live, allLinesLoaded: false }, "22").remaining).toBeNull();
+    expect(resolveInStockShopifyLine(undefined, "22").remaining).toBeNull();
   });
 });
