@@ -9,9 +9,15 @@ let inFlight: ReturnType<typeof listInStockShipQueue> | undefined;
  * Open ship-from-me units that still sit in warehouse / magasin stock.
  * Powers the /scan right-rail panel.
  */
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    inFlight ??= listInStockShipQueue().finally(() => { inFlight = undefined; });
+    const fresh = new URL(request.url).searchParams.get("afterShip") === "1";
+    if (fresh || !inFlight) {
+      const request = listInStockShipQueue().finally(() => {
+        if (inFlight === request) inFlight = undefined;
+      });
+      inFlight = request;
+    }
     const items = await inFlight;
     return NextResponse.json({
       ok: true,

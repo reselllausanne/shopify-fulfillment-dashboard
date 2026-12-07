@@ -918,6 +918,7 @@ export default function ScanPage() {
     await refreshPrintStation(false);
   };
   const [finalizeBusy, setFinalizeBusy] = useState(false);
+  const [shipmentVersion, setShipmentVersion] = useState(0);
   const [finalizeStatus, setFinalizeStatus] = useState<
     { tone: "ok" | "error"; text: string } | null
   >(null);
@@ -1397,6 +1398,9 @@ export default function ScanPage() {
         return;
       }
       const orderRef = String(data.galaxusOrderId || data.orderNumber || "").trim() || "—";
+      if (res.ok && data.ok && ["CREATED", "REPRINT", "ALREADY_FULFILLED"].includes(data.status ?? "")) {
+        setShipmentVersion((version) => version + 1);
+      }
       if (res.ok && data.ok && data.status === "ALREADY_FULFILLED") {
         try {
           deliveryNoteWin?.close();
@@ -2068,6 +2072,7 @@ export default function ScanPage() {
       closeLeftoverTabs();
 
       const total = results.length || 0;
+      if (results.some((r) => r?.ok)) setShipmentVersion((version) => version + 1);
       const failCount = Number(data?.errorCount ?? results.filter((r) => !r?.ok).length);
       if (res.ok && data?.ok && total > 0 && failCount === 0) {
         setFinalizeStatus({
@@ -2645,6 +2650,9 @@ export default function ScanPage() {
       });
       const data: FulfillResponse = await res.json();
       setFulfillResult(data);
+      if (res.ok && data.ok && ["FULFILLED", "ALREADY_FULFILLED"].includes(data.status ?? "")) {
+        setShipmentVersion((version) => version + 1);
+      }
       if (data.status === "NEEDS_UNIT_SELECTION") {
         window.alert(
           data.error ||
@@ -2742,7 +2750,7 @@ export default function ScanPage() {
 
   return (
     <div className="min-h-screen bg-gray-50 flex flex-col items-center p-6">
-      <InStockShipPanel onPickGtin={pickInStockGtin} />
+      <InStockShipPanel onPickGtin={pickInStockGtin} shipmentVersion={shipmentVersion} />
       <div className="w-full max-w-3xl relative">
         <div className="absolute right-0 top-0 flex items-center gap-2 flex-wrap justify-end max-w-[75%]">
           <a
