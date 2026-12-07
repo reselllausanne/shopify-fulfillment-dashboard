@@ -67,6 +67,18 @@ query ReturnSuggestedRefund(
 }
 `;
 
+/** Rows owned by the ops-console flow or already ended on Shopify. */
+const LEGACY_RECEIPT_BLOCKED = new Set([
+  "inspecting",
+  "inspected",
+  "refunding",
+  "rejected",
+  "canceled_on_shopify",
+  "closed_on_shopify",
+  "declined_on_shopify",
+  "missing_on_shopify",
+]);
+
 type ReceiptActionResult = {
   ok: boolean;
   id: string;
@@ -124,6 +136,21 @@ export async function confirmShopifyReturnReceipt(options: {
       localStatus: row.localStatus,
       processStep: row.processStep,
       message: "Already completed",
+    };
+  }
+
+  if (LEGACY_RECEIPT_BLOCKED.has(row.localStatus)) {
+    const message =
+      row.localStatus === "inspected" || row.localStatus === "inspecting" || row.localStatus === "refunding"
+        ? "Return already received in the ops console (/ops/retours). Refund it there."
+        : `Return is ${row.localStatus}; nothing to receive.`;
+    return {
+      ok: false,
+      id: row.id,
+      localStatus: row.localStatus,
+      processStep: row.processStep,
+      message,
+      failureMessage: message,
     };
   }
 

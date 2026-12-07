@@ -205,6 +205,8 @@ export async function proxy(req: NextRequest) {
         pathname.startsWith("/api/sav/") ||
         pathname === "/ops" ||
         pathname.startsWith("/ops/") ||
+        pathname === "/api/ops/me" ||
+        pathname === "/api/ops/returns" ||
         pathname.startsWith("/api/ops/returns/")
       ) {
         return NextResponse.next();

@@ -1,10 +1,11 @@
 "use client";
 
 import * as React from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { Toaster } from "sonner";
 import { PauseCircle } from "lucide-react";
 import { BUYER_STATUS } from "../_lib/mock";
+import { OPS_PROTOTYPE } from "../_lib/flags";
 import { cn } from "@/lib/cn";
 import { useTheme } from "@/app/components/ThemeProvider";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/dialog";
@@ -12,19 +13,27 @@ import { Skeleton, TooltipProvider } from "@/components/ui/misc";
 import { CommandPalette } from "./CommandPalette";
 import { SidebarContent } from "./Sidebar";
 import { OpsStoreProvider, useOps } from "./store";
+import { LiveRoleProvider } from "./useLiveRole";
 
-const GO_SHORTCUTS: Record<string, string> = {
-  t: "/ops/a-traiter",
-  c: "/ops/commandes",
-  r: "/ops/retours",
-  l: "/ops/logistique",
-  a: "/ops/arrivages",
-};
+const GO_SHORTCUTS: Record<string, string> = OPS_PROTOTYPE
+  ? {
+      t: "/ops/a-traiter",
+      c: "/ops/commandes",
+      r: "/ops/retours",
+      l: "/ops/logistique",
+      a: "/ops/arrivages",
+    }
+  : { r: "/ops/retours" };
+
+/** Pages backed by real data; the rest of the console is mock data shown only in prototype mode. */
+const LIVE_PREFIXES = ["/ops/retours"];
 
 function isTyping(target: EventTarget | null) {
   const el = target as HTMLElement | null;
   if (!el) return false;
-  return el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName);
+  return (
+    el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName)
+  );
 }
 
 function useGlobalShortcuts() {
@@ -34,7 +43,7 @@ function useGlobalShortcuts() {
     let pendingG = 0;
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.key.toLowerCase() === "k") {
+      if (OPS_PROTOTYPE && mod && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen(true);
         return;
@@ -45,7 +54,7 @@ function useGlobalShortcuts() {
         return;
       }
       if (mod || e.altKey || isTyping(e.target)) return;
-      if (e.key === "/") {
+      if (OPS_PROTOTYPE && e.key === "/") {
         e.preventDefault();
         setPaletteOpen(true);
         return;
@@ -71,7 +80,15 @@ function useGlobalShortcuts() {
 function ShellFrame({ children }: { children: React.ReactNode }) {
   const { sidebarCollapsed, mobileNavOpen, setMobileNavOpen } = useOps();
   const { theme } = useTheme();
+  const pathname = usePathname() || "";
+  const router = useRouter();
+  const live =
+    OPS_PROTOTYPE ||
+    LIVE_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
   useGlobalShortcuts();
+  React.useEffect(() => {
+    if (!live) router.replace("/ops/retours");
+  }, [live, router]);
 
   return (
     <div className="flex min-h-screen bg-canvas text-foreground">
@@ -92,20 +109,26 @@ function ShellFrame({ children }: { children: React.ReactNode }) {
       </Sheet>
 
       <main className="flex min-w-0 flex-1 flex-col">
-        {BUYER_STATUS.paused && (
+        {OPS_PROTOTYPE && BUYER_STATUS.paused && (
           <div className="flex items-center gap-2 border-b border-warning/30 bg-warning/10 px-4 py-2 text-sm lg:px-6">
             <PauseCircle className="size-4 shrink-0 text-warning" />
             <span className="font-medium">Achats automatiques en pause</span>
             <span className="text-muted-foreground">
-              · {BUYER_STATUS.reason}. Ce qui n'est pas acheté attend la reprise, inutile de le signaler.
+              · {BUYER_STATUS.reason}. Ce qui n'est pas acheté attend la
+              reprise, inutile de le signaler.
             </span>
           </div>
         )}
-        {children}
+        {live ? children : null}
       </main>
 
-      <CommandPalette />
-      <Toaster theme={theme} position="bottom-right" closeButton toastOptions={{ className: "text-sm" }} />
+      {OPS_PROTOTYPE && <CommandPalette />}
+      <Toaster
+        theme={theme}
+        position="bottom-right"
+        closeButton
+        toastOptions={{ className: "text-sm" }}
+      />
     </div>
   );
 }
@@ -152,7 +175,9 @@ export function OpsShell({ children }: { children: React.ReactNode }) {
   return (
     <OpsStoreProvider>
       <TooltipProvider delayDuration={300}>
-        <ShellFrame>{children}</ShellFrame>
+        <LiveRoleProvider>
+          <ShellFrame>{children}</ShellFrame>
+        </LiveRoleProvider>
       </TooltipProvider>
     </OpsStoreProvider>
   );

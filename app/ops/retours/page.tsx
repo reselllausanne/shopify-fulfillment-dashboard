@@ -3,97 +3,153 @@
 import * as React from "react";
 import Link from "next/link";
 import type { ColumnDef } from "@tanstack/react-table";
-import { Plus, Search, Undo2 } from "lucide-react";
+import { toast } from "sonner";
+import { Loader2, Plus, RefreshCw, ScanLine, Search, Undo2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/misc";
-import { DataTable, FacetFilter, ResetFilters, SortHeader, inList } from "@/components/ops/data-table";
+import { DataTable, SortHeader } from "@/components/ops/data-table";
 import { EmptyState, KpiCard } from "@/components/ops/patterns";
 import { chf, dateLabel } from "../_lib/format";
-import { CHANNEL, RETURN_CONDITION, RETURN_STATE } from "../_lib/vocabulary";
-import type { Channel, ReturnCase, ReturnState } from "../_lib/types";
-import { ChannelTag, PageBody, PageTitle, ProductCell, TopBar } from "../_components/parts";
-import { returnsForRole, useOps } from "../_components/store";
-import { ReturnDrawer } from "./ReturnDrawer";
+import { PageBody, PageTitle, TopBar } from "../_components/parts";
+import { useLiveRole } from "../_components/useLiveRole";
+import { LiveReturnDrawer } from "./LiveReturnDrawer";
+import { CONDITION, STAGE, stageOf, type LiveReturn, type LiveRole, type Stage } from "./live";
 
-type View = "mine" | "received" | "ready" | "transit" | "done" | "all";
+type View = "todo" | "refund" | "transit" | "stale" | "done" | "all";
 
-const VIEW_FILTER: Record<Exclude<View, "mine">, (r: ReturnCase) => boolean> = {
-  received: (r) => r.state === "received",
-  ready: (r) => r.state === "ready",
-  transit: (r) => r.state === "requested" || r.state === "in_transit",
-  done: (r) => r.state === "refunded" || r.state === "refused",
+const IN_VIEW: Record<Exclude<View, "todo">, (s: Stage) => boolean> = {
+  refund: (s) => s === "refund",
+  transit: (s) => s === "transit",
+  stale: (s) => s === "stale",
+  done: (s) => s === "done" || s === "refused",
   all: () => true,
 };
 
 export default function ReturnsPage() {
-  const { returns, density, role } = useOps();
-  const [query, setQuery] = React.useState("");
-  const [view, setView] = React.useState<View>("mine");
-  const [openId, setOpenId] = React.useState<string | null>(null);
-  const open = returns.find((r) => r.id === openId) ?? null;
+  const role = useLiveRole();
+  if (!role) return <TopBar crumbs={[{ label: "Retours" }]} />;
+  return <ReturnsView role={role} />;
+}
 
-  const mine = returnsForRole(returns, role);
-  const data = view === "mine" ? mine : returns.filter(VIEW_FILTER[view]);
-  const count = (f: (r: ReturnCase) => boolean) => returns.filter(f).length;
+function ReturnsView({ role }: { role: LiveRole }) {
+  const [rows, setRows] = React.useState<LiveReturn[] | null>(null);
+  const [loading, setLoading] = React.useState(false);
+  const [query, setQuery] = React.useState("");
+  const [view, setView] = React.useState<View>("todo");
+  const [openId, setOpenId] = React.useState<string | null>(null);
+  const [scan, setScan] = React.useState("");
+  const [scanning, setScanning] = React.useState(false);
+  const scanRef = React.useRef<HTMLInputElement>(null);
+
+  const load = React.useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetch("/api/ops/returns", { cache: "no-store" });
+      const data = await res.json();
+      if (!data?.ok) throw new Error(data?.message ?? "Chargement impossible");
+      setRows(data.rows);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void load();
+  }, [load]);
+
+  const all = rows ?? [];
+  const open = all.find((r) => r.id === openId) ?? null;
+  const canInspect = role === "admin" || role === "logistics";
+  const todoStages: Stage[] =
+    role === "logistics" ? ["inspect"] : role === "sav" ? ["refund"] : ["inspect", "refund"];
+  const data =
+    view === "todo" ? all.filter((r) => todoStages.includes(stageOf(r))) : all.filter((r) => IN_VIEW[view](stageOf(r)));
+  const count = (f: (s: Stage) => boolean) => all.filter((r) => f(stageOf(r))).length;
+
+  const doScan = async () => {
+    const code = scan.trim();
+    if (!code || scanning) return;
+    setScanning(true);
+    try {
+      const res = await fetch(`/api/ops/returns?scan=${encodeURIComponent(code)}`, { cache: "no-store" });
+      const d = await res.json();
+      const found: LiveReturn[] = d?.rows ?? [];
+      if (!found.length) {
+        toast.error(`Aucun retour Shopify pour « ${code} »`, {
+          description: "Vérifier le n° de suivi, ou chercher par n° de commande.",
+        });
+        return;
+      }
+      setRows((prev) => {
+        const map = new Map((prev ?? []).map((r) => [r.id, r]));
+        for (const r of found) map.set(r.id, r);
+        return [...map.values()];
+      });
+      setOpenId(found[0].id);
+      if (found.length > 1) toast(`${found.length} retours pour ce code : le plus récent est ouvert.`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setScan("");
+      setScanning(false);
+    }
+  };
 
   const views: { value: View; label: string; n: number }[] = [
-    { value: "mine", label: role === "logistics" ? "À contrôler" : role === "sav" ? "À rembourser" : "À traiter", n: mine.length },
-    ...(role === "owner"
-      ? [
-          { value: "received" as View, label: "À contrôler", n: count(VIEW_FILTER.received) },
-          { value: "ready" as View, label: "À rembourser", n: count(VIEW_FILTER.ready) },
-        ]
-      : []),
-    { value: "transit", label: "En route", n: count(VIEW_FILTER.transit) },
-    { value: "done", label: "Terminés", n: count(VIEW_FILTER.done) },
-    { value: "all", label: "Tous", n: returns.length },
+    {
+      value: "todo",
+      label: role === "logistics" ? "À contrôler" : role === "sav" ? "À rembourser" : "À traiter",
+      n: all.filter((r) => todoStages.includes(stageOf(r))).length,
+    },
+    ...(role === "admin" ? [{ value: "refund" as View, label: "À rembourser", n: count(IN_VIEW.refund) }] : []),
+    { value: "transit", label: "En route", n: count(IN_VIEW.transit) },
+    { value: "stale", label: "Sans nouvelles", n: count(IN_VIEW.stale) },
+    { value: "done", label: "Terminés", n: count(IN_VIEW.done) },
+    { value: "all", label: "Tous", n: all.length },
   ];
 
-  const columns = React.useMemo<ColumnDef<ReturnCase, any>[]>(
+  const columns = React.useMemo<ColumnDef<LiveReturn, any>[]>(
     () => [
       {
         id: "ref",
-        accessorFn: (r) => `${r.ref} ${r.orderRef} ${r.customer} ${r.tracking ?? ""}`,
+        accessorFn: (r) => `${r.returnName ?? ""} ${r.orderName} ${r.customerEmail ?? ""} ${r.tracking ?? ""}`,
         header: "Retour",
-        size: 130,
+        size: 140,
         cell: ({ row }) => (
           <div className="leading-tight">
-            <div className="text-sm font-medium">{row.original.ref}</div>
-            <div className="text-xs tabular-nums text-muted-foreground">{row.original.orderRef}</div>
+            <div className="text-sm font-medium tabular-nums">{row.original.orderName}</div>
+            <div className="text-xs tabular-nums text-muted-foreground">{row.original.tracking ?? "sans étiquette"}</div>
           </div>
         ),
       },
       {
         id: "product",
-        accessorFn: (r) => `${r.product.name} ${r.product.size}`,
+        accessorFn: (r) => `${r.productTitle ?? ""} ${r.sku ?? ""}`,
         header: "Article",
-        cell: ({ row }) => <ProductCell product={row.original.product} compact={density === "compact"} />,
-      },
-      {
-        id: "customer",
-        accessorKey: "customer",
-        header: "Client",
         cell: ({ row }) => (
-          <div className="leading-tight">
-            <div className="text-sm">{row.original.customer}</div>
-            <ChannelTag channel={row.original.channel} />
+          <div className="min-w-0 leading-tight">
+            <div className="truncate text-sm">{row.original.productTitle ?? "—"}</div>
+            <div className="truncate text-xs text-muted-foreground">{row.original.sku}</div>
           </div>
         ),
       },
       {
         id: "reason",
-        accessorKey: "reason",
+        accessorFn: (r) => r.reason ?? "",
         header: "Motif",
+        size: 160,
         cell: ({ row }) => {
           const i = row.original.inspection;
           return (
             <div className="leading-tight">
-              <div className="text-sm text-muted-foreground">{row.original.reason}</div>
+              <div className="truncate text-sm text-muted-foreground">{row.original.reason}</div>
               {i && i.condition !== "ok" && (
-                <Badge tone={RETURN_CONDITION[i.condition].tone} className="mt-0.5">
-                  {RETURN_CONDITION[i.condition].label}
+                <Badge tone={CONDITION[i.condition].tone} className="mt-0.5">
+                  {CONDITION[i.condition].label}
                 </Badge>
               )}
             </div>
@@ -101,24 +157,21 @@ export default function ReturnsPage() {
         },
       },
       {
-        id: "paid",
-        accessorKey: "paid",
+        id: "gross",
+        accessorKey: "gross",
         size: 90,
-        header: ({ column }) => <SortHeader column={column}>Payé</SortHeader>,
-        cell: ({ row }) => <span className="text-sm tabular-nums">{chf(row.original.paid)}</span>,
+        header: ({ column }) => <SortHeader column={column}>Valeur</SortHeader>,
+        cell: ({ row }) => <span className="text-sm tabular-nums">{chf(row.original.gross)}</span>,
       },
       {
         id: "state",
-        accessorKey: "state",
-        size: 140,
-        filterFn: inList as never,
+        accessorFn: (r) => stageOf(r),
+        size: 130,
         header: "État",
-        cell: ({ row }) => <Badge tone={RETURN_STATE[row.original.state].tone}>{RETURN_STATE[row.original.state].label}</Badge>,
-      },
-      {
-        id: "channel",
-        accessorKey: "channel",
-        filterFn: inList as never,
+        cell: ({ row }) => {
+          const s = stageOf(row.original);
+          return <Badge tone={STAGE[s].tone}>{STAGE[s].label}</Badge>;
+        },
       },
       {
         id: "date",
@@ -127,13 +180,15 @@ export default function ReturnsPage() {
         header: ({ column }) => <SortHeader column={column}>Date</SortHeader>,
         cell: ({ row }) => (
           <div className="leading-tight">
-            <div className="text-sm tabular-nums text-muted-foreground">{dateLabel(row.original.receivedAt ?? row.original.createdAt)}</div>
-            <div className="text-xs text-muted-foreground">{row.original.receivedAt ? "reçu" : row.original.createdBy}</div>
+            <div className="text-sm tabular-nums text-muted-foreground">
+              {dateLabel(row.original.receivedAt ?? row.original.createdAt)}
+            </div>
+            <div className="text-xs text-muted-foreground">{row.original.receivedAt ? "reçu" : "ouvert"}</div>
           </div>
         ),
       },
     ],
-    [density],
+    [],
   );
 
   return (
@@ -142,38 +197,61 @@ export default function ReturnsPage() {
       <PageBody>
         <PageTitle
           title="Retours"
-          description="La logistique contrôle la paire reçue, le SAV vérifie le montant et rembourse. Rien n'est remboursé sans ces deux étapes."
+          description="La logistique scanne le colis et contrôle la paire. Le SAV vérifie le montant et rembourse. Rien n'est remboursé avant ces deux étapes."
           actions={
-            role !== "logistics" && (
-              <Button asChild>
-                <Link href="/ops/retours/nouveau">
-                  <Plus />
-                  Créer un retour
-                </Link>
+            <div className="flex gap-2">
+              <Button variant="ghost" size="icon-sm" onClick={() => void load()} aria-label="Recharger" disabled={loading}>
+                <RefreshCw className={loading ? "animate-spin" : undefined} />
               </Button>
-            )
+              {role !== "logistics" && (
+                <Button asChild>
+                  <Link href="/ops/retours/nouveau">
+                    <Plus />
+                    Ouvrir un retour
+                  </Link>
+                </Button>
+              )}
+            </div>
           }
         />
 
+        {canInspect && (
+          <form
+            className="mb-6 flex gap-2 rounded-lg border bg-card p-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void doScan();
+            }}
+          >
+            <div className="relative flex-1">
+              <ScanLine className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                ref={scanRef}
+                autoFocus
+                value={scan}
+                onChange={(e) => setScan(e.target.value)}
+                placeholder="Scanner l'étiquette du colis retour, ou taper le n° de commande"
+                className="h-11 pl-9 text-base"
+              />
+            </div>
+            <Button type="submit" className="h-11" disabled={!scan.trim() || scanning}>
+              {scanning ? <Loader2 className="animate-spin" /> : <Search />}
+              Trouver
+            </Button>
+          </form>
+        )}
+
         <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <KpiCard label="En route" value={count(VIEW_FILTER.transit)} active={view === "transit"} onClick={() => setView("transit")} />
-          <KpiCard
-            label="À contrôler (logistique)"
-            value={count(VIEW_FILTER.received)}
-            tone={count(VIEW_FILTER.received) ? "warning" : "neutral"}
-            active={view === "received"}
-            onClick={() => setView(role === "logistics" ? "mine" : role === "owner" ? "received" : "all")}
-          />
+          <KpiCard label="En route" value={count(IN_VIEW.transit)} active={view === "transit"} onClick={() => setView("transit")} />
           <KpiCard
             label="À rembourser (SAV)"
-            value={count(VIEW_FILTER.ready)}
-            active={view === "ready"}
-            onClick={() => setView(role === "sav" ? "mine" : role === "owner" ? "ready" : "all")}
+            value={count(IN_VIEW.refund)}
+            tone={count(IN_VIEW.refund) ? "warning" : "neutral"}
+            active={view === "refund" || (view === "todo" && role === "sav")}
+            onClick={() => setView(role === "admin" ? "refund" : role === "sav" ? "todo" : "all")}
           />
-          <KpiCard
-            label="Remboursé"
-            value={chf(returns.filter((r) => r.refund).reduce((s, r) => s + (r.refund?.amount ?? 0), 0))}
-          />
+          <KpiCard label="Sans nouvelles (30 j +)" value={count(IN_VIEW.stale)} active={view === "stale"} onClick={() => setView("stale")} />
+          <KpiCard label="Terminés (45 j)" value={count(IN_VIEW.done)} active={view === "done"} onClick={() => setView("done")} />
         </div>
 
         <Tabs value={view} onValueChange={(v) => setView(v as View)} className="mb-4">
@@ -191,47 +269,46 @@ export default function ReturnsPage() {
           data={data}
           columns={columns}
           getRowId={(r) => r.id}
-          hiddenColumns={["channel"]}
-          density={density}
           globalFilter={query}
           initialSorting={[{ id: "date", desc: true }]}
           onRowOpen={(r) => setOpenId(r.id)}
-          toolbar={(table) => (
-            <>
-              <div className="relative w-full sm:w-72">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="N° de retour, commande, client, suivi…"
-                  className="h-7 pl-8 text-xs"
-                />
-              </div>
-              <FacetFilter
-                table={table}
-                columnId="state"
-                title="État"
-                options={(Object.keys(RETURN_STATE) as ReturnState[]).map((s) => ({ value: s, label: RETURN_STATE[s].label }))}
+          toolbar={() => (
+            <div className="relative w-full sm:w-72">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Commande, client, suivi, article…"
+                className="h-7 pl-8 text-xs"
               />
-              <FacetFilter
-                table={table}
-                columnId="channel"
-                title="Canal"
-                options={(Object.keys(CHANNEL) as Channel[]).map((c) => ({ value: c, label: CHANNEL[c].short }))}
-              />
-              <ResetFilters table={table} />
-            </>
+            </div>
           )}
           empty={
             <EmptyState
               icon={Undo2}
-              title={view === "mine" ? "Rien à faire sur les retours" : "Aucun retour"}
-              description={view === "mine" ? "Les retours apparaissent ici quand ils attendent ton action." : undefined}
+              title={rows === null ? "Chargement…" : view === "todo" ? "Rien à faire sur les retours" : "Aucun retour"}
+              description={
+                view === "todo" && rows !== null
+                  ? role === "logistics"
+                    ? "Scanne un colis retour à son arrivée : il s'ouvre ici pour le contrôle."
+                    : "Les retours apparaissent ici quand ils attendent ton action."
+                  : undefined
+              }
             />
           }
         />
       </PageBody>
-      <ReturnDrawer ret={open} onClose={() => setOpenId(null)} />
+      <LiveReturnDrawer
+        ret={open}
+        role={role}
+        onClose={() => {
+          setOpenId(null);
+          scanRef.current?.focus();
+        }}
+        onChanged={() => {
+          void load();
+        }}
+      />
     </>
   );
 }

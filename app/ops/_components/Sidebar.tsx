@@ -34,8 +34,23 @@ import { ROLE } from "../_lib/vocabulary";
 import type { Role } from "../_lib/types";
 import { PRIMARY_NAV, SECONDARY_NAV, navForRole, type NavItem } from "./nav";
 import { isActionable, returnsForRole, tasksForRole, useOps } from "./store";
+import { OPS_PROTOTYPE } from "../_lib/flags";
+import { useLiveRole } from "./useLiveRole";
 
-const NEW_RETURN: NavItem = { key: "new-return", label: "Ouvrir un retour", href: "/ops/retours/nouveau", icon: Plus, roles: [] };
+const LIVE_NAV_KEYS = new Set(["returns", "sav"]);
+const LIVE_ROLE_LABEL = {
+  admin: "Admin",
+  logistics: "Logistique",
+  sav: "SAV",
+} as const;
+
+const NEW_RETURN: NavItem = {
+  key: "new-return",
+  label: "Ouvrir un retour",
+  href: "/ops/retours/nouveau",
+  icon: Plus,
+  roles: [],
+};
 
 function matches(pathname: string, href: string) {
   return pathname === href || pathname.startsWith(`${href}/`);
@@ -49,7 +64,15 @@ function useActiveHref() {
     .sort((a, b) => b.href.length - a.href.length)[0]?.href;
 }
 
-function NavLink({ item, collapsed, count }: { item: NavItem; collapsed: boolean; count?: number }) {
+function NavLink({
+  item,
+  collapsed,
+  count,
+}: {
+  item: NavItem;
+  collapsed: boolean;
+  count?: number;
+}) {
   const { setMobileNavOpen } = useOps();
   const active = useActiveHref() === item.href;
   const Icon = item.icon;
@@ -64,11 +87,20 @@ function NavLink({ item, collapsed, count }: { item: NavItem; collapsed: boolean
         collapsed && "justify-center px-0",
       )}
     >
-      <Icon className={cn("size-4 shrink-0", active ? "text-foreground" : "text-muted-foreground group-hover:text-foreground")} />
+      <Icon
+        className={cn(
+          "size-4 shrink-0",
+          active
+            ? "text-foreground"
+            : "text-muted-foreground group-hover:text-foreground",
+        )}
+      />
       {!collapsed && (
         <>
           <span className="flex-1 truncate">{item.label}</span>
-          {item.external ? <ArrowUpRight className="size-3.5 text-muted-foreground" /> : null}
+          {item.external ? (
+            <ArrowUpRight className="size-3.5 text-muted-foreground" />
+          ) : null}
           {count ? (
             <span className="rounded bg-foreground/[0.07] px-1.5 text-[11px] font-semibold tabular-nums text-foreground">
               {count}
@@ -89,15 +121,38 @@ function NavLink({ item, collapsed, count }: { item: NavItem; collapsed: boolean
 
 export function SidebarContent({ collapsed = false }: { collapsed?: boolean }) {
   const router = useRouter();
-  const { role, setRole, tasks, cancels, returns, setPaletteOpen, setSidebarCollapsed, setMobileNavOpen } = useOps();
+  const {
+    role,
+    setRole,
+    tasks,
+    cancels,
+    returns,
+    setPaletteOpen,
+    setSidebarCollapsed,
+    setMobileNavOpen,
+  } = useOps();
   const { theme, toggleTheme } = useTheme();
+  const liveRole = useLiveRole() ?? "sav";
+  const navRole: Role = OPS_PROTOTYPE
+    ? role
+    : liveRole === "admin"
+      ? "owner"
+      : liveRole;
+  const visible = (items: NavItem[]) =>
+    navForRole(items, navRole).filter(
+      (i) => OPS_PROTOTYPE || LIVE_NAV_KEYS.has(i.key),
+    );
   const inboxCount = tasksForRole(tasks, role).filter(isActionable).length;
-  const openCancels = cancels.filter((c) => c.state === "new" || c.state === "pinged").length;
-  const counts: Record<string, number> = {
-    inbox: inboxCount,
-    cancels: openCancels,
-    returns: returnsForRole(returns, role).length,
-  };
+  const openCancels = cancels.filter(
+    (c) => c.state === "new" || c.state === "pinged",
+  ).length;
+  const counts: Record<string, number> = OPS_PROTOTYPE
+    ? {
+        inbox: inboxCount,
+        cancels: openCancels,
+        returns: returnsForRole(returns, role).length,
+      }
+    : {};
 
   const logout = async () => {
     try {
@@ -110,14 +165,23 @@ export function SidebarContent({ collapsed = false }: { collapsed?: boolean }) {
 
   return (
     <div className="flex h-full flex-col gap-2 p-2">
-      <div className={cn("flex h-10 items-center gap-2 px-1", collapsed && "justify-center px-0")}>
+      <div
+        className={cn(
+          "flex h-10 items-center gap-2 px-1",
+          collapsed && "justify-center px-0",
+        )}
+      >
         <div className="flex size-7 shrink-0 items-center justify-center rounded-md bg-foreground text-[11px] font-bold tracking-tight text-background">
           RL
         </div>
         {!collapsed && (
           <div className="min-w-0 flex-1 leading-tight">
-            <div className="truncate text-sm font-semibold">Resell Lausanne</div>
-            <div className="truncate text-[11px] text-muted-foreground">Console ops</div>
+            <div className="truncate text-sm font-semibold">
+              Resell Lausanne
+            </div>
+            <div className="truncate text-[11px] text-muted-foreground">
+              Console ops
+            </div>
           </div>
         )}
         {!collapsed && (
@@ -132,28 +196,30 @@ export function SidebarContent({ collapsed = false }: { collapsed?: boolean }) {
         )}
       </div>
 
-      <button
-        type="button"
-        onClick={() => {
-          setMobileNavOpen(false);
-          setPaletteOpen(true);
-        }}
-        className={cn(
-          "flex h-8 items-center gap-2 rounded-md border bg-background px-2 text-sm text-muted-foreground shadow-sm transition-colors hover:text-foreground",
-          collapsed && "justify-center px-0",
-        )}
-      >
-        <Search className="size-4 shrink-0" />
-        {!collapsed && (
-          <>
-            <span className="flex-1 text-left">Rechercher…</span>
-            <Kbd>⌘K</Kbd>
-          </>
-        )}
-      </button>
+      {OPS_PROTOTYPE && (
+        <button
+          type="button"
+          onClick={() => {
+            setMobileNavOpen(false);
+            setPaletteOpen(true);
+          }}
+          className={cn(
+            "flex h-8 items-center gap-2 rounded-md border bg-background px-2 text-sm text-muted-foreground shadow-sm transition-colors hover:text-foreground",
+            collapsed && "justify-center px-0",
+          )}
+        >
+          <Search className="size-4 shrink-0" />
+          {!collapsed && (
+            <>
+              <span className="flex-1 text-left">Rechercher…</span>
+              <Kbd>⌘K</Kbd>
+            </>
+          )}
+        </button>
+      )}
 
       <nav className="mt-2 flex flex-col gap-0.5">
-        {navForRole(PRIMARY_NAV, role).map((item) => (
+        {visible(PRIMARY_NAV).map((item) => (
           <NavLink
             key={item.key}
             item={item}
@@ -163,15 +229,19 @@ export function SidebarContent({ collapsed = false }: { collapsed?: boolean }) {
         ))}
       </nav>
 
-      {(role === "owner" || role === "sav") && (
+      {(navRole === "owner" || navRole === "sav") && (
         <div className="mt-4">
-          {!collapsed && <div className="px-2 pb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Raccourcis</div>}
+          {!collapsed && (
+            <div className="px-2 pb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+              Raccourcis
+            </div>
+          )}
           <NavLink item={NEW_RETURN} collapsed={collapsed} />
         </div>
       )}
 
       <div className="mt-auto flex flex-col gap-0.5">
-        {navForRole(SECONDARY_NAV, role).map((item) => (
+        {visible(SECONDARY_NAV).map((item) => (
           <NavLink key={item.key} item={item} collapsed={collapsed} />
         ))}
         {collapsed && (
@@ -195,12 +265,23 @@ export function SidebarContent({ collapsed = false }: { collapsed?: boolean }) {
                 collapsed && "justify-center px-0",
               )}
             >
-              <Avatar name={CURRENT_USER.name} className="size-7 text-[11px]" />
+              <Avatar
+                name={
+                  OPS_PROTOTYPE ? CURRENT_USER.name : LIVE_ROLE_LABEL[liveRole]
+                }
+                className="size-7 text-[11px]"
+              />
               {!collapsed && (
                 <>
                   <span className="min-w-0 flex-1 leading-tight">
-                    <span className="block truncate text-sm font-medium">{CURRENT_USER.name}</span>
-                    <span className="block truncate text-[11px] text-muted-foreground">{ROLE[role].label}</span>
+                    <span className="block truncate text-sm font-medium">
+                      {OPS_PROTOTYPE
+                        ? CURRENT_USER.name
+                        : LIVE_ROLE_LABEL[liveRole]}
+                    </span>
+                    <span className="block truncate text-[11px] text-muted-foreground">
+                      {OPS_PROTOTYPE ? ROLE[role].label : "Console ops"}
+                    </span>
                   </span>
                   <ChevronsUpDown className="size-4 text-muted-foreground" />
                 </>
@@ -208,31 +289,42 @@ export function SidebarContent({ collapsed = false }: { collapsed?: boolean }) {
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent side="top" align="start" className="w-64">
-            <DropdownMenuLabel className="flex items-center gap-1.5">
-              <UserCog className="size-3.5" />
-              Voir comme (prototype)
-            </DropdownMenuLabel>
-            <DropdownMenuRadioGroup value={role} onValueChange={(v) => setRole(v as Role)}>
-              {(Object.keys(ROLE) as Role[]).map((r) => (
-                <DropdownMenuRadioItem key={r} value={r}>
-                  <span className="flex flex-col">
-                    <span>{ROLE[r].label}</span>
-                    <span className="text-[11px] text-muted-foreground">{ROLE[r].description}</span>
-                  </span>
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-            <DropdownMenuSeparator />
+            {OPS_PROTOTYPE && (
+              <>
+                <DropdownMenuLabel className="flex items-center gap-1.5">
+                  <UserCog className="size-3.5" />
+                  Voir comme (prototype)
+                </DropdownMenuLabel>
+                <DropdownMenuRadioGroup
+                  value={role}
+                  onValueChange={(v) => setRole(v as Role)}
+                >
+                  {(Object.keys(ROLE) as Role[]).map((r) => (
+                    <DropdownMenuRadioItem key={r} value={r}>
+                      <span className="flex flex-col">
+                        <span>{ROLE[r].label}</span>
+                        <span className="text-[11px] text-muted-foreground">
+                          {ROLE[r].description}
+                        </span>
+                      </span>
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+                <DropdownMenuSeparator />
+              </>
+            )}
             <DropdownMenuItem onSelect={toggleTheme}>
               {theme === "dark" ? <Sun /> : <Moon />}
               {theme === "dark" ? "Thème clair" : "Thème sombre"}
             </DropdownMenuItem>
-            <DropdownMenuItem asChild>
-              <Link href="/ops/ui">
-                <Monitor />
-                Design system
-              </Link>
-            </DropdownMenuItem>
+            {OPS_PROTOTYPE && (
+              <DropdownMenuItem asChild>
+                <Link href="/ops/ui">
+                  <Monitor />
+                  Design system
+                </Link>
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem asChild>
               <Link href="/">
                 <LayoutDashboard />
