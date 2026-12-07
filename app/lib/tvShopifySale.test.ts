@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aaaWarehouseMarginChf, presentShopifyLiveSale, summarizeDbShopifyOrder, type TvCostMatch, type TvLiveLine } from "@/app/lib/tvShopifySale";
+import { aaaWarehouseMarginChf, estimateUnboughtMarginChf, presentShopifyLiveSale, summarizeDbShopifyOrder, type TvCostMatch, type TvLiveLine } from "@/app/lib/tvShopifySale";
 
 const shoe: TvLiveLine = {
   id: "gid://shopify/LineItem/10",
@@ -96,14 +96,14 @@ describe("presentShopifyLiveSale", () => {
     expect(sale.title).toContain("Dunk");
   });
 
-  it("books the real loss when the StockX all-in is above the sale", () => {
+  it("ignores an estimated loss worse than 20% of revenue (bad ask)", () => {
     const sale = presentShopifyLiveSale({
       lines: [{ ...shoe, unitPrice: 77 }],
       matches: [],
       buyUnitChf: () => 228,
     });
     expect(sale.marginEstimated).toBe(true);
-    expect(sale.marginChf).toBe(-151);
+    expect(sale.marginChf).toBe(0);
   });
 
   it("has no margin (never a flat percentage) when no buy price is known", () => {
@@ -185,5 +185,20 @@ describe("summarizeDbShopifyOrder", () => {
     expect(sale?.salesChf).toBe(184.9);
     expect(sale?.marginChf).toBe(64.9);
     expect(sale?.marginEstimated).toBe(false);
+  });
+});
+
+
+describe("estimateUnboughtMarginChf", () => {
+  it("returns a normal estimated margin", () => {
+    expect(estimateUnboughtMarginChf(200, 1, 140)).toBe(60);
+  });
+
+  it("returns 0 when the estimated ask loses more than 20% of revenue", () => {
+    expect(estimateUnboughtMarginChf(100, 1, 130)).toBe(0);
+  });
+
+  it("keeps a small estimated loss under 20%", () => {
+    expect(estimateUnboughtMarginChf(100, 1, 115)).toBe(-15);
   });
 });

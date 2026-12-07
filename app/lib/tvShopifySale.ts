@@ -20,7 +20,10 @@ export function estimateUnboughtMarginChf(
 ): number | null {
   if (!unitBuy || !(unitBuy > 0)) return null;
   const q = Math.max(1, qty || 1);
-  return revenue - unitBuy * q;
+  const margin = revenue - unitBuy * q;
+  // Estimated ask >20% above the sale = bad quote. Count 0 instead of a fake −loss that poisons the day.
+  if (revenue > 0 && margin / revenue < -0.2) return 0;
+  return margin;
 }
 
 /**
