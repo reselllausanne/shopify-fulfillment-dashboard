@@ -76,8 +76,8 @@ review). Unknown signatures seen 3 times raise a Slack alert. `buyer_learnings` 
 ## Run
 
 ```bash
-npx tsx scripts/stockx-buyer.ts once --dry --orders=#7661     # lane check only
-npx tsx scripts/stockx-buyer.ts run --force                   # supervisor loop
+npx tsx scripts/stockx-buyer.ts once --dry --orders=#7661     # lane check only (Shopify only: --orders never runs a Galaxus phase)
+npx tsx scripts/stockx-buyer.ts run --force                   # supervisor loop (new session: spend counter restarts at 0)
 npx tsx scripts/stockx-buyer.ts status | queue | report | learnings
 npx tsx scripts/stockx-buyer.ts hold "#7707" "buy on GOAT"
 npx tsx scripts/stockx-buyer.ts halt "why" | resume | stop
@@ -105,11 +105,27 @@ Tools: `buyer_status` `buyer_queue` `buyer_report` `buyer_learnings` `buyer_expl
 
 ## Env
 
-`STOCKX_BUYER_SHOPIFY_SINCE` (unset = rolling `STOCKX_BUYER_SHOPIFY_LOOKBACK_DAYS`, 45) · `STOCKX_BUYER_GALAXUS_SINCE` (2026-10-22) ·
-`STOCKX_BUYER_GALAXUS_UNTIL` · `STOCKX_BUYER_GALAXUS_SKIP_ORDERS` · `STOCKX_BUYER_BATCH` (5) ·
-`STOCKX_BUYER_GALAXUS_PER_CYCLE` (12) · `STOCKX_BUYER_MAX_TRIES` (6) · `STOCKX_BUYER_GOAT_WATCH` (1) ·
-`GOAT_USD_CHF` `GOAT_SHIP_USD` `GOAT_IMPORT_VAT` `GOAT_MIN_SAVING_CHF` `GOAT_MIN_SAVING_PCT`
-`GOAT_HOLD_MINUTES` · `STOCKX_BUYER_DRY=1` · `STOCKX_BUYER_REBUY=0`.
+Runtime config lives in `.data/stockx-buyer/buyer.env` (sourced by the entrypoint loop before
+each `run`; read at process start only, so `stop` + `start` after editing it).
+
+`STOCKX_BUYER_SHOPIFY` (1) · `STOCKX_BUYER_GALAXUS` (1) · `STOCKX_BUYER_REBUY` (1) ·
+`STOCKX_BUYER_DRY=1` (no Place Order on either phase) ·
+`STOCKX_BUYER_SHOPIFY_SINCE` (unset = rolling `STOCKX_BUYER_SHOPIFY_LOOKBACK_DAYS`, 45) ·
+`STOCKX_BUYER_SHOPIFY_SKIP_ORDERS` (`#7780,#7821`) · `STOCKX_BUYER_SHOPIFY_ACCOUNT` (`default` | `galaxus`) ·
+`STOCKX_BUYER_GALAXUS_SINCE` (2026-10-22) · `STOCKX_BUYER_GALAXUS_UNTIL` · `STOCKX_BUYER_GALAXUS_DELAY_DAYS` (2) ·
+`STOCKX_BUYER_GALAXUS_SKIP_ORDERS` · `STOCKX_BUYER_GALAXUS_PER_CYCLE` (40 browser tries per cycle) ·
+`STOCKX_BUYER_BATCH` (5) · `STOCKX_BUYER_MAX_TRIES` (6) ·
+`STOCKX_BUYER_SPEND_CAP_CHF` (session cap: counted from `start`/`run --force`, persisted in
+`session-spend.json`; when hit the buyer halts, `resume` alone re-halts: raise the cap in
+`buyer.env` then `stop` + `start`) ·
+`STOCKX_BUYER_LIVE_GATE` (1) · `STOCKX_BUYER_GOAT_WATCH` (1) ·
+`GOAT_USD_CHF` `GOAT_SHIP_USD` `GOAT_IMPORT_VAT` `GOAT_MIN_SAVING_CHF` `GOAT_MIN_SAVING_PCT` `GOAT_HOLD_MINUTES`.
+
+Data files next to `buyer.env`: `line-overrides.json` (forced Galaxus lines, the only way
+warehouse lines get bought: `lineId`, `capChf`, `maxUnits`), `line-caps.json` (cap per Galaxus
+order id), `until-include.txt` (orders allowed past `UNTIL`), `stockx-never-buy.json`.
+
+ntfy pushes dedupe per key for 24 h (`lib/notify/ntfy.ts`), never forever.
 
 Proxy env stays as before: `STOCKX_PROXY_PIN=1 STOCKX_BROWSER_PROXY_MODE=on_fail DISPLAY=:99`.
 

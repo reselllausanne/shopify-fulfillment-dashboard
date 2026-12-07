@@ -324,9 +324,11 @@ export function resolveStxWebsiteSellPrices(input: {
   const standardBuy =
     input.standardBuyPrice ??
     (delivery === "standard" ? input.fallbackBuyPrice ?? null : null);
+  // Fallback only from the in-warehouse lane: an `express_expedited` active lane (Galaxus
+  // DD) is never an express promise on the web shop.
   const expressBuy =
     input.expressBuyPrice ??
-    (delivery.startsWith("express_") ? input.fallbackBuyPrice ?? null : null);
+    (delivery === "express_standard" ? input.fallbackBuyPrice ?? null : null);
   const soleBuy = standardBuy ?? expressBuy ?? input.fallbackBuyPrice ?? null;
   if (soleBuy == null || !(soleBuy > 0)) {
     return { normalSell: null, expressSell: null, mode: "none" };

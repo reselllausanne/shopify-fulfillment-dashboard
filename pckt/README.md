@@ -92,13 +92,21 @@ Shopify and Galaxus both read the DB; neither triggers a pckt call.
 
 ## Lanes and buying
 
-Never sum lanes. `standard` feeds the standard buy price. **Express is sold only from
-`express_shipped`** (pair already in StockX's warehouse, 1–3 days; legacy name
-`express_standard`): `express_expedited` is the seller-ships-fast lane, 5+ business days
-observed, so it stays in the data but is never published (decision 2026-12-06;
-`STX_EXPRESS_LANES` / `STX_EXPRESS_MIN_ASKS` override, same env read by the Python
-creator). `EXPRESS_NEXTDAY` is ignored. A lane counts only with `price > 0` and
-`asks ≥ 1`. Check `market` and `updated_at` before publishing an express offer.
+Never sum lanes. `standard` feeds the standard buy price. Express is per channel
+(`galaxus/stx/offerSelection.ts`, decision 2026-12-07):
+
+- **Shopify** (`expressBuyPrice`, `custom.express_price`, Python creator): only
+  `express_shipped` (pair already in StockX's warehouse, 1–3 days; legacy name
+  `express_standard`). `express_expedited` is the seller-ships-fast lane, 5+ business days
+  observed, never promised as express to a web customer. Env `STX_EXPRESS_LANES`.
+- **Galaxus** (active lane → `price` / `stock` / `deliveryType`, direct-delivery offers):
+  every express lane, `express_expedited` included; at equal price the shipped lane wins.
+  Env `STX_GALAXUS_EXPRESS_LANES`.
+- Shopify **stock** counts asks on buyable lanes only (`isStxBuyableLaneType`: standard +
+  the three express lanes); `EXPRESS_NEXTDAY` and unknown lanes are never stock anywhere.
+
+`STX_EXPRESS_MIN_ASKS` (default 1) applies to both. A lane counts only with `price > 0`
+and `asks ≥ min`. Check `market` and `updated_at` before publishing an express offer.
 
 Shopify prices: `scripts/reprice-shopify-fast.ts` is the only writer of price,
 compare-at, `custom.express_price` and `custom.express_available` on existing variants

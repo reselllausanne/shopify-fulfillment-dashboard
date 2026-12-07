@@ -117,6 +117,9 @@ STX_EXPRESS_LANES = {
     if t.strip()
 } or {"express_shipped", "express_standard"}
 STX_EXPRESS_MIN_ASKS = max(1, int(os.getenv("STX_EXPRESS_MIN_ASKS") or 1))
+# Lanes the StockX buyer can purchase from: only their asks count as Shopify stock.
+# Mirrors isStxBuyableLaneType in galaxus/stx/offerSelection.ts (never express_nextday).
+STX_BUYABLE_LANES = {"standard", "express_shipped", "express_standard", "express_expedited"}
 # Who publishes prices on existing Shopify variants. "ts" (default): the DB→Shopify
 # publisher scripts/reprice-shopify-fast.ts owns price, compare-at and the express
 # metafields; this script only keeps stock, cost, barcodes, new sizes and images.
@@ -2892,7 +2895,17 @@ def process_url(url, thread_id=0, prefetched=None):
                     standard_prices.append(entry)
                 if price_type_l in STX_EXPRESS_LANES and asks_value >= STX_EXPRESS_MIN_ASKS:
                     express_prices.append(entry)
-        
+
+        # Stock = asks on buyable lanes only (total_asks also sums express_nextday & co,
+        # which the buyer can never purchase: qty 1 there would be an overselling).
+        if eu_size != "One Size":
+            buyable_asks = sum(
+                int(e.get("asks") or 0)
+                for e in available_prices
+                if str(e.get("type") or "").lower() in STX_BUYABLE_LANES
+            )
+            valid_quantity = 1 if buyable_asks >= 1 else 0
+
         if not available_prices:
             barcode = get_upc(variant) or product_barcode
             phys_gtin = _PHYSICAL_RESTOCK_GTIN
