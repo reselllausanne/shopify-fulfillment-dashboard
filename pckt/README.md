@@ -51,7 +51,9 @@ New code should read the snapshot, not the compat JSON.
 
 Single entry point for StockX market data. Every `PCKT_POLL_SEC` (120 s):
 
-1. price changes since the last cursor → products we know → lanes refreshed 20 per call;
+1. price changes since the last cursor → products we know → lanes refreshed 20 per call,
+   newest changes first, at most `PCKT_PRICE_MAX_PER_TICK` (1 000) products per tick (the
+   oldest of a bigger wave wait for the sweep, like a truncated read);
 2. every hour: product changes → full refetch of known products (cap 500);
 3. every `PCKT_SWEEP_EVERY_HOURS` (6 h): every product we sell whose last fetch is older
    than `PCKT_SWEEP_MAX_AGE_HOURS` (6 h) → lanes refreshed, `PCKT_SWEEP_PER_TICK` (2 000)

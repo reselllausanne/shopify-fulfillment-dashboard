@@ -36,6 +36,13 @@ const POLL_SEC = Math.max(30, Number(process.env.PCKT_POLL_SEC ?? 120));
 const PRODUCT_POLL_SEC = Math.max(300, Number(process.env.PCKT_PRODUCT_POLL_SEC ?? 3600));
 const PRODUCT_MAX_PER_TICK = Math.max(1, Number(process.env.PCKT_PRODUCT_MAX_PER_TICK ?? 500));
 const UNKNOWN_MAX_PER_TICK = Math.max(0, Number(process.env.PCKT_INGEST_UNKNOWN_MAX ?? 0));
+/**
+ * Price wave cap per tick. Changes come newest first, so the cap keeps the freshest
+ * prices and leaves the oldest of an oversized wave to the sweep (same contract as a
+ * truncated read). Without it a wave of 10k products over a slow DB (2026-12-07: 3-4 s
+ * per product) ran one tick for hours with no checkpoint, so every restart began again.
+ */
+const PRICE_MAX_PER_TICK = Math.max(100, Number(process.env.PCKT_PRICE_MAX_PER_TICK ?? 1_000));
 const SWEEP_EVERY_HOURS = Math.max(1, Number(process.env.PCKT_SWEEP_EVERY_HOURS ?? 6));
 const SWEEP_MAX_AGE_HOURS = Math.max(1, Number(process.env.PCKT_SWEEP_MAX_AGE_HOURS ?? 6));
 const SWEEP_MAX_PRODUCTS = Math.max(0, Number(process.env.PCKT_SWEEP_MAX_PRODUCTS ?? 60_000));
@@ -167,7 +174,11 @@ async function tick(cp: Checkpoint): Promise<Checkpoint> {
 
   // 1. prices
   const prices = await readChangesSince("DATA_FEED_SOURCE_STOCKX_PRICE", cp.priceCursor, { market: PCKT_MARKET });
-  const { known, unknown } = await filterKnownKickdbProductIds(prices.ids);
+  const { known: knownAll, unknown } = await filterKnownKickdbProductIds(prices.ids);
+  // ids are newest-change first: keep the head, the sweep re-reads the tail within hours.
+  const known = knownAll.slice(0, PRICE_MAX_PER_TICK);
+  const skippedOldest = knownAll.length - known.length;
+  if (skippedOldest > 0) console.warn("[WORKER][PCKT] price wave capped", { known: knownAll.length, cap: PRICE_MAX_PER_TICK, skippedOldest });
   let priceRes = null as Awaited<ReturnType<typeof ingestPcktPricesForProducts>> | null;
   if (known.length > 0) {
     priceRes = await ingestPcktPricesForProducts(known, { onProgress: onIngestProgress });
@@ -241,7 +252,9 @@ async function tick(cp: Checkpoint): Promise<Checkpoint> {
   heartbeat("idle", true);
   console.info("[WORKER][PCKT] tick", {
     priceChanged: prices.ids.length,
-    known: known.length,
+    known: knownAll.length,
+    ingested: known.length,
+    skippedOldest,
     unknown: unknown.length,
     unknownIngested,
     pages: prices.pages,
