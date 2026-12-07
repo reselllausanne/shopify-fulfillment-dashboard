@@ -14,6 +14,7 @@
  */
 import fs from "node:fs/promises";
 import { readCardAlert, NIGHT_HALT_PATH } from "@/lib/stockxBuyer/cardAlert";
+import { sumExternalSpendSince } from "@/lib/stockxBuyer/externalSpend";
 import { STATUS_FILE, readHalt, readJson } from "@/lib/stockxBuyer/ledger";
 
 export const SUPERVISOR_ALIVE_MS = 5 * 60_000;
@@ -23,10 +24,13 @@ export type LiveBuyGuardFacts = {
   cardAlertActive: boolean;
   nightHalt: boolean;
   heartbeatAgeMs: number | null;
+  /** Supervisor session spend + external (admin/cron) spend, and the session cap. */
+  spentChf?: number | null;
+  spendCapChf?: number | null;
   force: boolean;
 };
 
-export type LiveBuyGuardCode = "halted" | "card_alert" | "night_halt" | "buyer_running";
+export type LiveBuyGuardCode = "halted" | "card_alert" | "night_halt" | "spend_cap" | "buyer_running";
 
 export type LiveBuyGuardResult =
   | { allowed: true }
@@ -43,11 +47,20 @@ export function decideLiveBuyGuard(f: LiveBuyGuardFacts): LiveBuyGuardResult {
   if (f.nightHalt) {
     return { allowed: false, code: "night_halt", message: "Night buyer halt file present: resume the buyer first." };
   }
-  if (f.heartbeatAgeMs != null && f.heartbeatAgeMs < SUPERVISOR_ALIVE_MS && !f.force) {
+  const alive = f.heartbeatAgeMs != null && f.heartbeatAgeMs < SUPERVISOR_ALIVE_MS;
+  // The cap is the card budget, not a supervisor detail: no force past it while a session runs.
+  if (alive && f.spendCapChf != null && f.spentChf != null && f.spentChf >= f.spendCapChf) {
+    return {
+      allowed: false,
+      code: "spend_cap",
+      message: `Spend cap reached: ${Math.round(f.spentChf)} / ${Math.round(f.spendCapChf)} CHF this buyer session (supervisor + admin/cron purchases).`,
+    };
+  }
+  if (alive && !f.force) {
     return {
       allowed: false,
       code: "buyer_running",
-      message: `Buyer supervisor is running (heartbeat ${Math.round(f.heartbeatAgeMs / 1000)} s ago): let it buy, or pass force=true from the admin UI.`,
+      message: `Buyer supervisor is running (heartbeat ${Math.round((f.heartbeatAgeMs ?? 0) / 1000)} s ago): let it buy, or pass force=true from the admin UI.`,
     };
   }
   return { allowed: true };
@@ -58,14 +71,23 @@ export async function readLiveBuyGuardFacts(opts: { force?: boolean } = {}): Pro
     readHalt(),
     readCardAlert(),
     fs.stat(NIGHT_HALT_PATH).then(() => true).catch(() => false),
-    readJson<{ heartbeat?: string }>(STATUS_FILE, {}),
+    readJson<{ heartbeat?: string; startedAt?: string; spentChf?: number; spendCapChf?: number | null }>(STATUS_FILE, {}),
   ]);
   const hb = st.heartbeat ? Date.parse(String(st.heartbeat)) : NaN;
+  const since = st.startedAt ? Date.parse(String(st.startedAt)) : NaN;
+  const spendCapChf = typeof st.spendCapChf === "number" && Number.isFinite(st.spendCapChf) ? st.spendCapChf : null;
+  let spentChf: number | null = null;
+  if (spendCapChf != null) {
+    const ext = Number.isFinite(since) ? await sumExternalSpendSince(since).catch(() => ({ totalChf: 0 })) : { totalChf: 0 };
+    spentChf = (Number(st.spentChf) || 0) + ext.totalChf;
+  }
   return {
     halted,
     cardAlertActive: Boolean(card?.active),
     nightHalt,
     heartbeatAgeMs: Number.isFinite(hb) ? Math.max(0, Date.now() - hb) : null,
+    spentChf,
+    spendCapChf,
     force: Boolean(opts.force),
   };
 }

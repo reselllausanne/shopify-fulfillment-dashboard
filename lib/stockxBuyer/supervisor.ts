@@ -94,6 +94,7 @@ import {
   sessionSpendReached,
   spendCapHaltReason,
 } from "@/lib/stockxBuyer/spendCap";
+import { sumExternalSpendSince } from "@/lib/stockxBuyer/externalSpend";
 import { watchRefunds } from "@/lib/stockxBuyer/refundWatch";
 import {
   galaxusNeedsCheckoutGap,
@@ -223,6 +224,10 @@ export type Runtime = {
   lastError: string | null;
   /** All-in CHF bought in this relaunch (Shopify + Galaxus). */
   spentChf: number;
+  /** All-in CHF bought outside the supervisor (admin route, crons) since `sessionSince`. */
+  externalChf: number;
+  /** First start of this session (survives an entrypoint restart with the same buyer.on). */
+  sessionSince: number;
   /** buyer.on contents: same text across an entrypoint restart keeps the spend. */
   sessionId: string;
 };
@@ -254,23 +259,42 @@ async function saveSessionSpend(rt: Runtime): Promise<void> {
   if (rt.cfg.dryRun || rt.cfg.spendCapChf == null) return;
   await writeJsonAtomic(SESSION_SPEND_FILE, {
     session: rt.sessionId,
+    since: new Date(rt.sessionSince).toISOString(),
     spentChf: rt.spentChf,
+    externalChf: rt.externalChf,
     capChf: rt.cfg.spendCapChf,
   }).catch(() => undefined);
+}
+
+/** Card budget = this session's own purchases + admin/cron purchases since the session began. */
+function effectiveSpent(rt: Runtime): number {
+  return rt.spentChf + rt.externalChf;
+}
+
+async function refreshExternalSpend(rt: Runtime): Promise<void> {
+  if (rt.cfg.spendCapChf == null) return;
+  const ext = await sumExternalSpendSince(rt.sessionSince).catch(() => null);
+  if (ext && ext.totalChf !== rt.externalChf) {
+    log(`external spend since session start: ${ext.totalChf} CHF (${ext.count} purchase(s) outside the supervisor)`);
+    rt.externalChf = ext.totalChf;
+  }
 }
 
 /** Add one real purchase. Halt "cap 6k" once the run total reaches the ceiling. Not a card decline. */
 async function noteSpend(rt: Runtime, totalChf: number | null): Promise<"stop" | "continue"> {
   if (rt.cfg.dryRun || rt.cfg.spendCapChf == null) return "continue";
   rt.spentChf = addPurchaseSpend(rt.spentChf, totalChf);
+  await refreshExternalSpend(rt);
   await saveSessionSpend(rt);
-  if (!sessionSpendReached(rt.spentChf, rt.cfg.spendCapChf)) return "continue";
+  if (!sessionSpendReached(effectiveSpent(rt), rt.cfg.spendCapChf)) return "continue";
   if (!(await isHalted())) await halt(rt, spendCapHaltReason(rt.cfg.spendCapChf));
   return "stop";
 }
 
 async function capAlreadyHit(rt: Runtime): Promise<boolean> {
-  if (!sessionSpendReached(rt.spentChf, rt.cfg.spendCapChf)) return false;
+  if (rt.cfg.spendCapChf == null) return false;
+  await refreshExternalSpend(rt);
+  if (!sessionSpendReached(effectiveSpent(rt), rt.cfg.spendCapChf)) return false;
   if (!(await isHalted())) await halt(rt, spendCapHaltReason(rt.cfg.spendCapChf!));
   return true;
 }
@@ -553,7 +577,7 @@ async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number>
       dryRun: rt.cfg.dryRun,
       confirmLive: !rt.cfg.dryRun,
       maxAllInChf: rt.cfg.maxAllInChf,
-      shouldStop: () => sessionSpendReached(rt.spentChf, rt.cfg.spendCapChf) || shouldYieldQueue(rt.shopifyFailStreak),
+      shouldStop: () => sessionSpendReached(effectiveSpent(rt), rt.cfg.spendCapChf) || shouldYieldQueue(rt.shopifyFailStreak),
       onBought: async (total) => ((await noteSpend(rt, total)) === "stop" ? "stop" : undefined),
       onResult: (result) => {
         rt.shopifyFailStreak = nextFailStreak(rt.shopifyFailStreak, shopifyResultStreakOutcome(result));
@@ -921,6 +945,7 @@ async function writeStatus(rt: Runtime, extra: Record<string, unknown> = {}): Pr
     halted: await readHalt(),
     counters: rt.counters,
     spentChf: rt.spentChf,
+    externalChf: rt.externalChf,
     spendCapChf: rt.cfg.spendCapChf,
     lastError: rt.lastError,
     cardAlert: await readCardAlert(),
@@ -1065,6 +1090,8 @@ export function createRuntime(cfg: SupervisorConfig, states: Map<string, JobStat
     escalated: new Map(),
     lastError: null,
     spentChf: 0,
+    externalChf: 0,
+    sessionSince: Date.now(),
     sessionId: "",
   };
 }
@@ -1078,8 +1105,12 @@ export async function runSupervisor(cfg: SupervisorConfig): Promise<void> {
   const reduced = await loadReduced();
   const rt = createRuntime(cfg, reduced.states);
   rt.sessionId = (await fs.readFile(ON_FILE, "utf8").catch(() => "")).trim() || `pid:${process.pid}`;
-  const savedSpend = await readJson<{ session: string; spentChf: number; capChf: number } | null>(SESSION_SPEND_FILE, null);
+  const savedSpend = await readJson<{ session: string; since?: string; spentChf: number; capChf: number } | null>(SESSION_SPEND_FILE, null);
   rt.spentChf = resumeSessionSpend(savedSpend, rt.sessionId, cfg.spendCapChf);
+  // Same session resumed: external purchases since its first start still count.
+  const savedSince = savedSpend && savedSpend.session === rt.sessionId && savedSpend.since ? Date.parse(savedSpend.since) : NaN;
+  rt.sessionSince = Number.isFinite(savedSince) ? savedSince : rt.startedAt;
+  await refreshExternalSpend(rt);
   // Rebuild GOAT alert memory from the ledger notes.
   for (const e of await readEvents()) {
     if (e.ev === "note" && e.msg.startsWith("goat_alert:")) {
@@ -1089,7 +1120,7 @@ export async function runSupervisor(cfg: SupervisorConfig): Promise<void> {
   }
   log(
     `start dry=${cfg.dryRun} shopify=${cfg.shopify} galaxus=${cfg.galaxus} rebuy=${cfg.rebuy} batch=${cfg.batchSize} shopifyAccount=${shopifyStockxAccount()}` +
-      (cfg.spendCapChf != null ? ` spend=${rt.spentChf}/${cfg.spendCapChf}` : "")
+      (cfg.spendCapChf != null ? ` spend=${rt.spentChf}+ext${rt.externalChf}/${cfg.spendCapChf}` : "")
   );
   let beatTimer: ReturnType<typeof setInterval> | null = null;
   try {
