@@ -1,0 +1,304 @@
+bucket,canal,orderDate,galaxusOrderId,lineId,unitIndex,product,gtin,regle,raison
+trou,DD,2026-11-24,212941672,0f621469-15c7-468e-9c7a-33f93711a5c1,0,Ugg Lowmel (38),196565724335,lowmel_sand_38_39,"regle bloque l achat, stock epuise ou absent"
+trou,DD,2026-11-29,214016423,3150361c-973e-4519-ac6f-575504331019,0,Ugg Lowmel (Kids) (38),196565669575,lowmel_sand_38_39,"regle bloque l achat, stock epuise ou absent"
+trou,DD,2026-12-05,215134901,6b71f19f-1b01-4996-94b3-52df8d4b0f36,0,Ugg Classic Ultra Mini (39),194715082199,classic_ultra_mini,"regle bloque l achat, stock epuise ou absent"
+trou,DD,2026-12-06,215270367,0de89e65-db87-4547-8937-b735235db7f1,0,Ugg Classic Ultra Mini (37),194715082144,classic_ultra_mini,"regle bloque l achat, stock epuise ou absent"
+trou,WH,2026-11-16,211491426,8940772d-0f47-4260-969d-6e33ddbec28a,0,Ugg Classic Ultra Mini Boot Chestnut (Toddler) (23),196565637901,classic_ultra_mini,"regle bloque l achat, stock epuise ou absent"
+trou,WH,2026-11-23,212684778,3aae099e-519d-45be-b696-6ae267ad4a64,0,Ugg Classic Ultra Mini Maxi Curly Boot Chestnut (Women's) (38),197634314761,classic_ultra_mini,"regle bloque l achat, stock epuise ou absent"
+trou,WH,2026-11-26,213311372,6670bdea-1770-4749-826d-26e1ad9a8c22,1,Alo Yoga Iconic Shopper Tote Bag Grey Tiedye,884913527317,alo_yoga_in_stock,"regle bloque l achat, stock epuise ou absent"
+trou,WH,2026-11-26,213311372,6670bdea-1770-4749-826d-26e1ad9a8c22,2,Alo Yoga Iconic Shopper Tote Bag Grey Tiedye,884913527317,alo_yoga_in_stock,"regle bloque l achat, stock epuise ou absent"
+trou,WH,2026-11-26,213311372,6670bdea-1770-4749-826d-26e1ad9a8c22,3,Alo Yoga Iconic Shopper Tote Bag Grey Tiedye,884913527317,alo_yoga_in_stock,"regle bloque l achat, stock epuise ou absent"
+trou,WH,2026-11-26,213311372,6670bdea-1770-4749-826d-26e1ad9a8c22,4,Alo Yoga Iconic Shopper Tote Bag Grey Tiedye,884913527317,alo_yoga_in_stock,"regle bloque l achat, stock epuise ou absent"
+trou,WH,2026-11-26,213311372,6670bdea-1770-4749-826d-26e1ad9a8c22,5,Alo Yoga Iconic Shopper Tote Bag Grey Tiedye,884913527317,alo_yoga_in_stock,"regle bloque l achat, stock epuise ou absent"
+trou,WH,2026-11-26,213311372,6670bdea-1770-4749-826d-26e1ad9a8c22,6,Alo Yoga Iconic Shopper Tote Bag Grey Tiedye,884913527317,alo_yoga_in_stock,"regle bloque l achat, stock epuise ou absent"
+trou,WH,2026-11-26,213311372,6670bdea-1770-4749-826d-26e1ad9a8c22,7,Alo Yoga Iconic Shopper Tote Bag Grey Tiedye,884913527317,alo_yoga_in_stock,"regle bloque l achat, stock epuise ou absent"
+trou,WH,2026-11-27,213548640,eb70898c-1545-4409-a7bb-efc1b811d6e7,0,Alo Yoga Iconic Shopper Tote Bag Grey Tiedye,884913527317,alo_yoga_in_stock,"regle bloque l achat, stock epuise ou absent"
+trou,WH,2026-11-27,213548640,eb70898c-1545-4409-a7bb-efc1b811d6e7,1,Alo Yoga Iconic Shopper Tote Bag Grey Tiedye,884913527317,alo_yoga_in_stock,"regle bloque l achat, stock epuise ou absent"
+trou,WH,2026-11-27,213548640,eb70898c-1545-4409-a7bb-efc1b811d6e7,2,Alo Yoga Iconic Shopper Tote Bag Grey Tiedye,884913527317,alo_yoga_in_stock,"regle bloque l achat, stock epuise ou absent"
+trou,WH,2026-11-27,213548640,eb70898c-1545-4409-a7bb-efc1b811d6e7,3,Alo Yoga Iconic Shopper Tote Bag Grey Tiedye,884913527317,alo_yoga_in_stock,"regle bloque l achat, stock epuise ou absent"
+trou,WH,2026-11-27,213548640,eb70898c-1545-4409-a7bb-efc1b811d6e7,4,Alo Yoga Iconic Shopper Tote Bag Grey Tiedye,884913527317,alo_yoga_in_stock,"regle bloque l achat, stock epuise ou absent"
+trou,WH,2026-11-27,213548640,eb70898c-1545-4409-a7bb-efc1b811d6e7,5,Alo Yoga Iconic Shopper Tote Bag Grey Tiedye,884913527317,alo_yoga_in_stock,"regle bloque l achat, stock epuise ou absent"
+trou,WH,2026-11-27,213548640,eb70898c-1545-4409-a7bb-efc1b811d6e7,6,Alo Yoga Iconic Shopper Tote Bag Grey Tiedye,884913527317,alo_yoga_in_stock,"regle bloque l achat, stock epuise ou absent"
+trou,WH,2026-11-27,213548640,eb70898c-1545-4409-a7bb-efc1b811d6e7,7,Alo Yoga Iconic Shopper Tote Bag Grey Tiedye,884913527317,alo_yoga_in_stock,"regle bloque l achat, stock epuise ou absent"
+stock_qte_inconnue,DD,2026-11-24,212949815,f63e7fc6-a6d5-4061-ab46-9ff0af00dfb3,0,"Crocs Lightning McQueen (46, 47)",191448538825,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,DD,2026-11-25,213222075,612a7d71-f5a5-4fd9-8239-50645ec8fb90,0,"Supreme Hanes Crew Socks (4 Pack) Heather Grey (pack of 4, One size)",888977044698,,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,DD,2026-11-26,213257809,5737ebcb-7225-4ad3-8c83-eb6d40a3ad54,0,"Crocs Lightning McQueen (46, 47)",191448538825,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,DD,2026-11-26,213371625,a047b686-9f1b-49d7-b36c-c2ca4ab52a10,0,"Crocs Lightning McQueen (36, 36.5, 37)",191448430907,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,DD,2026-11-29,213922452,138b38dd-6bb0-473a-b989-97f9f96a4a97,0,"Crocs Lightning McQueen (42, 43)",191448430952,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,DD,2026-11-29,213929461,3a286e5f-f333-4267-bbdc-fdba244518fc,0,"Crocs Lightning McQueen (42, 43)",191448430952,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,DD,2026-11-29,214060222,d5bdbab2-e316-4710-b485-186f7f0f2518,0,"Crocs Lightning McQueen (42, 43)",191448430952,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-05,209956028,a39b1372-fa60-49dc-98e5-7b6cb614857c,0,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-05,209956028,a39b1372-fa60-49dc-98e5-7b6cb614857c,1,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-05,209956028,a39b1372-fa60-49dc-98e5-7b6cb614857c,2,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-05,209956028,a39b1372-fa60-49dc-98e5-7b6cb614857c,3,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-05,209956028,a39b1372-fa60-49dc-98e5-7b6cb614857c,4,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-05,209956028,a39b1372-fa60-49dc-98e5-7b6cb614857c,5,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-05,209956028,a39b1372-fa60-49dc-98e5-7b6cb614857c,6,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-05,209956028,a39b1372-fa60-49dc-98e5-7b6cb614857c,7,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-05,209956028,a39b1372-fa60-49dc-98e5-7b6cb614857c,8,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-05,209956028,a39b1372-fa60-49dc-98e5-7b6cb614857c,9,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-09,210474038,a40403d6-1ff0-410a-aeb3-e6d83ce2f1cb,0,"Crocs Classic Clog Lightning McQueen (45, 46)",191448538818,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-09,210474038,a40403d6-1ff0-410a-aeb3-e6d83ce2f1cb,1,"Crocs Classic Clog Lightning McQueen (45, 46)",191448538818,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-09,210474038,a40403d6-1ff0-410a-aeb3-e6d83ce2f1cb,2,"Crocs Classic Clog Lightning McQueen (45, 46)",191448538818,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-09,210474038,a40403d6-1ff0-410a-aeb3-e6d83ce2f1cb,3,"Crocs Classic Clog Lightning McQueen (45, 46)",191448538818,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-09,210474038,a40403d6-1ff0-410a-aeb3-e6d83ce2f1cb,4,"Crocs Classic Clog Lightning McQueen (45, 46)",191448538818,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-09,210474038,a40403d6-1ff0-410a-aeb3-e6d83ce2f1cb,5,"Crocs Classic Clog Lightning McQueen (45, 46)",191448538818,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-09,210474038,a40403d6-1ff0-410a-aeb3-e6d83ce2f1cb,6,"Crocs Classic Clog Lightning McQueen (45, 46)",191448538818,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-09,210474038,a40403d6-1ff0-410a-aeb3-e6d83ce2f1cb,7,"Crocs Classic Clog Lightning McQueen (45, 46)",191448538818,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-09,210474038,a40403d6-1ff0-410a-aeb3-e6d83ce2f1cb,8,"Crocs Classic Clog Lightning McQueen (45, 46)",191448538818,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-09,210474038,a40403d6-1ff0-410a-aeb3-e6d83ce2f1cb,9,"Crocs Classic Clog Lightning McQueen (45, 46)",191448538818,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-09,210474038,9310ce82-fa01-48ef-b6b7-a76e34cd9697,0,"Crocs Lightning McQueen (43, 44)",191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-09,210474038,9310ce82-fa01-48ef-b6b7-a76e34cd9697,1,"Crocs Lightning McQueen (43, 44)",191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-09,210474038,9310ce82-fa01-48ef-b6b7-a76e34cd9697,2,"Crocs Lightning McQueen (43, 44)",191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-09,210474038,9310ce82-fa01-48ef-b6b7-a76e34cd9697,3,"Crocs Lightning McQueen (43, 44)",191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-09,210474038,9310ce82-fa01-48ef-b6b7-a76e34cd9697,4,"Crocs Lightning McQueen (43, 44)",191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-09,210474038,9310ce82-fa01-48ef-b6b7-a76e34cd9697,5,"Crocs Lightning McQueen (43, 44)",191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-09,210474038,9310ce82-fa01-48ef-b6b7-a76e34cd9697,6,"Crocs Lightning McQueen (43, 44)",191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-09,210474038,9310ce82-fa01-48ef-b6b7-a76e34cd9697,7,"Crocs Lightning McQueen (43, 44)",191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-09,210474038,9310ce82-fa01-48ef-b6b7-a76e34cd9697,8,"Crocs Lightning McQueen (43, 44)",191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-09,210474038,9310ce82-fa01-48ef-b6b7-a76e34cd9697,9,"Crocs Lightning McQueen (43, 44)",191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-10,210645477,b9a3bc8b-bba6-4555-a004-102d77228c92,0,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-10,210645477,b9a3bc8b-bba6-4555-a004-102d77228c92,1,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-10,210645477,b9a3bc8b-bba6-4555-a004-102d77228c92,2,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-10,210645477,b9a3bc8b-bba6-4555-a004-102d77228c92,3,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-10,210645477,b9a3bc8b-bba6-4555-a004-102d77228c92,4,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-10,210645477,b9a3bc8b-bba6-4555-a004-102d77228c92,5,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-10,210645477,b9a3bc8b-bba6-4555-a004-102d77228c92,6,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-10,210645477,b9a3bc8b-bba6-4555-a004-102d77228c92,7,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-10,210645477,b9a3bc8b-bba6-4555-a004-102d77228c92,8,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-10,210645477,b9a3bc8b-bba6-4555-a004-102d77228c92,9,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-16,211491426,fe760b34-125b-4bcc-b889-ed4c67c0309f,0,"Crocs Lightning McQueen (43, 44)",191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-16,211491426,fe760b34-125b-4bcc-b889-ed4c67c0309f,1,"Crocs Lightning McQueen (43, 44)",191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-16,211491426,fe760b34-125b-4bcc-b889-ed4c67c0309f,2,"Crocs Lightning McQueen (43, 44)",191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-16,211491426,fe760b34-125b-4bcc-b889-ed4c67c0309f,3,"Crocs Lightning McQueen (43, 44)",191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-16,211491426,fe760b34-125b-4bcc-b889-ed4c67c0309f,4,"Crocs Lightning McQueen (43, 44)",191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-16,211491426,fe760b34-125b-4bcc-b889-ed4c67c0309f,5,"Crocs Lightning McQueen (43, 44)",191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-16,211491426,fe760b34-125b-4bcc-b889-ed4c67c0309f,6,"Crocs Lightning McQueen (43, 44)",191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-16,211491426,fe760b34-125b-4bcc-b889-ed4c67c0309f,7,"Crocs Lightning McQueen (43, 44)",191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-16,211491426,fe760b34-125b-4bcc-b889-ed4c67c0309f,8,"Crocs Lightning McQueen (43, 44)",191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-16,211491426,fe760b34-125b-4bcc-b889-ed4c67c0309f,9,"Crocs Lightning McQueen (43, 44)",191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-18,211884022,746b4681-36bf-4bb9-b2bf-abfa73671897,0,"Alo Yoga Alo Unisex Half-Crew Throwback Sock Black/White (Single pack, M)",191677676923,alo_yoga_in_stock,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-18,211884022,746b4681-36bf-4bb9-b2bf-abfa73671897,1,"Alo Yoga Alo Unisex Half-Crew Throwback Sock Black/White (Single pack, M)",191677676923,alo_yoga_in_stock,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-25,213089760,46ef2e5d-19fd-487b-90c6-99a49193acf0,0,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-25,213089760,46ef2e5d-19fd-487b-90c6-99a49193acf0,1,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-25,213089760,46ef2e5d-19fd-487b-90c6-99a49193acf0,2,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-25,213089760,46ef2e5d-19fd-487b-90c6-99a49193acf0,3,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-25,213089760,46ef2e5d-19fd-487b-90c6-99a49193acf0,4,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-25,213089760,46ef2e5d-19fd-487b-90c6-99a49193acf0,5,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-25,213089760,46ef2e5d-19fd-487b-90c6-99a49193acf0,6,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-25,213089760,46ef2e5d-19fd-487b-90c6-99a49193acf0,7,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-25,213089760,46ef2e5d-19fd-487b-90c6-99a49193acf0,8,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-26,213311372,8af56b55-88d7-437c-88f9-f922bf000478,0,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-26,213311372,8af56b55-88d7-437c-88f9-f922bf000478,1,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-26,213311372,8af56b55-88d7-437c-88f9-f922bf000478,2,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-26,213311372,8af56b55-88d7-437c-88f9-f922bf000478,3,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-26,213311372,8af56b55-88d7-437c-88f9-f922bf000478,4,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-26,213311372,8af56b55-88d7-437c-88f9-f922bf000478,5,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-26,213311372,8af56b55-88d7-437c-88f9-f922bf000478,6,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-26,213311372,8af56b55-88d7-437c-88f9-f922bf000478,7,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-26,213311372,8af56b55-88d7-437c-88f9-f922bf000478,8,"Crocs Lightning McQueen (41, 42)",191448430945,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-27,213548637,67499d7c-00f3-459d-b1e6-5112ef18cb4b,0,Arc'teryx Bird Head Toque (One size),623555319726,,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-30,214186886,6d3afe87-3395-46e8-886f-8c4951cb900f,0,"Crocs Classic Clog Lightning McQueen (45, 46)",191448538818,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-30,214186886,6d3afe87-3395-46e8-886f-8c4951cb900f,1,"Crocs Classic Clog Lightning McQueen (45, 46)",191448538818,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-30,214186886,6d3afe87-3395-46e8-886f-8c4951cb900f,2,"Crocs Classic Clog Lightning McQueen (45, 46)",191448538818,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-30,214186886,6d3afe87-3395-46e8-886f-8c4951cb900f,3,"Crocs Classic Clog Lightning McQueen (45, 46)",191448538818,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-30,214186886,6d3afe87-3395-46e8-886f-8c4951cb900f,4,"Crocs Classic Clog Lightning McQueen (45, 46)",191448538818,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-30,214186886,6d3afe87-3395-46e8-886f-8c4951cb900f,5,"Crocs Classic Clog Lightning McQueen (45, 46)",191448538818,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-30,214186886,6d3afe87-3395-46e8-886f-8c4951cb900f,6,"Crocs Classic Clog Lightning McQueen (45, 46)",191448538818,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-30,214186886,6d3afe87-3395-46e8-886f-8c4951cb900f,7,"Crocs Classic Clog Lightning McQueen (45, 46)",191448538818,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-30,214186886,92b7fb4f-d324-4ec9-95c2-f4d8fff782fc,0,Crocs Lightning McQueen (43),191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-30,214186886,92b7fb4f-d324-4ec9-95c2-f4d8fff782fc,1,Crocs Lightning McQueen (43),191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-30,214186886,92b7fb4f-d324-4ec9-95c2-f4d8fff782fc,2,Crocs Lightning McQueen (43),191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-30,214186886,92b7fb4f-d324-4ec9-95c2-f4d8fff782fc,3,Crocs Lightning McQueen (43),191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-30,214186886,92b7fb4f-d324-4ec9-95c2-f4d8fff782fc,4,Crocs Lightning McQueen (43),191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-30,214186886,92b7fb4f-d324-4ec9-95c2-f4d8fff782fc,5,Crocs Lightning McQueen (43),191448430891,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-30,214186886,6407c811-d888-49bf-af0e-5b6875fbf17f,0,"Crocs Lightning McQueen (42, 43)",191448430952,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-30,214186886,6407c811-d888-49bf-af0e-5b6875fbf17f,1,"Crocs Lightning McQueen (42, 43)",191448430952,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-11-30,214186886,6407c811-d888-49bf-af0e-5b6875fbf17f,2,"Crocs Lightning McQueen (42, 43)",191448430952,flash_mcqueen_crocs,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-12-01,214432446,869616bf-d84c-490f-b45f-53ee2ba8edfc,0,"Alo Yoga Alo Unisex Half-Crew Throwback Sock Black/White (Single pack, M)",191677676923,alo_yoga_in_stock,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-12-01,214432446,869616bf-d84c-490f-b45f-53ee2ba8edfc,1,"Alo Yoga Alo Unisex Half-Crew Throwback Sock Black/White (Single pack, M)",191677676923,alo_yoga_in_stock,"regle stock propre, quantite en stock inconnue"
+stock_qte_inconnue,WH,2026-12-04,215011264,733c111c-55aa-4a5d-b9d7-0499f7f60233,0,Birkenstock Arizona Essentials EVA Eggshell (43),192761919810,excluded:essentials,"regle stock propre, quantite en stock inconnue"
+servi_stock,DD,2026-11-15,211322437,528b6b00-d4ed-473b-baa8-1f33760d6eab,0,Alo Yoga Iconic Shopper Tote Bag Grey Tiedye,884913527317,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,DD,2026-11-17,211827539,91a8e806-5234-4a14-817b-4054256756b0,0,Alo Yoga Iconic Shopper Tote Bag Grey Tiedye,884913527317,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,DD,2026-11-18,211947282,d81daa5f-4818-47ac-a464-a06c9d4f36d1,0,Ugg Lowmel (40),196565724380,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,DD,2026-11-19,212008379,33078e90-770a-4046-bcdf-184cc524784c,0,Ugg Lowmel (39),196565724373,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,DD,2026-11-20,212188030,d2c6a969-cd74-4766-b07b-9fa06ee889d8,0,Ugg Lowmel (39),196565724373,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,DD,2026-11-20,212252115,523f65f2-9166-4d06-9282-57b14108ed9e,0,Ugg Lowmel (40),196565724380,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-10-30,209121423,679ebfac-4879-47bb-8877-9a775d10184f,0,Alo Yoga Alo Accolade 1/4 Zip Pullover Black (S),191677498563,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-02,209471007,a2388482-d379-4f88-8477-45e5a7d3edae,0,Alo Yoga Alo Accolade 1/4 Zip Pullover Black (XS),191677498556,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-03,209638717,7254b26a-d4ec-4cc7-8674-6ed734574ef3,0,Alo Yoga Alo Accolade 1/4 Zip Pullover Black (S),191677498563,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-04,209799400,4081d38d-2477-478a-8f25-3d67c4bf1283,0,Alo Yoga Alo Accolade 1/4 Zip Pullover Black (M),191677498570,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-04,209799400,6addc479-aee8-4a4c-9036-872717f2f912,0,Alo Yoga Alo Accolade 1/4 Zip Pullover Black (S),191677498563,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-09,210474038,cf1a595d-f0ec-446d-a180-9c20e00c5f30,0,Alo Yoga Alo Accolade 1/4 Zip Pullover Black (M),191677498570,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-10,210645477,7075d2ac-1582-4d2f-9b92-52a8dd0cbeed,0,Alo Yoga Alo Accolade 1/4 Zip Pullover Black (M),191677498570,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-13,211105460,d32e5129-e1e7-4c08-92ea-161a65cf2621,0,Alo Yoga Alo Accolade 1/4 Zip Pullover Black (M),191677498570,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-16,211491426,2ded7195-0c42-4d8d-ab18-dce193ada895,0,Alo Yoga Alo Accolade 1/4 Zip Pullover Black (M),191677498570,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-16,211491426,8b8ef7f0-52f8-411f-afb8-61a12f99b780,0,Alo Yoga Iconic Shopper Tote Bag Grey Tiedye,884913527317,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-16,211491427,41b8400c-4f82-4519-a22f-0b0424fb829a,0,Alo Yoga Alo Accolade 1/4 Zip Pullover Black (XS),191677498556,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-18,211884021,41363bdc-d1e2-4874-a7fd-56f5117d4b61,0,Alo Yoga Alo Accolade 1/4 Zip Pullover Black (M),191677498570,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-18,211884022,df69b10f-31ca-4169-880b-13dc1652c6b5,0,Alo Yoga Alo Accolade 1/4 Zip Pullover Black (S),191677498563,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-18,211884022,df69b10f-31ca-4169-880b-13dc1652c6b5,1,Alo Yoga Alo Accolade 1/4 Zip Pullover Black (S),191677498563,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-18,211884022,df69b10f-31ca-4169-880b-13dc1652c6b5,2,Alo Yoga Alo Accolade 1/4 Zip Pullover Black (S),191677498563,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-18,211884022,026edc38-6750-499b-9ebd-c3da24eb52c9,0,Alo Yoga Alo Accolade 1/4 Zip Pullover Black (XS),191677498556,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-18,211884022,026edc38-6750-499b-9ebd-c3da24eb52c9,1,Alo Yoga Alo Accolade 1/4 Zip Pullover Black (XS),191677498556,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-18,211884022,026edc38-6750-499b-9ebd-c3da24eb52c9,2,Alo Yoga Alo Accolade 1/4 Zip Pullover Black (XS),191677498556,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-18,211884022,3866085b-c3a7-456d-8be4-e7815c433dde,0,Alo Yoga Alo Accolade 1/4 Zip Pullover Black (M),191677498570,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-18,211884022,3866085b-c3a7-456d-8be4-e7815c433dde,1,Alo Yoga Alo Accolade 1/4 Zip Pullover Black (M),191677498570,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-19,212062327,83a61d95-e9c3-4fb0-8532-278f62641883,0,Ugg Classic Ultra Mini (38),194715081260,classic_ultra_mini,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-19,212062327,e9a9bcd0-b3b9-4432-be38-23b32f4ee386,0,Alo Yoga Iconic Shopper Tote Bag Grey Tiedye,884913527317,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-19,212062327,e9a9bcd0-b3b9-4432-be38-23b32f4ee386,1,Alo Yoga Iconic Shopper Tote Bag Grey Tiedye,884913527317,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-23,212684778,fdaf773a-25d7-47b5-bea7-49c572b89db6,0,Ugg Classic Ultra Mini (39),194715081307,classic_ultra_mini,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-23,212684778,fdaf773a-25d7-47b5-bea7-49c572b89db6,1,Ugg Classic Ultra Mini (39),194715081307,classic_ultra_mini,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-23,212684778,e6c80bef-b0e4-4d53-8a6d-2306468cc899,0,Ugg Classic Ultra Mini (38),194715081260,classic_ultra_mini,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-23,212684778,e6c80bef-b0e4-4d53-8a6d-2306468cc899,1,Ugg Classic Ultra Mini (38),194715081260,classic_ultra_mini,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-23,212684778,c66f7d80-6f80-49db-857e-64a2d1988e6e,0,Alo Yoga Iconic Shopper Tote Bag Grey Tiedye,884913527317,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-23,212684778,c66f7d80-6f80-49db-857e-64a2d1988e6e,1,Alo Yoga Iconic Shopper Tote Bag Grey Tiedye,884913527317,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-23,212684778,4d243fc0-e840-4434-a48e-6e7a359cfa48,0,Ugg Lowmel (40),196565724380,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-23,212684778,4d243fc0-e840-4434-a48e-6e7a359cfa48,1,Ugg Lowmel (40),196565724380,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-23,212684778,4d243fc0-e840-4434-a48e-6e7a359cfa48,2,Ugg Lowmel (40),196565724380,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-23,212684778,4d243fc0-e840-4434-a48e-6e7a359cfa48,3,Ugg Lowmel (40),196565724380,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-23,212684778,4d243fc0-e840-4434-a48e-6e7a359cfa48,4,Ugg Lowmel (40),196565724380,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-23,212684778,4d243fc0-e840-4434-a48e-6e7a359cfa48,5,Ugg Lowmel (40),196565724380,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-23,212684778,f99d9d55-0cb4-4a7b-80fc-039ef7689913,0,Ugg Lowmel (39),196565724373,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-23,212684778,f99d9d55-0cb4-4a7b-80fc-039ef7689913,1,Ugg Lowmel (39),196565724373,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-23,212684778,f99d9d55-0cb4-4a7b-80fc-039ef7689913,2,Ugg Lowmel (39),196565724373,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-23,212684778,f99d9d55-0cb4-4a7b-80fc-039ef7689913,3,Ugg Lowmel (39),196565724373,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-23,212684778,f99d9d55-0cb4-4a7b-80fc-039ef7689913,4,Ugg Lowmel (39),196565724373,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-23,212684778,f99d9d55-0cb4-4a7b-80fc-039ef7689913,5,Ugg Lowmel (39),196565724373,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-23,212684778,f99d9d55-0cb4-4a7b-80fc-039ef7689913,6,Ugg Lowmel (39),196565724373,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-23,212684778,f99d9d55-0cb4-4a7b-80fc-039ef7689913,7,Ugg Lowmel (39),196565724373,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-24,212881326,c2fff442-6a54-4952-8339-687243dbf659,0,Ugg Lowmel (40),196565724380,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-24,212881326,c2fff442-6a54-4952-8339-687243dbf659,1,Ugg Lowmel (40),196565724380,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-24,212881326,c2fff442-6a54-4952-8339-687243dbf659,2,Ugg Lowmel (40),196565724380,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-24,212881326,c2fff442-6a54-4952-8339-687243dbf659,3,Ugg Lowmel (40),196565724380,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-24,212881326,c2fff442-6a54-4952-8339-687243dbf659,4,Ugg Lowmel (40),196565724380,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-24,212881326,c2fff442-6a54-4952-8339-687243dbf659,5,Ugg Lowmel (40),196565724380,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-24,212881326,54365a77-a1b3-44f5-889d-0e629ade87a8,0,Ugg Lowmel (39),196565724373,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-24,212881326,54365a77-a1b3-44f5-889d-0e629ade87a8,1,Ugg Lowmel (39),196565724373,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-24,212881326,54365a77-a1b3-44f5-889d-0e629ade87a8,2,Ugg Lowmel (39),196565724373,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-24,212881326,54365a77-a1b3-44f5-889d-0e629ade87a8,3,Ugg Lowmel (39),196565724373,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-24,212881326,54365a77-a1b3-44f5-889d-0e629ade87a8,4,Ugg Lowmel (39),196565724373,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-24,212881326,54365a77-a1b3-44f5-889d-0e629ade87a8,5,Ugg Lowmel (39),196565724373,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-24,212881326,54365a77-a1b3-44f5-889d-0e629ade87a8,6,Ugg Lowmel (39),196565724373,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-24,212881326,54365a77-a1b3-44f5-889d-0e629ade87a8,7,Ugg Lowmel (39),196565724373,lowmel_sand_38_39,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-24,212881326,4c941d93-fc43-47b7-9e6a-0067527af363,0,Alo Yoga Iconic Shopper Tote Bag Grey Tiedye,884913527317,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-24,212881326,4c941d93-fc43-47b7-9e6a-0067527af363,1,Alo Yoga Iconic Shopper Tote Bag Grey Tiedye,884913527317,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-26,213311372,6c76961f-4c4b-4119-a7ca-41e249301800,0,Ugg Classic Ultra Mini (39),194715081307,classic_ultra_mini,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-26,213311372,6c76961f-4c4b-4119-a7ca-41e249301800,1,Ugg Classic Ultra Mini (39),194715081307,classic_ultra_mini,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-26,213311372,6c76961f-4c4b-4119-a7ca-41e249301800,2,Ugg Classic Ultra Mini (39),194715081307,classic_ultra_mini,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-26,213311372,6c76961f-4c4b-4119-a7ca-41e249301800,3,Ugg Classic Ultra Mini (39),194715081307,classic_ultra_mini,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-26,213311372,5f2aace1-76a7-4129-aaa3-552b2e2d4a8c,0,Ugg Classic Ultra Mini (38),194715081260,classic_ultra_mini,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-26,213311372,5f2aace1-76a7-4129-aaa3-552b2e2d4a8c,1,Ugg Classic Ultra Mini (38),194715081260,classic_ultra_mini,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-26,213311372,6670bdea-1770-4749-826d-26e1ad9a8c22,0,Alo Yoga Iconic Shopper Tote Bag Grey Tiedye,884913527317,alo_yoga_in_stock,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-27,213548640,0fb68085-3d8f-4ada-b79b-f19c49e037a7,0,Ugg Classic Ultra Mini (39),194715081307,classic_ultra_mini,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-27,213548640,0fb68085-3d8f-4ada-b79b-f19c49e037a7,1,Ugg Classic Ultra Mini (39),194715081307,classic_ultra_mini,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-27,213548640,0fb68085-3d8f-4ada-b79b-f19c49e037a7,2,Ugg Classic Ultra Mini (39),194715081307,classic_ultra_mini,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-27,213548640,0fb68085-3d8f-4ada-b79b-f19c49e037a7,3,Ugg Classic Ultra Mini (39),194715081307,classic_ultra_mini,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-27,213548640,f453f3f5-08b0-4ee3-9183-e1e86c704994,0,Ugg Classic Ultra Mini (38),194715081260,classic_ultra_mini,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-27,213548640,f453f3f5-08b0-4ee3-9183-e1e86c704994,1,Ugg Classic Ultra Mini (38),194715081260,classic_ultra_mini,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-11-30,214186886,4034041a-8de1-4d7d-8a8f-af5d917e16a0,0,Ugg Classic Ultra Mini (40),194715081314,classic_ultra_mini,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-12-01,214432446,4f75754d-ddd2-4841-9ff4-b0af6f7601e2,0,Ugg Classic Ultra Mini (38),194715081260,classic_ultra_mini,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-12-01,214432446,4f75754d-ddd2-4841-9ff4-b0af6f7601e2,1,Ugg Classic Ultra Mini (38),194715081260,classic_ultra_mini,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-12-02,214636884,f54e90cd-d50f-43d2-a78f-1869b40c4a31,0,Ugg Classic Ultra Mini (40),194715081314,classic_ultra_mini,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-12-02,214636884,f54e90cd-d50f-43d2-a78f-1869b40c4a31,1,Ugg Classic Ultra Mini (40),194715081314,classic_ultra_mini,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-12-03,214831184,8e7328a4-99a7-4d29-b4d2-f3d9831f8494,0,Ugg Classic Ultra Mini (40),194715081314,classic_ultra_mini,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-12-03,214831184,8e7328a4-99a7-4d29-b4d2-f3d9831f8494,1,Ugg Classic Ultra Mini (40),194715081314,classic_ultra_mini,servi par le stock (lot fournisseur ou stock physique)
+servi_stock,WH,2026-12-03,214831184,4a23489b-7a57-497c-9b48-0c21fa5eb292,0,Ugg Classic Ultra Mini (38),194715081260,classic_ultra_mini,servi par le stock (lot fournisseur ou stock physique)
+sav_sous_leau,DD,2026-11-24,212910226,0bc33b40-0590-4449-8ed0-0f6d63739ef6,0,Salomon S/Lab Genesis Trail-Schuhe - vanilla/chocolate/black (42.5),195751917926,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,DD,2026-11-26,213382816,4cdd59c7-8ac8-4dda-b728-5e247b8b1128,0,Ugg Lowmel (Kids) (37),196565669568,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,DD,2026-12-02,214645008,94134e37-a3ed-4370-9d01-e203e8b09f73,0,Stussy Basic T-shirt White (L),195292509246,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,DD,2026-12-02,214715939,39acc9c5-abaa-4d4d-9130-7d7ab1e973bc,0,Jordan 4 Retro White Cement (2025) (GS) (35.5),197862973013,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,DD,2026-12-02,214739108,1aba843d-7c09-45e6-a84f-0adc1fcc3732,0,Ugg Classic Mini Platform (38),195719882488,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,DD,2026-12-05,215129979,1f2588f1-7f16-425f-b213-756e9edf579e,0,Nike Air Max 1 (38.5),197593639165,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,DD,2026-12-05,215148405,3000d565-8739-4e54-98c0-4a7ccbda3448,0,Nike Varsity Elite 32L Backpack Playful Pink/Black/Black (32 l),198481882373,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,DD,2026-12-06,215287517,e34c7d38-e6e3-4391-8eb6-64f40374fffb,0,Ugg Tasman Weather Hybrid Slipper Chestnut Orange (37),196565837912,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,DD,2026-12-06,215322285,6ff6867d-9335-430b-b098-cf7ec58d539b,0,Nike Vomero Plus Cow Print (Women's) (39),198959365452,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-11-23,212684771,7519f23d-77d0-4961-9df3-009e1e5231a1,0,Converse Chuck Taylor All Star '70 Hi (42),888755676639,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-11-23,212684771,64a3325f-d712-4ab9-9758-38ccabe6af2e,0,New Balance BBW550DP (36.5),196941297965,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-11-23,212684771,a9f33e4e-7a71-464e-b152-c3821329e47e,0,Nike Blazer Low '77 (38.5),195868992694,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-11-23,212684778,7fe089f3-cb6b-40f6-8f75-b1a9c5bd6c70,0,Nike Air VaporMax 2023 Flyknit Anthracite (43),196968973811,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-11-23,212684778,31a2f441-f503-4480-a187-4b50523cb929,0,Nike Court Vision Lo (45),196155252811,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-11-24,212881326,c191f144-0fc7-4701-a36b-d22aec5f95e9,0,Jordan 1 High FlyEase Black Particle Grey Gym Red (44),194494351462,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-11-25,213089760,5ae3d8a8-2c17-4038-88a3-f38962e36158,0,Nike Shox TL Desert Pink Black (42),198726343935,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-11-25,213089760,1aed22b7-ae92-4a98-b5da-db5ad0056bba,0,Ugg Classic Tall II Boot (39),190108096453,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-11-25,213089769,ce72a778-2090-4db6-97c6-900183b674c2,0,Nike Air Max Plus Tough Red Black (46),198730357089,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-11-25,213089769,e33d7f36-f153-4954-bf9b-a2a95ad6fd45,0,Ugg Classic Ultra Mini Platform Boot Charcoal (Women's) (38),198605261299,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-11-25,213089769,465e8d89-9664-4bf1-9ffc-88d0a804e07e,0,Nike Air Pegasus '89 Premium Light Iron Ore (42.5),196609330515,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-11-26,213311377,17a55aac-49a1-45ca-80ec-d763db036e57,0,Hoka One One Clifton One9 Black (41),197634863412,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-11-30,214186890,c027fd00-5a05-473b-8166-59fbcb2e2034,0,Nike Victory 2 Bright Crimson Hyper Orange Lime Blast Washed Coral (42.5),197600717008,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-11-30,214186890,5367a977-2ebf-4459-ba6c-4a103597711f,0,Ugg 4432336 (37),197634327853,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-11-30,214186890,c2c1a407-bf5c-46c0-82ff-915fb60b54b2,0,Nike Air Max Plus Premium Footlocker 50th Anniversary (44.5),197599174721,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-11-30,214186890,e54ace25-a57e-43b6-99ff-98ba8efc15f6,0,Ugg 1983366 (38),196565646620,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-12-01,214432446,850d622e-3b71-457f-bfe8-762bc4ef0af1,0,New Balance 990v6 MiUSA Black Grey White (Women's) (38),195907025079,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-12-01,214432447,e2bffe0b-ba91-429e-bcad-09d4cdb2c087,0,Nike Shox TL Velvet Brown Metallic Silver (Women's) (44.5),198959944602,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-12-02,214636884,bbc8a361-80b6-48d9-acd6-aeed52eced2e,0,Nike Air Max Dn Black White (GS) (38.5),198485976443,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-12-02,214636884,19c228f0-b1d2-4706-8b0f-f827ef0c4e08,0,LEGO Overwatch Watchpoint: Gibraltar Set 75975 (LEGO Overwatch),673419302753,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-12-03,214831184,e2241fed-99bd-461e-b2cd-302c928e0652,0,Nike Air Max Plus (GS) (36),194274645651,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-12-03,214831187,b877aad3-d937-4dff-ae3d-55599ce7eecd,0,Ugg Loafers & Slippers (39),198605423406,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-12-03,214831187,34585458-3b6a-41c6-a6a7-a2b89ab29264,0,Nike Dunk Low Velvet Brown Black (40.5),195870557089,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-12-04,215011260,1e897ed7-2190-44d5-a5c6-6925811bdf6c,0,Nike Zoom Mercurial Vapor 17 Elite FG Breakout Pack (40.5),198729686411,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-12-04,215011264,4f418065-7293-4987-ab19-57489cf433df,0,Nike Alphafly 3 (42.5),198726635313,,"prix achat > prix vente, tache SAV"
+sav_sous_leau,WH,2026-12-04,215011264,7e5a245f-fe97-4fa5-a722-dd41296a094d,0,Nike HyperKO 3 SE Photo Blue Sonic Yellow (41),198726054596,,"prix achat > prix vente, tache SAV"
+sav_sans_stock,DD,2026-12-02,214605357,125ba628-ed67-44d1-8ab7-e1dfd13a6c74,0,Stussy Fuzzy Dice Tee Black (S),195292156099,,"plus de stock StockX, tache SAV"
+sav_sans_stock,DD,2026-12-06,215334458,e58746e7-0d19-4b56-bd5a-93c86b3c7b48,0,Nike P-6000 Metallic Gold (Women's) (41),193151663511,,"plus de stock StockX, tache SAV"
+sav_sans_stock,WH,2026-11-24,212881331,204201b4-a243-4ebc-909a-fb89ae9bf38c,0,On Running Cloud 6 (45),7615537393575,,"plus de stock StockX, tache SAV"
+sav_sans_stock,WH,2026-11-25,213089769,08c7b490-8e63-425b-a0a8-b5360943e0ea,0,Nike Phantom 6 Low Academy IC Shadow Pack (39),198482811952,,"plus de stock StockX, tache SAV"
+sav_sans_stock,WH,2026-11-30,214186890,856dea84-2a1a-431d-b5af-39bcf7535c8e,0,Ugg Adirondack Boot III (39),196565090553,,"plus de stock StockX, tache SAV"
+sav_sans_stock,WH,2026-11-30,214186890,d3ede15a-0442-4220-8ba6-2cee1961d9f2,0,Nike Air Max 90 LV8 White Soft Pearl Platinum Tint Sail (Women's) (36),197602578997,,"plus de stock StockX, tache SAV"
+sav_sans_stock,WH,2026-12-03,214831184,822e99e0-897b-4d14-ad9e-36a551e864be,0,Veja V-12 (45),3611820049383,,"plus de stock StockX, tache SAV"
+sav_sans_stock,WH,2026-12-03,214831187,43924d85-7391-4b62-8a2b-4105b7120d85,0,Puma Speedcat OG Dark Myrtle White (43),197673280010,,"plus de stock StockX, tache SAV"
+sav_sans_stock,WH,2026-12-04,215011264,36d09e97-e7c3-44d6-a519-1e4678837bd2,0,Converse Run Star Motion Hi (38.5),194433156547,,"plus de stock StockX, tache SAV"
+aubonne,WH,2026-12-03,214831187,5780e2bc-91bf-4f81-b1d2-41dbeb6e0cf5,0,Nike Jordan Courtside 23 (47.5),191884540413,,dispo boutique Aubonne
+ancien_a_auditer,DD,2026-09-14,203327772,1443164e-95c1-4cee-94e0-0ccc6748066e,0,Nike Hoops Elite Backpack (32L),196605140804,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,DD,2026-09-17,GX-TEST-DD-MULTI-MU5PQIIV,3be184ba-aa1f-4697-8b87-03cd33c6df85,0,Nike Giannis Zoom Freak 6 Ashen Slate Laser Orange,197600187535,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,DD,2026-09-17,GX-TEST-DD-MULTI-MU5PQIIV,3be184ba-aa1f-4697-8b87-03cd33c6df85,1,Nike Giannis Zoom Freak 6 Ashen Slate Laser Orange,197600187535,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,DD,2026-09-17,GX-TEST-DD-MULTI-MU5PQIIV,a7753cd1-ffbf-4841-949d-fa29783c7eaf,0,Nike x PEACEMINUSONE Korea KFA X2 Academy Pro Football Top Black,198488483436,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,DD,2026-09-22,204315765,10d88ad5-e9ee-4ee6-b57e-7a4fd02549ee,0,UGG Lowmel (38),196565724090,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,DD,2026-11-06,210129719,64a3fc56-129e-4d8c-9400-13d0aa731ddf,0,"New Balance Unisex U90602JK Thunder Brown - Schoenmaat 38,5 (38.5)",198689997176,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,DD,2026-11-08,210300172,c3f33f32-c4e8-48b1-90e3-0337e0cdc6a2,0,Autry Medalist Leather Low White (44),390507001090,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,DD,2026-11-09,210587655,b6d0e220-bd69-495a-b519-246a17e4bb95,0,"New Balance Unisex U90602JK Thunder Brown - Schoenmaat 38,5 (38.5)",198689997176,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,DD,2026-11-10,210620519,a44faf43-aff0-480b-a248-92e544038fbc,0,Nike Dunk Low Retro Premium Black (42.5),198727574963,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,DD,2026-11-11,210785039,9651c4ca-d918-4d32-a816-481948959eda,0,Nike Hoops Elite Backpack (32L) (32 l),196605140804,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,DD,2026-11-11,210885473,c6fe8177-fb1d-44a5-ae1d-a11febcbf60d,0,Nike Phantom 6 High Elite FG United 003 Pack (39),198729837943,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,DD,2026-11-12,211034545,00689bc7-8633-4b93-ad0a-f2ae17abfed8,0,"Crocs Classic Clog (41, 41 1/3, 41.5, 42)",196265800179,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,DD,2026-11-13,211138666,0d6bf9fa-d3b5-4532-bb4f-e951ad44170c,0,Ugg Classic Ultra Mini (38),196565964670,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,DD,2026-11-13,211152279,b89db0b0-649a-4d48-b737-0e1777bd6c50,0,Nike Total 90 Secutor Shox Magia Maha Amsterdam Black Silver (Women's) (36.5),198483140518,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,DD,2026-11-14,211212686,2186cbdd-2b13-421c-b49b-a7ff3d448fc0,0,Converse Chuck Taylor All Star Low Puff Park Red (45),194435455846,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,DD,2026-11-14,211214885,76f13960-d822-492c-af1a-7a6a9caf88e1,0,Saucony ProGrid Omni 9 Silver Pink (Women's) (39.5),195021032878,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,DD,2026-11-15,211310963,68a3ce30-7750-44e7-b54e-425c6bc9cac8,0,ASICS Gel-Kayano 14 Earthenware Pack Rusty Brown (40.5),197298191661,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,DD,2026-11-15,211420352,67d4e28a-0c8f-48fe-adad-60f9c1d60317,0,Nike Mercurial Superfly 10 Elite AG-Pro Shadow Pack (44),198484312341,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,DD,2026-11-17,211794803,bc8c4a7f-e312-4103-948a-32e02fcda607,0,Nike Varsity Elite 32L Backpack Playful Pink/Black/Black (32 l),198481882373,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,DD,2026-11-19,212055887,109d9444-4569-465a-9329-74d7088d8820,0,Taylor Swift The Tortured Poets Department: The Anthology (Target Exclusive) 2XLP Vinyl (Taylor Swift),602468003496,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,DD,2026-11-19,212077487,f6ff6e89-9c13-448f-a2c5-f6b8418009da,0,Nike Mind 001 Slide (45),198488660653,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,DD,2026-11-20,212181338,0a710c41-e1b9-430e-bcf4-79cd2a1aa882,0,Ugg Lowmel (38),196565669445,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,DD,2026-11-20,212288632,40fe84a1-bf19-460e-88d1-8af726f8a096,0,ASICS Onitsuka Tiger Mexico 66 Black White (37),4550456497603,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,DD,2026-11-20,212305409,a39f5f1a-2c14-42f1-8771-c79310d2bbf9,0,Ugg Lowmel (38),196565669445,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-08-10,198752852,6cb1535e-7b64-4365-ae49-bece1493ab53,0,Saucony ProGrid Omni 9 Black Multi (42),195021398349,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-09-09,202669430,299adbc9-9992-4444-8e7c-2d3ffce300d3,0,Hoka Bondi 9 - 66199 (41),197634739717,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-09-23,204384490,5fded2c6-f970-4827-865f-a4a5872db29d,0,ASICS SportStyle GEL-1130 (40.5),4550457029025,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-10-12,206718533,2c793bb2-1fd7-4d0d-8c78-f05f950f23a0,2,"The Pokémon Company TCG Hidden Fates Charizard Tin 4x Lot (English, Box Set & Collection)",728192506345,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-10-12,206718533,2c793bb2-1fd7-4d0d-8c78-f05f950f23a0,3,"The Pokémon Company TCG Hidden Fates Charizard Tin 4x Lot (English, Box Set & Collection)",728192506345,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-10-12,206718533,2c793bb2-1fd7-4d0d-8c78-f05f950f23a0,4,"The Pokémon Company TCG Hidden Fates Charizard Tin 4x Lot (English, Box Set & Collection)",728192506345,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-10-16,207254779,bf840650-55c2-492f-b453-df0241c31b41,0,Nike Windrunner PrimaLoft Jacket (XXL),196607421468,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-10-20,207732868,4ab77196-0e6c-4f14-9efc-dee219568e4e,0,New Balance 550 Permafrost Blue Oyster (40.5),198686480114,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-10-20,207732868,a9ec36ee-da9d-479a-82a0-13641e226896,0,UGG Classic Clear Mini (41),194715065888,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-10-27,208678751,d07b67d5-11d0-4339-a558-ffce47a612ab,0,Nike Air VaporMax 360 Triple White (Women's) (41),193658229135,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-10-28,208834321,334731be-eb84-40f5-a443-d8a9a8f72695,0,Supreme Repeat Engraved Zippo Gold,888977892725,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-10-28,208834321,c0efa68d-2df4-44d7-842a-5e3ca299a137,0,Supreme Logo Zippo Red,191693013474,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-10-29,208986784,cd139914-4704-4eef-b0bf-241c6b6cf9b7,0,Nike Women's Pegasus 41 (40.5),197862956849,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-11-09,210474038,02bb83cd-eafe-4177-84e0-98bcc1909eb7,0,Nike Air Max 90 White (Women's) (36),193154417258,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-11-09,210474038,35d53e07-3c48-4abe-991c-9c59934f1d6f,0,Nike A'ja Wilson A'One All-Star Hyper Pink (Women's) (38.5),198962465873,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-11-09,210474038,90c9e5e1-cec1-4009-bb26-c455189419d4,0,Nike Pegasus Trail 4 GORE-TEX (43),197600699564,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-11-09,210474038,703558dd-62b4-4687-b291-e7ce753a3e43,0,Nike Air Pegasus 2005 (40),197601574501,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-11-09,210474038,77e0f799-2463-4c25-b00e-78c237a501b4,0,Nike Blazer Mid 77 Emb (45),195242756584,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-11-10,210645477,d0686406-3d76-440b-bdc9-fc853c38903e,0,Jordan 10 Retro Doernbecher (GS) (40),886061560215,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-11-10,210645477,c58374cc-14a3-458c-8a4a-84a186e4db5d,0,Nike ACG Zegama Hike Cream Light Orewood Brown (49.5),198959869936,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-11-10,210645477,401b4f37-ec11-4655-bb7c-772d1bcd6e5a,0,Ugg Fluff Yeah slide (38),191142632164,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-11-12,210965614,ca6b3684-7292-40d5-8279-27d13badccb7,0,New Balance U1906ROG (40.5),198686301587,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-11-13,211105460,a1af1c4c-470d-4dec-9f1f-6f6ee2dfa212,0,Ugg Classic II (39),190108096941,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-11-13,211105461,0b7a33c5-aeff-4ea6-a47d-2fb1f06a7fb9,0,Nike Dunk Low Light Orewood Baroque Brown (Women's) (44.5),198488583341,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-11-16,211491426,b6197736-6f76-4ae8-a87c-7773d64423e6,0,Puma Palermo HARRY POTTER (39),4067983154256,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-11-16,211491426,f8acfb0f-a1e7-493c-a566-3e953815b109,0,Analogue 3D Console White,650245034119,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-11-16,211491427,490846f9-c08f-4e17-95d5-d60a2229a85f,0,Nike Mercurial Superfly 10 Elite FG Glacier Blue (47),197597363783,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-11-17,211700628,f16774a9-c8ed-4f64-affa-4d1cd9890d80,0,Li Ning Li-Ning Way of Wade D'Angelo Russell Dlo 1 Lunar Rock (43),6937425995151,,"commande avant le 23/11, a auditer"
+ancien_a_auditer,WH,2026-11-19,212062329,247ad50f-dabf-45c9-8e02-137bf3dc750b,0,Ugg Neumel Distressed Boot Burnt Cedar (45),197634329093,,"commande avant le 23/11, a auditer"
