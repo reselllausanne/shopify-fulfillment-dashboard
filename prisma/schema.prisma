@@ -3700,7 +3700,7 @@ model WarehouseSite {
 
 /// Address inside a site. Structural nodes (SECTOR/ROW/RACK) do not hold units.
 model WarehouseLocation {
-  /// W-54: SHOES (general) | POKEMON | GOODS.
+  /// W-54: SHOES (general) | APPAREL | POKEMON | GOODS.
   productFamily String    @default("SHOES")
   id            String    @id @default(uuid())
   siteId        String
