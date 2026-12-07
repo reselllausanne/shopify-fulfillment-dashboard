@@ -26,6 +26,7 @@ import {
 } from "@/galaxus/jobs/bulkSql";
 import { resolveCanonicalKickdbImageList } from "@/galaxus/kickdb/imageResolver";
 import { scheduleStxRefreshMarketplaceFeedPush } from "@/galaxus/ops/stxRefreshFeedPush";
+import { IngestLogBatch } from "@/galaxus/jobs/ingestLogBatch";
 import {
   loadFocusBrandOverdueProducts,
   mergeStxRefreshTargets,
@@ -114,6 +115,9 @@ type ParsedStxRow = {
 };
 
 const STX_PREFIX = "stx_";
+/** Per-product ingest log line (11 lines × ~17k products a day). Off by default since 2026-12-07. */
+const INGEST_LOG_EACH = String(process.env.GALAXUS_INGEST_LOG_EACH ?? "").trim() === "1";
+const ingestLogBatch = new IngestLogBatch({ maxProducts: 200, maxAgeMs: 60_000 });
 
 function pickString(...values: unknown[]): string | null {
   for (const value of values) {
@@ -600,8 +604,7 @@ export async function ingestStxFromRawPayload(
 
   const durationMs = Date.now() - startedAt;
   if (created > 0 || updated > 0 || stockZeroed > 0 || mappingRes.inserted > 0) {
-    console.info("[galaxus][ingest:stx-raw-payload] done", {
-      kickdbProductId: cleanId,
+    const counts = {
       offered: rows.length,
       created,
       updated,
@@ -609,9 +612,15 @@ export async function ingestStxFromRawPayload(
       mappingsInserted: mappingRes.inserted,
       mappingsUpdated: mappingRes.updated,
       remappedToCanonical: remappedResult.remapped,
-      galaxusFeedScheduled: created > 0 || updated > 0 || stockZeroed > 0,
+      feedScheduled: created > 0 || updated > 0 || stockZeroed > 0,
       durationMs,
-    });
+    };
+    if (INGEST_LOG_EACH) {
+      console.info(`[galaxus][ingest:stx-raw-payload] done ${JSON.stringify({ kickdbProductId: cleanId, ...counts })}`);
+    }
+    // One line per 200 products / 60 s instead of 11 lines per product (≈200k lines a day).
+    const batch = ingestLogBatch.add(counts);
+    if (batch) console.info(`[galaxus][ingest:stx-raw-payload] batch ${JSON.stringify(batch)}`);
   }
 
   return {
