@@ -112,8 +112,14 @@ action there (`confirm`, `auto_one`, `auto_easy_email_rest`, `shopify_batch_buy`
 dry runs pass) and answers `409 { blockedBy }` when `buyer.halt` exists, the card alert is active, the
 night-buyer halt file exists, or the supervisor heartbeat is under 5 min. `force: true` from a signed-in
 admin skips only the heartbeat check; the crons (localhost) cannot force. `STOCKX_LIVE_BUY_GUARD=0`
-disables the guard. The spend cap is still per supervisor session: a purchase made here does not count
-against it.
+disables the guard.
+
+Shared spend cap: every purchase these actions place is appended to
+`.data/stockx-buyer/external-spend.jsonl` (`lib/stockxBuyer/externalSpend.ts`). The supervisor adds the
+external spend since its session began (`session-spend.json.since`) to its own counter before each cap
+check (`noteSpend`, `capAlreadyHit`, batch `shouldStop`) and shows it as `externalChf` in `status.json`.
+While a session is alive the guard refuses a purchase once supervisor + external spend reaches
+`spendCapChf` (`blockedBy: spend_cap`, no force). A stale status from a finished session never blocks.
 
 ## Not covered yet
 

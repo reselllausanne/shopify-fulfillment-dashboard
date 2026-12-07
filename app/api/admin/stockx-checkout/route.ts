@@ -8,6 +8,7 @@ import {
   type ShopifyBatchBuyItem,
 } from "@/lib/stockxAutoCheckout/shopifyBatchBuy";
 import { runShopifyExpressDailyBuy } from "@/lib/stockxAutoCheckout/shopifyExpressDailyBuy";
+import { recordExternalSpend, recordExternalSpendFromItems } from "@/lib/stockxBuyer/externalSpend";
 import { liveBuyGuard } from "@/lib/stockxBuyer/liveBuyGuard";
 import {
   confirmStockxCheckout,
@@ -112,6 +113,9 @@ export async function POST(req: NextRequest) {
       const blocked = await guardLive();
       if (blocked) return blocked;
       const result = await confirmStockxCheckout({ previewId, confirmTotalChf });
+      if (result.ok && result.totalChf != null) {
+        await recordExternalSpend({ source: "admin:confirm", orderRef: null, stockxOrderNumber: result.stockxOrderNumber, totalChf: result.totalChf });
+      }
       return NextResponse.json({ ...result }, { status: result.ok ? 200 : 409 });
     }
 
@@ -130,6 +134,7 @@ export async function POST(req: NextRequest) {
         lineItemId: body.lineItemId ? String(body.lineItemId) : null,
         dryRun: Boolean(body.dryRun),
       });
+      if (!body.dryRun) await recordExternalSpendFromItems("admin:auto_one", [{ orderName, result }]);
       return NextResponse.json({ ok: true, result });
     }
 
@@ -172,6 +177,7 @@ export async function POST(req: NextRequest) {
         useQueue,
         lagDays: body.lagDays != null ? Number(body.lagDays) : undefined,
       });
+      if (!dryRun) await recordExternalSpendFromItems(isLocalCron(req) ? "cron:cashflow_lag" : "admin:auto_easy", summary.items);
       return NextResponse.json({
         ok: true,
         summary: {
@@ -213,6 +219,7 @@ export async function POST(req: NextRequest) {
         dryRun,
         confirmLive,
       });
+      if (!dryRun) await recordExternalSpendFromItems("admin:shopify_batch", summary.items);
       return NextResponse.json({ ok: true, summary });
     }
 
@@ -232,6 +239,7 @@ export async function POST(req: NextRequest) {
         maxOrders: body.maxOrders != null ? Number(body.maxOrders) : 20,
         dryRun,
       });
+      if (!dryRun) await recordExternalSpendFromItems(isLocalCron(req) ? "cron:express_daily" : "admin:express_daily", summary.items);
       return NextResponse.json({ ok: true, summary });
     }
 

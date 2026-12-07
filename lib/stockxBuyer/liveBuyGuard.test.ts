@@ -20,6 +20,13 @@ describe("decideLiveBuyGuard", () => {
     expect(decideLiveBuyGuard({ ...ok, heartbeatAgeMs: 30_000, force: true })).toEqual({ allowed: true });
   });
 
+  it("blocks at the shared spend cap while the session runs, force or not", () => {
+    expect(decideLiveBuyGuard({ ...ok, heartbeatAgeMs: 1000, spentChf: 11_700, spendCapChf: 11_700, force: true })).toMatchObject({ code: "spend_cap" });
+    expect(decideLiveBuyGuard({ ...ok, heartbeatAgeMs: 1000, spentChf: 500, spendCapChf: 11_700, force: true })).toEqual({ allowed: true });
+    // Stale status from a finished session must not block.
+    expect(decideLiveBuyGuard({ ...ok, heartbeatAgeMs: SUPERVISOR_ALIVE_MS + 1, spentChf: 20_000, spendCapChf: 11_700 })).toEqual({ allowed: true });
+  });
+
   it("reports halt before the running check", () => {
     expect(decideLiveBuyGuard({ ...ok, halted: "spend cap", heartbeatAgeMs: 1000 })).toMatchObject({ code: "halted" });
   });
