@@ -24,6 +24,19 @@ export function rebuyWindowAllows(input: {
   return { ok: false, reason: `window orderDays=${orderDays} cancelDays=${cancelDays}` };
 }
 
+/**
+ * Ledger key of one rebuy. The cancelled StockX order number is part of it: a rebuy is relinked
+ * over the same `OrderMatch` row, so a SECOND cancellation of the same line produces a new key
+ * and a fresh attempt instead of hitting the first rebuy's `bought` state for ever.
+ */
+export function rebuyJobKey(lineKey: string, matchId: string, cancelledStockxOrderNumber: string | null | undefined): string {
+  const n = String(cancelledStockxOrderNumber ?? "")
+    .trim()
+    .replace(/[^A-Za-z0-9-]/g, "")
+    .slice(0, 24);
+  return `${lineKey}:rebuy:${matchId.slice(0, 8)}${n ? `:${n}` : ""}`;
+}
+
 /** Shopify line-item fulfillmentStatus. PARTIALLY_FULFILLED on the order is not this. */
 export function lineIsFulfilled(status: string | null | undefined): boolean {
   return String(status ?? "").trim().toUpperCase() === "FULFILLED";
