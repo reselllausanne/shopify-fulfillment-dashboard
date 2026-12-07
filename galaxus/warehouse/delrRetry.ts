@@ -82,3 +82,67 @@ export async function retryStuckDirectDelrs(options: {
 
   return out;
 }
+
+/**
+ * Warehouse (non-direct) shipments created by the per-line / partner ship paths whose DELR is
+ * still PENDING/ERROR. The line stays open until DELR succeeds, so this must keep retrying.
+ * Shipments that ever had a DELR file row are skipped (voided on purpose via reset-delr).
+ */
+export async function findStuckWarehouseDelrShipments(options: {
+  minAgeMs?: number;
+  maxAgeDays?: number;
+  limit?: number;
+} = {}) {
+  const minAgeMs = options.minAgeMs ?? 10 * 60_000;
+  const maxAgeDays = options.maxAgeDays ?? 30;
+  const limit = options.limit ?? 25;
+  const now = Date.now();
+  return (prisma as any).shipment.findMany({
+    where: {
+      delrSentAt: null,
+      delrStatus: { in: ["PENDING", "ERROR"] },
+      trackingNumber: { not: null },
+      createdAt: { gte: new Date(now - maxAgeDays * 24 * 60 * 60_000), lte: new Date(now - minAgeMs) },
+      requiresUnitScans: false,
+      order: { deliveryType: { not: "direct_delivery" } },
+      ediFiles: { none: { direction: "OUT", docType: "DELR" } },
+    },
+    select: { id: true, order: { select: { galaxusOrderId: true } } },
+    orderBy: { createdAt: "asc" },
+    take: limit,
+  }) as Promise<Array<{ id: string; order: { galaxusOrderId: string } | null }>>;
+}
+
+export async function retryStuckWarehouseDelrs(options: {
+  minAgeMs?: number;
+  maxAgeDays?: number;
+  limit?: number;
+} = {}): Promise<StuckDelrRetryResult> {
+  const shipments = await findStuckWarehouseDelrShipments(options);
+  const out: StuckDelrRetryResult = { candidates: shipments.length, sent: 0, failed: 0, results: [] };
+  for (const shipment of shipments) {
+    const galaxusOrderId = shipment.order?.galaxusOrderId ?? null;
+    let status = "error";
+    let message: string | undefined;
+    try {
+      const res = await uploadDelrForShipment(shipment.id);
+      status = res.status;
+      message = res.message;
+    } catch (error: any) {
+      message = error?.message ?? String(error);
+    }
+    if (status === "uploaded" || status === "skipped") {
+      out.sent += 1;
+    } else {
+      out.failed += 1;
+      await (prisma as any).shipment
+        .updateMany({
+          where: { id: shipment.id, delrSentAt: null },
+          data: { delrStatus: "ERROR", delrError: message ?? "DELR retry failed" },
+        })
+        .catch(() => undefined);
+    }
+    out.results.push({ shipmentId: shipment.id, galaxusOrderId, status, message });
+  }
+  return out;
+}

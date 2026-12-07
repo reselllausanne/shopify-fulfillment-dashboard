@@ -274,7 +274,14 @@ export default function WarehouseBulkPage() {
         method: "POST",
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.ok) throw new Error(data.error ?? "Could not mark shipped");
+      if (!res.ok || !data.ok) {
+        // Shipment may exist with DELR PENDING/ERROR: line stays open until Galaxus upload succeeds.
+        throw new Error(
+          data.error ??
+            "Could not ship (DELR not sent). Check /galaxus/warehouse-shipments; DELR retries automatically."
+        );
+      }
+      if (data.labelUrl) window.open(data.labelUrl, "_blank");
       await loadDetail(selectedOrderId, { force: true });
       await loadOrders({ force: true });
     } catch (err: any) {

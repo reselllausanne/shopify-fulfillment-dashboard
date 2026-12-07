@@ -4,6 +4,7 @@ import { getPartnerSession, isPartnerRoleAllowed } from "@/app/lib/partnerAuth";
 import { isPartnerSelfFulfillEnabled } from "@/app/lib/partnerSelfFulfill";
 import { normalizeProviderKey } from "@/galaxus/supplier/providerKey";
 import { deductStockForPartnerOrderFulfillment } from "@/galaxus/partners/partnerOrderStock";
+import { shipWarehouseLinesWithDelr } from "@/galaxus/warehouse/shipLinesWithDelr";
 import { requestFeedPush } from "@/galaxus/ops/feedPipeline";
 import { resolveAppOriginForPartnerJobs } from "@/app/lib/partnerJobOrigin";
 import {
@@ -55,11 +56,27 @@ export async function POST(
       return NextResponse.json({ ok: false, error: "No partner lines found" }, { status: 404 });
     }
 
-    const now = new Date();
-    await prisma.galaxusOrderLine.updateMany({
-      where: { id: { in: partnerLineIds } },
-      data: { warehouseMarkedShippedAt: now },
+    const body = await req.json().catch(() => ({}));
+    const trackingNumber = String(body?.trackingNumber ?? "").trim();
+    const carrierFinal = String(body?.carrierFinal ?? "").trim();
+
+    // Never set warehouseMarkedShippedAt here: DELR upload success marks the lines.
+    const openLineIds = partnerLines.filter((line) => !line.warehouseMarkedShippedAt).map((line) => line.id);
+    const ship = await shipWarehouseLinesWithDelr({
+      orderDbId: order.id,
+      lineIds: openLineIds,
+      actor: { type: "partner", partnerId: session.partnerId, partnerKey: session.partnerKey },
+      trackingNumber,
+      carrierFinal,
     });
+    if (!ship.ok) {
+      return NextResponse.json(
+        { ok: false, status: ship.status, error: ship.message ?? "DELR not sent", shipmentId: ship.shipmentId ?? null },
+        { status: ship.httpStatus }
+      );
+    }
+
+    const now = new Date();
 
     const existingPartnerOrder = await (prisma as any).partnerOrder.findFirst({
       where: { partnerId: session.partnerId, galaxusOrderId: order.galaxusOrderId },
@@ -116,6 +133,7 @@ export async function POST(
     return NextResponse.json({
       ok: true,
       updated: partnerLineIds.length,
+      shipmentId: ship.shipmentId ?? null,
       stock: {
         adjustedRows: stockResult.adjusted,
         skipped: stockResult.skipped,
