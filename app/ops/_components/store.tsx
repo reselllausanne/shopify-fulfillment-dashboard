@@ -36,6 +36,7 @@ type OpsStore = {
   updateReturn: (id: string, patch: Partial<ReturnCase>) => void;
   cancels: CancelRequest[];
   updateCancel: (id: string, patch: Partial<CancelRequest>) => void;
+  addCancel: (c: CancelRequest) => void;
 };
 
 const Ctx = React.createContext<OpsStore | null>(null);
@@ -204,6 +205,7 @@ export function OpsStoreProvider({ children }: { children: React.ReactNode }) {
     updateReturn: (id, patch) => setReturns((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r))),
     cancels,
     updateCancel: (id, patch) => setCancels((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c))),
+    addCancel: (c) => setCancels((prev) => [c, ...prev]),
   };
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
