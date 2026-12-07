@@ -527,7 +527,11 @@ async function build() {
 
   sales.sort((a, b) => b.at.localeCompare(a.at));
 
-  const month = await buildTvMonthTotals({ todayKey }).catch((err) => {
+  const month = await buildTvMonthTotals({
+    todayKey,
+    todaySalesChf: shopifySales + galaxusSales,
+    todayMarginChf: shopifyMargin + galaxusMargin,
+  }).catch((err) => {
     console.warn("[tv/feed] month totals failed", err instanceof Error ? err.message : err);
     return { salesChf: 0, marginChf: 0, adsSpendChf: 0, netMarginChf: 0 };
   });
