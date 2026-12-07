@@ -124,7 +124,7 @@ Contenu qui n'a rien à faire dans l'app produit. Proposition : un repo séparé
 - Maquette BİLOO, recherche commerces locaux, outils sites vitrine.
 - `healthdata/`, `app/health` : santé personnelle, **[décision à prendre : garder dans l'admin ou sortir]**.
 - `supplier-viability-poc/`, `matching-review-lab/`, `portable_product_upsert/` : POC **[à vérifier : encore utilisés]**.
-- `adsanalytics/` : probablement utile à l'admin, mais à classer explicitement.
+- **Google Ads : hors périmètre (décision de Théo, 2026-12-07).** `adsanalytics/`, `bfcm/`, le tracking `sgtm-*` et les PR de tracking ne sont pas nécessaires. sGTM est arrêté sur le VPS et `COMPOSE_PROFILES=sgtm` est commenté dans `.env` (sauvegarde `.env.bak-20261207-sgtm`). **On garde** la saisie des dépenses pub (`app/api/ads-spend`, `AdsSpendManager`) : `metricsDaily`, `tvMonthTotals`, `/financial` et la TV s'en servent pour la marge.
 
 Hors de ce repo déjà : le thème Shopify (`resell-lausanne.ch`) et l'app Shopify `allin-one-app` (cart transform). Ils restent séparés, car ils se déploient sur Shopify, pas sur le VPS.
 
