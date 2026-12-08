@@ -571,6 +571,8 @@ d("M2 — physical condition and lost label (A18, A29)", () => {
     expect(await count(w.db, `"WarehouseMovement" WHERE "unitId" = $1 AND "type" = 'CONDITION'`, r.unit.id)).toBe(2);
   });
 
+  it.todo("a full recount of a level lists the pairs not read again (needs an explicit recount mode: decision pending)");
+
   it("A29: one of several identical pairs lost its label — the count names the candidate, the same code is reissued, an unproven pair is isolated", async () => {
     const w = await makeWorld();
     const item = await makeItem(w.db);
@@ -588,7 +590,11 @@ d("M2 — physical condition and lost label (A18, A29)", () => {
     await batches.stockTakeScanUnit(w.db, { opKey: op("sc"), sessionId: s2.session.id, unitId: made[0].id }, w.ctx);
     await batches.stockTakeScanUnit(w.db, { opKey: op("sc"), sessionId: s2.session.id, unitId: made[1].id }, w.ctx);
     const view = await batches.getCountSession(w.db, s2.session.id);
-    expect(view.notYetScanned.map((u) => u.id)).toEqual([made[2].id]);
+    // Since the stock-take fix (a level reopened to add pairs must not flag the pairs counted before), a pair
+    // counted in an earlier closed session of the level is no longer listed as unread: the operator names the
+    // candidate from the two labels read. Whether a recount should list it again is an open decision (todo below).
+    expect(view.scans.map((s) => s.unitId).sort()).toEqual([made[0].id, made[1].id].sort());
+    expect(view.notYetScanned).toEqual([]);
 
     // One candidate only: the discrepancy is recorded on that pair and its label reissued — same code, no new identity.
     const ex = await exceptions.openException(w.db, { siteId: w.site.id, type: "LABEL_LOST", unitId: made[2].id, locationId: level.id, details: { candidates: 1 } }, w.ctx);
