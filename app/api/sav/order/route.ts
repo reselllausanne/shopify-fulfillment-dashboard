@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isSavActionsEnabled, listSavActions } from "@/lib/sav/actions";
 import { loadOrderFiles, toOrderSearch } from "@/lib/sav/orderFile";
 import { listSavRequests } from "@/lib/sav/requests";
 
@@ -14,10 +15,15 @@ export async function GET(req: NextRequest) {
   }
   try {
     const files = await loadOrderFiles(q, { customerDeadline: deadline && /^\d{4}-\d{2}-\d{2}$/.test(deadline) ? `${deadline}T23:59:59Z` : null });
-    // Questions already asked about these orders, so nobody asks twice and the answer is seen here.
-    const requests = files.length ? await listSavRequests({ orderNames: files.map((f) => f.order.name) }).catch(() => []) : [];
+    // Questions already asked and actions already done on these orders: nobody does the same thing twice.
+    const names = files.map((f) => f.order.name);
+    const [requests, actions] = files.length ? await Promise.all([listSavRequests({ orderNames: names }).catch(() => []), listSavActions(names).catch(() => [])]) : [[], []];
     return NextResponse.json(
-      { ok: true, files: files.map((f) => ({ ...f, requests: requests.filter((r) => r.orderName === f.order.name) })) },
+      {
+        ok: true,
+        actionsEnabled: isSavActionsEnabled(),
+        files: files.map((f) => ({ ...f, requests: requests.filter((r) => r.orderName === f.order.name), actions: actions.filter((a) => a.orderName === f.order.name) })),
+      },
       { headers: { "Cache-Control": "no-store" } }
     );
   } catch (err) {

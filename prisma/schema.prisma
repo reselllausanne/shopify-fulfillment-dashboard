@@ -4688,6 +4688,8 @@ model SavRequest {
   /// The rule the question is about (CANCEL, RETURN, GESTURE…), when it comes from the order file.
   action     String?
   text       String
+  /// Amount the agreement covers (a goodwill refund above the ceiling), when the question is about money.
+  amount     Decimal?  @db.Decimal(12, 2)
   urgent     Boolean   @default(false)
   /// OPEN | APPROVED | REFUSED | WITHDRAWN
   status     String    @default("OPEN")
@@ -4699,6 +4701,35 @@ model SavRequest {
   updatedAt  DateTime  @default(now()) @updatedAt
 
   @@index([status, createdAt])
+  @@index([orderName])
+  @@schema("public")
+}
+
+/// SAV: what was done on an order from the order file (cancel, refund, address change), by whom, with the
+/// shop's answer. opKey makes a retry the same action, not a second one.
+model SavAction {
+  id             String   @id @default(uuid())
+  opKey          String   @unique
+  orderName      String
+  shopifyOrderId String
+  lineId         String?
+  /// CANCEL | GESTURE | REFUND_SHIPPING | ADDRESS_CHANGE
+  action         String
+  /// CANCEL_ORDER | CANCEL_LINE | REFUND_SHIPPING | GESTURE | ADDRESS_CHANGE
+  mode           String
+  amount         Decimal? @db.Decimal(12, 2)
+  currency       String?
+  note           String?
+  /// PENDING | DONE | FAILED
+  status         String   @default("PENDING")
+  result         Json?
+  error          String?
+  by             String
+  /// The owner agreement (SavRequest) this action used, if any.
+  requestId      String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @default(now()) @updatedAt
+
   @@index([orderName])
   @@schema("public")
 }

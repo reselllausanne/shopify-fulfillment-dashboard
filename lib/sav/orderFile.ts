@@ -1,6 +1,7 @@
 import { prisma } from "@/app/lib/prisma";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { addBusinessDays, PUBLIC_RETURN_FULFILL_TO_DELIVERY_BUSINESS_DAYS } from "@/shopify/returns/returnWindow";
+import type { AddressFields } from "./actionRules";
 import { isServiceLine, lineStage, toOrderSearch, type MatchFacts } from "./orderFacts";
 import { assessOrder, type SavAssessment, type SavLine, type SavOrder } from "./rules";
 
@@ -21,6 +22,8 @@ export type OrderFile = {
   /** Language the customer shopped in (fr, de, en), for the reply draft. */
   language: "fr" | "de" | "en";
   shippingAddress: string | null;
+  /** The same address field by field, to prefill a change. */
+  address: AddressFields | null;
   shippingTitle: string | null;
   fulfillmentStatus: string;
   /** Lines that are not an article (parcel protection): part of the total, nothing to ship or return. */
@@ -47,7 +50,7 @@ query SavOrderFile($q: String!) {
       totalShippingPriceSet { shopMoney { amount } }
       shippingLine { title }
       customer { firstName lastName }
-      shippingAddress { name address1 address2 zip city countryCodeV2 }
+      shippingAddress { name firstName lastName company phone address1 address2 zip city countryCodeV2 }
       refunds { createdAt note totalRefundedSet { shopMoney { amount } } }
       fulfillments {
         createdAt
@@ -178,6 +181,19 @@ export async function loadOrderFiles(input: string, opts: { now?: Date; customer
       customer: { firstName: n.customer?.firstName ?? null, lastName: n.customer?.lastName ?? null, email: n.email ?? null },
       language: /^de/i.test(String(n.customerLocale ?? "")) ? "de" : /^en/i.test(String(n.customerLocale ?? "")) ? "en" : "fr",
       shippingAddress: a ? [a.name, a.address1, a.address2, [a.zip, a.city].filter(Boolean).join(" "), a.countryCodeV2].filter(Boolean).join(", ") : null,
+      address: a
+        ? {
+            firstName: String(a.firstName ?? ""),
+            lastName: String(a.lastName ?? ""),
+            company: String(a.company ?? ""),
+            address1: String(a.address1 ?? ""),
+            address2: String(a.address2 ?? ""),
+            zip: String(a.zip ?? ""),
+            city: String(a.city ?? ""),
+            countryCode: String(a.countryCodeV2 ?? "CH"),
+            phone: String(a.phone ?? ""),
+          }
+        : null,
       shippingTitle,
       fulfillmentStatus: String(n.displayFulfillmentStatus ?? ""),
       services,

@@ -16,6 +16,8 @@ export type SavRequestRow = {
   lineId: string | null;
   action: string | null;
   text: string;
+  /** Amount the agreement covers, when the question is about money. */
+  amount: number | null;
   urgent: boolean;
   status: SavRequestStatus;
   answer: string | null;
@@ -40,6 +42,7 @@ const toRow = (r: {
   lineId: string | null;
   action: string | null;
   text: string;
+  amount: { toString(): string } | null;
   urgent: boolean;
   status: string;
   answer: string | null;
@@ -49,22 +52,26 @@ const toRow = (r: {
   createdAt: Date;
 }): SavRequestRow => ({
   ...r,
+  amount: r.amount === null ? null : Number(r.amount.toString()),
   status: r.status as SavRequestStatus,
   answeredAt: r.answeredAt ? r.answeredAt.toISOString() : null,
   createdAt: r.createdAt.toISOString(),
 });
 
-export async function createSavRequest(input: { orderName: string; lineId?: string | null; action?: string | null; text: string; urgent?: boolean; askedBy: string }): Promise<SavRequestRow> {
+export async function createSavRequest(input: { orderName: string; lineId?: string | null; action?: string | null; text: string; amount?: number | null; urgent?: boolean; askedBy: string }): Promise<SavRequestRow> {
   const orderName = normalizeOrderName(input.orderName);
   const text = String(input.text ?? "").trim().slice(0, 800);
   if (!orderName) throw new SavRequestError("Numéro de commande invalide.");
   if (text.length < 5) throw new SavRequestError("Écrire la question (5 caractères au moins).");
+  const amount = input.amount === null || input.amount === undefined ? null : Number(input.amount);
+  if (amount !== null && (!Number.isFinite(amount) || amount <= 0 || amount > 100_000)) throw new SavRequestError("Montant illisible.");
   const row = await prisma.savRequest.create({
     data: {
       orderName,
       lineId: input.lineId ? String(input.lineId).slice(0, 60) : null,
       action: input.action ? String(input.action).slice(0, 40) : null,
       text,
+      amount: amount === null ? null : Math.round(amount * 100) / 100,
       urgent: input.urgent === true,
       askedBy: String(input.askedBy || "sav").slice(0, 40),
     },

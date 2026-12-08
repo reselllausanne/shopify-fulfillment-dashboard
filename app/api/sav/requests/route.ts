@@ -35,13 +35,14 @@ export async function POST(req: NextRequest) {
       lineId: body.lineId ? String(body.lineId) : null,
       action: body.action ? String(body.action) : null,
       text: String(body.text ?? ""),
+      amount: body.amount === null || body.amount === undefined || body.amount === "" ? null : Number(body.amount),
       urgent: body.urgent === true,
       askedBy: role,
     });
     const base = String(process.env.NEXT_PUBLIC_BASE_URL ?? "").trim().replace(/\/$/, "");
     const pushed = await notifyNtfy({
       title: item.urgent ? `SAV urgent ${item.orderName}` : `SAV : accord demandé ${item.orderName}`,
-      message: item.text,
+      message: item.amount !== null ? `${item.text} (${item.amount.toFixed(2)})` : item.text,
       priority: item.urgent ? "high" : "default",
       tags: [item.urgent ? "rotating_light" : "question"],
       ...(base ? { click: `${base}/sav/demandes` } : {}),

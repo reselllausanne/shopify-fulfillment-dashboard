@@ -3,13 +3,16 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { addressOneLine, type AddressFields, type SavActionKind } from "@/lib/sav/actionRules";
+import type { SavActionRow } from "@/lib/sav/actions";
 import type { OrderFile } from "@/lib/sav/orderFile";
 import { REPLY_LABELS, REPLY_USES_AMOUNT, draftReply, suggestedReply, type Lang, type ReplyKind } from "@/lib/sav/replies";
 import type { SavRequestRow } from "@/lib/sav/requests";
 import { stageLabel, type ActionId, type Decision, type LineStage, type SavLine, type Verdict } from "@/lib/sav/rules";
-import { Banner, Btn, Chip, RequestLine, btnCls, cardCls, fieldCls, fmtDay, fmtMoney, savApi } from "../_components/ui";
+import { ActionModal, type ActionTarget } from "../_components/ActionModal";
+import { Banner, Btn, Chip, RequestLine, WHO, btnCls, cardCls, fieldCls, fmtDay, fmtDayTime, fmtMoney, savApi } from "../_components/ui";
 
-type FileRow = OrderFile & { requests: SavRequestRow[] };
+type FileRow = OrderFile & { requests: SavRequestRow[]; actions: SavActionRow[] };
 
 type Topic = "STATUS" | "CANCEL" | "RETURN" | "ADDRESS" | "PROBLEM" | "MONEY";
 const TOPICS: { id: Topic; label: string; actions: ActionId[] }[] = [
@@ -48,13 +51,31 @@ const PAYMENT: Record<string, string> = {
   EXPIRED: "Paiement expiré",
 };
 
-/** Money actions are done in the shop's admin for now; the button opens the order there. */
+/** Actions done on the order itself: by button when switched on, else in the shop's admin. */
 const DONE_IN_SHOP = new Set<ActionId>(["CANCEL", "GESTURE", "REFUND_SHIPPING", "ADDRESS_CHANGE"]);
+const ACTION_BUTTON: Record<SavActionKind, string> = {
+  CANCEL: "Annuler et rembourser",
+  GESTURE: "Faire un geste",
+  REFUND_SHIPPING: "Rembourser la livraison",
+  ADDRESS_CHANGE: "Changer l'adresse",
+};
+const ACTION_DONE: Record<SavActionRow["mode"], string> = {
+  CANCEL_ORDER: "Commande annulée",
+  CANCEL_LINE: "Article annulé",
+  REFUND_SHIPPING: "Livraison remboursée",
+  GESTURE: "Geste commercial",
+  ADDRESS_CHANGE: "Adresse modifiée",
+};
+const ACTION_STATUS: Record<SavActionRow["status"], { label: string; tone: "green" | "amber" | "red" }> = {
+  DONE: { label: "Fait", tone: "green" },
+  PENDING: { label: "En cours", tone: "amber" },
+  FAILED: { label: "Pas abouti", tone: "red" },
+};
 
 const lineName = (l: SavLine) => `${l.title}${l.size ? ` (${l.size})` : ""}`;
 
-function AskModal({ order, decision, onClose, onSent }: { order: string; decision: Decision | null; onClose: () => void; onSent: (item: SavRequestRow, pushed: boolean) => void }) {
-  const [text, setText] = useState(decision ? `${decision.title}. ${decision.reason}` : "");
+function AskModal({ order, currency, decision, amount, onClose, onSent }: { order: string; currency: string; decision: Decision | null; amount: number | null; onClose: () => void; onSent: (item: SavRequestRow, pushed: boolean) => void }) {
+  const [text, setText] = useState(amount !== null ? `Geste commercial de ${fmtMoney(amount, currency)} : ` : decision ? `${decision.title}. ${decision.reason}` : "");
   const [urgent, setUrgent] = useState(decision?.action === "REBUY");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -62,7 +83,7 @@ function AskModal({ order, decision, onClose, onSent }: { order: string; decisio
     setBusy(true);
     setError(null);
     try {
-      const r = await savApi<{ item: SavRequestRow; pushed: boolean }>("/api/sav/requests", { order, lineId: decision?.lineId ?? null, action: decision?.action ?? null, text, urgent });
+      const r = await savApi<{ item: SavRequestRow; pushed: boolean }>("/api/sav/requests", { order, lineId: decision?.lineId ?? null, action: decision?.action ?? null, text, amount, urgent });
       onSent(r.item, r.pushed);
     } catch (err) {
       setError((err as Error).message);
@@ -74,7 +95,10 @@ function AskModal({ order, decision, onClose, onSent }: { order: string; decisio
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-4 sm:items-center" onClick={onClose}>
       <div className={`${cardCls} w-full max-w-lg space-y-3`} role="dialog" aria-modal="true" aria-label="Demander à Théo" onClick={(e) => e.stopPropagation()}>
         <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Demander à Théo, commande {order}</h2>
-        <p className="text-sm text-slate-600 dark:text-slate-300">La question reste visible jusqu&apos;à sa réponse ; la réponse s&apos;affiche sur cette fiche.</p>
+        <p className="text-sm text-slate-600 dark:text-slate-300">
+          La question reste visible jusqu&apos;à sa réponse ; la réponse s&apos;affiche sur cette fiche.
+          {amount !== null ? ` L'accord vaudra pour ${fmtMoney(amount, currency)} au plus.` : ""}
+        </p>
         <textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} className={fieldCls} autoFocus aria-label="Question" />
         <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
           <input type="checkbox" checked={urgent} onChange={(e) => setUrgent(e.target.checked)} />
@@ -92,10 +116,10 @@ function AskModal({ order, decision, onClose, onSent }: { order: string; decisio
   );
 }
 
-function ReplyPanel({ file, kind, lineId, onKind }: { file: FileRow; kind: ReplyKind; lineId: string | null; onKind: (k: ReplyKind) => void }) {
+function ReplyPanel({ file, kind, lineId, initialAmount, initialAddress, onKind }: { file: FileRow; kind: ReplyKind; lineId: string | null; initialAmount: string; initialAddress: string; onKind: (k: ReplyKind) => void }) {
   const [lang, setLang] = useState<Lang>(file.language);
-  const [amount, setAmount] = useState("");
-  const [address, setAddress] = useState("");
+  const [amount, setAmount] = useState(initialAmount);
+  const [address, setAddress] = useState(initialAddress);
   const [text, setText] = useState("");
   const [copied, setCopied] = useState(false);
 
@@ -181,11 +205,15 @@ function ReplyPanel({ file, kind, lineId, onKind }: { file: FileRow; kind: Reply
   );
 }
 
-function OrderCard({ file, onChanged }: { file: FileRow; onChanged: (file: FileRow) => void }) {
+type ReplyState = { kind: ReplyKind; lineId: string | null; amount: string; address: string; seq: number };
+
+function OrderCard({ file, actionsEnabled, onChanged, onReload }: { file: FileRow; actionsEnabled: boolean; onChanged: (file: FileRow) => void; onReload: () => void }) {
   const { order, assessment } = file;
   const [topic, setTopic] = useState<Topic>("STATUS");
-  const [reply, setReply] = useState<{ kind: ReplyKind; lineId: string | null }>({ kind: assessment.late ? "DELAY_OFFER_CANCEL" : "STATUS", lineId: null });
-  const [ask, setAsk] = useState<{ decision: Decision | null } | null>(null);
+  const [reply, setReplyState] = useState<ReplyState>({ kind: assessment.late ? "DELAY_OFFER_CANCEL" : "STATUS", lineId: null, amount: "", address: "", seq: 0 });
+  const setReply = (next: { kind: ReplyKind; lineId: string | null; amount?: string; address?: string }) => setReplyState((r) => ({ kind: next.kind, lineId: next.lineId, amount: next.amount ?? "", address: next.address ?? "", seq: r.seq + 1 }));
+  const [ask, setAsk] = useState<{ decision: Decision | null; amount: number | null } | null>(null);
+  const [act, setAct] = useState<ActionTarget | null>(null);
   const [notice, setNotice] = useState<{ tone: "green" | "amber" | "red"; text: string } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -317,7 +345,7 @@ function OrderCard({ file, onChanged }: { file: FileRow; onChanged: (file: FileR
               Ouvrir dans Shopify
             </a>
           ) : null}
-          <Btn onClick={() => setAsk({ decision: null })}>Demander à Théo</Btn>
+          <Btn onClick={() => setAsk({ decision: null, amount: null })}>Demander à Théo</Btn>
         </div>
       </section>
 
@@ -333,6 +361,37 @@ function OrderCard({ file, onChanged }: { file: FileRow; onChanged: (file: FileR
               ) : null}
             </RequestLine>
           ))}
+        </section>
+      ) : null}
+
+      {file.actions.length > 0 ? (
+        <section className={`${cardCls} space-y-2`}>
+          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Fait sur cette commande depuis la fiche</h2>
+          <ul className="space-y-2">
+            {file.actions.map((a, i) => {
+              const lastAddressChange = a.mode === "ADDRESS_CHANGE" && a.status === "DONE" && file.actions.findIndex((x) => x.mode === "ADDRESS_CHANGE" && x.status === "DONE") === i;
+              return (
+                <li key={a.id} className="rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Chip tone={ACTION_STATUS[a.status].tone}>{ACTION_STATUS[a.status].label}</Chip>
+                    <span className="font-medium text-slate-900 dark:text-slate-100">{ACTION_DONE[a.mode]}</span>
+                    {a.amount !== null && a.amount > 0 ? <span className="text-slate-700 dark:text-slate-200">{fmtMoney(a.amount, a.currency ?? order.currency)}</span> : null}
+                    <span className="text-xs text-slate-500 dark:text-slate-400">
+                      {WHO[a.by] ?? a.by}, {fmtDayTime(a.createdAt)}
+                    </span>
+                  </div>
+                  {a.note ? <p className="mt-1 text-slate-600 dark:text-slate-300">{a.note}</p> : null}
+                  {a.status === "FAILED" && a.error ? <p className="mt-1 text-red-700 dark:text-red-300">{a.error}</p> : null}
+                  {lastAddressChange && a.previousAddress && actionsEnabled ? (
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <span className="text-xs text-slate-500 dark:text-slate-400">Avant : {addressOneLine(a.previousAddress)}</span>
+                      <Btn onClick={() => setAct({ kind: "ADDRESS_CHANGE", lineId: null, title: "Remettre l'adresse d'avant", address: a.previousAddress })}>Remettre l&apos;ancienne adresse</Btn>
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
         </section>
       ) : null}
 
@@ -401,7 +460,7 @@ function OrderCard({ file, onChanged }: { file: FileRow; onChanged: (file: FileR
                 ) : null}
                 <div className="mt-2 flex flex-wrap gap-2">
                   {d.verdict === "ASK" && !req ? (
-                    <Btn variant="primary" onClick={() => setAsk({ decision: d })}>
+                    <Btn variant="primary" onClick={() => setAsk({ decision: d, amount: null })}>
                       Demander à Théo
                     </Btn>
                   ) : null}
@@ -410,10 +469,21 @@ function OrderCard({ file, onChanged }: { file: FileRow; onChanged: (file: FileR
                       Ouvrir un retour
                     </Link>
                   ) : null}
-                  {allowed && DONE_IN_SHOP.has(d.action) && file.adminUrl ? (
+                  {allowed && DONE_IN_SHOP.has(d.action) && actionsEnabled ? (
+                    <Btn
+                      variant="primary"
+                      onClick={() => setAct({ kind: d.action as SavActionKind, lineId: d.lineId, title: d.action === "GESTURE" ? d.reason : d.title, address: d.action === "ADDRESS_CHANGE" ? file.address : null })}
+                    >
+                      {ACTION_BUTTON[d.action as SavActionKind]}
+                    </Btn>
+                  ) : null}
+                  {allowed && DONE_IN_SHOP.has(d.action) && !actionsEnabled && file.adminUrl ? (
                     <a href={file.adminUrl} target="_blank" rel="noreferrer" className={btnCls("primary")}>
                       Le faire dans Shopify
                     </a>
+                  ) : null}
+                  {allowed && DONE_IN_SHOP.has(d.action) && !actionsEnabled && d.action !== "ADDRESS_CHANGE" ? (
+                    <Btn onClick={() => setAct({ kind: d.action as SavActionKind, lineId: d.lineId, title: d.action === "GESTURE" ? d.reason : d.title })}>Voir le montant calculé</Btn>
                   ) : null}
                   <Btn onClick={() => prepare(d)}>Préparer la réponse</Btn>
                 </div>
@@ -423,12 +493,35 @@ function OrderCard({ file, onChanged }: { file: FileRow; onChanged: (file: FileR
         </ul>
       </section>
 
-      <ReplyPanel file={file} kind={reply.kind} lineId={reply.lineId} onKind={(kind) => setReply((r) => ({ ...r, kind }))} />
+      <ReplyPanel key={reply.seq} file={file} kind={reply.kind} lineId={reply.lineId} initialAmount={reply.amount} initialAddress={reply.address} onKind={(kind) => setReplyState((r) => ({ ...r, kind }))} />
+
+      {act ? (
+        <ActionModal
+          order={order.name}
+          currency={order.currency}
+          target={act}
+          onClose={() => setAct(null)}
+          onAsk={(amount) => {
+            setAct(null);
+            setAsk({ decision: assessment.decisions.find((d) => d.action === "GESTURE") ?? null, amount });
+          }}
+          onDone={(message, action, preview, newAddress) => {
+            setAct(null);
+            setNotice({ tone: "green", text: `${message} La réponse au client est prête plus bas.` });
+            if (preview.mode === "ADDRESS_CHANGE") setReply({ kind: "ADDRESS_CHANGED", lineId: null, address: newAddress ? addressOneLine(newAddress).split(", ").join("\n") : "" });
+            else if (preview.mode === "CANCEL_ORDER" || preview.mode === "CANCEL_LINE") setReply({ kind: "CANCEL_CONFIRMED", lineId: preview.mode === "CANCEL_LINE" ? action.lineId : null, amount: preview.amount > 0 ? preview.amount.toFixed(2) : "" });
+            else setReply({ kind: "REFUND_DONE", lineId: null, amount: preview.amount.toFixed(2) });
+            onReload();
+          }}
+        />
+      ) : null}
 
       {ask ? (
         <AskModal
           order={order.name}
+          currency={order.currency}
           decision={ask.decision}
+          amount={ask.amount}
           onClose={() => setAsk(null)}
           onSent={(item, pushed) => {
             setAsk(null);
@@ -451,13 +544,14 @@ function OrderDesk() {
   const [q, setQ] = useState(params.get("q") ?? "");
   const [deadline, setDeadline] = useState(params.get("deadline") ?? "");
   const [files, setFiles] = useState<FileRow[] | null>(null);
+  const [actionsEnabled, setActionsEnabled] = useState(false);
   const [selected, setSelected] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const lastCall = useRef(0);
 
   const search = useCallback(
-    async (query: string, need: string) => {
+    async (query: string, need: string, keepSelection = false) => {
       const text = query.trim();
       if (!text) return;
       const call = ++lastCall.current;
@@ -465,11 +559,12 @@ function OrderDesk() {
       setError(null);
       try {
         const url = `/api/sav/order?q=${encodeURIComponent(text)}${need ? `&deadline=${encodeURIComponent(need)}` : ""}`;
-        const r = await savApi<{ files: FileRow[] }>(url);
+        const r = await savApi<{ files: FileRow[]; actionsEnabled: boolean }>(url);
         // A slower earlier search must not overwrite a newer one.
         if (call !== lastCall.current) return;
         setFiles(r.files);
-        setSelected(0);
+        setActionsEnabled(r.actionsEnabled === true);
+        if (!keepSelection) setSelected(0);
         router.replace(`/sav/commande?q=${encodeURIComponent(text)}${need ? `&deadline=${encodeURIComponent(need)}` : ""}`, { scroll: false });
       } catch (err) {
         if (call !== lastCall.current) return;
@@ -533,7 +628,7 @@ function OrderDesk() {
         </div>
       ) : null}
 
-      {file ? <OrderCard key={file.shopifyOrderId} file={file} onChanged={(next) => setFiles((all) => (all ? all.map((f) => (f.shopifyOrderId === next.shopifyOrderId ? next : f)) : all))} /> : null}
+      {file ? <OrderCard key={file.shopifyOrderId} file={file} actionsEnabled={actionsEnabled} onReload={() => void search(q, deadline, true)} onChanged={(next) => setFiles((all) => (all ? all.map((f) => (f.shopifyOrderId === next.shopifyOrderId ? next : f)) : all))} /> : null}
     </div>
   );
 }
