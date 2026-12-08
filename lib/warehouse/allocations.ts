@@ -13,6 +13,8 @@ import { applyUnitChangeTx, lockUnitTx } from "./units";
  * At most one ACTIVE allocation per unit (partial unique index), checked inside the transaction.
  * Nothing here talks to Shopify, Galaxus or any connector, and no screen or job calls it in
  * lot 1: the reservation trigger per channel is a lot-2 decision.
+ *
+ * Lot 2 uses lib/warehouse/sales.ts (reserve, ship, return); this strict variant stays for its tests.
  */
 
 export async function allocateUnit(

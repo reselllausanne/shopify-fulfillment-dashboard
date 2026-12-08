@@ -84,7 +84,8 @@ export type MovementType =
   | "OUT"
   | "VOID_SCAN"
   | "CORRECTION"
-  | "RECOVERED";
+  | "RECOVERED"
+  | "CUSTOMER_RETURN";
 
 export type ExceptionType =
   | "UNKNOWN_GTIN"

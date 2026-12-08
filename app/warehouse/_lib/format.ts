@@ -123,6 +123,7 @@ export const MOVEMENT_LABELS: Record<string, string> = {
   VOID_SCAN: "Scan annulé",
   CORRECTION: "Correction",
   RECOVERED: "Récupérée",
+  CUSTOMER_RETURN: "Retour en stock",
 };
 export const LABEL_KIND_LABELS: Record<string, string> = { PAIR: "Paire", LOCATION: "Emplacement", TEST: "Test", PARCEL: "Colis", SHIPPING: "Expédition", RETURN: "Retour" };
 
