@@ -19,7 +19,7 @@ describe("single staff menu", () => {
   });
 
   it("keeps SAV to its own pages", () => {
-    expect(hrefs("sav")).toEqual(["/sav", "/ops/retours", "/ops/retours/nouveau"]);
+    expect(hrefs("sav")).toEqual(["/sav/commande", "/sav/demandes", "/sav", "/ops/retours", "/ops/retours/nouveau"]);
   });
 
   it("keeps finance and health away from logistics", () => {

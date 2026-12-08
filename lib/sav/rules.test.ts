@@ -1,0 +1,144 @@
+import { describe, expect, it } from "vitest";
+import { draftReply, REPLY_LABELS, type Lang, type ReplyKind } from "./replies";
+import { assessOrder, businessDaysBetween, isOrderLate, type Decision, type LineStage, type SavLine, type SavOrder } from "./rules";
+
+const NOW = new Date("2026-12-08T10:00:00Z"); // a Tuesday
+
+const line = (stage: LineStage, patch: Partial<SavLine> = {}): SavLine => ({
+  id: "l1",
+  title: "Nike Dunk Low",
+  size: "42",
+  quantity: 1,
+  unitPrice: 150,
+  stage,
+  shippedAt: stage === "SHIPPED" ? "2026-12-01T09:00:00Z" : null,
+  deliveredAt: stage === "SHIPPED" ? "2026-12-03T09:00:00Z" : null,
+  trackingNumber: stage === "SHIPPED" ? "99.00.123456.12345678" : null,
+  trackingUrl: null,
+  etaEnd: null,
+  returnStatus: null,
+  ...patch,
+});
+const order = (lines: SavLine[], patch: Partial<SavOrder> = {}): SavOrder => ({
+  name: "#8101",
+  createdAt: "2026-12-04T09:00:00Z",
+  currency: "CHF",
+  totalPaid: lines.reduce((s, l) => s + l.unitPrice * l.quantity, 0),
+  totalRefunded: 0,
+  shippingPaid: 0,
+  express: false,
+  cancelledAt: null,
+  financialStatus: "PAID",
+  lines,
+  ...patch,
+});
+const pick = (o: SavOrder, action: Decision["action"], opts: Parameters<typeof assessOrder>[1] = {}) => {
+  const d = assessOrder(o, { now: NOW, ...opts }).decisions.find((x) => x.action === action);
+  if (!d) throw new Error(`no decision ${action}`);
+  return d;
+};
+
+describe("working days and lateness", () => {
+  it("counts Monday to Friday only", () => {
+    expect(businessDaysBetween(new Date("2026-12-04T09:00:00Z"), new Date("2026-12-08T10:00:00Z"))).toBe(2); // Fri → Tue
+    expect(businessDaysBetween(NOW, NOW)).toBe(0);
+  });
+  it("an order is late after 10 working days (4 with express), never once everything left", () => {
+    expect(isOrderLate(order([line("BOUGHT")], { createdAt: "2026-11-20T09:00:00Z" }), NOW)).toBe(true);
+    expect(isOrderLate(order([line("BOUGHT")], { createdAt: "2026-11-30T09:00:00Z" }), NOW)).toBe(false);
+    expect(isOrderLate(order([line("BOUGHT")], { createdAt: "2026-11-30T09:00:00Z", express: true }), NOW)).toBe(true);
+    expect(isOrderLate(order([line("SHIPPED")], { createdAt: "2026-10-01T09:00:00Z" }), NOW)).toBe(false);
+  });
+});
+
+describe("cancel and refund", () => {
+  it("is free while nothing is bought, or when the pair comes from our own stock", () => {
+    expect(pick(order([line("NOT_BOUGHT")]), "CANCEL")).toMatchObject({ verdict: "OK", amount: 150 });
+    const stock = pick(order([line("IN_STOCK")]), "CANCEL");
+    expect(stock.verdict).toBe("OK");
+    expect(stock.steps.join(" ")).toMatch(/remettre en place/);
+  });
+  it("needs the owner once the pair is bought for the customer, unless the order is late or misses a deadline", () => {
+    expect(pick(order([line("BOUGHT")]), "CANCEL").verdict).toBe("ASK");
+    expect(pick(order([line("ARRIVED")]), "CANCEL").verdict).toBe("ASK");
+    expect(pick(order([line("BOUGHT")], { createdAt: "2026-11-20T09:00:00Z" }), "CANCEL").verdict).toBe("OK");
+    expect(pick(order([line("BOUGHT", { etaEnd: "2026-12-20T00:00:00Z" })]), "CANCEL", { customerDeadline: "2026-12-15T00:00:00Z" }).verdict).toBe("OK");
+    expect(pick(order([line("BOUGHT", { etaEnd: "2026-12-10T00:00:00Z" })]), "CANCEL", { customerDeadline: "2026-12-15T00:00:00Z" }).verdict).toBe("ASK");
+  });
+  it("is refused once the parcel left, and offered when our sourcing failed", () => {
+    expect(pick(order([line("SHIPPED")]), "CANCEL").verdict).toBe("NO");
+    expect(pick(order([line("SUPPLIER_CANCELLED")]), "CANCEL").verdict).toBe("OK");
+    expect(pick(order([line("SUPPLIER_CANCELLED")]), "REBUY").verdict).toBe("ASK");
+  });
+  it("says nothing to do on a cancelled order", () => {
+    const a = assessOrder(order([line("REMOVED")], { cancelledAt: "2026-12-05T08:00:00Z", totalRefunded: 150 }), { now: NOW });
+    expect(a.decisions).toEqual([]);
+    expect(a.headline).toMatch(/annulée le 2026-12-05/);
+  });
+});
+
+describe("returns", () => {
+  it("is open for 14 days after delivery, with the 10 % fee", () => {
+    const d = pick(order([line("SHIPPED")]), "RETURN");
+    expect(d).toMatchObject({ verdict: "OK", amount: 135 });
+    expect(d.reason).toMatch(/15\.00 CHF retenus/);
+  });
+  it("asks the owner after the window, refuses twice and before shipping", () => {
+    expect(pick(order([line("SHIPPED", { deliveredAt: "2026-11-10T09:00:00Z" })]), "RETURN").verdict).toBe("ASK");
+    expect(pick(order([line("SHIPPED", { returnStatus: "en attente de réception" })]), "RETURN").verdict).toBe("NO");
+    expect(assessOrder(order([line("BOUGHT")]), { now: NOW }).decisions.some((d) => d.action === "RETURN")).toBe(false);
+  });
+  it("a wrong or damaged item is the owner's call, a parcel 10 days out opens an inquiry", () => {
+    expect(pick(order([line("SHIPPED")]), "WRONG_ITEM").verdict).toBe("ASK");
+    expect(assessOrder(order([line("SHIPPED")]), { now: NOW }).decisions.some((d) => d.action === "LOST_PARCEL")).toBe(false);
+    expect(pick(order([line("SHIPPED", { shippedAt: "2026-11-20T09:00:00Z" })]), "LOST_PARCEL").verdict).toBe("ASK");
+  });
+});
+
+describe("address, shipping fees, goodwill", () => {
+  it("changes the address until everything has left", () => {
+    expect(pick(order([line("BOUGHT")]), "ADDRESS_CHANGE").verdict).toBe("OK");
+    expect(pick(order([line("SHIPPED"), line("BOUGHT", { id: "l2" })]), "ADDRESS_CHANGE").reason).toMatch(/ce qui reste/);
+    expect(pick(order([line("SHIPPED")]), "ADDRESS_CHANGE").verdict).toBe("NO");
+  });
+  it("refunds a paid express only when the order is late", () => {
+    const o = order([line("BOUGHT")], { express: true, shippingPaid: 15 });
+    expect(pick({ ...o, createdAt: "2026-12-07T09:00:00Z" }, "REFUND_SHIPPING").verdict).toBe("ASK");
+    expect(pick({ ...o, createdAt: "2026-11-27T09:00:00Z" }, "REFUND_SHIPPING")).toMatchObject({ verdict: "OK", amount: 15 });
+    expect(assessOrder(order([line("BOUGHT")]), { now: NOW }).decisions.some((d) => d.action === "REFUND_SHIPPING")).toBe(false);
+  });
+  it("caps the goodwill refund at 20 CHF and 10 % of what is still paid", () => {
+    expect(pick(order([line("SHIPPED")]), "GESTURE").amount).toBe(15);
+    expect(pick(order([line("SHIPPED", { unitPrice: 400 })]), "GESTURE").amount).toBe(20);
+  });
+  it("lists what she can do first", () => {
+    const verdicts = assessOrder(order([line("SHIPPED"), line("BOUGHT", { id: "l2" })]), { now: NOW }).decisions.map((d) => d.verdict);
+    expect([...verdicts].sort((a, b) => "OK ASK NO".indexOf(a) - "OK ASK NO".indexOf(b))).toEqual(verdicts);
+  });
+});
+
+describe("reply drafts", () => {
+  const o = order([line("BOUGHT", { etaEnd: "2026-12-12T00:00:00Z" }), line("SHIPPED", { id: "l2", title: "adidas Samba OG" })]);
+  it("never names a supplier, in any language or situation", () => {
+    for (const kind of Object.keys(REPLY_LABELS) as ReplyKind[]) {
+      for (const lang of ["fr", "de", "en"] as Lang[]) {
+        const text = draftReply({ kind, lang, order: o, customerFirstName: "Camille", amount: 150 });
+        expect(text).not.toMatch(/stockx|goat|klekt|alias/i);
+        expect(text).toContain("#8101".slice(0, kind === "RETURN_HOW" ? 0 : 5));
+        expect(text.split("\n")[0]).toMatch(/Camille/);
+      }
+    }
+  });
+  it("a refund reply gives the amount, the date and the bank delay", () => {
+    const text = draftReply({ kind: "REFUND_DONE", lang: "fr", order: o, amount: 135, refundDate: "2026-12-08T09:00:00Z" });
+    expect(text).toMatch(/135\.00 CHF/);
+    expect(text).toMatch(/08\.12\.2026/);
+    expect(text).toMatch(/3 à 5 jours ouvrés/);
+  });
+  it("the status says arrived-and-checked, not 'on its way', once the pair is with us", () => {
+    const arrived = draftReply({ kind: "STATUS", lang: "fr", order: order([line("ARRIVED")]) });
+    expect(arrived).toMatch(/arrivé chez nous/);
+    expect(arrived).toMatch(/1 à 2 jours ouvrés/);
+    expect(draftReply({ kind: "STATUS", lang: "de", order: o })).toMatch(/voraussichtliche Ankunft bis 12\.12\.2026/);
+  });
+});

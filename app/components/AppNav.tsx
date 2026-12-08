@@ -23,7 +23,8 @@ export default function AppNav() {
   const hidden = HIDE_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 
   useEffect(() => {
-    if (hidden) return;
+    // The SAV account has no warehouse access: asking would only log a refusal.
+    if (hidden || !role || role === "sav") return;
     let cancelled = false;
     fetch("/api/warehouse/config", { cache: "no-store" })
       .then(async (res) => {
@@ -38,7 +39,7 @@ export default function AppNav() {
     return () => {
       cancelled = true;
     };
-  }, [hidden]);
+  }, [hidden, role]);
 
   useEffect(() => {
     if (hidden) return;

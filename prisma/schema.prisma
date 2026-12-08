@@ -4680,6 +4680,29 @@ model WarehouseSaleLine {
   @@schema("public")
 }
 
+/// SAV: a question asked to the owner about one order, and the answer (who may do what: lib/sav/rules.ts).
+model SavRequest {
+  id         String    @id @default(uuid())
+  orderName  String
+  lineId     String?
+  /// The rule the question is about (CANCEL, RETURN, GESTURE…), when it comes from the order file.
+  action     String?
+  text       String
+  urgent     Boolean   @default(false)
+  /// OPEN | APPROVED | REFUSED | WITHDRAWN
+  status     String    @default("OPEN")
+  answer     String?
+  askedBy    String
+  answeredBy String?
+  answeredAt DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @default(now()) @updatedAt
+
+  @@index([status, createdAt])
+  @@index([orderName])
+  @@schema("public")
+}
+
 /// Assisted import (locations, expected lines). File + per-row identity → resumable, previewable.
 model WarehouseImport {
   id          String   @id @default(uuid())

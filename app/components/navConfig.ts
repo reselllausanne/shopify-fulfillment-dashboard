@@ -66,6 +66,8 @@ const SAV: NavGroup = {
     {
       title: "Service client",
       links: [
+        { label: "Fiche commande", href: "/sav/commande" },
+        { label: "Demandes à Théo", href: "/sav/demandes" },
         { label: "Assistant SAV", href: "/sav" },
         { label: "Suivi des retours", href: "/ops/retours" },
         { label: "Ouvrir un retour", href: "/ops/retours/nouveau" },
