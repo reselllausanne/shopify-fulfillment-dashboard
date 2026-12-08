@@ -201,6 +201,43 @@ async function shopifyFates(lines: SaleLineRow[]): Promise<LineFate[]> {
   return out;
 }
 
+// ───────────────────────────── Decathlon ─────────────────────────────
+
+export type DecathlonLineFacts = {
+  orderState: string | null;
+  ordered: number;
+  /** Units in a parcel recorded as sent. */
+  shipped: number;
+};
+
+const DECATHLON_GONE = new Set(["SHIPPED", "TO_COLLECT", "RECEIVED", "DELIVERED"]);
+const DECATHLON_DROPPED = new Set(["CANCELED", "CANCELLED", "ORDER_CANCELLED", "REFUSED"]);
+
+export function decideDecathlonLineFate(f: DecathlonLineFacts): { fate: "SHIPPED" | "CANCELLED"; note: string } | null {
+  if (f.ordered > 0 && f.shipped >= f.ordered) return { fate: "SHIPPED", note: "Expédition enregistrée" };
+  const state = String(f.orderState ?? "").toUpperCase();
+  if (DECATHLON_GONE.has(state)) return { fate: "SHIPPED", note: "Commande expédiée" };
+  if (DECATHLON_DROPPED.has(state)) return { fate: "CANCELLED", note: "Commande annulée" };
+  return null;
+}
+
+async function decathlonFates(lines: SaleLineRow[]): Promise<LineFate[]> {
+  if (lines.length === 0) return [];
+  const rows = await prisma.decathlonOrderLine.findMany({
+    where: { id: { in: lines.map((l) => l.lineRef) } },
+    select: { id: true, quantity: true, order: { select: { orderState: true } }, shipmentLines: { select: { quantity: true, shipment: { select: { shippedAt: true } } } } },
+  });
+  const byRef = new Map(lines.map((l) => [l.lineRef, l]));
+  const out: LineFate[] = [];
+  for (const r of rows) {
+    const line = byRef.get(r.id);
+    const shipped = r.shipmentLines.filter((s) => s.shipment?.shippedAt).reduce((n, s) => n + Number(s.quantity ?? 0), 0);
+    const fate = decideDecathlonLineFate({ orderState: r.order.orderState, ordered: Number(r.quantity ?? 0), shipped });
+    if (line && fate) out.push({ channel: line.channel, lineRef: line.lineRef, ...fate });
+  }
+  return out;
+}
+
 // ───────────────────────────── Source ─────────────────────────────
 
 /** Fates are asked for at most this many lines per pass (oldest first): the rest waits for the next pass. */
@@ -217,10 +254,11 @@ export const channelSaleLineSource: SaleLineSource = {
       console.warn(`[warehouse-orders] ${what}:`, (err as Error)?.message ?? err);
       return [] as LineFate[];
     };
-    const [galaxus, shopify] = await Promise.all([
+    const [galaxus, shopify, decathlon] = await Promise.all([
       galaxusFates(batch.filter((l) => l.channel.startsWith("GALAXUS"))).catch(quiet("galaxus fates")),
       shopifyFates(batch.filter((l) => l.channel === SHOPIFY)).catch(quiet("shopify fates")),
+      decathlonFates(batch.filter((l) => l.channel === "DECATHLON")).catch(quiet("decathlon fates")),
     ]);
-    return [...galaxus, ...shopify];
+    return [...galaxus, ...shopify, ...decathlon];
   },
 };

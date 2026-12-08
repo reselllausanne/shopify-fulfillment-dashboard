@@ -9,7 +9,7 @@ vi.mock("@/galaxus/warehouse/shipmentLineCoverage", () => ({
   loadShipmentItemsForOrders: async () => [],
 }));
 
-import { decideGalaxusLineFate, decideShopifyLineFate, toSaleLine } from "./source";
+import { decideGalaxusLineFate, decideShopifyLineFate, toSaleLine, decideDecathlonLineFate } from "./source";
 
 const day = new Date("2026-12-01T10:00:00Z");
 const galaxus = (patch: Partial<Parameters<typeof decideGalaxusLineFate>[0]> = {}) =>
@@ -90,5 +90,15 @@ describe("what became of a Shopify line", () => {
     expect(shopify({ live: live({ currentQuantity: 1, unfulfilledQuantity: 1 }, { cancelled: true }) })?.fate).toBe("CANCELLED");
     expect(shopify({ live: live({ currentQuantity: 0, unfulfilledQuantity: 0 }) })?.fate).toBe("CANCELLED");
     expect(shopify({ mirror: { cancelledAt: null, financialStatus: "REFUNDED" } })?.fate).toBe("CANCELLED");
+  });
+});
+
+describe("what became of a Decathlon line", () => {
+  it("says shipped or cancelled only when it is sure", () => {
+    expect(decideDecathlonLineFate({ orderState: "SHIPPING", ordered: 1, shipped: 1 })?.fate).toBe("SHIPPED");
+    expect(decideDecathlonLineFate({ orderState: "RECEIVED", ordered: 1, shipped: 0 })?.fate).toBe("SHIPPED");
+    expect(decideDecathlonLineFate({ orderState: "CANCELED", ordered: 1, shipped: 0 })?.fate).toBe("CANCELLED");
+    expect(decideDecathlonLineFate({ orderState: "SHIPPING", ordered: 2, shipped: 1 })).toBeNull();
+    expect(decideDecathlonLineFate({ orderState: "CLOSED", ordered: 1, shipped: 0 })).toBeNull();
   });
 });

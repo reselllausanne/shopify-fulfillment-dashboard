@@ -13,6 +13,11 @@ const ENTREPOT: NavGroup = {
   roles: ["admin", "logistics"],
   sections: [
     {
+      title: "Expédier",
+      warehouseOnly: true,
+      links: [{ label: "Expédition", href: "/warehouse/expedition" }],
+    },
+    {
       title: "Commandes",
       links: [
         { label: "À traiter", href: "/ops/a-traiter" },

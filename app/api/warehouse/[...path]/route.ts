@@ -6,8 +6,10 @@ import { handleStaffRequest } from "@/lib/warehouse/api/http";
 import { staffRoutes } from "@/lib/warehouse/api/staff";
 import { setLiveCatalogLookup, setStyleCatalogLookup } from "@/lib/warehouse/items";
 import { setSaleLineSource } from "@/lib/warehouse/saleLines";
+import { setShippingSource } from "@/lib/warehouse/shipping";
 import { setShopStockSource } from "@/lib/warehouse/shopStock";
 import { channelSaleLineSource } from "@/lib/warehouseOrders/source";
+import { shippingSource } from "@/lib/warehouseShipping/source";
 import { shopStockSource } from "@/lib/warehouseShopStockSource";
 import { setCupsQueueLister, setLocalPrintSender } from "@/lib/warehouse/printing";
 
@@ -65,6 +67,8 @@ setSaleLineSource(channelSaleLineSource);
  * copies it. The warehouse module only receives the lines; it reads no shop table itself.
  */
 setShopStockSource(shopStockSource);
+// The shipping screen: every line still to ship on every channel, read-only.
+setShippingSource(shippingSource);
 
 type Ctx = { params: Promise<{ path: string[] }> };
 

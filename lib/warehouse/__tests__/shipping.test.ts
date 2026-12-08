@@ -1,0 +1,122 @@
+import { describe, expect, it } from "vitest";
+import type { SaleAllocationView, SaleCandidate } from "../sales";
+import { buildShippingRows, matchRows, type ShippingLineInput, type UnitSupply } from "../shipping";
+
+const NOW = Date.parse("2026-12-08T10:00:00Z");
+
+const supply = (stage: UnitSupply["stage"], extra: Partial<UnitSupply> = {}): UnitSupply => ({ stage, tracking: null, supplierRef: null, eta: null, ...extra });
+
+const line = (ref: string, units: UnitSupply[], extra: Partial<ShippingLineInput> = {}): ShippingLineInput => ({
+  channel: "A",
+  channelLabel: "Canal A",
+  orderRef: `#${ref}`,
+  orderKey: ref,
+  lineRef: `L${ref}`,
+  productName: "Modèle",
+  sizeLabel: "EU 42",
+  gtin: "0195866123456",
+  sku: null,
+  imageUrl: null,
+  customerName: null,
+  countryCode: "CH",
+  express: false,
+  orderDate: "2026-12-05T10:00:00Z",
+  labelScreen: "/scan",
+  units,
+  ...extra,
+});
+
+const pair = (unitId: string, extra: Partial<SaleCandidate> = {}): SaleCandidate =>
+  ({
+    unitId,
+    shortRef: unitId,
+    labelCode: unitId,
+    gtin: "195866123456",
+    ownerKind: "OWN",
+    ownerName: null,
+    saleState: "STORAGE_ONLY",
+    locationCode: `CH01-${unitId}`,
+    locationShortCode: unitId,
+    blockers: [],
+    warnings: [],
+    ...extra,
+  }) as SaleCandidate;
+
+describe("shipping rows — one unit, one next step", () => {
+  it("promises one shelf pair to one unit only, express and oldest first", () => {
+    const rows = buildShippingRows(
+      [line("2", [supply("NOT_BOUGHT")], { orderDate: "2026-12-01T10:00:00Z" }), line("1", [supply("NOT_BOUGHT")], { express: true })],
+      [pair("P1")],
+      [],
+      NOW
+    );
+    expect(rows.map((r) => [r.orderRef, r.step, r.pair?.unitId ?? null])).toEqual([
+      ["#1", "PICK", "P1"],
+      ["#2", "TO_BUY", null],
+    ]);
+    expect(rows[0].note).toContain("rien à acheter");
+  });
+
+  it("matches barcodes written with or without leading zeros", () => {
+    expect(buildShippingRows([line("1", [supply("IN_STOCK")])], [pair("P1")], [], NOW)[0].step).toBe("PICK");
+  });
+
+  it("never swaps the pair bought for an order for a shelf pair, only mentions it", () => {
+    const [arrived, travelling] = buildShippingRows(
+      [line("1", [supply("ARRIVED", { tracking: "1Z999" })], { express: true }), line("2", [supply("BOUGHT", { eta: "2026-12-04T00:00:00Z" })])],
+      [pair("P1")],
+      [],
+      NOW
+    );
+    expect([arrived.step, arrived.pair]).toEqual(["ARRIVED", null]);
+    expect([travelling.step, travelling.pair]).toEqual(["ON_THE_WAY", null]);
+    expect(travelling.late).toBe(true);
+    expect(travelling.note).toContain("en rayon");
+  });
+
+  it("keeps a depositor's stored pair out, and says so", () => {
+    const [row] = buildShippingRows([line("1", [supply("NOT_BOUGHT")])], [pair("P1", { ownerKind: "PARTNER", ownerName: "Dépôt" })], [], NOW);
+    expect([row.step, row.pair]).toEqual(["TO_BUY", null]);
+    expect(row.note).toContain("accord");
+    const [sold] = buildShippingRows([line("1", [supply("NOT_BOUGHT")])], [pair("P1", { ownerKind: "PARTNER", saleState: "SALE_AUTHORIZED" })], [], NOW);
+    expect(sold.step).toBe("PICK");
+  });
+
+  it("never offers a shelf pair to a line another supplier serves", () => {
+    const [row] = buildShippingRows([line("1", [supply("OTHER_SUPPLIER", { supplierName: "ABC" })])], [pair("P1")], [], NOW);
+    expect([row.step, row.pair]).toEqual(["OTHER_STOCK", null]);
+    expect(row.note).toBe("Fournisseur ABC. Une paire identique est en rayon.");
+  });
+
+  it("ignores a pair that cannot leave", () => {
+    const [row] = buildShippingRows([line("1", [supply("SUPPLIER_CANCELLED")])], [pair("P1", { blockers: ["paire en quarantaine"] })], [], NOW);
+    expect(row.step).toBe("SUPPLIER_CANCELLED");
+  });
+
+  it("puts a reserved pair on its own line, whatever the purchase says", () => {
+    const allocation = { id: "AL1", unitId: "P9", shortRef: "P9", channel: "A", lineRef: "L2", status: "ACTIVE", ownerKind: "OWN", locationCode: "CH01-X", locationShortCode: "X" } as SaleAllocationView;
+    const rows = buildShippingRows([line("2", [supply("BOUGHT"), supply("NOT_BOUGHT")])], [], [allocation], NOW);
+    expect(rows.map((r) => [r.step, r.pair?.allocationId ?? null, r.unitNo, r.unitCount])).toEqual([
+      ["PICK", "AL1", 1, 2],
+      ["TO_BUY", null, 2, 2],
+    ]);
+  });
+
+  it("finds a parcel, a barcode, an order and a supplier reference", () => {
+    const keys = (c: string) => [c.replace(/\s/g, "").toUpperCase(), c.replace(/\D/g, "").slice(-10)].filter((k) => k.length >= 6);
+    const rows = buildShippingRows(
+      [
+        line("1001", [supply("ARRIVED", { tracking: "5551234567", supplierRef: "03-ABC" })]),
+        line("1002", [supply("NOT_BOUGHT")], { gtin: "4066749999999" }),
+      ],
+      [],
+      [],
+      NOW
+    );
+    expect(matchRows(rows, "JJD005551234567", keys)).toMatchObject({ kind: "PARCEL", rows: [{ orderRef: "#1001" }] });
+    expect(matchRows(rows, "4066749999999", keys)).toMatchObject({ kind: "PRODUCT", rows: [{ orderRef: "#1002" }] });
+    expect(matchRows(rows, "1002", keys)).toMatchObject({ kind: "ORDER", rows: [{ orderRef: "#1002" }] });
+    expect(matchRows(rows, "03-abc", keys)).toMatchObject({ kind: "ORDER", rows: [{ orderRef: "#1001" }] });
+    expect(matchRows(rows, "zz", keys)).toEqual({ kind: "NOTHING", rows: [] });
+  });
+});
