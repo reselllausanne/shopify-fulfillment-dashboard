@@ -3,7 +3,7 @@ import * as batches from "../batches";
 import * as boxRules from "../boxRules";
 import * as heal from "../heal";
 import * as inbound from "../inbound";
-import { isWarehouseWritesEnabled, warehouseFlagsSnapshot } from "../config";
+import { isSalesLinkEnabled, isWarehouseWritesEnabled, warehouseFlagsSnapshot } from "../config";
 import { WarehouseError, invalid } from "../errors";
 import * as exceptions from "../exceptions";
 import * as imports from "../imports";
@@ -17,6 +17,8 @@ import { getOverview, getStockReconciliation } from "../overview";
 import * as pricing from "../pricing";
 import * as printing from "../printing";
 import * as putaway from "../putaway";
+import * as saleLines from "../saleLines";
+import * as sales from "../sales";
 import * as transfers from "../transfers";
 import * as units from "../units";
 import {
@@ -1059,6 +1061,126 @@ const routes: StaffRoute[] = [
     },
   },
 
+  // ---- sales: which pair leaves for which order line (lot 2, WAREHOUSE_SALES_LINK_ENABLED) ----
+  { method: "GET", path: "sales/board", handler: async (c) => ({ board: await saleLines.getSaleBoard(c.db), lastSync: lastSaleSync }) },
+  {
+    method: "POST",
+    path: "sales/sync",
+    handler: async (c) => {
+      // One pass at a time and not more than every 20 s: every open page asks, the answer is the same.
+      if (!saleSyncRunning && (!lastSaleSync || Date.now() - Date.parse(lastSaleSync.at) > 20_000 || bool(c.body.force))) {
+        saleSyncRunning = saleLines.syncSaleLines(c.db).then((r) => (lastSaleSync = r));
+        try {
+          await saleSyncRunning;
+        } finally {
+          saleSyncRunning = null;
+        }
+      } else if (saleSyncRunning) {
+        await saleSyncRunning.catch(() => undefined);
+      }
+      return { board: await saleLines.getSaleBoard(c.db), lastSync: lastSaleSync };
+    },
+  },
+  {
+    method: "GET",
+    path: "sales/scan",
+    handler: async (c) => {
+      const scan = await units.resolveScan(c.db, c.query.get("code") ?? "");
+      if (scan.kind !== "UNIT") return { scan, sale: null };
+      return { scan, sale: await sales.getUnitSaleContext(c.db, scan.unit.id) };
+    },
+  },
+  {
+    method: "POST",
+    path: "sales/reserve",
+    operator: true,
+    handler: async (c) => {
+      assertSalesLink();
+      const line = await saleLines.getSaleLine(c.db, reqStr(c.body.channel, "Canal"), reqStr(c.body.lineRef, "Ligne de commande"));
+      return sales.reserveUnitForLine(
+        c.db,
+        { opKey: reqStr(c.body.opKey, "opKey"), unitId: reqStr(c.body.unitId, "Paire"), channel: line.channel, orderRef: line.orderRef, lineRef: line.lineRef, allowStorageOnly: true, terms: { orderDate: line.orderDate } },
+        c.ctx
+      );
+    },
+  },
+  {
+    method: "POST",
+    path: "sales/ship-direct",
+    operator: true,
+    handler: async (c) => {
+      assertSalesLink();
+      const line = await saleLines.getSaleLine(c.db, reqStr(c.body.channel, "Canal"), reqStr(c.body.lineRef, "Ligne de commande"));
+      return sales.shipUnitForLine(
+        c.db,
+        { opKey: reqStr(c.body.opKey, "opKey"), unitId: reqStr(c.body.unitId, "Paire"), channel: line.channel, orderRef: line.orderRef, lineRef: line.lineRef, allowStorageOnly: true, terms: { orderDate: line.orderDate }, note: str(c.body.note) ?? null },
+        c.ctx
+      );
+    },
+  },
+  {
+    method: "POST",
+    path: "sales/allocations/:id/:action",
+    operator: true,
+    handler: async (c) => {
+      assertSalesLink();
+      const opKey = reqStr(c.body.opKey, "opKey");
+      switch (c.params.action) {
+        case "release":
+          return sales.releaseReservation(c.db, { opKey, allocationId: c.params.id, reason: reqStr(c.body.reason, "Motif") }, c.ctx);
+        case "ship":
+          return sales.shipReservation(c.db, { opKey, allocationId: c.params.id, note: str(c.body.note) ?? null }, c.ctx);
+        case "cancel-shipment":
+          return sales.cancelShipment(c.db, { opKey, allocationId: c.params.id, reason: reqStr(c.body.reason, "Motif"), locationId: str(c.body.locationId) ?? null }, c.ctx);
+        default:
+          throw new WarehouseError("NOT_FOUND", "Geste inconnu.", 404);
+      }
+    },
+  },
+  {
+    method: "POST",
+    path: "sales/return",
+    operator: true,
+    handler: (c) => {
+      assertSalesLink();
+      return sales.returnUnitToStock(
+        c.db,
+        {
+          opKey: reqStr(c.body.opKey, "opKey"),
+          unitId: reqStr(c.body.unitId, "Paire"),
+          locationId: reqStr(c.body.locationId, "Emplacement"),
+          kind: c.body.kind === "SHIPMENT_CANCELLED" ? "SHIPMENT_CANCELLED" : "CUSTOMER_RETURN",
+          qcState: (str(c.body.qcState) as any) ?? "PENDING",
+          condition: str(c.body.condition) as any,
+          boxCondition: str(c.body.boxCondition) as any,
+          returnRef: str(c.body.returnRef) ?? null,
+          note: str(c.body.note) ?? null,
+        },
+        c.ctx
+      );
+    },
+  },
+  {
+    method: "POST",
+    path: "sales/lines/dismiss",
+    operator: true,
+    handler: (c) => {
+      assertSalesLink();
+      return saleLines.dismissLine(c.db, { channel: reqStr(c.body.channel, "Canal"), lineRef: reqStr(c.body.lineRef, "Ligne de commande"), reason: reqStr(c.body.reason, "Motif") });
+    },
+  },
+  {
+    method: "POST",
+    path: "sales/lines/restore",
+    operator: true,
+    handler: (c) => {
+      assertSalesLink();
+      return saleLines.restoreLine(c.db, { channel: reqStr(c.body.channel, "Canal"), lineRef: reqStr(c.body.lineRef, "Ligne de commande") });
+    },
+  },
+  { method: "GET", path: "sales/recent", handler: async (c) => ({ items: await sales.listRecentSales(c.db, { limit: int(c.query.get("limit")) ?? 50, search: c.query.get("q") }) }) },
+  { method: "GET", path: "sales/return-locations", handler: async (c) => ({ items: await sales.listReturnLocations(c.db, str(c.query.get("siteId")) ?? null) }) },
+
   // ---- partners, agreements, prices, requests ----
   { method: "GET", path: "partners", handler: (c) => listWarehousePartners(c) },
   { method: "GET", path: "partners/:id/agreements", handler: (c) => pricing.listAgreements(c.db, c.params.id) },
@@ -1216,6 +1338,15 @@ const routes: StaffRoute[] = [
   { method: "POST", path: "journal/export", handler: (c) => journal.exportLabelJournal(c.db, { limit: int(c.body.limit) }) },
   { method: "POST", path: "journal/reconcile", admin: true, handler: (c) => journal.reconcileJournalFromSink(c.db, { dryRun: c.body.dryRun === undefined ? true : bool(c.body.dryRun) }) },
 ];
+
+let lastSaleSync: saleLines.SyncResult | null = null;
+let saleSyncRunning: Promise<saleLines.SyncResult> | null = null;
+
+function assertSalesLink(): void {
+  if (!isSalesLinkEnabled()) {
+    throw new WarehouseError("MODULE_DISABLED", "Le lien ventes ↔ stock n'est pas activé (WAREHOUSE_SALES_LINK_ENABLED).", 404);
+  }
+}
 
 /** Reads never fail because of this housekeeping; with writes stopped nothing is swept. */
 async function sweepStalePrints(db: any): Promise<void> {

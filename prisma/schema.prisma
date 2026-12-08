@@ -4641,6 +4641,42 @@ model WarehouseSaleAllocation {
 
   @@index([unitId, status])
   @@index([channel, orderRef])
+  @@index([channel, lineRef])
+  @@schema("public")
+}
+
+/// Lot 2: an order line a channel serves from the warehouse stock (opaque channel / order / line references).
+/// Kept after the parcel left so the pair that was in it can still be named.
+model WarehouseSaleLine {
+  id            String    @id
+  channel       String
+  orderRef      String
+  orderKey      String?
+  lineRef       String
+  gtin          String?
+  productName   String
+  sizeLabel     String?
+  customerName  String?
+  express       Boolean?
+  orderDate     DateTime?
+  /// Units of this line served from the stock (largest count ever seen open).
+  quantity      Int       @default(1)
+  /// Units still to ship, as last told by the channel side.
+  openQuantity  Int       @default(1)
+  /// OPEN | SHIPPED | CANCELLED | CLOSED
+  state         String    @default("OPEN")
+  stateNote     String?
+  /// "No pair to take out" decided by a person (served another way): the line asks nothing more.
+  dismissedAt   DateTime?
+  dismissReason String?
+  firstSeenAt   DateTime  @default(now())
+  lastSeenAt    DateTime  @default(now())
+  closedAt      DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @default(now()) @updatedAt
+
+  @@unique([channel, lineRef])
+  @@index([state, lastSeenAt])
   @@schema("public")
 }
 

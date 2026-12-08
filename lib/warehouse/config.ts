@@ -39,6 +39,14 @@ export function isWarehouseWritesEnabled(): boolean {
   return isWarehouseModuleEnabled() && flag("WAREHOUSE_WRITES_ENABLED", true);
 }
 
+/**
+ * WAREHOUSE_SALES_LINK_ENABLED (lot 2, default off): the warehouse records the order lines the application
+ * tells it to serve and which pair leaves for each. Off → the sales board is empty and nothing is recorded.
+ */
+export function isSalesLinkEnabled(): boolean {
+  return isWarehouseModuleEnabled() && flag("WAREHOUSE_SALES_LINK_ENABLED", false);
+}
+
 export function isPartnerAllowedForWarehouse(partnerKey: string): boolean {
   if (!isWarehouseModuleEnabled()) return false;
   const allow = list("WAREHOUSE_PARTNER_ALLOWLIST");
@@ -93,6 +101,7 @@ export function warehouseFlagsSnapshot() {
   return {
     moduleEnabled: isWarehouseModuleEnabled(),
     writesEnabled: isWarehouseWritesEnabled(),
+    salesLinkEnabled: isSalesLinkEnabled(),
     partnerAllowlist: list("WAREHOUSE_PARTNER_ALLOWLIST"),
     pilotSites: list("WAREHOUSE_PILOT_SITES"),
     reservationTtlMinutes: reservationTtlMinutes(),

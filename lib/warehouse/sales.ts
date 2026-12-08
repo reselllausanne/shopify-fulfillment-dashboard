@@ -375,7 +375,109 @@ export async function returnUnitToStock(
   });
 }
 
+/**
+ * "This pair did not leave after all" (wrong pair named, parcel never handed over). A correction, not a
+ * return: the pair is PRESENT again where it was (or at the given location), with the sale right it had
+ * when it was reserved; the reservation is closed as released, so the right pair can be named.
+ */
+export async function cancelShipment(
+  db: WarehouseDb,
+  input: { opKey: string; allocationId: string; reason: string; locationId?: string | null },
+  ctx: ActorContext
+): Promise<OperationResult<{ allocationId: string; unitId: string; locationId: string; locationCode: string }>> {
+  const reason = String(input.reason ?? "").trim();
+  if (reason.length < 3) throw invalid("Motif requis pour annuler une sortie.");
+  return runOperation(db, { opKey: input.opKey, kind: "SALE_SHIP_CANCEL", request: input, ctx }, async (tx) => {
+    const found = await tx.$queryRaw<{ unitId: string }[]>(Prisma.sql`SELECT "unitId" FROM "WarehouseSaleAllocation" WHERE "id" = ${input.allocationId}`);
+    if (!found[0]) throw notFound("Sortie");
+    const unit = await lockUnitTx(tx, found[0].unitId);
+    const allocation = toAllocation(
+      (
+        await tx.$queryRaw<any[]>(Prisma.sql`
+          SELECT "id", "unitId", "channel", "orderRef", "lineRef", "status", "terms", "createdAt", "releasedAt", "shippedAt"
+          FROM "WarehouseSaleAllocation" WHERE "id" = ${input.allocationId} FOR UPDATE`)
+      )[0]
+    );
+    if (allocation.status !== "SHIPPED" || allocation.terms?.returnedAt || allocation.terms?.shipmentCancelledAt) {
+      throw conflict("UNIT_STATE_CONFLICT", "Cette sortie n'est plus annulable (déjà annulée, ou la paire est revenue par un retour).");
+    }
+    if (unit.presence !== "OUT" || unit.outReason !== "SOLD") {
+      throw conflict("UNIT_STATE_CONFLICT", "La paire n'est plus « sortie pour vente » : rien à annuler.", { presence: unit.presence });
+    }
+    // Where the pair was when it was taken out: the exit movement of this very reservation.
+    const exit = await tx.$queryRaw<{ fromLocationId: string | null }[]>(Prisma.sql`
+      SELECT "fromLocationId" FROM "WarehouseMovement"
+      WHERE "unitId" = ${unit.id} AND "type" = 'OUT' AND "changes"->>'allocationId' = ${allocation.id}
+      ORDER BY "seq" DESC LIMIT 1`);
+    const locationId = input.locationId?.trim() || exit[0]?.fromLocationId || null;
+    if (!locationId) throw invalid("Emplacement requis : scanner l'endroit où la paire se trouve.");
+    const loc = await tx.$queryRaw<{ id: string; siteId: string; code: string; status: string; holdsUnits: boolean }[]>(Prisma.sql`
+      SELECT "id", "siteId", "code", "status", "holdsUnits" FROM "WarehouseLocation" WHERE "id" = ${locationId}`);
+    if (!loc[0]) throw notFound("Emplacement");
+    if (loc[0].status === "RETIRED" || !loc[0].holdsUnits) {
+      throw conflict("LOCATION_NOT_USABLE", `L'emplacement ${loc[0].code} n'existe plus : scanner l'endroit où la paire se trouve.`, { locationRequired: true });
+    }
+    // The pair is physically there: the count follows the fact, even on a level that filled up meanwhile.
+    await moveOccupancyTx(tx, { fromId: null, toId: loc[0].id, force: true });
+    const before = String(allocation.terms?.saleStateAtAllocation ?? "");
+    await applyUnitChangeTx(
+      tx,
+      unit,
+      {
+        presence: "PRESENT",
+        currentSiteId: loc[0].siteId,
+        currentLocationId: loc[0].id,
+        outReason: null,
+        outAt: null,
+        saleState: before === "SALE_AUTHORIZED" ? "SALE_AUTHORIZED" : "STORAGE_ONLY",
+      },
+      { type: "CUSTOMER_RETURN", reason: "Sortie annulée", note: reason, changes: { kind: "SHIPMENT_CANCELLED", allocationId: allocation.id, channel: allocation.channel, orderRef: allocation.orderRef } },
+      ctx,
+      input.opKey
+    );
+    await tx.$executeRaw(Prisma.sql`
+      UPDATE "WarehouseSaleAllocation"
+      SET "status" = 'RELEASED', "releasedAt" = now(), "updatedAt" = now(),
+          "terms" = coalesce("terms", '{}'::jsonb) || ${JSON.stringify({ shipmentCancelledAt: new Date().toISOString(), shipmentCancelReason: reason })}::jsonb
+      WHERE "id" = ${allocation.id}`);
+    return { allocationId: allocation.id, unitId: unit.id, locationId: loc[0].id, locationCode: loc[0].code };
+  });
+}
+
 // ───────────────────────────── Read model ─────────────────────────────
+
+const ALLOCATION_VIEW = Prisma.sql`
+  SELECT x."id", x."unitId", x."channel", x."orderRef", x."lineRef", x."status", x."terms", x."createdAt", x."releasedAt", x."shippedAt",
+         i."name" AS "itemName", i."brand" AS "itemBrand", i."sizeLabel" AS "itemSizeLabel", i."gtin" AS "itemGtin", i."imageUrl" AS "itemImageUrl",
+         u."ownerKind", p."name" AS "ownerName", u."presence", u."outReason", l."code" AS "locationCode", l."shortCode" AS "locationShortCode"
+  FROM "WarehouseSaleAllocation" x
+  JOIN "WarehouseUnit" u ON u."id" = x."unitId"
+  JOIN "WarehouseItem" i ON i."id" = u."itemId"
+  LEFT JOIN "Partner" p ON p."id" = u."ownerPartnerId"
+  LEFT JOIN "WarehouseLocation" l ON l."id" = u."currentLocationId"`;
+
+/** Where a pair coming back can be put down: returns and quarantine zones first, then reception. */
+export async function listReturnLocations(conn: WarehouseConn, siteId?: string | null): Promise<{ id: string; siteId: string; siteCode: string; code: string; kind: string }[]> {
+  return conn.$queryRaw<{ id: string; siteId: string; siteCode: string; code: string; kind: string }[]>(Prisma.sql`
+    SELECT l."id", l."siteId", s."code" AS "siteCode", l."code", l."kind"
+    FROM "WarehouseLocation" l JOIN "WarehouseSite" s ON s."id" = l."siteId"
+    WHERE l."kind" IN ('RETURNS', 'QUARANTINE', 'RECEIVING') AND l."status" = 'ACTIVE' AND l."holdsUnits" = true AND s."status" = 'ACTIVE'
+      AND (${siteId ?? null}::text IS NULL OR l."siteId" = ${siteId ?? null})
+    ORDER BY s."code", CASE l."kind" WHEN 'RETURNS' THEN 0 WHEN 'QUARANTINE' THEN 1 ELSE 2 END, l."code"`);
+}
+
+/** The sale side of one pair: its reservation in progress, and the last sale it left for. */
+export async function getUnitSaleContext(conn: WarehouseConn, unitId: string): Promise<{ active: SaleAllocationView | null; lastSale: SaleAllocationView | null }> {
+  const rows = await conn.$queryRaw<any[]>(Prisma.sql`
+    ${ALLOCATION_VIEW}
+    WHERE x."unitId" = ${unitId} AND x."status" IN ('ACTIVE', 'SHIPPED')
+    ORDER BY x."createdAt" DESC`);
+  const views = rows.map(toAllocationView);
+  return {
+    active: views.find((v) => v.status === "ACTIVE") ?? null,
+    lastSale: views.find((v) => v.status === "SHIPPED") ?? null,
+  };
+}
 
 export type SaleCandidate = {
   unitId: string;
@@ -475,16 +577,6 @@ export type SaleAllocationView = SaleAllocationRow & {
   locationCode: string | null;
   locationShortCode: string | null;
 };
-
-const ALLOCATION_VIEW = Prisma.sql`
-  SELECT x."id", x."unitId", x."channel", x."orderRef", x."lineRef", x."status", x."terms", x."createdAt", x."releasedAt", x."shippedAt",
-         i."name" AS "itemName", i."brand" AS "itemBrand", i."sizeLabel" AS "itemSizeLabel", i."gtin" AS "itemGtin", i."imageUrl" AS "itemImageUrl",
-         u."ownerKind", p."name" AS "ownerName", u."presence", u."outReason", l."code" AS "locationCode", l."shortCode" AS "locationShortCode"
-  FROM "WarehouseSaleAllocation" x
-  JOIN "WarehouseUnit" u ON u."id" = x."unitId"
-  JOIN "WarehouseItem" i ON i."id" = u."itemId"
-  LEFT JOIN "Partner" p ON p."id" = u."ownerPartnerId"
-  LEFT JOIN "WarehouseLocation" l ON l."id" = u."currentLocationId"`;
 
 function toAllocationView(r: any): SaleAllocationView {
   return {
