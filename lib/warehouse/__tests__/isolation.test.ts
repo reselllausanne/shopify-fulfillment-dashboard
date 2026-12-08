@@ -151,9 +151,10 @@ d("module isolation — dynamic", () => {
     const changed = [...after.entries()].filter(([name, writes]) => writes !== (before.get(name) ?? BigInt(0))).map(([name]) => name);
     expect(changed.length).toBeGreaterThan(5);
     // The write counters are those of the whole database, and other suites run in parallel on it. The tables
-    // their fixtures fill (partners, catalogue rows for the price and barcode tests) may move during this
-    // window without the module doing anything: the static test above proves the module never writes to them.
-    const FIXTURE_TABLES = new Set(["Partner", "SupplierVariant", "KickDBProduct", "KickDBVariant", "VariantMapping"]);
+    // their fixtures fill (partners, catalogue rows for the price and barcode tests, shop stock lines for the
+    // shop stock reader) may move during this window without the module doing anything: the static test above
+    // proves the module never writes to them.
+    const FIXTURE_TABLES = new Set(["Partner", "SupplierVariant", "KickDBProduct", "KickDBVariant", "VariantMapping", "ShopifyVariantLocationStock"]);
     expect(changed.filter((name) => !name.startsWith("Warehouse") && !FIXTURE_TABLES.has(name))).toEqual([]);
   });
 
