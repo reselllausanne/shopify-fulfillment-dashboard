@@ -48,6 +48,7 @@ export NEXT_TELEMETRY_DISABLED=1
 export NEXT_DIST_DIR=".next-live"  # own build dir: a `next dev` on this checkout rewrites .next and kills the build
 case "$MODE" in
   build) exec npx next build ;;
-  start) exec npx next start -p "$PORT" ;;
+  # WAREHOUSE_HOST=127.0.0.1 keeps the site off the wifi (default: reachable from the other devices).
+  start) exec npx next start -p "$PORT" ${WAREHOUSE_HOST:+-H "$WAREHOUSE_HOST"} ;;
   *) echo "usage: $0 build|start [port]" >&2; exit 1 ;;
 esac
