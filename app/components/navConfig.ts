@@ -45,6 +45,8 @@ const ENTREPOT: NavGroup = {
       warehouseOnly: true,
       links: [
         { label: "Vue d'ensemble", href: "/warehouse" },
+        { label: "Commandes à servir", href: "/warehouse/orders" },
+        { label: "Retours en stock", href: "/warehouse/returns" },
         { label: "Réception et reprise", href: "/warehouse/receiving" },
         { label: "Rangement", href: "/warehouse/putaway" },
         { label: "Stock", href: "/warehouse/stock" },

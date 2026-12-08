@@ -5,6 +5,8 @@ import { cachedLookupGtinOnline, lookupStyleOnline } from "@/lib/warehouseGtinLo
 import { handleStaffRequest } from "@/lib/warehouse/api/http";
 import { staffRoutes } from "@/lib/warehouse/api/staff";
 import { setLiveCatalogLookup, setStyleCatalogLookup } from "@/lib/warehouse/items";
+import { setSaleLineSource } from "@/lib/warehouse/saleLines";
+import { channelSaleLineSource } from "@/lib/warehouseOrders/source";
 import { setCupsQueueLister, setLocalPrintSender } from "@/lib/warehouse/printing";
 
 export const runtime = "nodejs";
@@ -49,6 +51,12 @@ setCupsQueueLister(async () => (isLocalStation() ? listCupsQueues() : []));
 setLiveCatalogLookup(cachedLookupGtinOnline);
 /** A typed style code (HQ8716) asks KickDB for the model and every size. */
 setStyleCatalogLookup(lookupStyleOnline);
+
+/**
+ * Sales link (WAREHOUSE_SALES_LINK_ENABLED, off by default): the order lines to ship from our stock come from
+ * the same list as the /scan rail. The warehouse module only receives them; it reads no order itself.
+ */
+setSaleLineSource(channelSaleLineSource);
 
 type Ctx = { params: Promise<{ path: string[] }> };
 

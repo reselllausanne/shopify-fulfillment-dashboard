@@ -2,8 +2,9 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Overview } from "@/lib/warehouse/overview";
+import type { SaleBoard } from "@/lib/warehouse/saleLines";
 import type { ScanResolution } from "@/lib/warehouse/units";
 import { errorMessage, isWhError, whGet } from "../_lib/api";
 import { Face } from "./face";
@@ -13,7 +14,7 @@ import PrintAgent from "./PrintAgent";
 import { cleanScan } from "./scan";
 import { Btn, Loading, cx } from "./ui";
 
-type NavEntry = { href: string; label: string; short: string; icon: ReactNode };
+type NavEntry = { href: string; label: string; short: string; icon: ReactNode; group?: string };
 
 const icon = (d: string) => (
   <svg viewBox="0 0 24 24" className="h-5 w-5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
@@ -21,15 +22,19 @@ const icon = (d: string) => (
   </svg>
 );
 
+/** One rail for the whole logistics day: what leaves, what comes in, what is stored, then the settings. */
 export const WAREHOUSE_NAV: NavEntry[] = [
   { href: "/warehouse", label: "Vue d'ensemble", short: "Vue d'ensemble", icon: icon("M4 13h6V4H4v9Zm0 7h6v-4H4v4Zm10 0h6v-9h-6v9Zm0-16v4h6V4h-6Z") },
-  { href: "/warehouse/receiving", label: "Réception et reprise", short: "Réception", icon: icon("M3 8l9-5 9 5v8l-9 5-9-5V8Zm9 5 9-5M12 13v8M12 13 3 8") },
-  { href: "/warehouse/putaway", label: "Rangement", short: "Rangement", icon: icon("M4 5h16M4 12h16M4 19h16M8 5v14M16 5v14") },
-  { href: "/warehouse/stock", label: "Stock", short: "Stock", icon: icon("M3 17c3 0 5-1 7-4l2 1.5c1.5 1 3 1.5 5 1.5h2a2 2 0 0 1 2 2v1H3v-2Zm7-4-1-3") },
-  { href: "/warehouse/locations", label: "Emplacements", short: "Emplacements", icon: icon("M12 21s7-6.2 7-11.5A7 7 0 0 0 5 9.5C5 14.8 12 21 12 21Zm0-9a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z") },
-  { href: "/warehouse/exceptions", label: "Écarts et contrôles", short: "Écarts", icon: icon("M12 9v4m0 4h.01M10.3 3.9 2.6 17.5A2 2 0 0 0 4.3 20.5h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z") },
-  { href: "/warehouse/stations", label: "Postes et imprimantes", short: "Postes", icon: icon("M7 8V4h10v4M7 17H5a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M7 14h10v6H7v-6Z") },
-  { href: "/warehouse/partners", label: "Partenaires et tarifs", short: "Partenaires", icon: icon("M16 19v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 17.5V19M10 10.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm10 8.5v-1.5a3.5 3.5 0 0 0-2.6-3.4M15 3.6a3.5 3.5 0 0 1 0 6.8") },
+  { group: "Sortant", href: "/warehouse/orders", label: "Commandes", short: "Commandes", icon: icon("M6 7h12l1 13H5L6 7Zm3 0V5a3 3 0 0 1 6 0v2") },
+  { group: "Sortant", href: "/scan", label: "Expédier", short: "Expédier", icon: icon("M3 7h11v9H3V7Zm11 3h4l3 3v3h-7v-6ZM7 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm10 0a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z") },
+  { group: "Entrant", href: "/warehouse/receiving", label: "Réception et reprise", short: "Réception", icon: icon("M3 8l9-5 9 5v8l-9 5-9-5V8Zm9 5 9-5M12 13v8M12 13 3 8") },
+  { group: "Entrant", href: "/warehouse/putaway", label: "Rangement", short: "Rangement", icon: icon("M4 5h16M4 12h16M4 19h16M8 5v14M16 5v14") },
+  { group: "Entrant", href: "/warehouse/returns", label: "Retours", short: "Retours", icon: icon("M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3") },
+  { group: "Stock", href: "/warehouse/stock", label: "Stock", short: "Stock", icon: icon("M3 17c3 0 5-1 7-4l2 1.5c1.5 1 3 1.5 5 1.5h2a2 2 0 0 1 2 2v1H3v-2Zm7-4-1-3") },
+  { group: "Stock", href: "/warehouse/locations", label: "Emplacements", short: "Emplacements", icon: icon("M12 21s7-6.2 7-11.5A7 7 0 0 0 5 9.5C5 14.8 12 21 12 21Zm0-9a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z") },
+  { group: "Stock", href: "/warehouse/exceptions", label: "Écarts et contrôles", short: "Écarts", icon: icon("M12 9v4m0 4h.01M10.3 3.9 2.6 17.5A2 2 0 0 0 4.3 20.5h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z") },
+  { group: "Réglages", href: "/warehouse/stations", label: "Postes et imprimantes", short: "Postes", icon: icon("M7 8V4h10v4M7 17H5a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M7 14h10v6H7v-6Z") },
+  { group: "Réglages", href: "/warehouse/partners", label: "Partenaires et tarifs", short: "Partenaires", icon: icon("M16 19v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 17.5V19M10 10.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm10 8.5v-1.5a3.5 3.5 0 0 0-2.6-3.4M15 3.6a3.5 3.5 0 0 1 0 6.8") },
 ];
 
 function isActive(pathname: string, href: string): boolean {
@@ -117,6 +122,13 @@ export default function Shell({ children }: { children: ReactNode }) {
     enabled: wh.status === "ready" && Boolean(siteCode),
     intervalMs: 60_000,
   });
+  // Pairs to pick, parcels gone without a named pair, cancelled orders holding a pair (sales link on only).
+  const sales = useLoad<{ board: SaleBoard }>(() => whGet<{ board: SaleBoard }>("sales/board", undefined, { silent: true }), [], {
+    enabled: wh.status === "ready" && wh.config?.flags.salesLinkEnabled === true,
+    intervalMs: 60_000,
+  });
+  const salesCounts = sales.data?.board.counts;
+  const salesToDo = salesCounts ? salesCounts.toPick + salesCounts.toName + salesCounts.toPutBack : 0;
   // A recorded gesture refreshes the side counters (to put away, discrepancies, alerts) without
   // waiting for the minute poll — at most once every ten seconds, so fast scanning stays cheap.
   const refreshTimer = useRef<number | null>(null);
@@ -128,6 +140,7 @@ export default function Shell({ children }: { children: ReactNode }) {
       refreshTimer.current = null;
       lastRefresh.current = Date.now();
       void overview.reload();
+      if (wh.config?.flags.salesLinkEnabled === true) void sales.reload();
     }, wait);
   });
   useEffect(
@@ -298,15 +311,17 @@ export default function Shell({ children }: { children: ReactNode }) {
         {/* Left rail (desktop) */}
         <aside className="hidden w-56 shrink-0 lg:block">
           <nav className="sticky top-[7.5rem] rounded-lg border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-slate-900" aria-label="Entrepôt">
-            {WAREHOUSE_NAV.map((n) => {
+            {WAREHOUSE_NAV.map((n, index) => {
               const active = isActive(pathname, n.href);
+              const heading = n.group && n.group !== WAREHOUSE_NAV[index - 1]?.group ? n.group : null;
               return (
+                <Fragment key={n.href}>
+                {heading ? <div className="px-3 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">{heading}</div> : null}
                 <Link
-                  key={n.href}
                   href={n.href}
                   aria-current={active ? "page" : undefined}
                   className={cx(
-                    "flex min-h-[44px] items-center gap-3 rounded-lg px-3 text-sm font-medium transition",
+                    "flex min-h-[40px] items-center gap-3 rounded-lg px-3 text-sm font-medium transition",
                     active
                       ? "bg-[#E6F9EB] text-[#0A7A2C] dark:bg-emerald-950/60 dark:text-emerald-300"
                       : "text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
@@ -314,6 +329,11 @@ export default function Shell({ children }: { children: ReactNode }) {
                 >
                   {n.icon}
                   <span className="min-w-0 flex-1 truncate">{n.label}</span>
+                  {n.href === "/warehouse/orders" && salesToDo > 0 ? (
+                    <span className="rounded-md border border-[#FBEBC8] bg-[#FEF9E9] px-1.5 text-xs tabular-nums text-[#8A5A00] dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300">
+                      {salesToDo}
+                    </span>
+                  ) : null}
                   {n.href === "/warehouse/exceptions" && (overview.data?.exceptions.open ?? 0) > 0 ? (
                     <span className="rounded-md border border-[#FBEBC8] bg-[#FEF9E9] px-1.5 text-xs tabular-nums text-[#8A5A00] dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300">
                       {overview.data?.exceptions.open}
@@ -325,6 +345,7 @@ export default function Shell({ children }: { children: ReactNode }) {
                     </span>
                   ) : null}
                 </Link>
+                </Fragment>
               );
             })}
           </nav>

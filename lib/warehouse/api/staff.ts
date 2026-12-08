@@ -1179,6 +1179,7 @@ const routes: StaffRoute[] = [
     },
   },
   { method: "GET", path: "sales/recent", handler: async (c) => ({ items: await sales.listRecentSales(c.db, { limit: int(c.query.get("limit")) ?? 50, search: c.query.get("q") }) }) },
+  { method: "GET", path: "sales/returns", handler: async (c) => ({ items: await sales.listRecentReturns(c.db, { limit: int(c.query.get("limit")) ?? 50 }) }) },
   { method: "GET", path: "sales/return-locations", handler: async (c) => ({ items: await sales.listReturnLocations(c.db, str(c.query.get("siteId")) ?? null) }) },
 
   // ---- partners, agreements, prices, requests ----

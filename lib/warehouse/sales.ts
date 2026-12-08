@@ -626,3 +626,43 @@ export async function listRecentSales(conn: WarehouseConn, opts: { limit?: numbe
     LIMIT ${limit}`);
   return rows.map(toAllocationView);
 }
+
+export type SaleReturnRow = {
+  unitId: string;
+  shortRef: string;
+  at: string;
+  /** "Retour client", "Expédition annulée" or "Sortie annulée". */
+  reason: string | null;
+  note: string | null;
+  channel: string | null;
+  orderRef: string | null;
+  returnRef: string | null;
+  itemName: string;
+  itemBrand: string | null;
+  itemSizeLabel: string | null;
+  itemImageUrl: string | null;
+  ownerKind: string;
+  ownerName: string | null;
+  presence: string;
+  qcState: string;
+  saleState: string;
+  locationCode: string | null;
+};
+
+/** Pairs that came back into the stock after a sale, newest first, with what they are now. */
+export async function listRecentReturns(conn: WarehouseConn, opts: { limit?: number } = {}): Promise<SaleReturnRow[]> {
+  const limit = Math.min(200, Math.max(1, opts.limit ?? 50));
+  const rows = await conn.$queryRaw<any[]>(Prisma.sql`
+    SELECT m."unitId", m."createdAt" AS "at", m."reason", m."note", m."changes"->>'channel' AS "channel", m."changes"->>'orderRef' AS "orderRef",
+           m."changes"->>'returnRef' AS "returnRef", i."name" AS "itemName", i."brand" AS "itemBrand", i."sizeLabel" AS "itemSizeLabel",
+           i."imageUrl" AS "itemImageUrl", u."ownerKind", p."name" AS "ownerName", u."presence", u."qcState", u."saleState", l."code" AS "locationCode"
+    FROM "WarehouseMovement" m
+    JOIN "WarehouseUnit" u ON u."id" = m."unitId"
+    JOIN "WarehouseItem" i ON i."id" = u."itemId"
+    LEFT JOIN "Partner" p ON p."id" = u."ownerPartnerId"
+    LEFT JOIN "WarehouseLocation" l ON l."id" = u."currentLocationId"
+    WHERE m."type" = 'CUSTOMER_RETURN'
+    ORDER BY m."seq" DESC
+    LIMIT ${limit}`);
+  return rows.map((r) => ({ ...r, shortRef: String(r.unitId).slice(0, 8), at: iso(r.at) as string }));
+}
