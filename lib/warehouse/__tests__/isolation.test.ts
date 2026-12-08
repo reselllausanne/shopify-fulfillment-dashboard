@@ -150,9 +150,11 @@ d("module isolation — dynamic", () => {
     const after = await snapshot();
     const changed = [...after.entries()].filter(([name, writes]) => writes !== (before.get(name) ?? BigInt(0))).map(([name]) => name);
     expect(changed.length).toBeGreaterThan(5);
-    // "Partner" rows are inserted by the test harness itself (other suites run in parallel on the
-    // same database); the static test above proves the module never writes to it.
-    expect(changed.filter((name) => !name.startsWith("Warehouse") && name !== "Partner")).toEqual([]);
+    // The write counters are those of the whole database, and other suites run in parallel on it. The tables
+    // their fixtures fill (partners, catalogue rows for the price and barcode tests) may move during this
+    // window without the module doing anything: the static test above proves the module never writes to them.
+    const FIXTURE_TABLES = new Set(["Partner", "SupplierVariant", "KickDBProduct", "KickDBVariant", "VariantMapping"]);
+    expect(changed.filter((name) => !name.startsWith("Warehouse") && !FIXTURE_TABLES.has(name))).toEqual([]);
   });
 
   // Declared after the flow above on purpose: this test writes a catalog row itself (the module

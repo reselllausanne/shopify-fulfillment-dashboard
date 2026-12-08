@@ -341,9 +341,11 @@ d("pre-flight: 10 real-looking pairs through the staff API", () => {
     const viaScan = await ok(`scan?code=${typo}`);
     expect(viaScan.kind).toBe("GTIN");
     expect(viaScan.resolution.checksumValid).toBe(false);
-    // Transposed digits (the other classic typo) are caught by the same check.
+    // Transposed digits (the other classic typo) are caught by the same check — except two neighbours that
+    // differ by 5 (1↔6, 2↔7…): the 1-3 weights cannot see that swap, on any GTIN. The barcode is random here.
     const swapped = real.slice(0, 5) + real[6] + real[5] + real.slice(7);
-    if (swapped !== real) expect((await ok(`items/gtin?gtin=${swapped}`)).checksumValid).toBe(false);
+    const visible = swapped !== real && Math.abs(Number(real[5]) - Number(real[6])) !== 5;
+    if (visible) expect((await ok(`items/gtin?gtin=${swapped}`)).checksumValid).toBe(false);
     // 7 digits is not a GTIN at all: never looked up as one.
     expect((await ok("scan?code=1234567")).kind).not.toBe("GTIN");
   });
