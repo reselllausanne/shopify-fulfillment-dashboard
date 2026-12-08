@@ -29,13 +29,13 @@ async function main() {
   const todo: string[] = [];
   try {
     // 1. Tables and migrations.
-    const expected = readdirSync(join(__dirname, "../../prisma/migrations")).filter((n) => /_warehouse_/.test(n) && n >= "20261128040000_warehouse_lot1").sort();
+    const expected = readdirSync(join(__dirname, "../../prisma/migrations")).filter((n) => /_(warehouse|sav)_/.test(n) && n >= "20261128040000_warehouse_lot1").sort();
     const applied = new Set((await prod.query(`select migration_name from _prisma_migrations where finished_at is not null and rolled_back_at is null`)).rows.map((r) => r.migration_name as string));
     const pending = expected.filter((n) => !applied.has(n));
-    const prodTables = (await prod.query(`select table_name from information_schema.tables where table_schema = 'public' and table_name like 'Warehouse%' order by 1`)).rows.map((r) => r.table_name as string);
+    const prodTables = (await prod.query(`select table_name from information_schema.tables where table_schema = 'public' and (table_name like 'Warehouse%' or table_name like 'Sav%') order by 1`)).rows.map((r) => r.table_name as string);
     const localTables = (await local.query(`select table_name from information_schema.tables where table_schema = 'public' and table_name like 'Warehouse%' order by 1`)).rows.map((r) => r.table_name as string);
-    out.push(`Tables de l'entrepôt : ${localTables.length} sur ce Mac, ${prodTables.length} en production${prodTables.length ? ` (${prodTables.join(", ")})` : ""}.`);
-    out.push(`Migrations de l'entrepôt à passer en production : ${pending.length} sur ${expected.length}.`);
+    out.push(`Tables de l'entrepôt : ${localTables.length} sur ce Mac ; entrepôt et SAV en production : ${prodTables.length}${prodTables.length ? ` (${prodTables.join(", ")})` : ""}.`);
+    out.push(`Migrations de l'entrepôt et du SAV à passer en production : ${pending.length} sur ${expected.length}.`);
     if (pending.length) todo.push(`Passer ${pending.length} migrations (ajouts seulement) : ${pending[0]} … ${pending[pending.length - 1]}.`);
     // Tables the pending migrations create: one of them already in production would be a real collision.
     const created = new Set<string>();
