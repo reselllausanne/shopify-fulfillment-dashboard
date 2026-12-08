@@ -19,6 +19,8 @@ export default function AppNav() {
   const [openGroup, setOpenGroup] = useState<string | null>(null);
   const [warehouseEnabled, setWarehouseEnabled] = useState(false);
   const [role, setRole] = useState<NavRole | null>(null);
+  // Questions to the owner still waiting for an answer (shown on the SAV menu).
+  const [savOpen, setSavOpen] = useState(0);
 
   const hidden = HIDE_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 
@@ -55,9 +57,35 @@ export default function AppNav() {
     };
   }, [hidden, pathname]);
 
+  useEffect(() => {
+    if (hidden || (role !== "admin" && role !== "sav")) return;
+    let cancelled = false;
+    const load = () =>
+      fetch("/api/sav/requests?count=1", { cache: "no-store" })
+        .then((res) => (res.ok ? res.json() : null))
+        .catch(() => null)
+        .then((body) => {
+          if (!cancelled) setSavOpen(Number(body?.open) || 0);
+        });
+    void load();
+    const timer = setInterval(load, 120_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [hidden, role, pathname]);
+
   if (hidden) {
     return null;
   }
+
+  const badge = (count: number) =>
+    count > 0 ? (
+      <span className="ml-1.5 inline-flex min-w-[1.25rem] items-center justify-center rounded-full bg-amber-500 px-1.5 text-[11px] font-semibold leading-5 text-white" aria-label={`${count} en attente`}>
+        {count}
+      </span>
+    ) : null;
+  const linkBadge = (href: string) => (href === "/sav/demandes" ? badge(savOpen) : null);
 
   // Nothing is listed until the account role is known.
   const navGroups = role ? navGroupsFor(role, warehouseEnabled) : [];
@@ -100,6 +128,7 @@ export default function AppNav() {
                   type="button"
                 >
                   {group.label}
+                  {group.label === "SAV" ? badge(savOpen) : null}
                   <svg className="h-3.5 w-3.5 opacity-60" viewBox="0 0 20 20" fill="currentColor">
                     <path
                       fillRule="evenodd"
@@ -128,6 +157,7 @@ export default function AppNav() {
                             }`}
                           >
                             {link.label}
+                            {linkBadge(link.href)}
                           </Link>
                         ))}
                       </div>
@@ -177,7 +207,10 @@ export default function AppNav() {
                   onClick={() => setOpenGroup(expanded ? null : group.label)}
                   className="flex w-full items-center justify-between py-2.5 text-sm font-semibold text-slate-800 dark:text-slate-100"
                 >
-                  {group.label}
+                  <span>
+                    {group.label}
+                    {group.label === "SAV" ? badge(savOpen) : null}
+                  </span>
                   <svg
                     className={`h-4 w-4 transition ${expanded ? "rotate-180" : ""}`}
                     viewBox="0 0 20 20"
@@ -209,6 +242,7 @@ export default function AppNav() {
                             }`}
                           >
                             {link.label}
+                            {linkBadge(link.href)}
                           </Link>
                         ))}
                       </div>

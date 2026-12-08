@@ -10,6 +10,10 @@ export const dynamic = "force-dynamic";
 export async function GET(req: NextRequest) {
   const role = await getOpsRoleFromRequest(req);
   if (!role) return NextResponse.json({ ok: false, error: "Connexion requise." }, { status: 401 });
+  // The menu only needs the number waiting.
+  if (req.nextUrl.searchParams.get("count") === "1") {
+    return NextResponse.json({ ok: true, open: await countOpenSavRequests().catch(() => 0) }, { headers: { "Cache-Control": "no-store" } });
+  }
   const order = req.nextUrl.searchParams.get("order");
   const status = req.nextUrl.searchParams.get("status") === "open" ? "OPEN" : "ALL";
   const [items, open] = await Promise.all([listSavRequests({ status, orderNames: order ? [order] : undefined }), countOpenSavRequests()]);
