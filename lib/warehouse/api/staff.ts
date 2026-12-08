@@ -19,6 +19,7 @@ import * as printing from "../printing";
 import * as putaway from "../putaway";
 import * as saleLines from "../saleLines";
 import * as sales from "../sales";
+import { getShopStockGaps, toStockScope } from "../shopStock";
 import * as transfers from "../transfers";
 import * as units from "../units";
 import {
@@ -135,6 +136,8 @@ const routes: StaffRoute[] = [
     },
   },
   { method: "GET", path: "reconciliation", handler: (c) => getStockReconciliation(c.db, str(c.query.get("siteId"))) },
+  // Read only: sellable pairs on the shelves against the physical stock the shop shows (lib/warehouse/shopStock.ts).
+  { method: "GET", path: "shop-stock/gaps", handler: (c) => getShopStockGaps(c.db, { scope: toStockScope(c.query.get("scope")), location: str(c.query.get("location")) }) },
   { method: "GET", path: "operations/:opKey", handler: (c) => getOperationResult(c.db, c.params.opKey) },
   { method: "GET", path: "scan", handler: (c) => units.resolveScan(c.db, c.query.get("code") ?? "") },
 

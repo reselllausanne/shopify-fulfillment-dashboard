@@ -85,6 +85,7 @@ Colonnes : **A** = réservé à l'administration ; **O** = geste physique (opér
 | GET | `config` | | | `{ role, flags, sites[], operators[], operatorId, station, labelProfiles }` |
 | GET | `overview?site=CH01` | | | `Overview` (`lib/warehouse/overview.ts`) |
 | GET | `reconciliation?siteId=` | | | stock reconstruit par site, propriétaire, état |
+| GET | `shop-stock/gaps?scope=ALL\|OWN\|AUTHORIZED&location=` | | | lecture seule : paires sur place comparées au stock physique affiché par la boutique (source fournie par l'application, `lib/warehouseShopStockSource.ts`) |
 | GET | `scan?code=` | | | `ScanResolution` (`UNIT.via` : `LABEL` · `ALIAS` · `EXTERNAL_REF` · `PREFIX`, W-50 : 8 premiers caractères, code court `800F-1A00`, code retapé avec des espaces ; plusieurs paires = `EXTERNAL_REF_AMBIGUOUS`, jamais un choix au hasard) : `UNIT` · `LOCATION` · `GTIN` · `UNIT_CODE_UNKNOWN` · `LOCATION_UNKNOWN` · `EXTERNAL_REF_AMBIGUOUS` · `MANGLED_NUMBER` · `UNKNOWN` · `EMPTY` |
 | GET | `operations/:opKey` | | | résultat enregistré d'une clé d'action (reprise après coupure) |
 | GET/POST | `sites` · `sites/:id/status` | A (POST) | `{ code, name, countryCode, timezone?, isTest? }` | `SiteRow` |

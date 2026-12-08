@@ -6,7 +6,9 @@ import { handleStaffRequest } from "@/lib/warehouse/api/http";
 import { staffRoutes } from "@/lib/warehouse/api/staff";
 import { setLiveCatalogLookup, setStyleCatalogLookup } from "@/lib/warehouse/items";
 import { setSaleLineSource } from "@/lib/warehouse/saleLines";
+import { setShopStockSource } from "@/lib/warehouse/shopStock";
 import { channelSaleLineSource } from "@/lib/warehouseOrders/source";
+import { shopStockSource } from "@/lib/warehouseShopStockSource";
 import { setCupsQueueLister, setLocalPrintSender } from "@/lib/warehouse/printing";
 
 export const runtime = "nodejs";
@@ -57,6 +59,12 @@ setStyleCatalogLookup(lookupStyleOnline);
  * the same list as the /scan rail. The warehouse module only receives them; it reads no order itself.
  */
 setSaleLineSource(channelSaleLineSource);
+
+/**
+ * « Écarts avec la boutique » (read only): the shop's physical stock per location, as the inventory sync
+ * copies it. The warehouse module only receives the lines; it reads no shop table itself.
+ */
+setShopStockSource(shopStockSource);
 
 type Ctx = { params: Promise<{ path: string[] }> };
 
