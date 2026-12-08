@@ -75,8 +75,9 @@ const migrationsDir = path.join(root, "prisma/migrations");
 const names = readdirSync(migrationsDir).filter((n) => existsSync(path.join(migrationsDir, n, "migration.sql"))).sort();
 const pending = [];
 for (const name of names) {
-  // Every warehouse migration from lot 1 on (their tables are not in the baseline); older ones are part of the baseline.
-  if (/_warehouse_/.test(name) && name >= "20261128040000_warehouse_lot1") {
+  // Every migration whose tables sit after the warehouse marker of schema.prisma (warehouse lots from lot 1 on,
+  // SAV requests and actions): they are not in the baseline, so they must really run. Older ones are part of it.
+  if (/_(warehouse|sav)_/.test(name) && name >= "20261128040000_warehouse_lot1") {
     pending.push(name);
     continue;
   }
