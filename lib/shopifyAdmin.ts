@@ -253,11 +253,28 @@ async function shopifyGraphQLOnce<T>(
   };
 }
 
+/** True when the document changes something in the shop (a mutation operation), comments ignored. */
+export function isShopifyMutation(query: string): boolean {
+  const text = String(query ?? "").replace(/#[^\n]*/g, " ");
+  return /(^|[\s}])mutation[\s({]/.test(text);
+}
+
+/**
+ * SHOPIFY_READ_ONLY=1: this process may read the shop but never change it. For previews and local copies
+ * that run on demo data with the real shop connected. Unset everywhere else.
+ */
+export function isShopifyReadOnly(env: NodeJS.ProcessEnv = process.env): boolean {
+  return ["1", "true", "yes", "on"].includes(String(env.SHOPIFY_READ_ONLY ?? "").trim().toLowerCase());
+}
+
 export async function shopifyGraphQL<T>(
   query: string,
   variables: Record<string, any> = {},
   options?: ShopifyGraphQLOptions
 ): Promise<ShopifyGraphQLResult<T>> {
+  if (isShopifyReadOnly() && isShopifyMutation(query)) {
+    throw new Error("Boutique en lecture seule sur cette copie (SHOPIFY_READ_ONLY) : la modification n'a pas été envoyée.");
+  }
   const env = resolveShopifyAdminEnv(options?.tokenPurpose ?? "admin");
   if (!env.shop || !env.token) {
     const missing = missingShopifyAdminEnvKeys(env);
