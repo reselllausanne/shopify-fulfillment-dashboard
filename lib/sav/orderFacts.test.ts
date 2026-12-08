@@ -47,6 +47,17 @@ describe("where a line stands", () => {
     expect(lineStage(open, match({ localStockLotId: "lot" }))).toBe("IN_STOCK");
     expect(lineStage(open, match({ stockxOrderNumber: "LOCAL-STOCK-12" }))).toBe("IN_STOCK");
   });
+  it("reads the values found in real purchase links", () => {
+    expect(lineStage(open, match({ stockxStatus: "BUYER_RECEIVED", lastMilestoneKey: "EXPRESS_CONFIRMED" }))).toBe("ARRIVED");
+    expect(lineStage(open, match({ stockxStatus: "AC_SHIPPED", lastMilestoneKey: "DELIVERED_TO_SWISS_DISTRIBUTOR" }))).toBe("ARRIVED");
+    expect(lineStage(open, match({ stockxStatus: "AC_SHIPPED", lastMilestoneKey: "EXPRESS_DELIVERED_TO_SWISS" }))).toBe("ARRIVED");
+    for (const s of ["ORDER_CREATED", "SELLER_GENERATED_LABEL", "SELLER_SHIPPED", "SELLER_SHIPPED_DFS", "AC_RECEIVED", "AC_STAGED_TO_SHIP", "AC_SHIPPED", "LINKED_ORDER", "GOAT_MANUAL", "MANUAL_COST_ONLY"]) {
+      expect(lineStage(open, match({ stockxStatus: s, lastMilestoneKey: "STOCKX_VERIFIED_AND_SHIPPED" })), s).toBe("BOUGHT");
+    }
+    expect(lineStage(open, match({ stockxStatus: "FIXED_PRICE_COST", matchType: "fixed_price_cost" }))).toBe("IN_STOCK");
+    expect(lineStage(open, match({ stockxStatus: "MONEY_KICKZ_COST", matchType: "money_kickz_cost" }))).toBe("IN_STOCK");
+    expect(lineStage(open, match({ stockxStatus: "CANCELLED", lastMilestoneKey: "SELLER_SHIPPED_TO_STOCKX" }))).toBe("SUPPLIER_CANCELLED");
+  });
   it("supplier leg: cancelled, arrived, on its way", () => {
     expect(lineStage(open, match({ stockxStatus: "CANCELED" }))).toBe("SUPPLIER_CANCELLED");
     expect(lineStage(open, match({ stockxStatus: "SHIPPED", lastMilestoneKey: "BUYER_RECEIVED" }))).toBe("ARRIVED");

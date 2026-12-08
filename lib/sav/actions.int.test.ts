@@ -145,6 +145,9 @@ describe.skipIf(!URL)("SAV actions (journal and shop calls)", () => {
     const again = await actions.execute({ orderName: name, kind: "CANCEL", lineId: "L1", opKey }, "sav");
     expect(again.repeated).toBe(true);
     expect(calls).toHaveLength(1);
+    // A fresh click while the shop still shows the line (cancellation runs in the background) is refused too.
+    await expect(actions.execute({ orderName: name, kind: "CANCEL", lineId: "L1", opKey: key() }, "admin")).rejects.toMatchObject({ status: 403 });
+    expect(calls).toHaveLength(1);
     expect(notes).toHaveLength(1);
     expect(notes[0]).not.toMatch(/Ana|Muster|Lausanne/);
   });

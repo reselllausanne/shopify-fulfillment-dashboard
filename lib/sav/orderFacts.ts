@@ -25,9 +25,13 @@ export type MatchFacts = {
   localStockLotId: string | null;
 };
 
-const OWN_STOCK_STATUS = new Set(["PHYSICAL_STOCK", "LOCAL_STOCK", "ESSENTIAL_STOCK"]);
-const OWN_STOCK_TYPES = new Set(["physical_fulfillment", "LOCAL_STOCK", "essentials_in_stock", "fixed_price_cost"]);
-const ARRIVED_MILESTONES = new Set(["BUYER_RECEIVED", "EXPRESS_DELIVERED_TO_SWISS", "DELIVERED"]);
+// Values as they exist in the purchase links (checked on a month of real lines, 2026-12-08).
+// Served from a stock that is already here (ours, or a partner shop's): nothing is on its way.
+const OWN_STOCK_STATUS = new Set(["PHYSICAL_STOCK", "LOCAL_STOCK", "ESSENTIAL_STOCK", "FIXED_PRICE_COST", "MONEY_KICKZ_COST"]);
+const OWN_STOCK_TYPES = new Set(["physical_fulfillment", "local_stock", "essentials_in_stock", "fixed_price_cost", "money_kickz_cost"]);
+// The pair bought for the customer has reached Switzerland or us.
+const ARRIVED_STATUS = new Set(["BUYER_RECEIVED", "DELIVERED", "COMPLETE", "COMPLETED"]);
+const ARRIVED_MILESTONES = new Set(["BUYER_RECEIVED", "EXPRESS_DELIVERED_TO_SWISS", "DELIVERED_TO_SWISS_DISTRIBUTOR", "DELIVERED"]);
 
 /** Where one line stands, from the shop's quantities and our purchase link. */
 export function lineStage(shop: { currentQuantity: number; unfulfilledQuantity: number }, match: MatchFacts | null): LineStage {
@@ -35,11 +39,12 @@ export function lineStage(shop: { currentQuantity: number; unfulfilledQuantity: 
   if (shop.unfulfilledQuantity <= 0) return "SHIPPED";
   if (!match) return "NOT_BOUGHT";
   const status = String(match.stockxStatus ?? "").toUpperCase();
-  if (OWN_STOCK_STATUS.has(status) || OWN_STOCK_TYPES.has(String(match.matchType ?? "")) || match.localStockLotId || String(match.stockxOrderNumber ?? "").startsWith("LOCAL-STOCK-")) {
+  if (OWN_STOCK_STATUS.has(status) || OWN_STOCK_TYPES.has(String(match.matchType ?? "").toLowerCase()) || match.localStockLotId || String(match.stockxOrderNumber ?? "").startsWith("LOCAL-STOCK-")) {
     return "IN_STOCK";
   }
   if (status === "CANCELLED" || status === "CANCELED") return "SUPPLIER_CANCELLED";
-  if (ARRIVED_MILESTONES.has(String(match.lastMilestoneKey ?? "").toUpperCase()) || status === "DELIVERED") return "ARRIVED";
+  if (ARRIVED_STATUS.has(status) || ARRIVED_MILESTONES.has(String(match.lastMilestoneKey ?? "").toUpperCase())) return "ARRIVED";
+  // Everything else is a purchase under way: created, at the seller, at the checker, on the road to us.
   return "BOUGHT";
 }
 

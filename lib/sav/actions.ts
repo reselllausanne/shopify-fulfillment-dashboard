@@ -212,13 +212,17 @@ export function createSavActions(deps: SavActionDeps) {
     // Agreements already used by a finished action do not count twice.
     const [approved, done] = await Promise.all([
       prisma.savRequest.findMany({ where: { orderName, status: "APPROVED" }, orderBy: { answeredAt: "desc" } }),
-      prisma.savAction.findMany({ where: { orderName, status: "DONE" }, select: { action: true, amount: true, requestId: true } }),
+      prisma.savAction.findMany({ where: { orderName, status: "DONE" }, select: { action: true, lineId: true, amount: true, requestId: true } }),
     ]);
     const used = new Set(done.map((d) => d.requestId).filter(Boolean));
     const agreements: Agreement[] = approved.filter((r) => !used.has(r.id)).map((r) => ({ id: r.id, action: r.action, lineId: r.lineId, amount: r.amount === null ? null : Number(r.amount.toString()) }));
     const gesturesDone = round2(done.filter((d) => d.action === "GESTURE").reduce((a, d) => a + (d.amount ? Number(d.amount.toString()) : 0), 0));
     const wanted = input.amount === null || input.amount === undefined ? null : round2(Number(input.amount));
-    const authorization = authorizeAction({ kind: input.kind, lineId, amount: wanted, role, decisions: file.assessment.decisions, agreements, gesturesDone, currency: order.currency });
+    // The shop may take a moment to show a cancellation: what the journal says was done is not offered again.
+    const repeated = (input.kind === "CANCEL" || input.kind === "REFUND_SHIPPING") && done.some((d) => d.action === input.kind && (d.lineId ?? null) === lineId);
+    const authorization: Authorization = repeated
+      ? { ok: false, reason: input.kind === "CANCEL" ? "Cet article a déjà été annulé depuis la fiche : recharger la page dans un instant." : "La livraison a déjà été remboursée depuis la fiche." }
+      : authorizeAction({ kind: input.kind, lineId, amount: wanted, role, decisions: file.assessment.decisions, agreements, gesturesDone, currency: order.currency });
     const base = { kind: input.kind, orderName, lineId, currency: order.currency, enabled: deps.enabled(), authorization };
 
     if (input.kind === "ADDRESS_CHANGE") {

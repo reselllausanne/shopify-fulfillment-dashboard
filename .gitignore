@@ -103,3 +103,6 @@ logs.jsonl
 # Matching Review Lab local reviews (JSONL). Never commit secrets.
 data/matching-review-lab/reviews.jsonl
 .next-live
+
+# local preview / build-check output (NEXT_DIST_DIR)
+.next-*/
