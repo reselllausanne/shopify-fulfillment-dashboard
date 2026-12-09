@@ -1,0 +1,268 @@
+# Logistique : un seul système, l'entrepôt au centre
+
+Plan de refonte, 9 décembre 2026. Pour Théo, et pour les agents qui exécuteront les lots.
+Chiffres lus en lecture seule sur la base de production le 9.12.2026.
+
+---
+
+## 1. Réponses courtes
+
+**Le bouton « Relire les commandes »** relit tout de suite les commandes des trois canaux, au lieu d'attendre la
+relecture automatique (une fois par minute). Il n'est utile que parce que l'écran va chercher les commandes
+lui-même. Dans le système proposé ici, les commandes arrivent toutes seules : le bouton disparaît.
+
+**1000 commandes par jour, est-ce que ça tient ?** Pas tel que c'est construit aujourd'hui. Le volume n'est pas
+le problème (1000 par jour, c'est 365 000 commandes par an : une base Postgres bien indexée le porte sans
+effort). Le problème, c'est la façon dont les données sont rangées et lues :
+
+- chaque écran reconstruit la liste des commandes en interrogeant Shopify en direct et en recollant six tables
+  différentes. À 13 commandes Shopify par jour ça passe ; à 1000, ce sont environ 7000 paires en cours, et
+  Shopify ne répondra pas à cette relecture chaque minute (le budget d'appels sert d'abord aux prix) ;
+- le scan cherche les numéros de suivi avec « contient » dans des adresses web, sans index : il ralentit à
+  mesure que les tables grossissent ;
+- rien ne dit « cette paire est bloquée depuis 9 jours » : il faut aller voir.
+
+La partie entrepôt (paires étiquetées, emplacements, mouvements, journal) est, elle, construite comme il faut et
+tiendra le volume. Il faut lui donner la même chose côté commandes.
+
+---
+
+## 2. Où on en est (chiffres réels)
+
+| | Aujourd'hui |
+|---|---|
+| Commandes par jour (moyenne 30 j) | Shopify 12,5 (pic 40) · Galaxus 26 (48 paires, pic 47) · Decathlon ~0 |
+| Objectif | 1000 par jour, soit environ ×12 |
+| Paires à expédier en ce moment | 1002 |
+| … dont ouvertes depuis plus de 3 semaines | 121 (Shopify 27, Galaxus entrepôt 58, Galaxus direct 36) |
+| Paires achetées sans numéro de suivi après 14 jours | 119 (Shopify 23, Galaxus 96) |
+| Détection des colis StockX qui arrivent | **arrêtée depuis le 24 octobre** : la synchronisation existe, mais rien ne la lance automatiquement |
+| Avis d'expédition Galaxus (DELR), 60 jours | 1601 envoyés, 0 erreur enregistrée |
+
+Le dernier point est important : le journal des DELR dit seulement « envoyé ». Il ne dit jamais *ce que Galaxus a
+compris* ni si ça correspond à ce qui est réellement parti. C'est pour ça que des erreurs ont pu s'accumuler
+jusqu'à environ 20 000 CHF de remboursements sans qu'aucune alerte ne sonne.
+
+Autre constat : un même fait, « cette paire a été achetée pour cette commande », est écrit dans six tables
+selon le canal et le moment (liens Shopify, liens Galaxus, liens Decathlon, achats Galaxus réservés, achats chez
+d'autres fournisseurs, colis entrants). Chaque écran doit les recoller, et chacun les recolle un peu
+différemment. C'est la source principale des commandes « oubliées ».
+
+---
+
+## 3. Comment travaillent les logistiques à 1000 colis par jour
+
+Ce qui suit est la pratique courante des entrepôts e-commerce de cette taille, adaptée à ton modèle
+(achat StockX à la commande + stock propre + dépôt de partenaires).
+
+### 3.1 Un seul carnet de commandes
+
+Toutes les commandes, de tous les canaux, entrent dans **un seul carnet** : une ligne par paire à envoyer, avec
+son état et l'historique de chaque changement (qui, quoi, quand). Les canaux ne sont que des portes d'entrée et
+de sortie : Shopify, Galaxus et Decathlon écrivent dans le carnet, le carnet leur renvoie « expédié, voici le
+suivi ». Tous les écrans (expédition, SAV, tableau de bord) lisent le carnet, jamais les canaux en direct.
+
+Dans le métier, on appelle ça séparer le **carnet de commandes** (OMS) de la **gestion d'entrepôt** (WMS).
+Ton module entrepôt est déjà le WMS. Il manque le carnet.
+
+États d'une paire dans le carnet :
+
+```
+commandée → achetée → en route → arrivée → contrôlée → emballée → étiquetée → remise au transporteur
+          → confirmée au canal → livrée            (+ annulée, retournée, remboursée à tout moment)
+```
+
+Chaque flèche est **un scan ou un événement daté**. Une paire qui reste trop longtemps sur une étape apparaît
+toute seule dans la liste « bloquées ».
+
+### 3.2 Deux chemins physiques
+
+- **Passage direct (cross-docking)** : la paire StockX arrive déjà vendue. Elle n'est jamais rangée : réception →
+  contrôle (bon modèle, bonne pointure) → emballage → étiquette → départ, idéalement le jour même. C'est 80 à 90 %
+  de ton volume.
+- **Prélèvement en stock** : la commande est servie par une paire étiquetée sur une étagère (stock propre ou dépôt
+  autorisé). La paire est réservée dès la commande, puis prélevée pendant une vague.
+
+### 3.3 Des vagues, par profil d'envoi
+
+Ton intuition est la bonne : on ne traite pas les commandes une par une au fil de l'eau, on les **libère par
+vagues**. Ce qui définit une vague, ce n'est pas le canal mais le **profil d'envoi** : transporteur, documents à
+joindre, emballage, heure limite. Chez toi, profil et canal se recoupent presque :
+
+| Vague | Pourquoi à part |
+|---|---|
+| Express (tous canaux) | heure limite courte, priorité absolue |
+| Galaxus entrepôt | cartons par centre Digitec (Wohlen, Bülach), bulletin de livraison, DELR par carton |
+| Galaxus direct | étiquette Poste au nom du client final, bulletin parfois obligatoire |
+| Shopify standard | étiquette Poste, aucune pièce jointe |
+| Decathlon | étiquette et bordereau Mirakl, international plus tard (douane) |
+
+Chaque vague a une heure de coupure (par exemple 10 h express, 14 h Galaxus entrepôt, 15 h le reste) : ce qui est
+arrivé et contrôlé avant l'heure part le jour même.
+
+### 3.4 Des postes, et un scan à chaque étape
+
+| Poste | Ce qu'on y scanne | Ce que ça ferme |
+|---|---|---|
+| Réception | le colis StockX, puis la boîte | « arrivée », « contrôlée » (ou litige) |
+| Prélèvement | l'emplacement, puis l'étiquette de la paire | « prélevée » |
+| Emballage | la paire, puis l'étiquette colis imprimée | « emballée », « étiquetée » |
+| Départ | chaque colis au moment de le mettre dans le sac du transporteur | « remise au transporteur » |
+
+Le scan au départ est celui qui manque le plus aujourd'hui : c'est lui qui prouve qu'un colis est parti, et qui
+déclenche la confirmation au canal (DELR, expédition Shopify, Mirakl). Pas de scan de départ = pas de
+confirmation envoyée.
+
+### 3.5 Une étagère des litiges
+
+Toute paire qui ne trouve pas sa commande (pas de lien, mauvaise paire achetée par le bot, commande annulée
+entre-temps) va sur **une étagère physique dédiée** et ouvre **une fiche** dans le système. Elle n'en sort que
+par une décision tracée : relier à une commande, entrer en stock propre (elle reçoit son étiquette et pourra
+servir la prochaine commande du même modèle), ou renvoyer.
+
+### 3.6 Savoir ce qui arrive demain
+
+Chaque achat StockX a un numéro de suivi et une date prévue. Le système en tire la liste des **colis attendus**
+(« demain : 84 DHL, 12 UPS ») : on prévoit le monde à la réception, et un colis attendu qui n'arrive pas devient
+une alerte au lieu d'un oubli. Dans le métier : l'avis d'arrivée (ASN).
+
+### 3.7 Le rapprochement de chaque matin
+
+Chaque matin, trois sources sont comparées paire par paire :
+
+1. ce que **nous** avons scanné au départ ;
+2. ce que **le canal** croit (DELR accepté par Galaxus, expédition Shopify, état Mirakl) ;
+3. ce que **le transporteur** a vu (premier scan Poste ou DHL).
+
+Toute différence sort dans une liste à traiter : « parti chez nous mais pas confirmé au canal », « confirmé au
+canal mais aucun scan transporteur », « DELR envoyé avec une quantité différente de ce qui est parti »… C'est ce
+contrôle qui aurait arrêté les 20 000 CHF de remboursements au premier jour.
+
+### 3.8 Retours et annulations
+
+- **Retour** : le SAV ouvre le retour → il apparaît dans les colis attendus → réception et contrôle (état A, B ou
+  C) → remise en stock, quarantaine ou renvoi → le remboursement part après le contrôle, pas avant.
+- **Annulation pendant que la paire est en route** : à son arrivée, elle entre directement en stock propre avec son
+  étiquette, et le système la propose à la prochaine commande du même modèle et de la même pointure.
+
+### 3.9 Combien de personnes à 1000 par jour (ordre de grandeur, à valider)
+
+Environ une minute par colis à la réception (ouvrir, contrôler, ré-étiqueter) et une minute à l'emballage et
+l'étiquette : à peu près 17 heures chacun par jour, soit 4 à 6 personnes en tout, réparties sur les postes. Ce qui
+fait tenir ce rythme, ce sont les vagues et un scan qui répond en moins d'une seconde.
+
+---
+
+## 4. Outils existants : ce qu'on reprend, ce qu'on laisse
+
+- **On reprend le modèle, pas le logiciel.** Odoo (gestion de stock open source) fait exactement ce découpage :
+  vagues de préparation, passage direct, étapes réception / prélèvement / emballage. C'est une bonne référence
+  pour les écrans et les états. L'installer voudrait dire tout migrer et perdre ce qui marche : non.
+- **Recherche : pas de moteur externe.** À 1000 commandes par jour, il suffit d'un **registre des codes** (chaque
+  code scannable — numéro de suivi, numéro de commande, référence StockX, code-barres, étiquette de paire — pointe
+  vers sa paire dans le carnet) avec des index Postgres classiques, et de l'extension de recherche approchée de
+  Postgres (pg_trgm, déjà disponible chez Supabase) pour la saisie à la main. Un scan devient une seule
+  recherche exacte, en quelques millisecondes.
+- **Commandes Shopify : par notification, plus en relecture.** Shopify prévient déjà l'application à chaque
+  commande payée et à chaque expédition. Il manque les notifications de modification et d'annulation ; avec elles,
+  plus aucune relecture régulière de la boutique n'est nécessaire.
+- **La logique de recherche de l'écran /scan est conservée** (elle traite beaucoup de cas réels), mais déplacée
+  derrière le carnet, et l'écran lui-même est remplacé par les postes de l'entrepôt.
+
+---
+
+## 5. Les lots, dans l'ordre
+
+Chaque lot a sa branche et sa demande de fusion. Rien ne passe en production sans l'accord de Théo.
+
+### Lot 0 — Urgences (petit, tout de suite)
+
+- relancer la détection des colis entrants (arrêtée le 24.10) et la faire tourner automatiquement ;
+- liste quotidienne « bloquées » : les 121 paires ouvertes depuis plus de 3 semaines et les 119 achats sans
+  suivi depuis plus de 14 jours, avec ce qu'on sait de chacune ;
+- index sur les numéros de suivi (ajout pur, ne modifie aucune donnée ; demande une migration en production) ;
+- retirer le bouton « Relire les commandes ».
+
+*Fini quand* : la liste « bloquées » est lue chaque matin et les colis entrants réapparaissent.
+
+### Lot 1 — Le carnet de commandes (fondation)
+
+- une table « paire à envoyer » avec son état et son historique, remplie par les trois canaux ;
+- le registre des codes ;
+- reprise des commandes ouvertes existantes (les six tables actuelles sont lues une fois, puis continuent d'être
+  tenues à jour en parallèle tant que les anciens écrans existent) ;
+- l'écran Expédition lit le carnet (plus aucun appel direct aux canaux).
+
+*Fini quand* : chaque paire ouverte a un état et une date de dernier mouvement, et le scan répond en moins d'une
+seconde. Tout le reste dépend de ce lot.
+
+### Lot 2 — Mise en service de l'entrepôt
+
+Les tables de l'entrepôt en production, le transfert du stock étiqueté depuis le Mac, le lien ventes ↔ stock.
+Sans ce lot, les étiquettes de paire ne servent pas encore aux commandes réelles. Décision de Théo.
+
+### Lot 3 — Réception des colis StockX
+
+Colis attendus du jour, poste de réception (scan du colis → contrôle de la paire → envoi direct à l'emballage ou
+entrée en stock), étagère et fiches des litiges.
+
+### Lot 4 — Vagues, emballage, étiquette, départ
+
+Libération par vagues et heures de coupure, poste d'emballage avec impression de l'étiquette colis **dans
+l'entrepôt** (fin de l'aller-retour vers /scan), scan de départ qui déclenche la confirmation au canal.
+
+### Lot 5 — Rapprochement du matin et DELR
+
+Les trois sources comparées chaque matin ; pour chaque DELR, enregistrement de son contenu exact (lignes,
+quantités, suivi) et comparaison avec ce qui est réellement parti ; liste des écarts avec la personne qui doit agir.
+
+### Lot 6 — Retours et annulations
+
+Retours ouverts par le SAV et attendus à l'entrepôt, contrôle avant remboursement, paires annulées en route qui
+deviennent du stock et sont réaffectées.
+
+### Lot 7 — SAV relié au carnet
+
+La fiche commande du SAV lit l'état réel de chaque paire (arrivée ? partie ? livrée ?) et déclenche retours,
+annulations et gestes depuis le carnet. Réponses aux mails ensuite (outil à confirmer).
+
+### Lot 8 — Retrait des anciens écrans
+
+Galaxus entrepôt, Galaxus direct, Galaxus expéditions, l'ancien tableau de bord : leurs 2–3 informations utiles
+sont reprises dans l'entrepôt ou l'administration, puis les écrans sont retirés du menu.
+
+```
+Lot 0 ─► Lot 1 ─┬─► Lot 3 ─┐
+                ├─► Lot 4 ─┼─► Lot 8
+Lot 2 (Théo) ───┤          │
+                ├─► Lot 5 ─┤
+                └─► Lot 6 ─► Lot 7
+```
+
+---
+
+## 6. Comment les agents travaillent
+
+Un agent chef, qui découpe, lance, vérifie et rend compte. Les lots 0 et 1 sont faits d'un seul tenant (tout
+repose dessus). Ensuite, les lots 3, 4, 5 et 6 peuvent avancer en même temps, chacun sur sa branche, avec un
+agent par lot. Le chef relit chaque lot, le teste sur une copie des vraies données, et donne un seul compte rendu.
+Aucun agent n'écrit en production ni vers un canal sans l'accord de Théo.
+
+---
+
+## 7. Noté pour plus tard (pas maintenant)
+
+- règles de colis et d'emballage (carton simple, double carton, sachet pour le textile, plusieurs paires dans un
+  colis, cartons Galaxus par centre) ;
+- envois Decathlon à l'étranger (douane, transporteurs) ;
+- commandes d'autres fournisseurs que StockX dans le même carnet ;
+- photo de la paire à la réception (preuve en cas de litige client).
+
+---
+
+## 8. Décisions à prendre
+
+1. Feu vert pour les lots 0 et 1 ?
+2. Mise en service de l'entrepôt en production (lot 2) : quand ?
+3. Les vagues du tableau 3.3 et leurs heures de coupure : à confirmer ou corriger.
+4. Les 2–3 informations de l'ancien tableau de bord à garder.
