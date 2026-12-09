@@ -112,14 +112,17 @@ chaque paire ouverte qui a besoin de quelqu'un, avec la raison en mots et le der
 | Trop ancienne | ouverte depuis 21 jours (hors paires déjà ici) |
 
 Gestes : **Relancer l'achat**, **Mettre en attente**, **Accepter un prix** (les actions existantes de l'acheteur,
-`POST /api/ops/tasks/action`) ; **Où acheter ailleurs** (Google Shopping par SerpAPI, code-barres puis nom : des
-propositions, une recherche par heure et par article, rien n'est acheté) ; **Saisir l'achat** (fournisseur,
+`POST /api/ops/tasks/action`) ; **Où acheter ailleurs** (`lib/orderbook/buyElsewhere.ts` : Google donne des boutiques candidates, chaque fiche de
+boutique est ouverte et lue ; une offre n'est « achetable maintenant » que si la boutique publie notre code-barres
+ou notre taille en stock, et le bouton « Ouvrir le panier » ouvre le panier de la boutique avec cette taille ;
+le reste est « vu sur Google, à vérifier » ; rien n'est acheté, une recherche par heure et par taille) ; **Saisir l'achat** (fournisseur,
 référence, numéro de colis, date promise, note → `POST /api/orderbook/supply` : la paire passe `BOUGHT` ou
 `IN_TRANSIT`, source `OPERATOR`, et l'acheteur automatique est mis en attente sur la ligne) ; **Chercher le suivi
 dans les mails** / **Vérifier dans les mails** (`POST /api/orderbook/mail-tracking` : la référence d'achat est
 cherchée dans la boîte mail de commande ; le numéro de colis du transporteur est lu à côté et une date de livraison
-estimée posée ; le dernier mot du fournisseur est lu aussi, « livrée » fait passer la paire `ARRIVED` avec la note
-« à chercher au dépôt, pas scannée » ; source `MAIL`) ; **Annulée sur le portail Galaxus** (paires Galaxus :
+estimée posée, ou la date promise par le fournisseur quand son mail en donne une ; le dernier mot du fournisseur est
+lu aussi, « livrée » fait passer la paire `ARRIVED` avec la note « à chercher au dépôt, pas scannée » ; source
+`MAIL`) ; **Annulée sur le portail Galaxus** (paires Galaxus :
 `POST /api/orderbook/close-line`, à faire après l'annulation dans le portail fournisseur, voir plus bas).
 
 Règle : un achat saisi par une personne ou trouvé dans les mails (`supplySource`) n'est pas effacé par un canal qui
@@ -148,9 +151,30 @@ posé en masse par `scripts/galaxus-reconcile-positions.ts --close-lines` à par
 | `POST /api/orderbook/mark` | un scan ou une personne pose `PICKED`, `PACKED`, `LABELLED`, `HANDED_OVER`, `CANCELLED` ou `RETURNED` sur une paire (`channel`, `lineRef`, `unitIndex` ou `quantity`, `state`, `source` SCAN/OPERATOR, `note`, `outTracking`) ; l'acteur est le rôle connecté ; le canal ne ramène jamais une paire en arrière |
 | `GET /api/orderbook/todo` | ce qu'il y a à traiter aujourd'hui, avec le mot de l'acheteur automatique et son état |
 | `POST /api/orderbook/supply` | une personne note un achat fait ailleurs (`channel`, `lineRef`, `unitIndex?`, `supplierName`, `supplierRef`, `tracking`, `eta`, `purchasedAt`, `note`, `hold?` {lineKey, channel, orderRef} pour l'acheteur) |
-| `GET /api/orderbook/where-to-buy?gtin=&q=` | les boutiques qui vendent l'article (Google Shopping par SerpAPI), prix croissants, une recherche par heure |
+| `GET /api/orderbook/where-to-buy?gtin=&q=&size=` | où acheter ailleurs, avec preuve : boutiques candidates par Google (Shopping sur le nom, ses magasins derrière chaque annonce, web sur le code-barres exact, boutiques connues `BUY_ELSEWHERE_SHOPS`), chaque fiche lue (variantes Shopify, données structurées) ; `offers` = même code-barres ou même taille en stock avec le lien du panier, `unverified` = annonces Google non vérifiées ; une recherche par heure et par taille (`lib/orderbook/buyElsewhere.ts`) |
 | `POST /api/orderbook/mail-tracking` | `unitId` : lit les mails du fournisseur sur l'achat (numéro de colis, « livrée » → `ARRIVED`, « annulée » en mot) et l'écrit |
 | `POST /api/orderbook/close-line` | `unitId`, `reason?` : une position Galaxus annulée par une personne dans le portail fournisseur est fermée chez nous (ligne `closedAt`, paires ouvertes `CANCELLED`, commande annulée si plus rien d'ouvert ni d'expédié) ; rien n'est envoyé à Galaxus |
+| `GET /api/sav/tasks?status=open|all&order=` | les tâches du SAV (`?count=1` : le nombre en attente) ; voir « Retours : la tâche du SAV » |
+| `POST /api/sav/tasks/{id}` | `action` done / dismiss / reopen, `decision` (obligatoire pour done) : la personne du SAV écrit sa décision |
+
+## Retours : la tâche du SAV
+
+Deux chemins ouvrent la même tâche (`SavTask`, genre `RETURN_DECISION`, `lib/sav/tasks.ts`), une par paire,
+jamais doublée :
+
+- **le scan de retour à l'entrepôt** (page Retours en stock → `POST sales/return` de l'API entrepôt) : la paire
+  rentre comme avant (emplacement, contrôle à faire / contrôlée / quarantaine, sans droit de vente) et la réponse
+  porte `savTask` ; la tâche dit la paire, la commande, où elle est posée, l'état de contrôle, la note, le prix de
+  vente quand les termes de la vente le donnent ;
+- **« Retournée » dans le carnet** (`POST /api/orderbook/mark`, état `RETURNED`) pour une paire qui n'a pas de fiche en
+  stock (achetée pour la commande, envoyée depuis Expédition) : la tâche dit « pas de fiche en stock, à recevoir à
+  l'entrepôt » ; la réponse porte `savTasks`.
+
+La personne du SAV les voit sur `/sav/taches` (menu SAV, le compteur du menu additionne demandes et tâches), ouvre
+la fiche commande, et ferme la tâche en écrivant sa décision (remboursé combien et comment, échange, refus et
+pourquoi) ou « sans suite ». Rien n'est remboursé depuis la tâche : le remboursement se fait là où il se fait
+aujourd'hui. Le dossier de retour Shopify (`MarketplaceReturn`) et son remboursement proposé restent à part pour
+l'instant (lot 6).
 
 ## Lien avec le module entrepôt
 
@@ -158,6 +182,8 @@ Le module entrepôt ne lit pas ces tables. La source `lib/warehouseShipping/sour
 expédier et le registre ; `lib/warehouseOrders/source.ts` lui dit quelles lignes partent de notre stock (paires
 `IN_STOCK`, `PICKED`, `PACKED`) et ce qu'elles sont devenues : toutes les paires annulées → annulée ; toutes
 parties (`HANDED_OVER`, `CONFIRMED`, `DELIVERED`) ou annulées → expédiée ; une étiquette seule n'est pas un départ.
+Dans l'autre sens, le retour scanné à l'entrepôt ouvre la tâche du SAV (section précédente) ; il n'écrit pas encore
+`RETURNED` dans le carnet (lot 6).
 
 ## Reste (lots suivants)
 
