@@ -594,3 +594,129 @@ describe("convergeVariant — 48h/soldes coupled to liquidation lock", () => {
     expect(result.changes.some((c) => c.includes("reverted to dropship"))).toBe(false);
   });
 });
+
+describe("convergeVariant — fixed-price lane sold out", () => {
+  const releasedLock = () =>
+    (prisma.supplierVariant.update as unknown as ReturnType<typeof vi.fn>).mock.calls.some(
+      (call) => call[0]?.data?.manualLock === false && call[0]?.data?.manualPrice === null
+    );
+  const reLocked = () =>
+    (prisma.supplierVariant.update as unknown as ReturnType<typeof vi.fn>).mock.calls.some(
+      (call) => call[0]?.data?.manualLock === true
+    );
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockedMirror.mockResolvedValue(new Map());
+    // `n` = global physical mirror row count (non-empty); `available` = per-GTIN qty (0).
+    mockedQueryRaw.mockResolvedValue([{ available: 0, n: BigInt(250) }]);
+    mockedRead48h.mockResolvedValue(false);
+    mockedGraphQL.mockResolvedValue({
+      data: {
+        productVariant: { metafield: { value: "true" } },
+        metafieldsSet: { userErrors: [] },
+        productVariantsBulkUpdate: { userErrors: [] },
+      },
+      errors: undefined,
+    });
+    mockedFindVariant.mockResolvedValue({
+      match: variantDetail({ price: 129 }),
+      ambiguous: false,
+      rawMatches: [],
+    });
+    mockedPricing.mockResolvedValue({
+      stockxRaw: 200,
+      cost: 241.3,
+      compareAt: 200,
+      sellPrice: 100,
+      siteSellPrice: 349,
+      source: "stx-db",
+    });
+  });
+
+  it("in-stock:fixed-price lock, shelf empty, no manual units → lock lifted, automatic site price", async () => {
+    mockedStxFindFirst.mockResolvedValue({
+      id: "sv-fixed",
+      supplierVariantId: "stx_fixed",
+      price: 241.3,
+      manualLock: true,
+      manualPrice: 129,
+      manualStock: null,
+      manualNote: "in-stock:fixed-price FOG",
+      lastSyncAt: new Date(),
+    });
+
+    const result = await convergeVariant(GTIN, { afterWebSale: true });
+
+    expect(result.desired).toBe("dropship");
+    expect(releasedLock()).toBe(true);
+    expect(reLocked()).toBe(false);
+    expect(result.changes.some((c) => c.includes("price_locked=false"))).toBe(true);
+    expect(result.changes.some((c) => c.includes("349.00"))).toBe(true);
+  });
+
+  it("empty physical mirror never reads as sold — fixed-price lock kept", async () => {
+    mockedQueryRaw.mockResolvedValue([{ available: 0, n: BigInt(0) }]);
+    mockedStxFindFirst.mockResolvedValue({
+      id: "sv-fixed",
+      supplierVariantId: "stx_fixed",
+      price: 241.3,
+      manualLock: true,
+      manualPrice: 129,
+      manualStock: null,
+      manualNote: "in-stock:fixed-price FOG",
+      lastSyncAt: new Date(),
+    });
+
+    const result = await convergeVariant(GTIN, { afterWebSale: true });
+
+    expect(releasedLock()).toBe(false);
+    expect(result.warnings.some((w) => w.includes("fixed-price lock kept"))).toBe(true);
+  });
+
+  it("manual units still claimed → lock kept (sweep decides with the shelf)", async () => {
+    mockedStxFindFirst.mockResolvedValue({
+      id: "sv-fixed",
+      supplierVariantId: "stx_fixed",
+      price: 241.3,
+      manualLock: true,
+      manualPrice: 129,
+      manualStock: 3,
+      manualNote: "in-stock:fixed-price FOG",
+      lastSyncAt: new Date(),
+    });
+
+    await convergeVariant(GTIN, { afterWebSale: true });
+
+    expect(releasedLock()).toBe(false);
+  });
+
+  it("registry lane (Essentials hoodie) with shelf empty → not re-locked at 129, lock lifted", async () => {
+    mockedStxFindFirst.mockResolvedValue({
+      id: "sv-hoodie",
+      supplierVariantId: "stx_hoodie",
+      price: 89,
+      manualLock: true,
+      manualPrice: 129,
+      manualStock: null,
+      manualNote: "in-stock:fixed-price Essentials",
+      lastSyncAt: new Date(),
+    });
+    mockedFindVariant.mockResolvedValue({
+      match: variantDetail({
+        productTitle: "Fear Of God Essentials Fleece Hoodie (FW24) Black",
+        sku: "192HO246250F-S",
+        price: 129,
+      }),
+      ambiguous: false,
+      rawMatches: [],
+    });
+
+    const result = await convergeVariant(GTIN, { afterWebSale: true });
+
+    expect(result.desired).toBe("dropship");
+    expect(reLocked()).toBe(false);
+    expect(releasedLock()).toBe(true);
+    expect(result.warnings.some((w) => w.includes("fixed price released to dropship"))).toBe(true);
+  });
+});

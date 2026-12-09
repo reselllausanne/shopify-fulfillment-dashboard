@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { resolveManualLockStock } from "@/inventory/manualLockStock";
 import { prisma } from "@/app/lib/prisma";
 import { toCsv } from "@/galaxus/exports/csv";
 import { accumulateBestCandidates, filterExportCandidates } from "@/galaxus/exports/gtinSelection";
@@ -416,11 +417,17 @@ export async function GET(request: Request) {
       ? stockBySupplierVariantId.get(supplierVariantId)
       : undefined;
     const baseStock = Number.parseInt(String(supplierVariant?.stock ?? 0), 10);
+    const lockedStock = resolveManualLockStock({
+      manualLock,
+      manualStock,
+      supplierVariantId,
+      providerKey,
+    });
     const rawStock =
       availableStock !== undefined
         ? availableStock
-        : manualLock && manualStock !== null
-          ? manualStock
+        : lockedStock !== null
+          ? lockedStock
           : baseStock;
     const isStx = supplierVariantId.startsWith("stx_") || providerKey.startsWith("STX_");
     const deliveryType = String(supplierVariant?.deliveryType ?? "");
