@@ -19,7 +19,13 @@ describe("single staff menu", () => {
   });
 
   it("keeps SAV to its own pages", () => {
-    expect(hrefs("sav")).toEqual(["/sav/commande", "/sav/demandes", "/sav/taches", "/sav", "/ops/retours", "/ops/retours/nouveau"]);
+    expect(hrefs("sav")).toEqual(["/sav", "/sav/commande", "/sav/demandes", "/sav/taches", "/sav/assistant", "/ops/retours", "/ops/retours/nouveau"]);
+  });
+
+  it("opens the SAV space on its day screen", () => {
+    expect(navGroupsFor("sav", true)[0]?.sections[0]?.links[0]).toEqual({ label: "Aujourd'hui", href: "/sav" });
+    expect(activeHref("/sav/taches", navGroupsFor("sav", true))).toBe("/sav/taches");
+    expect(activeHref("/sav", navGroupsFor("sav", true))).toBe("/sav");
   });
 
   it("keeps finance and health away from logistics", () => {

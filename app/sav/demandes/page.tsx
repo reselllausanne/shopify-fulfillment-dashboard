@@ -3,57 +3,10 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import type { SavRequestRow } from "@/lib/sav/requests";
-import { Banner, Btn, RequestLine, btnCls, cardCls, fieldCls, savApi } from "../_components/ui";
+import { RequestItem } from "../_components/RequestItem";
+import { Banner, Btn, btnCls, cardCls, savApi } from "../_components/ui";
 
 type Listing = { items: SavRequestRow[]; open: number; role: "admin" | "sav" | "logistics" };
-
-function Row({ item, admin, onChanged, onError }: { item: SavRequestRow; admin: boolean; onChanged: (item: SavRequestRow) => void; onError: (message: string) => void }) {
-  const [answer, setAnswer] = useState("");
-  const [busy, setBusy] = useState<string | null>(null);
-  const act = async (action: "approve" | "refuse" | "withdraw" | "reopen") => {
-    setBusy(action);
-    try {
-      const r = await savApi<{ item: SavRequestRow }>(`/api/sav/requests/${item.id}`, { action, answer: answer.trim() || null });
-      setAnswer("");
-      onChanged(r.item);
-    } catch (err) {
-      onError((err as Error).message);
-    } finally {
-      setBusy(null);
-    }
-  };
-  return (
-    <li className="space-y-2">
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        <Link href={`/sav/commande?q=${encodeURIComponent(item.orderName)}`} className="font-semibold text-slate-900 underline dark:text-slate-100">
-          Commande {item.orderName}
-        </Link>
-      </div>
-      <RequestLine item={item}>
-        {item.status === "OPEN" && admin ? (
-          <>
-            <input value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Réponse (obligatoire pour un refus)" className={`${fieldCls} sm:flex-1`} aria-label={`Réponse pour ${item.orderName}`} />
-            <Btn variant="primary" busy={busy === "approve"} disabled={busy !== null} onClick={() => void act("approve")}>
-              Accorder
-            </Btn>
-            <Btn variant="danger" busy={busy === "refuse"} disabled={busy !== null || answer.trim().length === 0} onClick={() => void act("refuse")}>
-              Refuser
-            </Btn>
-          </>
-        ) : null}
-        {item.status === "OPEN" ? (
-          <Btn busy={busy === "withdraw"} disabled={busy !== null} onClick={() => void act("withdraw")}>
-            Retirer la demande
-          </Btn>
-        ) : (
-          <Btn busy={busy === "reopen"} disabled={busy !== null} onClick={() => void act("reopen")}>
-            Rouvrir
-          </Btn>
-        )}
-      </RequestLine>
-    </li>
-  );
-}
 
 export default function SavRequestsPage() {
   const [data, setData] = useState<Listing | null>(null);
@@ -87,9 +40,14 @@ export default function SavRequestsPage() {
           <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Demandes à Théo</h1>
           <p className="text-sm text-slate-600 dark:text-slate-300">Les questions posées depuis une fiche commande, et leurs réponses.</p>
         </div>
-        <Link href="/sav/commande" className={btnCls()}>
-          Fiche commande
-        </Link>
+        <div className="flex gap-2">
+          <Link href="/sav" className={btnCls()}>
+            Aujourd&apos;hui
+          </Link>
+          <Link href="/sav/commande" className={btnCls()}>
+            Fiche commande
+          </Link>
+        </div>
       </div>
       {error ? <Banner tone="red">{error}</Banner> : null}
       {data === null && !error ? <div className="text-sm text-slate-500">Chargement…</div> : null}
@@ -100,7 +58,7 @@ export default function SavRequestsPage() {
           {open.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucune demande en attente.</p> : null}
           <ul className="space-y-4">
             {open.map((i) => (
-              <Row key={i.id} item={i} admin={admin} onChanged={replace} onError={setError} />
+              <RequestItem key={i.id} item={i} admin={admin} onChanged={replace} onError={setError} />
             ))}
           </ul>
           {!admin && open.length > 0 ? <p className="text-xs text-slate-500 dark:text-slate-400">Théo répond ici ; la réponse s&apos;affiche aussi sur la fiche de la commande.</p> : null}
@@ -115,7 +73,7 @@ export default function SavRequestsPage() {
           </div>
           <ul className="space-y-4">
             {(showAll ? closed : closed.slice(0, 5)).map((i) => (
-              <Row key={i.id} item={i} admin={admin} onChanged={replace} onError={setError} />
+              <RequestItem key={i.id} item={i} admin={admin} onChanged={replace} onError={setError} />
             ))}
           </ul>
         </section>
