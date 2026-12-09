@@ -48,10 +48,9 @@ import {
  *  station  : called by the print agent with the station credential
  */
 
-// The station of a gesture is the one this browser is paired with. Only an administrator may name
-// another station in the request (printing level labels for a desk from the office): a logistics
-// session cannot queue labels on a station it does not hold.
-const stationIdOf = (c: StaffCall): string | null => c.station?.id ?? (c.ctx.role === "admin" ? str(c.body.stationId) : null) ?? null;
+// The station of a gesture is the one this browser is paired with; a request may also name another desk
+// (printing a batch of level labels for a desk from the office). One staff level: logistics too.
+const stationIdOf = (c: StaffCall): string | null => c.station?.id ?? str(c.body.stationId) ?? null;
 
 const labelFile = (payloads: { payload: LabelPayload; widthMm: number; heightMm: number }[], format: string | undefined, name: string) => {
   if (payloads.length === 0) throw invalid("Aucune étiquette à produire.");
@@ -162,7 +161,6 @@ const routes: StaffRoute[] = [
   {
     method: "POST",
     path: "sites",
-    admin: true,
     handler: (c) =>
       locations.createSite(c.db, {
         code: reqStr(c.body.code, "Code du site"),
@@ -172,7 +170,7 @@ const routes: StaffRoute[] = [
         isTest: bool(c.body.isTest),
       }),
   },
-  { method: "POST", path: "sites/:id/status", admin: true, handler: (c) => locations.setSiteStatus(c.db, c.params.id, c.body.status === "RETIRED" ? "RETIRED" : "ACTIVE") },
+  { method: "POST", path: "sites/:id/status", handler: (c) => locations.setSiteStatus(c.db, c.params.id, c.body.status === "RETIRED" ? "RETIRED" : "ACTIVE") },
 
   // ---- locations ----
   {
@@ -221,7 +219,6 @@ const routes: StaffRoute[] = [
   {
     method: "POST",
     path: "locations/generate",
-    admin: true,
     handler: (c) =>
       locations.generateRacks(c.db, {
         siteId: reqStr(c.body.siteId, "Site"),
@@ -240,13 +237,11 @@ const routes: StaffRoute[] = [
   {
     method: "POST",
     path: "locations/retire",
-    admin: true,
     handler: (c) => locations.retireLevels(c.db, { ids: list(c.body.ids) ?? [], reason: reqStr(c.body.reason, "Motif") }, c.ctx),
   },
   {
     method: "POST",
     path: "locations/delete-rack",
-    admin: true,
     handler: (c) =>
       locations.deleteEmptyRack(c.db, {
         siteId: reqStr(c.body.siteId, "Site"),
@@ -258,7 +253,6 @@ const routes: StaffRoute[] = [
   {
     method: "POST",
     path: "locations/level",
-    admin: true,
     handler: (c) =>
       locations.createLevel(c.db, {
         siteId: reqStr(c.body.siteId, "Site"),
@@ -273,7 +267,6 @@ const routes: StaffRoute[] = [
   {
     method: "POST",
     path: "locations/special",
-    admin: true,
     handler: (c) =>
       locations.createSpecialLocation(c.db, {
         siteId: reqStr(c.body.siteId, "Site"),
@@ -286,7 +279,6 @@ const routes: StaffRoute[] = [
   {
     method: "POST",
     path: "locations/capacity",
-    admin: true,
     handler: (c) => locations.setLevelsCapacity(c.db, { ids: list(c.body.ids) ?? [], capacity: c.body.capacity === null ? null : reqInt(c.body.capacity, "Capacité") }),
   },
   {
@@ -298,7 +290,6 @@ const routes: StaffRoute[] = [
   {
     method: "POST",
     path: "locations/reconcile",
-    admin: true,
     // W-50: counters AND putaway tasks / boxes left on a cart (same shape as before, plus `taskIssues`).
     handler: async (c) => {
       const r = await heal.healSite(c.db, { siteId: reqStr(c.body.siteId, "Site"), fix: bool(c.body.fix), propose: false }, c.ctx);
@@ -308,13 +299,11 @@ const routes: StaffRoute[] = [
   {
     method: "POST",
     path: "locations/format",
-    admin: true,
     handler: (c) => locations.setLevelsProfile(c.db, { ids: list(c.body.ids) ?? [], sizeProfile: reqStr(c.body.sizeProfile, "Format") }),
   },
   {
     method: "POST",
     path: "locations/family",
-    admin: true,
     handler: (c) => locations.setLevelsFamily(c.db, { ids: list(c.body.ids) ?? [], productFamily: reqStr(c.body.productFamily, "Type de rack") }),
   },
   {
@@ -347,13 +336,12 @@ const routes: StaffRoute[] = [
   {
     method: "POST",
     path: "box-rules",
-    admin: true,
     handler: (c) => boxRules.createBoxRule(c.db, ruleBody(c)),
   },
-  { method: "POST", path: "box-rules/defaults", admin: true, handler: (c) => boxRules.restoreDefaultBoxRules(c.db) },
-  { method: "POST", path: "box-rules/reapply", admin: true, handler: (c) => boxRules.reapplyBoxRules(c.db, { siteId: reqStr(c.body.siteId, "Site") }) },
-  { method: "PATCH", path: "box-rules/:id", admin: true, handler: (c) => boxRules.updateBoxRule(c.db, c.params.id, ruleBody(c)) },
-  { method: "POST", path: "box-rules/:id/delete", admin: true, handler: (c) => boxRules.deleteBoxRule(c.db, c.params.id) },
+  { method: "POST", path: "box-rules/defaults", handler: (c) => boxRules.restoreDefaultBoxRules(c.db) },
+  { method: "POST", path: "box-rules/reapply", handler: (c) => boxRules.reapplyBoxRules(c.db, { siteId: reqStr(c.body.siteId, "Site") }) },
+  { method: "PATCH", path: "box-rules/:id", handler: (c) => boxRules.updateBoxRule(c.db, c.params.id, ruleBody(c)) },
+  { method: "POST", path: "box-rules/:id/delete", handler: (c) => boxRules.deleteBoxRule(c.db, c.params.id) },
   { method: "GET", path: "putaway/backlog", handler: (c) => boxRules.getPutawayBacklog(c.db, reqStr(c.query.get("siteId"), "Site")) },
   {
     method: "POST",
@@ -370,7 +358,6 @@ const routes: StaffRoute[] = [
   {
     method: "PATCH",
     path: "locations/:id",
-    admin: true,
     handler: (c) =>
       locations.updateLocation(c.db, c.params.id, {
         capacity: c.body.capacity === null ? null : int(c.body.capacity),
@@ -382,7 +369,6 @@ const routes: StaffRoute[] = [
   {
     method: "POST",
     path: "locations/:id/rename",
-    admin: true,
     handler: (c) => locations.renameLocation(c.db, c.params.id, { newCode: reqStr(c.body.newCode, "Nouveau code"), newShortCode: str(c.body.newShortCode) }),
   },
   {
@@ -391,10 +377,7 @@ const routes: StaffRoute[] = [
     operator: true,
     handler: (c) => {
       const status = reqStr(c.body.status, "Statut");
-      // Blocking and unblocking are floor gestures; retiring a level cannot be undone.
-      if (status === "RETIRED" && c.ctx.role !== "admin") {
-        throw new WarehouseError("FORBIDDEN", "Retirer un niveau est définitif : réservé à l'administration. Pour l'instant, bloquez-le.", 403);
-      }
+      // Blocking, unblocking and retiring are floor gestures (one staff level); retiring cannot be undone.
       return locations.setLocationStatus(c.db, c.params.id, { status: status as any, reason: str(c.body.reason) }, c.ctx);
     },
   },
@@ -444,7 +427,6 @@ const routes: StaffRoute[] = [
     // A10: a provisional article (box without usable GTIN) is confirmed once identified for certain.
     method: "POST",
     path: "items/:id/confirm",
-    admin: true,
     handler: (c) =>
       items.confirmItem(
         c.db,
@@ -473,7 +455,6 @@ const routes: StaffRoute[] = [
   {
     method: "POST",
     path: "items/:id/alias",
-    admin: true,
     handler: (c) => items.addItemAlias(c.db, { itemId: c.params.id, namespace: reqStr(c.body.namespace, "Type d'alias"), value: reqStr(c.body.value, "Valeur") }),
   },
 
@@ -877,20 +858,17 @@ const routes: StaffRoute[] = [
   {
     method: "POST",
     path: "stations",
-    admin: true,
     handler: (c) => printing.createStation(c.db, { siteId: reqStr(c.body.siteId, "Site"), code: str(c.body.code), name: reqStr(c.body.name, "Nom du poste") }),
   },
   {
     method: "PATCH",
     path: "stations/:id",
-    admin: true,
     handler: (c) => printing.updateStation(c.db, c.params.id, { name: str(c.body.name), status: str(c.body.status) as any }),
   },
   {
     // A desk and its printer in one gesture (creates both, routes them, optionally pairs this browser).
     method: "POST",
     path: "stations/quick-setup",
-    admin: true,
     handler: (c) => {
       const p = (c.body.printer ?? {}) as Record<string, unknown>;
       return printing.quickSetup(c.db, {
@@ -910,14 +888,13 @@ const routes: StaffRoute[] = [
     },
   },
   { method: "GET", path: "printers/cups-queues", handler: () => printing.listCupsQueueNames() },
-  { method: "POST", path: "stations/:id/delete", admin: true, handler: (c) => printing.removeStation(c.db, c.params.id) },
-  { method: "POST", path: "printers/:id/delete", admin: true, handler: (c) => printing.removePrinter(c.db, c.params.id) },
-  { method: "POST", path: "stations/:id/pair", admin: true, handler: (c) => printing.pairStation(c.db, c.params.id) },
-  { method: "POST", path: "stations/:id/unpair", admin: true, handler: (c) => printing.unpairStation(c.db, c.params.id) },
+  { method: "POST", path: "stations/:id/delete", handler: (c) => printing.removeStation(c.db, c.params.id) },
+  { method: "POST", path: "printers/:id/delete", handler: (c) => printing.removePrinter(c.db, c.params.id) },
+  { method: "POST", path: "stations/:id/pair", handler: (c) => printing.pairStation(c.db, c.params.id) },
+  { method: "POST", path: "stations/:id/unpair", handler: (c) => printing.unpairStation(c.db, c.params.id) },
   {
     method: "POST",
     path: "stations/:id/route",
-    admin: true,
     handler: (c) =>
       printing.setStationRoute(c.db, {
         stationId: c.params.id,
@@ -935,7 +912,6 @@ const routes: StaffRoute[] = [
   {
     method: "POST",
     path: "printers",
-    admin: true,
     handler: (c) =>
       printing.createPrinter(c.db, {
         siteId: reqStr(c.body.siteId, "Site"),
@@ -954,7 +930,6 @@ const routes: StaffRoute[] = [
   {
     method: "PATCH",
     path: "printers/:id",
-    admin: true,
     handler: (c) => {
       const b = c.body;
       const patch: Record<string, unknown> = {};
@@ -972,7 +947,7 @@ const routes: StaffRoute[] = [
       return printing.updatePrinter(c.db, c.params.id, patch as any);
     },
   },
-  { method: "POST", path: "printers/:id/verified", admin: true, handler: (c) => printing.markPrinterVerified(c.db, c.params.id, str(c.body.note) ?? null) },
+  { method: "POST", path: "printers/:id/verified", handler: (c) => printing.markPrinterVerified(c.db, c.params.id, str(c.body.note) ?? null) },
   {
     method: "GET",
     path: "print-jobs",
@@ -1049,7 +1024,6 @@ const routes: StaffRoute[] = [
   {
     method: "POST",
     path: "operators",
-    admin: true,
     handler: async (c) => {
       const op = await operators.createOperator(c.db, { code: str(c.body.code), name: reqStr(c.body.name, "Nom"), pin: str(c.body.pin) ?? null });
       resetOperatorCache();
@@ -1059,7 +1033,6 @@ const routes: StaffRoute[] = [
   {
     method: "PATCH",
     path: "operators/:id",
-    admin: true,
     handler: async (c) => {
       const patch: { name?: string; active?: boolean; pin?: string | null } = {};
       if (c.body.name !== undefined) patch.name = reqStr(c.body.name, "Nom");
@@ -1238,7 +1211,6 @@ const routes: StaffRoute[] = [
   {
     method: "POST",
     path: "partners/:id/agreements",
-    admin: true,
     handler: (c) =>
       pricing.saveAgreement(
         c.db,
@@ -1272,7 +1244,6 @@ const routes: StaffRoute[] = [
   {
     method: "POST",
     path: "prices/unit",
-    admin: true,
     handler: (c) =>
       pricing.setUnitPrice(
         c.db,
@@ -1290,7 +1261,6 @@ const routes: StaffRoute[] = [
   {
     method: "POST",
     path: "prices/stockx-proposal",
-    admin: true,
     handler: (c) =>
       pricing.proposeStockxPrices(
         c.db,
@@ -1312,7 +1282,6 @@ const routes: StaffRoute[] = [
   {
     method: "POST",
     path: "prices/:id/decide",
-    admin: true,
     handler: (c) => pricing.decidePrice(c.db, { priceId: c.params.id, decision: c.body.decision === "REJECT" ? "REJECT" : "VALIDATE", note: str(c.body.note) ?? null }, c.ctx),
   },
   {
@@ -1323,7 +1292,6 @@ const routes: StaffRoute[] = [
   {
     method: "POST",
     path: "requests/:id/answer",
-    admin: true,
     handler: (c) => pricing.answerPartnerRequest(c.db, { id: c.params.id, response: reqStr(c.body.response, "Réponse"), status: c.body.status === "CLOSED" ? "CLOSED" : "ANSWERED" }, c.ctx),
   },
 
@@ -1332,7 +1300,6 @@ const routes: StaffRoute[] = [
   {
     method: "POST",
     path: "transfers",
-    admin: true,
     handler: (c) => transfers.createTransfer(c.db, { fromSiteId: reqStr(c.body.fromSiteId, "Site de départ"), toSiteId: reqStr(c.body.toSiteId, "Site d'arrivée"), note: str(c.body.note) ?? null }),
   },
   { method: "GET", path: "transfers/:id", handler: (c) => transfers.getTransfer(c.db, c.params.id) },
@@ -1366,7 +1333,6 @@ const routes: StaffRoute[] = [
     path: "imports/preview",
     handler: (c) => {
       const kind = reqStr(c.body.kind, "Type d'import") as imports.ImportKind;
-      if (kind === "LOCATIONS" && c.role !== "admin") throw new WarehouseError("FORBIDDEN", "Réservé à l'administration.", 403);
       return imports.previewImport(c.db, { kind, targetId: reqStr(c.body.targetId, "Cible"), filename: str(c.body.filename) ?? "import.csv", csv: String(c.body.csv ?? "") });
     },
   },
@@ -1375,11 +1341,7 @@ const routes: StaffRoute[] = [
     method: "POST",
     path: "imports/:id/apply",
     handler: async (c) => {
-      // Applying a file of addresses creates racks: same right as creating them by hand.
-      const imp = await imports.getImport(c.db, c.params.id);
-      if (imp.kind === "LOCATIONS" && c.ctx.role !== "admin") {
-        throw new WarehouseError("FORBIDDEN", "L'import d'emplacements est réservé à l'administration.", 403);
-      }
+      // Applying a file of addresses creates racks: same right as creating them by hand (staff).
       return imports.applyImport(c.db, { importId: c.params.id, maxRows: int(c.body.maxRows) });
     },
   },
@@ -1387,7 +1349,7 @@ const routes: StaffRoute[] = [
   // ---- label issuance journal ----
   { method: "GET", path: "journal", handler: (c) => journal.getJournalStatus(c.db) },
   { method: "POST", path: "journal/export", handler: (c) => journal.exportLabelJournal(c.db, { limit: int(c.body.limit) }) },
-  { method: "POST", path: "journal/reconcile", admin: true, handler: (c) => journal.reconcileJournalFromSink(c.db, { dryRun: c.body.dryRun === undefined ? true : bool(c.body.dryRun) }) },
+  { method: "POST", path: "journal/reconcile", handler: (c) => journal.reconcileJournalFromSink(c.db, { dryRun: c.body.dryRun === undefined ? true : bool(c.body.dryRun) }) },
 ];
 
 let lastSaleSync: saleLines.SyncResult | null = null;

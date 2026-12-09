@@ -111,7 +111,7 @@ d("pre-flight: 10 real-looking pairs through the staff API", () => {
     await ok("locations/format", { method: "POST", cookie: adminCookie, body: { ids: [l2.id], sizeProfile: "LARGE" } });
     await ok("locations/format", { method: "POST", cookie: adminCookie, body: { ids: [l3.id], sizeProfile: "SMALL" } });
     await ok("locations/format", { method: "POST", cookie: adminCookie, body: { ids: [l4.id], sizeProfile: "OTHER" } });
-    expect((await api("locations/format", { method: "POST", body: { ids: [l1.id], sizeProfile: "LARGE" } })).status).toBe(403); // admin only
+    expect((await api("locations/format", { method: "POST", body: { ids: [l1.id], sizeProfile: "LARGE" } })).status).toBe(200); // a staff gesture, logistics included
 
     const batch = await ok("batches", {
       method: "POST",

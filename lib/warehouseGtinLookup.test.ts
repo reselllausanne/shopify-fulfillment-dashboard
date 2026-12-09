@@ -52,7 +52,7 @@ describe("lookupGtinOnline", () => {
     const gg = vi.fn(async () => ggHit);
     const found = await lookupGtinOnline(GTIN, { ...missOnline, barcodesGg: gg });
     expect(found).toHaveLength(1);
-    expect(found[0]).toMatchObject({ source: "ONLINE", brand: "Jordan", name: "Air Jordan 1 Retro High OG", styleCode: "DZ5485-612", colorway: "Chicago", sizeUs: "9", sizeEu: "42.5", sizeLabel: "US 9", gtin: GTIN });
+    expect(found[0]).toMatchObject({ source: "ONLINE", brand: "Jordan", name: "Air Jordan 1 Retro High OG", styleCode: "DZ5485-612", colorway: "Chicago", sizeUs: "9", sizeEu: "42.5", sizeLabel: "EU 42.5", gtin: GTIN });
     expect(gg).toHaveBeenCalledTimes(1);
   });
 
@@ -185,7 +185,7 @@ describe("lookupGtinOnline", () => {
       brandPage: async () => ({ ok: true, brand: "nike", styleCode: "DZ5485-612", url: "https://www.nike.com/ch/t/x/DZ5485-612", evidence: [] }),
     });
     expect(found).toHaveLength(1);
-    expect(found[0]).toMatchObject({ source: "KICKDB", styleCode: "DZ5485-612", sizeUs: "9", sizeEu: "42.5", sizeLabel: "US 9", gtin: GTIN });
+    expect(found[0]).toMatchObject({ source: "KICKDB", styleCode: "DZ5485-612", sizeUs: "9", sizeEu: "42.5", sizeLabel: "EU 42.5", gtin: GTIN });
   });
 
   it("when Google names the style but KickDB has no barcode match, offers every size of that style", async () => {

@@ -228,9 +228,10 @@ propose ; la page Commandes devient ce qu'il y a à traiter chaque jour.
   sur les paires achetées et dans les tables de rapprochement. **Fait sur la branche** (`lib/orderbook/stockxSync.ts`,
   voir [CARNET.md](CARNET.md)) ; pas encore essayé avec un vrai jeton (seul le VPS en a un valide).
 - **Postes et imprimantes** (demande du 10 décembre au soir, nouvel ordinateur) : l'appairage d'un poste vaut pour
-  un navigateur (ordinateur + adresse), pas pour la connexion ; appairer, créer ou supprimer un poste demande le
-  mot de passe administration. La page le dit désormais (bandeau pour la connexion logistique, « appairé à un
-  autre navigateur »). Voir [CARNET.md](CARNET.md) « Postes et imprimantes ».
+  un navigateur (ordinateur + adresse), pas pour la connexion. Décision de Théo du 10 décembre : plus de
+  « réservé à l'administration » dans l'entrepôt (racks, postes, imprimantes, personnes : gestes du personnel) et
+  plus de mot de passe sur les Macs de l'entrepôt (`LOCAL_OPEN_ACCESS_ROLE`). La taille d'une paire vient du
+  code-barres, jamais d'une conversion (voir [CARNET.md](CARNET.md) « Tailles »).
 - **Remise à niveau Galaxus** (demande du 9 au soir, exports du portail) : Galaxus n'annonce jamais ses annulations,
   notre copie gardait 3114 commandes ouvertes là où Galaxus en a 348. Script de rapprochement
   (`scripts/galaxus-reconcile-positions.ts`, voir [CARNET.md](CARNET.md)) ; colonne `GalaxusOrderLine.closedAt`
@@ -338,6 +339,15 @@ politique commerciale, et l'étiquette un service ; `labelMode: "none"` existe d
 
 La fiche commande du SAV lit l'état réel de chaque paire (arrivée ? partie ? livrée ?) et déclenche retours,
 annulations et gestes depuis le carnet. Réponses aux mails ensuite (outil à confirmer).
+
+**État 2026-12-10 : fait sur la branche** (demande de Théo du 10 au soir : « fais tout »).
+- Écran « SAV aujourd'hui » sur `/sav` (première entrée du menu) : retours à décider, demandes à Théo, livraisons
+  en retard (promesse dépassée, achat pas arrivé après 10 j, rien d'acheté après 3 j), retours ouverts, Gorgias.
+- Connecteur Gorgias (`lib/sav/gorgias.ts`) : lectures dès que `GORGIAS_DOMAIN`, `GORGIAS_USER_EMAIL`,
+  `GORGIAS_API_KEY` sont posés ; écritures (ticket, note interne) refusées sans `SAV_ACTIONS_ENABLED=1` ; « Voir dans
+  Gorgias » sur les tâches dont l'e-mail client est connu. Variables absentes partout aujourd'hui : à poser par Théo.
+- Vérifié sur la copie des données réelles : 402 paires en retard listées, 1 retour ouvert, 0 tâche. Voir
+  [CARNET.md](CARNET.md) « SAV : l'écran Aujourd'hui et Gorgias ».
 
 ### Lot 8 — Retrait des anciens écrans
 

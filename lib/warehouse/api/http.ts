@@ -124,8 +124,6 @@ export type Method = "GET" | "POST" | "PATCH";
 export type StaffRoute = {
   method: Method;
   path: string;
-  /** Admin-only configuration or sensitive correction. */
-  admin?: boolean;
   /** Mutating scan/stock gesture: a named operator is required as soon as operators exist. */
   operator?: boolean;
   /** Called by the print agent with the station credential. */
@@ -212,7 +210,6 @@ export async function handleStaffRequest(
       if (!station) throw new WarehouseError("UNAUTHORIZED", "Poste non appairé ou appairage révoqué.", 401);
     }
     if (!role) throw new WarehouseError("UNAUTHORIZED", "Connexion requise.", 401);
-    if (route.admin && role !== "admin") throw new WarehouseError("FORBIDDEN", "Réservé à l'administration.", 403);
     role = role as StaffRole;
 
     const operatorId = await readOperator(req, db);

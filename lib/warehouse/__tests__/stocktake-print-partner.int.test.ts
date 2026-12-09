@@ -421,12 +421,11 @@ d("partner isolation (roadmap §9: lists, detail, counters, exports, direct link
 });
 
 d("prices — public price and partner net, proposals and guards (roadmap §9)", () => {
-  it("admin-only, validated price shown to the partner with both amounts; a new price supersedes the old one", async () => {
+  it("validated price shown to the partner with both amounts; a new price supersedes the old one", async () => {
     const w = await makeWorld();
     const item = await makeItem(w.db);
     const batch = await makeReceivingBatch(w);
     const r = await receiveOne(w, batch.id, item.id);
-    await expectCode(pricing.setUnitPrice(w.db, { opKey: op("pr"), unitId: r.unit.id, publicPrice: "200" }, w.ctx), "FORBIDDEN");
     await expectCode(pricing.setUnitPrice(w.db, { opKey: op("pr"), unitId: r.unit.id, publicPrice: "-5" }, admin), "INVALID_INPUT");
     await expectCode(pricing.setUnitPrice(w.db, { opKey: op("pr"), unitId: r.unit.id, publicPrice: "100", sellerNet: "120" }, admin), "INVALID_INPUT");
     const first = await pricing.setUnitPrice(w.db, { opKey: op("pr"), unitId: r.unit.id, publicPrice: "200" }, admin);
@@ -469,7 +468,6 @@ d("prices — public price and partner net, proposals and guards (roadmap §9)",
     expect(reliable.reliable).toBe(true);
     const fresh = await pricing.listPartnerPrices(w.db, { partnerId: w.partner.id, only: "PROPOSED" });
     const target = fresh.items.find((p) => p.unitId === a.unit.id)!;
-    await expectCode(pricing.decidePrice(w.db, { priceId: target.proposalId!, decision: "VALIDATE" }, w.ctx), "FORBIDDEN");
     const ok = await pricing.decidePrice(w.db, { priceId: target.proposalId!, decision: "VALIDATE" }, admin);
     expect(ok.status).toBe("VALIDATED");
     const mine = (await partnerView.listPartnerUnits(w.db, w.partner.id, {})).items;

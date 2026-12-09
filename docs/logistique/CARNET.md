@@ -185,6 +185,34 @@ pourquoi) ou « sans suite ». Rien n'est remboursé depuis la tâche : le rembo
 aujourd'hui. Le dossier de retour Shopify (`MarketplaceReturn`) et son remboursement proposé restent à part pour
 l'instant (lot 6).
 
+## SAV : l'écran Aujourd'hui et Gorgias
+
+`/sav` (première entrée du menu SAV) montre la journée du service client en cinq cartes, lues par
+`GET /api/sav/today` (`lib/sav/today.ts`, rechargé toutes les 60 s). Chaque carte se lit seule : une table absente
+ou un service muet se nomme dans un bandeau, le reste s'affiche.
+
+| Carte | Ce qu'elle liste | Règle |
+| --- | --- | --- |
+| Retours à décider | les tâches SAV ouvertes (`SavTask`), avec la ligne de décision de `/sav/taches` (même composant `TaskItem`) | toutes, la plus récente d'abord |
+| Demandes à Théo | les questions ouvertes (`SavRequest`) ; Théo répond ici | toutes, la plus récente d'abord |
+| Livraisons en retard | les paires ouvertes du carnet que le client attend | promesse du fournisseur dépassée (la veille au plus tard) ; achetée (`BOUGHT`, `IN_TRANSIT`) et pas arrivée après **10 jours** depuis l'achat (sinon la commande) ; `ORDERED` sans achat après **3 jours**. Classées par jours de retard, express d'abord à égalité |
+| Retours ouverts | les tâches de retour ouvertes et les paires `RETURNED` du carnet des 90 derniers jours sans tâche décidée | « Décider » saute à la tâche ; une paire retournée sans tâche est dite telle |
+| Gorgias | les tickets ouverts de la boîte du service client, les plus récents d'abord | seulement quand le connecteur est configuré ; sinon « Gorgias non connecté » |
+
+Gorgias (`lib/sav/gorgias.ts`, API REST v2, auth basique e-mail + clé) : variables `GORGIAS_DOMAIN` (le sous-domaine),
+`GORGIAS_USER_EMAIL`, `GORGIAS_API_KEY`. Lectures : tickets ouverts, tickets d'un client par e-mail, un ticket.
+Écritures (`createTicket`, `addInternalNote`) : refusées (« actions SAV désactivées ») tant que `SAV_ACTIONS_ENABLED=1`
+n'est pas posé en plus, comme toute action SAV. Aucun appel ne lève d'exception vers un écran : la réponse est
+`{ ok: false, error }` (8 s au plus). Sur une tâche, le bouton « Voir dans Gorgias » apparaît quand l'e-mail du
+client est dans nos tables de commande (`OrderMatch` pour Shopify, `GalaxusOrder`, `DecathlonOrder`) et qu'un ticket
+existe pour lui (`lib/sav/gorgiasLinks.ts`, dix recherches au plus par appel) ; sans e-mail connu, pas de lien, jamais
+de devinette.
+
+Routes : `GET /api/sav/today` ; `GET /api/sav/gorgias/tickets?email=` (sans e-mail : les tickets ouverts) ;
+`POST /api/sav/gorgias/note` (`ticketId`, `text`, 403 tant que les écritures sont coupées) ; `GET /api/sav/tasks`
+renvoie en plus `gorgias` (tâche → lien du ticket). L'assistant (questions en langage libre) a déménagé sur
+`/sav/assistant`.
+
 ## Lien avec le module entrepôt
 
 Le module entrepôt ne lit pas ces tables. La source `lib/warehouseShipping/source.ts` lui donne les lignes à
@@ -197,16 +225,17 @@ Dans l'autre sens, le retour scanné à l'entrepôt ouvre la tâche du SAV (sect
 ## Postes et imprimantes (appairage)
 
 - Un poste = un navigateur appairé, sur un ordinateur et une adresse (`host:port`). Le secret d'appairage vit dans le `localStorage` de ce navigateur ; le serveur n'en garde que le hachage (`WarehouseStation.tokenHash`). Il ne suit ni la connexion (mot de passe), ni un autre ordinateur, ni un autre port du même serveur.
-- Appairer, créer, supprimer un poste : connexion **administration** seulement. Avec le mot de passe logistique la page montre les postes sans boutons (un bandeau le dit et renvoie vers la connexion).
+- Appairer, créer, supprimer un poste, créer des racks, régler les imprimantes et les personnes : gestes du personnel (logistique compris) depuis le 2026-12-10. Plus rien n'est « réservé à l'administration » dans l'entrepôt.
 - Deux apps sur le même hôte (ex. `:3113` et `:3210`) partagent le cookie `auth_token` (un cookie ignore le port) : elles doivent signer avec le **même `JWT_SECRET`** (c'est le cas de `scripts/warehouse/live-server.sh` et du script de l'app partagée), sinon se connecter sur l'une déconnecte l'autre. Un vieux cookie d'une autre app locale est refusé une fois : se reconnecter suffit.
+- Sur les Macs de l'entrepôt, plus de mot de passe du tout : `LOCAL_OPEN_ACCESS_ROLE=admin` (`app/lib/openAccess.ts`), honoré seulement quand la base est locale ; jamais sur le VPS.
 - Imprimante : `CUPS_LOCAL` = file CUPS du Mac qui fait tourner le serveur (USB sur ce Mac, ou imprimante partagée par un autre ordinateur et ajoutée ici) ; `QZ_TRAY` = imprimante vue par l'ordinateur du poste (QZ Tray installé là, sans certificat il demande une autorisation à mémoriser).
 
 ## Tailles (scan d'un code inconnu)
 
-- Le catalogue (KickDB) donne la taille EU exacte de chaque code-barres. En production l'entrepôt partage cette base et la lit ; une app locale sur sa propre base la lit en lecture seule via `WAREHOUSE_MARKET_DATABASE_URL` (`marketCatalogReader`). Sans elle, l'API en ligne ne donne qu'une taille US et l'EU était **devinée**.
-- Règle de repli corrigée le 2026-12-10 : adidas homme US = UK + 0,5 (US 8 = EU 41 1/3, mesuré sur ~16 000 variantes KickDB), non UK + 1. Nike et Jordan inchangés (confirmés). Yeezy Foam Runner (RNR, RNNR) et Slides ne sont jamais convertis : US 8 y vaut EU 42.
-- Les cartes du catalogue affichent « EU 42 · US M 8 ». L'étiquette de la paire garde la taille de la source (ici US M 8) ; l'EU est stockée à côté.
-- 17 modèles adidas du stock réel (19 paires) avaient été enregistrés avec l'ancienne règle (EU trop petite d'un tiers de taille) : liste à corriger avec Théo, pas modifiée.
+- La taille vient du code-barres, jamais d'une conversion. Le catalogue (KickDB) donne l'EU et l'US exacts de chaque code. L'index par code ne donne parfois qu'un chiffre US (« 8 ») : la liste des variantes du modèle est alors relue pour trouver l'EU de ce code (`tierKickdbGtin`). Sans EU au catalogue, la taille reste telle que la source la donne. La règle de conversion (`sizeEu.ts`) a été supprimée le 2026-12-10 : elle avait donné 40 2/3 à un Foam Runner EU 42.
+- Une app locale sur sa propre base lit le catalogue principal en lecture seule (`WAREHOUSE_MARKET_DATABASE_URL`, `marketCatalogReader`), comme la production qui partage cette base.
+- Partout l'EU passe devant : cartes du catalogue, fiche article, étiquette (`sizeLabel` = « EU 42 », l'US gardé à côté).
+- Stock réel remis d'après le code-barres le 2026-12-10 : 442 fiches sur 485 (copie d'avant dans `~/resell-warehouse-backups/*-sizes/`), 27 fiches sans taille au catalogue laissées telles quelles.
 
 ## Reste (lots suivants)
 

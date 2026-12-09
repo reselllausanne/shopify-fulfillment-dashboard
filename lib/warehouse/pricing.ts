@@ -27,9 +27,10 @@ function money(value: unknown, label: string, opts: { nullable?: boolean } = {})
   return round2(n);
 }
 
+/** Agreements and prices are staff gestures (one staff level since 2026-12-10); a partner session never reaches here. */
 function requireAdmin(ctx: ActorContext, what: string): void {
-  if (ctx.role !== "admin" && ctx.role !== "system") {
-    throw new WarehouseError("FORBIDDEN", `${what} : réservé au gestionnaire.`, 403);
+  if (ctx.role !== "admin" && ctx.role !== "logistics" && ctx.role !== "system") {
+    throw new WarehouseError("FORBIDDEN", `${what} : réservé au personnel.`, 403);
   }
 }
 

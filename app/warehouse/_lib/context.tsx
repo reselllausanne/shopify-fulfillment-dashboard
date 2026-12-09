@@ -175,7 +175,8 @@ export function WarehouseProvider({ children }: { children: ReactNode }) {
       error,
       config,
       role: config?.role ?? null,
-      isAdmin: config?.role === "admin",
+      // Logistics configures the warehouse too (racks, desks, printers, people): one staff level, no "admin only".
+      isAdmin: config?.role === "admin" || config?.role === "logistics",
       sites,
       site: sites.find((s) => s.id === siteId) ?? null,
       siteId,

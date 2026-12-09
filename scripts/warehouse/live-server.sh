@@ -15,6 +15,8 @@ export WAREHOUSE_LABEL_JOURNAL_DIR="${WAREHOUSE_LABEL_JOURNAL_DIR:-$HOME/.cache/
 # This server runs on the Mac the label printer is plugged into: it may hand label PDFs to its CUPS queues
 # (printers of adapter CUPS_LOCAL), exactly like the packing-station auto-print. Never set this on a VPS.
 export LOCAL_STATION=1
+# Nobody types a password on the warehouse Macs: every request is staff (app/lib/openAccess.ts, local database only).
+export LOCAL_OPEN_ACCESS_ROLE="${LOCAL_OPEN_ACCESS_ROLE:-admin}"
 export PORT="$PORT"
 export BARCODES_GG_ORIGIN="http://localhost:${PORT}"
 # Market price reference ("Mes prix" screen): the supplier offers (StockX and others) are in the MAIN database, not in

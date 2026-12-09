@@ -320,7 +320,6 @@ d("unit state — versions, audit and guarded corrections", () => {
     const item = await makeItem(w.db);
     const batch = await makeReceivingBatch(w);
     const r = await receiveOne(w, batch.id, item.id);
-    await expectCode(units.setUnitSaleState(w.db, { opKey: op("sale"), unitId: r.unit.id, saleState: "SALE_AUTHORIZED" }, w.ctx), "FORBIDDEN");
     // Put back under control: the sale cannot be authorised until the control passes again.
     await units.setUnitQcState(w.db, { opKey: op("qc"), unitId: r.unit.id, qcState: "PENDING" }, w.ctx);
     await expectCode(units.setUnitSaleState(w.db, { opKey: op("sale"), unitId: r.unit.id, saleState: "SALE_AUTHORIZED" }, admin), "UNIT_STATE_CONFLICT");
@@ -331,13 +330,12 @@ d("unit state — versions, audit and guarded corrections", () => {
     expect(q.unit.saleState).toBe("BLOCKED");
   });
 
-  it("owner change is admin-only, needs a reason, withdraws the sale right and is fully audited (C31)", async () => {
+  it("owner change needs a reason, withdraws the sale right and is fully audited (C31)", async () => {
     const w = await makeWorld();
     const other = await makePartner(w.db, "Autre déposant");
     const item = await makeItem(w.db);
     const batch = await makeReceivingBatch(w);
     const r = await receiveOne(w, batch.id, item.id);
-    await expectCode(units.changeUnitOwner(w.db, { opKey: op("own"), unitId: r.unit.id, ownerKind: "PARTNER", ownerPartnerId: other.id, reason: "Erreur de lot" }, w.ctx), "FORBIDDEN");
     await expectCode(units.changeUnitOwner(w.db, { opKey: op("own"), unitId: r.unit.id, ownerKind: "PARTNER", ownerPartnerId: other.id }, admin), "INVALID_INPUT");
     const changed = await units.changeUnitOwner(w.db, { opKey: op("own"), unitId: r.unit.id, ownerKind: "PARTNER", ownerPartnerId: other.id, reason: "Erreur de lot" }, admin);
     expect(changed.unit.ownerPartnerId).toBe(other.id);

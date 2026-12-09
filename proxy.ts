@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { openAccessRole } from "@/app/lib/openAccess";
 import { jwtVerify } from "jose";
 
 function decodeCallbackPath(raw: string | null): string | null {
@@ -121,6 +122,11 @@ export async function proxy(req: NextRequest) {
       }
       return NextResponse.redirect(dest, 302);
     }
+  }
+
+  // Local Mac of the warehouse: no password at all (see app/lib/openAccess.ts, local database only).
+  if (openAccessRole()) {
+    return NextResponse.next();
   }
 
   // Shopify install often lands on "/" first (App URL). Bounce unauthenticated traffic to /auth.

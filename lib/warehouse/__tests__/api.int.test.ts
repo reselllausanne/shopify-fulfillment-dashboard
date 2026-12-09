@@ -93,8 +93,10 @@ d("staff API — access rules", () => {
     expect(ok.res.headers.get("cache-control")).toBe("no-store");
   });
 
-  it("configuration and sensitive corrections are admin-only", async () => {
-    const denied = [
+  it("configuration is a staff gesture: a logistics session is never refused for being logistics", async () => {
+    // Racks, desks, printers, people: the employee on the floor sets them up (Théo, 2026-12-10). Bad bodies are
+    // still refused for what they are (400 / 404), never with FORBIDDEN.
+    const tried = [
       staff("sites", { method: "POST", cookie: logisticsCookie, body: { code: "ZZ77", name: "x", countryCode: "CH" } }),
       staff("locations/generate", { method: "POST", cookie: logisticsCookie, body: { siteId: w.site.id } }),
       staff("stations", { method: "POST", cookie: logisticsCookie, body: { siteId: w.site.id, name: "x" } }),
@@ -105,9 +107,9 @@ d("staff API — access rules", () => {
       staff("prices/unit", { method: "POST", cookie: logisticsCookie, body: {} }),
       staff("journal/reconcile", { method: "POST", cookie: logisticsCookie, body: {} }),
     ];
-    for (const r of await Promise.all(denied)) {
-      expect(r.status).toBe(403);
-      expect(r.json.error.code).toBe("FORBIDDEN");
+    for (const r of await Promise.all(tried)) {
+      expect(r.status).not.toBe(403);
+      if (!r.json.ok) expect(r.json.error.code).not.toBe("FORBIDDEN");
     }
   });
 
@@ -127,11 +129,9 @@ d("staff API — access rules", () => {
     expect(list.json.data.find((p: any) => p.id === mine.id).depositorCode).toBe(code);
   });
 
-  it("'Tous formats' on levels (bulk, admin only) works over HTTP and the label of the level keeps its address", async () => {
+  it("'Tous formats' on levels (bulk, staff) works over HTTP and the label of the level keeps its address", async () => {
     const ids = w.levels.slice(0, 2).map((l) => l.id);
-    const denied = await staff("locations/format", { method: "POST", cookie: logisticsCookie, body: { ids, sizeProfile: "ANY" } });
-    expect(denied.status).toBe(403);
-    const done = await staff("locations/format", { method: "POST", cookie: adminCookie, body: { ids, sizeProfile: "ANY" } });
+    const done = await staff("locations/format", { method: "POST", cookie: logisticsCookie, body: { ids, sizeProfile: "ANY" } });
     expect(done.status).toBe(200);
     expect(done.json.data.updated).toBe(2);
     const rows = await w.db.$queryRaw<{ sizeProfile: string }[]>`SELECT "sizeProfile" FROM "WarehouseLocation" WHERE "id" = ANY(${ids}::text[])`;
@@ -281,20 +281,17 @@ d("staff API — access rules", () => {
     }
   });
 
-  it("irreversible or structural gestures need the admin role on the server, not only a hidden button", async () => {
+  it("structural gestures (retire a level, apply an address file, name a desk) are staff gestures over HTTP", async () => {
     const world = await makeWorld();
     const level = world.levels[0];
 
     // Blocking is a floor gesture; retiring a level cannot be undone.
     const block = await staff(`locations/${level.id}/status`, { method: "POST", cookie: logisticsCookie, body: { status: "BLOCKED", reason: "Étagère abîmée" } });
     expect(block.status).toBe(200);
-    const retire = await staff(`locations/${level.id}/status`, { method: "POST", cookie: logisticsCookie, body: { status: "RETIRED", reason: "Étagère démontée" } });
-    expect(retire.status).toBe(403);
     expect((await staff(`locations/${level.id}`, { cookie: logisticsCookie })).json.data.location.status).toBe("BLOCKED");
-    const retired = await staff(`locations/${level.id}/status`, { method: "POST", cookie: adminCookie, body: { status: "RETIRED", reason: "Étagère démontée" } });
+    const retired = await staff(`locations/${level.id}/status`, { method: "POST", cookie: logisticsCookie, body: { status: "RETIRED", reason: "Étagère démontée" } });
     expect(retired.status).toBe(200);
 
-    // A file of addresses previewed by an admin cannot be applied by a logistics session.
     const preview = await staff("imports/preview", {
       method: "POST",
       cookie: adminCookie,
@@ -303,21 +300,23 @@ d("staff API — access rules", () => {
     expect(preview.status).toBe(200);
     const importId = preview.json.data.id as string;
     const before = await count(world.db, `"WarehouseLocation" WHERE "siteId" = $1`, world.site.id);
-    const refused = await staff(`imports/${importId}/apply`, { method: "POST", cookie: logisticsCookie, body: {} });
-    expect(refused.status).toBe(403);
-    expect(await count(world.db, `"WarehouseLocation" WHERE "siteId" = $1`, world.site.id)).toBe(before);
-    const applied = await staff(`imports/${importId}/apply`, { method: "POST", cookie: adminCookie, body: {} });
+    // A file of addresses previewed by one staff session is applied by another: one staff level.
+    const applied = await staff(`imports/${importId}/apply`, { method: "POST", cookie: logisticsCookie, body: {} });
     expect(applied.status).toBe(200);
     expect(applied.json.data.appliedRows).toBe(1);
+    expect(await count(world.db, `"WarehouseLocation" WHERE "siteId" = $1`, world.site.id)).toBeGreaterThan(before);
 
-    // C14: a logistics session cannot name a station this browser is not paired with. (The test
-    // world routes no printer for level labels: "NO_ROUTE" means the station was recognised.)
+    // C14: without a paired browser and without naming a desk, labels have no station. Naming a desk or
+    // sending the pairing credential gives one. (The test world routes no printer for level labels:
+    // "NO_ROUTE" means the station was recognised.)
     const target = world.levels[1].id;
     const labels = (cookie: string, body: Record<string, unknown>, headers?: Record<string, string>) =>
       staff("locations/print-labels", { method: "POST", cookie, body: { opKey: op("lbl"), locationIds: [target], ...body }, headers });
+    const nobody = await labels(logisticsCookie, {});
+    expect(nobody.status).toBe(200);
+    expect(nobody.json.data.jobs[0]).toMatchObject({ status: "NOT_QUEUED", reason: "NO_STATION" });
     const named = await labels(logisticsCookie, { stationId: world.station.id });
-    expect(named.status).toBe(200);
-    expect(named.json.data.jobs[0]).toMatchObject({ status: "NOT_QUEUED", reason: "NO_STATION" });
+    expect(named.json.data.jobs[0]).toMatchObject({ status: "NOT_QUEUED", reason: "NO_ROUTE" });
     const { credential } = await printing.pairStation(world.db, world.station.id);
     const paired = await labels(logisticsCookie, {}, { "x-warehouse-station": credential });
     expect(paired.json.data.jobs[0]).toMatchObject({ status: "NOT_QUEUED", reason: "NO_ROUTE" });
@@ -580,11 +579,9 @@ d("staff API — access rules", () => {
     expect(unit.boxProfile).toBe("LARGE");
 
     const confirmBody = { opKey: op("cf"), name: "Modèle confirmé", sizeLabel: "44", note: "Lu sur la languette" };
-    const denied = await staff(`items/${provisional.id}/confirm`, { method: "POST", cookie: logisticsCookie, body: confirmBody });
-    expect(denied.status).toBe(403);
-    const noProof = await staff(`items/${provisional.id}/confirm`, { method: "POST", cookie: adminCookie, body: { opKey: op("cf"), name: "x" } });
+    const noProof = await staff(`items/${provisional.id}/confirm`, { method: "POST", cookie: logisticsCookie, body: { opKey: op("cf"), name: "x" } });
     expect(noProof.status).toBe(400);
-    const confirmed = await staff(`items/${provisional.id}/confirm`, { method: "POST", cookie: adminCookie, body: confirmBody });
+    const confirmed = await staff(`items/${provisional.id}/confirm`, { method: "POST", cookie: logisticsCookie, body: confirmBody });
     expect(confirmed.status).toBe(200);
     expect(confirmed.json.data.item.status).toBe("ACTIVE");
 

@@ -607,17 +607,6 @@ export default function StationsPage() {
         </Notice>
       ) : null}
 
-      {!isAdmin ? (
-        <Notice tone="amber">
-          L'appairage tient au navigateur (cet ordinateur, cette adresse), pas à la connexion. Appairer ce navigateur, créer ou supprimer un poste demande la
-          connexion administration :{" "}
-          <a className="font-semibold underline" href="/login?callbackUrl=%2Fwarehouse%2Fstations">
-            se reconnecter avec le mot de passe administration
-          </a>
-          .
-        </Notice>
-      ) : null}
-
       {/* Stations */}
       <Card
         title="Postes"

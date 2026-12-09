@@ -142,7 +142,7 @@ export type FindBrandPageResult = {
 };
 
 const SKIP_HOST = /(?:^|\.)(google|facebook|instagram|pinterest|youtube|tiktok|duckduckgo|bing|yahoo)\./i;
-const GENERIC_DIRECTORY_TITLE = /\b(?:upc codes?\s*&?\s*barcode|barcode\s*lookup|product\s*scanner|ean\s*search|gtin\s*lookup|find\s+.*\s+upc\s*&\s*barcode)\b/i;
+const GENERIC_DIRECTORY_TITLE = /\b(?:upc codes?\s*&?\s*barcode|upc\s*lookup|ean\s*lookup|barcode\s*lookup|product\s*scanner|ean\s*search|gtin\s*lookup|find\s+.*\s+upc\s*&\s*barcode)\b/i;
 
 const KNOWN_BRANDS: Array<[RegExp, string]> = [
   [/\b(?:air\s+jordan|jordan)\b/i, "Jordan"],

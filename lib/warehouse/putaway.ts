@@ -471,9 +471,6 @@ export async function relocateUnit(
     if ((isStorageKind(fromKind) || input.force || found) && reason.length < 3) {
       throw invalid(found ? "Motif requis : où et comment la paire a été retrouvée." : "Motif requis pour sortir une paire de son niveau ou forcer une position.");
     }
-    if (input.force && ctx.role !== "admin" && ctx.role !== "system") {
-      throw new WarehouseError("FORBIDDEN", "Forcer une position pleine ou bloquée est réservé au gestionnaire.", 403);
-    }
 
     if (!input.force) await assertFamilyFits(tx, loc, unit.itemId);
 

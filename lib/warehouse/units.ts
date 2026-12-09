@@ -1042,9 +1042,6 @@ export async function setUnitSaleState(
   ctx: ActorContext
 ): Promise<OperationResult<{ unit: UnitSummary }>> {
   if (!["STORAGE_ONLY", "SALE_AUTHORIZED", "BLOCKED"].includes(input.saleState)) throw invalid("État de vente invalide.");
-  if (ctx.role !== "admin" && ctx.role !== "system") {
-    throw new WarehouseError("FORBIDDEN", "L'autorisation de vente est réservée au gestionnaire.", 403);
-  }
   return runOperation(db, { opKey: input.opKey, kind: "UNIT_SALE_STATE", request: input, ctx }, async (tx) => {
     const unit = await lockUnitTx(tx, input.unitId);
     assertExpectedVersion(unit, input.expectedVersion);
@@ -1129,9 +1126,6 @@ export async function changeUnitOwner(
   input: GestureBase & { ownerKind: OwnerKind; ownerPartnerId?: string | null },
   ctx: ActorContext
 ): Promise<OperationResult<{ unit: UnitSummary }>> {
-  if (ctx.role !== "admin" && ctx.role !== "system") {
-    throw new WarehouseError("FORBIDDEN", "Le changement de propriétaire est réservé au gestionnaire.", 403);
-  }
   const reason = requireReason(input.reason, "un changement de propriétaire");
   if (input.ownerKind === "PARTNER" && !input.ownerPartnerId) throw invalid("Déposant requis.");
   const ownerPartnerId = input.ownerKind === "PARTNER" ? (input.ownerPartnerId as string) : null;

@@ -7,7 +7,6 @@ import { fetchNikeProduct } from "@/shopify/restock/parseNikeProduct";
 import { findShopifyVariantByGtin } from "@/shopify/restock/shopifyRestockInventory";
 import { resolveGtinFromLocalSources } from "@/shopify/restock/scanRestockOrchestrator";
 import type { CatalogCandidate } from "@/lib/warehouse/types";
-import { euSizeForSneaker } from "@/lib/warehouse/sizeEu";
 import { marketCatalogReader } from "@/lib/warehouseMarketSource";
 
 /**
@@ -30,6 +29,8 @@ import { marketCatalogReader } from "@/lib/warehouseMarketSource";
 /** Per-tier cap. Keep short so SerpAPI (last tier) still runs inside the overall live-lookup budget. */
 const TIER_BUDGET_MS = 3_500;
 const BRAND_PAGE_BUDGET_MS = 12_000;
+/** Barcode index + the style's variant list (two calls). */
+const KICKDB_BUDGET_MS = 9_000;
 const HIT_TTL_MS = 60 * 60_000;
 const MISS_TTL_MS = 60_000;
 const MAX_CACHE = 500;
@@ -163,12 +164,13 @@ function withBudget<T>(work: Promise<T>, ms = TIER_BUDGET_MS): Promise<T> {
   });
 }
 
+// The pair is shelved and sold in EU: when the catalogue gives the EU size of this barcode, that is the label.
 const sizeFields = (sizeUs: string | null, sizeEu: string | null) => ({
-  sizeSystem: sizeUs ? "US" : sizeEu ? "EU" : null,
-  sizeLabel: sizeUs
-    ? (/^US\b/i.test(sizeUs) ? sizeUs : `US ${sizeUs}`)
-    : sizeEu
-      ? (/^EU\b/i.test(sizeEu) ? sizeEu : `EU ${sizeEu}`)
+  sizeSystem: sizeEu ? "EU" : sizeUs ? "US" : null,
+  sizeLabel: sizeEu
+    ? (/^EU\b/i.test(sizeEu) ? sizeEu : `EU ${sizeEu}`)
+    : sizeUs
+      ? (/^US\b/i.test(sizeUs) ? sizeUs : `US ${sizeUs}`)
       : null,
   sizeEu,
   sizeUs,
@@ -402,7 +404,22 @@ async function tierKickdbGtin(gtin: string, d: LiveDeps): Promise<CatalogCandida
   for (const code of codes) {
     const rows = await d.kickdbByGtin(code);
     const hits = rows.map((row) => candidateFromUnified(gtin, row)).filter((c): c is CatalogCandidate => c !== null);
-    if (hits.length) return hits;
+    if (!hits.length) continue;
+    // The barcode index gives one size as the seller wrote it ("8", a US number). The style's variant list
+    // carries the exact EU and US size of THIS barcode: read it rather than convert anything.
+    if (hits.some((h) => !h.sizeEu)) {
+      const sku = hits.find((h) => h.styleCode)?.styleCode;
+      if (sku) {
+        try {
+          const res = await d.kickdbSearch(sku, { includeVariants: true });
+          const exact = candidatesFromKickdbProducts(gtin, (res?.data ?? []).slice(0, 8));
+          if (exact.length) return exact;
+        } catch {
+          // The index answer stands (size as given, never converted).
+        }
+      }
+    }
+    return hits;
   }
   return [];
 }
@@ -472,14 +489,6 @@ async function tierBrandPage(gtin: string, d: LiveDeps): Promise<CatalogCandidat
   ];
 }
 
-/** Sizes are stored in EU whenever the conversion is certain; otherwise the source size stays (US/UK). */
-export function withEuSize(c: CatalogCandidate): CatalogCandidate {
-  if (c.sizeEu) return c;
-  const eu = euSizeForSneaker({ brand: c.brand, name: c.name, sizeLabel: c.sizeLabel });
-  if (!eu) return c;
-  return { ...c, sizeSystem: "EU", sizeLabel: eu.sizeLabel, sizeEu: eu.sizeEu };
-}
-
 /**
  * Tiers in order; the first one that identifies the variant wins. Exported for tests (injectable deps).
  * Throws when no online tier could answer at all (no key, no network): the caller reports "lookup failed",
@@ -491,7 +500,7 @@ export async function lookupGtinOnline(gtin: string, deps: Partial<LiveDeps> = {
   // Order = cheap / exact first. SerpAPI once near the end. No KickDB-raw-by-digits (never hits, burns quota).
   const tiers: [string, (g: string, deps: LiveDeps) => Promise<CatalogCandidate[]>, boolean, number][] = [
     ["local", tierLocal, false, TIER_BUDGET_MS],
-    ["kickdb-gtin", tierKickdbGtin, true, TIER_BUDGET_MS],
+    ["kickdb-gtin", tierKickdbGtin, true, KICKDB_BUDGET_MS],
     ["open-food-facts", tierOpenFoodFacts, true, TIER_BUDGET_MS],
     ["shop", tierShop, true, TIER_BUDGET_MS],
     ["brand-page", tierBrandPage, true, BRAND_PAGE_BUDGET_MS],
@@ -501,7 +510,7 @@ export async function lookupGtinOnline(gtin: string, deps: Partial<LiveDeps> = {
     try {
       const found = await withBudget(tier(gtin, d), budget);
       if (online) onlineAnswered++;
-      if (found.length) return found.map(withEuSize);
+      if (found.length) return found;
     } catch (error) {
       // One tier failing (missing key, rate limit, timeout) never blocks the next one.
       console.warn("[WAREHOUSE][GTIN-LOOKUP] tier failed", { tier: label, error: error instanceof Error ? error.message : String(error) });
