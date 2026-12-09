@@ -185,6 +185,9 @@ Chaque lot a sa branche et sa demande de fusion. Rien ne passe en production san
 
 *Fini quand* : la liste « bloquées » est lue chaque matin et les colis entrants réapparaissent.
 
+**État 2026-12-09 : fait sur la branche** (`81e40682`, liste « bloquées » livrée avec le lot 1). Reste la migration
+en production (index) et le déploiement du worker.
+
 ### Lot 1 — Le carnet de commandes (fondation)
 
 - une table « paire à envoyer » avec son état et son historique, remplie par les trois canaux ;
@@ -195,6 +198,10 @@ Chaque lot a sa branche et sa demande de fusion. Rien ne passe en production san
 
 *Fini quand* : chaque paire ouverte a un état et une date de dernier mouvement, et le scan répond en moins d'une
 seconde. Tout le reste dépend de ce lot.
+
+**État 2026-12-09 : fait sur la branche** (`5b17416d`, voir [CARNET.md](CARNET.md)). Vérifié sur la copie des
+données réelles : 1007 paires ouvertes, 119 bloquées, scan en moins d'une seconde. Reste la migration en production
+(trois tables neuves, rien d'autre touché) ; les anciens écrans continuent de lire leurs tables.
 
 ### Lot 2 — Mise en service de l'entrepôt
 
