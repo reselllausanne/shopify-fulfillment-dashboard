@@ -203,6 +203,24 @@ seconde. Tout le reste dépend de ce lot.
 données réelles : 1007 paires ouvertes, 119 bloquées, scan en moins d'une seconde. Reste la migration en production
 (trois tables neuves, rien d'autre touché) ; les anciens écrans continuent de lire leurs tables.
 
+### Lot 1 bis — Demandes de Théo du 9 décembre (soir)
+
+« La page Expédition doit tout faire » : plus deux pages pour l'étiquette et l'expédition ; recherche large qui
+propose ; la page Commandes devient ce qu'il y a à traiter chaque jour.
+
+- **Recherche** dans le champ de scan : commande, numéro du portail Galaxus, client, début du nom, taille, SKU, fin
+  d'un code-barres, achat, colis ; propositions dès deux caractères.
+  **État 2026-12-09 : fait sur la branche** (`043a5bd6`).
+- **Étiquette + expédier depuis Expédition**, par la route du canal de la ligne, impression, carnet, réservation de
+  la paire de rayon ; « Étiquettes colis » quitte le menu, `/scan` reste joignable par le lien « Ancien écran ».
+  **État 2026-12-09 : fait sur la branche** (`043a5bd6`), vérifié sur la copie des données réelles avec les routes
+  canal simulées ; à essayer sur une vraie commande après déploiement (voir [CARNET.md](CARNET.md)).
+- **Commandes = à traiter** : ce que l'acheteur automatique n'a pas réussi (refus, trop cher, pas de vendeur,
+  introuvable sur StockX), à régler vite à la main : propositions d'autres endroits où acheter (SerpAPI, validées
+  par la personne), saisie manuelle de l'achat (fournisseur, référence, suivi, date promise) écrite dans le carnet,
+  et, en option, lecture de la boîte mail de commande pour trouver le numéro de suivi d'un achat et estimer la
+  livraison. **État : en cours.**
+
 ### Lot 2 — Mise en service de l'entrepôt
 
 Les tables de l'entrepôt en production, le transfert du stock étiqueté depuis le Mac, le lien ventes ↔ stock.
@@ -216,7 +234,8 @@ entrée en stock), étagère et fiches des litiges.
 ### Lot 4 — Vagues, emballage, étiquette, départ
 
 Libération par vagues et heures de coupure, poste d'emballage avec impression de l'étiquette colis **dans
-l'entrepôt** (fin de l'aller-retour vers /scan), scan de départ qui déclenche la confirmation au canal.
+l'entrepôt** (l'étiquette se fait déjà depuis Expédition depuis le lot 1 bis ; reste le poste d'emballage par
+vagues), scan de départ qui déclenche la confirmation au canal.
 
 ### Lot 5 — Rapprochement du matin et DELR
 
