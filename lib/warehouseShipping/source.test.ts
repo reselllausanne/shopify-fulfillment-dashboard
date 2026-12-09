@@ -4,12 +4,13 @@ vi.mock("@/app/lib/prisma", () => ({ prisma: {} }));
 vi.mock("@/lib/orderbook/sync", () => ({ syncOrderBook: async () => ({}), getLastSyncReport: () => null, observeAll: async () => ({ observations: [], warnings: [] }) }));
 
 import { NO_SUPPLY, type UnitObservation } from "@/lib/orderbook/types";
-import { linesFromUnits, supplyOf, unitFromObservation, type UnitLike } from "./source";
+import { hitsFromUnits, linesFromUnits, supplyOf, unitFromObservation, type UnitLike } from "./source";
 
 const unit = (patch: Partial<UnitLike> = {}): UnitLike => ({
   channel: "GALAXUS_DIRECT",
   orderRef: "G-1",
   orderKey: "g1",
+  channelOrderId: "210000001",
   lineRef: "L1",
   unitIndex: 0,
   productName: "Modèle",
@@ -54,6 +55,19 @@ describe("a book unit on the shipping screen", () => {
       [2, "NOT_BOUGHT"],
     ]);
     expect(lines[1]).toMatchObject({ channel: "DECATHLON", channelLabel: "Decathlon", lineQuantity: 1 });
+  });
+
+  it("groups search results per line, open lines first", () => {
+    const hits = hitsFromUnits([
+      unit({ lineRef: "L9", orderRef: "G-9", state: "CONFIRMED", orderedAt: new Date("2026-12-07T00:00:00Z") }),
+      unit({ unitIndex: 1, state: "CANCELLED" }),
+      unit({ unitIndex: 0, state: "BOUGHT" }),
+    ]);
+    expect(hits.map((h) => [h.orderRef, h.open, h.units.map((u) => u.stateLabel)])).toEqual([
+      ["G-1", 1, ["Achetée", "Annulée"]],
+      ["G-9", 0, ["Expédition confirmée au canal"]],
+    ]);
+    expect(hits[0].channelOrderId).toBe("210000001");
   });
 
   it("shapes a channel reading like a book unit when there is no book", () => {

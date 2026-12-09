@@ -2,11 +2,13 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ShippingBoard, ShippingRow, ShippingScan, ShippingStep } from "@/lib/warehouse/shipping";
+import type { SearchHit, ShippingBoard, ShippingRow, ShippingScan, ShippingStep } from "@/lib/warehouse/shipping";
 import { errorMessage, newOpKey, whGesture, whGet, whPost } from "../_lib/api";
 import { fmtDateTime, type Tone } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
-import { Btn, Card, Chip, EmptyState, ErrorNote, Loading, Notice, PageHeader, Tabs, Td, Th, Thumb, Toggle, inputCls, rowCls, tableCls, theadCls } from "../_components/ui";
+import { Btn, Card, Chip, EmptyState, ErrorNote, Loading, Modal, Notice, PageHeader, Tabs, Td, Th, Thumb, Toggle, inputCls, rowCls, tableCls, theadCls } from "../_components/ui";
+import type { PresentOutcome } from "@/app/lib/labelPresent";
+import { markLabelled, shipRow } from "./ship";
 
 const STEP: Record<ShippingStep, { tab: string; label: string; tone: Tone; help: string }> = {
   PICK: { tab: "À prendre en rayon", label: "En rayon", tone: "green", help: "Une paire étiquetée est sur les étagères : la prendre, la scanner, imprimer l'étiquette du colis." },
@@ -64,13 +66,16 @@ type HistoryUnit = {
 
 const SOURCE: Record<string, string> = { CHANNEL: "canal", SCAN: "scan", OPERATOR: "opérateur", SYSTEM: "système" };
 
+/** What names a line on the screen, whatever list it comes from. */
+type LineHead = { channel: string; channelLabel: string; lineRef: string; orderRef: string; channelOrderId?: string | null; productName: string; sizeLabel: string | null };
+
 /** Everything that happened to the units of one line, oldest first. */
-function History({ row, units, onClose }: { row: ShippingRow; units: HistoryUnit[]; onClose: () => void }) {
+function History({ row, units, onClose }: { row: LineHead; units: HistoryUnit[]; onClose: () => void }) {
   return (
     <Card
       className="mb-4"
       title={`Historique · ${row.orderRef} · ${row.productName}`}
-      subtitle={[row.sizeLabel, row.channelLabel].filter(Boolean).join(" · ")}
+      subtitle={[row.sizeLabel, row.channelLabel, row.channelOrderId && row.channelOrderId !== row.orderRef ? `n° ${row.channelOrderId}` : null].filter(Boolean).join(" · ")}
       actions={
         <Btn size="sm" onClick={onClose}>
           Fermer
@@ -109,13 +114,39 @@ function History({ row, units, onClose }: { row: ShippingRow; units: HistoryUnit
   );
 }
 
-/** Where the parcel label of a row is made, with the code that finds it there. */
-function labelHref(r: ShippingRow): string | null {
-  if (r.step === "TO_BUY" || r.step === "SUPPLIER_CANCELLED") return null;
+/** The former screen of this channel, with the code that finds the row there: the way out when the gesture here fails. */
+function oldScreenHref(r: ShippingRow): string | null {
   if (r.labelScreen !== "/scan") return r.labelScreen;
   const code = r.step === "PICK" || r.step === "OTHER_STOCK" ? r.gtin : (r.tracking ?? r.gtin);
-  return code ? `/scan?code=${encodeURIComponent(code)}` : null;
+  return code ? `/scan?code=${encodeURIComponent(code)}` : "/scan";
 }
+
+/** The pair can be put in a parcel now, or the person says it is here. */
+const canShip = (r: ShippingRow) => r.step === "PICK" || r.step === "ARRIVED" || r.step === "OTHER_STOCK" || r.step === "ON_THE_WAY";
+
+/** What the gesture does on this channel, in the words of the person who clicks. */
+function shipPromise(r: ShippingRow): string {
+  switch (r.channel) {
+    case "SHOPIFY":
+      return "Étiquette Poste créée et imprimée, expédition enregistrée sur Shopify, client prévenu par e-mail.";
+    case "GALAXUS_DIRECT":
+      return "Étiquette Poste créée et imprimée, avis d'expédition envoyé à Galaxus. Si un bon de livraison papier est exigé, il s'ouvre pour le mettre dans le colis.";
+    case "GALAXUS_WAREHOUSE":
+      return `Toute la ligne part en un colis${r.unitCount > 1 ? ` (${r.unitCount} unités)` : ""} : étiquette Poste créée et imprimée, avis d'expédition envoyé à Galaxus.`;
+    case "DECATHLON":
+      return "Expédition enregistrée sur Decathlon, étiquette Poste créée et imprimée, bon de livraison ouvert pour le mettre dans le colis.";
+    default:
+      return "Étiquette créée et expédition enregistrée sur le canal.";
+  }
+}
+
+const PRINTED: Record<PresentOutcome["how"], string> = {
+  cups: "Étiquette imprimée.",
+  qz: "Étiquette imprimée sur la station.",
+  browser: "Boîte d'impression ouverte.",
+  preview: "Aperçu de l'étiquette ouvert.",
+  none: "Étiquette non imprimée.",
+};
 
 function Where({ r }: { r: ShippingRow }) {
   return (
@@ -152,10 +183,11 @@ type RowActions = {
   reserve: (r: ShippingRow, unitId: string) => void;
   release: (r: ShippingRow) => void;
   history: (r: ShippingRow) => void;
+  /** Label plus the channel's shipping record, from here; the pair in hand, when known, leaves the stock with it. */
+  ship: (r: ShippingRow, unitId: string | null) => void;
 };
 
 function Actions({ r, a }: { r: ShippingRow; a: RowActions }) {
-  const href = labelHref(r);
   const unitId = a.scannedUnitId ?? r.pair?.unitId ?? null;
   return (
     <div className="flex flex-wrap items-center justify-end gap-2">
@@ -165,14 +197,14 @@ function Actions({ r, a }: { r: ShippingRow; a: RowActions }) {
         </Btn>
       ) : null}
       {a.reservationsEnabled && !r.pair?.allocationId && unitId && (r.step === "PICK" || (a.scannedUnitId && r.step !== "ARRIVED")) ? (
-        <Btn size="sm" variant={a.scannedUnitId ? "primary" : "secondary"} onClick={() => a.reserve(r, unitId)} busy={a.busy === r.key}>
-          {a.scannedUnitId ? "Cette paire part pour cette commande" : "Réserver"}
+        <Btn size="sm" onClick={() => a.reserve(r, unitId)} busy={a.busy === r.key}>
+          Réserver seulement
         </Btn>
       ) : null}
-      {href ? (
-        <Link className="whitespace-nowrap text-sm font-semibold underline" href={href}>
-          {r.labelScreen === "/scan" ? "Étiquette colis →" : "Préparer l'envoi →"}
-        </Link>
+      {canShip(r) ? (
+        <Btn size="sm" variant={r.step === "ON_THE_WAY" ? "secondary" : "primary"} onClick={() => a.ship(r, unitId)} busy={a.busy === r.key} title={shipPromise(r)}>
+          {r.step === "ON_THE_WAY" ? "Le colis est là : étiquette + expédier" : "Étiquette + expédier"}
+        </Btn>
       ) : r.step === "TO_BUY" || r.step === "SUPPLIER_CANCELLED" ? (
         <Link className="whitespace-nowrap text-sm font-semibold underline" href="/ops/a-traiter">
           Voir à traiter →
@@ -216,7 +248,9 @@ function Rows({ rows, actions }: { rows: ShippingRow[]; actions: RowActions }) {
                   <Chip tone="slate">{r.channelLabel}</Chip>
                   {r.express ? <Chip tone="blue">Express</Chip> : null}
                 </div>
-                <div className="text-xs text-slate-500 dark:text-slate-400">{[r.customerName, r.countryCode, age(r.ageDays)].filter(Boolean).join(" · ")}</div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  {[r.channelOrderId && r.channelOrderId !== r.orderRef ? `n° ${r.channelOrderId}` : null, r.customerName, r.countryCode, age(r.ageDays)].filter(Boolean).join(" · ")}
+                </div>
               </Td>
               <Td>
                 <Where r={r} />
@@ -250,9 +284,29 @@ export default function ShippingPage() {
   const [blockedOnly, setBlockedOnly] = useState(false);
   const [search, setSearch] = useState("");
   const [shown, setShown] = useState(PAGE);
-  const [history, setHistory] = useState<{ row: ShippingRow; units: HistoryUnit[] } | null>(null);
+  const [history, setHistory] = useState<{ row: LineHead; units: HistoryUnit[] } | null>(null);
   const [rereading, setRereading] = useState(false);
+  const [suggestions, setSuggestions] = useState<SearchHit[]>([]);
+  // The row about to leave, waiting for the person's yes; the pair in hand leaves the stock with it unless unticked.
+  const [leaving, setLeaving] = useState<{ row: ShippingRow; unitId: string | null } | null>(null);
+  const [takePair, setTakePair] = useState(true);
+  const [leavingBusy, setLeavingBusy] = useState(false);
   const d = board.data?.available ? board.data : null;
+
+  // While a person types (not a scanner: a scanner ends with Enter at once), the book proposes what matches.
+  useEffect(() => {
+    const q = code.trim();
+    if (q.length < 2) {
+      setSuggestions([]);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      whGet<{ hits: SearchHit[] }>("shipping/search", { q })
+        .then((r) => setSuggestions(r.hits))
+        .catch(() => setSuggestions([]));
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [code]);
 
   // A reserved pair leaves the stock once its channel says the parcel left: asked while this screen is open.
   const linked = Boolean(d?.reservationsEnabled);
@@ -316,8 +370,8 @@ export default function ShippingPage() {
     }
   };
 
-  const openHistory = async (r: ShippingRow) => {
-    setBusy(r.key);
+  const openHistory = async (r: LineHead, busyKey: string | null = null) => {
+    setBusy(busyKey);
     setFailure(null);
     try {
       const res = await fetch(`/api/orderbook/history?channel=${encodeURIComponent(r.channel)}&lineRef=${encodeURIComponent(r.lineRef)}`, { cache: "no-store" });
@@ -331,11 +385,56 @@ export default function ShippingPage() {
     }
   };
 
+  // Label, channel record, book, stock: one yes. Each step that fails stops the next and says so.
+  const shipNow = async () => {
+    if (!leaving) return;
+    const { row, unitId } = leaving;
+    const reserve = Boolean(takePair && unitId && d?.reservationsEnabled && !row.pair?.allocationId);
+    setLeavingBusy(true);
+    setFailure(null);
+    setDone(null);
+    try {
+      if (reserve) {
+        try {
+          await whGesture("shipping/reserve", { opKey: newOpKey("sh"), unitId, channel: row.channel, lineRef: row.lineRef });
+        } catch (err) {
+          setFailure(`Paire non réservée, rien d'autre n'a été fait : ${errorMessage(err)}`);
+          return;
+        }
+      }
+      const result = await shipRow(row);
+      const head = `${row.orderRef} · ${row.productName}${row.sizeLabel ? ` ${row.sizeLabel}` : ""}`;
+      if (!result.ok) {
+        const old = oldScreenHref(row);
+        setFailure(`${head} : ${result.message}${reserve ? " La paire reste réservée pour cette commande." : ""}${old && result.status !== "ALREADY_FULFILLED" ? ` Ancien écran : ${old}` : ""}`);
+        if (result.alreadyDone) await markLabelled(row, result).catch(() => null);
+        setLeaving(null);
+        await board.reload();
+        return;
+      }
+      const book = await markLabelled(row, result);
+      const print = result.print ? `${PRINTED[result.print.how]}${result.print.note ? ` ${result.print.note}` : ""}` : "";
+      setDone([`${head} : ${result.message}`, print, book.ok ? null : `Le carnet n'a pas noté le départ (${book.error}) : il le verra à la prochaine lecture du canal.`].filter(Boolean).join(" "));
+      setLeaving(null);
+      setScan(null);
+      await board.reload();
+    } catch (err) {
+      setFailure(errorMessage(err));
+    } finally {
+      setLeavingBusy(false);
+      input.current?.focus();
+    }
+  };
+
   const actions: RowActions = {
     reservationsEnabled: Boolean(d?.reservationsEnabled),
     busy,
     scannedUnitId: null,
-    history: (r) => void openHistory(r),
+    history: (r) => void openHistory(r, r.key),
+    ship: (r, unitId) => {
+      setTakePair(true);
+      setLeaving({ row: r, unitId });
+    },
     reserve: (r, unitId) =>
       void gesture(r.key, `Paire réservée pour la commande ${r.orderRef}. Elle sortira du stock dès que le colis sera enregistré expédié.`, () =>
         whGesture("shipping/reserve", { opKey: newOpKey("sh"), unitId, channel: r.channel, lineRef: r.lineRef })
@@ -355,7 +454,7 @@ export default function ShippingPage() {
         (!country || r.countryCode?.toUpperCase() === country) &&
         (!expressOnly || r.express) &&
         (!blockedOnly || r.blocked) &&
-        (!q || [r.orderRef, r.productName, r.sizeLabel, r.gtin, r.sku, r.customerName, r.tracking, r.supplierRef].some((v) => String(v ?? "").toLowerCase().includes(q)))
+        (!q || [r.orderRef, r.channelOrderId, r.productName, r.sizeLabel, r.gtin, r.sku, r.customerName, r.tracking, r.supplierRef].some((v) => String(v ?? "").toLowerCase().includes(q)))
     );
   }, [d, channel, country, expressOnly, blockedOnly, search]);
 
@@ -367,14 +466,35 @@ export default function ShippingPage() {
   const current: ShippingStep = tab ?? ORDER.find((s) => counts[s] > 0) ?? "PICK";
   const rows = filtered.filter((r) => r.step === current);
 
+  // A proposal taken: an open line is shown in the list, a closed one tells its story.
+  const pick = (h: SearchHit) => {
+    setSuggestions([]);
+    setCode("");
+    setScan(null);
+    if (h.open) {
+      setSearch(h.orderRef);
+      setChannel("");
+      setCountry("");
+      setExpressOnly(false);
+      setBlockedOnly(false);
+      setTab(null);
+      setShown(PAGE);
+      setHistory(null);
+    } else {
+      void openHistory(h);
+    }
+    input.current?.focus();
+  };
+
   return (
     <div>
       <PageHeader title="Expédition" subtitle="Tout ce qui doit partir : Shopify, Galaxus, Decathlon. Une ligne par paire." />
 
       <form
-        className="mb-4"
+        className="relative mb-4"
         onSubmit={(e) => {
           e.preventDefault();
+          setSuggestions([]);
           if (code.trim() && !scanning) void run(code.trim());
         }}
       >
@@ -382,13 +502,36 @@ export default function ShippingPage() {
           ref={input}
           autoFocus
           className={inputCls + " h-14 text-lg"}
-          placeholder="Scanner une étiquette de paire, un colis reçu ou un code-barres — ou taper un numéro de commande"
+          placeholder="Scanner une étiquette de paire, un colis ou un code-barres — ou chercher : commande, client, modèle, taille, SKU, achat"
           aria-label="Scanner pour expédier"
           value={code}
           onChange={(e) => setCode(e.target.value)}
+          onKeyDown={(e) => e.key === "Escape" && setSuggestions([])}
           autoComplete="off"
           spellCheck={false}
         />
+        {suggestions.length > 0 && code.trim().length >= 2 ? (
+          <ul
+            role="listbox"
+            aria-label="Propositions"
+            className="absolute z-20 mt-1 max-h-[28rem] w-full overflow-auto rounded-lg border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-900"
+          >
+            {suggestions.slice(0, 12).map((h) => (
+              <li key={`${h.channel}:${h.lineRef}`} role="option" aria-selected={false}>
+                <button type="button" className="flex w-full items-start justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-slate-50 dark:hover:bg-slate-800" onClick={() => pick(h)}>
+                  <span className="min-w-0">
+                    <span className="font-semibold tabular-nums">{h.orderRef}</span>
+                    {h.channelOrderId && h.channelOrderId !== h.orderRef ? <span className="text-xs text-slate-400"> · n° {h.channelOrderId}</span> : null}
+                    <span className="text-slate-500 dark:text-slate-400"> · {h.channelLabel}</span>
+                    <span className="block truncate text-slate-700 dark:text-slate-300">{[h.productName, h.sizeLabel, h.sku, h.customerName].filter(Boolean).join(" · ")}</span>
+                  </span>
+                  <span className="shrink-0 pt-0.5">{h.open ? <Chip tone="green">{h.open > 1 ? `${h.open} à expédier` : "à expédier"}</Chip> : <Chip tone="slate">{h.units[0]?.stateLabel ?? "partie"}</Chip>}</span>
+                </button>
+              </li>
+            ))}
+            {suggestions.length > 12 ? <li className="px-3 py-1.5 text-xs text-slate-500">… et {suggestions.length - 12} autres : préciser la recherche.</li> : null}
+          </ul>
+        ) : null}
       </form>
 
       {scanning ? <Loading label="Recherche…" /> : null}
@@ -403,6 +546,53 @@ export default function ShippingPage() {
         </Notice>
       ) : null}
       {history ? <History row={history.row} units={history.units} onClose={() => setHistory(null)} /> : null}
+      {leaving ? (
+        <Modal
+          open
+          title="Étiquette + expédier"
+          onClose={() => (leavingBusy ? null : setLeaving(null))}
+          footer={
+            <>
+              {oldScreenHref(leaving.row) ? (
+                <Link className="mr-auto self-center text-xs text-slate-500 underline" href={oldScreenHref(leaving.row)!}>
+                  Ancien écran →
+                </Link>
+              ) : null}
+              <Btn onClick={() => setLeaving(null)} disabled={leavingBusy}>
+                Annuler
+              </Btn>
+              <Btn variant="primary" onClick={() => void shipNow()} busy={leavingBusy}>
+                Confirmer : étiquette + expédier
+              </Btn>
+            </>
+          }
+        >
+          <div className="space-y-3 text-sm">
+            <div className="flex items-start gap-3">
+              <Thumb src={leaving.row.imageUrl} size={56} />
+              <div>
+                <div className="font-semibold text-slate-900 dark:text-slate-100">{leaving.row.productName}</div>
+                <div className="text-slate-500 dark:text-slate-400">{[leaving.row.sizeLabel, leaving.row.gtin, leaving.row.sku].filter(Boolean).join(" · ")}</div>
+                <div className="mt-1">
+                  <span className="font-semibold tabular-nums">{leaving.row.orderRef}</span> · {leaving.row.channelLabel}
+                  {leaving.row.customerName ? ` · ${leaving.row.customerName}` : ""}
+                  {leaving.row.countryCode ? ` · ${leaving.row.countryCode}` : ""}
+                  {leaving.row.unitCount > 1 && leaving.row.channel !== "GALAXUS_WAREHOUSE" ? ` · unité ${leaving.row.unitNo} sur ${leaving.row.unitCount}` : ""}
+                </div>
+              </div>
+            </div>
+            <p className="text-slate-700 dark:text-slate-300">{shipPromise(leaving.row)}</p>
+            {leaving.row.step === "ON_THE_WAY" ? (
+              <Notice tone="amber">Le carnet attend encore ce colis du fournisseur : confirmer seulement si la paire est bien là.</Notice>
+            ) : null}
+            {leaving.unitId && d?.reservationsEnabled && !leaving.row.pair?.allocationId ? (
+              <Toggle checked={takePair} onChange={setTakePair} label={`La paire ${leaving.row.pair?.shortRef ?? "scannée"} sort du stock avec ce colis`} />
+            ) : leaving.row.pair?.allocationId ? (
+              <p className="text-xs text-slate-500">La paire {leaving.row.pair.shortRef} est réservée pour cette commande : elle sortira du stock au départ.</p>
+            ) : null}
+          </div>
+        </Modal>
+      ) : null}
       {scan ? (
         <Card
           flush

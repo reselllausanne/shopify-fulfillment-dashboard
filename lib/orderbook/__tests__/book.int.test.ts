@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { afterAll, describe, expect, it } from "vitest";
-import { applyObservations, findUnitsByCode, historyOf, listOpenUnits, setUnitState } from "../book";
+import { applyObservations, findUnitsByCode, historyOf, listOpenUnits, searchUnits, setUnitState } from "../book";
 import { NO_SUPPLY, type UnitObservation } from "../types";
 
 /** The book on a real database (throw-away test database only). */
@@ -18,6 +18,7 @@ describe.skipIf(!HAS_DB)("the order book", () => {
     channel: "SHOPIFY",
     orderRef: ref,
     orderKey: `T-${run}-O1`,
+    channelOrderId: `9${run.replace(/\D/g, "")}1`,
     lineRef,
     unitIndex,
     productName: "Modèle",
@@ -64,6 +65,14 @@ describe.skipIf(!HAS_DB)("the order book", () => {
     expect((await findUnitsByCode(db!, `1Z${run}`)).map((h) => [h.kind, h.unit.unitIndex])).toEqual([["TRACKING", 0]]);
     expect((await findUnitsByCode(db!, `03-${run.toLowerCase()}`))).toHaveLength(1);
     expect((await findUnitsByCode(db!, ref.slice(1)))).toHaveLength(2);
+    expect((await findUnitsByCode(db!, `9${run.replace(/\D/g, "")}1`))).toHaveLength(2);
+    // Free search: start of the model name plus the size, the customer, the purchase reference.
+    // Every word must match: a right name with a wrong word finds nothing.
+    expect((await searchUnits(db!, "modèle zzzzqqqq")).length).toBe(0);
+    const byName = await searchUnits(db!, "Modèle EU 42");
+    expect(byName.filter((u) => u.lineRef === lineRef)).toHaveLength(2);
+    expect((await searchUnits(db!, `03-${run}`)).map((u) => u.unitIndex)).toEqual([0]);
+    expect((await searchUnits(db!, "x"))).toEqual([]);
   });
 
   it("never lets the channel undo a scan, writes a repeated warning once, and reopens on the channel's word", async () => {

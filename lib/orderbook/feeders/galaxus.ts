@@ -83,6 +83,8 @@ export function galaxusUnits(
       channel: direct ? ("GALAXUS_DIRECT" as const) : ("GALAXUS_WAREHOUSE" as const),
       orderRef: text(order.orderNumber) ?? order.galaxusOrderId,
       orderKey: order.id,
+      // The supplier portal searches by this one; the customer and the EDI files use the order number.
+      channelOrderId: text(order.orderNumber) && text(order.orderNumber) !== order.galaxusOrderId ? order.galaxusOrderId : null,
       lineRef: line.id,
       productName: line.productName,
       sizeLabel: text(line.size),

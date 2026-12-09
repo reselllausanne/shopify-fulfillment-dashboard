@@ -49,6 +49,8 @@ export type ShippingLineInput = {
   channelLabel: string;
   orderRef: string;
   orderKey: string | null;
+  /** The channel's own order number when it differs from orderRef (what its portal searches by). */
+  channelOrderId?: string | null;
   lineRef: string;
   productName: string;
   sizeLabel: string | null;
@@ -82,13 +84,40 @@ export type CodeHit = {
   open: boolean;
 };
 
+/** One order line found by a free search, with the state of each of its units. */
+export type SearchHit = {
+  channel: string;
+  channelLabel: string;
+  orderRef: string;
+  channelOrderId: string | null;
+  lineRef: string;
+  productName: string;
+  sizeLabel: string | null;
+  gtin: string | null;
+  sku: string | null;
+  customerName: string | null;
+  orderDate: string;
+  units: { unitIndex: number; state: string; stateLabel: string; open: boolean }[];
+  /** Units still to ship. */
+  open: number;
+};
+
 export type ShippingSource = {
   list(opts?: { fresh?: boolean }): Promise<ShippingSnapshot>;
   /** Every written form of a parcel number (carriers print longer codes than they store). */
   trackingKeys(code: string): string[];
   /** What a code names among every unit the source knows, open or not; absent when it keeps no registry. */
   findByCode?(code: string): Promise<CodeHit[]>;
+  /** Free search (order, purchase, parcel, barcode, SKU, start of a name, customer), open or not. */
+  search?(query: string): Promise<SearchHit[]>;
 };
+
+/** Free search for the cases where the order number is unknown; empty when the source keeps no registry. */
+export async function searchShipping(query: string): Promise<{ hits: SearchHit[] }> {
+  const q = String(query ?? "").trim();
+  if (!source?.search || q.length < 2) return { hits: [] };
+  return { hits: await source.search(q) };
+}
 
 let source: ShippingSource | null = null;
 export function setShippingSource(next: ShippingSource | null): void {

@@ -19,7 +19,7 @@ import * as printing from "../printing";
 import * as putaway from "../putaway";
 import * as saleLines from "../saleLines";
 import * as sales from "../sales";
-import { getShippingBoard, reserveForShipping, scanForShipping } from "../shipping";
+import { getShippingBoard, reserveForShipping, scanForShipping, searchShipping } from "../shipping";
 import { getShopStockGaps, toStockScope } from "../shopStock";
 import * as transfers from "../transfers";
 import * as units from "../units";
@@ -140,6 +140,7 @@ const routes: StaffRoute[] = [
   // Read only: sellable pairs on the shelves against the physical stock the shop shows (lib/warehouse/shopStock.ts).
   { method: "GET", path: "shipping/board", handler: (c) => getShippingBoard(c.db, { fresh: c.query.get("fresh") === "1" }) },
   { method: "GET", path: "shipping/scan", handler: (c) => scanForShipping(c.db, c.query.get("code") ?? "") },
+  { method: "GET", path: "shipping/search", handler: (c) => searchShipping(c.query.get("q") ?? "") },
   {
     method: "POST",
     path: "shipping/reserve",

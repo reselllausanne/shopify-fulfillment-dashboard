@@ -66,6 +66,7 @@ export async function applyObservations(db: BookDb, observations: UnitObservatio
           channel: o.channel,
           orderRef: o.orderRef,
           orderKey: o.orderKey,
+          channelOrderId: o.channelOrderId,
           lineRef: o.lineRef,
           unitIndex: o.unitIndex,
           productName: o.productName,
@@ -93,7 +94,7 @@ export async function applyObservations(db: BookDb, observations: UnitObservatio
           closedAt: closed ? now : null,
         });
         events.push({ unitId: id, kind: "STATE", fromState: null, toState: target.state, source: "CHANNEL", note: o.channelNote, at: now });
-        for (const c of codesFor({ orderRef: o.orderRef, supplierRef: o.supply.supplierRef, tracking: o.supply.tracking, outTracking: o.outTracking, gtin: o.gtin })) {
+        for (const c of codesFor({ orderRef: o.orderRef, channelOrderId: o.channelOrderId, supplierRef: o.supply.supplierRef, tracking: o.supply.tracking, outTracking: o.outTracking, gtin: o.gtin })) {
           codes.push({ code: c.code, kind: c.kind, unitId: id });
         }
         result.created += 1;
@@ -106,6 +107,7 @@ export async function applyObservations(db: BookDb, observations: UnitObservatio
       const facts: Array<[keyof BookUnit, unknown]> = [
         ["orderRef", o.orderRef],
         ["orderKey", o.orderKey],
+        ["channelOrderId", o.channelOrderId],
         ["productName", o.productName],
         ["sizeLabel", o.sizeLabel],
         ["gtin", o.gtin],
@@ -168,7 +170,7 @@ export async function applyObservations(db: BookDb, observations: UnitObservatio
       if (Object.keys(data).length) {
         updates.push({ id: prior.id, data });
         result.updated += 1;
-        if ("orderRef" in data || "supplierRef" in data || "tracking" in data || "outTracking" in data || "gtin" in data) {
+        if ("orderRef" in data || "channelOrderId" in data || "supplierRef" in data || "tracking" in data || "outTracking" in data || "gtin" in data) {
           const merged = { ...prior, ...(data as Partial<BookUnit>) };
           for (const c of codesFor(merged)) codes.push({ code: c.code, kind: c.kind, unitId: prior.id });
         }
@@ -297,6 +299,46 @@ export async function findUnitsByCode(db: BookDb, raw: string): Promise<CodeHit[
   return out;
 }
 
+/**
+ * Free search for the "we have a pair but no order" cases: order numbers, purchase references, parcel
+ * numbers, barcodes, SKUs, the start of a model name, a customer. Several words all have to match.
+ * Registry hits come first, then open units, then the most recent.
+ */
+export async function searchUnits(db: BookDb, raw: string, limit = 60): Promise<BookUnit[]> {
+  const q = raw.trim();
+  if (q.length < 2) return [];
+  const words = q.split(/\s+/).filter(Boolean);
+  const ci = (field: "productName" | "sku" | "customerName" | "orderRef" | "supplierRef" | "sizeLabel", w: string): Prisma.OrderBookUnitWhereInput => ({ [field]: { contains: w, mode: "insensitive" } });
+  const forWord = (w: string): Prisma.OrderBookUnitWhereInput => {
+    const digits = w.replace(/\D/g, "");
+    return {
+      OR: [
+        ci("productName", w),
+        ci("sku", w),
+        ci("customerName", w),
+        ci("orderRef", w),
+        ci("supplierRef", w),
+        ci("sizeLabel", w),
+        { channelOrderId: { contains: w } },
+        ...(digits.length >= 4 ? [{ gtin: { contains: digits } }, { tracking: { contains: digits } }, { outTracking: { contains: digits } }] : []),
+      ],
+    };
+  };
+  const [exact, fuzzy] = await Promise.all([
+    findUnitsByCode(db, q),
+    db.orderBookUnit.findMany({ where: { AND: words.map(forWord) }, orderBy: [{ orderedAt: "desc" }, { unitIndex: "asc" }], take: limit }),
+  ]);
+  const seen = new Set<string>();
+  const out: BookUnit[] = [];
+  const openFirst = [...fuzzy].sort((a, b) => Number(OPEN_STATES.includes(b.state as UnitState)) - Number(OPEN_STATES.includes(a.state as UnitState)));
+  for (const u of [...exact.map((h) => h.unit), ...openFirst]) {
+    if (seen.has(u.id)) continue;
+    seen.add(u.id);
+    out.push(u);
+  }
+  return out.slice(0, limit);
+}
+
 export type UnitHistory = BookUnit & { events: Prisma.OrderBookEventGetPayload<Record<string, never>>[] };
 
 /** One line of an order with the history of each of its units. */
@@ -312,6 +354,13 @@ export async function historyOf(db: BookDb, where: { channel: Channel; lineRef: 
 export async function lastSeenAt(db: BookDb): Promise<Date | null> {
   const r = await db.orderBookUnit.aggregate({ _max: { lastSeenAt: true } });
   return r._max.lastSeenAt ?? null;
+}
+
+/** The last reading of the channel read least recently: a channel whose write failed keeps the book "stale". */
+export async function oldestChannelReadAt(db: BookDb): Promise<Date | null> {
+  const rows = await db.orderBookUnit.groupBy({ by: ["channel"], _max: { lastSeenAt: true } });
+  const times = rows.map((r) => r._max.lastSeenAt?.getTime() ?? 0);
+  return times.length ? new Date(Math.min(...times)) : null;
 }
 
 /** Whether the tables exist on this installation (the migration may not have run yet). */

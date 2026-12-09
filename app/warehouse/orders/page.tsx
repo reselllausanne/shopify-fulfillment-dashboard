@@ -216,7 +216,7 @@ export default function WarehouseOrdersPage() {
         <PageHeader title="Commandes" subtitle="Quelle paire part pour quelle commande." />
         <Notice tone="amber">
           Le lien entre les commandes et le stock étiqueté n'est pas encore activé sur ce serveur. Une fois activé, cette page liste les commandes à servir depuis le stock, l'emplacement de chaque paire, et
-          enregistre la sortie de la bonne paire quand le colis part. En attendant, l'expédition se fait depuis <Link className="font-semibold underline" href="/scan">Expédier</Link>.
+          enregistre la sortie de la bonne paire quand le colis part. En attendant, l'expédition se fait depuis <Link className="font-semibold underline" href="/warehouse/expedition">Expédier</Link>.
         </Notice>
       </>
     );
@@ -254,7 +254,7 @@ export default function WarehouseOrdersPage() {
             <Btn busy={state.loading} onClick={() => void whPost<BoardResponse>("sales/sync", { force: true }).then(state.setData).catch(flow.notifyError)}>
               Actualiser
             </Btn>
-            <Link href="/scan" className="inline-flex min-h-[44px] items-center rounded-lg border border-[#02B334] bg-[#02C73A] px-4 text-sm font-semibold text-slate-950 hover:bg-[#02B334]">
+            <Link href="/warehouse/expedition" className="inline-flex min-h-[44px] items-center rounded-lg border border-[#02B334] bg-[#02C73A] px-4 text-sm font-semibold text-slate-950 hover:bg-[#02B334]">
               Expédier
             </Link>
           </>
@@ -388,7 +388,7 @@ export default function WarehouseOrdersPage() {
                   <LineArticle line={line} />
                   <div className="text-sm text-slate-600 dark:text-slate-300">
                     Aucune paire étiquetée de ce modèle : la commande est servie depuis un autre stock (ancien stock, magasin). L'expédier depuis{" "}
-                    <Link href="/scan" className="font-semibold underline">
+                    <Link href="/warehouse/expedition" className="font-semibold underline">
                       Expédier
                     </Link>
                     .

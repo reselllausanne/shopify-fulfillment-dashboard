@@ -75,13 +75,14 @@ export function trackingKeys(value: unknown): string[] {
 export type CodeEntry = { code: string; kind: CodeKind };
 
 /** The codes that must find a unit. */
-export function codesFor(u: { orderRef: string; supplierRef: string | null; tracking: string | null; outTracking: string | null; gtin: string | null }): CodeEntry[] {
+export function codesFor(u: { orderRef: string; channelOrderId?: string | null; supplierRef: string | null; tracking: string | null; outTracking: string | null; gtin: string | null }): CodeEntry[] {
   const out = new Map<string, CodeEntry>();
   const add = (code: string | null | undefined, kind: CodeKind) => {
     const c = String(code ?? "").trim();
     if (c.length >= 3 && !out.has(`${kind}:${c}`)) out.set(`${kind}:${c}`, { code: c, kind });
   };
   add(plainRef(u.orderRef), "ORDER");
+  if (u.channelOrderId) add(plainRef(u.channelOrderId), "ORDER");
   if (u.supplierRef) add(plainRef(u.supplierRef), "SUPPLIER");
   for (const k of trackingKeys(u.tracking)) add(k, "TRACKING");
   for (const k of trackingKeys(u.outTracking)) add(k, "OUT_TRACKING");

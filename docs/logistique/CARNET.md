@@ -60,6 +60,18 @@ Sans les tables (migration pas encore passée), l'écran lit les canaux en direc
   c'est la liste du matin.
 - **Historique** : un clic sur le numéro de commande montre tous les événements de chaque paire de la ligne
   (`GET /api/orderbook/history`).
+- **Recherche libre** dans le même champ que le scan : dès deux caractères, des propositions (`shipping/search`) :
+  numéro de commande, numéro propre au canal (celui que cherche le portail Galaxus, `channelOrderId`), client, début
+  du nom, taille, SKU, fin d'un code-barres, référence d'achat, numéro de colis. Une proposition ouverte filtre la
+  liste sur la commande ; une proposition partie ou annulée ouvre son historique.
+- **Étiquette + expédier** (`app/warehouse/expedition/ship.ts`) : la page fait l'étiquette et l'expédition elle-même,
+  par la route du canal de la ligne (Shopify `fulfill-from-awb`, Galaxus direct `scan-galaxus-direct-label`, Galaxus
+  entrepôt `warehouse-shipped` pour toute la ligne, Decathlon `ship` + étiquette + bon de livraison), imprime
+  l'étiquette (CUPS, station, ou boîte d'impression du navigateur : `app/lib/labelPresent.ts`), puis écrit
+  `LABELLED` dans le carnet avec le numéro de colis (`POST /api/orderbook/mark`, source `SCAN`). Si une paire de rayon
+  est connue et pas encore réservée, elle est réservée dans le même geste (décochable). Un refus du canal est dit
+  avec le lien vers l'ancien écran ; rien n'est alors écrit dans le carnet. L'entrée « Étiquettes colis » a quitté
+  le menu ; `/scan` reste accessible par ce lien pendant la transition.
 
 ## Routes
 
@@ -68,6 +80,7 @@ Sans les tables (migration pas encore passée), l'écran lit les canaux en direc
 | `POST /api/orderbook/sync` | relire tous les canaux maintenant (admin, logistique) |
 | `GET /api/orderbook/sync` | dernière passe de ce serveur |
 | `GET /api/orderbook/history?channel=&lineRef=` ou `?code=` | historique d'une ligne ou de tout ce qu'un code nomme |
+| `POST /api/orderbook/mark` | un scan ou une personne pose `PICKED`, `PACKED`, `LABELLED`, `HANDED_OVER`, `CANCELLED` ou `RETURNED` sur une paire (`channel`, `lineRef`, `unitIndex` ou `quantity`, `state`, `source` SCAN/OPERATOR, `note`, `outTracking`) ; l'acteur est le rôle connecté ; le canal ne ramène jamais une paire en arrière |
 
 ## Lien avec le module entrepôt
 

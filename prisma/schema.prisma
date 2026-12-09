@@ -4792,6 +4792,8 @@ model OrderBookUnit {
   orderRef          String
   /// The channel's own order key.
   orderKey          String
+  /// The channel's own order number when it differs from orderRef (Galaxus order id, Shopify numeric id).
+  channelOrderId    String?
   /// The channel's own line key.
   lineRef           String
   /// Position of this unit in its line (0..quantity-1).

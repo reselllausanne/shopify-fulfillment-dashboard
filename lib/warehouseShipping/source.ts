@@ -1,9 +1,9 @@
 import { prisma } from "@/app/lib/prisma";
-import { bookTablesExist, findUnitsByCode, lastSeenAt, listOpenUnits, type BookUnit } from "@/lib/orderbook/book";
+import { bookTablesExist, findUnitsByCode, lastSeenAt, listOpenUnits, oldestChannelReadAt, searchUnits, type BookUnit } from "@/lib/orderbook/book";
 import { targetState, trackingKeys } from "@/lib/orderbook/rules";
 import { getLastSyncReport, observeAll, syncOrderBook } from "@/lib/orderbook/sync";
 import { CHANNEL_LABEL, CHANNEL_LABEL_SCREEN, OPEN_STATES, STATE_LABEL, type Channel, type UnitObservation, type UnitState } from "@/lib/orderbook/types";
-import type { CodeHit, ShippingLineInput, ShippingSnapshot, ShippingSource, UnitSupply } from "@/lib/warehouse/shipping";
+import type { CodeHit, SearchHit, ShippingLineInput, ShippingSnapshot, ShippingSource, UnitSupply } from "@/lib/warehouse/shipping";
 
 /**
  * The channel side of the shipping screen, read from the order book: the screen never asks a channel itself.
@@ -21,6 +21,7 @@ export type UnitLike = Pick<
   | "channel"
   | "orderRef"
   | "orderKey"
+  | "channelOrderId"
   | "lineRef"
   | "unitIndex"
   | "productName"
@@ -77,6 +78,7 @@ export function linesFromUnits(units: UnitLike[], quantities: Map<string, number
         channelLabel: CHANNEL_LABEL[u.channel as Channel] ?? u.channel,
         orderRef: u.orderRef,
         orderKey: u.orderKey,
+        channelOrderId: u.channelOrderId,
         lineRef: u.lineRef,
         productName: u.productName,
         sizeLabel: u.sizeLabel,
@@ -108,6 +110,7 @@ export function unitFromObservation(o: UnitObservation, now: Date = new Date()):
     channel: o.channel,
     orderRef: o.orderRef,
     orderKey: o.orderKey,
+    channelOrderId: o.channelOrderId,
     lineRef: o.lineRef,
     unitIndex: o.unitIndex,
     productName: o.productName,
@@ -142,7 +145,7 @@ async function hasBook(): Promise<boolean> {
 }
 
 async function fromBook(fresh: boolean): Promise<ShippingSnapshot> {
-  const seen = await lastSeenAt(prisma);
+  const seen = await oldestChannelReadAt(prisma);
   if (fresh || !seen || Date.now() - seen.getTime() > FRESH_MS) await syncOrderBook({ force: fresh });
   const units = await listOpenUnits(prisma);
   const lineRefs = [...new Set(units.map((u) => u.lineRef))];
@@ -172,9 +175,44 @@ async function withoutBook(fresh: boolean): Promise<ShippingSnapshot> {
   return fallback.snapshot;
 }
 
+/** Units found by a search → one hit per order line, open lines first, then the most recent. */
+export function hitsFromUnits(units: UnitLike[]): SearchHit[] {
+  const hits = new Map<string, SearchHit>();
+  for (const u of units) {
+    const key = `${u.channel}:${u.lineRef}`;
+    const open = OPEN_STATES.includes(u.state as UnitState);
+    const hit =
+      hits.get(key) ??
+      ({
+        channel: u.channel,
+        channelLabel: CHANNEL_LABEL[u.channel as Channel] ?? u.channel,
+        orderRef: u.orderRef,
+        channelOrderId: u.channelOrderId,
+        lineRef: u.lineRef,
+        productName: u.productName,
+        sizeLabel: u.sizeLabel,
+        gtin: u.gtin,
+        sku: u.sku,
+        customerName: u.customerName,
+        orderDate: u.orderedAt.toISOString(),
+        units: [],
+        open: 0,
+      } satisfies SearchHit);
+    hit.units.push({ unitIndex: u.unitIndex, state: u.state, stateLabel: STATE_LABEL[u.state as UnitState] ?? u.state, open });
+    if (open) hit.open += 1;
+    hits.set(key, hit);
+  }
+  for (const h of hits.values()) h.units.sort((a, b) => a.unitIndex - b.unitIndex);
+  return [...hits.values()].sort((a, b) => Number(b.open > 0) - Number(a.open > 0) || b.orderDate.localeCompare(a.orderDate));
+}
+
 export const shippingSource: ShippingSource = {
   list: async (opts) => ((await hasBook()) ? fromBook(Boolean(opts?.fresh)) : withoutBook(Boolean(opts?.fresh))),
   trackingKeys,
+  async search(query) {
+    if (!(await hasBook())) return [];
+    return hitsFromUnits(await searchUnits(prisma, query)).slice(0, 30);
+  },
   async findByCode(code) {
     if (!(await hasBook())) return [];
     return (await findUnitsByCode(prisma, code)).map(

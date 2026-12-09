@@ -103,6 +103,8 @@ export type UnitObservation = {
   channel: Channel;
   orderRef: string;
   orderKey: string;
+  /** The channel's own order number when it differs from orderRef (Galaxus order id, Shopify numeric id). */
+  channelOrderId: string | null;
   lineRef: string;
   unitIndex: number;
   productName: string;

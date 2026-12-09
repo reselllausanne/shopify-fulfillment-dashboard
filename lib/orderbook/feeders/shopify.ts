@@ -106,6 +106,7 @@ export function shopifyUnits(orders: ShopOrderNode[], links: Map<string, Purchas
         channel: "SHOPIFY" as const,
         orderRef: order.name,
         orderKey: order.id,
+        channelOrderId: /\/(\d+)$/.exec(order.id)?.[1] ?? null,
         lineRef: li.id,
         productName: li.title,
         sizeLabel: text(li.variantTitle),

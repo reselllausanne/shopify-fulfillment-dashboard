@@ -76,6 +76,7 @@ export function decathlonUnits(order: DecathlonOrderNode, hasUnits: (lineRef: st
       channel: "DECATHLON" as const,
       orderRef: text(order.orderNumber) ?? order.orderId,
       orderKey: order.id,
+      channelOrderId: text(order.orderNumber) && text(order.orderNumber) !== order.orderId ? order.orderId : null,
       lineRef: line.id,
       productName: line.productTitle ?? "Article",
       sizeLabel: text(line.size),

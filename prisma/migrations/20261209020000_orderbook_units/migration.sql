@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS "OrderBookUnit" (
     "channel" TEXT NOT NULL,
     "orderRef" TEXT NOT NULL,
     "orderKey" TEXT NOT NULL,
+    "channelOrderId" TEXT,
     "lineRef" TEXT NOT NULL,
     "unitIndex" INTEGER NOT NULL DEFAULT 0,
     "productName" TEXT NOT NULL,
