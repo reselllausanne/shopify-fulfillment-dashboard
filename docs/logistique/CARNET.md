@@ -73,6 +73,33 @@ Sans les tables (migration pas encore passée), l'écran lit les canaux en direc
   avec le lien vers l'ancien écran ; rien n'est alors écrit dans le carnet. L'entrée « Étiquettes colis » a quitté
   le menu ; `/scan` reste accessible par ce lien pendant la transition.
 
+## Ce que la page Commandes en fait : « À traiter aujourd'hui »
+
+En tête de `/warehouse/orders` (`app/warehouse/orders/Todo.tsx`, `lib/orderbook/todo.ts`, `GET /api/orderbook/todo`) :
+chaque paire ouverte qui a besoin de quelqu'un, avec la raison en mots et le dernier mot de l'acheteur automatique
+(`buildOpsTasks`, rapproché par ligne Shopify ou par ligne et unité Galaxus) :
+
+| Raison | Quand |
+| --- | --- |
+| À acheter | `ORDERED` sans achat |
+| Achat annulé | achat annulé par le fournisseur, paire revenue à `ORDERED` |
+| Sans suivi | `BOUGHT` depuis 14 jours sans numéro de colis |
+| En retard | livraison promise dépassée d'un jour, paire pas arrivée |
+| Trop ancienne | ouverte depuis 21 jours (hors paires déjà ici) |
+
+Gestes : **Relancer l'achat**, **Mettre en attente**, **Accepter un prix** (les actions existantes de l'acheteur,
+`POST /api/ops/tasks/action`) ; **Où acheter ailleurs** (Google Shopping par SerpAPI, code-barres puis nom : des
+propositions, une recherche par heure et par article, rien n'est acheté) ; **Saisir l'achat** (fournisseur,
+référence, numéro de colis, date promise, note → `POST /api/orderbook/supply` : la paire passe `BOUGHT` ou
+`IN_TRANSIT`, source `OPERATOR`, et l'acheteur automatique est mis en attente sur la ligne) ; **Chercher le suivi
+dans les mails** (`POST /api/orderbook/mail-tracking` : la référence d'achat est cherchée dans la boîte mail de
+commande, le numéro de colis du transporteur lu à côté, une date de livraison estimée posée ; source `MAIL`).
+
+Règle : un achat saisi par une personne ou trouvé dans les mails (`supplySource`) n'est pas effacé par un canal qui
+n'en sait rien ; dès que le canal connaît un achat à lui, ses faits reprennent la main (l'historique garde les deux).
+Option : `ORDERBOOK_MAIL_TRACKING=1` sur le worker fait chercher tout seul, toutes les 30 minutes, les achats saisis
+sans numéro de colis (`lib/orderbook/mailTracking.ts`).
+
 ## Routes
 
 | Route | Rôle |
@@ -81,6 +108,10 @@ Sans les tables (migration pas encore passée), l'écran lit les canaux en direc
 | `GET /api/orderbook/sync` | dernière passe de ce serveur |
 | `GET /api/orderbook/history?channel=&lineRef=` ou `?code=` | historique d'une ligne ou de tout ce qu'un code nomme |
 | `POST /api/orderbook/mark` | un scan ou une personne pose `PICKED`, `PACKED`, `LABELLED`, `HANDED_OVER`, `CANCELLED` ou `RETURNED` sur une paire (`channel`, `lineRef`, `unitIndex` ou `quantity`, `state`, `source` SCAN/OPERATOR, `note`, `outTracking`) ; l'acteur est le rôle connecté ; le canal ne ramène jamais une paire en arrière |
+| `GET /api/orderbook/todo` | ce qu'il y a à traiter aujourd'hui, avec le mot de l'acheteur automatique et son état |
+| `POST /api/orderbook/supply` | une personne note un achat fait ailleurs (`channel`, `lineRef`, `unitIndex?`, `supplierName`, `supplierRef`, `tracking`, `eta`, `purchasedAt`, `note`, `hold?` {lineKey, channel, orderRef} pour l'acheteur) |
+| `GET /api/orderbook/where-to-buy?gtin=&q=` | les boutiques qui vendent l'article (Google Shopping par SerpAPI), prix croissants, une recherche par heure |
+| `POST /api/orderbook/mail-tracking` | `unitId` : cherche le numéro de colis de l'achat dans la boîte mail de commande et l'écrit |
 
 ## Lien avec le module entrepôt
 

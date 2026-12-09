@@ -4821,6 +4821,9 @@ model OrderBookUnit {
   eta               DateTime?
   /// The purchase fell through (the unit is back to ORDERED).
   supplyCancelledAt DateTime?
+  /// Who told us about the purchase: CHANNEL (null too), OPERATOR (entered by hand), MAIL (found in the order mailbox).
+  /// A purchase a person or the mailbox gave is not erased when the channel knows nothing of it.
+  supplySource      String?
   /// Parcel on its way to the customer.
   outTracking       String?
   note              String?

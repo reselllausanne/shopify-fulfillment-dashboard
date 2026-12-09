@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS "OrderBookUnit" (
     "tracking" TEXT,
     "eta" TIMESTAMP(3),
     "supplyCancelledAt" TIMESTAMP(3),
+    "supplySource" TEXT,
     "outTracking" TEXT,
     "note" TEXT,
     "firstSeenAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,

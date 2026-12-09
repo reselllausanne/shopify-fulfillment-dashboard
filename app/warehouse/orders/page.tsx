@@ -12,6 +12,7 @@ import { useLoad } from "../_lib/hooks";
 import { PairRef, ReasonModal, ReturnModal, saleChannelName } from "../_components/sales";
 import { FeedbackBanner, ScanInput, useScanFlow } from "../_components/scan";
 import { Btn, Card, Chip, EmptyState, ErrorNote, Loading, Notice, PageHeader, Tabs, Thumb, cx, inputCls } from "../_components/ui";
+import { Todo } from "./Todo";
 
 type BoardResponse = { board: SaleBoard; lastSync: SyncResult | null };
 type ScanAnswer = { scan: ScanResolution; sale: { active: SaleAllocationView | null; lastSale: SaleAllocationView | null } | null };
@@ -213,10 +214,11 @@ export default function WarehouseOrdersPage() {
   if (!board.enabled) {
     return (
       <>
-        <PageHeader title="Commandes" subtitle="Quelle paire part pour quelle commande." />
+        <PageHeader title="Commandes" subtitle="Ce qu'il y a à traiter aujourd'hui, puis quelle paire part pour quelle commande." />
+        <Todo />
         <Notice tone="amber">
-          Le lien entre les commandes et le stock étiqueté n'est pas encore activé sur ce serveur. Une fois activé, cette page liste les commandes à servir depuis le stock, l'emplacement de chaque paire, et
-          enregistre la sortie de la bonne paire quand le colis part. En attendant, l'expédition se fait depuis <Link className="font-semibold underline" href="/warehouse/expedition">Expédier</Link>.
+          Le lien entre les commandes et le stock étiqueté n'est pas encore activé sur ce serveur. Une fois activé, cette page liste aussi les commandes à servir depuis le stock, l'emplacement de chaque
+          paire, et enregistre la sortie de la bonne paire quand le colis part. L'expédition se fait depuis <Link className="font-semibold underline" href="/warehouse/expedition">Expédition</Link>.
         </Notice>
       </>
     );
@@ -247,7 +249,7 @@ export default function WarehouseOrdersPage() {
     <>
       <PageHeader
         title="Commandes"
-        subtitle="Quelle paire part pour quelle commande : préparer, sortir, remettre en place."
+        subtitle="Ce qu'il y a à traiter aujourd'hui, puis quelle paire part pour quelle commande : préparer, sortir, remettre en place."
         actions={
           <>
             <span className="text-xs text-slate-500 dark:text-slate-400">{sync ? `Commandes lues ${fmtAge(sync.at)}` : "Commandes non lues"}</span>
@@ -260,6 +262,8 @@ export default function WarehouseOrdersPage() {
           </>
         }
       />
+
+      <Todo />
 
       <div className="mb-4 space-y-3">
         <ScanInput prompt="Scanner une paire" hint="Paire en stock : elle est réservée pour la commande qui l'attend. Paire vendue : son retour est proposé." busy={flow.busy} disabled={wh.readOnly} onScan={flow.submit} />

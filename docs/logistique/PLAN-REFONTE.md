@@ -219,7 +219,10 @@ propose ; la page Commandes devient ce qu'il y a à traiter chaque jour.
   introuvable sur StockX), à régler vite à la main : propositions d'autres endroits où acheter (SerpAPI, validées
   par la personne), saisie manuelle de l'achat (fournisseur, référence, suivi, date promise) écrite dans le carnet,
   et, en option, lecture de la boîte mail de commande pour trouver le numéro de suivi d'un achat et estimer la
-  livraison. **État : en cours.**
+  livraison. **État 2026-12-09 : fait sur la branche** (carte « À traiter aujourd'hui » en tête de Commandes, voir
+  [CARNET.md](CARNET.md)) ; vérifié sur la copie des données réelles : 641 paires à traiter, 454 avec le mot de
+  l'acheteur, saisie d'un achat écrite dans le carnet et acheteur mis en attente. La recherche de boutiques demande
+  la clé SerpAPI du serveur ; la lecture des mails, la boîte de commande (variables déjà présentes en production).
 
 ### Lot 2 — Mise en service de l'entrepôt
 

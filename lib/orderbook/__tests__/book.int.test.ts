@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { afterAll, describe, expect, it } from "vitest";
-import { applyObservations, findUnitsByCode, historyOf, listOpenUnits, searchUnits, setUnitState } from "../book";
+import { applyObservations, findUnitsByCode, historyOf, listOpenUnits, searchUnits, setUnitState, setUnitSupply } from "../book";
 import { NO_SUPPLY, type UnitObservation } from "../types";
 
 /** The book on a real database (throw-away test database only). */
@@ -102,5 +102,36 @@ describe.skipIf(!HAS_DB)("the order book", () => {
     expect(h1).toMatchObject({ state: "ORDERED", closedAt: null });
     expect(h1.events.map((e) => e.toState)).toEqual(["ORDERED", "CANCELLED", "ORDERED"]);
     expect(h1.events.at(-1)?.note).toContain("Rouverte");
+  });
+
+  it("keeps a purchase a person entered while the channel knows of none, and lets the channel take over when it knows", async () => {
+    const [, u1] = await historyOf(db!, { channel: "SHOPIFY", lineRef });
+    expect(u1.state).toBe("ORDERED");
+    // Bought elsewhere, by hand: no parcel number yet.
+    await setUnitSupply(db!, { unitId: u1.id, source: "OPERATOR", actor: "logistics", supplierName: "Zalando", supplierRef: `Z-${run}`, purchasedAt: new Date(), note: "Pas sur StockX." });
+    let [h] = await historyOf(db!, { unitId: u1.id });
+    expect(h).toMatchObject({ state: "BOUGHT", stateSource: "OPERATOR", supplySource: "OPERATOR", supplierName: "Zalando", supplierRef: `Z-${run}`, tracking: null });
+    expect(h.events.at(-1)).toMatchObject({ kind: "STATE", toState: "BOUGHT", source: "OPERATOR", actor: "logistics", note: "Pas sur StockX." });
+    expect((await findUnitsByCode(db!, `z-${run}`)).map((x) => x.unit.unitIndex)).toEqual([1]);
+    // The channel still says "ordered, nothing bought": the purchase and the state stand, nothing is written.
+    expect(await applyObservations(db!, [observe(1)])).toMatchObject({ updated: 0 });
+    [h] = await historyOf(db!, { unitId: u1.id });
+    expect(h).toMatchObject({ state: "BOUGHT", supplierName: "Zalando", supplySource: "OPERATOR" });
+    // The mailbox finds the parcel number: in transit, with a FACT that says where it came from.
+    await setUnitSupply(db!, { unitId: u1.id, source: "MAIL", actor: null, tracking: `1ZMAIL${run}`, eta: new Date("2026-12-12T00:00:00Z") });
+    [h] = await historyOf(db!, { unitId: u1.id });
+    expect(h).toMatchObject({ state: "IN_TRANSIT", stateSource: "SYSTEM", supplySource: "MAIL", tracking: `1ZMAIL${run}`, supplierName: "Zalando" });
+    expect(h.events.filter((e) => e.kind === "FACT").at(-1)).toMatchObject({ source: "SYSTEM", note: `Suivi fournisseur 1ZMAIL${run}.` });
+    expect((await findUnitsByCode(db!, `1ZMAIL${run}`)).map((x) => x.kind)).toEqual(["TRACKING"]);
+    expect(await applyObservations(db!, [observe(1)])).toMatchObject({ updated: 0 });
+    expect((await historyOf(db!, { unitId: u1.id }))[0].state).toBe("IN_TRANSIT");
+    // The channel now knows a purchase of its own: its facts take over.
+    await applyObservations(db!, [observe(1, { supply: { stage: "BOUGHT", supplierName: "STOCKX", supplierRef: `04-${run}`, tracking: null, eta: null, purchasedAt: null } })]);
+    [h] = await historyOf(db!, { unitId: u1.id });
+    expect(h).toMatchObject({ supplierName: "STOCKX", supplierRef: `04-${run}`, tracking: null, supplySource: null });
+    // A unit already further along keeps its state when a person adds the purchase.
+    const [u0] = await historyOf(db!, { channel: "SHOPIFY", lineRef });
+    await setUnitSupply(db!, { unitId: u0.id, source: "OPERATOR", actor: "admin", supplierName: "Magasin" });
+    expect((await historyOf(db!, { unitId: u0.id }))[0]).toMatchObject({ state: "CONFIRMED", supplierName: "Magasin", supplySource: "OPERATOR" });
   });
 });

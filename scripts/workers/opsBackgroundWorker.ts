@@ -12,6 +12,7 @@ import { runOpsJob } from "@/galaxus/ops/jobRunner";
 import { startStxSnapshotReconcileLoop } from "@/galaxus/ops/stxSnapshotReconcile";
 import { startInboundParcelsLoop } from "@/lib/inboundParcels/loop";
 import { startOrderBookLoop } from "@/lib/orderbook/loop";
+import { startMailTrackingLoop } from "@/lib/orderbook/mailTracking";
 import {
   OPS_GLD_REFRESH_JOB,
   OPS_IMAGE_SYNC_JOB,
@@ -42,6 +43,7 @@ async function run() {
   startStxSnapshotReconcileLoop(defaultOrigin);
   startInboundParcelsLoop();
   startOrderBookLoop();
+  startMailTrackingLoop();
 
   for (;;) {
     let claimed = false;

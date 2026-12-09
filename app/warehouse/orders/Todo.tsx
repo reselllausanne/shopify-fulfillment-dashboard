@@ -1,0 +1,464 @@
+"use client";
+
+import { useState } from "react";
+import type { TodoIssueKind, TodoResult, TodoUnit } from "@/lib/orderbook/todo";
+import type { WhereToBuyResult } from "@/app/api/orderbook/where-to-buy/route";
+import { fmtAge, fmtDateTime } from "../_lib/format";
+import { useLoad } from "../_lib/hooks";
+import { Btn, Card, Chip, EmptyState, ErrorNote, Loading, Modal, Notice, Thumb, Toggle, inputCls } from "../_components/ui";
+
+/**
+ * What a person has to do today about the orders: the pairs nobody has bought and why the automatic buyer
+ * stopped, the purchases that fell through, the parcels without a number, the late deliveries. Each row
+ * offers the gestures: let the buyer try again, hold it, accept a price, see where else to buy, enter a
+ * purchase made elsewhere, look for the parcel number in the order mailbox.
+ */
+
+const KIND: Record<TodoIssueKind, { label: string; tone: "red" | "amber" | "slate" }> = {
+  TO_BUY: { label: "À acheter", tone: "amber" },
+  SUPPLIER_CANCELLED: { label: "Achat annulé", tone: "red" },
+  NO_TRACKING: { label: "Sans suivi", tone: "amber" },
+  LATE: { label: "En retard", tone: "red" },
+  OLD: { label: "Trop ancienne", tone: "slate" },
+};
+const ORDER: TodoIssueKind[] = ["SUPPLIER_CANCELLED", "TO_BUY", "LATE", "NO_TRACKING", "OLD"];
+const chf = (v: number | null) => (v == null ? "—" : `${Math.round(v)} CHF`);
+const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("fr-CH", { day: "2-digit", month: "2-digit", timeZone: "Europe/Zurich" }) : null);
+const JSON_HEADERS = { "content-type": "application/json" };
+
+type Answer = { ok: boolean; message?: string; error?: string };
+async function post<T extends Answer>(url: string, body: unknown): Promise<T> {
+  const res = await fetch(url, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body) });
+  const json = ((await res.json().catch(() => ({}))) ?? {}) as T;
+  if (!res.ok && !json.error && !json.message) json.error = `Échec (${res.status}).`;
+  return json;
+}
+
+type Supply = { supplierName: string; supplierRef: string; tracking: string; eta: string; note: string; hold: boolean };
+const emptySupply = (u: TodoUnit, seller = ""): Supply => ({ supplierName: seller, supplierRef: "", tracking: "", eta: "", note: "", hold: Boolean(u.task) });
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <label className="block text-sm">
+      <span className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">{label}</span>
+      {children}
+    </label>
+  );
+}
+
+function BuyerWord({ u }: { u: TodoUnit }) {
+  const t = u.task;
+  if (!t) return <div className="text-xs text-slate-500 dark:text-slate-400">L'acheteur automatique n'a rien à dire sur cette paire.</div>;
+  return (
+    <div className="text-xs text-slate-600 dark:text-slate-300">
+      <span className="font-semibold">Acheteur : {t.reason}</span>
+      {t.explanation ? <span> — {t.explanation}</span> : null}
+      <div className="mt-0.5 text-slate-500 dark:text-slate-400">
+        {[t.sellChf != null ? `vente ${chf(t.sellChf)}` : null, t.bestBuyChf != null ? `meilleur achat StockX ${chf(t.bestBuyChf)}${t.bestLane ? ` (${t.bestLane.toLowerCase()})` : ""}` : null, t.gapPct != null ? `écart ${t.gapPct > 0 ? "+" : ""}${Math.round(t.gapPct)} %` : null, t.lastVerdictAt ? `vu ${fmtAge(t.lastVerdictAt)}` : null]
+          .filter(Boolean)
+          .join(" · ")}
+      </div>
+      {t.suggestedAction ? <div className="mt-0.5 italic text-slate-500 dark:text-slate-400">{t.suggestedAction}</div> : null}
+    </div>
+  );
+}
+
+function SupplierWord({ u }: { u: TodoUnit }) {
+  const s = u.supplier;
+  if (!s.name && !s.ref && !s.tracking) return null;
+  return (
+    <div className="text-xs text-slate-600 dark:text-slate-300">
+      {[s.name, s.ref ? `achat ${s.ref}` : null, s.tracking ? `colis ${s.tracking}` : "sans numéro de colis", s.eta ? `prévu le ${day(s.eta)}` : null, s.purchasedAt ? `acheté le ${day(s.purchasedAt)}` : null].filter(Boolean).join(" · ")}
+      {s.source === "OPERATOR" ? <Chip tone="blue" className="ml-1.5">saisi à la main</Chip> : s.source === "MAIL" ? <Chip tone="blue" className="ml-1.5">trouvé dans les mails</Chip> : null}
+    </div>
+  );
+}
+
+export function Todo() {
+  const todo = useLoad<TodoResult & { ok: boolean; error?: string }>(
+    async () => {
+      const res = await fetch("/api/orderbook/todo", { cache: "no-store" });
+      const json = (await res.json()) as TodoResult & { ok: boolean; error?: string };
+      if (!res.ok || !json.ok) throw new Error(json.error ?? "Liste indisponible.");
+      return json;
+    },
+    [],
+    { intervalMs: 120_000 }
+  );
+  const [kind, setKind] = useState<TodoIssueKind | null>(null);
+  const [expressOnly, setExpressOnly] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [holding, setHolding] = useState<{ u: TodoUnit; reason: string } | null>(null);
+  const [capping, setCapping] = useState<{ u: TodoUnit; cap: string } | null>(null);
+  const [shops, setShops] = useState<{ u: TodoUnit; result: WhereToBuyResult | null } | null>(null);
+  const [entering, setEntering] = useState<{ u: TodoUnit; form: Supply } | null>(null);
+  const [shown, setShown] = useState(50);
+
+  const d = todo.data;
+  const rows = (d?.units ?? []).filter((u) => (!kind || u.issue.kind === kind) && (!expressOnly || u.express));
+  const head = (u: TodoUnit) => `${u.orderRef} · ${u.productName}${u.sizeLabel ? ` ${u.sizeLabel}` : ""}`;
+
+  const run = async (u: TodoUnit, call: () => Promise<Answer>, success: (a: Answer) => string) => {
+    setBusy(u.id);
+    setFailure(null);
+    setDone(null);
+    try {
+      const a = await call();
+      if (!a.ok) {
+        setFailure(`${head(u)} : ${a.error ?? a.message ?? "échec."}`);
+        return false;
+      }
+      setDone(`${head(u)} : ${success(a)}`);
+      await todo.reload();
+      return true;
+    } catch (err) {
+      setFailure(`${head(u)} : ${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const buyerAction = (u: TodoUnit, body: Record<string, unknown>) => post("/api/ops/tasks/action", { ...body, lineKey: u.task!.lineKey, channel: u.task!.channel, orderRef: u.task!.orderRef, by: "commandes" });
+
+  const release = (u: TodoUnit) => void run(u, () => buyerAction(u, { action: "release" }), (a) => a.message ?? "l'acheteur automatique réessaie au prochain passage.");
+  const hold = async () => {
+    if (!holding) return;
+    const { u, reason } = holding;
+    if (await run(u, () => buyerAction(u, { action: "hold", reason }), (a) => a.message ?? "en attente : l'acheteur automatique laisse cette ligne.")) setHolding(null);
+  };
+  const acceptCap = async () => {
+    if (!capping) return;
+    const { u, cap } = capping;
+    const capChf = Number(cap);
+    const sell = u.task?.sellChf ?? null;
+    const lossPct = sell && sell > 0 && Number.isFinite(capChf) ? Math.round(((capChf - sell) / sell) * 1000) / 10 : null;
+    if (!Number.isFinite(capChf) || capChf <= 0) {
+      setFailure("Donner un plafond en francs.");
+      return;
+    }
+    if (await run(u, () => buyerAction(u, { action: "accept_cap", capChf, lossPct, galaxusLineId: u.channel === "SHOPIFY" ? null : u.lineRef, maxUnits: 1 }), (a) => a.message ?? `plafond ${chf(capChf)} accepté : l'acheteur rachète dès que StockX passe dessous.`)) setCapping(null);
+  };
+  const openShops = async (u: TodoUnit) => {
+    setShops({ u, result: null });
+    const q = new URLSearchParams({ ...(u.gtin ? { gtin: u.gtin } : {}), q: `${u.productName}${u.sizeLabel ? ` ${u.sizeLabel}` : ""}` });
+    try {
+      const res = await fetch(`/api/orderbook/where-to-buy?${q}`, { cache: "no-store" });
+      const json = (await res.json()) as WhereToBuyResult;
+      setShops({ u, result: json.ok ? json : { ok: false, error: json.error || `Échec (${res.status}).` } });
+    } catch (err) {
+      setShops({ u, result: { ok: false, error: err instanceof Error ? err.message : String(err) } });
+    }
+  };
+  const enter = async () => {
+    if (!entering) return;
+    const { u, form } = entering;
+    const ok = await run(
+      u,
+      () =>
+        post<Answer & { held?: boolean | null; holdError?: string | null; unit?: { stateLabel: string } }>("/api/orderbook/supply", {
+          channel: u.channel,
+          lineRef: u.lineRef,
+          unitIndex: u.unitIndex,
+          supplierName: form.supplierName || null,
+          supplierRef: form.supplierRef || null,
+          tracking: form.tracking || null,
+          eta: form.eta || null,
+          note: form.note || null,
+          ...(form.hold && u.task ? { hold: { lineKey: u.task.lineKey, channel: u.task.channel, orderRef: u.task.orderRef } } : {}),
+        }),
+      (a) => {
+        const r = a as Answer & { held?: boolean | null; holdError?: string | null; unit?: { stateLabel: string } };
+        return `achat noté (${r.unit?.stateLabel ?? "noté"}).${r.held === true ? " L'acheteur automatique laisse cette ligne." : r.held === false ? ` L'acheteur automatique n'a pas pu être prévenu : ${r.holdError ?? "erreur"}.` : ""}`;
+      }
+    );
+    if (ok) {
+      setEntering(null);
+      setShops(null);
+    }
+  };
+  const mailLookup = (u: TodoUnit) => void run(u, () => post("/api/orderbook/mail-tracking", { unitId: u.id }), (a) => a.message ?? "numéro de colis trouvé.");
+
+  return (
+    <Card
+      flush
+      className="mb-4"
+      title={`À traiter aujourd'hui${d ? ` (${d.counts.total})` : ""}`}
+      subtitle="Ce que l'acheteur automatique n'a pas réussi, les achats annulés, les colis sans numéro, les livraisons en retard."
+      actions={
+        <span className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+          {d?.buyer ? (
+            <span title={d.buyer.heartbeatAt ? `Dernier signe de vie ${fmtDateTime(d.buyer.heartbeatAt)}` : undefined}>
+              Acheteur automatique : {d.buyer.halted ? `arrêté (${d.buyer.halted})` : d.buyer.on ? (d.buyer.alive ? "en marche" : "en marche, sans signe de vie") : "éteint"}
+              {d.buyer.spentChf != null ? ` · dépensé ${chf(d.buyer.spentChf)}${d.buyer.spendCapChf != null ? ` / ${chf(d.buyer.spendCapChf)}` : ""}` : ""}
+            </span>
+          ) : null}
+          <Btn size="sm" onClick={() => void todo.reload()} busy={todo.loading}>
+            Actualiser
+          </Btn>
+        </span>
+      }
+    >
+      {failure ? (
+        <Notice tone="red" className="mx-4 mt-3">
+          {failure}
+        </Notice>
+      ) : null}
+      {done ? (
+        <Notice tone="green" className="mx-4 mt-3">
+          {done}
+        </Notice>
+      ) : null}
+      {!d ? (
+        <div className="p-4">{todo.error ? <ErrorNote error={todo.error} onRetry={() => void todo.reload()} /> : <Loading label="Lecture du carnet et de l'acheteur…" />}</div>
+      ) : (
+        <>
+          {d.warnings.map((w) => (
+            <Notice key={w} tone="amber" className="mx-4 mt-3">
+              {w}
+            </Notice>
+          ))}
+          <div className="flex flex-wrap items-center gap-2 px-4 py-3">
+            <button type="button" className={`rounded-full px-3 py-1 text-xs font-semibold ${kind === null ? "bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900" : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200"}`} onClick={() => setKind(null)}>
+              Tout ({d.counts.total})
+            </button>
+            {ORDER.filter((k) => d.counts[k] > 0).map((k) => (
+              <button
+                key={k}
+                type="button"
+                className={`rounded-full px-3 py-1 text-xs font-semibold ${kind === k ? "bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900" : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200"}`}
+                onClick={() => setKind(kind === k ? null : k)}
+              >
+                {KIND[k].label} ({d.counts[k]})
+              </button>
+            ))}
+            <Toggle checked={expressOnly} onChange={setExpressOnly} label={`Express seulement (${d.counts.express})`} />
+            <span className="ml-auto text-xs text-slate-500 dark:text-slate-400">Carnet lu le {fmtDateTime(d.at)}</span>
+          </div>
+          {rows.length === 0 ? (
+            <div className="px-4 pb-4">
+              <EmptyState title={d.counts.total === 0 ? "Rien à traiter : tout est acheté, en route ou en rayon." : "Rien ici avec ces filtres."} />
+            </div>
+          ) : (
+            <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+              {rows.slice(0, shown).map((u) => (
+                <li key={u.id} className="grid gap-3 px-4 py-3 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1.6fr)_auto] lg:items-start">
+                  <div className="flex min-w-0 items-start gap-3">
+                    <Thumb src={u.imageUrl} size={44} />
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">{u.productName}</div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">{[u.sizeLabel, u.gtin ?? "sans code-barres", u.sku].filter(Boolean).join(" · ")}</div>
+                      <div className="mt-1">
+                        <Chip tone={KIND[u.issue.kind].tone}>{KIND[u.issue.kind].label}</Chip>
+                        <span className="ml-2 text-xs text-slate-700 dark:text-slate-300">{u.issue.text}</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold tabular-nums">{u.orderRef}</span>
+                      <Chip tone="slate">{u.channelLabel}</Chip>
+                      {u.express ? <Chip tone="blue">Express</Chip> : null}
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">
+                      {[u.channelOrderId && u.channelOrderId !== u.orderRef ? `n° ${u.channelOrderId}` : null, u.customerName, u.countryCode, `commandée ${fmtAge(u.orderedAt)}`].filter(Boolean).join(" · ")}
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">{u.stateLabel}</div>
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <BuyerWord u={u} />
+                    <SupplierWord u={u} />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-end gap-2 lg:flex-col lg:items-stretch">
+                    {u.task?.actions.includes("release") ? (
+                      <Btn size="sm" variant="primary" busy={busy === u.id} onClick={() => release(u)} title="L'acheteur automatique réessaie cette ligne au prochain passage">
+                        Relancer l'achat
+                      </Btn>
+                    ) : null}
+                    {u.task?.actions.includes("accept_cap") ? (
+                      <Btn size="sm" busy={busy === u.id} onClick={() => setCapping({ u, cap: String(u.task?.bestBuyChf != null ? Math.ceil(u.task.bestBuyChf * 1.02) : u.task?.sellChf != null ? Math.ceil(u.task.sellChf) : "") })}>
+                        Accepter un prix
+                      </Btn>
+                    ) : null}
+                    {u.issue.kind === "TO_BUY" || u.issue.kind === "SUPPLIER_CANCELLED" ? (
+                      <Btn size="sm" busy={busy === u.id} onClick={() => void openShops(u)} title="Les boutiques que Google Shopping liste pour ce code-barres">
+                        Où acheter ailleurs
+                      </Btn>
+                    ) : null}
+                    <Btn size="sm" busy={busy === u.id} onClick={() => setEntering({ u, form: emptySupply(u) })} title="Fournisseur, référence, numéro de colis : écrits dans le carnet">
+                      {u.supplier.name || u.supplier.ref ? "Compléter l'achat" : "Saisir l'achat"}
+                    </Btn>
+                    {u.supplier.ref && !u.supplier.tracking ? (
+                      <Btn size="sm" busy={busy === u.id} onClick={() => mailLookup(u)} title="Cherche la référence d'achat dans la boîte mail de commande et lit le numéro de colis">
+                        Chercher le suivi dans les mails
+                      </Btn>
+                    ) : null}
+                    {u.task?.actions.includes("hold") ? (
+                      <Btn size="sm" variant="ghost" busy={busy === u.id} onClick={() => setHolding({ u, reason: "" })}>
+                        Mettre en attente
+                      </Btn>
+                    ) : null}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+          {rows.length > shown ? (
+            <div className="flex items-center justify-between gap-3 border-t border-slate-200 px-4 py-3 text-sm text-slate-500 dark:border-slate-800 dark:text-slate-400">
+              <span>
+                {shown} lignes affichées sur {rows.length}.
+              </span>
+              <Btn onClick={() => setShown((v) => v + 50)}>Afficher la suite</Btn>
+            </div>
+          ) : null}
+        </>
+      )}
+
+      {holding ? (
+        <Modal
+          open
+          title="Mettre en attente"
+          onClose={() => setHolding(null)}
+          footer={
+            <>
+              <Btn onClick={() => setHolding(null)}>Annuler</Btn>
+              <Btn variant="primary" busy={busy === holding.u.id} onClick={() => void hold()}>
+                Mettre en attente
+              </Btn>
+            </>
+          }
+        >
+          <p className="mb-3 text-sm text-slate-700 dark:text-slate-300">{head(holding.u)} : l'acheteur automatique laisse cette ligne jusqu'à ce qu'on la relance.</p>
+          <Field label="Pourquoi (facultatif)">
+            <input className={inputCls} value={holding.reason} onChange={(e) => setHolding({ ...holding, reason: e.target.value })} placeholder="Client contacté, attente de réponse…" />
+          </Field>
+        </Modal>
+      ) : null}
+
+      {capping ? (
+        <Modal
+          open
+          title="Accepter un prix d'achat"
+          onClose={() => setCapping(null)}
+          footer={
+            <>
+              <Btn onClick={() => setCapping(null)}>Annuler</Btn>
+              <Btn variant="primary" busy={busy === capping.u.id} onClick={() => void acceptCap()}>
+                Accepter ce plafond
+              </Btn>
+            </>
+          }
+        >
+          <p className="mb-3 text-sm text-slate-700 dark:text-slate-300">
+            {head(capping.u)} · vente {chf(capping.u.task?.sellChf ?? null)}
+            {capping.u.task?.bestBuyChf != null ? ` · meilleur achat StockX ${chf(capping.u.task.bestBuyChf)}` : ""}. L'acheteur automatique rachète dès que le total StockX passe sous ce plafond.
+          </p>
+          <Field label="Plafond tout compris (CHF)">
+            <input className={inputCls} type="number" min={1} max={5000} value={capping.cap} onChange={(e) => setCapping({ ...capping, cap: e.target.value })} />
+          </Field>
+          {(() => {
+            const sell = capping.u.task?.sellChf ?? null;
+            const n = Number(capping.cap);
+            const loss = sell && sell > 0 && Number.isFinite(n) ? Math.round(((n - sell) / sell) * 1000) / 10 : null;
+            return loss != null && loss > 0 ? <p className={`mt-2 text-xs ${loss > 10 ? "text-red-700" : "text-amber-700"}`}>Perte {loss} % sur la vente{loss > 10 ? " : au-delà de 10 %, c'est une décision admin." : "."}</p> : null;
+          })()}
+        </Modal>
+      ) : null}
+
+      {shops ? (
+        <Modal
+          open
+          title="Où acheter ailleurs"
+          wide
+          onClose={() => setShops(null)}
+          footer={
+            <>
+              <Btn onClick={() => setShops(null)}>Fermer</Btn>
+              <Btn variant="primary" onClick={() => setEntering({ u: shops.u, form: emptySupply(shops.u) })}>
+                Saisir l'achat
+              </Btn>
+            </>
+          }
+        >
+          <p className="mb-3 text-sm text-slate-700 dark:text-slate-300">
+            {head(shops.u)}
+            {shops.u.gtin ? ` · ${shops.u.gtin}` : ""}. Les boutiques que Google Shopping liste pour cet article : des propositions, à vérifier avant d'acheter.
+          </p>
+          {!shops.result ? (
+            <Loading label="Recherche des boutiques…" />
+          ) : !shops.result.ok ? (
+            <Notice tone="amber">{shops.result.error}</Notice>
+          ) : shops.result.offers.length === 0 ? (
+            <EmptyState title="Aucune boutique trouvée pour cet article." />
+          ) : (
+            <ul className="divide-y divide-slate-100 text-sm dark:divide-slate-800">
+              {shops.result.offers.map((o, i) => (
+                <li key={`${o.seller}-${i}`} className="flex flex-wrap items-center gap-3 py-2">
+                  <span className="min-w-[10rem] font-semibold">
+                    {o.seller ?? "Boutique"}
+                    {o.isSelf ? <Chip tone="slate" className="ml-1.5">nous</Chip> : null}
+                  </span>
+                  <span className="tabular-nums">{chf(o.priceChf)}</span>
+                  {o.url ? (
+                    <a className="text-sm underline" href={o.url} target="_blank" rel="noopener noreferrer">
+                      Voir l'offre →
+                    </a>
+                  ) : null}
+                  <Btn size="sm" className="ml-auto" onClick={() => setEntering({ u: shops.u, form: emptySupply(shops.u, o.seller ?? "") })}>
+                    Acheté ici
+                  </Btn>
+                </li>
+              ))}
+            </ul>
+          )}
+          {shops.result?.ok ? <p className="mt-3 text-xs text-slate-500">{shops.result.cached ? `Résultat d'une recherche faite à ${fmtDateTime(shops.result.at)}.` : "Recherche faite à l'instant."}</p> : null}
+        </Modal>
+      ) : null}
+
+      {entering ? (
+        <Modal
+          open
+          title="Achat fait ailleurs"
+          onClose={() => setEntering(null)}
+          footer={
+            <>
+              <Btn onClick={() => setEntering(null)}>Annuler</Btn>
+              <Btn variant="primary" busy={busy === entering.u.id} onClick={() => void enter()}>
+                Noter l'achat dans le carnet
+              </Btn>
+            </>
+          }
+        >
+          <p className="mb-3 text-sm text-slate-700 dark:text-slate-300">{head(entering.u)} : la paire passe « achetée », ou « en route » avec un numéro de colis. Le canal ne l'effacera pas.</p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Fournisseur">
+              <input className={inputCls} value={entering.form.supplierName} onChange={(e) => setEntering({ ...entering, form: { ...entering.form, supplierName: e.target.value } })} placeholder="Zalando, Ochsner, magasin…" autoFocus />
+            </Field>
+            <Field label="Référence de la commande fournisseur">
+              <input className={inputCls} value={entering.form.supplierRef} onChange={(e) => setEntering({ ...entering, form: { ...entering.form, supplierRef: e.target.value } })} placeholder="Numéro de commande chez le fournisseur" />
+            </Field>
+            <Field label="Numéro de colis (si connu)">
+              <input className={inputCls} value={entering.form.tracking} onChange={(e) => setEntering({ ...entering, form: { ...entering.form, tracking: e.target.value } })} placeholder="1Z…, 99.00…, JJD…" />
+            </Field>
+            <Field label="Livraison promise">
+              <input className={inputCls} type="date" value={entering.form.eta} onChange={(e) => setEntering({ ...entering, form: { ...entering.form, eta: e.target.value } })} />
+            </Field>
+          </div>
+          <div className="mt-3">
+            <Field label="Note (facultatif)">
+              <input className={inputCls} value={entering.form.note} onChange={(e) => setEntering({ ...entering, form: { ...entering.form, note: e.target.value } })} placeholder="Prix payé, qui a acheté…" />
+            </Field>
+          </div>
+          {entering.u.task ? (
+            <div className="mt-3">
+              <Toggle checked={entering.form.hold} onChange={(v) => setEntering({ ...entering, form: { ...entering.form, hold: v } })} label="Dire à l'acheteur automatique de laisser cette ligne" />
+            </div>
+          ) : null}
+          {!entering.form.supplierRef ? <p className="mt-2 text-xs text-slate-500">Avec la référence de la commande fournisseur, le numéro de colis pourra être cherché dans la boîte mail de commande.</p> : null}
+        </Modal>
+      ) : null}
+    </Card>
+  );
+}

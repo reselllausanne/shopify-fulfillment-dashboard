@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { codesFor, decideState, lookupCodes, targetState } from "./rules";
-import { LEFT_STATES, OPEN_STATES, type Channel, type StateSource, type UnitObservation, type UnitState } from "./types";
+import { LEFT_STATES, OPEN_STATES, STATE_RANK, type Channel, type StateSource, type UnitObservation, type UnitState } from "./types";
 
 /**
  * Reading and writing the book. Every write is idempotent: the same observation applied twice changes nothing
@@ -121,8 +121,12 @@ export async function applyObservations(db: BookDb, observations: UnitObservatio
       for (const [field, value] of facts) if (!same(prior[field], value)) (data as Record<string, unknown>)[field] = value;
 
       const supplyKnown = o.supply.stage !== "NONE";
+      // A purchase a person or the mailbox gave stands as long as the channel knows of none.
+      const keptSupply = !supplyKnown && (prior.supplySource === "OPERATOR" || prior.supplySource === "MAIL");
       // A purchase that fell through keeps its references (that is the history); one that simply vanished is forgotten.
-      const supply: Array<[keyof BookUnit, unknown]> = supplyKnown || prior.supplyCancelledAt === null
+      const supply: Array<[keyof BookUnit, unknown]> = keptSupply
+        ? []
+        : supplyKnown || prior.supplyCancelledAt === null
         ? [
             ["supplierName", o.supply.supplierName],
             ["supplierRef", o.supply.supplierRef],
@@ -135,6 +139,8 @@ export async function applyObservations(db: BookDb, observations: UnitObservatio
         if (same(prior[field], value)) continue;
         if (o.supply.stage === "CANCELLED" && value === null) continue;
         (data as Record<string, unknown>)[field] = value;
+        // The channel now knows the purchase: its facts take over from what a person had entered.
+        if (supplyKnown && prior.supplySource) data.supplySource = null;
         if (field === "tracking" || field === "supplierRef" || field === "supplierName") {
           events.push({ unitId: prior.id, kind: "FACT", source: "CHANNEL", note: factNote(field, value), payload: { field, from: prior[field] ?? null, to: value ?? null } as Prisma.InputJsonValue, at: now });
         }
@@ -150,7 +156,9 @@ export async function applyObservations(db: BookDb, observations: UnitObservatio
         events.push({ unitId: prior.id, kind: "FACT", source: "CHANNEL", note: `Colis client ${o.outTracking}.`, payload: { field: "outTracking", from: prior.outTracking, to: o.outTracking }, at: now });
       }
 
-      const decision = decideState({ state: prior.state as UnitState, stateSource: prior.stateSource as StateSource }, target.state);
+      // The channel proposes "ordered, nothing bought" for a unit a person has bought elsewhere: that is no news.
+      const proposed = keptSupply && target.state === "ORDERED" && (prior.state === "BOUGHT" || prior.state === "IN_TRANSIT") ? (prior.state as UnitState) : target.state;
+      const decision = decideState({ state: prior.state as UnitState, stateSource: prior.stateSource as StateSource }, proposed);
       const note = decision.note ?? (decision.changed ? o.channelNote : null);
       if (decision.changed) {
         data.state = decision.state;
@@ -241,6 +249,60 @@ export async function setUnitState(
       data: { unitId: prior.id, kind: prior.state === input.state ? "NOTE" : "STATE", fromState: prior.state, toState: input.state, source: input.source, actor: input.actor, note: input.note ?? null, at: now },
     });
     await tx.orderBookCode.createMany({ data: codesFor({ ...prior, outTracking: input.outTracking ?? prior.outTracking }).map((c) => ({ ...c, unitId: prior.id })), skipDuplicates: true });
+    return unit;
+  }, TX);
+}
+
+export type SupplyInput = {
+  unitId: string;
+  /** OPERATOR: a person typed it; MAIL: found in the order mailbox. */
+  source: "OPERATOR" | "MAIL";
+  actor: string | null;
+  supplierName?: string | null;
+  supplierRef?: string | null;
+  tracking?: string | null;
+  eta?: Date | null;
+  purchasedAt?: Date | null;
+  note?: string | null;
+};
+
+/**
+ * A person, or the order mailbox, says where the pair comes from: a purchase made outside the channels' knowledge.
+ * Fields left undefined keep their value. An ordered or bought unit moves to BOUGHT, or IN_TRANSIT when a parcel
+ * number is known; a unit further along, or cancelled, keeps its state. The channel will not erase this purchase
+ * while it knows of none (see applyObservations).
+ */
+export async function setUnitSupply(db: BookDb, input: SupplyInput, now: Date = new Date()): Promise<BookUnit> {
+  const prior = await db.orderBookUnit.findUniqueOrThrow({ where: { id: input.unitId } });
+  const source: StateSource = input.source === "OPERATOR" ? "OPERATOR" : "SYSTEM";
+  const data: Prisma.OrderBookUnitUpdateInput = { supplySource: input.source };
+  const events: EventRow[] = [];
+  for (const field of ["supplierName", "supplierRef", "tracking", "eta", "purchasedAt"] as const) {
+    const value = input[field];
+    if (value === undefined || same(prior[field], value)) continue;
+    (data as Record<string, unknown>)[field] = value;
+    if (field !== "eta" && field !== "purchasedAt") {
+      events.push({ unitId: prior.id, kind: "FACT", source, actor: input.actor, note: factNote(field, value), payload: { field, from: prior[field] ?? null, to: value ?? null } as Prisma.InputJsonValue, at: now });
+    }
+  }
+  if (prior.supplyCancelledAt) data.supplyCancelledAt = null;
+  const tracking = input.tracking === undefined ? prior.tracking : input.tracking;
+  const wanted: UnitState = tracking ? "IN_TRANSIT" : "BOUGHT";
+  const state = prior.state as UnitState;
+  const moves = (state === "ORDERED" || state === "BOUGHT") && STATE_RANK[wanted] > STATE_RANK[state];
+  const defaultNote = input.source === "OPERATOR" ? "Achat saisi à la main." : "Suivi trouvé dans la boîte mail de commande.";
+  if (moves) {
+    data.state = wanted;
+    data.stateAt = now;
+    data.stateSource = source;
+    events.push({ unitId: prior.id, kind: "STATE", fromState: prior.state, toState: wanted, source, actor: input.actor, note: input.note ?? defaultNote, at: now });
+  } else if (input.note || events.length) {
+    events.push({ unitId: prior.id, kind: "NOTE", source, actor: input.actor, note: input.note ?? defaultNote, at: now });
+  }
+  return db.$transaction(async (tx) => {
+    const unit = await tx.orderBookUnit.update({ where: { id: prior.id }, data });
+    if (events.length) await tx.orderBookEvent.createMany({ data: events });
+    await tx.orderBookCode.createMany({ data: codesFor(unit).map((c) => ({ ...c, unitId: prior.id })), skipDuplicates: true });
     return unit;
   }, TX);
 }
