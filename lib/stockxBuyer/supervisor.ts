@@ -752,7 +752,8 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
   // they must not eat the per-cycle slots (278 todo were 90 % non-StockX = 20+ cycles).
   let browserTried = 0;
   let handled = 0;
-  const isOnSup = async () => rt.cfg.once || (await isOn());
+  // A halt (manual or card/cap) must also stop the retry loop of the pair in flight.
+  const isOnSup = async () => (rt.cfg.once || (await isOn())) && !(await isHalted()) && !(await exists(NIGHT_HALT_FILE));
   for (const pair of todo) {
     if (browserTried >= rt.cfg.galaxusPerCycle || handled >= 400) break;
     if (!(await isOnSup()) || (await isHalted()) || (await exists(NIGHT_HALT_FILE))) break;
