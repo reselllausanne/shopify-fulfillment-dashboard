@@ -11,6 +11,7 @@ import { claimJob, completeJob, failJob } from "@/galaxus/jobs/queue";
 import { runOpsJob } from "@/galaxus/ops/jobRunner";
 import { startStxSnapshotReconcileLoop } from "@/galaxus/ops/stxSnapshotReconcile";
 import { startInboundParcelsLoop } from "@/lib/inboundParcels/loop";
+import { startOrderBookLoop } from "@/lib/orderbook/loop";
 import {
   OPS_GLD_REFRESH_JOB,
   OPS_IMAGE_SYNC_JOB,
@@ -40,6 +41,7 @@ async function run() {
   console.info(`[ops-background-worker] start ${workerId} poll=${pollMs}ms`);
   startStxSnapshotReconcileLoop(defaultOrigin);
   startInboundParcelsLoop();
+  startOrderBookLoop();
 
   for (;;) {
     let claimed = false;

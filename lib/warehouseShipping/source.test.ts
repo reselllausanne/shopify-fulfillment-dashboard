@@ -1,71 +1,66 @@
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/app/lib/prisma", () => ({ prisma: {} }));
+vi.mock("@/lib/orderbook/sync", () => ({ syncOrderBook: async () => ({}), getLastSyncReport: () => null, observeAll: async () => ({ observations: [], warnings: [] }) }));
 
-import { otherSupplier, shopLines, supplyFromLink, type PurchaseLink, type ShopOrderNode } from "./source";
+import { NO_SUPPLY, type UnitObservation } from "@/lib/orderbook/types";
+import { linesFromUnits, supplyOf, unitFromObservation, type UnitLike } from "./source";
 
-const link = (patch: Partial<PurchaseLink> = {}): PurchaseLink => ({ stockxStatus: "AC_SHIPPED", matchType: null, stockxOrderNumber: "03-ABC", tracking: "1Z999", eta: new Date("2026-12-10T00:00:00Z"), ...patch });
-
-describe("where the pair of a unit stands", () => {
-  it("reads the purchase statuses seen on real lines", () => {
-    expect(supplyFromLink(null).stage).toBe("NOT_BOUGHT");
-    expect(supplyFromLink(link())).toEqual({ stage: "BOUGHT", tracking: "1Z999", supplierRef: "03-ABC", eta: "2026-12-10T00:00:00.000Z" });
-    // Received by the checker is not received by us.
-    expect(supplyFromLink(link({ stockxStatus: "AC_RECEIVED" })).stage).toBe("BOUGHT");
-    expect(supplyFromLink(link({ stockxStatus: "BUYER_RECEIVED" }))).toMatchObject({ stage: "ARRIVED", tracking: "1Z999", eta: null });
-    expect(supplyFromLink(link({ stockxStatus: "CANCELLED" })).stage).toBe("SUPPLIER_CANCELLED");
-    for (const status of ["PHYSICAL_STOCK", "LOCAL_STOCK", "MANUAL", "ESSENTIAL_STOCK"]) {
-      expect(supplyFromLink(link({ stockxStatus: status }))).toEqual({ stage: "IN_STOCK", tracking: null, supplierRef: null, eta: null });
-    }
-  });
-});
-
-describe("lines another supplier serves", () => {
-  it("names the supplier, and never for a StockX offer", () => {
-    expect(otherSupplier({ providerKey: "NER_0195", supplierPid: null, supplierVariantId: null })).toBe("NER");
-    expect(otherSupplier({ providerKey: "STX_0195", supplierPid: null, supplierVariantId: null })).toBeNull();
-    expect(otherSupplier({ providerKey: null, supplierPid: "abc", supplierVariantId: "stx_1" })).toBeNull();
-    expect(otherSupplier({ providerKey: null, supplierPid: null, supplierVariantId: null })).toBeNull();
-  });
-});
-
-const item = (id: string, patch: Partial<ShopOrderNode["lineItems"]["nodes"][number]> = {}): ShopOrderNode["lineItems"]["nodes"][number] => ({
-  id,
-  title: "Modèle",
-  variantTitle: "EU 42",
-  sku: "ABC",
-  unfulfilledQuantity: 1,
-  requiresShipping: true,
-  image: null,
-  variant: { barcode: "0195866123456" },
-  customAttributes: [],
-  lineItemGroup: null,
+const unit = (patch: Partial<UnitLike> = {}): UnitLike => ({
+  channel: "GALAXUS_DIRECT",
+  orderRef: "G-1",
+  orderKey: "g1",
+  lineRef: "L1",
+  unitIndex: 0,
+  productName: "Modèle",
+  sizeLabel: "42",
+  gtin: "4066749999999",
+  sku: null,
+  imageUrl: null,
+  customerName: "Client",
+  countryCode: "CH",
+  express: true,
+  orderedAt: new Date("2026-12-05T10:00:00Z"),
+  state: "ORDERED",
+  supplierName: null,
+  supplierRef: null,
+  tracking: null,
+  eta: null,
+  purchasedAt: null,
+  supplyCancelledAt: null,
   ...patch,
 });
 
-const order = (patch: Partial<ShopOrderNode> = {}): ShopOrderNode => ({
-  id: "gid://shopify/Order/1",
-  name: "#1001",
-  createdAt: "2026-12-05T10:00:00Z",
-  cancelledAt: null,
-  displayFinancialStatus: "PAID",
-  shippingAddress: { name: "Client", countryCodeV2: "CH" },
-  shippingLines: { nodes: [{ title: "Express", isRemoved: false }] },
-  lineItems: { nodes: [item("L1")] },
-  ...patch,
-});
-
-describe("open lines of the shop", () => {
-  it("keeps what still has to leave, one supply per unit", () => {
-    const [line] = shopLines([order({ lineItems: { nodes: [item("L1", { unfulfilledQuantity: 2 })] } })], new Map([["L1", link()]]));
-    expect(line).toMatchObject({ channel: "SHOPIFY", orderRef: "#1001", lineRef: "L1", gtin: "0195866123456", express: true, countryCode: "CH", labelScreen: "/scan" });
-    expect(line.units.map((u) => u.stage)).toEqual(["BOUGHT", "NOT_BOUGHT"]);
+describe("a book unit on the shipping screen", () => {
+  it("says where the pair stands in the screen's words", () => {
+    expect(supplyOf(unit()).stage).toBe("NOT_BOUGHT");
+    expect(supplyOf(unit({ supplyCancelledAt: new Date() })).stage).toBe("SUPPLIER_CANCELLED");
+    expect(supplyOf(unit({ state: "IN_TRANSIT", supplierName: "STOCKX", supplierRef: "03-A", tracking: "1Z", purchasedAt: new Date("2026-12-01T00:00:00Z") }))).toMatchObject({ stage: "BOUGHT", tracking: "1Z", supplierRef: "03-A", purchasedAt: "2026-12-01T00:00:00.000Z", index: 0 });
+    expect(supplyOf(unit({ state: "BOUGHT", supplierName: "NER", supplierRef: "N-1" }))).toMatchObject({ stage: "BOUGHT", supplierName: "NER" });
+    expect(supplyOf(unit({ state: "BOUGHT", supplierName: "NER" }))).toMatchObject({ stage: "OTHER_SUPPLIER", supplierName: "NER" });
+    expect(supplyOf(unit({ state: "ARRIVED", tracking: "1Z" }))).toMatchObject({ stage: "ARRIVED", tracking: "1Z" });
+    for (const state of ["IN_STOCK", "PICKED", "PACKED"] as const) expect(supplyOf(unit({ state })).stage).toBe("IN_STOCK");
   });
 
-  it("drops sent lines, services, cancelled and refunded orders", () => {
-    const sent = order({ lineItems: { nodes: [item("L1", { unfulfilledQuantity: 0 }), item("L2", { title: "Protection du colis" }), item("L3", { requiresShipping: false })] } });
-    const cancelled = order({ cancelledAt: "2026-12-06T00:00:00Z" });
-    const refunded = order({ displayFinancialStatus: "REFUNDED" });
-    expect(shopLines([sent, cancelled, refunded], new Map())).toEqual([]);
+  it("groups open units per line, in their own order, and counts the whole line", () => {
+    const lines = linesFromUnits(
+      [unit({ unitIndex: 2 }), unit({ unitIndex: 1, state: "BOUGHT", supplierName: "STOCKX", supplierRef: "03-B" }), unit({ unitIndex: 0, state: "CONFIRMED" }), unit({ lineRef: "L2", channel: "DECATHLON" })],
+      new Map([["GALAXUS_DIRECT:L1", 3]])
+    );
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatchObject({ channel: "GALAXUS_DIRECT", channelLabel: "Galaxus direct", labelScreen: "/scan", lineQuantity: 3, express: true, orderDate: "2026-12-05T10:00:00.000Z" });
+    expect(lines[0].units.map((u) => [u.index, u.stage])).toEqual([
+      [1, "BOUGHT"],
+      [2, "NOT_BOUGHT"],
+    ]);
+    expect(lines[1]).toMatchObject({ channel: "DECATHLON", channelLabel: "Decathlon", lineQuantity: 1 });
+  });
+
+  it("shapes a channel reading like a book unit when there is no book", () => {
+    const o: UnitObservation = { ...unit(), channel: "SHOPIFY", channelState: "OPEN", channelNote: null, outTracking: null, supply: { ...NO_SUPPLY, stage: "CANCELLED", supplierName: "STOCKX", supplierRef: "03-C" } };
+    const u = unitFromObservation(o);
+    expect(u).toMatchObject({ state: "ORDERED", supplierRef: "03-C" });
+    expect(u.supplyCancelledAt).not.toBeNull();
+    expect(supplyOf(u).stage).toBe("SUPPLIER_CANCELLED");
   });
 });

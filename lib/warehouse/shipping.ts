@@ -31,7 +31,17 @@ import { resolveScan } from "./units";
 export type SupplyStage = "IN_STOCK" | "ARRIVED" | "BOUGHT" | "NOT_BOUGHT" | "SUPPLIER_CANCELLED" | "OTHER_SUPPLIER";
 
 /** What is known about the purchase for one unit still to ship. */
-export type UnitSupply = { stage: SupplyStage; tracking: string | null; supplierRef: string | null; eta: string | null; supplierName?: string };
+export type UnitSupply = {
+  stage: SupplyStage;
+  tracking: string | null;
+  supplierRef: string | null;
+  eta: string | null;
+  supplierName?: string;
+  /** Position of the unit in its line (0-based); its position in the list when absent. */
+  index?: number;
+  /** When the purchase was made, when known. */
+  purchasedAt?: string | null;
+};
 
 export type ShippingLineInput = {
   /** Opaque code of where the order comes from, and the words a person reads. */
@@ -51,16 +61,33 @@ export type ShippingLineInput = {
   orderDate: string;
   /** Page of the application where the parcel label of this line is made. */
   labelScreen: string;
+  /** Units ordered on the line, sent or not; the list below holds only those still to ship. */
+  lineQuantity?: number;
   /** One entry per unit still to ship. */
   units: UnitSupply[];
 };
 
 export type ShippingSnapshot = { lines: ShippingLineInput[]; warnings: string[]; at: string };
 
+/** A unit a code names in the source's own registry, open or already gone. */
+export type CodeHit = {
+  kind: "ORDER" | "SUPPLIER" | "TRACKING" | "OUT_TRACKING" | "GTIN";
+  channel: string;
+  lineRef: string;
+  unitIndex: number;
+  orderRef: string;
+  state: string;
+  /** The state in words. */
+  stateLabel: string;
+  open: boolean;
+};
+
 export type ShippingSource = {
   list(opts?: { fresh?: boolean }): Promise<ShippingSnapshot>;
   /** Every written form of a parcel number (carriers print longer codes than they store). */
   trackingKeys(code: string): string[];
+  /** What a code names among every unit the source knows, open or not; absent when it keeps no registry. */
+  findByCode?(code: string): Promise<CodeHit[]>;
 };
 
 let source: ShippingSource | null = null;
@@ -94,6 +121,9 @@ export type ShippingRow = Omit<ShippingLineInput, "units"> & {
   /** The promised delivery of the purchase has passed and the pair is not here. */
   late: boolean;
   ageDays: number;
+  purchasedAt: string | null;
+  /** Why this unit needs a person today, in words; null when it simply waits its turn. */
+  blocked: string | null;
   note: string | null;
 };
 
@@ -103,6 +133,8 @@ export type ShippingBoard =
       at: string;
       rows: ShippingRow[];
       counts: Record<ShippingStep, number>;
+      /** Units that need a person today (see whyBlocked). */
+      blocked: number;
       channels: { code: string; label: string; count: number }[];
       countries: string[];
       warnings: string[];
@@ -112,6 +144,21 @@ export type ShippingBoard =
   | { available: false; reason: string };
 
 const DAY = 86_400_000;
+/** An order still open after this many days is not waiting any more: someone has to look at it. */
+export const BLOCKED_AFTER_DAYS = 21;
+/** A purchase with no parcel number after this many days is not on its way. */
+export const NO_TRACKING_AFTER_DAYS = 14;
+
+/** Pure: why a unit needs a person today, or null. The daily list of stuck units is made of these. */
+export function whyBlocked(r: { step: ShippingStep; ageDays: number; late: boolean; purchasedAt: string | null; tracking: string | null }, now: number = Date.now()): string | null {
+  if (r.late) return "Livraison promise dépassée, paire pas arrivée.";
+  if (r.step === "ON_THE_WAY" && !r.tracking && r.purchasedAt) {
+    const days = Math.floor((now - Date.parse(r.purchasedAt)) / DAY);
+    if (days > NO_TRACKING_AFTER_DAYS) return `Achat sans numéro de suivi depuis ${days} jours.`;
+  }
+  if (r.step !== "PICK" && r.step !== "ARRIVED" && r.ageDays > BLOCKED_AFTER_DAYS) return `Commande ouverte depuis ${r.ageDays} jours.`;
+  return null;
+}
 
 /** A pair kept for a depositor with no sale right never serves an order on its own. */
 const isFreeToSell = (c: SaleCandidate) => c.blockers.length === 0 && !(c.ownerKind === "PARTNER" && c.saleState === "STORAGE_ONLY");
@@ -197,18 +244,23 @@ export function buildShippingRows(
         }
       }
       const eta = unit.eta && !Number.isNaN(Date.parse(unit.eta)) ? unit.eta : null;
+      const purchasedAt = unit.purchasedAt && !Number.isNaN(Date.parse(unit.purchasedAt)) ? unit.purchasedAt : null;
+      const index = unit.index ?? i;
+      const late = step === "ON_THE_WAY" && eta !== null && Date.parse(eta) < now - DAY;
       rows.push({
         ...head,
-        key: `${line.channel}:${line.lineRef}:${i}`,
-        unitNo: i + 1,
-        unitCount: units.length,
+        key: `${line.channel}:${line.lineRef}:${index}`,
+        unitNo: index + 1,
+        unitCount: Math.max(line.lineQuantity ?? 0, units.length, index + 1),
         step,
         pair,
         tracking: unit.tracking,
         supplierRef: unit.supplierRef,
         eta,
-        late: step === "ON_THE_WAY" && eta !== null && Date.parse(eta) < now - DAY,
+        late,
         ageDays: age,
+        purchasedAt,
+        blocked: whyBlocked({ step, ageDays: age, late, purchasedAt, tracking: unit.tracking }, now),
         note,
       });
     });
@@ -220,14 +272,16 @@ function summarize(rows: ShippingRow[]) {
   const counts = Object.fromEntries(SHIPPING_STEPS.map((s) => [s, 0])) as Record<ShippingStep, number>;
   const channels = new Map<string, { code: string; label: string; count: number }>();
   const countries = new Set<string>();
+  let blocked = 0;
   for (const r of rows) {
     counts[r.step] += 1;
+    if (r.blocked) blocked += 1;
     const c = channels.get(r.channel) ?? { code: r.channel, label: r.channelLabel, count: 0 };
     c.count += 1;
     channels.set(r.channel, c);
     if (r.countryCode) countries.add(r.countryCode.toUpperCase());
   }
-  return { counts, channels: [...channels.values()].sort((a, b) => a.label.localeCompare(b.label)), countries: [...countries].sort() };
+  return { counts, blocked, channels: [...channels.values()].sort((a, b) => a.label.localeCompare(b.label)), countries: [...countries].sort() };
 }
 
 export async function getShippingBoard(conn: WarehouseConn, opts: { fresh?: boolean } = {}): Promise<ShippingBoard> {
@@ -329,12 +383,28 @@ export async function scanForShipping(conn: WarehouseConn, rawCode: string): Pro
     return { kind: "PAIR", message, pair, rows };
   }
 
-  const found = matchRows(board.rows, code, (c) => source!.trackingKeys(c));
+  // The source's registry knows every unit, gone or not: a code that names only closed units says so.
+  const src = source;
+  if (src?.findByCode) {
+    const hits = await src.findByCode(code);
+    if (hits.length) {
+      const kind = hitKind(hits[0].kind);
+      const keys = new Set(hits.filter((h) => h.open).map((h) => `${h.channel}:${h.lineRef}:${h.unitIndex}`));
+      const rows = board.rows.filter((r) => keys.has(r.key));
+      if (rows.length) return { kind, message: kind === "PARCEL" ? "Colis reconnu." : kind === "PRODUCT" ? "Code-barres reconnu." : "Commande trouvée.", pair: null, rows };
+      const [h] = hits;
+      const others = hits.length - 1;
+      return nothing(`Rien à expédier pour ce code : ${h.orderRef} · ${h.stateLabel.toLowerCase()}${others ? ` (et ${others} autre${others > 1 ? "s" : ""} unité${others > 1 ? "s" : ""})` : ""}.`);
+    }
+  }
+  const found = matchRows(board.rows, code, (c) => src!.trackingKeys(c));
   if (found.kind === "NOTHING") return nothing("Aucune commande à expédier ne correspond.");
   const message =
     found.kind === "PARCEL" ? "Colis reconnu." : found.kind === "PRODUCT" ? "Code-barres reconnu." : "Commande trouvée.";
   return { kind: found.kind, message, pair: null, rows: found.rows };
 }
+
+const hitKind = (k: CodeHit["kind"]): ShippingScan["kind"] => (k === "TRACKING" || k === "OUT_TRACKING" ? "PARCEL" : k === "GTIN" ? "PRODUCT" : "ORDER");
 
 // ───────────────────────────── Reservation ─────────────────────────────
 

@@ -1,436 +1,193 @@
 import { prisma } from "@/app/lib/prisma";
-import { mergeLineItemCustomAttributes, parseShopifyLineItemDelivery } from "@/app/lib/shopifyLineItemDelivery";
-import { awbLookupCandidates } from "@/app/lib/stockxInboundHomeRoutes";
-import { computeShipmentCoverageForOrders, loadDelrShipmentIdsForOrders, loadShipmentItemsForOrders } from "@/galaxus/warehouse/shipmentLineCoverage";
-import { isServiceLine, lineStage } from "@/lib/sav/orderFacts";
-import { shopifyGraphQL } from "@/lib/shopifyAdmin";
-import { detectShopifyExpress } from "@/lib/stockxAutoCheckout/detectShopifyExpress";
-import type { ShippingLineInput, ShippingSnapshot, ShippingSource, UnitSupply } from "@/lib/warehouse/shipping";
+import { bookTablesExist, findUnitsByCode, lastSeenAt, listOpenUnits, type BookUnit } from "@/lib/orderbook/book";
+import { targetState, trackingKeys } from "@/lib/orderbook/rules";
+import { getLastSyncReport, observeAll, syncOrderBook } from "@/lib/orderbook/sync";
+import { CHANNEL_LABEL, CHANNEL_LABEL_SCREEN, OPEN_STATES, STATE_LABEL, type Channel, type UnitObservation, type UnitState } from "@/lib/orderbook/types";
+import type { CodeHit, ShippingLineInput, ShippingSnapshot, ShippingSource, UnitSupply } from "@/lib/warehouse/shipping";
 
 /**
- * The channel side of the shipping screen: every line still to ship, on the shop and the two marketplaces,
- * with what we know about the purchase made for each unit. Read-only: queries only.
+ * The channel side of the shipping screen, read from the order book: the screen never asks a channel itself.
+ * The book is refreshed from the channels when its last reading is older than FRESH_MS (the background worker
+ * normally keeps it younger than that). Without the book's tables (migration not run) the channels are read
+ * directly, so the screen still works.
  */
 
-/** Older orders are not "to ship" any more: they are cases to close, handled elsewhere. */
-export const SHIPPING_WINDOW_DAYS = 60;
-const CACHE_MS = 60_000;
-const SHOP_PAGE = 30;
-const SHOP_MAX_PAGES = 12;
-const DAY = 86_400_000;
+export const FRESH_MS = 90_000;
+const FALLBACK_CACHE_MS = 60_000;
+const REPORT_MAX_AGE_MS = 10 * 60_000;
 
-const text = (v: unknown): string | null => String(v ?? "").trim() || null;
-const iso = (d: Date | null | undefined): string | null => (d ? d.toISOString() : null);
-const gtinOf = (v: unknown): string | null => {
-  const s = String(v ?? "").trim();
-  return /^\d{8,14}$/.test(s) ? s : null;
-};
+export type UnitLike = Pick<
+  BookUnit,
+  | "channel"
+  | "orderRef"
+  | "orderKey"
+  | "lineRef"
+  | "unitIndex"
+  | "productName"
+  | "sizeLabel"
+  | "gtin"
+  | "sku"
+  | "imageUrl"
+  | "customerName"
+  | "countryCode"
+  | "express"
+  | "orderedAt"
+  | "state"
+  | "supplierName"
+  | "supplierRef"
+  | "tracking"
+  | "eta"
+  | "purchasedAt"
+  | "supplyCancelledAt"
+>;
 
-export type PurchaseLink = {
-  stockxStatus: string | null;
-  matchType: string | null;
-  stockxOrderNumber: string | null;
-  tracking: string | null;
-  eta: Date | null;
-  lastMilestoneKey?: string | null;
-  localStockLotId?: string | null;
-};
+const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
-const NOT_BOUGHT: UnitSupply = { stage: "NOT_BOUGHT", tracking: null, supplierRef: null, eta: null };
+/** Where the pair of one unit stands, in the shipping screen's words. */
+export function supplyOf(u: UnitLike): UnitSupply {
+  const base = { tracking: u.tracking, supplierRef: u.supplierRef, eta: iso(u.eta), index: u.unitIndex, purchasedAt: iso(u.purchasedAt) };
+  const outside = u.supplierName && u.supplierName !== "STOCKX" ? { supplierName: u.supplierName } : {};
+  switch (u.state as UnitState) {
+    case "IN_STOCK":
+    case "PICKED":
+    case "PACKED":
+      return { ...base, stage: "IN_STOCK", tracking: null, supplierRef: null, eta: null };
+    case "ARRIVED":
+      return { ...base, stage: "ARRIVED", eta: null };
+    case "BOUGHT":
+    case "IN_TRANSIT":
+      // Another supplier serves the line but no purchase of ours is recorded: nothing to wait for from StockX.
+      if (u.supplierName && u.supplierName !== "STOCKX" && !u.supplierRef && !u.tracking) return { ...base, stage: "OTHER_SUPPLIER", supplierName: u.supplierName };
+      return { ...base, stage: "BOUGHT", ...outside };
+    default:
+      return { ...base, stage: u.supplyCancelledAt ? "SUPPLIER_CANCELLED" : "NOT_BOUGHT" };
+  }
+}
 
-/** One purchase link → where the pair of that unit stands. The same reading as the customer service file. */
-export function supplyFromLink(link: PurchaseLink | null | undefined): UnitSupply {
-  if (!link) return NOT_BOUGHT;
-  const manual = /^MANUAL-/i.test(String(link.stockxOrderNumber ?? "")) || String(link.stockxStatus ?? "").toUpperCase() === "MANUAL";
-  const stage = manual
-    ? "IN_STOCK"
-    : lineStage(
-        { currentQuantity: 1, unfulfilledQuantity: 1 },
-        {
-          shopifyLineItemId: "",
-          stockxStatus: link.stockxStatus,
-          matchType: link.matchType,
-          stockxOrderNumber: link.stockxOrderNumber,
-          lastMilestoneKey: link.lastMilestoneKey ?? null,
-          stockxLatestEstimatedDelivery: link.eta,
-          localStockLotId: link.localStockLotId ?? null,
-        }
-      );
-  if (stage === "REMOVED" || stage === "SHIPPED") return NOT_BOUGHT;
+/** Open units → the lines of the shipping screen, one entry per unit still to ship. */
+export function linesFromUnits(units: UnitLike[], quantities: Map<string, number> = new Map()): ShippingLineInput[] {
+  const lines = new Map<string, ShippingLineInput>();
+  for (const u of units) {
+    if (!OPEN_STATES.includes(u.state as UnitState)) continue;
+    const key = `${u.channel}:${u.lineRef}`;
+    const line =
+      lines.get(key) ??
+      ({
+        channel: u.channel,
+        channelLabel: CHANNEL_LABEL[u.channel as Channel] ?? u.channel,
+        orderRef: u.orderRef,
+        orderKey: u.orderKey,
+        lineRef: u.lineRef,
+        productName: u.productName,
+        sizeLabel: u.sizeLabel,
+        gtin: u.gtin,
+        sku: u.sku,
+        imageUrl: u.imageUrl,
+        customerName: u.customerName,
+        countryCode: u.countryCode,
+        express: u.express,
+        orderDate: u.orderedAt.toISOString(),
+        labelScreen: CHANNEL_LABEL_SCREEN[u.channel as Channel] ?? "/scan",
+        lineQuantity: quantities.get(key) ?? 0,
+        units: [],
+      } satisfies ShippingLineInput);
+    line.units.push(supplyOf(u));
+    lines.set(key, line);
+  }
+  for (const l of lines.values()) {
+    l.units.sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+    l.lineQuantity = Math.max(l.lineQuantity ?? 0, ...l.units.map((u) => (u.index ?? 0) + 1));
+  }
+  return [...lines.values()];
+}
+
+/** A channel reading not written anywhere, shaped like a book unit. */
+export function unitFromObservation(o: UnitObservation, now: Date = new Date()): UnitLike {
+  const t = targetState(o);
   return {
-    stage,
-    tracking: stage === "IN_STOCK" ? null : text(link.tracking),
-    supplierRef: stage === "IN_STOCK" ? null : text(link.stockxOrderNumber),
-    eta: stage === "BOUGHT" ? iso(link.eta) : null,
+    channel: o.channel,
+    orderRef: o.orderRef,
+    orderKey: o.orderKey,
+    lineRef: o.lineRef,
+    unitIndex: o.unitIndex,
+    productName: o.productName,
+    sizeLabel: o.sizeLabel,
+    gtin: o.gtin,
+    sku: o.sku,
+    imageUrl: o.imageUrl,
+    customerName: o.customerName,
+    countryCode: o.countryCode,
+    express: o.express,
+    orderedAt: o.orderedAt,
+    state: t.state,
+    supplierName: o.supply.supplierName,
+    supplierRef: o.supply.supplierRef,
+    tracking: o.supply.tracking,
+    eta: o.supply.eta,
+    purchasedAt: o.supply.purchasedAt,
+    supplyCancelledAt: t.supplyCancelled ? now : null,
   };
 }
 
-/** A marketplace line not sourced from StockX names its supplier in the first part of its offer key. */
-export function otherSupplier(line: { providerKey: string | null; supplierPid: string | null; supplierVariantId: string | null }): string | null {
-  const keys = [line.providerKey, line.supplierPid, line.supplierVariantId].map((k) => String(k ?? "").trim()).filter(Boolean);
-  if (!keys.length || keys.some((k) => /^stx_/i.test(k))) return null;
-  const prefix = /^([A-Za-z]{2,6})_/.exec(keys[0])?.[1];
-  return prefix ? prefix.toUpperCase() : null;
+// ───────────────────────────── Reading ─────────────────────────────
+
+let tables: { ok: boolean; at: number } | null = null;
+
+/** Whether the book is installed here; a missing book is asked about again every 10 minutes. */
+async function hasBook(): Promise<boolean> {
+  if (tables && (tables.ok || Date.now() - tables.at < REPORT_MAX_AGE_MS)) return tables.ok;
+  const ok = await bookTablesExist(prisma).catch(() => false);
+  tables = { ok, at: Date.now() };
+  return ok;
 }
 
-const repeat = <T>(n: number, make: (i: number) => T): T[] => Array.from({ length: Math.max(0, Math.min(99, n)) }, (_, i) => make(i));
-
-// ───────────────────────────── Shop ─────────────────────────────
-
-export const OPEN_ORDERS_QUERY = /* GraphQL */ `
-query ShippingOpenOrders($query: String!, $cursor: String) {
-  orders(first: ${SHOP_PAGE}, after: $cursor, query: $query, sortKey: CREATED_AT) {
-    pageInfo { hasNextPage endCursor }
-    nodes {
-      id
-      name
-      createdAt
-      cancelledAt
-      displayFinancialStatus
-      shippingAddress { name countryCodeV2 }
-      shippingLines(first: 3) { nodes { title isRemoved } }
-      lineItems(first: 12) {
-        nodes {
-          id
-          title
-          variantTitle
-          sku
-          unfulfilledQuantity
-          requiresShipping
-          image { url }
-          variant { barcode }
-          customAttributes { key value }
-          lineItemGroup { customAttributes { key value } }
-        }
-      }
-    }
+async function fromBook(fresh: boolean): Promise<ShippingSnapshot> {
+  const seen = await lastSeenAt(prisma);
+  if (fresh || !seen || Date.now() - seen.getTime() > FRESH_MS) await syncOrderBook({ force: fresh });
+  const units = await listOpenUnits(prisma);
+  const lineRefs = [...new Set(units.map((u) => u.lineRef))];
+  const quantities = new Map<string, number>();
+  for (let i = 0; i < lineRefs.length; i += 1000) {
+    const groups = await prisma.orderBookUnit.groupBy({ by: ["channel", "lineRef"], where: { lineRef: { in: lineRefs.slice(i, i + 1000) } }, _count: { _all: true } });
+    for (const g of groups) quantities.set(`${g.channel}:${g.lineRef}`, g._count._all);
   }
-}`;
-
-type Attr = { key: string; value: string | null };
-export type ShopOrderNode = {
-  id: string;
-  name: string;
-  createdAt: string;
-  cancelledAt: string | null;
-  displayFinancialStatus: string | null;
-  shippingAddress: { name: string | null; countryCodeV2: string | null } | null;
-  shippingLines: { nodes: Array<{ title: string | null; isRemoved: boolean | null }> } | null;
-  lineItems: {
-    nodes: Array<{
-      id: string;
-      title: string;
-      variantTitle: string | null;
-      sku: string | null;
-      unfulfilledQuantity: number | null;
-      requiresShipping: boolean | null;
-      image: { url: string } | null;
-      variant: { barcode: string | null } | null;
-      customAttributes: Attr[] | null;
-      lineItemGroup: { customAttributes: Attr[] | null } | null;
-    }>;
-  };
-};
-
-const NOT_TO_SHIP = new Set(["REFUNDED", "VOIDED"]);
-
-export function shopLines(orders: ShopOrderNode[], links: Map<string, PurchaseLink>): ShippingLineInput[] {
-  const out: ShippingLineInput[] = [];
-  for (const order of orders) {
-    if (order.cancelledAt || NOT_TO_SHIP.has(String(order.displayFinancialStatus ?? ""))) continue;
-    const titles = (order.shippingLines?.nodes ?? []).filter((s) => !s.isRemoved).map((s) => s.title);
-    for (const li of order.lineItems.nodes) {
-      const open = Number(li.unfulfilledQuantity ?? 0);
-      const link = links.get(li.id) ?? null;
-      if (open <= 0 || li.requiresShipping === false || isServiceLine(li.title, link)) continue;
-      const delivery = parseShopifyLineItemDelivery({ customAttributes: mergeLineItemCustomAttributes(li.customAttributes, li.lineItemGroup?.customAttributes) });
-      out.push({
-        channel: "SHOPIFY",
-        channelLabel: "Shopify",
-        orderRef: order.name,
-        orderKey: order.id,
-        lineRef: li.id,
-        productName: li.title,
-        sizeLabel: text(li.variantTitle),
-        gtin: gtinOf(li.variant?.barcode),
-        sku: text(li.sku),
-        imageUrl: li.image?.url ?? null,
-        customerName: text(order.shippingAddress?.name),
-        countryCode: text(order.shippingAddress?.countryCodeV2),
-        express: detectShopifyExpress({ deliveryMode: delivery.deliveryMode, deliveryModeLabel: delivery.deliveryModeLabel, shippingLineTitles: titles }),
-        orderDate: order.createdAt,
-        labelScreen: "/scan",
-        // The purchase link covers one unit; further units of the same line have none.
-        units: repeat(open, (i) => (i === 0 ? supplyFromLink(link) : NOT_BOUGHT)),
-      });
-    }
-  }
-  return out;
+  const report = getLastSyncReport();
+  const warnings = report && Date.now() - Date.parse(report.at) < REPORT_MAX_AGE_MS ? report.warnings : [];
+  const at = (await lastSeenAt(prisma)) ?? new Date();
+  return { lines: linesFromUnits(units, quantities), warnings, at: at.toISOString() };
 }
 
-async function loadShop(since: Date, warnings: string[]): Promise<ShippingLineInput[]> {
-  const query = `status:open AND (fulfillment_status:unshipped OR fulfillment_status:partial) AND created_at:>=${since.toISOString().slice(0, 10)}`;
-  const orders: ShopOrderNode[] = [];
-  let cursor: string | null = null;
-  for (let page = 0; page < SHOP_MAX_PAGES; page += 1) {
-    const { data, errors }: { data?: { orders: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: ShopOrderNode[] } }; errors?: unknown[] } =
-      await shopifyGraphQL(OPEN_ORDERS_QUERY, { query, cursor }, { estimatedQueryCost: 450, maxAttempts: 4, signal: AbortSignal.timeout(25_000) });
-    if (errors?.length || !data?.orders) throw new Error("la boutique n'a pas répondu");
-    orders.push(...data.orders.nodes);
-    cursor = data.orders.pageInfo.endCursor;
-    if (!data.orders.pageInfo.hasNextPage) break;
-    if (page === SHOP_MAX_PAGES - 1) warnings.push(`Shopify : seules les ${orders.length} commandes les plus anciennes de la période sont listées.`);
+let fallback: { at: number; snapshot: Promise<ShippingSnapshot> } | null = null;
+
+async function withoutBook(fresh: boolean): Promise<ShippingSnapshot> {
+  if (fresh || !fallback || Date.now() - fallback.at > FALLBACK_CACHE_MS) {
+    const snapshot = observeAll().then(({ observations, warnings }) => ({
+      lines: linesFromUnits(observations.map((o) => unitFromObservation(o))),
+      warnings: ["Carnet de commandes non installé sur cette base : lecture directe des canaux.", ...warnings],
+      at: new Date().toISOString(),
+    }));
+    fallback = { at: Date.now(), snapshot };
+    snapshot.catch(() => fallback?.snapshot === snapshot && (fallback = null));
   }
-  const lineIds = orders.flatMap((o) => o.lineItems.nodes.map((l) => l.id));
-  const matches = lineIds.length
-    ? await prisma.orderMatch.findMany({
-        where: { shopifyLineItemId: { in: lineIds } },
-        select: {
-          shopifyLineItemId: true,
-          stockxStatus: true,
-          matchType: true,
-          stockxOrderNumber: true,
-          stockxAwb: true,
-          stockxEstimatedDelivery: true,
-          stockxLatestEstimatedDelivery: true,
-          lastMilestoneKey: true,
-          localStockLotId: true,
-        },
-        orderBy: { createdAt: "asc" },
-      })
-    : [];
-  const links = new Map<string, PurchaseLink>(
-    matches.map((m) => [
-      m.shopifyLineItemId,
-      {
-        stockxStatus: m.stockxStatus,
-        matchType: m.matchType,
-        stockxOrderNumber: m.stockxOrderNumber,
-        tracking: m.stockxAwb,
-        eta: m.stockxLatestEstimatedDelivery ?? m.stockxEstimatedDelivery,
-        lastMilestoneKey: m.lastMilestoneKey,
-        localStockLotId: m.localStockLotId,
-      },
-    ])
-  );
-  return shopLines(orders, links);
-}
-
-// ───────────────────────────── Galaxus ─────────────────────────────
-
-async function loadGalaxus(since: Date): Promise<ShippingLineInput[]> {
-  const orders = await prisma.galaxusOrder.findMany({
-    where: { orderDate: { gte: since }, cancelledAt: null, archivedAt: null, deliveryType: { in: ["direct_delivery", "warehouse_delivery"] } },
-    select: {
-      id: true,
-      galaxusOrderId: true,
-      orderNumber: true,
-      orderDate: true,
-      deliveryType: true,
-      expressDelivery: true,
-      recipientName: true,
-      customerName: true,
-      recipientCountryCode: true,
-      customerCountryCode: true,
-      lines: {
-        select: {
-          id: true,
-          productName: true,
-          size: true,
-          gtin: true,
-          supplierSku: true,
-          buyerPid: true,
-          supplierPid: true,
-          providerKey: true,
-          supplierVariantId: true,
-          quantity: true,
-          warehouseMarkedShippedAt: true,
-          stockxMatches: {
-            select: { unitIndex: true, stockxOrderNumber: true, stockxStatus: true, matchType: true, stockxAwb: true, stockxEstimatedDelivery: true, stockxLatestEstimatedDelivery: true },
-          },
-          externalBuys: { where: { cancelledAt: null }, select: { unitIndex: true, supplierOrderNumber: true, trackingNumber: true, etaMax: true } },
-        },
-      },
-    },
-  });
-  if (!orders.length) return [];
-  const ids = orders.map((o) => o.id);
-  const refs = orders.map((o) => o.galaxusOrderId);
-  const [delr, items, purchases] = await Promise.all([
-    loadDelrShipmentIdsForOrders(ids, refs),
-    loadShipmentItemsForOrders(ids),
-    prisma.stxPurchaseUnit.findMany({
-      where: { galaxusOrderId: { in: refs }, cancelledAt: null, stockxOrderNumber: { not: null } },
-      select: { galaxusOrderId: true, gtin: true, stockxOrderNumber: true, awb: true, etaMax: true },
-    }),
-  ]);
-  const coverage = computeShipmentCoverageForOrders(orders, items, delr);
-  const bare = (g: unknown) => String(g ?? "").replace(/^0+/, "");
-
-  const out: ShippingLineInput[] = [];
-  for (const order of orders) {
-    const direct = order.deliveryType === "direct_delivery";
-    const known = new Set(order.lines.flatMap((l) => l.stockxMatches.map((m) => m.stockxOrderNumber)));
-    const spare = purchases.filter((p) => p.galaxusOrderId === order.galaxusOrderId && !known.has(String(p.stockxOrderNumber)));
-    for (const line of order.lines) {
-      const quantity = Number(line.quantity ?? 0);
-      const remaining = Number(coverage[line.id]?.remaining ?? quantity);
-      if (quantity <= 0 || remaining <= 0 || line.warehouseMarkedShippedAt) continue;
-      const matches = new Map(line.stockxMatches.map((m) => [m.unitIndex, m]));
-      const outside = new Map(line.externalBuys.map((b) => [b.unitIndex, b]));
-      const supplier = otherSupplier(line);
-      // What already left is taken to be the first units of the line.
-      const units = repeat(remaining, (i): UnitSupply => {
-        const index = quantity - remaining + i;
-        const m = matches.get(index);
-        if (m) {
-          return supplyFromLink({
-            stockxStatus: m.stockxStatus,
-            matchType: m.matchType,
-            stockxOrderNumber: m.stockxOrderNumber,
-            tracking: m.stockxAwb,
-            eta: m.stockxLatestEstimatedDelivery ?? m.stockxEstimatedDelivery,
-          });
-        }
-        const other = outside.get(index);
-        if (other) return { stage: "BOUGHT", tracking: text(other.trackingNumber), supplierRef: text(other.supplierOrderNumber), eta: iso(other.etaMax) };
-        const at = spare.findIndex((p) => bare(p.gtin) === bare(line.gtin));
-        if (at >= 0) {
-          const [p] = spare.splice(at, 1);
-          return { stage: "BOUGHT", tracking: text(p.awb), supplierRef: text(p.stockxOrderNumber), eta: iso(p.etaMax) };
-        }
-        return supplier ? { stage: "OTHER_SUPPLIER", tracking: null, supplierRef: null, eta: null, supplierName: supplier } : NOT_BOUGHT;
-      });
-      out.push({
-        channel: direct ? "GALAXUS_DIRECT" : "GALAXUS_WAREHOUSE",
-        channelLabel: direct ? "Galaxus direct" : "Galaxus entrepôt",
-        orderRef: text(order.orderNumber) ?? order.galaxusOrderId,
-        orderKey: order.id,
-        lineRef: line.id,
-        productName: line.productName,
-        sizeLabel: text(line.size),
-        gtin: gtinOf(line.gtin),
-        sku: text(line.supplierSku),
-        imageUrl: null,
-        customerName: text(order.recipientName) ?? text(order.customerName),
-        countryCode: text(order.recipientCountryCode) ?? text(order.customerCountryCode),
-        express: Boolean(order.expressDelivery),
-        orderDate: order.orderDate.toISOString(),
-        labelScreen: direct ? "/scan" : "/galaxus/warehouse",
-        units,
-      });
-    }
-  }
-  return out;
-}
-
-// ───────────────────────────── Decathlon ─────────────────────────────
-
-/** Accepted and paid, parcel expected from us. */
-const DECATHLON_TO_SHIP = ["SHIPPING"];
-
-async function loadDecathlon(since: Date): Promise<ShippingLineInput[]> {
-  const orders = await prisma.decathlonOrder.findMany({
-    where: { orderDate: { gte: since }, orderState: { in: DECATHLON_TO_SHIP } },
-    select: {
-      id: true,
-      orderId: true,
-      orderNumber: true,
-      orderDate: true,
-      recipientName: true,
-      customerName: true,
-      recipientCountryCode: true,
-      customerCountryCode: true,
-      lines: {
-        select: {
-          id: true,
-          productTitle: true,
-          size: true,
-          gtin: true,
-          supplierSku: true,
-          offerSku: true,
-          quantity: true,
-          shipmentLines: { select: { quantity: true, shipment: { select: { shippedAt: true } } } },
-          stockxMatch: {
-            select: { stockxOrderNumber: true, stockxStatus: true, matchType: true, stockxAwb: true, stockxEstimatedDelivery: true, stockxLatestEstimatedDelivery: true },
-          },
-        },
-      },
-    },
-  });
-  const out: ShippingLineInput[] = [];
-  for (const order of orders) {
-    for (const line of order.lines) {
-      const sent = line.shipmentLines.filter((s) => s.shipment?.shippedAt).reduce((n, s) => n + Number(s.quantity ?? 0), 0);
-      const remaining = Number(line.quantity ?? 0) - sent;
-      if (remaining <= 0) continue;
-      const m = line.stockxMatch;
-      const link = m
-        ? supplyFromLink({
-            stockxStatus: m.stockxStatus,
-            matchType: m.matchType,
-            stockxOrderNumber: m.stockxOrderNumber,
-            tracking: m.stockxAwb,
-            eta: m.stockxLatestEstimatedDelivery ?? m.stockxEstimatedDelivery,
-          })
-        : NOT_BOUGHT;
-      out.push({
-        channel: "DECATHLON",
-        channelLabel: "Decathlon",
-        orderRef: text(order.orderNumber) ?? order.orderId,
-        orderKey: order.id,
-        lineRef: line.id,
-        productName: line.productTitle ?? "Article",
-        sizeLabel: text(line.size),
-        gtin: gtinOf(line.gtin),
-        sku: text(line.supplierSku) ?? text(line.offerSku),
-        imageUrl: null,
-        customerName: text(order.recipientName) ?? text(order.customerName),
-        countryCode: text(order.recipientCountryCode) ?? text(order.customerCountryCode),
-        express: false,
-        orderDate: order.orderDate.toISOString(),
-        labelScreen: "/scan",
-        units: repeat(remaining, (i) => (i === 0 ? link : NOT_BOUGHT)),
-      });
-    }
-  }
-  return out;
-}
-
-// ───────────────────────────── Source ─────────────────────────────
-
-let cache: { at: number; snapshot: Promise<ShippingSnapshot> } | null = null;
-
-/** A channel that cannot be read is named on the screen; the others are still listed. */
-export async function loadShippingSnapshot(now: number = Date.now()): Promise<ShippingSnapshot> {
-  const since = new Date(now - SHIPPING_WINDOW_DAYS * DAY);
-  const warnings: string[] = [];
-  const guard = (label: string, run: Promise<ShippingLineInput[]>) =>
-    run.catch((err) => {
-      console.warn(`[shipping] ${label}:`, (err as Error)?.message ?? err);
-      warnings.push(`${label} : commandes illisibles pour le moment, elles manquent dans la liste.`);
-      return [] as ShippingLineInput[];
-    });
-  const parts = await Promise.all([
-    guard("Shopify", loadShop(since, warnings)),
-    guard("Galaxus", loadGalaxus(since)),
-    guard("Decathlon", loadDecathlon(since)),
-  ]);
-  return { lines: parts.flat(), warnings, at: new Date(now).toISOString() };
+  return fallback.snapshot;
 }
 
 export const shippingSource: ShippingSource = {
-  list(opts) {
-    // Every open page and every scan asks the same question: one read a minute answers them all.
-    if (opts?.fresh || !cache || Date.now() - cache.at > CACHE_MS) {
-      const snapshot = loadShippingSnapshot();
-      cache = { at: Date.now(), snapshot };
-      snapshot.then(
-        (s) => s.warnings.length && cache?.snapshot === snapshot && (cache = null),
-        () => cache?.snapshot === snapshot && (cache = null)
-      );
-    }
-    return cache.snapshot;
+  list: async (opts) => ((await hasBook()) ? fromBook(Boolean(opts?.fresh)) : withoutBook(Boolean(opts?.fresh))),
+  trackingKeys,
+  async findByCode(code) {
+    if (!(await hasBook())) return [];
+    return (await findUnitsByCode(prisma, code)).map(
+      (h): CodeHit => ({
+        kind: h.kind as CodeHit["kind"],
+        channel: h.unit.channel,
+        lineRef: h.unit.lineRef,
+        unitIndex: h.unit.unitIndex,
+        orderRef: h.unit.orderRef,
+        state: h.unit.state,
+        stateLabel: STATE_LABEL[h.unit.state as UnitState] ?? h.unit.state,
+        open: OPEN_STATES.includes(h.unit.state as UnitState),
+      })
+    );
   },
-  trackingKeys: (code) => awbLookupCandidates(code),
 };

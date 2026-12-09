@@ -85,8 +85,8 @@ Colonnes : **A** = réservé à l'administration ; **O** = geste physique (opér
 | GET | `config` | | | `{ role, flags, sites[], operators[], operatorId, station, labelProfiles }` |
 | GET | `overview?site=CH01` | | | `Overview` (`lib/warehouse/overview.ts`) |
 | GET | `reconciliation?siteId=` | | | stock reconstruit par site, propriétaire, état |
-| GET | `shipping/board?fresh=1` | | | tout ce qui reste à expédier sur les trois canaux, une ligne par paire avec son prochain geste (source : `lib/warehouseShipping/source.ts`, lecture seule, 60 jours, cache 1 min) |
-| GET | `shipping/scan?code=` | | | étiquette de paire, numéro de colis, code-barres ou numéro de commande → les lignes concernées |
+| GET | `shipping/board?fresh=1` | | | tout ce qui reste à expédier sur les trois canaux, une ligne par paire avec son prochain geste et, le cas échéant, pourquoi elle est bloquée (source : le carnet de commandes, `lib/warehouseShipping/source.ts` ; `fresh=1` relit les canaux ; voir `docs/logistique/CARNET.md`) |
+| GET | `shipping/scan?code=` | | | étiquette de paire, numéro de colis, code-barres, numéro de commande ou référence d'achat → les lignes concernées ; un code qui ne nomme que des paires parties ou annulées le dit (registre du carnet) |
 | POST | `shipping/reserve` | O | `opKey`, `unitId`, `channel`, `lineRef` | réserve la paire pour la ligne (même modèle et taille ; jamais la paire d'un déposant en « stockage seul ») ; annulée par `sales/allocations/:id/release` ; demande `WAREHOUSE_SALES_LINK_ENABLED` |
 | GET | `shop-stock/gaps?scope=ALL\|OWN\|AUTHORIZED&location=` | | | lecture seule : paires sur place comparées au stock physique affiché par la boutique (source fournie par l'application, `lib/warehouseShopStockSource.ts`) |
 | GET | `scan?code=` | | | `ScanResolution` (`UNIT.via` : `LABEL` · `ALIAS` · `EXTERNAL_REF` · `PREFIX`, W-50 : 8 premiers caractères, code court `800F-1A00`, code retapé avec des espaces ; plusieurs paires = `EXTERNAL_REF_AMBIGUOUS`, jamais un choix au hasard) : `UNIT` · `LOCATION` · `GTIN` · `UNIT_CODE_UNKNOWN` · `LOCATION_UNKNOWN` · `EXTERNAL_REF_AMBIGUOUS` · `MANGLED_NUMBER` · `UNKNOWN` · `EMPTY` |

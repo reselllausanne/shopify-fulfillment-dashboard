@@ -4778,3 +4778,99 @@ model WarehouseImportRow {
   @@unique([importId, rowNumber])
   @@schema("public")
 }
+
+// ---------------------------------------------------------------------------
+// Order book (carnet de commandes): one row per unit to ship, from every channel, with its history and
+// the codes that find it. Additive, application-side (the warehouse module never reads these tables).
+// ---------------------------------------------------------------------------
+
+model OrderBookUnit {
+  id                String    @id @default(uuid())
+  /// SHOPIFY | GALAXUS_DIRECT | GALAXUS_WAREHOUSE | DECATHLON
+  channel           String
+  /// What a person reads (order number).
+  orderRef          String
+  /// The channel's own order key.
+  orderKey          String
+  /// The channel's own line key.
+  lineRef           String
+  /// Position of this unit in its line (0..quantity-1).
+  unitIndex         Int       @default(0)
+  productName       String
+  sizeLabel         String?
+  gtin              String?
+  sku               String?
+  imageUrl          String?
+  customerName      String?
+  countryCode       String?
+  express           Boolean   @default(false)
+  orderedAt         DateTime
+  /// ORDERED | BOUGHT | IN_TRANSIT | ARRIVED | IN_STOCK | PICKED | PACKED | LABELLED | HANDED_OVER | CONFIRMED | DELIVERED | CANCELLED | RETURNED
+  state             String    @default("ORDERED")
+  stateAt           DateTime  @default(now())
+  /// Who put the unit in its state: CHANNEL | SCAN | OPERATOR | SYSTEM. A scanned state is never undone by a channel reading.
+  stateSource       String    @default("CHANNEL")
+  /// STOCKX, or another supplier's code (NER, REI, …).
+  supplierName      String?
+  supplierRef       String?
+  purchasedAt       DateTime?
+  /// Parcel on its way to us.
+  tracking          String?
+  eta               DateTime?
+  /// The purchase fell through (the unit is back to ORDERED).
+  supplyCancelledAt DateTime?
+  /// Parcel on its way to the customer.
+  outTracking       String?
+  note              String?
+  firstSeenAt       DateTime  @default(now())
+  lastSeenAt        DateTime  @default(now())
+  closedAt          DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @default(now()) @updatedAt
+
+  events OrderBookEvent[]
+  codes  OrderBookCode[]
+
+  @@unique([channel, lineRef, unitIndex])
+  @@index([state, orderedAt])
+  @@index([channel, orderKey])
+  @@index([gtin])
+  @@index([lastSeenAt])
+  @@schema("public")
+}
+
+model OrderBookEvent {
+  id        String   @id @default(uuid())
+  unitId    String
+  /// STATE (a state change) | FACT (tracking, supplier, …) | NOTE
+  kind      String
+  fromState String?
+  toState   String?
+  /// CHANNEL | SCAN | OPERATOR | SYSTEM
+  source    String
+  actor     String?
+  note      String?
+  payload   Json?
+  at        DateTime @default(now())
+
+  unit OrderBookUnit @relation(fields: [unitId], references: [id], onDelete: Cascade)
+
+  @@index([unitId, at])
+  @@index([at])
+  @@schema("public")
+}
+
+model OrderBookCode {
+  /// Normalised code as a scanner or a person would give it.
+  code      String
+  /// ORDER | SUPPLIER | TRACKING | OUT_TRACKING | GTIN
+  kind      String
+  unitId    String
+  createdAt DateTime @default(now())
+
+  unit OrderBookUnit @relation(fields: [unitId], references: [id], onDelete: Cascade)
+
+  @@id([code, unitId])
+  @@index([unitId])
+  @@schema("public")
+}

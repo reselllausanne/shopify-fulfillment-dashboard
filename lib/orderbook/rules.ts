@@ -1,0 +1,101 @@
+import { awbLookupCandidates } from "@/app/lib/stockxInboundHomeRoutes";
+import { LEFT_STATES, OPEN_STATES, STATE_RANK, type CodeKind, type StateSource, type UnitObservation, type UnitState } from "./types";
+
+/** Pure rules of the book: no database, no network. */
+
+/** The state a channel reading proposes for a unit. */
+export function targetState(o: Pick<UnitObservation, "channelState" | "supply">): { state: UnitState; supplyCancelled: boolean } {
+  if (o.channelState === "CANCELLED") return { state: "CANCELLED", supplyCancelled: false };
+  if (o.channelState === "CONFIRMED") return { state: "CONFIRMED", supplyCancelled: false };
+  if (o.channelState === "LABELLED") return { state: "LABELLED", supplyCancelled: false };
+  switch (o.supply.stage) {
+    case "IN_STOCK":
+      return { state: "IN_STOCK", supplyCancelled: false };
+    case "ARRIVED":
+      return { state: "ARRIVED", supplyCancelled: false };
+    case "IN_TRANSIT":
+      return { state: "IN_TRANSIT", supplyCancelled: false };
+    case "BOUGHT":
+    case "OTHER_SUPPLIER":
+      return { state: "BOUGHT", supplyCancelled: false };
+    case "CANCELLED":
+      return { state: "ORDERED", supplyCancelled: true };
+    default:
+      return { state: "ORDERED", supplyCancelled: false };
+  }
+}
+
+export type StateDecision = { state: UnitState; changed: boolean; note: string | null };
+
+/**
+ * Whether a channel reading moves the unit. A state set by a scan or a person is never undone by the channel
+ * (the channel lags behind what we saw with our eyes); a confirmed shipment is never cancelled by the channel
+ * (that is a return, handled by customer service); a channel can reopen a unit it had closed.
+ */
+export function decideState(current: { state: UnitState; stateSource: StateSource }, proposed: UnitState): StateDecision {
+  const keep: StateDecision = { state: current.state, changed: false, note: null };
+  if (proposed === current.state) return keep;
+  const closed = current.state === "CONFIRMED" || current.state === "DELIVERED" || current.state === "RETURNED";
+  if (closed) {
+    if (proposed === "CANCELLED") return { ...keep, note: "Annulation reçue après l'expédition : à traiter comme un retour." };
+    if (OPEN_STATES.includes(proposed)) return { state: proposed, changed: true, note: "Rouverte par le canal." };
+    if (STATE_RANK[proposed] < STATE_RANK[current.state]) return keep;
+  }
+  if (current.stateSource === "SCAN" || current.stateSource === "OPERATOR") {
+    const forward = STATE_RANK[proposed] > STATE_RANK[current.state];
+    if (!forward && proposed !== "CANCELLED") return keep;
+  }
+  // A cancellation a person decided stands; one the channel made is the channel's to undo.
+  if (current.state === "CANCELLED") return current.stateSource === "OPERATOR" ? keep : { state: proposed, changed: true, note: "Rouverte par le canal." };
+  if (LEFT_STATES.includes(current.state) && OPEN_STATES.includes(proposed)) return { state: proposed, changed: true, note: "Rouverte par le canal." };
+  return { state: proposed, changed: true, note: null };
+}
+
+/** "#8101", "8101 " and "8101" are the same order. */
+export function plainRef(value: unknown): string {
+  return String(value ?? "")
+    .trim()
+    .replace(/^#/, "")
+    .replace(/\s+/g, "")
+    .toUpperCase();
+}
+
+/** Digits without leading zeros: EAN-13, UPC-12 and GTIN-14 of the same article give the same key. */
+export function gtinCodeKey(value: unknown): string | null {
+  const digits = String(value ?? "").replace(/\s+/g, "");
+  if (!/^\d{8,14}$/.test(digits)) return null;
+  return digits.replace(/^0+/, "") || null;
+}
+
+/** Every written form of a parcel number (a scanner reads a longer code than the carrier stores). */
+export function trackingKeys(value: unknown): string[] {
+  return awbLookupCandidates(String(value ?? ""));
+}
+
+export type CodeEntry = { code: string; kind: CodeKind };
+
+/** The codes that must find a unit. */
+export function codesFor(u: { orderRef: string; supplierRef: string | null; tracking: string | null; outTracking: string | null; gtin: string | null }): CodeEntry[] {
+  const out = new Map<string, CodeEntry>();
+  const add = (code: string | null | undefined, kind: CodeKind) => {
+    const c = String(code ?? "").trim();
+    if (c.length >= 3 && !out.has(`${kind}:${c}`)) out.set(`${kind}:${c}`, { code: c, kind });
+  };
+  add(plainRef(u.orderRef), "ORDER");
+  if (u.supplierRef) add(plainRef(u.supplierRef), "SUPPLIER");
+  for (const k of trackingKeys(u.tracking)) add(k, "TRACKING");
+  for (const k of trackingKeys(u.outTracking)) add(k, "OUT_TRACKING");
+  add(gtinCodeKey(u.gtin), "GTIN");
+  return [...out.values()];
+}
+
+/** What a scanned or typed code may be, in the forms the registry stores. */
+export function lookupCodes(raw: string): string[] {
+  const out = new Set<string>();
+  const ref = plainRef(raw);
+  if (ref.length >= 3) out.add(ref);
+  for (const k of trackingKeys(raw)) out.add(k);
+  const g = gtinCodeKey(raw);
+  if (g) out.add(g);
+  return [...out];
+}

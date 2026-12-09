@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SaleAllocationView, SaleCandidate } from "../sales";
-import { buildShippingRows, matchRows, type ShippingLineInput, type UnitSupply } from "../shipping";
+import { buildShippingRows, matchRows, whyBlocked, type ShippingLineInput, type UnitSupply } from "../shipping";
 
 const NOW = Date.parse("2026-12-08T10:00:00Z");
 
@@ -118,5 +118,24 @@ describe("shipping rows — one unit, one next step", () => {
     expect(matchRows(rows, "1002", keys)).toMatchObject({ kind: "ORDER", rows: [{ orderRef: "#1002" }] });
     expect(matchRows(rows, "03-abc", keys)).toMatchObject({ kind: "ORDER", rows: [{ orderRef: "#1001" }] });
     expect(matchRows(rows, "zz", keys)).toEqual({ kind: "NOTHING", rows: [] });
+  });
+
+  it("keeps the unit's own position in its line", () => {
+    const rows = buildShippingRows([line("1", [supply("NOT_BOUGHT", { index: 2 })], { lineQuantity: 3 })], [], [], NOW);
+    expect(rows.map((r) => [r.key, r.unitNo, r.unitCount, r.blocked])).toEqual([["A:L1:2", 3, 3, null]]);
+  });
+});
+
+describe("units that need a person today", () => {
+  const blocked = (patch: Partial<Parameters<typeof whyBlocked>[0]>) => whyBlocked({ step: "TO_BUY", ageDays: 3, late: false, purchasedAt: null, tracking: null, ...patch }, NOW);
+  it("names why, and only for units that are not simply waiting their turn", () => {
+    expect(blocked({})).toBeNull();
+    expect(blocked({ ageDays: 22 })).toContain("22 jours");
+    expect(blocked({ step: "PICK", ageDays: 40 })).toBeNull();
+    expect(blocked({ step: "ARRIVED", ageDays: 40 })).toBeNull();
+    expect(blocked({ step: "ON_THE_WAY", late: true, tracking: "1Z" })).toContain("promise");
+    expect(blocked({ step: "ON_THE_WAY", ageDays: 18, purchasedAt: "2026-11-20T00:00:00Z" })).toContain("sans numéro de suivi");
+    expect(blocked({ step: "ON_THE_WAY", ageDays: 5, purchasedAt: "2026-12-05T00:00:00Z" })).toBeNull();
+    expect(blocked({ step: "ON_THE_WAY", ageDays: 18, purchasedAt: "2026-11-20T00:00:00Z", tracking: "1Z" })).toBeNull();
   });
 });

@@ -1,0 +1,321 @@
+import { randomUUID } from "node:crypto";
+import type { Prisma, PrismaClient } from "@prisma/client";
+import { codesFor, decideState, lookupCodes, targetState } from "./rules";
+import { LEFT_STATES, OPEN_STATES, type Channel, type StateSource, type UnitObservation, type UnitState } from "./types";
+
+/**
+ * Reading and writing the book. Every write is idempotent: the same observation applied twice changes nothing
+ * the second time, so a sync that fails half-way is repaired by the next one.
+ */
+
+/** The book writes several tables at once and needs the client's own transactions. */
+export type BookDb = PrismaClient;
+
+export type BookUnit = Prisma.OrderBookUnitGetPayload<Record<string, never>>;
+
+const TERMINAL: readonly UnitState[] = ["CONFIRMED", "DELIVERED", "CANCELLED", "RETURNED"];
+
+/** States a channel still has something to say about: not yet confirmed to it, not dead. */
+export const UNSETTLED_STATES: readonly UnitState[] = [...OPEN_STATES, "LABELLED", "HANDED_OVER"];
+
+export type ApplyResult = { observed: number; created: number; updated: number; closed: number; reopened: number };
+
+const same = (a: unknown, b: unknown) => (a instanceof Date || b instanceof Date ? Number(a ?? NaN) === Number(b ?? NaN) : (a ?? null) === (b ?? null));
+
+const CHUNK = 200;
+/** Interactive transactions: the application's client is extended, and extended clients refuse the array form. */
+const TX = { maxWait: 10_000, timeout: 60_000 };
+
+type EventRow = Prisma.OrderBookEventCreateManyInput;
+type CodeRow = Prisma.OrderBookCodeCreateManyInput;
+
+/**
+ * What the channels see, written into the book. Units never seen are created; units seen again are moved
+ * only where the rules allow (see decideState); facts that changed leave a FACT event.
+ */
+export async function applyObservations(db: BookDb, observations: UnitObservation[], now: Date = new Date()): Promise<ApplyResult> {
+  const result: ApplyResult = { observed: observations.length, created: 0, updated: 0, closed: 0, reopened: 0 };
+  if (!observations.length) return result;
+
+  const byChannel = new Map<Channel, UnitObservation[]>();
+  for (const o of observations) byChannel.set(o.channel, [...(byChannel.get(o.channel) ?? []), o]);
+
+  for (const [channel, list] of byChannel) {
+    const lineRefs = [...new Set(list.map((o) => o.lineRef))];
+    const existing = new Map<string, BookUnit>();
+    for (let i = 0; i < lineRefs.length; i += 500) {
+      const rows = await db.orderBookUnit.findMany({ where: { channel, lineRef: { in: lineRefs.slice(i, i + 500) } } });
+      for (const r of rows) existing.set(`${r.lineRef}:${r.unitIndex}`, r);
+    }
+
+    const creates: Prisma.OrderBookUnitCreateManyInput[] = [];
+    const updates: Array<{ id: string; data: Prisma.OrderBookUnitUpdateInput }> = [];
+    const events: EventRow[] = [];
+    const codes: CodeRow[] = [];
+    const seen: string[] = [];
+
+    for (const o of list) {
+      const key = `${o.lineRef}:${o.unitIndex}`;
+      const target = targetState(o);
+      const prior = existing.get(key);
+      if (!prior) {
+        const id = randomUUID();
+        const closed = TERMINAL.includes(target.state);
+        creates.push({
+          id,
+          channel: o.channel,
+          orderRef: o.orderRef,
+          orderKey: o.orderKey,
+          lineRef: o.lineRef,
+          unitIndex: o.unitIndex,
+          productName: o.productName,
+          sizeLabel: o.sizeLabel,
+          gtin: o.gtin,
+          sku: o.sku,
+          imageUrl: o.imageUrl,
+          customerName: o.customerName,
+          countryCode: o.countryCode,
+          express: o.express,
+          orderedAt: o.orderedAt,
+          state: target.state,
+          stateAt: now,
+          stateSource: "CHANNEL",
+          supplierName: o.supply.supplierName,
+          supplierRef: o.supply.supplierRef,
+          purchasedAt: o.supply.purchasedAt,
+          tracking: o.supply.tracking,
+          eta: o.supply.eta,
+          supplyCancelledAt: target.supplyCancelled ? now : null,
+          outTracking: o.outTracking,
+          note: o.channelNote,
+          firstSeenAt: now,
+          lastSeenAt: now,
+          closedAt: closed ? now : null,
+        });
+        events.push({ unitId: id, kind: "STATE", fromState: null, toState: target.state, source: "CHANNEL", note: o.channelNote, at: now });
+        for (const c of codesFor({ orderRef: o.orderRef, supplierRef: o.supply.supplierRef, tracking: o.supply.tracking, outTracking: o.outTracking, gtin: o.gtin })) {
+          codes.push({ code: c.code, kind: c.kind, unitId: id });
+        }
+        result.created += 1;
+        continue;
+      }
+
+      seen.push(prior.id);
+      // Facts are the channel's own, so they overwrite; a word about the unit (product, customer) too.
+      const data: Prisma.OrderBookUnitUpdateInput = {};
+      const facts: Array<[keyof BookUnit, unknown]> = [
+        ["orderRef", o.orderRef],
+        ["orderKey", o.orderKey],
+        ["productName", o.productName],
+        ["sizeLabel", o.sizeLabel],
+        ["gtin", o.gtin],
+        ["sku", o.sku],
+        ["imageUrl", o.imageUrl],
+        ["customerName", o.customerName],
+        ["countryCode", o.countryCode],
+        ["express", o.express],
+        ["orderedAt", o.orderedAt],
+      ];
+      for (const [field, value] of facts) if (!same(prior[field], value)) (data as Record<string, unknown>)[field] = value;
+
+      const supplyKnown = o.supply.stage !== "NONE";
+      // A purchase that fell through keeps its references (that is the history); one that simply vanished is forgotten.
+      const supply: Array<[keyof BookUnit, unknown]> = supplyKnown || prior.supplyCancelledAt === null
+        ? [
+            ["supplierName", o.supply.supplierName],
+            ["supplierRef", o.supply.supplierRef],
+            ["tracking", o.supply.tracking],
+            ["eta", o.supply.eta],
+            ["purchasedAt", o.supply.purchasedAt],
+          ]
+        : [];
+      for (const [field, value] of supply) {
+        if (same(prior[field], value)) continue;
+        if (o.supply.stage === "CANCELLED" && value === null) continue;
+        (data as Record<string, unknown>)[field] = value;
+        if (field === "tracking" || field === "supplierRef" || field === "supplierName") {
+          events.push({ unitId: prior.id, kind: "FACT", source: "CHANNEL", note: factNote(field, value), payload: { field, from: prior[field] ?? null, to: value ?? null } as Prisma.InputJsonValue, at: now });
+        }
+      }
+      if (target.supplyCancelled && !prior.supplyCancelledAt) {
+        data.supplyCancelledAt = now;
+        events.push({ unitId: prior.id, kind: "FACT", source: "CHANNEL", note: "Achat annulé par le fournisseur.", at: now });
+      } else if (!target.supplyCancelled && prior.supplyCancelledAt && (o.supply.stage === "BOUGHT" || o.supply.stage === "IN_TRANSIT" || o.supply.stage === "ARRIVED" || o.supply.stage === "OTHER_SUPPLIER")) {
+        data.supplyCancelledAt = null;
+      }
+      if (o.outTracking && !same(prior.outTracking, o.outTracking)) {
+        data.outTracking = o.outTracking;
+        events.push({ unitId: prior.id, kind: "FACT", source: "CHANNEL", note: `Colis client ${o.outTracking}.`, payload: { field: "outTracking", from: prior.outTracking, to: o.outTracking }, at: now });
+      }
+
+      const decision = decideState({ state: prior.state as UnitState, stateSource: prior.stateSource as StateSource }, target.state);
+      const note = decision.note ?? (decision.changed ? o.channelNote : null);
+      if (decision.changed) {
+        data.state = decision.state;
+        data.stateAt = now;
+        data.stateSource = "CHANNEL";
+        data.closedAt = TERMINAL.includes(decision.state) ? now : null;
+        events.push({ unitId: prior.id, kind: "STATE", fromState: prior.state, toState: decision.state, source: "CHANNEL", note, at: now });
+        if (TERMINAL.includes(decision.state)) result.closed += 1;
+        else if (TERMINAL.includes(prior.state as UnitState) || LEFT_STATES.includes(prior.state as UnitState)) result.reopened += 1;
+      }
+      // A warning the channel keeps repeating is written once.
+      if (note && prior.note !== note) {
+        data.note = note;
+        if (!decision.changed) events.push({ unitId: prior.id, kind: "NOTE", source: "CHANNEL", note, at: now });
+      }
+
+      if (Object.keys(data).length) {
+        updates.push({ id: prior.id, data });
+        result.updated += 1;
+        if ("orderRef" in data || "supplierRef" in data || "tracking" in data || "outTracking" in data || "gtin" in data) {
+          const merged = { ...prior, ...(data as Partial<BookUnit>) };
+          for (const c of codesFor(merged)) codes.push({ code: c.code, kind: c.kind, unitId: prior.id });
+        }
+      }
+    }
+
+    // New units, their first event and their codes land together or not at all.
+    for (let i = 0; i < creates.length; i += CHUNK) {
+      const slice = creates.slice(i, i + CHUNK);
+      const ids = new Set(slice.map((c) => c.id as string));
+      await db.$transaction(
+        async (tx) => {
+          await tx.orderBookUnit.createMany({ data: slice });
+          await tx.orderBookEvent.createMany({ data: events.filter((e) => ids.has(e.unitId)) });
+          await tx.orderBookCode.createMany({ data: codes.filter((c) => ids.has(c.unitId)), skipDuplicates: true });
+        },
+        TX
+      );
+    }
+    for (let i = 0; i < updates.length; i += CHUNK) {
+      const slice = updates.slice(i, i + CHUNK);
+      const ids = new Set(slice.map((u) => u.id));
+      await db.$transaction(
+        async (tx) => {
+          for (const u of slice) await tx.orderBookUnit.update({ where: { id: u.id }, data: u.data });
+          await tx.orderBookEvent.createMany({ data: events.filter((e) => ids.has(e.unitId)) });
+          await tx.orderBookCode.createMany({ data: codes.filter((c) => ids.has(c.unitId)), skipDuplicates: true });
+        },
+        TX
+      );
+    }
+    for (let i = 0; i < seen.length; i += 1000) {
+      await db.orderBookUnit.updateMany({ where: { id: { in: seen.slice(i, i + 1000) } }, data: { lastSeenAt: now } });
+    }
+  }
+  return result;
+}
+
+function factNote(field: string, value: unknown): string {
+  if (field === "tracking") return value ? `Suivi fournisseur ${String(value)}.` : "Suivi fournisseur retiré.";
+  if (field === "supplierRef") return value ? `Achat ${String(value)}.` : "Achat retiré.";
+  return value ? `Fournisseur ${String(value)}.` : "Fournisseur retiré.";
+}
+
+// ───────────────────────────── Scans and people ─────────────────────────────
+
+/**
+ * A scan or a person moves one unit. Never goes against a later state the same source already set; a channel
+ * cannot undo it afterwards (see decideState).
+ */
+export async function setUnitState(
+  db: BookDb,
+  input: { unitId: string; state: UnitState; source: Exclude<StateSource, "CHANNEL">; actor: string | null; note?: string | null; outTracking?: string | null },
+  now: Date = new Date()
+): Promise<BookUnit> {
+  const prior = await db.orderBookUnit.findUniqueOrThrow({ where: { id: input.unitId } });
+  const data: Prisma.OrderBookUnitUpdateInput = {};
+  if (prior.state !== input.state) {
+    data.state = input.state;
+    data.stateAt = now;
+    data.stateSource = input.source;
+    data.closedAt = TERMINAL.includes(input.state) ? now : null;
+  }
+  if (input.outTracking && prior.outTracking !== input.outTracking) data.outTracking = input.outTracking;
+  return db.$transaction(async (tx) => {
+    const unit = await tx.orderBookUnit.update({ where: { id: prior.id }, data });
+    await tx.orderBookEvent.create({
+      data: { unitId: prior.id, kind: prior.state === input.state ? "NOTE" : "STATE", fromState: prior.state, toState: input.state, source: input.source, actor: input.actor, note: input.note ?? null, at: now },
+    });
+    await tx.orderBookCode.createMany({ data: codesFor({ ...prior, outTracking: input.outTracking ?? prior.outTracking }).map((c) => ({ ...c, unitId: prior.id })), skipDuplicates: true });
+    return unit;
+  }, TX);
+}
+
+/**
+ * Units that have no event or no code (a write that failed half-way, an older installation) get their first
+ * event and their codes back. A few hundred per pass; nothing else is touched.
+ */
+export async function repairBook(db: BookDb, now: Date = new Date()): Promise<{ events: number; codes: number }> {
+  const out = { events: 0, codes: 0 };
+  const bare = await db.orderBookUnit.findMany({ where: { events: { none: {} } }, take: 500 });
+  if (bare.length) {
+    await db.orderBookEvent.createMany({
+      data: bare.map((u): EventRow => ({ unitId: u.id, kind: "STATE", fromState: null, toState: u.state, source: "SYSTEM", note: "Reprise : historique commencé ici.", at: now })),
+    });
+    out.events = bare.length;
+  }
+  const uncoded = await db.orderBookUnit.findMany({ where: { codes: { none: {} } }, take: 500 });
+  if (uncoded.length) {
+    const rows: CodeRow[] = uncoded.flatMap((u) => codesFor(u).map((c) => ({ code: c.code, kind: c.kind, unitId: u.id })));
+    if (rows.length) await db.orderBookCode.createMany({ data: rows, skipDuplicates: true });
+    out.codes = uncoded.length;
+  }
+  return out;
+}
+
+// ───────────────────────────── Reading ─────────────────────────────
+
+/** Everything still to prepare, express first then oldest first: the order of the shipping screen. */
+export async function listOpenUnits(db: BookDb, opts: { channels?: Channel[]; states?: readonly UnitState[] } = {}): Promise<BookUnit[]> {
+  return db.orderBookUnit.findMany({
+    where: { state: { in: [...(opts.states ?? OPEN_STATES)] }, ...(opts.channels?.length ? { channel: { in: opts.channels } } : {}) },
+    orderBy: [{ express: "desc" }, { orderedAt: "asc" }, { lineRef: "asc" }, { unitIndex: "asc" }],
+  });
+}
+
+/** Units a channel still has to settle, for the feeders to ask the channel about. */
+export async function listUnsettledUnits(db: BookDb, channel: Channel): Promise<BookUnit[]> {
+  return db.orderBookUnit.findMany({ where: { channel, state: { in: [...UNSETTLED_STATES] } } });
+}
+
+export type CodeHit = { kind: string; unit: BookUnit };
+
+/** Whatever a code is (order, purchase, parcel in or out, barcode), the units it names, most recent first. */
+export async function findUnitsByCode(db: BookDb, raw: string): Promise<CodeHit[]> {
+  const codes = lookupCodes(raw);
+  if (!codes.length) return [];
+  const rows = await db.orderBookCode.findMany({ where: { code: { in: codes } }, include: { unit: true }, orderBy: { unit: { orderedAt: "desc" } }, take: 200 });
+  const seen = new Set<string>();
+  const out: CodeHit[] = [];
+  for (const r of rows) {
+    if (seen.has(r.unitId)) continue;
+    seen.add(r.unitId);
+    out.push({ kind: r.kind, unit: r.unit });
+  }
+  return out;
+}
+
+export type UnitHistory = BookUnit & { events: Prisma.OrderBookEventGetPayload<Record<string, never>>[] };
+
+/** One line of an order with the history of each of its units. */
+export async function historyOf(db: BookDb, where: { channel: Channel; lineRef: string } | { unitId: string }): Promise<UnitHistory[]> {
+  return db.orderBookUnit.findMany({
+    where: "unitId" in where ? { id: where.unitId } : { channel: where.channel, lineRef: where.lineRef },
+    include: { events: { orderBy: { at: "asc" } } },
+    orderBy: { unitIndex: "asc" },
+  });
+}
+
+/** When the book was last written by a channel reading; null when it is empty. */
+export async function lastSeenAt(db: BookDb): Promise<Date | null> {
+  const r = await db.orderBookUnit.aggregate({ _max: { lastSeenAt: true } });
+  return r._max.lastSeenAt ?? null;
+}
+
+/** Whether the tables exist on this installation (the migration may not have run yet). */
+export async function bookTablesExist(db: BookDb): Promise<boolean> {
+  const rows = await db.$queryRaw<{ ok: string | null }[]>`SELECT to_regclass('"OrderBookUnit"')::text AS ok`;
+  return Boolean(rows[0]?.ok);
+}

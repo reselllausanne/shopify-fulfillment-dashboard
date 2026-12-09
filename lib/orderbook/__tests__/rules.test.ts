@@ -1,0 +1,79 @@
+import { describe, expect, it } from "vitest";
+import { codesFor, decideState, gtinCodeKey, lookupCodes, plainRef, targetState } from "../rules";
+import { NO_SUPPLY, type StateSource, type UnitState } from "../types";
+
+describe("the state a channel reading proposes", () => {
+  it("reads what the channel says about the unit before what the purchase says", () => {
+    expect(targetState({ channelState: "CANCELLED", supply: { ...NO_SUPPLY, stage: "ARRIVED" } }).state).toBe("CANCELLED");
+    expect(targetState({ channelState: "CONFIRMED", supply: NO_SUPPLY }).state).toBe("CONFIRMED");
+    expect(targetState({ channelState: "LABELLED", supply: NO_SUPPLY }).state).toBe("LABELLED");
+  });
+  it("follows the purchase of an open unit", () => {
+    expect(targetState({ channelState: "OPEN", supply: NO_SUPPLY })).toEqual({ state: "ORDERED", supplyCancelled: false });
+    expect(targetState({ channelState: "OPEN", supply: { ...NO_SUPPLY, stage: "CANCELLED" } })).toEqual({ state: "ORDERED", supplyCancelled: true });
+    const cases = [
+      ["BOUGHT", "BOUGHT"],
+      ["IN_TRANSIT", "IN_TRANSIT"],
+      ["ARRIVED", "ARRIVED"],
+      ["IN_STOCK", "IN_STOCK"],
+      ["OTHER_SUPPLIER", "BOUGHT"],
+    ] as const;
+    for (const [stage, state] of cases) expect(targetState({ channelState: "OPEN", supply: { ...NO_SUPPLY, stage } }).state).toBe(state);
+  });
+});
+
+describe("whether a channel reading moves a unit", () => {
+  const by = (source: StateSource) => (state: UnitState) => ({ state, stateSource: source });
+  const channel = by("CHANNEL");
+  const scan = by("SCAN");
+  const operator = by("OPERATOR");
+
+  it("follows the channel forwards and backwards on its own facts", () => {
+    expect(decideState(channel("ORDERED"), "BOUGHT")).toMatchObject({ state: "BOUGHT", changed: true, note: null });
+    expect(decideState(channel("IN_TRANSIT"), "ORDERED")).toMatchObject({ state: "ORDERED", changed: true });
+    expect(decideState(channel("BOUGHT"), "BOUGHT").changed).toBe(false);
+  });
+  it("never undoes what a scan saw, but lets the channel confirm or cancel", () => {
+    expect(decideState(scan("PICKED"), "BOUGHT").changed).toBe(false);
+    expect(decideState(scan("PICKED"), "ORDERED").changed).toBe(false);
+    expect(decideState(scan("HANDED_OVER"), "LABELLED").changed).toBe(false);
+    expect(decideState(scan("PICKED"), "CONFIRMED")).toMatchObject({ state: "CONFIRMED", changed: true });
+    expect(decideState(scan("PICKED"), "CANCELLED")).toMatchObject({ state: "CANCELLED", changed: true });
+  });
+  it("keeps a confirmed shipment: a late cancellation is a return, written as a note", () => {
+    const d = decideState(channel("CONFIRMED"), "CANCELLED");
+    expect(d.changed).toBe(false);
+    expect(d.note).toContain("retour");
+    expect(decideState(channel("CONFIRMED"), "LABELLED").changed).toBe(false);
+    expect(decideState(channel("CONFIRMED"), "DELIVERED")).toMatchObject({ state: "DELIVERED", changed: true });
+  });
+  it("reopens a unit the channel shows open again, and says so", () => {
+    expect(decideState(channel("CONFIRMED"), "BOUGHT")).toMatchObject({ state: "BOUGHT", changed: true, note: expect.stringContaining("Rouverte") });
+    expect(decideState(channel("LABELLED"), "ORDERED")).toMatchObject({ state: "ORDERED", changed: true, note: expect.stringContaining("Rouverte") });
+    expect(decideState(channel("CANCELLED"), "ORDERED")).toMatchObject({ state: "ORDERED", changed: true });
+    // A person's cancellation stands.
+    expect(decideState(operator("CANCELLED"), "ORDERED").changed).toBe(false);
+  });
+});
+
+describe("codes", () => {
+  it("normalises references and barcodes", () => {
+    expect(plainRef(" #8101 ")).toBe("8101");
+    expect(gtinCodeKey("0195866123456")).toBe("195866123456");
+    expect(gtinCodeKey("DZ5485-612")).toBeNull();
+  });
+  it("registers every form of every code of a unit, and finds them back", () => {
+    const codes = codesFor({ orderRef: "#8101", supplierRef: "03-abc", tracking: "JJD005551234567", outTracking: "99.00.123456.78901234", gtin: "0195866123456" });
+    expect(codes).toContainEqual({ code: "8101", kind: "ORDER" });
+    expect(codes).toContainEqual({ code: "03-ABC", kind: "SUPPLIER" });
+    expect(codes).toContainEqual({ code: "195866123456", kind: "GTIN" });
+    const tracking = codes.filter((c) => c.kind === "TRACKING").map((c) => c.code);
+    expect(tracking.length).toBeGreaterThan(0);
+    expect(codes.some((c) => c.kind === "OUT_TRACKING")).toBe(true);
+    // Whatever form the scanner gives, one of the registered forms matches.
+    expect(lookupCodes("#8101")).toContain("8101");
+    expect(lookupCodes("0195866123456")).toContain("195866123456");
+    expect(lookupCodes("JJD005551234567").some((k) => tracking.includes(k))).toBe(true);
+    expect(codesFor({ orderRef: "#1", supplierRef: null, tracking: null, outTracking: null, gtin: null })).toEqual([]);
+  });
+});

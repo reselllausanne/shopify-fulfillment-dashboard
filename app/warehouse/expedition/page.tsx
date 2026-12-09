@@ -22,6 +22,93 @@ const PAGE = 100;
 const age = (days: number) => (days === 0 ? "aujourd'hui" : days === 1 ? "hier" : `il y a ${days} j`);
 const day = (iso: string) => new Date(iso).toLocaleDateString("fr-CH", { day: "2-digit", month: "2-digit", timeZone: "Europe/Zurich" });
 
+/** The list as shown, for a spreadsheet (semicolons: the separator Excel expects here). */
+export function csvOf(rows: ShippingRow[]): string {
+  const head = ["Canal", "Commande", "Client", "Pays", "Article", "Taille", "Code-barres", "Unité", "Situation", "Suivi fournisseur", "Référence achat", "Prévu le", "Commandée il y a (jours)", "Bloquée", "Note"];
+  const esc = (v: unknown) => {
+    const s = String(v ?? "");
+    return /[";\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const lines = rows.map((r) =>
+    [r.channelLabel, r.orderRef, r.customerName, r.countryCode, r.productName, r.sizeLabel, r.gtin, `${r.unitNo}/${r.unitCount}`, r.late ? "En retard" : STEP[r.step].label, r.tracking, r.supplierRef, r.eta ? day(r.eta) : "", r.ageDays, r.blocked, r.note]
+      .map(esc)
+      .join(";")
+  );
+  return "﻿" + [head.join(";"), ...lines].join("\n");
+}
+
+function download(name: string, text: string) {
+  const url = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+type HistoryUnit = {
+  id: string;
+  unitIndex: number;
+  state: string;
+  stateLabel: string;
+  stateAt: string;
+  stateSource: string;
+  supplierName: string | null;
+  supplierRef: string | null;
+  tracking: string | null;
+  outTracking: string | null;
+  note: string | null;
+  firstSeenAt: string;
+  events: Array<{ id: string; at: string; kind: string; source: string; actor: string | null; toStateLabel: string | null; note: string | null }>;
+};
+
+const SOURCE: Record<string, string> = { CHANNEL: "canal", SCAN: "scan", OPERATOR: "opérateur", SYSTEM: "système" };
+
+/** Everything that happened to the units of one line, oldest first. */
+function History({ row, units, onClose }: { row: ShippingRow; units: HistoryUnit[]; onClose: () => void }) {
+  return (
+    <Card
+      className="mb-4"
+      title={`Historique · ${row.orderRef} · ${row.productName}`}
+      subtitle={[row.sizeLabel, row.channelLabel].filter(Boolean).join(" · ")}
+      actions={
+        <Btn size="sm" onClick={onClose}>
+          Fermer
+        </Btn>
+      }
+    >
+      {units.length === 0 ? (
+        <EmptyState title="Cette ligne n'est pas encore dans le carnet." />
+      ) : (
+        <div className="grid gap-4 md:grid-cols-2">
+          {units.map((u) => (
+            <div key={u.id} className="text-sm">
+              <div className="mb-1 flex flex-wrap items-center gap-2">
+                <span className="font-semibold">Unité {u.unitIndex + 1}</span>
+                <Chip tone={u.state === "CANCELLED" ? "red" : u.state === "CONFIRMED" || u.state === "DELIVERED" ? "green" : "slate"}>{u.stateLabel}</Chip>
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  {[u.supplierRef ? `achat ${u.supplierRef}` : null, u.tracking ? `suivi ${u.tracking}` : null, u.outTracking ? `colis client ${u.outTracking}` : null].filter(Boolean).join(" · ")}
+                </span>
+              </div>
+              <ol className="space-y-1 border-l border-slate-200 pl-3 dark:border-slate-700">
+                {u.events.map((e) => (
+                  <li key={e.id} className="text-xs">
+                    <span className="tabular-nums text-slate-500 dark:text-slate-400">{fmtDateTime(e.at)}</span>
+                    <span className="mx-1.5 text-slate-400">·</span>
+                    <span className="font-medium">{e.kind === "STATE" ? e.toStateLabel : e.kind === "FACT" ? "Fait" : "Note"}</span>
+                    {e.note ? <span className="text-slate-600 dark:text-slate-300"> — {e.note}</span> : null}
+                    <span className="ml-1.5 text-slate-400">({SOURCE[e.source] ?? e.source.toLowerCase()}{e.actor ? ` · ${e.actor}` : ""})</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
+  );
+}
+
 /** Where the parcel label of a row is made, with the code that finds it there. */
 function labelHref(r: ShippingRow): string | null {
   if (r.step === "TO_BUY" || r.step === "SUPPLIER_CANCELLED") return null;
@@ -52,6 +139,7 @@ function Where({ r }: { r: ShippingRow }) {
           {r.eta ? <span> · prévu le {day(r.eta)}</span> : null}
         </div>
       ) : null}
+      {r.blocked ? <div className="mt-1 text-xs font-semibold text-red-700 dark:text-red-400">{r.blocked}</div> : null}
       {r.note ? <div className="mt-1 text-xs font-semibold text-amber-700 dark:text-amber-400">{r.note}</div> : null}
     </div>
   );
@@ -63,6 +151,7 @@ type RowActions = {
   scannedUnitId: string | null;
   reserve: (r: ShippingRow, unitId: string) => void;
   release: (r: ShippingRow) => void;
+  history: (r: ShippingRow) => void;
 };
 
 function Actions({ r, a }: { r: ShippingRow; a: RowActions }) {
@@ -121,7 +210,9 @@ function Rows({ rows, actions }: { rows: ShippingRow[]; actions: RowActions }) {
               </Td>
               <Td>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-semibold tabular-nums">{r.orderRef}</span>
+                  <button type="button" className="font-semibold tabular-nums underline-offset-2 hover:underline" title="Historique de cette ligne" onClick={() => actions.history(r)}>
+                    {r.orderRef}
+                  </button>
                   <Chip tone="slate">{r.channelLabel}</Chip>
                   {r.express ? <Chip tone="blue">Express</Chip> : null}
                 </div>
@@ -156,8 +247,11 @@ export default function ShippingPage() {
   const [channel, setChannel] = useState("");
   const [country, setCountry] = useState("");
   const [expressOnly, setExpressOnly] = useState(false);
+  const [blockedOnly, setBlockedOnly] = useState(false);
   const [search, setSearch] = useState("");
   const [shown, setShown] = useState(PAGE);
+  const [history, setHistory] = useState<{ row: ShippingRow; units: HistoryUnit[] } | null>(null);
+  const [rereading, setRereading] = useState(false);
   const d = board.data?.available ? board.data : null;
 
   // A reserved pair leaves the stock once its channel says the parcel left: asked while this screen is open.
@@ -208,10 +302,40 @@ export default function ShippingPage() {
     }
   };
 
+  // The book is read again from every channel now, instead of waiting for the next pass.
+  const reread = async () => {
+    setRereading(true);
+    setFailure(null);
+    try {
+      await whGet<ShippingBoard>("shipping/board", { fresh: "1" });
+      await board.reload();
+    } catch (err) {
+      setFailure(errorMessage(err));
+    } finally {
+      setRereading(false);
+    }
+  };
+
+  const openHistory = async (r: ShippingRow) => {
+    setBusy(r.key);
+    setFailure(null);
+    try {
+      const res = await fetch(`/api/orderbook/history?channel=${encodeURIComponent(r.channel)}&lineRef=${encodeURIComponent(r.lineRef)}`, { cache: "no-store" });
+      const json = (await res.json()) as { ok: boolean; error?: string; units?: HistoryUnit[] };
+      if (!res.ok || !json.ok) throw new Error(json.error ?? "Historique indisponible.");
+      setHistory({ row: r, units: json.units ?? [] });
+    } catch (err) {
+      setFailure(errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const actions: RowActions = {
     reservationsEnabled: Boolean(d?.reservationsEnabled),
     busy,
     scannedUnitId: null,
+    history: (r) => void openHistory(r),
     reserve: (r, unitId) =>
       void gesture(r.key, `Paire réservée pour la commande ${r.orderRef}. Elle sortira du stock dès que le colis sera enregistré expédié.`, () =>
         whGesture("shipping/reserve", { opKey: newOpKey("sh"), unitId, channel: r.channel, lineRef: r.lineRef })
@@ -230,9 +354,10 @@ export default function ShippingPage() {
         (!channel || r.channel === channel) &&
         (!country || r.countryCode?.toUpperCase() === country) &&
         (!expressOnly || r.express) &&
-        (!q || [r.orderRef, r.productName, r.sizeLabel, r.gtin, r.sku, r.customerName, r.tracking].some((v) => String(v ?? "").toLowerCase().includes(q)))
+        (!blockedOnly || r.blocked) &&
+        (!q || [r.orderRef, r.productName, r.sizeLabel, r.gtin, r.sku, r.customerName, r.tracking, r.supplierRef].some((v) => String(v ?? "").toLowerCase().includes(q)))
     );
-  }, [d, channel, country, expressOnly, search]);
+  }, [d, channel, country, expressOnly, blockedOnly, search]);
 
   const counts = useMemo(() => {
     const c = Object.fromEntries(ORDER.map((s) => [s, 0])) as Record<ShippingStep, number>;
@@ -277,6 +402,7 @@ export default function ShippingPage() {
           {done}
         </Notice>
       ) : null}
+      {history ? <History row={history.row} units={history.units} onClose={() => setHistory(null)} /> : null}
       {scan ? (
         <Card
           flush
@@ -352,7 +478,16 @@ export default function ShippingPage() {
               />
             </div>
             <Toggle checked={expressOnly} onChange={setExpressOnly} label="Express seulement" />
-            <span className="ml-auto text-xs text-slate-500 dark:text-slate-400">Commandes lues le {fmtDateTime(d.at)} · 60 derniers jours</span>
+            <Toggle checked={blockedOnly} onChange={setBlockedOnly} label={`Bloquées seulement (${d.blocked})`} />
+            <Btn size="sm" onClick={() => download(`expedition-${new Date().toISOString().slice(0, 10)}.csv`, csvOf(filtered))} disabled={filtered.length === 0}>
+              Télécharger la liste (CSV)
+            </Btn>
+            <span className="ml-auto flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+              Carnet lu le {fmtDateTime(d.at)} · 60 derniers jours
+              <Btn size="sm" onClick={() => void reread()} busy={rereading} title="Relire Shopify, Galaxus et Decathlon maintenant">
+                Relire les canaux
+              </Btn>
+            </span>
           </div>
 
           <Card flush title={STEP[current].tab} subtitle={STEP[current].help}>
@@ -368,7 +503,7 @@ export default function ShippingPage() {
             </div>
             {rows.length === 0 ? (
               <div className="p-4">
-                <EmptyState title={search.trim() || channel || country || expressOnly ? "Rien ici avec ces filtres." : "Rien dans cette situation."} />
+                <EmptyState title={search.trim() || channel || country || expressOnly || blockedOnly ? "Rien ici avec ces filtres." : "Rien dans cette situation."} />
               </div>
             ) : (
               <Rows rows={rows.slice(0, shown)} actions={actions} />
