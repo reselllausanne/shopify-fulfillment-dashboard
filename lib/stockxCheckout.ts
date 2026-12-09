@@ -2132,6 +2132,7 @@ export async function runStockxAutoCheckoutForOrder(options: {
       await dismissNoise(page);
       // The /buy page may show the size picker (tabs US W / US M / EU…, tiles "EU 38 · 279 CHF")
       // when the ?size token is not accepted. Click the exact EU tile: no translation needed.
+      let tileClicked = false;
       {
         const euLabel = shopify.sizeEU.replace(/^EU\s*/i, "").trim().replace(/,/g, ".");
         const pickerBody = await page.locator("body").innerText().catch(() => "");
@@ -2139,6 +2140,7 @@ export async function runStockxAutoCheckoutForOrder(options: {
           const tile = page.getByText(new RegExp(`^\\s*EU\\s*${euLabel.replace(/\./g, "\\.")}\\s*$`)).first();
           if (await tile.isVisible({ timeout: 2500 }).catch(() => false)) {
             await tile.click({ timeout: 5000 }).catch(() => undefined);
+            tileClicked = true;
             console.warn(`[STOCKX-SIZE] clicked EU ${euLabel} tile on /buy picker ${shopify.orderName}`);
             await page.waitForTimeout(3000);
             await dismissNoise(page);
@@ -2147,8 +2149,10 @@ export async function runStockxAutoCheckoutForOrder(options: {
       }
       const body = await page.locator("body").innerText().catch(() => "");
       if (/\/buy\//i.test(page.url()) && !/(?:Taille|Size)\s*[:：]?\s*(?:Tout|All)\b/i.test(body)) {
-        sized = { ok: true, used: "US" };
-        viaDeepLink = true;
+        sized = { ok: true, used: tileClicked ? "EU" : "US" };
+        // After an EU tile click the page is the PDP (Acheter maintenant / Fixez votre prix),
+        // not the checkout: let the normal Buy Now click run.
+        viaDeepLink = !tileClicked;
         console.warn(`[STOCKX-SIZE] deep-link fallback ${shopify.orderName} us=${sizeUS}`);
       }
     }
