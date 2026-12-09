@@ -15,6 +15,7 @@ import { BUYER_DIR, readJson, writeJsonAtomic } from "@/lib/stockxBuyer/ledger";
 import { jobKey, shouldRebuyCancelled } from "@/lib/stockxBuyer/policy";
 import { lineIsFulfilled, REBUY_WINDOW_DAYS, rebuyJobKey, rebuyWindowAllows } from "@/lib/stockxBuyer/rebuyWindow";
 import { recordVerdict } from "@/lib/stockxBuyer/verdictStore";
+import { notifyNtfy } from "@/lib/notify/ntfy";
 
 export type ShopifyJob = {
   key: string;
@@ -100,7 +101,31 @@ export async function urlKeyForSku(sku: string): Promise<string | null> {
     const urlKey = product?.urlKey?.trim();
     if (urlKey) return urlKey;
   }
+  // KickDB stores multi-colour-way styles as one string ("A / B / C"); Shopify SKUs may carry
+  // any single part. Match a part inside the stored style id (never a fragment shorter than 8 chars).
+  for (const part of skuStyleParts(sku)) {
+    const product = await prisma.kickDBProduct.findFirst({
+      where: { styleId: { contains: part, mode: "insensitive" }, urlKey: { not: null } },
+      select: { urlKey: true },
+      orderBy: { updatedAt: "desc" },
+    });
+    const urlKey = product?.urlKey?.trim();
+    if (urlKey) return urlKey;
+  }
   return null;
+}
+
+/** Pure: style-id parts of a compound SKU ("553770 WHGP7 9061 / 553770 WIEF1 9061-38"), size stripped. */
+export function skuStyleParts(raw: string): string[] {
+  const out: string[] = [];
+  for (const piece of String(raw || "").split("/")) {
+    const p = piece
+      .trim()
+      .replace(/-(\d{2}(?:\s*[12]\s*\/\s*3|\.\d+)?|OS|XX?S|S|M|L|XX?L|XXXL|[2-4]XL)\s*$/i, "")
+      .trim();
+    if (p.replace(/\s+/g, "").length >= 8 && !out.includes(p)) out.push(p);
+  }
+  return out;
 }
 
 /** Pure: is this Shopify order worth a StockX buy? Paid, not cancelled, not fully refunded. */
@@ -351,8 +376,18 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
       }
       // Lines that never become jobs still get a DB verdict (deduped 24 h): the ops console
       // must see "taille introuvable" / "pas sur StockX" instead of nothing.
-      const queueSkip = (status: string, reason: string, detail: string | null) =>
-        recordVerdict({
+      const queueSkip = async (status: string, reason: string, detail: string | null) => {
+        // Never let an order sit silently for days: push one alert per line per day.
+        if (status === "needs_review" && (reason === "no_slug" || reason === "no_size")) {
+          await notifyNtfy({
+            title: `Shopify ${orderName} non achetable`,
+            message: `${line.title.slice(0, 80)} — ${reason}${detail ? ` (${detail.slice(0, 60)})` : ""}${line.express ? " — EXPRESS" : ""}`,
+            priority: line.express ? "high" : "default",
+            tags: ["warning"],
+            dedupeKey: `queueskip:${line.lineItemId ?? orderName}:${reason}:${new Date().toISOString().slice(0, 10)}`,
+          }).catch(() => undefined);
+        }
+        return recordVerdict({
           channel: "shopify",
           orderRef: orderName,
           lineKey: jobKey("shopify", { lineItemId: line.lineItemId, orderRef: orderName }),
@@ -364,6 +399,7 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
           sellChf: line.saleChf,
           source: "queue_skip",
         });
+      };
       const nb = isClearlyNotStockxBuyable({ title: line.title, sku: line.sku });
       if (nb.notBuyable) {
         log(`shopify skip ${orderName} not_stockx ${line.sku}`);
