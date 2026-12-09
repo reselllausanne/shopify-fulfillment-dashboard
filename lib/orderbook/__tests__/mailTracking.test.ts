@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractTracking, readMailStatus } from "../mailTracking";
+import { extractTracking, readMailEta, readMailStatus } from "../mailTracking";
 
 describe("parcel numbers read in a supplier mail", () => {
   it("knows the carriers' own formats without the carrier being named", () => {
@@ -70,5 +70,19 @@ describe("the supplier's word on the parcel", () => {
   it("does not take a refund mentioned in passing for a cancellation", () => {
     expect(readMailStatus("Ta commande 01-X", "Si tu as une question sur un remboursement ou une annulation, écris-nous.")).toBeNull();
     expect(readMailStatus("Ta commande 01-X", "Ta commande a été annulée par le vendeur.")).toBe("CANCELLED");
+  });
+});
+
+describe("the delivery date a supplier promises", () => {
+  it("reads StockX's English confirmation and French forms, as a UTC noon date", () => {
+    expect(readMailEta("Your order is expected to arrive to you by November 26, 2026. StockX")?.toISOString()).toBe("2026-11-26T12:00:00.000Z");
+    expect(readMailEta("Livraison prévue le 3 décembre 2026.")?.toISOString()).toBe("2026-12-03T12:00:00.000Z");
+    expect(readMailEta("Ta commande arrivera d'ici le 1er janvier 2027")?.toISOString()).toBe("2027-01-01T12:00:00.000Z");
+    expect(readMailEta("Livraison estimée : 15.12.2026")?.toISOString()).toBe("2026-12-15T12:00:00.000Z");
+  });
+  it("reads nothing from a mail that promises nothing", () => {
+    expect(readMailEta("Ta commande StockX en livraison Xpress vient d'être livrée.")).toBeNull();
+    expect(readMailEta("")).toBeNull();
+    expect(readMailEta(null)).toBeNull();
   });
 });

@@ -20,7 +20,7 @@ export type TrackingGuess = { tracking: string; carrier: string; days: number };
 export type MailHit = TrackingGuess & { subject: string | null; from: string | null; at: Date | null; /** Other numbers the same mail names, for a person to judge. */ others: TrackingGuess[] };
 export type MailStatusKind = "DELIVERED" | "SHIPPED" | "CANCELLED";
 export type MailStatus = { kind: MailStatusKind; subject: string | null; from: string | null; at: Date | null };
-export type MailSearch = { hit: MailHit | null; status: MailStatus | null; searched: number; error: string | null };
+export type MailSearch = { hit: MailHit | null; status: MailStatus | null; /** The delivery date the supplier promised, when a mail says one. */ eta: Date | null; searched: number; error: string | null };
 
 /** Carrier formats; those too plain to stand alone need the carrier named in the mail. `days`: usual delivery time. */
 const CARRIERS: Array<{ carrier: string; re: RegExp; needs?: RegExp; days: number }> = [
@@ -108,6 +108,27 @@ export function readMailStatus(subject: string | null | undefined, text: string 
   return null;
 }
 
+const MONTHS: Record<string, number> = {
+  january: 0, february: 1, march: 2, april: 3, may: 4, june: 5, july: 6, august: 7, september: 8, october: 9, november: 10, december: 11,
+  janvier: 0, fevrier: 1, mars: 2, avril: 3, mai: 4, juin: 5, juillet: 6, aout: 7, septembre: 8, octobre: 9, novembre: 10, decembre: 11,
+  januar: 0, februar: 1, marz: 2, april_: 3, juni: 5, juli: 6, oktober: 9, dezember: 11,
+};
+const PROMISE = /(?:arrive(?: to you)? by|expected (?:delivery|by)|livraison (?:pr[ée]vue|estim[ée]e)(?: le| d['’]ici le| pour le)?|d['’]ici le|arrivera (?:le|d['’]ici le)|voraussichtlich(?:e Lieferung)?(?: am| bis)?)\s*:?\s*(?:(?:[a-zéû]+,?\s+)?(\d{1,2})(?:er)?\s+([a-zéû]+)\.?\s+(\d{4})|([a-z]+)\s+(\d{1,2}),?\s+(\d{4})|(\d{1,2})[./](\d{1,2})[./](\d{4}))/i;
+
+/** Pure: the delivery date a supplier promises in a mail ("expected to arrive to you by November 26, 2026"), as a UTC noon date. */
+export function readMailEta(text: string | null | undefined): Date | null {
+  const m = PROMISE.exec(String(text ?? "").replace(/\s+/g, " "));
+  if (!m) return null;
+  const month = (name: string) => MONTHS[name.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "")];
+  let y: number, mo: number | undefined, d: number;
+  if (m[1]) [d, mo, y] = [Number(m[1]), month(m[2]), Number(m[3])];
+  else if (m[4]) [d, mo, y] = [Number(m[5]), month(m[4]), Number(m[6])];
+  else [d, mo, y] = [Number(m[7]), Number(m[8]) - 1, Number(m[9])];
+  if (mo === undefined || !(d >= 1 && d <= 31) || !(y >= 2020 && y <= 2100)) return null;
+  const date = new Date(Date.UTC(y, mo, d, 12));
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
 export function mailboxConfigured(): boolean {
   return Boolean(String(process.env.STOCKX_OTP_IMAP_USER ?? "").trim() && String(process.env.STOCKX_OTP_IMAP_PASSWORD ?? "").trim());
 }
@@ -157,15 +178,16 @@ function ownMail(from: string | null, subject: string | null): boolean {
  */
 async function searchClient(client: ImapFlow, opts: { supplierRef: string; since: Date; skip?: string[]; limit?: number; wantTracking?: boolean }): Promise<MailSearch> {
   const ref = opts.supplierRef.trim();
-  if (ref.length < 4) return { hit: null, status: null, searched: 0, error: "Référence d'achat trop courte pour chercher." };
+  if (ref.length < 4) return { hit: null, status: null, eta: null, searched: 0, error: "Référence d'achat trop courte pour chercher." };
   const found = await client.search({ since: opts.since, text: ref }, { uid: true });
   const uids = (Array.isArray(found) ? found : []).slice(-(opts.limit ?? 15)).reverse();
   let searched = 0;
   let hit: MailHit | null = null;
   let status: MailStatus | null = null;
+  let eta: Date | null = null;
   const wantTracking = opts.wantTracking !== false;
   for (const uid of uids) {
-    if ((hit || !wantTracking) && status) break;
+    if ((hit || !wantTracking) && status && eta) break;
     const message = await client.fetchOne(String(uid), { uid: true, envelope: true, source: true }, { uid: true });
     if (!message || !message.source) continue;
     const from = addr(message.envelope?.from);
@@ -181,20 +203,21 @@ async function searchClient(client: ImapFlow, opts: { supplierRef: string; since
       const kind = readMailStatus(parsed.subject, text);
       if (kind) status = { kind, subject: parsed.subject ?? null, from, at };
     }
+    if (!eta) eta = readMailEta(text);
     if (!hit && wantTracking) {
       const guesses = extractTracking(content, [ref, ...(opts.skip ?? [])]);
       if (guesses.length) hit = { ...guesses[0], others: guesses.slice(1, 4), subject: parsed.subject ?? null, from, at };
     }
   }
-  return { hit, status, searched, error: null };
+  return { hit, status, eta, searched, error: null };
 }
 
 export async function findTrackingInMail(opts: { supplierRef: string; since: Date; skip?: string[]; wantTracking?: boolean }): Promise<MailSearch> {
-  if (!mailboxConfigured()) return { hit: null, status: null, searched: 0, error: "Boîte mail de commande non configurée sur ce serveur." };
+  if (!mailboxConfigured()) return { hit: null, status: null, eta: null, searched: 0, error: "Boîte mail de commande non configurée sur ce serveur." };
   try {
     return await withMailbox((client) => searchClient(client, opts));
   } catch (err) {
-    return { hit: null, status: null, searched: 0, error: err instanceof Error ? err.message : String(err) };
+    return { hit: null, status: null, eta: null, searched: 0, error: err instanceof Error ? err.message : String(err) };
   }
 }
 
@@ -212,7 +235,9 @@ async function learn(db: BookDb, u: BookUnit, r: MailSearch, actor: string | nul
   let unit = u;
   const newTracking = r.hit && !u.tracking ? r.hit : null;
   const delivered = r.status?.kind === "DELIVERED" && u.state !== "ARRIVED" && ["ORDERED", "BOUGHT", "IN_TRANSIT"].includes(u.state) ? r.status : null;
-  if (!newTracking && !delivered) return { unit, said };
+  // The supplier's promised date beats a carrier's usual delay; the channel's own promise, when there is one, stands.
+  const promised = !u.eta && r.eta ? r.eta : null;
+  if (!newTracking && !delivered && !promised) return { unit, said };
   const base = newTracking?.at ?? now;
   const notes: string[] = [];
   if (newTracking) {
@@ -223,13 +248,19 @@ async function learn(db: BookDb, u: BookUnit, r: MailSearch, actor: string | nul
     notes.push(`Livrée selon le mail du fournisseur${delivered.at ? ` du ${frDate(delivered.at)}` : ""}${who(delivered)}. À chercher au dépôt : elle n'a pas été scannée.`);
     said.push(`livrée${delivered.at ? ` le ${frDate(delivered.at)}` : ""} selon le fournisseur, pas scannée chez nous`);
   }
+  if (promised && !delivered) {
+    notes.push(`Livraison promise par le fournisseur pour le ${frDate(promised)} (mail de confirmation).`);
+    said.push(`livraison promise le ${frDate(promised)}`);
+  }
+  const eta = promised ?? (newTracking && !u.eta ? new Date(base.getTime() + newTracking.days * DAY) : undefined);
   unit = await setUnitSupply(
     db,
     {
       unitId: u.id,
       source: "MAIL",
       actor,
-      ...(newTracking ? { tracking: newTracking.tracking, ...(u.eta ? {} : { eta: new Date(base.getTime() + newTracking.days * DAY) }) } : {}),
+      ...(newTracking ? { tracking: newTracking.tracking } : {}),
+      ...(eta ? { eta } : {}),
       ...(delivered ? { deliveredAt: delivered.at ?? now } : {}),
       note: notes.join(" "),
     },

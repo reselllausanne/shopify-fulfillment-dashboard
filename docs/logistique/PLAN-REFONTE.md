@@ -243,8 +243,8 @@ propose ; la page Commandes devient ce qu'il y a à traiter chaque jour.
   « à chercher au dépôt, pas scannée » ; le canal ne la ramène plus en arrière. Bouton « Vérifier dans les mails »
   sur les paires en retard ; la passe automatique couvre aussi les retards. **État : fait sur la branche**, vérifié
   sur la vraie boîte : la Puma Speedcat Wedge (commande Galaxus 211307283) est « livrée le 23.11 » selon StockX,
-  jamais scannée chez nous. Non fait : lire la date promise dans le mail de confirmation StockX (« expected to arrive
-  by … »), et « annulée » ne fait encore que noter.
+  jamais scannée chez nous. La date promise du mail de confirmation StockX (« expected to arrive to you by … ») est
+  lue aussi et posée quand le canal n'en a pas. Non fait : « annulée » ne fait encore que noter.
 
 ### Lot 2 — Mise en service de l'entrepôt
 
