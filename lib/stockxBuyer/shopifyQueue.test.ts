@@ -85,3 +85,14 @@ describe("isCancelledStatus", () => {
     expect(isCancelledStatus(null)).toBe(false);
   });
 });
+
+describe("skuStyleParts (compound KickDB style ids)", () => {
+  it("splits a slash-joined SKU and strips the size suffix", async () => {
+    const { skuStyleParts } = await import("./shopifyQueue");
+    expect(skuStyleParts("553770 WHGP7 9061 / 553770 WIEF1 9061-38")).toEqual(["553770 WHGP7 9061", "553770 WIEF1 9061"]);
+  });
+  it("ignores fragments too short to be a style id", async () => {
+    const { skuStyleParts } = await import("./shopifyQueue");
+    expect(skuStyleParts("AB-38")).toEqual([]);
+  });
+});
