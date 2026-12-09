@@ -57,11 +57,19 @@ import { keysReleasedByRefund, linkedBuyBlocksNewPurchase } from "@/lib/stockxBu
 import { gtinKey, overrideForLine, readLineOverrides, type LineOverride } from "@/lib/stockxBuyer/lineOverride";
 import { REFUSAL_RECHECK_MS } from "@/lib/stockxBuyer/queueFairness";
 import { notifyNtfy } from "@/lib/notify/ntfy";
+import { waitForStockxConfirmationMail } from "@/lib/stockxBuyer/gmailConfirmation";
 
 export const DATA_DIR = process.env.NIGHT_BUYER_DATA_DIR || path.join(process.cwd(), ".data");
 export const ON_FILE = path.join(DATA_DIR, "night-buyer.on");
 export const HALT_FILE = path.join(DATA_DIR, "night-buyer.halt");
 const STATE_FILE = path.join(DATA_DIR, "night-buyer-state.json");
+/** Orders never bought, even when a line-override forces them (comma list, user-managed). */
+const HARD_SKIP_ORDERS = new Set(
+  (process.env.STOCKX_BUYER_GALAXUS_HARD_SKIP_ORDERS || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+);
 const INFLIGHT_FILE = path.join(DATA_DIR, "night-buyer-inflight.json");
 const REPORT_FILE = path.join(DATA_DIR, "night-buyer-report.md");
 
@@ -359,6 +367,10 @@ export async function buildNightQueue(opts: {
       galaxusOrderId: orderId,
       gtin: r.gtin,
     });
+    if (HARD_SKIP_ORDERS.has(orderId)) {
+      log(`galaxus skip ${orderId} hard_skip`);
+      continue;
+    }
     if (!forced && opts.skipOrders.has(orderId)) {
       log(`galaxus skip ${orderId} user_skip`);
       continue;
@@ -995,17 +1007,36 @@ export async function processPair(
         await halt(`paid without number, not recoverable: ${pair.galaxusOrderId} ${pair.productName}`);
         return;
       }
-      // Readable list, no order: click did not charge. Count toward the breaker, retry.
-      noOrderStreak = nextPaymentStreak(noOrderStreak, "no_order");
-      console.warn(`[NIGHT-BUYER] Place Order without order # and none in StockX API (streak ${noOrderStreak}/${PAYMENT_BREAKER_LIMIT})`);
-      if (paymentBreakerTripped(noOrderStreak)) {
-        await tripPaymentBreaker(pair);
+      // Readable API list, no order. The API can lag: never re-click without Gmail proof.
+      // Rule (user): if not sure the buy happened, only check, never retry.
+      const proof = await waitForStockxConfirmationMail(pair.productName, firstNoNumberAt ?? startedAt);
+      if (proof.kind === "found" && proof.orderNumber) {
+        noOrderStreak = nextPaymentStreak(noOrderStreak, "order");
+        state[key] = {
+          ...base,
+          status: "bought",
+          reason: "bought_recovered",
+          stockxOrderNumber: proof.orderNumber,
+          totalChf: out.totalChf,
+          lane: proof.orderNumber.startsWith("01-") ? "EXPRESS" : "STANDARD",
+        };
+        await fs.rm(INFLIGHT_FILE, { force: true });
         return;
       }
-      lastReason = "no_order_after_place_order";
-      lastDetail = String(out.totalChf ?? "");
-      await new Promise((r) => setTimeout(r, Math.min(60_000, 6_000 * attempt)));
-      continue;
+      state[key] = {
+        ...base,
+        status: "needs_review",
+        reason: "paid_no_number",
+        detail:
+          proof.kind === "found"
+            ? `gmail confirms buy, no order number parsed: ${proof.subject.slice(0, 120)}`
+            : proof.kind === "none"
+              ? "no order in API, no gmail confirmation; NOT retried, verify on StockX"
+              : `gmail unavailable: ${proof.detail}`,
+      };
+      console.warn(`[NIGHT-BUYER] paid_no_number parked, no retry (gmail=${proof.kind})`);
+      await fs.rm(INFLIGHT_FILE, { force: true });
+      return;
     }
     if (out.kind === "retry" && isPaymentNotCompletedDetail(out.detail)) {
       // Page said payment refused. Quick API check (an order may still exist), else count it.
