@@ -1,10 +1,12 @@
 import type { NextRequest } from "next/server";
 import { listCupsQueues, matchCupsQueue } from "@/lib/cupsQueues";
 import { isLocalStation, printLabelLocally } from "@/lib/printEnv";
+import { openReturnDecisionTask, type SavTaskDetails } from "@/lib/sav/tasks";
 import { cachedLookupGtinOnline, lookupStyleOnline } from "@/lib/warehouseGtinLookup";
 import { handleStaffRequest } from "@/lib/warehouse/api/http";
 import { staffRoutes } from "@/lib/warehouse/api/staff";
 import { setLiveCatalogLookup, setStyleCatalogLookup } from "@/lib/warehouse/items";
+import { setReturnTaskOpener } from "@/lib/warehouse/returnHook";
 import { setSaleLineSource } from "@/lib/warehouse/saleLines";
 import { setShippingSource } from "@/lib/warehouse/shipping";
 import { setShopStockSource } from "@/lib/warehouse/shopStock";
@@ -61,6 +63,8 @@ setStyleCatalogLookup(lookupStyleOnline);
  * the same list as the /scan rail. The warehouse module only receives them; it reads no order itself.
  */
 setSaleLineSource(channelSaleLineSource);
+// A pair scanned back opens a task for customer service (lib/sav), plugged in here to keep lib/warehouse isolated.
+setReturnTaskOpener((input) => openReturnDecisionTask({ ...input, details: input.details as SavTaskDetails }));
 
 /**
  * « Écarts avec la boutique » (read only): the shop's physical stock per location, as the inventory sync

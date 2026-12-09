@@ -8,6 +8,7 @@ import { findShopifyVariantByGtin } from "@/shopify/restock/shopifyRestockInvent
 import { resolveGtinFromLocalSources } from "@/shopify/restock/scanRestockOrchestrator";
 import type { CatalogCandidate } from "@/lib/warehouse/types";
 import { euSizeForSneaker } from "@/lib/warehouse/sizeEu";
+import { marketCatalogReader } from "@/lib/warehouseMarketSource";
 
 /**
  * Live identification of a GTIN the warehouse tables do not know (scan → "which variant is this box?").
@@ -118,8 +119,27 @@ async function shopProductImage(productId: string): Promise<string | null> {
   return data?.product?.featuredImage?.url ?? null;
 }
 
+/** Own tables first; a warehouse on its own database then reads the main catalogue (read only) for the exact EU/US size. */
+async function localThenMarketCatalog(gtin: string) {
+  let local: Awaited<ReturnType<typeof resolveGtinFromLocalSources>> = null;
+  try {
+    local = await resolveGtinFromLocalSources(gtin);
+  } catch (error) {
+    console.warn("[WAREHOUSE][GTIN-LOOKUP] local sources failed", error instanceof Error ? error.message : String(error));
+  }
+  if (local && (local.sizeEu || local.sizeUs)) return local;
+  const catalog = marketCatalogReader();
+  if (!catalog) return local;
+  try {
+    return (await catalog(gtin)) ?? local;
+  } catch (error) {
+    console.warn("[WAREHOUSE][GTIN-LOOKUP] catalogue read failed", error instanceof Error ? error.message : String(error));
+    return local;
+  }
+}
+
 const defaultDeps: LiveDeps = {
-  localSources: resolveGtinFromLocalSources,
+  localSources: localThenMarketCatalog,
   barcodesGg: barcodesGgLookup,
   openFoodFacts: openFoodFactsLookup,
   shopifyByGtin: findShopifyVariantByGtin,

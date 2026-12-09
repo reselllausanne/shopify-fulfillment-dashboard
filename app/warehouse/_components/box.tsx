@@ -62,8 +62,17 @@ export async function materializeItem(ident: Ident): Promise<ItemSummary> {
   return res.item;
 }
 
+/** The pair is shelved and sold in EU: show the catalogue's EU size first when it has one, the source's own size after. */
+function candidateSize(c: CatalogCandidate): string | null {
+  const label = c.sizeLabel ?? null;
+  const n = Number.parseFloat(String(c.sizeEu ?? ""));
+  if (!c.sizeEu || !(n >= 33 && n <= 53) || /^EU\b/i.test(label ?? "")) return label;
+  const eu = /^EU\b/i.test(c.sizeEu) ? c.sizeEu : `EU ${c.sizeEu}`;
+  return label ? `${eu} · ${label}` : eu;
+}
+
 function candidateAsItem(c: CatalogCandidate): Pick<ItemSummary, "brand" | "name" | "sizeLabel" | "styleCode" | "colorway" | "imageUrl" | "status"> {
-  return { brand: c.brand, name: c.name, sizeLabel: c.sizeLabel, styleCode: c.styleCode, colorway: c.colorway, imageUrl: c.imageUrl, status: "ACTIVE" };
+  return { brand: c.brand, name: c.name, sizeLabel: candidateSize(c), styleCode: c.styleCode, colorway: c.colorway, imageUrl: c.imageUrl, status: "ACTIVE" };
 }
 
 function ChoiceRow({
@@ -218,7 +227,7 @@ function ManualIdentify({ gtin, onPick, busy }: { gtin: string | null; onPick: (
               image={c.imageUrl}
               brand={c.brand}
               name={c.name}
-              size={c.sizeLabel}
+              size={candidateSize(c)}
               styleCode={c.styleCode}
               colorway={c.colorway}
               badge={SOURCE_LABEL[c.source]}
@@ -302,7 +311,7 @@ export function IdentifyPanel({ ident, onPick, onCancel, busy }: { ident: Ident;
               image={c.imageUrl}
               brand={c.brand}
               name={c.name}
-              size={c.sizeLabel}
+              size={candidateSize(c)}
               styleCode={c.styleCode}
               colorway={c.colorway}
               badge={SOURCE_LABEL[c.source]}

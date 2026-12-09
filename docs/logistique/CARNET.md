@@ -201,6 +201,13 @@ Dans l'autre sens, le retour scanné à l'entrepôt ouvre la tâche du SAV (sect
 - Deux apps sur le même hôte (ex. `:3113` et `:3210`) partagent le cookie `auth_token` (un cookie ignore le port) : elles doivent signer avec le **même `JWT_SECRET`** (c'est le cas de `scripts/warehouse/live-server.sh` et du script de l'app partagée), sinon se connecter sur l'une déconnecte l'autre. Un vieux cookie d'une autre app locale est refusé une fois : se reconnecter suffit.
 - Imprimante : `CUPS_LOCAL` = file CUPS du Mac qui fait tourner le serveur (USB sur ce Mac, ou imprimante partagée par un autre ordinateur et ajoutée ici) ; `QZ_TRAY` = imprimante vue par l'ordinateur du poste (QZ Tray installé là, sans certificat il demande une autorisation à mémoriser).
 
+## Tailles (scan d'un code inconnu)
+
+- Le catalogue (KickDB) donne la taille EU exacte de chaque code-barres. En production l'entrepôt partage cette base et la lit ; une app locale sur sa propre base la lit en lecture seule via `WAREHOUSE_MARKET_DATABASE_URL` (`marketCatalogReader`). Sans elle, l'API en ligne ne donne qu'une taille US et l'EU était **devinée**.
+- Règle de repli corrigée le 2026-12-10 : adidas homme US = UK + 0,5 (US 8 = EU 41 1/3, mesuré sur ~16 000 variantes KickDB), non UK + 1. Nike et Jordan inchangés (confirmés). Yeezy Foam Runner (RNR, RNNR) et Slides ne sont jamais convertis : US 8 y vaut EU 42.
+- Les cartes du catalogue affichent « EU 42 · US M 8 ». L'étiquette de la paire garde la taille de la source (ici US M 8) ; l'EU est stockée à côté.
+- 17 modèles adidas du stock réel (19 paires) avaient été enregistrés avec l'ancienne règle (EU trop petite d'un tiers de taille) : liste à corriger avec Théo, pas modifiée.
+
 ## Reste (lots suivants)
 
 - Lot 2 : les scans (prélèvement, emballage, étiquette, remise au transporteur) écrivent `PICKED`…`HANDED_OVER`

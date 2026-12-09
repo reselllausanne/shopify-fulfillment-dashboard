@@ -4,8 +4,10 @@
  *
  * Tables uniquement pour les modèles adultes hommes des marques dont la correspondance est standard :
  *   - Nike / Jordan : US → EU (la marque Jordan suit la table Nike)
- *   - adidas : UK → EU (adidas affiche UK ; US adidas = UK + 1)
+ *   - adidas : UK → EU (adidas affiche UK ; US adidas homme = UK + 0.5, vérifié sur ~16 000 variantes KickDB par taille)
  * Femmes (W, Women's, Femme), enfants (GS, Y, Kids), autres marques : pas de conversion.
+ * Yeezy Foam Runner (RNR, RNNR) et Slides : leur tableau de tailles n'est pas celui des chaussures adidas
+ * (US 8 = EU 42, pas 41 1/3) ; la taille de la source reste, sauf si le catalogue donne l'EU exact (voir warehouseGtinLookup).
  */
 
 const NIKE_US_MEN_TO_EU: Record<string, string> = {
@@ -44,7 +46,7 @@ const ADIDAS_UK_MEN_TO_EU: Record<string, string> = {
 };
 
 /** Women's, kids, and slides/sandals (their sizing does not follow the sneaker table): the source size stays. */
-const WOMEN_OR_KIDS = /\b(women'?s?|wmns?|femme|damen|donna|kids?|\(gs\)|\(ps\)|\(td\)|youth|enfant|slides?|sandals?|slippers?)\b|\b\d+(\.\d)?(W|Y|C)\b/i;
+const WOMEN_OR_KIDS = /\b(women'?s?|wmns?|femme|damen|donna|kids?|\(gs\)|\(ps\)|\(td\)|youth|enfant|slides?|sandals?|slippers?|foam\s+r(nr|nnr|unner)|foam\s+runner)\b|\b\d+(\.\d)?(W|Y|C)\b/i;
 
 export type SizeInput = { brand: string | null; name: string | null; sizeLabel: string | null };
 
@@ -66,8 +68,8 @@ export function euSizeForSneaker(input: SizeInput): { sizeEu: string; sizeLabel:
     return eu ? { sizeEu: eu, sizeLabel: `EU ${eu}` } : null;
   }
   if (us && brand === "adidas") {
-    // adidas US = UK + 1
-    const ukValue = String(Number(us[1]) - 1);
+    // adidas men's US = UK + 0.5 (US 8 = UK 7.5 = EU 41 1/3)
+    const ukValue = String(Number(us[1]) - 0.5);
     const eu = ADIDAS_UK_MEN_TO_EU[ukValue];
     return eu ? { sizeEu: eu, sizeLabel: `EU ${eu}` } : null;
   }

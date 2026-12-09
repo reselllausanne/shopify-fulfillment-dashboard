@@ -23,7 +23,7 @@ import { getShippingBoard, reserveForShipping, scanForShipping, searchShipping }
 import { getShopStockGaps, toStockScope } from "../shopStock";
 import * as transfers from "../transfers";
 import * as units from "../units";
-import { openReturnDecisionTask } from "@/lib/sav/tasks";
+import { openReturnTask } from "../returnHook";
 import {
   bool,
   compileRoutes,
@@ -1181,38 +1181,33 @@ const routes: StaffRoute[] = [
         c.ctx
       );
       // The scan unlocks customer service: a task says the pair is back, the person decides the refund.
-      // A failure here never undoes the return itself.
-      let savTask: { id: string; title: string } | null = null;
-      try {
-        const terms = r.sale && r.sale.terms && typeof r.sale.terms === "object" ? (r.sale.terms as Record<string, unknown>) : null;
-        const soldChf = terms ? [terms.priceChf, terms.unitPriceChf, terms.price, terms.amountChf].map((v) => Number(v)).find((n) => Number.isFinite(n) && n > 0) ?? null : null;
-        const t = await openReturnDecisionTask({
-          channel: r.sale?.channel ?? null,
-          orderRef: r.sale?.orderRef ?? null,
-          lineId: r.sale?.lineRef ?? null,
-          details: {
-            seenBy: "WAREHOUSE",
-            productName: r.pair.name,
-            sizeLabel: r.pair.sizeLabel,
-            gtin: r.pair.gtin,
-            returnKind: kind,
-            qcState: r.qcState,
-            condition: r.pair.condition,
-            boxCondition: r.pair.boxCondition,
-            location: r.location.code,
-            returnRef,
-            note,
-            labelCode: r.pair.labelCode,
-            warehouseUnitId: r.unitId,
-            soldChf,
-          },
-          by: c.ctx.role,
-        });
-        savTask = { id: t.id, title: t.title };
-      } catch (err) {
-        console.error("[sav] tâche de retour non ouverte:", err instanceof Error ? err.message : String(err));
-      }
-      return { ...r, savTask };
+      // A failure here never undoes the return itself (it comes back as `savTaskError`).
+      const terms = r.sale && r.sale.terms && typeof r.sale.terms === "object" ? (r.sale.terms as Record<string, unknown>) : null;
+      const soldChf = terms ? [terms.priceChf, terms.unitPriceChf, terms.price, terms.amountChf].map((v) => Number(v)).find((n) => Number.isFinite(n) && n > 0) ?? null : null;
+      const opened = await openReturnTask({
+        channel: r.sale?.channel ?? null,
+        orderRef: r.sale?.orderRef ?? null,
+        lineId: r.sale?.lineRef ?? null,
+        details: {
+          seenBy: "WAREHOUSE",
+          productName: r.pair.name,
+          sizeLabel: r.pair.sizeLabel,
+          gtin: r.pair.gtin,
+          returnKind: kind,
+          qcState: r.qcState,
+          condition: r.pair.condition,
+          boxCondition: r.pair.boxCondition,
+          location: r.location.code,
+          returnRef,
+          note,
+          labelCode: r.pair.labelCode,
+          warehouseUnitId: r.unitId,
+          soldChf,
+        },
+        by: c.ctx.role,
+      });
+      const savTask = opened.task;
+      return { ...r, savTask, savTaskError: opened.error };
     },
   },
   {
