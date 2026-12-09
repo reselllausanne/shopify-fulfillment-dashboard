@@ -1762,7 +1762,7 @@ def update_product_enhanced(url, title, product_info, existing_product):
                 variants_to_update.append(update_data)
                 if TS_OWNS_PRICES:
                     pass  # express_price / express_available metafields: reprice-shopify-fast
-                elif express_price is not None:
+                elif express_price is not None and not is_locked:
                     express_metafields_for_existing.append({
                         "variantId": matched_variant["id"],
                         "price": express_price,
