@@ -86,3 +86,16 @@ describe("the delivery date a supplier promises", () => {
     expect(readMailEta(null)).toBeNull();
   });
 });
+
+describe("what is not a delivery and not a parcel number", () => {
+  it("ignores the arrival at StockX's verification centre", () => {
+    expect(readMailStatus("🔊 Vérification en cours : Nike Dunk Low", "Les articles commandés sont arrivés dans notre centre de vérification.")).toBeNull();
+    expect(readMailStatus("Mise à jour", "Ta commande est arrivée chez StockX pour vérification.")).toBeNull();
+    expect(readMailStatus("Your item is being verified", "")).toBeNull();
+    expect(readMailStatus("🎉 Ta commande est arrivée ! New Balance 574", "Bonne nouvelle, ta commande est arrivée.")).toBe("DELIVERED");
+  });
+  it("never takes a word for a parcel number", () => {
+    expect(extractTracking("Tracking details: follow the link below")).toEqual([]);
+    expect(extractTracking("Numéro de colis : VOIRLELIEN")).toEqual([]);
+  });
+});

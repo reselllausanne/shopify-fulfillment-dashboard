@@ -56,6 +56,8 @@ export function extractTracking(text: string, skip: string[] = []): TrackingGues
   const push = (tracking: string, carrier: string, days: number) => {
     const key = tracking.replace(/[\s.-]/g, "").toUpperCase();
     if (!key || banned.has(key) || out.some((o) => o.tracking.replace(/[\s.-]/g, "").toUpperCase() === key)) return;
+    // A parcel number has digits: "tracking details" is not one.
+    if (!/\d/.test(key)) return;
     // A barcode (12 to 14 digits) is never a parcel unless its carrier is named.
     if (carrier === "inconnu" && /^\d{12,14}$/.test(key)) return;
     out.push({ tracking: tracking.trim(), carrier, days });
@@ -89,12 +91,19 @@ const CANCELLED_SUBJECT = /(?:\bannul[ée]e?s?(?![a-zà-ÿ])|\bannulation\b|\bca
 const CANCELLED_BODY = /(?:(?:commande|order|bestellung|achat|purchase)[^.!?]{0,60}(?:annul[ée]e?s?|cancell?ed|storniert)(?![a-zà-ÿ])|(?:a [ée]t[ée] annul[ée]e?s?|has been cancell?ed|was cancell?ed|wurde storniert)(?![a-zà-ÿ]))/i;
 
 /**
+ * StockX writes "arrived" when the seller's parcel reaches its verification centre: that is not our delivery.
+ * A mail about that stage says nothing about the parcel to us.
+ */
+const AT_STOCKX = /(?:v[ée]rification en cours|verification in progress|being verified|wird (?:gepr[üu]ft|verifiziert)|(?:arriv[ée]e?s?|arrived|angekommen)[^.!?]{0,60}(?:v[ée]rification|verification|authenti|centre|center|chez stockx|at stockx|bei stockx))/i;
+
+/**
  * Pure: the supplier's word on the parcel, read in the subject first (the clearest), then in the start of the
  * body. "Delivered" wins over "shipped" when both appear (the body of a delivery mail recalls the shipping).
  */
 export function readMailStatus(subject: string | null | undefined, text: string | null | undefined): MailStatusKind | null {
   const head = String(subject ?? "").replace(/\s+/g, " ").trim();
   const body = String(text ?? "").replace(/\s+/g, " ").slice(0, 600);
+  if (AT_STOCKX.test(head) || (!DELIVERED.test(head) && AT_STOCKX.test(body))) return null;
   if (head) {
     if (DELIVERED.test(head)) return "DELIVERED";
     if (CANCELLED_SUBJECT.test(head)) return "CANCELLED";
