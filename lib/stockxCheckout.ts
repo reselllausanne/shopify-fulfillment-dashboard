@@ -2130,6 +2130,21 @@ export async function runStockxAutoCheckoutForOrder(options: {
         .catch(() => undefined);
       await page.waitForTimeout(3500);
       await dismissNoise(page);
+      // The /buy page may show the size picker (tabs US W / US M / EU…, tiles "EU 38 · 279 CHF")
+      // when the ?size token is not accepted. Click the exact EU tile: no translation needed.
+      {
+        const euLabel = shopify.sizeEU.replace(/^EU\s*/i, "").trim().replace(/,/g, ".");
+        const pickerBody = await page.locator("body").innerText().catch(() => "");
+        if (euLabel && /S[ée]lectionnez|Select\s+(?:a\s+)?size/i.test(pickerBody)) {
+          const tile = page.getByText(new RegExp(`^\\s*EU\\s*${euLabel.replace(/\./g, "\\.")}\\s*$`)).first();
+          if (await tile.isVisible({ timeout: 2500 }).catch(() => false)) {
+            await tile.click({ timeout: 5000 }).catch(() => undefined);
+            console.warn(`[STOCKX-SIZE] clicked EU ${euLabel} tile on /buy picker ${shopify.orderName}`);
+            await page.waitForTimeout(3000);
+            await dismissNoise(page);
+          }
+        }
+      }
       const body = await page.locator("body").innerText().catch(() => "");
       if (/\/buy\//i.test(page.url()) && !/(?:Taille|Size)\s*[:：]?\s*(?:Tout|All)\b/i.test(body)) {
         sized = { ok: true, used: "US" };
