@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractTracking } from "../mailTracking";
+import { extractTracking, readMailStatus } from "../mailTracking";
 
 describe("parcel numbers read in a supplier mail", () => {
   it("knows the carriers' own formats without the carrier being named", () => {
@@ -36,5 +36,39 @@ describe("parcel numbers read in a supplier mail", () => {
     expect(extractTracking("Sendungsnummer: AB12345678CH")[0]).toMatchObject({ tracking: "AB12345678CH", carrier: "inconnu", days: 5 });
     expect(extractTracking("Numéro de colis : RR123456789CH.")[0]?.tracking).toBe("RR123456789CH");
     expect(extractTracking("Nothing here.")).toEqual([]);
+  });
+});
+
+describe("the supplier's word on the parcel", () => {
+  it("reads delivered, shipped and cancelled in three languages, subject first", () => {
+    expect(readMailStatus("Votre commande a été livrée", "")).toBe("DELIVERED");
+    expect(readMailStatus("Your order has been delivered!", "Shipped on Nov 19")).toBe("DELIVERED");
+    expect(readMailStatus("Deine Bestellung wurde zugestellt", null)).toBe("DELIVERED");
+    expect(readMailStatus("Ta commande est en route", "")).toBe("SHIPPED");
+    expect(readMailStatus("Order 01-ABC shipped", "")).toBe("SHIPPED");
+    expect(readMailStatus("Deine Bestellung wurde versandt", "")).toBe("SHIPPED");
+    expect(readMailStatus("Commande annulée", "")).toBe("CANCELLED");
+    expect(readMailStatus("Your order has been cancelled", "")).toBe("CANCELLED");
+    expect(readMailStatus("Bestellung storniert", "")).toBe("CANCELLED");
+  });
+
+  it("falls back to the start of the body, and lets a delivery win over the shipping it recalls", () => {
+    expect(readMailStatus("Mise à jour de ta commande 01-X", "Bonne nouvelle : ton colis a été livré aujourd'hui. Il avait été expédié le 19 novembre.")).toBe("DELIVERED");
+    expect(readMailStatus("StockX", "Ton article a été expédié par le vendeur.")).toBe("SHIPPED");
+    expect(readMailStatus("Ton code de vérification", "Voici ton code : 123456")).toBeNull();
+  });
+
+  it("reads StockX's own subjects: delivered, arrived, verified and shipped; a confirmation says nothing", () => {
+    expect(readMailStatus("🎉 Commande en livraison Xpress livrée : Puma Speedcat Wedge (Women's)", "Ta commande StockX en livraison Xpress vient d'être livrée.")).toBe("DELIVERED");
+    expect(readMailStatus("🎉 Les articles commandés auprès de unvendeur sont arrivés !", "Merci d'avoir fait tes achats chez nous.")).toBe("DELIVERED");
+    expect(readMailStatus("✅ Vérifié et expédié : Saucony Grid Ride Millennium", "")).toBe("SHIPPED");
+    expect(readMailStatus("👍 Commande en livraison Xpress confirmée : UGG Classic Mini II", "Your order is expected to arrive to you by November 26, 2026.")).toBeNull();
+    expect(readMailStatus("👍 Xpress Order Confirmed: Puma Speedcat Wedge", "")).toBeNull();
+    expect(readMailStatus("👀 New Lowest Ask! UGG Tasman II", "")).toBeNull();
+  });
+
+  it("does not take a refund mentioned in passing for a cancellation", () => {
+    expect(readMailStatus("Ta commande 01-X", "Si tu as une question sur un remboursement ou une annulation, écris-nous.")).toBeNull();
+    expect(readMailStatus("Ta commande 01-X", "Ta commande a été annulée par le vendeur.")).toBe("CANCELLED");
   });
 });

@@ -230,6 +230,21 @@ propose ; la page Commandes devient ce qu'il y a à traiter chaque jour.
   production) ; le carnet et l'acheteur ignorent les lignes fermées. **État 2026-12-09 : fait sur la branche** ;
   2755 commandes livrées archivées en production ; les 26 lignes fermées côté Galaxus attendent la migration.
   À refaire à chaque export (Théo le fournit) tant que Galaxus n'a pas de message d'annulation.
+  Précision de Théo : « 3114 ouvertes » était faux dans nos mots, 2755 étaient expédiées ; les annulations Galaxus,
+  c'est lui qui les fait dans le portail, trop tard ou parce qu'on est en retard, et rien ne nous l'apprend.
+- **Annulée sur le portail Galaxus** (10 décembre, nuit) : un geste dans « À traiter aujourd'hui », pour une paire
+  Galaxus, qui ferme la position chez nous (`closedAt`, paires `CANCELLED`, commande annulée quand plus rien n'est
+  ouvert ni expédié) ; rien n'est envoyé à Galaxus. **État : fait sur la branche**, vérifié sur la copie des données
+  réelles (position de 5 unités fermée, relecture des canaux ne la rouvre pas). Demande la même migration.
+- **Le dernier mot du fournisseur dans les mails** (10 décembre, nuit, demande de Théo : « il faut juste regarder
+  les mails, le dernier, c'est marqué livré ») : la lecture de la boîte de commande lit aussi « livrée / expédiée /
+  annulée » (FR, EN, DE, sujets StockX réels), dans le dossier « Tous les messages » (les mails StockX quittent la
+  boîte de réception), en ignorant nos propres récapitulatifs. « Livrée » fait passer la paire `ARRIVED` avec la note
+  « à chercher au dépôt, pas scannée » ; le canal ne la ramène plus en arrière. Bouton « Vérifier dans les mails »
+  sur les paires en retard ; la passe automatique couvre aussi les retards. **État : fait sur la branche**, vérifié
+  sur la vraie boîte : la Puma Speedcat Wedge (commande Galaxus 211307283) est « livrée le 23.11 » selon StockX,
+  jamais scannée chez nous. Non fait : lire la date promise dans le mail de confirmation StockX (« expected to arrive
+  by … »), et « annulée » ne fait encore que noter.
 
 ### Lot 2 — Mise en service de l'entrepôt
 
@@ -341,9 +356,9 @@ Aucun agent n'écrit en production ni vers un canal sans l'accord de Théo.
   d'une pointure ; l'acheteur ne peut pas acheter ailleurs tout seul. Donc : information posée sur la ligne
   (« vu ailleurs à X CHF chez Y, pointure à vérifier »), jamais un blocage de l'achat StockX ;
 - **rafraîchir les achats StockX anciens** : l'état d'un achat (expédié, livré) n'est relu que quand quelqu'un ouvre
-  la commande ; le carnet tient donc pour « en retard » des paires livrées depuis longtemps. Une relecture des
-  achats `IN_TRANSIT` dont la date promise est passée (quelques dizaines par jour, API StockX en lecture) règle
-  ce point.
+  la commande ; le carnet tient donc pour « en retard » des paires livrées depuis longtemps. Réglé en partie le
+  10 décembre par la lecture des mails (ci-dessus, lot 1 bis) : la passe automatique (`ORDERBOOK_MAIL_TRACKING=1`)
+  lit 20 paires en retard toutes les 30 minutes. Reste possible : la même relecture par l'API StockX.
 
 ---
 
@@ -357,8 +372,13 @@ Aucun agent n'écrit en production ni vers un canal sans l'accord de Théo.
    (`prisma migrate deploy` à la main dans le déploiement) : sans elle, les 26 positions fermées côté Galaxus restent
    « à acheter » et l'acheteur peut les acheter pour rien.
 6. Les 11 livraisons directes que StockX a expédiées sans avis d'expédition Galaxus (rapport du 9 décembre, gardé
-   hors dépôt) : la Puma Speedcat Wedge 38.5 (commande Galaxus 211307283, partie de StockX le 19.11) est-elle à
-   l'entrepôt ? Les dix autres datent du 4 au 7 décembre et sont sans doute encore en route.
+   hors dépôt) : la Puma Speedcat Wedge 38.5 (commande Galaxus 211307283, partie de StockX le 19.11) est, selon le
+   mail StockX, **livrée chez nous le 23.11** et jamais scannée : à chercher au dépôt, puis étiquette + avis
+   d'expédition depuis Expédition. Les dix autres datent du 4 au 7 décembre et sont sans doute encore en route.
 7. Quatre positions archivées chez nous le 8 décembre que Galaxus tient encore pour non livrées (205381212,
    206119019, 206864372 ×2, avis d'expédition d'octobre) : réclamation transporteur ou simple retard du portail ?
-8. Retours (lot 6) : qui est « Georgia » (personne ou outil) ; la proposition du lot 6 convient-elle ?
+8. Retours (lot 6) : « Georgia » = le logiciel de SAV (Gorgias, réponse de Théo du 9 au soir) ; pas de clé dans
+   l'environnement, le lien se fera plus tard. La proposition du lot 6 (le scan de retour à l'entrepôt ouvre une
+   tâche chez la personne du SAV, qui décide du remboursement) est retenue par Théo ; les étiquettes de retour ne
+   sont pas une obligation légale en Suisse (le retour volontaire est une politique commerciale), à retirer si Théo
+   confirme.

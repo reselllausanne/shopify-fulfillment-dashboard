@@ -28,9 +28,10 @@ export function targetState(o: Pick<UnitObservation, "channelState" | "supply">)
 export type StateDecision = { state: UnitState; changed: boolean; note: string | null };
 
 /**
- * Whether a channel reading moves the unit. A state set by a scan or a person is never undone by the channel
- * (the channel lags behind what we saw with our eyes); a confirmed shipment is never cancelled by the channel
- * (that is a return, handled by customer service); a channel can reopen a unit it had closed.
+ * Whether a channel reading moves the unit. A state set by a scan, a person or the order mailbox (SYSTEM) is
+ * never undone by the channel (the channel lags behind what we saw with our eyes or what the supplier wrote);
+ * a confirmed shipment is never cancelled by the channel (that is a return, handled by customer service);
+ * a channel can reopen a unit it had closed.
  */
 export function decideState(current: { state: UnitState; stateSource: StateSource }, proposed: UnitState): StateDecision {
   const keep: StateDecision = { state: current.state, changed: false, note: null };
@@ -41,7 +42,7 @@ export function decideState(current: { state: UnitState; stateSource: StateSourc
     if (OPEN_STATES.includes(proposed)) return { state: proposed, changed: true, note: "Rouverte par le canal." };
     if (STATE_RANK[proposed] < STATE_RANK[current.state]) return keep;
   }
-  if (current.stateSource === "SCAN" || current.stateSource === "OPERATOR") {
+  if (current.stateSource === "SCAN" || current.stateSource === "OPERATOR" || current.stateSource === "SYSTEM") {
     const forward = STATE_RANK[proposed] > STATE_RANK[current.state];
     if (!forward && proposed !== "CANCELLED") return keep;
   }

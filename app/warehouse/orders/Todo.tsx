@@ -91,6 +91,7 @@ export function Todo() {
   const [done, setDone] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [holding, setHolding] = useState<{ u: TodoUnit; reason: string } | null>(null);
+  const [closing, setClosing] = useState<{ u: TodoUnit; reason: string } | null>(null);
   const [capping, setCapping] = useState<{ u: TodoUnit; cap: string } | null>(null);
   const [shops, setShops] = useState<{ u: TodoUnit; result: WhereToBuyResult | null } | null>(null);
   const [entering, setEntering] = useState<{ u: TodoUnit; form: Supply } | null>(null);
@@ -179,7 +180,13 @@ export function Todo() {
       setShops(null);
     }
   };
-  const mailLookup = (u: TodoUnit) => void run(u, () => post("/api/orderbook/mail-tracking", { unitId: u.id }), (a) => a.message ?? "numéro de colis trouvé.");
+  const mailLookup = (u: TodoUnit) => void run(u, () => post("/api/orderbook/mail-tracking", { unitId: u.id }), (a) => a.message ?? "mails lus.");
+  const closeLine = async () => {
+    if (!closing) return;
+    const { u, reason } = closing;
+    if (await run(u, () => post("/api/orderbook/close-line", { unitId: u.id, reason }), (a) => a.message ?? "position fermée chez nous.")) setClosing(null);
+  };
+  const galaxus = (u: TodoUnit) => u.channel === "GALAXUS_DIRECT" || u.channel === "GALAXUS_WAREHOUSE";
 
   return (
     <Card
@@ -290,14 +297,19 @@ export function Todo() {
                     <Btn size="sm" busy={busy === u.id} onClick={() => setEntering({ u, form: emptySupply(u) })} title="Fournisseur, référence, numéro de colis : écrits dans le carnet">
                       {u.supplier.name || u.supplier.ref ? "Compléter l'achat" : "Saisir l'achat"}
                     </Btn>
-                    {u.supplier.ref && !u.supplier.tracking ? (
-                      <Btn size="sm" busy={busy === u.id} onClick={() => mailLookup(u)} title="Cherche la référence d'achat dans la boîte mail de commande et lit le numéro de colis">
-                        Chercher le suivi dans les mails
+                    {u.supplier.ref && (!u.supplier.tracking || u.issue.kind === "LATE" || u.issue.kind === "OLD") ? (
+                      <Btn size="sm" busy={busy === u.id} onClick={() => mailLookup(u)} title="Lit les mails du fournisseur sur cet achat : numéro de colis, et « livrée » quand il le dit">
+                        {u.supplier.tracking ? "Vérifier dans les mails" : "Chercher le suivi dans les mails"}
                       </Btn>
                     ) : null}
                     {u.task?.actions.includes("hold") ? (
                       <Btn size="sm" variant="ghost" busy={busy === u.id} onClick={() => setHolding({ u, reason: "" })}>
                         Mettre en attente
+                      </Btn>
+                    ) : null}
+                    {galaxus(u) ? (
+                      <Btn size="sm" variant="ghost" busy={busy === u.id} onClick={() => setClosing({ u, reason: "" })} title="Tu l'as annulée dans le portail fournisseur Galaxus : la position se ferme chez nous, la paire sort du carnet, l'acheteur la laisse">
+                        Annulée sur le portail Galaxus
                       </Btn>
                     ) : null}
                   </div>
@@ -333,6 +345,29 @@ export function Todo() {
           <p className="mb-3 text-sm text-slate-700 dark:text-slate-300">{head(holding.u)} : l'acheteur automatique laisse cette ligne jusqu'à ce qu'on la relance.</p>
           <Field label="Pourquoi (facultatif)">
             <input className={inputCls} value={holding.reason} onChange={(e) => setHolding({ ...holding, reason: e.target.value })} placeholder="Client contacté, attente de réponse…" />
+          </Field>
+        </Modal>
+      ) : null}
+
+      {closing ? (
+        <Modal
+          open
+          title="Annulée sur le portail Galaxus"
+          onClose={() => setClosing(null)}
+          footer={
+            <>
+              <Btn onClick={() => setClosing(null)}>Annuler</Btn>
+              <Btn variant="primary" busy={busy === closing.u.id} onClick={() => void closeLine()}>
+                Fermer la position chez nous
+              </Btn>
+            </>
+          }
+        >
+          <p className="mb-3 text-sm text-slate-700 dark:text-slate-300">
+            {head(closing.u)} : à faire seulement après l'annulation dans le portail fournisseur Galaxus. Chez nous la position se ferme, ses paires encore ouvertes sortent du carnet et l'acheteur automatique ne la tente plus. Rien n'est envoyé à Galaxus.
+          </p>
+          <Field label="Pourquoi (facultatif)">
+            <input className={inputCls} value={closing.reason} onChange={(e) => setClosing({ ...closing, reason: e.target.value })} placeholder="Trop en retard, annulée par le fournisseur…" />
           </Field>
         </Modal>
       ) : null}

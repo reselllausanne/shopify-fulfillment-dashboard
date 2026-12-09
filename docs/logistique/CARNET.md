@@ -116,13 +116,27 @@ Gestes : **Relancer l'achat**, **Mettre en attente**, **Accepter un prix** (les 
 propositions, une recherche par heure et par article, rien n'est acheté) ; **Saisir l'achat** (fournisseur,
 référence, numéro de colis, date promise, note → `POST /api/orderbook/supply` : la paire passe `BOUGHT` ou
 `IN_TRANSIT`, source `OPERATOR`, et l'acheteur automatique est mis en attente sur la ligne) ; **Chercher le suivi
-dans les mails** (`POST /api/orderbook/mail-tracking` : la référence d'achat est cherchée dans la boîte mail de
-commande, le numéro de colis du transporteur lu à côté, une date de livraison estimée posée ; source `MAIL`).
+dans les mails** / **Vérifier dans les mails** (`POST /api/orderbook/mail-tracking` : la référence d'achat est
+cherchée dans la boîte mail de commande ; le numéro de colis du transporteur est lu à côté et une date de livraison
+estimée posée ; le dernier mot du fournisseur est lu aussi, « livrée » fait passer la paire `ARRIVED` avec la note
+« à chercher au dépôt, pas scannée » ; source `MAIL`) ; **Annulée sur le portail Galaxus** (paires Galaxus :
+`POST /api/orderbook/close-line`, à faire après l'annulation dans le portail fournisseur, voir plus bas).
 
 Règle : un achat saisi par une personne ou trouvé dans les mails (`supplySource`) n'est pas effacé par un canal qui
 n'en sait rien ; dès que le canal connaît un achat à lui, ses faits reprennent la main (l'historique garde les deux).
-Option : `ORDERBOOK_MAIL_TRACKING=1` sur le worker fait chercher tout seul, toutes les 30 minutes, les achats saisis
-sans numéro de colis (`lib/orderbook/mailTracking.ts`).
+Un état posé par un scan, une personne ou la boîte mail n'est jamais ramené en arrière par le canal (`decideState`) :
+la copie Galaxus d'un achat StockX n'est rafraîchie que quand quelqu'un ouvre la commande, elle lit « en transit »
+des semaines après la livraison.
+Option : `ORDERBOOK_MAIL_TRACKING=1` sur le worker fait lire la boîte tout seul, toutes les 30 minutes, 20 paires par
+passe : achats sans numéro de colis depuis 2 jours, et paires en retard (date promise dépassée), express et plus
+anciennes d'abord (`lib/orderbook/mailTracking.ts`).
+
+Pourquoi « Annulée sur le portail Galaxus » : Galaxus n'envoie aucune demande d'annulation par EDI (0 `CANCEL_REQUEST`
+reçu à ce jour) ; quand Théo annule une position dans le portail fournisseur, rien ne nous l'apprend. Le geste pose
+`GalaxusOrderLine.closedAt`/`closedReason`, passe les paires encore ouvertes de la ligne en `CANCELLED` (source
+`OPERATOR`), et quand toute la commande est fermée sans rien d'expédié, `GalaxusOrder.cancelledAt`. L'acheteur
+automatique, la console ops et le carnet ignorent une ligne fermée. Rien n'est envoyé à Galaxus. Le même champ est
+posé en masse par `scripts/galaxus-reconcile-positions.ts --close-lines` à partir des exports du portail.
 
 ## Routes
 
@@ -135,7 +149,8 @@ sans numéro de colis (`lib/orderbook/mailTracking.ts`).
 | `GET /api/orderbook/todo` | ce qu'il y a à traiter aujourd'hui, avec le mot de l'acheteur automatique et son état |
 | `POST /api/orderbook/supply` | une personne note un achat fait ailleurs (`channel`, `lineRef`, `unitIndex?`, `supplierName`, `supplierRef`, `tracking`, `eta`, `purchasedAt`, `note`, `hold?` {lineKey, channel, orderRef} pour l'acheteur) |
 | `GET /api/orderbook/where-to-buy?gtin=&q=` | les boutiques qui vendent l'article (Google Shopping par SerpAPI), prix croissants, une recherche par heure |
-| `POST /api/orderbook/mail-tracking` | `unitId` : cherche le numéro de colis de l'achat dans la boîte mail de commande et l'écrit |
+| `POST /api/orderbook/mail-tracking` | `unitId` : lit les mails du fournisseur sur l'achat (numéro de colis, « livrée » → `ARRIVED`, « annulée » en mot) et l'écrit |
+| `POST /api/orderbook/close-line` | `unitId`, `reason?` : une position Galaxus annulée par une personne dans le portail fournisseur est fermée chez nous (ligne `closedAt`, paires ouvertes `CANCELLED`, commande annulée si plus rien d'ouvert ni d'expédié) ; rien n'est envoyé à Galaxus |
 
 ## Lien avec le module entrepôt
 

@@ -263,6 +263,8 @@ export type SupplyInput = {
   tracking?: string | null;
   eta?: Date | null;
   purchasedAt?: Date | null;
+  /** The supplier said "delivered" (its mail): the pair has arrived, the unit moves to ARRIVED. */
+  deliveredAt?: Date | null;
   note?: string | null;
 };
 
@@ -287,10 +289,11 @@ export async function setUnitSupply(db: BookDb, input: SupplyInput, now: Date = 
   }
   if (prior.supplyCancelledAt) data.supplyCancelledAt = null;
   const tracking = input.tracking === undefined ? prior.tracking : input.tracking;
-  const wanted: UnitState = tracking ? "IN_TRANSIT" : "BOUGHT";
+  // A delivery seen (the supplier's "delivered" mail): the pair is here, whatever the parcel number says.
+  const wanted: UnitState = input.deliveredAt ? "ARRIVED" : tracking ? "IN_TRANSIT" : "BOUGHT";
   const state = prior.state as UnitState;
-  const moves = (state === "ORDERED" || state === "BOUGHT") && STATE_RANK[wanted] > STATE_RANK[state];
-  const defaultNote = input.source === "OPERATOR" ? "Achat saisi à la main." : "Suivi trouvé dans la boîte mail de commande.";
+  const moves = (state === "ORDERED" || state === "BOUGHT" || state === "IN_TRANSIT") && STATE_RANK[wanted] > STATE_RANK[state];
+  const defaultNote = input.source === "OPERATOR" ? "Achat saisi à la main." : input.deliveredAt ? "Livraison vue dans la boîte mail de commande." : "Suivi trouvé dans la boîte mail de commande.";
   if (moves) {
     data.state = wanted;
     data.stateAt = now;

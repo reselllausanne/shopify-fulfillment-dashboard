@@ -40,6 +40,14 @@ describe("whether a channel reading moves a unit", () => {
     expect(decideState(scan("PICKED"), "CONFIRMED")).toMatchObject({ state: "CONFIRMED", changed: true });
     expect(decideState(scan("PICKED"), "CANCELLED")).toMatchObject({ state: "CANCELLED", changed: true });
   });
+  it("keeps an arrival the supplier's mail said, while the channel still reads the parcel as in transit", () => {
+    const mail = by("SYSTEM");
+    expect(decideState(mail("ARRIVED"), "IN_TRANSIT").changed).toBe(false);
+    expect(decideState(mail("ARRIVED"), "BOUGHT").changed).toBe(false);
+    expect(decideState(mail("IN_TRANSIT"), "BOUGHT").changed).toBe(false);
+    expect(decideState(mail("ARRIVED"), "LABELLED")).toMatchObject({ state: "LABELLED", changed: true });
+    expect(decideState(mail("ARRIVED"), "CANCELLED")).toMatchObject({ state: "CANCELLED", changed: true });
+  });
   it("keeps a confirmed shipment: a late cancellation is a return, written as a note", () => {
     const d = decideState(channel("CONFIRMED"), "CANCELLED");
     expect(d.changed).toBe(false);

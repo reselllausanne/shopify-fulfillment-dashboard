@@ -4,9 +4,12 @@ import { prisma } from "@/app/lib/prisma";
 import { bookTablesExist, setUnitSupply, type BookDb, type BookUnit } from "./book";
 
 /**
- * The order mailbox (the address used at checkout everywhere) receives the suppliers' shipping mails. For a
- * purchase a person entered with its order number, this looks for that number in the mails and reads the
- * carrier's parcel number next to it; the pair becomes "in transit" with an estimated delivery.
+ * The order mailbox (the address used at checkout everywhere) receives the suppliers' mails about each purchase.
+ * For a purchase known by its order number, this reads the mails that name it and learns two things:
+ *   - the carrier's parcel number next to it (the pair becomes "in transit" with an estimated delivery);
+ *   - the supplier's own word on the parcel: "delivered" moves the pair to ARRIVED, whatever the channel's
+ *     last reading says (the Galaxus/Shopify copies of a StockX purchase are only refreshed when someone opens
+ *     the order, so a pair delivered weeks ago can still read "in transit, late").
  *
  *   STOCKX_OTP_IMAP_USER / STOCKX_OTP_IMAP_PASSWORD   the mailbox (same as the StockX code reader)
  *   ORDERBOOK_MAIL_TRACKING=1                         also look by itself, every ORDERBOOK_MAIL_TRACKING_INTERVAL_MS
@@ -15,7 +18,9 @@ import { bookTablesExist, setUnitSupply, type BookDb, type BookUnit } from "./bo
 
 export type TrackingGuess = { tracking: string; carrier: string; days: number };
 export type MailHit = TrackingGuess & { subject: string | null; from: string | null; at: Date | null; /** Other numbers the same mail names, for a person to judge. */ others: TrackingGuess[] };
-export type MailSearch = { hit: MailHit | null; searched: number; error: string | null };
+export type MailStatusKind = "DELIVERED" | "SHIPPED" | "CANCELLED";
+export type MailStatus = { kind: MailStatusKind; subject: string | null; from: string | null; at: Date | null };
+export type MailSearch = { hit: MailHit | null; status: MailStatus | null; searched: number; error: string | null };
 
 /** Carrier formats; those too plain to stand alone need the carrier named in the mail. `days`: usual delivery time. */
 const CARRIERS: Array<{ carrier: string; re: RegExp; needs?: RegExp; days: number }> = [
@@ -44,7 +49,7 @@ const HOSTS: Array<{ re: RegExp; carrier: string; days: number }> = [
 
 /** Pure: the parcel numbers a text names, best guess first. `skip`: codes that are not parcels (order number, barcode). */
 export function extractTracking(text: string, skip: string[] = []): TrackingGuess[] {
-  const clean = text.replace(/ /g, " ");
+  const clean = text.replace(/ /g, " ");
   const plain = clean.replace(/[\s.-]/g, "");
   const banned = new Set(skip.map((s) => s.replace(/[\s.-]/g, "").toUpperCase()).filter(Boolean));
   const out: TrackingGuess[] = [];
@@ -70,20 +75,56 @@ export function extractTracking(text: string, skip: string[] = []): TrackingGues
   return out;
 }
 
+/**
+ * What the suppliers write when a parcel is delivered, sent, or the order is cancelled (FR, EN, DE). StockX, for
+ * one: "🎉 Commande en livraison Xpress livrée : …", "🎉 Les articles commandés auprès de … sont arrivés !",
+ * "✅ Vérifié et expédié : …", "👍 Commande confirmée : …" (which says nothing about the parcel).
+ * "livraison" alone is the service, not the event: only "livrée" is a delivery.
+ */
+// `\b` knows no accents (é is not a word character to a regex): a word ending in é is closed with (?![a-zà-ÿ]) instead.
+const DELIVERED = /(?:\blivr[ée]e?s?(?![a-zà-ÿ])|\b(?:est|sont|vient d[’']être|viennent d[’']être) arriv[ée]e?s?(?![a-zà-ÿ])|\bdelivered\b|\b(?:has|have) arrived\b|\b(?:zugestellt|ausgeliefert|angekommen|geliefert)\b|\bcolis (?:remis|d[ée]pos[ée]e?s?)(?![a-zà-ÿ]))/i;
+const SHIPPED = /(?:\bexp[ée]di[ée]e?s?(?![a-zà-ÿ])|\ben route\b|\ben chemin\b|\bshipped\b|\bon its way\b|\bis on the way\b|\b(?:versandt|verschickt|versendet|unterwegs)\b|\bversandbest[äa]tigung\b|\bshipping confirmation\b|\bconfirmation d[’']exp[ée]dition(?![a-zà-ÿ]))/i;
+/** In a subject, one word is enough; in a body it must be said of the order (a footer talks of refunds in general). */
+const CANCELLED_SUBJECT = /(?:\bannul[ée]e?s?(?![a-zà-ÿ])|\bannulation\b|\bcancell?ed\b|\bcancellation\b|\bstorniert\b|\bstornierung\b)/i;
+const CANCELLED_BODY = /(?:(?:commande|order|bestellung|achat|purchase)[^.!?]{0,60}(?:annul[ée]e?s?|cancell?ed|storniert)(?![a-zà-ÿ])|(?:a [ée]t[ée] annul[ée]e?s?|has been cancell?ed|was cancell?ed|wurde storniert)(?![a-zà-ÿ]))/i;
+
+/**
+ * Pure: the supplier's word on the parcel, read in the subject first (the clearest), then in the start of the
+ * body. "Delivered" wins over "shipped" when both appear (the body of a delivery mail recalls the shipping).
+ */
+export function readMailStatus(subject: string | null | undefined, text: string | null | undefined): MailStatusKind | null {
+  const head = String(subject ?? "").replace(/\s+/g, " ").trim();
+  const body = String(text ?? "").replace(/\s+/g, " ").slice(0, 600);
+  if (head) {
+    if (DELIVERED.test(head)) return "DELIVERED";
+    if (CANCELLED_SUBJECT.test(head)) return "CANCELLED";
+    if (SHIPPED.test(head)) return "SHIPPED";
+  }
+  if (body) {
+    if (DELIVERED.test(body)) return "DELIVERED";
+    if (SHIPPED.test(body)) return "SHIPPED";
+    if (CANCELLED_BODY.test(body)) return "CANCELLED";
+  }
+  return null;
+}
+
 export function mailboxConfigured(): boolean {
   return Boolean(String(process.env.STOCKX_OTP_IMAP_USER ?? "").trim() && String(process.env.STOCKX_OTP_IMAP_PASSWORD ?? "").trim());
 }
 
 async function withMailbox<T>(fn: (client: ImapFlow) => Promise<T>): Promise<T> {
   const client = new ImapFlow({
-    host: String(process.env.STOCKX_OTP_IMAP_HOST ?? "imap.gmail.com"),
+    host: String(process.env.STOCKX_OTP_IMAP_HOST ?? "").trim() || "imap.gmail.com",
     port: 993,
     secure: true,
     auth: { user: String(process.env.STOCKX_OTP_IMAP_USER ?? "").trim(), pass: String(process.env.STOCKX_OTP_IMAP_PASSWORD ?? "").replace(/\s+/g, "") },
     logger: false,
   });
   await client.connect();
-  const lock = await client.getMailboxLock("INBOX");
+  // The suppliers' mails are filed under labels and leave the inbox: read the folder that holds everything.
+  const boxes = await client.list().catch(() => []);
+  const everything = boxes.find((b) => b.specialUse === "\\All")?.path ?? "INBOX";
+  const lock = await client.getMailboxLock(everything);
   try {
     return await fn(client);
   } finally {
@@ -97,74 +138,138 @@ const addr = (list: unknown): string | null => {
   return first?.address ?? first?.name ?? null;
 };
 
-/** The mails that name this purchase, newest first, read for a parcel number. */
-async function searchClient(client: ImapFlow, opts: { supplierRef: string; since: Date; skip?: string[]; limit?: number }): Promise<MailSearch> {
+/** Our own mails (the daily recap, a reply we sent) name purchases too: they are not the supplier's word. */
+function ownMail(from: string | null, subject: string | null): boolean {
+  if (/^\s*(?:re:\s*)?\[resell\b/i.test(subject ?? "")) return true;
+  const f = (from ?? "").toLowerCase();
+  const user = String(process.env.STOCKX_OTP_IMAP_USER ?? "").trim().toLowerCase();
+  if (user && f === user) return true;
+  const own = String(process.env.ORDERBOOK_MAIL_OWN_DOMAINS ?? "resell-lausanne.ch")
+    .split(",")
+    .map((d) => d.trim().toLowerCase())
+    .filter(Boolean);
+  return own.some((d) => f.endsWith(`@${d}`));
+}
+
+/**
+ * The mails that name this purchase, newest first: the first parcel number found, and the newest word on the
+ * parcel (delivered / shipped / cancelled). Stops as soon as both are known.
+ */
+async function searchClient(client: ImapFlow, opts: { supplierRef: string; since: Date; skip?: string[]; limit?: number; wantTracking?: boolean }): Promise<MailSearch> {
   const ref = opts.supplierRef.trim();
-  if (ref.length < 4) return { hit: null, searched: 0, error: "Référence d'achat trop courte pour chercher." };
+  if (ref.length < 4) return { hit: null, status: null, searched: 0, error: "Référence d'achat trop courte pour chercher." };
   const found = await client.search({ since: opts.since, text: ref }, { uid: true });
   const uids = (Array.isArray(found) ? found : []).slice(-(opts.limit ?? 15)).reverse();
   let searched = 0;
+  let hit: MailHit | null = null;
+  let status: MailStatus | null = null;
+  const wantTracking = opts.wantTracking !== false;
   for (const uid of uids) {
+    if ((hit || !wantTracking) && status) break;
     const message = await client.fetchOne(String(uid), { uid: true, envelope: true, source: true }, { uid: true });
     if (!message || !message.source) continue;
+    const from = addr(message.envelope?.from);
+    if (ownMail(from, message.envelope?.subject ?? null)) continue;
     searched += 1;
     const parsed = await simpleParser(message.source);
     const html = typeof parsed.html === "string" ? parsed.html.replace(/<[^>]+>/g, " ") : "";
+    const text = parsed.text ?? html;
     const content = `${parsed.subject ?? ""}\n${parsed.text ?? ""}\n${html}`;
     if (!content.toLowerCase().includes(ref.toLowerCase())) continue;
-    const guesses = extractTracking(content, [ref, ...(opts.skip ?? [])]);
-    if (!guesses.length) continue;
     const at = message.envelope?.date ? new Date(message.envelope.date) : null;
-    return { hit: { ...guesses[0], others: guesses.slice(1, 4), subject: parsed.subject ?? null, from: addr(message.envelope?.from), at }, searched, error: null };
+    if (!status) {
+      const kind = readMailStatus(parsed.subject, text);
+      if (kind) status = { kind, subject: parsed.subject ?? null, from, at };
+    }
+    if (!hit && wantTracking) {
+      const guesses = extractTracking(content, [ref, ...(opts.skip ?? [])]);
+      if (guesses.length) hit = { ...guesses[0], others: guesses.slice(1, 4), subject: parsed.subject ?? null, from, at };
+    }
   }
-  return { hit: null, searched, error: null };
+  return { hit, status, searched, error: null };
 }
 
-export async function findTrackingInMail(opts: { supplierRef: string; since: Date; skip?: string[] }): Promise<MailSearch> {
-  if (!mailboxConfigured()) return { hit: null, searched: 0, error: "Boîte mail de commande non configurée sur ce serveur." };
+export async function findTrackingInMail(opts: { supplierRef: string; since: Date; skip?: string[]; wantTracking?: boolean }): Promise<MailSearch> {
+  if (!mailboxConfigured()) return { hit: null, status: null, searched: 0, error: "Boîte mail de commande non configurée sur ce serveur." };
   try {
     return await withMailbox((client) => searchClient(client, opts));
   } catch (err) {
-    return { hit: null, searched: 0, error: err instanceof Error ? err.message : String(err) };
+    return { hit: null, status: null, searched: 0, error: err instanceof Error ? err.message : String(err) };
   }
 }
 
 const DAY = 86_400_000;
 const sinceFor = (u: Pick<BookUnit, "purchasedAt" | "orderedAt">, now: Date) => new Date(Math.max((u.purchasedAt ?? u.orderedAt).getTime() - 2 * DAY, now.getTime() - 60 * DAY));
+const frDate = (d: Date) => d.toLocaleDateString("fr-CH", { timeZone: "Europe/Zurich" });
+const who = (m: { from: string | null; subject: string | null }) => `${m.from ? ` (${m.from})` : ""}${m.subject ? ` : « ${m.subject.slice(0, 80)} »` : ""}`;
 
-/** Writes what a hit says into the book: the parcel number, and a delivery estimate when none was promised. */
-async function learn(db: BookDb, u: BookUnit, hit: MailHit, actor: string | null, now: Date): Promise<BookUnit> {
-  const base = hit.at ?? now;
-  return setUnitSupply(db, {
-    unitId: u.id,
-    source: "MAIL",
-    actor,
-    tracking: hit.tracking,
-    ...(u.eta ? {} : { eta: new Date(base.getTime() + hit.days * DAY) }),
-    note: `Suivi ${hit.carrier} trouvé dans la boîte mail de commande${hit.from ? ` (${hit.from})` : ""}${hit.subject ? ` : « ${hit.subject.slice(0, 80)} »` : ""}.${hit.others.length ? ` Autres numéros vus dans ce mail : ${hit.others.map((o) => `${o.tracking} (${o.carrier})`).join(", ")}.` : ""}`,
-  }, now);
+/**
+ * Writes what the mails say into the book: the parcel number (and a delivery estimate when none was promised),
+ * and the arrival when the supplier said "delivered". Returns what changed, in words.
+ */
+async function learn(db: BookDb, u: BookUnit, r: MailSearch, actor: string | null, now: Date): Promise<{ unit: BookUnit; said: string[] }> {
+  const said: string[] = [];
+  let unit = u;
+  const newTracking = r.hit && !u.tracking ? r.hit : null;
+  const delivered = r.status?.kind === "DELIVERED" && u.state !== "ARRIVED" && ["ORDERED", "BOUGHT", "IN_TRANSIT"].includes(u.state) ? r.status : null;
+  if (!newTracking && !delivered) return { unit, said };
+  const base = newTracking?.at ?? now;
+  const notes: string[] = [];
+  if (newTracking) {
+    notes.push(`Suivi ${newTracking.carrier} trouvé dans la boîte mail de commande${who(newTracking)}.${newTracking.others.length ? ` Autres numéros vus dans ce mail : ${newTracking.others.map((o) => `${o.tracking} (${o.carrier})`).join(", ")}.` : ""}`);
+    said.push(`colis ${newTracking.carrier} ${newTracking.tracking}`);
+  }
+  if (delivered) {
+    notes.push(`Livrée selon le mail du fournisseur${delivered.at ? ` du ${frDate(delivered.at)}` : ""}${who(delivered)}. À chercher au dépôt : elle n'a pas été scannée.`);
+    said.push(`livrée${delivered.at ? ` le ${frDate(delivered.at)}` : ""} selon le fournisseur, pas scannée chez nous`);
+  }
+  unit = await setUnitSupply(
+    db,
+    {
+      unitId: u.id,
+      source: "MAIL",
+      actor,
+      ...(newTracking ? { tracking: newTracking.tracking, ...(u.eta ? {} : { eta: new Date(base.getTime() + newTracking.days * DAY) }) } : {}),
+      ...(delivered ? { deliveredAt: delivered.at ?? now } : {}),
+      note: notes.join(" "),
+    },
+    now
+  );
+  return { unit, said };
 }
 
-export type MailLookupResult = { ok: boolean; message: string; hit: MailHit | null; unit?: BookUnit };
+export type MailLookupResult = { ok: boolean; message: string; hit: MailHit | null; status: MailStatus | null; unit?: BookUnit };
 
-/** One pair, on a person's request: finds the parcel number of its purchase in the mails and writes it. */
+/** One pair, on a person's request: reads the mails about its purchase and writes what they say. */
 export async function lookupUnitTracking(db: BookDb, unitId: string, actor: string | null, now: Date = new Date()): Promise<MailLookupResult> {
   const u = await db.orderBookUnit.findUniqueOrThrow({ where: { id: unitId } });
-  if (!u.supplierRef) return { ok: false, message: "Pas de référence d'achat sur cette paire : rien à chercher dans les mails.", hit: null };
-  if (u.tracking) return { ok: false, message: `Cette paire a déjà un numéro de colis (${u.tracking}).`, hit: null };
-  const r = await findTrackingInMail({ supplierRef: u.supplierRef, since: sinceFor(u, now), skip: [u.gtin ?? "", u.orderRef, u.channelOrderId ?? ""] });
-  if (r.error) return { ok: false, message: r.error, hit: null };
-  if (!r.hit) return { ok: false, message: r.searched ? `${r.searched} mail(s) parlent de cet achat, aucun ne donne de numéro de colis.` : "Aucun mail ne parle de cet achat pour le moment.", hit: null };
-  const unit = await learn(db, u, r.hit, actor, now);
-  return { ok: true, message: `Colis ${r.hit.carrier} ${r.hit.tracking} trouvé dans les mails${unit.eta ? `, livraison estimée le ${unit.eta.toLocaleDateString("fr-CH", { timeZone: "Europe/Zurich" })}` : ""}.`, hit: r.hit, unit };
+  if (!u.supplierRef) return { ok: false, message: "Pas de référence d'achat sur cette paire : rien à chercher dans les mails.", hit: null, status: null };
+  const r = await findTrackingInMail({ supplierRef: u.supplierRef, since: sinceFor(u, now), skip: [u.gtin ?? "", u.orderRef, u.channelOrderId ?? ""], wantTracking: !u.tracking });
+  if (r.error) return { ok: false, message: r.error, hit: null, status: null };
+  const { unit, said } = await learn(db, u, r, actor, now);
+  if (said.length) return { ok: true, message: `Mails lus : ${said.join(" ; ")}${unit.eta && !u.eta ? `, livraison estimée le ${frDate(unit.eta)}` : ""}.`, hit: r.hit, status: r.status, unit };
+  if (!r.searched) return { ok: false, message: "Aucun mail ne parle de cet achat pour le moment.", hit: null, status: null };
+  const word = r.status ? ` Dernier mot du fournisseur : ${r.status.kind === "DELIVERED" ? "livrée" : r.status.kind === "SHIPPED" ? "expédiée" : "annulée"}${r.status.at ? ` (${frDate(r.status.at)})` : ""}.` : "";
+  return { ok: false, message: `${r.searched} mail(s) parlent de cet achat, rien de neuf à noter.${word}`, hit: r.hit, status: r.status };
 }
 
-/** Every purchase entered by hand that still has no parcel number, looked up in one mailbox session. */
+/**
+ * By itself: the purchases that still miss a parcel number (bought, 2 days or more), and those whose promised
+ * delivery is past (late): one mailbox session, a few at a time, express and oldest first.
+ */
 export async function sweepMailTracking(db: BookDb, now: Date = new Date(), limit = 20): Promise<{ looked: number; found: number; error: string | null }> {
   if (!mailboxConfigured()) return { looked: 0, found: 0, error: "mailbox not configured" };
+  const recent = { gte: new Date(now.getTime() - 60 * DAY) };
   const candidates = await db.orderBookUnit.findMany({
-    where: { state: "BOUGHT", tracking: null, supplierRef: { not: null }, supplySource: { in: ["OPERATOR", "MAIL"] }, orderedAt: { gte: new Date(now.getTime() - 60 * DAY) } },
-    orderBy: [{ express: "desc" }, { purchasedAt: "asc" }],
+    where: {
+      supplierRef: { not: null },
+      orderedAt: recent,
+      OR: [
+        { state: "BOUGHT", tracking: null, purchasedAt: { lte: new Date(now.getTime() - 2 * DAY) } },
+        { state: { in: ["BOUGHT", "IN_TRANSIT"] }, eta: { lt: new Date(now.getTime() - DAY) } },
+      ],
+    },
+    orderBy: [{ express: "desc" }, { orderedAt: "asc" }],
     take: limit,
   });
   if (!candidates.length) return { looked: 0, found: 0, error: null };
@@ -172,11 +277,9 @@ export async function sweepMailTracking(db: BookDb, now: Date = new Date(), limi
   try {
     await withMailbox(async (client) => {
       for (const u of candidates) {
-        const r = await searchClient(client, { supplierRef: u.supplierRef!, since: sinceFor(u, now), skip: [u.gtin ?? "", u.orderRef, u.channelOrderId ?? ""] });
-        if (r.hit) {
-          await learn(db, u, r.hit, null, now);
-          found += 1;
-        }
+        const r = await searchClient(client, { supplierRef: u.supplierRef!, since: sinceFor(u, now), skip: [u.gtin ?? "", u.orderRef, u.channelOrderId ?? ""], wantTracking: !u.tracking });
+        const { said } = await learn(db, u, r, null, now);
+        if (said.length) found += 1;
       }
     });
     return { looked: candidates.length, found, error: null };
@@ -187,7 +290,7 @@ export async function sweepMailTracking(db: BookDb, now: Date = new Date(), limi
 
 export function startMailTrackingLoop(): void {
   if (process.env.ORDERBOOK_MAIL_TRACKING !== "1") {
-    console.info("[orderbook-mail] off (set ORDERBOOK_MAIL_TRACKING=1 to look for parcel numbers in the order mailbox)");
+    console.info("[orderbook-mail] off (set ORDERBOOK_MAIL_TRACKING=1 to read the order mailbox for parcel numbers and deliveries)");
     return;
   }
   if (!mailboxConfigured()) {
