@@ -223,6 +223,14 @@ propose ; la page Commandes devient ce qu'il y a à traiter chaque jour.
   [CARNET.md](CARNET.md)) ; vérifié sur la copie des données réelles : 641 paires à traiter, 454 avec le mot de
   l'acheteur, saisie d'un achat écrite dans le carnet et acheteur mis en attente. La recherche de boutiques demande
   la clé SerpAPI du serveur ; la lecture des mails, la boîte de commande (variables déjà présentes en production).
+  **Ajout du 10 décembre (demande de Théo)** : plutôt que les mails, relire l'historique d'achats du compte StockX
+  (le compte de l'acheteur, déjà connecté) : livré, expédié avec numéro de colis et date promise, annulé, écrits
+  sur les paires achetées et dans les tables de rapprochement. **Fait sur la branche** (`lib/orderbook/stockxSync.ts`,
+  voir [CARNET.md](CARNET.md)) ; pas encore essayé avec un vrai jeton (seul le VPS en a un valide).
+- **Postes et imprimantes** (demande du 10 décembre au soir, nouvel ordinateur) : l'appairage d'un poste vaut pour
+  un navigateur (ordinateur + adresse), pas pour la connexion ; appairer, créer ou supprimer un poste demande le
+  mot de passe administration. La page le dit désormais (bandeau pour la connexion logistique, « appairé à un
+  autre navigateur »). Voir [CARNET.md](CARNET.md) « Postes et imprimantes ».
 - **Remise à niveau Galaxus** (demande du 9 au soir, exports du portail) : Galaxus n'annonce jamais ses annulations,
   notre copie gardait 3114 commandes ouvertes là où Galaxus en a 348. Script de rapprochement
   (`scripts/galaxus-reconcile-positions.ts`, voir [CARNET.md](CARNET.md)) ; colonne `GalaxusOrderLine.closedAt`

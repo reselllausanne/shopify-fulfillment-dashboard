@@ -48,6 +48,14 @@ Shopify au plus toutes les 5 min (budget API). L'écran relit lui-même si le ca
 
 Un canal illisible laisse ses paires exactement en l'état et est nommé dans les avertissements de l'écran.
 
+Compte StockX (`lib/orderbook/stockxSync.ts`) : le worker relit l'historique d'achats du compte StockX (listes « en cours »
+et « historique », jeton de l'acheteur, lecture seule) toutes les 60 min (`ORDERBOOK_STOCKX_SYNC=1`,
+`ORDERBOOK_STOCKX_SYNC_INTERVAL_MS`, première passe 3 min après le démarrage). Pour chaque paire `supplierName STOCKX`
+en `BOUGHT`/`IN_TRANSIT` (commandée depuis moins de 90 j) : livrée → `ARRIVED` ; expédiée → `IN_TRANSIT` avec le numéro
+de colis et la date promise lus sur le détail de la commande ; annulée ou remboursée → achat annulé, retour `ORDERED`.
+Les tables de rapprochement (`GalaxusStockxMatch`, `OrderMatch`, `DecathlonStockxMatch`) reçoivent statut, AWB et date.
+Pas encore vérifié de bout en bout : il faut un jeton StockX valide (ceux de l'acheteur sur le VPS).
+
 Sans les tables (migration pas encore passée), l'écran lit les canaux en direct et le dit en rouge.
 
 ### Rapprochement avec le portail Galaxus
@@ -154,6 +162,7 @@ posé en masse par `scripts/galaxus-reconcile-positions.ts --close-lines` à par
 | `GET /api/orderbook/where-to-buy?gtin=&q=&size=` | où acheter ailleurs, avec preuve : boutiques candidates par Google (Shopping sur le nom, ses magasins derrière chaque annonce, web sur le code-barres exact, boutiques connues `BUY_ELSEWHERE_SHOPS`), chaque fiche lue (variantes Shopify, données structurées) ; `offers` = même code-barres ou même taille en stock avec le lien du panier, `unverified` = annonces Google non vérifiées ; une recherche par heure et par taille (`lib/orderbook/buyElsewhere.ts`) |
 | `POST /api/orderbook/mail-tracking` | `unitId` : lit les mails du fournisseur sur l'achat (numéro de colis, « livrée » → `ARRIVED`, « annulée » en mot) et l'écrit |
 | `POST /api/orderbook/close-line` | `unitId`, `reason?` : une position Galaxus annulée par une personne dans le portail fournisseur est fermée chez nous (ligne `closedAt`, paires ouvertes `CANCELLED`, commande annulée si plus rien d'ouvert ni d'expédié) ; rien n'est envoyé à Galaxus |
+| `POST /api/orderbook/stockx-sync` | `dryRun?` : relit le compte StockX maintenant (rôle requis) ; 503 sans jeton lisible |
 | `GET /api/sav/tasks?status=open|all&order=` | les tâches du SAV (`?count=1` : le nombre en attente) ; voir « Retours : la tâche du SAV » |
 | `POST /api/sav/tasks/{id}` | `action` done / dismiss / reopen, `decision` (obligatoire pour done) : la personne du SAV écrit sa décision |
 
@@ -184,6 +193,13 @@ expédier et le registre ; `lib/warehouseOrders/source.ts` lui dit quelles ligne
 parties (`HANDED_OVER`, `CONFIRMED`, `DELIVERED`) ou annulées → expédiée ; une étiquette seule n'est pas un départ.
 Dans l'autre sens, le retour scanné à l'entrepôt ouvre la tâche du SAV (section précédente) ; il n'écrit pas encore
 `RETURNED` dans le carnet (lot 6).
+
+## Postes et imprimantes (appairage)
+
+- Un poste = un navigateur appairé, sur un ordinateur et une adresse (`host:port`). Le secret d'appairage vit dans le `localStorage` de ce navigateur ; le serveur n'en garde que le hachage (`WarehouseStation.tokenHash`). Il ne suit ni la connexion (mot de passe), ni un autre ordinateur, ni un autre port du même serveur.
+- Appairer, créer, supprimer un poste : connexion **administration** seulement. Avec le mot de passe logistique la page montre les postes sans boutons (un bandeau le dit et renvoie vers la connexion).
+- Deux apps sur le même hôte (ex. `:3113` et `:3210`) partagent le cookie `auth_token` (un cookie ignore le port) : elles doivent signer avec le **même `JWT_SECRET`** (c'est le cas de `scripts/warehouse/live-server.sh` et du script de l'app partagée), sinon se connecter sur l'une déconnecte l'autre. Un vieux cookie d'une autre app locale est refusé une fois : se reconnecter suffit.
+- Imprimante : `CUPS_LOCAL` = file CUPS du Mac qui fait tourner le serveur (USB sur ce Mac, ou imprimante partagée par un autre ordinateur et ajoutée ici) ; `QZ_TRAY` = imprimante vue par l'ordinateur du poste (QZ Tray installé là, sans certificat il demande une autorisation à mémoriser).
 
 ## Reste (lots suivants)
 

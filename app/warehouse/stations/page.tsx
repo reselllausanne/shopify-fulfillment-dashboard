@@ -607,8 +607,27 @@ export default function StationsPage() {
         </Notice>
       ) : null}
 
+      {!isAdmin ? (
+        <Notice tone="amber">
+          L'appairage tient au navigateur (cet ordinateur, cette adresse), pas à la connexion. Appairer ce navigateur, créer ou supprimer un poste demande la
+          connexion administration :{" "}
+          <a className="font-semibold underline" href="/login?callbackUrl=%2Fwarehouse%2Fstations">
+            se reconnecter avec le mot de passe administration
+          </a>
+          .
+        </Notice>
+      ) : null}
+
       {/* Stations */}
-      <Card title="Postes" subtitle={localStationId ? undefined : "Ce navigateur n'est appairé à aucun poste."} flush>
+      <Card
+        title="Postes"
+        subtitle={
+          localStationId
+            ? undefined
+            : "Ce navigateur n'est appairé à aucun poste : appairer ce navigateur sur un poste ci-dessous, ou en créer un. Un appairage vaut pour un navigateur et une adresse (port) ; il ne suit ni la connexion, ni un autre ordinateur."
+        }
+        flush
+      >
         {stations.length === 0 ? (
           <EmptyState title="Aucun poste sur ce site" />
         ) : (
@@ -623,7 +642,9 @@ export default function StationsPage() {
                         <span className="font-mono text-base font-semibold text-slate-900 dark:text-slate-100">{st.code}</span>
                         <span className="text-sm text-slate-700 dark:text-slate-200">{st.name}</span>
                         <Chip tone={st.status === "ACTIVE" ? "green" : "slate"}>{st.status === "ACTIVE" ? "Actif" : "Désactivé"}</Chip>
-                        <Chip tone={st.paired ? "green" : "amber"}>{st.paired ? "Appairé" : "Non appairé"}</Chip>
+                        <Chip tone={st.paired ? (mine ? "green" : "slate") : "amber"}>
+                          {st.paired ? (mine ? "Appairé" : "Appairé à un autre navigateur") : "Non appairé"}
+                        </Chip>
                         {mine ? <Chip tone="blue">Ce navigateur</Chip> : null}
                       </div>
                       <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
