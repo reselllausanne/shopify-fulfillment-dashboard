@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { prisma } from "@/app/lib/prisma";
+import { sizeUsFromKickdb } from "@/lib/stockxAutoCheckout/kickdbSizeUs";
 import {
   nextStockxPlaywrightProxy,
   stockxBrowserProxyMode,
@@ -1589,11 +1590,13 @@ export async function previewStockxCheckout(options: {
   if (!slug) throw new Error(`No StockX slug for SKU ${shopify.sku}`);
 
   const sizeNum = shopify.sizeEU.replace(/^EU\s*/i, "").trim();
-  const sizeUS = convertEuToUs(shopify.sizeEU, {
-    title: shopify.title,
-    brand: inferBrandFromTitle(shopify.title),
-    assumeUsIfSmall: true,
-  });
+  const sizeUS =
+    convertEuToUs(shopify.sizeEU, {
+      title: shopify.title,
+      brand: inferBrandFromTitle(shopify.title),
+      slug,
+      assumeUsIfSmall: true,
+    }) ?? (await sizeUsFromKickdb(slug, shopify.sizeEU).catch(() => null));
   const productUrl = buildStockxBuyUrl(slug, sizeUS);
 
   const previewId = `preview_${Date.now().toString(36)}`;
@@ -2038,11 +2041,13 @@ export async function runStockxAutoCheckoutForOrder(options: {
     return { kind: "needs_human", reason: "slug", needsHuman: nh };
   }
 
-  const sizeUS = convertEuToUs(shopify.sizeEU, {
-    title: shopify.title,
-    brand: inferBrandFromTitle(shopify.title),
-    assumeUsIfSmall: true,
-  });
+  const sizeUS =
+    convertEuToUs(shopify.sizeEU, {
+      title: shopify.title,
+      brand: inferBrandFromTitle(shopify.title),
+      slug,
+      assumeUsIfSmall: true,
+    }) ?? (await sizeUsFromKickdb(slug, shopify.sizeEU).catch(() => null));
   const productUrl = buildStockxBuyUrl(slug, sizeUS);
 
   let ctx: BrowserContext | null = null;
