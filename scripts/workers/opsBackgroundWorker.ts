@@ -10,6 +10,7 @@ import { runStxPriceStockRefresh, runStxSync } from "@/galaxus/jobs/stxSync";
 import { claimJob, completeJob, failJob } from "@/galaxus/jobs/queue";
 import { runOpsJob } from "@/galaxus/ops/jobRunner";
 import { startStxSnapshotReconcileLoop } from "@/galaxus/ops/stxSnapshotReconcile";
+import { startInboundParcelsLoop } from "@/lib/inboundParcels/loop";
 import {
   OPS_GLD_REFRESH_JOB,
   OPS_IMAGE_SYNC_JOB,
@@ -38,6 +39,7 @@ async function run() {
 
   console.info(`[ops-background-worker] start ${workerId} poll=${pollMs}ms`);
   startStxSnapshotReconcileLoop(defaultOrigin);
+  startInboundParcelsLoop();
 
   for (;;) {
     let claimed = false;

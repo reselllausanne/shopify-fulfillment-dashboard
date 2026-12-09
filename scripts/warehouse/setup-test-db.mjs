@@ -77,7 +77,8 @@ const pending = [];
 for (const name of names) {
   // Every migration whose tables sit after the warehouse marker of schema.prisma (warehouse lots from lot 1 on,
   // SAV requests and actions): they are not in the baseline, so they must really run. Older ones are part of it.
-  if (/_(warehouse|sav)_/.test(name) && name >= "20261128040000_warehouse_lot1") {
+  // Lot migrations (lot0 indexes, order book) run too: proves their SQL on a fresh database (idempotent on the baseline).
+  if (/_(warehouse|sav|lot\d|orderbook)_/.test(name) && name >= "20261128040000_warehouse_lot1") {
     pending.push(name);
     continue;
   }

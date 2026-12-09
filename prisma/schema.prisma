@@ -246,6 +246,7 @@ model OrderMatch {
   @@index([shopifyMetafieldsSynced])
   @@index([stockxPurchaseDate])
   @@index([localStockLotId])
+  @@index([stockxAwb])
   @@schema("public")
 }
 
@@ -363,6 +364,7 @@ model GalaxusStockxMatch {
   @@index([galaxusOrderId])
   @@index([stockxOrderNumber])
   @@index([stockxVariantId])
+  @@index([stockxAwb])
   @@schema("public")
 }
 
@@ -2128,6 +2130,7 @@ model DecathlonStockxMatch {
   @@index([decathlonOrderId])
   @@index([stockxOrderNumber])
   @@index([stockxVariantId])
+  @@index([stockxAwb])
   @@schema("public")
 }
 
@@ -2153,6 +2156,7 @@ model DecathlonShipment {
   @@index([orderId])
   @@index([miraklShipmentId])
   @@index([partnerKey])
+  @@index([trackingNumber])
   @@schema("public")
 }
 
@@ -2352,6 +2356,7 @@ model Shipment {
 
   @@index([orderId])
   @@index([providerKey])
+  @@index([trackingNumber])
   @@schema("public")
 }
 

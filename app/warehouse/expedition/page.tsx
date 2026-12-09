@@ -143,12 +143,8 @@ function Rows({ rows, actions }: { rows: ShippingRow[]; actions: RowActions }) {
 
 /** Everything that has to leave, from every channel, with where each pair is. One field for every scan. */
 export default function ShippingPage() {
-  const fresh = useRef(false);
-  const board = useLoad<ShippingBoard>(() => {
-    const query = fresh.current ? { fresh: "1" } : undefined;
-    fresh.current = false;
-    return whGet("shipping/board", query);
-  }, []);
+  // The list refreshes by itself every minute; a gesture refreshes it at once.
+  const board = useLoad<ShippingBoard>(() => whGet("shipping/board"), [], { intervalMs: 60_000 });
   const input = useRef<HTMLInputElement>(null);
   const [code, setCode] = useState("");
   const [scan, setScan] = useState<ShippingScan | null>(null);
@@ -248,21 +244,7 @@ export default function ShippingPage() {
 
   return (
     <div>
-      <PageHeader
-        title="Expédition"
-        subtitle="Tout ce qui doit partir : Shopify, Galaxus, Decathlon. Une ligne par paire."
-        actions={
-          <Btn
-            onClick={() => {
-              fresh.current = true;
-              void board.reload();
-            }}
-            busy={board.loading && Boolean(board.data)}
-          >
-            Relire les commandes
-          </Btn>
-        }
-      />
+      <PageHeader title="Expédition" subtitle="Tout ce qui doit partir : Shopify, Galaxus, Decathlon. Une ligne par paire." />
 
       <form
         className="mb-4"
