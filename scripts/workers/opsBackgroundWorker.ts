@@ -13,6 +13,7 @@ import { startStxSnapshotReconcileLoop } from "@/galaxus/ops/stxSnapshotReconcil
 import { startInboundParcelsLoop } from "@/lib/inboundParcels/loop";
 import { startOrderBookLoop } from "@/lib/orderbook/loop";
 import { startMailTrackingLoop } from "@/lib/orderbook/mailTracking";
+import { startStockxSyncLoop } from "@/lib/orderbook/stockxSync";
 import {
   OPS_GLD_REFRESH_JOB,
   OPS_IMAGE_SYNC_JOB,
@@ -44,6 +45,7 @@ async function run() {
   startInboundParcelsLoop();
   startOrderBookLoop();
   startMailTrackingLoop();
+  startStockxSyncLoop();
 
   for (;;) {
     let claimed = false;

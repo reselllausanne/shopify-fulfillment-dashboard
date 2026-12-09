@@ -255,15 +255,17 @@ export async function setUnitState(
 
 export type SupplyInput = {
   unitId: string;
-  /** OPERATOR: a person typed it; MAIL: found in the order mailbox. */
-  source: "OPERATOR" | "MAIL";
+  /** OPERATOR: a person typed it; MAIL: found in the order mailbox; STOCKX: read on the StockX account itself. */
+  source: "OPERATOR" | "MAIL" | "STOCKX";
   actor: string | null;
   supplierName?: string | null;
   supplierRef?: string | null;
   tracking?: string | null;
   eta?: Date | null;
   purchasedAt?: Date | null;
-  /** The supplier said "delivered" (its mail): the pair has arrived, the unit moves to ARRIVED. */
+  /** The supplier said "shipped" without giving a parcel number yet: the unit moves to IN_TRANSIT all the same. */
+  shippedAt?: Date | null;
+  /** The supplier said "delivered" (its mail, its account): the pair has arrived, the unit moves to ARRIVED. */
   deliveredAt?: Date | null;
   note?: string | null;
 };
@@ -290,10 +292,11 @@ export async function setUnitSupply(db: BookDb, input: SupplyInput, now: Date = 
   if (prior.supplyCancelledAt) data.supplyCancelledAt = null;
   const tracking = input.tracking === undefined ? prior.tracking : input.tracking;
   // A delivery seen (the supplier's "delivered" mail): the pair is here, whatever the parcel number says.
-  const wanted: UnitState = input.deliveredAt ? "ARRIVED" : tracking ? "IN_TRANSIT" : "BOUGHT";
+  const wanted: UnitState = input.deliveredAt ? "ARRIVED" : tracking || input.shippedAt ? "IN_TRANSIT" : "BOUGHT";
   const state = prior.state as UnitState;
   const moves = (state === "ORDERED" || state === "BOUGHT" || state === "IN_TRANSIT") && STATE_RANK[wanted] > STATE_RANK[state];
-  const defaultNote = input.source === "OPERATOR" ? "Achat saisi à la main." : input.deliveredAt ? "Livraison vue dans la boîte mail de commande." : "Suivi trouvé dans la boîte mail de commande.";
+  const where = input.source === "STOCKX" ? "sur le compte StockX" : "dans la boîte mail de commande";
+  const defaultNote = input.source === "OPERATOR" ? "Achat saisi à la main." : input.deliveredAt ? `Livraison vue ${where}.` : input.shippedAt && !tracking ? `Expédition vue ${where}.` : `Suivi trouvé ${where}.`;
   if (moves) {
     data.state = wanted;
     data.stateAt = now;
@@ -306,6 +309,36 @@ export async function setUnitSupply(db: BookDb, input: SupplyInput, now: Date = 
     const unit = await tx.orderBookUnit.update({ where: { id: prior.id }, data });
     if (events.length) await tx.orderBookEvent.createMany({ data: events });
     await tx.orderBookCode.createMany({ data: codesFor(unit).map((c) => ({ ...c, unitId: prior.id })), skipDuplicates: true });
+    return unit;
+  }, TX);
+}
+
+/**
+ * The supplier cancelled or refunded the purchase (its own word, read on its account): the pair is to be bought
+ * again. A bought or in-transit unit goes back to ORDERED; the purchase references stay (that is the history).
+ * A unit already here, or further along, is left alone: the cancellation is then a money matter, not a stock one.
+ */
+export async function cancelUnitSupply(db: BookDb, input: { unitId: string; actor: string | null; note?: string | null }, now: Date = new Date()): Promise<BookUnit> {
+  const prior = await db.orderBookUnit.findUniqueOrThrow({ where: { id: input.unitId } });
+  const state = prior.state as UnitState;
+  const data: Prisma.OrderBookUnitUpdateInput = {};
+  const events: EventRow[] = [];
+  const note = input.note ?? "Achat annulé par le fournisseur (lu sur son compte).";
+  if (!prior.supplyCancelledAt) {
+    data.supplyCancelledAt = now;
+    events.push({ unitId: prior.id, kind: "FACT", source: "SYSTEM", actor: input.actor, note, at: now });
+  }
+  if (state === "BOUGHT" || state === "IN_TRANSIT") {
+    data.state = "ORDERED";
+    data.stateAt = now;
+    data.stateSource = "SYSTEM";
+    data.closedAt = null;
+    events.push({ unitId: prior.id, kind: "STATE", fromState: prior.state, toState: "ORDERED", source: "SYSTEM", actor: input.actor, note, at: now });
+  }
+  if (!Object.keys(data).length) return prior;
+  return db.$transaction(async (tx) => {
+    const unit = await tx.orderBookUnit.update({ where: { id: prior.id }, data });
+    if (events.length) await tx.orderBookEvent.createMany({ data: events });
     return unit;
   }, TX);
 }
