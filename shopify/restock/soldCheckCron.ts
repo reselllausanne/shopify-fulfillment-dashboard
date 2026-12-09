@@ -11,6 +11,7 @@ import {
 } from "@/shopify/restock/createProductFullFlow";
 import { pushMarketplaceStockForProviderKeys } from "@/inventory/marketplaceStockSync";
 import { convergeVariant } from "@/shopify/inventory/convergence";
+import { releaseManualLockAfterSoldOut } from "@/shopify/inventory/staleLiquidationLocks";
 
 /**
  * Phase 3 — Shopify sold-check cron (runs every ~2 days).
@@ -18,7 +19,9 @@ import { convergeVariant } from "@/shopify/inventory/convergence";
  * Watches ChannelListingState (channel=SHOPIFY, status=ACTIVE) rows created by
  * the restock flow. For each, reads the current Bussigny `available` quantity.
  * When it has dropped to 0, the physical in-hand pair was sold on Shopify:
- *   1. DB SupplierVariant.stock -> 0 (marketplace delist source of truth)
+ *   1. DB: a manual lock is lifted (manual price/stock cleared, live StockX
+ *      values restored) so the manual price never sells StockX asks; partner /
+ *      delist locks and unlocked rows get stock -> 0 as before
  *   2. marketplace stock push: Decathlon STO01 + Galaxus StockData (any provider key)
  *   3. unlock `price_locked` metafield (pricing automation resumes)
  *   4. re-upsert the product slug (refresh variants with live pricing)
@@ -59,14 +62,31 @@ async function processSold(input: {
   const warnings: string[] = [];
   const prismaAny = prisma as any;
 
-  // 1. DB stock -> 0 for the real SupplierVariant (if any)
+  // 1. The physical pair is gone. A manual lock must not survive with
+  //    manualStock = 0 and its manual price still live (the channel would then
+  //    sell StockX asks at that price): lift it and restore automatic values.
   if (input.supplierVariantId) {
-    await prismaAny.supplierVariant
-      .update({
-        where: { supplierVariantId: input.supplierVariantId },
-        data: { stock: 0, manualStock: 0, lastSyncAt: new Date() },
-      })
-      .catch((err: any) => warnings.push(`DB stock zero failed: ${err?.message ?? err}`));
+    let released = false;
+    try {
+      const release = await releaseManualLockAfterSoldOut(input.supplierVariantId);
+      released = release.released;
+      if (release.released && release.restored === false) {
+        warnings.push(`Lock released, STX restore failed: ${release.restoreError ?? "unknown"}`);
+      }
+      if (release.reason === "protected") {
+        warnings.push("Partner/delist manual lock kept (not auto-released)");
+      }
+    } catch (err: any) {
+      warnings.push(`Manual lock release failed: ${err?.message ?? err}`);
+    }
+    if (!released) {
+      await prismaAny.supplierVariant
+        .update({
+          where: { supplierVariantId: input.supplierVariantId },
+          data: { stock: 0, manualStock: 0, lastSyncAt: new Date() },
+        })
+        .catch((err: any) => warnings.push(`DB stock zero failed: ${err?.message ?? err}`));
+    }
   }
 
   // 2. Marketplace stock push (Decathlon STO01 + queued Galaxus StockData)

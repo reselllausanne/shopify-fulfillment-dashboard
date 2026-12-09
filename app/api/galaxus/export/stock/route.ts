@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { resolveManualLockStock } from "@/inventory/manualLockStock";
 import { prisma } from "@/app/lib/prisma";
 import { toCsv } from "@/galaxus/exports/csv";
 import { accumulateBestCandidates, filterExportCandidates } from "@/galaxus/exports/gtinSelection";
@@ -543,10 +544,13 @@ export async function GET(request: Request) {
       manualStockRaw === null || manualStockRaw === undefined ? null : Number.parseInt(String(manualStockRaw), 10);
     const baseStock = Number.parseInt(String(variant?.stock ?? 0), 10);
     // Operator liquidation qty is final — do not let inventory events / STX ask caps override it.
-    const lockedManualStock =
-      manualLock && manualStock !== null && Number.isFinite(manualStock) && manualStock >= 0
-        ? manualStock
-        : null;
+    // A locked StockX row without manualStock publishes 0: never StockX asks at the manual price.
+    const lockedManualStock = resolveManualLockStock({
+      manualLock,
+      manualStock,
+      supplierVariantId,
+      providerKey,
+    });
     const rawStock =
       lockedManualStock !== null
         ? lockedManualStock

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { resolveManualLockStock } from "@/inventory/manualLockStock";
 import { prisma } from "@/app/lib/prisma";
 import { GALAXUS_PRICE_CURRENCY, GALAXUS_PRICE_MODEL } from "@/galaxus/edi/config";
 import { toCsv } from "@/galaxus/exports/csv";
@@ -360,10 +361,13 @@ export async function GET(request: Request) {
       : undefined;
     const baseStock = Number.parseInt(String(variant?.stock ?? 0), 10);
     // Operator liquidation qty is final — do not let inventory events / STX ask caps override it.
-    const lockedManualStock =
-      manualLock && manualStock !== null && Number.isFinite(manualStock) && manualStock >= 0
-        ? manualStock
-        : null;
+    // A locked StockX row without manualStock publishes 0: never StockX asks at the manual price.
+    const lockedManualStock = resolveManualLockStock({
+      manualLock,
+      manualStock,
+      supplierVariantId,
+      providerKey,
+    });
     const rawStock =
       lockedManualStock !== null
         ? lockedManualStock
@@ -397,6 +401,8 @@ export async function GET(request: Request) {
           dropshipStock,
           physicalQty: physical.qty,
           dropshipDelisted,
+          // Manual price: physical units only, never stacked on top of StockX asks.
+          liquidationLocked: manualLock,
         });
         effectiveStock = merged.finalStock;
       }
