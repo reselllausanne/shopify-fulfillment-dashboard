@@ -66,6 +66,7 @@ export const googleShoppingSource: PriceSource = {
           return {
             source: "google_shopping",
             seller,
+            title: r.title ?? null,
             priceChf,
             totalChf: null,
             availability: "unknown" as const,

@@ -179,6 +179,17 @@ describe("Galaxus units", () => {
     const preparing = galaxusUnits(gOrder({ archivedAt: new Date() }), { L1: { ordered: 1, shipped: 0, reserved: 1, remaining: 0 } }, [], null);
     expect(states(preparing)).toEqual(["0:LABELLED:NONE"]);
   });
+  it("cancels what a line closed on the Galaxus side never shipped, keeps what left and the other lines", () => {
+    const o = gOrder({
+      lines: [
+        gLine("L1", { quantity: 2, closedAt: new Date(), closedReason: "Export du portail du 2026-12-09.", stockxMatches: [{ unitIndex: 1, stockxOrderNumber: "03-X", stockxStatus: "CANCELLED", matchType: null, stockxAwb: null, stockxEstimatedDelivery: null, stockxLatestEstimatedDelivery: null }] }),
+        gLine("L2"),
+      ],
+    });
+    const units = galaxusUnits(o, { L1: { ordered: 2, shipped: 1, reserved: 0, remaining: 1 } }, [], "99.00.7");
+    expect(states(units)).toEqual(["0:CONFIRMED:NONE", "1:CANCELLED:NONE", "0:OPEN:NONE"]);
+    expect(units[1].channelNote).toBe("Position fermée côté Galaxus. Export du portail du 2026-12-09.");
+  });
 });
 
 // ───────────────────────────── Decathlon ─────────────────────────────

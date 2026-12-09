@@ -356,6 +356,7 @@ export async function listUnboughtGalaxusStxCandidates(opts?: {
     JOIN "GalaxusOrderLine" l ON l."orderId" = o.id
     WHERE o."archivedAt" IS NULL
       AND o."cancelledAt" IS NULL
+      AND l."closedAt" IS NULL
       AND (
         l."providerKey" ILIKE 'STX_%'
         OR l."supplierPid" ILIKE 'STX_%'

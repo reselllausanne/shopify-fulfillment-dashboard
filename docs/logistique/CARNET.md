@@ -38,7 +38,7 @@ appliquée deux fois n'écrit rien la seconde fois.
 | Canal | Lecture | Fermeture d'une paire |
 | --- | --- | --- |
 | Shopify | commandes ouvertes des 60 derniers jours (API), puis les commandes du carnet que la liste ouverte ne montre plus, demandées une à une | quantité expédiée (`CONFIRMED`, avec le colis client), commande annulée ou remboursée, article retiré |
-| Galaxus | notre copie des commandes des 60 derniers jours + celles des paires encore ouvertes ; expéditions et DELR ; achats StockX par unité, achats externes, achats StockX de réserve par code-barres ; autre fournisseur (préfixe NER_, REI_…) | unités en expédition finalisée (`CONFIRMED`), en préparation (`LABELLED`), ligne marquée expédiée, commande annulée ou archivée |
+| Galaxus | notre copie des commandes des 60 derniers jours + celles des paires encore ouvertes ; expéditions et DELR ; achats StockX par unité, achats externes, achats StockX de réserve par code-barres ; autre fournisseur (préfixe NER_, REI_…) | unités en expédition finalisée (`CONFIRMED`), en préparation (`LABELLED`), ligne marquée expédiée, commande annulée ou archivée, **ligne fermée côté Galaxus** (`GalaxusOrderLine.closedAt`, voir ci-dessous) |
 | Decathlon | notre copie des commandes (état `SHIPPING` à expédier ; `SHIPPED`/`RECEIVED`/… parties ; `CANCELED`… annulées ; états d'attente ignorés) | colis enregistrés, état Mirakl |
 
 Rythme : le worker (`scripts/workers/opsBackgroundWorker.ts`, `startOrderBookLoop`) relit toutes les 2 min,
@@ -49,6 +49,30 @@ Shopify au plus toutes les 5 min (budget API). L'écran relit lui-même si le ca
 Un canal illisible laisse ses paires exactement en l'état et est nommé dans les avertissements de l'écran.
 
 Sans les tables (migration pas encore passée), l'écran lit les canaux en direct et le dit en rouge.
+
+### Rapprochement avec le portail Galaxus
+
+Galaxus ne nous envoie aucun message quand il annule une position (client ou Galaxus) : notre copie la garde
+ouverte pour toujours, l'acheteur essaie de l'acheter, et « À traiter » la montre. Le seul moyen de le savoir est
+l'export du portail fournisseur (*Item management → Not sent positions* et *Not delivered positions*), que
+`scripts/galaxus-reconcile-positions.ts` compare à notre base :
+
+```
+npx tsx scripts/galaxus-reconcile-positions.ts --not-sent a.csv --not-delivered b.csv --out dossier
+   [--live] [--archive-delivered] [--close-lines]
+```
+
+Sans option il écrit seulement un rapport (`galaxus-reconcile-report.md` + `.json`). Avec `--live` il écrit chez
+nous, jamais chez Galaxus : `cancelledAt` sur les commandes dont Galaxus n'attend plus rien et que nous n'avons jamais
+expédiées ; `--archive-delivered` archive celles que les deux côtés tiennent pour livrées ; `--close-lines` pose
+`closedAt` sur chaque ligne que Galaxus n'attend plus alors que le reste de la commande vit encore (le carnet passe
+ses paires non parties en `CANCELLED`, l'acheteur ne les regarde plus). Les quantités que Galaxus a baissées
+(annulations partielles) sont listées, pas touchées. Toutes les écritures portent le même horodatage, affiché, pour
+les retrouver ou les défaire.
+
+Premier passage, 2026-12-09 au soir, sur l'export du jour : 2755 commandes archivées en production (livrées des deux
+côtés) ; 26 lignes à fermer dans 58 commandes mixtes (attend la colonne `closedAt` en production) ; 8 annulations
+partielles ; 11 livraisons directes expédiées par StockX sans avis d'expédition (voir le rapport du jour).
 
 ## Ce que l'écran Expédition en fait
 

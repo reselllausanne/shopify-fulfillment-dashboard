@@ -1993,6 +1993,10 @@ model GalaxusOrderLine {
   currencyCode             String    @default("CHF")
   /// Operator marked this line shipped in warehouse UI (independent of Galaxus DELR).
   warehouseMarkedShippedAt DateTime?
+  /// Galaxus no longer expects this position (cancelled on its side, seen in the portal's open-position
+  /// exports) while the order itself stays open. Units not shipped are then dead; nothing to buy or ship.
+  closedAt                 DateTime?
+  closedReason             String?
   createdAt                DateTime  @default(now())
   updatedAt                DateTime  @updatedAt
 

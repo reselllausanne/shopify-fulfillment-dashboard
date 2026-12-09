@@ -384,14 +384,15 @@ export function Todo() {
         >
           <p className="mb-3 text-sm text-slate-700 dark:text-slate-300">
             {head(shops.u)}
-            {shops.u.gtin ? ` · ${shops.u.gtin}` : ""}. Les boutiques que Google Shopping liste pour cet article : des propositions, à vérifier avant d'acheter.
+            {shops.u.gtin ? ` · ${shops.u.gtin}` : ""}. Les boutiques que Google Shopping liste pour cet article : des propositions, la pointure reste à vérifier sur la boutique avant d'acheter.
+            {shops.u.task?.bestBuyChf != null ? ` Meilleur achat StockX connu : ${chf(shops.u.task.bestBuyChf)}.` : ""}
           </p>
           {!shops.result ? (
             <Loading label="Recherche des boutiques…" />
           ) : !shops.result.ok ? (
             <Notice tone="amber">{shops.result.error}</Notice>
           ) : shops.result.offers.length === 0 ? (
-            <EmptyState title="Aucune boutique trouvée pour cet article." />
+            <EmptyState title="Aucune boutique trouvée pour cet article.">{shops.result.dropped > 0 ? `Google Shopping n'a proposé que des articles sans rapport (${shops.result.dropped} écartés).` : "Google Shopping ne connaît aucune boutique pour cet article."}</EmptyState>
           ) : (
             <ul className="divide-y divide-slate-100 text-sm dark:divide-slate-800">
               {shops.result.offers.map((o, i) => (
@@ -401,6 +402,8 @@ export function Todo() {
                     {o.isSelf ? <Chip tone="slate" className="ml-1.5">nous</Chip> : null}
                   </span>
                   <span className="tabular-nums">{chf(o.priceChf)}</span>
+                  {o.priceChf != null && shops.u.task?.bestBuyChf != null && o.priceChf < shops.u.task.bestBuyChf ? <Chip tone="green">moins cher que StockX</Chip> : null}
+                  {o.title ? <span className="min-w-0 flex-1 truncate text-xs text-slate-500 dark:text-slate-400" title={o.title}>{o.title}</span> : null}
                   {o.url ? (
                     <a className="text-sm underline" href={o.url} target="_blank" rel="noopener noreferrer">
                       Voir l'offre →

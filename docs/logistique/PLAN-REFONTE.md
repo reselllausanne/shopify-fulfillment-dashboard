@@ -223,6 +223,13 @@ propose ; la page Commandes devient ce qu'il y a à traiter chaque jour.
   [CARNET.md](CARNET.md)) ; vérifié sur la copie des données réelles : 641 paires à traiter, 454 avec le mot de
   l'acheteur, saisie d'un achat écrite dans le carnet et acheteur mis en attente. La recherche de boutiques demande
   la clé SerpAPI du serveur ; la lecture des mails, la boîte de commande (variables déjà présentes en production).
+- **Remise à niveau Galaxus** (demande du 9 au soir, exports du portail) : Galaxus n'annonce jamais ses annulations,
+  notre copie gardait 3114 commandes ouvertes là où Galaxus en a 348. Script de rapprochement
+  (`scripts/galaxus-reconcile-positions.ts`, voir [CARNET.md](CARNET.md)) ; colonne `GalaxusOrderLine.closedAt`
+  pour fermer une position sans annuler la commande (migration `20261209233000_galaxus_line_closed`, à passer en
+  production) ; le carnet et l'acheteur ignorent les lignes fermées. **État 2026-12-09 : fait sur la branche** ;
+  2755 commandes livrées archivées en production ; les 26 lignes fermées côté Galaxus attendent la migration.
+  À refaire à chaque export (Théo le fournit) tant que Galaxus n'a pas de message d'annulation.
 
 ### Lot 2 — Mise en service de l'entrepôt
 
@@ -249,6 +256,48 @@ quantités, suivi) et comparaison avec ce qui est réellement parti ; liste des 
 
 Retours ouverts par le SAV et attendus à l'entrepôt, contrôle avant remboursement, paires annulées en route qui
 deviennent du stock et sont réaffectées.
+
+**Ce qui existe le 9 décembre** (deux mondes qui ne se parlent pas) :
+
+- *Côté client et SAV* : le client ouvre son retour seul sur `/returns` (numéro de commande + e-mail, 14 jours après
+  la livraison, exclus : plus de 650 CHF, soldes et promos) ; le SAV ou l'admin peut l'ouvrir à sa place sans la
+  limite des 14 jours. Le retour est créé chez Shopify avec une étiquette de retour Poste, et suivi chez nous
+  (`MarketplaceReturn` : attendu → reçu/contrôlé → remboursement → terminé ou refusé). Le remboursement proposé est le
+  montant moins 10 % de frais de traitement ; il part soit en avoir boutique, soit sur le paiement d'origine, depuis
+  la console ops (admin). La fiche SAV donne pour chaque action le verdict « elle fait / elle demande à Théo / pas
+  possible » (`lib/sav/rules.ts` ; seuils : 14 jours, 10 %, geste jusqu'à 20 CHF ou 10 %, retard à 10 jours ouvrés,
+  4 en express) ; les boutons qui touchent la boutique sont éteints (`SAV_ACTIONS_ENABLED`). Rien ne s'appelle
+  « Georgia » dans le code ni les documents : à préciser.
+- *Côté entrepôt* : la page Retours scanne l'étiquette du colis ou le numéro de commande, retrouve le dossier de retour
+  et la paire vendue, et la fait rentrer (retour client ou expédition annulée) à un emplacement de retour, avec son
+  état de contrôle (à contrôler, contrôlée, quarantaine avec motif) et son état physique. La paire revient **sans le
+  droit de vente** : le remettre est une décision après contrôle. Ce geste n'avertit ni le dossier de retour ni le
+  remboursement. Une paire qui n'est jamais passée par le stock (achetée sur StockX et envoyée depuis l'écran
+  Expédition) n'a pas de fiche : elle ne peut pas « revenir », il faut la recevoir comme une paire neuve en Réception.
+- *Côté Shopify* : à la réception d'un retour, l'ancien flux remonte le stock Shopify à Bussigny et la ligne THE_
+  (l'ancien monde du stock), ce qui contredit « le stock entrepôt commande » : à couper quand le lot 2 est en
+  production.
+
+**Ce que Théo veut (9 décembre au soir)** : le remboursement n'est jamais automatique, il **ouvre une tâche chez la
+personne du SAV** ; un retour en entrepôt dit où la paire est posée et dans quel état ; deux cas distincts, « retour
+d'une paire de stock » et « retour d'une paire achetée pour la commande » ; qui la reprend, dans quel stock, à quel
+prix.
+
+**Proposition pour le lot** :
+
+1. Le carnet gagne l'état `RETURN_EXPECTED` (retour ouvert, colis attendu) puis `RETURNED` ; la page Retours de
+   l'entrepôt lit les retours attendus depuis le carnet, pas depuis Shopify.
+2. Le scan du colis retour, à l'entrepôt, fait tout : contrôle (A/B/C, boîte, note), emplacement, et **crée la tâche
+   SAV « à rembourser »** avec le montant proposé (prix payé moins les frais selon la règle, zéro frais si défaut
+   constaté) et la photo du défaut si quarantaine. La personne du SAV exécute le remboursement (bouton SAV, quand
+   `SAV_ACTIONS_ENABLED` sera allumé) ou demande à Théo au-dessus des seuils.
+3. Paire de stock revenue : elle retrouve sa fiche, à `STORAGE_ONLY` ; après contrôle A, la personne lui rend le droit de
+   vente et le prix repart de la règle normale (le stock entrepôt commande Shopify et Galaxus). Paire achetée pour la
+   commande revenue : elle est **reçue comme une paire neuve** (fiche créée au scan, coût d'achat = prix StockX payé,
+   lu dans le carnet), même règle ensuite. Pas de stock « retours » séparé : un emplacement de retour, un état de
+   contrôle.
+4. Annulation pendant que la paire est en route : à son arrivée, entrée en stock avec l'étiquette, proposée à la
+   prochaine commande du même modèle et de la même pointure (déjà prévu, 3.8).
 
 ### Lot 7 — SAV relié au carnet
 
@@ -285,7 +334,16 @@ Aucun agent n'écrit en production ni vers un canal sans l'accord de Théo.
   colis, cartons Galaxus par centre) ;
 - envois Decathlon à l'étranger (douane, transporteurs) ;
 - commandes d'autres fournisseurs que StockX dans le même carnet ;
-- photo de la paire à la réception (preuve en cas de litige client).
+- photo de la paire à la réception (preuve en cas de litige client) ;
+- **acheteur automatique : une recherche Google Shopping par vente** (idée de Théo, 9 décembre) avant d'acheter sur
+  StockX, pour voir si une boutique vend l'article moins cher. Faisable avec la route « Où acheter ailleurs » (une
+  recherche par article et par heure, filtrée sur le nom). Limite : Google Shopping donne le prix d'un article, pas
+  d'une pointure ; l'acheteur ne peut pas acheter ailleurs tout seul. Donc : information posée sur la ligne
+  (« vu ailleurs à X CHF chez Y, pointure à vérifier »), jamais un blocage de l'achat StockX ;
+- **rafraîchir les achats StockX anciens** : l'état d'un achat (expédié, livré) n'est relu que quand quelqu'un ouvre
+  la commande ; le carnet tient donc pour « en retard » des paires livrées depuis longtemps. Une relecture des
+  achats `IN_TRANSIT` dont la date promise est passée (quelques dizaines par jour, API StockX en lecture) règle
+  ce point.
 
 ---
 
@@ -295,3 +353,12 @@ Aucun agent n'écrit en production ni vers un canal sans l'accord de Théo.
 2. Mise en service de l'entrepôt en production (lot 2) : quand ?
 3. Les vagues du tableau 3.3 et leurs heures de coupure : à confirmer ou corriger.
 4. Les 2–3 informations de l'ancien tableau de bord à garder.
+5. Migration en production des colonnes du carnet et de `GalaxusOrderLine.closedAt`, puis déploiement du worker
+   (`prisma migrate deploy` à la main dans le déploiement) : sans elle, les 26 positions fermées côté Galaxus restent
+   « à acheter » et l'acheteur peut les acheter pour rien.
+6. Les 11 livraisons directes que StockX a expédiées sans avis d'expédition Galaxus (rapport du 9 décembre, gardé
+   hors dépôt) : la Puma Speedcat Wedge 38.5 (commande Galaxus 211307283, partie de StockX le 19.11) est-elle à
+   l'entrepôt ? Les dix autres datent du 4 au 7 décembre et sont sans doute encore en route.
+7. Quatre positions archivées chez nous le 8 décembre que Galaxus tient encore pour non livrées (205381212,
+   206119019, 206864372 ×2, avis d'expédition d'octobre) : réclamation transporteur ou simple retard du portail ?
+8. Retours (lot 6) : qui est « Georgia » (personne ou outil) ; la proposition du lot 6 convient-elle ?

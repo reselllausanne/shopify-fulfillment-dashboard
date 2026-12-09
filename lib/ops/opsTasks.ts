@@ -512,6 +512,7 @@ async function galaxusDrafts(now: number, last: Map<string, VerdictRow>, warehou
           quantity: true,
           unitNetPrice: true,
           warehouseMarkedShippedAt: true,
+          closedAt: true,
           stockxMatches: {
             select: {
               unitIndex: true,
@@ -558,7 +559,8 @@ async function galaxusDrafts(now: number, last: Map<string, VerdictRow>, warehou
       const qty = Number(l.quantity ?? 0);
       if (qty <= 0) continue;
       const remaining = Number(coverage[l.id]?.remaining ?? qty);
-      if (remaining <= 0 || l.warehouseMarkedShippedAt) continue;
+      // A line Galaxus closed on its side (seen in the portal exports) is dead: nothing to buy or ship.
+      if (remaining <= 0 || l.warehouseMarkedShippedAt || l.closedAt) continue;
       const stx = isStx(l);
       const ownedHere = owned ? ownedStockBlocks(owned, { gtin: l.gtin, sku: l.supplierSku }) : false;
       const matchByUnit = new Map(l.stockxMatches.map((m) => [m.unitIndex, m]));

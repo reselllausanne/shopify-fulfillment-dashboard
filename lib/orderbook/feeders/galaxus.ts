@@ -45,6 +45,9 @@ export type GalaxusOrderNode = {
     supplierVariantId: string | null;
     quantity: number | null;
     warehouseMarkedShippedAt: Date | null;
+    /** Galaxus no longer expects this position (closed on its side) although the order stays open. */
+    closedAt?: Date | null;
+    closedReason?: string | null;
     stockxMatches: GalaxusMatch[];
     externalBuys: Array<{ unitIndex: number; supplierOrderNumber: string; trackingNumber: string | null; etaMax: Date | null; createdAt?: Date | null }>;
   }>;
@@ -123,6 +126,7 @@ export function galaxusUnits(
         if (i < shipped) return { ...head, unitIndex: i, channelState: "CONFIRMED", channelNote: null, outTracking, supply: NO_SUPPLY };
         if (marked) return { ...head, unitIndex: i, channelState: "CONFIRMED", channelNote: "Ligne marquée expédiée.", outTracking, supply: NO_SUPPLY };
         if (order.cancelledAt) return { ...head, unitIndex: i, channelState: "CANCELLED", channelNote: "Commande annulée.", outTracking: null, supply: NO_SUPPLY };
+        if (line.closedAt) return { ...head, unitIndex: i, channelState: "CANCELLED", channelNote: `Position fermée côté Galaxus.${line.closedReason ? ` ${line.closedReason}` : ""}`, outTracking: null, supply: NO_SUPPLY };
         if (i < shipped + reserved) return { ...head, unitIndex: i, channelState: "LABELLED", channelNote: null, outTracking: null, supply: supplyOf(i) };
         if (order.archivedAt) return { ...head, unitIndex: i, channelState: "CANCELLED", channelNote: "Commande archivée sans expédition.", outTracking: null, supply: NO_SUPPLY };
         return { ...head, unitIndex: i, channelState: "OPEN", channelNote: null, outTracking: null, supply: supplyOf(i) };
@@ -158,6 +162,8 @@ const ORDER_SELECT = {
       supplierVariantId: true,
       quantity: true,
       warehouseMarkedShippedAt: true,
+      closedAt: true,
+      closedReason: true,
       stockxMatches: {
         select: { unitIndex: true, stockxOrderNumber: true, stockxStatus: true, matchType: true, stockxAwb: true, stockxEstimatedDelivery: true, stockxLatestEstimatedDelivery: true, createdAt: true },
       },
