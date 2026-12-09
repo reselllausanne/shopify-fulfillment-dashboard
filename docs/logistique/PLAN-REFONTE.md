@@ -314,6 +314,18 @@ prix.
 4. Annulation pendant que la paire est en route : à son arrivée, entrée en stock avec l'étiquette, proposée à la
    prochaine commande du même modèle et de la même pointure (déjà prévu, 3.8).
 
+**État 10 décembre (nuit), fait sur la branche** : le point 2 dans sa première forme. Table `SavTask` (migration
+`20261210003000_sav_task`, à passer en production avec les autres), page **Tâches SAV** dans le menu SAV
+(`/sav/taches`), compteur du menu. Le scan de retour à l'entrepôt et « Retournée » dans le carnet ouvrent la tâche
+(une par paire, jamais doublée) : paire, commande, où elle est posée et dans quel état, note de l'entrepôt, prix de
+vente quand on l'a ; la personne du SAV écrit sa décision et ferme. Vérifié sur la copie des données réelles par le
+chemin du carnet (le module entrepôt y est en lecture seule). Pas fait : le montant proposé (la règle des frais
+change encore : 14 jours, carte −5 %, avoir +5 %, UE intégral), le lien avec le dossier de retour Shopify, l'état
+`RETURN_EXPECTED`, la réception d'une paire jamais en stock comme paire neuve (point 3), Gorgias. Réponses de
+Théo du 9 au soir : « Georgia » est le logiciel de SAV (Gorgias) ; les étiquettes de retour envoyées d'office sont à
+retirer si rien n'y oblige (en Suisse, rien n'oblige à reprendre un article vendu à distance : la reprise est une
+politique commerciale, et l'étiquette un service ; `labelMode: "none"` existe déjà dans le flux de retour).
+
 ### Lot 7 — SAV relié au carnet
 
 La fiche commande du SAV lit l'état réel de chaque paire (arrivée ? partie ? livrée ?) et déclenche retours,

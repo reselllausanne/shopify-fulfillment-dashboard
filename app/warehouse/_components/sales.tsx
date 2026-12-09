@@ -149,7 +149,7 @@ export function ReturnModal({ sale, onClose, onDone }: { sale: SaleAllocationVie
     setBusy(true);
     setError(null);
     try {
-      await whGesture("sales/return", {
+      const r = await whGesture<{ savTask?: { id: string; title: string } | null }>("sales/return", {
         opKey: newOpKey("rt"),
         unitId: sale.unitId,
         locationId,
@@ -158,7 +158,8 @@ export function ReturnModal({ sale, onClose, onDone }: { sale: SaleAllocationVie
         returnRef: returnRef.trim() || null,
         note: note.trim() || null,
       });
-      onDone(state === "QUARANTINE" ? "Paire revenue, mise en quarantaine." : state === "PASSED" ? "Paire revenue et contrôlée : à ranger." : "Paire revenue : contrôle à faire.");
+      const word = state === "QUARANTINE" ? "Paire revenue, mise en quarantaine." : state === "PASSED" ? "Paire revenue et contrôlée : à ranger." : "Paire revenue : contrôle à faire.";
+      onDone(r?.savTask ? `${word} Le SAV a une tâche : décider le remboursement.` : word);
       onClose();
     } catch (err) {
       setError(errorMessage(err));

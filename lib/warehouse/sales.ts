@@ -314,7 +314,18 @@ export async function returnUnitToStock(
     note?: string | null;
   },
   ctx: ActorContext
-): Promise<OperationResult<{ unitId: string; locationId: string; qcState: string; putawayTaskId: string | null }>> {
+): Promise<
+  OperationResult<{
+    unitId: string;
+    locationId: string;
+    qcState: string;
+    putawayTaskId: string | null;
+    /** The sale the pair left for, when known: what customer service needs to decide the refund. */
+    sale: { allocationId: string; channel: string; orderRef: string; lineRef: string | null; terms: unknown } | null;
+    pair: { labelCode: string; name: string | null; sizeLabel: string | null; gtin: string | null; condition: string; boxCondition: string };
+    location: { code: string; kind: string };
+  }>
+> {
   if (input.kind !== "CUSTOMER_RETURN" && input.kind !== "SHIPMENT_CANCELLED") throw invalid("Type de retour invalide.");
   const qcState = input.qcState ?? "PENDING";
   if (!["PENDING", "QUARANTINE", "PASSED"].includes(qcState)) throw invalid("État de contrôle invalide.");
@@ -332,9 +343,11 @@ export async function returnUnitToStock(
       SELECT "id", "siteId", "kind", "code" FROM "WarehouseLocation" WHERE "id" = ${input.locationId}`);
     if (!loc[0]) throw notFound("Emplacement");
     await moveOccupancyTx(tx, { fromId: null, toId: loc[0].id });
-    const last = await tx.$queryRaw<{ id: string; channel: string; orderRef: string }[]>(Prisma.sql`
-      SELECT "id", "channel", "orderRef" FROM "WarehouseSaleAllocation"
+    const last = await tx.$queryRaw<{ id: string; channel: string; orderRef: string; lineRef: string | null; terms: unknown }[]>(Prisma.sql`
+      SELECT "id", "channel", "orderRef", "lineRef", "terms" FROM "WarehouseSaleAllocation"
       WHERE "unitId" = ${unit.id} AND "status" = 'SHIPPED' ORDER BY "shippedAt" DESC NULLS LAST LIMIT 1`);
+    const item = await tx.$queryRaw<{ name: string | null; sizeLabel: string | null; gtin: string | null }[]>(Prisma.sql`
+      SELECT "name", "sizeLabel", "gtin" FROM "WarehouseItem" WHERE "id" = ${unit.itemId}`);
     const returnRef = input.returnRef?.trim() || null;
     await applyUnitChangeTx(
       tx,
@@ -371,7 +384,15 @@ export async function returnUnitToStock(
     if (qcState !== "QUARANTINE" && (loc[0].kind === "RECEIVING" || loc[0].kind === "CART")) {
       putawayTaskId = await ensurePutawayTaskTx(tx, { unitId: unit.id, siteId: loc[0].siteId, batchId: unit.originBatchId, fromLocationId: loc[0].id, fromKind: loc[0].kind }, ctx);
     }
-    return { unitId: unit.id, locationId: loc[0].id, qcState, putawayTaskId };
+    return {
+      unitId: unit.id,
+      locationId: loc[0].id,
+      qcState,
+      putawayTaskId,
+      sale: last[0] ? { allocationId: last[0].id, channel: last[0].channel, orderRef: last[0].orderRef, lineRef: last[0].lineRef ?? null, terms: last[0].terms ?? null } : null,
+      pair: { labelCode: unit.labelCode, name: item[0]?.name ?? null, sizeLabel: item[0]?.sizeLabel ?? null, gtin: item[0]?.gtin ?? null, condition: input.condition ?? unit.condition, boxCondition: input.boxCondition ?? unit.boxCondition },
+      location: { code: loc[0].code, kind: loc[0].kind },
+    };
   });
 }
 

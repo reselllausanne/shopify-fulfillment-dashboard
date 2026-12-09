@@ -3,6 +3,7 @@ import { prisma } from "@/app/lib/prisma";
 import { getStaffRoleFromRequest } from "@/app/lib/staffAuth";
 import { bookTablesExist, setUnitState } from "@/lib/orderbook/book";
 import { CHANNELS, STATE_LABEL, UNIT_STATES, type Channel, type UnitState } from "@/lib/orderbook/types";
+import { openReturnDecisionTask } from "@/lib/sav/tasks";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -42,8 +43,28 @@ export async function POST(req: NextRequest) {
   for (const u of chosen) {
     moved.push(await setUnitState(prisma, { unitId: u.id, state, source, actor: role, note, outTracking }));
   }
+  // A pair marked returned (a pair that never had a stock record: bought for this order) opens the customer-service
+  // task too, so the person decides the refund. A failure here does not undo the mark.
+  const savTasks: Array<{ id: string; title: string }> = [];
+  if (state === "RETURNED") {
+    for (const u of moved) {
+      try {
+        const t = await openReturnDecisionTask({
+          channel: u.channel,
+          orderRef: u.orderRef,
+          unitId: u.id,
+          lineId: u.lineRef,
+          details: { seenBy: "ORDERBOOK", productName: u.productName, sizeLabel: u.sizeLabel, gtin: u.gtin, note, returnKind: "CUSTOMER_RETURN" },
+          by: role,
+        });
+        savTasks.push({ id: t.id, title: t.title });
+      } catch (err) {
+        console.error("[sav] tâche de retour non ouverte:", err instanceof Error ? err.message : String(err));
+      }
+    }
+  }
   return NextResponse.json(
-    { ok: true, moved: moved.map((u) => ({ unitIndex: u.unitIndex, state: u.state, stateLabel: STATE_LABEL[u.state as UnitState] ?? u.state })) },
+    { ok: true, moved: moved.map((u) => ({ unitIndex: u.unitIndex, state: u.state, stateLabel: STATE_LABEL[u.state as UnitState] ?? u.state })), savTasks },
     { headers: { "Cache-Control": "no-store" } }
   );
 }

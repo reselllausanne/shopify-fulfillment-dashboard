@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getOpsRoleFromRequest } from "@/app/lib/opsActor";
 import { notifyNtfy } from "@/lib/notify/ntfy";
 import { SavRequestError, countOpenSavRequests, createSavRequest, listSavRequests } from "@/lib/sav/requests";
+import { countOpenSavTasks } from "@/lib/sav/tasks";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -10,9 +11,10 @@ export const dynamic = "force-dynamic";
 export async function GET(req: NextRequest) {
   const role = await getOpsRoleFromRequest(req);
   if (!role) return NextResponse.json({ ok: false, error: "Connexion requise." }, { status: 401 });
-  // The menu only needs the number waiting.
+  // The menu only needs the number waiting: questions to the owner and tasks for customer service together.
   if (req.nextUrl.searchParams.get("count") === "1") {
-    return NextResponse.json({ ok: true, open: await countOpenSavRequests().catch(() => 0) }, { headers: { "Cache-Control": "no-store" } });
+    const [requests, tasks] = await Promise.all([countOpenSavRequests().catch(() => 0), countOpenSavTasks().catch(() => 0)]);
+    return NextResponse.json({ ok: true, open: requests + tasks, requests, tasks }, { headers: { "Cache-Control": "no-store" } });
   }
   const order = req.nextUrl.searchParams.get("order");
   const status = req.nextUrl.searchParams.get("status") === "open" ? "OPEN" : "ALL";

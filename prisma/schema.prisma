@@ -4714,6 +4714,36 @@ model SavRequest {
   @@schema("public")
 }
 
+/// A piece of work waiting for the customer-service person, opened by the warehouse or the order book
+/// (a returned pair scanned: decide the refund). Nothing here refunds anything by itself.
+model SavTask {
+  id        String    @id @default(uuid())
+  /// RETURN_DECISION
+  kind      String
+  /// The order as the customer-service screens know it ("#8101" for Shopify, the portal number for Galaxus).
+  orderName String
+  channel   String?
+  orderRef  String?
+  /// Order book unit, when the pair is known there.
+  unitId    String?
+  lineId    String?
+  title     String
+  details   Json?
+  /// OPEN | DONE | DISMISSED
+  status    String    @default("OPEN")
+  decision  String?
+  decidedBy String?
+  decidedAt DateTime?
+  createdBy String
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @default(now()) @updatedAt
+
+  @@index([status, createdAt])
+  @@index([orderName])
+  @@index([unitId])
+  @@schema("public")
+}
+
 /// SAV: what was done on an order from the order file (cancel, refund, address change), by whom, with the
 /// shop's answer. opKey makes a retry the same action, not a second one.
 model SavAction {
