@@ -414,23 +414,21 @@ describe("convergeVariant — 48h/soldes coupled to liquidation lock", () => {
     expect(result.changes.some((c) => c.includes("89"))).toBe(false);
   });
 
-  it("jmoney-kicks tag + Bussigny stock — keeps 99 retail, never STX −30% soldes", async () => {
+  it("JMoney stopped: jmoney-kicks lock + tag, shelf empty → lock released, never re-locked", async () => {
+    mockedMirror.mockResolvedValue(new Map());
+    mockedQueryRaw.mockResolvedValue([{ available: 0, n: BigInt(250) }]);
     mockedStxFindFirst.mockResolvedValue({
       id: "sv-jmoney",
       supplierVariantId: "stx_mcqueen",
       price: 239,
       manualLock: true,
-      manualPrice: 169,
+      manualPrice: 99,
       manualStock: null,
-      manualNote: "phase4:liquidation home=0 bussigny=1",
+      manualNote: "jmoney-kicks:price-lock;",
+      lastSyncAt: new Date(),
     });
     mockedFindVariant.mockResolvedValue({
-      match: variantDetail({
-        productTags: ["jmoney-kicks", "New"],
-        price: 99,
-        compareAtPrice: 329,
-        onSale: true,
-      }),
+      match: variantDetail({ productTags: ["jmoney-kicks", "New"], price: 99 }),
       ambiguous: false,
       rawMatches: [],
     });
@@ -439,34 +437,17 @@ describe("convergeVariant — 48h/soldes coupled to liquidation lock", () => {
       cost: 240,
       compareAt: 329,
       sellPrice: 169,
+      siteSellPrice: 289,
       source: "kickdb-live-size",
     });
-    mockedRead48h.mockResolvedValue(true);
 
-    const result = await convergeVariant(GTIN);
+    const result = await convergeVariant(GTIN, { afterWebSale: true });
 
     expect(result.desired).toBe("dropship");
-    expect(prisma.supplierVariant.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          manualLock: true,
-          manualPrice: 99,
-          manualNote: "jmoney-kicks:price-lock",
-        }),
-      })
-    );
-    const priceWrites = mockedGraphQL.mock.calls.filter((call) => {
-      const vars = call[1] as { variants?: Array<{ price?: string }> } | undefined;
-      return vars?.variants?.[0]?.price != null;
-    });
-    expect(priceWrites.length).toBeGreaterThan(0);
-    expect(priceWrites.some((call) => {
-      const vars = call[1] as { variants?: Array<{ price?: string }> };
-      return vars?.variants?.[0]?.price === "99.00";
-    })).toBe(true);
-    expect(mockedWrite48h).toHaveBeenCalledWith("gid://shopify/ProductVariant/1", false);
-    expect(mockedGraphQL.mock.calls.some((c) => String(c[0]).includes("soldes_48h"))).toBe(true);
-    expect(result.changes.some((c) => c.includes("169"))).toBe(false);
+    const updates = (prisma.supplierVariant.update as unknown as ReturnType<typeof vi.fn>).mock.calls;
+    expect(updates.some((c) => c[0]?.data?.manualLock === true)).toBe(false);
+    expect(updates.some((c) => c[0]?.data?.manualLock === false)).toBe(true);
+    expect(result.warnings.some((w) => /JMoney/i.test(w))).toBe(false);
   });
 
   it("price_locked + physical stock does not overwrite the shelf price", async () => {

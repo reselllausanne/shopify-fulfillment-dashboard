@@ -30,12 +30,15 @@ const PHYSICAL_LIQUIDATION_NOTE_RE = /^\s*(restock|phase4):liquidation/i;
 const IN_STOCK_FIXED_PRICE_NOTE_RE = /^\s*in-stock:fixed-price/i;
 
 /**
- * Locks never released automatically: partner stock that is not in the
- * physical mirror (JMoney / Money Kickz, gld-source), deliberate delistings
- * (`galaxus-delist:*`) and operator Galaxus liquidation prices.
+ * Locks never released automatically: gld-source partner stock (not in the
+ * physical mirror), deliberate delistings (`galaxus-delist:*`) and operator
+ * Galaxus liquidation prices. JMoney / Money Kickz is stopped (2026-12-09):
+ * no stock is held there any more, so its locks are released like the others.
  */
-const PROTECTED_MANUAL_LOCK_NOTE_RE =
-  /jmoney-kicks|money\s*kickz|gld-source|galaxus-delist|mq2-liquidation|galaxus-liquidation/i;
+const PROTECTED_MANUAL_LOCK_NOTE_RE = /gld-source|galaxus-delist|mq2-liquidation|galaxus-liquidation/i;
+
+/** JMoney / Money Kickz retail lock notes (incl. the `;` variant). */
+const JMONEY_LOCK_NOTE_RE = /jmoney-kicks|money\s*kickz/i;
 
 export const STALE_LIQUIDATION_RELEASE_NOTE = "phase4:dropship (stale-liquidation-sweep)";
 
@@ -54,6 +57,12 @@ export function isProtectedManualLockNote(note: string | null | undefined): bool
   return PROTECTED_MANUAL_LOCK_NOTE_RE.test(String(note ?? ""));
 }
 
+export function isJmoneyLockNote(note: string | null | undefined): boolean {
+  return JMONEY_LOCK_NOTE_RE.test(String(note ?? ""));
+}
+
+export const JMONEY_STOP_RELEASE_NOTE = "phase4:dropship (jmoney-stopped)";
+
 /**
  * Sweep decision for one locked row. Liquidation locks go when the shelf is
  * empty; in-stock fixed-price locks go when the shelf is empty and the row
@@ -67,6 +76,8 @@ export function shouldReleaseStaleLock(input: {
   if (isProtectedManualLockNote(input.note)) return false;
   if (Number(input.physicalQty) > 0) return false;
   if (isPhysicalLiquidationLockNote(input.note)) return true;
+  // JMoney is stopped: nothing is stocked there, the lock only prices StockX asks.
+  if (isJmoneyLockNote(input.note)) return true;
   if (isInStockFixedPriceLockNote(input.note)) {
     return input.manualStock != null && Number(input.manualStock) > 0;
   }
@@ -265,6 +276,7 @@ export async function releaseStaleLiquidationLocks(
         sv."manualNote" ILIKE 'restock:liquidation%'
         OR sv."manualNote" ILIKE 'phase4:liquidation%'
         OR (sv."manualNote" ILIKE 'in-stock:fixed-price%' AND sv."manualStock" > 0)
+        OR sv."manualNote" ILIKE '%jmoney-kicks%'
       )
   `;
 

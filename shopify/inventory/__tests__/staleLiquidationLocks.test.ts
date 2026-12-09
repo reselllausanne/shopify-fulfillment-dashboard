@@ -181,10 +181,16 @@ describe("shouldReleaseStaleLock", () => {
     expect(shouldReleaseStaleLock({ note, physicalQty: 0, manualStock: null })).toBe(false);
   });
 
-  it("never releases partner / delist / operator locks", () => {
+  it("JMoney is stopped: jmoney locks (incl. `;` variant) are released once the shelf is empty", () => {
+    for (const note of ["jmoney-kicks:price-lock", "jmoney-kicks:price-lock;"]) {
+      expect(isProtectedManualLockNote(note)).toBe(false);
+      expect(shouldReleaseStaleLock({ note, physicalQty: 0, manualStock: null })).toBe(true);
+      expect(shouldReleaseStaleLock({ note, physicalQty: 1, manualStock: null })).toBe(false);
+    }
+  });
+
+  it("never releases gld-source / delist / operator locks", () => {
     for (const note of [
-      "jmoney-kicks:price-lock",
-      "jmoney-kicks:price-lock;",
       "gld-source",
       "galaxus-delist:2026-11-02",
       "mq2-liquidation",
@@ -231,12 +237,13 @@ describe("releaseStaleLiquidationLocks — in-stock fixed-price", () => {
     expect(update).not.toHaveBeenCalled();
   });
 
-  it("selects in-stock fixed-price rows only with manualStock > 0, never JMoney / gld / delist", async () => {
+  it("selects in-stock fixed-price rows only with manualStock > 0 and JMoney rows, never gld / delist", async () => {
     queryRaw.mockResolvedValueOnce([{ n: BigInt(300) }]).mockResolvedValueOnce([]);
     await releaseStaleLiquidationLocks({ dryRun: true });
     const sql = (queryRaw.mock.calls[1][0] as TemplateStringsArray).join("?");
     expect(sql).toContain(`ILIKE 'in-stock:fixed-price%' AND sv."manualStock" > 0`);
-    expect(sql).not.toMatch(/jmoney|gld-source|galaxus-delist/i);
+    expect(sql).toContain(`ILIKE '%jmoney-kicks%'`);
+    expect(sql).not.toMatch(/gld-source|galaxus-delist/i);
   });
 });
 
@@ -264,11 +271,11 @@ describe("releaseManualLockAfterSoldOut", () => {
     expect(reingest).toHaveBeenCalledWith("stx_abc");
   });
 
-  it("keeps partner locks", async () => {
+  it("keeps gld-source partner locks", async () => {
     findUnique.mockResolvedValueOnce({
       id: "sv-9",
       manualLock: true,
-      manualNote: "jmoney-kicks:price-lock",
+      manualNote: "gld-source",
       lastSyncAt: FRESH,
     });
     const res = await releaseManualLockAfterSoldOut("stx_abc");
