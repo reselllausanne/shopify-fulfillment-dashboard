@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState, type ComponentType, type ReactNode, type SVGProps } from "react";
 import { useTheme } from "@/app/components/ThemeProvider";
+import { payoutsApi } from "../_lib/payoutsApi";
 import type { PartnerInfo, PartnerUserInfo } from "../_lib/portal";
 import { Dialog } from "./Dialog";
 import {
@@ -51,6 +52,9 @@ const STOCK_ITEMS: NavItem[] = [
   { href: "/partners/requests", label: "Demandes et retraits", short: "Demandes", icon: MessageIcon },
 ];
 
+// Shown only when the payouts area is open for this partner (PARTNER_PAYOUTS flag, see /api/partners/payouts/status).
+const PAYOUTS_ITEM: NavItem = { href: "/partners/solde", label: "Solde et versements", short: "Solde", icon: WalletIcon };
+
 const DROPSHIPPING_DASHBOARD: NavItem = { href: "/partners/dropshipping", label: "Tableau dropshipping", icon: ChartIcon };
 
 // Existing dropshipping pages, unchanged.
@@ -71,7 +75,7 @@ function isActive(pathname: string | null, item: NavItem): boolean {
   return !item.exact && pathname.startsWith(`${item.href}/`);
 }
 
-function buildNav(showStock: boolean, openRequests: number, user: PartnerUserInfo | null): { groups: NavGroup[]; tabs: NavItem[] } {
+function buildNav(showStock: boolean, openRequests: number, user: PartnerUserInfo | null, showPayouts = false): { groups: NavGroup[]; tabs: NavItem[] } {
   // The account entries exist for a signed-in person (email + password), not for a quick-access session.
   const accountGroup: NavGroup[] = user
     ? [{ id: "account", title: "Compte", items: user.role === "OWNER" ? [ACCOUNT, ACCOUNT_USERS] : [ACCOUNT] }]
@@ -88,6 +92,7 @@ function buildNav(showStock: boolean, openRequests: number, user: PartnerUserInf
     };
   }
   const stock = STOCK_ITEMS.map((item) => (item.href === "/partners/requests" && openRequests > 0 ? { ...item, badge: openRequests } : item));
+  if (showPayouts) stock.splice(stock.findIndex((item) => item.href === "/partners/sales") + 1, 0, PAYOUTS_ITEM);
   return {
     groups: [
       { id: "home", title: null, items: [HOME] },
@@ -256,8 +261,21 @@ type PartnerShellProps = {
  */
 export function PartnerShell({ children, pathname, partner, partnerLoading, user, showStock, navPending, openRequests, onLogout }: PartnerShellProps) {
   const [menuOpen, setMenuOpen] = useState(false);
-  const { groups, tabs } = buildNav(showStock, openRequests, user);
+  const [payoutsOpen, setPayoutsOpen] = useState(false);
+  const { groups, tabs } = buildNav(showStock, openRequests, user, payoutsOpen);
   const tabActive = tabs.some((item) => isActive(pathname, item));
+
+  // One yes/no question, asked once: does this partner get the payouts area?
+  useEffect(() => {
+    if (!showStock) return;
+    let live = true;
+    void payoutsApi.enabled().then((enabled) => {
+      if (live) setPayoutsOpen(enabled);
+    });
+    return () => {
+      live = false;
+    };
+  }, [showStock]);
 
   // Close the mobile menu after a navigation.
   useEffect(() => {

@@ -10,6 +10,7 @@ import { errorMessage, isWhError, whGet } from "../_lib/api";
 import { Face } from "./face";
 import { useWarehouse } from "../_lib/context";
 import { useLoad, useOnline, useStockChanged } from "../_lib/hooks";
+import { usePayoutsEnabled } from "../_lib/payoutsApi";
 import PrintAgent from "./PrintAgent";
 import { cleanScan } from "./scan";
 import { Btn, Loading, cx } from "./ui";
@@ -40,6 +41,15 @@ export const WAREHOUSE_NAV: NavEntry[] = [
   { group: "Réglages", href: "/warehouse/partners/accounts", label: "Comptes partenaires", short: "Comptes", icon: icon("M12 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm-7 9v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1H5Z") },
   { group: "Réglages", href: "/warehouse/partners/applications", label: "Candidatures", short: "Candidatures", icon: icon("M7 4h10a1 1 0 0 1 1 1v15l-6-3-6 3V5a1 1 0 0 1 1-1Z") },
 ];
+
+/** Depositor payouts: shown only to the administration and only while the PARTNER_PAYOUTS flag is on. */
+const PAYOUTS_NAV: NavEntry = {
+  group: "Finances",
+  href: "/warehouse/tresorerie",
+  label: "Trésorerie et versements",
+  short: "Trésorerie",
+  icon: icon("M3 7h18v10H3V7Zm0 3h18M7 14h3"),
+};
 
 function isActive(pathname: string, href: string): boolean {
   if (href === "/warehouse") return pathname === "/warehouse";
@@ -124,6 +134,8 @@ export default function Shell({ children }: { children: ReactNode }) {
   const wh = useWarehouse();
   const online = useOnline();
   const siteCode = wh.site?.code ?? null;
+  const payoutsOn = usePayoutsEnabled(wh.status === "ready" && wh.isAdmin);
+  const nav = payoutsOn === true ? [...WAREHOUSE_NAV, PAYOUTS_NAV] : WAREHOUSE_NAV;
 
   const overview = useLoad<Overview>(() => whGet<Overview>("overview", { site: siteCode }, { silent: true }), [siteCode], {
     enabled: wh.status === "ready" && Boolean(siteCode),
@@ -284,7 +296,7 @@ export default function Shell({ children }: { children: ReactNode }) {
 
         {/* Section tabs (tablet / small screens) */}
         <nav className="mx-auto flex max-w-[1600px] gap-1 overflow-x-auto px-3 pb-1 lg:hidden" aria-label="Entrepôt">
-          {WAREHOUSE_NAV.map((n) => {
+          {nav.map((n) => {
             const active = isActive(pathname, n.href);
             return (
               <Link
@@ -318,9 +330,9 @@ export default function Shell({ children }: { children: ReactNode }) {
         {/* Left rail (desktop) */}
         <aside className="hidden w-56 shrink-0 lg:block">
           <nav className="sticky top-[7.5rem] rounded-lg border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-slate-900" aria-label="Entrepôt">
-            {WAREHOUSE_NAV.map((n, index) => {
+            {nav.map((n, index) => {
               const active = isActive(pathname, n.href);
-              const heading = n.group && n.group !== WAREHOUSE_NAV[index - 1]?.group ? n.group : null;
+              const heading = n.group && n.group !== nav[index - 1]?.group ? n.group : null;
               return (
                 <Fragment key={n.href}>
                 {heading ? <div className="px-3 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">{heading}</div> : null}
