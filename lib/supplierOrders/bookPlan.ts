@@ -13,7 +13,8 @@ import type { LineStatus, PoStatus } from "./types";
  *   line cancelled              → the purchase fell through: the pair is to buy again
  *
  * A pair is never taken from another live purchase (StockX, a shop, another supplier order), never written once it
- * is in a parcel, gone or cancelled by the customer: those are reported, not written.
+ * is in a parcel, gone or cancelled by the customer: those are reported, not written. A received line whose pair
+ * then went on to its customer (picked, packed, sent) is the normal end: nothing written, nothing reported.
  */
 
 export type BookUnitFacts = {
@@ -59,12 +60,23 @@ export type BookStep =
 const WRITABLE: readonly string[] = ["ORDERED", "BOUGHT", "IN_TRANSIT", "ARRIVED", "IN_STOCK"];
 /** States that mean "a purchase is under way or done" for this pair. */
 const SUPPLIED: readonly string[] = ["BOUGHT", "IN_TRANSIT", "ARRIVED"];
+/** States a pair reaches once it was here and went on to its customer: picked, packed, sent. */
+const SERVED: readonly string[] = ["PICKED", "PACKED", "LABELLED", "HANDED_OVER", "CONFIRMED", "DELIVERED"];
 
 const sameRef = (a: string | null | undefined, b: string | null | undefined) => {
   const x = String(a ?? "").trim().toUpperCase();
   return x !== "" && x === String(b ?? "").trim().toUpperCase();
 };
 const sameTime = (a: Date | null | undefined, b: Date | null | undefined) => (a ? a.getTime() : null) === (b ? b.getTime() : null);
+
+/**
+ * The line was received, the purchase on the pair is this order's, and the pair then went on to its customer:
+ * the normal end of a line bought for a customer order. Nothing to write, nothing to warn about (the pair does
+ * not "go to stock": it is the one that was picked and sent).
+ */
+function servedFromThisOrder(unit: BookUnitFacts, reference: string, line: Pick<BookLineFacts, "status">): boolean {
+  return line.status === "RECEIVED" && SERVED.includes(unit.state) && sameRef(unit.supplierRef, reference);
+}
 
 /** The other live purchase this pair carries ("STOCKX 03-ABC"), or null. */
 export function boughtElsewhere(unit: BookUnitFacts, reference: string): string | null {
@@ -87,6 +99,7 @@ export function closedText(state: string): string | null {
 export function unitWarning(unit: BookUnitFacts | null, reference: string, line: Pick<BookLineFacts, "status">): string | null {
   if (!unit) return "Paire introuvable dans le carnet.";
   if (line.status === "CANCELLED") return null;
+  if (servedFromThisOrder(unit, reference, line)) return null;
   const closed = closedText(unit.state);
   if (closed) return closed;
   const other = boughtElsewhere(unit, reference);
@@ -141,6 +154,7 @@ export function planBookSteps(order: BookOrderFacts, lines: BookLineFacts[], uni
       }
       continue;
     }
+    if (servedFromThisOrder(unit, order.reference, line)) continue;
     const closed = closedText(unit.state);
     if (closed) {
       steps.push({ kind: "skip", lineId: line.id, unitId, text: closed });

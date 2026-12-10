@@ -444,7 +444,12 @@ export default function SupplierOrderPage() {
           text: (
             <>
               <p>La commande ne viendra pas. Elle reste dans la liste « Annulées » avec son historique.</p>
-              {linkedOpen ? <p>Les paires des commandes client qu&apos;elle achetait redeviennent « à acheter ».</p> : null}
+              {linkedOpen ? (
+                <p>
+                  Les paires des commandes client qu&apos;elle achetait redeviennent « à acheter ». L&apos;acheteur automatique StockX n&apos;est pas relâché : s&apos;il doit
+                  les acheter, les relâcher dans Commandes.
+                </p>
+              ) : null}
             </>
           ),
           fields: [{ key: "reason", label: "Pourquoi ?", required: true, placeholder: "Rupture chez le fournisseur, erreur…" }],
@@ -510,7 +515,12 @@ export default function SupplierOrderPage() {
             {l.productName}
             {l.sizeLabel ? `, taille ${l.sizeLabel}` : ""} ne viendra pas.
           </p>
-          {l.orderBookUnitId ? <p>La paire de la commande client {l.unit?.orderRef ?? ""} redevient « à acheter ».</p> : null}
+          {l.orderBookUnitId ? (
+            <p>
+              La paire de la commande client {l.unit?.orderRef ?? ""} redevient « à acheter ». L&apos;acheteur automatique StockX n&apos;est pas relâché : s&apos;il doit
+              l&apos;acheter, la relâcher dans Commandes.
+            </p>
+          ) : null}
         </>
       ),
       fields: [{ key: "reason", label: "Pourquoi ?", placeholder: "Facultatif : rupture, taille indisponible…" }],

@@ -113,6 +113,29 @@ describe("what the order book hears from a supplier order", () => {
     ]);
   });
 
+  it("says nothing once a received pair went on to its customer, and still warns when the pair was not ours", () => {
+    const receivedAt = new Date("2026-12-20T09:00:00Z");
+    const received = (id: string, unitId: string) => line(id, unitId, { status: "RECEIVED", receivedAt });
+    const done = order({ status: "RECEIVED" });
+    // Our pair, picked, packed, sent, delivered: the normal end of the line.
+    expect(
+      planBookSteps(
+        done,
+        [received("l1", "u1"), received("l2", "u2"), received("l3", "u3"), received("l4", "u4")],
+        units(ours("u1", { state: "PICKED" }), ours("u2", { state: "PACKED" }), ours("u3", { state: "CONFIRMED" }), ours("u4", { state: "DELIVERED" })),
+        NOW
+      )
+    ).toEqual([]);
+    // Served from the shelves while the purchase on the pair was someone else's: our pair does go to stock.
+    expect(planBookSteps(done, [received("l1", "u1")], units(unit("u1", { state: "PICKED", supplierName: "STOCKX", supplierRef: "03-ABC" })), NOW)).toEqual([
+      { kind: "skip", lineId: "l1", unitId: "u1", text: "Déjà servie depuis le stock (prélevée) : la paire ira en stock." },
+    ]);
+    // The customer cancelled after our pair arrived: it goes to stock.
+    expect(planBookSteps(done, [received("l1", "u1")], units(ours("u1", { state: "CANCELLED" })), NOW)).toEqual([
+      { kind: "skip", lineId: "l1", unitId: "u1", text: "Commande client annulée : la paire ira en stock." },
+    ]);
+  });
+
   it("gives the pair back to « à acheter » when its line is cancelled, only if the purchase is still ours", () => {
     const cancelled = line("l1", "u1", { status: "CANCELLED" });
     expect(planBookSteps(order({ status: "CANCELLED" }), [cancelled], units(ours("u1")), NOW)).toEqual([
@@ -145,5 +168,14 @@ describe("pairs bought elsewhere", () => {
     expect(unitWarning(list.get("u2") ?? null, REF, { status: "OPEN" })).toBeNull();
     expect(unitWarning(null, REF, { status: "OPEN" })).toBe("Paire introuvable dans le carnet.");
     expect(unitWarning(unit("u", { state: "CANCELLED" }), REF, { status: "CANCELLED" })).toBeNull();
+  });
+
+  it("are not confused with a received pair that went on to its customer", () => {
+    expect(unitWarning(ours("u", { state: "DELIVERED" }), REF, { status: "RECEIVED" })).toBeNull();
+    expect(unitWarning(ours("u", { state: "PICKED" }), REF, { status: "RECEIVED" })).toBeNull();
+    // Still said while the line is expected, or when the pair is not ours, or when the customer cancelled.
+    expect(unitWarning(ours("u", { state: "PICKED" }), REF, { status: "OPEN" })).toBe("Déjà servie depuis le stock (prélevée) : la paire ira en stock.");
+    expect(unitWarning(unit("u", { state: "CONFIRMED", supplierName: "STOCKX", supplierRef: "03-ABC" }), REF, { status: "RECEIVED" })).toBe("Déjà partie chez le client : la paire ira en stock.");
+    expect(unitWarning(ours("u", { state: "CANCELLED" }), REF, { status: "RECEIVED" })).toBe("Commande client annulée : la paire ira en stock.");
   });
 });
