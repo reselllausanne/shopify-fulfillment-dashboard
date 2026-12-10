@@ -33,10 +33,10 @@ import { useDebounced } from "../_lib/useApi";
 
 type TabKey = "entrepot" | "route" | "sorties" | "toutes";
 type ViewKey = "liste" | "modeles";
-type StatusFilter = "ALL" | "STORED" | "IN_CONTROL" | "SALE_AUTHORIZED" | "BLOCKED" | "CHECKING";
+type StatusFilter = "ALL" | "SALE_AUTHORIZED" | "STORED" | "BLOCKED" | "CHECKING";
 
 const TAB_KEYS: TabKey[] = ["entrepot", "route", "sorties", "toutes"];
-const STATUS_FILTERS: StatusFilter[] = ["ALL", "STORED", "IN_CONTROL", "SALE_AUTHORIZED", "BLOCKED", "CHECKING"];
+const STATUS_FILTERS: StatusFilter[] = ["ALL", "SALE_AUTHORIZED", "STORED", "BLOCKED", "CHECKING"];
 const PAGE_SIZE = 24;
 
 /** Tab + chip → filters of the API. The partner is never part of them: the session decides. */
@@ -50,7 +50,7 @@ function apiFilters(tab: TabKey, status: StatusFilter, search: string, itemId: s
 
 /** Pairs of a model/size that are in the warehouse (the API counts "blocked" with "checking"). */
 function inWarehouse(group: PartnerItemGroup): number {
-  return group.inControl + group.stored + group.saleAuthorized + group.blocked;
+  return group.stored + group.saleAuthorized + group.blocked;
 }
 
 function siteLabel(unit: Pick<PartnerUnitRow, "siteName" | "siteCode">): string {
@@ -167,11 +167,10 @@ function UnitCards({ units }: { units: PartnerUnitRow[] }) {
 
 function GroupBreakdown({ group }: { group: PartnerItemGroup }) {
   const parts: { status: PartnerUnitStatus; count: number; label: string }[] = [
-    { status: "STORED", count: group.stored, label: UNIT_STATUS.STORED.label },
-    { status: "IN_CONTROL", count: group.inControl, label: UNIT_STATUS.IN_CONTROL.label },
     { status: "SALE_AUTHORIZED", count: group.saleAuthorized, label: UNIT_STATUS.SALE_AUTHORIZED.label },
-    // The grouped answer counts blocked pairs and pairs being located together.
-    { status: "BLOCKED", count: group.blocked, label: "Bloqué ou en vérification" },
+    { status: "STORED", count: group.stored, label: UNIT_STATUS.STORED.label },
+    // The grouped answer counts held-back pairs and pairs being located together.
+    { status: "BLOCKED", count: group.blocked, label: "Retenue ou en vérification" },
   ];
   const shown = parts.filter((p) => p.count > 0);
   if (shown.length === 0) return null;
@@ -282,7 +281,9 @@ function StockScreen() {
 
   const tabParam = params.get("tab") as TabKey | null;
   const tab: TabKey = tabParam && TAB_KEYS.includes(tabParam) ? tabParam : "entrepot";
-  const statusParam = params.get("statut") as StatusFilter | null;
+  // « En contrôle » is now part of « Retenue »: an old link keeps working.
+  const rawStatus = params.get("statut");
+  const statusParam = (rawStatus === "IN_CONTROL" ? "BLOCKED" : rawStatus) as StatusFilter | null;
   const status: StatusFilter = tab === "entrepot" && statusParam && STATUS_FILTERS.includes(statusParam) ? statusParam : "ALL";
   const view: ViewKey = params.get("vue") === "modeles" ? "modeles" : "liste";
   const query = params.get("q") ?? "";
@@ -421,9 +422,8 @@ function StockScreen() {
   ];
   const chips: TabItem<StatusFilter>[] = [
     { value: "ALL", label: "Tous", count: inWarehouseCount },
-    { value: "STORED", label: UNIT_STATUS.STORED.label, count: summary?.stored ?? null },
-    { value: "IN_CONTROL", label: UNIT_STATUS.IN_CONTROL.label, count: summary?.inControl ?? null },
     { value: "SALE_AUTHORIZED", label: UNIT_STATUS.SALE_AUTHORIZED.label, count: summary?.saleAuthorized ?? null },
+    { value: "STORED", label: UNIT_STATUS.STORED.label, count: summary?.stored ?? null },
     { value: "BLOCKED", label: UNIT_STATUS.BLOCKED.label, count: summary?.blocked ?? null },
     { value: "CHECKING", label: UNIT_STATUS.CHECKING.label, count: summary?.checking ?? null },
   ];

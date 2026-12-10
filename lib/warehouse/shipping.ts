@@ -2,10 +2,11 @@ import { Prisma } from "@prisma/client";
 import { classifyScan } from "./codes";
 import { isSalesLinkEnabled } from "./config";
 import type { WarehouseConn, WarehouseDb } from "./db";
+import { DEPOSIT_NO_AGREEMENT } from "./depositSale";
 import { conflict, invalid, notFound } from "./errors";
 import { assertWritesEnabled } from "./operations";
 import { recordOpenLines } from "./saleLines";
-import { listActiveAllocations, listSaleCandidates, reserveUnitForLine, type SaleAllocationView, type SaleCandidate } from "./sales";
+import { bestSaleCandidate, listActiveAllocations, listSaleCandidates, reserveUnitForLine, type SaleAllocationView, type SaleCandidate } from "./sales";
 import { gtinKey } from "./shopStock";
 import type { ActorContext } from "./types";
 import { resolveScan } from "./units";
@@ -197,8 +198,32 @@ export function whyBlocked(r: { step: ShippingStep; ageDays: number; late: boole
   return null;
 }
 
-/** A pair kept for a depositor with no sale right never serves an order on its own. */
-const isFreeToSell = (c: SaleCandidate) => c.blockers.length === 0 && !(c.ownerKind === "PARTNER" && c.saleState === "STORAGE_ONLY");
+/**
+ * A pair that may serve an order on its own: nothing blocks it and the shared rule says it is sellable (pairChoice).
+ * A depositor pair needs no per-pair sale right; it needs an active partner, an ACTIVE agreement and a price (these
+ * facts come with the candidate: listSaleCandidates reads them, in the same query as the pair).
+ */
+const notSellableWords = (c: SaleCandidate): string =>
+  c.ownerKind === "PARTNER"
+    ? [!c.partnerActive && "déposant désactivé", !c.agreementActive && DEPOSIT_NO_AGREEMENT, !(c.validatedPrice != null && c.validatedPrice > 0) && "pas de prix saisi par le déposant"].filter(Boolean).join(", ") || "paire non vendable"
+    : "propriétaire à confirmer";
+
+/** Why a pair does not serve an order on its own, or null when it is free to sell. */
+export function notFreeToSellReason(c: SaleCandidate): string | null {
+  if (c.blockers.length) return c.blockers.join(", ");
+  return c.sellable ? null : notSellableWords(c);
+}
+
+export const isFreeToSell = (c: SaleCandidate): boolean => notFreeToSellReason(c) === null;
+
+/**
+ * Kept for the callers that still ask for it (the wall screen): a candidate now carries the depositor facts itself
+ * (partnerActive, agreementActive, validatedPrice, sellable), so nothing is read here any more.
+ */
+export type ShippingCandidate = SaleCandidate;
+export async function withDepositSaleFacts(_conn: WarehouseConn, candidates: SaleCandidate[]): Promise<ShippingCandidate[]> {
+  return candidates;
+}
 
 const pairFromCandidate = (c: SaleCandidate): ShippingPair => ({
   unitId: c.unitId,
@@ -290,7 +315,7 @@ export function buildShippingRows(
           if (unit.stage === "SUPPLIER_CANCELLED") note = "Achat annulé, mais la paire est en rayon.";
         } else {
           step = unit.stage === "NOT_BOUGHT" ? "TO_BUY" : unit.stage === "SUPPLIER_CANCELLED" ? "SUPPLIER_CANCELLED" : "OTHER_STOCK";
-          if (key && kept.get(key)) note = "La paire d'un déposant correspond : son accord est nécessaire.";
+          if (key && kept.get(key)) note = "Une paire de déposant correspond mais n'est pas vendable : accord de dépôt, prix ou partenaire à vérifier.";
         }
       }
       const eta = unit.eta && !Number.isNaN(Date.parse(unit.eta)) ? unit.eta : null;
@@ -416,7 +441,7 @@ export async function scanForShipping(conn: WarehouseConn, rawCode: string): Pro
       name: scan.unit.itemName ?? "Paire",
       sizeLabel: scan.unit.itemSizeLabel,
       locationCode: scan.unit.currentLocationCode,
-      blockers: held.length ? [] : !mine ? ["paire sortie du stock ou déjà réservée"] : mine.blockers.length ? mine.blockers : isFreeToSell(mine) ? [] : ["paire d'un déposant en « stockage seul »"],
+      blockers: held.length ? [] : !mine ? ["paire sortie du stock ou déjà réservée"] : [notFreeToSellReason(mine)].filter((x): x is string => x !== null),
     };
     if (held.length) return { kind: "PAIR", message: "Cette paire est réservée pour cette commande.", pair, rows: held };
     const keys = new Set(gtins.map((g) => gtinKey(g.value)));
@@ -476,12 +501,12 @@ export async function reserveForShipping(
   const line = snapshot.lines.find((l) => l.channel === input.channel && l.lineRef === input.lineRef);
   if (!line) throw notFound("Ligne de commande à expédier");
   if (!line.gtin) throw conflict("CONFLICT", "Cette ligne n'a pas de code-barres : impossible de vérifier la paire.");
-  const candidates = await listSaleCandidates(db, [line.gtin], { allowStorageOnly: true });
+  // strictCatalog: the pair is chosen on the catalogue price of our own pairs: never on a guess when it cannot be read.
+  const candidates = await listSaleCandidates(db, [line.gtin], { allowStorageOnly: true, strictCatalog: true });
   const pair = candidates.find((c) => c.unitId === input.unitId);
   // A pair already reserved or gone is left to the reservation itself, which answers a repeated gesture.
   if (pair && !isFreeToSell(pair)) {
-    const why = pair.blockers.length ? pair.blockers.join(", ") : "paire d'un déposant en « stockage seul »";
-    throw conflict("UNIT_STATE_CONFLICT", `Paire non réservable : ${why}.`);
+    throw conflict("UNIT_STATE_CONFLICT", `Paire non réservable : ${notFreeToSellReason(pair)}.`);
   }
   if (!pair) {
     const same = await db.$queryRaw<{ ok: number }[]>(Prisma.sql`
@@ -493,6 +518,16 @@ export async function reserveForShipping(
     SELECT "unitId" FROM "WarehouseSaleAllocation" WHERE "channel" = ${line.channel} AND "lineRef" = ${line.lineRef} AND "status" = 'ACTIVE'`);
   if (taken.length >= line.units.length && !taken.some((t) => t.unitId === input.unitId)) {
     throw conflict("ALREADY_ALLOCATED", "Cette commande a déjà sa paire : la libérer avant d'en choisir une autre.");
+  }
+  // The pair that sells is exactly the one the choice names (cheapest sellable, then ours, then the earliest received),
+  // never another, not even at the same price: a depositor is paid for the pair that was reserved.
+  const best = bestSaleCandidate(line.gtin, candidates);
+  if (pair && best && best.unitId !== pair.unitId) {
+    throw conflict(
+      "UNIT_STATE_CONFLICT",
+      `Ce n'est pas la paire à vendre : prendre la moins chère (${best.shortRef}${best.locationCode ? `, ${best.locationCode}` : ""}).`,
+      { bestUnitId: best.unitId }
+    );
   }
   await recordOpenLines(db, [
     {
@@ -511,7 +546,16 @@ export async function reserveForShipping(
   ]);
   return reserveUnitForLine(
     db,
-    { opKey: input.opKey, unitId: input.unitId, channel: line.channel, orderRef: line.orderRef, lineRef: line.lineRef, allowStorageOnly: true, terms: { orderDate: line.orderDate } },
+    {
+      opKey: input.opKey,
+      unitId: input.unitId,
+      channel: line.channel,
+      orderRef: line.orderRef,
+      lineRef: line.lineRef,
+      allowStorageOnly: true,
+      terms: { orderDate: line.orderDate },
+      catalogPriceChf: pair?.catalogPriceChf ?? null,
+    },
     ctx
   );
 }

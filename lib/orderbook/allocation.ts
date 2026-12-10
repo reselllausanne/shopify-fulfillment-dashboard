@@ -1,3 +1,4 @@
+import { comparePairs } from "@/lib/warehouse/pairChoice";
 import type { BookUnit } from "./book";
 import { gtinCodeKey } from "./rules";
 import type { UnitState } from "./types";
@@ -22,6 +23,9 @@ export type ShelfPair = {
   receivedAt: Date | null;
   /** `${channel}:${lineRef}` of the line it is reserved for; null when free. */
   heldBy: string | null;
+  /** OWN | PARTNER, and the validated CHF price: with them the free pairs are handed out cheapest first, as the shipping side does. */
+  ownerKind?: string;
+  priceChf?: number | null;
 };
 
 /** A unit sold from our stock that left without its pair being recorded out. */
@@ -73,7 +77,10 @@ export function allocateShelf(sold: SoldUnit[], shelf: Pick<Shelf, "pairs" | "go
     if (pair.heldBy) held.set(pair.heldBy, [...(held.get(pair.heldBy) ?? []), pair]);
     else free.set(key, [...(free.get(key) ?? []), pair]);
   }
-  for (const list of free.values()) list.sort((a, b) => time(a.receivedAt) - time(b.receivedAt) || a.unitId.localeCompare(b.unitId));
+  // The order the shipping side hands pairs out in (lib/warehouse/pairChoice): cheapest first, our own pair on a tie,
+  // then the earliest received. Pairs that carry no price or owner (old callers) keep the first in, first out order.
+  const rankable = (p: ShelfPair) => ({ unitId: p.unitId, ownerKind: p.ownerKind ?? "OWN", validatedPrice: p.priceChf ?? null, receivedAt: p.receivedAt });
+  for (const list of free.values()) list.sort((a, b) => comparePairs(rankable(a), rankable(b)));
 
   // Sales that left without their pair: each uses up one pair that was here when it was ordered (the order
   // date has no hour on some channels, hence the day of grace).

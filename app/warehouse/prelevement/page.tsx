@@ -65,8 +65,10 @@ export default function PickingPage() {
     return () => window.clearTimeout(timer);
   }, [doubt]);
 
+  // The pair scanned is always the one the line expects (decidePick refuses any other): it is reserved for the
+  // line when the board only proposed it.
   const take = async (line: PickLine, unitId: string) => {
-    if (line.pair.allocationId === null || line.pair.unitId !== unitId) {
+    if (line.pair.allocationId === null) {
       await whGesture("shipping/reserve", { opKey: newOpKey("pk"), unitId, channel: line.channel, lineRef: line.lineRef });
     }
     const book = await markBook(line, "PICKED", { note: `Prélevée en rayon (${locationLabel(line.pair)}).` });
@@ -102,6 +104,9 @@ export default function PickingPage() {
         return;
       case "ALREADY_PICKED":
         flow.notify("info", "Déjà prélevée.", decision.line.orderRef);
+        return;
+      case "WRONG_PAIR":
+        flow.notify("error", "Pas la bonne paire.", `${decision.line.orderRef} · ${decision.line.productName}${decision.line.sizeLabel ? ` ${decision.line.sizeLabel}` : ""} · paire attendue : ${decision.expected}`);
         return;
       case "NOT_EXPECTED":
         flow.notify("error", "Cette paire n'est pas à prélever.", res.kind === "UNIT" ? `${res.unit.itemName}${res.unit.itemSizeLabel ? ` ${res.unit.itemSizeLabel}` : ""}` : undefined);

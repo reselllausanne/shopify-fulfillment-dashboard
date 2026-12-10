@@ -148,18 +148,28 @@ async function loadLinks(): Promise<RefundLink[]> {
   return links;
 }
 
-async function markTerminal(link: RefundLink, status: "CANCELLED" | "REFUNDED"): Promise<void> {
+/**
+ * Release a link: its status becomes terminal, so the buyer sees the line again.
+ * By StockX number (every link of that number), or only the one row when `rowId` is given
+ * (double-link cleanup: the same number sits on two sales and only the loser is released).
+ */
+export async function markTerminal(
+  link: RefundLink,
+  status: "CANCELLED" | "REFUNDED",
+  opts?: { rowId?: string }
+): Promise<void> {
   if (isTerminalStockxBuyStatus(link.stockxStatus)) return;
+  const target = opts?.rowId ? { id: opts.rowId } : { stockxOrderNumber: link.stockxOrderNumber };
   if (link.source === "galaxus") {
     // NULL-status rows (DB_RECONCILE links) are included: a bare NOT IN would skip them forever.
     await (prisma as any).galaxusStockxMatch.updateMany({
-      where: { stockxOrderNumber: link.stockxOrderNumber, AND: [stockxStatusNotTerminalWhere({ nullable: true })] },
+      where: { ...target, AND: [stockxStatusNotTerminalWhere({ nullable: true })] },
       data: { stockxStatus: status, updatedAt: new Date() },
     });
     return;
   }
   await prisma.orderMatch.updateMany({
-    where: { stockxOrderNumber: link.stockxOrderNumber, AND: [stockxStatusNotTerminalWhere({ nullable: false })] },
+    where: { ...target, AND: [stockxStatusNotTerminalWhere({ nullable: false })] },
     data: { stockxStatus: status },
   });
 }

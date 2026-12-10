@@ -26,12 +26,15 @@ function unit(over: Partial<MirrorUnit> = {}): MirrorUnit {
     siteCode: "CH01",
     reserved: false,
     validatedPrice: null,
-    agreement: null,
+    partnerActive: false,
+    agreementActive: false,
+    receivedAt: "2026-12-01T10:00:00.000Z",
     ...over,
   };
 }
+/** An accepted depositor's pair: partner active, agreement ACTIVE, a price entered. Stored « stockage seul » (the reception default). */
 const partner = (over: Partial<MirrorUnit> = {}) =>
-  unit({ ownerKind: "PARTNER", partnerKey: "TONY", saleState: "SALE_AUTHORIZED", validatedPrice: 180, agreement: { saleAllowed: true, channels: [] }, ...over });
+  unit({ ownerKind: "PARTNER", partnerKey: "TONY", saleState: "STORAGE_ONLY", validatedPrice: 180, partnerActive: true, agreementActive: true, ...over });
 
 describe("switch", () => {
   it("is off unless asked, and has a shadow position that is not live", () => {
@@ -77,14 +80,26 @@ describe("which pair may be offered", () => {
     expect(unitSkipReason(unit({ ownerKind: "UNKNOWN" }), POLICY)).toBe("OWNER_UNKNOWN");
   });
 
-  it("a depositor's pair needs the sale right, an agreement that allows the sale and this channel, and a validated price", () => {
+  it("a depositor's pair of an accepted partner is sellable with no per-pair authorisation", () => {
     expect(unitSkipReason(partner(), POLICY)).toBeNull();
-    expect(unitSkipReason(partner({ saleState: "STORAGE_ONLY" }), POLICY)).toBe("PARTNER_NO_SALE_RIGHT");
-    expect(unitSkipReason(partner({ agreement: null }), POLICY)).toBe("PARTNER_NO_AGREEMENT");
-    expect(unitSkipReason(partner({ agreement: { saleAllowed: false, channels: [] } }), POLICY)).toBe("PARTNER_NO_AGREEMENT");
-    expect(unitSkipReason(partner({ agreement: { saleAllowed: true, channels: ["SHOPIFY"] } }), POLICY)).toBe("PARTNER_CHANNEL");
-    expect(unitSkipReason(partner({ agreement: { saleAllowed: true, channels: ["shopify", "galaxus"] } }), POLICY)).toBeNull();
+    expect(unitSkipReason(partner({ saleState: "SALE_AUTHORIZED" }), POLICY)).toBeNull();
+    // Any price he wants: no validation by us.
+    expect(unitSkipReason(partner({ validatedPrice: 1 }), POLICY)).toBeNull();
+    expect(unitSkipReason(partner({ validatedPrice: 5000 }), POLICY)).toBeNull();
+  });
+
+  it("a depositor's pair is not sellable when the partner is inactive, has no active agreement, or entered no price", () => {
+    expect(unitSkipReason(partner({ partnerActive: false }), POLICY)).toBe("PARTNER_INACTIVE");
+    expect(unitSkipReason(partner({ agreementActive: false }), POLICY)).toBe("PARTNER_NO_AGREEMENT");
     expect(unitSkipReason(partner({ validatedPrice: null }), POLICY)).toBe("PARTNER_NO_PRICE");
+    expect(unitSkipReason(partner({ validatedPrice: 0 }), POLICY)).toBe("PARTNER_NO_PRICE");
+  });
+
+  it("a failed control or a blocked pair (the explicit exclusions) is never sellable, whoever owns it", () => {
+    expect(unitSkipReason(partner({ qcState: "QUARANTINE", saleState: "BLOCKED" }), POLICY)).toBe("QUARANTINE");
+    expect(unitSkipReason(partner({ qcState: "PENDING" }), POLICY)).toBe("QC_PENDING");
+    expect(unitSkipReason(partner({ saleState: "BLOCKED" }), POLICY)).toBe("SALE_BLOCKED");
+    expect(unitSkipReason(partner({ presence: "OUT" }), POLICY)).toBe("NOT_PRESENT");
   });
 
   it("a site list keeps other sites out", () => {
@@ -108,11 +123,52 @@ describe("plan", () => {
     expect(plan.skipped[0]).toMatchObject({ reason: "QC_PENDING", owner: "Stock propre" });
   });
 
-  it("uses the lowest validated price of the pairs; none validated = the catalogue price", () => {
-    const priced = planWarehouseChannelStock({ units: [unit({ validatedPrice: 210 }), partner({ validatedPrice: 180 }), unit()], policy: POLICY });
-    expect(priced.rows[0]).toMatchObject({ priceChf: 180, priceSource: "WAREHOUSE_PRICE" });
+  it("publishes the price of the cheapest sellable pair, own or depositor", () => {
+    const cheapest = planWarehouseChannelStock({ units: [unit({ validatedPrice: 210 }), partner({ validatedPrice: 180 }), partner({ validatedPrice: 195 })], policy: POLICY });
+    expect(cheapest.rows[0]).toMatchObject({ priceChf: 180, priceSource: "WAREHOUSE_PRICE", onHand: 3 });
+    const ours = planWarehouseChannelStock({ units: [unit({ validatedPrice: 150 }), partner({ validatedPrice: 180 })], policy: POLICY });
+    expect(ours.rows[0]).toMatchObject({ priceChf: 150, priceSource: "WAREHOUSE_PRICE" });
+  });
+
+  it("an own pair with no validated price goes out at the catalogue price; with no known price it sells after the depositors' priced pairs", () => {
     const market = planWarehouseChannelStock({ units: [unit()], policy: POLICY });
-    expect(market.rows[0]).toMatchObject({ priceChf: null, priceSource: "CATALOG" });
+    expect(market.rows[0]).toMatchObject({ priceChf: null, priceSource: "CATALOG", onHand: 1 });
+    // We do not sell blind: the depositor's priced pair is the one sold and priced.
+    const mixed = planWarehouseChannelStock({ units: [partner({ unitId: "dep", validatedPrice: 180 }), unit({ unitId: "own" })], policy: POLICY });
+    expect(mixed.rows[0].unitIds).toContain("own");
+    expect(mixed.rows[0]).toMatchObject({ priceChf: 180, priceSource: "WAREHOUSE_PRICE", nextUnitId: "dep", onHand: 2 });
+  });
+
+  it("with the catalogue price known, the cheaper of it and the depositor's price wins", () => {
+    const units = () => [partner({ validatedPrice: 180 }), unit()];
+    const catalogCheaper = planWarehouseChannelStock({ units: units(), policy: POLICY, catalogPrices: new Map([["196149312345", 150]]) });
+    expect(catalogCheaper.rows[0]).toMatchObject({ priceChf: null, priceSource: "CATALOG" });
+    const depositorCheaper = planWarehouseChannelStock({ units: units(), policy: POLICY, catalogPrices: new Map([["196149312345", 220]]) });
+    expect(depositorCheaper.rows[0]).toMatchObject({ priceChf: 180, priceSource: "WAREHOUSE_PRICE" });
+  });
+
+  it("the catalogue price is looked up under any barcode of the article, and a depositor's pair never uses it", () => {
+    const aliased = unit({ unitId: "own", gtin: "196149312345", aliasGtins: ["0196149312345", "4066749735470"] });
+    const dep = partner({ unitId: "dep", validatedPrice: 180 });
+    // Known only under the alias key: still found.
+    const byAlias = planWarehouseChannelStock({ units: [aliased, dep], policy: POLICY, catalogPrices: new Map([["4066749735470", 150]]) });
+    expect(byAlias.rows[0]).toMatchObject({ nextUnitId: "own", priceChf: null, priceSource: "CATALOG" });
+    // A catalogue price that cannot be used (zero, NaN) is no price.
+    const zero = planWarehouseChannelStock({ units: [aliased, dep], policy: POLICY, catalogPrices: new Map([["196149312345", 0]]) });
+    expect(zero.rows[0]).toMatchObject({ nextUnitId: "dep", priceChf: 180 });
+    // The catalogue never lowers a validated price.
+    const validated = planWarehouseChannelStock({ units: [unit({ unitId: "own-v", validatedPrice: 200 }), dep], policy: POLICY, catalogPrices: new Map([["196149312345", 100]]) });
+    expect(validated.rows[0]).toMatchObject({ nextUnitId: "dep", priceChf: 180 });
+  });
+
+  it("the pairs held for orders already placed go cheapest first: the next pair to sell sets the price", () => {
+    const cheap = partner({ validatedPrice: 150 });
+    const dear = partner({ validatedPrice: 200 });
+    const plan = planWarehouseChannelStock({ units: [dear, cheap], policy: POLICY, demand: new Map([["196149312345", 1]]) });
+    expect(plan.rows[0]).toMatchObject({ onHand: 2, held: 1, qty: 1, priceChf: 200, nextUnitId: dear.unitId });
+    // Every pair held: nothing to sell, the price stays that of the cheapest pair.
+    const all = planWarehouseChannelStock({ units: [dear, cheap], policy: POLICY, demand: new Map([["196149312345", 5]]) });
+    expect(all.rows[0]).toMatchObject({ qty: 0, priceChf: 150, nextUnitId: null });
   });
 
   it("an article with two barcodes is offered under ONE: the one the catalogue knows", () => {
@@ -195,7 +251,7 @@ describe("what a pass must write", () => {
 
   it("a new barcode, a price validated, a pair held for an order", () => {
     expect(diffMirrorRows([], planned([unit()]))).toMatchObject({ channelChanged: ["196149312345"], offerChanged: ["196149312345"] });
-    const repriced = diffMirrorRows([stored()], planned([unit({ validatedPrice: 199 }), unit()]));
+    const repriced = diffMirrorRows([stored()], planned([unit({ validatedPrice: 199 }), unit({ validatedPrice: 205 })]));
     expect(repriced).toMatchObject({ channelChanged: ["196149312345"], offerChanged: ["196149312345"] });
     const held = diffMirrorRows([stored()], planned([unit(), unit()], new Map([["196149312345", 1]])));
     expect(held.upserts[0]).toMatchObject({ onHand: 2, held: 1, qty: 1 });

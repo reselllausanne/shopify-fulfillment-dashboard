@@ -30,19 +30,22 @@ const UNITS_SQL = `
          (SELECT min(pr."publicPrice")::float8 FROM "WarehouseUnitPrice" pr
            WHERE pr."unitId" = u."id" AND pr."itemId" = u."itemId" AND pr."status" = 'VALIDATED'
              AND pr."publicPrice" > 0 AND pr."currency" = 'CHF') AS "validatedPrice",
-         ag."saleAllowed" AS "agreementSaleAllowed", ag."channels" AS "agreementChannels"
+         p."active" AS "partnerActive", u."receivedAt"::text AS "receivedAt",
+         EXISTS (SELECT 1 FROM "WarehouseDepositAgreement" a WHERE a."partnerId" = u."ownerPartnerId" AND a."status" = 'ACTIVE') AS "agreementActive"
   FROM "WarehouseUnit" u
   JOIN "WarehouseItem" i ON i."id" = u."itemId"
   LEFT JOIN "Partner" p ON p."id" = u."ownerPartnerId"
   LEFT JOIN "WarehouseSite" s ON s."id" = u."currentSiteId"
-  LEFT JOIN LATERAL (
-    SELECT a."saleAllowed", a."channels" FROM "WarehouseDepositAgreement" a
-     WHERE a."partnerId" = u."ownerPartnerId" AND a."status" = 'ACTIVE' ORDER BY a."version" DESC LIMIT 1
-  ) ag ON true
   WHERE u."presence" = 'PRESENT'
+    AND (u."ownerKind" <> 'PARTNER' OR p."active" = true)
   ORDER BY u."id"`;
 
-/** Every pair on site, with what decides whether it may be offered. */
+/**
+ * Every pair on site, with what decides whether it may be offered: the owner (partner active, ACTIVE agreement,
+ * validated price: lib/warehouse/pairChoice), the control, the sale block, the reception date for the tie-break.
+ * A depositor pair whose partner is inactive (or whose partner row is missing) is left out: it is never offered, and its
+ * barcode falls back to zero at the next pass.
+ */
 export async function loadWarehouseUnits(q: Query): Promise<MirrorUnit[]> {
   const rows = await q<any>(UNITS_SQL);
   return rows.map((r) => ({
@@ -64,10 +67,9 @@ export async function loadWarehouseUnits(q: Query): Promise<MirrorUnit[]> {
     siteCode: r.siteCode ? String(r.siteCode) : null,
     reserved: Boolean(r.reserved),
     validatedPrice: r.validatedPrice == null ? null : Number(r.validatedPrice),
-    agreement:
-      r.agreementSaleAllowed == null
-        ? null
-        : { saleAllowed: Boolean(r.agreementSaleAllowed), channels: Array.isArray(r.agreementChannels) ? r.agreementChannels.map(String) : [] },
+    partnerActive: r.partnerActive === true,
+    agreementActive: r.agreementActive === true,
+    receivedAt: r.receivedAt ? String(r.receivedAt) : null,
   }));
 }
 

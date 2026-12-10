@@ -25,6 +25,7 @@ import {
   saveState,
   stateBlocks,
   writeReport,
+  type SurplusPass,
 } from "@/lib/stockxAutoCheckout/galaxusNightBuyer";
 
 const exists = (f: string) => fs.stat(f).then(() => true).catch(() => false);
@@ -69,9 +70,10 @@ async function main() {
       await sleep(120_000);
       continue;
     }
+    const surplusPass: SurplusPass = { count: 0 }; // one sweep of the queue = one pass
     for (const pair of todo) {
       if (!(await exists(ON_FILE)) || (await exists(HALT_FILE))) break;
-      await processPair(pair, state);
+      await processPair(pair, state, { surplusPass });
       await saveState(state);
       await writeReport(state);
       await sleep(2_500);

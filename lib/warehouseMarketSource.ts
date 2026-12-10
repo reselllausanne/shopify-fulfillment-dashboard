@@ -72,6 +72,16 @@ export function marketCatalogReader(): ((gtin: string) => Promise<LocalGtinHit |
   };
 }
 
+/**
+ * A read-only query runner on the main database (same session as the market offers), or null when the warehouse
+ * shares it (WAREHOUSE_MARKET_DATABASE_URL unset: use the application's own connection).
+ */
+export function marketQuery(): (<T = Record<string, unknown>>(sql: string, params?: unknown[]) => Promise<T[]>) | null {
+  const url = process.env.WAREHOUSE_MARKET_DATABASE_URL?.trim();
+  if (!url) return null;
+  return async <T>(sql: string, params: unknown[] = []) => (await readOnlyQuery(marketPool(url), sql, params)).rows as T[];
+}
+
 export function marketOffersReader(): ((gtins: string[]) => Promise<MarketOffer[]>) | null {
   const url = process.env.WAREHOUSE_MARKET_DATABASE_URL?.trim();
   if (!url) return null;

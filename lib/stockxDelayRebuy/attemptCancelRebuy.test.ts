@@ -72,4 +72,13 @@ describe("attemptCancelRebuy buyer guard", () => {
     expect(runCheckout).not.toHaveBeenCalled();
     expect(r.reason).toBe("not_buyable");
   });
+
+  it("another path holds the line's re-buy claim: a skip, no spend, not counted as a checkout", async () => {
+    liveBuyGuard.mockResolvedValue({ allowed: true });
+    runCheckout.mockResolvedValue({ kind: "skipped", reason: "already_matched", detail: "rebuy_in_progress shopify:1:rebuy:m1:OLD" });
+    const r = await attemptCancelRebuy("m1");
+    expect(recordSpend).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ ok: true, skipped: true, reason: "rebuy_in_progress" });
+    expect(r.bought).toBeUndefined();
+  });
 });

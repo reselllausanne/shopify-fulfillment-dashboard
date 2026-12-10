@@ -17,6 +17,7 @@
  *   npx tsx scripts/stockx-link-order.ts --order=7550 --stockx=03-BEHCF90BLD --cost=205.96 --lane=STANDARD
  *   # optional overrides when loadShopifyLine can't resolve a field:
  *   #   --lineItem=gid://shopify/LineItem/... --title='…' --sku='…' --sizeEU='EU 38' --sale=263
+ *   # a line that already has a LIVE buy refuses a second one (it would be a surplus pair); --replace-live overrides.
  */
 import "dotenv/config";
 import { loadShopifyLine } from "@/lib/stockxCheckout";
@@ -103,6 +104,8 @@ async function main() {
     stockxSkuKey: sku || null,
     supplierCost,
     desiredLane,
+    // Default refuses to overwrite a LIVE buy of the line (surplus pair). Operator override only.
+    replaceLiveLink: process.argv.includes("--replace-live"),
   });
 
   console.log("[link-order] result:", JSON.stringify(result, null, 2));

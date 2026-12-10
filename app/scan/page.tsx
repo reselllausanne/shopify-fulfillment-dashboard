@@ -23,6 +23,8 @@ import PrintStationWizard from "./PrintStationWizard";
 import PrinterProfileSelect from "./PrinterProfileSelect";
 import InStockShipPanel from "./InStockShipPanel";
 import type { PrintStationConfig } from "@/lib/printStation";
+import { usePackingSession } from "@/app/lib/usePackingSession";
+import { conflictMessage, type PackingSessionEntry } from "@/lib/packing/types";
 
 type ScanStatus = "FOUND" | "NOT_FOUND" | "UNMATCHED" | "ERROR";
 
@@ -428,7 +430,6 @@ const ENABLE_FORCE_FULFILL = resolveClientFlag(
   false
 );
 const SCAN_SESSION_STORAGE_KEY = "scan.fulfillment.session.key.v1";
-const PACKING_SESSION_STORAGE_KEY = "scan.packingSession.entries.v1";
 /** Boxes always shown (current Galaxus warehouses). No pair limit per box. */
 const PACKING_BOXES_DEFAULT: Array<{ key: string; label: string }> = [
   { key: "wohlen", label: "Wohlen" },
@@ -488,29 +489,6 @@ const formatProcurementDate = (value: string | null | undefined): string | null 
     month: "2-digit",
     year: "numeric",
   }).format(date);
-};
-
-type PackingSessionEntry = {
-  scannedAt: string;
-  scanCode: string;
-  galaxusOrderId: string;
-  galaxusOrderDbId: string;
-  galaxusOrderNumber: string | null;
-  orderDate: string;
-  lineId: string;
-  lineNumber: number;
-  unitIndex: number;
-  supplierPid: string;
-  gtin: string | null;
-  productName: string | null;
-  sizeEU: string | null;
-  physicalDeliveryNoteRequired: boolean;
-  shipToSummary?: string | null;
-  shipToKnown?: boolean;
-  /** Box id (warehouse). Missing on entries saved before the split. */
-  boxKey?: string;
-  boxLabel?: string;
-  resolvedVia: string;
 };
 
 type PackingSessionApiResponse =
@@ -817,7 +795,11 @@ export default function ScanPage() {
   const suggestReqIdRef = useRef(0);
   const suggestDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const firstKeystrokeAtRef = useRef<number | null>(null);
-  const [packingSession, setPackingSession] = useState<PackingSessionEntry[]>([]);
+  // Open cartons: kept on the server and shared by every station (lib/packing). This browser keeps a copy
+  // (same localStorage key as before) and falls back to it alone when the server is out of reach.
+  const packing = usePackingSession();
+  const packingSession = packing.snapshot.mine;
+  const packingOthers = packing.snapshot.others;
   const [packingReject, setPackingReject] = useState<{ scanCode: string; reason: string } | null>(null);
   const [directShipPrompt, setDirectShipPrompt] = useState<DirectShipPromptState | null>(null);
   const directShipPromptResolver = useRef<((selection: DirectShipSelection | null) => void) | null>(
@@ -922,10 +904,6 @@ export default function ScanPage() {
   const [finalizeStatus, setFinalizeStatus] = useState<
     { tone: "ok" | "error"; text: string } | null
   >(null);
-  const packingSessionRef = useRef<PackingSessionEntry[]>([]);
-  useEffect(() => {
-    packingSessionRef.current = packingSession;
-  }, [packingSession]);
   // Serialize packing-session scans. They are fired `void` (not awaited), and the server derives
   // each unit's unitIndex from the session we send. If two scans of the SAME size overlap (hardware
   // scanner fires fast), both read a session that misses the other, both get unitIndex 0, and the
@@ -962,33 +940,6 @@ export default function ScanPage() {
   useEffect(() => {
     setScanSessionKey(ensureScanSessionKey());
   }, []);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    try {
-      const raw = window.localStorage.getItem(PACKING_SESSION_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          setPackingSession(parsed as PackingSessionEntry[]);
-        }
-      }
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    try {
-      window.localStorage.setItem(
-        PACKING_SESSION_STORAGE_KEY,
-        JSON.stringify(packingSession)
-      );
-    } catch {
-      // ignore
-    }
-  }, [packingSession]);
 
   useEffect(() => {
     const reqId = ++suggestReqIdRef.current;
@@ -1885,70 +1836,76 @@ export default function ScanPage() {
     opts: { mainScanHandled: boolean }
   ) => {
     if (!scanCode.trim()) return;
-    const current = packingSessionRef.current;
     try {
-      const res = await fetch("/api/scan-awb/packing-session", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          scanCode,
-          scanSessionKey,
-          session: current.map((e) => ({
-            galaxusOrderId: e.galaxusOrderId,
-            galaxusOrderLineId: e.lineId,
-            unitIndex: e.unitIndex,
-            supplierPid: e.supplierPid,
-            gtin: e.gtin,
-            scanCode: e.scanCode,
-          })),
-        }),
-      });
-      const data: PackingSessionApiResponse = await res.json();
-      if (data.ok) {
-        setPackingReject(null);
-        const entry: PackingSessionEntry = {
-          scannedAt: new Date().toISOString(),
-          scanCode,
-          galaxusOrderId: data.matched.galaxusOrderId,
-          galaxusOrderDbId: data.matched.galaxusOrderDbId,
-          galaxusOrderNumber: data.matched.galaxusOrderNumber,
-          orderDate: data.matched.orderDate,
-          lineId: data.matched.lineId,
-          lineNumber: data.matched.lineNumber,
-          unitIndex: data.matched.unitIndex,
-          supplierPid: data.matched.supplierPid,
-          gtin: data.matched.gtin,
-          productName: data.matched.productName,
-          sizeEU: data.matched.sizeEU,
-          physicalDeliveryNoteRequired: Boolean(data.matched.physicalDeliveryNoteRequired),
-          shipToSummary: data.matched.shipTo?.summary ?? null,
-          shipToKnown: data.matched.shipTo?.known ?? false,
-          boxKey: data.matched.shipTo?.boxKey ?? PACKING_BOX_LEGACY_KEY,
-          boxLabel: data.matched.shipTo?.label ?? "Unknown warehouse",
-          resolvedVia: data.matched.resolvedVia,
-        };
-        // Dedup: same lineId + unitIndex should never appear twice. Read/append against the ref
-        // (authoritative) and update it synchronously so the next queued scan sees this unit even
-        // before React commits the state — otherwise a fast duplicate-size scan reuses unitIndex 0.
-        const prev = packingSessionRef.current;
-        if (!prev.some((p) => p.lineId === entry.lineId && p.unitIndex === entry.unitIndex)) {
-          const next = [...prev, entry];
-          packingSessionRef.current = next;
-          setPackingSession(next);
-          // Stale success/error line invalid once box changes.
-          setFinalizeStatus(null);
-        } else {
-          // Server returned a unit already in the box (same line+unitIndex). Tell the operator
-          // instead of silently dropping it — otherwise a duplicate-size scan looks like nothing
-          // happened.
+      // Two rounds at most: when another station took the unit the route chose meanwhile (its carton is not in
+      // the session we sent), the session is read again and the route is asked once more.
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        // The route is told every pair of every open carton, of every station.
+        const current = attempt === 0 ? packing.store.getSnapshot().all : (await packing.store.refresh()).all;
+        const res = await fetch("/api/scan-awb/packing-session", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            scanCode,
+            scanSessionKey,
+            session: current.map((e) => ({
+              galaxusOrderId: e.galaxusOrderId,
+              galaxusOrderLineId: e.lineId,
+              unitIndex: e.unitIndex,
+              supplierPid: e.supplierPid,
+              gtin: e.gtin,
+              scanCode: e.scanCode,
+            })),
+          }),
+        });
+        const data: PackingSessionApiResponse = await res.json();
+        if (data.ok) {
+          const entry: PackingSessionEntry = {
+            scannedAt: new Date().toISOString(),
+            scanCode,
+            galaxusOrderId: data.matched.galaxusOrderId,
+            galaxusOrderDbId: data.matched.galaxusOrderDbId,
+            galaxusOrderNumber: data.matched.galaxusOrderNumber,
+            orderDate: data.matched.orderDate,
+            lineId: data.matched.lineId,
+            lineNumber: data.matched.lineNumber,
+            unitIndex: data.matched.unitIndex,
+            supplierPid: data.matched.supplierPid,
+            gtin: data.matched.gtin,
+            productName: data.matched.productName,
+            sizeEU: data.matched.sizeEU,
+            physicalDeliveryNoteRequired: Boolean(data.matched.physicalDeliveryNoteRequired),
+            shipToSummary: data.matched.shipTo?.summary ?? null,
+            shipToKnown: data.matched.shipTo?.known ?? false,
+            boxKey: data.matched.shipTo?.boxKey ?? PACKING_BOX_LEGACY_KEY,
+            boxLabel: data.matched.shipTo?.label ?? "Unknown warehouse",
+            resolvedVia: data.matched.resolvedVia,
+          };
+          // The server decides: the same unit of a line must never be in two open cartons, on any station.
+          // Added one at a time (the scans are chained) so the next scan sees this unit before it asks the route.
+          const outcome = await packing.store.add(entry);
+          if (outcome.ok) {
+            setPackingReject(null);
+            // Stale success/error line invalid once box changes.
+            setFinalizeStatus(null);
+            return;
+          }
+          if (outcome.reason === "CONFLICT" && outcome.conflict.kind === "LINE_UNIT" && attempt === 0) continue;
+          // Server returned a unit already in a box. Tell the operator instead of silently dropping it —
+          // otherwise a duplicate-size scan looks like nothing happened.
           setPackingReject({
             scanCode,
-            reason: `Already in the box (${entry.productName ?? entry.supplierPid ?? "pair"}${
-              entry.sizeEU ? ` ${entry.sizeEU}` : ""
-            }, unit ${entry.unitIndex + 1}) — no remaining unit to add.`,
+            reason:
+              outcome.reason === "CONFLICT"
+                ? `${conflictMessage(outcome.conflict, "en")} (${entry.productName ?? entry.supplierPid ?? "pair"}${
+                    entry.sizeEU ? ` ${entry.sizeEU}` : ""
+                  }, unit ${entry.unitIndex + 1}) — no remaining unit to add.`
+                : `Already in the box (${entry.productName ?? entry.supplierPid ?? "pair"}${
+                    entry.sizeEU ? ` ${entry.sizeEU}` : ""
+                  }, unit ${entry.unitIndex + 1}) — no remaining unit to add.`,
           });
+          return;
         }
-      } else {
         // A warehouse pair that could not be assigned (all units already packed / no remaining)
         // must be surfaced even when another channel handled the main scan — the whole symptom
         // the operator sees is "I scan the 2nd pair and nothing happens".
@@ -1959,6 +1916,7 @@ export default function ScanPage() {
         if (!opts.mainScanHandled || isPackConflict) {
           setPackingReject({ scanCode, reason });
         }
+        return;
       }
     } catch (err: any) {
       if (!opts.mainScanHandled) {
@@ -1979,9 +1937,9 @@ export default function ScanPage() {
   /** Pack ONE box (one warehouse). Other boxes stay open. */
   const handleFinalizeSession = async (boxKey: string) => {
     if (finalizeBusy) return;
-    const snapshot = packingSessionRef.current.filter(
-      (e) => (e.boxKey ?? PACKING_BOX_LEGACY_KEY) === boxKey
-    );
+    const snapshot = packing.store
+      .getSnapshot()
+      .mine.filter((e) => (e.boxKey ?? PACKING_BOX_LEGACY_KEY) === boxKey);
     if (snapshot.length === 0) return;
     const entries = snapshot.map((e) => ({
       galaxusOrderDbId: e.galaxusOrderDbId,
@@ -2083,11 +2041,9 @@ export default function ScanPage() {
               : `${total} composite shipments done (${entries.length} pairs)`,
         });
         // Auto-clear: only on full success. Partial failures keep entries so
-        // operator can retry. `packingSession` effect persists [] to
-        // localStorage key `scan.packingSession.entries.v1` automatically.
-        setPackingSession((prev) =>
-          prev.filter((e) => (e.boxKey ?? PACKING_BOX_LEGACY_KEY) !== boxKey)
-        );
+        // operator can retry. The carton is closed on the server (its pairs are free of every open
+        // carton) and the browser copy (localStorage `scan.packingSession.entries.v1`) follows.
+        await packing.store.close(snapshot, boxKey);
       } else if (total > 0) {
         const firstError =
           results.find((r) => !r?.ok)?.error || data?.error || "unknown error";
@@ -3065,12 +3021,28 @@ export default function ScanPage() {
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <div className="text-base font-semibold text-gray-900">
               Packing boxes · {packingSession.length} pair{packingSession.length === 1 ? "" : "s"}
+              <span
+                className={`ml-2 rounded px-1.5 py-0.5 align-middle text-[10px] font-medium ${
+                  packing.snapshot.shared
+                    ? "bg-green-100 text-green-800"
+                    : "bg-amber-100 text-amber-900"
+                }`}
+                title={
+                  packing.snapshot.shared
+                    ? "Open boxes are kept on the server and seen by every station."
+                    : "Server out of reach (or shared boxes not installed): boxes stay in this browser and are sent when it answers."
+                }
+              >
+                {packing.snapshot.shared
+                  ? `shared · ${packing.station?.label ?? "this station"}`
+                  : "offline · this browser only"}
+              </span>
             </div>
             {packingSession.length > 0 && (
               <button
                 type="button"
                 onClick={() => {
-                  setPackingSession([]);
+                  void packing.store.remove(packingSession);
                   setPackingReject(null);
                   setFinalizeStatus(null);
                   setFinalizeBusy(false);
@@ -3082,6 +3054,18 @@ export default function ScanPage() {
             )}
           </div>
 
+          {packing.snapshot.notice && (
+            <div className="mb-3 flex items-start justify-between gap-2 rounded border border-amber-400 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              <span>{packing.snapshot.notice}</span>
+              <button
+                type="button"
+                onClick={() => packing.store.dismissNotice()}
+                className="text-[11px] underline"
+              >
+                dismiss
+              </button>
+            </div>
+          )}
           {packingReject && (
             <div className="mb-3 rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800">
               <span className="font-mono">{packingReject.scanCode || "(empty)"}</span> —{" "}
@@ -3142,11 +3126,7 @@ export default function ScanPage() {
                       {box.entries.length > 0 && (
                         <button
                           type="button"
-                          onClick={() =>
-                            setPackingSession((prev) =>
-                              prev.filter((e) => (e.boxKey ?? PACKING_BOX_LEGACY_KEY) !== box.key)
-                            )
-                          }
+                          onClick={() => void packing.store.remove(box.entries)}
                           className="text-[11px] text-gray-600 hover:underline"
                         >
                           clear box
@@ -3193,14 +3173,7 @@ export default function ScanPage() {
                                   <td className="py-1 text-right">
                                     <button
                                       type="button"
-                                      onClick={() =>
-                                        setPackingSession((prev) =>
-                                          prev.filter(
-                                            (p) =>
-                                              !(p.lineId === e.lineId && p.unitIndex === e.unitIndex)
-                                          )
-                                        )
-                                      }
+                                      onClick={() => void packing.store.remove([e])}
                                       className="text-red-700 hover:underline text-[11px]"
                                     >
                                       remove
@@ -3236,6 +3209,50 @@ export default function ScanPage() {
               });
             })()}
           </div>
+
+          {packingOthers.length > 0 && (
+            <div className="mt-4 rounded-lg border border-gray-300 bg-gray-50 p-3">
+              <div className="text-sm font-semibold text-gray-800">
+                Open on other stations · {packingOthers.length} pair
+                {packingOthers.length === 1 ? "" : "s"}
+              </div>
+              <p className="mt-0.5 text-xs text-gray-600">
+                These pairs are already in a box on another station: they cannot be added here. Taking one out
+                frees it (only for a box that was left open).
+              </p>
+              <ul className="mt-2 divide-y text-xs">
+                {packingOthers.map((e) => (
+                  <li
+                    key={e.serverId ?? `${e.station}-${e.lineId}-${e.unitIndex}`}
+                    className="flex items-center justify-between gap-2 py-1"
+                  >
+                    <span>
+                      <span className="font-semibold">{e.boxLabel || "Box"}</span> ·{" "}
+                      <span className="font-mono">{e.stationLabel}</span> — {e.productName || "—"}
+                      {e.sizeEU ? ` ${e.sizeEU}` : ""} · {e.galaxusOrderId}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            `This pair is in the box "${e.boxLabel || "Box"}" of station "${
+                              e.stationLabel
+                            }". Take it out of that box?`
+                          )
+                        ) {
+                          void packing.store.remove([e]);
+                        }
+                      }}
+                      className="text-[11px] text-red-700 hover:underline"
+                    >
+                      take out
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
 
         {/* Result */}

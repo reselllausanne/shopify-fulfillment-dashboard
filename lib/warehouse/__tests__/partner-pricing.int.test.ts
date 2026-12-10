@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { afterAll, describe, expect, it } from "vitest";
 import * as partnerView from "../partnerView";
 import * as pricing from "../pricing";
-import { HAS_DB, closeTestDb, makeItem, makeReceivingBatch, makeWorld, op, randomGtin, receiveOne, type World } from "./harness";
+import * as units from "../units";
+import { HAS_DB, admin, closeTestDb, makeItem, makeReceivingBatch, makeWorld, op, randomGtin, receiveOne, type World } from "./harness";
 
 const d = describe.skipIf(!HAS_DB);
 afterAll(closeTestDb);
@@ -132,6 +133,33 @@ d("the depositor sets his own prices", () => {
     expect((await ids()).sort()).toEqual([a.id, b.id].sort());
     const summary = await partnerView.getPartnerStockSummary(w.db, w.partner.id);
     expect(summary.payoutValue).toEqual([{ currency: "CHF", amount: "175.00", units: 1 }]);
+  });
+
+  it("an accepted depositor's pair reads « Retenue » while its control is pending, « Prix à saisir » once controlled, « En vente » once priced", async () => {
+    const w = await makeWorld();
+    const item = await setup(w, 1);
+    const read = async () => {
+      const [u] = (await partnerView.listPartnerUnits(w.db, w.partner.id, { limit: 10 })).items;
+      return { id: u.id, status: u.status, label: u.statusLabel };
+    };
+    const pending = await read();
+    expect(pending).toMatchObject({ status: "BLOCKED", label: "Retenue" });
+
+    await units.setUnitQcState(w.db, { opKey: op("qc"), unitId: pending.id, qcState: "PASSED" }, w.ctx);
+    expect(await read()).toMatchObject({ status: "STORED", label: "Prix à saisir" });
+    // « Stockage seul » (the reception default) is no longer what the depositor reads, nor what keeps the pair out.
+    expect((await units.getUnitSummary(w.db, pending.id)).saleState).toBe("STORAGE_ONLY");
+
+    await pricing.applyPartnerPricing(w.db, { opKey: op("pp"), ...base(w, item.id, "FIXED", 200) }, sys);
+    expect(await read()).toMatchObject({ status: "SALE_AUTHORIZED", label: "En vente" });
+
+    const summary = await partnerView.getPartnerStockSummary(w.db, w.partner.id);
+    expect(summary).toMatchObject({ saleAuthorized: 1, stored: 0, blocked: 0 });
+    expect(summary).not.toHaveProperty("inControl");
+
+    // Blocking the pair holds it back again, whatever its price.
+    await units.setUnitSaleState(w.db, { opKey: op("sale"), unitId: pending.id, saleState: "BLOCKED" }, admin);
+    expect(await read()).toMatchObject({ status: "BLOCKED", label: "Retenue" });
   });
 
   it("a partner never prices pairs he does not own, and the same action key is applied once", async () => {

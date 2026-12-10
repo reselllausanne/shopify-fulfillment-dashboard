@@ -517,6 +517,33 @@ export async function bulkUpdateSupplierVariants(
       "standardSuggestedRetailPriceInclVat"
     )})`;
 
+  /**
+   * A real change of what the row says. `lanesEvaluated` alone is not one: it only means
+   * StockX re-confirmed the sizes, which must stamp `lastSyncAt` (sales are counted after
+   * the last confirm) but must not move `updatedAt`. Moving it on every confirm made each
+   * re-confirmed size a non-HOT update (updatedAt is indexed: 13 index inserts per size),
+   * 74 % of the database WAL on 2026-12-10, and flooded the Shopify drift publish and the
+   * snapshot reconcile (both select on updatedAt) with sizes whose price had not moved.
+   */
+  const rowChanged = Prisma.sql`(
+    t."price" IS DISTINCT FROM COALESCE(vals."price", t."price") OR
+    t."stock" IS DISTINCT FROM COALESCE(vals."stock", t."stock") OR
+    t."sizeRaw" IS DISTINCT FROM COALESCE(vals."sizeRaw", t."sizeRaw") OR
+    t."sizeNormalized" IS DISTINCT FROM COALESCE(vals."sizeNormalized", t."sizeNormalized") OR
+    t."supplierBrand" IS DISTINCT FROM COALESCE(vals."supplierBrand", t."supplierBrand") OR
+    t."supplierProductName" IS DISTINCT FROM COALESCE(vals."supplierProductName", t."supplierProductName") OR
+    (vals."images" IS NOT NULL AND t."images" IS DISTINCT FROM vals."images") OR
+    t."leadTimeDays" IS DISTINCT FROM COALESCE(vals."leadTimeDays", t."leadTimeDays") OR
+    t."deliveryType" IS DISTINCT FROM COALESCE(vals."deliveryType", t."deliveryType") OR
+    t."supplierGender" IS DISTINCT FROM COALESCE(vals."supplierGender", t."supplierGender") OR
+    t."supplierColorway" IS DISTINCT FROM COALESCE(vals."supplierColorway", t."supplierColorway") OR
+    t."suggestedRetailPriceInclVat" IS DISTINCT FROM COALESCE(vals."suggestedRetailPriceInclVat", t."suggestedRetailPriceInclVat") OR
+    ${laneChanged} OR
+    (t."gtin" IS NULL AND vals."gtin" IS NOT NULL) OR
+    (t."providerKey" IS NULL AND vals."providerKey" IS NOT NULL) OR
+    (vals."supplierSku" IS NOT NULL AND t."supplierSku" IS DISTINCT FROM vals."supplierSku")
+  )`;
+
   const query = Prisma.sql`
     WITH vals (
       "supplierVariantId",
@@ -581,51 +608,15 @@ export async function bulkUpdateSupplierVariants(
         END,
         "gtin" = COALESCE(t."gtin", vals."gtin"),
         "lastSyncAt" = CASE
-          WHEN (
-            t."price" IS DISTINCT FROM COALESCE(vals."price", t."price") OR
-            t."stock" IS DISTINCT FROM COALESCE(vals."stock", t."stock") OR
-            t."sizeRaw" IS DISTINCT FROM COALESCE(vals."sizeRaw", t."sizeRaw") OR
-            t."sizeNormalized" IS DISTINCT FROM COALESCE(vals."sizeNormalized", t."sizeNormalized") OR
-            t."supplierBrand" IS DISTINCT FROM COALESCE(vals."supplierBrand", t."supplierBrand") OR
-            t."supplierProductName" IS DISTINCT FROM COALESCE(vals."supplierProductName", t."supplierProductName") OR
-            (vals."images" IS NOT NULL AND t."images" IS DISTINCT FROM vals."images") OR
-            t."leadTimeDays" IS DISTINCT FROM COALESCE(vals."leadTimeDays", t."leadTimeDays") OR
-            t."deliveryType" IS DISTINCT FROM COALESCE(vals."deliveryType", t."deliveryType") OR
-            t."supplierGender" IS DISTINCT FROM COALESCE(vals."supplierGender", t."supplierGender") OR
-            t."supplierColorway" IS DISTINCT FROM COALESCE(vals."supplierColorway", t."supplierColorway") OR
-            t."suggestedRetailPriceInclVat" IS DISTINCT FROM COALESCE(vals."suggestedRetailPriceInclVat", t."suggestedRetailPriceInclVat") OR
-            ${laneChanged} OR
-            (t."gtin" IS NULL AND vals."gtin" IS NOT NULL) OR
-            (t."providerKey" IS NULL AND vals."providerKey" IS NOT NULL) OR
-            (vals."supplierSku" IS NOT NULL AND t."supplierSku" IS DISTINCT FROM vals."supplierSku") OR
-            vals."lanesEvaluated"
-          )
-          THEN ${now}
+          WHEN ${rowChanged} OR vals."lanesEvaluated" THEN ${now}
           ELSE t."lastSyncAt"
         END,
-        "updatedAt" = ${now}
+        -- Same value when nothing but the confirm stamp moves: the update can then stay HOT.
+        "updatedAt" = CASE WHEN ${rowChanged} THEN ${now} ELSE t."updatedAt" END
       FROM vals
       WHERE t."supplierVariantId" = vals."supplierVariantId"
         AND (t."manualLock" IS DISTINCT FROM TRUE)
-        AND (
-          t."price" IS DISTINCT FROM COALESCE(vals."price", t."price") OR
-          t."stock" IS DISTINCT FROM COALESCE(vals."stock", t."stock") OR
-          t."sizeRaw" IS DISTINCT FROM COALESCE(vals."sizeRaw", t."sizeRaw") OR
-          t."sizeNormalized" IS DISTINCT FROM COALESCE(vals."sizeNormalized", t."sizeNormalized") OR
-          t."supplierBrand" IS DISTINCT FROM COALESCE(vals."supplierBrand", t."supplierBrand") OR
-          t."supplierProductName" IS DISTINCT FROM COALESCE(vals."supplierProductName", t."supplierProductName") OR
-          (vals."images" IS NOT NULL AND t."images" IS DISTINCT FROM vals."images") OR
-          t."leadTimeDays" IS DISTINCT FROM COALESCE(vals."leadTimeDays", t."leadTimeDays") OR
-          t."deliveryType" IS DISTINCT FROM COALESCE(vals."deliveryType", t."deliveryType") OR
-          t."supplierGender" IS DISTINCT FROM COALESCE(vals."supplierGender", t."supplierGender") OR
-          t."supplierColorway" IS DISTINCT FROM COALESCE(vals."supplierColorway", t."supplierColorway") OR
-          t."suggestedRetailPriceInclVat" IS DISTINCT FROM COALESCE(vals."suggestedRetailPriceInclVat", t."suggestedRetailPriceInclVat") OR
-          ${laneChanged} OR
-          (t."gtin" IS NULL AND vals."gtin" IS NOT NULL) OR
-          (t."providerKey" IS NULL AND vals."providerKey" IS NOT NULL) OR
-            (vals."supplierSku" IS NOT NULL AND t."supplierSku" IS DISTINCT FROM vals."supplierSku") OR
-            vals."lanesEvaluated"
-        )
+        AND (${rowChanged} OR vals."lanesEvaluated")
       RETURNING 1
     )
     SELECT COUNT(*)::int AS "count" FROM upd;

@@ -180,7 +180,7 @@ Côté responsable : `WAREHOUSE_WRITES_ENABLED=false` arrête toutes les écritu
 - Les mesures viennent d'un poste de développement (§3). Elles valident le code et les index, pas le VPS.
 - L'impression n'a été exercée que jusqu'à la file et au rendu PDF / SVG ; QZ Tray et l'imprimante réelle restent à brancher.
 - Les écrans n'ont pas de tests dans la suite automatique. `scripts/warehouse/ui-smoke.mjs` les charge tous dans un navigateur sans affichage (erreurs de script, appels API en échec, captures) ; les gestes n'ont été joués dans le navigateur que sur la réception, le rangement et la reprise de stock (§1).
-- Le portail partenaire garde l'authentification existante : un accès par partenaire, pas par personne (Q-15), et la connexion rapide accepte une clé seule tant que `PARTNER_ACCESS_<KEY>` n'est pas défini (constat R2 de `AUDIT.md`).
+- Le portail partenaire garde l'authentification existante : un accès par partenaire, pas par personne (Q-15), et la connexion rapide exige un code d'accès (`PARTNER_ACCESS_<KEY>`, ou `PARTNER_ACCESS_CODE` global s'il est défini) : sans code configuré, elle refuse (R2 corrigé : 5 essais ratés / 10 min par IP + clé, puis 429).
 - L'espace disque du serveur de base ne se lit pas depuis l'application : l'alerte correspondante est à poser chez l'hébergeur.
 - La preuve d'identification d'un article est un texte ; pas de photo en lot 1.
 - Créer un lot, ajouter des lignes attendues, enregistrer une convention et déposer une demande partenaire n'ont pas de clé d'action : un double envoi crée un doublon visible (lot vide, ligne en double), jamais une paire ni un mouvement en double. Les gestes de stock, eux, sont tous rejouables par clé.
