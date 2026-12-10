@@ -11,7 +11,8 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/
 import { DescriptionList, Stepper } from "@/components/ops/patterns";
 import { cn } from "@/lib/cn";
 import { chf, dateTimeLabel } from "../_lib/format";
-import { CONDITION, METHOD, STAGE, stageOf, type Condition, type LiveReturn, type LiveRole } from "./live";
+import type { ReturnFeeRule } from "@/shopify/returns/restockingFee";
+import { CONDITION, METHOD, STAGE, refundRuleHint, stageOf, type Condition, type LiveReturn, type LiveRole } from "./live";
 
 const STEPS = ["Demandé", "En route", "Contrôle", "Remboursement", "Terminé"];
 const STEP_INDEX: Record<ReturnType<typeof stageOf>, number> = {
@@ -241,6 +242,7 @@ function RefundPanel({ ret, onDone }: { ret: LiveReturn; onDone: () => void }) {
   const [refusal, setRefusal] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [payment, setPayment] = React.useState<Payment | null>(null);
+  const [rule, setRule] = React.useState<ReturnFeeRule | null>(null);
   const [suggested, setSuggested] = React.useState<{ net: number; source: "shopify" | "local" }>({
     net: ret.suggestedRefund,
     source: "local",
@@ -255,6 +257,7 @@ function RefundPanel({ ret, onDone }: { ret: LiveReturn; onDone: () => void }) {
       .then((d) => {
         if (!alive || !d?.ok) return;
         setPayment(d.payment);
+        if (d.rule) setRule(d.rule);
         if (d.suggested?.net > 0) {
           setSuggested({ net: d.suggested.net, source: d.suggested.source });
           if (!edited.current) setAmount(Number(d.suggested.net).toFixed(2));
@@ -318,6 +321,7 @@ function RefundPanel({ ret, onDone }: { ret: LiveReturn; onDone: () => void }) {
           <RadioCard key={m} value={m} title={METHOD[m].label} description={METHOD[m].description} />
         ))}
       </RadioGroup>
+      {rule && <p className="text-xs text-muted-foreground">{refundRuleHint(rule, method)}</p>}
 
       <div className="rounded-md bg-muted/60 px-3 py-2 text-sm">
         <div className="flex justify-between">

@@ -1,6 +1,6 @@
 "use client";
 
-import { Ban, BookOpen, Clock, EyeOff, PackageCheck, PiggyBank, ShieldCheck, Undo2, Wallet } from "lucide-react";
+import { Ban, BookOpen, Clock, EyeOff, PackageCheck, Percent, PiggyBank, ShieldCheck, Undo2, Wallet } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { PageBody, PageTitle, TopBar } from "../_components/parts";
 
@@ -41,7 +41,14 @@ const RULES = [
     id: "RETOURS",
     icon: PackageCheck,
     title: "Retour : la logistique contrôle, le SAV rembourse",
-    body: "Aucun remboursement au scan. La logistique contrôle la paire et la marque prête ; le SAV vérifie le montant proposé (frais de 10 % aujourd'hui) et rembourse. Tout montant différent demande une raison.",
+    body: "Aucun remboursement au scan. La logistique contrôle la paire et la marque prête ; le SAV vérifie le montant proposé et rembourse. Tout montant différent demande une raison.",
+  },
+  {
+    id: "RETOURS",
+    icon: Percent,
+    title: "Frais de retour : carte −5 %, avoir +5 %, client UE sans frais",
+    body: "Retour demandé dans les 14 jours après la livraison. Remboursé sur la carte ou TWINT : 5 % de frais. En avoir : 5 % de bonus (pas encore versé par le bouton). Client livré dans l'UE : remboursé en entier. Le SAV propose les deux au client. Règle du 9.12.2026.",
+    example: "Paire payée 200 CHF : 190 CHF sur la carte ou 210 CHF en avoir. Client livré en France : 200 CHF sur la carte.",
   },
   {
     id: "SAV",

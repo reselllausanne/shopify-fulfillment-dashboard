@@ -11,6 +11,7 @@ import {
   type InspectionCondition,
   type RefundMethod,
 } from "@/shopify/returns/opsReturnFlow";
+import { returnFeeRuleFor } from "@/shopify/returns/restockingFee";
 import { prisma } from "@/app/lib/prisma";
 
 export const runtime = "nodejs";
@@ -29,7 +30,8 @@ const CAN: Record<string, OpsRole[]> = {
   refuse: ["admin", "sav"],
 };
 
-// Payment summary of the order (what the customer paid, what is left to refund).
+// Payment summary of the order (what the customer paid, what is left to refund), and the return rule for its
+// delivery country (card fee, store-credit bonus, EU in full) so the SAV sees it next to the amount.
 export async function GET(_req: NextRequest, { params }: Params) {
   const { id } = await params;
   const row = await prisma.marketplaceReturn.findUnique({
@@ -39,7 +41,8 @@ export async function GET(_req: NextRequest, { params }: Params) {
   if (!row) return NextResponse.json({ ok: false, message: "Retour introuvable" }, { status: 404 });
   try {
     const [payment, suggested] = await Promise.all([fetchOrderPayment(row.externalOrderId), fetchSuggestedRefund(row)]);
-    return NextResponse.json({ ok: true, payment, suggested });
+    const rule = returnFeeRuleFor(payment?.countryCode ?? (row.rawJson as any)?.order?.countryCode ?? null);
+    return NextResponse.json({ ok: true, payment, suggested, rule });
   } catch (error) {
     return NextResponse.json({ ok: false, message: error instanceof Error ? error.message : "Erreur" }, { status: 502 });
   }

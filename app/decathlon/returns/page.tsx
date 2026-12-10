@@ -986,7 +986,7 @@ export default function DecathlonReturnsReceiptPage() {
                 selected.restockingFeeAmount != null &&
                 selected.restockingFeeAmount > 0 && (
                 <div className="flex justify-between gap-4">
-                  <dt className="text-slate-500">Restocking fee (10%)</dt>
+                  <dt className="text-slate-500">Restocking fee</dt>
                   <dd className="text-red-600">
                     −{selected.restockingFeeAmount.toFixed(2)} {selected.currency}
                   </dd>

@@ -22,8 +22,10 @@ vi.mock("@/shopify/localStock/intakeFromReturnReceipt", () => ({ intakeLocalStoc
 
 import {
   allocateOriginalRefund,
+  fetchOrderPayment,
   inspectShopifyReturn,
   refundShopifyReturn,
+  suggestedRefund,
 } from "../opsReturnFlow";
 
 const LINE = { id: "gid://shopify/ReturnLineItem/1", quantity: 1, sku: "SKU-1", unitAmount: 126, restockingFeePercent: 10 };
@@ -46,6 +48,8 @@ function row(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.unstubAllEnvs();
+  vi.stubEnv("SHOPIFY_RETURN_RESTOCKING_FEE_PERCENT", undefined);
   prismaMock.marketplaceReturn.updateMany.mockResolvedValue({ count: 1 });
   prismaMock.marketplaceReturn.update.mockResolvedValue({});
   mockRestock.mockResolvedValue({ ok: true, lines: [{ sku: "SKU-1", quantity: 1, status: "restocked" }] });
@@ -175,5 +179,62 @@ describe("allocateOriginalRefund", () => {
         { id: "b", gateway: "y", remaining: 80 },
       ])
     ).toEqual({ allocations: [{ parentId: "a", amount: 100 }, { parentId: "b", amount: 50 }], uncovered: 0 });
+  });
+});
+
+describe("suggestedRefund (local estimate)", () => {
+  const noFeeLine = { id: "gid://shopify/ReturnLineItem/1", quantity: 1, sku: "SKU-1", unitAmount: 200, restockingFeePercent: null };
+
+  it("deducts the 5 % rule when Shopify set no fee on the lines", () => {
+    expect(suggestedRefund({ returnAmount: 200, rawJson: { lineItems: [noFeeLine] } })).toEqual({ gross: 200, fee: 10, net: 190 });
+  });
+
+  it("refunds an EU delivery in full", () => {
+    expect(suggestedRefund({ returnAmount: 200, rawJson: { order: { countryCode: "FR" }, lineItems: [noFeeLine] } })).toEqual({
+      gross: 200,
+      fee: 0,
+      net: 200,
+    });
+  });
+
+  it("keeps the fee Shopify set on an older return (10 %)", () => {
+    expect(suggestedRefund({ returnAmount: 126, rawJson: { lineItems: [LINE] } })).toEqual({ gross: 126, fee: 12.6, net: 113.4 });
+  });
+
+  it("follows SHOPIFY_RETURN_RESTOCKING_FEE_PERCENT", () => {
+    vi.stubEnv("SHOPIFY_RETURN_RESTOCKING_FEE_PERCENT", "10");
+    expect(suggestedRefund({ returnAmount: 200, rawJson: { order: { countryCode: "CH" }, lineItems: [noFeeLine] } })).toEqual({
+      gross: 200,
+      fee: 20,
+      net: 180,
+    });
+  });
+});
+
+describe("fetchOrderPayment", () => {
+  it("returns the delivery country with the payments", async () => {
+    mockShopifyGraphQL.mockResolvedValue({
+      data: {
+        orders: {
+          edges: [
+            {
+              node: {
+                shippingAddress: { countryCodeV2: "DE" },
+                transactions: [
+                  { id: "t1", kind: "SALE", status: "SUCCESS", gateway: "shopify_payments", amountSet: { shopMoney: { amount: "200.00", currencyCode: "CHF" } } },
+                ],
+              },
+            },
+          ],
+        },
+      },
+    });
+    await expect(fetchOrderPayment("#8001")).resolves.toMatchObject({ paid: 200, countryCode: "DE" });
+    expect(String(mockShopifyGraphQL.mock.calls[0][0])).toContain("countryCodeV2");
+  });
+
+  it("leaves the country empty when Shopify has no shipping address", async () => {
+    mockShopifyGraphQL.mockResolvedValue({ data: { orders: { edges: [{ node: { shippingAddress: null, transactions: [] } }] } } });
+    await expect(fetchOrderPayment("8002")).resolves.toMatchObject({ countryCode: null });
   });
 });
