@@ -1635,13 +1635,115 @@ model PartnerUser {
   partnerId    String
   email        String   @unique
   passwordHash String
+  /// Legacy session role ("partner"); the portal keeps reading it. Account permissions are in accountRole.
   role         String   @default("partner")
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
+  /// Partner accounts (email + password). Every column below is additive.
+  name              String?
+  /// OWNER | MEMBER. Rows that existed before accounts were created are their partner's OWNER.
+  accountRole       String    @default("OWNER")
+  /// INVITED (no password yet) | ACTIVE | DISABLED
+  status            String    @default("ACTIVE")
+  failedLoginCount  Int       @default(0)
+  lockedUntil       DateTime?
+  lastLoginAt       DateTime?
+  passwordChangedAt DateTime?
+  /// Carried by the session cookie; bumping it signs every session of this user out.
+  sessionVersion    Int       @default(0)
+  notifyOnSale      Boolean   @default(true)
+  notifyOnPayout    Boolean   @default(true)
+
   partner Partner @relation(fields: [partnerId], references: [id], onDelete: Cascade)
 
   @@index([partnerId])
+  @@schema("public")
+}
+
+/// Every password login, reset request and refused attempt. Rate limits are counted here. No raw IP and no raw
+/// email: both are keyed hashes.
+model PartnerLoginAudit {
+  id            String   @id @default(uuid())
+  /// LOGIN | LOGIN_BLOCKED | RESET_REQUEST | SET_PASSWORD
+  kind          String
+  success       Boolean
+  /// OK | UNKNOWN_EMAIL | BAD_PASSWORD | LOCKED | INACTIVE | RATE_LIMITED | BAD_TOKEN ...
+  reason        String?
+  partnerUserId String?
+  partnerId     String?
+  ipHash        String
+  emailHash     String?
+  userAgent     String?
+  createdAt     DateTime @default(now())
+
+  @@index([kind, success, ipHash, createdAt])
+  @@index([kind, success, emailHash, createdAt])
+  @@index([partnerUserId, createdAt])
+  @@schema("public")
+}
+
+/// Invitation and password-reset links. Only the SHA-256 of the token is stored; a link works once.
+model PartnerAuthToken {
+  id            String    @id @default(uuid())
+  /// INVITE | RESET
+  kind          String
+  tokenHash     String    @unique
+  partnerUserId String
+  expiresAt     DateTime
+  usedAt        DateTime?
+  /// Staff label or PartnerUser id of the inviter.
+  createdBy     String?
+  createdAt     DateTime  @default(now())
+
+  @@index([partnerUserId, kind])
+  @@index([expiresAt])
+  @@schema("public")
+}
+
+/// A depositor asking for an account. Nothing is created until staff accepts.
+model PartnerApplication {
+  id             String    @id @default(uuid())
+  /// COMPANY | PERSON
+  kind           String
+  companyName    String?
+  contactName    String
+  email          String
+  phone          String
+  /// UNDER_50 | FROM_50_TO_200 | FROM_200_TO_1000 | OVER_1000 (pairs per month)
+  expectedVolume String
+  categories     String[]  @default([])
+  note           String?
+  /// PENDING | ACCEPTED | REFUSED
+  status         String    @default("PENDING")
+  ipHash         String
+  userAgent      String?
+  decidedAt      DateTime?
+  decidedBy      String?
+  decisionNote   String?
+  /// Partner created when the application was accepted.
+  partnerId      String?
+  createdAt      DateTime  @default(now())
+
+  @@index([status, createdAt])
+  @@index([ipHash, createdAt])
+  @@index([email])
+  @@schema("public")
+}
+
+/// The OWNER accepted a deposit agreement version. No relation on purpose: WarehouseDepositAgreement belongs to the
+/// warehouse module and keeps its own shape.
+model PartnerAgreementAcceptance {
+  id          String   @id @default(uuid())
+  partnerId   String
+  agreementId String
+  version     Int
+  userId      String
+  acceptedAt  DateTime @default(now())
+  ipHash      String
+
+  @@unique([partnerId, agreementId])
+  @@index([partnerId, acceptedAt])
   @@schema("public")
 }
 
