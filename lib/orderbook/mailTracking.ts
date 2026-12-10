@@ -1,6 +1,7 @@
 import { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
 import { prisma } from "@/app/lib/prisma";
+import { touch } from "@/lib/alerts/heartbeat";
 import { bookTablesExist, cancelUnitSupply, setUnitSupply, type BookDb, type BookUnit } from "./book";
 
 /**
@@ -349,6 +350,7 @@ export function startMailTrackingLoop(): void {
     try {
       if (!(await bookTablesExist(prisma))) return;
       const r = await sweepMailTracking(prisma);
+      if (!r.error) touch("mail");
       if (r.looked) console.info("[orderbook-mail] swept", r);
     } catch (err) {
       console.error("[orderbook-mail] run failed", err instanceof Error ? err.message : String(err));

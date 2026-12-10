@@ -1,3 +1,4 @@
+import { touch } from "@/lib/alerts/heartbeat";
 import { syncStockxInboundPackagesFromStockxApi } from "@/app/lib/stockxInboundSyncFromApi";
 
 /**
@@ -24,6 +25,7 @@ export function startInboundParcelsLoop(): void {
     try {
       const r = await syncStockxInboundPackagesFromStockxApi({ limitPerAccount: 100, maxPages: 4, concurrency: 2 });
       console.info("[inbound-parcels] synced", { ...summary(r), ms: Date.now() - started });
+      touch("inbound");
     } catch (err) {
       console.error("[inbound-parcels] run failed", err instanceof Error ? err.message : String(err));
     } finally {

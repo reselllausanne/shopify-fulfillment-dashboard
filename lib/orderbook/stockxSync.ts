@@ -1,4 +1,5 @@
 import { prisma } from "@/app/lib/prisma";
+import { touch } from "@/lib/alerts/heartbeat";
 import { fetchRecentStockxBuyingOrders, fetchStockxBuyOrderDetailsFull, type StockxBuyingNode } from "@/galaxus/stx/stockxClient";
 import { listStockxAccountTokens } from "@/lib/stockxToken";
 import { bookTablesExist, cancelUnitSupply, setUnitSupply, type BookDb } from "./book";
@@ -227,6 +228,7 @@ export function startStockxSyncLoop(): void {
       if (!(await bookTablesExist(prisma))) return;
       const r = await syncBookFromStockxBuying(prisma);
       console.info("[orderbook-stockx] synced", { accounts: r.accounts, nodes: r.nodes, matched: r.matched, arrived: r.arrived, inTransit: r.inTransit, cancelled: r.cancelled, etaSet: r.etaSet, errors: r.errors.length });
+      if (r.ok) touch("stockxSync");
     } catch (err) {
       console.error("[orderbook-stockx] run failed", err instanceof Error ? err.message : String(err));
     } finally {
