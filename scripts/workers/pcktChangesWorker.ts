@@ -146,9 +146,17 @@ let stopping = false;
 process.on("SIGTERM", () => { stopping = true; });
 process.on("SIGINT", () => { stopping = true; });
 
+const SWEEP_CANDIDATES_TIMEOUT_MS = Math.max(60_000, Math.round(Number(process.env.PCKT_SWEEP_CANDIDATES_TIMEOUT_MS ?? 900_000)) || 900_000);
+
 async function sweepCandidates(limit: number): Promise<string[]> {
   if (limit <= 0) return [];
-  const rows = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+  // ~96 s on a quiet DB, more under load: above the role's default statement timeout, which
+  // cancelled it and failed the whole tick (2026-12-10). SET LOCAL stays inside the
+  // transaction, so it is safe through the transaction pooler.
+  const rows = await prisma.$transaction(
+    async (tx) => {
+      await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '${SWEEP_CANDIDATES_TIMEOUT_MS}ms'`);
+      return tx.$queryRawUnsafe<Array<{ id: string }>>(
     `
     SELECT p."kickdbProductId" AS id
     FROM "KickDBProduct" p
@@ -167,6 +175,9 @@ async function sweepCandidates(limit: number): Promise<string[]> {
     LIMIT $2::int`,
     Math.round(SWEEP_MAX_AGE_HOURS),
     limit
+      );
+    },
+    { timeout: SWEEP_CANDIDATES_TIMEOUT_MS + 30_000, maxWait: 30_000 }
   );
   return rows.map((r) => r.id);
 }
@@ -272,11 +283,21 @@ async function tick(cp: Checkpoint): Promise<Checkpoint> {
   if (!cp.sweep && sweepDue && SWEEP_MAX_PRODUCTS > 0) {
     next.sweep = { date: today, done: 0 };
   }
-  if (next.sweep) {
-    if (sweepQueue.length === 0) {
-      heartbeat("sweep-candidates", true);
+  let sweepListFailed = false;
+  if (next.sweep && sweepQueue.length === 0) {
+    heartbeat("sweep-candidates", true);
+    try {
       sweepQueue = await sweepCandidates(Math.max(0, SWEEP_MAX_PRODUCTS - next.sweep.done));
+    } catch (error: any) {
+      // Never fail the tick here: the price wave above is already ingested and its cursor
+      // and backlog must be saved, otherwise the same wave is replayed forever.
+      sweepListFailed = true;
+      next.stats.errors += 1;
+      sweepLog = { listFailed: String(error?.message ?? error).slice(0, 200) };
+      console.warn("[WORKER][PCKT] sweep candidate list failed, retry next tick", sweepLog);
     }
+  }
+  if (next.sweep && !sweepListFailed) {
     const room = Math.min(SWEEP_PER_TICK, SWEEP_MAX_PRODUCTS - next.sweep.done);
     const taken = room > 0 ? sweepQueue.splice(0, room) : [];
     const ids = await stillStale(taken);
