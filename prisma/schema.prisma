@@ -5059,3 +5059,60 @@ model OrderBookCode {
   @@index([unitId])
   @@schema("public")
 }
+
+// ---------------------------------------------------------------------------
+// Packing cartons: the open cartons of every packing station (lib/packing). Additive. The partial unique indexes
+// that keep one pair in ONE open carton (PackingCartonEntry_open_*_key, WHERE "closedAt" IS NULL), one open BOX per
+// station and site (PackingCarton_open_station_box_key) and one open ORDER parcel per order
+// (PackingCarton_open_order_key) exist only in the SQL migration: Prisma cannot express them. The code reads and writes these tables with raw SQL (lib/packing/cartons.ts).
+// ---------------------------------------------------------------------------
+
+model PackingCarton {
+  id               String    @id @default(uuid())
+  /// GALAXUS_WAREHOUSE for a BOX; the channel of the order (SHOPIFY, GALAXUS_DIRECT, DECATHLON) for an ORDER.
+  channel          String
+  /// BOX: wohlen | buelach | legacy | the site's own key. ORDER: channel:order.
+  boxKey           String
+  /// BOX: a carton for a Galaxus site (pairs of many orders). ORDER: the parcel of one customer order.
+  kind             String    @default("BOX")
+  label            String
+  /// The order a one-order carton is for; null for a carton shared by many orders.
+  orderKey         String?
+  createdByStation String
+  createdByLabel   String
+  updatedByStation String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @default(now()) @updatedAt
+  closedAt         DateTime?
+
+  entries PackingCartonEntry[]
+
+  @@index([closedAt])
+  @@schema("public")
+}
+
+model PackingCartonEntry {
+  id             String    @id @default(uuid())
+  cartonId       String
+  channel        String
+  orderKey       String?
+  /// The order line (Galaxus line id) and the position of the unit in it.
+  lineRef        String
+  unitIndex      Int       @default(0)
+  /// The shelf pair (WarehouseUnit id) and the label barcode scanned for it, when its label was scanned.
+  unitId         String?
+  labelCode      String?
+  /// The entry as the screens store it (PackingSessionEntry for a BOX, the desk's parcel entry for an ORDER).
+  payload        Json
+  addedByStation String
+  addedAt        DateTime  @default(now())
+  /// Set when the carton is closed (SHIPPED) or the pair is taken out (REMOVED): the pair is free again.
+  closedAt       DateTime?
+  closeReason    String?
+
+  carton PackingCarton @relation(fields: [cartonId], references: [id], onDelete: Cascade)
+
+  @@index([cartonId])
+  @@index([closedAt])
+  @@schema("public")
+}

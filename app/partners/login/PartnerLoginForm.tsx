@@ -110,7 +110,7 @@ function QuickAccessForm({ onDone }: { onDone: (redirect: string) => void }) {
         <label htmlFor="accessCode" className={LABEL}>
           Code d'accès
         </label>
-        <input id="accessCode" type="password" className={INPUT} value={accessCode} onChange={(e) => setAccessCode(e.target.value)} autoComplete="off" />
+        <input id="accessCode" type="password" className={INPUT} value={accessCode} onChange={(e) => setAccessCode(e.target.value)} autoComplete="off" required />
       </div>
       {error ? <Notice tone="error">{error}</Notice> : null}
       <Button type="submit" variant={"secondary"} busy={busy} className="w-full">

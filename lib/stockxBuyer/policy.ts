@@ -1,4 +1,5 @@
 import { redactSecrets } from "@/lib/stockxBuyer/redact";
+import { isRebuyClaimRefusal } from "@/lib/stockxBuyer/rebuyClaimDetail";
 import { REFUSAL_RECHECK_MS } from "@/lib/stockxBuyer/queueFairness";
 import { addFail, capHit, failureClass, maxAttemptsBlocks, maxAttemptsReason } from "@/lib/stockxBuyer/attemptCap";
 import { CARD_DECLINED_HALT_REASON, CARD_DECLINED_REASON, isCardDeclined } from "@/lib/stockxPaymentDiag";
@@ -95,6 +96,9 @@ export function classifyResult(r: RawCheckoutResult): JobOutcome {
   }
 
   if (r.kind === "skipped") {
+    // Another path (ops cron, stale sweep) is re-buying this very line right now: not "done" for ever.
+    // If that buy fails the claim is released and this queue must be able to try again.
+    if (isRebuyClaimRefusal(detail)) return { kind: "retry", reason: "rebuy_in_progress", detail, rotateSession: false };
     if (reason === "non_stockx") {
       if (String(detail ?? "").startsWith("goat_")) {
         return { kind: "verdict", status: "held", reason: "goat_hold", detail };

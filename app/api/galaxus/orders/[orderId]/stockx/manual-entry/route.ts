@@ -22,6 +22,7 @@ import {
 } from "@/galaxus/stx/purchaseUnits";
 import { galaxusLineWarehouseStockHint } from "@/galaxus/warehouse/lineInventorySource";
 import { isValidGalaxusStockxCausalBuy } from "@/app/lib/stockxCausal";
+import { closeUnitsOfReplacedGalaxusBuy, isReplacementBuy } from "@/lib/stockxLifecycle/manualLink";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -140,12 +141,18 @@ export async function POST(request: Request, { params }: { params: Promise<{ ord
 
     const a = auto ?? ({} as ReturnType<typeof applyStockxDetailsToDecathlonMatchFields>);
 
+    // Another StockX number replacing the stored one is a NEW purchase (same rule as the automatic link): nothing of
+    // the old buy (parcel, chain, ETA, status, states, cost) may follow it. `carried` is what may still be reused.
+    const incomingNumber = orderNumberInput || normalizeStockxOrderNumberInput(a.stockxOrderNumber);
+    const replacesBuy = Boolean(existing) && isReplacementBuy(existing?.stockxOrderNumber, incomingNumber);
+    const carried = replacesBuy ? null : existing;
+
     const manualCost =
       parseMaybeNumber(data.stockxAmount) ??
       parseMaybeNumber(data.supplierCost) ??
       parseMaybeNumber(data.manualCostOverride);
     const autoAmount = a.stockxAmount != null ? Number(a.stockxAmount) : null;
-    const existingAmount = existing?.stockxAmount != null ? Number(existing.stockxAmount) : null;
+    const existingAmount = carried?.stockxAmount != null ? Number(carried.stockxAmount) : null;
     const resolvedCost =
       manualCost !== null
         ? manualCost
@@ -177,13 +184,13 @@ export async function POST(request: Request, { params }: { params: Promise<{ ord
     const stockxOrderNumberFinal =
       orderNumberInput ||
       normalizeStockxOrderNumberInput(a.stockxOrderNumber) ||
-      normalizeStockxOrderNumberInput(existing?.stockxOrderNumber) ||
+      normalizeStockxOrderNumberInput(carried?.stockxOrderNumber) ||
       `MANUAL-${order.galaxusOrderId}-${line.lineNumber ?? 1}`;
     const stockxOrderIdFinal =
-      trimStr(data.stockxOrderId) || trimStr(a.stockxOrderId) || trimStr(existing?.stockxOrderId) || null;
+      trimStr(data.stockxOrderId) || trimStr(a.stockxOrderId) || trimStr(carried?.stockxOrderId) || null;
 
     const resolvedPurchaseDate =
-      parseMaybeDate(data.stockxPurchaseDate) ?? a.stockxPurchaseDate ?? existing?.stockxPurchaseDate ?? null;
+      parseMaybeDate(data.stockxPurchaseDate) ?? a.stockxPurchaseDate ?? carried?.stockxPurchaseDate ?? null;
     // Causality only for real StockX buys — not MANUAL-/LOCAL-/custom supplier refs.
     const isRealStockxBuy =
       looksLikeStockxOrderNumber(stockxOrderNumberFinal) &&
@@ -303,41 +310,45 @@ export async function POST(request: Request, { params }: { params: Promise<{ ord
       galaxusLineNetAmount: line.lineNetAmount,
       galaxusVatRate: line.vatRate,
       galaxusCurrencyCode: order.currencyCode ?? "CHF",
-      stockxChainId: trimStr(data.stockxChainId) || trimStr(a.stockxChainId) || trimStr(existing?.stockxChainId) || null,
+      stockxChainId: trimStr(data.stockxChainId) || trimStr(a.stockxChainId) || trimStr(carried?.stockxChainId) || null,
       stockxOrderId: stockxOrderIdFinal,
       stockxOrderNumber: stockxOrderNumberFinal,
-      stockxVariantId: trimStr(data.stockxVariantId) || trimStr(a.stockxVariantId) || trimStr(existing?.stockxVariantId) || null,
+      stockxVariantId: trimStr(data.stockxVariantId) || trimStr(a.stockxVariantId) || trimStr(carried?.stockxVariantId) || null,
       stockxProductName:
-        trimStr(data.stockxProductName) || trimStr(a.stockxProductName) || trimStr(existing?.stockxProductName) || null,
-      stockxSkuKey: trimStr(data.stockxSkuKey) || trimStr(a.stockxSkuKey) || trimStr(existing?.stockxSkuKey) || null,
-      stockxSizeEU: trimStr(data.stockxSizeEU) || trimStr(a.stockxSizeEU) || trimStr(existing?.stockxSizeEU) || null,
+        trimStr(data.stockxProductName) || trimStr(a.stockxProductName) || trimStr(carried?.stockxProductName) || null,
+      stockxSkuKey: trimStr(data.stockxSkuKey) || trimStr(a.stockxSkuKey) || trimStr(carried?.stockxSkuKey) || null,
+      stockxSizeEU: trimStr(data.stockxSizeEU) || trimStr(a.stockxSizeEU) || trimStr(carried?.stockxSizeEU) || null,
       stockxPurchaseDate: resolvedPurchaseDate,
       stockxAmount: resolvedCost,
       stockxCurrencyCode:
         trimStr(data.shopifyCurrencyCode ?? data.stockxCurrencyCode) ||
         trimStr(a.stockxCurrencyCode) ||
-        trimStr(existing?.stockxCurrencyCode) ||
+        trimStr(carried?.stockxCurrencyCode) ||
         String(order.currencyCode ?? "CHF").trim(),
-      stockxStatus: trimStr(data.stockxStatus) || trimStr(a.stockxStatus) || trimStr(existing?.stockxStatus) || "MANUAL",
+      stockxStatus:
+        trimStr(data.stockxStatus) ||
+        trimStr(a.stockxStatus) ||
+        trimStr(carried?.stockxStatus) ||
+        (replacesBuy && isRealStockxBuy ? "ORDERED" : "MANUAL"),
       stockxEstimatedDelivery:
         parseMaybeDate(data.stockxEstimatedDelivery) ??
         a.stockxEstimatedDelivery ??
-        existing?.stockxEstimatedDelivery ??
+        carried?.stockxEstimatedDelivery ??
         null,
       stockxLatestEstimatedDelivery:
         parseMaybeDate(data.stockxLatestEstimatedDelivery) ??
         a.stockxLatestEstimatedDelivery ??
-        existing?.stockxLatestEstimatedDelivery ??
+        carried?.stockxLatestEstimatedDelivery ??
         null,
-      stockxAwb: trimStr(data.stockxAwb) || trimStr(a.stockxAwb) || trimStr(existing?.stockxAwb) || null,
+      stockxAwb: trimStr(data.stockxAwb) || trimStr(a.stockxAwb) || trimStr(carried?.stockxAwb) || null,
       stockxTrackingUrl:
-        trimStr(data.stockxTrackingUrl) || trimStr(a.stockxTrackingUrl) || trimStr(existing?.stockxTrackingUrl) || null,
+        trimStr(data.stockxTrackingUrl) || trimStr(a.stockxTrackingUrl) || trimStr(carried?.stockxTrackingUrl) || null,
       stockxCheckoutType:
         trimStr(data.stockxCheckoutType) ||
         trimStr(a.stockxCheckoutType) ||
-        trimStr(existing?.stockxCheckoutType) ||
+        trimStr(carried?.stockxCheckoutType) ||
         null,
-      stockxStates: data.stockxStates !== undefined ? data.stockxStates : a.stockxStates ?? existing?.stockxStates ?? null,
+      stockxStates: data.stockxStates !== undefined ? data.stockxStates : a.stockxStates ?? carried?.stockxStates ?? null,
       matchConfidence: "high",
       matchScore: 1,
       matchType: auto ? "SYNC" : "MANUAL",
@@ -353,6 +364,15 @@ export async function POST(request: Request, { params }: { params: Promise<{ ord
       update: payload,
       create: payload,
     });
+
+    // The replaced purchase no longer backs this unit: close ITS unit (of this order only) before the new buy
+    // takes the oldest pending one, otherwise the line would count two bought units for one pair.
+    if (replacesBuy && existing) {
+      await closeUnitsOfReplacedGalaxusBuy({
+        galaxusOrderRef: order.galaxusOrderId,
+        previous: { stockxOrderNumber: existing.stockxOrderNumber, stockxOrderId: existing.stockxOrderId },
+      });
+    }
 
     let unitLink: Awaited<ReturnType<typeof linkOldestPendingStxUnit>> | null = null;
     // Always persist a StxPurchaseUnit when we have a real StockX order # — even if

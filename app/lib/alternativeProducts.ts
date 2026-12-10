@@ -36,6 +36,14 @@ export const ALTERNATIVE_PRODUCT_ALLOWED_HEADERS = [
   ...ALTERNATIVE_PRODUCT_OPTIONAL_HEADERS,
 ];
 
+/**
+ * NER's privileges on the partner portal (whole-catalogue view, editing any row) belong to the canonical key
+ * "NER" exactly: never case-folded, never a prefix ("ner", "Ner", "NER_2" are other partners).
+ */
+export function isNerPartnerKey(key?: string | null): boolean {
+  return key === ALTERNATIVE_PARTNER_KEY;
+}
+
 export function isAlternativeProductsPartnerKey(key?: string | null): boolean {
   return normalizeProviderKey(key) === ALTERNATIVE_PARTNER_KEY;
 }
