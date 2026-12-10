@@ -12,6 +12,7 @@
 import { prisma } from "@/app/lib/prisma";
 import { validateGtin } from "@/app/lib/normalize";
 import { normSizeEU, styleIdFromSku } from "@/lib/stockxAutoCheckout/prebuyDedupe";
+import { skuCaseVariants } from "@/lib/stockxAutoCheckout/skuCaseVariants";
 import type { StockxDesiredLane, StockxPrecheckStatus } from "@/lib/stockxAutoCheckout/types";
 
 /** StockX-origin SupplierVariant id prefix (see galaxus/jobs/stxSync.ts). */
@@ -334,10 +335,12 @@ export async function resolveSupplierVariantForLine(
       new Set([styleId, line.sku.trim(), slug].filter((s): s is string => Boolean(s)))
     );
     if (skuCandidates.length) {
+      // Exact `IN` keeps SupplierVariant_supplierSku_idx; the former case-insensitive
+      // `equals` compiled to ILIKE and scanned the whole table per line (12 s, 2.5 GB).
       const rows = await prisma.supplierVariant.findMany({
         where: {
           supplierVariantId: { startsWith: STX_PREFIX },
-          OR: skuCandidates.map((s) => ({ supplierSku: { equals: s, mode: "insensitive" as const } })),
+          supplierSku: { in: skuCaseVariants(skuCandidates) },
         },
         orderBy: [{ lastSyncAt: "desc" }],
         select: SUPPLIER_VARIANT_SELECT,
@@ -357,7 +360,7 @@ export async function resolveSupplierVariantForLine(
  * Global StockX feed heartbeat: newest `lastSyncAt` across in-stock StockX variants.
  * Used as the staleness signal (is the KickDB SSE feed still flowing?) instead of each
  * row's own lastSyncAt (which bumps only on value change). Cached briefly so a buy-plan
- * loop runs a single aggregate query.
+ * loop runs a single query.
  */
 const FEED_HEARTBEAT_TTL_MS = 120_000;
 let feedHeartbeatCache: { at: number; value: Date | null } | null = null;
@@ -366,11 +369,18 @@ export async function getStockxFeedHeartbeat(now: Date = new Date()): Promise<Da
   if (feedHeartbeatCache && now.getTime() - feedHeartbeatCache.at < FEED_HEARTBEAT_TTL_MS) {
     return feedHeartbeatCache.value;
   }
-  const agg = await prisma.supplierVariant.aggregate({
+  // MAX(lastSyncAt) has no index (full scan, 18 s): take the max over the 200 rows last updated
+  // (updatedAt index). Any write bumps updatedAt, so the single newest row can carry an old lastSyncAt.
+  const recent = await prisma.supplierVariant.findMany({
     where: { supplierVariantId: { startsWith: STX_PREFIX }, stock: { gt: 0 } },
-    _max: { lastSyncAt: true },
+    orderBy: { updatedAt: "desc" },
+    take: 200,
+    select: { lastSyncAt: true },
   });
-  const value = agg._max.lastSyncAt ?? null;
+  let value: Date | null = null;
+  for (const r of recent) {
+    if (r.lastSyncAt && (!value || r.lastSyncAt.getTime() > value.getTime())) value = r.lastSyncAt;
+  }
   feedHeartbeatCache = { at: now.getTime(), value };
   return value;
 }

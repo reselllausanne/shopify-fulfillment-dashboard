@@ -185,7 +185,7 @@ export async function ingestPcktPricesForProducts(
           unchangedIds.push(productId);
           return;
         }
-        const res = await upsertKickdbProductPayload({ data: merged, priceOnly: true, skipShopifyPriceSync: true });
+        const res = await upsertKickdbProductPayload({ data: merged, priceOnly: true, existingRaw: existing, skipShopifyPriceSync: true });
         if (!res.ok) {
           result.errors.push({ productId, error: res.error });
           return;

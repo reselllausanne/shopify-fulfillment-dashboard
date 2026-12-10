@@ -611,6 +611,33 @@ async function pullSnapshotRows(
   return { pulled, maxUpdatedAtMs };
 }
 
+const MISSING_ROW_FETCH_CHUNK = 2000;
+
+/** Load the given keys into `into`; returns how many of them still exist. */
+export async function fetchSnapshotRowsByKeys(
+  model: any,
+  keys: string[],
+  into: Map<string, Record<string, string>>
+): Promise<number> {
+  let fetched = 0;
+  for (let offset = 0; offset < keys.length; offset += MISSING_ROW_FETCH_CHUNK) {
+    const part = keys.slice(offset, offset + MISSING_ROW_FETCH_CHUNK);
+    const batch: Array<{ providerKey: string; rowJson: unknown }> = await withTransientDbRetry(
+      "snapshot-missing-row-fetch",
+      () =>
+        model.findMany({
+          where: { providerKey: { in: part } },
+          select: { providerKey: true, rowJson: true },
+        })
+    );
+    for (const item of batch) {
+      into.set(item.providerKey, item.rowJson as Record<string, string>);
+      fetched += 1;
+    }
+  }
+  return fetched;
+}
+
 /** Re-pull rows written up to this long before the watermark (same-timestamp races). */
 const SNAPSHOT_INCREMENTAL_OVERLAP_MS = 60_000;
 
@@ -679,6 +706,27 @@ async function loadSnapshotCsv(scope: "stock" | "offer"): Promise<{ csv: string;
           error: err?.message ?? String(err),
         });
       }
+      // What the cache must hold once reconciled. The bucket reconcile reads the table after
+      // `dbCount` was taken, so its own view of the table is the reference (comparing against
+      // the older `dbCount` turned every concurrent patch into a full reload).
+      let expectedCount = dbCount;
+      if (reconciled !== null) {
+        expectedCount = reconciled.dbRowCount;
+        if (reconciled.missingKeys.length > 0) {
+          // Rows the cache never saw: fetch just these by primary key instead of reloading
+          // the whole table. The watermark is left alone (these rows are not a pull horizon).
+          try {
+            const fetched = await fetchSnapshotRowsByKeys(model, reconciled.missingKeys, rows);
+            // A key deleted since the reconcile is simply gone — not drift.
+            expectedCount -= reconciled.missingKeys.length - fetched;
+          } catch (err: any) {
+            console.warn("[GALAXUS][FEED][SNAPSHOT] missing-row fetch failed — full reload", {
+              scope,
+              error: err?.message ?? String(err),
+            });
+          }
+        }
+      }
       if (reconciled === null && rows.size !== dbCount) {
         const keyRows: Array<{ providerKey: string }> = await withTransientDbRetry(
           "snapshot-key-pull",
@@ -690,11 +738,11 @@ async function loadSnapshotCsv(scope: "stock" | "offer"): Promise<{ csv: string;
         }
       }
       cacheMutated = true;
-      if (rows.size !== dbCount) {
+      if (rows.size !== expectedCount) {
         console.warn("[GALAXUS][FEED][SNAPSHOT] cache drift — full reload", {
           scope,
           cacheRows: rows.size,
-          dbCount,
+          dbCount: expectedCount,
         });
         await clearSnapshotLocalCache(scope);
         rows = new Map();

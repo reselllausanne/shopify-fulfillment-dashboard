@@ -171,6 +171,30 @@ async function sweepCandidates(limit: number): Promise<string[]> {
   return rows.map((r) => r.id);
 }
 
+/**
+ * Ids of the running sweep pass, oldest fetch first. The candidate query costs ~96 s and
+ * 330k block reads on prod (2026-12-10: seq scan of KickDBProduct with a 3-table EXISTS
+ * per row), so it runs once per pass, not once per tick; each tick then takes its share
+ * from memory and only re-checks those ids by primary key. Lost on restart: the pass
+ * simply reloads.
+ */
+let sweepQueue: string[] = [];
+
+/** Among `ids`, those still older than the max age (a price wave may have refreshed some since the pass began). */
+async function stillStale(ids: string[]): Promise<string[]> {
+  if (ids.length === 0) return [];
+  const rows = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+    `SELECT p."kickdbProductId" AS id FROM "KickDBProduct" p
+     WHERE p."kickdbProductId" = ANY($1::text[])
+       AND COALESCE(p."notFound", false) = false
+       AND (p."lastFetchedAt" IS NULL OR p."lastFetchedAt" < NOW() - ($2::int * INTERVAL '1 hour'))`,
+    ids,
+    Math.round(SWEEP_MAX_AGE_HOURS)
+  );
+  const stale = new Set(rows.map((r) => r.id));
+  return ids.filter((id) => stale.has(id));
+}
+
 let lastFeedFlushAt = Date.now();
 function flushFeedIfDue(force = false): void {
   if (!force && Date.now() - lastFeedFlushAt < FEED_FLUSH_SEC * 1000) return;
@@ -249,19 +273,26 @@ async function tick(cp: Checkpoint): Promise<Checkpoint> {
     next.sweep = { date: today, done: 0 };
   }
   if (next.sweep) {
+    if (sweepQueue.length === 0) {
+      heartbeat("sweep-candidates", true);
+      sweepQueue = await sweepCandidates(Math.max(0, SWEEP_MAX_PRODUCTS - next.sweep.done));
+    }
     const room = Math.min(SWEEP_PER_TICK, SWEEP_MAX_PRODUCTS - next.sweep.done);
-    const ids = room > 0 ? await sweepCandidates(room) : [];
+    const taken = room > 0 ? sweepQueue.splice(0, room) : [];
+    const ids = await stillStale(taken);
     const res = ids.length > 0 ? await ingestPcktPricesForProducts(ids, { onProgress: onIngestProgress }) : null;
     if (res) {
       next.stats.sweepProducts += res.updated + res.unchanged + res.fullFetched;
       next.stats.stockZeroed += res.stockZeroed;
       next.stats.errors += res.errors.length;
     }
-    const done = next.sweep.done + ids.length;
-    // Finished when no candidate is left, the cap is reached, or nothing could be refreshed
-    // (every candidate failed) — otherwise the same ids would be re-selected forever.
-    const finished = ids.length < room || done >= SWEEP_MAX_PRODUCTS || (res != null && res.updated + res.unchanged + res.fullFetched === 0);
-    sweepLog = { candidates: ids.length, done, updated: res?.updated ?? 0, unchanged: res?.unchanged ?? 0, fullFetched: res?.fullFetched ?? 0, absent: res?.absent.length ?? 0, errors: res?.errors.length ?? 0, finished };
+    const done = next.sweep.done + taken.length;
+    // Finished when the pass list is empty, the cap is reached, or nothing could be
+    // refreshed (every candidate failed) — otherwise the same ids would be retried forever.
+    const allFailed = res != null && res.updated + res.unchanged + res.fullFetched === 0;
+    const finished = sweepQueue.length === 0 || done >= SWEEP_MAX_PRODUCTS || allFailed;
+    if (finished) sweepQueue = [];
+    sweepLog = { candidates: ids.length, alreadyFresh: taken.length - ids.length, left: sweepQueue.length, done, updated: res?.updated ?? 0, unchanged: res?.unchanged ?? 0, fullFetched: res?.fullFetched ?? 0, absent: res?.absent.length ?? 0, errors: res?.errors.length ?? 0, finished };
     if (finished) {
       next.sweep = null;
       next.lastSweepDate = today;
