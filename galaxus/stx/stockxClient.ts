@@ -303,7 +303,7 @@ async function resolvePersistedHashForSync(operationName: string): Promise<strin
   return resolveStockxPersistedHash(operationName, hashes);
 }
 
-function normalizeOrderNumberKey(raw: string): string {
+export function normalizeOrderNumberKey(raw: string): string {
   return String(raw ?? "")
     .trim()
     .replace(/^#+/, "")
