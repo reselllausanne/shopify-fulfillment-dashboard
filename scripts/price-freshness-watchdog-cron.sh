@@ -14,7 +14,7 @@ if [[ -f "$SSE_FILE" ]]; then
   SSE_ARG=("--sse-age-min=$(( ($(date +%s) - $(stat -c %Y "$SSE_FILE")) / 60 ))")
 fi
 set +e
-timeout 300 docker compose exec -T web npx tsx scripts/price-freshness-watchdog.ts --send "${SSE_ARG[@]}" >> "$LOG" 2>&1
+docker compose exec -T web timeout 300 npx tsx scripts/price-freshness-watchdog.ts --send "${SSE_ARG[@]}" >> "$LOG" 2>&1
 rc=$?
 set -e
 # 124 = killed by `timeout`: the script never got to its own ntfy. Say so once per 6 h.
