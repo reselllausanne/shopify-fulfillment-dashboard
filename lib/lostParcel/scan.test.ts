@@ -16,20 +16,21 @@ const parcel = (key: string, shippedIso: string, over: Partial<WatchedParcel> = 
   trackingUrl: `https://www.post.ch/swisspost-tracking?formattedParcelCodes=${key}`,
   carrier: "Poste suisse",
   shippedAt: new Date(shippedIso),
-  mailpieceKeys: [key],
+  mailpieceIds: [key],
   ...over,
 });
 
 const reading = (status: string | null, lastScanIso: string | null, text: string | null = "Tri"): CarrierRead => ({
   ok: true,
   key: "k",
+  mailpieceKey: "abc-123",
   status,
   statusText: status === "DELIVERED" ? "Distribué" : null,
   lastScanAt: lastScanIso ? new Date(lastScanIso) : null,
   lastScanText: lastScanIso ? text : null,
 });
 
-const refused: CarrierRead = { ok: false, reason: "KEY_REJECTED", message: "La Poste refuse la clé de suivi (HTTP 400 : MailpieceKey decode failed)" };
+const refused: CarrierRead = { ok: false, reason: "KEY_REJECTED", message: "La Poste refuse le numéro de suivi (HTTP 400 : MailpieceKey decode failed)" };
 
 const taskRef = (key: string, status: LostParcelTaskRef["status"], parcelOver: Partial<LostParcelFacts> = {}): LostParcelTaskRef => ({
   id: `task-${key}`,
@@ -162,6 +163,17 @@ describe("one pass of the parcel watch", () => {
     expect(d.openTask).not.toHaveBeenCalled();
   });
 
+  it("stops asking when Swiss Post knows none of our parcels, never for parcels without a number", async () => {
+    const unknown: CarrierRead = { ok: false, reason: "NOT_FOUND", message: "colis inconnu de La Poste (991234561234567890, HTTP 404)" };
+    const noNumber: CarrierRead = { ok: false, reason: "NO_NUMBER", message: "aucun numéro de colis La Poste" };
+    const parcels = Array.from({ length: 6 }, (_, i) => parcel(`99600000000001200${i}`, "2026-12-01T10:00:00Z"));
+    const d = deps(parcels, Object.fromEntries(parcels.map((p) => [p.key, unknown])), [], { cfg: { ...cfg, concurrency: 1 } });
+    expect(await runLostParcelScan(d)).toMatchObject({ checked: 0, unreadable: 6, stoppedEarly: true, failures: { NOT_FOUND: 3 } });
+    const n = deps(parcels, Object.fromEntries(parcels.map((p) => [p.key, noNumber])), [], { cfg: { ...cfg, concurrency: 1 } });
+    expect(await runLostParcelScan(n)).toMatchObject({ checked: 0, unreadable: 6, stoppedEarly: false, failures: { NO_NUMBER: 6 } });
+    expect(n.read).toHaveBeenCalledTimes(6);
+  });
+
   it("does not stop when some parcels are read", async () => {
     const ok = parcel("996000000000020000", "2026-12-01T10:00:00Z");
     const bad = Array.from({ length: 5 }, (_, i) => parcel(`99600000000002100${i}`, "2026-12-01T10:00:00Z"));
@@ -202,12 +214,12 @@ describe("one pass of the parcel watch", () => {
 describe("pure pieces", () => {
   it("measures the silence from the departure when the only scan is older (label pre-advice)", () => {
     const p = parcel("996000000000060000", "2026-12-07T10:00:00Z");
-    const f = factsOf(p, { ok: true, key: "k", status: "NOT_YET_SENT", statusText: null, lastScanAt: new Date("2026-12-07T08:00:00Z"), lastScanText: "Annonce électronique" }, now, 3);
+    const f = factsOf(p, { ok: true, key: "k", mailpieceKey: "abc-123", status: "NOT_YET_SENT", statusText: null, lastScanAt: new Date("2026-12-07T08:00:00Z"), lastScanText: "Annonce électronique" }, now, 3);
     expect(f.businessDays).toBe(3);
   });
 
   it("judges each status", () => {
-    const base = factsOf(parcel("k", "2026-12-01T10:00:00Z"), { ok: true, key: "k", status: "ON_GOING_DELIVERY", statusText: null, lastScanAt: new Date("2026-12-09T10:00:00Z"), lastScanText: null }, now, 3);
+    const base = factsOf(parcel("k", "2026-12-01T10:00:00Z"), { ok: true, key: "k", mailpieceKey: "abc-123", status: "ON_GOING_DELIVERY", statusText: null, lastScanAt: new Date("2026-12-09T10:00:00Z"), lastScanText: null }, now, 3);
     expect(judge({ ...base, carrierStatus: "DELIVERED" }, undefined, 3).outcome).toBe("DELIVERED");
     expect(judge({ ...base, carrierStatus: "WAITING_FOR_PICKUP" }, undefined, 3).outcome).toBe("FOUND");
     expect(judge({ ...base, businessDays: 3 }, undefined, 3).outcome).toBe("STUCK");
@@ -216,18 +228,18 @@ describe("pure pieces", () => {
 
   it("rebuilds the parcel of an open task", () => {
     const p = parcelFromTask(taskRef("996000000000070000", "OPEN"));
-    expect(p).toMatchObject({ key: "996000000000070000", channel: "SHOPIFY", orderName: "#0000", mailpieceKeys: ["996000000000070000"] });
+    expect(p).toMatchObject({ key: "996000000000070000", channel: "SHOPIFY", orderName: "#0000", mailpieceIds: ["996000000000070000"] });
     expect(parcelFromTask({ ...taskRef("x", "OPEN"), parcel: { ...taskRef("x", "OPEN").parcel, shippedAt: "nope" } })).toBeNull();
   });
 
   it("writes a push a phone can show", () => {
     const p = parcel("996000000000080000", "2026-12-04T10:00:00Z", { orderName: "#8101" });
-    const f = factsOf(p, { ok: true, key: "k", status: "ON_GOING_DELIVERY", statusText: null, lastScanAt: new Date("2026-12-07T09:00:00Z"), lastScanText: "Tri" }, now, 3);
+    const f = factsOf(p, { ok: true, key: "k", mailpieceKey: "abc-123", status: "ON_GOING_DELIVERY", statusText: null, lastScanAt: new Date("2026-12-07T09:00:00Z"), lastScanText: "Tri" }, now, 3);
     expect(pushText(p, f)).toEqual({
       title: "Colis bloqué #8101",
       message: "Aucun scan Poste suisse depuis 3 jours ouvrés (dernier le 07.12 : Tri). Suivi 996000000000080000. Tâche ouverte dans SAV, Aujourd'hui.",
     });
-    const never = factsOf(p, { ok: true, key: "k", status: "NOT_YET_SENT", statusText: null, lastScanAt: null, lastScanText: null }, now, 3);
+    const never = factsOf(p, { ok: true, key: "k", mailpieceKey: "abc-123", status: "NOT_YET_SENT", statusText: null, lastScanAt: null, lastScanText: null }, now, 3);
     expect(pushText(p, never).message).toContain("Jamais scanné par Poste suisse depuis le départ le 04.12");
   });
 

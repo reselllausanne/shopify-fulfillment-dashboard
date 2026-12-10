@@ -1,6 +1,7 @@
 import type { PrismaClient } from "@prisma/client";
 import { isSwissPostOutbound, shopifyOrderIdAliases, toShopifyOrderGid } from "@/app/lib/swissPostCustomerTracking";
 import { savOrderName } from "@/lib/sav/tasks";
+import { swissPostMailpieceIds } from "@/lib/swissPostTracking";
 import { compactTracking, isTerminalStatus, swissPostTrackingLink } from "./stuck";
 
 /**
@@ -26,16 +27,14 @@ export type WatchedParcel = {
   carrier: string;
   /** When the parcel left (label made at the scan station, shipment marked sent). */
   shippedAt: Date;
-  /** Every key the Swiss Post tracking API may know the parcel by, best first. */
-  mailpieceKeys: string[];
+  /** The parcel numbers Swiss Post may know the parcel by (mailpiece IDs, without dots), best first. */
+  mailpieceIds: string[];
 };
 
 const clean = (v: string | null | undefined) => {
   const s = String(v ?? "").trim();
   return s || null;
 };
-
-const uniq = (values: Array<string | null | undefined>) => [...new Set(values.map((v) => clean(v)).filter((v): v is string => Boolean(v)))];
 
 export type ShopifyRecordRow = {
   shopifyOrderId: string;
@@ -68,7 +67,7 @@ export function parcelFromShopifyRecord(r: ShopifyRecordRow, order: ShopifyOrder
     trackingUrl: swissPostTrackingLink(number),
     carrier: SWISS_POST,
     shippedAt: r.labelGeneratedAt ?? r.createdAt,
-    mailpieceKeys: uniq([r.swissPostLabelId, r.trackingNumber, compactTracking(r.trackingNumber), r.swissPostBarcode]),
+    mailpieceIds: swissPostMailpieceIds([r.swissPostLabelId, r.trackingNumber, r.swissPostBarcode]),
   };
 }
 
@@ -96,7 +95,7 @@ export function parcelFromGalaxusShipment(s: GalaxusShipmentRow): WatchedParcel 
     trackingUrl: swissPostTrackingLink(number),
     carrier: SWISS_POST,
     shippedAt: s.shippedAt,
-    mailpieceKeys: uniq([number, compactTracking(number)]),
+    mailpieceIds: swissPostMailpieceIds([number]),
   };
 }
 
@@ -127,7 +126,7 @@ export function parcelFromDecathlonShipment(s: DecathlonShipmentRow): WatchedPar
     trackingUrl: swissPostTrackingLink(number),
     carrier: SWISS_POST,
     shippedAt: s.shippedAt,
-    mailpieceKeys: uniq([number, compactTracking(number)]),
+    mailpieceIds: swissPostMailpieceIds([number]),
   };
 }
 

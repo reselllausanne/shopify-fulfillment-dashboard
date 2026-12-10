@@ -1,21 +1,47 @@
 import { describe, expect, it, vi } from "vitest";
-import { classifyTrackingError, classifyTrackingFailure, readSwissPostParcel, type CarrierFetch } from "./carrier";
+import { SYSTEMIC_FAILURES, classifyTrackingError, classifyTrackingFailure, readSwissPostParcel, type CarrierFetch } from "./carrier";
 
-const res = (status: number, data: unknown) => ({ ok: status >= 200 && status < 300, status, data });
+/**
+ * Answers shaped like the Swiss Post "Track consignments" OpenAPI 0.85.0 (developer.apis.post.ch): MailpieceList
+ * for GET /mailpieces/?mailpieceId=, MailpieceEventList for /mailpieces/{mailpieceKey}/events/, ProblemDetail for
+ * the errors. The numbers and keys are the examples of that documentation, not real parcels.
+ */
+const ID = "991234561234567890";
+const ID2 = "991234561234567891";
 
-const fakeApi = (detail: Record<string, ReturnType<typeof res>>, events: Record<string, ReturnType<typeof res>> = {}) => {
-  const api: CarrierFetch = {
-    detail: vi.fn(async (key: string) => detail[key] ?? res(400, { message: "MailpieceKey decode failed" })),
-    events: vi.fn(async (key: string) => events[key] ?? res(500, { message: "boom" })),
-  };
+type Res = { ok: boolean; status: number; data: unknown };
+const res = (status: number, data: unknown): Res => ({ ok: status >= 200 && status < 300, status, data });
+const problem = (status: number, detail: string) => res(status, { type: "about:blank", title: "Error", status, detail });
+
+const mailpiece = (over: Record<string, unknown> = {}) => ({
+  mailpieceKey: "abc-123",
+  mailpieceId: ID,
+  preOverLabellingMailpieceId: ID,
+  type: "PARCEL",
+  product: { code: "PRI", name: "PostPac Priority" },
+  status: { status: "ON_GOING_DELIVERY", title: "En cours d'acheminement" },
+  lastUpdateTimestamp: "2026-12-08T07:15:00.000+01:00",
+  badges: [],
+  attributes: { canInvestigationBeStarted: false, userIsSender: true },
+  ...over,
+});
+const list = (...mailpieces: unknown[]) => res(200, { mailpieces, _metadata: { limit: 20, offset: 0, totalCount: mailpieces.length, hasMore: false } });
+const event = (timestamp: string, title: string, city = "Daillens") => ({ timestamp, location: { zipCode: "130300", city, country: "CH" }, code: "4000", title });
+const events = (...list: unknown[]) => res(200, { events: list });
+
+const fakeApi = (search: Record<string, Res>, eventsByKey: Record<string, Res> = {}) => {
+  const api = {
+    search: vi.fn(async (id: string) => search[id] ?? problem(404, "The mailpiece could not be found.")),
+    events: vi.fn(async (key: string) => eventsByKey[key] ?? res(500, { message: "boom" })),
+  } satisfies CarrierFetch;
   return api;
 };
 
 describe("why a tracking answer is not a reading", () => {
-  it("calls the 400 of today a refused key", () => {
+  it("calls a 400 a refused number", () => {
     const f = classifyTrackingFailure(400, { message: "MailpieceKey decode failed" });
     expect(f.reason).toBe("KEY_REJECTED");
-    expect(f.message).toContain("La Poste refuse la clé de suivi");
+    expect(f.message).toContain("La Poste refuse le numéro de suivi");
     expect(f.message).toContain("MailpieceKey decode failed");
   });
   it("tells access, unknown parcel and outage apart", () => {
@@ -32,76 +58,124 @@ describe("why a tracking answer is not a reading", () => {
 });
 
 describe("reading one parcel", () => {
-  it("returns the status and the newest scan of a parcel on its way", async () => {
+  it("finds the parcel by its number, then reads its newest scan with Swiss Post's key", async () => {
     const api = fakeApi(
-      { "996012345612345678": res(200, { status: { status: "ON_GOING_DELIVERY", title: "En cours d'acheminement" } }) },
-      { "996012345612345678": res(200, { events: [{ timestamp: "2026-12-07T08:00:00Z", title: "Tri" }, { timestamp: "2026-12-08T09:00:00Z", title: "Arrivée au centre colis" }] }) }
+      { [ID]: list(mailpiece()) },
+      { "abc-123": events(event("2026-12-07T18:42:10.000+01:00", "Tri"), event("2026-12-08T07:15:00.000+01:00", "Arrivée au centre colis", "Lausanne")) }
     );
-    const r = await readSwissPostParcel(["996012345612345678"], api);
+    const r = await readSwissPostParcel([ID], api);
     expect(r).toEqual({
       ok: true,
-      key: "996012345612345678",
+      key: ID,
+      mailpieceKey: "abc-123",
       status: "ON_GOING_DELIVERY",
       statusText: "En cours d'acheminement",
-      lastScanAt: new Date("2026-12-08T09:00:00Z"),
-      lastScanText: "Arrivée au centre colis",
+      lastScanAt: new Date("2026-12-08T06:15:00.000Z"),
+      lastScanText: "Arrivée au centre colis (Lausanne)",
     });
+    expect(api.search).toHaveBeenCalledWith(ID);
+    // The events are asked with the mailpieceKey, never with the number on the label (400 "MailpieceKey decode failed").
+    expect(api.events).toHaveBeenCalledWith("abc-123");
+    expect(api.events).not.toHaveBeenCalledWith(ID);
   });
 
-  it("does not ask for the events of a delivered parcel", async () => {
-    const api = fakeApi({ K: res(200, { status: { status: "DELIVERED", title: "Distribué" } }) });
-    const r = await readSwissPostParcel(["K"], api);
-    expect(r).toMatchObject({ ok: true, status: "DELIVERED", lastScanAt: null });
+  it("asks only once for a delivered parcel: the search already gives its status", async () => {
+    const api = fakeApi({ [ID]: list(mailpiece({ status: { status: "DELIVERED", title: "Distribué", deliveredTimestamp: "2026-12-08T10:12:00.000+01:00" } })) });
+    const r = await readSwissPostParcel([ID], api);
+    expect(r).toMatchObject({ ok: true, key: ID, mailpieceKey: "abc-123", status: "DELIVERED", statusText: "Distribué", lastScanAt: null });
+    expect(api.search).toHaveBeenCalledTimes(1);
     expect(api.events).not.toHaveBeenCalled();
   });
 
-  it("tries every key we hold, once each, before giving up on a refused key", async () => {
+  it("asks for each parcel number once, without dots, and never sends what is not a number", async () => {
     const api = fakeApi({});
-    const r = await readSwissPostParcel(["996012345612345678", "996012345612345678", " ", null, "99.60.123456.12345678"], api);
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.reason).toBe("KEY_REJECTED");
-    expect(api.detail).toHaveBeenCalledTimes(2);
+    const r = await readSwissPostParcel([ID, "99.12.345612.34567890", " ", null, "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"], api);
+    expect(r).toMatchObject({ ok: false, reason: "NOT_FOUND" });
+    expect(SYSTEMIC_FAILURES).toContain("NOT_FOUND");
+    expect(SYSTEMIC_FAILURES).not.toContain("NO_NUMBER");
+    expect(api.search).toHaveBeenCalledTimes(1);
+    expect(api.search).toHaveBeenCalledWith(ID);
   });
 
-  it("uses the second key when the first is refused", async () => {
-    const api = fakeApi({ GOOD: res(200, { status: { status: "NOT_YET_SENT" } }) }, { GOOD: res(200, { events: [] }) });
-    const r = await readSwissPostParcel(["BAD", "GOOD"], api);
-    expect(r).toMatchObject({ ok: true, key: "GOOD", status: "NOT_YET_SENT", lastScanAt: null });
+  it("uses the second number when Swiss Post does not know the first (404 or an empty list)", async () => {
+    const api = fakeApi({ [ID]: list(), [ID2]: list(mailpiece({ mailpieceKey: "abc-124", mailpieceId: ID2, status: { status: "NOT_YET_SENT" } })) }, { "abc-124": events() });
+    const r = await readSwissPostParcel([ID, ID2], api);
+    expect(r).toMatchObject({ ok: true, key: ID2, mailpieceKey: "abc-124", status: "NOT_YET_SENT", lastScanAt: null });
+    const unknownFirst = fakeApi({ [ID2]: list(mailpiece({ mailpieceId: ID2, status: { status: "DELIVERED" } })) });
+    expect(await readSwissPostParcel([ID, ID2], unknownFirst)).toMatchObject({ ok: true, key: ID2, status: "DELIVERED" });
+  });
+
+  it("says which number Swiss Post does not know", async () => {
+    const r = await readSwissPostParcel([ID], fakeApi({}));
+    expect(r).toMatchObject({ ok: false, reason: "NOT_FOUND" });
+    if (!r.ok) expect(r.message).toBe(`colis inconnu de La Poste (${ID}, HTTP 404)`);
+  });
+
+  it("moves on after a refused number, and calls it refused when every number is", async () => {
+    const api = fakeApi({ [ID]: problem(400, "Invalid mailpieceId"), [ID2]: problem(400, "Invalid mailpieceId") });
+    const r = await readSwissPostParcel([ID, ID2], api);
+    expect(r).toMatchObject({ ok: false, reason: "KEY_REJECTED" });
+    expect(api.search).toHaveBeenCalledTimes(2);
   });
 
   it("stops at once on an access problem", async () => {
-    const api = fakeApi({ A: res(403, { message: "forbidden" }), B: res(200, { status: { status: "DELIVERED" } }) });
-    const r = await readSwissPostParcel(["A", "B"], api);
+    const api = fakeApi({ [ID]: problem(403, "Forbidden"), [ID2]: list(mailpiece({ mailpieceId: ID2, status: { status: "DELIVERED" } })) });
+    const r = await readSwissPostParcel([ID, ID2], api);
     expect(r).toMatchObject({ ok: false, reason: "ACCESS_DENIED" });
-    expect(api.detail).toHaveBeenCalledTimes(1);
+    expect(api.search).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes the latest of several parcels that carried the same number", async () => {
+    const old = mailpiece({ mailpieceKey: "abc-old", status: { status: "DELIVERED" }, lastUpdateTimestamp: "2024-03-02T10:00:00.000+01:00" });
+    const recent = mailpiece({ mailpieceKey: "abc-new", lastUpdateTimestamp: "2026-12-08T07:15:00.000+01:00" });
+    const api = fakeApi({ [ID]: list(old, recent) }, { "abc-new": events(event("2026-12-08T07:15:00.000+01:00", "Tri")) });
+    expect(await readSwissPostParcel([ID], api)).toMatchObject({ ok: true, mailpieceKey: "abc-new", status: "ON_GOING_DELIVERY" });
   });
 
   it("does not take an answer without a status for a reading: a delivered parcel would look lost", async () => {
-    const api = fakeApi({ K: res(200, { state: "DELIVERED" }), E: res(200, null) }, { K: res(200, { events: [{ timestamp: "2026-12-01T10:00:00Z", title: "Distribué" }] }) });
-    const r = await readSwissPostParcel(["K"], api);
+    const api = fakeApi({ [ID]: list(mailpiece({ status: { title: "Distribué" } })) }, { "abc-123": events(event("2026-12-01T10:00:00.000+01:00", "Distribué")) });
+    const r = await readSwissPostParcel([ID], api);
     expect(r).toMatchObject({ ok: false, reason: "NO_STATUS" });
     if (!r.ok) expect(r.message).toContain("sans statut");
     expect(api.events).not.toHaveBeenCalled();
-    expect(await readSwissPostParcel(["E"], api)).toMatchObject({ ok: false, reason: "NO_STATUS" });
+  });
+
+  it("calls unreadable an answer that is not a list of mailpieces with a key, and stops there", async () => {
+    // The shape the detail call was expected to give: no `mailpieces`, no key.
+    const notAList = fakeApi({ [ID]: res(200, { status: { status: "DELIVERED" } }), [ID2]: list(mailpiece({ mailpieceId: ID2 })) });
+    expect(await readSwissPostParcel([ID, ID2], notAList)).toMatchObject({ ok: false, reason: "NO_STATUS" });
+    expect(notAList.search).toHaveBeenCalledTimes(1);
+    const noKey = fakeApi({ [ID]: list(mailpiece({ mailpieceKey: undefined })) });
+    expect(await readSwissPostParcel([ID], noKey)).toMatchObject({ ok: false, reason: "NO_STATUS" });
+    expect(await readSwissPostParcel([ID], fakeApi({ [ID]: res(200, null) }))).toMatchObject({ ok: false, reason: "NO_STATUS" });
   });
 
   it("says unreadable, not silent, when the events cannot be read", async () => {
-    const api = fakeApi({ K: res(200, { status: { status: "ON_GOING_DELIVERY" } }) }, { K: res(503, "maintenance") });
-    const r = await readSwissPostParcel(["K"], api);
-    expect(r).toMatchObject({ ok: false, reason: "ERROR" });
+    const api = fakeApi({ [ID]: list(mailpiece()) }, { "abc-123": res(503, "maintenance") });
+    expect(await readSwissPostParcel([ID], api)).toMatchObject({ ok: false, reason: "ERROR" });
+    // A success that is not a list of events is not "never scanned" either.
+    const odd = fakeApi({ [ID]: list(mailpiece()) }, { "abc-123": res(200, { items: [] }) });
+    expect(await readSwissPostParcel([ID], odd)).toMatchObject({ ok: false, reason: "NO_STATUS" });
+  });
+
+  it("reads an empty list of events as a parcel never scanned", async () => {
+    const api = fakeApi({ [ID]: list(mailpiece({ status: { status: "NOT_YET_SENT", title: "Annoncé" } })) }, { "abc-123": events() });
+    expect(await readSwissPostParcel([ID], api)).toMatchObject({ ok: true, status: "NOT_YET_SENT", lastScanAt: null, lastScanText: null });
   });
 
   it("names missing credentials", async () => {
     const api: CarrierFetch = {
-      detail: async () => {
+      search: async () => {
         throw new Error("Missing SWISS_POST_TRACKING_CLIENT_ID or SWISS_POST_TRACKING_CLIENT_SECRET");
       },
-      events: async () => res(200, {}),
+      events: async () => res(200, { events: [] }),
     };
-    expect(await readSwissPostParcel(["K"], api)).toMatchObject({ ok: false, reason: "NOT_CONFIGURED" });
+    expect(await readSwissPostParcel([ID], api)).toMatchObject({ ok: false, reason: "NOT_CONFIGURED" });
   });
 
-  it("has nothing to read without a number", async () => {
-    expect(await readSwissPostParcel([null, ""], fakeApi({}))).toMatchObject({ ok: false, reason: "NOT_FOUND" });
+  it("has nothing to ask without a parcel number", async () => {
+    const api = fakeApi({});
+    expect(await readSwissPostParcel([null, "", "1Z999AA10123456784"], api)).toMatchObject({ ok: false, reason: "NO_NUMBER", message: "aucun numéro de colis La Poste" });
+    expect(api.search).not.toHaveBeenCalled();
   });
 });

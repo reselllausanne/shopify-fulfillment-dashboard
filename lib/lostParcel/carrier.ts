@@ -1,26 +1,33 @@
-import { fetchSwissPostMailpieceDetail, fetchSwissPostMailpieceEvents } from "@/lib/swissPost";
+import { fetchSwissPostMailpieceEvents, fetchSwissPostMailpiecesById } from "@/lib/swissPost";
+import { findSwissPostMailpiece, type MailpieceLookup } from "@/lib/swissPostTracking";
 import { isTerminalStatus, lastEvent } from "./stuck";
 
 /**
- * What the carrier says about one parcel, read through the Swiss Post business tracking API
- * (lib/swissPost.ts: /mailpieces/{mailpieceKey}/detail, then /events). Read-only: two GETs per parcel at most,
- * one when the parcel is already delivered.
+ * What the carrier says about one parcel, read through the Swiss Post "Track consignments" API (lib/swissPost.ts,
+ * scope MYSB_MAILPIECE_TRACKING_B2B_READ). Read-only, two GETs per parcel at most, one when the parcel is done:
+ *   1. GET /mailpieces/?mailpieceId=<the number on the label>: Swiss Post's own key for the parcel (mailpieceKey)
+ *      and its status. Until December 2026 the label number went straight to the detail call, which wants a
+ *      mailpieceKey and answered 400 "MailpieceKey decode failed" to every parcel.
+ *   2. GET /mailpieces/{mailpieceKey}/events/, only for a parcel not delivered: its newest scan.
  *
- * Known gap (December 2026): the API answers 400 "MailpieceKey decode failed" to the keys we hold. We store the
- * 18-digit identCode printed on the label; the API wants a mailpieceKey, and the call that turns one into the
- * other is not known yet. Such a parcel is "unreadable", never "stuck": no alert is raised without a carrier
- * reading, and the SAV screen says how many parcels could not be read and why.
+ * The answers are read as the OpenAPI schema describes them (lib/swissPostTracking.ts); no real answer has been
+ * seen yet. An answer without a status is unreadable, never "stuck": without the status a delivered parcel,
+ * silent since its delivery, would look lost.
  *
- * The answer's shape has never been seen for real (every call so far was refused): an answer without a status is
- * unreadable too. Without the status a delivered parcel, silent since its delivery, would look lost.
+ * Swiss Post's fair use for this free API: no more requests for a delivered parcel, none after 10 days without a
+ * new event, only real parcel numbers, never the same number twice within seconds. Here each number is asked
+ * once and only parcel numbers are sent. Not done yet: the watch (scan.ts) asks again at every pass, for the
+ * whole window, about parcels already delivered or silent for more than 10 days.
  */
 
-export type CarrierFailure = "KEY_REJECTED" | "NOT_FOUND" | "ACCESS_DENIED" | "NOT_CONFIGURED" | "NO_STATUS" | "ERROR";
+export type CarrierFailure = "KEY_REJECTED" | "NOT_FOUND" | "NO_NUMBER" | "ACCESS_DENIED" | "NOT_CONFIGURED" | "NO_STATUS" | "ERROR";
 
 export type CarrierReading = {
   ok: true;
-  /** The key the API accepted. */
+  /** Our parcel number that Swiss Post knows (the number on the label, without dots). */
   key: string;
+  /** Swiss Post's own key for that parcel, the one its detail and events calls take. */
+  mailpieceKey: string;
   /** Swiss Post status: NOT_YET_SENT, ON_GOING_DELIVERY, CUSTOMS, WAITING_FOR_PICKUP, DELIVERED, RETURNED… */
   status: string | null;
   statusText: string | null;
@@ -32,24 +39,34 @@ export type CarrierReading = {
 export type CarrierRead = CarrierReading | { ok: false; reason: CarrierFailure; message: string };
 
 type TrackingResponse = { ok: boolean; status: number; data: unknown };
-export type CarrierFetch = { detail: (key: string) => Promise<TrackingResponse>; events: (key: string) => Promise<TrackingResponse> };
+export type CarrierFetch = {
+  /** GET /mailpieces/?mailpieceId=: the mailpieces known under a parcel number. */
+  search: (mailpieceId: string) => Promise<TrackingResponse>;
+  /** GET /mailpieces/{mailpieceKey}/events/ */
+  events: (mailpieceKey: string) => Promise<TrackingResponse>;
+};
 
 export const swissPostFetch: CarrierFetch = {
-  detail: (key) => fetchSwissPostMailpieceDetail(key, "fr"),
+  search: (id) => fetchSwissPostMailpiecesById(id, "fr"),
   events: (key) => fetchSwissPostMailpieceEvents(key, "fr"),
 };
 
 export const FAILURE_WORD: Record<CarrierFailure, string> = {
-  KEY_REJECTED: "La Poste refuse la clé de suivi",
+  KEY_REJECTED: "La Poste refuse le numéro de suivi",
   NOT_FOUND: "colis inconnu de La Poste",
+  NO_NUMBER: "aucun numéro de colis La Poste",
   ACCESS_DENIED: "accès à l'API de suivi La Poste refusé",
   NOT_CONFIGURED: "identifiants de l'API de suivi La Poste absents",
   NO_STATUS: "réponse de La Poste sans statut du colis",
   ERROR: "API de suivi La Poste en erreur",
 };
 
-/** A failure that hits every parcel the same way: after a few in a row with no reading, a pass stops asking. */
-export const SYSTEMIC_FAILURES: readonly CarrierFailure[] = ["KEY_REJECTED", "ACCESS_DENIED", "NOT_CONFIGURED", "NO_STATUS"];
+/**
+ * A failure that hits every parcel the same way: after a few in a row with no reading, a pass stops asking.
+ * Every label we print is announced to Swiss Post, so parcel after parcel "unknown" means an access problem
+ * (credentials not tied to our customer account), not lost numbers. A parcel without a number says nothing of that.
+ */
+export const SYSTEMIC_FAILURES: readonly CarrierFailure[] = ["KEY_REJECTED", "NOT_FOUND", "ACCESS_DENIED", "NOT_CONFIGURED", "NO_STATUS"];
 
 function messageOf(data: unknown): string {
   if (data === null || data === undefined || data === "") return "";
@@ -75,44 +92,44 @@ export function classifyTrackingError(err: unknown): { reason: CarrierFailure; m
   return { reason: "ERROR", message: `${FAILURE_WORD.ERROR} : ${text}` };
 }
 
-const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+/** Pure: why a search by parcel number gave no mailpiece. */
+export function classifyLookupFailure(lookup: Extract<MailpieceLookup, { ok: false }>): { reason: CarrierFailure; message: string } {
+  if (lookup.why === "NO_NUMBER") return { reason: "NO_NUMBER", message: FAILURE_WORD.NO_NUMBER };
+  if (lookup.why === "UNKNOWN") return { reason: "NOT_FOUND", message: `${FAILURE_WORD.NOT_FOUND} (${lookup.mailpieceId}, HTTP ${lookup.status})` };
+  if (lookup.why === "UNREADABLE") return { reason: "NO_STATUS", message: `${FAILURE_WORD.NO_STATUS} (HTTP ${lookup.status} : pas de liste de colis avec une clé)` };
+  return classifyTrackingFailure(lookup.status, lookup.data);
+}
+
+const hasEventList = (data: unknown) => Array.isArray(data) || Array.isArray((data as { events?: unknown } | null)?.events);
 
 /**
- * Reads one parcel, trying each key we hold for it (label identCode, printed number, barcode) until the API
- * accepts one. A refused or unknown key moves to the next; an access problem or an outage stops at once.
+ * Reads one parcel from the numbers we hold for it (label identCode, tracking number written with or without
+ * dots). Each parcel number is searched once, until Swiss Post knows one; anything that is not a parcel number
+ * (the barcode image of the label, an empty field) is never sent.
  */
-export async function readSwissPostParcel(keys: Array<string | null | undefined>, api: CarrierFetch = swissPostFetch): Promise<CarrierRead> {
-  const candidates = [...new Set(keys.map((k) => String(k ?? "").trim()).filter(Boolean))];
-  if (candidates.length === 0) return { ok: false, reason: "NOT_FOUND", message: "aucun numéro de colis" };
-  let failure: { reason: CarrierFailure; message: string } | null = null;
-  for (const key of candidates) {
-    let detail: TrackingResponse;
-    try {
-      detail = await api.detail(key);
-    } catch (err) {
-      return { ok: false, ...classifyTrackingError(err) };
-    }
-    if (!detail.ok) {
-      failure = classifyTrackingFailure(detail.status, detail.data);
-      if (failure.reason === "KEY_REJECTED" || failure.reason === "NOT_FOUND") continue;
-      return { ok: false, ...failure };
-    }
-    const s = (detail.data as { status?: { status?: unknown; title?: unknown } } | null)?.status;
-    const status = str(s?.status);
-    const statusText = str(s?.title);
-    // No status, no verdict: delivered or lost cannot be told apart (unknown answer shape, empty answer).
-    if (!status) return { ok: false, reason: "NO_STATUS", message: `${FAILURE_WORD.NO_STATUS} (HTTP ${detail.status})` };
-    if (isTerminalStatus(status)) return { ok: true, key, status, statusText, lastScanAt: null, lastScanText: null };
-    let events: TrackingResponse;
-    try {
-      events = await api.events(key);
-    } catch (err) {
-      return { ok: false, ...classifyTrackingError(err) };
-    }
-    // Without the events the last scan is unknown: unreadable rather than a guess.
-    if (!events.ok) return { ok: false, ...classifyTrackingFailure(events.status, events.data) };
-    const last = lastEvent(events.data);
-    return { ok: true, key, status, statusText, lastScanAt: last?.at ?? null, lastScanText: last?.text ?? null };
+export async function readSwissPostParcel(numbers: Array<string | null | undefined>, api: CarrierFetch = swissPostFetch): Promise<CarrierRead> {
+  let lookup: MailpieceLookup;
+  try {
+    lookup = await findSwissPostMailpiece(numbers, api.search);
+  } catch (err) {
+    return { ok: false, ...classifyTrackingError(err) };
   }
-  return { ok: false, ...(failure ?? { reason: "ERROR" as const, message: FAILURE_WORD.ERROR }) };
+  if (!lookup.ok) return { ok: false, ...classifyLookupFailure(lookup) };
+  const { mailpieceKey, status, statusTitle: statusText } = lookup.mailpiece;
+  const key = lookup.mailpieceId;
+  // No status, no verdict: delivered or lost cannot be told apart.
+  if (!status) return { ok: false, reason: "NO_STATUS", message: `${FAILURE_WORD.NO_STATUS} (${key})` };
+  if (isTerminalStatus(status)) return { ok: true, key, mailpieceKey, status, statusText, lastScanAt: null, lastScanText: null };
+  let events: TrackingResponse;
+  try {
+    events = await api.events(mailpieceKey);
+  } catch (err) {
+    return { ok: false, ...classifyTrackingError(err) };
+  }
+  // Without the events the last scan is unknown: unreadable rather than a guess.
+  if (!events.ok) return { ok: false, ...classifyTrackingFailure(events.status, events.data) };
+  // An answer that is not a list of events is not "never scanned": silent since the departure, it would look lost.
+  if (!hasEventList(events.data)) return { ok: false, reason: "NO_STATUS", message: `${FAILURE_WORD.NO_STATUS} (HTTP ${events.status} : pas de liste d'événements)` };
+  const last = lastEvent(events.data);
+  return { ok: true, key, mailpieceKey, status, statusText, lastScanAt: last?.at ?? null, lastScanText: last?.text ?? null };
 }

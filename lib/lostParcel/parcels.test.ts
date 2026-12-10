@@ -37,7 +37,7 @@ const galaxusRow = (over: Partial<GalaxusShipmentRow> = {}): GalaxusShipmentRow 
 });
 
 describe("Shopify parcels", () => {
-  it("keeps a Swiss Post parcel with the order as SAV writes it and every key the API may know", () => {
+  it("keeps a Swiss Post parcel with the order as SAV writes it and every number the API may know", () => {
     expect(parcelFromShopifyRecord(shopifyRow(), { cancelledAt: null, financialStatus: "PAID" })).toEqual({
       key: "996012345612345678",
       channel: "SHOPIFY",
@@ -47,7 +47,7 @@ describe("Shopify parcels", () => {
       trackingUrl: "https://www.post.ch/swisspost-tracking?formattedParcelCodes=996012345612345678",
       carrier: "Poste suisse",
       shippedAt: shipped,
-      mailpieceKeys: ["996012345612345678"],
+      mailpieceIds: ["996012345612345678"],
     });
   });
 
@@ -63,6 +63,11 @@ describe("Shopify parcels", () => {
     expect(parcelFromShopifyRecord(shopifyRow({ trackingNumber: "JJD000390007744213", trackingCompany: "DHL", swissPostLabelId: null }), null)).toBeNull();
   });
 
+  it("gives Swiss Post only parcel numbers, never the barcode image of the label", () => {
+    const p = parcelFromShopifyRecord(shopifyRow({ swissPostBarcode: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB" }), null);
+    expect(p?.mailpieceIds).toEqual(["996012345612345678"]);
+  });
+
   it("leaves out what the carrier already said is delivered", () => {
     expect(parcelFromShopifyRecord(shopifyRow({ swissPostStatus: "DELIVERED" }), null)).toBeNull();
   });
@@ -73,7 +78,8 @@ describe("Shopify parcels", () => {
     expect(p?.orderName).toBe("gid://shopify/Order/6001");
     expect(parcelFromShopifyRecord(shopifyRow({ shopifyOrderName: null }), { cancelledAt: null, financialStatus: "PAID", orderName: "8102" })?.orderName).toBe("#8102");
     expect(p?.key).toBe("996012345612345678");
-    expect(p?.mailpieceKeys).toEqual(["996012345612345678", "99.60.123456.12345678"]);
+    // One number, asked once: the dotted and the compact forms are the same parcel number for Swiss Post.
+    expect(p?.mailpieceIds).toEqual(["996012345612345678"]);
   });
 });
 

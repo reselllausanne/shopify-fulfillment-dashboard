@@ -43,7 +43,7 @@ describe("the watch in one sentence", () => {
     const w = describeLostParcelWatch(run(summary({ checked: 0, unreadable: 300, failures: { KEY_REJECTED: 12 }, stoppedEarly: true, firstError: "x : MailpieceKey decode failed" })), now, 3);
     expect(w.tone).toBe("red");
     expect(w.text).toContain("aucun des 300 colis à vérifier");
-    expect(w.text).toContain("La Poste refuse la clé de suivi");
+    expect(w.text).toContain("La Poste refuse le numéro de suivi");
     expect(w.text).toContain("ne sont pas surveillés");
   });
 

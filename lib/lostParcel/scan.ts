@@ -1,6 +1,7 @@
 import { prisma } from "@/app/lib/prisma";
 import { ddmm } from "@/lib/alerts/time";
 import { notifyNtfy } from "@/lib/notify/ntfy";
+import { swissPostMailpieceIds } from "@/lib/swissPostTracking";
 import {
   closeLostParcelTask,
   lostParcelTasksByKey,
@@ -125,7 +126,7 @@ export function parcelFromTask(t: LostParcelTaskRef): WatchedParcel | null {
     trackingUrl: t.parcel.trackingUrl || swissPostTrackingLink(t.parcel.trackingNumber),
     carrier: t.parcel.carrier || SWISS_POST,
     shippedAt,
-    mailpieceKeys: [...new Set([t.parcel.trackingNumber, t.parcel.key])],
+    mailpieceIds: swissPostMailpieceIds([t.parcel.trackingNumber, t.parcel.key]),
   };
 }
 
@@ -312,7 +313,7 @@ export async function runLostParcelPass(opts: { now?: Date; dryRun?: boolean; lo
     dryRun,
     listParcels: () => listWatchedParcels(prisma, { now, windowDays: cfg.windowDays }),
     tasksByKey: () => lostParcelTasksByKey(since),
-    read: (p) => readSwissPostParcel(p.mailpieceKeys),
+    read: (p) => readSwissPostParcel(p.mailpieceIds),
     openTask: (p, facts) => openLostParcelTask({ channel: p.channel, orderRef: p.orderRef, orderName: p.orderName, parcel: facts }).then((r) => ({ created: r.created })),
     refreshTask: refreshLostParcelTask,
     closeTask: closeLostParcelTask,

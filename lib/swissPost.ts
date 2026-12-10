@@ -8,6 +8,7 @@ import {
   parseSwissPostValidationErrors,
   type SwissPostValidationError,
 } from "@/lib/swissPostRecipientHeal";
+import { toSwissPostMailpieceId } from "@/lib/swissPostTracking";
 
 type SwissPostToken = {
   access_token: string;
@@ -276,6 +277,23 @@ async function swissPostTrackingFetch(path: string, language: string): Promise<S
   } catch (err) {
     throw new Error(formatSwissPostNetworkError(err));
   }
+}
+
+/**
+ * The mailpieces Swiss Post knows under a parcel number (GET /mailpieces/?mailpieceId=). Each one carries the
+ * mailpieceKey that the detail and events calls below take: the number printed on the label (identCode) is not
+ * a mailpieceKey. Pure helpers to read the answer: lib/swissPostTracking.ts.
+ */
+export async function fetchSwissPostMailpiecesById(
+  mailpieceId: string,
+  language = "fr"
+): Promise<SwissPostTrackingResponse> {
+  const raw = String(mailpieceId || "").trim();
+  const id = toSwissPostMailpieceId(raw) ?? raw;
+  if (!id) {
+    throw new Error("Missing Swiss Post mailpieceId");
+  }
+  return swissPostTrackingFetch(`/mailpieces/?mailpieceId=${encodeURIComponent(id)}`, language);
 }
 
 export async function fetchSwissPostMailpieceDetail(
