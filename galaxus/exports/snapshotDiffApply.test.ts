@@ -16,6 +16,7 @@ import {
   deleteSnapshotKeys,
   findStaleSnapshotKeys,
   upsertChangedSnapshotRows,
+  upsertPatchedSnapshotRows,
 } from "@/galaxus/exports/snapshotDiffApply";
 
 const T0 = new Date("2026-11-11T10:00:00Z");
@@ -137,5 +138,84 @@ describe("applySnapshotDiff", () => {
     expect(executeRawUnsafe).toHaveBeenCalledTimes(3); // 2 upsert chunks + 1 delete
     expect(executeRawUnsafe.mock.calls[2][0]).toMatch(/^DELETE FROM "GalaxusFeedStockSnapshot" WHERE "providerKey" = ANY/);
     expect(executeRawUnsafe.mock.calls[2][1]).toEqual([key("CCCCCCCCCC", 9999)]);
+  });
+});
+
+describe("upsertPatchedSnapshotRows (live patch)", () => {
+  const NOW = new Date("2026-12-10T12:00:00Z");
+
+  it("one statement per table, last duplicate wins, unchanged offer rows skipped unless a rebuild is in flight", async () => {
+    executeRawUnsafe.mockResolvedValueOnce(1);
+    const res = await upsertPatchedSnapshotRows({
+      table: "GalaxusFeedOfferSnapshot",
+      rows: [
+        { ProviderKey: "A", P: "1" },
+        { ProviderKey: "", P: "x" },
+        { ProviderKey: "B", P: "2" },
+        { ProviderKey: " A ", P: "3" },
+      ],
+      writtenAt: NOW,
+      rebuildJobName: "ops-feed-snapshot-rebuild",
+    });
+    expect(res).toEqual({ keys: 2, written: 1 });
+    expect(executeRawUnsafe).toHaveBeenCalledTimes(1);
+    const [sql, keys, values, writtenAt, alwaysBump, jobName, since] = executeRawUnsafe.mock.calls[0];
+    expect(keys).toEqual(["A", "B"]);
+    expect(JSON.parse(values[0])).toEqual({ ProviderKey: " A ", P: "3" });
+    expect(writtenAt).toBe(NOW);
+    expect(alwaysBump).toBe(false);
+    expect(jobName).toBe("ops-feed-snapshot-rebuild");
+    expect((since as Date).toISOString()).toBe("2026-12-09T12:00:00.000Z");
+    expect(sql).toContain('LEFT JOIN "GalaxusFeedOfferSnapshot" cur ON cur."providerKey" = t.k');
+    expect(sql).toContain('cur."rowJson" IS DISTINCT FROM t.v::jsonb');
+    // Rebuild in flight (job run still finishedAt = startedAt) => every row is rewritten.
+    expect(sql).toContain('FROM "GalaxusJobRun" j');
+    expect(sql).toContain('j."finishedAt" <= j."startedAt"');
+    expect(sql).toContain('ON CONFLICT ("providerKey") DO UPDATE');
+  });
+
+  it("bumpUnchanged (stock table) and the env switch rewrite identical rows too", async () => {
+    executeRawUnsafe.mockResolvedValue(1);
+    await upsertPatchedSnapshotRows({
+      table: "GalaxusFeedStockSnapshot",
+      rows: [{ ProviderKey: "A", Q: "1" }],
+      writtenAt: NOW,
+      rebuildJobName: "job",
+      bumpUnchanged: true,
+    });
+    expect(executeRawUnsafe.mock.calls[0][4]).toBe(true);
+
+    process.env.GALAXUS_SNAPSHOT_PATCH_ALWAYS_BUMP = "1";
+    try {
+      await upsertPatchedSnapshotRows({
+        table: "GalaxusFeedOfferSnapshot",
+        rows: [{ ProviderKey: "A", P: "1" }],
+        writtenAt: NOW,
+        rebuildJobName: "job",
+      });
+      expect(executeRawUnsafe.mock.calls[1][4]).toBe(true);
+    } finally {
+      delete process.env.GALAXUS_SNAPSHOT_PATCH_ALWAYS_BUMP;
+    }
+  });
+
+  it("chunks by 1000 keys and does nothing for no rows", async () => {
+    executeRawUnsafe.mockResolvedValue(0);
+    expect(
+      await upsertPatchedSnapshotRows({
+        table: "GalaxusFeedOfferSnapshot",
+        rows: [],
+        writtenAt: NOW,
+        rebuildJobName: "job",
+      })
+    ).toEqual({ keys: 0, written: 0 });
+    expect(executeRawUnsafe).not.toHaveBeenCalled();
+    await upsertPatchedSnapshotRows({
+      table: "GalaxusFeedOfferSnapshot",
+      rows: Array.from({ length: 1001 }, (_, i) => ({ ProviderKey: key("K", i) })),
+      writtenAt: NOW,
+      rebuildJobName: "job",
+    });
+    expect(executeRawUnsafe).toHaveBeenCalledTimes(2);
   });
 });
