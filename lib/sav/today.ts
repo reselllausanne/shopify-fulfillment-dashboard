@@ -1,7 +1,7 @@
 import { prisma } from "@/app/lib/prisma";
 import { bookTablesExist, type BookUnit } from "@/lib/orderbook/book";
 import { CHANNEL_LABEL, OPEN_STATES, STATE_LABEL, type Channel, type UnitState } from "@/lib/orderbook/types";
-import { gorgiasEnvStatus, listOpenTickets, type GorgiasEnvStatus, type GorgiasTicket } from "./gorgias";
+import { gorgiasEnvStatus, gorgiasReadCache, listOpenTickets, type GorgiasEnvStatus, type GorgiasTicket } from "./gorgias";
 import { gorgiasLinksForTasks } from "./gorgiasLinks";
 import { listSavRequests, type SavRequestRow } from "./requests";
 import { listSavTasks, savOrderName, type SavTaskRow } from "./tasks";
@@ -63,7 +63,7 @@ export type ReturnRow = {
 export type SavToday = {
   at: string;
   tasks: SavTaskRow[];
-  /** Gorgias ticket of the order's customer, by task id, when known. */
+  /** Gorgias ticket of the order's customer, by task id, when known: its page in the app (/sav/gorgias?ticket=…). */
   gorgiasLinks: Record<string, string>;
   requests: SavRequestRow[];
   late: LateUnit[];
@@ -225,7 +225,7 @@ export async function buildSavToday(now: Date = new Date()): Promise<SavToday> {
   let gorgias: SavToday["gorgias"] = { configured: setup.configured, domain: setup.domain, missing: setup.missing, invalid: setup.invalid, tickets: [], error: null };
   let gorgiasLinks: Record<string, string> = {};
   if (setup.configured) {
-    const res = await listOpenTickets({ limit: 20 });
+    const res = await listOpenTickets({ limit: 20 }, { cache: gorgiasReadCache });
     gorgias = res.ok ? { ...gorgias, tickets: res.data } : { ...gorgias, error: res.error };
     gorgiasLinks = await part("Liens Gorgias", {}, () => gorgiasLinksForTasks(tasks, { max: 10 }));
   }

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { GORGIAS_SENDING_OFF, GorgiasActionError, createGorgiasActions, readGorgiasActionInput, signedNote } from "../gorgiasActions";
-import type { GorgiasEnv } from "../gorgias";
+import { createGorgiasReadCache, getTicketDetail, type GorgiasEnv } from "../gorgias";
 
 const ENV: GorgiasEnv = { GORGIAS_DOMAIN: "acme", GORGIAS_USER_EMAIL: "agent@example.com", GORGIAS_API_KEY: "k" };
 const ON: GorgiasEnv = { ...ENV, SAV_ACTIONS_ENABLED: "1" };
@@ -171,5 +171,44 @@ describe("execution: behind SAV_ACTIONS_ENABLED", () => {
       status: 502,
       message: "Gorgias a répondu 400 : Invalid sender",
     });
+  });
+});
+
+describe("the buttons never answer from the screens' memory", () => {
+  /** The screens read the ticket a moment ago, as it was then: it sits in memory. */
+  async function rememberedTicket(ticket: unknown) {
+    const cache = createGorgiasReadCache();
+    await getTicketDetail(4242, { env: ON, fetch: fakeGorgias(ticket) as unknown as typeof globalThis.fetch, cache });
+    expect(cache.size).toBe(1);
+    return cache;
+  }
+
+  it("the click re-reads the live ticket: a message already there (an earlier click whose answer was lost) is not sent again", async () => {
+    const cache = await rememberedTicket(emailTicket());
+    const sent = { id: 77, channel: "internal-note", from_agent: true, public: false, external_id: OP, body_text: "Paire arrivée", created_datetime: "2026-12-10T09:00:00+00:00" };
+    const fetch = fakeGorgias(emailTicket([sent]));
+    const done = await createGorgiasActions({ env: ON, fetch: fetch as unknown as typeof globalThis.fetch, cache }).execute({ kind: "NOTE", ticketId: 4242, text: "Paire arrivée", opKey: OP }, "sav");
+    expect(done).toEqual({ message: "Cette note est déjà sur le ticket.", messageId: 77, repeated: true });
+    expect(posts(fetch)).toHaveLength(0);
+  });
+
+  it("the preview shows where the reply goes now, not where it went a minute ago", async () => {
+    const cache = await rememberedTicket(emailTicket());
+    const moved = emailTicket([
+      {
+        id: 12,
+        channel: "email",
+        from_agent: false,
+        public: true,
+        sender: { email: "ana.new@example.com", name: "Ana Bo" },
+        source: { type: "email", from: { address: "ana.new@example.com" }, to: [{ address: "support@shop.example" }] },
+        body_text: "Nouvelle adresse",
+        created_datetime: "2026-12-10T09:00:00+00:00",
+      },
+    ]);
+    const fetch = fakeGorgias(moved);
+    const p = await createGorgiasActions({ env: ON, fetch: fetch as unknown as typeof globalThis.fetch, cache }).preview({ kind: "REPLY", ticketId: 4242, text: "Bonjour Ana" }, "sav");
+    expect(p.to).toBe("ana.new@example.com");
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 });

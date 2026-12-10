@@ -49,13 +49,15 @@ function GorgiasDesk() {
     }
   }, []);
 
-  const search = useCallback(async (query: string) => {
+  /** `fresh`: « Actualiser » asks Gorgias again instead of the server's one-minute memory. */
+  const search = useCallback(async (query: string, fresh = false) => {
     const text = query.trim();
     const call = ++lastCall.current;
     setBusy(true);
     setListError(null);
     try {
-      const r = await savApi<ListAnswer>(`/api/sav/gorgias/tickets${text ? `?q=${encodeURIComponent(text)}` : ""}`);
+      const qs = [text ? `q=${encodeURIComponent(text)}` : "", fresh ? "fresh=1" : ""].filter(Boolean).join("&");
+      const r = await savApi<ListAnswer>(`/api/sav/gorgias/tickets${qs ? `?${qs}` : ""}`);
       // A slower earlier search must not overwrite a newer one.
       if (call !== lastCall.current) return;
       setList(r);
@@ -124,7 +126,7 @@ function GorgiasDesk() {
             <Btn busy={checking} onClick={() => void testConnection()}>
               Tester la connexion
             </Btn>
-            <Btn busy={busy} onClick={() => void search(shown)}>
+            <Btn busy={busy} onClick={() => void search(shown, true)}>
               Actualiser
             </Btn>
           </div>

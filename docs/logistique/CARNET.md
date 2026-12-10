@@ -295,8 +295,10 @@ manquantes (ou illisibles) par leur nom, où trouver la clé, et le rappel que l
 - la liste : tickets ouverts par défaut, ou ceux d'un client cherché par e-mail ou par numéro de commande (la commande
   donne l'e-mail du client par nos tables, `customerEmailForOrder`) ; rechargée toutes les 90 s quand la page est devant ;
 - le ticket : les 50 derniers messages (client, équipe, notes internes ; le texte sans le mail cité quand Gorgias le
-  donne), les numéros de commande écrits dans le ticket (« #8101 », « commande 8101 », « Bestellung Nr. 8101 », quatre à
-  six chiffres) qui ouvrent la fiche commande, « Commandes de ce client » par l'e-mail, « Voir dans Gorgias » ;
+  donne ; un message en HTML seul est lu sur ses 50 000 premiers caractères, en une passe, et un texte de plus de
+  6 000 caractères est coupé avec la mention « Message trop long, coupé ici : la suite est dans Gorgias »), les numéros
+  de commande écrits dans le ticket (« #8101 », « commande 8101 », « Bestellung Nr. 8101 », quatre à six chiffres) qui
+  ouvrent la fiche commande, « Commandes de ce client » par l'e-mail, « Voir dans Gorgias » ;
 - deux boutons, en deux temps comme toute action SAV (aperçu puis confirmation) : « Note interne » (signée « (SAV,
   depuis l'app) », visible par l'équipe seule ; l'entrepôt peut en écrire) et « Répondre au client » (SAV et Théo
   seulement) : un e-mail envoyé par Gorgias sur le ticket, à l'adresse d'où le client a écrit, depuis l'adresse de la
@@ -310,18 +312,26 @@ manquantes (ou illisibles) par leur nom, où trouver la clé, et le rappel que l
 L'API n'a pas de filtre par statut : les tickets ouverts sont pris parmi les 100 (au plus 200) derniers mis à jour, sans
 spam ni corbeille. Aucun appel ne lève d'exception vers un écran : la réponse est `{ ok: false, error }` (8 s au plus,
 429 dit d'attendre ; un envoi sans réponse dit de vérifier dans Gorgias avant de recommencer). Sur une tâche, le bouton
-« Voir dans Gorgias » apparaît quand l'e-mail du client est dans nos tables de commande (`OrderMatch` pour Shopify,
-`GalaxusOrder`, `DecathlonOrder`) et qu'un ticket existe pour lui (`lib/sav/gorgiasLinks.ts`, dix recherches au plus
-par appel) ; sans e-mail connu, pas de lien, jamais de devinette.
+« Ticket Gorgias » ouvre le ticket du client sur `/sav/gorgias?ticket=…`, dans l'app ; il apparaît quand l'e-mail du
+client est dans nos tables de commande (`OrderMatch` pour Shopify, `GalaxusOrder`, `DecathlonOrder`) et qu'un ticket
+existe pour lui (`lib/sav/gorgiasLinks.ts`, dix recherches au plus par appel) ; sans e-mail connu, pas de lien, jamais
+de devinette.
+
+Limite de Gorgias : environ 40 appels par 20 s pour une clé. Les lectures des écrans passent par une mémoire du serveur
+(`lib/sav/gorgiasCache.ts`, par compte et par requête) : listes et recherches gardées 60 s, un ticket 30 s ; deux
+onglets qui demandent la même chose en même temps font un seul appel ; une erreur n'est jamais gardée ; toute note ou
+réponse envoyée depuis l'app vide la mémoire. « Actualiser » sur `/sav/gorgias` (`?fresh=1`) relit Gorgias. L'aperçu
+et le clic d'une note ou d'une réponse ne lisent jamais la mémoire : ils relisent le ticket. « Tester la connexion »
+non plus.
 
 Routes (toutes derrière la connexion ; le rôle SAV y a accès) : `GET /api/sav/today` ; `GET /api/sav/gorgias/status`
 (configuré ou non, variables manquantes par nom, envoi permis ou non ; `?check=1` lit le compte, `GET /api/account`,
 seulement si tout est posé) ; `GET /api/sav/gorgias/tickets?q=` (e-mail ou numéro de commande ; vide : les tickets
-ouverts ; `?email=` marche encore) ; `GET /api/sav/gorgias/tickets/{id}` (messages, commandes, route de la réponse) ;
-`POST /api/sav/gorgias/actions/preview` puis `POST /api/sav/gorgias/actions` (`kind` `NOTE` ou `REPLY`, `ticketId`,
-`text`, `opKey`, `expectedTo`). L'ancienne `POST /api/sav/gorgias/note`, sans aperçu ni clé, est retirée. `GET
-/api/sav/tasks` renvoie en plus `gorgias` (tâche → lien du ticket). L'assistant (questions en langage libre) a
-déménagé sur `/sav/assistant`.
+ouverts ; `?email=` marche encore ; `?fresh=1` relit Gorgias) ; `GET /api/sav/gorgias/tickets/{id}` (messages,
+commandes, route de la réponse ; `?fresh=1` relit Gorgias) ; `POST /api/sav/gorgias/actions/preview` puis
+`POST /api/sav/gorgias/actions` (`kind` `NOTE` ou `REPLY`, `ticketId`, `text`, `opKey`, `expectedTo`). L'ancienne
+`POST /api/sav/gorgias/note`, sans aperçu ni clé, est retirée. `GET /api/sav/tasks` renvoie en plus `gorgias` (tâche →
+`/sav/gorgias?ticket=…`). L'assistant (questions en langage libre) a déménagé sur `/sav/assistant`.
 
 ## Lien avec le module entrepôt
 

@@ -203,11 +203,12 @@ export function GorgiasTicketView({ ticketId, onChanged }: { ticketId: number; o
   const [notice, setNotice] = useState<string | null>(null);
   const call = useRef(0);
 
-  const load = useCallback(async () => {
+  /** `fresh`: « Actualiser » asks Gorgias again instead of the server's short memory. */
+  const load = useCallback(async (fresh = false) => {
     const mine = ++call.current;
     setLoading(true);
     try {
-      const r = await savApi<Detail>(`/api/sav/gorgias/tickets/${ticketId}`);
+      const r = await savApi<Detail>(`/api/sav/gorgias/tickets/${ticketId}${fresh ? "?fresh=1" : ""}`);
       if (mine !== call.current) return;
       setData(r);
       setError(null);
@@ -274,7 +275,7 @@ export function GorgiasTicketView({ ticketId, onChanged }: { ticketId: number; o
         <a href={t.url} target="_blank" rel="noreferrer" className={btnCls()}>
           Voir dans Gorgias
         </a>
-        <Btn busy={loading} onClick={() => void load()}>
+        <Btn busy={loading} onClick={() => void load(true)}>
           Actualiser
         </Btn>
       </div>

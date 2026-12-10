@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { channelWord, htmlToText, orderNamesInText, replySubject, textToHtml } from "../gorgiasText";
+import { CUT_NOTE, HTML_MAX_CHARS, channelWord, clipText, htmlToText, orderNamesInText, replySubject, textToHtml } from "../gorgiasText";
 
 describe("an e-mail body as text", () => {
   it("keeps the lines and drops tags, scripts and styles", () => {
@@ -9,7 +9,63 @@ describe("an e-mail body as text", () => {
   it("decodes entities once: an escaped entity stays text", () => {
     expect(htmlToText("Prix&nbsp;: 10 &lt; 20 &amp; &quot;ok&quot; &#39;x&#39; &#233;t&#233;")).toBe("Prix : 10 < 20 & \"ok\" 'x' été");
     expect(htmlToText("&amp;lt;b&amp;gt;")).toBe("&lt;b&gt;");
+    expect(htmlToText("&#38;amp; x&NBSP;y &eacute; a&b")).toBe("&amp; x y &eacute; a&b");
     expect(htmlToText(null)).toBe("");
+  });
+
+  it("drops comments (Outlook's hidden blocks too), the head and the title; a « < » that opens no tag stays text", () => {
+    expect(htmlToText("<!--[if mso]><table><tr><td>MSO</td></tr></table><![endif]-->Bonjour<!-- a > b -->")).toBe("Bonjour");
+    expect(htmlToText("<!--[if !mso]><!-->Visible<!--<![endif]-->")).toBe("Visible");
+    expect(htmlToText("<html><head><meta charset=utf-8><title>Re: colis</title><style>p{}</style></head><body>Merci</body></html>")).toBe("Merci");
+    expect(htmlToText("<p>Taille < 42, prix <3 CHF</p><header>Fin</header>")).toBe("Taille < 42, prix <3 CHF\nFin");
+    expect(htmlToText("a<BR clear=all>b</P >c\r\nd  \n\n\n\ne")).toBe("a\nb\nc\nd\n\ne");
+    // A tag or a style never closed is text, not a reason to drop the rest.
+    expect(htmlToText("Bonjour <b et rien")).toBe("Bonjour <b et rien");
+    expect(htmlToText("Bonjour <style>p{} merci")).toBe("Bonjour p{} merci");
+  });
+
+  it("reads any HTML in one straight pass: a message full of unclosed « < » takes milliseconds, not seconds", () => {
+    const pathological = [
+      "<".repeat(200_000),
+      "<a".repeat(100_000),
+      "<style>".repeat(30_000),
+      "<!--".repeat(50_000),
+      "&#".repeat(100_000),
+      `<p${" ".repeat(200_000)}`,
+      `${" ".repeat(200_000)}x`,
+      `<script>${"</scripts".repeat(20_000)}`,
+      // At the limit, nothing cut: the whole of it is read.
+      "<".repeat(HTML_MAX_CHARS),
+      "<a".repeat(HTML_MAX_CHARS / 2),
+      "<!--".repeat(HTML_MAX_CHARS / 4),
+      `${" ".repeat(HTML_MAX_CHARS - 1)}x`,
+    ];
+    for (const html of pathological) {
+      const started = performance.now();
+      const text = htmlToText(html);
+      expect(performance.now() - started).toBeLessThan(50);
+      expect(text.length).toBeLessThanOrEqual(HTML_MAX_CHARS + CUT_NOTE.length + 2);
+    }
+  });
+
+  it("cuts the HTML past 50 000 characters and says so at the end; a tag, a style or a comment cut in two is not text", () => {
+    const text = htmlToText(`<p>${"mot ".repeat(20_000)}</p>`);
+    expect(text.endsWith(`mot m\n\n${CUT_NOTE}`)).toBe(true);
+    expect(htmlToText(`<p>${"mot ".repeat(1_000)}</p>`)).not.toContain(CUT_NOTE);
+    const x = "x".repeat(HTML_MAX_CHARS - 10);
+    expect(htmlToText(`${x}<a href="https://example.com/long">lien</a>`)).toBe(`${x}\n\n${CUT_NOTE}`);
+    expect(htmlToText(`Bonjour<style>${"p{}".repeat(20_000)}</style>Merci`)).toBe(`Bonjour\n\n${CUT_NOTE}`);
+    expect(htmlToText(`Avant<!--${"c".repeat(60_000)}-->Après`)).toBe(`Avant\n\n${CUT_NOTE}`);
+  });
+
+  it("keeps a text to its length, the note about the cut included, never half an emoji", () => {
+    expect(clipText("court", 6_000)).toBe("court");
+    const clipped = clipText("a".repeat(10_000), 6_000);
+    expect(clipped.length).toBeLessThanOrEqual(6_000);
+    expect(clipped.endsWith(`a\n\n${CUT_NOTE}`)).toBe(true);
+    const emoji = clipText("😀".repeat(100), 100);
+    expect(emoji.endsWith(CUT_NOTE)).toBe(true);
+    expect(emoji).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
   });
 });
 

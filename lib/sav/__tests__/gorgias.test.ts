@@ -21,6 +21,7 @@ import {
   sendEmailReply,
   type GorgiasEnv,
 } from "../gorgias";
+import { CUT_NOTE } from "../gorgiasText";
 
 const ENV: GorgiasEnv = { GORGIAS_DOMAIN: "acme", GORGIAS_USER_EMAIL: "agent@example.com", GORGIAS_API_KEY: "k-secret-123" };
 const WRITE_ENV: GorgiasEnv = { ...ENV, SAV_ACTIONS_ENABLED: "1" };
@@ -136,6 +137,20 @@ describe("a ticket and its messages as a screen shows them", () => {
     expect(outMsg.text).toBe("Bonjour Ana,\nElle part demain & vous aurez le suivi.");
     expect(mapMessage(note)!.kind).toBe("NOTE");
     expect(mapMessage({ ...agentEmail, failed_datetime: "2026-12-09T12:01:00+00:00" })!.failed).toBe(true);
+  });
+
+  it("cuts a long message for the screen and says so, an HTML-only one full of unclosed « < » included, in no time", () => {
+    const long = mapMessage({ ...customerEmail, stripped_text: `Bonjour ${"x".repeat(10_000)}`, body_text: null })!;
+    expect(long.text.length).toBeLessThanOrEqual(6_000);
+    expect(long.text.startsWith("Bonjour x")).toBe(true);
+    expect(long.text.endsWith(CUT_NOTE)).toBe(true);
+    const started = performance.now();
+    const htmlOnly = mapMessage({ ...agentEmail, body_html: `<div>Bonjour ${"<".repeat(300_000)}</div>` })!;
+    expect(performance.now() - started).toBeLessThan(50);
+    expect(htmlOnly.text.length).toBeLessThanOrEqual(6_000);
+    expect(htmlOnly.text.startsWith("Bonjour <<<")).toBe(true);
+    expect(htmlOnly.text.endsWith(CUT_NOTE)).toBe(true);
+    expect(mapMessage(customerEmail)!.text).not.toContain(CUT_NOTE);
   });
 });
 

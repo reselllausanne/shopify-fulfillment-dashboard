@@ -6,17 +6,19 @@ const emailFor = vi.fn();
 vi.mock("@/app/lib/opsActor", () => ({ getOpsRoleFromRequest: () => role() }));
 vi.mock("@/lib/sav/gorgiasLinks", () => ({ customerEmailForOrder: (channel: string, ref: string) => emailFor(channel, ref) }));
 
+import { gorgiasReadCache } from "@/lib/sav/gorgias";
 import { GET as detail } from "./[id]/route";
 import { GET as list } from "./route";
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const getList = (qs = "") => list(new NextRequest(`https://example.test/api/sav/gorgias/tickets${qs}`));
-const getDetail = (id: string) => detail(new NextRequest(`https://example.test/api/sav/gorgias/tickets/${id}`), { params: Promise.resolve({ id }) });
+const getDetail = (id: string, qs = "") => detail(new NextRequest(`https://example.test/api/sav/gorgias/tickets/${id}${qs}`), { params: Promise.resolve({ id }) });
 
 const ticket = { id: 4242, subject: "Commande #8101", status: "open", channel: "email", customer: { id: 7, email: "client@example.com" }, messages: [] };
 let fetch: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
+  gorgiasReadCache.clear();
   role.mockReset().mockResolvedValue("sav");
   emailFor.mockReset().mockResolvedValue("client@example.com");
   vi.stubEnv("GORGIAS_DOMAIN", "acme");
@@ -82,6 +84,17 @@ describe("GET /api/sav/gorgias/tickets", () => {
     expect(body.email).toBe("client@example.com");
     expect(emailFor).not.toHaveBeenCalled();
   });
+
+  it("answers the next screens from the server's memory, and « Actualiser » (?fresh=1) asks Gorgias again", async () => {
+    await getList();
+    await getList("?limit=20");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect((await (await getList("?fresh=1")).json()).items).toHaveLength(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await getList("?q=client%40example.com");
+    await getList("?q=client%40example.com");
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
 });
 
 describe("GET /api/sav/gorgias/tickets/{id}", () => {
@@ -96,5 +109,13 @@ describe("GET /api/sav/gorgias/tickets/{id}", () => {
     expect((await getDetail("12ab")).status).toBe(400);
     fetch.mockResolvedValueOnce(json(404, { error: { msg: "Not found" } }));
     expect((await getDetail("9")).status).toBe(404);
+  });
+
+  it("keeps the ticket a short while for the next screens, and « Actualiser » (?fresh=1) reads it again", async () => {
+    await getDetail("4242");
+    await getDetail("4242");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect((await getDetail("4242", "?fresh=1")).status).toBe(200);
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 });

@@ -1,7 +1,9 @@
 import { isSavActionsEnabled } from "./actions";
+import { gorgiasReadCache, type GorgiasReadCache } from "./gorgiasCache";
 import { isEmail, readGorgiasEnv, type GorgiasEnv } from "./gorgiasEnv";
-import { channelWord, htmlToText, orderNamesInText, replySubject, textToHtml } from "./gorgiasText";
+import { channelWord, clipText, htmlToText, orderNamesInText, replySubject, textToHtml } from "./gorgiasText";
 
+export { createGorgiasReadCache, gorgiasReadCache, type GorgiasReadCache } from "./gorgiasCache";
 export { gorgiasDomain, gorgiasEnvStatus, type GorgiasEnv, type GorgiasEnvStatus } from "./gorgiasEnv";
 
 /**
@@ -46,7 +48,7 @@ export type GorgiasMessage = {
   senderName: string | null;
   senderEmail: string | null;
   subject: string | null;
-  /** Plain text, without the quoted previous messages when Gorgias gives that version. */
+  /** Plain text, without the quoted previous messages when Gorgias gives that version. Cut at 6 000 characters, the cut said at the end. */
   text: string;
   createdAt: string | null;
   /** Gorgias could not send it (an agent's message). */
@@ -76,7 +78,18 @@ export type GorgiasAccount = { domain: string | null; status: string | null };
 export type GorgiasResult<T> = { ok: true; data: T } | { ok: false; error: string; status?: number };
 
 /** Injectable for tests: no network in vitest. */
-export type GorgiasDeps = { fetch?: typeof fetch; env?: GorgiasEnv; timeoutMs?: number };
+export type GorgiasDeps = {
+  fetch?: typeof fetch;
+  env?: GorgiasEnv;
+  timeoutMs?: number;
+  /**
+   * For the screens' reads: answers kept a short while (lib/sav/gorgiasCache.ts), to stay under Gorgias' limit of
+   * calls. Left out, every read asks Gorgias: the re-read before a write must.
+   */
+  cache?: GorgiasReadCache | null;
+  /** The oldest kept answer this read accepts, in ms (0: ask Gorgias now and keep the new answer). */
+  maxAgeMs?: number;
+};
 
 export const GORGIAS_NOT_CONFIGURED = "Gorgias pas branché : variables GORGIAS_DOMAIN, GORGIAS_USER_EMAIL, GORGIAS_API_KEY à poser sur le serveur.";
 export const GORGIAS_WRITES_OFF = "actions SAV désactivées";
@@ -84,6 +97,8 @@ const TIMEOUT_MS = 8_000;
 /** Messages shown for one ticket: the last ones. */
 export const MAX_TICKET_MESSAGES = 50;
 const MESSAGE_CHARS = 6_000;
+/** One ticket is read by a person about to answer: a kept answer is at most this old (lists: the cache's 60 s). */
+export const GORGIAS_TICKET_MAX_AGE_MS = 30_000;
 /** Pages of 100 tickets read to find the open ones (the API has no status filter). */
 const OPEN_TICKET_PAGES = 2;
 
@@ -148,8 +163,10 @@ export function mapMessage(raw: unknown): GorgiasMessage | null {
   const sender = obj(r.sender);
   const source = obj(r.source);
   const kind: GorgiasMessageKind = channel === "internal-note" || r.public === false ? "NOTE" : r.from_agent === true ? "AGENT" : "CUSTOMER";
-  const plain = text(r.stripped_text, MESSAGE_CHARS) ?? text(r.body_text, MESSAGE_CHARS);
-  const html = plain ? null : (text(r.stripped_html, 200_000) ?? text(r.body_html, 200_000));
+  const whole = (v: unknown) => text(v, Number.POSITIVE_INFINITY);
+  const plain = whole(r.stripped_text) ?? whole(r.body_text);
+  // HTML only without a text version; htmlToText reads its first 50 000 characters and says when it cut.
+  const html = plain ? null : (whole(r.stripped_html) ?? whole(r.body_html));
   return {
     id,
     kind,
@@ -157,7 +174,7 @@ export function mapMessage(raw: unknown): GorgiasMessage | null {
     senderName: personName(sender),
     senderEmail: address(sender?.email),
     subject: text(r.subject, 200),
-    text: plain ?? htmlToText(html).slice(0, MESSAGE_CHARS),
+    text: clipText(plain ?? htmlToText(html), MESSAGE_CHARS),
     createdAt: text(r.created_datetime, 40),
     failed: Boolean(text(r.failed_datetime, 40)),
     externalId: text(r.external_id, 255),
@@ -185,10 +202,29 @@ export function replyRoute(ticket: Pick<GorgiasTicket, "subject" | "channel" | "
 
 const basicAuth = (cfg: GorgiasConfig) => `Basic ${Buffer.from(`${cfg.email}:${cfg.apiKey}`, "utf8").toString("base64")}`;
 
-/** Every call goes through here: config, auth, timeout, JSON, and an error in words instead of an exception. */
-async function call<T>(path: string, init: { method?: string; body?: unknown }, deps: GorgiasDeps = {}): Promise<GorgiasResult<T>> {
+/**
+ * Every call goes through here. A read with `deps.cache` may be answered from it (by account and path, at most
+ * `maxAgeMs` old, and never older than `deps.maxAgeMs`). After a write, whatever its outcome, every kept read is
+ * forgotten: the note or the reply shows at once.
+ */
+async function call<T>(path: string, init: { method?: string; body?: unknown }, deps: GorgiasDeps = {}, maxAgeMs = Number.POSITIVE_INFINITY): Promise<GorgiasResult<T>> {
   const cfg = gorgiasConfig(deps.env ?? process.env);
   if (!cfg) return { ok: false, error: GORGIAS_NOT_CONFIGURED, status: 503 };
+  if ((init.method ?? "GET") === "GET") {
+    if (!deps.cache) return send<T>(cfg, path, init, deps);
+    return deps.cache.read(`${cfg.domain}|${cfg.email}|${path}`, () => send<T>(cfg, path, init, deps), Math.min(maxAgeMs, deps.maxAgeMs ?? Number.POSITIVE_INFINITY));
+  }
+  try {
+    return await send<T>(cfg, path, init, deps);
+  } finally {
+    // Even a write that failed or timed out may have been made.
+    gorgiasReadCache.clear();
+    deps.cache?.clear();
+  }
+}
+
+/** One request to the API: auth, timeout, JSON, and an error in words instead of an exception. */
+async function send<T>(cfg: GorgiasConfig, path: string, init: { method?: string; body?: unknown }, deps: GorgiasDeps): Promise<GorgiasResult<T>> {
   const doFetch = deps.fetch ?? globalThis.fetch;
   const timeoutMs = deps.timeoutMs ?? TIMEOUT_MS;
   const ctrl = new AbortController();
@@ -293,7 +329,7 @@ export async function getTicket(ticketId: number | string, deps: GorgiasDeps = {
   if (!cfg) return { ok: false, error: GORGIAS_NOT_CONFIGURED, status: 503 };
   const id = positiveId(ticketId);
   if (!id) return { ok: false, error: "Numéro de ticket invalide.", status: 400 };
-  const res = await call<unknown>(`/tickets/${id}`, {}, deps);
+  const res = await call<unknown>(`/tickets/${id}`, {}, deps, GORGIAS_TICKET_MAX_AGE_MS);
   if (!res.ok) return res;
   const t = mapTicket(res.data, cfg.domain);
   return t ? { ok: true, data: t } : { ok: false, error: "Réponse Gorgias illisible.", status: 502 };
@@ -309,7 +345,7 @@ export async function getTicketDetail(ticketId: number | string, deps: GorgiasDe
   if (!cfg) return { ok: false, error: GORGIAS_NOT_CONFIGURED, status: 503 };
   const id = positiveId(ticketId);
   if (!id) return { ok: false, error: "Numéro de ticket invalide.", status: 400 };
-  const res = await call<unknown>(`/tickets/${id}`, {}, deps);
+  const res = await call<unknown>(`/tickets/${id}`, {}, deps, GORGIAS_TICKET_MAX_AGE_MS);
   if (!res.ok) return res.status === 404 ? { ok: false, error: `Ticket ${id} introuvable dans Gorgias.`, status: 404 } : res;
   const ticket = mapTicket(res.data, cfg.domain);
   if (!ticket) return { ok: false, error: "Réponse Gorgias illisible.", status: 502 };
@@ -319,7 +355,7 @@ export async function getTicketDetail(ticketId: number | string, deps: GorgiasDe
   const complete = rawMessages !== null;
   if (!rawMessages) {
     // The newest hundred: the screen shows the end of the conversation.
-    const list = await call<Page<unknown>>(`/messages?ticket_id=${id}&order_by=created_datetime:desc&limit=100`, {}, deps);
+    const list = await call<Page<unknown>>(`/messages?ticket_id=${id}&order_by=created_datetime:desc&limit=100`, {}, deps, GORGIAS_TICKET_MAX_AGE_MS);
     if (!list.ok) return list;
     rawMessages = Array.isArray(list.data?.data) ? list.data.data : [];
   }

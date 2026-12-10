@@ -90,7 +90,8 @@ export function createGorgiasActions(deps: GorgiasDeps = {}) {
     const text = input.text.trim();
     if (text.length < GORGIAS_TEXT_MIN) throw new GorgiasActionError("Écrire le texte d'abord.");
     if (text.length > GORGIAS_TEXT_MAX) throw new GorgiasActionError(`Texte trop long : ${GORGIAS_TEXT_MAX} caractères au plus.`);
-    const res = await getTicketDetail(input.ticketId, deps);
+    // Never from the screens' memory: the preview and the click see the ticket as it is now.
+    const res = await getTicketDetail(input.ticketId, { ...deps, cache: null });
     // Gorgias refusing the key (401) must not reach the browser as a 401: the screens read that as "session expired".
     if (!res.ok) throw new GorgiasActionError(res.error, res.status && res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 429 ? res.status : 502);
     const t = res.data;
