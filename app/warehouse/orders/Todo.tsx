@@ -182,21 +182,6 @@ export function Todo() {
     }
   };
   const mailLookup = (u: TodoUnit) => void run(u, () => post("/api/orderbook/mail-tracking", { unitId: u.id }), (a) => a.message ?? "mails lus.");
-  /** The parcel is on the warehouse table but the supplier (or its mails) never said so: a person says it. */
-  const arrived = (u: TodoUnit) =>
-    void run(
-      u,
-      () =>
-        post("/api/orderbook/mark", {
-          channel: u.channel,
-          lineRef: u.lineRef,
-          unitIndex: u.unitIndex,
-          state: "ARRIVED",
-          source: "OPERATOR",
-          note: "Colis reçu à l'entrepôt, noté à la main (le fournisseur n'avait pas donné de suivi).",
-        }),
-      () => "arrivée notée : la paire attend son étiquetage."
-    );
   const closeLine = async () => {
     if (!closing) return;
     const { u, reason } = closing;
@@ -313,11 +298,6 @@ export function Todo() {
                     <Btn size="sm" busy={busy === u.id} onClick={() => setEntering({ u, form: emptySupply(u) })} title="Fournisseur, référence, numéro de colis : écrits dans le carnet">
                       {u.supplier.name || u.supplier.ref ? "Compléter l'achat" : "Saisir l'achat"}
                     </Btn>
-                    {u.state === "BOUGHT" || u.state === "IN_TRANSIT" ? (
-                      <Btn size="sm" busy={busy === u.id} onClick={() => arrived(u)} title="Le colis est là mais le fournisseur n'a pas donné de suivi : la paire passe en « arrivée » et attend son étiquette">
-                        Arrivée à l'entrepôt
-                      </Btn>
-                    ) : null}
                     {u.supplier.ref && (!u.supplier.tracking || u.issue.kind === "LATE" || u.issue.kind === "OLD") ? (
                       <Btn size="sm" busy={busy === u.id} onClick={() => mailLookup(u)} title="Lit les mails du fournisseur sur cet achat : numéro de colis, et « livrée » quand il le dit">
                         {u.supplier.tracking ? "Vérifier dans les mails" : "Chercher le suivi dans les mails"}

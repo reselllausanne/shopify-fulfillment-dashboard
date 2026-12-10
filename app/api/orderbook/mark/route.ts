@@ -9,8 +9,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /** What a screen may write: the steps a person or a scan sees with their own eyes. */
-// ARRIVED: a person saw the parcel at the warehouse before the supplier (or its mails) said so.
-const WRITABLE: readonly UnitState[] = ["ARRIVED", "PICKED", "PACKED", "LABELLED", "HANDED_OVER", "CANCELLED", "RETURNED"];
+const WRITABLE: readonly UnitState[] = ["PICKED", "PACKED", "LABELLED", "HANDED_OVER", "CANCELLED", "RETURNED"];
 
 /**
  * Order book: a scan or a person moves units of one line (`unitIndex` given: that unit only; absent: every
