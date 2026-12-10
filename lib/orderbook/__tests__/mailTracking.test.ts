@@ -45,6 +45,10 @@ describe("the supplier's word on the parcel", () => {
     expect(readMailStatus("Your order has been delivered!", "Shipped on Nov 19")).toBe("DELIVERED");
     expect(readMailStatus("Deine Bestellung wurde zugestellt", null)).toBe("DELIVERED");
     expect(readMailStatus("Ta commande est en route", "")).toBe("SHIPPED");
+    // StockX, 2026-11: the purchase ends with a refund mail, after "finding a new seller".
+    expect(readMailStatus("Refund Issued: New Balance 574 Black Coffee (Women's)", "Order number: 03-RAY5KVXV79")).toBe("CANCELLED");
+    expect(readMailStatus("We're Finding a New Seller for Your Order: New Balance 574", "did not pass verification, so we've started looking")).toBeNull();
+    expect(readMailStatus("📦 Your New Balance 574 is On Its Way to Be StockX Verified", "")).toBe("SHIPPED");
     expect(readMailStatus("Order 01-ABC shipped", "")).toBe("SHIPPED");
     expect(readMailStatus("Deine Bestellung wurde versandt", "")).toBe("SHIPPED");
     expect(readMailStatus("Commande annulée", "")).toBe("CANCELLED");

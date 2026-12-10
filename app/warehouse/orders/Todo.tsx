@@ -5,7 +5,7 @@ import type { TodoIssueKind, TodoResult, TodoUnit } from "@/lib/orderbook/todo";
 import type { WhereToBuyResult } from "@/app/api/orderbook/where-to-buy/route";
 import { fmtAge, fmtDateTime } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
-import { Btn, Card, Chip, EmptyState, ErrorNote, Loading, Modal, Notice, Thumb, Toggle, inputCls } from "../_components/ui";
+import { Btn, Card, Chip, EmptyState, ErrorNote, Loading, Modal, Notice, Tabs, Thumb, Toggle, inputCls } from "../_components/ui";
 
 /**
  * What a person has to do today about the orders: the pairs nobody has bought and why the automatic buyer
@@ -228,20 +228,15 @@ export function Todo() {
               {w}
             </Notice>
           ))}
+          <Tabs
+            tabs={[
+              { id: "ALL" as const, label: "Tout", count: d.counts.total },
+              ...ORDER.filter((k) => d.counts[k] > 0).map((k) => ({ id: k, label: KIND[k].label, count: d.counts[k], tone: KIND[k].tone })),
+            ]}
+            value={kind ?? "ALL"}
+            onChange={(id) => setKind(id === "ALL" ? null : id)}
+          />
           <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-            <button type="button" className={`rounded-full px-3 py-1 text-xs font-semibold ${kind === null ? "bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900" : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200"}`} onClick={() => setKind(null)}>
-              Tout ({d.counts.total})
-            </button>
-            {ORDER.filter((k) => d.counts[k] > 0).map((k) => (
-              <button
-                key={k}
-                type="button"
-                className={`rounded-full px-3 py-1 text-xs font-semibold ${kind === k ? "bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900" : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200"}`}
-                onClick={() => setKind(kind === k ? null : k)}
-              >
-                {KIND[k].label} ({d.counts[k]})
-              </button>
-            ))}
             <Toggle checked={expressOnly} onChange={setExpressOnly} label={`Express seulement (${d.counts.express})`} />
             <span className="ml-auto text-xs text-slate-500 dark:text-slate-400">Carnet lu le {fmtDateTime(d.at)}</span>
           </div>

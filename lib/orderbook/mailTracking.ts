@@ -1,7 +1,7 @@
 import { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
 import { prisma } from "@/app/lib/prisma";
-import { bookTablesExist, setUnitSupply, type BookDb, type BookUnit } from "./book";
+import { bookTablesExist, cancelUnitSupply, setUnitSupply, type BookDb, type BookUnit } from "./book";
 
 /**
  * The order mailbox (the address used at checkout everywhere) receives the suppliers' mails about each purchase.
@@ -87,7 +87,8 @@ export function extractTracking(text: string, skip: string[] = []): TrackingGues
 const DELIVERED = /(?:\blivr[ée]e?s?(?![a-zà-ÿ])|\b(?:est|sont|vient d[’']être|viennent d[’']être) arriv[ée]e?s?(?![a-zà-ÿ])|\bdelivered\b|\b(?:has|have) arrived\b|\b(?:zugestellt|ausgeliefert|angekommen|geliefert)\b|\bcolis (?:remis|d[ée]pos[ée]e?s?)(?![a-zà-ÿ]))/i;
 const SHIPPED = /(?:\bexp[ée]di[ée]e?s?(?![a-zà-ÿ])|\ben route\b|\ben chemin\b|\bshipped\b|\bon its way\b|\bis on the way\b|\b(?:versandt|verschickt|versendet|unterwegs)\b|\bversandbest[äa]tigung\b|\bshipping confirmation\b|\bconfirmation d[’']exp[ée]dition(?![a-zà-ÿ]))/i;
 /** In a subject, one word is enough; in a body it must be said of the order (a footer talks of refunds in general). */
-const CANCELLED_SUBJECT = /(?:\bannul[ée]e?s?(?![a-zà-ÿ])|\bannulation\b|\bcancell?ed\b|\bcancellation\b|\bstorniert\b|\bstornierung\b)/i;
+// StockX ends a failed purchase with "Refund Issued: …" (after "We're Finding a New Seller…"): a refund is a cancellation.
+const CANCELLED_SUBJECT = /(?:\bannul[ée]e?s?(?![a-zà-ÿ])|\bannulation\b|\bcancell?ed\b|\bcancellation\b|\bstorniert\b|\bstornierung\b|\brefund(?:ed| issued)\b|\brembours[ée]e?s?\b|\bremboursement (?:effectu[ée]|[ée]mis|envoy[ée])\b|\br[üu]ckerstattung\b)/i;
 const CANCELLED_BODY = /(?:(?:commande|order|bestellung|achat|purchase)[^.!?]{0,60}(?:annul[ée]e?s?|cancell?ed|storniert)(?![a-zà-ÿ])|(?:a [ée]t[ée] annul[ée]e?s?|has been cancell?ed|was cancell?ed|wurde storniert)(?![a-zà-ÿ]))/i;
 
 /**
@@ -246,6 +247,12 @@ async function learn(db: BookDb, u: BookUnit, r: MailSearch, actor: string | nul
   const delivered = r.status?.kind === "DELIVERED" && u.state !== "ARRIVED" && ["ORDERED", "BOUGHT", "IN_TRANSIT"].includes(u.state) ? r.status : null;
   // The supplier's promised date beats a carrier's usual delay; the channel's own promise, when there is one, stands.
   const promised = !u.eta && r.eta ? r.eta : null;
+  // The supplier cancelled: the purchase falls through, the line goes back to "to buy" (the newest mail wins).
+  if (r.status?.kind === "CANCELLED" && !u.supplyCancelledAt && ["ORDERED", "BOUGHT", "IN_TRANSIT"].includes(u.state)) {
+    unit = await cancelUnitSupply(db, { unitId: u.id, actor, note: `Annulée selon le mail du fournisseur${r.status.at ? ` du ${frDate(r.status.at)}` : ""}${who(r.status)}.` }, now);
+    said.push(`annulée${r.status.at ? ` le ${frDate(r.status.at)}` : ""} selon le fournisseur`);
+    return { unit, said };
+  }
   if (!newTracking && !delivered && !promised) return { unit, said };
   const base = newTracking?.at ?? now;
   const notes: string[] = [];
@@ -289,8 +296,8 @@ export async function lookupUnitTracking(db: BookDb, unitId: string, actor: stri
   const { unit, said } = await learn(db, u, r, actor, now);
   if (said.length) return { ok: true, message: `Mails lus : ${said.join(" ; ")}${unit.eta && !u.eta ? `, livraison estimée le ${frDate(unit.eta)}` : ""}.`, hit: r.hit, status: r.status, unit };
   if (!r.searched) return { ok: false, message: "Aucun mail ne parle de cet achat pour le moment.", hit: null, status: null };
-  const word = r.status ? ` Dernier mot du fournisseur : ${r.status.kind === "DELIVERED" ? "livrée" : r.status.kind === "SHIPPED" ? "expédiée" : "annulée"}${r.status.at ? ` (${frDate(r.status.at)})` : ""}.` : "";
-  return { ok: false, message: `${r.searched} mail(s) parlent de cet achat, rien de neuf à noter.${word}`, hit: r.hit, status: r.status };
+  const word = r.status ? ` Dernier mail : ${r.status.kind === "DELIVERED" ? "livrée" : r.status.kind === "SHIPPED" ? "expédiée" : "annulée"}${r.status.at ? ` le ${frDate(r.status.at)}` : ""}.` : "";
+  return { ok: false, message: `Rien de neuf dans les mails.${word}`, hit: r.hit, status: r.status };
 }
 
 /**

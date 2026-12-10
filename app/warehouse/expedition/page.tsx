@@ -18,7 +18,8 @@ const STEP: Record<ShippingStep, { tab: string; label: string; tone: Tone; help:
   SUPPLIER_CANCELLED: { tab: "Achat annulé", label: "Achat annulé", tone: "red", help: "L'achat est tombé : racheter, ou prévenir le client." },
   OTHER_STOCK: { tab: "Autre fournisseur ou stock", label: "Autre source", tone: "slate", help: "Pas d'achat StockX attendu : autre fournisseur, ou stock sans étiquette de paire (magasin, partenaire, saisie manuelle)." },
 };
-const ORDER: ShippingStep[] = ["PICK", "ARRIVED", "SUPPLIER_CANCELLED", "TO_BUY", "ON_THE_WAY", "OTHER_STOCK"];
+/** Steps shown here. A line with nothing bought, or whose purchase fell through, is the orders page's business. */
+const ORDER: ShippingStep[] = ["PICK", "ARRIVED", "ON_THE_WAY", "OTHER_STOCK"];
 const PAGE = 100;
 
 const age = (days: number) => (days === 0 ? "aujourd'hui" : days === 1 ? "hier" : `il y a ${days} j`);

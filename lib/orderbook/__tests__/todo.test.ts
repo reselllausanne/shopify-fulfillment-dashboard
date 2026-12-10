@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { OpsTaskDto } from "@/lib/ops/opsTasks";
-import { indexTasks, issueOf, reasonWords, taskFor } from "../todo";
+import { indexTasks, isOurSupply, issueOf, reasonWords, taskFor } from "../todo";
 
 describe("the buyer's reason codes in words", () => {
   it("translates the codes it knows, the rebuy ones too, and leaves plain words alone", () => {
@@ -89,5 +89,17 @@ describe("the buyer's word on a unit of the book", () => {
     expect(taskFor({ channel: "GALAXUS_WAREHOUSE", lineRef: "L77", unitIndex: 0, orderRef: "210096829" }, idx)?.reason).toBe("Introuvable");
     expect(taskFor({ channel: "DECATHLON", lineRef: "D1", unitIndex: 0, orderRef: "D-1" }, idx)).toBeNull();
     expect(taskFor({ channel: "SHOPIFY", lineRef: "gid://shopify/LineItem/123", unitIndex: 0, orderRef: "#8101" }, idx)).toMatchObject({ sellChf: 200, bestBuyChf: 230, gapPct: -15 });
+  });
+});
+
+describe("isOurSupply: partner lines are not ours to buy or track", () => {
+  it("keeps StockX and unkeyed Galaxus lines, every Shopify line", () => {
+    expect(isOurSupply({ channel: "GALAXUS", sku: "STX_198689558940" })).toBe(true);
+    expect(isOurSupply({ channel: "GALAXUS", sku: null })).toBe(true);
+    expect(isOurSupply({ channel: "SHOPIFY", sku: "NER_1" })).toBe(true);
+  });
+  it("leaves NER and other partner lines out", () => {
+    expect(isOurSupply({ channel: "GALAXUS", sku: "NER_194513843725" })).toBe(false);
+    expect(isOurSupply({ channel: "GALAXUS", sku: "REI_123" })).toBe(false);
   });
 });
