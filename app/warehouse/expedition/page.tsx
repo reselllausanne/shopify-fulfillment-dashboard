@@ -428,7 +428,6 @@ export default function ShippingPage() {
     scannedUnitId: null,
     history: (r) => void openHistory(r, r.key),
     ship: (r, unitId) => {
-      setTakePair(true);
       setLeaving({ row: r, unitId });
     },
     reserve: (r, unitId) =>
