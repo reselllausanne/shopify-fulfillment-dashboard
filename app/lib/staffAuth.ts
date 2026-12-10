@@ -23,6 +23,8 @@ export async function getStaffRoleFromRequest(req: NextRequest): Promise<StaffRo
   if (!secret) return null;
   try {
     const { payload } = await jwtVerify(token, secret);
+    // Partner portal tokens share the secret when PARTNER_JWT_SECRET is unset: never staff.
+    if (payload?.partnerId || payload?.partnerKey) return null;
     return normalizeRole(payload?.role);
   } catch {
     return null;
