@@ -152,6 +152,16 @@ describe("one pass of the parcel watch", () => {
     expect(d.openTask).not.toHaveBeenCalled();
   });
 
+  it("raises nothing and stops asking when every answer comes without a status", async () => {
+    const noStatus: CarrierRead = { ok: false, reason: "NO_STATUS", message: "réponse de La Poste sans statut du colis (HTTP 200)" };
+    const parcels = Array.from({ length: 6 }, (_, i) => parcel(`99600000000001100${i}`, "2026-12-01T10:00:00Z"));
+    const d = deps(parcels, Object.fromEntries(parcels.map((p) => [p.key, noStatus])), [], { cfg: { ...cfg, concurrency: 1 } });
+    const s = await runLostParcelScan(d);
+    expect(s).toMatchObject({ checked: 0, unreadable: 6, stuck: 0, opened: 0, stoppedEarly: true });
+    expect(s.failures).toEqual({ NO_STATUS: 3 });
+    expect(d.openTask).not.toHaveBeenCalled();
+  });
+
   it("does not stop when some parcels are read", async () => {
     const ok = parcel("996000000000020000", "2026-12-01T10:00:00Z");
     const bad = Array.from({ length: 5 }, (_, i) => parcel(`99600000000002100${i}`, "2026-12-01T10:00:00Z"));

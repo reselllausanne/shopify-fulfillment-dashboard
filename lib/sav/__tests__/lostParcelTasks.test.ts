@@ -19,7 +19,11 @@ const { rows, savTask } = vi.hoisted(() => {
       hits.forEach((h) => Object.assign(h, data));
       return { count: hits.length };
     }),
-    findMany: vi.fn(async ({ where }: any) => rows.filter((r) => r.kind === where.kind && (r.status === "OPEN" || r.createdAt >= where.OR[1].createdAt.gte))),
+    findMany: vi.fn(async ({ where, orderBy, take }: any) => {
+      const hits = rows.filter((r) => r.kind === where.kind && (r.status === "OPEN" || r.createdAt >= where.OR[1].createdAt.gte));
+      if (orderBy?.createdAt === "desc") hits.sort((a, b) => b.createdAt - a.createdAt);
+      return take ? hits.slice(0, take) : hits;
+    }),
   };
   return { rows, savTask };
 });
@@ -109,6 +113,18 @@ describe("one task per parcel, ever", () => {
     const map = await lostParcelTasksByKey(new Date("2026-11-01T00:00:00Z"));
     expect([...map.keys()].sort()).toEqual(["996012345612345678", "996099999988888888"]);
     expect(map.get("996099999988888888")).toMatchObject({ status: "OPEN", orderName: "211307283", channel: "GALAXUS_DIRECT" });
+  });
+
+  it("reads a bounded list, newest first, and keeps the newest task of a key", async () => {
+    await openLostParcelTask(input());
+    rows[0].status = "DISMISSED";
+    // A second task for the same parcel (a race, an old duplicate): the newest one counts.
+    rows.push({ ...rows[0], id: "t-newer", status: "OPEN", createdAt: new Date(rows[0].createdAt.getTime() + 60_000) });
+    const map = await lostParcelTasksByKey(new Date("2026-11-01T00:00:00Z"));
+    expect(map.get("996012345612345678")).toMatchObject({ id: "t-newer", status: "OPEN" });
+    const args = savTask.findMany.mock.calls.at(-1)?.[0];
+    expect(args.orderBy).toEqual({ createdAt: "desc" });
+    expect(args.take).toBeGreaterThan(0);
   });
 });
 

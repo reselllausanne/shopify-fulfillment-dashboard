@@ -1,10 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  listWatchedParcels,
   mergeParcels,
   parcelFromDecathlonShipment,
   parcelFromGalaxusShipment,
   parcelFromShopifyRecord,
   type GalaxusShipmentRow,
+  type ParcelDb,
   type ShopifyRecordRow,
   type WatchedParcel,
 } from "./parcels";
@@ -104,5 +106,40 @@ describe("one row per parcel", () => {
   it("keeps the first source that names a parcel and puts the most recent departures first", () => {
     const merged = mergeParcels([p("A", "2026-12-01T00:00:00Z"), null, p("B", "2026-12-05T00:00:00Z")], [p("A", "2026-12-03T00:00:00Z", "GALAXUS_DIRECT"), p("C", "2026-12-04T00:00:00Z", "GALAXUS_DIRECT")]);
     expect(merged.map((x) => `${x.key}:${x.channel}`)).toEqual(["B:SHOPIFY", "C:GALAXUS_DIRECT", "A:SHOPIFY"]);
+  });
+});
+
+describe("reading the parcels sent", () => {
+  it("reads each source bounded, the Shopify labels on their indexed label date, and names a missing table", async () => {
+    const now = new Date("2026-12-10T08:30:00Z");
+    const calls: Record<string, { where: unknown; orderBy: unknown; take?: number }> = {};
+    const db = {
+      shopifyFulfillmentRecord: {
+        findMany: vi.fn(async (args: { where: unknown; orderBy: unknown; take?: number }) => {
+          calls.shopify = args;
+          return [shopifyRow()];
+        }),
+      },
+      shopifyOrder: { findMany: vi.fn(async () => [{ shopifyOrderId: "gid://shopify/Order/6001", orderName: "#8101", cancelledAt: null, financialStatus: "PAID" }]) },
+      shipment: {
+        findMany: vi.fn(async (args: { where: unknown; orderBy: unknown; take?: number }) => {
+          calls.galaxus = args;
+          return [galaxusRow()];
+        }),
+      },
+      decathlonShipment: {
+        findMany: vi.fn(async (args: { where: unknown; orderBy: unknown; take?: number }) => {
+          calls.decathlon = args;
+          throw new Error('relation "DecathlonShipment" does not exist\nat the database');
+        }),
+      },
+    } as unknown as ParcelDb;
+    const { parcels, warnings } = await listWatchedParcels(db, { now, windowDays: 21 });
+    const since = new Date(now.getTime() - 21 * 86_400_000);
+    expect(calls.shopify.where).toEqual({ labelGeneratedAt: { gte: since } });
+    expect(calls.shopify.orderBy).toEqual({ labelGeneratedAt: "desc" });
+    for (const c of [calls.shopify, calls.galaxus, calls.decathlon]) expect(c.take).toBeGreaterThan(0);
+    expect(parcels.map((p) => `${p.channel}:${p.key}`).sort()).toEqual(["GALAXUS_DIRECT:996011111122222222", "SHOPIFY:996012345612345678"]);
+    expect(warnings).toEqual(['Colis Decathlon : relation "DecathlonShipment" does not exist']);
   });
 });

@@ -10,9 +10,12 @@ import { isTerminalStatus, lastEvent } from "./stuck";
  * 18-digit identCode printed on the label; the API wants a mailpieceKey, and the call that turns one into the
  * other is not known yet. Such a parcel is "unreadable", never "stuck": no alert is raised without a carrier
  * reading, and the SAV screen says how many parcels could not be read and why.
+ *
+ * The answer's shape has never been seen for real (every call so far was refused): an answer without a status is
+ * unreadable too. Without the status a delivered parcel, silent since its delivery, would look lost.
  */
 
-export type CarrierFailure = "KEY_REJECTED" | "NOT_FOUND" | "ACCESS_DENIED" | "NOT_CONFIGURED" | "ERROR";
+export type CarrierFailure = "KEY_REJECTED" | "NOT_FOUND" | "ACCESS_DENIED" | "NOT_CONFIGURED" | "NO_STATUS" | "ERROR";
 
 export type CarrierReading = {
   ok: true;
@@ -41,11 +44,12 @@ export const FAILURE_WORD: Record<CarrierFailure, string> = {
   NOT_FOUND: "colis inconnu de La Poste",
   ACCESS_DENIED: "accès à l'API de suivi La Poste refusé",
   NOT_CONFIGURED: "identifiants de l'API de suivi La Poste absents",
+  NO_STATUS: "réponse de La Poste sans statut du colis",
   ERROR: "API de suivi La Poste en erreur",
 };
 
 /** A failure that hits every parcel the same way: after a few in a row with no reading, a pass stops asking. */
-export const SYSTEMIC_FAILURES: readonly CarrierFailure[] = ["KEY_REJECTED", "ACCESS_DENIED", "NOT_CONFIGURED"];
+export const SYSTEMIC_FAILURES: readonly CarrierFailure[] = ["KEY_REJECTED", "ACCESS_DENIED", "NOT_CONFIGURED", "NO_STATUS"];
 
 function messageOf(data: unknown): string {
   if (data === null || data === undefined || data === "") return "";
@@ -96,6 +100,8 @@ export async function readSwissPostParcel(keys: Array<string | null | undefined>
     const s = (detail.data as { status?: { status?: unknown; title?: unknown } } | null)?.status;
     const status = str(s?.status);
     const statusText = str(s?.title);
+    // No status, no verdict: delivered or lost cannot be told apart (unknown answer shape, empty answer).
+    if (!status) return { ok: false, reason: "NO_STATUS", message: `${FAILURE_WORD.NO_STATUS} (HTTP ${detail.status})` };
     if (isTerminalStatus(status)) return { ok: true, key, status, statusText, lastScanAt: null, lastScanText: null };
     let events: TrackingResponse;
     try {

@@ -76,6 +76,15 @@ describe("reading one parcel", () => {
     expect(api.detail).toHaveBeenCalledTimes(1);
   });
 
+  it("does not take an answer without a status for a reading: a delivered parcel would look lost", async () => {
+    const api = fakeApi({ K: res(200, { state: "DELIVERED" }), E: res(200, null) }, { K: res(200, { events: [{ timestamp: "2026-12-01T10:00:00Z", title: "Distribué" }] }) });
+    const r = await readSwissPostParcel(["K"], api);
+    expect(r).toMatchObject({ ok: false, reason: "NO_STATUS" });
+    if (!r.ok) expect(r.message).toContain("sans statut");
+    expect(api.events).not.toHaveBeenCalled();
+    expect(await readSwissPostParcel(["E"], api)).toMatchObject({ ok: false, reason: "NO_STATUS" });
+  });
+
   it("says unreadable, not silent, when the events cannot be read", async () => {
     const api = fakeApi({ K: res(200, { status: { status: "ON_GOING_DELIVERY" } }) }, { K: res(503, "maintenance") });
     const r = await readSwissPostParcel(["K"], api);

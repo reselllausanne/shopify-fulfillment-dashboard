@@ -219,17 +219,22 @@ export function lostParcelTaskTitle(p: Pick<LostParcelFacts, "carrier" | "tracki
 
 export type LostParcelTaskRef = { id: string; status: SavTaskStatus; orderName: string; channel: string | null; orderRef: string | null; parcel: LostParcelFacts };
 
+/** Lost-parcel tasks read per pass at most: far above three weeks of parcels. */
+const LOST_PARCEL_TASKS_READ = 5000;
+
 /** Every open lost-parcel task, and the decided ones opened since `since`, by parcel key (the newest task of a key wins). */
 export async function lostParcelTasksByKey(since: Date): Promise<Map<string, LostParcelTaskRef>> {
   const rows = await prisma.savTask.findMany({
     where: { kind: "LOST_PARCEL", OR: [{ status: "OPEN" }, { createdAt: { gte: since } }] },
-    orderBy: { createdAt: "asc" },
+    orderBy: { createdAt: "desc" },
+    take: LOST_PARCEL_TASKS_READ,
     select: { id: true, status: true, orderName: true, channel: true, orderRef: true, details: true },
   });
   const out = new Map<string, LostParcelTaskRef>();
   for (const r of rows) {
     const parcel = (r.details as SavTaskDetails | null)?.parcel;
-    if (parcel?.key) out.set(parcel.key, { id: r.id, status: r.status as SavTaskStatus, orderName: r.orderName, channel: r.channel, orderRef: r.orderRef, parcel });
+    // Newest first: the first task met for a key is the one that counts.
+    if (parcel?.key && !out.has(parcel.key)) out.set(parcel.key, { id: r.id, status: r.status as SavTaskStatus, orderName: r.orderName, channel: r.channel, orderRef: r.orderRef, parcel });
   }
   return out;
 }

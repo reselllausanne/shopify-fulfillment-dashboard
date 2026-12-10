@@ -163,10 +163,12 @@ export async function listWatchedParcels(db: ParcelDb, opts: { now: Date; window
     }
   };
 
+  // A Shopify parcel with La Poste is a label made here (fulfill-from-awb sets labelGeneratedAt, indexed): a record
+  // without one carries a StockX AWB or a barcode, never a customer parcel.
   const shopify = await soft("Colis Shopify", async () => {
     const rows = await db.shopifyFulfillmentRecord.findMany({
-      where: { createdAt: { gte: since } },
-      orderBy: { createdAt: "desc" },
+      where: { labelGeneratedAt: { gte: since } },
+      orderBy: { labelGeneratedAt: "desc" },
       take: PER_SOURCE,
       select: {
         shopifyOrderId: true,
