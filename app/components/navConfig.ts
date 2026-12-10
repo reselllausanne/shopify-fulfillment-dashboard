@@ -97,6 +97,8 @@ const ADMIN: NavGroup = {
       links: [
         { label: "Dashboard", href: "/dashboard" },
         { label: "Sites scrapés", href: "/scraper" },
+        { label: "Nike Aubonne", href: "/aubonne" },
+        { label: "Scanner Aubonne", href: "/aubonne/scanner" },
         { label: "Revue du stock fournisseurs", href: "/supplier-stock" },
         { label: "Decathlon", href: "/decathlon" },
       ],

@@ -14,7 +14,7 @@ import type { StockxDesiredLane } from "@/lib/stockxAutoCheckout/types";
 import { loadOwnedStockIndex, ownedStockBlocks } from "@/lib/stockxBuyer/ownedStock";
 import { stockxStatusNotTerminalWhere } from "@/lib/stockxBuyer/terminalStatus";
 
-/** Reason when the pair is already in our own stock (warehouse mirror, local lot, Aubonne). */
+/** Reason when the pair is already in our own stock (warehouse mirror, local lot). */
 export const LOCAL_STOCK_REASON = "local_stock";
 
 const STX_PREFIX = "stx_";
