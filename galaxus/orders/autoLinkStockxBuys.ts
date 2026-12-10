@@ -33,6 +33,7 @@ import {
   resolveStockxBearerToken,
 } from "@/lib/stockxToken";
 import { shouldSkipGalaxusOrderForMatching } from "@/galaxus/orders/openGalaxusOrderFilter";
+import { linkedBuyBlocksNewPurchase } from "@/lib/stockxBuyer/refundRelease";
 
 const computeTimeDiffHours = computeCausalTimeDiffHours;
 
@@ -77,17 +78,23 @@ export async function resolveGalaxusOrderStxVariantIds(order: {
   return out;
 }
 
-export function filterGalaxusLinesNeedingStockxAutoLink(
-  lines: any[],
-  matches: Array<{ galaxusOrderLineId?: unknown; stockxOrderNumber?: string | null }>
-) {
+/**
+ * A cancelled / refunded buy no longer occupies its unit: the line needs a link again and a fresh buy
+ * (night buyer, manual, or this sweep) must be able to take the unit. Blank / unknown status = live.
+ */
+type SweepMatch = {
+  galaxusOrderLineId?: unknown;
+  unitIndex?: unknown;
+  stockxOrderNumber?: string | null;
+  stockxStatus?: string | null;
+};
+
+export function filterGalaxusLinesNeedingStockxAutoLink(lines: any[], matches: SweepMatch[]) {
   return (lines ?? []).filter((line) => {
     if (!isGalaxusStxSupplierLine(line) || galaxusLineWarehouseStockHint(line)) return false;
     const qty = Math.max(1, Math.round(Number(line.quantity ?? 1)));
     const linked = (matches ?? []).filter(
-      (m) =>
-        String(m.galaxusOrderLineId ?? "") === String(line.id) &&
-        String(m.stockxOrderNumber ?? "").trim()
+      (m) => String(m.galaxusOrderLineId ?? "") === String(line.id) && linkedBuyBlocksNewPurchase(m)
     ).length;
     return linked < qty;
   });
@@ -96,7 +103,7 @@ export function filterGalaxusLinesNeedingStockxAutoLink(
 export function nextUnlinkedUnitIndex(
   lineId: string,
   qty: number,
-  matches: Array<{ galaxusOrderLineId?: unknown; unitIndex?: unknown; stockxOrderNumber?: string | null }>,
+  matches: SweepMatch[],
   startFrom = 0
 ): number | null {
   for (let unitIndex = startFrom; unitIndex < qty; unitIndex++) {
@@ -104,7 +111,7 @@ export function nextUnlinkedUnitIndex(
       (m) =>
         String(m.galaxusOrderLineId ?? "") === String(lineId) &&
         Number(m.unitIndex ?? 0) === unitIndex &&
-        String(m.stockxOrderNumber ?? "").trim()
+        linkedBuyBlocksNewPurchase(m)
     );
     if (!taken) return unitIndex;
   }

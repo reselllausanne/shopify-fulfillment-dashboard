@@ -33,8 +33,10 @@ d("sales seam — a pair leaves for an order line and can come back", () => {
     expect(found.map((c) => c.unitId).sort()).toEqual([a.id, b.id].sort());
     expect(found[0].locationCode).toBeTruthy();
     expect(found[0].blockers).toEqual([]);
-    // Strict mode (no override): a pair that never got the sale right is listed with its blocker.
-    expect((await sales.listSaleCandidates(w.db, [item.gtin as string]))[0].blockers).toContain("stockage seul");
+    // Strict mode (no override): the depositor entered no price, so the pair is listed with that blocker (no sale right is asked any more).
+    const strict = await sales.listSaleCandidates(w.db, [item.gtin as string]);
+    expect(strict[0].blockers).toEqual(["pas de prix saisi par le déposant"]);
+    expect(strict[0]).toMatchObject({ sellable: false, priceChf: null });
 
     await sales.reserveUnitForLine(w.db, { opKey: op("rs"), unitId: a.id, ...LINE("1001"), allowStorageOnly: true }, w.ctx);
     const after = await sales.listSaleCandidates(w.db, [item.gtin as string], { allowStorageOnly: true });
@@ -46,7 +48,7 @@ d("sales seam — a pair leaves for an order line and can come back", () => {
     const item = await makeItem(w.db);
     const unit = await shelved(w, item.id);
     const first = await sales.reserveUnitForLine(w.db, { opKey: op("rs"), unitId: unit.id, ...LINE("2001"), allowStorageOnly: true }, w.ctx);
-    expect(first.warnings.join(" ")).toMatch(/stockage seul/);
+    expect(first.warnings.join(" ")).toMatch(/non vendable/);
     const again = await sales.reserveUnitForLine(w.db, { opKey: op("rs"), unitId: unit.id, ...LINE("2001"), allowStorageOnly: true }, w.ctx);
     expect(again.allocationId).toBe(first.allocationId);
     await expectCode(sales.reserveUnitForLine(w.db, { opKey: op("rs"), unitId: unit.id, ...LINE("2002"), allowStorageOnly: true }, w.ctx), "ALREADY_ALLOCATED");

@@ -14,6 +14,7 @@ import { startAlertsLoop } from "@/lib/alerts/loop";
 import { startInboundParcelsLoop } from "@/lib/inboundParcels/loop";
 import { startLostParcelLoop } from "@/lib/lostParcel/loop";
 import { startOrderBookLoop } from "@/lib/orderbook/loop";
+import { startPartnerPayoutsLoop } from "@/lib/partnerPayouts/loop";
 import { startMailTrackingLoop } from "@/lib/orderbook/mailTracking";
 import { startStockxSyncLoop } from "@/lib/orderbook/stockxSync";
 import { startWarehouseChannelStockLoop } from "@/lib/warehouseChannelStock/loop";
@@ -58,6 +59,8 @@ async function run() {
   startAlertsLoop();
   // Off unless LOST_PARCEL_SCAN=1: shipped parcels silent at La Poste for 3 business days → SAV task.
   startLostParcelLoop();
+  // Off unless PARTNER_PAYOUTS=1: shipped sales of depositor pairs → ledger entries (lib/partnerPayouts).
+  startPartnerPayoutsLoop();
 
   for (;;) {
     let claimed = false;

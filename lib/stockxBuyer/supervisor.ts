@@ -28,6 +28,7 @@ import {
   stateBlocks as nightStateBlocks,
   type NightPair,
   type PairState,
+  type SurplusPass,
   releaseLock,
 } from "@/lib/stockxAutoCheckout/galaxusNightBuyer";
 import { runShopifyBatchBuy, type ShopifyBatchBuyItem } from "@/lib/stockxAutoCheckout/shopifyBatchBuy";
@@ -752,6 +753,8 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
   // they must not eat the per-cycle slots (278 todo were 90 % non-StockX = 20+ cycles).
   let browserTried = 0;
   let handled = 0;
+  // One pass = this call: the first surplus pair is skipped, the second halts the buyer.
+  const surplusPass: SurplusPass = { count: 0 };
   // A halt (manual or card/cap) must also stop the retry loop of the pair in flight.
   const isOnSup = async () => (rt.cfg.once || (await isOn())) && !(await isHalted()) && !(await exists(NIGHT_HALT_FILE));
   for (const pair of todo) {
@@ -799,7 +802,7 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
     const lineCapChf = forced?.capChf ?? caps.get(String(pair.galaxusOrderId));
     if (forced) log(`line-override ${pair.galaxusOrderId} ${pair.lineId} max=${lineCapChf}`);
     else if (lineCapChf != null) log(`line-cap ${pair.galaxusOrderId} max=${lineCapChf}`);
-    await processPair(pair, night, { isOn: isOnSup, lineCapChf, liveQuote, dryRun: rt.cfg.dryRun });
+    await processPair(pair, night, { isOn: isOnSup, lineCapChf, liveQuote, dryRun: rt.cfg.dryRun, surplusPass });
     await saveNightState(night);
     done += 1;
     handled += 1;

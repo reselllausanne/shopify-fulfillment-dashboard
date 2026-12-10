@@ -62,15 +62,21 @@ export type PickDecision =
   /** A location with pairs to take: it becomes the place the operator stands at. */
   | { kind: "AT_LOCATION"; code: string; label: string; count: number }
   | { kind: "NOTHING_HERE"; label: string }
-  /** The pair is taken for this line. `swap`: another pair of the same model than the one proposed, same shelf. */
-  | { kind: "PICK"; line: PickLine; unitId: string; swap: boolean }
+  /** The pair is taken for this line: the very pair the order book expects, named by its own label. */
+  | { kind: "PICK"; line: PickLine; unitId: string }
   | { kind: "LOCATION_FIRST"; label: string }
   | { kind: "ALREADY_PICKED"; line: PickLine }
+  /** Another pair than the expected one (same model or not): refused, with where the expected pair is. */
+  | { kind: "WRONG_PAIR"; line: PickLine; expected: string }
   | { kind: "NOT_EXPECTED" };
 
 /**
  * What a scan means. A pair is only taken at the location the operator has just scanned; a pair that has no
  * location has nothing to scan first. `active` is the code of that location.
+ *
+ * Exact pair, always: every pair has its own label, and the line expects one pair (the reserved one, or the one
+ * the board proposes). Only that pair's label takes it. Another box of the same model or size, even on the same
+ * shelf, is refused and told where the expected pair is: there is no substitution by model.
  */
 export function decidePick(rows: ShippingRow[], active: string | null, scan: ScannedLocation | ScannedUnit): PickDecision {
   const lines = linesToPick(rows);
@@ -80,16 +86,18 @@ export function decidePick(rows: ShippingRow[], active: string | null, scan: Sca
   }
   const named = lines.find((l) => l.pair.unitId === scan.unitId);
   if (named) {
-    if (!named.pair.locationCode || named.pair.locationCode === active) return { kind: "PICK", line: named, unitId: scan.unitId, swap: false };
+    if (!named.pair.locationCode || named.pair.locationCode === active) return { kind: "PICK", line: named, unitId: scan.unitId };
     return { kind: "LOCATION_FIRST", label: locationLabel(named.pair) };
   }
   const done = linesPicked(rows).find((l) => l.pair.unitId === scan.unitId);
   if (done) return { kind: "ALREADY_PICKED", line: done };
-  // Two boxes of the same model on the same shelf: the one in hand serves the line, when no pair is reserved yet.
+  // Not the pair of any line: if it is a box of a model the walk still needs, say where the expected pair is
+  // (the line at the shelf the operator stands at first), never take this one instead.
   const key = digitsKey(scan.gtin);
-  if (active && key) {
-    const same = lines.find((l) => l.pair.locationCode === active && !l.pair.allocationId && digitsKey(l.gtin) === key);
-    if (same) return { kind: "PICK", line: same, unitId: scan.unitId, swap: true };
+  if (key) {
+    const sameModel = lines.filter((l) => digitsKey(l.gtin) === key);
+    const line = sameModel.find((l) => active && l.pair.locationCode === active) ?? sameModel[0];
+    if (line) return { kind: "WRONG_PAIR", line, expected: locationLabel(line.pair) };
   }
   return { kind: "NOT_EXPECTED" };
 }

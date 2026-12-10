@@ -28,6 +28,17 @@ export function pcktIngestConcurrency(): number {
   return Number.isFinite(n) && n >= 1 ? Math.min(32, Math.floor(n)) : 8;
 }
 
+/**
+ * Chunks of 20 products processed at once. A chunk waits for its slowest product (16-21 s
+ * seen on prod on 2026-12-10, while the median product takes ~1.3 s, almost all of it
+ * network round trips to the database), so one chunk at a time left most slots idle.
+ * Products in flight = chunk concurrency × PCKT_INGEST_CONCURRENCY.
+ */
+export function pcktIngestChunkConcurrency(): number {
+  const n = Number(process.env.PCKT_INGEST_CHUNK_CONCURRENCY ?? 2);
+  return Number.isFinite(n) && n >= 1 ? Math.min(6, Math.floor(n)) : 2;
+}
+
 /** Run `fn` over `items` with at most `limit` in flight; results keep input order. */
 export async function mapPool<T, R>(items: T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
   const out = new Array<R>(items.length);
@@ -115,6 +126,8 @@ export async function ingestPcktPricesForProducts(
     concurrency?: number;
     /** Default true: a product whose asks did not move is only stamped, not rewritten. */
     skipUnchanged?: boolean;
+    /** Chunks of 20 in flight (default PCKT_INGEST_CHUNK_CONCURRENCY, 2). */
+    chunkConcurrency?: number;
   } = {}
 ): Promise<PcktPricesIngestResult> {
   const ids = Array.from(new Set(productIds.map((s) => String(s ?? "").trim()).filter((s) => UUID_RE.test(s))));
@@ -149,7 +162,8 @@ export async function ingestPcktPricesForProducts(
     }
   };
 
-  for (const batch of chunk(ids, 20)) {
+  const chunkConcurrency = options.chunkConcurrency ?? pcktIngestChunkConcurrency();
+  await mapPool(chunk(ids, 20), chunkConcurrency, async (batch) => {
     let items;
     try {
       items = await client.getCatalogPrices(batch);
@@ -157,7 +171,7 @@ export async function ingestPcktPricesForProducts(
       for (const productId of batch) result.errors.push({ productId, error: err instanceof Error ? err.message : String(err) });
       done += batch.length;
       options.onProgress?.(done, ids.length);
-      continue;
+      return;
     }
     const lanesByProduct = lanesFromPriceItems(items);
     const stored = await prisma.$queryRawUnsafe<Array<{ kickdbProductId: string; rawJson: unknown }>>(
@@ -212,7 +226,7 @@ export async function ingestPcktPricesForProducts(
     }
     done += batch.length;
     options.onProgress?.(done, ids.length);
-  }
+  });
   return result;
 }
 

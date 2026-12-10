@@ -8,6 +8,7 @@ import {
 } from "@/lib/stockxDelayRebuy/flags";
 import { sendCustomerDelayMail } from "@/lib/stockxDelayRebuy/sendCustomer";
 import { stockxStatusTerminalWhere } from "@/lib/stockxBuyer/terminalStatus";
+import { rebuyWindowAllows } from "@/lib/stockxBuyer/rebuyWindow";
 
 /**
  * Stale CANCELLED/REFUNDED StockX buys on Shopify orders that are still open.
@@ -33,6 +34,7 @@ const MAIL_AFTER_H = 24;
 const COOLDOWN_H = 6;
 const MAX_CHECKOUTS_PER_MATCH = 3;
 const MAX_CHECKOUTS_PER_RUN = 1;
+/** Same as REBUY_WINDOW_DAYS (lib/stockxBuyer/rebuyWindow.ts). */
 const MAX_ORDER_AGE_DAYS = 60;
 const DIGEST_HOUR_ZURICH = 8;
 const TZ = "Europe/Zurich";
@@ -118,12 +120,15 @@ export async function runStaleCancelSweep(): Promise<SweepResult> {
         supplierSource: "STOCKX",
         // Any cancelled / refunded spelling (canceled_by_seller, "Refund Issued", ...), not only the two exact words.
         ...stockxStatusTerminalWhere(),
-        shopifyCreatedAt: { gte: since },
+        // Same window as the supervisor rebuy queue: a recent order OR a recent cancel (an old order cancelled
+        // yesterday still qualifies). The exact decision is rebuyWindowAllows below.
+        AND: [{ OR: [{ shopifyCreatedAt: { gte: since } }, { updatedAt: { gte: since } }] }],
       },
       select: {
         id: true,
         shopifyOrderId: true,
         shopifyOrderName: true,
+        shopifyCreatedAt: true,
         shopifyProductTitle: true,
         shopifySizeEU: true,
         updatedAt: true,
@@ -161,6 +166,12 @@ export async function runStaleCancelSweep(): Promise<SweepResult> {
       const since0 = cancelledSince.get(m.id) ?? m.updatedAt;
       const ageH = (now - since0.getTime()) / H;
       if (ageH < MIN_AGE_H) continue;
+      const window = rebuyWindowAllows({
+        orderCreatedAt: m.shopifyCreatedAt ? m.shopifyCreatedAt.getTime() : null,
+        cancelledAt: since0.getTime(),
+        now,
+      });
+      if (!window.ok) continue;
 
       const rows = rowsFor(m.id);
       const last = rows.reduce<Date | null>((a, r) => (!a || r.sentAt > a ? r.sentAt : a), null);

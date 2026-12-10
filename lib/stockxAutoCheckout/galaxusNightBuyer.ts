@@ -131,8 +131,25 @@ export type Outcome =
       detail: string | null;
     }
   | { kind: "paid_no_number"; totalChf: number | null; lane: string | null }
+  | { kind: "surplus"; stockxOrderNumber: string | null; totalChf: number | null; lane: string | null; detail: string | null }
   | { kind: "halt"; reason: string }
   | { kind: "retry"; reason: string; detail: string | null };
+
+/**
+ * Surplus pairs seen in ONE pass (one supervisor cycle / one night-buyer sweep).
+ * The first is tolerated (the buy is refused as a link, the line is skipped, the buyer goes on): a late buy
+ * that arrives after its re-buy is normal. A second one in the same pass means something systemic (a link
+ * loop, a bad queue) and money keeps leaving: HALT.
+ */
+export type SurplusPass = { count: number };
+export const SURPLUS_TOLERATED_PER_PASS = 1;
+
+/** Pure-ish: count this surplus on the pass. No pass given = fail closed (halt). */
+export function surplusDecision(pass: SurplusPass | undefined): "skip" | "halt" {
+  if (!pass) return "halt";
+  pass.count += 1;
+  return pass.count > SURPLUS_TOLERATED_PER_PASS ? "halt" : "skip";
+}
 
 /** Pure: map a checkout result to what the worker does next. */
 export function classifyCheckoutResult(r: GalaxusAutoCheckoutResult): Outcome {
@@ -158,6 +175,9 @@ export function classifyCheckoutResult(r: GalaxusAutoCheckoutResult): Outcome {
   const detail = r.detail ?? null;
   if (reason === CARD_DECLINED_REASON || (reason === "bot_fail" && isCardDeclined(detail ?? ""))) {
     return { kind: "halt", reason: `${CARD_DECLINED_HALT_REASON}: ${String(detail ?? "").slice(0, 200)}` };
+  }
+  if (reason === "surplus") {
+    return { kind: "surplus", stockxOrderNumber: r.stockxOrderNumber ?? null, totalChf: r.totalChf ?? null, lane, detail };
   }
   if (reason === "link_fail") return { kind: "halt", reason: `link_fail: ${detail ?? ""}` };
   if (reason === "bot_fail" && /paid but no stockx order number/i.test(detail ?? "")) {
@@ -585,7 +605,7 @@ async function freshUnlinkedBuys(
 export async function recoverUnlinkedBuyDetailed(
   candidate: GalaxusBuyCandidate,
   opts: { sinceMs: number; totalChf: number | null; unitIndex: number }
-): Promise<{ num: string | null; hitCount: number }> {
+): Promise<{ num: string | null; hitCount: number; surplus?: string }> {
   const hits = await freshUnlinkedBuys(candidate, opts.sinceMs);
   if (hits.length !== 1) {
     console.error(
@@ -610,7 +630,8 @@ export async function recoverUnlinkedBuyDetailed(
     desiredLane: lane as any,
     stockxCheckoutType: lane,
   });
-  return { num: linked.ok ? num : null, hitCount: 1 };
+  // Surplus: the line already holds a live buy, this fresh buy is an extra pair (not "unrecoverable").
+  return { num: linked.ok ? num : null, hitCount: 1, ...(linked.surplus ? { surplus: num } : {}) };
 }
 
 export async function recoverUnlinkedBuy(
@@ -629,7 +650,7 @@ export async function recoverWithPollingDetailed(
   candidate: GalaxusBuyCandidate,
   opts: { sinceMs: number; totalChf: number | null; unitIndex: number },
   poll: { tries: number; everyMs: number } = { tries: 12, everyMs: 30_000 }
-): Promise<{ num: string | null; readable: boolean; sawOrder: boolean }> {
+): Promise<{ num: string | null; readable: boolean; sawOrder: boolean; surplus?: string }> {
   let readable = false;
   let sawOrder = false;
   for (let i = 0; i < poll.tries; i += 1) {
@@ -638,6 +659,7 @@ export async function recoverWithPollingDetailed(
       readable = true;
       if (r.hitCount > 0) sawOrder = true;
       if (r.num) return { num: r.num, readable, sawOrder };
+      if (r.surplus) return { num: null, readable, sawOrder, surplus: r.surplus };
     } catch (e: any) {
       console.warn(`[NIGHT-BUYER] recover try ${i + 1}/${poll.tries}: ${e?.message || e}`);
     }
@@ -874,7 +896,14 @@ export const MAX_TRIES = Number(process.env.NIGHT_BUYER_MAX_TRIES || 6);
 export async function processPair(
   pair: NightPair,
   state: Record<string, PairState>,
-  opts?: { isOn?: () => Promise<boolean>; lineCapChf?: number; liveQuote?: LiveQuoteHint | null; dryRun?: boolean }
+  opts?: {
+    isOn?: () => Promise<boolean>;
+    lineCapChf?: number;
+    liveQuote?: LiveQuoteHint | null;
+    dryRun?: boolean;
+    /** Shared by every pair of one pass: first surplus = skip the line, second = HALT (see SurplusPass). */
+    surplusPass?: SurplusPass;
+  }
 ): Promise<void> {
   const isOn =
     opts?.isOn ?? (() => fs.stat(ON_FILE).then(() => true).catch(() => false));
@@ -894,6 +923,39 @@ export async function processPair(
     console.warn(`[NIGHT-BUYER] ${pair.galaxusOrderId} ${pair.productName} → needs_review ${maxAttemptsReason(hit.cls)} (x${hit.count}, no more retries)`);
     await noteStuckLine({ key: `galaxus:${key}`, source: "galaxus", orderRef: pair.galaxusOrderId, title: pair.productName, cls: hit.cls, count: hit.count, detail: detail ?? null });
     return true;
+  };
+  /**
+   * A paid buy that cannot link because the line already holds a LIVE other buy: an extra pair.
+   * First of the pass: the line is skipped, the pair is written down (state + log + ntfy; no warehouse "expected
+   * surplus" table exists for StockX buys, the buy stays visible in the unlinked StockX list) and the buyer goes on.
+   * Second of the pass: HALT.
+   */
+  const settleSurplus = async (num: string | null, totalChf: number | null, lane: string | null, detail: string | null) => {
+    noOrderStreak = nextPaymentStreak(noOrderStreak, "order"); // an order exists: not a "paid, no order" click
+    await fs.rm(INFLIGHT_FILE, { force: true });
+    const decision = surplusDecision(opts?.surplusPass);
+    state[key] = {
+      ...base,
+      status: "parked", // re-checked in 15 min; the queue itself skips a unit that holds a live link
+      reason: `surplus ${num ?? "?"}`,
+      detail: String(detail ?? "").slice(0, 300) || null,
+      stockxOrderNumber: num,
+      totalChf,
+      lane: laneFromOrderNumber(num) ?? lane,
+    };
+    console.warn(
+      `[STOCKX][SURPLUS] night-buyer ${pair.galaxusOrderId} u${pair.unitIndex} ${pair.productName}: bought ${num ?? "?"} but the unit already holds a live buy -> not linked (${decision})`
+    );
+    await notifyNtfy({
+      title: decision === "halt" ? "StockX: 2e surplus, acheteur arrete" : "StockX: paire en surplus",
+      message: `${pair.galaxusOrderId} ${pair.productName}: achat ${num ?? "?"} en plus, la ligne a deja un achat vivant. A mettre en stock entrepot ou relier a une autre vente.`,
+      priority: decision === "halt" ? "high" : "default",
+      tags: ["package"],
+      dedupeKey: `surplus:${num ?? pair.galaxusOrderId}`,
+    }).catch(() => undefined);
+    if (decision === "halt") {
+      await halt(`second surplus in one pass (${pair.galaxusOrderId} ${pair.productName}, ${num ?? "?"}): systemic link problem, money at risk`);
+    }
   };
   const resolved = await resolvePair(pair);
   if (!resolved.ok) {
@@ -974,6 +1036,10 @@ export async function processPair(
       await fs.rm(INFLIGHT_FILE, { force: true });
       return;
     }
+    if (out.kind === "surplus") {
+      await settleSurplus(out.stockxOrderNumber, out.totalChf, out.lane, out.detail);
+      return;
+    }
     if (out.kind === "halt") {
       if (out.reason.startsWith(CARD_DECLINED_HALT_REASON)) {
         await fs.rm(INFLIGHT_FILE, { force: true });
@@ -988,11 +1054,15 @@ export async function processPair(
       // Evidence window starts at the FIRST unconfirmed click of this pair: a late-appearing
       // earlier buy must still be found (never re-buy a pair that was paid).
       firstNoNumberAt ??= startedAt;
-      const { num, readable, sawOrder } = await recoverWithPollingDetailed(candidate, {
+      const { num, readable, sawOrder, surplus } = await recoverWithPollingDetailed(candidate, {
         sinceMs: firstNoNumberAt,
         totalChf: out.totalChf,
         unitIndex: pair.unitIndex,
       });
+      if (surplus) {
+        await settleSurplus(surplus, out.totalChf, out.lane, "recovered unlinked buy, unit already has a live buy");
+        return;
+      }
       if (num) {
         noOrderStreak = nextPaymentStreak(noOrderStreak, "order");
         state[key] = {
@@ -1044,11 +1114,15 @@ export async function processPair(
     }
     if (out.kind === "retry" && isPaymentNotCompletedDetail(out.detail)) {
       // Page said payment refused. Quick API check (an order may still exist), else count it.
-      const { num, sawOrder } = await recoverWithPollingDetailed(
+      const { num, sawOrder, surplus } = await recoverWithPollingDetailed(
         candidate,
         { sinceMs: firstNoNumberAt ?? startedAt, totalChf: null, unitIndex: pair.unitIndex },
         { tries: 1, everyMs: 0 }
       );
+      if (surplus) {
+        await settleSurplus(surplus, null, null, "recovered unlinked buy, unit already has a live buy");
+        return;
+      }
       if (num) {
         noOrderStreak = nextPaymentStreak(noOrderStreak, "order");
         state[key] = {
