@@ -74,7 +74,7 @@ type UnitFacts = Pick<BookUnit, "state" | "orderedAt" | "supplierRef" | "supplie
 /** Pure: why this open unit needs a person today, or null when it simply waits its turn. */
 export function issueOf(u: UnitFacts, now: Date): TodoIssue | null {
   const age = days(u.orderedAt, now);
-  if (u.supplyCancelledAt && u.state === "ORDERED") return { kind: "SUPPLIER_CANCELLED", text: `Achat annulé par le fournisseur le ${day(u.supplyCancelledAt)} : à racheter.` };
+  if (u.supplyCancelledAt && u.state === "ORDERED") return { kind: "SUPPLIER_CANCELLED", text: `Achat annulé par le fournisseur le ${day(u.supplyCancelledAt)} : on cherche un nouveau vendeur (rachat automatique, client prévenu).` };
   if (u.state === "ORDERED") return { kind: "TO_BUY", text: age === 0 ? "Pas encore achetée." : `Pas encore achetée, commandée il y a ${age} j.` };
   if (u.state === "BOUGHT" && !u.tracking) {
     const since = u.purchasedAt ? days(u.purchasedAt, now) : age;
