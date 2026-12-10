@@ -117,6 +117,32 @@ export async function alignStxSupplierVariantKeysToMappings(
     select: { supplierVariantId: true, providerKey: true, gtin: true },
   });
 
+  if (mappings.length === 0) return { aligned: 0 };
+
+  // One read for the whole chunk, then an UPDATE only for the rows that differ. The loop used
+  // to send one "update if different" statement per mapping: 4M statements a month for 8.6k
+  // rows actually changed. The comparison mirrors the SQL guard below (`<>`: a NULL
+  // providerKey / gtin never counts as different), and that guard still runs in the UPDATE.
+  const current: Array<{
+    supplierVariantId: string;
+    providerKey: string | null;
+    gtin: string | null;
+  }> = await prismaAny.supplierVariant.findMany({
+    where: {
+      supplierVariantId: {
+        in: Array.from(
+          new Set(
+            mappings.map((m: { supplierVariantId: string }) =>
+              String(m.supplierVariantId ?? "").trim()
+            )
+          )
+        ).filter(Boolean),
+      },
+    },
+    select: { supplierVariantId: true, providerKey: true, gtin: true },
+  });
+  const currentBySvId = new Map(current.map((row) => [row.supplierVariantId, row]));
+
   let aligned = 0;
   for (const m of mappings as Array<{
     supplierVariantId: string;
@@ -129,6 +155,13 @@ export async function alignStxSupplierVariantKeysToMappings(
     if (!svId || !mapPk || !mapGtin) continue;
 
     const expected = buildProviderKey(mapGtin, svId) ?? mapPk;
+    const row = currentBySvId.get(svId);
+    if (!row) continue;
+    const differs =
+      (row.providerKey != null && row.providerKey !== expected) ||
+      (row.gtin != null && row.gtin !== mapGtin);
+    if (!differs) continue;
+
     const updated = await prismaAny.supplierVariant.updateMany({
       where: {
         supplierVariantId: svId,

@@ -10,7 +10,11 @@ import { enqueueOpsBackgroundJob } from "@/galaxus/ops/enqueueOpsBackgroundJob";
 import { runOpsJob } from "@/galaxus/ops/jobRunner";
 import { OPS_SNAPSHOT_REBUILD_JOB } from "@/galaxus/ops/opsBackgroundJobs";
 import { reconcileDeletedKeysByBucket } from "@/galaxus/exports/snapshotDeleteReconcile";
-import { applySnapshotDiff, useDiffSnapshotRebuild } from "@/galaxus/exports/snapshotDiffApply";
+import {
+  applySnapshotDiff,
+  upsertPatchedSnapshotRows,
+  useDiffSnapshotRebuild,
+} from "@/galaxus/exports/snapshotDiffApply";
 import {
   expandProviderKeysWithGtinSiblings,
   findGtinElectionLosers,
@@ -507,24 +511,26 @@ export async function patchFeedSnapshotsForProviderKeys(params: {
   const now = new Date();
   const prismaAny = prisma as any;
 
-  for (const row of stockParsed.rows) {
-    const providerKey = String(row.ProviderKey ?? "").trim();
-    if (!providerKey) continue;
-    await prismaAny.galaxusFeedStockSnapshot.upsert({
-      where: { providerKey },
-      create: { providerKey, rowJson: row, updatedAt: now },
-      update: { rowJson: row, updatedAt: now },
-    });
-  }
-  for (const row of offerParsed.rows) {
-    const providerKey = String(row.ProviderKey ?? "").trim();
-    if (!providerKey) continue;
-    await prismaAny.galaxusFeedOfferSnapshot.upsert({
-      where: { providerKey },
-      create: { providerKey, rowJson: row, updatedAt: now },
-      update: { rowJson: row, updatedAt: now },
-    });
-  }
+  // One statement per table (per 1000 keys) instead of one upsert per row.
+  // Rows are always rewritten, identical or not, exactly like the sequential upserts this
+  // replaces: findStaleStxStockKeys compares SupplierVariant.updatedAt with the stock row's
+  // updatedAt, and a rebuild in flight relies on the offer row's bump. Skipping identical
+  // offer rows (supported by upsertPatchedSnapshotRows) would save little WAL for a subtle
+  // risk, so it stays off.
+  await upsertPatchedSnapshotRows({
+    table: "GalaxusFeedStockSnapshot",
+    rows: stockParsed.rows,
+    writtenAt: now,
+    rebuildJobName: FEED_SNAPSHOT_REBUILD_JOB,
+    bumpUnchanged: true,
+  });
+  await upsertPatchedSnapshotRows({
+    table: "GalaxusFeedOfferSnapshot",
+    rows: offerParsed.rows,
+    writtenAt: now,
+    rebuildJobName: FEED_SNAPSHOT_REBUILD_JOB,
+    bumpUnchanged: true,
+  });
 
   // Keys the live export no longer emits (newly gated / blocked) must leave the snapshot,
   // otherwise the stale row keeps the offer published until the next full rebuild.

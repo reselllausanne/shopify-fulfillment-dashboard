@@ -3,6 +3,7 @@ import { prisma } from "@/app/lib/prisma";
 import { attachAvailableStock } from "./availableStock";
 import type { InventoryChannel } from "./types";
 import { isDecathlonSalesPaused } from "@/decathlon/exports/catalogPolicy";
+import { galaxusListingStockHeartbeatMinutes } from "@/galaxus/exports/galaxusWasLiveKeys";
 
 const ELIGIBLE_MAPPING_STATUSES = ["MATCHED", "SUPPLIER_GTIN", "PARTNER_GTIN"] as const;
 
@@ -30,6 +31,12 @@ function chunk<T>(items: T[], size: number): T[][] {
  * DB was being hammered 24/7 by this job alone). Column semantics are identical to the
  * old per-row upsert; the INNER JOIN on SupplierVariant keeps it FK-safe
  * (`ChannelListingState_supplierVariantId_fkey` used to abort whole runs).
+ *
+ * Rows that already hold exactly what this statement would write are filtered out BEFORE the
+ * insert (LEFT JOIN on the current row), not in an `ON CONFLICT … DO UPDATE … WHERE`: Postgres
+ * locks every conflicting row even when that WHERE is false, which still dirties the page.
+ * An unchanged row only gets its timestamps refreshed once `lastSyncedAt` is older than the
+ * listing heartbeat (see `galaxusListingStockHeartbeatMinutes`). Returns rows written.
  */
 export async function upsertChannelListingChunk(
   channel: InventoryChannel,
@@ -42,6 +49,7 @@ export async function upsertChannelListingChunk(
   const supplierVariantIds = rows.map((r) => r.supplierVariantId);
   const gtins = rows.map((r) => r.gtin);
   const stocks = rows.map((r) => (decathlonPaused ? 0 : Math.max(0, r.stock)));
+  const heartbeatMinutes = galaxusListingStockHeartbeatMinutes();
 
   const affected = await (prisma as any).$executeRaw(Prisma.sql`
     INSERT INTO "public"."ChannelListingState" (
@@ -79,6 +87,18 @@ export async function upsertChannelListingChunk(
     ) AS v("providerKey", "supplierVariantId", "gtin", "stock")
     INNER JOIN "public"."SupplierVariant" sv
       ON sv."supplierVariantId" = v."supplierVariantId"
+    LEFT JOIN "public"."ChannelListingState" cur
+      ON cur."channel" = ${channel}::"public"."MarketplaceChannel"
+     AND cur."providerKey" = v."providerKey"
+    WHERE cur."id" IS NULL
+       OR cur."supplierVariantId" IS DISTINCT FROM v."supplierVariantId"
+       OR (v."gtin" IS NOT NULL AND cur."gtin" IS DISTINCT FROM v."gtin")
+       OR cur."lastPushedStock" IS DISTINCT FROM v."stock"
+       OR cur."status" IS DISTINCT FROM (CASE WHEN v."stock" <= 0 THEN 'SOLD_OUT' ELSE 'ACTIVE' END)
+       OR (v."stock" <= 0) IS DISTINCT FROM (cur."soldOutAt" IS NOT NULL)
+       OR cur."metadataJson" IS DISTINCT FROM '{"source":"listing-snapshot"}'::jsonb
+       OR cur."lastSyncedAt" IS NULL
+       OR cur."lastSyncedAt" <= ${now}::timestamp - (${heartbeatMinutes}::int * INTERVAL '1 minute')
     ON CONFLICT ("channel", "providerKey") DO UPDATE SET
       "supplierVariantId" = EXCLUDED."supplierVariantId",
       "gtin" = COALESCE(EXCLUDED."gtin", "ChannelListingState"."gtin"),

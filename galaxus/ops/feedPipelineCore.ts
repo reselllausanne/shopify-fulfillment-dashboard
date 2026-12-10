@@ -137,42 +137,71 @@ export async function reconcileStaleFeedRuns(maxAgeMs = STALE_FEED_RUN_MS) {
   const defaultCutoff = new Date(Date.now() - maxAgeMs);
   const masterCutoff = new Date(Date.now() - STALE_MASTER_SPECS_RUN_MS);
   const stockPriceCutoff = new Date(Date.now() - STALE_STOCK_PRICE_RUN_MS);
-  await prismaAny.galaxusFeedRun.updateMany({
-    where: {
-      finishedAt: null,
-      scope: "master-specs",
-      startedAt: { lt: masterCutoff },
-    },
-    data: {
-      finishedAt: new Date(),
-      success: false,
-      errorMessage: "Stale master-specs feed run timed out",
-    },
-  });
-  await prismaAny.galaxusFeedRun.updateMany({
-    where: {
-      finishedAt: null,
-      scope: { in: ["stock", "price", "stock-price", "full"] },
-      startedAt: { lt: stockPriceCutoff },
-    },
-    data: {
-      finishedAt: new Date(),
-      success: false,
-      errorMessage: "Stale stock/price feed run timed out",
-    },
-  });
-  await prismaAny.galaxusFeedRun.updateMany({
-    where: {
-      finishedAt: null,
-      scope: { notIn: ["master-specs", "stock", "price", "stock-price", "full"] },
-      startedAt: { lt: defaultCutoff },
-    },
-    data: {
-      finishedAt: new Date(),
-      success: false,
-      errorMessage: "Stale feed run timed out",
-    },
-  });
+
+  // This runs on every poll. One read of the (0–2) open runs decides whether any of the three
+  // sweeps has something to close; the UPDATEs below keep their own conditions and only run
+  // when an open run is actually past its cutoff — instead of three UPDATE scans per poll.
+  const openRuns: Array<{ scope: string | null; startedAt: Date | string }> =
+    await prismaAny.galaxusFeedRun.findMany({
+      where: { finishedAt: null },
+      select: { scope: true, startedAt: true },
+    });
+  if (!Array.isArray(openRuns) || openRuns.length === 0) return;
+  const stockPriceScopes = ["stock", "price", "stock-price", "full"];
+  const hasStale = (matchesScope: (scope: string) => boolean, cutoff: Date) =>
+    openRuns.some(
+      (run) =>
+        matchesScope(String(run.scope ?? "")) &&
+        new Date(run.startedAt).getTime() < cutoff.getTime()
+    );
+
+  if (hasStale((scope) => scope === "master-specs", masterCutoff)) {
+    await prismaAny.galaxusFeedRun.updateMany({
+      where: {
+        finishedAt: null,
+        scope: "master-specs",
+        startedAt: { lt: masterCutoff },
+      },
+      data: {
+        finishedAt: new Date(),
+        success: false,
+        errorMessage: "Stale master-specs feed run timed out",
+      },
+    });
+  }
+  if (hasStale((scope) => stockPriceScopes.includes(scope), stockPriceCutoff)) {
+    await prismaAny.galaxusFeedRun.updateMany({
+      where: {
+        finishedAt: null,
+        scope: { in: stockPriceScopes },
+        startedAt: { lt: stockPriceCutoff },
+      },
+      data: {
+        finishedAt: new Date(),
+        success: false,
+        errorMessage: "Stale stock/price feed run timed out",
+      },
+    });
+  }
+  if (
+    hasStale(
+      (scope) => scope !== "master-specs" && !stockPriceScopes.includes(scope),
+      defaultCutoff
+    )
+  ) {
+    await prismaAny.galaxusFeedRun.updateMany({
+      where: {
+        finishedAt: null,
+        scope: { notIn: ["master-specs", ...stockPriceScopes] },
+        startedAt: { lt: defaultCutoff },
+      },
+      data: {
+        finishedAt: new Date(),
+        success: false,
+        errorMessage: "Stale feed run timed out",
+      },
+    });
+  }
 }
 
 /** RUNNING triggers with no finish — reaped so a dead worker cannot block a scope. */
