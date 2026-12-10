@@ -100,7 +100,12 @@ export function classifyLookupFailure(lookup: Extract<MailpieceLookup, { ok: fal
   return classifyTrackingFailure(lookup.status, lookup.data);
 }
 
-const hasEventList = (data: unknown) => Array.isArray(data) || Array.isArray((data as { events?: unknown } | null)?.events);
+/** The events of an events answer (`{ events: [...] }` or a bare list), or null when it holds no list. */
+function eventListOf(data: unknown): unknown[] | null {
+  if (Array.isArray(data)) return data;
+  const inner = (data as { events?: unknown } | null)?.events;
+  return Array.isArray(inner) ? inner : null;
+}
 
 /**
  * Reads one parcel from the numbers we hold for it (label identCode, tracking number written with or without
@@ -129,7 +134,15 @@ export async function readSwissPostParcel(numbers: Array<string | null | undefin
   // Without the events the last scan is unknown: unreadable rather than a guess.
   if (!events.ok) return { ok: false, ...classifyTrackingFailure(events.status, events.data) };
   // An answer that is not a list of events is not "never scanned": silent since the departure, it would look lost.
-  if (!hasEventList(events.data)) return { ok: false, reason: "NO_STATUS", message: `${FAILURE_WORD.NO_STATUS} (HTTP ${events.status} : pas de liste d'événements)` };
+  const list = eventListOf(events.data);
+  if (!list) return { ok: false, reason: "NO_STATUS", message: `${FAILURE_WORD.NO_STATUS} (HTTP ${events.status} : pas de liste d'événements)` };
   const last = lastEvent(events.data);
+  if (!last) {
+    // Events whose time cannot be read (a field named otherwise than in the schema) are not "never scanned" either.
+    if (list.length > 0) return { ok: false, reason: "NO_STATUS", message: `${FAILURE_WORD.NO_STATUS} (HTTP ${events.status} : événements sans date lisible)` };
+    // No event at all goes only with "not yet sent". A parcel Swiss Post says is on its way (or at customs) was
+    // scanned: an empty list there is an incomplete answer, and read as "never scanned" it would look lost.
+    if (status.toUpperCase() !== "NOT_YET_SENT") return { ok: false, reason: "NO_STATUS", message: `${FAILURE_WORD.NO_STATUS} (statut ${status} sans aucun événement)` };
+  }
   return { ok: true, key, mailpieceKey, status, statusText, lastScanAt: last?.at ?? null, lastScanText: last?.text ?? null };
 }

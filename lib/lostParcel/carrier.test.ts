@@ -163,6 +163,24 @@ describe("reading one parcel", () => {
     expect(await readSwissPostParcel([ID], api)).toMatchObject({ ok: true, status: "NOT_YET_SENT", lastScanAt: null, lastScanText: null });
   });
 
+  it("does not call never scanned a parcel Swiss Post says is on its way: no event there is an incomplete answer", async () => {
+    // Read as "never scanned", it would be silent since its departure and look lost after 3 business days.
+    for (const status of ["ON_GOING_DELIVERY", "CUSTOMS"]) {
+      const r = await readSwissPostParcel([ID], fakeApi({ [ID]: list(mailpiece({ status: { status } })) }, { "abc-123": events() }));
+      expect(r).toMatchObject({ ok: false, reason: "NO_STATUS" });
+      if (!r.ok) expect(r.message).toContain(`statut ${status} sans aucun événement`);
+    }
+  });
+
+  it("does not call never scanned events whose time cannot be read", async () => {
+    const undated = { eventTimestamp: "2026-12-08T07:15:00.000+01:00", code: "4000", title: "Tri" };
+    for (const status of ["ON_GOING_DELIVERY", "NOT_YET_SENT"]) {
+      const r = await readSwissPostParcel([ID], fakeApi({ [ID]: list(mailpiece({ status: { status } })) }, { "abc-123": events(undated) }));
+      expect(r).toMatchObject({ ok: false, reason: "NO_STATUS" });
+      if (!r.ok) expect(r.message).toContain("événements sans date lisible");
+    }
+  });
+
   it("names missing credentials", async () => {
     const api: CarrierFetch = {
       search: async () => {
