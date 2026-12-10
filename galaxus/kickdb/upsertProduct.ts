@@ -155,26 +155,38 @@ export async function upsertKickdbProductPayload(body: KickdbUpsertBody): Promis
   if (kickdbVariantRows.length > 0) {
     const values = kickdbVariantRows.map((row) =>
       Prisma.sql`(
-        gen_random_uuid(),
-        ${row.kickdbVariantId},
-        ${productRowId},
-        ${row.sizeUs},
-        ${row.sizeEu},
-        ${row.gtin},
-        ${row.ean},
-        ${now},
-        false,
-        ${now},
-        ${now}
+        ${row.kickdbVariantId}::text,
+        ${row.sizeUs}::text,
+        ${row.sizeEu}::text,
+        ${row.gtin}::text,
+        ${row.ean}::text
       )`
     );
     await prisma.$executeRaw(
       Prisma.sql`
+        WITH v ("kickdbVariantId", "sizeUs", "sizeEu", "gtin", "ean") AS (
+          VALUES ${Prisma.join(values)}
+        )
         INSERT INTO "public"."KickDBVariant" (
           "id", "kickdbVariantId", "productId", "sizeUs", "sizeEu", "gtin", "ean",
           "lastFetchedAt", "notFound", "createdAt", "updatedAt"
         )
-        VALUES ${Prisma.join(values)}
+        SELECT
+          gen_random_uuid()::text, v."kickdbVariantId", ${productRowId}::text,
+          v."sizeUs", v."sizeEu", v."gtin", v."ean",
+          ${now}::timestamp, false, ${now}::timestamp, ${now}::timestamp
+        FROM v
+        LEFT JOIN "public"."KickDBVariant" k ON k."kickdbVariantId" = v."kickdbVariantId"
+        -- Pre-filter on a plain read: ON CONFLICT ... DO UPDATE ... WHERE false still locks
+        -- every row it skips (one WAL record and often a full page image each), which on
+        -- 2026-12-10 cost 66 MB of WAL in 18 min for 17 rows actually changed.
+        WHERE k."id" IS NULL
+           OR k."productId" IS DISTINCT FROM ${productRowId}::text
+           OR k."notFound" IS DISTINCT FROM false
+           OR (v."sizeUs" IS NOT NULL AND k."sizeUs" IS DISTINCT FROM v."sizeUs")
+           OR (v."sizeEu" IS NOT NULL AND k."sizeEu" IS DISTINCT FROM v."sizeEu")
+           OR (v."gtin" IS NOT NULL AND k."gtin" IS DISTINCT FROM v."gtin")
+           OR (v."ean" IS NOT NULL AND k."ean" IS DISTINCT FROM v."ean")
         ON CONFLICT ("kickdbVariantId") DO UPDATE SET
           "productId"     = EXCLUDED."productId",
           "sizeUs"        = COALESCE(EXCLUDED."sizeUs", "KickDBVariant"."sizeUs"),
@@ -186,7 +198,8 @@ export async function upsertKickdbProductPayload(body: KickdbUpsertBody): Promis
           "updatedAt"     = EXCLUDED."updatedAt"
         -- Sizes and barcodes of a product almost never move: without this guard every price
         -- tick rewrote every size row only to bump two timestamps nobody reads (9.8M row
-        -- rewrites in a month on a 2.8M-row table).
+        -- rewrites in a month on a 2.8M-row table). Kept for rows a concurrent writer
+        -- changed after the pre-filter read.
         WHERE "KickDBVariant"."productId" IS DISTINCT FROM EXCLUDED."productId"
            OR "KickDBVariant"."notFound" IS DISTINCT FROM false
            OR (EXCLUDED."sizeUs" IS NOT NULL AND "KickDBVariant"."sizeUs" IS DISTINCT FROM EXCLUDED."sizeUs")
