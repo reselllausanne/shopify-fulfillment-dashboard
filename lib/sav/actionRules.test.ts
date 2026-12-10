@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { authorizeAction, authorizeReturnRefund, cancelMode, checkAddress, returnFileKey, splitRefund, type Agreement } from "./actionRules";
+import { agreementTerms, authorizeAction, authorizeReturnRefund, cancelMode, checkAddress, returnFileKey, returnRefundAction, returnRefundAgreementMethod, splitRefund, type Agreement } from "./actionRules";
 import type { SavReturnFile } from "./returnFiles";
 import type { Decision, SavLine } from "./rules";
 
@@ -61,7 +61,7 @@ describe("refunding a return file from the order file", () => {
     ...over,
   });
   const inTime: Input["quote"] = { withinWindow: true, days: 4, windowDays: 14, gross: 150 };
-  const refund = (over: Partial<Input> = {}) => authorizeReturnRefund({ role: "sav", file: file(), quote: inTime, agreements: [], ...over });
+  const refund = (over: Partial<Input> = {}) => authorizeReturnRefund({ role: "sav", file: file(), quote: inTime, agreements: [], method: "CARD", ...over });
   const agreed = (over: Partial<Agreement> = {}): Agreement => ({ id: "R1", action: "RETURN_REFUND", lineId: "111", amount: null, ...over });
   const unmatched = file({ items: [{ ...paid, unitPrice: 160, lineId: null, priceFromOrder: false }], lineIds: [] });
   const worn = file({ inspection: { condition: "worn", restocked: false, note: "semelle sale" } });
@@ -145,6 +145,37 @@ describe("refunding a return file from the order file", () => {
     // An agreement that names neither a line nor a file opens no return refund.
     expect(refund({ file: worn, agreements: [agreed({ lineId: null, amount: 100 })] })).toMatchObject({ ok: false, ask: "AMOUNT" });
     expect(refund({ quote: late, agreements: [agreed({ lineId: null })] })).toMatchObject({ ok: false, ask: "AGREEMENT" });
+  });
+  it("an agreement that names a choice opens that choice only; one that names none opens both", () => {
+    expect(returnRefundAction("STORE_CREDIT")).toBe("RETURN_REFUND:STORE_CREDIT");
+    expect(returnRefundAction(null)).toBe("RETURN_REFUND");
+    expect(returnRefundAgreementMethod("RETURN_REFUND:CARD")).toBe("CARD");
+    expect(returnRefundAgreementMethod("RETURN_REFUND")).toBeNull();
+    expect(returnRefundAgreementMethod("RETURN")).toBeUndefined();
+    expect(returnRefundAgreementMethod("RETURN_REFUND:CASH")).toBeUndefined();
+    // Théo agreed to a store credit of 120 for a worn pair: 120 in store credit, not 120 on the card.
+    const credit120 = agreed({ action: returnRefundAction("STORE_CREDIT"), amount: 120 });
+    expect(refund({ file: worn, method: "STORE_CREDIT", agreements: [credit120] })).toEqual({ ok: true, requestId: "R1", maxAmount: 120 });
+    expect(refund({ file: worn, method: "CARD", agreements: [credit120] })).toEqual({
+      ok: false,
+      reason: "Au contrôle, la paire est portée : retenue ou refus à décider. L'accord de Théo vaut pour un avoir, pas pour un remboursement sur la carte. Montant à confirmer par Théo. Demander l'accord de Théo, avec le montant à rembourser.",
+      ask: "AMOUNT",
+    });
+    // The window too: an agreement on a card refund after the 14 days does not open a store credit.
+    const lateCard = agreed({ action: returnRefundAction("CARD") });
+    expect(refund({ quote: late, method: "CARD", agreements: [lateCard] })).toEqual({ ok: true, requestId: "R1" });
+    expect(refund({ quote: late, method: "STORE_CREDIT", agreements: [lateCard] })).toMatchObject({ ok: false, ask: "AGREEMENT", reason: expect.stringMatching(/L'accord de Théo vaut pour un remboursement sur la carte, pas pour un avoir\. Demander l'accord de Théo\.$/) });
+    // Asked before the choice was recorded (or on « Retour »): both choices stay open.
+    for (const method of ["CARD", "STORE_CREDIT"] as const) {
+      expect(refund({ file: worn, method, agreements: [agreed({ amount: 100 })] })).toEqual({ ok: true, requestId: "R1", maxAmount: 100 });
+      expect(refund({ quote: late, method, agreements: [agreed({ action: "RETURN" })] })).toEqual({ ok: true, requestId: "R1" });
+    }
+  });
+  it("the agreement line says the amount with its currency, and the choice it opens", () => {
+    expect(agreementTerms({ action: returnRefundAction("STORE_CREDIT"), amount: 120 })).toBe("Montant de l'accord : 120.00 CHF au plus, pour un avoir");
+    expect(agreementTerms({ action: "GESTURE", amount: 40 }, "EUR")).toBe("Montant de l'accord : 40.00 EUR au plus");
+    expect(agreementTerms({ action: returnRefundAction("CARD"), amount: null })).toBe("Pour un remboursement sur la carte");
+    expect(agreementTerms({ action: "RETURN_REFUND", amount: null })).toBeNull();
   });
 });
 

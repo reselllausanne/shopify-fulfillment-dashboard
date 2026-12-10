@@ -15,6 +15,35 @@ export const SAV_ACTION_KINDS: readonly SavActionKind[] = ["CANCEL", "GESTURE", 
 export type ReturnRefundMethod = "CARD" | "STORE_CREDIT";
 export const RETURN_REFUND_METHODS: readonly ReturnRefundMethod[] = ["CARD", "STORE_CREDIT"];
 
+/** The choice in words, inside a sentence: « un accord pour un avoir ». */
+export const RETURN_METHOD_PHRASE: Record<ReturnRefundMethod, string> = { CARD: "un remboursement sur la carte", STORE_CREDIT: "un avoir" };
+
+/**
+ * What a question to Théo about a return refund names as its action. Asked from the preview, it carries the choice
+ * shown (card or store credit): Théo agrees to that refund, and his agreement opens that choice only. The plain
+ * "RETURN_REFUND" names no choice and opens both. Stored in the free-text action of the question: no new column.
+ */
+export const returnRefundAction = (method: ReturnRefundMethod | null | undefined): string => (method ? `RETURN_REFUND:${method}` : "RETURN_REFUND");
+
+/** The choice an agreement on a return refund names: null when it names none, undefined when it is not about a return refund. */
+export function returnRefundAgreementMethod(action: string | null | undefined): ReturnRefundMethod | null | undefined {
+  if (action === "RETURN_REFUND") return null;
+  const m = /^RETURN_REFUND:(CARD|STORE_CREDIT)$/.exec(String(action ?? ""));
+  return m ? (m[1] as ReturnRefundMethod) : undefined;
+}
+
+/**
+ * What an agreement covers, in one line: its amount, in the shop's currency like every SAV amount, and for a return
+ * refund asked from the preview the choice it opens. Null when it covers neither.
+ */
+export function agreementTerms(item: { action: string | null; amount: number | null }, currency = "CHF"): string | null {
+  const method = returnRefundAgreementMethod(item.action);
+  const parts = [item.amount !== null ? `Montant de l'accord : ${item.amount.toFixed(2)} ${currency} au plus` : null, method ? `pour ${RETURN_METHOD_PHRASE[method]}` : null].filter((p): p is string => Boolean(p));
+  if (!parts.length) return null;
+  const text = parts.join(", ");
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+}
+
 export type ActorRole = "admin" | "sav" | "logistics";
 
 /** An owner agreement that has not been used yet. */
@@ -103,13 +132,16 @@ export const returnFileKey = (returnId: string): string => `return:${returnId}`;
  *   refund it himself). Only an agreement that carries an amount opens these, and the refund goes up to that amount;
  * - the window. Delivery date unknown: the 14 days cannot be checked, refused for everyone. Asked after the 14 days:
  *   Théo may refund it himself.
- * Every doubt is listed in the refusal, so the question to Théo carries all of them.
+ * An agreement that names a choice (card or store credit) opens that choice only: « un avoir de 120 » is not 120 on
+ * the card. Every doubt is listed in the refusal, so the question to Théo carries all of them.
  */
 export function authorizeReturnRefund(input: {
   role: ActorRole;
   file: Pick<SavReturnFile, "id" | "localStatus" | "reasonCode" | "reasonLabel" | "lineIds" | "inspection" | "items" | "requestedAt">;
   quote: Pick<ReturnRefundQuote, "withinWindow" | "days" | "windowDays" | "gross">;
   agreements: Agreement[];
+  /** The choice shown. */
+  method: ReturnRefundMethod;
 }): Authorization {
   const { role, file, quote } = input;
   if (role !== "admin" && role !== "sav") return { ok: false, reason: "Cette action est réservée au SAV et à Théo." };
@@ -141,7 +173,12 @@ export function authorizeReturnRefund(input: {
   const fileKey = returnFileKey(file.id);
   const covers = (a: Agreement) => a.lineId !== null && (a.lineId === fileKey || file.lineIds.includes(a.lineId));
   // The caller gives the agreements newest first: Théo's latest answer counts.
-  const forRefund = input.agreements.filter((a) => a.action === "RETURN_REFUND" && covers(a));
+  const onRefund = input.agreements.filter((a) => returnRefundAgreementMethod(a.action) !== undefined && covers(a));
+  const forRefund = onRefund.filter((a) => {
+    const named = returnRefundAgreementMethod(a.action);
+    return named === null || named === input.method;
+  });
+  const otherChoice = onRefund.map((a) => returnRefundAgreementMethod(a.action)).find((m): m is ReturnRefundMethod => Boolean(m) && m !== input.method) ?? null;
   const withAmount = forRefund.find((a) => a.amount !== null) ?? null;
   const forReturn = forRefund[0] ?? input.agreements.find((a) => a.action === "RETURN" && covers(a)) ?? null;
   const condition = file.inspection?.condition ?? "ok";
@@ -173,10 +210,12 @@ export function authorizeReturnRefund(input: {
 
   if (doubts.length) {
     const text = doubts.map((d) => d.text).join(" ");
-    if (admin) return { ok: false, reason: `${text} Faire le remboursement dans « Suivi des retours ».` };
-    if (!doubts.some((d) => d.amount)) return { ok: false, reason: `${text} Demander l'accord de Théo.`, ask: "AGREEMENT" };
+    // Théo agreed to the other choice: said, so the question asks for this one.
+    const elsewhere = forRefund.length === 0 && otherChoice ? ` L'accord de Théo vaut pour ${RETURN_METHOD_PHRASE[otherChoice]}, pas pour ${RETURN_METHOD_PHRASE[input.method]}.` : "";
+    if (admin) return { ok: false, reason: `${text}${elsewhere} Faire le remboursement dans « Suivi des retours ».` };
+    if (!doubts.some((d) => d.amount)) return { ok: false, reason: `${text}${elsewhere} Demander l'accord de Théo.`, ask: "AGREEMENT" };
     const without = forRefund.length > 0 ? " L'accord de Théo ne donne pas de montant." : "";
-    return { ok: false, reason: `${text}${without} Montant à confirmer par Théo. Demander l'accord de Théo, avec le montant à rembourser.`, ask: "AMOUNT" };
+    return { ok: false, reason: `${text}${without}${elsewhere} Montant à confirmer par Théo. Demander l'accord de Théo, avec le montant à rembourser.`, ask: "AMOUNT" };
   }
   return used && used.amount !== null ? { ok: true, requestId: used.id, maxAmount: used.amount } : { ok: true, requestId: used?.id ?? null };
 }

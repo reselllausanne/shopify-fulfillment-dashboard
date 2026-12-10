@@ -156,5 +156,16 @@ export function quoteReturnRefund(input: ReturnRefundInput): ReturnRefundQuote {
   };
 }
 
+/**
+ * A store credit refund as Shopify takes it. The return refunds at most what was paid (Shopify refuses store credit
+ * above the refundable amount), so the part above it, the bonus, is credited apart on the customer's store credit
+ * account. Théo's cap can leave a smaller bonus, or none.
+ */
+export function splitStoreCredit(total: number, gross: number): { refund: number; bonus: number } {
+  const totalCents = Math.max(0, Math.round(Number(total) * 100) || 0);
+  const refundCents = Math.min(totalCents, Math.max(0, Math.round(Number(gross) * 100) || 0));
+  return { refund: refundCents / 100, bonus: (totalCents - refundCents) / 100 };
+}
+
 /** "2026-12-15" → "15.12.2026", for sentences. */
 export const swissDay = (isoDay: string | null): string => (isoDay && /^\d{4}-\d{2}-\d{2}/.test(isoDay) ? `${isoDay.slice(8, 10)}.${isoDay.slice(5, 7)}.${isoDay.slice(0, 4)}` : "");

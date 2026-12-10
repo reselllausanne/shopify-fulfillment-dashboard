@@ -72,7 +72,20 @@ const ACTION_DONE: Record<SavActionRow["mode"], string> = {
   ADDRESS_CHANGE: "Adresse modifiée",
   RETURN_CARD: "Retour remboursé sur la carte",
   RETURN_STORE_CREDIT: "Retour remboursé en avoir",
+  RETURN_CREDIT_BONUS: "Bonus avoir du retour",
 };
+/** A bonus attempt left « in progress » this long was cut short: the retry looks at the account before crediting. */
+const BONUS_STALE_MS = 10 * 60_000;
+
+/** The bonus of a store credit refund made from the file, by return file: its own journal row, or none yet. */
+function bonusOf(actions: SavActionRow[], returnId: string | null): SavActionRow | null {
+  return returnId ? (actions.find((a) => a.mode === "RETURN_CREDIT_BONUS" && a.returnId === returnId) ?? null) : null;
+}
+/** « Réessayer le bonus » applies: failed, cut short, or never started after the refund went through. */
+function bonusToRetry(actions: SavActionRow[], a: SavActionRow): boolean {
+  if (a.mode === "RETURN_CREDIT_BONUS") return a.status === "FAILED" || (a.status === "PENDING" && Date.now() - new Date(a.updatedAt).getTime() > BONUS_STALE_MS);
+  return a.mode === "RETURN_STORE_CREDIT" && a.status === "DONE" && (a.bonusDue ?? 0) > 0 && !bonusOf(actions, a.returnId);
+}
 const RETURN_TONE: Record<string, "green" | "amber" | "red" | "slate" | "blue"> = {
   pending_receipt: "blue",
   failed: "red",
@@ -112,6 +125,16 @@ const lineName = (l: SavLine) => articleName(l.title, l.size);
 function ReturnFilesCard({ file, onRefund }: { file: FileRow; onRefund: (r: SavReturnFile) => void }) {
   const { order } = file;
   const country = order.shippingCountry ?? file.address?.countryCode ?? null;
+  // The store credit refund made from the file and its bonus, credited apart.
+  const bonusLine = (r: SavReturnFile): { text: string; tone: string } | null => {
+    const refund = file.actions.find((a) => a.mode === "RETURN_STORE_CREDIT" && a.status === "DONE" && a.returnId === r.id && (a.bonusDue ?? 0) > 0) ?? null;
+    if (!refund) return null;
+    const bonus = bonusOf(file.actions, r.id);
+    const amount = fmtMoney(refund.bonusDue ?? 0, refund.currency ?? order.currency);
+    if (bonus?.status === "DONE") return { text: `Bonus de ${amount} crédité à part sur le compte d'avoir.`, tone: "text-emerald-700 dark:text-emerald-300" };
+    if (bonus?.status === "PENDING" && !bonusToRetry(file.actions, bonus)) return { text: `Bonus de ${amount} en cours.`, tone: "text-amber-700 dark:text-amber-300" };
+    return { text: `Bonus de ${amount} pas encore crédité : « Réessayer le bonus » plus bas, dans « Fait sur cette commande ».`, tone: "text-red-700 dark:text-red-300" };
+  };
   return (
     <section className={`${cardCls} space-y-2`} id="retours">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -125,6 +148,7 @@ function ReturnFilesCard({ file, onRefund }: { file: FileRow; onRefund: (r: SavR
           const q = quoteReturnFile(r, { currency: order.currency, countryCode: country });
           const asked = returnRequestDate(r);
           const open = r.localStatus !== "completed" && r.localStatus !== "rejected";
+          const bonus = bonusLine(r);
           return (
             <li key={r.id} className="rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700">
               <div className="flex flex-wrap items-center gap-2">
@@ -149,7 +173,7 @@ function ReturnFilesCard({ file, onRefund }: { file: FileRow; onRefund: (r: SavR
               {open ? (
                 <div className="mt-1 text-slate-700 dark:text-slate-200">
                   {q.days === null
-                    ? `Date de livraison inconnue : délai de ${q.windowDays} jours pas vérifiable, accord de Théo nécessaire. `
+                    ? `Date de livraison inconnue : délai de ${q.windowDays} jours pas vérifiable, le remboursement passe par Théo. `
                     : `Livré le ${fmtDay(r.deliveredAt)}, retour ${asked.known ? "demandé" : "ouvert"} ${q.days} jour${q.days > 1 ? "s" : ""} après${q.withinWindow ? "" : ` : hors délai de ${q.windowDays} jours`}${asked.known ? "" : ` (${REQUEST_DATE_UNKNOWN})`}. `}
                   Sur la carte {fmtMoney(q.card.amount, order.currency)}
                   {q.eu ? " (UE, sans frais)" : ` (−${q.card.feePercent} %)`} · en avoir {fmtMoney(q.storeCredit.amount, order.currency)}
@@ -161,6 +185,7 @@ function ReturnFilesCard({ file, onRefund }: { file: FileRow; onRefund: (r: SavR
                   Remboursé : {fmtMoney(r.refund.amount, order.currency)} {r.refund.method === "store_credit" ? "en avoir" : "sur le paiement d'origine"}.
                 </div>
               ) : null}
+              {bonus ? <div className={`mt-1 ${bonus.tone}`}>{bonus.text}</div> : null}
               {open ? (
                 <div className="mt-2 flex flex-wrap gap-2">
                   <Btn variant={r.localStatus === "inspected" ? "primary" : "plain"} onClick={() => onRefund(r)}>
@@ -349,6 +374,24 @@ function OrderCard({ file, actionsEnabled, onChanged, onReload }: { file: FileRo
     }
   };
 
+  // The bonus of a store credit refund that did not go through: asked again by its return file, never credited twice.
+  const retryBonus = async (returnId: string) => {
+    setBusyId(`bonus:${returnId}`);
+    try {
+      const res = await savApi<{ message: string; bonus: { status: string } }>("/api/sav/actions", { order: order.name, kind: "RETURN_REFUND", returnId, method: "STORE_CREDIT", retry: "BONUS" });
+      // Bonus credited: the reply announces the whole store credit (the refund through the return plus the bonus).
+      const refund = res.bonus.status === "DONE" ? file.actions.find((x) => x.mode === "RETURN_STORE_CREDIT" && x.status === "DONE" && x.returnId === returnId) : undefined;
+      const total = refund ? Math.round(((refund.amount ?? 0) + (refund.bonusDue ?? 0)) * 100) / 100 : 0;
+      setNotice({ tone: res.bonus.status === "DONE" ? "green" : "amber", text: total > 0 ? `${res.message} La réponse au client est prête plus bas.` : res.message });
+      if (total > 0) setReply({ kind: "RETURN_STORE_CREDIT", lineId: null, amount: total.toFixed(2) });
+      onReload();
+    } catch (err) {
+      setNotice({ tone: "red", text: (err as Error).message });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <section className={`${cardCls} space-y-3`}>
@@ -471,7 +514,7 @@ function OrderCard({ file, actionsEnabled, onChanged, onReload }: { file: FileRo
         <section className={`${cardCls} space-y-2`}>
           <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Demandes à Théo sur cette commande</h2>
           {file.requests.map((r) => (
-            <RequestLine key={r.id} item={r}>
+            <RequestLine key={r.id} item={r} currency={order.currency}>
               {r.status === "OPEN" ? (
                 <Btn busy={busyId === r.id} onClick={() => void withdraw(r)}>
                   Retirer la demande
@@ -500,6 +543,21 @@ function OrderCard({ file, actionsEnabled, onChanged, onReload }: { file: FileRo
                   </div>
                   {a.note ? <p className="mt-1 text-slate-600 dark:text-slate-300">{a.note}</p> : null}
                   {a.status === "FAILED" && a.error ? <p className="mt-1 text-red-700 dark:text-red-300">{a.error}</p> : null}
+                  {a.mode === "RETURN_STORE_CREDIT" && a.status === "DONE" && (a.bonusDue ?? 0) > 0 && !bonusOf(file.actions, a.returnId) ? (
+                    <p className="mt-1 text-red-700 dark:text-red-300">Bonus de {fmtMoney(a.bonusDue ?? 0, a.currency ?? order.currency)} pas encore crédité.</p>
+                  ) : null}
+                  {a.returnId && bonusToRetry(file.actions, a) ? (
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      {actionsEnabled ? (
+                        <Btn busy={busyId === `bonus:${a.returnId}`} disabled={busyId !== null} onClick={() => void retryBonus(a.returnId!)}>
+                          Réessayer le bonus
+                        </Btn>
+                      ) : null}
+                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                        {actionsEnabled ? "Jamais crédité deux fois : la fiche vérifie d'abord ce qui a déjà été fait." : "Actions désactivées sur le serveur : créditer le bonus dans Shopify."}
+                      </span>
+                    </div>
+                  ) : null}
                   {lastAddressChange && a.previousAddress ? (
                     <div className="mt-2 flex flex-wrap items-center gap-2">
                       <span className="text-xs text-slate-500 dark:text-slate-400">Avant : {addressOneLine(a.previousAddress)}</span>
@@ -573,7 +631,7 @@ function OrderCard({ file, actionsEnabled, onChanged, onReload }: { file: FileRo
                 ) : null}
                 {req && d.verdict === "ASK" ? (
                   <div className="mt-2">
-                    <RequestLine item={req} />
+                    <RequestLine item={req} currency={order.currency} />
                   </div>
                 ) : null}
                 <div className="mt-2 flex flex-wrap gap-2">
@@ -629,10 +687,15 @@ function OrderCard({ file, actionsEnabled, onChanged, onReload }: { file: FileRo
             const r = replyForAction(preview, newAddress);
             return draftReply({ kind: r.kind, lang: file.language, order, customerFirstName: file.customer.firstName, lineId: r.lineId, amount: r.amount ? Number(r.amount) : null, newAddress: r.address || null });
           }}
-          onDone={(message, _action, preview, newAddress) => {
+          onDone={(message, _action, preview, newAddress, partial) => {
             setAct(null);
-            setNotice({ tone: "green", text: `${message} La réponse au client est prête plus bas.` });
-            setReply(replyForAction(preview, newAddress));
+            if (partial) {
+              // The reply announces the bonus: it waits until the bonus is credited.
+              setNotice({ tone: "amber", text: `${message} La réponse au client attend le bonus : « Réessayer le bonus » dans « Fait sur cette commande ».` });
+            } else {
+              setNotice({ tone: "green", text: `${message} La réponse au client est prête plus bas.` });
+              setReply(replyForAction(preview, newAddress));
+            }
             onReload();
           }}
         />

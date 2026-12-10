@@ -19,7 +19,8 @@ export type OrderFile = {
   shopifyOrderId: string;
   /** Opens the order in the shop's admin, where money actions are done. */
   adminUrl: string | null;
-  customer: { firstName: string | null; lastName: string | null; email: string | null };
+  /** id: the shop's customer (gid), where store credit goes; null for an order without a customer account. */
+  customer: { id: string | null; firstName: string | null; lastName: string | null; email: string | null };
   /** Language the customer shopped in (fr, de, en), for the reply draft. */
   language: "fr" | "de" | "en";
   shippingAddress: string | null;
@@ -51,7 +52,7 @@ query SavOrderFile($q: String!) {
       totalRefundedSet { shopMoney { amount } }
       totalShippingPriceSet { shopMoney { amount } }
       shippingLine { title }
-      customer { firstName lastName }
+      customer { id firstName lastName }
       shippingAddress { name firstName lastName company phone address1 address2 zip city countryCodeV2 }
       refunds { createdAt note totalRefundedSet { shopMoney { amount } } }
       fulfillments {
@@ -191,7 +192,7 @@ export async function loadOrderFiles(input: string, opts: { now?: Date; customer
       order,
       shopifyOrderId: numericId(n.id),
       adminUrl: adminUrlFor(String(n.id)),
-      customer: { firstName: n.customer?.firstName ?? null, lastName: n.customer?.lastName ?? null, email: n.email ?? null },
+      customer: { id: n.customer?.id ? String(n.customer.id) : null, firstName: n.customer?.firstName ?? null, lastName: n.customer?.lastName ?? null, email: n.email ?? null },
       language: /^de/i.test(String(n.customerLocale ?? "")) ? "de" : /^en/i.test(String(n.customerLocale ?? "")) ? "en" : "fr",
       shippingAddress: a ? [a.name, a.address1, a.address2, [a.zip, a.city].filter(Boolean).join(" "), a.countryCodeV2].filter(Boolean).join(", ") : null,
       address: a

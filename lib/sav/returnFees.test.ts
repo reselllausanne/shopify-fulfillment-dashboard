@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { RETURN_FEE_POLICY, daysSinceDelivery, isEuCountry, isVoluntaryReturnReason, lastReturnDay, quoteReturnRefund, roundMoney, swissDay } from "./returnFees";
+import { RETURN_FEE_POLICY, daysSinceDelivery, isEuCountry, isVoluntaryReturnReason, lastReturnDay, quoteReturnRefund, roundMoney, splitStoreCredit, swissDay } from "./returnFees";
 
 const quote = (over: Partial<Parameters<typeof quoteReturnRefund>[0]> = {}) =>
   quoteReturnRefund({ items: [{ unitPrice: 150, quantity: 1 }], deliveredAt: "2026-12-01T10:00:00Z", requestedAt: "2026-12-05T10:00:00Z", countryCode: "CH", currency: "CHF", ...over });
@@ -106,5 +106,20 @@ describe("voluntary or our fault", () => {
   it("a change of mind or a size is voluntary; a defect or a wrong article is not", () => {
     for (const code of ["SIZE_CHANGE", "CHANGE_OF_MIND", "WRONG_SIZE", "OTHER", "size-too-small", null]) expect(isVoluntaryReturnReason(code), String(code)).toBe(true);
     for (const code of ["DEFECTIVE_ITEM", "WRONG_ITEM_RECEIVED", "NON_CONFORMITY", "DAMAGED", "WRONG_ITEM", "defective", "not-as-described"]) expect(isVoluntaryReturnReason(code), code).toBe(false);
+  });
+});
+
+describe("store credit, as Shopify takes it", () => {
+  it("the return refunds what was paid, the bonus is credited apart", () => {
+    expect(splitStoreCredit(157.5, 150)).toEqual({ refund: 150, bonus: 7.5 });
+    // 149.90 + 5 % = 157.395, rounded to 157.40: the bonus is what is left above the paid price.
+    const q = quote({ items: [{ unitPrice: 149.9, quantity: 1 }] });
+    expect(splitStoreCredit(q.storeCredit.amount, q.gross)).toEqual({ refund: 149.9, bonus: 7.5 });
+  });
+  it("Théo's cap shrinks the bonus first, then the refund; nothing is ever negative", () => {
+    expect(splitStoreCredit(155, 150)).toEqual({ refund: 150, bonus: 5 });
+    expect(splitStoreCredit(100, 150)).toEqual({ refund: 100, bonus: 0 });
+    expect(splitStoreCredit(150, 150)).toEqual({ refund: 150, bonus: 0 });
+    expect(splitStoreCredit(0, 150)).toEqual({ refund: 0, bonus: 0 });
   });
 });
