@@ -40,9 +40,13 @@ const UNITS_SQL = `
      WHERE a."partnerId" = u."ownerPartnerId" AND a."status" = 'ACTIVE' ORDER BY a."version" DESC LIMIT 1
   ) ag ON true
   WHERE u."presence" = 'PRESENT'
+    AND (u."ownerKind" <> 'PARTNER' OR p."active" = true)
   ORDER BY u."id"`;
 
-/** Every pair on site, with what decides whether it may be offered. */
+/**
+ * Every pair on site, with what decides whether it may be offered. A depositor pair whose partner is inactive (or whose
+ * partner row is missing) is left out: it is never offered, and its barcode falls back to zero at the next pass.
+ */
 export async function loadWarehouseUnits(q: Query): Promise<MirrorUnit[]> {
   const rows = await q<any>(UNITS_SQL);
   return rows.map((r) => ({

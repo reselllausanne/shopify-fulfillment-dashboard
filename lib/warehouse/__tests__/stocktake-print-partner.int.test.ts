@@ -496,6 +496,8 @@ d("allocation seam for the sales lot — internal only", () => {
     const r = await receiveOne(w, batch.id, item.id);
     await expectCode(allocateUnit(w.db, { opKey: op("al"), unitId: r.unit.id, channel: "TEST", orderRef: "O-1" }, admin), "UNIT_STATE_CONFLICT");
     await units.setUnitQcState(w.db, { opKey: op("qc"), unitId: r.unit.id, qcState: "PASSED" }, w.ctx);
+    // A depositor pair needs a price entered before its sale can be authorized.
+    await pricing.setUnitPrice(w.db, { opKey: op("px"), unitId: r.unit.id, publicPrice: "150" }, admin);
     await units.setUnitSaleState(w.db, { opKey: op("sale"), unitId: r.unit.id, saleState: "SALE_AUTHORIZED" }, admin);
     const a = await allocateUnit(w.db, { opKey: op("al"), unitId: r.unit.id, channel: "TEST", orderRef: "O-1" }, admin);
     await expectCode(allocateUnit(w.db, { opKey: op("al"), unitId: r.unit.id, channel: "TEST", orderRef: "O-2" }, admin), "ALREADY_ALLOCATED");

@@ -1,46 +1,33 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import { createPartnerToken, partnerAuthCookieName } from "@/app/lib/partnerAuth";
+import {
+  accessCodeMatches,
+  clearQuickLoginFailures,
+  clientIp,
+  normalizeKey,
+  pickCanonicalPartner,
+  quickLoginRetryAfter,
+  recordQuickLoginFailure,
+  resolveAccessCode,
+  throttleKey,
+} from "@/app/lib/partnerQuickLogin";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-function normalizeKey(value: string) {
-  return value.toUpperCase().replace(/[^A-Z0-9]/g, "_");
-}
+/** One message for every refusal (no code configured, wrong code, unknown or disabled partner): nothing to enumerate. */
+const INVALID = { ok: false, error: "Invalid credentials" } as const;
 
-function resolveAccessCode(partnerKey: string) {
-  const normalized = normalizeKey(partnerKey);
-  const perPartner = process.env[`PARTNER_ACCESS_${normalized}`]?.trim();
-  const global = process.env.PARTNER_ACCESS_CODE?.trim();
-  const name = process.env[`PARTNER_NAME_${normalized}`]?.trim();
-  return {
-    expected: perPartner || global || null,
-    name: name || null,
-    source: perPartner ? "partner" : global ? "global" : "none",
-  };
-}
-
-function isAllowed(accessCode: string | null | undefined, partnerKey: string) {
-  const resolved = resolveAccessCode(partnerKey);
-  if (resolved.expected) {
-    const got = accessCode != null ? String(accessCode).trim() : "";
-    return got === resolved.expected;
-  }
-  // No per-partner or global access code configured: allow partner key only ("no extra code").
-  // Set PARTNER_ACCESS_CODE or PARTNER_ACCESS_<KEY> when you want to require a secret again.
-  return true;
-}
-
+/**
+ * Quick sign-in: partner key + access code. The code is mandatory (see lib/partnerQuickLogin): without a
+ * configured code the partner cannot sign in here. This route never creates, renames or re-enables a partner.
+ */
 export async function POST(request: Request) {
   try {
     const body = await request.json().catch(() => ({}));
     const partnerKey = String(body?.partnerKey ?? "").trim();
-    const partnerName = String(body?.partnerName ?? "").trim() || null;
-    const accessCode =
-      body?.accessCode != null && String(body.accessCode).trim() !== ""
-        ? String(body.accessCode).trim()
-        : null;
+    const accessCode = body?.accessCode != null ? String(body.accessCode).trim() : "";
 
     if (!partnerKey) {
       return NextResponse.json({ ok: false, error: "partnerKey is required" }, { status: 400 });
@@ -49,9 +36,26 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: false, error: "partnerKey format is invalid" }, { status: 400 });
     }
 
-    const resolved = resolveAccessCode(partnerKey);
-    if (!isAllowed(accessCode, partnerKey)) {
-      return NextResponse.json({ ok: false, error: "Access code is invalid" }, { status: 403 });
+    const limitKey = throttleKey(clientIp(request.headers), partnerKey);
+    const retryAfter = quickLoginRetryAfter(limitKey);
+    if (retryAfter > 0) {
+      return NextResponse.json(
+        { ok: false, error: "Too many attempts. Try again later." },
+        { status: 429, headers: { "Retry-After": String(retryAfter) } }
+      );
+    }
+
+    const expected = resolveAccessCode(partnerKey);
+    if (!expected) {
+      console.warn("[PARTNER][QUICK] refused: no access code configured", {
+        accessEnvKey: `PARTNER_ACCESS_${normalizeKey(partnerKey)}`,
+      });
+      recordQuickLoginFailure(limitKey);
+      return NextResponse.json(INVALID, { status: 401 });
+    }
+    if (!accessCode || !accessCodeMatches(expected, accessCode)) {
+      recordQuickLoginFailure(limitKey);
+      return NextResponse.json(INVALID, { status: 401 });
     }
 
     const prismaAny = prisma as any;
@@ -66,57 +70,18 @@ export async function POST(request: Request) {
       );
     }
 
-    const allowQuickUpsert =
-      resolved.expected != null || process.env.PARTNER_QUICK_UPSERT?.trim() === "1";
-
-    let partner: { id: string; key: string };
-    if (allowQuickUpsert) {
-      partner = await prismaAny.partner.upsert({
-        where: { key: partnerKey },
-        create: {
-          key: partnerKey,
-          name: partnerName ?? resolved.name ?? partnerKey,
-          active: true,
-        },
-        update: {
-          name: partnerName ?? resolved.name ?? undefined,
-          active: true,
-        },
-      });
-    } else {
-      const accessEnvKey = `PARTNER_ACCESS_${normalizeKey(partnerKey)}`;
-      console.warn("[PARTNER][QUICK] auto-create disabled", {
-        partnerKey,
-        accessEnvKey,
-        hasAccessVar: Boolean(process.env[accessEnvKey]?.trim()),
-        hasGlobalAccessCode: Boolean(process.env.PARTNER_ACCESS_CODE?.trim()),
-      });
-      const existing = await prismaAny.partner.findUnique({
-        where: { key: partnerKey },
-      });
-      if (!existing?.active) {
-        return NextResponse.json(
-          {
-            ok: false,
-            error:
-              "This partner key is not in the database yet, and the app still does not see " +
-              accessEnvKey +
-              " (or PARTNER_ACCESS_CODE) in its environment — so it cannot create the partner automatically. On the server: (1) add those lines to the `.env` next to `docker-compose.yml`, (2) run `docker compose up -d --force-recreate web`. Verify inside the container: `docker compose exec web node -e \"console.log(process.env['" +
-              accessEnvKey +
-              "']||'(missing)')\"`. Or use email login if an account exists.",
-          },
-          { status: 403 }
-        );
-      }
-      partner = existing;
-      if (partnerName ?? resolved.name) {
-        await prismaAny.partner.update({
-          where: { id: existing.id },
-          data: { name: partnerName ?? resolved.name ?? undefined },
-        });
-      }
+    // Case-insensitive match, ONE canonical row (the upper-case key wins). Read-only: no create, no update.
+    const rows: { id: string; key: string; active: boolean }[] = await prismaAny.partner.findMany({
+      where: { key: { equals: partnerKey, mode: "insensitive" } },
+      select: { id: true, key: true, active: true },
+    });
+    const partner = pickCanonicalPartner(rows);
+    if (!partner || !partner.active) {
+      recordQuickLoginFailure(limitKey);
+      return NextResponse.json(INVALID, { status: 401 });
     }
 
+    clearQuickLoginFailures(limitKey);
     const token = await createPartnerToken({
       partnerId: partner.id,
       partnerKey: partner.key,
@@ -153,7 +118,6 @@ export async function POST(request: Request) {
         { status: 500 }
       );
     }
-    const message = error instanceof Error ? error.message : "Unknown error";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    return NextResponse.json({ ok: false, error: "Sign-in failed" }, { status: 500 });
   }
 }

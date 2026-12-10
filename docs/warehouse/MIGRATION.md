@@ -39,7 +39,7 @@ Risque de blocage : si une transaction longue tient un verrou sur `Partner` au m
 5. **Fenêtre** : hors import partenaire et, comme pour tout déploiement, hors génération du flux Galaxus (le déploiement recrée les workers).
 6. **Variables** : `WAREHOUSE_MODULE_ENABLED` reste absent au premier déploiement. La migration et le code arrivent ; rien ne s'affiche.
 7. **Journal d'émission** : choisir et monter la cible hors disque primaire (`WAREHOUSE_LABEL_JOURNAL_DIR`) avant d'imprimer en série ; voir `RECETTE.md` §5.
-8. **Accès partenaire** : définir `PARTNER_ACCESS_<KEY>` pour chaque partenaire du pilote (constat R2 de `AUDIT.md`).
+8. **Accès partenaire** : définir `PARTNER_ACCESS_<KEY>` pour chaque partenaire du pilote : sans lui, la connexion rapide est refusée (constat R2 de `AUDIT.md`).
 
 ## Activation progressive
 

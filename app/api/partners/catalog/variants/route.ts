@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
 import { getPartnerSession } from "@/app/lib/partnerAuth";
+import { isNerPartnerKey } from "@/app/lib/alternativeProducts";
 import { normalizeSize, normalizeSku, validateGtin } from "@/app/lib/normalize";
 import { GALAXUS_FEED_SUPPLIER_BLOCKLIST } from "@/galaxus/config";
 import { requestFeedPush } from "@/galaxus/ops/feedPipeline";
@@ -84,7 +85,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const isNer = session.partnerKey?.toLowerCase() === "ner";
+  const isNer = isNerPartnerKey(session.partnerKey);
   const { searchParams } = new URL(req.url);
   const limit = Math.min(Math.max(Number(searchParams.get("limit") ?? "200"), 1), 500);
   const offset = Math.max(Number(searchParams.get("offset") ?? "0"), 0);
@@ -257,7 +258,7 @@ export async function POST(req: NextRequest) {
     if (!session) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
-    const isNer = session.partnerKey?.toLowerCase() === "ner";
+    const isNer = isNerPartnerKey(session.partnerKey);
 
     const body = (await req.json().catch(() => ({}))) as { updates?: UpdatePayload[] };
     const updates = Array.isArray(body.updates) ? body.updates : [];

@@ -5,6 +5,7 @@ import { resolveProductFamily } from "./productFamily";
 import { resolveBoxProfileForUnitTx, suggestBoxProfile } from "./boxRules";
 import { UNIT_LABEL_FORMAT_V1, buildUnitLabelCode, classifyScan, isUuidV4, stripScannerTransport, swapYZ, toCsv, unitShortRef } from "./codes";
 import type { WarehouseConn, WarehouseDb, WarehouseTx } from "./db";
+import { DEPOSIT_NO_PRICE } from "./depositSale";
 import { WarehouseError, conflict, invalid, notFound } from "./errors";
 import { openExceptionTx } from "./exceptions";
 import { listItemGtins, resolveGtin, type GtinResolution } from "./items";
@@ -1034,7 +1035,8 @@ export async function setUnitQcState(
 /**
  * Sale authorization. Storage-only is the default; authorizing requires a passed control, a
  * confirmed (non provisional) variant, a known owner and — for a deposit — an active agreement
- * that allows sale. Lot 1 publishes nothing: this is an internal state only.
+ * that allows sale and a price entered (> 0, depositSale.ts). Lot 1 publishes nothing: this is an
+ * internal state only.
  */
 export async function setUnitSaleState(
   db: WarehouseDb,
@@ -1058,6 +1060,12 @@ export async function setUnitSaleState(
           SELECT "id" FROM "WarehouseDepositAgreement"
           WHERE "partnerId" = ${unit.ownerPartnerId} AND "status" = 'ACTIVE' AND "saleAllowed" = true LIMIT 1`);
         if (!agreement[0]) blockers.push("pas d'accord de dépôt actif autorisant la vente");
+        // A price must be in force (> 0, set by the partner or staff): nothing is judged about its amount. Keep in step with
+        // shipping.withDepositSaleFacts.
+        const price = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+          SELECT "id" FROM "WarehouseUnitPrice"
+          WHERE "unitId" = ${unit.id} AND "itemId" = ${unit.itemId} AND "status" = 'VALIDATED' AND "publicPrice" > 0 LIMIT 1`);
+        if (!price[0]) blockers.push(DEPOSIT_NO_PRICE);
       }
       if (blockers.length) {
         throw conflict("UNIT_STATE_CONFLICT", `Vente non autorisable : ${blockers.join(", ")}.`, { blockers });

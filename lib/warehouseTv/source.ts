@@ -4,8 +4,8 @@ import { LEFT_STATES, OPEN_STATES } from "@/lib/orderbook/types";
 import { DEFAULT_SAV_POLICY } from "@/lib/sav/rules";
 import { isWarehouseModuleEnabled } from "@/lib/warehouse/config";
 import { getWarehouseDb } from "@/lib/warehouse/db";
-import { listActiveAllocations, listSaleCandidates, type SaleAllocationView, type SaleCandidate } from "@/lib/warehouse/sales";
-import { buildShippingRows } from "@/lib/warehouse/shipping";
+import { listActiveAllocations, listSaleCandidates, type SaleAllocationView } from "@/lib/warehouse/sales";
+import { buildShippingRows, withDepositSaleFacts, type ShippingCandidate } from "@/lib/warehouse/shipping";
 import { buildTvBoard, type TvBoard, type TvGroup, type TvRow, type TvShipped } from "@/lib/warehouse/tvBoard";
 import { linesFromUnits } from "@/lib/warehouseShipping/source";
 
@@ -52,13 +52,14 @@ export async function readTvBoard(now: Date = new Date()): Promise<TvAnswer | nu
   const lines = linesFromUnits(units);
 
   // The labelled stock: which unit has a pair on a shelf. Without the module the book alone still answers.
-  let candidates: SaleCandidate[] = [];
+  let candidates: ShippingCandidate[] = [];
   let allocations: SaleAllocationView[] = [];
   if (isWarehouseModuleEnabled()) {
     try {
       const gtins = [...new Set(lines.map((l) => l.gtin).filter((g): g is string => Boolean(g)))];
       const db = await getWarehouseDb();
-      [candidates, allocations] = await Promise.all([listSaleCandidates(db, gtins, { allowStorageOnly: true }), listActiveAllocations(db)]);
+      const [found, active] = await Promise.all([listSaleCandidates(db, gtins, { allowStorageOnly: true }), listActiveAllocations(db)]);
+      [candidates, allocations] = [await withDepositSaleFacts(db, found), active];
     } catch {
       warnings.push("Stock étiqueté illisible.");
     }
