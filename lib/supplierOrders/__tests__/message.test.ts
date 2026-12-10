@@ -15,21 +15,21 @@ describe("the WhatsApp message", () => {
     });
     expect(text).toBe(
       [
-        "Bonjour,",
+        "Hello,",
         "",
-        "Voici notre commande CF-20261210-01 :",
+        "Here is our order CF-20261210-01:",
         "",
         "1. Air Jordan 4 Retro Military Black",
-        "   - Taille EU 44.5 : 1 paire",
+        "   - Size EU 44.5: 1 pair",
         "",
-        "2. Nike Dunk Low Retro White Black (réf. DD1391-100)",
-        "   - Taille 42 : 2 paires",
-        "   - Taille 42.5 : 3 paires",
-        "   - Taille 43 : 1 paire",
+        "2. Nike Dunk Low Retro White Black (ref. DD1391-100)",
+        "   - Size 42: 2 pairs",
+        "   - Size 42.5: 3 pairs",
+        "   - Size 43: 1 pair",
         "",
-        "Total : 7 paires.",
+        "Total: 7 pairs.",
         "",
-        "Merci de nous confirmer la disponibilité, le prix et le délai d'envoi.",
+        "Please confirm availability, price and shipping time. Thank you.",
       ].join("\n")
     );
   });
@@ -44,10 +44,10 @@ describe("the WhatsApp message", () => {
         { productName: "   ", sizeLabel: "41", quantity: 1 },
       ],
     });
-    expect(text).toContain("1. Yeezy Slide Onyx\n   - Taille non précisée : 2 paires\n");
-    expect(text).not.toContain("Taille 40");
+    expect(text).toContain("1. Yeezy Slide Onyx\n   - Size not specified: 2 pairs\n");
+    expect(text).not.toContain("Size 40");
     expect(text).not.toContain("Samba");
-    expect(text).toContain("Total : 2 paires.");
+    expect(text).toContain("Total: 2 pairs.");
   });
 
   it("keeps the same model with two references apart", () => {
@@ -67,8 +67,8 @@ describe("the WhatsApp message", () => {
 
   it("writes one pair in the singular", () => {
     const text = buildWhatsAppMessage({ reference: "CF-1", lines: [{ productName: "Samba OG", sizeLabel: "41", quantity: 1 }] });
-    expect(text).toContain("   - Taille 41 : 1 paire\n");
-    expect(text).toContain("Total : 1 paire.");
+    expect(text).toContain("   - Size 41: 1 pair\n");
+    expect(text).toContain("Total: 1 pair.");
   });
 });
 
@@ -90,7 +90,7 @@ describe("the wa.me link", () => {
   });
 
   it("opens the supplier's chat with the message written, or lets WhatsApp ask whom to send it to", () => {
-    const text = "Bonjour,\n\nVoici notre commande CF-1 :\n1. Dunk & Co — 42";
+    const text = "Hello,\n\nHere is our order CF-1:\n1. Dunk & Co — 42";
     const direct = whatsappLink("+86 138 0013 8000", text);
     expect(direct.direct).toBe(true);
     expect(direct.url).toBe(`https://wa.me/8613800138000?text=${encodeURIComponent(text)}`);

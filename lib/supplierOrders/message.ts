@@ -17,7 +17,7 @@ export type MessageSize = { sizeLabel: string | null; quantity: number };
 export type MessageGroup = { productName: string; sku: string | null; quantity: number; sizes: MessageSize[] };
 
 const squash = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim();
-const pairs = (n: number) => `${n} ${n > 1 ? "paires" : "paire"}`;
+const pairs = (n: number) => `${n} ${n === 1 ? "pair" : "pairs"}`;
 
 const APPAREL = ["XXS", "XS", "S", "M", "L", "XL", "XXL", "XXXL"];
 
@@ -65,19 +65,19 @@ export function groupForMessage(lines: MessageLine[]): MessageGroup[] {
 }
 
 /**
- * Ready to paste, in French: the order reference, then each model with its sizes and quantities, the total, and
+ * Ready to paste, in English (the supplier is abroad; the admin screens stay in French): the order reference, then each model with its sizes and quantities, the total, and
  * the question the supplier answers (availability, price, delay).
  */
 export function buildWhatsAppMessage(input: { reference: string; lines: MessageLine[] }): string {
   const groups = groupForMessage(input.lines);
   const total = groups.reduce((n, g) => n + g.quantity, 0);
-  const out: string[] = ["Bonjour,", "", `Voici notre commande ${squash(input.reference)} :`, ""];
+  const out: string[] = ["Hello,", "", `Here is our order ${squash(input.reference)}:`, ""];
   groups.forEach((g, i) => {
-    out.push(`${i + 1}. ${g.productName}${g.sku ? ` (réf. ${g.sku})` : ""}`);
-    for (const s of g.sizes) out.push(`   - ${s.sizeLabel ? `Taille ${s.sizeLabel}` : "Taille non précisée"} : ${pairs(s.quantity)}`);
+    out.push(`${i + 1}. ${g.productName}${g.sku ? ` (ref. ${g.sku})` : ""}`);
+    for (const s of g.sizes) out.push(`   - ${s.sizeLabel ? `Size ${s.sizeLabel}` : "Size not specified"}: ${pairs(s.quantity)}`);
     out.push("");
   });
-  out.push(`Total : ${pairs(total)}.`, "", "Merci de nous confirmer la disponibilité, le prix et le délai d'envoi.");
+  out.push(`Total: ${pairs(total)}.`, "", "Please confirm availability, price and shipping time. Thank you.");
   return out.join("\n");
 }
 
