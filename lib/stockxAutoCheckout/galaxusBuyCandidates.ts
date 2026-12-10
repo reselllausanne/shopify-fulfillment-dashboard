@@ -5,6 +5,10 @@ import {
   isGalaxusStxSupplierLine,
 } from "@/galaxus/warehouse/lineInventorySource";
 import { chooseGalaxusDesiredLane } from "@/lib/stockxAutoCheckout/galaxusLanePolicy";
+import {
+  desiredLaneForExpressShelfOrder,
+  findExpressShelfLock,
+} from "@/galaxus/stx/expressShelfLock";
 import { isNeverBuyStockx, NEVER_BUY_STOCKX_REASON } from "@/lib/stockxAutoCheckout/neverBuyStockx";
 import type { StockxDesiredLane } from "@/lib/stockxAutoCheckout/types";
 import { loadOwnedStockIndex, ownedStockBlocks } from "@/lib/stockxBuyer/ownedStock";
@@ -307,8 +311,15 @@ export async function resolveGalaxusStxBuyCandidate(input: {
 
   const expressBuyChf = decToNum(sv?.expressBuyPrice);
   const standardBuyChf = decToNum(sv?.standardBuyPrice) ?? decToNum(sv?.price);
-  const desiredLaneHint =
-    chooseGalaxusDesiredLane(expressBuyChf, standardBuyChf) ?? "EXPRESS";
+  let desiredLaneHint = chooseGalaxusDesiredLane(expressBuyChf, standardBuyChf) ?? "EXPRESS";
+  if (findExpressShelfLock({ gtin, providerKey: line.providerKey ?? sv?.providerKey })) {
+    const orderRow = await prisma.galaxusOrder.findUnique({
+      where: { id: order.id },
+      select: { deliveryType: true },
+    });
+    const forced = desiredLaneForExpressShelfOrder(orderRow?.deliveryType);
+    if (forced) desiredLaneHint = forced;
+  }
 
   return {
     ok: true,
