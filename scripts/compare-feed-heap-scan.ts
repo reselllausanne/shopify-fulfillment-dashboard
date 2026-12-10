@@ -8,6 +8,8 @@
  *   NODE_OPTIONS=--max-old-space-size=6144 npx tsx scripts/compare-feed-heap-scan.ts all <outDir>
  *   … run <outDir> --mode=heap|legacy --feed=stock|offer     one export, one process
  *   … compare <outDir>                                       compare the CSVs already in <outDir>
+ *   … sample <outDir> [--prefixes=0a1,3c7,…]                 heap scan vs id-DESC query, object by object,
+ *                                                            for the mappings whose id starts with a prefix
  *
  * Read-only by construction:
  * - DATABASE_URL is replaced by DIRECT_URL in this process, so no client talks to the
@@ -45,6 +47,8 @@ type RunResult = {
   wallMs: number;
   peakRssMb: number;
   maxRssMb: number;
+  /** Peak V8 heap in use (sampled): what --max-old-space-size has to cover. */
+  peakHeapUsedMb: number;
   rows: number;
   bytes: number;
   blockedOperations: string[];
@@ -163,8 +167,11 @@ async function runOne(outDir: string, mode: Mode, feed: Feed): Promise<void> {
 
   const startedAt = new Date();
   let peakRss = process.memoryUsage().rss;
+  let peakHeapUsed = process.memoryUsage().heapUsed;
   const sampler = setInterval(() => {
-    peakRss = Math.max(peakRss, process.memoryUsage().rss);
+    const usage = process.memoryUsage();
+    peakRss = Math.max(peakRss, usage.rss);
+    peakHeapUsed = Math.max(peakHeapUsed, usage.heapUsed);
   }, 250);
   const result: RunResult = {
     mode,
@@ -175,6 +182,7 @@ async function runOne(outDir: string, mode: Mode, feed: Feed): Promise<void> {
     wallMs: 0,
     peakRssMb: 0,
     maxRssMb: 0,
+    peakHeapUsedMb: 0,
     rows: 0,
     bytes: 0,
     blockedOperations: blocked,
@@ -203,6 +211,7 @@ async function runOne(outDir: string, mode: Mode, feed: Feed): Promise<void> {
     result.wallMs = finishedAt.getTime() - startedAt.getTime();
     result.peakRssMb = Math.round(Math.max(peakRss, process.memoryUsage().rss) / 1024 / 1024);
     result.maxRssMb = Math.round(process.resourceUsage().maxRSS / 1024);
+    result.peakHeapUsedMb = Math.round(Math.max(peakHeapUsed, process.memoryUsage().heapUsed) / 1024 / 1024);
     writeFileSync(resultPath(outDir, mode, feed), JSON.stringify(result, null, 2));
     await client.$disconnect().catch(() => undefined);
   }
@@ -454,7 +463,7 @@ async function compareAll(outDir: string): Promise<void> {
           continue;
         }
         console.log(
-          `  ${feed}/${mode}: ok=${run.ok} rows=${run.rows} wall=${Math.round(run.wallMs / 1000)}s peakRss=${run.peakRssMb}MB maxRss=${run.maxRssMb}MB started=${run.startedAt}` +
+          `  ${feed}/${mode}: ok=${run.ok} rows=${run.rows} wall=${Math.round(run.wallMs / 1000)}s peakRss=${run.peakRssMb}MB maxRss=${run.maxRssMb}MB peakHeapUsed=${run.peakHeapUsedMb ?? "?"}MB started=${run.startedAt}` +
             (run.blockedOperations.length > 0 ? ` BLOCKED WRITES=${run.blockedOperations.length}` : "") +
             (run.error ? ` error=${run.error}` : "")
         );
@@ -473,6 +482,185 @@ async function compareAll(outDir: string): Promise<void> {
   }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Sample check: what the heap scan hands to the election vs what the id-DESC query hands to it
+// ---------------------------------------------------------------------------------------------
+
+/** Value + type, so `50` (number) and `50` (Decimal) do not look equal. */
+function canonical(value: unknown, decimal: { isDecimal: (v: unknown) => boolean }): unknown {
+  if (value === undefined) return { $undefined: true };
+  if (value === null) return null;
+  if (value instanceof Date) return { $date: value.toISOString() };
+  if (decimal.isDecimal(value)) return { $decimal: String(value) };
+  if (Array.isArray(value)) return value.map((item) => canonical(item, decimal));
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as object).sort()) {
+      out[key] = canonical((value as Record<string, unknown>)[key], decimal);
+    }
+    return out;
+  }
+  return value;
+}
+
+function diffPaths(a: unknown, b: unknown, path: string, out: string[]): void {
+  const isObject = (v: unknown) => v !== null && typeof v === "object" && !Array.isArray(v);
+  if (isObject(a) && isObject(b)) {
+    const keys = new Set([...Object.keys(a as object), ...Object.keys(b as object)]);
+    for (const key of keys) {
+      diffPaths((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key], path ? `${path}.${key}` : key, out);
+    }
+    return;
+  }
+  const left = JSON.stringify(a);
+  const right = JSON.stringify(b);
+  if (left !== right) out.push(`${path}: heap=${left} legacy=${right}`);
+}
+
+function nextHexPrefix(prefix: string): string | null {
+  const next = (parseInt(prefix, 16) + 1).toString(16);
+  return next.length > prefix.length ? null : next.padStart(prefix.length, "0");
+}
+
+async function sampleCompare(outDir: string): Promise<void> {
+  const blocked: string[] = [];
+  const client = installReadOnlyPrisma(blocked);
+  try {
+    const { Prisma } = await import("@prisma/client");
+    const appPrisma = await import("../app/lib/prisma");
+    const { buildFeedMappingsWhere, buildFeedMappingsWhereSql } = await import("../galaxus/exports/trmExport");
+    const { scanFeedMappingsInHeapOrder } = await import("../galaxus/exports/feedHeapScan");
+    const { attachHasImageSignalToMappings, FEED_VARIANT_SELECT_GATE_NO_IMAGES } = await import(
+      "../galaxus/exports/variantImagePresence"
+    );
+    const prefixes = (argValue("prefixes") ?? "0a1,3c7,5e2,81f,a40,c9b,e63,f08")
+      .split(",")
+      .map((p) => p.trim().toLowerCase())
+      .filter((p) => /^[0-9a-f]{1,8}$/.test(p));
+    const inSample = (id: string) => prefixes.some((prefix) => id.startsWith(prefix));
+    // The offer select: a superset of the stock one.
+    const kickdbVariantSelect = {
+      sizeEu: true,
+      sizeUs: true,
+      product: { select: { urlKey: true, name: true, brand: true, retailPrice: true } },
+    };
+
+    const scanStartedAt = new Date();
+    const heapById = new Map<string, unknown>();
+    const stats = await scanFeedMappingsInHeapOrder({
+      mappingsWhereSql: buildFeedMappingsWhereSql(null, true),
+      kickdbVariantSelect,
+      logTag: "[compare-feed-heap-scan][sample]",
+      onPage: async (mappings) => {
+        const sampled = mappings.filter((mapping) => inSample(String(mapping.id)));
+        if (sampled.length === 0) return;
+        await attachHasImageSignalToMappings(sampled);
+        for (const mapping of sampled) heapById.set(String(mapping.id), canonical(mapping, Prisma.Decimal));
+      },
+    });
+
+    const where = buildFeedMappingsWhere(null, true);
+    const prismaAny = appPrisma.prisma as any;
+    const legacyById = new Map<string, unknown>();
+    for (const prefix of prefixes) {
+      const upper = nextHexPrefix(prefix);
+      // Exactly the stock/offer route query, narrowed to one id range.
+      const rows: any[] = await prismaAny.variantMapping.findMany({
+        where: { AND: [where, { id: { gte: prefix, ...(upper ? { lt: upper } : {}) } }] },
+        select: {
+          id: true,
+          gtin: true,
+          updatedAt: true,
+          supplierVariantId: true,
+          supplierVariant: { select: FEED_VARIANT_SELECT_GATE_NO_IMAGES },
+          kickdbVariant: { select: kickdbVariantSelect },
+        },
+        orderBy: [{ id: "desc" }],
+      });
+      await attachHasImageSignalToMappings(rows);
+      for (const mapping of rows) {
+        if (inSample(String(mapping.id))) legacyById.set(String(mapping.id), canonical(mapping, Prisma.Decimal));
+      }
+    }
+    const eligibleCount: number = await prismaAny.variantMapping.count({
+      where: { AND: [where, { supplierVariantId: { not: null } }] },
+    });
+
+    const onlyHeap: string[] = [];
+    const onlyLegacy: string[] = [];
+    const differing = new Map<string, string[]>();
+    for (const [id, heapValue] of heapById) {
+      const legacyValue = legacyById.get(id);
+      if (legacyValue === undefined) {
+        onlyHeap.push(id);
+        continue;
+      }
+      const paths: string[] = [];
+      diffPaths(heapValue, legacyValue, "", paths);
+      if (paths.length > 0) differing.set(id, paths);
+    }
+    for (const id of legacyById.keys()) if (!heapById.has(id)) onlyLegacy.push(id);
+
+    // Drift: the mapping or its variant was written after the heap scan took its snapshot.
+    const suspect = [...onlyHeap, ...onlyLegacy, ...differing.keys()];
+    const touchedAt = new Map<string, Date>();
+    for (let i = 0; i < suspect.length; i += 5000) {
+      const rows: Array<{ id: string; updatedAt: Date | null }> = await prismaAny.$queryRawUnsafe(
+        `SELECT vm.id AS "id", GREATEST(vm."updatedAt", sv."updatedAt") AS "updatedAt"
+         FROM "VariantMapping" vm
+         LEFT JOIN "SupplierVariant" sv ON sv."supplierVariantId" = vm."supplierVariantId"
+         WHERE vm.id = ANY($1::text[])`,
+        suspect.slice(i, i + 5000)
+      );
+      for (const row of rows) if (row.updatedAt) touchedAt.set(String(row.id), new Date(row.updatedAt));
+    }
+    const isDrift = (id: string) => {
+      const at = touchedAt.get(id);
+      return at === undefined || at.getTime() >= scanStartedAt.getTime();
+    };
+
+    const fieldCounts = new Map<string, number>();
+    for (const paths of differing.values()) {
+      for (const path of paths) {
+        const field = path.slice(0, path.indexOf(":"));
+        fieldCounts.set(field, (fieldCounts.get(field) ?? 0) + 1);
+      }
+    }
+    const classify = (ids: string[]) => ({
+      total: ids.length,
+      drift: ids.filter(isDrift).length,
+      unexplained: ids.filter((id) => !isDrift(id)),
+    });
+    const summary = {
+      prefixes,
+      scanStartedAt: scanStartedAt.toISOString(),
+      heapScan: stats,
+      eligibleMappingsCountedByPrismaFilter: eligibleCount,
+      eligibleMappingsPreloadedBySqlFilter: stats.mappingsPreloaded,
+      sampledHeap: heapById.size,
+      sampledLegacy: legacyById.size,
+      onlyHeap: classify(onlyHeap),
+      onlyLegacy: classify(onlyLegacy),
+      differing: classify([...differing.keys()]),
+      differingFields: Object.fromEntries(fieldCounts),
+      blockedOperations: blocked,
+    };
+    console.log("== sample check (heap scan objects vs id-DESC query objects)");
+    console.log(JSON.stringify({ ...summary, onlyHeap: { ...summary.onlyHeap, unexplained: summary.onlyHeap.unexplained.length }, onlyLegacy: { ...summary.onlyLegacy, unexplained: summary.onlyLegacy.unexplained.length }, differing: { ...summary.differing, unexplained: summary.differing.unexplained.length } }, null, 2));
+    for (const id of summary.differing.unexplained.slice(0, 20)) {
+      console.log(`  UNEXPLAINED ${id} | ${(differing.get(id) ?? []).join("; ").slice(0, 600)}`);
+    }
+    for (const id of [...differing.keys()].filter(isDrift).slice(0, 5)) {
+      console.log(`  drift ${id} | ${(differing.get(id) ?? []).join("; ").slice(0, 300)}`);
+    }
+    for (const id of summary.onlyHeap.unexplained.slice(0, 20)) console.log(`  UNEXPLAINED only in heap scan: ${id}`);
+    for (const id of summary.onlyLegacy.unexplained.slice(0, 20)) console.log(`  UNEXPLAINED only in id-DESC query: ${id}`);
+    writeFileSync(join(outDir, "sample-comparison.json"), JSON.stringify(summary, null, 2));
+  } finally {
+    await client.$disconnect().catch(() => undefined);
+  }
+}
+
 function argValue(name: string): string | null {
   const prefix = `--${name}=`;
   const raw = process.argv.find((arg) => arg.startsWith(prefix));
@@ -481,8 +669,8 @@ function argValue(name: string): string | null {
 
 async function main(): Promise<void> {
   const [command, outDir] = process.argv.slice(2);
-  if (!command || !outDir || !["all", "run", "compare"].includes(command)) {
-    console.error("usage: compare-feed-heap-scan.ts all|run|compare <outDir> [--mode=heap|legacy --feed=stock|offer]");
+  if (!command || !outDir || !["all", "run", "compare", "sample"].includes(command)) {
+    console.error("usage: compare-feed-heap-scan.ts all|run|compare|sample <outDir> [--mode=heap|legacy --feed=stock|offer]");
     process.exit(2);
   }
   mkdirSync(outDir, { recursive: true });
@@ -496,6 +684,11 @@ async function main(): Promise<void> {
     }
     await runOne(outDir, mode, feed);
     return;
+  }
+
+  if (command === "sample") {
+    await sampleCompare(outDir);
+    process.exit(0);
   }
 
   if (command === "all") {

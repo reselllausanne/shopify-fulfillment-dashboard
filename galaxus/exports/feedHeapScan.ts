@@ -1,5 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prismaDirect } from "@/app/lib/prisma";
+import { pickGalaxusProductImageList } from "@/galaxus/exports/productImages";
+import { hasAbsoluteImageUrl } from "@/galaxus/exports/variantImagePresence";
 
 /**
  * Full-catalog scan for the Galaxus stock/offer exports, every table read in HEAP order.
@@ -79,14 +81,65 @@ type HeapVariantRow = {
   images: unknown;
 };
 
+export type StringInterner = <T>(field: string, value: T) => T;
+
 /**
- * Same keys as FEED_VARIANT_SELECT_GATE_NO_IMAGES. `images` is only attached when the row has
- * no image URL at all: attachHasImageSignalToMappings then evaluates presence in-process
- * (and deletes the JSON) instead of re-reading those rows from SupplierVariant.
+ * Sizes of one product repeat the same name, brand and image URLs, and every row of a page
+ * arrives as its own copy of those strings: the 2.6 M variant objects of a full export then
+ * hold hundreds of MB of duplicates. The interner hands back the first copy seen.
+ * A field whose values turn out to be mostly unique stops being interned (its table would
+ * only cost memory).
  */
-export function supplierVariantFromHeapRow(row: HeapVariantRow): Record<string, unknown> {
+export function createStringInterner(options?: { probeEvery?: number; minHitRate?: number }): StringInterner {
+  const probeEvery = Math.max(1, options?.probeEvery ?? 100_000);
+  const minHitRate = options?.minHitRate ?? 0.3;
+  const tables = new Map<string, { known: Map<string, string> | null; seen: number; hits: number }>();
+  return <T>(field: string, value: T): T => {
+    if (typeof value !== "string" || value.length === 0) return value;
+    let table = tables.get(field);
+    if (!table) {
+      table = { known: new Map(), seen: 0, hits: 0 };
+      tables.set(field, table);
+    }
+    if (!table.known) return value;
+    table.seen += 1;
+    const first = table.known.get(value);
+    if (first !== undefined) {
+      table.hits += 1;
+      return first as unknown as T;
+    }
+    table.known.set(value, value);
+    if (table.seen % probeEvery === 0 && table.hits / table.seen < minHitRate) table.known = null;
+    return value;
+  };
+}
+
+const INTERNED_VARIANT_FIELDS = [
+  "deliveryType",
+  "supplierProductName",
+  "supplierBrand",
+  "supplierProductType",
+  "sizeRaw",
+  "hostedImageUrl",
+  "sourceImageUrl",
+  "imageSyncStatus",
+] as const;
+
+/**
+ * Same keys as FEED_VARIANT_SELECT_GATE_NO_IMAGES, plus `hasImageSignal` when it can be decided
+ * from the row itself — the rule of attachHasImageSignalToMappings, applied while the row is
+ * in hand: an absolute image URL, else (rows without any URL, whose `images` came along)
+ * pickGalaxusProductImageList. `images` is never put on the object: attaching then deleting
+ * it would turn 1.5 M variant objects into V8 dictionary-mode objects (+~1 GB of heap).
+ * Rows left undecided (a non-absolute URL) go through the usual presence query.
+ */
+export function supplierVariantFromHeapRow(
+  row: HeapVariantRow,
+  options?: { supplierVariantId?: string; intern?: StringInterner }
+): Record<string, unknown> {
   const variant: Record<string, unknown> = {
-    supplierVariantId: row.supplierVariantId,
+    // The mapping already holds this string: share it instead of keeping a second copy.
+    supplierVariantId: options?.supplierVariantId ?? row.supplierVariantId,
     price: row.price,
     stock: row.stock,
     manualPrice: row.manualPrice,
@@ -105,7 +158,21 @@ export function supplierVariantFromHeapRow(row: HeapVariantRow): Record<string, 
     sourceImageUrl: row.sourceImageUrl,
     imageSyncStatus: row.imageSyncStatus,
   };
-  if (row.imagesLoaded === true) variant.images = row.images ?? null;
+  if (hasAbsoluteImageUrl(variant)) {
+    variant.hasImageSignal = true;
+  } else if (row.imagesLoaded === true) {
+    variant.hasImageSignal =
+      pickGalaxusProductImageList({
+        images: row.images,
+        sourceImageUrl: row.sourceImageUrl,
+        hostedImageUrl: row.hostedImageUrl,
+        imageSyncStatus: row.imageSyncStatus,
+      }).length > 0;
+  }
+  const intern = options?.intern;
+  if (intern) {
+    for (const field of INTERNED_VARIANT_FIELDS) variant[field] = intern(field, variant[field]);
+  }
   return variant;
 }
 
@@ -347,6 +414,7 @@ export async function scanFeedMappingsInHeapOrder(params: {
       });
 
       // 3. SupplierVariant in physical order, joined in memory.
+      const intern = createStringInterner();
       const ranges = heapScanBlockRanges(Number(sizes.variantBlocks ?? 0), params.chunkBlocks);
       for (const range of ranges) {
         const rows = await readHeapRange(tx, range);
@@ -359,7 +427,10 @@ export async function scanFeedMappingsInHeapOrder(params: {
           const mapping = id ? mappingBySupplierVariantId.get(id) : undefined;
           if (!mapping) continue;
           mappingBySupplierVariantId.delete(id);
-          mapping.supplierVariant = supplierVariantFromHeapRow(row);
+          mapping.supplierVariant = supplierVariantFromHeapRow(row, {
+            supplierVariantId: mapping.supplierVariantId,
+            intern,
+          });
           if (missingKickdbVariants.size > 0 && missingKickdbVariants.has(mapping.kickdbVariant)) {
             mapping.kickdbVariant = null;
           }

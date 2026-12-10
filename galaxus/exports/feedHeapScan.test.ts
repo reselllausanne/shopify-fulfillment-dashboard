@@ -4,6 +4,7 @@ vi.mock("@/app/lib/prisma", () => ({ prisma: {}, prismaDirect: {} }));
 
 import { Prisma } from "@prisma/client";
 import {
+  createStringInterner,
   heapScanBlockRanges,
   kickdbColumnsFromSelect,
   scanFeedMappingsInHeapOrder,
@@ -52,16 +53,54 @@ describe("heapScanBlockRanges", () => {
 describe("supplierVariantFromHeapRow", () => {
   it("exposes exactly the keys of the Prisma gate select", () => {
     const variant = supplierVariantFromHeapRow(heapRow("ner_1"));
-    expect(Object.keys(variant).sort()).toEqual(Object.keys(FEED_VARIANT_SELECT_GATE_NO_IMAGES).sort());
+    expect(Object.keys(variant).sort()).toEqual(
+      [...Object.keys(FEED_VARIANT_SELECT_GATE_NO_IMAGES), "hasImageSignal"].sort()
+    );
   });
 
-  it("attaches images only for rows without any image URL", () => {
+  it("decides the image signal from the row and never keeps the images JSON", () => {
     const images = [{ url: "https://img/y.jpg" }];
-    const noUrl = supplierVariantFromHeapRow(
-      heapRow("ner_2", { hostedImageUrl: null, imagesLoaded: true, images })
+    const withUrl = supplierVariantFromHeapRow(heapRow("ner_2"));
+    expect(withUrl.hasImageSignal).toBe(true);
+
+    const fromImages = supplierVariantFromHeapRow(
+      heapRow("ner_3", { hostedImageUrl: null, imagesLoaded: true, images: ["https://img/y.jpg"] })
     );
-    expect(noUrl.images).toEqual(images);
-    expect("images" in supplierVariantFromHeapRow(heapRow("ner_3", { images }))).toBe(false);
+    expect(fromImages.hasImageSignal).toBe(true);
+    expect("images" in fromImages).toBe(false);
+
+    const noImage = supplierVariantFromHeapRow(
+      heapRow("ner_4", { hostedImageUrl: null, imagesLoaded: true, images: null })
+    );
+    expect(noImage.hasImageSignal).toBe(false);
+
+    // A non-absolute URL without the JSON in hand stays undecided (presence query decides).
+    const undecided = supplierVariantFromHeapRow(heapRow("ner_5", { hostedImageUrl: "/local.jpg", images }));
+    expect("hasImageSignal" in undecided).toBe(false);
+  });
+
+  it("shares the mapping's id string and interns repeated values", () => {
+    const intern = createStringInterner();
+    const sharedId = ["ner", "_6"].join("");
+    const a = supplierVariantFromHeapRow(heapRow("ner_6", { supplierBrand: ["adi", "das"].join("") }), {
+      supplierVariantId: sharedId,
+      intern,
+    });
+    const b = supplierVariantFromHeapRow(heapRow("ner_7", { supplierBrand: ["ad", "idas"].join("") }), { intern });
+    expect(a.supplierVariantId).toBe(sharedId);
+    expect(b.supplierBrand).toBe(a.supplierBrand);
+    expect(b.supplierBrand).toBe("adidas");
+  });
+});
+
+describe("createStringInterner", () => {
+  it("returns the first copy, and stops interning a field whose values are mostly unique", () => {
+    const intern = createStringInterner({ probeEvery: 4, minHitRate: 0.5 });
+    expect(intern("brand", "nike")).toBe("nike");
+    expect(intern("brand", null)).toBeNull();
+    expect(intern("brand", 3)).toBe(3);
+    for (const value of ["a", "b", "c", "d", "e", "f"]) expect(intern("url", value)).toBe(value);
+    expect(intern("url", "a")).toBe("a");
   });
 });
 
