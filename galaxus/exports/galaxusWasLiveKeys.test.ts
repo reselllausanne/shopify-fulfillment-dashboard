@@ -1,14 +1,21 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const queryRaw = vi.fn();
+const executeRawUnsafe = vi.fn();
 vi.mock("@/app/lib/prisma", () => ({
-  prisma: { $queryRaw: (...args: unknown[]) => queryRaw(...args) },
+  prisma: {
+    $queryRaw: (...args: unknown[]) => queryRaw(...args),
+    $executeRawUnsafe: (...args: unknown[]) => executeRawUnsafe(...args),
+  },
 }));
 
 import {
   DELIST_SCOPE_MAX_KEYS,
+  GALAXUS_LISTING_STOCK_HEARTBEAT_MINUTES_DEFAULT,
+  galaxusListingStockHeartbeatMinutes,
   loadGalaxusDelistZeroEligibleKeys,
   shouldEmitGalaxusDelistZero,
+  syncGalaxusListingStockFromCsv,
 } from "@/galaxus/exports/galaxusWasLiveKeys";
 
 describe("shouldEmitGalaxusDelistZero", () => {
@@ -112,5 +119,60 @@ describe("loadGalaxusDelistZeroEligibleKeys", () => {
     for (const sql of statements) {
       expect(sql).not.toMatch(/JOIN/i);
     }
+  });
+});
+
+describe("syncGalaxusListingStockFromCsv (write only what changes)", () => {
+  afterEach(() => {
+    executeRawUnsafe.mockReset();
+    delete process.env.GALAXUS_CLS_STOCK_HEARTBEAT_MINUTES;
+  });
+
+  const csv = ['ProviderKey,QuantityOnStock', '"STX_1",3', "STX_2,0", "STX_3,-4"].join("\n");
+
+  it("skips rows whose stock, status and soldOutAt would not change", async () => {
+    executeRawUnsafe.mockResolvedValue(1);
+    const res = await syncGalaxusListingStockFromCsv(csv);
+
+    expect(res).toEqual({ parsed: 3, updated: 1 });
+    expect(executeRawUnsafe).toHaveBeenCalledTimes(1);
+    const [sql, now, keys, qtys, heartbeat] = executeRawUnsafe.mock.calls[0];
+    expect(now).toBeInstanceOf(Date);
+    expect(keys).toEqual(["STX_1", "STX_2", "STX_3"]);
+    expect(qtys).toEqual([3, 0, 0]);
+    expect(heartbeat).toBe(GALAXUS_LISTING_STOCK_HEARTBEAT_MINUTES_DEFAULT);
+
+    // Same assignments as before…
+    expect(sql).toContain('"lastPushedStock" = v.qty');
+    expect(sql).toContain(`"status" = CASE WHEN v.qty <= 0 THEN 'SOLD_OUT' ELSE 'ACTIVE' END`);
+    expect(sql).toContain('COALESCE(c."soldOutAt", $1::timestamp)');
+    // …but only for rows where one of them differs, or the timestamp is due for a refresh.
+    expect(sql).toContain('c."lastPushedStock" IS DISTINCT FROM v.qty');
+    expect(sql).toContain(
+      `c."status" IS DISTINCT FROM (CASE WHEN v.qty <= 0 THEN 'SOLD_OUT' ELSE 'ACTIVE' END)`
+    );
+    expect(sql).toContain('(v.qty <= 0 AND c."soldOutAt" IS NULL)');
+    expect(sql).toContain('(v.qty > 0 AND c."soldOutAt" IS NOT NULL)');
+    expect(sql).toContain('c."lastSyncedAt" IS NULL');
+    expect(sql).toContain(`c."lastSyncedAt" <= $1::timestamp - ($4::int * INTERVAL '1 minute')`);
+  });
+
+  it("heartbeat is configurable; 0 restores rewrite-every-row", () => {
+    expect(galaxusListingStockHeartbeatMinutes()).toBe(GALAXUS_LISTING_STOCK_HEARTBEAT_MINUTES_DEFAULT);
+    process.env.GALAXUS_CLS_STOCK_HEARTBEAT_MINUTES = "0";
+    expect(galaxusListingStockHeartbeatMinutes()).toBe(0);
+    process.env.GALAXUS_CLS_STOCK_HEARTBEAT_MINUTES = "720";
+    expect(galaxusListingStockHeartbeatMinutes()).toBe(720);
+    process.env.GALAXUS_CLS_STOCK_HEARTBEAT_MINUTES = "nope";
+    expect(galaxusListingStockHeartbeatMinutes()).toBe(GALAXUS_LISTING_STOCK_HEARTBEAT_MINUTES_DEFAULT);
+  });
+
+  it("does nothing for an empty or header-only csv", async () => {
+    expect(await syncGalaxusListingStockFromCsv("")).toEqual({ parsed: 0, updated: 0 });
+    expect(await syncGalaxusListingStockFromCsv("ProviderKey,QuantityOnStock")).toEqual({
+      parsed: 0,
+      updated: 0,
+    });
+    expect(executeRawUnsafe).not.toHaveBeenCalled();
   });
 });

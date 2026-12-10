@@ -125,9 +125,36 @@ export function shouldEmitGalaxusDelistZero(
 }
 
 /**
+ * How long an unchanged Galaxus listing row may go without its `lastSyncedAt` / `updatedAt`
+ * being refreshed by the post-upload stock mirror.
+ *
+ * Every stock upload used to rewrite every listing row of the CSV (~350k rows, hourly) even
+ * when stock and status were identical: 673M row versions a month on a 3.6M-row table, the
+ * largest writer of the whole database. Rows whose stock/status/soldOutAt would not change
+ * are now skipped; their timestamps are only refreshed once they are older than this, which
+ * keeps the readers that treat them as "recently confirmed" working:
+ *  - /api/inventory/status (stale listings, default cutoff 360 min — hence 270 here),
+ *  - /api/partners/catalog/variants (displays lastSyncedAt per channel),
+ *  - resolveSupplierVariantIdFromGalaxusListingKey + runInventoryReconciliation
+ *    (ORDER BY updatedAt DESC recency).
+ * 0 = always rewrite (previous behaviour).
+ */
+export const GALAXUS_LISTING_STOCK_HEARTBEAT_MINUTES_DEFAULT = 270;
+
+export function galaxusListingStockHeartbeatMinutes(): number {
+  const raw = String(process.env.GALAXUS_CLS_STOCK_HEARTBEAT_MINUTES ?? "").trim();
+  if (raw === "") return GALAXUS_LISTING_STOCK_HEARTBEAT_MINUTES_DEFAULT;
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) && n >= 0 ? n : GALAXUS_LISTING_STOCK_HEARTBEAT_MINUTES_DEFAULT;
+}
+
+/**
  * After a successful stock SFTP upload, mirror QuantityOnStock into
  * ChannelListingState so sticky lastPushedStock>0 rows clear and the next
  * export can drop already-delisted zeros.
+ *
+ * `updated` counts rows actually written (changed, or due for a timestamp refresh), not
+ * rows matched.
  */
 export async function syncGalaxusListingStockFromCsv(csv: string): Promise<{
   parsed: number;
@@ -158,6 +185,7 @@ export async function syncGalaxusListingStockFromCsv(csv: string): Promise<{
   const CHUNK = 1000;
   let updated = 0;
   const now = new Date();
+  const heartbeatMinutes = galaxusListingStockHeartbeatMinutes();
   for (let offset = 0; offset < pairs.length; offset += CHUNK) {
     const chunk = pairs.slice(offset, offset + CHUNK);
     const result = await prismaAny.$executeRawUnsafe(
@@ -177,10 +205,19 @@ export async function syncGalaxusListingStockFromCsv(csv: string): Promise<{
       ) AS v
       WHERE c.channel = 'GALAXUS'
         AND c."providerKey" = v."providerKey"
+        AND (
+          c."lastPushedStock" IS DISTINCT FROM v.qty
+          OR c."status" IS DISTINCT FROM (CASE WHEN v.qty <= 0 THEN 'SOLD_OUT' ELSE 'ACTIVE' END)
+          OR (v.qty <= 0 AND c."soldOutAt" IS NULL)
+          OR (v.qty > 0 AND c."soldOutAt" IS NOT NULL)
+          OR c."lastSyncedAt" IS NULL
+          OR c."lastSyncedAt" <= $1::timestamp - ($4::int * INTERVAL '1 minute')
+        )
       `,
       now,
       chunk.map((p) => p.key),
-      chunk.map((p) => p.qty)
+      chunk.map((p) => p.qty),
+      heartbeatMinutes
     );
     updated += Number(result ?? 0);
   }
