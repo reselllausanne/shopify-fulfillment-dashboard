@@ -54,6 +54,8 @@ export async function buildBuyingIndex(token: string): Promise<BuyingIndex> {
 }
 const MAX_CONSECUTIVE_AUTH_FAILURES = 3;
 const CANDIDATE_POOL_MULTIPLIER = 6;
+/** An open link not refreshed for this long is read again before the recent ones. */
+const STALE_LINK_AFTER_MS = 24 * 60 * 60 * 1000;
 
 const GALAXUS_DELIVERY_TYPES = ["direct_delivery", "warehouse_delivery"] as const;
 
@@ -232,7 +234,39 @@ export async function selectGalaxusAwbCandidates(args: {
     take: args.includeFulfilled ? args.limit * 3 : args.limit * CANDIDATE_POOL_MULTIPLIER,
   });
 
-  const stockxRows = (pool as any[]).filter((row) => isRealStockxBuyRef(row.stockxOrderNumber));
+  // Recency starves old open links: a purchase cancelled by StockX weeks ago stayed "order created" for a month
+  // (03-RAY5KVXV79, 2026-12-10). Each run also takes the open links without parcel that were refreshed longest ago.
+  const stale = await prismaAny.galaxusStockxMatch.findMany({
+    where: {
+      galaxusOrderDate: { gte: args.since },
+      stockxAwb: null,
+      updatedAt: { lt: new Date(Date.now() - STALE_LINK_AFTER_MS) },
+      NOT: { stockxStatus: { in: ["CANCELLED", "REFUNDED"] } },
+      order: { deliveryType: { in: [...GALAXUS_DELIVERY_TYPES] } },
+    },
+    select: {
+      id: true,
+      galaxusOrderId: true,
+      galaxusOrderRef: true,
+      galaxusOrderDate: true,
+      galaxusOrderLineId: true,
+      stockxOrderNumber: true,
+      stockxChainId: true,
+      stockxOrderId: true,
+      stockxAwb: true,
+      order: { select: { deliveryType: true } },
+    },
+    orderBy: { updatedAt: "asc" },
+    take: Math.max(1, Math.ceil(args.limit / 2)),
+  });
+  const seenIds = new Set<string>();
+  const merged = [...(stale as any[]), ...(pool as any[])].filter((row) => {
+    const id = String(row.id);
+    if (seenIds.has(id)) return false;
+    seenIds.add(id);
+    return true;
+  });
+  const stockxRows = merged.filter((row) => isRealStockxBuyRef(row.stockxOrderNumber));
   const orderIds = Array.from(new Set(stockxRows.map((row) => String(row.galaxusOrderId)).filter(Boolean)));
 
   // Line-level fulfilment gate: sibling line's DELR must not hide THIS line's missing AWB.
