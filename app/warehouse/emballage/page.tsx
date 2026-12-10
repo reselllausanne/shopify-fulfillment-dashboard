@@ -11,7 +11,24 @@ import { useLoad } from "../_lib/hooks";
 import { FeedbackBanner, ScanInput, useScanFlow } from "../_components/scan";
 import { Btn, Card, Chip, EmptyState, ErrorNote, Loading, Notice, PageHeader, Tabs, Td, Th, Thumb, inputCls, rowCls, tableCls, theadCls } from "../_components/ui";
 import { isPicked, locationLabel } from "../prelevement/pick";
-import { BOX_CHANNEL, boxParcelKey, boxRejectWords, chooseRow, isHere, orderParcelKey, parcelsOf, type BoxUnit, type PackEntry, type Parcel } from "./pack";
+import {
+  BOX_CHANNEL,
+  SCAN_SESSION_KEY,
+  addToSession,
+  boxEntriesOf,
+  boxRejectWords,
+  boxUnitOf,
+  chooseRow,
+  isHere,
+  orderParcelKey,
+  parcelsOf,
+  readScanSession,
+  sessionParcelKey,
+  sessionUnitKey,
+  type PackEntry,
+  type Parcel,
+  type ScanSessionEntry,
+} from "./pack";
 import { addToBox, closeBox, shipParcel } from "./ship";
 
 type TabId = "here" | "coming" | "other";
@@ -127,7 +144,7 @@ export default function PackingPage() {
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
 
-  // The open parcels stay on this desk (this browser) until they are closed.
+  // The open customer parcels stay on this desk (this browser) until they are closed.
   const setEntries = (next: PackEntry[]) => {
     entriesRef.current = next;
     setEntriesState(next);
@@ -137,18 +154,46 @@ export default function PackingPage() {
       // the parcels are still on the screen
     }
   };
+  // The open cartons are the scan screen's packing session itself: read from its storage before every use,
+  // written back to it, never copied. A pair put in a carton there is in the carton here, and the reverse.
+  const [session, setSession] = useState<ScanSessionEntry[]>([]);
+  const readSession = (): ScanSessionEntry[] => {
+    let now: ScanSessionEntry[] = [];
+    try {
+      now = readScanSession(window.localStorage.getItem(SCAN_SESSION_KEY));
+    } catch {
+      now = [];
+    }
+    setSession((prev) => (JSON.stringify(prev) === JSON.stringify(now) ? prev : now));
+    return now;
+  };
+  const writeSession = (next: ScanSessionEntry[]) => {
+    window.localStorage.setItem(SCAN_SESSION_KEY, JSON.stringify(next));
+    setSession(next);
+  };
   useEffect(() => {
     if (loaded.current) return;
     loaded.current = true;
     try {
       const saved = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "[]") as PackEntry[];
       if (Array.isArray(saved) && saved.length) {
-        entriesRef.current = saved.filter((e) => e && e.key && e.parcel && e.row);
+        entriesRef.current = saved.filter((e) => e && e.key && e.parcel && e.row && !e.box);
         setEntriesState(entriesRef.current);
       }
     } catch {
       // nothing saved
     }
+  }, []);
+  useEffect(() => {
+    const again = () => void readSession();
+    again();
+    window.addEventListener("storage", again);
+    window.addEventListener("focus", again);
+    return () => {
+      window.removeEventListener("storage", again);
+      window.removeEventListener("focus", again);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // A reserved pair leaves the stock once its channel says the parcel left: asked while this screen is open.
@@ -166,7 +211,11 @@ export default function PackingPage() {
     return () => window.clearInterval(timer);
   }, [linked]);
 
-  const drop = (keys: Set<string>) => setEntries(entriesRef.current.filter((e) => !keys.has(e.key)));
+  const drop = (keys: Set<string>) => {
+    if (entriesRef.current.some((e) => keys.has(e.key))) setEntries(entriesRef.current.filter((e) => !keys.has(e.key)));
+    const cartons = readSession();
+    if (cartons.some((e) => keys.has(sessionUnitKey(e)))) writeSession(cartons.filter((e) => !keys.has(sessionUnitKey(e))));
+  };
 
   /** One customer order: the channel makes the label and its shipping record, the book notes it. */
   const closeOrder = async (parcel: Parcel) => {
@@ -188,11 +237,15 @@ export default function PackingPage() {
 
   /** One carton for a Galaxus warehouse: the scan screen's route makes the shipment and its three documents. */
   const closeCarton = async (parcel: Parcel) => {
-    const units = parcel.entries.map((e) => e.box).filter((b): b is BoxUnit => b !== null);
-    const result = await closeBox(units);
+    const inside = readSession().filter((e) => sessionParcelKey(e) === parcel.key);
+    if (!inside.length) {
+      flow.notify("warn", `${parcel.label} : carton déjà fermé.`);
+      return;
+    }
+    const result = await closeBox(inside.map(boxUnitOf));
     const sent = new Map<string, string | null>();
     for (const s of result.shipments) for (const id of s.orderDbIds) sent.set(id, s.tracking);
-    const gone = parcel.entries.filter((e) => e.box && sent.has(e.box.orderDbId));
+    const gone = boxEntriesOf(inside.filter((e) => sent.has(e.galaxusOrderDbId)), rowsRef.current);
     await Promise.all(gone.map((e) => markBook(e.row, "LABELLED", { outTracking: sent.get(e.box!.orderDbId) ?? null, note: `Carton ${parcel.label} fermé à l'emballage.` })));
     drop(new Set(gone.map((e) => e.key)));
     if (result.ok) flow.notify("ok", `${parcel.label} · carton fermé`, `${gone.length} ${gone.length > 1 ? "paires" : "paire"}. ${result.message}`);
@@ -202,8 +255,10 @@ export default function PackingPage() {
 
   const flow = useScanFlow(async (code) => {
     const scan = await whGet<ShippingScan>("shipping/scan", { code });
-    const taken = new Set(entriesRef.current.map((e) => e.key));
-    const choice = chooseRow(scan, taken);
+    const cartons = readSession();
+    const taken = new Set([...entriesRef.current.map((e) => e.key), ...cartons.map(sessionUnitKey)]);
+    const pairs = new Set([...entriesRef.current.map((e) => e.unitId), ...cartons.map((e) => e.warehouseUnitId)].filter((id): id is string => Boolean(id)));
+    const choice = chooseRow(scan, taken, pairs);
     if (!choice.ok) {
       flow.notify(choice.tone, choice.message);
       return;
@@ -217,26 +272,26 @@ export default function PackingPage() {
     }
     const at = new Date().toISOString();
     let entry: PackEntry;
+    let boxed: ScanSessionEntry | null = null;
     if (choice.row.channel === BOX_CHANNEL) {
       const scanCode = scan.kind === "PAIR" ? choice.row.gtin : code;
       if (!scanCode) {
         flow.notify("error", "Ligne sans code-barres.", choice.row.orderRef);
         return;
       }
-      const inBoxes = entriesRef.current.map((e) => e.box).filter((b): b is BoxUnit => b !== null);
-      const answer = await addToBox(scanCode, inBoxes);
+      const answer = await addToBox(scanCode, cartons, choice.unitId);
       if (!answer.ok) {
         flow.notify("error", boxRejectWords(answer.reason));
         return;
       }
-      const key = `${BOX_CHANNEL}:${answer.unit.lineId}:${answer.unit.unitIndex}`;
-      if (taken.has(key)) {
-        flow.notify("warn", "Cette paire est déjà dans le carton.");
+      const fits = addToSession(readSession(), answer.entry);
+      if (!fits.ok) {
+        flow.notify("warn", fits.message);
         return;
       }
       // The route serves the oldest order of the model: the row shown is the one it chose.
-      const row = known.find((r) => r.key === key) ?? { ...choice.row, key, lineRef: answer.unit.lineId, unitNo: answer.unit.unitIndex + 1, orderKey: answer.unit.orderDbId, orderRef: answer.unit.orderId, pair: null };
-      entry = { key, parcel: boxParcelKey(answer.boxKey), parcelLabel: answer.boxLabel, at, row, unitId: choice.unitId, box: answer.unit };
+      boxed = answer.entry;
+      [entry] = boxEntriesOf([boxed], known);
     } else {
       entry = { key: choice.row.key, parcel: orderParcelKey(choice.row), parcelLabel: choice.row.orderRef, at, row: choice.row, unitId: choice.unitId, box: null };
     }
@@ -252,8 +307,20 @@ export default function PackingPage() {
         return;
       }
     }
-    setEntries([...entriesRef.current, entry]);
-    const parcel = parcelsOf(entriesRef.current, known).find((p) => p.key === entry.parcel);
+    let inCartons = readSession();
+    if (boxed) {
+      // The session is read again at the moment of writing: what the other screen added meanwhile is kept.
+      const fits = addToSession(inCartons, boxed);
+      if (!fits.ok) {
+        flow.notify("warn", fits.message);
+        return;
+      }
+      writeSession(fits.session);
+      inCartons = fits.session;
+    } else {
+      setEntries([...entriesRef.current, entry]);
+    }
+    const parcel = parcelsOf([...entriesRef.current, ...boxEntriesOf(inCartons, known)], known).find((p) => p.key === entry.parcel);
     // A whole order closes by itself, as on the scan screen; a carton and a partial order wait for the person.
     if (parcel && parcel.kind === "ORDER" && parcel.complete) {
       await closeOrder(parcel);
@@ -268,13 +335,14 @@ export default function PackingPage() {
   useEffect(() => {
     if (!d || d.warnings.length) return;
     const open = new Set(rows.map((r) => r.key));
-    const kept = entriesRef.current.filter((e) => e.box || open.has(e.key));
+    const kept = entriesRef.current.filter((e) => open.has(e.key));
     if (kept.length !== entriesRef.current.length) setEntries(kept);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [d, rows]);
 
-  const parcels = useMemo(() => parcelsOf(entries, rows), [entries, rows]);
-  const inParcel = useMemo(() => new Set(entries.map((e) => e.key)), [entries]);
+  const inParcels = useMemo(() => [...entries, ...boxEntriesOf(session, rows)], [entries, session, rows]);
+  const parcels = useMemo(() => parcelsOf(inParcels, rows), [inParcels, rows]);
+  const inParcel = useMemo(() => new Set(inParcels.map((e) => e.key)), [inParcels]);
 
   const lists = useMemo(() => {
     const q = search.trim().toLowerCase();

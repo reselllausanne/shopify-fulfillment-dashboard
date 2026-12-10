@@ -1,6 +1,24 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ShippingPair, ShippingRow, ShippingScan } from "@/lib/warehouse/shipping";
-import { boxParcelKey, boxRejectWords, chooseRow, isHere, orderParcelKey, parcelsOf, selectionOf, type PackEntry } from "./pack";
+import {
+  SCAN_SESSION_KEY,
+  addToSession,
+  boxEntriesOf,
+  boxParcelKey,
+  boxRejectWords,
+  chooseRow,
+  isHere,
+  orderParcelKey,
+  parcelsOf,
+  readScanSession,
+  selectionOf,
+  sessionPayload,
+  sessionUnitKey,
+  type PackEntry,
+  type ScanSessionEntry,
+} from "./pack";
 
 const pair = (unitId: string, extra: Partial<ShippingPair> = {}): ShippingPair => ({ unitId, shortRef: unitId, locationCode: "CH01-A-R01-T01-N01", locationShortCode: "A-01-01", ownerName: null, allocationId: null, imageUrl: null, walkSequence: 1, ...extra });
 
@@ -157,5 +175,75 @@ describe("packing — parcels", () => {
     expect(boxRejectWords("All matching warehouse pairs already packed / assigned in this session")).toBe("Toutes les paires de ce modèle sont déjà dans un carton.");
     expect(boxRejectWords("This AWB is already in the packing box")).toBe("Ce colis est déjà dans le carton.");
     expect(boxRejectWords("Quelque chose d'autre")).toBe("Quelque chose d'autre");
+  });
+});
+
+describe("packing — the cartons are the scan screen's own session", () => {
+  // What app/scan/page.tsx writes under scan.packingSession.entries.v1 after one scan.
+  const fromScan: ScanSessionEntry = {
+    scannedAt: "2026-12-10T09:00:00.000Z",
+    scanCode: "0195866123456",
+    galaxusOrderId: "G-100",
+    galaxusOrderDbId: "o-100",
+    galaxusOrderNumber: "100",
+    orderDate: "2026-12-01T00:00:00.000Z",
+    lineId: "l100",
+    lineNumber: 1,
+    unitIndex: 0,
+    supplierPid: "STX_195866123456",
+    gtin: "0195866123456",
+    productName: "Modèle 100",
+    sizeEU: "42",
+    physicalDeliveryNoteRequired: false,
+    shipToSummary: "Wohlen",
+    shipToKnown: true,
+    boxKey: "wohlen",
+    boxLabel: "Wohlen",
+    resolvedVia: "gtin",
+  };
+  const fromDesk: ScanSessionEntry = { ...fromScan, scannedAt: "2026-12-10T09:05:00.000Z", galaxusOrderId: "G-200", galaxusOrderDbId: "o-200", lineId: "l200", boxKey: "buelach", boxLabel: "Bülach", warehouseUnitId: "u-desk" };
+  const gw = (lineId: string, extra: Partial<ShippingRow> = {}) => row(lineId, { channel: "GALAXUS_WAREHOUSE", channelLabel: "Galaxus entrepôt", lineRef: lineId, key: `GALAXUS_WAREHOUSE:${lineId}:0`, ...extra });
+
+  it("uses the scan screen's storage key and reads what it wrote, unchanged", () => {
+    const scanScreen = readFileSync(join(process.cwd(), "app", "scan", "page.tsx"), "utf8");
+    expect(scanScreen).toContain(`const PACKING_SESSION_STORAGE_KEY = "${SCAN_SESSION_KEY}";`);
+    expect(readScanSession(JSON.stringify([fromScan]))).toEqual([fromScan]);
+    expect(readScanSession("not json")).toEqual([]);
+    expect(readScanSession(null)).toEqual([]);
+  });
+
+  it("writes entries the scan screen reads back: its own shape, in the same list", () => {
+    const added = addToSession(readScanSession(JSON.stringify([fromScan])), fromDesk);
+    expect(added.ok && JSON.parse(JSON.stringify(added.session))).toEqual([fromScan, fromDesk]);
+  });
+
+  it("refuses at the second scan a pair already in an open carton, whichever screen put it there", () => {
+    const session = readScanSession(JSON.stringify([fromScan, fromDesk]));
+    const taken = new Set(session.map(sessionUnitKey));
+    const pairs = new Set(session.map((e) => e.warehouseUnitId).filter((id): id is string => Boolean(id)));
+    // Put in a carton on the scan screen: its supplier parcel scanned again at the packing desk.
+    expect(chooseRow(scan("PARCEL", [gw("l100", { tracking: "1Z100" })]), taken, pairs)).toEqual({ ok: false, tone: "warn", message: "Ce colis est déjà emballé." });
+    // Put in a carton at the packing desk by its own label: the same label scanned again, even if the stock calls it free.
+    expect(chooseRow(scan("PAIR", [gw("l300", { step: "TO_BUY" })], "u-desk"), taken, pairs)).toEqual({ ok: false, tone: "warn", message: "Cette paire est déjà dans un colis." });
+    // Whatever the route answers, the same unit of a line never enters the session twice.
+    expect(addToSession(session, { ...fromScan, scannedAt: "2026-12-10T10:00:00.000Z" })).toEqual({ ok: false, message: "Cette paire est déjà dans un carton." });
+    expect(addToSession(session, { ...fromScan, lineId: "l900", warehouseUnitId: "u-desk" })).toEqual({ ok: false, message: "Cette paire est déjà dans un carton." });
+    expect(addToSession(session, { ...fromScan, unitIndex: 1 })).toMatchObject({ ok: true });
+  });
+
+  it("tells the carton route every pair of the shared session", () => {
+    expect(sessionPayload([fromScan, fromDesk]).map((e) => [e.galaxusOrderLineId, e.unitIndex, e.scanCode])).toEqual([
+      ["l100", 0, "0195866123456"],
+      ["l200", 0, "0195866123456"],
+    ]);
+  });
+
+  it("shows one set of cartons, with the photo when the board knows the unit", () => {
+    const known = gw("l100", { imageUrl: "https://img.test/100.jpg" });
+    const parcels = parcelsOf(boxEntriesOf([fromScan, fromDesk], [known]), [known]);
+    expect(parcels.map((p) => [p.kind, p.key, p.label, p.entries.map((e) => [e.key, e.row.imageUrl, e.unitId, e.box?.orderDbId])])).toEqual([
+      ["BOX", "box:wohlen", "Wohlen", [["GALAXUS_WAREHOUSE:l100:0", "https://img.test/100.jpg", null, "o-100"]]],
+      ["BOX", "box:buelach", "Bülach", [["GALAXUS_WAREHOUSE:l200:0", null, "u-desk", "o-200"]]],
+    ]);
   });
 });

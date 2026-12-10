@@ -2,7 +2,7 @@
 
 import { blobToBase64, presentLabel, type LabelResponse, type PresentOutcome } from "@/app/lib/labelPresent";
 import type { ShippingRow } from "@/lib/warehouse/shipping";
-import { selectionOf, type BoxUnit } from "./pack";
+import { selectionOf, sessionPayload, type BoxUnit, type ScanSessionEntry } from "./pack";
 
 /**
  * "This parcel is closed": the label and the channel's shipping record, through the same routes as the scan
@@ -165,37 +165,62 @@ type BoxMatch = {
   matched?: {
     galaxusOrderId: string;
     galaxusOrderDbId: string;
+    galaxusOrderNumber?: string | null;
+    orderDate: string;
     lineId: string;
+    lineNumber: number;
     unitIndex: number;
     supplierPid: string;
     gtin: string | null;
+    productName?: string | null;
+    sizeEU?: string | null;
     physicalDeliveryNoteRequired?: boolean;
-    shipTo?: { boxKey?: string; label?: string };
+    shipTo?: { boxKey?: string; label?: string; known?: boolean; summary?: string };
+    resolvedVia: string;
   };
   rejected?: { reason?: string };
 };
 
-export type BoxAnswer = { ok: true; unit: BoxUnit; boxKey: string; boxLabel: string } | { ok: false; reason: string };
+export type BoxAnswer = { ok: true; entry: ScanSessionEntry } | { ok: false; reason: string };
 
-/** Which carton a pair goes into: the scan screen's own route decides (oldest order first, one carton per warehouse). */
-export async function addToBox(scanCode: string, inBoxes: BoxUnit[]): Promise<BoxAnswer> {
+/**
+ * Which carton a pair goes into: the scan screen's own route decides (oldest order first, one carton per
+ * warehouse), told every pair already in the shared session. The answer is the entry the scan screen would store.
+ */
+export async function addToBox(scanCode: string, session: ScanSessionEntry[], warehouseUnitId: string | null = null): Promise<BoxAnswer> {
   const res = await fetch("/api/scan-awb/packing-session", {
     method: "POST",
     headers: JSON_HEADERS,
-    body: JSON.stringify({
-      scanCode,
-      scanSessionKey: null,
-      session: inBoxes.map((u) => ({ galaxusOrderId: u.orderId, galaxusOrderLineId: u.lineId, unitIndex: u.unitIndex, supplierPid: u.supplierPid, gtin: u.gtin, scanCode: u.scanCode })),
-    }),
+    body: JSON.stringify({ scanCode, scanSessionKey: null, session: sessionPayload(session) }),
   });
   const d = await readJson<BoxMatch>(res);
   const m = d.ok ? d.matched : null;
   if (!m) return { ok: false, reason: d.rejected?.reason || `Échec (${res.status}).` };
   return {
     ok: true,
-    unit: { orderDbId: m.galaxusOrderDbId, orderId: m.galaxusOrderId, lineId: m.lineId, unitIndex: m.unitIndex, supplierPid: m.supplierPid, gtin: m.gtin, deliveryNote: Boolean(m.physicalDeliveryNoteRequired), scanCode },
-    boxKey: m.shipTo?.boxKey ?? "autre",
-    boxLabel: m.shipTo?.label ?? "Autre adresse",
+    entry: {
+      scannedAt: new Date().toISOString(),
+      scanCode,
+      galaxusOrderId: m.galaxusOrderId,
+      galaxusOrderDbId: m.galaxusOrderDbId,
+      galaxusOrderNumber: m.galaxusOrderNumber ?? null,
+      orderDate: m.orderDate,
+      lineId: m.lineId,
+      lineNumber: m.lineNumber,
+      unitIndex: m.unitIndex,
+      supplierPid: m.supplierPid,
+      gtin: m.gtin,
+      productName: m.productName ?? null,
+      sizeEU: m.sizeEU ?? null,
+      physicalDeliveryNoteRequired: Boolean(m.physicalDeliveryNoteRequired),
+      shipToSummary: m.shipTo?.summary ?? null,
+      shipToKnown: m.shipTo?.known ?? false,
+      // The same fallbacks as the scan screen, so both read the same cartons.
+      boxKey: m.shipTo?.boxKey ?? "legacy",
+      boxLabel: m.shipTo?.label ?? "Unknown warehouse",
+      resolvedVia: m.resolvedVia,
+      ...(warehouseUnitId ? { warehouseUnitId } : {}),
+    },
   };
 }
 

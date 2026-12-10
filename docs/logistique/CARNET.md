@@ -110,8 +110,11 @@ dans son colis ; un colis fermé reçoit son étiquette par les routes de l'écr
   envoie ce qui est dedans.
 - Carton Galaxus entrepôt : `POST /api/scan-awb/packing-session` choisit la ligne (la plus ancienne) et le carton
   (Wohlen, Bülach) ; « Fermer le colis » appelle `…/packing-session/finalize` (un envoi, SSCC, bon de livraison,
-  étiquette Poste, DELR). Les cartons ouverts vivent dans ce navigateur (`warehouse.emballage.v1`), à part de ceux de
-  `/scan`.
+  étiquette Poste, DELR). Les cartons ouverts sont **la session d'emballage de `/scan` elle-même** (même stockage du
+  navigateur, clé `scan.packingSession.entries.v1`, même forme) : lue avant chaque scan et chaque fermeture, réécrite
+  au même endroit, jamais copiée. Une paire mise dans un carton sur l'un des deux écrans y est sur l'autre, et son
+  second scan est refusé (la route reçoit toute la session ; l'écran refuse la même unité ou la même étiquette de
+  paire). Limite connue : un onglet `/scan` déjà ouvert ne relit ce stockage qu'à son rechargement.
 - La paire de rayon scannée est réservée à l'entrée dans le colis ; le carnet reçoit `PACKED` (paires de rayon
   seulement) puis `LABELLED` avec le numéro de colis à la fermeture. Une commande fermée ou annulée ailleurs quitte
   son colis ouvert.

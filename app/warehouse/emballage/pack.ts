@@ -62,10 +62,11 @@ const no = (message: string, tone: "warn" | "error" = "warn"): Choice => ({ ok: 
 const productRank = (r: ShippingRow): number => (isPicked(r) ? 0 : r.step === "ARRIVED" ? 1 : r.step === "ON_THE_WAY" ? 2 : r.step === "OTHER_STOCK" ? 3 : 4);
 
 /**
- * The unit a scan puts in a parcel. `taken`: units already in an open parcel on this desk.
+ * The unit a scan puts in a parcel. `taken`: units already in an open parcel or carton (this screen's and the
+ * scan screen's); `pairsInParcels`: the shelf pairs already in one.
  * A shelf pair never leaves on a product barcode alone: its own label says which pair it is.
  */
-export function chooseRow(scan: ShippingScan, taken: ReadonlySet<string>): Choice {
+export function chooseRow(scan: ShippingScan, taken: ReadonlySet<string>, pairsInParcels: ReadonlySet<string> = new Set()): Choice {
   const free = scan.rows.filter((r) => !taken.has(r.key));
   const allTaken = scan.rows.length > 0 && free.length === 0;
   switch (scan.kind) {
@@ -76,6 +77,7 @@ export function chooseRow(scan: ShippingScan, taken: ReadonlySet<string>): Choic
     case "PAIR": {
       const pair = scan.pair;
       if (!pair) return no("Étiquette inconnue dans le stock.", "error");
+      if (pairsInParcels.has(pair.unitId)) return no("Cette paire est déjà dans un colis.");
       const mine = (r: ShippingRow) => r.pair?.unitId === pair.unitId && Boolean(r.pair.allocationId);
       const held = free.find(mine);
       if (held) return { ok: true, row: held, unitId: pair.unitId };
@@ -138,4 +140,118 @@ export function boxRejectWords(reason: string): string {
   if (/No pending warehouse pair/i.test(r)) return "Aucune paire Galaxus entrepôt n'attend ce code.";
   if (/not a recognizable|Missing scan code/i.test(r)) return "Code non reconnu.";
   return r || "Paire refusée.";
+}
+
+// ───────────────────────────── The cartons: one session, shared with the scan screen ─────────────────────────────
+
+/**
+ * The open cartons are the scan screen's own packing session: same place (this browser's storage, same key),
+ * same shape. A pair put in a carton on either screen is in the carton on both; neither keeps a second set.
+ */
+export const SCAN_SESSION_KEY = "scan.packingSession.entries.v1";
+const LEGACY_BOX = "legacy";
+
+/** One pair in an open carton, exactly as app/scan/page.tsx stores it (PackingSessionEntry). */
+export type ScanSessionEntry = {
+  scannedAt: string;
+  scanCode: string;
+  galaxusOrderId: string;
+  galaxusOrderDbId: string;
+  galaxusOrderNumber: string | null;
+  orderDate: string;
+  lineId: string;
+  lineNumber: number;
+  unitIndex: number;
+  supplierPid: string;
+  gtin: string | null;
+  productName: string | null;
+  sizeEU: string | null;
+  physicalDeliveryNoteRequired: boolean;
+  shipToSummary?: string | null;
+  shipToKnown?: boolean;
+  boxKey?: string;
+  boxLabel?: string;
+  resolvedVia: string;
+  /** The shelf pair whose own label was scanned at the packing desk (the scan screen leaves it out and ignores it). */
+  warehouseUnitId?: string | null;
+};
+
+/** The carton a pair of the session is in (pairs stored before the cartons were split share one). */
+export const sessionParcelKey = (e: Pick<ScanSessionEntry, "boxKey">): string => boxParcelKey(e.boxKey ?? LEGACY_BOX);
+export const sessionUnitKey = (e: Pick<ScanSessionEntry, "lineId" | "unitIndex">): string => `${BOX_CHANNEL}:${e.lineId}:${e.unitIndex}`;
+
+/** The stored session, whoever wrote it; anything unreadable is an empty session. */
+export function readScanSession(raw: string | null | undefined): ScanSessionEntry[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return (parsed as ScanSessionEntry[]).filter((e) => e && typeof e === "object" && Boolean(e.lineId) && Boolean(e.galaxusOrderDbId)).map((e) => ({ ...e, unitIndex: Number(e.unitIndex) || 0 }));
+  } catch {
+    return [];
+  }
+}
+
+/** A pair enters a carton once: the same unit of a line, or the same shelf pair, is refused the second time. */
+export function addToSession(session: ScanSessionEntry[], entry: ScanSessionEntry): { ok: true; session: ScanSessionEntry[] } | { ok: false; message: string } {
+  if (session.some((e) => e.lineId === entry.lineId && e.unitIndex === entry.unitIndex)) return { ok: false, message: "Cette paire est déjà dans un carton." };
+  if (entry.warehouseUnitId && session.some((e) => e.warehouseUnitId === entry.warehouseUnitId)) return { ok: false, message: "Cette paire est déjà dans un carton." };
+  return { ok: true, session: [...session, entry] };
+}
+
+/** What the carton route is told is already packed: every pair of the shared session, so it never gives the same unit twice. */
+export function sessionPayload(session: ScanSessionEntry[]): { galaxusOrderId: string; galaxusOrderLineId: string; unitIndex: number; supplierPid: string; gtin: string | null; scanCode: string }[] {
+  return session.map((e) => ({ galaxusOrderId: e.galaxusOrderId, galaxusOrderLineId: e.lineId, unitIndex: e.unitIndex, supplierPid: e.supplierPid, gtin: e.gtin, scanCode: e.scanCode }));
+}
+
+export const boxUnitOf = (e: ScanSessionEntry): BoxUnit => ({
+  orderDbId: e.galaxusOrderDbId,
+  orderId: e.galaxusOrderId,
+  lineId: e.lineId,
+  unitIndex: e.unitIndex,
+  supplierPid: e.supplierPid,
+  gtin: e.gtin,
+  deliveryNote: Boolean(e.physicalDeliveryNoteRequired),
+  scanCode: e.scanCode,
+});
+
+/** The cartons of the shared session as parcels of this screen; the board gives the photo when it knows the unit. */
+export function boxEntriesOf(session: ScanSessionEntry[], rows: ShippingRow[]): PackEntry[] {
+  const byKey = new Map(rows.map((r) => [r.key, r]));
+  return session.map((e) => {
+    const key = sessionUnitKey(e);
+    const boxKey = e.boxKey ?? LEGACY_BOX;
+    const row: ShippingRow = byKey.get(key) ?? {
+      channel: BOX_CHANNEL,
+      channelLabel: "Galaxus entrepôt",
+      orderRef: e.galaxusOrderId,
+      orderKey: e.galaxusOrderDbId,
+      lineRef: e.lineId,
+      productName: e.productName ?? e.supplierPid ?? "Paire",
+      sizeLabel: e.sizeEU,
+      gtin: e.gtin,
+      sku: e.supplierPid || null,
+      imageUrl: rows.find((r) => r.channel === BOX_CHANNEL && r.lineRef === e.lineId)?.imageUrl ?? null,
+      customerName: null,
+      countryCode: null,
+      express: false,
+      orderDate: e.orderDate,
+      labelScreen: "/scan",
+      key,
+      unitNo: e.unitIndex + 1,
+      unitCount: e.unitIndex + 1,
+      step: "OTHER_STOCK",
+      pair: null,
+      tracking: null,
+      supplierRef: null,
+      eta: null,
+      late: false,
+      ageDays: 0,
+      purchasedAt: null,
+      bookState: null,
+      blocked: null,
+      note: null,
+    };
+    return { key, parcel: sessionParcelKey(e), parcelLabel: boxKey === LEGACY_BOX || !e.boxLabel ? "Autre adresse" : e.boxLabel, at: e.scannedAt, row, unitId: e.warehouseUnitId ?? null, box: boxUnitOf(e) };
+  });
 }
