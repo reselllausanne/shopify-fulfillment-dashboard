@@ -1,4 +1,5 @@
 import { prisma } from "@/app/lib/prisma";
+import { touch } from "@/lib/alerts/heartbeat";
 import { bookTablesExist } from "./book";
 import { syncOrderBook } from "./sync";
 
@@ -27,6 +28,7 @@ export function startOrderBookLoop(): void {
       } else {
         const r = await syncOrderBook();
         console.info("[orderbook] synced", { ms: r.ms, ...Object.fromEntries(Object.entries(r.channels).map(([k, v]) => [k, v.ok ? `${v.created}+/${v.updated}~/${v.closed}x` : `error: ${v.error}`])) });
+        touch("orderbook", { channels: r.channels });
       }
     } catch (err) {
       console.error("[orderbook] run failed", err instanceof Error ? err.message : String(err));

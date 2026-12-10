@@ -257,6 +257,17 @@ Dans l'autre sens, le retour scanné à l'entrepôt ouvre la tâche du SAV (sect
 - Décisions pour Théo (section 4 du dossier) : reprise des crons de reconstruction et de synchro NER, master/specs, Golden, fournisseurs désactivés, offres fantômes, règle « stock propre d'abord », marge NER, compte StockX « default », tier Supabase.
 - Incident auto-infligé 01:11–01:20 UTC : sessions de lecture seule ouvertes via le pooler (port 6543), ~130 erreurs « read-only transaction » sur les workers, soigné et sans suite. Règle : lecture seule uniquement via `DIRECT_URL` (5432) en `BEGIN READ ONLY`.
 
+## Alertes automatiques (push, sans écran)
+
+- Activer : `ALERTS=1` sur `worker-ops-background`, avec `NTFY_TOPIC` (push) et `ORDERBOOK_SYNC=1` (carnet frais). Éteint par défaut. Un passage toutes les 10 min (`ALERTS_INTERVAL_MS`, jamais sous 5 min). Code : `lib/alerts/`.
+- Ce qui part : commande absente du carnet (> 2 h), paire pas achetée (express 3 h / 24 h), rachat en attente (4 h / 24 h), achat sans numéro de colis (48 h), colis StockX en retard (24 h), paire là mais pas expédiée (4 h / 24 h), colis parti sans confirmation au canal (2 h) ou DELR en attente (60 min), promesse Galaxus, acheteur en halt (> 2 h avec une paire à acheter), carnet ou boucles muets, export Galaxus en échec, `delr-retry` / `shopify-order-sync` sans passage (3 h).
+- Seuils : variables `ALERTS_*` (liste en tête de `lib/alerts/rules.ts`, ex. `ALERTS_TO_BUY_H`, `ALERTS_TO_BUY_EXPRESS_H`, `ALERTS_DELR_MIN`, `ALERTS_LEVEL2_FACTOR`). Exclus : lignes `NER_` (par sku) et Decathlon.
+- Anti-doublon : l'état vit dans `StockxOrderAlert`, scope `book` (pas de migration). Une alerte part une fois par niveau ; le niveau 2 (≈ le double du délai) est une relance ; une alerte disparue est effacée et resonne si elle revient. Rien n'est effacé quand une lecture a échoué.
+- Sonnerie : express et niveau 2 en `urgent`, le reste en normal ; de 22:00 à 07:00 (Zurich) seules ces alertes sortent, les autres attendent 07:00 ; au plus 6 pushes par passage, le reste en un push groupé.
+- Premier passage ever : silencieux (il enregistre l'existant, ligne `_BASELINE`). Récap à 07:30 Zurich par push et par mail, même vide (`ALERTS_DIGEST_AT`) : 12 lignes max, express d'abord.
+- Contrôle : `.data/alerts/tick.heartbeat` (dernier passage), `.data/alerts/digest.last` (dernier récap). Rien n'appelle Shopify, StockX ni Galaxus : seulement nos tables, deux fichiers de halt et les battements des boucles.
+- Limites : une commande Shopify sans article à expédier (service) ou expédiée avant d'être entrée au carnet sonne « absente du carnet » (fenêtre 72 h) ; `financialStatus` lu comme `PAID` / `PARTIALLY_REFUNDED`.
+
 ## Reste (lots suivants)
 
 - Lot 2 : les scans (prélèvement, emballage, étiquette, remise au transporteur) écrivent `PICKED`…`HANDED_OVER`
