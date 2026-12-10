@@ -232,10 +232,18 @@ Dans l'autre sens, le retour scanné à l'entrepôt ouvre la tâche du SAV (sect
 
 ## Tailles (scan d'un code inconnu)
 
-- La taille vient du code-barres, jamais d'une conversion. Le catalogue (KickDB) donne l'EU et l'US exacts de chaque code. L'index par code ne donne parfois qu'un chiffre US (« 8 ») : la liste des variantes du modèle est alors relue pour trouver l'EU de ce code (`tierKickdbGtin`). Sans EU au catalogue, la taille reste telle que la source la donne. La règle de conversion (`sizeEu.ts`) a été supprimée le 2026-12-10 : elle avait donné 40 2/3 à un Foam Runner EU 42.
+- La taille vient du code-barres, jamais d'une conversion. Source : le catalogue StockX via pckt.sh (`STX_DATA_SOURCE=pckt`, comme la production depuis le 2026-12-06 ; KickDB n'est plus la source). Le code scanné est cherché tel quel chez pckt (`searchPcktProductsByBarcode`, filtre `barcodes`), et la variante qui porte ce code donne son EU, son UK et son US (`tierKickdbGtin`). Sans EU au catalogue, la taille reste telle que la source la donne. La règle de conversion (`sizeEu.ts`) a été supprimée le 2026-12-10 : elle avait donné 40 2/3 à un Foam Runner EU 42.
+- Vérifié chez pckt le 2026-12-10 : Foam RNR Stone Salt `195746242132` = UK 8 = EU 42 ; Foam RNR Carbon `4066755748556` et Clay Taupe `4066749562557` = UK 6 = EU 39 (le stock disait EU 38 avant la remise du 2026-12-10).
 - Une app locale sur sa propre base lit le catalogue principal en lecture seule (`WAREHOUSE_MARKET_DATABASE_URL`, `marketCatalogReader`), comme la production qui partage cette base.
 - Partout l'EU passe devant : cartes du catalogue, fiche article, étiquette (`sizeLabel` = « EU 42 », l'US gardé à côté).
 - Stock réel remis d'après le code-barres le 2026-12-10 : 442 fiches sur 485 (copie d'avant dans `~/resell-warehouse-backups/*-sizes/`), 27 fiches sans taille au catalogue laissées telles quelles.
+- Sur ces 442, 19 modèles (23 paires) ont changé de pointure EU, pas seulement d'écriture : leurs étiquettes imprimées avant le 2026-12-10 portent l'ancienne taille et sont à réimprimer (Foam RNR Carbon et Clay Taupe, Yeezy 350 Light et MX Oat, Ultra Boost, Campus, Gazelle, Superstar, Rod Laver…). Les 20 codes concernés ont été revérifiés un par un chez pckt : tous justes.
+
+## Suivis StockX sur un Mac de l'entrepôt
+
+- Les numéros de colis et états StockX (expédié, livré, annulé) sont écrits dans la base principale par le VPS : cron horaire `scripts/stockx-awb-cron.sh` (jeton refait depuis la session navigateur enregistrée sur le VPS, puis liaison automatique, puis numéros de colis). La table `StockXToken` n'est plus utilisée par ce chemin (dernière ligne : novembre) ; le jeton vit dans `.data/stockx-token*.json` sur le VPS.
+- Une app locale sur sa propre base ne voyait que la copie prise le 8-9 décembre. Depuis le 2026-12-10, `scripts/warehouse/live-server.sh` recopie toutes les 10 minutes les lignes que la base principale a changées (commandes Galaxus, Decathlon, achats StockX, expéditions, `OrderMatch`), en lecture seule côté principal (`lib/localChannelMirror.ts`, `WAREHOUSE_CHANNEL_MIRROR_URL`). Les tables de l'entrepôt et du carnet ne sont jamais touchées ; une ligne modifiée ici après la principale est gardée. À la main : `scripts/warehouse/mirror-channels.ts`.
+- Constat du 2026-12-10 (base principale, lecture seule) : côté Shopify les suivis arrivent (dernier le 2026-12-09 23:02). Côté Galaxus, aucun statut ni numéro de colis StockX n'a été rafraîchi depuis le 2026-12-07 20:42 (101 achats « ORDERED » sans colis), et aucune tâche du planificateur (`GalaxusJobDefinition` : renvoi DELR, synchro commandes Shopify, rafraîchissement STX, rapprochement de stock) n'est partie depuis le 2026-12-07 20:15. Cause probable : crons du VPS mis en `INCIDENT PAUSE 2026-12-07` et pas relancés (`docs/ops/WORKERS-KEEP-KILL.md`). Le crontab n'est pas dans le repo : relance sur le VPS, décision de Théo.
 
 ## Reste (lots suivants)
 

@@ -29,12 +29,24 @@ elif [ -z "${WAREHOUSE_MARKET_DATABASE_URL:-}" ] && [ -r "$MAIN_ENV_FOR_MARKET" 
   mv_url="$(grep -E "^DATABASE_URL=" "$MAIN_ENV_FOR_MARKET" | tail -1 | cut -d= -f2- | sed -e "s/^[\"']//" -e "s/[\"']\$//" || true)"
   if [ -n "$mv_url" ]; then export WAREHOUSE_MARKET_DATABASE_URL="$mv_url"; fi
 fi
-# Online identification of a scanned code our tables do not know (lib/warehouseGtinLookup.ts): Barcodes.gg, the
-# shop barcode, KickDB, Google (SerpAPI) + brand page. The subscriptions those calls need are read BY NAME from the
+# Orders and StockX tracking (parcel numbers, delivered, cancelled) are written in the MAIN database by the VPS (hourly
+# StockX cron, EDI, Decathlon). This server copies what changed there into the local database every 10 minutes, READ
+# ONLY on the main side (lib/localChannelMirror.ts). WAREHOUSE_CHANNEL_MIRROR_URL overrides it, "none" disables it.
+if [ "${WAREHOUSE_CHANNEL_MIRROR_URL:-}" = "none" ]; then
+  unset WAREHOUSE_CHANNEL_MIRROR_URL
+elif [ -z "${WAREHOUSE_CHANNEL_MIRROR_URL:-}" ] && [ -n "${WAREHOUSE_MARKET_DATABASE_URL:-}" ]; then
+  export WAREHOUSE_CHANNEL_MIRROR_URL="$WAREHOUSE_MARKET_DATABASE_URL"
+fi
+# The real shop token is read below for the shop barcode lookup: this server never writes to the shop.
+export SHOPIFY_READ_ONLY=1
+# Sizes of a scanned code come from StockX's own catalogue through pckt.sh (the barcode's own EU/UK/US), never a conversion.
+export STX_DATA_SOURCE="${STX_DATA_SOURCE:-pckt}"
+# Online identification of a scanned code our tables do not know (lib/warehouseGtinLookup.ts): StockX catalogue via
+# pckt.sh, Barcodes.gg, the shop barcode, Google (SerpAPI) + brand page. The subscriptions those calls need are read BY NAME from the
 # main checkout's .env (override with WAREHOUSE_CATALOG_ENV_FILE, "none" to disable). Nothing else from that file
 # reaches this server (never its database, passwords, mail, carrier, SFTP or marketplace keys) and nothing is copied
 # into the repo.
-CATALOG_KEYS="BARCODES_GG_API_KEY KICKDB_API_KEY KICKDB_API_BASE_URL KICKDB_API_KEY_HEADER KICKDB_API_KEY_PREFIX SERPAPI_KEY SHOP_NAME_SHOPIFY API_VERSION_SHOPIFY ACCESS_TOKEN_SHOPIFY SHOPIFY_ADMIN_ACCESS_TOKEN GOOGLE_ADS_CLIENT_ID GOOGLE_ADS_CLIENT_SECRET"
+CATALOG_KEYS="PCKT_API_KEY PCKT_API_BASE_URL PCKT_MARKET PCKT_RPS BARCODES_GG_API_KEY KICKDB_API_KEY KICKDB_API_BASE_URL KICKDB_API_KEY_HEADER KICKDB_API_KEY_PREFIX SERPAPI_KEY SHOP_NAME_SHOPIFY API_VERSION_SHOPIFY ACCESS_TOKEN_SHOPIFY SHOPIFY_ADMIN_ACCESS_TOKEN GOOGLE_ADS_CLIENT_ID GOOGLE_ADS_CLIENT_SECRET"
 MAIN_ENV="$(cd "$(git rev-parse --git-common-dir)/.." && pwd)/.env"
 CATALOG_ENV_FILE="${WAREHOUSE_CATALOG_ENV_FILE:-$MAIN_ENV}"
 if [ "$CATALOG_ENV_FILE" != "none" ] && [ -r "$CATALOG_ENV_FILE" ]; then
@@ -43,7 +55,7 @@ if [ "$CATALOG_ENV_FILE" != "none" ] && [ -r "$CATALOG_ENV_FILE" ]; then
     if [ -n "$v" ]; then export "$k=$v"; fi
   done
 fi
-for k in BARCODES_GG_API_KEY KICKDB_API_KEY SERPAPI_KEY ACCESS_TOKEN_SHOPIFY; do
+for k in PCKT_API_KEY BARCODES_GG_API_KEY KICKDB_API_KEY SERPAPI_KEY ACCESS_TOKEN_SHOPIFY; do
   if [ -n "${!k:-}" ]; then echo "recherche en ligne : $k présent"; else echo "recherche en ligne : $k absent"; fi
 done
 export NEXT_TELEMETRY_DISABLED=1

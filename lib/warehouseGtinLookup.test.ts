@@ -26,6 +26,8 @@ const missOnline = {
   kickdbByGtin: noKickGtin,
   kickdbSearch: noKick as any,
   brandPage: noPage,
+  pcktByBarcode: async () => [],
+  stxSource: () => "kickdb" as const,
 };
 
 const kickProduct = (variants: any[]) => ({
@@ -54,6 +56,46 @@ describe("lookupGtinOnline", () => {
     expect(found).toHaveLength(1);
     expect(found[0]).toMatchObject({ source: "ONLINE", brand: "Jordan", name: "Air Jordan 1 Retro High OG", styleCode: "DZ5485-612", colorway: "Chicago", sizeUs: "9", sizeEu: "42.5", sizeLabel: "EU 42.5", gtin: GTIN });
     expect(gg).toHaveBeenCalledTimes(1);
+  });
+
+  it("with pckt, the scanned barcode's own StockX sizes win: Foam Runner 195746242132 is EU 42 (UK 8), never a conversion", async () => {
+    const legacy = vi.fn(noKickGtin);
+    const found = await lookupGtinOnline("195746242132", {
+      ...missOnline,
+      stxSource: () => "pckt",
+      kickdbByGtin: legacy,
+      pcktByBarcode: async () =>
+        [
+          {
+            title: "adidas Yeezy Foam RNR Stone Salt",
+            brand: "adidas",
+            sku: "GV6840",
+            variants: [
+              {
+                id: "v7",
+                size: "7",
+                size_type: "us m",
+                sizes: [{ size: "US M 7", type: "us m" }, { size: "UK 7", type: "uk" }, { size: "EU 40.5", type: "eu" }],
+                identifiers: [{ identifier: "195746240862", identifier_type: "UPC" }],
+              },
+              {
+                id: "v8",
+                size: "8",
+                size_type: "us m",
+                sizes: [{ size: "US M 8", type: "us m" }, { size: "UK 8", type: "uk" }, { size: "EU 42", type: "eu" }],
+                identifiers: [
+                  { identifier: "195746242132", identifier_type: "UPC" },
+                  { identifier: "4066746976197", identifier_type: "EAN-13" },
+                ],
+              },
+            ],
+          },
+        ] as any,
+    });
+    expect(legacy).not.toHaveBeenCalled();
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ source: "KICKDB", name: "adidas Yeezy Foam RNR Stone Salt", sizeEu: "42", sizeLabel: "EU 42", gtin: "195746242132" });
+    expect(found[0].altGtins).toContain("4066746976197");
   });
 
   it("asks KickDB by barcode first and keeps a non-shoe size", async () => {

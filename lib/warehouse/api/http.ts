@@ -1,6 +1,6 @@
 import { SignJWT, jwtVerify } from "jose";
 import { NextRequest, NextResponse } from "next/server";
-import { getStaffRoleFromRequest } from "@/app/lib/staffAuth";
+import { getStaffRoleFromRequest, isOpenAccess } from "@/app/lib/staffAuth";
 import { isWarehouseModuleEnabled } from "../config";
 import { getWarehouseDb, toPlain, type WarehouseDb } from "../db";
 import { WarehouseError, isWarehouseError } from "../errors";
@@ -213,7 +213,8 @@ export async function handleStaffRequest(
     role = role as StaffRole;
 
     const operatorId = await readOperator(req, db);
-    if (route.operator && !operatorId && (await operatorsExist(db))) {
+    // Open access (warehouse Macs, local database): a gesture without a named operator is recorded as nobody's.
+    if (route.operator && !operatorId && !isOpenAccess() && (await operatorsExist(db))) {
       throw new WarehouseError("UNAUTHORIZED", "Identifiez-vous (opérateur) avant ce geste.", 401, { operatorRequired: true });
     }
     const body = await readBody(req);

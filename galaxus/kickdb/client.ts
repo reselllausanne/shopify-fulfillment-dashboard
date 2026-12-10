@@ -81,6 +81,25 @@ export async function searchUnifiedGtins(identifier: string): Promise<UnifiedGti
   return legacySearchUnifiedGtins(identifier);
 }
 
+/**
+ * pckt.sh barcode lookup: the catalogue search filtered on `barcodes` (indexed on markets US/DE only), then the
+ * product in the KicksDB shape (variants with every size label and their barcodes). The caller keeps the variant
+ * whose barcode is the scanned one: its sizes are StockX's own (EU, UK, US), nothing converted.
+ */
+export async function searchPcktProductsByBarcode(code: string): Promise<KickDbProduct[]> {
+  const digits = String(code ?? "").replace(/\D/g, "");
+  if (!digits) return [];
+  const hits = (await pcktClient().searchCatalog("", { filter: `barcodes = "${digits}"`, market: "DE" })) as unknown;
+  const list = (Array.isArray(hits) ? hits : []) as Array<{ id?: string; slug?: string }>;
+  const out: KickDbProduct[] = [];
+  for (const hit of list.slice(0, 3)) {
+    const id = hit.id ?? hit.slug;
+    if (!id) continue;
+    out.push((await fetchPcktProductCompat(id)) as unknown as KickDbProduct);
+  }
+  return out;
+}
+
 export async function fetchStockxProductByIdOrSlugRaw(
   idOrSlug: string
 ): Promise<{ product: KickDbProduct; raw: unknown }> {

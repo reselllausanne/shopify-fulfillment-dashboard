@@ -1,5 +1,6 @@
 import { extractBrand, extractImageUrl, pickPersistedKickdbSizes, pickString } from "@/galaxus/kickdb/extract";
-import { kickdbVariantMatchesGtin, searchStockxProducts, searchUnifiedGtins, type UnifiedGtinHit } from "@/galaxus/kickdb/client";
+import { kickdbVariantMatchesGtin, searchPcktProductsByBarcode, searchStockxProducts, searchUnifiedGtins, type UnifiedGtinHit } from "@/galaxus/kickdb/client";
+import { stxDataSource } from "@/pckt/config";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { gtinEquals } from "@/shopify/restock/gtinNormalize";
 import { findBrandPageByGtin, productFromGtinSearch, serpApiSearch } from "@/shopify/restock/findBrandPageByGtin";
@@ -45,6 +46,10 @@ type LiveDeps = {
   kickdbSearch: typeof searchStockxProducts;
   /** Barcode index. Throws when the key is missing or the call fails. */
   kickdbByGtin: typeof searchUnifiedGtins;
+  /** StockX catalogue on pckt.sh by barcode (STX_DATA_SOURCE=pckt): products in the KicksDB shape. */
+  pcktByBarcode: typeof searchPcktProductsByBarcode;
+  /** Which StockX data source is live ("pckt" replaces KickDB). */
+  stxSource: () => "pckt" | "kickdb";
   brandPage: (gtin: string) => ReturnType<typeof findBrandPageByGtin> | null;
   nikePage: typeof fetchNikeProduct;
   /** Main picture of a shop product (the operator checks the box against it). Null when none / unavailable. */
@@ -146,6 +151,8 @@ const defaultDeps: LiveDeps = {
   shopifyByGtin: findShopifyVariantByGtin,
   kickdbSearch: searchStockxProducts,
   kickdbByGtin: searchUnifiedGtins,
+  pcktByBarcode: searchPcktProductsByBarcode,
+  stxSource: stxDataSource,
   brandPage: (gtin) => {
     const key = process.env.SERPAPI_KEY?.trim();
     return key ? findBrandPageByGtin(gtin, serpApiSearch(key), { resolveOfficialPage: false }) : null;
@@ -401,6 +408,14 @@ async function tierKickdbGtin(gtin: string, d: LiveDeps): Promise<CatalogCandida
   const codes = [gtin];
   const twin = gtin.length === 12 ? `0${gtin}` : gtin.length === 13 && gtin.startsWith("0") ? gtin.slice(1) : null;
   if (twin) codes.push(twin);
+  if (d.stxSource() === "pckt") {
+    // pckt.sh (KickDB's successor): the variant whose barcode is this code, with StockX's own EU / UK / US sizes.
+    for (const code of codes) {
+      const exact = candidatesFromKickdbProducts(gtin, await d.pcktByBarcode(code));
+      if (exact.length) return exact;
+    }
+    return [];
+  }
   for (const code of codes) {
     const rows = await d.kickdbByGtin(code);
     const hits = rows.map((row) => candidateFromUnified(gtin, row)).filter((c): c is CatalogCandidate => c !== null);
@@ -500,7 +515,7 @@ export async function lookupGtinOnline(gtin: string, deps: Partial<LiveDeps> = {
   // Order = cheap / exact first. SerpAPI once near the end. No KickDB-raw-by-digits (never hits, burns quota).
   const tiers: [string, (g: string, deps: LiveDeps) => Promise<CatalogCandidate[]>, boolean, number][] = [
     ["local", tierLocal, false, TIER_BUDGET_MS],
-    ["kickdb-gtin", tierKickdbGtin, true, KICKDB_BUDGET_MS],
+    ["stockx-gtin", tierKickdbGtin, true, KICKDB_BUDGET_MS],
     ["open-food-facts", tierOpenFoodFacts, true, TIER_BUDGET_MS],
     ["shop", tierShop, true, TIER_BUDGET_MS],
     ["brand-page", tierBrandPage, true, BRAND_PAGE_BUDGET_MS],
