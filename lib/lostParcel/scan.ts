@@ -10,7 +10,7 @@ import {
   type LostParcelFacts,
   type LostParcelTaskRef,
 } from "@/lib/sav/tasks";
-import { SYSTEMIC_FAILURES, pauseUntil, readSwissPostParcel, type CarrierFailure, type CarrierRead } from "./carrier";
+import { MAX_PAUSE_MS, SYSTEMIC_FAILURES, pauseUntil, readSwissPostParcel, type CarrierFailure, type CarrierRead } from "./carrier";
 import { SWISS_POST, listWatchedParcels, saveShopifyFinalStatus, type ParcelChannel, type WatchedParcel } from "./parcels";
 import { lastLostParcelRun, recordLostParcelRun } from "./runs";
 import {
@@ -35,7 +35,9 @@ import {
  *   1. a parcel delivered or returned is never asked again: a Shopify parcel keeps the status on its fulfillment
  *      record (swissPostStatus), the others stay in the watch's memory, carried in the run log (ParcelMemory);
  *   2. a parcel without news for 10 days is not asked any more: its open task stays open and says "suivi arrêté
- *      après 10 jours sans nouvelle" (the memory keeps the parcels without an open task);
+ *      après 10 jours sans nouvelle" (the memory keeps the parcels without an open task). The silence is counted from
+ *      a recent reading: after a pause or an outage, an open task is read once more first (a week past the 10 days
+ *      at most);
  *   3. a 429 (too many requests) stops the whole pass, and no pass asks again before the time of its Retry-After.
  *
  * Read-only towards the outside: no customer mail, no Shopify / Galaxus / Decathlon write, no carrier write.
@@ -221,6 +223,24 @@ export type ScanDeps = {
   clock?: () => Date;
 };
 
+/** A reading this recent is trusted to stop a tracking: the longest gap between two passes (Easter, Thursday to Tuesday). */
+export const FRESH_READING_MS = 5 * 86_400_000;
+
+/**
+ * Pure. Fair use, rule 2, without a request: 10 days without news, counted from the last reading of the open task
+ * when that reading is recent. An older reading means the watch did not look (a pause after a 429, a refused access,
+ * the worker down): the parcel is read once more first, so that the silence is seen, never assumed, and a parcel
+ * delivered meanwhile still closes its task. Not beyond a week past the 10 days (the longest pause after a 429): a
+ * parcel Swiss Post no longer answers for is not asked forever.
+ */
+export function stopWithoutAsking(parcel: Pick<LostParcelFacts, "checkedAt" | "lastScanAt" | "movedAt" | "shippedAt">, now: Date): boolean {
+  const news = lastNewsAt(parcel);
+  if (!trackingStopDue(news, now)) return false;
+  const read = Date.parse(String(parcel.checkedAt ?? ""));
+  const recent = Number.isFinite(read) && now.getTime() - read <= FRESH_READING_MS;
+  return recent || trackingStopDue(news, new Date(now.getTime() - MAX_PAUSE_MS));
+}
+
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err)).split("\n")[0].slice(0, 200);
 
@@ -337,7 +357,7 @@ export async function runLostParcelScan(deps: ScanDeps): Promise<ScanSummary> {
   const all = [...parcels, ...followed.filter((p): p is WatchedParcel => p !== null)];
   summary.watched = all.length;
 
-  // Fair use, rule 2, on an open task: no news for 10 days, the task says the tracking stopped. No request.
+  // Fair use, rule 2, on an open task (stopWithoutAsking): no news for 10 days, the task says the tracking stopped. No request.
   const stopTask = async (p: WatchedParcel, task: LostParcelTaskRef) => {
     const facts: LostParcelFacts = {
       ...task.parcel,
@@ -375,7 +395,8 @@ export async function runLostParcelScan(deps: ScanDeps): Promise<ScanSummary> {
       summary.skippedSilent++;
       continue;
     }
-    if (task && trackingStopDue(lastNewsAt(task.parcel), now)) {
+    // After a pause or an outage, the parcel is read once more first (stopWithoutAsking).
+    if (task && stopWithoutAsking(task.parcel, now)) {
       summary.skippedSilent++;
       await stopTask(p, task);
       continue;
@@ -486,10 +507,12 @@ export async function runLostParcelScan(deps: ScanDeps): Promise<ScanSummary> {
       notWritten = true;
       warn(`Tâche du colis ${p.trackingNumber} non écrite : ${errorText(err)}`);
     }
-    // A task that could not be written is tried again next pass: one more request rather than a stuck parcel never told.
+    // A task that could not be written is tried again next pass: one more request rather than a stuck parcel never
+    // told, or a delivered parcel whose task stays open (the final status is kept once its task took it).
     const lastAsk = stop && !notWritten;
-    if (final) await keepFinal(p, String(read.status).toUpperCase());
-    else if (lastAsk) {
+    if (final) {
+      if (!notWritten) await keepFinal(p, String(read.status).toUpperCase());
+    } else if (lastAsk) {
       summary.trackingStopped++;
       // No open task carries the stop: the memory does.
       if (done !== "opened" && done !== "refreshed") remember(memory, "silent", p.key, today);

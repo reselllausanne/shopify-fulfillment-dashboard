@@ -14,6 +14,7 @@ import {
   pushText,
   runLostParcelScan,
   scanConfigFromEnv,
+  stopWithoutAsking,
   type ParcelMemory,
   type ScanConfig,
   type ScanDeps,
@@ -291,6 +292,24 @@ describe("fair use, rule 1: a parcel delivered or returned is never asked again"
     expect(d.read).not.toHaveBeenCalled();
     expect(s).toMatchObject({ skippedFinal: 2, due: 0 });
   });
+
+  it("keeps no final status while the open task could not be closed: the next pass asks once more and closes it", async () => {
+    const key = "996000000000100009";
+    const p = parcel(key, "2026-12-01T10:00:00Z", { channel: "GALAXUS_DIRECT" });
+    const d = deps([p], { [key]: reading("DELIVERED", null) }, [taskRef(key, "OPEN")], {
+      closeTask: vi.fn(async () => {
+        throw new Error("database down");
+      }),
+    });
+    const s = await runLostParcelScan(d);
+    expect(s).toMatchObject({ checked: 1, closed: 0, savedFinal: 0 });
+    expect(memorySize(s.memory)).toBe(0);
+    expect(d.saveFinalStatus).not.toHaveBeenCalled();
+    expect(s.warnings.join(" ")).toContain("database down");
+
+    const next = deps([p], { [key]: reading("DELIVERED", null) }, [taskRef(key, "OPEN")], { now: new Date("2026-12-10T14:30:00Z"), previous: carriedState(s) });
+    expect(await runLostParcelScan(next)).toMatchObject({ checked: 1, closed: 1, savedFinal: 1 });
+  });
 });
 
 describe("fair use, rule 2: no request after 10 days without news", () => {
@@ -377,10 +396,42 @@ describe("fair use, rule 2: no request after 10 days without news", () => {
     expect(d.refreshTask).toHaveBeenCalledWith(`task-${key}`, expect.objectContaining({ movedAt: "2026-12-02T07:30:00.000Z" }));
     expect(vi.mocked(d.refreshTask).mock.calls[0][1].trackingStoppedAt).toBeUndefined();
 
-    const later = deps([parcel(key, "2026-11-20T10:00:00Z")], {}, [seen], { now: new Date("2026-12-12T08:30:00Z") });
+    // Read again at the pass of the day before, still waiting there.
+    const readYesterday = taskRef(key, "OPEN", { ...seen.parcel, checkedAt: "2026-12-11T14:30:00.000Z" });
+    const later = deps([parcel(key, "2026-11-20T10:00:00Z")], {}, [readYesterday], { now: new Date("2026-12-12T08:30:00Z") });
     expect(await runLostParcelScan(later)).toMatchObject({ skippedSilent: 1, trackingStopped: 1 });
     expect(later.read).not.toHaveBeenCalled();
     expect(later.refreshTask).toHaveBeenCalledWith(`task-${key}`, expect.objectContaining({ trackingStoppedAt: "2026-12-12T08:30:00.000Z" }));
+  });
+
+  it("reads once more an open task whose last reading is old (a pause after a 429, a refused access), never stopping it on what it did not see", async () => {
+    const key = "996000000000200008";
+    const p = parcel(key, "2026-11-27T10:00:00Z", { channel: "GALAXUS_DIRECT" });
+    // Opened on 01.12 and read for the last time that day; then Swiss Post asked to wait.
+    const stale = taskRef(key, "OPEN", { shippedAt: "2026-11-27T10:00:00.000Z", lastScanAt: "2026-11-28T10:00:00.000Z", checkedAt: "2026-12-01T07:30:00.000Z" });
+    const paused = deps([p], {}, [stale], { now: new Date("2026-12-09T07:30:00Z"), previous: { memory: null, pausedUntil: "2026-12-09T12:00:00.000Z" } });
+    expect(await runLostParcelScan(paused)).toMatchObject({ skippedSilent: 0, trackingStopped: 0, notAsked: 1 });
+    expect(paused.read).not.toHaveBeenCalled();
+    expect(paused.refreshTask).not.toHaveBeenCalled();
+
+    // The pause over: delivered meanwhile, the task closes by itself instead of saying the tracking stopped.
+    const after = deps([p], { [key]: reading("DELIVERED", null) }, [stale]);
+    expect(await runLostParcelScan(after)).toMatchObject({ checked: 1, closed: 1, skippedSilent: 0, trackingStopped: 0 });
+
+    // Still silent: this reading is the last one, and the task says so with the facts just read.
+    const silent = deps([p], { [key]: reading("ON_GOING_DELIVERY", "2026-11-28T10:00:00Z") }, [stale]);
+    expect(await runLostParcelScan(silent)).toMatchObject({ checked: 1, refreshed: 1, trackingStopped: 1 });
+    expect(vi.mocked(silent.openTask).mock.calls[0][1]).toMatchObject({ checkedAt: now.toISOString(), trackingStoppedAt: now.toISOString() });
+  });
+
+  it("still stops without a request, a week past its 10 days, the task of a parcel Swiss Post no longer answers for", async () => {
+    const key = "996000000000200009";
+    // Silent since 23.11; every reading of this parcel since 25.11 failed.
+    const unanswered = taskRef(key, "OPEN", { shippedAt: "2026-11-20T10:00:00.000Z", lastScanAt: "2026-11-23T08:30:00.000Z", checkedAt: "2026-11-25T08:30:00.000Z" });
+    const d = deps([parcel(key, "2026-11-20T10:00:00Z")], {}, [unanswered]);
+    expect(await runLostParcelScan(d)).toMatchObject({ skippedSilent: 1, trackingStopped: 1, due: 0 });
+    expect(d.read).not.toHaveBeenCalled();
+    expect(d.refreshTask).toHaveBeenCalledWith(`task-${key}`, expect.objectContaining({ trackingStoppedAt: now.toISOString(), checkedAt: "2026-11-25T08:30:00.000Z" }));
   });
 });
 
@@ -448,6 +499,21 @@ describe("the memory handed from pass to pass", () => {
 });
 
 describe("pure pieces", () => {
+  it("stops a tracking without a request from a recent reading only, and at the latest a week past the 10 days", () => {
+    const silent = { shippedAt: "2026-11-25T10:00:00.000Z", lastScanAt: "2026-11-28T10:00:00.000Z", movedAt: null };
+    // 12 days without news, read 5 days ago at most (the longest gap between two passes).
+    expect(stopWithoutAsking({ ...silent, checkedAt: "2026-12-05T08:30:00.000Z" }, now)).toBe(true);
+    // Read longer ago (a pause, an outage): read once more first.
+    expect(stopWithoutAsking({ ...silent, checkedAt: "2026-12-05T08:29:00.000Z" }, now)).toBe(false);
+    expect(stopWithoutAsking({ ...silent, checkedAt: "" }, now)).toBe(false);
+    // Easter 2027: Thursday 15:30 to Tuesday 08:30 in Zurich (Good Friday and Easter Monday are Vaud holidays).
+    expect(stopWithoutAsking({ shippedAt: "2027-03-15T10:00:00.000Z", lastScanAt: "2027-03-19T10:00:00.000Z", movedAt: null, checkedAt: "2027-03-25T14:30:00.000Z" }, new Date("2027-03-30T06:30:00Z"))).toBe(true);
+    // A week past the 10 days (17 days without news), even an old reading stops it: never asked forever.
+    expect(stopWithoutAsking({ shippedAt: "2026-11-20T10:00:00.000Z", lastScanAt: "2026-11-23T08:30:00.000Z", movedAt: null, checkedAt: "2026-11-25T08:30:00.000Z" }, now)).toBe(true);
+    // Less than 10 days without news: never.
+    expect(stopWithoutAsking({ ...silent, lastScanAt: "2026-12-01T10:00:00.000Z", checkedAt: "2026-12-09T08:30:00.000Z" }, now)).toBe(false);
+  });
+
   it("measures the silence from the departure when the only scan is older (label pre-advice)", () => {
     const p = parcel("996000000000060000", "2026-12-07T10:00:00Z");
     const f = factsOf(p, { ok: true, key: "k", mailpieceKey: "abc-123", status: "NOT_YET_SENT", statusText: null, lastScanAt: new Date("2026-12-07T08:00:00Z"), lastScanText: "Annonce électronique" }, now, 3);
