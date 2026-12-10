@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 
 import { prisma } from "@/app/lib/prisma";
+import { withTransientDbRetry } from "@/adsanalytics/dbRetry";
+import { log } from "@/adsanalytics/run";
 import type { AggregatedProductRow, CampaignDailyRow } from "@/adsanalytics/transform";
 
 /**
@@ -206,6 +208,10 @@ export type ShoppingProductSnapshotRow = {
   targetedCampaignNames: string[];
 };
 
+function logInventoryRetry(info: { attempt: number; delayMs: number; message: string }): void {
+  log("inventory_sync.db_retry", info);
+}
+
 export async function upsertShoppingProductCurrent(
   rows: ShoppingProductSnapshotRow[],
   runId: string,
@@ -241,7 +247,7 @@ export async function upsertShoppingProductCurrent(
       )`
     );
 
-    await prisma.$executeRaw(Prisma.sql`
+    const statement = Prisma.sql`
       INSERT INTO "public"."ads_shopping_product_current" (
         "id", "merchant_id", "channel", "language_code", "feed_label", "offer_id",
         "title", "brand", "product_type",
@@ -271,7 +277,8 @@ export async function upsertShoppingProductCurrent(
         "last_seen_at" = EXCLUDED."last_seen_at",
         "is_current" = true,
         "updated_at" = CURRENT_TIMESTAMP
-    `);
+    `;
+    await withTransientDbRetry(() => prisma.$executeRaw(statement), { onRetry: logInventoryRetry });
     written += batch.length;
   }
   return written;
@@ -283,12 +290,15 @@ export async function upsertShoppingProductCurrent(
  * mark previously-current untouched rows as not current.
  */
 export async function finalizeShoppingProductCurrent(runId: string): Promise<{ deactivated: number }> {
-  const deactivated = await prisma.$executeRaw(Prisma.sql`
+  const statement = Prisma.sql`
     UPDATE "public"."ads_shopping_product_current"
     SET "is_current" = false, "updated_at" = CURRENT_TIMESTAMP
     WHERE "is_current" = true
       AND "last_seen_run_id" <> ${runId}
-  `);
+  `;
+  const deactivated = await withTransientDbRetry(() => prisma.$executeRaw(statement), {
+    onRetry: logInventoryRetry,
+  });
   return { deactivated };
 }
 
