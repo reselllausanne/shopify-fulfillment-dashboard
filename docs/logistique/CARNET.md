@@ -91,8 +91,12 @@ commandes ouvertes, dans l'ordre du parcours (`WarehouseLocation.walkSequence`, 
 emplacement, photo sur chaque ligne.
 
 - Un geste = deux scans : l'emplacement, puis l'étiquette de la paire. Jamais de clic. Une paire sans emplacement se
-  scanne seule. Une autre boîte du même modèle au même emplacement est acceptée tant qu'aucune paire n'est réservée
-  pour la ligne.
+  scanne seule.
+- **Paire exacte, toujours** : chaque paire a son étiquette unique, et la ligne attend une paire (la réservée, ou celle
+  que la liste propose). Seule l'étiquette de cette paire la prélève. Une autre boîte du même modèle ou de la même
+  taille, même sur le même rayon, est refusée (« Pas la bonne paire », avec l'emplacement de la paire attendue) :
+  aucune substitution par modèle ni par taille. Après « Introuvable », la paire suivante proposée doit être scannée
+  exactement elle aussi.
 - Le scan réserve la paire pour la ligne (`POST shipping/reserve`) et écrit `PICKED` dans le carnet
   (`POST /api/orderbook/mark`, source `SCAN`). « Prélevée » = carnet `PICKED`/`PACKED` **et** paire encore réservée ;
   une réservation seule est une paire encore en rayon.
@@ -103,18 +107,20 @@ emplacement, photo sur chaque ligne.
 **Emballage** (`app/warehouse/emballage`, règles pures dans `pack.ts`, appels dans `ship.ts`) : chaque paire scannée va
 dans son colis ; un colis fermé reçoit son étiquette par les routes de l'écran `/scan`, sans rien en recopier.
 
-- Un champ, tout code : étiquette de paire, colis fournisseur, code-barres (`GET shipping/scan`). Un code-barres seul
-  ne fait jamais partir une paire de rayon non prélevée : son étiquette dit quelle paire c'est.
+- Un champ, tout code : étiquette de paire, colis fournisseur, code-barres (`GET shipping/scan`). Un code-barres (EAN)
+  ou un numéro de colis fournisseur ne fait jamais partir une paire de rayon, prélevée ou non : seule son étiquette
+  dit quelle paire est en main (« Paire de rayon : scanner son étiquette »). Cela vaut aussi quand la route des
+  cartons choisit elle-même la ligne : si elle tombe sur une unité servie par une paire de rayon, l'EAN est refusé.
 - Colis d'une commande (Shopify `fulfill-from-awb`, Galaxus direct `scan-galaxus-direct-label`, Decathlon `ship`) :
   toutes les paires ouvertes de la commande scannées, il se ferme seul (comme `/scan`) ; sinon « Fermer le colis »
   envoie ce qui est dedans.
 - Carton Galaxus entrepôt : `POST /api/scan-awb/packing-session` choisit la ligne (la plus ancienne) et le carton
   (Wohlen, Bülach) ; « Fermer le colis » appelle `…/packing-session/finalize` (un envoi, SSCC, bon de livraison,
-  étiquette Poste, DELR). Les cartons ouverts sont **la session d'emballage de `/scan` elle-même** (même stockage du
-  navigateur, clé `scan.packingSession.entries.v1`, même forme) : lue avant chaque scan et chaque fermeture, réécrite
-  au même endroit, jamais copiée. Une paire mise dans un carton sur l'un des deux écrans y est sur l'autre, et son
-  second scan est refusé (la route reçoit toute la session ; l'écran refuse la même unité ou la même étiquette de
-  paire). Limite connue : un onglet `/scan` déjà ouvert ne relit ce stockage qu'à son rechargement.
+  étiquette Poste, DELR). Les cartons ouverts sont **la session d'emballage partagée, tenue par le serveur**
+  (voir « Cartons ouverts partagés » plus bas) : `/scan` et Emballage la lisent et l'écrivent tous les deux, sur tous
+  les postes. Une paire mise dans un carton sur un écran, sur un poste, est vue sur l'autre à la lecture suivante
+  (toutes les 4 secondes, au retour sur l'onglet, avant chaque scan), et son second scan est refusé, avec le carton
+  et le poste qui la tiennent.
 - La paire de rayon scannée est réservée à l'entrée dans le colis ; le carnet reçoit `PACKED` (paires de rayon
   seulement) puis `LABELLED` avec le numéro de colis à la fermeture. Une commande fermée ou annulée ailleurs quitte
   son colis ouvert.
@@ -123,6 +129,40 @@ dans son colis ; un colis fermé reçoit son étiquette par les routes de l'écr
 
 Retiré avec l'écran Expédition : export CSV, filtres canal/pays, historique au clic, « Relire les canaux »
 (`GET /api/orderbook/history` et `POST /api/orderbook/sync` existent toujours).
+
+## Cartons ouverts partagés (2026-12-10)
+
+Avant : les cartons ouverts (la session d'emballage) vivaient dans le `localStorage` du navigateur
+(`scan.packingSession.entries.v1`), partagés entre `/scan` et Emballage seulement sur le même navigateur ; deux
+ordinateurs ne se voyaient pas. Maintenant le **serveur est la vérité** (`lib/packing/`, migration
+`20261210210000_packing_cartons`, deux tables neuves : `PackingCarton`, `PackingCartonEntry`, rejouable, RLS sans policy).
+
+- **Un carton ouvert par poste et par site Galaxus** (Wohlen, Bülach…). Un poste = un navigateur (identifiant tiré une
+  fois, nom du poste de l'entrepôt s'il est enregistré, sinon « Poste XXXX »). Chaque poste voit les cartons de tous.
+- **Une paire dans UN seul carton ouvert, tous postes confondus**, tenu par la base (index uniques partiels
+  `WHERE "closedAt" IS NULL`) et non seulement par le code : la même unité d'une ligne de commande, la même paire de
+  rayon (`unitId`), la même étiquette (`labelCode`). Le second poste reçoit **409** qui nomme le carton et le poste.
+- Une paire sortie (carton fermé = `SHIPPED`, retirée à la main = `REMOVED`) est libre : la ligne reste en base avec
+  sa date et sa raison. Un carton laissé ouvert par un poste éteint se vide depuis un autre poste (« Retirer », avec
+  confirmation).
+- **Le navigateur ne garde qu'une copie** de ses propres paires (même clé, même forme qu'avant) : s'il ne peut pas
+  joindre le serveur, ou si la migration n'est pas passée (la route répond 503 `available:false`), les écrans
+  travaillent avec cette copie comme avant, avec un avertissement en console et un bandeau « hors ligne » ; ce qui a été
+  ajouté entre-temps est renvoyé au retour du serveur, sauf une paire qu'un autre poste a prise entre-temps (retirée,
+  avec un message). Déployer avant de migrer ne casse donc rien.
+- `/scan` et Emballage partagent le même magasin (`lib/packing/store.ts`, `app/lib/usePackingSession.ts`). `/scan`
+  garde son texte et ses boutons ; il ajoute le badge « shared / offline » et la liste « Open on other stations ».
+  Emballage montre les cartons des autres postes (lecture, « Poste X ») : seul le poste qui l'a ouvert le ferme.
+- Les routes de fermeture et d'expédition (`…/packing-session/finalize`, étiquette Poste, DELR, Shopify, Galaxus) ne
+  changent pas : seul l'endroit où l'état « carton ouvert » est gardé change. Les colis d'une commande client
+  d'Emballage (Shopify, livraison directe, Decathlon) restent gardés dans le navigateur du poste (`warehouse.emballage.v1`).
+
+| Route | Rôle |
+| --- | --- |
+| `GET /api/scan-awb/packing-session/cartons` | toutes les paires de tous les cartons ouverts (ligne, unité, paire de rayon, étiquette, carton, poste) |
+| `POST /api/scan-awb/packing-session/cartons` | `station`, `boxKey`, `boxLabel`, `entry` : une paire entre dans le carton du poste ; **409** + `conflict` {kind UNIT/LABEL/LINE_UNIT, carton, poste} si un carton ouvert la tient |
+| `DELETE /api/scan-awb/packing-session/cartons` | `station`, `refs` : paires retirées à la main (par identifiant de ligne serveur, sinon ligne + position) |
+| `POST /api/scan-awb/packing-session/cartons/close` | `station`, `cartonId` ou `boxKey`, `refs?` : le carton est parti ; ses paires (ou seulement `refs` après un échec partiel) sont libres |
 
 ## Ce que la page Commandes en fait : « À traiter aujourd'hui »
 

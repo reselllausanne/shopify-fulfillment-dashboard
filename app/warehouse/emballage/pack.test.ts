@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { PACKING_SESSION_STORAGE_KEY } from "@/lib/packing/types";
 import type { ShippingPair, ShippingRow, ShippingScan } from "@/lib/warehouse/shipping";
 import {
   SCAN_SESSION_KEY,
@@ -14,8 +15,10 @@ import {
   parcelsOf,
   readScanSession,
   selectionOf,
+  sessionParcelKey,
   sessionPayload,
   sessionUnitKey,
+  shelfPairNeedsLabel,
   type PackEntry,
   type ScanSessionEntry,
 } from "./pack";
@@ -94,22 +97,53 @@ describe("packing — the unit a scan puts in a parcel", () => {
     expect(chooseRow(scan("PARCEL", [row("4")]), new Set(["SHOPIFY:L4:0"]))).toMatchObject({ ok: false });
   });
 
-  it("a product barcode takes the unit whose pair is surely here first", () => {
-    const rows = [row("5", { step: "ON_THE_WAY", bookState: "IN_TRANSIT" }), row("6", { step: "TO_BUY", bookState: "ORDERED" }), row("7"), picked("8", "u8")];
+  it("a product barcode takes the unit whose pair is surely here first (a bought pair that arrived)", () => {
+    const rows = [row("5", { step: "ON_THE_WAY", bookState: "IN_TRANSIT" }), row("6", { step: "TO_BUY", bookState: "ORDERED" }), row("7")];
     const order = (taken: string[]) => {
       const c = chooseRow(scan("PRODUCT", rows), new Set(taken));
       return c.ok ? c.row.orderRef : c.message;
     };
-    expect(order([])).toBe("#8");
-    expect(order(["SHOPIFY:L8:0"])).toBe("#7");
-    expect(order(["SHOPIFY:L8:0", "SHOPIFY:L7:0"])).toBe("#5");
-    expect(order(["SHOPIFY:L8:0", "SHOPIFY:L7:0", "SHOPIFY:L5:0"])).toBe("#6");
-    expect(order(["SHOPIFY:L8:0", "SHOPIFY:L7:0", "SHOPIFY:L5:0", "SHOPIFY:L6:0"])).toBe("Toutes les paires de ce modèle sont déjà dans un colis.");
+    expect(order([])).toBe("#7");
+    expect(order(["SHOPIFY:L7:0"])).toBe("#5");
+    expect(order(["SHOPIFY:L7:0", "SHOPIFY:L5:0"])).toBe("#6");
+    expect(order(["SHOPIFY:L7:0", "SHOPIFY:L5:0", "SHOPIFY:L6:0"])).toBe("Toutes les paires de ce modèle sont déjà dans un colis.");
   });
 
-  it("a shelf pair never leaves on a product barcode alone", () => {
+  it("exact pair: a shelf pair never leaves on a product barcode alone, picked or not, even when it is the only unit of the model", () => {
     const onShelf = row("9", { step: "PICK", bookState: "ORDERED", pair: pair("u9") });
     expect(chooseRow(scan("PRODUCT", [onShelf]), NONE)).toEqual({ ok: false, tone: "warn", message: "Paire de rayon : scanner son étiquette." });
+    // A picked pair is a specific pair of the shelves too: the EAN does not say which box is in hand.
+    expect(chooseRow(scan("PRODUCT", [picked("8", "u8")]), NONE)).toEqual({ ok: false, tone: "warn", message: "Paire de rayon : scanner son étiquette." });
+    // With a bought pair that arrived beside it, the EAN takes that one and never the shelf pair.
+    const c = chooseRow(scan("PRODUCT", [picked("8", "u8"), row("7")]), NONE);
+    expect(c.ok && [c.row.orderRef, c.unitId]).toEqual(["#7", null]);
+    // Once the arrived one is taken, the EAN has nothing left to take: it asks for the label.
+    expect(chooseRow(scan("PRODUCT", [picked("8", "u8"), row("7")]), new Set(["SHOPIFY:L7:0"]))).toMatchObject({ ok: false, message: "Paire de rayon : scanner son étiquette." });
+  });
+
+  it("exact pair: a supplier parcel number does not take a shelf pair either, and its own label does", () => {
+    const heldWithParcel = picked("8", "u8");
+    heldWithParcel.tracking = "1Z888";
+    expect(chooseRow(scan("PARCEL", [heldWithParcel]), NONE)).toEqual({ ok: false, tone: "warn", message: "Paire de rayon : scanner son étiquette." });
+    const c = chooseRow(scan("PAIR", [heldWithParcel], "u8"), NONE);
+    expect(c.ok && [c.row.orderRef, c.unitId]).toEqual(["#8", "u8"]);
+  });
+
+  it("exact pair: the label of ANOTHER pair does not take the pair reserved for a line", () => {
+    // The pair in hand (u2) is reserved for #8, not for #1: it goes to #8, never to #1 which waits for u1.
+    const c = chooseRow(scan("PAIR", [picked("8", "u2"), picked("1", "u1")], "u2"), NONE);
+    expect(c.ok && [c.row.orderRef, c.unitId]).toEqual(["#8", "u2"]);
+    // A pair reserved for a line already in a parcel is not given to another line.
+    expect(chooseRow(scan("PAIR", [picked("8", "u2")], "u2"), new Set(["SHOPIFY:L8:0"]))).toMatchObject({ ok: false, message: "Cette paire est déjà dans un colis." });
+  });
+
+  it("the carton route's own choice of unit may not take a shelf pair without its label", () => {
+    const shelf = row("9", { channel: "GALAXUS_WAREHOUSE", key: "GALAXUS_WAREHOUSE:l9:0", lineRef: "l9", step: "PICK", bookState: "PICKED", pair: pair("u9", { allocationId: "al9" }) });
+    const arrived = row("3", { channel: "GALAXUS_WAREHOUSE", key: "GALAXUS_WAREHOUSE:l3:0", lineRef: "l3" });
+    expect(shelfPairNeedsLabel(shelf, null)).toBe(true);
+    expect(shelfPairNeedsLabel(shelf, "u9")).toBe(false);
+    expect(shelfPairNeedsLabel(arrived, null)).toBe(false);
+    expect(shelfPairNeedsLabel(undefined, null)).toBe(false);
   });
 
   it("an order number is not a pair, and nothing found says what the server said", () => {
@@ -178,7 +212,7 @@ describe("packing — parcels", () => {
   });
 });
 
-describe("packing — the cartons are the scan screen's own session", () => {
+describe("packing — the cartons are the shared packing session", () => {
   // What app/scan/page.tsx writes under scan.packingSession.entries.v1 after one scan.
   const fromScan: ScanSessionEntry = {
     scannedAt: "2026-12-10T09:00:00.000Z",
@@ -204,9 +238,17 @@ describe("packing — the cartons are the scan screen's own session", () => {
   const fromDesk: ScanSessionEntry = { ...fromScan, scannedAt: "2026-12-10T09:05:00.000Z", galaxusOrderId: "G-200", galaxusOrderDbId: "o-200", lineId: "l200", boxKey: "buelach", boxLabel: "Bülach", warehouseUnitId: "u-desk" };
   const gw = (lineId: string, extra: Partial<ShippingRow> = {}) => row(lineId, { channel: "GALAXUS_WAREHOUSE", channelLabel: "Galaxus entrepôt", lineRef: lineId, key: `GALAXUS_WAREHOUSE:${lineId}:0`, ...extra });
 
-  it("uses the scan screen's storage key and reads what it wrote, unchanged", () => {
+  it("keeps the scan screen's storage key for the browser copy, and both screens use the shared store", () => {
     const scanScreen = readFileSync(join(process.cwd(), "app", "scan", "page.tsx"), "utf8");
-    expect(scanScreen).toContain(`const PACKING_SESSION_STORAGE_KEY = "${SCAN_SESSION_KEY}";`);
+    const desk = readFileSync(join(process.cwd(), "app", "warehouse", "emballage", "page.tsx"), "utf8");
+    expect(SCAN_SESSION_KEY).toBe("scan.packingSession.entries.v1");
+    expect(PACKING_SESSION_STORAGE_KEY).toBe(SCAN_SESSION_KEY);
+    for (const screen of [scanScreen, desk]) {
+      expect(screen).toContain("usePackingSession");
+      // Neither screen keeps its own copy of the cartons any more.
+      expect(screen).not.toContain("localStorage.getItem(SCAN_SESSION_KEY)");
+      expect(screen).not.toContain("localStorage.setItem(PACKING_SESSION_STORAGE_KEY");
+    }
     expect(readScanSession(JSON.stringify([fromScan]))).toEqual([fromScan]);
     expect(readScanSession("not json")).toEqual([]);
     expect(readScanSession(null)).toEqual([]);
@@ -228,7 +270,28 @@ describe("packing — the cartons are the scan screen's own session", () => {
     // Whatever the route answers, the same unit of a line never enters the session twice.
     expect(addToSession(session, { ...fromScan, scannedAt: "2026-12-10T10:00:00.000Z" })).toEqual({ ok: false, message: "Cette paire est déjà dans un carton." });
     expect(addToSession(session, { ...fromScan, lineId: "l900", warehouseUnitId: "u-desk" })).toEqual({ ok: false, message: "Cette paire est déjà dans un carton." });
+    // The same label barcode, whatever the unit or the shelf pair it is filed under.
+    expect(addToSession([{ ...fromDesk, labelCode: "u-desk-CH01" }], { ...fromScan, lineId: "l901", labelCode: "u-desk-CH01" })).toEqual({ ok: false, message: "Cette paire est déjà dans un carton." });
     expect(addToSession(session, { ...fromScan, unitIndex: 1 })).toMatchObject({ ok: true });
+  });
+
+  it("shows another station's carton as its own parcel, named after the station, that this desk does not close", () => {
+    const theirs: ScanSessionEntry = { ...fromScan, lineId: "l500", galaxusOrderDbId: "o-500", station: "st-b", stationLabel: "Poste B", serverId: "row-500" };
+    const parcels = parcelsOf(boxEntriesOf([fromScan, theirs], []), []);
+    expect(parcels.map((p) => [p.key, p.label, p.foreign, p.entries.map((e) => e.key)])).toEqual([
+      ["box:wohlen", "Wohlen", null, ["GALAXUS_WAREHOUSE:l100:0"]],
+      ["box:wohlen@st-b", "Wohlen · Poste B", { id: "st-b", label: "Poste B" }, ["GALAXUS_WAREHOUSE:l500:0"]],
+    ]);
+    expect(sessionParcelKey(fromScan)).toBe("box:wohlen");
+    expect(sessionParcelKey(theirs)).toBe("box:wohlen@st-b");
+  });
+
+  it("refuses at the second scan a pair another station holds, like one of this station", () => {
+    const theirs: ScanSessionEntry = { ...fromDesk, station: "st-b", stationLabel: "Poste B" };
+    const taken = new Set([sessionUnitKey(theirs)]);
+    const pairs = new Set(["u-desk"]);
+    expect(chooseRow(scan("PAIR", [gw("l300", { step: "TO_BUY" })], "u-desk"), taken, pairs)).toEqual({ ok: false, tone: "warn", message: "Cette paire est déjà dans un colis." });
+    expect(chooseRow(scan("PARCEL", [gw("l200", { tracking: "1Z200" })]), taken, pairs)).toEqual({ ok: false, tone: "warn", message: "Ce colis est déjà emballé." });
   });
 
   it("tells the carton route every pair of the shared session", () => {
