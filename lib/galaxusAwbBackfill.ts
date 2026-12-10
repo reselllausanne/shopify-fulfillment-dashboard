@@ -1,6 +1,7 @@
 import { prisma } from "@/app/lib/prisma";
 import { extractAwbFromTrackingUrl } from "@/app/lib/stockxTracking";
 import { resolveStockxBuyByOrderNumberWithToken } from "@/decathlon/stx/manualStockxEnrich";
+import { fetchRecentStockxBuyingOrders, normalizeOrderNumberKey, type StockxBuyingNode } from "@/galaxus/stx/stockxClient";
 import {
   computeShipmentCoverageForOrders,
   loadDelrShipmentIdsForOrders,
@@ -16,6 +17,41 @@ import {
 } from "@/lib/stockxAwbBackfill";
 
 const DETAIL_DELAY_MS = 400;
+/** Buying-list pages read once per token per pass to resolve chainId/orderId of links that have none. */
+const BUYING_INDEX_PAGES = { anyState: 10, historical: 6 } as const;
+/** Links absent from the index fall back to the page-by-page search; at most this many per pass. */
+const MAX_SLOW_LOOKUPS_PER_PASS = 8;
+
+/** Order number → StockX chainId/orderId, from the account's buying lists, read ONCE per pass. */
+export type BuyingIndex = Map<string, { chainId: string; orderId: string }>;
+
+/**
+ * 293 Galaxus links carried no chainId (2026-12-10): each one made the backfill walk the buying lists again
+ * (up to 12 pages, several states) — about 14 s per link, 39 links per hourly budget. One read of the lists per
+ * token resolves them all.
+ */
+export async function buildBuyingIndex(token: string): Promise<BuyingIndex> {
+  const index: BuyingIndex = new Map();
+  const add = (nodes: StockxBuyingNode[]) => {
+    for (const n of nodes) {
+      const key = normalizeOrderNumberKey(String(n.orderNumber ?? ""));
+      const chainId = String(n.chainId ?? "").trim();
+      const orderId = String(n.orderId ?? "").trim();
+      if (key && chainId && orderId && !index.has(key)) index.set(key, { chainId, orderId });
+    }
+  };
+  for (const [state, maxPages] of [
+    [null, BUYING_INDEX_PAGES.anyState],
+    ["HISTORICAL", BUYING_INDEX_PAGES.historical],
+  ] as const) {
+    try {
+      add(await fetchRecentStockxBuyingOrders(token, { first: 100, maxPages, state }));
+    } catch (err) {
+      console.warn(`[GALAXUS-AWB] buying index state=${state ?? "any"} failed: ${String((err as Error)?.message ?? err).slice(0, 160)}`);
+    }
+  }
+  return index;
+}
 const MAX_CONSECUTIVE_AUTH_FAILURES = 3;
 const CANDIDATE_POOL_MULTIPLIER = 6;
 
@@ -87,10 +123,18 @@ async function loadBuySnapshot(
     stockxChainId: string | null;
     stockxOrderId: string | null;
     stockxOrderNumber: string;
-  }
+  },
+  opts: { index?: BuyingIndex; allowSlowLookup?: boolean } = {}
 ): Promise<{ snapshot: BuySnapshot | null; httpStatus: number; error: string | null; authFailed: boolean }> {
-  const chainId = String(candidate.stockxChainId ?? "").trim();
-  const orderId = String(candidate.stockxOrderId ?? "").trim();
+  let chainId = String(candidate.stockxChainId ?? "").trim();
+  let orderId = String(candidate.stockxOrderId ?? "").trim();
+  if (!(chainId && orderId) && opts.index) {
+    const hit = opts.index.get(normalizeOrderNumberKey(candidate.stockxOrderNumber));
+    if (hit) {
+      chainId = hit.chainId;
+      orderId = hit.orderId;
+    }
+  }
 
   if (chainId && orderId) {
     const { httpStatus, buyOrder, error } = await fetchBuyOrder(token, chainId, orderId);
@@ -123,6 +167,9 @@ async function loadBuySnapshot(
     }
   }
 
+  if (opts.allowSlowLookup === false) {
+    return { snapshot: null, httpStatus: 404, error: "order_not_in_buying_lists", authFailed: false };
+  }
   const resolved = await resolveStockxBuyByOrderNumberWithToken(token, candidate.stockxOrderNumber);
   if (!resolved.ok) {
     return {
@@ -277,6 +324,16 @@ export async function runGalaxusAwbBackfill(
   let authFailures = 0;
   let consecutiveAuthFailures = 0;
   let abortedReason: string | null = null;
+  const indexes = new Map<string, Promise<BuyingIndex>>();
+  const indexFor = (t: string) => {
+    let p = indexes.get(t);
+    if (!p) {
+      p = buildBuyingIndex(t);
+      indexes.set(t, p);
+    }
+    return p;
+  };
+  let slowLookups = 0;
 
   for (const [index, candidate] of candidates.entries()) {
     if (deadlineAt != null && Date.now() >= deadlineAt) {
@@ -297,8 +354,14 @@ export async function runGalaxusAwbBackfill(
       let error: string | null = null;
       let authFailed = false;
       let lastAuthFailedFromMissing = false;
+      const needsIndex = !(String(candidate.stockxChainId ?? "").trim() && String(candidate.stockxOrderId ?? "").trim());
       for (const attemptToken of tokenPool) {
-        const attempt = await loadBuySnapshot(attemptToken, candidate);
+        const attempt = await loadBuySnapshot(attemptToken, candidate, {
+          index: needsIndex ? await indexFor(attemptToken) : undefined,
+          allowSlowLookup: slowLookups < MAX_SLOW_LOOKUPS_PER_PASS,
+        });
+        if (needsIndex && attempt.error === "order_number_lookup_failed") slowLookups += 1;
+        if (needsIndex && attempt.snapshot && !attempt.snapshot.chainId) slowLookups += 1;
         snapshot = attempt.snapshot;
         httpStatus = attempt.httpStatus;
         error = attempt.error;

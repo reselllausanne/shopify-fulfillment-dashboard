@@ -18,9 +18,16 @@ fi
 # chrome processes, ~12 GB RSS, profile lock fights with the buyer).
 # Set STOCKX_WARM_DAEMON=0 to disable (interactive login / debugging).
 if [ $# -eq 0 ] && [ "${STOCKX_WARM_DAEMON:-1}" = "1" ] && [ "${PLAYWRIGHT_USE_XVFB:-1}" = "1" ]; then
+  # Supervised: the daemon exits (process.exit(1)) when Chromium dies; without a relaunch the hourly remint falls
+  # back to a cold Chromium that Cloudflare Turnstile blocks (2026-12-09 22:00 → whole night without a token).
   (
     sleep 8
-    npx tsx scripts/stockx-warm-daemon.ts both >>/tmp/stockx-warm-daemon.log 2>&1
+    while true; do
+      echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] warm-daemon start" >>/tmp/stockx-warm-daemon.log
+      npx tsx scripts/stockx-warm-daemon.ts both >>/tmp/stockx-warm-daemon.log 2>&1 || true
+      echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] warm-daemon exited, relaunch in 60s" >>/tmp/stockx-warm-daemon.log
+      sleep 60
+    done
   ) &
 fi
 
