@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
 import { computeShipmentCoverageForOrders, loadDelrShipmentIdsForOrders, loadShipmentItemsForOrders, type WarehouseLineShipmentCoverage } from "@/galaxus/warehouse/shipmentLineCoverage";
 import { listUnsettledUnits, type BookDb } from "../book";
@@ -66,7 +67,9 @@ export function galaxusUnits(
   order: GalaxusOrderNode,
   coverage: Record<string, WarehouseLineShipmentCoverage>,
   spare: SparePurchase[],
-  outTracking: string | null
+  outTracking: string | null,
+  /** Product photo by provider key (our Galaxus master data), when known. */
+  images: Map<string, string> = new Map()
 ): UnitObservation[] {
   const direct = order.deliveryType !== "warehouse_delivery";
   const known = new Set(order.lines.flatMap((l) => l.stockxMatches.map((m) => m.stockxOrderNumber)));
@@ -93,7 +96,7 @@ export function galaxusUnits(
       sizeLabel: text(line.size),
       gtin: gtinOf(line.gtin),
       sku: text(line.supplierSku),
-      imageUrl: null,
+      imageUrl: images.get(String(line.supplierSku ?? "")) ?? null,
       customerName: text(order.recipientName) ?? text(order.customerName),
       countryCode: text(order.recipientCountryCode) ?? text(order.customerCountryCode),
       express: Boolean(order.expressDelivery),
@@ -200,6 +203,23 @@ export async function feedGalaxus(db: BookDb, now: number = Date.now()): Promise
   for (const p of parcels) {
     if (p.orderId && p.shipment.delrSentAt && !outTracking.has(p.orderId)) outTracking.set(p.orderId, String(p.shipment.trackingNumber));
   }
-  const observations = orders.flatMap((o) => galaxusUnits(o, coverage, purchases, outTracking.get(o.id) ?? null));
+  const images = await productImages(orders.flatMap((o) => o.lines.map((l) => String(l.supplierSku ?? ""))).filter(Boolean));
+  const observations = orders.flatMap((o) => galaxusUnits(o, coverage, purchases, outTracking.get(o.id) ?? null, images));
   return { observations, warnings: [] };
+}
+
+/** The main photo of each provider key from the Galaxus master data we send; empty when that table is absent. */
+async function productImages(keys: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const unique = [...new Set(keys)];
+  if (!unique.length) return out;
+  try {
+    const rows = await prisma.$queryRaw<Array<{ providerKey: string; img: string | null }>>(
+      Prisma.sql`SELECT "providerKey", "rowJson"->>'MainImageUrl' AS img FROM "GalaxusFeedMasterSnapshot" WHERE "providerKey" IN (${Prisma.join(unique)})`
+    );
+    for (const r of rows) if (r.img) out.set(r.providerKey, r.img);
+  } catch {
+    // No master data here (test database, other deployment): rows simply show no photo.
+  }
+  return out;
 }

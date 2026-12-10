@@ -158,11 +158,9 @@ export function taskFor(u: Pick<BookUnit, "channel" | "lineRef" | "unitIndex" | 
 
 const SEVERITY_RANK: Record<OpsSeverity, number> = { urgent: 0, normal: 1, low: 2 };
 
-/** Galaxus lines a partner supplier ships itself (NER_…, REI_…) are not ours to buy or track; StockX lines (STX_…) are. */
+/** NER ships its own Galaxus lines (NER_…): not ours to buy or track. Every other line is, depositors' stock included. */
 export function isOurSupply(u: Pick<BookUnit, "channel" | "sku">): boolean {
-  if (u.channel !== "GALAXUS") return true;
-  const sku = String(u.sku ?? "").trim();
-  return !sku || /^STX_/i.test(sku);
+  return !(u.channel === "GALAXUS" && /^NER_/i.test(String(u.sku ?? "").trim()));
 }
 
 export async function buildTodo(db: BookDb, now: Date = new Date()): Promise<TodoResult> {

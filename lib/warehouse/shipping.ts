@@ -136,6 +136,8 @@ export type ShippingPair = {
   ownerName: string | null;
   /** Set when this pair is reserved for this very line. */
   allocationId: string | null;
+  /** The photo on the pair's own record, shown when the channel gave none. */
+  imageUrl: string | null;
 };
 
 export type ShippingRow = Omit<ShippingLineInput, "units"> & {
@@ -199,6 +201,7 @@ const pairFromCandidate = (c: SaleCandidate): ShippingPair => ({
   locationShortCode: c.locationShortCode,
   ownerName: c.ownerKind === "PARTNER" ? c.ownerName : null,
   allocationId: null,
+  imageUrl: c.itemImageUrl ?? null,
 });
 
 const pairFromAllocation = (a: SaleAllocationView): ShippingPair => ({
@@ -208,6 +211,7 @@ const pairFromAllocation = (a: SaleAllocationView): ShippingPair => ({
   locationShortCode: a.locationShortCode,
   ownerName: a.ownerKind === "PARTNER" ? a.ownerName : null,
   allocationId: a.id,
+  imageUrl: a.itemImageUrl ?? null,
 });
 
 /** Express first, then the oldest order: the order in which pairs are given and rows are shown. */
@@ -278,6 +282,7 @@ export function buildShippingRows(
       const late = step === "ON_THE_WAY" && eta !== null && Date.parse(eta) < now - DAY;
       rows.push({
         ...head,
+        imageUrl: head.imageUrl ?? pair?.imageUrl ?? null,
         key: `${line.channel}:${line.lineRef}:${index}`,
         unitNo: index + 1,
         unitCount: Math.max(line.lineQuantity ?? 0, units.length, index + 1),

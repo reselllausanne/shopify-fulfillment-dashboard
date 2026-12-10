@@ -115,13 +115,6 @@ function History({ row, units, onClose }: { row: LineHead; units: HistoryUnit[];
   );
 }
 
-/** The former screen of this channel, with the code that finds the row there: the way out when the gesture here fails. */
-function oldScreenHref(r: ShippingRow): string | null {
-  if (r.labelScreen !== "/scan") return r.labelScreen;
-  const code = r.step === "PICK" || r.step === "OTHER_STOCK" ? r.gtin : (r.tracking ?? r.gtin);
-  return code ? `/scan?code=${encodeURIComponent(code)}` : "/scan";
-}
-
 /** The pair can be put in a parcel now, or the person says it is here. */
 const canShip = (r: ShippingRow) => r.step === "PICK" || r.step === "ARRIVED" || r.step === "OTHER_STOCK" || r.step === "ON_THE_WAY";
 
@@ -202,7 +195,11 @@ function Actions({ r, a }: { r: ShippingRow; a: RowActions }) {
           Réserver seulement
         </Btn>
       ) : null}
-      {canShip(r) ? (
+      {r.step === "PICK" && !a.scannedUnitId ? (
+        <span className="text-xs text-slate-500 dark:text-slate-400" title="Prendre la paire en rayon et scanner son étiquette : la ligne réapparaît ici avec le bouton d'expédition">
+          Scanner l'étiquette de la paire
+        </span>
+      ) : canShip(r) ? (
         <Btn size="sm" variant={r.step === "ON_THE_WAY" ? "secondary" : "primary"} onClick={() => a.ship(r, unitId)} busy={a.busy === r.key} title={shipPromise(r)}>
           {r.step === "ON_THE_WAY" ? "Le colis est là : étiquette + expédier" : "Étiquette + expédier"}
         </Btn>
@@ -290,7 +287,6 @@ export default function ShippingPage() {
   const [suggestions, setSuggestions] = useState<SearchHit[]>([]);
   // The row about to leave, waiting for the person's yes; the pair in hand leaves the stock with it unless unticked.
   const [leaving, setLeaving] = useState<{ row: ShippingRow; unitId: string | null } | null>(null);
-  const [takePair, setTakePair] = useState(true);
   const [leavingBusy, setLeavingBusy] = useState(false);
   const d = board.data?.available ? board.data : null;
 
@@ -390,7 +386,7 @@ export default function ShippingPage() {
   const shipNow = async () => {
     if (!leaving) return;
     const { row, unitId } = leaving;
-    const reserve = Boolean(takePair && unitId && d?.reservationsEnabled && !row.pair?.allocationId);
+    const reserve = Boolean(unitId && d?.reservationsEnabled && !row.pair?.allocationId);
     setLeavingBusy(true);
     setFailure(null);
     setDone(null);
@@ -406,8 +402,7 @@ export default function ShippingPage() {
       const result = await shipRow(row);
       const head = `${row.orderRef} · ${row.productName}${row.sizeLabel ? ` ${row.sizeLabel}` : ""}`;
       if (!result.ok) {
-        const old = oldScreenHref(row);
-        setFailure(`${head} : ${result.message}${reserve ? " La paire reste réservée pour cette commande." : ""}${old && result.status !== "ALREADY_FULFILLED" ? ` Ancien écran : ${old}` : ""}`);
+        setFailure(`${head} : ${result.message}${reserve ? " La paire reste réservée pour cette commande." : ""}`);
         if (result.alreadyDone) await markLabelled(row, result).catch(() => null);
         setLeaving(null);
         await board.reload();
@@ -554,11 +549,6 @@ export default function ShippingPage() {
           onClose={() => (leavingBusy ? null : setLeaving(null))}
           footer={
             <>
-              {oldScreenHref(leaving.row) ? (
-                <Link className="mr-auto self-center text-xs text-slate-500 underline" href={oldScreenHref(leaving.row)!}>
-                  Ancien écran →
-                </Link>
-              ) : null}
               <Btn onClick={() => setLeaving(null)} disabled={leavingBusy}>
                 Annuler
               </Btn>
@@ -587,7 +577,7 @@ export default function ShippingPage() {
               <Notice tone="amber">Le carnet attend encore ce colis du fournisseur : confirmer seulement si la paire est bien là.</Notice>
             ) : null}
             {leaving.unitId && d?.reservationsEnabled && !leaving.row.pair?.allocationId ? (
-              <Toggle checked={takePair} onChange={setTakePair} label={`La paire ${leaving.row.pair?.shortRef ?? "scannée"} sort du stock avec ce colis`} />
+              <p className="text-xs text-slate-500">La paire {leaving.row.pair?.shortRef ?? "scannée"} sort du stock avec ce colis.</p>
             ) : leaving.row.pair?.allocationId ? (
               <p className="text-xs text-slate-500">La paire {leaving.row.pair.shortRef} est réservée pour cette commande : elle sortira du stock au départ.</p>
             ) : null}

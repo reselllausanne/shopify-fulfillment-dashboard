@@ -93,13 +93,13 @@ describe("the buyer's word on a unit of the book", () => {
 });
 
 describe("isOurSupply: partner lines are not ours to buy or track", () => {
-  it("keeps StockX and unkeyed Galaxus lines, every Shopify line", () => {
+  it("keeps StockX, depositor and unkeyed Galaxus lines, every Shopify line", () => {
     expect(isOurSupply({ channel: "GALAXUS", sku: "STX_198689558940" })).toBe(true);
+    expect(isOurSupply({ channel: "GALAXUS", sku: "REI_123" })).toBe(true);
     expect(isOurSupply({ channel: "GALAXUS", sku: null })).toBe(true);
     expect(isOurSupply({ channel: "SHOPIFY", sku: "NER_1" })).toBe(true);
   });
-  it("leaves NER and other partner lines out", () => {
+  it("leaves NER lines out", () => {
     expect(isOurSupply({ channel: "GALAXUS", sku: "NER_194513843725" })).toBe(false);
-    expect(isOurSupply({ channel: "GALAXUS", sku: "REI_123" })).toBe(false);
   });
 });
