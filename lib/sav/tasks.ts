@@ -2,19 +2,48 @@ import { prisma } from "@/app/lib/prisma";
 import { normalizeOrderName } from "./orderFacts";
 
 /**
- * Work waiting for the customer-service person, opened by the warehouse or the order book. Today one kind:
- * a returned pair was seen (scanned back into stock, or marked returned in the order book), and someone has
- * to decide what the customer gets. Nothing here refunds anything: the decision is written in words, the
- * refund itself is done where it is done today (Shopify, the Galaxus portal).
+ * Work waiting for the customer-service person, opened by the warehouse, the order book or the parcel watch.
+ * Two kinds:
+ *   RETURN_DECISION  a returned pair was seen (scanned back into stock, or marked returned in the order book),
+ *                    someone has to decide what the customer gets;
+ *   LOST_PARCEL      a parcel we sent has had no new carrier scan for 3 business days (lib/lostParcel/scan.ts),
+ *                    someone has to chase it with La Poste.
+ * Nothing here refunds, writes to a customer or to a shop: the decision is written in words, the gesture itself
+ * is done where it is done today (Shopify, the Galaxus portal, La Poste).
  */
 
-export type SavTaskKind = "RETURN_DECISION";
+export type SavTaskKind = "RETURN_DECISION" | "LOST_PARCEL";
 export type SavTaskStatus = "OPEN" | "DONE" | "DISMISSED";
 export type ReturnSeenBy = "WAREHOUSE" | "ORDERBOOK";
 export type ReturnKind = "CUSTOMER_RETURN" | "SHIPMENT_CANCELLED";
 
+/** A parcel the carrier has not scanned for a while (task kind LOST_PARCEL). Dates are ISO strings. */
+export type LostParcelFacts = {
+  /** The parcel number without dots or spaces: one task per key, ever. */
+  key: string;
+  carrier: string;
+  trackingNumber: string;
+  trackingUrl: string;
+  shippedAt: string;
+  /** Newest carrier scan; null = the carrier never scanned it since it left. */
+  lastScanAt: string | null;
+  lastScanText: string | null;
+  carrierStatus: string | null;
+  carrierStatusText: string | null;
+  /** Business days without a scan at the last check (the screens recount from lastScanAt / shippedAt). */
+  businessDays: number;
+  threshold: number;
+  /** Last carrier reading. */
+  checkedAt: string;
+  /** The carrier scanned the parcel again after the alert. */
+  movedAt?: string | null;
+};
+
 export type SavTaskDetails = {
-  seenBy: ReturnSeenBy;
+  /** Return tasks: who saw the pair come back. */
+  seenBy?: ReturnSeenBy;
+  /** Lost-parcel tasks: the parcel and what the carrier last said. */
+  parcel?: LostParcelFacts | null;
   productName?: string | null;
   sizeLabel?: string | null;
   gtin?: string | null;
@@ -173,6 +202,77 @@ export async function openReturnDecisionTask(input: {
     data: { kind: "RETURN_DECISION", orderName, channel: clean(input.channel, 40), orderRef: clean(input.orderRef, 80), unitId, lineId, title, details: details as object, createdBy: by },
   });
   return toRow(row);
+}
+
+/** Who opens, refreshes and closes the lost-parcel tasks by itself (the parcel watch). */
+export const LOST_PARCEL_ACTOR = "suivi-colis";
+
+const workingDays = (n: number) => `${n} jour${n > 1 ? "s" : ""} ouvré${n > 1 ? "s" : ""}`;
+
+/** Pure: the one line the list shows for a parcel without news (or that moved again after the alert). */
+export function lostParcelTaskTitle(p: Pick<LostParcelFacts, "carrier" | "trackingNumber" | "businessDays" | "lastScanAt" | "movedAt">, orderName: string): string {
+  const parcel = `commande ${orderName}, ${p.carrier} ${p.trackingNumber}`;
+  if (p.movedAt) return `Colis reparti : ${parcel}, nouveau scan après l'alerte. Fermer si le client est servi.`;
+  const silence = p.lastScanAt ? `aucun nouveau scan depuis ${workingDays(p.businessDays)}` : `jamais scanné depuis son départ (${workingDays(p.businessDays)})`;
+  return `Colis bloqué : ${parcel}, ${silence}. Chercher avec La Poste ?`;
+}
+
+export type LostParcelTaskRef = { id: string; status: SavTaskStatus; orderName: string; channel: string | null; orderRef: string | null; parcel: LostParcelFacts };
+
+/** Every open lost-parcel task, and the decided ones opened since `since`, by parcel key (the newest task of a key wins). */
+export async function lostParcelTasksByKey(since: Date): Promise<Map<string, LostParcelTaskRef>> {
+  const rows = await prisma.savTask.findMany({
+    where: { kind: "LOST_PARCEL", OR: [{ status: "OPEN" }, { createdAt: { gte: since } }] },
+    orderBy: { createdAt: "asc" },
+    select: { id: true, status: true, orderName: true, channel: true, orderRef: true, details: true },
+  });
+  const out = new Map<string, LostParcelTaskRef>();
+  for (const r of rows) {
+    const parcel = (r.details as SavTaskDetails | null)?.parcel;
+    if (parcel?.key) out.set(parcel.key, { id: r.id, status: r.status as SavTaskStatus, orderName: r.orderName, channel: r.channel, orderRef: r.orderRef, parcel });
+  }
+  return out;
+}
+
+/**
+ * One task per parcel, ever. A parcel already known is never opened twice: an open task gets the fresh carrier
+ * facts, a decided one (done, dismissed) stays as the person left it. `created` says whether this call opened it.
+ */
+export async function openLostParcelTask(input: { channel: string | null; orderRef: string | null; orderName: string; parcel: LostParcelFacts }): Promise<{ task: SavTaskRow; created: boolean }> {
+  const orderName = clean(input.orderName, 80);
+  const key = clean(input.parcel.key, 60);
+  if (!orderName || !key) throw new SavTaskError("Colis sans commande ou sans numéro : impossible d'ouvrir la tâche.");
+  const parcel: LostParcelFacts = { ...input.parcel, key };
+  const title = lostParcelTaskTitle(parcel, orderName);
+  const existing = await prisma.savTask.findFirst({ where: { kind: "LOST_PARCEL", details: { path: ["parcel", "key"], equals: key } }, orderBy: { createdAt: "desc" } });
+  if (existing) {
+    if (existing.status !== "OPEN") return { task: toRow(existing), created: false };
+    const details = { ...((existing.details as SavTaskDetails | null) ?? {}), parcel };
+    const row = await prisma.savTask.update({ where: { id: existing.id }, data: { title, details: details as object } });
+    return { task: toRow(row), created: false };
+  }
+  const row = await prisma.savTask.create({
+    data: { kind: "LOST_PARCEL", orderName, channel: clean(input.channel, 40), orderRef: clean(input.orderRef, 80), title, details: { parcel } as object, createdBy: LOST_PARCEL_ACTOR },
+  });
+  return { task: toRow(row), created: true };
+}
+
+/** New carrier facts for a parcel whose task is still open (it moved again, or is still silent). False when the task is decided. */
+export async function refreshLostParcelTask(id: string, parcel: LostParcelFacts): Promise<boolean> {
+  const row = await prisma.savTask.findUnique({ where: { id }, select: { kind: true, status: true, orderName: true, details: true } });
+  if (!row || row.kind !== "LOST_PARCEL" || row.status !== "OPEN") return false;
+  const details = { ...((row.details as SavTaskDetails | null) ?? {}), parcel };
+  const done = await prisma.savTask.updateMany({ where: { id, status: "OPEN" }, data: { title: lostParcelTaskTitle(parcel, row.orderName), details: details as object } });
+  return done.count > 0;
+}
+
+/** The carrier says delivered: the open task closes by itself with the reason written (it can be reopened). */
+export async function closeLostParcelTask(id: string, decision: string): Promise<boolean> {
+  const done = await prisma.savTask.updateMany({
+    where: { id, kind: "LOST_PARCEL", status: "OPEN" },
+    data: { status: "DONE", decision: clean(decision, 800), decidedBy: LOST_PARCEL_ACTOR, decidedAt: new Date() },
+  });
+  return done.count > 0;
 }
 
 export async function listSavTasks(filter: { status?: "OPEN" | "ALL"; orderNames?: string[]; limit?: number } = {}): Promise<SavTaskRow[]> {

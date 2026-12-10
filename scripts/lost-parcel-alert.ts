@@ -1,109 +1,47 @@
 /**
- * Lost-parcel alert (VPS cron, weekdays). A shipped Shopify parcel whose Swiss Post
- * tracking has not moved for 2 business days is pushed to ntfy once, so Théo can chase it
- * (find it, call La Poste, rebuy the pair). Read-only: never touches Shopify or the DB.
+ * The parcel watch by hand. The background worker runs it by itself at 08:30 and 15:30 on business days when
+ * LOST_PARCEL_SCAN=1 (lib/lostParcel/loop.ts); this script is for looking at one pass.
  *
- *   npx tsx scripts/lost-parcel-alert.ts [--dry-run] [--days=30]
+ *   npx tsx scripts/lost-parcel-alert.ts           dry run: reads our parcels and La Poste, writes nothing
+ *   npx tsx scripts/lost-parcel-alert.ts --write   also opens / refreshes / closes the SAV tasks, pushes new alerts
+ *   --max=50  at most 50 carrier reads    --days=14  parcels sent in the last 14 days    --threshold=2
+ *
+ * On the VPS: docker compose exec -T worker-ops-background npx tsx scripts/lost-parcel-alert.ts
+ * Never writes to a customer, a shop or the carrier.
  */
 import { prisma } from "@/app/lib/prisma";
-import { fetchSwissPostMailpieceDetail, fetchSwissPostMailpieceEvents } from "@/lib/swissPost";
-import { notifyNtfy } from "@/lib/notify/ntfy";
-import { LOST_PARCEL_BUSINESS_DAYS, businessDaysSince, isStuck, lastEventAt } from "@/lib/lostParcel/stuck";
+import { runLostParcelPass, type ScanConfig, type ScanEvent } from "@/lib/lostParcel/scan";
 
-const DRY = process.argv.includes("--dry-run");
-const DAYS = Number(process.argv.find((a) => a.startsWith("--days="))?.split("=")[1] ?? 30);
-const MAX = 200;
-const CONCURRENCY = 4;
-
-type Row = {
-  shopifyOrderId: string;
-  shopifyOrderName: string | null;
-  trackingNumber: string;
-  swissPostLabelId: string | null;
-  swissPostBarcode: string | null;
-  createdAt: Date;
+const arg = (name: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.split("=")[1];
+const num = (name: string) => {
+  const n = Number(arg(name));
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
 };
 
+const WRITE = process.argv.includes("--write");
+const UNREADABLE_LINES = 15;
+
 async function main() {
-  const now = new Date();
-  const since = new Date(now.getTime() - DAYS * 86_400_000);
-  const rows: Row[] = await prisma.shopifyFulfillmentRecord.findMany({
-    where: {
-      createdAt: { gte: since },
-      NOT: { swissPostStatus: { in: ["DELIVERED", "RETURNED", "WAITING_FOR_PICKUP"] } },
-    },
-    orderBy: { createdAt: "desc" },
-    take: MAX,
-    select: {
-      shopifyOrderId: true,
-      shopifyOrderName: true,
-      trackingNumber: true,
-      swissPostLabelId: true,
-      swissPostBarcode: true,
-      createdAt: true,
-    },
-  });
-
-  const orders = await prisma.shopifyOrder.findMany({
-    where: { shopifyOrderId: { in: [...new Set(rows.map((r) => r.shopifyOrderId))] } },
-    select: { shopifyOrderId: true, cancelledAt: true, financialStatus: true },
-  });
-  const skip = new Set(
-    orders
-      .filter((o) => o.cancelledAt || /refunded/i.test(String(o.financialStatus ?? "")))
-      .map((o) => o.shopifyOrderId)
-  );
-
-  const todo = rows.filter((r) => !skip.has(r.shopifyOrderId) && businessDaysSince(r.createdAt, now) >= LOST_PARCEL_BUSINESS_DAYS);
-  let checked = 0;
-  let stuck = 0;
-  let failed = 0;
-  const queue = [...todo];
-
-  async function worker() {
-    for (let r = queue.shift(); r; r = queue.shift()) {
-      const key = r.swissPostLabelId || r.trackingNumber || r.swissPostBarcode || "";
-      if (!key) continue;
-      try {
-        const [detail, events] = await Promise.all([
-          fetchSwissPostMailpieceDetail(key),
-          fetchSwissPostMailpieceEvents(key),
-        ]);
-        if (!detail.ok && !events.ok) {
-          failed++;
-          continue;
-        }
-        checked++;
-        const status: string | null = detail.data?.status?.status ?? null;
-        const lastMoveAt = lastEventAt(events.data) ?? r.createdAt;
-        if (!isStuck({ status, lastMoveAt, now })) continue;
-        stuck++;
-        const order = r.shopifyOrderName || r.shopifyOrderId;
-        const days = businessDaysSince(lastMoveAt, now);
-        const last = detail.data?.status?.title || "aucun scan";
-        console.log(`STUCK ${order} ${r.trackingNumber} ${days}j ouvrés — ${last}`);
-        if (!DRY) {
-          await notifyNtfy({
-            title: `Colis bloqué ${order}`,
-            message: `Aucun mouvement depuis ${days} jours ouvrés (dernier statut : ${last}). Suivi ${r.trackingNumber}. À chercher / appeler la Poste, puis rebuy si perdu.`,
-            priority: "high",
-            tags: ["package", "warning"],
-            dedupeKey: `lost-parcel:${r.shopifyOrderId}:${r.trackingNumber}`,
-          });
-        }
-      } catch (e) {
-        failed++;
-        console.error(`ERR ${r.shopifyOrderName ?? r.shopifyOrderId}`, e instanceof Error ? e.message : e);
-      }
-    }
-  }
-
-  await Promise.all(Array.from({ length: CONCURRENCY }, worker));
-  console.log(JSON.stringify({ candidates: rows.length, eligible: todo.length, checked, stuck, failed, dryRun: DRY }));
-  await prisma.$disconnect();
+  const cfg: Partial<ScanConfig> = {};
+  if (num("max")) cfg.maxReads = num("max");
+  if (num("days")) cfg.windowDays = num("days");
+  if (num("threshold")) cfg.threshold = num("threshold");
+  let unreadable = 0;
+  const log = (e: ScanEvent) => {
+    const p = e.parcel;
+    if (e.outcome === "UNREADABLE" && ++unreadable > UNREADABLE_LINES) return;
+    const why = e.outcome === "UNREADABLE" ? (e.read && !e.read.ok ? e.read.message : "non demandé (même refus sur tous les colis)") : `${e.days ?? "?"} j ouvrés sans scan${e.task ? `, tâche ${e.task}` : ""}`;
+    console.log([p.channel.padEnd(17), p.orderName.padEnd(12), p.trackingNumber.padEnd(22), `parti ${p.shippedAt.toISOString().slice(0, 10)}`, e.outcome.padEnd(10), why].join(" "));
+  };
+  console.log(WRITE ? "[lost-parcel] pass WITH writes (SAV tasks, push)" : "[lost-parcel] dry run: nothing is written (add --write to open the SAV tasks)");
+  const summary = await runLostParcelPass({ dryRun: !WRITE, log, cfg });
+  if (unreadable > UNREADABLE_LINES) console.log(`… ${unreadable - UNREADABLE_LINES} other unreadable parcel(s) not listed`);
+  console.log(JSON.stringify(summary, null, 2));
 }
 
-main().catch((e) => {
-  console.error(e);
-  process.exit(1);
-});
+main()
+  .catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+  })
+  .finally(() => prisma.$disconnect());

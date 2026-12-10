@@ -1,0 +1,225 @@
+import type { PrismaClient } from "@prisma/client";
+import { isSwissPostOutbound, shopifyOrderIdAliases, toShopifyOrderGid } from "@/app/lib/swissPostCustomerTracking";
+import { savOrderName } from "@/lib/sav/tasks";
+import { compactTracking, isTerminalStatus, swissPostTrackingLink } from "./stuck";
+
+/**
+ * The parcels we sent with Swiss Post and that may still be on their way: Shopify parcels made at the scan
+ * station, Galaxus shipments (direct to the customer, or to the Galaxus warehouse), Decathlon shipments.
+ * Read-only. A customer tracking is only ever a Swiss Post number: anything else (a StockX inbound AWB written
+ * by mistake, a foreign carrier) is left out.
+ */
+
+export type ParcelChannel = "SHOPIFY" | "GALAXUS_DIRECT" | "GALAXUS_WAREHOUSE" | "DECATHLON";
+
+export const SWISS_POST = "Poste suisse";
+
+export type WatchedParcel = {
+  /** The parcel number without dots or spaces: one parcel, one key. */
+  key: string;
+  channel: ParcelChannel;
+  /** The order as the SAV screens write it ("#8101" for Shopify, the portal number elsewhere). */
+  orderName: string;
+  orderRef: string;
+  trackingNumber: string;
+  trackingUrl: string;
+  carrier: string;
+  /** When the parcel left (label made at the scan station, shipment marked sent). */
+  shippedAt: Date;
+  /** Every key the Swiss Post tracking API may know the parcel by, best first. */
+  mailpieceKeys: string[];
+};
+
+const clean = (v: string | null | undefined) => {
+  const s = String(v ?? "").trim();
+  return s || null;
+};
+
+const uniq = (values: Array<string | null | undefined>) => [...new Set(values.map((v) => clean(v)).filter((v): v is string => Boolean(v)))];
+
+export type ShopifyRecordRow = {
+  shopifyOrderId: string;
+  shopifyOrderName: string | null;
+  trackingNumber: string;
+  trackingUrl: string | null;
+  trackingCompany: string | null;
+  swissPostLabelId: string | null;
+  swissPostBarcode: string | null;
+  swissPostStatus: string | null;
+  labelGeneratedAt: Date | null;
+  createdAt: Date;
+};
+
+export type ShopifyOrderFacts = { cancelledAt: Date | null; financialStatus: string | null; orderName?: string | null };
+
+/** Pure: a Shopify parcel worth watching, or null (cancelled or refunded order, known delivered, not Swiss Post). */
+export function parcelFromShopifyRecord(r: ShopifyRecordRow, order: ShopifyOrderFacts | null | undefined): WatchedParcel | null {
+  if (order?.cancelledAt || /^refunded$/i.test(String(order?.financialStatus ?? "").trim())) return null;
+  if (isTerminalStatus(r.swissPostStatus)) return null;
+  const number = clean(r.trackingNumber) ?? clean(r.swissPostLabelId) ?? clean(r.swissPostBarcode);
+  if (!number || !isSwissPostOutbound({ trackingNumber: number, trackingUrl: r.trackingUrl, trackingCompany: r.trackingCompany })) return null;
+  const orderRef = clean(r.shopifyOrderName) ?? clean(order?.orderName) ?? r.shopifyOrderId;
+  return {
+    key: compactTracking(number),
+    channel: "SHOPIFY",
+    orderName: savOrderName("SHOPIFY", orderRef) ?? orderRef,
+    orderRef,
+    trackingNumber: number,
+    trackingUrl: swissPostTrackingLink(number),
+    carrier: SWISS_POST,
+    shippedAt: r.labelGeneratedAt ?? r.createdAt,
+    mailpieceKeys: uniq([r.swissPostLabelId, r.trackingNumber, compactTracking(r.trackingNumber), r.swissPostBarcode]),
+  };
+}
+
+export type GalaxusShipmentRow = {
+  trackingNumber: string | null;
+  carrierFinal: string | null;
+  carrierRaw: string | null;
+  shippedAt: Date | null;
+  order: { galaxusOrderId: string; orderNumber: string | null; cancelledAt: Date | null; deliveryType: string | null } | null;
+};
+
+/** Pure: a Galaxus shipment that left with a Swiss Post number, or null. */
+export function parcelFromGalaxusShipment(s: GalaxusShipmentRow): WatchedParcel | null {
+  const number = clean(s.trackingNumber);
+  if (!number || !s.shippedAt || !s.order || s.order.cancelledAt) return null;
+  if (!isSwissPostOutbound({ trackingNumber: number, trackingCompany: s.carrierFinal ?? s.carrierRaw })) return null;
+  const orderRef = clean(s.order.orderNumber) ?? s.order.galaxusOrderId;
+  const channel: ParcelChannel = s.order.deliveryType === "warehouse_delivery" ? "GALAXUS_WAREHOUSE" : "GALAXUS_DIRECT";
+  return {
+    key: compactTracking(number),
+    channel,
+    orderName: savOrderName(channel, orderRef) ?? orderRef,
+    orderRef,
+    trackingNumber: number,
+    trackingUrl: swissPostTrackingLink(number),
+    carrier: SWISS_POST,
+    shippedAt: s.shippedAt,
+    mailpieceKeys: uniq([number, compactTracking(number)]),
+  };
+}
+
+/** Decathlon (Mirakl) states after which a parcel is no longer ours to chase: received, closed, cancelled. */
+const DECATHLON_DONE = new Set(["RECEIVED", "CLOSED", "CANCELED", "CANCELLED", "ORDER_CANCELLED", "REFUSED", "REFUNDED"]);
+
+export type DecathlonShipmentRow = {
+  trackingNumber: string | null;
+  carrierFinal: string | null;
+  carrierRaw: string | null;
+  shippedAt: Date | null;
+  order: { orderId: string; orderNumber: string | null; orderState: string | null } | null;
+};
+
+/** Pure: a Decathlon shipment that left with a Swiss Post number, or null. */
+export function parcelFromDecathlonShipment(s: DecathlonShipmentRow): WatchedParcel | null {
+  const number = clean(s.trackingNumber);
+  if (!number || !s.shippedAt || !s.order) return null;
+  if (DECATHLON_DONE.has(String(s.order.orderState ?? "").toUpperCase())) return null;
+  if (!isSwissPostOutbound({ trackingNumber: number, trackingCompany: s.carrierFinal ?? s.carrierRaw })) return null;
+  const orderRef = clean(s.order.orderNumber) ?? s.order.orderId;
+  return {
+    key: compactTracking(number),
+    channel: "DECATHLON",
+    orderName: savOrderName("DECATHLON", orderRef) ?? orderRef,
+    orderRef,
+    trackingNumber: number,
+    trackingUrl: swissPostTrackingLink(number),
+    carrier: SWISS_POST,
+    shippedAt: s.shippedAt,
+    mailpieceKeys: uniq([number, compactTracking(number)]),
+  };
+}
+
+/** Pure: one row per parcel (the first source that names it wins), the most recent departures first. */
+export function mergeParcels(...lists: Array<Array<WatchedParcel | null>>): WatchedParcel[] {
+  const seen = new Map<string, WatchedParcel>();
+  for (const list of lists) {
+    for (const p of list) {
+      if (p && p.key && !seen.has(p.key)) seen.set(p.key, p);
+    }
+  }
+  return [...seen.values()].sort((a, b) => b.shippedAt.getTime() - a.shippedAt.getTime());
+}
+
+export type ParcelDb = Pick<PrismaClient, "shopifyFulfillmentRecord" | "shopifyOrder" | "shipment" | "decathlonShipment">;
+
+/** Rows read per source at most; at ~40 orders a day, three weeks fit well under it. */
+const PER_SOURCE = 2000;
+
+/**
+ * The parcels sent in the last `windowDays` days. Each source is read on its own: one table missing on this
+ * database names itself in `warnings` and the others still count.
+ */
+export async function listWatchedParcels(db: ParcelDb, opts: { now: Date; windowDays: number }): Promise<{ parcels: WatchedParcel[]; warnings: string[] }> {
+  const since = new Date(opts.now.getTime() - opts.windowDays * 86_400_000);
+  const warnings: string[] = [];
+  const soft = async (label: string, run: () => Promise<Array<WatchedParcel | null>>) => {
+    try {
+      return await run();
+    } catch (err) {
+      warnings.push(`${label} : ${err instanceof Error ? err.message.split("\n")[0] : String(err)}`);
+      return [];
+    }
+  };
+
+  const shopify = await soft("Colis Shopify", async () => {
+    const rows = await db.shopifyFulfillmentRecord.findMany({
+      where: { createdAt: { gte: since } },
+      orderBy: { createdAt: "desc" },
+      take: PER_SOURCE,
+      select: {
+        shopifyOrderId: true,
+        shopifyOrderName: true,
+        trackingNumber: true,
+        trackingUrl: true,
+        trackingCompany: true,
+        swissPostLabelId: true,
+        swissPostBarcode: true,
+        swissPostStatus: true,
+        labelGeneratedAt: true,
+        createdAt: true,
+      },
+    });
+    const ids = [...new Set(rows.flatMap((r) => shopifyOrderIdAliases(r.shopifyOrderId)))];
+    const orders = ids.length
+      ? await db.shopifyOrder.findMany({ where: { shopifyOrderId: { in: ids } }, select: { shopifyOrderId: true, orderName: true, cancelledAt: true, financialStatus: true } })
+      : [];
+    const byGid = new Map(orders.map((o) => [toShopifyOrderGid(o.shopifyOrderId), o]));
+    return rows.map((r) => parcelFromShopifyRecord(r, byGid.get(toShopifyOrderGid(r.shopifyOrderId))));
+  });
+
+  const galaxus = await soft("Colis Galaxus", async () => {
+    const rows = await db.shipment.findMany({
+      where: { trackingNumber: { not: null }, shippedAt: { gte: since } },
+      orderBy: { shippedAt: "desc" },
+      take: PER_SOURCE,
+      select: {
+        trackingNumber: true,
+        carrierFinal: true,
+        carrierRaw: true,
+        shippedAt: true,
+        order: { select: { galaxusOrderId: true, orderNumber: true, cancelledAt: true, deliveryType: true } },
+      },
+    });
+    return rows.map(parcelFromGalaxusShipment);
+  });
+
+  const decathlon = await soft("Colis Decathlon", async () => {
+    const rows = await db.decathlonShipment.findMany({
+      where: { trackingNumber: { not: null }, shippedAt: { gte: since } },
+      orderBy: { shippedAt: "desc" },
+      take: PER_SOURCE,
+      select: {
+        trackingNumber: true,
+        carrierFinal: true,
+        carrierRaw: true,
+        shippedAt: true,
+        order: { select: { orderId: true, orderNumber: true, orderState: true } },
+      },
+    });
+    return rows.map(parcelFromDecathlonShipment);
+  });
+
+  return { parcels: mergeParcels(shopify, galaxus, decathlon), warnings };
+}

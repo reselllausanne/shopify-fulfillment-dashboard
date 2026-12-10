@@ -1,0 +1,108 @@
+import { describe, expect, it } from "vitest";
+import {
+  mergeParcels,
+  parcelFromDecathlonShipment,
+  parcelFromGalaxusShipment,
+  parcelFromShopifyRecord,
+  type GalaxusShipmentRow,
+  type ShopifyRecordRow,
+  type WatchedParcel,
+} from "./parcels";
+
+const shipped = new Date("2026-12-04T15:00:00Z");
+
+const shopifyRow = (over: Partial<ShopifyRecordRow> = {}): ShopifyRecordRow => ({
+  shopifyOrderId: "gid://shopify/Order/6001",
+  shopifyOrderName: "#8101",
+  trackingNumber: "996012345612345678",
+  trackingUrl: null,
+  trackingCompany: "Swiss Post",
+  swissPostLabelId: "996012345612345678",
+  swissPostBarcode: null,
+  swissPostStatus: null,
+  labelGeneratedAt: shipped,
+  createdAt: new Date("2026-12-04T15:01:00Z"),
+  ...over,
+});
+
+const galaxusRow = (over: Partial<GalaxusShipmentRow> = {}): GalaxusShipmentRow => ({
+  trackingNumber: "99.60.111111.22222222",
+  carrierFinal: "SWISS_POST",
+  carrierRaw: null,
+  shippedAt: shipped,
+  order: { galaxusOrderId: "211307283", orderNumber: null, cancelledAt: null, deliveryType: "direct_delivery" },
+  ...over,
+});
+
+describe("Shopify parcels", () => {
+  it("keeps a Swiss Post parcel with the order as SAV writes it and every key the API may know", () => {
+    expect(parcelFromShopifyRecord(shopifyRow(), { cancelledAt: null, financialStatus: "PAID" })).toEqual({
+      key: "996012345612345678",
+      channel: "SHOPIFY",
+      orderName: "#8101",
+      orderRef: "#8101",
+      trackingNumber: "996012345612345678",
+      trackingUrl: "https://www.post.ch/swisspost-tracking?formattedParcelCodes=996012345612345678",
+      carrier: "Poste suisse",
+      shippedAt: shipped,
+      mailpieceKeys: ["996012345612345678"],
+    });
+  });
+
+  it("leaves out cancelled and fully refunded orders, keeps a partial refund", () => {
+    expect(parcelFromShopifyRecord(shopifyRow(), { cancelledAt: new Date(), financialStatus: "PAID" })).toBeNull();
+    expect(parcelFromShopifyRecord(shopifyRow(), { cancelledAt: null, financialStatus: "REFUNDED" })).toBeNull();
+    expect(parcelFromShopifyRecord(shopifyRow(), { cancelledAt: null, financialStatus: "PARTIALLY_REFUNDED" })).not.toBeNull();
+    expect(parcelFromShopifyRecord(shopifyRow(), null)).not.toBeNull();
+  });
+
+  it("never watches a StockX inbound AWB or a foreign carrier as a customer parcel", () => {
+    expect(parcelFromShopifyRecord(shopifyRow({ trackingNumber: "1Z999AA10123456784", trackingCompany: "UPS", swissPostLabelId: null }), null)).toBeNull();
+    expect(parcelFromShopifyRecord(shopifyRow({ trackingNumber: "JJD000390007744213", trackingCompany: "DHL", swissPostLabelId: null }), null)).toBeNull();
+  });
+
+  it("leaves out what the carrier already said is delivered", () => {
+    expect(parcelFromShopifyRecord(shopifyRow({ swissPostStatus: "DELIVERED" }), null)).toBeNull();
+  });
+
+  it("takes the record date when the label date is unknown, and the order id when the name is", () => {
+    const p = parcelFromShopifyRecord(shopifyRow({ labelGeneratedAt: null, shopifyOrderName: null, trackingNumber: "99.60.123456.12345678" }), null);
+    expect(p?.shippedAt.toISOString()).toBe("2026-12-04T15:01:00.000Z");
+    expect(p?.orderName).toBe("gid://shopify/Order/6001");
+    expect(parcelFromShopifyRecord(shopifyRow({ shopifyOrderName: null }), { cancelledAt: null, financialStatus: "PAID", orderName: "8102" })?.orderName).toBe("#8102");
+    expect(p?.key).toBe("996012345612345678");
+    expect(p?.mailpieceKeys).toEqual(["996012345612345678", "99.60.123456.12345678"]);
+  });
+});
+
+describe("Galaxus parcels", () => {
+  it("tells a direct delivery from a parcel to the Galaxus warehouse", () => {
+    expect(parcelFromGalaxusShipment(galaxusRow())).toMatchObject({ channel: "GALAXUS_DIRECT", orderName: "211307283", key: "996011111122222222" });
+    const wh = parcelFromGalaxusShipment(galaxusRow({ order: { galaxusOrderId: "211300001", orderNumber: "GX-77", cancelledAt: null, deliveryType: "warehouse_delivery" } }));
+    expect(wh).toMatchObject({ channel: "GALAXUS_WAREHOUSE", orderName: "GX-77", orderRef: "GX-77" });
+  });
+
+  it("leaves out cancelled orders, shipments not sent, and other carriers", () => {
+    expect(parcelFromGalaxusShipment(galaxusRow({ order: { galaxusOrderId: "1", orderNumber: null, cancelledAt: new Date(), deliveryType: null } }))).toBeNull();
+    expect(parcelFromGalaxusShipment(galaxusRow({ shippedAt: null }))).toBeNull();
+    expect(parcelFromGalaxusShipment(galaxusRow({ trackingNumber: "00340434161094042557", carrierFinal: "PLANZER" }))).toBeNull();
+    expect(parcelFromGalaxusShipment(galaxusRow({ order: null }))).toBeNull();
+  });
+});
+
+describe("Decathlon parcels", () => {
+  const row = { trackingNumber: "996099999988888888", carrierFinal: "Swiss Post", carrierRaw: null, shippedAt: shipped, order: { orderId: "DEC-1", orderNumber: null, orderState: "SHIPPED" } };
+  it("keeps a sent parcel and leaves out what the customer received or what was cancelled", () => {
+    expect(parcelFromDecathlonShipment(row)).toMatchObject({ channel: "DECATHLON", orderName: "DEC-1" });
+    expect(parcelFromDecathlonShipment({ ...row, order: { ...row.order, orderState: "RECEIVED" } })).toBeNull();
+    expect(parcelFromDecathlonShipment({ ...row, order: { ...row.order, orderState: "CANCELED" } })).toBeNull();
+  });
+});
+
+describe("one row per parcel", () => {
+  const p = (key: string, iso: string, channel: WatchedParcel["channel"] = "SHOPIFY") => ({ key, channel, shippedAt: new Date(iso) }) as WatchedParcel;
+  it("keeps the first source that names a parcel and puts the most recent departures first", () => {
+    const merged = mergeParcels([p("A", "2026-12-01T00:00:00Z"), null, p("B", "2026-12-05T00:00:00Z")], [p("A", "2026-12-03T00:00:00Z", "GALAXUS_DIRECT"), p("C", "2026-12-04T00:00:00Z", "GALAXUS_DIRECT")]);
+    expect(merged.map((x) => `${x.key}:${x.channel}`)).toEqual(["B:SHOPIFY", "C:GALAXUS_DIRECT", "A:SHOPIFY"]);
+  });
+});

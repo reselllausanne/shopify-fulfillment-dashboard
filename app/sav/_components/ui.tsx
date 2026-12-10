@@ -75,7 +75,7 @@ export const REQUEST_STATUS: Record<SavRequestStatus, { label: string; tone: Ton
   WITHDRAWN: { label: "Retirée", tone: "slate" },
 };
 
-export const WHO: Record<string, string> = { admin: "Théo", sav: "SAV", logistics: "Entrepôt" };
+export const WHO: Record<string, string> = { admin: "Théo", sav: "SAV", logistics: "Entrepôt", "suivi-colis": "Suivi des colis" };
 
 /** One question and its answer, as shown on the order file and in the list. */
 export function RequestLine({ item, children }: { item: SavRequestRow; children?: ReactNode }) {
