@@ -17,6 +17,10 @@ import { stockxStatusNotTerminalWhere } from "@/lib/stockxBuyer/terminalStatus";
 const DETAIL_DELAY_MS = 400;
 const MAX_CONSECUTIVE_AUTH_FAILURES = 3;
 const CANDIDATE_POOL_MULTIPLIER = 6;
+/** An open link not refreshed for this long is read again before the recent ones. */
+const STALE_LINK_AFTER_MS = 24 * 60 * 60 * 1000;
+/** Statuses that mean the pair is already with us: nothing left to refresh (exact, plus any "DELIVER..." spelling). */
+const DELIVERED_STATUSES = ["BUYER_RECEIVED", "COMPLETE", "COMPLETED"] as const;
 /** Hourly cron: heal OrderMatches that have 03-… but never got chainId (pre-enrich buys). */
 const ENRICH_MISSING_CHAIN_LIMIT = 40;
 
@@ -265,7 +269,43 @@ export async function selectAwbCandidates(args: {
     take: args.includeFulfilled ? args.limit : args.limit * CANDIDATE_POOL_MULTIPLIER,
   });
 
-  const orderIds = Array.from(new Set(pool.map((row) => row.shopifyOrderId).filter(Boolean)));
+  // Recency starves old open links (see galaxusAwbBackfill): half of every run goes to the open links refreshed
+  // LONGEST ago (updatedAt ASC). Each run moves its rows to the back, so every open link is re-read within a few
+  // runs. Cancelled / refunded / delivered links are skipped.
+  const oldestPool = await prisma.orderMatch.findMany({
+    where: {
+      stockxChainId: { not: null },
+      stockxOrderId: { not: null },
+      stockxOrderNumber: { startsWith: "0" },
+      shopifyCreatedAt: { gte: args.since },
+      updatedAt: { lt: new Date(Date.now() - STALE_LINK_AFTER_MS) },
+      AND: [
+        stockxStatusNotTerminalWhere({
+          nullable: false,
+          extraTerminal: DELIVERED_STATUSES,
+          extraContains: ["DELIVER"],
+        }),
+      ],
+    },
+    select: {
+      id: true,
+      shopifyOrderId: true,
+      shopifyOrderName: true,
+      stockxOrderNumber: true,
+      stockxChainId: true,
+      stockxOrderId: true,
+      stockxAwb: true,
+      stockxStatesHash: true,
+      supplierCost: true,
+      marginAmount: true,
+      marginPercent: true,
+    },
+    orderBy: { updatedAt: "asc" },
+    take: Math.max(1, Math.ceil(args.limit / 2)),
+  });
+  const orderIds = Array.from(
+    new Set([...oldestPool, ...pool].map((row) => row.shopifyOrderId).filter(Boolean))
+  );
   const fulfilledIds = new Set(
     args.includeFulfilled
       ? []
@@ -282,11 +322,23 @@ export async function selectAwbCandidates(args: {
   const fulfilledMissingAwb = args.includeFulfilled
     ? []
     : pool.filter((row) => fulfilledIds.has(row.shopifyOrderId) && !row.stockxAwb);
+  // Longest-unrefreshed first (already updatedAt ASC), then the recent ones: missing AWB first, parcel later.
+  const oldest = oldestPool.filter(
+    (row) => !fulfilledIds.has(row.shopifyOrderId) || args.includeFulfilled || !row.stockxAwb
+  );
+  const picked = new Set<string>();
   return [
+    ...oldest,
     ...open.filter((row) => !row.stockxAwb),
     ...fulfilledMissingAwb,
     ...open.filter((row) => Boolean(row.stockxAwb)),
-  ].slice(0, args.limit);
+  ]
+    .filter((row) => {
+      if (picked.has(row.id)) return false;
+      picked.add(row.id);
+      return true;
+    })
+    .slice(0, args.limit);
 }
 
 export async function runAwbBackfill(options: AwbBackfillOptions): Promise<AwbBackfillResult> {
@@ -398,8 +450,10 @@ export async function runAwbBackfill(options: AwbBackfillOptions): Promise<AwbBa
         continue;
       }
 
-      await prisma.orderMatch.update({
-        where: { id: candidate.id },
+      // Guarded by the order number read at selection time (see galaxusAwbBackfill): a line re-bought while this
+      // run waited for StockX must not receive the old buy's status / parcel.
+      const written = await prisma.orderMatch.updateMany({
+        where: { id: candidate.id, stockxOrderNumber: candidate.stockxOrderNumber },
         data: {
           ...(awb ? { stockxAwb: awb, stockxTrackingUrl: trackingUrl } : {}),
           ...(stockxStatus ? { stockxStatus } : {}),
@@ -413,6 +467,10 @@ export async function runAwbBackfill(options: AwbBackfillOptions): Promise<AwbBa
             : {}),
         },
       });
+      if (!written.count) {
+        items.push({ ...label, status: "ERROR", error: "relinked_during_refresh: link now holds another purchase, answer dropped" });
+        continue;
+      }
 
       // Keep Shopify supplier.* metafields (status / ETA / AWB) in sync with StockX.
       if (candidate.shopifyOrderId && candidate.stockxOrderNumber) {

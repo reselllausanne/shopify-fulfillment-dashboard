@@ -21,6 +21,7 @@ import {
   type PrecheckResult,
 } from "@/lib/stockxAutoCheckout/precheckAvailability";
 import type { StockxPrecheckStatus } from "@/lib/stockxAutoCheckout/types";
+import { stockxStatusNotTerminalWhere } from "@/lib/stockxBuyer/terminalStatus";
 
 /**
  * Stable express-first partition (own copy — importing shopifyBatchBuy's helper would
@@ -164,7 +165,7 @@ async function persistPrecheck(
  * Build the ranked buy plan.
  *
  * 1. Shopify orders since `sinceDate` (default Oct 1 this year), not cancelled, net>0.
- * 2. Exclude orders already linked to a StockX purchase (OrderMatch w/ number).
+ * 2. Exclude orders already linked to a LIVE StockX purchase (OrderMatch w/ number, not cancelled / refunded).
  * 3. Exclude orders a prior run flagged sticky-unbuyable (oos_no_ask / too_expensive)
  *    unless `force`; stale_data and others are re-checked.
  * 4. Oldest-first, load the representative line, pre-check it, persist the verdict.
@@ -203,6 +204,8 @@ export async function selectBuyCandidates(
     where: {
       OR: [{ shopifyOrderName: { in: names } }, { shopifyOrderId: { in: ids } }],
       stockxOrderNumber: { not: "" },
+      // A cancelled / refunded buy no longer covers the order: it is to buy again.
+      AND: [stockxStatusNotTerminalWhere({ nullable: false })],
     },
     select: { shopifyOrderName: true, shopifyOrderId: true },
   });

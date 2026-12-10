@@ -7,6 +7,7 @@ import { normSizeEU, styleIdFromSku } from "@/lib/stockxAutoCheckout/prebuyDedup
 import { ntfy } from "@/lib/stockxDelayRebuy/sweepStaleCancelled";
 import { isShopifyOrderResolved, type LiveShopifyState } from "@/lib/stockxDelayRebuy/sweepStaleCancelled";
 import { listStockxAccountTokens } from "@/lib/stockxToken";
+import { stockxStatusTerminalWhere } from "@/lib/stockxBuyer/terminalStatus";
 import {
   isStockxBuyMatchableForAutoLink,
   normalizeStockxBuyingNodeForShopifyMatch,
@@ -53,7 +54,8 @@ export async function runRelinkCancelledStockxBuys(opts?: { dryRun?: boolean }):
     const cands = await prisma.orderMatch.findMany({
       where: {
         supplierSource: "STOCKX",
-        stockxStatus: { in: ["CANCELLED", "REFUNDED"] },
+        // Any cancel / refund spelling (canceled_by_seller, Refund Issued...), not only the two exact words.
+        AND: [stockxStatusTerminalWhere()],
         shopifyCreatedAt: { gte: since },
       },
     });
