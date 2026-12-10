@@ -386,7 +386,10 @@ export function ActionModal({
 
         {partial ? (
           <div className="space-y-2">
-            <Banner tone="amber">{partial.message}</Banner>
+            <Banner tone="amber">
+              {partial.message}
+              <span className="mt-1 block text-xs">La réponse au client n&apos;annonce pas le bonus tant qu&apos;il n&apos;est pas crédité.</span>
+            </Banner>
             <div className="flex flex-wrap items-center gap-2">
               <Btn busy={busy} onClick={() => void retryBonus()}>
                 Réessayer le bonus ({fmtMoney(partial.bonus.amount, currency)})

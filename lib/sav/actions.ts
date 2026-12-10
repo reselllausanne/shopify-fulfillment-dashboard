@@ -232,11 +232,21 @@ const STALE_PENDING_MS = 10 * 60_000;
 export const returnBonusKey = (returnId: string): string => `return-bonus-${returnId}`;
 /** After an unclear attempt, the shop is read again only once the call has surely ended. */
 const BONUS_RECHECK_AFTER_MS = 2 * 60_000;
-/** Credits looked at start this long before the first attempt (clocks of the shop and of the server differ a little). */
-const BONUS_LOOKUP_MARGIN_MS = 5 * 60_000;
+/** Credits looked at start this long before the first unclear attempt (clocks of the shop and of the server differ a little). */
+const BONUS_LOOKUP_MARGIN_MS = 60_000;
+/** Journal keys reserved for the bonus rows: never taken by an action sent from a screen. */
+const BONUS_KEY_PREFIX = "return-bonus-";
 /** Store credit movements that come from an order, never from a bonus credited by hand. */
 const ORDER_CREDIT_EVENTS = new Set(["ORDER_REFUND", "ORDER_CANCELLATION", "ORDER_PAYMENT", "RECURRING_PAYMENT", "PAYMENT_FAILURE", "PAYMENT_RETURNED", "TAX_FINALIZATION"]);
 const BONUS_BUSY = "Le bonus de ce retour est déjà en cours : patienter quelques secondes puis recharger la fiche.";
+/** The shop token lacks the store credit scopes: nothing was credited, the retry works once the scope is added. */
+export const BONUS_SCOPE_MISSING =
+  "Bonus non crédité : droit Shopify manquant (write_store_credit_account_transactions et read_store_credit_account_transactions). Rien n'a été crédité ; « Réessayer le bonus » une fois le droit ajouté à l'app Shopify.";
+const BONUS_LOOKUP_SCOPE_MISSING =
+  "Impossible de vérifier le compte d'avoir du client : droit Shopify manquant (read_store_credit_account_transactions). Rien n'a été crédité ; « Réessayer le bonus » une fois le droit ajouté à l'app Shopify.";
+/** Shopify refuses for a missing access scope (GraphQL ACCESS_DENIED, or an HTTP 401/403). */
+const scopeMissing = (text: string, code?: unknown): boolean =>
+  /ACCESS_DENIED/i.test(String(code ?? "")) || /access denied|access scope|store_credit_account_transactions|Shopify HTTP 40[13]/i.test(text);
 const BONUS_UNCLEAR = "Pas de réponse claire de Shopify pour le bonus : « Réessayer le bonus » regarde d'abord le compte d'avoir du client, il ne crédite jamais deux fois.";
 
 type Plan = {
@@ -428,6 +438,8 @@ type BonusRecord = {
   attempts?: number;
   /** Last time the credit was sent to the shop. */
   creditCalledAt?: string;
+  /** When the first attempt without a clear answer was sent: the account is looked at from then on, never before. */
+  firstUnclearAt?: string;
   /** The shop answered no: nothing was credited, a retry may credit at once. Absent or false: unclear, look first. */
   refused?: boolean;
   transactionId?: string | null;
@@ -594,14 +606,28 @@ export function createSavActions(deps: SavActionDeps) {
   type BonusJob = { returnId: string; amount: number; currency: string; customerId: string; orderName: string; shopifyOrderId: string; lineId: string | null; refundActionId: string; role: ActorRole };
   type BonusResult = { outcome: ReturnBonusOutcome; repeated: boolean };
 
-  /** Credits on the customer's store credit account since `since` that can only be this bonus (same amount, not an order movement). */
-  async function findBonusCredit(job: BonusJob, since: Date): Promise<{ id: string | null } | null> {
+  /**
+   * Credits on the customer's store credit account since `since` that can only be this bonus: same amount, not an order
+   * movement, and not already recorded as the credit of another return's bonus (a 2nd return at the same price).
+   */
+  async function findBonusCredit(job: BonusJob, since: Date, ownRowId: string): Promise<{ id: string | null } | null> {
+    const others = await prisma.savAction.findMany({ where: { mode: "RETURN_CREDIT_BONUS" }, select: { id: true, result: true } });
+    const taken = new Set(
+      others
+        .filter((o) => o.id !== ownRowId)
+        .map((o) => bonusRecord(o.result).transactionId)
+        .filter((t): t is string => typeof t === "string" && t.length > 0)
+    );
     const r = await deps.gql<{ customer: { storeCreditAccounts?: { nodes?: { transactions?: { nodes?: any[] } | null }[] } | null } | null }>(
       BONUS_LOOKUP_QUERY,
       { id: job.customerId, accounts: `currency_code:${job.currency}`, credits: `type:credit AND created_at:>='${since.toISOString()}'` },
       { estimatedQueryCost: 50, maxAttempts: 2 }
     );
-    if (r.errors?.length) throw new Error(r.errors.map((e) => e.message).join(" ; "));
+    if (r.errors?.length) {
+      const text = r.errors.map((e) => e.message).join(" ; ");
+      if (r.errors.some((e) => scopeMissing(String(e.message ?? ""), (e as { extensions?: { code?: unknown } }).extensions?.code))) throw new SavActionError(BONUS_LOOKUP_SCOPE_MISSING, 403);
+      throw new Error(text);
+    }
     if (!r.data?.customer) throw new Error("client introuvable dans la boutique");
     const cents = Math.round(job.amount * 100);
     for (const account of r.data.customer.storeCreditAccounts?.nodes ?? []) {
@@ -611,6 +637,7 @@ export function createSavActions(deps: SavActionDeps) {
         if (String(t?.amount?.currencyCode ?? "").toUpperCase() !== job.currency.toUpperCase()) continue;
         if (Math.round(num(t?.amount?.amount) * 100) !== cents) continue;
         if (ORDER_CREDIT_EVENTS.has(String(t?.event ?? "").toUpperCase())) continue;
+        if (t?.id && taken.has(String(t.id))) continue;
         return { id: t?.id ? String(t.id) : null };
       }
     }
@@ -666,6 +693,8 @@ export function createSavActions(deps: SavActionDeps) {
         throw err;
       }
     } else {
+      // Only a bonus row counts as the bonus: anything else under this key is not touched.
+      if (row.mode !== "RETURN_CREDIT_BONUS") throw new SavActionError("Le journal du bonus de ce retour est occupé par une autre action : rien n'a été crédité. Voir avec Théo avant de créditer le bonus dans Shopify.", 422);
       if (row.status === "DONE") return { outcome: outcome("DONE", null, row), repeated: true };
       const last = bonusRecord(row.result);
       if (row.status === "PENDING" && started.getTime() - row.updatedAt.getTime() < STALE_PENDING_MS) throw new SavActionError(BONUS_BUSY, 409);
@@ -675,7 +704,9 @@ export function createSavActions(deps: SavActionDeps) {
         if (started.getTime() - calledAt < BONUS_RECHECK_AFTER_MS) {
           throw new SavActionError("Pas de réponse claire de Shopify pour le bonus il y a un instant : réessayer dans deux minutes. Avant tout nouveau crédit, la fiche vérifie le compte d'avoir du client.", 409);
         }
-        lookSince = new Date(row.createdAt.getTime() - BONUS_LOOKUP_MARGIN_MS);
+        // From the first unclear attempt only: a credit of the same amount made before it is not this bonus.
+        const firstUnclear = Date.parse(String(last.firstUnclearAt ?? "")) || calledAt;
+        lookSince = new Date(firstUnclear - BONUS_LOOKUP_MARGIN_MS);
       }
       record = { ...last, returnId: job.returnId, refundActionId: last.refundActionId ?? job.refundActionId, customerId: job.customerId, attempts: (last.attempts ?? 1) + 1, refused: false };
       const claimed = await prisma.savAction.updateMany({
@@ -700,13 +731,16 @@ export function createSavActions(deps: SavActionDeps) {
     if (lookSince) {
       let found: { id: string | null } | null;
       try {
-        found = await findBonusCredit(job, lookSince);
+        found = await findBonusCredit(job, lookSince, id);
       } catch (err) {
         console.error("[sav] return bonus lookup:", (err as Error)?.message ?? err);
+        if (err instanceof SavActionError) return close("FAILED", err.message, { refused: false });
         return close("FAILED", "Impossible de vérifier dans Shopify si le bonus est déjà crédité, donc rien n'a été crédité : réessayer dans un instant, ou regarder le compte d'avoir du client dans Shopify.", { refused: false });
       }
       if (found) return close("DONE", null, { refused: false, found: true, transactionId: found.id });
     }
+    // The credit was sent and no clear answer came back: the first such attempt is kept, the next lookups start there.
+    const unclear = (): BonusRecord => ({ refused: false, firstUnclearAt: record.firstUnclearAt ?? record.creditCalledAt });
     if (!fresh) {
       // Written before the call: an attempt cut short leaves its time, and the next one looks before crediting.
       record = { ...record, creditCalledAt: deps.now().toISOString() };
@@ -720,14 +754,18 @@ export function createSavActions(deps: SavActionDeps) {
     } catch (err) {
       const message = String((err as Error)?.message ?? err);
       console.error("[sav] return bonus:", message);
-      return refusedBeforeTheBooks(err) ? close("FAILED", `La boutique a refusé le bonus : ${message.slice(0, 200)}`, { refused: true }) : close("FAILED", BONUS_UNCLEAR, { refused: false });
+      if (refusedBeforeTheBooks(err)) return close("FAILED", scopeMissing(message) ? BONUS_SCOPE_MISSING : `La boutique a refusé le bonus : ${message.slice(0, 200)}`, { refused: true });
+      return close("FAILED", BONUS_UNCLEAR, unclear());
     }
     const payload = res.data?.storeCreditAccountCredit ?? null;
     const tx = payload?.storeCreditAccountTransaction ?? null;
     if (tx) return close("DONE", null, { refused: false, transactionId: tx.id ? String(tx.id) : null, accountId: tx.account?.id ? String(tx.account.id) : null });
     const errs = [...(res.errors ?? []), ...(payload?.userErrors ?? [])];
-    if (errs.length && !(res.errors ?? []).some(unclearGqlError)) return close("FAILED", `La boutique a refusé le bonus : ${errs.map((e) => e.message).join(" ; ")}`, { refused: true });
-    return close("FAILED", BONUS_UNCLEAR, { refused: false });
+    if (errs.length && !(res.errors ?? []).some(unclearGqlError)) {
+      const denied = errs.some((e) => scopeMissing(String(e.message ?? ""), (e as { extensions?: { code?: unknown } }).extensions?.code));
+      return close("FAILED", denied ? BONUS_SCOPE_MISSING : `La boutique a refusé le bonus : ${errs.map((e) => e.message).join(" ; ")}`, { refused: true });
+    }
+    return close("FAILED", BONUS_UNCLEAR, unclear());
   }
 
   /** The bonus right after the refund: whatever happens to it, the refund stays done and the person is told. */
@@ -780,17 +818,45 @@ export function createSavActions(deps: SavActionDeps) {
     return { message, bonus: outcome, repeated };
   }
 
+  /**
+   * The same action asked again once done (a lost answer, then a second click). A store credit refund also says where
+   * its bonus stands, so the screen never shows the total as credited while the bonus is not.
+   */
+  async function alreadyDone(before: Parameters<typeof toRow>[0]): Promise<{ message: string; action: SavActionRow; repeated: true; bonus: ReturnBonusOutcome | null }> {
+    const action = toRow(before);
+    if (action.mode !== "RETURN_STORE_CREDIT" || !action.returnId || !(action.bonusDue && action.bonusDue > 0)) return { message: "Cette action a déjà été faite.", action, repeated: true, bonus: null };
+    const currency = action.currency ?? "CHF";
+    const money = (n: number) => `${n.toFixed(2)} ${currency}`;
+    const found = await prisma.savAction.findUnique({ where: { opKey: returnBonusKey(action.returnId) } });
+    const row = found && found.mode === "RETURN_CREDIT_BONUS" ? found : null;
+    const stale = row?.status === "PENDING" && deps.now().getTime() - row.updatedAt.getTime() >= STALE_PENDING_MS;
+    const status: ReturnBonusOutcome["status"] = row?.status === "DONE" ? "DONE" : row?.status === "PENDING" && !stale ? "PENDING" : "FAILED";
+    const error =
+      status === "DONE"
+        ? null
+        : status === "PENDING"
+          ? BONUS_BUSY
+          : (row?.error ?? (stale ? "Le dernier essai du bonus a été interrompu : « Réessayer le bonus » regarde d'abord le compte d'avoir du client." : "Le bonus n'a pas encore été crédité : « Réessayer le bonus »."));
+    const bonus: ReturnBonusOutcome = { returnId: action.returnId, amount: action.bonusDue, currency, status, error, action: row ? toRow(row) : null };
+    const refunded = action.amount ?? 0;
+    const message =
+      status === "DONE"
+        ? `Déjà fait : avoir de ${money(refunded + action.bonusDue)} créé pour le client (${money(refunded)} remboursés par le retour et ${money(action.bonusDue)} de bonus).`
+        : `Remboursement en avoir de ${money(refunded)} déjà fait. Le bonus de ${money(action.bonusDue)} n'est pas crédité : ${error}`;
+    return { message, action, repeated: true, bonus };
+  }
+
   async function execute(
     input: ActionInput & { opKey: string; notifyCustomer?: boolean; note?: string | null; expectedAmount?: number | null },
     role: ActorRole
   ): Promise<{ message: string; action: SavActionRow; repeated: boolean; bonus: ReturnBonusOutcome | null }> {
     if (!deps.enabled()) throw new SavActionError(`${SAV_ACTIONS_OFF} : rien n'a été fait. Faire l'opération là où elle se fait aujourd'hui (Shopify, « Suivi des retours »), avec les montants de l'aperçu.`, 403);
     const opKey = String(input.opKey ?? "").trim();
-    if (!/^[A-Za-z0-9_-]{8,80}$/.test(opKey)) throw new SavActionError("Clé d'opération invalide : recharger la page.");
+    if (!/^[A-Za-z0-9_-]{8,80}$/.test(opKey) || opKey.toLowerCase().startsWith(BONUS_KEY_PREFIX)) throw new SavActionError("Clé d'opération invalide : recharger la page.");
     const note = String(input.note ?? "").trim().slice(0, 300) || null;
 
     const before = await prisma.savAction.findUnique({ where: { opKey } });
-    if (before?.status === "DONE") return { message: "Cette action a déjà été faite.", action: toRow(before), repeated: true, bonus: null };
+    if (before?.status === "DONE") return alreadyDone(before);
     if (before?.status === "PENDING" && deps.now().getTime() - before.createdAt.getTime() < STALE_PENDING_MS) {
       throw new SavActionError("Cette action est en cours : patienter quelques secondes puis recharger la fiche.", 409);
     }
