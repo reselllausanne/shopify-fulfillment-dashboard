@@ -14,6 +14,7 @@ import { startInboundParcelsLoop } from "@/lib/inboundParcels/loop";
 import { startOrderBookLoop } from "@/lib/orderbook/loop";
 import { startMailTrackingLoop } from "@/lib/orderbook/mailTracking";
 import { startStockxSyncLoop } from "@/lib/orderbook/stockxSync";
+import { startWarehouseChannelStockLoop } from "@/lib/warehouseChannelStock/loop";
 import {
   OPS_GLD_REFRESH_JOB,
   OPS_IMAGE_SYNC_JOB,
@@ -46,6 +47,8 @@ async function run() {
   startOrderBookLoop();
   startMailTrackingLoop();
   startStockxSyncLoop();
+  // Off unless WAREHOUSE_GALAXUS_MIRROR is set (shadow | live): shelves → WarehouseChannelStock → Galaxus feed.
+  startWarehouseChannelStockLoop(defaultOrigin);
 
   for (;;) {
     let claimed = false;

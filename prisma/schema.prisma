@@ -4689,6 +4689,50 @@ model WarehouseSaleLine {
   @@schema("public")
 }
 
+/// What a sales channel may show of the warehouse stock, per barcode (lib/warehouseChannelStock). Written by the
+/// background worker from the Warehouse* tables; read by the Galaxus stock and price exports when
+/// WAREHOUSE_GALAXUS_MIRROR is « live ». A barcode whose last pair left stays at zero (never deleted).
+model WarehouseChannelStock {
+  /// Barcode digits without leading zeros.
+  gtinKey     String   @id
+  /// The barcode as the warehouse article stores it.
+  gtin        String
+  name        String   @default("")
+  sizeLabel   String?
+  /// Pairs that may be sold, on the shelf.
+  onHand      Int      @default(0)
+  /// Of those, held back for an order already placed (no pair reserved yet).
+  held        Int      @default(0)
+  /// What the channel shows: onHand − held.
+  qty         Int      @default(0)
+  ownQty      Int      @default(0)
+  partnerQty  Int      @default(0)
+  /// Lowest validated price among the pairs (CHF); NULL = the catalogue price applies.
+  priceChf    Decimal? @db.Decimal(10, 2)
+  /// WAREHOUSE_PRICE | CATALOG
+  priceSource String   @default("CATALOG")
+  /// The channel has not been told yet: STOCK (quantity) | OFFER (quantity, price and delivery route). NULL = told.
+  pendingPush String?
+  changedAt   DateTime @default(now())
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @default(now()) @updatedAt
+
+  @@index([qty])
+  @@schema("public")
+}
+
+/// One row: when the worker last refreshed WarehouseChannelStock. The exports ignore a table left stale.
+model WarehouseChannelStockMeta {
+  id        String    @id @default("default")
+  lastRunAt DateTime?
+  lastOkAt  DateTime?
+  lastError String?
+  report    Json?
+  updatedAt DateTime  @default(now()) @updatedAt
+
+  @@schema("public")
+}
+
 /// SAV: a question asked to the owner about one order, and the answer (who may do what: lib/sav/rules.ts).
 model SavRequest {
   id         String    @id @default(uuid())

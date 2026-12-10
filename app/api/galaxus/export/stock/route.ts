@@ -24,10 +24,10 @@ import { publishStxStockFromAsks } from "@/galaxus/stx/stockPublish";
 import { isStxMarketplacePublishableDeliveryType } from "@/galaxus/stx/variantPriceLanes";
 import {
   isPhysicalMergeEnabled,
-  loadPhysicalMirrorStockByGtin,
   mergePhysicalWithDropship,
   type PhysicalStockMap,
 } from "@/shopify/inventory/physicalAvailability";
+import { loadGalaxusPhysicalStockByGtin } from "@/lib/warehouseChannelStock/feedOverlay";
 import {
   formatGalaxusStockMoqFields,
   meetsGalaxusStockMoq,
@@ -462,7 +462,9 @@ export async function GET(request: Request) {
     .map((c: any) => String(c?.mapping?.gtin ?? "").trim())
     .filter((g: string) => g.length > 0);
   if (gtins.length > 0) {
-    physicalByGtin = await loadPhysicalMirrorStockByGtin(gtins);
+    // Same as loadPhysicalMirrorStockByGtin unless WAREHOUSE_GALAXUS_MIRROR is « live »: then the pairs
+    // counted in the warehouse module are the on-hand quantity of their barcode.
+    physicalByGtin = await loadGalaxusPhysicalStockByGtin(gtins);
   }
 
   const pushZeroRows = isGalaxusStockZeroPushEnabled();
@@ -595,7 +597,8 @@ export async function GET(request: Request) {
     // 48h and dropship at once, so that row publishes Bussigny qty only.
     const warehouseFields = galaxusStockWarehouseFields(
       Number(physical?.bussignyQty ?? 0),
-      gtinKey
+      gtinKey,
+      { scannedInWarehouse: physical?.route48h === true }
     );
     if (warehouseFields.ship48h && warehouseFields.quantity != null) {
       stock = warehouseFields.quantity;

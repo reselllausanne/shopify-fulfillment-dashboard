@@ -53,10 +53,11 @@ import {
 } from "@/galaxus/warehouse/delivery48h";
 import {
   isPhysicalMergeEnabled,
-  loadPhysicalMirrorStockByGtin,
   mergePhysicalWithDropship,
   type PhysicalStockMap,
 } from "@/shopify/inventory/physicalAvailability";
+import { loadGalaxusPhysicalStockByGtin } from "@/lib/warehouseChannelStock/feedOverlay";
+import { offerStockWithWarehouse, warehouseOfferTerms } from "@/lib/warehouseChannelStock/feedRules";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -242,7 +243,9 @@ export async function GET(request: Request) {
   const gtins = exportCandidates
     .map((c: any) => String(c?.mapping?.gtin ?? "").trim())
     .filter((g: string) => g.length > 0);
-  const physicalByGtin: PhysicalStockMap = await loadPhysicalMirrorStockByGtin(gtins);
+  // With WAREHOUSE_GALAXUS_MIRROR « live », pairs counted in the warehouse module are that quantity (same call
+  // as the stock file, so both files agree); otherwise this is loadPhysicalMirrorStockByGtin unchanged.
+  const physicalByGtin: PhysicalStockMap = await loadGalaxusPhysicalStockByGtin(gtins);
 
   const stxSizeMedianIndex = buildStxSizePriceMedianIndex(exportCandidates);
 
@@ -283,9 +286,18 @@ export async function GET(request: Request) {
     }
     const sellPrice = Number(candidate.sellPriceExVat);
     const vatRate = vatRateDefault;
+    const gtinKey = String(candidate?.mapping?.gtin ?? "").trim();
+    const physical = gtinKey ? physicalByGtin.get(gtinKey) : undefined;
+    // Set only by the warehouse mirror (« live »): pairs of the warehouse module behind this row, and the
+    // price a person validated for them. Same rule as a shelf price: published as it is.
+    const warehousePrice = warehouseOfferTerms(physical).priceChf;
     // manualPrice is the final Galaxus PurchasePriceExclVat — never strip VAT / never re-margin.
     const lockedFinalExVat =
-      manualLock && manualPrice && manualPrice > 0 ? manualPrice : null;
+      warehousePrice && warehousePrice > 0
+        ? warehousePrice
+        : manualLock && manualPrice && manualPrice > 0
+          ? manualPrice
+          : null;
     const channelClassification = classifyProductPricingKind({
       title: candidate?.product?.name ?? variant?.supplierProductName ?? null,
       sizeRaw: variant?.sizeRaw ?? null,
@@ -370,8 +382,6 @@ export async function GET(request: Request) {
         : availableStock !== undefined
           ? availableStock
           : baseStock;
-    const gtinKey = String(candidate?.mapping?.gtin ?? "").trim();
-    const physical = gtinKey ? physicalByGtin.get(gtinKey) : undefined;
     const hasPhysicalStock = Boolean(mergePhysical && physical && physical.qty > 0);
     const isStxPublishableByDelivery = !isStx || isStxMarketplacePublishableDeliveryType(deliveryType, {
       slug: productHandle || null,
@@ -401,6 +411,9 @@ export async function GET(request: Request) {
         effectiveStock = merged.finalStock;
       }
     }
+    // The stock file publishes a warehouse pair on its own quantity whatever the dropship side says:
+    // its price row must go out with it.
+    effectiveStock = offerStockWithWarehouse(effectiveStock, physical);
     if (!Number.isFinite(effectiveStock) || effectiveStock <= 0) {
       continue;
     }
@@ -422,7 +435,8 @@ export async function GET(request: Request) {
 
     const routeId = galaxusDeliveryRouteIdForBussignyQty(
       Number(physical?.bussignyQty ?? 0),
-      gtinKey
+      gtinKey,
+      { scannedInWarehouse: physical?.route48h === true }
     );
     if (isMerchant) {
       rows.push({
