@@ -662,10 +662,7 @@ main() {
     if (verify_web_deployment "$WANT"); then
       # --migrate must not be lost when the SHA is already live (image already holds the migrations).
       if [ "$RUN_MIGRATE" = "1" ]; then
-        cd "$REPO"
-        echo "== migrate deploy (explicit) via compose run — SHA already live"
-        docker compose run --rm --no-deps "$DEPLOY_SERVICE" npx prisma migrate deploy
-        echo "MIGRATE_OK"
+        migrate_already_live
       fi
       echo "DEPLOY_OK skipped_rebuild sha=$WANT (already live)"
       exit 0
@@ -778,6 +775,13 @@ main() {
 
   tstep "done"
   echo "DEPLOY_OK requested=$WANT running=$HEAD_NOW pre_tag=$PRE_TAG"
+}
+
+# --migrate on a SHA that is already live: the running image already holds the migrations.
+migrate_already_live() {
+  echo "== migrate deploy (explicit) via compose run — SHA already live"
+  docker compose run --rm --no-deps "$DEPLOY_SERVICE" npx prisma migrate deploy
+  echo "MIGRATE_OK"
 }
 
 # Allow sourcing for tests.
