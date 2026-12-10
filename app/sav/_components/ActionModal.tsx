@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { EMPTY_ADDRESS, type AddressFields, type ReturnRefundMethod, type SavActionKind } from "@/lib/sav/actionRules";
+import { EMPTY_ADDRESS, returnFileKey, type AddressFields, type ReturnRefundMethod, type SavActionKind } from "@/lib/sav/actionRules";
 import type { ActionPreview, SavActionRow } from "@/lib/sav/actions";
 import { Banner, Btn, btnCls, cardCls, fieldCls, fmtMoney, savApi } from "./ui";
 
@@ -200,7 +200,8 @@ export function ActionModal({
     const asked = askKind === "AMOUNT" ? proposed : null;
     const shown = asked ?? preview.amount;
     const how = preview.mode === "RETURN_CARD" ? `${fmtMoney(shown, currency)} sur la carte` : `avoir de ${fmtMoney(shown, currency)}`;
-    onAsk({ action: "RETURN_REFUND", lineId: preview.lineId, amount: asked, text: `Rembourser le retour (${how}) malgré : ${refused ?? ""}` });
+    // The agreement names this return file: it opens this file only, never another return of the order.
+    onAsk({ action: "RETURN_REFUND", lineId: preview.returnId ? returnFileKey(preview.returnId) : preview.lineId, amount: asked, text: `Rembourser le retour (${how}) malgré : ${refused ?? ""}` });
   };
 
   return (

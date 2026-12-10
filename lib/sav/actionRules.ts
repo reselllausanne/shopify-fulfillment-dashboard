@@ -87,10 +87,17 @@ export function authorizeAction(input: {
 const CONDITION_WORDS: Record<string, string> = { worn: "portée", damaged: "abîmée", wrong_item: "pas la paire vendue" };
 
 /**
+ * What a question about a return refund names in place of an order line: the return file itself. Asked from the
+ * window of one file, Théo's agreement opens that file and no other of the order (an article not found on the order
+ * has no line to name, and a line can come back in two files).
+ */
+export const returnFileKey = (returnId: string): string => `return:${returnId}`;
+
+/**
  * Refunding a return file from the order file, by the rule of 2026-12-09. Only once the parcel is received and
  * checked, and only for a voluntary return (a defect or a wrong article is decided with Théo, without fee).
  * What the order file cannot vouch for is refused, and only Théo's agreement on this refund (or on « Retour », for
- * the window), for one of its lines, opens it:
+ * the window), naming this file or one of its lines, opens it (an agreement that names neither opens nothing):
  * - the amount. An article not found on the order is priced from the catalogue, not at what was paid: refused for
  *   everyone, like a missing price. A pair found worn or damaged at the check takes a deduction Théo decides (he may
  *   refund it himself). Only an agreement that carries an amount opens these, and the refund goes up to that amount;
@@ -100,7 +107,7 @@ const CONDITION_WORDS: Record<string, string> = { worn: "portée", damaged: "ab�
  */
 export function authorizeReturnRefund(input: {
   role: ActorRole;
-  file: Pick<SavReturnFile, "localStatus" | "reasonCode" | "reasonLabel" | "lineIds" | "inspection" | "items" | "requestedAt">;
+  file: Pick<SavReturnFile, "id" | "localStatus" | "reasonCode" | "reasonLabel" | "lineIds" | "inspection" | "items" | "requestedAt">;
   quote: Pick<ReturnRefundQuote, "withinWindow" | "days" | "windowDays" | "gross">;
   agreements: Agreement[];
 }): Authorization {
@@ -131,7 +138,8 @@ export function authorizeReturnRefund(input: {
     };
   }
   const admin = role === "admin";
-  const covers = (a: Agreement) => a.lineId === null || file.lineIds.includes(a.lineId);
+  const fileKey = returnFileKey(file.id);
+  const covers = (a: Agreement) => a.lineId !== null && (a.lineId === fileKey || file.lineIds.includes(a.lineId));
   // The caller gives the agreements newest first: Théo's latest answer counts.
   const forRefund = input.agreements.filter((a) => a.action === "RETURN_REFUND" && covers(a));
   const withAmount = forRefund.find((a) => a.amount !== null) ?? null;

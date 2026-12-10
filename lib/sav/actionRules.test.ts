@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { authorizeAction, authorizeReturnRefund, cancelMode, checkAddress, splitRefund, type Agreement } from "./actionRules";
+import { authorizeAction, authorizeReturnRefund, cancelMode, checkAddress, returnFileKey, splitRefund, type Agreement } from "./actionRules";
 import type { SavReturnFile } from "./returnFiles";
 import type { Decision, SavLine } from "./rules";
 
@@ -50,6 +50,7 @@ describe("refunding a return file from the order file", () => {
   type Input = Parameters<typeof authorizeReturnRefund>[0];
   const paid = { title: "Nike Dunk Low Panda", size: "42", sku: "DD1391-100-42", quantity: 1, unitPrice: 150, lineId: "111", priceFromOrder: true };
   const file = (over: Partial<SavReturnFile> = {}): Input["file"] => ({
+    id: "r1",
     localStatus: "inspected",
     reasonCode: "SIZE_CHANGE",
     reasonLabel: "Changement de taille",
@@ -82,10 +83,10 @@ describe("refunding a return file from the order file", () => {
       ask: "AMOUNT",
     });
     expect(refund({ file: unmatched, role: "admin" })).toEqual({ ok: false, reason: expect.stringMatching(/pas retrouvé sur la commande.*Faire le remboursement dans « Suivi des retours »/) });
-    // An agreement without an amount does not settle a price nobody knows.
-    expect(refund({ file: unmatched, agreements: [agreed({ lineId: null })] })).toMatchObject({ ok: false, ask: "AMOUNT", reason: expect.stringMatching(/L'accord de Théo ne donne pas de montant\. Montant à confirmer par Théo/) });
-    expect(refund({ file: unmatched, agreements: [agreed({ lineId: null, amount: 120 })] })).toEqual({ ok: true, requestId: "R1", maxAmount: 120 });
-    expect(refund({ file: unmatched, role: "admin", agreements: [agreed({ lineId: null, amount: 120 })] })).toEqual({ ok: true, requestId: "R1", maxAmount: 120 });
+    // An agreement without an amount does not settle a price nobody knows. No line to name: the agreement names the file.
+    expect(refund({ file: unmatched, agreements: [agreed({ lineId: returnFileKey("r1") })] })).toMatchObject({ ok: false, ask: "AMOUNT", reason: expect.stringMatching(/L'accord de Théo ne donne pas de montant\. Montant à confirmer par Théo/) });
+    expect(refund({ file: unmatched, agreements: [agreed({ lineId: returnFileKey("r1"), amount: 120 })] })).toEqual({ ok: true, requestId: "R1", maxAmount: 120 });
+    expect(refund({ file: unmatched, role: "admin", agreements: [agreed({ lineId: returnFileKey("r1"), amount: 120 })] })).toEqual({ ok: true, requestId: "R1", maxAmount: 120 });
   });
   it("an unknown delivery date is refused, even for Théo, until he agrees", () => {
     expect(refund({ quote: noDelivery })).toEqual({ ok: false, reason: "Date de livraison inconnue : le délai de 14 jours ne peut pas être vérifié. Demander l'accord de Théo.", ask: "AGREEMENT" });
@@ -125,11 +126,25 @@ describe("refunding a return file from the order file", () => {
     const both = refund({ file: unmatched, quote: noDelivery });
     expect(both).toMatchObject({ ok: false, ask: "AMOUNT" });
     expect(!both.ok && both.reason).toMatch(/pas retrouvé sur la commande.*Date de livraison inconnue.*Montant à confirmer par Théo/);
-    expect(refund({ file: unmatched, quote: noDelivery, agreements: [agreed({ lineId: null, amount: 120 })] })).toEqual({ ok: true, requestId: "R1", maxAmount: 120 });
+    expect(refund({ file: unmatched, quote: noDelivery, agreements: [agreed({ lineId: returnFileKey("r1"), amount: 120 })] })).toEqual({ ok: true, requestId: "R1", maxAmount: 120 });
     expect(refund({ file: worn, quote: late, agreements: [agreed({ amount: 100 })] })).toEqual({ ok: true, requestId: "R1", maxAmount: 100 });
   });
   it("an agreement with an amount caps the refund even when it is given for the window", () => {
     expect(refund({ quote: late, agreements: [agreed({ amount: 130 })] })).toEqual({ ok: true, requestId: "R1", maxAmount: 130 });
+  });
+  it("an agreement asked from one return file never opens another file of the same order", () => {
+    // File A: article not found on the order (no line to name), Théo agreed on 120 for it, asked from its window.
+    const forA = agreed({ lineId: returnFileKey("rA"), amount: 120 });
+    const fileA = { ...unmatched, id: "rA" };
+    expect(refund({ file: fileA, agreements: [forA] })).toEqual({ ok: true, requestId: "R1", maxAmount: 120 });
+    expect(refund({ file: fileA, quote: late, agreements: [forA] })).toEqual({ ok: true, requestId: "R1", maxAmount: 120 });
+    // File B of the same order: a worn pair, then a late request, that nobody asked Théo about.
+    expect(refund({ file: { ...worn, id: "rB" }, agreements: [forA] })).toMatchObject({ ok: false, ask: "AMOUNT" });
+    expect(refund({ file: file({ id: "rB" }), quote: late, agreements: [forA] })).toMatchObject({ ok: false, ask: "AGREEMENT" });
+    expect(refund({ file: { ...unmatched, id: "rB" }, agreements: [forA] })).toMatchObject({ ok: false, ask: "AMOUNT" });
+    // An agreement that names neither a line nor a file opens no return refund.
+    expect(refund({ file: worn, agreements: [agreed({ lineId: null, amount: 100 })] })).toMatchObject({ ok: false, ask: "AMOUNT" });
+    expect(refund({ quote: late, agreements: [agreed({ lineId: null })] })).toMatchObject({ ok: false, ask: "AGREEMENT" });
   });
 });
 

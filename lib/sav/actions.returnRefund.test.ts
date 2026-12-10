@@ -13,6 +13,7 @@ const { prismaMock } = vi.hoisted(() => ({
 }));
 vi.mock("@/app/lib/prisma", () => ({ prisma: prismaMock }));
 
+import { returnFileKey } from "./actionRules";
 import { SAV_ACTIONS_OFF, createSavActions } from "./actions";
 import type { OrderFile } from "./orderFile";
 import type { SavReturnFile } from "./returnFiles";
@@ -224,9 +225,21 @@ describe("return refund: preview", () => {
     expect(p.items).toEqual([{ label: "Nike Dunk Low Panda (42) (prix catalogue)", quantity: 1, amount: 150 }]);
     expect(p.summary.join(" ")).toMatch(/Montant à confirmer par Théo : les montants ci-dessous ne sont que le calcul de la règle\./);
     expect((await setup(fileOf({ returns: [catalogue] })).actions.preview(ask(), "admin")).authorization.ok).toBe(false);
-    prismaMock.savRequest.findMany.mockResolvedValue([{ id: "Q4", action: "RETURN_REFUND", lineId: null, amount: new Prisma.Decimal("120.00") }]);
+    prismaMock.savRequest.findMany.mockResolvedValue([{ id: "Q4", action: "RETURN_REFUND", lineId: returnFileKey("r1"), amount: new Prisma.Decimal("120.00") }]);
     const agreed = await setup(fileOf({ returns: [catalogue] })).actions.preview(ask(), "sav");
     expect(agreed).toMatchObject({ amount: 120, authorization: { ok: true, requestId: "Q4", maxAmount: 120 } });
+  });
+  it("Théo's agreement on one return file does not open another return of the same order", async () => {
+    // r1: article not found on the order, Théo agreed on 120 from its window. r2: a worn pair nobody asked about.
+    const r1 = returnFile({ items: [{ title: "Nike Dunk Low Panda", size: "42", sku: "OLD-SKU", quantity: 1, unitPrice: 150, lineId: null, priceFromOrder: false }], lineIds: [] });
+    const lines = [line(), line({ id: "222", title: "adidas Samba OG", size: "40", unitPrice: 110, sku: "B75806-40" })];
+    const r2 = returnFile({ id: "r2", name: "#8101-R2", items: [{ title: "adidas Samba OG", size: "40", sku: "B75806-40", quantity: 1, unitPrice: 110, lineId: "222", priceFromOrder: true }], lineIds: ["222"], inspection: { condition: "worn", restocked: false, note: "semelle sale" } });
+    prismaMock.savRequest.findMany.mockResolvedValue([{ id: "Q6", action: "RETURN_REFUND", lineId: returnFileKey("r1"), amount: new Prisma.Decimal("120.00") }]);
+    const { actions, refundReturn } = setup(fileOf({ lines, returns: [r1, r2] }), { enabled: true });
+    expect((await actions.preview(ask(), "sav")).authorization).toEqual({ ok: true, requestId: "Q6", maxAmount: 120 });
+    expect((await actions.preview(ask({ returnId: "r2" }), "sav")).authorization).toMatchObject({ ok: false, ask: "AMOUNT" });
+    await expect(actions.execute({ ...ask({ returnId: "r2" }), opKey: "op-key-0012", expectedAmount: 104.5 }, "sav")).rejects.toMatchObject({ status: 403 });
+    expect(refundReturn).not.toHaveBeenCalled();
   });
   it("logistics may not refund, a refund already made from the file is not offered again", async () => {
     expect((await setup(fileOf()).actions.preview(ask(), "logistics")).authorization.ok).toBe(false);
