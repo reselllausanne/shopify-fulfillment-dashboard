@@ -2748,11 +2748,20 @@ export default function ScanPage() {
     void handleSubmit(next, { fromSuggestion: true });
   };
 
+  // Opened from the shipping screen (/scan?code=…): show what the code answers. Nothing prints by itself.
+  const openedWithCodeRef = useRef(false);
+  useEffect(() => {
+    if (openedWithCodeRef.current || !scanSessionKey) return;
+    openedWithCodeRef.current = true;
+    pickInStockGtin(new URLSearchParams(window.location.search).get("code") ?? "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scanSessionKey]);
+
   return (
     <div className="min-h-screen bg-gray-50 flex flex-col items-center p-6">
       <InStockShipPanel onPickGtin={pickInStockGtin} shipmentVersion={shipmentVersion} />
       <div className="w-full max-w-3xl relative">
-        <div className="absolute right-0 top-0 flex items-center gap-2 flex-wrap justify-end max-w-[75%]">
+        <div className="mb-3 flex items-center gap-2 flex-wrap justify-end">
           <a
             href="/api/qz/override.crt"
             download="override.crt"

@@ -1,0 +1,36 @@
+import type { TodoGroup, TodoUnit } from "./todo";
+
+/** One line of the to-do as shown: a single unit, or the units to buy of one article and size folded together. */
+export type TodoEntry = { group: null; u: TodoUnit } | { group: TodoGroup; units: TodoUnit[] };
+
+/**
+ * The to-do as shown. The units to buy of one article and size fold into one line, at the place of the first of
+ * them, so the order manager reads "× 8" instead of eight lines. A fold of one unit stays a plain line unless it is
+ * sold beyond the stock. Under "À acheter", the articles sold beyond the stock come first.
+ */
+export function entriesOf(rows: TodoUnit[], groups: TodoGroup[], restockFirst: boolean): TodoEntry[] {
+  const known = new Map(groups.map((g) => [g.key, g]));
+  const folded = new Map<string, { group: TodoGroup; units: TodoUnit[] }>();
+  const out: TodoEntry[] = [];
+  for (const u of rows) {
+    const group = u.issue.kind === "TO_BUY" ? known.get(u.groupKey) : undefined;
+    if (!group) {
+      out.push({ group: null, u });
+      continue;
+    }
+    let entry = folded.get(group.key);
+    if (!entry) {
+      entry = { group, units: [] };
+      folded.set(group.key, entry);
+      out.push(entry);
+    }
+    entry.units.push(u);
+  }
+  const flat = out.map((e): TodoEntry => (e.group && e.units.length === 1 && !e.units[0].oversold ? { group: null, u: e.units[0] } : e));
+  if (!restockFirst) return flat;
+  const short = (e: TodoEntry) => (e.group ? e.units.filter((u) => u.oversold).length : 0);
+  return flat
+    .map((e, i) => ({ e, i }))
+    .sort((a, b) => short(b.e) - short(a.e) || a.i - b.i)
+    .map((x) => x.e);
+}

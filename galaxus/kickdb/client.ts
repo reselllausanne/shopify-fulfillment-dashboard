@@ -1,6 +1,7 @@
 import {
   legacyFetchStockxProductByIdOrSlugRaw,
   legacySearchStockxProducts,
+  legacySearchUnifiedGtins,
 } from "@/legacy/kickdb/kicksDevClient";
 import { PcktHttpError, pcktClient } from "@/pckt/client";
 import { stxDataSource } from "@/pckt/config";
@@ -59,6 +60,44 @@ export async function searchStockxProducts(
     return { data: (res.data ?? []) as KickDbProduct[], meta: res.meta };
   }
   return legacySearchStockxProducts(query, opts);
+}
+
+/** One StockX variant matched by its barcode. Paid KickDB endpoint; product search does not index GTINs. */
+export type UnifiedGtinHit = {
+  brand?: string | null;
+  name?: string | null;
+  sku?: string | null;
+  size?: string | null;
+  image?: string | null;
+  slug?: string | null;
+  variant_id?: string | null;
+  product_id?: string | null;
+  identifier?: string | null;
+  identifier_type?: string | null;
+  source?: string | null;
+};
+
+export async function searchUnifiedGtins(identifier: string): Promise<UnifiedGtinHit[]> {
+  return legacySearchUnifiedGtins(identifier);
+}
+
+/**
+ * pckt.sh barcode lookup: the catalogue search filtered on `barcodes` (indexed on markets US/DE only), then the
+ * product in the KicksDB shape (variants with every size label and their barcodes). The caller keeps the variant
+ * whose barcode is the scanned one: its sizes are StockX's own (EU, UK, US), nothing converted.
+ */
+export async function searchPcktProductsByBarcode(code: string): Promise<KickDbProduct[]> {
+  const digits = String(code ?? "").replace(/\D/g, "");
+  if (!digits) return [];
+  const hits = (await pcktClient().searchCatalog("", { filter: `barcodes = "${digits}"`, market: "DE" })) as unknown;
+  const list = (Array.isArray(hits) ? hits : []) as Array<{ id?: string; slug?: string }>;
+  const out: KickDbProduct[] = [];
+  for (const hit of list.slice(0, 3)) {
+    const id = hit.id ?? hit.slug;
+    if (!id) continue;
+    out.push((await fetchPcktProductCompat(id)) as unknown as KickDbProduct);
+  }
+  return out;
 }
 
 export async function fetchStockxProductByIdOrSlugRaw(

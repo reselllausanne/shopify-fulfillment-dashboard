@@ -9,6 +9,7 @@ import { Tooltip } from "@/components/ui/misc";
 import { CHANNEL, LINE_STATE, TASK_TYPE } from "../_lib/vocabulary";
 import type { Channel, LineState, Product, TaskType } from "../_lib/types";
 import { useOps } from "./store";
+import { OPS_PROTOTYPE } from "../_lib/flags";
 
 export function TopBar({
   crumbs,
@@ -19,7 +20,13 @@ export function TopBar({
 }) {
   const { setMobileNavOpen } = useOps();
   return (
-    <header className="sticky top-0 z-30 flex h-12 shrink-0 items-center gap-2 border-b bg-background/85 px-4 backdrop-blur supports-[backdrop-filter]:bg-background/70 lg:px-6">
+    <header
+      className={cn(
+        "sticky z-30 flex h-12 shrink-0 items-center gap-2 border-b bg-background/85 px-4 backdrop-blur supports-[backdrop-filter]:bg-background/70 lg:px-6",
+        OPS_PROTOTYPE ? "top-0" : "top-14",
+      )}
+    >
+      {OPS_PROTOTYPE && (
       <button
         type="button"
         onClick={() => setMobileNavOpen(true)}
@@ -28,6 +35,7 @@ export function TopBar({
       >
         <Menu className="size-4" />
       </button>
+      )}
       <nav className="flex min-w-0 items-center gap-1 text-sm">
         {crumbs.map((c, i) => (
           <React.Fragment key={`${c.label}-${i}`}>

@@ -10,7 +10,7 @@ import {
   KICKDB_API_KEY_HEADER,
   KICKDB_API_KEY_PREFIX,
 } from "@/galaxus/config";
-import type { KickDbProduct, KickDbSearchResponse } from "@/galaxus/kickdb/client";
+import type { KickDbProduct, KickDbSearchResponse, UnifiedGtinHit } from "@/galaxus/kickdb/client";
 
 function buildHeaders(): HeadersInit {
   if (!KICKDB_API_KEY) {
@@ -64,3 +64,18 @@ export async function legacyFetchStockxProductByIdOrSlugRaw(
   return { product, raw: data };
 }
 
+export async function legacySearchUnifiedGtins(identifier: string): Promise<UnifiedGtinHit[]> {
+  const baseUrl = KICKDB_API_BASE_URL.replace(/\/$/, "");
+  const url = new URL(`${baseUrl}/unified/gtin`);
+  url.searchParams.set("identifier", identifier);
+  url.searchParams.set("source", "stockx");
+  url.searchParams.set("limit", "20");
+  const response = await fetch(url.toString(), { headers: buildHeaders() });
+  if (response.status === 404) return [];
+  if (!response.ok) {
+    const body = await response.text();
+    throw new Error(`KickDB GTIN lookup failed (${response.status}): ${body.slice(0, 180)}`);
+  }
+  const data = (await response.json()) as { data?: UnifiedGtinHit[] };
+  return Array.isArray(data?.data) ? data.data : [];
+}

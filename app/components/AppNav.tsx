@@ -1,106 +1,95 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
 import ThemeToggle from "@/app/components/ThemeToggle";
-
-type NavLink = { label: string; href: string; badge?: string };
-type NavGroup = { label: string; links: NavLink[] };
-
-const NAV_GROUPS: NavGroup[] = [
-  {
-    label: "Overview",
-    links: [
-      { label: "Console ops", href: "/ops", badge: "beta" },
-      { label: "Orders (Home)", href: "/" },
-      { label: "Dashboard", href: "/dashboard" },
-      { label: "Scraped websites", href: "/scraper", badge: "new" },
-      { label: "Stock review", href: "/supplier-stock", badge: "new" },
-    ],
-  },
-  {
-    label: "Health",
-    links: [
-      { label: "Today", href: "/health", badge: "new" },
-      { label: "Ops / WHOOP", href: "/health/ops" },
-      { label: "Trends", href: "/health/trends" },
-      { label: "Sessions", href: "/health/sessions" },
-      { label: "Insights", href: "/health/insights" },
-    ],
-  },
-  {
-    label: "Galaxus",
-    links: [
-      { label: "Orders", href: "/galaxus" },
-      { label: "Dashboard", href: "/galaxus/dashboard" },
-      { label: "Management", href: "/galaxus/management" },
-      { label: "Pricing", href: "/galaxus/pricing" },
-      { label: "Warehouse", href: "/galaxus/warehouse" },
-      { label: "Warehouse shipments", href: "/galaxus/warehouse-shipments" },
-      { label: "Direct delivery", href: "/galaxus/direct-delivery" },
-      { label: "Invoices", href: "/galaxus/invoices" },
-      { label: "View DB", href: "/galaxus/db" },
-      { label: "Routing issues", href: "/galaxus/routing-issues" },
-    ],
-  },
-  {
-    label: "Decathlon",
-    links: [
-      { label: "Overview", href: "/decathlon" },
-      { label: "Orders", href: "/decathlon/orders" },
-      { label: "Returns", href: "/decathlon/returns" },
-    ],
-  },
-  {
-    label: "Finance",
-    links: [
-      { label: "Finance admin", href: "/finance/admin" },
-      { label: "Financial", href: "/financial" },
-      { label: "Cash flow", href: "/cash-flow" },
-      { label: "Expenses", href: "/expenses" },
-    ],
-  },
-  {
-    label: "Ops",
-    links: [
-      { label: "Scan", href: "/scan" },
-      { label: "Direct delivery (STX)", href: "/scan/direct-delivery", badge: "new" },
-      { label: "Scan stats", href: "/scan/stats" },
-      { label: "Restock", href: "/restock" },
-    ],
-  },
-  {
-    label: "Partners",
-    links: [
-      { label: "Dashboard", href: "/partners/dashboard" },
-      { label: "Catalog", href: "/partners/catalog" },
-      { label: "Orders", href: "/partners/orders" },
-      { label: "Invoices", href: "/partners/invoices" },
-      { label: "GTIN inbox", href: "/partners/gtin-inbox" },
-      { label: "Alternative products", href: "/partners/alternative-products" },
-    ],
-  },
-];
+import { activeHref, navGroupsFor, type NavRole } from "@/app/components/navConfig";
 
 // Routes that render their own auth/portal chrome — no staff nav there.
 // /returns = public customer portal (Shopify embed + standalone), not ops dashboard.
-const HIDE_PREFIXES = ["/login", "/partners", "/track", "/returns", "/tv", "/ops"];
-
-function isActive(pathname: string, href: string): boolean {
-  if (href === "/") return pathname === "/";
-  return pathname === href || pathname.startsWith(`${href}/`);
-}
+// The /ops prototype keeps its own sidebar; the live /ops pages use this menu.
+const HIDE_PREFIXES = ["/login", "/partners", "/track", "/returns", "/tv", "/warehouse/login"];
+if (process.env.NEXT_PUBLIC_OPS_PROTOTYPE === "1") HIDE_PREFIXES.push("/ops");
 
 export default function AppNav() {
   const pathname = usePathname() || "/";
   const router = useRouter();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [openGroup, setOpenGroup] = useState<string | null>(null);
+  const [warehouseEnabled, setWarehouseEnabled] = useState(false);
+  const [role, setRole] = useState<NavRole | null>(null);
+  // Questions to the owner still waiting for an answer (shown on the SAV menu).
+  const [savOpen, setSavOpen] = useState(0);
 
-  if (HIDE_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`))) {
+  const hidden = HIDE_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+
+  useEffect(() => {
+    // The SAV account has no warehouse access: asking would only log a refusal.
+    if (hidden || !role || role === "sav") return;
+    let cancelled = false;
+    fetch("/api/warehouse/config", { cache: "no-store" })
+      .then(async (res) => {
+        if (!res.ok) return false;
+        const body = await res.json().catch(() => null);
+        return body?.ok === true;
+      })
+      .catch(() => false)
+      .then((enabled) => {
+        if (!cancelled) setWarehouseEnabled(enabled);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hidden, role]);
+
+  useEffect(() => {
+    if (hidden) return;
+    let cancelled = false;
+    fetch("/api/ops/me", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .catch(() => null)
+      .then((body) => {
+        if (!cancelled) setRole(body?.role ?? null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hidden, pathname]);
+
+  useEffect(() => {
+    if (hidden || (role !== "admin" && role !== "sav")) return;
+    let cancelled = false;
+    const load = () =>
+      fetch("/api/sav/requests?count=1", { cache: "no-store" })
+        .then((res) => (res.ok ? res.json() : null))
+        .catch(() => null)
+        .then((body) => {
+          if (!cancelled) setSavOpen(Number(body?.open) || 0);
+        });
+    void load();
+    const timer = setInterval(load, 120_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [hidden, role, pathname]);
+
+  if (hidden) {
     return null;
   }
+
+  const badge = (count: number) =>
+    count > 0 ? (
+      <span className="ml-1.5 inline-flex min-w-[1.25rem] items-center justify-center rounded-full bg-amber-500 px-1.5 text-[11px] font-semibold leading-5 text-white" aria-label={`${count} en attente`}>
+        {count}
+      </span>
+    ) : null;
+  const linkBadge = (href: string) => (href === "/sav/demandes" ? badge(savOpen) : null);
+
+  // Nothing is listed until the account role is known.
+  const navGroups = role ? navGroupsFor(role, warehouseEnabled) : [];
+  const current = activeHref(pathname, navGroups);
 
   const logout = async () => {
     try {
@@ -126,8 +115,8 @@ export default function AppNav() {
 
         {/* Desktop groups */}
         <div className="hidden items-center gap-0.5 md:flex">
-          {NAV_GROUPS.map((group) => {
-            const groupActive = group.links.some((l) => isActive(pathname, l.href));
+          {navGroups.map((group) => {
+            const groupActive = group.sections.some((s) => s.links.some((l) => l.href === current));
             return (
               <div key={group.label} className="group relative">
                 <button
@@ -139,6 +128,7 @@ export default function AppNav() {
                   type="button"
                 >
                   {group.label}
+                  {group.label === "SAV" ? badge(savOpen) : null}
                   <svg className="h-3.5 w-3.5 opacity-60" viewBox="0 0 20 20" fill="currentColor">
                     <path
                       fillRule="evenodd"
@@ -149,28 +139,29 @@ export default function AppNav() {
                 </button>
                 {/* bridge + panel */}
                 <div className="invisible absolute left-0 top-full z-50 pt-1 opacity-0 transition group-hover:visible group-hover:opacity-100">
-                  <div className="min-w-[220px] rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg dark:border-slate-700 dark:bg-slate-900">
-                    {group.links.map((link) => {
-                      const active = isActive(pathname, link.href);
-                      return (
-                        <Link
-                          key={link.href}
-                          href={link.href}
-                          className={`flex items-center justify-between rounded-lg px-3 py-2 text-sm transition ${
-                            active
-                              ? "bg-slate-900 text-white dark:bg-[#55b3f3] dark:text-slate-950"
-                              : "text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-                          }`}
-                        >
-                          <span>{link.label}</span>
-                          {link.badge ? (
-                            <span className="ml-2 rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-emerald-700">
-                              {link.badge}
-                            </span>
-                          ) : null}
-                        </Link>
-                      );
-                    })}
+                  <div className="flex max-h-[80vh] w-max max-w-[min(92vw,880px)] flex-wrap gap-x-2 gap-y-3 overflow-y-auto rounded-xl border border-slate-200 bg-white p-2 shadow-lg dark:border-slate-700 dark:bg-slate-900">
+                    {group.sections.map((section) => (
+                      <div key={section.title} className="min-w-[200px]">
+                        <div className="px-3 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                          {section.title}
+                        </div>
+                        {section.links.map((link) => (
+                          <Link
+                            key={link.href}
+                            href={link.href}
+                            aria-current={link.href === current ? "page" : undefined}
+                            className={`block rounded-lg px-3 py-1.5 text-sm transition ${
+                              link.href === current
+                                ? "bg-slate-900 text-white dark:bg-[#55b3f3] dark:text-slate-950"
+                                : "text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                            }`}
+                          >
+                            {link.label}
+                            {linkBadge(link.href)}
+                          </Link>
+                        ))}
+                      </div>
+                    ))}
                   </div>
                 </div>
               </div>
@@ -207,7 +198,7 @@ export default function AppNav() {
       {/* Mobile menu */}
       {mobileOpen ? (
         <div className="max-h-[70vh] overflow-y-auto border-t border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-950 md:hidden">
-          {NAV_GROUPS.map((group) => {
+          {navGroups.map((group) => {
             const expanded = openGroup === group.label;
             return (
               <div key={group.label} className="border-b border-slate-100 last:border-0 dark:border-slate-800">
@@ -216,7 +207,10 @@ export default function AppNav() {
                   onClick={() => setOpenGroup(expanded ? null : group.label)}
                   className="flex w-full items-center justify-between py-2.5 text-sm font-semibold text-slate-800 dark:text-slate-100"
                 >
-                  {group.label}
+                  <span>
+                    {group.label}
+                    {group.label === "SAV" ? badge(savOpen) : null}
+                  </span>
                   <svg
                     className={`h-4 w-4 transition ${expanded ? "rotate-180" : ""}`}
                     viewBox="0 0 20 20"
@@ -231,28 +225,28 @@ export default function AppNav() {
                 </button>
                 {expanded ? (
                   <div className="pb-2">
-                    {group.links.map((link) => {
-                      const active = isActive(pathname, link.href);
-                      return (
-                        <Link
-                          key={link.href}
-                          href={link.href}
-                          onClick={() => setMobileOpen(false)}
-                          className={`block rounded-lg px-3 py-2 text-sm ${
-                            active
-                              ? "bg-slate-900 text-white dark:bg-[#55b3f3] dark:text-slate-950"
-                              : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-                          }`}
-                        >
-                          {link.label}
-                          {link.badge ? (
-                            <span className="ml-2 rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-emerald-700">
-                              {link.badge}
-                            </span>
-                          ) : null}
-                        </Link>
-                      );
-                    })}
+                    {group.sections.map((section) => (
+                      <div key={section.title}>
+                        <div className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                          {section.title}
+                        </div>
+                        {section.links.map((link) => (
+                          <Link
+                            key={link.href}
+                            href={link.href}
+                            onClick={() => setMobileOpen(false)}
+                            className={`block rounded-lg px-3 py-2 text-sm ${
+                              link.href === current
+                                ? "bg-slate-900 text-white dark:bg-[#55b3f3] dark:text-slate-950"
+                                : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                            }`}
+                          >
+                            {link.label}
+                            {linkBadge(link.href)}
+                          </Link>
+                        ))}
+                      </div>
+                    ))}
                   </div>
                 ) : null}
               </div>

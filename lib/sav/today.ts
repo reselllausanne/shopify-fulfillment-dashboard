@@ -1,0 +1,264 @@
+import { prisma } from "@/app/lib/prisma";
+import { bookTablesExist, type BookUnit } from "@/lib/orderbook/book";
+import { CHANNEL_LABEL, OPEN_STATES, STATE_LABEL, type Channel, type UnitState } from "@/lib/orderbook/types";
+import { gorgiasConfig, listOpenTickets, type GorgiasTicket } from "./gorgias";
+import { gorgiasLinksForTasks } from "./gorgiasLinks";
+import { listSavRequests, type SavRequestRow } from "./requests";
+import { listSavTasks, savOrderName, type SavTaskRow } from "./tasks";
+
+/**
+ * The customer-service day in one answer: the returns to decide, the questions waiting for Théo, the pairs the
+ * customer is waiting for, the returns open, and the Gorgias mailbox when it is connected. Every part is read on
+ * its own: one table missing or one service down names itself in `warnings` and the rest still shows.
+ */
+
+/** A bought pair not here after this many days (from the purchase, else the order) is late. */
+export const LATE_SUPPLY_AFTER_DAYS = 10;
+/** A pair nobody bought after this many days is late. */
+export const NOT_BOUGHT_AFTER_DAYS = 3;
+
+export type LateKind = "ETA_PASSED" | "NO_ARRIVAL" | "NOT_BOUGHT";
+
+export type LateUnit = {
+  id: string;
+  channel: Channel;
+  channelLabel: string;
+  orderRef: string;
+  orderName: string;
+  productName: string;
+  sizeLabel: string | null;
+  customerName: string | null;
+  express: boolean;
+  state: UnitState;
+  stateLabel: string;
+  orderedAt: string;
+  ageDays: number;
+  supplierName: string | null;
+  supplierRef: string | null;
+  tracking: string | null;
+  eta: string | null;
+  purchasedAt: string | null;
+  kind: LateKind;
+  /** Days past the promise or the threshold. */
+  daysLate: number;
+  text: string;
+};
+
+export type ReturnRow = {
+  key: string;
+  taskId: string | null;
+  unitId: string | null;
+  channel: string | null;
+  channelLabel: string | null;
+  orderName: string;
+  orderRef: string | null;
+  productName: string | null;
+  sizeLabel: string | null;
+  seenBy: "WAREHOUSE" | "ORDERBOOK";
+  since: string;
+  stockWord: string | null;
+  title: string;
+};
+
+export type SavToday = {
+  at: string;
+  tasks: SavTaskRow[];
+  /** Gorgias ticket of the order's customer, by task id, when known. */
+  gorgiasLinks: Record<string, string>;
+  requests: SavRequestRow[];
+  late: LateUnit[];
+  returns: ReturnRow[];
+  gorgias: { configured: boolean; domain: string | null; tickets: GorgiasTicket[]; error: string | null };
+  counts: { tasks: number; requests: number; late: number; returns: number; gorgias: number };
+  warnings: string[];
+};
+
+const DAY = 86_400_000;
+const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
+const days = (from: Date, now: Date) => Math.max(0, Math.floor((now.getTime() - from.getTime()) / DAY));
+const day = (d: Date) => d.toLocaleDateString("fr-CH", { day: "2-digit", month: "2-digit", timeZone: "Europe/Zurich" });
+
+type LateFacts = Pick<BookUnit, "state" | "orderedAt" | "eta" | "purchasedAt" | "supplierName" | "tracking">;
+
+/** Pure: why the customer of this open unit is waiting too long, or null when it is on time. */
+export function lateOf(u: LateFacts, now: Date): { kind: LateKind; daysLate: number; text: string } | null {
+  if (!OPEN_STATES.includes(u.state as UnitState)) return null;
+  if ((u.state === "BOUGHT" || u.state === "IN_TRANSIT") && u.eta && u.eta.getTime() < now.getTime() - DAY) {
+    const late = days(u.eta, now);
+    return { kind: "ETA_PASSED", daysLate: late, text: `Livraison promise le ${day(u.eta)}, pas arrivée (${late} j de retard).` };
+  }
+  if (u.state === "BOUGHT" || u.state === "IN_TRANSIT") {
+    const since = days(u.purchasedAt ?? u.orderedAt, now);
+    if (since > LATE_SUPPLY_AFTER_DAYS) {
+      return {
+        kind: "NO_ARRIVAL",
+        daysLate: since - LATE_SUPPLY_AFTER_DAYS,
+        text: `Achetée il y a ${since} j${u.supplierName ? ` (${u.supplierName})` : ""}${u.tracking ? ", colis en route" : ", sans numéro de colis"}, toujours pas arrivée.`,
+      };
+    }
+  }
+  if (u.state === "ORDERED") {
+    const age = days(u.orderedAt, now);
+    if (age > NOT_BOUGHT_AFTER_DAYS) return { kind: "NOT_BOUGHT", daysLate: age - NOT_BOUGHT_AFTER_DAYS, text: `Commandée il y a ${age} j, toujours pas achetée.` };
+  }
+  return null;
+}
+
+const asChannel = (c: string): Channel => (c in CHANNEL_LABEL ? (c as Channel) : "SHOPIFY");
+
+function toLate(u: BookUnit, now: Date): LateUnit | null {
+  const late = lateOf(u, now);
+  if (!late) return null;
+  const channel = asChannel(u.channel);
+  return {
+    id: u.id,
+    channel,
+    channelLabel: CHANNEL_LABEL[channel],
+    orderRef: u.orderRef,
+    orderName: savOrderName(u.channel, u.orderRef) ?? u.orderRef,
+    productName: u.productName,
+    sizeLabel: u.sizeLabel,
+    customerName: u.customerName,
+    express: u.express,
+    state: u.state as UnitState,
+    stateLabel: STATE_LABEL[u.state as UnitState] ?? u.state,
+    orderedAt: u.orderedAt.toISOString(),
+    ageDays: days(u.orderedAt, now),
+    supplierName: u.supplierName,
+    supplierRef: u.supplierRef,
+    tracking: u.tracking,
+    eta: iso(u.eta),
+    purchasedAt: iso(u.purchasedAt),
+    ...late,
+  };
+}
+
+/** Pure: the late units in the order a person reads them, the longest wait first, express before the rest at equal wait. */
+export function sortLate(units: LateUnit[]): LateUnit[] {
+  return [...units].sort((a, b) => b.daysLate - a.daysLate || Number(b.express) - Number(a.express) || a.orderedAt.localeCompare(b.orderedAt));
+}
+
+async function lateUnits(now: Date): Promise<LateUnit[]> {
+  const rows = await prisma.orderBookUnit.findMany({
+    where: { state: { in: [...OPEN_STATES] }, closedAt: null },
+    orderBy: [{ orderedAt: "asc" }],
+    take: 2000,
+  });
+  return sortLate(rows.map((u) => toLate(u, now)).filter((u): u is LateUnit => u !== null));
+}
+
+/**
+ * The returns still open: the tasks waiting for a decision (warehouse scans and book returns) and the book's
+ * RETURNED pairs of the last 90 days that have no decided task yet. One row per pair, the task linked when it exists.
+ */
+async function openReturns(openTasks: SavTaskRow[], now: Date): Promise<ReturnRow[]> {
+  const rows: ReturnRow[] = openTasks
+    .filter((t) => t.kind === "RETURN_DECISION")
+    .map((t) => ({
+      key: `task:${t.id}`,
+      taskId: t.id,
+      unitId: t.unitId,
+      channel: t.channel,
+      channelLabel: t.channel && t.channel in CHANNEL_LABEL ? CHANNEL_LABEL[t.channel as Channel] : t.channel,
+      orderName: t.orderName,
+      orderRef: t.orderRef,
+      productName: t.details?.productName ?? null,
+      sizeLabel: t.details?.sizeLabel ?? null,
+      seenBy: t.details?.seenBy ?? "WAREHOUSE",
+      since: t.createdAt,
+      stockWord: t.details?.stockWord ?? null,
+      title: t.title,
+    }));
+  const taskUnitIds = new Set(rows.map((r) => r.unitId).filter((id): id is string => Boolean(id)));
+  const returned = await prisma.orderBookUnit.findMany({
+    where: { state: "RETURNED", stateAt: { gte: new Date(now.getTime() - 90 * DAY) } },
+    orderBy: { stateAt: "desc" },
+    take: 200,
+  });
+  const unseen = returned.filter((u) => !taskUnitIds.has(u.id));
+  const decided = unseen.length
+    ? new Set((await prisma.savTask.findMany({ where: { unitId: { in: unseen.map((u) => u.id) }, status: { not: "OPEN" } }, select: { unitId: true } })).map((t) => t.unitId))
+    : new Set<string | null>();
+  for (const u of unseen) {
+    if (decided.has(u.id)) continue;
+    const channel = asChannel(u.channel);
+    rows.push({
+      key: `unit:${u.id}`,
+      taskId: null,
+      unitId: u.id,
+      channel: u.channel,
+      channelLabel: CHANNEL_LABEL[channel],
+      orderName: savOrderName(u.channel, u.orderRef) ?? u.orderRef,
+      orderRef: u.orderRef,
+      productName: u.productName,
+      sizeLabel: u.sizeLabel,
+      seenBy: "ORDERBOOK",
+      since: u.stateAt.toISOString(),
+      stockWord: null,
+      title: `Retournée dans le carnet : ${u.productName}${u.sizeLabel ? ` (${u.sizeLabel})` : ""}, commande ${savOrderName(u.channel, u.orderRef) ?? u.orderRef}. Aucune tâche ouverte.`,
+    });
+  }
+  return rows.sort((a, b) => b.since.localeCompare(a.since));
+}
+
+export async function buildSavToday(now: Date = new Date()): Promise<SavToday> {
+  const warnings: string[] = [];
+  const part = async <T>(label: string, fallback: T, run: () => Promise<T>): Promise<T> => {
+    try {
+      return await run();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      warnings.push(/does not exist/i.test(message) ? `${label} : table absente sur cette base (migration à passer).` : `${label} : ${message}`);
+      return fallback;
+    }
+  };
+
+  const tasks = await part("Tâches SAV", [] as SavTaskRow[], () => listSavTasks({ status: "OPEN", limit: 200 }));
+  const requests = await part("Demandes à Théo", [] as SavRequestRow[], () => listSavRequests({ status: "OPEN", limit: 200 }));
+  const hasBook = await bookTablesExist(prisma).catch(() => false);
+  if (!hasBook) warnings.push("Carnet de commandes non installé sur cette base : retards et retours du carnet non lus.");
+  const late = hasBook ? await part("Livraisons en retard", [] as LateUnit[], () => lateUnits(now)) : [];
+  const returns = hasBook ? await part("Retours ouverts", [] as ReturnRow[], () => openReturns(tasks, now)) : await openReturnsWithoutBook(tasks);
+
+  const cfg = gorgiasConfig();
+  let gorgias: SavToday["gorgias"] = { configured: cfg !== null, domain: cfg?.domain ?? null, tickets: [], error: null };
+  let gorgiasLinks: Record<string, string> = {};
+  if (cfg) {
+    const res = await listOpenTickets({ limit: 20 });
+    gorgias = res.ok ? { ...gorgias, tickets: res.data } : { ...gorgias, error: res.error };
+    gorgiasLinks = await part("Liens Gorgias", {}, () => gorgiasLinksForTasks(tasks, { max: 10 }));
+  }
+
+  return {
+    at: now.toISOString(),
+    tasks,
+    gorgiasLinks,
+    requests,
+    late,
+    returns,
+    gorgias,
+    counts: { tasks: tasks.length, requests: requests.length, late: late.length, returns: returns.length, gorgias: gorgias.tickets.length },
+    warnings,
+  };
+}
+
+/** Without the order book, the returns are the open tasks alone. */
+async function openReturnsWithoutBook(openTasks: SavTaskRow[]): Promise<ReturnRow[]> {
+  return openTasks
+    .filter((t) => t.kind === "RETURN_DECISION")
+    .map((t) => ({
+      key: `task:${t.id}`,
+      taskId: t.id,
+      unitId: t.unitId,
+      channel: t.channel,
+      channelLabel: t.channel && t.channel in CHANNEL_LABEL ? CHANNEL_LABEL[t.channel as Channel] : t.channel,
+      orderName: t.orderName,
+      orderRef: t.orderRef,
+      productName: t.details?.productName ?? null,
+      sizeLabel: t.details?.sizeLabel ?? null,
+      seenBy: t.details?.seenBy ?? "WAREHOUSE",
+      since: t.createdAt,
+      stockWord: t.details?.stockWord ?? null,
+      title: t.title,
+    }));
+}

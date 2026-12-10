@@ -1,0 +1,210 @@
+import { DEFAULT_SAV_POLICY, type Decision, type LineStage, type SavLine, type SavOrder, type SavPolicy } from "./rules";
+
+/**
+ * Reply drafts for the customer, in their language. Fixed wording (no generated text): what is said is
+ * what the order facts show. Never a supplier name: "notre fournisseur", "approvisionnement" (playbook).
+ * A draft is a starting point the person reads before sending.
+ */
+
+export type Lang = "fr" | "de" | "en";
+
+export type ReplyKind =
+  | "STATUS"
+  | "DELAY_OFFER_CANCEL"
+  | "CANCEL_CONFIRMED"
+  | "REFUND_DONE"
+  | "RETURN_HOW"
+  | "RETURN_TOO_LATE"
+  | "SUPPLY_PROBLEM"
+  | "ADDRESS_CHANGED"
+  | "ADDRESS_TOO_LATE"
+  | "CHECKING";
+
+export const REPLY_LABELS: Record<ReplyKind, string> = {
+  STATUS: "Où en est la commande",
+  DELAY_OFFER_CANCEL: "Retard : excuses et proposition d'annulation",
+  CANCEL_CONFIRMED: "Annulation confirmée",
+  REFUND_DONE: "Remboursement fait",
+  RETURN_HOW: "Comment faire un retour",
+  RETURN_TOO_LATE: "Délai de retour dépassé",
+  SUPPLY_PROBLEM: "Problème d'approvisionnement",
+  ADDRESS_CHANGED: "Adresse modifiée",
+  ADDRESS_TOO_LATE: "Adresse : colis déjà parti",
+  CHECKING: "Nous vérifions et revenons vers vous",
+};
+
+const BANK_DELAY: Record<Lang, string> = { fr: "3 à 5 jours ouvrés", de: "3 bis 5 Werktagen", en: "3 to 5 business days" };
+
+const fmtDate = (iso: string | null | undefined, lang: Lang): string => {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return new Intl.DateTimeFormat(lang === "fr" ? "fr-CH" : lang === "de" ? "de-CH" : "en-GB", { timeZone: "Europe/Zurich", day: "2-digit", month: "2-digit", year: "numeric" }).format(d);
+};
+const money = (amount: number, currency: string) => `${amount.toFixed(2)} ${currency}`;
+const article = (l: SavLine) => `${l.title}${l.size ? ` (${l.size})` : ""}`;
+
+const HELLO: Record<Lang, (name: string | null) => string> = {
+  fr: (n) => `Bonjour${n ? ` ${n}` : ""},`,
+  de: (n) => `Guten Tag${n ? ` ${n}` : ""},`,
+  en: (n) => `Hello${n ? ` ${n}` : ""},`,
+};
+const BYE: Record<Lang, string> = {
+  fr: "Meilleures salutations,\nL'équipe Resell Lausanne",
+  de: "Freundliche Grüsse\nIhr Resell Lausanne Team",
+  en: "Kind regards,\nThe Resell Lausanne team",
+};
+
+function statusLine(l: SavLine, lang: Lang): string {
+  const a = article(l);
+  const eta = fmtDate(l.etaEnd, lang);
+  const track = l.trackingUrl || l.trackingNumber;
+  switch (l.stage) {
+    case "SHIPPED":
+      return {
+        // No full stop after the tracking link: mail programs would take it into the link.
+        fr: `${a} : expédié le ${fmtDate(l.shippedAt, "fr")}${track ? `, suivi : ${track}` : "."}`,
+        de: `${a}: am ${fmtDate(l.shippedAt, "de")} versendet${track ? `, Sendungsverfolgung: ${track}` : "."}`,
+        en: `${a}: shipped on ${fmtDate(l.shippedAt, "en")}${track ? `, tracking: ${track}` : "."}`,
+      }[lang];
+    case "ARRIVED":
+      return {
+        fr: `${a} : arrivé chez nous, il part après notre contrôle qualité (1 à 2 jours ouvrés).`,
+        de: `${a}: bei uns eingetroffen, der Versand erfolgt nach unserer Qualitätskontrolle (1 bis 2 Werktage).`,
+        en: `${a}: it has arrived with us and ships after our quality check (1 to 2 business days).`,
+      }[lang];
+    case "IN_STOCK":
+      return {
+        fr: `${a} : en stock chez nous, en préparation d'envoi.`,
+        de: `${a}: bei uns an Lager, der Versand wird vorbereitet.`,
+        en: `${a}: in stock with us, being prepared for shipping.`,
+      }[lang];
+    case "BOUGHT":
+      return {
+        fr: `${a} : en cours d'acheminement vers notre entrepôt${eta ? `, arrivée estimée d'ici le ${eta}` : ""}. Il vous est envoyé dès réception et contrôle.`,
+        de: `${a}: unterwegs zu unserem Lager${eta ? `, voraussichtliche Ankunft bis ${eta}` : ""}. Der Versand an Sie erfolgt nach Eingang und Kontrolle.`,
+        en: `${a}: on its way to our warehouse${eta ? `, expected by ${eta}` : ""}. It ships to you once received and checked.`,
+      }[lang];
+    case "NOT_BOUGHT":
+      return {
+        fr: `${a} : en cours d'approvisionnement. Nous vous confirmons la date d'envoi dès qu'elle est connue.`,
+        de: `${a}: in Beschaffung. Wir bestätigen Ihnen das Versanddatum, sobald es feststeht.`,
+        en: `${a}: being sourced. We will confirm the shipping date as soon as it is known.`,
+      }[lang];
+    case "SUPPLIER_CANCELLED":
+      return {
+        fr: `${a} : un problème d'approvisionnement est survenu, nous revenons vers vous sous 24 h avec une solution.`,
+        de: `${a}: bei der Beschaffung ist ein Problem aufgetreten, wir melden uns innert 24 Stunden mit einer Lösung.`,
+        en: `${a}: a sourcing problem occurred; we will get back to you within 24 hours with a solution.`,
+      }[lang];
+    case "REMOVED":
+      return { fr: `${a} : annulé et remboursé.`, de: `${a}: storniert und erstattet.`, en: `${a}: cancelled and refunded.` }[lang];
+  }
+}
+
+export type ReplyInput = {
+  kind: ReplyKind;
+  lang: Lang;
+  order: SavOrder;
+  customerFirstName?: string | null;
+  /** Line concerned, when the reply is about one article. */
+  lineId?: string | null;
+  /** Amount refunded or to refund. */
+  amount?: number | null;
+  /** Date of the refund (default: today). */
+  refundDate?: string | null;
+  newAddress?: string | null;
+  policy?: SavPolicy;
+};
+
+export function draftReply(input: ReplyInput): string {
+  const { kind, lang, order } = input;
+  const policy = input.policy ?? DEFAULT_SAV_POLICY;
+  const line = order.lines.find((l) => l.id === input.lineId) ?? null;
+  const lines = line ? [line] : order.lines.filter((l) => l.stage !== "REMOVED");
+  const amount = input.amount ?? (line ? line.unitPrice * line.quantity : order.totalPaid - order.totalRefunded);
+  const sum = money(amount, order.currency);
+  const date = fmtDate(input.refundDate ?? new Date().toISOString(), lang);
+  const ref = order.name;
+  const body: Record<ReplyKind, Record<Lang, string>> = {
+    STATUS: {
+      fr: `Voici où en est votre commande ${ref} :\n${lines.map((l) => `- ${statusLine(l, "fr")}`).join("\n")}`,
+      de: `Hier der Stand Ihrer Bestellung ${ref}:\n${lines.map((l) => `- ${statusLine(l, "de")}`).join("\n")}`,
+      en: `Here is the status of your order ${ref}:\n${lines.map((l) => `- ${statusLine(l, "en")}`).join("\n")}`,
+    },
+    DELAY_OFFER_CANCEL: {
+      fr: `Nous vous présentons nos excuses pour le retard de votre commande ${ref}.\n${lines.map((l) => `- ${statusLine(l, "fr")}`).join("\n")}\n\nSi vous préférez ne pas attendre, nous annulons la commande et vous remboursons intégralement : dites-le-nous simplement en réponse à ce message.`,
+      de: `Wir entschuldigen uns für die Verzögerung Ihrer Bestellung ${ref}.\n${lines.map((l) => `- ${statusLine(l, "de")}`).join("\n")}\n\nWenn Sie nicht länger warten möchten, stornieren wir die Bestellung und erstatten den vollen Betrag: Antworten Sie einfach auf diese Nachricht.`,
+      en: `We apologise for the delay of your order ${ref}.\n${lines.map((l) => `- ${statusLine(l, "en")}`).join("\n")}\n\nIf you would rather not wait, we will cancel the order and refund you in full: simply reply to this message.`,
+    },
+    CANCEL_CONFIRMED: {
+      fr: `Votre commande ${ref} est annulée. Le remboursement de ${sum} a été lancé le ${date} sur votre moyen de paiement ; il apparaît sous ${BANK_DELAY.fr}.`,
+      de: `Ihre Bestellung ${ref} wurde storniert. Die Rückerstattung von ${sum} wurde am ${date} auf Ihr Zahlungsmittel veranlasst und erscheint innert ${BANK_DELAY.de}.`,
+      en: `Your order ${ref} has been cancelled. The refund of ${sum} was issued on ${date} to your payment method and appears within ${BANK_DELAY.en}.`,
+    },
+    REFUND_DONE: {
+      fr: `Le remboursement de ${sum} pour votre commande ${ref} a été lancé le ${date}. Il apparaît sur votre moyen de paiement sous ${BANK_DELAY.fr}. Si ce n'est pas le cas passé ce délai, écrivez-nous et nous vous envoyons la preuve du remboursement.`,
+      de: `Die Rückerstattung von ${sum} für Ihre Bestellung ${ref} wurde am ${date} veranlasst. Sie erscheint innert ${BANK_DELAY.de} auf Ihrem Zahlungsmittel. Falls nicht, schreiben Sie uns und wir senden Ihnen den Erstattungsbeleg.`,
+      en: `The refund of ${sum} for your order ${ref} was issued on ${date}. It appears on your payment method within ${BANK_DELAY.en}. If it does not, write to us and we will send you the proof of refund.`,
+    },
+    RETURN_HOW: {
+      fr: `Vous pouvez retourner votre article dans les ${policy.returnWindowDays} jours suivant la livraison, dans son état d'origine et dans sa boîte. Nous vous envoyons l'étiquette de retour par e-mail. Des frais de retour de ${policy.restockingFeePercent} % sont retenus ; le remboursement est lancé après réception et contrôle de l'article.`,
+      de: `Sie können Ihren Artikel innert ${policy.returnWindowDays} Tagen nach Lieferung im Originalzustand und in der Originalschachtel zurücksenden. Wir senden Ihnen das Rücksendeetikett per E-Mail. Es wird eine Rücksendegebühr von ${policy.restockingFeePercent} % einbehalten; die Rückerstattung erfolgt nach Eingang und Kontrolle des Artikels.`,
+      en: `You can return your item within ${policy.returnWindowDays} days of delivery, in its original condition and box. We will email you the return label. A return fee of ${policy.restockingFeePercent} % is withheld; the refund is issued once the item is received and checked.`,
+    },
+    RETURN_TOO_LATE: {
+      fr: `Nous sommes désolés : le délai de retour de ${policy.returnWindowDays} jours après la livraison est dépassé pour votre commande ${ref}, nous ne pouvons donc plus accepter ce retour.`,
+      de: `Es tut uns leid: Die Rückgabefrist von ${policy.returnWindowDays} Tagen nach Lieferung ist für Ihre Bestellung ${ref} abgelaufen, wir können diese Rücksendung daher nicht mehr annehmen.`,
+      en: `We are sorry: the ${policy.returnWindowDays}-day return period after delivery has passed for your order ${ref}, so we can no longer accept this return.`,
+    },
+    SUPPLY_PROBLEM: {
+      fr: `Nous sommes désolés : un problème d'approvisionnement est survenu sur votre commande ${ref}${line ? ` (${article(line)})` : ""}. Nous regardons dès aujourd'hui si nous pouvons vous procurer l'article rapidement ; sinon nous vous remboursons intégralement. Vous avez notre réponse sous 24 h. Si vous préférez être remboursé tout de suite, dites-le-nous.`,
+      de: `Es tut uns leid: Bei Ihrer Bestellung ${ref}${line ? ` (${article(line)})` : ""} ist ein Beschaffungsproblem aufgetreten. Wir prüfen heute, ob wir den Artikel rasch besorgen können; andernfalls erstatten wir den vollen Betrag. Sie erhalten unsere Antwort innert 24 Stunden. Wenn Sie lieber sofort eine Rückerstattung möchten, lassen Sie es uns wissen.`,
+      en: `We are sorry: a sourcing problem occurred on your order ${ref}${line ? ` (${article(line)})` : ""}. We are checking today whether we can get the item quickly; otherwise we will refund you in full. You will have our answer within 24 hours. If you prefer an immediate refund, just let us know.`,
+    },
+    ADDRESS_CHANGED: {
+      fr: `L'adresse de livraison de votre commande ${ref} a été modifiée :\n${input.newAddress ?? "[nouvelle adresse]"}`,
+      de: `Die Lieferadresse Ihrer Bestellung ${ref} wurde geändert:\n${input.newAddress ?? "[neue Adresse]"}`,
+      en: `The delivery address of your order ${ref} has been changed:\n${input.newAddress ?? "[new address]"}`,
+    },
+    ADDRESS_TOO_LATE: {
+      fr: `Votre commande ${ref} est déjà partie, nous ne pouvons plus modifier l'adresse de notre côté.${lines[0]?.trackingNumber ? ` Avec le numéro de suivi ${lines[0].trackingNumber}, vous pouvez demander une réexpédition directement auprès de la Poste.` : ""} Si le colis nous revient, nous vous le renvoyons à la bonne adresse.`,
+      de: `Ihre Bestellung ${ref} ist bereits unterwegs, wir können die Adresse nicht mehr ändern.${lines[0]?.trackingNumber ? ` Mit der Sendungsnummer ${lines[0].trackingNumber} können Sie direkt bei der Post eine Umleitung beantragen.` : ""} Falls das Paket zu uns zurückkommt, senden wir es an die richtige Adresse.`,
+      en: `Your order ${ref} has already shipped, so we can no longer change the address on our side.${lines[0]?.trackingNumber ? ` With tracking number ${lines[0].trackingNumber} you can ask Swiss Post directly for a redirection.` : ""} If the parcel comes back to us, we will send it to the right address.`,
+    },
+    CHECKING: {
+      fr: `Nous avons bien reçu votre message concernant la commande ${ref}. Nous vérifions et revenons vers vous aujourd'hui.`,
+      de: `Wir haben Ihre Nachricht zur Bestellung ${ref} erhalten. Wir prüfen dies und melden uns heute bei Ihnen.`,
+      en: `We have received your message about order ${ref}. We are checking and will get back to you today.`,
+    },
+  };
+  return `${HELLO[lang](input.customerFirstName?.trim() || null)}\n\n${body[kind][lang]}\n\n${BYE[lang]}`;
+}
+
+/** Replies whose text carries an amount the person may have to adjust. */
+export const REPLY_USES_AMOUNT: ReadonlySet<ReplyKind> = new Set<ReplyKind>(["CANCEL_CONFIRMED", "REFUND_DONE"]);
+
+/** The reply that goes with a decision: a starting point, the person may pick another. */
+export function suggestedReply(decision: Pick<Decision, "action" | "verdict">, stage: LineStage | null = null): ReplyKind {
+  const { action, verdict } = decision;
+  switch (action) {
+    case "CANCEL":
+      if (verdict === "OK") return "CANCEL_CONFIRMED";
+      if (verdict === "ASK") return "CHECKING";
+      return stage === "REMOVED" ? "REFUND_DONE" : stage === "SHIPPED" ? "RETURN_HOW" : "STATUS";
+    case "RETURN":
+      if (verdict === "OK") return "RETURN_HOW";
+      if (verdict === "ASK") return "CHECKING";
+      return stage === "REMOVED" ? "REFUND_DONE" : "STATUS";
+    case "ADDRESS_CHANGE":
+      return verdict === "OK" ? "ADDRESS_CHANGED" : "ADDRESS_TOO_LATE";
+    case "REBUY":
+      return "SUPPLY_PROBLEM";
+    case "GESTURE":
+    case "REFUND_SHIPPING":
+      return verdict === "OK" ? "REFUND_DONE" : "CHECKING";
+    case "LOST_PARCEL":
+    case "WRONG_ITEM":
+      return "CHECKING";
+  }
+}

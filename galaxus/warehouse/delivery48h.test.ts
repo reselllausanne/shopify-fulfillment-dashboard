@@ -52,6 +52,20 @@ describe("galaxus 48h Bussigny warehouse", () => {
     expect(galaxusStockWarehouseFields(15, "999").deliveryRouteId).toBe("");
   });
 
+  it("pairs counted in the warehouse module take the 48h route while the global switch is off", () => {
+    expect(GALAXUS_48H_ROUTE_ENABLED).toBe(false);
+    expect(galaxusDeliveryRouteIdForBussignyQty(2, "123456789012", { scannedInWarehouse: true })).toBe(GALAXUS_DELIVERY_ROUTE_48H);
+    expect(galaxusDeliveryRouteIdForBussignyQty(0, "123456789012", { scannedInWarehouse: true })).toBe(GALAXUS_DEFAULT_DELIVERY_ROUTE_ID);
+    expect(galaxusDeliveryRouteIdForBussignyQty(2, "123456789012", { scannedInWarehouse: false })).toBe(GALAXUS_DEFAULT_DELIVERY_ROUTE_ID);
+    expect(galaxusStockWarehouseFields(3, "123456789012", { scannedInWarehouse: true })).toEqual({
+      warehouseCountry: GALAXUS_WAREHOUSE_COUNTRY_CH,
+      warehouseId: "",
+      deliveryRouteId: GALAXUS_DELIVERY_ROUTE_48H,
+      ship48h: true,
+      quantity: 3,
+    });
+  });
+
   it("flags Bussigny by id or name, not other shops", () => {
     expect(
       isGalaxus48hShipLocation({

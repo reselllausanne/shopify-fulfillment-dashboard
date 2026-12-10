@@ -381,7 +381,7 @@ async function listKickdbGtinSizeOptions(slug: string, gtin: string) {
   }
 }
 
-type LocalGtinHit = {
+export type LocalGtinHit = {
   slug: string | null;
   styleSku: string | null;
   title: string | null;
@@ -401,7 +401,7 @@ type LocalGtinHit = {
  *  5. PartnerVariant (gtin) -> partner externalSku
  * Read-only. Returns null if no source knows the GTIN.
  */
-async function resolveGtinFromLocalSources(gtin: string): Promise<LocalGtinHit | null> {
+export async function resolveGtinFromLocalSources(gtin: string): Promise<LocalGtinHit | null> {
   const cands = gtinCandidates(gtin);
   if (!cands.length) return null;
   const p = prisma as any;

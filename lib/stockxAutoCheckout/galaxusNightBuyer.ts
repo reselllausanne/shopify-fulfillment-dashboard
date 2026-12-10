@@ -230,6 +230,7 @@ WHERE o."deliveryType" IN (__DELIVERY_TYPES__)
   AND o."orderDate" < $2
   AND COALESCE(l.quantity, 0) > 0
   AND l."warehouseMarkedShippedAt" IS NULL
+  AND l."closedAt" IS NULL
   AND COALESCE(l.quantity, 0) > COALESCE((
     SELECT SUM(si.quantity)
     FROM "ShipmentItem" si
@@ -253,6 +254,7 @@ WHERE o."archivedAt" IS NULL
   AND o."cancelledAt" IS NULL
   AND COALESCE(l.quantity, 0) > 0
   AND l."warehouseMarkedShippedAt" IS NULL
+  AND l."closedAt" IS NULL
   AND (
     l.id = ANY($1::text[])
     OR (o."galaxusOrderId" || '|' || ltrim(regexp_replace(COALESCE(l.gtin, ''), '[^0-9]', '', 'g'), '0')) = ANY($2::text[])

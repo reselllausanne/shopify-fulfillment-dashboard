@@ -1,5 +1,6 @@
 import { jwtVerify } from "jose";
 import type { NextRequest } from "next/server";
+import { openAccessRole } from "./openAccess";
 
 export type StaffRole = "admin" | "logistics";
 
@@ -16,7 +17,14 @@ function resolveJwtSecretBytes(): Uint8Array | null {
   return new TextEncoder().encode(raw);
 }
 
+/** Warehouse Macs on the local database: nobody types a password and nobody has to name themselves first. */
+export function isOpenAccess(): boolean {
+  return openAccessRole() !== null;
+}
+
 export async function getStaffRoleFromRequest(req: NextRequest): Promise<StaffRole | null> {
+  const open = openAccessRole();
+  if (open) return open === "sav" ? null : open;
   const token = req.cookies.get(STAFF_AUTH_COOKIE)?.value;
   if (!token) return null;
   const secret = resolveJwtSecretBytes();

@@ -1,0 +1,309 @@
+# Carnet de commandes (lot 1)
+
+Une seule liste de tout ce qui doit partir, quel que soit le canal : **une ligne par paire**, avec son état, son
+historique et les codes qui la retrouvent. Les canaux sont des portes : ils écrivent ce qu'ils savent dans le
+carnet, et tous les écrans lisent le carnet. L'écran Expédition ne parle plus à aucun canal.
+
+## Tables
+
+| Table | Rôle |
+| --- | --- |
+| `OrderBookUnit` | une paire d'une ligne de commande (`channel`, `lineRef`, `unitIndex`), son état, ses faits (achat, suivi, colis client), ses dates |
+| `OrderBookEvent` | ce qui lui est arrivé : changement d'état (`STATE`), fait (`FACT` : suivi, achat), note (`NOTE`), avec la source (`CHANNEL`, `SCAN`, `OPERATOR`, `SYSTEM`) et l'acteur |
+| `OrderBookCode` | registre des codes : numéro de commande, référence d'achat, numéro de colis entrant et sortant sous toutes leurs formes, code-barres |
+
+Migration `20261209020000_orderbook_units` : trois tables neuves, rien d'autre touché, rejouable. RLS activé sans
+policy (l'application seule lit et écrit).
+
+## États d'une paire
+
+`ORDERED → BOUGHT → IN_TRANSIT → ARRIVED` (ou `IN_STOCK`) `→ PICKED → PACKED → LABELLED → HANDED_OVER → CONFIRMED → DELIVERED`,
+plus `CANCELLED` et `RETURNED` depuis n'importe où.
+
+- Jusqu'à `PACKED` la paire est **à préparer** (états ouverts) : c'est ce que montre l'écran Expédition.
+- `LABELLED` et plus : le colis est parti, pour autant que quelqu'un le sache.
+- Un état posé par un **scan ou une personne** n'est jamais défait par une lecture de canal (le canal est en
+  retard sur ce qu'on a vu). Le canal peut toujours confirmer ou annuler.
+- Une expédition **confirmée** n'est pas annulée par le canal : une annulation reçue après est un retour, écrite
+  une seule fois en note.
+- Une paire fermée que le canal montre à nouveau ouverte est **rouverte**, avec un événement « Rouverte par le canal ».
+- Une annulation posée par un opérateur tient ; une annulation posée par le canal peut être défaite par lui.
+
+## Alimentation
+
+`lib/orderbook/feeders/*` lit chaque canal et produit une observation par paire ; `applyObservations` écrit le
+carnet (création, mise à jour des seuls champs changés, événements, codes). Idempotent : la même observation
+appliquée deux fois n'écrit rien la seconde fois.
+
+| Canal | Lecture | Fermeture d'une paire |
+| --- | --- | --- |
+| Shopify | commandes ouvertes des 60 derniers jours (API), puis les commandes du carnet que la liste ouverte ne montre plus, demandées une à une | quantité expédiée (`CONFIRMED`, avec le colis client), commande annulée ou remboursée, article retiré |
+| Galaxus | notre copie des commandes des 60 derniers jours + celles des paires encore ouvertes ; expéditions et DELR ; achats StockX par unité, achats externes, achats StockX de réserve par code-barres ; autre fournisseur (préfixe NER_, REI_…) | unités en expédition finalisée (`CONFIRMED`), en préparation (`LABELLED`), ligne marquée expédiée, commande annulée ou archivée, **ligne fermée côté Galaxus** (`GalaxusOrderLine.closedAt`, voir ci-dessous) |
+| Decathlon | notre copie des commandes (état `SHIPPING` à expédier ; `SHIPPED`/`RECEIVED`/… parties ; `CANCELED`… annulées ; états d'attente ignorés) | colis enregistrés, état Mirakl |
+
+Rythme : le worker (`scripts/workers/opsBackgroundWorker.ts`, `startOrderBookLoop`) relit toutes les 2 min,
+Shopify au plus toutes les 5 min (budget API). L'écran relit lui-même si le carnet a plus de 90 s, et le bouton
+« Relire les canaux » force une lecture. Variables : `ORDERBOOK_SYNC=1` (éteint par défaut), `ORDERBOOK_SYNC_INTERVAL_MS`,
+`ORDERBOOK_SHOPIFY_MIN_INTERVAL_MS`.
+
+Un canal illisible laisse ses paires exactement en l'état et est nommé dans les avertissements de l'écran.
+
+Compte StockX (`lib/orderbook/stockxSync.ts`) : le worker relit l'historique d'achats du compte StockX (listes « en cours »
+et « historique », jeton de l'acheteur, lecture seule) toutes les 60 min (`ORDERBOOK_STOCKX_SYNC=1`,
+`ORDERBOOK_STOCKX_SYNC_INTERVAL_MS`, première passe 3 min après le démarrage). Pour chaque paire `supplierName STOCKX`
+en `BOUGHT`/`IN_TRANSIT` (commandée depuis moins de 90 j) : livrée → `ARRIVED` ; expédiée → `IN_TRANSIT` avec le numéro
+de colis et la date promise lus sur le détail de la commande ; annulée ou remboursée → achat annulé, retour `ORDERED`.
+Les tables de rapprochement (`GalaxusStockxMatch`, `OrderMatch`, `DecathlonStockxMatch`) reçoivent statut, AWB et date.
+Pas encore vérifié de bout en bout : il faut un jeton StockX valide (ceux de l'acheteur sur le VPS).
+
+Sans les tables (migration pas encore passée), l'écran lit les canaux en direct et le dit en rouge.
+
+### Rapprochement avec le portail Galaxus
+
+Galaxus ne nous envoie aucun message quand il annule une position (client ou Galaxus) : notre copie la garde
+ouverte pour toujours, l'acheteur essaie de l'acheter, et « À traiter » la montre. Le seul moyen de le savoir est
+l'export du portail fournisseur (*Item management → Not sent positions* et *Not delivered positions*), que
+`scripts/galaxus-reconcile-positions.ts` compare à notre base :
+
+```
+npx tsx scripts/galaxus-reconcile-positions.ts --not-sent a.csv --not-delivered b.csv --out dossier
+   [--live] [--archive-delivered] [--close-lines]
+```
+
+Sans option il écrit seulement un rapport (`galaxus-reconcile-report.md` + `.json`). Avec `--live` il écrit chez
+nous, jamais chez Galaxus : `cancelledAt` sur les commandes dont Galaxus n'attend plus rien et que nous n'avons jamais
+expédiées ; `--archive-delivered` archive celles que les deux côtés tiennent pour livrées ; `--close-lines` pose
+`closedAt` sur chaque ligne que Galaxus n'attend plus alors que le reste de la commande vit encore (le carnet passe
+ses paires non parties en `CANCELLED`, l'acheteur ne les regarde plus). Les quantités que Galaxus a baissées
+(annulations partielles) sont listées, pas touchées. Toutes les écritures portent le même horodatage, affiché, pour
+les retrouver ou les défaire.
+
+Premier passage, 2026-12-09 au soir, sur l'export du jour : 2755 commandes archivées en production (livrées des deux
+côtés) ; 26 lignes à fermer dans 58 commandes mixtes (attend la colonne `closedAt` en production) ; 8 annulations
+partielles ; 11 livraisons directes expédiées par StockX sans avis d'expédition (voir le rapport du jour).
+
+## Prélèvement et Emballage (remplacent l'écran Expédition, 2026-12-10)
+
+Deux postes, une seule liste (`GET shipping/board`, lue du carnet). `/warehouse/expedition` redirige vers Prélèvement.
+
+**Prélèvement** (`app/warehouse/prelevement`, règles pures dans `pick.ts`) : les paires de rayon à prendre pour les
+commandes ouvertes, dans l'ordre du parcours (`WarehouseLocation.walkSequence`, puis le code), groupées par
+emplacement, photo sur chaque ligne.
+
+- Un geste = deux scans : l'emplacement, puis l'étiquette de la paire. Jamais de clic. Une paire sans emplacement se
+  scanne seule. Une autre boîte du même modèle au même emplacement est acceptée tant qu'aucune paire n'est réservée
+  pour la ligne.
+- Le scan réserve la paire pour la ligne (`POST shipping/reserve`) et écrit `PICKED` dans le carnet
+  (`POST /api/orderbook/mark`, source `SCAN`). « Prélevée » = carnet `PICKED`/`PACKED` **et** paire encore réservée ;
+  une réservation seule est une paire encore en rayon.
+- **Introuvable** (deux clics sur la même ligne) : la réservation est libérée, la paire passe « manquante »
+  (`POST units/{id}/missing` : rien n'est supprimé, un écart « Paire introuvable » s'ouvre dans Écarts et contrôles).
+  La ligne reçoit la paire suivante du même modèle, sinon elle retourne à « À acheter ».
+
+**Emballage** (`app/warehouse/emballage`, règles pures dans `pack.ts`, appels dans `ship.ts`) : chaque paire scannée va
+dans son colis ; un colis fermé reçoit son étiquette par les routes de l'écran `/scan`, sans rien en recopier.
+
+- Un champ, tout code : étiquette de paire, colis fournisseur, code-barres (`GET shipping/scan`). Un code-barres seul
+  ne fait jamais partir une paire de rayon non prélevée : son étiquette dit quelle paire c'est.
+- Colis d'une commande (Shopify `fulfill-from-awb`, Galaxus direct `scan-galaxus-direct-label`, Decathlon `ship`) :
+  toutes les paires ouvertes de la commande scannées, il se ferme seul (comme `/scan`) ; sinon « Fermer le colis »
+  envoie ce qui est dedans.
+- Carton Galaxus entrepôt : `POST /api/scan-awb/packing-session` choisit la ligne (la plus ancienne) et le carton
+  (Wohlen, Bülach) ; « Fermer le colis » appelle `…/packing-session/finalize` (un envoi, SSCC, bon de livraison,
+  étiquette Poste, DELR). Les cartons ouverts sont **la session d'emballage de `/scan` elle-même** (même stockage du
+  navigateur, clé `scan.packingSession.entries.v1`, même forme) : lue avant chaque scan et chaque fermeture, réécrite
+  au même endroit, jamais copiée. Une paire mise dans un carton sur l'un des deux écrans y est sur l'autre, et son
+  second scan est refusé (la route reçoit toute la session ; l'écran refuse la même unité ou la même étiquette de
+  paire). Limite connue : un onglet `/scan` déjà ouvert ne relit ce stockage qu'à son rechargement.
+- La paire de rayon scannée est réservée à l'entrée dans le colis ; le carnet reçoit `PACKED` (paires de rayon
+  seulement) puis `LABELLED` avec le numéro de colis à la fermeture. Une commande fermée ou annulée ailleurs quitte
+  son colis ouvert.
+- Sous le champ : À emballer (prélevées + arrivées), En route, Autre source. Les bloquées sont dans Commandes
+  (« À traiter aujourd'hui »).
+
+Retiré avec l'écran Expédition : export CSV, filtres canal/pays, historique au clic, « Relire les canaux »
+(`GET /api/orderbook/history` et `POST /api/orderbook/sync` existent toujours).
+
+## Ce que la page Commandes en fait : « À traiter aujourd'hui »
+
+En tête de `/warehouse/orders` (`app/warehouse/orders/Todo.tsx`, `lib/orderbook/todo.ts`, `GET /api/orderbook/todo`) :
+chaque paire ouverte qui a besoin de quelqu'un, avec la raison en mots et le dernier mot de l'acheteur automatique
+(`buildOpsTasks`, rapproché par ligne Shopify ou par ligne et unité Galaxus) :
+
+| Raison | Quand |
+| --- | --- |
+| À acheter | `ORDERED` sans achat |
+| Achat annulé | achat annulé par le fournisseur, paire revenue à `ORDERED` |
+| Sans suivi | `BOUGHT` depuis 14 jours sans numéro de colis |
+| En retard | livraison promise dépassée d'un jour, paire pas arrivée |
+| Trop ancienne | ouverte depuis 21 jours (hors paires déjà ici) |
+
+Gestes : **Relancer l'achat**, **Mettre en attente**, **Accepter un prix** (les actions existantes de l'acheteur,
+`POST /api/ops/tasks/action`) ; **Où acheter ailleurs** (`lib/orderbook/buyElsewhere.ts` : Google donne des boutiques candidates, chaque fiche de
+boutique est ouverte et lue ; une offre n'est « achetable maintenant » que si la boutique publie notre code-barres
+ou notre taille en stock, et le bouton « Ouvrir le panier » ouvre le panier de la boutique avec cette taille ;
+le reste est « vu sur Google, à vérifier » ; rien n'est acheté, une recherche par heure et par taille) ; **Saisir l'achat** (fournisseur,
+référence, numéro de colis, date promise, note → `POST /api/orderbook/supply` : la paire passe `BOUGHT` ou
+`IN_TRANSIT`, source `OPERATOR`, et l'acheteur automatique est mis en attente sur la ligne) ; **Chercher le suivi
+dans les mails** / **Vérifier dans les mails** (`POST /api/orderbook/mail-tracking` : la référence d'achat est
+cherchée dans la boîte mail de commande ; le numéro de colis du transporteur est lu à côté et une date de livraison
+estimée posée, ou la date promise par le fournisseur quand son mail en donne une ; le dernier mot du fournisseur est
+lu aussi, « livrée » fait passer la paire `ARRIVED` avec la note « à chercher au dépôt, pas scannée » ; source
+`MAIL`) ; **Annulée sur le portail Galaxus** (paires Galaxus :
+`POST /api/orderbook/close-line`, à faire après l'annulation dans le portail fournisseur, voir plus bas).
+
+Règle : un achat saisi par une personne ou trouvé dans les mails (`supplySource`) n'est pas effacé par un canal qui
+n'en sait rien ; dès que le canal connaît un achat à lui, ses faits reprennent la main (l'historique garde les deux).
+Un état posé par un scan, une personne ou la boîte mail n'est jamais ramené en arrière par le canal (`decideState`) :
+la copie Galaxus d'un achat StockX n'est rafraîchie que quand quelqu'un ouvre la commande, elle lit « en transit »
+des semaines après la livraison.
+Option : `ORDERBOOK_MAIL_TRACKING=1` sur le worker fait lire la boîte tout seul, toutes les 30 minutes, 20 paires par
+passe : achats sans numéro de colis depuis 2 jours, et paires en retard (date promise dépassée), express et plus
+anciennes d'abord (`lib/orderbook/mailTracking.ts`).
+
+Pourquoi « Annulée sur le portail Galaxus » : Galaxus n'envoie aucune demande d'annulation par EDI (0 `CANCEL_REQUEST`
+reçu à ce jour) ; quand Théo annule une position dans le portail fournisseur, rien ne nous l'apprend. Le geste pose
+`GalaxusOrderLine.closedAt`/`closedReason`, passe les paires encore ouvertes de la ligne en `CANCELLED` (source
+`OPERATOR`), et quand toute la commande est fermée sans rien d'expédié, `GalaxusOrder.cancelledAt`. L'acheteur
+automatique, la console ops et le carnet ignorent une ligne fermée. Rien n'est envoyé à Galaxus. Le même champ est
+posé en masse par `scripts/galaxus-reconcile-positions.ts --close-lines` à partir des exports du portail.
+
+## Routes
+
+| Route | Rôle |
+| --- | --- |
+| `POST /api/orderbook/sync` | relire tous les canaux maintenant (admin, logistique) |
+| `GET /api/orderbook/sync` | dernière passe de ce serveur |
+| `GET /api/orderbook/history?channel=&lineRef=` ou `?code=` | historique d'une ligne ou de tout ce qu'un code nomme |
+| `POST /api/orderbook/mark` | un scan ou une personne pose `PICKED`, `PACKED`, `LABELLED`, `HANDED_OVER`, `CANCELLED` ou `RETURNED` sur une paire (`channel`, `lineRef`, `unitIndex` ou `quantity`, `state`, `source` SCAN/OPERATOR, `note`, `outTracking`) ; l'acteur est le rôle connecté ; le canal ne ramène jamais une paire en arrière |
+| `GET /api/orderbook/todo` | ce qu'il y a à traiter aujourd'hui, avec le mot de l'acheteur automatique et son état |
+| `POST /api/orderbook/supply` | une personne note un achat fait ailleurs (`channel`, `lineRef`, `unitIndex?`, `supplierName`, `supplierRef`, `tracking`, `eta`, `purchasedAt`, `note`, `hold?` {lineKey, channel, orderRef} pour l'acheteur) |
+| `GET /api/orderbook/where-to-buy?gtin=&q=&size=` | où acheter ailleurs, avec preuve : boutiques candidates par Google (Shopping sur le nom, ses magasins derrière chaque annonce, web sur le code-barres exact, boutiques connues `BUY_ELSEWHERE_SHOPS`), chaque fiche lue (variantes Shopify, données structurées) ; `offers` = même code-barres ou même taille en stock avec le lien du panier, `unverified` = annonces Google non vérifiées ; une recherche par heure et par taille (`lib/orderbook/buyElsewhere.ts`) |
+| `POST /api/orderbook/mail-tracking` | `unitId` : lit les mails du fournisseur sur l'achat (numéro de colis, « livrée » → `ARRIVED`, « annulée » en mot) et l'écrit |
+| `POST /api/orderbook/close-line` | `unitId`, `reason?` : une position Galaxus annulée par une personne dans le portail fournisseur est fermée chez nous (ligne `closedAt`, paires ouvertes `CANCELLED`, commande annulée si plus rien d'ouvert ni d'expédié) ; rien n'est envoyé à Galaxus |
+| `POST /api/orderbook/stockx-sync` | `dryRun?` : relit le compte StockX maintenant (rôle requis) ; 503 sans jeton lisible |
+| `GET /api/sav/tasks?status=open|all&order=` | les tâches du SAV (`?count=1` : le nombre en attente) ; voir « Retours : la tâche du SAV » |
+| `POST /api/sav/tasks/{id}` | `action` done / dismiss / reopen, `decision` (obligatoire pour done) : la personne du SAV écrit sa décision |
+
+## Retours : la tâche du SAV
+
+Deux chemins ouvrent la même tâche (`SavTask`, genre `RETURN_DECISION`, `lib/sav/tasks.ts`), une par paire,
+jamais doublée :
+
+- **le scan de retour à l'entrepôt** (page Retours en stock → `POST sales/return` de l'API entrepôt) : la paire
+  rentre comme avant (emplacement, contrôle à faire / contrôlée / quarantaine, sans droit de vente) et la réponse
+  porte `savTask` ; la tâche dit la paire, la commande, où elle est posée, l'état de contrôle, la note, le prix de
+  vente quand les termes de la vente le donnent ;
+- **« Retournée » dans le carnet** (`POST /api/orderbook/mark`, état `RETURNED`) pour une paire qui n'a pas de fiche en
+  stock (achetée pour la commande, envoyée depuis Expédition) : la tâche dit « pas de fiche en stock, à recevoir à
+  l'entrepôt » ; la réponse porte `savTasks`.
+
+La personne du SAV les voit sur `/sav/taches` (menu SAV, le compteur du menu additionne demandes et tâches), ouvre
+la fiche commande, et ferme la tâche en écrivant sa décision (remboursé combien et comment, échange, refus et
+pourquoi) ou « sans suite ». Rien n'est remboursé depuis la tâche : le remboursement se fait là où il se fait
+aujourd'hui. Le dossier de retour Shopify (`MarketplaceReturn`) et son remboursement proposé restent à part pour
+l'instant (lot 6).
+
+## SAV : l'écran Aujourd'hui et Gorgias
+
+`/sav` (première entrée du menu SAV) montre la journée du service client en cinq cartes, lues par
+`GET /api/sav/today` (`lib/sav/today.ts`, rechargé toutes les 60 s). Chaque carte se lit seule : une table absente
+ou un service muet se nomme dans un bandeau, le reste s'affiche.
+
+| Carte | Ce qu'elle liste | Règle |
+| --- | --- | --- |
+| Retours à décider | les tâches SAV ouvertes (`SavTask`), avec la ligne de décision de `/sav/taches` (même composant `TaskItem`) | toutes, la plus récente d'abord |
+| Demandes à Théo | les questions ouvertes (`SavRequest`) ; Théo répond ici | toutes, la plus récente d'abord |
+| Livraisons en retard | les paires ouvertes du carnet que le client attend | promesse du fournisseur dépassée (la veille au plus tard) ; achetée (`BOUGHT`, `IN_TRANSIT`) et pas arrivée après **10 jours** depuis l'achat (sinon la commande) ; `ORDERED` sans achat après **3 jours**. Classées par jours de retard, express d'abord à égalité |
+| Retours ouverts | les tâches de retour ouvertes et les paires `RETURNED` du carnet des 90 derniers jours sans tâche décidée | « Décider » saute à la tâche ; une paire retournée sans tâche est dite telle |
+| Gorgias | les tickets ouverts de la boîte du service client, les plus récents d'abord | seulement quand le connecteur est configuré ; sinon « Gorgias non connecté » |
+
+Gorgias (`lib/sav/gorgias.ts`, API REST v2, auth basique e-mail + clé) : variables `GORGIAS_DOMAIN` (le sous-domaine),
+`GORGIAS_USER_EMAIL`, `GORGIAS_API_KEY`. Lectures : tickets ouverts, tickets d'un client par e-mail, un ticket.
+Écritures (`createTicket`, `addInternalNote`) : refusées (« actions SAV désactivées ») tant que `SAV_ACTIONS_ENABLED=1`
+n'est pas posé en plus, comme toute action SAV. Aucun appel ne lève d'exception vers un écran : la réponse est
+`{ ok: false, error }` (8 s au plus). Sur une tâche, le bouton « Voir dans Gorgias » apparaît quand l'e-mail du
+client est dans nos tables de commande (`OrderMatch` pour Shopify, `GalaxusOrder`, `DecathlonOrder`) et qu'un ticket
+existe pour lui (`lib/sav/gorgiasLinks.ts`, dix recherches au plus par appel) ; sans e-mail connu, pas de lien, jamais
+de devinette.
+
+Routes : `GET /api/sav/today` ; `GET /api/sav/gorgias/tickets?email=` (sans e-mail : les tickets ouverts) ;
+`POST /api/sav/gorgias/note` (`ticketId`, `text`, 403 tant que les écritures sont coupées) ; `GET /api/sav/tasks`
+renvoie en plus `gorgias` (tâche → lien du ticket). L'assistant (questions en langage libre) a déménagé sur
+`/sav/assistant`.
+
+## Lien avec le module entrepôt
+
+Le module entrepôt ne lit pas ces tables. La source `lib/warehouseShipping/source.ts` lui donne les lignes à
+expédier et le registre ; `lib/warehouseOrders/source.ts` lui dit quelles lignes partent de notre stock (paires
+`IN_STOCK`, `PICKED`, `PACKED`) et ce qu'elles sont devenues : toutes les paires annulées → annulée ; toutes
+parties (`HANDED_OVER`, `CONFIRMED`, `DELIVERED`) ou annulées → expédiée ; une étiquette seule n'est pas un départ.
+Dans l'autre sens, le retour scanné à l'entrepôt ouvre la tâche du SAV (section précédente) ; il n'écrit pas encore
+`RETURNED` dans le carnet (lot 6).
+
+## Postes et imprimantes (appairage)
+
+- Un poste = un navigateur appairé, sur un ordinateur et une adresse (`host:port`). Le secret d'appairage vit dans le `localStorage` de ce navigateur ; le serveur n'en garde que le hachage (`WarehouseStation.tokenHash`). Il ne suit ni la connexion (mot de passe), ni un autre ordinateur, ni un autre port du même serveur.
+- Appairer, créer, supprimer un poste, créer des racks, régler les imprimantes et les personnes : gestes du personnel (logistique compris) depuis le 2026-12-10. Plus rien n'est « réservé à l'administration » dans l'entrepôt.
+- Deux apps sur le même hôte (ex. `:3113` et `:3210`) partagent le cookie `auth_token` (un cookie ignore le port) : elles doivent signer avec le **même `JWT_SECRET`** (c'est le cas de `scripts/warehouse/live-server.sh` et du script de l'app partagée), sinon se connecter sur l'une déconnecte l'autre. Un vieux cookie d'une autre app locale est refusé une fois : se reconnecter suffit.
+- Sur les Macs de l'entrepôt, plus de mot de passe du tout : `LOCAL_OPEN_ACCESS_ROLE=admin` (`app/lib/openAccess.ts`), honoré seulement quand la base est locale ; jamais sur le VPS.
+- Imprimante : `CUPS_LOCAL` = file CUPS du Mac qui fait tourner le serveur (USB sur ce Mac, ou imprimante partagée par un autre ordinateur et ajoutée ici) ; `QZ_TRAY` = imprimante vue par l'ordinateur du poste (QZ Tray installé là, sans certificat il demande une autorisation à mémoriser).
+
+## Tailles (scan d'un code inconnu)
+
+- La taille vient du code-barres, jamais d'une conversion. Source : le catalogue StockX via pckt.sh (`STX_DATA_SOURCE=pckt`, comme la production depuis le 2026-12-06 ; KickDB n'est plus la source). Le code scanné est cherché tel quel chez pckt (`searchPcktProductsByBarcode`, filtre `barcodes`), et la variante qui porte ce code donne son EU, son UK et son US (`tierKickdbGtin`). Sans EU au catalogue, la taille reste telle que la source la donne. La règle de conversion (`sizeEu.ts`) a été supprimée le 2026-12-10 : elle avait donné 40 2/3 à un Foam Runner EU 42.
+- Vérifié chez pckt le 2026-12-10 : Foam RNR Stone Salt `195746242132` = UK 8 = EU 42 ; Foam RNR Carbon `4066755748556` et Clay Taupe `4066749562557` = UK 6 = EU 39 (le stock disait EU 38 avant la remise du 2026-12-10).
+- Une app locale sur sa propre base lit le catalogue principal en lecture seule (`WAREHOUSE_MARKET_DATABASE_URL`, `marketCatalogReader`), comme la production qui partage cette base.
+- Partout l'EU passe devant : cartes du catalogue, fiche article, étiquette (`sizeLabel` = « EU 42 », l'US gardé à côté).
+- Stock réel remis d'après le code-barres le 2026-12-10 : 442 fiches sur 485 (copie d'avant dans `~/resell-warehouse-backups/*-sizes/`), 27 fiches sans taille au catalogue laissées telles quelles.
+- Sur ces 442, 19 modèles (23 paires) ont changé de pointure EU, pas seulement d'écriture : leurs étiquettes imprimées avant le 2026-12-10 portent l'ancienne taille et sont à réimprimer (Foam RNR Carbon et Clay Taupe, Yeezy 350 Light et MX Oat, Ultra Boost, Campus, Gazelle, Superstar, Rod Laver…). Les 20 codes concernés ont été revérifiés un par un chez pckt : tous justes.
+
+## Suivis StockX sur un Mac de l'entrepôt
+
+- Les numéros de colis et états StockX (expédié, livré, annulé) sont écrits dans la base principale par le VPS : cron horaire `scripts/stockx-awb-cron.sh` (jeton refait depuis la session navigateur enregistrée sur le VPS, puis liaison automatique, puis numéros de colis). La table `StockXToken` n'est plus utilisée par ce chemin (dernière ligne : novembre) ; le jeton vit dans `.data/stockx-token*.json` sur le VPS.
+- Une app locale sur sa propre base ne voyait que la copie prise le 8-9 décembre. Depuis le 2026-12-10, `scripts/warehouse/live-server.sh` recopie toutes les 10 minutes les lignes que la base principale a changées (commandes Galaxus, Decathlon, achats StockX, expéditions, `OrderMatch`), en lecture seule côté principal (`lib/localChannelMirror.ts`, `WAREHOUSE_CHANNEL_MIRROR_URL`). Les tables de l'entrepôt et du carnet ne sont jamais touchées ; une ligne modifiée ici après la principale est gardée. À la main : `scripts/warehouse/mirror-channels.ts`.
+- Constat du 2026-12-10 (base principale, lecture seule) : côté Shopify les suivis arrivent (dernier le 2026-12-09 23:02). Côté Galaxus, aucun statut ni numéro de colis StockX n'a été rafraîchi depuis le 2026-12-07 20:42 (101 achats « ORDERED » sans colis), et aucune tâche du planificateur (`GalaxusJobDefinition` : renvoi DELR, synchro commandes Shopify, rafraîchissement STX, rapprochement de stock) n'est partie depuis le 2026-12-07 20:15. Cause confirmée le 2026-12-10 00:45 sur le VPS : crontab en `INCIDENT PAUSE 2026-12-07`, jamais relancé.
+- Relancé le 2026-12-10 ~01:45 (Théo : « active back ces cron ») : `stockx-awb-cron.sh` (toutes les heures à :15 — jeton, liaison automatique, numéros de colis, mails d'étape aux clients), `stockx-ops-alerts` (20 min), `stockx-autolink-watch` (:50), `stockx-daily-recap` (00:45), et un tick du planificateur **limité** à `delr-retry` + `shopify-order-sync` (:25, `/api/galaxus/ops/tick?only=…`). Le tick complet (rafraîchissement STX, pousses stock/prix Galaxus, miroir d'emplacements, achats automatiques du matin, prix Shopify) reste en pause : à revoir (`docs/ops/WORKERS-KEEP-KILL.md`, chantier prix). Copie du crontab d'avant : `/root/crontab-backup-2026-12-10-before-resume.txt` sur le VPS. Premier tick manuel : 280 commandes Shopify synchronisées, 2 DELR encore refusés (« StockX order not linked yet », voir ci-dessous).
+- Jeton StockX : compte « galaxus » (achats Galaxus et Shopify depuis le 2026-11-27) renouvelé tout seul depuis la session enregistrée (valable jusqu'au 2026-12-10 08:12 UTC, puis renouvelé par le cron). Compte « default » (anciens achats Shopify) : session web déconnectée sur le VPS, Turnstile bloque le renouvellement silencieux et le proxy ; le navigateur de garde (`stockx-warm-daemon`, lancé par l'entrypoint) est mort ~22:00 le 2026-12-09, un Chrome « leaveWarm » tient le profil en attendant que Cloudflare passe. À surveiller au prochain passage ; ne jamais demander à Théo de se connecter.
+- DELR refusé « StockX order not linked yet » : règle d'avril 2026 pour la livraison directe (StockX expédie au client, le numéro de colis du DELR est l'AWB StockX, donc sans lien pas d'AWB). Devenue fausse quand l'entrepôt réexpédie lui-même ces paires en Poste suisse : les 2 expéditions bloquées (`211034545`, `212077487`) ont un numéro Poste et sont parties. Correctif proposé (`galaxus/warehouse/delr.ts`) : numéro de colis présent ⇒ le DELR part ; sans numéro et livraison directe ⇒ attendre l'AWB StockX. En attente du oui de Théo (prod + envoi Galaxus).
+
+## Nuit du 10.12 : audit des flux (Galaxus, offres, liaisons StockX)
+
+- Règle de Théo : la donnée envoyée à Galaxus ne dépend jamais du lien StockX. Le lien reste obligatoire pour nous (chaque paire expédiée doit être liée), jamais pour Galaxus. PR #687 applique la règle au DELR.
+- Dossier complet : `docs/ops/AUDIT-FLUX-2026-12-10.md` (PR #691) avec les trois rapports bruts en annexe. En dix lignes : Galaxus ne reçoit que stock + prix, par export complet de 2 h depuis le 08.12 (snapshot périmé, rien ne le reconstruisait) ; worker feed en boucle de crash (deux exports à la fois, reprise « manual ») ; fiches produit plus envoyées depuis le 07.12 ; NER figé au fichier du 05.12 ; 162 k clés encore actives absentes du fichier ; ≈ 1 000 produits avec deux offres NER + STX ; 24 GTIN noirs ; 17 paires en stock vendues sous prix StockX ; auto-link StockX 2 commandes sur 130 par heure.
+- Correctifs fusionnés et déployés le 10.12 à 08:00 UTC (VPS a417a2ff) : #687 DELR, #688 auto-link/AWB/daemon, #689 alertes, #690 robustesse feed + élection avec verrou + garde stock propre côté acheteur. Snapshot reconstruit à 03:11 UTC : les envois Galaxus repassent par le snapshot (10–13 min au lieu de 2 h).
+- Acheteur de nuit : 82 paires achetées entre 01:19 et 03:37 UTC, puis arrêt automatique « carte refusée » (commande Galaxus 215509412). Rien n'est acheté tant que la carte n'est pas réapprovisionnée puis `npx tsx scripts/stockx-buyer.ts resume` dans le conteneur `web`.
+- Décisions pour Théo (section 4 du dossier) : reprise des crons de reconstruction et de synchro NER, master/specs, Golden, fournisseurs désactivés, offres fantômes, règle « stock propre d'abord », marge NER, compte StockX « default », tier Supabase.
+- Incident auto-infligé 01:11–01:20 UTC : sessions de lecture seule ouvertes via le pooler (port 6543), ~130 erreurs « read-only transaction » sur les workers, soigné et sans suite. Règle : lecture seule uniquement via `DIRECT_URL` (5432) en `BEGIN READ ONLY`.
+
+## Stock de l'entrepôt vers Galaxus (miroir, éteint par défaut)
+
+- Avant : une paire scannée dans le module entrepôt n'arrivait nulle part côté Galaxus. Le flux ne voyait que le compteur Shopify « Warehouse Bussigny » (`ShopifyVariantLocationStock`), et le délai 48 h n'était posé que pour 12 codes-barres (`GALAXUS_48H_ROUTE_ENABLED = false`).
+- Maintenant (`lib/warehouseChannelStock/`) : un passage du worker ops (2 min) compte les paires présentes et vendables par code-barres et les écrit dans `WarehouseChannelStock` (une ligne par code-barres ; `WarehouseChannelStockMeta` = dernier passage). L'export stock et l'export prix lisent cette table à la place du compteur Shopify Bussigny : quantité, entrepôt CH, délai 48 h, prix validé de la paire s'il existe, sinon prix du catalogue.
+- Interrupteur `WAREHOUSE_GALAXUS_MIRROR` : absent ou `0` = rien ne change ; `shadow` = la table est tenue à jour, le flux ne la lit pas ; `1` = le flux la lit, les changements partent vers Galaxus, l'acheteur StockX n'achète plus une paire qu'on a en rayon. À poser sur `web`, le worker ops et le worker feed.
+- Vendable : présente, contrôle validé, pas bloquée, neuve, boîte correcte, pas réservée. Paire d'un déposant : seulement avec droit de vente (`SALE_AUTHORIZED`), accord actif qui autorise la vente, et prix validé. Les paires déjà promises à une commande ouverte du carnet sont retirées du compte.
+- Sécurités : table plus vieille que 30 min (`…_MAX_AGE_MIN`) → retour au compteur Shopify ; chute de plus de la moitié du stock en un passage → passage refusé (`…_ALLOW_DROP=1` pour forcer) ; une ligne vendue reste à zéro pour que Galaxus reçoive le zéro ; envoi raté → réessayé au passage suivant.
+- Réglages : `…_COMBINE` (`replace` par défaut : l'entrepôt remplace le compteur Shopify Bussigny, qui compte les mêmes paires ; `max`, `add`), `…_48H=0`, `…_PUSH=0`, `…_MS`, `…_STRICT_SALE_RIGHT=1`, `…_SITES`.
+- Voir sans rien écrire : `npx tsx scripts/warehouse/galaxus-mirror-dry-run.ts [--csv dossier]` (publié / écarté et pourquoi). Tant que l'entrepôt vit sur sa propre base : `TARGET_URL=… npx tsx scripts/warehouse/galaxus-mirror-write.ts --apply --watch 120` n'écrit que les deux tables du miroir dans la base principale.
+- Essai du 2026-12-10 sur le stock réel : 656 paires sur place, 207 à publier (185 codes-barres) dont 178 que Galaxus connaît ; écartées : 435 paires de déposants sans droit de vente, 3 contrôles non validés, 11 gardées pour des commandes ouvertes, 29 dont le code-barres n'est pas au catalogue.
+- Décidé par Théo (2026-12-10) : notre paire contre l'offre élue du même code-barres (NER partenaire, dropship StockX). L'offre élue garde la ligne, inchangée (prix, stock, route habituelle, pas de 48 h), seulement si elle est en stock et que son prix final Galaxus (HT, après ajustement de canal ou prix verrouillé) est strictement plus bas que le nôtre, au centime. Notre paire gagne à égalité, si l'offre élue est épuisée ou sans prix, et si la paire n'a pas de prix validé (même prix que le catalogue). Une seule règle (`warehouseWins`, `physicalAfterElection` dans `lib/warehouseChannelStock/feedRules.ts`), prise par l'export prix et l'export stock sur les mêmes entrées (`galaxus/exports/offerRowPrice.ts`), donc les deux fichiers s'accordent. Appliquée au prochain export : un changement de prix de l'offre élue seul ne déclenche pas d'envoi.
+- À décider par Théo : droit de vente des paires TONY et MLO ; prix d'une paire avec prix validé (publié tel quel) ; les 27 codes-barres hors catalogue.
+## Alertes automatiques (push, sans écran)
+
+- Activer : `ALERTS=1` sur `worker-ops-background`, avec `NTFY_TOPIC` (push) et `ORDERBOOK_SYNC=1` (carnet frais). Éteint par défaut. Un passage toutes les 10 min (`ALERTS_INTERVAL_MS`, jamais sous 5 min). Code : `lib/alerts/`.
+- Ce qui part : commande absente du carnet (> 2 h), paire pas achetée (express 3 h / 24 h), rachat en attente (4 h / 24 h), achat sans numéro de colis (48 h), colis StockX en retard (24 h), paire là mais pas expédiée (4 h / 24 h), colis parti sans confirmation au canal (2 h) ou DELR en attente (60 min), promesse Galaxus, acheteur en halt (> 2 h avec une paire à acheter), carnet ou boucles muets, export Galaxus en échec, `delr-retry` / `shopify-order-sync` sans passage (3 h).
+- Seuils : variables `ALERTS_*` (liste en tête de `lib/alerts/rules.ts`, ex. `ALERTS_TO_BUY_H`, `ALERTS_TO_BUY_EXPRESS_H`, `ALERTS_DELR_MIN`, `ALERTS_LEVEL2_FACTOR`). Exclus : lignes `NER_` (par sku) et Decathlon.
+- Anti-doublon : l'état vit dans `StockxOrderAlert`, scope `book` (pas de migration). Une alerte part une fois par niveau ; le niveau 2 (≈ le double du délai) est une relance ; une alerte disparue est effacée et resonne si elle revient. Rien n'est effacé quand une lecture a échoué.
+- Sonnerie : express et niveau 2 en `urgent`, le reste en normal ; de 22:00 à 07:00 (Zurich) seules ces alertes sortent, les autres attendent 07:00 ; au plus 6 pushes par passage, le reste en un push groupé.
+- Premier passage ever : silencieux (il enregistre l'existant, ligne `_BASELINE`). Récap à 07:30 Zurich par push et par mail, même vide (`ALERTS_DIGEST_AT`) : 12 lignes max, express d'abord.
+- Contrôle : `.data/alerts/tick.heartbeat` (dernier passage), `.data/alerts/digest.last` (dernier récap). Rien n'appelle Shopify, StockX ni Galaxus : seulement nos tables, deux fichiers de halt et les battements des boucles.
+- Limites : une commande Shopify sans article à expédier (service) ou expédiée avant d'être entrée au carnet sonne « absente du carnet » (fenêtre 72 h) ; `financialStatus` lu comme `PAID` / `PARTIALLY_REFUNDED`.
+
+## Reste (lots suivants)
+
+- Le scan de remise au transporteur (`HANDED_OVER`) n'existe pas encore ; prélèvement, emballage et étiquette
+  écrivent `PICKED`, `PACKED`, `LABELLED` (voir « Prélèvement et Emballage »).
+- Une paire prélevée reste à son emplacement dans le stock jusqu'au départ du colis (pas de chariot ni de zone
+  d'emballage dans les mouvements).
+- Reprise de l'historique : le carnet ne connaît que les commandes des 60 derniers jours au premier passage.
+- Le colis client (`outTracking`) Galaxus est celui de la première expédition DELR de la commande.
