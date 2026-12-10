@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import { GALAXUS_PRICE_CURRENCY, GALAXUS_PRICE_MODEL } from "@/galaxus/edi/config";
 import { toCsv } from "@/galaxus/exports/csv";
-import { calcGalaxusStxSellFromSourceCost, getDefaultPricing } from "@/galaxus/exports/pricing";
+import { getDefaultPricing } from "@/galaxus/exports/pricing";
 import { PARTNER_KEY_SELECT, partnerKeysLowerSet } from "@/galaxus/exports/partnerPricing";
 import { accumulateBestCandidates, filterExportCandidates } from "@/galaxus/exports/gtinSelection";
 import {
@@ -22,7 +22,6 @@ import {
   trmFeedExclusionsHeaderValue,
 } from "@/galaxus/exports/trmExport";
 import { attachAvailableStock } from "@/inventory/availableStock";
-import { classifyProductPricingKind, computeChannelVariantPrice } from "@/inventory/pricingPolicy";
 import {
   calcSuggestedRetailFromStoredStxBuyPrice,
 } from "@/galaxus/pricing/suggestedSellPrice";
@@ -53,10 +52,13 @@ import {
 } from "@/galaxus/warehouse/delivery48h";
 import {
   isPhysicalMergeEnabled,
-  loadPhysicalMirrorStockByGtin,
   mergePhysicalWithDropship,
   type PhysicalStockMap,
+  type PhysicalStockRow,
 } from "@/shopify/inventory/physicalAvailability";
+import { loadGalaxusPhysicalStockByGtin } from "@/lib/warehouseChannelStock/feedOverlay";
+import { offerStockWithWarehouse, physicalAfterElection, warehouseOfferTerms } from "@/lib/warehouseChannelStock/feedRules";
+import { parseNumber, resolveGalaxusRowPriceExVat } from "@/galaxus/exports/offerRowPrice";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -70,19 +72,6 @@ function decimalToString(value: unknown): string {
   return String(value);
 }
 
-
-function parseNumber(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string") {
-    const parsed = Number.parseFloat(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-  if (value && typeof value === "object" && "toString" in value) {
-    const parsed = Number.parseFloat(String(value));
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-  return null;
-}
 
 export async function GET(request: Request) {
   const prismaAny = prisma as any;
@@ -242,7 +231,9 @@ export async function GET(request: Request) {
   const gtins = exportCandidates
     .map((c: any) => String(c?.mapping?.gtin ?? "").trim())
     .filter((g: string) => g.length > 0);
-  const physicalByGtin: PhysicalStockMap = await loadPhysicalMirrorStockByGtin(gtins);
+  // With WAREHOUSE_GALAXUS_MIRROR « live », pairs counted in the warehouse module are that quantity (same call
+  // as the stock file, so both files agree); otherwise this is loadPhysicalMirrorStockByGtin unchanged.
+  const physicalByGtin: PhysicalStockMap = await loadGalaxusPhysicalStockByGtin(gtins);
 
   const stxSizeMedianIndex = buildStxSizePriceMedianIndex(exportCandidates);
 
@@ -281,57 +272,83 @@ export async function GET(request: Request) {
       assortmentStats[assortmentBlock] += 1;
       continue;
     }
-    const sellPrice = Number(candidate.sellPriceExVat);
     const vatRate = vatRateDefault;
-    // manualPrice is the final Galaxus PurchasePriceExclVat — never strip VAT / never re-margin.
-    const lockedFinalExVat =
-      manualLock && manualPrice && manualPrice > 0 ? manualPrice : null;
-    const channelClassification = classifyProductPricingKind({
-      title: candidate?.product?.name ?? variant?.supplierProductName ?? null,
-      sizeRaw: variant?.sizeRaw ?? null,
-      sizeNormalized: variant?.sizeNormalized ?? null,
-      sizeEu: candidate?.kickdbVariant?.sizeEu ?? null,
-      sizeUs: candidate?.kickdbVariant?.sizeUs ?? null,
-    });
-    // Galaxus feed price must use margin-adjusted sell (from gtinSelection), not raw DB buy.
-    // Locked manual price is already final — skip channel multipliers.
-    const baseForChannel = lockedFinalExVat && lockedFinalExVat > 0 ? lockedFinalExVat : sellPrice;
-    const channelAdjustedPrice = lockedFinalExVat
-      ? lockedFinalExVat
-      : computeChannelVariantPrice({
-          channel: "GALAXUS",
-          basePrice: baseForChannel,
-          classification: channelClassification,
-        });
-    let priceValue =
-      channelAdjustedPrice && channelAdjustedPrice > 0
-        ? channelAdjustedPrice
-        : baseForChannel && baseForChannel > 0
-          ? baseForChannel
-          : sellPrice;
+    const gtinKey = String(candidate?.mapping?.gtin ?? "").trim();
     const supplierVariantId = String(variant?.supplierVariantId ?? "");
     const isStx = supplierVariantId.startsWith("stx_") || providerKey.startsWith("STX_");
-    // Hard floor: never publish STX PurchasePrice below source buy (stale snapshot / bad lock).
-    // Locked manualPrice is the invoice. StockX ask must not raise it (hoodie 69 vs ask 225).
-    if (isStx && !lockedFinalExVat && Number.isFinite(priceValue) && priceValue > 0) {
-      const buy = parseNumber(variant?.price);
-      if (buy != null && buy > 0 && priceValue < buy) {
-        const floor = calcGalaxusStxSellFromSourceCost(buy);
-        priceValue = floor != null && floor >= buy ? floor : buy;
-      }
-    }
-    if (!Number.isFinite(priceValue) || priceValue <= 0) {
-      skippedInvalidPrice += 1;
-      if (providerKey) skippedProviderKeys.push(providerKey);
-      continue;
-    }
-    const price = Number.isFinite(priceValue) && priceValue > 0 ? priceValue.toFixed(2) : "";
     const deliveryType = String(variant?.deliveryType ?? "");
     const kickdbProduct = product ?? candidate?.kickdbVariant?.product ?? null;
     const productHandle = String(kickdbProduct?.urlKey ?? "").trim();
     const productName = String(
       kickdbProduct?.name ?? variant?.supplierProductName ?? ""
     ).trim();
+
+    // The price this row publishes WITHOUT the warehouse (locked manual price, or margin-adjusted sell + STX floor).
+    const electedPriceValue = resolveGalaxusRowPriceExVat(candidate);
+
+    const availableStock = supplierVariantId
+      ? stockBySupplierVariantId.get(supplierVariantId)
+      : undefined;
+    const baseStock = Number.parseInt(String(variant?.stock ?? 0), 10);
+    // Operator liquidation qty is final — do not let inventory events / STX ask caps override it.
+    const lockedManualStock =
+      manualLock && manualStock !== null && Number.isFinite(manualStock) && manualStock >= 0
+        ? manualStock
+        : null;
+    const rawStock =
+      lockedManualStock !== null
+        ? lockedManualStock
+        : availableStock !== undefined
+          ? availableStock
+          : baseStock;
+    const isStxPublishableByDelivery = !isStx || isStxMarketplacePublishableDeliveryType(deliveryType, {
+      slug: productHandle || null,
+      product: kickdbProduct,
+      productName,
+    });
+    const dropshipStock =
+      lockedManualStock !== null
+        ? lockedManualStock
+        : isStx && isStxPublishableByDelivery
+          ? publishStxStockFromAsks(rawStock)
+          : isStx
+            ? 0
+            : rawStock;
+    // Stock this row publishes for a given physical row (same rules as the stock file).
+    const stockFor = (phys: PhysicalStockRow | undefined) => {
+      const hasPhysicalStock = Boolean(mergePhysical && phys && phys.qty > 0);
+      // Physical stock must always stay sellable on Galaxus, even when STX lane
+      // is non-express/standard and would be delisted for dropship.
+      const isPublishableStx = isStxPublishableByDelivery || hasPhysicalStock;
+      const dropshipDelisted = isStx && !isPublishableStx;
+      let stock = dropshipStock;
+      if (mergePhysical && phys && phys.qty > 0) {
+        stock = mergePhysicalWithDropship({
+          dropshipStock,
+          physicalQty: phys.qty,
+          dropshipDelisted,
+        }).finalStock;
+      }
+      // The stock file publishes a warehouse pair on its own quantity whatever the dropship side says:
+      // its price row must go out with it.
+      return offerStockWithWarehouse(stock, phys);
+    };
+    // Set only by the warehouse mirror (« live »). Our pair or the elected offer, decided once per barcode on the
+    // same inputs as the stock file: the elected offer keeps the row (price, stock, route) when it is in stock and
+    // cheaper than our pair; otherwise the warehouse price, quantity and 2-day route apply.
+    const physical = physicalAfterElection(gtinKey ? physicalByGtin.get(gtinKey) : undefined, {
+      priceChf: () => electedPriceValue,
+      inStock: (shopRow) => stockFor(shopRow) > 0,
+    });
+    // Price a person validated for the pair (published as it is, like a shelf price).
+    const warehousePrice = warehouseOfferTerms(physical).priceChf;
+    const priceValue = warehousePrice && warehousePrice > 0 ? warehousePrice : electedPriceValue;
+    if (!Number.isFinite(priceValue) || priceValue <= 0) {
+      skippedInvalidPrice += 1;
+      if (providerKey) skippedProviderKeys.push(providerKey);
+      continue;
+    }
+    const price = Number.isFinite(priceValue) && priceValue > 0 ? priceValue.toFixed(2) : "";
 
     let suggestedRetailPriceInclVat = "";
     if (isStx) {
@@ -355,52 +372,7 @@ export async function GET(request: Request) {
       continue;
     }
 
-    const availableStock = supplierVariantId
-      ? stockBySupplierVariantId.get(supplierVariantId)
-      : undefined;
-    const baseStock = Number.parseInt(String(variant?.stock ?? 0), 10);
-    // Operator liquidation qty is final — do not let inventory events / STX ask caps override it.
-    const lockedManualStock =
-      manualLock && manualStock !== null && Number.isFinite(manualStock) && manualStock >= 0
-        ? manualStock
-        : null;
-    const rawStock =
-      lockedManualStock !== null
-        ? lockedManualStock
-        : availableStock !== undefined
-          ? availableStock
-          : baseStock;
-    const gtinKey = String(candidate?.mapping?.gtin ?? "").trim();
-    const physical = gtinKey ? physicalByGtin.get(gtinKey) : undefined;
-    const hasPhysicalStock = Boolean(mergePhysical && physical && physical.qty > 0);
-    const isStxPublishableByDelivery = !isStx || isStxMarketplacePublishableDeliveryType(deliveryType, {
-      slug: productHandle || null,
-      product: kickdbProduct,
-      productName,
-    });
-    // Physical stock must always stay sellable on Galaxus, even when STX lane
-    // is non-express/standard and would be delisted for dropship.
-    const isPublishableStx = isStxPublishableByDelivery || hasPhysicalStock;
-    const dropshipDelisted = isStx && !isPublishableStx;
-    const dropshipStock =
-      lockedManualStock !== null
-        ? lockedManualStock
-        : isStx && isStxPublishableByDelivery
-          ? publishStxStockFromAsks(rawStock)
-          : isStx
-            ? 0
-            : rawStock;
-    let effectiveStock = dropshipStock;
-    if (mergePhysical) {
-      if (physical && physical.qty > 0) {
-        const merged = mergePhysicalWithDropship({
-          dropshipStock,
-          physicalQty: physical.qty,
-          dropshipDelisted,
-        });
-        effectiveStock = merged.finalStock;
-      }
-    }
+    const effectiveStock = stockFor(physical);
     if (!Number.isFinite(effectiveStock) || effectiveStock <= 0) {
       continue;
     }
@@ -422,7 +394,8 @@ export async function GET(request: Request) {
 
     const routeId = galaxusDeliveryRouteIdForBussignyQty(
       Number(physical?.bussignyQty ?? 0),
-      gtinKey
+      gtinKey,
+      { scannedInWarehouse: physical?.route48h === true }
     );
     if (isMerchant) {
       rows.push({

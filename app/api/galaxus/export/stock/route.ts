@@ -24,10 +24,13 @@ import { publishStxStockFromAsks } from "@/galaxus/stx/stockPublish";
 import { isStxMarketplacePublishableDeliveryType } from "@/galaxus/stx/variantPriceLanes";
 import {
   isPhysicalMergeEnabled,
-  loadPhysicalMirrorStockByGtin,
   mergePhysicalWithDropship,
   type PhysicalStockMap,
+  type PhysicalStockRow,
 } from "@/shopify/inventory/physicalAvailability";
+import { loadGalaxusPhysicalStockByGtin } from "@/lib/warehouseChannelStock/feedOverlay";
+import { physicalAfterElection } from "@/lib/warehouseChannelStock/feedRules";
+import { resolveGalaxusRowPriceExVat } from "@/galaxus/exports/offerRowPrice";
 import {
   formatGalaxusStockMoqFields,
   meetsGalaxusStockMoq,
@@ -462,7 +465,9 @@ export async function GET(request: Request) {
     .map((c: any) => String(c?.mapping?.gtin ?? "").trim())
     .filter((g: string) => g.length > 0);
   if (gtins.length > 0) {
-    physicalByGtin = await loadPhysicalMirrorStockByGtin(gtins);
+    // Same as loadPhysicalMirrorStockByGtin unless WAREHOUSE_GALAXUS_MIRROR is « live »: then the pairs
+    // counted in the warehouse module are the on-hand quantity of their barcode.
+    physicalByGtin = await loadGalaxusPhysicalStockByGtin(gtins);
   }
 
   const pushZeroRows = isGalaxusStockZeroPushEnabled();
@@ -557,16 +562,11 @@ export async function GET(request: Request) {
     const deliveryType = String(variant?.deliveryType ?? "");
     const kickdbProduct = (candidate as any)?.product ?? (candidate as any)?.kickdbVariant?.product ?? null;
     const gtinKey = String(candidate?.mapping?.gtin ?? "").trim();
-    const physical = gtinKey ? physicalByGtin.get(gtinKey) : undefined;
-    const hasPhysicalStock = Boolean(mergePhysical && physical && physical.qty > 0);
     const isStxPublishableByDelivery = !isStx || isStxMarketplacePublishableDeliveryType(deliveryType, {
       slug: kickdbProduct?.urlKey ?? null,
       product: kickdbProduct,
       productName: variant?.supplierProductName ?? kickdbProduct?.name ?? null,
     });
-    // Keep physical pairs live even when STX delivery lane is not publishable.
-    const isPublishableStx = isStxPublishableByDelivery || hasPhysicalStock;
-    const dropshipDelisted = isStx && !isPublishableStx;
     const dropshipStock =
       lockedManualStock !== null
         ? lockedManualStock
@@ -576,30 +576,49 @@ export async function GET(request: Request) {
             ? 0
             : rawStock;
 
-    let stock = dropshipStock;
-    if (mergePhysical) {
-      if (physical && physical.qty > 0) {
-        const merged = mergePhysicalWithDropship({
-          dropshipStock,
-          physicalQty: physical.qty,
-          dropshipDelisted,
-          // Shelf/soldes price — physical qty only, never stack STX asks.
-          liquidationLocked:
-            manualLock || (Boolean(variant?.manualPrice) && Number(variant.manualPrice) > 0),
-        });
-        stock = merged.finalStock;
+    // What this row publishes for a given physical row: quantity, and the warehouse fields that go with it.
+    const publishFor = (phys: PhysicalStockRow | undefined) => {
+      const hasPhysicalStock = Boolean(mergePhysical && phys && phys.qty > 0);
+      // Keep physical pairs live even when STX delivery lane is not publishable.
+      const isPublishableStx = isStxPublishableByDelivery || hasPhysicalStock;
+      const dropshipDelisted = isStx && !isPublishableStx;
+      let stock = dropshipStock;
+      if (mergePhysical) {
+        if (phys && phys.qty > 0) {
+          const merged = mergePhysicalWithDropship({
+            dropshipStock,
+            physicalQty: phys.qty,
+            dropshipDelisted,
+            // Shelf/soldes price — physical qty only, never stack STX asks.
+            liquidationLocked:
+              manualLock || (Boolean(variant?.manualPrice) && Number(variant.manualPrice) > 0),
+          });
+          stock = merged.finalStock;
+        }
       }
-    }
 
-    // Bussigny (1030) on-hand is the 48h route. One ProviderKey cannot promise
-    // 48h and dropship at once, so that row publishes Bussigny qty only.
-    const warehouseFields = galaxusStockWarehouseFields(
-      Number(physical?.bussignyQty ?? 0),
-      gtinKey
-    );
-    if (warehouseFields.ship48h && warehouseFields.quantity != null) {
-      stock = warehouseFields.quantity;
-    }
+      // Same quantity the price file works from (before the 48h route below): « is the elected offer in stock ».
+      const stockBeforeRoute = stock;
+      // Bussigny (1030) on-hand is the 48h route. One ProviderKey cannot promise
+      // 48h and dropship at once, so that row publishes Bussigny qty only.
+      const warehouseFields = galaxusStockWarehouseFields(
+        Number(phys?.bussignyQty ?? 0),
+        gtinKey,
+        { scannedInWarehouse: phys?.route48h === true }
+      );
+      if (warehouseFields.ship48h && warehouseFields.quantity != null) {
+        stock = warehouseFields.quantity;
+      }
+      return { stock, stockBeforeRoute, hasPhysicalStock, warehouseFields };
+    };
+    // Our pair or the elected offer, decided on the same inputs as the price file (same price function, same
+    // stock rules): the elected offer keeps the row (stock, route, no 48h flag) when it is in stock and cheaper
+    // than our pair; otherwise the warehouse quantity and 2-day route apply.
+    const physical = physicalAfterElection(gtinKey ? physicalByGtin.get(gtinKey) : undefined, {
+      priceChf: () => resolveGalaxusRowPriceExVat(candidate),
+      inStock: (shopRow) => publishFor(shopRow).stockBeforeRoute > 0,
+    });
+    const { stock, hasPhysicalStock, warehouseFields } = publishFor(physical);
 
     if (!Number.isFinite(stock) || stock < 0) {
       return;

@@ -1,4 +1,5 @@
 import { prisma } from "@/app/lib/prisma";
+import { loadWarehouseOwnedGtinKeys } from "@/lib/warehouseChannelStock/owned";
 
 /** Digits only, leading zeros stripped. */
 export function normStockGtin(raw: string | null | undefined): string {
@@ -35,7 +36,8 @@ function addRow(index: OwnedStockIndex, gtin: string | null | undefined, sku: st
 
 /**
  * Real owned stock, read each queue build. Not the frozen fixed-price title list.
- * Warehouse mirror (Bussigny / Antica / COLD BIEN), LocalStockLot, Aubonne store (not OOS).
+ * Warehouse mirror (Bussigny / Antica / COLD BIEN), LocalStockLot, Aubonne store (not OOS),
+ * and the warehouse module's sellable pairs (WarehouseChannelStock, switch « live » only).
  */
 let ownedCache: { at: number; index: OwnedStockIndex } | null = null;
 const OWNED_CACHE_MS = 60_000;
@@ -61,6 +63,8 @@ export async function loadOwnedStockIndex(): Promise<OwnedStockIndex> {
   for (const row of phys) addRow(index, row.gtin, row.sku);
   for (const row of lots) addRow(index, row.gtin, row.sku);
   for (const row of aubonne) addRow(index, row.gtin, null);
+  // Pairs labelled in the warehouse module: owned too, once WAREHOUSE_GALAXUS_MIRROR is « live » (empty otherwise).
+  for (const key of await loadWarehouseOwnedGtinKeys()) addRow(index, key, null);
   ownedCache = { at: Date.now(), index };
   return index;
 }

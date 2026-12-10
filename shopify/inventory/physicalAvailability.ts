@@ -62,6 +62,19 @@ export type PhysicalStockRow = {
   preferredLocationName: string | null;
   /** Units at Warehouse Bussigny (1030) only. Omitted by loaders that do not split locations. */
   bussignyQty?: number;
+  /**
+   * Set only by the warehouse mirror overlay (lib/warehouseChannelStock/feedOverlay, switch on « live »):
+   * pairs labelled in the warehouse module that count in `bussignyQty`, whether they take the 2-day route,
+   * and the validated price of the cheapest one when a person set one.
+   */
+  warehouseQty?: number;
+  route48h?: boolean;
+  warehousePriceChf?: number | null;
+  /**
+   * Overlay only: the Shopify location row this one replaced (null when there was none). The feed falls back to it
+   * when the offer elected for the barcode is the better deal than our own pair.
+   */
+  withoutWarehouse?: PhysicalStockRow | null;
 };
 
 export type PhysicalLocationStockRow = {
