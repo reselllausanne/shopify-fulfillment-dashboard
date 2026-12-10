@@ -6,6 +6,7 @@ import { entriesOf } from "@/lib/orderbook/todoEntries";
 import type { WhereToBuyResult } from "@/app/api/orderbook/where-to-buy/route";
 import { fmtAge, fmtDateTime } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
+import { PriceHistory } from "../_components/PriceHistory";
 import { Btn, Card, Chip, EmptyState, ErrorNote, Loading, Modal, Notice, Tabs, Thumb, Toggle, inputCls } from "../_components/ui";
 
 /**
@@ -177,7 +178,7 @@ export function Todo() {
   const openShops = async (u: TodoUnit) => {
     setShops({ u, result: null });
     // The size travels apart from the name: the shops are checked for this very size (Galaxus writes it at the end of the name).
-    const q = new URLSearchParams({ ...(u.gtin ? { gtin: u.gtin } : {}), q: u.productName, ...(u.sizeLabel ? { size: u.sizeLabel } : {}) });
+    const q = new URLSearchParams({ ...(u.gtin ? { gtin: u.gtin } : {}), q: u.productName, ...(u.sizeLabel ? { size: u.sizeLabel } : {}), ...(u.sku ? { sku: u.sku } : {}) });
     try {
       const res = await fetch(`/api/orderbook/where-to-buy?${q}`, { cache: "no-store" });
       const json = (await res.json()) as WhereToBuyResult;
@@ -577,6 +578,8 @@ export function Todo() {
               {shops.result.notes.length ? ` ${shops.result.notes.join(" ")}` : ""}
             </p>
           ) : null}
+          {/* Every price kept for this barcode: past searches, prices noted in a store, supplier lines. */}
+          <PriceHistory gtin={shops.u.gtin} reloadKey={shops.result ? "done" : "pending"} quiet className="mt-4 border-t border-slate-100 pt-3 dark:border-slate-800" />
         </Modal>
       ) : null}
 
