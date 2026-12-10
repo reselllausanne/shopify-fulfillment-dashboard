@@ -1,6 +1,7 @@
 -- Supplier purchase orders (commandes fournisseur): suppliers we order from by hand (the supplier in China on
--- WhatsApp first), their orders and the lines of those orders. ADDITIVE ONLY: three new tables, nothing else
--- touched (the link to the order book is a plain column, no foreign key to an existing table). Idempotent.
+-- WhatsApp first), their orders, the lines of those orders and the pairs received against them at the warehouse.
+-- ADDITIVE ONLY: four new tables, nothing else touched (the links to the order book and to the warehouse pairs are
+-- plain columns, no foreign key to an existing table). Idempotent.
 
 CREATE TABLE IF NOT EXISTS "Supplier" (
     "id" TEXT NOT NULL,
@@ -90,7 +91,29 @@ CREATE UNIQUE INDEX IF NOT EXISTS "SupplierPurchaseOrderLine_orderBookUnitId_act
     ON "SupplierPurchaseOrderLine"("orderBookUnitId")
     WHERE "orderBookUnitId" IS NOT NULL AND "status" IN ('OPEN','RECEIVED');
 
+-- One pair received at the warehouse against a line (lib/supplierOrders/autoReceive.ts). The pair's warehouse identity
+-- is unique: a reception replayed, or the same pair scanned again, never counts twice.
+CREATE TABLE IF NOT EXISTS "SupplierPurchaseOrderReceipt" (
+    "id" TEXT NOT NULL,
+    "orderId" TEXT NOT NULL,
+    "lineId" TEXT NOT NULL,
+    "warehouseUnitId" TEXT NOT NULL,
+    "batchId" TEXT,
+    "batchRef" TEXT,
+    "receivedBy" TEXT,
+    "receivedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "SupplierPurchaseOrderReceipt_pkey" PRIMARY KEY ("id"),
+    CONSTRAINT "SupplierPurchaseOrderReceipt_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "SupplierPurchaseOrder"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT "SupplierPurchaseOrderReceipt_lineId_fkey" FOREIGN KEY ("lineId") REFERENCES "SupplierPurchaseOrderLine"("id") ON DELETE CASCADE ON UPDATE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS "SupplierPurchaseOrderReceipt_warehouseUnitId_key" ON "SupplierPurchaseOrderReceipt"("warehouseUnitId");
+CREATE INDEX IF NOT EXISTS "SupplierPurchaseOrderReceipt_lineId_idx" ON "SupplierPurchaseOrderReceipt"("lineId");
+CREATE INDEX IF NOT EXISTS "SupplierPurchaseOrderReceipt_orderId_receivedAt_idx" ON "SupplierPurchaseOrderReceipt"("orderId", "receivedAt");
+
 -- RLS on, no policy: only the application reads and writes these tables.
 ALTER TABLE "Supplier" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "SupplierPurchaseOrder" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "SupplierPurchaseOrderLine" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "SupplierPurchaseOrderReceipt" ENABLE ROW LEVEL SECURITY;

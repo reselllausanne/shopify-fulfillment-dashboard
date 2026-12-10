@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { SupplierDto } from "@/lib/supplierOrders/orders";
 import type { ToBuyGroup, ToBuyResult } from "@/lib/supplierOrders/toBuy";
 import { CURRENCIES, PO_STATUS_LABEL, SUPPLIER_CHANNELS, SUPPLIER_CHANNEL_LABEL, type PoStatus } from "@/lib/supplierOrders/types";
@@ -17,6 +17,80 @@ export function StatusChip({ status, late }: { status: PoStatus; late?: boolean 
       <Chip tone={STATUS_TONE[status]}>{PO_STATUS_LABEL[status]}</Chip>
       {late ? <Chip tone="red">En retard</Chip> : null}
     </span>
+  );
+}
+
+/** Reception progress, filled by the warehouse scans: « 2/3 reçues ». */
+export const receivedWords = (received: number, quantity: number): string => `${received}/${quantity} reçue${received > 1 ? "s" : ""}`;
+
+export type OverflowItem = { label: string; onSelect: () => void };
+
+/**
+ * « ⋯ »: the rare manual actions, kept out of sight (a scan or a job updates the state by itself; these are the
+ * fallbacks). Fixed position, so a table that scrolls sideways never cuts it; closes on a click outside, Escape or
+ * scroll.
+ */
+export function OverflowMenu({ items, label = "Plus d'actions", disabled }: { items: OverflowItem[]; label?: string; disabled?: boolean }) {
+  const [place, setPlace] = useState<CSSProperties | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!place) return;
+    const close = () => setPlace(null);
+    const outside = (e: MouseEvent) => {
+      if (!box.current?.contains(e.target as Node)) close();
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    document.addEventListener("mousedown", outside);
+    document.addEventListener("keydown", escape);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      document.removeEventListener("mousedown", outside);
+      document.removeEventListener("keydown", escape);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [place]);
+  if (!items.length) return null;
+  const toggle = (anchor: DOMRect) =>
+    setPlace((open) => (open ? null : { position: "fixed", top: anchor.bottom + 4, right: Math.max(8, window.innerWidth - anchor.right) }));
+  return (
+    <div ref={box} className="inline-block">
+      <Btn
+        size="sm"
+        variant="ghost"
+        aria-label={label}
+        title={label}
+        aria-haspopup="menu"
+        aria-expanded={Boolean(place)}
+        disabled={disabled}
+        onClick={(e) => toggle(e.currentTarget.getBoundingClientRect())}
+      >
+        <span aria-hidden className="text-base leading-none">
+          ⋯
+        </span>
+      </Btn>
+      {place ? (
+        <div role="menu" style={place} className="z-50 min-w-[220px] rounded-lg border border-slate-200 bg-white py-1 text-left shadow-lg dark:border-slate-700 dark:bg-slate-900">
+          {items.map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              role="menuitem"
+              className="block min-h-[40px] w-full whitespace-nowrap px-3 text-left text-sm text-slate-700 hover:bg-slate-50 focus:bg-slate-50 focus:outline-none dark:text-slate-200 dark:hover:bg-slate-800 dark:focus:bg-slate-800"
+              onClick={() => {
+                setPlace(null);
+                item.onSelect();
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
   );
 }
 

@@ -32,7 +32,8 @@ export const NEXT: Record<PoStatus, readonly PoStatus[]> = {
 /** Paid once the parcel had left or arrived: only the payment date is written, the step stays where it is. */
 export const PAID_LATE_FROM: readonly PoStatus[] = ["SHIPPED", "RECEIVED"];
 
-export type LineFacts = { id: string; status: LineStatus; quantity: number; productName: string };
+/** `scanned`: pairs of the line already counted at the warehouse reception (lib/supplierOrders/autoReceive.ts). */
+export type LineFacts = { id: string; status: LineStatus; quantity: number; productName: string; scanned?: number };
 export type OrderFacts = { status: PoStatus; paidAt: Date | null; expectedAt: Date | null; lines: LineFacts[] };
 
 export type TransitionInput = {
@@ -97,7 +98,7 @@ export function transitionError(order: OrderFacts, to: PoStatus, input: Transiti
   }
   if (to === "RECEIVED" && !live.length) return "Toutes les lignes sont annulées : annuler la commande.";
   if (to === "CANCELLED") {
-    if (order.lines.some((l) => l.status === "RECEIVED")) return "Des paires sont déjà reçues : annuler seulement les lignes encore attendues.";
+    if (order.lines.some((l) => l.status === "RECEIVED" || (l.scanned ?? 0) > 0)) return "Des paires sont déjà reçues : annuler seulement les lignes encore attendues.";
     if (from !== "DRAFT" && !clean(input.reason)) return "Dire pourquoi la commande est annulée.";
   }
   return null;
@@ -192,6 +193,7 @@ export const canChangeLines = (status: PoStatus): boolean => status === "DRAFT";
 export type Totals = {
   /** Pairs still bought (cancelled lines left out). */
   pairs: number;
+  /** Pairs here: lines received, and the pairs already scanned at the warehouse on lines still expected. */
   received: number;
   /** Sum of the priced lines; null when no line has a price yet. */
   goods: number | null;
@@ -203,14 +205,21 @@ export type Totals = {
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
-export function orderTotals(lines: { status: LineStatus; quantity: number; unitPrice: number | null }[], shippingFee: number | null): Totals {
+/** Pairs of a line counted received: all of it once received; while expected, the pairs already scanned at the warehouse. */
+export function lineReceived(line: { status: LineStatus; quantity: number; scanned?: number }): number {
+  if (line.status === "RECEIVED") return line.quantity;
+  if (line.status !== "OPEN") return 0;
+  return Math.min(Math.max(line.scanned ?? 0, 0), line.quantity);
+}
+
+export function orderTotals(lines: { status: LineStatus; quantity: number; unitPrice: number | null; scanned?: number }[], shippingFee: number | null): Totals {
   const live = lines.filter((l) => l.status !== "CANCELLED");
   const priced = live.filter((l) => l.unitPrice !== null && Number.isFinite(l.unitPrice));
   const goods = round2(priced.reduce((sum, l) => sum + l.quantity * (l.unitPrice as number), 0));
   const fee = shippingFee !== null && Number.isFinite(shippingFee) ? shippingFee : null;
   return {
     pairs: live.reduce((n, l) => n + l.quantity, 0),
-    received: lines.filter((l) => l.status === "RECEIVED").reduce((n, l) => n + l.quantity, 0),
+    received: live.reduce((n, l) => n + lineReceived(l), 0),
     goods: priced.length ? goods : null,
     missingPrices: live.length - priced.length,
     total: priced.length || fee !== null ? round2(goods + (fee ?? 0)) : null,

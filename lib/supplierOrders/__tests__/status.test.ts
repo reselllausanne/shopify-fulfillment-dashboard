@@ -5,6 +5,7 @@ import {
   editableLineFields,
   isLate,
   lineActionError,
+  lineReceived,
   nextReference,
   nextSteps,
   orderTotals,
@@ -91,6 +92,8 @@ describe("supplier order steps", () => {
       ["b", "CANCELLED"],
     ]);
     expect(transitionError(order("SHIPPED", [line("a", { status: "RECEIVED" }), line("b")]), "CANCELLED", { reason: "x" })).toMatch(/déjà reçues/);
+    // A pair already scanned at the warehouse on a line still expected counts as arrived too.
+    expect(transitionError(order("SHIPPED", [line("a", { quantity: 2, scanned: 1 }), line("b")]), "CANCELLED", { reason: "x" })).toMatch(/déjà reçues/);
   });
 
   it("notes a payment made after the parcel left without moving the order back", () => {
@@ -163,6 +166,22 @@ describe("money", () => {
     expect(t).toEqual({ pairs: 6, received: 1, goods: 151, missingPrices: 1, total: 176 });
     expect(orderTotals([{ status: "OPEN", quantity: 1, unitPrice: null }], null)).toEqual({ pairs: 1, received: 0, goods: null, missingPrices: 1, total: null });
     expect(orderTotals([{ status: "OPEN", quantity: 3, unitPrice: 0.1 }], null).goods).toBe(0.3);
+  });
+
+  it("counts as received the pairs already scanned at the warehouse on lines still expected", () => {
+    const t = orderTotals(
+      [
+        { status: "OPEN", quantity: 3, unitPrice: null, scanned: 2 },
+        { status: "RECEIVED", quantity: 1, unitPrice: null, scanned: 1 },
+        { status: "OPEN", quantity: 1, unitPrice: null, scanned: 4 },
+        { status: "CANCELLED", quantity: 2, unitPrice: null, scanned: 1 },
+      ],
+      null
+    );
+    expect(t).toMatchObject({ pairs: 5, received: 4 });
+    expect(lineReceived({ status: "OPEN", quantity: 2 })).toBe(0);
+    expect(lineReceived({ status: "RECEIVED", quantity: 2 })).toBe(2);
+    expect(lineReceived({ status: "CANCELLED", quantity: 2, scanned: 1 })).toBe(0);
   });
 
   it("calls an order late a day after its promised date", () => {

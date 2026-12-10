@@ -8,6 +8,7 @@ import { openExceptionTx } from "./exceptions";
 import { assertSiteInPilot, assertWritesEnabled, runOperation, type OperationResult } from "./operations";
 import { buildPairLabelPayload, enqueuePrintJobTx, type PrintOutcome } from "./printing";
 import { ensurePutawayTaskTx, markCountedLevelFullTx } from "./putaway";
+import { notifyUnitReceived } from "./receiveHook";
 import type {
   ActorContext,
   BatchFlow,
@@ -378,7 +379,7 @@ export type ReceiveUnitResult = {
  * print job).
  */
 export async function receiveUnit(db: WarehouseDb, input: ReceiveUnitInput, ctx: ActorContext): Promise<OperationResult<ReceiveUnitResult>> {
-  return runOperation(db, { opKey: input.opKey, kind: "RECEIVE_UNIT", request: input, ctx }, async (tx) => {
+  const received = await runOperation(db, { opKey: input.opKey, kind: "RECEIVE_UNIT", request: input, ctx }, async (tx) => {
     const batch = await requireOpenBatchTx(tx, input.batchId, "RECEIVING");
     const locationId = input.locationId ?? batch.receivingLocationId;
     if (!locationId) throw invalid("Zone de réception manquante sur le lot.");
@@ -491,6 +492,9 @@ export async function receiveUnit(db: WarehouseDb, input: ReceiveUnitInput, ctx:
           );
     return { unit: await getUnitSummary(tx, unit.id), print, taskId, line, exception };
   });
+  // Whoever waits for this pair hears it (receiveHook.ts: its supplier-order line closes by itself). Never throws.
+  await notifyUnitReceived(db, { unitId: received.unit.id, batchId: input.batchId, gtin: received.unit.itemGtin, size: received.unit.itemSizeLabel, actor: ctx.role });
+  return received;
 }
 
 // ───────────────────────────── Stock-take (reprise) ─────────────────────────────

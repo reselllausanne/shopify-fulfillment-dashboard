@@ -11,7 +11,7 @@ import { fmtDate, fmtDateTime, fmtMoney, plural, type Tone } from "../../_lib/fo
 import { useLoad } from "../../_lib/hooks";
 import { Btn, Card, Chip, DefList, EmptyState, ErrorNote, Field, Loading, Modal, Notice, PageHeader, Td, Th, Thumb, cx, inputCls, rowCls, tableCls, theadCls } from "../../_components/ui";
 import { bookWords, copyText, dateInputValue, soFetch, takeNote } from "../client";
-import { StatusChip, ToBuyPicker } from "../parts";
+import { OverflowMenu, StatusChip, ToBuyPicker, receivedWords } from "../parts";
 
 type OrderAnswer = { order: OrderDto; book?: BookReport | null; skipped?: { text: string }[] };
 type Flash = { tone: Tone; text: string };
@@ -145,7 +145,8 @@ const ACTION_LABEL: Record<string, string> = {
   EDIT: "Modifiée",
   STATUS: "Étape",
   PAID_LATE: "Paiement noté",
-  RECEIVE: "Réception",
+  RECEIVE: "Réception à la main",
+  RECEIVE_AUTO: "Réception automatique",
   CANCEL_LINE: "Ligne annulée",
 };
 
@@ -379,8 +380,10 @@ export default function SupplierOrderPage() {
   const linkedOpen = openLines.filter((l) => l.orderBookUnitId).length;
   const moving = order.status === "ORDERED" || order.status === "PAID" || order.status === "SHIPPED";
   const lineFields = order.editable.lines as readonly string[];
-  // A draft is deleted rather than cancelled; a payment noted after the parcel left is not the main step.
-  const steps = order.next.filter((to) => !(draft && to === "CANCELLED"));
+  // A draft is deleted rather than cancelled; a payment noted after the parcel left is not the main step. The
+  // reception comes by itself from the warehouse scans: « Marquer reçue » is only a fallback, in « ⋯ ».
+  const steps = order.next.filter((to) => !(draft && to === "CANCELLED") && !(moving && to === "RECEIVED"));
+  const receiveByHand = moving && order.next.includes("RECEIVED");
   const latePayment = order.status === "SHIPPED" || order.status === "RECEIVED";
   const primary = steps.find((to) => to !== "CANCELLED" && !(to === "PAID" && latePayment));
 
@@ -424,11 +427,15 @@ export default function SupplierOrderPage() {
         });
       case "RECEIVED":
         return setAsk({
-          title: "Marquer reçue",
+          title: "Marquer reçue (secours)",
           confirm: `Tout est arrivé (${pairWord(openPairs)})`,
           text: (
             <>
-              <p>Toutes les lignes encore attendues passent en reçues. Si une partie manque, utiliser plutôt « Marquer reçu » ligne par ligne.</p>
+              <p>
+                Normalement inutile : chaque paire scannée en réception (lot « Fournisseur ») ferme sa ligne, et la commande passe « Reçue » toute seule
+                quand tout est là. À utiliser seulement si des paires sont arrivées sans passer par la réception.
+              </p>
+              <p>Toutes les lignes encore attendues passent en reçues. Si une partie manque, utiliser plutôt « ⋯ › Marquer reçu (secours) » ligne par ligne.</p>
               {linkedOpen ? <p>Les paires des commandes client deviennent « arrivées » dans le carnet.</p> : null}
               <p>Le stock de l&apos;entrepôt ne change pas ici : les paires pour le stock s&apos;enregistrent dans Réception et reprise.</p>
             </>
@@ -481,19 +488,32 @@ export default function SupplierOrderPage() {
 
   const receiveLine = (l: OrderLineDto) =>
     setAsk({
-      title: `Marquer reçu · ligne ${l.lineNo}`,
+      title: `Marquer reçu (secours) · ligne ${l.lineNo}`,
       confirm: "Marquer reçu",
       text: (
         <>
+          <p>À utiliser seulement si la paire est arrivée sans être scannée en réception : une paire scannée dans un lot « Fournisseur » ferme sa ligne toute seule.</p>
           <p>
             {l.productName}
-            {l.sizeLabel ? `, taille ${l.sizeLabel}` : ""}.
+            {l.sizeLabel ? `, taille ${l.sizeLabel}` : ""}
+            {l.scanned ? ` : ${receivedWords(l.scanned, l.quantity)} au scan` : ""}.
           </p>
           {l.orderBookUnitId ? <p>La paire de la commande client {l.unit?.orderRef ?? ""} devient « arrivée » dans le carnet.</p> : null}
-          {l.quantity > 1 ? <p>Une partie seulement ? Indiquer le nombre arrivé : le reste reste attendu sur une nouvelle ligne.</p> : null}
+          {l.quantity > 1 ? <p>Une partie seulement ? Indiquer le nombre arrivé en tout : le reste reste attendu sur une nouvelle ligne.</p> : null}
         </>
       ),
-      fields: l.quantity > 1 ? [{ key: "quantity", label: `Paires arrivées (sur ${l.quantity})`, initial: String(l.quantity), inputMode: "numeric", required: true }] : [],
+      fields:
+        l.quantity > 1
+          ? [
+              {
+                key: "quantity",
+                label: `Paires arrivées en tout (sur ${l.quantity}${l.scanned ? `, dont ${l.scanned} déjà scannée${l.scanned > 1 ? "s" : ""}` : ""})`,
+                initial: String(l.quantity),
+                inputMode: "numeric",
+                required: true,
+              },
+            ]
+          : [],
       submit: (v) =>
         call(
           "/receive",
@@ -515,6 +535,12 @@ export default function SupplierOrderPage() {
             {l.productName}
             {l.sizeLabel ? `, taille ${l.sizeLabel}` : ""} ne viendra pas.
           </p>
+          {l.scanned ? (
+            <p>
+              {plural(l.scanned, "paire déjà scannée reste reçue", "paires déjà scannées restent reçues")} :{" "}
+              {l.quantity - l.scanned > 1 ? `seules les ${l.quantity - l.scanned} autres sont annulées.` : "seule la dernière est annulée."}
+            </p>
+          ) : null}
           {l.orderBookUnitId ? (
             <p>
               La paire de la commande client {l.unit?.orderRef ?? ""} redevient « à acheter ». L&apos;acheteur automatique StockX n&apos;est pas relâché : s&apos;il doit
@@ -617,7 +643,8 @@ export default function SupplierOrderPage() {
         subtitle={
           <>
             {order.supplier.name} · {pairWord(t.pairs)}
-            {t.received ? ` (${t.received} reçue${t.received > 1 ? "s" : ""})` : ""} · {fmtMoney(t.total, order.currency)}
+            {moving || t.received ? ` · ${receivedWords(t.received, t.pairs)}` : ""}
+            {order.lastReceivedAt ? `, dernière le ${fmtDateTime(order.lastReceivedAt)}` : ""} · {fmtMoney(t.total, order.currency)}
             {order.linkedCount ? ` · ${plural(order.linkedCount, "ligne pour un client", "lignes pour des clients")}` : ""}
           </>
         }
@@ -639,6 +666,7 @@ export default function SupplierOrderPage() {
                 Supprimer le brouillon
               </Btn>
             ) : null}
+            {receiveByHand ? <OverflowMenu disabled={busy !== null} items={[{ label: "Marquer reçue (secours)", onSelect: () => step("RECEIVED") }]} /> : null}
           </>
         }
       />
@@ -659,7 +687,14 @@ export default function SupplierOrderPage() {
           <Card
             flush
             title="Lignes"
-            subtitle={t.missingPrices && order.status !== "CANCELLED" ? `${plural(t.missingPrices, "ligne", "lignes")} sans prix : le total est incomplet.` : undefined}
+            subtitle={
+              [
+                moving ? "Chaque paire scannée en réception (lot « Fournisseur ») ferme sa ligne toute seule." : null,
+                t.missingPrices && order.status !== "CANCELLED" ? `${plural(t.missingPrices, "ligne", "lignes")} sans prix : le total est incomplet.` : null,
+              ]
+                .filter(Boolean)
+                .join(" ") || undefined
+            }
             actions={
               <>
                 {draft ? (
@@ -725,15 +760,18 @@ export default function SupplierOrderPage() {
                         </Td>
                         <Td>
                           <Chip tone={LINE_TONE[l.status] ?? "slate"}>{l.statusLabel}</Chip>
-                          {l.receivedAt ? <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">{fmtDate(l.receivedAt)}</div> : null}
+                          {l.status !== "CANCELLED" && (l.quantity > 1 || (l.status === "OPEN" && l.scanned > 0)) ? (
+                            <div className="mt-1 text-xs font-medium text-slate-700 dark:text-slate-200">{receivedWords(l.received, l.quantity)}</div>
+                          ) : null}
+                          {l.lastReceivedAt ? (
+                            <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                              {fmtDateTime(l.lastReceivedAt)}
+                              {l.lastBatchRef ? <span className="font-mono"> · {l.lastBatchRef}</span> : null}
+                            </div>
+                          ) : null}
                         </Td>
                         <Td className="text-right">
                           <div className="flex flex-wrap justify-end gap-1">
-                            {moving && l.status === "OPEN" ? (
-                              <Btn size="sm" variant="primary" onClick={() => receiveLine(l)}>
-                                Marquer reçu
-                              </Btn>
-                            ) : null}
                             {l.status !== "CANCELLED" && order.status !== "CANCELLED" ? (
                               <Btn size="sm" onClick={() => editLine(l)}>
                                 Modifier
@@ -754,6 +792,7 @@ export default function SupplierOrderPage() {
                                 Annuler
                               </Btn>
                             ) : null}
+                            {moving && l.status === "OPEN" ? <OverflowMenu items={[{ label: "Marquer reçu (secours)", onSelect: () => receiveLine(l) }]} /> : null}
                           </div>
                         </Td>
                       </tr>

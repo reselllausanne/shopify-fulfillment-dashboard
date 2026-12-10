@@ -5,11 +5,11 @@ import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import type { OrderSummaryDto, SupplierDto } from "@/lib/supplierOrders/orders";
 import type { PoStatus } from "@/lib/supplierOrders/types";
-import { fmtAge, fmtDate, fmtMoney, plural } from "../_lib/format";
+import { fmtAge, fmtDate, fmtDateTime, fmtMoney, plural } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
 import { Btn, Card, Chip, EmptyState, ErrorNote, Field, Loading, Modal, Notice, PageHeader, Tabs, Td, Th, cx, inputCls, rowCls, tableCls, theadCls } from "../_components/ui";
 import { leaveNote, soFetch } from "./client";
-import { StatusChip, SupplierModal, ToBuyPicker } from "./parts";
+import { StatusChip, SupplierModal, ToBuyPicker, receivedWords } from "./parts";
 
 type TabId = "active" | "received" | "cancelled" | "suppliers";
 type OrderTab = Exclude<TabId, "suppliers">;
@@ -118,7 +118,13 @@ function OrdersTable({ orders }: { orders: OrderSummaryDto[] }) {
                 <StatusChip status={o.status} late={o.late} />
               </Td>
               <Td className="text-right tabular-nums">
-                {o.totals.received && o.status !== "RECEIVED" ? `${o.totals.received} / ${o.totals.pairs}` : o.totals.pairs}
+                {o.totals.pairs}
+                {o.totals.received && o.status !== "RECEIVED" && o.status !== "CANCELLED" ? (
+                  <div className="text-xs font-medium text-[#0A7A2C] dark:text-emerald-300">{receivedWords(o.totals.received, o.totals.pairs)}</div>
+                ) : null}
+                {o.lastReceivedAt && o.status !== "RECEIVED" && o.status !== "CANCELLED" ? (
+                  <div className="text-xs text-slate-500 dark:text-slate-400">dernière {fmtDateTime(o.lastReceivedAt)}</div>
+                ) : null}
                 {o.linkedCount ? <div className="text-xs text-slate-500 dark:text-slate-400">{plural(o.linkedCount, "pour un client", "pour des clients")}</div> : null}
               </Td>
               <Td className="text-right tabular-nums">

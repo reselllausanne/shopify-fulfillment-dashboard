@@ -5144,8 +5144,9 @@ model SupplierPurchaseOrder {
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @default(now()) @updatedAt
 
-  supplier Supplier                    @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  supplier Supplier                       @relation(fields: [supplierId], references: [id], onDelete: Restrict)
   lines    SupplierPurchaseOrderLine[]
+  receipts SupplierPurchaseOrderReceipt[]
 
   @@index([status, createdAt])
   @@index([supplierId, createdAt])
@@ -5176,11 +5177,35 @@ model SupplierPurchaseOrderLine {
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @default(now()) @updatedAt
 
-  order SupplierPurchaseOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  order    SupplierPurchaseOrder          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  receipts SupplierPurchaseOrderReceipt[]
 
   @@unique([orderId, lineNo])
   @@index([orderBookUnitId])
   @@index([gtin])
+  @@schema("public")
+}
+
+/// One pair received at the warehouse against a supplier order line, written by the reception itself
+/// (lib/supplierOrders/autoReceive.ts). The pair's warehouse identity is unique: the same pair counts once, however
+/// many times its reception is replayed. A line is received once it has as many as it ordered.
+model SupplierPurchaseOrderReceipt {
+  id              String   @id @default(uuid())
+  orderId         String
+  lineId          String
+  /// WarehouseUnit.id of the pair (plain column, no foreign key to the warehouse tables).
+  warehouseUnitId String   @unique
+  /// The reception batch it was scanned in (WarehouseBatch, plain columns).
+  batchId         String?
+  batchRef        String?
+  receivedBy      String?
+  receivedAt      DateTime @default(now())
+
+  order SupplierPurchaseOrder     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  line  SupplierPurchaseOrderLine @relation(fields: [lineId], references: [id], onDelete: Cascade)
+
+  @@index([lineId])
+  @@index([orderId, receivedAt])
   @@schema("public")
 }
 

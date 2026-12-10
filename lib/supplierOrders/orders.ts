@@ -1,6 +1,7 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { CHANNEL_LABEL, STATE_LABEL, type Channel, type UnitState } from "@/lib/orderbook/types";
 import { orderConflicts, unitWarning, type BookLineFacts, type BookUnitFacts } from "./bookPlan";
+import { entry, historyOf, withEntry } from "./history";
 import { HEADER_LABEL, LINE_LABEL, oneLine, type HeaderInput, type LineInput, type SupplierInput } from "./input";
 import { sizeValue, whatsappNumber } from "./message";
 import {
@@ -10,6 +11,7 @@ import {
   editableLineFields,
   isLate,
   lineActionError,
+  lineReceived,
   nextReference,
   nextSteps,
   orderTotals,
@@ -147,7 +149,11 @@ export async function deleteSupplier(db: SoDb, id: string): Promise<void> {
 
 // ───────────────────────────── Orders: reading ─────────────────────────────
 
-const ORDER_INCLUDE = { supplier: true, lines: { orderBy: { lineNo: "asc" } } } satisfies Prisma.SupplierPurchaseOrderInclude;
+const ORDER_INCLUDE = {
+  supplier: true,
+  // The pairs scanned at the warehouse reception against each line (lib/supplierOrders/autoReceive.ts): a few per line.
+  lines: { orderBy: { lineNo: "asc" }, include: { receipts: { select: { receivedAt: true, batchRef: true }, orderBy: { receivedAt: "asc" } } } },
+} satisfies Prisma.SupplierPurchaseOrderInclude;
 type OrderRow = Prisma.SupplierPurchaseOrderGetPayload<{ include: typeof ORDER_INCLUDE }>;
 type LineRow = OrderRow["lines"][number];
 
@@ -176,6 +182,14 @@ export type OrderLineDto = {
   status: LineStatus;
   statusLabel: string;
   receivedAt: string | null;
+  /** Pairs of the line counted received: all of it once received, else the pairs already scanned at the warehouse. */
+  received: number;
+  /** Pairs of the line scanned at the warehouse reception (each pair counted once). */
+  scanned: number;
+  /** When its last pair arrived (scanned at the reception, or « Marquer reçu »). */
+  lastReceivedAt: string | null;
+  /** The reception batch (REC-…) of its last pair scanned. */
+  lastBatchRef: string | null;
   cancelledAt: string | null;
   note: string | null;
   orderBookUnitId: string | null;
@@ -203,6 +217,8 @@ export type OrderSummaryDto = {
   paidAt: string | null;
   shippedAt: string | null;
   receivedAt: string | null;
+  /** When its last pair arrived (scanned at the warehouse reception, or « Marquer reçu »). */
+  lastReceivedAt: string | null;
   cancelledAt: string | null;
   cancelReason: string | null;
   createdBy: string | null;
@@ -224,16 +240,21 @@ export type OrderDto = OrderSummaryDto & {
   editable: { header: readonly HeaderField[]; lines: readonly LineField[]; canChangeLines: boolean };
 };
 
-type SummaryLine = { status: string; quantity: number; unitPrice: Prisma.Decimal | null; orderBookUnitId: string | null };
+/** `scanned`: pairs of the line counted at the warehouse reception. */
+type SummaryLine = { status: string; quantity: number; unitPrice: Prisma.Decimal | null; orderBookUnitId: string | null; receivedAt: Date | null; scanned: number };
+
+const latest = (dates: (Date | null | undefined)[]): Date | null =>
+  dates.reduce<Date | null>((max, d) => (d && (!max || d.getTime() > max.getTime()) ? d : max), null);
 
 function toSupplierRef(s: OrderRow["supplier"]): OrderSupplierDto {
   const channel = s.channel as SupplierChannel;
   return { id: s.id, name: s.name, channel: s.channel, channelLabel: SUPPLIER_CHANNEL_LABEL[channel] ?? s.channel, phone: s.phone, whatsapp: whatsappNumber(s.phone), active: s.active };
 }
 
-function toSummary(o: Omit<OrderRow, "lines"> & { lines: SummaryLine[] }, now: Date): OrderSummaryDto {
+/** `lastScanAt`: the last pair of the order scanned at the warehouse reception. */
+function toSummary(o: Omit<OrderRow, "lines"> & { lines: SummaryLine[] }, lastScanAt: Date | null, now: Date): OrderSummaryDto {
   const status = o.status as PoStatus;
-  const lines = o.lines.map((l) => ({ status: l.status as LineStatus, quantity: l.quantity, unitPrice: num(l.unitPrice) }));
+  const lines = o.lines.map((l) => ({ status: l.status as LineStatus, quantity: l.quantity, unitPrice: num(l.unitPrice), scanned: l.scanned }));
   return {
     id: o.id,
     reference: o.reference,
@@ -250,6 +271,7 @@ function toSummary(o: Omit<OrderRow, "lines"> & { lines: SummaryLine[] }, now: D
     paidAt: iso(o.paidAt),
     shippedAt: iso(o.shippedAt),
     receivedAt: iso(o.receivedAt),
+    lastReceivedAt: iso(latest([lastScanAt, ...o.lines.map((l) => (l.status === "RECEIVED" ? l.receivedAt : null))])),
     cancelledAt: iso(o.cancelledAt),
     cancelReason: o.cancelReason,
     createdBy: o.createdBy,
@@ -261,16 +283,6 @@ function toSummary(o: Omit<OrderRow, "lines"> & { lines: SummaryLine[] }, now: D
     late: isLate({ status, expectedAt: o.expectedAt }, now),
   };
 }
-
-function historyOf(raw: Prisma.JsonValue | null | undefined): HistoryEntry[] {
-  return Array.isArray(raw) ? (raw as unknown as HistoryEntry[]) : [];
-}
-
-function withEntry(raw: Prisma.JsonValue, entry: HistoryEntry): Prisma.InputJsonValue {
-  return [...historyOf(raw), entry].slice(-200) as unknown as Prisma.InputJsonValue;
-}
-
-const entry = (now: Date, by: string | null, action: string, extra: Partial<HistoryEntry> = {}): HistoryEntry => ({ at: now.toISOString(), by, action, ...extra });
 
 type UnitRow = BookUnitFacts & { channel: string; orderRef: string; customerName: string | null; express: boolean };
 
@@ -288,9 +300,19 @@ function lineFacts(l: LineRow): BookLineFacts {
   return { id: l.id, status: l.status as LineStatus, receivedAt: l.receivedAt, orderBookUnitId: l.orderBookUnitId };
 }
 
+const summaryLine = (l: LineRow): SummaryLine => ({
+  status: l.status,
+  quantity: l.quantity,
+  unitPrice: l.unitPrice,
+  orderBookUnitId: l.orderBookUnitId,
+  receivedAt: l.receivedAt,
+  scanned: l.receipts.length,
+});
+
 function toLineDto(l: LineRow, unit: UnitRow | null, reference: string, bookKnown: boolean): OrderLineDto {
   const status = l.status as LineStatus;
   const price = num(l.unitPrice);
+  const lastScan = l.receipts.length ? l.receipts[l.receipts.length - 1] : null;
   return {
     id: l.id,
     lineNo: l.lineNo,
@@ -305,6 +327,10 @@ function toLineDto(l: LineRow, unit: UnitRow | null, reference: string, bookKnow
     status,
     statusLabel: LINE_STATUS_LABEL[status] ?? l.status,
     receivedAt: iso(l.receivedAt),
+    received: lineReceived({ status, quantity: l.quantity, scanned: l.receipts.length }),
+    scanned: l.receipts.length,
+    lastReceivedAt: iso(latest([lastScan?.receivedAt, status === "RECEIVED" ? l.receivedAt : null])),
+    lastBatchRef: lastScan?.batchRef ?? null,
     cancelledAt: iso(l.cancelledAt),
     note: l.note,
     orderBookUnitId: l.orderBookUnitId,
@@ -331,20 +357,27 @@ export async function listOrders(
 ): Promise<{ orders: OrderSummaryDto[]; counts: Record<PoStatus, number> }> {
   const rows = await db.supplierPurchaseOrder.findMany({
     where: { ...(opts.statuses?.length ? { status: { in: opts.statuses } } : {}), ...(opts.supplierId ? { supplierId: opts.supplierId } : {}) },
-    include: { supplier: true, lines: { select: { status: true, quantity: true, unitPrice: true, orderBookUnitId: true } } },
+    include: {
+      supplier: true,
+      lines: { select: { status: true, quantity: true, unitPrice: true, orderBookUnitId: true, receivedAt: true, _count: { select: { receipts: true } } } },
+      receipts: { select: { receivedAt: true }, orderBy: { receivedAt: "desc" }, take: 1 },
+    },
     orderBy: [{ createdAt: "desc" }],
     take: Math.min(Math.max(opts.limit ?? 200, 1), 500),
   });
   const grouped = await db.supplierPurchaseOrder.groupBy({ by: ["status"], _count: { _all: true } });
   const counts = { DRAFT: 0, ORDERED: 0, PAID: 0, SHIPPED: 0, RECEIVED: 0, CANCELLED: 0 } as Record<PoStatus, number>;
   for (const g of grouped) if (g.status in counts) counts[g.status as PoStatus] = g._count._all;
-  return { orders: rows.map((o) => toSummary(o, now)), counts };
+  return {
+    orders: rows.map(({ receipts, lines, ...o }) => toSummary({ ...o, lines: lines.map(({ _count, ...l }) => ({ ...l, scanned: _count.receipts })) }, receipts[0]?.receivedAt ?? null, now)),
+    counts,
+  };
 }
 
 function toOrderDto(o: OrderRow, units: Map<string, UnitRow>, bookKnown: boolean, now: Date): OrderDto {
   const status = o.status as PoStatus;
   return {
-    ...toSummary(o, now),
+    ...toSummary({ ...o, lines: o.lines.map(summaryLine) }, latest(o.lines.flatMap((l) => l.receipts.map((r) => r.receivedAt))), now),
     notes: o.notes,
     history: historyOf(o.history),
     lines: o.lines.map((l) => toLineDto(l, l.orderBookUnitId ? (units.get(l.orderBookUnitId) ?? null) : null, o.reference, bookKnown)),
@@ -656,7 +689,12 @@ export async function transitionOrder(db: SoDb, id: string, to: PoStatus, input:
       }
     }
     const plan = planTransition(
-      { status: from, paidAt: order.paidAt, expectedAt: order.expectedAt, lines: order.lines.map((l) => ({ id: l.id, status: l.status as LineStatus, quantity: l.quantity, productName: l.productName })) },
+      {
+        status: from,
+        paidAt: order.paidAt,
+        expectedAt: order.expectedAt,
+        lines: order.lines.map((l) => ({ id: l.id, status: l.status as LineStatus, quantity: l.quantity, productName: l.productName, scanned: l.receipts.length })),
+      },
       to,
       now,
       { ...input, leadTimeDays: order.supplier.leadTimeDays }
@@ -676,8 +714,10 @@ export async function transitionOrder(db: SoDb, id: string, to: PoStatus, input:
 }
 
 /**
- * Lines arrived: the given ones, or every line still expected. `quantity` (one line, not tied to a customer pair)
- * receives part of it: the rest stays expected on a new line. The order is received once nothing is expected.
+ * « Marquer reçu (secours) »: lines arrived without being scanned at the warehouse reception (which closes them by
+ * itself, lib/supplierOrders/autoReceive.ts): the given ones, or every line still expected. `quantity` (one line, not
+ * tied to a customer pair) is how many of its pairs are here in all, never fewer than the ones already scanned: the
+ * rest stays expected on a new line. The order is received once nothing is expected.
  */
 export async function receiveLines(
   db: SoDb,
@@ -707,6 +747,10 @@ export async function receiveLines(
       if (targets.length !== 1) throw new SupplierOrderError("Une quantité reçue se donne pour une seule ligne.");
       const line = targets[0];
       if (!Number.isInteger(input.quantity) || input.quantity < 1 || input.quantity > line.quantity) throw new SupplierOrderError(`Quantité reçue : de 1 à ${line.quantity}.`);
+      const scanned = line.receipts.length;
+      if (input.quantity < scanned) {
+        throw new SupplierOrderError(`${scanned} paires de cette ligne sont déjà scannées à la réception : indiquer au moins ${scanned}.`);
+      }
       if (input.quantity < line.quantity) {
         const last = order.lines.reduce((m, l) => Math.max(m, l.lineNo), 0);
         await tx.supplierPurchaseOrderLine.create({
@@ -747,7 +791,11 @@ export async function receiveLines(
   }, TX);
 }
 
-/** One line will not come (the supplier lacks the size). The order is settled once nothing is expected. */
+/**
+ * One line will not come (the supplier lacks the size). When part of it was already scanned at the reception, that
+ * part stays received and only the rest is cancelled, on a line of its own. The order is settled once nothing is
+ * expected.
+ */
 export async function cancelLine(db: SoDb, id: string, lineId: string, reason: string | null, actor: string | null, now: Date = new Date()): Promise<{ status: PoStatus; settled: boolean }> {
   return db.$transaction(async (tx) => {
     const order = await lockAndLoad(tx, id);
@@ -757,16 +805,37 @@ export async function cancelLine(db: SoDb, id: string, lineId: string, reason: s
     const error = lineActionError(status, { status: line.status as LineStatus }, "cancel");
     if (error) throw new SupplierOrderError(error, 409);
     const why = oneLine(reason, 300);
-    await tx.supplierPurchaseOrderLine.update({
-      where: { id: lineId },
-      data: { status: "CANCELLED", cancelledAt: now, note: [line.note, why ? `Annulée : ${why}` : "Annulée"].filter(Boolean).join(" · ").slice(0, 500) },
-    });
-    const next = settledStatus(
-      status,
-      order.lines.map((l) => ({ status: l.id === lineId ? "CANCELLED" : (l.status as LineStatus) }))
-    );
+    const cancelNote = [line.note, why ? `Annulée : ${why}` : "Annulée"].filter(Boolean).join(" · ").slice(0, 500);
+    const scanned = line.receipts.length;
+    if (scanned > 0) {
+      const last = order.lines.reduce((m, l) => Math.max(m, l.lineNo), 0);
+      await tx.supplierPurchaseOrderLine.update({ where: { id: lineId }, data: { quantity: scanned, status: "RECEIVED", receivedAt: line.receipts[scanned - 1].receivedAt } });
+      await tx.supplierPurchaseOrderLine.create({
+        data: {
+          orderId: id,
+          lineNo: last + 1,
+          productName: line.productName,
+          sizeLabel: line.sizeLabel,
+          gtin: line.gtin,
+          sku: line.sku,
+          imageUrl: line.imageUrl,
+          quantity: line.quantity - scanned,
+          unitPrice: line.unitPrice,
+          note: cancelNote,
+          status: "CANCELLED",
+          cancelledAt: now,
+        },
+      });
+    } else {
+      await tx.supplierPurchaseOrderLine.update({ where: { id: lineId }, data: { status: "CANCELLED", cancelledAt: now, note: cancelNote } });
+    }
+    const next = settledStatus(status, [
+      ...order.lines.map((l) => ({ status: l.id === lineId ? (scanned > 0 ? "RECEIVED" : "CANCELLED") : (l.status as LineStatus) })),
+      ...(scanned > 0 ? [{ status: "CANCELLED" as LineStatus }] : []),
+    ]);
+    const what = scanned > 0 ? `Ligne ${line.lineNo} : ${scanned} reçue(s) au scan, ${line.quantity - scanned} annulée(s)` : `Ligne ${line.lineNo} annulée`;
     const data: Prisma.SupplierPurchaseOrderUpdateInput = {
-      history: withEntry(order.history, entry(now, actor, "CANCEL_LINE", { from: status, to: next, note: `Ligne ${line.lineNo} annulée${why ? ` : ${why}` : ""}.` })),
+      history: withEntry(order.history, entry(now, actor, "CANCEL_LINE", { from: status, to: next, note: `${what}${why ? ` : ${why}` : ""}.` })),
     };
     if (next !== status) {
       data.status = next;

@@ -10,9 +10,11 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * « Marquer reçu »: `lineIds` (absent: every line still expected), `quantity` (one line bought for the shelves:
- * part of it arrived). The customer pairs they bought become « arrivée » in the order book. No warehouse stock is
- * created here: the pairs for the shelves are entered through Réception et reprise, as before.
+ * « Marquer reçu (secours) »: the fallback when pairs arrived without being scanned at the warehouse reception (a
+ * scanned pair closes its line by itself: lib/supplierOrders/autoReceive.ts). `lineIds` (absent: every line still
+ * expected), `quantity` (one line bought for the shelves: how many of its pairs are here in all). The customer pairs
+ * they bought become « arrivée » in the order book. No warehouse stock is created here: the pairs for the shelves are
+ * entered through Réception et reprise, as before.
  */
 export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   const gate = await staffGate(req);
