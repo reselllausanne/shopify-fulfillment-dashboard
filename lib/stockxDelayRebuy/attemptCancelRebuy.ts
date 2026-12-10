@@ -4,6 +4,7 @@ import { buildDelayRebuyCase } from "@/lib/stockxDelayRebuy/buildCase";
 import { runStockxAutoCheckoutForOrder } from "@/lib/stockxCheckout";
 import { liveBuyGuard } from "@/lib/stockxBuyer/liveBuyGuard";
 import { recordExternalSpendFromItems } from "@/lib/stockxBuyer/externalSpend";
+import { isRebuyClaimRefusal } from "@/lib/stockxBuyer/rebuyClaimDetail";
 
 export type AttemptCancelRebuyResult = {
   ok: boolean;
@@ -24,6 +25,7 @@ export type AttemptCancelRebuyResult = {
  * then the shared buyer guard (halt, card alert, night halt, spend cap, running supervisor),
  * then `runStockxAutoCheckoutForOrder({ allowRebuyOfCancelled: true })`.
  * Customer cancel-rebuy mail is sent from linkAfterBuy on successful relink.
+ * The checkout itself runs under the shared per-line re-buy claim (cron, sweep and supervisor queue).
  */
 export async function attemptCancelRebuy(
   orderMatchId: string,
@@ -116,6 +118,19 @@ export async function attemptCancelRebuy(
     allowRebuyOfCancelled: true,
     dryRun: false,
   });
+
+  // Another path (cron, sweep, supervisor rebuy queue) holds this line's claim: nothing was tried here,
+  // so it is a skip, not a checkout attempt (the sweep counts attempts, max 3 per match).
+  if (buy.kind === "skipped" && isRebuyClaimRefusal(buy.detail)) {
+    return {
+      ok: true,
+      skipped: true,
+      reason: "rebuy_in_progress",
+      matchId: match.id,
+      shopifyOrderName: match.shopifyOrderName,
+      detail: buy.detail ?? undefined,
+    };
+  }
 
   if (buy.kind === "easy_buy") {
     // Count it in the shared card budget (supervisor + external spend) like the admin/cron buys.

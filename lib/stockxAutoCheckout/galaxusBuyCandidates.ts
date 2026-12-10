@@ -8,6 +8,7 @@ import { chooseGalaxusDesiredLane } from "@/lib/stockxAutoCheckout/galaxusLanePo
 import { isNeverBuyStockx, NEVER_BUY_STOCKX_REASON } from "@/lib/stockxAutoCheckout/neverBuyStockx";
 import type { StockxDesiredLane } from "@/lib/stockxAutoCheckout/types";
 import { loadOwnedStockIndex, ownedStockBlocks } from "@/lib/stockxBuyer/ownedStock";
+import { stockxStatusNotTerminalWhere } from "@/lib/stockxBuyer/terminalStatus";
 
 /** Reason when the pair is already in our own stock (warehouse mirror, local lot, Aubonne). */
 export const LOCAL_STOCK_REASON = "local_stock";
@@ -333,7 +334,7 @@ export async function resolveGalaxusStxBuyCandidate(input: {
   };
 }
 
-/** Unbought STX lines oldest-first (no GalaxusStockxMatch with order #). */
+/** Unbought STX lines oldest-first (no LIVE GalaxusStockxMatch with order #; cancelled / refunded ones do not count). */
 export async function listUnboughtGalaxusStxCandidates(opts?: {
   limit?: number;
   galaxusOrderId?: string;
@@ -381,6 +382,7 @@ export async function listUnboughtGalaxusStxCandidates(opts?: {
         SELECT 1 FROM "GalaxusStockxMatch" m
         WHERE m."galaxusOrderLineId" = l.id
           AND COALESCE(m."stockxOrderNumber", '') <> ''
+          AND COALESCE(m."stockxStatus", '') !~* '(cancel|refund)'
       )
       ${orderIdFilter ? `AND o."galaxusOrderId" = $1` : ""}
       ${dateLte ? `AND o."orderDate" <= ${orderIdFilter ? "$2" : "$1"}` : ""}
@@ -407,13 +409,17 @@ export async function listUnboughtGalaxusStxCandidates(opts?: {
     if (!isGalaxusStxSupplierLine(line)) continue;
     if (galaxusLineWarehouseStockHint(line)) continue;
 
+    // A cancelled / refunded buy does not occupy the unit: the line is to buy again.
     const linked = await prisma.galaxusStockxMatch.count({
       where: {
         galaxusOrderLineId: line.id,
         stockxOrderNumber: { not: "" },
+        AND: [stockxStatusNotTerminalWhere({ nullable: true })],
       },
     });
-    const qty = Math.max(1, Math.round(Number(line.quantity ?? 1)));
+    // Quantity 0 = Galaxus took the line down to nothing: never buy it (null still means one pair).
+    const qty = line.quantity == null ? 1 : Math.round(Number(line.quantity));
+    if (!Number.isFinite(qty) || qty <= 0) continue;
     if (linked >= qty) continue;
 
     const resolved = await resolveGalaxusStxBuyCandidate({ order, line });

@@ -16,6 +16,8 @@ import {
   isCancelRebuyLink,
   resetProgressionMilestonesForCancelRebuy,
 } from "@/lib/stockxDelayRebuy/resetMilestonesForCancelRebuy";
+import { isReplacementBuy, refuseClaimedShopifyBuy } from "@/lib/stockxLifecycle/manualLink";
+import { Prisma } from "@prisma/client";
 /** Auto-send on new milestones only; rematch uses emailedAt / lastMilestoneKey gate. */
 const AUTO_SEND_EMAILS = true;
 // Date handling helpers live in this file
@@ -426,13 +428,20 @@ export async function POST(req: Request) {
     // NOTE: We no longer fetch StockX details here.
     // All tracking/checkoutType/states must come from the enriched StockX order payload.
 
+    // Another number replacing the stored one is a NEW purchase (same rule as the automatic link): the old buy's
+    // parcel data, states and status must not follow it.
+    const prevStockxNumber = String(existingMatch?.stockxOrderNumber ?? "").trim();
+    const isNewBuyLink = !updateTrackingOnly && Boolean(existingMatch) && isReplacementBuy(prevStockxNumber, finalStockxOrderNumber);
+
     const finalStockxStatus =
       resolvedStockxStatus ||
       (isLocalSupplier
         ? "LOCAL_STOCK"
         : isManualSupplier
           ? "MANUAL_SUPPLIER"
-          : "MANUAL_COST_ONLY");
+          : isNewBuyLink && looksLikeRealStockx
+            ? "ORDERED"
+            : "MANUAL_COST_ONLY");
     const parsedPurchaseDate = toDateOnlyUtc(parseFlexibleDate(finalPurchaseDate));
     const parsedEstimatedDelivery = toDateOnlyUtc(parseFlexibleDate(finalEstimatedDelivery));
     const parsedLatestEstimatedDelivery = toDateOnlyUtc(parseFlexibleDate(finalLatestEstimatedDelivery));
@@ -445,6 +454,29 @@ export async function POST(req: Request) {
     })();
     const shouldUpdateStates =
       resolvedStatesHash != null && resolvedStatesHash !== existingMatch?.stockxStatesHash;
+
+    // Tracking of ANOTHER buy must never be written onto this line (a stale client would show the new purchase
+    // with the old parcel).
+    if (updateTrackingOnly && existingMatch && stockxOrderNumber && isReplacementBuy(prevStockxNumber, String(stockxOrderNumber))) {
+      return NextResponse.json(
+        {
+          error: `Line holds StockX ${prevStockxNumber}, not ${stockxOrderNumber}: tracking not applied`,
+          code: "stockx_order_mismatch",
+        },
+        { status: 409 }
+      );
+    }
+    // One StockX order backs one sale: refuse a buy already held by another line or another channel.
+    if (!updateTrackingOnly && looksLikeRealStockx && finalSupplierSource === "STOCKX") {
+      const refusal = await refuseClaimedShopifyBuy({
+        shopifyLineItemId,
+        stockxOrderNumber: String(stockxOrderNumber),
+        stockxOrderId: stockxOrderId || null,
+      });
+      if (refusal) {
+        return NextResponse.json({ error: refusal.error, code: refusal.code }, { status: 409 });
+      }
+    }
 
     if (updateTrackingOnly && existingMatch) {
       const trackingUpdate: Record<string, any> = {};
@@ -651,8 +683,9 @@ export async function POST(req: Request) {
       update: {
         supplierSource: finalSupplierSource,
         stockxOrderNumber: finalStockxOrderNumber,
-        stockxChainId: stockxChainId || undefined, // Preserve if not provided
-        stockxOrderId: stockxOrderId || undefined, // Preserve if not provided
+        // Preserve if not provided, unless another purchase replaces the stored one (then the old ids must go).
+        stockxChainId: stockxChainId || (isNewBuyLink ? null : undefined),
+        stockxOrderId: stockxOrderId || (isNewBuyLink ? null : undefined),
         stockxProductName: finalStockxProductName,
         stockxSizeEU,
         stockxSkuKey,
@@ -668,14 +701,14 @@ export async function POST(req: Request) {
         matchReasons: JSON.stringify(matchReasons || []),
         timeDiffHours,
         stockxStatus: finalStockxStatus,
-        stockxAwb: resolvedAwb || undefined,
-        stockxTrackingUrl: resolvedTrackingUrl || undefined,
-        stockxEstimatedDelivery: parsedEstimatedDelivery || undefined,
-        stockxLatestEstimatedDelivery: parsedLatestEstimatedDelivery || undefined,
-        stockxCheckoutType: resolvedCheckoutType || undefined,
-        stockxStates: shouldUpdateStates ? resolvedStates : undefined,
-        stockxStatesHash: shouldUpdateStates ? resolvedStatesHash : undefined,
-        stockxStatesUpdatedAt: shouldUpdateStates ? new Date() : undefined,
+        stockxAwb: resolvedAwb || (isNewBuyLink ? null : undefined),
+        stockxTrackingUrl: resolvedTrackingUrl || (isNewBuyLink ? null : undefined),
+        stockxEstimatedDelivery: parsedEstimatedDelivery || (isNewBuyLink ? null : undefined),
+        stockxLatestEstimatedDelivery: parsedLatestEstimatedDelivery || (isNewBuyLink ? null : undefined),
+        stockxCheckoutType: resolvedCheckoutType || (isNewBuyLink ? null : undefined),
+        stockxStates: shouldUpdateStates || isNewBuyLink ? resolvedStates || Prisma.DbNull : undefined,
+        stockxStatesHash: shouldUpdateStates || isNewBuyLink ? resolvedStatesHash || null : undefined,
+        stockxStatesUpdatedAt: shouldUpdateStates ? new Date() : isNewBuyLink ? null : undefined,
         supplierCost: hasManualOverrides ? undefined : resolvedSupplierCost,
         marginAmount: hasManualOverrides ? undefined : resolvedMarginAmount,
         marginPercent: hasManualOverrides ? undefined : resolvedMarginPercent,
