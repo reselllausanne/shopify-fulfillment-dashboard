@@ -132,6 +132,30 @@ describe("processProductsUpdatePayload (express reprice sync)", () => {
     expect(mockedGraphQL.mock.calls.some((c) => String(c[0]).includes("metafieldsSet"))).toBe(false);
   });
 
+  it("never touches express_price on price-locked variants", async () => {
+    mockedGraphQL.mockResolvedValueOnce(
+      nodesResponse([
+        {
+          id: V1,
+          price: "250.00",
+          barcode: null,
+          expressAvailable: { value: "true" },
+          expressPrice: { value: JSON.stringify({ amount: "169.00", currency_code: "CHF" }) },
+          priceLocked: { value: "true" },
+        },
+      ])
+    );
+    mockedQueryRaw.mockResolvedValueOnce(physicalRows({ [V1]: 3 }));
+
+    const res = await processProductsUpdatePayload({
+      admin_graphql_api_id: "gid://shopify/Product/10",
+      variants: [{ id: 1 }],
+    });
+
+    expect(res.changed).toHaveLength(0);
+    expect(mockedGraphQL.mock.calls.some((c) => String(c[0]).includes("metafieldsSet"))).toBe(false);
+  });
+
   it("never creates express_price when absent (StockX lane owns creation)", async () => {
     mockedGraphQL.mockResolvedValueOnce(
       nodesResponse([

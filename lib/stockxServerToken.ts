@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { isStockxAccountActive } from "@/lib/stockxAccounts";
 import path from "node:path";
 import {
   GALAXUS_STOCKX_TOKEN_FILE,
@@ -60,13 +61,20 @@ export async function readServerStockxToken(): Promise<{
   source: "dashboard" | "galaxus";
   expiresAt: Date | null;
 } | null> {
-  const dashboard = await readGalaxusStockxToken(DASHBOARD_STOCKX_TOKEN_FILE);
-  if (dashboard) {
-    return { token: dashboard, source: "dashboard", expiresAt: stockxTokenExpiresAt(dashboard) };
-  }
-  const galaxus = await readGalaxusStockxToken(GALAXUS_STOCKX_TOKEN_FILE);
-  if (galaxus) {
-    return { token: galaxus, source: "galaxus", expiresAt: stockxTokenExpiresAt(galaxus) };
+  // Single-account mode (lib/stockxAccounts.ts): the galaxus bearer is the primary one; the
+  // dashboard file is only consulted first when STOCKX_ACCOUNTS still lists "default".
+  const order: Array<{ source: "dashboard" | "galaxus"; file: string }> = isStockxAccountActive("default")
+    ? [
+        { source: "dashboard", file: DASHBOARD_STOCKX_TOKEN_FILE },
+        { source: "galaxus", file: GALAXUS_STOCKX_TOKEN_FILE },
+      ]
+    : [
+        { source: "galaxus", file: GALAXUS_STOCKX_TOKEN_FILE },
+        { source: "dashboard", file: DASHBOARD_STOCKX_TOKEN_FILE },
+      ];
+  for (const entry of order) {
+    const token = await readGalaxusStockxToken(entry.file);
+    if (token) return { token, source: entry.source, expiresAt: stockxTokenExpiresAt(token) };
   }
   return null;
 }

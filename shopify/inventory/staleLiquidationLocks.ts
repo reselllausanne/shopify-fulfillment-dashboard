@@ -17,9 +17,28 @@ function warehouseLocationIds(): string[] {
  * backfill path, `phase4:liquidation …` from convergence). They price an owned
  * pair below the StockX Buy Now ask, so they are only valid while that pair is
  * still on a warehouse shelf (Bussigny, Antica, THE LAB, COLD BIEN). Operator Galaxus liquidation (`mq2-liquidation`,
- * `galaxus-liquidation`), JMoney and in-stock fixed-price locks are not matched.
+ * `galaxus-liquidation`), JMoney, gld-source and `galaxus-delist` locks are not matched.
  */
 const PHYSICAL_LIQUIDATION_NOTE_RE = /^\s*(restock|phase4):liquidation/i;
+
+/**
+ * In-stock fixed-price locks (Essentials / Bape / boxers …). Released by the
+ * sweep only when they still claim `manualStock > 0` and no warehouse shelf
+ * holds the pair: the claimed units were sold, and the fixed price must not
+ * keep selling StockX asks.
+ */
+const IN_STOCK_FIXED_PRICE_NOTE_RE = /^\s*in-stock:fixed-price/i;
+
+/**
+ * Locks never released automatically: gld-source partner stock (not in the
+ * physical mirror), deliberate delistings (`galaxus-delist:*`) and operator
+ * Galaxus liquidation prices. JMoney / Money Kickz is stopped (2026-12-09):
+ * no stock is held there any more, so its locks are released like the others.
+ */
+const PROTECTED_MANUAL_LOCK_NOTE_RE = /gld-source|galaxus-delist|mq2-liquidation|galaxus-liquidation/i;
+
+/** JMoney / Money Kickz retail lock notes (incl. the `;` variant). */
+const JMONEY_LOCK_NOTE_RE = /jmoney-kicks|money\s*kickz/i;
 
 export const STALE_LIQUIDATION_RELEASE_NOTE = "phase4:dropship (stale-liquidation-sweep)";
 
@@ -29,6 +48,43 @@ const FROZEN_MARKET_DATA_MAX_AGE_MS = 48 * 60 * 60 * 1000;
 export function isPhysicalLiquidationLockNote(note: string | null | undefined): boolean {
   return PHYSICAL_LIQUIDATION_NOTE_RE.test(String(note ?? ""));
 }
+
+export function isInStockFixedPriceLockNote(note: string | null | undefined): boolean {
+  return IN_STOCK_FIXED_PRICE_NOTE_RE.test(String(note ?? ""));
+}
+
+export function isProtectedManualLockNote(note: string | null | undefined): boolean {
+  return PROTECTED_MANUAL_LOCK_NOTE_RE.test(String(note ?? ""));
+}
+
+export function isJmoneyLockNote(note: string | null | undefined): boolean {
+  return JMONEY_LOCK_NOTE_RE.test(String(note ?? ""));
+}
+
+export const JMONEY_STOP_RELEASE_NOTE = "phase4:dropship (jmoney-stopped)";
+
+/**
+ * Sweep decision for one locked row. Liquidation locks go when the shelf is
+ * empty; in-stock fixed-price locks go when the shelf is empty and the row
+ * still claims manual units. Everything else is left alone.
+ */
+export function shouldReleaseStaleLock(input: {
+  note: string | null | undefined;
+  physicalQty: number;
+  manualStock: number | null | undefined;
+}): boolean {
+  if (isProtectedManualLockNote(input.note)) return false;
+  if (Number(input.physicalQty) > 0) return false;
+  if (isPhysicalLiquidationLockNote(input.note)) return true;
+  // JMoney is stopped: nothing is stocked there, the lock only prices StockX asks.
+  if (isJmoneyLockNote(input.note)) return true;
+  if (isInStockFixedPriceLockNote(input.note)) {
+    return input.manualStock != null && Number(input.manualStock) > 0;
+  }
+  return false;
+}
+
+export const SOLD_OUT_RELEASE_NOTE = "phase4:dropship (manual-stock-sold-out)";
 
 /**
  * DB fields to clear a physical liquidation lock. When the row's STX data is
@@ -78,6 +134,62 @@ export async function releasePhysicalLiquidationLocksBeforeDetach(where: Record<
   return released;
 }
 
+/**
+ * False when the physical mirror holds no warehouse stock at all (wipe / failed
+ * sync). Callers must then never read "physical = 0" as "sold".
+ */
+export async function physicalMirrorHasStock(): Promise<boolean> {
+  const locationIds = warehouseLocationIds();
+  const mirrorRows = await prisma.$queryRaw<Array<{ n: bigint }>>`
+    SELECT COUNT(*)::bigint AS n
+    FROM "public"."ShopifyVariantLocationStock" s
+    WHERE s."sourceType" = 'physical'
+      AND s."locationId" = ANY(${locationIds}::text[])
+      AND s."available" > 0
+  `;
+  return Number(mirrorRows[0]?.n ?? 0) > 0;
+}
+
+export type SoldOutLockRelease = {
+  released: boolean;
+  reason?: "no-row" | "not-locked" | "protected";
+  restored?: boolean;
+  restoreError?: string;
+};
+
+/**
+ * The manual units of a locked row sold out: lift the lock so the row goes back
+ * to automatic StockX price/stock, instead of freezing `manualStock = 0` with the
+ * manual price still live. Partner / delist locks are left untouched.
+ */
+export async function releaseManualLockAfterSoldOut(
+  supplierVariantId: string,
+  options: { now?: Date } = {}
+): Promise<SoldOutLockRelease> {
+  const row = await prisma.supplierVariant.findUnique({
+    where: { supplierVariantId },
+    select: { id: true, manualLock: true, manualNote: true, lastSyncAt: true },
+  });
+  if (!row) return { released: false, reason: "no-row" };
+  if (!row.manualLock) return { released: false, reason: "not-locked" };
+  if (isProtectedManualLockNote(row.manualNote)) return { released: false, reason: "protected" };
+
+  await prisma.supplierVariant.update({
+    where: { id: row.id },
+    data: buildLiquidationReleaseData({
+      lastSyncAt: row.lastSyncAt,
+      note: SOLD_OUT_RELEASE_NOTE,
+      now: options.now,
+    }),
+  });
+  if (!supplierVariantId.startsWith("stx_")) return { released: true };
+  // The bulk STX sync skipped this row while locked: put the live stock/price back now.
+  const restored = await reingestStoredStxProductForSupplierVariant(supplierVariantId);
+  return restored.ok
+    ? { released: true, restored: true }
+    : { released: true, restored: false, restoreError: restored.error };
+}
+
 type LockedLiquidationRow = {
   id: string;
   supplierVariantId: string;
@@ -85,6 +197,7 @@ type LockedLiquidationRow = {
   sizeRaw: string | null;
   manualNote: string | null;
   manualPrice: string | null;
+  manualStock: number | null;
   lastSyncAt: Date | null;
   svGtin: string | null;
   svProviderKey: string | null;
@@ -113,7 +226,8 @@ export type StaleLiquidationSweepResult = {
 
 /**
  * Release every physical liquidation lock whose pair is no longer on a
- * liquidation-lane shelf. GTIN comes from `SupplierVariant.gtin` or, when that
+ * liquidation-lane shelf, and every in-stock fixed-price lock that still claims
+ * `manualStock > 0` with an empty shelf. GTIN comes from `SupplierVariant.gtin` or, when that
  * was detached, from `VariantMapping.gtin` (the identity the feeds publish).
  * Padding-tolerant physical match. DB only — Shopify side converges after via
  * the `phase4:dropship` note (picked up by convergeAll).
@@ -125,14 +239,7 @@ export async function releaseStaleLiquidationLocks(
   const locationIds = warehouseLocationIds();
 
   // Empty mirror (wipe / failed sync) would read as "everything sold" — never act on it.
-  const mirrorRows = await prisma.$queryRaw<Array<{ n: bigint }>>`
-    SELECT COUNT(*)::bigint AS n
-    FROM "public"."ShopifyVariantLocationStock" s
-    WHERE s."sourceType" = 'physical'
-      AND s."locationId" = ANY(${locationIds}::text[])
-      AND s."available" > 0
-  `;
-  if (Number(mirrorRows[0]?.n ?? 0) === 0) {
+  if (!(await physicalMirrorHasStock())) {
     return { scanned: 0, kept: 0, released: [], dryRun, skippedReason: "physical_mirror_empty" };
   }
 
@@ -144,6 +251,7 @@ export async function releaseStaleLiquidationLocks(
       sv."sizeRaw",
       sv."manualNote",
       sv."manualPrice"::text AS "manualPrice",
+      sv."manualStock",
       sv."lastSyncAt",
       sv."gtin" AS "svGtin",
       sv."providerKey" AS "svProviderKey",
@@ -164,7 +272,12 @@ export async function releaseStaleLiquidationLocks(
     LEFT JOIN "public"."VariantMapping" vm ON vm."supplierVariantId" = sv."supplierVariantId"
     WHERE sv."manualLock" = true
       AND sv."supplierVariantId" LIKE 'stx\\_%' ESCAPE '\\'
-      AND (sv."manualNote" ILIKE 'restock:liquidation%' OR sv."manualNote" ILIKE 'phase4:liquidation%')
+      AND (
+        sv."manualNote" ILIKE 'restock:liquidation%'
+        OR sv."manualNote" ILIKE 'phase4:liquidation%'
+        OR (sv."manualNote" ILIKE 'in-stock:fixed-price%' AND sv."manualStock" > 0)
+        OR sv."manualNote" ILIKE '%jmoney-kicks%'
+      )
   `;
 
   const released: StaleLiquidationRelease[] = [];
@@ -172,8 +285,13 @@ export async function releaseStaleLiquidationLocks(
   const now = new Date();
 
   for (const row of rows) {
-    if (!isPhysicalLiquidationLockNote(row.manualNote)) continue;
-    if (Number(row.physicalQty) > 0) {
+    if (
+      !shouldReleaseStaleLock({
+        note: row.manualNote,
+        physicalQty: Number(row.physicalQty),
+        manualStock: row.manualStock,
+      })
+    ) {
       kept += 1;
       continue;
     }

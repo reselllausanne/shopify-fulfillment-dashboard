@@ -52,15 +52,22 @@ New code should read the snapshot, not the compat JSON.
 Single entry point for StockX market data. Every `PCKT_POLL_SEC` (120 s):
 
 1. price changes since the last cursor → products we know → lanes refreshed 20 per call,
-   newest changes first, at most `PCKT_PRICE_MAX_PER_TICK` (1 000) products per tick (the
-   oldest of a bigger wave wait for the sweep, like a truncated read);
+   newest changes first, at most `PCKT_PRICE_MAX_PER_TICK` (1 000) products per tick; what
+   does not fit stays in the checkpoint `priceBacklog` (≤ `PCKT_PRICE_BACKLOG_MAX`, 100 000)
+   and is taken on the next ticks (before 2026-12-10 it was dropped);
 2. every hour: product changes → full refetch of known products (cap 500);
-3. every `PCKT_SWEEP_EVERY_HOURS` (6 h): every product we sell whose last fetch is older
-   than `PCKT_SWEEP_MAX_AGE_HOURS` (6 h) → lanes refreshed, `PCKT_SWEEP_PER_TICK` (2 000)
-   per tick so the price feed is still polled in between. **This is the existence check**:
-   the change feed only carries NEW/UPDATE, never a delisting, so a product no wave names
-   is re-read here; absent from `/prices` → full fetch → 404 → `notFound`, stock 0 on
-   Shopify and Galaxus. Cost ≈ 1 200 credits per pass worst case.
+3. continuous sweep (a new pass `PCKT_SWEEP_EVERY_HOURS`, 0.25 h, after the last one): every
+   product we sell whose last fetch is older than `PCKT_SWEEP_MAX_AGE_HOURS` (6 h), oldest
+   first, `PCKT_SWEEP_PER_TICK` (2 000) per tick. **This is also the existence check**: the
+   change feed only carries NEW/UPDATE, never a delisting; absent from `/prices` → full
+   fetch → 404 → `notFound`, stock 0 on Shopify and Galaxus. A full pass over ~215k
+   products costs ≈ 4 300 credits.
+
+A product whose asks (per size: summary ask, ask count, each lane's ask and count) did not
+move is only stamped (`lastFetchedAt`, one bulk UPDATE per 20) instead of rewritten
+(`PCKT_SKIP_UNCHANGED=0` turns this off). Measured 2026-12-10 before the change: 39 % of the
+215k sellable products fetched in the last 24 h; of 200 listed on Galaxus and older than
+24 h, 191 had moved, 6 % of sizes up > 5 %.
 
 Products are written `PCKT_INGEST_CONCURRENCY` (8) at a time: one product costs ~10 DB
 round trips (≈2 s through the Supabase pooler) but ~0.2 s of execution. A product

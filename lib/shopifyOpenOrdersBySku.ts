@@ -174,6 +174,7 @@ export async function searchLiveOpenShopifyLinesBySkus(params: {
   skus: string[];
   minCreatedAt?: Date;
   take?: number;
+  signal?: AbortSignal;
 }): Promise<LiveShopifyOpenLine[]> {
   const needles = preferSizedShopifySkus(params.skus);
   if (needles.length === 0) return [];
@@ -185,10 +186,11 @@ export async function searchLiveOpenShopifyLinesBySkus(params: {
   if (!orderQuery) return [];
 
   const take = Math.max(1, Math.min(50, Math.floor(params.take ?? 25)));
-  const { data, errors } = await shopifyGraphQL<OrdersBySkuQuery>(ORDERS_BY_SKU_QUERY, {
-    q: orderQuery,
-    first: take,
-  });
+  const { data, errors } = await shopifyGraphQL<OrdersBySkuQuery>(
+    ORDERS_BY_SKU_QUERY,
+    { q: orderQuery, first: take },
+    params.signal ? { signal: params.signal, bypassQueue: true, maxAttempts: 1 } : undefined
+  );
   if (errors?.length) {
     throw new Error(`Shopify open-SKU search failed: ${JSON.stringify(errors)}`);
   }

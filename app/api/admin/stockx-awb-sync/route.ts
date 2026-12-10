@@ -10,7 +10,13 @@ import { runStockxOrderOpsAlerts } from "@/lib/stockxOpsAlerts";
 import { runStaleCancelSweep } from "@/lib/stockxDelayRebuy/sweepStaleCancelled";
 import { runRelinkCancelledStockxBuys } from "@/shopify/orders/relinkCancelledStockxBuys";
 import { readGalaxusStockxToken } from "@/lib/stockxGalaxusAuth";
-import { canRefreshStockxAccount, refreshStockxToken } from "@/lib/stockxSessionRefresh";
+import { isStockxAccountActive, primaryStockxAccount } from "@/lib/stockxAccounts";
+import {
+  canRefreshStockxAccount,
+  refreshStockxToken,
+  type StockxRefreshAccount,
+  type StockxRefreshResult,
+} from "@/lib/stockxSessionRefresh";
 import { readServerStockxToken, stockxTokenExpiresAt } from "@/lib/stockxServerToken";
 import { listStockxAccountTokens } from "@/lib/stockxToken";
 import { runShopifyStockxAutoLinkSweep } from "@/shopify/orders/autoLinkStockxBuys";
@@ -25,6 +31,28 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 800;
 
+/**
+ * The token as it is on disk, without opening a browser. Cron step 2 (autoLinkOnly) runs right after step 1
+ * (refreshOnly) reminted both accounts; reopening Chromium here cost up to 7-9 of its 8 minutes whenever Turnstile
+ * blocked the remint (2026-12-10: 2 Galaxus orders linked per hour out of 130 candidates).
+ */
+async function reuseStockxTokenFromDisk(account: StockxRefreshAccount): Promise<StockxRefreshResult> {
+  const token =
+    account === "galaxus" ? await readGalaxusStockxToken() : ((await readServerStockxToken())?.token ?? null);
+  const expiresAt = token ? stockxTokenExpiresAt(token) : null;
+  const ok = Boolean(token && expiresAt && expiresAt.getTime() > Date.now());
+  return {
+    ok,
+    token: ok ? token : null,
+    reused: ok,
+    expiresAt: ok ? expiresAt : null,
+    profileReset: false,
+    needsManualLogin: !ok,
+    error: ok ? null : `No valid StockX token on disk for account "${account}" (remint belongs to the refreshOnly step)`,
+    reason: ok ? "reused" : "missing",
+  };
+}
+
 function isLocalCron(req: NextRequest): boolean {
   const host = (req.headers.get("host") || "").toLowerCase();
   // Cron curls the container/host port directly — never the public nginx host.
@@ -37,7 +65,7 @@ function isAuthAbort(reason: string | null | undefined): boolean {
 
 /**
  * Hourly cron path (scripts/stockx-awb-cron.sh → this route):
- * 1. refreshOnly — remint StockX session/token (default + Galaxus)
+ * 1. refreshOnly — remint StockX session/token (galaxus; plus default only when STOCKX_ACCOUNTS lists it)
  * 2. autoLinkOnly — match new StockX buys → Galaxus + Shopify (+ ops alerts)
  * 3. awbOnly — enrich chainId + pull AWB/status (no remint/autolink redo; + ops alerts)
  *
@@ -167,7 +195,7 @@ export async function POST(req: NextRequest) {
       const res: any = await runShopifyAutoLinkRaw();
       if (res && res.ok === false && res.error === "no_stockx_token" && Number(res.unmatchedLines ?? 0) > 0) {
         await notifyStockxAuthBroken({
-          account: "default",
+          account: primaryStockxAccount(),
           error: "Shopify auto-link sweep found no valid StockX token",
         }).catch(() => undefined);
       }
@@ -316,18 +344,30 @@ export async function POST(req: NextRequest) {
     }
 
     // Sequential: both accounts drive a headed Chromium on the same Xvfb display.
-    const refresh = await refreshStockxToken({ force: forceRefresh });
-    const galaxusRefresh = (await canRefreshStockxAccount("galaxus"))
-      ? await refreshStockxToken({ force: forceRefresh, account: "galaxus" })
-      : null;
-    if (!refresh.ok) {
+    // autoLinkOnly never opens a browser: the tokens are the ones step 1 (refreshOnly) left on disk, and the whole
+    // budget goes to the link sweeps.
+    const galaxusRefresh = autoLinkOnly && !forceRefresh
+      ? await reuseStockxTokenFromDisk("galaxus")
+      : (await canRefreshStockxAccount("galaxus"))
+        ? await refreshStockxToken({ force: forceRefresh, account: "galaxus" })
+        : null;
+    // Single-account mode (the default since 2026-12-10, see lib/stockxAccounts.ts): the retired
+    // "default" profile is neither reminted (8 min behind Turnstile every hour) nor alerted on, and
+    // the AWB passes run on the galaxus bearer.
+    const defaultAccountActive = isStockxAccountActive("default");
+    const refresh: StockxRefreshResult = defaultAccountActive
+      ? autoLinkOnly && !forceRefresh
+        ? await reuseStockxTokenFromDisk("default")
+        : await refreshStockxToken({ force: forceRefresh })
+      : galaxusRefresh ?? (await reuseStockxTokenFromDisk("galaxus"));
+    if (defaultAccountActive && !refresh.ok && !autoLinkOnly) {
       await notifyStockxAuthBroken({ account: "default", error: refresh.error }).catch(() => undefined);
     }
     const galaxusToken = galaxusRefresh?.token ?? (await readGalaxusStockxToken());
     const galaxusExpiresAt = galaxusToken ? stockxTokenExpiresAt(galaxusToken) : null;
     const galaxusExpiringSoon =
       !galaxusExpiresAt || galaxusExpiresAt.getTime() - Date.now() < GALAXUS_EXPIRY_WARN_MS;
-    if ((galaxusRefresh && !galaxusRefresh.ok) || (!galaxusRefresh && galaxusExpiringSoon)) {
+    if (!autoLinkOnly && ((galaxusRefresh && !galaxusRefresh.ok) || (!galaxusRefresh && galaxusExpiringSoon))) {
       await notifyStockxAuthBroken({
         account: "galaxus",
         error:

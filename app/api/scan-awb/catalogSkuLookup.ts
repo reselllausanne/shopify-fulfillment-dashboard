@@ -1,4 +1,6 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
+import { CATALOG_SEARCH_DOC_SQL } from "@/app/lib/catalogSearch";
 
 export type CatalogSkuHit = {
   gtin: string | null;
@@ -24,22 +26,16 @@ export async function resolveCatalogSkuHits(
   const compact = compactCatalogSkuQuery(q);
   if (compact.length < 2) return [];
 
-  const rows = await prisma.$queryRawUnsafe<
-    Array<{ gtin: string | null; providerKey: string | null; supplierSku: string }>
-  >(
-    `
+  const rows = await prisma.$queryRaw<CatalogSkuHit[]>`
     SELECT DISTINCT ON (COALESCE(NULLIF(BTRIM(gtin), ''), "providerKey"), "supplierSku")
       NULLIF(BTRIM(gtin), '') AS gtin,
       NULLIF(BTRIM("providerKey"), '') AS "providerKey",
       "supplierSku"
     FROM "SupplierVariant"
-    WHERE REPLACE("supplierSku", ' ', '') ILIKE '%' || $1 || '%'
+    WHERE ${buildCatalogSkuPredicate(q, compact)}
     ORDER BY COALESCE(NULLIF(BTRIM(gtin), ''), "providerKey"), "supplierSku"
-    LIMIT $2
-    `,
-    compact,
-    Math.max(1, Math.min(100, Math.floor(limit)))
-  );
+    LIMIT ${Math.max(1, Math.min(100, Math.floor(limit)))}
+  `;
 
   return rows
     .map((r) => ({
@@ -48,6 +44,20 @@ export async function resolveCatalogSkuHits(
       supplierSku: String(r.supplierSku ?? "").trim(),
     }))
     .filter((r) => r.supplierSku && (r.gtin || r.providerKey));
+}
+
+export function buildCatalogSkuPredicate(q: string, compact = compactCatalogSkuQuery(q)): Prisma.Sql {
+  const normalized = compact.toLowerCase().replace(/[^a-z0-9|]+/g, "");
+  if (!/[a-z0-9]{3}/.test(normalized)) {
+    // A shorter substring cannot use the trigram index. Keep exact short SKU
+    // lookup through the btree; pending-order text search still handles fragments.
+    const raw = q.trim();
+    const variants = [...new Set([raw, compact].flatMap((s) => [s, s.toUpperCase(), s.toLowerCase()]))];
+    return Prisma.sql`"supplierSku" IN (${Prisma.join(variants)})`;
+  }
+  const literal = compact.replace(/[\\%_]/g, "\\$&");
+  return Prisma.sql`${CATALOG_SEARCH_DOC_SQL} LIKE ${`%${normalized}%`}
+    AND REPLACE("supplierSku", ' ', '') ILIKE ${`%${literal}%`}`;
 }
 
 export function catalogSkuHitIndexes(hits: CatalogSkuHit[]): {

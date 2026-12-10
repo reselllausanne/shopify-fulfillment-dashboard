@@ -288,7 +288,20 @@ async function openSession(opts: {
  * Never rotate stickies on CF (GB killer).
  */
 async function ensureWarmSession(): Promise<LiveSession> {
-  // Never force MODE=always here — that burned ~10GB via challenges.cloudflare.com.
+  // MODE=always is an explicit operator choice (VPS direct IP renders blank/guest checkout):
+  // start on ONE sticky proxy. Other modes keep direct-first (~10GB was once burned on CF challenges).
+  if (stockxBrowserProxyMode() === "always") {
+    const sticky = nextStockxPlaywrightProxy();
+    if (sticky) {
+      const forced = await openSession({ proxy: sticky, stickyUsed: 1 });
+      const w = await warmBuyingOrders(forced.page);
+      if (w.cf) {
+        await forced.ctx.close().catch(() => undefined);
+        throw new Error("Cloudflare/Turnstile on the sticky proxy (mode=always) — abort batch, no rotate storm");
+      }
+      return forced;
+    }
+  }
   let session = await openSession({ proxy: null, stickyUsed: 0 });
   // Short probe on the doomed direct attempt, then fall straight to one sticky.
   let warm = await warmBuyingOrders(session.page, CF_DIRECT_PROBE_MS);

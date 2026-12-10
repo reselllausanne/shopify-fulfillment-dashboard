@@ -10,7 +10,7 @@ import { shopifyMatchMinCreatedAt } from "@/app/lib/shopifyMatchEligibility";
 import { galaxusScanDisplayRecipient } from "@/lib/swissPostRecipient";
 import { cleanGtin } from "@/shopify/restock/gtinNormalize";
 import { BUSSIGNY_LOCATION_NAME_MATCH } from "@/shopify/orders/physicalFulfillmentLocations";
-import { fetchShopifyLiveOrderStatuses, toOrderGid } from "@/lib/shopifyInStockLive";
+import { fetchShopifyLiveOrderStatuses, resolveInStockShopifyLine, toOrderGid } from "@/lib/shopifyInStockLive";
 
 export type InStockShipChannel = "galaxus_direct" | "galaxus_warehouse" | "shopify";
 
@@ -471,21 +471,11 @@ async function listShopifyShipFromStock(): Promise<InStockShipItem[]> {
 
   if (matches.length === 0) return [];
 
-  // Drop sales we already shipped. Once fulfilled from our flow a ShopifyFulfillmentRecord exists
-  // for the order (Swiss Post label created), so these pairs must leave the "to ship" rail — they
-  // were lingering because this path had no fulfillment check (Galaxus uses shipment coverage).
-  // Order-level record is only a fallback now (multi-product orders use live per-line qty below).
-  const fulfilledOrderIds = new Set<string>();
   const deadOrderIds = new Set<string>();
   const matchOrderIds = Array.from(
     new Set(matches.map((m) => text(m.shopifyOrderId)).filter((s): s is string => Boolean(s)))
   );
   if (matchOrderIds.length > 0) {
-    const records = await prisma.shopifyFulfillmentRecord.findMany({
-      where: { shopifyOrderId: { in: matchOrderIds } },
-      select: { shopifyOrderId: true },
-    });
-    for (const r of records) fulfilledOrderIds.add(String(r.shopifyOrderId));
     // Refunded / voided / cancelled sales must leave the rail too (nothing to ship).
     const dead = await prisma.shopifyOrder.findMany({
       where: {
@@ -522,26 +512,21 @@ async function listShopifyShipFromStock(): Promise<InStockShipItem[]> {
   const skus = Array.from(
     new Set(matches.map((m) => text(m.shopifySku)).filter((s): s is string => Boolean(s)))
   );
-  const skuMeta = await loadPhysicalMetaBySku(skus);
-
-  // Live Shopify truth: per-line unfulfilled qty (multi-product orders: one pair shipped,
-  // the other still open) + Express/Standard. Falls back to DB records if Shopify is down.
-  const liveByOrder = await fetchShopifyLiveOrderStatuses(matchOrderIds);
+  // An order-level label record can represent one shipped pair on a partial order.
+  // Only live order/line status can confirm that no units remain on a line.
+  const [skuMeta, liveByOrder] = await Promise.all([
+    loadPhysicalMetaBySku(skus),
+    fetchShopifyLiveOrderStatuses(matchOrderIds.filter((id) => !deadOrderIds.has(id) && !cancelledOrderIds.has(id))),
+  ]);
 
   const out: InStockShipItem[] = [];
   const seenOrders = new Set<string>();
 
   for (const m of matches) {
     const live = m.shopifyOrderId ? liveByOrder.get(toOrderGid(String(m.shopifyOrderId))) : null;
-    if (live) {
-      if (live.cancelled) continue;
-      const liveLine = m.shopifyLineItemId ? live.lines.get(String(m.shopifyLineItemId)) : null;
-      // Line gone from the order or fully fulfilled → nothing left to ship.
-      if (liveLine && liveLine.unfulfilledQuantity <= 0) continue;
-    }
+    const lineState = resolveInStockShopifyLine(live, m.shopifyLineItemId);
+    if (lineState.remaining === 0) continue;
     if (m.shopifyOrderId && deadOrderIds.has(String(m.shopifyOrderId))) continue;
-    // No live data: order-level fulfillment record is the best signal we have.
-    if (!live && m.shopifyOrderId && fulfilledOrderIds.has(String(m.shopifyOrderId))) continue;
     if (m.shopifyOrderId && cancelledOrderIds.has(String(m.shopifyOrderId))) continue;
     if (m.shopifyOrderName && cancelledOrderIds.has(`name:${m.shopifyOrderName}`)) continue;
     const dedupeKey = `${m.shopifyOrderId}|${m.shopifyLineItemId}`;
@@ -587,13 +572,13 @@ async function listShopifyShipFromStock(): Promise<InStockShipItem[]> {
       gtin: scanCode,
       productName: text(m.shopifyProductTitle) ?? "Item",
       size: text(m.shopifySizeEU),
-      remaining: 1,
+      remaining: lineState.remaining ?? 1,
       stockQty,
       locationName,
       customerName: customer || null,
       orderDate: (m.shopifyCreatedAt ?? new Date()).toISOString(),
       localMatch: true,
-      express: live?.lines.get(String(m.shopifyLineItemId ?? ""))?.express ?? null,
+      express: lineState.express,
     });
   }
   return out;
