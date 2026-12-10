@@ -26,7 +26,9 @@ MAIN_ENV_FOR_MARKET="$(cd "$(git rev-parse --git-common-dir)/.." && pwd)/.env"
 if [ "${WAREHOUSE_MARKET_DATABASE_URL:-}" = "none" ]; then
   unset WAREHOUSE_MARKET_DATABASE_URL
 elif [ -z "${WAREHOUSE_MARKET_DATABASE_URL:-}" ] && [ -r "$MAIN_ENV_FOR_MARKET" ]; then
-  mv_url="$(grep -E "^DATABASE_URL=" "$MAIN_ENV_FOR_MARKET" | tail -1 | cut -d= -f2- | sed -e "s/^[\"']//" -e "s/[\"']\$//" || true)"
+  # DIRECT_URL (session mode), never DATABASE_URL (transaction pooler): a read-only session opened through the
+  # transaction pooler is handed to the production app afterwards and its writes fail ("read-only transaction").
+  mv_url="$(grep -E "^DIRECT_URL=" "$MAIN_ENV_FOR_MARKET" | tail -1 | cut -d= -f2- | sed -e "s/^[\"']//" -e "s/[\"']\$//" || true)"
   if [ -n "$mv_url" ]; then export WAREHOUSE_MARKET_DATABASE_URL="$mv_url"; fi
 fi
 # Orders and StockX tracking (parcel numbers, delivered, cancelled) are written in the MAIN database by the VPS (hourly

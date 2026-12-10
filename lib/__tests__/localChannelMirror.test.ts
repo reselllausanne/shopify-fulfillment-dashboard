@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isLocalDatabaseUrl, MIRROR_TABLES, mirrorChannelsOnce } from "@/lib/localChannelMirror";
+import { isLocalDatabaseUrl, MIRROR_TABLES, mirrorChannelsOnce, transactionPoolerReason } from "@/lib/localChannelMirror";
 
 describe("local channel mirror guards", () => {
   it("only a localhost database counts as local", () => {
@@ -28,5 +28,18 @@ describe("local channel mirror guards", () => {
 
   it("copies channel tables only, never the warehouse or the order book", () => {
     for (const t of MIRROR_TABLES) expect(t).not.toMatch(/^(Warehouse|OrderBook|Sav)/);
+  });
+
+  it("never reads through a transaction pooler: its read-only session would be handed to the production app", async () => {
+    expect(transactionPoolerReason("postgresql://u:p@aws-1.pooler.supabase.com:6543/postgres?pgbouncer=true")).toMatch(/pgbouncer/);
+    expect(transactionPoolerReason("postgresql://u:p@aws-1.pooler.supabase.com:6543/postgres")).toMatch(/6543/);
+    expect(transactionPoolerReason("postgresql://u:p@aws-1.pooler.supabase.com:5432/postgres?sslmode=require")).toBeNull();
+    await expect(
+      mirrorChannelsOnce({
+        sourceUrl: "postgresql://u:p@aws-1.pooler.supabase.com:6543/postgres?pgbouncer=true",
+        targetUrl: "postgresql://warehouse:warehouse@127.0.0.1:54329/warehouse_live",
+        since: new Date(),
+      }),
+    ).rejects.toThrow(/transaction pooler/);
   });
 });

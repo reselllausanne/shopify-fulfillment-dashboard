@@ -1,4 +1,5 @@
 import { Pool } from "pg";
+import { transactionPoolerReason } from "@/lib/localChannelMirror";
 import type { MarketOffer } from "@/lib/warehouse/pricing";
 import type { LocalGtinHit } from "@/shopify/restock/scanRestockOrchestrator";
 
@@ -11,7 +12,14 @@ import type { LocalGtinHit } from "@/shopify/restock/scanRestockOrchestrator";
 let pool: Pool | null = null;
 
 /** The read-only session on the main database (one pool, refuses any write). */
+let refusedOnce = false;
 function marketPool(url: string): Pool {
+  const pooler = transactionPoolerReason(url);
+  if (pooler) {
+    if (!refusedOnce) console.warn(`[market-source] refuse to read through a transaction pooler (${pooler}); set WAREHOUSE_MARKET_DATABASE_URL to the direct/session URL`);
+    refusedOnce = true;
+    throw new Error(`market source: transaction pooler refused (${pooler})`);
+  }
   pool ??= new Pool({
     connectionString: url.replace(/\?.*$/, ""),
     ssl: /localhost|127\.0\.0\.1/.test(url) ? undefined : { rejectUnauthorized: false },

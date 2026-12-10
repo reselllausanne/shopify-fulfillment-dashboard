@@ -42,6 +42,23 @@ export function isLocalDatabaseUrl(url: string | undefined | null): boolean {
   return LOCAL_DB.test(String(url ?? ""));
 }
 
+/**
+ * A read-only session must never go through a TRANSACTION pooler (Supabase port 6543, `pgbouncer=true`): the pooler
+ * hands the server connection, still read-only, to the production app next, whose writes then fail with
+ * "cannot execute UPDATE in a read-only transaction" (seen 2026-12-10 on every worker). Session mode (port 5432,
+ * DIRECT_URL) keeps the session ours. Returns a reason when the URL is refused.
+ */
+export function transactionPoolerReason(url: string): string | null {
+  try {
+    const u = new URL(url);
+    if (u.searchParams.get("pgbouncer") === "true") return "pgbouncer=true (transaction pooler)";
+    if (u.port === "6543") return "port 6543 (transaction pooler)";
+    return null;
+  } catch {
+    return "not a URL";
+  }
+}
+
 export type MirrorTableReport = { read: number; written: number; skipped: number; note?: string };
 export type MirrorReport = { ms: number; tables: Record<string, MirrorTableReport> };
 
@@ -102,6 +119,8 @@ export async function mirrorChannelsOnce(opts: {
   if (opts.sourceUrl.replace(/\?.*$/, "") === opts.targetUrl.replace(/\?.*$/, "")) {
     throw new Error("channel mirror: source and target are the same database");
   }
+  const pooler = transactionPoolerReason(opts.sourceUrl);
+  if (pooler) throw new Error(`channel mirror: refuse to read through a transaction pooler (${pooler}); use the direct/session URL`);
   const started = Date.now();
   const src = poolFor(opts.sourceUrl, true);
   const dst = poolFor(opts.targetUrl, false);
