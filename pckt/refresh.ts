@@ -49,6 +49,7 @@ export async function refreshStxPricesViaPckt(
     console.warn("[pckt][refresh] partial", {
       requested: res.requested,
       updated: res.updated,
+      unchanged: res.unchanged,
       fullFetched: res.fullFetched,
       absent: res.absent.length,
       errors: res.errors.slice(0, 3),
@@ -56,7 +57,7 @@ export async function refreshStxPricesViaPckt(
   }
   return {
     failedProductIds: res.errors.map((e) => e.productId),
-    processedProducts: res.updated + res.fullFetched,
+    processedProducts: res.updated + res.unchanged + res.fullFetched,
     processedVariants: res.supplierVariantsTouched,
     created: 0,
     updated: res.supplierVariantsTouched,
