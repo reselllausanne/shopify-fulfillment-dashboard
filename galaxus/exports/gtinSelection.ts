@@ -7,6 +7,7 @@ import { shouldOmitWelPokemonFromGalaxusFeed } from "@/galaxus/exports/welFeedOm
 import { shouldOmitStxFromGalaxusFeed } from "@/galaxus/exports/stxFeedGate";
 import { hasGalaxusPrimaryImage } from "@/galaxus/exports/variantImagePresence";
 import { gtinCore } from "@/galaxus/exports/gtinElection";
+import { resolveManualLockStock } from "@/inventory/manualLockStock";
 
 export type VariantCandidate = {
   mapping: any;
@@ -254,7 +255,18 @@ function tryBuildVariantCandidate(
     });
   }
 
-  const stock = Number.parseInt(String(variant?.stock ?? 0), 10);
+  // Rank with the stock the feed will actually publish. A manual lock with manualStock=0
+  // (e.g. the 2026-11-02 NER delist, ~1 500 rows) used to win the GTIN on its raw supplier
+  // stock, then get zeroed at publish time — the in-stock StockX sibling was never re-elected
+  // and the GTIN went dark on Galaxus.
+  const rawStock = Number.parseInt(String(variant?.stock ?? 0), 10);
+  const lockedStock = resolveManualLockStock({
+    manualLock: variant?.manualLock,
+    manualStock: variant?.manualStock,
+    supplierVariantId: variant?.supplierVariantId ?? mapping?.supplierVariantId ?? null,
+    providerKey: variant?.providerKey ?? mapping?.providerKey ?? null,
+  });
+  const stock = lockedStock !== null ? lockedStock : rawStock;
   const updatedAt = new Date(variant?.updatedAt ?? mapping.updatedAt ?? Date.now());
 
   const providerKey = buildProviderKey(gtin, variant?.supplierVariantId);
