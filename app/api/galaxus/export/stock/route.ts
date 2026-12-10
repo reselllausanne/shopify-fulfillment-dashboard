@@ -2,7 +2,12 @@ import { NextResponse } from "next/server";
 import { resolveManualLockStock } from "@/inventory/manualLockStock";
 import { prisma } from "@/app/lib/prisma";
 import { toCsv } from "@/galaxus/exports/csv";
-import { accumulateBestCandidates, filterExportCandidates } from "@/galaxus/exports/gtinSelection";
+import {
+  accumulateBestCandidates,
+  createOrderIndependentGtinElection,
+  filterExportCandidates,
+} from "@/galaxus/exports/gtinSelection";
+import { isFeedHeapScanEnabled, scanFeedMappingsInHeapOrder } from "@/galaxus/exports/feedHeapScan";
 import {
   applyListingAliasToCandidates,
   loadGalaxusListingIdentities,
@@ -173,7 +178,7 @@ export async function GET(request: Request) {
   const skippedProviderKeys: string[] = [];
   const trmExclusionStats = createTrmFeedExclusionStats();
   const assortmentStats = { ...createGalaxusAssortmentStats(), alternative: 0 };
-  const bestByGtin = new Map<string, any>();
+  let bestByGtin = new Map<string, any>();
   // Same-product candidates that lost the election (multi-supplier GTINs only, ~140k at full scale).
   const gtinLosers = new Map<
     string,
@@ -189,6 +194,53 @@ export async function GET(request: Request) {
     : [];
   const galaxusPartnerKeysLower = partnerKeysLowerSet(partners);
 
+  const kickdbVariantSelect = {
+    product: {
+      select: { name: true, brand: true, retailPrice: true },
+    },
+  };
+  const electionOptions: Parameters<typeof accumulateBestCandidates>[2] = {
+    keyBy: "gtin",
+    normalizeGtinKey: true,
+    requireProductName: false,
+    // Must match master/catalog-ready: otherwise a cheaper no-image rival
+    // (often NER) wins the GTIN, then isGalaxusCatalogReady drops it → GTIN empty.
+    requireImage: true,
+    preferInStock: true,
+    galaxusPartnerKeysLower,
+    onExclude: (payload) => {
+      if (payload.supplierKey === "trm") {
+        recordTrmFeedExclusion(trmExclusionStats, payload.reason);
+      }
+    },
+    onLoser: (loser) => {
+      const key = String(loser.providerKey ?? "").trim();
+      const core = gtinCore(loser.gtin);
+      if (!key || !core) return;
+      gtinLosers.set(key, {
+        core,
+        supplierVariantId: loser.variant?.supplierVariantId ?? null,
+        manualNote: loser.variant?.manualNote ?? null,
+      });
+    },
+  };
+
+  if (all && !supplier && providerKeys.length === 0 && isFeedHeapScanEnabled()) {
+    // Full catalog: read SupplierVariant once in physical order (see feedHeapScan.ts) instead
+    // of ~530 random-IO pages; the election restores the id-desc winners and row order.
+    const election = createOrderIndependentGtinElection(electionOptions);
+    const scan = await scanFeedMappingsInHeapOrder({
+      mappingsWhere: mappingsWhere as Record<string, unknown>,
+      kickdbVariantSelect,
+      logTag: "[GALAXUS][EXPORT][STOCK]",
+      onPage: async (mappings) => {
+        await attachHasImageSignalToMappings(mappings);
+        election.add(mappings);
+      },
+    });
+    bestByGtin = election.finish();
+    console.info("[GALAXUS][EXPORT][STOCK] heap scan done", { ...scan, gtins: bestByGtin.size });
+  } else {
   do {
     const whereClause: Record<string, unknown> = all
       ? {
@@ -210,13 +262,7 @@ export async function GET(request: Request) {
         supplierVariant: {
           select: FEED_VARIANT_SELECT_GATE_NO_IMAGES,
         },
-        kickdbVariant: {
-          select: {
-            product: {
-              select: { name: true, brand: true, retailPrice: true },
-            },
-          },
-        },
+        kickdbVariant: { select: kickdbVariantSelect },
       },
       orderBy: [{ id: "desc" }],
       take: pageSize,
@@ -228,33 +274,10 @@ export async function GET(request: Request) {
       const last: any = mappings[mappings.length - 1];
       cursorId = last.id ?? null;
     }
-    accumulateBestCandidates(mappings, bestByGtin, {
-      keyBy: "gtin",
-      normalizeGtinKey: true,
-      requireProductName: false,
-      // Must match master/catalog-ready: otherwise a cheaper no-image rival
-      // (often NER) wins the GTIN, then isGalaxusCatalogReady drops it → GTIN empty.
-      requireImage: true,
-      preferInStock: true,
-      galaxusPartnerKeysLower,
-      onExclude: (payload) => {
-        if (payload.supplierKey === "trm") {
-          recordTrmFeedExclusion(trmExclusionStats, payload.reason);
-        }
-      },
-      onLoser: (loser) => {
-        const key = String(loser.providerKey ?? "").trim();
-        const core = gtinCore(loser.gtin);
-        if (!key || !core) return;
-        gtinLosers.set(key, {
-          core,
-          supplierVariantId: loser.variant?.supplierVariantId ?? null,
-          manualNote: loser.variant?.manualNote ?? null,
-        });
-      },
-    });
+    accumulateBestCandidates(mappings, bestByGtin, electionOptions);
     currentOffset += pageSize;
   } while (all && lastBatch === pageSize);
+  }
 
   mark("paginate", tStart);
   const tAlias = Date.now();

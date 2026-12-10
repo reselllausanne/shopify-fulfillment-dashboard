@@ -18,6 +18,7 @@
  *                         Semi-automated, hand-curated after running the detector.
  */
 
+import { feedGateKeysCacheMs, memoizeAsyncWithTtl } from "@/galaxus/exports/ttlMemo";
 import { prisma } from "@/app/lib/prisma";
 import { parseSupplierKeyFromVariantId } from "@/galaxus/exports/supplierKey";
 import {
@@ -114,6 +115,24 @@ export function shouldOmitStxFromGalaxusFeed(input: {
  * Runs one seq scan of SupplierVariant (ILIKE cannot use a btree; deliberately NOT indexed: a partial index on STX would cover ~1M frequently repriced rows and kill HOT updates on `price`). Filters in Postgres.
  */
 export async function loadStxFeedGateProviderKeys(): Promise<Set<string>> {
+  // Callers add to / iterate the set: hand out a copy, keep the memoized one intact.
+  return new Set(await stxFeedGateKeysMemo.get());
+}
+
+/** Test helper. */
+export function __resetStxFeedGateKeysCache() {
+  stxFeedGateKeysMemo.reset();
+}
+
+/**
+ * One full seq scan of SupplierVariant (~3 GB, ~11 s) per call: STX is half the table, so a
+ * providerKey range/prefix index cannot help (checked with EXPLAIN) and `price` stays unindexed
+ * on purpose. Every feed upload asked for it again; the set is now reused for a few minutes
+ * inside the worker (GALAXUS_FEED_GATE_KEYS_CACHE_MS, default 10 min, 0 = off).
+ */
+const stxFeedGateKeysMemo = memoizeAsyncWithTtl(queryStxFeedGateProviderKeys, feedGateKeysCacheMs);
+
+async function queryStxFeedGateProviderKeys(): Promise<Set<string>> {
   const exemptNonFocusSql =
     STX_FEED_GATE_EXEMPT_KEYS.size > 0
       ? ` AND UPPER("providerKey") NOT IN (${Array.from(STX_FEED_GATE_EXEMPT_KEYS)
