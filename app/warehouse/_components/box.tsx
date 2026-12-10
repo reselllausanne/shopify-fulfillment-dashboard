@@ -122,7 +122,7 @@ const SOURCE_LABEL: Record<string, string> = { KICKDB: "Catalogue", SUPPLIER_VAR
 
 const LIVE_LOOKUP_NOTE: Record<LiveLookupOutcome, string | null> = {
   OFF: null,
-  MISS: "KickDB, Barcodes.gg et Google ont été interrogés : aucune fiche ne porte ce code. Cherchez le modèle ci-dessous.",
+  MISS: "Le catalogue StockX (pckt), Barcodes.gg et Google ont été interrogés : aucune fiche ne porte ce code. Cherchez le modèle ci-dessous.",
   ERROR: "La recherche en ligne n'a pas pu aboutir (clé ou réseau indisponible). Cherchez le modèle ci-dessous ; le code sera retenu à la confirmation.",
 };
 
