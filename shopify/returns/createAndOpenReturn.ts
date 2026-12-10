@@ -261,6 +261,7 @@ mutation ReturnRequestCreate($input: ReturnRequestInput!) {
       id
       name
       status
+      createdAt
       order {
         id
         name
@@ -1070,7 +1071,7 @@ export async function createAndOpenReturnFromFormData(
 
   const requestResult = await shopifyGraphQL<{
     returnRequest: {
-      return?: { id: string; name: string; status: string; order?: { id: string; name: string } | null } | null;
+      return?: { id: string; name: string; status: string; createdAt?: string | null; order?: { id: string; name: string } | null } | null;
       userErrors: ShopifyReturnUserError[];
     };
   }>(RETURN_REQUEST_MUTATION, {
@@ -1276,7 +1277,8 @@ export async function createAndOpenReturnFromFormData(
       email: customerEmail || null,
       customerId,
     },
-    return: approvedReturn,
+    // Request date from the returnRequest payload (the approve payload has none): the 14-day window counts to it.
+    return: { ...approvedReturn, createdAt: requestedReturn.createdAt ?? null },
     reverseFulfillmentOrderId,
     reverseDelivery: reverseDelivery
       ? {

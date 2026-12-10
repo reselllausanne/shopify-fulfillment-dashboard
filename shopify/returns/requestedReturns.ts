@@ -1051,6 +1051,9 @@ export async function acceptRequestedShopifyReturn(
     order?.customer?.defaultEmailAddress?.emailAddress || order?.email || null;
   const returnReasonCode = firstLine.returnReason ?? "OTHER";
   const returnReasonLabel = firstLine.returnReasonLabel ?? "Other";
+  // The approve payload has no createdAt: keep the request date read above, so the 14-day window
+  // counts to the customer's request in Shopify, not to the day we accepted it.
+  const storedReturn = { ...approvedReturn, createdAt: requestedReturn.createdAt ?? null };
 
   await prisma.marketplaceReturn.upsert({
     where: {
@@ -1092,7 +1095,7 @@ export async function acceptRequestedShopifyReturn(
           email: customerEmail,
           customerId,
         },
-        return: approvedReturn,
+        return: storedReturn,
         reverseFulfillmentOrderId,
         reverseDelivery: {
           id: reverseDelivery.id,
@@ -1160,7 +1163,7 @@ export async function acceptRequestedShopifyReturn(
           email: customerEmail,
           customerId,
         },
-        return: approvedReturn,
+        return: storedReturn,
         reverseFulfillmentOrderId,
         reverseDelivery: {
           id: reverseDelivery.id,

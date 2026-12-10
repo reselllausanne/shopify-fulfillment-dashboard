@@ -112,6 +112,7 @@ function setupHappyPathGraphqlMocks(opts: { restockingFee?: unknown } = {}) {
               id: "gid://shopify/Return/12",
               name: "#1234-R1",
               status: "REQUESTED",
+              createdAt: "2026-12-01T08:00:00Z",
               order: { id: "gid://shopify/Order/1", name: "#1234" },
             },
             userErrors: [],
@@ -347,6 +348,27 @@ describe("createAndOpenReturnFromFormData", () => {
     expect(upsertPayload.create.miraklStatus).toBe("OPEN");
     expect(upsertPayload.create.returnLabelNumber).toBe("99.6000.1234.5678.90");
     expect(upsertPayload.create.processStep).toBe("pending");
+  });
+
+  it("stores the Shopify request date with the return (the approve payload has none)", async () => {
+    setupHappyPathGraphqlMocks();
+    prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+
+    await createAndOpenReturnFromFormData(
+      { orderNumber: "#1234", reason: "WRONG_SIZE", details: "Too small" },
+      { publicBaseUrl: "https://solution.resell-lausanne.ch" }
+    );
+
+    const requestCall = mockShopifyGraphQL.mock.calls.find(([q]) => String(q).includes("mutation ReturnRequestCreate"));
+    expect(String(requestCall?.[0])).toMatch(/\bcreatedAt\b/);
+    const upsertPayload = prismaMock.marketplaceReturn.upsert.mock.calls[0][0];
+    for (const fields of [upsertPayload.create, upsertPayload.update]) {
+      expect(fields.rawJson.return).toMatchObject({
+        id: "gid://shopify/Return/12",
+        status: "OPEN",
+        createdAt: "2026-12-01T08:00:00Z",
+      });
+    }
   });
 
   it("creates return for selected subset item quantity only", async () => {
