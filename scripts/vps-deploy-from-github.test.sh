@@ -162,6 +162,14 @@ else
   bad "missing sha rejected: $msg2"
 fi
 
+# --- --migrate is honoured when the SHA is already live (skip-rebuild path) ---
+if awk '/try skip-rebuild if web healthy/,/DEPLOY_OK skipped_rebuild/' "$ROOT/scripts/vps-deploy-from-github.sh" \
+  | grep -q 'migrate_already_live'; then
+  pass "migrate: runs before skipped_rebuild exit"
+else
+  bad "migrate: runs before skipped_rebuild exit"
+fi
+
 # --- migrate-before-up order (static; match deploy main path, not helper up -d) ---
 mig_block="$(awk '/if \[ "\$RUN_MIGRATE" = "1" \]/,/^  else$/' "$ROOT/scripts/vps-deploy-from-github.sh" | head -20)"
 if echo "$mig_block" | grep -q 'prisma migrate deploy' \
