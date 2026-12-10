@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { GorgiasTicket } from "@/lib/sav/gorgias";
-import { GorgiasNotConfigured, GorgiasTicketRow } from "./GorgiasParts";
+import { GorgiasDeskColumns, GorgiasNotConfigured, GorgiasTicketRow } from "./GorgiasParts";
 
 describe("the « Gorgias pas branché » panel", () => {
   it("lists exactly the variables to add on the server, and where the key is in Gorgias", () => {
@@ -48,5 +48,23 @@ describe("a ticket in a list", () => {
     expect(html).toContain('href="/sav/gorgias?ticket=4242"');
     expect(html).toContain('href="https://acme.gorgias.com/app/ticket/4242"');
     expect(html).toContain('href="/sav/commande?q=client%40example.com"');
+  });
+});
+
+describe("the list and the open ticket", () => {
+  const list = <section>LISTE</section>;
+
+  it("side by side from lg with the list on the left; on a phone the ticket just opened comes above the list", () => {
+    const html = renderToStaticMarkup(<GorgiasDeskColumns list={list} ticket={<section>TICKET</section>} ticketFirst />);
+    expect(html).toContain("lg:grid-cols-");
+    expect(html.indexOf("LISTE")).toBeLessThan(html.indexOf("TICKET"));
+    // Brought into view below the sticky menu bar, not under it.
+    expect(html).toMatch(/<div class="scroll-mt-16 self-start order-first lg:order-none"><section>TICKET/);
+  });
+
+  it("leaves it below the list after a search, and the hint when nothing is open", () => {
+    const html = renderToStaticMarkup(<GorgiasDeskColumns list={list} ticket={<p>Choisir un ticket</p>} ticketFirst={false} />);
+    expect(html).toContain('<div class="scroll-mt-16 self-start"><p>Choisir un ticket');
+    expect(html).not.toContain("order-first");
   });
 });

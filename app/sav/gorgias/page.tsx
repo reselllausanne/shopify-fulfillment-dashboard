@@ -2,8 +2,9 @@
 
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import type { GorgiasTicket } from "@/lib/sav/gorgias";
-import { GorgiasNotConfigured, GorgiasTicketRow, type GorgiasStatus } from "../_components/GorgiasParts";
+import { DESK_SIDE_BY_SIDE, GorgiasDeskColumns, GorgiasNotConfigured, GorgiasTicketRow, type GorgiasStatus } from "../_components/GorgiasParts";
 import { GorgiasTicketView } from "../_components/GorgiasTicketView";
 import { Banner, Btn, btnCls, cardCls, fieldCls, savApi } from "../_components/ui";
 
@@ -35,6 +36,9 @@ function GorgiasDesk() {
     const n = Number(params.get("ticket"));
     return Number.isInteger(n) && n > 0 ? n : null;
   });
+  /** On a phone, above the list: the ticket just opened (from a task's link or the list); a search puts the list back on top. */
+  const [ticketFirst, setTicketFirst] = useState(selected !== null);
+  const ticketRef = useRef<HTMLDivElement>(null);
   const lastCall = useRef(0);
 
   const loadStatus = useCallback(async (check = false) => {
@@ -94,10 +98,16 @@ function GorgiasDesk() {
   }, [status?.configured, shown, search]);
 
   const open = (id: number) => {
-    setSelected(id);
+    // In its place first (above the list on a phone), then brought into view: the tap was lower down, in the list.
+    flushSync(() => {
+      setSelected(id);
+      setTicketFirst(true);
+    });
     router.replace(pageUrl(shown, id), { scroll: false });
+    if (!window.matchMedia(DESK_SIDE_BY_SIDE).matches) ticketRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
   const find = (query: string) => {
+    setTicketFirst(false);
     router.replace(pageUrl(query, selected), { scroll: false });
     void search(query);
   };
@@ -180,29 +190,33 @@ function GorgiasDesk() {
           {listError ? <Banner tone="red">{listError}</Banner> : null}
           {list?.note ? <Banner tone="amber">{list.note}</Banner> : null}
 
-          <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-            <section className={`${cardCls} space-y-3 self-start`}>
-              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                {title} <span className="text-slate-500 dark:text-slate-400">({list?.items.length ?? 0})</span>
-              </h2>
-              {list === null && busy ? <p className="text-sm text-slate-500">Chargement…</p> : null}
-              {list && list.items.length === 0 && !list.note ? (
-                <p className="text-sm text-slate-600 dark:text-slate-300">{shown ? "Aucun ticket pour ce client." : "Aucun ticket ouvert."}</p>
-              ) : null}
-              <ul className="space-y-2">
-                {list?.items.map((t) => (
-                  <GorgiasTicketRow key={t.id} t={t} active={selected === t.id} onOpen={() => open(t.id)} />
-                ))}
-              </ul>
-            </section>
-            <div className="self-start">
-              {selected ? (
+          <GorgiasDeskColumns
+            ticketFirst={ticketFirst && selected !== null}
+            ticketRef={ticketRef}
+            list={
+              <section className={`${cardCls} space-y-3 self-start`}>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  {title} <span className="text-slate-500 dark:text-slate-400">({list?.items.length ?? 0})</span>
+                </h2>
+                {list === null && busy ? <p className="text-sm text-slate-500">Chargement…</p> : null}
+                {list && list.items.length === 0 && !list.note ? (
+                  <p className="text-sm text-slate-600 dark:text-slate-300">{shown ? "Aucun ticket pour ce client." : "Aucun ticket ouvert."}</p>
+                ) : null}
+                <ul className="space-y-2">
+                  {list?.items.map((t) => (
+                    <GorgiasTicketRow key={t.id} t={t} active={selected === t.id} onOpen={() => open(t.id)} />
+                  ))}
+                </ul>
+              </section>
+            }
+            ticket={
+              selected ? (
                 <GorgiasTicketView key={selected} ticketId={selected} onChanged={() => void search(shown)} />
               ) : (
                 <div className={`${cardCls} text-sm text-slate-600 dark:text-slate-300`}>Choisir un ticket dans la liste : les messages, les commandes du client et les boutons pour répondre s&apos;affichent ici.</div>
-              )}
-            </div>
-          </div>
+              )
+            }
+          />
         </>
       ) : null}
     </div>

@@ -27,8 +27,12 @@ const NAMED_ENTITIES = new Map([
   ["apos", "'"],
   ["amp", "&"],
 ]);
-/** Elements a reader never sees: dropped with what they hold. */
-const HIDDEN = new Set(["script", "style", "head", "title"]);
+/**
+ * Elements a reader never sees: dropped with what they hold. HTML requires each one's closing tag. Not the head: its
+ * closing tag is optional, and what it holds out of sight (title, style, script) is already here, the rest being
+ * tags (meta, link). So a "</head>" left out, cut away or met further down in a quoted message never hides the text.
+ */
+const HIDDEN = new Set(["script", "style", "title"]);
 /** Closing one of these ends a line. */
 const LINE_END = new Set(["p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"]);
 
@@ -123,8 +127,9 @@ function lineWriter() {
  * One pass from left to right, never back, so any HTML costs time in proportion to its length (no regular
  * expression that can backtrack: a message full of unclosed "<" used to block the server for seconds). Past
  * `maxChars` the HTML is cut and the text ends with CUT_NOTE. Tags are dropped; `<br>` and the end of a paragraph,
- * a block, a list item, a table row or a heading end a line; comments, scripts, styles, the head and the title are
- * dropped with what they hold; the common entities and the numeric ones are decoded once ("&amp;lt;" stays "&lt;").
+ * a block, a list item, a table row or a heading end a line; comments, scripts, styles and the title are dropped
+ * with what they hold, which empties the head without waiting for its optional "</head>"; the common entities and
+ * the numeric ones are decoded once ("&amp;lt;" stays "&lt;").
  */
 export function htmlToText(html: string | null | undefined, maxChars: number = HTML_MAX_CHARS): string {
   const whole = String(html ?? "");

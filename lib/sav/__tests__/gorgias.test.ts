@@ -314,6 +314,18 @@ describe("reads", () => {
     expect(res.data.reply).toMatchObject({ ok: true, from: "hello@shop.example", to: "client@example.com" });
   });
 
+  it("shows the words and the order of a long HTML-only e-mail whose head is never closed", async () => {
+    const html = `<html><head><meta charset="utf-8"><style>p{margin:0}</style><body><p>Bonjour, ma commande #8101 n'est pas arrivée.</p>${"<p>Message cité.</p>".repeat(4_000)}</body></html>`;
+    const htmlOnly = { ...customerEmail, body_text: null, stripped_text: null, body_html: html };
+    const fetch = vi.fn(async () => jsonResponse(200, { ...ticketJson, messages: [htmlOnly] }));
+    const res = await getTicketDetail("4242", { env: ENV, fetch: asFetch(fetch) });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.data.messages[0]?.text.startsWith("Bonjour, ma commande #8101 n'est pas arrivée.\nMessage cité.")).toBe(true);
+    expect(res.data.messages[0]?.text.endsWith(CUT_NOTE)).toBe(true);
+    expect(res.data.orderNames).toEqual(["#8101"]);
+  });
+
   it("reads the newest messages from the messages list when the ticket does not carry them", async () => {
     const fetch = vi.fn(async (url: string) => (url.includes("/messages?") ? jsonResponse(200, { data: [customerEmail] }) : jsonResponse(200, ticketJson)));
     const res = await getTicketDetail(4242, { env: ENV, fetch: asFetch(fetch) });

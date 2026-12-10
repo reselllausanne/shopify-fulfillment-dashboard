@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import type { ReactNode, Ref } from "react";
 import type { GorgiasTicket } from "@/lib/sav/gorgias";
 import { GORGIAS_VARS, SAV_ACTIONS_VAR, type GorgiasEnvStatus } from "@/lib/sav/gorgiasEnv";
 import { channelWord } from "@/lib/sav/gorgiasText";
@@ -49,6 +50,26 @@ export function GorgiasNotConfigured({ missing, invalid }: Pick<GorgiasEnvStatus
         </p>
       </div>
     </Banner>
+  );
+}
+
+/** From this width (Tailwind's `lg`) the list and the ticket stand side by side; below it, on a phone, one column. */
+export const DESK_SIDE_BY_SIDE = "(min-width: 1024px)";
+
+/**
+ * The tickets and the open ticket: side by side on a wide screen, the list on the left. In one column the ticket
+ * comes first when `ticketFirst`: opened from a task's « Ticket Gorgias » or from the list, it is what the page is
+ * for, not something to look for below twenty tickets. `ticketRef` marks its place, for the page to bring it into
+ * view, below the sticky menu bar (h-14) rather than under it.
+ */
+export function GorgiasDeskColumns({ list, ticket, ticketFirst, ticketRef }: { list: ReactNode; ticket: ReactNode; ticketFirst: boolean; ticketRef?: Ref<HTMLDivElement> }) {
+  return (
+    <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+      {list}
+      <div ref={ticketRef} className={`scroll-mt-16 self-start${ticketFirst ? " order-first lg:order-none" : ""}`}>
+        {ticket}
+      </div>
+    </div>
   );
 }
 

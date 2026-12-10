@@ -58,6 +58,24 @@ describe("an e-mail body as text", () => {
     expect(htmlToText(`Avant<!--${"c".repeat(60_000)}-->Après`)).toBe(`Avant\n\n${CUT_NOTE}`);
   });
 
+  it("keeps the customer's words and order number when the head is never closed (« </head> » is optional in HTML), cut or not", () => {
+    const head = '<html><head><meta charset="utf-8"><title>Re: colis</title><style>p{margin:0}</style>';
+    const words = "<body><p>Bonjour, ma commande #8101 n'est pas arrivée.</p>";
+    // An HTML-only e-mail of 70 000 characters: the cut goes through the quoted thread, far from any "</head>".
+    const long = `${head}${words}<blockquote>${"<p>Le message précédent, cité en entier.</p>".repeat(1_600)}</blockquote></body></html>`;
+    expect(long.length).toBeGreaterThan(HTML_MAX_CHARS);
+    const started = performance.now();
+    const text = htmlToText(long);
+    expect(performance.now() - started).toBeLessThan(50);
+    expect(text.startsWith("Bonjour, ma commande #8101 n'est pas arrivée.\nLe message précédent, cité en entier.\n")).toBe(true);
+    expect(text.endsWith(`\n\n${CUT_NOTE}`)).toBe(true);
+    expect(text).not.toMatch(/Re: colis|margin/);
+    expect(orderNamesInText(text)).toEqual(["#8101"]);
+    // Not cut: the "</head>" of an older message quoted below takes nothing above it away.
+    const quotedHead = '<blockquote><html><head><style>p{}</style></head><body><p>Ancien message</p></body></html></blockquote>';
+    expect(htmlToText(`${head}${words}${quotedHead}</body></html>`)).toBe("Bonjour, ma commande #8101 n'est pas arrivée.\nAncien message");
+  });
+
   it("keeps a text to its length, the note about the cut included, never half an emoji", () => {
     expect(clipText("court", 6_000)).toBe("court");
     const clipped = clipText("a".repeat(10_000), 6_000);
