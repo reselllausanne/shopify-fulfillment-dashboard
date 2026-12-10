@@ -39,6 +39,8 @@ export type OpenOrder = SaleRow & {
   /** Galaxus latest delivery date. */
   deadline: string | null;
   note: string;
+  /** Galaxus line, for the « Acheté à Aubonne » button. Null on Shopify. */
+  lineId: string | null;
 };
 
 type ProductInfo = { styleColor: string | null; brand: string | null; name: string | null; imageUrl: string | null; sizeEu: string | null; retailPrice: number | null };
@@ -57,9 +59,9 @@ function iso(v: unknown): string {
   return Number.isNaN(d.getTime()) ? new Date(0).toISOString() : d.toISOString();
 }
 
-function cached<T>(ttlMs: number, load: () => Promise<T>): () => Promise<T> {
+function cached<T>(ttlMs: number, load: () => Promise<T>): (() => Promise<T>) & { clear: () => void } {
   let hit: { at: number; value: Promise<T> } | null = null;
-  return () => {
+  const get = () => {
     if (hit && Date.now() - hit.at < ttlMs) return hit.value;
     const value = load();
     hit = { at: Date.now(), value };
@@ -68,6 +70,11 @@ function cached<T>(ttlMs: number, load: () => Promise<T>): () => Promise<T> {
     });
     return value;
   };
+  return Object.assign(get, {
+    clear: () => {
+      hit = null;
+    },
+  });
 }
 
 /** KickDB product per GTIN (stripped), looked up through every spelling so the gtin index is used. */
@@ -228,7 +235,7 @@ export const loadOpenOrders = cached(SHORT_TTL_MS, async (): Promise<OpenOrder[]
       `SELECT o."galaxusOrderId" AS ref, o."orderDate" AS at, ltrim(l.gtin, '0') AS gtin, l.quantity AS qty,
               l."productName" AS name, l.size AS size,
               CASE WHEN l.quantity > 0 THEN l."lineNetAmount" / l.quantity END AS price,
-              l."arrivalDateEnd" AS deadline
+              l."arrivalDateEnd" AS deadline, l.id AS "lineId"
        FROM "GalaxusOrder" o JOIN "GalaxusOrderLine" l ON l."orderId" = o.id
        WHERE o."orderDate" > now() - make_interval(days => $1::int)
          AND o."cancelledAt" IS NULL AND o."archivedAt" IS NULL
@@ -269,6 +276,7 @@ export const loadOpenOrders = cached(SHORT_TTL_MS, async (): Promise<OpenOrder[]
       netChf: galaxusNet(price),
       deadline: r.deadline ? iso(r.deadline) : null,
       note: "Aucun achat StockX ni externe, rien expédié",
+      lineId: String(r.lineId),
     });
   }
   for (const r of shopify) {
@@ -284,6 +292,7 @@ export const loadOpenOrders = cached(SHORT_TTL_MS, async (): Promise<OpenOrder[]
       netChf: null,
       deadline: null,
       note: "Aucun achat lié trouvé : à vérifier dans Shopify",
+      lineId: null,
     });
   }
   return out;
@@ -621,4 +630,10 @@ export async function aubonneShelfForGtin(gtin: string): Promise<{ level: string
   if (!key) return null;
   const row = (await loadStoreInStock()).find((r) => r.gtin === key);
   return row ? { level: row.level, sizeEu: row.sizeEu, name: row.name, lastCheckedAt: row.lastCheckedAt } : null;
+}
+
+/** A pair was just bought: the next read must not show it as waiting. */
+export function forgetAubonneOpenOrders(): void {
+  loadOpenOrders.clear();
+  loadAubonneOpportunities.clear();
 }

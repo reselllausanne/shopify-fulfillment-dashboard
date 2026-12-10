@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { AubonneOpportunities } from "@/lib/aubonne/opportunity";
 import type { DemandTier } from "@/lib/aubonne/verdict";
+import { BoughtAtAubonne } from "./_components/BoughtAtAubonne";
 
 type Size = { gtin: string; sizeEu: string | null; level: string; nikeModifiedAt: string | null };
 type Card = {
@@ -188,7 +189,8 @@ function NowTab({ data }: { data: Opp }) {
                 <td className="px-2 py-2">{money(o.priceChf)}</td>
                 <td className="px-2 py-2">{money(o.stockxCostChf)}</td>
                 <td className="px-2 py-2">{day(o.deadline)}</td>
-                <td className="px-2 py-2">
+                <td className="space-y-1 px-2 py-2">
+                  {o.lineId ? <BoughtAtAubonne lineId={o.lineId} /> : null}
                   <a className="text-sky-400 underline" href={`/aubonne/scanner?code=${o.gtin}`}>
                     prix max
                   </a>
