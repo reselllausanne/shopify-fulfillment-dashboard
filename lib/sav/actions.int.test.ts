@@ -104,6 +104,9 @@ describe.skipIf(!URL)("SAV actions (journal and shop calls)", () => {
       notify: async (m) => void notes.push(`${m.title} | ${m.message}`),
       enabled: () => opts.enabled !== false,
       now: () => new Date(),
+      refundReturn: async () => {
+        throw new Error("no return refund in these tests");
+      },
     });
     return { actions, calls, notes };
   }

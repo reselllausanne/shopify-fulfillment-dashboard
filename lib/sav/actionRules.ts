@@ -1,3 +1,5 @@
+import { isVoluntaryReturnReason, type ReturnRefundQuote } from "./returnFees";
+import type { SavReturnFile } from "./returnFiles";
 import type { Decision, SavOrder } from "./rules";
 
 /**
@@ -6,8 +8,12 @@ import type { Decision, SavOrder } from "./rules";
  * into yes or no for one person, one action, one amount.
  */
 
-export type SavActionKind = "CANCEL" | "GESTURE" | "REFUND_SHIPPING" | "ADDRESS_CHANGE";
-export const SAV_ACTION_KINDS: readonly SavActionKind[] = ["CANCEL", "GESTURE", "REFUND_SHIPPING", "ADDRESS_CHANGE"];
+export type SavActionKind = "CANCEL" | "GESTURE" | "REFUND_SHIPPING" | "ADDRESS_CHANGE" | "RETURN_REFUND";
+export const SAV_ACTION_KINDS: readonly SavActionKind[] = ["CANCEL", "GESTURE", "REFUND_SHIPPING", "ADDRESS_CHANGE", "RETURN_REFUND"];
+
+/** How a returned article is paid back: to the card / original payment (−5 %), or as store credit (+5 %). */
+export type ReturnRefundMethod = "CARD" | "STORE_CREDIT";
+export const RETURN_REFUND_METHODS: readonly ReturnRefundMethod[] = ["CARD", "STORE_CREDIT"];
 
 export type ActorRole = "admin" | "sav" | "logistics";
 
@@ -61,6 +67,62 @@ export function authorizeAction(input: {
     };
   }
   return { ok: true, requestId: agreement?.id ?? null };
+}
+
+const CONDITION_WORDS: Record<string, string> = { worn: "portée", damaged: "abîmée", wrong_item: "pas la paire vendue" };
+
+/**
+ * Refunding a return file from the order file, by the rule of 2026-12-09. Only once the parcel is received and
+ * checked, only for a voluntary return (a defect or a wrong article is decided with Théo, without fee), and within
+ * the 14 days unless Théo agreed: his agreement on « Retour » or on this refund, for one of its lines, counts.
+ * A pair found worn or damaged at the check needs his agreement on this refund itself.
+ */
+export function authorizeReturnRefund(input: {
+  role: ActorRole;
+  file: Pick<SavReturnFile, "localStatus" | "reasonCode" | "reasonLabel" | "lineIds" | "inspection">;
+  quote: Pick<ReturnRefundQuote, "withinWindow" | "days" | "windowDays" | "gross">;
+  agreements: Agreement[];
+}): Authorization {
+  const { role, file, quote } = input;
+  if (role !== "admin" && role !== "sav") return { ok: false, reason: "Cette action est réservée au SAV et à Théo." };
+  switch (file.localStatus) {
+    case "inspected":
+      break;
+    case "completed":
+      return { ok: false, reason: "Ce retour est déjà remboursé." };
+    case "rejected":
+      return { ok: false, reason: "Ce retour a été refusé : pas de remboursement depuis la fiche." };
+    case "inspecting":
+    case "refunding":
+      return { ok: false, reason: "Une action est en cours sur ce retour : recharger la fiche dans un instant." };
+    case "pending_receipt":
+      return { ok: false, reason: "Le colis retour n'est pas encore reçu et contrôlé : le remboursement se débloque après le contrôle (« Suivi des retours »)." };
+    case "failed":
+      return { ok: false, reason: "Ce retour est en erreur : le reprendre dans « Suivi des retours » avant de rembourser." };
+    default:
+      return { ok: false, reason: `État du retour inconnu (${file.localStatus}) : voir « Suivi des retours ».` };
+  }
+  if (!(quote.gross > 0)) return { ok: false, reason: "Le prix des articles retournés est introuvable : faire le remboursement dans « Suivi des retours »." };
+  if (!isVoluntaryReturnReason(file.reasonCode)) {
+    return {
+      ok: false,
+      reason: `Motif « ${file.reasonLabel || file.reasonCode} » : défaut ou mauvais article, ce n'est pas un retour volontaire (pas de frais de retour). Le montant se décide avec Théo, dans « Suivi des retours ».`,
+    };
+  }
+  const covers = (a: Agreement) => a.lineId === null || file.lineIds.includes(a.lineId);
+  const forRefund = input.agreements.find((a) => a.action === "RETURN_REFUND" && covers(a)) ?? null;
+  const forReturn = forRefund ?? input.agreements.find((a) => a.action === "RETURN" && covers(a)) ?? null;
+  let used: Agreement | null = null;
+  const condition = file.inspection?.condition ?? "ok";
+  if (condition !== "ok" && role !== "admin") {
+    if (!forRefund) return { ok: false, reason: `Au contrôle, la paire est ${CONDITION_WORDS[condition] ?? condition} : retenue ou refus à décider avec Théo (« Demander à Théo »).` };
+    used = forRefund;
+  }
+  if (!quote.withinWindow && role !== "admin") {
+    if (!forReturn) return { ok: false, reason: `Retour demandé ${quote.days} jours après la livraison (délai : ${quote.windowDays} jours) : il faut l'accord de Théo (« Demander à Théo »).` };
+    used = used ?? forReturn;
+  }
+  return { ok: true, requestId: used?.id ?? null };
 }
 
 /**

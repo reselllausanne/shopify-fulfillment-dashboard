@@ -3,6 +3,7 @@ import { prisma } from "@/app/lib/prisma";
 import {
   addressOneLine,
   authorizeAction,
+  authorizeReturnRefund,
   cancelMode,
   checkAddress,
   splitRefund,
@@ -11,21 +12,29 @@ import {
   type Agreement,
   type Authorization,
   type RefundPart,
+  type ReturnRefundMethod,
   type SavActionKind,
 } from "./actionRules";
 import { normalizeOrderName } from "./orderFacts";
 import type { OrderFile } from "./orderFile";
+import { quoteReturnRefund, type ReturnRefundQuote } from "./returnFees";
+import type { SavReturnFile } from "./returnFiles";
 
 /**
  * The SAV buttons that change an order in the shop: cancel and refund a line (or the whole order), refund
- * the delivery fee, goodwill refund, change the delivery address.
+ * the delivery fee, goodwill refund, change the delivery address, refund a received return (card −5 % or
+ * store credit +5 %, EU in full: rule of 2026-12-09, lib/sav/returnFees.ts).
  *
  * - Off unless SAV_ACTIONS_ENABLED is set: the preview always works (it only reads), the execution refuses.
  * - The rules are checked again on the live order at the moment of the click, whatever the screen showed.
  * - Every action is written to SavAction before the shop is called. The same opKey is the same action: a
- *   retry or a double click cannot refund twice (the key is also given to the shop for refunds).
+ *   retry or a double click cannot refund twice (the key is also given to the shop for refunds; a return is
+ *   also locked on its own file while it is processed).
  * - A refund cannot be taken back. An address change can: the journal keeps the previous address.
  */
+
+/** The refusal of the server when the buttons are switched off: the same words on every screen. */
+export const SAV_ACTIONS_OFF = "Actions désactivées sur le serveur";
 
 export class SavActionError extends Error {
   constructor(
@@ -38,7 +47,7 @@ export class SavActionError extends Error {
 
 export const isSavActionsEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => ["1", "true", "yes", "on"].includes(String(env.SAV_ACTIONS_ENABLED ?? "").trim().toLowerCase());
 
-export type ActionMode = "CANCEL_ORDER" | "CANCEL_LINE" | "REFUND_SHIPPING" | "GESTURE" | "ADDRESS_CHANGE";
+export type ActionMode = "CANCEL_ORDER" | "CANCEL_LINE" | "REFUND_SHIPPING" | "GESTURE" | "ADDRESS_CHANGE" | "RETURN_CARD" | "RETURN_STORE_CREDIT";
 
 export type ActionInput = {
   orderName: string;
@@ -46,6 +55,9 @@ export type ActionInput = {
   lineId?: string | null;
   amount?: number | null;
   address?: Partial<Record<keyof AddressFields, unknown>> | null;
+  /** Return refund: the return file (MarketplaceReturn id) and how the money goes back. */
+  returnId?: string | null;
+  method?: ReturnRefundMethod | null;
 };
 
 export type ActionPreview = {
@@ -58,13 +70,21 @@ export type ActionPreview = {
   currency: string;
   /** Where it goes back. */
   methods: { label: string; amount: number }[];
+  /** What the action covers, article by article (and the delivery fee when it is refunded). */
+  items: { label: string; quantity: number; amount: number }[];
   /** What happens, in plain sentences. */
   summary: string[];
+  /** What the shop itself sends to the customer. */
+  customerNotice: string;
   /** False for a refund: money sent back cannot be recalled. */
   reversible: boolean;
   /** Whether the buttons are switched on at all. */
   enabled: boolean;
   authorization: Authorization;
+  /** Return refund only: the file, the method shown, and both choices with their amounts. */
+  returnId: string | null;
+  method: ReturnRefundMethod | null;
+  returnQuote: ReturnRefundQuote | null;
 };
 
 export type SavActionRow = {
@@ -92,6 +112,11 @@ export type SavActionDeps = {
   notify: (message: { title: string; message: string }) => Promise<unknown>;
   enabled: () => boolean;
   now: () => Date;
+  /**
+   * Refund a received Shopify return through the return itself (the return flow of the ops console: it is
+   * processed and closed in Shopify, its file is marked refunded). Throws with a status on refusal.
+   */
+  refundReturn: (input: { id: string; method: "original" | "store_credit"; amount: number; reason: string; by: string }) => Promise<{ ok: boolean; shopifyStatus?: string | null }>;
 };
 
 const PREVIEW_QUERY = /* GraphQL */ `
@@ -155,7 +180,101 @@ type Plan = {
   quantity: number;
   address: { previous: AddressFields | null; next: AddressFields } | null;
   cancelReason: "CUSTOMER" | "INVENTORY";
+  /** Return refund: the file refunded. */
+  returnFile: SavReturnFile | null;
 };
+
+const DAY_FMT = new Intl.DateTimeFormat("fr-CH", { timeZone: "Europe/Zurich", day: "2-digit", month: "2-digit", year: "numeric" });
+const dayOf = (iso: string | null | undefined) => (iso && !Number.isNaN(new Date(iso).getTime()) ? DAY_FMT.format(new Date(iso)) : "date inconnue");
+const itemLabel = (title: string, size: string | null | undefined) => `${title}${size ? ` (${size})` : ""}`;
+
+/** Return refunds recorded in the journal, by return file. */
+const journalReturnId = (result: Prisma.JsonValue | null | undefined): string | null => {
+  const r = result && typeof result === "object" && !Array.isArray(result) ? (result as Record<string, unknown>) : null;
+  return r && typeof r.returnId === "string" ? r.returnId : null;
+};
+
+const CONDITION_WORDS: Record<string, string> = { worn: "portée", damaged: "abîmée", wrong_item: "pas la paire vendue" };
+
+const RETURN_METHOD_LABEL: Record<ReturnRefundMethod, string> = {
+  CARD: "Moyen de paiement d'origine (carte, TWINT)",
+  STORE_CREDIT: "Avoir sur le compte client",
+};
+
+/**
+ * A received return, refunded by the rule of 2026-12-09. Reads only: the amounts come from the paid price of the
+ * returned articles (lib/sav/returnFiles.ts), the delivery country and the dates of the file.
+ */
+function planReturnRefund(args: {
+  input: ActionInput;
+  role: ActorRole;
+  file: OrderFile;
+  agreements: Agreement[];
+  done: { action: string; result: Prisma.JsonValue | null }[];
+  enabled: boolean;
+}): Plan {
+  const { input, file } = args;
+  const { order } = file;
+  const ret = (file.returns ?? []).find((r) => r.id === String(input.returnId ?? "")) ?? null;
+  if (!ret) throw new SavActionError("Dossier de retour introuvable sur cette commande.", 404);
+  const method: ReturnRefundMethod | null = input.method === "CARD" || input.method === "STORE_CREDIT" ? input.method : null;
+  if (!method) throw new SavActionError("Choisir comment rembourser : sur la carte ou en avoir.");
+  const country = order.shippingCountry ?? file.address?.countryCode ?? null;
+  const quote = quoteReturnRefund({ items: ret.items, currency: order.currency, deliveredAt: ret.deliveredAt, requestedAt: ret.createdAt, countryCode: country });
+  const already = args.done.some((d) => d.action === "RETURN_REFUND" && journalReturnId(d.result) === ret.id);
+  const authorization: Authorization = already ? { ok: false, reason: "Ce retour a déjà été remboursé depuis la fiche." } : authorizeReturnRefund({ role: args.role, file: ret, quote, agreements: args.agreements });
+  const amount = method === "CARD" ? quote.card.amount : quote.storeCredit.amount;
+  const money = (n: number) => `${n.toFixed(2)} ${order.currency}`;
+
+  const summary: string[] = [`Retour${ret.name ? ` ${ret.name}` : ""} : ${ret.items.map((i) => `${i.quantity > 1 ? `${i.quantity} × ` : ""}${itemLabel(i.title, i.size)}`).join(", ")}, payé ${money(quote.gross)}.`];
+  if (ret.items.some((i) => !i.priceFromOrder)) summary.push("Article pas retrouvé sur la commande : prix catalogue du dossier de retour. Vérifier le prix payé dans Shopify avant de confirmer.");
+  summary.push(
+    quote.days === null
+      ? `Date de livraison inconnue : le délai de ${quote.windowDays} jours n'a pas pu être vérifié (retour ouvert le ${dayOf(ret.createdAt)}).`
+      : `Livré le ${dayOf(ret.deliveredAt)}, retour ouvert le ${dayOf(ret.createdAt)} (${quote.days} jour${quote.days > 1 ? "s" : ""}) : ${quote.withinWindow ? "dans le délai" : "hors délai"} de ${quote.windowDays} jours.`
+  );
+  if (method === "CARD") {
+    summary.push(
+      quote.eu
+        ? `Client livré dans l'UE (${String(country).toUpperCase()}) : ${money(amount)} remboursés en entier sur le moyen de paiement d'origine, sans frais.`
+        : `${money(amount)} remboursés sur le moyen de paiement d'origine : ${money(quote.gross)} moins ${quote.card.feePercent} % de frais de retour (${money(quote.card.fee)}).`
+    );
+    summary.push(`L'autre choix du client : un avoir de ${money(quote.storeCredit.amount)}.`);
+  } else {
+    summary.push(`Avoir de ${money(amount)} sur le compte client${quote.storeCredit.bonus > 0 ? ` : ${money(quote.gross)} plus ${quote.storeCredit.bonusPercent} % de bonus (${money(quote.storeCredit.bonus)})` : ""}, utilisable tout de suite dans la boutique.`);
+    summary.push(`L'autre choix du client : ${money(quote.card.amount)} sur la carte.`);
+  }
+  if (ret.inspection && ret.inspection.condition !== "ok") summary.push(`Au contrôle, la paire est ${CONDITION_WORDS[ret.inspection.condition] ?? ret.inspection.condition}${ret.inspection.note ? ` (${ret.inspection.note})` : ""}.`);
+  summary.push("Le retour est ensuite fermé dans Shopify et marqué remboursé dans « Suivi des retours ».");
+  if (amount > 0) summary.push("Un remboursement ne peut pas être repris une fois lancé.");
+
+  return {
+    file,
+    preview: {
+      kind: "RETURN_REFUND",
+      mode: method === "CARD" ? "RETURN_CARD" : "RETURN_STORE_CREDIT",
+      orderName: order.name,
+      lineId: ret.lineIds[0] ?? null,
+      amount,
+      currency: order.currency,
+      methods: [{ label: RETURN_METHOD_LABEL[method], amount }],
+      items: ret.items.map((i) => ({ label: itemLabel(i.title, i.size), quantity: i.quantity, amount: round2(i.unitPrice * i.quantity) })),
+      summary,
+      customerNotice: "La boutique envoie au client son e-mail de remboursement (toujours, pour un retour).",
+      reversible: false,
+      enabled: args.enabled,
+      authorization,
+      returnId: ret.id,
+      method,
+      returnQuote: quote,
+    },
+    parts: [],
+    quantity: 0,
+    address: null,
+    cancelReason: "CUSTOMER",
+    returnFile: ret,
+  };
+}
 
 const toRow = (r: {
   id: string;
@@ -212,10 +331,11 @@ export function createSavActions(deps: SavActionDeps) {
     // Agreements already used by a finished action do not count twice.
     const [approved, done] = await Promise.all([
       prisma.savRequest.findMany({ where: { orderName, status: "APPROVED" }, orderBy: { answeredAt: "desc" } }),
-      prisma.savAction.findMany({ where: { orderName, status: "DONE" }, select: { action: true, lineId: true, amount: true, requestId: true } }),
+      prisma.savAction.findMany({ where: { orderName, status: "DONE" }, select: { action: true, lineId: true, amount: true, requestId: true, result: true } }),
     ]);
     const used = new Set(done.map((d) => d.requestId).filter(Boolean));
     const agreements: Agreement[] = approved.filter((r) => !used.has(r.id)).map((r) => ({ id: r.id, action: r.action, lineId: r.lineId, amount: r.amount === null ? null : Number(r.amount.toString()) }));
+    if (input.kind === "RETURN_REFUND") return planReturnRefund({ input, role, file, agreements, done, enabled: deps.enabled() });
     const gesturesDone = round2(done.filter((d) => d.action === "GESTURE").reduce((a, d) => a + (d.amount ? Number(d.amount.toString()) : 0), 0));
     const wanted = input.amount === null || input.amount === undefined ? null : round2(Number(input.amount));
     // The shop may take a moment to show a cancellation: what the journal says was done is not offered again.
@@ -223,7 +343,8 @@ export function createSavActions(deps: SavActionDeps) {
     const authorization: Authorization = repeated
       ? { ok: false, reason: input.kind === "CANCEL" ? "Cet article a déjà été annulé depuis la fiche : recharger la page dans un instant." : "La livraison a déjà été remboursée depuis la fiche." }
       : authorizeAction({ kind: input.kind, lineId, amount: wanted, role, decisions: file.assessment.decisions, agreements, gesturesDone, currency: order.currency });
-    const base = { kind: input.kind, orderName, lineId, currency: order.currency, enabled: deps.enabled(), authorization };
+    const base = { kind: input.kind, orderName, lineId, currency: order.currency, enabled: deps.enabled(), authorization, returnId: null, method: null, returnQuote: null };
+    const lineItem = (l: (typeof order.lines)[number]) => ({ label: itemLabel(l.title, l.size), quantity: l.quantity, amount: round2(l.unitPrice * l.quantity) });
 
     if (input.kind === "ADDRESS_CHANGE") {
       const checked = checkAddress(input.address);
@@ -233,11 +354,22 @@ export function createSavActions(deps: SavActionDeps) {
       summary.push("L'ancienne adresse reste dans le journal : elle peut être remise en un clic.");
       return {
         file,
-        preview: { ...base, mode: "ADDRESS_CHANGE", amount: 0, methods: [], summary, reversible: true },
+        preview: {
+          ...base,
+          mode: "ADDRESS_CHANGE",
+          amount: 0,
+          methods: [],
+          // What still leaves for the new address.
+          items: order.lines.filter((l) => l.stage !== "SHIPPED" && l.stage !== "REMOVED").map(lineItem),
+          summary,
+          customerNotice: "La boutique n'envoie rien au client : lui confirmer la nouvelle adresse avec la réponse préparée.",
+          reversible: true,
+        },
         parts: [],
         quantity: 0,
         address: { previous: file.address, next: checked.address },
         cancelReason: "CUSTOMER",
+        returnFile: null,
       };
     }
 
@@ -289,13 +421,31 @@ export function createSavActions(deps: SavActionDeps) {
       if (line && (line.stage === "BOUGHT" || line.stage === "ARRIVED")) summary.push("La paire déjà achetée pour ce client reste chez nous : Théo est prévenu automatiquement.");
     }
     if (amount > 0) summary.push("Un remboursement ne peut pas être repris une fois lancé.");
+    const shippingItem = { label: `Livraison${file.shippingTitle ? ` (${file.shippingTitle})` : ""}`, quantity: 1, amount: round2(order.shippingPaid) };
+    const items =
+      mode === "CANCEL_LINE"
+        ? [lineItem(line!)]
+        : mode === "CANCEL_ORDER"
+          ? [...order.lines.filter((l) => l.stage !== "REMOVED").map(lineItem), ...file.services.map((s) => ({ label: s.title, quantity: 1, amount: round2(s.amount) })), ...(order.shippingPaid > 0 ? [shippingItem] : [])]
+          : mode === "REFUND_SHIPPING"
+            ? [{ ...shippingItem, amount }]
+            : [];
+    const customerNotice =
+      amount <= 0
+        ? mode === "CANCEL_ORDER"
+          ? "Par défaut, la boutique envoie au client son e-mail d'annulation."
+          : "Rien n'est remboursé : la boutique n'envoie pas d'e-mail de remboursement."
+        : mode === "CANCEL_ORDER"
+          ? "Par défaut, la boutique envoie au client son e-mail d'annulation et de remboursement."
+          : "Par défaut, la boutique envoie au client son e-mail de remboursement.";
     return {
       file,
-      preview: { ...base, mode, amount, methods: parts.map((p) => ({ label: p.label, amount: p.amount })), summary, reversible: false },
+      preview: { ...base, mode, amount, methods: parts.map((p) => ({ label: p.label, amount: p.amount })), items, summary, customerNotice, reversible: false },
       parts,
       quantity: line?.quantity ?? 0,
       address: null,
       cancelReason: line?.stage === "SUPPLIER_CANCELLED" ? "INVENTORY" : "CUSTOMER",
+      returnFile: null,
     };
   }
 
@@ -304,7 +454,7 @@ export function createSavActions(deps: SavActionDeps) {
   }
 
   async function execute(input: ActionInput & { opKey: string; notifyCustomer?: boolean; note?: string | null; expectedAmount?: number | null }, role: ActorRole): Promise<{ message: string; action: SavActionRow; repeated: boolean }> {
-    if (!deps.enabled()) throw new SavActionError("Les actions directes ne sont pas activées : faire l'opération dans Shopify (bouton « Ouvrir dans Shopify »).", 403);
+    if (!deps.enabled()) throw new SavActionError(`${SAV_ACTIONS_OFF} : rien n'a été fait. Faire l'opération là où elle se fait aujourd'hui (Shopify, « Suivi des retours »), avec les montants de l'aperçu.`, 403);
     const opKey = String(input.opKey ?? "").trim();
     if (!/^[A-Za-z0-9_-]{8,80}$/.test(opKey)) throw new SavActionError("Clé d'opération invalide : recharger la page.");
     const note = String(input.note ?? "").trim().slice(0, 300) || null;
@@ -342,7 +492,11 @@ export function createSavActions(deps: SavActionDeps) {
       error: null,
       by: role,
       requestId: p.preview.authorization.requestId,
-      result: p.address ? ({ previousAddress: p.address.previous, newAddress: p.address.next } as unknown as Prisma.InputJsonValue) : Prisma.JsonNull,
+      result: p.address
+        ? ({ previousAddress: p.address.previous, newAddress: p.address.next } as unknown as Prisma.InputJsonValue)
+        : p.returnFile
+          ? ({ returnId: p.returnFile.id, method: p.preview.method } as Prisma.InputJsonValue)
+          : Prisma.JsonNull,
     };
     let row;
     try {
@@ -384,6 +538,32 @@ export function createSavActions(deps: SavActionDeps) {
         if (errs.length || !r.data?.orderCancel) return await fail(`La boutique a refusé : ${errs.map((e) => e.message).join(" ; ") || "réponse vide"}`, 422);
         result = { jobId: r.data.orderCancel.job?.id ?? null };
         message = p.preview.amount > 0 ? `Commande annulée : ${p.preview.amount.toFixed(2)} ${p.preview.currency} en cours de remboursement.` : "Commande annulée (rien à rembourser).";
+      } else if (p.returnFile) {
+        // Through the return itself: Shopify processes and closes it, « Suivi des retours » shows it refunded.
+        const card = p.preview.method === "CARD";
+        const q = p.preview.returnQuote;
+        const rule = card ? (q?.eu ? "client UE, remboursement intégral" : `carte −${q?.card.feePercent ?? 5} %`) : `avoir +${q?.storeCredit.bonusPercent ?? 5} %`;
+        let res: { ok: boolean; shopifyStatus?: string | null };
+        try {
+          res = await deps.refundReturn({
+            id: p.returnFile.id,
+            method: card ? "original" : "store_credit",
+            amount: p.preview.amount,
+            reason: `Règle de retour du 9.12.2026 : ${rule} (fiche SAV${note ? ` : ${note}` : ""})`,
+            by: role === "admin" ? "Admin (fiche SAV)" : "SAV (fiche)",
+          });
+        } catch (err) {
+          const status = typeof (err as { status?: unknown })?.status === "number" ? (err as { status: number }).status : null;
+          if (status === null) {
+            // No clear answer: Shopify may have processed it. The return flow refuses a return already processed.
+            console.error("[sav] return refund:", (err as Error)?.message ?? err);
+            return await fail("Pas de réponse claire de Shopify pour ce retour : vérifier dans « Suivi des retours » et dans Shopify avant de recommencer.");
+          }
+          return await fail(`Le retour n'a pas été remboursé : ${(err as Error).message}`, status >= 500 ? 502 : status);
+        }
+        if (!res?.ok) return await fail("Le retour n'a pas été remboursé : réponse vide. Vérifier dans « Suivi des retours ».", 502);
+        result = { returnId: p.returnFile.id, method: p.preview.method, shopifyStatus: res.shopifyStatus ?? null };
+        message = card ? `Retour remboursé : ${p.preview.amount.toFixed(2)} ${p.preview.currency} sur le moyen de paiement d'origine.` : `Avoir de ${p.preview.amount.toFixed(2)} ${p.preview.currency} créé pour le client.`;
       } else {
         const refund: Record<string, unknown> = {
           orderId: orderGid(file.shopifyOrderId),

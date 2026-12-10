@@ -1,0 +1,74 @@
+import { describe, expect, it } from "vitest";
+import { toReturnFile, type ReturnRow } from "./returnFiles";
+import type { SavLine } from "./rules";
+
+const line = (over: Partial<SavLine> = {}): SavLine => ({
+  id: "111",
+  title: "Nike Dunk Low Panda",
+  size: "42",
+  quantity: 1,
+  unitPrice: 135,
+  stage: "SHIPPED",
+  shippedAt: "2026-12-01T09:00:00Z",
+  deliveredAt: "2026-12-04T09:00:00Z",
+  trackingNumber: null,
+  trackingUrl: null,
+  etaEnd: null,
+  returnStatus: null,
+  sku: "DD1391-100-42",
+  ...over,
+});
+
+const row = (over: Partial<ReturnRow> = {}): ReturnRow => ({
+  id: "r1",
+  externalOrderLineId: "gid://shopify/FulfillmentLineItem/999",
+  productId: "gid://shopify/LineItem/111",
+  productTitle: "Nike Dunk Low Panda",
+  sku: "DD1391-100-42",
+  quantity: 1,
+  returnAmount: 150,
+  currency: "CHF",
+  localStatus: "inspected",
+  createdAt: new Date("2026-12-08T10:00:00Z"),
+  returnLabelNumber: "99.60.123456.12345678",
+  returnReasonCode: "SIZE_CHANGE",
+  returnReasonLabel: "Changement de taille",
+  rawJson: {
+    return: { name: "#8101-R1" },
+    lineItems: [{ id: "gid://shopify/ReturnLineItem/1", title: "Nike Dunk Low Panda", sku: "DD1391-100-42", variantTitle: "42", quantity: 1, unitAmount: 150 }],
+    opsInspection: { condition: "ok", restocked: true, note: null },
+  },
+  ...over,
+});
+
+describe("a return file on the order file", () => {
+  it("prices the article at what was paid on the order, not the catalogue price", () => {
+    const f = toReturnFile(row(), [line()]);
+    expect(f).toMatchObject({ id: "r1", name: "#8101-R1", localStatus: "inspected", status: "contrôlé, remboursement à faire", lineIds: ["111"], deliveredAt: "2026-12-04T09:00:00Z", inspection: { condition: "ok", restocked: true } });
+    expect(f.items).toEqual([{ title: "Nike Dunk Low Panda", size: "42", sku: "DD1391-100-42", quantity: 1, unitPrice: 135, lineId: "111", priceFromOrder: true }]);
+    expect(f.refund).toBeNull();
+  });
+  it("finds each line of a partial return by its reference, and keeps the earliest delivery", () => {
+    const lines = [line(), line({ id: "222", title: "adidas Samba OG", size: "40", sku: "B75806-40", unitPrice: 110, deliveredAt: "2026-12-02T09:00:00Z" }), line({ id: "333", title: "New Balance 550", sku: "BB550-41", unitPrice: 99 })];
+    const f = toReturnFile(row({ productId: null, rawJson: { lineItems: [{ title: "adidas Samba OG", sku: "B75806-40", variantTitle: "40", quantity: 1, unitAmount: 120 }] } }), lines);
+    expect(f.lineIds).toEqual(["222"]);
+    expect(f.items[0]).toMatchObject({ unitPrice: 110, priceFromOrder: true });
+    expect(f.deliveredAt).toBe("2026-12-02T09:00:00Z");
+  });
+  it("never sends back more units than the line had", () => {
+    const f = toReturnFile(row({ rawJson: { lineItems: [{ title: "Nike Dunk Low Panda", sku: "DD1391-100-42", quantity: 3, unitAmount: 150 }] } }), [line({ quantity: 2 })]);
+    expect(f.items[0].quantity).toBe(2);
+  });
+  it("falls back to the catalogue price when no order line matches, and says so", () => {
+    const f = toReturnFile(row({ productId: null, rawJson: { lineItems: [{ title: "Yeezy Slide", sku: "X-1", quantity: 1, unitAmount: 90 }] } }), [line(), line({ id: "222", title: "adidas Samba OG", sku: "B75806-40" })]);
+    expect(f.items[0]).toMatchObject({ unitPrice: 90, lineId: null, priceFromOrder: false });
+    expect(f.lineIds).toEqual([]);
+    expect(f.deliveredAt).toBeNull();
+  });
+  it("reads an old file without line details, and the refund already made", () => {
+    const f = toReturnFile(row({ localStatus: "completed", rawJson: { opsRefund: { method: "store_credit", amount: "157.50" } } }), [line()]);
+    expect(f.items).toEqual([{ title: "Nike Dunk Low Panda", size: "42", sku: "DD1391-100-42", quantity: 1, unitPrice: 135, lineId: "111", priceFromOrder: true }]);
+    expect(f.refund).toEqual({ method: "store_credit", amount: 157.5 });
+    expect(f.status).toBe("terminé, remboursé");
+  });
+});

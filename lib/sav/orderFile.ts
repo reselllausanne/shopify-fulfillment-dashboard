@@ -3,6 +3,7 @@ import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { addBusinessDays, PUBLIC_RETURN_FULFILL_TO_DELIVERY_BUSINESS_DAYS } from "@/shopify/returns/returnWindow";
 import type { AddressFields } from "./actionRules";
 import { isServiceLine, lineStage, toOrderSearch, type MatchFacts } from "./orderFacts";
+import { toReturnFile, type SavReturnFile } from "./returnFiles";
 import { assessOrder, type SavAssessment, type SavLine, type SavOrder } from "./rules";
 
 export { isServiceLine, lineStage, toOrderSearch };
@@ -29,7 +30,8 @@ export type OrderFile = {
   /** Lines that are not an article (parcel protection): part of the total, nothing to ship or return. */
   services: { title: string; amount: number }[];
   refunds: { at: string; amount: number; note: string | null }[];
-  returns: { id: string; status: string; createdAt: string; label: string | null }[];
+  /** Shopify return files of this order, newest first: articles, paid price, delivery, state. */
+  returns: SavReturnFile[];
   assessment: SavAssessment;
 };
 
@@ -81,16 +83,6 @@ const num = (v: unknown): number => {
 };
 const numericId = (gid: string) => String(gid).replace(/^gid:\/\/shopify\/\w+\//, "");
 
-const RETURN_WORDS: Record<string, string> = {
-  pending_receipt: "en attente de réception",
-  inspecting: "en contrôle",
-  inspected: "contrôlé, remboursement à faire",
-  refunding: "remboursement en cours",
-  completed: "terminé, remboursé",
-  rejected: "refusé",
-  failed: "en erreur",
-};
-
 function adminUrlFor(orderGid: string): string | null {
   const shop = String(process.env.SHOP_NAME_SHOPIFY ?? "").trim().replace(/\.myshopify\.com$/, "");
   return shop ? `https://admin.shopify.com/store/${shop}/orders/${numericId(orderGid)}` : null;
@@ -114,7 +106,23 @@ export async function loadOrderFiles(input: string, opts: { now?: Date; customer
     prisma.marketplaceReturn.findMany({
       where: { platform: "shopify", externalOrderId: { in: names } },
       orderBy: { createdAt: "desc" },
-      select: { id: true, externalOrderId: true, externalOrderLineId: true, localStatus: true, createdAt: true, productTitle: true, returnLabelNumber: true },
+      select: {
+        id: true,
+        externalOrderId: true,
+        externalOrderLineId: true,
+        productId: true,
+        productTitle: true,
+        sku: true,
+        quantity: true,
+        returnAmount: true,
+        currency: true,
+        localStatus: true,
+        createdAt: true,
+        returnLabelNumber: true,
+        returnReasonCode: true,
+        returnReasonLabel: true,
+        rawJson: true,
+      },
     }),
   ]);
   const matchByLine = new Map<string, MatchFacts>();
@@ -143,7 +151,6 @@ export async function loadOrderFiles(input: string, opts: { now?: Date; customer
       const id = numericId(String(li.id));
       const match = matchByLine.get(id) ?? null;
       const parcel = parcelByLine.get(id) ?? null;
-      const ret = mine.find((r) => r.externalOrderLineId && numericId(String(r.externalOrderLineId)) === id) ?? (mine.length === 1 && allLines.filter((x) => !serviceOf(x)).length === 1 ? mine[0] : null);
       const stage = lineStage({ currentQuantity: num(li.currentQuantity), unfulfilledQuantity: num(li.unfulfilledQuantity) }, match);
       return {
         id,
@@ -152,14 +159,19 @@ export async function loadOrderFiles(input: string, opts: { now?: Date; customer
         quantity: Math.max(1, num(li.currentQuantity) || num(li.quantity)),
         unitPrice: num(li.discountedUnitPriceAfterAllDiscountsSet?.shopMoney?.amount),
         stage,
-        shippedAt: stage === "SHIPPED" ? (parcel?.shippedAt ?? null) : null,
-        deliveredAt: stage === "SHIPPED" ? (parcel?.deliveredAt ?? null) : null,
+        // A refunded line keeps the date of its parcel: the return file still needs it for the 14 days.
+        shippedAt: stage === "SHIPPED" || stage === "REMOVED" ? (parcel?.shippedAt ?? null) : null,
+        deliveredAt: stage === "SHIPPED" || stage === "REMOVED" ? (parcel?.deliveredAt ?? null) : null,
         trackingNumber: parcel?.number ?? null,
         trackingUrl: parcel?.url ?? null,
         etaEnd: match?.stockxLatestEstimatedDelivery ? new Date(match.stockxLatestEstimatedDelivery).toISOString() : null,
-        returnStatus: ret ? (RETURN_WORDS[ret.localStatus] ?? ret.localStatus) : null,
+        returnStatus: null,
+        sku: li.sku ? String(li.sku) : null,
       };
     });
+    // Return files, newest first; each line shows the newest file it is in.
+    const returnFiles = mine.map((r) => toReturnFile({ ...r, returnAmount: Number(r.returnAmount.toString()) }, lines, currency));
+    for (const l of lines) l.returnStatus = returnFiles.find((r) => r.lineIds.includes(l.id))?.status ?? null;
     const shippingTitle = n.shippingLine?.title ? String(n.shippingLine.title) : null;
     const order: SavOrder = {
       name: String(n.name),
@@ -172,6 +184,7 @@ export async function loadOrderFiles(input: string, opts: { now?: Date; customer
       cancelledAt: n.cancelledAt ?? null,
       financialStatus: String(n.displayFinancialStatus ?? ""),
       lines,
+      shippingCountry: n.shippingAddress?.countryCodeV2 ? String(n.shippingAddress.countryCodeV2) : null,
     };
     const a = n.shippingAddress;
     return {
@@ -198,7 +211,7 @@ export async function loadOrderFiles(input: string, opts: { now?: Date; customer
       fulfillmentStatus: String(n.displayFulfillmentStatus ?? ""),
       services,
       refunds: (n.refunds ?? []).map((r: any) => ({ at: String(r.createdAt), amount: num(r.totalRefundedSet?.shopMoney?.amount), note: r.note ?? null })),
-      returns: mine.map((r) => ({ id: r.id, status: RETURN_WORDS[r.localStatus] ?? r.localStatus, createdAt: r.createdAt.toISOString(), label: r.returnLabelNumber })),
+      returns: returnFiles,
       assessment: assessOrder(order, { now: opts.now, customerDeadline: opts.customerDeadline }),
     };
   });

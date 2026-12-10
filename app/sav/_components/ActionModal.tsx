@@ -1,9 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { EMPTY_ADDRESS, type AddressFields, type SavActionKind } from "@/lib/sav/actionRules";
+import { EMPTY_ADDRESS, type AddressFields, type ReturnRefundMethod, type SavActionKind } from "@/lib/sav/actionRules";
 import type { ActionPreview, SavActionRow } from "@/lib/sav/actions";
-import { Banner, Btn, cardCls, fieldCls, fmtMoney, savApi } from "./ui";
+import { Banner, Btn, btnCls, cardCls, fieldCls, fmtMoney, savApi } from "./ui";
 
 export type ActionTarget = {
   kind: SavActionKind;
@@ -12,14 +12,24 @@ export type ActionTarget = {
   title: string;
   amount?: number | null;
   address?: AddressFields | null;
+  /** Return refund: the return file, and the choice shown first. */
+  returnId?: string | null;
+  method?: ReturnRefundMethod | null;
 };
+
+/** A question for the owner, prepared from the window (amount above the ceiling, return that needs his agreement). */
+export type AskDraft = { action: string; lineId: string | null; amount: number | null; text: string };
 
 const TITLES: Record<SavActionKind, string> = {
   CANCEL: "Annuler et rembourser",
   GESTURE: "Geste commercial",
   REFUND_SHIPPING: "Rembourser la livraison",
   ADDRESS_CHANGE: "Changer l'adresse de livraison",
+  RETURN_REFUND: "Rembourser le retour",
 };
+
+/** Shown at the confirmation step while SAV_ACTIONS_ENABLED is off (the server refuses anyway). */
+export const ACTIONS_OFF_TEXT = "Actions désactivées sur le serveur";
 
 const ADDRESS_ROWS: { key: keyof AddressFields; label: string; half?: boolean }[] = [
   { key: "firstName", label: "Prénom", half: true },
@@ -36,8 +46,10 @@ const ADDRESS_ROWS: { key: keyof AddressFields; label: string; half?: boolean }[
 const newOpKey = () => `sav-${typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
 
 /**
- * One SAV action, in two steps: what will happen (computed by the shop), then the confirmation.
- * The same key is sent on every retry from this window, so a second click cannot refund twice.
+ * One SAV action, in two steps: what will happen (computed by the server and the shop: amounts, articles, what the
+ * customer receives), then the confirmation. The same key is sent on every retry from this window, so a second click
+ * cannot refund twice. With the buttons switched off on the server, the preview still opens and the confirmation step
+ * says so.
  */
 export function ActionModal({
   order,
@@ -46,27 +58,34 @@ export function ActionModal({
   onClose,
   onDone,
   onAsk,
+  customerMessage,
 }: {
   order: string;
   currency: string;
   target: ActionTarget;
   onClose: () => void;
   onDone: (message: string, action: SavActionRow, preview: ActionPreview, newAddress: AddressFields | null) => void;
-  /** The amount is above what she may do alone: ask the owner for it. */
-  onAsk: (amount: number) => void;
+  /** Needs the owner's agreement: ask him from here. */
+  onAsk: (draft: AskDraft) => void;
+  /** The reply the customer will get once it is done, to read in the preview. */
+  customerMessage?: (preview: ActionPreview, newAddress: AddressFields | null) => string | null;
 }) {
   const opKey = useRef(newOpKey());
   const [amount, setAmount] = useState(target.amount ? String(target.amount) : "");
   const [address, setAddress] = useState<AddressFields>(target.address ?? EMPTY_ADDRESS);
+  const [method, setMethod] = useState<ReturnRefundMethod>(target.method ?? "STORE_CREDIT");
   const [note, setNote] = useState("");
   const [notifyCustomer, setNotifyCustomer] = useState(true);
   const [preview, setPreview] = useState<ActionPreview | null>(null);
+  // Both return choices stay readable while the other one is computed: the quote does not depend on the choice.
+  const [lastQuote, setLastQuote] = useState<ActionPreview["returnQuote"]>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const call = useRef(0);
 
   const needsInput = target.kind === "GESTURE" || target.kind === "ADDRESS_CHANGE";
+  const isReturn = target.kind === "RETURN_REFUND";
   const parsedAmount = amount.trim() === "" ? null : Number(amount.replace(",", "."));
   const amountOk = parsedAmount !== null && Number.isFinite(parsedAmount) && parsedAmount > 0;
 
@@ -77,8 +96,10 @@ export function ActionModal({
       lineId: target.lineId,
       amount: target.kind === "GESTURE" ? parsedAmount : null,
       address: target.kind === "ADDRESS_CHANGE" ? address : null,
+      returnId: isReturn ? (target.returnId ?? null) : null,
+      method: isReturn ? method : null,
     }),
-    [order, target, parsedAmount, address]
+    [order, target, parsedAmount, address, isReturn, method]
   );
 
   const load = useCallback(async () => {
@@ -87,7 +108,10 @@ export function ActionModal({
     setError(null);
     try {
       const r = await savApi<{ preview: ActionPreview }>("/api/sav/actions/preview", body());
-      if (mine === call.current) setPreview(r.preview);
+      if (mine === call.current) {
+        setPreview(r.preview);
+        if (r.preview.returnQuote) setLastQuote(r.preview.returnQuote);
+      }
     } catch (err) {
       if (mine === call.current) {
         setPreview(null);
@@ -98,13 +122,15 @@ export function ActionModal({
     }
   }, [body]);
 
-  // Cancel and delivery refund need nothing typed: the preview comes at once.
-  const first = useRef(true);
+  // Nothing to type (cancel, delivery, return): the preview comes at once, and again when the return choice changes.
+  const shownFor = useRef<string | null>(null);
   useEffect(() => {
-    if (!first.current) return;
-    first.current = false;
-    if (!needsInput) void load();
-  }, [needsInput, load]);
+    if (needsInput) return;
+    const key = isReturn ? method : "once";
+    if (shownFor.current === key) return;
+    shownFor.current = key;
+    void load();
+  }, [needsInput, isReturn, method, load]);
 
   // What was previewed no longer matches what is typed.
   const edit = <T,>(set: (v: T) => void) => (v: T) => {
@@ -115,7 +141,7 @@ export function ActionModal({
   };
 
   const confirm = async () => {
-    if (!preview) return;
+    if (!preview || !preview.enabled) return;
     setBusy(true);
     setError(null);
     try {
@@ -143,7 +169,24 @@ export function ActionModal({
           ? money
             ? `Annuler l'article et rembourser ${fmtMoney(preview.amount, currency)}`
             : "Annuler l'article"
-          : `Rembourser ${fmtMoney(preview.amount, currency)}`;
+          : preview.mode === "RETURN_CARD"
+            ? `Rembourser ${fmtMoney(preview.amount, currency)} sur la carte`
+            : preview.mode === "RETURN_STORE_CREDIT"
+              ? `Créer un avoir de ${fmtMoney(preview.amount, currency)}`
+              : `Rembourser ${fmtMoney(preview.amount, currency)}`;
+  const quote = preview?.returnQuote ?? lastQuote;
+  const draft = preview && customerMessage ? customerMessage(preview, target.kind === "ADDRESS_CHANGE" ? address : null) : null;
+  const askable = refused && (target.kind === "GESTURE" ? amountOk : isReturn && /Demander à Théo/.test(refused));
+
+  const ask = () => {
+    if (!preview) return;
+    if (target.kind === "GESTURE" && parsedAmount !== null) {
+      onAsk({ action: "GESTURE", lineId: null, amount: parsedAmount, text: `Geste commercial de ${fmtMoney(parsedAmount, currency)} : ` });
+      return;
+    }
+    const how = preview.mode === "RETURN_CARD" ? `${fmtMoney(preview.amount, currency)} sur la carte` : `avoir de ${fmtMoney(preview.amount, currency)}`;
+    onAsk({ action: "RETURN_REFUND", lineId: preview.lineId, amount: null, text: `Rembourser le retour (${how}) malgré : ${refused ?? ""}` });
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center overflow-y-auto bg-black/40 p-4 sm:items-center" onClick={busy ? undefined : onClose}>
@@ -173,15 +216,57 @@ export function ActionModal({
           </div>
         ) : null}
 
+        {isReturn ? (
+          <div className="space-y-1">
+            <div className="text-xs font-medium text-slate-600 dark:text-slate-300">Ce que le client a choisi</div>
+            <div className="grid gap-2 sm:grid-cols-2" role="group" aria-label="Remboursement du retour">
+              {(["CARD", "STORE_CREDIT"] as ReturnRefundMethod[]).map((m) => {
+                const option = quote ? (m === "CARD" ? quote.card : quote.storeCredit) : null;
+                const detail = !quote
+                  ? ""
+                  : m === "CARD"
+                    ? quote.eu
+                      ? "UE : intégral, sans frais"
+                      : `−${quote.card.feePercent} % de frais (${fmtMoney(quote.card.fee, currency)})`
+                    : quote.storeCredit.bonus > 0
+                      ? `+${quote.storeCredit.bonusPercent} % de bonus (${fmtMoney(quote.storeCredit.bonus, currency)})`
+                      : "sans bonus";
+                return (
+                  <button key={m} type="button" disabled={busy} aria-pressed={method === m} onClick={() => (m === method ? undefined : edit(setMethod)(m))} className={`${btnCls(method === m ? "primary" : "plain")} flex-col items-start text-left`}>
+                    <span>{m === "CARD" ? "Sur la carte (paiement d'origine)" : "En avoir boutique"}</span>
+                    <span className="text-xs font-normal opacity-80">{option ? `${fmtMoney(option.amount, currency)} · ${detail}` : "…"}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+
         {needsInput && !preview ? (
           <Btn variant="primary" busy={loading} disabled={target.kind === "GESTURE" && !amountOk} onClick={() => void load()}>
             Voir ce qui sera fait
           </Btn>
         ) : null}
-        {!needsInput && loading ? <p className="text-sm text-slate-500">Calcul par la boutique…</p> : null}
+        {!needsInput && loading ? <p className="text-sm text-slate-500">Calcul en cours…</p> : null}
 
         {preview ? (
           <div className="space-y-2">
+            {preview.items.length > 0 ? (
+              <div className="rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700">
+                <div className="text-xs font-medium text-slate-500 dark:text-slate-400">{preview.mode === "ADDRESS_CHANGE" ? "Part à la nouvelle adresse" : "Articles concernés"}</div>
+                <ul className="mt-1 space-y-0.5">
+                  {preview.items.map((it, i) => (
+                    <li key={`${it.label}-${i}`} className="flex gap-2 text-slate-800 dark:text-slate-100">
+                      <span className="flex-1">
+                        {it.quantity > 1 ? `${it.quantity} × ` : ""}
+                        {it.label}
+                      </span>
+                      <span className="tabular-nums text-slate-600 dark:text-slate-300">{fmtMoney(it.amount, currency)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
             <ul className="list-disc space-y-1 pl-5 text-sm text-slate-800 dark:text-slate-100">
               {preview.summary.map((s) => (
                 <li key={s}>{s}</li>
@@ -190,16 +275,22 @@ export function ActionModal({
             {preview.methods.length > 0 ? (
               <p className="text-sm text-slate-600 dark:text-slate-300">Remboursé sur : {preview.methods.map((m) => `${m.label} ${fmtMoney(m.amount, currency)}`).join(" · ")}</p>
             ) : null}
+            <p className="text-sm text-slate-600 dark:text-slate-300">Client : {preview.customerNotice}</p>
+            {draft ? (
+              <details className="rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700">
+                <summary className="cursor-pointer text-slate-700 dark:text-slate-200">Message au client, prêt après l&apos;action (à relire avant l&apos;envoi)</summary>
+                <p className="mt-2 whitespace-pre-wrap text-slate-800 dark:text-slate-100">{draft}</p>
+              </details>
+            ) : null}
             {refused ? <Banner tone="amber">{refused}</Banner> : null}
-            {!preview.enabled ? <Banner tone="blue">Aperçu seulement : rien n&apos;est fait d&apos;ici. Faire l&apos;opération dans Shopify, avec ces montants.</Banner> : null}
-            {refused && target.kind === "GESTURE" && amountOk ? (
-              <Btn variant="primary" onClick={() => onAsk(parsedAmount!)}>
-                Demander à Théo pour {fmtMoney(parsedAmount!, currency)}
+            {askable ? (
+              <Btn variant="primary" onClick={ask}>
+                {target.kind === "GESTURE" && parsedAmount !== null ? `Demander à Théo pour ${fmtMoney(parsedAmount, currency)}` : "Demander à Théo"}
               </Btn>
             ) : null}
             {allowed && preview.enabled ? (
               <>
-                {preview.mode !== "ADDRESS_CHANGE" ? (
+                {preview.mode !== "ADDRESS_CHANGE" && !isReturn ? (
                   <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
                     <input type="checkbox" checked={notifyCustomer} onChange={(e) => setNotifyCustomer(e.target.checked)} />
                     Envoyer au client l&apos;e-mail automatique de la boutique
@@ -211,6 +302,11 @@ export function ActionModal({
                 </label>
               </>
             ) : null}
+            {allowed && !preview.enabled ? (
+              <Banner tone="blue">
+                <span className="font-semibold">{ACTIONS_OFF_TEXT}.</span> Rien n&apos;est fait d&apos;ici : faire l&apos;opération là où elle se fait aujourd&apos;hui (Shopify{isReturn ? ", « Suivi des retours »" : ""}), avec ces montants.
+              </Banner>
+            ) : null}
           </div>
         ) : null}
 
@@ -220,8 +316,8 @@ export function ActionModal({
           <Btn onClick={onClose} disabled={busy}>
             Fermer sans rien faire
           </Btn>
-          {preview && allowed && preview.enabled ? (
-            <Btn variant={preview.reversible ? "primary" : "danger"} busy={busy} onClick={() => void confirm()}>
+          {preview && allowed ? (
+            <Btn variant={preview.reversible ? "primary" : "danger"} busy={busy} disabled={!preview.enabled || loading} onClick={() => void confirm()}>
               {confirmLabel}
             </Btn>
           ) : null}

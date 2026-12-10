@@ -7,7 +7,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * Do one SAV action in the shop (cancel, refund, goodwill, address). Refused unless SAV_ACTIONS_ENABLED
+ * Do one SAV action in the shop (cancel, refund, goodwill, address, return refund). Refused unless SAV_ACTIONS_ENABLED
  * is set; the rules are checked again on the live order; opKey makes a retry the same action.
  */
 export async function POST(req: NextRequest) {
