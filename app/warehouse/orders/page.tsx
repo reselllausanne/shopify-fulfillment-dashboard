@@ -139,7 +139,7 @@ export default function WarehouseOrdersPage() {
 
   const reserve = async (line: BoardLine, unitId: string) => {
     const r = await whGesture<{ warnings: string[] }>("sales/reserve", { opKey: newOpKey("rs"), unitId, channel: line.channel, lineRef: line.lineRef });
-    flow.notify(r.warnings.length ? "warn" : "ok", `Paire réservée pour la commande ${line.orderRef}.`, r.warnings.join(" ") || "Préparer le colis, puis l'expédier depuis « Expédier ».");
+    flow.notify(r.warnings.length ? "warn" : "ok", `Paire réservée pour la commande ${line.orderRef}.`, r.warnings.join(" ") || "La prendre en rayon depuis « Prélèvement ».");
     await refresh();
   };
   const shipDirect = async (line: BoardLine, unitId: string) => {
@@ -218,7 +218,7 @@ export default function WarehouseOrdersPage() {
         <Todo />
         <Notice tone="amber">
           Le lien entre les commandes et le stock étiqueté n'est pas encore activé sur ce serveur. Une fois activé, cette page liste aussi les commandes à servir depuis le stock, l'emplacement de chaque
-          paire, et enregistre la sortie de la bonne paire quand le colis part. L'expédition se fait depuis <Link className="font-semibold underline" href="/warehouse/expedition">Expédition</Link>.
+          paire, et enregistre la sortie de la bonne paire quand le colis part. L'expédition se fait depuis <Link className="font-semibold underline" href="/warehouse/emballage">Emballage</Link>.
         </Notice>
       </>
     );
@@ -256,8 +256,8 @@ export default function WarehouseOrdersPage() {
             <Btn busy={state.loading} onClick={() => void whPost<BoardResponse>("sales/sync", { force: true }).then(state.setData).catch(flow.notifyError)}>
               Actualiser
             </Btn>
-            <Link href="/warehouse/expedition" className="inline-flex min-h-[44px] items-center rounded-lg border border-[#02B334] bg-[#02C73A] px-4 text-sm font-semibold text-slate-950 hover:bg-[#02B334]">
-              Expédier
+            <Link href="/warehouse/prelevement" className="inline-flex min-h-[44px] items-center rounded-lg border border-[#02B334] bg-[#02C73A] px-4 text-sm font-semibold text-slate-950 hover:bg-[#02B334]">
+              Prélever
             </Link>
           </>
         }
@@ -392,8 +392,8 @@ export default function WarehouseOrdersPage() {
                   <LineArticle line={line} />
                   <div className="text-sm text-slate-600 dark:text-slate-300">
                     Aucune paire étiquetée de ce modèle : la commande est servie depuis un autre stock (ancien stock, magasin). L'expédier depuis{" "}
-                    <Link href="/warehouse/expedition" className="font-semibold underline">
-                      Expédier
+                    <Link href="/warehouse/emballage" className="font-semibold underline">
+                      Emballage
                     </Link>
                     .
                   </div>

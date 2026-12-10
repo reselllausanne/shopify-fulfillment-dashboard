@@ -40,7 +40,7 @@ describe("a book unit on the shipping screen", () => {
     expect(supplyOf(unit({ state: "BOUGHT", supplierName: "NER", supplierRef: "N-1" }))).toMatchObject({ stage: "BOUGHT", supplierName: "NER" });
     expect(supplyOf(unit({ state: "BOUGHT", supplierName: "NER" }))).toMatchObject({ stage: "OTHER_SUPPLIER", supplierName: "NER" });
     expect(supplyOf(unit({ state: "ARRIVED", tracking: "1Z" }))).toMatchObject({ stage: "ARRIVED", tracking: "1Z" });
-    for (const state of ["IN_STOCK", "PICKED", "PACKED"] as const) expect(supplyOf(unit({ state })).stage).toBe("IN_STOCK");
+    for (const state of ["IN_STOCK", "PICKED", "PACKED"] as const) expect(supplyOf(unit({ state }))).toMatchObject({ stage: "IN_STOCK", state });
   });
 
   it("groups open units per line, in their own order, and counts the whole line", () => {

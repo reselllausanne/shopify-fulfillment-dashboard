@@ -41,6 +41,8 @@ export type UnitSupply = {
   index?: number;
   /** When the purchase was made, when known. */
   purchasedAt?: string | null;
+  /** The unit's state in the source's own words (the order book's: PICKED, PACKED…), when it has one. */
+  state?: string | null;
 };
 
 export type ShippingLineInput = {
@@ -138,6 +140,8 @@ export type ShippingPair = {
   allocationId: string | null;
   /** The photo on the pair's own record, shown when the channel gave none. */
   imageUrl: string | null;
+  /** Place of the pair's location on the walk through the racks; null when it has no location. */
+  walkSequence?: number | null;
 };
 
 export type ShippingRow = Omit<ShippingLineInput, "units"> & {
@@ -153,6 +157,8 @@ export type ShippingRow = Omit<ShippingLineInput, "units"> & {
   late: boolean;
   ageDays: number;
   purchasedAt: string | null;
+  /** The unit's state in the order book (PICKED once taken from the shelf, PACKED once in a parcel); null without a book. */
+  bookState?: string | null;
   /** Why this unit needs a person today, in words; null when it simply waits its turn. */
   blocked: string | null;
   note: string | null;
@@ -202,6 +208,7 @@ const pairFromCandidate = (c: SaleCandidate): ShippingPair => ({
   ownerName: c.ownerKind === "PARTNER" ? c.ownerName : null,
   allocationId: null,
   imageUrl: c.itemImageUrl ?? null,
+  walkSequence: c.locationWalkSequence ?? null,
 });
 
 const pairFromAllocation = (a: SaleAllocationView): ShippingPair => ({
@@ -212,6 +219,7 @@ const pairFromAllocation = (a: SaleAllocationView): ShippingPair => ({
   ownerName: a.ownerKind === "PARTNER" ? a.ownerName : null,
   allocationId: a.id,
   imageUrl: a.itemImageUrl ?? null,
+  walkSequence: a.locationWalkSequence ?? null,
 });
 
 /** Express first, then the oldest order: the order in which pairs are given and rows are shown. */
@@ -249,11 +257,20 @@ export function buildShippingRows(
     const key = line.gtin ? gtinKey(line.gtin) : "";
     const shelf = free.get(key) ?? [];
     const age = Math.max(0, Math.floor((now - Date.parse(line.orderDate)) / DAY));
+    // The reserved pairs go first to the units already taken from the shelf (picked, packed), then in order.
+    const held = new Map<number, SaleAllocationView>();
+    const taken = (u: UnitSupply) => u.state === "PICKED" || u.state === "PACKED";
+    units.forEach((u, i) => {
+      if (taken(u) && mine.length) held.set(i, mine.shift()!);
+    });
+    units.forEach((_, i) => {
+      if (!held.has(i) && mine.length) held.set(i, mine.shift()!);
+    });
     units.forEach((unit, i) => {
       let step: ShippingStep;
       let pair: ShippingPair | null = null;
       let note: string | null = null;
-      const allocation = mine.shift();
+      const allocation = held.get(i);
       if (allocation) {
         step = "PICK";
         pair = pairFromAllocation(allocation);
@@ -294,6 +311,7 @@ export function buildShippingRows(
         late,
         ageDays: age,
         purchasedAt,
+        bookState: unit.state ?? null,
         blocked: whyBlocked({ step, ageDays: age, late, purchasedAt, tracking: unit.tracking }, now),
         note,
       });
