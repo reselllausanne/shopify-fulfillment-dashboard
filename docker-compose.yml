@@ -163,6 +163,10 @@ services:
       - .env
     environment:
       - NODE_OPTIONS=${GALAXUS_FEED_NODE_OPTIONS:---max-old-space-size=10240}
+      # Full feed exports read SupplierVariant/VariantMapping in physical order (~4 GB sequential
+      # instead of ~55 GB random per export) but peak at ~7.5 GB of heap: only the two 10 GB
+      # workers get it, never `web` (env_file must not carry GALAXUS_FEED_HEAP_SCAN itself).
+      - GALAXUS_FEED_HEAP_SCAN=${GALAXUS_FEED_HEAP_SCAN_WORKERS:-0}
       - GALAXUS_FEED_RUN_ON=worker
       - GALAXUS_FEED_WORKER=1
       - GALAXUS_FEED_WORKER_POLL_MS=${GALAXUS_FEED_WORKER_POLL_MS:-30000}
@@ -213,6 +217,7 @@ services:
       # Master/specs snapshot rebuild peaks ~8–10GB. Cap 10GB + expose-gc — NOT 12GB
       # (12GB + web/feed left no headroom → OS OOM on 15GB box).
       - NODE_OPTIONS=${OPS_BACKGROUND_NODE_OPTIONS:---max-old-space-size=10240 --expose-gc}
+      - GALAXUS_FEED_HEAP_SCAN=${GALAXUS_FEED_HEAP_SCAN_WORKERS:-0}
       - WORKER_POLL_MS=${OPS_BACKGROUND_POLL_MS:-3000}
       # STX shards ~15–20 min; keep above that so live jobs not marked stale mid-run.
       - WORKER_STALE_MS=${OPS_BACKGROUND_STALE_MS:-3600000}
