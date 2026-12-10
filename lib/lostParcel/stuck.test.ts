@@ -1,15 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
   LOST_PARCEL_BUSINESS_DAYS,
+  TRACKING_STOP_DAYS,
   businessDaysSince,
   compactTracking,
   easterSunday,
   isBusinessDay,
+  isFinalStatus,
   isStuck,
   lastEvent,
   lastEventAt,
+  lastNewsAt,
   lostParcelThreshold,
   swissPostTrackingLink,
+  trackingStopDue,
   vaudHolidays,
 } from "./stuck";
 
@@ -96,6 +100,29 @@ describe("isStuck", () => {
     for (const status of ["DELIVERED", "RETURNED", "WAITING_FOR_PICKUP", "delivered"]) {
       expect(isStuck({ status, lastMoveAt: d("2026-11-01T00:00:00Z"), now })).toBe(false);
     }
+  });
+});
+
+describe("Swiss Post's fair use", () => {
+  it("never asks again about a parcel delivered or returned; waiting for pickup is not the end", () => {
+    for (const status of ["DELIVERED", "RETURNED", "delivered"]) expect(isFinalStatus(status)).toBe(true);
+    for (const status of ["WAITING_FOR_PICKUP", "ON_GOING_DELIVERY", "CUSTOMS", "NOT_YET_SENT", "", null, undefined]) expect(isFinalStatus(status)).toBe(false);
+  });
+
+  it("dates the last news from the newest scan, a move seen after the alert, else the departure", () => {
+    expect(lastNewsAt({ shippedAt: "2026-12-01T10:00:00.000Z", lastScanAt: "2026-12-02T10:00:00.000Z" })?.toISOString()).toBe("2026-12-02T10:00:00.000Z");
+    expect(lastNewsAt({ shippedAt: "2026-12-01T10:00:00.000Z", lastScanAt: null, movedAt: "2026-12-05T08:00:00.000Z" })?.toISOString()).toBe("2026-12-05T08:00:00.000Z");
+    // A scan before the departure (the label's pre-advice) is not news.
+    expect(lastNewsAt({ shippedAt: d("2026-12-01T10:00:00Z"), lastScanAt: d("2026-12-01T08:00:00Z") })?.toISOString()).toBe("2026-12-01T10:00:00.000Z");
+    expect(lastNewsAt({ shippedAt: "nope", lastScanAt: "nope" })).toBeNull();
+  });
+
+  it("stops asking after 10 days without news, to the hour", () => {
+    expect(TRACKING_STOP_DAYS).toBe(10);
+    const last = d("2026-11-30T10:00:00Z");
+    expect(trackingStopDue(last, d("2026-12-10T09:59:00Z"))).toBe(false);
+    expect(trackingStopDue(last, d("2026-12-10T10:00:00Z"))).toBe(true);
+    expect(trackingStopDue(null, d("2026-12-10T10:00:00Z"))).toBe(false);
   });
 });
 

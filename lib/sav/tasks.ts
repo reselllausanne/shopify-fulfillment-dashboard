@@ -1,4 +1,5 @@
 import { prisma } from "@/app/lib/prisma";
+import { TRACKING_STOP_DAYS } from "@/lib/lostParcel/stuck";
 import { normalizeOrderName } from "./orderFacts";
 
 /**
@@ -37,6 +38,11 @@ export type LostParcelFacts = {
   checkedAt: string;
   /** The carrier scanned the parcel again after the alert. */
   movedAt?: string | null;
+  /**
+   * La Poste is no longer asked about the parcel: 10 days without a new event (fair use of its free tracking API).
+   * The task stays open; the facts above are the last ones read.
+   */
+  trackingStoppedAt?: string | null;
 };
 
 export type SavTaskDetails = {
@@ -210,11 +216,15 @@ export const LOST_PARCEL_ACTOR = "suivi-colis";
 const workingDays = (n: number) => `${n} jour${n > 1 ? "s" : ""} ouvré${n > 1 ? "s" : ""}`;
 
 /** Pure: the one line the list shows for a parcel without news (or that moved again after the alert). */
-export function lostParcelTaskTitle(p: Pick<LostParcelFacts, "carrier" | "trackingNumber" | "businessDays" | "lastScanAt" | "movedAt">, orderName: string): string {
+export function lostParcelTaskTitle(
+  p: Pick<LostParcelFacts, "carrier" | "trackingNumber" | "businessDays" | "lastScanAt" | "movedAt" | "trackingStoppedAt">,
+  orderName: string
+): string {
   const parcel = `commande ${orderName}, ${p.carrier} ${p.trackingNumber}`;
-  if (p.movedAt) return `Colis reparti : ${parcel}, nouveau scan après l'alerte. Fermer si le client est servi.`;
+  const stopped = p.trackingStoppedAt ? `, suivi arrêté après ${TRACKING_STOP_DAYS} jours sans nouvelle` : "";
+  if (p.movedAt) return `Colis reparti : ${parcel}, nouveau scan après l'alerte${stopped}. Fermer si le client est servi.`;
   const silence = p.lastScanAt ? `aucun nouveau scan depuis ${workingDays(p.businessDays)}` : `jamais scanné depuis son départ (${workingDays(p.businessDays)})`;
-  return `Colis bloqué : ${parcel}, ${silence}. Chercher avec La Poste ?`;
+  return `Colis bloqué : ${parcel}, ${silence}${stopped}. Chercher avec La Poste ?`;
 }
 
 export type LostParcelTaskRef = { id: string; status: SavTaskStatus; orderName: string; channel: string | null; orderRef: string | null; parcel: LostParcelFacts };
@@ -271,11 +281,16 @@ export async function refreshLostParcelTask(id: string, parcel: LostParcelFacts)
   return done.count > 0;
 }
 
-/** The carrier says delivered: the open task closes by itself with the reason written (it can be reopened). */
-export async function closeLostParcelTask(id: string, decision: string): Promise<boolean> {
+/**
+ * The carrier says delivered: the open task closes by itself with the reason written (it can be reopened). The
+ * reading that closed it stays on the task: reopened, its parcel is never asked about again (Swiss Post's fair use).
+ */
+export async function closeLostParcelTask(id: string, decision: string, parcel?: LostParcelFacts): Promise<boolean> {
+  const row = parcel ? await prisma.savTask.findUnique({ where: { id }, select: { details: true } }) : null;
+  const details = parcel ? { ...((row?.details as SavTaskDetails | null) ?? {}), parcel } : null;
   const done = await prisma.savTask.updateMany({
     where: { id, kind: "LOST_PARCEL", status: "OPEN" },
-    data: { status: "DONE", decision: clean(decision, 800), decidedBy: LOST_PARCEL_ACTOR, decidedAt: new Date() },
+    data: { status: "DONE", decision: clean(decision, 800), decidedBy: LOST_PARCEL_ACTOR, decidedAt: new Date(), ...(details ? { details: details as object } : {}) },
   });
   return done.count > 0;
 }

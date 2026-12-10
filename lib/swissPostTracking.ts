@@ -86,7 +86,7 @@ export function pickSwissPostMailpiece(data: unknown, mailpieceId: string): Swis
   return { mailpieceKey: best.mailpieceKey, mailpieceId: best.mailpieceId, status: best.status, statusTitle: best.statusTitle, lastUpdateAt: best.lastUpdateAt };
 }
 
-export type MailpieceSearchResponse = { ok: boolean; status: number; data: unknown };
+export type MailpieceSearchResponse = { ok: boolean; status: number; data: unknown; /** Retry-After of a 429, as sent. */ retryAfter?: string | null };
 
 /**
  * Why no mailpiece came out of a search:
@@ -94,18 +94,19 @@ export type MailpieceSearchResponse = { ok: boolean; status: number; data: unkno
  * - REFUSED: the API refused the number (400);
  * - UNKNOWN: the API does not know it (404, or an empty list);
  * - UNREADABLE: a success whose content is not a list of mailpieces with a key;
- * - HTTP: anything else (access refused, outage).
+ * - HTTP: anything else (too many requests, access refused, outage); a 429 keeps its Retry-After.
  */
 export type MailpieceLookupFailure = "NO_NUMBER" | "REFUSED" | "UNKNOWN" | "UNREADABLE" | "HTTP";
 
 export type MailpieceLookup =
   | { ok: true; mailpieceId: string; mailpiece: SwissPostMailpiece }
-  | { ok: false; why: MailpieceLookupFailure; mailpieceId: string | null; status: number; data: unknown };
+  | { ok: false; why: MailpieceLookupFailure; mailpieceId: string | null; status: number; data: unknown; retryAfter?: string | null };
 
 /**
  * Searches our parcel numbers one after the other, each once, until Swiss Post knows one. A refused or unknown
- * number moves to the next; an unreadable answer, an access problem or an outage stops at once (the next number
- * would meet the same). Exceptions of `search` (no credentials, token refused, network) are not caught.
+ * number moves to the next; an unreadable answer, a 429 (too many requests), an access problem or an outage stops
+ * at once (the next number would meet the same). Exceptions of `search` (no credentials, token refused, network)
+ * are not caught.
  */
 export async function findSwissPostMailpiece(
   numbers: ReadonlyArray<unknown>,
@@ -117,7 +118,7 @@ export async function findSwissPostMailpiece(
     if (!res.ok) {
       const why: MailpieceLookupFailure = res.status === 400 ? "REFUSED" : res.status === 404 ? "UNKNOWN" : "HTTP";
       failure = { ok: false, why, mailpieceId: id, status: res.status, data: res.data };
-      if (why === "HTTP") return failure;
+      if (why === "HTTP") return { ...failure, retryAfter: res.retryAfter ?? null };
       continue;
     }
     const list = listOf(res.data);

@@ -22,7 +22,42 @@ export function isTerminalStatus(status: string | null | undefined): boolean {
   return TERMINAL_STATUSES.has(String(status ?? "").toUpperCase());
 }
 
+/**
+ * Swiss Post statuses that end the journey: delivered (a parcel collected at a post office or a PickPost is
+ * delivered too) or returned to the sender. Swiss Post's fair use: such a parcel is never asked about again.
+ * Waiting for pickup is not one of them: the parcel is still to be collected or sent back.
+ */
+const FINAL_STATUSES = new Set(["DELIVERED", "RETURNED"]);
+
+export function isFinalStatus(status: string | null | undefined): boolean {
+  return FINAL_STATUSES.has(String(status ?? "").toUpperCase());
+}
+
+/** Swiss Post's fair use: no more requests about a parcel after 10 days without a new event. */
+export const TRACKING_STOP_DAYS = 10;
+
 const DAY_MS = 86_400_000;
+
+const validDate = (v: Date | string | null | undefined): Date | null => {
+  const d = v ? new Date(v) : null;
+  return d && Number.isFinite(d.getTime()) ? d : null;
+};
+
+/** The last news of a parcel: its newest carrier event, the moment it was seen moving again, else its departure. */
+export function lastNewsAt(p: { lastScanAt?: Date | string | null; movedAt?: Date | string | null; shippedAt: Date | string }): Date | null {
+  let best = validDate(p.shippedAt);
+  for (const v of [p.lastScanAt, p.movedAt]) {
+    const d = validDate(v);
+    if (d && (!best || d.getTime() > best.getTime())) best = d;
+  }
+  return best;
+}
+
+/** Ten days or more since the last news: Swiss Post is not asked about the parcel any more. */
+export function trackingStopDue(lastNews: Date | null, now: Date): boolean {
+  return lastNews !== null && now.getTime() - lastNews.getTime() >= TRACKING_STOP_DAYS * DAY_MS;
+}
+
 const ymdOf = (t: number) => new Date(t).toISOString().slice(0, 10);
 const ZURICH_DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Zurich", year: "numeric", month: "2-digit", day: "2-digit" });
 

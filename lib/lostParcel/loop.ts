@@ -9,7 +9,8 @@ import { isBusinessDay } from "./stuck";
  * fixed Zurich times on business days. No cron, no HTTP. A deploy restarts the worker: a pass already made for
  * the current time slot is not made again (the last pass is read from the job log), a missed one is caught up.
  *
- *   LOST_PARCEL_SCAN=1                 switch it on (off by default: nothing starts on deploy)
+ *   LOST_PARCEL_SCAN=1                 switch it on, after the dry run on the server (scripts/lost-parcel-alert.ts);
+ *                                      off by default: nothing starts on deploy
  *   LOST_PARCEL_SCAN_AT=08:30,15:30    pass times, Europe/Zurich, Monday to Friday minus Vaud public holidays
  *   other knobs (threshold, window, max reads, push): see scanConfigFromEnv in scan.ts
  */
@@ -52,7 +53,7 @@ export function dueSlot(now: Date, slots: number[], lastRunAt: Date | null): num
 
 export function startLostParcelLoop(): void {
   if (process.env.LOST_PARCEL_SCAN !== "1") {
-    console.info("[lost-parcel] off (set LOST_PARCEL_SCAN=1 to watch the parcels sent and open SAV tasks for stuck ones)");
+    console.info("[lost-parcel] off (LOST_PARCEL_SCAN=1 switches it on, after the dry run on the server: scripts/lost-parcel-alert.ts)");
     return;
   }
   const slots = parseSlots(process.env.LOST_PARCEL_SCAN_AT);
@@ -81,6 +82,12 @@ export function startLostParcelLoop(): void {
           refreshed: s.refreshed,
           closed: s.closed,
           pushed: s.pushed,
+          skippedFinal: s.skippedFinal,
+          skippedSilent: s.skippedSilent,
+          savedFinal: s.savedFinal,
+          trackingStopped: s.trackingStopped,
+          rateLimited: s.rateLimited,
+          pausedUntil: s.pausedUntil,
           stoppedEarly: s.stoppedEarly,
           firstError: s.firstError,
         });

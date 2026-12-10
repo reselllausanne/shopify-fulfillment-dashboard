@@ -94,6 +94,11 @@ describe("searching our numbers", () => {
     expect(await findSwissPostMailpiece([ID, ID2], search)).toMatchObject({ ok: false, why: "HTTP", status: 500 });
     expect(search).toHaveBeenCalledTimes(1);
   });
+  it("stops at once on a 429 and keeps its Retry-After for the caller", async () => {
+    const search = vi.fn(async () => ({ ...res(429, { status: 429, detail: "Too Many Requests" }), retryAfter: "60" }));
+    expect(await findSwissPostMailpiece([ID, ID2], search)).toMatchObject({ ok: false, why: "HTTP", status: 429, mailpieceId: ID, retryAfter: "60" });
+    expect(search).toHaveBeenCalledTimes(1);
+  });
   it("calls an empty list unknown and an odd success unreadable", async () => {
     expect(await findSwissPostMailpiece([ID], async () => res(200, list()))).toMatchObject({ ok: false, why: "UNKNOWN", mailpieceId: ID });
     expect(await findSwissPostMailpiece([ID], async () => res(200, { status: { status: "DELIVERED" } }))).toMatchObject({ ok: false, why: "UNREADABLE" });
@@ -129,6 +134,13 @@ describe("tracking client requests", () => {
     expect(String(token?.body)).toContain("scope=MYSB_MAILPIECE_TRACKING_B2B_READ");
     expect(call).toMatchObject({ method: "GET", url: `https://mysb.apis.post.ch/logistics/mailpiece/tracking/business/v1/mailpieces/?mailpieceId=${ID}` });
     expect(call?.headers).toMatchObject({ accept: "application/json", "accept-language": "fr", authorization: "Bearer tok" });
+  });
+
+  it("hands a 429 and its Retry-After up to the caller", async () => {
+    httpMock.mockImplementation(async (opts: Record<string, any>) =>
+      opts.label === "token" ? res(200, { access_token: "tok", expires_in: 300 }) : { ...res(429, { status: 429, detail: "Too Many Requests" }), retryAfter: "60" }
+    );
+    expect(await fetchSwissPostMailpiecesById(ID, "fr")).toMatchObject({ ok: false, status: 429, retryAfter: "60" });
   });
 
   it("asks the events with Swiss Post's key", async () => {

@@ -243,6 +243,8 @@ type SwissPostTrackingResponse = {
   ok: boolean;
   status: number;
   data: any;
+  /** Retry-After of a 429 (too many requests), as sent. */
+  retryAfter?: string | null;
 };
 
 async function swissPostTrackingFetch(path: string, language: string): Promise<SwissPostTrackingResponse> {

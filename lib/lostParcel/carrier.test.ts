@@ -1,5 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
-import { SYSTEMIC_FAILURES, classifyTrackingError, classifyTrackingFailure, readSwissPostParcel, type CarrierFetch } from "./carrier";
+import {
+  DEFAULT_PAUSE_MS,
+  MAX_PAUSE_MS,
+  SYSTEMIC_FAILURES,
+  classifyTrackingError,
+  classifyTrackingFailure,
+  pauseUntil,
+  readSwissPostParcel,
+  retryAfterUntil,
+  type CarrierFetch,
+} from "./carrier";
 
 /**
  * Answers shaped like the Swiss Post "Track consignments" OpenAPI 0.85.0 (developer.apis.post.ch): MailpieceList
@@ -9,9 +19,11 @@ import { SYSTEMIC_FAILURES, classifyTrackingError, classifyTrackingFailure, read
 const ID = "991234561234567890";
 const ID2 = "991234561234567891";
 
-type Res = { ok: boolean; status: number; data: unknown };
+type Res = { ok: boolean; status: number; data: unknown; retryAfter?: string | null };
 const res = (status: number, data: unknown): Res => ({ ok: status >= 200 && status < 300, status, data });
 const problem = (status: number, detail: string) => res(status, { type: "about:blank", title: "Error", status, detail });
+/** A 429 as the HTTP layer hands it up (lib/swissPostHttp.ts): the Retry-After header as sent. */
+const tooMany = (retryAfter: string | null): Res => ({ ...problem(429, "Too Many Requests"), retryAfter });
 
 const mailpiece = (over: Record<string, unknown> = {}) => ({
   mailpieceKey: "abc-123",
@@ -54,6 +66,49 @@ describe("why a tracking answer is not a reading", () => {
     expect(classifyTrackingError(new Error("Missing SWISS_POST_TRACKING_CLIENT_ID or SWISS_POST_TRACKING_CLIENT_SECRET")).reason).toBe("NOT_CONFIGURED");
     expect(classifyTrackingError(new Error('Swiss Post token error 400: {"error":"invalid_scope"}')).reason).toBe("ACCESS_DENIED");
     expect(classifyTrackingError(new Error("Swiss Post API unreachable (connect timeout)")).reason).toBe("ERROR");
+  });
+});
+
+describe("too many requests (429)", () => {
+  it("is a failure of its own, never counted with the access failures", () => {
+    expect(classifyTrackingFailure(429, { detail: "Too Many Requests" })).toMatchObject({ reason: "RATE_LIMITED", message: expect.stringContaining("La Poste demande de ralentir") });
+    expect(classifyTrackingError(new Error('Swiss Post token error 429: {"error":"too_many_requests"}')).reason).toBe("RATE_LIMITED");
+    expect(SYSTEMIC_FAILURES).not.toContain("RATE_LIMITED");
+  });
+
+  it("on the search: stops at once, never tries the next number, keeps the Retry-After", async () => {
+    const api = fakeApi({ [ID]: tooMany("120"), [ID2]: list(mailpiece({ mailpieceId: ID2 })) });
+    const r = await readSwissPostParcel([ID, ID2], api);
+    expect(r).toEqual({ ok: false, reason: "RATE_LIMITED", message: expect.stringContaining("HTTP 429"), retryAfter: "120" });
+    expect(api.search).toHaveBeenCalledTimes(1);
+    expect(api.events).not.toHaveBeenCalled();
+  });
+
+  it("on the events: keeps the Retry-After too, an HTTP date as well as seconds", async () => {
+    const date = "Thu, 10 Dec 2026 09:30:00 GMT";
+    const r = await readSwissPostParcel([ID], fakeApi({ [ID]: list(mailpiece()) }, { "abc-123": tooMany(date) }));
+    expect(r).toMatchObject({ ok: false, reason: "RATE_LIMITED", retryAfter: date });
+    const bare = await readSwissPostParcel([ID], fakeApi({ [ID]: tooMany(null) }));
+    expect(bare).toMatchObject({ ok: false, reason: "RATE_LIMITED", retryAfter: null });
+  });
+
+  it("reads Retry-After as seconds or as an HTTP date", () => {
+    const at = new Date("2026-12-10T08:30:00Z");
+    expect(retryAfterUntil("120", at)?.toISOString()).toBe("2026-12-10T08:32:00.000Z");
+    expect(retryAfterUntil(" 0 ", at)?.toISOString()).toBe("2026-12-10T08:30:00.000Z");
+    expect(retryAfterUntil("Thu, 10 Dec 2026 09:30:00 GMT", at)?.toISOString()).toBe("2026-12-10T09:30:00.000Z");
+    expect(retryAfterUntil("", at)).toBeNull();
+    expect(retryAfterUntil(null, at)).toBeNull();
+    expect(retryAfterUntil("soon", at)).toBeNull();
+  });
+
+  it("pauses as long as Swiss Post says, an hour when it says nothing, never in the past, a week at most", () => {
+    const at = new Date("2026-12-10T08:30:00Z");
+    expect(pauseUntil("600", at).toISOString()).toBe("2026-12-10T08:40:00.000Z");
+    expect(pauseUntil(null, at).getTime()).toBe(at.getTime() + DEFAULT_PAUSE_MS);
+    expect(pauseUntil("soon", at).getTime()).toBe(at.getTime() + DEFAULT_PAUSE_MS);
+    expect(pauseUntil("Wed, 09 Dec 2026 08:00:00 GMT", at).toISOString()).toBe(at.toISOString());
+    expect(pauseUntil(String(30 * 86_400), at).getTime()).toBe(at.getTime() + MAX_PAUSE_MS);
   });
 });
 

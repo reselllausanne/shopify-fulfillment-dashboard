@@ -5,6 +5,7 @@ import {
   parcelFromDecathlonShipment,
   parcelFromGalaxusShipment,
   parcelFromShopifyRecord,
+  saveShopifyFinalStatus,
   type GalaxusShipmentRow,
   type ParcelDb,
   type ShopifyRecordRow,
@@ -14,6 +15,7 @@ import {
 const shipped = new Date("2026-12-04T15:00:00Z");
 
 const shopifyRow = (over: Partial<ShopifyRecordRow> = {}): ShopifyRecordRow => ({
+  id: "rec-6001",
   shopifyOrderId: "gid://shopify/Order/6001",
   shopifyOrderName: "#8101",
   trackingNumber: "996012345612345678",
@@ -48,6 +50,7 @@ describe("Shopify parcels", () => {
       carrier: "Poste suisse",
       shippedAt: shipped,
       mailpieceIds: ["996012345612345678"],
+      recordIds: ["rec-6001"],
     });
   });
 
@@ -68,8 +71,11 @@ describe("Shopify parcels", () => {
     expect(p?.mailpieceIds).toEqual(["996012345612345678"]);
   });
 
-  it("leaves out what the carrier already said is delivered", () => {
+  it("leaves out what the carrier already said is delivered or returned (fair use: never asked again)", () => {
     expect(parcelFromShopifyRecord(shopifyRow({ swissPostStatus: "DELIVERED" }), null)).toBeNull();
+    expect(parcelFromShopifyRecord(shopifyRow({ swissPostStatus: "RETURNED" }), null)).toBeNull();
+    // The label status the scan station writes there is not a carrier status.
+    expect(parcelFromShopifyRecord(shopifyRow({ swissPostStatus: "OK" }), null)).not.toBeNull();
   });
 
   it("takes the record date when the label date is unknown, and the order id when the name is", () => {
@@ -113,6 +119,32 @@ describe("one row per parcel", () => {
     const merged = mergeParcels([p("A", "2026-12-01T00:00:00Z"), null, p("B", "2026-12-05T00:00:00Z")], [p("A", "2026-12-03T00:00:00Z", "GALAXUS_DIRECT"), p("C", "2026-12-04T00:00:00Z", "GALAXUS_DIRECT")]);
     expect(merged.map((x) => `${x.key}:${x.channel}`)).toEqual(["B:SHOPIFY", "C:GALAXUS_DIRECT", "A:SHOPIFY"]);
   });
+
+  it("keeps every Shopify record of one parcel (one parcel for two orders): each keeps the final status", () => {
+    const first = { ...p("A", "2026-12-01T00:00:00Z"), recordIds: ["r1"] };
+    const second = { ...p("A", "2026-12-01T00:00:00Z"), recordIds: ["r2", "r1"] };
+    const [merged] = mergeParcels([first, second]);
+    expect(merged.recordIds).toEqual(["r1", "r2"]);
+    expect(first.recordIds).toEqual(["r1"]);
+  });
+});
+
+describe("the final Swiss Post status of a Shopify parcel", () => {
+  const dbWith = (count: number) => ({ shopifyFulfillmentRecord: { updateMany: vi.fn(async () => ({ count })) } });
+
+  it("is written on its own fulfillment records only, in the column the tracking route writes too", async () => {
+    const db = dbWith(2);
+    expect(await saveShopifyFinalStatus(db as never, ["r1", "r2", "r1", ""], "delivered")).toBe(true);
+    expect(db.shopifyFulfillmentRecord.updateMany).toHaveBeenCalledTimes(1);
+    expect(db.shopifyFulfillmentRecord.updateMany).toHaveBeenCalledWith({ where: { id: { in: ["r1", "r2"] } }, data: { swissPostStatus: "DELIVERED" } });
+  });
+
+  it("writes nothing without a record, and says so when no record took it", async () => {
+    const db = dbWith(0);
+    expect(await saveShopifyFinalStatus(db as never, [], "DELIVERED")).toBe(false);
+    expect(db.shopifyFulfillmentRecord.updateMany).not.toHaveBeenCalled();
+    expect(await saveShopifyFinalStatus(db as never, ["gone"], "RETURNED")).toBe(false);
+  });
 });
 
 describe("reading the parcels sent", () => {
@@ -144,6 +176,9 @@ describe("reading the parcels sent", () => {
     const since = new Date(now.getTime() - 21 * 86_400_000);
     expect(calls.shopify.where).toEqual({ labelGeneratedAt: { gte: since } });
     expect(calls.shopify.orderBy).toEqual({ labelGeneratedAt: "desc" });
+    // The record id comes along: a final status is written back on it.
+    expect((calls.shopify as unknown as { select: Record<string, boolean> }).select).toMatchObject({ id: true, swissPostStatus: true });
+    expect(parcels.find((p) => p.channel === "SHOPIFY")?.recordIds).toEqual(["rec-6001"]);
     for (const c of [calls.shopify, calls.galaxus, calls.decathlon]) expect(c.take).toBeGreaterThan(0);
     expect(parcels.map((p) => `${p.channel}:${p.key}`).sort()).toEqual(["GALAXUS_DIRECT:996011111122222222", "SHOPIFY:996012345612345678"]);
     expect(warnings).toEqual(['Colis Decathlon : relation "DecathlonShipment" does not exist']);

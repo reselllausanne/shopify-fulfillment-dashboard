@@ -14,8 +14,12 @@ export type LostParcelRun = { at: string; success: boolean; summary: ScanSummary
 
 type RunDb = Pick<PrismaClient, "galaxusJobRun">;
 
-/** A pass failed when parcels were due and the carrier answered for none of them. */
-export function runSucceeded(s: Pick<ScanSummary, "due" | "checked">): boolean {
+/**
+ * A pass failed when parcels were due and the carrier answered for none of them. A pass that waited, as Swiss
+ * Post asked after a 429, did what it had to.
+ */
+export function runSucceeded(s: Pick<ScanSummary, "due" | "checked"> & Partial<Pick<ScanSummary, "pausedUntil">>): boolean {
+  if (s.pausedUntil) return true;
   return !(s.due > 0 && s.checked === 0);
 }
 
@@ -58,13 +62,33 @@ export function describeLostParcelWatch(run: LostParcelRun | null, now: Date, fa
   return { ...watchWords(run, now), threshold: run?.summary?.threshold ?? fallbackThreshold };
 }
 
+/** "10.12 à 09:30" in Zurich, from an ISO time (null when unreadable). */
+function dayAt(isoTime: string | null | undefined): string | null {
+  const t = isoTime ? new Date(isoTime) : null;
+  return t && Number.isFinite(t.getTime()) ? `${ddmm(t)} à ${hhmm(t)}` : null;
+}
+
 function watchWords(run: LostParcelRun | null, now: Date): Omit<WatchWord, "threshold"> {
-  if (!run) return { tone: "slate", text: "Aucun contrôle des colis enregistré : le contrôle automatique n'est pas lancé (LOST_PARCEL_SCAN=1 sur le worker)." };
+  if (!run) return { tone: "slate", text: "Aucun contrôle des colis enregistré : surveillance éteinte, à allumer après l'essai à blanc sur le serveur." };
   const at = new Date(run.at);
   const when = `Dernier contrôle le ${ddmm(at)} à ${hhmm(at)}`;
   const stale = now.getTime() - at.getTime() > 3 * DAY ? " Aucun contrôle depuis plus de 3 jours : vérifier le worker." : "";
   const s = run.summary;
   if (!s) return { tone: run.success ? "green" : "red", text: `${when}.${run.error ? ` ${run.error}` : ""}${stale}` };
+  // Swiss Post asked to slow down (429): the watch waits as long as it was told.
+  const pausedTill = dayAt(s.pausedUntil);
+  if (pausedTill && !s.rateLimited) {
+    return { tone: "amber", text: `${when} : en pause, La Poste a demandé d'attendre (trop de requêtes) jusqu'au ${pausedTill}. Aucun colis demandé, reprise au passage suivant.${stale}` };
+  }
+  const limitedTill = dayAt(s.rateLimited?.until);
+  if (limitedTill) {
+    const read = s.checked > 0 ? `${s.checked} colis suivi${s.checked > 1 ? "s" : ""}${s.stuck ? `, ${plural(s.stuck, "bloqué", "bloqués")}` : ", aucun bloqué"} ; ` : "";
+    const left = s.notAsked ?? 0;
+    return {
+      tone: "amber",
+      text: `${when} : ${read}arrêté sur demande de La Poste (trop de requêtes)${left ? `, ${plural(left, "colis pas demandé", "colis pas demandés")}` : ""}. Pas de nouvelle demande avant le ${limitedTill}.${stale}`,
+    };
+  }
   if (s.due === 0) return { tone: stale ? "amber" : "green", text: `${when} : ${s.watched} colis parti${s.watched > 1 ? "s" : ""} sur ${s.windowDays} jours, aucun à vérifier.${stale}` };
   if (s.checked === 0) {
     return {

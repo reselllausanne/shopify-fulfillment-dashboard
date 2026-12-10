@@ -64,6 +64,15 @@ describe("the line a lost-parcel task shows", () => {
     );
     expect(lostParcelTaskTitle(facts({ movedAt: "2026-12-10T09:00:00.000Z" }), "#8101")).toContain("Colis reparti");
   });
+
+  it("says when La Poste is no longer asked, after 10 days without news", () => {
+    expect(lostParcelTaskTitle(facts({ businessDays: 8, trackingStoppedAt: "2026-12-17T07:30:00.000Z" }), "#8101")).toBe(
+      "Colis bloqué : commande #8101, Poste suisse 99.60.123456.12345678, aucun nouveau scan depuis 8 jours ouvrés, suivi arrêté après 10 jours sans nouvelle. Chercher avec La Poste ?"
+    );
+    expect(lostParcelTaskTitle(facts({ movedAt: "2026-12-07T09:00:00.000Z", trackingStoppedAt: "2026-12-17T07:30:00.000Z" }), "#8101")).toContain(
+      "nouveau scan après l'alerte, suivi arrêté après 10 jours sans nouvelle. Fermer si le client est servi."
+    );
+  });
 });
 
 describe("one task per parcel, ever", () => {
@@ -105,6 +114,26 @@ describe("one task per parcel, ever", () => {
     expect(rows[0]).toMatchObject({ status: "DONE", decision: "Livré selon La Poste.", decidedBy: "suivi-colis" });
     expect(await closeLostParcelTask(task.id, "encore")).toBe(false);
     expect(await refreshLostParcelTask(task.id, facts())).toBe(false);
+  });
+
+  it("keeps on the closed task the reading that closed it, and nothing else of the task changes", async () => {
+    const { task } = await openLostParcelTask(input());
+    rows[0].details.note = "appel client";
+    const title = rows[0].title;
+    const delivered = facts({ carrierStatus: "DELIVERED", carrierStatusText: "Distribué", checkedAt: "2026-12-11T07:30:00.000Z" });
+    expect(await closeLostParcelTask(task.id, "Livré selon La Poste.", delivered)).toBe(true);
+    expect(rows[0]).toMatchObject({ status: "DONE", title, details: { note: "appel client", parcel: { carrierStatus: "DELIVERED", checkedAt: "2026-12-11T07:30:00.000Z" } } });
+    // Already decided: the reading is not written over the person's decision.
+    expect(await closeLostParcelTask(task.id, "encore", facts({ carrierStatus: "RETURNED" }))).toBe(false);
+    expect(rows[0].details.parcel.carrierStatus).toBe("DELIVERED");
+  });
+
+  it("keeps the task open when the tracking stops, and says so", async () => {
+    const { task } = await openLostParcelTask(input());
+    expect(await refreshLostParcelTask(task.id, facts({ businessDays: 8, trackingStoppedAt: "2026-12-17T07:30:00.000Z" }))).toBe(true);
+    expect(rows[0]).toMatchObject({ status: "OPEN", decision: null });
+    expect(rows[0].title).toContain("suivi arrêté après 10 jours sans nouvelle");
+    expect(rows[0].details.parcel.trackingStoppedAt).toBe("2026-12-17T07:30:00.000Z");
   });
 
   it("finds the tasks by parcel key", async () => {

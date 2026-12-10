@@ -29,6 +29,8 @@ export type WatchedParcel = {
   shippedAt: Date;
   /** The parcel numbers Swiss Post may know the parcel by (mailpiece IDs, without dots), best first. */
   mailpieceIds: string[];
+  /** Shopify: the fulfillment records of the parcel, where its final Swiss Post status is kept (swissPostStatus). */
+  recordIds?: string[];
 };
 
 const clean = (v: string | null | undefined) => {
@@ -37,6 +39,7 @@ const clean = (v: string | null | undefined) => {
 };
 
 export type ShopifyRecordRow = {
+  id: string;
   shopifyOrderId: string;
   shopifyOrderName: string | null;
   trackingNumber: string;
@@ -51,7 +54,10 @@ export type ShopifyRecordRow = {
 
 export type ShopifyOrderFacts = { cancelledAt: Date | null; financialStatus: string | null; orderName?: string | null };
 
-/** Pure: a Shopify parcel worth watching, or null (cancelled or refunded order, known delivered, not Swiss Post). */
+/**
+ * Pure: a Shopify parcel worth watching, or null (cancelled or refunded order, not Swiss Post, or a status after which
+ * it is not lost: delivered or returned, kept on the record by the watch, or waiting at a post office).
+ */
 export function parcelFromShopifyRecord(r: ShopifyRecordRow, order: ShopifyOrderFacts | null | undefined): WatchedParcel | null {
   if (order?.cancelledAt || /^refunded$/i.test(String(order?.financialStatus ?? "").trim())) return null;
   if (isTerminalStatus(r.swissPostStatus)) return null;
@@ -68,6 +74,7 @@ export function parcelFromShopifyRecord(r: ShopifyRecordRow, order: ShopifyOrder
     carrier: SWISS_POST,
     shippedAt: r.labelGeneratedAt ?? r.createdAt,
     mailpieceIds: swissPostMailpieceIds([r.swissPostLabelId, r.trackingNumber, r.swissPostBarcode]),
+    recordIds: [r.id],
   };
 }
 
@@ -130,12 +137,18 @@ export function parcelFromDecathlonShipment(s: DecathlonShipmentRow): WatchedPar
   };
 }
 
-/** Pure: one row per parcel (the first source that names it wins), the most recent departures first. */
+/**
+ * Pure: one row per parcel (the first source that names it wins), the most recent departures first. The Shopify
+ * records of one parcel (one parcel for two orders) all stay on it: each keeps the final status.
+ */
 export function mergeParcels(...lists: Array<Array<WatchedParcel | null>>): WatchedParcel[] {
   const seen = new Map<string, WatchedParcel>();
   for (const list of lists) {
     for (const p of list) {
-      if (p && p.key && !seen.has(p.key)) seen.set(p.key, p);
+      if (!p || !p.key) continue;
+      const first = seen.get(p.key);
+      if (!first) seen.set(p.key, p);
+      else if (p.recordIds?.length) seen.set(p.key, { ...first, recordIds: [...new Set([...(first.recordIds ?? []), ...p.recordIds])] });
     }
   }
   return [...seen.values()].sort((a, b) => b.shippedAt.getTime() - a.shippedAt.getTime());
@@ -170,6 +183,7 @@ export async function listWatchedParcels(db: ParcelDb, opts: { now: Date; window
       orderBy: { labelGeneratedAt: "desc" },
       take: PER_SOURCE,
       select: {
+        id: true,
         shopifyOrderId: true,
         shopifyOrderName: true,
         trackingNumber: true,
@@ -223,4 +237,17 @@ export async function listWatchedParcels(db: ParcelDb, opts: { now: Date; window
   });
 
   return { parcels: mergeParcels(shopify, galaxus, decathlon), warnings };
+}
+
+/**
+ * Swiss Post says the parcel is delivered or returned: its Shopify fulfillment records keep that status (the column
+ * the tracking route writes too), and the watch leaves them out from then on (parcelFromShopifyRecord). Our own
+ * table only: nothing is written to Shopify. False when no record took it.
+ */
+export async function saveShopifyFinalStatus(db: Pick<PrismaClient, "shopifyFulfillmentRecord">, recordIds: string[], status: string): Promise<boolean> {
+  const ids = [...new Set(recordIds.filter(Boolean))];
+  const value = String(status ?? "").trim().toUpperCase();
+  if (ids.length === 0 || !value) return false;
+  const done = await db.shopifyFulfillmentRecord.updateMany({ where: { id: { in: ids } }, data: { swissPostStatus: value } });
+  return done.count > 0;
 }

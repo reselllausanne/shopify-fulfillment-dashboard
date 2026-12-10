@@ -24,14 +24,42 @@ const summary = (over: Partial<ScanSummary> = {}): ScanSummary => ({
   firstError: null,
   stoppedEarly: false,
   warnings: [],
+  skippedFinal: 0,
+  skippedSilent: 0,
+  savedFinal: 0,
+  trackingStopped: 0,
+  notAsked: 0,
+  rateLimited: null,
+  pausedUntil: null,
+  memory: { final: {}, silent: {} },
   ...over,
 });
 
 const run = (s: ScanSummary | null, at = "2026-12-10T07:30:00.000Z"): LostParcelRun => ({ at, success: s ? runSucceeded(s) : true, summary: s, error: s?.firstError ?? null });
 
 describe("the watch in one sentence", () => {
-  it("says when nothing ever ran", () => {
-    expect(describeLostParcelWatch(null, now, 3)).toEqual({ tone: "slate", threshold: 3, text: expect.stringContaining("LOST_PARCEL_SCAN=1") });
+  it("says when nothing ever ran, without inviting to switch the watch on before the dry run", () => {
+    const w = describeLostParcelWatch(null, now, 3);
+    expect(w).toEqual({ tone: "slate", threshold: 3, text: "Aucun contrôle des colis enregistré : surveillance éteinte, à allumer après l'essai à blanc sur le serveur." });
+    expect(w.text).not.toContain("LOST_PARCEL_SCAN");
+  });
+
+  it("says in amber that La Poste asked to slow down, how many parcels were left, and until when nothing is asked", () => {
+    const limited = summary({ checked: 40, unreadable: 260, notAsked: 259, stoppedEarly: true, failures: { RATE_LIMITED: 1 }, rateLimited: { at: "2026-12-10T07:31:00.000Z", retryAfter: "3600", until: "2026-12-10T08:31:00.000Z" } });
+    const w = describeLostParcelWatch(run(limited), now, 3);
+    expect(w.tone).toBe("amber");
+    expect(w.text).toBe("Dernier contrôle le 10.12 à 08:30 : 40 colis suivis, aucun bloqué ; arrêté sur demande de La Poste (trop de requêtes), 259 colis pas demandés. Pas de nouvelle demande avant le 10.12 à 09:31.");
+    // A 429 on the very first request is not an access problem: no red "not watched".
+    const first = describeLostParcelWatch(run(summary({ checked: 0, unreadable: 300, notAsked: 299, rateLimited: { at: "2026-12-10T07:30:00.000Z", retryAfter: null, until: "2026-12-10T08:30:00.000Z" } })), now, 3);
+    expect(first.tone).toBe("amber");
+    expect(first.text).toContain("arrêté sur demande de La Poste");
+  });
+
+  it("says a pass waited as La Poste asked, and counts it a success", () => {
+    const paused = summary({ checked: 0, unreadable: 300, notAsked: 300, stoppedEarly: true, pausedUntil: "2026-12-11T07:31:00.000Z" });
+    const w = describeLostParcelWatch(run(paused), now, 3);
+    expect(w).toMatchObject({ tone: "amber", text: "Dernier contrôle le 10.12 à 08:30 : en pause, La Poste a demandé d'attendre (trop de requêtes) jusqu'au 11.12 à 08:31. Aucun colis demandé, reprise au passage suivant." });
+    expect(runSucceeded(paused)).toBe(true);
   });
 
   it("says the parcels are watched and none is stuck", () => {

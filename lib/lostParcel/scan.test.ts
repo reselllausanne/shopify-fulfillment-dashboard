@@ -2,7 +2,22 @@ import { describe, expect, it, vi } from "vitest";
 import type { LostParcelFacts, LostParcelTaskRef } from "@/lib/sav/tasks";
 import type { CarrierRead } from "./carrier";
 import type { WatchedParcel } from "./parcels";
-import { factsOf, judge, parcelFromTask, pushText, runLostParcelScan, scanConfigFromEnv, type ScanConfig, type ScanDeps } from "./scan";
+import {
+  carriedState,
+  emptyMemory,
+  factsOf,
+  judge,
+  keptMemory,
+  memoryIndex,
+  memorySize,
+  parcelFromTask,
+  pushText,
+  runLostParcelScan,
+  scanConfigFromEnv,
+  type ParcelMemory,
+  type ScanConfig,
+  type ScanDeps,
+} from "./scan";
 
 const now = new Date("2026-12-10T08:30:00Z"); // Thursday
 const cfg: ScanConfig = { threshold: 3, windowDays: 21, maxReads: 600, concurrency: 2, breakAfter: 3, push: true };
@@ -67,11 +82,15 @@ function deps(parcels: WatchedParcel[], reads: Record<string, CarrierRead>, task
     openTask: vi.fn(async (p: WatchedParcel) => ({ created: !tasks.some((t) => t.parcel.key === p.key) })),
     refreshTask: vi.fn(async () => true),
     closeTask: vi.fn(async () => true),
+    saveFinalStatus: vi.fn(async (_p: WatchedParcel, _status: string) => true),
     push: vi.fn(async () => true),
+    clock: () => now,
     ...over,
   };
   return d;
 }
+
+const sortedIndex = (m: ParcelMemory) => [...memoryIndex(m)].sort((a, b) => a[0].localeCompare(b[0]));
 
 describe("one pass of the parcel watch", () => {
   it("opens one task for a parcel silent for 3 business days and pushes it once", async () => {
@@ -124,7 +143,8 @@ describe("one pass of the parcel watch", () => {
     const d = deps([parcel(key, "2026-12-01T10:00:00Z")], { [key]: reading("DELIVERED", null) }, [taskRef(key, "OPEN")]);
     const s = await runLostParcelScan(d);
     expect(s).toMatchObject({ closed: 1, stuck: 0 });
-    expect(d.closeTask).toHaveBeenCalledWith(`task-${key}`, expect.stringContaining("Livré selon La Poste"));
+    // The reading that closed it stays on the task: reopened by hand, its parcel is not asked again (rule 1 below).
+    expect(d.closeTask).toHaveBeenCalledWith(`task-${key}`, expect.stringContaining("Livré selon La Poste"), expect.objectContaining({ key, carrierStatus: "DELIVERED" }));
   });
 
   it("tells the open task when the parcel moves again", async () => {
@@ -192,6 +212,7 @@ describe("one pass of the parcel watch", () => {
     expect(d.closeTask).not.toHaveBeenCalled();
     expect(d.refreshTask).not.toHaveBeenCalled();
     expect(d.push).not.toHaveBeenCalled();
+    expect(d.saveFinalStatus).not.toHaveBeenCalled();
   });
 
   it("reads at most LOST_PARCEL_MAX parcels, open tasks first", async () => {
@@ -211,6 +232,221 @@ describe("one pass of the parcel watch", () => {
   });
 });
 
+describe("fair use, rule 1: a parcel delivered or returned is never asked again", () => {
+  it("keeps a delivered Galaxus parcel in the memory, and the next pass does not ask", async () => {
+    const key = "996000000000100001";
+    const p = parcel(key, "2026-12-01T10:00:00Z", { channel: "GALAXUS_DIRECT" });
+    const first = deps([p], { [key]: reading("DELIVERED", null) });
+    const s1 = await runLostParcelScan(first);
+    expect(s1).toMatchObject({ checked: 1, savedFinal: 1, skippedFinal: 0 });
+    expect(s1.memory.final).toEqual({ "2026-12-10": [key] });
+    expect(first.saveFinalStatus).not.toHaveBeenCalled();
+
+    const next = deps([p], {}, [], { now: new Date("2026-12-10T14:30:00Z"), previous: carriedState(s1) });
+    const s2 = await runLostParcelScan(next);
+    expect(next.read).not.toHaveBeenCalled();
+    expect(s2).toMatchObject({ skippedFinal: 1, due: 0, checked: 0 });
+    expect(s2.memory.final).toEqual({ "2026-12-10": [key] });
+  });
+
+  it("keeps a delivered or returned Shopify parcel on its fulfillment records, not in the memory", async () => {
+    const a = parcel("996000000000100002", "2026-12-01T10:00:00Z", { recordIds: ["rec-a"] });
+    const b = parcel("996000000000100003", "2026-12-01T10:00:00Z", { recordIds: ["rec-b"] });
+    const d = deps([a, b], { [a.key]: reading("DELIVERED", null), [b.key]: reading("RETURNED", null) });
+    const s = await runLostParcelScan(d);
+    expect(d.saveFinalStatus).toHaveBeenCalledWith(a, "DELIVERED");
+    expect(d.saveFinalStatus).toHaveBeenCalledWith(b, "RETURNED");
+    expect(s).toMatchObject({ savedFinal: 2 });
+    expect(memorySize(s.memory)).toBe(0);
+  });
+
+  it("falls back to the memory when the Shopify record cannot keep it", async () => {
+    const a = parcel("996000000000100004", "2026-12-01T10:00:00Z", { recordIds: ["rec-gone"] });
+    const b = parcel("996000000000100005", "2026-12-01T10:00:00Z", { recordIds: ["rec-b"] });
+    const saveFinalStatus = vi.fn(async (p: WatchedParcel) => {
+      if (p.key === b.key) throw new Error("database down");
+      return false;
+    });
+    const s = await runLostParcelScan(deps([a, b], { [a.key]: reading("DELIVERED", null), [b.key]: reading("DELIVERED", null) }, [], { saveFinalStatus }));
+    expect(sortedIndex(s.memory)).toEqual([
+      [a.key, "final"],
+      [b.key, "final"],
+    ]);
+    expect(s.warnings.join(" ")).toContain("database down");
+  });
+
+  it("in a dry run, writes no record and keeps the memory in the summary only", async () => {
+    const a = parcel("996000000000100006", "2026-12-01T10:00:00Z", { recordIds: ["rec-a"] });
+    const d = deps([a], { [a.key]: reading("DELIVERED", null) }, [], { dryRun: true });
+    const s = await runLostParcelScan(d);
+    expect(d.saveFinalStatus).not.toHaveBeenCalled();
+    expect(memoryIndex(s.memory).get(a.key)).toBe("final");
+  });
+
+  it("never asks about the parcel of an open task that already says delivered or returned (a task reopened by hand)", async () => {
+    const a = "996000000000100007";
+    const b = "996000000000100008";
+    const d = deps([parcel(a, "2026-12-01T10:00:00Z"), parcel(b, "2026-12-01T10:00:00Z")], {}, [taskRef(a, "OPEN", { carrierStatus: "DELIVERED" }), taskRef(b, "OPEN", { carrierStatus: "RETURNED" })]);
+    const s = await runLostParcelScan(d);
+    expect(d.read).not.toHaveBeenCalled();
+    expect(s).toMatchObject({ skippedFinal: 2, due: 0 });
+  });
+});
+
+describe("fair use, rule 2: no request after 10 days without news", () => {
+  it("stops asking about the parcel of an open task silent for 10 days: no request, the task stays open and says so", async () => {
+    const key = "996000000000200001";
+    const task = taskRef(key, "OPEN", { shippedAt: "2026-11-27T10:00:00.000Z", lastScanAt: "2026-11-29T10:00:00.000Z" });
+    const d = deps([parcel(key, "2026-11-27T10:00:00Z")], { [key]: reading("ON_GOING_DELIVERY", "2026-11-29T10:00:00Z") }, [task]);
+    const s = await runLostParcelScan(d);
+    expect(d.read).not.toHaveBeenCalled();
+    expect(s).toMatchObject({ skippedSilent: 1, trackingStopped: 1, due: 0, checked: 0 });
+    expect(d.refreshTask).toHaveBeenCalledWith(`task-${key}`, expect.objectContaining({ trackingStoppedAt: now.toISOString(), lastScanAt: "2026-11-29T10:00:00.000Z", businessDays: 9 }));
+    expect(d.closeTask).not.toHaveBeenCalled();
+
+    // The next pass: the task says it, nothing is asked nor written.
+    const next = deps([parcel(key, "2026-11-27T10:00:00Z")], {}, [taskRef(key, "OPEN", { ...task.parcel, trackingStoppedAt: now.toISOString() })]);
+    expect(await runLostParcelScan(next)).toMatchObject({ skippedSilent: 1, trackingStopped: 0 });
+    expect(next.read).not.toHaveBeenCalled();
+    expect(next.refreshTask).not.toHaveBeenCalled();
+  });
+
+  it("writes no task in a dry run, and still asks nothing", async () => {
+    const key = "996000000000200006";
+    const task = taskRef(key, "OPEN", { shippedAt: "2026-11-27T10:00:00.000Z", lastScanAt: "2026-11-29T10:00:00.000Z" });
+    const d = deps([parcel(key, "2026-11-27T10:00:00Z")], {}, [task], { dryRun: true });
+    expect(await runLostParcelScan(d)).toMatchObject({ skippedSilent: 1, trackingStopped: 1 });
+    expect(d.read).not.toHaveBeenCalled();
+    expect(d.refreshTask).not.toHaveBeenCalled();
+  });
+
+  it("opens the task of a parcel first read after 10 days without news already stopped", async () => {
+    const key = "996000000000200002";
+    const d = deps([parcel(key, "2026-11-25T10:00:00Z", { channel: "GALAXUS_DIRECT" })], { [key]: reading("ON_GOING_DELIVERY", "2026-11-28T10:00:00Z") });
+    const s = await runLostParcelScan(d);
+    expect(s).toMatchObject({ stuck: 1, opened: 1, trackingStopped: 1 });
+    expect(vi.mocked(d.openTask).mock.calls[0][1]).toMatchObject({ trackingStoppedAt: now.toISOString() });
+    // The open task carries the stop: nothing in the memory.
+    expect(memorySize(s.memory)).toBe(0);
+  });
+
+  it("asks once more next pass when the task cannot be written, rather than never telling the stuck parcel", async () => {
+    const key = "996000000000200007";
+    const p = parcel(key, "2026-11-25T10:00:00Z");
+    const silent = { [key]: reading("ON_GOING_DELIVERY", "2026-11-28T10:00:00Z") };
+    const d = deps([p], silent, [], {
+      openTask: vi.fn(async () => {
+        throw new Error("database down");
+      }),
+    });
+    const s = await runLostParcelScan(d);
+    expect(s).toMatchObject({ checked: 1, stuck: 1, opened: 0, trackingStopped: 0 });
+    expect(memorySize(s.memory)).toBe(0);
+    expect(s.warnings.join(" ")).toContain("database down");
+
+    const next = deps([p], silent, [], { now: new Date("2026-12-10T14:30:00Z"), previous: carriedState(s) });
+    expect(await runLostParcelScan(next)).toMatchObject({ checked: 1, opened: 1, trackingStopped: 1 });
+    expect(vi.mocked(next.openTask).mock.calls[0][1]).toMatchObject({ trackingStoppedAt: "2026-12-10T14:30:00.000Z" });
+  });
+
+  it("calls a parcel silent for 10 days stuck even when the threshold is higher, so that a task says it before the stop", async () => {
+    const key = "996000000000200003";
+    const d = deps([parcel(key, "2026-11-20T10:00:00Z")], { [key]: reading("ON_GOING_DELIVERY", "2026-11-29T20:00:00Z") }, [], { cfg: { ...cfg, threshold: 10 } });
+    const s = await runLostParcelScan(d);
+    expect(s).toMatchObject({ checked: 1, stuck: 1, opened: 1, trackingStopped: 1 });
+    expect(vi.mocked(d.openTask).mock.calls[0][1]).toMatchObject({ businessDays: 9, trackingStoppedAt: now.toISOString() });
+  });
+
+  it("keeps in the memory a parcel waiting at a post office for 10 days without a task, and asks no more", async () => {
+    const key = "996000000000200004";
+    const p = parcel(key, "2026-11-29T10:00:00Z", { channel: "DECATHLON" });
+    const d = deps([p], { [key]: reading("WAITING_FOR_PICKUP", null) });
+    const s = await runLostParcelScan(d);
+    expect(s).toMatchObject({ checked: 1, stuck: 0, opened: 0, trackingStopped: 1 });
+    expect(memoryIndex(s.memory).get(key)).toBe("silent");
+    const next = deps([p], {}, [], { previous: carriedState(s) });
+    expect(await runLostParcelScan(next)).toMatchObject({ skippedSilent: 1, due: 0 });
+    expect(next.read).not.toHaveBeenCalled();
+  });
+
+  it("counts the 10 days of a parcel found at a post office from the first time it was seen there", async () => {
+    const key = "996000000000200005";
+    const seen = taskRef(key, "OPEN", { shippedAt: "2026-11-20T10:00:00.000Z", lastScanAt: null, carrierStatus: "WAITING_FOR_PICKUP", movedAt: "2026-12-02T07:30:00.000Z" });
+    const d = deps([parcel(key, "2026-11-20T10:00:00Z")], { [key]: reading("WAITING_FOR_PICKUP", null) }, [seen]);
+    expect(await runLostParcelScan(d)).toMatchObject({ checked: 1, refreshed: 1, trackingStopped: 0 });
+    expect(d.refreshTask).toHaveBeenCalledWith(`task-${key}`, expect.objectContaining({ movedAt: "2026-12-02T07:30:00.000Z" }));
+    expect(vi.mocked(d.refreshTask).mock.calls[0][1].trackingStoppedAt).toBeUndefined();
+
+    const later = deps([parcel(key, "2026-11-20T10:00:00Z")], {}, [seen], { now: new Date("2026-12-12T08:30:00Z") });
+    expect(await runLostParcelScan(later)).toMatchObject({ skippedSilent: 1, trackingStopped: 1 });
+    expect(later.read).not.toHaveBeenCalled();
+    expect(later.refreshTask).toHaveBeenCalledWith(`task-${key}`, expect.objectContaining({ trackingStoppedAt: "2026-12-12T08:30:00.000Z" }));
+  });
+});
+
+describe("fair use, rule 3: a 429 stops the whole pass", () => {
+  const limited = (retryAfter: string | null): CarrierRead => ({ ok: false, reason: "RATE_LIMITED", message: "La Poste demande de ralentir (trop de requêtes) (HTTP 429)", retryAfter });
+  const moving = reading("ON_GOING_DELIVERY", "2026-12-09T10:00:00Z");
+
+  it("asks nothing more after a 429, and no pass asks before the time of its Retry-After", async () => {
+    const parcels = Array.from({ length: 5 }, (_, i) => parcel(`99600000000030000${i}`, "2026-12-01T10:00:00Z"));
+    const at429 = new Date("2026-12-10T08:31:00Z");
+    const d = deps(parcels, { [parcels[0].key]: moving, [parcels[1].key]: limited("600") }, [], { cfg: { ...cfg, concurrency: 1 }, clock: () => at429 });
+    const s = await runLostParcelScan(d);
+    expect(d.read).toHaveBeenCalledTimes(2);
+    expect(s).toMatchObject({ checked: 1, unreadable: 4, notAsked: 3, stoppedEarly: true, failures: { RATE_LIMITED: 1 } });
+    expect(s.rateLimited).toEqual({ at: at429.toISOString(), retryAfter: "600", until: "2026-12-10T08:41:00.000Z" });
+
+    // A pass before that time asks nothing.
+    const early = deps(parcels, {}, [], { now: new Date("2026-12-10T08:35:00Z"), previous: carriedState(s) });
+    const e = await runLostParcelScan(early);
+    expect(early.read).not.toHaveBeenCalled();
+    expect(e).toMatchObject({ pausedUntil: "2026-12-10T08:41:00.000Z", notAsked: 5, checked: 0, rateLimited: null, stoppedEarly: true });
+    // The pause is handed on until it is over, then the parcels are asked again.
+    expect(carriedState(e).pausedUntil).toBe("2026-12-10T08:41:00.000Z");
+    const after = deps(parcels, Object.fromEntries(parcels.map((p) => [p.key, moving])), [], { now: new Date("2026-12-10T08:42:00Z"), previous: carriedState(e) });
+    expect(await runLostParcelScan(after)).toMatchObject({ checked: 5, pausedUntil: null });
+    expect(after.read).toHaveBeenCalledTimes(5);
+  });
+
+  it("pauses an hour when the 429 comes without a Retry-After", async () => {
+    const p = parcel("996000000000310000", "2026-12-01T10:00:00Z");
+    const s = await runLostParcelScan(deps([p], { [p.key]: limited(null) }));
+    expect(s.rateLimited).toEqual({ at: now.toISOString(), retryAfter: null, until: "2026-12-10T09:30:00.000Z" });
+  });
+
+  it("keeps the latest time when reads already in flight meet a 429 too", async () => {
+    const a = parcel("996000000000320001", "2026-12-01T10:00:00Z");
+    const b = parcel("996000000000320002", "2026-12-01T10:00:00Z");
+    const s = await runLostParcelScan(deps([a, b], { [a.key]: limited("60"), [b.key]: limited("900") }, [], { cfg: { ...cfg, concurrency: 2 } }));
+    expect(s.rateLimited?.until).toBe("2026-12-10T08:45:00.000Z");
+    expect(s.failures).toEqual({ RATE_LIMITED: 2 });
+  });
+});
+
+describe("the memory handed from pass to pass", () => {
+  it("keeps the days still in the window, drops older days and anything malformed", () => {
+    const raw = { final: { "2026-12-09": ["A", "A", "", 3], "2026-11-10": ["OLD"], nope: ["X"] }, silent: { "2026-12-01": ["B"] }, other: { "2026-12-09": ["C"] } };
+    expect(keptMemory(raw, now, 21)).toEqual({ final: { "2026-12-09": ["A"] }, silent: { "2026-12-01": ["B"] } });
+    expect(keptMemory(null, now, 21)).toEqual(emptyMemory());
+    expect(keptMemory({ final: [], silent: "x" }, now, 21)).toEqual(emptyMemory());
+  });
+
+  it("takes the memory and the pause of the last pass, an old run log without them included", () => {
+    expect(carriedState(null)).toEqual({ memory: null, pausedUntil: null });
+    expect(carriedState({ checked: 3 })).toEqual({ memory: null, pausedUntil: null });
+    const m: ParcelMemory = { final: { "2026-12-09": ["A"] }, silent: {} };
+    expect(carriedState({ memory: m, rateLimited: { at: "x", retryAfter: "60", until: "2026-12-10T09:00:00.000Z" }, pausedUntil: null })).toEqual({ memory: m, pausedUntil: "2026-12-10T09:00:00.000Z" });
+  });
+
+  it("keeps a day as long as the window of the pass, 21 days at least", async () => {
+    const s = await runLostParcelScan(deps([], {}, [], { previous: { memory: { final: { "2026-11-18": ["A"], "2026-11-20": ["B"] }, silent: {} }, pausedUntil: null } }));
+    expect(sortedIndex(s.memory)).toEqual([["B", "final"]]);
+    const wide = await runLostParcelScan(deps([], {}, [], { cfg: { ...cfg, windowDays: 30 }, previous: { memory: { final: { "2026-11-18": ["A"] }, silent: {} }, pausedUntil: null } }));
+    expect(sortedIndex(wide.memory)).toEqual([["A", "final"]]);
+  });
+});
+
 describe("pure pieces", () => {
   it("measures the silence from the departure when the only scan is older (label pre-advice)", () => {
     const p = parcel("996000000000060000", "2026-12-07T10:00:00Z");
@@ -224,6 +460,15 @@ describe("pure pieces", () => {
     expect(judge({ ...base, carrierStatus: "WAITING_FOR_PICKUP" }, undefined, 3).outcome).toBe("FOUND");
     expect(judge({ ...base, businessDays: 3 }, undefined, 3).outcome).toBe("STUCK");
     expect(judge(base, undefined, 3)).toEqual({ outcome: "MOVING", movedAt: null });
+  });
+
+  it("calls 10 days without news stuck whatever the threshold, and keeps when a parcel was first found at a post office", () => {
+    const silent = factsOf(parcel("k", "2026-11-20T10:00:00Z"), { ok: true, key: "k", mailpieceKey: "abc-123", status: "ON_GOING_DELIVERY", statusText: null, lastScanAt: new Date("2026-11-29T20:00:00Z"), lastScanText: null }, now, 15);
+    expect(silent.businessDays).toBe(9);
+    expect(judge(silent, undefined, 15).outcome).toBe("STUCK");
+    const again = { ...silent, carrierStatus: "WAITING_FOR_PICKUP" };
+    expect(judge(again, taskRef("k", "OPEN", { carrierStatus: "WAITING_FOR_PICKUP", movedAt: "2026-12-02T07:30:00.000Z" }), 3)).toEqual({ outcome: "FOUND", movedAt: "2026-12-02T07:30:00.000Z" });
+    expect(judge(again, taskRef("k", "OPEN"), 3)).toEqual({ outcome: "FOUND", movedAt: now.toISOString() });
   });
 
   it("rebuilds the parcel of an open task", () => {

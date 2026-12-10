@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { businessDaysSince, silentSince } from "@/lib/lostParcel/stuck";
+import { TRACKING_STOP_DAYS, businessDaysSince, silentSince } from "@/lib/lostParcel/stuck";
 import type { LostParcelFacts, SavTaskRow } from "@/lib/sav/tasks";
 import { Btn, Chip, WHO, btnCls, fieldCls, fmtDay, fmtDayTime, savApi } from "./ui";
 
@@ -46,6 +46,11 @@ function ParcelFacts({ parcel }: { parcel: LostParcelFacts }) {
           Sans nouveau scan depuis {workingDays(days)} (week-ends et fériés vaudois exclus){status ? `. Statut La Poste : ${status}` : ""}.
         </li>
       )}
+      {parcel.trackingStoppedAt ? (
+        <li className="text-amber-700 dark:text-amber-300">
+          Suivi arrêté après {TRACKING_STOP_DAYS} jours sans nouvelle (le {fmtDay(parcel.trackingStoppedAt)}) : La Poste n&apos;est plus interrogée d&apos;ici, la tâche reste ouverte.
+        </li>
+      ) : null}
       <li className="text-xs text-slate-500 dark:text-slate-400">Suivi lu le {fmtDayTime(parcel.checkedAt)}. Aucun mail n&apos;est envoyé au client d&apos;ici.</li>
     </ul>
   );

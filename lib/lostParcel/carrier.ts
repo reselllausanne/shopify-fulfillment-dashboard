@@ -15,12 +15,13 @@ import { isTerminalStatus, lastEvent } from "./stuck";
  * silent since its delivery, would look lost.
  *
  * Swiss Post's fair use for this free API: no more requests for a delivered parcel, none after 10 days without a
- * new event, only real parcel numbers, never the same number twice within seconds. Here each number is asked
- * once and only parcel numbers are sent. Not done yet: the watch (scan.ts) asks again at every pass, for the
- * whole window, about parcels already delivered or silent for more than 10 days.
+ * new event, only real parcel numbers, never the same number twice within seconds, slow down when told to. Here
+ * each number is asked once, only parcel numbers are sent, and a 429 (too many requests) is a failure of its own
+ * that carries the Retry-After. The watch (scan.ts) keeps the rest: a delivered or returned parcel is never asked
+ * again, a parcel without news for 10 days neither, and a 429 stops the whole pass until the time Swiss Post gave.
  */
 
-export type CarrierFailure = "KEY_REJECTED" | "NOT_FOUND" | "NO_NUMBER" | "ACCESS_DENIED" | "NOT_CONFIGURED" | "NO_STATUS" | "ERROR";
+export type CarrierFailure = "KEY_REJECTED" | "NOT_FOUND" | "NO_NUMBER" | "ACCESS_DENIED" | "NOT_CONFIGURED" | "NO_STATUS" | "RATE_LIMITED" | "ERROR";
 
 export type CarrierReading = {
   ok: true;
@@ -36,9 +37,9 @@ export type CarrierReading = {
   lastScanText: string | null;
 };
 
-export type CarrierRead = CarrierReading | { ok: false; reason: CarrierFailure; message: string };
+export type CarrierRead = CarrierReading | { ok: false; reason: CarrierFailure; message: string; /** RATE_LIMITED: the Retry-After Swiss Post sent, as sent. */ retryAfter?: string | null };
 
-type TrackingResponse = { ok: boolean; status: number; data: unknown };
+type TrackingResponse = { ok: boolean; status: number; data: unknown; retryAfter?: string | null };
 export type CarrierFetch = {
   /** GET /mailpieces/?mailpieceId=: the mailpieces known under a parcel number. */
   search: (mailpieceId: string) => Promise<TrackingResponse>;
@@ -58,6 +59,7 @@ export const FAILURE_WORD: Record<CarrierFailure, string> = {
   ACCESS_DENIED: "accès à l'API de suivi La Poste refusé",
   NOT_CONFIGURED: "identifiants de l'API de suivi La Poste absents",
   NO_STATUS: "réponse de La Poste sans statut du colis",
+  RATE_LIMITED: "La Poste demande de ralentir (trop de requêtes)",
   ERROR: "API de suivi La Poste en erreur",
 };
 
@@ -65,8 +67,30 @@ export const FAILURE_WORD: Record<CarrierFailure, string> = {
  * A failure that hits every parcel the same way: after a few in a row with no reading, a pass stops asking.
  * Every label we print is announced to Swiss Post, so parcel after parcel "unknown" means an access problem
  * (credentials not tied to our customer account), not lost numbers. A parcel without a number says nothing of that.
+ * A 429 is not counted here: it stops the pass at once (scan.ts).
  */
 export const SYSTEMIC_FAILURES: readonly CarrierFailure[] = ["KEY_REJECTED", "NOT_FOUND", "ACCESS_DENIED", "NOT_CONFIGURED", "NO_STATUS"];
+
+/** Without a Retry-After, a 429 pauses the watch this long. */
+export const DEFAULT_PAUSE_MS = 60 * 60_000;
+/** A Retry-After beyond this is read as this: a garbled date must not switch the watch off for good. */
+export const MAX_PAUSE_MS = 7 * 86_400_000;
+
+/** Pure: the time a Retry-After names, read at `at`: seconds ("120") or an HTTP date. Null when absent or unreadable. */
+export function retryAfterUntil(raw: string | null | undefined, at: Date): Date | null {
+  const text = String(raw ?? "").trim();
+  if (!text) return null;
+  if (/^\d+$/.test(text)) return new Date(at.getTime() + Number(text) * 1000);
+  const t = Date.parse(text);
+  return Number.isFinite(t) ? new Date(t) : null;
+}
+
+/** Pure: no request to Swiss Post before this time, after a 429 received at `at`. */
+export function pauseUntil(retryAfter: string | null | undefined, at: Date): Date {
+  const asked = retryAfterUntil(retryAfter, at);
+  const until = asked ? Math.max(asked.getTime(), at.getTime()) : at.getTime() + DEFAULT_PAUSE_MS;
+  return new Date(Math.min(until, at.getTime() + MAX_PAUSE_MS));
+}
 
 function messageOf(data: unknown): string {
   if (data === null || data === undefined || data === "") return "";
@@ -80,7 +104,15 @@ function messageOf(data: unknown): string {
 export function classifyTrackingFailure(status: number, data: unknown): { reason: CarrierFailure; message: string } {
   const text = messageOf(data);
   const reason: CarrierFailure =
-    status === 400 || /decode|mailpiece ?key/i.test(text) ? "KEY_REJECTED" : status === 401 || status === 403 ? "ACCESS_DENIED" : status === 404 ? "NOT_FOUND" : "ERROR";
+    status === 429
+      ? "RATE_LIMITED"
+      : status === 400 || /decode|mailpiece ?key/i.test(text)
+        ? "KEY_REJECTED"
+        : status === 401 || status === 403
+          ? "ACCESS_DENIED"
+          : status === 404
+            ? "NOT_FOUND"
+            : "ERROR";
   return { reason, message: `${FAILURE_WORD[reason]} (HTTP ${status}${text ? ` : ${text}` : ""})` };
 }
 
@@ -88,6 +120,7 @@ export function classifyTrackingFailure(status: number, data: unknown): { reason
 export function classifyTrackingError(err: unknown): { reason: CarrierFailure; message: string } {
   const text = (err instanceof Error ? err.message : String(err)).slice(0, 200);
   if (/^Missing SWISS_POST/i.test(text)) return { reason: "NOT_CONFIGURED", message: `${FAILURE_WORD.NOT_CONFIGURED} (${text})` };
+  if (/token error 429/i.test(text)) return { reason: "RATE_LIMITED", message: `${FAILURE_WORD.RATE_LIMITED} (${text})` };
   if (/token error (400|401|403)|invalid_scope|invalid_client|unauthorized_client/i.test(text)) return { reason: "ACCESS_DENIED", message: `${FAILURE_WORD.ACCESS_DENIED} (${text})` };
   return { reason: "ERROR", message: `${FAILURE_WORD.ERROR} : ${text}` };
 }
@@ -98,6 +131,11 @@ export function classifyLookupFailure(lookup: Extract<MailpieceLookup, { ok: fal
   if (lookup.why === "UNKNOWN") return { reason: "NOT_FOUND", message: `${FAILURE_WORD.NOT_FOUND} (${lookup.mailpieceId}, HTTP ${lookup.status})` };
   if (lookup.why === "UNREADABLE") return { reason: "NO_STATUS", message: `${FAILURE_WORD.NO_STATUS} (HTTP ${lookup.status} : pas de liste de colis avec une clé)` };
   return classifyTrackingFailure(lookup.status, lookup.data);
+}
+
+/** A failed read; a 429 keeps the Retry-After Swiss Post sent with it. */
+function withRetryAfter(failure: { reason: CarrierFailure; message: string }, retryAfter: string | null | undefined): CarrierRead {
+  return failure.reason === "RATE_LIMITED" ? { ok: false, ...failure, retryAfter: retryAfter ?? null } : { ok: false, ...failure };
 }
 
 /** The events of an events answer (`{ events: [...] }` or a bare list), or null when it holds no list. */
@@ -119,7 +157,7 @@ export async function readSwissPostParcel(numbers: Array<string | null | undefin
   } catch (err) {
     return { ok: false, ...classifyTrackingError(err) };
   }
-  if (!lookup.ok) return { ok: false, ...classifyLookupFailure(lookup) };
+  if (!lookup.ok) return withRetryAfter(classifyLookupFailure(lookup), lookup.retryAfter);
   const { mailpieceKey, status, statusTitle: statusText } = lookup.mailpiece;
   const key = lookup.mailpieceId;
   // No status, no verdict: delivered or lost cannot be told apart.
@@ -132,7 +170,7 @@ export async function readSwissPostParcel(numbers: Array<string | null | undefin
     return { ok: false, ...classifyTrackingError(err) };
   }
   // Without the events the last scan is unknown: unreadable rather than a guess.
-  if (!events.ok) return { ok: false, ...classifyTrackingFailure(events.status, events.data) };
+  if (!events.ok) return withRetryAfter(classifyTrackingFailure(events.status, events.data), events.retryAfter);
   // An answer that is not a list of events is not "never scanned": silent since the departure, it would look lost.
   const list = eventListOf(events.data);
   if (!list) return { ok: false, reason: "NO_STATUS", message: `${FAILURE_WORD.NO_STATUS} (HTTP ${events.status} : pas de liste d'événements)` };
