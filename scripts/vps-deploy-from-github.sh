@@ -660,6 +660,13 @@ main() {
   if [ "$DRY_RUN" != "1" ] && [ "$PRE_HEAD" = "$WANT" ]; then
     echo "== HEAD already REQUESTED_SHA — try skip-rebuild if web healthy"
     if (verify_web_deployment "$WANT"); then
+      # --migrate must not be lost when the SHA is already live (image already holds the migrations).
+      if [ "$RUN_MIGRATE" = "1" ]; then
+        cd "$REPO"
+        echo "== migrate deploy (explicit) via compose run — SHA already live"
+        docker compose run --rm --no-deps "$DEPLOY_SERVICE" npx prisma migrate deploy
+        echo "MIGRATE_OK"
+      fi
       echo "DEPLOY_OK skipped_rebuild sha=$WANT (already live)"
       exit 0
     fi
