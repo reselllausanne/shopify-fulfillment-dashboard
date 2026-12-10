@@ -4,6 +4,7 @@ import { gtinLookupVariants } from "./codes";
 import type { WarehouseConn, WarehouseDb, WarehouseTx } from "./db";
 import { conflict, invalid, isUniqueViolation, notFound } from "./errors";
 import { runOperation, type OperationResult } from "./operations";
+import { bestSellablePair, comparePairs, depositorGaps, frozenSaleTerms, gtinKey, pairPrice, pairSaleBlocker, type PairBlocker } from "./pairChoice";
 import type { ActorContext, BoxCondition, LocationKind, UnitCondition } from "./types";
 import { applyUnitChangeTx, ensurePutawayTaskTx, lockUnitTx, moveOccupancyTx, releaseActiveTaskTx, type UnitRow } from "./units";
 
@@ -49,14 +50,28 @@ function normalizeLine(input: { channel: unknown; orderRef: unknown; lineRef?: u
   return { channel, orderRef, lineRef };
 }
 
+/** The words a person reads for what keeps an accepted-depositor pair from being sold. */
+const GAP_WORDS: Partial<Record<PairBlocker, string>> = {
+  PARTNER_INACTIVE: "déposant désactivé",
+  PARTNER_NO_AGREEMENT: "pas d'accord de dépôt actif",
+  PARTNER_NO_PRICE: "pas de prix saisi par le déposant",
+};
+
+/** What the depositor side of a pair says: partner active, agreement ACTIVE, price entered. Absent for an own pair. */
+export type DepositorFacts = { partnerActive: boolean; agreementActive: boolean; validatedPrice: number | null };
+
 /**
  * Why a pair cannot leave for a sale (blockers), and what the operator must know (warnings).
- * `allowStorageOnly`: the channels already sold the pair, the warehouse records the fact. A pair that
- * was never given the sale right ("stockage seul") still leaves, with a warning on a deposit.
+ *
+ * A depositor pair needs no sale authorisation: « stockage seul » no longer keeps it out. It leaves when its
+ * partner is active, an agreement is ACTIVE and a price was entered (pairChoice, rule 1); `depositor` carries those
+ * facts. `allowStorageOnly`: the channels already sold the pair, the warehouse records the fact; an own pair that
+ * was never given the sale right, or a depositor pair that is not sellable, still leaves, the second with a warning.
  */
 export function saleReadiness(
   unit: Pick<UnitRow, "presence" | "qcState" | "saleState" | "ownerKind">,
-  opts: { allowStorageOnly?: boolean } = {}
+  opts: { allowStorageOnly?: boolean } = {},
+  depositor?: DepositorFacts | null
 ): { blockers: string[]; warnings: string[] } {
   const blockers: string[] = [];
   const warnings: string[] = [];
@@ -68,9 +83,14 @@ export function saleReadiness(
   if (unit.qcState === "QUARANTINE") blockers.push("paire en quarantaine");
   else if (unit.qcState !== "PASSED") blockers.push("contrôle non validé");
   if (unit.saleState === "BLOCKED" && unit.presence === "PRESENT") blockers.push("vente bloquée");
-  if (unit.saleState === "STORAGE_ONLY") {
-    if (!opts.allowStorageOnly) blockers.push("stockage seul");
-    else if (unit.ownerKind === "PARTNER") warnings.push("Paire d'un déposant en « stockage seul » : la vente est enregistrée, l'autorisation de vente reste à régulariser.");
+  if (unit.ownerKind === "PARTNER") {
+    const gaps = depositor ? depositorGaps({ ownerKind: "PARTNER", ...depositor }).map((g) => GAP_WORDS[g] ?? g) : [];
+    if (gaps.length) {
+      if (!opts.allowStorageOnly) blockers.push(...gaps);
+      else warnings.push(`Paire d'un déposant non vendable (${gaps.join(", ")}) : la vente est enregistrée, à régulariser.`);
+    }
+  } else if (unit.saleState === "STORAGE_ONLY" && !opts.allowStorageOnly) {
+    blockers.push("stockage seul");
   }
   return { blockers, warnings };
 }
@@ -117,28 +137,43 @@ function saleDate(value: unknown): string {
 
 const sameLine = (a: SaleAllocationRow, line: SaleLine) => a.channel === line.channel && a.orderRef === line.orderRef && (a.lineRef ?? "") === line.lineRef;
 
+/** The depositor side of a pair as the database says it now (partner active, agreement ACTIVE). */
+async function depositorFactsTx(tx: WarehouseTx, unit: UnitRow, validatedPrice: number | null): Promise<DepositorFacts | null> {
+  if (unit.ownerKind !== "PARTNER") return null;
+  const rows = await tx.$queryRaw<{ partnerActive: boolean | null; agreementActive: boolean }[]>(Prisma.sql`
+    SELECT p."active" AS "partnerActive",
+           EXISTS (SELECT 1 FROM "WarehouseDepositAgreement" a WHERE a."partnerId" = u."ownerPartnerId" AND a."status" = 'ACTIVE') AS "agreementActive"
+    FROM "WarehouseUnit" u LEFT JOIN "Partner" p ON p."id" = u."ownerPartnerId" WHERE u."id" = ${unit.id}`);
+  return { partnerActive: rows[0]?.partnerActive === true, agreementActive: rows[0]?.agreementActive === true, validatedPrice };
+}
+
 /** Insert the ACTIVE reservation and its movement. The unit is already locked by the caller. */
 async function reserveTx(
   tx: WarehouseTx,
   unit: UnitRow,
   line: SaleLine,
-  input: { allowStorageOnly?: boolean; terms?: Record<string, unknown> | null },
+  input: { allowStorageOnly?: boolean; terms?: Record<string, unknown> | null; linePriceChf?: number | null; catalogPriceChf?: number | null },
   ctx: ActorContext,
   opKey: string
 ): Promise<{ allocationId: string; unit: UnitRow; warnings: string[] }> {
-  const { blockers, warnings } = saleReadiness(unit, { allowStorageOnly: input.allowStorageOnly });
-  if (blockers.length) throw conflict("UNIT_STATE_CONFLICT", `Paire non réservable : ${blockers.join(", ")}.`, { blockers });
   const price = await tx.$queryRaw<any[]>(Prisma.sql`
     SELECT "id", "currency", "publicPrice"::text AS "publicPrice", "sellerNet"::text AS "sellerNet", "fees"::text AS "fees", "agreementId"
     FROM "WarehouseUnitPrice" WHERE "unitId" = ${unit.id} AND "status" = 'VALIDATED'`);
+  // The same reading as the candidates and the channel mirror: a validated CHF price above zero.
+  const priced = price.find((p) => String(p.currency ?? "CHF").toUpperCase() === "CHF" && Number(p.publicPrice) > 0);
+  const validatedPrice = priced ? Number(priced.publicPrice) : null;
+  const depositor = await depositorFactsTx(tx, unit, validatedPrice);
+  const { blockers, warnings } = saleReadiness(unit, { allowStorageOnly: input.allowStorageOnly }, depositor);
+  if (blockers.length) throw conflict("UNIT_STATE_CONFLICT", `Paire non réservable : ${blockers.join(", ")}.`, { blockers });
   const id = randomUUID();
-  const terms = {
-    ...(input.terms ?? {}),
-    priceAtAllocation: price[0] ?? null,
-    ownerKind: unit.ownerKind,
-    ownerPartnerId: unit.ownerPartnerId,
-    saleStateAtAllocation: unit.saleState,
-  };
+  // Frozen now, for the payouts: what this pair sells for, and what the channel charged for the line when known.
+  const terms = frozenSaleTerms({
+    pair: { ownerKind: unit.ownerKind, saleState: unit.saleState, validatedPrice, ownerPartnerId: unit.ownerPartnerId },
+    priceRow: price[0] ?? null,
+    catalogPriceChf: input.catalogPriceChf,
+    linePriceChf: input.linePriceChf,
+    terms: input.terms,
+  });
   try {
     const inserted = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
       INSERT INTO "WarehouseSaleAllocation" ("id", "unitId", "channel", "orderRef", "lineRef", "terms", "opKey")
@@ -193,9 +228,13 @@ export type ReserveInput = {
   channel: string;
   orderRef: string;
   lineRef: string;
-  /** Record the fact even when the pair never got the sale right (see saleReadiness). */
+  /** Record the fact even when the pair is not sellable (own pair never given the sale right, depositor pair without price: see saleReadiness). */
   allowStorageOnly?: boolean;
   terms?: Record<string, unknown> | null;
+  /** What the channel charged for the order line (CHF), when the caller knows it: frozen on the reservation for the payouts. */
+  linePriceChf?: number | null;
+  /** The catalogue price the caller ranked this pair on (an own pair without a validated price): frozen as its price. */
+  catalogPriceChf?: number | null;
 };
 
 export async function reserveUnitForLine(
@@ -204,7 +243,10 @@ export async function reserveUnitForLine(
   ctx: ActorContext
 ): Promise<OperationResult<{ allocationId: string; unitId: string; warnings: string[] }>> {
   const line = normalizeLine(input);
-  return runOperation(db, { opKey: input.opKey, kind: "SALE_RESERVE", request: input, ctx }, async (tx) => {
+  // The catalogue price is read when the gesture is made and may differ on a repeat (the pair is no longer a candidate
+  // once reserved): it is frozen with the reservation but is not part of what the action key identifies.
+  const { catalogPriceChf: _readNow, ...identified } = input;
+  return runOperation(db, { opKey: input.opKey, kind: "SALE_RESERVE", request: identified, ctx }, async (tx) => {
     const unit = await lockUnitTx(tx, input.unitId);
     const active = await activeAllocationTx(tx, unit.id);
     // Scanning the same pair twice for the same line is not an error.
@@ -501,6 +543,35 @@ export async function getUnitSaleContext(conn: WarehouseConn, unitId: string): P
   };
 }
 
+/**
+ * The catalogue price (CHF) our own pairs without a validated price sell at: the final price the channel feed
+ * publishes for the barcode. It lives in the application's tables, not in the warehouse's, so the application hands a
+ * reader in (see app/api/warehouse/[...path]/route.ts) and this module reads nothing else. The reader is given the
+ * barcodes of a whole batch at once (one indexed query, no per-pair call) and answers a map keyed by gtinKey; a
+ * barcode it cannot price is simply absent (the pair then sells after every priced pair). Without a reader no
+ * catalogue price is known.
+ */
+export type CatalogPriceSource = (gtins: string[]) => Promise<Map<string, number>>;
+
+let catalogPriceSource: CatalogPriceSource | null = null;
+export function setCatalogPriceSource(next: CatalogPriceSource | null): void {
+  catalogPriceSource = next;
+}
+
+/**
+ * Catalogue prices of these barcodes, one batch. `strict`: a failing reader throws (the reservation gesture must not
+ * pick a pair on a guess); otherwise it answers « unknown » for all (a list or a screen still shows).
+ */
+async function readCatalogPrices(gtins: string[], strict: boolean): Promise<Map<string, number>> {
+  if (!catalogPriceSource || gtins.length === 0) return new Map();
+  try {
+    return await catalogPriceSource(gtins);
+  } catch (err) {
+    if (strict) throw conflict("UNIT_STATE_CONFLICT", "Prix catalogue illisible : impossible de savoir quelle paire est la moins chère, réessayer dans un instant.");
+    return new Map();
+  }
+}
+
 export type SaleCandidate = {
   unitId: string;
   shortRef: string;
@@ -514,6 +585,8 @@ export type SaleCandidate = {
   itemImageUrl: string | null;
   ownerKind: string;
   ownerName: string | null;
+  /** Always PRESENT here: the list only holds pairs on site. */
+  presence: string;
   qcState: string;
   saleState: string;
   siteCode: string | null;
@@ -524,15 +597,46 @@ export type SaleCandidate = {
   /** Place of the location on the walk through the racks. */
   locationWalkSequence?: number | null;
   receivedAt: string;
+  /** Depositor side (pairChoice): partner active, agreement ACTIVE, validated CHF price (the pair's own or the depositor's). */
+  partnerActive: boolean;
+  agreementActive: boolean;
+  validatedPrice: number | null;
+  /** The catalogue price of this pair's barcode, read for an own pair without a validated price only; null = unknown. */
+  catalogPriceChf: number | null;
+  /** What the pair sells for: the validated price, else (own pair) the catalogue price; null when neither is known. */
+  priceChf: number | null;
+  priceSource: "VALIDATED" | "CATALOG";
+  /** The pair may be sold (pairChoice rule 1), whatever `allowStorageOnly` lets the operator record. */
+  sellable: boolean;
   blockers: string[];
   warnings: string[];
 };
 
 /**
- * Pairs physically present that answer to these GTINs and hold no active reservation, oldest first.
- * The shop's own pairs come before a deposit of the same age class (same GTIN, first in first out inside each owner kind).
+ * The order the pairs of one barcode are handed out in (pairChoice): the sellable ones first, cheapest first; tie:
+ * our own pair, then the earliest received. A pair that cannot be sold comes after, oldest first. Pure; the shipping
+ * board takes the first free pair of this order for the next unit, so it is the pair the channel mirror prices.
  */
-export async function listSaleCandidates(conn: WarehouseConn, gtins: string[], opts: { allowStorageOnly?: boolean } = {}): Promise<SaleCandidate[]> {
+export function orderSaleCandidates<T extends SaleCandidate>(candidates: T[]): T[] {
+  return [...candidates].sort((a, b) => Number(b.sellable) - Number(a.sellable) || comparePairs(a, b));
+}
+
+/** The pair that sells next for this barcode, or null: the same choice the channel mirror publishes the price of. */
+export function bestSaleCandidate<T extends SaleCandidate>(gtin: string | null | undefined, candidates: T[]): T | null {
+  return bestSellablePair(gtin, candidates);
+}
+
+/**
+ * Pairs physically present that answer to these GTINs and hold no active reservation, in the order they sell:
+ * cheapest sellable pair first (own or depositor; tie: our own pair, then the earliest received), the pairs that
+ * cannot be sold last (orderSaleCandidates). A depositor pair is sellable without any per-pair authorisation when
+ * its partner is active, an agreement is ACTIVE and a price was entered.
+ */
+export async function listSaleCandidates(
+  conn: WarehouseConn,
+  gtins: string[],
+  opts: { allowStorageOnly?: boolean; strictCatalog?: boolean } = {}
+): Promise<SaleCandidate[]> {
   const asked = new Map<string, string>();
   for (const g of gtins) {
     const raw = String(g ?? "").trim();
@@ -545,7 +649,12 @@ export async function listSaleCandidates(conn: WarehouseConn, gtins: string[], o
            i."sizeLabel" AS "itemSizeLabel", i."imageUrl" AS "itemImageUrl", u."ownerKind", p."name" AS "ownerName",
            u."presence", u."qcState", u."saleState", s."code" AS "siteCode", u."currentLocationId" AS "locationId",
            l."code" AS "locationCode", l."shortCode" AS "locationShortCode", l."kind" AS "locationKind",
-           l."walkSequence" AS "locationWalkSequence", u."receivedAt"
+           l."walkSequence" AS "locationWalkSequence", u."receivedAt",
+           p."active" AS "partnerActive",
+           EXISTS (SELECT 1 FROM "WarehouseDepositAgreement" ag WHERE ag."partnerId" = u."ownerPartnerId" AND ag."status" = 'ACTIVE') AS "agreementActive",
+           (SELECT min(pr."publicPrice")::float8 FROM "WarehouseUnitPrice" pr
+             WHERE pr."unitId" = u."id" AND pr."itemId" = u."itemId" AND pr."status" = 'VALIDATED'
+               AND pr."publicPrice" > 0 AND pr."currency" = 'CHF') AS "validatedPrice"
     FROM "WarehouseItemAlias" a
     JOIN "WarehouseItem" i ON i."id" = a."itemId" AND i."status" <> 'MERGED'
     JOIN "WarehouseUnit" u ON u."itemId" = i."id" AND u."presence" = 'PRESENT'
@@ -554,18 +663,30 @@ export async function listSaleCandidates(conn: WarehouseConn, gtins: string[], o
     LEFT JOIN "WarehouseLocation" l ON l."id" = u."currentLocationId"
     WHERE a."namespace" = 'GTIN' AND a."value" IN (${Prisma.join([...asked.keys()])})
       AND NOT EXISTS (SELECT 1 FROM "WarehouseSaleAllocation" x WHERE x."unitId" = u."id" AND x."status" = 'ACTIVE')
-    ORDER BY (u."ownerKind" = 'OWN') DESC, u."receivedAt", u."id"`);
+    ORDER BY u."receivedAt", u."id"`);
   const seen = new Set<string>();
+  const unique = rows.filter((r) => (seen.has(r.unitId) ? false : (seen.add(r.unitId), true)));
+  // The catalogue price matters to our own pairs that have no validated price: ONE read for the whole batch.
+  const unpriced = unique.filter((r) => r.ownerKind === "OWN" && !(Number(r.validatedPrice) > 0));
+  // Strict only when a depositor's pair competes: our own pairs of one barcode share one catalogue price, so among
+  // them the choice never depends on it, and a failed read must not stop the packing station.
+  const catalog = await readCatalogPrices(
+    [...new Set(unpriced.map((r) => (asked.get(r.aliasGtin) ?? r.aliasGtin) as string))],
+    opts.strictCatalog === true && unique.some((r) => r.ownerKind === "PARTNER")
+  );
   const out: SaleCandidate[] = [];
-  for (const r of rows) {
-    if (seen.has(r.unitId)) continue;
-    seen.add(r.unitId);
-    const { blockers, warnings } = saleReadiness(r, opts);
+  for (const r of unique) {
+    const validatedPrice = r.validatedPrice == null ? null : Number(r.validatedPrice);
+    const depositor: DepositorFacts = { partnerActive: r.partnerActive === true, agreementActive: r.agreementActive === true, validatedPrice };
+    const { blockers, warnings } = saleReadiness(r, opts, depositor);
+    const gtin = (asked.get(r.aliasGtin) ?? r.aliasGtin) as string;
+    const catalogPriceChf = r.ownerKind === "OWN" && validatedPrice == null ? (catalog.get(gtinKey(gtin)) ?? null) : null;
+    const price = pairPrice({ validatedPrice, catalogPriceChf });
     out.push({
       unitId: r.unitId,
       shortRef: String(r.unitId).slice(0, 8),
       labelCode: r.labelCode,
-      gtin: asked.get(r.aliasGtin) ?? r.aliasGtin,
+      gtin,
       itemId: r.itemId,
       itemName: r.itemName,
       itemBrand: r.itemBrand,
@@ -573,6 +694,7 @@ export async function listSaleCandidates(conn: WarehouseConn, gtins: string[], o
       itemImageUrl: r.itemImageUrl,
       ownerKind: r.ownerKind,
       ownerName: r.ownerName,
+      presence: r.presence,
       qcState: r.qcState,
       saleState: r.saleState,
       siteCode: r.siteCode,
@@ -582,11 +704,18 @@ export async function listSaleCandidates(conn: WarehouseConn, gtins: string[], o
       locationKind: r.locationKind,
       locationWalkSequence: r.locationWalkSequence === null || r.locationWalkSequence === undefined ? null : Number(r.locationWalkSequence),
       receivedAt: iso(r.receivedAt) as string,
+      partnerActive: depositor.partnerActive,
+      agreementActive: depositor.agreementActive,
+      validatedPrice,
+      catalogPriceChf,
+      priceChf: price.priceChf,
+      priceSource: price.source,
+      sellable: pairSaleBlocker({ ...depositor, unitId: r.unitId, gtin, ownerKind: r.ownerKind, presence: r.presence, qcState: r.qcState, saleState: r.saleState, receivedAt: r.receivedAt }) === null,
       blockers,
       warnings,
     });
   }
-  return out;
+  return orderSaleCandidates(out);
 }
 
 export type SaleAllocationView = SaleAllocationRow & {

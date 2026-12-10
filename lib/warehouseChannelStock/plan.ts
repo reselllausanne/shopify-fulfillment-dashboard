@@ -1,3 +1,4 @@
+import { gtinKey, ownerBlocker, pairPrice, physicalBlocker, rankSellablePairs } from "@/lib/warehouse/pairChoice";
 import type { SellablePolicy } from "./config";
 
 /**
@@ -6,12 +7,14 @@ import type { SellablePolicy } from "./config";
  * One pair counts once, under ONE barcode. An article that answers to several barcodes (UPC and EAN of the same
  * variant) is published under the first one the catalogue knows, never under two: two offers for one pair is a
  * double sale.
+ *
+ * The price published for a barcode is the price of the pair that will sell: the one lib/warehouse/pairChoice ranks
+ * first (cheapest sellable pair, own or depositor; tie: our own, then the earliest received). The shipping side
+ * hands out its pairs with the same function, so the price shown and the pair shipped are always the same pair.
  */
 
 /** 0196… and 196… designate the same article: compare on the digits without leading zeros. */
-export function gtinKey(value: string | null | undefined): string {
-  return String(value ?? "").replace(/\D/g, "").replace(/^0+/, "");
-}
+export { gtinKey };
 
 export type MirrorUnit = {
   unitId: string;
@@ -34,10 +37,14 @@ export type MirrorUnit = {
   siteCode: string | null;
   /** An ACTIVE reservation for an order line. */
   reserved: boolean;
-  /** Validated public price of this pair (CHF), when someone set one. */
+  /** Validated public price of this pair (CHF), when someone set one. A depositor sets any price he wants. */
   validatedPrice: number | null;
-  /** The depositor's active agreement; null for an own pair or when there is none. */
-  agreement: { saleAllowed: boolean; channels: string[] } | null;
+  /** The depositor's Partner row is active (false for an own pair). */
+  partnerActive: boolean;
+  /** An ACTIVE deposit agreement exists for the depositor (false for an own pair). */
+  agreementActive: boolean;
+  /** When the pair was received (ISO): the tie-break between two pairs of the same price. */
+  receivedAt: string | null;
 };
 
 export const SKIP_REASONS = {
@@ -47,10 +54,9 @@ export const SKIP_REASONS = {
   QUARANTINE: "en quarantaine",
   SALE_BLOCKED: "vente bloquée",
   OWN_NO_SALE_RIGHT: "stock propre sans « Vente autorisée » (mode strict)",
-  PARTNER_NO_SALE_RIGHT: "déposant : stockage seul, pas de droit de vente",
-  PARTNER_NO_AGREEMENT: "déposant : pas d'accord de dépôt actif autorisant la vente",
-  PARTNER_CHANNEL: "déposant : l'accord ne couvre pas Galaxus",
-  PARTNER_NO_PRICE: "déposant : pas de prix validé",
+  PARTNER_INACTIVE: "déposant désactivé",
+  PARTNER_NO_AGREEMENT: "déposant : pas d'accord de dépôt actif",
+  PARTNER_NO_PRICE: "déposant : pas de prix saisi",
   OWNER_UNKNOWN: "propriétaire à confirmer",
   NOT_NEW: "état : pas neuve",
   BOX: "boîte abîmée ou absente",
@@ -60,28 +66,22 @@ export const SKIP_REASONS = {
 } as const;
 export type SkipReason = keyof typeof SKIP_REASONS;
 
-/** Why this pair is not offered, or null when it may be. The first reason that applies, most physical first. */
-export function unitSkipReason(u: MirrorUnit, policy: SellablePolicy, channel = "GALAXUS"): SkipReason | null {
+/**
+ * Why this pair is not offered, or null when it may be. The first reason that applies, most physical first.
+ * « May be sold » is lib/warehouse/pairChoice (present, controlled, not blocked; a depositor pair also needs an
+ * active partner, an ACTIVE agreement and a price: no per-pair sale right); the rest is what this channel asks of an offer.
+ */
+export function unitSkipReason(u: MirrorUnit, policy: SellablePolicy): SkipReason | null {
   if (u.presence !== "PRESENT") return "NOT_PRESENT";
   if (u.reserved) return "RESERVED";
-  if (u.qcState === "QUARANTINE") return "QUARANTINE";
-  if (u.qcState !== "PASSED") return "QC_PENDING";
-  if (u.saleState === "BLOCKED") return "SALE_BLOCKED";
+  const physical = physicalBlocker(u);
+  if (physical) return physical;
   if (u.itemStatus !== "ACTIVE") return "ITEM_PROVISIONAL";
   if (!gtinKey(u.gtin) && !u.aliasGtins.some((g) => gtinKey(g))) return "NO_GTIN";
   if (u.condition !== "NEW") return "NOT_NEW";
   if (u.boxCondition === "DAMAGED" || u.boxCondition === "MISSING") return "BOX";
   if (policy.sites.length && !policy.sites.includes(String(u.siteCode ?? "").toUpperCase())) return "SITE";
-  if (u.ownerKind === "OWN") {
-    return policy.strictSaleRight && u.saleState !== "SALE_AUTHORIZED" ? "OWN_NO_SALE_RIGHT" : null;
-  }
-  if (u.ownerKind !== "PARTNER") return "OWNER_UNKNOWN";
-  if (u.saleState !== "SALE_AUTHORIZED") return "PARTNER_NO_SALE_RIGHT";
-  if (!u.agreement?.saleAllowed) return "PARTNER_NO_AGREEMENT";
-  const channels = u.agreement.channels.map((c) => c.toUpperCase());
-  if (channels.length && !channels.includes(channel)) return "PARTNER_CHANNEL";
-  if (!(u.validatedPrice != null && u.validatedPrice > 0)) return "PARTNER_NO_PRICE";
-  return null;
+  return ownerBlocker(u, { strictOwnSaleRight: policy.strictSaleRight });
 }
 
 /** An open order line of any channel, and how many of its pairs already have a reserved pair of ours. */
@@ -112,9 +112,11 @@ export type MirrorRow = {
   qty: number;
   ownQty: number;
   partnerQty: number;
-  /** Lowest validated price among the pairs; null = the catalogue price applies. */
+  /** Price of the pair that sells next (the cheapest sellable one, see pairChoice); null = the catalogue price applies. */
   priceChf: number | null;
   priceSource: "WAREHOUSE_PRICE" | "CATALOG";
+  /** The pair that sells next, whose price this is. Null when nothing is left to sell. */
+  nextUnitId: string | null;
   /** False when no catalogue entry is known for any barcode of the article (when the catalogue was asked). */
   inCatalog: boolean | null;
   unitIds: string[];
@@ -152,6 +154,13 @@ export function planWarehouseChannelStock(input: {
   demand?: Map<string, number>;
   /** Barcode keys the channel catalogue knows; null/undefined = not asked. */
   catalogKeys?: Set<string> | null;
+  /**
+   * Catalogue price (CHF) per barcode key, for our own pairs that have no validated price: the final price the feed
+   * publishes for the elected offer (catalogPrice.ts loadCatalogPrices, one read per batch). A barcode absent from
+   * the map has no known price: an own pair without a validated price then ranks AFTER every priced pair (we do not
+   * sell blind) and, if it is the only one, goes out at « the catalogue price » (priceChf null).
+   */
+  catalogPrices?: Map<string, number> | null;
 }): MirrorPlan {
   const demand = input.demand ?? new Map<string, number>();
   const catalog = input.catalogKeys ?? null;
@@ -159,6 +168,7 @@ export function planWarehouseChannelStock(input: {
   const skippedByReason: Partial<Record<SkipReason, number>> = {};
 
   type Group = { item: MirrorUnit; keys: string[]; units: MirrorUnit[] };
+  type Row = MirrorRow & { allKeys: Set<string>; units: MirrorUnit[] };
   const byItem = new Map<string, Group>();
   for (const u of input.units) {
     const reason = unitSkipReason(u, input.policy);
@@ -182,7 +192,7 @@ export function planWarehouseChannelStock(input: {
     g.units.push(u);
   }
 
-  const rows = new Map<string, MirrorRow & { allKeys: Set<string> }>();
+  const rows = new Map<string, Row>();
   for (const g of byItem.values()) {
     // The primary barcode first; another one only when the catalogue knows it and not the primary.
     const chosen = (catalog && g.keys.find((k) => catalog.has(k))) || g.keys[0];
@@ -201,9 +211,11 @@ export function planWarehouseChannelStock(input: {
         partnerQty: 0,
         priceChf: null,
         priceSource: "CATALOG",
+        nextUnitId: null,
         inCatalog: catalog ? catalog.has(chosen) : null,
         unitIds: [],
         allKeys: new Set(),
+        units: [],
       };
       rows.set(chosen, row);
     }
@@ -213,10 +225,7 @@ export function planWarehouseChannelStock(input: {
       if (u.ownerKind === "OWN") row.ownQty += 1;
       else row.partnerQty += 1;
       row.unitIds.push(u.unitId);
-      if (u.validatedPrice != null && u.validatedPrice > 0 && (row.priceChf == null || u.validatedPrice < row.priceChf)) {
-        row.priceChf = u.validatedPrice;
-        row.priceSource = "WAREHOUSE_PRICE";
-      }
+      row.units.push(u);
     }
   }
 
@@ -233,8 +242,27 @@ export function planWarehouseChannelStock(input: {
         left.set(k, want - take);
       }
     }
-    const { allKeys: _allKeys, ...plain } = row;
-    out.push({ ...plain, held, qty: row.onHand - held, unitIds: [...row.unitIds].sort() });
+    // The pairs held back go to the orders already placed, cheapest first (the shipping side hands them out in the
+    // same order): the next pair to sell is the one after them.
+    // Nothing left to sell (every pair held): the price stays that of the cheapest pair, so a new order changes nothing.
+    let catalogPriceChf: number | undefined;
+    for (const k of [row.gtinKey, ...row.allKeys]) {
+      catalogPriceChf = input.catalogPrices?.get(k);
+      if (catalogPriceChf != null) break;
+    }
+    const ranked = rankSellablePairs(row.gtin, row.units, { catalogPriceChf });
+    const next = ranked.length ? ranked[held < ranked.length ? held : 0] : null;
+    const price = next ? pairPrice(next, catalogPriceChf) : null;
+    const { allKeys: _allKeys, units: _units, ...plain } = row;
+    out.push({
+      ...plain,
+      held,
+      qty: row.onHand - held,
+      priceChf: next && price?.source === "VALIDATED" ? price.priceChf : null,
+      priceSource: next && price?.source === "VALIDATED" ? "WAREHOUSE_PRICE" : "CATALOG",
+      nextUnitId: held < row.onHand ? (next?.unitId ?? null) : null,
+      unitIds: [...row.unitIds].sort(),
+    });
   }
 
   const sellableUnits = out.reduce((n, r) => n + r.onHand, 0);
