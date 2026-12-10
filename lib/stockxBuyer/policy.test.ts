@@ -80,6 +80,13 @@ describe("classifyResult", () => {
     expect(classifyResult({ kind: "aborted", reason: "cf_abort_45s" })).toMatchObject({ kind: "retry", rotateSession: true });
     expect(classifyResult({ kind: "needs_human", reason: "proxy_blank" })).toMatchObject({ rotateSession: true });
   });
+  it("a re-buy another path is running is retried later, never done for ever", () => {
+    expect(classifyResult({ kind: "skipped", reason: "already_matched", detail: "rebuy_in_progress shopify:1:rebuy:m1:OLD" })).toMatchObject({
+      kind: "retry",
+      reason: "rebuy_in_progress",
+    });
+    expect(classifyResult({ kind: "skipped", reason: "already_matched", detail: "OLD" }).kind).toBe("done");
+  });
   it("proxy 402 and link_fail halt", () => {
     expect(classifyResult({ kind: "aborted", reason: "proxy_402" }).kind).toBe("halt");
     expect(classifyResult({ kind: "needs_human", reason: "link_fail", detail: "x" }).kind).toBe("halt");

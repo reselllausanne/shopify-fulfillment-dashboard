@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   resolveVariant: vi.fn(),
   linkUnit: vi.fn(),
   reconcile: vi.fn(),
+  unitFindFirst: vi.fn(),
+  unitUpdateMany: vi.fn(),
 }));
 
 vi.mock("@/app/lib/prisma", () => ({
@@ -21,10 +23,13 @@ vi.mock("@/app/lib/prisma", () => ({
       findUnique: mocks.matchFindUnique,
       upsert: mocks.matchUpsert,
     },
+    stxPurchaseUnit: { findFirst: mocks.unitFindFirst, updateMany: mocks.unitUpdateMany },
   },
 }));
 vi.mock("@/app/lib/stockxCrossChannelClaims", () => ({
   findShopifyOrderMatchClaim: mocks.shopifyClaim,
+  buildStockxOrderClaimIndex: vi.fn(async () => ({ byOrderId: new Map(), byOrderNumber: new Map() })),
+  findStockxOrderClaim: vi.fn(() => null),
 }));
 vi.mock("@/galaxus/stx/purchaseUnits", () => ({
   reserveStxPurchaseUnitsForOrder: mocks.reserve,
@@ -69,6 +74,8 @@ beforeEach(() => {
   mocks.resolveVariant.mockResolvedValue("stx_variant-1");
   mocks.linkUnit.mockResolvedValue({ status: "linked" });
   mocks.reconcile.mockResolvedValue(undefined);
+  mocks.unitFindFirst.mockResolvedValue(null);
+  mocks.unitUpdateMany.mockResolvedValue({ count: 0 });
 });
 
 describe("linkStockxBuyToGalaxus cross-channel guard", () => {
@@ -102,8 +109,16 @@ describe("linkStockxBuyToGalaxus re-buy reset", () => {
     expect(arg.create).not.toHaveProperty("stockxAwb");
   });
 
-  it("new purchase on a unit that had another StockX order: resets awb / chainId / states / trackingUrl", async () => {
-    mocks.matchFindUnique.mockResolvedValue({ stockxOrderNumber: "03-OLDBUY99" });
+  it("a different LIVE buy on the unit is never overwritten: the new one is a surplus pair", async () => {
+    mocks.matchFindUnique.mockResolvedValue({ stockxOrderNumber: "03-OLDBUY99", stockxStatus: "IN_TRANSIT" });
+    const res = await linkStockxBuyToGalaxus(input);
+    expect(res).toMatchObject({ ok: false, surplus: true });
+    expect(mocks.matchUpsert).not.toHaveBeenCalled();
+    expect(mocks.linkUnit).not.toHaveBeenCalled();
+  });
+
+  it("new purchase on a unit whose previous StockX order was cancelled: resets awb / chainId / states / trackingUrl", async () => {
+    mocks.matchFindUnique.mockResolvedValue({ stockxOrderNumber: "03-OLDBUY99", stockxStatus: "CANCELLED", stockxOrderId: "03-OLDBUY99" });
     const res = await linkStockxBuyToGalaxus(input);
     expect(res.ok).toBe(true);
     const arg = mocks.matchUpsert.mock.calls[0][0];

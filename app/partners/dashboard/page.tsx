@@ -109,20 +109,25 @@ function StockHome({ summary }: { summary: PartnerStockSummary }) {
           <KpiTile label="Publiées sur les canaux" value="—" unavailable hint={summary.publishedReason} />
         </div>
 
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <KpiTile label="Stockées" value={formatCount(summary.stored)} hint="Contrôlées, en stock" href="/partners/stock?statut=STORED" />
-          <KpiTile label="En contrôle" value={formatCount(summary.inControl)} hint="Vérification à l'arrivée" href="/partners/stock?statut=IN_CONTROL" />
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
           <KpiTile
-            label="Vente autorisée"
+            label="En vente"
             value={formatCount(summary.saleAuthorized)}
-            hint="Contrôlées, vente permise"
+            hint="Contrôlées, au prix que vous avez fixé"
             href="/partners/stock?statut=SALE_AUTHORIZED"
             accent={summary.saleAuthorized > 0}
           />
           <KpiTile
-            label="Bloquées / en vérification"
+            label="Prix à saisir"
+            value={formatCount(summary.stored)}
+            hint="Contrôlées, en attente de votre prix"
+            href="/partners/stock?statut=STORED"
+            accent={summary.stored > 0}
+          />
+          <KpiTile
+            label="Retenues / en vérification"
             value={formatCount(onHold)}
-            hint={`${formatCount(summary.blocked)} ${summary.blocked > 1 ? "bloquées" : "bloquée"} · ${formatCount(summary.checking)} en vérification`}
+            hint={`${formatCount(summary.blocked)} ${summary.blocked > 1 ? "retenues" : "retenue"} · ${formatCount(summary.checking)} en vérification`}
             href={summary.blocked === 0 && summary.checking > 0 ? "/partners/stock?statut=CHECKING" : "/partners/stock?statut=BLOCKED"}
           />
         </div>

@@ -1,3 +1,4 @@
+import { clearRefreshBackoff, loadBackedOffIds, noteRefreshFailure } from "@/lib/stockxLifecycle/refreshBackoff";
 import { prisma } from "@/app/lib/prisma";
 import { extractAwbFromTrackingUrl } from "@/app/lib/stockxTracking";
 import { resolveStockxBuyByOrderNumberWithToken } from "@/decathlon/stx/manualStockxEnrich";
@@ -58,6 +59,8 @@ const MAX_CONSECUTIVE_AUTH_FAILURES = 3;
 const CANDIDATE_POOL_MULTIPLIER = 6;
 /** An open link not refreshed for this long is read again before the recent ones. */
 const STALE_LINK_AFTER_MS = 24 * 60 * 60 * 1000;
+/** Statuses that mean the pair is already with us: nothing left to refresh (exact, plus any "DELIVER..." spelling). */
+const DELIVERED_STATUSES = ["BUYER_RECEIVED", "COMPLETE", "COMPLETED"] as const;
 
 const GALAXUS_DELIVERY_TYPES = ["direct_delivery", "warehouse_delivery"] as const;
 
@@ -214,8 +217,12 @@ export async function selectGalaxusAwbCandidates(args: {
   includeFulfilled: boolean;
 }) {
   const prismaAny = prisma as any;
+  // Links whose last refreshes failed wait out a backoff: they must not hold the head of the oldest-first half.
+  const backedOff = await loadBackedOffIds("galaxus");
+  const notBackedOff = backedOff.length ? { id: { notIn: backedOff } } : {};
   const pool = await prismaAny.galaxusStockxMatch.findMany({
     where: {
+      ...notBackedOff,
       galaxusOrderDate: { gte: args.since },
       // NULL status included (DB_RECONCILE links): a bare NOT IN never refreshed them.
       AND: [stockxStatusNotTerminalWhere({ nullable: true })],
@@ -238,14 +245,24 @@ export async function selectGalaxusAwbCandidates(args: {
   });
 
   // Recency starves old open links: a purchase cancelled by StockX weeks ago stayed "order created" for a month
-  // (03-RAY5KVXV79, 2026-12-10). Each run also takes the open links without parcel that were refreshed longest ago.
+  // (03-RAY5KVXV79, 2026-12-10). Half of every run therefore goes to the open links refreshed LONGEST ago
+  // (updatedAt ASC), parcel or not: each run moves its rows to the back, so every open link is re-read within
+  // a few runs instead of only the ~300 most recent ones. Cancelled / refunded / delivered links are skipped.
   const stale = await prismaAny.galaxusStockxMatch.findMany({
     where: {
+      ...notBackedOff,
       galaxusOrderDate: { gte: args.since },
-      stockxAwb: null,
+      // Real StockX buys only: manual refs never refresh and would sit at the head of the queue for ever.
+      stockxOrderNumber: { startsWith: "0" },
       updatedAt: { lt: new Date(Date.now() - STALE_LINK_AFTER_MS) },
       // NULL status included (DB_RECONCILE links): a bare NOT IN never refreshed them.
-      AND: [stockxStatusNotTerminalWhere({ nullable: true })],
+      AND: [
+        stockxStatusNotTerminalWhere({
+          nullable: true,
+          extraTerminal: DELIVERED_STATUSES,
+          extraContains: ["DELIVER"],
+        }),
+      ],
       order: { deliveryType: { in: [...GALAXUS_DELIVERY_TYPES] } },
     },
     select: {
@@ -263,6 +280,7 @@ export async function selectGalaxusAwbCandidates(args: {
     orderBy: { updatedAt: "asc" },
     take: Math.max(1, Math.ceil(args.limit / 2)),
   });
+  const staleIds = new Set((stale as any[]).map((row) => String(row.id)));
   const seenIds = new Set<string>();
   const merged = [...(stale as any[]), ...(pool as any[])].filter((row) => {
     const id = String(row.id);
@@ -318,17 +336,31 @@ export async function selectGalaxusAwbCandidates(args: {
     if (dt === "direct_delivery") return true;
     return !lineId || !closedLineIds.has(lineId);
   };
-  const open = ranked.filter(isOpen);
+  const recent = ranked.filter((row) => !staleIds.has(String(row.id)));
+  const open = recent.filter(isOpen);
   // Closed/historical lines still missing AWB (skipped link / late AWB) stay in the queue.
   const closedMissingAwb = args.includeFulfilled
     ? []
-    : ranked.filter((row) => !isOpen(row) && !row.stockxAwb);
+    : recent.filter((row) => !isOpen(row) && !row.stockxAwb);
+  // Longest-unrefreshed first (already updatedAt ASC), then the recent ones: missing AWB first, parcel later.
+  const oldest = ranked.filter(
+    (row) => staleIds.has(String(row.id)) && (isOpen(row) || (!args.includeFulfilled && !row.stockxAwb))
+  );
 
+  const picked = new Set<string>();
   return [
+    ...oldest,
     ...open.filter((row) => !row.stockxAwb),
     ...closedMissingAwb,
     ...open.filter((row) => Boolean(row.stockxAwb)),
-  ].slice(0, args.limit);
+  ]
+    .filter((row) => {
+      const id = String(row.id);
+      if (picked.has(id)) return false;
+      picked.add(id);
+      return true;
+    })
+    .slice(0, args.limit);
 }
 
 export async function runGalaxusAwbBackfill(
@@ -418,6 +450,8 @@ export async function runGalaxusAwbBackfill(
           status: authFailed ? "AUTH_FAILED" : "ERROR",
           error: error || `HTTP ${httpStatus}`,
         });
+        // A link that cannot be read waits longer each time (a token problem is not the link's fault).
+        if (!authFailed && !dryRun) await noteRefreshFailure("galaxus", candidate.id, error || `HTTP ${httpStatus}`);
         if (authFailed) {
           authFailures += 1;
           consecutiveAuthFailures += 1;
@@ -460,10 +494,18 @@ export async function runGalaxusAwbBackfill(
         ...(snapshot.orderId && !candidate.stockxOrderId ? { stockxOrderId: snapshot.orderId } : {}),
       };
 
-      await prismaAny.galaxusStockxMatch.update({
-        where: { id: candidate.id },
+      // Guarded by the order number read at selection time: while this run waited for StockX the line may have
+      // been re-bought (the cancelled buy replaced by a new number). The answer about the OLD buy must never be
+      // written onto the NEW link (it would show the new purchase as cancelled, with the old parcel).
+      const written = await prismaAny.galaxusStockxMatch.updateMany({
+        where: { id: candidate.id, stockxOrderNumber: candidate.stockxOrderNumber },
         data: patch,
       });
+      if (!written?.count) {
+        items.push({ ...label, status: "ERROR", error: "relinked_during_refresh: link now holds another purchase, answer dropped" });
+        continue;
+      }
+      await clearRefreshBackoff("galaxus", candidate.id);
 
       const unitOrderId = snapshot.orderId || candidate.stockxOrderId;
       // StockX cancelled/refunded this buy: the purchase unit must stop counting as "bought".
@@ -511,6 +553,7 @@ export async function runGalaxusAwbBackfill(
       }
     } catch (err: any) {
       items.push({ ...label, status: "ERROR", error: err?.message || "Unknown error" });
+      if (!dryRun) await noteRefreshFailure("galaxus", candidate.id, err?.message || "Unknown error");
     }
 
     if (index + 1 < candidates.length) {

@@ -7,28 +7,23 @@ import type { PartnerRequestStatus, PartnerRequestType, PartnerUnitStatus } from
 export type Tone = "green" | "amber" | "orange" | "blue" | "violet" | "neutral" | "red";
 
 export const UNIT_STATUS: Record<PartnerUnitStatus, { label: string; tone: Tone; explain: string }> = {
-  IN_CONTROL: {
-    label: "En contrôle",
+  STORED: {
+    label: "Prix à saisir",
     tone: "amber",
     explain:
-      "Votre paire est bien arrivée chez nous. Nous contrôlons son état et sa conformité avant de la mettre en stock. Elle n'est pas proposée à la vente pendant ce contrôle.",
-  },
-  STORED: {
-    label: "Stocké",
-    tone: "neutral",
-    explain: "Votre paire a été contrôlée et elle est conservée en stock. Elle n'est pas proposée à la vente pour le moment.",
+      "Votre paire est contrôlée et en stock. Elle sera mise en vente dès que vous aurez saisi votre prix, dans l'onglet Prix.",
   },
   SALE_AUTHORIZED: {
-    label: "Vente autorisée",
+    label: "En vente",
     tone: "green",
     explain:
-      "Votre paire a été contrôlée, elle est en stock et sa vente est autorisée. La publication sur les canaux de vente n'est pas encore active pour le stock en dépôt.",
+      "Votre paire est contrôlée, en stock et au prix que vous avez fixé : elle est en vente. Pour un même modèle et une même pointure, c'est la paire la moins chère qui part en premier (à prix égal, notre stock d'abord, puis la plus ancienne).",
   },
   BLOCKED: {
-    label: "Bloqué",
+    label: "Retenue",
     tone: "orange",
     explain:
-      "Cette paire est mise de côté le temps d'une vérification. Elle n'est pas proposée à la vente. Vous pouvez nous écrire ci-dessous pour en savoir plus.",
+      "Cette paire est mise de côté : contrôle à l'arrivée, vérification en cours ou accord de dépôt à activer. Elle n'est pas proposée à la vente pour le moment. Vous pouvez nous écrire ci-dessous pour en savoir plus.",
   },
   IN_TRANSIT: {
     label: "En route",
@@ -87,4 +82,4 @@ export const REQUEST_STATUS: Record<PartnerRequestStatus, { label: string; tone:
 };
 
 export const PRICE_OWNER_SENTENCE = "Vous fixez vos prix vous-même, dans l'onglet Prix : le net qui vous revient est recalculé à chaque changement.";
-export const NO_PRICE_LABEL = "Prix à définir";
+export const NO_PRICE_LABEL = "Prix à saisir";

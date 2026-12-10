@@ -12,6 +12,7 @@ import {
   resetProgressionMilestonesForCancelRebuy,
 } from "@/lib/stockxDelayRebuy/resetMilestonesForCancelRebuy";
 import { sendCustomerDelayMail } from "@/lib/stockxDelayRebuy/sendCustomer";
+import { liveStockxBuyOf, surplusRefusal } from "@/lib/stockxLifecycle/surplus";
 import {
   markOrderMatchMetafieldsSynced,
   setSupplierOrderMetafields,
@@ -42,6 +43,11 @@ export type LinkAfterBuyInput = {
   estimatedDelivery?: string | Date | null;
   /** Skip the post-link customer mail (stale relink of an old buy). */
   skipPostLinkEmail?: boolean;
+  /**
+   * Operator override: replace a LIVE buy of the line by this one. Default off: a second buy for a line that
+   * already has a live one is a surplus pair and is refused (see lib/stockxLifecycle/surplus.ts).
+   */
+  replaceLiveLink?: boolean;
 };
 
 /**
@@ -55,6 +61,8 @@ export async function linkStockxBuyToShopify(input: LinkAfterBuyInput): Promise<
   enrichOk: boolean;
   enrichReason: string | null;
   error: string | null;
+  /** True when the buy is an extra pair: the line already has another live buy, nothing was written. */
+  surplus?: boolean;
 }> {
   const stockxOrderNumber = String(input.stockxOrderNumber || "").trim();
   const shopifyLineItemId = String(input.shopifyLineItemId || "").trim();
@@ -124,11 +132,35 @@ export async function linkStockxBuyToShopify(input: LinkAfterBuyInput): Promise<
     where: { shopifyLineItemId },
     select: { stockxOrderNumber: true, stockxStatus: true },
   });
+  const prevNumber = String(prev?.stockxOrderNumber ?? "").trim();
+  // Same buy linked again (retry, duplicate job): nothing about the buy may regress.
+  const sameBuy = Boolean(prev) && prevNumber === stockxOrderNumber;
+  // The line already holds a different LIVE buy: this one is a surplus pair, never a second link.
+  const liveOther = sameBuy ? null : liveStockxBuyOf(prev);
+  if (liveOther && !input.replaceLiveLink) {
+    const refusal = surplusRefusal({
+      channel: "shopify",
+      saleRef: input.shopifyOrderName,
+      incoming: stockxOrderNumber,
+      live: liveOther,
+    });
+    return {
+      ok: false,
+      orderMatchId: null,
+      metafieldsOk: false,
+      enrichOk: false,
+      enrichReason: null,
+      error: refusal.error,
+      surplus: true,
+    };
+  }
   const isCancelRebuy = isCancelRebuyLink({
     previousStockxOrderNumber: prev?.stockxOrderNumber,
     previousStockxStatus: prev?.stockxStatus,
     newStockxOrderNumber: stockxOrderNumber,
   });
+  // Any other number replacing the stored one is a new purchase: the old parcel data must go.
+  const isNewBuy = Boolean(prev) && Boolean(prevNumber) && !sameBuy;
 
   const match = await prisma.orderMatch.upsert({
     where: { shopifyLineItemId },
@@ -189,18 +221,21 @@ export async function linkStockxBuyToShopify(input: LinkAfterBuyInput): Promise<
       stockxProductName: input.stockxProductName || input.shopifyProductTitle,
       stockxSizeEU: input.stockxSizeEU || input.shopifySizeEU,
       stockxSkuKey: input.stockxSkuKey || input.shopifySku,
-      stockxPurchaseDate: new Date(),
-      matchConfidence: "auto_checkout",
-      matchScore: 100,
-      matchType: isCancelRebuy ? "STOCKX_CANCEL_REBUY" : "STOCKX_AUTO_CHECKOUT",
-      matchReasons: JSON.stringify([
-        isCancelRebuy ? "stockx_cancel_rebuy" : "stockx_auto_checkout",
-        `lane:${input.desiredLane}`,
-        ...(isCancelRebuy && prev?.stockxOrderNumber
-          ? [`prev:${prev.stockxOrderNumber}`]
-          : []),
-      ]),
-      stockxStatus: "ORDERED",
+      // A replay of the same buy keeps what the lifecycle already wrote (status, date, match type).
+      ...(sameBuy
+        ? {}
+        : {
+            stockxPurchaseDate: new Date(),
+            matchConfidence: "auto_checkout",
+            matchScore: 100,
+            matchType: isCancelRebuy ? "STOCKX_CANCEL_REBUY" : "STOCKX_AUTO_CHECKOUT",
+            matchReasons: JSON.stringify([
+              isCancelRebuy ? "stockx_cancel_rebuy" : "stockx_auto_checkout",
+              `lane:${input.desiredLane}`,
+              ...(isCancelRebuy && prev?.stockxOrderNumber ? [`prev:${prev.stockxOrderNumber}`] : []),
+            ]),
+            stockxStatus: "ORDERED",
+          }),
       stockxCheckoutType: checkoutType,
       supplierCost: cost,
       marginAmount,
@@ -212,7 +247,7 @@ export async function linkStockxBuyToShopify(input: LinkAfterBuyInput): Promise<
 
   // Drop stale tracking + progression mails from the cancelled buy so AWB cron
   // can email the new buy's milestones (old DELIVERED_TO_SWISS… etc. blocked otherwise).
-  if (isCancelRebuy) {
+  if (isNewBuy) {
     await prisma.orderMatch.update({
       where: { id: match.id },
       data: {
@@ -226,6 +261,8 @@ export async function linkStockxBuyToShopify(input: LinkAfterBuyInput): Promise<
         stockxLatestEstimatedDelivery: null,
       },
     });
+  }
+  if (isCancelRebuy) {
     await resetProgressionMilestonesForCancelRebuy(match.id, {
       seedConfirmedAsEmailed: true,
       checkoutType,
@@ -246,7 +283,7 @@ export async function linkStockxBuyToShopify(input: LinkAfterBuyInput): Promise<
     const meta = await setSupplierOrderMetafields({
       shopifyOrderId,
       stockxOrderNumber,
-      stockxStatus: "ORDERED",
+      stockxStatus: sameBuy ? String(prev?.stockxStatus || "ORDERED") : "ORDERED",
       estimatedDelivery: input.estimatedDelivery ?? null,
       supplierCost: cost,
       marginAmount,
@@ -289,8 +326,8 @@ export async function linkStockxBuyToShopify(input: LinkAfterBuyInput): Promise<
   // Cancel→rebuy: apology + new ETA (not a fresh "purchase confirmed").
   // Else: one confirmation mail now. Cron still sends later milestones.
   try {
-    if (input.skipPostLinkEmail) {
-      // stale relink: no customer mail, AWB cron still advances milestones
+    if (input.skipPostLinkEmail || sameBuy) {
+      // stale relink, or the same buy linked again: no customer mail, AWB cron still advances milestones
     } else if (isCancelRebuy && isCustomerDelayMailEnabled()) {
       const emailRes = await sendCustomerDelayMail({
         orderMatchId: match.id,

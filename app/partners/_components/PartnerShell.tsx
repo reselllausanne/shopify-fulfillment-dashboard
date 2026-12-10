@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useEffect, useState, type ComponentType, type ReactNode, type SVGProps } from "react";
 import { useTheme } from "@/app/components/ThemeProvider";
-import type { PartnerInfo } from "../_lib/portal";
+import { payoutsApi } from "../_lib/payoutsApi";
+import type { PartnerInfo, PartnerUserInfo } from "../_lib/portal";
 import { Dialog } from "./Dialog";
 import {
   BoltIcon,
@@ -21,6 +22,8 @@ import {
   SunIcon,
   TagIcon,
   TruckIcon,
+  UserIcon,
+  UsersIcon,
   WalletIcon,
 } from "./icons";
 import { FOCUS, HAIRLINE, PAGE_BG, SURFACE, TEXT, TEXT_FAINT, TEXT_MUTED, cx } from "./ui";
@@ -49,6 +52,9 @@ const STOCK_ITEMS: NavItem[] = [
   { href: "/partners/requests", label: "Demandes et retraits", short: "Demandes", icon: MessageIcon },
 ];
 
+// Shown only when the payouts area is open for this partner (PARTNER_PAYOUTS flag, see /api/partners/payouts/status).
+const PAYOUTS_ITEM: NavItem = { href: "/partners/solde", label: "Solde et versements", short: "Solde", icon: WalletIcon };
+
 const DROPSHIPPING_DASHBOARD: NavItem = { href: "/partners/dropshipping", label: "Tableau dropshipping", icon: ChartIcon };
 
 // Existing dropshipping pages, unchanged.
@@ -60,29 +66,39 @@ const DROPSHIPPING_ITEMS: NavItem[] = [
   { href: "/partners/invoices", label: "Factures", icon: ReceiptIcon },
 ];
 
+const ACCOUNT: NavItem = { href: "/partners/account", label: "Mon compte", short: "Compte", icon: UserIcon, exact: true };
+const ACCOUNT_USERS: NavItem = { href: "/partners/account/users", label: "Utilisateurs", icon: UsersIcon };
+
 function isActive(pathname: string | null, item: NavItem): boolean {
   if (!pathname) return false;
   if (pathname === item.href) return true;
   return !item.exact && pathname.startsWith(`${item.href}/`);
 }
 
-function buildNav(showStock: boolean, openRequests: number): { groups: NavGroup[]; tabs: NavItem[] } {
+function buildNav(showStock: boolean, openRequests: number, user: PartnerUserInfo | null, showPayouts = false): { groups: NavGroup[]; tabs: NavItem[] } {
+  // The account entries exist for a signed-in person (email + password), not for a quick-access session.
+  const accountGroup: NavGroup[] = user
+    ? [{ id: "account", title: "Compte", items: user.role === "OWNER" ? [ACCOUNT, ACCOUNT_USERS] : [ACCOUNT] }]
+    : [];
   if (!showStock) {
     // Stock module not enabled for this partner: the portal keeps its existing entries only.
     return {
       groups: [
         { id: "home", title: null, items: [HOME] },
         { id: "dropshipping", title: "Dropshipping", items: DROPSHIPPING_ITEMS },
+        ...accountGroup,
       ],
       tabs: [HOME, DROPSHIPPING_ITEMS[0], DROPSHIPPING_ITEMS[1], DROPSHIPPING_ITEMS[4]],
     };
   }
   const stock = STOCK_ITEMS.map((item) => (item.href === "/partners/requests" && openRequests > 0 ? { ...item, badge: openRequests } : item));
+  if (showPayouts) stock.splice(stock.findIndex((item) => item.href === "/partners/sales") + 1, 0, PAYOUTS_ITEM);
   return {
     groups: [
       { id: "home", title: null, items: [HOME] },
       { id: "stock", title: "Stock en dépôt", items: stock },
       { id: "dropshipping", title: "Dropshipping", items: [DROPSHIPPING_DASHBOARD, ...DROPSHIPPING_ITEMS] },
+      ...accountGroup,
     ],
     tabs: [HOME, stock[0], stock[2], stock[4]],
   };
@@ -229,6 +245,8 @@ type PartnerShellProps = {
   pathname: string | null;
   partner: PartnerInfo | null;
   partnerLoading: boolean;
+  /** Signed-in person of an account session; null for quick access. */
+  user: PartnerUserInfo | null;
   /** Stock area visible in the navigation. */
   showStock: boolean;
   /** The portal does not know yet whether the stock area exists for this partner. */
@@ -241,10 +259,23 @@ type PartnerShellProps = {
  * Shell of the partner area: left rail on desktop, top bar + bottom tab bar on mobile
  * (the "Plus" tab opens the full menu).
  */
-export function PartnerShell({ children, pathname, partner, partnerLoading, showStock, navPending, openRequests, onLogout }: PartnerShellProps) {
+export function PartnerShell({ children, pathname, partner, partnerLoading, user, showStock, navPending, openRequests, onLogout }: PartnerShellProps) {
   const [menuOpen, setMenuOpen] = useState(false);
-  const { groups, tabs } = buildNav(showStock, openRequests);
+  const [payoutsOpen, setPayoutsOpen] = useState(false);
+  const { groups, tabs } = buildNav(showStock, openRequests, user, payoutsOpen);
   const tabActive = tabs.some((item) => isActive(pathname, item));
+
+  // One yes/no question, asked once: does this partner get the payouts area?
+  useEffect(() => {
+    if (!showStock) return;
+    let live = true;
+    void payoutsApi.enabled().then((enabled) => {
+      if (live) setPayoutsOpen(enabled);
+    });
+    return () => {
+      live = false;
+    };
+  }, [showStock]);
 
   // Close the mobile menu after a navigation.
   useEffect(() => {

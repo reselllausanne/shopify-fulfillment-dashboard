@@ -8,10 +8,12 @@ import { staffRoutes } from "@/lib/warehouse/api/staff";
 import { setLiveCatalogLookup, setStyleCatalogLookup } from "@/lib/warehouse/items";
 import { setReturnTaskOpener } from "@/lib/warehouse/returnHook";
 import { setSaleLineSource } from "@/lib/warehouse/saleLines";
+import { setCatalogPriceSource } from "@/lib/warehouse/sales";
 import { setShippingSource } from "@/lib/warehouse/shipping";
 import { setShopStockSource } from "@/lib/warehouse/shopStock";
 import { channelSaleLineSource } from "@/lib/warehouseOrders/source";
 import { shippingSource } from "@/lib/warehouseShipping/source";
+import { warehouseCatalogPriceSource } from "@/lib/warehouseCatalogPrices";
 import { shopStockSource } from "@/lib/warehouseShopStockSource";
 import { setCupsQueueLister, setLocalPrintSender } from "@/lib/warehouse/printing";
 
@@ -73,6 +75,11 @@ setReturnTaskOpener((input) => openReturnDecisionTask({ ...input, details: input
 setShopStockSource(shopStockSource);
 // The shipping screen: every line still to ship on every channel, read-only.
 setShippingSource(shippingSource);
+/**
+ * The catalogue price of our own pairs without a validated price (the price the Galaxus price file publishes): the
+ * cheapest pair of a barcode, ours or a depositor's, is chosen on it. Read-only, one read per batch of barcodes.
+ */
+setCatalogPriceSource(warehouseCatalogPriceSource);
 
 type Ctx = { params: Promise<{ path: string[] }> };
 
