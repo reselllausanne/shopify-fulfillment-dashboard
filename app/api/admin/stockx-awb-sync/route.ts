@@ -10,7 +10,12 @@ import { runStockxOrderOpsAlerts } from "@/lib/stockxOpsAlerts";
 import { runStaleCancelSweep } from "@/lib/stockxDelayRebuy/sweepStaleCancelled";
 import { runRelinkCancelledStockxBuys } from "@/shopify/orders/relinkCancelledStockxBuys";
 import { readGalaxusStockxToken } from "@/lib/stockxGalaxusAuth";
-import { canRefreshStockxAccount, refreshStockxToken } from "@/lib/stockxSessionRefresh";
+import {
+  canRefreshStockxAccount,
+  refreshStockxToken,
+  type StockxRefreshAccount,
+  type StockxRefreshResult,
+} from "@/lib/stockxSessionRefresh";
 import { readServerStockxToken, stockxTokenExpiresAt } from "@/lib/stockxServerToken";
 import { listStockxAccountTokens } from "@/lib/stockxToken";
 import { runShopifyStockxAutoLinkSweep } from "@/shopify/orders/autoLinkStockxBuys";
@@ -24,6 +29,28 @@ const AWB_CRON_RESYNC_LIMIT_UNITS = 80;
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 800;
+
+/**
+ * The token as it is on disk, without opening a browser. Cron step 2 (autoLinkOnly) runs right after step 1
+ * (refreshOnly) reminted both accounts; reopening Chromium here cost up to 7-9 of its 8 minutes whenever Turnstile
+ * blocked the remint (2026-12-10: 2 Galaxus orders linked per hour out of 130 candidates).
+ */
+async function reuseStockxTokenFromDisk(account: StockxRefreshAccount): Promise<StockxRefreshResult> {
+  const token =
+    account === "galaxus" ? await readGalaxusStockxToken() : ((await readServerStockxToken())?.token ?? null);
+  const expiresAt = token ? stockxTokenExpiresAt(token) : null;
+  const ok = Boolean(token && expiresAt && expiresAt.getTime() > Date.now());
+  return {
+    ok,
+    token: ok ? token : null,
+    reused: ok,
+    expiresAt: ok ? expiresAt : null,
+    profileReset: false,
+    needsManualLogin: !ok,
+    error: ok ? null : `No valid StockX token on disk for account "${account}" (remint belongs to the refreshOnly step)`,
+    reason: ok ? "reused" : "missing",
+  };
+}
 
 function isLocalCron(req: NextRequest): boolean {
   const host = (req.headers.get("host") || "").toLowerCase();
@@ -316,18 +343,24 @@ export async function POST(req: NextRequest) {
     }
 
     // Sequential: both accounts drive a headed Chromium on the same Xvfb display.
-    const refresh = await refreshStockxToken({ force: forceRefresh });
-    const galaxusRefresh = (await canRefreshStockxAccount("galaxus"))
-      ? await refreshStockxToken({ force: forceRefresh, account: "galaxus" })
-      : null;
-    if (!refresh.ok) {
+    // autoLinkOnly never opens a browser: the tokens are the ones step 1 (refreshOnly) left on disk, and the whole
+    // budget goes to the link sweeps.
+    const refresh = autoLinkOnly && !forceRefresh
+      ? await reuseStockxTokenFromDisk("default")
+      : await refreshStockxToken({ force: forceRefresh });
+    const galaxusRefresh = autoLinkOnly && !forceRefresh
+      ? await reuseStockxTokenFromDisk("galaxus")
+      : (await canRefreshStockxAccount("galaxus"))
+        ? await refreshStockxToken({ force: forceRefresh, account: "galaxus" })
+        : null;
+    if (!refresh.ok && !autoLinkOnly) {
       await notifyStockxAuthBroken({ account: "default", error: refresh.error }).catch(() => undefined);
     }
     const galaxusToken = galaxusRefresh?.token ?? (await readGalaxusStockxToken());
     const galaxusExpiresAt = galaxusToken ? stockxTokenExpiresAt(galaxusToken) : null;
     const galaxusExpiringSoon =
       !galaxusExpiresAt || galaxusExpiresAt.getTime() - Date.now() < GALAXUS_EXPIRY_WARN_MS;
-    if ((galaxusRefresh && !galaxusRefresh.ok) || (!galaxusRefresh && galaxusExpiringSoon)) {
+    if (!autoLinkOnly && ((galaxusRefresh && !galaxusRefresh.ok) || (!galaxusRefresh && galaxusExpiringSoon))) {
       await notifyStockxAuthBroken({
         account: "galaxus",
         error:
