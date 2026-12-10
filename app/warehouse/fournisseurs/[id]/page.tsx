@@ -147,6 +147,7 @@ const ACTION_LABEL: Record<string, string> = {
   PAID_LATE: "Paiement noté",
   RECEIVE: "Réception à la main",
   RECEIVE_AUTO: "Réception automatique",
+  RECEIVE_UNDONE: "Scan annulé à l'entrepôt",
   CANCEL_LINE: "Ligne annulée",
 };
 
@@ -433,11 +434,14 @@ export default function SupplierOrderPage() {
             <>
               <p>
                 Normalement inutile : chaque paire scannée en réception (lot « Fournisseur ») ferme sa ligne, et la commande passe « Reçue » toute seule
-                quand tout est là. À utiliser seulement si des paires sont arrivées sans passer par la réception.
+                quand tout est là. Des paires à mettre en stock se scannent en réception, sans passer par ici.
               </p>
-              <p>Toutes les lignes encore attendues passent en reçues. Si une partie manque, utiliser plutôt « ⋯ › Marquer reçu (secours) » ligne par ligne.</p>
+              <p>
+                Ce secours sert aux paires qui ne passent pas par la réception. Toutes les lignes encore attendues passent en reçues ; si une partie manque,
+                utiliser plutôt « ⋯ › Marquer reçu (secours) » ligne par ligne.
+              </p>
               {linkedOpen ? <p>Les paires des commandes client deviennent « arrivées » dans le carnet.</p> : null}
-              <p>Le stock de l&apos;entrepôt ne change pas ici : les paires pour le stock s&apos;enregistrent dans Réception et reprise.</p>
+              <p>Si ces paires sont quand même scannées dans les 30 jours, elles se rattachent à ces lignes, sans fermer celles d&apos;une autre commande.</p>
             </>
           ),
           submit: () => call("/status", "POST", { to }, "Commande reçue."),
@@ -492,7 +496,10 @@ export default function SupplierOrderPage() {
       confirm: "Marquer reçu",
       text: (
         <>
-          <p>À utiliser seulement si la paire est arrivée sans être scannée en réception : une paire scannée dans un lot « Fournisseur » ferme sa ligne toute seule.</p>
+          <p>
+            Seulement pour une paire qui ne passe pas par la réception : une paire scannée dans un lot « Fournisseur » ferme sa ligne toute seule. Scannée
+            quand même dans les 30 jours, elle se rattache à cette ligne, sans fermer celle d&apos;une autre commande.
+          </p>
           <p>
             {l.productName}
             {l.sizeLabel ? `, taille ${l.sizeLabel}` : ""}

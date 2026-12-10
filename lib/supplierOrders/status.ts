@@ -165,6 +165,14 @@ export function settledStatus(status: PoStatus, lines: Pick<LineFacts, "status">
   return lines.some((l) => l.status === "RECEIVED") ? "RECEIVED" : "CANCELLED";
 }
 
+/**
+ * The step a received order goes back to when one of its lines is expected again (the scan that closed it was
+ * cancelled at the warehouse): the furthest step its dates prove, shipped, else paid, else ordered.
+ */
+export function reopenedStatus(order: { shippedAt: Date | null; paidAt: Date | null }): PoStatus {
+  return order.shippedAt ? "SHIPPED" : order.paidAt ? "PAID" : "ORDERED";
+}
+
 // ───────────────────────────── What may still change ─────────────────────────────
 
 export const HEADER_FIELDS = ["supplierId", "currency", "shippingFee", "supplierRef", "carrier", "trackingNumber", "expectedAt", "notes"] as const;

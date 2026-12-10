@@ -10,6 +10,9 @@ export function historyOf(raw: Prisma.JsonValue | null | undefined): HistoryEntr
 /** One pair counted at the warehouse reception (lib/supplierOrders/autoReceive.ts): one step per scanned pair. */
 export const RECEIVE_AUTO = "RECEIVE_AUTO";
 
+/** A pair counted at the reception whose scan was then cancelled at the warehouse: it no longer counts. */
+export const RECEIVE_UNDONE = "RECEIVE_UNDONE";
+
 const MAX_ENTRIES = 200;
 
 /**

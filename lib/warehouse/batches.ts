@@ -8,7 +8,7 @@ import { openExceptionTx } from "./exceptions";
 import { assertSiteInPilot, assertWritesEnabled, runOperation, type OperationResult } from "./operations";
 import { buildPairLabelPayload, enqueuePrintJobTx, type PrintOutcome } from "./printing";
 import { ensurePutawayTaskTx, markCountedLevelFullTx } from "./putaway";
-import { notifyUnitReceived } from "./receiveHook";
+import { notifyUnitReceived, notifyUnitVoided } from "./receiveHook";
 import type {
   ActorContext,
   BatchFlow,
@@ -1246,7 +1246,7 @@ export async function voidReceivedScan(
 ): Promise<OperationResult<{ unit: UnitSummary; alreadyVoided: boolean }>> {
   const reason = String(input.reason ?? "").trim() || VOID_SCAN_REASON;
   if (reason.length < 3) throw invalid("Motif trop court.");
-  return runOperation(db, { opKey: input.opKey, kind: "VOID_SCAN", request: { unitId: input.unitId, reason }, ctx }, async (tx) => {
+  const voided = await runOperation(db, { opKey: input.opKey, kind: "VOID_SCAN", request: { unitId: input.unitId, reason }, ctx }, async (tx) => {
     const unit = await lockUnitTx(tx, input.unitId);
     assertExpectedVersion(unit, input.expectedVersion);
     if (!unit.originBatchId) throw conflict("UNIT_STATE_CONFLICT", "Cette paire ne vient d'aucun lot de réception : elle ne s'annule pas comme un scan.");
@@ -1311,6 +1311,10 @@ export async function voidReceivedScan(
       WHERE "unitId" = ${unit.id} AND "status" = 'OPEN'`);
     return { unit: await getUnitSummary(tx, unit.id), alreadyVoided: false };
   });
+  // Whoever counted this pair forgets it (receiveHook.ts: its supplier-order receipt is undone). Never throws: the void
+  // is committed. Told on a replay too, keyed by the pair: a second time changes nothing.
+  await notifyUnitVoided(db, { unitId: String(input.unitId).toLowerCase(), actor: ctx.role ?? null });
+  return voided;
 }
 
 /**
