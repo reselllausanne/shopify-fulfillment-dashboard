@@ -2,6 +2,8 @@ import { prisma } from "@/app/lib/prisma";
 import { isAutoRebuyOnCancelEnabled } from "@/lib/stockxDelayRebuy/flags";
 import { buildDelayRebuyCase } from "@/lib/stockxDelayRebuy/buildCase";
 import { runStockxAutoCheckoutForOrder } from "@/lib/stockxCheckout";
+import { liveBuyGuard } from "@/lib/stockxBuyer/liveBuyGuard";
+import { recordExternalSpendFromItems } from "@/lib/stockxBuyer/externalSpend";
 
 export type AttemptCancelRebuyResult = {
   ok: boolean;
@@ -19,6 +21,7 @@ export type AttemptCancelRebuyResult = {
  * Cancel → optional auto Place Order for a cancelled Shopify OrderMatch.
  *
  * Default OFF (`STOCKX_AUTO_REBUY_ON_CANCEL`). When on: precheck must be buyable,
+ * then the shared buyer guard (halt, card alert, night halt, spend cap, running supervisor),
  * then `runStockxAutoCheckoutForOrder({ allowRebuyOfCancelled: true })`.
  * Customer cancel-rebuy mail is sent from linkAfterBuy on successful relink.
  */
@@ -89,6 +92,21 @@ export async function attemptCancelRebuy(
     };
   }
 
+  // Same guard as the admin route: a halted buyer / declined card / spent budget must also stop
+  // this cron. Never forced (force is admin-only). Skipped, so it does not count as a checkout try.
+  const guard = await liveBuyGuard();
+  if (!guard.allowed) {
+    console.warn(`[delay-rebuy] ${match.shopifyOrderName} not rebought: ${guard.code} - ${guard.message}`);
+    return {
+      ok: true,
+      skipped: true,
+      reason: "buyer_guard",
+      matchId: match.id,
+      shopifyOrderName: match.shopifyOrderName,
+      detail: `${guard.code}: ${guard.message}`,
+    };
+  }
+
   const buy = await runStockxAutoCheckoutForOrder({
     orderName: match.shopifyOrderName,
     lineItemId: match.shopifyLineItemId,
@@ -100,6 +118,8 @@ export async function attemptCancelRebuy(
   });
 
   if (buy.kind === "easy_buy") {
+    // Count it in the shared card budget (supervisor + external spend) like the admin/cron buys.
+    await recordExternalSpendFromItems("cron:cancel_rebuy", [{ orderName: match.shopifyOrderName, result: buy }]);
     return {
       ok: true,
       bought: true,
