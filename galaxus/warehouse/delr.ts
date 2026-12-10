@@ -236,6 +236,21 @@ async function loadStockxMatchesForOrders(orders: any[]) {
     .catch(() => [])) as any[];
 }
 
+/**
+ * Pure: does a direct-delivery DELR still have to wait for the StockX link? Only while the StockX order is the sole
+ * possible source of a parcel number. A shipment that already carries one (warehouse re-ship by Swiss Post, manual
+ * shipment) is sent as it is; `force` and an already matched StockX order never wait.
+ */
+export function directDelrWaitsForStockxLink(params: {
+  isDirect: boolean;
+  force: boolean;
+  allowDelrByMatch: boolean;
+  trackingNumber: string | null | undefined;
+}): boolean {
+  if (!params.isDirect || params.force || params.allowDelrByMatch) return false;
+  return String(params.trackingNumber ?? "").trim().length === 0;
+}
+
 export async function uploadDelrForShipment(
   shipmentId: string,
   options: {
@@ -297,9 +312,14 @@ export async function uploadDelrForShipment(
     (stxMatches ?? []).some((row: any) => String(row?.stockxOrderNumber ?? "").trim().length > 0);
   const isDirect = String(shipment.order?.deliveryType ?? "").toLowerCase() === "direct_delivery";
   const allowDelrByMatch = Boolean(shipment.order?.ordrSentAt) && hasStockxMatch;
-  // Direct Swiss Post: StockX link only required when the order actually has STX lines.
+  // The StockX link is only the SOURCE of a parcel number: in direct delivery StockX ships to the customer and the
+  // DELR carries its AWB, which we learn from the linked StockX order. When the shipment already has its own parcel
+  // number (the warehouse re-shipped the pair by Swiss Post, a manual shipment), the parcel is ours and Galaxus
+  // needs that number now: waiting for a StockX link held the DELR back for pairs that had left days ago
+  // (orders 211034545, 212077487, 2026-12).
+  // Direct Swiss Post: StockX link only required when the order actually has STX lines AND nobody shipped yet.
   // NER / physical / local stock has no GalaxusStockxMatch — old gate blocked DELR forever.
-  if (isDirect && !options.force && !allowDelrByMatch) {
+  if (directDelrWaitsForStockxLink({ isDirect, force: Boolean(options.force), allowDelrByMatch, trackingNumber: shipment.trackingNumber })) {
     const orderRef = String(shipment.order?.galaxusOrderId ?? shipment.orderId ?? "").trim();
     const stxLink = orderRef
       ? await getStxLinkStatusForOrder(orderRef).catch(() => null)
