@@ -54,6 +54,12 @@ describe("pickCanonicalPartner", () => {
     expect(pickCanonicalPartner([{ key: "ner" }, { key: "NER" }])).toEqual({ key: "NER" });
     expect(pickCanonicalPartner([{ key: "scl" }, { key: "Scl" }])).toEqual({ key: "Scl" });
   });
+  it("keeps the row of the exact typed key (a partner's data may sit on the lower-case row)", () => {
+    const rows = [{ key: "XNT" }, { key: "xnt" }];
+    expect(pickCanonicalPartner(rows, "xnt")).toEqual({ key: "xnt" });
+    expect(pickCanonicalPartner(rows, "XNT")).toEqual({ key: "XNT" });
+    expect(pickCanonicalPartner(rows, "Xnt")).toEqual({ key: "XNT" });
+  });
 });
 
 describe("clientIp", () => {

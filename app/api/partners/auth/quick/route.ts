@@ -70,13 +70,15 @@ export async function POST(request: Request) {
       );
     }
 
-    // Case-insensitive match, ONE canonical row (the upper-case key wins). Read-only: no create, no update.
+    // Case-insensitive match, ONE row: exactly the typed key first (as before), else the upper-case key.
+    // Read-only: no create, no update.
     const rows: { id: string; key: string; active: boolean }[] = await prismaAny.partner.findMany({
       where: { key: { equals: partnerKey, mode: "insensitive" } },
       select: { id: true, key: true, active: true },
     });
-    const partner = pickCanonicalPartner(rows);
-    if (!partner || !partner.active) {
+    const partner = pickCanonicalPartner(rows, partnerKey);
+    // A partner disabled under any spelling of its key stays disabled: no way around it via a duplicate row.
+    if (!partner || rows.some((r) => !r.active)) {
       recordQuickLoginFailure(limitKey);
       return NextResponse.json(INVALID, { status: 401 });
     }
