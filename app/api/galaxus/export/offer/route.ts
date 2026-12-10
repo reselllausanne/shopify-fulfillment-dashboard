@@ -5,7 +5,12 @@ import { GALAXUS_PRICE_CURRENCY, GALAXUS_PRICE_MODEL } from "@/galaxus/edi/confi
 import { toCsv } from "@/galaxus/exports/csv";
 import { calcGalaxusStxSellFromSourceCost, getDefaultPricing } from "@/galaxus/exports/pricing";
 import { PARTNER_KEY_SELECT, partnerKeysLowerSet } from "@/galaxus/exports/partnerPricing";
-import { accumulateBestCandidates, filterExportCandidates } from "@/galaxus/exports/gtinSelection";
+import {
+  accumulateBestCandidates,
+  createOrderIndependentGtinElection,
+  filterExportCandidates,
+} from "@/galaxus/exports/gtinSelection";
+import { isFeedHeapScanEnabled, scanFeedMappingsInHeapOrder } from "@/galaxus/exports/feedHeapScan";
 import {
   applyListingAliasToCandidates,
   loadGalaxusListingIdentities,
@@ -106,7 +111,7 @@ export async function GET(request: Request) {
   const skippedProviderKeys: string[] = [];
   let skippedInvalidPrice = 0;
   let skippedMissingProviderKey = 0;
-  const bestByGtin = new Map<string, any>();
+  let bestByGtin = new Map<string, any>();
   const pageSize = all ? 5000 : limit;
   let currentOffset = all ? 0 : offset;
   let lastBatch = 0;
@@ -132,6 +137,49 @@ export async function GET(request: Request) {
   const partners = await prismaAny.partner.findMany({ select: PARTNER_KEY_SELECT });
   const galaxusPartnerKeysLower = partnerKeysLowerSet(partners);
 
+  const kickdbVariantSelect = {
+    sizeEu: true,
+    sizeUs: true,
+    product: {
+      select: {
+        urlKey: true,
+        name: true,
+        brand: true,
+        retailPrice: true,
+      },
+    },
+  };
+  const electionOptions: Parameters<typeof accumulateBestCandidates>[2] = {
+    keyBy: "gtin",
+    normalizeGtinKey: true,
+    requireProductName: false,
+    // Same gate as stock/master: no-image winners get dropped later → empty GTIN.
+    requireImage: true,
+    preferInStock: true,
+    galaxusPartnerKeysLower,
+    onExclude: (payload) => {
+      if (payload.supplierKey === "trm") {
+        recordTrmFeedExclusion(trmExclusionStats, payload.reason);
+      }
+    },
+  };
+
+  if (all && !supplier && providerKeys.length === 0 && isFeedHeapScanEnabled()) {
+    // Full catalog: read SupplierVariant once in physical order (see feedHeapScan.ts) instead
+    // of ~530 random-IO pages; the election restores the id-desc winners and row order.
+    const election = createOrderIndependentGtinElection(electionOptions);
+    const scan = await scanFeedMappingsInHeapOrder({
+      mappingsWhere: mappingsWhere as Record<string, unknown>,
+      kickdbVariantSelect,
+      logTag: "[GALAXUS][EXPORT][OFFER]",
+      onPage: async (mappings) => {
+        await attachHasImageSignalToMappings(mappings);
+        election.add(mappings);
+      },
+    });
+    bestByGtin = election.finish();
+    console.info("[GALAXUS][EXPORT][OFFER] heap scan done", { ...scan, gtins: bestByGtin.size });
+  } else {
   do {
     const whereClause: Record<string, unknown> = all
       ? {
@@ -153,20 +201,7 @@ export async function GET(request: Request) {
         supplierVariant: {
           select: FEED_VARIANT_SELECT_GATE_NO_IMAGES,
         },
-        kickdbVariant: {
-          select: {
-            sizeEu: true,
-            sizeUs: true,
-            product: {
-              select: {
-                urlKey: true,
-                name: true,
-                brand: true,
-                retailPrice: true,
-              },
-            },
-          },
-        },
+        kickdbVariant: { select: kickdbVariantSelect },
       },
       orderBy: [{ id: "desc" }],
       take: pageSize,
@@ -178,22 +213,10 @@ export async function GET(request: Request) {
       const last: any = mappings[mappings.length - 1];
       cursorId = last.id ?? null;
     }
-    accumulateBestCandidates(mappings, bestByGtin, {
-      keyBy: "gtin",
-      normalizeGtinKey: true,
-      requireProductName: false,
-      // Same gate as stock/master: no-image winners get dropped later → empty GTIN.
-      requireImage: true,
-      preferInStock: true,
-      galaxusPartnerKeysLower,
-      onExclude: (payload) => {
-        if (payload.supplierKey === "trm") {
-          recordTrmFeedExclusion(trmExclusionStats, payload.reason);
-        }
-      },
-    });
+    accumulateBestCandidates(mappings, bestByGtin, electionOptions);
     currentOffset += pageSize;
   } while (all && lastBatch === pageSize);
+  }
 
   const candidates = Array.from(bestByGtin.values()).filter((candidate: any) => {
     const key = String(candidate?.providerKey ?? "");
