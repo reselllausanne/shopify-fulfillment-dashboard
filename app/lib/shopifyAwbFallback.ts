@@ -1,6 +1,10 @@
 /**
  * Match a StockX inbound package (AWB without pre-link) to open Shopify lines.
- * Exact SKU + size + dropship causality. Ambiguity → confirm; none → manual.
+ * 1. By StockX order number when the package carries one (Shopify OrderMatch /
+ *    Galaxus / Decathlon tables decide who owns it).
+ * 2. Only when the number is unknown to all three tables (or absent): exact SKU +
+ *    size + dropship causality. Never onto a line already linked to another StockX order.
+ * Ambiguity → confirm; none → manual.
  *
  * Shopify line SKUs often embed size (`STYLE-42`, `STYLE-XL`). Inbound packages
  * store base style id + separate sizeEU (StockX US or clothing letter). Matching
@@ -32,10 +36,26 @@ export type OpenShopifyLineCandidate = {
   shopifyProductTitle: string | null;
   shopifyCreatedAt: string | Date;
   remainingQuantity: number;
+  /**
+   * StockX order number already stored on this line's OrderMatch.
+   * `undefined` = not loaded (legacy callers); `null` / "" = loaded, line not linked.
+   */
+  linkedStockxOrderNumber?: string | null;
+};
+
+/**
+ * Who already owns a StockX order number, looked up in the three link tables
+ * (Shopify OrderMatch, GalaxusStockxMatch, DecathlonStockxMatch).
+ */
+export type StockxOrderNumberOwnership = {
+  /** shopifyLineItemId of every OrderMatch carrying this StockX order number. */
+  shopifyLineItemIds: string[];
+  galaxus: boolean;
+  decathlon: boolean;
 };
 
 export type ShopifyAwbFallbackMatch =
-  | { status: "none" }
+  | { status: "none"; reason?: string }
   | {
       status: "exact";
       candidate: OpenShopifyLineCandidate;
@@ -172,16 +192,39 @@ export function sizesCompatible(
   return false;
 }
 
+/** Synthetic / manual refs on OrderMatch (ESS-, LOCAL-, ...) are not StockX orders. */
+const SYNTHETIC_STOCKX_REF = /^(ESS-|LOCAL-|PHYS-|MK-|INV-|FIX-|SAVED-|pp:)/i;
+
+function normalizeOrderNumber(value: unknown): string {
+  return String(value ?? "").trim().toUpperCase();
+}
+
+/** True when the line already carries a real StockX order number. */
+function lineHasRealStockxLink(line: OpenShopifyLineCandidate): boolean {
+  const num = String(line.linkedStockxOrderNumber ?? "").trim();
+  return Boolean(num) && !SYNTHETIC_STOCKX_REF.test(num);
+}
+
 /**
  * Filter open Shopify lines that exactly match package SKU+size and pass causality.
+ * Lines already linked to a StockX order are dropped unless that order is the package's own:
+ * a SKU+size coincidence must never overwrite another buy's link.
  */
 export function filterShopifyAwbFallbackCandidates(
   pkg: InboundPackageLike,
   openLines: OpenShopifyLineCandidate[]
 ): OpenShopifyLineCandidate[] {
   if (!normalizeSku(pkg.sku)) return [];
+  const pkgNumber = normalizeOrderNumber(pkg.stockxOrderNumber);
   return (openLines ?? []).filter((line) => {
     if (line.remainingQuantity <= 0) return false;
+    if (lineHasRealStockxLink(line)) {
+      // Linked to a StockX order: only the package's own order may touch it.
+      // Unknown package number = cannot prove it is the same order -> refuse.
+      if (!pkgNumber || normalizeOrderNumber(line.linkedStockxOrderNumber) !== pkgNumber) {
+        return false;
+      }
+    }
     if (!skuEquals(pkg.sku, line.shopifySku)) return false;
     if (
       !sizesCompatible(
@@ -202,10 +245,50 @@ export function filterShopifyAwbFallbackCandidates(
   });
 }
 
+/**
+ * Resolve a package to an open Shopify line.
+ *
+ * `ownership` is the lookup of `pkg.stockxOrderNumber` in OrderMatch / GalaxusStockxMatch /
+ * DecathlonStockxMatch (see `loadStockxOrderNumberOwnership`). When omitted the package number
+ * is treated as unknown (legacy SKU+size path, still guarded against linked lines).
+ */
 export function resolveShopifyAwbFallbackMatch(
   pkg: InboundPackageLike,
-  openLines: OpenShopifyLineCandidate[]
+  openLines: OpenShopifyLineCandidate[],
+  ownership?: StockxOrderNumberOwnership | null
 ): ShopifyAwbFallbackMatch {
+  const pkgNumber = String(pkg.stockxOrderNumber ?? "").trim();
+
+  if (pkgNumber && ownership) {
+    const owned = new Set(ownership.shopifyLineItemIds.map((id) => String(id)));
+    if (owned.size > 0) {
+      // The order number already belongs to Shopify line(s): that is the answer, never SKU+size.
+      const byNumber = (openLines ?? []).filter(
+        (line) => line.remainingQuantity > 0 && owned.has(String(line.shopifyLineItemId))
+      );
+      if (byNumber.length === 1) {
+        return {
+          status: "exact",
+          candidate: byNumber[0],
+          reason: "stockx_order_number_shopify",
+        };
+      }
+      if (byNumber.length > 1) {
+        return {
+          status: "ambiguous",
+          candidates: sortFifo(byNumber),
+          reason: "multiple_lines_same_stockx_order_number",
+        };
+      }
+      return { status: "none", reason: "stockx_order_number_line_not_open" };
+    }
+    if (ownership.galaxus) return { status: "none", reason: "stockx_order_number_claimed_galaxus" };
+    if (ownership.decathlon) {
+      return { status: "none", reason: "stockx_order_number_claimed_decathlon" };
+    }
+    // Unknown to all three tables: fall through to SKU+size.
+  }
+
   const candidates = filterShopifyAwbFallbackCandidates(pkg, openLines);
   if (candidates.length === 0) return { status: "none" };
   if (candidates.length === 1) {
@@ -217,14 +300,17 @@ export function resolveShopifyAwbFallbackMatch(
   }
   // Prefer oldest customer order (FIFO) when still ambiguous after filters —
   // but surface as ambiguous so UI confirms (operator must pick).
-  const sorted = [...candidates].sort((a, b) => {
+  return {
+    status: "ambiguous",
+    candidates: sortFifo(candidates),
+    reason: "multiple_exact_sku_size_causal",
+  };
+}
+
+function sortFifo(lines: OpenShopifyLineCandidate[]): OpenShopifyLineCandidate[] {
+  return [...lines].sort((a, b) => {
     const am = new Date(a.shopifyCreatedAt).getTime();
     const bm = new Date(b.shopifyCreatedAt).getTime();
     return am - bm;
   });
-  return {
-    status: "ambiguous",
-    candidates: sorted,
-    reason: "multiple_exact_sku_size_causal",
-  };
 }
