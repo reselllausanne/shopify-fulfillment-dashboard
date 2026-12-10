@@ -770,7 +770,9 @@ export async function resolvePair(
     oneSize: forced?.oneSize,
   });
   if (r.ok) return r;
-  const notStockx = ["not_stx_line", "warehouse_stock_hint", "never_buy_stockx"].includes(r.reason);
+  const notStockx = ["not_stx_line", "warehouse_stock_hint", "never_buy_stockx", "local_stock"].includes(
+    r.reason
+  );
   return { ok: false, status: notStockx ? "not_stockx" : "needs_review", reason: r.reason };
 }
 
