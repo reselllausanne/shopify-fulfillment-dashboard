@@ -27,7 +27,9 @@ Méthode : trois audits en lecture seule (flux Galaxus, choix d'offre, liaisons 
 - Reconstruction du snapshot stock/offer : démarrée à 00:47 par le chien de garde (tick limité), stock exporté en 1 h et persisté à 02:03 (1 733 413 lignes), offer en cours. La file l'a marquée `FAILED` au bout de 15 min alors qu'elle tourne (pas de heartbeat, corrigé dans #690). **Ne pas déployer avant la fin** : un déploiement recrée le worker.
 - Incident 01:11–01:20 : des sessions de lecture seule ouvertes via le pooler de transactions (`DATABASE_URL`, port 6543) ont laissé `default_transaction_read_only=on` sur des connexions réutilisées par les workers → ~130 erreurs « cannot execute UPDATE in a read-only transaction », un resync StockX en échec. Soigné en remettant l'option à `off` sur 300 connexions poolées ; 0 erreur depuis 01:21. Règle : lecture seule uniquement via `DIRECT_URL` (5432) en `BEGIN READ ONLY`, jamais d'option de session à travers le pooler. Gardes ajoutées dans le code local (`lib/localChannelMirror.ts`, `lib/warehouseMarketSource.ts`).
 
-### Pull requests (à merger ensemble, après `buyer_done` et fin de reconstruction)
+### Pull requests (à merger ensemble, après la fin de la reconstruction et quand l'acheteur ne travaille pas)
+
+À 02:10 l'acheteur de nuit achetait réellement l'arriéré Galaxus (Ugg Tasman II, Saucony ProGrid Omni 9… « bought » avec numéro StockX) : un déploiement recrée le conteneur `web` et tuerait un achat en cours. Procédure sûre : `npx tsx scripts/stockx-buyer.ts halt "deploy"` dans le conteneur, attendre la fin de la paire en cours dans `.data/stockx-buyer.log`, merger, vérifier le déploiement, puis `resume`. Ou merger le matin quand la file d'achat est vide.
 
 | PR | Contenu | Effet attendu |
 |---|---|---|
