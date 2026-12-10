@@ -125,7 +125,7 @@ describe("picking — what a scan means", () => {
 
   it("takes the pair once its location and its label are scanned", () => {
     const d = decidePick(rows, A, unit("u1"));
-    expect(d.kind === "PICK" && [d.line.orderRef, d.unitId, d.swap]).toEqual(["#1", "u1", false]);
+    expect(d.kind === "PICK" && [d.line.orderRef, d.unitId]).toEqual(["#1", "u1"]);
   });
 
   it("a pair without a location has nothing to scan first", () => {
@@ -133,16 +133,39 @@ describe("picking — what a scan means", () => {
     expect(d.kind === "PICK" && d.line.orderRef).toBe("#5");
   });
 
-  it("accepts another box of the same model on the same shelf, when no pair is reserved yet", () => {
+  it("never accepts another box of the same model on the same shelf, whether or not a pair is reserved", () => {
+    // #1 only has a proposed pair (u1, not reserved): another box of the same model does not stand in for it.
     const d = decidePick(rows, A, unit("other"));
-    expect(d.kind === "PICK" && [d.line.orderRef, d.unitId, d.swap]).toEqual(["#1", "other", true]);
+    expect(d).toMatchObject({ kind: "WRONG_PAIR", expected: "A-R01-T01-N01" });
+    expect(d.kind === "WRONG_PAIR" && d.line.orderRef).toBe("#1");
+    // #2 has its reserved pair (al2): same refusal, naming the shelf of the reserved pair.
+    const reserved = decidePick(rows, B, unit("other"));
+    expect(reserved).toMatchObject({ kind: "WRONG_PAIR", expected: "A-R01-T02-N01" });
+    expect(reserved.kind === "WRONG_PAIR" && reserved.line.pair.unitId).toBe("u2");
   });
 
-  it("refuses another box when the line already has its reserved pair, or the model differs, or no place is set", () => {
-    expect(decidePick(rows, B, unit("other")).kind).toBe("NOT_EXPECTED");
+  it("names the shelf of the expected pair, the one the operator stands at first, wherever the wrong box was found", () => {
+    const two = [row("1", pair("u1", A, 100)), row("2", pair("u2", C, 300))];
+    expect(decidePick(two, C, unit("other"))).toMatchObject({ kind: "WRONG_PAIR", expected: "B-R03-T01-N02" });
+    expect(decidePick(two, A, unit("other"))).toMatchObject({ kind: "WRONG_PAIR", expected: "A-R01-T01-N01" });
+    // Nothing scanned first: the first line of the walk.
+    expect(decidePick(two, null, unit("other"))).toMatchObject({ kind: "WRONG_PAIR", expected: "A-R01-T01-N01" });
+    // A pair without a location: the message says so rather than guessing a shelf.
+    expect(decidePick([row("5", pair("u5", null, null))], null, unit("other"))).toMatchObject({ kind: "WRONG_PAIR", expected: "Sans emplacement" });
+  });
+
+  it("refuses a box that is no model the walk needs, with no substitution either", () => {
     expect(decidePick(rows, A, unit("other", "4066755748556")).kind).toBe("NOT_EXPECTED");
     expect(decidePick(rows, A, unit("other", null)).kind).toBe("NOT_EXPECTED");
-    expect(decidePick(rows, null, unit("other")).kind).toBe("NOT_EXPECTED");
+    expect(decidePick([], A, unit("other")).kind).toBe("NOT_EXPECTED");
+  });
+
+  it("after Introuvable the next pair is the expected one and must be scanned exactly", () => {
+    // The board now proposes u7 (free) for the line whose pair u1 was reported missing.
+    const next = [row("1", pair("u7", A, 100))];
+    expect(decidePick(next, A, unit("u1")).kind).toBe("WRONG_PAIR");
+    const d = decidePick(next, A, unit("u7"));
+    expect(d.kind === "PICK" && [d.unitId, d.line.pair.allocationId]).toEqual(["u7", null]);
   });
 
   it("says a pair scanned twice is already picked", () => {

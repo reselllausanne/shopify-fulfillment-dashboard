@@ -91,8 +91,12 @@ commandes ouvertes, dans l'ordre du parcours (`WarehouseLocation.walkSequence`, 
 emplacement, photo sur chaque ligne.
 
 - Un geste = deux scans : l'emplacement, puis l'étiquette de la paire. Jamais de clic. Une paire sans emplacement se
-  scanne seule. Une autre boîte du même modèle au même emplacement est acceptée tant qu'aucune paire n'est réservée
-  pour la ligne.
+  scanne seule.
+- **Paire exacte, toujours** : chaque paire a son étiquette unique, et la ligne attend une paire (la réservée, ou celle
+  que la liste propose). Seule l'étiquette de cette paire la prélève. Une autre boîte du même modèle ou de la même
+  taille, même sur le même rayon, est refusée (« Pas la bonne paire », avec l'emplacement de la paire attendue) :
+  aucune substitution par modèle ni par taille. Après « Introuvable », la paire suivante proposée doit être scannée
+  exactement elle aussi.
 - Le scan réserve la paire pour la ligne (`POST shipping/reserve`) et écrit `PICKED` dans le carnet
   (`POST /api/orderbook/mark`, source `SCAN`). « Prélevée » = carnet `PICKED`/`PACKED` **et** paire encore réservée ;
   une réservation seule est une paire encore en rayon.
@@ -103,18 +107,27 @@ emplacement, photo sur chaque ligne.
 **Emballage** (`app/warehouse/emballage`, règles pures dans `pack.ts`, appels dans `ship.ts`) : chaque paire scannée va
 dans son colis ; un colis fermé reçoit son étiquette par les routes de l'écran `/scan`, sans rien en recopier.
 
-- Un champ, tout code : étiquette de paire, colis fournisseur, code-barres (`GET shipping/scan`). Un code-barres seul
-  ne fait jamais partir une paire de rayon non prélevée : son étiquette dit quelle paire c'est.
+- Un champ, tout code : étiquette de paire, colis fournisseur, code-barres (`GET shipping/scan`). Un code-barres (EAN)
+  ou un numéro de colis fournisseur ne fait jamais partir une paire de rayon, prélevée ou non : seule son étiquette
+  dit quelle paire est en main (« Paire de rayon : scanner son étiquette »). Cela vaut aussi quand la route des
+  cartons choisit elle-même la ligne : si elle tombe sur une unité servie par une paire de rayon, l'EAN est refusé.
+- **Paire exacte à l'emballage (décision du propriétaire)** : une étiquette de paire de rayon n'est acceptée que si
+  c'est la paire réservée ou prélevée pour cette ligne, ou l'unique paire que le tableau propose pour elle (règle
+  « paire la moins chère gagne », versements aux déposants). Une autre paire libre du même modèle est refusée
+  (« Pas la bonne paire. Paire attendue : <emplacement> ») et n'est **jamais** réservée à la place ; une ligne « à
+  acheter » ou « achat annulé » ne prend pas non plus une paire libre. Même contrôle pour un carton Galaxus entrepôt :
+  si la route a choisi une autre ligne que celle de la paire scannée, la paire est refusée. L'écran ne libère plus la
+  réservation d'une autre ligne pour s'emparer de sa paire.
 - Colis d'une commande (Shopify `fulfill-from-awb`, Galaxus direct `scan-galaxus-direct-label`, Decathlon `ship`) :
   toutes les paires ouvertes de la commande scannées, il se ferme seul (comme `/scan`) ; sinon « Fermer le colis »
   envoie ce qui est dedans.
 - Carton Galaxus entrepôt : `POST /api/scan-awb/packing-session` choisit la ligne (la plus ancienne) et le carton
   (Wohlen, Bülach) ; « Fermer le colis » appelle `…/packing-session/finalize` (un envoi, SSCC, bon de livraison,
-  étiquette Poste, DELR). Les cartons ouverts sont **la session d'emballage de `/scan` elle-même** (même stockage du
-  navigateur, clé `scan.packingSession.entries.v1`, même forme) : lue avant chaque scan et chaque fermeture, réécrite
-  au même endroit, jamais copiée. Une paire mise dans un carton sur l'un des deux écrans y est sur l'autre, et son
-  second scan est refusé (la route reçoit toute la session ; l'écran refuse la même unité ou la même étiquette de
-  paire). Limite connue : un onglet `/scan` déjà ouvert ne relit ce stockage qu'à son rechargement.
+  étiquette Poste, DELR). Les cartons ouverts sont **la session d'emballage partagée, tenue par le serveur**
+  (voir « Cartons ouverts partagés » plus bas) : `/scan` et Emballage la lisent et l'écrivent tous les deux, sur tous
+  les postes. Une paire mise dans un carton sur un écran, sur un poste, est vue sur l'autre à la lecture suivante
+  (toutes les 4 secondes, au retour sur l'onglet, avant chaque scan), et son second scan est refusé, avec le carton
+  et le poste qui la tiennent.
 - La paire de rayon scannée est réservée à l'entrée dans le colis ; le carnet reçoit `PACKED` (paires de rayon
   seulement) puis `LABELLED` avec le numéro de colis à la fermeture. Une commande fermée ou annulée ailleurs quitte
   son colis ouvert.
@@ -123,6 +136,56 @@ dans son colis ; un colis fermé reçoit son étiquette par les routes de l'écr
 
 Retiré avec l'écran Expédition : export CSV, filtres canal/pays, historique au clic, « Relire les canaux »
 (`GET /api/orderbook/history` et `POST /api/orderbook/sync` existent toujours).
+
+## Cartons ouverts partagés (2026-12-10)
+
+Avant : les cartons ouverts (la session d'emballage) vivaient dans le `localStorage` du navigateur
+(`scan.packingSession.entries.v1`), partagés entre `/scan` et Emballage seulement sur le même navigateur ; deux
+ordinateurs ne se voyaient pas. Maintenant le **serveur est la vérité** (`lib/packing/`, migration
+`20261210210000_packing_cartons`, deux tables neuves : `PackingCarton`, `PackingCartonEntry`, rejouable, RLS sans policy).
+
+- **Deux sortes de carton, une seule paire de tables** (colonne `kind`) : `BOX`, le carton Galaxus entrepôt (un ouvert
+  par poste et par site : Wohlen, Bülach…, paires de plusieurs commandes), et `ORDER`, le colis d'**une commande
+  client** (Shopify, livraison directe Galaxus, Decathlon ; carton = `canal:commande`). Un colis de commande est ouvert
+  sur **un seul poste** (index unique `PackingCarton_open_order_key`) : un autre poste qui scanne une autre paire de
+  cette commande reçoit « Cette commande est déjà en cours d'emballage au poste X » (409, `kind: ORDER`). Un poste =
+  un navigateur (identifiant tiré une fois, nom du poste de l'entrepôt s'il est enregistré, sinon « Poste XXXX »).
+  Chaque poste voit les cartons et les colis de tous.
+- **Une paire dans UN seul carton ouvert, tous postes et toutes sortes confondus**, tenu par la base (index uniques
+  partiels `WHERE "closedAt" IS NULL`) et non seulement par le code : la même unité d'une ligne de commande, la même
+  paire de rayon (`unitId`), la même étiquette (`labelCode`). Le second poste reçoit **409** qui nomme le carton et le
+  poste. Un refus qui aurait ouvert un colis vide le referme aussitôt (un colis vide retiendrait la commande).
+- Une paire sortie (carton fermé = `SHIPPED`, retirée à la main = `REMOVED`) est libre : la ligne reste en base avec
+  sa date et sa raison. Un carton ou un colis laissé ouvert par un poste éteint se vide depuis un autre poste
+  (« Retirer », avec confirmation). La fermeture d'un carton verrouille la ligne du carton avant de regarder s'il est
+  vide (`FOR UPDATE`, puis `FOR SHARE` à l'ajout) : une paire ajoutée au même instant n'est jamais perdue dans un
+  carton fermé (testé sur une vraie base, 25 collisions).
+- **Le navigateur ne garde qu'une copie** de ses propres paires (cartons : même clé, même forme qu'avant ; colis de
+  commande : `warehouse.emballage.v1`) : s'il ne peut pas joindre le serveur, ou si la migration n'est pas passée (la
+  route répond 503 `available:false`), les écrans travaillent avec cette copie comme avant, avec un avertissement en
+  console et un bandeau « hors ligne » ; ce qui a été ajouté entre-temps est renvoyé au retour du serveur, sauf une
+  paire (ou une commande) qu'un autre poste a prise entre-temps (retirée, avec un message). Les colis que l'écran
+  avait déjà gardés avant ce changement sont adoptés par le serveur à la première lecture. Déployer avant de migrer
+  ne casse donc rien.
+- `/scan` et Emballage partagent le même magasin (`lib/packing/store.ts`, un par sorte : `lib/packing/lanes.ts`,
+  `app/lib/usePackingSession.ts`). `/scan` ne garde que des cartons Galaxus entrepôt (ses autres canaux créent
+  l'étiquette à chaque scan, sans état « colis ouvert ») ; il garde son texte et ses boutons et ajoute le badge « shared /
+  offline » et la liste « Open on other stations ». Emballage tient tous ses colis sur le serveur et montre ceux des
+  autres postes (lecture, « Poste X ») : seul le poste qui l'a ouvert le ferme.
+- Les routes de fermeture et d'expédition (`…/packing-session/finalize`, étiquette Poste, DELR, Shopify, Galaxus) ne
+  changent pas : seul l'endroit où l'état « carton ouvert » est gardé change.
+- **Vérifié sur une vraie base** : base jetable locale, schéma de base + `prisma migrate deploy` de cette seule
+  migration (l'historique ancien ne se rejoue pas depuis zéro, comme pour `setup-test-db.mjs`), puis
+  `PACKING_TEST_DATABASE_URL=… npx vitest run lib/packing/__tests__/cartons.int.test.ts` (ajout, 409 par index
+  unique, fermeture qui libère, postes concurrents). La suite refuse toute URL qui n'est pas locale ou dont le nom ne
+  contient pas `packtest`.
+
+| Route | Rôle |
+| --- | --- |
+| `GET /api/scan-awb/packing-session/cartons?kind=BOX\|ORDER` | toutes les paires de tous les cartons ouverts (de cette sorte) : ligne, unité, paire de rayon, étiquette, carton, poste |
+| `POST /api/scan-awb/packing-session/cartons` | `station`, `item` {`kind`, `channel`, `boxKey`, `boxLabel`, `orderKey`, `lineRef`, `unitIndex`, `unitId`, `labelCode`, `payload`} : une paire entre dans le carton ou le colis ; **409** + `conflict` {kind UNIT/LABEL/LINE_UNIT/ORDER, carton, poste} si un carton ouvert la tient (ou, pour un colis, si la commande est ouverte sur un autre poste) |
+| `DELETE /api/scan-awb/packing-session/cartons` | `station`, `refs` : paires retirées à la main (par identifiant de ligne serveur, sinon canal + ligne + position) |
+| `POST /api/scan-awb/packing-session/cartons/close` | `station`, `cartonId` ou `boxKey` (+ `channel`, `kind`), `refs?` : le carton ou le colis est parti ; ses paires (ou seulement `refs` après un échec partiel) sont libres |
 
 ## Ce que la page Commandes en fait : « À traiter aujourd'hui »
 
