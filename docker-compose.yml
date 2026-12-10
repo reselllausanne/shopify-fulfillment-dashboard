@@ -1,5 +1,14 @@
+# Every service: bounded json-file logs (no /etc/docker/daemon.json on the VPS, so the
+# default driver had no size cap). 5 x 20 MB per container.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 services:
   web:
+    logging: *default-logging
     build: .
     env_file:
       - .env
@@ -17,7 +26,8 @@ services:
       # Needed so cron/exec Playwright headed refresh can find the entrypoint Xvfb.
       - DISPLAY=${DISPLAY:-:99}
     ports:
-      - "3000:3000"
+      # Loopback only: the internet reaches the app through nginx (TLS) on 443.
+      - "127.0.0.1:3000:3000"
       # Remote desktop reaches the internet only through the TLS-terminated /stockx-vnc/ proxy.
       - "127.0.0.1:6080:6080"
     volumes:
@@ -30,6 +40,7 @@ services:
 
   # SAV agent (Cursor SDK). Full access like the owner: full .env, full DB, repo cwd.
   sav-agent:
+    logging: *default-logging
     build:
       context: .
       dockerfile: Dockerfile.sav
@@ -44,6 +55,7 @@ services:
     restart: unless-stopped
 
   worker-partner-enrich:
+    logging: *default-logging
     build: .
     env_file:
       - .env
@@ -59,6 +71,7 @@ services:
     restart: unless-stopped
 
   worker-partner-csv-import:
+    logging: *default-logging
     build: .
     env_file:
       - .env
@@ -74,6 +87,7 @@ services:
     restart: unless-stopped
 
   worker-kickdb-enrich:
+    logging: *default-logging
     build: .
     env_file:
       - .env
@@ -89,6 +103,7 @@ services:
     restart: unless-stopped
 
   worker-stx-import-slugs:
+    logging: *default-logging
     build: .
     env_file:
       - .env
@@ -106,6 +121,7 @@ services:
     restart: unless-stopped
 
   worker-shopify-sold-check:
+    logging: *default-logging
     build: .
     env_file:
       - .env
@@ -120,6 +136,7 @@ services:
     restart: unless-stopped
 
   worker-galaxus-edi:
+    logging: *default-logging
     build: .
     env_file:
       - .env
@@ -140,6 +157,7 @@ services:
     restart: unless-stopped
 
   worker-galaxus-feed:
+    logging: *default-logging
     build: .
     env_file:
       - .env
@@ -168,6 +186,7 @@ services:
       - web
 
   worker-kickdb-buffer:
+    logging: *default-logging
     build: .
     env_file:
       - .env
@@ -179,12 +198,14 @@ services:
       - SHOPIFY_API_RESERVE_POINTS=${SHOPIFY_API_RESERVE_POINTS:-300}
     command: ["npx", "tsx", "scripts/workers/kickdbBufferServer.ts"]
     ports:
-      - "3002:3002"
+      # Loopback only: callers are host-side (Python consumer on 127.0.0.1:3002).
+      - "127.0.0.1:3002:3002"
     volumes:
       - ./.data:/app/.data
     restart: unless-stopped
 
   worker-ops-background:
+    logging: *default-logging
     build: .
     env_file:
       - .env
@@ -212,6 +233,7 @@ services:
   # ≤5d; idle when empty (no alphabet wrap / no weekly re-walk of fresh catalog).
   # Checkpoint in .data survives deploy/restart.
   worker-shopify-stx-price-sync:
+    logging: *default-logging
     build: .
     env_file:
       - .env
@@ -239,6 +261,7 @@ services:
   # pckt.sh change feed → DB (prices every ~2h per market, products hourly, daily sweep).
   # Active only with STX_DATA_SOURCE=pckt (idles otherwise). See pckt/README.md.
   worker-pckt-changes:
+    logging: *default-logging
     build: .
     env_file:
       - .env
@@ -255,6 +278,7 @@ services:
 
   # Nike Factory Store Aubonne levels. Daily letter-codes, weekly numeric codes.
   worker-aubonne-stock:
+    logging: *default-logging
     build: .
     env_file:
       - .env

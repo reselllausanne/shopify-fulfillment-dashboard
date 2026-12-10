@@ -234,7 +234,11 @@ export async function POST(req: NextRequest): Promise<NextResponse<ResponseBody>
       if (skuNeedle.length >= 4 && !/^\d{8,14}$/.test(skuNeedle.replace(/\D/g, "") || "")) {
         const variants = await prisma.supplierVariant.findMany({
           where: {
-            supplierSku: { equals: skuNeedle, mode: "insensitive" },
+            // Exact spellings hit @@index([supplierSku]); mode "insensitive" compiled to ILIKE
+            // and scanned the whole SupplierVariant table (~4M rows) on every unmatched scan.
+            supplierSku: {
+              in: Array.from(new Set([skuNeedle, skuNeedle.toUpperCase(), skuNeedle.toLowerCase()])),
+            },
             gtin: { not: null },
           },
           select: { gtin: true, providerKey: true, supplierSku: true },
