@@ -245,7 +245,7 @@ services:
     environment:
       - NODE_OPTIONS=${PCKT_WORKER_NODE_OPTIONS:---max-old-space-size=2048}
       - PCKT_POLL_SEC=${PCKT_POLL_SEC:-120}
-      - PCKT_SWEEP_EVERY_HOURS=${PCKT_SWEEP_EVERY_HOURS:-6}
+      - PCKT_SWEEP_EVERY_HOURS=${PCKT_SWEEP_EVERY_HOURS:-0.25}
     command: ["npx", "tsx", "scripts/workers/pcktChangesWorker.ts"]
     volumes:
       - ./.data:/app/.data
