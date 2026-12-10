@@ -76,6 +76,17 @@ const FASHION_BAG_NOUN_RE =
 const SPORT_BAG_RE =
   /\b(?:frame|saddle|top ?tube|handlebar|racket|padel|tennis|snowboard|boots?|shoes?|lunch|wash|cosmetic|toiletry|trolley|laptop|dry|golf|ski|hockey|goalkeeper|glove|tool|hydration|nutrition|camera|phone|roller|boarding|travel|sleeping|stem|gym|football|pump|stabilizer|fins?|snorkel\w*|organizer|mesh|thermal)\b[^,]*\b(?:bags?|sacks?)\b|\b(?:drive|gates|carbon|transmission)\b[^,]*\bbelts?\b/i;
 
+/**
+ * Sport bags that are worn or carried come back (Théo 2026-12-10: "les sacs de sport peuvent revenir …
+ * du moment que ça se porte"): racket / padel, shoe and boot bags, gym / team / duffel bags, hydration
+ * packs, swim mesh bags, camera / laptop shoulder bags. Still off: anything mounted on a bike or a rack,
+ * luggage on wheels, board / ski sleeves, sleeping bags, wash / lunch / tool / cooler cases.
+ */
+const WORN_SPORT_BAG_RE =
+  /\b(?:rackets?|racquets?|padel|tennis|squash|badminton|shoes?|boots?|gym|duffel|duffle|holdall|team|sports?|training|football|rugby|handball|basketball|hydration|camera|laptop|mesh|swim|kit|tour|travel|weekend(?:er)?|shoulder|fitness|yoga|boxing|climbing|rope)\b[^,]*\b(?:bags?|packs?|backpacks?|rucksacks?)(?:\s+\d{1,3}(?:[.,]\d+)?\s?l)?\s*$/i;
+const NOT_WORN_BAG_RE =
+  /\b(?:trolley|rollers?|wheel\w*|wheelie|sleeves?|racks?|panniers?|frame|saddle|handlebar|top ?tube|stem|carrier|sleeping|couchage|snowboards?|skis?|boards?|wash|toiletry|cosmetic|lunch|tools?|pump|nutrition|organi[sz]er|cooler|thermal|golf|dry|phone|tablet|battery|insulated|bottle|helmet|glove|goalkeeper|stick|hockey|lacrosse|bow|arrow|rifle|fishing|rod|tent|chair|ball ?(?:bags?|carrier))\b/i;
+
 const SOFT_GEAR_WORD_RE = /^(?:kits?|skis?|grips?|c[aâ]bles?)$/i;
 
 /** First gear hit; soft gear words are skipped when a garment/shoe noun is in the title. */
@@ -111,6 +122,9 @@ export function isNerApparelOrShoe(input: { title?: string | null; sizeRaw?: str
     !VOLUME_NOT_BAG_RE.test(title) &&
     firstMatchAt(GEAR_TEXT_RE, title) < 0
   ) {
+    return true;
+  }
+  if (WORN_SPORT_BAG_RE.test(title) && !NOT_WORN_BAG_RE.test(title) && !RACK_BAG_RE.test(title) && !BIKE_ACCESSORY_RE.test(title)) {
     return true;
   }
   const wearHits = [firstMatchAt(SHOE_TEXT_RE, title), firstMatchAt(APPAREL_TEXT_RE, title)].filter((i) => i >= 0);

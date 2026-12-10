@@ -55,7 +55,6 @@ describe("isNerApparelOrShoe: accessories and gear that stay off", () => {
     ["Sidas Gel Heel Cups", "42-46"],
     ["GripGrab PACR Windproof Road Toe Covers", "38-39"],
     ["Mikado 5 Spikes Cleats", "36-45"],
-    ["Safta Real Madrid First Kit 24/25 shoe bag", "OS"],
     ["Ibili Hella 20L lunch bag", "OS"],
     ["Fresk Raincoat cosmetic bag", "OS"],
     ["Kit Soin du Pied Sidas", "OS"],
@@ -92,9 +91,37 @@ describe("isNerApparelOrShoe: fashion bags, belts, wallets stay", () => {
   });
   it.each([
     ["Topeak Aero Wedge saddle bag", "OS"],
-    ["Wilson padel racket bag", "OS"],
     ["Shimano carbon drive belt", "OS"],
   ])("still rejects sport gear %s (%s)", (title, size) => {
+    expect(keep(title, size)).toBe(false);
+  });
+});
+
+describe("isNerApparelOrShoe: sport bags that are worn or carried come back (2026-12-10)", () => {
+  it.each([
+    ["Wilson padel racket bag", "OS"],
+    ["Head Tour Team racket bag", "OS"],
+    ["Safta Real Madrid First Kit 24/25 shoe bag", "OS"],
+    ["adidas Tiro Primegreen shoe bag 10.75L", "OS"],
+    ["Camelbak Crux hydration bag 3L", "OS"],
+    ["Nike Brasilia 9.5 duffel bag", "OS"],
+    ["Puma Teambag M gym bag", "OS"],
+    ["Sailfish Logo Mesh Bag", "OS"],
+    ["Tommy hilfiger Emblem Camera bag", "OS"],
+    ["Safta Real Madrid 2nd Kit 25/26 Mini 9L 27x33x10 cm backpack", "OS"],
+  ])("keeps %s (%s)", (title, size) => {
+    expect(keep(title, size)).toBe(true);
+  });
+  it.each([
+    ["Nox AT10 Competition Trolley padel racket bag", "OS"],
+    ["Topeak Aero Wedge saddle bag", "OS"],
+    ["KLICKfix Sport RackTIme K0269RAGR carrier bag 12L", "OS"],
+    ["Burton Wheelie Gig snowboard bag", "OS"],
+    ["Lifeventure Holdall wash bag", "OS"],
+    ["Sac de Couchage Simond 5° MT900 Marron", "OS"],
+    ["Fizik Tool Saddle Bag", "OS"],
+    ["Salvimar Krypsis Fins Bag", "OS"],
+  ])("still rejects %s (%s)", (title, size) => {
     expect(keep(title, size)).toBe(false);
   });
 });
