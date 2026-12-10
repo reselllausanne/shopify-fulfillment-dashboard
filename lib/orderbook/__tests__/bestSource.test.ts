@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   buildBestSource,
   buyerLineKey,
@@ -181,13 +181,39 @@ describe("buildBestSource", () => {
       supplierVariantId: "wrk_77",
       price: 112,
       stock: 2,
-      lastSyncAt: HOURS_AGO(80),
       manualNote: JSON.stringify({ type: "warenkontor_landed_cost", buyChf: 80, shippingChf: 6, landedChf: 86, productUrl: "https://warenkontor.ch/products/dunk" }),
     });
-    const r = buildBestSource({ rows: [shop, NER], gtin: "0194513902217", sizeLabel: "42.5", line: null, sale: null, live: null, partnerNames: new Map([["ner", "NER Sneakers"]]), now: NOW });
-    expect(r.offers[0]).toMatchObject({ supplier: "Warenkontor", costChf: 86, url: "https://warenkontor.ch/products/dunk", stale: true });
-    expect(r.offers[1]).toMatchObject({ supplier: "NER Sneakers", stale: false });
+    // A partner feed is no scraped shop: an old price stays an offer, shown as old.
+    const oldNer = row({ supplierVariantId: "ner:DD1391-42.5", price: 80, stock: 1, lastSyncAt: HOURS_AGO(80), updatedAt: HOURS_AGO(80) });
+    const r = buildBestSource({ rows: [shop, oldNer], gtin: "0194513902217", sizeLabel: "42.5", line: null, sale: null, live: null, partnerNames: new Map([["ner", "NER Sneakers"]]), now: NOW });
+    expect(r.offers[0]).toMatchObject({ supplier: "NER Sneakers", costChf: 80, stale: true });
+    expect(r.offers[1]).toMatchObject({ supplier: "Warenkontor", costChf: 86, url: "https://warenkontor.ch/products/dunk", stale: false });
     expect(r.notes.join(" ")).toContain("plus de deux jours");
+  });
+
+  it("leaves out a scraped shop the stock rule no longer counts (not read for too long), killed scrapers included", () => {
+    // The default stock rule (inventory/availableStock.ts): 2 days, 8 for Reichelt.
+    vi.stubEnv("SUPPLIER_STOCK_MAX_AGE_DAYS", "");
+    vi.stubEnv("SUPPLIER_STOCK_MAX_AGE_DAYS_REI", "");
+    onTestFinished(() => void vi.unstubAllEnvs());
+    const rows = [
+      row({ supplierVariantId: "wrk_old", price: 60, stock: 2, lastSyncAt: HOURS_AGO(80) }),
+      row({ supplierVariantId: "hhv_0194513902217", price: 50, stock: 3, lastSyncAt: HOURS_AGO(40 * 24) }),
+      row({ supplierVariantId: "fan_never", price: 55, stock: 1, lastSyncAt: null }),
+      row({ supplierVariantId: "wrk_empty", price: 40, stock: 0, lastSyncAt: HOURS_AGO(80) }),
+      // Reichelt is scraped weekly: five days is still fresh enough for its stock rule.
+      row({ supplierVariantId: "rei_1", price: 95, stock: 1, lastSyncAt: HOURS_AGO(5 * 24) }),
+      // A row locked by hand carries its own stock, whatever the scraper did.
+      row({ supplierVariantId: "wrk_locked", price: 99, stock: 0, manualLock: true, manualStock: 1, lastSyncAt: HOURS_AGO(30 * 24) }),
+      NER,
+    ];
+    const r = buildBestSource({ rows, gtin: "0194513902217", sizeLabel: "42.5", line: null, sale: null, live: null, now: NOW });
+    expect(r.offers.map((o) => o.key)).toEqual(["rei_1:-", "wrk_locked:-", "ner:DD1391-42.5:-"]);
+    expect(r.best?.key).toBe("rei_1:-");
+    expect(r.notes).toContain("3 boutiques suivies sont laissées de côté : pas relues depuis trop longtemps, leur stock ne compte plus.");
+    const one = buildBestSource({ rows: [rows[0], NER], gtin: "0194513902217", sizeLabel: "42.5", line: null, sale: null, live: null, now: NOW });
+    expect(one.best?.supplierKey).toBe("ner");
+    expect(one.notes).toContain("Une boutique suivie est laissée de côté : pas relue depuis trop longtemps, son stock ne compte plus.");
   });
 
   it("says why there is nothing: no barcode, no stock, no sale price", () => {

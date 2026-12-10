@@ -1,5 +1,7 @@
 import type { PrismaClient } from "@prisma/client";
+import { isScrapedStockStale, supplierStockMaxAgeDaysFor } from "@/inventory/availableStock";
 import { resolveManualLockStock } from "@/inventory/manualLockStock";
+import { SCRAPER_SUPPLIER_KEYS } from "@/inventory/supplierStock/types";
 import {
   CHANNEL_ECONOMICS,
   MARGIN_RULE_TEXT,
@@ -306,6 +308,7 @@ export function buildBestSource(input: BestSourceInput): BestSourceResult {
   const saleChf = input.sale?.saleChf ?? null;
   const offers: BestSourceOffer[] = [];
   let lockedStockx = 0;
+  let staleShops = 0;
 
   for (const row of input.rows) {
     const key = supplierKeyOf(row.supplierVariantId, row.providerKey) ?? "?";
@@ -313,6 +316,12 @@ export function buildBestSource(input: BestSourceInput): BestSourceResult {
     // A StockX row locked by hand has a frozen ask count and price (inventory/manualLockStock.ts): no live offer.
     if (isStockx && row.manualLock) {
       lockedStockx += 1;
+      continue;
+    }
+    // A scraped shop not read for longer than the stock rule allows (2 days, REI 8) has no stock anywhere in the
+    // app (inventory/availableStock.ts, same rule as every feed): no offer here either. Killed scrapers fall out too.
+    if (!row.manualLock && SCRAPER_SUPPLIER_KEYS.has(key) && isScrapedStockStale(row.lastSyncAt ? new Date(row.lastSyncAt) : null, now, supplierStockMaxAgeDaysFor(key))) {
+      if (Number(row.stock) > 0) staleShops += 1;
       continue;
     }
     const raw = Math.max(0, Math.floor(Number(row.stock) || 0));
@@ -357,6 +366,13 @@ export function buildBestSource(input: BestSourceInput): BestSourceResult {
   if (!input.gtin) notes.push("Pas de code-barres sur cette ligne : aucun fournisseur ne peut être cherché. Chercher sur Google.");
   else if (!offers.length) notes.push("Aucun fournisseur connu n'a cette paire en stock. Chercher sur Google.");
   if (lockedStockx) notes.push(`${lockedStockx === 1 ? "Une ligne StockX bloquée à la main est laissée de côté" : `${lockedStockx} lignes StockX bloquées à la main sont laissées de côté`} : son prix et son stock sont figés.`);
+  if (staleShops) {
+    notes.push(
+      staleShops === 1
+        ? "Une boutique suivie est laissée de côté : pas relue depuis trop longtemps, son stock ne compte plus."
+        : `${staleShops} boutiques suivies sont laissées de côté : pas relues depuis trop longtemps, leur stock ne compte plus.`
+    );
+  }
   if (channel && saleChf == null) notes.push("Prix de vente inconnu : la marge ne peut pas être calculée.");
   if (best && best.sizeMatches !== false && offers.some((o) => o.sizeMatches === false)) notes.push("Une offre au même code-barres annonce une autre taille : elle est signalée, pas proposée.");
   if (best?.stale) notes.push("Le prix de la meilleure offre a plus de deux jours : le vérifier chez le fournisseur.");
