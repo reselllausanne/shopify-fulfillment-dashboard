@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { openAccessRole } from "@/app/lib/openAccess";
 import { jwtVerify } from "jose";
-import { getPartnerSession } from "@/app/lib/partnerAuth";
+import { getPartnerSessionClaims } from "@/app/lib/partnerJwt";
 import { isHostLocalRequest } from "@/lib/hostLocalRequest";
 
 function decodeCallbackPath(raw: string | null): string | null {
@@ -157,7 +157,7 @@ export async function proxy(req: NextRequest) {
   // Decathlon partner scope: only with a valid partner session (the query flag alone opened
   // every /api/decathlon/* route, including ops/run and label PDFs).
   if (isPartnerDecathlonApiRequest(pathname, searchParams)) {
-    if (await getPartnerSession(req)) return NextResponse.next();
+    if (await getPartnerSessionClaims(req)) return NextResponse.next();
     if (!token) {
       return NextResponse.json(
         { ok: false, error: "Unauthorized", details: "Partner login required." },

@@ -37,11 +37,16 @@ export const WAREHOUSE_NAV: NavEntry[] = [
   { group: "Stock", href: "/warehouse/shop-stock", label: "Entrepôt et boutique", short: "Boutique", icon: icon("M4 9l1.5-5h13L20 9M4 9v10h16V9M4 9h16M9 19v-5h6v5") },
   { group: "Réglages", href: "/warehouse/stations", label: "Postes et imprimantes", short: "Postes", icon: icon("M7 8V4h10v4M7 17H5a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M7 14h10v6H7v-6Z") },
   { group: "Réglages", href: "/warehouse/partners", label: "Partenaires et tarifs", short: "Partenaires", icon: icon("M16 19v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 17.5V19M10 10.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm10 8.5v-1.5a3.5 3.5 0 0 0-2.6-3.4M15 3.6a3.5 3.5 0 0 1 0 6.8") },
+  { group: "Réglages", href: "/warehouse/partners/accounts", label: "Comptes partenaires", short: "Comptes", icon: icon("M12 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm-7 9v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1H5Z") },
+  { group: "Réglages", href: "/warehouse/partners/applications", label: "Candidatures", short: "Candidatures", icon: icon("M7 4h10a1 1 0 0 1 1 1v15l-6-3-6 3V5a1 1 0 0 1 1-1Z") },
 ];
 
 function isActive(pathname: string, href: string): boolean {
   if (href === "/warehouse") return pathname === "/warehouse";
-  return pathname === href || pathname.startsWith(`${href}/`);
+  const under = (base: string) => pathname === base || pathname.startsWith(`${base}/`);
+  if (!under(href)) return false;
+  // A more specific entry wins ("Comptes partenaires" over "Partenaires et tarifs").
+  return !WAREHOUSE_NAV.some((n) => n.href !== href && n.href.startsWith(`${href}/`) && under(n.href));
 }
 
 function GlobalScan() {
