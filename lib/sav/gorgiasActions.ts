@@ -91,7 +91,8 @@ export function createGorgiasActions(deps: GorgiasDeps = {}) {
     if (text.length < GORGIAS_TEXT_MIN) throw new GorgiasActionError("Écrire le texte d'abord.");
     if (text.length > GORGIAS_TEXT_MAX) throw new GorgiasActionError(`Texte trop long : ${GORGIAS_TEXT_MAX} caractères au plus.`);
     const res = await getTicketDetail(input.ticketId, deps);
-    if (!res.ok) throw new GorgiasActionError(res.error, res.status && res.status >= 400 && res.status < 500 && res.status !== 429 ? res.status : 502);
+    // Gorgias refusing the key (401) must not reach the browser as a 401: the screens read that as "session expired".
+    if (!res.ok) throw new GorgiasActionError(res.error, res.status && res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 429 ? res.status : 502);
     const t = res.data;
     const named = `ticket ${t.id}${t.subject ? ` « ${t.subject} »` : ""}`;
     const base = { kind: input.kind, ticketId: t.id, ticketSubject: t.subject, ticketUrl: t.url, enabled: canWriteGorgias(env()) };
@@ -153,6 +154,8 @@ export function createGorgiasActions(deps: GorgiasDeps = {}) {
       const { preview: p, ticket } = await plan(input, role);
       if (!p.authorization.ok) throw new GorgiasActionError(p.authorization.reason, 403);
       const already = ticket.messages.find((m) => m.externalId === opKey);
+      // Already on the ticket but not delivered: never sent again from here, never called "sent" either.
+      if (already?.failed) throw new GorgiasActionError("Ce message est déjà sur le ticket, mais Gorgias n'a pas pu l'envoyer : le renvoyer depuis Gorgias (rien n'est renvoyé d'ici).", 409);
       if (already) return { message: input.kind === "NOTE" ? "Cette note est déjà sur le ticket." : "Cette réponse est déjà partie.", messageId: already.id, repeated: true };
       // What is sent is what was shown: a new address since the preview is read again first.
       const expected = String(input.expectedTo ?? "").trim().toLowerCase();

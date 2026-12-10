@@ -64,10 +64,12 @@ function ComposeModal({ ticket, kind, onClose, onDone }: { ticket: GorgiasTicket
   const call = useRef(0);
   const title = kind === "NOTE" ? "Note interne" : "Répondre au client";
 
-  // What was previewed no longer matches what is typed.
+  // What was previewed no longer matches what is typed. A preview still on its way is dropped, and so is its
+  // "…": otherwise the button stays stuck and only closing the window (and losing the text) frees it.
   const edit = (v: string) => {
     setText(v);
     call.current += 1;
+    setLoading(false);
     setPreview(null);
     setError(null);
     setCopied(false);

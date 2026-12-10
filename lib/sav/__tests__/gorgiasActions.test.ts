@@ -90,6 +90,13 @@ describe("preview: reads only, always available", () => {
     const fetch = vi.fn(async () => json(404, { error: { msg: "Not found" } }));
     await expect(createGorgiasActions({ env: ENV, fetch: fetch as unknown as typeof globalThis.fetch }).preview({ kind: "NOTE", ticketId: 9, text: "ok" }, "sav")).rejects.toMatchObject({ status: 404, message: "Ticket 9 introuvable dans Gorgias." });
   });
+
+  it("says Gorgias refused the key, never with a 401 (the screens read a 401 as an expired session)", async () => {
+    const fetch = vi.fn(async () => json(401, { error: { msg: "Invalid credentials" } }));
+    const run = createGorgiasActions({ env: ENV, fetch: fetch as unknown as typeof globalThis.fetch }).preview({ kind: "NOTE", ticketId: 4242, text: "ok" }, "sav");
+    await expect(run).rejects.toMatchObject({ status: 502 });
+    await expect(run).rejects.toThrow(/GORGIAS_API_KEY/);
+  });
 });
 
 describe("execution: behind SAV_ACTIONS_ENABLED", () => {
@@ -140,6 +147,15 @@ describe("execution: behind SAV_ACTIONS_ENABLED", () => {
     const fetch = fakeGorgias(emailTicket([sent]));
     const done = await createGorgiasActions({ env: ON, fetch: fetch as unknown as typeof globalThis.fetch }).execute({ kind: "REPLY", ticketId: 4242, text: "Bonjour", opKey: OP }, "sav");
     expect(done).toEqual({ message: "Cette réponse est déjà partie.", messageId: 77, repeated: true });
+    expect(posts(fetch)).toHaveLength(0);
+  });
+
+  it("does not call a reply sent when Gorgias could not deliver it, and does not send it again", async () => {
+    const failed = { id: 78, channel: "email", from_agent: true, public: true, external_id: OP, body_text: "Bonjour", created_datetime: "2026-12-09T11:00:00+00:00", failed_datetime: "2026-12-09T11:00:05+00:00" };
+    const fetch = fakeGorgias(emailTicket([failed]));
+    const run = createGorgiasActions({ env: ON, fetch: fetch as unknown as typeof globalThis.fetch }).execute({ kind: "REPLY", ticketId: 4242, text: "Bonjour", opKey: OP }, "sav");
+    await expect(run).rejects.toMatchObject({ status: 409 });
+    await expect(run).rejects.toThrow(/n'a pas pu l'envoyer/);
     expect(posts(fetch)).toHaveLength(0);
   });
 

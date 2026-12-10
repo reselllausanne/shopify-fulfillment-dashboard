@@ -85,6 +85,13 @@ describe("POST /api/sav/gorgias/actions/preview and /api/sav/gorgias/actions", (
     expect(JSON.parse(String((posts()[0][1] as RequestInit).body))).toMatchObject({ channel: "internal-note", external_id: OP, body_text: "Paire arrivée\n\n(SAV, depuis l'app)" });
   });
 
+  it("answers a key Gorgias refuses in words, never with a 401 the screen would read as an expired session", async () => {
+    fetch.mockResolvedValue(json(401, { error: { msg: "Invalid credentials" } }));
+    const res = await post(previewPost, { kind: "NOTE", ticketId: 4242, text: "ok" });
+    expect(res.status).toBe(502);
+    expect((await res.json()).error).toContain("GORGIAS_API_KEY");
+  });
+
   it("keeps the warehouse to internal notes", async () => {
     vi.stubEnv("SAV_ACTIONS_ENABLED", "1");
     role.mockResolvedValue("logistics");
