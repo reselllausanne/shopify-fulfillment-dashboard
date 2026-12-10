@@ -3178,6 +3178,34 @@ model AdsExplorerProductAge {
   @@schema("public")
 }
 
+/// Market-gap labeler ledger: every Merchant custom label the job itself wrote (one row
+/// per offer x content language x label index). custom_label_3 = ads_excluded is shared
+/// with the price cap and explorer kills, so the job only ever undoes rows listed here.
+/// status: pending (write sent) | active | failed | removed | superseded.
+model AdsMarketGapLabel {
+  id              String    @id @default(uuid())
+  offerId         String    @map("offer_id")
+  contentLanguage String    @map("content_language")
+  feedLabel       String    @map("feed_label")
+  labelIndex      Int       @map("label_index")
+  labelValue      String    @map("label_value")
+  bucket          String
+  reasons         String    @default("")
+  planHash        String    @map("plan_hash")
+  dataSource      String    @map("data_source")
+  status          String
+  appliedAt       DateTime? @map("applied_at") @db.Timestamptz(3)
+  removedAt       DateTime? @map("removed_at") @db.Timestamptz(3)
+  lastError       String?   @map("last_error")
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([offerId, contentLanguage, feedLabel, labelIndex], map: "ads_market_gap_labels_key")
+  @@index([status], map: "ads_market_gap_labels_status_idx")
+  @@map("ads_market_gap_labels")
+  @@schema("public")
+}
+
 model DecathlonImportRun {
   id               String                @id @default(uuid())
   runId            String                @unique
