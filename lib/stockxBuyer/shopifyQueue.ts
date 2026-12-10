@@ -15,6 +15,7 @@ import { BUYER_DIR, readJson, writeJsonAtomic } from "@/lib/stockxBuyer/ledger";
 import { jobKey, shouldRebuyCancelled } from "@/lib/stockxBuyer/policy";
 import { lineIsFulfilled, REBUY_WINDOW_DAYS, rebuyJobKey, rebuyWindowAllows } from "@/lib/stockxBuyer/rebuyWindow";
 import { recordVerdict } from "@/lib/stockxBuyer/verdictStore";
+import { isTerminalStockxBuyStatus } from "@/lib/stockxBuyer/terminalStatus";
 import { notifyNtfy } from "@/lib/notify/ntfy";
 
 export type ShopifyJob = {
@@ -258,8 +259,7 @@ export async function lineLinkState(lineItemId: string): Promise<"bought" | "can
 
 /** Pure. */
 export function isCancelledStatus(status: string | null | undefined): boolean {
-  const st = String(status ?? "").toUpperCase();
-  return st.includes("CANCEL") || st.includes("REFUND");
+  return isTerminalStockxBuyStatus(status);
 }
 
 export type BuildOpts = {

@@ -15,6 +15,8 @@ import {
   type AwbBackfillItem,
   type AwbBackfillResult,
 } from "@/lib/stockxAwbBackfill";
+import { isTerminalStockxBuyStatus, stockxStatusNotTerminalWhere } from "@/lib/stockxBuyer/terminalStatus";
+import { closeStxUnitsQuiet } from "@/lib/stockxBuyer/terminalUnits";
 
 const DETAIL_DELAY_MS = 400;
 /** Buying-list pages read once per token per pass to resolve chainId/orderId of links that have none. */
@@ -215,7 +217,8 @@ export async function selectGalaxusAwbCandidates(args: {
   const pool = await prismaAny.galaxusStockxMatch.findMany({
     where: {
       galaxusOrderDate: { gte: args.since },
-      NOT: { stockxStatus: { in: ["CANCELLED", "REFUNDED"] } },
+      // NULL status included (DB_RECONCILE links): a bare NOT IN never refreshed them.
+      AND: [stockxStatusNotTerminalWhere({ nullable: true })],
       order: { deliveryType: { in: [...GALAXUS_DELIVERY_TYPES] } },
     },
     select: {
@@ -241,7 +244,8 @@ export async function selectGalaxusAwbCandidates(args: {
       galaxusOrderDate: { gte: args.since },
       stockxAwb: null,
       updatedAt: { lt: new Date(Date.now() - STALE_LINK_AFTER_MS) },
-      NOT: { stockxStatus: { in: ["CANCELLED", "REFUNDED"] } },
+      // NULL status included (DB_RECONCILE links): a bare NOT IN never refreshed them.
+      AND: [stockxStatusNotTerminalWhere({ nullable: true })],
       order: { deliveryType: { in: [...GALAXUS_DELIVERY_TYPES] } },
     },
     select: {
@@ -462,6 +466,14 @@ export async function runGalaxusAwbBackfill(
       });
 
       const unitOrderId = snapshot.orderId || candidate.stockxOrderId;
+      // StockX cancelled/refunded this buy: the purchase unit must stop counting as "bought".
+      if (isTerminalStockxBuyStatus(snapshot.stockxStatus)) {
+        await closeStxUnitsQuiet({
+          status: snapshot.stockxStatus,
+          stockxOrderNumbers: [candidate.stockxOrderNumber],
+          stockxOrderIds: [unitOrderId],
+        });
+      }
       if (
         unitOrderId &&
         (snapshot.awb || snapshot.estimatedDelivery || snapshot.latestEstimatedDelivery || snapshot.checkoutType)

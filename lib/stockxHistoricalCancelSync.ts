@@ -10,6 +10,8 @@ import { prisma } from "@/app/lib/prisma";
 import { getCachedStockxBuyingOrders } from "@/galaxus/stx/buyingOrdersCache";
 import type { StockxBuyingNode } from "@/galaxus/stx/stockxClient";
 import { listStockxAccountTokens } from "@/lib/stockxToken";
+import { stockxStatusNotTerminalWhere } from "@/lib/stockxBuyer/terminalStatus";
+import { closeStxUnitsQuiet } from "@/lib/stockxBuyer/terminalUnits";
 
 export type TerminalBuyStatus = "CANCELLED" | "REFUNDED";
 
@@ -40,6 +42,8 @@ export type HistoricalCancelSyncResult = {
   shopifyUpdated: number;
   galaxusUpdated: number;
   decathlonUpdated: number;
+  /** StxPurchaseUnit rows closed because their StockX buy is cancelled / refunded. */
+  unitsClosed: number;
   orderNumbers: string[];
   error?: string;
 };
@@ -65,6 +69,7 @@ export async function syncLinkedMatchesFromStockxHistory(options?: {
     shopifyUpdated: 0,
     galaxusUpdated: 0,
     decathlonUpdated: 0,
+    unitsClosed: 0,
     orderNumbers: [],
   };
 
@@ -128,12 +133,12 @@ export async function syncLinkedMatchesFromStockxHistory(options?: {
   let galaxusUpdated = 0;
   let decathlonUpdated = 0;
 
-  // Shopify OrderMatch — only bump non-terminal rows.
+  // Shopify OrderMatch — only bump non-terminal rows (OrderMatch.stockxStatus is NOT NULL).
   try {
     const shopifyRows = await prisma.orderMatch.findMany({
       where: {
         stockxOrderNumber: { in: orderNumbers },
-        NOT: { stockxStatus: { in: ["CANCELLED", "REFUNDED"] } },
+        AND: [stockxStatusNotTerminalWhere({ nullable: false })],
       },
       select: { id: true, stockxOrderNumber: true, stockxStatus: true },
     });
@@ -151,13 +156,14 @@ export async function syncLinkedMatchesFromStockxHistory(options?: {
   }
 
   // GalaxusStockxMatch — same.
+  const galaxusIdsByStatus: Record<TerminalBuyStatus, string[]> = { CANCELLED: [], REFUNDED: [] };
   try {
     const gxRows = await prismaAny.galaxusStockxMatch.findMany({
       where: {
         stockxOrderNumber: { in: orderNumbers },
-        NOT: { stockxStatus: { in: ["CANCELLED", "REFUNDED"] } },
+        AND: [stockxStatusNotTerminalWhere({ nullable: true })],
       },
-      select: { id: true, stockxOrderNumber: true, stockxStatus: true },
+      select: { id: true, stockxOrderNumber: true, stockxOrderId: true, stockxStatus: true },
     });
     for (const row of gxRows) {
       const next = byOrder.get(normalizeStockxBuyOrderNumber(row.stockxOrderNumber));
@@ -167,6 +173,7 @@ export async function syncLinkedMatchesFromStockxHistory(options?: {
         data: { stockxStatus: next, updatedAt: new Date() },
       });
       galaxusUpdated += 1;
+      if (row.stockxOrderId) galaxusIdsByStatus[next].push(String(row.stockxOrderId));
     }
   } catch (err: any) {
     console.warn("[STOCKX][HIST_CANCEL] galaxus update failed:", err?.message ?? err);
@@ -177,7 +184,7 @@ export async function syncLinkedMatchesFromStockxHistory(options?: {
     const dcRows = await prismaAny.decathlonStockxMatch.findMany({
       where: {
         stockxOrderNumber: { in: orderNumbers },
-        NOT: { stockxStatus: { in: ["CANCELLED", "REFUNDED"] } },
+        AND: [stockxStatusNotTerminalWhere({ nullable: true })],
       },
       select: { id: true, stockxOrderNumber: true, stockxStatus: true },
     });
@@ -194,9 +201,23 @@ export async function syncLinkedMatchesFromStockxHistory(options?: {
     console.warn("[STOCKX][HIST_CANCEL] decathlon update failed:", err?.message ?? err);
   }
 
-  if (shopifyUpdated || galaxusUpdated || decathlonUpdated) {
+  // Close the purchase units of every terminal buy (also those already terminal on the match:
+  // the unit was never closed when the status was written). Only Galaxus has units; the update
+  // only touches alive units, so Shopify / Decathlon numbers simply match nothing.
+  let unitsClosed = 0;
+  for (const status of ["CANCELLED", "REFUNDED"] as const) {
+    const numbers = orderNumbers.filter((n) => byOrder.get(n) === status);
+    if (!numbers.length) continue;
+    unitsClosed += await closeStxUnitsQuiet({
+      status,
+      stockxOrderNumbers: numbers,
+      stockxOrderIds: galaxusIdsByStatus[status],
+    });
+  }
+
+  if (shopifyUpdated || galaxusUpdated || decathlonUpdated || unitsClosed) {
     console.log(
-      `[STOCKX][HIST_CANCEL] accounts=${accounts.length} hist=${historyNodes} terminal=${orderNumbers.length} shopify=${shopifyUpdated} galaxus=${galaxusUpdated} decathlon=${decathlonUpdated}`
+      `[STOCKX][HIST_CANCEL] accounts=${accounts.length} hist=${historyNodes} terminal=${orderNumbers.length} shopify=${shopifyUpdated} galaxus=${galaxusUpdated} decathlon=${decathlonUpdated} units=${unitsClosed}`
     );
   }
 
@@ -208,6 +229,7 @@ export async function syncLinkedMatchesFromStockxHistory(options?: {
     shopifyUpdated,
     galaxusUpdated,
     decathlonUpdated,
+    unitsClosed,
     orderNumbers: orderNumbers.slice(0, 50),
   };
 }
