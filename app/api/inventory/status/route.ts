@@ -9,10 +9,10 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const limitRaw = Number(searchParams.get("limit") ?? "20");
     const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(Math.trunc(limitRaw), 1), 100) : 20;
-    const staleMinutesRaw = Number(searchParams.get("staleMinutes") ?? "360");
+    const staleMinutesRaw = Number(searchParams.get("staleMinutes") ?? "1560");
     const staleMinutes = Number.isFinite(staleMinutesRaw)
       ? Math.min(Math.max(Math.trunc(staleMinutesRaw), 5), 60 * 24 * 7)
-      : 360;
+      : 1560;
 
     const prismaAny = prisma as any;
     const staleCutoff = new Date(Date.now() - staleMinutes * 60 * 1000);

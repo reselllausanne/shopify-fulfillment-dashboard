@@ -37,6 +37,7 @@ import {
 import { isStockxAutoBuyExcluded } from "@/lib/stockxAutoCheckout/precheckAvailability";
 import { isNeverBuyStockx } from "@/lib/stockxAutoCheckout/neverBuyStockx";
 import { syncLinkedMatchesFromStockxHistory } from "@/lib/stockxHistoricalCancelSync";
+import { stockxStatusNotTerminalWhere, stockxStatusTerminalWhere } from "@/lib/stockxBuyer/terminalStatus";
 import {
   processShopifyCustomerMailsFromOpsAlerts,
   type ProcessFromOpsAlertsResult,
@@ -45,6 +46,31 @@ import {
 const SHOP_TIMEZONE = "Europe/Zurich";
 
 const DAY_MS = 86_400_000;
+/** A past ETA only counts as a delay when the StockX status was refreshed this recently; older = stale status. */
+const STATUS_FRESH_MS = 48 * 60 * 60 * 1000;
+/** Cancellations of orders older than this are bookkeeping (bulk closes), not an action item. */
+const CANCEL_ALERT_MAX_ORDER_AGE_DAYS = 45;
+/** Detail lines per type in one digest mail; the rest is counted (276-line mail on 2026-12-10). */
+const DIGEST_LINES_PER_TYPE = 50;
+
+/** True when the row's StockX status was refreshed recently enough to trust a "late" verdict. */
+export function statusIsFresh(updatedAt: Date | string | null | undefined, now: number): boolean {
+  if (!updatedAt) return false;
+  return now - new Date(updatedAt).getTime() <= STATUS_FRESH_MS;
+}
+
+/** One line per scope and day for links whose ETA passed but whose status nobody refreshed: refresh, not retard. */
+function staleStatusAlert(scope: PendingAlert["scope"], count: number, now: number): PendingAlert {
+  return {
+    scope,
+    alertType: "DELAYED",
+    refKey: `stale-status:${scope}:${new Date(now).toISOString().slice(0, 10)}`,
+    orderRef: null,
+    stockxOrderNumber: null,
+    productTitle: null,
+    detail: `${count} liaison(s) avec ETA depassee mais statut StockX non rafraichi depuis > 48 h — a rafraichir (passe AWB), pas des retards confirmes`,
+  };
+}
 
 const STX_LINE_FILTER = {
   OR: [
@@ -454,7 +480,7 @@ export function isMissingAwbCandidate(input: {
   const awb = String(input.stockxAwb ?? "").trim();
   if (awb) return false;
   const sk = statusKey(input.stockxStatus);
-  // Empty status still eligible (Prisma notIn-terminal includes null).
+  // Empty status still eligible (the Galaxus / Decathlon selector adds an explicit NULL branch: a bare NOT IN drops NULL rows).
   if (sk && (NON_DELAYABLE_STATUS.test(sk) || MISSING_AWB_TERMINAL_UPPER.has(sk))) return false;
   if (!input.purchaseAt) return false;
   const t = new Date(input.purchaseAt).getTime();
@@ -562,6 +588,9 @@ export async function runStockxOrderOpsAlerts(options?: {
     console.warn("[STOCKX][OPS_ALERT] historical cancel sync failed:", err?.message ?? err);
   }
 
+  let staleShopify = 0;
+  let staleGalaxus = 0;
+
   // ---- Shopify: cancelled / refunded / delayed (linked OrderMatch) ----
   try {
     const shopifyMatches = await prisma.orderMatch.findMany({
@@ -572,7 +601,7 @@ export async function runStockxOrderOpsAlerts(options?: {
           { shopifyCreatedAt: { gte: since } },
           {
             updatedAt: { gte: since },
-            stockxStatus: { in: ["CANCELLED", "REFUNDED"] },
+            ...stockxStatusTerminalWhere(),
           },
         ],
       },
@@ -587,6 +616,7 @@ export async function runStockxOrderOpsAlerts(options?: {
         stockxLatestEstimatedDelivery: true,
         stockxPurchaseDate: true,
         stockxCheckoutType: true,
+        updatedAt: true,
       },
     });
 
@@ -627,9 +657,16 @@ export async function runStockxOrderOpsAlerts(options?: {
         });
         continue;
       }
-      // Delayed: real buy, ETA recently passed, not fulfilled on Shopify.
+      // Delayed: real buy, ETA recently passed, not fulfilled on Shopify — and a status refreshed recently
+      // enough to mean it (a 3-day cron pause made 78 stale statuses look like delays on 2026-12-10).
       const eta = m.stockxLatestEstimatedDelivery || m.stockxEstimatedDelivery;
       if (
+        isRecentlyLate(m.stockxStatus, eta, now, lateWindowMs) &&
+        !fulfilledSet.has(m.shopifyOrderId ?? "") &&
+        !statusIsFresh(m.updatedAt, now)
+      ) {
+        staleShopify += 1;
+      } else if (
         isRecentlyLate(m.stockxStatus, eta, now, lateWindowMs) &&
         !fulfilledSet.has(m.shopifyOrderId ?? "")
       ) {
@@ -669,7 +706,7 @@ export async function runStockxOrderOpsAlerts(options?: {
           { createdAt: { gte: since } },
           {
             updatedAt: { gte: since },
-            stockxStatus: { in: ["CANCELLED", "REFUNDED"] },
+            ...stockxStatusTerminalWhere(),
           },
         ],
       },
@@ -683,6 +720,7 @@ export async function runStockxOrderOpsAlerts(options?: {
         stockxLatestEstimatedDelivery: true,
         stockxPurchaseDate: true,
         stockxCheckoutType: true,
+        updatedAt: true,
       },
     });
     for (const m of gxMatches) {
@@ -711,7 +749,9 @@ export async function runStockxOrderOpsAlerts(options?: {
         continue;
       }
       const eta = m.stockxLatestEstimatedDelivery || m.stockxEstimatedDelivery;
-      if (isRecentlyLate(m.stockxStatus, eta, now, lateWindowMs)) {
+      if (isRecentlyLate(m.stockxStatus, eta, now, lateWindowMs) && !statusIsFresh(m.updatedAt, now)) {
+        staleGalaxus += 1;
+      } else if (isRecentlyLate(m.stockxStatus, eta, now, lateWindowMs)) {
         pending.push({
           scope: "galaxus",
           alertType: "DELAYED",
@@ -748,7 +788,7 @@ export async function runStockxOrderOpsAlerts(options?: {
           { createdAt: { gte: since } },
           {
             updatedAt: { gte: since },
-            stockxStatus: { in: ["CANCELLED", "REFUNDED"] },
+            ...stockxStatusTerminalWhere(),
           },
         ],
       },
@@ -814,6 +854,8 @@ export async function runStockxOrderOpsAlerts(options?: {
     const gxCancelled = await prismaAny.galaxusOrder.findMany({
       where: {
         cancelledAt: { gte: since, not: null },
+        // Bulk closes of months-old orders (101 at once on 2026-12-07) are bookkeeping, not an action item.
+        orderDate: { gte: new Date(now - CANCEL_ALERT_MAX_ORDER_AGE_DAYS * DAY_MS) },
       },
       include: {
         lines: {
@@ -848,6 +890,9 @@ export async function runStockxOrderOpsAlerts(options?: {
   } catch (err: any) {
     console.warn("[STOCKX][OPS_ALERT] galaxus order-cancel scan failed:", err?.message ?? err);
   }
+
+  if (staleShopify > 0) pending.push(staleStatusAlert("shopify", staleShopify, now));
+  if (staleGalaxus > 0) pending.push(staleStatusAlert("galaxus", staleGalaxus, now));
 
   // ---- Galaxus: not-purchased (paid STX line, no buy linked after N days) ----
   try {
@@ -1134,16 +1179,25 @@ export async function runStockxOrderOpsAlerts(options?: {
   // ---- MISSING_AWB: linked purchase >48h, <30d, no AWB, non-terminal (all channels) ----
   const missingAwbOlderThan = new Date(now - MISSING_AWB_MIN_AGE_MS);
   const missingAwbFloor = new Date(now - MISSING_AWB_MAX_AGE_MS);
-  const missingAwbWhere = {
+  // Galaxus / Decathlon statuses are nullable and a NULL status must stay a candidate (the old NOT IN dropped it);
+  // OrderMatch.stockxStatus is NOT NULL. Any cancelled / refunded spelling is excluded, not only the two exact words.
+  const missingAwbBase = {
     stockxOrderNumber: { not: "" },
     stockxPurchaseDate: { gte: missingAwbFloor, lt: missingAwbOlderThan },
     OR: [{ stockxAwb: null }, { stockxAwb: "" }],
-    NOT: { stockxStatus: { in: MISSING_AWB_TERMINAL } },
+  };
+  const missingAwbWhereShopify = {
+    ...missingAwbBase,
+    AND: [stockxStatusNotTerminalWhere({ nullable: false, extraTerminal: MISSING_AWB_TERMINAL })],
+  };
+  const missingAwbWhereNullable = {
+    ...missingAwbBase,
+    AND: [stockxStatusNotTerminalWhere({ nullable: true, extraTerminal: MISSING_AWB_TERMINAL })],
   };
 
   try {
     const shopifyMissing = await prisma.orderMatch.findMany({
-      where: { ...missingAwbWhere, supplierSource: "STOCKX" },
+      where: { ...missingAwbWhereShopify, supplierSource: "STOCKX" },
       select: {
         id: true,
         shopifyOrderName: true,
@@ -1182,7 +1236,7 @@ export async function runStockxOrderOpsAlerts(options?: {
 
   try {
     const gxMissing = await prismaAny.galaxusStockxMatch.findMany({
-      where: missingAwbWhere,
+      where: missingAwbWhereNullable,
       select: {
         id: true,
         galaxusOrderRef: true,
@@ -1221,7 +1275,7 @@ export async function runStockxOrderOpsAlerts(options?: {
 
   try {
     const dcMissing = await prismaAny.decathlonStockxMatch.findMany({
-      where: missingAwbWhere,
+      where: missingAwbWhereNullable,
       select: {
         id: true,
         decathlonOrderId: true,
@@ -1546,7 +1600,9 @@ function buildDigest(
     htmlBlocks.push(
       `<h3 style="font-family:Arial,sans-serif;margin:16px 0 4px;">${TYPE_LABEL[t]} (${group.length})</h3><ul style="font-family:Arial,sans-serif;">`
     );
-    for (const a of group) {
+    const shown = group.slice(0, DIGEST_LINES_PER_TYPE);
+    const hidden = group.length - shown.length;
+    for (const a of shown) {
       const ref = a.orderRef ?? a.refKey;
       const chan = scopeLabel(a.scope);
       const stx = a.stockxOrderNumber ? ` · StockX ${a.stockxOrderNumber}` : "";
@@ -1556,6 +1612,10 @@ function buildDigest(
       htmlBlocks.push(
         `<li>[${chan}] <b>${escapeHtml(ref)}</b>${escapeHtml(stx)}${escapeHtml(prod)}${escapeHtml(det)}</li>`
       );
+    }
+    if (hidden > 0) {
+      lines.push(`- … et ${hidden} autre(s) du meme type (detail dans l'admin)`);
+      htmlBlocks.push(`<li>… et ${hidden} autre(s) du meme type (detail dans l'admin)</li>`);
     }
     lines.push("");
     htmlBlocks.push("</ul>");

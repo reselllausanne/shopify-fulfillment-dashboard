@@ -16,6 +16,7 @@ import {
   previewStockxCheckout,
   runStockxAutoCheckoutForOrder,
 } from "@/lib/stockxCheckout";
+import { isHostLocalRequest } from "@/lib/hostLocalRequest";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -23,8 +24,8 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 900;
 
 function isLocalCron(req: NextRequest): boolean {
-  const host = (req.headers.get("host") || "").toLowerCase();
-  return host.startsWith("127.0.0.1") || host.startsWith("localhost");
+  // Host header alone is spoofable through nginx; see lib/hostLocalRequest.ts.
+  return isHostLocalRequest(req.headers);
 }
 
 async function requireAdminOrLocalCron(req: NextRequest) {

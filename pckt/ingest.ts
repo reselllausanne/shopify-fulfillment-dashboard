@@ -79,6 +79,11 @@ export type PcktPricesIngestResult = {
   requested: number;
   /** Products whose lanes were merged and written. */
   updated: number;
+  /**
+   * Re-read with the same asks as stored: only `lastFetchedAt` is stamped (one bulk
+   * UPDATE per batch of 20), the ~10 round trips of a full write are skipped.
+   */
+  unchanged: number;
   /** Known to us but with no stored payload: fetched in full instead. */
   fullFetched: number;
   /**
@@ -104,12 +109,19 @@ function chunk<T>(arr: T[], n: number): T[][] {
  */
 export async function ingestPcktPricesForProducts(
   productIds: string[],
-  options: { onProgress?: (done: number, total: number) => void; resolveAbsent?: boolean; concurrency?: number } = {}
+  options: {
+    onProgress?: (done: number, total: number) => void;
+    resolveAbsent?: boolean;
+    concurrency?: number;
+    /** Default true: a product whose asks did not move is only stamped, not rewritten. */
+    skipUnchanged?: boolean;
+  } = {}
 ): Promise<PcktPricesIngestResult> {
   const ids = Array.from(new Set(productIds.map((s) => String(s ?? "").trim()).filter((s) => UUID_RE.test(s))));
   const result: PcktPricesIngestResult = {
     requested: ids.length,
     updated: 0,
+    unchanged: 0,
     fullFetched: 0,
     absent: [],
     errors: [],
@@ -121,6 +133,7 @@ export async function ingestPcktPricesForProducts(
   const tickAt = new Date().toISOString();
   const resolveAbsent = options.resolveAbsent ?? true;
   const concurrency = options.concurrency ?? pcktIngestConcurrency();
+  const skipUnchanged = options.skipUnchanged ?? process.env.PCKT_SKIP_UNCHANGED !== "0";
   let done = 0;
 
   const addFull = (full: PcktProductIngestResult, productId: string) => {
@@ -152,6 +165,7 @@ export async function ingestPcktPricesForProducts(
       batch
     );
     const rawById = new Map(stored.map((r) => [r.kickdbProductId, r.rawJson]));
+    const unchangedIds: string[] = [];
 
     await mapPool(batch, concurrency, async (productId) => {
       const lanes = lanesByProduct.get(productId);
@@ -167,7 +181,11 @@ export async function ingestPcktPricesForProducts(
           return;
         }
         const merged = applyLanesToCompatPayload(existing as Record<string, unknown>, lanes, tickAt);
-        const res = await upsertKickdbProductPayload({ data: merged, priceOnly: true, skipShopifyPriceSync: true });
+        if (skipUnchanged && compatAskSignature(existing) === compatAskSignature(merged)) {
+          unchangedIds.push(productId);
+          return;
+        }
+        const res = await upsertKickdbProductPayload({ data: merged, priceOnly: true, existingRaw: existing, skipShopifyPriceSync: true });
         if (!res.ok) {
           result.errors.push({ productId, error: res.error });
           return;
@@ -181,10 +199,41 @@ export async function ingestPcktPricesForProducts(
         result.errors.push({ productId, error: err instanceof Error ? err.message : String(err) });
       }
     });
+    if (unchangedIds.length > 0) {
+      try {
+        await prisma.$executeRawUnsafe(
+          `UPDATE "KickDBProduct" SET "lastFetchedAt" = NOW() WHERE "kickdbProductId" = ANY($1::text[])`,
+          unchangedIds
+        );
+        result.unchanged += unchangedIds.length;
+      } catch (err) {
+        for (const productId of unchangedIds) result.errors.push({ productId, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
     done += batch.length;
     options.onProgress?.(done, ids.length);
   }
   return result;
+}
+
+/**
+ * What our prices are computed from: per size the summary ask, the ask count and each
+ * lane's ask and count. Bids and `updated_at` stamps are left out (no price reads them),
+ * so a re-read where only timestamps moved compares equal.
+ */
+export function compatAskSignature(payload: unknown): string {
+  const variants = Array.isArray((payload as any)?.variants) ? ((payload as any).variants as Array<Record<string, unknown>>) : [];
+  const parts = variants
+    .map((v) => {
+      const rows = Array.isArray(v.prices) ? (v.prices as Array<Record<string, unknown>>) : [];
+      const lanes = rows
+        .map((r) => `${String(r.type ?? "")}=${Number(r.price ?? 0)}x${Number(r.asks ?? 0)}`)
+        .sort()
+        .join(",");
+      return `${String(v.id ?? "")}:${Number(v.lowest_ask ?? 0)}x${Number(v.total_asks ?? 0)}[${lanes}]`;
+    })
+    .sort();
+  return parts.join("|");
 }
 
 /** Known products among `ids` (not flagged delisted). */

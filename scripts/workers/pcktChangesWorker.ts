@@ -7,9 +7,11 @@
  *      refreshed 20 products per call (ingestPcktPricesForProducts);
  *   2. every PCKT_PRODUCT_POLL_SEC: product changes (new sizes, barcodes, images) →
  *      full refetch of known products;
- *   3. every PCKT_SWEEP_EVERY_HOURS: every product we sell whose last fetch is older than
- *      PCKT_SWEEP_MAX_AGE_HOURS → lanes refreshed, PCKT_SWEEP_PER_TICK products per tick
- *      so the price feed keeps being polled meanwhile. This is the existence check: the
+ *   3. continuous sweep: every product we sell whose last fetch is older than
+ *      PCKT_SWEEP_MAX_AGE_HOURS, oldest first → lanes refreshed, PCKT_SWEEP_PER_TICK
+ *      products per tick so the price feed keeps being polled meanwhile. A product whose
+ *      asks did not move is only stamped (no full write), which is what lets the whole
+ *      catalog (~215k products) be re-read inside the max age. This is the existence check: the
  *      feed never announces a delisting, so a product no wave names is re-read here and a
  *      404 zeroes its stock on every channel.
  *
@@ -24,6 +26,7 @@ import { pcktClient, PcktCreditsExhaustedError } from "../../pckt/client";
 import { PCKT_MARKET, stxDataSource } from "../../pckt/config";
 import { readChangesSince } from "../../pckt/changes";
 import { flushStxRefreshMarketplaceFeedPush } from "../../galaxus/ops/stxRefreshFeedPush";
+import { planPriceRefresh } from "../../pckt/backlog";
 import {
   filterKnownKickdbProductIds,
   ingestPcktPricesForProducts,
@@ -37,15 +40,23 @@ const PRODUCT_POLL_SEC = Math.max(300, Number(process.env.PCKT_PRODUCT_POLL_SEC 
 const PRODUCT_MAX_PER_TICK = Math.max(1, Number(process.env.PCKT_PRODUCT_MAX_PER_TICK ?? 500));
 const UNKNOWN_MAX_PER_TICK = Math.max(0, Number(process.env.PCKT_INGEST_UNKNOWN_MAX ?? 0));
 /**
- * Price wave cap per tick. Changes come newest first, so the cap keeps the freshest
- * prices and leaves the oldest of an oversized wave to the sweep (same contract as a
- * truncated read). Without it a wave of 10k products over a slow DB (2026-12-07: 3-4 s
- * per product) ran one tick for hours with no checkpoint, so every restart began again.
+ * Price wave cap per tick. Without it a wave of 10k products over a slow DB (2026-12-07:
+ * 3-4 s per product) ran one tick for hours with no checkpoint, so every restart began
+ * again. What does not fit is kept in the checkpoint backlog (newest first) and taken on
+ * the next ticks — until 2026-12-10 it was dropped, so most of every 6k-28k wave waited
+ * hours for the sweep while Galaxus and Shopify kept selling at the old ask.
  */
 const PRICE_MAX_PER_TICK = Math.max(100, Number(process.env.PCKT_PRICE_MAX_PER_TICK ?? 1_000));
-const SWEEP_EVERY_HOURS = Math.max(1, Number(process.env.PCKT_SWEEP_EVERY_HOURS ?? 6));
+/** Upper bound of the carried-over price backlog (oldest ids beyond it go to the sweep). */
+const PRICE_BACKLOG_MAX = Math.max(0, Number(process.env.PCKT_PRICE_BACKLOG_MAX ?? 100_000));
+/**
+ * Pause between two sweep passes. Was 6 h after a pass of at most 60k products, so with
+ * ~215k sellable products 61% were older than 24 h on 2026-12-10. The candidate query
+ * already selects only products older than the max age, so passes can follow each other.
+ */
+const SWEEP_EVERY_HOURS = Math.max(0, Number(process.env.PCKT_SWEEP_EVERY_HOURS ?? 0.25));
 const SWEEP_MAX_AGE_HOURS = Math.max(1, Number(process.env.PCKT_SWEEP_MAX_AGE_HOURS ?? 6));
-const SWEEP_MAX_PRODUCTS = Math.max(0, Number(process.env.PCKT_SWEEP_MAX_PRODUCTS ?? 60_000));
+const SWEEP_MAX_PRODUCTS = Math.max(0, Number(process.env.PCKT_SWEEP_MAX_PRODUCTS ?? 400_000));
 const SWEEP_PER_TICK = Math.max(20, Number(process.env.PCKT_SWEEP_PER_TICK ?? 2_000));
 const CREDITS_PAUSE_MIN = Math.max(5, Number(process.env.PCKT_CREDITS_PAUSE_MIN ?? 30));
 /** Galaxus patch+push at least this often during a long ingest (debounce never fires while writing). */
@@ -70,6 +81,8 @@ type Checkpoint = {
   lastSweepAt: string | null;
   /** Sweep in progress: date and products done so far (resumes across restarts). */
   sweep: { date: string; done: number } | null;
+  /** Known products named by a price wave but not refreshed yet, newest first. */
+  priceBacklog: string[];
   creditsRemaining: number | null;
   lastError: string | null;
   stats: { ticks: number; priceProducts: number; fullProducts: number; sweepProducts: number; stockZeroed: number; errors: number };
@@ -85,13 +98,19 @@ function loadCheckpoint(): Checkpoint {
     lastSweepDate: null,
     lastSweepAt: null,
     sweep: null,
+    priceBacklog: [],
     creditsRemaining: null,
     lastError: null,
     stats: { ticks: 0, priceProducts: 0, fullProducts: 0, sweepProducts: 0, stockZeroed: 0, errors: 0 },
   };
   try {
     const parsed = JSON.parse(readFileSync(CHECKPOINT_PATH, "utf8")) as Partial<Checkpoint>;
-    return { ...base, ...parsed, stats: { ...base.stats, ...(parsed.stats ?? {}) } };
+    return {
+      ...base,
+      ...parsed,
+      priceBacklog: Array.isArray(parsed.priceBacklog) ? parsed.priceBacklog.filter((x) => typeof x === "string") : [],
+      stats: { ...base.stats, ...(parsed.stats ?? {}) },
+    };
   } catch {
     return base;
   }
@@ -152,6 +171,30 @@ async function sweepCandidates(limit: number): Promise<string[]> {
   return rows.map((r) => r.id);
 }
 
+/**
+ * Ids of the running sweep pass, oldest fetch first. The candidate query costs ~96 s and
+ * 330k block reads on prod (2026-12-10: seq scan of KickDBProduct with a 3-table EXISTS
+ * per row), so it runs once per pass, not once per tick; each tick then takes its share
+ * from memory and only re-checks those ids by primary key. Lost on restart: the pass
+ * simply reloads.
+ */
+let sweepQueue: string[] = [];
+
+/** Among `ids`, those still older than the max age (a price wave may have refreshed some since the pass began). */
+async function stillStale(ids: string[]): Promise<string[]> {
+  if (ids.length === 0) return [];
+  const rows = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+    `SELECT p."kickdbProductId" AS id FROM "KickDBProduct" p
+     WHERE p."kickdbProductId" = ANY($1::text[])
+       AND COALESCE(p."notFound", false) = false
+       AND (p."lastFetchedAt" IS NULL OR p."lastFetchedAt" < NOW() - ($2::int * INTERVAL '1 hour'))`,
+    ids,
+    Math.round(SWEEP_MAX_AGE_HOURS)
+  );
+  const stale = new Set(rows.map((r) => r.id));
+  return ids.filter((id) => stale.has(id));
+}
+
 let lastFeedFlushAt = Date.now();
 function flushFeedIfDue(force = false): void {
   if (!force && Date.now() - lastFeedFlushAt < FEED_FLUSH_SEC * 1000) return;
@@ -174,15 +217,21 @@ async function tick(cp: Checkpoint): Promise<Checkpoint> {
 
   // 1. prices
   const prices = await readChangesSince("DATA_FEED_SOURCE_STOCKX_PRICE", cp.priceCursor, { market: PCKT_MARKET });
-  const { known: knownAll, unknown } = await filterKnownKickdbProductIds(prices.ids);
-  // ids are newest-change first: keep the head, the sweep re-reads the tail within hours.
-  const known = knownAll.slice(0, PRICE_MAX_PER_TICK);
-  const skippedOldest = knownAll.length - known.length;
-  if (skippedOldest > 0) console.warn("[WORKER][PCKT] price wave capped", { known: knownAll.length, cap: PRICE_MAX_PER_TICK, skippedOldest });
+  const { known: knownWave, unknown } = await filterKnownKickdbProductIds(prices.ids);
+  // ids are newest-change first: the new wave goes ahead of what earlier ticks left over.
+  const { take: known, backlog, dropped: skippedOldest } = planPriceRefresh(knownWave, cp.priceBacklog, PRICE_MAX_PER_TICK, PRICE_BACKLOG_MAX);
+  next.priceBacklog = backlog;
+  const knownAll = knownWave;
+  if (backlog.length > 0 || skippedOldest > 0) {
+    console.warn("[WORKER][PCKT] price wave backlog", { wave: knownWave.length, taken: known.length, backlog: backlog.length, dropped: skippedOldest });
+  }
   let priceRes = null as Awaited<ReturnType<typeof ingestPcktPricesForProducts>> | null;
   if (known.length > 0) {
     priceRes = await ingestPcktPricesForProducts(known, { onProgress: onIngestProgress });
-    next.stats.priceProducts += priceRes.updated + priceRes.fullFetched;
+    next.stats.priceProducts += priceRes.updated + priceRes.unchanged + priceRes.fullFetched;
+    // Failed ids go back to the head of the backlog for the next tick.
+    const failed = priceRes.errors.map((e) => e.productId);
+    if (failed.length > 0) next.priceBacklog = Array.from(new Set([...failed, ...next.priceBacklog])).slice(0, PRICE_BACKLOG_MAX);
     next.stats.stockZeroed += priceRes.stockZeroed;
     next.stats.errors += priceRes.errors.length;
   }
@@ -224,19 +273,26 @@ async function tick(cp: Checkpoint): Promise<Checkpoint> {
     next.sweep = { date: today, done: 0 };
   }
   if (next.sweep) {
+    if (sweepQueue.length === 0) {
+      heartbeat("sweep-candidates", true);
+      sweepQueue = await sweepCandidates(Math.max(0, SWEEP_MAX_PRODUCTS - next.sweep.done));
+    }
     const room = Math.min(SWEEP_PER_TICK, SWEEP_MAX_PRODUCTS - next.sweep.done);
-    const ids = room > 0 ? await sweepCandidates(room) : [];
+    const taken = room > 0 ? sweepQueue.splice(0, room) : [];
+    const ids = await stillStale(taken);
     const res = ids.length > 0 ? await ingestPcktPricesForProducts(ids, { onProgress: onIngestProgress }) : null;
     if (res) {
-      next.stats.sweepProducts += res.updated + res.fullFetched;
+      next.stats.sweepProducts += res.updated + res.unchanged + res.fullFetched;
       next.stats.stockZeroed += res.stockZeroed;
       next.stats.errors += res.errors.length;
     }
-    const done = next.sweep.done + ids.length;
-    // Finished when no candidate is left, the cap is reached, or nothing could be refreshed
-    // (every candidate failed) — otherwise the same ids would be re-selected forever.
-    const finished = ids.length < room || done >= SWEEP_MAX_PRODUCTS || (res != null && res.updated + res.fullFetched === 0);
-    sweepLog = { candidates: ids.length, done, updated: res?.updated ?? 0, fullFetched: res?.fullFetched ?? 0, absent: res?.absent.length ?? 0, errors: res?.errors.length ?? 0, finished };
+    const done = next.sweep.done + taken.length;
+    // Finished when the pass list is empty, the cap is reached, or nothing could be
+    // refreshed (every candidate failed) — otherwise the same ids would be retried forever.
+    const allFailed = res != null && res.updated + res.unchanged + res.fullFetched === 0;
+    const finished = sweepQueue.length === 0 || done >= SWEEP_MAX_PRODUCTS || allFailed;
+    if (finished) sweepQueue = [];
+    sweepLog = { candidates: ids.length, alreadyFresh: taken.length - ids.length, left: sweepQueue.length, done, updated: res?.updated ?? 0, unchanged: res?.unchanged ?? 0, fullFetched: res?.fullFetched ?? 0, absent: res?.absent.length ?? 0, errors: res?.errors.length ?? 0, finished };
     if (finished) {
       next.sweep = null;
       next.lastSweepDate = today;
@@ -260,6 +316,8 @@ async function tick(cp: Checkpoint): Promise<Checkpoint> {
     pages: prices.pages,
     truncated: prices.truncated,
     updated: priceRes?.updated ?? 0,
+    unchanged: priceRes?.unchanged ?? 0,
+    backlog: next.priceBacklog.length,
     fullFetched: priceRes?.fullFetched ?? 0,
     absent: priceRes?.absent.length ?? 0,
     stockZeroed: priceRes?.stockZeroed ?? 0,

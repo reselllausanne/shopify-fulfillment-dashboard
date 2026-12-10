@@ -15,6 +15,11 @@ export type KickdbUpsertBody = {
   notFound?: boolean;
   /** Skinny SSE price tick: merge into existing rawJson, keep gallery. */
   priceOnly?: boolean;
+  /**
+   * Price tick only: the stored rawJson the caller has just read for this product. Saves
+   * the SELECT below (one pooler round trip per product, ~200 ms).
+   */
+  existingRaw?: unknown;
   skipShopifyPriceSync?: boolean;
 };
 
@@ -75,7 +80,9 @@ export async function upsertKickdbProductPayload(body: KickdbUpsertBody): Promis
   const priceOnly = body?.priceOnly === true;
 
   let existingRaw: unknown = null;
-  if (priceOnly) {
+  if (priceOnly && body.existingRaw !== undefined && body.existingRaw !== null) {
+    existingRaw = body.existingRaw;
+  } else if (priceOnly) {
     const existing = await prisma.$queryRaw<Array<{ rawJson: unknown }>>`
       SELECT "rawJson"
       FROM "public"."KickDBProduct"
@@ -177,6 +184,15 @@ export async function upsertKickdbProductPayload(body: KickdbUpsertBody): Promis
           "lastFetchedAt" = EXCLUDED."lastFetchedAt",
           "notFound"      = false,
           "updatedAt"     = EXCLUDED."updatedAt"
+        -- Sizes and barcodes of a product almost never move: without this guard every price
+        -- tick rewrote every size row only to bump two timestamps nobody reads (9.8M row
+        -- rewrites in a month on a 2.8M-row table).
+        WHERE "KickDBVariant"."productId" IS DISTINCT FROM EXCLUDED."productId"
+           OR "KickDBVariant"."notFound" IS DISTINCT FROM false
+           OR (EXCLUDED."sizeUs" IS NOT NULL AND "KickDBVariant"."sizeUs" IS DISTINCT FROM EXCLUDED."sizeUs")
+           OR (EXCLUDED."sizeEu" IS NOT NULL AND "KickDBVariant"."sizeEu" IS DISTINCT FROM EXCLUDED."sizeEu")
+           OR (EXCLUDED."gtin" IS NOT NULL AND "KickDBVariant"."gtin" IS DISTINCT FROM EXCLUDED."gtin")
+           OR (EXCLUDED."ean" IS NOT NULL AND "KickDBVariant"."ean" IS DISTINCT FROM EXCLUDED."ean")
       `
     );
   }

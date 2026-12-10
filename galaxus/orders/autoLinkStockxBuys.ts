@@ -2,6 +2,7 @@ import { prisma } from "@/app/lib/prisma";
 import {
   buildStockxOrderClaimIndex,
   findStockxOrderClaim,
+  findShopifyOrderMatchClaim,
   registerStockxOrderClaim,
 } from "@/app/lib/stockxCrossChannelClaims";
 import { applyStockxDetailsToDecathlonMatchFields } from "@/decathlon/stx/manualStockxEnrich";
@@ -274,6 +275,22 @@ export async function autoLinkUnclaimedStockxBuysForGalaxusOrder(
         auto.stockxAmount != null && Number.isFinite(Number(auto.stockxAmount))
           ? Number(auto.stockxAmount)
           : null;
+
+      // Belt-and-suspenders vs the claim index: a StockX buy already linked to a Shopify
+      // line (e.g. linked after the index was built) must never also back a Galaxus line.
+      // Checked BEFORE linkOldestPendingStxUnit so a refusal leaves no unit link behind.
+      const shopifyClaim = await findShopifyOrderMatchClaim({
+        stockxOrderNumber,
+        stockxOrderId: buyOrderId,
+      });
+      if (shopifyClaim) {
+        console.warn("[GALAXUS][STX][AUTO_LINK] skipped buy already linked to Shopify", {
+          stockxOrderId: buyOrderId,
+          stockxOrderNumber,
+          shopifyOrderName: shopifyClaim.shopifyOrderName,
+        });
+        continue;
+      }
 
       const linkResult = await linkOldestPendingStxUnit({
         galaxusOrderId: order.galaxusOrderId,

@@ -7,6 +7,7 @@
  */
 import { prisma } from "@/app/lib/prisma";
 import { withTransientDbRetry } from "@/galaxus/exports/transientDbRetry";
+import { feedGateKeysCacheMs, memoizeAsyncWithTtl } from "@/galaxus/exports/ttlMemo";
 
 const POKEMON_RE = /pok[eé]mon/;
 
@@ -40,6 +41,19 @@ export function shouldOmitWelPokemonFromGalaxusFeed(input: {
 }
 
 export async function loadWelCardOmitProviderKeys(): Promise<Set<string>> {
+  // Callers add to / iterate the set: hand out a copy, keep the memoized one intact.
+  return new Set(await welCardOmitKeysMemo.get());
+}
+
+/** Test helper. */
+export function __resetWelCardOmitKeysCache() {
+  welCardOmitKeysMemo.reset();
+}
+
+/** Reused for a few minutes inside the worker (GALAXUS_FEED_GATE_KEYS_CACHE_MS, default 10 min, 0 = off). */
+const welCardOmitKeysMemo = memoizeAsyncWithTtl(queryWelCardOmitProviderKeys, feedGateKeysCacheMs);
+
+async function queryWelCardOmitProviderKeys(): Promise<Set<string>> {
   // Served by partial index SupplierVariant_wel_providerKey_idx (same ILIKE predicate; ~9k rows).
   // - Under nightly load the default statement_timeout killed master/specs rebuilds (Nov 4).
   // - Prisma interactive transaction has a 5s default timeout which also killed it (Nov 5).

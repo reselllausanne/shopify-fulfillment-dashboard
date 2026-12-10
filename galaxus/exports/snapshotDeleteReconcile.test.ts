@@ -48,7 +48,7 @@ describe("reconcileDeletedKeysByBucket", () => {
     ]);
 
     const res = await reconcileDeletedKeysByBucket("GalaxusFeedStockSnapshot", rows);
-    expect(res).toEqual({ removed: 1, bucketsPulled: 1, keysPulled: 2 });
+    expect(res).toEqual({ removed: 1, bucketsPulled: 1, keysPulled: 2, missingKeys: [], dbRowCount: 4 });
     expect(rows.has(key("AAAAAAAAAA", 1))).toBe(false);
     expect(rows.size).toBe(4);
     expect(rows.has(key("BBBBBBBBBB", 0))).toBe(true); // untouched bucket never pulled
@@ -60,8 +60,45 @@ describe("reconcileDeletedKeysByBucket", () => {
     const rows = new Map<string, unknown>([[key("AAAAAAAAAA", 0), {}]]);
     queryRawUnsafe.mockResolvedValueOnce([{ b: "AAAAAAAAAA", c: 1 }]);
     const res = await reconcileDeletedKeysByBucket("GalaxusFeedOfferSnapshot", rows);
-    expect(res).toEqual({ removed: 0, bucketsPulled: 0, keysPulled: 0 });
+    expect(res).toEqual({ removed: 0, bucketsPulled: 0, keysPulled: 0, missingKeys: [], dbRowCount: 1 });
     expect(queryRawUnsafe).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports keys the DB has but the cache lacks, and the row count it saw", async () => {
+    const rows = new Map<string, unknown>();
+    for (let i = 0; i < 2; i++) rows.set(key("AAAAAAAAAA", i), {}); // cache: A0, A1
+    rows.set(key("BBBBBBBBBB", 0), {});
+
+    // DB: A1 deleted, A2 + A3 inserted (never seen by the cache); B unchanged.
+    queryRawUnsafe.mockResolvedValueOnce([
+      { b: "AAAAAAAAAA", c: 3 },
+      { b: "BBBBBBBBBB", c: 1 },
+    ]);
+    queryRawUnsafe.mockResolvedValueOnce([
+      { providerKey: key("AAAAAAAAAA", 0) },
+      { providerKey: key("AAAAAAAAAA", 2) },
+      { providerKey: key("AAAAAAAAAA", 3) },
+    ]);
+
+    const res = await reconcileDeletedKeysByBucket("GalaxusFeedStockSnapshot", rows);
+    expect(res).toEqual({
+      removed: 1,
+      bucketsPulled: 1,
+      keysPulled: 3,
+      missingKeys: [key("AAAAAAAAAA", 2), key("AAAAAAAAAA", 3)],
+      dbRowCount: 4,
+    });
+    // The caller adds the 2 missing rows: 2 cached + 2 = dbRowCount.
+    expect(rows.size + res!.missingKeys.length).toBe(res!.dbRowCount);
+  });
+
+  it("dbRowCount follows the key pull when the table moved after the bucket counts", async () => {
+    const rows = new Map<string, unknown>([[key("AAAAAAAAAA", 0), {}], [key("AAAAAAAAAA", 1), {}]]);
+    queryRawUnsafe.mockResolvedValueOnce([{ b: "AAAAAAAAAA", c: 1 }]); // counts: one row left
+    queryRawUnsafe.mockResolvedValueOnce([]); // key pull a moment later: bucket now empty
+    const res = await reconcileDeletedKeysByBucket("GalaxusFeedStockSnapshot", rows);
+    expect(res).toMatchObject({ removed: 2, missingKeys: [], dbRowCount: 0 });
+    expect(rows.size).toBe(0);
   });
 
   it("too many differing buckets → null (caller does the full key pull), nothing deleted", async () => {

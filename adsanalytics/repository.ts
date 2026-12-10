@@ -25,26 +25,42 @@ export async function upsertCampaignDaily(rows: CampaignDailyRow[]): Promise<num
   for (const batch of chunk(rows, CAMPAIGN_CHUNK)) {
     const values = batch.map(
       (row) => Prisma.sql`(
-        ${randomUUID()},
+        ${randomUUID()}::text,
         ${row.date}::date,
         ${row.campaignId.toString()}::bigint,
-        ${row.campaignName},
-        ${row.campaignStatus},
-        ${row.channelType},
+        ${row.campaignName}::text,
+        ${row.campaignStatus}::text,
+        ${row.channelType}::text,
         ${row.impressions.toString()}::bigint,
         ${row.clicks.toString()}::bigint,
         ${row.costMicros.toString()}::bigint,
-        ${row.conversions.toString()}::numeric,
-        ${row.conversionValue.toString()}::numeric
+        ${row.conversions.toString()}::numeric(18, 6),
+        ${row.conversionValue.toString()}::numeric(18, 6)
       )`
     );
 
+    // Rows already stored with identical values are dropped before the insert (see
+    // upsertProductDaily for why this is a join and not a DO UPDATE … WHERE).
     await prisma.$executeRaw(Prisma.sql`
       INSERT INTO "public"."ads_campaign_daily" (
         "id", "date", "campaign_id", "campaign_name", "campaign_status", "channel_type",
         "impressions", "clicks", "cost_micros", "conversions", "conversion_value"
       )
-      VALUES ${Prisma.join(values)}
+      SELECT v.*
+      FROM (VALUES ${Prisma.join(values)}) AS v (
+        "id", "date", "campaign_id", "campaign_name", "campaign_status", "channel_type",
+        "impressions", "clicks", "cost_micros", "conversions", "conversion_value"
+      )
+      LEFT JOIN "public"."ads_campaign_daily" t
+        ON t."date" = v."date" AND t."campaign_id" = v."campaign_id"
+      WHERE t."id" IS NULL
+         OR (
+           t."campaign_name", t."campaign_status", t."channel_type",
+           t."impressions", t."clicks", t."cost_micros", t."conversions", t."conversion_value"
+         ) IS DISTINCT FROM (
+           v."campaign_name", v."campaign_status", v."channel_type",
+           v."impressions", v."clicks", v."cost_micros", v."conversions", v."conversion_value"
+         )
       ON CONFLICT ("date", "campaign_id") DO UPDATE SET
         "campaign_name" = EXCLUDED."campaign_name",
         "campaign_status" = EXCLUDED."campaign_status",
@@ -69,34 +85,41 @@ export async function upsertProductDaily(rows: AggregatedProductRow[]): Promise<
   for (const batch of chunk(rows, PRODUCT_CHUNK)) {
     const values = batch.map(
       (row) => Prisma.sql`(
-        ${randomUUID()},
+        ${randomUUID()}::text,
         ${row.date}::date,
         ${row.campaignId.toString()}::bigint,
         ${row.merchantId.toString()}::bigint,
-        ${row.feedLabel},
-        ${row.languageCode},
-        ${row.offerId},
-        ${row.campaignName},
-        ${row.title},
-        ${row.brand},
-        ${row.productType},
-        ${row.customAttr0},
-        ${row.customAttr1},
-        ${row.customAttr2},
-        ${row.customAttr3},
-        ${row.customAttr4},
+        ${row.feedLabel}::text,
+        ${row.languageCode}::text,
+        ${row.offerId}::text,
+        ${row.campaignName}::text,
+        ${row.title}::text,
+        ${row.brand}::text,
+        ${row.productType}::text,
+        ${row.customAttr0}::text,
+        ${row.customAttr1}::text,
+        ${row.customAttr2}::text,
+        ${row.customAttr3}::text,
+        ${row.customAttr4}::text,
         ${row.impressions.toString()}::bigint,
         ${row.clicks.toString()}::bigint,
         ${row.costMicros.toString()}::bigint,
-        ${row.conversions.toString()}::numeric,
-        ${row.conversionValue.toString()}::numeric,
+        ${row.conversions.toString()}::numeric(18, 6),
+        ${row.conversionValue.toString()}::numeric(18, 6),
         ${row.shopifyProductId ? row.shopifyProductId.toString() : null}::bigint,
         ${row.shopifyVariantId ? row.shopifyVariantId.toString() : null}::bigint,
-        ${row.attributeConflict},
-        ${row.sourceRows}
+        ${row.attributeConflict}::boolean,
+        ${row.sourceRows}::int
       )`
     );
 
+    // Every sync re-pulls the whole conversion-lag window and used to rewrite every row of
+    // it (316M row versions on a 5M-row table in a month), although Google only revises a
+    // small share. Rows already stored with identical values are dropped BEFORE the insert:
+    // an `ON CONFLICT … DO UPDATE … WHERE` would skip the write but still lock each
+    // conflicting row, which dirties its page anyway. Values are cast to the column types
+    // (numeric(18, 6)) so the comparison sees exactly what would be stored. `updated_at`
+    // therefore only moves when a metric or attribute changed (nothing reads it).
     await prisma.$executeRaw(Prisma.sql`
       INSERT INTO "public"."ads_product_daily" (
         "id", "date", "campaign_id", "merchant_id", "feed_label", "language_code", "offer_id",
@@ -105,7 +128,33 @@ export async function upsertProductDaily(rows: AggregatedProductRow[]): Promise<
         "impressions", "clicks", "cost_micros", "conversions", "conversion_value",
         "shopify_product_id", "shopify_variant_id", "attribute_conflict", "source_rows"
       )
-      VALUES ${Prisma.join(values)}
+      SELECT v.*
+      FROM (VALUES ${Prisma.join(values)}) AS v (
+        "id", "date", "campaign_id", "merchant_id", "feed_label", "language_code", "offer_id",
+        "campaign_name", "title", "brand", "product_type",
+        "custom_attr0", "custom_attr1", "custom_attr2", "custom_attr3", "custom_attr4",
+        "impressions", "clicks", "cost_micros", "conversions", "conversion_value",
+        "shopify_product_id", "shopify_variant_id", "attribute_conflict", "source_rows"
+      )
+      LEFT JOIN "public"."ads_product_daily" t
+        ON t."date" = v."date"
+       AND t."campaign_id" = v."campaign_id"
+       AND t."merchant_id" = v."merchant_id"
+       AND t."feed_label" = v."feed_label"
+       AND t."language_code" = v."language_code"
+       AND t."offer_id" = v."offer_id"
+      WHERE t."id" IS NULL
+         OR (
+           t."campaign_name", t."title", t."brand", t."product_type",
+           t."custom_attr0", t."custom_attr1", t."custom_attr2", t."custom_attr3", t."custom_attr4",
+           t."impressions", t."clicks", t."cost_micros", t."conversions", t."conversion_value",
+           t."shopify_product_id", t."shopify_variant_id", t."attribute_conflict", t."source_rows"
+         ) IS DISTINCT FROM (
+           v."campaign_name", v."title", v."brand", v."product_type",
+           v."custom_attr0", v."custom_attr1", v."custom_attr2", v."custom_attr3", v."custom_attr4",
+           v."impressions", v."clicks", v."cost_micros", v."conversions", v."conversion_value",
+           v."shopify_product_id", v."shopify_variant_id", v."attribute_conflict", v."source_rows"
+         )
       ON CONFLICT ("date", "campaign_id", "merchant_id", "feed_label", "language_code", "offer_id")
       DO UPDATE SET
         "campaign_name" = EXCLUDED."campaign_name",

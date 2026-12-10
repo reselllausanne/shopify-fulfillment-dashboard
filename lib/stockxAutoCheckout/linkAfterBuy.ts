@@ -1,6 +1,7 @@
 import { randomUUID } from "crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
+import { buildStockxOrderClaimIndex, findStockxOrderClaim } from "@/app/lib/stockxCrossChannelClaims";
 import { toShopifyCreatedAtStorage } from "@/app/utils/shopifySellDate";
 import { sendPurchaseConfirmedEmailForMatch } from "@/app/lib/notifications/stockxEmail";
 import type { StockxDesiredLane } from "@/lib/stockxAutoCheckout/types";
@@ -92,6 +93,24 @@ export async function linkStockxBuyToShopify(input: LinkAfterBuyInput): Promise<
       enrichOk: false,
       enrichReason: null,
       error: `StockX ${stockxOrderNumber} already linked to ${existingOther.shopifyOrderName}`,
+    };
+  }
+
+  // One StockX order = one sale. A buy already claimed by Galaxus / Decathlon must not
+  // also back a Shopify line (Shopify's own OrderMatch rows are handled just above).
+  const crossClaim = findStockxOrderClaim(
+    await buildStockxOrderClaimIndex({ stockxOrderNumbers: [stockxOrderNumber] }),
+    null,
+    stockxOrderNumber
+  );
+  if (crossClaim && crossClaim.channel !== "shopify") {
+    return {
+      ok: false,
+      orderMatchId: null,
+      metafieldsOk: false,
+      enrichOk: false,
+      enrichReason: null,
+      error: `StockX ${stockxOrderNumber} already linked on ${crossClaim.channel}`,
     };
   }
 

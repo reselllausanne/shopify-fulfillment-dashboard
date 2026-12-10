@@ -9,6 +9,7 @@ import {
   SCRAPER_SUPPLIER_KEYS,
   type SupplierStockPolicyStatus,
 } from "@/inventory/supplierStock";
+import { resolveManualLockStock } from "@/inventory/manualLockStock";
 
 type SupplierVariantLike = {
   supplierVariantId?: string | null;
@@ -25,10 +26,10 @@ function toInt(value: unknown): number | null {
 }
 
 export function resolveBaseStock(variant: SupplierVariantLike): number {
-  const manualLock = Boolean(variant?.manualLock);
-  const manualStock = toInt(variant?.manualStock);
+  // Locked StockX rows never publish their (frozen) ask count at the manual price.
+  const locked = resolveManualLockStock(variant ?? {});
+  if (locked !== null) return locked;
   const stock = toInt(variant?.stock) ?? 0;
-  if (manualLock && manualStock !== null) return Math.max(0, manualStock);
   return Math.max(0, stock);
 }
 

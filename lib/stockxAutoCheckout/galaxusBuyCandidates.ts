@@ -7,6 +7,10 @@ import {
 import { chooseGalaxusDesiredLane } from "@/lib/stockxAutoCheckout/galaxusLanePolicy";
 import { isNeverBuyStockx, NEVER_BUY_STOCKX_REASON } from "@/lib/stockxAutoCheckout/neverBuyStockx";
 import type { StockxDesiredLane } from "@/lib/stockxAutoCheckout/types";
+import { loadOwnedStockIndex, ownedStockBlocks } from "@/lib/stockxBuyer/ownedStock";
+
+/** Reason when the pair is already in our own stock (warehouse mirror, local lot, Aubonne). */
+export const LOCAL_STOCK_REASON = "local_stock";
 
 const STX_PREFIX = "stx_";
 
@@ -187,6 +191,12 @@ export async function resolveGalaxusStxBuyCandidate(input: {
   }
   if (galaxusLineWarehouseStockHint(line)) {
     return { ok: false, reason: "warehouse_stock_hint" };
+  }
+  // Never buy on StockX what we already hold. The night buyer checked this before calling;
+  // the batch-buy CLI did not (17 GTIN / 19 units were exposed on 2026-12-10). An explicit
+  // forced slug is an operator decision and bypasses the check.
+  if (!input.slug && line.gtin && ownedStockBlocks(await loadOwnedStockIndex(), { gtin: line.gtin })) {
+    return { ok: false, reason: LOCAL_STOCK_REASON };
   }
 
   const sellChf = galaxusLineNetRevenueChf(line);

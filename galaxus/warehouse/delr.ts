@@ -1,4 +1,5 @@
 import "server-only";
+import { directDelrWaitsForStockxLink } from "./delrDirectGate";
 
 import { getUnitScanGuardError } from "@/galaxus/warehouse/unitScans";
 
@@ -297,9 +298,14 @@ export async function uploadDelrForShipment(
     (stxMatches ?? []).some((row: any) => String(row?.stockxOrderNumber ?? "").trim().length > 0);
   const isDirect = String(shipment.order?.deliveryType ?? "").toLowerCase() === "direct_delivery";
   const allowDelrByMatch = Boolean(shipment.order?.ordrSentAt) && hasStockxMatch;
-  // Direct Swiss Post: StockX link only required when the order actually has STX lines.
+  // The StockX link is only the SOURCE of a parcel number: in direct delivery StockX ships to the customer and the
+  // DELR carries its AWB, which we learn from the linked StockX order. When the shipment already has its own parcel
+  // number (the warehouse re-shipped the pair by Swiss Post, a manual shipment), the parcel is ours and Galaxus
+  // needs that number now: waiting for a StockX link held the DELR back for pairs that had left days ago
+  // (orders 211034545, 212077487, 2026-12).
+  // Direct Swiss Post: StockX link only required when the order actually has STX lines AND nobody shipped yet.
   // NER / physical / local stock has no GalaxusStockxMatch — old gate blocked DELR forever.
-  if (isDirect && !options.force && !allowDelrByMatch) {
+  if (directDelrWaitsForStockxLink({ isDirect, force: Boolean(options.force), allowDelrByMatch, trackingNumber: shipment.trackingNumber })) {
     const orderRef = String(shipment.order?.galaxusOrderId ?? shipment.orderId ?? "").trim();
     const stxLink = orderRef
       ? await getStxLinkStatusForOrder(orderRef).catch(() => null)

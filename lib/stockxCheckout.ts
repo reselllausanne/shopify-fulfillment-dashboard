@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { prisma } from "@/app/lib/prisma";
+import { sizeUsFromKickdb } from "@/lib/stockxAutoCheckout/kickdbSizeUs";
 import {
   nextStockxPlaywrightProxy,
   stockxBrowserProxyMode,
@@ -1589,11 +1590,13 @@ export async function previewStockxCheckout(options: {
   if (!slug) throw new Error(`No StockX slug for SKU ${shopify.sku}`);
 
   const sizeNum = shopify.sizeEU.replace(/^EU\s*/i, "").trim();
-  const sizeUS = convertEuToUs(shopify.sizeEU, {
-    title: shopify.title,
-    brand: inferBrandFromTitle(shopify.title),
-    assumeUsIfSmall: true,
-  });
+  const sizeUS =
+    convertEuToUs(shopify.sizeEU, {
+      title: shopify.title,
+      brand: inferBrandFromTitle(shopify.title),
+      slug,
+      assumeUsIfSmall: true,
+    }) ?? (await sizeUsFromKickdb(slug, shopify.sizeEU).catch(() => null));
   const productUrl = buildStockxBuyUrl(slug, sizeUS);
 
   const previewId = `preview_${Date.now().toString(36)}`;
@@ -2038,11 +2041,13 @@ export async function runStockxAutoCheckoutForOrder(options: {
     return { kind: "needs_human", reason: "slug", needsHuman: nh };
   }
 
-  const sizeUS = convertEuToUs(shopify.sizeEU, {
-    title: shopify.title,
-    brand: inferBrandFromTitle(shopify.title),
-    assumeUsIfSmall: true,
-  });
+  const sizeUS =
+    convertEuToUs(shopify.sizeEU, {
+      title: shopify.title,
+      brand: inferBrandFromTitle(shopify.title),
+      slug,
+      assumeUsIfSmall: true,
+    }) ?? (await sizeUsFromKickdb(slug, shopify.sizeEU).catch(() => null));
   const productUrl = buildStockxBuyUrl(slug, sizeUS);
 
   let ctx: BrowserContext | null = null;
@@ -2125,10 +2130,29 @@ export async function runStockxAutoCheckoutForOrder(options: {
         .catch(() => undefined);
       await page.waitForTimeout(3500);
       await dismissNoise(page);
+      // The /buy page may show the size picker (tabs US W / US M / EU…, tiles "EU 38 · 279 CHF")
+      // when the ?size token is not accepted. Click the exact EU tile: no translation needed.
+      let tileClicked = false;
+      {
+        const euLabel = shopify.sizeEU.replace(/^EU\s*/i, "").trim().replace(/,/g, ".");
+        const pickerBody = await page.locator("body").innerText().catch(() => "");
+        if (euLabel && /S[ée]lectionnez|Select\s+(?:a\s+)?size/i.test(pickerBody)) {
+          const tile = page.getByText(new RegExp(`^\\s*EU\\s*${euLabel.replace(/\./g, "\\.")}\\s*$`)).first();
+          if (await tile.isVisible({ timeout: 2500 }).catch(() => false)) {
+            await tile.click({ timeout: 5000 }).catch(() => undefined);
+            tileClicked = true;
+            console.warn(`[STOCKX-SIZE] clicked EU ${euLabel} tile on /buy picker ${shopify.orderName}`);
+            await page.waitForTimeout(3000);
+            await dismissNoise(page);
+          }
+        }
+      }
       const body = await page.locator("body").innerText().catch(() => "");
       if (/\/buy\//i.test(page.url()) && !/(?:Taille|Size)\s*[:：]?\s*(?:Tout|All)\b/i.test(body)) {
-        sized = { ok: true, used: "US" };
-        viaDeepLink = true;
+        sized = { ok: true, used: tileClicked ? "EU" : "US" };
+        // After an EU tile click the page is the PDP (Acheter maintenant / Fixez votre prix),
+        // not the checkout: let the normal Buy Now click run.
+        viaDeepLink = !tileClicked;
         console.warn(`[STOCKX-SIZE] deep-link fallback ${shopify.orderName} us=${sizeUS}`);
       }
     }

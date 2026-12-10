@@ -16,6 +16,11 @@ import {
 import { requestFeedPush } from "@/galaxus/ops/feedPipelineCore";
 import { resolveAppOriginForPartnerJobs } from "@/app/lib/partnerJobOrigin";
 import { enqueueJob } from "@/galaxus/jobs/queue";
+import { startFeedSnapshotRebuildAsync } from "@/galaxus/exports/feedSnapshot";
+import {
+  decidePartnerImportSnapshotRebuild,
+  partnerImportWriteBatches,
+} from "@/galaxus/partners/partnerImportSnapshot";
 
 const REQUIRED_HEADERS = ["providerKey", "sku", "size", "rawStock", "price"];
 
@@ -608,6 +613,35 @@ export async function runPartnerCsvImport(
       unchangedTouched: unchangedIds.length,
       mappingTargets: mappingTargetIds.size,
     });
+    // Stock/price are in the DB now; the Galaxus feed reads the snapshot, so ask for its rebuild
+    // here rather than after the (long) mapping phase or the next night. 409 = already running.
+    const rebuildOrigin = resolveAppOriginForPartnerJobs(ctx.origin ?? null);
+    const rebuildDecision = decidePartnerImportSnapshotRebuild({
+      changed: changedRows.length,
+      dryRun: Boolean(ctx.dryRun),
+      origin: rebuildOrigin,
+    });
+    if (rebuildDecision.rebuild && rebuildOrigin) {
+      try {
+        const res = await startFeedSnapshotRebuildAsync(rebuildOrigin);
+        console.info("[PARTNER-IMPORT] feed snapshot rebuild requested", {
+          changed: changedRows.length,
+          accepted: res.ok,
+          status: res.status ?? null,
+          error: res.error ?? null,
+        });
+      } catch (error: any) {
+        console.warn("[PARTNER-IMPORT] feed snapshot rebuild request failed", {
+          message: error?.message ?? String(error),
+        });
+      }
+    } else {
+      console.info("[PARTNER-IMPORT] feed snapshot rebuild skipped", {
+        reason: rebuildDecision.reason,
+        changed: changedRows.length,
+      });
+    }
+    const writeBatches = partnerImportWriteBatches();
 
     // Belt-and-suspenders: only map IDs that actually exist after the SV write (avoids
     // VariantMapping_supplierVariantId_fkey killing the whole NER import).
@@ -635,14 +669,13 @@ export async function runPartnerCsvImport(
       }
     }
 
-    // Smaller batches: one bad remap id used to kill the whole 200-row INSERT.
-    // bulkUpsertVariantMappings now JOIN-filters missing SVs, so 23503 should not fire;
-    // keep batches modest for NER (~1.3M mapping targets).
-    for (const batch of chunkArray(safeMappingUpserts, 100)) {
+    // bulkUpsertVariantMappings JOIN-filters missing SVs (23503 cannot fire), so batches are
+    // sized for round trips: 100 rows meant ~25 000 statements for a NER file (≈ 2 h at the pooler).
+    for (const batch of chunkArray(safeMappingUpserts, writeBatches.mapping)) {
       if (batch.length === 0) continue;
       await bulkUpsertVariantMappings(batch, now, { doNotDowngradeFromMatched: false });
     }
-    for (const batch of chunkArray(supplierUpdates, 200)) {
+    for (const batch of chunkArray(supplierUpdates, writeBatches.supplierUpdate)) {
       if (batch.length === 0) continue;
       await bulkUpdateSupplierVariants(batch, now, { updateGtinWhenProvided: true });
     }

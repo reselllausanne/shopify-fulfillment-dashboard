@@ -33,6 +33,11 @@ vi.mock("@/galaxus/ops/internalExportGet", () => ({
 
 vi.mock("@/app/lib/prisma", () => ({
   prisma: {
+    // Live patches write each table with one batched statement (upsertPatchedSnapshotRows).
+    $executeRawUnsafe: async (sql: string, keys: string[]) => {
+      (sql.includes('"GalaxusFeedStockSnapshot"') ? stockUpserts : offerUpserts).push(...keys);
+      return keys.length;
+    },
     galaxusFeedSnapshotMeta: {
       findUnique: async () => ({ stockRowCount: 10, offerRowCount: 10 }),
     },
