@@ -668,9 +668,11 @@ export async function listSaleCandidates(
   const unique = rows.filter((r) => (seen.has(r.unitId) ? false : (seen.add(r.unitId), true)));
   // The catalogue price matters to our own pairs that have no validated price: ONE read for the whole batch.
   const unpriced = unique.filter((r) => r.ownerKind === "OWN" && !(Number(r.validatedPrice) > 0));
+  // Strict only when a depositor's pair competes: our own pairs of one barcode share one catalogue price, so among
+  // them the choice never depends on it, and a failed read must not stop the packing station.
   const catalog = await readCatalogPrices(
     [...new Set(unpriced.map((r) => (asked.get(r.aliasGtin) ?? r.aliasGtin) as string))],
-    opts.strictCatalog === true
+    opts.strictCatalog === true && unique.some((r) => r.ownerKind === "PARTNER")
   );
   const out: SaleCandidate[] = [];
   for (const r of unique) {

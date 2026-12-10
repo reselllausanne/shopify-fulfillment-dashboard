@@ -95,6 +95,17 @@ describe("listSaleCandidates with the catalogue price source", () => {
     await expect(listSaleCandidates(conn([mine, theirs]), [A], { strictCatalog: true })).rejects.toMatchObject({ code: "UNIT_STATE_CONFLICT" });
   });
 
+  it("a source that fails with only our own pairs: the reservation still goes through, earliest received first", async () => {
+    setCatalogPriceSource(async () => {
+      throw new Error("catalogue down");
+    });
+    const first = dbRow();
+    const second = dbRow();
+    const list = await listSaleCandidates(conn([second, first]), [A], { strictCatalog: true });
+    expect(list.map((c) => c.unitId)).toEqual([first.unitId, second.unitId]);
+    expect(list[0]).toMatchObject({ priceChf: null, sellable: true });
+  });
+
   it("the order is the same whatever the order the database answers in", async () => {
     setCatalogPriceSource(async () => new Map([[A, 150]]));
     const rows = [dbRow(), depositor(160), depositor(140), dbRow({ validatedPrice: 155 })];
