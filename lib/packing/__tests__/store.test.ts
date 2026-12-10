@@ -2,6 +2,8 @@ import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { makeFakePackingDb } from "./fakeDb";
 import { PACKING_SESSION_STORAGE_KEY, type PackingSessionEntry } from "../types";
+import { orderLane, ORDER_STORAGE_KEY, type OrderEntry } from "@/app/warehouse/emballage/pack";
+import { boxLane } from "../lanes";
 import { createPackingStore } from "../store";
 
 const fake = vi.hoisted(() => ({ current: null as unknown }));
@@ -22,7 +24,7 @@ const server = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.endsWith("/close")) return CLOSE(req);
   if (method === "DELETE") return DELETE(req);
   if (method === "POST") return POST(req);
-  return GET();
+  return GET(req);
 }) as typeof fetch;
 
 const storageOf = () => {
@@ -33,7 +35,7 @@ const storageOf = () => {
 const station = (id: string, label: string) => {
   const storage = storageOf();
   const warn = vi.fn();
-  const store = createPackingStore({ fetch: server, storage, station: () => ({ id, label }), warn });
+  const store = createPackingStore({ fetch: server, storage, station: () => ({ id, label }), warn }, boxLane);
   return { store, storage, warn };
 };
 
@@ -151,7 +153,7 @@ describe("without the shared tables, or without the server: the browser's copy, 
     expect(a.store.getSnapshot().mine.map((e) => e.lineId)).toEqual(["line-2"]);
     expect(a.warn).toHaveBeenCalledTimes(1);
     // Two tabs of one browser still share it through the storage.
-    const otherTab = createPackingStore({ fetch: server, storage: a.storage, station: () => ({ id: "st-a", label: "Poste A" }), warn: vi.fn() });
+    const otherTab = createPackingStore({ fetch: server, storage: a.storage, station: () => ({ id: "st-a", label: "Poste A" }), warn: vi.fn() }, boxLane);
     expect((await otherTab.refresh()).mine.map((e) => e.lineId)).toEqual(["line-2"]);
   });
 
@@ -223,9 +225,107 @@ describe("a server that does not answer", () => {
     const hang = ((_input: RequestInfo | URL, init?: RequestInit) =>
       new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))))) as typeof fetch;
     const warn = vi.fn();
-    const store = createPackingStore({ fetch: hang, storage: storageOf(), station: () => ({ id: "st-a", label: "Poste A" }), warn, timeoutMs: 20 });
+    const store = createPackingStore({ fetch: hang, storage: storageOf(), station: () => ({ id: "st-a", label: "Poste A" }), warn, timeoutMs: 20 }, boxLane);
     expect(await store.add(entry())).toMatchObject({ ok: true, shared: false });
     expect(store.getSnapshot()).toMatchObject({ shared: false, mine: [{ lineId: "line-1" }] });
     expect(warn).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ───────────────────────── customer-order parcels: the same session, the ORDER lane ─────────────────────────
+
+const parcelStation = (id: string, label: string) => {
+  const storage = storageOf();
+  const warn = vi.fn();
+  const store = createPackingStore({ fetch: server, storage, station: () => ({ id, label }), warn }, orderLane);
+  return { store, storage, warn };
+};
+
+/** One pair of a customer order's parcel, as the Emballage desk stores it. */
+const pair = (line: string, extra: Partial<OrderEntry> = {}, order = "order-9"): OrderEntry =>
+  ({
+    key: `SHOPIFY:${line}:0`,
+    parcel: `SHOPIFY:${order}`,
+    parcelLabel: "#1009",
+    at: "2026-12-10T09:00:00.000Z",
+    row: { channel: "SHOPIFY", channelLabel: "Shopify", orderRef: "#1009", orderKey: order, lineRef: line, key: `SHOPIFY:${line}:0`, unitNo: 1 },
+    unitId: null,
+    box: null,
+    ...extra,
+  }) as unknown as OrderEntry;
+
+describe("two packing stations and the parcels of customer orders", () => {
+  it("an order's parcel is shown to the other station and takes no pair there, not even another unit of the order", async () => {
+    const a = parcelStation("st-a", "Poste A");
+    const b = parcelStation("st-b", "Poste B");
+    expect((await a.store.add(pair("L1"))).ok).toBe(true);
+    const seen = await b.store.refresh();
+    expect(seen.mine).toEqual([]);
+    expect(seen.others.map((e) => [e.key, e.station, e.stationLabel])).toEqual([["SHOPIFY:L1:0", "st-a", "Poste A"]]);
+    // The other unit of the same order, scanned at B: refused before it leaves the browser (the session says so)…
+    expect(await b.store.add(pair("L2"))).toMatchObject({ ok: false, reason: "DUPLICATE", message: "Cette commande est déjà en cours d'emballage au poste « Poste A »." });
+    // …and by the server when B had not read A's parcel yet.
+    const late = parcelStation("st-b", "Poste B");
+    expect(await late.store.add(pair("L2"))).toMatchObject({ ok: false, reason: "CONFLICT", conflict: { kind: "ORDER", stationLabel: "Poste A" } });
+    // A's own station keeps adding to its parcel.
+    expect((await a.store.add(pair("L2"))).ok).toBe(true);
+    expect(db.entries.filter((e) => e.closedAt === null)).toHaveLength(2);
+  });
+
+  it("two stations scanning the same unit at the same moment: exactly one wins", async () => {
+    const a = parcelStation("st-a", "Poste A");
+    const b = parcelStation("st-b", "Poste B");
+    const [x, y] = await Promise.all([a.store.add(pair("L1")), b.store.add(pair("L1"))]);
+    expect([x.ok, y.ok].filter(Boolean)).toHaveLength(1);
+    expect(db.entries.filter((e) => e.closedAt === null)).toHaveLength(1);
+  });
+
+  it("closing the parcel frees the order: the other station can open it, with the pair that left gone from every list", async () => {
+    const a = parcelStation("st-a", "Poste A");
+    const b = parcelStation("st-b", "Poste B");
+    await a.store.add(pair("L1"));
+    const sent = a.store.getSnapshot().mine;
+    await a.store.close(sent);
+    expect(a.store.getSnapshot().mine).toEqual([]);
+    expect((await b.store.refresh()).others).toEqual([]);
+    expect(db.cartons[0]).toMatchObject({ kind: "ORDER", closedAt: expect.anything() });
+    expect((await b.store.add(pair("L1"))).ok).toBe(true);
+  });
+
+  it("a station takes a pair out of another station's parcel (a desk left open) and the order is free again", async () => {
+    const a = parcelStation("st-a", "Poste A");
+    const b = parcelStation("st-b", "Poste B");
+    await a.store.add(pair("L1"));
+    const [theirs] = (await b.store.refresh()).others;
+    expect(await b.store.remove([theirs])).toEqual({ ok: true });
+    expect(db.entries[0].closeReason).toBe("REMOVED");
+    expect((await b.store.add(pair("L1"))).ok).toBe(true);
+  });
+
+  it("the parcels and the cartons are two lanes of the same server: a shelf pair is in one of them only", async () => {
+    const box = station("st-a", "Poste A");
+    const parcels = parcelStation("st-b", "Poste B");
+    await box.store.add(entry({ lineId: "l1", warehouseUnitId: "u-1", labelCode: "u-1-CH01" }));
+    expect(await parcels.store.add(pair("L5", { unitId: "u-1" }))).toMatchObject({ ok: false, reason: "CONFLICT", conflict: { kind: "UNIT", cartonLabel: "Wohlen" } });
+    // Each lane lists its own kind only.
+    expect((await parcels.store.refresh()).others).toEqual([]);
+    expect((await box.store.refresh()).mine.map((e) => e.lineId)).toEqual(["l1"]);
+  });
+
+  it("without the tables the parcels stay in this browser under the desk's old key, and are sent once they exist", async () => {
+    db.state.missing = true;
+    const a = parcelStation("st-a", "Poste A");
+    expect(await a.store.add(pair("L1"))).toMatchObject({ ok: true, shared: false });
+    expect(a.warn).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(a.storage.getItem(ORDER_STORAGE_KEY) ?? "[]").map((e: OrderEntry) => e.key)).toEqual(["SHOPIFY:L1:0"]);
+    db.state.missing = false;
+    expect(await a.store.refresh()).toMatchObject({ shared: true, mine: [{ key: "SHOPIFY:L1:0", serverId: expect.any(String) }] });
+    expect(db.cartons[0]).toMatchObject({ kind: "ORDER", boxKey: "SHOPIFY:order-9" });
+  });
+
+  it("parcels kept by the desk before the shared session are adopted by the server at the first read", async () => {
+    const a = parcelStation("st-a", "Poste A");
+    a.storage.setItem(ORDER_STORAGE_KEY, JSON.stringify([pair("L1"), pair("L2")]));
+    expect((await a.store.refresh()).mine.map((e) => [e.key, Boolean(e.serverId)])).toEqual([["SHOPIFY:L1:0", true], ["SHOPIFY:L2:0", true]]);
   });
 });

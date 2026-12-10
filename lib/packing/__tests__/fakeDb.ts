@@ -3,13 +3,13 @@ import type { Prisma } from "@prisma/client";
 /**
  * A stand-in for the database behind lib/packing/cartons.ts: it answers each tagged statement
  * (the leading comment, packing:<op>) from memory and enforces the SAME uniqueness the migration puts in the
- * partial indexes (one open pair per unit of a line, per shelf pair and per label; one open carton per station and
- * site). It tests what the code does with the database's answers, not the SQL text itself.
+ * partial indexes (one open pair per unit of a line, per shelf pair and per label; one open BOX per station and
+ * site; one open ORDER parcel per order, on any station). It tests what the code does with the database's answers, not the SQL text itself.
  *
  * The order of the values is the order of the `${}` of each statement in cartons.ts (SQL fragments excluded).
  */
 
-type Carton = { id: string; channel: string; boxKey: string; label: string; orderKey: string | null; createdByStation: string; createdByLabel: string; updatedByStation: string | null; closedAt: number | null };
+type Carton = { id: string; channel: string; boxKey: string; kind: string; label: string; orderKey: string | null; createdByStation: string; createdByLabel: string; updatedByStation: string | null; closedAt: number | null };
 type Entry = {
   id: string;
   cartonId: string;
@@ -35,7 +35,7 @@ export function makeFakePackingDb() {
 
   const row = (e: Entry) => {
     const c = cartons.find((x) => x.id === e.cartonId)!;
-    return { ...e, boxKey: c.boxKey, cartonLabel: c.label, station: c.createdByStation, stationLabel: c.createdByLabel };
+    return { ...e, kind: c.kind, boxKey: c.boxKey, cartonLabel: c.label, station: c.createdByStation, stationLabel: c.createdByLabel };
   };
   const open = (e: Entry) => e.closedAt === null;
 
@@ -55,16 +55,24 @@ export function makeFakePackingDb() {
     log.push(op);
     switch (op) {
       case "list":
-        return entries.filter(open).sort((a, b) => a.addedAt.getTime() - b.addedAt.getTime()).map(row);
+        return entries
+          .filter((e) => open(e) && (v[0] === null || cartons.find((c) => c.id === e.cartonId)?.kind === v[0])).sort((a, b) => a.addedAt.getTime() - b.addedAt.getTime()).map(row);
       case "carton-find": {
-        const [channel, boxKey, station] = v;
-        const c = cartons.find((x) => x.closedAt === null && x.channel === channel && x.boxKey === boxKey && x.createdByStation === station);
+        // An ORDER parcel is found whatever station opened it; a BOX only for the asking station.
+        const [channel, boxKey, kind, station] = v;
+        const c = cartons.find((x) => x.closedAt === null && x.channel === channel && x.boxKey === boxKey && x.kind === kind && (kind === "ORDER" || x.createdByStation === station));
+        return c ? [{ id: c.id, label: c.label, createdByStation: c.createdByStation, createdByLabel: c.createdByLabel }] : [];
+      }
+      case "carton-find-own": {
+        const [channel, boxKey, kind, station] = v;
+        const c = cartons.find((x) => x.closedAt === null && x.channel === channel && x.boxKey === boxKey && x.kind === kind && x.createdByStation === station);
         return c ? [{ id: c.id }] : [];
       }
       case "carton-open": {
-        const [id, channel, boxKey, label, orderKey, station, stationLabel, updatedBy] = v as string[];
-        if (cartons.some((x) => x.closedAt === null && x.channel === channel && x.boxKey === boxKey && x.createdByStation === station)) return [];
-        cartons.push({ id, channel, boxKey, label, orderKey: orderKey ?? null, createdByStation: station, createdByLabel: stationLabel, updatedByStation: updatedBy, closedAt: null });
+        const [id, channel, boxKey, kind, label, orderKey, station, stationLabel, updatedBy] = v as string[];
+        const clash = cartons.some((x) => x.closedAt === null && x.channel === channel && x.boxKey === boxKey && x.kind === kind && (kind === "ORDER" || x.createdByStation === station));
+        if (clash) return []; // ON CONFLICT DO NOTHING
+        cartons.push({ id, channel, boxKey, kind, label, orderKey: orderKey ?? null, createdByStation: station, createdByLabel: stationLabel, updatedByStation: updatedBy, closedAt: null });
         return [{ id }];
       }
       case "entry-add": {
@@ -111,6 +119,8 @@ export function makeFakePackingDb() {
         }
         return hit.map((e) => ({ id: e.id }));
       }
+      case "carton-lock":
+        return cartons.filter((c) => c.closedAt === null && (v[0] as string[]).includes(c.id)).map((c) => ({ id: c.id }));
       case "carton-close": {
         const [station, ids] = v as [string, string[]];
         const hit = cartons.filter((c) => c.closedAt === null && ids.includes(c.id) && !entries.some((e) => e.cartonId === c.id && open(e)));
@@ -127,5 +137,5 @@ export function makeFakePackingDb() {
     }
   }
 
-  return { db: { $queryRaw } as never, state, cartons, entries, log };
+  return { db: { $queryRaw, $transaction: <T>(run: (tx: unknown) => Promise<T>) => run({ $queryRaw }) } as never, state, cartons, entries, log };
 }

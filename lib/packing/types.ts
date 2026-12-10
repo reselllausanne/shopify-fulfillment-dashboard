@@ -8,6 +8,31 @@
 /** The channel of the Galaxus warehouse cartons (one carton per delivery site, pairs of many orders). */
 export const GALAXUS_BOX_CHANNEL = "GALAXUS_WAREHOUSE";
 
+/**
+ * Two kinds of open carton, in one table:
+ *   BOX    a Galaxus warehouse carton (Wohlen, Bülach…): pairs of many orders; one per station and site
+ *   ORDER  the parcel of one customer order (Shopify, Galaxus direct, Decathlon): one per order, on ONE station
+ */
+export type CartonKind = "BOX" | "ORDER";
+
+/** What the server keeps of one pair in an open carton; the screens build it from their own entries. */
+export type CartonItem = {
+  kind: CartonKind;
+  /** The channel of the order line (GALAXUS_WAREHOUSE, SHOPIFY, GALAXUS_DIRECT, DECATHLON). */
+  channel: string;
+  /** The carton: the Galaxus site (BOX) or the order (ORDER, `channel:orderKey`). */
+  boxKey: string;
+  boxLabel: string;
+  orderKey: string | null;
+  lineRef: string;
+  unitIndex: number;
+  /** The shelf pair and the label barcode scanned for it, when its label was scanned. */
+  unitId: string | null;
+  labelCode: string | null;
+  /** The entry exactly as the screen stores it (returned as is by the list). */
+  payload: unknown;
+};
+
 /** Where the browser keeps its copy of this station's open cartons: an offline cache, never the truth. */
 export const PACKING_SESSION_STORAGE_KEY = "scan.packingSession.entries.v1";
 
@@ -62,13 +87,18 @@ export type SharedCartonEntry = {
   unitIndex: number;
   unitId: string | null;
   labelCode: string | null;
-  entry: PackingSessionEntry;
+  kind: CartonKind;
+  /** The entry as the screen that added it stored it. */
+  payload: unknown;
 };
 
 /** Why the server refused a pair: someone's open carton already holds it. */
 export type PackingConflict = {
-  /** UNIT: the same shelf pair. LABEL: the same label barcode. LINE_UNIT: the same unit of the same order line. */
-  kind: "UNIT" | "LABEL" | "LINE_UNIT";
+  /**
+   * UNIT: the same shelf pair. LABEL: the same label barcode. LINE_UNIT: the same unit of the same order line.
+   * ORDER: the order is already being packed at another station (its parcel is open there).
+   */
+  kind: "UNIT" | "LABEL" | "LINE_UNIT" | "ORDER";
   cartonId: string;
   cartonLabel: string;
   station: string;
@@ -85,30 +115,28 @@ export const entryRefKey = (e: { lineId: string; unitIndex: number }): string =>
 
 const norm = (v: unknown): string => String(v ?? "").trim();
 
-/**
- * The columns the server keeps next to the entry, read from the entry itself. The one place that decides which
- * fields are unique among open cartons.
- */
-export function entryColumns(entry: PackingSessionEntry): {
-  channel: string;
-  orderKey: string;
-  lineRef: string;
-  unitIndex: number;
-  unitId: string | null;
-  labelCode: string | null;
-} {
+/** A pair of a Galaxus warehouse carton as the server keeps it (the scan screen's entry is the payload). */
+export function boxItemOf(entry: PackingSessionEntry): CartonItem {
+  const boxKey = norm(entry.boxKey) || "legacy";
   return {
+    kind: "BOX",
     channel: GALAXUS_BOX_CHANNEL,
-    orderKey: norm(entry.galaxusOrderDbId),
+    boxKey,
+    boxLabel: norm(entry.boxLabel) || boxKey,
+    orderKey: norm(entry.galaxusOrderDbId) || null,
     lineRef: norm(entry.lineId),
     unitIndex: Math.max(0, Math.floor(Number(entry.unitIndex) || 0)),
     unitId: norm(entry.warehouseUnitId) || null,
     labelCode: norm(entry.labelCode) || null,
+    payload: entry,
   };
 }
 
 /** The words of a refusal, for the packing desk (French) and the scan screen (English). */
 export function conflictMessage(c: Pick<PackingConflict, "cartonLabel" | "stationLabel" | "sameCarton" | "kind">, lang: "fr" | "en" = "fr"): string {
+  if (c.kind === "ORDER") {
+    return lang === "fr" ? `Cette commande est déjà en cours d'emballage au poste « ${c.stationLabel} ».` : `This order is already being packed at station "${c.stationLabel}".`;
+  }
   const where = lang === "fr" ? `le carton « ${c.cartonLabel} » du poste « ${c.stationLabel} »` : `box "${c.cartonLabel}" of station "${c.stationLabel}"`;
   if (lang === "en") return c.sameCarton ? "This pair is already in this box." : `This pair is already in ${where}.`;
   if (c.sameCarton) return "Cette paire est déjà dans ce carton.";

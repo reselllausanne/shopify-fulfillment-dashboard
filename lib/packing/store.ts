@@ -1,20 +1,14 @@
-import { findDuplicate, fromServer, reconcile } from "./session";
-import {
-  PACKING_SESSION_STORAGE_KEY,
-  conflictMessage,
-  type PackingConflict,
-  type PackingSessionEntry,
-  type PackingStation,
-  type PackingUnitRef,
-  type SharedCartonEntry,
-} from "./types";
+import { findHolder, stripTransient, unitKeyOf, type CartonTransient, type Lane } from "./lanes";
+import { fromServer, reconcile } from "./session";
+import { conflictMessage, type PackingConflict, type PackingStation, type PackingUnitRef, type SharedCartonEntry } from "./types";
 
 /**
- * This browser's side of the shared packing session (used by /scan and the warehouse Emballage desk).
+ * This browser's side of the shared packing session (used by /scan and the warehouse Emballage desk), for one
+ * lane: the Galaxus warehouse cartons (BOX) or the parcels of customer orders (ORDER); see lib/packing/lanes.ts.
  *
  * The server holds the open cartons of every station and is the truth. This store reads its list every few
- * seconds, writes every change to it first, and keeps a copy of this station's pairs in the browser (the old
- * `scan.packingSession.entries.v1` key, same shape) so that:
+ * seconds, writes every change to it first, and keeps a copy of this station's pairs in the browser (under the
+ * lane's own key: for the BOX lane the old `scan.packingSession.entries.v1`, same shape) so that:
  *   - the screens work when the server cannot be reached, or before the migration is applied (console warning,
  *     behaviour as it was: pairs live in this browser only);
  *   - what was added meanwhile is sent when the server answers again, unless another station took the pair.
@@ -22,7 +16,6 @@ import {
  */
 
 export const CARTONS_API = "/api/scan-awb/packing-session/cartons";
-const PENDING_KEY = "scan.packingSession.pending.v1";
 export const POLL_MS = 4000;
 
 type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -36,22 +29,22 @@ export type PackingStoreDeps = {
   timeoutMs?: number;
 };
 
-export type PackingSnapshot = {
+export type PackingSnapshot<E extends CartonTransient> = {
   /** This station's open pairs: what the screens call the packing session. */
-  mine: PackingSessionEntry[];
+  mine: E[];
   /** The pairs of every other station's open cartons (read-only here). */
-  others: PackingSessionEntry[];
+  others: E[];
   /** mine + others: what the carton route must be told, and what no pair may repeat. */
-  all: PackingSessionEntry[];
+  all: E[];
   /** True while the server holds the cartons; false: this browser's copy only (tables absent, or unreachable). */
   shared: boolean;
   /** Something the operator must know (a pair added offline that another station held): shown once, then dismissed. */
   notice: string | null;
 };
 
-export type AddOutcome =
-  | { ok: true; entry: PackingSessionEntry; shared: boolean }
-  | { ok: false; reason: "DUPLICATE"; message: string; heldBy: PackingSessionEntry }
+export type AddOutcome<E extends CartonTransient> =
+  | { ok: true; entry: E; shared: boolean }
+  | { ok: false; reason: "DUPLICATE"; message: string; heldBy: E }
   | { ok: false; reason: "CONFLICT"; conflict: PackingConflict; message: string };
 
 type PendingOp = { kind: "remove" | "close"; refs: PackingUnitRef[] };
@@ -62,18 +55,24 @@ type PendingOp = { kind: "remove" | "close"; refs: PackingUnitRef[] };
  */
 type Answer<T> = { kind: "ok"; data: T } | { kind: "conflict"; conflict: PackingConflict } | { kind: "unavailable" } | { kind: "rejected"; message: string } | { kind: "error"; message: string };
 
-/** A pair is named by its server row when it has one (a stale name never hits a newer pair of the same unit), else by its order line and position. */
-const refOf = (e: PackingSessionEntry): PackingUnitRef => (e.serverId ? { id: e.serverId } : { lineRef: e.lineId, unitIndex: e.unitIndex });
-const sameUnit = (a: PackingSessionEntry, b: PackingSessionEntry) => a.lineId === b.lineId && a.unitIndex === b.unitIndex;
+export const EMPTY_SNAPSHOT: PackingSnapshot<never> = { mine: [], others: [], all: [], shared: true, notice: null };
 
-export const EMPTY_SNAPSHOT: PackingSnapshot = { mine: [], others: [], all: [], shared: true, notice: null };
+export function createPackingStore<E extends CartonTransient>(deps: PackingStoreDeps, lane: Lane<E>) {
+  /** A pair is named by its server row when it has one (a stale name never hits a newer pair of the same unit), else by its order line and position. */
+  const refOf = (e: E): PackingUnitRef => {
+    if (e.serverId) return { id: e.serverId };
+    const item = lane.toItem(e);
+    return { channel: item.channel, lineRef: item.lineRef, unitIndex: item.unitIndex };
+  };
+  const unitOf = (e: E): string => unitKeyOf(lane.toItem(e));
+  const sameUnit = (a: E, b: E) => unitOf(a) === unitOf(b);
+  const listPath = `${CARTONS_API}?kind=${lane.kind}`;
 
-export function createPackingStore(deps: PackingStoreDeps) {
-  let mine: PackingSessionEntry[] = [];
-  let others: PackingSessionEntry[] = [];
+  let mine: E[] = [];
+  let others: E[] = [];
   let shared: boolean | null = null;
   let notice: string | null = null;
-  let snapshot: PackingSnapshot = EMPTY_SNAPSHOT;
+  let snapshot: PackingSnapshot<E> = EMPTY_SNAPSHOT as PackingSnapshot<E>;
   const listeners = new Set<() => void>();
   let timer: ReturnType<typeof setInterval> | null = null;
   let chain: Promise<unknown> = Promise.resolve();
@@ -95,32 +94,32 @@ export function createPackingStore(deps: PackingStoreDeps) {
 
   // ── the browser's copy ──
   /** The stored pairs; anything unreadable is an empty copy; null when there is no storage to read. */
-  const readLocal = (): PackingSessionEntry[] | null => {
+  const readLocal = (): E[] | null => {
     if (!deps.storage) return null;
     let raw: string | null;
     try {
-      raw = deps.storage.getItem(PACKING_SESSION_STORAGE_KEY);
+      raw = deps.storage.getItem(lane.storageKey);
     } catch {
       return null;
     }
     try {
       const parsed: unknown = JSON.parse(raw ?? "[]");
       if (!Array.isArray(parsed)) return [];
-      return (parsed as PackingSessionEntry[]).filter((e) => e && typeof e === "object" && Boolean(e.lineId) && Boolean(e.galaxusOrderDbId)).map((e) => ({ ...e, unitIndex: Number(e.unitIndex) || 0 }));
+      return parsed.map((e) => lane.parse(e)).filter((e): e is E => e !== null);
     } catch {
       return [];
     }
   };
   const writeLocal = () => {
     try {
-      deps.storage?.setItem(PACKING_SESSION_STORAGE_KEY, JSON.stringify(mine));
+      deps.storage?.setItem(lane.storageKey, JSON.stringify(mine));
     } catch {
       // the pairs are still on the screen
     }
   };
   const readPending = (): PendingOp[] => {
     try {
-      const parsed: unknown = JSON.parse(deps.storage?.getItem(PENDING_KEY) ?? "[]");
+      const parsed: unknown = JSON.parse(deps.storage?.getItem(lane.pendingKey) ?? "[]");
       return Array.isArray(parsed) ? (parsed as PendingOp[]) : [];
     } catch {
       return [];
@@ -128,8 +127,8 @@ export function createPackingStore(deps: PackingStoreDeps) {
   };
   const writePending = (ops: PendingOp[]) => {
     try {
-      if (ops.length) deps.storage?.setItem(PENDING_KEY, JSON.stringify(ops));
-      else deps.storage?.removeItem(PENDING_KEY);
+      if (ops.length) deps.storage?.setItem(lane.pendingKey, JSON.stringify(ops));
+      else deps.storage?.removeItem(lane.pendingKey);
     } catch {
       // ignore
     }
@@ -203,7 +202,7 @@ export function createPackingStore(deps: PackingStoreDeps) {
   /** One round: send what the server must know, read what it holds. */
   async function sync(): Promise<void> {
     reload();
-    const list = await call<{ entries: SharedCartonEntry[] }>(CARTONS_API, { method: "GET" });
+    const list = await call<{ entries: SharedCartonEntry[] }>(listPath, { method: "GET" });
     if (list.kind === "unavailable") {
       goLocal("tables");
       others = [];
@@ -222,7 +221,7 @@ export function createPackingStore(deps: PackingStoreDeps) {
         publish();
         return;
       }
-      const again = await call<{ entries: SharedCartonEntry[] }>(CARTONS_API, { method: "GET" });
+      const again = await call<{ entries: SharedCartonEntry[] }>(listPath, { method: "GET" });
       if (again.kind !== "ok") {
         goLocal(again.kind === "unavailable" ? "tables" : "network");
         publish();
@@ -234,18 +233,18 @@ export function createPackingStore(deps: PackingStoreDeps) {
     reload();
     const station = deps.station();
     const judged = mine;
-    const merged = reconcile({ local: judged, server, station: station.id });
+    const merged = reconcile({ lane, local: judged, server, station: station.id });
     const kept = merged.mine.filter((e) => e.serverId);
     // What only this browser knows is sent now; a pair that another station took meanwhile is not kept.
-    const lost = merged.dropped.map((d) => conflictMessage({ cartonLabel: d.heldBy.cartonLabel, stationLabel: d.heldBy.stationLabel, sameCarton: false, kind: "LINE_UNIT" }, "fr"));
-    const pushed: PackingSessionEntry[] = [];
+    const lost = merged.dropped.map((d) => conflictMessage({ cartonLabel: d.heldBy.cartonLabel, stationLabel: d.heldBy.stationLabel, sameCarton: false, kind: d.kind }, "fr"));
+    const pushed: E[] = [];
     let stopped = false;
     for (const entry of merged.toPush) {
       if (stopped) {
         pushed.push(entry);
         continue;
       }
-      const sent = await post<{ entry: SharedCartonEntry }>(CARTONS_API, "POST", { boxKey: entry.boxKey ?? "legacy", boxLabel: entry.boxLabel ?? "", entry });
+      const sent = await post<{ entry: SharedCartonEntry }>(CARTONS_API, "POST", { item: lane.toItem(stripTransient(entry)) });
       if (sent.kind === "ok") pushed.push({ ...entry, serverId: sent.data.entry.id });
       else if (sent.kind === "conflict") lost.push(sent.conflict.message);
       else if (sent.kind === "rejected") warn(`[packing] Paire refusée par le serveur, non gardée : ${sent.message}`);
@@ -266,7 +265,7 @@ export function createPackingStore(deps: PackingStoreDeps) {
   }
 
   const store = {
-    getSnapshot: (): PackingSnapshot => snapshot,
+    getSnapshot: (): PackingSnapshot<E> => snapshot,
 
     subscribe(listener: () => void): () => void {
       listeners.add(listener);
@@ -293,7 +292,7 @@ export function createPackingStore(deps: PackingStoreDeps) {
     },
 
     /** Read the server now (and send what it must know); resolves with what the screens show. */
-    refresh(): Promise<PackingSnapshot> {
+    refresh(): Promise<PackingSnapshot<E>> {
       return serialize(async () => {
         await sync();
         return snapshot;
@@ -311,17 +310,18 @@ export function createPackingStore(deps: PackingStoreDeps) {
      * station's or another's) is refused with the carton and the station named. Without the server the pair is kept
      * in this browser (and sent later).
      */
-    add(entry: PackingSessionEntry): Promise<AddOutcome> {
-      return serialize(async (): Promise<AddOutcome> => {
+    add(entry: E): Promise<AddOutcome<E>> {
+      return serialize(async (): Promise<AddOutcome<E>> => {
         reload();
-        const heldBy = findDuplicate([...mine, ...others], entry);
-        if (heldBy) {
-          const message = heldBy.station ? conflictMessage({ cartonLabel: heldBy.boxLabel ?? "", stationLabel: heldBy.stationLabel ?? "", sameCarton: false, kind: "LINE_UNIT" }, "fr") : "Cette paire est déjà dans un carton.";
-          return { ok: false, reason: "DUPLICATE", message, heldBy };
+        const found = findHolder(lane, [...mine, ...others], entry);
+        if (found) {
+          const { holder, kind } = found;
+          const message = holder.station ? conflictMessage({ cartonLabel: lane.toItem(holder).boxLabel, stationLabel: holder.stationLabel ?? holder.station, sameCarton: false, kind }, "fr") : "Cette paire est déjà dans un carton.";
+          return { ok: false, reason: "DUPLICATE", message, heldBy: holder };
         }
-        const { serverId: _id, station: _s, stationLabel: _l, ...clean } = entry;
+        const clean = stripTransient(entry);
         if (shared !== false) {
-          const sent = await post<{ entry: SharedCartonEntry }>(CARTONS_API, "POST", { boxKey: clean.boxKey ?? "legacy", boxLabel: clean.boxLabel ?? "", entry: clean });
+          const sent = await post<{ entry: SharedCartonEntry }>(CARTONS_API, "POST", { item: lane.toItem(clean) });
           if (sent.kind === "ok") {
             goShared();
             const stored = { ...clean, serverId: sent.data.entry.id };
@@ -345,12 +345,12 @@ export function createPackingStore(deps: PackingStoreDeps) {
     },
 
     /** Pairs taken out by hand: free for every station again. Pairs of another station's carton may be taken out too (a station that was closed without sending). */
-    remove(entries: readonly PackingSessionEntry[]): Promise<{ ok: boolean; message?: string }> {
+    remove(entries: readonly E[]): Promise<{ ok: boolean; message?: string }> {
       return serialize(async () => {
         reload();
-        const ownKeys = new Set(entries.filter((e) => !e.station).map((e) => `${e.lineId}:${e.unitIndex}`));
+        const ownKeys = new Set(entries.filter((e) => !e.station).map(unitOf));
         const foreign = entries.filter((e) => e.station);
-        mine = mine.filter((e) => !ownKeys.has(`${e.lineId}:${e.unitIndex}`));
+        mine = mine.filter((e) => !ownKeys.has(unitOf(e)));
         others = others.filter((o) => !foreign.some((f) => sameUnit(f, o)));
         writeLocal();
         publish();
@@ -376,16 +376,17 @@ export function createPackingStore(deps: PackingStoreDeps) {
     },
 
     /** "The carton is sent" (call it once the shipment is made): its pairs leave every open carton, whatever the screen. */
-    close(entries: readonly PackingSessionEntry[], boxKey?: string): Promise<void> {
+    close(entries: readonly E[], boxKey?: string): Promise<void> {
       return serialize(async () => {
         reload();
-        const keys = new Set(entries.map((e) => `${e.lineId}:${e.unitIndex}`));
-        mine = mine.filter((e) => !keys.has(`${e.lineId}:${e.unitIndex}`));
+        const keys = new Set(entries.map(unitOf));
+        mine = mine.filter((e) => !keys.has(unitOf(e)));
         writeLocal();
         publish();
         const refs = entries.map(refOf);
         if (!refs.length && !boxKey) return;
-        const body = { ...(boxKey ? { boxKey } : {}), ...(refs.length ? { refs } : {}) };
+        const channel = entries[0] ? lane.toItem(entries[0]).channel : null;
+        const body = { kind: lane.kind, ...(boxKey ? { boxKey, ...(channel ? { channel } : {}) } : {}), ...(refs.length ? { refs } : {}) };
         if (shared === false) {
           writePending([...readPending(), { kind: "close", refs }]);
           return;
@@ -403,6 +404,6 @@ export function createPackingStore(deps: PackingStoreDeps) {
   return store;
 }
 
-export type PackingStore = ReturnType<typeof createPackingStore>;
+export type PackingStore<E extends CartonTransient> = ReturnType<typeof createPackingStore<E>>;
 
 export { fromServer };

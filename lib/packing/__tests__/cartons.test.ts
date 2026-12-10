@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { addEntry, closeCarton, isMissingTableError, listOpenEntries, releaseEntries } from "../cartons";
-import { entryColumns, type PackingSessionEntry } from "../types";
+import { boxItemOf, type CartonItem, type PackingSessionEntry } from "../types";
 import { makeFakePackingDb } from "./fakeDb";
 
 const A = { id: "station-a", label: "Poste A" };
@@ -27,8 +27,23 @@ const entry = (extra: Partial<PackingSessionEntry> = {}): PackingSessionEntry =>
   ...extra,
 });
 
-const add = (f: ReturnType<typeof makeFakePackingDb>, station = A, e: PackingSessionEntry = entry()) =>
-  addEntry(f.db, { station, boxKey: e.boxKey ?? "wohlen", boxLabel: e.boxLabel ?? "Wohlen", entry: e });
+const add = (f: ReturnType<typeof makeFakePackingDb>, station = A, e: PackingSessionEntry = entry()) => addEntry(f.db, { station, item: boxItemOf(e) });
+
+/** One pair of a customer order's parcel (Shopify, Galaxus direct, Decathlon). */
+const parcelItem = (extra: Partial<CartonItem> = {}): CartonItem => ({
+  kind: "ORDER",
+  channel: "SHOPIFY",
+  boxKey: "SHOPIFY:order-9",
+  boxLabel: "#1009",
+  orderKey: "order-9",
+  lineRef: "SHOPIFY:L1",
+  unitIndex: 0,
+  unitId: null,
+  labelCode: null,
+  payload: { key: "SHOPIFY:L1:0", parcel: "SHOPIFY:order-9" },
+  ...extra,
+});
+const addParcel = (f: ReturnType<typeof makeFakePackingDb>, station = A, extra: Partial<CartonItem> = {}) => addEntry(f.db, { station, item: parcelItem(extra) });
 
 describe("open cartons on the server — one pair, one open carton, across stations", () => {
   it("lists every open carton for every station, oldest pair first", async () => {
@@ -41,7 +56,7 @@ describe("open cartons on the server — one pair, one open carton, across stati
       ["l2", "station-b", "Poste B", "Bülach"],
     ]);
     // The entry comes back as the screens stored it.
-    expect(open.available && open.entries[0].entry).toMatchObject({ lineId: "l1", galaxusOrderId: "G-1", boxKey: "wohlen" });
+    expect(open.available && open.entries[0].payload).toMatchObject({ lineId: "l1", galaxusOrderId: "G-1", boxKey: "wohlen" });
   });
 
   it("two stations adding the same unit: the second is refused and told which carton and station hold it", async () => {
@@ -161,16 +176,98 @@ describe("recognising a missing table", () => {
   });
 });
 
+describe("customer-order parcels (kind ORDER) in the same tables", () => {
+  it("an order's parcel is open on ONE station: another station's pair of the same order is refused and names the station", async () => {
+    const f = makeFakePackingDb();
+    expect((await addParcel(f, A)).ok).toBe(true);
+    // Same order, ANOTHER unit of it, from another station: not the same unit, but the parcel is A's.
+    const second = await addParcel(f, B, { lineRef: "SHOPIFY:L2", payload: { key: "SHOPIFY:L2:0" } });
+    expect(second).toMatchObject({ ok: false, reason: "CONFLICT", conflict: { kind: "ORDER", cartonLabel: "#1009", station: "station-a", stationLabel: "Poste A", sameCarton: false } });
+    expect(second.ok === false && second.reason === "CONFLICT" && second.conflict.message).toBe("Cette commande est déjà en cours d'emballage au poste « Poste A ».");
+    // The refused pair opened nothing: no empty parcel is left holding the order.
+    expect(f.cartons.filter((c) => c.closedAt === null)).toHaveLength(1);
+    // The owner adds its other pairs to the same parcel.
+    expect((await addParcel(f, A, { lineRef: "SHOPIFY:L2", payload: { key: "SHOPIFY:L2:0" } })).ok).toBe(true);
+    expect(f.cartons.filter((c) => c.closedAt === null && c.kind === "ORDER")).toHaveLength(1);
+  });
+
+  it("a BOX and an ORDER parcel are different cartons, and different orders open different parcels", async () => {
+    const f = makeFakePackingDb();
+    await add(f, A);
+    await addParcel(f, A);
+    await addParcel(f, B, { boxKey: "SHOPIFY:order-10", boxLabel: "#1010", orderKey: "order-10", lineRef: "SHOPIFY:L7" });
+    expect(f.cartons.map((c) => [c.kind, c.boxKey, c.createdByStation])).toEqual([
+      ["BOX", "wohlen", "station-a"],
+      ["ORDER", "SHOPIFY:order-9", "station-a"],
+      ["ORDER", "SHOPIFY:order-10", "station-b"],
+    ]);
+  });
+
+  it("the same unit, shelf pair or label is held by one open carton across kinds (a box pair can not also be in a parcel)", async () => {
+    const f = makeFakePackingDb();
+    await add(f, A, entry({ lineId: "l1", warehouseUnitId: "u-1", labelCode: "u-1-CH01" }));
+    expect(await addParcel(f, B, { lineRef: "SHOPIFY:L5", unitId: "u-1" })).toMatchObject({ ok: false, reason: "CONFLICT", conflict: { kind: "UNIT", cartonLabel: "Wohlen", stationLabel: "Poste A" } });
+    await addParcel(f, B, { boxKey: "SHOPIFY:order-12", boxLabel: "#1012", orderKey: "order-12", lineRef: "SHOPIFY:L6", unitId: "u-6" });
+    expect(await add(f, A, entry({ lineId: "l9", warehouseUnitId: "u-6" }))).toMatchObject({ ok: false, conflict: { kind: "UNIT", cartonLabel: "#1012", stationLabel: "Poste B" } });
+  });
+
+  it("the list can be asked for one kind", async () => {
+    const f = makeFakePackingDb();
+    await add(f, A);
+    await addParcel(f, B);
+    const boxes = await listOpenEntries(f.db, "BOX");
+    const parcels = await listOpenEntries(f.db, "ORDER");
+    const all = await listOpenEntries(f.db);
+    expect(boxes.available && boxes.entries.map((e) => e.kind)).toEqual(["BOX"]);
+    expect(parcels.available && parcels.entries.map((e) => [e.kind, e.station, e.channel])).toEqual([["ORDER", "station-b", "SHOPIFY"]]);
+    expect(all.available && all.entries).toHaveLength(2);
+  });
+
+  it("closing the parcel (its refs) frees the order for any station; taking out its last pair does too", async () => {
+    const f = makeFakePackingDb();
+    await addParcel(f, A);
+    const sent = await closeCarton(f.db, { station: A, kind: "ORDER", channel: "SHOPIFY", boxKey: "SHOPIFY:order-9", refs: [{ channel: "SHOPIFY", lineRef: "SHOPIFY:L1", unitIndex: 0 }] });
+    expect(sent).toEqual({ available: true, released: 1, closed: true });
+    expect(f.cartons[0].closedAt).not.toBeNull();
+    expect((await addParcel(f, B)).ok).toBe(true);
+    const out = await releaseEntries(f.db, { station: B, refs: [{ channel: "SHOPIFY", lineRef: "SHOPIFY:L1", unitIndex: 0 }], reason: "REMOVED" });
+    expect(out).toEqual({ available: true, released: 1 });
+    expect((await addParcel(f, A)).ok).toBe(true);
+  });
+
+  it("closing by order key closes this station's parcel only", async () => {
+    const f = makeFakePackingDb();
+    await addParcel(f, A);
+    expect(await closeCarton(f.db, { station: B, kind: "ORDER", channel: "SHOPIFY", boxKey: "SHOPIFY:order-9" })).toEqual({ available: true, released: 0, closed: false });
+    expect(await closeCarton(f.db, { station: A, kind: "ORDER", channel: "SHOPIFY", boxKey: "SHOPIFY:order-9" })).toEqual({ available: true, released: 1, closed: true });
+  });
+
+  it("a refused pair that opened a carton closes it again (an empty parcel would hold the order)", async () => {
+    const f = makeFakePackingDb();
+    await addParcel(f, A);
+    // Station A's second parcel pair is the same unit again: refused, the parcel stays A's with its one pair.
+    expect(await addParcel(f, A)).toMatchObject({ ok: false, conflict: { kind: "LINE_UNIT", sameCarton: true } });
+    expect(f.cartons.filter((c) => c.closedAt === null)).toHaveLength(1);
+    // A pair of another order refused because its shelf pair is taken leaves no empty parcel behind.
+    await addParcel(f, A, { lineRef: "SHOPIFY:L3", unitId: "u-3", payload: {} });
+    const refused = await addParcel(f, B, { boxKey: "SHOPIFY:order-20", boxLabel: "#1020", orderKey: "order-20", lineRef: "SHOPIFY:L20", unitId: "u-3" });
+    expect(refused).toMatchObject({ ok: false, conflict: { kind: "UNIT" } });
+    expect(f.cartons.filter((c) => c.closedAt === null && c.boxKey === "SHOPIFY:order-20")).toHaveLength(0);
+  });
+});
+
 describe("what the server keeps next to an entry", () => {
   it("reads the unique columns from the entry itself", () => {
-    expect(entryColumns(entry({ unitIndex: 2, warehouseUnitId: " u-1 ", labelCode: "u-1-CH01" }))).toEqual({
+    expect(boxItemOf(entry({ unitIndex: 2, warehouseUnitId: " u-1 ", labelCode: "u-1-CH01" }))).toMatchObject({
+      kind: "BOX",
       channel: "GALAXUS_WAREHOUSE",
+      boxKey: "wohlen",
       orderKey: "order-1",
       lineRef: "line-1",
       unitIndex: 2,
       unitId: "u-1",
       labelCode: "u-1-CH01",
     });
-    expect(entryColumns(entry({ warehouseUnitId: null, labelCode: undefined }))).toMatchObject({ unitId: null, labelCode: null });
+    expect(boxItemOf(entry({ warehouseUnitId: null, labelCode: undefined }))).toMatchObject({ unitId: null, labelCode: null });
   });
 });

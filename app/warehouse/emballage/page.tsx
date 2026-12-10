@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PresentOutcome } from "@/app/lib/labelPresent";
-import { usePackingSession } from "@/app/lib/usePackingSession";
+import { useLaneSession, usePackingSession } from "@/app/lib/usePackingSession";
 import type { ShippingBoard, ShippingRow, ShippingScan } from "@/lib/warehouse/shipping";
 import { errorMessage, newOpKey, whGesture, whGet, whPost } from "../_lib/api";
 import { markBook } from "../_lib/book";
@@ -20,11 +20,15 @@ import {
   boxUnitOf,
   chooseRow,
   isHere,
+  orderEntriesOf,
+  orderLane,
   orderParcelKey,
   parcelsOf,
+  routeLineTakesPair,
   sessionParcelKey,
   sessionUnitKey,
   shelfPairNeedsLabel,
+  type OrderEntry,
   type PackEntry,
   type Parcel,
   type ScanSessionEntry,
@@ -32,7 +36,6 @@ import {
 import { addToBox, closeBox, shipParcel } from "./ship";
 
 type TabId = "here" | "coming" | "other";
-const STORAGE_KEY = "warehouse.emballage.v1";
 const PAGE = 100;
 
 const PRINTED: Record<PresentOutcome["how"], string> = {
@@ -141,42 +144,21 @@ export default function PackingPage() {
   const [tab, setTab] = useState<TabId>("here");
   const [search, setSearch] = useState("");
   const [shown, setShown] = useState(PAGE);
-  const [entries, setEntriesState] = useState<PackEntry[]>([]);
-  const entriesRef = useRef<PackEntry[]>([]);
-  const loaded = useRef(false);
 
   const d = board.data?.available ? board.data : null;
   const rows = useMemo(() => d?.rows ?? [], [d]);
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
 
-  // The open customer parcels stay on this desk (this browser) until they are closed.
-  const setEntries = (next: PackEntry[]) => {
-    entriesRef.current = next;
-    setEntriesState(next);
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // the parcels are still on the screen
-    }
-  };
-  // The open cartons are the shared packing session (the server's, seen by every station, with a copy in this
-  // browser for when the server cannot be reached): this station's and the others', read before every scan.
+  // The open cartons and customer parcels are the shared packing session (the server's, seen by every station,
+  // with a copy in this browser for when the server cannot be reached): this station's and the others', read
+  // before every scan. BOX: the Galaxus warehouse cartons. ORDER: the parcel of one customer order.
   const packing = usePackingSession();
+  const orders = useLaneSession(orderLane);
   const session = packing.snapshot.all;
-  useEffect(() => {
-    if (loaded.current) return;
-    loaded.current = true;
-    try {
-      const saved = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "[]") as PackEntry[];
-      if (Array.isArray(saved) && saved.length) {
-        entriesRef.current = saved.filter((e) => e && e.key && e.parcel && e.row && !e.box);
-        setEntriesState(entriesRef.current);
-      }
-    } catch {
-      // nothing saved
-    }
-  }, []);
+  const entries = useMemo(() => orderEntriesOf(orders.snapshot.all), [orders.snapshot.all]);
+  const shared = packing.snapshot.shared && orders.snapshot.shared;
+  const notices = [packing.snapshot.notice, orders.snapshot.notice].filter((n): n is string => Boolean(n));
 
   // A reserved pair leaves the stock once its channel says the parcel left: asked while this screen is open.
   const linked = Boolean(d?.reservationsEnabled);
@@ -193,26 +175,27 @@ export default function PackingPage() {
     return () => window.clearInterval(timer);
   }, [linked]);
 
-  /** Customer parcels of this desk (kept in this browser until closed). */
-  const dropLocal = (keys: Set<string>) => {
-    if (entriesRef.current.some((e) => keys.has(e.key))) setEntries(entriesRef.current.filter((e) => !keys.has(e.key)));
-  };
-
-  /** A pair taken out of its parcel by hand. A pair of another station's carton asks first: it is left open there. */
+  /** A pair taken out of its parcel by hand. A pair of another station's carton or parcel asks first: it is left open there. */
   const removeEntry = (e: PackEntry) => {
+    const failed = (r: { ok: boolean; message?: string }) => (r.ok ? undefined : flow.notify("warn", "Paire non retirée.", r.message));
     if (!e.box) {
-      dropLocal(new Set([e.key]));
+      const mine = orders.store.getSnapshot().all.find((o) => o.key === e.key && Boolean(o.station) === Boolean(e.station));
+      if (!mine) return;
+      if (mine.station && !window.confirm(`Cette paire est dans le colis de la commande ${mine.parcelLabel} du poste « ${mine.stationLabel ?? mine.station} ». La retirer de ce colis ?`)) return;
+      void orders.store.remove([mine]).then(failed);
       return;
     }
     const target = packing.store.getSnapshot().all.find((s) => sessionUnitKey(s) === e.key && Boolean(s.station) === Boolean(e.station));
     if (!target) return;
     if (target.station && !window.confirm(`Cette paire est dans le carton « ${target.boxLabel ?? "Autre adresse"} » du poste « ${target.stationLabel ?? target.station} ». La retirer de ce carton ?`)) return;
-    void packing.store.remove([target]).then((r) => (r.ok ? undefined : flow.notify("warn", "Paire non retirée.", r.message)));
+    void packing.store.remove([target]).then(failed);
   };
 
   /** One customer order: the channel makes the label and its shipping record, the book notes it. */
   const closeOrder = async (parcel: Parcel) => {
     const keys = new Set(parcel.entries.map((e) => e.key));
+    // This station's pairs of the parcel, as the session holds them right now.
+    const inside = orders.store.getSnapshot().mine.filter((e) => keys.has(e.key));
     const result = await shipParcel(parcel.entries.map((e) => e.row));
     if (!result.ok && !result.alreadyDone) {
       flow.notify("error", `${parcel.label} : colis non fermé.`, result.message);
@@ -221,7 +204,8 @@ export default function PackingPage() {
     const marks = await Promise.all(
       parcel.entries.map((e) => markBook(e.row, "LABELLED", { outTracking: result.tracking, note: result.alreadyDone ? "Déjà expédiée côté canal, constaté à l'emballage." : "Étiquette créée à l'emballage." }))
     );
-    dropLocal(keys);
+    // The channel has the shipment: the pairs are free of every open parcel (on the server, for every station).
+    await orders.store.close(inside);
     const unwritten = marks.find((m) => !m.ok);
     const detail = [result.message, result.print ? `${PRINTED[result.print.how]}${result.print.note ? ` ${result.print.note}` : ""}` : null, unwritten ? `Carnet non mis à jour : ${unwritten.error}` : null].filter(Boolean).join(" ");
     flow.notify(result.ok && !result.alreadyDone ? "ok" : "warn", `${parcel.label} · colis fermé`, detail);
@@ -251,10 +235,11 @@ export default function PackingPage() {
 
   const flow = useScanFlow(async (code) => {
     const scan = await whGet<ShippingScan>("shipping/scan", { code });
-    // Every open carton of every station, read now: a pair another station holds is refused here and by the server.
-    const cartons = (await packing.store.refresh()).all;
-    const taken = new Set([...entriesRef.current.map((e) => e.key), ...cartons.map(sessionUnitKey)]);
-    const pairs = new Set([...entriesRef.current.map((e) => e.unitId), ...cartons.map((e) => e.warehouseUnitId)].filter((id): id is string => Boolean(id)));
+    // Every open carton and parcel of every station, read now: a pair another station holds is refused here and by the server.
+    const [boxes, parcels] = await Promise.all([packing.store.refresh(), orders.store.refresh()]);
+    const cartons = boxes.all;
+    const taken = new Set([...parcels.all.map((e) => e.key), ...cartons.map(sessionUnitKey)]);
+    const pairs = new Set([...parcels.all.map((e) => e.unitId), ...cartons.map((e) => e.warehouseUnitId)].filter((id): id is string => Boolean(id)));
     const choice = chooseRow(scan, taken, pairs);
     if (!choice.ok) {
       flow.notify(choice.tone, choice.message);
@@ -269,7 +254,9 @@ export default function PackingPage() {
     }
     const at = new Date().toISOString();
     let entry: PackEntry;
+    // The pair as the shared session holds it once claimed (a carton pair or a customer-parcel pair): taken back out if the pair can not be reserved.
     let boxed: ScanSessionEntry | null = null;
+    let parceled: OrderEntry | null = null;
     if (choice.row.channel === BOX_CHANNEL) {
       const scanCode = scan.kind === "PAIR" ? choice.row.gtin : code;
       if (!scanCode) {
@@ -287,8 +274,16 @@ export default function PackingPage() {
         }
         // Exact pair: the route picks the oldest order of the model by itself. If that unit is served by a pair of
         // the shelves, a product barcode or a parcel number may not take it: only that pair's own label does.
-        if (shelfPairNeedsLabel(known.find((r) => r.key === sessionUnitKey(answer.entry)), choice.unitId)) {
+        const routed = known.find((r) => r.key === sessionUnitKey(answer.entry));
+        if (shelfPairNeedsLabel(routed, choice.unitId)) {
           flow.notify("warn", SHELF_PAIR_NEEDS_LABEL);
+          return;
+        }
+        // Exact pair: a pair is accepted only for the line it was chosen for. If the route picked another line, the
+        // pair in hand is refused (and not reserved in its place): the sold pair must stay the chosen one.
+        const takes = routeLineTakesPair(routed, choice.unitId);
+        if (!takes.ok) {
+          flow.notify("error", takes.message);
           return;
         }
         // The route serves the oldest order of the model: the row shown is the one it chose. The label as scanned
@@ -311,25 +306,33 @@ export default function PackingPage() {
       if (!boxed) return;
       [entry] = boxEntriesOf([boxed], known);
     } else {
-      entry = { key: choice.row.key, parcel: orderParcelKey(choice.row), parcelLabel: choice.row.orderRef, at, row: choice.row, unitId: choice.unitId, box: null };
+      const wanted: OrderEntry = { key: choice.row.key, parcel: orderParcelKey(choice.row), parcelLabel: choice.row.orderRef, at, row: choice.row, unitId: choice.unitId, box: null };
+      // The pair is claimed on the server first: it refuses a pair that any open parcel already holds, and an order
+      // whose parcel is open on another station (one parcel, one station), and says which one.
+      const claimed = await orders.store.add(wanted);
+      if (!claimed.ok) {
+        flow.notify("warn", claimed.message);
+        return;
+      }
+      parceled = claimed.entry;
+      [entry] = orderEntriesOf([claimed.entry]);
     }
-    // The shelf pair in hand is reserved for the line it leaves for (and freed from another line the carton did not choose).
+    // The shelf pair in hand is reserved for the line it leaves for: the pair the board chose for that line (exact
+    // pair, see chooseRow and routeLineTakesPair), never one that merely resembles it.
     const reserved = Boolean(entry.unitId && entry.row.pair?.allocationId && entry.row.pair.unitId === entry.unitId);
     if (entry.unitId && linked && !reserved) {
       try {
-        const elsewhere = choice.row.pair?.unitId === entry.unitId ? choice.row.pair.allocationId : null;
-        if (elsewhere) await whGesture(`sales/allocations/${elsewhere}/release`, { opKey: newOpKey("al"), reason: "Paire mise dans le carton d'une commande plus ancienne" });
         await whGesture("shipping/reserve", { opKey: newOpKey("em"), unitId: entry.unitId, channel: entry.row.channel, lineRef: entry.row.lineRef });
       } catch (err) {
-        // Not reserved: the pair goes back out of the carton, so no other station finds it held by a carton that never was.
+        // Not reserved: the pair goes back out of the carton or parcel, so no other station finds it held by one that never was.
         if (boxed) await packing.store.remove([boxed]);
+        if (parceled) await orders.store.remove([parceled]);
         flow.notify("error", "Paire non réservée.", errorMessage(err));
         return;
       }
     }
-    if (!boxed) setEntries([...entriesRef.current, entry]);
     const inCartons = packing.store.getSnapshot().all;
-    const parcel = parcelsOf([...entriesRef.current, ...boxEntriesOf(inCartons, known)], known).find((p) => p.key === entry.parcel);
+    const parcel = parcelsOf([...orderEntriesOf(orders.store.getSnapshot().all), ...boxEntriesOf(inCartons, known)], known).find((p) => p.key === entry.parcel);
     // A whole order closes by itself, as on the scan screen; a carton and a partial order wait for the person.
     if (parcel && parcel.kind === "ORDER" && parcel.complete) {
       await closeOrder(parcel);
@@ -344,8 +347,8 @@ export default function PackingPage() {
   useEffect(() => {
     if (!d || d.warnings.length) return;
     const open = new Set(rows.map((r) => r.key));
-    const kept = entriesRef.current.filter((e) => open.has(e.key));
-    if (kept.length !== entriesRef.current.length) setEntries(kept);
+    const gone = orders.store.getSnapshot().mine.filter((e) => !open.has(e.key));
+    if (gone.length) void orders.store.remove(gone);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [d, rows]);
 
@@ -377,17 +380,23 @@ export default function PackingPage() {
       <div className="mb-4 space-y-3">
         <ScanInput prompt="Scanner une paire" busy={flow.busy} disabled={wh.readOnly} onScan={flow.submit} />
         <FeedbackBanner feedback={flow.feedback} />
-        {!packing.snapshot.shared ? (
-          <Notice tone="amber">Cartons ouverts : serveur injoignable ou non installé. Ce poste travaille seul (cartons gardés dans ce navigateur, renvoyés au retour du serveur).</Notice>
+        {!shared ? (
+          <Notice tone="amber">Colis et cartons ouverts : serveur injoignable ou non installé. Ce poste travaille seul (colis gardés dans ce navigateur, renvoyés au retour du serveur).</Notice>
         ) : null}
-        {packing.snapshot.notice ? (
-          <Notice tone="red" className="flex items-start justify-between gap-2">
-            <span>{packing.snapshot.notice}</span>
-            <Btn size="sm" onClick={() => packing.store.dismissNotice()}>
+        {notices.map((n) => (
+          <Notice key={n} tone="red" className="flex items-start justify-between gap-2">
+            <span>{n}</span>
+            <Btn
+              size="sm"
+              onClick={() => {
+                packing.store.dismissNotice();
+                orders.store.dismissNotice();
+              }}
+            >
               OK
             </Btn>
           </Notice>
-        ) : null}
+        ))}
         {!board.data.available ? <Notice tone="amber">{board.data.reason}</Notice> : null}
         {d?.warnings.map((w) => (
           <Notice key={w} tone="red">

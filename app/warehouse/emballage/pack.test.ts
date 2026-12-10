@@ -12,13 +12,19 @@ import {
   chooseRow,
   isHere,
   orderParcelKey,
+  ORDER_STORAGE_KEY,
+  orderEntriesOf,
+  orderLane,
   parcelsOf,
   readScanSession,
+  routeLineTakesPair,
   selectionOf,
   sessionParcelKey,
   sessionPayload,
   sessionUnitKey,
   shelfPairNeedsLabel,
+  wrongPairMessage,
+  type OrderEntry,
   type PackEntry,
   type ScanSessionEntry,
 } from "./pack";
@@ -79,12 +85,66 @@ describe("packing — the unit a scan puts in a parcel", () => {
     expect(c).toEqual({ ok: false, tone: "warn", message: "Cette paire est déjà dans un colis." });
   });
 
-  it("a free shelf pair serves a unit nothing was bought for, never an order whose own pair is coming", () => {
-    const waiting = row("2", { step: "TO_BUY", bookState: "ORDERED" });
+  it("exact pair: the pair the board proposes for a line takes that line, and nothing else does", () => {
+    // The board chose u9 for #2 (cheapest pair wins): its label takes #2, whatever the other rows of the model.
+    const proposed = row("2", { step: "PICK", bookState: "ORDERED", pair: pair("u9") });
     const coming = row("3", { step: "ON_THE_WAY", bookState: "IN_TRANSIT" });
-    const c = chooseRow(scan("PAIR", [coming, waiting], "u9"), NONE);
+    const c = chooseRow(scan("PAIR", [coming, proposed], "u9"), NONE);
     expect(c.ok && [c.row.orderRef, c.unitId]).toEqual(["#2", "u9"]);
+    // An order whose own pair is coming keeps waiting for it.
     expect(chooseRow(scan("PAIR", [coming], "u9"), NONE)).toMatchObject({ ok: false, message: "Aucune commande n'attend cette paire." });
+  });
+
+  it("exact pair, owner's rule: another FREE pair of the same model is refused with the location of the expected pair, never taken in its place", () => {
+    const expected = row("2", { step: "PICK", bookState: "ORDERED", pair: pair("u1", { locationCode: "CH01-B-R02-T03-N04", locationShortCode: "B-02-03" }) });
+    const refused = chooseRow(scan("PAIR", [expected], "u2"), NONE);
+    expect(refused.ok).toBe(false);
+    expect(refused).toEqual({ ok: false, tone: "error", message: wrongPairMessage(expected.pair) });
+    expect(!refused.ok && refused.message).toMatch(/^Pas la bonne paire\. Paire attendue : .*B-02-03/);
+    // Even when the order's line is the only one of the model and the pair in hand is perfectly sellable.
+    expect(chooseRow(scan("PAIR", [expected, row("3", { step: "ON_THE_WAY" })], "u2"), NONE)).toMatchObject({ ok: false, tone: "error" });
+    // Several lines wait: the pair expected is the one of the most urgent line (the server lists it first).
+    const second = row("4", { step: "PICK", pair: pair("u4", { locationCode: "CH01-C-R01-T01-N01" }) });
+    expect(chooseRow(scan("PAIR", [expected, second], "u7"), NONE)).toEqual({ ok: false, tone: "error", message: wrongPairMessage(expected.pair) });
+    // Its own pair is still accepted, and then it is the one reserved.
+    expect(chooseRow(scan("PAIR", [expected, second], "u4"), NONE)).toMatchObject({ ok: true, unitId: "u4" });
+  });
+
+  it("exact pair: a free pair never takes a line nothing was chosen for (to buy, purchase cancelled)", () => {
+    const toBuy = row("2", { step: "TO_BUY", bookState: "ORDERED" });
+    const cancelled = row("3", { step: "SUPPLIER_CANCELLED" });
+    expect(chooseRow(scan("PAIR", [toBuy, cancelled], "u9"), NONE)).toEqual({ ok: false, tone: "warn", message: "Aucune commande n'attend cette paire." });
+  });
+
+  it("exact pair: a pair reserved or picked for a line is accepted for that line, and only that one", () => {
+    const c = chooseRow(scan("PAIR", [picked("8", "u8"), picked("1", "u1")], "u8"), NONE);
+    expect(c.ok && [c.row.orderRef, c.unitId]).toEqual(["#8", "u8"]);
+    // …even if the model has a more urgent line waiting for another pair.
+    const waiting = row("0", { step: "PICK", pair: pair("u0") });
+    const d = chooseRow(scan("PAIR", [waiting, picked("8", "u8")], "u8"), NONE);
+    expect(d.ok && [d.row.orderRef, d.unitId]).toEqual(["#8", "u8"]);
+  });
+
+  it("exact pair at the carton: the line the route picked must be the pair's own, else the pair is refused and not reserved", () => {
+    const oldest = row("1", { channel: "GALAXUS_WAREHOUSE", key: "GALAXUS_WAREHOUSE:l1:0", lineRef: "l1", step: "PICK", pair: pair("u1", { locationCode: "CH01-A-R01-T02-N01" }) });
+    const ours = row("2", { channel: "GALAXUS_WAREHOUSE", key: "GALAXUS_WAREHOUSE:l2:0", lineRef: "l2", step: "PICK", pair: pair("u2") });
+    const arrived = row("3", { channel: "GALAXUS_WAREHOUSE", key: "GALAXUS_WAREHOUSE:l3:0", lineRef: "l3" });
+    expect(routeLineTakesPair(ours, "u2")).toEqual({ ok: true });
+    expect(routeLineTakesPair(oldest, "u2")).toEqual({ ok: false, message: wrongPairMessage(oldest.pair) });
+    expect(routeLineTakesPair(arrived, "u2")).toEqual({ ok: false, message: "Pas la bonne paire : cette commande n'attend pas cette paire." });
+    expect(routeLineTakesPair(undefined, "u2")).toMatchObject({ ok: false });
+    // No label scanned: nothing to compare (the shelf-pair rule handles a product barcode).
+    expect(routeLineTakesPair(oldest, null)).toEqual({ ok: true });
+  });
+
+  it("exact pair: the desk reserves a pair only after the pair was accepted for its own line, and never frees another line's reservation for it", () => {
+    const desk = readFileSync(join(process.cwd(), "app", "warehouse", "emballage", "page.tsx"), "utf8");
+    expect(desk).toContain("routeLineTakesPair(");
+    expect(desk).not.toContain("allocations/");
+    expect(desk).not.toContain("Paire mise dans le carton d'une commande plus ancienne");
+    // The reservation comes after the claim of the pair in the shared session, never before.
+    expect(desk.indexOf("orders.store.add(")).toBeLessThan(desk.indexOf('whGesture("shipping/reserve"'));
+    expect(desk.indexOf("packing.store.add(")).toBeLessThan(desk.indexOf('whGesture("shipping/reserve"'));
   });
 
   it("a pair that cannot leave is refused with its reason", () => {
@@ -307,6 +367,45 @@ describe("packing — the cartons are the shared packing session", () => {
     expect(parcels.map((p) => [p.kind, p.key, p.label, p.entries.map((e) => [e.key, e.row.imageUrl, e.unitId, e.box?.orderDbId])])).toEqual([
       ["BOX", "box:wohlen", "Wohlen", [["GALAXUS_WAREHOUSE:l100:0", "https://img.test/100.jpg", null, "o-100"]]],
       ["BOX", "box:buelach", "Bülach", [["GALAXUS_WAREHOUSE:l200:0", null, "u-desk", "o-200"]]],
+    ]);
+  });
+});
+
+describe("packing — the customer parcels are open cartons of kind ORDER", () => {
+  const mine = (r: ShippingRow, extra: Partial<OrderEntry> = {}): OrderEntry => ({ key: r.key, parcel: orderParcelKey(r), parcelLabel: r.orderRef, at: "2026-12-10T10:00:00Z", row: r, unitId: null, box: null, ...extra });
+
+  it("keeps the desk's storage key and reads its old entries", () => {
+    expect(ORDER_STORAGE_KEY).toBe("warehouse.emballage.v1");
+    const r = row("1");
+    expect(orderLane.parse(JSON.parse(JSON.stringify(mine(r))))).toMatchObject({ key: r.key, parcel: "SHOPIFY:1" });
+    expect(orderLane.parse({ key: r.key })).toBeNull();
+    // A carton entry (box set) was never a customer parcel.
+    expect(orderLane.parse({ ...mine(r), box: { orderDbId: "o" } })).toBeNull();
+  });
+
+  it("gives the server the unit, the order's parcel and the shelf pair, whatever the channel", () => {
+    const shopify = row("1", { key: "SHOPIFY:L1:2", unitNo: 3 });
+    expect(orderLane.toItem(mine(shopify, { unitId: "u-1" }))).toMatchObject({ kind: "ORDER", channel: "SHOPIFY", boxKey: "SHOPIFY:1", boxLabel: "#1", orderKey: "1", lineRef: "L1", unitIndex: 2, unitId: "u-1", labelCode: null });
+    const decathlon = row("D9", { channel: "DECATHLON", key: "DECATHLON:LD9:0", lineRef: "LD9" });
+    expect(orderLane.toItem(mine(decathlon))).toMatchObject({ channel: "DECATHLON", boxKey: "DECATHLON:D9", unitIndex: 0 });
+    const direct = row("G5", { channel: "GALAXUS_DIRECT", key: "GALAXUS_DIRECT:LG5:1", lineRef: "LG5", unitNo: 2 });
+    expect(orderLane.toItem(mine(direct))).toMatchObject({ channel: "GALAXUS_DIRECT", boxKey: "GALAXUS_DIRECT:G5", unitIndex: 1 });
+  });
+
+  it("shows another station's parcel of an order as its own, read-only parcel, counted against the order's open units", () => {
+    const a = row("1");
+    const b = row("1b", { orderKey: "1", orderRef: "#1" });
+    const theirs: OrderEntry = { ...mine(a), station: "st-b", stationLabel: "Poste B", serverId: "row-1" };
+    const shown = orderEntriesOf([theirs]);
+    expect(shown[0]).toMatchObject({ key: a.key, station: { id: "st-b", label: "Poste B" } });
+    expect(shown[0]).not.toHaveProperty("serverId");
+    const parcels = parcelsOf(shown, [a, b]);
+    expect(parcels.map((p) => [p.kind, p.key, p.foreign, p.entries.length, p.expected, p.complete])).toEqual([["ORDER", "SHOPIFY:1@st-b", { id: "st-b", label: "Poste B" }, 1, 2, false]]);
+    // This station's own entries of other orders stay its own.
+    const own = orderEntriesOf([mine(row("2"))]);
+    expect(parcelsOf([...shown, ...own], [a, b, row("2")]).map((p) => [p.key, p.foreign])).toEqual([
+      ["SHOPIFY:1@st-b", { id: "st-b", label: "Poste B" }],
+      ["SHOPIFY:2", null],
     ]);
   });
 });
