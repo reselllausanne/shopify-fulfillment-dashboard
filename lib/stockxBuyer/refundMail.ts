@@ -4,6 +4,8 @@
  * that same StockX number is dead. A different still-active number stays.
  */
 
+import { isTerminalStockxBuyStatus } from "@/lib/stockxBuyer/refundRelease";
+
 export type RefundKind = "refund" | "cancel";
 
 export type RefundMail = {
@@ -112,8 +114,7 @@ export function decideRefundRelease(mail: RefundMail, links: RefundLink[]): Refu
     const row = links.find((l) => l.stockxOrderNumber.toUpperCase() === num);
     if (!row) return { release: false, reason: "order_not_linked", link: null };
     if (row.manual) return { release: false, reason: "manual", link: row };
-    const st = String(row.stockxStatus ?? "").toUpperCase();
-    if (st.includes("CANCEL") || st.includes("REFUND")) return { release: true, reason: "already_terminal", link: row };
+    if (isTerminalStockxBuyStatus(row.stockxStatus)) return { release: true, reason: "already_terminal", link: row };
     return { release: true, reason: mail.kind, link: row };
   }
   if (!mail.product) return { release: false, reason: "no_product", link: null };

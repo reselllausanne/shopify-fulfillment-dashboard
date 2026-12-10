@@ -26,6 +26,7 @@ import {
 } from "@/galaxus/jobs/bulkSql";
 import { resolveCanonicalKickdbImageList } from "@/galaxus/kickdb/imageResolver";
 import { scheduleStxRefreshMarketplaceFeedPush } from "@/galaxus/ops/stxRefreshFeedPush";
+import { IngestLogBatch } from "@/galaxus/jobs/ingestLogBatch";
 import {
   loadFocusBrandOverdueProducts,
   mergeStxRefreshTargets,
@@ -114,6 +115,9 @@ type ParsedStxRow = {
 };
 
 const STX_PREFIX = "stx_";
+/** Per-product ingest log line (11 lines × ~17k products a day). Off by default since 2026-12-07. */
+const INGEST_LOG_EACH = String(process.env.GALAXUS_INGEST_LOG_EACH ?? "").trim() === "1";
+const ingestLogBatch = new IngestLogBatch({ maxProducts: 200, maxAgeMs: 60_000 });
 
 function pickString(...values: unknown[]): string | null {
   for (const value of values) {
@@ -600,8 +604,7 @@ export async function ingestStxFromRawPayload(
 
   const durationMs = Date.now() - startedAt;
   if (created > 0 || updated > 0 || stockZeroed > 0 || mappingRes.inserted > 0) {
-    console.info("[galaxus][ingest:stx-raw-payload] done", {
-      kickdbProductId: cleanId,
+    const counts = {
       offered: rows.length,
       created,
       updated,
@@ -609,9 +612,15 @@ export async function ingestStxFromRawPayload(
       mappingsInserted: mappingRes.inserted,
       mappingsUpdated: mappingRes.updated,
       remappedToCanonical: remappedResult.remapped,
-      galaxusFeedScheduled: created > 0 || updated > 0 || stockZeroed > 0,
+      feedScheduled: created > 0 || updated > 0 || stockZeroed > 0,
       durationMs,
-    });
+    };
+    if (INGEST_LOG_EACH) {
+      console.info(`[galaxus][ingest:stx-raw-payload] done ${JSON.stringify({ kickdbProductId: cleanId, ...counts })}`);
+    }
+    // One line per 200 products / 60 s instead of 11 lines per product (≈200k lines a day).
+    const batch = ingestLogBatch.add(counts);
+    if (batch) console.info(`[galaxus][ingest:stx-raw-payload] batch ${JSON.stringify(batch)}`);
   }
 
   return {
@@ -902,6 +911,43 @@ async function sweepPromotePendingStxMappings(now: Date): Promise<number> {
   return total;
 }
 
+/**
+ * pckt mode: the change-feed worker already refreshes every product pckt touched, so the
+ * Galaxus shard only catches products no wave has named for PCKT_STALE_REFRESH_HOURS
+ * (delisted, dormant, or missed pages): stalest first, 20 products per 0.4 credit, absent
+ * ones verified in full (404 → notFound → stock 0 everywhere).
+ */
+async function runStxPriceStockRefreshViaPckt(limitProducts: number, startedAt: number): Promise<StxSyncResult> {
+  const staleHours = Math.max(1, Number(process.env.PCKT_STALE_REFRESH_HOURS ?? 20));
+  const rows = await (stxDb() as any).$queryRawUnsafe(
+    `SELECT "kickdbProductId" AS id FROM "KickDBProduct"
+     WHERE COALESCE("notFound", false) = false
+       AND ("lastFetchedAt" IS NULL OR "lastFetchedAt" < NOW() - ($1::float * INTERVAL '1 hour'))
+     ORDER BY "lastFetchedAt" ASC NULLS FIRST
+     LIMIT $2::int`,
+    staleHours,
+    limitProducts
+  ) as Array<{ id: string }>;
+  const ids = rows.map((r) => r.id);
+  const { refreshStxPricesViaPckt } = await import("@/pckt/refresh");
+  const res = ids.length > 0 ? await refreshStxPricesViaPckt(ids, { minAgeHours: 0 }) : null;
+  const result: StxSyncResult = {
+    failedProductIds: res?.failedProductIds ?? [],
+    processedProducts: res?.processedProducts ?? 0,
+    processedVariants: res?.processedVariants ?? 0,
+    created: 0,
+    updated: res?.updated ?? 0,
+    mappingInserted: 0,
+    mappingUpdated: 0,
+    removedMissingOrIneligible: 0,
+    stockZeroed: res?.stockZeroed ?? 0,
+    productsSeen: ids.length,
+    durationMs: Date.now() - startedAt,
+  };
+  console.info("[galaxus][sync:stx-price-stock] done (pckt stale shard)", { staleHours, batchLimit: limitProducts, ...result, failedProductIds: result.failedProductIds?.length ?? 0 });
+  return result;
+}
+
 export async function runStxPriceStockRefresh(options: StxSyncOptions = {}): Promise<StxSyncResult> {
   const startedAt = Date.now();
   const concurrency = Math.max(1, options.concurrency ?? readStxRefreshConcurrency());
@@ -909,7 +955,17 @@ export async function runStxPriceStockRefresh(options: StxSyncOptions = {}): Pro
   const limitProducts = Math.max(1, options.limitProducts ?? readStxRefreshProductBatch());
   const now = new Date();
   const db = stxDb() as any;
-  const promotedPendingGtin = await promotePendingStxMappingsThatAlreadyHaveGtin(now);
+  // A statement timeout here used to kill the whole refresh (2026-12-06); the promotion is
+  // a courtesy, the refresh is the job.
+  let promotedPendingGtin = 0;
+  try {
+    promotedPendingGtin = await promotePendingStxMappingsThatAlreadyHaveGtin(now);
+  } catch (err: unknown) {
+    console.warn("[galaxus][sync:stx-price-stock] pending-mapping promotion skipped", err instanceof Error ? err.message : err);
+  }
+  if (stxDataSource() === "pckt") {
+    return runStxPriceStockRefreshViaPckt(limitProducts, startedAt);
+  }
   if (promotedPendingGtin > 0) {
     console.info("[galaxus][sync:stx-price-stock] promoted pending mappings that already had a GTIN", {
       promotedPendingGtin,
@@ -1220,12 +1276,13 @@ export async function refreshStxProductByUrlKey(urlKey: string): Promise<StxSync
 
 export async function refreshStxProductsByKickdbProductIds(
   productIds: string[],
-  options: { concurrency?: number; skipMarketplaceFeedPush?: boolean } = {}
+  options: { concurrency?: number; skipMarketplaceFeedPush?: boolean; pcktMinAgeHours?: number } = {}
 ): Promise<StxSyncResult> {
   if (stxDataSource() === "pckt") {
     // 20 products per call on pckt.sh; the ingest schedules the Galaxus feed push itself.
+    // Products fetched since the last pckt wave are skipped (same cached data).
     const { refreshStxPricesViaPckt } = await import("@/pckt/refresh");
-    return refreshStxPricesViaPckt(productIds);
+    return refreshStxPricesViaPckt(productIds, { minAgeHours: options.pcktMinAgeHours });
   }
   const startedAt = Date.now();
   const concurrency = Math.max(1, options.concurrency ?? 2);

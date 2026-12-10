@@ -590,7 +590,10 @@ export async function recoverPhysicalStockForGalaxus(
   let feedTriggerId: string | null = null;
   let feedTriggerCreated = false;
   if (!dryRun && shouldTriggerFeedPush && changedRows > 0) {
-    const { enqueueFeedPushTrigger } = await import("@/galaxus/ops/feedPipeline");
+    // feedPipelineCore, not the `server-only` wrapper: this job also runs from the VPS cron
+    // (scripts/run-location-mirror.ts), where that wrapper throws and recovery "failed" on
+    // every pass (2 665 times to 2026-12-07) without ever queuing the push.
+    const { enqueueFeedPushTrigger } = await import("@/galaxus/ops/feedPipelineCore");
     const queued = await enqueueFeedPushTrigger({
       scope: "stock-price",
       triggerSource: "inventory-sync",

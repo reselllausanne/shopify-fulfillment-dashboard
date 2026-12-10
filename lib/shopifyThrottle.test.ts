@@ -101,6 +101,17 @@ describe("ShopifyRateLimiter", () => {
     expect(store.read()!.available).toBeGreaterThanOrEqual(800);
   });
 
+  it("aborts a waiting interactive request without debiting the bucket", async () => {
+    const store = new MemoryThrottleStore();
+    store.write(state(0));
+    const limiter = new ShopifyRateLimiter(store, fakeClock());
+    const controller = new AbortController();
+    const pending = limiter.acquire(200, 0, controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(store.read()?.available).toBe(0);
+  });
+
   it("sequential callers sharing a store pace to the restore rate", async () => {
     const store = new MemoryThrottleStore();
     store.write(state(800));

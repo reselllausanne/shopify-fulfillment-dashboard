@@ -13,7 +13,10 @@ import { loadOwnedStockIndex, ownedStockBlocks } from "@/lib/stockxBuyer/ownedSt
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { BUYER_DIR, readJson, writeJsonAtomic } from "@/lib/stockxBuyer/ledger";
 import { jobKey, shouldRebuyCancelled } from "@/lib/stockxBuyer/policy";
-import { lineIsFulfilled, REBUY_WINDOW_DAYS, rebuyWindowAllows } from "@/lib/stockxBuyer/rebuyWindow";
+import { lineIsFulfilled, REBUY_WINDOW_DAYS, rebuyJobKey, rebuyWindowAllows } from "@/lib/stockxBuyer/rebuyWindow";
+import { recordVerdict } from "@/lib/stockxBuyer/verdictStore";
+import { isTerminalStockxBuyStatus } from "@/lib/stockxBuyer/terminalStatus";
+import { notifyNtfy } from "@/lib/notify/ntfy";
 
 export type ShopifyJob = {
   key: string;
@@ -30,6 +33,8 @@ export type ShopifyJob = {
   saleChf: number | null;
   /** Rebuy of a cancelled StockX order (relink over the cancelled match). */
   rebuyOfCancelled: boolean;
+  /** Line barcode when Shopify has one: exact StockX size match for the live pre-check. */
+  gtin?: string | null;
 };
 
 export type CachedLine = {
@@ -41,6 +46,8 @@ export type CachedLine = {
   express: boolean;
   skip: boolean;
   saleChf: number | null;
+  /** Units ordered on the line. Absent on entries cached before this field existed (= 1). */
+  quantity?: number;
 };
 
 const LINES_CACHE = path.join(BUYER_DIR, "shopify-lines-cache.json");
@@ -95,7 +102,31 @@ export async function urlKeyForSku(sku: string): Promise<string | null> {
     const urlKey = product?.urlKey?.trim();
     if (urlKey) return urlKey;
   }
+  // KickDB stores multi-colour-way styles as one string ("A / B / C"); Shopify SKUs may carry
+  // any single part. Match a part inside the stored style id (never a fragment shorter than 8 chars).
+  for (const part of skuStyleParts(sku)) {
+    const product = await prisma.kickDBProduct.findFirst({
+      where: { styleId: { contains: part, mode: "insensitive" }, urlKey: { not: null } },
+      select: { urlKey: true },
+      orderBy: { updatedAt: "desc" },
+    });
+    const urlKey = product?.urlKey?.trim();
+    if (urlKey) return urlKey;
+  }
   return null;
+}
+
+/** Pure: style-id parts of a compound SKU ("553770 WHGP7 9061 / 553770 WIEF1 9061-38"), size stripped. */
+export function skuStyleParts(raw: string): string[] {
+  const out: string[] = [];
+  for (const piece of String(raw || "").split("/")) {
+    const p = piece
+      .trim()
+      .replace(/-(\d{2}(?:\s*[12]\s*\/\s*3|\.\d+)?|OS|XX?S|S|M|L|XX?L|XXXL|[2-4]XL)\s*$/i, "")
+      .trim();
+    if (p.replace(/\s+/g, "").length >= 8 && !out.includes(p)) out.push(p);
+  }
+  return out;
 }
 
 /** Pure: is this Shopify order worth a StockX buy? Paid, not cancelled, not fully refunded. */
@@ -167,6 +198,7 @@ async function fetchLines(orderName: string): Promise<CachedLine[]> {
         String(line.currencyCode || "CHF").toUpperCase() === "CHF" && Number.isFinite(Number(line.price))
           ? Number(line.price)
           : null,
+      quantity: Math.max(1, Math.floor(Number(line.quantity)) || 1),
     };
   });
 }
@@ -227,8 +259,7 @@ export async function lineLinkState(lineItemId: string): Promise<"bought" | "can
 
 /** Pure. */
 export function isCancelledStatus(status: string | null | undefined): boolean {
-  const st = String(status ?? "").toUpperCase();
-  return st.includes("CANCEL") || st.includes("REFUND");
+  return isTerminalStockxBuyStatus(status);
 }
 
 export type BuildOpts = {
@@ -343,19 +374,48 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
         log(`shopify skip ${orderName} local_stock ${line.title.slice(0, 60)}`);
         continue;
       }
+      // Lines that never become jobs still get a DB verdict (deduped 24 h): the ops console
+      // must see "taille introuvable" / "pas sur StockX" instead of nothing.
+      const queueSkip = async (status: string, reason: string, detail: string | null) => {
+        // Never let an order sit silently for days: push one alert per line per day.
+        if (status === "needs_review" && (reason === "no_slug" || reason === "no_size")) {
+          await notifyNtfy({
+            title: `Shopify ${orderName} non achetable`,
+            message: `${line.title.slice(0, 80)} — ${reason}${detail ? ` (${detail.slice(0, 60)})` : ""}${line.express ? " — EXPRESS" : ""}`,
+            priority: line.express ? "high" : "default",
+            tags: ["warning"],
+            dedupeKey: `queueskip:${line.lineItemId ?? orderName}:${reason}:${new Date().toISOString().slice(0, 10)}`,
+          }).catch(() => undefined);
+        }
+        return recordVerdict({
+          channel: "shopify",
+          orderRef: orderName,
+          lineKey: jobKey("shopify", { lineItemId: line.lineItemId, orderRef: orderName }),
+          status,
+          reason,
+          detail,
+          express: line.express,
+          title: line.title,
+          sellChf: line.saleChf,
+          source: "queue_skip",
+        });
+      };
       const nb = isClearlyNotStockxBuyable({ title: line.title, sku: line.sku });
       if (nb.notBuyable) {
         log(`shopify skip ${orderName} not_stockx ${line.sku}`);
+        await queueSkip("not_stockx", "non_stockx", nb.label ?? line.sku);
         continue;
       }
       if (line.lineItemId && (await lineLinkState(line.lineItemId)) !== "none") continue;
       if (!line.sizeEU) {
         log(`shopify skip ${orderName} no_size ${line.sku}`);
+        await queueSkip("needs_review", "no_size", line.sku || null);
         continue;
       }
       const slug = line.sku ? await urlKeyForSku(line.sku) : null;
       if (!slug) {
         log(`shopify skip ${orderName} no_slug ${line.sku}`);
+        await queueSkip("needs_review", "no_slug", line.sku || null);
         continue;
       }
       jobs.push({
@@ -372,7 +432,27 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
         createdAt: order.createdAt.getTime(),
         saleChf: line.saleChf,
         rebuyOfCancelled: false,
+        gtin: line.gtin ?? null,
       });
+      // One OrderMatch per line item: the buyer buys ONE unit and the others are invisible.
+      // Until multi-unit links exist, each extra unit gets a verdict so the console shows
+      // « 2 paires commandées, 1 achetée » instead of nothing (spec §0.10 A).
+      const qty = line.quantity ?? 1;
+      for (let u = 1; u < qty && u < 10; u += 1) {
+        await recordVerdict({
+          channel: "shopify",
+          orderRef: orderName,
+          lineKey: `${jobKey("shopify", { lineItemId: line.lineItemId, orderRef: orderName })}:u${u}`,
+          unitIndex: u,
+          status: "needs_review",
+          reason: "qty_gt_1",
+          detail: `${qty} unités commandées, 1 achetée automatiquement`,
+          express: line.express,
+          title: line.title,
+          sellChf: line.saleChf,
+          source: "queue_skip",
+        });
+      }
     }
   }
   if (cacheDirty) await writeJsonAtomic(LINES_CACHE, cache).catch(() => undefined);
@@ -453,6 +533,7 @@ export async function buildCancelRebuyJobs(opts: {
     shopifyCreatedAt: true,
     shopifyTotalPrice: true,
     stockxStatus: true,
+    stockxOrderNumber: true,
   };
   const [byAge, byAlert] = await Promise.all([
     prisma.orderMatch.findMany({
@@ -475,8 +556,22 @@ export async function buildCancelRebuyJobs(opts: {
       now,
       windowDays,
     });
+    const rebuySkip = (reason: string, detail: string | null) =>
+      recordVerdict({
+        channel: "shopify",
+        orderRef: m.shopifyOrderName,
+        lineKey: rebuyJobKey(jobKey("shopify", { lineItemId: m.shopifyLineItemId, orderRef: m.shopifyOrderName }), m.id, m.stockxOrderNumber),
+        status: "needs_review",
+        reason: `rebuy_${reason}`,
+        detail,
+        title: m.shopifyProductTitle ?? null,
+        sellChf: Number(m.shopifyTotalPrice) || null,
+        stockxOrderNumber: m.stockxOrderNumber ?? null,
+        source: "rebuy_sweep",
+      });
     if (!window.ok) {
       log(`rebuy skip ${m.shopifyOrderName}: ${window.reason}`);
+      await rebuySkip("window", window.reason);
       continue;
     }
     const order = await prisma.shopifyOrder.findFirst({
@@ -495,11 +590,13 @@ export async function buildCancelRebuyJobs(opts: {
     const sizeEU = String(m.shopifySizeEU ?? "").replace(/^EU\s*/i, "").trim();
     if (!sku || !sizeEU) {
       log(`rebuy skip ${m.shopifyOrderName}: no_sku_or_size`);
+      await rebuySkip("no_sku_or_size", sku || null);
       continue;
     }
     const slug = await urlKeyForSku(sku);
     if (!slug) {
       log(`rebuy skip ${m.shopifyOrderName}: no_slug ${sku}`);
+      await rebuySkip("no_slug", sku);
       continue;
     }
     ready.push(m);
@@ -519,6 +616,18 @@ export async function buildCancelRebuyJobs(opts: {
     const lineStatus = fulfilled.get(m.shopifyLineItemId) ?? fulfilled.get(m.shopifyLineItemId.replace(/\D/g, ""));
     if (lineIsFulfilled(lineStatus)) {
       log(`rebuy skip ${m.shopifyOrderName}: shopify_fulfilled`);
+      // The console must know this cancelled buy is closed (line already shipped), not pending.
+      await recordVerdict({
+        channel: "shopify",
+        orderRef: m.shopifyOrderName,
+        lineKey: rebuyJobKey(jobKey("shopify", { lineItemId: m.shopifyLineItemId, orderRef: m.shopifyOrderName }), m.id, m.stockxOrderNumber),
+        status: "done",
+        reason: "rebuy_fulfilled",
+        detail: lineStatus ?? null,
+        title: m.shopifyProductTitle ?? null,
+        stockxOrderNumber: m.stockxOrderNumber ?? null,
+        source: "rebuy_sweep",
+      });
       continue;
     }
     let precheck: string | null = null;
@@ -539,10 +648,22 @@ export async function buildCancelRebuyJobs(opts: {
     });
     if (!verdict.rebuy) {
       log(`rebuy skip ${m.shopifyOrderName}: ${verdict.reason}`);
+      await recordVerdict({
+        channel: "shopify",
+        orderRef: m.shopifyOrderName,
+        lineKey: rebuyJobKey(jobKey("shopify", { lineItemId: m.shopifyLineItemId, orderRef: m.shopifyOrderName }), m.id, m.stockxOrderNumber),
+        status: precheck === "too_expensive" ? "too_expensive" : precheck === "oos_no_ask" ? "no_sellers" : "needs_review",
+        reason: `rebuy_${verdict.reason}`,
+        detail: precheck,
+        title: m.shopifyProductTitle ?? null,
+        sellChf: Number(m.shopifyTotalPrice) || null,
+        stockxOrderNumber: m.stockxOrderNumber ?? null,
+        source: "rebuy_sweep",
+      });
       continue;
     }
     out.push({
-      key: `${jobKey("shopify", { lineItemId: m.shopifyLineItemId, orderRef: m.shopifyOrderName })}:rebuy:${m.id.slice(0, 8)}`,
+      key: rebuyJobKey(jobKey("shopify", { lineItemId: m.shopifyLineItemId, orderRef: m.shopifyOrderName }), m.id, m.stockxOrderNumber),
       source: "shopify",
       orderName: normName(m.shopifyOrderName),
       orderRef: normName(m.shopifyOrderName),

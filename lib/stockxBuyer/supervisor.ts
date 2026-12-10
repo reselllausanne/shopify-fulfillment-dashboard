@@ -33,7 +33,15 @@ import {
 import { runShopifyBatchBuy, type ShopifyBatchBuyItem } from "@/lib/stockxAutoCheckout/shopifyBatchBuy";
 import { isClearlyNotStockxBuyable } from "@/lib/stockxAutoCheckout/nonStockxBuyable";
 import { findUnlinkedStockxMatches } from "@/lib/stockxAutoCheckout/prebuyDedupe";
-import { precheckStockxBuyability } from "@/lib/stockxAutoCheckout/precheckAvailability";
+import { precheckStockxBuyability, resolveSupplierVariantForLine } from "@/lib/stockxAutoCheckout/precheckAvailability";
+import {
+  evaluateLiveQuote,
+  liveQuoteForSupplierVariant,
+  toLiveQuoteHint,
+  type LiveGateVerdict,
+  type LiveQuoteHint,
+} from "@/lib/stockxAutoCheckout/liveQuote";
+import { SHOPIFY_MAX_ALL_IN_CHF } from "@/lib/stockxAutoCheckout/types";
 import { killChromeForUserDataDir } from "@/lib/stockxBrowserProcess";
 import { postSlack } from "@/lib/stockxAuthAlert";
 import { raiseCardDeclined, readCardAlert } from "@/lib/stockxBuyer/cardAlert";
@@ -44,6 +52,8 @@ import { notifyNtfy } from "@/lib/notify/ntfy";
 import { CARD_DECLINED_HALT_REASON } from "@/lib/stockxPaymentDiag";
 import { redactSecrets } from "@/lib/stockxBuyer/redact";
 import { checkGoat, goatAlertText } from "@/lib/stockxBuyer/goatWatch";
+import { galaxusChannel, recordVerdict, type VerdictChannel, type VerdictSource } from "@/lib/stockxBuyer/verdictStore";
+import type { LiveLaneTotals } from "@/lib/stockxAutoCheckout/liveQuote";
 import {
   BUYER_DIR,
   ON_FILE,
@@ -86,6 +96,7 @@ import {
   sessionSpendReached,
   spendCapHaltReason,
 } from "@/lib/stockxBuyer/spendCap";
+import { sumExternalSpendSince } from "@/lib/stockxBuyer/externalSpend";
 import { watchRefunds } from "@/lib/stockxBuyer/refundWatch";
 import {
   galaxusNeedsCheckoutGap,
@@ -129,8 +140,12 @@ export type SupervisorConfig = {
   refundWatchMs: number;
   goatWatch: boolean;
   goatHoldMs: number;
+  /** Ask pckt for the live CH/CHF checkout totals before opening Chrome (1 credit per product). */
+  liveGate: boolean;
   /** Session all-in ceiling (both accounts). Null = no cap. */
   spendCapChf: number | null;
+  /** Galaxus `warehouse_delivery` orders in the general night queue (else only via line-overrides). */
+  galaxusWarehouse: boolean;
 };
 
 /**
@@ -172,8 +187,10 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): SupervisorC
     rebuyEveryMs: num(env.STOCKX_BUYER_REBUY_EVERY_MS, 15 * 60_000),
     refundWatchMs: num(env.STOCKX_BUYER_REFUND_WATCH_MS, 30 * 60_000),
     goatWatch: bool(env.STOCKX_BUYER_GOAT_WATCH, true),
+    liveGate: bool(env.STOCKX_BUYER_LIVE_GATE, true),
     goatHoldMs: num(env.GOAT_HOLD_MINUTES, 30) * 60_000,
     spendCapChf: parseSpendCapChf(env.STOCKX_BUYER_SPEND_CAP_CHF),
+    galaxusWarehouse: bool(env.STOCKX_BUYER_GALAXUS_WAREHOUSE, false),
   };
 }
 
@@ -183,7 +200,17 @@ const SESSION_SPEND_FILE = path.join(BUYER_DIR, "session-spend.json");
 
 const log = (msg: string) => console.warn(`[STOCKX-BUYER] ${redactSecrets(msg)}`);
 
-type Counters = { bought: number; verdicts: number; retries: number; halts: number; goatAlerts: number };
+type Counters = {
+  bought: number;
+  verdicts: number;
+  retries: number;
+  halts: number;
+  goatAlerts: number;
+  /** Live pckt quote before the browser: passed / refused without Chrome / quote unavailable. */
+  liveGatePass: number;
+  liveGateRefused: number;
+  liveGateUnavailable: number;
+};
 
 export type Runtime = {
   cfg: SupervisorConfig;
@@ -202,6 +229,10 @@ export type Runtime = {
   lastError: string | null;
   /** All-in CHF bought in this relaunch (Shopify + Galaxus). */
   spentChf: number;
+  /** All-in CHF bought outside the supervisor (admin route, crons) since `sessionSince`. */
+  externalChf: number;
+  /** First start of this session (survives an entrypoint restart with the same buyer.on). */
+  sessionSince: number;
   /** buyer.on contents: same text across an entrypoint restart keeps the spend. */
   sessionId: string;
 };
@@ -233,23 +264,42 @@ async function saveSessionSpend(rt: Runtime): Promise<void> {
   if (rt.cfg.dryRun || rt.cfg.spendCapChf == null) return;
   await writeJsonAtomic(SESSION_SPEND_FILE, {
     session: rt.sessionId,
+    since: new Date(rt.sessionSince).toISOString(),
     spentChf: rt.spentChf,
+    externalChf: rt.externalChf,
     capChf: rt.cfg.spendCapChf,
   }).catch(() => undefined);
+}
+
+/** Card budget = this session's own purchases + admin/cron purchases since the session began. */
+function effectiveSpent(rt: Runtime): number {
+  return rt.spentChf + rt.externalChf;
+}
+
+async function refreshExternalSpend(rt: Runtime): Promise<void> {
+  if (rt.cfg.spendCapChf == null) return;
+  const ext = await sumExternalSpendSince(rt.sessionSince).catch(() => null);
+  if (ext && ext.totalChf !== rt.externalChf) {
+    log(`external spend since session start: ${ext.totalChf} CHF (${ext.count} purchase(s) outside the supervisor)`);
+    rt.externalChf = ext.totalChf;
+  }
 }
 
 /** Add one real purchase. Halt "cap 6k" once the run total reaches the ceiling. Not a card decline. */
 async function noteSpend(rt: Runtime, totalChf: number | null): Promise<"stop" | "continue"> {
   if (rt.cfg.dryRun || rt.cfg.spendCapChf == null) return "continue";
   rt.spentChf = addPurchaseSpend(rt.spentChf, totalChf);
+  await refreshExternalSpend(rt);
   await saveSessionSpend(rt);
-  if (!sessionSpendReached(rt.spentChf, rt.cfg.spendCapChf)) return "continue";
+  if (!sessionSpendReached(effectiveSpent(rt), rt.cfg.spendCapChf)) return "continue";
   if (!(await isHalted())) await halt(rt, spendCapHaltReason(rt.cfg.spendCapChf));
   return "stop";
 }
 
 async function capAlreadyHit(rt: Runtime): Promise<boolean> {
-  if (!sessionSpendReached(rt.spentChf, rt.cfg.spendCapChf)) return false;
+  if (rt.cfg.spendCapChf == null) return false;
+  await refreshExternalSpend(rt);
+  if (!sessionSpendReached(effectiveSpent(rt), rt.cfg.spendCapChf)) return false;
   if (!(await isHalted())) await halt(rt, spendCapHaltReason(rt.cfg.spendCapChf!));
   return true;
 }
@@ -287,9 +337,20 @@ async function learn(rt: Runtime, key: string, out: JobOutcome): Promise<void> {
   }
 }
 
+/** Price context carried into the DB verdict row (what the console shows next to the reason). */
+type VerdictCtx = {
+  channel?: VerdictChannel;
+  unitIndex?: number;
+  sellChf?: number | null;
+  liveLanes?: LiveLaneTotals | null;
+  chosenLane?: string | null;
+  pageTotalChf?: number | null;
+  source?: VerdictSource;
+};
+
 async function handleOutcome(
   rt: Runtime,
-  base: Pick<JobState, "key" | "source" | "orderRef" | "title"> & { express?: boolean; createdAt?: number },
+  base: Pick<JobState, "key" | "source" | "orderRef" | "title"> & { express?: boolean; createdAt?: number; ctx?: VerdictCtx },
   out: JobOutcome
 ): Promise<void> {
   const next = applyOutcome(rt.states.get(base.key), base, out, Date.now());
@@ -299,6 +360,26 @@ async function handleOutcome(
     next.nextAttemptAt = null;
   }
   await persistState(rt, next);
+  await recordVerdict(
+    {
+      channel: base.ctx?.channel ?? (base.source === "galaxus" ? "galaxus_dd" : "shopify"),
+      orderRef: base.orderRef ?? "?",
+      lineKey: base.key,
+      unitIndex: base.ctx?.unitIndex,
+      status: next.status,
+      reason: next.reason,
+      detail: next.detail ?? null,
+      express: Boolean(base.express),
+      title: base.title ?? null,
+      sellChf: base.ctx?.sellChf,
+      liveLanes: base.ctx?.liveLanes,
+      chosenLane: base.ctx?.chosenLane ?? (out.kind === "bought" || out.kind === "paid_no_number" ? out.lane : null),
+      pageTotalChf: base.ctx?.pageTotalChf ?? (out.kind === "bought" || out.kind === "paid_no_number" ? out.totalChf : null),
+      stockxOrderNumber: next.stockxOrderNumber ?? null,
+      source: base.ctx?.source ?? "checkout",
+    },
+    { dryRun: rt.cfg.dryRun }
+  );
   if (out.kind === "bought") rt.counters.bought += 1;
   else if (out.kind === "verdict") rt.counters.verdicts += 1;
   else if (out.kind === "retry") rt.counters.retries += 1;
@@ -339,6 +420,44 @@ async function handleOutcome(
     return;
   }
   await learn(rt, base.key, out);
+}
+
+/**
+ * Live gate: the real StockX checkout totals (pckt `/v1/stockx/subtotal`, CH/CHF) for this
+ * exact size, read before any browser work. A pair nobody sells, or whose cheapest lane is
+ * clearly beyond the accepted loss, gets its verdict here (no Chrome, no proxy, no CF).
+ * Anything else goes to the page with the quote as a sanity reference.
+ */
+type LiveGate =
+  | { kind: "pass"; hint: LiveQuoteHint | null; detail: string }
+  | { kind: "refuse"; verdict: Exclude<LiveGateVerdict, { status: "buyable" | "wrong_lane_only" }>; hint: LiveQuoteHint };
+
+async function liveGateFor(
+  rt: Runtime,
+  supplierVariantId: string | null | undefined,
+  input: { sellChf: number | null; policy: Parameters<typeof evaluateLiveQuote>[0]["policy"] }
+): Promise<LiveGate> {
+  if (!rt.cfg.liveGate) return { kind: "pass", hint: null, detail: "live gate off" };
+  const q = await liveQuoteForSupplierVariant(supplierVariantId);
+  if (!q.ok) {
+    rt.counters.liveGateUnavailable += 1;
+    return { kind: "pass", hint: null, detail: `live quote unavailable (${q.reason}: ${q.detail})` };
+  }
+  const hint = toLiveQuoteHint(q.quote, q.product.fetchedAt);
+  const verdict = evaluateLiveQuote({ lanes: q.quote.lanes, sellChf: input.sellChf, policy: input.policy });
+  if (verdict.status === "buyable" || verdict.status === "wrong_lane_only") {
+    // wrong_lane_only: the page path mails ops with the Standard offer; keep that behaviour.
+    rt.counters.liveGatePass += 1;
+    return { kind: "pass", hint, detail: verdict.detail };
+  }
+  rt.counters.liveGateRefused += 1;
+  return { kind: "refuse", verdict, hint };
+}
+
+/** Live gate verdict → the same outcome the browser would have produced, without the browser. */
+function liveGateRawResult(verdict: Exclude<LiveGateVerdict, { status: "buyable" | "wrong_lane_only" }>): RawCheckoutResult {
+  const reason = verdict.status === "oos_no_ask" ? "oos_no_ask" : verdict.status === "cap" ? "cap" : "margin";
+  return { kind: "needs_human", reason, detail: verdict.detail };
 }
 
 /** GOAT price watch. Returns true if the pair should wait (alert sent, inside the hold window). */
@@ -409,9 +528,45 @@ function matchResult(
 
 async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number> {
   const batch: ShopifyJob[] = [];
+  const hints = new Map<string, LiveQuoteHint>();
   for (const j of ordered) {
     if (batch.length >= rt.cfg.batchSize) break;
     if (!(await isOn()) && !rt.cfg.once) break;
+    if (rt.cfg.liveGate) {
+      const sv = await resolveSupplierVariantForLine({
+        sku: j.sku,
+        gtin: j.gtin ?? null,
+        sizeEU: j.sizeEU,
+        title: j.title,
+        saleChf: j.saleChf,
+      }).catch(() => null);
+      const gate = await liveGateFor(rt, sv?.supplierVariantId, {
+        sellChf: j.saleChf,
+        policy: { kind: "desired", desired: j.express ? "EXPRESS" : "STANDARD", maxAllInChf: Math.min(SHOPIFY_MAX_ALL_IN_CHF, rt.cfg.maxAllInChf) },
+      });
+      if (gate.kind === "refuse") {
+        log(`live gate ${j.orderRef} ${gate.verdict.status} — ${gate.verdict.detail}`);
+        if (!rt.cfg.dryRun) {
+          await appendEvent({ t: Date.now(), ev: "attempt", key: j.key, source: "shopify", orderRef: j.orderRef, title: j.title, sizeEU: j.sizeEU, slug: j.slug });
+        }
+        await handleOutcome(
+          rt,
+          {
+            key: j.key,
+            source: "shopify",
+            orderRef: j.orderRef,
+            title: j.title,
+            express: j.express,
+            createdAt: j.createdAt,
+            ctx: { sellChf: j.saleChf, liveLanes: gate.hint.lanes, source: "live_gate" },
+          },
+          classifyResult(liveGateRawResult(gate.verdict))
+        );
+        continue;
+      }
+      if (gate.hint) hints.set(j.key, gate.hint);
+      log(`live gate ${j.orderRef} ok — ${gate.detail}`);
+    }
     if (await goatHold(rt, { ...j, lane: j.express ? "EXPRESS" : "STANDARD", slug: j.slug })) {
       log(`goat hold ${j.orderRef} (${j.title.slice(0, 40)})`);
       continue;
@@ -457,6 +612,7 @@ async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number>
     sizeEU: j.sizeEU,
     lineItemId: j.lineItemId,
     allowRebuyOfCancelled: j.rebuyOfCancelled,
+    liveQuote: hints.get(j.key) ?? null,
   }));
   let batchFailed = false;
   try {
@@ -465,7 +621,7 @@ async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number>
       dryRun: rt.cfg.dryRun,
       confirmLive: !rt.cfg.dryRun,
       maxAllInChf: rt.cfg.maxAllInChf,
-      shouldStop: () => sessionSpendReached(rt.spentChf, rt.cfg.spendCapChf) || shouldYieldQueue(rt.shopifyFailStreak),
+      shouldStop: () => sessionSpendReached(effectiveSpent(rt), rt.cfg.spendCapChf) || shouldYieldQueue(rt.shopifyFailStreak),
       onBought: async (total) => ((await noteSpend(rt, total)) === "stop" ? "stop" : undefined),
       onResult: (result) => {
         rt.shopifyFailStreak = nextFailStreak(rt.shopifyFailStreak, shopifyResultStreakOutcome(result));
@@ -480,7 +636,20 @@ async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number>
       const r = row.result as RawCheckoutResult;
       await handleOutcome(
         rt,
-        { key: j.key, source: "shopify", orderRef: j.orderRef, title: j.title, express: j.express, createdAt: j.createdAt },
+        {
+          key: j.key,
+          source: "shopify",
+          orderRef: j.orderRef,
+          title: j.title,
+          express: j.express,
+          createdAt: j.createdAt,
+          ctx: {
+            sellChf: j.saleChf,
+            liveLanes: hints.get(j.key)?.lanes ?? null,
+            chosenLane: r.lane ?? null,
+            pageTotalChf: r.totalChf ?? null,
+          },
+        },
         classifyResult(r)
       );
     }
@@ -551,6 +720,7 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
     skipOrders: rt.cfg.skipGalaxusOrders,
     includeOrders: untilInclude,
     forceLines: overrides,
+    includeWarehouse: rt.cfg.galaxusWarehouse,
     log,
   });
   const caps = await readLineCaps();
@@ -582,7 +752,8 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
   // they must not eat the per-cycle slots (278 todo were 90 % non-StockX = 20+ cycles).
   let browserTried = 0;
   let handled = 0;
-  const isOnSup = async () => rt.cfg.once || (await isOn());
+  // A halt (manual or card/cap) must also stop the retry loop of the pair in flight.
+  const isOnSup = async () => (rt.cfg.once || (await isOn())) && !(await isHalted()) && !(await exists(NIGHT_HALT_FILE));
   for (const pair of todo) {
     if (browserTried >= rt.cfg.galaxusPerCycle || handled >= 400) break;
     if (!(await isOnSup()) || (await isHalted()) || (await exists(NIGHT_HALT_FILE))) break;
@@ -590,6 +761,29 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
     const key = jobKey("galaxus", { orderRef: pair.galaxusOrderId, lineId: pair.lineId, unitIndex: pair.unitIndex });
     rt.phase = `galaxus:${pair.galaxusOrderId}:${pair.unitIndex}`;
     const forced = overrideForLine(overrides, pair);
+    let liveQuote: LiveQuoteHint | null = null;
+    if (!forced && !caps.has(String(pair.galaxusOrderId)) && rt.cfg.liveGate) {
+      const gated = await galaxusLiveGate(rt, pair);
+      if (gated.kind === "refuse") {
+        const k = pairKey(pair);
+        night[k] = {
+          status: gated.verdict.status === "oos_no_ask" ? "no_sellers" : "too_expensive",
+          reason: gated.verdict.status === "oos_no_ask" ? "oos_no_ask" : gated.verdict.status === "cap" ? "cap" : "margin_abort",
+          detail: gated.verdict.detail.slice(0, 300),
+          at: Date.now(),
+          title: pair.productName,
+          orderId: pair.galaxusOrderId,
+          failCounts: night[k]?.failCounts,
+        };
+        await saveNightState(night);
+        log(`live gate galaxus ${pair.galaxusOrderId} u${pair.unitIndex} ${gated.verdict.status} — ${gated.verdict.detail}`);
+        await mirrorGalaxus(rt, pair, key, night[k]!, { liveLanes: gated.hint.lanes, source: "live_gate" });
+        handled += 1;
+        continue;
+      }
+      liveQuote = gated.hint;
+      if (gated.detail) log(`live gate galaxus ${pair.galaxusOrderId} u${pair.unitIndex} ok — ${gated.detail}`);
+    }
     if (!forced && !caps.has(String(pair.galaxusOrderId)) && (await galaxusGoatHold(rt, pair, key))) continue;
     const before = night[pairKey(pair)];
     if (!rt.cfg.dryRun) {
@@ -605,7 +799,7 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
     const lineCapChf = forced?.capChf ?? caps.get(String(pair.galaxusOrderId));
     if (forced) log(`line-override ${pair.galaxusOrderId} ${pair.lineId} max=${lineCapChf}`);
     else if (lineCapChf != null) log(`line-cap ${pair.galaxusOrderId} max=${lineCapChf}`);
-    await processPair(pair, night, { isOn: isOnSup, lineCapChf });
+    await processPair(pair, night, { isOn: isOnSup, lineCapChf, liveQuote, dryRun: rt.cfg.dryRun });
     await saveNightState(night);
     done += 1;
     handled += 1;
@@ -632,6 +826,19 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
   return done;
 }
 
+async function galaxusLiveGate(rt: Runtime, pair: NightPair): Promise<LiveGate> {
+  try {
+    const r = await resolvePair(pair);
+    if (!r.ok) return { kind: "pass", hint: null, detail: "" };
+    return await liveGateFor(rt, r.candidate.supplierVariantId, {
+      sellChf: r.candidate.sellChf,
+      policy: { kind: "galaxus_noloss" },
+    });
+  } catch (e) {
+    return { kind: "pass", hint: null, detail: `live gate error ${String((e as Error)?.message || e).slice(0, 120)}` };
+  }
+}
+
 async function galaxusGoatHold(rt: Runtime, pair: NightPair, key: string): Promise<boolean> {
   if (!rt.cfg.goatWatch) return false;
   try {
@@ -655,8 +862,26 @@ async function galaxusGoatHold(rt: Runtime, pair: NightPair, key: string): Promi
 }
 
 /** Night-buyer state → unified ledger + learnings. */
-async function mirrorGalaxus(rt: Runtime, pair: NightPair, key: string, s: PairState): Promise<void> {
-  const base = { key, source: "galaxus" as const, orderRef: pair.galaxusOrderId, title: pair.productName };
+async function mirrorGalaxus(
+  rt: Runtime,
+  pair: NightPair,
+  key: string,
+  s: PairState,
+  ctx?: Pick<VerdictCtx, "sellChf" | "liveLanes" | "source">
+): Promise<void> {
+  const base = {
+    key,
+    source: "galaxus" as const,
+    orderRef: pair.galaxusOrderId,
+    title: pair.productName,
+    ctx: {
+      channel: galaxusChannel(pair.deliveryType),
+      unitIndex: pair.unitIndex,
+      chosenLane: s.lane ?? null,
+      pageTotalChf: s.totalChf ?? null,
+      ...ctx,
+    } satisfies VerdictCtx,
+  };
   let out: JobOutcome;
   if (s.status === "bought") {
     out = {
@@ -797,6 +1022,7 @@ async function writeStatus(rt: Runtime, extra: Record<string, unknown> = {}): Pr
     halted: await readHalt(),
     counters: rt.counters,
     spentChf: rt.spentChf,
+    externalChf: rt.externalChf,
     spendCapChf: rt.cfg.spendCapChf,
     lastError: rt.lastError,
     cardAlert: await readCardAlert(),
@@ -878,11 +1104,13 @@ export async function runCycle(rt: Runtime): Promise<CycleResult> {
         break;
       }
       rt.phase = "shopify-queue";
+      // No `stopAfterJobs`: that cap counted the oldest open lines before the ledger filter,
+      // so ≥15 blocked old lines hid every Express order of the day. Lines are disk-cached
+      // and API loads are bounded separately (maxApiLoads), so a full scan is cheap.
       const open = await buildShopifyJobs({
         since: cfg.shopifySince,
         only: cfg.onlyOrders,
         log,
-        stopAfterJobs: cfg.batchSize * 3,
       });
       const all = [...rt.rebuyJobs, ...open].filter((j) => !stateBlocks(rt.states.get(j.key), Date.now()));
       shopifyQueue = all.length;
@@ -916,7 +1144,8 @@ export async function runCycle(rt: Runtime): Promise<CycleResult> {
     }
   }
 
-  if (cfg.galaxus && !(await isHalted()) && !(await exists(NIGHT_HALT_FILE)) && (cfg.once || (await isOn()))) {
+  // `--orders=#…` names Shopify orders: it must never start a real Galaxus phase on the side.
+  if (cfg.galaxus && !cfg.onlyOrders && !(await isHalted()) && !(await exists(NIGHT_HALT_FILE)) && (cfg.once || (await isOn()))) {
     rt.galaxusFailStreak = 0;
     galaxusTried = await galaxusPhase(rt);
   }
@@ -930,7 +1159,7 @@ export function createRuntime(cfg: SupervisorConfig, states: Map<string, JobStat
     cfg,
     states,
     alerted: new Map(),
-    counters: { bought: 0, verdicts: 0, retries: 0, halts: 0, goatAlerts: 0 },
+    counters: { bought: 0, verdicts: 0, retries: 0, halts: 0, goatAlerts: 0, liveGatePass: 0, liveGateRefused: 0, liveGateUnavailable: 0 },
     phase: "start",
     startedAt: Date.now(),
     lastRebuyAt: 0,
@@ -941,6 +1170,8 @@ export function createRuntime(cfg: SupervisorConfig, states: Map<string, JobStat
     escalated: new Map(),
     lastError: null,
     spentChf: 0,
+    externalChf: 0,
+    sessionSince: Date.now(),
     sessionId: "",
   };
 }
@@ -954,8 +1185,12 @@ export async function runSupervisor(cfg: SupervisorConfig): Promise<void> {
   const reduced = await loadReduced();
   const rt = createRuntime(cfg, reduced.states);
   rt.sessionId = (await fs.readFile(ON_FILE, "utf8").catch(() => "")).trim() || `pid:${process.pid}`;
-  const savedSpend = await readJson<{ session: string; spentChf: number; capChf: number } | null>(SESSION_SPEND_FILE, null);
+  const savedSpend = await readJson<{ session: string; since?: string; spentChf: number; capChf: number } | null>(SESSION_SPEND_FILE, null);
   rt.spentChf = resumeSessionSpend(savedSpend, rt.sessionId, cfg.spendCapChf);
+  // Same session resumed: external purchases since its first start still count.
+  const savedSince = savedSpend && savedSpend.session === rt.sessionId && savedSpend.since ? Date.parse(savedSpend.since) : NaN;
+  rt.sessionSince = Number.isFinite(savedSince) ? savedSince : rt.startedAt;
+  await refreshExternalSpend(rt);
   // Rebuild GOAT alert memory from the ledger notes.
   for (const e of await readEvents()) {
     if (e.ev === "note" && e.msg.startsWith("goat_alert:")) {
@@ -965,7 +1200,7 @@ export async function runSupervisor(cfg: SupervisorConfig): Promise<void> {
   }
   log(
     `start dry=${cfg.dryRun} shopify=${cfg.shopify} galaxus=${cfg.galaxus} rebuy=${cfg.rebuy} batch=${cfg.batchSize} shopifyAccount=${shopifyStockxAccount()}` +
-      (cfg.spendCapChf != null ? ` spend=${rt.spentChf}/${cfg.spendCapChf}` : "")
+      (cfg.spendCapChf != null ? ` spend=${rt.spentChf}+ext${rt.externalChf}/${cfg.spendCapChf}` : "")
   );
   let beatTimer: ReturnType<typeof setInterval> | null = null;
   try {

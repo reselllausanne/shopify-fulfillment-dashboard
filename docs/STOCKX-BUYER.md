@@ -23,10 +23,40 @@ MCP: `scripts/stockx-buyer-mcp.ts`.
 | In-flight marker: `attempt` with no result on restart → buying list check, then `needs_review` | `supervisor.ts` |
 | Paid without order number → halt, never retry blind | `policy.ts`, night buyer |
 | Single instance lock (`night-buyer.lock`), one Chrome per profile | `galaxusNightBuyer.ts` |
+| Rebuy of a cancelled buy: prebuy check still runs, minus the cancelled order's own receipt / history row (`rebuyOf`); a purchase made after the cancellation blocks; nothing is auto-linked over the cancelled match | `prebuyDedupe.ts` `filterRebuyHits`, `stockxCheckout.ts` |
+
+Rebuy keys carry the cancelled StockX order number (`shopify:<line>:rebuy:<match8>:<number>`,
+`rebuyJobKey`): a second cancellation of the same line is a new key, so it is rebought instead of
+hitting the first rebuy's `bought` state for ever.
+
+Quantity > 1 on a Shopify line: one `OrderMatch` per line item, so the buyer buys one unit. Each
+extra unit gets a `BuyerLineVerdict` (`needs_review` / `qty_gt_1`, key `shopify:<line>:u<n>`) so the
+ops console shows « 2 unités commandées, 1 achetée ». Lines cached before this field existed count
+as 1 unit.
+
+## Live gate (pckt, before any browser)
+
+Before a pair reaches Chrome the supervisor reads the real StockX checkout totals for its exact
+size through pckt `/v1/stockx/subtotal` (`country_code=CH`, `currency_code=CHF`, 1 credit per
+product, cached 4 min in-process): one all-in per lane, the same numbers the lane cards show.
+`lib/stockxAutoCheckout/liveQuote.ts`.
+
+- No delivery method at that size → `no_sellers` verdict, no browser.
+- Cheapest allowed lane above the accepted loss (`STOCKX_MAX_LOSS_PCT`, +2 % tolerance) or above
+  the cap → `too_expensive`, no browser.
+- Customer Express with Standard-only sellers → still goes to the page (ops mail as before).
+- Otherwise the quote travels with the pair: before Place Order the page total must stay within
+  ±8 % / 8 CHF of the live lane total, else `price_moved` (retry with a fresh quote). A lane-card
+  misparse can no longer pay a wrong number.
+- pckt unavailable → the pair goes to the page as before (`liveGateUnavailable` counter).
+
+`STOCKX_BUYER_LIVE_GATE=0` disables it. Counters `liveGatePass` / `liveGateRefused` /
+`liveGateUnavailable` are in `status.json`.
 
 ## GOAT watch (alert only)
 
-Before each buy, KicksDB `/goat/products` gives the lowest ask (USD, US size). All-in estimate =
+Before each buy, the pckt cached GOAT catalog (`/v1/catalog/goat/search` + `/product`, USD, US
+size; KicksDB `/goat/products` only when `STX_DATA_SOURCE` is not `pckt`) gives the lowest ask. All-in estimate =
 `(ask + GOAT_SHIP_USD) * GOAT_USD_CHF * (1 + GOAT_IMPORT_VAT)`. If it beats the StockX all-in by
 `GOAT_MIN_SAVING_CHF` (30) and `GOAT_MIN_SAVING_PCT` (12%): Slack alert, StockX buy of that pair
 pauses `GOAT_HOLD_MINUTES` (30), then resumes by itself. `buyer_hold` blocks it for good.
@@ -46,8 +76,8 @@ review). Unknown signatures seen 3 times raise a Slack alert. `buyer_learnings` 
 ## Run
 
 ```bash
-npx tsx scripts/stockx-buyer.ts once --dry --orders=#7661     # lane check only
-npx tsx scripts/stockx-buyer.ts run --force                   # supervisor loop
+npx tsx scripts/stockx-buyer.ts once --dry --orders=#7661     # lane check only (Shopify only: --orders never runs a Galaxus phase)
+npx tsx scripts/stockx-buyer.ts run --force                   # supervisor loop (new session: spend counter restarts at 0)
 npx tsx scripts/stockx-buyer.ts status | queue | report | learnings
 npx tsx scripts/stockx-buyer.ts hold "#7707" "buy on GOAT"
 npx tsx scripts/stockx-buyer.ts halt "why" | resume | stop
@@ -75,13 +105,69 @@ Tools: `buyer_status` `buyer_queue` `buyer_report` `buyer_learnings` `buyer_expl
 
 ## Env
 
-`STOCKX_BUYER_SHOPIFY_SINCE` (unset = rolling `STOCKX_BUYER_SHOPIFY_LOOKBACK_DAYS`, 45) · `STOCKX_BUYER_GALAXUS_SINCE` (2026-10-22) ·
-`STOCKX_BUYER_GALAXUS_UNTIL` · `STOCKX_BUYER_GALAXUS_SKIP_ORDERS` · `STOCKX_BUYER_BATCH` (5) ·
-`STOCKX_BUYER_GALAXUS_PER_CYCLE` (12) · `STOCKX_BUYER_MAX_TRIES` (6) · `STOCKX_BUYER_GOAT_WATCH` (1) ·
-`GOAT_USD_CHF` `GOAT_SHIP_USD` `GOAT_IMPORT_VAT` `GOAT_MIN_SAVING_CHF` `GOAT_MIN_SAVING_PCT`
-`GOAT_HOLD_MINUTES` · `STOCKX_BUYER_DRY=1` · `STOCKX_BUYER_REBUY=0`.
+Runtime config lives in `.data/stockx-buyer/buyer.env` (sourced by the entrypoint loop before
+each `run`; read at process start only, so `stop` + `start` after editing it).
+
+`STOCKX_BUYER_SHOPIFY` (1) · `STOCKX_BUYER_GALAXUS` (1) · `STOCKX_BUYER_REBUY` (1) ·
+`STOCKX_BUYER_DRY=1` (no Place Order on either phase) ·
+`STOCKX_BUYER_SHOPIFY_SINCE` (unset = rolling `STOCKX_BUYER_SHOPIFY_LOOKBACK_DAYS`, 45) ·
+`STOCKX_BUYER_SHOPIFY_SKIP_ORDERS` (`#7780,#7821`) · `STOCKX_BUYER_SHOPIFY_ACCOUNT` (`default` | `galaxus`) ·
+`STOCKX_BUYER_GALAXUS_SINCE` (2026-10-22) · `STOCKX_BUYER_GALAXUS_UNTIL` · `STOCKX_BUYER_GALAXUS_DELAY_DAYS` (2) ·
+`STOCKX_BUYER_GALAXUS_SKIP_ORDERS` · `STOCKX_BUYER_GALAXUS_PER_CYCLE` (40 browser tries per cycle) ·
+`STOCKX_BUYER_BATCH` (5) · `STOCKX_BUYER_MAX_TRIES` (6) ·
+`STOCKX_BUYER_SPEND_CAP_CHF` (session cap: counted from `start`/`run --force`, persisted in
+`session-spend.json`; when hit the buyer halts, `resume` alone re-halts: raise the cap in
+`buyer.env` then `stop` + `start`) ·
+`STOCKX_BUYER_LIVE_GATE` (1) · `STOCKX_BUYER_GOAT_WATCH` (1) ·
+`GOAT_USD_CHF` `GOAT_SHIP_USD` `GOAT_IMPORT_VAT` `GOAT_MIN_SAVING_CHF` `GOAT_MIN_SAVING_PCT` `GOAT_HOLD_MINUTES`.
+
+Data files next to `buyer.env`: `line-overrides.json` (forced Galaxus lines, the only way
+warehouse lines get bought: `lineId`, `capChf`, `maxUnits`), `line-caps.json` (cap per Galaxus
+order id), `until-include.txt` (orders allowed past `UNTIL`), `stockx-never-buy.json`.
+
+ntfy pushes dedupe per key for 24 h (`lib/notify/ntfy.ts`), never forever.
 
 Proxy env stays as before: `STOCKX_PROXY_PIN=1 STOCKX_BROWSER_PROXY_MODE=on_fail DISPLAY=:99`.
+
+## Purchases outside the supervisor
+
+`POST /api/admin/stockx-checkout` (admin UI, host crons `shopify-express-daily-buy-cron.sh` 09:15 and
+`shopify-cashflow-lag-buy-cron.sh` 10:00) places orders with the same Chrome profiles but outside the
+supervisor's session: no spend cap, no halt. `lib/stockxBuyer/liveBuyGuard.ts` runs before every live
+action there (`confirm`, `auto_one`, `auto_easy_email_rest`, `shopify_batch_buy`, `express_daily_buy`;
+dry runs pass) and answers `409 { blockedBy }` when `buyer.halt` exists, the card alert is active, the
+night-buyer halt file exists, or the supervisor heartbeat is under 5 min. `force: true` from a signed-in
+admin skips only the heartbeat check; the crons (localhost) cannot force. `STOCKX_LIVE_BUY_GUARD=0`
+disables the guard.
+
+Shared spend cap: every purchase these actions place is appended to
+`.data/stockx-buyer/external-spend.jsonl` (`lib/stockxBuyer/externalSpend.ts`). The supervisor adds the
+external spend since its session began (`session-spend.json.since`) to its own counter before each cap
+check (`noteSpend`, `capAlreadyHit`, batch `shouldStop`) and shows it as `externalChf` in `status.json`.
+While a session is alive the guard refuses a purchase once supervisor + external spend reaches
+`spendCapChf` (`blockedBy: spend_cap`, no force). A stale status from a finished session never blocks.
+
+## Verdicts in the database (`BuyerLineVerdict`)
+
+Every decision is appended to `BuyerLineVerdict` (`lib/stockxBuyer/verdictStore.ts`), the
+single source the ops console reads to explain *why* a line is not bought and at *what live
+price* (`docs/OPS-CONSOLE-SPEC.md` §0.10 B). The `.data` files stay the buyer's own journal.
+
+| `source` | Written when | Price context |
+| --- | --- | --- |
+| `live_gate` | refused before any browser (pckt live totals) | `sellChf`, `liveLanes`, `cheapestChf` |
+| `checkout` | page result: bought / verdict / retry, Shopify and Galaxus | + `chosenLane`, `pageTotalChf`, `stockxOrderNumber` |
+| `rebuy_sweep` | a cancelled StockX buy the sweep will not rebuy (`rebuy_window`, `rebuy_no_slug`, `rebuy_<precheck>`) | `sellChf` |
+| `queue_skip` | a line that never becomes a job (`no_size`, `no_slug`, `non_stockx`) | `sellChf` |
+
+`queue_skip` / `rebuy_sweep` are deduped in memory per (lineKey, status, reason) for 24 h.
+Writes never throw and are skipped in `--dry`. `channel` is `shopify`, `galaxus_dd` or `galaxus_wh`.
+
+## Galaxus warehouse orders in the general queue
+
+`STOCKX_BUYER_GALAXUS_WAREHOUSE=1` puts `warehouse_delivery` orders in the night queue with the
+same guards and order as direct delivery (oldest first, never-buy, owned stock, live gate,
+spend cap). Default `0`: warehouse lines are bought only through `line-overrides.json`.
 
 ## Not covered yet
 

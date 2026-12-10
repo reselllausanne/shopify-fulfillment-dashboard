@@ -13,6 +13,7 @@ import {
   notifyGalaxusFeedStale,
   notifyGalaxusMasterSpecsFeedStale,
 } from "@/galaxus/ops/feedFailureAlert";
+import { conflictingDataFeedScopes, recoveryTriggerSource } from "@/galaxus/ops/feedRecovery";
 import type { FeedScope, FeedTriggerSource } from "./types";
 
 /** How many crash-recovery requeues per scope inside the window before hard-stop + Slack. */
@@ -136,42 +137,71 @@ export async function reconcileStaleFeedRuns(maxAgeMs = STALE_FEED_RUN_MS) {
   const defaultCutoff = new Date(Date.now() - maxAgeMs);
   const masterCutoff = new Date(Date.now() - STALE_MASTER_SPECS_RUN_MS);
   const stockPriceCutoff = new Date(Date.now() - STALE_STOCK_PRICE_RUN_MS);
-  await prismaAny.galaxusFeedRun.updateMany({
-    where: {
-      finishedAt: null,
-      scope: "master-specs",
-      startedAt: { lt: masterCutoff },
-    },
-    data: {
-      finishedAt: new Date(),
-      success: false,
-      errorMessage: "Stale master-specs feed run timed out",
-    },
-  });
-  await prismaAny.galaxusFeedRun.updateMany({
-    where: {
-      finishedAt: null,
-      scope: { in: ["stock", "price", "stock-price", "full"] },
-      startedAt: { lt: stockPriceCutoff },
-    },
-    data: {
-      finishedAt: new Date(),
-      success: false,
-      errorMessage: "Stale stock/price feed run timed out",
-    },
-  });
-  await prismaAny.galaxusFeedRun.updateMany({
-    where: {
-      finishedAt: null,
-      scope: { notIn: ["master-specs", "stock", "price", "stock-price", "full"] },
-      startedAt: { lt: defaultCutoff },
-    },
-    data: {
-      finishedAt: new Date(),
-      success: false,
-      errorMessage: "Stale feed run timed out",
-    },
-  });
+
+  // This runs on every poll. One read of the (0–2) open runs decides whether any of the three
+  // sweeps has something to close; the UPDATEs below keep their own conditions and only run
+  // when an open run is actually past its cutoff — instead of three UPDATE scans per poll.
+  const openRuns: Array<{ scope: string | null; startedAt: Date | string }> =
+    await prismaAny.galaxusFeedRun.findMany({
+      where: { finishedAt: null },
+      select: { scope: true, startedAt: true },
+    });
+  if (!Array.isArray(openRuns) || openRuns.length === 0) return;
+  const stockPriceScopes = ["stock", "price", "stock-price", "full"];
+  const hasStale = (matchesScope: (scope: string) => boolean, cutoff: Date) =>
+    openRuns.some(
+      (run) =>
+        matchesScope(String(run.scope ?? "")) &&
+        new Date(run.startedAt).getTime() < cutoff.getTime()
+    );
+
+  if (hasStale((scope) => scope === "master-specs", masterCutoff)) {
+    await prismaAny.galaxusFeedRun.updateMany({
+      where: {
+        finishedAt: null,
+        scope: "master-specs",
+        startedAt: { lt: masterCutoff },
+      },
+      data: {
+        finishedAt: new Date(),
+        success: false,
+        errorMessage: "Stale master-specs feed run timed out",
+      },
+    });
+  }
+  if (hasStale((scope) => stockPriceScopes.includes(scope), stockPriceCutoff)) {
+    await prismaAny.galaxusFeedRun.updateMany({
+      where: {
+        finishedAt: null,
+        scope: { in: stockPriceScopes },
+        startedAt: { lt: stockPriceCutoff },
+      },
+      data: {
+        finishedAt: new Date(),
+        success: false,
+        errorMessage: "Stale stock/price feed run timed out",
+      },
+    });
+  }
+  if (
+    hasStale(
+      (scope) => scope !== "master-specs" && !stockPriceScopes.includes(scope),
+      defaultCutoff
+    )
+  ) {
+    await prismaAny.galaxusFeedRun.updateMany({
+      where: {
+        finishedAt: null,
+        scope: { notIn: ["master-specs", ...stockPriceScopes] },
+        startedAt: { lt: defaultCutoff },
+      },
+      data: {
+        finishedAt: new Date(),
+        success: false,
+        errorMessage: "Stale feed run timed out",
+      },
+    });
+  }
 }
 
 /** RUNNING triggers with no finish — reaped so a dead worker cannot block a scope. */
@@ -211,10 +241,11 @@ export async function recoverFeedRunsAfterExecutorRestart(): Promise<{
   hardStoppedScopes: FeedScope[];
 }> {
   const prismaAny = prisma as any;
-  const inFlight: Array<{ id: string; scope: string }> = await prismaAny.galaxusFeedRun.findMany({
-    where: { finishedAt: null },
-    select: { id: true, scope: true },
-  });
+  const inFlight: Array<{ id: string; scope: string; triggerSource: string | null }> =
+    await prismaAny.galaxusFeedRun.findMany({
+      where: { finishedAt: null },
+      select: { id: true, scope: true, triggerSource: true },
+    });
   if (inFlight.length === 0) {
     return { closedRuns: 0, requeuedScopes: [], hardStoppedScopes: [] };
   }
@@ -263,7 +294,12 @@ export async function recoverFeedRunsAfterExecutorRestart(): Promise<{
       }).catch(() => undefined);
       continue;
     }
-    await enqueueFeedPushTrigger({ scope, triggerSource: "manual" });
+    // Re-queue under the dead run's own source: "manual" would force a live export plus
+    // check-all (8/8 such recovery runs died on 2026-12-08/09, see feedRecovery.ts).
+    const triggerSource = recoveryTriggerSource(
+      inFlight.filter((row) => row.scope === scope).map((row) => row.triggerSource)
+    );
+    await enqueueFeedPushTrigger({ scope, triggerSource });
     requeuedScopes.push(scope);
   }
   return { closedRuns: inFlight.length, requeuedScopes, hardStoppedScopes };
@@ -302,6 +338,22 @@ async function supersetRunActive(scope: FeedScope): Promise<FeedScope | null> {
   if (supersets.length === 0) return null;
   const active = await (prisma as any).galaxusFeedRun.findFirst({
     where: { finishedAt: null, scope: { in: supersets } },
+    select: { scope: true },
+  });
+  return (active?.scope as FeedScope) ?? null;
+}
+
+/**
+ * In-flight run of another data-feed scope (stock / price / stock-price / full). Each of
+ * those is a full catalog build when the snapshot is not usable; two at once in the feed
+ * worker's heap is what killed the process on 2026-12-08/09 (`stock` + `stock-price`
+ * started 1–2 min apart, both dead at ~57 min, then "crash recovery" re-queues).
+ */
+async function conflictingDataFeedRunActive(scope: FeedScope): Promise<FeedScope | null> {
+  const conflicting = conflictingDataFeedScopes(scope);
+  if (conflicting.length === 0) return null;
+  const active = await (prisma as any).galaxusFeedRun.findFirst({
+    where: { finishedAt: null, scope: { in: conflicting } },
     select: { scope: true },
   });
   return (active?.scope as FeedScope) ?? null;
@@ -708,10 +760,21 @@ export async function startFeedPushAsync(params: {
     // Defer a subset while a superset run is live (stock-price/full already produce this
     // scope's data): enqueue so it drains after, never a dropped push.
     const covering = !active && (await supersetRunActive(params.scope));
+    // One data-feed build at a time per process: a `stock` run live means `stock-price`
+    // (or `price`) waits in the queue instead of starting a second catalog export.
+    const siblingBuilding =
+      !active && !covering && (await conflictingDataFeedRunActive(params.scope));
     // Give master-specs the box to itself — queue lighter pushes while it builds.
     const heavyMasterActive =
       params.scope !== "master-specs" && (await masterSpecsRunActive());
-    if (active || covering || delegateToWorker || cooldown || heavyMasterActive) {
+    if (
+      active ||
+      covering ||
+      siblingBuilding ||
+      delegateToWorker ||
+      cooldown ||
+      heavyMasterActive
+    ) {
       const queued = await enqueueFeedPushTrigger({
         scope: params.scope,
         triggerSource: params.triggerSource,
@@ -777,6 +840,10 @@ async function tryStartPendingFeedPush(
     // finishes (finalize -> drainFeedPushQueue) with fresh DB values, so no push is lost.
     const coveringScope = await supersetRunActive(scope);
     if (coveringScope) return null;
+
+    // One data-feed build at a time: stay PENDING while another stock/price build is live;
+    // its finalize drains the queue, so this row starts right after.
+    if (await conflictingDataFeedRunActive(scope)) return null;
 
     // Leave lighter pushes PENDING while master-specs builds — they drain next tick.
     if (scope !== "master-specs" && (await masterSpecsRunActive())) return null;

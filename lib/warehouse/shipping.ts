@@ -1,0 +1,551 @@
+import { Prisma } from "@prisma/client";
+import { classifyScan } from "./codes";
+import { isSalesLinkEnabled } from "./config";
+import type { WarehouseConn, WarehouseDb } from "./db";
+import { depositSaleBlockers, depositSaleFactsFromRow, type DepositSaleFacts } from "./depositSale";
+import { conflict, invalid, notFound } from "./errors";
+import { assertWritesEnabled } from "./operations";
+import { recordOpenLines } from "./saleLines";
+import { listActiveAllocations, listSaleCandidates, reserveUnitForLine, type SaleAllocationView, type SaleCandidate } from "./sales";
+import { gtinKey } from "./shopStock";
+import type { ActorContext } from "./types";
+import { resolveScan } from "./units";
+
+/**
+ * Everything that still has to be shipped, and where each pair is.
+ *
+ * The warehouse does not read orders. A *source* (given by the application, see setShippingSource) lists the
+ * lines still to ship with what is known about the purchase made for each unit. The warehouse adds the one
+ * thing it knows: which labelled pair on a shelf can serve a unit, and which pair is already reserved.
+ *
+ * One unit = one row = one next gesture:
+ *   PICK                a labelled pair is on a shelf for it (reserved or free)
+ *   ARRIVED             the pair bought for this order is here: label it and send it
+ *   ON_THE_WAY          bought, not here yet
+ *   TO_BUY              nothing bought, nothing on the shelves
+ *   SUPPLIER_CANCELLED  the purchase fell through, nothing on the shelves
+ *   OTHER_STOCK         served by another supplier, or by a stock that carries no label of ours
+ *
+ * Nothing here ships anything or talks to a channel. The only write is a reservation, which can be undone.
+ */
+
+export type SupplyStage = "IN_STOCK" | "ARRIVED" | "BOUGHT" | "NOT_BOUGHT" | "SUPPLIER_CANCELLED" | "OTHER_SUPPLIER";
+
+/** What is known about the purchase for one unit still to ship. */
+export type UnitSupply = {
+  stage: SupplyStage;
+  tracking: string | null;
+  supplierRef: string | null;
+  eta: string | null;
+  supplierName?: string;
+  /** Position of the unit in its line (0-based); its position in the list when absent. */
+  index?: number;
+  /** When the purchase was made, when known. */
+  purchasedAt?: string | null;
+  /** The unit's state in the source's own words (the order book's: PICKED, PACKED…), when it has one. */
+  state?: string | null;
+};
+
+export type ShippingLineInput = {
+  /** Opaque code of where the order comes from, and the words a person reads. */
+  channel: string;
+  channelLabel: string;
+  orderRef: string;
+  orderKey: string | null;
+  /** The channel's own order number when it differs from orderRef (what its portal searches by). */
+  channelOrderId?: string | null;
+  lineRef: string;
+  productName: string;
+  sizeLabel: string | null;
+  gtin: string | null;
+  sku: string | null;
+  imageUrl: string | null;
+  customerName: string | null;
+  countryCode: string | null;
+  express: boolean;
+  orderDate: string;
+  /** Page of the application where the parcel label of this line is made. */
+  labelScreen: string;
+  /** Units ordered on the line, sent or not; the list below holds only those still to ship. */
+  lineQuantity?: number;
+  /** One entry per unit still to ship. */
+  units: UnitSupply[];
+};
+
+export type ShippingSnapshot = { lines: ShippingLineInput[]; warnings: string[]; at: string };
+
+/** A unit a code names in the source's own registry, open or already gone. */
+export type CodeHit = {
+  kind: "ORDER" | "SUPPLIER" | "TRACKING" | "OUT_TRACKING" | "GTIN";
+  channel: string;
+  lineRef: string;
+  unitIndex: number;
+  orderRef: string;
+  state: string;
+  /** The state in words. */
+  stateLabel: string;
+  open: boolean;
+};
+
+/** One order line found by a free search, with the state of each of its units. */
+export type SearchHit = {
+  channel: string;
+  channelLabel: string;
+  orderRef: string;
+  channelOrderId: string | null;
+  lineRef: string;
+  productName: string;
+  sizeLabel: string | null;
+  gtin: string | null;
+  sku: string | null;
+  customerName: string | null;
+  orderDate: string;
+  units: { unitIndex: number; state: string; stateLabel: string; open: boolean }[];
+  /** Units still to ship. */
+  open: number;
+};
+
+export type ShippingSource = {
+  list(opts?: { fresh?: boolean }): Promise<ShippingSnapshot>;
+  /** Every written form of a parcel number (carriers print longer codes than they store). */
+  trackingKeys(code: string): string[];
+  /** What a code names among every unit the source knows, open or not; absent when it keeps no registry. */
+  findByCode?(code: string): Promise<CodeHit[]>;
+  /** Free search (order, purchase, parcel, barcode, SKU, start of a name, customer), open or not. */
+  search?(query: string): Promise<SearchHit[]>;
+};
+
+/** Free search for the cases where the order number is unknown; empty when the source keeps no registry. */
+export async function searchShipping(query: string): Promise<{ hits: SearchHit[] }> {
+  const q = String(query ?? "").trim();
+  if (!source?.search || q.length < 2) return { hits: [] };
+  return { hits: await source.search(q) };
+}
+
+let source: ShippingSource | null = null;
+export function setShippingSource(next: ShippingSource | null): void {
+  source = next;
+}
+
+export type ShippingStep = "PICK" | "ARRIVED" | "ON_THE_WAY" | "TO_BUY" | "SUPPLIER_CANCELLED" | "OTHER_STOCK";
+
+export const SHIPPING_STEPS: ShippingStep[] = ["PICK", "ARRIVED", "ON_THE_WAY", "TO_BUY", "SUPPLIER_CANCELLED", "OTHER_STOCK"];
+
+export type ShippingPair = {
+  unitId: string;
+  shortRef: string;
+  locationCode: string | null;
+  locationShortCode: string | null;
+  ownerName: string | null;
+  /** Set when this pair is reserved for this very line. */
+  allocationId: string | null;
+  /** The photo on the pair's own record, shown when the channel gave none. */
+  imageUrl: string | null;
+  /** Place of the pair's location on the walk through the racks; null when it has no location. */
+  walkSequence?: number | null;
+};
+
+export type ShippingRow = Omit<ShippingLineInput, "units"> & {
+  key: string;
+  unitNo: number;
+  unitCount: number;
+  step: ShippingStep;
+  pair: ShippingPair | null;
+  tracking: string | null;
+  supplierRef: string | null;
+  eta: string | null;
+  /** The promised delivery of the purchase has passed and the pair is not here. */
+  late: boolean;
+  ageDays: number;
+  purchasedAt: string | null;
+  /** The unit's state in the order book (PICKED once taken from the shelf, PACKED once in a parcel); null without a book. */
+  bookState?: string | null;
+  /** Why this unit needs a person today, in words; null when it simply waits its turn. */
+  blocked: string | null;
+  note: string | null;
+};
+
+export type ShippingBoard =
+  | {
+      available: true;
+      at: string;
+      rows: ShippingRow[];
+      counts: Record<ShippingStep, number>;
+      /** Units that need a person today (see whyBlocked). */
+      blocked: number;
+      channels: { code: string; label: string; count: number }[];
+      countries: string[];
+      warnings: string[];
+      /** False: pairs can be seen but not reserved on this installation. */
+      reservationsEnabled: boolean;
+    }
+  | { available: false; reason: string };
+
+const DAY = 86_400_000;
+/** An order still open after this many days is not waiting any more: someone has to look at it. */
+export const BLOCKED_AFTER_DAYS = 21;
+/** A purchase with no parcel number after this many days is not on its way. */
+export const NO_TRACKING_AFTER_DAYS = 14;
+
+/** Pure: why a unit needs a person today, or null. The daily list of stuck units is made of these. */
+export function whyBlocked(r: { step: ShippingStep; ageDays: number; late: boolean; purchasedAt: string | null; tracking: string | null }, now: number = Date.now()): string | null {
+  if (r.late) return "Livraison promise dépassée, paire pas arrivée.";
+  if (r.step === "ON_THE_WAY" && !r.tracking && r.purchasedAt) {
+    const days = Math.floor((now - Date.parse(r.purchasedAt)) / DAY);
+    if (days > NO_TRACKING_AFTER_DAYS) return `Achat sans numéro de suivi depuis ${days} jours.`;
+  }
+  if (r.step !== "PICK" && r.step !== "ARRIVED" && r.ageDays > BLOCKED_AFTER_DAYS) return `Commande ouverte depuis ${r.ageDays} jours.`;
+  return null;
+}
+
+/**
+ * A shelf candidate and, for a depositor's pair, what must also hold for it to serve an order (depositSale.ts): an
+ * ACTIVE agreement and a price entered. Filled by withDepositSaleFacts; absent = unknown = not met (never sold by default).
+ */
+export type ShippingCandidate = SaleCandidate & { depositSale?: DepositSaleFacts | null };
+
+/** Attach those facts to the depositor pairs among these candidates (one read; own pairs are left as they are). */
+export async function withDepositSaleFacts(conn: WarehouseConn, candidates: SaleCandidate[]): Promise<ShippingCandidate[]> {
+  const ids = [...new Set(candidates.filter((c) => c.ownerKind === "PARTNER").map((c) => c.unitId))];
+  if (!ids.length) return candidates;
+  // Keep in step with units.setUnitSaleState: the price in force (VALIDATED = set by the partner or staff, > 0).
+  const rows = await conn.$queryRaw<{ unitId: string; agreementActive: boolean | null; hasPrice: boolean | null }[]>(Prisma.sql`
+    SELECT u."id" AS "unitId",
+           EXISTS (SELECT 1 FROM "WarehouseDepositAgreement" ag WHERE ag."partnerId" = u."ownerPartnerId" AND ag."status" = 'ACTIVE') AS "agreementActive",
+           EXISTS (SELECT 1 FROM "WarehouseUnitPrice" pr
+                    WHERE pr."unitId" = u."id" AND pr."itemId" = u."itemId" AND pr."status" = 'VALIDATED' AND pr."publicPrice" > 0) AS "hasPrice"
+    FROM "WarehouseUnit" u WHERE u."id" IN (${Prisma.join(ids)})`);
+  const facts = new Map(rows.map((r) => [r.unitId, depositSaleFactsFromRow(r)]));
+  return candidates.map((c) => (c.ownerKind === "PARTNER" ? { ...c, depositSale: facts.get(c.unitId) ?? null } : c));
+}
+
+/**
+ * Why a pair does not serve an order on its own, or null when it is free to sell. A depositor's pair needs the sale
+ * right, an ACTIVE agreement and a price entered. Own pairs are unchanged.
+ */
+export function notFreeToSellReason(c: ShippingCandidate): string | null {
+  if (c.blockers.length) return c.blockers.join(", ");
+  if (c.ownerKind !== "PARTNER") return null;
+  if (c.saleState === "STORAGE_ONLY") return "paire d'un déposant en « stockage seul »";
+  const missing = depositSaleBlockers(c.depositSale);
+  return missing.length ? `paire d'un déposant : ${missing.join(", ")}` : null;
+}
+
+/** A pair kept for a depositor with no sale right, no active agreement or no price never serves an order on its own. */
+export const isFreeToSell = (c: ShippingCandidate) => notFreeToSellReason(c) === null;
+
+const pairFromCandidate = (c: SaleCandidate): ShippingPair => ({
+  unitId: c.unitId,
+  shortRef: c.shortRef,
+  locationCode: c.locationCode,
+  locationShortCode: c.locationShortCode,
+  ownerName: c.ownerKind === "PARTNER" ? c.ownerName : null,
+  allocationId: null,
+  imageUrl: c.itemImageUrl ?? null,
+  walkSequence: c.locationWalkSequence ?? null,
+});
+
+const pairFromAllocation = (a: SaleAllocationView): ShippingPair => ({
+  unitId: a.unitId,
+  shortRef: a.shortRef,
+  locationCode: a.locationCode,
+  locationShortCode: a.locationShortCode,
+  ownerName: a.ownerKind === "PARTNER" ? a.ownerName : null,
+  allocationId: a.id,
+  imageUrl: a.itemImageUrl ?? null,
+  walkSequence: a.locationWalkSequence ?? null,
+});
+
+/** Express first, then the oldest order: the order in which pairs are given and rows are shown. */
+const byUrgency = (a: ShippingLineInput, b: ShippingLineInput) =>
+  Number(b.express) - Number(a.express) || a.orderDate.localeCompare(b.orderDate) || a.lineRef.localeCompare(b.lineRef);
+
+/**
+ * Pure: give each unit still to ship its next step. A pair is promised to one unit only; the pair bought for
+ * an order is never replaced by a shelf pair behind the operator's back (it is only mentioned).
+ */
+export function buildShippingRows(
+  lines: ShippingLineInput[],
+  candidates: ShippingCandidate[],
+  allocations: SaleAllocationView[],
+  now: number = Date.now()
+): ShippingRow[] {
+  const free = new Map<string, SaleCandidate[]>();
+  const kept = new Map<string, number>();
+  for (const c of candidates) {
+    const key = gtinKey(c.gtin);
+    if (isFreeToSell(c)) free.set(key, [...(free.get(key) ?? []), c]);
+    else if (c.blockers.length === 0) kept.set(key, (kept.get(key) ?? 0) + 1);
+  }
+  const reserved = new Map<string, SaleAllocationView[]>();
+  for (const a of allocations) {
+    if (a.status !== "ACTIVE") continue;
+    const key = `${a.channel}:${a.lineRef ?? ""}`;
+    reserved.set(key, [...(reserved.get(key) ?? []), a]);
+  }
+
+  const rows: ShippingRow[] = [];
+  for (const line of [...lines].sort(byUrgency)) {
+    const { units, ...head } = line;
+    const mine = [...(reserved.get(`${line.channel}:${line.lineRef}`) ?? [])];
+    const key = line.gtin ? gtinKey(line.gtin) : "";
+    const shelf = free.get(key) ?? [];
+    const age = Math.max(0, Math.floor((now - Date.parse(line.orderDate)) / DAY));
+    // The reserved pairs go first to the units already taken from the shelf (picked, packed), then in order.
+    const held = new Map<number, SaleAllocationView>();
+    const taken = (u: UnitSupply) => u.state === "PICKED" || u.state === "PACKED";
+    units.forEach((u, i) => {
+      if (taken(u) && mine.length) held.set(i, mine.shift()!);
+    });
+    units.forEach((_, i) => {
+      if (!held.has(i) && mine.length) held.set(i, mine.shift()!);
+    });
+    units.forEach((unit, i) => {
+      let step: ShippingStep;
+      let pair: ShippingPair | null = null;
+      let note: string | null = null;
+      const allocation = held.get(i);
+      if (allocation) {
+        step = "PICK";
+        pair = pairFromAllocation(allocation);
+      } else if (unit.stage === "OTHER_SUPPLIER") {
+        // Someone else may be sending it: offering a shelf pair here could ship the order twice.
+        step = "OTHER_STOCK";
+        note = `Fournisseur ${unit.supplierName ?? "externe"}.${shelf.length ? " Une paire identique est en rayon." : ""}`;
+      } else if (unit.stage === "ARRIVED" || unit.stage === "BOUGHT") {
+        step = unit.stage === "ARRIVED" ? "ARRIVED" : "ON_THE_WAY";
+        if (step === "ON_THE_WAY" && shelf.length) note = "Une paire identique est en rayon.";
+      } else {
+        const next = shelf.shift();
+        if (next) {
+          step = "PICK";
+          pair = pairFromCandidate(next);
+          if (unit.stage === "NOT_BOUGHT") note = "En rayon : rien à acheter.";
+          if (unit.stage === "SUPPLIER_CANCELLED") note = "Achat annulé, mais la paire est en rayon.";
+        } else {
+          step = unit.stage === "NOT_BOUGHT" ? "TO_BUY" : unit.stage === "SUPPLIER_CANCELLED" ? "SUPPLIER_CANCELLED" : "OTHER_STOCK";
+          if (key && kept.get(key)) note = "La paire d'un déposant correspond : son accord est nécessaire.";
+        }
+      }
+      const eta = unit.eta && !Number.isNaN(Date.parse(unit.eta)) ? unit.eta : null;
+      const purchasedAt = unit.purchasedAt && !Number.isNaN(Date.parse(unit.purchasedAt)) ? unit.purchasedAt : null;
+      const index = unit.index ?? i;
+      const late = step === "ON_THE_WAY" && eta !== null && Date.parse(eta) < now - DAY;
+      rows.push({
+        ...head,
+        imageUrl: head.imageUrl ?? pair?.imageUrl ?? null,
+        key: `${line.channel}:${line.lineRef}:${index}`,
+        unitNo: index + 1,
+        unitCount: Math.max(line.lineQuantity ?? 0, units.length, index + 1),
+        step,
+        pair,
+        tracking: unit.tracking,
+        supplierRef: unit.supplierRef,
+        eta,
+        late,
+        ageDays: age,
+        purchasedAt,
+        bookState: unit.state ?? null,
+        blocked: whyBlocked({ step, ageDays: age, late, purchasedAt, tracking: unit.tracking }, now),
+        note,
+      });
+    });
+  }
+  return rows;
+}
+
+function summarize(rows: ShippingRow[]) {
+  const counts = Object.fromEntries(SHIPPING_STEPS.map((s) => [s, 0])) as Record<ShippingStep, number>;
+  const channels = new Map<string, { code: string; label: string; count: number }>();
+  const countries = new Set<string>();
+  let blocked = 0;
+  for (const r of rows) {
+    counts[r.step] += 1;
+    if (r.blocked) blocked += 1;
+    const c = channels.get(r.channel) ?? { code: r.channel, label: r.channelLabel, count: 0 };
+    c.count += 1;
+    channels.set(r.channel, c);
+    if (r.countryCode) countries.add(r.countryCode.toUpperCase());
+  }
+  return { counts, blocked, channels: [...channels.values()].sort((a, b) => a.label.localeCompare(b.label)), countries: [...countries].sort() };
+}
+
+export async function getShippingBoard(conn: WarehouseConn, opts: { fresh?: boolean } = {}): Promise<ShippingBoard> {
+  if (!source) return { available: false, reason: "La liste des commandes n'est pas branchée sur cette installation." };
+  let snapshot: ShippingSnapshot;
+  try {
+    snapshot = await source.list(opts);
+  } catch {
+    return { available: false, reason: "La liste des commandes est illisible pour le moment." };
+  }
+  const gtins = [...new Set(snapshot.lines.map((l) => l.gtin).filter((g): g is string => Boolean(g)))];
+  const [found, allocations] = await Promise.all([
+    listSaleCandidates(conn, gtins, { allowStorageOnly: true }),
+    listActiveAllocations(conn),
+  ]);
+  const candidates = await withDepositSaleFacts(conn, found);
+  const rows = buildShippingRows(snapshot.lines, candidates, allocations);
+  return { available: true, at: snapshot.at, rows, ...summarize(rows), warnings: snapshot.warnings, reservationsEnabled: isSalesLinkEnabled() };
+}
+
+// ───────────────────────────── One scan ─────────────────────────────
+
+export type ScannedPair = {
+  unitId: string;
+  shortRef: string;
+  name: string;
+  sizeLabel: string | null;
+  locationCode: string | null;
+  /** Why this pair cannot serve an order, in words; empty when it can. */
+  blockers: string[];
+};
+
+export type ShippingScan = {
+  kind: "PAIR" | "PARCEL" | "PRODUCT" | "ORDER" | "NOTHING";
+  message: string;
+  pair: ScannedPair | null;
+  /** Rows that answer the scan, most urgent first. */
+  rows: ShippingRow[];
+};
+
+const nothing = (message: string): ShippingScan => ({ kind: "NOTHING", message, pair: null, rows: [] });
+const plainRef = (v: string) => v.trim().replace(/^#/, "").toUpperCase();
+
+/** Pure part of the search among rows, for anything that is not one of our labels. */
+export function matchRows(rows: ShippingRow[], code: string, trackingKeys: (c: string) => string[]): { kind: ShippingScan["kind"]; rows: ShippingRow[] } {
+  const wanted = new Set(trackingKeys(code));
+  const parcel = rows.filter((r) => r.tracking && trackingKeys(r.tracking).some((k) => wanted.has(k)));
+  if (parcel.length) return { kind: "PARCEL", rows: parcel };
+  const digits = code.replace(/\s+/g, "");
+  if (/^\d{8,14}$/.test(digits)) {
+    const key = gtinKey(digits);
+    const product = rows.filter((r) => r.gtin && gtinKey(r.gtin) === key);
+    if (product.length) return { kind: "PRODUCT", rows: product };
+  }
+  const ref = plainRef(code);
+  if (ref.length >= 3) {
+    const order = rows.filter((r) => plainRef(r.orderRef) === ref || (r.supplierRef && plainRef(r.supplierRef) === ref));
+    if (order.length) return { kind: "ORDER", rows: order };
+  }
+  return { kind: "NOTHING", rows: [] };
+}
+
+export async function scanForShipping(conn: WarehouseConn, rawCode: string): Promise<ShippingScan> {
+  const code = String(rawCode ?? "").trim();
+  if (!code) return nothing("Rien à chercher.");
+  const board = await getShippingBoard(conn);
+  if (!board.available) return nothing(board.reason);
+
+  const kind = classifyScan(code).kind;
+  if (kind === "UNIT_LABEL") {
+    const scan = await resolveScan(conn, code);
+    if (scan.kind !== "UNIT") return nothing("Étiquette inconnue dans le stock.");
+    const gtins = await conn.$queryRaw<{ value: string }[]>(Prisma.sql`
+      SELECT "value" FROM "WarehouseItemAlias" WHERE "itemId" = ${scan.unit.itemId} AND "namespace" = 'GTIN'`);
+    const candidates = await withDepositSaleFacts(conn, await listSaleCandidates(conn, gtins.map((g) => g.value), { allowStorageOnly: true }));
+    const mine = candidates.find((c) => c.unitId === scan.unit.id) ?? null;
+    const held = board.rows.filter((r) => r.pair?.unitId === scan.unit.id && r.pair.allocationId);
+    const pair: ScannedPair = {
+      unitId: scan.unit.id,
+      shortRef: String(scan.unit.id).slice(0, 8),
+      name: scan.unit.itemName ?? "Paire",
+      sizeLabel: scan.unit.itemSizeLabel,
+      locationCode: scan.unit.currentLocationCode,
+      blockers: held.length ? [] : !mine ? ["paire sortie du stock ou déjà réservée"] : mine.blockers.length ? mine.blockers : [notFreeToSellReason(mine)].filter((x): x is string => x !== null),
+    };
+    if (held.length) return { kind: "PAIR", message: "Cette paire est réservée pour cette commande.", pair, rows: held };
+    const keys = new Set(gtins.map((g) => gtinKey(g.value)));
+    const same = board.rows.filter((r) => r.gtin && keys.has(gtinKey(r.gtin)) && !r.pair?.allocationId);
+    // An order whose own bought pair is already here does not wait for a shelf pair: shown last, for the record.
+    const settled = (r: ShippingRow) => r.step === "ARRIVED" || r.step === "OTHER_STOCK";
+    const waiting = same.filter((r) => !settled(r));
+    const rows = [...waiting, ...same.filter(settled)];
+    const message = !waiting.length
+      ? "Aucune commande n'attend cette paire."
+      : pair.blockers.length
+        ? `Cette paire ne peut pas partir : ${pair.blockers.join(", ")}.`
+        : waiting.length === 1
+          ? "Une commande attend cette paire."
+          : `${waiting.length} unités attendent ce modèle : la plus urgente est en premier.`;
+    return { kind: "PAIR", message, pair, rows };
+  }
+
+  // The source's registry knows every unit, gone or not: a code that names only closed units says so.
+  const src = source;
+  if (src?.findByCode) {
+    const hits = await src.findByCode(code);
+    if (hits.length) {
+      const kind = hitKind(hits[0].kind);
+      const keys = new Set(hits.filter((h) => h.open).map((h) => `${h.channel}:${h.lineRef}:${h.unitIndex}`));
+      const rows = board.rows.filter((r) => keys.has(r.key));
+      if (rows.length) return { kind, message: kind === "PARCEL" ? "Colis reconnu." : kind === "PRODUCT" ? "Code-barres reconnu." : "Commande trouvée.", pair: null, rows };
+      const [h] = hits;
+      const others = hits.length - 1;
+      return nothing(`Rien à expédier pour ce code : ${h.orderRef} · ${h.stateLabel.toLowerCase()}${others ? ` (et ${others} autre${others > 1 ? "s" : ""} unité${others > 1 ? "s" : ""})` : ""}.`);
+    }
+  }
+  const found = matchRows(board.rows, code, (c) => src!.trackingKeys(c));
+  if (found.kind === "NOTHING") return nothing("Aucune commande à expédier ne correspond.");
+  const message =
+    found.kind === "PARCEL" ? "Colis reconnu." : found.kind === "PRODUCT" ? "Code-barres reconnu." : "Commande trouvée.";
+  return { kind: found.kind, message, pair: null, rows: found.rows };
+}
+
+const hitKind = (k: CodeHit["kind"]): ShippingScan["kind"] => (k === "TRACKING" || k === "OUT_TRACKING" ? "PARCEL" : k === "GTIN" ? "PRODUCT" : "ORDER");
+
+// ───────────────────────────── Reservation ─────────────────────────────
+
+/**
+ * "This pair leaves for this order." The line is recorded first so that, once the channel says it left, the
+ * pair leaves the stock by itself (see saleLines). Undone by releasing the reservation.
+ */
+export async function reserveForShipping(
+  db: WarehouseDb,
+  input: { opKey: string; unitId: string; channel: string; lineRef: string },
+  ctx: ActorContext
+) {
+  assertWritesEnabled();
+  if (!isSalesLinkEnabled()) throw conflict("MODULE_DISABLED", "La réservation pour les commandes n'est pas activée sur cette installation.");
+  if (!source) throw invalid("La liste des commandes n'est pas branchée sur cette installation.");
+  const snapshot = await source.list();
+  const line = snapshot.lines.find((l) => l.channel === input.channel && l.lineRef === input.lineRef);
+  if (!line) throw notFound("Ligne de commande à expédier");
+  if (!line.gtin) throw conflict("CONFLICT", "Cette ligne n'a pas de code-barres : impossible de vérifier la paire.");
+  const candidates = await withDepositSaleFacts(db, await listSaleCandidates(db, [line.gtin], { allowStorageOnly: true }));
+  const pair = candidates.find((c) => c.unitId === input.unitId);
+  // A pair already reserved or gone is left to the reservation itself, which answers a repeated gesture.
+  if (pair && !isFreeToSell(pair)) {
+    throw conflict("UNIT_STATE_CONFLICT", `Paire non réservable : ${notFreeToSellReason(pair)}.`);
+  }
+  if (!pair) {
+    const same = await db.$queryRaw<{ ok: number }[]>(Prisma.sql`
+      SELECT 1 AS ok FROM "WarehouseUnit" u JOIN "WarehouseItemAlias" a ON a."itemId" = u."itemId" AND a."namespace" = 'GTIN'
+      WHERE u."id" = ${input.unitId} AND ltrim(a."value", '0') = ${gtinKey(line.gtin)} LIMIT 1`);
+    if (!same.length) throw conflict("CONFLICT", "Cette paire n'est pas le modèle et la taille de la commande.");
+  }
+  const taken = await db.$queryRaw<{ unitId: string }[]>(Prisma.sql`
+    SELECT "unitId" FROM "WarehouseSaleAllocation" WHERE "channel" = ${line.channel} AND "lineRef" = ${line.lineRef} AND "status" = 'ACTIVE'`);
+  if (taken.length >= line.units.length && !taken.some((t) => t.unitId === input.unitId)) {
+    throw conflict("ALREADY_ALLOCATED", "Cette commande a déjà sa paire : la libérer avant d'en choisir une autre.");
+  }
+  await recordOpenLines(db, [
+    {
+      channel: line.channel,
+      orderRef: line.orderRef,
+      orderKey: line.orderKey,
+      lineRef: line.lineRef,
+      gtin: line.gtin,
+      productName: line.productName,
+      sizeLabel: line.sizeLabel,
+      customerName: line.customerName,
+      express: line.express,
+      orderDate: line.orderDate,
+      openQuantity: line.units.length,
+    },
+  ]);
+  return reserveUnitForLine(
+    db,
+    { opKey: input.opKey, unitId: input.unitId, channel: line.channel, orderRef: line.orderRef, lineRef: line.lineRef, allowStorageOnly: true, terms: { orderDate: line.orderDate } },
+    ctx
+  );
+}

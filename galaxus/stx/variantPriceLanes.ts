@@ -7,6 +7,8 @@ import { resolveStxShippingCHF } from "@/galaxus/stx/legoShipping";
 import {
   selectStxActiveOffer,
   selectStxStandardOffer,
+  stxExpressLanes,
+  stxGalaxusExpressLanes,
   type SelectedStxOffer,
   type StxDeliveryType,
 } from "@/galaxus/stx/offerSelection";
@@ -202,9 +204,15 @@ export function isStxMarketplacePublishableDeliveryType(
 
 /**
  * DB mirror + Shopify STX pricing: store every size with a usable StockX ask.
- * Express preferred when present *and* not absurdly above standard (≥100% by
- * default) *and* express SRP still ≤ Galaxus max retail (else standard if it
- * fits under the cap). Marketplace export filters separately.
+ *
+ * Two express selections, one per channel:
+ * - `price` / `stock` / `deliveryType` (Galaxus active lane): cheapest lane among
+ *   `stxGalaxusExpressLanes()` (shipped **and** expedited), preferred when present *and*
+ *   not absurdly above standard (≥100% by default) *and* express SRP still ≤ Galaxus max
+ *   retail (else standard if it fits under the cap). Marketplace export filters separately.
+ * - `expressBuyPrice` (Shopify express): only `stxExpressLanes()` (shipped). A size whose
+ *   sole express lane is expedited gets `expressBuyPrice = null`: the web shop sells it
+ *   as standard delivery, never as express.
  */
 export function buildStxDualPriceFields(
   variant: { prices?: unknown },
@@ -218,13 +226,16 @@ export function buildStxDualPriceFields(
   }
 ): StxDualPriceFields | null {
   const median = _options?.productAskMedian ?? null;
-  const expressRaw = selectStxActiveOffer(variant?.prices);
+  const expressRaw = selectStxActiveOffer(variant?.prices, { expressLanes: stxGalaxusExpressLanes() });
+  const shopifyExpressRaw = selectStxActiveOffer(variant?.prices, { expressLanes: stxExpressLanes() });
   const standardRaw = selectStxStandardOffer(variant?.prices);
   const express = isOutlierStxOffer(expressRaw, median) ? null : expressRaw;
+  const shopifyExpress = isOutlierStxOffer(shopifyExpressRaw, median) ? null : shopifyExpressRaw;
   const standard = isOutlierStxOffer(standardRaw, median) ? null : standardRaw;
   if (!express && !standard) return null;
 
   const expressBuy = express ? buyFromOffer(express, payload) : null;
+  const shopifyExpressBuy = shopifyExpress ? buyFromOffer(shopifyExpress, payload) : null;
   const standardBuy = standard ? buyFromOffer(standard, payload) : null;
   const expressSrp = express ? suggestedFromOffer(express, payload, productName) : null;
   const standardSrp = standard ? suggestedFromOffer(standard, payload, productName) : null;
@@ -250,7 +261,7 @@ export function buildStxDualPriceFields(
         ? expressSrp
         : standardSrp,
     standardBuyPrice: standardBuy,
-    expressBuyPrice: expressBuy,
+    expressBuyPrice: shopifyExpressBuy,
     standardSuggestedRetailPriceInclVat: standardSrp,
   };
 }

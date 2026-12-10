@@ -1,0 +1,307 @@
+import type { OpsAction, OpsChannel, OpsSeverity, OpsTaskType } from "@/lib/ops/lineTaskState";
+import { buildOpsTasks, type OpsBuyerStatusDto, type OpsTaskDto } from "@/lib/ops/opsTasks";
+import { BLOCKED_AFTER_DAYS, NO_TRACKING_AFTER_DAYS } from "@/lib/warehouse/shipping";
+import { allocateShelf, productKey, type Allocation, type Shelf } from "./allocation";
+import { listOpenUnits, type BookDb, type BookUnit } from "./book";
+import { gtinCodeKey } from "./rules";
+import { loadShelf } from "./shelf";
+import { CHANNEL_LABEL, STATE_LABEL, type Channel, type UnitState } from "./types";
+
+/**
+ * What a person has to do today about the orders: the pairs nobody has bought, the purchases that fell through,
+ * the parcels that never got a number, the deliveries that are late, the orders open for too long. Each with
+ * what the automatic buyer tried and why it stopped, when it did.
+ */
+
+export type TodoIssueKind = "TO_BUY" | "SUPPLIER_CANCELLED" | "NO_TRACKING" | "LATE" | "OLD";
+export type TodoIssue = { kind: TodoIssueKind; text: string };
+
+export type TodoTask = {
+  type: OpsTaskType;
+  reason: string;
+  explanation: string;
+  suggestedAction: string;
+  actions: OpsAction[];
+  severity: OpsSeverity;
+  lineKey: string;
+  channel: OpsChannel;
+  orderRef: string;
+  sellChf: number | null;
+  bestBuyChf: number | null;
+  bestLane: string | null;
+  gapPct: number | null;
+  stockxOrderNumber: string | null;
+  lastVerdictAt: string | null;
+};
+
+export type TodoUnit = {
+  id: string;
+  channel: Channel;
+  channelLabel: string;
+  orderRef: string;
+  channelOrderId: string | null;
+  lineRef: string;
+  unitIndex: number;
+  productName: string;
+  sizeLabel: string | null;
+  gtin: string | null;
+  sku: string | null;
+  imageUrl: string | null;
+  customerName: string | null;
+  countryCode: string | null;
+  express: boolean;
+  orderedAt: string;
+  ageDays: number;
+  state: UnitState;
+  stateLabel: string;
+  supplier: { name: string | null; ref: string | null; tracking: string | null; eta: string | null; purchasedAt: string | null; cancelledAt: string | null; source: string | null };
+  issue: TodoIssue;
+  /** Sold beyond what the shelves hold, for an article we keep in stock: to order again. */
+  oversold: boolean;
+  /** Same article and size as the other units carrying this key (see TodoGroup). */
+  groupKey: string;
+  task: TodoTask | null;
+};
+
+/** The units to buy of one article and size, as one line: "× 8". */
+export type TodoGroup = {
+  key: string;
+  productName: string;
+  sizeLabel: string | null;
+  gtin: string | null;
+  imageUrl: string | null;
+  quantity: number;
+  orders: number;
+  express: number;
+  oldestOrderedAt: string;
+  /** Pairs on the shelves, already given to older orders of the same article. */
+  onShelf: number;
+  /** Of `quantity`, the units sold beyond the stock of an article we keep in stock. */
+  oversold: number;
+};
+
+export type TodoResult = {
+  at: string;
+  units: TodoUnit[];
+  /** Articles to buy more than once, or sold beyond the stock. */
+  groups: TodoGroup[];
+  counts: Record<TodoIssueKind, number> & { total: number; express: number; restock: number };
+  buyer: OpsBuyerStatusDto | null;
+  warnings: string[];
+};
+
+const DAY = 86_400_000;
+const iso = (d: Date | null) => (d ? d.toISOString() : null);
+const days = (from: Date, now: Date) => Math.max(0, Math.floor((now.getTime() - from.getTime()) / DAY));
+const day = (d: Date) => d.toLocaleDateString("fr-CH", { day: "2-digit", month: "2-digit", timeZone: "Europe/Zurich" });
+
+type UnitFacts = Pick<BookUnit, "state" | "orderedAt" | "supplierRef" | "supplierName" | "tracking" | "eta" | "purchasedAt" | "supplyCancelledAt">;
+
+/** What the shelves say about a unit nothing was bought for: a pair serves it, or none is left. Null: not asked. */
+export type ShelfWord = "SERVED" | "SHORT" | null;
+
+/** Pure: why this open unit needs a person today, or null when it simply waits its turn. */
+export function issueOf(u: UnitFacts, now: Date, shelf: ShelfWord = null): TodoIssue | null {
+  const age = days(u.orderedAt, now);
+  // A pair on the shelves serves it: the warehouse picks it, nothing to buy.
+  if (shelf === "SERVED") return null;
+  if (u.state === "IN_STOCK" && shelf === "SHORT") return { kind: "TO_BUY", text: "Vendue sur stock, plus de paire en rayon." };
+  if (u.supplyCancelledAt && u.state === "ORDERED") return { kind: "SUPPLIER_CANCELLED", text: `Achat annulé par le fournisseur le ${day(u.supplyCancelledAt)} : on cherche un nouveau vendeur (rachat automatique, client prévenu).` };
+  if (u.state === "ORDERED") return { kind: "TO_BUY", text: age === 0 ? "Pas encore achetée." : `Pas encore achetée, commandée il y a ${age} j.` };
+  if (u.state === "BOUGHT" && !u.tracking) {
+    const since = u.purchasedAt ? days(u.purchasedAt, now) : age;
+    if (since >= NO_TRACKING_AFTER_DAYS) return { kind: "NO_TRACKING", text: `Achetée il y a ${since} j${u.supplierName ? ` (${u.supplierName})` : ""}, toujours sans numéro de colis.` };
+  }
+  if ((u.state === "BOUGHT" || u.state === "IN_TRANSIT") && u.eta && u.eta.getTime() < now.getTime() - DAY) {
+    return { kind: "LATE", text: `Livraison promise le ${day(u.eta)}, pas arrivée.` };
+  }
+  if (age >= BLOCKED_AFTER_DAYS && u.state !== "IN_STOCK" && u.state !== "PICKED" && u.state !== "PACKED") return { kind: "OLD", text: `Commande ouverte depuis ${age} j.` };
+  return null;
+}
+
+const OPS_TO_BOOK: Record<OpsChannel, Channel> = { shopify: "SHOPIFY", galaxus_dd: "GALAXUS_DIRECT", galaxus_wh: "GALAXUS_WAREHOUSE" };
+const digits = (s: string | null) => String(s ?? "").replace(/\D/g, "");
+
+/** The buyer's reason codes, in the words of the person who reads the list. */
+const REASON_WORDS: Record<string, string> = {
+  warehouse_out_of_queue: "Commande Galaxus entrepôt hors de la file de l'acheteur : jamais tentée.",
+  never_tried: "Jamais tentée par l'acheteur automatique.",
+  rebuy_pending: "Achat StockX annulé : rachat en attente.",
+  no_awb: "Achat StockX confirmé, aucun numéro de colis reçu.",
+  eta_passed: "Livraison promise dépassée.",
+  too_expensive: "Trop cher sur StockX par rapport à la vente.",
+  no_sellers: "Aucun vendeur sur StockX à cette taille.",
+  not_stockx: "Article jamais acheté sur StockX.",
+  needs_review: "À vérifier par une personne.",
+  held: "Mise en attente par une personne.",
+  parked: "Mise de côté par l'acheteur.",
+  retry: "L'acheteur réessaie.",
+};
+export function reasonWords(code: string): string {
+  if (REASON_WORDS[code]) return REASON_WORDS[code];
+  if (code.startsWith("rebuy_")) return `Rachat après annulation : ${reasonWords(code.slice(6)).replace(/\.$/, "").toLowerCase()}.`;
+  return /^[a-z0-9_]+$/.test(code) ? code.replace(/_/g, " ") : code;
+}
+
+function toTask(t: OpsTaskDto): TodoTask {
+  return {
+    type: t.type,
+    reason: reasonWords(t.reason),
+    explanation: t.explanation,
+    suggestedAction: t.suggestedAction,
+    actions: t.actions,
+    severity: t.severity,
+    lineKey: t.lineKey,
+    channel: t.channel,
+    orderRef: t.orderRef,
+    sellChf: t.numbers?.sellChf ?? null,
+    bestBuyChf: t.numbers?.bestBuyChf ?? null,
+    bestLane: t.numbers?.bestLane ?? null,
+    gapPct: t.numbers?.gapPct ?? null,
+    stockxOrderNumber: t.stockxOrderNumber,
+    lastVerdictAt: t.history?.[0]?.at ?? null,
+  };
+}
+
+/** The buyer's tasks, keyed the way the book names units: by line (Shopify) and by line and unit (Galaxus). */
+export function indexTasks(tasks: OpsTaskDto[]): { byUnit: Map<string, TodoTask>; byLine: Map<string, TodoTask> } {
+  const byUnit = new Map<string, TodoTask>();
+  const byLine = new Map<string, TodoTask>();
+  for (const t of [...tasks].sort((a, b) => a.rank - b.rank)) {
+    const channel = OPS_TO_BOOK[t.channel];
+    if (!channel) continue;
+    const task = toTask(t);
+    const lineId = channel === "SHOPIFY" ? digits(t.lineId) : String(t.lineId ?? "");
+    const lineKeys = lineId ? [`${channel}:${lineId}`] : [];
+    lineKeys.push(`${channel}:order:${t.orderRef}`);
+    for (const k of lineKeys) if (!byLine.has(k)) byLine.set(k, task);
+    if (lineId && channel !== "SHOPIFY") {
+      const k = `${channel}:${lineId}:${t.unitIndex}`;
+      if (!byUnit.has(k)) byUnit.set(k, task);
+    }
+  }
+  return { byUnit, byLine };
+}
+
+export function taskFor(u: Pick<BookUnit, "channel" | "lineRef" | "unitIndex" | "orderRef">, idx: ReturnType<typeof indexTasks>): TodoTask | null {
+  const lineId = u.channel === "SHOPIFY" ? digits(u.lineRef) : u.lineRef;
+  return idx.byUnit.get(`${u.channel}:${lineId}:${u.unitIndex}`) ?? idx.byLine.get(`${u.channel}:${lineId}`) ?? idx.byLine.get(`${u.channel}:order:${u.orderRef}`) ?? null;
+}
+
+const SEVERITY_RANK: Record<OpsSeverity, number> = { urgent: 0, normal: 1, low: 2 };
+
+/** NER ships its own Galaxus lines (NER_…): not ours to buy or track. Every other line is, depositors' stock included. */
+export function isOurSupply(u: Pick<BookUnit, "channel" | "sku">): boolean {
+  return !(/^GALAXUS/.test(String(u.channel)) && /^NER_/i.test(String(u.sku ?? "").trim()));
+}
+
+export type Described = { unit: BookUnit; issue: TodoIssue; oversold: boolean; groupKey: string };
+
+/**
+ * Pure: the open units that need a person, once the shelves have been counted. A unit with nothing bought is
+ * to buy only when no pair on the shelves can be given to it (oldest order first, one pair per unit); a unit
+ * the channel calls "in stock" with no pair left is to buy as well. `shelf` null: the warehouse is not read
+ * here, units are judged on their purchase alone.
+ */
+export function describeUnits(open: BookUnit[], shelf: Shelf | null, now: Date): { rows: Described[]; allocation: Allocation | null } {
+  const ours = open.filter(isOurSupply);
+  const allocation = shelf ? allocateShelf(ours, shelf) : null;
+  const rows: Described[] = [];
+  for (const u of ours) {
+    const word: ShelfWord = !allocation ? null : allocation.served.has(u.id) ? "SERVED" : allocation.short.has(u.id) ? "SHORT" : null;
+    const issue = issueOf(u, now, word);
+    if (!issue) continue;
+    const key = gtinCodeKey(u.gtin);
+    const stocked = u.state === "IN_STOCK" || Boolean(key && shelf?.known.has(key));
+    rows.push({ unit: u, issue, oversold: word === "SHORT" && stocked, groupKey: productKey(u) });
+  }
+  return { rows, allocation };
+}
+
+/** Pure: the units to buy, one line per article and size. Kept: bought more than once, or sold beyond the stock. */
+export function groupToBuy(rows: Described[], allocation: Allocation | null): TodoGroup[] {
+  const groups = new Map<string, TodoGroup & { refs: Set<string> }>();
+  for (const { unit: u, issue, oversold, groupKey } of rows) {
+    if (issue.kind !== "TO_BUY") continue;
+    let g = groups.get(groupKey);
+    if (!g) {
+      const key = gtinCodeKey(u.gtin);
+      g = { key: groupKey, productName: u.productName, sizeLabel: u.sizeLabel, gtin: u.gtin, imageUrl: u.imageUrl, quantity: 0, orders: 0, express: 0, oldestOrderedAt: u.orderedAt.toISOString(), onShelf: (key && allocation?.products.get(key)?.served) || 0, oversold: 0, refs: new Set() };
+      groups.set(groupKey, g);
+    }
+    g.quantity += 1;
+    g.refs.add(`${u.channel}:${u.orderRef}`);
+    if (u.express) g.express += 1;
+    if (oversold) g.oversold += 1;
+    if (!g.imageUrl && u.imageUrl) g.imageUrl = u.imageUrl;
+    if (u.orderedAt.toISOString() < g.oldestOrderedAt) g.oldestOrderedAt = u.orderedAt.toISOString();
+  }
+  return [...groups.values()]
+    .filter((g) => g.quantity > 1 || g.oversold > 0)
+    .map(({ refs, ...g }) => ({ ...g, orders: refs.size }))
+    .sort((a, b) => b.oversold - a.oversold || b.quantity - a.quantity || a.oldestOrderedAt.localeCompare(b.oldestOrderedAt));
+}
+
+/** The articles sold beyond the stock right now (no buyer verdicts read): what the restock notice is made of. */
+export async function findRestock(db: BookDb, now: Date = new Date()): Promise<TodoGroup[]> {
+  const open = await listOpenUnits(db);
+  const shelf = await loadShelf(db, open.filter(isOurSupply));
+  const { rows, allocation } = describeUnits(open, shelf, now);
+  return groupToBuy(rows, allocation).filter((g) => g.oversold > 0);
+}
+
+export async function buildTodo(db: BookDb, now: Date = new Date()): Promise<TodoResult> {
+  const warnings: string[] = [];
+  const open = await listOpenUnits(db);
+  let idx = indexTasks([]);
+  let buyer: OpsBuyerStatusDto | null = null;
+  try {
+    const ops = await buildOpsTasks({ now: now.getTime() });
+    idx = indexTasks(ops.tasks);
+    buyer = ops.buyer;
+    warnings.push(...ops.warnings);
+  } catch (err) {
+    warnings.push(`Les verdicts de l'acheteur automatique ne sont pas lisibles pour le moment : ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  const shelf = await loadShelf(db, open.filter(isOurSupply));
+  const { rows, allocation } = describeUnits(open, shelf, now);
+  const units: TodoUnit[] = [];
+  for (const { unit: u, issue, oversold, groupKey } of rows) {
+    units.push({
+      id: u.id,
+      channel: u.channel as Channel,
+      channelLabel: CHANNEL_LABEL[u.channel as Channel] ?? u.channel,
+      orderRef: u.orderRef,
+      channelOrderId: u.channelOrderId,
+      lineRef: u.lineRef,
+      unitIndex: u.unitIndex,
+      productName: u.productName,
+      sizeLabel: u.sizeLabel,
+      gtin: u.gtin,
+      sku: u.sku,
+      imageUrl: u.imageUrl,
+      customerName: u.customerName,
+      countryCode: u.countryCode,
+      express: u.express,
+      orderedAt: u.orderedAt.toISOString(),
+      ageDays: days(u.orderedAt, now),
+      state: u.state as UnitState,
+      stateLabel: STATE_LABEL[u.state as UnitState] ?? u.state,
+      supplier: { name: u.supplierName, ref: u.supplierRef, tracking: u.tracking, eta: iso(u.eta), purchasedAt: iso(u.purchasedAt), cancelledAt: iso(u.supplyCancelledAt), source: u.supplySource },
+      issue,
+      oversold,
+      groupKey,
+      task: taskFor(u, idx),
+    });
+  }
+  // Express first, then the buyer's urgent ones, then the oldest orders.
+  units.sort((a, b) => Number(b.express) - Number(a.express) || SEVERITY_RANK[a.task?.severity ?? "low"] - SEVERITY_RANK[b.task?.severity ?? "low"] || a.orderedAt.localeCompare(b.orderedAt));
+  const counts = { TO_BUY: 0, SUPPLIER_CANCELLED: 0, NO_TRACKING: 0, LATE: 0, OLD: 0, total: units.length, express: 0, restock: 0 };
+  for (const u of units) {
+    counts[u.issue.kind] += 1;
+    if (u.express) counts.express += 1;
+    if (u.oversold) counts.restock += 1;
+  }
+  return { at: now.toISOString(), units, groups: groupToBuy(rows, allocation), counts, buyer, warnings };
+}

@@ -19,6 +19,8 @@ import {
 } from "@/lib/stockxBuyer/refundMail";
 import { noteUnrebuyable, unrebuyableKey, type UnrebuyableCancel } from "@/lib/stockxBuyer/unrebuyableAlert";
 import { rebuyBlockReason } from "@/lib/stockxBuyer/rebuyBlock";
+import { isTerminalStockxBuyStatus, stockxStatusNotTerminalWhere } from "@/lib/stockxBuyer/terminalStatus";
+import { closeStxUnitsQuiet } from "@/lib/stockxBuyer/terminalUnits";
 
 const SEARCH = ["remboursement", "refund issued", "order canceled", "order cancelled", "annulation", "commande annulee"];
 
@@ -147,18 +149,34 @@ async function loadLinks(): Promise<RefundLink[]> {
 }
 
 async function markTerminal(link: RefundLink, status: "CANCELLED" | "REFUNDED"): Promise<void> {
-  const st = String(link.stockxStatus ?? "").toUpperCase();
-  if (st.includes("CANCEL") || st.includes("REFUND")) return;
+  if (isTerminalStockxBuyStatus(link.stockxStatus)) return;
   if (link.source === "galaxus") {
+    // NULL-status rows (DB_RECONCILE links) are included: a bare NOT IN would skip them forever.
     await (prisma as any).galaxusStockxMatch.updateMany({
-      where: { stockxOrderNumber: link.stockxOrderNumber, NOT: { stockxStatus: { in: ["CANCELLED", "REFUNDED"] } } },
+      where: { stockxOrderNumber: link.stockxOrderNumber, AND: [stockxStatusNotTerminalWhere({ nullable: true })] },
       data: { stockxStatus: status, updatedAt: new Date() },
     });
     return;
   }
   await prisma.orderMatch.updateMany({
-    where: { stockxOrderNumber: link.stockxOrderNumber, NOT: { stockxStatus: { in: ["CANCELLED", "REFUNDED"] } } },
+    where: { stockxOrderNumber: link.stockxOrderNumber, AND: [stockxStatusNotTerminalWhere({ nullable: false })] },
     data: { stockxStatus: status },
+  });
+}
+
+/**
+ * Galaxus only (Shopify has no purchase units): close the unit of a terminal buy.
+ * Runs for already-terminal links too, so a unit left alive by an earlier run is healed.
+ */
+async function closeUnitsOfTerminalLink(link: RefundLink, status: string): Promise<void> {
+  if (link.source !== "galaxus") return;
+  const rows = await (prisma as any).galaxusStockxMatch
+    .findMany({ where: { stockxOrderNumber: link.stockxOrderNumber }, select: { stockxOrderId: true } })
+    .catch(() => [] as Array<{ stockxOrderId: string | null }>);
+  await closeStxUnitsQuiet({
+    status,
+    stockxOrderNumbers: [link.stockxOrderNumber],
+    stockxOrderIds: rows.map((r: { stockxOrderId: string | null }) => r.stockxOrderId),
   });
 }
 
@@ -191,6 +209,7 @@ export async function applyRefundMails(mails: ScannedRefund[]): Promise<{ notes:
     }
     const status = mail.kind === "cancel" ? "CANCELLED" : "REFUNDED";
     if (decision.reason !== "already_terminal") await markTerminal(decision.link, status);
+    await closeUnitsOfTerminalLink(decision.link, status);
     decision.link.stockxStatus = status;
     notes.push(`mail ${mail.kind} ${decision.link.source} ${decision.link.orderRef} ${decision.link.stockxOrderNumber} → ${status}`);
     const block = await rebuyBlockReason(decision.link).catch(() => null);

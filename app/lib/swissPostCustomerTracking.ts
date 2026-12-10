@@ -94,3 +94,54 @@ export function resolveSwissPostCustomerTracking(opts: {
     trackingUrl,
   };
 }
+
+export type SwissPostFulfillmentTrackingGuard =
+  | { ok: true }
+  | {
+      ok: false;
+      reason: "tracking_missing" | "tracking_is_stockx_awb" | "tracking_not_swiss_post";
+      message: string;
+    };
+
+function compactTracking(raw: unknown): string {
+  return String(raw ?? "").replace(/[\s.]/g, "").toUpperCase();
+}
+
+/**
+ * Owner rule (absolute): the tracking a customer receives is ONLY ever a Swiss Post number.
+ * A StockX inbound AWB must never reach a Shopify fulfillment.
+ *
+ * Pure guard for the last step before `fulfillmentCreate`: refuses an empty number, a number
+ * equal to any known StockX AWB of the match, and anything that does not look like a
+ * Swiss Post ident (`99.xx.xxxxxx...`, 18 digits starting with 99).
+ */
+export function guardSwissPostFulfillmentTracking(opts: {
+  trackingNumber?: string | null;
+  knownStockxAwbs?: Array<string | null | undefined>;
+}): SwissPostFulfillmentTrackingGuard {
+  const trackingNumber = String(opts.trackingNumber ?? "").trim();
+  if (!trackingNumber) {
+    return { ok: false, reason: "tracking_missing", message: "No tracking number for the customer fulfillment." };
+  }
+  const compact = compactTracking(trackingNumber);
+  for (const known of opts.knownStockxAwbs ?? []) {
+    const k = compactTracking(known);
+    if (k && k === compact) {
+      return {
+        ok: false,
+        reason: "tracking_is_stockx_awb",
+        message:
+          "Refused: the tracking is the inbound StockX AWB. Customers only ever get the Swiss Post number.",
+      };
+    }
+  }
+  if (!looksLikeSwissPostIdent(trackingNumber)) {
+    return {
+      ok: false,
+      reason: "tracking_not_swiss_post",
+      message:
+        "Refused: the tracking is not a Swiss Post number (Swiss Post label missing or skipped). No fulfillment created.",
+    };
+  }
+  return { ok: true };
+}

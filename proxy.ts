@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
+import { openAccessRole } from "@/app/lib/openAccess";
 import { jwtVerify } from "jose";
+import { getPartnerSession } from "@/app/lib/partnerAuth";
+import { isHostLocalRequest } from "@/lib/hostLocalRequest";
 
 function decodeCallbackPath(raw: string | null): string | null {
   if (!raw) return null;
@@ -49,31 +52,8 @@ const PUBLIC_PATHS = [
   "/api/shopify/returns/label",
   // Shopify order webhooks — HMAC-verified (SHOPIFY_API_SECRET).
   "/api/shopify/webhooks",
-  "/api/galaxus",
-  "/api/galaxus/ops",
-  "/api/galaxus/feeds",
-  "/api/galaxus/export",
-  // Internal machine-to-machine buffer routes (SSE listener/consumer/bootstrap).
-  // Own shared-secret gate via KICKDB_INTERNAL_TOKEN (app/api/kickdb/auth.ts).
-  "/api/kickdb",
   // Health provider webhooks (Garmin/WHOOP). Verified via HEALTH_WEBHOOK_SECRET.
   "/api/health/integrations/webhook",
-  // Shopify per-location inventory mirror (cron). Same shared-secret gate.
-  "/api/inventory/locations",
-  // Phase 2 resolver dry-run diff. Same shared-secret gate.
-  "/api/inventory/physical-diff",
-  // Phase 4 convergence trigger (15-min cron). Same shared-secret gate.
-  "/api/inventory/convergence",
-  // Decathlon Mirakl order poll (10-min cron). Same shared-secret gate.
-  "/api/decathlon/orders/poll",
-  // StockX AWB/status cron. Route itself only accepts localhost Host or admin cookie.
-  "/api/admin/stockx-awb-sync",
-  // Consolidated StockX daily recap. Same localhost/admin gate.
-  "/api/admin/stockx-daily-recap",
-  // Shopify Express daily buy cron. Same localhost/admin gate.
-  "/api/admin/stockx-checkout",
-  // Phase 4 orphan reconciliation (physical stock without STX row).
-  "/api/inventory/reconcile-orphans",
   "/api/tracking/token",
   // Shopify custom pixel funnel ingest. Own gate: FUNNEL_TRACK_KEY + origin allowlist + rate limit.
   "/api/track/funnel",
@@ -88,6 +68,32 @@ const PUBLIC_PATHS = [
   "/logo.png",
   "/track", // Public tracking links for customers
 ];
+
+/**
+ * Machine routes called by VPS crons / workers on http://127.0.0.1:3000 (no login).
+ * Until 2026-12-10 they were in PUBLIC_PATHS, so anyone on the internet could call them
+ * (e.g. /api/galaxus/orders listed customer orders, /api/galaxus/supplier/clear wiped rows).
+ * Now: host-local requests pass (see lib/hostLocalRequest.ts), internet traffic needs a
+ * staff session like any other route (the admin UI calls /api/galaxus/* with its cookie).
+ */
+const HOST_LOCAL_MACHINE_PATHS = [
+  "/api/galaxus",
+  "/api/kickdb",
+  "/api/inventory/locations",
+  "/api/inventory/physical-diff",
+  "/api/inventory/convergence",
+  "/api/inventory/reconcile-orphans",
+  "/api/decathlon/orders/poll",
+  "/api/admin/stockx-awb-sync",
+  "/api/admin/stockx-daily-recap",
+  "/api/admin/stockx-checkout",
+];
+
+/** Segment-aware prefix match: "/api/shopify/returns/request" must not match ".../requested". */
+function matchesPathPrefix(pathname: string, prefix: string): boolean {
+  if (pathname === prefix) return true;
+  return pathname.startsWith(prefix.endsWith("/") ? prefix : `${prefix}/`);
+}
 
 // Paths that the logistics team CAN access
 const LOGISTICS_ALLOWED_PATHS = [
@@ -123,6 +129,11 @@ export async function proxy(req: NextRequest) {
     }
   }
 
+  // Local Mac of the warehouse: no password at all (see app/lib/openAccess.ts, local database only).
+  if (openAccessRole()) {
+    return NextResponse.next();
+  }
+
   // Shopify install often lands on "/" first (App URL). Bounce unauthenticated traffic to /auth.
   if (!token && isShopifyInstallRequest(pathname, searchParams)) {
     const authUrl = new URL("/auth", req.url);
@@ -137,9 +148,28 @@ export async function proxy(req: NextRequest) {
   if (
     isPartnerPortalPath(pathname) ||
     isPartnerApiPath(pathname) ||
-    isPartnerDecathlonApiRequest(pathname, searchParams) ||
     isDecathlonOpsCronRequest(req) ||
-    PUBLIC_PATHS.some((path) => pathname.startsWith(path))
+    PUBLIC_PATHS.some((path) => matchesPathPrefix(pathname, path))
+  ) {
+    return NextResponse.next();
+  }
+
+  // Decathlon partner scope: only with a valid partner session (the query flag alone opened
+  // every /api/decathlon/* route, including ops/run and label PDFs).
+  if (isPartnerDecathlonApiRequest(pathname, searchParams)) {
+    if (await getPartnerSession(req)) return NextResponse.next();
+    if (!token) {
+      return NextResponse.json(
+        { ok: false, error: "Unauthorized", details: "Partner login required." },
+        { status: 401 }
+      );
+    }
+    // Staff with a cookie: fall through to the normal staff checks below.
+  }
+
+  if (
+    HOST_LOCAL_MACHINE_PATHS.some((path) => matchesPathPrefix(pathname, path)) &&
+    isHostLocalRequest(req.headers)
   ) {
     return NextResponse.next();
   }
@@ -170,6 +200,11 @@ export async function proxy(req: NextRequest) {
 
     const secret = new TextEncoder().encode(jwtSecret);
     const { payload } = await jwtVerify(token, secret);
+    // Partner portal tokens are signed with the same secret when PARTNER_JWT_SECRET is unset
+    // and can carry role "admin": never accept one as a staff session.
+    if (payload.partnerId || payload.partnerKey) {
+      throw new Error("partner token used as staff auth_token");
+    }
     const role = payload.role as string;
 
     // 4. Role-Based Access Control
@@ -197,9 +232,18 @@ export async function proxy(req: NextRequest) {
       return NextResponse.next();
     }
 
-    // SAV: only the SAV agent page + its API.
+    // SAV: the SAV agent page, the ops console, and their APIs.
     if (role === "sav") {
-      if (pathname === "/sav" || pathname.startsWith("/sav/") || pathname.startsWith("/api/sav/")) {
+      if (
+        pathname === "/sav" ||
+        pathname.startsWith("/sav/") ||
+        pathname.startsWith("/api/sav/") ||
+        pathname === "/ops" ||
+        pathname.startsWith("/ops/") ||
+        pathname === "/api/ops/me" ||
+        pathname === "/api/ops/returns" ||
+        pathname.startsWith("/api/ops/returns/")
+      ) {
         return NextResponse.next();
       }
       if (isApiPath) {

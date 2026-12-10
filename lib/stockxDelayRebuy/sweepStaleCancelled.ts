@@ -7,6 +7,7 @@ import {
   isCustomerDelayMailEnabled,
 } from "@/lib/stockxDelayRebuy/flags";
 import { sendCustomerDelayMail } from "@/lib/stockxDelayRebuy/sendCustomer";
+import { stockxStatusTerminalWhere } from "@/lib/stockxBuyer/terminalStatus";
 
 /**
  * Stale CANCELLED/REFUNDED StockX buys on Shopify orders that are still open.
@@ -115,7 +116,8 @@ export async function runStaleCancelSweep(): Promise<SweepResult> {
     const matches = await prisma.orderMatch.findMany({
       where: {
         supplierSource: "STOCKX",
-        stockxStatus: { in: ["CANCELLED", "REFUNDED"] },
+        // Any cancelled / refunded spelling (canceled_by_seller, "Refund Issued", ...), not only the two exact words.
+        ...stockxStatusTerminalWhere(),
         shopifyCreatedAt: { gte: since },
       },
       select: {

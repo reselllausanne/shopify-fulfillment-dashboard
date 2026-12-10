@@ -12,6 +12,7 @@ import {
   markOrderMatchMetafieldsSynced,
   setSupplierOrderMetafields,
 } from "@/shopify/orders/setSupplierMetafields";
+import { stockxStatusNotTerminalWhere } from "@/lib/stockxBuyer/terminalStatus";
 
 const DETAIL_DELAY_MS = 400;
 const MAX_CONSECUTIVE_AUTH_FAILURES = 3;
@@ -141,7 +142,7 @@ export async function selectMissingChainIdCandidates(args: {
       stockxOrderNumber: { startsWith: "0" },
       shopifyCreatedAt: { gte: args.since },
       OR: [{ stockxChainId: null }, { stockxOrderId: null }],
-      NOT: { stockxStatus: { in: ["CANCELLED", "REFUNDED"] } },
+      AND: [stockxStatusNotTerminalWhere({ nullable: false })],
     },
     select: {
       id: true,
@@ -245,7 +246,7 @@ export async function selectAwbCandidates(args: {
       stockxOrderId: { not: null },
       stockxOrderNumber: { startsWith: "0" },
       shopifyCreatedAt: { gte: args.since },
-      NOT: { stockxStatus: { in: ["CANCELLED", "REFUNDED"] } },
+      AND: [stockxStatusNotTerminalWhere({ nullable: false })],
     },
     select: {
       id: true,

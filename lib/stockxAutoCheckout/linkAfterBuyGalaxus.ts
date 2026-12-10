@@ -1,4 +1,6 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
+import { findShopifyOrderMatchClaim } from "@/app/lib/stockxCrossChannelClaims";
 import { reconcileGalaxusOrderProcurement } from "@/galaxus/orders/galaxusProcurementReconcile";
 import {
   linkOldestPendingStxUnit,
@@ -6,6 +8,7 @@ import {
   resolveSupplierVariantIdForGalaxusLine,
 } from "@/galaxus/stx/purchaseUnits";
 import type { StockxDesiredLane } from "@/lib/stockxAutoCheckout/types";
+import { parseStockxEtaText } from "./etaText";
 
 export type LinkGalaxusAfterBuyInput = {
   galaxusOrderDbId: string;
@@ -23,6 +26,14 @@ export type LinkGalaxusAfterBuyInput = {
   stockxCheckoutType?: string | null;
   estimatedDelivery?: string | Date | null;
 };
+
+/** Fields carried by the previous StockX buy that must not survive a re-buy on the same unit. */
+export const NEW_PURCHASE_RESET = {
+  stockxAwb: null,
+  stockxTrackingUrl: null,
+  stockxChainId: null,
+  stockxStates: Prisma.DbNull,
+} as const;
 
 /**
  * Post-buy link for Galaxus (mirrors manual-entry durable path):
@@ -78,13 +89,29 @@ export async function linkStockxBuyToGalaxus(input: LinkGalaxusAfterBuyInput): P
     };
   }
 
-  const eta =
+  // One StockX order = one sale. A buy already linked to a Shopify line (auto-checkout or
+  // sweep) must never also back a Galaxus line.
+  const shopifyClaim = await findShopifyOrderMatchClaim({ stockxOrderNumber });
+  if (shopifyClaim) {
+    return {
+      ok: false,
+      matchId: null,
+      unitLinkStatus: null,
+      error: `StockX ${stockxOrderNumber} already linked to Shopify ${shopifyClaim.shopifyOrderName ?? shopifyClaim.shopifyLineItemId ?? shopifyClaim.id}`,
+    };
+  }
+
+  // Checkout gives the promise as text ("by Dec 12", "Dec 12 – Dec 15"); `new Date(text)`
+  // produced year-2001 garbage in StxPurchaseUnit. Parse it, or store nothing: the StockX
+  // order API fills the exact window at the next AWB backfill.
+  const etaWindow =
     input.estimatedDelivery instanceof Date
-      ? input.estimatedDelivery
-      : input.estimatedDelivery
-        ? new Date(input.estimatedDelivery)
-        : null;
-  const etaOk = eta && !Number.isNaN(eta.getTime()) ? eta : null;
+      ? Number.isNaN(input.estimatedDelivery.getTime())
+        ? null
+        : { min: input.estimatedDelivery, max: input.estimatedDelivery }
+      : parseStockxEtaText(input.estimatedDelivery ?? null);
+  const etaOk = etaWindow?.min ?? null;
+  const etaMaxOk = etaWindow?.max ?? null;
 
   const payload = {
     galaxusOrderId: order.id,
@@ -114,7 +141,7 @@ export async function linkStockxBuyToGalaxus(input: LinkGalaxusAfterBuyInput): P
     stockxCurrencyCode: String(order.currencyCode ?? "CHF"),
     stockxStatus: "ORDERED",
     stockxEstimatedDelivery: etaOk,
-    stockxLatestEstimatedDelivery: etaOk,
+    stockxLatestEstimatedDelivery: etaMaxOk,
     stockxCheckoutType: checkoutType,
     matchConfidence: "auto_checkout",
     matchScore: 100,
@@ -127,9 +154,20 @@ export async function linkStockxBuyToGalaxus(input: LinkGalaxusAfterBuyInput): P
     updatedAt: new Date(),
   };
 
+  // Re-buy on the same unit (new StockX order replaces the previous one): wipe the previous
+  // buy's AWB / chain / tracking / states, same as the Shopify cancel-rebuy path, so the AWB
+  // sync starts clean for the new order. Same order number = idempotent re-link, keep them.
+  const prev = await prismaAny.galaxusStockxMatch.findUnique({
+    where: { galaxusOrderLineId_unitIndex: { galaxusOrderLineId: line.id, unitIndex } },
+    select: { stockxOrderNumber: true },
+  });
+  const prevNumber = String(prev?.stockxOrderNumber ?? "").trim();
+  const isNewPurchaseLink = Boolean(prev) && prevNumber !== stockxOrderNumber;
+  const update = isNewPurchaseLink ? { ...payload, ...NEW_PURCHASE_RESET } : payload;
+
   const match = await prismaAny.galaxusStockxMatch.upsert({
     where: { galaxusOrderLineId_unitIndex: { galaxusOrderLineId: line.id, unitIndex } },
-    update: payload,
+    update,
     create: payload,
     select: { id: true },
   });
@@ -146,7 +184,7 @@ export async function linkStockxBuyToGalaxus(input: LinkGalaxusAfterBuyInput): P
         stockxOrderId: stockxOrderNumber,
         stockxOrderNumber,
         etaMin: etaOk,
-        etaMax: etaOk,
+        etaMax: etaMaxOk,
         checkoutType,
         stockxSettledAmount: cost,
         stockxSettledCurrency: payload.stockxCurrencyCode,

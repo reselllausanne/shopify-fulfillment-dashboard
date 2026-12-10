@@ -650,9 +650,11 @@ export async function runShopifyStockxAutoLinkSweep(
     stockxOrderNumbers: normalized.map((n) => n.supplierOrderNumber),
   });
   for (const n of normalized) {
-    if (findStockxOrderClaim(crossClaims, n.orderId, n.supplierOrderNumber)) {
+    const claim = findStockxOrderClaim(crossClaims, n.orderId, n.supplierOrderNumber);
+    if (claim) {
       usedSupplierNumbers.add(n.supplierOrderNumber);
-      result.skippedClaimed += 1;
+      // Shopify claims are already in usedSupplierNumbers above; keep the counter cross-channel only.
+      if (claim.channel !== "shopify") result.skippedClaimed += 1;
     }
   }
 

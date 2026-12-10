@@ -4,6 +4,7 @@ import "server-only";
 import type { GalaxusOrder, GalaxusOrderLine, Shipment } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
 import { buildDocNumber } from "@/galaxus/edi/docNumbers";
+import { excludeSuperseded, isSupersededShipment } from "@/galaxus/warehouse/supersededShipment";
 import { allocateSscc } from "@/galaxus/sscc/generator";
 import { generateSsccLabelPdf } from "@/galaxus/labels/ssccLabel";
 import {
@@ -12,6 +13,10 @@ import {
 } from "@/galaxus/warehouse/deliverySites";
 import { getStorageAdapter } from "@/galaxus/storage/storage";
 import { packOrderLines } from "./packing";
+import {
+  CANCELLED_ORDER_SHIP_MESSAGE,
+  shipmentBlockedByCancelledOrder,
+} from "@/galaxus/warehouse/cancelledShipmentGuard";
 import { buildProviderKey, extractProviderKeyFromOrderKey, normalizeProviderKey, resolveSupplierCode } from "@/galaxus/supplier/providerKey";
 import { accumulateBestCandidates } from "@/galaxus/exports/gtinSelection";
 import { renderDeliveryNoteHtml } from "@/galaxus/documents/templates/deliveryNote";
@@ -85,11 +90,17 @@ export async function createShipmentsForOrder(options: CreateShipmentsOptions): 
   if (!order) {
     return { status: "error", shipments: [], message: "Order not found" };
   }
+  if (shipmentBlockedByCancelledOrder([order])) {
+    return { status: "error", shipments: [], message: CANCELLED_ORDER_SHIP_MESSAGE };
+  }
 
-  const existingShipments = await prisma.shipment.findMany({
-    where: { orderId: order.id },
-    orderBy: { createdAt: "asc" },
-  });
+  // Wrong-item shipments are kept for audit only; they never block a (re)ship.
+  const existingShipments = excludeSuperseded(
+    await prisma.shipment.findMany({
+      where: { orderId: order.id },
+      orderBy: { createdAt: "asc" },
+    })
+  );
   if (existingShipments.length > 0) {
     const hasPlaced = existingShipments.some((shipment) => Boolean((shipment as any).supplierOrderRef));
     return {
@@ -248,6 +259,9 @@ export async function createManualShipmentsForOrder(
   if (!order) {
     return { status: "error", shipments: [], message: "Order not found" };
   }
+  if (shipmentBlockedByCancelledOrder([order])) {
+    return { status: "error", shipments: [], message: CANCELLED_ORDER_SHIP_MESSAGE };
+  }
   const existingShipments = await prisma.shipment.findMany({
     where: { orderId: order.id },
     orderBy: { createdAt: "asc" },
@@ -262,6 +276,7 @@ export async function createManualShipmentsForOrder(
     const delrStatus = String(shipment?.delrStatus ?? "").toUpperCase();
     const status = String(shipment?.status ?? "").toUpperCase();
     if (status === "MANUAL") return false;
+    if (isSupersededShipment(shipment)) return false;
     if (shipment?.delrSentAt) return false;
     if (delrStatus === "UPLOADED") return false;
     return true;
@@ -693,6 +708,10 @@ export async function createCompositeWarehouseShipment(
       }
       orderMap.set(o.id, o);
     }
+  }
+
+  if (shipmentBlockedByCancelledOrder([...orderMap.values()])) {
+    return { status: "error", shipments: [], message: CANCELLED_ORDER_SHIP_MESSAGE };
   }
 
   const lineById = new Map<string, any>();

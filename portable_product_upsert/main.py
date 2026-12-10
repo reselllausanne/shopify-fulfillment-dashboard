@@ -108,6 +108,23 @@ PRESERVE_COPY_ON_UPDATE = os.environ.get("SHOPIFY_PRESERVE_COPY_ON_UPDATE", "1")
 # Set True via --no-new-variants: skip creating missing sizes (quota saver). Default: create new
 # available sizes; sold-out / gone sizes stay on Shopify with qty=0 (never deleted).
 NO_NEW_VARIANTS_MODE = False
+# StockX lanes sold as express. Default = in-warehouse lane only (express_shipped, legacy
+# name express_standard); express_expedited (seller ships, 5+ business days) is never sold
+# as express. Mirrors galaxus/stx/offerSelection.ts — keep both in step.
+STX_EXPRESS_LANES = {
+    t.strip().lower()
+    for t in (os.getenv("STX_EXPRESS_LANES") or "express_shipped,express_standard").split(",")
+    if t.strip()
+} or {"express_shipped", "express_standard"}
+STX_EXPRESS_MIN_ASKS = max(1, int(os.getenv("STX_EXPRESS_MIN_ASKS") or 1))
+# Lanes the StockX buyer can purchase from: only their asks count as Shopify stock.
+# Mirrors isStxBuyableLaneType in galaxus/stx/offerSelection.ts (never express_nextday).
+STX_BUYABLE_LANES = {"standard", "express_shipped", "express_standard", "express_expedited"}
+# Who publishes prices on existing Shopify variants. "ts" (default): the DB→Shopify
+# publisher scripts/reprice-shopify-fast.ts owns price, compare-at and the express
+# metafields; this script only keeps stock, cost, barcodes, new sizes and images.
+SHOPIFY_PRICE_OWNER = (os.getenv("SHOPIFY_PRICE_OWNER") or "ts").strip().lower()
+TS_OWNS_PRICES = SHOPIFY_PRICE_OWNER == "ts"
 # Optional ingestion modules - comment out if not available
 # from ingestion.normalize import normalize_vendor_product
 # from ingestion.graphql import build_product_create_mutation
@@ -1697,12 +1714,15 @@ def update_product_enhanced(url, title, product_info, existing_product):
                         f"[PRICE LOCK] {title} - Size {size_title}: "
                         f"keeping {effective_price} CHF (custom.price_locked=true)"
                     )
+                elif TS_OWNS_PRICES:
+                    # Price left as-is: reprice-shopify-fast publishes it from the DB.
+                    effective_price = matched_variant.get("price") or new_price or "999.99"
                 else:
                     effective_price = new_price if new_price is not None else matched_variant.get("price", "0")
                 if variant_qty <= 0 or variant.get("sold_out"):
                     print(f"[UPDATE STOCK] {title} - Size {size_title}: sold out (qty -> 0)")
                     # Sold-out while locked still zeros qty; unlock happens via mark_sold / external sale hook.
-                elif not is_locked:
+                elif not is_locked and not TS_OWNS_PRICES:
                     old_price = matched_variant.get("price", "N/A")
                     print(f"[UPDATE PRICE] {title} - Size {size_title}: {old_price} -> {effective_price} CHF")
                 
@@ -1733,14 +1753,16 @@ def update_product_enhanced(url, title, product_info, existing_product):
                     "inventoryItemId": matched_variant.get("inventoryItemId"),
                     "inventoryItem": {"cost": str(cost_value)}
                 }
-                if variant.get("compare_at_price") and float(variant["compare_at_price"]) > float(effective_price or 0):
+                if not TS_OWNS_PRICES and variant.get("compare_at_price") and float(variant["compare_at_price"]) > float(effective_price or 0):
                     update_data["compare_at_price"] = variant["compare_at_price"]
                 # Add barcode if provided from StockX and not already set or different
                 if new_barcode and (not matched_variant.get("barcode") or matched_variant.get("barcode") != new_barcode):
                     update_data["barcode"] = new_barcode
                     print(f"[INFO] Updating barcode for {size_title}: {new_barcode}")
                 variants_to_update.append(update_data)
-                if express_price is not None:
+                if TS_OWNS_PRICES:
+                    pass  # express_price / express_available metafields: reprice-shopify-fast
+                elif express_price is not None and not is_locked:
                     express_metafields_for_existing.append({
                         "variantId": matched_variant["id"],
                         "price": express_price,
@@ -1882,7 +1904,9 @@ def update_product_enhanced(url, title, product_info, existing_product):
                     updated_id_map = {str(upd.get("id", "")).split("/")[-1]: upd.get("id") for upd in variants_to_update}
                     # Build size→id map from product_variants snapshot.
                     size_to_id = {str(v.get("title", "")): v.get("id") for v in product_variants}
-                    structured_payloads = _build_variant_structured_payloads(product_info, size_to_id)
+                    structured_payloads = _build_variant_structured_payloads(
+                        product_info, size_to_id, include_express=not TS_OWNS_PRICES
+                    )
                     if structured_payloads:
                         set_variant_structured_metafields(structured_payloads)
                 except Exception as _e:
@@ -2484,10 +2508,12 @@ def find_url_index(url_list, target_url):
 # Function to process a single URL
 # ----------------------------------------------------------------------------
 # Build variant structured metafield payload from product_info + id map.
-def _build_variant_structured_payloads(product_info, size_to_id_map):
+def _build_variant_structured_payloads(product_info, size_to_id_map, include_express=True):
     """Return list of payloads for set_variant_structured_metafields.
 
     size_to_id_map: {size_title_str: shopify_variant_gid}
+    include_express: write custom.express_available. False on the update path when the
+    TS publisher owns prices (it flips the flag together with express_price).
     """
     raw = product_info.get("__raw_vendor__") or {}
     gender = str(raw.get("gender") or "").strip().lower()
@@ -2500,7 +2526,7 @@ def _build_variant_structured_payloads(product_info, size_to_id_map):
         vid = size_to_id_map.get(str(v.get("size", "")))
         if not vid:
             continue
-        payloads.append({
+        payload = {
             "variantId": vid,
             "us_size": v.get("us_size"),
             "express_available": v.get("express_available", False),
@@ -2509,7 +2535,10 @@ def _build_variant_structured_payloads(product_info, size_to_id_map):
             "mpn": v.get("sku"),
             "size_system": size_system,
             "condition": "new",
-        })
+        }
+        if not include_express:
+            payload.pop("express_available", None)  # owned by reprice-shopify-fast
+        payloads.append(payload)
     return payloads
 
 
@@ -2864,9 +2893,19 @@ def process_url(url, thread_id=0, prefetched=None):
                 price_type_l = str(price_type or "").lower()
                 if price_type_l == "standard":
                     standard_prices.append(entry)
-                if price_type_l.startswith("express") and asks_value >= 1:
+                if price_type_l in STX_EXPRESS_LANES and asks_value >= STX_EXPRESS_MIN_ASKS:
                     express_prices.append(entry)
-        
+
+        # Stock = asks on buyable lanes only (total_asks also sums express_nextday & co,
+        # which the buyer can never purchase: qty 1 there would be an overselling).
+        if eu_size != "One Size":
+            buyable_asks = sum(
+                int(e.get("asks") or 0)
+                for e in available_prices
+                if str(e.get("type") or "").lower() in STX_BUYABLE_LANES
+            )
+            valid_quantity = 1 if buyable_asks >= 1 else 0
+
         if not available_prices:
             barcode = get_upc(variant) or product_barcode
             phys_gtin = _PHYSICAL_RESTOCK_GTIN

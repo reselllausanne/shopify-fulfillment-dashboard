@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { prisma } from "@/app/lib/prisma";
+import { sizeUsFromKickdb } from "@/lib/stockxAutoCheckout/kickdbSizeUs";
 import {
   nextStockxPlaywrightProxy,
   stockxBrowserProxyMode,
@@ -49,6 +50,7 @@ import {
   parseLaneCardsFromText,
   parseSingleXpressItemPriceChf,
 } from "@/lib/stockxAutoCheckout/chooseLane";
+import { liveQuoteDrift, type LiveQuoteHint } from "@/lib/stockxAutoCheckout/liveQuote";
 import { ensureStockxDisplayChf } from "@/lib/stockxAutoCheckout/displayCurrency";
 import {
   detectShopifyExpress,
@@ -1588,11 +1590,13 @@ export async function previewStockxCheckout(options: {
   if (!slug) throw new Error(`No StockX slug for SKU ${shopify.sku}`);
 
   const sizeNum = shopify.sizeEU.replace(/^EU\s*/i, "").trim();
-  const sizeUS = convertEuToUs(shopify.sizeEU, {
-    title: shopify.title,
-    brand: inferBrandFromTitle(shopify.title),
-    assumeUsIfSmall: true,
-  });
+  const sizeUS =
+    convertEuToUs(shopify.sizeEU, {
+      title: shopify.title,
+      brand: inferBrandFromTitle(shopify.title),
+      slug,
+      assumeUsIfSmall: true,
+    }) ?? (await sizeUsFromKickdb(slug, shopify.sizeEU).catch(() => null));
   const productUrl = buildStockxBuyUrl(slug, sizeUS);
 
   const previewId = `preview_${Date.now().toString(36)}`;
@@ -1859,6 +1863,8 @@ export async function runStockxAutoCheckoutForOrder(options: {
    * but status is CANCELLED/REFUNDED. Skips prebuy block for that dead buy.
    */
   allowRebuyOfCancelled?: boolean;
+  /** Live pckt quote (CH/CHF lane totals) taken before the browser: page total must stay close to it. */
+  liveQuote?: LiveQuoteHint | null;
 }): Promise<StockxAutoCheckoutResult> {
   const maxAllInChf = Math.min(SHOPIFY_MAX_ALL_IN_CHF, Number(options.maxAllInChf ?? SHOPIFY_MAX_ALL_IN_CHF));
   let shopify: ShopifyLineCtx;
@@ -1919,10 +1925,11 @@ export async function runStockxAutoCheckoutForOrder(options: {
   }
 
   let rebuyOfCancelled = false;
+  let rebuyOf: { stockxOrderNumber: string; purchasedAt: Date | null } | null = null;
   if (shopify.shopifyLineItemId) {
     const existing = await prisma.orderMatch.findUnique({
       where: { shopifyLineItemId: shopify.shopifyLineItemId },
-      select: { id: true, stockxOrderNumber: true, stockxStatus: true },
+      select: { id: true, stockxOrderNumber: true, stockxStatus: true, stockxPurchaseDate: true },
     });
     if (existing?.stockxOrderNumber) {
       const st = String(existing.stockxStatus ?? "").toUpperCase();
@@ -1930,6 +1937,7 @@ export async function runStockxAutoCheckoutForOrder(options: {
         st.includes("CANCEL") || st.includes("REFUND");
       if (options.allowRebuyOfCancelled && cancelled) {
         rebuyOfCancelled = true;
+        rebuyOf = { stockxOrderNumber: existing.stockxOrderNumber, purchasedAt: existing.stockxPurchaseDate ?? null };
         console.log(
           `[STOCKX-AUTO] rebuy-of-cancelled allowed ${shopify.orderName} prev=${existing.stockxOrderNumber} status=${existing.stockxStatus}`
         );
@@ -1946,9 +1954,10 @@ export async function runStockxAutoCheckoutForOrder(options: {
 
   // Pre-buy dedupe: Gmail (StockX+GOAT) + both StockX account histories.
   // Clear unlinked STX match → link (no new purchase). GOAT-only → block.
-  // Cancel→rebuy skips dedupe — the dead buy would otherwise block forever.
+  // Cancel→rebuy: the cancelled buy's own receipt/history row is filtered out (rebuyOf), so
+  // only a purchase made AFTER the cancellation blocks: no double buy, no eternal block.
+  // For a rebuy nothing is auto-linked over the cancelled match: a human confirms the link.
   if (
-    !rebuyOfCancelled &&
     shopify.shopifyLineItemId &&
     shopify.shopifyOrderId &&
     shopify.createdAt
@@ -1969,9 +1978,10 @@ export async function runStockxAutoCheckoutForOrder(options: {
         customerLastName: shopify.customerLastName,
       },
       {
-        linkIfClear: true,
+        linkIfClear: !rebuyOfCancelled,
         // IMAP app-password outage escape: STOCKX_PREBUY_SKIP_GMAIL=1
         skipGmail: prebuySkipGmailFromEnv(),
+        rebuyOf,
       }
     );
     if (prebuyBlocksNewPurchase(prebuy)) {
@@ -2031,11 +2041,13 @@ export async function runStockxAutoCheckoutForOrder(options: {
     return { kind: "needs_human", reason: "slug", needsHuman: nh };
   }
 
-  const sizeUS = convertEuToUs(shopify.sizeEU, {
-    title: shopify.title,
-    brand: inferBrandFromTitle(shopify.title),
-    assumeUsIfSmall: true,
-  });
+  const sizeUS =
+    convertEuToUs(shopify.sizeEU, {
+      title: shopify.title,
+      brand: inferBrandFromTitle(shopify.title),
+      slug,
+      assumeUsIfSmall: true,
+    }) ?? (await sizeUsFromKickdb(slug, shopify.sizeEU).catch(() => null));
   const productUrl = buildStockxBuyUrl(slug, sizeUS);
 
   let ctx: BrowserContext | null = null;
@@ -2118,10 +2130,29 @@ export async function runStockxAutoCheckoutForOrder(options: {
         .catch(() => undefined);
       await page.waitForTimeout(3500);
       await dismissNoise(page);
+      // The /buy page may show the size picker (tabs US W / US M / EU…, tiles "EU 38 · 279 CHF")
+      // when the ?size token is not accepted. Click the exact EU tile: no translation needed.
+      let tileClicked = false;
+      {
+        const euLabel = shopify.sizeEU.replace(/^EU\s*/i, "").trim().replace(/,/g, ".");
+        const pickerBody = await page.locator("body").innerText().catch(() => "");
+        if (euLabel && /S[ée]lectionnez|Select\s+(?:a\s+)?size/i.test(pickerBody)) {
+          const tile = page.getByText(new RegExp(`^\\s*EU\\s*${euLabel.replace(/\./g, "\\.")}\\s*$`)).first();
+          if (await tile.isVisible({ timeout: 2500 }).catch(() => false)) {
+            await tile.click({ timeout: 5000 }).catch(() => undefined);
+            tileClicked = true;
+            console.warn(`[STOCKX-SIZE] clicked EU ${euLabel} tile on /buy picker ${shopify.orderName}`);
+            await page.waitForTimeout(3000);
+            await dismissNoise(page);
+          }
+        }
+      }
       const body = await page.locator("body").innerText().catch(() => "");
       if (/\/buy\//i.test(page.url()) && !/(?:Taille|Size)\s*[:：]?\s*(?:Tout|All)\b/i.test(body)) {
-        sized = { ok: true, used: "US" };
-        viaDeepLink = true;
+        sized = { ok: true, used: tileClicked ? "EU" : "US" };
+        // After an EU tile click the page is the PDP (Acheter maintenant / Fixez votre prix),
+        // not the checkout: let the normal Buy Now click run.
+        viaDeepLink = !tileClicked;
         console.warn(`[STOCKX-SIZE] deep-link fallback ${shopify.orderName} us=${sizeUS}`);
       }
     }
@@ -2210,6 +2241,18 @@ export async function runStockxAutoCheckoutForOrder(options: {
         detail: `lane ${pick.lane.totalChf} → total ${totalChf}`,
       });
     }
+
+    // Page total vs the live pckt quote taken minutes ago: a big gap means a lane-card
+    // misparse or a market jump. Never pay a number the live market does not corroborate.
+    const drift = liveQuoteDrift(options.liveQuote, pick.lane.label, totalChf);
+    if (drift && !drift.ok) {
+      return fail("price_moved", {
+        lanes,
+        recommended: pick.lane,
+        detail: `live quote mismatch — ${drift.detail}`,
+      });
+    }
+    if (drift) console.log(`[STOCKX-CHECKOUT] live quote ok — ${drift.detail}`);
 
     // Last gate before Place Order: block an Express total only when we actually PICKED a
     // STANDARD lane (click didn't stick → stuck-Express protection). A deliberate upgrade
@@ -2481,6 +2524,8 @@ export async function runStockxAutoCheckoutForGalaxusLine(options: {
   lineCapChf?: number;
   /** Which unit of a qty>1 line (0-based). Default 0. */
   unitIndex?: number;
+  /** Live pckt quote (CH/CHF lane totals) taken before the browser: page total must stay close to it. */
+  liveQuote?: LiveQuoteHint | null;
 }): Promise<GalaxusAutoCheckoutResult> {
   const c = options.candidate;
   // High-ticket lines (sell > cap, e.g. LEGO 968 CHF): the flat 400 cap blocked every lane.
@@ -2654,6 +2699,17 @@ export async function runStockxAutoCheckoutForGalaxusLine(options: {
         pickReason: selected.pickReason,
       };
     }
+    const liveDrift = liveQuoteDrift(options.liveQuote, selected.lane.label, totalChf);
+    if (liveDrift && !liveDrift.ok) {
+      return {
+        kind: "needs_human",
+        reason: "price_moved",
+        detail: `live quote mismatch — ${liveDrift.detail}`,
+        lane: selected.lane.label,
+        pickReason: selected.pickReason,
+      };
+    }
+    if (liveDrift) console.log(`[STOCKX-CHECKOUT] live quote ok — ${liveDrift.detail}`);
 
     if (!dryRun && totalChf != null) {
       const promo = await applyOneStockxPromo(page, "galaxus", totalChf);

@@ -63,14 +63,22 @@ export const GALAXUS_DEFAULT_DELIVERY_ROUTE_ID = "";
 export const GALAXUS_OFFER_ROUTE_HEADER = "DeliveryRouteId";
 
 /**
+ * `scannedInWarehouse`: the quantity comes from pairs labelled and counted in the warehouse module
+ * (lib/warehouseChannelStock, switch WAREHOUSE_GALAXUS_MIRROR). Those are exactly the "rescanned" pairs the
+ * global switch above waits for, so they take the 2-day route without it.
+ */
+export type Galaxus48hRouteOptions = { scannedInWarehouse?: boolean };
+
+/**
  * Route id for one offer row. Same Bussigny qty source as the stock file, so
  * price and stock files always agree on the route of a ProviderKey.
  */
 export function galaxusDeliveryRouteIdForBussignyQty(
   bussignyQty: number,
-  gtin?: string | null
+  gtin?: string | null,
+  opts?: Galaxus48hRouteOptions
 ): string {
-  if (!GALAXUS_48H_ROUTE_ENABLED && !isGalaxus48hRouteGtin(gtin)) {
+  if (!GALAXUS_48H_ROUTE_ENABLED && !isGalaxus48hRouteGtin(gtin) && opts?.scannedInWarehouse !== true) {
     return GALAXUS_DEFAULT_DELIVERY_ROUTE_ID;
   }
   const qty = Math.floor(Number(bussignyQty));
@@ -101,7 +109,8 @@ export function isGalaxus48hShipLocation(
  */
 export function galaxusStockWarehouseFields(
   bussignyQty: number,
-  gtin?: string | null
+  gtin?: string | null,
+  opts?: Galaxus48hRouteOptions
 ): {
   warehouseCountry: string;
   warehouseId: string;
@@ -115,7 +124,7 @@ export function galaxusStockWarehouseFields(
     warehouseCountry: ship48h ? GALAXUS_WAREHOUSE_COUNTRY_CH : GALAXUS_WAREHOUSE_COUNTRY,
     // WarehouseId is a GLN/postcode per the wiki. Both routes share one warehouse, so blank.
     warehouseId: "",
-    deliveryRouteId: galaxusDeliveryRouteIdForBussignyQty(qty, gtin),
+    deliveryRouteId: galaxusDeliveryRouteIdForBussignyQty(qty, gtin, opts),
     ship48h,
     quantity: ship48h ? qty : null,
   };

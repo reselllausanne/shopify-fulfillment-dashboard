@@ -7,6 +7,7 @@ import { shouldOmitWelPokemonFromGalaxusFeed } from "@/galaxus/exports/welFeedOm
 import { shouldOmitStxFromGalaxusFeed } from "@/galaxus/exports/stxFeedGate";
 import { hasGalaxusPrimaryImage } from "@/galaxus/exports/variantImagePresence";
 import { gtinCore } from "@/galaxus/exports/gtinElection";
+import { resolveManualLockStock } from "@/inventory/manualLockStock";
 
 export type VariantCandidate = {
   mapping: any;
@@ -254,7 +255,18 @@ function tryBuildVariantCandidate(
     });
   }
 
-  const stock = Number.parseInt(String(variant?.stock ?? 0), 10);
+  // Rank with the stock the feed will actually publish. A manual lock with manualStock=0
+  // (e.g. the 2026-11-02 NER delist, ~1 500 rows) used to win the GTIN on its raw supplier
+  // stock, then get zeroed at publish time — the in-stock StockX sibling was never re-elected
+  // and the GTIN went dark on Galaxus.
+  const rawStock = Number.parseInt(String(variant?.stock ?? 0), 10);
+  const lockedStock = resolveManualLockStock({
+    manualLock: variant?.manualLock,
+    manualStock: variant?.manualStock,
+    supplierVariantId: variant?.supplierVariantId ?? mapping?.supplierVariantId ?? null,
+    providerKey: variant?.providerKey ?? mapping?.providerKey ?? null,
+  });
+  const stock = lockedStock !== null ? lockedStock : rawStock;
   const updatedAt = new Date(variant?.updatedAt ?? mapping.updatedAt ?? Date.now());
 
   const providerKey = buildProviderKey(gtin, variant?.supplierVariantId);
@@ -387,6 +399,128 @@ export function accumulateSlimGtinWinners(
   }
 
   return bestByGtin;
+}
+
+export type GtinElection = {
+  /** Feed any page of mappings, in any order. */
+  add(mappings: any[]): void;
+  /** Winners per GTIN key, in the same Map order as an `id DESC` scan through accumulateBestCandidates. */
+  finish(): Map<string, VariantCandidate>;
+};
+
+function candidateMappingId(candidate: VariantCandidate): string {
+  return String(candidate?.mapping?.id ?? "");
+}
+
+/** `ORDER BY id DESC` for canonical lowercase UUID ids (what VariantMapping.id holds). */
+function compareMappingIdDesc(a: string, b: string): number {
+  return a < b ? 1 : a > b ? -1 : 0;
+}
+
+function rankableOf(candidate: VariantCandidate): RankableCandidate {
+  return {
+    sellPriceExVat: candidate.sellPriceExVat,
+    stock: candidate.stock,
+    updatedAtMs: candidate.updatedAt.getTime(),
+  };
+}
+
+/**
+ * Same election as accumulateBestCandidates, but the pages may arrive in ANY order
+ * (the heap-order feed scan reads SupplierVariant physically, not by mapping id).
+ *
+ * accumulateBestCandidates is order dependent in three ways: full ties keep the first
+ * candidate seen, the Map keeps first-seen key order (= CSV row order), and onLoser
+ * fires in scan order. To stay byte-identical with the historical `ORDER BY id DESC`
+ * scan, every valid candidate of a contested key is kept (only ~5 % of keys have more
+ * than one) and finish() replays each key in id-desc order, emits keys by their highest
+ * candidate id, and fires onLoser in the order the id-desc scan would have.
+ */
+export function createOrderIndependentGtinElection(options?: AccumulateOptions): GtinElection {
+  const isMerchant = GALAXUS_PRICE_MODEL === "merchant";
+  const keyBy = options?.keyBy ?? "gtin";
+  const requireProductName = options?.requireProductName !== false;
+  const requireImage = options?.requireImage !== false;
+  const preferInStock = options?.preferInStock === true;
+  const partnerKeysLower = options?.galaxusPartnerKeysLower ?? new Set<string>();
+  const byKey = new Map<string, VariantCandidate | VariantCandidate[]>();
+
+  return {
+    add(mappings: any[]) {
+      for (const mapping of mappings) {
+        const candidate = tryBuildVariantCandidate(
+          mapping,
+          options,
+          isMerchant,
+          partnerKeysLower,
+          requireProductName,
+          requireImage
+        );
+        if (!candidate) continue;
+        const mapKey =
+          keyBy === "providerKey"
+            ? candidate.providerKey
+            : options?.normalizeGtinKey
+              ? gtinCore(candidate.gtin) ?? candidate.gtin
+              : candidate.gtin;
+        const existing = byKey.get(mapKey);
+        if (!existing) byKey.set(mapKey, candidate);
+        else if (Array.isArray(existing)) existing.push(candidate);
+        else byKey.set(mapKey, [existing, candidate]);
+      }
+    },
+    finish() {
+      const keys: string[] = [];
+      const groups: Array<VariantCandidate | VariantCandidate[]> = [];
+      for (const [key, group] of byKey) {
+        if (Array.isArray(group)) {
+          group.sort((a, b) => compareMappingIdDesc(candidateMappingId(a), candidateMappingId(b)));
+        }
+        keys.push(key);
+        groups.push(group);
+      }
+      byKey.clear();
+
+      // A key enters the Map when its first valid candidate is scanned = its highest mapping id.
+      const firstId = (index: number): string => {
+        const group = groups[index];
+        return candidateMappingId(Array.isArray(group) ? group[0] : group);
+      };
+      const order = new Uint32Array(keys.length);
+      for (let i = 0; i < order.length; i += 1) order[i] = i;
+      order.sort((a, b) => compareMappingIdDesc(firstId(a), firstId(b)));
+
+      const best = new Map<string, VariantCandidate>();
+      const loserEvents: Array<{ atId: string; loser: VariantCandidate }> = [];
+      for (let n = 0; n < order.length; n += 1) {
+        const index = order[n];
+        const group = groups[index];
+        if (!Array.isArray(group)) {
+          best.set(keys[index], group);
+          continue;
+        }
+        let winner = group[0];
+        for (let j = 1; j < group.length; j += 1) {
+          const candidate = group[j];
+          const atId = candidateMappingId(candidate);
+          if (isBetterRankable(rankableOf(candidate), rankableOf(winner), preferInStock)) {
+            loserEvents.push({ atId, loser: winner });
+            winner = candidate;
+          } else {
+            loserEvents.push({ atId, loser: candidate });
+          }
+        }
+        best.set(keys[index], winner);
+      }
+
+      if (options?.onLoser && loserEvents.length > 0) {
+        // One event per scanned candidate, so the scan position (its id) orders them.
+        loserEvents.sort((a, b) => compareMappingIdDesc(a.atId, b.atId));
+        for (const event of loserEvents) options.onLoser(event.loser);
+      }
+      return best;
+    },
+  };
 }
 
 export function filterExportCandidates<

@@ -32,7 +32,7 @@ describe("matchLiveStxVariant", () => {
   it("does not confuse US men's with US women's of another size", () => {
     const live = liveVariantsFromPayload({
       variants: [
-        { size: "7", sizes: sizes(["us m", "US M 7"], ["eu", "EU 40"], ["us w", "US W 8.5"]), prices: [{ asks: 4 }] },
+        { size: "7", sizes: sizes(["us m", "US M 7"], ["eu", "EU 40"], ["us w", "US W 8.5"]), prices: [{ type: "standard", asks: 4 }] },
         { size: "5.5", sizes: sizes(["us m", "US M 5.5"], ["eu", "EU 38"], ["us w", "US W 7"]), prices: [] },
       ],
     });
@@ -43,8 +43,8 @@ describe("matchLiveStxVariant", () => {
   it("matches US-titled products on the StockX primary size", () => {
     const live = liveVariantsFromPayload({
       variants: [
-        { size: "7", sizes: sizes(["us m", "US M 7"]), prices: [{ asks: 0 }] },
-        { size: "8", sizes: sizes(["us m", "US M 8"]), prices: [{ asks: 2 }] },
+        { size: "7", sizes: sizes(["us m", "US M 7"]), prices: [{ type: "standard", asks: 0 }] },
+        { size: "8", sizes: sizes(["us m", "US M 8"]), prices: [{ type: "standard", asks: 2 }] },
       ],
     });
     expect(matchLiveStxVariant({ title: "7", barcode: null, usSize: { value: "7" } }, live)?.asks).toBe(0);
@@ -53,7 +53,7 @@ describe("matchLiveStxVariant", () => {
   it("matches kids sizes by EU title", () => {
     const live = liveVariantsFromPayload({
       variants: [
-        { size: "4C", sizes: sizes(["us", "US 4C"], ["eu", "EU 19.5"]), prices: [{ asks: 6 }] },
+        { size: "4C", sizes: sizes(["us", "US 4C"], ["eu", "EU 19.5"]), prices: [{ type: "standard", asks: 6 }] },
         { size: "5C", sizes: sizes(["us", "US 5C"], ["eu", "EU 21"]), prices: [] },
       ],
     });
@@ -63,7 +63,7 @@ describe("matchLiveStxVariant", () => {
   it("prefers barcode and returns null when ambiguous", () => {
     const live = liveVariantsFromPayload({
       variants: [
-        { size: "S", identifiers: [{ identifier_type: "UPC", identifier: "195394769098" }], prices: [{ asks: 1 }] },
+        { size: "S", identifiers: [{ identifier_type: "UPC", identifier: "195394769098" }], prices: [{ type: "standard", asks: 1 }] },
         { size: "S", prices: [] },
       ],
     });
@@ -76,8 +76,8 @@ describe("decideStxStock", () => {
   const PRODUCT = "gid://shopify/Product/1";
   const live = liveVariantsFromPayload({
     variants: [
-      { size: "7", sizes: sizes(["us m", "US M 7"], ["eu", "EU 40"]), prices: [{ asks: 1 }] },
-      { size: "8", sizes: sizes(["us m", "US M 8"], ["eu", "EU 41"]), prices: [{ asks: 0 }] },
+      { size: "7", sizes: sizes(["us m", "US M 7"], ["eu", "EU 40"]), prices: [{ type: "standard", asks: 1 }] },
+      { size: "8", sizes: sizes(["us m", "US M 8"], ["eu", "EU 41"]), prices: [{ type: "standard", asks: 0 }] },
     ],
   });
   const variant = (title: string, qty: number | null, extra: Partial<StxShopifyVariant> = {}): StxShopifyVariant => ({
@@ -119,7 +119,7 @@ describe("decideStxStock", () => {
 
   it("does not restore a size whose Shopify price is under the live ask", () => {
     const priced = liveVariantsFromPayload({
-      variants: [{ size: "7", sizes: sizes(["eu", "EU 40"]), prices: [{ asks: 1, price: 117 }] }],
+      variants: [{ size: "7", sizes: sizes(["eu", "EU 40"]), prices: [{ type: "standard", asks: 1, price: 117 }] }],
     });
     expect(decideStxStock(variant("40", 0, { price: "99.00" }), priced, PRODUCT)).toEqual({
       action: "skip",

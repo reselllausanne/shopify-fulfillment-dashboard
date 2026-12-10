@@ -1,3 +1,4 @@
+import { resolveManualLockStock } from "@/inventory/manualLockStock";
 import {
   buildGalaxusAlternativeMasterRows,
   buildGalaxusAlternativeSpecRows,
@@ -195,11 +196,17 @@ export function buildMasterRowsFromCandidates(
     const supplierVariantId = String(supplierVariant?.supplierVariantId ?? "");
     const availableStock = supplierVariantId ? stockBySupplierVariantId.get(supplierVariantId) : undefined;
     const baseStock = Number.parseInt(String(supplierVariant?.stock ?? 0), 10);
+    const lockedStock = resolveManualLockStock({
+      manualLock,
+      manualStock,
+      supplierVariantId,
+      providerKey,
+    });
     const rawStock =
       availableStock !== undefined
         ? availableStock
-        : manualLock && manualStock !== null
-          ? manualStock
+        : lockedStock !== null
+          ? lockedStock
           : baseStock;
     const isStx = supplierVariantId.startsWith("stx_") || providerKey.startsWith("STX_");
     const deliveryType = String(supplierVariant?.deliveryType ?? "");

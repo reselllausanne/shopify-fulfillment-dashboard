@@ -18,9 +18,11 @@ import { isAdminOnlyShopifyVariant } from "@/shopify/protection/adminOnlyProduct
 import {
   buildLiquidationReleaseData,
   isPhysicalLiquidationLockNote,
+  physicalMirrorHasStock,
   releaseStaleLiquidationLocks,
   type StaleLiquidationSweepResult,
 } from "@/shopify/inventory/staleLiquidationLocks";
+import { reingestStoredStxProductForSupplierVariant } from "@/galaxus/kickdb/reingestStored";
 
 /**
  * Phase 4 — convergence engine.
@@ -60,9 +62,6 @@ import {
   parseRestockFixedCompareAt,
 } from "@/shopify/restock/operatorRestockPrice";
 import {
-  isJmoneyPriceLockNote,
-  isJmoneyShopifyProduct,
-  JMONEY_PRICE_LOCK_NOTE,
   LIQUIDATION_LOCATION_IDS,
   ONLINE_LOCATION,
 } from "@/shopify/inventory/locationConfig";
@@ -402,11 +401,47 @@ export async function convergeVariant(
     warnings.push("Essentials product — liquidation skipped (Bussigny stock kept at manual price)");
   }
 
+  // A fixed-price lane (registry or `in-stock:fixed-price` lock) only prices
+  // units we hold. Shelf empty and no manual units claimed → the lane is sold
+  // out: lift the lock and go back to automatic StockX pricing instead of
+  // selling StockX asks at the fixed price. An empty mirror never counts as sold.
+  const fixedStockNote = /in-stock:fixed-price/i.test(String(stxRow?.manualNote ?? ""));
+  const dbManualStock = stxRow?.manualStock ?? null;
+  let fixedLaneSoldOut = false;
+  if (
+    (fixedPriceRule || fixedStockNote) &&
+    physicalQty <= 0 &&
+    !(dbManualStock != null && dbManualStock > 0)
+  ) {
+    try {
+      fixedLaneSoldOut = await physicalMirrorHasStock();
+    } catch (err: any) {
+      warnings.push(`physical mirror check failed: ${err?.message ?? err}`);
+    }
+    if (!fixedLaneSoldOut) {
+      warnings.push("physical mirror empty/unreadable — fixed-price lock kept");
+    }
+  }
+
+  if (fixedLaneSoldOut && fixedPriceRule && shopifyVariant?.variantId) {
+    const expressSync = await syncPhysicalExpressAvailability({
+      variantId: shopifyVariant.variantId,
+      physicalQty: 0,
+      fixedPriceRule,
+      sku: shopifyVariant.sku,
+      title: shopifyVariant.productTitle,
+      productId: shopifyVariant.productId,
+    });
+    changes.push(...expressSync.changes);
+    warnings.push(...expressSync.warnings);
+    warnings.push(`${fixedPriceRule.label} — physical=0, fixed price released to dropship`);
+  }
+
   // Fixed-price warehouse lanes (Essentials / Bape / AP×Travis / Supreme boxers):
   // - never StockX liquidation / never auto-reprice to soldes
   // - never delivery_48h (soldes-48h collection) — express_available only
   // - enforce fixed sell + clear compareAt if a past soldes pass left them wrong
-  if (fixedPriceRule && shopifyVariant?.variantId && shopifyVariant.productId) {
+  if (fixedPriceRule && !fixedLaneSoldOut && shopifyVariant?.variantId && shopifyVariant.productId) {
     const registrySell = fixedPriceRule.sellChf ?? null;
     const note = String(stxRow?.manualNote ?? "");
     const isSoldesLock =
@@ -549,32 +584,26 @@ export async function convergeVariant(
     };
   }
 
-  // Money Kickz / jmoney fixed retail: never enter soldes STX−30% lane, even if a
-  // unit sits in Bussigny. Preserve Shopify sell + price_locked; clear false soldes flags.
-  const jmoneyTagged = isJmoneyShopifyProduct(shopifyVariant?.productTags);
-  const jmoneyNote = isJmoneyPriceLockNote(stxRow?.manualNote);
-  const fixedStockNote = /in-stock:fixed-price/i.test(String(stxRow?.manualNote ?? ""));
+  // In-stock fixed retail: never enter soldes STX−30% lane, even if a unit sits
+  // in Bussigny. Preserve Shopify sell + price_locked; clear false soldes flags.
+  // JMoney / Money Kickz is stopped (2026-12-09): its tag/note no longer keeps a lock.
   if (
-    (jmoneyTagged || jmoneyNote || fixedStockNote) &&
+    fixedStockNote &&
+    !fixedLaneSoldOut &&
     shopifyVariant?.variantId &&
     shopifyVariant.productId &&
     !fixedPriceRule
   ) {
     const shopifySell = toNumber(shopifyVariant.price);
     const dbSell = toNumber(stxRow?.manualPrice);
-    // Tagged jmoney products: Shopify shelf is source of truth (past soldes often
-    // left a stale STX−30% manualPrice). DB note locks prefer manualPrice.
+    // DB note locks prefer manualPrice.
     const retail =
-      jmoneyTagged && shopifySell != null && shopifySell > 0
-        ? shopifySell
-        : dbSell != null && dbSell > 0
-          ? dbSell
-          : shopifySell != null && shopifySell > 0
-            ? shopifySell
-            : dbSell;
-    const keepNote = fixedStockNote
-      ? String(stxRow?.manualNote ?? "in-stock:fixed-price")
-      : JMONEY_PRICE_LOCK_NOTE;
+      dbSell != null && dbSell > 0
+        ? dbSell
+        : shopifySell != null && shopifySell > 0
+          ? shopifySell
+          : dbSell;
+    const keepNote = String(stxRow?.manualNote ?? "in-stock:fixed-price");
 
     if (stxRow && retail != null && retail > 0) {
       const needDbUpdate =
@@ -818,12 +847,12 @@ export async function convergeVariant(
     // Never wipe operator Galaxus liquidation notes (e.g. mq2-liquidation) — those are feed prices, not warehouse soldes.
     const note = String(stxRow?.manualNote ?? "");
     const preserveGalaxusLiquidation = /mq2-liquidation/i.test(note) || /galaxus-liquidation/i.test(note);
-    // JMoney / Money Kickz fixed retail — never clear on Bussigny=0 / web sale.
-    const preserveJmoneyLock = isJmoneyPriceLockNote(note);
+    // JMoney / Money Kickz is stopped (2026-12-09): its locks are released like the others.
     // Essentials / Bape / boxers / AP×Travis warehouse retail.
-    const preserveFixedStockLock = /in-stock:fixed-price/i.test(note);
+    // Sold-out fixed lane (shelf empty, no manual units) is released like a liquidation lock.
+    const preserveFixedStockLock = /in-stock:fixed-price/i.test(note) && !fixedLaneSoldOut;
     const preserveManualLock =
-      preserveGalaxusLiquidation || preserveJmoneyLock || preserveFixedStockLock;
+      preserveGalaxusLiquidation || preserveFixedStockLock;
     const hadDbLiquidation = Boolean(stxRow?.manualLock);
     let shopifyLocked = false;
     if (shopifyVariant?.variantId) {
@@ -835,7 +864,6 @@ export async function convergeVariant(
     }
     const keepPhysicalPriceLock =
       physicalQty > 0 &&
-      !preserveJmoneyLock &&
       !preserveFixedStockLock &&
       (shopifyLocked || isPhysicalLiquidationLockNote(note));
     if (keepPhysicalPriceLock) {
@@ -867,10 +895,14 @@ export async function convergeVariant(
           ? "DB manualLock=false, cleared manual overrides, stock=0 (STX data stale until next sync)"
           : "DB manualLock=false, cleared manual overrides"
       );
+      // While locked, the STX bulk sync skipped this row, so its stock/price are whatever
+      // the lock left (often 0). Re-apply the stored StockX payload now instead of waiting
+      // hours for the next wave: the size is sellable again as soon as the pair is gone.
+      const reingest = await reingestStoredStxProductForSupplierVariant(stxRow.supplierVariantId);
+      if (reingest.ok) changes.push(`STX live values restored from stored payload (${reingest.touched} sizes)`);
+      else warnings.push(`STX restore after lock release failed: ${reingest.error}`);
     } else if (stxRow && preserveGalaxusLiquidation) {
       warnings.push(`preserved Galaxus liquidation lock (${note || "named"})`);
-    } else if (stxRow && preserveJmoneyLock) {
-      warnings.push(`preserved JMoney Kickz price lock (${note || "named"})`);
     } else if (stxRow && preserveFixedStockLock) {
       warnings.push(`preserved in-stock fixed-price lock (${note || "named"})`);
     }
@@ -879,8 +911,8 @@ export async function convergeVariant(
       try {
         const isLocked = shopifyLocked;
 
-        // Keep JMoney Kickz / in-stock fixed retail through post-sale / dropship converge.
-        if (preserveJmoneyLock || preserveFixedStockLock || (isLocked && preserveManualLock)) {
+        // Keep in-stock fixed retail through post-sale / dropship converge.
+        if (preserveFixedStockLock || (isLocked && preserveManualLock)) {
           if (!isLocked) {
             await writeShopifyPriceLocked(shopifyVariant.variantId, true);
             changes.push("Shopify price_locked=true (fixed retail preserve)");
@@ -1030,7 +1062,7 @@ export async function convergeVariant(
             warnings.push(`Shopify express_price restore failed: ${err?.message ?? err}`);
           }
         }
-        } // end else (!preserveJmoneyLock)
+        } // end else (no preserved lock)
       } catch (err: any) {
         warnings.push(`Shopify unlock/revert failed: ${err?.message ?? err}`);
       }

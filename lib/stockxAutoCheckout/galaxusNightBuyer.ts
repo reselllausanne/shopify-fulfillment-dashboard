@@ -13,6 +13,7 @@
  * Paid without number: recover from the StockX buying API, link, then continue.
  * Anything ambiguous after a payment: HALT file, no further click.
  */
+import type { LiveQuoteHint } from "@/lib/stockxAutoCheckout/liveQuote";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { prisma } from "@/app/lib/prisma";
@@ -56,11 +57,19 @@ import { keysReleasedByRefund, linkedBuyBlocksNewPurchase } from "@/lib/stockxBu
 import { gtinKey, overrideForLine, readLineOverrides, type LineOverride } from "@/lib/stockxBuyer/lineOverride";
 import { REFUSAL_RECHECK_MS } from "@/lib/stockxBuyer/queueFairness";
 import { notifyNtfy } from "@/lib/notify/ntfy";
+import { waitForStockxConfirmationMail } from "@/lib/stockxBuyer/gmailConfirmation";
 
 export const DATA_DIR = process.env.NIGHT_BUYER_DATA_DIR || path.join(process.cwd(), ".data");
 export const ON_FILE = path.join(DATA_DIR, "night-buyer.on");
 export const HALT_FILE = path.join(DATA_DIR, "night-buyer.halt");
 const STATE_FILE = path.join(DATA_DIR, "night-buyer-state.json");
+/** Orders never bought, even when a line-override forces them (comma list, user-managed). */
+const HARD_SKIP_ORDERS = new Set(
+  (process.env.STOCKX_BUYER_GALAXUS_HARD_SKIP_ORDERS || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+);
 const INFLIGHT_FILE = path.join(DATA_DIR, "night-buyer-inflight.json");
 const REPORT_FILE = path.join(DATA_DIR, "night-buyer-report.md");
 
@@ -82,6 +91,8 @@ export type NightPair = {
   orderDate: Date;
   unitIndex: number;
   qty: number;
+  /** direct_delivery | warehouse_delivery (null on legacy state entries). */
+  deliveryType?: string | null;
 };
 
 export type PairState = {
@@ -205,19 +216,21 @@ export function shouldRotateSession(s: { startedAt: number; consecutiveFails: nu
   return now - s.startedAt > SESSION_MAX_MS || s.consecutiveFails >= Number(process.env.NIGHT_BUYER_ROTATE_FAILS || 3);
 }
 
+/** `__DELIVERY_TYPES__` is replaced per run: DD only (default) or DD + warehouse (flag). */
 const QUEUE_SQL = `
-SELECT o."galaxusOrderId" AS "galaxusOrderId", o."orderDate" AS "orderDate",
+SELECT o."galaxusOrderId" AS "galaxusOrderId", o."orderDate" AS "orderDate", o."deliveryType" AS "deliveryType",
        l.id AS "lineId", l."lineNumber" AS "lineNumber", l.gtin AS gtin,
        l."productName" AS "productName", COALESCE(l.quantity, 0) AS qty
 FROM "GalaxusOrder" o
 JOIN "GalaxusOrderLine" l ON l."orderId" = o.id
-WHERE o."deliveryType" = 'direct_delivery'
+WHERE o."deliveryType" IN (__DELIVERY_TYPES__)
   AND o."archivedAt" IS NULL
   AND o."cancelledAt" IS NULL
   AND o."orderDate" >= $1
   AND o."orderDate" < $2
   AND COALESCE(l.quantity, 0) > 0
   AND l."warehouseMarkedShippedAt" IS NULL
+  AND l."closedAt" IS NULL
   AND COALESCE(l.quantity, 0) > COALESCE((
     SELECT SUM(si.quantity)
     FROM "ShipmentItem" si
@@ -232,7 +245,7 @@ ORDER BY o."orderDate" ASC, o.id ASC, l."lineNumber" ASC
 `;
 
 const FORCE_LINE_SQL = `
-SELECT o."galaxusOrderId" AS "galaxusOrderId", o."orderDate" AS "orderDate",
+SELECT o."galaxusOrderId" AS "galaxusOrderId", o."orderDate" AS "orderDate", o."deliveryType" AS "deliveryType",
        l.id AS "lineId", l."lineNumber" AS "lineNumber", l.gtin AS gtin,
        l."productName" AS "productName", COALESCE(l.quantity, 0) AS qty
 FROM "GalaxusOrder" o
@@ -241,11 +254,18 @@ WHERE o."archivedAt" IS NULL
   AND o."cancelledAt" IS NULL
   AND COALESCE(l.quantity, 0) > 0
   AND l."warehouseMarkedShippedAt" IS NULL
+  AND l."closedAt" IS NULL
   AND (
     l.id = ANY($1::text[])
     OR (o."galaxusOrderId" || '|' || ltrim(regexp_replace(COALESCE(l.gtin, ''), '[^0-9]', '', 'g'), '0')) = ANY($2::text[])
   )
 `;
+
+/** Pure: the general-queue SQL for the chosen delivery types. Exported for tests. */
+export function queueSqlFor(opts: { includeWarehouse: boolean }): string {
+  const types = opts.includeWarehouse ? `'direct_delivery', 'warehouse_delivery'` : `'direct_delivery'`;
+  return QUEUE_SQL.replace("__DELIVERY_TYPES__", types);
+}
 
 async function loadForceLineRows(forces: LineOverride[]): Promise<
   Array<{
@@ -256,6 +276,7 @@ async function loadForceLineRows(forces: LineOverride[]): Promise<
     gtin: string | null;
     productName: string;
     qty: number | bigint;
+    deliveryType?: string | null;
   }>
 > {
   const lineIds = forces.map((f) => f.lineId).filter((id): id is string => Boolean(id));
@@ -272,21 +293,27 @@ export async function buildNightQueue(opts: {
   /** Order ids that stay eligible even when orderDate is past `until`. */
   includeOrders?: string[];
   /**
-   * Explicit lines to buy even when the order is warehouse delivery.
-   * The general queue stays direct-delivery only.
+   * Explicit lines to buy even when the order is warehouse delivery and the general
+   * queue does not include it (`includeWarehouse` false).
    */
   forceLines?: LineOverride[];
+  /**
+   * Put `warehouse_delivery` orders in the general queue (same guards, same order: oldest
+   * first). Default false = direct delivery only; warehouse then needs `forceLines`.
+   */
+  includeWarehouse?: boolean;
   log?: (msg: string) => void;
 }): Promise<NightPair[]> {
   const log = opts.log ?? (() => undefined);
   const until = opts.until ?? new Date("2099-01-01T00:00:00+02:00");
   const include = (opts.includeOrders ?? []).map((s) => s.trim()).filter((s) => /^\d{6,}$/.test(s));
+  const baseSql = queueSqlFor({ includeWarehouse: Boolean(opts.includeWarehouse) });
   const sql = include.length
-    ? QUEUE_SQL.replace(
+    ? baseSql.replace(
         'AND o."orderDate" < $2',
         'AND (o."orderDate" < $2 OR o."galaxusOrderId" = ANY(string_to_array($3, \',\')))'
       )
-    : QUEUE_SQL;
+    : baseSql;
   type QueueRow = {
     galaxusOrderId: string;
     orderDate: Date;
@@ -295,10 +322,11 @@ export async function buildNightQueue(opts: {
     gtin: string | null;
     productName: string;
     qty: number | bigint;
+    deliveryType?: string | null;
   };
   const rows = include.length
     ? await prisma.$queryRawUnsafe<QueueRow[]>(sql, opts.since, until, include.join(","))
-    : await prisma.$queryRawUnsafe<QueueRow[]>(QUEUE_SQL, opts.since, until);
+    : await prisma.$queryRawUnsafe<QueueRow[]>(sql, opts.since, until);
   const forceRows = await loadForceLineRows(opts.forceLines ?? []);
   const seen = new Set(rows.map((r) => r.lineId));
   for (const row of forceRows) {
@@ -341,6 +369,10 @@ export async function buildNightQueue(opts: {
       galaxusOrderId: orderId,
       gtin: r.gtin,
     });
+    if (HARD_SKIP_ORDERS.has(orderId)) {
+      log(`galaxus skip ${orderId} hard_skip`);
+      continue;
+    }
     if (!forced && opts.skipOrders.has(orderId)) {
       log(`galaxus skip ${orderId} user_skip`);
       continue;
@@ -370,6 +402,7 @@ export async function buildNightQueue(opts: {
         orderDate: new Date(r.orderDate),
         unitIndex,
         qty,
+        deliveryType: r.deliveryType ?? null,
       });
     }
   }
@@ -739,7 +772,9 @@ export async function resolvePair(
     oneSize: forced?.oneSize,
   });
   if (r.ok) return r;
-  const notStockx = ["not_stx_line", "warehouse_stock_hint", "never_buy_stockx"].includes(r.reason);
+  const notStockx = ["not_stx_line", "warehouse_stock_hint", "never_buy_stockx", "local_stock"].includes(
+    r.reason
+  );
   return { ok: false, status: notStockx ? "not_stockx" : "needs_review", reason: r.reason };
 }
 
@@ -816,7 +851,9 @@ async function getSession(): Promise<Session> {
 async function runOnce(
   candidate: GalaxusBuyCandidate,
   unitIndex: number,
-  lineCapChf?: number
+  lineCapChf?: number,
+  liveQuote?: LiveQuoteHint | null,
+  dryRun?: boolean
 ): Promise<GalaxusAutoCheckoutResult> {
   const s = await getSession();
   return runStockxAutoCheckoutForGalaxusLine({
@@ -824,7 +861,9 @@ async function runOnce(
     unitIndex,
     noLoss: true,
     lineCapChf,
-    dryRun: process.env.NIGHT_BUYER_DRY === "1",
+    liveQuote: liveQuote ?? null,
+    // The supervisor passes its own --dry / STOCKX_BUYER_DRY; NIGHT_BUYER_DRY stays for the legacy script.
+    dryRun: dryRun ?? process.env.NIGHT_BUYER_DRY === "1",
     reuse: { ctx: s.launched.ctx, page: s.launched.page },
     skipGoto: false,
   });
@@ -835,7 +874,7 @@ export const MAX_TRIES = Number(process.env.NIGHT_BUYER_MAX_TRIES || 6);
 export async function processPair(
   pair: NightPair,
   state: Record<string, PairState>,
-  opts?: { isOn?: () => Promise<boolean>; lineCapChf?: number }
+  opts?: { isOn?: () => Promise<boolean>; lineCapChf?: number; liveQuote?: LiveQuoteHint | null; dryRun?: boolean }
 ): Promise<void> {
   const isOn =
     opts?.isOn ?? (() => fs.stat(ON_FILE).then(() => true).catch(() => false));
@@ -897,7 +936,7 @@ export async function processPair(
     await writeJson(INFLIGHT_FILE, { key, startedAt, candidate });
     let result: GalaxusAutoCheckoutResult;
     try {
-      result = await runOnce(candidate, pair.unitIndex, opts?.lineCapChf);
+      result = await runOnce(candidate, pair.unitIndex, opts?.lineCapChf, opts?.liveQuote);
     } catch (e: any) {
       result = { kind: "needs_human", reason: "bot_fail", detail: e?.message || String(e) };
     }
@@ -972,17 +1011,36 @@ export async function processPair(
         await halt(`paid without number, not recoverable: ${pair.galaxusOrderId} ${pair.productName}`);
         return;
       }
-      // Readable list, no order: click did not charge. Count toward the breaker, retry.
-      noOrderStreak = nextPaymentStreak(noOrderStreak, "no_order");
-      console.warn(`[NIGHT-BUYER] Place Order without order # and none in StockX API (streak ${noOrderStreak}/${PAYMENT_BREAKER_LIMIT})`);
-      if (paymentBreakerTripped(noOrderStreak)) {
-        await tripPaymentBreaker(pair);
+      // Readable API list, no order. The API can lag: never re-click without Gmail proof.
+      // Rule (user): if not sure the buy happened, only check, never retry.
+      const proof = await waitForStockxConfirmationMail(pair.productName, firstNoNumberAt ?? startedAt);
+      if (proof.kind === "found" && proof.orderNumber) {
+        noOrderStreak = nextPaymentStreak(noOrderStreak, "order");
+        state[key] = {
+          ...base,
+          status: "bought",
+          reason: "bought_recovered",
+          stockxOrderNumber: proof.orderNumber,
+          totalChf: out.totalChf,
+          lane: proof.orderNumber.startsWith("01-") ? "EXPRESS" : "STANDARD",
+        };
+        await fs.rm(INFLIGHT_FILE, { force: true });
         return;
       }
-      lastReason = "no_order_after_place_order";
-      lastDetail = String(out.totalChf ?? "");
-      await new Promise((r) => setTimeout(r, Math.min(60_000, 6_000 * attempt)));
-      continue;
+      state[key] = {
+        ...base,
+        status: "needs_review",
+        reason: "paid_no_number",
+        detail:
+          proof.kind === "found"
+            ? `gmail confirms buy, no order number parsed: ${proof.subject.slice(0, 120)}`
+            : proof.kind === "none"
+              ? "no order in API, no gmail confirmation; NOT retried, verify on StockX"
+              : `gmail unavailable: ${proof.detail}`,
+      };
+      console.warn(`[NIGHT-BUYER] paid_no_number parked, no retry (gmail=${proof.kind})`);
+      await fs.rm(INFLIGHT_FILE, { force: true });
+      return;
     }
     if (out.kind === "retry" && isPaymentNotCompletedDetail(out.detail)) {
       // Page said payment refused. Quick API check (an order may still exist), else count it.

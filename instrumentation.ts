@@ -9,6 +9,16 @@ export async function register() {
   // Avoid direct Node API call that Edge analyzer flags in shared instrumentation file.
   loadEnvConfig(".");
 
+  // Warehouse Mac on its own database: copy the channel orders and StockX tracking from the main one (read only).
+  if (process.env.WAREHOUSE_CHANNEL_MIRROR_URL) {
+    try {
+      const { startLocalChannelMirror } = await import("@/lib/localChannelMirror");
+      startLocalChannelMirror();
+    } catch (err) {
+      console.warn("[channel-mirror] not started:", (err as Error)?.message || err);
+    }
+  }
+
   if (process.env.SCRAPER_RECOVER_ORPHANS_ON_STARTUP !== "0") {
     try {
       const { recoverOrphanedRuns, recoverStaleRuns } = await import("@/app/lib/shopifyScrape");

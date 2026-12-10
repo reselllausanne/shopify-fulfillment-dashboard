@@ -1,8 +1,13 @@
 import "server-only";
+import { directDelrWaitsForStockxLink } from "./delrDirectGate";
 
 import { getUnitScanGuardError } from "@/galaxus/warehouse/unitScans";
 
 import { prisma } from "@/app/lib/prisma";
+import {
+  CANCELLED_ORDER_SHIP_MESSAGE,
+  shipmentBlockedByCancelledOrder,
+} from "@/galaxus/warehouse/cancelledShipmentGuard";
 import { XMLParser } from "fast-xml-parser";
 import { buildDispatchNotification } from "@/galaxus/edi/documents";
 import { upsertEdiFile } from "@/galaxus/edi/ediFiles";
@@ -250,6 +255,9 @@ export async function uploadDelrForShipment(
   if (!shipment || !shipment.order) {
     return { shipmentId, status: "error", message: "Shipment not found" };
   }
+  if (shipmentBlockedByCancelledOrder([shipment.order])) {
+    return { shipmentId, status: "error", httpStatus: 409, message: CANCELLED_ORDER_SHIP_MESSAGE };
+  }
   if (options.actor?.type === "partner") {
     const expectedKey = normalizeProviderKey(options.actor.partnerKey);
     const shipmentProviderKey = normalizeProviderKey(shipment.providerKey ?? null);
@@ -272,6 +280,9 @@ export async function uploadDelrForShipment(
   shipment.order = await refreshOrderRecipientFromOrdp(shipment.order);
 
   const { ordersForMeta, dispatchItems, rawItems } = await resolveDispatchOrdersForShipment(shipment);
+  if (shipmentBlockedByCancelledOrder(ordersForMeta)) {
+    return { shipmentId, status: "error", httpStatus: 409, message: CANCELLED_ORDER_SHIP_MESSAGE };
+  }
 
   if (!shipment.order.ordrSentAt && !options.force) {
     return { shipmentId, status: "error", message: "ORDR not sent yet" };
@@ -287,9 +298,14 @@ export async function uploadDelrForShipment(
     (stxMatches ?? []).some((row: any) => String(row?.stockxOrderNumber ?? "").trim().length > 0);
   const isDirect = String(shipment.order?.deliveryType ?? "").toLowerCase() === "direct_delivery";
   const allowDelrByMatch = Boolean(shipment.order?.ordrSentAt) && hasStockxMatch;
-  // Direct Swiss Post: StockX link only required when the order actually has STX lines.
+  // The StockX link is only the SOURCE of a parcel number: in direct delivery StockX ships to the customer and the
+  // DELR carries its AWB, which we learn from the linked StockX order. When the shipment already has its own parcel
+  // number (the warehouse re-shipped the pair by Swiss Post, a manual shipment), the parcel is ours and Galaxus
+  // needs that number now: waiting for a StockX link held the DELR back for pairs that had left days ago
+  // (orders 211034545, 212077487, 2026-12).
+  // Direct Swiss Post: StockX link only required when the order actually has STX lines AND nobody shipped yet.
   // NER / physical / local stock has no GalaxusStockxMatch — old gate blocked DELR forever.
-  if (isDirect && !options.force && !allowDelrByMatch) {
+  if (directDelrWaitsForStockxLink({ isDirect, force: Boolean(options.force), allowDelrByMatch, trackingNumber: shipment.trackingNumber })) {
     const orderRef = String(shipment.order?.galaxusOrderId ?? shipment.orderId ?? "").trim();
     const stxLink = orderRef
       ? await getStxLinkStatusForOrder(orderRef).catch(() => null)
@@ -633,6 +649,9 @@ export async function buildDelrXmlForShipment(
   if (!shipment || !shipment.order) {
     throw new Error("Shipment not found");
   }
+  if (shipmentBlockedByCancelledOrder([shipment.order])) {
+    throw new Error(CANCELLED_ORDER_SHIP_MESSAGE);
+  }
 
   shipment.order = await refreshOrderRecipientFromOrdp(shipment.order);
 
@@ -641,6 +660,9 @@ export async function buildDelrXmlForShipment(
   }
 
   const { ordersForMeta, dispatchItems: dispatchItemsForStx } = await resolveDispatchOrdersForShipment(shipment);
+  if (shipmentBlockedByCancelledOrder(ordersForMeta)) {
+    throw new Error(CANCELLED_ORDER_SHIP_MESSAGE);
+  }
 
   const stxStatus = await getStxLinkStatusForShipment(shipment.id).catch(() => null);
   const stxMatches = await loadStockxMatchesForOrders(ordersForMeta);

@@ -112,6 +112,94 @@ export async function upsertChangedSnapshotRows(
   return Number(affected) || 0;
 }
 
+/** Rows per live-patch upsert statement. */
+export const SNAPSHOT_PATCH_CHUNK_SIZE = 1000;
+
+/** How far back an unfinished rebuild job run still counts as "a rebuild may be in flight". */
+const REBUILD_IN_FLIGHT_LOOKBACK_MS = 24 * 60 * 60 * 1000;
+
+/** GALAXUS_SNAPSHOT_PATCH_ALWAYS_BUMP=1 restores "rewrite every patched row". */
+export function snapshotPatchAlwaysBumps(): boolean {
+  return String(process.env.GALAXUS_SNAPSHOT_PATCH_ALWAYS_BUMP ?? "").trim() === "1";
+}
+
+/**
+ * Live patch (`patchFeedSnapshotsForProviderKeys`): write the freshly exported rows of a few
+ * keys into a snapshot table with ONE statement per chunk, instead of one Prisma upsert per
+ * row (3.2M single-row statements a month on the offer table alone, each rewriting the row
+ * and bumping `updatedAt` even when the exported row was identical).
+ *
+ * Unless `bumpUnchanged`, unchanged rows are filtered out before the insert (an
+ * `ON CONFLICT … DO UPDATE … WHERE` would still lock, hence dirty, every conflicting row).
+ * Incremental readers only pull `updatedAt` > watermark, so an identical row needs no bump
+ * for them.
+ *
+ * The one case where the bump of an unchanged row is load-bearing is a snapshot rebuild in
+ * flight: diff-apply leaves rows with `updatedAt > exportStartedAt` alone because a patch
+ * made them fresher than its export (see the header of this file). So while a rebuild job
+ * run is unfinished (job runs are created with finishedAt = startedAt), every patched row is
+ * rewritten exactly as before. The check is part of the statement, so a rebuild that starts
+ * later exported after this patch did and is the fresher of the two.
+ *
+ * Duplicate keys: last one wins, like the sequential upserts it replaces.
+ */
+export async function upsertPatchedSnapshotRows(params: {
+  table: SnapshotTableName;
+  rows: Array<Record<string, string>>;
+  writtenAt: Date;
+  /** GalaxusJobRun.jobName of the snapshot rebuild job. */
+  rebuildJobName: string;
+  /**
+   * Rewrite identical rows too (previous behaviour). Required for the STOCK table: the STX
+   * reconcile selects stale stock keys with `SupplierVariant.updatedAt > snapshot.updatedAt`,
+   * so a patch that confirms a row must move its `updatedAt` or the key is re-selected forever.
+   */
+  bumpUnchanged?: boolean;
+}): Promise<{ keys: number; written: number }> {
+  const { table } = params;
+  assertTable(table);
+  const unique = new Map<string, Record<string, string>>();
+  for (const row of params.rows) {
+    const key = String(row.ProviderKey ?? "").trim();
+    if (!key) continue;
+    unique.set(key, row);
+  }
+  const entries = Array.from(unique.entries());
+  const alwaysBump = params.bumpUnchanged === true || snapshotPatchAlwaysBumps();
+  const rebuildSince = new Date(params.writtenAt.getTime() - REBUILD_IN_FLIGHT_LOOKBACK_MS);
+  let written = 0;
+  for (let offset = 0; offset < entries.length; offset += SNAPSHOT_PATCH_CHUNK_SIZE) {
+    const chunk = entries.slice(offset, offset + SNAPSHOT_PATCH_CHUNK_SIZE);
+    const affected = await withTransientDbRetry<number>("snapshot-patch-upsert", () =>
+      (prisma as any).$executeRawUnsafe(
+        `INSERT INTO "${table}" ("providerKey", "rowJson", "updatedAt")
+         SELECT t.k, t.v::jsonb, $3::timestamp
+         FROM unnest($1::text[], $2::text[]) AS t(k, v)
+         LEFT JOIN "${table}" cur ON cur."providerKey" = t.k
+         WHERE cur."providerKey" IS NULL
+            OR cur."rowJson" IS DISTINCT FROM t.v::jsonb
+            OR $4::boolean
+            OR EXISTS (
+              SELECT 1 FROM "GalaxusJobRun" j
+              WHERE j."jobName" = $5
+                AND j."startedAt" >= $6::timestamp
+                AND j."finishedAt" <= j."startedAt"
+            )
+         ON CONFLICT ("providerKey") DO UPDATE
+           SET "rowJson" = EXCLUDED."rowJson", "updatedAt" = EXCLUDED."updatedAt"`,
+        chunk.map(([k]) => k),
+        chunk.map(([, row]) => JSON.stringify(row)),
+        params.writtenAt,
+        alwaysBump,
+        params.rebuildJobName,
+        rebuildSince
+      )
+    );
+    written += Number(affected) || 0;
+  }
+  return { keys: entries.length, written };
+}
+
 /**
  * Keys present in `table` but not in `keep`, untouched since `olderThan`.
  * Per-prefix counts first (~200 KB); full key pull only if many buckets differ.

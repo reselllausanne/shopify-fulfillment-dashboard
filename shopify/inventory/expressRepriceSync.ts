@@ -53,6 +53,7 @@ query ExpressRepriceVariantState($ids: [ID!]!) {
       barcode
       expressAvailable: metafield(namespace: "custom", key: "express_available") { value }
       expressPrice: metafield(namespace: "custom", key: "express_price") { value }
+      priceLocked: metafield(namespace: "custom", key: "price_locked") { value }
     }
   }
 }
@@ -178,6 +179,7 @@ export async function syncExpressForVariants(
           barcode: string | null;
           expressAvailable: { value: string | null } | null;
           expressPrice: { value: string | null } | null;
+          priceLocked?: { value: string | null } | null;
         }
       | null
     >;
@@ -217,8 +219,10 @@ export async function syncExpressForVariants(
 
     // 2) express_price floor: raise back over the current price when a reprice
     //    left it stale (theme hides express when express_price < price).
+    //    Price-locked variants (fixed retail lanes, soldes) own their express_price.
     const currentExpress = parseExpressPriceMetafieldAmount(node.expressPrice?.value);
     if (
+      !isTruthyMetafield(node.priceLocked?.value) &&
       currentExpress != null &&
       price != null &&
       price > 0 &&

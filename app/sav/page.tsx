@@ -1,92 +1,267 @@
 "use client";
 
-import { useRef, useState } from "react";
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import type { SavRequestRow } from "@/lib/sav/requests";
+import type { SavTaskRow } from "@/lib/sav/tasks";
+import type { LateUnit, ReturnRow, SavToday } from "@/lib/sav/today";
+import { RequestItem } from "./_components/RequestItem";
+import { TaskItem, orderHref, orderLinkWord } from "./_components/TaskItem";
+import { Banner, Btn, Chip, btnCls, cardCls, fmtDay, fmtDayTime, savApi } from "./_components/ui";
 
-type Msg = { role: "user" | "agent"; text: string };
+type Today = SavToday & { role: "admin" | "sav" | "logistics" };
 
-export default function SavPage() {
-  const [msgs, setMsgs] = useState<Msg[]>([]);
-  const [input, setInput] = useState("");
-  const [busy, setBusy] = useState(false);
-  const session = useRef(
-    (() => {
-      if (typeof window === "undefined") return "";
-      let id = window.localStorage.getItem("sav_session");
-      if (!id) {
-        id = "crypto" in window && "randomUUID" in crypto ? crypto.randomUUID() : String(Date.now());
-        window.localStorage.setItem("sav_session", id);
-      }
-      return id;
-    })()
+const TODAY = new Intl.DateTimeFormat("fr-CH", { timeZone: "Europe/Zurich", weekday: "long", day: "numeric", month: "long" });
+const TIME = new Intl.DateTimeFormat("fr-CH", { timeZone: "Europe/Zurich", hour: "2-digit", minute: "2-digit" });
+
+const LATE_WORD: Record<LateUnit["kind"], { label: string; tone: "red" | "amber" }> = {
+  ETA_PASSED: { label: "Promesse dépassée", tone: "red" },
+  NO_ARRIVAL: { label: "Pas arrivée", tone: "amber" },
+  NOT_BOUGHT: { label: "Pas achetée", tone: "amber" },
+};
+
+function Section({ title, count, hint, more, children }: { title: string; count: number; hint?: string; more?: { href: string; label: string }; children: React.ReactNode }) {
+  return (
+    <section className={`${cardCls} space-y-3`}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            {title} <span className="text-slate-500 dark:text-slate-400">({count})</span>
+          </h2>
+          {hint ? <p className="text-xs text-slate-500 dark:text-slate-400">{hint}</p> : null}
+        </div>
+        {more ? (
+          <Link href={more.href} className={btnCls()}>
+            {more.label}
+          </Link>
+        ) : null}
+      </div>
+      {children}
+    </section>
   );
+}
 
-  async function send(e: React.FormEvent) {
-    e.preventDefault();
-    const q = input.trim();
-    if (!q || busy) return;
-    setInput("");
-    setBusy(true);
-    setMsgs((m) => [...m, { role: "user", text: q }, { role: "agent", text: "" }]);
+function LateRow({ u }: { u: LateUnit }) {
+  const href = orderHref(u.channel, u.orderName);
+  const w = LATE_WORD[u.kind];
+  return (
+    <li className="rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700">
+      <div className="flex flex-wrap items-center gap-2">
+        <Chip tone={w.tone}>{w.label}</Chip>
+        <Chip>{u.channelLabel}</Chip>
+        {u.express ? <Chip tone="blue">Express</Chip> : null}
+        <span className="font-semibold text-slate-900 dark:text-slate-100">{u.orderName}</span>
+        <span className="text-xs text-slate-500 dark:text-slate-400">
+          commandée le {fmtDay(u.orderedAt)} ({u.ageDays} j){u.customerName ? ` · ${u.customerName}` : ""}
+        </span>
+      </div>
+      <p className="mt-1 text-slate-900 dark:text-slate-100">
+        {u.productName}
+        {u.sizeLabel ? ` (${u.sizeLabel})` : ""} <span className="text-slate-500 dark:text-slate-400">· {u.stateLabel}</span>
+      </p>
+      <p className="text-slate-700 dark:text-slate-300">{u.text}</p>
+      <p className="text-xs text-slate-500 dark:text-slate-400">
+        {u.supplierName ? `Fournisseur ${u.supplierName}${u.supplierRef ? ` ${u.supplierRef}` : ""}` : "Aucun achat"}
+        {u.tracking ? ` · colis ${u.tracking}` : ""}
+        {u.eta ? ` · promis le ${fmtDay(u.eta)}` : ""}
+      </p>
+      {href ? (
+        <div className="mt-2">
+          <Link href={href} className={btnCls()}>
+            {orderLinkWord(u.channel)}
+          </Link>
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
+function ReturnLine({ r }: { r: ReturnRow }) {
+  const href = orderHref(r.channel, r.orderName);
+  return (
+    <li className="rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700">
+      <div className="flex flex-wrap items-center gap-2">
+        <Chip tone={r.taskId ? "amber" : "slate"}>{r.taskId ? "Tâche ouverte" : "Sans tâche"}</Chip>
+        {r.channelLabel ? <Chip>{r.channelLabel}</Chip> : null}
+        <Chip>{r.seenBy === "WAREHOUSE" ? "Scannée à l'entrepôt" : "Notée dans le carnet"}</Chip>
+        <span className="text-xs text-slate-500 dark:text-slate-400">{fmtDayTime(r.since)}</span>
+      </div>
+      <p className="mt-1 text-slate-900 dark:text-slate-100">{r.title}</p>
+      {r.stockWord ? <p className="text-slate-700 dark:text-slate-300">Paire : {r.stockWord}.</p> : null}
+      <div className="mt-2 flex flex-wrap gap-2">
+        {r.taskId ? (
+          <a href={`#task-${r.taskId}`} className={btnCls("primary")}>
+            Décider
+          </a>
+        ) : null}
+        {href ? (
+          <Link href={href} className={btnCls()}>
+            {orderLinkWord(r.channel)}
+          </Link>
+        ) : null}
+      </div>
+    </li>
+  );
+}
+
+export default function SavTodayPage() {
+  const [data, setData] = useState<Today | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [allLate, setAllLate] = useState(false);
+
+  const load = useCallback(async () => {
     try {
-      const res = await fetch("/api/sav/ask", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ sessionId: session.current, question: q }),
-      });
-      if (!res.body) throw new Error("no body");
-      const reader = res.body.getReader();
-      const dec = new TextDecoder();
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const chunk = dec.decode(value, { stream: true });
-        setMsgs((m) => {
-          const copy = [...m];
-          copy[copy.length - 1] = { role: "agent", text: copy[copy.length - 1].text + chunk };
-          return copy;
-        });
-      }
-    } catch {
-      setMsgs((m) => {
-        const copy = [...m];
-        copy[copy.length - 1] = { role: "agent", text: "Erreur, réessaie." };
-        return copy;
-      });
-    } finally {
-      setBusy(false);
+      setData(await savApi<Today>("/api/sav/today"));
+      setError(null);
+    } catch (err) {
+      setError((err as Error).message);
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    const t = setInterval(() => void load(), 60_000);
+    return () => clearInterval(t);
+  }, [load]);
+
+  const replaceTask = (item: SavTaskRow) =>
+    setData((d) => {
+      if (!d) return d;
+      const tasks = item.status === "OPEN" ? d.tasks.map((x) => (x.id === item.id ? item : x)) : d.tasks.filter((x) => x.id !== item.id);
+      const returns = item.status === "OPEN" ? d.returns : d.returns.filter((r) => r.taskId !== item.id);
+      return { ...d, tasks, returns, counts: { ...d.counts, tasks: tasks.length, returns: returns.length } };
+    });
+  const replaceRequest = (item: SavRequestRow) =>
+    setData((d) => {
+      if (!d) return d;
+      const requests = item.status === "OPEN" ? d.requests.map((x) => (x.id === item.id ? item : x)) : d.requests.filter((x) => x.id !== item.id);
+      return { ...d, requests, counts: { ...d.counts, requests: requests.length } };
+    });
+
+  const now = new Date();
+  const late = data ? (allLate ? data.late : data.late.slice(0, 20)) : [];
 
   return (
-    <div className="mx-auto flex min-h-[80vh] max-w-2xl flex-col gap-4 p-4">
-      <h1 className="text-xl font-semibold">Assistant SAV</h1>
-      <p className="text-sm text-gray-500">
-        Pose une question : n° de commande, email client, « pourquoi pas expédiée », « où est la paire »…
-      </p>
-      <div className="flex flex-1 flex-col gap-3">
-        {msgs.map((m, i) => (
-          <div
-            key={i}
-            className={`whitespace-pre-wrap rounded-lg p-3 text-sm ${
-              m.role === "user" ? "self-end bg-blue-600 text-white" : "self-start bg-gray-100 text-gray-900"
-            }`}
-          >
-            {m.text || (busy && i === msgs.length - 1 ? "Je cherche…" : "")}
-          </div>
-        ))}
+    <div className="mx-auto max-w-4xl space-y-4 p-4">
+      <div className="flex flex-wrap items-end justify-between gap-2">
+        <div>
+          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">SAV aujourd&apos;hui</h1>
+          <p className="text-sm text-slate-600 dark:text-slate-300">
+            {TODAY.format(now)}
+            {data ? ` · actualisé à ${TIME.format(new Date(data.at))}` : ""}. Ce que le service client a à faire, du plus urgent au plus récent.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Link href="/sav/commande" className={btnCls()}>
+            Fiche commande
+          </Link>
+          <Link href="/sav/assistant" className={btnCls()}>
+            Assistant
+          </Link>
+          <Btn onClick={() => void load()}>Actualiser</Btn>
+        </div>
       </div>
-      <form onSubmit={send} className="flex gap-2">
-        <input
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder="Ex : #12345 pourquoi pas expédiée ?"
-          className="flex-1 rounded border px-3 py-2 text-sm"
-          disabled={busy}
-        />
-        <button disabled={busy} className="rounded bg-black px-4 py-2 text-sm text-white disabled:opacity-50">
-          Envoyer
-        </button>
-      </form>
+
+      {error ? <Banner tone="red">{error}</Banner> : null}
+      {data === null && !error ? <div className="text-sm text-slate-500">Chargement…</div> : null}
+      {data?.warnings.map((w) => (
+        <Banner key={w} tone="amber">
+          {w}
+        </Banner>
+      ))}
+
+      {data ? (
+        <div className="flex flex-wrap gap-2 text-sm">
+          <Chip tone={data.counts.tasks ? "amber" : "green"}>{data.counts.tasks} retour(s) à décider</Chip>
+          <Chip tone={data.counts.requests ? "amber" : "green"}>{data.counts.requests} demande(s) à Théo</Chip>
+          <Chip tone={data.counts.late ? "red" : "green"}>{data.counts.late} livraison(s) en retard</Chip>
+          <Chip tone={data.counts.returns ? "amber" : "green"}>{data.counts.returns} retour(s) ouvert(s)</Chip>
+          <Chip tone={data.gorgias.configured ? (data.counts.gorgias ? "blue" : "green") : "slate"}>{data.gorgias.configured ? `${data.counts.gorgias} ticket(s) Gorgias ouvert(s)` : "Gorgias non connecté"}</Chip>
+        </div>
+      ) : null}
+
+      {data ? (
+        <>
+          <Section title="Retours à décider" count={data.tasks.length} hint="Une paire est revenue (scan à l'entrepôt ou carnet) : écrire ce que le client reçoit. Rien n'est remboursé d'ici." more={{ href: "/sav/taches", label: "Toutes les tâches" }}>
+            {data.tasks.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucun retour en attente de décision.</p> : null}
+            <ul className="space-y-3">
+              {data.tasks.map((t) => (
+                <TaskItem key={t.id} item={t} gorgiasUrl={data.gorgiasLinks[t.id]} onChanged={replaceTask} onError={setError} />
+              ))}
+            </ul>
+          </Section>
+
+          <Section title="Demandes à Théo en attente" count={data.requests.length} hint="Questions posées depuis une fiche commande. Théo répond ici, la réponse revient sur la fiche." more={{ href: "/sav/demandes", label: "Toutes les demandes" }}>
+            {data.requests.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucune demande en attente.</p> : null}
+            <ul className="space-y-4">
+              {data.requests.map((r) => (
+                <RequestItem key={r.id} item={r} admin={data.role === "admin"} onChanged={replaceRequest} onError={setError} />
+              ))}
+            </ul>
+          </Section>
+
+          <Section
+            title="Livraisons en retard"
+            count={data.late.length}
+            hint="Paires que le client attend : promesse du fournisseur dépassée, achat pas arrivé après 10 jours, ou rien d'acheté après 3 jours. Le plus en retard d'abord."
+            more={{ href: "/ops/a-traiter", label: "À traiter (entrepôt)" }}
+          >
+            {data.late.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucune livraison en retard.</p> : null}
+            <ul className="space-y-3">
+              {late.map((u) => (
+                <LateRow key={u.id} u={u} />
+              ))}
+            </ul>
+            {data.late.length > 20 ? <Btn onClick={() => setAllLate((v) => !v)}>{allLate ? "Voir les 20 premières" : `Tout voir (${data.late.length})`}</Btn> : null}
+          </Section>
+
+          <Section title="Retours ouverts" count={data.returns.length} hint="Retours vus par l'entrepôt ou notés dans le carnet, pas encore décidés. « Décider » mène à la tâche." more={{ href: "/ops/retours", label: "Suivi des retours" }}>
+            {data.returns.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucun retour ouvert.</p> : null}
+            <ul className="space-y-3">
+              {data.returns.map((r) => (
+                <ReturnLine key={r.key} r={r} />
+              ))}
+            </ul>
+          </Section>
+
+          <Section
+            title="Gorgias"
+            count={data.gorgias.tickets.length}
+            hint={data.gorgias.configured ? "Tickets ouverts dans la boîte du service client, les plus récents d'abord." : undefined}
+            more={data.gorgias.domain ? { href: `https://${data.gorgias.domain}.gorgias.com/app`, label: "Ouvrir Gorgias" } : undefined}
+          >
+            {!data.gorgias.configured ? <Banner tone="slate">Gorgias non connecté (variables GORGIAS_DOMAIN, GORGIAS_USER_EMAIL, GORGIAS_API_KEY absentes).</Banner> : null}
+            {data.gorgias.error ? <Banner tone="red">{data.gorgias.error}</Banner> : null}
+            {data.gorgias.configured && !data.gorgias.error && data.gorgias.tickets.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucun ticket ouvert.</p> : null}
+            <ul className="space-y-2">
+              {data.gorgias.tickets.map((t) => (
+                <li key={t.id} className="rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Chip tone="blue">{t.status ?? "ticket"}</Chip>
+                    {t.channel ? <Chip>{t.channel}</Chip> : null}
+                    <span className="text-xs text-slate-500 dark:text-slate-400">
+                      {t.customerName ?? t.customerEmail ?? "client inconnu"}
+                      {t.updatedAt ? `, ${fmtDayTime(t.updatedAt)}` : ""}
+                    </span>
+                  </div>
+                  <p className="mt-1 font-medium text-slate-900 dark:text-slate-100">{t.subject ?? `Ticket ${t.id}`}</p>
+                  {t.excerpt ? <p className="text-slate-700 dark:text-slate-300">{t.excerpt}</p> : null}
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <a href={t.url} target="_blank" rel="noreferrer" className={btnCls()}>
+                      Voir dans Gorgias
+                    </a>
+                    {t.customerEmail ? (
+                      <Link href={`/sav/commande?q=${encodeURIComponent(t.customerEmail)}`} className={btnCls()}>
+                        Commandes de ce client
+                      </Link>
+                    ) : null}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </Section>
+        </>
+      ) : null}
     </div>
   );
 }

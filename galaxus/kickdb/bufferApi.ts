@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
 import { kickdbUpsertGate } from "@/galaxus/kickdb/upsertGate";
 import { upsertKickdbProductPayload } from "@/galaxus/kickdb/upsertProduct";
@@ -94,12 +95,11 @@ export async function queryKickdbFreshProducts(params: {
       LIMIT ${limit}
     `;
   } else {
-    rows = await prisma.$queryRaw<Row[]>`
-      SELECT
-        p."kickdbProductId", p."urlKey", p."styleId", p."name",
-        p."rawJson", p."rawFetchedAt",
-        s."syncStatus", s."shopifyProductId", s."shopifyHandle",
-        s."shopifySyncedAt", s."priorityScore"
+    // Two steps: rank ids on narrow rows, then fetch rawJson for the winners only. Sorting
+    // the joined rows with rawJson spilled to disk on every poll (prod 2026-12-07: 84 689
+    // calls, 722 GB of temp files since 11-12, 1.5 s each).
+    const ranked = await prisma.$queryRaw<{ kickdbProductId: string }[]>`
+      SELECT p."kickdbProductId"
       FROM "public"."ShopifySyncState" s
       INNER JOIN "public"."KickDBProduct" p
         ON p."kickdbProductId" = s."kickdbProductId"
@@ -119,6 +119,24 @@ export async function queryKickdbFreshProducts(params: {
         GREATEST(p."rawFetchedAt", COALESCE(p."stockChangedAt", p."rawFetchedAt")) DESC
       LIMIT ${limit}
     `;
+    const ids = ranked.map((r) => r.kickdbProductId);
+    if (ids.length === 0) {
+      rows = [];
+    } else {
+      const fetched = await prisma.$queryRaw<Row[]>`
+        SELECT
+          p."kickdbProductId", p."urlKey", p."styleId", p."name",
+          p."rawJson", p."rawFetchedAt",
+          s."syncStatus", s."shopifyProductId", s."shopifyHandle",
+          s."shopifySyncedAt", s."priorityScore"
+        FROM "public"."ShopifySyncState" s
+        INNER JOIN "public"."KickDBProduct" p
+          ON p."kickdbProductId" = s."kickdbProductId"
+        WHERE p."kickdbProductId" IN (${Prisma.join(ids)})
+      `;
+      const byId = new Map(fetched.map((r) => [r.kickdbProductId, r]));
+      rows = ids.map((id) => byId.get(id)).filter((r): r is Row => Boolean(r));
+    }
   }
 
   return { ok: true, count: rows.length, products: rows, ms: Date.now() - startedAt };

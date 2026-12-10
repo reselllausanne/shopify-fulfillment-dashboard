@@ -93,4 +93,26 @@ describe("refreshChannelListingSnapshots (set-based upsert)", () => {
     expect(stocksOf(0)).toEqual([0]);
     expect(stocksOf(1)).toEqual([7]);
   });
+
+  it("filters out rows that already hold the same values before inserting", async () => {
+    await upsertChannelListingChunk(
+      "GALAXUS",
+      [{ providerKey: "NER_1", supplierVariantId: "ner:1", gtin: null, stock: 7 }],
+      new Date("2026-11-10T12:00:00Z")
+    );
+    const sql = executeRaw.mock.calls[0][0] as { strings: string[]; values: unknown[] };
+    const text = sql.strings.join("?");
+    expect(text).toContain('LEFT JOIN "public"."ChannelListingState" cur');
+    expect(text).toContain('WHERE cur."id" IS NULL');
+    expect(text).toContain('cur."lastPushedStock" IS DISTINCT FROM v."stock"');
+    expect(text).toContain('cur."status" IS DISTINCT FROM');
+    expect(text).toContain('cur."supplierVariantId" IS DISTINCT FROM v."supplierVariantId"');
+    expect(text).toContain('(v."gtin" IS NOT NULL AND cur."gtin" IS DISTINCT FROM v."gtin")');
+    expect(text).toContain('cur."metadataJson" IS DISTINCT FROM');
+    // Timestamps of unchanged rows are still refreshed once older than the heartbeat.
+    expect(text).toContain('cur."lastSyncedAt" <=');
+    expect(sql.values).toContain(23 * 60);
+    // The write itself is unchanged.
+    expect(text).toContain('"lastPushedStock" = EXCLUDED."lastPushedStock"');
+  });
 });

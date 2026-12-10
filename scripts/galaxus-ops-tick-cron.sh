@@ -26,4 +26,8 @@ resp="$(
     2>&1 || echo '{"ok":false,"error":"curl failed"}'
 )"
 
-echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] $resp" >> "$LOG_FILE"
+# The tick answer is ~250 KB of JSON: appending it every hour made the log 225 MB
+# (audit 2026-12-07). Keep the full answer in one overwritten file, log a one-line summary.
+printf '%s\n' "$resp" > "$LOG_DIR/galaxus-ops-tick-last.json"
+ok="$(printf '%s' "$resp" | grep -o '"ok":[a-z]*' | head -1 || true)"
+echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] ${ok:-ok=?} bytes=${#resp} head=${resp:0:400}" >> "$LOG_FILE"

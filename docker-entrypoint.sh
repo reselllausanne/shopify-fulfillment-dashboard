@@ -13,25 +13,28 @@ if [ "${PLAYWRIGHT_ENABLE_REMOTE_DESKTOP:-0}" = "1" ]; then
 fi
 
 # Vacation warm Chromium (CDP 9222/9223). Remint attaches instead of cold Turnstile launch.
+# Web container only ($# = 0 -> npm start): the 13 workers share this entrypoint and each one
+# used to start its own pair of headed Chromiums on the same profile dirs (2026-12-07: 336
+# chrome processes, ~12 GB RSS, profile lock fights with the buyer).
 # Set STOCKX_WARM_DAEMON=0 to disable (interactive login / debugging).
-if [ "${STOCKX_WARM_DAEMON:-1}" = "1" ] && [ "${PLAYWRIGHT_USE_XVFB:-1}" = "1" ]; then
+if [ $# -eq 0 ] && [ "${STOCKX_WARM_DAEMON:-1}" = "1" ] && [ "${PLAYWRIGHT_USE_XVFB:-1}" = "1" ]; then
+  # Supervised: the daemon exits (process.exit(1)) when Chromium dies; without a relaunch the hourly remint falls
+  # back to a cold Chromium that Cloudflare Turnstile blocks (2026-12-09 22:00 → whole night without a token).
   (
     sleep 8
-    npx tsx scripts/stockx-warm-daemon.ts both >>/tmp/stockx-warm-daemon.log 2>&1
-  ) &
-fi
-
-# Galaxus night buyer: runs while /app/.data/night-buyer.on exists (kill switch = delete it).
-# Restarts after crash or redeploy. Halt file .data/night-buyer.halt pauses it.
-if [ -f /app/.data/night-buyer.on ]; then
-  (
-    sleep 40
-    while [ -f /app/.data/night-buyer.on ]; do
-      NIGHT_BUYER_UNTIL="${NIGHT_BUYER_UNTIL:-2026-11-05}" NIGHT_BUYER_SINCE="${NIGHT_BUYER_SINCE:-2026-10-22}" npx tsx scripts/galaxus-night-buyer.ts >>/app/.data/night-buyer.log 2>&1
-      sleep 20
+    while true; do
+      echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] warm-daemon start" >>/tmp/stockx-warm-daemon.log
+      # Accounts from STOCKX_ACCOUNTS (default: galaxus only, see lib/stockxAccounts.ts).
+      npx tsx scripts/stockx-warm-daemon.ts >>/tmp/stockx-warm-daemon.log 2>&1 || true
+      echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] warm-daemon exited, relaunch in 60s" >>/tmp/stockx-warm-daemon.log
+      sleep 60
     done
   ) &
 fi
+
+# The legacy Galaxus night-buyer loop (night-buyer.on, scripts/galaxus-night-buyer.ts, UNTIL
+# 2026-11-05 hard-coded, no spend cap / live gate / ledger) was removed on 2026-12-07: the unified
+# buyer below is the only purchase loop.
 
 # Unified StockX buyer (Shopify + Galaxus): runs while .data/stockx-buyer/buyer.on exists.
 # Kill switch = delete it. Halt file .data/stockx-buyer/buyer.halt pauses it. See docs/STOCKX-BUYER.md.

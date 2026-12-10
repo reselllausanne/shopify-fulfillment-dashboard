@@ -32,6 +32,7 @@ import {
 } from "@/lib/fulfillmentTiming";
 import { normalizeInboundHomeAwb } from "@/app/lib/stockxInboundHomeRoutes";
 import { findBlockedDirectDeliveryRoute } from "@/app/api/fulfill-from-awb/directDeliveryGuard";
+import { guardSwissPostFulfillmentTracking } from "@/app/lib/swissPostCustomerTracking";
 import { upsertShopifyFulfillmentExpenses } from "@/shopify/fulfillmentExpenses";
 import { notifyCustomerShippedViaLaPoste } from "@/app/lib/notifications/shopifyShippedEmail";
 import { isLocalStation, maybePrintLabelLocally } from "@/lib/printEnv";
@@ -189,6 +190,8 @@ type OrderMatchSelection = {
   shopifyProductTitle: string | null;
   shopifySizeEU: string | null;
   stockxTrackingUrl: string | null;
+  /** Inbound StockX AWB of the match; only used to refuse it as customer tracking. */
+  stockxAwb?: string | null;
 };
 
 type SwissPostRecipient = {
@@ -399,6 +402,7 @@ type FulfillStatus =
   | "FORCE_FULFILL_DISABLED"
   | "RECONCILIATION_REQUIRED"
   | "SWISS_POST_REJECTED"
+  | "TRACKING_NOT_SWISS_POST"
   | "LOCK_TABLE_MISSING";
 
 const normalizeAwb = (code?: string | null) => normalizeInboundHomeAwb(code);
@@ -599,6 +603,7 @@ export async function POST(req: NextRequest) {
       shopifyProductTitle: true,
       shopifySizeEU: true,
       stockxTrackingUrl: true,
+      stockxAwb: true,
     } as const;
 
     let matches: OrderMatchSelection[] = [];
@@ -1252,6 +1257,32 @@ export async function POST(req: NextRequest) {
       }).catch(() => null);
       lockResolved = true;
       return NextResponse.json(payload, { status: 200 });
+    }
+
+    // Owner rule: customer tracking is ONLY a Swiss Post number. If the Swiss Post label step
+    // was skipped/unavailable, trackingNumberForFulfillment is still the inbound StockX AWB —
+    // refuse here, before any Shopify fulfillment exists.
+    const trackingGuard = guardSwissPostFulfillmentTracking({
+      trackingNumber: trackingNumberForFulfillment,
+      knownStockxAwbs: [awb, ...selectedMatches.map((m) => m.stockxAwb)],
+    });
+    if (!trackingGuard.ok) {
+      await finishOnError(`${trackingGuard.reason}: ${trackingGuard.message}`);
+      lockResolved = true;
+      return NextResponse.json(
+        {
+          ok: false,
+          status: "TRACKING_NOT_SWISS_POST" as FulfillStatus,
+          awb,
+          reason: trackingGuard.reason,
+          error: trackingGuard.message,
+          swissPostLabelId,
+          swissPostBarcode,
+          swissPost: shouldCallSwissPost ? "attempted" : "skipped",
+          warnings,
+        },
+        { status: 409 }
+      );
     }
 
     const fulfillmentInput = {

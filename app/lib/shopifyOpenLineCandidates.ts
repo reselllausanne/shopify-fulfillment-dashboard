@@ -23,6 +23,7 @@ import {
   type InboundPackageLike,
   type OpenShopifyLineCandidate,
   type ShopifyAwbFallbackMatch,
+  type StockxOrderNumberOwnership,
   skuEquals,
 } from "@/app/lib/shopifyAwbFallback";
 import { shopifyMatchMinCreatedAt } from "@/app/lib/shopifyMatchEligibility";
@@ -236,13 +237,71 @@ export async function loadVerifiedOpenShopifyLinesForPackage(params: {
 }
 
 /**
+ * Who already owns this StockX order number? Looks in the three link tables
+ * (Shopify OrderMatch, GalaxusStockxMatch + live StxPurchaseUnit, DecathlonStockxMatch).
+ * Synthetic OrderMatch refs (ESS-, LOCAL-, ...) are not StockX orders and never count.
+ */
+export async function loadStockxOrderNumberOwnership(
+  stockxOrderNumber: string
+): Promise<StockxOrderNumberOwnership> {
+  const num = String(stockxOrderNumber ?? "").trim();
+  const empty: StockxOrderNumberOwnership = { shopifyLineItemIds: [], galaxus: false, decathlon: false };
+  if (!num) return empty;
+  const prismaAny = prisma as any;
+  const where = { stockxOrderNumber: num };
+  const [orderMatches, galaxusMatch, stxUnit, decathlonMatch] = await Promise.all([
+    prismaAny.orderMatch.findMany({ where, select: { shopifyLineItemId: true } }),
+    prismaAny.galaxusStockxMatch.findFirst({ where, select: { id: true } }),
+    prismaAny.stxPurchaseUnit
+      .findFirst({ where: { ...where, cancelledAt: null }, select: { id: true } })
+      // Older DBs without cancelledAt: unfiltered claim.
+      .catch(() => prismaAny.stxPurchaseUnit.findFirst({ where, select: { id: true } })),
+    prismaAny.decathlonStockxMatch.findFirst({ where, select: { id: true } }),
+  ]);
+  return {
+    shopifyLineItemIds: (orderMatches ?? [])
+      .map((r: { shopifyLineItemId: string | null }) => String(r.shopifyLineItemId ?? "").trim())
+      .filter(Boolean),
+    galaxus: Boolean(galaxusMatch || stxUnit),
+    decathlon: Boolean(decathlonMatch),
+  };
+}
+
+/** Attach the StockX order number already stored on each line's OrderMatch (if any). */
+async function attachLinkedStockxOrderNumbers(
+  lines: OpenShopifyLineCandidate[]
+): Promise<OpenShopifyLineCandidate[]> {
+  const ids = Array.from(new Set(lines.map((l) => l.shopifyLineItemId).filter(Boolean)));
+  if (ids.length === 0) return lines;
+  const rows = await prisma.orderMatch.findMany({
+    where: { shopifyLineItemId: { in: ids } },
+    select: { shopifyLineItemId: true, stockxOrderNumber: true },
+  });
+  const byLine = new Map(rows.map((r) => [String(r.shopifyLineItemId), r.stockxOrderNumber]));
+  return lines.map((l) => ({
+    ...l,
+    linkedStockxOrderNumber: byLine.has(l.shopifyLineItemId) ? byLine.get(l.shopifyLineItemId) ?? null : null,
+  }));
+}
+
+/**
  * End-to-end: hints → verified open lines → exact / ambiguous / none.
  * This is the function scan-awb should call for the fallback path.
+ *
+ * Order of authority: the package's StockX order number (OrderMatch / Galaxus / Decathlon),
+ * then SKU+size only when that number is unknown to all three. A line already linked to a
+ * different StockX order is never a candidate.
  */
 export async function resolveVerifiedShopifyAwbFallback(
   pkg: InboundPackageLike
 ): Promise<ShopifyAwbFallbackMatch> {
   if (!pkg?.sku) return { status: "none" };
+  const pkgNumber = String(pkg.stockxOrderNumber ?? "").trim();
+  const ownership = pkgNumber ? await loadStockxOrderNumberOwnership(pkgNumber) : null;
+  if (ownership && ownership.shopifyLineItemIds.length === 0 && (ownership.galaxus || ownership.decathlon)) {
+    // Owned by another channel: no need to hit Shopify, never fall back to SKU+size.
+    return resolveShopifyAwbFallbackMatch(pkg, [], ownership);
+  }
   const hints = await loadShopifyOrderHintsForSku({
     sku: String(pkg.sku),
     sizeEU: pkg.sizeEU ?? null,
@@ -251,5 +310,9 @@ export async function resolveVerifiedShopifyAwbFallback(
 
   const verified = await loadVerifiedOpenShopifyLinesForPackage({ pkg, hints });
   if (verified.length === 0) return { status: "none" };
-  return resolveShopifyAwbFallbackMatch(pkg, verified);
+  return resolveShopifyAwbFallbackMatch(
+    pkg,
+    await attachLinkedStockxOrderNumbers(verified),
+    ownership
+  );
 }

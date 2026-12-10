@@ -51,11 +51,23 @@ New code should read the snapshot, not the compat JSON.
 
 Single entry point for StockX market data. Every `PCKT_POLL_SEC` (120 s):
 
-1. price changes since the last cursor → products we know → lanes refreshed 20 per call;
+1. price changes since the last cursor → products we know → lanes refreshed 20 per call,
+   newest changes first, at most `PCKT_PRICE_MAX_PER_TICK` (1 000) products per tick; what
+   does not fit stays in the checkpoint `priceBacklog` (≤ `PCKT_PRICE_BACKLOG_MAX`, 100 000)
+   and is taken on the next ticks (before 2026-12-10 it was dropped);
 2. every hour: product changes → full refetch of known products (cap 500);
-3. once a day from `PCKT_SWEEP_HOUR_UTC` (01:00): every product we sell not refreshed
-   for 26 h → lanes refreshed, `PCKT_SWEEP_PER_TICK` (2 000) products per tick so the
-   price feed is still polled in between (safety net, cap 60 000 products ≈ 1 200 credits).
+3. continuous sweep (a new pass `PCKT_SWEEP_EVERY_HOURS`, 0.25 h, after the last one): every
+   product we sell whose last fetch is older than `PCKT_SWEEP_MAX_AGE_HOURS` (6 h), oldest
+   first, `PCKT_SWEEP_PER_TICK` (2 000) per tick. **This is also the existence check**: the
+   change feed only carries NEW/UPDATE, never a delisting; absent from `/prices` → full
+   fetch → 404 → `notFound`, stock 0 on Shopify and Galaxus. A full pass over ~215k
+   products costs ≈ 4 300 credits.
+
+A product whose asks (per size: summary ask, ask count, each lane's ask and count) did not
+move is only stamped (`lastFetchedAt`, one bulk UPDATE per 20) instead of rewritten
+(`PCKT_SKIP_UNCHANGED=0` turns this off). Measured 2026-12-10 before the change: 39 % of the
+215k sellable products fetched in the last 24 h; of 200 listed on Galaxus and older than
+24 h, 191 had moved, 6 % of sizes up > 5 %.
 
 Products are written `PCKT_INGEST_CONCURRENCY` (8) at a time: one product costs ~10 DB
 round trips (≈2 s through the Supabase pooler) but ~0.2 s of execution. A product
@@ -63,21 +75,73 @@ round trips (≈2 s through the Supabase pooler) but ~0.2 s of execution. A prod
 and leaves the sweep.
 
 Checkpoint `.data/pckt-changes.json` (cursors, `lastOkAt`, `creditsRemaining`,
-`lastError`) is read by `scripts/price-freshness-watchdog.ts`, which mails when the
-worker has not completed a pass for 20 min or credits fall under
-`PCKT_CREDITS_ALERT_BELOW` (20 000). Shopify follows through
+`lastError`) is written when a tick ends; `.data/pckt-heartbeat.json` (`at`, `phase`,
+`tickStartedAt`, `progress`) at most once a minute while a tick runs. Both are read by
+`scripts/price-freshness-watchdog.ts`, which mails when the worker has not completed a
+pass for 20 min (`pckt-slow` when the heartbeat is fresh: a tick is crawling over a slow
+DB; `pckt-worker` when it is silent) or credits fall under `PCKT_CREDITS_ALERT_BELOW`
+(20 000). Each watchdog check is isolated: a statement timeout on one becomes a
+`watchdog-<check>` problem, the others still report. Shopify follows through
 `scripts/shopify-price-publish-cron.sh`, Galaxus through the feed push scheduled by
 the ingest. When `STX_DATA_SOURCE=pckt`, `worker-shopify-stx-price-sync` idles.
 
 Budget: ≈ 6 000 credits/day (feed polls ≈ 800, price batches ≈ 1 600, sweep ≈ 1 200
 to 2 800, product refetches ≈ 400) ≈ 180 000/month on the 600 000 Scale allowance.
 
+Galaxus cadence: every `PCKT_FEED_FLUSH_SEC` (600) the refreshed keys are patched into the
+feed snapshot (`galaxus/ops/stxRefreshFeedPush.ts`), and one stock-price export + SFTP goes
+out at most every `GALAXUS_STX_PUSH_MIN_INTERVAL_MIN` (120; 0 = every flush, the old
+behaviour that made 36 full exports a day) via `galaxus/ops/stxFeedPushDecision.ts`. A wave
+patched inside the interval is pushed when the slot opens.
+
+## No double calls
+
+pckt's cache changes only in waves and the feed names every product of a wave, so
+re-fetching a product between waves returns identical data. Rules:
+
+- `refreshStxProductsByKickdbProductIds` (Galaxus hot sellers, order pipeline) skips
+  products fetched within `PCKT_REFETCH_MIN_AGE_HOURS` (2 h).
+- The Galaxus `ops-stx-refresh` shard no longer walks the catalogue product by product:
+  in pckt mode it refreshes only products no wave touched for `PCKT_STALE_REFRESH_HOURS`
+  (20 h), stalest first, 20 per call.
+- `worker-shopify-stx-price-sync` idles. The Python sweeper cron is disabled.
+- Every process logs `[pckt] metrics` (requests, credits) every 10 min of activity.
+
+Shopify and Galaxus both read the DB; neither triggers a pckt call.
+
 ## Lanes and buying
 
-Never sum lanes. `standard` feeds the standard buy price, `express_shipped` the
-express buy price (`express_standard`), `express_expedited` is kept for the
-expedited lane; `EXPRESS_NEXTDAY` is ignored. A lane counts only with `price > 0`
-and `asks ≥ 1`. Check `market` and `updated_at` before publishing an express offer.
+Never sum lanes. `standard` feeds the standard buy price. Express is per channel
+(`galaxus/stx/offerSelection.ts`, decision 2026-12-07):
+
+- **Shopify** (`expressBuyPrice`, `custom.express_price`, Python creator): only
+  `express_shipped` (pair already in StockX's warehouse, 1–3 days; legacy name
+  `express_standard`). `express_expedited` is the seller-ships-fast lane, 5+ business days
+  observed, never promised as express to a web customer. Env `STX_EXPRESS_LANES`.
+- **Galaxus** (active lane → `price` / `stock` / `deliveryType`, direct-delivery offers):
+  every express lane, `express_expedited` included; at equal price the shipped lane wins.
+  Env `STX_GALAXUS_EXPRESS_LANES`.
+- Shopify **stock** counts asks on buyable lanes only (`isStxBuyableLaneType`: standard +
+  the three express lanes); `EXPRESS_NEXTDAY` and unknown lanes are never stock anywhere.
+
+`STX_EXPRESS_MIN_ASKS` (default 1) applies to both. A lane counts only with `price > 0`
+and `asks ≥ min`. Check `market` and `updated_at` before publishing an express offer.
+
+Shopify prices: `scripts/reprice-shopify-fast.ts` is the only writer of price,
+compare-at, `custom.express_price` and `custom.express_available` on existing variants
+(`SHOPIFY_PRICE_OWNER=ts`, default in the Python consumer). The Python consumer keeps
+stock, cost, barcodes, new sizes and images.
+
+## Live reads (buyer only)
+
+`/v1/stockx/subtotal?id=<product>&country_code=CH&currency_code=CHF` (1 credit) returns, for
+every size, the delivery methods a Swiss buyer sees at checkout with their all-in `subTotal`
+(`STANDARD`, `EXPRESS_STANDARD` = Xpress/shipped, `EXPRESS_EXPEDITED`). A size with no method
+has no ask. The StockX buyer reads it before opening a browser and checks the page total
+against it before Place Order (`lib/stockxAutoCheckout/liveQuote.ts`, docs/STOCKX-BUYER.md).
+Observed: live totals sit ~1 % under our DB lane estimates. `/v1/stockx/asks` (price levels
+with ask counts) exists but is not used. GOAT watch reads `/v1/catalog/goat/search` +
+`/v1/catalog/goat/product` (0.4 credit each, market US).
 
 ## Probes
 
