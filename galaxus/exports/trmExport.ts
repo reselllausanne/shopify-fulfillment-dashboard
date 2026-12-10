@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { GALAXUS_FEED_SUPPLIER_ALLOWLIST, GALAXUS_FEED_SUPPLIER_BLOCKLIST } from "@/galaxus/config";
 
 const FEED_ELIGIBLE_MAPPING_STATUSES = ["MATCHED", "SUPPLIER_GTIN", "PARTNER_GTIN"] as const;
@@ -78,6 +79,41 @@ export function buildFeedMappingsWhere(supplier?: string | null, includeTrmDiagn
     return { AND: [supplierScope, statusFilter] };
   }
   return statusFilter;
+}
+
+/**
+ * The same filter as buildFeedMappingsWhere, as SQL on a `VariantMapping` aliased `vm`
+ * (the heap-order scan reads the table by block range with raw SQL, where a Prisma `where`
+ * cannot be used). Keep both builders in step: trmExport.sql.test.ts pins the SQL next to
+ * the Prisma filter for the same configuration.
+ */
+export function buildFeedMappingsWhereSql(
+  supplier?: string | null,
+  includeTrmDiagnostics = true
+): Prisma.Sql {
+  const normalizedSupplier = supplier ? normalizeSupplierKey(supplier) : "";
+  const allowlistKeys = GALAXUS_FEED_SUPPLIER_ALLOWLIST.split(",")
+    .map(normalizeSupplierKey)
+    .filter(Boolean);
+  const blocklistKeys = GALAXUS_FEED_SUPPLIER_BLOCKLIST.split(",")
+    .map(normalizeSupplierKey)
+    .filter(Boolean);
+
+  const parts: Prisma.Sql[] = [];
+  if (allowlistKeys.length > 0) {
+    parts.push(Prisma.sql`vm."supplierKey" IN (${Prisma.join(allowlistKeys)})`);
+  }
+  if (normalizedSupplier) {
+    parts.push(Prisma.sql`vm."supplierKey" IN (${Prisma.join([normalizedSupplier])})`);
+  }
+  if (blocklistKeys.length > 0) {
+    parts.push(Prisma.sql`(NOT vm."supplierKey" IN (${Prisma.join(blocklistKeys)}))`);
+  }
+  const eligible = Prisma.sql`(vm."status" IN (${Prisma.join(
+    FEED_ELIGIBLE_MAPPING_STATUSES as unknown as string[]
+  )}) AND vm."gtin" IS NOT NULL)`;
+  parts.push(includeTrmDiagnostics ? Prisma.sql`(${eligible} OR vm."supplierKey" = ${"trm"})` : eligible);
+  return Prisma.join(parts, " AND ");
 }
 
 export function createTrmFeedExclusionStats(): TrmFeedExclusionStats {

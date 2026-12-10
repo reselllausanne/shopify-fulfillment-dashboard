@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/app/lib/prisma", () => ({ prisma: {}, prismaDirect: {} }));
 
+import { Prisma } from "@prisma/client";
 import {
   heapScanBlockRanges,
+  kickdbColumnsFromSelect,
   scanFeedMappingsInHeapOrder,
   supplierVariantFromHeapRow,
 } from "@/galaxus/exports/feedHeapScan";
@@ -63,30 +65,49 @@ describe("supplierVariantFromHeapRow", () => {
   });
 });
 
+describe("kickdbColumnsFromSelect", () => {
+  it("reads the column lists off the Prisma select and refuses odd names", () => {
+    expect(
+      kickdbColumnsFromSelect({ sizeEu: true, sizeUs: true, product: { select: { urlKey: true, name: true } } })
+    ).toEqual({ variantFields: ["sizeEu", "sizeUs"], productFields: ["urlKey", "name"], wantsProduct: true });
+    expect(() => kickdbColumnsFromSelect({ 'x"; DROP': true })).toThrow(/unsupported column/);
+  });
+});
+
 describe("scanFeedMappingsInHeapOrder", () => {
-  it("reads each block range once in one REPEATABLE READ transaction and stitches variants onto mappings", async () => {
-    const rangeSql: string[] = [];
-    const rangeValues: unknown[][] = [];
-    const findManyArgs: any[] = [];
-    const chunks = [[heapRow("ner_1"), heapRow("stx_2")], [heapRow("stx_3")], []];
-    let rangeCall = 0;
+  it("reads every table by block range in one REPEATABLE READ transaction and joins in memory", async () => {
+    const statements: Array<{ sql: string; values: unknown[] }> = [];
+    const variantChunks = [[heapRow("ner_1"), heapRow("stx_2")], [heapRow("stx_3"), heapRow("stx_4")], []];
+    let variantCall = 0;
     const tx = {
       $queryRaw: vi.fn(async (query: { sql: string; values: unknown[] }) => {
-        if (query.sql.includes("pg_relation_size")) return [{ blocks: 1500 }];
-        rangeSql.push(query.sql);
-        rangeValues.push(query.values);
-        return chunks[rangeCall++] ?? [];
+        if (query.sql.includes("pg_relation_size")) {
+          return [{ variantBlocks: 1500, mappingBlocks: 10, kickdbVariantBlocks: 10, kickdbProductBlocks: 10 }];
+        }
+        statements.push({ sql: query.sql, values: query.values });
+        if (query.sql.includes('"VariantMapping" vm')) {
+          // stx_2 has no feed-eligible mapping; stx_4 points to a KickDB variant.
+          return [
+            { id: "m-ner_1", gtin: "4067892061461", updatedAt: new Date(0), supplierVariantId: "ner_1", kickdbVariantId: null },
+            { id: "m-stx_3", gtin: "4067892061462", updatedAt: new Date(0), supplierVariantId: "stx_3", kickdbVariantId: "kv-1" },
+            { id: "m-stx_4", gtin: "4067892061463", updatedAt: new Date(0), supplierVariantId: "stx_4", kickdbVariantId: "kv-1" },
+            { id: "m-gone", gtin: "4067892061464", updatedAt: new Date(0), supplierVariantId: "stx_gone", kickdbVariantId: null },
+          ];
+        }
+        if (query.sql.includes('"KickDBVariant" kv')) {
+          return [
+            { id: "kv-1", productId: "kp-1", sizeEu: "42" },
+            { id: "kv-other", productId: "kp-2", sizeEu: "43" },
+          ];
+        }
+        if (query.sql.includes('"KickDBProduct" kp')) {
+          return [
+            { id: "kp-1", name: "Samba OG", retailPrice: 120 },
+            { id: "kp-2", name: "Unused", retailPrice: 1 },
+          ];
+        }
+        return variantChunks[variantCall++] ?? [];
       }),
-      variantMapping: {
-        findMany: vi.fn(async (args: any) => {
-          findManyArgs.push(args);
-          const ids: string[] = args.where.AND[1].supplierVariantId.in;
-          // stx_2 has no feed-eligible mapping.
-          return ids
-            .filter((id) => id !== "stx_2")
-            .map((id) => ({ id: `m-${id}`, gtin: "4067892061461", updatedAt: new Date(0), supplierVariantId: id, kickdbVariant: null }));
-        }),
-      },
     };
     const txOptions: any[] = [];
     const client = {
@@ -95,14 +116,13 @@ describe("scanFeedMappingsInHeapOrder", () => {
         return fn(tx);
       }),
     };
-    const mappingsWhere = { status: { in: ["MATCHED"] } };
-    const seen: any[] = [];
+    const pages: any[][] = [];
 
     const stats = await scanFeedMappingsInHeapOrder({
-      mappingsWhere,
-      kickdbVariantSelect: { product: { select: { name: true } } },
+      mappingsWhereSql: Prisma.sql`vm."status" IN (${"MATCHED"})`,
+      kickdbVariantSelect: { sizeEu: true, product: { select: { name: true, retailPrice: true } } },
       onPage: (mappings) => {
-        seen.push(...mappings);
+        pages.push(mappings);
       },
       client,
       chunkBlocks: 640,
@@ -110,15 +130,37 @@ describe("scanFeedMappingsInHeapOrder", () => {
 
     expect(client.$transaction).toHaveBeenCalledTimes(1);
     expect(txOptions[0].isolationLevel).toBe("RepeatableRead");
-    expect(rangeValues).toEqual([["(0,0)", "(640,0)"], ["(640,0)", "(1280,0)"], ["(1280,0)"]]);
-    expect(rangeSql[0]).toContain("sv.ctid >=");
-    expect(rangeSql[2]).not.toContain("sv.ctid <");
-    // The caller's where is applied untouched, AND-ed with the ids of the chunk.
-    expect(findManyArgs[0].where.AND[0]).toBe(mappingsWhere);
-    expect(findManyArgs[0].select.kickdbVariant).toEqual({ select: { product: { select: { name: true } } } });
-    expect(seen.map((m) => m.id)).toEqual(["m-ner_1", "m-stx_3"]);
-    expect(seen[0].supplierVariant.supplierVariantId).toBe("ner_1");
-    expect(seen[0].supplierVariant.price).toBe("50.00");
-    expect(stats).toMatchObject({ chunks: 3, variantsRead: 3, mappings: 2 });
+
+    const mappingSql = statements.find((s) => s.sql.includes('"VariantMapping" vm'))!;
+    expect(mappingSql.sql).toContain("vm.ctid >=");
+    expect(mappingSql.sql).toContain('vm."status" IN');
+    expect(mappingSql.values).toEqual(["(0,0)", "MATCHED"]);
+    expect(statements.find((s) => s.sql.includes('"KickDBVariant" kv'))!.sql).toContain('kv."sizeEu"');
+    expect(statements.find((s) => s.sql.includes('"KickDBProduct" kp'))!.sql).toContain('kp."retailPrice"');
+    // No statement looks anything up by key: block ranges only.
+    expect(statements.every((s) => /\.ctid >=/.test(s.sql) && !/ IN \(\?(,\?){3,}/.test(s.sql))).toBe(true);
+    const variantRanges = statements
+      .filter((s) => s.sql.includes('"SupplierVariant" sv'))
+      .map((s) => s.values);
+    expect(variantRanges).toEqual([["(0,0)", "(640,0)"], ["(640,0)", "(1280,0)"], ["(1280,0)"]]);
+
+    expect(pages.map((page) => page.map((m) => m.id))).toEqual([["m-ner_1"], ["m-stx_3", "m-stx_4"]]);
+    const [ner] = pages[0];
+    expect(Object.keys(ner).sort()).toEqual(["gtin", "id", "kickdbVariant", "supplierVariant", "supplierVariantId", "updatedAt"]);
+    expect(ner.kickdbVariant).toBeNull();
+    expect(ner.supplierVariant.supplierVariantId).toBe("ner_1");
+    expect(ner.supplierVariant.price).toBe("50.00");
+    const [stx3, stx4] = pages[1];
+    expect(stx3.kickdbVariant).toEqual({ sizeEu: "42", product: { name: "Samba OG", retailPrice: 120 } });
+    // One product object for all its mappings.
+    expect(stx4.kickdbVariant.product).toBe(stx3.kickdbVariant.product);
+    expect(stats).toMatchObject({
+      mappingsPreloaded: 4,
+      kickdbVariants: 1,
+      kickdbProducts: 1,
+      chunks: 3,
+      variantsRead: 4,
+      mappings: 3,
+    });
   });
 });

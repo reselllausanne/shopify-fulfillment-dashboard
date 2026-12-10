@@ -2,7 +2,7 @@ import { Prisma } from "@prisma/client";
 import { prismaDirect } from "@/app/lib/prisma";
 
 /**
- * Full-catalog scan for the Galaxus stock/offer exports, in SupplierVariant HEAP order.
+ * Full-catalog scan for the Galaxus stock/offer exports, every table read in HEAP order.
  *
  * The historical scan paged VariantMapping by `id DESC` (random UUIDs) and let Prisma load the
  * 5 000 SupplierVariant rows of each page with `supplierVariantId IN (…)`. Random UUID order
@@ -10,21 +10,20 @@ import { prismaDirect } from "@/app/lib/prisma";
  * SupplierVariant heap pages + ~20 000 index pages, so one export read the 3 GB table about
  * seven times over, all of it random IO (the two top statements of the whole database).
  *
- * Here SupplierVariant is read once, physically, with TID range scans (`ctid` block ranges:
- * 640 blocks ≈ 5 700 rows ≈ 640 sequential buffers instead of ~25 000 random ones), and the
- * mappings of those rows are looked up through the unique VariantMapping.supplierVariantId
- * index with the SAME Prisma `where` as before.
+ * Any index lookup between the two tables keeps that random IO (first version of this file:
+ * SupplierVariant by block range, mappings by `supplierVariantId IN (…)` — measured on
+ * production at 14.7 s and ~8 000 disk reads per range, i.e. no real gain). So here NO index
+ * is used at all. Each table is read once with TID range scans (`ctid` block ranges):
+ *   1. eligible VariantMapping rows (filter in SQL) → slim objects keyed by supplierVariantId
+ *   2. KickDBVariant, then KickDBProduct → only the rows those mappings point to are kept
+ *   3. SupplierVariant → joined in memory, handed to `onPage`, dropped from the map
  *
  * A ctid is only stable inside one snapshot (an UPDATE moves the row), so the whole scan runs
  * in one REPEATABLE READ transaction: every row is seen exactly once, as of scan start.
  *
- * Opt-in: GALAXUS_FEED_HEAP_SCAN=1 turns it on. It is OFF by default until one full stock and
- * offer export has been compared against the `id DESC` paging on real data (2026-12-10: the
- * SQL and plans were checked on prod, the logic by unit tests, never an end-to-end run).
+ * Opt-in: GALAXUS_FEED_HEAP_SCAN=1 (default off = `id DESC` paging).
  */
 export const FEED_HEAP_SCAN_CHUNK_BLOCKS = 640;
-/** Stay far below the 32 767 bind-parameter limit of one statement. */
-const MAPPING_LOOKUP_BATCH = 10_000;
 const DEFAULT_TX_TIMEOUT_MS = 2 * 60 * 60 * 1000;
 
 export function isFeedHeapScanEnabled(): boolean {
@@ -148,20 +147,64 @@ async function readHeapRange(tx: any, range: HeapBlockRange): Promise<HeapVarian
 }
 
 export type FeedHeapScanStats = {
+  mappingsPreloaded: number;
+  kickdbVariants: number;
+  kickdbProducts: number;
   chunks: number;
   variantsRead: number;
   mappings: number;
+  preloadMs: number;
   ms: number;
 };
+
+const IDENTIFIER_RE = /^[A-Za-z][A-Za-z0-9]*$/;
+
+/** Columns asked for by a Prisma `kickdbVariant` select: `{ sizeEu: true, product: { select: { name: true } } }`. */
+export function kickdbColumnsFromSelect(select: Record<string, unknown>): {
+  variantFields: string[];
+  productFields: string[];
+  wantsProduct: boolean;
+} {
+  const productSelect = (select?.product as { select?: Record<string, unknown> } | undefined)?.select;
+  const variantFields = Object.keys(select ?? {}).filter((key) => key !== "product" && select[key] === true);
+  const productFields = productSelect
+    ? Object.keys(productSelect).filter((key) => productSelect[key] === true)
+    : [];
+  for (const field of [...variantFields, ...productFields]) {
+    if (!IDENTIFIER_RE.test(field)) throw new Error(`feed heap scan: unsupported column name "${field}"`);
+  }
+  return { variantFields, productFields, wantsProduct: Boolean(productSelect) };
+}
+
+function columnList(alias: string, fields: string[]): Prisma.Sql {
+  return Prisma.raw(fields.map((field) => `, ${alias}."${field}"`).join(""));
+}
+
+function tidRange(alias: string, range: HeapBlockRange): Prisma.Sql {
+  const column = Prisma.raw(`${alias}.ctid`);
+  return range.to === null
+    ? Prisma.sql`${column} >= ${tidLiteral(range.from)}::tid`
+    : Prisma.sql`${column} >= ${tidLiteral(range.from)}::tid AND ${column} < ${tidLiteral(range.to)}::tid`;
+}
+
+/** Block ranges sized for ~15–25k rows per statement on each table. */
+const MAPPING_CHUNK_BLOCKS = 640;
+const KICKDB_VARIANT_CHUNK_BLOCKS = 640;
+const KICKDB_PRODUCT_CHUNK_BLOCKS = 2560;
 
 /**
  * Calls `onPage` with mappings shaped exactly like the historical
  * `variantMapping.findMany({ select: { id, gtin, updatedAt, supplierVariantId, supplierVariant, kickdbVariant } })`
  * pages — same rows, different order. Pair it with createOrderIndependentGtinElection.
+ *
+ * Memory: one slim object per eligible mapping (the same object the election keeps as
+ * `candidate.mapping`), one object per referenced KickDB variant and ONE per KickDB product
+ * (shared by all its mappings; the Prisma pages built a copy per mapping). Map entries are
+ * dropped as soon as their SupplierVariant row has been handed over.
  */
 export async function scanFeedMappingsInHeapOrder(params: {
-  /** buildFeedMappingsWhere(...) — applied unchanged to VariantMapping. */
-  mappingsWhere: Record<string, unknown>;
+  /** buildFeedMappingsWhereSql(...) — the feed filter on `VariantMapping vm`, applied in Postgres. */
+  mappingsWhereSql: Prisma.Sql;
   /** Prisma select for the `kickdbVariant` relation (differs between stock and offer). */
   kickdbVariantSelect: Record<string, unknown>;
   onPage: (mappings: any[]) => Promise<void> | void;
@@ -171,54 +214,162 @@ export async function scanFeedMappingsInHeapOrder(params: {
   logTag?: string;
 }): Promise<FeedHeapScanStats> {
   const client = params.client ?? (prismaDirect as any);
+  const tag = params.logTag ?? "[GALAXUS][EXPORT]";
   const startedAt = Date.now();
-  const stats: FeedHeapScanStats = { chunks: 0, variantsRead: 0, mappings: 0, ms: 0 };
+  const stats: FeedHeapScanStats = {
+    mappingsPreloaded: 0,
+    kickdbVariants: 0,
+    kickdbProducts: 0,
+    chunks: 0,
+    variantsRead: 0,
+    mappings: 0,
+    preloadMs: 0,
+    ms: 0,
+  };
+  const { variantFields, productFields, wantsProduct } = kickdbColumnsFromSelect(params.kickdbVariantSelect);
 
   await client.$transaction(
     async (tx: any) => {
       // First statement of the transaction: takes the snapshot every later statement reuses.
-      const sizeRows: Array<{ blocks: number | bigint }> = await tx.$queryRaw(Prisma.sql`
-        SELECT (pg_relation_size('"public"."SupplierVariant"'::regclass)
-                / current_setting('block_size')::int)::int AS "blocks"
+      const sizeRows: Array<Record<string, number | bigint>> = await tx.$queryRaw(Prisma.sql`
+        SELECT
+          (pg_relation_size('"public"."SupplierVariant"'::regclass) / current_setting('block_size')::int)::int AS "variantBlocks",
+          (pg_relation_size('"public"."VariantMapping"'::regclass) / current_setting('block_size')::int)::int AS "mappingBlocks",
+          (pg_relation_size('"public"."KickDBVariant"'::regclass) / current_setting('block_size')::int)::int AS "kickdbVariantBlocks",
+          (pg_relation_size('"public"."KickDBProduct"'::regclass) / current_setting('block_size')::int)::int AS "kickdbProductBlocks"
       `);
-      const totalBlocks = Number(sizeRows?.[0]?.blocks ?? 0);
-      const ranges = heapScanBlockRanges(totalBlocks, params.chunkBlocks);
+      const sizes = sizeRows?.[0] ?? {};
 
+      // 1. Eligible mappings, keyed by the SupplierVariant they point to.
+      const mappingBySupplierVariantId = new Map<string, any>();
+      const kickdbVariantById = new Map<string, Record<string, unknown>>();
+      for (const range of heapScanBlockRanges(Number(sizes.mappingBlocks ?? 0), MAPPING_CHUNK_BLOCKS)) {
+        const rows: Array<{
+          id: string;
+          gtin: string | null;
+          updatedAt: Date;
+          supplierVariantId: string;
+          kickdbVariantId: string | null;
+        }> = await tx.$queryRaw(Prisma.sql`
+          SELECT vm."id", vm."gtin", vm."updatedAt", vm."supplierVariantId", vm."kickdbVariantId"
+          FROM "public"."VariantMapping" vm
+          WHERE ${tidRange("vm", range)}
+            AND vm."supplierVariantId" IS NOT NULL
+            AND ${params.mappingsWhereSql}
+        `);
+        for (const row of rows) {
+          let kickdbVariant: Record<string, unknown> | null = null;
+          if (row.kickdbVariantId) {
+            kickdbVariant = kickdbVariantById.get(row.kickdbVariantId) ?? null;
+            if (!kickdbVariant) {
+              kickdbVariant = {};
+              for (const field of variantFields) kickdbVariant[field] = null;
+              if (wantsProduct) kickdbVariant.product = null;
+              kickdbVariantById.set(row.kickdbVariantId, kickdbVariant);
+            }
+          }
+          mappingBySupplierVariantId.set(row.supplierVariantId, {
+            id: row.id,
+            gtin: row.gtin,
+            updatedAt: row.updatedAt,
+            supplierVariantId: row.supplierVariantId,
+            supplierVariant: null,
+            kickdbVariant,
+          });
+        }
+      }
+      stats.mappingsPreloaded = mappingBySupplierVariantId.size;
+      console.info(`${tag} heap scan: mappings preloaded`, {
+        mappings: stats.mappingsPreloaded,
+        kickdbVariantsReferenced: kickdbVariantById.size,
+        ms: Date.now() - startedAt,
+      });
+
+      // 2. KickDB variants those mappings point to (entries leave the map once filled), then products.
+      const kickdbProductById = new Map<string, Record<string, unknown>>();
+      if (kickdbVariantById.size > 0 && (variantFields.length > 0 || wantsProduct)) {
+        for (const range of heapScanBlockRanges(Number(sizes.kickdbVariantBlocks ?? 0), KICKDB_VARIANT_CHUNK_BLOCKS)) {
+          const rows: Array<Record<string, unknown>> = await tx.$queryRaw(Prisma.sql`
+            SELECT kv."id", kv."productId"${columnList("kv", variantFields)}
+            FROM "public"."KickDBVariant" kv
+            WHERE ${tidRange("kv", range)}
+          `);
+          for (const row of rows) {
+            const id = String(row.id);
+            const kickdbVariant = kickdbVariantById.get(id);
+            if (!kickdbVariant) continue;
+            for (const field of variantFields) kickdbVariant[field] = row[field] ?? null;
+            if (wantsProduct) {
+              const productId = String(row.productId);
+              let product = kickdbProductById.get(productId);
+              if (!product) {
+                product = {};
+                for (const field of productFields) product[field] = null;
+                kickdbProductById.set(productId, product);
+              }
+              kickdbVariant.product = product;
+            }
+            kickdbVariantById.delete(id);
+            stats.kickdbVariants += 1;
+          }
+        }
+      }
+      // Cannot happen inside one snapshot (FK), but never hand out a half-built relation.
+      const missingKickdbVariants = new Set<Record<string, unknown>>(kickdbVariantById.values());
+      kickdbVariantById.clear();
+
+      if (kickdbProductById.size > 0 && productFields.length > 0) {
+        for (const range of heapScanBlockRanges(Number(sizes.kickdbProductBlocks ?? 0), KICKDB_PRODUCT_CHUNK_BLOCKS)) {
+          const rows: Array<Record<string, unknown>> = await tx.$queryRaw(Prisma.sql`
+            SELECT kp."id"${columnList("kp", productFields)}
+            FROM "public"."KickDBProduct" kp
+            WHERE ${tidRange("kp", range)}
+          `);
+          for (const row of rows) {
+            const id = String(row.id);
+            const product = kickdbProductById.get(id);
+            if (!product) continue;
+            for (const field of productFields) product[field] = row[field] ?? null;
+            kickdbProductById.delete(id);
+            stats.kickdbProducts += 1;
+          }
+        }
+      }
+      const missingKickdbProducts = kickdbProductById.size;
+      kickdbProductById.clear();
+      stats.preloadMs = Date.now() - startedAt;
+      console.info(`${tag} heap scan: KickDB preloaded`, {
+        kickdbVariants: stats.kickdbVariants,
+        kickdbProducts: stats.kickdbProducts,
+        missingKickdbVariants: missingKickdbVariants.size,
+        missingKickdbProducts,
+        ms: stats.preloadMs,
+      });
+
+      // 3. SupplierVariant in physical order, joined in memory.
+      const ranges = heapScanBlockRanges(Number(sizes.variantBlocks ?? 0), params.chunkBlocks);
       for (const range of ranges) {
         const rows = await readHeapRange(tx, range);
         stats.chunks += 1;
         stats.variantsRead += rows.length;
 
-        for (let offset = 0; offset < rows.length; offset += MAPPING_LOOKUP_BATCH) {
-          const batch = rows.slice(offset, offset + MAPPING_LOOKUP_BATCH);
-          const variantById = new Map<string, Record<string, unknown>>();
-          for (const row of batch) {
-            const id = String(row?.supplierVariantId ?? "");
-            if (id) variantById.set(id, supplierVariantFromHeapRow(row));
+        const mappings: any[] = [];
+        for (const row of rows) {
+          const id = String(row?.supplierVariantId ?? "");
+          const mapping = id ? mappingBySupplierVariantId.get(id) : undefined;
+          if (!mapping) continue;
+          mappingBySupplierVariantId.delete(id);
+          mapping.supplierVariant = supplierVariantFromHeapRow(row);
+          if (missingKickdbVariants.size > 0 && missingKickdbVariants.has(mapping.kickdbVariant)) {
+            mapping.kickdbVariant = null;
           }
-          if (variantById.size === 0) continue;
-
-          const mappings: any[] = await tx.variantMapping.findMany({
-            where: {
-              AND: [params.mappingsWhere, { supplierVariantId: { in: Array.from(variantById.keys()) } }],
-            },
-            select: {
-              id: true,
-              gtin: true,
-              updatedAt: true,
-              supplierVariantId: true,
-              kickdbVariant: { select: params.kickdbVariantSelect },
-            },
-          });
-          for (const mapping of mappings) {
-            mapping.supplierVariant = variantById.get(String(mapping.supplierVariantId)) ?? null;
-          }
-          stats.mappings += mappings.length;
-          if (mappings.length > 0) await params.onPage(mappings);
+          mappings.push(mapping);
         }
+        stats.mappings += mappings.length;
+        if (mappings.length > 0) await params.onPage(mappings);
 
-        if (stats.chunks % 50 === 0 || range.to === null) {
-          console.info(`${params.logTag ?? "[GALAXUS][EXPORT]"} heap scan progress`, {
+        if (stats.chunks % 25 === 0 || range.to === null) {
+          console.info(`${tag} heap scan progress`, {
             chunks: stats.chunks,
             ofChunks: ranges.length,
             variantsRead: stats.variantsRead,
