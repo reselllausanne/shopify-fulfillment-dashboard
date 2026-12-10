@@ -9,7 +9,7 @@ import { isNeverBuyStockx, NEVER_BUY_STOCKX_REASON } from "@/lib/stockxAutoCheck
 import type { StockxDesiredLane } from "@/lib/stockxAutoCheckout/types";
 import { loadOwnedStockIndex, ownedStockBlocks } from "@/lib/stockxBuyer/ownedStock";
 
-/** Reason when the pair is already in our own stock (warehouse mirror, local lot, Aubonne). */
+/** Reason when the pair is already in our own stock (warehouse mirror, local lot). */
 export const LOCAL_STOCK_REASON = "local_stock";
 
 const STX_PREFIX = "stx_";
