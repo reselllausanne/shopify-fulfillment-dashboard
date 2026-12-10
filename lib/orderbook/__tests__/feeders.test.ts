@@ -84,6 +84,13 @@ describe("the shop's units", () => {
     expect(units[0].channelNote).toContain("annulée");
     expect(shopifyUnits([order({ displayFinancialStatus: "REFUNDED" })], new Map())[0].channelNote).toContain("remboursée");
   });
+  it("drops what is left of an order a person archived in the shop, keeps what already left", () => {
+    const archived = order({ closed: true, fulfillments: [{ status: "SUCCESS", trackingInfo: [{ number: "99.00.1" }] }], lineItems: { nodes: [item("L1", { currentQuantity: 2, unfulfilledQuantity: 1 })] } });
+    const units = shopifyUnits([archived], new Map());
+    expect(states(units)).toEqual(["0:CONFIRMED:NONE", "1:CANCELLED:NONE"]);
+    expect(units[1].channelNote).toBe("Commande archivée dans Shopify sans expédition.");
+    expect(states(shopifyUnits([order({ closed: false })], new Map()))).toEqual(["0:OPEN:NONE"]);
+  });
   it("cancels the units of a line the shop no longer has", () => {
     const o = order({ lineItems: { nodes: [item("L1", { currentQuantity: 1, unfulfilledQuantity: 1 })] } });
     const seen = shopifyUnits([o], new Map());
@@ -189,6 +196,25 @@ describe("Galaxus units", () => {
     const units = galaxusUnits(o, { L1: { ordered: 2, shipped: 1, reserved: 0, remaining: 1 } }, [], "99.00.7");
     expect(states(units)).toEqual(["0:CONFIRMED:NONE", "1:CANCELLED:NONE", "0:OPEN:NONE"]);
     expect(units[1].channelNote).toBe("Position fermée côté Galaxus. Export du portail du 2026-12-09.");
+  });
+});
+
+describe("Galaxus cancellations read in the EDI files", () => {
+  const bought = { unitIndex: 0, stockxOrderNumber: "03-B", stockxStatus: "AC_SHIPPED", matchType: null, stockxAwb: null, stockxEstimatedDelivery: null, stockxLatestEstimatedDelivery: null };
+  it("drops every unit not shipped once we confirmed the cancellation (CANR), bought or not", () => {
+    const o = gOrder({ cancelConfirmedAt: new Date(), lines: [gLine("L1", { quantity: 2, stockxMatches: [{ ...bought, unitIndex: 1 }] }), gLine("L2")] });
+    const units = galaxusUnits(o, { L1: { ordered: 2, shipped: 1, reserved: 0, remaining: 1 } }, [], "99.00.7");
+    expect(states(units)).toEqual(["0:CONFIRMED:NONE", "1:CANCELLED:NONE", "0:CANCELLED:NONE"]);
+    expect(units[1].channelNote).toBe("Annulation confirmée à Galaxus (CANR).");
+  });
+  it("on a request from Galaxus (CANP), drops what is not bought and leaves a bought pair to a person", () => {
+    const o = gOrder({ cancelRequestedAt: new Date(), lines: [gLine("L1", { stockxMatches: [bought] }), gLine("L2"), gLine("L3", { stockxMatches: [{ ...bought, stockxStatus: "CANCELLED" }] })] });
+    const units = galaxusUnits(o, {}, [], null);
+    expect(states(units)).toEqual(["0:OPEN:BOUGHT", "0:CANCELLED:NONE", "0:CANCELLED:NONE"]);
+    expect(units[1].channelNote).toBe("Annulation demandée par Galaxus (CANP).");
+  });
+  it("changes nothing without either message", () => {
+    expect(states(galaxusUnits(gOrder({ cancelConfirmedAt: null, cancelRequestedAt: null }), {}, [], null))).toEqual(["0:OPEN:NONE"]);
   });
 });
 

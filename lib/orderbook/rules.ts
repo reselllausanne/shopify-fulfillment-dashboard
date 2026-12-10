@@ -101,3 +101,38 @@ export function lookupCodes(raw: string): string[] {
   if (g) out.add(g);
   return [...out];
 }
+
+/**
+ * A StockX order number as a person types it ("03-h9w5kxz25d " → "03-H9W5KXZ25D"), or null when it is not one.
+ * Same shape as the manual-entry screens accept: two digits, a hyphen, letters and digits. Our own placeholders
+ * (MANUAL-…, LOCAL-STOCK-…) are not purchases.
+ */
+export function stockxOrderNumberOf(raw: unknown): string | null {
+  const value = String(raw ?? "").trim().toUpperCase();
+  return /^\d{2}-[A-Z0-9]{4,20}$/.test(value) ? value : null;
+}
+
+/**
+ * A unit whose purchase link a person corrected carries `RELINK:<what the channel said then>` in its supplySource
+ * (`RELINK:?` until the channel has been read once after the correction). The correction stands while the channel
+ * repeats that, or says nothing; a channel that names the same purchase, or a new one, leads again.
+ */
+export const RELINK_PREFIX = "RELINK:";
+export const RELINK_UNREAD = "?";
+export function relinkMark(supplySource: string | null | undefined): string | null {
+  const s = String(supplySource ?? "");
+  if (!s.startsWith(RELINK_PREFIX)) return null;
+  const rest = s.slice(RELINK_PREFIX.length);
+  return rest === RELINK_UNREAD ? RELINK_UNREAD : plainRef(rest);
+}
+
+/** Pure: what a channel reading does to a corrected link. `keep`: the unit's own purchase stands; `source`: the new supplySource when it changes. */
+export function relinkDecision(supplySource: string | null | undefined, ownRef: string | null | undefined, channelRef: string | null | undefined): { keep: boolean; source?: string | null } {
+  const mark = relinkMark(supplySource);
+  if (mark === null) return { keep: false };
+  const said = plainRef(channelRef);
+  if (said && said === plainRef(ownRef)) return { keep: false, source: null };
+  if (mark === RELINK_UNREAD) return { keep: true, source: `${RELINK_PREFIX}${said}` };
+  if (said === mark || said === "") return { keep: true };
+  return { keep: false, source: null };
+}

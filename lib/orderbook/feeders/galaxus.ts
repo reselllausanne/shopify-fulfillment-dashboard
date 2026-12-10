@@ -30,6 +30,10 @@ export type GalaxusOrderNode = {
   expressDelivery: boolean | null;
   cancelledAt: Date | null;
   archivedAt: Date | null;
+  /** We confirmed a cancellation to Galaxus (CANR uploaded): nothing more leaves for this order. */
+  cancelConfirmedAt?: Date | null;
+  /** Galaxus asked to cancel the order (CANP received): what is not bought yet is not to buy. */
+  cancelRequestedAt?: Date | null;
   recipientName: string | null;
   customerName: string | null;
   recipientCountryCode: string | null;
@@ -130,9 +134,13 @@ export function galaxusUnits(
         if (marked) return { ...head, unitIndex: i, channelState: "CONFIRMED", channelNote: "Ligne marquée expédiée.", outTracking, supply: NO_SUPPLY };
         if (order.cancelledAt) return { ...head, unitIndex: i, channelState: "CANCELLED", channelNote: "Commande annulée.", outTracking: null, supply: NO_SUPPLY };
         if (line.closedAt) return { ...head, unitIndex: i, channelState: "CANCELLED", channelNote: `Position fermée côté Galaxus.${line.closedReason ? ` ${line.closedReason}` : ""}`, outTracking: null, supply: NO_SUPPLY };
+        if (order.cancelConfirmedAt) return { ...head, unitIndex: i, channelState: "CANCELLED", channelNote: "Annulation confirmée à Galaxus (CANR).", outTracking: null, supply: NO_SUPPLY };
         if (i < shipped + reserved) return { ...head, unitIndex: i, channelState: "LABELLED", channelNote: null, outTracking: null, supply: supplyOf(i) };
         if (order.archivedAt) return { ...head, unitIndex: i, channelState: "CANCELLED", channelNote: "Commande archivée sans expédition.", outTracking: null, supply: NO_SUPPLY };
-        return { ...head, unitIndex: i, channelState: "OPEN", channelNote: null, outTracking: null, supply: supplyOf(i) };
+        const supply = supplyOf(i);
+        // A pair already bought for it is a person's decision (refuse the cancellation, or keep the pair for the stock).
+        if (order.cancelRequestedAt && (supply.stage === "NONE" || supply.stage === "CANCELLED")) return { ...head, unitIndex: i, channelState: "CANCELLED", channelNote: "Annulation demandée par Galaxus (CANP).", outTracking: null, supply: NO_SUPPLY };
+        return { ...head, unitIndex: i, channelState: "OPEN", channelNote: null, outTracking: null, supply };
       })
     );
   }
@@ -185,6 +193,12 @@ export async function feedGalaxus(db: BookDb, now: number = Date.now()): Promise
   if (!orders.length) return { observations: [], warnings: [] };
   const ids = orders.map((o) => o.id);
   const refs = orders.map((o) => o.galaxusOrderId);
+  // Only orders still alive can be changed by a cancellation message.
+  const cancels = await loadCancellations(orders.filter((o) => !o.cancelledAt && !o.archivedAt).map((o) => o.id));
+  for (const o of orders) {
+    o.cancelConfirmedAt = cancels.confirmed.get(o.id) ?? null;
+    o.cancelRequestedAt = cancels.requested.get(o.id) ?? null;
+  }
   const [delr, items, purchases, parcels] = await Promise.all([
     loadDelrShipmentIdsForOrders(ids, refs),
     loadShipmentItemsForOrders(ids),
@@ -206,6 +220,30 @@ export async function feedGalaxus(db: BookDb, now: number = Date.now()): Promise
   const images = await productImages(orders.flatMap((o) => o.lines.map((l) => String(l.supplierSku ?? ""))).filter(Boolean));
   const observations = orders.flatMap((o) => galaxusUnits(o, coverage, purchases, outTracking.get(o.id) ?? null, images));
   return { observations, warnings: [] };
+}
+
+/**
+ * What the EDI files say about cancellations: a request Galaxus sent us (CANP, kept as a status event) and a
+ * confirmation we sent back (CANR uploaded). Neither sets `cancelledAt` on the order by itself.
+ */
+async function loadCancellations(orderIds: string[]): Promise<{ confirmed: Map<string, Date>; requested: Map<string, Date> }> {
+  const confirmed = new Map<string, Date>();
+  const requested = new Map<string, Date>();
+  if (!orderIds.length) return { confirmed, requested };
+  try {
+    const wanted = new Set(orderIds);
+    // The CANR files are a handful (read by their own index); the events are asked for by order.
+    const files = await prisma.galaxusEdiFile.findMany({ where: { direction: "OUT", docType: "CANR", status: "uploaded", orderId: { not: null } }, select: { orderId: true, createdAt: true } });
+    for (const f of files) if (f.orderId && wanted.has(f.orderId) && !confirmed.has(f.orderId)) confirmed.set(f.orderId, f.createdAt);
+    for (let i = 0; i < orderIds.length; i += 1000) {
+      const events = await prisma.orderStatusEvent.findMany({ where: { orderId: { in: orderIds.slice(i, i + 1000) }, type: "CANCEL_REQUEST" }, select: { orderId: true, createdAt: true } });
+      for (const e of events) if (!requested.has(e.orderId)) requested.set(e.orderId, e.createdAt);
+    }
+  } catch (err) {
+    // Without these two readings the units simply stay as the order says.
+    console.warn(`[orderbook] galaxus cancellations: ${(err as Error)?.message ?? err}`);
+  }
+  return { confirmed, requested };
 }
 
 /** The main photo of each provider key from the Galaxus master data we send; empty when that table is absent. */

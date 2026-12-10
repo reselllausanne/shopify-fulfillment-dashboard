@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { TodoIssueKind, TodoResult, TodoUnit } from "@/lib/orderbook/todo";
+import { entriesOf } from "@/lib/orderbook/todoEntries";
 import type { WhereToBuyResult } from "@/app/api/orderbook/where-to-buy/route";
 import { fmtAge, fmtDateTime } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
@@ -71,6 +72,37 @@ function SupplierWord({ u }: { u: TodoUnit }) {
       {[s.name, s.ref ? `achat ${s.ref}` : null, s.tracking ? `colis ${s.tracking}` : "sans numéro de colis", s.eta ? `prévu le ${day(s.eta)}` : null, s.purchasedAt ? `acheté le ${day(s.purchasedAt)}` : null].filter(Boolean).join(" · ")}
       {s.source === "OPERATOR" ? <Chip tone="blue" className="ml-1.5">saisi à la main</Chip> : s.source === "MAIL" ? <Chip tone="blue" className="ml-1.5">trouvé dans les mails</Chip> : null}
     </div>
+  );
+}
+
+/** The StockX order number of the unit's purchase, to correct when the automatic matching got it wrong. */
+function Relink({ u, busy, onSubmit }: { u: TodoUnit; busy: boolean; onSubmit: (number: string) => void }) {
+  const current = u.supplier.name === "STOCKX" ? (u.supplier.ref ?? "") : "";
+  const [value, setValue] = useState(current);
+  useEffect(() => setValue(current), [current]);
+  const typed = value.trim().toUpperCase();
+  const ready = typed !== current.toUpperCase() && /^\d{2}-[A-Z0-9]{4,20}$/.test(typed);
+  return (
+    <form
+      className="flex items-center gap-1.5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (ready) onSubmit(typed);
+      }}
+    >
+      <input
+        aria-label="Numéro d'achat StockX"
+        placeholder="N° StockX"
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        className="h-7 w-36 rounded-md border border-slate-200 bg-transparent px-2 text-xs tabular-nums text-slate-700 placeholder:text-slate-400 focus:border-[#02C73A] focus:outline-none dark:border-slate-700 dark:text-slate-200"
+      />
+      {ready ? (
+        <Btn size="sm" type="submit" busy={busy}>
+          Relier
+        </Btn>
+      ) : null}
+    </form>
   );
 }
 
@@ -182,12 +214,81 @@ export function Todo() {
     }
   };
   const mailLookup = (u: TodoUnit) => void run(u, () => post("/api/orderbook/mail-tracking", { unitId: u.id }), (a) => a.message ?? "mails lus.");
+  const relink = (u: TodoUnit, stockxOrderNumber: string) => void run(u, () => post("/api/orderbook/relink", { unitId: u.id, stockxOrderNumber }), (a) => a.message ?? "achat relié.");
   const closeLine = async () => {
     if (!closing) return;
     const { u, reason } = closing;
     if (await run(u, () => post("/api/orderbook/close-line", { unitId: u.id, reason }), (a) => a.message ?? "position fermée chez nous.")) setClosing(null);
   };
   const galaxus = (u: TodoUnit) => u.channel === "GALAXUS_DIRECT" || u.channel === "GALAXUS_WAREHOUSE";
+  const entries = entriesOf(rows, d?.groups ?? [], kind === "TO_BUY");
+
+  const unitRow = (u: TodoUnit) => (
+    <li key={u.id} className="grid gap-3 px-4 py-3 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1.6fr)_auto] lg:items-start">
+      <div className="flex min-w-0 items-start gap-3">
+        <Thumb src={u.imageUrl} size={44} />
+        <div className="min-w-0">
+          <div className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">{u.productName}</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">{[u.sizeLabel, u.gtin ?? "sans code-barres", u.sku].filter(Boolean).join(" · ")}</div>
+          <div className="mt-1">
+            <Chip tone={KIND[u.issue.kind].tone}>{KIND[u.issue.kind].label}</Chip>
+            <span className="ml-2 text-xs text-slate-700 dark:text-slate-300">{u.issue.text}</span>
+          </div>
+        </div>
+      </div>
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="font-semibold tabular-nums">{u.orderRef}</span>
+          <Chip tone="slate">{u.channelLabel}</Chip>
+          {u.express ? <Chip tone="blue">Express</Chip> : null}
+        </div>
+        <div className="text-xs text-slate-500 dark:text-slate-400">
+          {[u.channelOrderId && u.channelOrderId !== u.orderRef ? `n° ${u.channelOrderId}` : null, u.customerName, u.countryCode, `commandée ${fmtAge(u.orderedAt)}`].filter(Boolean).join(" · ")}
+        </div>
+        <div className="text-xs text-slate-500 dark:text-slate-400">{u.stateLabel}</div>
+      </div>
+      <div className="min-w-0 space-y-1">
+        <BuyerWord u={u} />
+        <SupplierWord u={u} />
+        <Relink u={u} busy={busy === u.id} onSubmit={(n) => relink(u, n)} />
+      </div>
+      <div className="flex flex-wrap items-center justify-end gap-2 lg:flex-col lg:items-stretch">
+        {u.task?.actions.includes("release") ? (
+          <Btn size="sm" variant="primary" busy={busy === u.id} onClick={() => release(u)} title="L'acheteur automatique réessaie cette ligne au prochain passage">
+            Relancer l'achat
+          </Btn>
+        ) : null}
+        {u.task?.actions.includes("accept_cap") ? (
+          <Btn size="sm" busy={busy === u.id} onClick={() => setCapping({ u, cap: String(u.task?.bestBuyChf != null ? Math.ceil(u.task.bestBuyChf * 1.02) : u.task?.sellChf != null ? Math.ceil(u.task.sellChf) : "") })}>
+            Accepter un prix
+          </Btn>
+        ) : null}
+        {u.issue.kind === "TO_BUY" || u.issue.kind === "SUPPLIER_CANCELLED" ? (
+          <Btn size="sm" busy={busy === u.id} onClick={() => void openShops(u)} title="Les boutiques que Google Shopping liste pour ce code-barres">
+            Où acheter ailleurs
+          </Btn>
+        ) : null}
+        <Btn size="sm" busy={busy === u.id} onClick={() => setEntering({ u, form: emptySupply(u) })} title="Fournisseur, référence, numéro de colis : écrits dans le carnet">
+          {u.supplier.name || u.supplier.ref ? "Compléter l'achat" : "Saisir l'achat"}
+        </Btn>
+        {u.supplier.ref && (!u.supplier.tracking || u.issue.kind === "LATE" || u.issue.kind === "OLD") ? (
+          <Btn size="sm" busy={busy === u.id} onClick={() => mailLookup(u)} title="Lit les mails du fournisseur sur cet achat : numéro de colis, et « livrée » quand il le dit">
+            {u.supplier.tracking ? "Vérifier dans les mails" : "Chercher le suivi dans les mails"}
+          </Btn>
+        ) : null}
+        {u.task?.actions.includes("hold") ? (
+          <Btn size="sm" variant="ghost" busy={busy === u.id} onClick={() => setHolding({ u, reason: "" })}>
+            Mettre en attente
+          </Btn>
+        ) : null}
+        {galaxus(u) ? (
+          <Btn size="sm" variant="ghost" busy={busy === u.id} onClick={() => setClosing({ u, reason: "" })} title="Tu l'as annulée dans le portail fournisseur Galaxus : la position se ferme chez nous, la paire sort du carnet, l'acheteur la laisse">
+            Annulée sur le portail Galaxus
+          </Btn>
+        ) : null}
+      </div>
+    </li>
+  );
 
   return (
     <Card
@@ -238,6 +339,11 @@ export function Todo() {
           />
           <div className="flex flex-wrap items-center gap-2 px-4 py-3">
             <Toggle checked={expressOnly} onChange={setExpressOnly} label={`Express seulement (${d.counts.express})`} />
+            {d.counts.restock > 0 ? (
+              <Chip tone="red" title="Unités vendues au-delà du stock, à commander">
+                Réassort : {d.counts.restock}
+              </Chip>
+            ) : null}
             <span className="ml-auto text-xs text-slate-500 dark:text-slate-400">Carnet lu le {fmtDateTime(d.at)}</span>
           </div>
           {rows.length === 0 ? (
@@ -246,77 +352,46 @@ export function Todo() {
             </div>
           ) : (
             <ul className="divide-y divide-slate-100 dark:divide-slate-800">
-              {rows.slice(0, shown).map((u) => (
-                <li key={u.id} className="grid gap-3 px-4 py-3 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1.6fr)_auto] lg:items-start">
-                  <div className="flex min-w-0 items-start gap-3">
-                    <Thumb src={u.imageUrl} size={44} />
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">{u.productName}</div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">{[u.sizeLabel, u.gtin ?? "sans code-barres", u.sku].filter(Boolean).join(" · ")}</div>
-                      <div className="mt-1">
-                        <Chip tone={KIND[u.issue.kind].tone}>{KIND[u.issue.kind].label}</Chip>
-                        <span className="ml-2 text-xs text-slate-700 dark:text-slate-300">{u.issue.text}</span>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-semibold tabular-nums">{u.orderRef}</span>
-                      <Chip tone="slate">{u.channelLabel}</Chip>
-                      {u.express ? <Chip tone="blue">Express</Chip> : null}
-                    </div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400">
-                      {[u.channelOrderId && u.channelOrderId !== u.orderRef ? `n° ${u.channelOrderId}` : null, u.customerName, u.countryCode, `commandée ${fmtAge(u.orderedAt)}`].filter(Boolean).join(" · ")}
-                    </div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400">{u.stateLabel}</div>
-                  </div>
-                  <div className="min-w-0 space-y-1">
-                    <BuyerWord u={u} />
-                    <SupplierWord u={u} />
-                  </div>
-                  <div className="flex flex-wrap items-center justify-end gap-2 lg:flex-col lg:items-stretch">
-                    {u.task?.actions.includes("release") ? (
-                      <Btn size="sm" variant="primary" busy={busy === u.id} onClick={() => release(u)} title="L'acheteur automatique réessaie cette ligne au prochain passage">
-                        Relancer l'achat
-                      </Btn>
-                    ) : null}
-                    {u.task?.actions.includes("accept_cap") ? (
-                      <Btn size="sm" busy={busy === u.id} onClick={() => setCapping({ u, cap: String(u.task?.bestBuyChf != null ? Math.ceil(u.task.bestBuyChf * 1.02) : u.task?.sellChf != null ? Math.ceil(u.task.sellChf) : "") })}>
-                        Accepter un prix
-                      </Btn>
-                    ) : null}
-                    {u.issue.kind === "TO_BUY" || u.issue.kind === "SUPPLIER_CANCELLED" ? (
-                      <Btn size="sm" busy={busy === u.id} onClick={() => void openShops(u)} title="Les boutiques que Google Shopping liste pour ce code-barres">
-                        Où acheter ailleurs
-                      </Btn>
-                    ) : null}
-                    <Btn size="sm" busy={busy === u.id} onClick={() => setEntering({ u, form: emptySupply(u) })} title="Fournisseur, référence, numéro de colis : écrits dans le carnet">
-                      {u.supplier.name || u.supplier.ref ? "Compléter l'achat" : "Saisir l'achat"}
-                    </Btn>
-                    {u.supplier.ref && (!u.supplier.tracking || u.issue.kind === "LATE" || u.issue.kind === "OLD") ? (
-                      <Btn size="sm" busy={busy === u.id} onClick={() => mailLookup(u)} title="Lit les mails du fournisseur sur cet achat : numéro de colis, et « livrée » quand il le dit">
-                        {u.supplier.tracking ? "Vérifier dans les mails" : "Chercher le suivi dans les mails"}
-                      </Btn>
-                    ) : null}
-                    {u.task?.actions.includes("hold") ? (
-                      <Btn size="sm" variant="ghost" busy={busy === u.id} onClick={() => setHolding({ u, reason: "" })}>
-                        Mettre en attente
-                      </Btn>
-                    ) : null}
-                    {galaxus(u) ? (
-                      <Btn size="sm" variant="ghost" busy={busy === u.id} onClick={() => setClosing({ u, reason: "" })} title="Tu l'as annulée dans le portail fournisseur Galaxus : la position se ferme chez nous, la paire sort du carnet, l'acheteur la laisse">
-                        Annulée sur le portail Galaxus
-                      </Btn>
-                    ) : null}
-                  </div>
-                </li>
-              ))}
+              {entries.slice(0, shown).map((e) =>
+                e.group ? (
+                  <li key={e.group.key}>
+                    <details>
+                      <summary className="grid cursor-pointer list-none gap-3 px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/40 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1.6fr)_auto] lg:items-center [&::-webkit-details-marker]:hidden">
+                        <div className="flex min-w-0 items-center gap-3">
+                          <Thumb src={e.group.imageUrl} size={44} />
+                          <div className="min-w-0">
+                            <div className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">{e.group.productName}</div>
+                            <div className="text-xs text-slate-500 dark:text-slate-400">{[e.group.sizeLabel, e.group.gtin ?? "sans code-barres"].filter(Boolean).join(" · ")}</div>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-base font-semibold tabular-nums text-slate-900 dark:text-slate-100">× {e.units.length}</span>
+                          <Chip tone={KIND.TO_BUY.tone}>{KIND.TO_BUY.label}</Chip>
+                          {e.units.some((u) => u.oversold) ? (
+                            <Chip tone="red" title="Vendu au-delà du stock">
+                              Réassort
+                            </Chip>
+                          ) : null}
+                          {e.units.some((u) => u.express) ? <Chip tone="blue">Express</Chip> : null}
+                        </div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">
+                          {[`${new Set(e.units.map((u) => `${u.channel}:${u.orderRef}`)).size} commande(s)`, `la plus ancienne ${fmtAge(e.units.reduce((a, u) => (u.orderedAt < a ? u.orderedAt : a), e.units[0].orderedAt))}`, e.group.onShelf > 0 ? `${e.group.onShelf} en rayon, déjà prises` : null].filter(Boolean).join(" · ")}
+                        </div>
+                        <span className="text-xs text-slate-400">Détail</span>
+                      </summary>
+                      <ul className="divide-y divide-slate-100 border-t border-slate-100 bg-slate-50/50 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900/40">{e.units.map(unitRow)}</ul>
+                    </details>
+                  </li>
+                ) : (
+                  unitRow(e.u)
+                )
+              )}
             </ul>
           )}
-          {rows.length > shown ? (
+          {entries.length > shown ? (
             <div className="flex items-center justify-between gap-3 border-t border-slate-200 px-4 py-3 text-sm text-slate-500 dark:border-slate-800 dark:text-slate-400">
               <span>
-                {shown} lignes affichées sur {rows.length}.
+                {shown} lignes affichées sur {entries.length}.
               </span>
               <Btn onClick={() => setShown((v) => v + 50)}>Afficher la suite</Btn>
             </div>
