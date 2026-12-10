@@ -7,7 +7,7 @@ import type { GalaxusProductKind } from "@/galaxus/exports/galaxusCategoryPaths"
  * Targets the leaves on Galaxus's fashion list (Velotrikot, Velohosen, Outdoorjacken, …).
  */
 
-type NerRule = { pattern: RegExp; kind: GalaxusProductKind | ((title: string) => GalaxusProductKind) };
+type NerRule = { pattern: RegExp; kind: GalaxusProductKind | ((title: string) => GalaxusProductKind | null) };
 
 const BIKE_RE = /\b(v[ée]lo|vtt|cyclisme|gravel|route|bib|enduro|mtb|bmx)\b/i;
 const RAIN_RE = /\b(imperm[ée]able|pluie|coupe-?pluie|gore-?tex|hardshell|rain)\b/i;
@@ -69,7 +69,8 @@ const NER_RULES: NerRule[] = [
   { pattern: /\b(sous-?v[eê]tements?|cale[çc]ons?|boxers?|slips?|culottes?|strings?)\b/i, kind: "underwear" },
   { pattern: /\b(collants?|leggings?|tights)\b/i, kind: "trousers" },
   { pattern: /\b(pantalons?|pants|trousers|jeans?)\b/i, kind: pantsKind },
-  { pattern: /\b(shorts?|jupe-?short)\b/i, kind: shortsKind },
+  // "Short sleeve T-shirt" / "short-sleeve polo": a sleeve length, not a pair of shorts.
+  { pattern: /\b(shorts|short(?![- ]?sleeves?\b)|jupe-?short)\b/i, kind: shortsKind },
   { pattern: /\b(chemises?)\b/i, kind: "hemd" },
   { pattern: /\b(tee-?shirts?|t-?shirts?|tees?|d[ée]bardeurs?|tops?|polos?|haut)\b/i, kind: "tshirt" },
   { pattern: /\b(jupes?|robes?)\b/i, kind: "dress" },
@@ -95,16 +96,114 @@ function firstMatchAt(re: RegExp, text: string): number {
   return m ? m.index : -1;
 }
 
-/** Earliest noun in the title wins (NER puts the product noun first); null when nothing matches. */
-export function classifyNerGalaxusKind(input: { title?: string | null }): GalaxusProductKind | null {
-  const title = String(input.title ?? "").replace(/\s+/g, " ").trim();
-  if (!title) return null;
+function coatKind(title: string): GalaxusProductKind {
+  if (RAIN_RE.test(title)) return "rain_jacket";
+  if (INSULATED_RE.test(title)) return "winter_jacket";
+  return "light_jacket";
+}
+
+function pantsKindEn(title: string): GalaxusProductKind {
+  if (/\b(sweat|jogg\w*|track|fleece|chino|cargo|denim)\b/i.test(title) && !BIKE_RE.test(title) && !SKI_RE.test(title)) return "trousers";
+  return pantsKind(title);
+}
+
+/**
+ * English NER titles (tradeinn feed, most of the catalogue) read "<Brand> <model> <descriptors> <noun>",
+ * e.g. "Puma Ess Tape short sleeve T-shirt", "Golden catch Boots bag", "Vola Top base layer pants".
+ * The product noun is the LAST word, so "earliest noun wins" picked the descriptor (Shorts for every
+ * short-sleeve T-shirt, Boots for a boot bag, Pullover for sweat pants) and unknown English nouns fell
+ * to the Sneakers default (sunglasses, neck warmers, flip flops). Anchored at the end of the title;
+ * multi-word nouns before their head noun. Only kinds that already have a category path.
+ */
+const EN_TAIL_RULES: NerRule[] = [
+  { pattern: /\b(?:bikinis?(?: tops?| bottoms?)?|swimsuits?|swimming suits?)$/i, kind: "swimsuit" },
+  { pattern: /\b(?:swim(?:ming)? (?:shorts|trunks|briefs?|boxers?)|board ?shorts|jammers?)$/i, kind: "swim_trunks" },
+  { pattern: /\bbase ?layer (?:pants|tights|leggings|shorts|bottoms?)$/i, kind: "base_layer_bottom" },
+  { pattern: /\bbase ?layers?$/i, kind: "base_layer_top" },
+  { pattern: /\bsports? bras?$/i, kind: "sport_bra" },
+  { pattern: /\b(?:neck ?warmers?|neck gaiters?|neck tubes?|balaclavas?)$/i, kind: "ski_mask" },
+  { pattern: /\b(?:waist|hip|belt|bum) ?(?:bags?|packs?)$/i, kind: "waist_bag" },
+  { pattern: /\b(?:backpacks?|rucksacks?)$/i, kind: "backpack" },
+  { pattern: /\b(?:bags?|totes?|crossbody|handbags?|duffels?|duffles?|holdalls?)$/i, kind: "bag" },
+  { pattern: /\bflip[- ]?flops?$/i, kind: "flip_flops" },
+  { pattern: /\b(?:sandals?|slides)$/i, kind: "sandals" },
+  { pattern: /\b(?:slippers?|clogs?)$/i, kind: "slippers" },
+  { pattern: /\btrail(?: running)? shoes$/i, kind: "trail_shoes" },
+  { pattern: /\brunning shoes$/i, kind: "running_shoes" },
+  { pattern: /\bhiking (?:shoes|boots)$/i, kind: "hiking_boots" },
+  { pattern: /\b(?:trainers|sneakers|shoes)$/i, kind: "sneakers" },
+  { pattern: /\bboots$/i, kind: "boots" },
+  { pattern: /\b(?:t-?shirts?|tees?|polos?|tank tops?|singlets?|tops?)$/i, kind: "tshirt" },
+  { pattern: /\bjerseys?$/i, kind: (t) => (BIKE_RE.test(t) ? "bike_jersey" : "tshirt") },
+  { pattern: /\bshirts?$/i, kind: "hemd" },
+  { pattern: /\b(?:hoodies?|sweatshirts?|sweaters?|jumpers?|cardigans?|pullovers?|fleeces?)$/i, kind: "pullover" },
+  { pattern: /\b(?:jackets?|parkas?|anoraks?|windbreakers?)$/i, kind: jacketKind },
+  { pattern: /\b(?:rain)?coats?$/i, kind: coatKind },
+  { pattern: /\b(?:vests?|gilets?)$/i, kind: "vest" },
+  { pattern: /\bbib (?:shorts|tights|pants)$/i, kind: "bike_pants" },
+  { pattern: /\b(?:boxers?(?: shorts| briefs?)?|briefs?|slips|panties|thongs?|underwear|trunks)$/i, kind: "underwear" },
+  { pattern: /\bshorts$/i, kind: shortsKind },
+  { pattern: /\b(?:leggings?|tights)$/i, kind: "trousers" },
+  { pattern: /\b(?:pants|trousers|joggers|jeans|chinos)$/i, kind: pantsKindEn },
+  { pattern: /\bsocks$/i, kind: "sport_socks" },
+  { pattern: /\b(?:gloves?|mittens?|mitts)$/i, kind: "gloves" },
+  { pattern: /\bsunglasses$/i, kind: "sunglasses" },
+  { pattern: /\bcaps?$/i, kind: "cap" },
+  { pattern: /\bbeanies?$/i, kind: "beanie" },
+  { pattern: /\bhats?$/i, kind: "hat" },
+  { pattern: /\bheadbands?$/i, kind: "headband" },
+  { pattern: /\b(?:dress(?:es)?|skirts?|skorts?)$/i, kind: "dress" },
+  { pattern: /\btrisuits?$/i, kind: "bike_jersey" },
+  { pattern: /\b(?:overshoes|shoe covers?)$/i, kind: "gaiters" },
+  // Trouser belts only: running / hydration / support belts are gear without a leaf here.
+  {
+    pattern: /\bbelts?$/i,
+    kind: (t) => (/\b(running|hydration|waist|garter|weight|lifting|tool|wading|compression|support|lumbar|race|number)\b/i.test(t) ? null : "belt"),
+  },
+  // One-piece / nightwear / sets: no dedicated leaf here, keep the generic clothing leaf (never Shorts / Sneakers).
+  { pattern: /\b(?:body|bodysuits?|rompers?|peleles?|pyjamas?|pajamas?|jumpsuits?|tracksuits?|overalls?|rash ?guards?|(?:short|long)[- ]sleeve sets?)$/i, kind: "apparel" },
+];
+
+/** "… socks 3 pairs", "… boxers 3units", "… T-shirt (2 pack)": pack-size suffix after the noun. */
+const TAIL_COUNT_RE = /\s+(?:\(?\d+\s?(?:units?|pairs?|pcs|pieces?|pack)\)?|\d+-pack)\s*$/i;
+
+function tailKind(body: string): GalaxusProductKind | null {
+  const text = body.replace(TAIL_COUNT_RE, "").trim();
+  for (const rule of EN_TAIL_RULES) {
+    if (rule.pattern.test(text)) return typeof rule.kind === "function" ? rule.kind(text) : rule.kind;
+  }
+  return null;
+}
+
+/** Earliest NER_RULES noun in the text. */
+function leadingNoun(text: string): { at: number; kind: GalaxusProductKind | null } | null {
   let best: { at: number; rule: NerRule } | null = null;
   for (const rule of NER_RULES) {
-    const at = firstMatchAt(rule.pattern, title);
+    const at = firstMatchAt(rule.pattern, text);
     if (at < 0) continue;
     if (!best || at < best.at) best = { at, rule };
   }
   if (!best) return null;
-  return typeof best.rule.kind === "function" ? best.rule.kind(title) : best.rule.kind;
+  return { at: best.at, kind: typeof best.rule.kind === "function" ? best.rule.kind(text) : best.rule.kind };
+}
+
+/**
+ * French titles lead with the product noun ("Maillot Manches Courtes …"): the earliest noun wins.
+ * English titles lead with the brand and end with the noun: the trailing noun wins (EN_TAIL_RULES).
+ * A title that opens with a known noun and not with its brand is treated as French.
+ * Null when nothing matches.
+ */
+export function classifyNerGalaxusKind(input: { title?: string | null; brand?: string | null }): GalaxusProductKind | null {
+  const title = String(input.title ?? "").replace(/\s+/g, " ").trim();
+  if (!title) return null;
+  const brand = String(input.brand ?? "").replace(/\s+/g, " ").trim();
+  const brandFirst = brand.length > 1 && title.toLowerCase().startsWith(`${brand.toLowerCase()} `);
+  if (!brandFirst) {
+    const lead = leadingNoun(title);
+    if (lead && lead.at === 0) return lead.kind;
+    return tailKind(title) ?? lead?.kind ?? null;
+  }
+  // "Polo ralph lauren … trainers": the brand itself is not the product noun, read the rest first.
+  const body = title.slice(brand.length).trim();
+  return tailKind(body) ?? leadingNoun(body)?.kind ?? leadingNoun(title)?.kind ?? null;
 }
