@@ -1,14 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getStaffRoleFromRequest } from "@/app/lib/staffAuth";
 import { buildStockxDailyRecap, sendStockxDailyRecap } from "@/lib/stockxDailyRecap";
+import { isHostLocalRequest } from "@/lib/hostLocalRequest";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
 
 function isLocalCron(req: NextRequest): boolean {
-  const host = (req.headers.get("host") || "").toLowerCase();
-  return host.startsWith("127.0.0.1") || host.startsWith("localhost");
+  // Host header alone is spoofable through nginx; see lib/hostLocalRequest.ts.
+  return isHostLocalRequest(req.headers);
 }
 
 export async function POST(req: NextRequest) {

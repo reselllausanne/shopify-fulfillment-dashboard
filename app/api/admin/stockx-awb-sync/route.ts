@@ -20,6 +20,7 @@ import {
 import { readServerStockxToken, stockxTokenExpiresAt } from "@/lib/stockxServerToken";
 import { listStockxAccountTokens } from "@/lib/stockxToken";
 import { runShopifyStockxAutoLinkSweep } from "@/shopify/orders/autoLinkStockxBuys";
+import { isHostLocalRequest } from "@/lib/hostLocalRequest";
 
 const GALAXUS_EXPIRY_WARN_MS = 2 * 60 * 60 * 1000;
 /** Cron curl --max-time 780; leave headroom so JSON always lands before kill. */
@@ -54,9 +55,8 @@ async function reuseStockxTokenFromDisk(account: StockxRefreshAccount): Promise<
 }
 
 function isLocalCron(req: NextRequest): boolean {
-  const host = (req.headers.get("host") || "").toLowerCase();
-  // Cron curls the container/host port directly — never the public nginx host.
-  return host.startsWith("127.0.0.1") || host.startsWith("localhost");
+  // Host header alone is spoofable through nginx; see lib/hostLocalRequest.ts.
+  return isHostLocalRequest(req.headers);
 }
 
 function isAuthAbort(reason: string | null | undefined): boolean {

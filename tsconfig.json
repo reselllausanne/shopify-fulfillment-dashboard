@@ -38,6 +38,9 @@
   "exclude": [
     "node_modules",
     "scripts",
-    "tmp"
+    "tmp",
+    "**/*.test.ts",
+    "**/*.test.tsx",
+    "**/__tests__/**"
   ]
 }
