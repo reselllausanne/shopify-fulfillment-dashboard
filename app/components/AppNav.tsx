@@ -42,6 +42,7 @@ const NAV_GROUPS: NavGroup[] = [
       { label: "Invoices", href: "/galaxus/invoices" },
       { label: "View DB", href: "/galaxus/db" },
       { label: "Routing issues", href: "/galaxus/routing-issues" },
+      { label: "Publication", href: "/galaxus/publication" },
     ],
   },
   {
