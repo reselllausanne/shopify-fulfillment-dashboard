@@ -21,6 +21,7 @@ const ORDER_FIELDS = /* GraphQL */ `
   name
   createdAt
   cancelledAt
+  closed
   displayFinancialStatus
   displayFulfillmentStatus
   shippingAddress { name countryCodeV2 }
@@ -61,6 +62,8 @@ export type ShopOrderNode = {
   name: string;
   createdAt: string;
   cancelledAt: string | null;
+  /** Archived in the shop's admin. The shop archives by itself only what is fulfilled: an archived order with units left was closed by a person. */
+  closed?: boolean | null;
   displayFinancialStatus: string | null;
   displayFulfillmentStatus?: string | null;
   shippingAddress: { name: string | null; countryCodeV2: string | null } | null;
@@ -123,6 +126,7 @@ export function shopifyUnits(orders: ShopOrderNode[], links: Map<string, Purchas
         ...repeat(current, (i): UnitObservation => {
           if (i < sent) return { ...head, unitIndex: i, channelState: "CONFIRMED", channelNote: null, outTracking, supply: NO_SUPPLY };
           if (dead) return { ...head, unitIndex: i, channelState: "CANCELLED", channelNote: order.cancelledAt ? "Commande annulée." : "Commande remboursée.", outTracking: null, supply: NO_SUPPLY };
+          if (order.closed) return { ...head, unitIndex: i, channelState: "CANCELLED", channelNote: "Commande archivée dans Shopify sans expédition.", outTracking: null, supply: NO_SUPPLY };
           return { ...head, unitIndex: i, channelState: "OPEN", channelNote: null, outTracking: null, supply: i === sent ? supplyFromLink(link) : NO_SUPPLY };
         })
       );

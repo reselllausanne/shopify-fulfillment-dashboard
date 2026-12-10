@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { afterAll, describe, expect, it } from "vitest";
-import { applyObservations, findUnitsByCode, historyOf, listOpenUnits, searchUnits, setUnitState, setUnitSupply } from "../book";
+import { applyObservations, findUnitsByCode, historyOf, listOpenUnits, RelinkConflict, relinkUnitSupply, searchUnits, setUnitState, setUnitSupply } from "../book";
 import { NO_SUPPLY, type UnitObservation } from "../types";
 
 /** The book on a real database (throw-away test database only). */
@@ -133,5 +133,94 @@ describe.skipIf(!HAS_DB)("the order book", () => {
     const [u0] = await historyOf(db!, { channel: "SHOPIFY", lineRef });
     await setUnitSupply(db!, { unitId: u0.id, source: "OPERATOR", actor: "admin", supplierName: "Magasin" });
     expect((await historyOf(db!, { unitId: u0.id }))[0]).toMatchObject({ state: "CONFIRMED", supplierName: "Magasin", supplySource: "OPERATOR" });
+  });
+});
+
+describe.skipIf(!HAS_DB)("a person corrects the purchase link of a unit", () => {
+  const run = randomUUID().slice(0, 8).toUpperCase();
+  const X = `03-X${run}`;
+  const W = `03-W${run}`;
+  const line = (n: string) => `T-${run}-R${n}`;
+  const stockx = (ref: string, tracking: string | null = null) => ({ stage: tracking ? ("IN_TRANSIT" as const) : ("BOUGHT" as const), supplierName: "STOCKX", supplierRef: ref, tracking, eta: null, purchasedAt: new Date("2026-12-06T00:00:00Z") });
+  const observe = (n: string, patch: Partial<UnitObservation> = {}): UnitObservation => ({
+    channel: "GALAXUS_DIRECT",
+    orderRef: `R${n}-${run}`,
+    orderKey: `T-${run}-RO${n}`,
+    channelOrderId: null,
+    lineRef: line(n),
+    unitIndex: 0,
+    productName: "Modèle",
+    sizeLabel: "EU 42",
+    gtin: null,
+    sku: "STX_1",
+    imageUrl: null,
+    customerName: "Client",
+    countryCode: "CH",
+    express: false,
+    orderedAt: new Date("2026-12-05T10:00:00Z"),
+    channelState: "OPEN",
+    channelNote: null,
+    outTracking: null,
+    supply: NO_SUPPLY,
+    ...patch,
+  });
+  const unitOf = async (n: string) => (await historyOf(db!, { channel: "GALAXUS_DIRECT", lineRef: line(n) }))[0];
+
+  afterAll(async () => {
+    if (!db) return;
+    await db.orderBookUnit.deleteMany({ where: { lineRef: { startsWith: `T-${run}` } } });
+  });
+
+  it("links a purchase the book did not know: bought, found by its number, and the channel's silence does not erase it", async () => {
+    await applyObservations(db!, [observe("1")]);
+    const a = await unitOf("1");
+    const r = await relinkUnitSupply(db!, { unitId: a.id, stockxOrderNumber: X.toLowerCase(), actor: "logistics" });
+    expect(r).toMatchObject({ changed: true, released: [], unit: { state: "BOUGHT", stateSource: "OPERATOR", supplierName: "STOCKX", supplierRef: X, supplySource: "RELINK:?" } });
+    expect((await findUnitsByCode(db!, X)).map((h) => [h.kind, h.unit.id])).toEqual([["SUPPLIER", a.id]]);
+    // Twice the same number: nothing written.
+    expect(await relinkUnitSupply(db!, { unitId: a.id, stockxOrderNumber: X, actor: "logistics" })).toMatchObject({ changed: false });
+    await applyObservations(db!, [observe("1")]);
+    await applyObservations(db!, [observe("1")]);
+    const after = await unitOf("1");
+    expect(after).toMatchObject({ state: "BOUGHT", supplierRef: X, supplySource: "RELINK:" });
+    expect(after.events.filter((e) => e.source === "OPERATOR").map((e) => e.kind)).toEqual(["FACT", "STATE"]);
+  });
+
+  it("moves a purchase from the unit the channel gave it to, with its parcel, and holds against the channel repeating itself", async () => {
+    // The channel links X's sister purchase W to order 2 (in transit) and nothing to order 3.
+    await applyObservations(db!, [observe("2", { supply: stockx(W, `1ZW${run}`) }), observe("3")]);
+    const [b, c] = [await unitOf("2"), await unitOf("3")];
+    expect(b).toMatchObject({ state: "IN_TRANSIT", supplierRef: W });
+    const r = await relinkUnitSupply(db!, { unitId: c.id, stockxOrderNumber: W, actor: "admin" });
+    expect(r.unit).toMatchObject({ state: "IN_TRANSIT", supplierRef: W, tracking: `1ZW${run}`, supplySource: "RELINK:?" });
+    expect(r.released.map((u) => [u.id, u.state, u.supplierRef, u.tracking])).toEqual([[b.id, "ORDERED", null, null]]);
+    // The purchase number and its parcel now find order 3 only.
+    expect((await findUnitsByCode(db!, W)).map((h) => h.unit.id)).toEqual([c.id]);
+    expect((await findUnitsByCode(db!, `1ZW${run}`)).map((h) => h.unit.id)).toEqual([c.id]);
+    // The channel still says "W is order 2's, order 3 has nothing": both corrections stand, pass after pass.
+    for (let i = 0; i < 2; i += 1) await applyObservations(db!, [observe("2", { supply: stockx(W, `1ZW${run}`) }), observe("3")]);
+    expect(await unitOf("2")).toMatchObject({ state: "ORDERED", supplierRef: null, supplySource: `RELINK:${W}` });
+    expect(await unitOf("3")).toMatchObject({ state: "IN_TRANSIT", supplierRef: W, supplySource: "RELINK:" });
+    // What the StockX account adds does not undo the correction; "delivered" moves the pair.
+    await setUnitSupply(db!, { unitId: c.id, source: "STOCKX", actor: null, deliveredAt: new Date() });
+    expect(await unitOf("3")).toMatchObject({ state: "ARRIVED", supplySource: "RELINK:" });
+    // The channel's own words about the unit still count: shipped is shipped.
+    await applyObservations(db!, [observe("3", { channelState: "CONFIRMED", outTracking: `99.R${run}` })]);
+    expect((await unitOf("3")).state).toBe("CONFIRMED");
+  });
+
+  it("hands the unit back to the channel when it names a new purchase", async () => {
+    const rebuy = `03-N${run}`;
+    await applyObservations(db!, [observe("2", { supply: stockx(rebuy) })]);
+    expect(await unitOf("2")).toMatchObject({ state: "BOUGHT", supplierRef: rebuy, supplySource: null });
+  });
+
+  it("refuses to take a pair that is already in another order's parcel", async () => {
+    await applyObservations(db!, [observe("4", { supply: stockx(`03-P${run}`) }), observe("5")]);
+    const [d, e] = [await unitOf("4"), await unitOf("5")];
+    await setUnitState(db!, { unitId: d.id, state: "PACKED", source: "SCAN", actor: "test" });
+    await expect(relinkUnitSupply(db!, { unitId: e.id, stockxOrderNumber: `03-P${run}`, actor: "admin" })).rejects.toBeInstanceOf(RelinkConflict);
+    expect(await unitOf("5")).toMatchObject({ state: "ORDERED", supplierRef: null, supplySource: null });
+    expect(await unitOf("4")).toMatchObject({ state: "PACKED", supplierRef: `03-P${run}` });
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { codesFor, decideState, gtinCodeKey, lookupCodes, plainRef, targetState } from "../rules";
+import { codesFor, decideState, gtinCodeKey, lookupCodes, plainRef, relinkDecision, relinkMark, stockxOrderNumberOf, targetState } from "../rules";
 import { NO_SUPPLY, type StateSource, type UnitState } from "../types";
 
 describe("the state a channel reading proposes", () => {
@@ -83,5 +83,42 @@ describe("codes", () => {
     expect(lookupCodes("0195866123456")).toContain("195866123456");
     expect(lookupCodes("JJD005551234567").some((k) => tracking.includes(k))).toBe(true);
     expect(codesFor({ orderRef: "#1", supplierRef: null, tracking: null, outTracking: null, gtin: null })).toEqual([]);
+  });
+});
+
+describe("a StockX order number typed by a person", () => {
+  it("accepts the real shape, whatever the case and the spaces around", () => {
+    expect(stockxOrderNumberOf(" 03-h9w5kxz25d ")).toBe("03-H9W5KXZ25D");
+    expect(stockxOrderNumberOf("01-DXFQQNEK0V")).toBe("01-DXFQQNEK0V");
+  });
+  it("refuses our own placeholders, links, other suppliers' references and nothing at all", () => {
+    for (const bad of ["", null, undefined, "LOCAL-STOCK-214530478-1", "MANUAL-7", "https://stockx.com/buying/03-H9W5KXZ25D", "03 H9W5KXZ25D", "133741925", "03-", "03-H9W5;DROP", "3-H9W5KXZ25D"]) {
+      expect(stockxOrderNumberOf(bad)).toBeNull();
+    }
+  });
+});
+
+describe("a corrected purchase link against what the channel keeps saying", () => {
+  it("is no business of a unit nobody corrected", () => {
+    expect(relinkMark(null)).toBeNull();
+    expect(relinkMark("OPERATOR")).toBeNull();
+    expect(relinkDecision("MAIL", "03-A", "03-B")).toEqual({ keep: false });
+  });
+  it("notes what the channel says at its first reading, and stands", () => {
+    expect(relinkDecision("RELINK:?", "03-NEW", "03-old")).toEqual({ keep: true, source: "RELINK:03-OLD" });
+    expect(relinkDecision("RELINK:?", "03-NEW", null)).toEqual({ keep: true, source: "RELINK:" });
+    // The unit the purchase was taken from: it has none, the channel still names the old one.
+    expect(relinkDecision("RELINK:?", null, "03-NEW")).toEqual({ keep: true, source: "RELINK:03-NEW" });
+  });
+  it("stands while the channel repeats the overruled link or says nothing", () => {
+    expect(relinkDecision("RELINK:03-OLD", "03-NEW", "03-OLD")).toEqual({ keep: true });
+    expect(relinkDecision("RELINK:03-OLD", "03-NEW", null)).toEqual({ keep: true });
+    expect(relinkDecision("RELINK:", "03-NEW", "")).toEqual({ keep: true });
+  });
+  it("hands the unit back to the channel when it names the same purchase, or a new one", () => {
+    expect(relinkDecision("RELINK:03-OLD", "03-NEW", "03-new")).toEqual({ keep: false, source: null });
+    expect(relinkDecision("RELINK:?", "03-NEW", "03-NEW")).toEqual({ keep: false, source: null });
+    expect(relinkDecision("RELINK:03-OLD", "03-NEW", "03-REBUY")).toEqual({ keep: false, source: null });
+    expect(relinkDecision("RELINK:", null, "03-REBUY")).toEqual({ keep: false, source: null });
   });
 });

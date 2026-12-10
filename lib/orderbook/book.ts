@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "@prisma/client";
-import { codesFor, decideState, lookupCodes, targetState } from "./rules";
+import { codesFor, decideState, lookupCodes, plainRef, relinkDecision, relinkMark, RELINK_PREFIX, RELINK_UNREAD, targetState, trackingKeys } from "./rules";
 import { LEFT_STATES, OPEN_STATES, STATE_RANK, type Channel, type StateSource, type UnitObservation, type UnitState } from "./types";
 
 /**
@@ -121,8 +121,13 @@ export async function applyObservations(db: BookDb, observations: UnitObservatio
       for (const [field, value] of facts) if (!same(prior[field], value)) (data as Record<string, unknown>)[field] = value;
 
       const supplyKnown = o.supply.stage !== "NONE";
+      // A link a person corrected stands as long as the channel repeats what was overruled; once the channel
+      // names the same purchase, or a new one, its facts lead again.
+      const relink = relinkDecision(prior.supplySource, prior.supplierRef, o.supply.supplierRef);
+      const relinkKept = relink.keep;
+      if (relink.source !== undefined) data.supplySource = relink.source;
       // A purchase a person or the mailbox gave stands as long as the channel knows of none.
-      const keptSupply = !supplyKnown && (prior.supplySource === "OPERATOR" || prior.supplySource === "MAIL");
+      const keptSupply = relinkKept || (!supplyKnown && (prior.supplySource === "OPERATOR" || prior.supplySource === "MAIL"));
       // A purchase that fell through keeps its references (that is the history); one that simply vanished is forgotten.
       const supply: Array<[keyof BookUnit, unknown]> = keptSupply
         ? []
@@ -145,7 +150,9 @@ export async function applyObservations(db: BookDb, observations: UnitObservatio
           events.push({ unitId: prior.id, kind: "FACT", source: "CHANNEL", note: factNote(field, value), payload: { field, from: prior[field] ?? null, to: value ?? null } as Prisma.InputJsonValue, at: now });
         }
       }
-      if (target.supplyCancelled && !prior.supplyCancelledAt) {
+      if (relinkKept) {
+        // The channel speaks of a purchase that is not this unit's any more.
+      } else if (target.supplyCancelled && !prior.supplyCancelledAt) {
         data.supplyCancelledAt = now;
         events.push({ unitId: prior.id, kind: "FACT", source: "CHANNEL", note: "Achat annulé par le fournisseur.", at: now });
       } else if (!target.supplyCancelled && prior.supplyCancelledAt && (o.supply.stage === "BOUGHT" || o.supply.stage === "IN_TRANSIT" || o.supply.stage === "ARRIVED" || o.supply.stage === "OTHER_SUPPLIER")) {
@@ -157,7 +164,14 @@ export async function applyObservations(db: BookDb, observations: UnitObservatio
       }
 
       // The channel proposes "ordered, nothing bought" for a unit a person has bought elsewhere: that is no news.
-      const proposed = keptSupply && target.state === "ORDERED" && (prior.state === "BOUGHT" || prior.state === "IN_TRANSIT") ? (prior.state as UnitState) : target.state;
+      // Under a corrected link, where the channel's purchase stands says nothing about this unit: only its own
+      // words (label, shipment, cancellation) move it.
+      const proposed =
+        relinkKept && o.channelState === "OPEN" && OPEN_STATES.includes(prior.state as UnitState)
+          ? (prior.state as UnitState)
+          : keptSupply && target.state === "ORDERED" && (prior.state === "BOUGHT" || prior.state === "IN_TRANSIT")
+            ? (prior.state as UnitState)
+            : target.state;
       const decision = decideState({ state: prior.state as UnitState, stateSource: prior.stateSource as StateSource }, proposed);
       const note = decision.note ?? (decision.changed ? o.channelNote : null);
       if (decision.changed) {
@@ -279,7 +293,9 @@ export type SupplyInput = {
 export async function setUnitSupply(db: BookDb, input: SupplyInput, now: Date = new Date()): Promise<BookUnit> {
   const prior = await db.orderBookUnit.findUniqueOrThrow({ where: { id: input.unitId } });
   const source: StateSource = input.source === "OPERATOR" ? "OPERATOR" : "SYSTEM";
-  const data: Prisma.OrderBookUnitUpdateInput = { supplySource: input.source };
+  // What the supplier's account or mailbox adds to a link a person corrected does not undo the correction.
+  const keepsRelink = relinkMark(prior.supplySource) !== null && input.source !== "OPERATOR";
+  const data: Prisma.OrderBookUnitUpdateInput = { supplySource: keepsRelink ? prior.supplySource : input.source };
   const events: EventRow[] = [];
   for (const field of ["supplierName", "supplierRef", "tracking", "eta", "purchasedAt"] as const) {
     const value = input[field];
@@ -340,6 +356,81 @@ export async function cancelUnitSupply(db: BookDb, input: { unitId: string; acto
     const unit = await tx.orderBookUnit.update({ where: { id: prior.id }, data });
     if (events.length) await tx.orderBookEvent.createMany({ data: events });
     return unit;
+  }, TX);
+}
+
+export class RelinkConflict extends Error {}
+
+/** A purchase can be moved from a unit that still waits for it, not from one already in a parcel. */
+const RELEASABLE: readonly UnitState[] = ["ORDERED", "BOUGHT", "IN_TRANSIT", "ARRIVED"];
+const RELINKABLE: readonly UnitState[] = ["ORDERED", "BOUGHT", "IN_TRANSIT", "ARRIVED", "IN_STOCK"];
+
+/**
+ * A person corrects the automatic matching: "this StockX order is the pair bought for this unit". Written in the
+ * book only (the channel's own copy of the link is not touched).
+ *
+ * The purchase serves one unit: when another unit still waiting carries this number, the purchase moves here with
+ * what is known of it (parcel number, promised date, how far it is) and the other unit goes back to "ordered".
+ * Refused when that other unit is already picked, packed or gone: the pair is in its parcel. The unit keeps the
+ * corrected link while the channel repeats the old one (see applyObservations).
+ */
+export async function relinkUnitSupply(db: BookDb, input: { unitId: string; stockxOrderNumber: string; actor: string | null }, now: Date = new Date()): Promise<{ unit: BookUnit; changed: boolean; released: BookUnit[] }> {
+  const ref = plainRef(input.stockxOrderNumber);
+  if (!ref) throw new RelinkConflict("Numéro d'achat manquant.");
+  const prior = await db.orderBookUnit.findUniqueOrThrow({ where: { id: input.unitId } });
+  if (plainRef(prior.supplierRef) === ref && !prior.supplyCancelledAt) return { unit: prior, changed: false, released: [] };
+  const holders = await db.orderBookUnit.findMany({ where: { supplierRef: { equals: ref, mode: "insensitive" }, id: { not: prior.id }, state: { notIn: ["CANCELLED", "RETURNED", "CONFIRMED", "DELIVERED"] } } });
+  const stuck = holders.find((h) => !RELEASABLE.includes(h.state as UnitState));
+  if (stuck) throw new RelinkConflict(`Cet achat est déjà dans le colis de la commande ${stuck.orderRef}.`);
+
+  // What the channel says is noted at its next reading; a unit corrected before keeps what was noted then.
+  const mark = (u: BookUnit) => `${RELINK_PREFIX}${relinkMark(u.supplySource) ?? RELINK_UNREAD}`;
+  const from = holders[0] ?? null;
+  const state = prior.state as UnitState;
+  const wanted: UnitState = from && from.state !== "ORDERED" ? (from.state as UnitState) : "BOUGHT";
+  const moves = RELINKABLE.includes(state) && state !== wanted;
+  const tracking = from?.tracking ?? null;
+
+  return db.$transaction(async (tx) => {
+    const released: BookUnit[] = [];
+    for (const h of holders) {
+      const back = h.state !== "ORDERED";
+      const note = `Achat ${ref} relié à la commande ${prior.orderRef} par une personne.`;
+      released.push(
+        await tx.orderBookUnit.update({
+          where: { id: h.id },
+          data: { supplierName: null, supplierRef: null, tracking: null, eta: null, purchasedAt: null, supplyCancelledAt: null, supplySource: mark(h), ...(back ? { state: "ORDERED", stateAt: now, stateSource: "OPERATOR" } : {}) },
+        })
+      );
+      await tx.orderBookEvent.create({ data: { unitId: h.id, kind: back ? "STATE" : "NOTE", fromState: h.state, toState: "ORDERED", source: "OPERATOR", actor: input.actor, note, payload: { field: "supplierRef", from: h.supplierRef, to: null } as Prisma.InputJsonValue, at: now } });
+      await tx.orderBookCode.deleteMany({ where: { unitId: h.id, OR: [{ kind: "SUPPLIER", code: plainRef(h.supplierRef) }, { kind: "TRACKING", code: { in: trackingKeys(h.tracking) } }] } });
+    }
+    const unit = await tx.orderBookUnit.update({
+      where: { id: prior.id },
+      data: {
+        supplierName: "STOCKX",
+        supplierRef: ref,
+        tracking,
+        eta: from?.eta ?? null,
+        purchasedAt: from?.purchasedAt ?? null,
+        supplyCancelledAt: null,
+        supplySource: mark(prior),
+        ...(moves ? { state: wanted, stateAt: now, stateSource: "OPERATOR" } : {}),
+      },
+    });
+    await tx.orderBookEvent.createMany({
+      data: [
+        { unitId: prior.id, kind: "FACT", source: "OPERATOR", actor: input.actor, note: factNote("supplierRef", ref), payload: { field: "supplierRef", from: prior.supplierRef ?? null, to: ref } as Prisma.InputJsonValue, at: now },
+        { unitId: prior.id, kind: moves ? "STATE" : "NOTE", fromState: prior.state, toState: moves ? wanted : prior.state, source: "OPERATOR", actor: input.actor, note: `Achat relié à la main${from ? ` (il était sur la commande ${from.orderRef})` : ""}.`, at: now },
+      ],
+    });
+    // The former purchase and its parcel no longer name this unit; the new ones do.
+    const stale: Prisma.OrderBookCodeWhereInput[] = [];
+    if (prior.supplierRef) stale.push({ kind: "SUPPLIER", code: plainRef(prior.supplierRef) });
+    if (prior.tracking && prior.tracking !== tracking) stale.push({ kind: "TRACKING", code: { in: trackingKeys(prior.tracking) } });
+    if (stale.length) await tx.orderBookCode.deleteMany({ where: { unitId: prior.id, OR: stale } });
+    await tx.orderBookCode.createMany({ data: codesFor(unit).map((c) => ({ ...c, unitId: prior.id })), skipDuplicates: true });
+    return { unit, changed: true, released };
   }, TX);
 }
 
