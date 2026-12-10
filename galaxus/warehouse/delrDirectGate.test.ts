@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { directDelrWaitsForStockxLink } from "./delr";
+import { directDelrWaitsForStockxLink } from "./delrDirectGate";
 
 describe("direct-delivery DELR: when the StockX link is still needed", () => {
   const base = { isDirect: true, force: false, allowDelrByMatch: false };
