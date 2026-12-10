@@ -43,7 +43,7 @@ appliquée deux fois n'écrit rien la seconde fois.
 
 Rythme : le worker (`scripts/workers/opsBackgroundWorker.ts`, `startOrderBookLoop`) relit toutes les 2 min,
 Shopify au plus toutes les 5 min (budget API). L'écran relit lui-même si le carnet a plus de 90 s, et le bouton
-« Relire les canaux » force une lecture. Variables : `ORDERBOOK_SYNC=0`, `ORDERBOOK_SYNC_INTERVAL_MS`,
+« Relire les canaux » force une lecture. Variables : `ORDERBOOK_SYNC=1` (éteint par défaut), `ORDERBOOK_SYNC_INTERVAL_MS`,
 `ORDERBOOK_SHOPIFY_MIN_INTERVAL_MS`.
 
 Un canal illisible laisse ses paires exactement en l'état et est nommé dans les avertissements de l'écran.

@@ -7,13 +7,14 @@ import { syncStockxInboundPackagesFromStockxApi } from "@/app/lib/stockxInboundS
  * noticed (last parcel recorded on 24.10.2026). Running it here needs no cron, no HTTP and no key: the
  * worker already has the database and the StockX account tokens.
  *
- *   STOCKX_INBOUND_SYNC=0                 switch it off
+ *   STOCKX_INBOUND_SYNC=1                 switch it on (off by default: with a single StockX account the
+ *                                         parcels it records can be offered on the wrong channel's order)
  *   STOCKX_INBOUND_SYNC_INTERVAL_MS       default 30 min (never under 5 min)
  *   STOCKX_INBOUND_SYNC_INITIAL_DELAY_MS  default 2 min
  */
 export function startInboundParcelsLoop(): void {
-  if (process.env.STOCKX_INBOUND_SYNC === "0") {
-    console.info("[inbound-parcels] disabled (STOCKX_INBOUND_SYNC=0)");
+  if (process.env.STOCKX_INBOUND_SYNC !== "1") {
+    console.info("[inbound-parcels] off (set STOCKX_INBOUND_SYNC=1 to run)");
     return;
   }
   const intervalMs = Math.max(Number(process.env.STOCKX_INBOUND_SYNC_INTERVAL_MS ?? 30 * 60_000) || 0, 5 * 60_000);
