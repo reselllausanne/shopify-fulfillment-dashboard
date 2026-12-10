@@ -37,11 +37,14 @@ const UNITS_SQL = `
   LEFT JOIN "Partner" p ON p."id" = u."ownerPartnerId"
   LEFT JOIN "WarehouseSite" s ON s."id" = u."currentSiteId"
   WHERE u."presence" = 'PRESENT'
+    AND (u."ownerKind" <> 'PARTNER' OR p."active" = true)
   ORDER BY u."id"`;
 
 /**
  * Every pair on site, with what decides whether it may be offered: the owner (partner active, ACTIVE agreement,
  * validated price: lib/warehouse/pairChoice), the control, the sale block, the reception date for the tie-break.
+ * A depositor pair whose partner is inactive (or whose partner row is missing) is left out: it is never offered, and its
+ * barcode falls back to zero at the next pass.
  */
 export async function loadWarehouseUnits(q: Query): Promise<MirrorUnit[]> {
   const rows = await q<any>(UNITS_SQL);

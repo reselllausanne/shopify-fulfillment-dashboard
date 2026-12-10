@@ -72,8 +72,7 @@ export function PartnerLoginForm() {
       <div>
         <div className="text-xs font-semibold uppercase tracking-wide text-slate-400">Quick sign-in</div>
         <p className="mt-1 text-xs text-slate-500">
-          Two fields only: partner key and access code. The shop name (e.g. Sneakers) is stored for you automatically, not
-          typed here, unless your administrator chose that word as your access code.
+          Two fields: partner key and access code (given by your administrator).
         </p>
         <form className="mt-3 space-y-3" onSubmit={handleQuickAccess}>
           <input
@@ -90,6 +89,7 @@ export function PartnerLoginForm() {
             value={accessCode}
             onChange={(e) => setAccessCode(e.target.value)}
             autoComplete="off"
+            required
           />
           <button
             type="submit"

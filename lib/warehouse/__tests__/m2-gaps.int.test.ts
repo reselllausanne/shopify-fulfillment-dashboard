@@ -10,6 +10,7 @@ import * as items from "../items";
 import * as locations from "../locations";
 import { getOverview } from "../overview";
 import * as partnerView from "../partnerView";
+import * as pricing from "../pricing";
 import * as printing from "../printing";
 import * as putaway from "../putaway";
 import * as transfers from "../transfers";
@@ -174,6 +175,8 @@ d("M2 — identification (A10, A12, A15)", () => {
     const r = await receiveOne(w, batch.id, provisional.id);
     await putaway.confirmPutaway(w.db, { opKey: op("put"), unitId: r.unit.id, locationId: w.levels[0].id, acceptMismatch: true }, w.ctx);
     await units.setUnitQcState(w.db, { opKey: op("qc"), unitId: r.unit.id, qcState: "PASSED" }, admin);
+    // A depositor pair needs a price entered before its sale can be authorized: not what this test is about.
+    await pricing.setUnitPrice(w.db, { opKey: op("px"), unitId: r.unit.id, publicPrice: "150" }, admin);
     const refused = await expectCode(units.setUnitSaleState(w.db, { opKey: op("sale"), unitId: r.unit.id, saleState: "SALE_AUTHORIZED" }, admin), "UNIT_STATE_CONFLICT");
     expect(refused.details.blockers).toEqual(["variante provisoire à confirmer"]);
 

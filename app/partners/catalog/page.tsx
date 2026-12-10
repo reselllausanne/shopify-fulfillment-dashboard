@@ -276,7 +276,7 @@ export default function PartnerCatalogPage() {
         }
         const data = await res.json();
         if (data.ok && data.partner?.key) {
-          setIsNer(String(data.partner.key).toLowerCase() === "ner");
+          setIsNer(String(data.partner.key) === "NER");
         }
       } catch {
         // ignore

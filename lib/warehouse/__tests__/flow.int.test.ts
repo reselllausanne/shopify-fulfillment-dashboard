@@ -3,6 +3,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import * as batches from "../batches";
 import { withTx } from "../db";
 import * as locations from "../locations";
+import * as pricing from "../pricing";
 import { getOperationResult } from "../operations";
 import { getOverview, getStockReconciliation } from "../overview";
 import * as putaway from "../putaway";
@@ -324,6 +325,10 @@ d("unit state — versions, audit and guarded corrections", () => {
     await units.setUnitQcState(w.db, { opKey: op("qc"), unitId: r.unit.id, qcState: "PENDING" }, w.ctx);
     await expectCode(units.setUnitSaleState(w.db, { opKey: op("sale"), unitId: r.unit.id, saleState: "SALE_AUTHORIZED" }, admin), "UNIT_STATE_CONFLICT");
     await units.setUnitQcState(w.db, { opKey: op("qc"), unitId: r.unit.id, qcState: "PASSED" }, w.ctx);
+    // A depositor pair also needs a price entered (> 0); nothing is judged about its amount.
+    const noPrice = await expectCode(units.setUnitSaleState(w.db, { opKey: op("sale"), unitId: r.unit.id, saleState: "SALE_AUTHORIZED" }, admin), "UNIT_STATE_CONFLICT");
+    expect(noPrice.details.blockers).toEqual(["pas de prix saisi"]);
+    await pricing.setUnitPrice(w.db, { opKey: op("px"), unitId: r.unit.id, publicPrice: "150" }, admin);
     const ok = await units.setUnitSaleState(w.db, { opKey: op("sale"), unitId: r.unit.id, saleState: "SALE_AUTHORIZED" }, admin);
     expect(ok.unit.saleState).toBe("SALE_AUTHORIZED");
     const q = await units.setUnitQcState(w.db, { opKey: op("qc"), unitId: r.unit.id, qcState: "QUARANTINE", reason: "Semelle décollée" }, w.ctx);

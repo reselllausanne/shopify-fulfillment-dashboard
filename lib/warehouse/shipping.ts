@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { classifyScan } from "./codes";
 import { isSalesLinkEnabled } from "./config";
 import type { WarehouseConn, WarehouseDb } from "./db";
+import { DEPOSIT_NO_AGREEMENT } from "./depositSale";
 import { conflict, invalid, notFound } from "./errors";
 import { assertWritesEnabled } from "./operations";
 import { recordOpenLines } from "./saleLines";
@@ -199,15 +200,30 @@ export function whyBlocked(r: { step: ShippingStep; ageDays: number; late: boole
 
 /**
  * A pair that may serve an order on its own: nothing blocks it and the shared rule says it is sellable (pairChoice).
- * A depositor pair needs no per-pair sale right; it needs an active partner, an ACTIVE agreement and a price.
+ * A depositor pair needs no per-pair sale right; it needs an active partner, an ACTIVE agreement and a price (these
+ * facts come with the candidate: listSaleCandidates reads them, in the same query as the pair).
  */
-const isFreeToSell = (c: SaleCandidate) => c.blockers.length === 0 && c.sellable;
-
-/** Why a pair nothing physical blocks still cannot be sold, in words. */
 const notSellableWords = (c: SaleCandidate): string =>
   c.ownerKind === "PARTNER"
-    ? [!c.partnerActive && "déposant désactivé", !c.agreementActive && "pas d'accord de dépôt actif", !(c.validatedPrice != null && c.validatedPrice > 0) && "pas de prix saisi par le déposant"].filter(Boolean).join(", ") || "paire non vendable"
+    ? [!c.partnerActive && "déposant désactivé", !c.agreementActive && DEPOSIT_NO_AGREEMENT, !(c.validatedPrice != null && c.validatedPrice > 0) && "pas de prix saisi par le déposant"].filter(Boolean).join(", ") || "paire non vendable"
     : "propriétaire à confirmer";
+
+/** Why a pair does not serve an order on its own, or null when it is free to sell. */
+export function notFreeToSellReason(c: SaleCandidate): string | null {
+  if (c.blockers.length) return c.blockers.join(", ");
+  return c.sellable ? null : notSellableWords(c);
+}
+
+export const isFreeToSell = (c: SaleCandidate): boolean => notFreeToSellReason(c) === null;
+
+/**
+ * Kept for the callers that still ask for it (the wall screen): a candidate now carries the depositor facts itself
+ * (partnerActive, agreementActive, validatedPrice, sellable), so nothing is read here any more.
+ */
+export type ShippingCandidate = SaleCandidate;
+export async function withDepositSaleFacts(_conn: WarehouseConn, candidates: SaleCandidate[]): Promise<ShippingCandidate[]> {
+  return candidates;
+}
 
 const pairFromCandidate = (c: SaleCandidate): ShippingPair => ({
   unitId: c.unitId,
@@ -425,7 +441,7 @@ export async function scanForShipping(conn: WarehouseConn, rawCode: string): Pro
       name: scan.unit.itemName ?? "Paire",
       sizeLabel: scan.unit.itemSizeLabel,
       locationCode: scan.unit.currentLocationCode,
-      blockers: held.length ? [] : !mine ? ["paire sortie du stock ou déjà réservée"] : mine.blockers.length ? mine.blockers : isFreeToSell(mine) ? [] : [notSellableWords(mine)],
+      blockers: held.length ? [] : !mine ? ["paire sortie du stock ou déjà réservée"] : [notFreeToSellReason(mine)].filter((x): x is string => x !== null),
     };
     if (held.length) return { kind: "PAIR", message: "Cette paire est réservée pour cette commande.", pair, rows: held };
     const keys = new Set(gtins.map((g) => gtinKey(g.value)));
@@ -490,8 +506,7 @@ export async function reserveForShipping(
   const pair = candidates.find((c) => c.unitId === input.unitId);
   // A pair already reserved or gone is left to the reservation itself, which answers a repeated gesture.
   if (pair && !isFreeToSell(pair)) {
-    const why = pair.blockers.length ? pair.blockers.join(", ") : notSellableWords(pair);
-    throw conflict("UNIT_STATE_CONFLICT", `Paire non réservable : ${why}.`);
+    throw conflict("UNIT_STATE_CONFLICT", `Paire non réservable : ${notFreeToSellReason(pair)}.`);
   }
   if (!pair) {
     const same = await db.$queryRaw<{ ok: number }[]>(Prisma.sql`

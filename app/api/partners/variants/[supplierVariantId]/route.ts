@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import { getPartnerSession } from "@/app/lib/partnerAuth";
+import { isNerPartnerKey } from "@/app/lib/alternativeProducts";
 import { assertMappingIntegrity, normalizeProviderKey } from "@/galaxus/supplier/providerKey";
 import { requestFeedPush } from "@/galaxus/ops/feedPipeline";
 import { partnerOwnsSupplierVariant } from "@/app/lib/partnerCatalogScope";
@@ -57,7 +58,7 @@ export async function GET(
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  const isNer = session.partnerKey?.toLowerCase() === "ner";
+  const isNer = isNerPartnerKey(session.partnerKey);
   const { supplierVariantId } = await params;
   const decodedId = decodeURIComponent(supplierVariantId ?? "").trim();
   if (!decodedId || (!isNer && !partnerOwnsSupplierVariant(decodedId, session.partnerKey))) {
@@ -93,7 +94,7 @@ export async function PATCH(
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  const isNer = session.partnerKey?.toLowerCase() === "ner";
+  const isNer = isNerPartnerKey(session.partnerKey);
 
   const { supplierVariantId } = await params;
   const decodedSupplierVariantId = decodeURIComponent(supplierVariantId ?? "");
@@ -145,7 +146,7 @@ export async function DELETE(
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  const isNer = session.partnerKey?.toLowerCase() === "ner";
+  const isNer = isNerPartnerKey(session.partnerKey);
 
   const { supplierVariantId } = await params;
   const decodedSupplierVariantId = decodeURIComponent(supplierVariantId ?? "");
