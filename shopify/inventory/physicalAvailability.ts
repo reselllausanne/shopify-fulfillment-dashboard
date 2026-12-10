@@ -70,6 +70,11 @@ export type PhysicalStockRow = {
   warehouseQty?: number;
   route48h?: boolean;
   warehousePriceChf?: number | null;
+  /**
+   * Overlay only: the Shopify location row this one replaced (null when there was none). The feed falls back to it
+   * when the offer elected for the barcode is the better deal than our own pair.
+   */
+  withoutWarehouse?: PhysicalStockRow | null;
 };
 
 export type PhysicalLocationStockRow = {

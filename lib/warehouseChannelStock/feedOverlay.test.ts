@@ -8,7 +8,7 @@ vi.mock("@/app/lib/prisma", () => ({ prisma: { $queryRawUnsafe: queryRawUnsafe }
 import { GALAXUS_DELIVERY_ROUTE_48H, galaxusDeliveryRouteIdForBussignyQty, galaxusStockWarehouseFields } from "@/galaxus/warehouse/delivery48h";
 import type { PhysicalStockMap } from "@/shopify/inventory/physicalAvailability";
 import { loadGalaxusPhysicalStockByGtin, overlayWarehouseStock, readWarehouseEntries, type WarehouseStockEntry } from "./feedOverlay";
-import { offerStockWithWarehouse, warehouseOfferTerms } from "./feedRules";
+import { offerStockWithWarehouse, physicalAfterElection, warehouseOfferTerms, warehouseWins } from "./feedRules";
 
 const shop = (rows: Record<string, { qty: number; bussignyQty?: number }>): PhysicalStockMap =>
   new Map(Object.entries(rows).map(([g, r]) => [g, { qty: r.qty, bussignyQty: r.bussignyQty ?? 0, preferredLocationId: "loc", preferredLocationName: "Warehouse Bussigny" }]));
@@ -75,6 +75,83 @@ describe("what the stock and price files do with such a row", () => {
     expect(offerStockWithWarehouse(0, untouched)).toBe(0);
     expect(warehouseOfferTerms(undefined)).toEqual({ qty: 0, priceChf: null });
     expect(offerStockWithWarehouse(0, undefined)).toBe(0);
+  });
+});
+
+describe("our pair or the elected offer (cheapest in-stock offer wins, ours on ties)", () => {
+  const ours = { warehouseQty: 1, warehousePriceChf: 200 };
+
+  it("ours cheaper, or equal to the centime: ours", () => {
+    expect(warehouseWins({ ...ours, electedPriceChf: 250, electedInStock: true })).toBe(true);
+    expect(warehouseWins({ ...ours, electedPriceChf: 200, electedInStock: true })).toBe(true);
+    expect(warehouseWins({ ...ours, electedPriceChf: 200.004, electedInStock: true })).toBe(true);
+  });
+
+  it("ours dearer and the elected offer in stock: the elected offer keeps the row", () => {
+    expect(warehouseWins({ ...ours, electedPriceChf: 199.99, electedInStock: true })).toBe(false);
+  });
+
+  it("ours dearer but the elected offer sold out, or without a usable price: ours", () => {
+    expect(warehouseWins({ ...ours, electedPriceChf: 150, electedInStock: false })).toBe(true);
+    expect(warehouseWins({ ...ours, electedPriceChf: null, electedInStock: true })).toBe(true);
+    expect(warehouseWins({ ...ours, electedPriceChf: 0, electedInStock: true })).toBe(true);
+  });
+
+  it("no validated price: it goes out at the catalogue price, the same number: ours", () => {
+    expect(warehouseWins({ warehouseQty: 1, warehousePriceChf: null, electedPriceChf: 150, electedInStock: true })).toBe(true);
+  });
+
+  it("no pair of ours: nothing to publish", () => {
+    expect(warehouseWins({ warehouseQty: 0, warehousePriceChf: 100, electedPriceChf: 150, electedInStock: false })).toBe(false);
+  });
+
+  describe("the row both files work from", () => {
+    const base = { qty: 3, bussignyQty: 3, preferredLocationId: "loc", preferredLocationName: "Warehouse Bussigny" };
+    const overlay = overlayWarehouseStock(new Map([["196149312345", base]]), ["196149312345"], entries({ "196149312345": { qty: 2, priceChf: 200 } }), {
+      combine: "replace",
+      route48h: true,
+    }).get("196149312345")!;
+    const elected = (priceChf: number | null, inStock: boolean) => ({ priceChf: () => priceChf, inStock: () => inStock });
+
+    it("ours wins: the overlay row, with its warehouse price, quantity and route", () => {
+      const row = physicalAfterElection(overlay, elected(250, true));
+      expect(row).toBe(overlay);
+      expect(warehouseOfferTerms(row)).toEqual({ qty: 2, priceChf: 200 });
+      expect(row?.route48h).toBe(true);
+    });
+
+    it("the elected offer wins: the Shopify row from before the overlay, no warehouse price, quantity or route", () => {
+      const row = physicalAfterElection(overlay, elected(150, true));
+      expect(row).toBe(base);
+      expect(warehouseOfferTerms(row)).toEqual({ qty: 0, priceChf: null });
+      expect(row?.route48h).toBeUndefined();
+      expect(offerStockWithWarehouse(0, row)).toBe(0);
+    });
+
+    it("the elected offer is cheaper but sold out: ours; its stock is only asked when its price is lower", () => {
+      expect(physicalAfterElection(overlay, elected(150, false))).toBe(overlay);
+      const inStock = vi.fn(() => true);
+      physicalAfterElection(overlay, { priceChf: () => 250, inStock });
+      expect(inStock).not.toHaveBeenCalled();
+      const seen = vi.fn(() => true);
+      physicalAfterElection(overlay, { priceChf: () => 150, inStock: seen });
+      expect(seen).toHaveBeenCalledWith(base);
+    });
+
+    it("no Shopify row before the overlay: the elected offer wins with no physical row at all", () => {
+      const fresh = overlayWarehouseStock(new Map(), ["196149312345"], entries({ "196149312345": { qty: 1, priceChf: 200 } }), { combine: "replace", route48h: true }).get("196149312345")!;
+      expect(physicalAfterElection(fresh, elected(150, true))).toBeUndefined();
+    });
+
+    it("no validated price, or no pair of ours, or a row the mirror did not touch: nothing is asked, row unchanged", () => {
+      const noPrice = overlayWarehouseStock(new Map(), ["196149312345"], entries({ "196149312345": { qty: 1, priceChf: null } }), { combine: "replace", route48h: true }).get("196149312345")!;
+      const never = { priceChf: vi.fn(() => 1), inStock: vi.fn(() => true) };
+      expect(physicalAfterElection(noPrice, never)).toBe(noPrice);
+      expect(physicalAfterElection(base, never)).toBe(base);
+      expect(physicalAfterElection(undefined, never)).toBeUndefined();
+      expect(never.priceChf).not.toHaveBeenCalled();
+      expect(never.inStock).not.toHaveBeenCalled();
+    });
   });
 });
 

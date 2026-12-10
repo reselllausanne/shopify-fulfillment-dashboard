@@ -13,6 +13,11 @@ import { gtinKey } from "./plan";
  * for the 2-day route. A barcode whose last pair left stays in the table at zero, so the warehouse's "none left"
  * wins over an older Shopify count.
  *
+ * The overlay only says what the warehouse has. Whether our pair is published is decided per barcode in the two
+ * routes (feedRules.physicalAfterElection, decided 2026-12-10): the cheapest in-stock offer wins, ours on ties.
+ * The elected offer (partner NER, StockX dropship) keeps its own price, stock and route when it is in stock and
+ * strictly cheaper than our pair; for that the row keeps the Shopify copy it replaced (`withoutWarehouse`).
+ *
  * Fail-safe: table absent, unreadable, or not refreshed by the worker for WAREHOUSE_GALAXUS_MIRROR_MAX_AGE_MIN
  * → the Shopify copy alone, and a warning.
  */
@@ -48,6 +53,7 @@ export function overlayWarehouseStock(
       warehouseQty: ours,
       route48h: opts.route48h && ours > 0,
       warehousePriceChf: ours > 0 ? entry.priceChf : null,
+      withoutWarehouse: row ?? null,
     };
     out.set(gtin, next);
   }
