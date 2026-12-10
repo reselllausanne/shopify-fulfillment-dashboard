@@ -155,8 +155,10 @@ export function planWarehouseChannelStock(input: {
   /** Barcode keys the channel catalogue knows; null/undefined = not asked. */
   catalogKeys?: Set<string> | null;
   /**
-   * Catalogue price (CHF) per barcode key, for our own pairs that have no validated price. Known only when the feed
-   * is built (it comes from the elected offer): absent, such a pair ranks first and goes out at « the catalogue price ».
+   * Catalogue price (CHF) per barcode key, for our own pairs that have no validated price: the final price the feed
+   * publishes for the elected offer (catalogPrice.ts loadCatalogPrices, one read per batch). A barcode absent from
+   * the map has no known price: an own pair without a validated price then ranks AFTER every priced pair (we do not
+   * sell blind) and, if it is the only one, goes out at « the catalogue price » (priceChf null).
    */
   catalogPrices?: Map<string, number> | null;
 }): MirrorPlan {
@@ -243,7 +245,11 @@ export function planWarehouseChannelStock(input: {
     // The pairs held back go to the orders already placed, cheapest first (the shipping side hands them out in the
     // same order): the next pair to sell is the one after them.
     // Nothing left to sell (every pair held): the price stays that of the cheapest pair, so a new order changes nothing.
-    const catalogPriceChf = input.catalogPrices?.get(row.gtinKey);
+    let catalogPriceChf: number | undefined;
+    for (const k of [row.gtinKey, ...row.allKeys]) {
+      catalogPriceChf = input.catalogPrices?.get(k);
+      if (catalogPriceChf != null) break;
+    }
     const ranked = rankSellablePairs(row.gtin, row.units, { catalogPriceChf });
     const next = ranked.length ? ranked[held < ranked.length ? held : 0] : null;
     const price = next ? pairPrice(next, catalogPriceChf) : null;

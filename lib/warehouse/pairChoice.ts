@@ -17,10 +17,11 @@
  *      then the earliest received (then the pair id, so the answer never depends on the order of the input).
  *   3. A pair already reserved for an order is never ranked again: the reservation freezes its price
  *      (frozenSaleTerms) and the pair stays with its order.
- *   4. The price of an own pair: the one a person validated, else the catalogue price the channel feed uses. The
- *      catalogue price is only known when the feed is built (it comes from the elected offer): the caller hands it in
- *      as `catalogPriceChf` when it has it. When it does not, an own pair without a validated price ranks first (our
- *      own stock before a depositor's, as before) and is published at « the catalogue price » (priceChf null).
+ *   4. The price of an own pair: the one a person validated, else the catalogue price the channel feed uses (the
+ *      final price of the elected offer, see galaxus/exports/offerRowPrice.ts). Callers read it once per barcode batch
+ *      and hand it in as `catalogPriceChf`. An own pair with NO known price (no validated price, no catalogue price)
+ *      ranks AFTER every pair that has one: we never sell blind, a depositor's priced pair goes first. It is still
+ *      sellable when it is the only pair (priceChf null, « the catalogue price » applies).
  */
 
 /** 0196… and 196… designate the same article: compare on the digits without leading zeros. */
@@ -49,6 +50,11 @@ export type PairFacts = {
   /** The validated price in CHF (> 0), or null when nobody entered one. */
   validatedPrice: number | null;
   receivedAt: string | number | Date | null;
+  /**
+   * The catalogue price (CHF) of this pair's barcode, as the feed publishes it. Only an own pair without a validated
+   * price falls back on it. Absent / null = unknown. Callers that rank one barcode may pass it as a parameter instead.
+   */
+  catalogPriceChf?: number | null;
 };
 
 export type PairBlocker =
@@ -106,9 +112,10 @@ export const isSellablePair = (f: PairFacts, opts: { strictOwnSaleRight?: boolea
 /** What a pair sells for: the validated price, else the catalogue price when it is known, else « the catalogue » (unknown). */
 export type PairPrice = { priceChf: number | null; source: "VALIDATED" | "CATALOG" };
 
-export function pairPrice(f: Pick<PairFacts, "validatedPrice">, catalogPriceChf?: number | null): PairPrice {
+export function pairPrice(f: Pick<PairFacts, "validatedPrice" | "catalogPriceChf">, catalogPriceChf?: number | null): PairPrice {
   if (usable(f.validatedPrice)) return { priceChf: f.validatedPrice, source: "VALIDATED" };
-  return { priceChf: usable(catalogPriceChf) ? catalogPriceChf : null, source: "CATALOG" };
+  const catalog = catalogPriceChf ?? f.catalogPriceChf;
+  return { priceChf: usable(catalog) ? catalog : null, source: "CATALOG" };
 }
 
 const centimes = (chf: number) => Math.round(chf * 100);
@@ -119,20 +126,22 @@ const timeOf = (d: PairFacts["receivedAt"]): number => {
 };
 
 /**
- * The number a pair is ranked on. An own pair with no validated price and no known catalogue price ranks before any
- * priced pair: its price is « the catalogue », which cannot be compared yet (see rule 4).
+ * The number a pair is ranked on, in centimes. A pair with no known price at all (an own pair with no validated price
+ * and no catalogue price) ranks after every priced pair: we do not sell blind (see rule 4).
  */
-function rankPrice(f: Pick<PairFacts, "validatedPrice">, catalogPriceChf?: number | null): number {
-  const { priceChf } = pairPrice(f, catalogPriceChf);
-  return priceChf == null ? Number.NEGATIVE_INFINITY : centimes(priceChf);
+function rankPrice(f: Pick<PairFacts, "validatedPrice" | "catalogPriceChf" | "ownerKind">, catalogPriceChf?: number | null): number {
+  // The catalogue price is the fallback of OUR pairs only: a depositor's price is the one he entered.
+  const own = f.ownerKind === "OWN";
+  const { priceChf } = pairPrice({ validatedPrice: f.validatedPrice, catalogPriceChf: own ? f.catalogPriceChf : null }, own ? catalogPriceChf : null);
+  return priceChf == null ? Number.POSITIVE_INFINITY : centimes(priceChf);
 }
 
-type Rankable = Pick<PairFacts, "unitId" | "ownerKind" | "validatedPrice" | "receivedAt">;
+type Rankable = Pick<PairFacts, "unitId" | "ownerKind" | "validatedPrice" | "receivedAt" | "catalogPriceChf">;
 
-/** Cheapest first; tie: our own pair, then the earliest received, then the id. */
+/** Cheapest first; tie: our own pair, then the earliest received, then the id. A pair with no known price goes last. */
 export function comparePairs(a: Rankable, b: Rankable, catalogPriceChf?: number | null): number {
-  const pa = rankPrice(a, a.ownerKind === "OWN" ? catalogPriceChf : null);
-  const pb = rankPrice(b, b.ownerKind === "OWN" ? catalogPriceChf : null);
+  const pa = rankPrice(a, catalogPriceChf);
+  const pb = rankPrice(b, catalogPriceChf);
   if (pa !== pb) return pa < pb ? -1 : 1;
   const own = Number(b.ownerKind === "OWN") - Number(a.ownerKind === "OWN");
   if (own !== 0) return own;
@@ -177,7 +186,7 @@ export function bestSellablePair<T extends PairFacts>(
  * What the caller put in `terms` is kept, except for the keys frozen here.
  */
 export function frozenSaleTerms(input: {
-  pair: Pick<PairFacts, "ownerKind" | "saleState" | "validatedPrice"> & { ownerPartnerId?: string | null };
+  pair: Pick<PairFacts, "ownerKind" | "saleState" | "validatedPrice" | "catalogPriceChf"> & { ownerPartnerId?: string | null };
   priceRow: unknown;
   catalogPriceChf?: number | null;
   linePriceChf?: number | null;

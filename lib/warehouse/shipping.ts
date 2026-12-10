@@ -231,9 +231,6 @@ const pairFromAllocation = (a: SaleAllocationView): ShippingPair => ({
   walkSequence: a.locationWalkSequence ?? null,
 });
 
-/** Both ours, or both a depositor's, at the same price: they sell the same way, whichever is taken (the rest is the age of the box). */
-const sameRank = (a: SaleCandidate, b: SaleCandidate): boolean => (a.ownerKind === "OWN") === (b.ownerKind === "OWN") && a.priceChf === b.priceChf;
-
 /** Express first, then the oldest order: the order in which pairs are given and rows are shown. */
 const byUrgency = (a: ShippingLineInput, b: ShippingLineInput) =>
   Number(b.express) - Number(a.express) || a.orderDate.localeCompare(b.orderDate) || a.lineRef.localeCompare(b.lineRef);
@@ -488,7 +485,8 @@ export async function reserveForShipping(
   const line = snapshot.lines.find((l) => l.channel === input.channel && l.lineRef === input.lineRef);
   if (!line) throw notFound("Ligne de commande à expédier");
   if (!line.gtin) throw conflict("CONFLICT", "Cette ligne n'a pas de code-barres : impossible de vérifier la paire.");
-  const candidates = await listSaleCandidates(db, [line.gtin], { allowStorageOnly: true });
+  // strictCatalog: the pair is chosen on the catalogue price of our own pairs: never on a guess when it cannot be read.
+  const candidates = await listSaleCandidates(db, [line.gtin], { allowStorageOnly: true, strictCatalog: true });
   const pair = candidates.find((c) => c.unitId === input.unitId);
   // A pair already reserved or gone is left to the reservation itself, which answers a repeated gesture.
   if (pair && !isFreeToSell(pair)) {
@@ -506,10 +504,10 @@ export async function reserveForShipping(
   if (taken.length >= line.units.length && !taken.some((t) => t.unitId === input.unitId)) {
     throw conflict("ALREADY_ALLOCATED", "Cette commande a déjà sa paire : la libérer avant d'en choisir une autre.");
   }
-  // The pair that sells is the cheapest sellable one, the one the channel was shown the price of. Another pair of the
-  // same price (same place, same model) is as good; a dearer one would ship at the wrong price.
+  // The pair that sells is exactly the one the choice names (cheapest sellable, then ours, then the earliest received),
+  // never another, not even at the same price: a depositor is paid for the pair that was reserved.
   const best = bestSaleCandidate(line.gtin, candidates);
-  if (pair && best && best.unitId !== pair.unitId && !sameRank(best, pair)) {
+  if (pair && best && best.unitId !== pair.unitId) {
     throw conflict(
       "UNIT_STATE_CONFLICT",
       `Ce n'est pas la paire à vendre : prendre la moins chère (${best.shortRef}${best.locationCode ? `, ${best.locationCode}` : ""}).`,
@@ -533,7 +531,16 @@ export async function reserveForShipping(
   ]);
   return reserveUnitForLine(
     db,
-    { opKey: input.opKey, unitId: input.unitId, channel: line.channel, orderRef: line.orderRef, lineRef: line.lineRef, allowStorageOnly: true, terms: { orderDate: line.orderDate } },
+    {
+      opKey: input.opKey,
+      unitId: input.unitId,
+      channel: line.channel,
+      orderRef: line.orderRef,
+      lineRef: line.lineRef,
+      allowStorageOnly: true,
+      terms: { orderDate: line.orderDate },
+      catalogPriceChf: pair?.catalogPriceChf ?? null,
+    },
     ctx
   );
 }

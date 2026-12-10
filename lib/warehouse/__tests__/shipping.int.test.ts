@@ -64,18 +64,20 @@ describe.skipIf(!HAS_DB)("shipping — scan a pair, reserve it for its order", (
     expect(board.rows[0]).toMatchObject({ step: "PICK", pair: { allocationId: null } });
     expect(board.rows[0].pair?.locationCode).toBeTruthy();
 
-    const scanned = await scanForShipping(w.db, second.labelCode);
-    expect(scanned).toMatchObject({ kind: "PAIR", message: "Une commande attend cette paire.", pair: { unitId: second.id, blockers: [] } });
+    const scanned = await scanForShipping(w.db, first.labelCode);
+    expect(scanned).toMatchObject({ kind: "PAIR", message: "Une commande attend cette paire.", pair: { unitId: first.id, blockers: [] } });
 
-    const gesture = { opKey: op("sh"), unitId: second.id, channel: "TESTCHANNEL", lineRef: `line-${ref}` };
+    // Same model, same (unknown) price, both ours: only the pair the choice names (the earliest received) is taken, never the other.
+    const gesture = { opKey: op("sh"), unitId: first.id, channel: "TESTCHANNEL", lineRef: `line-${ref}` };
+    await expectCode(reserveForShipping(w.db, { ...gesture, opKey: op("sh"), unitId: second.id }, w.ctx), "UNIT_STATE_CONFLICT");
     const done = await reserveForShipping(w.db, gesture, w.ctx);
     expect((await reserveForShipping(w.db, gesture, w.ctx)).allocationId).toBe(done.allocationId);
-    await expectCode(reserveForShipping(w.db, { ...gesture, opKey: op("sh"), unitId: first.id }, w.ctx), "ALREADY_ALLOCATED");
+    await expectCode(reserveForShipping(w.db, { ...gesture, opKey: op("sh"), unitId: second.id }, w.ctx), "ALREADY_ALLOCATED");
 
     const after = await getShippingBoard(w.db);
     if (!after.available) throw new Error(after.reason);
-    expect(after.rows[0].pair).toMatchObject({ unitId: second.id, allocationId: done.allocationId });
-    expect(await scanForShipping(w.db, second.labelCode)).toMatchObject({ message: "Cette paire est réservée pour cette commande." });
+    expect(after.rows[0].pair).toMatchObject({ unitId: first.id, allocationId: done.allocationId });
+    expect(await scanForShipping(w.db, first.labelCode)).toMatchObject({ message: "Cette paire est réservée pour cette commande." });
 
     // Undone: the pair is free again and the order is offered a shelf pair.
     await sales.releaseReservation(w.db, { opKey: op("rl"), allocationId: done.allocationId, reason: "Erreur de paire" }, w.ctx);

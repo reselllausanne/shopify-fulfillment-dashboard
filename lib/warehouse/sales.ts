@@ -4,7 +4,7 @@ import { gtinLookupVariants } from "./codes";
 import type { WarehouseConn, WarehouseDb, WarehouseTx } from "./db";
 import { conflict, invalid, isUniqueViolation, notFound } from "./errors";
 import { runOperation, type OperationResult } from "./operations";
-import { bestSellablePair, comparePairs, depositorGaps, frozenSaleTerms, pairPrice, pairSaleBlocker, type PairBlocker } from "./pairChoice";
+import { bestSellablePair, comparePairs, depositorGaps, frozenSaleTerms, gtinKey, pairPrice, pairSaleBlocker, type PairBlocker } from "./pairChoice";
 import type { ActorContext, BoxCondition, LocationKind, UnitCondition } from "./types";
 import { applyUnitChangeTx, ensurePutawayTaskTx, lockUnitTx, moveOccupancyTx, releaseActiveTaskTx, type UnitRow } from "./units";
 
@@ -152,7 +152,7 @@ async function reserveTx(
   tx: WarehouseTx,
   unit: UnitRow,
   line: SaleLine,
-  input: { allowStorageOnly?: boolean; terms?: Record<string, unknown> | null; linePriceChf?: number | null },
+  input: { allowStorageOnly?: boolean; terms?: Record<string, unknown> | null; linePriceChf?: number | null; catalogPriceChf?: number | null },
   ctx: ActorContext,
   opKey: string
 ): Promise<{ allocationId: string; unit: UnitRow; warnings: string[] }> {
@@ -170,6 +170,7 @@ async function reserveTx(
   const terms = frozenSaleTerms({
     pair: { ownerKind: unit.ownerKind, saleState: unit.saleState, validatedPrice, ownerPartnerId: unit.ownerPartnerId },
     priceRow: price[0] ?? null,
+    catalogPriceChf: input.catalogPriceChf,
     linePriceChf: input.linePriceChf,
     terms: input.terms,
   });
@@ -232,6 +233,8 @@ export type ReserveInput = {
   terms?: Record<string, unknown> | null;
   /** What the channel charged for the order line (CHF), when the caller knows it: frozen on the reservation for the payouts. */
   linePriceChf?: number | null;
+  /** The catalogue price the caller ranked this pair on (an own pair without a validated price): frozen as its price. */
+  catalogPriceChf?: number | null;
 };
 
 export async function reserveUnitForLine(
@@ -240,7 +243,10 @@ export async function reserveUnitForLine(
   ctx: ActorContext
 ): Promise<OperationResult<{ allocationId: string; unitId: string; warnings: string[] }>> {
   const line = normalizeLine(input);
-  return runOperation(db, { opKey: input.opKey, kind: "SALE_RESERVE", request: input, ctx }, async (tx) => {
+  // The catalogue price is read when the gesture is made and may differ on a repeat (the pair is no longer a candidate
+  // once reserved): it is frozen with the reservation but is not part of what the action key identifies.
+  const { catalogPriceChf: _readNow, ...identified } = input;
+  return runOperation(db, { opKey: input.opKey, kind: "SALE_RESERVE", request: identified, ctx }, async (tx) => {
     const unit = await lockUnitTx(tx, input.unitId);
     const active = await activeAllocationTx(tx, unit.id);
     // Scanning the same pair twice for the same line is not an error.
@@ -537,6 +543,35 @@ export async function getUnitSaleContext(conn: WarehouseConn, unitId: string): P
   };
 }
 
+/**
+ * The catalogue price (CHF) our own pairs without a validated price sell at: the final price the channel feed
+ * publishes for the barcode. It lives in the application's tables, not in the warehouse's, so the application hands a
+ * reader in (see app/api/warehouse/[...path]/route.ts) and this module reads nothing else. The reader is given the
+ * barcodes of a whole batch at once (one indexed query, no per-pair call) and answers a map keyed by gtinKey; a
+ * barcode it cannot price is simply absent (the pair then sells after every priced pair). Without a reader no
+ * catalogue price is known.
+ */
+export type CatalogPriceSource = (gtins: string[]) => Promise<Map<string, number>>;
+
+let catalogPriceSource: CatalogPriceSource | null = null;
+export function setCatalogPriceSource(next: CatalogPriceSource | null): void {
+  catalogPriceSource = next;
+}
+
+/**
+ * Catalogue prices of these barcodes, one batch. `strict`: a failing reader throws (the reservation gesture must not
+ * pick a pair on a guess); otherwise it answers « unknown » for all (a list or a screen still shows).
+ */
+async function readCatalogPrices(gtins: string[], strict: boolean): Promise<Map<string, number>> {
+  if (!catalogPriceSource || gtins.length === 0) return new Map();
+  try {
+    return await catalogPriceSource(gtins);
+  } catch (err) {
+    if (strict) throw conflict("UNIT_STATE_CONFLICT", "Prix catalogue illisible : impossible de savoir quelle paire est la moins chère, réessayer dans un instant.");
+    return new Map();
+  }
+}
+
 export type SaleCandidate = {
   unitId: string;
   shortRef: string;
@@ -566,7 +601,9 @@ export type SaleCandidate = {
   partnerActive: boolean;
   agreementActive: boolean;
   validatedPrice: number | null;
-  /** What the pair sells for: the validated price; null for an own pair without one (« the catalogue price »). */
+  /** The catalogue price of this pair's barcode, read for an own pair without a validated price only; null = unknown. */
+  catalogPriceChf: number | null;
+  /** What the pair sells for: the validated price, else (own pair) the catalogue price; null when neither is known. */
   priceChf: number | null;
   priceSource: "VALIDATED" | "CATALOG";
   /** The pair may be sold (pairChoice rule 1), whatever `allowStorageOnly` lets the operator record. */
@@ -595,7 +632,11 @@ export function bestSaleCandidate<T extends SaleCandidate>(gtin: string | null |
  * cannot be sold last (orderSaleCandidates). A depositor pair is sellable without any per-pair authorisation when
  * its partner is active, an agreement is ACTIVE and a price was entered.
  */
-export async function listSaleCandidates(conn: WarehouseConn, gtins: string[], opts: { allowStorageOnly?: boolean } = {}): Promise<SaleCandidate[]> {
+export async function listSaleCandidates(
+  conn: WarehouseConn,
+  gtins: string[],
+  opts: { allowStorageOnly?: boolean; strictCatalog?: boolean } = {}
+): Promise<SaleCandidate[]> {
   const asked = new Map<string, string>();
   for (const g of gtins) {
     const raw = String(g ?? "").trim();
@@ -624,15 +665,21 @@ export async function listSaleCandidates(conn: WarehouseConn, gtins: string[], o
       AND NOT EXISTS (SELECT 1 FROM "WarehouseSaleAllocation" x WHERE x."unitId" = u."id" AND x."status" = 'ACTIVE')
     ORDER BY u."receivedAt", u."id"`);
   const seen = new Set<string>();
+  const unique = rows.filter((r) => (seen.has(r.unitId) ? false : (seen.add(r.unitId), true)));
+  // The catalogue price matters to our own pairs that have no validated price: ONE read for the whole batch.
+  const unpriced = unique.filter((r) => r.ownerKind === "OWN" && !(Number(r.validatedPrice) > 0));
+  const catalog = await readCatalogPrices(
+    [...new Set(unpriced.map((r) => (asked.get(r.aliasGtin) ?? r.aliasGtin) as string))],
+    opts.strictCatalog === true
+  );
   const out: SaleCandidate[] = [];
-  for (const r of rows) {
-    if (seen.has(r.unitId)) continue;
-    seen.add(r.unitId);
+  for (const r of unique) {
     const validatedPrice = r.validatedPrice == null ? null : Number(r.validatedPrice);
     const depositor: DepositorFacts = { partnerActive: r.partnerActive === true, agreementActive: r.agreementActive === true, validatedPrice };
     const { blockers, warnings } = saleReadiness(r, opts, depositor);
     const gtin = (asked.get(r.aliasGtin) ?? r.aliasGtin) as string;
-    const price = pairPrice(depositor);
+    const catalogPriceChf = r.ownerKind === "OWN" && validatedPrice == null ? (catalog.get(gtinKey(gtin)) ?? null) : null;
+    const price = pairPrice({ validatedPrice, catalogPriceChf });
     out.push({
       unitId: r.unitId,
       shortRef: String(r.unitId).slice(0, 8),
@@ -658,6 +705,7 @@ export async function listSaleCandidates(conn: WarehouseConn, gtins: string[], o
       partnerActive: depositor.partnerActive,
       agreementActive: depositor.agreementActive,
       validatedPrice,
+      catalogPriceChf,
       priceChf: price.priceChf,
       priceSource: price.source,
       sellable: pairSaleBlocker({ ...depositor, unitId: r.unitId, gtin, ownerKind: r.ownerKind, presence: r.presence, qcState: r.qcState, saleState: r.saleState, receivedAt: r.receivedAt }) === null,

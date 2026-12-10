@@ -67,13 +67,32 @@ describe("which pair sells: the cheapest sellable one", () => {
 
   it("an own pair without a validated price takes the catalogue price when it is known", () => {
     const pairs = [depositor("dep-180", 180), own("own-catalog")];
-    // Known and cheaper than the depositor: ours. Known and dearer: the depositor's.
+    // Known and cheaper than the depositor: ours. Known and dearer: the depositor's. Tie: ours.
     expect(bestSellablePair(GTIN, pairs, { catalogPriceChf: 150 })?.unitId).toBe("own-catalog");
     expect(bestSellablePair(GTIN, pairs, { catalogPriceChf: 220 })?.unitId).toBe("dep-180");
-    // Unknown: our own stock comes first, as it always did.
-    expect(bestSellablePair(GTIN, pairs)?.unitId).toBe("own-catalog");
+    expect(bestSellablePair(GTIN, pairs, { catalogPriceChf: 180 })?.unitId).toBe("own-catalog");
+    // The same, carried by the pair itself (what the sale side hands over, one barcode per pair).
+    expect(bestSellablePair(GTIN, [depositor("dep-180", 180), own("own-catalog", { catalogPriceChf: 150 })])?.unitId).toBe("own-catalog");
+    expect(bestSellablePair(GTIN, [depositor("dep-180", 180), own("own-catalog", { catalogPriceChf: 220 })])?.unitId).toBe("dep-180");
     // A validated price of ours always counts as its own price, whatever the catalogue says.
     expect(bestSellablePair(GTIN, [depositor("dep-180", 180), own("own-190", { validatedPrice: 190 })], { catalogPriceChf: 100 })?.unitId).toBe("dep-180");
+    expect(bestSellablePair(GTIN, [depositor("dep-180", 180), own("own-190", { validatedPrice: 190, catalogPriceChf: 100 })])?.unitId).toBe("dep-180");
+  });
+
+  it("an own pair with NO known price sells after every priced pair: we do not sell blind", () => {
+    const pairs = [own("own-blind", { receivedAt: "2026-11-01T08:00:00.000Z" }), depositor("dep-300", 300), own("own-210", { validatedPrice: 210 })];
+    expect(ids(rankSellablePairs(GTIN, pairs))).toEqual(["own-210", "dep-300", "own-blind"]);
+    // Even the dearest priced pair goes first.
+    expect(bestSellablePair(GTIN, [own("own-blind"), depositor("dep-9999", 9999)])?.unitId).toBe("dep-9999");
+    // A catalogue price that is not a usable number is no price.
+    for (const bad of [0, -5, Number.NaN, null, undefined]) {
+      expect(bestSellablePair(GTIN, [own("own-blind"), depositor("dep-300", 300)], { catalogPriceChf: bad })?.unitId).toBe("dep-300");
+    }
+    // Several unknown pairs among themselves: the earliest received.
+    expect(ids(rankSellablePairs(GTIN, [own("late", { receivedAt: "2026-12-09T08:00:00.000Z" }), own("early")]))).toEqual(["early", "late"]);
+    // It is still sellable when it is the only pair (the price file then publishes its catalogue price).
+    expect(bestSellablePair(GTIN, [own("own-blind")])?.unitId).toBe("own-blind");
+    expect(comparePairs(own("a"), depositor("b", 100))).toBeGreaterThan(0);
   });
 
   it("only looks at the pairs of this barcode, whatever its spelling or its alias", () => {
@@ -172,6 +191,12 @@ const asMirrorUnit = (p: PairFacts): MirrorUnit => ({
   receivedAt: typeof p.receivedAt === "string" ? p.receivedAt : null,
 });
 
+/** The catalogue prices the mirror would be given for these pairs (one barcode). */
+const catalogOf = (pairs: PairFacts[]): Map<string, number> => {
+  const known = pairs.map((p) => p.catalogPriceChf).find((c) => c != null);
+  return known != null ? new Map([[GTIN, known]]) : new Map();
+};
+
 /** The same pair, seen by the shipping side (what listSaleCandidates hands over). */
 const asCandidate = (p: PairFacts): SaleCandidate => {
   const sellable = pairSaleBlocker(p) === null;
@@ -199,7 +224,8 @@ const asCandidate = (p: PairFacts): SaleCandidate => {
     partnerActive: p.partnerActive,
     agreementActive: p.agreementActive,
     validatedPrice: p.validatedPrice,
-    priceChf: p.validatedPrice,
+    catalogPriceChf: p.ownerKind === "OWN" && p.validatedPrice == null ? (p.catalogPriceChf ?? null) : null,
+    priceChf: p.validatedPrice ?? (p.ownerKind === "OWN" ? (p.catalogPriceChf ?? null) : null),
     priceSource: p.validatedPrice == null ? "CATALOG" : "VALIDATED",
     sellable,
     blockers: [],
@@ -214,20 +240,25 @@ describe("the published price is the price of the pair that ships", () => {
     "tie: ours first": [depositor("dep-180", 180, { receivedAt: "2026-11-01T08:00:00.000Z" }), own("own-180", { validatedPrice: 180 })],
     "tie between depositors": [depositor("dep-late", 180, { receivedAt: "2026-12-04T08:00:00.000Z" }), depositor("dep-early", 180, { receivedAt: "2026-12-02T08:00:00.000Z" })],
     "cheapest one is not sellable": [depositor("dep-50-no-agreement", 50, { agreementActive: false }), depositor("dep-failed", 60, { qcState: "QUARANTINE", saleState: "BLOCKED" }), depositor("dep-190", 190)],
-    "own pair without a validated price": [own("own-catalog"), depositor("dep-180", 180)],
+    "own pair without any known price: the depositor's priced pair goes first": [own("own-blind"), depositor("dep-180", 180)],
+    "own pair at a known catalogue price, cheaper than the depositor": [own("own-catalog", { catalogPriceChf: 150 }), depositor("dep-180", 180)],
+    "own pair at a known catalogue price, dearer than the depositor": [own("own-catalog", { catalogPriceChf: 220 }), depositor("dep-180", 180)],
+    "own pair at a known catalogue price, tie with the depositor": [depositor("dep-180", 180, { receivedAt: "2026-11-01T08:00:00.000Z" }), own("own-catalog", { catalogPriceChf: 180 })],
     "one own pair only": [own("own-only")],
+    "one own pair only, catalogue price known": [own("own-only", { catalogPriceChf: 199 })],
   };
 
   for (const [name, pairs] of Object.entries(scenarios)) {
     it(name, () => {
-      const plan = planWarehouseChannelStock({ units: pairs.map(asMirrorUnit), policy: POLICY });
+      const plan = planWarehouseChannelStock({ units: pairs.map(asMirrorUnit), policy: POLICY, catalogPrices: catalogOf(pairs) });
       const row = plan.rows[0];
       const shipped = bestSaleCandidate(GTIN, pairs.map(asCandidate));
       expect(row).toBeDefined();
       expect(shipped).not.toBeNull();
       // The pair the mirror prices is the pair the shipping side hands out, and the price shown is its price.
       expect(row.nextUnitId).toBe(shipped!.unitId);
-      expect(row.priceChf).toBe(shipped!.priceChf);
+      // A validated price is published as it is; a catalogue price is published by the price file itself (priceChf null).
+      expect(row.priceChf).toBe(shipped!.priceSource === "VALIDATED" ? shipped!.priceChf : null);
       expect(row.priceSource).toBe(shipped!.priceSource === "VALIDATED" ? "WAREHOUSE_PRICE" : "CATALOG");
       // And the shelf order of the list the board walks starts with it.
       expect(orderSaleCandidates(pairs.map(asCandidate))[0].unitId).toBe(shipped!.unitId);
