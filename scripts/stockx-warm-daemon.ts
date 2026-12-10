@@ -27,15 +27,15 @@ import {
   type StockxWarmAccount,
 } from "@/lib/stockxWarmBrowser";
 import { hasStockxProfile, stockxAccountFiles } from "@/lib/stockxSessionRefresh";
+import { parseStockxAccounts } from "@/lib/stockxAccounts";
 
 const KEEP_ALIVE_MS = 90 * 60 * 1000;
 const DATA = path.join(process.cwd(), ".data");
 
 function accountsFromArg(): StockxWarmAccount[] {
-  const a = String(process.argv[2] || "both").toLowerCase();
-  if (a === "default" || a === "shopify") return ["default"];
-  if (a === "galaxus") return ["galaxus"];
-  return ["default", "galaxus"];
+  // No argument: the accounts the server operates (STOCKX_ACCOUNTS, default galaxus only).
+  // "both" keeps the old explicit two-profile mode.
+  return parseStockxAccounts(process.argv[2] || process.env.STOCKX_ACCOUNTS);
 }
 
 async function harvestToken(context: Awaited<

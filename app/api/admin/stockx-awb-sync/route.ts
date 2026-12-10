@@ -10,6 +10,7 @@ import { runStockxOrderOpsAlerts } from "@/lib/stockxOpsAlerts";
 import { runStaleCancelSweep } from "@/lib/stockxDelayRebuy/sweepStaleCancelled";
 import { runRelinkCancelledStockxBuys } from "@/shopify/orders/relinkCancelledStockxBuys";
 import { readGalaxusStockxToken } from "@/lib/stockxGalaxusAuth";
+import { isStockxAccountActive, primaryStockxAccount } from "@/lib/stockxAccounts";
 import {
   canRefreshStockxAccount,
   refreshStockxToken,
@@ -64,7 +65,7 @@ function isAuthAbort(reason: string | null | undefined): boolean {
 
 /**
  * Hourly cron path (scripts/stockx-awb-cron.sh → this route):
- * 1. refreshOnly — remint StockX session/token (default + Galaxus)
+ * 1. refreshOnly — remint StockX session/token (galaxus; plus default only when STOCKX_ACCOUNTS lists it)
  * 2. autoLinkOnly — match new StockX buys → Galaxus + Shopify (+ ops alerts)
  * 3. awbOnly — enrich chainId + pull AWB/status (no remint/autolink redo; + ops alerts)
  *
@@ -194,7 +195,7 @@ export async function POST(req: NextRequest) {
       const res: any = await runShopifyAutoLinkRaw();
       if (res && res.ok === false && res.error === "no_stockx_token" && Number(res.unmatchedLines ?? 0) > 0) {
         await notifyStockxAuthBroken({
-          account: "default",
+          account: primaryStockxAccount(),
           error: "Shopify auto-link sweep found no valid StockX token",
         }).catch(() => undefined);
       }
@@ -345,15 +346,21 @@ export async function POST(req: NextRequest) {
     // Sequential: both accounts drive a headed Chromium on the same Xvfb display.
     // autoLinkOnly never opens a browser: the tokens are the ones step 1 (refreshOnly) left on disk, and the whole
     // budget goes to the link sweeps.
-    const refresh = autoLinkOnly && !forceRefresh
-      ? await reuseStockxTokenFromDisk("default")
-      : await refreshStockxToken({ force: forceRefresh });
     const galaxusRefresh = autoLinkOnly && !forceRefresh
       ? await reuseStockxTokenFromDisk("galaxus")
       : (await canRefreshStockxAccount("galaxus"))
         ? await refreshStockxToken({ force: forceRefresh, account: "galaxus" })
         : null;
-    if (!refresh.ok && !autoLinkOnly) {
+    // Single-account mode (the default since 2026-12-10, see lib/stockxAccounts.ts): the retired
+    // "default" profile is neither reminted (8 min behind Turnstile every hour) nor alerted on, and
+    // the AWB passes run on the galaxus bearer.
+    const defaultAccountActive = isStockxAccountActive("default");
+    const refresh: StockxRefreshResult = defaultAccountActive
+      ? autoLinkOnly && !forceRefresh
+        ? await reuseStockxTokenFromDisk("default")
+        : await refreshStockxToken({ force: forceRefresh })
+      : galaxusRefresh ?? (await reuseStockxTokenFromDisk("galaxus"));
+    if (defaultAccountActive && !refresh.ok && !autoLinkOnly) {
       await notifyStockxAuthBroken({ account: "default", error: refresh.error }).catch(() => undefined);
     }
     const galaxusToken = galaxusRefresh?.token ?? (await readGalaxusStockxToken());

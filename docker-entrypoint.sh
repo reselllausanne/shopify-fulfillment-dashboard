@@ -24,7 +24,8 @@ if [ $# -eq 0 ] && [ "${STOCKX_WARM_DAEMON:-1}" = "1" ] && [ "${PLAYWRIGHT_USE_X
     sleep 8
     while true; do
       echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] warm-daemon start" >>/tmp/stockx-warm-daemon.log
-      npx tsx scripts/stockx-warm-daemon.ts both >>/tmp/stockx-warm-daemon.log 2>&1 || true
+      # Accounts from STOCKX_ACCOUNTS (default: galaxus only, see lib/stockxAccounts.ts).
+      npx tsx scripts/stockx-warm-daemon.ts >>/tmp/stockx-warm-daemon.log 2>&1 || true
       echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] warm-daemon exited, relaunch in 60s" >>/tmp/stockx-warm-daemon.log
       sleep 60
     done
