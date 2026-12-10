@@ -1,3 +1,4 @@
+import { isTerminalStockxBuyStatus } from "@/lib/stockxBuyer/refundRelease";
 import type { LineStage } from "./rules";
 
 /**
@@ -42,7 +43,7 @@ export function lineStage(shop: { currentQuantity: number; unfulfilledQuantity: 
   if (OWN_STOCK_STATUS.has(status) || OWN_STOCK_TYPES.has(String(match.matchType ?? "").toLowerCase()) || match.localStockLotId || String(match.stockxOrderNumber ?? "").startsWith("LOCAL-STOCK-")) {
     return "IN_STOCK";
   }
-  if (status === "CANCELLED" || status === "CANCELED") return "SUPPLIER_CANCELLED";
+  if (isTerminalStockxBuyStatus(status)) return "SUPPLIER_CANCELLED";
   if (ARRIVED_STATUS.has(status) || ARRIVED_MILESTONES.has(String(match.lastMilestoneKey ?? "").toUpperCase())) return "ARRIVED";
   // Everything else is a purchase under way: created, at the seller, at the checker, on the road to us.
   return "BOUGHT";
