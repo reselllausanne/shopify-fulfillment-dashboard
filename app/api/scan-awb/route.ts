@@ -645,11 +645,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           sizeEU: pkg.sizeEU,
           productName: pkg.productName,
           purchaseDate: pkg.purchaseDate,
+          stockxOrderNumber: pkg.stockxOrderNumber ?? null,
           stockxAccountKey: pkg.stockxAccountKey,
         });
         shopifyAwbFallback = {
           status: resolved.status,
-          reason: resolved.status === "none" ? undefined : resolved.reason,
+          reason: resolved.reason,
           candidates:
             resolved.status === "ambiguous"
               ? resolved.candidates

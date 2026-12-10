@@ -1,6 +1,6 @@
 import { prisma } from "@/app/lib/prisma";
 
-type ClaimChannel = "decathlon" | "galaxus";
+export type ClaimChannel = "decathlon" | "galaxus" | "shopify";
 
 export type StockxOrderClaim = {
   channel: ClaimChannel;
@@ -13,6 +13,9 @@ export type StockxOrderClaimIndex = {
   byOrderId: Map<string, StockxOrderClaim>;
   byOrderNumber: Map<string, StockxOrderClaim>;
 };
+
+/** Synthetic / non-StockX OrderMatch refs (same list as shopify/orders/autoLinkStockxBuys.ts). */
+const SYNTHETIC_STOCKX_REF = /^(ESS-|LOCAL-|PHYS-|MK-|INV-|FIX-|SAVED-|pp:)/i;
 
 function normalizeKey(value: string | null | undefined): string | null {
   const trimmed = String(value ?? "").trim();
@@ -62,7 +65,9 @@ export async function buildStockxOrderClaimIndex(args: {
   if (nums.length > 0) whereOr.push({ stockxOrderNumber: { in: nums } });
   const where = whereOr.length === 1 ? whereOr[0] : { OR: whereOr };
 
-  const [decathlonRows, galaxusRows, stxUnitRows] = await Promise.all([
+  // Shopify OrderMatch is a claim source too: without it a StockX order already linked to a
+  // Shopify line (auto-checkout) could be re-claimed by the Galaxus / Decathlon auto-link.
+  const [decathlonRows, galaxusRows, stxUnitRows, shopifyRows] = await Promise.all([
     prisma.decathlonStockxMatch.findMany({
       where,
       select: {
@@ -99,6 +104,14 @@ export async function buildStockxOrderClaimIndex(args: {
         },
       })
     ),
+    (prisma as any).orderMatch.findMany({
+      where,
+      select: {
+        id: true,
+        stockxOrderId: true,
+        stockxOrderNumber: true,
+      },
+    }),
   ]);
 
   for (const row of decathlonRows) {
@@ -125,6 +138,17 @@ export async function buildStockxOrderClaimIndex(args: {
       stockxOrderNumber: normalizeKey(row.stockxOrderNumber),
     });
   }
+  for (const row of shopifyRows) {
+    const orderNumber = normalizeKey(row.stockxOrderNumber);
+    // Synthetic / manual refs (ESS-, LOCAL-, PHYS-...) are not StockX orders: never a claim.
+    if (orderNumber && SYNTHETIC_STOCKX_REF.test(orderNumber)) continue;
+    addClaim(index, {
+      channel: "shopify",
+      matchId: String(row.id),
+      stockxOrderId: normalizeKey(row.stockxOrderId),
+      stockxOrderNumber: orderNumber,
+    });
+  }
 
   return index;
 }
@@ -147,4 +171,39 @@ export function findStockxOrderClaim(
 
 export function registerStockxOrderClaim(index: StockxOrderClaimIndex, claim: StockxOrderClaim): void {
   addClaim(index, claim);
+}
+
+export type ShopifyOrderMatchClaim = {
+  id: string;
+  shopifyOrderName: string | null;
+  shopifyLineItemId: string | null;
+};
+
+/**
+ * Direct (non-indexed) lookup: is this StockX order already linked to a Shopify line?
+ * The claim index keeps only the first claim per key, so a Galaxus-side guard that must
+ * know specifically about Shopify queries OrderMatch itself.
+ */
+export async function findShopifyOrderMatchClaim(args: {
+  stockxOrderNumber?: string | null;
+  stockxOrderId?: string | null;
+}): Promise<ShopifyOrderMatchClaim | null> {
+  const num = normalizeKey(args.stockxOrderNumber);
+  const id = normalizeKey(args.stockxOrderId);
+  if (num && SYNTHETIC_STOCKX_REF.test(num)) return null;
+  const or: any[] = [];
+  if (num) or.push({ stockxOrderNumber: num });
+  if (id) or.push({ stockxOrderId: id });
+  if (or.length === 0) return null;
+  const row = await (prisma as any).orderMatch.findFirst({
+    where: or.length === 1 ? or[0] : { OR: or },
+    select: { id: true, shopifyOrderName: true, shopifyLineItemId: true },
+  });
+  return row
+    ? {
+        id: String(row.id),
+        shopifyOrderName: row.shopifyOrderName ?? null,
+        shopifyLineItemId: row.shopifyLineItemId ?? null,
+      }
+    : null;
 }
