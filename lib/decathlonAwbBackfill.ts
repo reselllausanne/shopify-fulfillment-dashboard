@@ -9,6 +9,7 @@ import {
   type AwbBackfillItem,
   type AwbBackfillResult,
 } from "@/lib/stockxAwbBackfill";
+import { stockxStatusNotTerminalWhere } from "@/lib/stockxBuyer/terminalStatus";
 
 const DETAIL_DELAY_MS = 400;
 const MAX_CONSECUTIVE_AUTH_FAILURES = 3;
@@ -149,7 +150,7 @@ export async function selectDecathlonAwbCandidates(args: {
   const pool = await prismaAny.decathlonStockxMatch.findMany({
     where: {
       decathlonOrderDate: { gte: args.since },
-      NOT: { stockxStatus: { in: ["CANCELLED", "REFUNDED"] } },
+      AND: [stockxStatusNotTerminalWhere({ nullable: true })],
     },
     select: {
       id: true,

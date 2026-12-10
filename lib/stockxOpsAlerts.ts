@@ -37,6 +37,7 @@ import {
 import { isStockxAutoBuyExcluded } from "@/lib/stockxAutoCheckout/precheckAvailability";
 import { isNeverBuyStockx } from "@/lib/stockxAutoCheckout/neverBuyStockx";
 import { syncLinkedMatchesFromStockxHistory } from "@/lib/stockxHistoricalCancelSync";
+import { stockxStatusNotTerminalWhere, stockxStatusTerminalWhere } from "@/lib/stockxBuyer/terminalStatus";
 import {
   processShopifyCustomerMailsFromOpsAlerts,
   type ProcessFromOpsAlertsResult,
@@ -479,7 +480,7 @@ export function isMissingAwbCandidate(input: {
   const awb = String(input.stockxAwb ?? "").trim();
   if (awb) return false;
   const sk = statusKey(input.stockxStatus);
-  // Empty status still eligible (Prisma notIn-terminal includes null).
+  // Empty status still eligible (the Galaxus / Decathlon selector adds an explicit NULL branch: a bare NOT IN drops NULL rows).
   if (sk && (NON_DELAYABLE_STATUS.test(sk) || MISSING_AWB_TERMINAL_UPPER.has(sk))) return false;
   if (!input.purchaseAt) return false;
   const t = new Date(input.purchaseAt).getTime();
@@ -600,7 +601,7 @@ export async function runStockxOrderOpsAlerts(options?: {
           { shopifyCreatedAt: { gte: since } },
           {
             updatedAt: { gte: since },
-            stockxStatus: { in: ["CANCELLED", "REFUNDED"] },
+            ...stockxStatusTerminalWhere(),
           },
         ],
       },
@@ -705,7 +706,7 @@ export async function runStockxOrderOpsAlerts(options?: {
           { createdAt: { gte: since } },
           {
             updatedAt: { gte: since },
-            stockxStatus: { in: ["CANCELLED", "REFUNDED"] },
+            ...stockxStatusTerminalWhere(),
           },
         ],
       },
@@ -787,7 +788,7 @@ export async function runStockxOrderOpsAlerts(options?: {
           { createdAt: { gte: since } },
           {
             updatedAt: { gte: since },
-            stockxStatus: { in: ["CANCELLED", "REFUNDED"] },
+            ...stockxStatusTerminalWhere(),
           },
         ],
       },
@@ -1178,16 +1179,25 @@ export async function runStockxOrderOpsAlerts(options?: {
   // ---- MISSING_AWB: linked purchase >48h, <30d, no AWB, non-terminal (all channels) ----
   const missingAwbOlderThan = new Date(now - MISSING_AWB_MIN_AGE_MS);
   const missingAwbFloor = new Date(now - MISSING_AWB_MAX_AGE_MS);
-  const missingAwbWhere = {
+  // Galaxus / Decathlon statuses are nullable and a NULL status must stay a candidate (the old NOT IN dropped it);
+  // OrderMatch.stockxStatus is NOT NULL. Any cancelled / refunded spelling is excluded, not only the two exact words.
+  const missingAwbBase = {
     stockxOrderNumber: { not: "" },
     stockxPurchaseDate: { gte: missingAwbFloor, lt: missingAwbOlderThan },
     OR: [{ stockxAwb: null }, { stockxAwb: "" }],
-    NOT: { stockxStatus: { in: MISSING_AWB_TERMINAL } },
+  };
+  const missingAwbWhereShopify = {
+    ...missingAwbBase,
+    AND: [stockxStatusNotTerminalWhere({ nullable: false, extraTerminal: MISSING_AWB_TERMINAL })],
+  };
+  const missingAwbWhereNullable = {
+    ...missingAwbBase,
+    AND: [stockxStatusNotTerminalWhere({ nullable: true, extraTerminal: MISSING_AWB_TERMINAL })],
   };
 
   try {
     const shopifyMissing = await prisma.orderMatch.findMany({
-      where: { ...missingAwbWhere, supplierSource: "STOCKX" },
+      where: { ...missingAwbWhereShopify, supplierSource: "STOCKX" },
       select: {
         id: true,
         shopifyOrderName: true,
@@ -1226,7 +1236,7 @@ export async function runStockxOrderOpsAlerts(options?: {
 
   try {
     const gxMissing = await prismaAny.galaxusStockxMatch.findMany({
-      where: missingAwbWhere,
+      where: missingAwbWhereNullable,
       select: {
         id: true,
         galaxusOrderRef: true,
@@ -1265,7 +1275,7 @@ export async function runStockxOrderOpsAlerts(options?: {
 
   try {
     const dcMissing = await prismaAny.decathlonStockxMatch.findMany({
-      where: missingAwbWhere,
+      where: missingAwbWhereNullable,
       select: {
         id: true,
         decathlonOrderId: true,
