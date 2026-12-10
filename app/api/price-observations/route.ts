@@ -22,7 +22,8 @@ function failure(err: unknown, what: string) {
 /**
  * Price observations, for the staff (admin, logistics; auth: proxy.ts).
  *   GET ?gtin=…&view=latest       price history of a barcode: latest priced sighting per source, cheapest first
- *   GET ?sourceKind=…&since=ISO   the list, newest first (filters: gtin, sourceKind, since, limit ≤ 300)
+ *   GET ?sourceKind=…&since=ISO   the list, newest first (filters: gtin, sourceKind, since, limit ≤ 300); a barcode
+ *                                or a source kind is required, so the read stays on an index
  */
 export async function GET(req: NextRequest) {
   const role = await getStaffRoleFromRequest(req);
@@ -39,6 +40,7 @@ export async function GET(req: NextRequest) {
     const kindRaw = q.get("sourceKind");
     const sourceKind = kindRaw ? normalizeSourceKind(kindRaw) : null;
     if (kindRaw && !sourceKind) return answer({ ok: false, error: "Type de source inconnu." }, 400);
+    if (!gtin && !sourceKind) return answer({ ok: false, error: "Filtre manquant : code-barres ou type de source." }, 400);
     const sinceRaw = q.get("since");
     const since = sinceRaw ? new Date(sinceRaw) : null;
     if (since && Number.isNaN(since.getTime())) return answer({ ok: false, error: "Date de début illisible." }, 400);

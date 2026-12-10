@@ -192,6 +192,15 @@ describe("price history", () => {
     expect(latestPerSource([])).toEqual([]);
   });
 
+  it("keeps the cheaper price when one search saw the same source twice, whatever the order", () => {
+    const at = "2026-12-09T10:00:00Z";
+    const twice = [row("google_shopping", "Zalando", 129, at), row("google_shopping", "Zalando", 99, at)];
+    expect(latestPerSource(twice).map((r) => r.price)).toEqual([99]);
+    expect(latestPerSource([...twice].reverse()).map((r) => r.price)).toEqual([99]);
+    // A newer sighting still wins over an older cheaper one.
+    expect(latestPerSource([row("shop_page", "Snipes", 89, "2026-12-01T10:00:00Z"), row("shop_page", "Snipes", 109, at)]).map((r) => r.price)).toEqual([109]);
+  });
+
   it("shows a stored row to the screens", () => {
     const v = toView({
       id: "a",

@@ -50,8 +50,12 @@ export async function createPriceObservation(db: PriceDb, row: ObservationRow): 
 
 export type ListFilter = { gtin?: string | null; sourceKind?: SourceKind | null; since?: Date | null; limit?: number };
 
-/** Newest first. */
+/**
+ * Newest first. A barcode or a source kind is required: the read then stays on an index, (gtin, observedAt) or
+ * (sourceKind, observedAt), instead of sorting the whole table.
+ */
 export async function listPriceObservations(db: PriceDb, f: ListFilter): Promise<PriceObservationView[]> {
+  if (!f.gtin && !f.sourceKind) throw new Error("listPriceObservations: a gtin or a sourceKind is required");
   const where: Prisma.PriceObservationWhereInput = {};
   if (f.gtin) where.gtin = f.gtin;
   if (f.sourceKind) where.sourceKind = f.sourceKind;

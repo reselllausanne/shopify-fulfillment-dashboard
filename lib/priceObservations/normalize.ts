@@ -307,7 +307,9 @@ const time = (v: Date | string) => (typeof v === "string" ? Date.parse(v) : v.ge
 
 /**
  * The price history of one article as a person wants to read it: the latest priced sighting of each source
- * (one line per shop, store or supplier, whatever the number of times it was seen), cheapest first.
+ * (one line per shop, store or supplier, whatever the number of times it was seen), cheapest first. When one
+ * search saw the same source twice (two Google Shopping listings of one seller), its cheaper price is kept,
+ * whatever order the database returned them in.
  */
 export function latestPerSource<T extends { sourceKind: string; sourceName: string; observedAt: Date | string; price: number | null }>(rows: T[], limit = 30): T[] {
   const latest = new Map<string, T>();
@@ -315,7 +317,9 @@ export function latestPerSource<T extends { sourceKind: string; sourceName: stri
     if (r.price === null || !Number.isFinite(r.price)) continue;
     const key = `${r.sourceKind}|${r.sourceName.trim().toLowerCase()}`;
     const prev = latest.get(key);
-    if (!prev || time(r.observedAt) > time(prev.observedAt)) latest.set(key, r);
+    const at = time(r.observedAt);
+    const prevAt = prev ? time(prev.observedAt) : Number.NaN;
+    if (!prev || at > prevAt || (at === prevAt && r.price < (prev.price as number))) latest.set(key, r);
   }
   return [...latest.values()].sort((a, b) => (a.price as number) - (b.price as number) || time(b.observedAt) - time(a.observedAt)).slice(0, limit);
 }
