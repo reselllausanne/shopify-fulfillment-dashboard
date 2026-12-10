@@ -1,3 +1,4 @@
+import { clearRefreshBackoff, loadBackedOffIds, noteRefreshFailure } from "@/lib/stockxLifecycle/refreshBackoff";
 import { NextRequest } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import { extractAwbFromTrackingUrl, hashStockXStates } from "@/app/lib/stockxTracking";
@@ -244,8 +245,12 @@ export async function selectAwbCandidates(args: {
   limit: number;
   includeFulfilled: boolean;
 }) {
+  // Links whose last refreshes failed wait out a backoff: they must not hold the head of the oldest-first half.
+  const backedOff = await loadBackedOffIds("shopify");
+  const notBackedOff = backedOff.length ? { id: { notIn: backedOff } } : {};
   const pool = await prisma.orderMatch.findMany({
     where: {
+      ...notBackedOff,
       stockxChainId: { not: null },
       stockxOrderId: { not: null },
       stockxOrderNumber: { startsWith: "0" },
@@ -274,6 +279,7 @@ export async function selectAwbCandidates(args: {
   // runs. Cancelled / refunded / delivered links are skipped.
   const oldestPool = await prisma.orderMatch.findMany({
     where: {
+      ...notBackedOff,
       stockxChainId: { not: null },
       stockxOrderId: { not: null },
       stockxOrderNumber: { startsWith: "0" },
@@ -413,6 +419,8 @@ export async function runAwbBackfill(options: AwbBackfillOptions): Promise<AwbBa
           status: authFailed ? "AUTH_FAILED" : "ERROR",
           error: error || `HTTP ${httpStatus}`,
         });
+        // A link that cannot be read waits longer each time (a token problem is not the link's fault).
+        if (!authFailed && !dryRun) await noteRefreshFailure("shopify", candidate.id, error || `HTTP ${httpStatus}`);
         if (authFailed) {
           authFailures += 1;
           consecutiveAuthFailures += 1;
@@ -455,6 +463,8 @@ export async function runAwbBackfill(options: AwbBackfillOptions): Promise<AwbBa
       const written = await prisma.orderMatch.updateMany({
         where: { id: candidate.id, stockxOrderNumber: candidate.stockxOrderNumber },
         data: {
+          // Every successful read moves the link to the back of the oldest-first queue, even when nothing changed.
+          updatedAt: new Date(),
           ...(awb ? { stockxAwb: awb, stockxTrackingUrl: trackingUrl } : {}),
           ...(stockxStatus ? { stockxStatus } : {}),
           ...(buyOrder?.checkoutType ? { stockxCheckoutType: buyOrder.checkoutType } : {}),
@@ -471,6 +481,7 @@ export async function runAwbBackfill(options: AwbBackfillOptions): Promise<AwbBa
         items.push({ ...label, status: "ERROR", error: "relinked_during_refresh: link now holds another purchase, answer dropped" });
         continue;
       }
+      await clearRefreshBackoff("shopify", candidate.id);
 
       // Keep Shopify supplier.* metafields (status / ETA / AWB) in sync with StockX.
       if (candidate.shopifyOrderId && candidate.stockxOrderNumber) {
@@ -547,6 +558,7 @@ export async function runAwbBackfill(options: AwbBackfillOptions): Promise<AwbBa
       }
     } catch (error: any) {
       items.push({ ...label, status: "ERROR", error: error?.message || "Unknown error" });
+      if (!dryRun) await noteRefreshFailure("shopify", candidate.id, error?.message || "Unknown error");
     }
 
     if (index + 1 < candidates.length) {

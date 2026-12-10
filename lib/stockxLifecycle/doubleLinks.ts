@@ -19,8 +19,8 @@ export type StockxLinkRow = {
   stockxStatus: string | null;
   /** Human reference of the sale line (order name / ref + line). */
   saleRef: string;
-  /** Galaxus order DB id (StxPurchaseUnit.galaxusOrderId points at it); null elsewhere. */
-  galaxusOrderId?: string | null;
+  /** Galaxus order REFERENCE (a StxPurchaseUnit stores the reference in its galaxusOrderId, not the DB id); null elsewhere. */
+  galaxusOrderRef?: string | null;
   saleSku?: string | null;
   saleSize?: string | null;
   stockxSku?: string | null;

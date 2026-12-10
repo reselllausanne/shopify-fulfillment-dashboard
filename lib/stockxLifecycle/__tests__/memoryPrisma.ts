@@ -61,6 +61,8 @@ function fieldCond(rawValue: any, cond: any): Tri {
 
 type TableOpts = {
   unique?: string[][];
+  /** @default(now()) columns other than createdAt / updatedAt. */
+  nowColumns?: string[];
   updatedAt?: boolean;
   createdAt?: boolean;
   relations?: Record<string, (row: Row) => Row | null | undefined>;
@@ -159,6 +161,7 @@ class Table {
     this.assign(row, data);
     if (!row.id) row.id = `${this.name}-${++idSeq}`;
     const now = clock();
+    for (const c of this.opts.nowColumns ?? []) if (row[c] === undefined) row[c] = now;
     if (this.opts.createdAt !== false && !row.createdAt) row.createdAt = now;
     if (this.opts.updatedAt !== false && !row.updatedAt) row.updatedAt = now;
     this.checkUnique(row);
@@ -284,7 +287,7 @@ export function createMemoryPrisma() {
     ["galaxusExternalBuy", {}],
     ["shopifyOrder", { unique: [["orderName"]] }],
     ["shopifyFulfillmentRecord", {}],
-    ["stockxOrderAlert", {}],
+    ["stockxOrderAlert", { unique: [["scope", "alertType", "refKey"]], nowColumns: ["sentAt"] }],
     ["kickDBProduct", {}],
     ["kickDBVariant", {}],
     ["variantMapping", {}],

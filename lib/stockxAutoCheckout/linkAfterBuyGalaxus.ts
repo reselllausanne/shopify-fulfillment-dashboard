@@ -15,6 +15,7 @@ import type { StockxDesiredLane } from "@/lib/stockxAutoCheckout/types";
 import { isTerminalStockxBuyStatus } from "@/lib/stockxBuyer/terminalStatus";
 import { closeStxUnitsQuiet } from "@/lib/stockxBuyer/terminalUnits";
 import { liveStockxBuyOf, surplusRefusal } from "@/lib/stockxLifecycle/surplus";
+import type { GalaxusAutoCheckoutResult } from "@/lib/stockxCheckout";
 import { parseStockxEtaText } from "./etaText";
 
 export type LinkGalaxusAfterBuyInput = {
@@ -279,4 +280,25 @@ export async function linkStockxBuyToGalaxus(input: LinkGalaxusAfterBuyInput): P
   });
 
   return { ok: true, matchId: match.id, unitLinkStatus, error: null };
+}
+
+/**
+ * Checkout result for a paid buy whose link was refused (shared by the real checkout and its tests).
+ * "surplus" (the unit already holds a LIVE other buy) is an extra pair, not a systemic failure: the night buyer
+ * skips the line and keeps going. Any other refusal stays "link_fail" (halt).
+ */
+export function galaxusLinkFailResult(
+  linked: { ok: boolean; surplus?: boolean; error?: string | null; matchId: string | null; unitLinkStatus: string | null },
+  ctx: { stockxOrderNumber: string; totalChf: number | null; lane?: GalaxusAutoCheckoutResult["lane"]; pickReason?: string | null }
+): GalaxusAutoCheckoutResult {
+  return {
+    kind: "needs_human",
+    reason: linked.surplus ? "surplus" : "link_fail",
+    detail: linked.error ?? `paid ${ctx.stockxOrderNumber} but link failed`,
+    stockxOrderNumber: ctx.stockxOrderNumber,
+    totalChf: ctx.totalChf,
+    lane: ctx.lane,
+    pickReason: ctx.pickReason ?? null,
+    link: { matchId: linked.matchId, unitLinkStatus: linked.unitLinkStatus },
+  };
 }

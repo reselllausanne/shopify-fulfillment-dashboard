@@ -1,3 +1,4 @@
+import { clearRefreshBackoff, loadBackedOffIds, noteRefreshFailure } from "@/lib/stockxLifecycle/refreshBackoff";
 import { prisma } from "@/app/lib/prisma";
 import { extractAwbFromTrackingUrl } from "@/app/lib/stockxTracking";
 import { resolveStockxBuyByOrderNumberWithToken } from "@/decathlon/stx/manualStockxEnrich";
@@ -216,8 +217,12 @@ export async function selectGalaxusAwbCandidates(args: {
   includeFulfilled: boolean;
 }) {
   const prismaAny = prisma as any;
+  // Links whose last refreshes failed wait out a backoff: they must not hold the head of the oldest-first half.
+  const backedOff = await loadBackedOffIds("galaxus");
+  const notBackedOff = backedOff.length ? { id: { notIn: backedOff } } : {};
   const pool = await prismaAny.galaxusStockxMatch.findMany({
     where: {
+      ...notBackedOff,
       galaxusOrderDate: { gte: args.since },
       // NULL status included (DB_RECONCILE links): a bare NOT IN never refreshed them.
       AND: [stockxStatusNotTerminalWhere({ nullable: true })],
@@ -245,6 +250,7 @@ export async function selectGalaxusAwbCandidates(args: {
   // a few runs instead of only the ~300 most recent ones. Cancelled / refunded / delivered links are skipped.
   const stale = await prismaAny.galaxusStockxMatch.findMany({
     where: {
+      ...notBackedOff,
       galaxusOrderDate: { gte: args.since },
       // Real StockX buys only: manual refs never refresh and would sit at the head of the queue for ever.
       stockxOrderNumber: { startsWith: "0" },
@@ -444,6 +450,8 @@ export async function runGalaxusAwbBackfill(
           status: authFailed ? "AUTH_FAILED" : "ERROR",
           error: error || `HTTP ${httpStatus}`,
         });
+        // A link that cannot be read waits longer each time (a token problem is not the link's fault).
+        if (!authFailed && !dryRun) await noteRefreshFailure("galaxus", candidate.id, error || `HTTP ${httpStatus}`);
         if (authFailed) {
           authFailures += 1;
           consecutiveAuthFailures += 1;
@@ -497,6 +505,7 @@ export async function runGalaxusAwbBackfill(
         items.push({ ...label, status: "ERROR", error: "relinked_during_refresh: link now holds another purchase, answer dropped" });
         continue;
       }
+      await clearRefreshBackoff("galaxus", candidate.id);
 
       const unitOrderId = snapshot.orderId || candidate.stockxOrderId;
       // StockX cancelled/refunded this buy: the purchase unit must stop counting as "bought".
@@ -544,6 +553,7 @@ export async function runGalaxusAwbBackfill(
       }
     } catch (err: any) {
       items.push({ ...label, status: "ERROR", error: err?.message || "Unknown error" });
+      if (!dryRun) await noteRefreshFailure("galaxus", candidate.id, err?.message || "Unknown error");
     }
 
     if (index + 1 < candidates.length) {

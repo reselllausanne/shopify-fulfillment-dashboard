@@ -54,7 +54,6 @@ async function loadLinks(): Promise<StockxLinkRow[]> {
         createdAt: true,
         matchType: true,
         stockxStatus: true,
-        galaxusOrderId: true,
         galaxusOrderRef: true,
         galaxusLineNumber: true,
         unitIndex: true,
@@ -106,7 +105,7 @@ async function loadLinks(): Promise<StockxLinkRow[]> {
       matchType: r.matchType,
       stockxStatus: r.stockxStatus,
       saleRef: `${r.galaxusOrderRef ?? "?"} line ${r.galaxusLineNumber ?? "?"} unit ${r.unitIndex ?? 0}`,
-      galaxusOrderId: r.galaxusOrderId ?? null,
+      galaxusOrderRef: r.galaxusOrderRef ?? null,
       saleSku: r.galaxusSupplierSku,
       saleSize: r.galaxusSize,
       stockxSku: r.stockxSkuKey,
@@ -154,12 +153,13 @@ async function releaseLoser(loser: StockxLinkRow): Promise<string> {
     { rowId: loser.id }
   );
   let units = 0;
-  if (loser.channel === "galaxus" && loser.galaxusOrderId) {
-    // The unit is keyed by the StockX buy: close it only when it belongs to the LOSING order (never the winner's).
+  if (loser.channel === "galaxus" && loser.galaxusOrderRef) {
+    // The unit is keyed by the StockX buy and stores the Galaxus order REFERENCE: close it only when it belongs to
+    // the LOSING order (never the winner's).
     const where = aliveUnitsOfBuysWhere({ stockxOrderNumbers: [loser.stockxOrderNumber] });
     if (where) {
       const res = await (prisma as any).stxPurchaseUnit.updateMany({
-        where: { ...where, galaxusOrderId: loser.galaxusOrderId },
+        where: { ...where, galaxusOrderId: loser.galaxusOrderRef },
         data: { cancelledAt: new Date(), cancelledReason: terminalUnitReason("double_link_released") },
       });
       units = Number(res?.count ?? 0);

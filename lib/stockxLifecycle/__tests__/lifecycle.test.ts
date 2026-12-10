@@ -135,6 +135,8 @@ import { runRelinkCancelledStockxBuys } from "@/shopify/orders/relinkCancelledSt
 import { runStockxOrderOpsAlerts } from "@/lib/stockxOpsAlerts";
 import { listUnboughtGalaxusStxCandidates } from "@/lib/stockxAutoCheckout/galaxusBuyCandidates";
 import { selectBuyCandidates } from "@/lib/stockxAutoCheckout/buyCandidates";
+import { rebuyClaimKey } from "@/lib/stockxBuyer/rebuyClaim";
+import { REFRESH_BACKOFF_TYPE, refreshBackoffMs } from "@/lib/stockxLifecycle/refreshBackoff";
 
 // ---------------------------------------------------------------------------------------------
 // Fixtures
@@ -713,7 +715,9 @@ describe("shopify: operator override and plan selector", () => {
     expect(shopify.row()).toMatchObject({ stockxOrderNumber: B, stockxStatus: "ORDERED", stockxAwb: null, stockxChainId: null });
   });
 
-  it("buy plan: an order whose only buy is cancelled / refunded is to buy again, a live one is not", async () => {
+  it("normal Shopify buy plan: an order whose only buy is cancelled is NOT in it (the cancel re-buy paths own it)", async () => {
+    // A second path here would allow a double buy during the checkout window: the cancelled lines go through
+    // attemptCancelRebuy (ops-alert cron), the cancel sweep and the supervisor rebuy queue, all keyed per line.
     const plan = async () =>
       (
         await selectBuyCandidates({
@@ -725,9 +729,12 @@ describe("shopify: operator override and plan selector", () => {
     await shLink(A);
     expect(await plan()).toEqual([]);
     await shopify.mail("cancel", A);
-    expect(await plan()).toEqual([SH.name]);
-    await shLink(B);
     expect(await plan()).toEqual([]);
+    // The cancel re-buy queue (supervisor) sees it, and its ledger key is the claim key the cron and the sweep use:
+    // one lock for the three re-buy paths.
+    const row = mem.tables.orderMatch.rows[0]!;
+    const job = (await buildCancelRebuyJobs({})).find((j) => j.lineItemId === SH.lineItemId);
+    expect(job?.key).toBe(rebuyClaimKey(row as any));
   });
 });
 
@@ -848,5 +855,124 @@ describe("refresh oldest first: every open link is re-read within a few runs", (
     expect(picked).toHaveLength(4);
     expect(picked.slice(0, 2)).toEqual(["03-OPEN000024", "03-OPEN000025"]);
     expect(picked).not.toContain("03-DEAD000001");
+  });
+});
+
+describe("refresh queue: a link that cannot be read must not hold the 'oldest' half for ever", () => {
+  const backoffRow = (scope: string, id: string) =>
+    mem.tables.stockxOrderAlert.rows.find((r) => r.scope === scope && r.alertType === REFRESH_BACKOFF_TYPE && r.refKey === id);
+  const ageBackoff = (scope: string, id: string) => {
+    const row = backoffRow(scope, id)!;
+    const d = JSON.parse(row.detail);
+    row.detail = JSON.stringify({ ...d, nextAt: Date.now() - 1000 });
+  };
+  const okOrder = (num: string) => edge.orders.set(`order-${num}`, galaxus.orderPayload("IN_TRANSIT"));
+  const numOf = (i: number) => `03-LINK${String(i).padStart(6, "0")}`;
+
+  it("backoff grows 15 min, 30 min, 1 h ... and stops at 24 h", () => {
+    expect([1, 2, 3, 4].map(refreshBackoffMs)).toEqual([15 * 60_000, 30 * 60_000, 60 * 60_000, 120 * 60_000]);
+    expect(refreshBackoffMs(20)).toBe(24 * 3_600_000);
+    expect(refreshBackoffMs(0)).toBe(15 * 60_000);
+  });
+
+  it("galaxus: a failing link is retried with a growing delay, the others rotate, a success clears it", async () => {
+    await seedGalaxus({ qty: 1 });
+    for (let i = 0; i < 6; i += 1) {
+      await mem.prisma.galaxusOrder.create({
+        data: { id: `o-${i}`, galaxusOrderId: `GX-${2000 + i}`, orderDate: daysAgo(i + 1), deliveryType: "direct_delivery", cancelledAt: null, archivedAt: null },
+      });
+      await mem.prisma.galaxusOrderLine.create({ data: { id: `l-${i}`, orderId: `o-${i}`, lineNumber: 1, quantity: 1, gtin: GX.gtin } });
+      await mem.prisma.galaxusStockxMatch.create({
+        data: {
+          galaxusOrderId: `o-${i}`, galaxusOrderRef: `GX-${2000 + i}`, galaxusOrderDate: daysAgo(i + 1), galaxusOrderLineId: `l-${i}`, unitIndex: 0,
+          stockxOrderNumber: numOf(i), stockxStatus: "IN_TRANSIT",
+          // link 0 is the poison pill: no chain / order id and StockX never finds it. Others are readable.
+          ...(i === 0 ? {} : { stockxChainId: `chain-${i}`, stockxOrderId: `order-${numOf(i)}` }),
+          updatedAt: daysAgo(12 - i), // 0 is the oldest
+        },
+      });
+      if (i > 0) okOrder(numOf(i));
+    }
+    const pick = async () =>
+      (await selectGalaxusAwbCandidates({ since: daysAgo(60), limit: 4, includeFulfilled: false })).map((r: any) => r.stockxOrderNumber);
+    const P = mem.tables.galaxusStockxMatch.rows.find((r) => r.stockxOrderNumber === numOf(0))!;
+
+    expect((await pick()).slice(0, 2)).toEqual([numOf(0), numOf(1)]);
+    await runGalaxusAwbBackfill({ token: "tok", days: 45, limit: 4 });
+    const first = JSON.parse(backoffRow("galaxus", P.id)!.detail);
+    expect(first.fails).toBe(1);
+    expect(first.nextAt - Date.now()).toBeGreaterThan(14 * 60_000);
+    // A failed read must NOT make the stale status look fresh (ops alerts read updatedAt as "read recently").
+    expect(P.updatedAt.getTime()).toBeLessThan(Date.now() - 11 * 86_400_000);
+
+    // Waiting: the poison link is out of both pools, the next-oldest links take the slots.
+    const waiting = await pick();
+    expect(waiting).not.toContain(numOf(0));
+    // (the run also read the 2 most recent links: the longest-unrefreshed ones left are 4 and 5)
+    expect(waiting.slice(0, 2)).toEqual([numOf(4), numOf(5)]);
+
+    // Backoff over: it is tried again (still failing), the delay doubles.
+    ageBackoff("galaxus", P.id);
+    expect((await pick())[0]).toBe(numOf(0));
+    await runGalaxusAwbBackfill({ token: "tok", days: 45, limit: 4 });
+    const second = JSON.parse(backoffRow("galaxus", P.id)!.detail);
+    expect(second.fails).toBe(2);
+    expect(second.nextAt - Date.now()).toBeGreaterThan(29 * 60_000);
+
+    // StockX can read it now: it is written, rotates like the others and the backoff is gone.
+    ageBackoff("galaxus", P.id);
+    await mem.prisma.galaxusStockxMatch.update({ where: { id: P.id }, data: { stockxChainId: "chain-0", stockxOrderId: `order-${numOf(0)}` } });
+    okOrder(numOf(0));
+    await runGalaxusAwbBackfill({ token: "tok", days: 45, limit: 4 });
+    expect(backoffRow("galaxus", P.id)).toBeUndefined();
+    expect(mem.tables.galaxusStockxMatch.rows.find((r) => r.id === P.id)!.updatedAt.getTime()).toBeGreaterThan(Date.now() - 60_000);
+  });
+
+  it("an auth failure or a relink during the read is not the link's fault: no backoff", async () => {
+    await seedGalaxus({ qty: 1 });
+    await mem.prisma.galaxusStockxMatch.create({
+      data: {
+        galaxusOrderId: GX.dbId, galaxusOrderRef: GX.ref, galaxusOrderDate: daysAgo(2), galaxusOrderLineId: GX.lineId, unitIndex: 0,
+        stockxOrderNumber: numOf(7), stockxStatus: "IN_TRANSIT", stockxChainId: "chain-7", stockxOrderId: `order-${numOf(7)}`, updatedAt: daysAgo(5),
+      },
+    });
+    okOrder(numOf(7));
+    edge.onFetch = async () => {
+      // The line is re-bought while the backfill waits for StockX.
+      await mem.prisma.galaxusStockxMatch.updateMany({ where: { galaxusOrderLineId: GX.lineId }, data: { stockxOrderNumber: "03-REBOUGHT01" } });
+    };
+    const run = await runGalaxusAwbBackfill({ token: "tok", days: 45, limit: 4 });
+    expect(run.items.some((i: { error?: string | null }) => String(i.error).includes("relinked_during_refresh"))).toBe(true);
+    expect(mem.tables.stockxOrderAlert.rows.filter((r) => r.alertType === REFRESH_BACKOFF_TYPE)).toHaveLength(0);
+  });
+
+  it("shopify: same rule on OrderMatch", async () => {
+    for (let i = 0; i < 6; i += 1) {
+      await mem.prisma.orderMatch.create({
+        data: {
+          shopifyOrderId: `o-${i}`, shopifyOrderName: `#${3000 + i}`, shopifyLineItemId: `li-${i}`, shopifyCreatedAt: daysAgo(i + 1),
+          stockxOrderNumber: numOf(i), stockxChainId: `chain-${i}`, stockxOrderId: `order-${numOf(i)}`, stockxStatus: "IN_TRANSIT",
+          updatedAt: daysAgo(12 - i),
+        },
+      });
+      if (i > 0) okOrder(numOf(i)); // link 0 is unknown to StockX
+    }
+    const pick = async () =>
+      (await selectAwbCandidates({ since: daysAgo(60), limit: 4, includeFulfilled: false })).map((r) => r.stockxOrderNumber);
+    const P = mem.tables.orderMatch.rows.find((r) => r.stockxOrderNumber === numOf(0))!;
+    expect((await pick()).slice(0, 2)).toEqual([numOf(0), numOf(1)]);
+    await runAwbBackfill({ token: "tok", days: 45, limit: 4 });
+    expect(JSON.parse(backoffRow("shopify", P.id)!.detail).fails).toBe(1);
+    expect(P.updatedAt.getTime()).toBeLessThan(Date.now() - 11 * 86_400_000);
+    const waiting = await pick();
+    expect(waiting).not.toContain(numOf(0));
+    expect(waiting.slice(0, 2)).toEqual([numOf(4), numOf(5)]);
+    ageBackoff("shopify", P.id);
+    await runAwbBackfill({ token: "tok", days: 45, limit: 4 });
+    expect(JSON.parse(backoffRow("shopify", P.id)!.detail).fails).toBe(2);
+    ageBackoff("shopify", P.id);
+    okOrder(numOf(0));
+    await runAwbBackfill({ token: "tok", days: 45, limit: 4 });
+    expect(backoffRow("shopify", P.id)).toBeUndefined();
   });
 });

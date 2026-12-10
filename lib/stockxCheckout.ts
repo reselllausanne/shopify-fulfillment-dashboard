@@ -24,6 +24,7 @@ import {
 } from "@/lib/stockxPaymentDiag";
 import { linkedBuyBlocksNewPurchase } from "@/lib/stockxBuyer/refundRelease";
 import { reviewPageStillOpen } from "@/lib/stockxBuyer/policy";
+import { withRebuyClaim } from "@/lib/stockxBuyer/rebuyClaim";
 import { promoAccountForShopifyCheckout } from "@/lib/stockxBuyer/shopifyStockxAccount";
 import { applyOneStockxPromo } from "@/lib/stockxPromo/apply";
 import { markPromoUsed, releasePromoHold } from "@/lib/stockxPromo/store";
@@ -67,7 +68,7 @@ import {
   inferBrandFromTitle,
 } from "@/lib/stockxAutoCheckout/sizeUsFallback";
 import { linkStockxBuyToShopify } from "@/lib/stockxAutoCheckout/linkAfterBuy";
-import { linkStockxBuyToGalaxus } from "@/lib/stockxAutoCheckout/linkAfterBuyGalaxus";
+import { galaxusLinkFailResult, linkStockxBuyToGalaxus } from "@/lib/stockxAutoCheckout/linkAfterBuyGalaxus";
 import type { GalaxusBuyCandidate } from "@/lib/stockxAutoCheckout/galaxusBuyCandidates";
 import { recoverStockxOrderNumberFromBuyingListText } from "@/lib/stockxAutoCheckout/recoverOrderNumberFromBuyingList";
 import {
@@ -1842,8 +1843,23 @@ function needsHumanBase(
 /**
  * Easy path: Playwright buy + OrderMatch + metafields when rules clear.
  * Ambiguous / hard → needs_human payload (caller emails).
+ *
+ * A cancel re-buy (allowRebuyOfCancelled) runs under the shared per-line claim (lib/stockxBuyer/rebuyClaim.ts):
+ * the ops cron, the stale sweep and the supervisor rebuy queue can never pay for the same line twice.
  */
-export async function runStockxAutoCheckoutForOrder(options: {
+export async function runStockxAutoCheckoutForOrder(
+  options: Parameters<typeof runStockxAutoCheckoutForOrderCore>[0]
+): Promise<StockxAutoCheckoutResult> {
+  if (!options.allowRebuyOfCancelled || options.dryRun) return runStockxAutoCheckoutForOrderCore(options);
+  return withRebuyClaim<StockxAutoCheckoutResult>(
+    { orderName: options.orderName, lineItemId: options.lineItemId },
+    () => runStockxAutoCheckoutForOrderCore(options),
+    (detail) => ({ kind: "skipped", reason: "already_matched", detail })
+  );
+}
+
+/** Core of runStockxAutoCheckoutForOrder (no claim). */
+async function runStockxAutoCheckoutForOrderCore(options: {
   orderName: string;
   lineItemId?: string | null;
   slug?: string | null;
@@ -2891,20 +2907,14 @@ export async function runStockxAutoCheckoutForGalaxusLine(options: {
     });
 
     // Link fail (e.g. StockX # already on another Galaxus line) ≠ easy_buy.
+    // "surplus" = the line already holds a LIVE other buy: this pair is extra stock, not a systemic failure.
     if (!linked.ok) {
-      return {
-        kind: "needs_human",
-        reason: "link_fail",
-        detail: linked.error ?? `paid ${stockxOrderNumber} but link failed`,
+      return galaxusLinkFailResult(linked, {
         stockxOrderNumber,
         totalChf,
         lane: selected.lane.label,
         pickReason: selected.pickReason,
-        link: {
-          matchId: linked.matchId,
-          unitLinkStatus: linked.unitLinkStatus,
-        },
-      };
+      });
     }
 
     return {
