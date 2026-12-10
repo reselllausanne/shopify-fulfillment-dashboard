@@ -756,6 +756,16 @@ describe("galaxus: batch-buy listing counts only LIVE buys", () => {
     expect(await listed()).toEqual([]);
     expect(seen[0]).toMatch(/!~\*\s*'\(cancel\|refund\)'/); // the SQL pre-filter ignores dead links too
   });
+
+  it("a line whose quantity Galaxus brought down to 0 is never bought, even with only a cancelled link", async () => {
+    await seedGalaxus({ qty: 0 });
+    mem.onRaw(() => [{ orderDbId: GX.dbId, galaxusOrderId: GX.ref, orderDate: daysAgo(3), lineId: GX.lineId }]);
+    const listed = async () => (await listUnboughtGalaxusStxCandidates({ limit: 5 })).map((c) => c.lineId);
+    expect(await listed()).toEqual([]);
+    await gxLink(A);
+    await galaxus.mail("cancel", A);
+    expect(await listed()).toEqual([]);
+  });
 });
 
 describe("shopify: relink sweep sees every cancelled spelling", () => {

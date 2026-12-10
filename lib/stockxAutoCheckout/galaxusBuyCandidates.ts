@@ -417,7 +417,9 @@ export async function listUnboughtGalaxusStxCandidates(opts?: {
         AND: [stockxStatusNotTerminalWhere({ nullable: true })],
       },
     });
-    const qty = Math.max(1, Math.round(Number(line.quantity ?? 1)));
+    // Quantity 0 = Galaxus took the line down to nothing: never buy it (null still means one pair).
+    const qty = line.quantity == null ? 1 : Math.round(Number(line.quantity));
+    if (!Number.isFinite(qty) || qty <= 0) continue;
     if (linked >= qty) continue;
 
     const resolved = await resolveGalaxusStxBuyCandidate({ order, line });
