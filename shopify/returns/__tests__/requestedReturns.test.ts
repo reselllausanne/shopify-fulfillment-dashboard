@@ -27,7 +27,7 @@ vi.mock("@/shopify/returns/label", () => ({
     labelKey: "abc123.pdf",
     labelPublicUrl: "https://solution.resell-lausanne.ch/api/shopify/returns/label/abc123.pdf",
     trackingNumber: "99.6000.1234.5678.90",
-    trackingUrl: "https://service.post.ch/ekp-web/ui/entry/search/99.6000.1234.5678.90",
+    trackingUrl: "https://www.post.ch/swisspost-tracking?formattedParcelCodes=99.6000.1234.5678.90",
     filePath: "/tmp/abc123.pdf",
     mimeType: "application/pdf",
     swissResponse: { ok: true },
@@ -270,7 +270,7 @@ describe("requestedReturns", () => {
                   },
                   tracking: {
                     number: "99.6000.1234.5678.90",
-                    url: "https://service.post.ch/ekp-web/ui/entry/search/99.6000.1234.5678.90",
+                    url: "https://www.post.ch/swisspost-tracking?formattedParcelCodes=99.6000.1234.5678.90",
                   },
                 },
               },
@@ -328,7 +328,7 @@ describe("requestedReturns", () => {
                                           },
                                           tracking: {
                                             number: "99.6000.9999.0000.11",
-                                            url: "https://service.post.ch/track/99",
+                                            url: "https://www.post.ch/swisspost-tracking?formattedParcelCodes=99.6000.9999.0000.11",
                                           },
                                         },
                                       },

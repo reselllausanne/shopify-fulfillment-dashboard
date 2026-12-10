@@ -1,4 +1,5 @@
 import { prisma } from "@/app/lib/prisma";
+import { refreshSwissPostTrackingUrl } from "@/app/lib/swissPostCustomerTracking";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { addBusinessDays, PUBLIC_RETURN_FULFILL_TO_DELIVERY_BUSINESS_DAYS } from "@/shopify/returns/returnWindow";
 import type { AddressFields } from "./actionRules";
@@ -155,7 +156,8 @@ export async function loadOrderFiles(input: string, opts: { now?: Date; customer
         shippedAt: stage === "SHIPPED" ? (parcel?.shippedAt ?? null) : null,
         deliveredAt: stage === "SHIPPED" ? (parcel?.deliveredAt ?? null) : null,
         trackingNumber: parcel?.number ?? null,
-        trackingUrl: parcel?.url ?? null,
+        // Older parcels carry the retired Swiss Post link (404): give the customer the current one.
+        trackingUrl: refreshSwissPostTrackingUrl(parcel?.url, parcel?.number),
         etaEnd: match?.stockxLatestEstimatedDelivery ? new Date(match.stockxLatestEstimatedDelivery).toISOString() : null,
         returnStatus: ret ? (RETURN_WORDS[ret.localStatus] ?? ret.localStatus) : null,
       };
