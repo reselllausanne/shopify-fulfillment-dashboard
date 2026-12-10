@@ -17,8 +17,8 @@ import {
 } from "./actionRules";
 import { normalizeOrderName } from "./orderFacts";
 import type { OrderFile } from "./orderFile";
-import { quoteReturnRefund, type ReturnRefundQuote } from "./returnFees";
-import type { SavReturnFile } from "./returnFiles";
+import type { ReturnRefundQuote } from "./returnFees";
+import { REQUEST_DATE_UNKNOWN, quoteReturnFile, returnRequestDate, type SavReturnFile } from "./returnFiles";
 
 /**
  * The SAV buttons that change an order in the shop: cancel and refund a line (or the whole order), refund
@@ -203,7 +203,9 @@ const RETURN_METHOD_LABEL: Record<ReturnRefundMethod, string> = {
 
 /**
  * A received return, refunded by the rule of 2026-12-09. Reads only: the amounts come from the paid price of the
- * returned articles (lib/sav/returnFiles.ts), the delivery country and the dates of the file.
+ * returned articles (lib/sav/returnFiles.ts), the delivery country, the delivery date and the customer's request
+ * date (the file date when unknown, and the preview says so). An agreement of Théo on an amount caps the refund:
+ * a deduction he decided on a worn pair is what goes back, never more than the rule gives.
  */
 function planReturnRefund(args: {
   input: ActionInput;
@@ -220,31 +222,45 @@ function planReturnRefund(args: {
   const method: ReturnRefundMethod | null = input.method === "CARD" || input.method === "STORE_CREDIT" ? input.method : null;
   if (!method) throw new SavActionError("Choisir comment rembourser : sur la carte ou en avoir.");
   const country = order.shippingCountry ?? file.address?.countryCode ?? null;
-  const quote = quoteReturnRefund({ items: ret.items, currency: order.currency, deliveredAt: ret.deliveredAt, requestedAt: ret.createdAt, countryCode: country });
+  const quote = quoteReturnFile(ret, { currency: order.currency, countryCode: country });
+  const asked = returnRequestDate(ret);
   const already = args.done.some((d) => d.action === "RETURN_REFUND" && journalReturnId(d.result) === ret.id);
   const authorization: Authorization = already ? { ok: false, reason: "Ce retour a déjà été remboursé depuis la fiche." } : authorizeReturnRefund({ role: args.role, file: ret, quote, agreements: args.agreements });
-  const amount = method === "CARD" ? quote.card.amount : quote.storeCredit.amount;
+  const cap = authorization.ok && authorization.maxAmount !== undefined ? authorization.maxAmount : null;
+  const capAt = (n: number) => (cap !== null ? Math.min(n, cap) : n);
+  const card = capAt(quote.card.amount);
+  const credit = capAt(quote.storeCredit.amount);
+  const amount = method === "CARD" ? card : credit;
   const money = (n: number) => `${n.toFixed(2)} ${order.currency}`;
 
   const summary: string[] = [`Retour${ret.name ? ` ${ret.name}` : ""} : ${ret.items.map((i) => `${i.quantity > 1 ? `${i.quantity} × ` : ""}${itemLabel(i.title, i.size)}`).join(", ")}, payé ${money(quote.gross)}.`];
-  if (ret.items.some((i) => !i.priceFromOrder)) summary.push("Article pas retrouvé sur la commande : prix catalogue du dossier de retour. Vérifier le prix payé dans Shopify avant de confirmer.");
+  if (ret.items.some((i) => !i.priceFromOrder)) summary.push("Article pas retrouvé sur la commande : prix catalogue du dossier de retour, pas forcément le prix payé.");
+  const askedOn = asked.known ? `retour demandé le ${dayOf(asked.at)}` : `dossier de retour ouvert le ${dayOf(asked.at)} (${REQUEST_DATE_UNKNOWN})`;
   summary.push(
     quote.days === null
-      ? `Date de livraison inconnue : le délai de ${quote.windowDays} jours n'a pas pu être vérifié (retour ouvert le ${dayOf(ret.createdAt)}).`
-      : `Livré le ${dayOf(ret.deliveredAt)}, retour ouvert le ${dayOf(ret.createdAt)} (${quote.days} jour${quote.days > 1 ? "s" : ""}) : ${quote.withinWindow ? "dans le délai" : "hors délai"} de ${quote.windowDays} jours.`
+      ? `Date de livraison inconnue : le délai de ${quote.windowDays} jours ne peut pas être vérifié (${askedOn}).`
+      : `Livré le ${dayOf(ret.deliveredAt)}, ${askedOn} : ${quote.days} jour${quote.days > 1 ? "s" : ""}, ${quote.withinWindow ? "dans le délai" : "hors délai"} de ${quote.windowDays} jours.`
   );
+  if (ret.inspection && ret.inspection.condition !== "ok") summary.push(`Au contrôle, la paire est ${CONDITION_WORDS[ret.inspection.condition] ?? ret.inspection.condition}${ret.inspection.note ? ` (${ret.inspection.note})` : ""}.`);
+  if (!authorization.ok && authorization.ask === "AMOUNT") summary.push("Montant à confirmer par Théo : les montants ci-dessous ne sont que le calcul de la règle.");
+  if (cap !== null) summary.push(`Accord de Théo sur le montant : ${money(cap)} au plus.`);
   if (method === "CARD") {
     summary.push(
-      quote.eu
-        ? `Client livré dans l'UE (${String(country).toUpperCase()}) : ${money(amount)} remboursés en entier sur le moyen de paiement d'origine, sans frais.`
-        : `${money(amount)} remboursés sur le moyen de paiement d'origine : ${money(quote.gross)} moins ${quote.card.feePercent} % de frais de retour (${money(quote.card.fee)}).`
+      card < quote.card.amount
+        ? `${money(card)} remboursés sur le moyen de paiement d'origine : montant confirmé par Théo (la règle donne ${money(quote.card.amount)}).`
+        : quote.eu
+          ? `Client livré dans l'UE (${String(country).toUpperCase()}) : ${money(card)} remboursés en entier sur le moyen de paiement d'origine, sans frais.`
+          : `${money(card)} remboursés sur le moyen de paiement d'origine : ${money(quote.gross)} moins ${quote.card.feePercent} % de frais de retour (${money(quote.card.fee)}).`
     );
-    summary.push(`L'autre choix du client : un avoir de ${money(quote.storeCredit.amount)}.`);
+    summary.push(`L'autre choix du client : un avoir de ${money(credit)}.`);
   } else {
-    summary.push(`Avoir de ${money(amount)} sur le compte client${quote.storeCredit.bonus > 0 ? ` : ${money(quote.gross)} plus ${quote.storeCredit.bonusPercent} % de bonus (${money(quote.storeCredit.bonus)})` : ""}, utilisable tout de suite dans la boutique.`);
-    summary.push(`L'autre choix du client : ${money(quote.card.amount)} sur la carte.`);
+    summary.push(
+      credit < quote.storeCredit.amount
+        ? `Avoir de ${money(credit)} sur le compte client : montant confirmé par Théo (la règle donne ${money(quote.storeCredit.amount)}).`
+        : `Avoir de ${money(credit)} sur le compte client${quote.storeCredit.bonus > 0 ? ` : ${money(quote.gross)} plus ${quote.storeCredit.bonusPercent} % de bonus (${money(quote.storeCredit.bonus)})` : ""}, utilisable tout de suite dans la boutique.`
+    );
+    summary.push(`L'autre choix du client : ${money(card)} sur la carte.`);
   }
-  if (ret.inspection && ret.inspection.condition !== "ok") summary.push(`Au contrôle, la paire est ${CONDITION_WORDS[ret.inspection.condition] ?? ret.inspection.condition}${ret.inspection.note ? ` (${ret.inspection.note})` : ""}.`);
   summary.push("Le retour est ensuite fermé dans Shopify et marqué remboursé dans « Suivi des retours ».");
   if (amount > 0) summary.push("Un remboursement ne peut pas être repris une fois lancé.");
 
@@ -258,7 +274,7 @@ function planReturnRefund(args: {
       amount,
       currency: order.currency,
       methods: [{ label: RETURN_METHOD_LABEL[method], amount }],
-      items: ret.items.map((i) => ({ label: itemLabel(i.title, i.size), quantity: i.quantity, amount: round2(i.unitPrice * i.quantity) })),
+      items: ret.items.map((i) => ({ label: `${itemLabel(i.title, i.size)}${i.priceFromOrder ? "" : " (prix catalogue)"}`, quantity: i.quantity, amount: round2(i.unitPrice * i.quantity) })),
       summary,
       customerNotice: "La boutique envoie au client son e-mail de remboursement (toujours, pour un retour).",
       reversible: false,
@@ -542,7 +558,15 @@ export function createSavActions(deps: SavActionDeps) {
         // Through the return itself: Shopify processes and closes it, « Suivi des retours » shows it refunded.
         const card = p.preview.method === "CARD";
         const q = p.preview.returnQuote;
-        const rule = card ? (q?.eu ? "client UE, remboursement intégral" : `carte −${q?.card.feePercent ?? 5} %`) : `avoir +${q?.storeCredit.bonusPercent ?? 5} %`;
+        const byRule = q ? (card ? q.card.amount : q.storeCredit.amount) : p.preview.amount;
+        const rule =
+          p.preview.amount < byRule
+            ? `montant confirmé par Théo, ${p.preview.amount.toFixed(2)} au lieu de ${byRule.toFixed(2)} ${p.preview.currency}`
+            : card
+              ? q?.eu
+                ? "client UE, remboursement intégral"
+                : `carte −${q?.card.feePercent ?? 5} %`
+              : `avoir +${q?.storeCredit.bonusPercent ?? 5} %`;
         let res: { ok: boolean; shopifyStatus?: string | null };
         try {
           res = await deps.refundReturn({

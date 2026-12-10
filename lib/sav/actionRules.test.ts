@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { authorizeAction, cancelMode, checkAddress, splitRefund, type Agreement } from "./actionRules";
+import { authorizeAction, authorizeReturnRefund, cancelMode, checkAddress, splitRefund, type Agreement } from "./actionRules";
+import type { SavReturnFile } from "./returnFiles";
 import type { Decision, SavLine } from "./rules";
 
 const decision = (over: Partial<Decision>): Decision => ({ action: "CANCEL", lineId: "L1", verdict: "OK", title: "t", reason: "raison", amount: 150, steps: [], ...over });
@@ -42,6 +43,93 @@ describe("who may press the button", () => {
     const gesture = (amount: number) => ask({ kind: "GESTURE", lineId: null, amount, decisions, agreements });
     expect(gesture(30)).toEqual({ ok: true, requestId: "R1" });
     expect(gesture(31).ok).toBe(false);
+  });
+});
+
+describe("refunding a return file from the order file", () => {
+  type Input = Parameters<typeof authorizeReturnRefund>[0];
+  const paid = { title: "Nike Dunk Low Panda", size: "42", sku: "DD1391-100-42", quantity: 1, unitPrice: 150, lineId: "111", priceFromOrder: true };
+  const file = (over: Partial<SavReturnFile> = {}): Input["file"] => ({
+    localStatus: "inspected",
+    reasonCode: "SIZE_CHANGE",
+    reasonLabel: "Changement de taille",
+    lineIds: ["111"],
+    inspection: { condition: "ok", restocked: true, note: null },
+    items: [paid],
+    requestedAt: "2026-12-08T10:00:00Z",
+    ...over,
+  });
+  const inTime: Input["quote"] = { withinWindow: true, days: 4, windowDays: 14, gross: 150 };
+  const refund = (over: Partial<Input> = {}) => authorizeReturnRefund({ role: "sav", file: file(), quote: inTime, agreements: [], ...over });
+  const agreed = (over: Partial<Agreement> = {}): Agreement => ({ id: "R1", action: "RETURN_REFUND", lineId: "111", amount: null, ...over });
+  const unmatched = file({ items: [{ ...paid, unitPrice: 160, lineId: null, priceFromOrder: false }], lineIds: [] });
+  const worn = file({ inspection: { condition: "worn", restocked: false, note: "semelle sale" } });
+  const noDelivery: Input["quote"] = { withinWindow: true, days: null, windowDays: 14, gross: 150 };
+  const late: Input["quote"] = { withinWindow: false, days: 15, windowDays: 14, gross: 150 };
+
+  it("a checked return, in time and at the price paid, goes through without asking anyone", () => {
+    expect(refund()).toEqual({ ok: true, requestId: null });
+    expect(refund({ role: "logistics" }).ok).toBe(false);
+  });
+  it("a missing price stays refused for everyone", () => {
+    expect(refund({ quote: { ...inTime, gross: 0 } })).toEqual({ ok: false, reason: expect.stringMatching(/prix des articles retournés est introuvable/) });
+    expect(refund({ quote: { ...inTime, gross: 0 }, role: "admin", agreements: [agreed({ amount: 100 })] }).ok).toBe(false);
+  });
+  it("an article not found on the order (catalogue price) is refused, even for Théo, until he agrees on an amount", () => {
+    expect(refund({ file: unmatched })).toEqual({
+      ok: false,
+      reason: expect.stringMatching(/^Article pas retrouvé sur la commande : le prix payé n'est pas connu \(prix catalogue du dossier de retour\)\. Montant à confirmer par Théo\. Demander l'accord de Théo, avec le montant à rembourser\.$/),
+      ask: "AMOUNT",
+    });
+    expect(refund({ file: unmatched, role: "admin" })).toEqual({ ok: false, reason: expect.stringMatching(/pas retrouvé sur la commande.*Faire le remboursement dans « Suivi des retours »/) });
+    // An agreement without an amount does not settle a price nobody knows.
+    expect(refund({ file: unmatched, agreements: [agreed({ lineId: null })] })).toMatchObject({ ok: false, ask: "AMOUNT", reason: expect.stringMatching(/L'accord de Théo ne donne pas de montant\. Montant à confirmer par Théo/) });
+    expect(refund({ file: unmatched, agreements: [agreed({ lineId: null, amount: 120 })] })).toEqual({ ok: true, requestId: "R1", maxAmount: 120 });
+    expect(refund({ file: unmatched, role: "admin", agreements: [agreed({ lineId: null, amount: 120 })] })).toEqual({ ok: true, requestId: "R1", maxAmount: 120 });
+  });
+  it("an unknown delivery date is refused, even for Théo, until he agrees", () => {
+    expect(refund({ quote: noDelivery })).toEqual({ ok: false, reason: "Date de livraison inconnue : le délai de 14 jours ne peut pas être vérifié. Demander l'accord de Théo.", ask: "AGREEMENT" });
+    expect(refund({ quote: noDelivery, role: "admin" })).toEqual({ ok: false, reason: expect.stringMatching(/^Date de livraison inconnue.*Faire le remboursement dans « Suivi des retours »\.$/) });
+    expect(refund({ quote: noDelivery, agreements: [agreed({ action: "RETURN" })] })).toEqual({ ok: true, requestId: "R1" });
+    expect(refund({ quote: noDelivery, agreements: [agreed()] })).toEqual({ ok: true, requestId: "R1" });
+    expect(refund({ quote: noDelivery, agreements: [agreed({ lineId: "999" })] }).ok).toBe(false);
+  });
+  it("a worn pair: the amount is Théo's to confirm; his agreement without an amount does not do", () => {
+    expect(refund({ file: worn })).toEqual({
+      ok: false,
+      reason: "Au contrôle, la paire est portée : retenue ou refus à décider. Montant à confirmer par Théo. Demander l'accord de Théo, avec le montant à rembourser.",
+      ask: "AMOUNT",
+    });
+    expect(refund({ file: worn, agreements: [agreed()] })).toEqual({ ok: false, reason: expect.stringMatching(/portée.*L'accord de Théo ne donne pas de montant\. Montant à confirmer par Théo\./), ask: "AMOUNT" });
+    // An agreement on « Retour » only opens the window, never the amount.
+    expect(refund({ file: worn, agreements: [agreed({ action: "RETURN", amount: 100 })] }).ok).toBe(false);
+    expect(refund({ file: worn, agreements: [agreed({ amount: 100 })] })).toEqual({ ok: true, requestId: "R1", maxAmount: 100 });
+    // A newer agreement without an amount does not hide the amount Théo agreed to.
+    expect(refund({ file: worn, agreements: [agreed({ id: "R2" }), agreed({ amount: 90 })] })).toEqual({ ok: true, requestId: "R1", maxAmount: 90 });
+  });
+  it("Théo refunds a worn pair himself, within the amount he agreed to if he gave one", () => {
+    expect(refund({ file: worn, role: "admin" })).toEqual({ ok: true, requestId: null });
+    expect(refund({ file: worn, role: "admin", agreements: [agreed({ amount: 100 })] })).toEqual({ ok: true, requestId: "R1", maxAmount: 100 });
+  });
+  it("asked after the 14 days: Théo's agreement, and the file date is said when the request date is unknown", () => {
+    expect(refund({ quote: late })).toEqual({ ok: false, reason: "Retour demandé 15 jours après la livraison (délai : 14 jours). Demander l'accord de Théo.", ask: "AGREEMENT" });
+    expect(refund({ quote: late, file: file({ requestedAt: null }) })).toEqual({
+      ok: false,
+      reason: "Dossier de retour ouvert 15 jours après la livraison (date de demande inconnue, date du dossier utilisée ; délai : 14 jours). Demander l'accord de Théo.",
+      ask: "AGREEMENT",
+    });
+    expect(refund({ quote: late, agreements: [agreed({ action: "RETURN" })] })).toEqual({ ok: true, requestId: "R1" });
+    expect(refund({ quote: late, role: "admin" })).toEqual({ ok: true, requestId: null });
+  });
+  it("every doubt is in the refusal, and one agreement on an amount settles them all", () => {
+    const both = refund({ file: unmatched, quote: noDelivery });
+    expect(both).toMatchObject({ ok: false, ask: "AMOUNT" });
+    expect(!both.ok && both.reason).toMatch(/pas retrouvé sur la commande.*Date de livraison inconnue.*Montant à confirmer par Théo/);
+    expect(refund({ file: unmatched, quote: noDelivery, agreements: [agreed({ lineId: null, amount: 120 })] })).toEqual({ ok: true, requestId: "R1", maxAmount: 120 });
+    expect(refund({ file: worn, quote: late, agreements: [agreed({ amount: 100 })] })).toEqual({ ok: true, requestId: "R1", maxAmount: 100 });
+  });
+  it("an agreement with an amount caps the refund even when it is given for the window", () => {
+    expect(refund({ quote: late, agreements: [agreed({ amount: 130 })] })).toEqual({ ok: true, requestId: "R1", maxAmount: 130 });
   });
 });
 

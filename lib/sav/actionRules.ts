@@ -1,5 +1,5 @@
 import { isVoluntaryReturnReason, type ReturnRefundQuote } from "./returnFees";
-import type { SavReturnFile } from "./returnFiles";
+import { REQUEST_DATE_UNKNOWN, type SavReturnFile } from "./returnFiles";
 import type { Decision, SavOrder } from "./rules";
 
 /**
@@ -20,7 +20,22 @@ export type ActorRole = "admin" | "sav" | "logistics";
 /** An owner agreement that has not been used yet. */
 export type Agreement = { id: string; action: string | null; lineId: string | null; amount: number | null };
 
-export type Authorization = { ok: true; requestId: string | null } | { ok: false; reason: string };
+export type Authorization =
+  | {
+      ok: true;
+      requestId: string | null;
+      /** The agreement used carries an amount: the money sent back goes up to it and no further. */
+      maxAmount?: number;
+    }
+  | {
+      ok: false;
+      reason: string;
+      /**
+       * Théo can settle it from the window: his agreement (AGREEMENT), or his agreement on an amount he confirms
+       * (AMOUNT: the question carries the amount). Absent: nothing to ask from here.
+       */
+      ask?: "AGREEMENT" | "AMOUNT";
+    };
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const sameLine = (a: string | null | undefined, b: string | null | undefined) => (a ?? null) === (b ?? null);
@@ -73,13 +88,19 @@ const CONDITION_WORDS: Record<string, string> = { worn: "portée", damaged: "ab�
 
 /**
  * Refunding a return file from the order file, by the rule of 2026-12-09. Only once the parcel is received and
- * checked, only for a voluntary return (a defect or a wrong article is decided with Théo, without fee), and within
- * the 14 days unless Théo agreed: his agreement on « Retour » or on this refund, for one of its lines, counts.
- * A pair found worn or damaged at the check needs his agreement on this refund itself.
+ * checked, and only for a voluntary return (a defect or a wrong article is decided with Théo, without fee).
+ * What the order file cannot vouch for is refused, and only Théo's agreement on this refund (or on « Retour », for
+ * the window), for one of its lines, opens it:
+ * - the amount. An article not found on the order is priced from the catalogue, not at what was paid: refused for
+ *   everyone, like a missing price. A pair found worn or damaged at the check takes a deduction Théo decides (he may
+ *   refund it himself). Only an agreement that carries an amount opens these, and the refund goes up to that amount;
+ * - the window. Delivery date unknown: the 14 days cannot be checked, refused for everyone. Asked after the 14 days:
+ *   Théo may refund it himself.
+ * Every doubt is listed in the refusal, so the question to Théo carries all of them.
  */
 export function authorizeReturnRefund(input: {
   role: ActorRole;
-  file: Pick<SavReturnFile, "localStatus" | "reasonCode" | "reasonLabel" | "lineIds" | "inspection">;
+  file: Pick<SavReturnFile, "localStatus" | "reasonCode" | "reasonLabel" | "lineIds" | "inspection" | "items" | "requestedAt">;
   quote: Pick<ReturnRefundQuote, "withinWindow" | "days" | "windowDays" | "gross">;
   agreements: Agreement[];
 }): Authorization {
@@ -109,20 +130,47 @@ export function authorizeReturnRefund(input: {
       reason: `Motif « ${file.reasonLabel || file.reasonCode} » : défaut ou mauvais article, ce n'est pas un retour volontaire (pas de frais de retour). Le montant se décide avec Théo, dans « Suivi des retours ».`,
     };
   }
+  const admin = role === "admin";
   const covers = (a: Agreement) => a.lineId === null || file.lineIds.includes(a.lineId);
-  const forRefund = input.agreements.find((a) => a.action === "RETURN_REFUND" && covers(a)) ?? null;
-  const forReturn = forRefund ?? input.agreements.find((a) => a.action === "RETURN" && covers(a)) ?? null;
-  let used: Agreement | null = null;
+  // The caller gives the agreements newest first: Théo's latest answer counts.
+  const forRefund = input.agreements.filter((a) => a.action === "RETURN_REFUND" && covers(a));
+  const withAmount = forRefund.find((a) => a.amount !== null) ?? null;
+  const forReturn = forRefund[0] ?? input.agreements.find((a) => a.action === "RETURN" && covers(a)) ?? null;
   const condition = file.inspection?.condition ?? "ok";
-  if (condition !== "ok" && role !== "admin") {
-    if (!forRefund) return { ok: false, reason: `Au contrôle, la paire est ${CONDITION_WORDS[condition] ?? condition} : retenue ou refus à décider avec Théo (« Demander à Théo »).` };
-    used = forRefund;
+  const unmatched = file.items.some((i) => !i.priceFromOrder);
+  const deliveryUnknown = quote.days === null;
+  const late = !deliveryUnknown && !quote.withinWindow;
+
+  let used: Agreement | null = null;
+  const doubts: { text: string; amount: boolean }[] = [];
+  // The amount first: an agreement on an amount also settles the window, so Théo is asked once.
+  if (unmatched || condition !== "ok") {
+    if (withAmount) used = withAmount;
+    else {
+      if (unmatched) doubts.push({ text: "Article pas retrouvé sur la commande : le prix payé n'est pas connu (prix catalogue du dossier de retour).", amount: true });
+      if (condition !== "ok" && !admin) doubts.push({ text: `Au contrôle, la paire est ${CONDITION_WORDS[condition] ?? condition} : retenue ou refus à décider.`, amount: true });
+    }
   }
-  if (!quote.withinWindow && role !== "admin") {
-    if (!forReturn) return { ok: false, reason: `Retour demandé ${quote.days} jours après la livraison (délai : ${quote.windowDays} jours) : il faut l'accord de Théo (« Demander à Théo »).` };
-    used = used ?? forReturn;
+  if (deliveryUnknown || (late && !admin)) {
+    const agreement = used ?? forReturn;
+    if (agreement) used = agreement;
+    else if (deliveryUnknown) doubts.push({ text: `Date de livraison inconnue : le délai de ${quote.windowDays} jours ne peut pas être vérifié.`, amount: false });
+    else {
+      const text = file.requestedAt
+        ? `Retour demandé ${quote.days} jours après la livraison (délai : ${quote.windowDays} jours).`
+        : `Dossier de retour ouvert ${quote.days} jours après la livraison (${REQUEST_DATE_UNKNOWN} ; délai : ${quote.windowDays} jours).`;
+      doubts.push({ text, amount: false });
+    }
   }
-  return { ok: true, requestId: used?.id ?? null };
+
+  if (doubts.length) {
+    const text = doubts.map((d) => d.text).join(" ");
+    if (admin) return { ok: false, reason: `${text} Faire le remboursement dans « Suivi des retours ».` };
+    if (!doubts.some((d) => d.amount)) return { ok: false, reason: `${text} Demander l'accord de Théo.`, ask: "AGREEMENT" };
+    const without = forRefund.length > 0 ? " L'accord de Théo ne donne pas de montant." : "";
+    return { ok: false, reason: `${text}${without} Montant à confirmer par Théo. Demander l'accord de Théo, avec le montant à rembourser.`, ask: "AMOUNT" };
+  }
+  return used && used.amount !== null ? { ok: true, requestId: used.id, maxAmount: used.amount } : { ok: true, requestId: used?.id ?? null };
 }
 
 /**

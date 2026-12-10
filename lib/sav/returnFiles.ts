@@ -1,3 +1,4 @@
+import { quoteReturnRefund, type ReturnRefundQuote } from "./returnFees";
 import type { SavLine } from "./rules";
 
 /**
@@ -6,6 +7,10 @@ import type { SavLine } from "./rules";
  *
  * The price is what the customer paid for the order line (after discounts), not the catalogue price the return
  * file keeps: the refund is computed on what was paid.
+ *
+ * The 14 days run from the delivery to the customer's request: the date of the return in Shopify
+ * (rawJson.return.createdAt, written by the return sync), not the day our file was opened, which can be days
+ * later when a request is accepted late. Unknown: the file date stands in, and the screens say so.
  */
 
 export type SavReturnItem = {
@@ -28,7 +33,10 @@ export type SavReturnFile = {
   status: string;
   /** pending_receipt | failed | inspecting | inspected | refunding | completed | rejected */
   localStatus: string;
+  /** When our file was opened. */
   createdAt: string;
+  /** When the customer asked for the return in Shopify, when known. */
+  requestedAt: string | null;
   /** Tracking number of the return label. */
   label: string | null;
   reasonCode: string | null;
@@ -72,6 +80,19 @@ export const RETURN_WORDS: Record<string, string> = {
   failed: "en erreur",
 };
 
+/** Said wherever the window is counted from the file date because the request date is not known. */
+export const REQUEST_DATE_UNKNOWN = "date de demande inconnue, date du dossier utilisée";
+
+/** The moment the 14 days are counted to: the customer's request when known, else the day our file was opened. */
+export function returnRequestDate(file: Pick<SavReturnFile, "requestedAt" | "createdAt">): { at: string; known: boolean } {
+  return file.requestedAt ? { at: file.requestedAt, known: true } : { at: file.createdAt, known: false };
+}
+
+/** What a return file gives back by the rule of 2026-12-09: the same quote on the order file and in the preview. */
+export function quoteReturnFile(file: Pick<SavReturnFile, "items" | "deliveredAt" | "requestedAt" | "createdAt">, order: { currency: string; countryCode: string | null }): ReturnRefundQuote {
+  return quoteReturnRefund({ items: file.items, currency: order.currency, deliveredAt: file.deliveredAt, requestedAt: returnRequestDate(file).at, countryCode: order.countryCode });
+}
+
 const num = (v: unknown): number => {
   const n = Number(v);
   return Number.isFinite(n) ? n : 0;
@@ -79,6 +100,12 @@ const num = (v: unknown): number => {
 const numericId = (gid: unknown) => String(gid ?? "").replace(/^gid:\/\/shopify\/\w+\//, "");
 const norm = (s: unknown) => String(s ?? "").trim().toLowerCase();
 const obj = (v: unknown): Record<string, any> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, any>) : {});
+/** An ISO moment, or null when absent or unreadable. */
+const isoOrNull = (v: unknown): string | null => {
+  if (typeof v !== "string" || !v.trim()) return null;
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+};
 
 export function toReturnFile(row: ReturnRow, lines: SavLine[], fallbackCurrency = "CHF"): SavReturnFile {
   const raw = obj(row.rawJson);
@@ -134,6 +161,7 @@ export function toReturnFile(row: ReturnRow, lines: SavLine[], fallbackCurrency 
     status: RETURN_WORDS[row.localStatus] ?? row.localStatus,
     localStatus: row.localStatus,
     createdAt: new Date(row.createdAt).toISOString(),
+    requestedAt: isoOrNull(raw.return?.createdAt),
     label: row.returnLabelNumber,
     reasonCode: row.returnReasonCode,
     reasonLabel: row.returnReasonLabel,

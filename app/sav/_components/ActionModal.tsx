@@ -77,8 +77,12 @@ export function ActionModal({
   const [note, setNote] = useState("");
   const [notifyCustomer, setNotifyCustomer] = useState(true);
   const [preview, setPreview] = useState<ActionPreview | null>(null);
-  // Both return choices stay readable while the other one is computed: the quote does not depend on the choice.
+  // Both return choices stay readable while the other one is computed: the quote does not depend on the choice,
+  // nor does the amount Théo agreed to (it caps both).
   const [lastQuote, setLastQuote] = useState<ActionPreview["returnQuote"]>(null);
+  const [lastCap, setLastCap] = useState<number | null>(null);
+  // Return refund that needs Théo to confirm the amount: what is proposed to him (null: the amount of the preview).
+  const [askAmount, setAskAmount] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -110,7 +114,10 @@ export function ActionModal({
       const r = await savApi<{ preview: ActionPreview }>("/api/sav/actions/preview", body());
       if (mine === call.current) {
         setPreview(r.preview);
-        if (r.preview.returnQuote) setLastQuote(r.preview.returnQuote);
+        if (r.preview.returnQuote) {
+          setLastQuote(r.preview.returnQuote);
+          setLastCap(r.preview.authorization.ok ? (r.preview.authorization.maxAmount ?? null) : null);
+        }
       }
     } catch (err) {
       if (mine === call.current) {
@@ -176,7 +183,12 @@ export function ActionModal({
               : `Rembourser ${fmtMoney(preview.amount, currency)}`;
   const quote = preview?.returnQuote ?? lastQuote;
   const draft = preview && customerMessage ? customerMessage(preview, target.kind === "ADDRESS_CHANGE" ? address : null) : null;
-  const askable = refused && (target.kind === "GESTURE" ? amountOk : isReturn && /Demander à Théo/.test(refused));
+  // What Théo is asked from a refused return refund: his agreement, or his agreement on an amount (worn pair, price unknown).
+  const askKind = isReturn && preview && !preview.authorization.ok ? (preview.authorization.ask ?? null) : null;
+  const proposed = askKind !== "AMOUNT" || !preview ? null : askAmount === null ? preview.amount : askAmount.trim() === "" ? null : Number(askAmount.replace(",", "."));
+  // Never above what the rule gives: Théo's amount can only take something off.
+  const proposedOk = proposed !== null && Number.isFinite(proposed) && proposed > 0 && preview !== null && proposed <= preview.amount + 0.005;
+  const askable = refused && (target.kind === "GESTURE" ? amountOk : askKind !== null);
 
   const ask = () => {
     if (!preview) return;
@@ -184,8 +196,11 @@ export function ActionModal({
       onAsk({ action: "GESTURE", lineId: null, amount: parsedAmount, text: `Geste commercial de ${fmtMoney(parsedAmount, currency)} : ` });
       return;
     }
-    const how = preview.mode === "RETURN_CARD" ? `${fmtMoney(preview.amount, currency)} sur la carte` : `avoir de ${fmtMoney(preview.amount, currency)}`;
-    onAsk({ action: "RETURN_REFUND", lineId: preview.lineId, amount: null, text: `Rembourser le retour (${how}) malgré : ${refused ?? ""}` });
+    if (askKind === "AMOUNT" && !proposedOk) return;
+    const asked = askKind === "AMOUNT" ? proposed : null;
+    const shown = asked ?? preview.amount;
+    const how = preview.mode === "RETURN_CARD" ? `${fmtMoney(shown, currency)} sur la carte` : `avoir de ${fmtMoney(shown, currency)}`;
+    onAsk({ action: "RETURN_REFUND", lineId: preview.lineId, amount: asked, text: `Rembourser le retour (${how}) malgré : ${refused ?? ""}` });
   };
 
   return (
@@ -222,19 +237,33 @@ export function ActionModal({
             <div className="grid gap-2 sm:grid-cols-2" role="group" aria-label="Remboursement du retour">
               {(["CARD", "STORE_CREDIT"] as ReturnRefundMethod[]).map((m) => {
                 const option = quote ? (m === "CARD" ? quote.card : quote.storeCredit) : null;
+                const capped = option !== null && lastCap !== null && lastCap < option.amount;
                 const detail = !quote
                   ? ""
-                  : m === "CARD"
-                    ? quote.eu
-                      ? "UE : intégral, sans frais"
-                      : `−${quote.card.feePercent} % de frais (${fmtMoney(quote.card.fee, currency)})`
-                    : quote.storeCredit.bonus > 0
-                      ? `+${quote.storeCredit.bonusPercent} % de bonus (${fmtMoney(quote.storeCredit.bonus, currency)})`
-                      : "sans bonus";
+                  : capped
+                    ? `montant confirmé par Théo (règle : ${fmtMoney(option.amount, currency)})`
+                    : m === "CARD"
+                      ? quote.eu
+                        ? "UE : intégral, sans frais"
+                        : `−${quote.card.feePercent} % de frais (${fmtMoney(quote.card.fee, currency)})`
+                      : quote.storeCredit.bonus > 0
+                        ? `+${quote.storeCredit.bonusPercent} % de bonus (${fmtMoney(quote.storeCredit.bonus, currency)})`
+                        : "sans bonus";
                 return (
-                  <button key={m} type="button" disabled={busy} aria-pressed={method === m} onClick={() => (m === method ? undefined : edit(setMethod)(m))} className={`${btnCls(method === m ? "primary" : "plain")} flex-col items-start text-left`}>
+                  <button
+                    key={m}
+                    type="button"
+                    disabled={busy}
+                    aria-pressed={method === m}
+                    onClick={() => {
+                      if (m === method) return;
+                      setAskAmount(null);
+                      edit(setMethod)(m);
+                    }}
+                    className={`${btnCls(method === m ? "primary" : "plain")} flex-col items-start text-left`}
+                  >
                     <span>{m === "CARD" ? "Sur la carte (paiement d'origine)" : "En avoir boutique"}</span>
-                    <span className="text-xs font-normal opacity-80">{option ? `${fmtMoney(option.amount, currency)} · ${detail}` : "…"}</span>
+                    <span className="text-xs font-normal opacity-80">{option ? `${fmtMoney(capped ? lastCap : option.amount, currency)} · ${detail}` : "…"}</span>
                   </button>
                 );
               })}
@@ -283,9 +312,21 @@ export function ActionModal({
               </details>
             ) : null}
             {refused ? <Banner tone="amber">{refused}</Banner> : null}
+            {askKind === "AMOUNT" ? (
+              <label className="block text-sm">
+                <span className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                  Montant à faire confirmer par Théo ({currency}, {fmtMoney(preview.amount, currency)} au plus)
+                </span>
+                <input value={askAmount ?? preview.amount.toFixed(2)} onChange={(e) => setAskAmount(e.target.value)} inputMode="decimal" className={fieldCls} aria-invalid={!proposedOk} />
+              </label>
+            ) : null}
             {askable ? (
-              <Btn variant="primary" onClick={ask}>
-                {target.kind === "GESTURE" && parsedAmount !== null ? `Demander à Théo pour ${fmtMoney(parsedAmount, currency)}` : "Demander à Théo"}
+              <Btn variant="primary" disabled={askKind === "AMOUNT" && !proposedOk} onClick={ask}>
+                {target.kind === "GESTURE" && parsedAmount !== null
+                  ? `Demander à Théo pour ${fmtMoney(parsedAmount, currency)}`
+                  : askKind === "AMOUNT" && proposedOk && proposed !== null
+                    ? `Demander à Théo pour ${fmtMoney(proposed, currency)}`
+                    : "Demander à Théo"}
               </Btn>
             ) : null}
             {allowed && preview.enabled ? (

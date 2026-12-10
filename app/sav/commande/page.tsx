@@ -8,8 +8,7 @@ import type { ActionPreview, SavActionRow } from "@/lib/sav/actions";
 import type { OrderFile } from "@/lib/sav/orderFile";
 import { REPLY_LABELS, REPLY_USES_AMOUNT, draftReply, suggestedReply, type Lang, type ReplyKind } from "@/lib/sav/replies";
 import type { SavRequestRow } from "@/lib/sav/requests";
-import { quoteReturnRefund } from "@/lib/sav/returnFees";
-import type { SavReturnFile } from "@/lib/sav/returnFiles";
+import { REQUEST_DATE_UNKNOWN, quoteReturnFile, returnRequestDate, type SavReturnFile } from "@/lib/sav/returnFiles";
 import { stageLabel, type ActionId, type Decision, type LineStage, type SavLine, type Verdict } from "@/lib/sav/rules";
 import { ActionModal, type ActionTarget } from "../_components/ActionModal";
 import { Banner, Btn, Chip, RequestLine, WHO, btnCls, cardCls, fieldCls, fmtDay, fmtDayTime, fmtMoney, savApi } from "../_components/ui";
@@ -123,7 +122,8 @@ function ReturnFilesCard({ file, onRefund }: { file: FileRow; onRefund: (r: SavR
       </div>
       <ul className="space-y-2">
         {file.returns.map((r) => {
-          const q = quoteReturnRefund({ items: r.items, currency: order.currency, deliveredAt: r.deliveredAt, requestedAt: r.createdAt, countryCode: country });
+          const q = quoteReturnFile(r, { currency: order.currency, countryCode: country });
+          const asked = returnRequestDate(r);
           const open = r.localStatus !== "completed" && r.localStatus !== "rejected";
           return (
             <li key={r.id} className="rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700">
@@ -131,6 +131,7 @@ function ReturnFilesCard({ file, onRefund }: { file: FileRow; onRefund: (r: SavR
                 <Chip tone={RETURN_TONE[r.localStatus] ?? "slate"}>{r.status}</Chip>
                 <span className="font-medium text-slate-900 dark:text-slate-100">{r.name ?? "Retour"}</span>
                 <span className="text-xs text-slate-500 dark:text-slate-400">
+                  {asked.known && fmtDay(asked.at) !== fmtDay(r.createdAt) ? `demandé le ${fmtDay(asked.at)}, ` : ""}
                   ouvert le {fmtDay(r.createdAt)}
                   {r.label ? `, étiquette ${r.label}` : ""}
                 </span>
@@ -147,7 +148,9 @@ function ReturnFilesCard({ file, onRefund }: { file: FileRow; onRefund: (r: SavR
               ) : null}
               {open ? (
                 <div className="mt-1 text-slate-700 dark:text-slate-200">
-                  {q.days === null ? "Date de livraison inconnue. " : `Livré le ${fmtDay(r.deliveredAt)}, retour ouvert ${q.days} jour${q.days > 1 ? "s" : ""} après${q.withinWindow ? "" : ` : hors délai de ${q.windowDays} jours`}. `}
+                  {q.days === null
+                    ? `Date de livraison inconnue : délai de ${q.windowDays} jours pas vérifiable, accord de Théo nécessaire. `
+                    : `Livré le ${fmtDay(r.deliveredAt)}, retour ${asked.known ? "demandé" : "ouvert"} ${q.days} jour${q.days > 1 ? "s" : ""} après${q.withinWindow ? "" : ` : hors délai de ${q.windowDays} jours`}${asked.known ? "" : ` (${REQUEST_DATE_UNKNOWN})`}. `}
                   Sur la carte {fmtMoney(q.card.amount, order.currency)}
                   {q.eu ? " (UE, sans frais)" : ` (−${q.card.feePercent} %)`} · en avoir {fmtMoney(q.storeCredit.amount, order.currency)}
                   {q.storeCredit.bonus > 0 ? ` (+${q.storeCredit.bonusPercent} %)` : ""}

@@ -90,6 +90,8 @@ export function RequestLine({ item, children }: { item: SavRequestRow; children?
         </span>
       </div>
       <p className="mt-1 whitespace-pre-wrap text-slate-900 dark:text-slate-100">{item.text}</p>
+      {/* The amount an agreement covers is the one recorded, whatever the text says. */}
+      {item.amount !== null ? <p className="mt-1 text-xs font-medium text-slate-700 dark:text-slate-200">Montant de l&apos;accord : {item.amount.toFixed(2)} au plus</p> : null}
       {item.status !== "OPEN" && (item.answer || item.answeredAt) ? (
         <p className="mt-1 whitespace-pre-wrap text-slate-600 dark:text-slate-300">
           <span className="font-medium">{WHO[item.answeredBy ?? ""] ?? item.answeredBy ?? "Réponse"}</span>, {fmtDayTime(item.answeredAt)}

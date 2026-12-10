@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { toReturnFile, type ReturnRow } from "./returnFiles";
+import { REQUEST_DATE_UNKNOWN, quoteReturnFile, returnRequestDate, toReturnFile, type ReturnRow } from "./returnFiles";
 import type { SavLine } from "./rules";
 
 const line = (over: Partial<SavLine> = {}): SavLine => ({
@@ -70,5 +70,35 @@ describe("a return file on the order file", () => {
     expect(f.items).toEqual([{ title: "Nike Dunk Low Panda", size: "42", sku: "DD1391-100-42", quantity: 1, unitPrice: 135, lineId: "111", priceFromOrder: true }]);
     expect(f.refund).toEqual({ method: "store_credit", amount: 157.5 });
     expect(f.status).toBe("terminé, remboursé");
+  });
+});
+
+describe("the request date the 14 days are counted to", () => {
+  it("is the date of the return in Shopify (written by the return sync), when it is there and readable", () => {
+    const f = toReturnFile(row({ rawJson: { return: { id: "gid://shopify/Return/1", name: "#8101-R1", status: "OPEN", createdAt: "2026-12-05T08:30:00Z" } } }), [line()]);
+    expect(f.requestedAt).toBe("2026-12-05T08:30:00.000Z");
+    expect(f.createdAt).toBe("2026-12-08T10:00:00.000Z");
+    expect(returnRequestDate(f)).toEqual({ at: "2026-12-05T08:30:00.000Z", known: true });
+    for (const createdAt of [undefined, null, "", "pas une date", 42]) {
+      expect(toReturnFile(row({ rawJson: { return: { name: "#8101-R1", createdAt } } }), [line()]).requestedAt, String(createdAt)).toBeNull();
+    }
+    expect(toReturnFile(row({ rawJson: null }), [line()]).requestedAt).toBeNull();
+  });
+  it("a request accepted late is counted from the customer's request, not from the day the file was opened", () => {
+    // Delivered on the 4th; asked in Shopify on the 10th (day 6); accepted and filed on the 20th (day 16).
+    const raw = { return: { name: "#8101-R1", createdAt: "2026-12-10T09:00:00Z" }, lineItems: [{ title: "Nike Dunk Low Panda", sku: "DD1391-100-42", quantity: 1, unitAmount: 150 }] };
+    const f = toReturnFile(row({ createdAt: new Date("2026-12-20T10:00:00Z"), rawJson: raw }), [line()]);
+    expect(quoteReturnFile(f, { currency: "CHF", countryCode: "CH" })).toMatchObject({ days: 6, withinWindow: true, gross: 135, card: { amount: 128.25 } });
+  });
+  it("unknown: the file date stands in, and the words to say so are fixed", () => {
+    const f = toReturnFile(row({ createdAt: new Date("2026-12-20T10:00:00Z") }), [line()]);
+    expect(returnRequestDate(f)).toEqual({ at: "2026-12-20T10:00:00.000Z", known: false });
+    expect(quoteReturnFile(f, { currency: "CHF", countryCode: "CH" })).toMatchObject({ days: 16, withinWindow: false });
+    expect(REQUEST_DATE_UNKNOWN).toBe("date de demande inconnue, date du dossier utilisée");
+  });
+  it("an unknown delivery date leaves the days unknown", () => {
+    const f = toReturnFile(row(), [line({ deliveredAt: null })]);
+    expect(f.deliveredAt).toBeNull();
+    expect(quoteReturnFile(f, { currency: "CHF", countryCode: "CH" })).toMatchObject({ days: null, lastDay: null });
   });
 });

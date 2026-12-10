@@ -43,6 +43,7 @@ const returnFile = (over: Partial<SavReturnFile> = {}): SavReturnFile => ({
   status: "contrôlé, remboursement à faire",
   localStatus: "inspected",
   createdAt: "2026-12-08T10:00:00Z",
+  requestedAt: "2026-12-08T10:00:00Z",
   label: null,
   reasonCode: "SIZE_CHANGE",
   reasonLabel: "Changement de taille",
@@ -168,26 +169,64 @@ describe("return refund: preview", () => {
     expect(p).toMatchObject({ amount: 104.5, lineId: "222" }); // 110 − 5 % = 104.50
   });
   it("says why it cannot be done yet, with the amounts", async () => {
-    const cases: [Partial<SavReturnFile>, RegExp][] = [
-      [{ localStatus: "pending_receipt" }, /pas encore reçu et contrôlé/],
-      [{ localStatus: "failed" }, /en erreur/],
-      [{ localStatus: "completed" }, /déjà remboursé/],
-      [{ reasonCode: "DEFECTIVE_ITEM", reasonLabel: "Article reçu défectueux" }, /pas un retour volontaire/],
-      [{ inspection: { condition: "worn", restocked: false, note: "semelle sale" } }, /portée.*Demander à Théo/],
-      [{ createdAt: "2026-12-19T10:00:00Z", deliveredAt: "2026-12-04T09:00:00Z" }, /15 jours après la livraison/],
+    const catalogue = { title: "Nike Dunk Low Panda", size: "42", sku: "DD1391-100-42", quantity: 1, unitPrice: 150, lineId: null, priceFromOrder: false };
+    const cases: [Partial<SavReturnFile>, RegExp, "AGREEMENT" | "AMOUNT" | undefined][] = [
+      [{ localStatus: "pending_receipt" }, /pas encore reçu et contrôlé/, undefined],
+      [{ localStatus: "failed" }, /en erreur/, undefined],
+      [{ localStatus: "completed" }, /déjà remboursé/, undefined],
+      [{ reasonCode: "DEFECTIVE_ITEM", reasonLabel: "Article reçu défectueux" }, /pas un retour volontaire/, undefined],
+      [{ inspection: { condition: "worn", restocked: false, note: "semelle sale" } }, /portée.*Montant à confirmer par Théo\. Demander l'accord de Théo/, "AMOUNT"],
+      [{ createdAt: "2026-12-19T10:00:00Z", requestedAt: "2026-12-19T10:00:00Z", deliveredAt: "2026-12-04T09:00:00Z" }, /Retour demandé 15 jours après la livraison.*Demander l'accord de Théo/, "AGREEMENT"],
+      [{ items: [catalogue], lineIds: [] }, /Article pas retrouvé sur la commande.*Demander l'accord de Théo/, "AMOUNT"],
+      [{ deliveredAt: null }, /Date de livraison inconnue.*Demander l'accord de Théo/, "AGREEMENT"],
     ];
-    for (const [over, reason] of cases) {
+    for (const [over, reason, asked] of cases) {
       const { actions } = setup(fileOf({ returns: [returnFile(over)] }));
       const p = await actions.preview(ask(), "sav");
-      expect(p.authorization, JSON.stringify(over)).toEqual({ ok: false, reason: expect.stringMatching(reason) });
+      expect(p.authorization, JSON.stringify(over)).toEqual(asked ? { ok: false, reason: expect.stringMatching(reason), ask: asked } : { ok: false, reason: expect.stringMatching(reason) });
       expect(p.amount).toBe(142.5);
     }
   });
   it("Théo may refund outside the window; his agreement opens it for the SAV", async () => {
-    const late = returnFile({ createdAt: "2026-12-19T10:00:00Z" });
+    const late = returnFile({ createdAt: "2026-12-19T10:00:00Z", requestedAt: "2026-12-19T10:00:00Z" });
     expect((await setup(fileOf({ returns: [late] })).actions.preview(ask(), "admin")).authorization.ok).toBe(true);
     prismaMock.savRequest.findMany.mockResolvedValue([{ id: "Q1", action: "RETURN", lineId: "111", amount: null }]);
     expect((await setup(fileOf({ returns: [late] })).actions.preview(ask(), "sav")).authorization).toEqual({ ok: true, requestId: "Q1" });
+  });
+  it("counts the 14 days to the customer's request in Shopify, not to the day the file was opened", async () => {
+    // Delivered on the 4th, asked on the 10th, accepted and filed on the 20th: day 6, in time.
+    const { actions } = setup(fileOf({ returns: [returnFile({ requestedAt: "2026-12-10T09:00:00Z", createdAt: "2026-12-20T10:00:00Z" })] }));
+    const p = await actions.preview(ask(), "sav");
+    expect(p.authorization).toEqual({ ok: true, requestId: null });
+    expect(p.returnQuote).toMatchObject({ days: 6, withinWindow: true });
+    expect(p.summary.join(" ")).toMatch(/Livré le 04\.12\.2026, retour demandé le 10\.12\.2026 : 6 jours, dans le délai de 14 jours\./);
+    expect(p.summary.join(" ")).not.toMatch(/date de demande inconnue/);
+  });
+  it("request date unknown: the file date is used, and the preview says so", async () => {
+    const { actions } = setup(fileOf({ returns: [returnFile({ requestedAt: null, createdAt: "2026-12-08T10:00:00Z" })] }));
+    const p = await actions.preview(ask(), "sav");
+    expect(p.returnQuote).toMatchObject({ days: 4, withinWindow: true });
+    expect(p.summary.join(" ")).toMatch(/Livré le 04\.12\.2026, dossier de retour ouvert le 08\.12\.2026 \(date de demande inconnue, date du dossier utilisée\) : 4 jours, dans le délai/);
+    expect(p.authorization.ok).toBe(true);
+  });
+  it("delivery date unknown: the preview says so, and the refund waits for Théo's agreement", async () => {
+    const file = fileOf({ returns: [returnFile({ deliveredAt: null })] });
+    const p = await setup(file).actions.preview(ask(), "sav");
+    expect(p.summary.join(" ")).toMatch(/Date de livraison inconnue : le délai de 14 jours ne peut pas être vérifié \(retour demandé le 08\.12\.2026\)/);
+    expect(p.authorization).toMatchObject({ ok: false, ask: "AGREEMENT" });
+    expect((await setup(file).actions.preview(ask(), "admin")).authorization).toEqual({ ok: false, reason: expect.stringMatching(/Suivi des retours/) });
+    prismaMock.savRequest.findMany.mockResolvedValue([{ id: "Q1", action: "RETURN_REFUND", lineId: "111", amount: null }]);
+    expect((await setup(file).actions.preview(ask(), "sav")).authorization).toEqual({ ok: true, requestId: "Q1" });
+  });
+  it("an article not found on the order is refused, even for Théo, until an amount is agreed", async () => {
+    const catalogue = returnFile({ items: [{ title: "Nike Dunk Low Panda", size: "42", sku: "OLD-SKU", quantity: 1, unitPrice: 150, lineId: null, priceFromOrder: false }], lineIds: [] });
+    const p = await setup(fileOf({ returns: [catalogue] })).actions.preview(ask(), "sav");
+    expect(p.items).toEqual([{ label: "Nike Dunk Low Panda (42) (prix catalogue)", quantity: 1, amount: 150 }]);
+    expect(p.summary.join(" ")).toMatch(/Montant à confirmer par Théo : les montants ci-dessous ne sont que le calcul de la règle\./);
+    expect((await setup(fileOf({ returns: [catalogue] })).actions.preview(ask(), "admin")).authorization.ok).toBe(false);
+    prismaMock.savRequest.findMany.mockResolvedValue([{ id: "Q4", action: "RETURN_REFUND", lineId: null, amount: new Prisma.Decimal("120.00") }]);
+    const agreed = await setup(fileOf({ returns: [catalogue] })).actions.preview(ask(), "sav");
+    expect(agreed).toMatchObject({ amount: 120, authorization: { ok: true, requestId: "Q4", maxAmount: 120 } });
   });
   it("logistics may not refund, a refund already made from the file is not offered again", async () => {
     expect((await setup(fileOf()).actions.preview(ask(), "logistics")).authorization.ok).toBe(false);
@@ -197,6 +236,43 @@ describe("return refund: preview", () => {
   it("refuses an unknown file or a missing choice", async () => {
     await expect(setup(fileOf()).actions.preview(ask({ returnId: "nope" }), "sav")).rejects.toMatchObject({ status: 404 });
     await expect(setup(fileOf()).actions.preview(ask({ method: null }), "sav")).rejects.toThrow(/carte ou en avoir/);
+  });
+});
+
+describe("return refund: a worn pair and Théo's amount", () => {
+  const worn = () => fileOf({ returns: [returnFile({ inspection: { condition: "worn", restocked: false, note: "semelle sale" } })] });
+
+  it("his agreement without an amount: « montant à confirmer par Théo », and nothing can be confirmed", async () => {
+    prismaMock.savRequest.findMany.mockResolvedValue([{ id: "Q2", action: "RETURN_REFUND", lineId: "111", amount: null }]);
+    const { actions, refundReturn } = setup(worn(), { enabled: true });
+    const p = await actions.preview(ask(), "sav");
+    expect(p.authorization).toEqual({ ok: false, reason: expect.stringMatching(/L'accord de Théo ne donne pas de montant\. Montant à confirmer par Théo\./), ask: "AMOUNT" });
+    expect(p.summary.join(" ")).toMatch(/Montant à confirmer par Théo/);
+    await expect(actions.execute({ ...ask(), opKey: "op-key-0010", expectedAmount: 142.5 }, "sav")).rejects.toMatchObject({ status: 403, message: expect.stringMatching(/Montant à confirmer par Théo/) });
+    expect(refundReturn).not.toHaveBeenCalled();
+    expect(prismaMock.savAction.create).not.toHaveBeenCalled();
+  });
+  it("his agreement on an amount: refunded up to that amount, whichever the choice, and journaled with it", async () => {
+    prismaMock.savRequest.findMany.mockResolvedValue([{ id: "Q3", action: "RETURN_REFUND", lineId: "111", amount: new Prisma.Decimal("100.00") }]);
+    const { actions, refundReturn } = setup(worn(), { enabled: true });
+    const p = await actions.preview(ask(), "sav");
+    expect(p).toMatchObject({ amount: 100, methods: [{ amount: 100 }], authorization: { ok: true, requestId: "Q3", maxAmount: 100 } });
+    expect(p.returnQuote).toMatchObject({ card: { amount: 142.5 }, storeCredit: { amount: 157.5 } });
+    expect(p.summary.join(" ")).toMatch(/Accord de Théo sur le montant : 100\.00 CHF au plus\./);
+    expect(p.summary.join(" ")).toMatch(/100\.00 CHF remboursés sur le moyen de paiement d'origine : montant confirmé par Théo \(la règle donne 142\.50 CHF\)/);
+    expect((await actions.preview(ask({ method: "STORE_CREDIT" }), "sav")).amount).toBe(100);
+    const done = await actions.execute({ ...ask(), opKey: "op-key-0011", expectedAmount: 100 }, "sav");
+    expect(done.message).toBe("Retour remboursé : 100.00 CHF sur le moyen de paiement d'origine.");
+    expect(refundReturn).toHaveBeenCalledWith(expect.objectContaining({ method: "original", amount: 100, reason: expect.stringMatching(/montant confirmé par Théo, 100\.00 au lieu de 142\.50 CHF/) }));
+    const created = prismaMock.savAction.create.mock.calls[0][0].data;
+    expect(created).toMatchObject({ requestId: "Q3", mode: "RETURN_CARD" });
+    expect(created.amount.toString()).toBe("100");
+  });
+  it("an amount above what the rule gives changes nothing: Théo's amount only takes off", async () => {
+    prismaMock.savRequest.findMany.mockResolvedValue([{ id: "Q5", action: "RETURN_REFUND", lineId: "111", amount: new Prisma.Decimal("150.00") }]);
+    const { actions } = setup(worn());
+    expect(await actions.preview(ask(), "sav")).toMatchObject({ amount: 142.5, authorization: { ok: true, maxAmount: 150 } });
+    expect(await actions.preview(ask({ method: "STORE_CREDIT" }), "sav")).toMatchObject({ amount: 150 });
   });
 });
 
