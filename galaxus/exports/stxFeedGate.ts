@@ -112,7 +112,10 @@ export function shouldOmitStxFromGalaxusFeed(input: {
  * out of any CSV before upload — belt-and-braces for stale snapshots that predate
  * the row-level guard.
  *
- * Runs one seq scan of SupplierVariant (ILIKE cannot use a btree; deliberately NOT indexed: a partial index on STX would cover ~1M frequently repriced rows and kill HOT updates on `price`). Filters in Postgres.
+ * Served by the partial index "SupplierVariant_stx_over500_idx" (STX rows priced above
+ * STX_NONFOCUS_MAX_CHF, ~70k of 1M): index-only scan, ~80 ms instead of a 3 GB seq scan.
+ * The index predicate hard-codes 500: lowering STX_NONFOCUS_MAX_CHF below it stays correct
+ * but falls back to the seq scan until the index is rebuilt.
  */
 export async function loadStxFeedGateProviderKeys(): Promise<Set<string>> {
   // Callers add to / iterate the set: hand out a copy, keep the memoized one intact.
@@ -125,10 +128,9 @@ export function __resetStxFeedGateKeysCache() {
 }
 
 /**
- * One full seq scan of SupplierVariant (~3 GB, ~11 s) per call: STX is half the table, so a
- * providerKey range/prefix index cannot help (checked with EXPLAIN) and `price` stays unindexed
- * on purpose. Every feed upload asked for it again; the set is now reused for a few minutes
- * inside the worker (GALAXUS_FEED_GATE_KEYS_CACHE_MS, default 10 min, 0 = off).
+ * Every feed upload asks for this set; it is reused for a few minutes inside the worker
+ * (GALAXUS_FEED_GATE_KEYS_CACHE_MS, default 10 min, 0 = off). The query itself is cheap
+ * since "SupplierVariant_stx_over500_idx" (it used to seq-scan ~3 GB, 12-60 s per call).
  */
 const stxFeedGateKeysMemo = memoizeAsyncWithTtl(queryStxFeedGateProviderKeys, feedGateKeysCacheMs);
 
