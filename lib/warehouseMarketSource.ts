@@ -1,5 +1,5 @@
 import { Pool } from "pg";
-import { transactionPoolerReason } from "@/lib/localChannelMirror";
+import { readOnlyQuery, transactionPoolerReason } from "@/lib/localChannelMirror";
 import type { MarketOffer } from "@/lib/warehouse/pricing";
 import type { LocalGtinHit } from "@/shopify/restock/scanRestockOrchestrator";
 
@@ -26,7 +26,9 @@ function marketPool(url: string): Pool {
     max: 2,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 8_000,
-    options: "-c default_transaction_read_only=on -c statement_timeout=8000",
+    // No session-level read-only GUC (a pooler may hand the backend to the production app): each read runs in its
+    // own READ ONLY transaction (readOnlyQuery).
+    options: "-c statement_timeout=8000",
   });
   return pool;
 }
@@ -44,7 +46,11 @@ export function marketCatalogReader(): ((gtin: string) => Promise<LocalGtinHit |
     const codes = [gtin, gtin.length === 12 ? `0${gtin}` : gtin.length === 13 && gtin.startsWith("0") ? gtin.slice(1) : null].filter(
       (c): c is string => Boolean(c)
     );
-    const r = await marketPool(url).query(
+    const r = await readOnlyQuery<{
+      urlKey: string | null; styleId: string | null; name: string | null; brand: string | null;
+      imageUrl: string | null; sizeEu: string | null; sizeUs: string | null;
+    }>(
+      marketPool(url),
       `SELECT p."urlKey", p."styleId", p."name", p."brand", p."imageUrl", v."sizeEu", v."sizeUs"
          FROM "KickDBVariant" v JOIN "KickDBProduct" p ON p."id" = v."productId"
         WHERE (v."gtin" = ANY($1::text[]) OR v."ean" = ANY($1::text[])) AND (v."sizeEu" IS NOT NULL OR v."sizeUs" IS NOT NULL)
@@ -71,7 +77,8 @@ export function marketOffersReader(): ((gtins: string[]) => Promise<MarketOffer[
   if (!url) return null;
   return async (gtins) => {
     if (gtins.length === 0) return [];
-    const r = await marketPool(url).query(
+    const r = await readOnlyQuery<MarketOffer>(
+      marketPool(url),
       `SELECT "gtin", "price"::text AS "price", "providerKey", "lastSyncAt" FROM "SupplierVariant" WHERE "gtin" = ANY($1::text[]) AND "stock" > 0 AND "price" > 0`,
       [gtins]
     );

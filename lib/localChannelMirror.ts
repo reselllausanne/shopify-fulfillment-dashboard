@@ -73,7 +73,9 @@ function poolFor(url: string, readOnly: boolean): Pool {
       max: 2,
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 10_000,
-      options: readOnly ? "-c default_transaction_read_only=on -c statement_timeout=20000" : undefined,
+      // No session-level GUC here: a pooler may hand this backend to the production app afterwards. Read-only is
+      // enforced per transaction instead (readOnlyQuery).
+      options: readOnly ? "-c statement_timeout=20000" : undefined,
     });
     pools.set(key, p);
   }
@@ -87,8 +89,33 @@ export async function closeMirrorPools(): Promise<void> {
 
 const q = (name: string) => `"${name.replace(/"/g, '""')}"`;
 
+/**
+ * One statement inside a READ ONLY transaction: the server refuses any write, and nothing of it outlives the COMMIT,
+ * so a pooled backend handed to another client afterwards is untouched (a session-level
+ * `default_transaction_read_only=on` through the Supabase transaction pooler broke production writes on 2026-12-10).
+ */
+export async function readOnlyQuery<R extends Record<string, unknown> = Record<string, unknown>>(
+  pool: Pool,
+  sql: string,
+  params: unknown[] = [],
+): Promise<{ rows: R[]; rowCount: number | null }> {
+  const c = await pool.connect();
+  try {
+    await c.query("begin read only");
+    const r = await c.query(sql, params);
+    await c.query("commit");
+    return { rows: r.rows as R[], rowCount: r.rowCount };
+  } catch (err) {
+    await c.query("rollback").catch(() => undefined);
+    throw err;
+  } finally {
+    c.release();
+  }
+}
+
 async function columnsOf(pool: Pool, table: string): Promise<string[]> {
-  const r = await pool.query<{ c: string }>(
+  const r = await readOnlyQuery<{ c: string }>(
+    pool,
     "select column_name c from information_schema.columns where table_schema = 'public' and table_name = $1 and is_generated = 'NEVER' order by ordinal_position",
     [table],
   );
@@ -157,7 +184,8 @@ export async function mirrorChannelsOnce(opts: {
       let from = marks.get(table) ?? opts.since;
       let maxSeen = from;
       for (;;) {
-        const page = await src.query<{ j: string; u: Date }>(
+        const page = await readOnlyQuery<{ j: string; u: Date }>(
+          src,
           `select to_jsonb(x)::text j, x."updatedAt" u from (select ${list} from public.${q(table)}
              where "updatedAt" >= $1 order by "updatedAt" limit ${PAGE}) x`,
           [from],
