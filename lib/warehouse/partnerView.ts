@@ -17,7 +17,6 @@ import { invalid, notFound } from "./errors";
  */
 
 export type PartnerUnitStatus =
-  | "IN_CONTROL"
   | "STORED"
   | "SALE_AUTHORIZED"
   | "BLOCKED"
@@ -26,26 +25,45 @@ export type PartnerUnitStatus =
   | "SOLD"
   | "OUT";
 
+/**
+ * What the depositor reads. A pair of an accepted depositor (partner active + deposit agreement ACTIVE) is sold as soon
+ * as its control is passed and he entered a price (lib/warehouse/pairChoice): there is no per-pair sale authorisation
+ * and no « stockage seul » for these pairs any more.
+ *   SALE_AUTHORIZED  « En vente »     accepted, control passed, not blocked, a validated CHF price above zero
+ *   STORED           « Prix à saisir » accepted, control passed, not blocked, no price yet
+ *   BLOCKED          « Retenue »      control pending or failed, sale blocked, or the deposit agreement is not active
+ * The keys are kept (APIs, filters, links); only the meaning and the words changed.
+ */
 const STATUS_LABELS: Record<PartnerUnitStatus, string> = {
-  IN_CONTROL: "En contrôle",
-  STORED: "En stock — stockage seul",
-  SALE_AUTHORIZED: "Autorisée à la vente",
-  BLOCKED: "Bloquée — en vérification",
+  STORED: "Prix à saisir",
+  SALE_AUTHORIZED: "En vente",
+  BLOCKED: "Retenue",
   IN_TRANSIT: "En transfert entre sites",
   CHECKING: "Localisation en vérification",
   SOLD: "Vendue",
   OUT: "Sortie du stock",
 };
 
-/** One readable status from the independent internal states. "Publiée" does not exist in lot 1. */
-export function partnerUnitStatus(u: { presence: string; qcState: string; saleState: string; outReason?: string | null }): PartnerUnitStatus {
+export const partnerStatusLabel = (status: string): string => STATUS_LABELS[status as PartnerUnitStatus] ?? "Statut à préciser";
+
+/**
+ * One readable status from the independent internal states. `accepted`: the partner is active and an agreement is
+ * ACTIVE; `priced`: a validated CHF price above zero exists for the pair. Same rule as STATUS_SQL below.
+ */
+export function partnerUnitStatus(u: {
+  presence: string;
+  qcState: string;
+  saleState: string;
+  outReason?: string | null;
+  accepted: boolean;
+  priced: boolean;
+}): PartnerUnitStatus {
   if (u.presence === "OUT") return u.outReason === "SOLD" ? "SOLD" : "OUT";
   if (u.presence === "IN_TRANSIT" || u.presence === "THIRD_PARTY") return "IN_TRANSIT";
   if (u.presence === "MISSING") return "CHECKING";
-  if (u.qcState === "QUARANTINE" || u.saleState === "BLOCKED") return "BLOCKED";
-  if (u.qcState === "PENDING") return "IN_CONTROL";
-  if (u.saleState === "SALE_AUTHORIZED") return "SALE_AUTHORIZED";
-  return "STORED";
+  if (u.qcState !== "PASSED" || u.saleState === "BLOCKED") return "BLOCKED";
+  if (!u.accepted) return "BLOCKED";
+  return u.priced ? "SALE_AUTHORIZED" : "STORED";
 }
 
 const STATUS_SQL = Prisma.sql`
@@ -54,9 +72,15 @@ const STATUS_SQL = Prisma.sql`
     WHEN u."presence" = 'OUT' THEN 'OUT'
     WHEN u."presence" IN ('IN_TRANSIT', 'THIRD_PARTY') THEN 'IN_TRANSIT'
     WHEN u."presence" = 'MISSING' THEN 'CHECKING'
-    WHEN u."qcState" = 'QUARANTINE' OR u."saleState" = 'BLOCKED' THEN 'BLOCKED'
-    WHEN u."qcState" = 'PENDING' THEN 'IN_CONTROL'
-    WHEN u."saleState" = 'SALE_AUTHORIZED' THEN 'SALE_AUTHORIZED'
+    WHEN u."qcState" <> 'PASSED' OR u."saleState" = 'BLOCKED' THEN 'BLOCKED'
+    WHEN NOT EXISTS (
+      SELECT 1 FROM "Partner" pa JOIN "WarehouseDepositAgreement" ag ON ag."partnerId" = pa."id" AND ag."status" = 'ACTIVE'
+      WHERE pa."id" = u."ownerPartnerId" AND pa."active"
+    ) THEN 'BLOCKED'
+    WHEN EXISTS (
+      SELECT 1 FROM "WarehouseUnitPrice" pr
+      WHERE pr."unitId" = u."id" AND pr."itemId" = u."itemId" AND pr."status" = 'VALIDATED' AND pr."publicPrice" > 0 AND pr."currency" = 'CHF'
+    ) THEN 'SALE_AUTHORIZED'
     ELSE 'STORED'
   END`;
 
@@ -67,9 +91,11 @@ export type PartnerStockSummary = {
   depositorCode: string | null;
   /** Pairs physically held for the partner (present, in control or on the shelf). */
   held: number;
-  inControl: number;
+  /** « Prix à saisir »: accepted, controlled, no price yet. */
   stored: number;
+  /** « En vente »: accepted, controlled, priced. */
   saleAuthorized: number;
+  /** « Retenue »: control pending or failed, sale blocked, agreement not active. */
   blocked: number;
   inTransit: number;
   checking: number;
@@ -91,7 +117,6 @@ export type PartnerStockSummary = {
 export async function getPartnerStockSummary(conn: WarehouseConn, partnerId: string): Promise<PartnerStockSummary> {
   const counts = await conn.$queryRaw<any[]>(Prisma.sql`
     SELECT count(*) FILTER (WHERE u."presence" = 'PRESENT')::int AS "held",
-           count(*) FILTER (WHERE s.st = 'IN_CONTROL')::int AS "inControl",
            count(*) FILTER (WHERE s.st = 'STORED')::int AS "stored",
            count(*) FILTER (WHERE s.st = 'SALE_AUTHORIZED')::int AS "saleAuthorized",
            count(*) FILTER (WHERE s.st = 'BLOCKED')::int AS "blocked",
@@ -121,7 +146,6 @@ export async function getPartnerStockSummary(conn: WarehouseConn, partnerId: str
   return {
     depositorCode: await getDepositorCode(conn, partnerId),
     held: c.held,
-    inControl: c.inControl,
     stored: c.stored,
     saleAuthorized: c.saleAuthorized,
     blocked: c.blocked,
@@ -174,7 +198,7 @@ const PARTNER_UNIT_SELECT = Prisma.sql`
 const toPartnerUnit = (r: any): PartnerUnitRow => ({
   ...r,
   shortRef: unitShortRef(r.id),
-  statusLabel: STATUS_LABELS[r.status as PartnerUnitStatus],
+  statusLabel: partnerStatusLabel(r.status),
   receivedAt: new Date(r.receivedAt).toISOString(),
 });
 
@@ -243,7 +267,6 @@ export type PartnerItemGroup = {
   itemSizeLabel: string | null;
   itemImageUrl: string | null;
   quantity: number;
-  inControl: number;
   stored: number;
   saleAuthorized: number;
   blocked: number;
@@ -266,7 +289,6 @@ export async function listPartnerStockByItem(
   const rows = await conn.$queryRaw<PartnerItemGroup[]>(Prisma.sql`
     SELECT u."itemId", i."name" AS "itemName", i."brand" AS "itemBrand", i."styleCode" AS "itemStyleCode", i."sizeLabel" AS "itemSizeLabel",
            i."imageUrl" AS "itemImageUrl", count(*)::int AS "quantity",
-           count(*) FILTER (WHERE s.st = 'IN_CONTROL')::int AS "inControl",
            count(*) FILTER (WHERE s.st = 'STORED')::int AS "stored",
            count(*) FILTER (WHERE s.st = 'SALE_AUTHORIZED')::int AS "saleAuthorized",
            count(*) FILTER (WHERE s.st IN ('BLOCKED', 'CHECKING'))::int AS "blocked",
@@ -323,7 +345,8 @@ export async function getPartnerUnit(conn: WarehouseConn, partnerId: string, uni
     }
     if (m.type === "SALE_STATE") {
       const to = m.changes?.saleState?.[1];
-      label = to === "SALE_AUTHORIZED" ? "Autorisée à la vente" : to === "BLOCKED" ? "Vente suspendue" : to === "STORAGE_ONLY" ? "Stockage seul" : null;
+      // Only a block is news to the depositor: « Autorisée » / « stockage seul » no longer decide whether a pair is sold.
+      label = to === "BLOCKED" ? "Vente suspendue" : null;
     }
     if (label) timeline.push({ at: new Date(m.createdAt).toISOString(), label });
   }
