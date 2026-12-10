@@ -94,7 +94,8 @@ describe("shipping rows — one unit, one next step", () => {
     const [row] = buildShippingRows([line("1", [supply("NOT_BOUGHT")])], [pair("P1", { ownerKind: "PARTNER", ownerName: "Dépôt" })], [], NOW);
     expect([row.step, row.pair]).toEqual(["TO_BUY", null]);
     expect(row.note).toContain("accord");
-    const [sold] = buildShippingRows([line("1", [supply("NOT_BOUGHT")])], [pair("P1", { ownerKind: "PARTNER", saleState: "SALE_AUTHORIZED" })], [], NOW);
+    const depositSale = { agreementActive: true, hasPrice: true };
+    const [sold] = buildShippingRows([line("1", [supply("NOT_BOUGHT")])], [pair("P1", { ownerKind: "PARTNER", saleState: "SALE_AUTHORIZED", depositSale })], [], NOW);
     expect(sold.step).toBe("PICK");
   });
 

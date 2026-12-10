@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { classifyScan } from "./codes";
 import { isSalesLinkEnabled } from "./config";
 import type { WarehouseConn, WarehouseDb } from "./db";
+import { depositSaleBlockers, depositSaleFactsFromRow, type DepositSaleFacts } from "./depositSale";
 import { conflict, invalid, notFound } from "./errors";
 import { assertWritesEnabled } from "./operations";
 import { recordOpenLines } from "./saleLines";
@@ -197,8 +198,41 @@ export function whyBlocked(r: { step: ShippingStep; ageDays: number; late: boole
   return null;
 }
 
-/** A pair kept for a depositor with no sale right never serves an order on its own. */
-const isFreeToSell = (c: SaleCandidate) => c.blockers.length === 0 && !(c.ownerKind === "PARTNER" && c.saleState === "STORAGE_ONLY");
+/**
+ * A shelf candidate and, for a depositor's pair, what must also hold for it to serve an order (depositSale.ts): an
+ * ACTIVE agreement and a price entered. Filled by withDepositSaleFacts; absent = unknown = not met (never sold by default).
+ */
+export type ShippingCandidate = SaleCandidate & { depositSale?: DepositSaleFacts | null };
+
+/** Attach those facts to the depositor pairs among these candidates (one read; own pairs are left as they are). */
+export async function withDepositSaleFacts(conn: WarehouseConn, candidates: SaleCandidate[]): Promise<ShippingCandidate[]> {
+  const ids = [...new Set(candidates.filter((c) => c.ownerKind === "PARTNER").map((c) => c.unitId))];
+  if (!ids.length) return candidates;
+  // Keep in step with units.setUnitSaleState: the price in force (VALIDATED = set by the partner or staff, > 0).
+  const rows = await conn.$queryRaw<{ unitId: string; agreementActive: boolean | null; hasPrice: boolean | null }[]>(Prisma.sql`
+    SELECT u."id" AS "unitId",
+           EXISTS (SELECT 1 FROM "WarehouseDepositAgreement" ag WHERE ag."partnerId" = u."ownerPartnerId" AND ag."status" = 'ACTIVE') AS "agreementActive",
+           EXISTS (SELECT 1 FROM "WarehouseUnitPrice" pr
+                    WHERE pr."unitId" = u."id" AND pr."itemId" = u."itemId" AND pr."status" = 'VALIDATED' AND pr."publicPrice" > 0) AS "hasPrice"
+    FROM "WarehouseUnit" u WHERE u."id" IN (${Prisma.join(ids)})`);
+  const facts = new Map(rows.map((r) => [r.unitId, depositSaleFactsFromRow(r)]));
+  return candidates.map((c) => (c.ownerKind === "PARTNER" ? { ...c, depositSale: facts.get(c.unitId) ?? null } : c));
+}
+
+/**
+ * Why a pair does not serve an order on its own, or null when it is free to sell. A depositor's pair needs the sale
+ * right, an ACTIVE agreement and a price entered. Own pairs are unchanged.
+ */
+export function notFreeToSellReason(c: ShippingCandidate): string | null {
+  if (c.blockers.length) return c.blockers.join(", ");
+  if (c.ownerKind !== "PARTNER") return null;
+  if (c.saleState === "STORAGE_ONLY") return "paire d'un déposant en « stockage seul »";
+  const missing = depositSaleBlockers(c.depositSale);
+  return missing.length ? `paire d'un déposant : ${missing.join(", ")}` : null;
+}
+
+/** A pair kept for a depositor with no sale right, no active agreement or no price never serves an order on its own. */
+export const isFreeToSell = (c: ShippingCandidate) => notFreeToSellReason(c) === null;
 
 const pairFromCandidate = (c: SaleCandidate): ShippingPair => ({
   unitId: c.unitId,
@@ -232,7 +266,7 @@ const byUrgency = (a: ShippingLineInput, b: ShippingLineInput) =>
  */
 export function buildShippingRows(
   lines: ShippingLineInput[],
-  candidates: SaleCandidate[],
+  candidates: ShippingCandidate[],
   allocations: SaleAllocationView[],
   now: number = Date.now()
 ): ShippingRow[] {
@@ -345,10 +379,11 @@ export async function getShippingBoard(conn: WarehouseConn, opts: { fresh?: bool
     return { available: false, reason: "La liste des commandes est illisible pour le moment." };
   }
   const gtins = [...new Set(snapshot.lines.map((l) => l.gtin).filter((g): g is string => Boolean(g)))];
-  const [candidates, allocations] = await Promise.all([
+  const [found, allocations] = await Promise.all([
     listSaleCandidates(conn, gtins, { allowStorageOnly: true }),
     listActiveAllocations(conn),
   ]);
+  const candidates = await withDepositSaleFacts(conn, found);
   const rows = buildShippingRows(snapshot.lines, candidates, allocations);
   return { available: true, at: snapshot.at, rows, ...summarize(rows), warnings: snapshot.warnings, reservationsEnabled: isSalesLinkEnabled() };
 }
@@ -407,7 +442,7 @@ export async function scanForShipping(conn: WarehouseConn, rawCode: string): Pro
     if (scan.kind !== "UNIT") return nothing("Étiquette inconnue dans le stock.");
     const gtins = await conn.$queryRaw<{ value: string }[]>(Prisma.sql`
       SELECT "value" FROM "WarehouseItemAlias" WHERE "itemId" = ${scan.unit.itemId} AND "namespace" = 'GTIN'`);
-    const candidates = await listSaleCandidates(conn, gtins.map((g) => g.value), { allowStorageOnly: true });
+    const candidates = await withDepositSaleFacts(conn, await listSaleCandidates(conn, gtins.map((g) => g.value), { allowStorageOnly: true }));
     const mine = candidates.find((c) => c.unitId === scan.unit.id) ?? null;
     const held = board.rows.filter((r) => r.pair?.unitId === scan.unit.id && r.pair.allocationId);
     const pair: ScannedPair = {
@@ -416,7 +451,7 @@ export async function scanForShipping(conn: WarehouseConn, rawCode: string): Pro
       name: scan.unit.itemName ?? "Paire",
       sizeLabel: scan.unit.itemSizeLabel,
       locationCode: scan.unit.currentLocationCode,
-      blockers: held.length ? [] : !mine ? ["paire sortie du stock ou déjà réservée"] : mine.blockers.length ? mine.blockers : isFreeToSell(mine) ? [] : ["paire d'un déposant en « stockage seul »"],
+      blockers: held.length ? [] : !mine ? ["paire sortie du stock ou déjà réservée"] : mine.blockers.length ? mine.blockers : [notFreeToSellReason(mine)].filter((x): x is string => x !== null),
     };
     if (held.length) return { kind: "PAIR", message: "Cette paire est réservée pour cette commande.", pair, rows: held };
     const keys = new Set(gtins.map((g) => gtinKey(g.value)));
@@ -476,12 +511,11 @@ export async function reserveForShipping(
   const line = snapshot.lines.find((l) => l.channel === input.channel && l.lineRef === input.lineRef);
   if (!line) throw notFound("Ligne de commande à expédier");
   if (!line.gtin) throw conflict("CONFLICT", "Cette ligne n'a pas de code-barres : impossible de vérifier la paire.");
-  const candidates = await listSaleCandidates(db, [line.gtin], { allowStorageOnly: true });
+  const candidates = await withDepositSaleFacts(db, await listSaleCandidates(db, [line.gtin], { allowStorageOnly: true }));
   const pair = candidates.find((c) => c.unitId === input.unitId);
   // A pair already reserved or gone is left to the reservation itself, which answers a repeated gesture.
   if (pair && !isFreeToSell(pair)) {
-    const why = pair.blockers.length ? pair.blockers.join(", ") : "paire d'un déposant en « stockage seul »";
-    throw conflict("UNIT_STATE_CONFLICT", `Paire non réservable : ${why}.`);
+    throw conflict("UNIT_STATE_CONFLICT", `Paire non réservable : ${notFreeToSellReason(pair)}.`);
   }
   if (!pair) {
     const same = await db.$queryRaw<{ ok: number }[]>(Prisma.sql`
