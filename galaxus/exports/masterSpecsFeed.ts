@@ -16,6 +16,11 @@ import {
 } from "@/galaxus/exports/feedValidation";
 import { pickGalaxusProductImageList } from "@/galaxus/exports/productImages";
 import { publishStxStockFromAsks } from "@/galaxus/stx/stockPublish";
+import {
+  expressShelfPublishedStock,
+  readExpressShelfStandardAsks,
+  resolveExpressShelfFeed,
+} from "@/galaxus/stx/expressShelfLock";
 import { isStxMarketplacePublishableDeliveryType } from "@/galaxus/stx/variantPriceLanes";
 import { isGalaxusSellableStock } from "@/galaxus/exports/feedEligibility";
 import {
@@ -234,6 +239,19 @@ export function buildMasterRowsFromCandidates(
         liquidationLocked: manualLock,
       });
       effectiveStock = merged.finalStock;
+    }
+    const shelf = resolveExpressShelfFeed({
+      providerKey,
+      gtin: gtinKey || supplierVariant?.gtin,
+      manualStock,
+      standardBuyPrice: supplierVariant?.standardBuyPrice,
+      standardSuggestedRetailInclVat: supplierVariant?.standardSuggestedRetailPriceInclVat,
+      standardAsks: readExpressShelfStandardAsks(supplierVariant?.manualNote),
+      deliveryType,
+      variantStock: baseStock,
+    });
+    if (shelf) {
+      effectiveStock = expressShelfPublishedStock(shelf, { deliveryType, computedStock: effectiveStock });
     }
     if (!Number.isFinite(effectiveStock) || effectiveStock <= 0) continue;
     // GLD MOQ 3: never add assortment rows that cannot fill a min order (stock 1–2 → Galaxus OOS).

@@ -26,6 +26,7 @@ import {
 } from "@/galaxus/jobs/bulkSql";
 import { resolveCanonicalKickdbImageList } from "@/galaxus/kickdb/imageResolver";
 import { scheduleStxRefreshMarketplaceFeedPush } from "@/galaxus/ops/stxRefreshFeedPush";
+import { rememberExpressShelfStandardAsksFromPayload } from "@/galaxus/stx/expressShelfLockDb";
 import { IngestLogBatch } from "@/galaxus/jobs/ingestLogBatch";
 import {
   loadFocusBrandOverdueProducts,
@@ -601,6 +602,10 @@ export async function ingestStxFromRawPayload(
   if (created > 0 || updated > 0 || stockZeroed > 0) {
     scheduleStxRefreshMarketplaceFeedPush(supplierVariantIds);
   }
+
+  await rememberExpressShelfStandardAsksFromPayload(payload).catch((err) => {
+    console.warn("[galaxus][express-shelf-lock] standard asks note failed", err);
+  });
 
   const durationMs = Date.now() - startedAt;
   if (created > 0 || updated > 0 || stockZeroed > 0 || mappingRes.inserted > 0) {
