@@ -25,6 +25,7 @@ vi.mock("@/lib/warehouse/operations", async (importOriginal) => ({
 }));
 
 import { receiveUnit } from "@/lib/warehouse/batches";
+import { runOperation } from "@/lib/warehouse/operations";
 import { setReceivedUnitListener } from "@/lib/warehouse/receiveHook";
 import {
   closeSupplierLineFromReceivedUnit,
@@ -430,6 +431,16 @@ describe("plugged into the warehouse reception (lib/warehouse/receiveHook.ts)", 
     expect(result).toBe(reception.result);
     expect(logged).toHaveBeenCalledTimes(1);
     expect(String(logged.mock.calls[0][0])).toContain("U-WIRED");
+  });
+
+  it("receiveUnit answers a replayed reception stored without its pair, and tells nobody", async () => {
+    const { db, state } = fakeDb({ orders: [order("O1")], lines: [line("L1", "O1")] });
+    const stored = { opKey: "rcv-12345678", replayed: true };
+    vi.mocked(runOperation).mockResolvedValueOnce(stored as never);
+    await expect(receiveUnit(db, { opKey: "rcv-12345678", batchId: "B1", itemId: "I1" }, { role: "logistics", operatorId: null, stationId: null })).resolves.toBe(stored);
+    expect(state.calls).toEqual([]);
+    expect(state.receipts).toEqual([]);
+    expect(logged).not.toHaveBeenCalled();
   });
 
   it("receiveUnit hands the received pair to the supplier side", async () => {

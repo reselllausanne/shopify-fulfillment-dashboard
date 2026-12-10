@@ -1,5 +1,5 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
-import { entry, withEntry } from "./history";
+import { RECEIVE_AUTO, entry, withEntry } from "./history";
 import { settledStatus } from "./status";
 import { PO_ACTIVE, type LineStatus, type PoStatus } from "./types";
 
@@ -281,7 +281,7 @@ async function recordOnLine(db: Db, lineId: string, orderId: string, r: Receipt)
       order.lines.map((l) => ({ status: (l.id === line.id && lineClosed ? "RECEIVED" : l.status) as LineStatus }))
     );
     const note = `Ligne ${line.lineNo} : ${received}/${line.quantity} reçue${received > 1 ? "s" : ""}${r.batchRef ? `, lot ${r.batchRef}` : ""}${next !== from ? " : commande reçue" : ""}.`;
-    const data: Prisma.SupplierPurchaseOrderUpdateInput = { history: withEntry(order.history, entry(r.now, r.actor, "RECEIVE_AUTO", { from, to: next, note })) };
+    const data: Prisma.SupplierPurchaseOrderUpdateInput = { history: withEntry(order.history, entry(r.now, r.actor, RECEIVE_AUTO, { from, to: next, note })) };
     if (next !== from) {
       data.status = next;
       if (next === "RECEIVED") data.receivedAt = r.now;

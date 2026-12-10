@@ -492,8 +492,12 @@ export async function receiveUnit(db: WarehouseDb, input: ReceiveUnitInput, ctx:
           );
     return { unit: await getUnitSummary(tx, unit.id), print, taskId, line, exception };
   });
-  // Whoever waits for this pair hears it (receiveHook.ts: its supplier-order line closes by itself). Never throws.
-  await notifyUnitReceived(db, { unitId: received.unit.id, batchId: input.batchId, gtin: received.unit.itemGtin, size: received.unit.itemSizeLabel, actor: ctx.role });
+  // Whoever waits for this pair hears it (receiveHook.ts: its supplier-order line closes by itself). Never throws,
+  // not even on a replayed answer stored without its pair: the reception is already committed.
+  const unit = received.unit as ReceiveUnitResult["unit"] | undefined;
+  if (unit?.id) {
+    await notifyUnitReceived(db, { unitId: unit.id, batchId: input.batchId, gtin: unit.itemGtin ?? null, size: unit.itemSizeLabel ?? null, actor: ctx.role ?? null });
+  }
   return received;
 }
 
