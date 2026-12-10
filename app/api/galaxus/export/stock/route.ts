@@ -19,6 +19,7 @@ import {
 } from "@/galaxus/exports/alternative";
 import {
   buildFeedMappingsWhere,
+  buildFeedMappingsWhereSql,
   createTrmFeedExclusionStats,
   recordTrmFeedExclusion,
   totalTrmFeedExclusions,
@@ -229,11 +230,11 @@ export async function GET(request: Request) {
   };
 
   if (all && !supplier && providerKeys.length === 0 && isFeedHeapScanEnabled()) {
-    // Full catalog: read SupplierVariant once in physical order (see feedHeapScan.ts) instead
-    // of ~530 random-IO pages; the election restores the id-desc winners and row order.
+    // Full catalog: read every table once in physical order (see feedHeapScan.ts) instead of
+    // ~530 random-IO pages; the election restores the id-desc winners and row order.
     const election = createOrderIndependentGtinElection(electionOptions);
     const scan = await scanFeedMappingsInHeapOrder({
-      mappingsWhere: mappingsWhere as Record<string, unknown>,
+      mappingsWhereSql: buildFeedMappingsWhereSql(supplier, all),
       kickdbVariantSelect,
       logTag: "[GALAXUS][EXPORT][STOCK]",
       onPage: async (mappings) => {

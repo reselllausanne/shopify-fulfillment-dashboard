@@ -36,6 +36,14 @@ describe("hasGalaxusPrimaryImage", () => {
 });
 
 describe("attachHasImageSignalToMappings", () => {
+  it("leaves a signal the loader already decided untouched", async () => {
+    const decidedFalse = { supplierVariant: { supplierVariantId: "ner_1", hasImageSignal: false, hostedImageUrl: null } };
+    const decidedTrue = { supplierVariant: { supplierVariantId: "ner_2", hasImageSignal: true, sourceImageUrl: null } };
+    await attachHasImageSignalToMappings([decidedFalse, decidedTrue]);
+    expect(decidedFalse.supplierVariant.hasImageSignal).toBe(false);
+    expect(decidedTrue.supplierVariant.hasImageSignal).toBe(true);
+  });
+
   it("matches pickGalaxus: absolute URL in images JSON, not mere non-empty JSON", async () => {
     const withHttp = {
       supplierVariant: {

@@ -104,6 +104,8 @@ export async function attachHasImageSignalToMappings(mappings: any[]): Promise<v
   for (const mapping of mappings) {
     const variant = mapping?.supplierVariant;
     if (!variant) continue;
+    // Already decided by the loader (heap-order scan evaluates the same rule while it holds the row).
+    if (typeof variant.hasImageSignal === "boolean") continue;
     if (hasAbsoluteImageUrl(variant)) {
       variant.hasImageSignal = true;
       continue;
