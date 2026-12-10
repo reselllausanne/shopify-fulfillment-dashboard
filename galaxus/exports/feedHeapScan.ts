@@ -18,7 +18,9 @@ import { prismaDirect } from "@/app/lib/prisma";
  * A ctid is only stable inside one snapshot (an UPDATE moves the row), so the whole scan runs
  * in one REPEATABLE READ transaction: every row is seen exactly once, as of scan start.
  *
- * Kill switch: GALAXUS_FEED_HEAP_SCAN=0 puts the exports back on the `id DESC` paging.
+ * Opt-in: GALAXUS_FEED_HEAP_SCAN=1 turns it on. It is OFF by default until one full stock and
+ * offer export has been compared against the `id DESC` paging on real data (2026-12-10: the
+ * SQL and plans were checked on prod, the logic by unit tests, never an end-to-end run).
  */
 export const FEED_HEAP_SCAN_CHUNK_BLOCKS = 640;
 /** Stay far below the 32 767 bind-parameter limit of one statement. */
@@ -26,7 +28,7 @@ const MAPPING_LOOKUP_BATCH = 10_000;
 const DEFAULT_TX_TIMEOUT_MS = 2 * 60 * 60 * 1000;
 
 export function isFeedHeapScanEnabled(): boolean {
-  return String(process.env.GALAXUS_FEED_HEAP_SCAN ?? "1").trim() !== "0";
+  return String(process.env.GALAXUS_FEED_HEAP_SCAN ?? "0").trim() === "1";
 }
 
 function txTimeoutMs(): number {
