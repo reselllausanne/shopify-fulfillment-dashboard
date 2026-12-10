@@ -149,7 +149,7 @@ export function ReturnModal({ sale, onClose, onDone }: { sale: SaleAllocationVie
     setBusy(true);
     setError(null);
     try {
-      const r = await whGesture<{ savTask?: { id: string; title: string } | null }>("sales/return", {
+      const r = await whGesture<{ savTask?: { id: string; title: string } | null; savReturnFile?: { status: string; message: string | null } | null }>("sales/return", {
         opKey: newOpKey("rt"),
         unitId: sale.unitId,
         locationId,
@@ -159,7 +159,9 @@ export function ReturnModal({ sale, onClose, onDone }: { sale: SaleAllocationVie
         note: note.trim() || null,
       });
       const word = state === "QUARANTINE" ? "Paire revenue, mise en quarantaine." : state === "PASSED" ? "Paire revenue et contrôlée : à ranger." : "Paire revenue : contrôle à faire.";
-      onDone(r?.savTask ? `${word} Le SAV a une tâche : décider le remboursement.` : word);
+      const done = r?.savTask ? `${word} Le SAV a une tâche : décider le remboursement.` : word;
+      // Whether the Shopify return file is now checked (refund unlocked on the SAV sheet), or why not.
+      onDone(r?.savReturnFile?.message ? `${done} ${r.savReturnFile.message}` : done);
       onClose();
     } catch (err) {
       setError(errorMessage(err));
@@ -212,6 +214,9 @@ export function ReturnModal({ sale, onClose, onDone }: { sale: SaleAllocationVie
             ]}
           />
           <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">La paire revient sans droit de vente : il se redonne sur sa fiche, après contrôle.</div>
+          {kind === "CUSTOMER_RETURN" ? (
+            <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">« Contrôlée » ou « Problème » débloque le remboursement au SAV ; « À contrôler » le laisse bloqué.</div>
+          ) : null}
         </div>
         <Field label="Posée où">
           {locations === null ? (

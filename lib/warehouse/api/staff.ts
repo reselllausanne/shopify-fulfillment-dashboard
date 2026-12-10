@@ -1180,7 +1180,8 @@ const routes: StaffRoute[] = [
         by: c.ctx.role,
       });
       const savTask = opened.task;
-      return { ...r, savTask, savTaskError: opened.error };
+      // The Shopify return file checked by this scan (unlocks the SAV refund), or why it stays manual.
+      return { ...r, savTask, savTaskError: opened.error, savReturnFile: opened.returnFile };
     },
   },
   {

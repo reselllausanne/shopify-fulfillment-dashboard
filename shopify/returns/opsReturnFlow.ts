@@ -197,6 +197,10 @@ export async function restockInspectedShopifyReturn(input: { id: string; by: str
   if (row.localStatus !== "inspected" || raw.opsInspection?.restocked) {
     throw new OpsReturnError("Seule une paire contrôlée et pas encore remise en stock peut l'être.", 409);
   }
+  if (raw.opsInspection?.stockBy === "warehouse") {
+    // The pair is in the warehouse stock (its quarantine): a Shopify restock here would count it twice.
+    throw new OpsReturnError("La paire est à l'entrepôt : la sortir de quarantaine depuis sa fiche (Entrepôt).", 409);
+  }
   await claim(row.id, ["inspected"], "inspecting");
   try {
     const lineItems = Array.isArray(raw.lineItems) ? raw.lineItems : [];
@@ -488,5 +492,180 @@ export async function refuseShopifyReturn(input: { id: string; reason: string; b
       data: { localStatus: "inspected", failureMessage: error instanceof Error ? error.message : String(error) },
     });
     throw error;
+  }
+}
+
+/**
+ * A pair of a Shopify order scanned back at the warehouse (« Retours », Entrepôt) and declared checked there
+ * (« Contrôlée » or « Problème »). That is the logistics step of the two-step flow above: the return file of the
+ * order becomes `inspected` and the refund opens on the SAV order file, without a second control in
+ * « Suivi des retours ».
+ *
+ * - Nothing is sent to Shopify and no stock moves here: the warehouse scan already put the pair in the warehouse
+ *   stock (or its quarantine), so the Shopify restock of `inspectShopifyReturn` is not run (it would count it twice).
+ * - A return of several pairs opens once the last pair is scanned; each scan is kept on the file (one per pair).
+ * - Idempotent: the same pair scanned twice, or a file already checked, changes nothing.
+ * - Never throws: the warehouse return is never undone by this; what could not be done comes back as a message.
+ */
+export type WarehouseReturnReceiptInput = {
+  channel: string | null;
+  orderRef: string | null;
+  /** The return number typed at the warehouse, when any: picks the file when the order has several. */
+  returnRef: string | null;
+  returnKind: string | null;
+  /** PENDING (to check), PASSED (checked, like new), QUARANTINE (problem). */
+  qcState: string | null;
+  unitId: string | null;
+  labelCode: string | null;
+  boxCondition: string | null;
+  note: string | null;
+  by: string;
+};
+
+export type WarehouseReturnReceipt = {
+  /**
+   * unlocked: the file is checked, the SAV may refund. partial: pairs still to come. already: nothing to do.
+   * not_checked: pair declared « À contrôler ». none / ambiguous / error: the control stays manual.
+   * skipped: not a Shopify customer return.
+   */
+  status: "unlocked" | "partial" | "already" | "not_checked" | "none" | "ambiguous" | "error" | "skipped";
+  returnId: string | null;
+  message: string | null;
+};
+
+type WarehouseReceiptEntry = { unitId: string; labelCode: string | null; qcState: string; note: string | null; boxCondition: string | null; by: string; at: string };
+
+const MANUAL = "le contrôle se fait à la main dans « Suivi des retours »";
+
+function orderNameVariants(ref: string): string[] {
+  const bare = ref.replace(/^#/, "");
+  return [...new Set([ref, bare, `#${bare}`])];
+}
+
+function returnQuantity(row: { quantity?: number | null }, raw: any): number {
+  const lines = Array.isArray(raw?.lineItems) ? raw.lineItems : [];
+  const fromLines = lines.reduce((sum: number, l: any) => sum + (Number(l?.quantity) > 0 ? Number(l.quantity) : 0), 0);
+  if (fromLines > 0) return fromLines;
+  return Number(row.quantity) > 0 ? Number(row.quantity) : 1;
+}
+
+function matchesReturnRef(row: { id: string; externalReturnId: string; returnLabelNumber: string | null }, raw: any, ref: string): boolean {
+  const want = ref.trim().toLowerCase().replace(/^#/, "");
+  if (!want) return false;
+  const keys = [row.id, row.externalReturnId, row.externalReturnId.split("/").pop(), row.returnLabelNumber, raw?.return?.name]
+    .map((k) => String(k ?? "").trim().toLowerCase().replace(/^#/, ""))
+    .filter(Boolean);
+  return keys.includes(want);
+}
+
+export async function receiveShopifyReturnFromWarehouse(input: WarehouseReturnReceiptInput): Promise<WarehouseReturnReceipt> {
+  const skip: WarehouseReturnReceipt = { status: "skipped", returnId: null, message: null };
+  if (!String(input.channel ?? "").toUpperCase().startsWith("SHOPIFY")) return skip;
+  if (input.returnKind !== "CUSTOMER_RETURN") return skip;
+  const ref = String(input.orderRef ?? "").trim();
+  const unitId = String(input.unitId ?? "").trim();
+  if (!ref || !unitId) return skip;
+  const orderName = ref.startsWith("#") ? ref : `#${ref}`;
+  try {
+    if (input.qcState !== "PASSED" && input.qcState !== "QUARANTINE") {
+      return {
+        status: "not_checked",
+        returnId: null,
+        message: `Paire « à contrôler » : le remboursement de la commande ${orderName} reste bloqué au SAV ; une fois la paire contrôlée, ${MANUAL}.`,
+      };
+    }
+    const rows = await prisma.marketplaceReturn.findMany({
+      where: { platform: "shopify", externalOrderId: { in: orderNameVariants(ref) } },
+      orderBy: { createdAt: "desc" },
+    });
+    const withRaw = rows.map((row) => ({ row, raw: ((row.rawJson as any) || {}) as any }));
+    const seen = withRaw.find(({ raw }) => Array.isArray(raw.warehouseReceipts) && raw.warehouseReceipts.some((r: any) => r?.unitId === unitId));
+    if (seen) return { status: "already", returnId: seen.row.id, message: null };
+
+    const typed = input.returnRef ? withRaw.filter(({ row, raw }) => matchesReturnRef(row, raw, input.returnRef!)) : [];
+    const pool = typed.length ? typed : withRaw;
+    const open = pool.filter(({ row }) => RECEIVABLE.includes(row.localStatus));
+    if (open.length === 0) {
+      if (pool.length) {
+        return { status: "already", returnId: pool[0].row.id, message: `Le retour de la commande ${orderName} est déjà contrôlé.` };
+      }
+      return {
+        status: "none",
+        returnId: null,
+        message: `Aucun dossier retour Shopify pour la commande ${orderName} : rien à débloquer au SAV (si le client a un retour, ${MANUAL}).`,
+      };
+    }
+    if (open.length > 1) {
+      return {
+        status: "ambiguous",
+        returnId: null,
+        message: `Plusieurs retours ouverts pour la commande ${orderName} : ${MANUAL} (ou saisir le numéro de retour).`,
+      };
+    }
+
+    const { row, raw } = open[0];
+    const now = new Date();
+    const by = `Entrepôt (${input.by})`;
+    const receipt: WarehouseReceiptEntry = {
+      unitId,
+      labelCode: input.labelCode ?? null,
+      qcState: input.qcState,
+      note: input.note?.trim() || null,
+      boxCondition: input.boxCondition ?? null,
+      by,
+      at: now.toISOString(),
+    };
+    const receipts: WarehouseReceiptEntry[] = [...(Array.isArray(raw.warehouseReceipts) ? raw.warehouseReceipts : []), receipt];
+    const needed = returnQuantity(row, raw);
+
+    if (receipts.length < needed) {
+      const res = await prisma.marketplaceReturn.updateMany({
+        where: { id: row.id, platform: "shopify", localStatus: { in: RECEIVABLE } },
+        data: {
+          rawJson: { ...raw, warehouseReceipts: receipts },
+          auditLogJson: pushAudit(row.auditLogJson, { ...receipt, step: "warehouse_return_pair_received", ok: true, of: needed }),
+        },
+      });
+      if (res.count !== 1) return { status: "error", returnId: row.id, message: `Le retour de la commande ${orderName} a changé d'état entre-temps : ${MANUAL}.` };
+      return {
+        status: "partial",
+        returnId: row.id,
+        message: `${receipts.length} paire(s) sur ${needed} reçue(s) pour le retour de la commande ${orderName} : le remboursement SAV se débloque à la dernière.`,
+      };
+    }
+
+    const problems = receipts.filter((r) => r.qcState === "QUARANTINE");
+    const inspection = {
+      condition: (problems.length ? "damaged" : "ok") as InspectionCondition,
+      boxOk: !receipts.some((r) => r.boxCondition === "DAMAGED" || r.boxCondition === "MISSING"),
+      note: problems.length ? problems.map((r) => r.note).filter(Boolean).join(" · ") || "Problème constaté à l'entrepôt." : null,
+      // In the warehouse stock (not in its quarantine). Shopify stock is not touched here: see above.
+      restocked: problems.length === 0,
+      stockBy: "warehouse",
+      by,
+      at: now.toISOString(),
+    };
+    const res = await prisma.marketplaceReturn.updateMany({
+      where: { id: row.id, platform: "shopify", localStatus: { in: RECEIVABLE } },
+      data: {
+        localStatus: "inspected",
+        processStep: "awaiting_refund",
+        receivedAt: now,
+        failureMessage: null,
+        rawJson: { ...raw, warehouseReceipts: receipts, opsInspection: inspection },
+        auditLogJson: pushAudit(row.auditLogJson, { ...inspection, step: "warehouse_return_inspected", ok: true, units: receipts.map((r) => r.unitId) }),
+      },
+    });
+    if (res.count !== 1) return { status: "error", returnId: row.id, message: `Le retour de la commande ${orderName} a changé d'état entre-temps : ${MANUAL}.` };
+    return {
+      status: "unlocked",
+      returnId: row.id,
+      message: problems.length
+        ? `Retour de la commande ${orderName} contrôlé (problème signalé) : le SAV décide du remboursement sur la fiche.`
+        : `Retour de la commande ${orderName} contrôlé : le SAV peut rembourser depuis la fiche.`,
+    };
+  } catch (error) {
+    console.error("[OPS][RETURN] warehouse receipt failed", orderName, error);
+    return { status: "error", returnId: null, message: `Le dossier retour de la commande ${orderName} n'a pas pu être mis à jour : ${MANUAL}.` };
   }
 }

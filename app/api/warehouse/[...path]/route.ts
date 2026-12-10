@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { listCupsQueues, matchCupsQueue } from "@/lib/cupsQueues";
 import { isLocalStation, printLabelLocally } from "@/lib/printEnv";
-import { openReturnDecisionTask, type SavTaskDetails } from "@/lib/sav/tasks";
+import { openWarehouseReturn } from "@/lib/sav/warehouseReturn";
 import { cachedLookupGtinOnline, lookupStyleOnline } from "@/lib/warehouseGtinLookup";
 import { handleStaffRequest } from "@/lib/warehouse/api/http";
 import { staffRoutes } from "@/lib/warehouse/api/staff";
@@ -64,7 +64,8 @@ setStyleCatalogLookup(lookupStyleOnline);
  */
 setSaleLineSource(channelSaleLineSource);
 // A pair scanned back opens a task for customer service (lib/sav), plugged in here to keep lib/warehouse isolated.
-setReturnTaskOpener((input) => openReturnDecisionTask({ ...input, details: input.details as SavTaskDetails }));
+// Declared checked at the warehouse, it also marks the Shopify return file checked: the SAV refund unlocks.
+setReturnTaskOpener(openWarehouseReturn);
 
 /**
  * « Écarts avec la boutique » (read only): the shop's physical stock per location, as the inventory sync
