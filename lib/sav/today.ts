@@ -1,7 +1,7 @@
 import { prisma } from "@/app/lib/prisma";
 import { bookTablesExist, type BookUnit } from "@/lib/orderbook/book";
 import { CHANNEL_LABEL, OPEN_STATES, STATE_LABEL, type Channel, type UnitState } from "@/lib/orderbook/types";
-import { gorgiasConfig, listOpenTickets, type GorgiasTicket } from "./gorgias";
+import { gorgiasEnvStatus, listOpenTickets, type GorgiasEnvStatus, type GorgiasTicket } from "./gorgias";
 import { gorgiasLinksForTasks } from "./gorgiasLinks";
 import { listSavRequests, type SavRequestRow } from "./requests";
 import { listSavTasks, savOrderName, type SavTaskRow } from "./tasks";
@@ -68,7 +68,8 @@ export type SavToday = {
   requests: SavRequestRow[];
   late: LateUnit[];
   returns: ReturnRow[];
-  gorgias: { configured: boolean; domain: string | null; tickets: GorgiasTicket[]; error: string | null };
+  /** `missing` / `invalid`: the variables to set when it is not wired (names only, never a value). */
+  gorgias: { configured: boolean; domain: string | null; missing: GorgiasEnvStatus["missing"]; invalid: GorgiasEnvStatus["invalid"]; tickets: GorgiasTicket[]; error: string | null };
   counts: { tasks: number; requests: number; late: number; returns: number; gorgias: number };
   warnings: string[];
 };
@@ -220,10 +221,10 @@ export async function buildSavToday(now: Date = new Date()): Promise<SavToday> {
   const late = hasBook ? await part("Livraisons en retard", [] as LateUnit[], () => lateUnits(now)) : [];
   const returns = hasBook ? await part("Retours ouverts", [] as ReturnRow[], () => openReturns(tasks, now)) : await openReturnsWithoutBook(tasks);
 
-  const cfg = gorgiasConfig();
-  let gorgias: SavToday["gorgias"] = { configured: cfg !== null, domain: cfg?.domain ?? null, tickets: [], error: null };
+  const setup = gorgiasEnvStatus(process.env);
+  let gorgias: SavToday["gorgias"] = { configured: setup.configured, domain: setup.domain, missing: setup.missing, invalid: setup.invalid, tickets: [], error: null };
   let gorgiasLinks: Record<string, string> = {};
-  if (cfg) {
+  if (setup.configured) {
     const res = await listOpenTickets({ limit: 20 });
     gorgias = res.ok ? { ...gorgias, tickets: res.data } : { ...gorgias, error: res.error };
     gorgiasLinks = await part("Liens Gorgias", {}, () => gorgiasLinksForTasks(tasks, { max: 10 }));

@@ -279,21 +279,49 @@ ou un service muet se nomme dans un bandeau, le reste s'affiche.
 | Demandes à Théo | les questions ouvertes (`SavRequest`) ; Théo répond ici | toutes, la plus récente d'abord |
 | Livraisons en retard | les paires ouvertes du carnet que le client attend | promesse du fournisseur dépassée (la veille au plus tard) ; achetée (`BOUGHT`, `IN_TRANSIT`) et pas arrivée après **10 jours** depuis l'achat (sinon la commande) ; `ORDERED` sans achat après **3 jours**. Classées par jours de retard, express d'abord à égalité |
 | Retours ouverts | les tâches de retour ouvertes et les paires `RETURNED` du carnet des 90 derniers jours sans tâche décidée | « Décider » saute à la tâche ; une paire retournée sans tâche est dite telle |
-| Gorgias | les tickets ouverts de la boîte du service client, les plus récents d'abord | seulement quand le connecteur est configuré ; sinon « Gorgias non connecté » |
+| Gorgias | les tickets ouverts de la boîte du service client, les plus récents d'abord ; « Ouvrir » mène au ticket sur `/sav/gorgias` | seulement quand le connecteur est configuré ; sinon le panneau « Gorgias pas branché » |
 
-Gorgias (`lib/sav/gorgias.ts`, API REST v2, auth basique e-mail + clé) : variables `GORGIAS_DOMAIN` (le sous-domaine),
-`GORGIAS_USER_EMAIL`, `GORGIAS_API_KEY`. Lectures : tickets ouverts, tickets d'un client par e-mail, un ticket.
-Écritures (`createTicket`, `addInternalNote`) : refusées (« actions SAV désactivées ») tant que `SAV_ACTIONS_ENABLED=1`
-n'est pas posé en plus, comme toute action SAV. Aucun appel ne lève d'exception vers un écran : la réponse est
-`{ ok: false, error }` (8 s au plus). Sur une tâche, le bouton « Voir dans Gorgias » apparaît quand l'e-mail du
-client est dans nos tables de commande (`OrderMatch` pour Shopify, `GalaxusOrder`, `DecathlonOrder`) et qu'un ticket
-existe pour lui (`lib/sav/gorgiasLinks.ts`, dix recherches au plus par appel) ; sans e-mail connu, pas de lien, jamais
-de devinette.
+Gorgias (`lib/sav/gorgias.ts`, API REST, auth basique e-mail + clé sur `https://<domaine>.gorgias.com/api/`) :
+variables `GORGIAS_DOMAIN` (le sous-domaine), `GORGIAS_USER_EMAIL` (`GORGIAS_EMAIL` lu aussi), `GORGIAS_API_KEY`,
+dans le `.env` du serveur. Dans Gorgias : Settings → REST API (compte administrateur) donne « Base API URL »,
+« Username » et « Password » (la clé). Le nom et l'état des variables : `lib/sav/gorgiasEnv.ts`, sans jamais renvoyer
+une valeur. Le 2026-12-10, aucune variable Gorgias n'était posée, ni sur le serveur ni sur le Mac (vérifié par nom).
 
-Routes : `GET /api/sav/today` ; `GET /api/sav/gorgias/tickets?email=` (sans e-mail : les tickets ouverts) ;
-`POST /api/sav/gorgias/note` (`ticketId`, `text`, 403 tant que les écritures sont coupées) ; `GET /api/sav/tasks`
-renvoie en plus `gorgias` (tâche → lien du ticket). L'assistant (questions en langage libre) a déménagé sur
-`/sav/assistant`.
+Tant qu'il en manque une, `/sav` et `/sav/gorgias` affichent le panneau « Gorgias pas branché » : les variables
+manquantes (ou illisibles) par leur nom, où trouver la clé, et le rappel que l'envoi demande en plus
+`SAV_ACTIONS_ENABLED=1`.
+
+`/sav/gorgias` (« Tickets Gorgias » dans le menu SAV) :
+- la liste : tickets ouverts par défaut, ou ceux d'un client cherché par e-mail ou par numéro de commande (la commande
+  donne l'e-mail du client par nos tables, `customerEmailForOrder`) ; rechargée toutes les 90 s quand la page est devant ;
+- le ticket : les 50 derniers messages (client, équipe, notes internes ; le texte sans le mail cité quand Gorgias le
+  donne), les numéros de commande écrits dans le ticket (« #8101 », « commande 8101 », « Bestellung Nr. 8101 », quatre à
+  six chiffres) qui ouvrent la fiche commande, « Commandes de ce client » par l'e-mail, « Voir dans Gorgias » ;
+- deux boutons, en deux temps comme toute action SAV (aperçu puis confirmation) : « Note interne » (signée « (SAV,
+  depuis l'app) », visible par l'équipe seule ; l'entrepôt peut en écrire) et « Répondre au client » (SAV et Théo
+  seulement) : un e-mail envoyé par Gorgias sur le ticket, à l'adresse d'où le client a écrit, depuis l'adresse de la
+  boutique que le ticket montre (la dernière qui a répondu, sinon celle à qui le client a écrit). Un ticket sans
+  e-mail (chat, Instagram…) se répond dans Gorgias. L'aperçu marche toujours ; l'envoi est refusé avant tout appel
+  tant que `SAV_ACTIONS_ENABLED` n'est pas posé (l'aperçu propose alors « Copier le texte »). Au clic, le ticket est
+  relu : si l'adresse a changé depuis l'aperçu, rien ne part (409). La clé d'opération va sur le message
+  (`external_id`) : un second clic, ou une reprise après une réponse perdue, trouve le message déjà là et n'envoie pas
+  deux fois.
+
+L'API n'a pas de filtre par statut : les tickets ouverts sont pris parmi les 100 (au plus 200) derniers mis à jour, sans
+spam ni corbeille. Aucun appel ne lève d'exception vers un écran : la réponse est `{ ok: false, error }` (8 s au plus,
+429 dit d'attendre ; un envoi sans réponse dit de vérifier dans Gorgias avant de recommencer). Sur une tâche, le bouton
+« Voir dans Gorgias » apparaît quand l'e-mail du client est dans nos tables de commande (`OrderMatch` pour Shopify,
+`GalaxusOrder`, `DecathlonOrder`) et qu'un ticket existe pour lui (`lib/sav/gorgiasLinks.ts`, dix recherches au plus
+par appel) ; sans e-mail connu, pas de lien, jamais de devinette.
+
+Routes (toutes derrière la connexion ; le rôle SAV y a accès) : `GET /api/sav/today` ; `GET /api/sav/gorgias/status`
+(configuré ou non, variables manquantes par nom, envoi permis ou non ; `?check=1` lit le compte, `GET /api/account`,
+seulement si tout est posé) ; `GET /api/sav/gorgias/tickets?q=` (e-mail ou numéro de commande ; vide : les tickets
+ouverts ; `?email=` marche encore) ; `GET /api/sav/gorgias/tickets/{id}` (messages, commandes, route de la réponse) ;
+`POST /api/sav/gorgias/actions/preview` puis `POST /api/sav/gorgias/actions` (`kind` `NOTE` ou `REPLY`, `ticketId`,
+`text`, `opKey`, `expectedTo`). L'ancienne `POST /api/sav/gorgias/note`, sans aperçu ni clé, est retirée. `GET
+/api/sav/tasks` renvoie en plus `gorgias` (tâche → lien du ticket). L'assistant (questions en langage libre) a
+déménagé sur `/sav/assistant`.
 
 ## Lien avec le module entrepôt
 

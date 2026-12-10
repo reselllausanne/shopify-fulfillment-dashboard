@@ -1,18 +1,43 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getOpsRoleFromRequest } from "@/app/lib/opsActor";
-import { gorgiasConfig, isGorgiasConfigured, listOpenTickets, searchTicketsByEmail } from "@/lib/sav/gorgias";
+import { GORGIAS_NOT_CONFIGURED, gorgiasEnvStatus, listOpenTickets, searchTicketsByEmail } from "@/lib/sav/gorgias";
+import { isEmail } from "@/lib/sav/gorgiasEnv";
+import { customerEmailForOrder } from "@/lib/sav/gorgiasLinks";
+import { normalizeOrderName } from "@/lib/sav/orderFacts";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-/** Gorgias tickets: `?email=` for one customer, none for the open tickets. Read only. */
+/**
+ * Gorgias tickets, read only. `?q=` an e-mail (that customer's tickets) or an order number (the tickets of the
+ * order's customer, by the e-mail our order tables hold); nothing: the open tickets. `?email=` still works.
+ */
 export async function GET(req: NextRequest) {
   const role = await getOpsRoleFromRequest(req);
   if (!role) return NextResponse.json({ ok: false, error: "Connexion requise." }, { status: 401 });
-  const configured = isGorgiasConfigured();
-  const domain = gorgiasConfig()?.domain ?? null;
-  const email = req.nextUrl.searchParams.get("email")?.trim() ?? "";
-  const res = email ? await searchTicketsByEmail(email) : await listOpenTickets({ limit: Number(req.nextUrl.searchParams.get("limit") ?? 20) || 20 });
-  if (!res.ok) return NextResponse.json({ ok: false, configured, domain, error: res.error }, { status: configured ? 502 : 503, headers: { "Cache-Control": "no-store" } });
-  return NextResponse.json({ ok: true, configured, domain, items: res.data }, { headers: { "Cache-Control": "no-store" } });
+  const setup = gorgiasEnvStatus(process.env);
+  const base = { configured: setup.configured, domain: setup.domain, missing: setup.missing };
+  const headers = { "Cache-Control": "no-store" };
+  if (!setup.configured) return NextResponse.json({ ok: false, ...base, error: GORGIAS_NOT_CONFIGURED }, { status: 503, headers });
+
+  const sp = req.nextUrl.searchParams;
+  const q = (sp.get("q") ?? sp.get("email") ?? "").trim();
+  let email: string | null = null;
+  let order: string | null = null;
+  if (q && isEmail(q)) email = q.toLowerCase();
+  else if (q) {
+    order = /\d/.test(q) ? normalizeOrderName(q) : null;
+    if (!order) return NextResponse.json({ ok: false, ...base, error: "Saisir l'e-mail du client ou un numéro de commande (ex. #8101)." }, { status: 400, headers });
+    email = await customerEmailForOrder("SHOPIFY", order).catch(() => null);
+    if (!email) {
+      return NextResponse.json(
+        { ok: true, ...base, items: [], email: null, order, note: `Pas d'e-mail client connu pour la commande ${order} dans nos tables : chercher avec l'e-mail du client.` },
+        { headers }
+      );
+    }
+  }
+  const limit = Math.min(Math.max(Number(sp.get("limit") ?? 30) || 30, 1), 100);
+  const res = email ? await searchTicketsByEmail(email) : await listOpenTickets({ limit });
+  if (!res.ok) return NextResponse.json({ ok: false, ...base, error: res.error }, { status: res.status === 429 ? 429 : 502, headers });
+  return NextResponse.json({ ok: true, ...base, items: res.data, email, order }, { headers });
 }
