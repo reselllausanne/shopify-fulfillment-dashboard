@@ -5208,6 +5208,9 @@ model PartnerPayoutCursor {
   cursorId  String   @default("")
   updatedAt DateTime @default(now()) @updatedAt
 
+  @@schema("public")
+}
+
 // ---------------------------------------------------------------------------
 // Packing cartons: the open cartons of every packing station (lib/packing). Additive. The partial unique indexes
 // that keep one pair in ONE open carton (PackingCartonEntry_open_*_key, WHERE "closedAt" IS NULL), one open BOX per
