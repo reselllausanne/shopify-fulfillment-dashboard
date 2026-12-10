@@ -60,6 +60,7 @@ const ENTREPOT: NavGroup = {
         { label: "Entrepôt et boutique", href: "/warehouse/shop-stock" },
         { label: "Postes et imprimantes", href: "/warehouse/stations" },
         { label: "Partenaires et tarifs", href: "/warehouse/partners" },
+        { label: "Écran mural", href: "/warehouse/tv" },
       ],
     },
   ],
