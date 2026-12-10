@@ -133,13 +133,14 @@ export function shouldEmitGalaxusDelistZero(
  * largest writer of the whole database. Rows whose stock/status/soldOutAt would not change
  * are now skipped; their timestamps are only refreshed once they are older than this, which
  * keeps the readers that treat them as "recently confirmed" working:
- *  - /api/inventory/status (stale listings, default cutoff 360 min — hence 270 here),
+ *  - /api/inventory/status (stale listings, default cutoff 26 h — hence 23 h here; no caller
+ *    in the repo, and at 270 min the mirror still rewrote every row five times a day),
  *  - /api/partners/catalog/variants (displays lastSyncedAt per channel),
  *  - resolveSupplierVariantIdFromGalaxusListingKey + runInventoryReconciliation
  *    (ORDER BY updatedAt DESC recency).
  * 0 = always rewrite (previous behaviour).
  */
-export const GALAXUS_LISTING_STOCK_HEARTBEAT_MINUTES_DEFAULT = 270;
+export const GALAXUS_LISTING_STOCK_HEARTBEAT_MINUTES_DEFAULT = 23 * 60;
 
 export function galaxusListingStockHeartbeatMinutes(): number {
   const raw = String(process.env.GALAXUS_CLS_STOCK_HEARTBEAT_MINUTES ?? "").trim();

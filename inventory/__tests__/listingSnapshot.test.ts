@@ -111,7 +111,7 @@ describe("refreshChannelListingSnapshots (set-based upsert)", () => {
     expect(text).toContain('cur."metadataJson" IS DISTINCT FROM');
     // Timestamps of unchanged rows are still refreshed once older than the heartbeat.
     expect(text).toContain('cur."lastSyncedAt" <=');
-    expect(sql.values).toContain(270);
+    expect(sql.values).toContain(23 * 60);
     // The write itself is unchanged.
     expect(text).toContain('"lastPushedStock" = EXCLUDED."lastPushedStock"');
   });

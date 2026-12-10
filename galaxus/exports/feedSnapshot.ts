@@ -512,9 +512,11 @@ export async function patchFeedSnapshotsForProviderKeys(params: {
   const prismaAny = prisma as any;
 
   // One statement per table (per 1000 keys) instead of one upsert per row.
-  // Stock rows are always rewritten (findStaleStxStockKeys compares SupplierVariant.updatedAt
-  // with the snapshot row's updatedAt); offer rows identical to the snapshot are skipped
-  // unless a rebuild is in flight (see upsertPatchedSnapshotRows).
+  // Rows are always rewritten, identical or not, exactly like the sequential upserts this
+  // replaces: findStaleStxStockKeys compares SupplierVariant.updatedAt with the stock row's
+  // updatedAt, and a rebuild in flight relies on the offer row's bump. Skipping identical
+  // offer rows (supported by upsertPatchedSnapshotRows) would save little WAL for a subtle
+  // risk, so it stays off.
   await upsertPatchedSnapshotRows({
     table: "GalaxusFeedStockSnapshot",
     rows: stockParsed.rows,
@@ -527,6 +529,7 @@ export async function patchFeedSnapshotsForProviderKeys(params: {
     rows: offerParsed.rows,
     writtenAt: now,
     rebuildJobName: FEED_SNAPSHOT_REBUILD_JOB,
+    bumpUnchanged: true,
   });
 
   // Keys the live export no longer emits (newly gated / blocked) must leave the snapshot,
