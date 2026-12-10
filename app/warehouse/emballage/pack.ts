@@ -1,5 +1,8 @@
-import type { ShippingRow, ShippingScan } from "@/lib/warehouse/shipping";
-import { isPicked } from "../prelevement/pick";
+import { boxLane, stripTransient, type CartonTransient, type Lane } from "@/lib/packing/lanes";
+import { findDuplicate } from "@/lib/packing/session";
+import { PACKING_SESSION_STORAGE_KEY, type PackingSessionEntry } from "@/lib/packing/types";
+import type { ShippingPair, ShippingRow, ShippingScan } from "@/lib/warehouse/shipping";
+import { isPicked, locationLabel } from "../prelevement/pick";
 
 /**
  * Packing: which parcel a scanned pair goes into, and when a parcel is whole.
@@ -35,11 +38,15 @@ export type PackEntry = {
   /** The shelf pair in hand, when its own label was scanned: it is reserved for the line as it enters the parcel. */
   unitId: string | null;
   box: BoxUnit | null;
+  /** The pair is in the carton or parcel of ANOTHER station (shown, not this desk's to close). */
+  station?: { id: string; label: string } | null;
 };
 
 export type Parcel = {
   key: string;
   kind: "ORDER" | "BOX";
+  /** Set when the carton belongs to another station: it is shown, and only that station closes it. */
+  foreign: { id: string; label: string } | null;
   label: string;
   channelLabel: string;
   entries: PackEntry[];
@@ -59,12 +66,45 @@ export type Choice = { ok: true; row: ShippingRow; unitId: string | null } | { o
 const no = (message: string, tone: "warn" | "error" = "warn"): Choice => ({ ok: false, tone, message });
 
 /** A product barcode names a model, not a pair: the unit whose pair is surely here comes first. */
-const productRank = (r: ShippingRow): number => (isPicked(r) ? 0 : r.step === "ARRIVED" ? 1 : r.step === "ON_THE_WAY" ? 2 : r.step === "OTHER_STOCK" ? 3 : 4);
+const productRank = (r: ShippingRow): number => (r.step === "ARRIVED" ? 0 : r.step === "ON_THE_WAY" ? 1 : r.step === "OTHER_STOCK" ? 2 : 3);
+
+/** The unit is served by a labelled pair of the shelves (reserved, picked or merely proposed). */
+export const isShelfPair = (r: ShippingRow): boolean => r.step === "PICK" && r.pair !== null;
+
+export const SHELF_PAIR_NEEDS_LABEL = "Paire de rayon : scanner son étiquette.";
+
+/**
+ * Exact pair, the owner's rule: a shelf pair leaves only for the line it was chosen for (reserved or picked for it,
+ * or the one pair the board proposes for it: "cheapest pair wins", the depositors are paid on that pair). Any other
+ * free pair of the same model is refused with the location of the expected one, and is never reserved in its place.
+ */
+export const wrongPairMessage = (expected: ShippingPair | null): string => (expected ? `Pas la bonne paire. Paire attendue : ${locationLabel(expected)}.` : "Pas la bonne paire : cette commande n'attend pas cette paire.");
+
+/**
+ * The carton route picks the order line by itself (oldest first). Once a shelf pair's label was scanned, the line it
+ * picked must be the one this pair is chosen for; otherwise the pair is refused (and never reserved for that line).
+ */
+export function routeLineTakesPair(row: ShippingRow | undefined, unitId: string | null): { ok: true } | { ok: false; message: string } {
+  if (!unitId) return { ok: true };
+  if (!row) return { ok: false, message: "Commande inconnue du tableau : réessayer dans un instant." };
+  if (row.pair?.unitId === unitId) return { ok: true };
+  return { ok: false, message: wrongPairMessage(row.step === "PICK" ? row.pair : null) };
+}
+
+/**
+ * Exact pair, always: a pair of the shelves is accepted only by its own label, never by a product barcode (EAN)
+ * or a parcel number, which name a model or a supplier parcel and not one pair. `unitId` is the pair whose label
+ * was scanned (null when the scan was not a pair label). The check also guards the carton route, which picks the
+ * line itself: if it picked a unit the board serves with a shelf pair, a code without a label may not take it.
+ */
+export function shelfPairNeedsLabel(row: ShippingRow | undefined, unitId: string | null): boolean {
+  return Boolean(row && isShelfPair(row) && !unitId);
+}
 
 /**
  * The unit a scan puts in a parcel. `taken`: units already in an open parcel or carton (this screen's and the
  * scan screen's); `pairsInParcels`: the shelf pairs already in one.
- * A shelf pair never leaves on a product barcode alone: its own label says which pair it is.
+ * A shelf pair never leaves on a product barcode alone: its own label says which pair it is (see shelfPairNeedsLabel).
  */
 export function chooseRow(scan: ShippingScan, taken: ReadonlySet<string>, pairsInParcels: ReadonlySet<string> = new Set()): Choice {
   const free = scan.rows.filter((r) => !taken.has(r.key));
@@ -83,16 +123,25 @@ export function chooseRow(scan: ShippingScan, taken: ReadonlySet<string>, pairsI
       if (held) return { ok: true, row: held, unitId: pair.unitId };
       if (scan.rows.some(mine)) return no("Cette paire est déjà dans un colis.");
       if (pair.blockers.length) return no(`Cette paire ne peut pas partir : ${pair.blockers.join(", ")}.`, "error");
-      // A free shelf pair serves a unit nothing was bought for; an order whose own pair is coming keeps it.
-      const row = free.find((r) => (r.step === "PICK" || r.step === "TO_BUY" || r.step === "SUPPLIER_CANCELLED") && !r.pair?.allocationId);
-      return row ? { ok: true, row, unitId: pair.unitId } : no(allTaken ? "Cette paire est déjà dans un colis." : "Aucune commande n'attend cette paire.");
+      // Exact pair: only the pair the board chose for a line (proposed, not reserved yet) takes that line.
+      const proposed = free.find((r) => r.step === "PICK" && r.pair?.unitId === pair.unitId);
+      if (proposed) return { ok: true, row: proposed, unitId: pair.unitId };
+      // Any other free pair of the model is not the one for the line: refused, and it names the expected pair.
+      const expected = free.find((r) => r.step === "PICK" && r.pair);
+      if (expected?.pair) return no(wrongPairMessage(expected.pair), "error");
+      return no(allTaken ? "Cette paire est déjà dans un colis." : "Aucune commande n'attend cette paire.");
     }
-    case "PARCEL":
-      return free.length ? { ok: true, row: free[0], unitId: null } : no("Ce colis est déjà emballé.");
+    case "PARCEL": {
+      // A supplier parcel number names the purchase, not a pair of the shelves.
+      const usable = free.filter((r) => !isShelfPair(r));
+      if (usable.length) return { ok: true, row: usable[0], unitId: null };
+      return no(free.length ? SHELF_PAIR_NEEDS_LABEL : "Ce colis est déjà emballé.");
+    }
     case "PRODUCT": {
-      const usable = free.filter((r) => r.step !== "PICK" || isPicked(r));
+      // Shelf pairs (picked or not) are never taken by an EAN: their label says which pair is in hand.
+      const usable = free.filter((r) => !isShelfPair(r));
       if (usable.length) return { ok: true, row: [...usable].sort((a, b) => productRank(a) - productRank(b))[0], unitId: null };
-      if (free.length) return no("Paire de rayon : scanner son étiquette.");
+      if (free.length) return no(SHELF_PAIR_NEEDS_LABEL);
       return no("Toutes les paires de ce modèle sont déjà dans un colis.");
     }
     default:
@@ -103,10 +152,15 @@ export function chooseRow(scan: ShippingScan, taken: ReadonlySet<string>, pairsI
 /** The open parcels of the desk, in the order their first pair was scanned. */
 export function parcelsOf(entries: PackEntry[], rows: ShippingRow[]): Parcel[] {
   const parcels = new Map<string, Parcel>();
+  // The parcel of an order open on ANOTHER station is its own parcel here (read-only), whatever this station holds.
+  const groupOf = (e: PackEntry) => (e.station && !e.box ? `${e.parcel}@${e.station.id}` : e.parcel);
+  const orderOf = new Map<string, string>();
   for (const e of entries) {
-    const p = parcels.get(e.parcel) ?? { key: e.parcel, kind: e.box ? "BOX" : "ORDER", label: e.parcelLabel, channelLabel: e.row.channelLabel, entries: [], expected: 0, complete: false };
+    const key = groupOf(e);
+    const p = parcels.get(key) ?? { key, kind: e.box ? "BOX" : "ORDER", foreign: e.station ?? null, label: e.parcelLabel, channelLabel: e.row.channelLabel, entries: [], expected: 0, complete: false };
     p.entries.push(e);
-    parcels.set(e.parcel, p);
+    parcels.set(key, p);
+    orderOf.set(key, e.parcel);
   }
   for (const p of parcels.values()) {
     if (p.kind === "BOX") {
@@ -114,7 +168,7 @@ export function parcelsOf(entries: PackEntry[], rows: ShippingRow[]): Parcel[] {
       continue;
     }
     const inside = new Set(p.entries.map((e) => e.key));
-    const open = rows.filter((r) => r.channel !== BOX_CHANNEL && orderParcelKey(r) === p.key);
+    const open = rows.filter((r) => r.channel !== BOX_CHANNEL && orderParcelKey(r) === orderOf.get(p.key));
     const missing = open.filter((r) => !inside.has(r.key)).length;
     p.expected = p.entries.length + missing;
     p.complete = missing === 0;
@@ -142,42 +196,21 @@ export function boxRejectWords(reason: string): string {
   return r || "Paire refusée.";
 }
 
-// ───────────────────────────── The cartons: one session, shared with the scan screen ─────────────────────────────
+// ───────────────────────────── The cartons: one session, shared by every station and both screens ─────────────────────────────
 
 /**
- * The open cartons are the scan screen's own packing session: same place (this browser's storage, same key),
- * same shape. A pair put in a carton on either screen is in the carton on both; neither keeps a second set.
+ * The open cartons are the packing session of the server (lib/packing), shared by every station, read and written
+ * by this desk and by the scan screen alike. The browser keeps a copy of this station's pairs under the scan
+ * screen's old key (same shape) for when the server cannot be reached; it is never the truth while the server answers.
  */
-export const SCAN_SESSION_KEY = "scan.packingSession.entries.v1";
+export const SCAN_SESSION_KEY = PACKING_SESSION_STORAGE_KEY;
 const LEGACY_BOX = "legacy";
 
-/** One pair in an open carton, exactly as app/scan/page.tsx stores it (PackingSessionEntry). */
-export type ScanSessionEntry = {
-  scannedAt: string;
-  scanCode: string;
-  galaxusOrderId: string;
-  galaxusOrderDbId: string;
-  galaxusOrderNumber: string | null;
-  orderDate: string;
-  lineId: string;
-  lineNumber: number;
-  unitIndex: number;
-  supplierPid: string;
-  gtin: string | null;
-  productName: string | null;
-  sizeEU: string | null;
-  physicalDeliveryNoteRequired: boolean;
-  shipToSummary?: string | null;
-  shipToKnown?: boolean;
-  boxKey?: string;
-  boxLabel?: string;
-  resolvedVia: string;
-  /** The shelf pair whose own label was scanned at the packing desk (the scan screen leaves it out and ignores it). */
-  warehouseUnitId?: string | null;
-};
+/** One pair in an open carton (see lib/packing/types: the shape app/scan/page.tsx stores). */
+export type ScanSessionEntry = PackingSessionEntry;
 
-/** The carton a pair of the session is in (pairs stored before the cartons were split share one). */
-export const sessionParcelKey = (e: Pick<ScanSessionEntry, "boxKey">): string => boxParcelKey(e.boxKey ?? LEGACY_BOX);
+/** The carton a pair of the session is in (pairs stored before the cartons were split share one); another station's carton is its own. */
+export const sessionParcelKey = (e: Pick<ScanSessionEntry, "boxKey" | "station">): string => `${boxParcelKey(e.boxKey ?? LEGACY_BOX)}${e.station ? `@${e.station}` : ""}`;
 export const sessionUnitKey = (e: Pick<ScanSessionEntry, "lineId" | "unitIndex">): string => `${BOX_CHANNEL}:${e.lineId}:${e.unitIndex}`;
 
 /** The stored session, whoever wrote it; anything unreadable is an empty session. */
@@ -192,10 +225,9 @@ export function readScanSession(raw: string | null | undefined): ScanSessionEntr
   }
 }
 
-/** A pair enters a carton once: the same unit of a line, or the same shelf pair, is refused the second time. */
+/** A pair enters a carton once: the same unit of a line, the same shelf pair or the same label is refused the second time. */
 export function addToSession(session: ScanSessionEntry[], entry: ScanSessionEntry): { ok: true; session: ScanSessionEntry[] } | { ok: false; message: string } {
-  if (session.some((e) => e.lineId === entry.lineId && e.unitIndex === entry.unitIndex)) return { ok: false, message: "Cette paire est déjà dans un carton." };
-  if (entry.warehouseUnitId && session.some((e) => e.warehouseUnitId === entry.warehouseUnitId)) return { ok: false, message: "Cette paire est déjà dans un carton." };
+  if (findDuplicate(boxLane, session, entry)) return { ok: false, message: "Cette paire est déjà dans un carton." };
   return { ok: true, session: [...session, entry] };
 }
 
@@ -252,6 +284,64 @@ export function boxEntriesOf(session: ScanSessionEntry[], rows: ShippingRow[]): 
       blocked: null,
       note: null,
     };
-    return { key, parcel: sessionParcelKey(e), parcelLabel: boxKey === LEGACY_BOX || !e.boxLabel ? "Autre adresse" : e.boxLabel, at: e.scannedAt, row, unitId: e.warehouseUnitId ?? null, box: boxUnitOf(e) };
+    const label = boxKey === LEGACY_BOX || !e.boxLabel ? "Autre adresse" : e.boxLabel;
+    return {
+      key,
+      parcel: sessionParcelKey(e),
+      parcelLabel: e.station ? `${label} · ${e.stationLabel ?? e.station}` : label,
+      at: e.scannedAt,
+      row,
+      unitId: e.warehouseUnitId ?? null,
+      box: boxUnitOf(e),
+      station: e.station ? { id: e.station, label: e.stationLabel ?? e.station } : null,
+    };
   });
 }
+
+// ───────────────────────────── The customer parcels: shared like the cartons ─────────────────────────────
+
+/**
+ * The parcels of customer orders (Shopify, Galaxus direct, Decathlon) are open cartons of kind ORDER on the same
+ * server tables: an order's parcel is open on ONE station, every other station sees it (read-only) and the
+ * server refuses a second station's pair for it. The browser keeps a copy under the desk's old key.
+ */
+export const ORDER_STORAGE_KEY = "warehouse.emballage.v1";
+
+/** One pair in an open customer parcel, as the desk stores it; `station` (a string here) is set on another station's pair only. */
+export type OrderEntry = Omit<PackEntry, "station"> & CartonTransient;
+
+const isObject = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+const asOrderEntry = (raw: unknown): OrderEntry | null => (isObject(raw) && raw.key && raw.parcel && isObject(raw.row) && !raw.box ? (raw as unknown as OrderEntry) : null);
+
+const unitIndexOf = (e: Pick<OrderEntry, "key" | "row">): number => {
+  const last = Number(e.key.split(":").pop());
+  return Number.isInteger(last) && last >= 0 ? last : Math.max(0, (e.row.unitNo ?? 1) - 1);
+};
+
+export const orderLane: Lane<OrderEntry> = {
+  kind: "ORDER",
+  storageKey: ORDER_STORAGE_KEY,
+  pendingKey: "warehouse.emballage.pending.v1",
+  toItem: (e) => ({
+    kind: "ORDER",
+    channel: e.row.channel,
+    boxKey: e.parcel,
+    boxLabel: e.parcelLabel,
+    orderKey: String(e.row.orderKey ?? e.row.orderRef),
+    lineRef: e.row.lineRef,
+    // The row key is channel:line:index, the index being the unit's position in its line.
+    unitIndex: unitIndexOf(e),
+    unitId: e.unitId,
+    labelCode: null,
+    payload: e,
+  }),
+  parse: asOrderEntry,
+  fromRow: (row) => {
+    const parsed = asOrderEntry(row.payload);
+    return parsed ? stripTransient(parsed) : null;
+  },
+};
+
+/** The customer parcels of the shared session as the desk shows them; another station's pairs say who holds them. */
+export const orderEntriesOf = (entries: readonly OrderEntry[]): PackEntry[] =>
+  entries.map(({ serverId: _id, station, stationLabel, ...e }) => ({ ...e, station: station ? { id: station, label: stationLabel ?? station } : null }));

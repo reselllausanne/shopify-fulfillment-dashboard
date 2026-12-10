@@ -6,6 +6,7 @@ import {
   missingUnitIndexes,
   shouldRotateSession,
   stateBlocks,
+  surplusDecision,
 } from "@/lib/stockxAutoCheckout/galaxusNightBuyer";
 import { chooseLaneByGalaxusNoLoss, isNoSellersPage } from "@/lib/stockxAutoCheckout/chooseLane";
 import { convertEuToUs } from "@/lib/stockxAutoCheckout/sizeUsFallback";
@@ -87,6 +88,21 @@ describe("classifyCheckoutResult", () => {
       classifyCheckoutResult({ kind: "needs_human", reason: "bot_fail", detail: "Paid but no StockX order number parsed" }).kind
     ).toBe("paid_no_number");
     expect(classifyCheckoutResult({ kind: "needs_human", reason: "link_fail" }).kind).toBe("halt");
+  });
+  it("surplus is its own outcome (not a halt); other link failures still halt", () => {
+    expect(classifyCheckoutResult({ kind: "needs_human", reason: "surplus", stockxOrderNumber: "03-X", totalChf: 100, lane: "STANDARD" })).toMatchObject({
+      kind: "surplus",
+      stockxOrderNumber: "03-X",
+      totalChf: 100,
+    });
+    expect(classifyCheckoutResult({ kind: "needs_human", reason: "link_fail" }).kind).toBe("halt");
+  });
+  it("first surplus of a pass is skipped, the second halts, no counter fails closed", () => {
+    const pass = { count: 0 };
+    expect(surplusDecision(pass)).toBe("skip");
+    expect(surplusDecision(pass)).toBe("halt");
+    expect(surplusDecision({ count: 0 })).toBe("skip");
+    expect(surplusDecision(undefined)).toBe("halt");
   });
   it("size grid is a size problem, not Cloudflare", () => {
     expect(classifyCheckoutResult({ kind: "needs_human", reason: "size_grid" })).toMatchObject({ status: "needs_review" });

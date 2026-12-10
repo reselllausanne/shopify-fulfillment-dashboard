@@ -1,3 +1,4 @@
+import { loadCatalogPrices } from "./catalogPrice";
 import { mirrorPushEnabled, mirrorSellablePolicy, warehouseGalaxusMirrorMode, type MirrorMode } from "./config";
 import { loadCatalogProviderKeys, loadOpenDemand, loadWarehouseUnits, tableExists, type Query } from "./load";
 import { diffMirrorRows, planWarehouseChannelStock, type SkipReason, type StoredRow } from "./plan";
@@ -127,7 +128,18 @@ async function writeStep(deps: { q: Query; exec: Exec }, env: Record<string, str
   const gtins = units.flatMap((u) => [u.gtin, ...u.aliasGtins]);
   const catalog = await loadCatalogProviderKeys(deps.q, gtins).catch(() => null);
   const { known: orderBookKnown, demand } = await loadOpenDemand(deps.q, gtins);
-  const plan = planWarehouseChannelStock({ units, policy: mirrorSellablePolicy(env), demand, catalogKeys: catalog ? new Set(catalog.keys()) : null });
+  // Our own pairs without a validated price sell at the catalogue price: read it, once, for those barcodes only. When it
+  // cannot be read nothing is written: ranking on a guess could publish a depositor's price over ours (or the reverse).
+  const unpriced = units.filter((u) => u.ownerKind === "OWN" && u.presence === "PRESENT" && !u.reserved && !(u.validatedPrice != null && u.validatedPrice > 0));
+  let catalogPrices: Map<string, number>;
+  try {
+    catalogPrices = unpriced.length ? await loadCatalogPrices(deps.q, unpriced.flatMap((u) => [u.gtin, ...u.aliasGtins])) : new Map();
+  } catch (err) {
+    report.refused = `catalogue prices unreadable (${err instanceof Error ? err.message.slice(0, 200) : String(err)}): nothing written`;
+    await deps.exec(HEARTBEAT_SQL, [report.refused, JSON.stringify({ ...report, changedGtins: [] })]);
+    return;
+  }
+  const plan = planWarehouseChannelStock({ units, policy: mirrorSellablePolicy(env), demand, catalogKeys: catalog ? new Set(catalog.keys()) : null, catalogPrices });
   const { upserts, channelChanged, offerChanged } = diffMirrorRows(current, plan.rows);
 
   Object.assign(report, {

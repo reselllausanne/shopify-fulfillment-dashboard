@@ -1,11 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import { getPartnerSession } from "@/app/lib/partnerAuth";
+import { getProfile } from "@/lib/partnerAccounts/members";
+import { getAccountsDb } from "@/lib/partnerAccounts/types";
 
 export const runtime = "nodejs";
 
 export async function GET(req: NextRequest) {
-  const session = await getPartnerSession(req);
+  // `allowTermsPending`: this call is how the portal learns that the agreement has to be accepted first.
+  const session = await getPartnerSession(req, { allowTermsPending: true });
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -16,7 +19,22 @@ export async function GET(req: NextRequest) {
   if (!partner) {
     return NextResponse.json({ error: "Partner not found" }, { status: 404 });
   }
-  return NextResponse.json({ ok: true, partner });
+  // Account sessions (email + password) also tell who is signed in; quick-access sessions have no user.
+  let user: { id: string; email: string; name: string | null; role: "OWNER" | "MEMBER" } | null = null;
+  if (session.userId) {
+    try {
+      const profile = await getProfile(await getAccountsDb(), {
+        partnerId: session.partnerId,
+        partnerKey: session.partnerKey,
+        userId: session.userId,
+        userRole: session.userRole === "MEMBER" ? "MEMBER" : "OWNER",
+      });
+      user = { id: profile.id, email: profile.email, name: profile.name, role: profile.accountRole };
+    } catch {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+  }
+  return NextResponse.json({ ok: true, partner, user, termsPending: Boolean(session.termsPending) });
 }
 
 export async function PATCH(req: NextRequest) {

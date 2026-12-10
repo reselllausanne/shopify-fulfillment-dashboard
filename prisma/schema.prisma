@@ -1623,6 +1623,10 @@ model Partner {
   warehouseRequests         WarehousePartnerRequest[]
   /// W-52: 3-letter depositor code printed on pair labels.
   warehouseCode             WarehouseDepositorCode?
+  /// Payouts: bank details, money ledger, statements.
+  payoutProfile             PartnerPayoutProfile?
+  ledgerEntries             PartnerLedgerEntry[]
+  payouts                   PartnerPayout[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1635,13 +1639,115 @@ model PartnerUser {
   partnerId    String
   email        String   @unique
   passwordHash String
+  /// Legacy session role ("partner"); the portal keeps reading it. Account permissions are in accountRole.
   role         String   @default("partner")
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
+  /// Partner accounts (email + password). Every column below is additive.
+  name              String?
+  /// OWNER | MEMBER. Rows that existed before accounts were created are their partner's OWNER.
+  accountRole       String    @default("OWNER")
+  /// INVITED (no password yet) | ACTIVE | DISABLED
+  status            String    @default("ACTIVE")
+  failedLoginCount  Int       @default(0)
+  lockedUntil       DateTime?
+  lastLoginAt       DateTime?
+  passwordChangedAt DateTime?
+  /// Carried by the session cookie; bumping it signs every session of this user out.
+  sessionVersion    Int       @default(0)
+  notifyOnSale      Boolean   @default(true)
+  notifyOnPayout    Boolean   @default(true)
+
   partner Partner @relation(fields: [partnerId], references: [id], onDelete: Cascade)
 
   @@index([partnerId])
+  @@schema("public")
+}
+
+/// Every password login, reset request and refused attempt. Rate limits are counted here. No raw IP and no raw
+/// email: both are keyed hashes.
+model PartnerLoginAudit {
+  id            String   @id @default(uuid())
+  /// LOGIN | LOGIN_BLOCKED | RESET_REQUEST | SET_PASSWORD
+  kind          String
+  success       Boolean
+  /// OK | UNKNOWN_EMAIL | BAD_PASSWORD | LOCKED | INACTIVE | RATE_LIMITED | BAD_TOKEN ...
+  reason        String?
+  partnerUserId String?
+  partnerId     String?
+  ipHash        String
+  emailHash     String?
+  userAgent     String?
+  createdAt     DateTime @default(now())
+
+  @@index([kind, success, ipHash, createdAt])
+  @@index([kind, success, emailHash, createdAt])
+  @@index([partnerUserId, createdAt])
+  @@schema("public")
+}
+
+/// Invitation and password-reset links. Only the SHA-256 of the token is stored; a link works once.
+model PartnerAuthToken {
+  id            String    @id @default(uuid())
+  /// INVITE | RESET
+  kind          String
+  tokenHash     String    @unique
+  partnerUserId String
+  expiresAt     DateTime
+  usedAt        DateTime?
+  /// Staff label or PartnerUser id of the inviter.
+  createdBy     String?
+  createdAt     DateTime  @default(now())
+
+  @@index([partnerUserId, kind])
+  @@index([expiresAt])
+  @@schema("public")
+}
+
+/// A depositor asking for an account. Nothing is created until staff accepts.
+model PartnerApplication {
+  id             String    @id @default(uuid())
+  /// COMPANY | PERSON
+  kind           String
+  companyName    String?
+  contactName    String
+  email          String
+  phone          String
+  /// UNDER_50 | FROM_50_TO_200 | FROM_200_TO_1000 | OVER_1000 (pairs per month)
+  expectedVolume String
+  categories     String[]  @default([])
+  note           String?
+  /// PENDING | ACCEPTED | REFUSED
+  status         String    @default("PENDING")
+  ipHash         String
+  userAgent      String?
+  decidedAt      DateTime?
+  decidedBy      String?
+  decisionNote   String?
+  /// Partner created when the application was accepted.
+  partnerId      String?
+  createdAt      DateTime  @default(now())
+
+  @@index([status, createdAt])
+  @@index([ipHash, createdAt])
+  @@index([email])
+  @@schema("public")
+}
+
+/// The OWNER accepted a deposit agreement version. No relation on purpose: WarehouseDepositAgreement belongs to the
+/// warehouse module and keeps its own shape.
+model PartnerAgreementAcceptance {
+  id          String   @id @default(uuid())
+  partnerId   String
+  agreementId String
+  version     Int
+  userId      String
+  acceptedAt  DateTime @default(now())
+  ipHash      String
+
+  @@unique([partnerId, agreementId])
+  @@index([partnerId, acceptedAt])
   @@schema("public")
 }
 
@@ -3909,6 +4015,23 @@ model WarehouseDepositAgreement {
   notes          String?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @default(now()) @updatedAt
+  /// Payouts (lib/partnerPayouts). commissionRate = commission % (NULL = owner default 10 %), fixedFee = fixed commission per pair (NULL = 0); the rest is below.
+  /// Floor of the commission per pair, in rappen (0 = none).
+  commissionMinRappen Int     @default(0)
+  /// Handling fee per pair sold, in rappen (written as a FEE ledger entry).
+  handlingFeeRappen   Int     @default(0)
+  /// Days between the parcel leaving and the money becoming payable (returns come back inside this window).
+  returnWindowDays    Int     @default(14)
+  /// A payout is only built from this balance, in rappen.
+  minPayoutRappen     Int     @default(5000)
+  /// WEEKLY | BIWEEKLY | MONTHLY
+  payoutFrequency     String  @default("BIWEEKLY")
+  /// A returned pair gives the handling fee back (false = the fee is kept).
+  refundFeesOnReturn  Boolean @default(false)
+  /// EX_VAT | INC_VAT : what the depositor's price means. Carried on statements, never used in a calculation.
+  priceBasis          String  @default("INC_VAT")
+  /// VAT charged on commission and fees, in basis points (0 = none). An owner decision, see PARTENAIRES-VERSEMENTS.md.
+  commissionVatRateBp Int     @default(0)
 
   partner Partner @relation(fields: [partnerId], references: [id], onDelete: Restrict)
 
@@ -4651,6 +4774,7 @@ model WarehouseSaleAllocation {
   @@index([unitId, status])
   @@index([channel, orderRef])
   @@index([channel, lineRef])
+  @@index([updatedAt, id])
   @@schema("public")
 }
 
@@ -4955,5 +5079,191 @@ model OrderBookCode {
 
   @@id([code, unitId])
   @@index([unitId])
+  @@schema("public")
+}
+
+// ───────────────────────────── Partner payouts (lib/partnerPayouts, PARTNER_PAYOUTS=1) ─────────────────────────────
+
+/// Where a depositor is paid. A new IBAN waits 48 h (holdUntil) and a person validates it; until then nothing is paid.
+model PartnerPayoutProfile {
+  id            String    @id @default(uuid())
+  partnerId     String    @unique
+  accountHolder String
+  iban          String
+  bic           String?
+  addressLine1  String?
+  addressLine2  String?
+  postalCode    String?
+  city          String?
+  country       String    @default("CH")
+  vatNumber     String?
+  verifiedAt    DateTime?
+  verifiedBy    String?
+  pendingIban   String?
+  pendingHolder String?
+  pendingBic    String?
+  pendingSince  DateTime?
+  holdUntil     DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @default(now()) @updatedAt
+
+  partner Partner @relation(fields: [partnerId], references: [id], onDelete: Restrict)
+
+  @@schema("public")
+}
+
+/// Append-only money ledger (a trigger refuses UPDATE and DELETE). Balance of a depositor = sum of amountRappen.
+/// Integer rappen only. One entry per fact; idempotencyKey makes a replay write nothing.
+model PartnerLedgerEntry {
+  id               String   @id @default(uuid())
+  partnerId        String
+  /// SALE | COMMISSION | FEE | RETURN_REVERSAL | ADJUSTMENT | PAYOUT | PAYOUT_REVERSAL
+  kind             String
+  amountRappen     BigInt
+  currency         String   @default("CHF")
+  unitId           String?
+  saleAllocationId String?
+  orderRef         String?
+  channel          String?
+  productName      String?
+  sizeLabel        String?
+  labelCode        String?
+  salePriceRappen  BigInt?
+  agreementId      String?
+  agreementVersion Int?
+  /// Terms used to compute the entry, frozen at sale time.
+  termsSnapshot    Json?
+  /// The entry this one reverses (RETURN_REVERSAL).
+  relatedEntryId   String?
+  /// The fact happened (parcel left, adjustment written).
+  occurredAt       DateTime @default(now())
+  /// From when the money can be paid out.
+  availableAt      DateTime
+  idempotencyKey   String   @unique
+  createdAt        DateTime @default(now())
+  createdBy        String
+  note             String?
+
+  partner Partner            @relation(fields: [partnerId], references: [id], onDelete: Restrict)
+  line    PartnerPayoutLine?
+
+  @@index([partnerId, availableAt])
+  @@index([partnerId, createdAt])
+  @@index([saleAllocationId])
+  @@schema("public")
+}
+
+/// One payout = one statement. DRAFT → APPROVED → SENT → PAID (or FAILED / CANCELLED).
+model PartnerPayout {
+  id              String    @id @default(uuid())
+  partnerId       String
+  /// 2026-000123, sequential per year.
+  statementNumber String    @unique
+  periodEnd       DateTime
+  amountRappen    BigInt
+  currency        String    @default("CHF")
+  /// DRAFT | APPROVED | SENT | PAID | FAILED | CANCELLED
+  status          String    @default("DRAFT")
+  ibanSnapshot    String
+  holderSnapshot  String
+  bicSnapshot     String?
+  bankReference   String?
+  /// MsgId of the pain.001 file the payout left in.
+  exportRef       String?
+  createdAt       DateTime  @default(now())
+  createdBy       String
+  approvedBy      String?
+  approvedAt      DateTime?
+  sentAt          DateTime?
+  paidAt          DateTime?
+  failedAt        DateTime?
+  failureReason   String?
+  updatedAt       DateTime  @default(now()) @updatedAt
+
+  partner Partner              @relation(fields: [partnerId], references: [id], onDelete: Restrict)
+  lines   PartnerPayoutLine[]
+
+  @@index([partnerId, createdAt])
+  @@index([status, createdAt])
+  @@schema("public")
+}
+
+/// An entry can be in one payout only (ledgerEntryId unique). A failed or cancelled payout deletes its lines.
+model PartnerPayoutLine {
+  id            String @id @default(uuid())
+  payoutId      String
+  ledgerEntryId String @unique
+
+  payout PartnerPayout     @relation(fields: [payoutId], references: [id], onDelete: Cascade)
+  entry  PartnerLedgerEntry @relation(fields: [ledgerEntryId], references: [id], onDelete: Restrict)
+
+  @@index([payoutId])
+  @@schema("public")
+}
+
+/// Position of the settlement loop in the allocation table (cursor over updatedAt, id).
+model PartnerPayoutCursor {
+  name      String   @id
+  cursorAt  DateTime
+  cursorId  String   @default("")
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@schema("public")
+}
+
+// ---------------------------------------------------------------------------
+// Packing cartons: the open cartons of every packing station (lib/packing). Additive. The partial unique indexes
+// that keep one pair in ONE open carton (PackingCartonEntry_open_*_key, WHERE "closedAt" IS NULL), one open BOX per
+// station and site (PackingCarton_open_station_box_key) and one open ORDER parcel per order
+// (PackingCarton_open_order_key) exist only in the SQL migration: Prisma cannot express them. The code reads and writes these tables with raw SQL (lib/packing/cartons.ts).
+// ---------------------------------------------------------------------------
+
+model PackingCarton {
+  id               String    @id @default(uuid())
+  /// GALAXUS_WAREHOUSE for a BOX; the channel of the order (SHOPIFY, GALAXUS_DIRECT, DECATHLON) for an ORDER.
+  channel          String
+  /// BOX: wohlen | buelach | legacy | the site's own key. ORDER: channel:order.
+  boxKey           String
+  /// BOX: a carton for a Galaxus site (pairs of many orders). ORDER: the parcel of one customer order.
+  kind             String    @default("BOX")
+  label            String
+  /// The order a one-order carton is for; null for a carton shared by many orders.
+  orderKey         String?
+  createdByStation String
+  createdByLabel   String
+  updatedByStation String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @default(now()) @updatedAt
+  closedAt         DateTime?
+
+  entries PackingCartonEntry[]
+
+  @@index([closedAt])
+  @@schema("public")
+}
+
+model PackingCartonEntry {
+  id             String    @id @default(uuid())
+  cartonId       String
+  channel        String
+  orderKey       String?
+  /// The order line (Galaxus line id) and the position of the unit in it.
+  lineRef        String
+  unitIndex      Int       @default(0)
+  /// The shelf pair (WarehouseUnit id) and the label barcode scanned for it, when its label was scanned.
+  unitId         String?
+  labelCode      String?
+  /// The entry as the screens store it (PackingSessionEntry for a BOX, the desk's parcel entry for an ORDER).
+  payload        Json
+  addedByStation String
+  addedAt        DateTime  @default(now())
+  /// Set when the carton is closed (SHIPPED) or the pair is taken out (REMOVED): the pair is free again.
+  closedAt       DateTime?
+  closeReason    String?
+
+  carton PackingCarton @relation(fields: [cartonId], references: [id], onDelete: Cascade)
+
+  @@index([cartonId])
+  @@index([closedAt])
   @@schema("public")
 }

@@ -1,66 +1,45 @@
-import { jwtVerify, SignJWT } from "jose";
 import type { NextRequest } from "next/server";
+import { getPartnerSessionClaims, type PartnerSession } from "./partnerJwt";
 
-export type PartnerSession = {
-  partnerId: string;
-  partnerKey: string;
-  role: string;
-};
+export {
+  PARTNER_ACCOUNT_SESSION_SECONDS,
+  createPartnerToken,
+  getPartnerSessionClaims,
+  partnerAuthCookieName,
+  type PartnerSession,
+} from "./partnerJwt";
 
-const COOKIE_NAME = "partner_auth";
-
-/** Same server-side signing as other cookies; partners never type this. */
-const DEV_FALLBACK_SIGNING_KEY = "partner-portal-local-dev-only-not-for-production";
-
-function resolvePartnerSigningKeyBytes(): Uint8Array {
-  const raw =
-    process.env.PARTNER_JWT_SECRET ||
-    process.env.JWT_SECRET ||
-    process.env.NEXTAUTH_SECRET ||
-    process.env.AUTH_SECRET ||
-    process.env.SESSION_SECRET;
-  const trimmed = raw?.trim();
-  if (trimmed && trimmed.length >= 8) {
-    return new TextEncoder().encode(trimmed);
-  }
-  if (trimmed) {
-    throw new Error("Signing secret must be at least 8 characters");
-  }
-  if (process.env.NODE_ENV !== "production") {
-    return new TextEncoder().encode(DEV_FALLBACK_SIGNING_KEY);
-  }
-  const err = new Error("PARTNER_SIGNING_NOT_CONFIGURED") as Error & { code?: string };
-  err.code = "PARTNER_SIGNING_NOT_CONFIGURED";
-  throw err;
-}
-
-export async function createPartnerToken(payload: PartnerSession) {
-  const secret = resolvePartnerSigningKeyBytes();
-  return new SignJWT(payload)
-    .setProtectedHeader({ alg: "HS256" })
-    .setIssuedAt()
-    .setExpirationTime("30d")
-    .sign(secret);
-}
-
-export async function getPartnerSession(req: NextRequest): Promise<PartnerSession | null> {
-  const token = req.cookies.get(COOKIE_NAME)?.value;
-  if (!token) return null;
+/**
+ * The partner session of a request, or null.
+ *
+ * Quick-access sessions (no userId) are returned as they always were. Account sessions (email + password) are
+ * checked against the database: the user must still exist and be active, the cookie's session version must be the
+ * user's current one (a password change signs every other session out), the partner must be active, and the
+ * deposit agreement must have been accepted. While it has not, the session is refused (null) except where the
+ * caller opts in with `allowTermsPending` (the screen that shows the agreement, the identity call).
+ * A failing check is a refusal, never a pass.
+ */
+export async function getPartnerSession(
+  req: NextRequest,
+  options: { allowTermsPending?: boolean } = {}
+): Promise<PartnerSession | null> {
+  const claims = await getPartnerSessionClaims(req);
+  if (!claims || !claims.userId) return claims;
   try {
-    const secret = resolvePartnerSigningKeyBytes();
-    const { payload } = await jwtVerify(token, secret);
-    if (!payload?.partnerId || !payload?.partnerKey) return null;
-    return {
-      partnerId: String(payload.partnerId),
-      partnerKey: String(payload.partnerKey),
-      role: String(payload.role ?? "partner"),
-    };
-  } catch {
+    const { verifyUserSession } = await import("@/lib/partnerAccounts/sessionCheck");
+    const verdict = await verifyUserSession({
+      partnerId: claims.partnerId,
+      userId: claims.userId,
+      sessionVersion: claims.sessionVersion ?? null,
+    });
+    if (!verdict.ok) return null;
+    if (verdict.termsPending && !options.allowTermsPending) return null;
+    return { ...claims, userRole: verdict.userRole, termsPending: verdict.termsPending };
+  } catch (err) {
+    console.error("[PARTNER_AUTH] session check failed:", (err as Error)?.message ?? err);
     return null;
   }
 }
-
-export const partnerAuthCookieName = COOKIE_NAME;
 
 export function isPartnerRoleAllowed(
   role: unknown,

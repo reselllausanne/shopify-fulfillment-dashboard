@@ -1,4 +1,5 @@
 import { redactSecrets } from "@/lib/stockxBuyer/redact";
+import { isRebuyClaimRefusal } from "@/lib/stockxBuyer/rebuyClaimDetail";
 import { REFUSAL_RECHECK_MS } from "@/lib/stockxBuyer/queueFairness";
 import { addFail, capHit, failureClass, maxAttemptsBlocks, maxAttemptsReason } from "@/lib/stockxBuyer/attemptCap";
 import { CARD_DECLINED_HALT_REASON, CARD_DECLINED_REASON, isCardDeclined } from "@/lib/stockxPaymentDiag";
@@ -95,6 +96,9 @@ export function classifyResult(r: RawCheckoutResult): JobOutcome {
   }
 
   if (r.kind === "skipped") {
+    // Another path (ops cron, stale sweep) is re-buying this very line right now: not "done" for ever.
+    // If that buy fails the claim is released and this queue must be able to try again.
+    if (isRebuyClaimRefusal(detail)) return { kind: "retry", reason: "rebuy_in_progress", detail, rotateSession: false };
     if (reason === "non_stockx") {
       if (String(detail ?? "").startsWith("goat_")) {
         return { kind: "verdict", status: "held", reason: "goat_hold", detail };
@@ -173,6 +177,26 @@ export function stateBlocks(s: JobState | undefined, now: number): boolean {
   if (maxAttemptsBlocks(s)) return true; // capped line: only a release / higher limit frees it
   if (s.status === "retry") return s.nextAttemptAt != null && now < s.nextAttemptAt;
   return now - s.at < RECHECK_MS[s.status];
+}
+
+/** Pure: a manual hold (console or CLI). Only a person releases it, whatever the channel. */
+export function isManualHold(s: JobState | undefined): boolean {
+  return s?.status === "held";
+}
+
+/**
+ * Pure: copy into the running supervisor the holds a fresh ledger read carries. A hold written by another process
+ * (the ops console) must stop the buyer without a restart. The ledger keeps the latest event per key, so a held
+ * state in the fresh read is the current one. Returns how many keys became held.
+ */
+export function mergeFreshHolds(current: Map<string, JobState>, fresh: Map<string, JobState>): number {
+  let added = 0;
+  for (const [key, s] of fresh) {
+    if (!isManualHold(s) || isManualHold(current.get(key))) continue;
+    current.set(key, s);
+    added += 1;
+  }
+  return added;
 }
 
 /** Pure: next state after an outcome. */

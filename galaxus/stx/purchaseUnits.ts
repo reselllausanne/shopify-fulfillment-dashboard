@@ -5,6 +5,7 @@ import {
   galaxusLineWarehouseStockHint,
   isGalaxusStxSupplierLine,
 } from "@/galaxus/warehouse/lineInventorySource";
+import { isTerminalStockxBuyStatus } from "@/lib/stockxBuyer/terminalStatus";
 
 export type StxNeed = {
   gtin: string;
@@ -252,14 +253,18 @@ export function buildBucketsFromNeeds(
   });
 }
 
-/** One saved match covers one unit — never inflate qty>1 to fully linked. */
+/**
+ * One saved match covers one unit — never inflate qty>1 to fully linked.
+ * A cancelled / refunded match covers nothing: the pair is still to buy (and a fresh buy must link).
+ */
 export function applySavedMatchCountsToBuckets(
   buckets: StxLinkBucket[],
-  matchLinks: Array<{ galaxusGtin?: unknown; stockxOrderNumber?: unknown }>
+  matchLinks: Array<{ galaxusGtin?: unknown; stockxOrderNumber?: unknown; stockxStatus?: unknown }>
 ): StxLinkBucket[] {
   const matchCountByGtin = new Map<string, number>();
   for (const row of matchLinks ?? []) {
     if (!String(row?.stockxOrderNumber ?? "").trim()) continue;
+    if (isTerminalStockxBuyStatus(row?.stockxStatus as string | null | undefined)) continue;
     const norm = normalizeGtinKey(String(row?.galaxusGtin ?? ""));
     if (!norm) continue;
     matchCountByGtin.set(norm, (matchCountByGtin.get(norm) ?? 0) + 1);
@@ -330,7 +335,7 @@ export async function getStxLinkStatusForOrder(
       where: {
         OR: [{ galaxusOrderId: order.id }, { galaxusOrderRef: order.galaxusOrderId }],
       },
-      select: { galaxusGtin: true, stockxOrderNumber: true },
+      select: { galaxusGtin: true, stockxOrderNumber: true, stockxStatus: true },
     })
     .catch(() => []);
   const enrichedBuckets = applySavedMatchCountsToBuckets(buckets, matchLinks ?? []);

@@ -1,6 +1,10 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
-import { findShopifyOrderMatchClaim } from "@/app/lib/stockxCrossChannelClaims";
+import {
+  buildStockxOrderClaimIndex,
+  findShopifyOrderMatchClaim,
+  findStockxOrderClaim,
+} from "@/app/lib/stockxCrossChannelClaims";
 import { reconcileGalaxusOrderProcurement } from "@/galaxus/orders/galaxusProcurementReconcile";
 import {
   linkOldestPendingStxUnit,
@@ -8,6 +12,10 @@ import {
   resolveSupplierVariantIdForGalaxusLine,
 } from "@/galaxus/stx/purchaseUnits";
 import type { StockxDesiredLane } from "@/lib/stockxAutoCheckout/types";
+import { isTerminalStockxBuyStatus } from "@/lib/stockxBuyer/terminalStatus";
+import { closeStxUnitsQuiet } from "@/lib/stockxBuyer/terminalUnits";
+import { liveStockxBuyOf, surplusRefusal } from "@/lib/stockxLifecycle/surplus";
+import type { GalaxusAutoCheckoutResult } from "@/lib/stockxCheckout";
 import { parseStockxEtaText } from "./etaText";
 
 export type LinkGalaxusAfterBuyInput = {
@@ -44,6 +52,8 @@ export async function linkStockxBuyToGalaxus(input: LinkGalaxusAfterBuyInput): P
   matchId: string | null;
   unitLinkStatus: string | null;
   error: string | null;
+  /** True when the buy is an extra pair: the unit already has another live buy, nothing was written. */
+  surplus?: boolean;
 }> {
   const stockxOrderNumber = String(input.stockxOrderNumber || "").trim();
   const lineId = String(input.lineId || "").trim();
@@ -98,6 +108,37 @@ export async function linkStockxBuyToGalaxus(input: LinkGalaxusAfterBuyInput): P
       matchId: null,
       unitLinkStatus: null,
       error: `StockX ${stockxOrderNumber} already linked to Shopify ${shopifyClaim.shopifyOrderName ?? shopifyClaim.shopifyLineItemId ?? shopifyClaim.id}`,
+    };
+  }
+
+  // Decathlon, or a purchase unit of ANOTHER Galaxus order, already owns this buy: one buy, one sale.
+  // (Before: the match was written first and the unit-link refusal was ignored.)
+  const claim = findStockxOrderClaim(
+    await buildStockxOrderClaimIndex({ stockxOrderNumbers: [stockxOrderNumber] }),
+    null,
+    stockxOrderNumber
+  );
+  if (claim && claim.channel === "decathlon") {
+    return {
+      ok: false,
+      matchId: null,
+      unitLinkStatus: null,
+      error: `StockX ${stockxOrderNumber} already linked on decathlon`,
+    };
+  }
+  const unitElsewhere = await prismaAny.stxPurchaseUnit.findFirst({
+    where: {
+      OR: [{ stockxOrderId: stockxOrderNumber }, { stockxOrderNumber }],
+      NOT: { galaxusOrderId: order.galaxusOrderId },
+    },
+    select: { galaxusOrderId: true },
+  });
+  if (unitElsewhere) {
+    return {
+      ok: false,
+      matchId: null,
+      unitLinkStatus: null,
+      error: `StockX ${stockxOrderNumber} already backs a unit of Galaxus order ${unitElsewhere.galaxusOrderId}`,
     };
   }
 
@@ -159,11 +200,42 @@ export async function linkStockxBuyToGalaxus(input: LinkGalaxusAfterBuyInput): P
   // sync starts clean for the new order. Same order number = idempotent re-link, keep them.
   const prev = await prismaAny.galaxusStockxMatch.findUnique({
     where: { galaxusOrderLineId_unitIndex: { galaxusOrderLineId: line.id, unitIndex } },
-    select: { stockxOrderNumber: true },
+    select: { stockxOrderNumber: true, stockxStatus: true, stockxOrderId: true },
   });
   const prevNumber = String(prev?.stockxOrderNumber ?? "").trim();
-  const isNewPurchaseLink = Boolean(prev) && prevNumber !== stockxOrderNumber;
-  const update = isNewPurchaseLink ? { ...payload, ...NEW_PURCHASE_RESET } : payload;
+  const sameBuy = Boolean(prev) && prevNumber === stockxOrderNumber;
+  const isNewPurchaseLink = Boolean(prev) && !sameBuy;
+
+  // The unit already holds a different LIVE buy: this one is a surplus pair, never a second link.
+  const liveOther = sameBuy ? null : liveStockxBuyOf(prev);
+  if (liveOther) {
+    const refusal = surplusRefusal({
+      channel: "galaxus",
+      saleRef: `${order.galaxusOrderId}#${line.lineNumber ?? line.id}u${unitIndex}`,
+      incoming: stockxOrderNumber,
+      live: liveOther,
+    });
+    return { ok: false, matchId: null, unitLinkStatus: null, error: refusal.error, surplus: true };
+  }
+
+  let update: Record<string, unknown> = isNewPurchaseLink ? { ...payload, ...NEW_PURCHASE_RESET } : { ...payload };
+  if (sameBuy) {
+    // The same buy linked again (retry, duplicate job) must not regress what the lifecycle already wrote:
+    // status (could be CANCELLED), purchase date, match type, and an ETA the StockX API already filled.
+    for (const key of ["stockxStatus", "stockxPurchaseDate", "matchType", "matchReasons", "matchConfidence", "matchScore"]) {
+      delete update[key];
+    }
+    if (!etaOk) delete update.stockxEstimatedDelivery;
+    if (!etaMaxOk) delete update.stockxLatestEstimatedDelivery;
+  }
+  // A re-buy over a cancelled / refunded buy: its purchase unit must stop counting, even if the cancel never closed it.
+  if (isNewPurchaseLink && isTerminalStockxBuyStatus(prev?.stockxStatus)) {
+    await closeStxUnitsQuiet({
+      status: prev?.stockxStatus,
+      stockxOrderNumbers: [prevNumber],
+      stockxOrderIds: [prev?.stockxOrderId],
+    });
+  }
 
   const match = await prismaAny.galaxusStockxMatch.upsert({
     where: { galaxusOrderLineId_unitIndex: { galaxusOrderLineId: line.id, unitIndex } },
@@ -208,4 +280,25 @@ export async function linkStockxBuyToGalaxus(input: LinkGalaxusAfterBuyInput): P
   });
 
   return { ok: true, matchId: match.id, unitLinkStatus, error: null };
+}
+
+/**
+ * Checkout result for a paid buy whose link was refused (shared by the real checkout and its tests).
+ * "surplus" (the unit already holds a LIVE other buy) is an extra pair, not a systemic failure: the night buyer
+ * skips the line and keeps going. Any other refusal stays "link_fail" (halt).
+ */
+export function galaxusLinkFailResult(
+  linked: { ok: boolean; surplus?: boolean; error?: string | null; matchId: string | null; unitLinkStatus: string | null },
+  ctx: { stockxOrderNumber: string; totalChf: number | null; lane?: GalaxusAutoCheckoutResult["lane"]; pickReason?: string | null }
+): GalaxusAutoCheckoutResult {
+  return {
+    kind: "needs_human",
+    reason: linked.surplus ? "surplus" : "link_fail",
+    detail: linked.error ?? `paid ${ctx.stockxOrderNumber} but link failed`,
+    stockxOrderNumber: ctx.stockxOrderNumber,
+    totalChf: ctx.totalChf,
+    lane: ctx.lane,
+    pickReason: ctx.pickReason ?? null,
+    link: { matchId: linked.matchId, unitLinkStatus: linked.unitLinkStatus },
+  };
 }
