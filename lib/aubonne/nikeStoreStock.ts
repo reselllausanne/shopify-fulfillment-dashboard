@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { PrismaClient } from "@prisma/client";
 import { nextScraperProxyUrl } from "@/app/lib/scraperProxy";
+import { gtinLeadingZeroVariants, stripGtinLeadingZeros } from "@/lib/aubonne/gtinLeadingZeros";
 
 const execFileAsync = promisify(execFile);
 
@@ -72,20 +73,28 @@ export async function loadStyleMeta(
 async function sizesForGtins(prisma: PrismaClient, gtins: string[]): Promise<Map<string, string>> {
   if (!gtins.length) return new Map();
   // Nike available_gtins uses GTIN-14 (leading zeros). KickDB stores 12 or 13 digits.
+  // Match every spelling with an exact `= ANY` so KickDBVariant_gtin_idx is used; the
+  // former `ltrim(gtin, '0') = ANY` scanned the whole table on each tick.
   const rows = await prisma.$queryRawUnsafe<{ gtin: string; size: string | null }[]>(
     `
-    SELECT ltrim(gtin, '0') AS gtin, max("sizeEu") AS size
+    SELECT gtin, "sizeEu" AS size
     FROM "KickDBVariant"
-    WHERE ltrim(gtin, '0') = ANY($1::text[])
+    WHERE gtin = ANY($1::text[])
       AND "sizeEu" IS NOT NULL
-    GROUP BY 1
     `,
-    gtins.map((g) => g.replace(/^0+/, ""))
+    gtinLeadingZeroVariants(gtins)
   );
-  const byStripped = new Map(rows.filter((r) => r.size).map((r) => [r.gtin, r.size as string]));
+  const byStripped = new Map<string, string>();
+  for (const r of rows) {
+    if (!r.size) continue;
+    const key = stripGtinLeadingZeros(r.gtin);
+    const prev = byStripped.get(key);
+    // max("sizeEu") semantics of the former GROUP BY.
+    if (prev == null || r.size > prev) byStripped.set(key, r.size);
+  }
   const out = new Map<string, string>();
   for (const gtin of gtins) {
-    const size = byStripped.get(gtin.replace(/^0+/, ""));
+    const size = byStripped.get(stripGtinLeadingZeros(gtin));
     if (size) out.set(gtin, size);
   }
   return out;

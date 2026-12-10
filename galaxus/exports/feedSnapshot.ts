@@ -10,7 +10,11 @@ import { enqueueOpsBackgroundJob } from "@/galaxus/ops/enqueueOpsBackgroundJob";
 import { runOpsJob } from "@/galaxus/ops/jobRunner";
 import { OPS_SNAPSHOT_REBUILD_JOB } from "@/galaxus/ops/opsBackgroundJobs";
 import { reconcileDeletedKeysByBucket } from "@/galaxus/exports/snapshotDeleteReconcile";
-import { applySnapshotDiff, useDiffSnapshotRebuild } from "@/galaxus/exports/snapshotDiffApply";
+import {
+  applySnapshotDiff,
+  upsertPatchedSnapshotRows,
+  useDiffSnapshotRebuild,
+} from "@/galaxus/exports/snapshotDiffApply";
 import {
   expandProviderKeysWithGtinSiblings,
   findGtinElectionLosers,
@@ -507,24 +511,26 @@ export async function patchFeedSnapshotsForProviderKeys(params: {
   const now = new Date();
   const prismaAny = prisma as any;
 
-  for (const row of stockParsed.rows) {
-    const providerKey = String(row.ProviderKey ?? "").trim();
-    if (!providerKey) continue;
-    await prismaAny.galaxusFeedStockSnapshot.upsert({
-      where: { providerKey },
-      create: { providerKey, rowJson: row, updatedAt: now },
-      update: { rowJson: row, updatedAt: now },
-    });
-  }
-  for (const row of offerParsed.rows) {
-    const providerKey = String(row.ProviderKey ?? "").trim();
-    if (!providerKey) continue;
-    await prismaAny.galaxusFeedOfferSnapshot.upsert({
-      where: { providerKey },
-      create: { providerKey, rowJson: row, updatedAt: now },
-      update: { rowJson: row, updatedAt: now },
-    });
-  }
+  // One statement per table (per 1000 keys) instead of one upsert per row.
+  // Rows are always rewritten, identical or not, exactly like the sequential upserts this
+  // replaces: findStaleStxStockKeys compares SupplierVariant.updatedAt with the stock row's
+  // updatedAt, and a rebuild in flight relies on the offer row's bump. Skipping identical
+  // offer rows (supported by upsertPatchedSnapshotRows) would save little WAL for a subtle
+  // risk, so it stays off.
+  await upsertPatchedSnapshotRows({
+    table: "GalaxusFeedStockSnapshot",
+    rows: stockParsed.rows,
+    writtenAt: now,
+    rebuildJobName: FEED_SNAPSHOT_REBUILD_JOB,
+    bumpUnchanged: true,
+  });
+  await upsertPatchedSnapshotRows({
+    table: "GalaxusFeedOfferSnapshot",
+    rows: offerParsed.rows,
+    writtenAt: now,
+    rebuildJobName: FEED_SNAPSHOT_REBUILD_JOB,
+    bumpUnchanged: true,
+  });
 
   // Keys the live export no longer emits (newly gated / blocked) must leave the snapshot,
   // otherwise the stale row keeps the offer published until the next full rebuild.
@@ -605,6 +611,33 @@ async function pullSnapshotRows(
   return { pulled, maxUpdatedAtMs };
 }
 
+const MISSING_ROW_FETCH_CHUNK = 2000;
+
+/** Load the given keys into `into`; returns how many of them still exist. */
+export async function fetchSnapshotRowsByKeys(
+  model: any,
+  keys: string[],
+  into: Map<string, Record<string, string>>
+): Promise<number> {
+  let fetched = 0;
+  for (let offset = 0; offset < keys.length; offset += MISSING_ROW_FETCH_CHUNK) {
+    const part = keys.slice(offset, offset + MISSING_ROW_FETCH_CHUNK);
+    const batch: Array<{ providerKey: string; rowJson: unknown }> = await withTransientDbRetry(
+      "snapshot-missing-row-fetch",
+      () =>
+        model.findMany({
+          where: { providerKey: { in: part } },
+          select: { providerKey: true, rowJson: true },
+        })
+    );
+    for (const item of batch) {
+      into.set(item.providerKey, item.rowJson as Record<string, string>);
+      fetched += 1;
+    }
+  }
+  return fetched;
+}
+
 /** Re-pull rows written up to this long before the watermark (same-timestamp races). */
 const SNAPSHOT_INCREMENTAL_OVERLAP_MS = 60_000;
 
@@ -673,6 +706,27 @@ async function loadSnapshotCsv(scope: "stock" | "offer"): Promise<{ csv: string;
           error: err?.message ?? String(err),
         });
       }
+      // What the cache must hold once reconciled. The bucket reconcile reads the table after
+      // `dbCount` was taken, so its own view of the table is the reference (comparing against
+      // the older `dbCount` turned every concurrent patch into a full reload).
+      let expectedCount = dbCount;
+      if (reconciled !== null) {
+        expectedCount = reconciled.dbRowCount;
+        if (reconciled.missingKeys.length > 0) {
+          // Rows the cache never saw: fetch just these by primary key instead of reloading
+          // the whole table. The watermark is left alone (these rows are not a pull horizon).
+          try {
+            const fetched = await fetchSnapshotRowsByKeys(model, reconciled.missingKeys, rows);
+            // A key deleted since the reconcile is simply gone — not drift.
+            expectedCount -= reconciled.missingKeys.length - fetched;
+          } catch (err: any) {
+            console.warn("[GALAXUS][FEED][SNAPSHOT] missing-row fetch failed — full reload", {
+              scope,
+              error: err?.message ?? String(err),
+            });
+          }
+        }
+      }
       if (reconciled === null && rows.size !== dbCount) {
         const keyRows: Array<{ providerKey: string }> = await withTransientDbRetry(
           "snapshot-key-pull",
@@ -684,11 +738,11 @@ async function loadSnapshotCsv(scope: "stock" | "offer"): Promise<{ csv: string;
         }
       }
       cacheMutated = true;
-      if (rows.size !== dbCount) {
+      if (rows.size !== expectedCount) {
         console.warn("[GALAXUS][FEED][SNAPSHOT] cache drift — full reload", {
           scope,
           cacheRows: rows.size,
-          dbCount,
+          dbCount: expectedCount,
         });
         await clearSnapshotLocalCache(scope);
         rows = new Map();

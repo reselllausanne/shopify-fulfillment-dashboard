@@ -18,11 +18,14 @@ if ! flock -n 9; then
 fi
 {
   echo "[$(date -Iseconds)] publish start"
-  timeout --kill-after=60 "${SHOPIFY_PRICE_PUBLISH_TIMEOUT_SEC:-3000}" \
-    docker compose exec -T \
+  # `timeout` runs INSIDE the container: a host-side timeout only kills the compose client and
+  # leaves the pass running as an orphan, so passes piled up (3 at once on 2026-12-07) and drained
+  # the Shopify bucket + DB IO for everyone (scan rail 504s).
+  docker compose exec -T \
       -e SHOPIFY_ALLOW_PARALLEL=1 \
       -e SHOPIFY_API_RESERVE_POINTS="${SHOPIFY_PRICE_PUBLISH_RESERVE:-100}" \
-      web npx tsx scripts/reprice-shopify-fast.ts \
+      web timeout --kill-after=60 "${SHOPIFY_PRICE_PUBLISH_TIMEOUT_SEC:-3000}" \
+      npx tsx scripts/reprice-shopify-fast.ts \
       --apply --only-drifted --skip-fresh-hours=0 \
       --drift-window-hours="${SHOPIFY_PRICE_PUBLISH_WINDOW_HOURS:-6}" \
       --limit=500000 --concurrency="${SHOPIFY_PRICE_PUBLISH_CONCURRENCY:-8}" --progress-every=500 \
