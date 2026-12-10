@@ -82,28 +82,44 @@ Premier passage, 2026-12-09 au soir, sur l'export du jour : 2755 commandes archi
 côtés) ; 26 lignes à fermer dans 58 commandes mixtes (attend la colonne `closedAt` en production) ; 8 annulations
 partielles ; 11 livraisons directes expédiées par StockX sans avis d'expédition (voir le rapport du jour).
 
-## Ce que l'écran Expédition en fait
+## Prélèvement et Emballage (remplacent l'écran Expédition, 2026-12-10)
 
-- La liste vient de `listOpenUnits` ; la position de chaque paire dans sa ligne (`x sur y`) est celle du carnet.
-- Scan d'un code : le registre répond pour **toutes** les paires, parties ou non. Un colis déjà expédié ou une
-  commande annulée donne « Rien à expédier pour ce code : … · expédition confirmée au canal ».
-- **Bloquées** : paire ouverte depuis plus de 21 jours (hors en rayon / arrivée), achat sans numéro de suivi depuis
-  plus de 14 jours, livraison promise dépassée. Filtre « Bloquées seulement » et export CSV de la liste filtrée :
-  c'est la liste du matin.
-- **Historique** : un clic sur le numéro de commande montre tous les événements de chaque paire de la ligne
-  (`GET /api/orderbook/history`).
-- **Recherche libre** dans le même champ que le scan : dès deux caractères, des propositions (`shipping/search`) :
-  numéro de commande, numéro propre au canal (celui que cherche le portail Galaxus, `channelOrderId`), client, début
-  du nom, taille, SKU, fin d'un code-barres, référence d'achat, numéro de colis. Une proposition ouverte filtre la
-  liste sur la commande ; une proposition partie ou annulée ouvre son historique.
-- **Étiquette + expédier** (`app/warehouse/expedition/ship.ts`) : la page fait l'étiquette et l'expédition elle-même,
-  par la route du canal de la ligne (Shopify `fulfill-from-awb`, Galaxus direct `scan-galaxus-direct-label`, Galaxus
-  entrepôt `warehouse-shipped` pour toute la ligne, Decathlon `ship` + étiquette + bon de livraison), imprime
-  l'étiquette (CUPS, station, ou boîte d'impression du navigateur : `app/lib/labelPresent.ts`), puis écrit
-  `LABELLED` dans le carnet avec le numéro de colis (`POST /api/orderbook/mark`, source `SCAN`). Si une paire de rayon
-  est connue et pas encore réservée, elle est réservée dans le même geste (décochable). Un refus du canal est dit
-  avec le lien vers l'ancien écran ; rien n'est alors écrit dans le carnet. L'entrée « Étiquettes colis » a quitté
-  le menu ; `/scan` reste accessible par ce lien pendant la transition.
+Deux postes, une seule liste (`GET shipping/board`, lue du carnet). `/warehouse/expedition` redirige vers Prélèvement.
+
+**Prélèvement** (`app/warehouse/prelevement`, règles pures dans `pick.ts`) : les paires de rayon à prendre pour les
+commandes ouvertes, dans l'ordre du parcours (`WarehouseLocation.walkSequence`, puis le code), groupées par
+emplacement, photo sur chaque ligne.
+
+- Un geste = deux scans : l'emplacement, puis l'étiquette de la paire. Jamais de clic. Une paire sans emplacement se
+  scanne seule. Une autre boîte du même modèle au même emplacement est acceptée tant qu'aucune paire n'est réservée
+  pour la ligne.
+- Le scan réserve la paire pour la ligne (`POST shipping/reserve`) et écrit `PICKED` dans le carnet
+  (`POST /api/orderbook/mark`, source `SCAN`). « Prélevée » = carnet `PICKED`/`PACKED` **et** paire encore réservée ;
+  une réservation seule est une paire encore en rayon.
+- **Introuvable** (deux clics sur la même ligne) : la réservation est libérée, la paire passe « manquante »
+  (`POST units/{id}/missing` : rien n'est supprimé, un écart « Paire introuvable » s'ouvre dans Écarts et contrôles).
+  La ligne reçoit la paire suivante du même modèle, sinon elle retourne à « À acheter ».
+
+**Emballage** (`app/warehouse/emballage`, règles pures dans `pack.ts`, appels dans `ship.ts`) : chaque paire scannée va
+dans son colis ; un colis fermé reçoit son étiquette par les routes de l'écran `/scan`, sans rien en recopier.
+
+- Un champ, tout code : étiquette de paire, colis fournisseur, code-barres (`GET shipping/scan`). Un code-barres seul
+  ne fait jamais partir une paire de rayon non prélevée : son étiquette dit quelle paire c'est.
+- Colis d'une commande (Shopify `fulfill-from-awb`, Galaxus direct `scan-galaxus-direct-label`, Decathlon `ship`) :
+  toutes les paires ouvertes de la commande scannées, il se ferme seul (comme `/scan`) ; sinon « Fermer le colis »
+  envoie ce qui est dedans.
+- Carton Galaxus entrepôt : `POST /api/scan-awb/packing-session` choisit la ligne (la plus ancienne) et le carton
+  (Wohlen, Bülach) ; « Fermer le colis » appelle `…/packing-session/finalize` (un envoi, SSCC, bon de livraison,
+  étiquette Poste, DELR). Les cartons ouverts vivent dans ce navigateur (`warehouse.emballage.v1`), à part de ceux de
+  `/scan`.
+- La paire de rayon scannée est réservée à l'entrée dans le colis ; le carnet reçoit `PACKED` (paires de rayon
+  seulement) puis `LABELLED` avec le numéro de colis à la fermeture. Une commande fermée ou annulée ailleurs quitte
+  son colis ouvert.
+- Sous le champ : À emballer (prélevées + arrivées), En route, Autre source. Les bloquées sont dans Commandes
+  (« À traiter aujourd'hui »).
+
+Retiré avec l'écran Expédition : export CSV, filtres canal/pays, historique au clic, « Relire les canaux »
+(`GET /api/orderbook/history` et `POST /api/orderbook/sync` existent toujours).
 
 ## Ce que la page Commandes en fait : « À traiter aujourd'hui »
 
@@ -259,7 +275,9 @@ Dans l'autre sens, le retour scanné à l'entrepôt ouvre la tâche du SAV (sect
 
 ## Reste (lots suivants)
 
-- Lot 2 : les scans (prélèvement, emballage, étiquette, remise au transporteur) écrivent `PICKED`…`HANDED_OVER`
-  dans le carnet via `setUnitState`, et la réservation d'une paire de rayon pose `PICKED`.
+- Le scan de remise au transporteur (`HANDED_OVER`) n'existe pas encore ; prélèvement, emballage et étiquette
+  écrivent `PICKED`, `PACKED`, `LABELLED` (voir « Prélèvement et Emballage »).
+- Une paire prélevée reste à son emplacement dans le stock jusqu'au départ du colis (pas de chariot ni de zone
+  d'emballage dans les mouvements).
 - Reprise de l'historique : le carnet ne connaît que les commandes des 60 derniers jours au premier passage.
 - Le colis client (`outTracking`) Galaxus est celui de la première expédition DELR de la commande.

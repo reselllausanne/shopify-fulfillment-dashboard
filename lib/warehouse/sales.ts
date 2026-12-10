@@ -470,7 +470,8 @@ export async function cancelShipment(
 const ALLOCATION_VIEW = Prisma.sql`
   SELECT x."id", x."unitId", x."channel", x."orderRef", x."lineRef", x."status", x."terms", x."createdAt", x."releasedAt", x."shippedAt",
          i."name" AS "itemName", i."brand" AS "itemBrand", i."sizeLabel" AS "itemSizeLabel", i."gtin" AS "itemGtin", i."imageUrl" AS "itemImageUrl",
-         u."ownerKind", p."name" AS "ownerName", u."presence", u."outReason", l."code" AS "locationCode", l."shortCode" AS "locationShortCode"
+         u."ownerKind", p."name" AS "ownerName", u."presence", u."outReason", l."code" AS "locationCode", l."shortCode" AS "locationShortCode",
+         l."walkSequence" AS "locationWalkSequence"
   FROM "WarehouseSaleAllocation" x
   JOIN "WarehouseUnit" u ON u."id" = x."unitId"
   JOIN "WarehouseItem" i ON i."id" = u."itemId"
@@ -520,6 +521,8 @@ export type SaleCandidate = {
   locationCode: string | null;
   locationShortCode: string | null;
   locationKind: string | null;
+  /** Place of the location on the walk through the racks. */
+  locationWalkSequence?: number | null;
   receivedAt: string;
   blockers: string[];
   warnings: string[];
@@ -541,7 +544,8 @@ export async function listSaleCandidates(conn: WarehouseConn, gtins: string[], o
     SELECT u."id" AS "unitId", u."labelCode", a."value" AS "aliasGtin", u."itemId", i."name" AS "itemName", i."brand" AS "itemBrand",
            i."sizeLabel" AS "itemSizeLabel", i."imageUrl" AS "itemImageUrl", u."ownerKind", p."name" AS "ownerName",
            u."presence", u."qcState", u."saleState", s."code" AS "siteCode", u."currentLocationId" AS "locationId",
-           l."code" AS "locationCode", l."shortCode" AS "locationShortCode", l."kind" AS "locationKind", u."receivedAt"
+           l."code" AS "locationCode", l."shortCode" AS "locationShortCode", l."kind" AS "locationKind",
+           l."walkSequence" AS "locationWalkSequence", u."receivedAt"
     FROM "WarehouseItemAlias" a
     JOIN "WarehouseItem" i ON i."id" = a."itemId" AND i."status" <> 'MERGED'
     JOIN "WarehouseUnit" u ON u."itemId" = i."id" AND u."presence" = 'PRESENT'
@@ -576,6 +580,7 @@ export async function listSaleCandidates(conn: WarehouseConn, gtins: string[], o
       locationCode: r.locationCode,
       locationShortCode: r.locationShortCode,
       locationKind: r.locationKind,
+      locationWalkSequence: r.locationWalkSequence === null || r.locationWalkSequence === undefined ? null : Number(r.locationWalkSequence),
       receivedAt: iso(r.receivedAt) as string,
       blockers,
       warnings,
@@ -597,6 +602,8 @@ export type SaleAllocationView = SaleAllocationRow & {
   outReason: string | null;
   locationCode: string | null;
   locationShortCode: string | null;
+  /** Place of the location on the walk through the racks. */
+  locationWalkSequence?: number | null;
 };
 
 function toAllocationView(r: any): SaleAllocationView {
@@ -614,6 +621,7 @@ function toAllocationView(r: any): SaleAllocationView {
     outReason: r.outReason,
     locationCode: r.locationCode,
     locationShortCode: r.locationShortCode,
+    locationWalkSequence: r.locationWalkSequence === null || r.locationWalkSequence === undefined ? null : Number(r.locationWalkSequence),
   };
 }
 

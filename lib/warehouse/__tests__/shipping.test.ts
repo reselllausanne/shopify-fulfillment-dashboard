@@ -61,6 +61,22 @@ describe("shipping rows — one unit, one next step", () => {
     expect(buildShippingRows([line("1", [supply("IN_STOCK")])], [pair("P1")], [], NOW)[0].step).toBe("PICK");
   });
 
+  it("carries the book's state and the pair's place on the walk, for the picking list", () => {
+    const [row] = buildShippingRows([line("1", [supply("IN_STOCK", { state: "PICKED" })])], [pair("P1", { locationWalkSequence: 1_020_300 })], [], NOW);
+    expect([row.step, row.bookState, row.pair?.walkSequence]).toEqual(["PICK", "PICKED", 1_020_300]);
+    const [plain] = buildShippingRows([line("2", [supply("NOT_BOUGHT")])], [pair("P2")], [], NOW);
+    expect([plain.bookState, plain.pair?.walkSequence]).toEqual([null, null]);
+  });
+
+  it("gives the reserved pair to the unit already picked, not to the first unit of the line", () => {
+    const reserved = { id: "AL1", unitId: "P2", shortRef: "P2", channel: "A", lineRef: "L1", status: "ACTIVE", locationCode: "CH01-P2", locationShortCode: "P2", ownerKind: "OWN", ownerName: null } as SaleAllocationView;
+    const rows = buildShippingRows([line("1", [supply("NOT_BOUGHT", { state: "ORDERED" }), supply("IN_STOCK", { state: "PICKED" })])], [pair("P1")], [reserved], NOW);
+    expect(rows.map((r) => [r.unitNo, r.bookState, r.pair?.unitId ?? null, r.pair?.allocationId ?? null])).toEqual([
+      [1, "ORDERED", "P1", null],
+      [2, "PICKED", "P2", "AL1"],
+    ]);
+  });
+
   it("never swaps the pair bought for an order for a shelf pair, only mentions it", () => {
     const [arrived, travelling] = buildShippingRows(
       [line("1", [supply("ARRIVED", { tracking: "1Z999" })], { express: true }), line("2", [supply("BOUGHT", { eta: "2026-12-04T00:00:00Z" })])],

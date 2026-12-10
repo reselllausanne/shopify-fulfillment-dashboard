@@ -271,6 +271,10 @@ Libération par vagues et heures de coupure, poste d'emballage avec impression d
 l'entrepôt** (l'étiquette se fait déjà depuis Expédition depuis le lot 1 bis ; reste le poste d'emballage par
 vagues), scan de départ qui déclenche la confirmation au canal.
 
+**État 2026-12-10 : prélèvement et emballage faits sur la branche `feat/pick-pack`** (deux postes à la place de
+l'écran Expédition, voir [CARNET.md](CARNET.md) « Prélèvement et Emballage »). Pas fait : vagues et heures de coupure,
+scan de départ. Pas encore essayé sur une vraie commande.
+
 ### Lot 5 — Rapprochement du matin et DELR
 
 Les trois sources comparées chaque matin ; pour chaque DELR, enregistrement de son contenu exact (lignes,

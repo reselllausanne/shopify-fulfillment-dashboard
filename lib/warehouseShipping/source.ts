@@ -46,7 +46,7 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
 /** Where the pair of one unit stands, in the shipping screen's words. */
 export function supplyOf(u: UnitLike): UnitSupply {
-  const base = { tracking: u.tracking, supplierRef: u.supplierRef, eta: iso(u.eta), index: u.unitIndex, purchasedAt: iso(u.purchasedAt) };
+  const base = { tracking: u.tracking, supplierRef: u.supplierRef, eta: iso(u.eta), index: u.unitIndex, purchasedAt: iso(u.purchasedAt), state: u.state };
   const outside = u.supplierName && u.supplierName !== "STOCKX" ? { supplierName: u.supplierName } : {};
   switch (u.state as UnitState) {
     case "IN_STOCK":

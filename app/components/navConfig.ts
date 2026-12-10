@@ -15,7 +15,10 @@ const ENTREPOT: NavGroup = {
     {
       title: "Expédier",
       warehouseOnly: true,
-      links: [{ label: "Expédition", href: "/warehouse/expedition" }],
+      links: [
+        { label: "Prélèvement", href: "/warehouse/prelevement" },
+        { label: "Emballage", href: "/warehouse/emballage" },
+      ],
     },
     {
       title: "Commandes",

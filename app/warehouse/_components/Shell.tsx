@@ -25,7 +25,8 @@ const icon = (d: string) => (
 /** One rail for the whole logistics day: what leaves, what comes in, what is stored, then the settings. */
 export const WAREHOUSE_NAV: NavEntry[] = [
   { href: "/warehouse", label: "Vue d'ensemble", short: "Vue d'ensemble", icon: icon("M4 13h6V4H4v9Zm0 7h6v-4H4v4Zm10 0h6v-9h-6v9Zm0-16v4h6V4h-6Z") },
-  { group: "Sortant", href: "/warehouse/expedition", label: "Expédition", short: "Expédition", icon: icon("M3 7h11v9H3V7Zm11 3h4l3 3v3h-7v-6ZM7 19a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Zm10 0a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z") },
+  { group: "Sortant", href: "/warehouse/prelevement", label: "Prélèvement", short: "Prélèvement", icon: icon("M4 5h16M4 12h16M4 19h16M9 5v14M15 5v14M10.5 15.5l1.5 1.5 3-3.5") },
+  { group: "Sortant", href: "/warehouse/emballage", label: "Emballage", short: "Emballage", icon: icon("M3 8l9-5 9 5v8l-9 5-9-5V8Zm9 5 9-5M12 13v8M12 13 3 8M7.5 5.5l9 5") },
   { group: "Sortant", href: "/warehouse/orders", label: "Commandes", short: "Commandes", icon: icon("M6 7h12l1 13H5L6 7Zm3 0V5a3 3 0 0 1 6 0v2") },
   { group: "Entrant", href: "/warehouse/receiving", label: "Réception et reprise", short: "Réception", icon: icon("M3 8l9-5 9 5v8l-9 5-9-5V8Zm9 5 9-5M12 13v8M12 13 3 8") },
   { group: "Entrant", href: "/warehouse/putaway", label: "Rangement", short: "Rangement", icon: icon("M4 5h16M4 12h16M4 19h16M8 5v14M16 5v14") },
