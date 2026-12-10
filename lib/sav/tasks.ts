@@ -275,11 +275,16 @@ export async function closeLostParcelTask(id: string, decision: string): Promise
   return done.count > 0;
 }
 
-export async function listSavTasks(filter: { status?: "OPEN" | "ALL"; orderNames?: string[]; limit?: number } = {}): Promise<SavTaskRow[]> {
+/** `kind` keeps one kind only, `notKind` leaves one out (the SAV day lists stuck parcels apart from the returns). */
+export async function listSavTasks(filter: { status?: "OPEN" | "ALL"; orderNames?: string[]; kind?: SavTaskKind; notKind?: SavTaskKind; limit?: number } = {}): Promise<SavTaskRow[]> {
   const names = filter.orderNames?.map((n) => String(n ?? "").trim()).filter(Boolean);
   const alts = names?.flatMap((n) => [n, normalizeOrderName(n) ?? n]);
   const rows = await prisma.savTask.findMany({
-    where: { ...(filter.status === "OPEN" ? { status: "OPEN" } : {}), ...(alts?.length ? { orderName: { in: alts } } : {}) },
+    where: {
+      ...(filter.status === "OPEN" ? { status: "OPEN" } : {}),
+      ...(alts?.length ? { orderName: { in: alts } } : {}),
+      ...(filter.kind ? { kind: filter.kind } : filter.notKind ? { kind: { not: filter.notKind } } : {}),
+    },
     orderBy: [{ createdAt: "desc" }],
     take: Math.min(Math.max(filter.limit ?? 100, 1), 300),
   });

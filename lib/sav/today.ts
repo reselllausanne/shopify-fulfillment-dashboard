@@ -221,9 +221,9 @@ export async function buildSavToday(now: Date = new Date()): Promise<SavToday> {
     }
   };
 
-  const openTasks = await part("Tâches SAV", [] as SavTaskRow[], () => listSavTasks({ status: "OPEN", limit: 200 }));
-  const tasks = openTasks.filter((t) => t.kind !== "LOST_PARCEL");
-  const lostParcels = openTasks.filter((t) => t.kind === "LOST_PARCEL");
+  // Read apart: a burst of stuck parcels must never push the returns to decide out of the list.
+  const tasks = await part("Tâches SAV", [] as SavTaskRow[], () => listSavTasks({ status: "OPEN", notKind: "LOST_PARCEL", limit: 200 }));
+  const lostParcels = await part("Colis bloqués", [] as SavTaskRow[], () => listSavTasks({ status: "OPEN", kind: "LOST_PARCEL", limit: 200 }));
   const lostParcelWatch = describeLostParcelWatch(await part<LostParcelRun | null>("Contrôle des colis", null, () => lastLostParcelRun(prisma)), now, lostParcelThreshold(process.env));
   const requests = await part("Demandes à Théo", [] as SavRequestRow[], () => listSavRequests({ status: "OPEN", limit: 200 }));
   const hasBook = await bookTablesExist(prisma).catch(() => false);

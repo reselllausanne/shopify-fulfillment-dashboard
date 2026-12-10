@@ -26,7 +26,7 @@ const { rows, savTask } = vi.hoisted(() => {
 
 vi.mock("@/app/lib/prisma", () => ({ prisma: { savTask } }));
 
-import { closeLostParcelTask, lostParcelTaskTitle, lostParcelTasksByKey, openLostParcelTask, refreshLostParcelTask, type LostParcelFacts } from "../tasks";
+import { closeLostParcelTask, listSavTasks, lostParcelTaskTitle, lostParcelTasksByKey, openLostParcelTask, refreshLostParcelTask, type LostParcelFacts } from "../tasks";
 
 const facts = (over: Partial<LostParcelFacts> = {}): LostParcelFacts => ({
   key: "996012345612345678",
@@ -109,5 +109,16 @@ describe("one task per parcel, ever", () => {
     const map = await lostParcelTasksByKey(new Date("2026-11-01T00:00:00Z"));
     expect([...map.keys()].sort()).toEqual(["996012345612345678", "996099999988888888"]);
     expect(map.get("996099999988888888")).toMatchObject({ status: "OPEN", orderName: "211307283", channel: "GALAXUS_DIRECT" });
+  });
+});
+
+describe("the SAV day reads stuck parcels apart from the returns", () => {
+  it("keeps one kind, or leaves one out", async () => {
+    savTask.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+    await listSavTasks({ status: "OPEN", kind: "LOST_PARCEL", limit: 200 });
+    await listSavTasks({ status: "OPEN", notKind: "LOST_PARCEL", limit: 200 });
+    const wheres = savTask.findMany.mock.calls.map((c: any[]) => c[0].where);
+    expect(wheres[0]).toEqual({ status: "OPEN", kind: "LOST_PARCEL" });
+    expect(wheres[1]).toEqual({ status: "OPEN", kind: { not: "LOST_PARCEL" } });
   });
 });
