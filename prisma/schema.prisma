@@ -247,6 +247,10 @@ model OrderMatch {
   @@index([stockxPurchaseDate])
   @@index([localStockLotId])
   @@index([stockxAwb])
+  // Exact order-name lookups (SAV order file, Gorgias links, buyer queues); case-sensitive `=` / `IN`.
+  @@index([shopifyOrderName])
+  // Date windows and ordering on the Shopify order date (TV, ops tasks, scan queues, metrics).
+  @@index([shopifyCreatedAt])
   @@schema("public")
 }
 
@@ -2267,6 +2271,8 @@ model DecathlonShipment {
   @@index([miraklShipmentId])
   @@index([partnerKey])
   @@index([trackingNumber])
+  // Parcels sent in a date window (lost-parcel watch, shipped metrics).
+  @@index([shippedAt])
   @@schema("public")
 }
 
@@ -2467,6 +2473,8 @@ model Shipment {
   @@index([orderId])
   @@index([providerKey])
   @@index([trackingNumber])
+  // Parcels sent in a date window (lost-parcel watch, DELR retry).
+  @@index([shippedAt])
   @@schema("public")
 }
 
