@@ -179,6 +179,26 @@ export function stateBlocks(s: JobState | undefined, now: number): boolean {
   return now - s.at < RECHECK_MS[s.status];
 }
 
+/** Pure: a manual hold (console or CLI). Only a person releases it, whatever the channel. */
+export function isManualHold(s: JobState | undefined): boolean {
+  return s?.status === "held";
+}
+
+/**
+ * Pure: copy into the running supervisor the holds a fresh ledger read carries. A hold written by another process
+ * (the ops console) must stop the buyer without a restart. The ledger keeps the latest event per key, so a held
+ * state in the fresh read is the current one. Returns how many keys became held.
+ */
+export function mergeFreshHolds(current: Map<string, JobState>, fresh: Map<string, JobState>): number {
+  let added = 0;
+  for (const [key, s] of fresh) {
+    if (!isManualHold(s) || isManualHold(current.get(key))) continue;
+    current.set(key, s);
+    added += 1;
+  }
+  return added;
+}
+
 /** Pure: next state after an outcome. */
 export function applyOutcome(
   prev: JobState | undefined,
