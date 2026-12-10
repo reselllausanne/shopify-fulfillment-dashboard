@@ -360,7 +360,7 @@ export async function resolveSupplierVariantForLine(
  * Global StockX feed heartbeat: newest `lastSyncAt` across in-stock StockX variants.
  * Used as the staleness signal (is the KickDB SSE feed still flowing?) instead of each
  * row's own lastSyncAt (which bumps only on value change). Cached briefly so a buy-plan
- * loop runs a single aggregate query.
+ * loop runs a single query.
  */
 const FEED_HEARTBEAT_TTL_MS = 120_000;
 let feedHeartbeatCache: { at: number; value: Date | null } | null = null;
@@ -369,16 +369,18 @@ export async function getStockxFeedHeartbeat(now: Date = new Date()): Promise<Da
   if (feedHeartbeatCache && now.getTime() - feedHeartbeatCache.at < FEED_HEARTBEAT_TTL_MS) {
     return feedHeartbeatCache.value;
   }
-  // MAX(lastSyncAt) has no index and scanned the whole table (18 s, 2.5 GB per call).
-  // Walk SupplierVariant_updatedAt_idx instead: the most recently updated in-stock StockX
-  // row carries the feed's latest lastSyncAt (a manual edit bumps updatedAt only, so a
-  // dead feed still reads as stale).
-  const newest = await prisma.supplierVariant.findFirst({
+  // MAX(lastSyncAt) has no index (full scan, 18 s): take the max over the 200 rows last updated
+  // (updatedAt index). Any write bumps updatedAt, so the single newest row can carry an old lastSyncAt.
+  const recent = await prisma.supplierVariant.findMany({
     where: { supplierVariantId: { startsWith: STX_PREFIX }, stock: { gt: 0 } },
     orderBy: { updatedAt: "desc" },
+    take: 200,
     select: { lastSyncAt: true },
   });
-  const value = newest?.lastSyncAt ?? null;
+  let value: Date | null = null;
+  for (const r of recent) {
+    if (r.lastSyncAt && (!value || r.lastSyncAt.getTime() > value.getTime())) value = r.lastSyncAt;
+  }
   feedHeartbeatCache = { at: now.getTime(), value };
   return value;
 }
