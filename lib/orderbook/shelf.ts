@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { isSellablePair } from "@/lib/warehouse/pairChoice";
 import type { GoneSale, Shelf, ShelfPair } from "./allocation";
 import type { BookDb, BookUnit } from "./book";
 import { supplyFromLink } from "./feeders/common";
@@ -15,7 +16,19 @@ import { LEFT_STATES } from "./types";
 const DAY = 86_400_000;
 const CHUNK = 1000;
 
-type PairRow = { unitId: string; gtin: string; receivedAt: Date | null; heldChannel: string | null; heldLine: string | null };
+type PairRow = {
+  unitId: string;
+  gtin: string;
+  receivedAt: Date | null;
+  heldChannel: string | null;
+  heldLine: string | null;
+  ownerKind: string;
+  qcState: string;
+  saleState: string;
+  partnerActive: boolean | null;
+  agreementActive: boolean;
+  validatedPrice: number | null;
+};
 type LeftUnit = Pick<BookUnit, "id" | "channel" | "lineRef" | "unitIndex" | "gtin" | "orderedAt">;
 type Link = { stockxStatus: string | null; matchType: string | null; stockxOrderNumber: string | null; localStockLotId?: string | null };
 
@@ -26,25 +39,56 @@ async function warehouseInstalled(db: BookDb): Promise<boolean> {
   return Boolean(rows[0]?.ok);
 }
 
-/** Pairs counted present for these barcodes: free ones that may serve an order, and reserved ones with their line. */
+/**
+ * Pairs counted present for these barcodes: free ones that may serve an order, and reserved ones with their line.
+ * « May serve an order » is the shared rule (lib/warehouse/pairChoice): controlled, not blocked, and for a depositor
+ * an active partner, an ACTIVE agreement and a price; no per-pair sale right.
+ */
 async function loadPairs(db: BookDb, keys: string[]): Promise<ShelfPair[]> {
   const seen = new Set<string>();
   const out: ShelfPair[] = [];
   for (let i = 0; i < keys.length; i += CHUNK) {
     const rows = await db.$queryRaw<PairRow[]>(Prisma.sql`
-      SELECT u."id" AS "unitId", a."value" AS "gtin", u."receivedAt", x."channel" AS "heldChannel", x."lineRef" AS "heldLine"
+      SELECT u."id" AS "unitId", a."value" AS "gtin", u."receivedAt", x."channel" AS "heldChannel", x."lineRef" AS "heldLine",
+             u."ownerKind", u."qcState", u."saleState", p."active" AS "partnerActive",
+             EXISTS (SELECT 1 FROM "WarehouseDepositAgreement" ag WHERE ag."partnerId" = u."ownerPartnerId" AND ag."status" = 'ACTIVE') AS "agreementActive",
+             (SELECT min(pr."publicPrice")::float8 FROM "WarehouseUnitPrice" pr
+               WHERE pr."unitId" = u."id" AND pr."itemId" = u."itemId" AND pr."status" = 'VALIDATED'
+                 AND pr."publicPrice" > 0 AND pr."currency" = 'CHF') AS "validatedPrice"
       FROM "WarehouseItemAlias" a
       JOIN "WarehouseItem" i ON i."id" = a."itemId" AND i."status" <> 'MERGED'
       JOIN "WarehouseUnit" u ON u."itemId" = i."id" AND u."presence" = 'PRESENT'
+      LEFT JOIN "Partner" p ON p."id" = u."ownerPartnerId"
       LEFT JOIN "WarehouseSaleAllocation" x ON x."unitId" = u."id" AND x."status" = 'ACTIVE'
       WHERE a."namespace" = 'GTIN' AND ltrim(a."value", '0') IN (${Prisma.join(keys.slice(i, i + CHUNK))})
-        AND (x."id" IS NOT NULL
-          OR (u."qcState" = 'PASSED' AND u."saleState" <> 'BLOCKED' AND NOT (u."ownerKind" = 'PARTNER' AND u."saleState" = 'STORAGE_ONLY')))
+        AND (x."id" IS NOT NULL OR (u."qcState" = 'PASSED' AND u."saleState" <> 'BLOCKED'))
       ORDER BY u."receivedAt", u."id"`);
     for (const r of rows) {
       if (seen.has(r.unitId)) continue;
+      const held = Boolean(r.heldChannel);
+      const sellable = isSellablePair({
+        unitId: r.unitId,
+        gtin: r.gtin,
+        ownerKind: r.ownerKind,
+        presence: "PRESENT",
+        qcState: r.qcState,
+        saleState: r.saleState,
+        partnerActive: r.partnerActive === true,
+        agreementActive: r.agreementActive === true,
+        validatedPrice: r.validatedPrice == null ? null : Number(r.validatedPrice),
+        receivedAt: r.receivedAt,
+      });
+      // A reserved pair serves its line whatever its owner says now; a free one must be sellable.
+      if (!held && !sellable) continue;
       seen.add(r.unitId);
-      out.push({ unitId: r.unitId, gtin: r.gtin, receivedAt: r.receivedAt, heldBy: r.heldChannel ? `${String(r.heldChannel).toUpperCase()}:${r.heldLine ?? ""}` : null });
+      out.push({
+        unitId: r.unitId,
+        gtin: r.gtin,
+        receivedAt: r.receivedAt,
+        heldBy: held ? `${String(r.heldChannel).toUpperCase()}:${r.heldLine ?? ""}` : null,
+        ownerKind: r.ownerKind,
+        priceChf: r.validatedPrice == null ? null : Number(r.validatedPrice),
+      });
     }
   }
   return out;

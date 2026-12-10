@@ -46,7 +46,7 @@ let n = 0;
 const unit = (over: Record<string, unknown> = {}) => ({
   unitId: `u${(n += 1)}`, itemId: "item-a", itemStatus: "ACTIVE", gtin: "196149312345", aliasGtins: [], name: "Nike Dunk Low Panda", brand: "Nike",
   sizeLabel: "EU 42", ownerKind: "OWN", partnerKey: null, presence: "PRESENT", qcState: "PASSED", saleState: "STORAGE_ONLY", condition: "NEW",
-  boxCondition: "GOOD", siteCode: "CH01", reserved: false, validatedPrice: null, agreementSaleAllowed: null, agreementChannels: null, ...over,
+  boxCondition: "GOOD", siteCode: "CH01", reserved: false, validatedPrice: null, partnerActive: null, agreementActive: false, receivedAt: "2026-12-01 10:00:00", ...over,
 });
 const row = (over: Record<string, unknown> = {}) => ({
   gtinKey: "196149312345", gtin: "196149312345", name: "Nike Dunk Low Panda", sizeLabel: "EU 42", onHand: 2, held: 0, qty: 2, ownQty: 2, partnerQty: 0,

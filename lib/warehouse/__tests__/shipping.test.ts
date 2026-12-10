@@ -34,7 +34,16 @@ const pair = (unitId: string, extra: Partial<SaleCandidate> = {}): SaleCandidate
     gtin: "195866123456",
     ownerKind: "OWN",
     ownerName: null,
+    presence: "PRESENT",
+    qcState: "PASSED",
     saleState: "STORAGE_ONLY",
+    partnerActive: false,
+    agreementActive: false,
+    validatedPrice: null,
+    priceChf: null,
+    priceSource: "CATALOG",
+    sellable: true,
+    receivedAt: "2026-12-01T10:00:00.000Z",
     locationCode: `CH01-${unitId}`,
     locationShortCode: unitId,
     blockers: [],
@@ -90,12 +99,36 @@ describe("shipping rows — one unit, one next step", () => {
     expect(travelling.note).toContain("en rayon");
   });
 
-  it("keeps a depositor's stored pair out, and says so", () => {
-    const [row] = buildShippingRows([line("1", [supply("NOT_BOUGHT")])], [pair("P1", { ownerKind: "PARTNER", ownerName: "Dépôt" })], [], NOW);
+  it("keeps a depositor's pair that is not sellable out (no price, no agreement, partner off), and says so", () => {
+    const [row] = buildShippingRows([line("1", [supply("NOT_BOUGHT")])], [pair("P1", { ownerKind: "PARTNER", ownerName: "Dépôt", sellable: false })], [], NOW);
     expect([row.step, row.pair]).toEqual(["TO_BUY", null]);
     expect(row.note).toContain("accord");
-    const [sold] = buildShippingRows([line("1", [supply("NOT_BOUGHT")])], [pair("P1", { ownerKind: "PARTNER", saleState: "SALE_AUTHORIZED" })], [], NOW);
-    expect(sold.step).toBe("PICK");
+  });
+
+  it("serves an order with the pair of an accepted depositor, stored « stockage seul » or not: no per-pair authorisation", () => {
+    for (const saleState of ["STORAGE_ONLY", "SALE_AUTHORIZED"]) {
+      const [sold] = buildShippingRows([line("1", [supply("NOT_BOUGHT")])], [pair("P1", { ownerKind: "PARTNER", saleState, sellable: true, validatedPrice: 180, priceChf: 180, priceSource: "VALIDATED" })], [], NOW);
+      expect([sold.step, sold.pair?.unitId]).toEqual(["PICK", "P1"]);
+    }
+  });
+
+  it("hands the pairs out in the order the candidates come: the first unit gets the first pair", () => {
+    const rows = buildShippingRows(
+      [line("1", [supply("NOT_BOUGHT")], { express: true }), line("2", [supply("NOT_BOUGHT")])],
+      [pair("CHEAP", { ownerKind: "PARTNER", priceChf: 150, validatedPrice: 150 }), pair("DEAR", { priceChf: 200, validatedPrice: 200 })],
+      [],
+      NOW
+    );
+    expect(rows.map((r) => [r.orderRef, r.pair?.unitId])).toEqual([["#1", "CHEAP"], ["#2", "DEAR"]]);
+  });
+
+  it("never swaps a reserved pair for a cheaper one that shows up later", () => {
+    const reserved = { id: "AL1", unitId: "DEAR", shortRef: "DEAR", channel: "A", lineRef: "L1", status: "ACTIVE", locationCode: "CH01-DEAR", locationShortCode: "DEAR", ownerKind: "OWN", ownerName: null } as SaleAllocationView;
+    const [row] = buildShippingRows([line("1", [supply("IN_STOCK", { state: "PICKED" })])], [pair("CHEAP", { ownerKind: "PARTNER", priceChf: 90, validatedPrice: 90 })], [reserved], NOW);
+    expect([row.pair?.unitId, row.pair?.allocationId]).toEqual(["DEAR", "AL1"]);
+    // Still true when the line has not been picked yet: the reservation is the pair of that line.
+    const [waiting] = buildShippingRows([line("1", [supply("NOT_BOUGHT")])], [pair("CHEAP", { ownerKind: "PARTNER", priceChf: 90, validatedPrice: 90 })], [reserved], NOW);
+    expect([waiting.pair?.unitId, waiting.pair?.allocationId]).toEqual(["DEAR", "AL1"]);
   });
 
   it("never offers a shelf pair to a line another supplier serves", () => {
