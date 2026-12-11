@@ -43,7 +43,7 @@ function Section({ title, count, hint, more, children }: { title: string; count:
   );
 }
 
-function LateRow({ u }: { u: LateUnit }) {
+function LateRow({ u, onHandled }: { u: LateUnit; onHandled: (id: string) => void }) {
   const href = orderHref(u.channel, u.orderName);
   const w = LATE_WORD[u.kind];
   return (
@@ -73,6 +73,7 @@ function LateRow({ u }: { u: LateUnit }) {
             {orderLinkWord(u.channel)}
           </Link>
         ) : null}
+        <Btn onClick={() => onHandled(u.id)}>Client prévenu</Btn>
         <AskTheo order={u.orderName} />
       </div>
     </li>
@@ -97,6 +98,9 @@ function ReturnFileLine({ r }: { r: ReturnFileRow }) {
             {orderLinkWord(r.platform === "decathlon" ? "DECATHLON" : "SHOPIFY")}
           </Link>
         ) : null}
+        <Link href={`/ops/retours?retour=${r.id}`} className={btnCls("primary")}>
+          Traiter le retour
+        </Link>
         <AskTheo order={r.orderName} />
       </div>
     </li>
@@ -160,6 +164,14 @@ export default function SavTodayPage() {
       const returns = item.status === "OPEN" ? d.returns : d.returns.filter((r) => r.taskId !== item.id);
       return { ...d, tasks, lostParcels, returns, counts: { ...d.counts, tasks: tasks.length, lostParcels: lostParcels.length, returns: returns.length + (d.returnFiles?.length ?? 0) } };
     });
+  const markInformed = async (unitId: string) => {
+    try {
+      await savApi("/api/sav/late", { unitId });
+      setData((d) => (d ? { ...d, late: d.late.filter((u) => u.id !== unitId), counts: { ...d.counts, late: d.counts.late - 1 } } : d));
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
   const replaceRequest = (item: SavRequestRow) =>
     setData((d) => {
       if (!d) return d;
@@ -285,13 +297,13 @@ export default function SavTodayPage() {
           <Section
             title="Livraisons en retard"
             count={data.late.length}
-            hint="Paires que le client attend : promesse du fournisseur dépassée, achat pas arrivé après 10 jours, ou rien d'acheté après 3 jours. Le plus en retard d'abord."
+            hint="Paires que le client attend : promesse du fournisseur dépassée, achat pas arrivé après 10 jours, ou rien d'acheté après 3 jours. « Client prévenu » retire la ligne 7 jours ; elle revient si la paire n'est toujours pas là."
             more={{ href: "/ops/a-traiter", label: "À traiter (entrepôt)" }}
           >
             {data.late.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucune livraison en retard.</p> : null}
             <ul className="space-y-3">
               {late.map((u) => (
-                <LateRow key={u.id} u={u} />
+                <LateRow key={u.id} u={u} onHandled={(id) => void markInformed(id)} />
               ))}
             </ul>
             {data.late.length > 20 ? <Btn onClick={() => setAllLate((v) => !v)}>{allLate ? "Voir les 20 premières" : `Tout voir (${data.late.length})`}</Btn> : null}

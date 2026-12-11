@@ -5,6 +5,7 @@ import { bookTablesExist, type BookUnit } from "@/lib/orderbook/book";
 import { CHANNEL_LABEL, OPEN_STATES, STATE_LABEL, type Channel, type UnitState } from "@/lib/orderbook/types";
 import { gorgiasEnvStatus, gorgiasReadCache, listOpenTickets, type GorgiasEnvStatus, type GorgiasTicket } from "./gorgias";
 import { gorgiasLinksForTasks } from "./gorgiasLinks";
+import { LATE_HANDLED_DAYS, LATE_HANDLED_KIND } from "./late";
 import { listSavRequests, type SavRequestRow } from "./requests";
 import { listSavTasks, savOrderName, type SavTaskRow } from "./tasks";
 
@@ -233,7 +234,7 @@ async function openReturns(openTasks: SavTaskRow[], now: Date): Promise<ReturnRo
   });
   const unseen = returned.filter((u) => !taskUnitIds.has(u.id));
   const decided = unseen.length
-    ? new Set((await prisma.savTask.findMany({ where: { unitId: { in: unseen.map((u) => u.id) }, status: { not: "OPEN" } }, select: { unitId: true } })).map((t) => t.unitId))
+    ? new Set((await prisma.savTask.findMany({ where: { unitId: { in: unseen.map((u) => u.id) }, status: { not: "OPEN" }, kind: { not: LATE_HANDLED_KIND } }, select: { unitId: true } })).map((t) => t.unitId))
     : new Set<string | null>();
   for (const u of unseen) {
     if (decided.has(u.id)) continue;
@@ -276,7 +277,12 @@ export async function buildSavToday(now: Date = new Date()): Promise<SavToday> {
   const requests = await part("Demandes à Théo", [] as SavRequestRow[], () => listSavRequests({ status: "OPEN", limit: 200 }));
   const hasBook = await bookTablesExist(prisma).catch(() => false);
   if (!hasBook) warnings.push("Carnet de commandes non installé sur cette base : retards et retours du carnet non lus.");
-  const late = hasBook ? await part("Livraisons en retard", [] as LateUnit[], () => lateUnits(now)) : [];
+  const allLate = hasBook ? await part("Livraisons en retard", [] as LateUnit[], () => lateUnits(now)) : [];
+  const handled = await part("Retards suivis", new Set<string | null>(), async () => {
+    const marks = await prisma.savTask.findMany({ where: { kind: LATE_HANDLED_KIND, createdAt: { gte: new Date(now.getTime() - LATE_HANDLED_DAYS * DAY) } }, select: { unitId: true } });
+    return new Set(marks.map((m) => m.unitId));
+  });
+  const late = allLate.filter((u) => !handled.has(u.id));
   const returns = hasBook ? await part("Retours ouverts", [] as ReturnRow[], () => openReturns(tasks, now)) : await openReturnsWithoutBook(tasks);
 
   const returnFiles = await part("Dossiers de retour", [] as ReturnFileRow[], () => openReturnFiles());
