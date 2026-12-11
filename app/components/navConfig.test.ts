@@ -1,10 +1,10 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { WAREHOUSE_OFF_NOTE, activeHref, navGroupsFor, resolveView, viewHome, viewOfPath, viewsFor, type NavRole, type NavView } from "./navConfig";
 
-const hrefs = (role: NavRole, warehouse = true, view?: NavView) =>
-  navGroupsFor(role, warehouse, view).flatMap((g) => g.sections.flatMap((s) => s.links.map((l) => l.href)));
+const hrefs = (role: NavRole, warehouse = true, view?: NavView, shipLive = false) =>
+  navGroupsFor(role, warehouse, view, shipLive).flatMap((g) => g.sections.flatMap((s) => s.links.map((l) => l.href)));
 const groupHrefs = (key: string, warehouse = true, shipLive = false) =>
   navGroupsFor("admin", warehouse, null, shipLive)
     .filter((g) => g.key === key)
@@ -84,6 +84,16 @@ describe("single staff menu", () => {
       expect(navGroupsFor(role, true).some((g) => g.key === "legacy")).toBe(false);
       expect(hrefs(role).some((h) => h.startsWith("/finance") || h.startsWith("/health") || h === "/")).toBe(false);
     }
+  });
+
+  it("keeps the old warehouse orders page (purchases) for the owner only", () => {
+    expect(navGroupsFor("admin", true).find((g) => g.key === "legacy")?.sections.flatMap((s) => s.links)).toContainEqual({ label: "Commandes entrepôt (ancien)", href: "/warehouse/orders" });
+    for (const live of [false, true]) expect(hrefs("logistics", true, undefined, live)).not.toContain("/warehouse/orders");
+    // The warehouse side rail (logistics) no longer lists it, and the page sends non-admins away.
+    const shell = readFileSync(join(process.cwd(), "app/warehouse/_components/Shell.tsx"), "utf8");
+    expect(shell).not.toMatch(/href: "\/warehouse\/orders"/);
+    const page = readFileSync(join(process.cwd(), "app/warehouse/orders/page.tsx"), "utf8");
+    expect(page).toMatch(/if \(role !== "admin"\) return/);
   });
 
   it("hides the warehouse stock screens of Legacy while the module is off", () => {
