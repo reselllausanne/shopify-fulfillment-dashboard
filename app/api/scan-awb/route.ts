@@ -1,3 +1,4 @@
+import { equivalentGtins } from "@/lib/barcodeAlias";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import {
@@ -758,7 +759,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     const gtinFallback =
       !hasShipmentMatch && gtinCandidates.length > 0
-        ? await resolveGtinFallback(expandGtinCandidates(gtinCandidates))
+        ? // Every barcode we have learned for the same pair counts (lib/barcodeAlias.ts).
+          await resolveGtinFallback(await equivalentGtins(prisma, expandGtinCandidates(gtinCandidates)))
         : null;
 
     const hasAnyMatch = hasShipmentMatch || Boolean(gtinFallback);
