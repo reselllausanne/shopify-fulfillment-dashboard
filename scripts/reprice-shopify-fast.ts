@@ -649,6 +649,15 @@ async function main() {
 
   function canPushFromStamp(bucket: { rows: Row[] }): boolean {
     if (!NO_READ) return false;
+    // Two sizes stamped on one Shopify variant: Shopify refuses the whole product
+    // ("Duplicated input value"), so read it and let the barcode say which one is right.
+    const sizeOfVariant = new Map<string, string>();
+    for (const r of bucket.rows) {
+      if (!r.externalVariantId) return false;
+      const other = sizeOfVariant.get(r.externalVariantId);
+      if (other && other !== r.supplierVariantId) return false;
+      sizeOfVariant.set(r.externalVariantId, r.supplierVariantId);
+    }
     return bucket.rows.every(
       (r) =>
         r.externalVariantId &&
@@ -678,7 +687,9 @@ async function main() {
       productData = { product: { id: productGid, variants: { pageInfo: { hasNextPage: false }, nodes: fromSnapshot } } };
     } else if (canPushFromStamp(bucket)) {
       productsFromStamp += 1;
-      stampPairings = bucket.rows.map((row) => ({ row, node: nodeFromStamp(row) }));
+      // The catalogue join can return one size twice: send each variant once.
+      const oncePerVariant = [...new Map(bucket.rows.map((r) => [r.externalVariantId, r])).values()];
+      stampPairings = oncePerVariant.map((row) => ({ row, node: nodeFromStamp(row) }));
       productData = {
         product: { id: productGid, variants: { pageInfo: { hasNextPage: false }, nodes: stampPairings.map((p) => p.node) } },
       };
