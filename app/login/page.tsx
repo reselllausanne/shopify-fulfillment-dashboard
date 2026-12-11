@@ -69,7 +69,7 @@ function LoginForm() {
       if (res.ok) {
         // Redirect logic handled by the API response or callbackUrl
         const home = typeof data.redirect === "string" && data.redirect.startsWith("/") && !data.redirect.startsWith("//") ? data.redirect : "/";
-        const destination = data.role === "logistics" ? "/scan" : callbackUrl && callbackUrl !== "/" ? callbackUrl : home;
+        const destination = data.role === "logistics" ? home : callbackUrl && callbackUrl !== "/" ? callbackUrl : home;
         router.push(destination);
         router.refresh();
       } else {

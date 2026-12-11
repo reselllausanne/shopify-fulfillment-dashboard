@@ -1,10 +1,14 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { activeHref, navGroupsFor, resolveView, viewHome, viewOfPath, viewsFor, type NavRole, type NavView } from "./navConfig";
+import { WAREHOUSE_OFF_NOTE, activeHref, navGroupsFor, resolveView, viewHome, viewOfPath, viewsFor, type NavRole, type NavView } from "./navConfig";
 
 const hrefs = (role: NavRole, warehouse = true, view?: NavView) =>
   navGroupsFor(role, warehouse, view).flatMap((g) => g.sections.flatMap((s) => s.links.map((l) => l.href)));
+const groupHrefs = (key: string, warehouse = true) =>
+  navGroupsFor("admin", warehouse)
+    .filter((g) => g.key === key)
+    .flatMap((g) => g.sections.flatMap((s) => s.links.map((l) => l.href)));
 
 describe("single staff menu", () => {
   it("links only to pages that exist", () => {
@@ -14,7 +18,7 @@ describe("single staff menu", () => {
     }
   });
 
-  it("shows admin the three spaces and the folded Legacy group", () => {
+  it("shows admin the three views and the folded Legacy group", () => {
     const groups = navGroupsFor("admin", true);
     expect(groups.map((g) => g.label)).toEqual(["Entrepôt", "SAV", "Admin", "Legacy"]);
     expect(groups.find((g) => g.key === "legacy")?.collapsed).toBe(true);
@@ -27,30 +31,59 @@ describe("single staff menu", () => {
   it("opens the SAV space on its day screen", () => {
     expect(navGroupsFor("sav", true)[0]?.sections[0]?.links[0]).toEqual({ label: "Aujourd'hui", href: "/sav" });
     expect(activeHref("/sav/taches", navGroupsFor("sav", true))).toBe("/sav/taches");
-    expect(activeHref("/sav", navGroupsFor("sav", true))).toBe("/sav");
   });
 
-  it("keeps finance, health and Legacy away from logistics", () => {
-    expect(navGroupsFor("logistics", true).map((g) => g.label)).toEqual(["Entrepôt"]);
-    expect(hrefs("logistics").some((h) => h.startsWith("/finance") || h.startsWith("/health") || h === "/")).toBe(false);
+  it("gives Entrepôt only pick and pack", () => {
+    expect(groupHrefs("entrepot")).toEqual(["/warehouse/prelevement", "/warehouse/emballage"]);
+    expect(hrefs("logistics")).toEqual(["/warehouse/prelevement", "/warehouse/emballage"]);
   });
 
-  it("hides the stock screens while the warehouse module is disabled", () => {
-    expect(hrefs("admin", false).some((h) => h.startsWith("/warehouse"))).toBe(false);
-    expect(hrefs("admin", true)).toContain("/warehouse/receiving");
+  it("says the warehouse module is off instead of an empty Entrepôt menu", () => {
+    const [entrepot] = navGroupsFor("logistics", false);
+    expect(entrepot?.label).toBe("Entrepôt");
+    expect(entrepot?.sections).toEqual([]);
+    expect(entrepot?.emptyNote).toBe(WAREHOUSE_OFF_NOTE);
+    expect(navGroupsFor("admin", false, "entrepot").map((g) => g.label)).toEqual(["Entrepôt"]);
   });
 
-  it("keeps the purchasing tools in the Admin view with the warehouse module off", () => {
-    const admin = hrefs("admin", false, "admin");
-    expect(admin).toEqual(expect.arrayContaining(["/admin", "/admin/achats", "/admin/fournisseurs", "/admin/releve-prix", "/sav/demandes", "/galaxus/routing-issues"]));
+  it("gives Admin one entry, the open orders", () => {
+    expect(groupHrefs("admin")).toEqual(["/admin"]);
+  });
+
+  it("keeps every older page in Legacy, nothing in the views", () => {
+    const legacy = groupHrefs("legacy");
+    const views = [...groupHrefs("entrepot"), ...groupHrefs("admin")];
+    const moved = [
+      "/ops/a-traiter", "/", "/galaxus/direct-delivery", "/galaxus/warehouse", "/galaxus/warehouse-shipments", "/decathlon/orders",
+      "/scan", "/scan/direct-delivery", "/scan/stats", "/restock", "/decathlon/returns", "/warehouse/receiving",
+      "/admin/resume", "/admin/achats", "/admin/fournisseurs", "/admin/releve-prix", "/galaxus/routing-issues", "/finance/admin",
+      "/dashboard", "/galaxus/dashboard", "/health", "/cash-flow", "/partners/dashboard", "/scraper", "/aubonne", "/tv",
+    ];
+    for (const href of moved) {
+      expect(legacy, href).toContain(href);
+      expect(views, href).not.toContain(href);
+    }
+    expect([...legacy, ...views]).not.toContain("/warehouse/returns");
+  });
+
+  it("keeps Legacy, finance and health away from logistics and SAV", () => {
+    for (const role of ["logistics", "sav"] as const) {
+      expect(navGroupsFor(role, true).some((g) => g.key === "legacy")).toBe(false);
+      expect(hrefs(role).some((h) => h.startsWith("/finance") || h.startsWith("/health") || h === "/")).toBe(false);
+    }
+  });
+
+  it("hides the warehouse stock screens of Legacy while the module is off", () => {
+    expect(groupHrefs("legacy", false).some((h) => h.startsWith("/warehouse"))).toBe(false);
+    expect(groupHrefs("legacy", false)).toContain("/admin/fournisseurs");
   });
 
   it("highlights one entry, the most specific", () => {
     const groups = navGroupsFor("admin", true);
     expect(activeHref("/ops/retours/nouveau", groups)).toBe("/ops/retours/nouveau");
     expect(activeHref("/warehouse/stock/abc", groups)).toBe("/warehouse/stock");
-    expect(activeHref("/scan", groups)).toBe("/scan");
     expect(activeHref("/admin/fournisseurs/abc", groups)).toBe("/admin/fournisseurs");
+    expect(activeHref("/admin", groups)).toBe("/admin");
   });
 });
 
@@ -62,17 +95,9 @@ describe("view switch", () => {
   });
 
   it("shows only the chosen view's menu, Legacy under Admin only", () => {
-    expect(navGroupsFor("admin", false, "entrepot").map((g) => g.label)).toEqual(["Entrepôt"]);
-    expect(navGroupsFor("admin", false, "sav").map((g) => g.label)).toEqual(["SAV"]);
-    expect(navGroupsFor("admin", false, "admin").map((g) => g.label)).toEqual(["Admin", "Legacy"]);
-  });
-
-  it("moves the old pages out of the daily views", () => {
-    const daily = [...hrefs("admin", true, "entrepot"), ...hrefs("admin", true, "sav"), ...navGroupsFor("admin", true, "admin").filter((g) => g.key === "admin").flatMap((g) => g.sections.flatMap((s) => s.links.map((l) => l.href)))];
-    for (const old of ["/", "/dashboard", "/galaxus/dashboard", "/galaxus/db", "/health", "/cash-flow", "/partners/dashboard", "/scraper", "/aubonne", "/tv"]) {
-      expect(daily, old).not.toContain(old);
-      expect(hrefs("admin", true, "admin"), old).toContain(old);
-    }
+    expect(navGroupsFor("admin", true, "entrepot").map((g) => g.label)).toEqual(["Entrepôt"]);
+    expect(navGroupsFor("admin", true, "sav").map((g) => g.label)).toEqual(["SAV"]);
+    expect(navGroupsFor("admin", true, "admin").map((g) => g.label)).toEqual(["Admin", "Legacy"]);
   });
 
   it("remembers a valid choice and falls back to the role's own view", () => {
@@ -84,16 +109,16 @@ describe("view switch", () => {
   });
 
   it("lands each view on its home page", () => {
-    expect(viewHome("entrepot")).toBe("/ops/a-traiter");
+    expect(viewHome("entrepot")).toBe("/warehouse/emballage");
     expect(viewHome("sav")).toBe("/sav");
     expect(viewHome("admin")).toBe("/admin");
   });
 
   it("follows a page that only another view lists", () => {
-    expect(viewOfPath("/scan", "admin", false, "admin")).toBe("entrepot");
-    expect(viewOfPath("/sav/gorgias", "admin", false, "entrepot")).toBe("sav");
-    expect(viewOfPath("/ops/retours", "admin", false, "sav")).toBeNull();
-    expect(viewOfPath("/sav/demandes", "admin", false, "admin")).toBeNull();
-    expect(viewOfPath("/nowhere", "admin", false, "admin")).toBeNull();
+    expect(viewOfPath("/warehouse/emballage", "admin", true, "admin")).toBe("entrepot");
+    expect(viewOfPath("/sav/gorgias", "admin", true, "entrepot")).toBe("sav");
+    expect(viewOfPath("/scan", "admin", true, "sav")).toBe("admin");
+    expect(viewOfPath("/ops/retours", "admin", true, "sav")).toBeNull();
+    expect(viewOfPath("/nowhere", "admin", true, "admin")).toBeNull();
   });
 });
