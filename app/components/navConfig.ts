@@ -9,7 +9,8 @@
 export type NavRole = "admin" | "logistics" | "sav";
 export type NavView = "entrepot" | "sav" | "admin";
 export type NavLink = { label: string; href: string };
-export type NavSection = { title: string; links: NavLink[]; warehouseOnly?: boolean };
+/** warehouseOnly: listed only when the warehouse module is on. warehouseOffOnly: only while it is off (today's real tools). */
+export type NavSection = { title: string; links: NavLink[]; warehouseOnly?: boolean; warehouseOffOnly?: boolean };
 export type NavGroup = {
   key: NavView | "legacy";
   label: string;
@@ -51,6 +52,19 @@ function entrepotGroup(shipLive: boolean): NavGroup {
           { label: "Écarts", href: "/warehouse/exceptions" },
         ],
       },
+      {
+        // Production today: the warehouse module is off and the team ships with /scan around the clock.
+        // These stay until the module is switched on, then the eight pages above replace them.
+        title: "Expédition et retours",
+        warehouseOffOnly: true,
+        links: [
+          { label: "Scan", href: "/scan" },
+          { label: "Scan direct delivery", href: "/scan/direct-delivery" },
+          { label: "Restock", href: "/restock" },
+          { label: "Retours Shopify", href: "/ops/retours" },
+          { label: "Retours Decathlon", href: "/decathlon/returns" },
+        ],
+      },
     ],
   };
 }
@@ -58,7 +72,9 @@ function entrepotGroup(shipLive: boolean): NavGroup {
 const SAV: NavGroup = {
   key: "sav",
   label: "SAV",
-  roles: ["admin", "sav"],
+  // The customer-service account only: the SAV work happens in Gorgias (card beside each ticket, docs/sav/GORGIAS-WIDGET.md).
+  // The owner has no SAV view (Théo, 2026-12-11): questions to answer are in Admin, the pages stay in Legacy.
+  roles: ["sav"],
   home: "/sav",
   sections: [
     {
@@ -84,7 +100,7 @@ const ADMIN: NavGroup = {
   roles: ["admin"],
   home: "/admin",
   sections: [
-    { title: "Commandes", links: [{ label: "Commandes ouvertes", href: "/admin" }] },
+    { title: "Commandes", links: [{ label: "Commandes ouvertes", href: "/admin" }, { label: "Questions du SAV", href: "/sav/demandes" }] },
     {
       title: "Achats",
       links: [
@@ -139,9 +155,18 @@ const LEGACY: NavGroup = {
       title: "Cas à résoudre",
       links: [
         { label: "Résumé admin", href: "/admin/resume" },
-        { label: "Demandes à Théo", href: "/sav/demandes" },
         { label: "Tâches SAV et colis bloqués", href: "/sav/taches" },
         { label: "Problèmes de routage Galaxus", href: "/galaxus/routing-issues" },
+      ],
+    },
+    {
+      title: "SAV (dans Gorgias maintenant)",
+      links: [
+        { label: "SAV aujourd'hui", href: "/sav" },
+        { label: "Fiche commande", href: "/sav/commande" },
+        { label: "Tickets Gorgias", href: "/sav/gorgias" },
+        { label: "Carte Gorgias", href: "/sav/carte" },
+        { label: "Assistant SAV", href: "/sav/assistant" },
       ],
     },
     {
@@ -251,7 +276,8 @@ export function resolveView(role: NavRole, stored: string | null | undefined): N
 }
 
 /** The home page of a view (where the switch lands). */
-export function viewHome(view: NavView, shipLive = false): string {
+export function viewHome(view: NavView, shipLive = false, warehouseEnabled = true): string {
+  if (view === "entrepot" && !warehouseEnabled) return "/scan";
   return groups(shipLive).find((g) => g.key === view)?.home ?? "/";
 }
 
@@ -263,7 +289,7 @@ export function viewHome(view: NavView, shipLive = false): string {
 export function navGroupsFor(role: NavRole, warehouseEnabled: boolean, view?: NavView | null, shipLive = false): NavGroup[] {
   return groups(shipLive).filter((g) => g.roles.includes(role))
     .filter((g) => !view || g.key === view || (g.key === "legacy" && view === "admin"))
-    .map((g) => ({ ...g, sections: g.sections.filter((s) => warehouseEnabled || !s.warehouseOnly) }))
+    .map((g) => ({ ...g, sections: g.sections.filter((s) => (warehouseEnabled ? !s.warehouseOffOnly : !s.warehouseOnly)) }))
     .filter((g) => g.sections.length > 0 || Boolean(g.emptyNote));
 }
 

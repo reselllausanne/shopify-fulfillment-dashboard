@@ -18,9 +18,9 @@ describe("single staff menu", () => {
     }
   });
 
-  it("shows admin the three views and the folded Legacy group", () => {
+  it("shows admin Entrepôt, Admin and the folded Legacy group, no SAV view (SAV works in Gorgias)", () => {
     const groups = navGroupsFor("admin", true);
-    expect(groups.map((g) => g.label)).toEqual(["Entrepôt", "SAV", "Admin", "Legacy"]);
+    expect(groups.map((g) => g.label)).toEqual(["Entrepôt", "Admin", "Legacy"]);
     expect(groups.find((g) => g.key === "legacy")?.collapsed).toBe(true);
   });
 
@@ -45,22 +45,23 @@ describe("single staff menu", () => {
     const [entrepot] = navGroupsFor("logistics", true);
     expect(entrepot?.sections[0]?.links[1]).toEqual({ label: "Emballage (à blanc)", href: "/warehouse/emballage" });
     for (const live of [false, true]) expect(hrefs("logistics", true, undefined, live).some((h) => h.startsWith("/scan"))).toBe(false);
-    // Module off: no page at all for logistics, only the note.
-    expect(hrefs("logistics", false)).toEqual([]);
+    // Module off (production today): the team keeps its real tools, /scan first.
+    expect(hrefs("logistics", false)).toEqual(["/scan", "/scan/direct-delivery", "/restock", "/ops/retours", "/decathlon/returns"]);
+    expect(viewHome("entrepot", false, false)).toBe("/scan");
   });
 
-  it("says the warehouse module is off instead of an empty Entrepôt menu", () => {
+  it("never leaves the Entrepôt menu empty when the warehouse module is off", () => {
     const [entrepot] = navGroupsFor("logistics", false, null, true);
     expect(entrepot?.label).toBe("Entrepôt");
-    expect(entrepot?.sections).toEqual([]);
+    expect(entrepot?.sections.map((s) => s.title)).toEqual(["Expédition et retours"]);
     expect(entrepot?.emptyNote).toBe(WAREHOUSE_OFF_NOTE);
     expect(navGroupsFor("admin", false, "entrepot", true).map((g) => g.label)).toEqual(["Entrepôt"]);
   });
 
-  it("gives Admin the open orders, the purchases and the warehouse settings", () => {
-    expect(groupHrefs("admin")).toEqual(["/admin", "/admin/achats", "/admin/fournisseurs", "/admin/releve-prix", "/warehouse/stations", "/warehouse/partners", "/warehouse/partners/accounts", "/warehouse/partners/applications"]);
+  it("gives Admin the open orders, the SAV questions, the purchases and the warehouse settings", () => {
+    expect(groupHrefs("admin")).toEqual(["/admin", "/sav/demandes", "/admin/achats", "/admin/fournisseurs", "/admin/releve-prix", "/warehouse/stations", "/warehouse/partners", "/warehouse/partners/accounts", "/warehouse/partners/applications"]);
     // Module off: the warehouse settings go away, the purchases stay.
-    expect(groupHrefs("admin", false)).toEqual(["/admin", "/admin/achats", "/admin/fournisseurs", "/admin/releve-prix"]);
+    expect(groupHrefs("admin", false)).toEqual(["/admin", "/sav/demandes", "/admin/achats", "/admin/fournisseurs", "/admin/releve-prix"]);
   });
 
   it("keeps every older page in Legacy, nothing in the views", () => {
@@ -127,20 +128,21 @@ describe("single staff menu", () => {
 });
 
 describe("view switch", () => {
-  it("gives the owner three views and every other role its single one", () => {
-    expect(viewsFor("admin")).toEqual(["entrepot", "sav", "admin"]);
+  it("gives the owner two views and every other role its single one", () => {
+    expect(viewsFor("admin")).toEqual(["entrepot", "admin"]);
     expect(viewsFor("logistics")).toEqual(["entrepot"]);
     expect(viewsFor("sav")).toEqual(["sav"]);
   });
 
   it("shows only the chosen view's menu, Legacy under Admin only", () => {
     expect(navGroupsFor("admin", true, "entrepot").map((g) => g.label)).toEqual(["Entrepôt"]);
-    expect(navGroupsFor("admin", true, "sav").map((g) => g.label)).toEqual(["SAV"]);
+    expect(navGroupsFor("sav", true, "sav").map((g) => g.label)).toEqual(["SAV"]);
     expect(navGroupsFor("admin", true, "admin").map((g) => g.label)).toEqual(["Admin", "Legacy"]);
   });
 
   it("remembers a valid choice and falls back to the role's own view", () => {
-    expect(resolveView("admin", "sav")).toBe("sav");
+    // A browser that remembered the removed SAV view falls back to Admin.
+    expect(resolveView("admin", "sav")).toBe("admin");
     expect(resolveView("admin", null)).toBe("admin");
     expect(resolveView("admin", "legacy")).toBe("admin");
     expect(resolveView("logistics", "admin")).toBe("entrepot");
@@ -155,11 +157,11 @@ describe("view switch", () => {
 
   it("follows a page that only another view lists", () => {
     expect(viewOfPath("/warehouse/emballage", "admin", true, "admin")).toBe("entrepot");
-    expect(viewOfPath("/sav/gorgias", "admin", true, "entrepot")).toBe("sav");
+    expect(viewOfPath("/sav/gorgias", "admin", true, "entrepot")).toBe("admin");
     // The old /scan is only in Legacy, under Admin.
-    for (const live of [false, true]) expect(viewOfPath("/scan", "admin", true, "sav", live)).toBe("admin");
+    for (const live of [false, true]) expect(viewOfPath("/scan", "admin", true, "entrepot", live)).toBe("admin");
     expect(viewOfPath("/scan", "admin", true, "admin")).toBeNull();
-    expect(viewOfPath("/ops/retours", "admin", true, "sav")).toBeNull();
+    expect(viewOfPath("/ops/retours", "admin", true, "admin")).toBeNull();
     expect(viewOfPath("/nowhere", "admin", true, "admin")).toBeNull();
   });
 });
