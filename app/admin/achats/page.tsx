@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Loading, Notice, PageHeader } from "@/app/warehouse/_components/ui";
 import { Todo } from "@/app/warehouse/orders/Todo";
+import { WarehouseProvider } from "@/app/warehouse/_lib/context";
 import { AdminFrame } from "../_components/AdminFrame";
 
 /**
@@ -28,7 +29,11 @@ export default function AdminPurchasesPage() {
   return (
     <AdminFrame>
       <PageHeader title="À acheter" subtitle="Les paires des clients à acheter, la meilleure source pour chacune, et ce que l'acheteur automatique en dit." />
-      {role === undefined ? <Loading label="Vérification du compte…" /> : role === "admin" ? <Todo /> : <Notice tone="amber">Réservé à l&apos;admin.</Notice>}
+      {role === undefined ? <Loading label="Vérification du compte…" /> : role === "admin" ? (
+        <WarehouseProvider>
+          <Todo />
+        </WarehouseProvider>
+      ) : <Notice tone="amber">Réservé à l&apos;admin.</Notice>}
     </AdminFrame>
   );
 }
