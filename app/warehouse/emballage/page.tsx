@@ -386,7 +386,7 @@ export default function PackingPage() {
       return;
     }
     const via = a.kind === "GALAXUS_DIRECT" ? (a.source === "gtin" ? "GTIN" : "AWB") : a.kind === "SHOPIFY_FULFILL" ? (a.source === "gtin" ? "GTIN" : "AWB") : isGtinCode(code) ? "GTIN" : "AWB";
-    const got = await intoOrderParcel(found.row, null, code, via);
+    const got = await intoOrderParcel(found.row, null, via === "AWB" && scan.awb ? scan.awb : code, via);
     if (got) await afterClaim(got.entry, null, got.parceled, known);
   };
 
