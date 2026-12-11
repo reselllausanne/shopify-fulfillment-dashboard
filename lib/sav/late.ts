@@ -14,8 +14,15 @@ export async function markLateInformed(db: PrismaClient, target: { unitId: strin
     "unitId" in target
       ? await db.orderBookUnit.findMany({ where: { id: target.unitId } })
       : await db.orderBookUnit.findMany({ where: { orderRef: { in: [target.orderName, target.orderName.replace(/^#/, ""), `#${target.orderName.replace(/^#/, "")}`] }, state: { in: [...OPEN_STATES] }, closedAt: null } });
-  if (units.length === 0) return { marked: 0 };
   const now = new Date();
+  if (units.length === 0) {
+    // No pair in the order book (or the book is not synced): the order itself is marked.
+    if (!("orderName" in target)) return { marked: 0 };
+    await db.savTask.create({
+      data: { kind: LATE_HANDLED_KIND, orderName: target.orderName, title: `Retard suivi : commande ${target.orderName}`, status: "DONE", decision: `Client prévenu du retard de la commande.`, decidedBy: by, decidedAt: now, createdBy: by },
+    });
+    return { marked: 1 };
+  }
   await db.savTask.createMany({
     data: units.map((unit) => ({
       kind: LATE_HANDLED_KIND,

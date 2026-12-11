@@ -126,14 +126,14 @@ function shopifyRow(f: OrderFile, units: BookUnit[], requests: SavRequestRow[], 
     question_theo: requests.map(requestWord).join(" · ") || NONE,
     retard: lateWord || NONE,
     fiche_lien: links.fiche,
-    ouvrir_retour_lien: links.retour,
+    // A return needs a shipped article: nothing to open before that.
+    ouvrir_retour_lien: o.lines.some((l) => l.stage === "SHIPPED") ? links.retour : "",
   };
 }
 
 /** Galaxus or Decathlon order known by e-mail: the book says where the pairs are; the money stays on the portal. */
-function channelRow(input: { numero: string; canal: Channel; date: Date; montant: string | null; etat: string }, units: BookUnit[], requests: SavRequestRow[], handled: Set<string | null>, base: string, now: Date): WidgetOrder {
+function channelRow(input: { numero: string; canal: Channel; date: Date; montant: string | null; etat: string }, units: BookUnit[], requests: SavRequestRow[], handled: Set<string | null>, now: Date): WidgetOrder {
   const fromBook = unitsWord(units.filter((u) => !handled.has(u.id)), now);
-  const links = orderLinks(base, input.numero);
   const articles = units.map((u) => `${u.productName}${u.sizeLabel ? ` (${u.sizeLabel})` : ""}`).join(" · ");
   return {
     numero: input.numero,
@@ -148,7 +148,8 @@ function channelRow(input: { numero: string; canal: Channel; date: Date; montant
     retour: "Retour ouvert par la plateforme, pas par nous.",
     question_theo: requests.map(requestWord).join(" · ") || NONE,
     retard: fromBook.retard || NONE,
-    fiche_lien: links.fiche,
+    // The order sheet reads Shopify only.
+    fiche_lien: "",
     ouvrir_retour_lien: "",
   };
 }
@@ -198,10 +199,12 @@ export async function buildGorgiasWidget(emailRaw: string, opts: { now?: Date; b
         withBudget("Carnet de commandes", 2_000, () => prisma.orderBookUnit.findMany({ where: { orderRef: { in: allRefs } }, orderBy: { orderedAt: "asc" } }), [] as BookUnit[], warnings),
         withBudget("Demandes à Théo", 1_500, () => listSavRequests({ orderNames: allRefs, limit: 50 }), [] as SavRequestRow[], warnings),
         withBudget("Tâches SAV", 1_500, () => listSavTasks({ status: "OPEN", orderNames: allRefs, limit: 50 }), [] as SavTaskRow[], warnings),
-        withBudget("Retards suivis", 1_500, () => prisma.savTask.findMany({ where: { kind: LATE_HANDLED_KIND, orderName: { in: allRefs }, createdAt: { gte: new Date(now.getTime() - LATE_HANDLED_DAYS * DAY) } }, select: { unitId: true } }), [] as { unitId: string | null }[], warnings),
+        withBudget("Retards suivis", 1_500, () => prisma.savTask.findMany({ where: { kind: LATE_HANDLED_KIND, orderName: { in: allRefs }, createdAt: { gte: new Date(now.getTime() - LATE_HANDLED_DAYS * DAY) } }, select: { unitId: true, orderName: true, createdAt: true } }), [] as { unitId: string | null; orderName: string; createdAt: Date }[], warnings),
       ])
     : [[], [], [], []];
   const handled = new Set(handledMarks.map((m) => m.unitId));
+  // A mark on the order itself (no pair in the order book): its delay shows as already handled.
+  const informed = new Map(handledMarks.filter((m) => !m.unitId).map((m) => [m.orderName, m.createdAt]));
   const unitsOf = (refs: string[]) => units.filter((u) => refs.includes(u.orderRef));
   const requestsOf = (refs: string[]) => requests.filter((r) => refs.includes(r.orderName));
   const tasksOf = (refs: string[]) => tasks.filter((t) => refs.includes(t.orderName));
@@ -216,7 +219,6 @@ export async function buildGorgiasWidget(emailRaw: string, opts: { now?: Date; b
           unitsOf([g.orderNumber as string]),
           requestsOf([g.orderNumber as string]),
           handled,
-          base,
           now
         )
       ),
@@ -226,11 +228,15 @@ export async function buildGorgiasWidget(emailRaw: string, opts: { now?: Date; b
         unitsOf([d.orderId, d.orderNumber ?? ""]),
         requestsOf([d.orderId, d.orderNumber ?? ""]),
         handled,
-        base,
         now
       )
     ),
   ].sort((a, b) => b.date.split(".").reverse().join("").localeCompare(a.date.split(".").reverse().join("")));
+  for (const c of commandes) {
+    const at = informed.get(c.numero);
+    if (at) c.retard = NONE;
+    if (at) c.livraison = `${c.livraison} · client prévenu du retard le ${day(at)}`;
+  }
 
   const openReturns = commandes.filter((c) => c.retour !== NONE && !c.retour.startsWith("Retour ouvert par la plateforme")).length;
   const openQuestions = requests.filter((r) => r.status === "OPEN").length;

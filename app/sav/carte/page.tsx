@@ -57,9 +57,11 @@ function OrderCard({ o, onDone, onError }: { o: WidgetOrder; onDone: (msg: strin
         ))}
       </dl>
       <div className="mt-3 flex flex-wrap gap-2">
-        <a href={o.fiche_lien} className={btnCls()} target="_blank" rel="noreferrer">
-          Fiche commande
-        </a>
+        {o.fiche_lien ? (
+          <a href={o.fiche_lien} className={btnCls()} target="_blank" rel="noreferrer">
+            Fiche commande
+          </a>
+        ) : null}
         {o.suivi_lien ? (
           <a href={o.suivi_lien} className={btnCls()} target="_blank" rel="noreferrer">
             Suivi du colis

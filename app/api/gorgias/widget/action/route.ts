@@ -46,9 +46,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, message: `Question envoyée à Théo pour ${item.orderName}. La réponse arrive dans la carte et sur /sav/demandes.` });
     }
     if (action === "late_informed") {
-      const r = await markLateInformed(prisma, { orderName: order }, by);
-      if (r.marked === 0) return NextResponse.json({ ok: false, error: `Aucune paire en attente sur ${order}.` }, { status: 404 });
-      return NextResponse.json({ ok: true, message: `Client prévenu noté pour ${order} (${r.marked} paire${r.marked > 1 ? "s" : ""}). La ligne revient dans 7 jours si rien n'est arrivé.` });
+      await markLateInformed(prisma, { orderName: order }, by);
+      return NextResponse.json({ ok: true, message: `Client prévenu noté pour ${order}. Le retard réapparaît dans 7 jours si rien n'est arrivé.` });
     }
     return NextResponse.json({ ok: false, error: `Action inconnue : ${action || "(vide)"}.` }, { status: 400 });
   } catch (err) {
