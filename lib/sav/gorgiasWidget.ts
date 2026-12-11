@@ -51,9 +51,10 @@ const day = (iso: string | Date | null | undefined) => (iso ? new Date(iso).toLo
 const chf = (n: number, currency = "CHF") => `${currency} ${n.toFixed(2)}`;
 const NONE = "—";
 
-/** The app's public address, for the links in the card (NEXT_PUBLIC_BASE_URL on the server). */
-export function widgetBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
-  return String(env.NEXT_PUBLIC_BASE_URL ?? "").trim().replace(/\/$/, "");
+/** The app's public address, for the links in the card (NEXT_PUBLIC_BASE_URL on the server, written there without "https://"). */
+export function widgetBaseUrl(env: Record<string, string | undefined> = process.env): string {
+  const raw = String(env.NEXT_PUBLIC_BASE_URL ?? "").trim().replace(/\/$/, "");
+  return !raw || /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
 }
 
 function orderLinks(base: string, orderName: string) {
