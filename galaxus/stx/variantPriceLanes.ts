@@ -210,8 +210,8 @@ export function isStxMarketplacePublishableDeliveryType(
  *   `stxGalaxusExpressLanes()` (shipped **and** expedited), preferred when present *and*
  *   not absurdly above standard (≥100% by default) *and* express SRP still ≤ Galaxus max
  *   retail (else standard if it fits under the cap). Marketplace export filters separately.
- * - `expressBuyPrice` (Shopify express): only `stxExpressLanes()` (shipped). A size whose
- *   sole express lane is expedited gets `expressBuyPrice = null`: the web shop sells it
+ * - `expressBuyPrice` (Shopify express): only `stxExpressLanes()` (expedited). A size whose
+ *   sole express lane is shipped gets `expressBuyPrice = null`: the web shop sells it
  *   as standard delivery, never as express.
  */
 export function buildStxDualPriceFields(

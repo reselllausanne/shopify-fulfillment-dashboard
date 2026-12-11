@@ -173,10 +173,10 @@ export async function resolveStxExpressSellPriceChf(gtin: string): Promise<numbe
   });
   if (!stxRow) return null;
 
-  // Shopify express = in-warehouse lane only; an expedited active lane is not an express offer.
+  // Shopify express = StockX expedited (pre-verified) only; a shipped lane is not an express offer.
   const expressBuy =
     toNumber(stxRow.expressBuyPrice) ??
-    (String(stxRow.deliveryType ?? "") === "express_standard" ? toNumber(stxRow.price) : null);
+    (String(stxRow.deliveryType ?? "") === "express_expedited" ? toNumber(stxRow.price) : null);
   if (expressBuy == null) return null;
 
   const productHandle = await resolveProductHandle(cleanGtin);

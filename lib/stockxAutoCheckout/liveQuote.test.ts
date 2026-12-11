@@ -92,7 +92,7 @@ describe("evaluateLiveQuote", () => {
     expect(evaluateLiveQuote({ lanes: { STANDARD: 150 }, sellChf: 300, policy: shopifyExp }).status).toBe("wrong_lane_only");
     const v = evaluateLiveQuote({ lanes: { STANDARD: 150, EXPRESS: 210, EXPEDITED: 205 }, sellChf: 300, policy: shopifyExp });
     expect(v.status).toBe("buyable");
-    if (v.status === "buyable") expect(v.lane).toBe("EXPRESS");
+    if (v.status === "buyable") expect(v.lane).toBe("EXPEDITED");
     // Express family too expensive even though Standard would fit.
     expect(evaluateLiveQuote({ lanes: { STANDARD: 150, EXPRESS: 400 }, sellChf: 300, policy: shopifyExp, maxLossPct: 0.1 }).status).toBe("too_expensive");
   });

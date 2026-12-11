@@ -8,9 +8,10 @@
  * knows. The page total still rules before Place Order; this quote is a gate and a sanity
  * reference, never the price we pay.
  *
- * Lane names: StockX `STANDARD` → STANDARD, `EXPRESS_STANDARD` (Xpress, pair already in a
- * StockX warehouse) → EXPRESS, `EXPRESS_EXPEDITED` (seller ships fast) → EXPEDITED. Next-day
- * and anything else is ignored.
+ * Lane names: StockX `STANDARD` → STANDARD, `EXPRESS_STANDARD` (Xpress, pre-verified or
+ * shipped by a seller) → EXPRESS, `EXPRESS_EXPEDITED` (Xpress, pre-verified, already at
+ * StockX: what the web shop sells as Express) → EXPEDITED. Next-day and anything else is
+ * ignored.
  */
 import { prisma } from "@/app/lib/prisma";
 import { pcktClient } from "@/pckt/client";
@@ -243,6 +244,8 @@ export function evaluateLiveQuote(input: {
     if (express != null && (sell == null || express <= sell)) lane = "EXPRESS";
   } else if (input.policy.desired === "STANDARD" && input.lanes.STANDARD != null) {
     lane = "STANDARD";
+  } else if (input.policy.desired === "EXPRESS" && input.lanes.EXPEDITED != null) {
+    lane = "EXPEDITED";
   } else if (input.policy.desired === "EXPRESS" && input.lanes.EXPRESS != null) {
     lane = "EXPRESS";
   }

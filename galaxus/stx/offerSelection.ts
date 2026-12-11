@@ -22,16 +22,17 @@ function lanesFromEnv(raw: string | undefined, fallback: readonly string[]): Set
   return new Set(list.length > 0 ? list : fallback);
 }
 
-const SHOPIFY_EXPRESS_LANES_DEFAULT = ["express_shipped", "express_standard"] as const;
+const SHOPIFY_EXPRESS_LANES_DEFAULT = ["express_expedited"] as const;
 const GALAXUS_EXPRESS_LANES_DEFAULT = ["express_shipped", "express_standard", "express_expedited"] as const;
 
 /**
  * Raw StockX lane types sold as express **on Shopify** (`expressBuyPrice`, `express_price`
- * metafield, Python creator). Default: the in-warehouse lane only (`express_shipped`,
- * legacy KickDB name `express_standard`): the pair is already at StockX and ships in
- * 1–3 days. `express_expedited` is the seller-ships-fast lane (5+ business days observed,
- * customer complaints), never promised as express to a web customer (decision 2026-12-06).
- * Env override: STX_EXPRESS_LANES="express_shipped,express_standard,express_expedited".
+ * metafield, Python creator). Default: `express_expedited` only, which StockX describes as
+ * "Xpress ships and is pre-verified by StockX": the pair is already at StockX.
+ * `express_shipped` (checkout name `EXPRESS_STANDARD`) is "pre-verified by StockX or ships
+ * directly from a StockX Verified Seller", so it can take as long as standard and is never
+ * promised as express to a web customer (decision 2026-12-11, replaces 2026-12-06).
+ * Env override: STX_EXPRESS_LANES="express_expedited,express_shipped".
  */
 export function stxExpressLanes(): Set<string> {
   return lanesFromEnv(process.env.STX_EXPRESS_LANES, SHOPIFY_EXPRESS_LANES_DEFAULT);
@@ -63,7 +64,7 @@ export function stxExpressMinAsks(): number {
   return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 1;
 }
 
-// At equal price the in-warehouse lane wins: it ships faster and is the only one Shopify sells.
+// Tie-break at equal price, only reachable with several lanes (Galaxus active lane).
 const EXPRESS_DELIVERY_RANK: Record<StxDeliveryType, number> = {
   express_standard: 0,
   express_expedited: 1,
