@@ -67,6 +67,7 @@ const SAV: NavGroup = {
         { label: "Aujourd'hui", href: "/sav" },
         { label: "Fiche commande", href: "/sav/commande" },
         { label: "Gorgias", href: "/sav/gorgias" },
+        { label: "Carte Gorgias", href: "/sav/carte" },
         { label: "Demandes à Théo", href: "/sav/demandes" },
         { label: "Tâches", href: "/sav/taches" },
         { label: "Retours", href: "/ops/retours" },

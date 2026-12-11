@@ -164,6 +164,7 @@ describe("the SAV day reads stuck parcels apart from the returns", () => {
     await listSavTasks({ status: "OPEN", notKind: "LOST_PARCEL", limit: 200 });
     const wheres = savTask.findMany.mock.calls.map((c: any[]) => c[0].where);
     expect(wheres[0]).toEqual({ status: "OPEN", kind: "LOST_PARCEL" });
-    expect(wheres[1]).toEqual({ status: "OPEN", kind: { not: "LOST_PARCEL" } });
+    // The "customer informed" marks of late deliveries (LATE_HANDLED) are never listed as tasks.
+    expect(wheres[1]).toEqual({ status: "OPEN", kind: { notIn: ["LATE_HANDLED", "LOST_PARCEL"] } });
   });
 });
