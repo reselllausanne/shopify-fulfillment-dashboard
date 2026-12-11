@@ -42,6 +42,8 @@ export type RawCheckoutResult = {
 };
 
 const INF = Number.POSITIVE_INFINITY;
+/** 01- Express, 03- Standard. */
+const STOCKX_ORDER_NUMBER = /\b0[13]-[A-Z0-9]{10}\b/;
 
 /** How long a verdict blocks a re-run. Prices and stock move, so most expire. */
 export const RECHECK_MS: Record<JobStatus, number> = {
@@ -118,8 +120,14 @@ export function classifyResult(r: RawCheckoutResult): JobOutcome {
     return { kind: "halt", reason: `${CARD_DECLINED_HALT_REASON}: ${String(detail ?? "").slice(0, 200)}` };
   }
   if (reason === "link_fail") return { kind: "halt", reason: `link_fail: ${detail ?? ""}` };
-  if (reason === "bot_fail" && /paid but no stockx order number/i.test(detail ?? "")) {
+  // "Stayed on the review page" was read as "no charge", yet StockX had created the order (2026-12-10).
+  // Both are possible buys: check the StockX list, never click Place Order again.
+  if (reason === "bot_fail" && /paid but no stockx order number|stayed on the review page/i.test(detail ?? "")) {
     return { kind: "paid_no_number", totalChf: r.totalChf ?? null, lane };
+  }
+  // A failure that names a StockX order means that order exists: a person links it, the buyer never retries.
+  if (STOCKX_ORDER_NUMBER.test(detail ?? "") && reason !== "prebuy_dedupe" && reason !== "already_matched") {
+    return { kind: "verdict", status: "needs_review", reason: "inflight_possible_buy", detail };
   }
   if (reason === "margin" || reason === "margin_abort" || reason === "cap") {
     return { kind: "verdict", status: "too_expensive", reason, detail };
@@ -175,6 +183,8 @@ export type JobState = {
 export function stateBlocks(s: JobState | undefined, now: number): boolean {
   if (!s) return false;
   if (maxAttemptsBlocks(s)) return true; // capped line: only a release / higher limit frees it
+  // A possible buy never times out: the halt heal (StockX list shows no buy) or a person releases it.
+  if (s.status === "needs_review" && (s.reason === "paid_no_number" || s.reason === "inflight_possible_buy")) return true;
   if (s.status === "retry") return s.nextAttemptAt != null && now < s.nextAttemptAt;
   return now - s.at < RECHECK_MS[s.status];
 }

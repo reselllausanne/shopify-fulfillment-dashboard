@@ -28,7 +28,7 @@ describe("classifyResult", () => {
   it("easy_buy without number → paid_no_number (never retried blind)", () => {
     expect(classifyResult({ kind: "easy_buy", detail: "" }).kind).toBe("paid_no_number");
   });
-  it("review page still showing Place Order is not a paid order", () => {
+  it("review page still showing Place Order is a possible buy: checked, never clicked again", () => {
     expect(
       reviewPageStillOpen(
         "https://stockx.com/fr-fr/buy/nike-air-presto-white-black?size=13",
@@ -36,13 +36,35 @@ describe("classifyResult", () => {
       )
     ).toBe(true);
     expect(reviewPageStillOpen("https://stockx.com/fr-fr/buying", "Merci pour votre commande 03-ABC")).toBe(false);
+    // 2026-12-10: StockX created the order while the review page stayed open (Saucony #8099, 01-TXTLVDB8ZW).
     expect(
       classifyResult({
         kind: "needs_human",
         reason: "bot_fail",
-        detail: "Place Order click stayed on the review page",
+        detail: "Place Order click stayed on the review page (Passer commande still visible, no charge)",
       }).kind
+    ).toBe("paid_no_number");
+  });
+  it("a failure that names a StockX order is never retried", () => {
+    expect(
+      classifyResult({
+        kind: "needs_human",
+        reason: "wrong_lane_only",
+        detail: "Got Express order 01-NCTSL9EJZ2 on picked STANDARD lane",
+      })
+    ).toMatchObject({ kind: "verdict", status: "needs_review", reason: "inflight_possible_buy" });
+    // Without an order number, a wrong lane is still a plain retry.
+    expect(
+      classifyResult({ kind: "needs_human", reason: "wrong_lane_only", detail: "only Express sellers under cap" }).kind
     ).toBe("retry");
+  });
+  it("a possible buy never times out; other reviews still expire", () => {
+    const at = Date.parse("2026-12-11T00:00:00Z");
+    const later = at + 30 * 24 * 3600_000;
+    const review = (reason: string): JobState => ({ ...base, status: "needs_review", reason, at, tries: 1 });
+    expect(stateBlocks(review("paid_no_number"), later)).toBe(true);
+    expect(stateBlocks(review("inflight_possible_buy"), later)).toBe(true);
+    expect(stateBlocks(review("size_us_map"), later)).toBe(false);
   });
   it("needs_human bot_fail 'paid but no stockx order number' → paid_no_number", () => {
     expect(classifyResult({ kind: "needs_human", reason: "bot_fail", detail: "Paid but no StockX order number" }).kind).toBe(
