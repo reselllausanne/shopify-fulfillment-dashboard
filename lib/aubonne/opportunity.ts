@@ -4,6 +4,7 @@
  */
 import { prisma } from "@/app/lib/prisma";
 import { GALAXUS_STX_FIXED_BOX_AND_SHIPPING_CHF, GALAXUS_STX_VAT_FLAT_RATE } from "@/galaxus/exports/pricing";
+import { aubonneWaitUntil, shelfSeenRecently } from "@/lib/aubonne/buyerWait";
 import { gtinLeadingZeroVariants, stripGtinLeadingZeros } from "@/lib/aubonne/gtinLeadingZeros";
 import {
   AUBONNE_LOOKBACK_DAYS,
@@ -41,6 +42,8 @@ export type OpenOrder = SaleRow & {
   note: string;
   /** Galaxus line, for the « Acheté à Aubonne » button. Null on Shopify. */
   lineId: string | null;
+  /** Galaxus express order. Unknown (false) on Shopify. */
+  express: boolean;
 };
 
 type ProductInfo = { styleColor: string | null; brand: string | null; name: string | null; imageUrl: string | null; sizeEu: string | null; retailPrice: number | null };
@@ -235,7 +238,7 @@ export const loadOpenOrders = cached(SHORT_TTL_MS, async (): Promise<OpenOrder[]
       `SELECT o."galaxusOrderId" AS ref, o."orderDate" AS at, ltrim(l.gtin, '0') AS gtin, l.quantity AS qty,
               l."productName" AS name, l.size AS size,
               CASE WHEN l.quantity > 0 THEN l."lineNetAmount" / l.quantity END AS price,
-              l."arrivalDateEnd" AS deadline, l.id AS "lineId"
+              l."arrivalDateEnd" AS deadline, l.id AS "lineId", o."expressDelivery" AS express
        FROM "GalaxusOrder" o JOIN "GalaxusOrderLine" l ON l."orderId" = o.id
        WHERE o."orderDate" > now() - make_interval(days => $1::int)
          AND o."cancelledAt" IS NULL AND o."archivedAt" IS NULL
@@ -277,6 +280,7 @@ export const loadOpenOrders = cached(SHORT_TTL_MS, async (): Promise<OpenOrder[]
       deadline: r.deadline ? iso(r.deadline) : null,
       note: "Aucun achat StockX ni externe, rien expédié",
       lineId: String(r.lineId),
+      express: r.express === true,
     });
   }
   for (const r of shopify) {
@@ -293,6 +297,7 @@ export const loadOpenOrders = cached(SHORT_TTL_MS, async (): Promise<OpenOrder[]
       deadline: null,
       note: "Aucun achat lié trouvé : à vérifier dans Shopify",
       lineId: null,
+      express: false,
     });
   }
   return out;
@@ -515,7 +520,17 @@ export type AubonneOpportunities = {
   at: string;
   salesAt: string;
   lookbackDays: number;
-  openOrders: Array<OpenOrder & { level: string; styleColor: string; sizeEu: string | null; stockxCostChf: number | null; levelCheckedAt: string }>;
+  openOrders: Array<
+    OpenOrder & {
+      level: string;
+      styleColor: string;
+      sizeEu: string | null;
+      stockxCostChf: number | null;
+      levelCheckedAt: string;
+      /** The auto buyer leaves this order alone until then. Null: it may buy it now. */
+      buyerWaitsUntil: string | null;
+    }
+  >;
   visit: VisitStyle[];
   sales: Array<SaleRow & { level: string; styleColor: string; sizeEu: string | null }>;
   summary: { storeSizes: number; storeStyles: number; salesUnits: number; salesByChannel: Record<SaleChannel, number> };
@@ -542,6 +557,9 @@ export const loadAubonneOpportunities = cached(SHORT_TTL_MS, async (): Promise<A
         sizeEu: s.sizeEu,
         stockxCostChf: costs.get(o.gtin)?.priceChf ?? null,
         levelCheckedAt: s.lastCheckedAt,
+        buyerWaitsUntil: shelfSeenRecently(s.lastCheckedAt)
+          ? aubonneWaitUntil({ orderedAt: o.at, express: o.express, deadline: o.deadline })?.toISOString() ?? null
+          : null,
       };
     })
     .sort((a, b) => a.at.localeCompare(b.at));
