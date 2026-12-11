@@ -71,9 +71,21 @@ const FOOTWEAR_RE =
 /** Running / trail models StockX files under "sneakers" → Sport > Running > Laufschuhe. */
 const RUNNING_SHOE_RE =
   /\b(gel-?(nimbus|kayano|cumulus|pulse)|cloud(flow|monster|surfer|runner|swift|boom)|speedgoat|clifton|bondi|pegasus|vomero|invincible|alphafly|vaporfly|adizero (evo|adios|boston|takumi)|fuelcell rebel|endorphin|glycerin|wave rider|hoka .*challenger)\b/i;
+/** Running lines only read under the StockX "performance" leaf ("Brooks Ghost 16", "Norda 001A"), never under "lifestyle". */
+const PERFORMANCE_RUNNING_RE =
+  /\b(brooks (ghost|adrenaline|launch|hyperion|revel|anthem|cascadia|catamount|caldera)|norda 00\d\w*|gt-?2000|novablast|superblast|metaspeed|magic ?speed|fuelcell (supercomp|sc elite|speedrift)|cloud(ultra|vista|venture|stratus|eclipse)|norvan|kinvara|mythos blushield)\b/i;
 const HOODIE_TITLE_RE = /\b(hoodie|hooded sweat\w*|sweatshirt|crewneck|pullover)\b/i;
+/** "Short Sleeve Crewneck Classic Fit T-shirt": the crew neck of a tee is not a sweatshirt. */
+const TEE_NOUN_RE = /\b(tee|t-?shirt)\b/i;
+/** "Boxer Brief Shorts" under a generic apparel alias is underwear, not Shorts. */
+const BOXER_TITLE_RE = /\b(boxers?|boxer briefs?|briefs?|underwear)\b/i;
 const FOOTBALL_BOOT_RE =
   /\b(predator|f50|copa (pure|mundial|icon)|mercurial|phantom (gx|luna|nemesis)|tiempo|x crazyfast|firm ground|artificial grass|soft ground)\b/i;
+/** Soccer stud codes / lines, only read under the StockX "cleats" leaf ("Puma Ultra Pro FG/AG", "adidas World Cup Cleats"). */
+const CLEATS_STUD_CODE_RE = /(?:^|[\s/])(?:FG|AG|MG|HG|TF)(?=$|[\s/])/;
+const CLEATS_FOOTBALL_LINE_RE =
+  /\b(world cup cleats?|morelia|hypervenom|superfly|king (ultimate|pro|match)|puma (ultra|future)|nike phantom)\b/i;
+const CLEATS_OTHER_SPORT_RE = /\b(rugby|golf|baseball|softball|lacrosse|track|spikes?)\b/i;
 const COLLECTIBLE_FIGURE_RE =
   /\b(bearbrick|be@rbrick|vinyl figure|action figure|figurine|youtooz|kaws|medicom|funko|statue|collectible figure|blind box)\b/i;
 const GLOVE_TITLE_RE = /\b(gloves?|mittens?|handschuhe?)\b/i;
@@ -82,7 +94,8 @@ const SCARF_TITLE_RE = /\b(scarf|scarves|schal|écharpe)\b/i;
 const BALACLAVA_TITLE_RE = /\b(balaclava|neck ?warmer|neck gaiter|face mask|sturmhaube)\b/i;
 const FLIP_FLOP_TITLE_RE = /\b(flip[- ]?flops?|thongs?)\b/i;
 const ADILETTE_RE = /\badilette\b/i;
-const SHORTS_RE = /\b(shorts?|sweatshort|sweat short)\b/i;
+// "Short Sleeve T-shirt" / "Short-Sleeve Polo" name a sleeve length, not shorts.
+const SHORTS_RE = /\b(shorts|short(?![- ]?sleeves?\b)|sweatshorts?|sweat short)\b/i;
 const APPAREL_RE =
   /\b(hoodie|sweatshirt|crewneck|tee|t-shirt|shirt|jogger|jacket|pullover|sweater|track ?pant|essentials|jersey|polo)\b/i;
 const KNIT_TOP_RE = /\b(hoodie|hooded|sweatshirt|crewneck|sweater|pullover|fleece|cardigan)\b/i;
@@ -134,11 +147,21 @@ const STOCKX_ALIAS_TO_KIND: Record<string, GalaxusProductKind> = {
   shoes: "sneakers",
   footwear: "sneakers",
   clogs: "slippers",
+  // StockX leaf aliases (breadcrumb level 2/3). Without them every boot, sandal and loafer under
+  // "shoes" shipped as Sneakers and every accessory under "accessories" as Cap.
+  boots: "boots",
+  "slides-and-sandals": "sandals",
+  loafers: "halbschuhe",
+  oxfords: "halbschuhe",
   "t-shirts": "apparel",
   tshirts: "apparel",
   tee: "apparel",
   hoodies: "pullover",
   hoodie: "pullover",
+  "hoodies-and-sweatshirts": "pullover",
+  "sweaters-and-knits": "pullover",
+  "jackets-and-coats": "light_jacket",
+  vest: "vest",
   sweatshirts: "pullover",
   sweatshirt: "pullover",
   crewneck: "pullover",
@@ -172,7 +195,13 @@ const STOCKX_ALIAS_TO_KIND: Record<string, GalaxusProductKind> = {
   hat: "hat",
   cap: "cap",
   caps: "cap",
-  beanies: "hat",
+  beanies: "beanie",
+  "bucket-hats": "hat",
+  sunglasses: "sunglasses",
+  watches: "watch",
+  gloves: "gloves",
+  scarves: "scarf",
+  belts: "belt",
   bag: "bag",
   bags: "bag",
   backpack: "backpack",
@@ -218,6 +247,16 @@ export function classifyFromBreadcrumbAliases(
     if (kind) return kind;
   }
   return null;
+}
+
+/** Most specific StockX breadcrumb alias ("lifestyle", "performance", "cleats", "t-shirts", …). */
+function leafBreadcrumbAlias(aliases?: string[] | null): string {
+  if (!Array.isArray(aliases)) return "";
+  for (let i = aliases.length - 1; i >= 0; i -= 1) {
+    const alias = normalizeAlias(aliases[i]);
+    if (alias) return alias;
+  }
+  return "";
 }
 
 function classifyFromProductType(value?: string | null): GalaxusProductKind | null {
@@ -336,7 +375,7 @@ export function isGalaxusLengthCmKind(kind: GalaxusProductKind): boolean {
  * those as "Product Type assignment is missing" when the title is clearly a slide, clog,
  * running shoe, jacket, hoodie, shorts or pants (AssortmentErrors 2026-11-26). Refine by title.
  */
-function refineGenericKindByTitle(kind: GalaxusProductKind, title: string): GalaxusProductKind {
+function refineGenericKindByTitle(kind: GalaxusProductKind, title: string, leafAlias = ""): GalaxusProductKind {
   if (!title) return kind;
   if (kind === "cap") {
     // StockX "accessories" alias lands every accessory in Cap — send obvious non-caps elsewhere.
@@ -351,20 +390,42 @@ function refineGenericKindByTitle(kind: GalaxusProductKind, title: string): Gala
     if (COLLECTIBLE_FIGURE_RE.test(title)) return "collectible_figure";
     return kind;
   }
+  if (kind === "sandals") {
+    // StockX "slides-and-sandals" leaf: thongs and clogs/mules keep their own leaf, the rest is Sandalen.
+    if (FLIP_FLOP_TITLE_RE.test(title)) return "flip_flops";
+    if (SLIPPERS_RE.test(title) && !SANDALS_RE.test(title) && !ADILETTE_RE.test(title)) return "slippers";
+    return kind;
+  }
+  if (kind === "light_jacket") {
+    // StockX "jackets-and-coats" leaf: an "Atom Hoodie" / "Hoodie Jacket" filed there is a jacket, not a pullover.
+    if (VEST_RE.test(title)) return "vest";
+    if (WINTER_JACKET_RE.test(title)) return "winter_jacket";
+    if (RAIN_JACKET_RE.test(title)) return "rain_jacket";
+    return kind;
+  }
   if (kind === "sneakers") {
     if (FOOTBALL_BOOT_RE.test(title)) return "football_boots";
+    if (
+      leafAlias === "cleats" &&
+      (CLEATS_STUD_CODE_RE.test(title) || CLEATS_FOOTBALL_LINE_RE.test(title)) &&
+      !CLEATS_OTHER_SPORT_RE.test(title)
+    ) {
+      return "football_boots";
+    }
     if (RUNNING_SHOE_RE.test(title)) return "running_shoes";
+    if (leafAlias === "performance" && PERFORMANCE_RUNNING_RE.test(title)) return "running_shoes";
     if (FLIP_FLOP_TITLE_RE.test(title)) return "flip_flops";
     if (SANDALS_RE.test(title) || ADILETTE_RE.test(title)) return "sandals";
     if (SLIPPERS_RE.test(title)) return "slippers";
     return kind;
   }
   if (kind === "apparel") {
-    if (HOODIE_TITLE_RE.test(title)) return "pullover";
+    if (HOODIE_TITLE_RE.test(title) && !TEE_NOUN_RE.test(title)) return "pullover";
     if (VEST_RE.test(title)) return "vest";
     if (WINTER_JACKET_RE.test(title)) return "winter_jacket";
     if (RAIN_JACKET_RE.test(title)) return "rain_jacket";
     if (LIGHT_JACKET_RE.test(title)) return "light_jacket";
+    if (BOXER_TITLE_RE.test(title) && !TEE_NOUN_RE.test(title)) return "underwear";
     if (SHORTS_RE.test(title)) return "shorts";
     if (TROUSERS_RE.test(title)) return "trousers";
     return kind;
@@ -407,7 +468,7 @@ export function classifyGalaxusProductKind(input: ClassificationInput): GalaxusP
   }
 
   if (supplierKey === "ner") {
-    const fromNer = classifyNerGalaxusKind({ title: input.title });
+    const fromNer = classifyNerGalaxusKind({ title: input.title, brand: input.brand });
     if (fromNer) return fromNer;
   }
 
@@ -429,8 +490,9 @@ export function classifyGalaxusProductKind(input: ClassificationInput): GalaxusP
   }
   if (brand === "ugg") return classifyUggFootwearKind(input.title);
 
+  const leafAlias = leafBreadcrumbAlias(input.breadcrumbAliases);
   const refineSneakers = (kind: GalaxusProductKind): GalaxusProductKind =>
-    refineGenericKindByTitle(kind, sanitizeText(input.title ?? ""));
+    refineGenericKindByTitle(kind, sanitizeText(input.title ?? ""), leafAlias);
 
   const byBreadcrumb = classifyFromBreadcrumbAliases(input.breadcrumbAliases);
   if (byBreadcrumb) return refineSneakers(byBreadcrumb);
