@@ -66,13 +66,22 @@ describe("selectStxStandardOffer", () => {
 });
 
 describe("selectStxActiveOffer", () => {
-  it("treats express_shipped as express lane", () => {
-    const selected = selectStxActiveOffer([
-      { type: "standard", price: 60, asks: 227 },
-      { type: "express_shipped", price: 70, asks: 116 },
-      { type: "express_expedited", price: 77, asks: 1 },
-    ]);
-    expect(selected).toEqual({ deliveryType: "express_standard", price: 70, asks: 116 });
+  const prices = [
+    { type: "standard", price: 60, asks: 227 },
+    { type: "express_shipped", price: 70, asks: 116 },
+    { type: "express_expedited", price: 77, asks: 1 },
+  ];
+
+  it("web shop express = expedited only", () => {
+    expect(selectStxActiveOffer(prices)).toEqual({ deliveryType: "express_expedited", price: 77, asks: 1 });
+  });
+
+  it("Galaxus also counts express_shipped", () => {
+    expect(selectStxActiveOffer(prices, { expressLanes: stxGalaxusExpressLanes() })).toEqual({
+      deliveryType: "express_standard",
+      price: 70,
+      asks: 116,
+    });
   });
 });
 
@@ -115,7 +124,7 @@ describe("buildStxDualPriceFields — outlier asks", () => {
       {
         prices: [
           { type: "standard", price: 63362, asks: 1 },
-          { type: "express_shipped", price: 210, asks: 4 },
+          { type: "express_expedited", price: 210, asks: 4 },
         ],
       },
       { slug: "nike-mercurial", title: "Nike Mercurial" },
@@ -124,36 +133,30 @@ describe("buildStxDualPriceFields — outlier asks", () => {
     );
     expect(lanes?.standardBuyPrice).toBeNull();
     expect(lanes?.expressBuyPrice).toBeGreaterThan(0);
-    expect(lanes?.deliveryType).toBe("express_standard");
+    expect(lanes?.deliveryType).toBe("express_expedited");
   });
 
-  it("expedited (seller-ships) lane: a Galaxus DD offer, never a Shopify express price", () => {
+  it("shipped lane (a seller may ship): a Galaxus DD offer, never a Shopify express price", () => {
     const lanes = buildStxDualPriceFields(
       {
         prices: [
           { type: "standard", price: 200, asks: 10 },
-          { type: "express_expedited", price: 190, asks: 4 },
+          { type: "express_shipped", price: 190, asks: 4 },
         ],
       },
       { slug: "nike-mercurial", title: "Nike Mercurial" },
       "Nike Mercurial",
       { productAskMedian: 200 }
     );
-    // Galaxus active lane = cheapest express lane, expedited included.
-    expect(lanes?.deliveryType).toBe("express_expedited");
+    // Galaxus active lane = cheapest express lane, shipped included.
+    expect(lanes?.deliveryType).toBe("express_standard");
     expect(lanes?.stock).toBe(4);
     expect(lanes?.standardBuyPrice).toBeGreaterThan(0);
-    // Shopify never promises express from the seller-ships lane.
     expect(lanes?.expressBuyPrice).toBeNull();
-    expect(selectStxActiveOffer([{ type: "express_expedited", price: 190, asks: 4 }])).toBeNull();
-    expect(
-      selectStxActiveOffer([{ type: "express_expedited", price: 190, asks: 4 }], {
-        expressLanes: stxGalaxusExpressLanes(),
-      })
-    ).toEqual({ deliveryType: "express_expedited", price: 190, asks: 4 });
+    expect(selectStxActiveOffer([{ type: "express_shipped", price: 190, asks: 4 }])).toBeNull();
   });
 
-  it("at equal price the in-warehouse lane beats expedited", () => {
+  it("Galaxus keeps the shipped lane at equal price", () => {
     expect(
       selectStxActiveOffer(
         [
@@ -218,7 +221,7 @@ describe("buildStxDualPriceFields", () => {
     const lanes = buildStxDualPriceFields(
       {
         prices: [
-          { type: "express_standard", price: 932, asks: 1 },
+          { type: "express_expedited", price: 932, asks: 1 },
           { type: "standard", price: 175, asks: 12 },
         ],
       },
@@ -236,7 +239,7 @@ describe("buildStxDualPriceFields", () => {
     const lanes = buildStxDualPriceFields(
       {
         prices: [
-          { type: "express_standard", price: 200, asks: 4 },
+          { type: "express_expedited", price: 200, asks: 4 },
           { type: "standard", price: 175, asks: 12 },
         ],
       },
@@ -244,7 +247,7 @@ describe("buildStxDualPriceFields", () => {
       "Nike Dunk Low"
     );
     expect(lanes).not.toBeNull();
-    expect(lanes!.deliveryType).toBe("express_standard");
+    expect(lanes!.deliveryType).toBe("express_expedited");
     expect(lanes!.price).toBe(lanes!.expressBuyPrice);
   });
 
@@ -256,7 +259,7 @@ describe("buildStxDualPriceFields", () => {
       const lanes = buildStxDualPriceFields(
         {
           prices: [
-            { type: "express_standard", price: 220, asks: 2 },
+            { type: "express_expedited", price: 220, asks: 2 },
             { type: "standard", price: 160, asks: 8 },
           ],
         },

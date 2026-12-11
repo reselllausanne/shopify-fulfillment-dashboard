@@ -31,9 +31,6 @@ const MONEY_RE = String.raw`(\d{1,3}(?:[’'\s]\d{3})*[.,]\d{2})`;
 const MONEY_OPT_DEC_RE = String.raw`(\d{1,3}(?:[’'\s]\d{3})*(?:[.,]\d{2})?)`;
 const LANE_LABEL_RE = String.raw`(Standard|Express|Xpress|Fastest|Expedited)`;
 
-/** Default StockX express→expedited upgrade thresholds (env-overridable). */
-export const EXPEDITED_UPGRADE_MAX_PCT_DEFAULT = 0.05;
-export const EXPEDITED_UPGRADE_MAX_DELTA_CHF_DEFAULT = 10;
 /**
  * STANDARD → faster-lane (EXPRESS/EXPEDITED) upgrade. A customer who paid for standard
  * is strictly better off on a faster lane when it costs about the same, and when NO
@@ -395,10 +392,6 @@ export function chooseLane(
   lanes: StockxLaneCard[],
   maxAllInChf: number = MAX_ALL_IN_CHF,
   opts?: {
-    /** Expedited accepted if <= normal*(1+pct). Default env STOCKX_EXPEDITED_UPGRADE_MAX_PCT. */
-    expeditedUpgradeMaxPct?: number;
-    /** …or if (expedited-normal) <= delta CHF. Default env STOCKX_EXPEDITED_UPGRADE_MAX_DELTA_CHF. */
-    expeditedUpgradeMaxDeltaChf?: number;
     /** STANDARD→faster accepted if faster <= standard*(1+pct). Default env STOCKX_STANDARD_UPGRADE_MAX_PCT. */
     standardUpgradeMaxPct?: number;
     /** …or if (faster-standard) <= delta CHF. Default env STOCKX_STANDARD_UPGRADE_MAX_DELTA_CHF. */
@@ -410,13 +403,6 @@ export function chooseLane(
   const underCap = lanes.filter((l) => l.totalChf <= maxAllInChf);
 
   if (desired === "EXPRESS") {
-    const pct =
-      opts?.expeditedUpgradeMaxPct ??
-      envNum("STOCKX_EXPEDITED_UPGRADE_MAX_PCT", EXPEDITED_UPGRADE_MAX_PCT_DEFAULT);
-    const delta =
-      opts?.expeditedUpgradeMaxDeltaChf ??
-      envNum("STOCKX_EXPEDITED_UPGRADE_MAX_DELTA_CHF", EXPEDITED_UPGRADE_MAX_DELTA_CHF_DEFAULT);
-
     const normals = underCap
       .filter((l) => l.label === "EXPRESS")
       .sort((a, b) => a.totalChf - b.totalChf);
@@ -435,22 +421,13 @@ export function chooseLane(
       return { ok: false, reason: "oos", lane: null };
     }
 
-    // Ambiguous only when 2+ DISTINCT normal-express prices (not express vs expedited).
+    // The web shop promises Express from the expedited lane (pre-verified, already at StockX).
+    if (expedited.length) return { ok: true, lane: expedited[0]! };
+
+    // Ambiguous only when 2+ DISTINCT normal-express prices.
     const normalPrices = new Set(normals.map((l) => l.totalChf.toFixed(2)));
     if (normalPrices.size > 1) return { ok: false, reason: "multi_price", lane: null };
-
-    const chosenNormal = normals[0] ?? null;
-    const cheapestExpedited = expedited[0] ?? null;
-
-    if (chosenNormal && cheapestExpedited) {
-      const upgrade =
-        cheapestExpedited.totalChf <= chosenNormal.totalChf * (1 + pct) ||
-        cheapestExpedited.totalChf - chosenNormal.totalChf <= delta;
-      return { ok: true, lane: upgrade ? cheapestExpedited : chosenNormal };
-    }
-    if (chosenNormal) return { ok: true, lane: chosenNormal };
-    // Only expedited present → use it.
-    return { ok: true, lane: cheapestExpedited! };
+    return { ok: true, lane: normals[0]! };
   }
 
   // desired === "STANDARD" — a faster lane is strictly better service for the customer,

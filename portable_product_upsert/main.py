@@ -108,14 +108,14 @@ PRESERVE_COPY_ON_UPDATE = os.environ.get("SHOPIFY_PRESERVE_COPY_ON_UPDATE", "1")
 # Set True via --no-new-variants: skip creating missing sizes (quota saver). Default: create new
 # available sizes; sold-out / gone sizes stay on Shopify with qty=0 (never deleted).
 NO_NEW_VARIANTS_MODE = False
-# StockX lanes sold as express. Default = in-warehouse lane only (express_shipped, legacy
-# name express_standard); express_expedited (seller ships, 5+ business days) is never sold
-# as express. Mirrors galaxus/stx/offerSelection.ts — keep both in step.
+# StockX lanes sold as express. Default = express_expedited only (pre-verified, already at
+# StockX); express_shipped can ship from a seller and is never sold as express.
+# Mirrors galaxus/stx/offerSelection.ts — keep both in step.
 STX_EXPRESS_LANES = {
     t.strip().lower()
-    for t in (os.getenv("STX_EXPRESS_LANES") or "express_shipped,express_standard").split(",")
+    for t in (os.getenv("STX_EXPRESS_LANES") or "express_expedited").split(",")
     if t.strip()
-} or {"express_shipped", "express_standard"}
+} or {"express_expedited"}
 STX_EXPRESS_MIN_ASKS = max(1, int(os.getenv("STX_EXPRESS_MIN_ASKS") or 1))
 # Lanes the StockX buyer can purchase from: only their asks count as Shopify stock.
 # Mirrors isStxBuyableLaneType in galaxus/stx/offerSelection.ts (never express_nextday).

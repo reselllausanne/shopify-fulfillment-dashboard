@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { applyLanesToCompatPayload, toCompatProductPayload } from "./compat";
 import { lanesFromPriceItems, snapshotFromCatalogProduct, summarizeLanes } from "./snapshot";
 import { extractVariantEan, extractVariantGtin } from "@/galaxus/kickdb/client";
-import { selectStxActiveOffer, selectStxStandardOffer } from "@/galaxus/stx/offerSelection";
+import { stxGalaxusExpressLanes, selectStxActiveOffer, selectStxStandardOffer } from "@/galaxus/stx/offerSelection";
 import type { PcktCatalogPriceItem, PcktCatalogProduct } from "./types";
 
 const product = JSON.parse(
@@ -31,7 +31,7 @@ describe("pckt catalog → KicksDB-shaped payload (CH)", () => {
   it("exposes every lane in lower case with asks, so the legacy selectors work", () => {
     const withExpress = compat.variants.find((v) => v.prices.some((p) => p.type === "express_shipped"));
     expect(withExpress).toBeDefined();
-    const express = selectStxActiveOffer(withExpress!.prices);
+    const express = selectStxActiveOffer(withExpress!.prices, { expressLanes: stxGalaxusExpressLanes() });
     const standard = selectStxStandardOffer(withExpress!.prices);
     expect(express?.deliveryType).toBe("express_standard");
     expect(express!.asks).toBeGreaterThan(0);
