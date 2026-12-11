@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { AdminOnly } from "../_components/AdminOnly";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { BoardLine, SaleBoard, SyncResult } from "@/lib/warehouse/saleLines";
 import type { SaleAllocationView, SaleCandidate } from "@/lib/warehouse/sales";
@@ -88,30 +88,13 @@ function Row({ children }: { children: ReactNode }) {
   return <li className="grid gap-3 border-b border-slate-100 px-4 py-3 last:border-0 dark:border-slate-800 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)_minmax(0,2.3fr)] lg:items-center">{children}</li>;
 }
 
-/**
- * Owner only: warehouse staff are here for the logistics, not the purchases. Any other role is sent to its own
- * screen: Emballage once it really ships (WAREHOUSE_SHIP_LIVE=1), /scan before. The owner reaches the page from
- * the staff menu's Legacy group.
- */
+/** Owner only: warehouse staff are here for the logistics, not the purchases (see AdminOnly). */
 export default function WarehouseOrdersPage() {
-  const wh = useWarehouse();
-  const router = useRouter();
-  const role = wh.role;
-  useEffect(() => {
-    if (!role || role === "admin") return;
-    let cancelled = false;
-    fetch("/api/ops/me", { cache: "no-store" })
-      .then((res) => (res.ok ? res.json() : null))
-      .catch(() => null)
-      .then((body) => {
-        if (!cancelled) router.replace(body?.shipLive === true ? "/warehouse/emballage" : "/scan");
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [role, router]);
-  if (role !== "admin") return <Loading label={role ? "Page réservée à l'admin, redirection…" : "Chargement…"} />;
-  return <WarehouseOrdersBoard />;
+  return (
+    <AdminOnly>
+      <WarehouseOrdersBoard />
+    </AdminOnly>
+  );
 }
 
 function WarehouseOrdersBoard() {

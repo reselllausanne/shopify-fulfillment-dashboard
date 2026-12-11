@@ -93,7 +93,16 @@ describe("single staff menu", () => {
     const shell = readFileSync(join(process.cwd(), "app/warehouse/_components/Shell.tsx"), "utf8");
     expect(shell).not.toMatch(/href: "\/warehouse\/orders"/);
     const page = readFileSync(join(process.cwd(), "app/warehouse/orders/page.tsx"), "utf8");
-    expect(page).toMatch(/if \(role !== "admin"\) return/);
+    expect(page).toMatch(/<AdminOnly>/);
+  });
+
+  it("keeps the old shop stock comparison for the owner only", () => {
+    expect(navGroupsFor("admin", true).find((g) => g.key === "legacy")?.sections.flatMap((s) => s.links)).toContainEqual({ label: "Entrepôt et boutique (ancien)", href: "/warehouse/shop-stock" });
+    for (const live of [false, true]) expect(hrefs("logistics", true, undefined, live)).not.toContain("/warehouse/shop-stock");
+    const shell = readFileSync(join(process.cwd(), "app/warehouse/_components/Shell.tsx"), "utf8");
+    expect(shell).not.toMatch(/href: "\/warehouse\/shop-stock"/);
+    const page = readFileSync(join(process.cwd(), "app/warehouse/shop-stock/page.tsx"), "utf8");
+    expect(page).toMatch(/<AdminOnly>/);
   });
 
   it("hides the warehouse stock screens of Legacy while the module is off", () => {

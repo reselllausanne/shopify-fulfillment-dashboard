@@ -35,7 +35,6 @@ export const WAREHOUSE_NAV: NavEntry[] = [
   { group: "Stock", href: "/warehouse/stock", label: "Stock", short: "Stock", icon: icon("M3 17c3 0 5-1 7-4l2 1.5c1.5 1 3 1.5 5 1.5h2a2 2 0 0 1 2 2v1H3v-2Zm7-4-1-3") },
   { group: "Stock", href: "/warehouse/locations", label: "Emplacements", short: "Emplacements", icon: icon("M12 21s7-6.2 7-11.5A7 7 0 0 0 5 9.5C5 14.8 12 21 12 21Zm0-9a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z") },
   { group: "Stock", href: "/warehouse/exceptions", label: "Écarts et contrôles", short: "Écarts", icon: icon("M12 9v4m0 4h.01M10.3 3.9 2.6 17.5A2 2 0 0 0 4.3 20.5h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z") },
-  { group: "Stock", href: "/warehouse/shop-stock", label: "Entrepôt et boutique", short: "Boutique", icon: icon("M4 9l1.5-5h13L20 9M4 9v10h16V9M4 9h16M9 19v-5h6v5") },
   { group: "Stock", href: "/warehouse/releve-prix", label: "Relevé de prix magasin", short: "Prix magasin", icon: icon("M3 12V4h8l10 10-8 8L3 12Zm5-4h.01") },
   { group: "Réglages", href: "/warehouse/stations", label: "Postes et imprimantes", short: "Postes", icon: icon("M7 8V4h10v4M7 17H5a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M7 14h10v6H7v-6Z") },
   { group: "Réglages", href: "/warehouse/partners", label: "Partenaires et tarifs", short: "Partenaires", icon: icon("M16 19v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 17.5V19M10 10.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm10 8.5v-1.5a3.5 3.5 0 0 0-2.6-3.4M15 3.6a3.5 3.5 0 0 1 0 6.8") },
