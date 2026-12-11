@@ -120,6 +120,7 @@ import {
   buildShopifyJobs,
   type ShopifyJob,
 } from "@/lib/stockxBuyer/shopifyQueue";
+import { aubonneWaitCheck } from "@/lib/aubonne/buyerWait";
 
 export type SupervisorConfig = {
   dryRun: boolean;
@@ -1124,7 +1125,15 @@ export async function runCycle(rt: Runtime): Promise<CycleResult> {
         only: cfg.onlyOrders,
         log,
       });
-      const all = [...rt.rebuyJobs, ...open].filter((j) => !stateBlocks(rt.states.get(j.key), Date.now()));
+      // A pair on the Aubonne shelf waits a few days. Orders named with --orders do not.
+      const waitEntry = (j: ShopifyJob) => ({ gtin: j.gtin, orderedAt: j.createdAt, express: j.express });
+      const aubonneWait = await aubonneWaitCheck(cfg.onlyOrders ? [] : open.map(waitEntry), log);
+      const ready = open.filter((j) => {
+        const until = aubonneWait(waitEntry(j));
+        if (until) log(`shopify skip ${j.orderRef} aubonne_wait until ${until.toISOString().slice(0, 16)}`);
+        return !until;
+      });
+      const all = [...rt.rebuyJobs, ...ready].filter((j) => !stateBlocks(rt.states.get(j.key), Date.now()));
       shopifyQueue = all.length;
       // Rebuys rank with Express: the customer is already waiting.
       const ordered = orderQueue(

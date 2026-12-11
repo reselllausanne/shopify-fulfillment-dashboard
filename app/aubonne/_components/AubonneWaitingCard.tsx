@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import type { AubonneOpportunities } from "@/lib/aubonne/opportunity";
 import { Card } from "@/components/ui/card";
 import { BoughtAtAubonne } from "./BoughtAtAubonne";
+import { BuyerWaitNote } from "./BuyerWaitNote";
 
 type Waiting = AubonneOpportunities["openOrders"][number];
 
@@ -52,6 +53,7 @@ export function AubonneWaitingCard() {
                   {o.deadline ? ` · à livrer avant le ${new Date(o.deadline).toLocaleDateString("fr-CH")}` : ""}
                   {o.netChf != null ? ` · rentable sous ${Math.floor(o.netChf)} CHF` : ""}
                 </div>
+                <BuyerWaitNote until={o.buyerWaitsUntil} shopify={o.channel === "SHOPIFY"} />
               </div>
               {o.lineId ? <BoughtAtAubonne lineId={o.lineId} /> : <span className="text-xs text-muted-foreground">Commande Shopify : à saisir sur la page Shopify</span>}
             </li>

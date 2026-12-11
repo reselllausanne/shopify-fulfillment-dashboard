@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { AubonneOpportunities } from "@/lib/aubonne/opportunity";
 import type { DemandTier } from "@/lib/aubonne/verdict";
 import { BoughtAtAubonne } from "./_components/BoughtAtAubonne";
+import { BuyerWaitNote } from "./_components/BuyerWaitNote";
 
 type Size = { gtin: string; sizeEu: string | null; level: string; nikeModifiedAt: string | null };
 type Card = {
@@ -179,6 +180,7 @@ function NowTab({ data }: { data: Opp }) {
                 <td className="px-2 py-2">
                   {CHANNEL[o.channel]} {o.ref}
                   <div className="text-xs text-zinc-500">{o.note}</div>
+                  <BuyerWaitNote until={o.buyerWaitsUntil} shopify={o.channel === "SHOPIFY"} />
                 </td>
                 <td className="px-2 py-2">{o.name ?? o.styleColor}</td>
                 <td className="px-2 py-2">{o.sizeEu ?? o.size ?? "?"}</td>

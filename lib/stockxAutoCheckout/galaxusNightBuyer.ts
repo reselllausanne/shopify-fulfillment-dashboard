@@ -39,6 +39,7 @@ import {
 } from "@/lib/stockxAutoCheckout/galaxusPrebuyDedupe";
 import { isClearlyNotStockxBuyable } from "@/lib/stockxAutoCheckout/nonStockxBuyable";
 import { loadOwnedStockIndex, ownedStockBlocks } from "@/lib/stockxBuyer/ownedStock";
+import { aubonneWaitCheck } from "@/lib/aubonne/buyerWait";
 import { raiseCardDeclined } from "@/lib/stockxBuyer/cardAlert";
 import { addFail, capHit, failureClass, maxAttemptsBlocks, maxAttemptsReason } from "@/lib/stockxBuyer/attemptCap";
 import { noteStuckLine } from "@/lib/stockxBuyer/stuckAlert";
@@ -239,6 +240,7 @@ export function shouldRotateSession(s: { startedAt: number; consecutiveFails: nu
 /** `__DELIVERY_TYPES__` is replaced per run: DD only (default) or DD + warehouse (flag). */
 const QUEUE_SQL = `
 SELECT o."galaxusOrderId" AS "galaxusOrderId", o."orderDate" AS "orderDate", o."deliveryType" AS "deliveryType",
+       o."expressDelivery" AS express, l."arrivalDateEnd" AS deadline,
        l.id AS "lineId", l."lineNumber" AS "lineNumber", l.gtin AS gtin,
        l."productName" AS "productName", COALESCE(l.quantity, 0) AS qty
 FROM "GalaxusOrder" o
@@ -343,6 +345,8 @@ export async function buildNightQueue(opts: {
     productName: string;
     qty: number | bigint;
     deliveryType?: string | null;
+    express?: boolean | null;
+    deadline?: Date | null;
   };
   const rows = include.length
     ? await prisma.$queryRawUnsafe<QueueRow[]>(sql, opts.since, until, include.join(","))
@@ -382,6 +386,8 @@ export async function buildNightQueue(opts: {
     return null;
   });
   const forces = opts.forceLines ?? [];
+  const waitEntry = (r: QueueRow) => ({ gtin: r.gtin, orderedAt: r.orderDate, express: r.express, deadline: r.deadline });
+  const aubonneWait = await aubonneWaitCheck(rows.map(waitEntry), log);
   for (const r of rows) {
     const orderId = String(r.galaxusOrderId);
     const forced = overrideForLine(forces, {
@@ -407,6 +413,11 @@ export async function buildNightQueue(opts: {
     }
     if (!forced && owned && ownedStockBlocks(owned, { gtin: r.gtin })) {
       log(`galaxus skip ${orderId} local_stock`);
+      continue;
+    }
+    const waitUntil = !forced && !include.includes(orderId) ? aubonneWait(waitEntry(r)) : null;
+    if (waitUntil) {
+      log(`galaxus skip ${orderId} aubonne_wait until ${waitUntil.toISOString().slice(0, 16)}`);
       continue;
     }
     const qty = Number(r.qty) || 0;
