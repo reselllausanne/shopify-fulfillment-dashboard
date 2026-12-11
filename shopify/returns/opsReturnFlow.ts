@@ -55,6 +55,7 @@ const ORDER_TRANSACTIONS_QUERY = /* GraphQL */ `
         node {
           id
           name
+          shippingAddress { countryCodeV2 }
           transactions(first: 50) {
             id
             kind
@@ -106,6 +107,7 @@ async function restockTrio(row: { id: string; externalOrderId: string; returnRea
       returnReasonCode: row.returnReasonCode,
       marketplaceReturnId: row.id,
       appliedAt: now,
+      countryCode: raw?.order?.countryCode ?? null,
     });
   } catch (error) {
     console.error("[OPS][RETURN] order match apply failed", row.id, error);
@@ -234,6 +236,8 @@ export type OrderPayment = {
   refunded: number;
   refundable: Array<{ id: string; gateway: string; remaining: number }>;
   currency: string;
+  /** Delivery country (two letters): an EU customer is refunded in full. Null when unknown. */
+  countryCode: string | null;
 };
 
 export async function fetchOrderPayment(orderName: string): Promise<OrderPayment | null> {
@@ -258,6 +262,7 @@ export async function fetchOrderPayment(orderName: string): Promise<OrderPayment
       .map((t) => ({ id: String(t.id), gateway: String(t.gateway || ""), remaining: round(amount(t) - refundedFor(String(t.id))) }))
       .filter((t) => t.remaining > 0),
     currency: charges[0]?.amountSet?.shopMoney?.currencyCode ?? "CHF",
+    countryCode: String(order.shippingAddress?.countryCodeV2 ?? "").trim().toUpperCase() || null,
   };
 }
 
@@ -296,11 +301,16 @@ export async function fetchSuggestedRefund(row: { externalReturnId: string; retu
   return { ...local, source: "local" as const };
 }
 
+/** Local estimate: list price minus the return's fee (Shopify's line fees, else the rule; none for an EU delivery). */
 export function suggestedRefund(row: { returnAmount: unknown; rawJson: unknown }) {
   const raw = (row.rawJson as any) || {};
   const gross = Number(row.returnAmount ?? 0) || 0;
   const lineItems = Array.isArray(raw.lineItems) ? raw.lineItems : [];
-  const { restockingFeeTotal, netAmount } = computeReturnRestockingFeeTotal({ lineItems, grossAmount: gross });
+  const { restockingFeeTotal, netAmount } = computeReturnRestockingFeeTotal({
+    lineItems,
+    grossAmount: gross,
+    countryCode: raw.order?.countryCode ?? null,
+  });
   return { gross, fee: restockingFeeTotal, net: netAmount };
 }
 
@@ -402,6 +412,7 @@ export async function refundShopifyReturn(input: {
           returnReasonCode: row.returnReasonCode,
           marketplaceReturnId: row.id,
           appliedAt: new Date(),
+          countryCode: raw.order?.countryCode ?? null,
         });
       } catch (error) {
         console.error("[OPS][RETURN] order match apply failed", row.id, error);

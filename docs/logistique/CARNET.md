@@ -279,21 +279,59 @@ ou un service muet se nomme dans un bandeau, le reste s'affiche.
 | Demandes à Théo | les questions ouvertes (`SavRequest`) ; Théo répond ici | toutes, la plus récente d'abord |
 | Livraisons en retard | les paires ouvertes du carnet que le client attend | promesse du fournisseur dépassée (la veille au plus tard) ; achetée (`BOUGHT`, `IN_TRANSIT`) et pas arrivée après **10 jours** depuis l'achat (sinon la commande) ; `ORDERED` sans achat après **3 jours**. Classées par jours de retard, express d'abord à égalité |
 | Retours ouverts | les tâches de retour ouvertes et les paires `RETURNED` du carnet des 90 derniers jours sans tâche décidée | « Décider » saute à la tâche ; une paire retournée sans tâche est dite telle |
-| Gorgias | les tickets ouverts de la boîte du service client, les plus récents d'abord | seulement quand le connecteur est configuré ; sinon « Gorgias non connecté » |
+| Gorgias | les tickets ouverts de la boîte du service client, les plus récents d'abord ; « Ouvrir » mène au ticket sur `/sav/gorgias` | seulement quand le connecteur est configuré ; sinon le panneau « Gorgias pas branché » |
 
-Gorgias (`lib/sav/gorgias.ts`, API REST v2, auth basique e-mail + clé) : variables `GORGIAS_DOMAIN` (le sous-domaine),
-`GORGIAS_USER_EMAIL`, `GORGIAS_API_KEY`. Lectures : tickets ouverts, tickets d'un client par e-mail, un ticket.
-Écritures (`createTicket`, `addInternalNote`) : refusées (« actions SAV désactivées ») tant que `SAV_ACTIONS_ENABLED=1`
-n'est pas posé en plus, comme toute action SAV. Aucun appel ne lève d'exception vers un écran : la réponse est
-`{ ok: false, error }` (8 s au plus). Sur une tâche, le bouton « Voir dans Gorgias » apparaît quand l'e-mail du
+Gorgias (`lib/sav/gorgias.ts`, API REST, auth basique e-mail + clé sur `https://<domaine>.gorgias.com/api/`) :
+variables `GORGIAS_DOMAIN` (le sous-domaine), `GORGIAS_USER_EMAIL` (`GORGIAS_EMAIL` lu aussi), `GORGIAS_API_KEY`,
+dans le `.env` du serveur. Dans Gorgias : Settings → REST API (compte administrateur) donne « Base API URL »,
+« Username » et « Password » (la clé). Le nom et l'état des variables : `lib/sav/gorgiasEnv.ts`, sans jamais renvoyer
+une valeur. Le 2026-12-10, aucune variable Gorgias n'était posée, ni sur le serveur ni sur le Mac (vérifié par nom).
+
+Tant qu'il en manque une, `/sav` et `/sav/gorgias` affichent le panneau « Gorgias pas branché » : les variables
+manquantes (ou illisibles) par leur nom, où trouver la clé, et le rappel que l'envoi demande en plus
+`SAV_ACTIONS_ENABLED=1`.
+
+`/sav/gorgias` (« Tickets Gorgias » dans le menu SAV) :
+- la liste : tickets ouverts par défaut, ou ceux d'un client cherché par e-mail ou par numéro de commande (la commande
+  donne l'e-mail du client par nos tables, `customerEmailForOrder`) ; rechargée toutes les 90 s quand la page est devant ;
+- le ticket : les 50 derniers messages (client, équipe, notes internes ; le texte sans le mail cité quand Gorgias le
+  donne ; un message en HTML seul est lu sur ses 50 000 premiers caractères, en une passe, et un texte de plus de
+  6 000 caractères est coupé avec la mention « Message trop long, coupé ici : la suite est dans Gorgias »), les numéros
+  de commande écrits dans le ticket (« #8101 », « commande 8101 », « Bestellung Nr. 8101 », quatre à six chiffres) qui
+  ouvrent la fiche commande, « Commandes de ce client » par l'e-mail, « Voir dans Gorgias » ;
+- deux boutons, en deux temps comme toute action SAV (aperçu puis confirmation) : « Note interne » (signée « (SAV,
+  depuis l'app) », visible par l'équipe seule ; l'entrepôt peut en écrire) et « Répondre au client » (SAV et Théo
+  seulement) : un e-mail envoyé par Gorgias sur le ticket, à l'adresse d'où le client a écrit, depuis l'adresse de la
+  boutique que le ticket montre (la dernière qui a répondu, sinon celle à qui le client a écrit). Un ticket sans
+  e-mail (chat, Instagram…) se répond dans Gorgias. L'aperçu marche toujours ; l'envoi est refusé avant tout appel
+  tant que `SAV_ACTIONS_ENABLED` n'est pas posé (l'aperçu propose alors « Copier le texte »). Au clic, le ticket est
+  relu : si l'adresse a changé depuis l'aperçu, rien ne part (409). La clé d'opération va sur le message
+  (`external_id`) : un second clic, ou une reprise après une réponse perdue, trouve le message déjà là et n'envoie pas
+  deux fois.
+
+L'API n'a pas de filtre par statut : les tickets ouverts sont pris parmi les 100 (au plus 200) derniers mis à jour, sans
+spam ni corbeille. Aucun appel ne lève d'exception vers un écran : la réponse est `{ ok: false, error }` (8 s au plus,
+429 dit d'attendre ; un envoi sans réponse dit de vérifier dans Gorgias avant de recommencer). Sur une tâche, le bouton
+« Ticket Gorgias » ouvre le ticket du client sur `/sav/gorgias?ticket=…`, dans l'app ; il apparaît quand l'e-mail du
 client est dans nos tables de commande (`OrderMatch` pour Shopify, `GalaxusOrder`, `DecathlonOrder`) et qu'un ticket
 existe pour lui (`lib/sav/gorgiasLinks.ts`, dix recherches au plus par appel) ; sans e-mail connu, pas de lien, jamais
 de devinette.
 
-Routes : `GET /api/sav/today` ; `GET /api/sav/gorgias/tickets?email=` (sans e-mail : les tickets ouverts) ;
-`POST /api/sav/gorgias/note` (`ticketId`, `text`, 403 tant que les écritures sont coupées) ; `GET /api/sav/tasks`
-renvoie en plus `gorgias` (tâche → lien du ticket). L'assistant (questions en langage libre) a déménagé sur
-`/sav/assistant`.
+Limite de Gorgias : environ 40 appels par 20 s pour une clé. Les lectures des écrans passent par une mémoire du serveur
+(`lib/sav/gorgiasCache.ts`, par compte et par requête) : listes et recherches gardées 60 s, un ticket 30 s ; deux
+onglets qui demandent la même chose en même temps font un seul appel ; une erreur n'est jamais gardée ; toute note ou
+réponse envoyée depuis l'app vide la mémoire. « Actualiser » sur `/sav/gorgias` (`?fresh=1`) relit Gorgias. L'aperçu
+et le clic d'une note ou d'une réponse ne lisent jamais la mémoire : ils relisent le ticket. « Tester la connexion »
+non plus.
+
+Routes (toutes derrière la connexion ; le rôle SAV y a accès) : `GET /api/sav/today` ; `GET /api/sav/gorgias/status`
+(configuré ou non, variables manquantes par nom, envoi permis ou non ; `?check=1` lit le compte, `GET /api/account`,
+seulement si tout est posé) ; `GET /api/sav/gorgias/tickets?q=` (e-mail ou numéro de commande ; vide : les tickets
+ouverts ; `?email=` marche encore ; `?fresh=1` relit Gorgias) ; `GET /api/sav/gorgias/tickets/{id}` (messages,
+commandes, route de la réponse ; `?fresh=1` relit Gorgias) ; `POST /api/sav/gorgias/actions/preview` puis
+`POST /api/sav/gorgias/actions` (`kind` `NOTE` ou `REPLY`, `ticketId`, `text`, `opKey`, `expectedTo`). L'ancienne
+`POST /api/sav/gorgias/note`, sans aperçu ni clé, est retirée. `GET /api/sav/tasks` renvoie en plus `gorgias` (tâche →
+`/sav/gorgias?ticket=…`). L'assistant (questions en langage libre) a déménagé sur `/sav/assistant`.
 
 ## Lien avec le module entrepôt
 
@@ -344,13 +382,14 @@ Dans l'autre sens, le retour scanné à l'entrepôt ouvre la tâche du SAV (sect
 - Avant : une paire scannée dans le module entrepôt n'arrivait nulle part côté Galaxus. Le flux ne voyait que le compteur Shopify « Warehouse Bussigny » (`ShopifyVariantLocationStock`), et le délai 48 h n'était posé que pour 12 codes-barres (`GALAXUS_48H_ROUTE_ENABLED = false`).
 - Maintenant (`lib/warehouseChannelStock/`) : un passage du worker ops (2 min) compte les paires présentes et vendables par code-barres et les écrit dans `WarehouseChannelStock` (une ligne par code-barres ; `WarehouseChannelStockMeta` = dernier passage). L'export stock et l'export prix lisent cette table à la place du compteur Shopify Bussigny : quantité, entrepôt CH, délai 48 h, prix validé de la paire s'il existe, sinon prix du catalogue.
 - Interrupteur `WAREHOUSE_GALAXUS_MIRROR` : absent ou `0` = rien ne change ; `shadow` = la table est tenue à jour, le flux ne la lit pas ; `1` = le flux la lit, les changements partent vers Galaxus, l'acheteur StockX n'achète plus une paire qu'on a en rayon. À poser sur `web`, le worker ops et le worker feed.
-- Vendable : présente, contrôle validé, pas bloquée, neuve, boîte correcte, pas réservée. Paire d'un déposant : seulement avec droit de vente (`SALE_AUTHORIZED`), accord actif qui autorise la vente, et prix validé. Les paires déjà promises à une commande ouverte du carnet sont retirées du compte.
+- Vendable : présente, contrôle validé, pas bloquée, neuve, boîte correcte, pas réservée. Paire d'un déposant : aucune autorisation par paire (décidé par Théo le 2026-12-10) ; elle est vendable quand le partenaire est actif, qu'un accord de dépôt est `ACTIVE` et que le déposant a saisi un prix supérieur à zéro (n'importe lequel, nous ne le validons pas). « Stockage seul » ne la retient plus ; seuls un contrôle échoué (quarantaine), une paire bloquée (`BLOCKED`, par exemple retirée par le déposant) ou un contrôle pas encore fait la retiennent. L'accord n'a plus à « autoriser la vente » et ses canaux ne sont plus lus. Les paires déjà promises à une commande ouverte du carnet sont retirées du compte.
+- **La paire la moins chère part** (`lib/warehouse/pairChoice.ts`, une seule fonction pour deux usages) : pour un code-barres, la paire vendable la moins chère (nôtre ou de déposant) ; à prix égal la nôtre, puis la reçue en premier. Le miroir publie le prix de cette paire (`WarehouseChannelStock.priceChf`, celle d'après les paires déjà retenues pour des commandes ouvertes, qui prennent les moins chères d'abord) et le côté expédition (`listSaleCandidates`, tableau d'expédition, réservation) donne la même paire : jamais le prix d'une paire avec l'expédition d'une autre. Une paire à nous sans prix validé est au prix du catalogue : le prix final que le flux Galaxus publie pour l'offre élue du code-barres (`galaxus/exports/offerRowPrice.ts`, même élection que le flux : `lib/warehouseChannelStock/catalogPrice.ts`), lu en une requête indexée par lot de codes-barres (`VariantMapping.gtin`, pas de requête par paire), uniquement pour les codes-barres de nos paires sans prix validé. Il est fourni au plan (`catalogPrices`) et au choix de paire (`catalogPriceChf`) ; côté vente il passe par `setCatalogPriceSource` (`lib/warehouseCatalogPrices.ts`, gardé 1 minute, branché dans `app/api/warehouse/[...path]/route.ts` ; l'écran TV `lib/warehouseTv/source.ts` ne le branche pas encore : il classe sans prix catalogue, affichage seulement). Une paire à nous sans aucun prix connu (ni validé, ni catalogue) passe APRÈS les paires de déposants qui ont un prix : on ne vend pas à l'aveugle ; seule, elle reste vendable et sort au prix du catalogue. Si le prix catalogue est illisible, le miroir n'écrit rien (pas de classement sur une supposition) et la réservation est refusée. Une fois réservée pour une ligne, la paire n'est jamais échangée contre une moins chère arrivée après (la réservation reste, le tableau lit la réservation d'abord) ; la réservation fige sur l'allocation `terms.priceChf` / `priceSource` (le prix de la paire), `priceAtAllocation` (la ligne de prix validée : prix public, net vendeur, frais) et `linePriceChf` (prix de la ligne chez le canal, quand l'appelant le connaît ; personne ne le passe encore). On expédie exactement la paire réservée, jamais une autre, même au même prix (versements aux déposants) : à la réservation, scanner une autre paire que celle que le choix désigne est refusé (« Ce n'est pas la paire à vendre »), sans exception.
 - Sécurités : table plus vieille que 30 min (`…_MAX_AGE_MIN`) → retour au compteur Shopify ; chute de plus de la moitié du stock en un passage → passage refusé (`…_ALLOW_DROP=1` pour forcer) ; une ligne vendue reste à zéro pour que Galaxus reçoive le zéro ; envoi raté → réessayé au passage suivant.
 - Réglages : `…_COMBINE` (`replace` par défaut : l'entrepôt remplace le compteur Shopify Bussigny, qui compte les mêmes paires ; `max`, `add`), `…_48H=0`, `…_PUSH=0`, `…_MS`, `…_STRICT_SALE_RIGHT=1`, `…_SITES`.
 - Voir sans rien écrire : `npx tsx scripts/warehouse/galaxus-mirror-dry-run.ts [--csv dossier]` (publié / écarté et pourquoi). Tant que l'entrepôt vit sur sa propre base : `TARGET_URL=… npx tsx scripts/warehouse/galaxus-mirror-write.ts --apply --watch 120` n'écrit que les deux tables du miroir dans la base principale.
 - Essai du 2026-12-10 sur le stock réel : 656 paires sur place, 207 à publier (185 codes-barres) dont 178 que Galaxus connaît ; écartées : 435 paires de déposants sans droit de vente, 3 contrôles non validés, 11 gardées pour des commandes ouvertes, 29 dont le code-barres n'est pas au catalogue.
 - Décidé par Théo (2026-12-10) : notre paire contre l'offre élue du même code-barres (NER partenaire, dropship StockX). L'offre élue garde la ligne, inchangée (prix, stock, route habituelle, pas de 48 h), seulement si elle est en stock et que son prix final Galaxus (HT, après ajustement de canal ou prix verrouillé) est strictement plus bas que le nôtre, au centime. Notre paire gagne à égalité, si l'offre élue est épuisée ou sans prix, et si la paire n'a pas de prix validé (même prix que le catalogue). Une seule règle (`warehouseWins`, `physicalAfterElection` dans `lib/warehouseChannelStock/feedRules.ts`), prise par l'export prix et l'export stock sur les mêmes entrées (`galaxus/exports/offerRowPrice.ts`), donc les deux fichiers s'accordent. Appliquée au prochain export : un changement de prix de l'offre élue seul ne déclenche pas d'envoi.
-- À décider par Théo : droit de vente des paires TONY et MLO ; prix d'une paire avec prix validé (publié tel quel) ; les 27 codes-barres hors catalogue.
+- Plus à décider (réglé le 2026-12-10, voir « La paire la moins chère part ») : droit de vente des paires TONY et MLO (plus de droit par paire) et prix d'une paire avec prix validé (le prix du déposant, publié tel quel). Reste : les 27 codes-barres hors catalogue.
 ## Alertes automatiques (push, sans écran)
 
 - Activer : `ALERTS=1` sur `worker-ops-background`, avec `NTFY_TOPIC` (push) et `ORDERBOOK_SYNC=1` (carnet frais). Éteint par défaut. Un passage toutes les 10 min (`ALERTS_INTERVAL_MS`, jamais sous 5 min). Code : `lib/alerts/`.

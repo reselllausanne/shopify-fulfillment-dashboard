@@ -22,6 +22,7 @@ import {
 } from "@/galaxus/exports/alternative";
 import {
   buildFeedMappingsWhere,
+  buildFeedMappingsWhereSql,
   createTrmFeedExclusionStats,
   recordTrmFeedExclusion,
   totalTrmFeedExclusions,
@@ -32,6 +33,11 @@ import {
   calcSuggestedRetailFromStoredStxBuyPrice,
 } from "@/galaxus/pricing/suggestedSellPrice";
 import { publishStxStockFromAsks } from "@/galaxus/stx/stockPublish";
+import {
+  expressShelfPublishedStock,
+  readExpressShelfStandardAsks,
+  resolveExpressShelfFeed,
+} from "@/galaxus/stx/expressShelfLock";
 import { isStxMarketplacePublishableDeliveryType } from "@/galaxus/stx/variantPriceLanes";
 import {
   isGalaxusCatalogReady,
@@ -154,11 +160,11 @@ export async function GET(request: Request) {
   };
 
   if (all && !supplier && providerKeys.length === 0 && isFeedHeapScanEnabled()) {
-    // Full catalog: read SupplierVariant once in physical order (see feedHeapScan.ts) instead
-    // of ~530 random-IO pages; the election restores the id-desc winners and row order.
+    // Full catalog: read every table once in physical order (see feedHeapScan.ts) instead of
+    // ~530 random-IO pages; the election restores the id-desc winners and row order.
     const election = createOrderIndependentGtinElection(electionOptions);
     const scan = await scanFeedMappingsInHeapOrder({
-      mappingsWhere: mappingsWhere as Record<string, unknown>,
+      mappingsWhereSql: buildFeedMappingsWhereSql(supplier, all),
       kickdbVariantSelect,
       logTag: "[GALAXUS][EXPORT][OFFER]",
       onPage: async (mappings) => {
@@ -401,7 +407,25 @@ export async function GET(request: Request) {
       continue;
     }
 
-    const effectiveStock = stockFor(physical);
+    let effectiveStock = stockFor(physical);
+    const shelf = resolveExpressShelfFeed({
+      providerKey,
+      gtin: gtinKey || variant?.gtin,
+      manualStock,
+      standardBuyPrice: variant?.standardBuyPrice,
+      standardSuggestedRetailInclVat: variant?.standardSuggestedRetailPriceInclVat,
+      standardAsks: readExpressShelfStandardAsks(variant?.manualNote),
+      deliveryType,
+      variantStock: baseStock,
+    });
+    if (shelf) {
+      effectiveStock = expressShelfPublishedStock(shelf, { deliveryType, computedStock: effectiveStock });
+      if (shelf.mode === "express") {
+        suggestedRetailPriceInclVat = shelf.srpInclVat.toFixed(2);
+      } else if (shelf.srpInclVat != null) {
+        suggestedRetailPriceInclVat = shelf.srpInclVat.toFixed(2);
+      }
+    }
     if (!Number.isFinite(effectiveStock) || effectiveStock <= 0) {
       continue;
     }

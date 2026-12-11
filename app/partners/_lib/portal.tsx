@@ -9,6 +9,14 @@ export type PartnerInfo = {
   name: string;
 };
 
+/** The signed-in person of an account session (email + password). Quick-access sessions have none. */
+export type PartnerUserInfo = {
+  id: string;
+  email: string;
+  name: string | null;
+  role: "OWNER" | "MEMBER";
+};
+
 /**
  * `loading`  — not known yet (first answer pending).
  * `enabled`  — the partner has stock in deposit: the stock area is shown.
@@ -19,6 +27,10 @@ export type StockModuleState = "loading" | "enabled" | "disabled" | "error";
 
 export type PartnerPortalValue = {
   partner: PartnerInfo | null;
+  /** Null for a quick-access session. */
+  user: PartnerUserInfo | null;
+  /** The deposit agreement has to be accepted before anything else opens. */
+  termsPending: boolean;
   partnerLoading: boolean;
   moduleState: StockModuleState;
   summary: PartnerStockSummary | null;

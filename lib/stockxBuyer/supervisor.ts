@@ -83,7 +83,9 @@ import {
 import {
   applyOutcome,
   classifyResult,
+  isManualHold,
   jobKey,
+  mergeFreshHolds,
   orderQueue,
   stateBlocks,
   type JobOutcome,
@@ -737,6 +739,9 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
   if (includeKeys.length) log(`until-include ${untilInclude.join(",")}`);
   const todo = orderReleasedFirst(
     queue.filter((p) => {
+      // A manual hold blocks a Galaxus pair as it blocks a Shopify line; only a person's line override passes.
+      const jk = jobKey("galaxus", { orderRef: p.galaxusOrderId, lineId: p.lineId, unitIndex: p.unitIndex });
+      if (isManualHold(rt.states.get(jk)) && !overrideForLine(overrides, p)) return false;
       const st = night[pairKey(p)];
       if (!nightStateBlocks(st, Date.now())) return true;
       const forced = overrideForLine(overrides, p);
@@ -1045,7 +1050,11 @@ async function runRefundAndRebuyWatch(rt: Runtime): Promise<void> {
   const now = Date.now();
   if (!cfg.dryRun) {
     const fresh = await loadReduced().catch(() => null);
-    if (fresh) for (const k of [...rt.states.keys()]) if (!fresh.states.has(k)) rt.states.delete(k);
+    if (fresh) {
+      for (const k of [...rt.states.keys()]) if (!fresh.states.has(k)) rt.states.delete(k);
+      const held = mergeFreshHolds(rt.states, fresh.states);
+      if (held) log(`manual hold picked up: ${held}`);
+    }
   }
   if (!cfg.dryRun && now - rt.lastRefundWatchAt > cfg.refundWatchMs) {
     rt.lastRefundWatchAt = now;

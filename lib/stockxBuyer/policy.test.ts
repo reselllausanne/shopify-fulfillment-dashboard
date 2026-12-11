@@ -4,6 +4,8 @@ import {
   applyOutcome,
   backoffMs,
   classifyResult,
+  isManualHold,
+  mergeFreshHolds,
   reviewPageStillOpen,
   jobKey,
   laneFromOrderNumber,
@@ -257,5 +259,29 @@ describe("durable per-line attempt cap", () => {
     const failing = run(5, retry("bot_fail", "Buy Now not found"));
     const bought = applyOutcome(failing, base, { kind: "bought", stockxOrderNumber: "03-ABC", totalChf: 1, lane: "STANDARD" }, 99);
     expect(bought.failCounts).toBeUndefined();
+  });
+});
+
+describe("manual holds reach a running supervisor", () => {
+  const held = (key: string, at = 10): JobState => ({ key, status: "held", reason: "manual_hold:fournisseur", at, tries: 0, source: "galaxus", orderRef: key });
+  const retrying = (key: string): JobState => ({ key, status: "retry", reason: "bot_fail", at: 5, tries: 1, source: "galaxus", orderRef: key, nextAttemptAt: 6 });
+
+  it("a hold written by the console after startup is copied in; other fresh states are left alone", () => {
+    const current = new Map<string, JobState>([["galaxus:l1:0", retrying("galaxus:l1:0")]]);
+    const fresh = new Map<string, JobState>([
+      ["galaxus:l1:0", held("galaxus:l1:0")],
+      ["galaxus:l2:0", retrying("galaxus:l2:0")],
+    ]);
+    expect(mergeFreshHolds(current, fresh)).toBe(1);
+    expect(isManualHold(current.get("galaxus:l1:0"))).toBe(true);
+    expect(current.has("galaxus:l2:0")).toBe(false);
+  });
+
+  it("is idempotent, and a held line blocks the Shopify lane forever", () => {
+    const current = new Map<string, JobState>();
+    const fresh = new Map<string, JobState>([["shopify:42", { ...held("shopify:42"), source: "shopify" }]]);
+    expect(mergeFreshHolds(current, fresh)).toBe(1);
+    expect(mergeFreshHolds(current, fresh)).toBe(0);
+    expect(stateBlocks(current.get("shopify:42"), 10 + 365 * 24 * 3600_000)).toBe(true);
   });
 });

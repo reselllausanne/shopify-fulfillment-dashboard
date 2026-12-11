@@ -8,6 +8,7 @@ import { fmtAge, fmtDateTime } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
 import { PriceHistory } from "../_components/PriceHistory";
 import { Btn, Card, Chip, EmptyState, ErrorNote, Loading, Modal, Notice, Tabs, Thumb, Toggle, inputCls } from "../_components/ui";
+import { BestSourceDrawer, BestSourceWord, useBestSources } from "./BestSource";
 
 /**
  * What a person has to do today about the orders: the pairs nobody has bought and why the automatic buyer
@@ -128,6 +129,8 @@ export function Todo() {
   const [capping, setCapping] = useState<{ u: TodoUnit; cap: string } | null>(null);
   const [shops, setShops] = useState<{ u: TodoUnit; result: WhereToBuyResult | null } | null>(null);
   const [entering, setEntering] = useState<{ u: TodoUnit; form: Supply } | null>(null);
+  const [sourceFor, setSourceFor] = useState<TodoUnit | null>(null);
+  const bestSources = useBestSources();
   const [shown, setShown] = useState(50);
 
   const d = todo.data;
@@ -187,6 +190,12 @@ export function Todo() {
       setShops({ u, result: { ok: false, error: err instanceof Error ? err.message : String(err) } });
     }
   };
+  /** « Meilleure source »: asked when opened, asked again after five minutes or after a failure. */
+  const openSource = (u: TodoUnit) => {
+    setSourceFor(u);
+    const known = bestSources.byUnit[u.id];
+    if (!known || (known !== "loading" && (!known.ok || Date.now() - Date.parse(known.at) > 5 * 60_000))) void bestSources.load(u.id);
+  };
   const enter = async () => {
     if (!entering) return;
     const { u, form } = entering;
@@ -212,6 +221,7 @@ export function Todo() {
     if (ok) {
       setEntering(null);
       setShops(null);
+      setSourceFor(null);
     }
   };
   const mailLookup = (u: TodoUnit) => void run(u, () => post("/api/orderbook/mail-tracking", { unitId: u.id }), (a) => a.message ?? "mails lus.");
@@ -251,6 +261,7 @@ export function Todo() {
       <div className="min-w-0 space-y-1">
         <BuyerWord u={u} />
         <SupplierWord u={u} />
+        <BestSourceWord state={bestSources.byUnit[u.id]} />
         <Relink u={u} busy={busy === u.id} onSubmit={(n) => relink(u, n)} />
       </div>
       <div className="flex flex-wrap items-center justify-end gap-2 lg:flex-col lg:items-stretch">
@@ -262,6 +273,11 @@ export function Todo() {
         {u.task?.actions.includes("accept_cap") ? (
           <Btn size="sm" busy={busy === u.id} onClick={() => setCapping({ u, cap: String(u.task?.bestBuyChf != null ? Math.ceil(u.task.bestBuyChf * 1.02) : u.task?.sellChf != null ? Math.ceil(u.task.sellChf) : "") })}>
             Accepter un prix
+          </Btn>
+        ) : null}
+        {u.issue.kind === "TO_BUY" || u.issue.kind === "SUPPLIER_CANCELLED" ? (
+          <Btn size="sm" busy={busy === u.id} onClick={() => openSource(u)} title="Le fournisseur connu le moins cher pour cette paire, l'économie par rapport à StockX et la marge nette">
+            Meilleure source
           </Btn>
         ) : null}
         {u.issue.kind === "TO_BUY" || u.issue.kind === "SUPPLIER_CANCELLED" ? (
@@ -581,6 +597,22 @@ export function Todo() {
           {/* Every price kept for this barcode: past searches, prices noted in a store, supplier lines. */}
           <PriceHistory gtin={shops.u.gtin} reloadKey={shops.result ? "done" : "pending"} quiet className="mt-4 border-t border-slate-100 pt-3 dark:border-slate-800" />
         </Modal>
+      ) : null}
+
+      {sourceFor ? (
+        <BestSourceDrawer
+          title={head(sourceFor)}
+          subtitle={sourceFor.gtin}
+          state={bestSources.byUnit[sourceFor.id]}
+          onClose={() => setSourceFor(null)}
+          onRetry={() => void bestSources.load(sourceFor.id)}
+          onGoogle={() => {
+            const u = sourceFor;
+            setSourceFor(null);
+            void openShops(u);
+          }}
+          onBought={(supplier) => setEntering({ u: sourceFor, form: emptySupply(sourceFor, supplier) })}
+        />
       ) : null}
 
       {entering ? (

@@ -44,8 +44,11 @@ RUN pip3 install --break-system-packages --no-cache-dir -r portable_product_upse
 COPY . .
 
 # .next/cache mount: incremental SWC/webpack cache across deploys (not baked into image).
+# Explicit heap for the build only: since the repo went private (2026-12-10) GitHub builds on the
+# smaller standard runner, where Node's default heap (~2 GB) runs out during `next build`.
+# 4 GB is what the default gave on the previous 16 GB runner; runtime NODE_OPTIONS are unchanged.
 RUN --mount=type=cache,target=/app/.next/cache,sharing=locked \
-    npm run build
+    NODE_OPTIONS=--max-old-space-size=4096 npm run build
 
 ENV NODE_ENV=production
 

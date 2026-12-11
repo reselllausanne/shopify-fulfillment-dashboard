@@ -1,4 +1,5 @@
 import type { BadgeTone } from "@/components/ui/badge";
+import type { ReturnFeeRule } from "@/shopify/returns/restockingFee";
 
 export type LiveRole = "admin" | "logistics" | "sav";
 
@@ -81,3 +82,17 @@ export const METHOD = {
   store_credit: { label: "Avoir boutique", description: "Crédit sur le compte client Shopify, utilisable tout de suite." },
   original: { label: "Moyen de paiement d'origine", description: "Remboursé sur la carte ou TWINT utilisé à l'achat." },
 } as const;
+
+/**
+ * The return rule of 2026-12-09 for the chosen method, in one sentence next to the amount. The numbers come from
+ * the server (GET /api/ops/returns/[id]), where SHOPIFY_RETURN_RESTOCKING_FEE_PERCENT can change the card fee.
+ */
+export function refundRuleHint(rule: ReturnFeeRule, method: keyof typeof METHOD): string {
+  if (method === "store_credit") {
+    return `Règle : avoir sans frais, plus ${rule.storeCreditBonusPercent} % de bonus. Le bonus n'est pas encore versé par ce bouton : Shopify limite l'avoir au montant payé.`;
+  }
+  if (rule.eu) return `Client livré dans l'UE${rule.countryCode ? ` (${rule.countryCode})` : ""} : remboursement intégral, sans frais.`;
+  return rule.cardFeePercent > 0
+    ? `Règle : ${rule.cardFeePercent} % de frais de retour sur la carte ou TWINT.`
+    : "Règle : remboursement sur la carte ou TWINT sans frais.";
+}

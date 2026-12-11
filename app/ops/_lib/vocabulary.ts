@@ -23,6 +23,8 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { BadgeTone } from "@/components/ui/badge";
+import { RETURN_CARD_FEE_PERCENT, RETURN_STORE_CREDIT_BONUS_PERCENT, isEuCountry } from "@/shopify/returns/restockingFee";
+import { PUBLIC_RETURN_WINDOW_DAYS } from "@/shopify/returns/returnWindow";
 import type {
   CancelRequestState,
   Channel,
@@ -120,14 +122,24 @@ export const REFUND_METHOD: Record<RefundMethod, { label: string; description: s
 };
 
 /**
- * Today's production rule (shopify/returns/receipt.ts): store credit, 10 % restocking fee.
- * The SAV playbook draft proposes another rule; this stays editable per return until decided.
+ * Return rule decided by Théo on 2026-12-09 (it replaced the 10 % fee): asked within 14 days of delivery; back to
+ * the card or TWINT minus 5 %; store credit plus 5 %; delivered in the EU: in full, no fee. Numbers from
+ * shopify/returns/restockingFee.ts (same as lib/sav/returnFees.ts). On the server
+ * SHOPIFY_RETURN_RESTOCKING_FEE_PERCENT can change the card fee: the live pages show the server's numbers.
+ * The amount stays editable per return.
  */
-export const REFUND_POLICY = { feePct: 10, defaultMethod: "store_credit" as RefundMethod };
+export const REFUND_POLICY = {
+  windowDays: PUBLIC_RETURN_WINDOW_DAYS,
+  feePct: RETURN_CARD_FEE_PERCENT,
+  storeCreditBonusPct: RETURN_STORE_CREDIT_BONUS_PERCENT,
+  defaultMethod: "store_credit" as RefundMethod,
+};
 
-export function defaultRefund(paid: number, method: RefundMethod) {
-  const fee = Math.round(paid * REFUND_POLICY.feePct) / 100;
-  return { gross: paid, fee, amount: Math.round((paid - fee) * 100) / 100, method };
+/** What the rule gives back on `paid`: card minus the fee (in full for an EU delivery), store credit plus the bonus. */
+export function defaultRefund(paid: number, method: RefundMethod, countryCode?: string | null) {
+  const fee = method === "original" && !isEuCountry(countryCode) ? Math.round(paid * REFUND_POLICY.feePct) / 100 : 0;
+  const bonus = method === "store_credit" ? Math.round(paid * REFUND_POLICY.storeCreditBonusPct) / 100 : 0;
+  return { gross: paid, fee, bonus, amount: Math.round((paid - fee + bonus) * 100) / 100, method };
 }
 
 export const ROLE: Record<Role, { label: string; description: string }> = {

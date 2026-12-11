@@ -1,15 +1,18 @@
 import { prisma } from "@/app/lib/prisma";
+import { describeLostParcelWatch, lastLostParcelRun, type LostParcelRun, type WatchWord } from "@/lib/lostParcel/runs";
+import { lostParcelThreshold } from "@/lib/lostParcel/stuck";
 import { bookTablesExist, type BookUnit } from "@/lib/orderbook/book";
 import { CHANNEL_LABEL, OPEN_STATES, STATE_LABEL, type Channel, type UnitState } from "@/lib/orderbook/types";
-import { gorgiasConfig, listOpenTickets, type GorgiasTicket } from "./gorgias";
+import { gorgiasEnvStatus, gorgiasReadCache, listOpenTickets, type GorgiasEnvStatus, type GorgiasTicket } from "./gorgias";
 import { gorgiasLinksForTasks } from "./gorgiasLinks";
 import { listSavRequests, type SavRequestRow } from "./requests";
 import { listSavTasks, savOrderName, type SavTaskRow } from "./tasks";
 
 /**
- * The customer-service day in one answer: the returns to decide, the questions waiting for Théo, the pairs the
- * customer is waiting for, the returns open, and the Gorgias mailbox when it is connected. Every part is read on
- * its own: one table missing or one service down names itself in `warnings` and the rest still shows.
+ * The customer-service day in one answer: the returns to decide, the parcels stuck at the carrier, the questions
+ * waiting for Théo, the pairs the customer is waiting for, the returns open, and the Gorgias mailbox when it is
+ * connected. Every part is read on its own: one table missing or one service down names itself in `warnings` and
+ * the rest still shows.
  */
 
 /** A bought pair not here after this many days (from the purchase, else the order) is late. */
@@ -62,14 +65,20 @@ export type ReturnRow = {
 
 export type SavToday = {
   at: string;
+  /** Open tasks other than stuck parcels (the returns to decide). */
   tasks: SavTaskRow[];
-  /** Gorgias ticket of the order's customer, by task id, when known. */
+  /** Open "Colis bloqué" tasks: a parcel with no new carrier scan for 3 business days (lib/lostParcel). */
+  lostParcels: SavTaskRow[];
+  /** When the parcels were last checked at the carrier, in one sentence. */
+  lostParcelWatch: WatchWord;
+  /** Gorgias ticket of the order's customer, by task id, when known: its page in the app (/sav/gorgias?ticket=…). */
   gorgiasLinks: Record<string, string>;
   requests: SavRequestRow[];
   late: LateUnit[];
   returns: ReturnRow[];
-  gorgias: { configured: boolean; domain: string | null; tickets: GorgiasTicket[]; error: string | null };
-  counts: { tasks: number; requests: number; late: number; returns: number; gorgias: number };
+  /** `missing` / `invalid`: the variables to set when it is not wired (names only, never a value). */
+  gorgias: { configured: boolean; domain: string | null; missing: GorgiasEnvStatus["missing"]; invalid: GorgiasEnvStatus["invalid"]; tickets: GorgiasTicket[]; error: string | null };
+  counts: { tasks: number; lostParcels: number; requests: number; late: number; returns: number; gorgias: number };
   warnings: string[];
 };
 
@@ -213,31 +222,36 @@ export async function buildSavToday(now: Date = new Date()): Promise<SavToday> {
     }
   };
 
-  const tasks = await part("Tâches SAV", [] as SavTaskRow[], () => listSavTasks({ status: "OPEN", limit: 200 }));
+  // Read apart: a burst of stuck parcels must never push the returns to decide out of the list.
+  const tasks = await part("Tâches SAV", [] as SavTaskRow[], () => listSavTasks({ status: "OPEN", notKind: "LOST_PARCEL", limit: 200 }));
+  const lostParcels = await part("Colis bloqués", [] as SavTaskRow[], () => listSavTasks({ status: "OPEN", kind: "LOST_PARCEL", limit: 200 }));
+  const lostParcelWatch = describeLostParcelWatch(await part<LostParcelRun | null>("Contrôle des colis", null, () => lastLostParcelRun(prisma)), now, lostParcelThreshold(process.env));
   const requests = await part("Demandes à Théo", [] as SavRequestRow[], () => listSavRequests({ status: "OPEN", limit: 200 }));
   const hasBook = await bookTablesExist(prisma).catch(() => false);
   if (!hasBook) warnings.push("Carnet de commandes non installé sur cette base : retards et retours du carnet non lus.");
   const late = hasBook ? await part("Livraisons en retard", [] as LateUnit[], () => lateUnits(now)) : [];
   const returns = hasBook ? await part("Retours ouverts", [] as ReturnRow[], () => openReturns(tasks, now)) : await openReturnsWithoutBook(tasks);
 
-  const cfg = gorgiasConfig();
-  let gorgias: SavToday["gorgias"] = { configured: cfg !== null, domain: cfg?.domain ?? null, tickets: [], error: null };
+  const setup = gorgiasEnvStatus(process.env);
+  let gorgias: SavToday["gorgias"] = { configured: setup.configured, domain: setup.domain, missing: setup.missing, invalid: setup.invalid, tickets: [], error: null };
   let gorgiasLinks: Record<string, string> = {};
-  if (cfg) {
-    const res = await listOpenTickets({ limit: 20 });
+  if (setup.configured) {
+    const res = await listOpenTickets({ limit: 20 }, { cache: gorgiasReadCache });
     gorgias = res.ok ? { ...gorgias, tickets: res.data } : { ...gorgias, error: res.error };
-    gorgiasLinks = await part("Liens Gorgias", {}, () => gorgiasLinksForTasks(tasks, { max: 10 }));
+    gorgiasLinks = await part("Liens Gorgias", {}, () => gorgiasLinksForTasks([...tasks, ...lostParcels], { max: 10 }));
   }
 
   return {
     at: now.toISOString(),
     tasks,
+    lostParcels,
+    lostParcelWatch,
     gorgiasLinks,
     requests,
     late,
     returns,
     gorgias,
-    counts: { tasks: tasks.length, requests: requests.length, late: late.length, returns: returns.length, gorgias: gorgias.tickets.length },
+    counts: { tasks: tasks.length, lostParcels: lostParcels.length, requests: requests.length, late: late.length, returns: returns.length, gorgias: gorgias.tickets.length },
     warnings,
   };
 }

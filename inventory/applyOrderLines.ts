@@ -7,6 +7,7 @@ import {
 import { routeMarketplacePhysicalSale } from "@/shopify/inventory/marketplacePhysicalSale";
 import { refreshAfterShopifySale } from "@/shopify/orders/postSaleRefresh";
 import { resolveSupplierVariantForInventoryLine } from "./resolveSupplierVariant";
+import { applyExpressShelfLockQtyDelta } from "@/galaxus/stx/expressShelfLockDb";
 import { scheduleMarketplaceStockPush } from "./marketplaceStockSync";
 import { schedulePostSaleMarketplacePricePush } from "./postSaleMarketplacePricePush";
 import type {
@@ -171,6 +172,15 @@ export async function applyInventoryOrderLine(
           quantityDelta,
           `${channel}:${externalLineId}`
         );
+      }
+
+      if (channel === "GALAXUS") {
+        await applyExpressShelfLockQtyDelta(txAny, {
+          supplierVariantId: resolvedVariant.supplierVariantId,
+          gtin: resolvedVariant.gtin ?? input.gtin,
+          providerKey,
+          quantityDelta,
+        });
       }
 
       return {

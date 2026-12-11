@@ -38,7 +38,7 @@ export default function SavTasksPage() {
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Tâches SAV</h1>
-          <p className="text-sm text-slate-600 dark:text-slate-300">Ce que l&apos;entrepôt a vu revenir : à vous de décider ce que le client reçoit. Rien n&apos;est remboursé d&apos;ici, la décision est écrite puis faite là où elle se fait.</p>
+          <p className="text-sm text-slate-600 dark:text-slate-300">Ce que l&apos;entrepôt a vu revenir (décider ce que le client reçoit) et les colis bloqués chez La Poste (les chercher). Rien n&apos;est remboursé ni envoyé au client d&apos;ici : la décision est écrite puis faite là où elle se fait.</p>
         </div>
         <div className="flex gap-2">
           <Link href="/sav" className={btnCls()}>
@@ -55,7 +55,7 @@ export default function SavTasksPage() {
       {data ? (
         <section className={`${cardCls} space-y-3`}>
           <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">À décider ({open.length})</h2>
-          {open.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucun retour en attente de décision.</p> : null}
+          {open.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucune tâche en attente de décision.</p> : null}
           <ul className="space-y-3">
             {open.map((i) => (
               <TaskItem key={i.id} item={i} gorgiasUrl={gorgias[i.id]} onChanged={replace} onError={setError} />

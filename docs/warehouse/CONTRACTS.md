@@ -88,7 +88,7 @@ Colonnes : **A** = réservé à l'administration ; **O** = geste physique (opér
 | GET | `shipping/board?fresh=1` | | | tout ce qui reste à expédier sur les trois canaux, une ligne par paire avec son prochain geste et, le cas échéant, pourquoi elle est bloquée (source : le carnet de commandes, `lib/warehouseShipping/source.ts` ; `fresh=1` relit les canaux ; voir `docs/logistique/CARNET.md`) |
 | GET | `shipping/scan?code=` | | | étiquette de paire, numéro de colis, code-barres, numéro de commande ou référence d'achat → les lignes concernées ; un code qui ne nomme que des paires parties ou annulées le dit (registre du carnet) |
 | GET | `shipping/search?q=` | | | recherche libre (deux caractères ou plus) : numéro de commande, numéro propre au canal, client, début du nom du modèle, taille, SKU, fin d'un code-barres, référence d'achat, numéro de colis ; chaque mot doit correspondre ; au plus 30 lignes, les ouvertes d'abord, avec l'état de chaque paire (`SearchHit`) |
-| POST | `shipping/reserve` | O | `opKey`, `unitId`, `channel`, `lineRef` | réserve la paire pour la ligne (même modèle et taille ; jamais la paire d'un déposant en « stockage seul ») ; annulée par `sales/allocations/:id/release` ; demande `WAREHOUSE_SALES_LINK_ENABLED` |
+| POST | `shipping/reserve` | O | `opKey`, `unitId`, `channel`, `lineRef` | réserve la paire pour la ligne (même modèle et taille ; exactement la paire que le choix désigne, la moins chère vendable, jamais une autre même au même prix ; une paire de déposant sans prix, sans accord actif ou de partenaire désactivé est refusée) ; annulée par `sales/allocations/:id/release` ; demande `WAREHOUSE_SALES_LINK_ENABLED` |
 | GET | `shop-stock/gaps?scope=ALL\|OWN\|AUTHORIZED&location=` | | | lecture seule : paires sur place comparées au stock physique affiché par la boutique (source fournie par l'application, `lib/warehouseShopStockSource.ts`) |
 | GET | `scan?code=` | | | `ScanResolution` (`UNIT.via` : `LABEL` · `ALIAS` · `EXTERNAL_REF` · `PREFIX`, W-50 : 8 premiers caractères, code court `800F-1A00`, code retapé avec des espaces ; plusieurs paires = `EXTERNAL_REF_AMBIGUOUS`, jamais un choix au hasard) : `UNIT` · `LOCATION` · `GTIN` · `UNIT_CODE_UNKNOWN` · `LOCATION_UNKNOWN` · `EXTERNAL_REF_AMBIGUOUS` · `MANGLED_NUMBER` · `UNKNOWN` · `EMPTY` |
 | GET | `operations/:opKey` | | | résultat enregistré d'une clé d'action (reprise après coupure) |
@@ -189,8 +189,10 @@ Lecture des codes : un tiret remplacé partout par le même caractère (douchett
 
 Champs jamais exposés au partenaire : code d'emplacement, opérateurs, postes, lots internes, marge,
 autres partenaires, propriété d'autres paires. Statuts partenaire : `IN_TRANSIT` (En route),
-`IN_CONTROL` (En contrôle), `STORED` (Stocké), `SALE_AUTHORIZED` (Vente autorisée), `BLOCKED` (Bloqué),
-`CHECKING` (Vérification en cours), `OUT` (Sorti).
+`STORED` (Prix à saisir : déposant accepté, contrôle validé, pas de prix), `SALE_AUTHORIZED` (En vente :
+déposant accepté, contrôle validé, prix saisi), `BLOCKED` (Retenue : contrôle en cours ou refusé, vente bloquée,
+accord de dépôt non actif), `CHECKING` (Vérification en cours), `OUT` (Sorti). « En contrôle » (`IN_CONTROL`) et
+« Stockage seul » n'existent plus côté déposant.
 
 ## 8. Impression
 

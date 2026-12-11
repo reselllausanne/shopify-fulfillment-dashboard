@@ -19,6 +19,7 @@ import { Pool } from "pg";
 import { GALAXUS_DELIVERY_ROUTE_48H, bussignyWarehouseLocationId } from "@/galaxus/warehouse/delivery48h";
 import { isLocalDatabaseUrl, readOnlyQuery, transactionPoolerReason } from "@/lib/localChannelMirror";
 import { mirror48hEnabled, mirrorCombineMode, mirrorSellablePolicy } from "@/lib/warehouseChannelStock/config";
+import { loadCatalogPrices } from "@/lib/warehouseChannelStock/catalogPrice";
 import { gtinForms, loadOpenDemand, loadWarehouseUnits, type Query } from "@/lib/warehouseChannelStock/load";
 import { SKIP_REASONS, gtinKey, planWarehouseChannelStock, type MirrorRow, type SkipReason } from "@/lib/warehouseChannelStock/plan";
 
@@ -172,7 +173,10 @@ async function main() {
   const gtins = units.flatMap((u) => [u.gtin, ...u.aliasGtins]).filter((g): g is string => Boolean(g));
   const { known: bookKnown, demand } = await loadOpenDemand(wq, gtins);
   const catalog = mq ? await loadCatalog(mq, gtins) : null;
-  const plan = planWarehouseChannelStock({ units, policy, demand, catalogKeys: catalog ? new Set(catalog.offers.keys()) : null });
+  // The catalogue price of our own pairs without a validated price, as the worker reads it (main database only).
+  const unpriced = units.filter((u) => u.ownerKind === "OWN" && u.presence === "PRESENT" && !u.reserved && !(u.validatedPrice != null && u.validatedPrice > 0));
+  const catalogPrices = mq && unpriced.length ? await loadCatalogPrices(mq, unpriced.flatMap((u) => [u.gtin, ...u.aliasGtins])).catch(() => null) : null;
+  const plan = planWarehouseChannelStock({ units, policy, demand, catalogKeys: catalog ? new Set(catalog.offers.keys()) : null, catalogPrices });
 
   const lines = plan.rows.map((row) => {
     const offers = catalog?.offers.get(row.gtinKey);

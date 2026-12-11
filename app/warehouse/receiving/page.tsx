@@ -5,14 +5,18 @@ import { useEffect, useState } from "react";
 import type { BatchRow } from "@/lib/warehouse/batches";
 import type { InboundShipmentView } from "@/lib/warehouse/inbound";
 import type { BatchFlow, BatchKind, LocationSummary, OwnerKind } from "@/lib/warehouse/types";
+import { namesSupplier, sameSupplier } from "@/lib/supplierOrders/supplierName";
 import { errorMessage, whGet, whPost } from "../_lib/api";
 import { useWarehouse } from "../_lib/context";
 import { LOCATION_KIND_LABELS } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
 import { BatchTable } from "../_components/BatchTable";
 import { Btn, Card, Chip, ErrorNote, Field, Loading, Modal, Notice, PageHeader, Segmented, inputCls } from "../_components/ui";
+import { soFetch } from "../fournisseurs/client";
 
 type PartnerOption = { id: string; key: string; name: string; active: boolean };
+/** A supplier of « Commandes fournisseur »: its pairs scanned in a « Fournisseur » batch close its orders' lines. */
+type SupplierOption = { id: string; name: string; active: boolean };
 
 function NewBatchModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const router = useRouter();
@@ -27,6 +31,10 @@ function NewBatchModal({ open, onClose }: { open: boolean; onClose: () => void }
   const [error, setError] = useState<string | null>(null);
 
   const partners = useLoad<PartnerOption[]>(() => whGet<PartnerOption[]>("partners"), [], { enabled: open });
+  // Offered in the « Fournisseur » field. Optional: unreachable (module not installed), the field stays free text.
+  const suppliers = useLoad<{ suppliers: SupplierOption[] }>(() => soFetch<{ suppliers: SupplierOption[] }>("/suppliers?all=1"), [], {
+    enabled: open && flow === "SUPPLIER",
+  });
   const zones = useLoad<{ items: LocationSummary[] }>(() => whGet("locations", { siteId, kinds: "RECEIVING,CART", status: "ACTIVE", limit: 200 }), [siteId], {
     enabled: open && Boolean(siteId),
   });
@@ -36,6 +44,9 @@ function NewBatchModal({ open, onClose }: { open: boolean; onClose: () => void }
   }, [open]);
 
   const ownerKind: OwnerKind = flow === "CONSIGNMENT" ? "PARTNER" : flow === "OWN_STOCK" ? "OWN" : supplierOwner;
+  const knownSuppliers = suppliers.data?.suppliers ?? [];
+  // Same loose comparison as the reception itself (lib/supplierOrders/supplierName.ts).
+  const unknownSupplier = knownSuppliers.length > 0 && namesSupplier(form.supplierName) && !knownSuppliers.some((s) => sameSupplier(form.supplierName, s.name));
   const needsPartner = ownerKind === "PARTNER";
   const valid = Boolean(siteId) && (!needsPartner || ownerPartnerId) && (kind !== "RECEIVING" || receivingLocationId);
 
@@ -140,8 +151,29 @@ function NewBatchModal({ open, onClose }: { open: boolean; onClose: () => void }
             </Field>
           ) : null}
           {flow === "SUPPLIER" ? (
-            <Field label="Fournisseur">
-              <input value={form.supplierName} onChange={(e) => setForm({ ...form, supplierName: e.target.value })} className={inputCls} />
+            <Field
+              label="Fournisseur"
+              hint={
+                unknownSupplier && ownerKind === "OWN"
+                  ? "Ce nom ne correspond à aucun fournisseur des commandes fournisseur : les paires de ce lot ne fermeront aucune de leurs lignes. Le choisir dans la liste si elles en viennent."
+                  : undefined
+              }
+            >
+              <input
+                list="wh-batch-suppliers"
+                autoComplete="off"
+                value={form.supplierName}
+                onChange={(e) => setForm({ ...form, supplierName: e.target.value })}
+                className={inputCls}
+                placeholder={knownSuppliers.length ? "Choisir dans la liste ou saisir" : undefined}
+              />
+              <datalist id="wh-batch-suppliers">
+                {knownSuppliers
+                  .filter((s) => s.active)
+                  .map((s) => (
+                    <option key={s.id} value={s.name} />
+                  ))}
+              </datalist>
             </Field>
           ) : null}
           {kind === "RECEIVING" ? (
@@ -166,7 +198,18 @@ function NewBatchModal({ open, onClose }: { open: boolean; onClose: () => void }
           <Field label="Type de document (facultatif)">
             <input value={form.sourceDocType} onChange={(e) => setForm({ ...form, sourceDocType: e.target.value })} className={inputCls} placeholder="Bordereau, facture, liste…" />
           </Field>
-          <Field label="Référence du document (facultatif)">
+          <Field
+            label="Référence du document (facultatif)"
+            hint={
+              ownerKind !== "OWN"
+                ? undefined
+                : flow === "SUPPLIER"
+                  ? "Une commande fournisseur citée ici (CF-…) reçoit les paires en premier."
+                  : flow === "OWN_STOCK"
+                    ? "Une commande fournisseur citée ici (CF-…) : les paires ne ferment que ses lignes."
+                    : undefined
+            }
+          >
             <input value={form.sourceDocRef} onChange={(e) => setForm({ ...form, sourceDocRef: e.target.value })} className={inputCls} />
           </Field>
           <Field label="Notes (facultatif)" className="sm:col-span-2">

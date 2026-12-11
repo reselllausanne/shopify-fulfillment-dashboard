@@ -1,3 +1,4 @@
+import { isEuCountry } from "./returnFees";
 import { DEFAULT_SAV_POLICY, type Decision, type LineStage, type SavLine, type SavOrder, type SavPolicy } from "./rules";
 
 /**
@@ -14,6 +15,8 @@ export type ReplyKind =
   | "CANCEL_CONFIRMED"
   | "REFUND_DONE"
   | "RETURN_HOW"
+  | "RETURN_REFUNDED"
+  | "RETURN_STORE_CREDIT"
   | "RETURN_TOO_LATE"
   | "SUPPLY_PROBLEM"
   | "ADDRESS_CHANGED"
@@ -26,6 +29,8 @@ export const REPLY_LABELS: Record<ReplyKind, string> = {
   CANCEL_CONFIRMED: "Annulation confirmée",
   REFUND_DONE: "Remboursement fait",
   RETURN_HOW: "Comment faire un retour",
+  RETURN_REFUNDED: "Retour remboursé sur la carte",
+  RETURN_STORE_CREDIT: "Retour remboursé en avoir",
   RETURN_TOO_LATE: "Délai de retour dépassé",
   SUPPLY_PROBLEM: "Problème d'approvisionnement",
   ADDRESS_CHANGED: "Adresse modifiée",
@@ -126,6 +131,7 @@ export function draftReply(input: ReplyInput): string {
   const sum = money(amount, order.currency);
   const date = fmtDate(input.refundDate ?? new Date().toISOString(), lang);
   const ref = order.name;
+  const eu = isEuCountry(order.shippingCountry);
   const body: Record<ReplyKind, Record<Lang, string>> = {
     STATUS: {
       fr: `Voici où en est votre commande ${ref} :\n${lines.map((l) => `- ${statusLine(l, "fr")}`).join("\n")}`,
@@ -148,9 +154,19 @@ export function draftReply(input: ReplyInput): string {
       en: `The refund of ${sum} for your order ${ref} was issued on ${date}. It appears on your payment method within ${BANK_DELAY.en}. If it does not, write to us and we will send you the proof of refund.`,
     },
     RETURN_HOW: {
-      fr: `Vous pouvez retourner votre article dans les ${policy.returnWindowDays} jours suivant la livraison, dans son état d'origine et dans sa boîte. Nous vous envoyons l'étiquette de retour par e-mail. Des frais de retour de ${policy.restockingFeePercent} % sont retenus ; le remboursement est lancé après réception et contrôle de l'article.`,
-      de: `Sie können Ihren Artikel innert ${policy.returnWindowDays} Tagen nach Lieferung im Originalzustand und in der Originalschachtel zurücksenden. Wir senden Ihnen das Rücksendeetikett per E-Mail. Es wird eine Rücksendegebühr von ${policy.restockingFeePercent} % einbehalten; die Rückerstattung erfolgt nach Eingang und Kontrolle des Artikels.`,
-      en: `You can return your item within ${policy.returnWindowDays} days of delivery, in its original condition and box. We will email you the return label. A return fee of ${policy.restockingFeePercent} % is withheld; the refund is issued once the item is received and checked.`,
+      fr: `Vous pouvez retourner votre article dans les ${policy.returnWindowDays} jours suivant la livraison, dans son état d'origine et dans sa boîte. Nous vous envoyons l'étiquette de retour par e-mail. Après réception et contrôle de l'article, vous choisissez : ${eu ? "le remboursement intégral sur votre moyen de paiement" : `le remboursement sur votre moyen de paiement, avec ${policy.returnCardFeePercent} % de frais de retour déduits`}, ou un avoir sur votre compte client avec ${policy.returnStoreCreditBonusPercent} % de bonus en plus.`,
+      de: `Sie können Ihren Artikel innert ${policy.returnWindowDays} Tagen nach Lieferung im Originalzustand und in der Originalschachtel zurücksenden. Wir senden Ihnen das Rücksendeetikett per E-Mail. Nach Eingang und Kontrolle des Artikels wählen Sie: ${eu ? "die volle Rückerstattung auf Ihr Zahlungsmittel" : `die Rückerstattung auf Ihr Zahlungsmittel, abzüglich ${policy.returnCardFeePercent} % Rücksendegebühr`}, oder ein Guthaben in Ihrem Kundenkonto mit ${policy.returnStoreCreditBonusPercent} % Bonus.`,
+      en: `You can return your item within ${policy.returnWindowDays} days of delivery, in its original condition and box. We will email you the return label. Once the item is received and checked, you choose: ${eu ? "a full refund to your payment method" : `a refund to your payment method, less a ${policy.returnCardFeePercent} % return fee`}, or store credit on your customer account with a ${policy.returnStoreCreditBonusPercent} % bonus.`,
+    },
+    RETURN_REFUNDED: {
+      fr: `Nous avons bien reçu votre retour pour la commande ${ref}. Le remboursement de ${sum} a été lancé le ${date} sur votre moyen de paiement${eu ? "" : ` (frais de retour de ${policy.returnCardFeePercent} % déduits)`} ; il apparaît sous ${BANK_DELAY.fr}.`,
+      de: `Wir haben Ihre Rücksendung zur Bestellung ${ref} erhalten. Die Rückerstattung von ${sum} wurde am ${date} auf Ihr Zahlungsmittel veranlasst${eu ? "" : ` (abzüglich ${policy.returnCardFeePercent} % Rücksendegebühr)`} und erscheint innert ${BANK_DELAY.de}.`,
+      en: `We have received your return for order ${ref}. The refund of ${sum} was issued on ${date} to your payment method${eu ? "" : ` (less the ${policy.returnCardFeePercent} % return fee)`} and appears within ${BANK_DELAY.en}.`,
+    },
+    RETURN_STORE_CREDIT: {
+      fr: `Nous avons bien reçu votre retour pour la commande ${ref}. Un avoir de ${sum}, bonus de ${policy.returnStoreCreditBonusPercent} % compris, a été crédité le ${date} sur votre compte client : il est utilisable tout de suite sur notre boutique, en vous connectant avec l'adresse e-mail de votre commande.`,
+      de: `Wir haben Ihre Rücksendung zur Bestellung ${ref} erhalten. Ein Guthaben von ${sum}, inklusive ${policy.returnStoreCreditBonusPercent} % Bonus, wurde am ${date} Ihrem Kundenkonto gutgeschrieben: Sie können es sofort in unserem Shop einlösen, wenn Sie sich mit der E-Mail-Adresse Ihrer Bestellung anmelden.`,
+      en: `We have received your return for order ${ref}. Store credit of ${sum}, including a ${policy.returnStoreCreditBonusPercent} % bonus, was added to your customer account on ${date}: you can use it right away in our shop by logging in with the email address of your order.`,
     },
     RETURN_TOO_LATE: {
       fr: `Nous sommes désolés : le délai de retour de ${policy.returnWindowDays} jours après la livraison est dépassé pour votre commande ${ref}, nous ne pouvons donc plus accepter ce retour.`,
@@ -182,7 +198,7 @@ export function draftReply(input: ReplyInput): string {
 }
 
 /** Replies whose text carries an amount the person may have to adjust. */
-export const REPLY_USES_AMOUNT: ReadonlySet<ReplyKind> = new Set<ReplyKind>(["CANCEL_CONFIRMED", "REFUND_DONE"]);
+export const REPLY_USES_AMOUNT: ReadonlySet<ReplyKind> = new Set<ReplyKind>(["CANCEL_CONFIRMED", "REFUND_DONE", "RETURN_REFUNDED", "RETURN_STORE_CREDIT"]);
 
 /** The reply that goes with a decision: a starting point, the person may pick another. */
 export function suggestedReply(decision: Pick<Decision, "action" | "verdict">, stage: LineStage | null = null): ReplyKind {

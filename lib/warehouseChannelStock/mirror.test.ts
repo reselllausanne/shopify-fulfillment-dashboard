@@ -9,15 +9,24 @@ function world(init: {
   mappings?: { gtin: string; providerKey: string }[];
   demand?: { gtin: string; units: number; reservedUnits: number }[];
   tables?: string[];
+  /** Rows of the catalogue read (VariantMapping ⨝ SupplierVariant), by barcode spelling; `catalogFails`: the read throws. */
+  catalog?: Record<string, unknown>[];
+  catalogFails?: boolean;
 }) {
   const tables = new Set(init.tables ?? ["WarehouseUnit", "WarehouseChannelStock", "OrderBookUnit"]);
   const stored = new Map<string, any>((init.stored ?? []).map((r) => [r.gtinKey, r]));
   const heartbeats: { error: string | null; report: any }[] = [];
+  const catalogReads: unknown[][] = [];
   const q = vi.fn(async (sql: string, params: unknown[] = []) => {
     if (sql.includes("to_regclass")) return [{ ok: [...tables].some((t) => String(params[0]).includes(`"${t}"`)) ? "yes" : null }];
     if (sql.includes('FROM "WarehouseUnit" u')) return init.units ?? [];
     if (sql.includes('"pendingPush" IS NOT NULL')) return [...stored.values()].filter((r) => r.pendingPush).map((r) => ({ ...r, changedAt: String(r.changedAt) }));
     if (sql.includes('FROM "WarehouseChannelStock"')) return [...stored.values()];
+    if (sql.includes('JOIN "SupplierVariant"')) {
+      catalogReads.push(params);
+      if (init.catalogFails) throw new Error("catalogue unreachable");
+      return (init.catalog ?? []).filter((r) => (params[0] as string[]).includes(String(r.gtin)));
+    }
     if (sql.includes('FROM "VariantMapping"')) return (init.mappings ?? []).filter((m) => (params[0] as string[]).includes(m.gtin));
     if (sql.includes('FROM "OrderBookUnit"')) return (init.demand ?? []).filter((d) => (params[1] as string[]).includes(d.gtin));
     throw new Error(`unexpected read: ${sql.slice(0, 60)}`);
@@ -39,14 +48,14 @@ function world(init: {
     else throw new Error(`unexpected write: ${sql.slice(0, 60)}`);
     return 1;
   });
-  return { q, exec, stored, heartbeats };
+  return { q, exec, stored, heartbeats, catalogReads };
 }
 
 let n = 0;
 const unit = (over: Record<string, unknown> = {}) => ({
   unitId: `u${(n += 1)}`, itemId: "item-a", itemStatus: "ACTIVE", gtin: "196149312345", aliasGtins: [], name: "Nike Dunk Low Panda", brand: "Nike",
   sizeLabel: "EU 42", ownerKind: "OWN", partnerKey: null, presence: "PRESENT", qcState: "PASSED", saleState: "STORAGE_ONLY", condition: "NEW",
-  boxCondition: "GOOD", siteCode: "CH01", reserved: false, validatedPrice: null, agreementSaleAllowed: null, agreementChannels: null, ...over,
+  boxCondition: "GOOD", siteCode: "CH01", reserved: false, validatedPrice: null, partnerActive: null, agreementActive: false, receivedAt: "2026-12-01 10:00:00", ...over,
 });
 const row = (over: Record<string, unknown> = {}) => ({
   gtinKey: "196149312345", gtin: "196149312345", name: "Nike Dunk Low Panda", sizeLabel: "EU 42", onHand: 2, held: 0, qty: 2, ownQty: 2, partnerQty: 0,
@@ -176,6 +185,56 @@ describe("one pass of the warehouse → channel mirror", () => {
     expect(push).not.toHaveBeenCalled();
     expect(r).toMatchObject({ rowsNotInCatalog: 1, pendingPush: 1, pushedProviderKeys: [] });
     expect(w.stored.get("196149312345").pendingPush).toBeNull();
+  });
+
+  describe("catalogue price of our own pairs without a validated price", () => {
+    const BC = "4067892061461";
+    /** One offer of the catalogue for the barcode: a locked row publishes its manual price as it is. */
+    const offer = (price: string) => ({
+      id: "00000000-0000-4000-8000-000000000001", gtin: BC, supplierKey: "ner", supplierVariantId: `ner_${BC}`, updatedAt: "2026-12-01T10:00:00.000Z", price: "100.00",
+      stock: 3, manualPrice: price, manualStock: 2, manualLock: true, manualNote: null, deliveryType: null, supplierProductName: "adidas Samba OG", supplierBrand: "adidas",
+      supplierSku: "S", supplierProductType: null, sizeRaw: "42", hostedImageUrl: "https://img.example/x.jpg", sourceImageUrl: "https://img.example/x.jpg",
+      imageSyncStatus: null, images: null, sizeEu: "42", sizeUs: "8.5", productUrlKey: null, productName: "adidas Samba OG", productBrand: "adidas", productRetailPrice: null, partnerKeys: ["ner"],
+    });
+    const mine = () => unit({ gtin: BC });
+    const theirs = (price: number) => unit({ gtin: BC, ownerKind: "PARTNER", partnerKey: "TONY", validatedPrice: price, partnerActive: true, agreementActive: true });
+
+    it("reads it ONCE for all of them (no read per pair), and ranks on it: ours when cheaper, the depositor's when not", async () => {
+      const cheaper = world({ units: [mine(), mine(), theirs(180)], catalog: [offer("149.00")] });
+      await runWarehouseChannelMirror({ q: cheaper.q, exec: cheaper.exec, env: LIVE });
+      expect(cheaper.catalogReads).toHaveLength(1);
+      // Ours is the next pair to sell: its price is the catalogue's own (nothing validated to publish).
+      expect(cheaper.stored.get(BC)).toMatchObject({ onHand: 3, priceChf: null, priceSource: "CATALOG" });
+
+      const dearer = world({ units: [mine(), mine(), theirs(180)], catalog: [offer("220.00")] });
+      await runWarehouseChannelMirror({ q: dearer.q, exec: dearer.exec, env: LIVE });
+      expect(dearer.catalogReads).toHaveLength(1);
+      expect(dearer.stored.get(BC)).toMatchObject({ onHand: 3, priceChf: 180, priceSource: "WAREHOUSE_PRICE" });
+    });
+
+    it("an own pair with no known price sells after the depositor's priced pair", async () => {
+      const w = world({ units: [mine(), theirs(180)], catalog: [] });
+      await runWarehouseChannelMirror({ q: w.q, exec: w.exec, env: LIVE });
+      expect(w.stored.get(BC)).toMatchObject({ priceChf: 180, priceSource: "WAREHOUSE_PRICE" });
+    });
+
+    it("asks for nothing when no own pair lacks a validated price", async () => {
+      const w = world({ units: [theirs(180), unit({ gtin: BC, validatedPrice: 200 }), unit({ gtin: BC, reserved: true })], catalog: [offer("149.00")] });
+      await runWarehouseChannelMirror({ q: w.q, exec: w.exec, env: LIVE });
+      expect(w.catalogReads).toHaveLength(0);
+      expect(w.stored.get(BC)).toMatchObject({ priceChf: 180 });
+    });
+
+    it("cannot read the catalogue: nothing is written and nothing is pushed, the heartbeat says why", async () => {
+      const w = world({ units: [mine(), theirs(180)], stored: [row({ gtinKey: BC, gtin: BC, onHand: 1, qty: 1, ownQty: 1 })], catalogFails: true });
+      const push = vi.fn(async () => undefined);
+      const r = await runWarehouseChannelMirror({ q: w.q, exec: w.exec, push, env: LIVE });
+      expect(r.refused).toMatch(/catalogue prices unreadable.*catalogue unreachable/);
+      expect(r.written).toBe(0);
+      expect(w.stored.get(BC)).toMatchObject({ onHand: 1, qty: 1 });
+      expect(w.heartbeats).toEqual([expect.objectContaining({ error: expect.stringContaining("catalogue prices unreadable") })]);
+      expect(push).not.toHaveBeenCalled();
+    });
   });
 
   it("a server without the warehouse tables only publishes what a warehouse machine wrote", async () => {

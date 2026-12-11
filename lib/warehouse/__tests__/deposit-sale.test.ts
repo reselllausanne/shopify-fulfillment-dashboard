@@ -42,7 +42,8 @@ describe("depositSaleBlockers: a depositor pair needs an active agreement and a 
   });
 });
 
-const pair = (over: Partial<SaleCandidate & { depositSale: DepositSaleFacts | null }> = {}) =>
+/** A depositor pair as the sale side hands it over: the facts (partner active, agreement ACTIVE, validated price) come with it. */
+const pair = (over: Partial<SaleCandidate> = {}) =>
   ({
     unitId: "P1",
     shortRef: "P1",
@@ -50,41 +51,55 @@ const pair = (over: Partial<SaleCandidate & { depositSale: DepositSaleFacts | nu
     gtin: "195866123456",
     ownerKind: "PARTNER",
     ownerName: "Dépôt",
+    presence: "PRESENT",
+    qcState: "PASSED",
     saleState: "SALE_AUTHORIZED",
+    partnerActive: true,
+    agreementActive: true,
+    validatedPrice: 180,
+    catalogPriceChf: null,
+    priceChf: 180,
+    priceSource: "VALIDATED",
+    sellable: true,
+    receivedAt: "2026-12-01T10:00:00.000Z",
     locationCode: "CH01-A",
     locationShortCode: "A",
     blockers: [],
     warnings: [],
-    depositSale: OK,
     ...over,
-  }) as SaleCandidate & { depositSale?: DepositSaleFacts | null };
+  }) as SaleCandidate;
 
-describe("shipping: a depositor pair is free to sell only with an active agreement and a price", () => {
-  it("accepts a sale-authorized depositor pair with an active agreement and a price", () => {
-    expect(isFreeToSell(pair())).toBe(true);
-    expect(notFreeToSellReason(pair())).toBeNull();
+/** What listSaleCandidates computes for a depositor pair: sellable only with an active partner, an agreement and a price. */
+const withFacts = (facts: { partnerActive?: boolean; agreementActive?: boolean; validatedPrice?: number | null }) => {
+  const f = { partnerActive: true, agreementActive: true, validatedPrice: 180, ...facts };
+  return pair({ ...f, priceChf: f.validatedPrice, sellable: f.partnerActive && f.agreementActive && (f.validatedPrice ?? 0) > 0 });
+};
+
+describe("shipping: a depositor pair is free to sell only with an active partner, an active agreement and a price", () => {
+  it("accepts the pair of an accepted depositor with a price, « stockage seul » or not (no per-pair authorisation: owner rule 2026-12-10)", () => {
+    for (const saleState of ["STORAGE_ONLY", "SALE_AUTHORIZED"]) {
+      expect(isFreeToSell(pair({ saleState }))).toBe(true);
+      expect(notFreeToSellReason(pair({ saleState }))).toBeNull();
+    }
   });
 
   it.each([
-    ["no active agreement", { ...OK, agreementActive: false }, "pas d'accord de dépôt actif"],
-    ["no price entered", { ...OK, hasPrice: false }, "pas de prix saisi"],
-  ])("refuses a depositor pair with %s", (_label, depositSale, expected) => {
-    expect(isFreeToSell(pair({ depositSale }))).toBe(false);
-    expect(notFreeToSellReason(pair({ depositSale }))).toContain(expected);
+    ["no active agreement", { agreementActive: false }, "pas d'accord de dépôt actif"],
+    ["no price entered", { validatedPrice: null }, "pas de prix saisi"],
+    ["a zero price", { validatedPrice: 0 }, "pas de prix saisi"],
+    ["a deactivated partner", { partnerActive: false }, "déposant désactivé"],
+  ])("refuses a depositor pair with %s", (_label, facts, expected) => {
+    expect(isFreeToSell(withFacts(facts))).toBe(false);
+    expect(notFreeToSellReason(withFacts(facts))).toContain(expected);
   });
 
-  it("refuses a depositor pair whose facts are missing (never sold by default)", () => {
-    expect(isFreeToSell(pair({ depositSale: undefined }))).toBe(false);
-    expect(isFreeToSell(pair({ depositSale: null }))).toBe(false);
-  });
-
-  it("still refuses a stored-only depositor pair (existing rule, unchanged)", () => {
-    expect(notFreeToSellReason(pair({ saleState: "STORAGE_ONLY" }))).toBe("paire d'un déposant en « stockage seul »");
+  it("names every missing condition at once", () => {
+    const why = notFreeToSellReason(withFacts({ partnerActive: false, agreementActive: false, validatedPrice: null }));
+    expect(why).toBe("déposant désactivé, pas d'accord de dépôt actif, pas de prix saisi par le déposant");
   });
 
   it("leaves own pairs unchanged: no agreement or price needed", () => {
-    expect(isFreeToSell(pair({ ownerKind: "OWN", ownerName: null, saleState: "STORAGE_ONLY", depositSale: null }))).toBe(true);
-    expect(isFreeToSell(pair({ ownerKind: "OWN", depositSale: undefined }))).toBe(true);
+    expect(isFreeToSell(pair({ ownerKind: "OWN", ownerName: null, saleState: "STORAGE_ONLY", partnerActive: false, agreementActive: false, validatedPrice: null, priceChf: null }))).toBe(true);
   });
 
   it("keeps a blocker first", () => {
@@ -100,35 +115,25 @@ describe("shipping: a depositor pair is free to sell only with an active agreeme
   const NOW = Date.parse("2026-12-08T10:00:00Z");
 
   it("the shipping list does not give such a pair to an order, and says an agreement is needed", () => {
-    for (const depositSale of [{ ...OK, agreementActive: false }, { ...OK, hasPrice: false }, undefined]) {
-      const [row] = buildShippingRows([line()], [pair({ depositSale })], [], NOW);
+    for (const facts of [{ agreementActive: false }, { validatedPrice: null }, { partnerActive: false }]) {
+      const [row] = buildShippingRows([line()], [withFacts(facts)], [], NOW);
       expect([row.step, row.pair]).toEqual(["TO_BUY", null]);
       expect(row.note).toContain("accord");
     }
-    const [ok] = buildShippingRows([line()], [pair()], [], NOW);
-    expect([ok.step, ok.pair?.unitId]).toEqual(["PICK", "P1"]);
+    for (const saleState of ["STORAGE_ONLY", "SALE_AUTHORIZED"]) {
+      const [ok] = buildShippingRows([line()], [pair({ saleState })], [], NOW);
+      expect([ok.step, ok.pair?.unitId]).toEqual(["PICK", "P1"]);
+    }
   });
 });
 
-describe("withDepositSaleFacts: reads the facts of depositor pairs only", () => {
-  const conn = (rows: unknown[], seen: string[] = []) => ({ $queryRaw: async (q: { sql: string }) => (seen.push(q.sql), rows) }) as never;
-
-  it("does not read anything for own pairs", async () => {
+describe("withDepositSaleFacts: kept for the callers that ask, reads nothing (the candidate carries its facts)", () => {
+  it("hands the candidates back as they are, without a query", async () => {
     const seen: string[] = [];
-    const own = pair({ ownerKind: "OWN", depositSale: undefined });
-    expect(await withDepositSaleFacts(conn([], seen), [own])).toEqual([own]);
+    const conn = { $queryRaw: async (q: { sql: string }) => (seen.push(q.sql), []) } as never;
+    const list = [pair({ unitId: "A" }), pair({ unitId: "B", ownerKind: "OWN" })];
+    expect(await withDepositSaleFacts(conn, list)).toEqual(list);
     expect(seen).toEqual([]);
-  });
-
-  it("attaches the facts, and none (so: refused) when a depositor pair is not found", async () => {
-    const seen: string[] = [];
-    const a = pair({ unitId: "A", depositSale: undefined });
-    const b = pair({ unitId: "B", depositSale: undefined });
-    const out = await withDepositSaleFacts(conn([{ unitId: "A", agreementActive: true, hasPrice: true }], seen), [a, b]);
-    expect(seen).toHaveLength(1);
-    expect(seen[0]).toContain(`"status" = 'ACTIVE'`);
-    expect(seen[0]).toContain(`"publicPrice" > 0`);
-    expect(out.map((c) => [c.unitId, isFreeToSell(c)])).toEqual([["A", true], ["B", false]]);
   });
 });
 

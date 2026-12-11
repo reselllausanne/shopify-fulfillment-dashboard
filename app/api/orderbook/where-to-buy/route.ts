@@ -5,6 +5,7 @@ import { getStaffRoleFromRequest } from "@/app/lib/staffAuth";
 import { findBuyableOffers, type BuyableOffer, type ShopListing, type Verdict } from "@/lib/orderbook/buyElsewhere";
 import { isFresh, readFreshSearch, recordSearch, whereToBuyKey, type StoredSearch } from "@/lib/orderbook/buyElsewhereStore";
 import { SERPAPI_KEY } from "@/market-pricing/config";
+import { aubonneShelfForGtin } from "@/lib/aubonne/opportunity";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -56,21 +57,32 @@ export async function GET(req: NextRequest) {
   const size = String(url.searchParams.get("size") ?? "").trim().slice(0, 30) || null;
   const sku = String(url.searchParams.get("sku") ?? "").trim().slice(0, 64) || null;
   if (!gtin && !name) return NextResponse.json({ ok: false, error: "Code-barres ou nom manquant." }, { status: 400 });
+  // The Nike Factory Store Aubonne shelf, from our store scan: a shop to visit, never a sure pair.
+  const aubonne = gtin ? await aubonneOffer(gtin).catch(() => null) : null;
+  // Aubonne is read live each time (its shelf changes daily), never from the cached or stored answer.
+  const withAubonne = (f: Fresh): Fresh => {
+    const rest = f.offers.filter((o) => o.seller !== AUBONNE_SELLER);
+    return { ...f, offers: aubonne ? [aubonne, ...rest] : rest };
+  };
 
   const key = whereToBuyKey({ gtin: gtin || null, name, size });
   const hit = cache.get(key);
   if (hit && isFresh(new Date(hit.at).getTime(), Date.now())) {
-    return NextResponse.json({ ...hit, cached: true } satisfies WhereToBuyResult, { headers: NO_STORE });
+    return NextResponse.json({ ...withAubonne(hit), cached: true } satisfies WhereToBuyResult, { headers: NO_STORE });
   }
   if (hit) cache.delete(key);
   const stored = await readFreshSearch(prisma, { key, gtin: gtin || null }).catch(() => null);
   if (stored) {
     const fresh = toFresh(stored, true);
     cache.set(key, fresh);
-    return NextResponse.json(fresh satisfies WhereToBuyResult, { headers: NO_STORE });
+    return NextResponse.json(withAubonne(fresh) satisfies WhereToBuyResult, { headers: NO_STORE });
   }
 
   if (!SERPAPI_KEY && !String(process.env.BUY_ELSEWHERE_SHOPS ?? "").trim()) {
+    if (aubonne) {
+      const only: Fresh = { ok: true, offers: [aubonne], unverified: [], query: name, size, cached: false, at: new Date().toISOString(), dropped: 0, checked: 0, notes: ["Recherche Google non configurée sur ce serveur : seul le magasin Nike Aubonne est proposé."] };
+      return NextResponse.json(only satisfies WhereToBuyResult, { headers: { "Cache-Control": "no-store" } });
+    }
     return NextResponse.json({ ok: false, error: "Recherche de boutiques non configurée sur ce serveur (clé SerpAPI absente)." }, { status: 503 });
   }
   try {
@@ -80,8 +92,31 @@ export async function GET(req: NextRequest) {
     cache.set(key, fresh);
     // Every offer seen is kept (price history, and the answer of the next hour); never fails the search.
     await recordSearch(prisma, { key, run: randomUUID(), at, input: { gtin: gtin || null, sku, name, size }, result: r, observedBy: `ou-acheter:${role}` }).catch(() => null);
-    return NextResponse.json(fresh satisfies WhereToBuyResult, { headers: NO_STORE });
+    return NextResponse.json(withAubonne(fresh) satisfies WhereToBuyResult, { headers: NO_STORE });
   } catch (err) {
     return NextResponse.json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 502 });
   }
+}
+
+const AUBONNE_SELLER = "Nike Factory Store Aubonne (magasin)";
+
+/** The Aubonne line: the pair is on the shelf (Nike level, not a count). Buy on site, nothing is reserved. */
+async function aubonneOffer(gtin: string): Promise<BuyableOffer | null> {
+  const shelf = await aubonneShelfForGtin(gtin);
+  if (!shelf) return null;
+  return {
+    seller: AUBONNE_SELLER,
+    title: shelf.name,
+    url: `/aubonne/scanner?code=${encodeURIComponent(gtin)}`,
+    // Opens our scanner on this pair: highest tag price worth paying.
+    checkoutUrl: `/aubonne/scanner?code=${encodeURIComponent(gtin)}`,
+    direct: false,
+    // A Nike level from a scan up to two days old, sold to walk-in customers: never "sure in stock".
+    verdict: "UNVERIFIED",
+    price: null,
+    currency: "CHF",
+    sizeSeen: shelf.sizeEu,
+    evidence: `En rayon chez Nike Aubonne : niveau ${shelf.level}, vu le ${new Date(shelf.lastCheckedAt).toLocaleDateString("fr-CH")}. Pas de réservation : à acheter sur place, le scanner donne le prix maximum.`,
+    isSelf: false,
+  };
 }

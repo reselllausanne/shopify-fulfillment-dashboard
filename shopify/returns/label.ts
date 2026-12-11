@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import { buildSwissPostPayloadToHome, extractSwissPostLabelPayload } from "@/lib/swissPostHomeLabel";
 import { requestSwissPostLabel } from "@/lib/swissPost";
 import { createS3Storage } from "@/galaxus/storage/s3Storage";
+import { buildSwissPostTrackingUrl } from "@/app/lib/swissPostCustomerTracking";
 
 const DEFAULT_LABEL_DIR = path.join(process.cwd(), ".data", "shopify-return-labels");
 const LABEL_STORAGE_PREFIX = "return-labels";
@@ -22,7 +23,7 @@ function extensionToMimeType(extension: string) {
 
 function resolveTrackingUrl(identCode: string | null) {
   if (!identCode) return null;
-  return `https://service.post.ch/ekp-web/ui/entry/search/${encodeURIComponent(identCode)}`;
+  return buildSwissPostTrackingUrl(identCode);
 }
 
 function sanitizeLabelKey(labelKey: string) {

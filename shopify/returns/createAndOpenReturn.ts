@@ -2,7 +2,10 @@ import { prisma } from "@/app/lib/prisma";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { generateShopifyReturnLabel } from "@/shopify/returns/label";
 import { fetchShopifyReturnLineItems } from "@/shopify/returns/returnLineItemsForReceipt";
-import { defaultReturnRestockingFeeInput } from "@/shopify/returns/restockingFee";
+import {
+  defaultReturnRestockingFeeInput,
+  defaultReturnRestockingFeePercent,
+} from "@/shopify/returns/restockingFee";
 import { parseStrictPublicOrderNumber } from "@/shopify/returns/publicOrderNumber";
 import {
   PUBLIC_RETURN_WINDOW_DAYS,
@@ -54,6 +57,7 @@ type ShopifyOrderNode = {
   } | null;
   displayFinancialStatus?: string | null;
   displayFulfillmentStatus?: string | null;
+  shippingAddress?: { countryCodeV2?: string | null } | null;
   fulfillments?: Array<{
     id?: string | null;
     status?: string | null;
@@ -135,6 +139,9 @@ query OrderLookupForReturn($first: Int!, $query: String!) {
         }
         displayFinancialStatus
         displayFulfillmentStatus
+        shippingAddress {
+          countryCodeV2
+        }
         fulfillments(first: 20) {
           id
           status
@@ -261,6 +268,7 @@ mutation ReturnRequestCreate($input: ReturnRequestInput!) {
       id
       name
       status
+      createdAt
       order {
         id
         name
@@ -445,6 +453,11 @@ function orderNodeEmail(node: ShopifyOrderNode) {
   );
 }
 
+/** Delivery country of the order (two letters), null when Shopify has no shipping address. */
+function orderShippingCountry(node: ShopifyOrderNode): string | null {
+  return String(node.shippingAddress?.countryCodeV2 ?? "").trim().toUpperCase() || null;
+}
+
 type ReturnLineItemFields = {
   id?: string | null;
   title?: string | null;
@@ -477,7 +490,10 @@ export type CreateReturnOptions = {
    * return without a label and lets Shopify email the return instructions.
    */
   labelMode?: ReturnLabelMode;
-  /** Restocking fee per line, in percent. Default: shop rule (10 %). 0 = no fee. */
+  /**
+   * Restocking fee per line, in percent. Default: the shop rule (5 %, SHOPIFY_RETURN_RESTOCKING_FEE_PERCENT
+   * overrides it), none for an order delivered in the EU. 0 = no fee.
+   */
   restockingFeePercent?: number;
 };
 
@@ -972,6 +988,10 @@ type ReturnableItemsResult = {
   orderName: string;
   items: ShopifyReturnableItem[];
   excludedItems?: ShopifyExcludedReturnItem[];
+  /** Staff lookup only: delivery country of the order (two letters), null when unknown. */
+  countryCode?: string | null;
+  /** Staff lookup only: fee a return gets when none is chosen (shop rule, none in the EU). */
+  defaultRestockingFeePercent?: number;
 };
 
 export async function getReturnableItemsForOrder(input: {
@@ -1018,12 +1038,15 @@ export async function getReturnableItemsForOrderAdmin(input: {
   }
   const order = await findOrderByNumberAndEmail(orderNumber, null);
   const lines = await listReturnableLineItemsForStaff(order.id);
+  const countryCode = orderShippingCountry(order);
   return {
     success: true,
     orderId: order.id,
     orderName: order.name,
     items: lines.map(toPublicReturnableItem),
     excludedItems: [],
+    countryCode,
+    defaultRestockingFeePercent: defaultReturnRestockingFeePercent(countryCode),
   };
 }
 
@@ -1053,10 +1076,12 @@ export async function createAndOpenReturnFromFormData(
   );
 
   const labelMode: ReturnLabelMode = options.labelMode ?? "return_license";
+  const countryCode = orderShippingCountry(order);
   const feePercent = options.restockingFeePercent;
+  // No fee chosen: the shop rule (env override wins), none for an EU delivery. A chosen fee is kept as is.
   const restockingFee =
     feePercent == null
-      ? defaultReturnRestockingFeeInput()
+      ? defaultReturnRestockingFeeInput(countryCode)
       : feePercent > 0
         ? { percentage: feePercent }
         : undefined;
@@ -1070,7 +1095,7 @@ export async function createAndOpenReturnFromFormData(
 
   const requestResult = await shopifyGraphQL<{
     returnRequest: {
-      return?: { id: string; name: string; status: string; order?: { id: string; name: string } | null } | null;
+      return?: { id: string; name: string; status: string; createdAt?: string | null; order?: { id: string; name: string } | null } | null;
       userErrors: ShopifyReturnUserError[];
     };
   }>(RETURN_REQUEST_MUTATION, {
@@ -1275,8 +1300,10 @@ export async function createAndOpenReturnFromFormData(
       name: order.name,
       email: customerEmail || null,
       customerId,
+      countryCode,
     },
-    return: approvedReturn,
+    // Request date from the returnRequest payload (the approve payload has none): the 14-day window counts to it.
+    return: { ...approvedReturn, createdAt: requestedReturn.createdAt ?? null },
     reverseFulfillmentOrderId,
     reverseDelivery: reverseDelivery
       ? {
