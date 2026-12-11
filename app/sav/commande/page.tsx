@@ -94,6 +94,11 @@ const RETURN_TONE: Record<string, "green" | "amber" | "red" | "slate" | "blue"> 
   refunding: "amber",
   completed: "green",
   rejected: "slate",
+  canceled: "slate",
+  canceled_on_shopify: "red",
+  closed_on_shopify: "red",
+  declined_on_shopify: "red",
+  missing_on_shopify: "red",
 };
 const CONDITION_WORD: Record<string, string> = { ok: "bon état", worn: "portée", damaged: "abîmée", wrong_item: "pas la paire vendue" };
 
@@ -147,13 +152,16 @@ function ReturnFilesCard({ file, onRefund }: { file: FileRow; onRefund: (r: SavR
         {file.returns.map((r) => {
           const q = quoteReturnFile(r, { currency: order.currency, countryCode: country });
           const asked = returnRequestDate(r);
-          const open = r.localStatus !== "completed" && r.localStatus !== "rejected";
+          const open = !["completed", "rejected", "canceled"].includes(r.localStatus) && !r.localStatus.endsWith("_on_shopify");
           const bonus = bonusLine(r);
           return (
             <li key={r.id} className="rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700">
               <div className="flex flex-wrap items-center gap-2">
                 <Chip tone={RETURN_TONE[r.localStatus] ?? "slate"}>{r.status}</Chip>
                 <span className="font-medium text-slate-900 dark:text-slate-100">{r.name ?? "Retour"}</span>
+                <Link href={`/ops/retours?retour=${encodeURIComponent(r.id)}`} className="text-xs underline">
+                  Vérifier / remettre à plat
+                </Link>
                 <span className="text-xs text-slate-500 dark:text-slate-400">
                   {asked.known && fmtDay(asked.at) !== fmtDay(r.createdAt) ? `demandé le ${fmtDay(asked.at)}, ` : ""}
                   ouvert le {fmtDay(r.createdAt)}

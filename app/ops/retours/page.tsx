@@ -17,13 +17,13 @@ import { useLiveRole } from "../_components/useLiveRole";
 import { LiveReturnDrawer } from "./LiveReturnDrawer";
 import { CONDITION, STAGE, stageOf, type LiveReturn, type LiveRole, type Stage } from "./live";
 
-type View = "todo" | "refund" | "transit" | "stale" | "done" | "all";
+type View = "todo" | "refund" | "transit" | "stale" | "flat" | "done" | "all";
 
-const IN_VIEW: Record<Exclude<View, "todo">, (s: Stage) => boolean> = {
+const IN_VIEW: Record<Exclude<View, "todo" | "flat">, (s: Stage) => boolean> = {
   refund: (s) => s === "refund",
   transit: (s) => s === "transit",
   stale: (s) => s === "stale",
-  done: (s) => s === "done" || s === "refused",
+  done: (s) => s === "done" || s === "refused" || s === "canceled",
   all: () => true,
 };
 
@@ -59,17 +59,44 @@ function ReturnsView({ role }: { role: LiveRole }) {
 
   React.useEffect(() => {
     void load();
-    const initial = new URLSearchParams(window.location.search).get("scan");
+    const params = new URLSearchParams(window.location.search);
+    const initial = params.get("scan");
     if (initial) void doScan(initial);
+    const one = params.get("retour");
+    if (one) void openById(one);
   }, [load]);
 
-  const all = rows ?? [];
-  const open = all.find((r) => r.id === openId) ?? null;
+  // Opened from the order sheet: the file is fetched by id, whatever its state.
+  const openById = async (id: string) => {
+    try {
+      const res = await fetch(`/api/ops/returns?id=${encodeURIComponent(id)}`, { cache: "no-store" });
+      const d = await res.json();
+      const found: LiveReturn[] = d?.rows ?? [];
+      if (!found.length) return;
+      setRows((prev) => {
+        const map = new Map((prev ?? []).map((r) => [r.id, r]));
+        for (const r of found) map.set(r.id, r);
+        return [...map.values()];
+      });
+      setOpenId(found[0].id);
+    } catch {}
+  };
+
+  const everything = rows ?? [];
+  const canFlat = role === "admin" || role === "sav";
+  const flat = everything.filter((r) => r.cleanup?.length > 0);
+  // Other marketplaces only show in « À remettre à plat ».
+  const all = everything.filter((r) => r.platform === "shopify");
+  const open = everything.find((r) => r.id === openId) ?? null;
   const canInspect = role === "admin" || role === "logistics";
   const todoStages: Stage[] =
     role === "logistics" ? ["inspect"] : role === "sav" ? ["refund"] : ["inspect", "refund"];
   const data =
-    view === "todo" ? all.filter((r) => todoStages.includes(stageOf(r))) : all.filter((r) => IN_VIEW[view](stageOf(r)));
+    view === "flat"
+      ? flat
+      : view === "todo"
+        ? all.filter((r) => todoStages.includes(stageOf(r)))
+        : all.filter((r) => IN_VIEW[view](stageOf(r)));
   const count = (f: (s: Stage) => boolean) => all.filter((r) => f(stageOf(r))).length;
 
   const doScan = async (raw: string = scan) => {
@@ -110,6 +137,7 @@ function ReturnsView({ role }: { role: LiveRole }) {
     ...(role === "admin" ? [{ value: "refund" as View, label: "À rembourser", n: count(IN_VIEW.refund) }] : []),
     { value: "transit", label: "En route", n: count(IN_VIEW.transit) },
     { value: "stale", label: "Sans nouvelles", n: count(IN_VIEW.stale) },
+    ...(canFlat ? [{ value: "flat" as View, label: "À remettre à plat", n: flat.length }] : []),
     { value: "done", label: "Terminés", n: count(IN_VIEW.done) },
     { value: "all", label: "Tous", n: all.length },
   ];
@@ -172,7 +200,13 @@ function ReturnsView({ role }: { role: LiveRole }) {
         header: "État",
         cell: ({ row }) => {
           const s = stageOf(row.original);
-          return <Badge tone={STAGE[s].tone}>{STAGE[s].label}</Badge>;
+          const why = row.original.cleanup?.[0]?.text;
+          return (
+            <div className="leading-tight">
+              <Badge tone={STAGE[s].tone}>{STAGE[s].label}</Badge>
+              {why && view === "flat" && <div className="mt-0.5 max-w-[260px] whitespace-normal text-xs text-warning">{why}</div>}
+            </div>
+          );
         },
       },
       {
@@ -190,7 +224,7 @@ function ReturnsView({ role }: { role: LiveRole }) {
         ),
       },
     ],
-    [],
+    [view],
   );
 
   return (
@@ -288,7 +322,7 @@ function ReturnsView({ role }: { role: LiveRole }) {
           empty={
             <EmptyState
               icon={Undo2}
-              title={rows === null ? "Chargement…" : view === "todo" ? "Rien à faire sur les retours" : "Aucun retour"}
+              title={rows === null ? "Chargement…" : view === "todo" ? "Rien à faire sur les retours" : view === "flat" ? "Tout est à plat" : "Aucun retour"}
               description={
                 view === "todo" && rows !== null
                   ? role === "logistics"

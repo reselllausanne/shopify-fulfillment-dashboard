@@ -354,6 +354,23 @@ describe("createAndOpenReturnFromFormData", () => {
     expect(upsertPayload.create.processStep).toBe("pending");
   });
 
+  it("keeps a file when the label fails after Shopify opened the return, so it is never invisible", async () => {
+    setupHappyPathGraphqlMocks();
+    mockGenerateShopifyReturnLabel.mockRejectedValue(new Error("Swiss Post 503"));
+    prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+
+    await expect(
+      createAndOpenReturnFromFormData({ orderNumber: "#1234", reason: "WRONG_SIZE", details: "Too small" }, { publicBaseUrl: "https://x" }),
+    ).rejects.toThrow(/Swiss Post 503/);
+
+    expect(prismaMock.marketplaceReturn.upsert).toHaveBeenCalledTimes(1);
+    const payload = prismaMock.marketplaceReturn.upsert.mock.calls[0][0];
+    expect(payload.where.platform_externalReturnId.externalReturnId).toBe("gid://shopify/Return/12");
+    expect(payload.create.localStatus).toBe("pending_receipt");
+    expect(payload.create.failureMessage).toMatch(/ouvert sur Shopify mais pas terminé : Swiss Post 503/);
+    expect(payload.create.auditLogJson[0]).toMatchObject({ step: "shopify_return_open_incomplete", ok: false });
+  });
+
   it("stores the Shopify request date with the return (the approve payload has none)", async () => {
     setupHappyPathGraphqlMocks();
     prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
