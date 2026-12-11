@@ -44,8 +44,8 @@ export async function POST(req: NextRequest) {
     const response = NextResponse.json({
       success: true,
       role,
-      // Logistics works in Prélèvement / Emballage; while the warehouse module is off those pages are closed, so /scan.
-      redirect: role === "logistics" ? (isWarehouseModuleEnabled() ? "/warehouse/emballage" : "/scan") : role === "sav" ? "/sav" : role === "admin" ? "/admin" : "/",
+      // Logistics lands on Emballage only once it really ships (module on and WAREHOUSE_SHIP_LIVE=1); before, /scan ships.
+      redirect: role === "logistics" ? (isWarehouseModuleEnabled() && process.env.WAREHOUSE_SHIP_LIVE === "1" ? "/warehouse/emballage" : "/scan") : role === "sav" ? "/sav" : role === "admin" ? "/admin" : "/",
     });
 
     // Set HTTP-only cookie

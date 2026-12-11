@@ -5,8 +5,8 @@ import { WAREHOUSE_OFF_NOTE, activeHref, navGroupsFor, resolveView, viewHome, vi
 
 const hrefs = (role: NavRole, warehouse = true, view?: NavView) =>
   navGroupsFor(role, warehouse, view).flatMap((g) => g.sections.flatMap((s) => s.links.map((l) => l.href)));
-const groupHrefs = (key: string, warehouse = true) =>
-  navGroupsFor("admin", warehouse)
+const groupHrefs = (key: string, warehouse = true, shipLive = false) =>
+  navGroupsFor("admin", warehouse, null, shipLive)
     .filter((g) => g.key === key)
     .flatMap((g) => g.sections.flatMap((s) => s.links.map((l) => l.href)));
 
@@ -33,17 +33,29 @@ describe("single staff menu", () => {
     expect(activeHref("/sav/taches", navGroupsFor("sav", true))).toBe("/sav/taches");
   });
 
-  it("gives Entrepôt only pick and pack", () => {
-    expect(groupHrefs("entrepot")).toEqual(["/warehouse/prelevement", "/warehouse/emballage"]);
-    expect(hrefs("logistics")).toEqual(["/warehouse/prelevement", "/warehouse/emballage"]);
+  it("gives Entrepôt only pick and pack once Emballage really ships", () => {
+    expect(groupHrefs("entrepot", true, true)).toEqual(["/warehouse/prelevement", "/warehouse/emballage"]);
+    expect(navGroupsFor("logistics", true, null, true).flatMap((g) => g.sections.flatMap((s) => s.links))).toEqual([
+      { label: "Prélèvement", href: "/warehouse/prelevement" },
+      { label: "Emballage", href: "/warehouse/emballage" },
+    ]);
+  });
+
+  it("keeps the real shipping (/scan) in Entrepôt while Emballage runs à blanc", () => {
+    const [entrepot] = navGroupsFor("logistics", true);
+    expect(entrepot?.sections.map((s) => s.title)).toEqual(["Expédier", "Expédition réelle"]);
+    expect(entrepot?.sections[0]?.links[1]).toEqual({ label: "Emballage (à blanc)", href: "/warehouse/emballage" });
+    expect(hrefs("logistics")).toEqual(["/warehouse/prelevement", "/warehouse/emballage", "/scan", "/scan/direct-delivery"]);
+    // Module off in production today: the real shipping stays listed.
+    expect(hrefs("logistics", false)).toEqual(["/scan", "/scan/direct-delivery"]);
   });
 
   it("says the warehouse module is off instead of an empty Entrepôt menu", () => {
-    const [entrepot] = navGroupsFor("logistics", false);
+    const [entrepot] = navGroupsFor("logistics", false, null, true);
     expect(entrepot?.label).toBe("Entrepôt");
     expect(entrepot?.sections).toEqual([]);
     expect(entrepot?.emptyNote).toBe(WAREHOUSE_OFF_NOTE);
-    expect(navGroupsFor("admin", false, "entrepot").map((g) => g.label)).toEqual(["Entrepôt"]);
+    expect(navGroupsFor("admin", false, "entrepot", true).map((g) => g.label)).toEqual(["Entrepôt"]);
   });
 
   it("gives Admin one entry, the open orders", () => {
@@ -52,7 +64,8 @@ describe("single staff menu", () => {
 
   it("keeps every older page in Legacy, nothing in the views", () => {
     const legacy = groupHrefs("legacy");
-    const views = [...groupHrefs("entrepot"), ...groupHrefs("admin")];
+    // Once Emballage ships for real; before, /scan and /scan/direct-delivery are also in Entrepôt.
+    const views = [...groupHrefs("entrepot", true, true), ...groupHrefs("admin")];
     const moved = [
       "/ops/a-traiter", "/", "/galaxus/direct-delivery", "/galaxus/warehouse", "/galaxus/warehouse-shipments", "/decathlon/orders",
       "/scan", "/scan/direct-delivery", "/scan/stats", "/restock", "/decathlon/returns", "/warehouse/receiving",
@@ -109,7 +122,8 @@ describe("view switch", () => {
   });
 
   it("lands each view on its home page", () => {
-    expect(viewHome("entrepot")).toBe("/warehouse/emballage");
+    expect(viewHome("entrepot")).toBe("/scan");
+    expect(viewHome("entrepot", true)).toBe("/warehouse/emballage");
     expect(viewHome("sav")).toBe("/sav");
     expect(viewHome("admin")).toBe("/admin");
   });
@@ -117,7 +131,9 @@ describe("view switch", () => {
   it("follows a page that only another view lists", () => {
     expect(viewOfPath("/warehouse/emballage", "admin", true, "admin")).toBe("entrepot");
     expect(viewOfPath("/sav/gorgias", "admin", true, "entrepot")).toBe("sav");
-    expect(viewOfPath("/scan", "admin", true, "sav")).toBe("admin");
+    expect(viewOfPath("/scan", "admin", true, "sav")).toBe("entrepot");
+    expect(viewOfPath("/scan", "admin", true, "sav", true)).toBe("admin");
+    expect(viewOfPath("/scan", "admin", true, "admin")).toBeNull();
     expect(viewOfPath("/ops/retours", "admin", true, "sav")).toBeNull();
     expect(viewOfPath("/nowhere", "admin", true, "admin")).toBeNull();
   });

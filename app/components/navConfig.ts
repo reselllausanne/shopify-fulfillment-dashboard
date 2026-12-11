@@ -1,6 +1,6 @@
 /**
  * The single staff menu, in three views the owner switches between:
- *   Entrepôt  pick and pack only (warehouse module);
+ *   Entrepôt  pick and pack (warehouse module), plus /scan until Emballage really ships (WAREHOUSE_SHIP_LIVE);
  *   SAV       customer service;
  *   Admin     one home, the open orders, plus Legacy (every older screen, folded, owner only).
  * Other roles keep their single view. Visibility only. Access control stays in proxy.ts.
@@ -25,23 +25,39 @@ export type NavGroup = {
 
 export const WAREHOUSE_OFF_NOTE = "Module entrepôt éteint sur ce serveur";
 
-const ENTREPOT: NavGroup = {
-  key: "entrepot",
-  label: "Entrepôt",
-  roles: ["admin", "logistics"],
-  home: "/warehouse/emballage",
-  emptyNote: WAREHOUSE_OFF_NOTE,
-  sections: [
+/**
+ * Entrepôt: pick and pack (warehouse module). Until WAREHOUSE_SHIP_LIVE=1, Emballage runs « à blanc » (nothing
+ * ships) and the real shipping still goes through /scan, listed here as « Expédition réelle ».
+ */
+function entrepotGroup(shipLive: boolean): NavGroup {
+  const sections: NavSection[] = [
     {
       title: "Expédier",
       warehouseOnly: true,
       links: [
         { label: "Prélèvement", href: "/warehouse/prelevement" },
-        { label: "Emballage", href: "/warehouse/emballage" },
+        { label: shipLive ? "Emballage" : "Emballage (à blanc)", href: "/warehouse/emballage" },
       ],
     },
-  ],
-};
+  ];
+  if (!shipLive) {
+    sections.push({
+      title: "Expédition réelle",
+      links: [
+        { label: "Scan", href: "/scan" },
+        { label: "Scan direct delivery", href: "/scan/direct-delivery" },
+      ],
+    });
+  }
+  return {
+    key: "entrepot",
+    label: "Entrepôt",
+    roles: ["admin", "logistics"],
+    home: shipLive ? "/warehouse/emballage" : "/scan",
+    emptyNote: WAREHOUSE_OFF_NOTE,
+    sections,
+  };
+}
 
 const SAV: NavGroup = {
   key: "sav",
@@ -218,11 +234,11 @@ const LEGACY: NavGroup = {
 
 export const VIEW_STORAGE_KEY = "staff_nav_view_v1";
 
-const GROUPS: NavGroup[] = [ENTREPOT, SAV, ADMIN, LEGACY];
+const groups = (shipLive: boolean): NavGroup[] => [entrepotGroup(shipLive), SAV, ADMIN, LEGACY];
 
 /** The views a role can switch between: the owner has three, every other account its single one. */
 export function viewsFor(role: NavRole): NavView[] {
-  return GROUPS.filter((g) => g.key !== "legacy" && g.roles.includes(role)).map((g) => g.key as NavView);
+  return groups(false).filter((g) => g.key !== "legacy" && g.roles.includes(role)).map((g) => g.key as NavView);
 }
 
 /** The view to show: the remembered one when this role may use it, otherwise the role's own. */
@@ -232,9 +248,9 @@ export function resolveView(role: NavRole, stored: string | null | undefined): N
   return role === "admin" ? "admin" : (views[0] ?? "entrepot");
 }
 
-/** The home page of a view (where the switch lands). */
-export function viewHome(view: NavView): string {
-  return GROUPS.find((g) => g.key === view)?.home ?? "/";
+/** The home page of a view (where the switch lands). Entrepôt: Emballage once it really ships, /scan before. */
+export function viewHome(view: NavView, shipLive = false): string {
+  return groups(shipLive).find((g) => g.key === view)?.home ?? "/";
 }
 
 /**
@@ -242,8 +258,8 @@ export function viewHome(view: NavView): string {
  * without one, every group the role may see. A group left without links keeps its note (never hidden
  * silently); one without a note disappears. Visibility only: proxy.ts guards access.
  */
-export function navGroupsFor(role: NavRole, warehouseEnabled: boolean, view?: NavView | null): NavGroup[] {
-  return GROUPS.filter((g) => g.roles.includes(role))
+export function navGroupsFor(role: NavRole, warehouseEnabled: boolean, view?: NavView | null, shipLive = false): NavGroup[] {
+  return groups(shipLive).filter((g) => g.roles.includes(role))
     .filter((g) => !view || g.key === view || (g.key === "legacy" && view === "admin"))
     .map((g) => ({ ...g, sections: g.sections.filter((s) => warehouseEnabled || !s.warehouseOnly) }))
     .filter((g) => g.sections.length > 0 || Boolean(g.emptyNote));
@@ -253,9 +269,9 @@ export function navGroupsFor(role: NavRole, warehouseEnabled: boolean, view?: Na
  * The view a page belongs to when the current view does not list it (a link followed from another view):
  * the menu follows the page. Null when the current view lists it or no view does.
  */
-export function viewOfPath(pathname: string, role: NavRole, warehouseEnabled: boolean, current: NavView): NavView | null {
+export function viewOfPath(pathname: string, role: NavRole, warehouseEnabled: boolean, current: NavView, shipLive = false): NavView | null {
   // The view with the most specific entry wins (/warehouse/emballage beats Legacy's /warehouse); a tie keeps the current one.
-  const depth = (view: NavView) => activeHref(pathname, navGroupsFor(role, warehouseEnabled, view))?.length ?? -1;
+  const depth = (view: NavView) => activeHref(pathname, navGroupsFor(role, warehouseEnabled, view, shipLive))?.length ?? -1;
   let best: NavView = current;
   let bestDepth = depth(current);
   for (const view of viewsFor(role)) {

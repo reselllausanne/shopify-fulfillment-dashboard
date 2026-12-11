@@ -32,6 +32,8 @@ export default function AppNav() {
   const [openGroup, setOpenGroup] = useState<string | null>(null);
   const [warehouseEnabled, setWarehouseEnabled] = useState(false);
   const [role, setRole] = useState<NavRole | null>(null);
+  // Emballage really ships (WAREHOUSE_SHIP_LIVE=1); until then Entrepôt also lists the real shipping (/scan).
+  const [shipLive, setShipLive] = useState(false);
   // Questions to the owner still waiting for an answer (shown on the SAV menu).
   const [savOpen, setSavOpen] = useState(0);
   // The owner's chosen view (Entrepôt, SAV, Admin), remembered on this computer.
@@ -84,7 +86,9 @@ export default function AppNav() {
       .then((res) => (res.ok ? res.json() : null))
       .catch(() => null)
       .then((body) => {
-        if (!cancelled) setRole(body?.role ?? null);
+        if (cancelled) return;
+        setRole(body?.role ?? null);
+        setShipLive(body?.shipLive === true);
       });
     return () => {
       cancelled = true;
@@ -118,10 +122,10 @@ export default function AppNav() {
       if (pathname !== switchingTo.current) return;
       switchingTo.current = null;
     }
-    const next = viewOfPath(pathname, role, warehouseEnabled, view);
+    const next = viewOfPath(pathname, role, warehouseEnabled, view, shipLive);
     if (next) rememberView(next);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hidden, role, pathname, warehouseEnabled, view]);
+  }, [hidden, role, pathname, warehouseEnabled, view, shipLive]);
 
   if (hidden) {
     return null;
@@ -136,10 +140,10 @@ export default function AppNav() {
   const linkBadge = (href: string) => (href === "/sav/demandes" ? badge(savOpen) : null);
 
   // Nothing is listed until the account role is known.
-  const navGroups = role ? navGroupsFor(role, warehouseEnabled, view) : [];
+  const navGroups = role ? navGroupsFor(role, warehouseEnabled, view, shipLive) : [];
   const views = role ? viewsFor(role) : [];
   const switchView = (next: NavView) => {
-    const home = viewHome(next);
+    const home = viewHome(next, shipLive);
     switchingTo.current = home === pathname ? null : home;
     rememberView(next);
     setMobileOpen(false);
@@ -186,7 +190,7 @@ export default function AppNav() {
       className="sticky top-0 z-50 border-b border-slate-200 bg-white/85 backdrop-blur supports-[backdrop-filter]:bg-white/70 dark:border-slate-800 dark:bg-slate-950/85 dark:supports-[backdrop-filter]:bg-slate-950/70"
     >
       <nav className="mx-auto flex h-14 max-w-[1600px] items-center gap-1 px-4">
-        <Link href={view ? viewHome(view) : "/"} className="mr-2 flex items-center gap-2 font-semibold text-slate-900 dark:text-slate-100">
+        <Link href={view ? viewHome(view, shipLive) : "/"} className="mr-2 flex items-center gap-2 font-semibold text-slate-900 dark:text-slate-100">
           <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-xs font-bold text-white">
             RO
           </span>

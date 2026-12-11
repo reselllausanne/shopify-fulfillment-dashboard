@@ -215,7 +215,8 @@ export default function WarehouseOrdersPage() {
     return (
       <>
         <PageHeader title="Commandes" subtitle="Ce qu'il y a à traiter aujourd'hui, puis quelle paire part pour quelle commande." />
-        <Todo />
+        {/* Purchases, buyer verdicts and customer mail hints are the owner's: never on a warehouse-staff screen. */}
+        {wh.role === "admin" ? <Todo /> : null}
         <Notice tone="amber">
           Le lien entre les commandes et le stock étiqueté n'est pas encore activé sur ce serveur. Une fois activé, cette page liste aussi les commandes à servir depuis le stock, l'emplacement de chaque
           paire, et enregistre la sortie de la bonne paire quand le colis part. L'expédition se fait depuis <Link className="font-semibold underline" href="/warehouse/emballage">Emballage</Link>.
@@ -263,7 +264,8 @@ export default function WarehouseOrdersPage() {
         }
       />
 
-      <Todo />
+      {/* Purchases, buyer verdicts and customer mail hints are the owner's: never on a warehouse-staff screen. */}
+      {wh.role === "admin" ? <Todo /> : null}
 
       <div className="mb-4 space-y-3">
         <ScanInput prompt="Scanner une paire" hint="Paire en stock : elle est réservée pour la commande qui l'attend. Paire vendue : son retour est proposé." busy={flow.busy} disabled={wh.readOnly} onScan={flow.submit} />
