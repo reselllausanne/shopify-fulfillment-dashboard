@@ -198,7 +198,7 @@ export default function AppNav() {
         </Link>
 
         {/* A view with a single menu (SAV, Entrepôt): its pages as buttons, no dropdown. */}
-        {navGroups.length === 1 ? (
+        {navGroups.length === 1 && pathname !== "/sav" ? (
           <div className="hidden min-w-0 items-center gap-0.5 overflow-x-auto md:flex">
             {navGroups[0].sections.flatMap((s) => s.links).map((link) => (
               <Link

@@ -179,6 +179,9 @@ export default function SavTodayPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <Link href="/ops/retours/nouveau" className={btnCls("primary")}>
+            Ouvrir un retour
+          </Link>
           <Link href="/sav/commande" className={btnCls()}>
             Fiche commande
           </Link>
@@ -264,7 +267,7 @@ export default function SavTodayPage() {
           ) : null}
 
           {tab === "demandes" ? (
-          <Section title="Demandes à Théo en attente" count={data.requests.length} hint="Questions posées depuis une fiche commande. Théo répond ici, la réponse revient sur la fiche." more={{ href: "/sav/demandes", label: "Toutes les demandes" }}>
+          <Section title="Demandes à Théo en attente" count={data.requests.length} hint="Pour ce que le SAV ne peut pas décider seul (geste commercial, remboursement, erreur à confirmer). Pour en créer une : Fiche commande, taper le numéro, bouton « Demander à Théo ». La réponse revient sur la fiche." more={{ href: "/sav/demandes", label: "Toutes les demandes" }}>
             {data.requests.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucune demande en attente.</p> : null}
             <ul className="space-y-4">
               {data.requests.map((r) => (
