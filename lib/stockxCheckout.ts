@@ -2434,15 +2434,10 @@ async function runStockxAutoCheckoutForOrderCore(options: {
       });
     }
 
-    // 01- = Express, 03- = Standard. Reject an Express number only when we actually PICKED
-    // a STANDARD lane (a deliberate upgrade / single-Xpress-only page legitimately yields
-    // an Express order), so key on the chosen lane, not the customer's original choice.
+    // 01- = Express, 03- = Standard. An Express number on a picked STANDARD lane is still a paid
+    // order: link it like any buy, never retry (2026-12-10: retrying bought one pair eight times).
     if (pick.lane.label === "STANDARD" && stockxOrderNumber.startsWith("01-")) {
-      return fail("wrong_lane_only", {
-        lanes,
-        recommended: pick.lane,
-        detail: `Got Express order ${stockxOrderNumber} on picked STANDARD lane`,
-      });
+      console.warn(`[STOCKX-CHECKOUT] Express order ${stockxOrderNumber} on picked STANDARD lane, linked as bought`);
     }
 
     const checkoutType = stockxOrderNumber.startsWith("01-")
