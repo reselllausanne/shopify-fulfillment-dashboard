@@ -4,6 +4,7 @@ import { feedDecathlon } from "./feeders/decathlon";
 import { feedGalaxus } from "./feeders/galaxus";
 import { feedShopify } from "./feeders/shopify";
 import type { FeederResult } from "./feeders/common";
+import { invalidateShippingBoard } from "@/lib/warehouse/boardCache";
 import { withCatalogImages } from "./images";
 import type { UnitObservation } from "./types";
 
@@ -85,6 +86,8 @@ async function run(opts: { force?: boolean; db?: BookDb }): Promise<SyncReport> 
   }
   report.ms = Date.now() - started;
   lastReport = report;
+  // New, changed or closed orders: every station reads the board again.
+  invalidateShippingBoard();
   return report;
 }
 
