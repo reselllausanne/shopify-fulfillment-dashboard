@@ -78,10 +78,23 @@ describe("cancel and refund", () => {
 });
 
 describe("returns", () => {
-  it("is open for 14 days after delivery, with the 10 % fee", () => {
+  it("is open for 14 days after delivery: card −5 %, store credit +5 % (rule of 2026-12-09)", () => {
     const d = pick(order([line("SHIPPED")]), "RETURN");
-    expect(d).toMatchObject({ verdict: "OK", amount: 135 });
-    expect(d.reason).toMatch(/15\.00 CHF retenus/);
+    expect(d).toMatchObject({ verdict: "OK", amount: 142.5 });
+    expect(d.reason).toMatch(/jusqu'au 17\.12\.2026/);
+    expect(d.reason).toMatch(/142\.50 CHF \(frais de retour de 5 % : 7\.50 CHF\)/);
+    expect(d.reason).toMatch(/157\.50 CHF \(bonus de 5 %\)/);
+    expect(d.steps.join(" ")).toMatch(/142\.50 CHF sur la carte, ou 157\.50 CHF en avoir/);
+  });
+  it("refunds an EU customer in full on the card", () => {
+    const d = pick(order([line("SHIPPED")], { shippingCountry: "FR" }), "RETURN");
+    expect(d).toMatchObject({ verdict: "OK", amount: 150 });
+    expect(d.reason).toMatch(/UE : remboursement intégral/);
+  });
+  it("day 14 after delivery is in time, day 15 needs the owner", () => {
+    const delivered = { deliveredAt: "2026-11-24T09:00:00Z" };
+    expect(pick(order([line("SHIPPED", delivered)]), "RETURN").verdict).toBe("OK"); // 24.11 → 08.12 = 14 days
+    expect(pick(order([line("SHIPPED", { deliveredAt: "2026-11-23T09:00:00Z" })]), "RETURN")).toMatchObject({ verdict: "ASK", reason: expect.stringMatching(/il y a 15 jours/) });
   });
   it("asks the owner after the window, refuses twice and before shipping", () => {
     expect(pick(order([line("SHIPPED", { deliveredAt: "2026-11-10T09:00:00Z" })]), "RETURN").verdict).toBe("ASK");

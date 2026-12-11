@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
+import { agreementTerms } from "@/lib/sav/actionRules";
 import type { SavRequestRow, SavRequestStatus } from "@/lib/sav/requests";
 
 /** JSON call to the SAV endpoints: returns the payload, throws the server's sentence on failure. */
@@ -78,8 +79,9 @@ export const REQUEST_STATUS: Record<SavRequestStatus, { label: string; tone: Ton
 export const WHO: Record<string, string> = { admin: "Théo", sav: "SAV", logistics: "Entrepôt" };
 
 /** One question and its answer, as shown on the order file and in the list. */
-export function RequestLine({ item, children }: { item: SavRequestRow; children?: ReactNode }) {
+export function RequestLine({ item, currency, children }: { item: SavRequestRow; currency?: string; children?: ReactNode }) {
   const s = REQUEST_STATUS[item.status];
+  const terms = agreementTerms(item, currency);
   return (
     <div className="rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700">
       <div className="flex flex-wrap items-center gap-2">
@@ -90,6 +92,8 @@ export function RequestLine({ item, children }: { item: SavRequestRow; children?
         </span>
       </div>
       <p className="mt-1 whitespace-pre-wrap text-slate-900 dark:text-slate-100">{item.text}</p>
+      {/* The amount and the choice an agreement covers are the ones recorded, whatever the text says. */}
+      {terms ? <p className="mt-1 text-xs font-medium text-slate-700 dark:text-slate-200">{terms}</p> : null}
       {item.status !== "OPEN" && (item.answer || item.answeredAt) ? (
         <p className="mt-1 whitespace-pre-wrap text-slate-600 dark:text-slate-300">
           <span className="font-medium">{WHO[item.answeredBy ?? ""] ?? item.answeredBy ?? "Réponse"}</span>, {fmtDayTime(item.answeredAt)}

@@ -1,0 +1,393 @@
+/**
+ * The return refund of the SAV order file, and the preview → confirm contract of every button, without a database:
+ * the journal is a mock, the shop and the return flow are fakes. Nothing here reaches a real shop or a real base.
+ */
+import { Prisma } from "@prisma/client";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const { prismaMock } = vi.hoisted(() => ({
+  prismaMock: {
+    savRequest: { findMany: vi.fn() },
+    savAction: { findMany: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn(), create: vi.fn(), update: vi.fn() },
+  },
+}));
+vi.mock("@/app/lib/prisma", () => ({ prisma: prismaMock }));
+
+import { returnFileKey } from "./actionRules";
+import { SAV_ACTIONS_OFF, createSavActions } from "./actions";
+import type { OrderFile } from "./orderFile";
+import type { SavReturnFile } from "./returnFiles";
+import { assessOrder, type SavLine, type SavOrder } from "./rules";
+
+const NOW = new Date("2026-12-10T10:00:00Z");
+
+const line = (over: Partial<SavLine> = {}): SavLine => ({
+  id: "111",
+  title: "Nike Dunk Low Panda",
+  size: "42",
+  quantity: 1,
+  unitPrice: 150,
+  stage: "SHIPPED",
+  shippedAt: "2026-12-01T09:00:00Z",
+  deliveredAt: "2026-12-04T09:00:00Z",
+  trackingNumber: null,
+  trackingUrl: null,
+  etaEnd: null,
+  returnStatus: "contrôlé, remboursement à faire",
+  sku: "DD1391-100-42",
+  ...over,
+});
+
+const returnFile = (over: Partial<SavReturnFile> = {}): SavReturnFile => ({
+  id: "r1",
+  name: "#8101-R1",
+  status: "contrôlé, remboursement à faire",
+  localStatus: "inspected",
+  createdAt: "2026-12-08T10:00:00Z",
+  requestedAt: "2026-12-08T10:00:00Z",
+  label: null,
+  reasonCode: "SIZE_CHANGE",
+  reasonLabel: "Changement de taille",
+  currency: "CHF",
+  items: [{ title: "Nike Dunk Low Panda", size: "42", sku: "DD1391-100-42", quantity: 1, unitPrice: 150, lineId: "111", priceFromOrder: true }],
+  lineIds: ["111"],
+  deliveredAt: "2026-12-04T09:00:00Z",
+  inspection: { condition: "ok", restocked: true, note: null },
+  refund: null,
+  ...over,
+});
+
+function fileOf(opts: { order?: Partial<SavOrder>; returns?: SavReturnFile[]; lines?: SavLine[] } = {}): OrderFile {
+  const lines = opts.lines ?? [line()];
+  const order: SavOrder = {
+    name: "#8101",
+    createdAt: "2026-11-28T10:00:00Z",
+    currency: "CHF",
+    totalPaid: 158,
+    totalRefunded: 0,
+    shippingPaid: 8,
+    express: false,
+    cancelledAt: null,
+    financialStatus: "PAID",
+    lines,
+    shippingCountry: "CH",
+    ...opts.order,
+  };
+  return {
+    order,
+    shopifyOrderId: "8101",
+    adminUrl: null,
+    customer: { id: "gid://shopify/Customer/77", firstName: "Ana", lastName: "Muster", email: null },
+    language: "fr",
+    shippingAddress: "Ana Muster, Rue du Lac 1, 1000 Lausanne, CH",
+    address: { firstName: "Ana", lastName: "Muster", company: "", address1: "Rue du Lac 1", address2: "", zip: "1000", city: "Lausanne", countryCode: order.shippingCountry ?? "CH", phone: "" },
+    shippingTitle: "Standard",
+    fulfillmentStatus: "FULFILLED",
+    services: [],
+    refunds: [],
+    returns: opts.returns ?? [returnFile()],
+    assessment: assessOrder(order, { now: NOW }),
+  };
+}
+
+function setup(file: OrderFile, opts: { enabled?: boolean; refund?: () => Promise<{ ok: boolean; shopifyStatus?: string | null }> } = {}) {
+  const gqlCalls: string[] = [];
+  const bonusCalls: Record<string, any>[] = [];
+  const refundReturn = vi.fn(opts.refund ?? (async () => ({ ok: true, shopifyStatus: "CLOSED" })));
+  const notify = vi.fn(async () => undefined);
+  const actions = createSavActions({
+    gql: async <T,>(query: string, variables: Record<string, unknown>) => {
+      gqlCalls.push(query);
+      if (query.includes("SavReturnBonusCredit")) {
+        bonusCalls.push(variables);
+        return { data: { storeCreditAccountCredit: { storeCreditAccountTransaction: { id: "gid://shopify/StoreCreditAccountCreditTransaction/5", account: { id: "gid://shopify/StoreCreditAccount/3" } }, userErrors: [] } } } as T;
+      }
+      if (query.includes("SavRefundPreview")) {
+        const tx = [{ gateway: "shopify_payments", formattedGateway: "Visa", amountSet: { shopMoney: { amount: "158" } }, maximumRefundableSet: { shopMoney: { amount: "158" } }, parentTransaction: { id: "gid://shopify/OrderTransaction/9" } }];
+        return { data: { order: { suggestedRefund: { amountSet: { shopMoney: { amount: "158", currencyCode: "CHF" } }, maximumRefundableSet: { shopMoney: { amount: "158" } }, suggestedTransactions: tx } } } as T };
+      }
+      throw new Error(`no write expected here: ${query.slice(0, 40)}`);
+    },
+    loadFile: async (name) => (name === file.order.name ? file : null),
+    notify,
+    enabled: () => opts.enabled === true,
+    now: () => NOW,
+    refundReturn,
+  });
+  return { actions, refundReturn, notify, gqlCalls, bonusCalls };
+}
+
+const journalRow = (data: Record<string, any>) => ({
+  id: "a1",
+  opKey: "op-key-0001",
+  orderName: data.orderName,
+  lineId: data.lineId ?? null,
+  action: data.action,
+  mode: data.mode,
+  amount: data.amount ?? null,
+  currency: data.currency ?? "CHF",
+  note: data.note ?? null,
+  status: data.status ?? "PENDING",
+  error: data.error ?? null,
+  by: data.by ?? "sav",
+  createdAt: NOW,
+  updatedAt: NOW,
+  result: data.result ?? null,
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  prismaMock.savRequest.findMany.mockResolvedValue([]);
+  prismaMock.savAction.findMany.mockResolvedValue([]);
+  prismaMock.savAction.findUnique.mockResolvedValue(null);
+  prismaMock.savAction.updateMany.mockResolvedValue({ count: 0 });
+  prismaMock.savAction.create.mockImplementation(async ({ data }: { data: Record<string, any> }) => journalRow(data));
+  prismaMock.savAction.update.mockImplementation(async ({ data }: { data: Record<string, any> }) => journalRow({ orderName: "#8101", action: "RETURN_REFUND", mode: "RETURN_STORE_CREDIT", ...data }));
+});
+
+const ask = (over: Record<string, unknown> = {}) => ({ orderName: "#8101", kind: "RETURN_REFUND" as const, returnId: "r1", method: "CARD" as const, ...over });
+
+describe("return refund: preview", () => {
+  it("switched off: shows the articles, both choices and what the customer receives", async () => {
+    const { actions, gqlCalls } = setup(fileOf());
+    const p = await actions.preview(ask(), "sav");
+    expect(p).toMatchObject({ kind: "RETURN_REFUND", mode: "RETURN_CARD", amount: 142.5, enabled: false, reversible: false, returnId: "r1", method: "CARD", authorization: { ok: true } });
+    expect(p.items).toEqual([{ label: "Nike Dunk Low Panda (42)", quantity: 1, amount: 150 }]);
+    expect(p.returnQuote).toMatchObject({ gross: 150, days: 4, withinWindow: true, eu: false, card: { amount: 142.5, fee: 7.5 }, storeCredit: { amount: 157.5, bonus: 7.5 } });
+    expect(p.methods).toEqual([{ label: "Moyen de paiement d'origine (carte, TWINT)", amount: 142.5 }]);
+    expect(p.summary.join(" ")).toMatch(/150\.00 CHF moins 5 % de frais de retour \(7\.50 CHF\)/);
+    expect(p.summary.join(" ")).toMatch(/avoir de 157\.50 CHF/);
+    expect(p.customerNotice).toMatch(/e-mail de remboursement/);
+    expect(gqlCalls).toHaveLength(0);
+    const credit = await actions.preview(ask({ method: "STORE_CREDIT" }), "sav");
+    expect(credit).toMatchObject({ mode: "RETURN_STORE_CREDIT", amount: 157.5 });
+    // Shopify refunds at most what was paid: the preview shows the two movements.
+    expect(credit.methods).toEqual([
+      { label: "Remboursement en avoir", amount: 150 },
+      { label: "Bonus avoir 5 %", amount: 7.5 },
+    ]);
+    expect(credit.summary.join(" ")).toMatch(/le retour rembourse 150\.00 CHF en avoir .*puis le bonus de 7\.50 CHF est crédité à part/);
+    expect(credit.customerNotice).toMatch(/e-mail de remboursement pour 150\.00 CHF\. Le bonus de 7\.50 CHF est crédité sans e-mail/);
+    expect(gqlCalls).toHaveLength(0);
+  });
+  it("an EU customer gets the card refund in full", async () => {
+    const { actions } = setup(fileOf({ order: { shippingCountry: "FR" } }));
+    const p = await actions.preview(ask(), "sav");
+    expect(p.amount).toBe(150);
+    expect(p.summary.join(" ")).toMatch(/UE \(FR\).*sans frais/);
+  });
+  it("a partial return refunds only the article sent back", async () => {
+    const lines = [line(), line({ id: "222", title: "adidas Samba OG", size: "40", unitPrice: 110, sku: "B75806-40" })];
+    const ret = returnFile({ items: [{ title: "adidas Samba OG", size: "40", sku: "B75806-40", quantity: 1, unitPrice: 110, lineId: "222", priceFromOrder: true }], lineIds: ["222"] });
+    const { actions } = setup(fileOf({ lines, returns: [ret] }));
+    const p = await actions.preview(ask(), "sav");
+    expect(p).toMatchObject({ amount: 104.5, lineId: "222" }); // 110 − 5 % = 104.50
+  });
+  it("says why it cannot be done yet, with the amounts", async () => {
+    const catalogue = { title: "Nike Dunk Low Panda", size: "42", sku: "DD1391-100-42", quantity: 1, unitPrice: 150, lineId: null, priceFromOrder: false };
+    const cases: [Partial<SavReturnFile>, RegExp, "AGREEMENT" | "AMOUNT" | undefined][] = [
+      [{ localStatus: "pending_receipt" }, /pas encore reçu et contrôlé/, undefined],
+      [{ localStatus: "failed" }, /en erreur/, undefined],
+      [{ localStatus: "completed" }, /déjà remboursé/, undefined],
+      [{ reasonCode: "DEFECTIVE_ITEM", reasonLabel: "Article reçu défectueux" }, /pas un retour volontaire/, undefined],
+      [{ inspection: { condition: "worn", restocked: false, note: "semelle sale" } }, /portée.*Montant à confirmer par Théo\. Demander l'accord de Théo/, "AMOUNT"],
+      [{ createdAt: "2026-12-19T10:00:00Z", requestedAt: "2026-12-19T10:00:00Z", deliveredAt: "2026-12-04T09:00:00Z" }, /Retour demandé 15 jours après la livraison.*Demander l'accord de Théo/, "AGREEMENT"],
+      [{ items: [catalogue], lineIds: [] }, /Article pas retrouvé sur la commande.*Demander l'accord de Théo/, "AMOUNT"],
+      [{ deliveredAt: null }, /Date de livraison inconnue.*Demander l'accord de Théo/, "AGREEMENT"],
+    ];
+    for (const [over, reason, asked] of cases) {
+      const { actions } = setup(fileOf({ returns: [returnFile(over)] }));
+      const p = await actions.preview(ask(), "sav");
+      expect(p.authorization, JSON.stringify(over)).toEqual(asked ? { ok: false, reason: expect.stringMatching(reason), ask: asked } : { ok: false, reason: expect.stringMatching(reason) });
+      expect(p.amount).toBe(142.5);
+    }
+  });
+  it("Théo may refund outside the window; his agreement opens it for the SAV", async () => {
+    const late = returnFile({ createdAt: "2026-12-19T10:00:00Z", requestedAt: "2026-12-19T10:00:00Z" });
+    expect((await setup(fileOf({ returns: [late] })).actions.preview(ask(), "admin")).authorization.ok).toBe(true);
+    prismaMock.savRequest.findMany.mockResolvedValue([{ id: "Q1", action: "RETURN", lineId: "111", amount: null }]);
+    expect((await setup(fileOf({ returns: [late] })).actions.preview(ask(), "sav")).authorization).toEqual({ ok: true, requestId: "Q1" });
+  });
+  it("counts the 14 days to the customer's request in Shopify, not to the day the file was opened", async () => {
+    // Delivered on the 4th, asked on the 10th, accepted and filed on the 20th: day 6, in time.
+    const { actions } = setup(fileOf({ returns: [returnFile({ requestedAt: "2026-12-10T09:00:00Z", createdAt: "2026-12-20T10:00:00Z" })] }));
+    const p = await actions.preview(ask(), "sav");
+    expect(p.authorization).toEqual({ ok: true, requestId: null });
+    expect(p.returnQuote).toMatchObject({ days: 6, withinWindow: true });
+    expect(p.summary.join(" ")).toMatch(/Livré le 04\.12\.2026, retour demandé le 10\.12\.2026 : 6 jours, dans le délai de 14 jours\./);
+    expect(p.summary.join(" ")).not.toMatch(/date de demande inconnue/);
+  });
+  it("request date unknown: the file date is used, and the preview says so", async () => {
+    const { actions } = setup(fileOf({ returns: [returnFile({ requestedAt: null, createdAt: "2026-12-08T10:00:00Z" })] }));
+    const p = await actions.preview(ask(), "sav");
+    expect(p.returnQuote).toMatchObject({ days: 4, withinWindow: true });
+    expect(p.summary.join(" ")).toMatch(/Livré le 04\.12\.2026, dossier de retour ouvert le 08\.12\.2026 \(date de demande inconnue, date du dossier utilisée\) : 4 jours, dans le délai/);
+    expect(p.authorization.ok).toBe(true);
+  });
+  it("delivery date unknown: the preview says so, and the refund waits for Théo's agreement", async () => {
+    const file = fileOf({ returns: [returnFile({ deliveredAt: null })] });
+    const p = await setup(file).actions.preview(ask(), "sav");
+    expect(p.summary.join(" ")).toMatch(/Date de livraison inconnue : le délai de 14 jours ne peut pas être vérifié \(retour demandé le 08\.12\.2026\)/);
+    expect(p.authorization).toMatchObject({ ok: false, ask: "AGREEMENT" });
+    expect((await setup(file).actions.preview(ask(), "admin")).authorization).toEqual({ ok: false, reason: expect.stringMatching(/Suivi des retours/) });
+    prismaMock.savRequest.findMany.mockResolvedValue([{ id: "Q1", action: "RETURN_REFUND", lineId: "111", amount: null }]);
+    expect((await setup(file).actions.preview(ask(), "sav")).authorization).toEqual({ ok: true, requestId: "Q1" });
+  });
+  it("an article not found on the order is refused, even for Théo, until an amount is agreed", async () => {
+    const catalogue = returnFile({ items: [{ title: "Nike Dunk Low Panda", size: "42", sku: "OLD-SKU", quantity: 1, unitPrice: 150, lineId: null, priceFromOrder: false }], lineIds: [] });
+    const p = await setup(fileOf({ returns: [catalogue] })).actions.preview(ask(), "sav");
+    expect(p.items).toEqual([{ label: "Nike Dunk Low Panda (42) (prix catalogue)", quantity: 1, amount: 150 }]);
+    expect(p.summary.join(" ")).toMatch(/Montant à confirmer par Théo : les montants ci-dessous ne sont que le calcul de la règle\./);
+    expect((await setup(fileOf({ returns: [catalogue] })).actions.preview(ask(), "admin")).authorization.ok).toBe(false);
+    prismaMock.savRequest.findMany.mockResolvedValue([{ id: "Q4", action: "RETURN_REFUND", lineId: returnFileKey("r1"), amount: new Prisma.Decimal("120.00") }]);
+    const agreed = await setup(fileOf({ returns: [catalogue] })).actions.preview(ask(), "sav");
+    expect(agreed).toMatchObject({ amount: 120, authorization: { ok: true, requestId: "Q4", maxAmount: 120 } });
+  });
+  it("Théo's agreement on one return file does not open another return of the same order", async () => {
+    // r1: article not found on the order, Théo agreed on 120 from its window. r2: a worn pair nobody asked about.
+    const r1 = returnFile({ items: [{ title: "Nike Dunk Low Panda", size: "42", sku: "OLD-SKU", quantity: 1, unitPrice: 150, lineId: null, priceFromOrder: false }], lineIds: [] });
+    const lines = [line(), line({ id: "222", title: "adidas Samba OG", size: "40", unitPrice: 110, sku: "B75806-40" })];
+    const r2 = returnFile({ id: "r2", name: "#8101-R2", items: [{ title: "adidas Samba OG", size: "40", sku: "B75806-40", quantity: 1, unitPrice: 110, lineId: "222", priceFromOrder: true }], lineIds: ["222"], inspection: { condition: "worn", restocked: false, note: "semelle sale" } });
+    prismaMock.savRequest.findMany.mockResolvedValue([{ id: "Q6", action: "RETURN_REFUND", lineId: returnFileKey("r1"), amount: new Prisma.Decimal("120.00") }]);
+    const { actions, refundReturn } = setup(fileOf({ lines, returns: [r1, r2] }), { enabled: true });
+    expect((await actions.preview(ask(), "sav")).authorization).toEqual({ ok: true, requestId: "Q6", maxAmount: 120 });
+    expect((await actions.preview(ask({ returnId: "r2" }), "sav")).authorization).toMatchObject({ ok: false, ask: "AMOUNT" });
+    await expect(actions.execute({ ...ask({ returnId: "r2" }), opKey: "op-key-0012", expectedAmount: 104.5 }, "sav")).rejects.toMatchObject({ status: 403 });
+    expect(refundReturn).not.toHaveBeenCalled();
+  });
+  it("logistics may not refund, a refund already made from the file is not offered again", async () => {
+    expect((await setup(fileOf()).actions.preview(ask(), "logistics")).authorization.ok).toBe(false);
+    prismaMock.savAction.findMany.mockResolvedValue([{ action: "RETURN_REFUND", lineId: "111", amount: new Prisma.Decimal("142.50"), requestId: null, result: { returnId: "r1", method: "CARD" } }]);
+    expect((await setup(fileOf()).actions.preview(ask(), "sav")).authorization).toEqual({ ok: false, reason: expect.stringMatching(/déjà été remboursé depuis la fiche/) });
+  });
+  it("refuses an unknown file or a missing choice", async () => {
+    await expect(setup(fileOf()).actions.preview(ask({ returnId: "nope" }), "sav")).rejects.toMatchObject({ status: 404 });
+    await expect(setup(fileOf()).actions.preview(ask({ method: null }), "sav")).rejects.toThrow(/carte ou en avoir/);
+  });
+});
+
+describe("return refund: a worn pair and Théo's amount", () => {
+  const worn = () => fileOf({ returns: [returnFile({ inspection: { condition: "worn", restocked: false, note: "semelle sale" } })] });
+
+  it("his agreement without an amount: « montant à confirmer par Théo », and nothing can be confirmed", async () => {
+    prismaMock.savRequest.findMany.mockResolvedValue([{ id: "Q2", action: "RETURN_REFUND", lineId: "111", amount: null }]);
+    const { actions, refundReturn } = setup(worn(), { enabled: true });
+    const p = await actions.preview(ask(), "sav");
+    expect(p.authorization).toEqual({ ok: false, reason: expect.stringMatching(/L'accord de Théo ne donne pas de montant\. Montant à confirmer par Théo\./), ask: "AMOUNT" });
+    expect(p.summary.join(" ")).toMatch(/Montant à confirmer par Théo/);
+    await expect(actions.execute({ ...ask(), opKey: "op-key-0010", expectedAmount: 142.5 }, "sav")).rejects.toMatchObject({ status: 403, message: expect.stringMatching(/Montant à confirmer par Théo/) });
+    expect(refundReturn).not.toHaveBeenCalled();
+    expect(prismaMock.savAction.create).not.toHaveBeenCalled();
+  });
+  it("his agreement on an amount: refunded up to that amount, whichever the choice, and journaled with it", async () => {
+    prismaMock.savRequest.findMany.mockResolvedValue([{ id: "Q3", action: "RETURN_REFUND", lineId: "111", amount: new Prisma.Decimal("100.00") }]);
+    const { actions, refundReturn } = setup(worn(), { enabled: true });
+    const p = await actions.preview(ask(), "sav");
+    expect(p).toMatchObject({ amount: 100, methods: [{ amount: 100 }], authorization: { ok: true, requestId: "Q3", maxAmount: 100 } });
+    expect(p.returnQuote).toMatchObject({ card: { amount: 142.5 }, storeCredit: { amount: 157.5 } });
+    expect(p.summary.join(" ")).toMatch(/Accord de Théo sur le montant : 100\.00 CHF au plus\./);
+    expect(p.summary.join(" ")).toMatch(/100\.00 CHF remboursés sur le moyen de paiement d'origine : montant confirmé par Théo \(la règle donne 142\.50 CHF\)/);
+    expect((await actions.preview(ask({ method: "STORE_CREDIT" }), "sav")).amount).toBe(100);
+    const done = await actions.execute({ ...ask(), opKey: "op-key-0011", expectedAmount: 100 }, "sav");
+    expect(done.message).toBe("Retour remboursé : 100.00 CHF sur le moyen de paiement d'origine.");
+    expect(refundReturn).toHaveBeenCalledWith(expect.objectContaining({ method: "original", amount: 100, reason: expect.stringMatching(/montant confirmé par Théo, 100\.00 au lieu de 142\.50 CHF/) }));
+    const created = prismaMock.savAction.create.mock.calls[0][0].data;
+    expect(created).toMatchObject({ requestId: "Q3", mode: "RETURN_CARD" });
+    expect(created.amount.toString()).toBe("100");
+  });
+  it("an amount above what the rule gives changes nothing: Théo's amount only takes off", async () => {
+    prismaMock.savRequest.findMany.mockResolvedValue([{ id: "Q5", action: "RETURN_REFUND", lineId: "111", amount: new Prisma.Decimal("150.00") }]);
+    const { actions } = setup(worn());
+    expect(await actions.preview(ask(), "sav")).toMatchObject({ amount: 142.5, authorization: { ok: true, maxAmount: 150 } });
+    expect(await actions.preview(ask({ method: "STORE_CREDIT" }), "sav")).toMatchObject({ amount: 150 });
+  });
+});
+
+describe("return refund: confirmation", () => {
+  it("switched off: refused with « Actions désactivées sur le serveur », nothing is called or written", async () => {
+    const { actions, refundReturn } = setup(fileOf());
+    await expect(actions.execute({ ...ask(), opKey: "op-key-0001", expectedAmount: 142.5 }, "sav")).rejects.toMatchObject({ status: 403, message: expect.stringMatching(new RegExp(`^${SAV_ACTIONS_OFF}`)) });
+    expect(refundReturn).not.toHaveBeenCalled();
+    expect(prismaMock.savAction.create).not.toHaveBeenCalled();
+    expect(prismaMock.savAction.findUnique).not.toHaveBeenCalled();
+  });
+  it("switched on: the return refunds the paid price as store credit, the bonus is credited apart, both journaled", async () => {
+    const { actions, refundReturn, notify, bonusCalls } = setup(fileOf(), { enabled: true });
+    const done = await actions.execute({ ...ask({ method: "STORE_CREDIT" }), opKey: "op-key-0001", expectedAmount: 157.5, note: "client content" }, "sav");
+    expect(done.message).toBe("Avoir de 157.50 CHF créé pour le client : 150.00 CHF remboursés par le retour et 7.50 CHF de bonus.");
+    expect(done.bonus).toMatchObject({ returnId: "r1", amount: 7.5, status: "DONE", error: null });
+    // Never more than the paid price through the return: that is what Shopify refused at 157.50.
+    expect(refundReturn).toHaveBeenCalledTimes(1);
+    expect(refundReturn).toHaveBeenCalledWith({ id: "r1", method: "store_credit", amount: 150, reason: expect.stringMatching(/avoir \+5 % ; 150\.00 remboursés par le retour, bonus de 7\.50 crédité à part.*client content/), by: "SAV (fiche)" });
+    expect(bonusCalls).toEqual([{ id: "gid://shopify/Customer/77", creditInput: { creditAmount: { amount: "7.50", currencyCode: "CHF" } } }]);
+    const [refundRow, bonusRow] = prismaMock.savAction.create.mock.calls.map((c) => c[0].data);
+    expect(refundRow).toMatchObject({ action: "RETURN_REFUND", mode: "RETURN_STORE_CREDIT", lineId: "111", status: "PENDING", result: { returnId: "r1", method: "STORE_CREDIT", refund: 150, bonus: 7.5, customerId: "gid://shopify/Customer/77" } });
+    expect(refundRow.amount.toString()).toBe("150");
+    expect(bonusRow).toMatchObject({ opKey: "return-bonus-r1", action: "RETURN_REFUND", mode: "RETURN_CREDIT_BONUS", status: "PENDING", result: { returnId: "r1", customerId: "gid://shopify/Customer/77" } });
+    expect(bonusRow.amount.toString()).toBe("7.5");
+    const updates = prismaMock.savAction.update.mock.calls.map((c) => c[0].data);
+    expect(updates).toContainEqual(expect.objectContaining({ status: "DONE", result: expect.objectContaining({ returnId: "r1", method: "STORE_CREDIT", shopifyStatus: "CLOSED", refund: 150, bonus: 7.5 }) }));
+    expect(updates.at(-1)).toMatchObject({ status: "DONE", result: { transactionId: "gid://shopify/StoreCreditAccountCreditTransaction/5" } });
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "SAV #8101 : 157.50 CHF" }));
+  });
+  it("an order without a customer account cannot take store credit; the card stays open", async () => {
+    const file = fileOf();
+    file.customer = { ...file.customer, id: null };
+    const { actions, refundReturn } = setup(file, { enabled: true });
+    expect((await actions.preview(ask({ method: "STORE_CREDIT" }), "sav")).authorization).toEqual({ ok: false, reason: expect.stringMatching(/pas de compte client : un avoir n'est pas possible/) });
+    expect((await actions.preview(ask(), "sav")).authorization.ok).toBe(true);
+    await expect(actions.execute({ ...ask({ method: "STORE_CREDIT" }), opKey: "op-key-0013", expectedAmount: 157.5 }, "sav")).rejects.toMatchObject({ status: 403 });
+    expect(refundReturn).not.toHaveBeenCalled();
+  });
+  it("the card refund goes to the original payment", async () => {
+    const { actions, refundReturn } = setup(fileOf(), { enabled: true });
+    const done = await actions.execute({ ...ask(), opKey: "op-key-0002", expectedAmount: 142.5 }, "admin");
+    expect(done.message).toBe("Retour remboursé : 142.50 CHF sur le moyen de paiement d'origine.");
+    expect(refundReturn).toHaveBeenCalledWith(expect.objectContaining({ method: "original", amount: 142.5, reason: expect.stringMatching(/carte −5 %/), by: "Admin (fiche SAV)" }));
+  });
+  it("an amount that moved since the preview is read again, nothing is done", async () => {
+    const { actions, refundReturn } = setup(fileOf(), { enabled: true });
+    await expect(actions.execute({ ...ask({ method: "STORE_CREDIT" }), opKey: "op-key-0003", expectedAmount: 142.5 }, "sav")).rejects.toMatchObject({ status: 409 });
+    expect(refundReturn).not.toHaveBeenCalled();
+    expect(prismaMock.savAction.create).not.toHaveBeenCalled();
+  });
+  it("not yet received: refused before anything is written", async () => {
+    const { actions, refundReturn } = setup(fileOf({ returns: [returnFile({ localStatus: "pending_receipt" })] }), { enabled: true });
+    await expect(actions.execute({ ...ask(), opKey: "op-key-0004", expectedAmount: 142.5 }, "sav")).rejects.toMatchObject({ status: 403 });
+    expect(refundReturn).not.toHaveBeenCalled();
+  });
+  it("a refusal of the return flow is journaled as failed, with its words", async () => {
+    const refusal = Object.assign(new Error("Ce retour a changé d'état entre-temps. Recharge la page."), { status: 409 });
+    const { actions } = setup(fileOf(), { enabled: true, refund: async () => Promise.reject(refusal) });
+    await expect(actions.execute({ ...ask(), opKey: "op-key-0005", expectedAmount: 142.5 }, "sav")).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/n'a pas été remboursé : Ce retour a changé d'état/) });
+    expect(prismaMock.savAction.update.mock.calls.at(-1)![0].data).toMatchObject({ status: "FAILED" });
+  });
+  it("no clear answer from Shopify: journaled as failed, the person checks before trying again", async () => {
+    const { actions } = setup(fileOf(), { enabled: true, refund: async () => Promise.reject(new Error("fetch failed")) });
+    await expect(actions.execute({ ...ask(), opKey: "op-key-0007", expectedAmount: 142.5 }, "sav")).rejects.toMatchObject({ status: 502, message: expect.stringMatching(/Pas de réponse claire de Shopify pour ce retour/) });
+    expect(prismaMock.savAction.update.mock.calls.at(-1)![0].data).toMatchObject({ status: "FAILED" });
+  });
+});
+
+describe("every button: the preview says what, how much and what the customer receives", () => {
+  it("cancelling the only article lists it with the delivery fee, and stays refused while switched off", async () => {
+    const file = fileOf({ lines: [line({ stage: "NOT_BOUGHT", shippedAt: null, deliveredAt: null, returnStatus: null })], returns: [] });
+    const { actions } = setup(file);
+    const p = await actions.preview({ orderName: "#8101", kind: "CANCEL", lineId: "111" }, "sav");
+    expect(p).toMatchObject({ mode: "CANCEL_ORDER", amount: 158, enabled: false, returnQuote: null });
+    expect(p.items).toEqual([
+      { label: "Nike Dunk Low Panda (42)", quantity: 1, amount: 150 },
+      { label: "Livraison (Standard)", quantity: 1, amount: 8 },
+    ]);
+    expect(p.customerNotice).toMatch(/annulation et de remboursement/);
+    await expect(actions.execute({ orderName: "#8101", kind: "CANCEL", lineId: "111", opKey: "op-key-0006" }, "sav")).rejects.toMatchObject({ status: 403, message: expect.stringMatching(/^Actions désactivées sur le serveur/) });
+  });
+  it("an address change lists what still leaves and says the shop writes nothing to the customer", async () => {
+    const file = fileOf({ lines: [line({ stage: "BOUGHT", shippedAt: null, deliveredAt: null, returnStatus: null })], returns: [] });
+    const p = await setup(file).actions.preview({ orderName: "#8101", kind: "ADDRESS_CHANGE", address: { lastName: "Muster", address1: "Rue Neuve 2", zip: "1003", city: "Lausanne", countryCode: "CH" } }, "sav");
+    expect(p).toMatchObject({ mode: "ADDRESS_CHANGE", amount: 0, reversible: true, enabled: false });
+    expect(p.items).toEqual([{ label: "Nike Dunk Low Panda (42)", quantity: 1, amount: 150 }]);
+    expect(p.customerNotice).toMatch(/n'envoie rien/);
+  });
+});

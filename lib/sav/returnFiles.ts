@@ -1,0 +1,175 @@
+import { quoteReturnRefund, type ReturnRefundQuote } from "./returnFees";
+import type { SavLine } from "./rules";
+
+/**
+ * A Shopify return file (MarketplaceReturn) as the SAV order file shows it: which articles went back, at what
+ * price, from which delivery, and where the file stands. Pure: the caller reads the row and the live order lines.
+ *
+ * The price is what the customer paid for the order line (after discounts), not the catalogue price the return
+ * file keeps: the refund is computed on what was paid.
+ *
+ * The 14 days run from the delivery to the customer's request: the date of the return in Shopify
+ * (rawJson.return.createdAt, written by the return sync), not the day our file was opened, which can be days
+ * later when a request is accepted late. Unknown: the file date stands in, and the screens say so.
+ */
+
+export type SavReturnItem = {
+  title: string;
+  size: string | null;
+  sku: string | null;
+  quantity: number;
+  /** Paid for one unit: from the order line when found, else the catalogue price of the return file. */
+  unitPrice: number;
+  /** The order line this unit came from, when found. */
+  lineId: string | null;
+  priceFromOrder: boolean;
+};
+
+export type SavReturnFile = {
+  id: string;
+  /** Shopify name of the return (#8101-R1), when known. */
+  name: string | null;
+  /** Where it stands, in words. */
+  status: string;
+  /** pending_receipt | failed | inspecting | inspected | refunding | completed | rejected */
+  localStatus: string;
+  /** When our file was opened. */
+  createdAt: string;
+  /** When the customer asked for the return in Shopify, when known. */
+  requestedAt: string | null;
+  /** Tracking number of the return label. */
+  label: string | null;
+  reasonCode: string | null;
+  reasonLabel: string | null;
+  currency: string;
+  items: SavReturnItem[];
+  /** Order lines in this return. */
+  lineIds: string[];
+  /** Earliest delivery (or estimate) of those lines: the start of the 14 days. */
+  deliveredAt: string | null;
+  /** Check of the pair at reception (ops console). */
+  inspection: { condition: string; restocked: boolean; note: string | null } | null;
+  /** The refund already made on this file. */
+  refund: { method: string; amount: number } | null;
+};
+
+export type ReturnRow = {
+  id: string;
+  externalOrderLineId: string | null;
+  productId: string | null;
+  productTitle: string | null;
+  sku: string | null;
+  quantity: number | null;
+  returnAmount: unknown;
+  currency: string | null;
+  localStatus: string;
+  createdAt: Date | string;
+  returnLabelNumber: string | null;
+  returnReasonCode: string | null;
+  returnReasonLabel: string | null;
+  rawJson: unknown;
+};
+
+export const RETURN_WORDS: Record<string, string> = {
+  pending_receipt: "en attente de réception",
+  inspecting: "en contrôle",
+  inspected: "contrôlé, remboursement à faire",
+  refunding: "remboursement en cours",
+  completed: "terminé, remboursé",
+  rejected: "refusé",
+  failed: "en erreur",
+};
+
+/** Said wherever the window is counted from the file date because the request date is not known. */
+export const REQUEST_DATE_UNKNOWN = "date de demande inconnue, date du dossier utilisée";
+
+/** The moment the 14 days are counted to: the customer's request when known, else the day our file was opened. */
+export function returnRequestDate(file: Pick<SavReturnFile, "requestedAt" | "createdAt">): { at: string; known: boolean } {
+  return file.requestedAt ? { at: file.requestedAt, known: true } : { at: file.createdAt, known: false };
+}
+
+/** What a return file gives back by the rule of 2026-12-09: the same quote on the order file and in the preview. */
+export function quoteReturnFile(file: Pick<SavReturnFile, "items" | "deliveredAt" | "requestedAt" | "createdAt">, order: { currency: string; countryCode: string | null }): ReturnRefundQuote {
+  return quoteReturnRefund({ items: file.items, currency: order.currency, deliveredAt: file.deliveredAt, requestedAt: returnRequestDate(file).at, countryCode: order.countryCode });
+}
+
+const num = (v: unknown): number => {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+};
+const numericId = (gid: unknown) => String(gid ?? "").replace(/^gid:\/\/shopify\/\w+\//, "");
+const norm = (s: unknown) => String(s ?? "").trim().toLowerCase();
+const obj = (v: unknown): Record<string, any> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, any>) : {});
+/** An ISO moment, or null when absent or unreadable. */
+const isoOrNull = (v: unknown): string | null => {
+  if (typeof v !== "string" || !v.trim()) return null;
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+};
+
+export function toReturnFile(row: ReturnRow, lines: SavLine[], fallbackCurrency = "CHF"): SavReturnFile {
+  const raw = obj(row.rawJson);
+  const rawItems: any[] = Array.isArray(raw.lineItems) ? raw.lineItems : [];
+  const source =
+    rawItems.length > 0
+      ? rawItems.map((l) => ({ title: String(l?.title ?? "Article"), size: l?.variantTitle ? String(l.variantTitle) : null, sku: l?.sku ? String(l.sku) : null, quantity: Math.max(1, Math.floor(num(l?.quantity)) || 1), unitAmount: l?.unitAmount === null || l?.unitAmount === undefined ? null : num(l.unitAmount) }))
+      : [{ title: String(row.productTitle ?? "Article"), size: null, sku: row.sku, quantity: Math.max(1, row.quantity ?? 1), unitAmount: row.quantity ? num(row.returnAmount) / Math.max(1, row.quantity) : num(row.returnAmount) }];
+
+  const used = new Set<string>();
+  const firstLineId = row.productId ? numericId(row.productId) : null;
+  const legacyLineId = row.externalOrderLineId ? numericId(row.externalOrderLineId) : null;
+  const articles = lines;
+  const pick = (item: (typeof source)[number], index: number): SavLine | null => {
+    const free = (l: SavLine) => !used.has(l.id);
+    const bySku = item.sku ? articles.find((l) => free(l) && l.sku && norm(l.sku) === norm(item.sku)) : undefined;
+    if (bySku) return bySku;
+    if (index === 0) {
+      const byId = articles.find((l) => free(l) && (l.id === firstLineId || l.id === legacyLineId));
+      if (byId) return byId;
+    }
+    const byName = articles.find((l) => free(l) && norm(l.title) === norm(item.title) && (item.size === null || norm(l.size) === norm(item.size)));
+    if (byName) return byName;
+    return source.length === 1 && articles.length === 1 && free(articles[0]) ? articles[0] : null;
+  };
+
+  const items: SavReturnItem[] = source.map((item, index) => {
+    const line = pick(item, index);
+    if (line) used.add(line.id);
+    return {
+      title: item.title,
+      size: item.size ?? line?.size ?? null,
+      sku: item.sku,
+      quantity: line ? Math.min(item.quantity, Math.max(1, line.quantity)) : item.quantity,
+      unitPrice: line ? line.unitPrice : (item.unitAmount ?? 0),
+      lineId: line?.id ?? null,
+      priceFromOrder: Boolean(line),
+    };
+  });
+  const lineIds = [...new Set(items.map((i) => i.lineId).filter((id): id is string => Boolean(id)))];
+  const delivered = lineIds
+    .map((id) => lines.find((l) => l.id === id)?.deliveredAt ?? null)
+    .filter((d): d is string => Boolean(d))
+    .sort((a, b) => new Date(a).getTime() - new Date(b).getTime());
+
+  const inspection = obj(raw.opsInspection);
+  const refund = obj(raw.opsRefund);
+  const legacyCredit = obj(raw.storeCredit);
+  const refundAmount = refund.amount ?? legacyCredit.amount;
+  return {
+    id: row.id,
+    name: raw.return?.name ? String(raw.return.name) : null,
+    status: RETURN_WORDS[row.localStatus] ?? row.localStatus,
+    localStatus: row.localStatus,
+    createdAt: new Date(row.createdAt).toISOString(),
+    requestedAt: isoOrNull(raw.return?.createdAt),
+    label: row.returnLabelNumber,
+    reasonCode: row.returnReasonCode,
+    reasonLabel: row.returnReasonLabel,
+    currency: String(row.currency || fallbackCurrency),
+    items,
+    lineIds,
+    deliveredAt: delivered[0] ?? null,
+    inspection: inspection.condition ? { condition: String(inspection.condition), restocked: inspection.restocked === true, note: inspection.note ? String(inspection.note) : null } : null,
+    refund: refundAmount !== undefined && refundAmount !== null ? { method: String(refund.method ?? (legacyCredit.amount !== undefined ? "store_credit" : "original")), amount: num(refundAmount) } : null,
+  };
+}

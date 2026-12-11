@@ -18,11 +18,13 @@ describe("shop read-only switch", () => {
     expect(isShopifyMutation("query { node(id: 1) { ... on Order { mutationCount } } }")).toBe(false);
   });
 
-  it("knows the SAV documents: the preview reads, the three others change", () => {
+  it("knows the SAV documents: the preview and the bonus lookup read, the others change", () => {
     expect(isShopifyMutation(SAV_ACTION_DOCUMENTS.preview)).toBe(false);
+    expect(isShopifyMutation(SAV_ACTION_DOCUMENTS.bonusLookup)).toBe(false);
     expect(isShopifyMutation(SAV_ACTION_DOCUMENTS.refund)).toBe(true);
     expect(isShopifyMutation(SAV_ACTION_DOCUMENTS.cancel)).toBe(true);
     expect(isShopifyMutation(SAV_ACTION_DOCUMENTS.address)).toBe(true);
+    expect(isShopifyMutation(SAV_ACTION_DOCUMENTS.bonus)).toBe(true);
   });
 
   it("is off unless asked", () => {

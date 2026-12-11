@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { SAV_ACTION_KINDS, type SavActionKind } from "@/lib/sav/actionRules";
+import { RETURN_REFUND_METHODS, SAV_ACTION_KINDS, type ReturnRefundMethod, type SavActionKind } from "@/lib/sav/actionRules";
 import { SavActionError, type ActionInput } from "@/lib/sav/actions";
 
 /** Body of a preview or an execution → the action asked, or null when it is not readable. */
@@ -9,12 +9,16 @@ export function readActionInput(body: Record<string, unknown>): ActionInput | nu
   const rawAmount = body.amount;
   const amount = rawAmount === null || rawAmount === undefined || rawAmount === "" ? null : Number(rawAmount);
   if (amount !== null && (!Number.isFinite(amount) || amount < 0 || amount > 100_000)) return null;
+  const method = body.method === null || body.method === undefined || body.method === "" ? null : (String(body.method) as ReturnRefundMethod);
+  if (method !== null && !RETURN_REFUND_METHODS.includes(method)) return null;
   return {
     orderName: String(body.order ?? ""),
     kind,
     lineId: body.lineId ? String(body.lineId).slice(0, 60) : null,
     amount,
     address: body.address && typeof body.address === "object" ? (body.address as Record<string, unknown>) : null,
+    returnId: body.returnId ? String(body.returnId).slice(0, 80) : null,
+    method,
   };
 }
 

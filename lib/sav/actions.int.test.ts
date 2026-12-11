@@ -48,7 +48,7 @@ function fileOf(name: string, lines: SavLine[], over: Partial<SavOrder> = {}): O
     order,
     shopifyOrderId: name.replace(/\D/g, "") || "1",
     adminUrl: null,
-    customer: { firstName: "Ana", lastName: "Muster", email: null },
+    customer: { id: "gid://shopify/Customer/77", firstName: "Ana", lastName: "Muster", email: null },
     language: "fr",
     shippingAddress: "Ana Muster, Rue du Lac 1, 1000 Lausanne, CH",
     address: { firstName: "Ana", lastName: "Muster", company: "", address1: "Rue du Lac 1", address2: "", zip: "1000", city: "Lausanne", countryCode: "CH", phone: "" },
@@ -104,6 +104,9 @@ describe.skipIf(!URL)("SAV actions (journal and shop calls)", () => {
       notify: async (m) => void notes.push(`${m.title} | ${m.message}`),
       enabled: () => opts.enabled !== false,
       now: () => new Date(),
+      refundReturn: async () => {
+        throw new Error("no return refund in these tests");
+      },
     });
     return { actions, calls, notes };
   }
