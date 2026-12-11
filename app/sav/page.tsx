@@ -164,11 +164,12 @@ export default function SavTodayPage() {
       return { ...d, requests, counts: { ...d.counts, requests: requests.length } };
     });
 
+  const [tab, setTab] = useState<"retours" | "colis" | "demandes" | "retards" | "gorgias">("retours");
   const now = new Date();
   const late = data ? (allLate ? data.late : data.late.slice(0, 20)) : [];
 
   return (
-    <div className="mx-auto max-w-4xl space-y-4 p-4">
+    <div className="mx-auto max-w-6xl space-y-4 p-4">
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">SAV aujourd&apos;hui</h1>
@@ -197,18 +198,44 @@ export default function SavTodayPage() {
       ))}
 
       {data ? (
-        <div className="flex flex-wrap gap-2 text-sm">
-          <Chip tone={data.counts.tasks ? "amber" : "green"}>{data.counts.tasks} retour(s) à décider</Chip>
-          <Chip tone={data.counts.lostParcels ? "red" : "green"}>{data.counts.lostParcels} colis bloqué(s)</Chip>
-          <Chip tone={data.counts.requests ? "amber" : "green"}>{data.counts.requests} demande(s) à Théo</Chip>
-          <Chip tone={data.counts.late ? "red" : "green"}>{data.counts.late} livraison(s) en retard</Chip>
-          <Chip tone={data.counts.returns ? "amber" : "green"}>{data.counts.returns} retour(s) ouvert(s)</Chip>
-          <Chip tone={data.gorgias.configured ? (data.counts.gorgias ? "blue" : "green") : "slate"}>{data.gorgias.configured ? `${data.counts.gorgias} ticket(s) Gorgias ouvert(s)` : "Gorgias pas branché"}</Chip>
+        <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3 dark:border-slate-700" role="tablist">
+          {(
+            [
+              ["retours", "Retours", data.counts.tasks + data.counts.returns, data.counts.tasks ? "amber" : "slate"],
+              ["colis", "Colis bloqués", data.counts.lostParcels, "red"],
+              ["demandes", "Demandes à Théo", data.counts.requests, "amber"],
+              ["retards", "Livraisons en retard", data.counts.late, "red"],
+              ["gorgias", data.gorgias.configured ? "Gorgias" : "Gorgias (pas branché)", data.counts.gorgias, "blue"],
+            ] as const
+          ).map(([key, label, count, tone]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={tab === key}
+              onClick={() => setTab(key)}
+              className={`inline-flex items-center gap-2 rounded-lg border px-4 py-2 text-sm font-medium transition ${
+                tab === key
+                  ? "border-slate-900 bg-slate-900 text-white dark:border-[#55b3f3] dark:bg-[#55b3f3] dark:text-slate-950"
+                  : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              }`}
+            >
+              {label}
+              <span
+                className={`min-w-[1.5rem] rounded-full px-1.5 text-center text-xs font-semibold leading-5 ${
+                  count === 0 ? "bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300" : tone === "red" ? "bg-red-500 text-white" : tone === "amber" ? "bg-amber-500 text-white" : tone === "blue" ? "bg-blue-500 text-white" : "bg-slate-500 text-white"
+                }`}
+              >
+                {count}
+              </span>
+            </button>
+          ))}
         </div>
       ) : null}
 
       {data ? (
         <>
+          {tab === "retours" ? (
           <Section title="Retours à décider" count={data.tasks.length} hint="Une paire est revenue (scan à l'entrepôt ou carnet) : écrire ce que le client reçoit. Rien n'est remboursé d'ici." more={{ href: "/sav/taches", label: "Toutes les tâches" }}>
             {data.tasks.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucun retour en attente de décision.</p> : null}
             <ul className="space-y-3">
@@ -217,7 +244,9 @@ export default function SavTodayPage() {
               ))}
             </ul>
           </Section>
+          ) : null}
 
+          {tab === "colis" ? (
           <Section
             title="Colis bloqués"
             count={data.lostParcels.length}
@@ -232,7 +261,9 @@ export default function SavTodayPage() {
               ))}
             </ul>
           </Section>
+          ) : null}
 
+          {tab === "demandes" ? (
           <Section title="Demandes à Théo en attente" count={data.requests.length} hint="Questions posées depuis une fiche commande. Théo répond ici, la réponse revient sur la fiche." more={{ href: "/sav/demandes", label: "Toutes les demandes" }}>
             {data.requests.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucune demande en attente.</p> : null}
             <ul className="space-y-4">
@@ -241,7 +272,9 @@ export default function SavTodayPage() {
               ))}
             </ul>
           </Section>
+          ) : null}
 
+          {tab === "retards" ? (
           <Section
             title="Livraisons en retard"
             count={data.late.length}
@@ -256,7 +289,9 @@ export default function SavTodayPage() {
             </ul>
             {data.late.length > 20 ? <Btn onClick={() => setAllLate((v) => !v)}>{allLate ? "Voir les 20 premières" : `Tout voir (${data.late.length})`}</Btn> : null}
           </Section>
+          ) : null}
 
+          {tab === "retours" ? (
           <Section
             title="Dossiers de retour ouverts"
             count={(data.returnFiles ?? []).length}
@@ -270,7 +305,9 @@ export default function SavTodayPage() {
               ))}
             </ul>
           </Section>
+          ) : null}
 
+          {tab === "retours" ? (
           <Section title="Paires revenues sans dossier" count={data.returns.length} hint="Retours vus par l'entrepôt ou notés dans le carnet, pas encore décidés. « Décider » mène à la tâche." more={{ href: "/ops/retours", label: "Suivi des retours" }}>
             {data.returns.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucun retour ouvert.</p> : null}
             <ul className="space-y-3">
@@ -279,7 +316,9 @@ export default function SavTodayPage() {
               ))}
             </ul>
           </Section>
+          ) : null}
 
+          {tab === "gorgias" ? (
           <Section
             title="Gorgias"
             count={data.gorgias.tickets.length}
@@ -295,6 +334,7 @@ export default function SavTodayPage() {
               ))}
             </ul>
           </Section>
+          ) : null}
         </>
       ) : null}
     </div>
