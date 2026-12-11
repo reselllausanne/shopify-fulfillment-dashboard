@@ -55,6 +55,7 @@ import { redactSecrets } from "@/lib/stockxBuyer/redact";
 import { checkGoat, goatAlertText } from "@/lib/stockxBuyer/goatWatch";
 import { galaxusChannel, recordVerdict, type VerdictChannel, type VerdictSource } from "@/lib/stockxBuyer/verdictStore";
 import type { LiveLaneTotals } from "@/lib/stockxAutoCheckout/liveQuote";
+import { retailReferenceChf, suspectCheapVerdict, SUSPECT_CHEAP_REASON } from "@/lib/stockxBuyer/suspectCheap";
 import {
   BUYER_DIR,
   ON_FILE,
@@ -434,7 +435,8 @@ async function handleOutcome(
  */
 type LiveGate =
   | { kind: "pass"; hint: LiveQuoteHint | null; detail: string }
-  | { kind: "refuse"; verdict: Exclude<LiveGateVerdict, { status: "buyable" | "wrong_lane_only" }>; hint: LiveQuoteHint };
+  | { kind: "refuse"; verdict: Exclude<LiveGateVerdict, { status: "buyable" | "wrong_lane_only" }>; hint: LiveQuoteHint }
+  | { kind: "suspect"; detail: string; hint: LiveQuoteHint };
 
 async function liveGateFor(
   rt: Runtime,
@@ -450,6 +452,13 @@ async function liveGateFor(
   const hint = toLiveQuoteHint(q.quote, q.product.fetchedAt);
   const verdict = evaluateLiveQuote({ lanes: q.quote.lanes, sellChf: input.sellChf, policy: input.policy });
   if (verdict.status === "buyable" || verdict.status === "wrong_lane_only") {
+    const cheapest = Math.min(...Object.values(q.quote.lanes).filter((v): v is number => typeof v === "number" && v > 0));
+    const retail = await retailReferenceChf(supplierVariantId).catch(() => null);
+    const sus = suspectCheapVerdict({ stockxChf: Number.isFinite(cheapest) ? cheapest : null, retailChf: retail });
+    if (sus.suspect) {
+      rt.counters.liveGateRefused += 1;
+      return { kind: "suspect", detail: sus.detail, hint };
+    }
     // wrong_lane_only: the page path mails ops with the Standard offer; keep that behaviour.
     rt.counters.liveGatePass += 1;
     return { kind: "pass", hint, detail: verdict.detail };
@@ -548,6 +557,26 @@ async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number>
         sellChf: j.saleChf,
         policy: { kind: "desired", desired: j.express ? "EXPRESS" : "STANDARD", maxAllInChf: Math.min(SHOPIFY_MAX_ALL_IN_CHF, rt.cfg.maxAllInChf) },
       });
+      if (gate.kind === "suspect") {
+        log(`live gate ${j.orderRef} ${SUSPECT_CHEAP_REASON} — ${gate.detail}`);
+        if (!rt.cfg.dryRun) {
+          await appendEvent({ t: Date.now(), ev: "attempt", key: j.key, source: "shopify", orderRef: j.orderRef, title: j.title, sizeEU: j.sizeEU, slug: j.slug });
+        }
+        await handleOutcome(
+          rt,
+          {
+            key: j.key,
+            source: "shopify",
+            orderRef: j.orderRef,
+            title: j.title,
+            express: j.express,
+            createdAt: j.createdAt,
+            ctx: { sellChf: j.saleChf, liveLanes: gate.hint.lanes, source: "live_gate" },
+          },
+          classifyResult({ kind: "needs_human", reason: SUSPECT_CHEAP_REASON, detail: gate.detail })
+        );
+        continue;
+      }
       if (gate.kind === "refuse") {
         log(`live gate ${j.orderRef} ${gate.verdict.status} — ${gate.verdict.detail}`);
         if (!rt.cfg.dryRun) {
@@ -773,6 +802,23 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
     let liveQuote: LiveQuoteHint | null = null;
     if (!forced && !caps.has(String(pair.galaxusOrderId)) && rt.cfg.liveGate) {
       const gated = await galaxusLiveGate(rt, pair);
+      if (gated.kind === "suspect") {
+        const k = pairKey(pair);
+        night[k] = {
+          status: "needs_review",
+          reason: SUSPECT_CHEAP_REASON,
+          detail: gated.detail.slice(0, 300),
+          at: Date.now(),
+          title: pair.productName,
+          orderId: pair.galaxusOrderId,
+          failCounts: night[k]?.failCounts,
+        };
+        await saveNightState(night);
+        log(`live gate galaxus ${pair.galaxusOrderId} u${pair.unitIndex} ${SUSPECT_CHEAP_REASON} — ${gated.detail}`);
+        await mirrorGalaxus(rt, pair, key, night[k]!, { liveLanes: gated.hint.lanes, source: "live_gate" });
+        handled += 1;
+        continue;
+      }
       if (gated.kind === "refuse") {
         const k = pairKey(pair);
         night[k] = {

@@ -138,7 +138,7 @@ export function classifyResult(r: RawCheckoutResult): JobOutcome {
     return { kind: "verdict", status: "needs_review", reason, detail };
   }
   // A possible duplicate (unlinked StockX buy, Gmail receipt) is NEVER bought through.
-  if (reason === "prebuy_dedupe" || reason === "already_matched") {
+  if (reason === "prebuy_dedupe" || reason === "already_matched" || reason === "suspect_cheap") {
     return { kind: "verdict", status: "needs_review", reason, detail };
   }
   if (TRANSIENT_REASONS.has(reason) || r.kind === "needs_human") {

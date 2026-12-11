@@ -41,7 +41,8 @@ export const GMAIL_PROOF_DEADLINE_MS = 45_000;
 export async function findStockxConfirmationMail(
   title: string,
   sinceMs: number,
-  deadlineMs = GMAIL_PROOF_DEADLINE_MS
+  deadlineMs = GMAIL_PROOF_DEADLINE_MS,
+  exclude?: ReadonlySet<string>
 ): Promise<GmailProof> {
   const user = String(process.env.STOCKX_OTP_IMAP_USER ?? "").trim();
   const pass = String(process.env.STOCKX_OTP_IMAP_PASSWORD ?? "").replace(/\s+/g, "");
@@ -59,13 +60,18 @@ export async function findStockxConfirmationMail(
     }, deadlineMs);
   });
   try {
-    return await Promise.race([readConfirmationMail(client, title, sinceMs), deadline]);
+    return await Promise.race([readConfirmationMail(client, title, sinceMs, exclude), deadline]);
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function readConfirmationMail(client: ImapFlow, title: string, sinceMs: number): Promise<GmailProof> {
+async function readConfirmationMail(
+  client: ImapFlow,
+  title: string,
+  sinceMs: number,
+  exclude?: ReadonlySet<string>
+): Promise<GmailProof> {
   try {
     await client.connect();
     const lock = await client.getMailboxLock("INBOX");
@@ -80,7 +86,10 @@ async function readConfirmationMail(client: ImapFlow, title: string, sinceMs: nu
         if (!isConfirmationSubject(subject)) continue;
         const body = String(p.text || "").slice(0, 4000);
         if (!mailMatchesTitle(subject, body, title)) continue;
-        return { kind: "found", orderNumber: body.match(ORDER_NUM)?.[0] ?? subject.match(ORDER_NUM)?.[0] ?? null, subject };
+        const orderNumber = body.match(ORDER_NUM)?.[0] ?? subject.match(ORDER_NUM)?.[0] ?? null;
+        // Same product, other unit/order already linked: that mail proves an earlier buy, not this one.
+        if (orderNumber && exclude?.has(orderNumber)) continue;
+        return { kind: "found", orderNumber, subject };
       }
       return { kind: "none" };
     } finally {
@@ -98,11 +107,12 @@ export async function waitForStockxConfirmationMail(
   title: string,
   sinceMs: number,
   tries = 6,
-  everyMs = 15_000
+  everyMs = 15_000,
+  exclude?: ReadonlySet<string>
 ): Promise<GmailProof> {
   let last: GmailProof = { kind: "none" };
   for (let i = 0; i < tries; i += 1) {
-    last = await findStockxConfirmationMail(title, sinceMs);
+    last = await findStockxConfirmationMail(title, sinceMs, GMAIL_PROOF_DEADLINE_MS, exclude);
     if (last.kind === "found") return last;
     if (last.kind === "unavailable") return last;
     if (i < tries - 1) await new Promise((r) => setTimeout(r, everyMs));

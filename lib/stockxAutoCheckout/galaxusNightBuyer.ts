@@ -1094,7 +1094,12 @@ export async function processPair(
       }
       // Readable API list, no order. The API can lag: never re-click without Gmail proof.
       // Rule (user): if not sure the buy happened, only check, never retry.
-      const proof = await waitForStockxConfirmationMail(pair.productName, firstNoNumberAt ?? startedAt);
+      const claimed = new Set(
+        Object.values(state)
+          .map((s) => s?.stockxOrderNumber)
+          .filter((n): n is string => typeof n === "string" && n.length > 0)
+      );
+      const proof = await waitForStockxConfirmationMail(pair.productName, firstNoNumberAt ?? startedAt, 6, 15_000, claimed);
       if (proof.kind === "found" && proof.orderNumber) {
         noOrderStreak = nextPaymentStreak(noOrderStreak, "order");
         state[key] = {
