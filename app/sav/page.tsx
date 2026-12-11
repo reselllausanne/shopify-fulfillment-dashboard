@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import type { SavRequestRow } from "@/lib/sav/requests";
 import type { SavTaskRow } from "@/lib/sav/tasks";
-import type { LateUnit, ReturnRow, SavToday } from "@/lib/sav/today";
+import type { LateUnit, ReturnFileRow, ReturnRow, SavToday } from "@/lib/sav/today";
 import { GorgiasNotConfigured, GorgiasTicketRow } from "./_components/GorgiasParts";
 import { RequestItem } from "./_components/RequestItem";
 import { TaskItem, orderHref, orderLinkWord } from "./_components/TaskItem";
@@ -77,6 +77,29 @@ function LateRow({ u }: { u: LateUnit }) {
   );
 }
 
+function ReturnFileLine({ r }: { r: ReturnFileRow }) {
+  const href = orderHref(r.platform === "decathlon" ? "DECATHLON" : "SHOPIFY", r.orderName);
+  return (
+    <li className="rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700">
+      <div className="flex flex-wrap items-center gap-2">
+        <Chip tone={r.owner === "WAREHOUSE" ? "slate" : "amber"}>{r.owner === "WAREHOUSE" ? "Entrepôt" : "SAV"}</Chip>
+        <Chip>{r.platform === "decathlon" ? "Decathlon" : "Shopify"}</Chip>
+        <span className="font-medium text-slate-900 dark:text-slate-100">{r.orderName}</span>
+        <span className="text-xs text-slate-500 dark:text-slate-400">ouvert le {fmtDay(r.createdAt)}</span>
+      </div>
+      {r.productTitle ? <p className="mt-1 text-slate-900 dark:text-slate-100">{r.productTitle}</p> : null}
+      <p className="text-slate-700 dark:text-slate-300">{r.word}</p>
+      {href ? (
+        <div className="mt-2">
+          <Link href={href} className={btnCls()}>
+            {orderLinkWord(r.platform === "decathlon" ? "DECATHLON" : "SHOPIFY")}
+          </Link>
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
 function ReturnLine({ r }: { r: ReturnRow }) {
   const href = orderHref(r.channel, r.orderName);
   return (
@@ -132,7 +155,7 @@ export default function SavTodayPage() {
       const tasks = keep(d.tasks);
       const lostParcels = keep(d.lostParcels);
       const returns = item.status === "OPEN" ? d.returns : d.returns.filter((r) => r.taskId !== item.id);
-      return { ...d, tasks, lostParcels, returns, counts: { ...d.counts, tasks: tasks.length, lostParcels: lostParcels.length, returns: returns.length } };
+      return { ...d, tasks, lostParcels, returns, counts: { ...d.counts, tasks: tasks.length, lostParcels: lostParcels.length, returns: returns.length + (d.returnFiles?.length ?? 0) } };
     });
   const replaceRequest = (item: SavRequestRow) =>
     setData((d) => {
@@ -234,7 +257,21 @@ export default function SavTodayPage() {
             {data.late.length > 20 ? <Btn onClick={() => setAllLate((v) => !v)}>{allLate ? "Voir les 20 premières" : `Tout voir (${data.late.length})`}</Btn> : null}
           </Section>
 
-          <Section title="Retours ouverts" count={data.returns.length} hint="Retours vus par l'entrepôt ou notés dans le carnet, pas encore décidés. « Décider » mène à la tâche." more={{ href: "/ops/retours", label: "Suivi des retours" }}>
+          <Section
+            title="Dossiers de retour ouverts"
+            count={(data.returnFiles ?? []).length}
+            hint="Retours ouverts par le client ou le SAV (Shopify, Decathlon). Les mêmes que dans Retours (SAV) et Retours (entrepôt). « Entrepôt » = pas encore arrivé ; « SAV » = arrivé ou dossier à remettre à plat."
+            more={{ href: "/ops/retours", label: "Tous les retours" }}
+          >
+            {(data.returnFiles ?? []).length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucun dossier ouvert.</p> : null}
+            <ul className="space-y-3">
+              {(data.returnFiles ?? []).map((r) => (
+                <ReturnFileLine key={r.id} r={r} />
+              ))}
+            </ul>
+          </Section>
+
+          <Section title="Paires revenues sans dossier" count={data.returns.length} hint="Retours vus par l'entrepôt ou notés dans le carnet, pas encore décidés. « Décider » mène à la tâche." more={{ href: "/ops/retours", label: "Suivi des retours" }}>
             {data.returns.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucun retour ouvert.</p> : null}
             <ul className="space-y-3">
               {data.returns.map((r) => (

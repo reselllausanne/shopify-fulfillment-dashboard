@@ -155,14 +155,14 @@ export default function AppNav() {
   const viewSwitch = (className: string) =>
     views.length > 1 && view ? (
       <div className={className} role="group" aria-label="Vue">
-        <span className="px-1.5 text-xs text-slate-400">Vue :</span>
+        <span className="whitespace-nowrap px-1.5 text-xs text-slate-400">Vue :</span>
         {views.map((v) => (
           <button
             key={v}
             type="button"
             onClick={() => switchView(v)}
             aria-pressed={v === view}
-            className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+            className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition ${
               v === view
                 ? "bg-slate-900 text-white dark:bg-[#55b3f3] dark:text-slate-950"
                 : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
@@ -194,11 +194,32 @@ export default function AppNav() {
           <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-xs font-bold text-white">
             RO
           </span>
-          <span className="hidden sm:inline">Resell Ops</span>
+          <span className={`hidden whitespace-nowrap ${navGroups.length === 1 ? "2xl:inline" : "sm:inline"}`}>Resell Ops</span>
         </Link>
 
+        {/* A view with a single menu (SAV, Entrepôt): its pages as buttons, no dropdown. */}
+        {navGroups.length === 1 ? (
+          <div className="hidden min-w-0 items-center gap-0.5 overflow-x-auto md:flex">
+            {navGroups[0].sections.flatMap((s) => s.links).map((link) => (
+              <Link
+                key={link.href}
+                href={link.href}
+                aria-current={link.href === current ? "page" : undefined}
+                className={`whitespace-nowrap rounded-lg px-2.5 py-1.5 text-sm font-medium transition ${
+                  link.href === current
+                    ? "bg-slate-900 text-white dark:bg-[#55b3f3] dark:text-slate-950"
+                    : "text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
+                }`}
+              >
+                {link.label}
+                {linkBadge(link.href)}
+              </Link>
+            ))}
+          </div>
+        ) : null}
+
         {/* Desktop groups */}
-        <div className="hidden items-center gap-0.5 md:flex">
+        <div className={`hidden items-center gap-0.5 ${navGroups.length === 1 ? "" : "md:flex"}`}>
           {navGroups.map((group) => {
             const groupActive = group.sections.some((s) => s.links.some((l) => l.href === current));
             return (
@@ -256,7 +277,7 @@ export default function AppNav() {
           })}
         </div>
 
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap">
           {viewSwitch("hidden items-center gap-0.5 rounded-lg border border-slate-200 p-0.5 dark:border-slate-700 md:flex")}
           <ThemeToggle className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white" />
           <button
