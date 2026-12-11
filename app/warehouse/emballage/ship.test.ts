@@ -117,9 +117,10 @@ describe("Shopify parcel: AWB and line from the same pair", () => {
   it("a mixed parcel names the line of the pair whose AWB is sent (was 409)", () => {
     const a = row("1");
     const b = row("2", { tracking: "1ZBBB222222222", key: "SHOPIFY:gid://shopify/LineItem/2:0" });
-    expect(shopifyAnchor([a, b])).toEqual({ awb: "1ZBBB222222222", lineRef: b.lineRef, gtinFulfill: false });
-    expect(shopifyAnchor([a, b], [{ key: a.key, lineRef: a.lineRef, code: "1ZAAA111111111", via: "AWB" }])).toEqual({ awb: "1ZAAA111111111", lineRef: a.lineRef, gtinFulfill: false });
-    expect(shopifyAnchor([a], [{ key: a.key, lineRef: a.lineRef, code: "0195866123458", via: "GTIN" }])).toEqual({ awb: "0195866123458", lineRef: a.lineRef, gtinFulfill: true });
+    // The book's purchase tracking names the line but is never stored as the StockX AWB.
+    expect(shopifyAnchor([a, b])).toEqual({ awb: "1ZBBB222222222", lineRef: b.lineRef, gtinFulfill: false, persistAwb: false });
+    expect(shopifyAnchor([a, b], [{ key: a.key, lineRef: a.lineRef, code: "1ZAAA111111111", via: "AWB" }])).toEqual({ awb: "1ZAAA111111111", lineRef: a.lineRef, gtinFulfill: false, persistAwb: true });
+    expect(shopifyAnchor([a], [{ key: a.key, lineRef: a.lineRef, code: "0195866123458", via: "GTIN" }])).toEqual({ awb: "0195866123458", lineRef: a.lineRef, gtinFulfill: true, persistAwb: false });
   });
 
   it("sends the parcel's units as the selection, confirmed, and NEEDS_UNIT_SELECTION is reported", async () => {
@@ -127,7 +128,7 @@ describe("Shopify parcel: AWB and line from the same pair", () => {
     const b = row("2", { tracking: "1ZBBB222222222", key: "SHOPIFY:gid://shopify/LineItem/2:0" });
     await shipParcel([a, b]);
     const body = JSON.parse(String(calls[0].init.body));
-    expect(body).toMatchObject({ awb: "1ZBBB222222222", shopifyOrderId: "1001", shopifyLineItemId: "2", unitSelectionConfirmed: true, gtinFulfill: false, notifyCustomer: true, origin: "warehouse" });
+    expect(body).toMatchObject({ awb: "1ZBBB222222222", shopifyOrderId: "1001", shopifyLineItemId: "2", unitSelectionConfirmed: true, gtinFulfill: false, persistAwb: false, notifyCustomer: true, origin: "warehouse" });
     expect(body.selectedUnits).toEqual([
       { lineItemId: "1", quantity: 1 },
       { lineItemId: "2", quantity: 1 },
