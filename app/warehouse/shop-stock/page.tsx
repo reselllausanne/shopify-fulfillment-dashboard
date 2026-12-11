@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import type { PairCounts, ShopStockGaps, StockGapKind, StockGapRow, StockScope } from "@/lib/warehouse/shopStock";
+import { AdminOnly } from "../_components/AdminOnly";
 import { whGet } from "../_lib/api";
 import { fmtDateTime, itemTitle, plural, type Tone } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
@@ -68,7 +69,16 @@ function csvOf(rows: StockGapRow[]): string {
 }
 
 /** Read only: pairs on the shelves against the physical stock the shop shows. Nothing is changed from here. */
+/** Owner only: once the rebuild is done, Shopify stock is pushed from our own database and this comparison is no longer needed. */
 export default function WarehouseShopStockPage() {
+  return (
+    <AdminOnly>
+      <ShopStockBoard />
+    </AdminOnly>
+  );
+}
+
+function ShopStockBoard() {
   const [scope, setScope] = useState<StockScope>("ALL");
   const [location, setLocation] = useState("");
   const [tab, setTab] = useState<TabId>("GAPS");

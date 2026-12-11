@@ -1,5 +1,6 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import type { BookReport } from "@/lib/supplierOrders/book";
 import type { Tone } from "../_lib/format";
 
@@ -19,6 +20,15 @@ export async function soFetch<T>(path: string, init: { method?: "GET" | "POST" |
   const json = ((await res.json().catch(() => ({}))) ?? {}) as { ok?: boolean; error?: string };
   if (!res.ok || json.ok === false) throw new Error(json.error || `Échec (${res.status}).`);
   return json as T;
+}
+
+/**
+ * Where the supplier order pages live: /admin/fournisseurs (Admin view, works with the warehouse module off)
+ * or /warehouse/fournisseurs (inside the warehouse module). Links stay on the side the person came from.
+ */
+export function useSupplierOrdersBase(): string {
+  const pathname = usePathname() ?? "";
+  return pathname.startsWith("/admin/") ? "/admin/fournisseurs" : "/warehouse/fournisseurs";
 }
 
 const n = (count: number, one: string, many: string) => `${count} ${count > 1 ? many : one}`;

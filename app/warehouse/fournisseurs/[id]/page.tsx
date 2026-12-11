@@ -10,7 +10,7 @@ import { CURRENCIES, PO_STATUS_LABEL, type HistoryEntry, type PoStatus } from "@
 import { fmtDate, fmtDateTime, fmtMoney, plural, type Tone } from "../../_lib/format";
 import { useLoad } from "../../_lib/hooks";
 import { Btn, Card, Chip, DefList, EmptyState, ErrorNote, Field, Loading, Modal, Notice, PageHeader, Td, Th, Thumb, cx, inputCls, rowCls, tableCls, theadCls } from "../../_components/ui";
-import { bookWords, copyText, dateInputValue, soFetch, takeNote } from "../client";
+import { bookWords, copyText, dateInputValue, soFetch, takeNote, useSupplierOrdersBase } from "../client";
 import { OverflowMenu, StatusChip, ToBuyPicker, receivedWords } from "../parts";
 
 type OrderAnswer = { order: OrderDto; book?: BookReport | null; skipped?: { text: string }[] };
@@ -310,6 +310,7 @@ export default function SupplierOrderPage() {
   const params = useParams<{ id: string }>();
   const id = params.id;
   const router = useRouter();
+  const base = useSupplierOrdersBase();
   const load = useLoad<{ order: OrderDto }>(() => soFetch<{ order: OrderDto }>(`/${id}`), [id]);
   const order = load.data?.order ?? null;
   const draft = order?.status === "DRAFT";
@@ -481,7 +482,7 @@ export default function SupplierOrderPage() {
       submit: async () => {
         try {
           await soFetch(`/${id}`, { method: "DELETE" });
-          router.push("/warehouse/fournisseurs");
+          router.push(base);
           return null;
         } catch (err) {
           void load.reload();
@@ -905,8 +906,9 @@ export default function SupplierOrderPage() {
 }
 
 function BackLink() {
+  const base = useSupplierOrdersBase();
   return (
-    <Link href="/warehouse/fournisseurs" className="mb-2 inline-flex min-h-[36px] items-center text-sm text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200">
+    <Link href={base} className="mb-2 inline-flex min-h-[36px] items-center text-sm text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200">
       ← Commandes fournisseur
     </Link>
   );
