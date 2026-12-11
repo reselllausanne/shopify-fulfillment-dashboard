@@ -35,11 +35,37 @@ export type GmailProof =
   | { kind: "none" }
   | { kind: "unavailable"; detail: string };
 
-export async function findStockxConfirmationMail(title: string, sinceMs: number): Promise<GmailProof> {
+/** A Gmail server that never answers must not freeze the buyer (2026-12-11: stuck 02:59→03:08 after a paid_no_number). */
+export const GMAIL_PROOF_DEADLINE_MS = 45_000;
+
+export async function findStockxConfirmationMail(
+  title: string,
+  sinceMs: number,
+  deadlineMs = GMAIL_PROOF_DEADLINE_MS
+): Promise<GmailProof> {
   const user = String(process.env.STOCKX_OTP_IMAP_USER ?? "").trim();
   const pass = String(process.env.STOCKX_OTP_IMAP_PASSWORD ?? "").replace(/\s+/g, "");
   if (!user || !pass) return { kind: "unavailable", detail: "no imap creds" };
   const client = new ImapFlow({ host: "imap.gmail.com", port: 993, secure: true, auth: { user, pass }, logger: false });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<GmailProof>((resolve) => {
+    timer = setTimeout(() => {
+      try {
+        client.close();
+      } catch {
+        /* socket already gone */
+      }
+      resolve({ kind: "unavailable", detail: `imap timeout after ${Math.round(deadlineMs / 1000)}s` });
+    }, deadlineMs);
+  });
+  try {
+    return await Promise.race([readConfirmationMail(client, title, sinceMs), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readConfirmationMail(client: ImapFlow, title: string, sinceMs: number): Promise<GmailProof> {
   try {
     await client.connect();
     const lock = await client.getMailboxLock("INBOX");
