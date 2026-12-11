@@ -32,7 +32,10 @@ import {
 } from "@/lib/fulfillmentTiming";
 import { normalizeInboundHomeAwb } from "@/app/lib/stockxInboundHomeRoutes";
 import { findBlockedDirectDeliveryRoute } from "@/app/api/fulfill-from-awb/directDeliveryGuard";
-import { guardSwissPostFulfillmentTracking } from "@/app/lib/swissPostCustomerTracking";
+import {
+  buildSwissPostTrackingUrl,
+  guardSwissPostFulfillmentTracking,
+} from "@/app/lib/swissPostCustomerTracking";
 import { upsertShopifyFulfillmentExpenses } from "@/shopify/fulfillmentExpenses";
 import { notifyCustomerShippedViaLaPoste } from "@/app/lib/notifications/shopifyShippedEmail";
 import { isLocalStation, maybePrintLabelLocally } from "@/lib/printEnv";
@@ -1173,9 +1176,7 @@ export async function POST(req: NextRequest) {
         }
         trackingNumberForFulfillment = swissPostLabelId;
         trackingCompanyForFulfillment = "Swiss Post";
-        trackingUrl = `https://service.post.ch/ekp-web/ui/entry/search/${encodeURIComponent(
-          swissPostLabelId
-        )}`;
+        trackingUrl = buildSwissPostTrackingUrl(swissPostLabelId);
 
         const labelPayload = extractLabelPayload(swissRes.data);
         if (labelPayload?.base64) {
