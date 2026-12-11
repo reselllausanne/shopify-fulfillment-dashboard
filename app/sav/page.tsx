@@ -128,9 +128,11 @@ export default function SavTodayPage() {
   const replaceTask = (item: SavTaskRow) =>
     setData((d) => {
       if (!d) return d;
-      const tasks = item.status === "OPEN" ? d.tasks.map((x) => (x.id === item.id ? item : x)) : d.tasks.filter((x) => x.id !== item.id);
+      const keep = (list: SavTaskRow[]) => (item.status === "OPEN" ? list.map((x) => (x.id === item.id ? item : x)) : list.filter((x) => x.id !== item.id));
+      const tasks = keep(d.tasks);
+      const lostParcels = keep(d.lostParcels);
       const returns = item.status === "OPEN" ? d.returns : d.returns.filter((r) => r.taskId !== item.id);
-      return { ...d, tasks, returns, counts: { ...d.counts, tasks: tasks.length, returns: returns.length } };
+      return { ...d, tasks, lostParcels, returns, counts: { ...d.counts, tasks: tasks.length, lostParcels: lostParcels.length, returns: returns.length } };
     });
   const replaceRequest = (item: SavRequestRow) =>
     setData((d) => {
@@ -174,6 +176,7 @@ export default function SavTodayPage() {
       {data ? (
         <div className="flex flex-wrap gap-2 text-sm">
           <Chip tone={data.counts.tasks ? "amber" : "green"}>{data.counts.tasks} retour(s) à décider</Chip>
+          <Chip tone={data.counts.lostParcels ? "red" : "green"}>{data.counts.lostParcels} colis bloqué(s)</Chip>
           <Chip tone={data.counts.requests ? "amber" : "green"}>{data.counts.requests} demande(s) à Théo</Chip>
           <Chip tone={data.counts.late ? "red" : "green"}>{data.counts.late} livraison(s) en retard</Chip>
           <Chip tone={data.counts.returns ? "amber" : "green"}>{data.counts.returns} retour(s) ouvert(s)</Chip>
@@ -187,6 +190,21 @@ export default function SavTodayPage() {
             {data.tasks.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucun retour en attente de décision.</p> : null}
             <ul className="space-y-3">
               {data.tasks.map((t) => (
+                <TaskItem key={t.id} item={t} gorgiasUrl={data.gorgiasLinks[t.id]} onChanged={replaceTask} onError={setError} />
+              ))}
+            </ul>
+          </Section>
+
+          <Section
+            title="Colis bloqués"
+            count={data.lostParcels.length}
+            hint={`Colis partis sans nouveau scan de La Poste depuis ${data.lostParcelWatch.threshold} jours ouvrés (week-ends et fériés vaudois exclus). Une tâche par colis : chercher avec La Poste, prévenir le client si besoin. Aucun mail automatique.`}
+            more={{ href: "/sav/taches", label: "Toutes les tâches" }}
+          >
+            <Banner tone={data.lostParcelWatch.tone}>{data.lostParcelWatch.text}</Banner>
+            {data.lostParcels.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucun colis bloqué.</p> : null}
+            <ul className="space-y-3">
+              {data.lostParcels.map((t) => (
                 <TaskItem key={t.id} item={t} gorgiasUrl={data.gorgiasLinks[t.id]} onChanged={replaceTask} onError={setError} />
               ))}
             </ul>

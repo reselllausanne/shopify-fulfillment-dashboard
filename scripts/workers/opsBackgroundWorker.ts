@@ -12,6 +12,7 @@ import { runOpsJob } from "@/galaxus/ops/jobRunner";
 import { startStxSnapshotReconcileLoop } from "@/galaxus/ops/stxSnapshotReconcile";
 import { startAlertsLoop } from "@/lib/alerts/loop";
 import { startInboundParcelsLoop } from "@/lib/inboundParcels/loop";
+import { startLostParcelLoop } from "@/lib/lostParcel/loop";
 import { startOrderBookLoop } from "@/lib/orderbook/loop";
 import { startPartnerPayoutsLoop } from "@/lib/partnerPayouts/loop";
 import { startMailTrackingLoop } from "@/lib/orderbook/mailTracking";
@@ -56,6 +57,8 @@ async function run() {
   // Off unless WAREHOUSE_GALAXUS_MIRROR is set (shadow | live): shelves → WarehouseChannelStock → Galaxus feed.
   startWarehouseChannelStockLoop(defaultOrigin);
   startAlertsLoop();
+  // Off unless LOST_PARCEL_SCAN=1: shipped parcels silent at La Poste for 3 business days → SAV task.
+  startLostParcelLoop();
   // Off unless PARTNER_PAYOUTS=1: shipped sales of depositor pairs → ledger entries (lib/partnerPayouts).
   startPartnerPayoutsLoop();
 
