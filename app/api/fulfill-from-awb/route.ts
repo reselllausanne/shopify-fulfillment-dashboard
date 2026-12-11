@@ -59,6 +59,7 @@ import {
   validateFulfillUnitSelection,
 } from "@/lib/shopifyFulfillUnitSelection";
 import { listAllOpenUnits } from "@/lib/shopifyOrderOpenSiblings";
+import { isPersistableScannedAwb } from "@/lib/scan/awbPersist";
 
 const LABEL_OUTPUT_DIR =
   process.env.SWISS_POST_LABEL_OUTPUT_DIR ||
@@ -648,7 +649,7 @@ export async function POST(req: NextRequest) {
         })) as OrderMatchSelection[];
         if (byLineItem.length > 0) {
           matches = byLineItem;
-          await prisma.orderMatch
+          if (isPersistableScannedAwb(awb, { gtinFulfill })) await prisma.orderMatch
             .updateMany({
               where: { shopifyLineItemId: requestedShopifyLineItemId, stockxAwb: null },
               data: { stockxAwb: awb },
@@ -1445,8 +1446,9 @@ export async function POST(req: NextRequest) {
     });
 
     // Parcel physically scanned = ground truth AWB. StockX API can lag (stale states / reseller swap),
-    // leaving OrderMatch.stockxAwb null forever. Never overwrite an existing AWB.
-    if (awb) {
+    // leaving OrderMatch.stockxAwb null forever. Never overwrite an existing AWB. Only a real carrier number
+    // is stored: a product barcode (GTIN path, or an EAN scanned on a damaged parcel) or a typed SKU never is.
+    if (awb && isPersistableScannedAwb(awb, { gtinFulfill })) {
       await prisma.orderMatch
         .updateMany({
           where: {
