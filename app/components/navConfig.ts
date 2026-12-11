@@ -196,7 +196,7 @@ const LEGACY: NavGroup = {
         { label: "Vue d'ensemble", href: "/warehouse" },
         { label: "Commandes entrepôt (ancien)", href: "/warehouse/orders" },
         { label: "Commandes fournisseur", href: "/warehouse/fournisseurs" },
-        { label: "Réception et reprise", href: "/warehouse/receiving" },
+        { label: "Arrivages", href: "/warehouse/receiving" },
         { label: "Rangement", href: "/warehouse/putaway" },
         { label: "Stock", href: "/warehouse/stock" },
         { label: "Emplacements", href: "/warehouse/locations" },
