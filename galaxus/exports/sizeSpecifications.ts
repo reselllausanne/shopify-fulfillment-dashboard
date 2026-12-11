@@ -104,9 +104,13 @@ export function resolveGalaxusExportClassification(
 
 const FRACTIONAL_EU_SIZE_RE = /^\d+\s+\d+\s*\/\s*\d+$/;
 
+/**
+ * Adult charts only: the youth adidas and Nike charts do not line up by index, so pairing
+ * them turned "37 1/2" into "32" and "30 2/3" into "23.5".
+ */
 function buildFractionalAdidasToGalaxusEuMap(): Map<string, string> {
   const map = new Map<string, string>();
-  for (const gender of ["men", "women", "youth"] as const) {
+  for (const gender of ["men", "women"] as const) {
     const adidas = FALLBACK_SIZE_CHARTS.find((entry) => entry.brand === "adidas" && entry.gender === gender);
     const standard = FALLBACK_SIZE_CHARTS.find((entry) => entry.brand === "Nike" && entry.gender === gender);
     if (!adidas || !standard) continue;
@@ -131,7 +135,12 @@ function normalizeFootwearEuSizeLabel(value: string): string {
 export function convertFractionalEuSizeForGalaxus(size: string): string {
   const normalized = size.replace(/\s+/g, " ").trim();
   if (!FRACTIONAL_EU_SIZE_RE.test(normalized)) return normalized;
-  return FRACTIONAL_ADIDAS_TO_GALAXUS_EU.get(normalized) ?? normalized;
+  const [whole, fraction] = normalized.replace(/\s*\/\s*/, "/").split(" ");
+  // A half is exact. Thirds are the adidas scale: use the adult chart, else the nearest half.
+  if (fraction === "1/2") return `${whole}.5`;
+  const fromChart = FRACTIONAL_ADIDAS_TO_GALAXUS_EU.get(`${whole} ${fraction}`);
+  if (fromChart) return fromChart;
+  return fraction === "1/3" || fraction === "2/3" ? `${whole}.5` : normalized;
 }
 
 /**
