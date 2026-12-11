@@ -6,6 +6,7 @@ import { entriesOf } from "@/lib/orderbook/todoEntries";
 import type { WhereToBuyResult } from "@/app/api/orderbook/where-to-buy/route";
 import { fmtAge, fmtDateTime } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
+import { useWarehouse } from "../_lib/context";
 import { PriceHistory } from "../_components/PriceHistory";
 import { Btn, Card, Chip, EmptyState, ErrorNote, Loading, Modal, Notice, Tabs, Thumb, Toggle, inputCls } from "../_components/ui";
 import { BestSourceDrawer, BestSourceWord, useBestSources } from "./BestSource";
@@ -30,8 +31,8 @@ const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("fr-
 const JSON_HEADERS = { "content-type": "application/json" };
 
 type Answer = { ok: boolean; message?: string; error?: string };
-async function post<T extends Answer>(url: string, body: unknown): Promise<T> {
-  const res = await fetch(url, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body) });
+async function post<T extends Answer>(url: string, body: unknown, headers: Record<string, string> = {}): Promise<T> {
+  const res = await fetch(url, { method: "POST", headers: { ...JSON_HEADERS, ...headers }, body: JSON.stringify(body) });
   const json = ((await res.json().catch(() => ({}))) ?? {}) as T;
   if (!res.ok && !json.error && !json.message) json.error = `Échec (${res.status}).`;
   return json;
@@ -109,6 +110,7 @@ function Relink({ u, busy, onSubmit }: { u: TodoUnit; busy: boolean; onSubmit: (
 }
 
 export function Todo() {
+  const { isAdmin } = useWarehouse();
   const todo = useLoad<TodoResult & { ok: boolean; error?: string }>(
     async () => {
       const res = await fetch("/api/orderbook/todo", { cache: "no-store" });
@@ -158,7 +160,9 @@ export function Todo() {
     }
   };
 
-  const buyerAction = (u: TodoUnit, body: Record<string, unknown>) => post("/api/ops/tasks/action", { ...body, lineKey: u.task!.lineKey, channel: u.task!.channel, orderRef: u.task!.orderRef, by: "commandes" });
+  // Buyer actions (they can make the automatic buyer pay): admin only from the warehouse screens, checked by the route too.
+  const buyerAction = (u: TodoUnit, body: Record<string, unknown>) =>
+    post("/api/ops/tasks/action", { ...body, origin: "warehouse", lineKey: u.task!.lineKey, channel: u.task!.channel, orderRef: u.task!.orderRef, by: "commandes" }, { "x-resell-origin": "warehouse" });
 
   const release = (u: TodoUnit) => void run(u, () => buyerAction(u, { action: "release" }), (a) => a.message ?? "l'acheteur automatique réessaie au prochain passage.");
   const hold = async () => {
@@ -265,12 +269,12 @@ export function Todo() {
         <Relink u={u} busy={busy === u.id} onSubmit={(n) => relink(u, n)} />
       </div>
       <div className="flex flex-wrap items-center justify-end gap-2 lg:flex-col lg:items-stretch">
-        {u.task?.actions.includes("release") ? (
+        {isAdmin && u.task?.actions.includes("release") ? (
           <Btn size="sm" variant="primary" busy={busy === u.id} onClick={() => release(u)} title="L'acheteur automatique réessaie cette ligne au prochain passage">
             Relancer l'achat
           </Btn>
         ) : null}
-        {u.task?.actions.includes("accept_cap") ? (
+        {isAdmin && u.task?.actions.includes("accept_cap") ? (
           <Btn size="sm" busy={busy === u.id} onClick={() => setCapping({ u, cap: String(u.task?.bestBuyChf != null ? Math.ceil(u.task.bestBuyChf * 1.02) : u.task?.sellChf != null ? Math.ceil(u.task.sellChf) : "") })}>
             Accepter un prix
           </Btn>
@@ -293,7 +297,7 @@ export function Todo() {
             {u.supplier.tracking ? "Vérifier dans les mails" : "Chercher le suivi dans les mails"}
           </Btn>
         ) : null}
-        {u.task?.actions.includes("hold") ? (
+        {isAdmin && u.task?.actions.includes("hold") ? (
           <Btn size="sm" variant="ghost" busy={busy === u.id} onClick={() => setHolding({ u, reason: "" })}>
             Mettre en attente
           </Btn>

@@ -7,7 +7,8 @@
  *                              shadow      the worker writes the table WarehouseChannelStock, nothing reads it:
  *                                          the feed, the buyer and Galaxus see no change
  *                              1 / live    the Galaxus stock and price exports read the table, a change is pushed
- *                                          to the feed queue, the automatic buyer treats those pairs as owned
+ *                                          to the feed queue, the automatic buyer treats those pairs as owned —
+ *                                          only with WAREHOUSE_SHIP_LIVE=1 too; otherwise it runs as « shadow »
  *
  * Details (all optional):
  *   WAREHOUSE_GALAXUS_MIRROR_MS            tick interval, default 2 min, never under 1 min
@@ -27,10 +28,16 @@ type Env = Record<string, string | undefined>;
 
 const word = (env: Env, name: string) => String(env[name] ?? "").trim().toLowerCase();
 
+const ON = ["1", "true", "yes", "on"];
+
+/**
+ * « live » also needs WAREHOUSE_SHIP_LIVE (belt and braces with the warehouse « mode à blanc »,
+ * docs/warehouse/SHADOW-MODE.md): without it a « live » mirror runs as « shadow » (table written, nothing published).
+ */
 export function warehouseGalaxusMirrorMode(env: Env = process.env): MirrorMode {
   const v = word(env, "WAREHOUSE_GALAXUS_MIRROR");
   if (v === "shadow") return "shadow";
-  if (["1", "true", "yes", "on", "live"].includes(v)) return "live";
+  if ([...ON, "live"].includes(v)) return ON.includes(word(env, "WAREHOUSE_SHIP_LIVE")) ? "live" : "shadow";
   return "off";
 }
 

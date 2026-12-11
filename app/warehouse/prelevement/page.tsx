@@ -9,7 +9,7 @@ import { useWarehouse } from "../_lib/context";
 import { shortRefOf } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
 import { FeedbackBanner, ScanInput, useScanFlow } from "../_components/scan";
-import { Card, Chip, EmptyState, ErrorNote, Loading, Notice, PageHeader, Tabs, Thumb, cx } from "../_components/ui";
+import { Card, Chip, EmptyState, ErrorNote, Loading, Notice, PageHeader, ShadowBadge, Tabs, Thumb, cx } from "../_components/ui";
 import { decidePick, linesPicked, linesToPick, locationLabel, nextStop, stopsOf, type PickLine } from "./pick";
 
 type TabId = "todo" | "done";
@@ -140,7 +140,7 @@ export default function PickingPage() {
 
   return (
     <>
-      <PageHeader title="Prélèvement" />
+      <PageHeader title="Prélèvement" actions={wh.config?.flags.shipLive === true ? null : <ShadowBadge />} />
 
       <div className="mb-4 space-y-3">
         <ScanInput prompt={place ? `Scanner la paire · ${place.label}` : "Scanner l'emplacement"} busy={flow.busy} disabled={wh.readOnly} onScan={flow.submit} onEscape={() => setPlace(null)} />

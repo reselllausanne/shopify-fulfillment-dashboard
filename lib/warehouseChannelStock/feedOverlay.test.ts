@@ -189,8 +189,15 @@ describe("the export's loader", () => {
     expect(queryRawUnsafe).not.toHaveBeenCalled();
   });
 
+  it("live without WAREHOUSE_SHIP_LIVE (mode à blanc): the Shopify copy, the table is not read", async () => {
+    vi.stubEnv("WAREHOUSE_GALAXUS_MIRROR", "1");
+    expect(await loadGalaxusPhysicalStockByGtin(["196149312345"])).toBe(base);
+    expect(queryRawUnsafe).not.toHaveBeenCalled();
+  });
+
   it("live: the warehouse count, on the 2-day route", async () => {
     vi.stubEnv("WAREHOUSE_GALAXUS_MIRROR", "1");
+    vi.stubEnv("WAREHOUSE_SHIP_LIVE", "1");
     queryRawUnsafe.mockImplementation(async (sql: string) =>
       sql.includes("WarehouseChannelStockMeta") ? [{ age: 12 }] : [{ gtinKey: "196149312345", qty: 4, onHand: 4, priceChf: null }]
     );
@@ -200,6 +207,7 @@ describe("the export's loader", () => {
 
   it("live but the table is missing or stale: the Shopify copy, no error", async () => {
     vi.stubEnv("WAREHOUSE_GALAXUS_MIRROR", "1");
+    vi.stubEnv("WAREHOUSE_SHIP_LIVE", "1");
     const quiet = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     queryRawUnsafe.mockRejectedValue(new Error('relation "WarehouseChannelStockMeta" does not exist'));
     expect(await loadGalaxusPhysicalStockByGtin(["196149312345"])).toBe(base);

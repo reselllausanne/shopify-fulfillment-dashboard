@@ -7,6 +7,10 @@
  * WAREHOUSE_PARTNER_ALLOWLIST  comma-separated partner keys that see "Mon stock". Fail-closed: empty = no
  *                            partner; `*` = every partner (explicit choice once the pilot is over).
  * WAREHOUSE_PILOT_SITES      comma-separated site codes where stock may enter (empty = all).
+ * WAREHOUSE_SHIP_LIVE        off (default) → « mode à blanc »: a label / shipment asked from the warehouse screens
+ *                            (Emballage, Prélèvement) is answered by the channel route without any external write
+ *                            (lib/warehouseShipGate.ts). On → those screens ship for real. The /scan screens are
+ *                            never affected by this switch.
  *
  * Lot 1 has NO outbound connector: nothing in lib/warehouse imports Shopify / Galaxus / EDI /
  * Swiss Post / feed code (enforced by lib/warehouse/__tests__/isolation.test.ts).
@@ -45,6 +49,14 @@ export function isWarehouseWritesEnabled(): boolean {
  */
 export function isSalesLinkEnabled(): boolean {
   return isWarehouseModuleEnabled() && flag("WAREHOUSE_SALES_LINK_ENABLED", false);
+}
+
+/**
+ * WAREHOUSE_SHIP_LIVE (default off): the warehouse screens may create real labels, shipments, customer e-mails and
+ * channel stock pushes. Off = shadow mode: every channel route asked by them answers « à blanc ».
+ */
+export function isWarehouseShipLive(): boolean {
+  return flag("WAREHOUSE_SHIP_LIVE", false);
 }
 
 export function isPartnerAllowedForWarehouse(partnerKey: string): boolean {
@@ -102,6 +114,7 @@ export function warehouseFlagsSnapshot() {
     moduleEnabled: isWarehouseModuleEnabled(),
     writesEnabled: isWarehouseWritesEnabled(),
     salesLinkEnabled: isSalesLinkEnabled(),
+    shipLive: isWarehouseShipLive(),
     partnerAllowlist: list("WAREHOUSE_PARTNER_ALLOWLIST"),
     pilotSites: list("WAREHOUSE_PILOT_SITES"),
     reservationTtlMinutes: reservationTtlMinutes(),

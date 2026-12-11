@@ -13,6 +13,9 @@ import { selectionOf, sessionPayload, type BoxUnit, type ScanSessionEntry } from
  *   Galaxus direct   /api/scan-galaxus-direct-label
  *   Decathlon        /api/decathlon/orders/{id}/ship (+ its documents)
  *   Galaxus entrepôt /api/scan-awb/packing-session (a pair enters a carton), …/finalize (the carton is closed)
+ *
+ * Every call carries the warehouse marker (header x-resell-origin + body origin). While WAREHOUSE_SHIP_LIVE is off the
+ * routes answer « à blanc » (shadow: true) without any external write: nothing ships, the parcel stays simulated here.
  */
 
 export type ShipResult = {
@@ -23,9 +26,16 @@ export type ShipResult = {
   print: PresentOutcome | null;
   /** The channel already had these units as shipped: nothing new was created. */
   alreadyDone: boolean;
+  /** « Mode à blanc »: the route did nothing real (WAREHOUSE_SHIP_LIVE off). */
+  shadow?: boolean;
 };
 
-const JSON_HEADERS = { "content-type": "application/json" };
+/** The marker the channel routes read to answer « à blanc » while the warehouse is not live (lib/warehouseShipGate.ts). */
+export const WAREHOUSE_ORIGIN_HEADERS = { "x-resell-origin": "warehouse" } as const;
+const JSON_HEADERS = { "content-type": "application/json", ...WAREHOUSE_ORIGIN_HEADERS };
+const ORIGIN = { origin: "warehouse" } as const;
+type ShadowAnswer = { shadow?: boolean; message?: string };
+const shadowResult = (d: ShadowAnswer): ShipResult => ({ ok: true, status: "SHADOW", message: d.message || "Mode à blanc : rien n'a été expédié ni facturé.", tracking: null, print: null, alreadyDone: false, shadow: true });
 const numeric = (gid: string | null | undefined) => /(\d+)$/.exec(String(gid ?? ""))?.[1] ?? String(gid ?? "");
 const readJson = async <T extends object>(res: Response): Promise<T> => ((await res.json().catch(() => ({}))) ?? {}) as T;
 const firstError = (d: LabelResponse, res: Response) => d.error || d.userErrors?.[0]?.message || `Échec (${d.status || res.status}).`;
@@ -42,6 +52,7 @@ async function shipShopify(rows: ShippingRow[]): Promise<ShipResult> {
     method: "POST",
     headers: JSON_HEADERS,
     body: JSON.stringify({
+      ...ORIGIN,
       awb,
       trackingUrl: null,
       shopifyOrderId: orderId,
@@ -56,7 +67,8 @@ async function shipShopify(rows: ShippingRow[]): Promise<ShipResult> {
       scanSessionKey: null,
     }),
   });
-  const d = await readJson<LabelResponse>(res);
+  const d = await readJson<LabelResponse & ShadowAnswer>(res);
+  if (res.ok && d.shadow) return shadowResult(d);
   if (!res.ok || !d.ok) return fail(firstError(d, res), d.status ?? "FAILED", d.status === "ALREADY_FULFILLED");
   const already = d.status === "ALREADY_FULFILLED";
   const print = d.labelData?.base64 || d.printJobResult ? await presentLabel(d) : null;
@@ -76,9 +88,10 @@ async function shipGalaxusDirect(rows: ShippingRow[]): Promise<ShipResult> {
   const res = await fetch("/api/scan-galaxus-direct-label", {
     method: "POST",
     headers: JSON_HEADERS,
-    body: JSON.stringify({ orderDbId: first.orderKey, ...(awb ? { awb } : {}), includeLabelData: true, allowReprint: false, selection: selectionOf(rows) }),
+    body: JSON.stringify({ ...ORIGIN, orderDbId: first.orderKey, ...(awb ? { awb } : {}), includeLabelData: true, allowReprint: false, selection: selectionOf(rows) }),
   });
-  const d = await readJson<LabelResponse>(res);
+  const d = await readJson<LabelResponse & ShadowAnswer>(res);
+  if (res.ok && d.shadow) return shadowResult(d);
   if (res.status === 409) return fail(d.error || "Déjà expédiée.", "ALREADY_FULFILLED", true);
   if (!res.ok || !d.ok) return fail(firstError(d, res), d.status ?? "FAILED");
   const already = d.status === "ALREADY_FULFILLED";
@@ -94,24 +107,25 @@ async function shipGalaxusDirect(rows: ShippingRow[]): Promise<ShipResult> {
   };
 }
 
-type DecathlonShipped = { ok?: boolean; error?: string; shipmentId?: string | null; reconciled?: boolean };
+type DecathlonShipped = ShadowAnswer & { ok?: boolean; error?: string; shipmentId?: string | null; reconciled?: boolean };
 
 async function shipDecathlon(rows: ShippingRow[]): Promise<ShipResult> {
   const [first] = rows;
   const orderId = encodeURIComponent(first.channelOrderId ?? first.orderRef);
   // No carrier number is sent: the route creates the Swiss Post label itself and keeps its number.
-  const res = await fetch(`/api/decathlon/orders/${orderId}/ship`, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ items: selectionOf(rows) }) });
+  const res = await fetch(`/api/decathlon/orders/${orderId}/ship`, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ ...ORIGIN, items: selectionOf(rows) }) });
   const d = await readJson<DecathlonShipped>(res);
+  if (res.ok && d.shadow) return shadowResult(d);
   if (!res.ok || !d.ok) {
     const msg = String(d.error ?? "");
     if (/already ship/i.test(msg)) return fail("Déjà expédiée sur Decathlon.", "ALREADY_FULFILLED", true);
     return fail(msg || `Échec (${res.status}).`);
   }
   // The label: CUPS on the packing Mac in the background, the PDF for the browser.
-  void fetch(`/api/decathlon/orders/${orderId}/documents/label`, { method: "POST" }).catch(() => null);
+  void fetch(`/api/decathlon/orders/${orderId}/documents/label`, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(ORIGIN) }).catch(() => null);
   let print: PresentOutcome | null = null;
   try {
-    const r = await fetch(`/api/decathlon/orders/${orderId}/documents/label`);
+    const r = await fetch(`/api/decathlon/orders/${orderId}/documents/label`, { headers: WAREHOUSE_ORIGIN_HEADERS });
     if (r.ok) print = await presentLabel({ labelData: { base64: await blobToBase64(await r.blob()), mimeType: "application/pdf" }, browserPrintConfig: { enabled: true, widthMm: 62, heightMm: 100, marginMm: 0 } });
   } catch {
     print = null;
@@ -121,7 +135,7 @@ async function shipDecathlon(rows: ShippingRow[]): Promise<ShipResult> {
   const slipUrl = `/api/decathlon/orders/${orderId}/documents/packing-slip${d.shipmentId ? `?shipmentId=${encodeURIComponent(String(d.shipmentId))}` : ""}`;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
-      const r = await fetch(slipUrl);
+      const r = await fetch(slipUrl, { headers: WAREHOUSE_ORIGIN_HEADERS });
       if (r.ok) {
         const url = URL.createObjectURL(await r.blob());
         const opened = window.open(url, "_blank", "noopener,noreferrer");
@@ -191,7 +205,7 @@ export async function addToBox(scanCode: string, session: ScanSessionEntry[], wa
   const res = await fetch("/api/scan-awb/packing-session", {
     method: "POST",
     headers: JSON_HEADERS,
-    body: JSON.stringify({ scanCode, scanSessionKey: null, session: sessionPayload(session) }),
+    body: JSON.stringify({ ...ORIGIN, scanCode, scanSessionKey: null, session: sessionPayload(session) }),
   });
   const d = await readJson<BoxMatch>(res);
   const m = d.ok ? d.matched : null;
@@ -226,16 +240,17 @@ export async function addToBox(scanCode: string, session: ScanSessionEntry[], wa
 
 type BoxShipment = { ok?: boolean; error?: string; sourceOrderDbIds?: string[]; trackingNumber?: string | null; ssccUrl?: string | null; packingSlipUrl?: string | null; labelUrl?: string | null };
 
-export type BoxResult = { ok: boolean; message: string; shipments: { orderDbIds: string[]; tracking: string | null }[] };
+export type BoxResult = { ok: boolean; message: string; shipments: { orderDbIds: string[]; tracking: string | null }[]; shadow?: boolean };
 
 /**
  * The carton is closed: one shipment, its SSCC, delivery note and Swiss Post label, made by the scan screen's
  * route. Call it straight from the click: the three document tabs are opened before the first wait, or the
  * browser blocks them.
  */
-export async function closeBox(units: BoxUnit[]): Promise<BoxResult> {
+export async function closeBox(units: BoxUnit[], shipLive = true): Promise<BoxResult> {
   const tabs: Window[] = [];
-  for (let i = 0; i < 3; i += 1) {
+  // « Mode à blanc »: no document will come back, no tab is opened.
+  for (let i = 0; i < (shipLive ? 3 : 0); i += 1) {
     try {
       const w = window.open("about:blank", "_blank");
       if (w) {
@@ -272,9 +287,13 @@ export async function closeBox(units: BoxUnit[]): Promise<BoxResult> {
     const res = await fetch("/api/scan-awb/packing-session/finalize", {
       method: "POST",
       headers: JSON_HEADERS,
-      body: JSON.stringify({ entries: units.map((u) => ({ galaxusOrderDbId: u.orderDbId, galaxusOrderLineId: u.lineId, unitIndex: u.unitIndex, supplierPid: u.supplierPid, gtin: u.gtin })), scanSessionKey: null }),
+      body: JSON.stringify({ ...ORIGIN, entries: units.map((u) => ({ galaxusOrderDbId: u.orderDbId, galaxusOrderLineId: u.lineId, unitIndex: u.unitIndex, supplierPid: u.supplierPid, gtin: u.gtin })), scanSessionKey: null }),
     });
-    const d = await readJson<{ ok?: boolean; error?: string; results?: BoxShipment[] }>(res);
+    const d = await readJson<ShadowAnswer & { ok?: boolean; error?: string; results?: BoxShipment[] }>(res);
+    if (res.ok && d.shadow) {
+      closeTabs();
+      return { ok: true, message: d.message || "Mode à blanc : rien n'a été expédié ni facturé.", shipments: [], shadow: true };
+    }
     const results = Array.isArray(d.results) ? d.results : [];
     const done = results.filter((r) => r.ok);
     for (const r of done) {

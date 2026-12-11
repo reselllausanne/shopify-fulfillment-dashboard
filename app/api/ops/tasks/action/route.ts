@@ -10,6 +10,7 @@ const OWNER_LOSS_PCT = 10;
 /**
  * Wired actions of the « À traiter » page (spec §0.10 E): release, hold, accept a cap.
  * Logistics may release / hold; a cap with more than 10 % loss needs the admin role.
+ * From the warehouse screens (marker or by: "commandes") every action needs the admin role.
  */
 export async function POST(req: NextRequest) {
   const role = await getStaffRoleFromRequest(req);
@@ -21,6 +22,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: "JSON invalide" }, { status: 400 });
   }
   const action = String(body.action ?? "");
+  // Asked from the warehouse screens (« Commandes »): every buyer action is the admin's (it can make the buyer pay).
+  const fromWarehouse =
+    String(req.headers.get("x-resell-origin") ?? "").trim().toLowerCase() === "warehouse" ||
+    String(body.origin ?? "").trim().toLowerCase() === "warehouse" ||
+    String(body.by ?? "") === "commandes";
+  if (fromWarehouse && role !== "admin") {
+    return NextResponse.json({ ok: false, error: "Action réservée à l'admin depuis l'entrepôt." }, { status: 403 });
+  }
   const lineKey = String(body.lineKey ?? "");
   const channel = String(body.channel ?? "");
   const orderRef = String(body.orderRef ?? "").slice(0, 64);
