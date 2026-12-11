@@ -84,7 +84,58 @@ export function kickdbIdFromSupplierSku(sku: string | null | undefined): string 
   return m ? m[0].toLowerCase() : null;
 }
 
-export async function urlKeyForSku(sku: string): Promise<string | null> {
+const titleTokens = (s: string) =>
+  new Set(
+    String(s || "")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9]+/g, " ")
+      .split(" ")
+      .filter(Boolean)
+  );
+
+/**
+ * Pure. Several StockX products can carry the same style id (FV5029-010 = Jordan 4 Black Cat
+ * AND a Black Cat basketball). Pick the one whose name is the ordered title: exact name, or a
+ * clear best token overlap. Otherwise ambiguous: never guess (2026-12-01 #7900 paid a ball,
+ * because "most recently updated row" won).
+ */
+export function pickUrlKeyByTitle(
+  rows: Array<{ urlKey: string | null; name: string | null }>,
+  title: string | null | undefined
+): { urlKey: string | null; ambiguous: boolean } {
+  const byKey = new Map<string, string>();
+  for (const r of rows) {
+    const k = r.urlKey?.trim();
+    if (k && !byKey.has(k)) byKey.set(k, String(r.name ?? ""));
+  }
+  if (byKey.size <= 1) return { urlKey: [...byKey.keys()][0] ?? null, ambiguous: false };
+  // Shopify titles may end with the size ("… Low Black - 45").
+  const bare = String(title ?? "").replace(/\s+-\s+[\w.,/ ]{1,8}$/, "");
+  const t = titleTokens(bare);
+  if (!t.size) return { urlKey: null, ambiguous: true };
+  const key = (s: Set<string>) => [...s].join(" ");
+  const exact = [...byKey].filter(([, name]) => key(titleTokens(name)) === key(t));
+  if (exact.length === 1) return { urlKey: exact[0]![0], ambiguous: false };
+  if (exact.length > 1) return { urlKey: null, ambiguous: true };
+  const scored = [...byKey].map(([urlKey, name]) => {
+    const n = titleTokens(name);
+    let both = 0;
+    for (const w of t) if (n.has(w)) both += 1;
+    return { urlKey, score: both / (t.size + n.size - both || 1) };
+  });
+  scored.sort((a, b) => b.score - a.score);
+  const [best, second] = scored;
+  if (best && best.score >= 0.6 && best.score - (second?.score ?? 0) >= 0.15) return { urlKey: best.urlKey, ambiguous: false };
+  return { urlKey: null, ambiguous: true };
+}
+
+/** SKU (+ ordered title) → StockX url key. `ambiguous`: several products, none clearly the order. */
+export async function resolveUrlKeyForSku(
+  sku: string,
+  title?: string | null
+): Promise<{ urlKey: string | null; ambiguous: boolean }> {
   const kickdbId = kickdbIdFromSupplierSku(sku);
   if (kickdbId) {
     const byId = await prisma.kickDBProduct.findFirst({
@@ -92,29 +143,32 @@ export async function urlKeyForSku(sku: string): Promise<string | null> {
       select: { urlKey: true },
     });
     const fromId = byId?.urlKey?.trim();
-    if (fromId) return fromId;
+    if (fromId) return { urlKey: fromId, ambiguous: false };
   }
+  const select = { urlKey: true, name: true } as const;
   for (const styleId of skuCandidates(sku)) {
-    const product = await prisma.kickDBProduct.findFirst({
+    const rows = await prisma.kickDBProduct.findMany({
       where: { styleId: { equals: styleId, mode: "insensitive" }, urlKey: { not: null } },
-      select: { urlKey: true },
-      orderBy: { updatedAt: "desc" },
+      select,
+      take: 50,
     });
-    const urlKey = product?.urlKey?.trim();
-    if (urlKey) return urlKey;
+    if (rows.length) return pickUrlKeyByTitle(rows, title);
   }
   // KickDB stores multi-colour-way styles as one string ("A / B / C"); Shopify SKUs may carry
   // any single part. Match a part inside the stored style id (never a fragment shorter than 8 chars).
   for (const part of skuStyleParts(sku)) {
-    const product = await prisma.kickDBProduct.findFirst({
+    const rows = await prisma.kickDBProduct.findMany({
       where: { styleId: { contains: part, mode: "insensitive" }, urlKey: { not: null } },
-      select: { urlKey: true },
-      orderBy: { updatedAt: "desc" },
+      select,
+      take: 50,
     });
-    const urlKey = product?.urlKey?.trim();
-    if (urlKey) return urlKey;
+    if (rows.length) return pickUrlKeyByTitle(rows, title);
   }
-  return null;
+  return { urlKey: null, ambiguous: false };
+}
+
+export async function urlKeyForSku(sku: string, title?: string | null): Promise<string | null> {
+  return (await resolveUrlKeyForSku(sku, title)).urlKey;
 }
 
 /** Pure: style-id parts of a compound SKU ("553770 WHGP7 9061 / 553770 WIEF1 9061-38"), size stripped. */
@@ -413,10 +467,13 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
         await queueSkip("needs_review", "no_size", line.sku || null);
         continue;
       }
-      const slug = line.sku ? await urlKeyForSku(line.sku) : null;
+      const resolved = line.sku ? await resolveUrlKeyForSku(line.sku, line.title) : { urlKey: null, ambiguous: false };
+      const slug = resolved.urlKey;
       if (!slug) {
-        log(`shopify skip ${orderName} no_slug ${line.sku}`);
-        await queueSkip("needs_review", "no_slug", line.sku || null);
+        const why = resolved.ambiguous ? "slug_ambiguous" : "no_slug";
+        log(`shopify skip ${orderName} ${why} ${line.sku}`);
+        if (why === "no_slug") await queueSkip("needs_review", "no_slug", line.sku || null);
+        else await queueSkip("needs_review", "slug", `slug_ambiguous: ${line.sku} "${line.title ?? ""}"`.slice(0, 200));
         continue;
       }
       const kindConflict = slugKindConflict(line.title, slug);
@@ -600,7 +657,7 @@ export async function buildCancelRebuyJobs(opts: {
       await rebuySkip("no_sku_or_size", sku || null);
       continue;
     }
-    const slug = await urlKeyForSku(sku);
+    const slug = await urlKeyForSku(sku, m.shopifyProductTitle);
     if (!slug) {
       log(`rebuy skip ${m.shopifyOrderName}: no_slug ${sku}`);
       await rebuySkip("no_slug", sku);
@@ -624,7 +681,7 @@ export async function buildCancelRebuyJobs(opts: {
   for (const m of ready) {
     const sku = m.shopifySku ?? "";
     const sizeEU = String(m.shopifySizeEU ?? "").replace(/^EU\s*/i, "").trim();
-    const slug = await urlKeyForSku(sku);
+    const slug = await urlKeyForSku(sku, m.shopifyProductTitle);
     if (!slug) continue;
     const lineStatus = fulfilled.get(m.shopifyLineItemId) ?? fulfilled.get(m.shopifyLineItemId.replace(/\D/g, ""));
     if (lineIsFulfilled(lineStatus)) {
