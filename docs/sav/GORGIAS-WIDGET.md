@@ -30,29 +30,28 @@ répond pas, la carte s'affiche quand même avec ce que la base sait, et un aver
 
 ## Les boutons
 
-`POST /api/gorgias/widget/action` (JSON). Réponse `{ ok, message }` : Gorgias affiche `message` et garde une trace dans le ticket.
+`POST /api/gorgias/widget/action` (formulaire comme l'envoie Gorgias, ou JSON). Réponse `{ ok, message }`.
 
-| Bouton | Corps | Effet |
+| Bouton | Champs | Effet |
 | --- | --- | --- |
-| Demander à Théo | `{"action":"ask_theo","order":"{{commandes[$listIndex].numero}}","text":"<champ modifiable, obligatoire>","urgent":false,"agent":"{{action_performer_id}}","ticket":"{{ticket.id}}"}` | Question enregistrée, push à Théo, réponse visible dans la carte et sur /sav/demandes |
-| Client prévenu | `{"action":"late_informed","order":"{{commandes[$listIndex].numero}}","agent":"{{action_performer_id}}","ticket":"{{ticket.id}}"}` | La commande sort de « Livraisons en retard » 7 jours ; elle revient si rien n'est arrivé |
+| Demander à Théo | `action=ask_theo`, `order` (prérempli avec `derniere_commande`, modifiable), `text`, `agent`, `ticket` | Question enregistrée, push à Théo, réponse visible dans la carte et sur /sav/demandes |
+| Client prévenu du retard | `action=late_informed`, `order` (prérempli avec `commande_en_retard`), `agent`, `ticket` | La commande sort de « Livraisons en retard » 7 jours ; elle revient si rien n'est arrivé |
 
-Liens de redirection (pas des appels) : Fiche commande (`fiche_lien`), Suivi du colis (`suivi_lien`), Ouvrir un
-retour (`ouvrir_retour_lien`). Le remboursement se fait depuis la fiche commande, avec sa confirmation.
+Le remboursement se fait depuis la fiche commande, avec sa confirmation.
 
-## Réglage dans Gorgias (une fois)
+## Réglage dans Gorgias
 
-1. Sur le serveur : `GORGIAS_WIDGET_TOKEN` (32 caractères aléatoires au moins) et `NEXT_PUBLIC_BASE_URL` (l'adresse publique de l'appli).
-2. Gorgias → Settings → App Store → HTTP Integration → Add :
-   - Trigger : *Ticket created*, *Ticket message created*.
-   - Method `GET`, URL `https://<appli>/api/gorgias/widget?email={{ticket.customer.email}}&ticket={{ticket.id}}`.
-   - Headers : `Authorization: Bearer <GORGIAS_WIDGET_TOKEN>`.
-3. Ouvrir un ticket → roue dentée → *Edit widget data* → *Add new widget* → glisser la section de l'intégration ;
-   garder `client`, `resume`, `alerte`, puis la liste `commandes` avec ses champs.
-4. Dans la liste, *Add Button* pour chaque action ci-dessus (méthode `POST`, content type JSON, header
-   `Authorization` identique) ; marquer `text` comme modifiable et obligatoire (crayon puis astérisque).
-   *Add Redirection Link* pour les liens.
-5. Save.
+Sur le serveur : `GORGIAS_WIDGET_TOKEN` (32 caractères aléatoires au moins) et
+`NEXT_PUBLIC_BASE_URL=https://solution.resell-lausanne.ch`. Puis le script crée ou met à jour l'intégration
+HTTP « Resell Ops » et sa carte (sans `--apply`, il montre seulement ce qu'il ferait) :
+
+```bash
+GORGIAS_DOMAIN=… GORGIAS_USER_EMAIL=… GORGIAS_API_KEY=… GORGIAS_WIDGET_TOKEN=… \
+APP_URL=https://solution.resell-lausanne.ch node scripts/sav/setup-gorgias-widget.mjs --apply
+```
+
+Gorgias appelle la carte à la création d'un ticket et à chaque nouveau message : un ticket plus ancien ne
+l'affiche qu'après un nouveau message.
 
 ## Vérifier sans Gorgias
 
