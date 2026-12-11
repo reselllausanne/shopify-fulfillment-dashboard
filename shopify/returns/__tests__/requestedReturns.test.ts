@@ -27,7 +27,7 @@ vi.mock("@/shopify/returns/label", () => ({
     labelKey: "abc123.pdf",
     labelPublicUrl: "https://solution.resell-lausanne.ch/api/shopify/returns/label/abc123.pdf",
     trackingNumber: "99.6000.1234.5678.90",
-    trackingUrl: "https://service.post.ch/ekp-web/ui/entry/search/99.6000.1234.5678.90",
+    trackingUrl: "https://www.post.ch/swisspost-tracking?formattedParcelCodes=99.6000.1234.5678.90",
     filePath: "/tmp/abc123.pdf",
     mimeType: "application/pdf",
     swissResponse: { ok: true },
@@ -270,7 +270,7 @@ describe("requestedReturns", () => {
                   },
                   tracking: {
                     number: "99.6000.1234.5678.90",
-                    url: "https://service.post.ch/ekp-web/ui/entry/search/99.6000.1234.5678.90",
+                    url: "https://www.post.ch/swisspost-tracking?formattedParcelCodes=99.6000.1234.5678.90",
                   },
                 },
               },
@@ -290,6 +290,105 @@ describe("requestedReturns", () => {
     expect(result.name).toBe("#6141-R1");
     expect(result.returnTrackingNumber).toBe("99.6000.1234.5678.90");
     expect(prismaMock.marketplaceReturn.upsert).toHaveBeenCalledTimes(1);
+  });
+
+  /** Shopify answers for the accept flow; `requestedAt` is the request date of the detail read (absent when undefined). */
+  function mockAcceptFlow(requestedAt?: string) {
+    mockShopifyGraphQL.mockImplementation(async (query: string) => {
+      if (query.includes("query ReturnDetailForAccept")) {
+        return {
+          data: {
+            return: {
+              id: "gid://shopify/Return/77",
+              name: "#7001-R1",
+              status: "REQUESTED",
+              ...(requestedAt === undefined ? {} : { createdAt: requestedAt }),
+              returnLineItems: {
+                edges: [
+                  {
+                    node: {
+                      id: "gid://shopify/ReturnLineItem/7",
+                      quantity: 1,
+                      returnReasonDefinition: { handle: "too-small", name: "Too small" },
+                      fulfillmentLineItem: {
+                        lineItem: {
+                          title: "Air Jordan 1",
+                          sku: "AJ1-42",
+                          originalUnitPriceSet: { shopMoney: { amount: "199.00", currencyCode: "CHF" } },
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+              order: { id: "gid://shopify/Order/7001", name: "#7001", customer: { id: "gid://shopify/Customer/7" } },
+            },
+          },
+        };
+      }
+      if (query.includes("mutation ReturnApproveRequest")) {
+        // Our approve mutation does not ask for createdAt.
+        return {
+          data: {
+            returnApproveRequest: {
+              return: {
+                id: "gid://shopify/Return/77",
+                name: "#7001-R1",
+                status: "OPEN",
+                reverseFulfillmentOrders: { edges: [{ node: { id: "gid://shopify/ReverseFulfillmentOrder/7" } }] },
+                order: { id: "gid://shopify/Order/7001", name: "#7001", customer: { id: "gid://shopify/Customer/7" } },
+              },
+              userErrors: [],
+            },
+          },
+        };
+      }
+      if (query.includes("mutation CreateReverseDeliveryWithExternalLabel")) {
+        return {
+          data: {
+            reverseDeliveryCreateWithShipping: {
+              reverseDelivery: { id: "gid://shopify/ReverseDelivery/7", deliverable: null },
+              userErrors: [],
+            },
+          },
+        };
+      }
+      return { data: {} };
+    });
+  }
+
+  it("keeps the Shopify request date when it accepts a return", async () => {
+    mockAcceptFlow("2026-11-20T09:30:00Z");
+
+    await acceptRequestedShopifyReturn("gid://shopify/Return/77", {
+      publicBaseUrl: "https://solution.resell-lausanne.ch",
+    });
+
+    const payload = prismaMock.marketplaceReturn.upsert.mock.calls[0][0];
+    for (const fields of [payload.create, payload.update]) {
+      expect(fields.rawJson.return).toMatchObject({
+        id: "gid://shopify/Return/77",
+        name: "#7001-R1",
+        status: "OPEN",
+        createdAt: "2026-11-20T09:30:00Z",
+      });
+      // The rest of the approve payload is still stored.
+      expect(fields.rawJson.return.reverseFulfillmentOrders.edges[0].node.id).toBe(
+        "gid://shopify/ReverseFulfillmentOrder/7"
+      );
+    }
+  });
+
+  it("stores a null request date when Shopify gives none", async () => {
+    mockAcceptFlow();
+
+    await acceptRequestedShopifyReturn("gid://shopify/Return/77", {
+      publicBaseUrl: "https://solution.resell-lausanne.ch",
+    });
+
+    const payload = prismaMock.marketplaceReturn.upsert.mock.calls[0][0];
+    expect(payload.create.rawJson.return).toHaveProperty("createdAt", null);
+    expect(payload.update.rawJson.return).toHaveProperty("createdAt", null);
   });
 
   it("syncs OPEN Shopify returns into local pending list", async () => {
@@ -328,7 +427,7 @@ describe("requestedReturns", () => {
                                           },
                                           tracking: {
                                             number: "99.6000.9999.0000.11",
-                                            url: "https://service.post.ch/track/99",
+                                            url: "https://www.post.ch/swisspost-tracking?formattedParcelCodes=99.6000.9999.0000.11",
                                           },
                                         },
                                       },
@@ -374,6 +473,70 @@ describe("requestedReturns", () => {
     expect(result.upserted).toBe(1);
     expect(result.requestedCount).toBe(0);
     expect(prismaMock.marketplaceReturn.upsert).toHaveBeenCalledTimes(1);
+    // The admin sync stores the Shopify request date too.
+    expect(prismaMock.marketplaceReturn.upsert.mock.calls[0][0].create.rawJson.return.createdAt).toBe(
+      "2026-07-07T11:56:00Z"
+    );
     expect(prismaMock.marketplaceReturnSyncCursor.upsert).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the delivery country stored at opening when it re-syncs a return", async () => {
+    mockShopifyGraphQL.mockResolvedValueOnce({
+      data: {
+        orders: {
+          edges: [
+            {
+              node: {
+                id: "gid://shopify/Order/6327",
+                name: "#6327",
+                email: "buyer@example.com",
+                customer: null,
+                returns: {
+                  edges: [
+                    {
+                      node: {
+                        id: "gid://shopify/Return/eu",
+                        name: "#6327-R1",
+                        status: "OPEN",
+                        createdAt: "2026-12-10T11:56:00Z",
+                        reverseFulfillmentOrders: { edges: [] },
+                        returnLineItems: {
+                          edges: [
+                            {
+                              node: {
+                                id: "gid://shopify/ReturnLineItem/2",
+                                quantity: 1,
+                                fulfillmentLineItem: {
+                                  lineItem: {
+                                    title: "Air Jordan 1",
+                                    sku: "AJ1-42",
+                                    originalUnitPriceSet: { shopMoney: { amount: "199.00", currencyCode: "CHF" } },
+                                  },
+                                },
+                              },
+                            },
+                          ],
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          ],
+        },
+      },
+    });
+    prismaMock.marketplaceReturn.findMany.mockResolvedValueOnce([
+      {
+        externalReturnId: "gid://shopify/Return/eu",
+        localStatus: "pending_receipt",
+        rawJson: { order: { id: "gid://shopify/Order/6327", name: "#6327", countryCode: "FR" } },
+      },
+    ]);
+
+    await syncShopifyReturnsFromAdmin();
+    const order = prismaMock.marketplaceReturn.upsert.mock.calls[0][0].update.rawJson.order;
+    expect(order).toMatchObject({ id: "gid://shopify/Order/6327", name: "#6327", email: "buyer@example.com", countryCode: "FR" });
   });
 });

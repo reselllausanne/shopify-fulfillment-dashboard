@@ -28,6 +28,11 @@ import {
 import { PARTNER_KEY_SELECT, partnerKeysLowerSet } from "@/galaxus/exports/partnerPricing";
 import { attachAvailableStock } from "@/inventory/availableStock";
 import { publishStxStockFromAsks } from "@/galaxus/stx/stockPublish";
+import {
+  expressShelfPublishedStock,
+  readExpressShelfStandardAsks,
+  resolveExpressShelfFeed,
+} from "@/galaxus/stx/expressShelfLock";
 import { isStxMarketplacePublishableDeliveryType } from "@/galaxus/stx/variantPriceLanes";
 import {
   isPhysicalMergeEnabled,
@@ -646,7 +651,26 @@ export async function GET(request: Request) {
       priceChf: () => resolveGalaxusRowPriceExVat(candidate),
       inStock: (shopRow) => publishFor(shopRow).stockBeforeRoute > 0,
     });
-    const { stock, hasPhysicalStock, warehouseFields } = publishFor(physical);
+    const published = publishFor(physical);
+    let stock = published.stock;
+    const hasPhysicalStock = published.hasPhysicalStock;
+    const warehouseFields = published.warehouseFields;
+    const shelf = resolveExpressShelfFeed({
+      providerKey,
+      gtin: gtinKey || variant?.gtin,
+      manualStock,
+      standardBuyPrice: variant?.standardBuyPrice,
+      standardSuggestedRetailInclVat: variant?.standardSuggestedRetailPriceInclVat,
+      standardAsks: readExpressShelfStandardAsks(variant?.manualNote),
+      deliveryType,
+      variantStock: baseStock,
+    });
+    // Express shelf: qty + DD while the allocation lasts. Sold out: normal delivery, no 48h.
+    const directDeliveryOverride: "0" | "1" | null =
+      shelf && !warehouseFields.ship48h ? (shelf.mode === "express" ? "1" : "0") : null;
+    if (shelf && !warehouseFields.ship48h) {
+      stock = expressShelfPublishedStock(shelf, { deliveryType, computedStock: stock });
+    }
 
     if (!Number.isFinite(stock) || stock < 0) {
       return;
@@ -739,14 +763,16 @@ export async function GET(request: Request) {
       WarehouseCountry: warehouseFields.warehouseCountry,
       WarehouseId: warehouseFields.warehouseId,
       // GLD: no DD. STX standard dropship: no DD. Bussigny 48h ships direct.
-      DirectDeliverySupported: warehouseFields.ship48h
-        ? "1"
-        : resolveGalaxusDirectDeliverySupported({
-            isGld,
-            isStx,
-            deliveryType,
-            hasPhysicalStock,
-          }),
+      DirectDeliverySupported:
+        directDeliveryOverride ??
+        (warehouseFields.ship48h
+          ? "1"
+          : resolveGalaxusDirectDeliverySupported({
+              isGld,
+              isStx,
+              deliveryType,
+              hasPhysicalStock,
+            })),
       DeliveryRouteId: warehouseFields.deliveryRouteId,
     });
   });

@@ -3,10 +3,12 @@
  * agreement, and what is not possible, each with its reason and its next steps.
  *
  * Pure: no database, no network. The facts come from lib/sav/orderFile.ts (live order + purchase state).
- * Sources of the rules: sav-agent/workspace/SAV.md (playbook), docs/jarvis/memory/decisions.md,
- * shopify/returns/returnWindow.ts (14 days), shopify/returns/restockingFee.ts (10 %).
+ * Sources of the rules: sav-agent/workspace/SAV.md (playbook), docs/jarvis/memory/decisions.md, and the return
+ * rule of 2026-12-09 in lib/sav/returnFees.ts (14 days, card −5 %, store credit +5 %, EU in full).
  * Every threshold is in SavPolicy so it can be changed in one place.
  */
+
+import { RETURN_FEE_POLICY, quoteReturnRefund, swissDay, type ReturnFeePolicy } from "./returnFees";
 
 export type LineStage =
   /** Nothing bought for this line yet. */
@@ -41,6 +43,8 @@ export type SavLine = {
   etaEnd: string | null;
   /** A return already exists for this line (its status), else null. */
   returnStatus: string | null;
+  /** Article reference, to find the line again in a return file. */
+  sku?: string | null;
 };
 
 export type SavOrder = {
@@ -55,11 +59,16 @@ export type SavOrder = {
   /** PAID, PARTIALLY_REFUNDED, REFUNDED, PENDING… as the shop says it. */
   financialStatus: string;
   lines: SavLine[];
+  /** Delivery country (two letters): an EU customer gets a return refunded in full. */
+  shippingCountry?: string | null;
 };
 
 export type SavPolicy = {
   returnWindowDays: number;
-  restockingFeePercent: number;
+  /** Return refunded to the card / original payment: this share is kept (none for an EU customer). */
+  returnCardFeePercent: number;
+  /** Return taken as store credit: this share is added. */
+  returnStoreCreditBonusPercent: number;
   /** A goodwill refund up to this amount (and this share of the line) needs no agreement. */
   gestureMaxChf: number;
   gestureMaxPercent: number;
@@ -73,8 +82,9 @@ export type SavPolicy = {
 };
 
 export const DEFAULT_SAV_POLICY: SavPolicy = {
-  returnWindowDays: 14,
-  restockingFeePercent: 10,
+  returnWindowDays: RETURN_FEE_POLICY.windowDays,
+  returnCardFeePercent: RETURN_FEE_POLICY.cardFeePercent,
+  returnStoreCreditBonusPercent: RETURN_FEE_POLICY.storeCreditBonusPercent,
   gestureMaxChf: 20,
   gestureMaxPercent: 10,
   lateAfterBusinessDays: 10,
@@ -201,31 +211,54 @@ function addressDecision(order: SavOrder): Decision {
   };
 }
 
+/** The return rule of 2026-12-09 with the thresholds of this policy. */
+export const returnFeePolicyOf = (policy: SavPolicy): ReturnFeePolicy => ({
+  ...RETURN_FEE_POLICY,
+  windowDays: policy.returnWindowDays,
+  cardFeePercent: policy.returnCardFeePercent,
+  storeCreditBonusPercent: policy.returnStoreCreditBonusPercent,
+});
+
 function returnDecision(order: SavOrder, line: SavLine, now: Date, policy: SavPolicy): Decision {
-  const fee = round2((lineAmount(line) * policy.restockingFeePercent) / 100);
-  const base = { action: "RETURN" as const, lineId: line.id, title: `Retour : ${lineLabel(line)}`, amount: round2(lineAmount(line) - fee) };
+  const quote = quoteReturnRefund({
+    items: [{ unitPrice: line.unitPrice, quantity: line.quantity }],
+    currency: order.currency,
+    deliveredAt: line.deliveredAt,
+    requestedAt: now,
+    countryCode: order.shippingCountry,
+    policy: returnFeePolicyOf(policy),
+  });
+  const money = (n: number) => `${n.toFixed(2)} ${order.currency}`;
+  const base = { action: "RETURN" as const, lineId: line.id, title: `Retour : ${lineLabel(line)}`, amount: quote.card.amount };
   if (line.stage === "REMOVED") return { ...base, verdict: "NO", reason: "Cette ligne est déjà remboursée.", amount: null, steps: [] };
   if (line.stage !== "SHIPPED") {
     return { ...base, verdict: "NO", reason: "Le colis n'est pas encore parti : c'est une annulation, pas un retour.", amount: null, steps: ["Voir « Annuler et rembourser »."] };
   }
   if (line.returnStatus) {
-    return { ...base, verdict: "NO", reason: `Un retour existe déjà pour cette ligne (${line.returnStatus}).`, steps: ["Suivre le dossier dans « Suivi des retours »."] };
+    return { ...base, verdict: "NO", reason: `Un retour existe déjà pour cette ligne (${line.returnStatus}).`, steps: ["Suivre le dossier plus haut (« Dossiers de retour ») : le remboursement s'y fait après réception et contrôle."] };
   }
-  const anchor = line.deliveredAt ? new Date(line.deliveredAt) : null;
-  const daysSince = anchor ? Math.floor((now.getTime() - anchor.getTime()) / DAY) : null;
-  if (daysSince !== null && daysSince > policy.returnWindowDays) {
+  if (!quote.withinWindow) {
     return {
       ...base,
       verdict: "ASK",
-      reason: `Le délai de retour de ${policy.returnWindowDays} jours est dépassé (livré il y a ${daysSince} jours).`,
+      reason: `Le délai de retour de ${policy.returnWindowDays} jours est dépassé (livré il y a ${quote.days} jours).`,
       steps: ["Demander à Théo s'il accepte une exception.", "Sinon : expliquer au client que le délai de retour est passé."],
     };
   }
+  const until = quote.lastDay ? ` (jusqu'au ${swissDay(quote.lastDay)})` : " (date de livraison inconnue : délai à vérifier avec le client)";
+  const card = quote.eu
+    ? `Client livré dans l'UE : remboursement intégral sur la carte, ${money(quote.card.amount)}`
+    : `Sur la carte : ${money(quote.card.amount)} (frais de retour de ${quote.card.feePercent} % : ${money(quote.card.fee)})`;
+  const credit = `en avoir : ${money(quote.storeCredit.amount)}${quote.storeCredit.bonus > 0 ? ` (bonus de ${quote.storeCredit.bonusPercent} %)` : ""}`;
   return {
     ...base,
     verdict: "OK",
-    reason: `Dans le délai de ${policy.returnWindowDays} jours. Frais de retour de ${policy.restockingFeePercent} % : ${fee.toFixed(2)} ${order.currency} retenus.`,
-    steps: ["Ouvrir le retour (bouton « Ouvrir un retour ») : le client reçoit son étiquette.", `Annoncer le remboursement de ${(lineAmount(line) - fee).toFixed(2)} ${order.currency} après réception et contrôle de la paire.`],
+    reason: `Dans le délai de ${policy.returnWindowDays} jours${until}. ${card} ; ${credit}.`,
+    steps: [
+      "Ouvrir le retour (bouton « Ouvrir un retour ») : le client reçoit son étiquette.",
+      `Proposer les deux choix au client : ${money(quote.card.amount)} sur la carte, ou ${money(quote.storeCredit.amount)} en avoir.`,
+      "Rembourser après réception et contrôle de la paire (« Rembourser le retour » sur le dossier de retour).",
+    ],
   };
 }
 

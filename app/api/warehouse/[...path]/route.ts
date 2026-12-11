@@ -2,10 +2,12 @@ import type { NextRequest } from "next/server";
 import { listCupsQueues, matchCupsQueue } from "@/lib/cupsQueues";
 import { isLocalStation, printLabelLocally } from "@/lib/printEnv";
 import { openReturnDecisionTask, type SavTaskDetails } from "@/lib/sav/tasks";
+import { closeSupplierLineFromReceivedUnit, undoSupplierReceiptOfVoidedUnit } from "@/lib/supplierOrders/autoReceive";
 import { cachedLookupGtinOnline, lookupStyleOnline } from "@/lib/warehouseGtinLookup";
 import { handleStaffRequest } from "@/lib/warehouse/api/http";
 import { staffRoutes } from "@/lib/warehouse/api/staff";
 import { setLiveCatalogLookup, setStyleCatalogLookup } from "@/lib/warehouse/items";
+import { setReceivedUnitListener, setVoidedUnitListener } from "@/lib/warehouse/receiveHook";
 import { setReturnTaskOpener } from "@/lib/warehouse/returnHook";
 import { setSaleLineSource } from "@/lib/warehouse/saleLines";
 import { setCatalogPriceSource } from "@/lib/warehouse/sales";
@@ -67,6 +69,12 @@ setStyleCatalogLookup(lookupStyleOnline);
 setSaleLineSource(channelSaleLineSource);
 // A pair scanned back opens a task for customer service (lib/sav), plugged in here to keep lib/warehouse isolated.
 setReturnTaskOpener((input) => openReturnDecisionTask({ ...input, details: input.details as SavTaskDetails }));
+// A pair received may be one a supplier order waits for (lib/supplierOrders): its line closes by itself, no button.
+// Plugged in here to keep lib/warehouse isolated; never breaks nor slows the reception.
+setReceivedUnitListener((db, facts) => closeSupplierLineFromReceivedUnit(db, facts));
+// A scan cancelled (a box scanned twice): the supplier order that counted the pair forgets it, and the line or the
+// order it had closed is expected again. Same rules: never breaks nor slows the warehouse gesture.
+setVoidedUnitListener((db, facts) => undoSupplierReceiptOfVoidedUnit(db, facts));
 
 /**
  * « Écarts avec la boutique » (read only): the shop's physical stock per location, as the inventory sync

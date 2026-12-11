@@ -45,6 +45,7 @@ import type { AutoEvent, Channel, Role, Task, TaskType } from "../_lib/types";
 import { ChannelTag, PageBody, PageTitle, ProductCell, TaskTypeBadge, TopBar } from "../_components/parts";
 import { isActionable, orderHref, tasksForRole, useOps } from "../_components/store";
 import { SNOOZE_PRESETS, TaskDrawer, useTaskActions } from "./TaskDrawer";
+import { AubonneWaitingCard } from "@/app/aubonne/_components/AubonneWaitingCard";
 
 type View = "all" | "mine" | "urgent" | "sav" | "logistique" | "compta" | "system" | "auto";
 
@@ -390,6 +391,8 @@ function InboxPage() {
             <span>{w}</span>
           </div>
         ))}
+
+        {role !== "sav" ? <AubonneWaitingCard /> : null}
 
         <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-5">
           <KpiCard

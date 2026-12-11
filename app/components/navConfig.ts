@@ -55,6 +55,7 @@ const ENTREPOT: NavGroup = {
         { label: "Vue d'ensemble", href: "/warehouse" },
         { label: "Commandes à servir", href: "/warehouse/orders" },
         { label: "Retours en stock", href: "/warehouse/returns" },
+        { label: "Commandes fournisseur", href: "/warehouse/fournisseurs" },
         { label: "Réception et reprise", href: "/warehouse/receiving" },
         { label: "Rangement", href: "/warehouse/putaway" },
         { label: "Stock", href: "/warehouse/stock" },
@@ -78,6 +79,7 @@ const SAV: NavGroup = {
       links: [
         { label: "Aujourd'hui", href: "/sav" },
         { label: "Fiche commande", href: "/sav/commande" },
+        { label: "Tickets Gorgias", href: "/sav/gorgias" },
         { label: "Demandes à Théo", href: "/sav/demandes" },
         { label: "Tâches SAV", href: "/sav/taches" },
         { label: "Assistant SAV", href: "/sav/assistant" },
@@ -97,6 +99,8 @@ const ADMIN: NavGroup = {
       links: [
         { label: "Dashboard", href: "/dashboard" },
         { label: "Sites scrapés", href: "/scraper" },
+        { label: "Nike Aubonne", href: "/aubonne" },
+        { label: "Scanner Aubonne", href: "/aubonne/scanner" },
         { label: "Revue du stock fournisseurs", href: "/supplier-stock" },
         { label: "Decathlon", href: "/decathlon" },
       ],

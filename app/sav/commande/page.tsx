@@ -4,10 +4,11 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { addressOneLine, type AddressFields, type SavActionKind } from "@/lib/sav/actionRules";
-import type { SavActionRow } from "@/lib/sav/actions";
+import type { ActionPreview, SavActionRow } from "@/lib/sav/actions";
 import type { OrderFile } from "@/lib/sav/orderFile";
 import { REPLY_LABELS, REPLY_USES_AMOUNT, draftReply, suggestedReply, type Lang, type ReplyKind } from "@/lib/sav/replies";
 import type { SavRequestRow } from "@/lib/sav/requests";
+import { REQUEST_DATE_UNKNOWN, quoteReturnFile, returnRequestDate, type SavReturnFile } from "@/lib/sav/returnFiles";
 import { stageLabel, type ActionId, type Decision, type LineStage, type SavLine, type Verdict } from "@/lib/sav/rules";
 import { ActionModal, type ActionTarget } from "../_components/ActionModal";
 import { Banner, Btn, Chip, RequestLine, WHO, btnCls, cardCls, fieldCls, fmtDay, fmtDayTime, fmtMoney, savApi } from "../_components/ui";
@@ -51,13 +52,17 @@ const PAYMENT: Record<string, string> = {
   EXPIRED: "Paiement expiré",
 };
 
-/** Actions done on the order itself: by button when switched on, else in the shop's admin. */
+/**
+ * Actions done on the order itself: the button always opens the preview (amounts, articles, message to the customer);
+ * the confirmation works only when the server has the actions switched on, else it is done in the shop's admin.
+ */
 const DONE_IN_SHOP = new Set<ActionId>(["CANCEL", "GESTURE", "REFUND_SHIPPING", "ADDRESS_CHANGE"]);
 const ACTION_BUTTON: Record<SavActionKind, string> = {
   CANCEL: "Annuler et rembourser",
   GESTURE: "Faire un geste",
   REFUND_SHIPPING: "Rembourser la livraison",
   ADDRESS_CHANGE: "Changer l'adresse",
+  RETURN_REFUND: "Rembourser le retour",
 };
 const ACTION_DONE: Record<SavActionRow["mode"], string> = {
   CANCEL_ORDER: "Commande annulée",
@@ -65,25 +70,148 @@ const ACTION_DONE: Record<SavActionRow["mode"], string> = {
   REFUND_SHIPPING: "Livraison remboursée",
   GESTURE: "Geste commercial",
   ADDRESS_CHANGE: "Adresse modifiée",
+  RETURN_CARD: "Retour remboursé sur la carte",
+  RETURN_STORE_CREDIT: "Retour remboursé en avoir",
+  RETURN_CREDIT_BONUS: "Bonus avoir du retour",
 };
+/** A bonus attempt left « in progress » this long was cut short: the retry looks at the account before crediting. */
+const BONUS_STALE_MS = 10 * 60_000;
+
+/** The bonus of a store credit refund made from the file, by return file: its own journal row, or none yet. */
+function bonusOf(actions: SavActionRow[], returnId: string | null): SavActionRow | null {
+  return returnId ? (actions.find((a) => a.mode === "RETURN_CREDIT_BONUS" && a.returnId === returnId) ?? null) : null;
+}
+/** « Réessayer le bonus » applies: failed, cut short, or never started after the refund went through. */
+function bonusToRetry(actions: SavActionRow[], a: SavActionRow): boolean {
+  if (a.mode === "RETURN_CREDIT_BONUS") return a.status === "FAILED" || (a.status === "PENDING" && Date.now() - new Date(a.updatedAt).getTime() > BONUS_STALE_MS);
+  return a.mode === "RETURN_STORE_CREDIT" && a.status === "DONE" && (a.bonusDue ?? 0) > 0 && !bonusOf(actions, a.returnId);
+}
+const RETURN_TONE: Record<string, "green" | "amber" | "red" | "slate" | "blue"> = {
+  pending_receipt: "blue",
+  failed: "red",
+  inspecting: "amber",
+  inspected: "amber",
+  refunding: "amber",
+  completed: "green",
+  rejected: "slate",
+};
+const CONDITION_WORD: Record<string, string> = { ok: "bon état", worn: "portée", damaged: "abîmée", wrong_item: "pas la paire vendue" };
+
+/** The reply that goes with an action, once done: the same one is shown in the preview. */
+function replyForAction(preview: ActionPreview, newAddress: AddressFields | null): { kind: ReplyKind; lineId: string | null; amount: string; address: string } {
+  if (preview.mode === "ADDRESS_CHANGE") return { kind: "ADDRESS_CHANGED", lineId: null, amount: "", address: newAddress ? addressOneLine(newAddress).split(", ").join("\n") : "" };
+  if (preview.mode === "CANCEL_ORDER" || preview.mode === "CANCEL_LINE") return { kind: "CANCEL_CONFIRMED", lineId: preview.mode === "CANCEL_LINE" ? preview.lineId : null, amount: preview.amount > 0 ? preview.amount.toFixed(2) : "", address: "" };
+  if (preview.mode === "RETURN_CARD") return { kind: "RETURN_REFUNDED", lineId: null, amount: preview.amount.toFixed(2), address: "" };
+  if (preview.mode === "RETURN_STORE_CREDIT") return { kind: "RETURN_STORE_CREDIT", lineId: null, amount: preview.amount.toFixed(2), address: "" };
+  return { kind: "REFUND_DONE", lineId: null, amount: preview.amount.toFixed(2), address: "" };
+}
+
+type AskState = { action: string | null; lineId: string | null; text: string; amount: number | null; urgent: boolean };
+const askFromDecision = (d: Decision): AskState => ({ action: d.action, lineId: d.lineId, text: `${d.title}. ${d.reason}`, amount: null, urgent: d.action === "REBUY" });
 const ACTION_STATUS: Record<SavActionRow["status"], { label: string; tone: "green" | "amber" | "red" }> = {
   DONE: { label: "Fait", tone: "green" },
   PENDING: { label: "En cours", tone: "amber" },
   FAILED: { label: "Pas abouti", tone: "red" },
 };
 
-const lineName = (l: SavLine) => `${l.title}${l.size ? ` (${l.size})` : ""}`;
+const articleName = (title: string, size: string | null) => `${title}${size ? ` (${size})` : ""}`;
+const lineName = (l: SavLine) => articleName(l.title, l.size);
 
-function AskModal({ order, currency, decision, amount, onClose, onSent }: { order: string; currency: string; decision: Decision | null; amount: number | null; onClose: () => void; onSent: (item: SavRequestRow, pushed: boolean) => void }) {
-  const [text, setText] = useState(amount !== null ? `Geste commercial de ${fmtMoney(amount, currency)} : ` : decision ? `${decision.title}. ${decision.reason}` : "");
-  const [urgent, setUrgent] = useState(decision?.action === "REBUY");
+/**
+ * The Shopify return files of the order: what went back, at what paid price, and what the customer gets by the rule
+ * of 2026-12-09 (card −5 %, store credit +5 %, EU in full). The button opens the preview of the refund; the server
+ * recomputes everything and refuses until the parcel is received and checked.
+ */
+function ReturnFilesCard({ file, onRefund }: { file: FileRow; onRefund: (r: SavReturnFile) => void }) {
+  const { order } = file;
+  const country = order.shippingCountry ?? file.address?.countryCode ?? null;
+  // The store credit refund made from the file and its bonus, credited apart.
+  const bonusLine = (r: SavReturnFile): { text: string; tone: string } | null => {
+    const refund = file.actions.find((a) => a.mode === "RETURN_STORE_CREDIT" && a.status === "DONE" && a.returnId === r.id && (a.bonusDue ?? 0) > 0) ?? null;
+    if (!refund) return null;
+    const bonus = bonusOf(file.actions, r.id);
+    const amount = fmtMoney(refund.bonusDue ?? 0, refund.currency ?? order.currency);
+    if (bonus?.status === "DONE") return { text: `Bonus de ${amount} crédité à part sur le compte d'avoir.`, tone: "text-emerald-700 dark:text-emerald-300" };
+    if (bonus?.status === "PENDING" && !bonusToRetry(file.actions, bonus)) return { text: `Bonus de ${amount} en cours.`, tone: "text-amber-700 dark:text-amber-300" };
+    return { text: `Bonus de ${amount} pas encore crédité : « Réessayer le bonus » plus bas, dans « Fait sur cette commande ».`, tone: "text-red-700 dark:text-red-300" };
+  };
+  return (
+    <section className={`${cardCls} space-y-2`} id="retours">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Dossiers de retour</h2>
+        <Link href="/ops/retours" className="text-sm underline">
+          Suivi des retours
+        </Link>
+      </div>
+      <ul className="space-y-2">
+        {file.returns.map((r) => {
+          const q = quoteReturnFile(r, { currency: order.currency, countryCode: country });
+          const asked = returnRequestDate(r);
+          const open = r.localStatus !== "completed" && r.localStatus !== "rejected";
+          const bonus = bonusLine(r);
+          return (
+            <li key={r.id} className="rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700">
+              <div className="flex flex-wrap items-center gap-2">
+                <Chip tone={RETURN_TONE[r.localStatus] ?? "slate"}>{r.status}</Chip>
+                <span className="font-medium text-slate-900 dark:text-slate-100">{r.name ?? "Retour"}</span>
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  {asked.known && fmtDay(asked.at) !== fmtDay(r.createdAt) ? `demandé le ${fmtDay(asked.at)}, ` : ""}
+                  ouvert le {fmtDay(r.createdAt)}
+                  {r.label ? `, étiquette ${r.label}` : ""}
+                </span>
+              </div>
+              <div className="mt-1 text-slate-800 dark:text-slate-100">
+                {r.items.map((i) => `${i.quantity > 1 ? `${i.quantity} × ` : ""}${articleName(i.title, i.size)} ${fmtMoney(i.unitPrice * i.quantity, order.currency)}${i.priceFromOrder ? "" : " (prix catalogue)"}`).join(" · ")}
+              </div>
+              {r.reasonLabel || r.reasonCode ? <div className="text-xs text-slate-500 dark:text-slate-400">Motif : {r.reasonLabel || r.reasonCode}</div> : null}
+              {r.inspection ? (
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  Contrôle : {CONDITION_WORD[r.inspection.condition] ?? r.inspection.condition}
+                  {r.inspection.note ? ` (${r.inspection.note})` : ""}
+                </div>
+              ) : null}
+              {open ? (
+                <div className="mt-1 text-slate-700 dark:text-slate-200">
+                  {q.days === null
+                    ? `Date de livraison inconnue : délai de ${q.windowDays} jours pas vérifiable, le remboursement passe par Théo. `
+                    : `Livré le ${fmtDay(r.deliveredAt)}, retour ${asked.known ? "demandé" : "ouvert"} ${q.days} jour${q.days > 1 ? "s" : ""} après${q.withinWindow ? "" : ` : hors délai de ${q.windowDays} jours`}${asked.known ? "" : ` (${REQUEST_DATE_UNKNOWN})`}. `}
+                  Sur la carte {fmtMoney(q.card.amount, order.currency)}
+                  {q.eu ? " (UE, sans frais)" : ` (−${q.card.feePercent} %)`} · en avoir {fmtMoney(q.storeCredit.amount, order.currency)}
+                  {q.storeCredit.bonus > 0 ? ` (+${q.storeCredit.bonusPercent} %)` : ""}
+                </div>
+              ) : null}
+              {r.refund ? (
+                <div className="mt-1 text-emerald-700 dark:text-emerald-300">
+                  Remboursé : {fmtMoney(r.refund.amount, order.currency)} {r.refund.method === "store_credit" ? "en avoir" : "sur le paiement d'origine"}.
+                </div>
+              ) : null}
+              {bonus ? <div className={`mt-1 ${bonus.tone}`}>{bonus.text}</div> : null}
+              {open ? (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <Btn variant={r.localStatus === "inspected" ? "primary" : "plain"} onClick={() => onRefund(r)}>
+                    {r.localStatus === "inspected" ? "Rembourser le retour" : "Voir le remboursement prévu"}
+                  </Btn>
+                </div>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function AskModal({ order, currency, draft, onClose, onSent }: { order: string; currency: string; draft: AskState; onClose: () => void; onSent: (item: SavRequestRow, pushed: boolean) => void }) {
+  const { amount } = draft;
+  const [text, setText] = useState(draft.text);
+  const [urgent, setUrgent] = useState(draft.urgent);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const send = async () => {
     setBusy(true);
     setError(null);
     try {
-      const r = await savApi<{ item: SavRequestRow; pushed: boolean }>("/api/sav/requests", { order, lineId: decision?.lineId ?? null, action: decision?.action ?? null, text, amount, urgent });
+      const r = await savApi<{ item: SavRequestRow; pushed: boolean }>("/api/sav/requests", { order, lineId: draft.lineId, action: draft.action, text, amount, urgent });
       onSent(r.item, r.pushed);
     } catch (err) {
       setError((err as Error).message);
@@ -212,7 +340,7 @@ function OrderCard({ file, actionsEnabled, onChanged, onReload }: { file: FileRo
   const [topic, setTopic] = useState<Topic>("STATUS");
   const [reply, setReplyState] = useState<ReplyState>({ kind: assessment.late ? "DELAY_OFFER_CANCEL" : "STATUS", lineId: null, amount: "", address: "", seq: 0 });
   const setReply = (next: { kind: ReplyKind; lineId: string | null; amount?: string; address?: string }) => setReplyState((r) => ({ kind: next.kind, lineId: next.lineId, amount: next.amount ?? "", address: next.address ?? "", seq: r.seq + 1 }));
-  const [ask, setAsk] = useState<{ decision: Decision | null; amount: number | null } | null>(null);
+  const [ask, setAsk] = useState<AskState | null>(null);
   const [act, setAct] = useState<ActionTarget | null>(null);
   const [notice, setNotice] = useState<{ tone: "green" | "amber" | "red"; text: string } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -239,6 +367,24 @@ function OrderCard({ file, actionsEnabled, onChanged, onReload }: { file: FileRo
       const res = await savApi<{ item: SavRequestRow }>(`/api/sav/requests/${r.id}`, { action: "withdraw" });
       onChanged({ ...file, requests: file.requests.map((x) => (x.id === r.id ? res.item : x)) });
       setNotice({ tone: "green", text: "Demande retirée." });
+    } catch (err) {
+      setNotice({ tone: "red", text: (err as Error).message });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  // The bonus of a store credit refund that did not go through: asked again by its return file, never credited twice.
+  const retryBonus = async (returnId: string) => {
+    setBusyId(`bonus:${returnId}`);
+    try {
+      const res = await savApi<{ message: string; bonus: { status: string } }>("/api/sav/actions", { order: order.name, kind: "RETURN_REFUND", returnId, method: "STORE_CREDIT", retry: "BONUS" });
+      // Bonus credited: the reply announces the whole store credit (the refund through the return plus the bonus).
+      const refund = res.bonus.status === "DONE" ? file.actions.find((x) => x.mode === "RETURN_STORE_CREDIT" && x.status === "DONE" && x.returnId === returnId) : undefined;
+      const total = refund ? Math.round(((refund.amount ?? 0) + (refund.bonusDue ?? 0)) * 100) / 100 : 0;
+      setNotice({ tone: res.bonus.status === "DONE" ? "green" : "amber", text: total > 0 ? `${res.message} La réponse au client est prête plus bas.` : res.message });
+      if (total > 0) setReply({ kind: "RETURN_STORE_CREDIT", lineId: null, amount: total.toFixed(2) });
+      onReload();
     } catch (err) {
       setNotice({ tone: "red", text: (err as Error).message });
     } finally {
@@ -332,10 +478,10 @@ function OrderCard({ file, actionsEnabled, onChanged, onReload }: { file: FileRo
         {file.returns.length > 0 ? (
           <div className="text-sm text-slate-700 dark:text-slate-200">
             <span className="font-medium">Retours : </span>
-            {file.returns.map((r) => `${r.status}, ouvert le ${fmtDay(r.createdAt)}${r.label ? `, étiquette ${r.label}` : ""}`).join(" · ")}{" "}
-            <Link href="/ops/retours" className="underline">
-              Voir le suivi
-            </Link>
+            {file.returns.map((r) => `${r.status}, ouvert le ${fmtDay(r.createdAt)}`).join(" · ")}{" "}
+            <a href="#retours" className="underline">
+              Voir les dossiers
+            </a>
           </div>
         ) : null}
 
@@ -345,15 +491,30 @@ function OrderCard({ file, actionsEnabled, onChanged, onReload }: { file: FileRo
               Ouvrir dans Shopify
             </a>
           ) : null}
-          <Btn onClick={() => setAsk({ decision: null, amount: null })}>Demander à Théo</Btn>
+          <Btn onClick={() => setAsk({ action: null, lineId: null, text: "", amount: null, urgent: false })}>Demander à Théo</Btn>
         </div>
       </section>
+
+      {file.returns.length > 0 ? (
+        <ReturnFilesCard
+          file={file}
+          onRefund={(r) =>
+            setAct({
+              kind: "RETURN_REFUND",
+              lineId: r.lineIds[0] ?? null,
+              title: `${r.name ?? "Retour"} : ${r.items.map((i) => `${i.quantity > 1 ? `${i.quantity} × ` : ""}${articleName(i.title, i.size)}`).join(", ")}`,
+              returnId: r.id,
+              method: "STORE_CREDIT",
+            })
+          }
+        />
+      ) : null}
 
       {file.requests.length > 0 ? (
         <section className={`${cardCls} space-y-2`}>
           <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Demandes à Théo sur cette commande</h2>
           {file.requests.map((r) => (
-            <RequestLine key={r.id} item={r}>
+            <RequestLine key={r.id} item={r} currency={order.currency}>
               {r.status === "OPEN" ? (
                 <Btn busy={busyId === r.id} onClick={() => void withdraw(r)}>
                   Retirer la demande
@@ -382,7 +543,22 @@ function OrderCard({ file, actionsEnabled, onChanged, onReload }: { file: FileRo
                   </div>
                   {a.note ? <p className="mt-1 text-slate-600 dark:text-slate-300">{a.note}</p> : null}
                   {a.status === "FAILED" && a.error ? <p className="mt-1 text-red-700 dark:text-red-300">{a.error}</p> : null}
-                  {lastAddressChange && a.previousAddress && actionsEnabled ? (
+                  {a.mode === "RETURN_STORE_CREDIT" && a.status === "DONE" && (a.bonusDue ?? 0) > 0 && !bonusOf(file.actions, a.returnId) ? (
+                    <p className="mt-1 text-red-700 dark:text-red-300">Bonus de {fmtMoney(a.bonusDue ?? 0, a.currency ?? order.currency)} pas encore crédité.</p>
+                  ) : null}
+                  {a.returnId && bonusToRetry(file.actions, a) ? (
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      {actionsEnabled ? (
+                        <Btn busy={busyId === `bonus:${a.returnId}`} disabled={busyId !== null} onClick={() => void retryBonus(a.returnId!)}>
+                          Réessayer le bonus
+                        </Btn>
+                      ) : null}
+                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                        {actionsEnabled ? "Jamais crédité deux fois : la fiche vérifie d'abord ce qui a déjà été fait." : "Actions désactivées sur le serveur : créditer le bonus dans Shopify."}
+                      </span>
+                    </div>
+                  ) : null}
+                  {lastAddressChange && a.previousAddress ? (
                     <div className="mt-2 flex flex-wrap items-center gap-2">
                       <span className="text-xs text-slate-500 dark:text-slate-400">Avant : {addressOneLine(a.previousAddress)}</span>
                       <Btn onClick={() => setAct({ kind: "ADDRESS_CHANGE", lineId: null, title: "Remettre l'adresse d'avant", address: a.previousAddress })}>Remettre l&apos;ancienne adresse</Btn>
@@ -455,12 +631,12 @@ function OrderCard({ file, actionsEnabled, onChanged, onReload }: { file: FileRo
                 ) : null}
                 {req && d.verdict === "ASK" ? (
                   <div className="mt-2">
-                    <RequestLine item={req} />
+                    <RequestLine item={req} currency={order.currency} />
                   </div>
                 ) : null}
                 <div className="mt-2 flex flex-wrap gap-2">
                   {d.verdict === "ASK" && !req ? (
-                    <Btn variant="primary" onClick={() => setAsk({ decision: d, amount: null })}>
+                    <Btn variant="primary" onClick={() => setAsk(askFromDecision(d))}>
                       Demander à Théo
                     </Btn>
                   ) : null}
@@ -469,7 +645,12 @@ function OrderCard({ file, actionsEnabled, onChanged, onReload }: { file: FileRo
                       Ouvrir un retour
                     </Link>
                   ) : null}
-                  {allowed && DONE_IN_SHOP.has(d.action) && actionsEnabled ? (
+                  {d.action === "RETURN" && d.verdict === "NO" && stageOf(d.lineId) === "SHIPPED" && file.returns.length > 0 ? (
+                    <a href="#retours" className={btnCls()}>
+                      Voir le dossier de retour
+                    </a>
+                  ) : null}
+                  {allowed && DONE_IN_SHOP.has(d.action) ? (
                     <Btn
                       variant="primary"
                       onClick={() => setAct({ kind: d.action as SavActionKind, lineId: d.lineId, title: d.action === "GESTURE" ? d.reason : d.title, address: d.action === "ADDRESS_CHANGE" ? file.address : null })}
@@ -478,12 +659,9 @@ function OrderCard({ file, actionsEnabled, onChanged, onReload }: { file: FileRo
                     </Btn>
                   ) : null}
                   {allowed && DONE_IN_SHOP.has(d.action) && !actionsEnabled && file.adminUrl ? (
-                    <a href={file.adminUrl} target="_blank" rel="noreferrer" className={btnCls("primary")}>
+                    <a href={file.adminUrl} target="_blank" rel="noreferrer" className={btnCls()}>
                       Le faire dans Shopify
                     </a>
-                  ) : null}
-                  {allowed && DONE_IN_SHOP.has(d.action) && !actionsEnabled && d.action !== "ADDRESS_CHANGE" ? (
-                    <Btn onClick={() => setAct({ kind: d.action as SavActionKind, lineId: d.lineId, title: d.action === "GESTURE" ? d.reason : d.title })}>Voir le montant calculé</Btn>
                   ) : null}
                   <Btn onClick={() => prepare(d)}>Préparer la réponse</Btn>
                 </div>
@@ -501,16 +679,23 @@ function OrderCard({ file, actionsEnabled, onChanged, onReload }: { file: FileRo
           currency={order.currency}
           target={act}
           onClose={() => setAct(null)}
-          onAsk={(amount) => {
+          onAsk={(draft) => {
             setAct(null);
-            setAsk({ decision: assessment.decisions.find((d) => d.action === "GESTURE") ?? null, amount });
+            setAsk({ ...draft, urgent: false });
           }}
-          onDone={(message, action, preview, newAddress) => {
+          customerMessage={(preview, newAddress) => {
+            const r = replyForAction(preview, newAddress);
+            return draftReply({ kind: r.kind, lang: file.language, order, customerFirstName: file.customer.firstName, lineId: r.lineId, amount: r.amount ? Number(r.amount) : null, newAddress: r.address || null });
+          }}
+          onDone={(message, _action, preview, newAddress, partial) => {
             setAct(null);
-            setNotice({ tone: "green", text: `${message} La réponse au client est prête plus bas.` });
-            if (preview.mode === "ADDRESS_CHANGE") setReply({ kind: "ADDRESS_CHANGED", lineId: null, address: newAddress ? addressOneLine(newAddress).split(", ").join("\n") : "" });
-            else if (preview.mode === "CANCEL_ORDER" || preview.mode === "CANCEL_LINE") setReply({ kind: "CANCEL_CONFIRMED", lineId: preview.mode === "CANCEL_LINE" ? action.lineId : null, amount: preview.amount > 0 ? preview.amount.toFixed(2) : "" });
-            else setReply({ kind: "REFUND_DONE", lineId: null, amount: preview.amount.toFixed(2) });
+            if (partial) {
+              // The reply announces the bonus: it waits until the bonus is credited.
+              setNotice({ tone: "amber", text: `${message} La réponse au client attend le bonus : « Réessayer le bonus » dans « Fait sur cette commande ».` });
+            } else {
+              setNotice({ tone: "green", text: `${message} La réponse au client est prête plus bas.` });
+              setReply(replyForAction(preview, newAddress));
+            }
             onReload();
           }}
         />
@@ -520,8 +705,7 @@ function OrderCard({ file, actionsEnabled, onChanged, onReload }: { file: FileRo
         <AskModal
           order={order.name}
           currency={order.currency}
-          decision={ask.decision}
-          amount={ask.amount}
+          draft={ask}
           onClose={() => setAsk(null)}
           onSent={(item, pushed) => {
             setAsk(null);

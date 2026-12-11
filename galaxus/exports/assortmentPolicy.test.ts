@@ -1131,6 +1131,35 @@ describe("galaxusAssortmentBlockReason", () => {
       })
     ).toBe("hobby_toy");
   });
+
+  it("allows the two GTA DualSense controllers and still blocks other controllers", () => {
+    for (const providerKey of [
+      "STX_711719072676",
+      "STX_4948872417518",
+      "STX_711719072683",
+      "STX_4948872417495",
+    ]) {
+      expect(
+        galaxusAssortmentBlockReason({
+          providerKey,
+          supplierKey: "stx",
+          title: "Sony PlayStation 5 Controller Grand Theft Auto Edition",
+          brand: "Sony",
+          suggestedRetailInclVatChf: 189,
+          purchasePriceExVatChf: 174.84,
+        })
+      ).toBeNull();
+    }
+    expect(
+      galaxusAssortmentBlockReason({
+        providerKey: "STX_0000000000000",
+        supplierKey: "stx",
+        title: "Sony PlayStation 5 DualSense Controller White",
+        brand: "Sony",
+        suggestedRetailInclVatChf: 79,
+      })
+    ).toBe("hobby_toy");
+  });
 });
 
 describe("NER false-positive blocks (plush / food / hobby / pool)", () => {

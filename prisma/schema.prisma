@@ -247,6 +247,10 @@ model OrderMatch {
   @@index([stockxPurchaseDate])
   @@index([localStockLotId])
   @@index([stockxAwb])
+  // Exact order-name lookups (SAV order file, Gorgias links, buyer queues); case-sensitive `=` / `IN`.
+  @@index([shopifyOrderName])
+  // Date windows and ordering on the Shopify order date (TV, ops tasks, scan queues, metrics).
+  @@index([shopifyCreatedAt])
   @@schema("public")
 }
 
@@ -2267,6 +2271,8 @@ model DecathlonShipment {
   @@index([miraklShipmentId])
   @@index([partnerKey])
   @@index([trackingNumber])
+  // Parcels sent in a date window (lost-parcel watch, shipped metrics).
+  @@index([shippedAt])
   @@schema("public")
 }
 
@@ -2467,6 +2473,8 @@ model Shipment {
   @@index([orderId])
   @@index([providerKey])
   @@index([trackingNumber])
+  // Parcels sent in a date window (lost-parcel watch, DELR retry).
+  @@index([shippedAt])
   @@schema("public")
 }
 
@@ -5082,6 +5090,133 @@ model OrderBookCode {
   @@schema("public")
 }
 
+// ---------------------------------------------------------------------------
+// Supplier purchase orders (commandes fournisseur): what we order by hand from a supplier outside the channels
+// (the supplier in China on WhatsApp first), followed from the order to its arrival. lib/supplierOrders.
+// A line bought for a customer order writes the purchase into the order book (OrderBookUnit, soft link).
+// ---------------------------------------------------------------------------
+
+/// A supplier we order from by hand. Never deleted once it has an order: deactivated instead.
+model Supplier {
+  id           String   @id @default(uuid())
+  name         String
+  /// WHATSAPP | WEB | EMAIL | CSV: how an order is passed to it.
+  channel      String   @default("WHATSAPP")
+  /// WhatsApp or phone number, international form (+86 …).
+  phone        String?
+  email        String?
+  website      String?
+  /// CHF | EUR | USD | CNY: the currency of its prices.
+  currency     String   @default("USD")
+  /// Usual days between the order and the arrival: gives the expected date of a new order.
+  leadTimeDays Int?
+  /// Usual shipping fee of one order, in its currency.
+  shippingFee  Decimal? @db.Decimal(12, 2)
+  notes        String?
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @default(now()) @updatedAt
+
+  orders SupplierPurchaseOrder[]
+
+  @@index([active, name])
+  @@schema("public")
+}
+
+/// One order passed to a supplier: DRAFT → ORDERED → PAID → SHIPPED → RECEIVED, or CANCELLED
+/// (rules: lib/supplierOrders/status.ts). The app never sends it: a person pastes the message into WhatsApp.
+model SupplierPurchaseOrder {
+  id             String    @id @default(uuid())
+  /// CF-20261210-01
+  reference      String    @unique
+  supplierId     String
+  /// DRAFT | ORDERED | PAID | SHIPPED | RECEIVED | CANCELLED
+  status         String    @default("DRAFT")
+  currency       String
+  shippingFee    Decimal?  @db.Decimal(12, 2)
+  /// The supplier's own order number, when it gives one.
+  supplierRef    String?
+  carrier        String?
+  trackingNumber String?
+  expectedAt     DateTime?
+  orderedAt      DateTime?
+  paidAt         DateTime?
+  shippedAt      DateTime?
+  receivedAt     DateTime?
+  cancelledAt    DateTime?
+  cancelReason   String?
+  notes          String?
+  /// What happened to it, oldest first: [{ at, by, action, from, to, note }].
+  history        Json      @default("[]")
+  createdBy      String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  supplier Supplier                       @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  lines    SupplierPurchaseOrderLine[]
+  receipts SupplierPurchaseOrderReceipt[]
+
+  @@index([status, createdAt])
+  @@index([supplierId, createdAt])
+  @@index([trackingNumber])
+  @@schema("public")
+}
+
+/// One article of a supplier order. `orderBookUnitId`: the pair of a customer order this line buys (OrderBookUnit,
+/// quantity 1); null: stock for the shelves. At most one OPEN or RECEIVED line per pair (partial unique index).
+model SupplierPurchaseOrderLine {
+  id              String    @id @default(uuid())
+  orderId         String
+  lineNo          Int
+  productName     String
+  sizeLabel       String?
+  gtin            String?
+  /// The model reference the supplier knows (style code, e.g. DD1391-100).
+  sku             String?
+  imageUrl        String?
+  quantity        Int       @default(1)
+  unitPrice       Decimal?  @db.Decimal(12, 2)
+  orderBookUnitId String?
+  /// OPEN | RECEIVED | CANCELLED
+  status          String    @default("OPEN")
+  receivedAt      DateTime?
+  cancelledAt     DateTime?
+  note            String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @default(now()) @updatedAt
+
+  order    SupplierPurchaseOrder          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  receipts SupplierPurchaseOrderReceipt[]
+
+  @@unique([orderId, lineNo])
+  @@index([orderBookUnitId])
+  @@index([gtin])
+  @@schema("public")
+}
+
+/// One pair received at the warehouse against a supplier order line, written by the reception itself
+/// (lib/supplierOrders/autoReceive.ts). The pair's warehouse identity is unique: the same pair counts once, however
+/// many times its reception is replayed. A line is received once it has as many as it ordered.
+model SupplierPurchaseOrderReceipt {
+  id              String   @id @default(uuid())
+  orderId         String
+  lineId          String
+  /// WarehouseUnit.id of the pair (plain column, no foreign key to the warehouse tables).
+  warehouseUnitId String   @unique
+  /// The reception batch it was scanned in (WarehouseBatch, plain columns).
+  batchId         String?
+  batchRef        String?
+  receivedBy      String?
+  receivedAt      DateTime @default(now())
+
+  order SupplierPurchaseOrder     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  line  SupplierPurchaseOrderLine @relation(fields: [lineId], references: [id], onDelete: Cascade)
+
+  @@index([lineId])
+  @@index([orderId, receivedAt])
+  @@schema("public")
+}
+
 // ───────────────────────────── Partner payouts (lib/partnerPayouts, PARTNER_PAYOUTS=1) ─────────────────────────────
 
 /// Where a depositor is paid. A new IBAN waits 48 h (holdUntil) and a person validates it; until then nothing is paid.
@@ -5207,6 +5342,9 @@ model PartnerPayoutCursor {
   cursorAt  DateTime
   cursorId  String   @default("")
   updatedAt DateTime @default(now()) @updatedAt
+
+  @@schema("public")
+}
 
 // ---------------------------------------------------------------------------
 // Packing cartons: the open cartons of every packing station (lib/packing). Additive. The partial unique indexes

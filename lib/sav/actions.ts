@@ -3,6 +3,7 @@ import { prisma } from "@/app/lib/prisma";
 import {
   addressOneLine,
   authorizeAction,
+  authorizeReturnRefund,
   cancelMode,
   checkAddress,
   splitRefund,
@@ -11,21 +12,32 @@ import {
   type Agreement,
   type Authorization,
   type RefundPart,
+  type ReturnRefundMethod,
   type SavActionKind,
 } from "./actionRules";
 import { normalizeOrderName } from "./orderFacts";
 import type { OrderFile } from "./orderFile";
+import { splitStoreCredit, type ReturnRefundQuote } from "./returnFees";
+import { REQUEST_DATE_UNKNOWN, quoteReturnFile, returnRequestDate, type SavReturnFile } from "./returnFiles";
 
 /**
  * The SAV buttons that change an order in the shop: cancel and refund a line (or the whole order), refund
- * the delivery fee, goodwill refund, change the delivery address.
+ * the delivery fee, goodwill refund, change the delivery address, refund a received return (card −5 % or
+ * store credit +5 %, EU in full: rule of 2026-12-09, lib/sav/returnFees.ts).
  *
  * - Off unless SAV_ACTIONS_ENABLED is set: the preview always works (it only reads), the execution refuses.
  * - The rules are checked again on the live order at the moment of the click, whatever the screen showed.
  * - Every action is written to SavAction before the shop is called. The same opKey is the same action: a
- *   retry or a double click cannot refund twice (the key is also given to the shop for refunds).
+ *   retry or a double click cannot refund twice (the key is also given to the shop for refunds; a return is
+ *   also locked on its own file while it is processed).
  * - A refund cannot be taken back. An address change can: the journal keeps the previous address.
+ * - Store credit +5 %: Shopify refunds at most what was paid, so the return refunds the paid price as store credit
+ *   and the bonus is credited apart (storeCreditAccountCredit), only once the refund went through. The bonus has
+ *   its own journal row, keyed by the return file: it is credited once, whatever the retries.
  */
+
+/** The refusal of the server when the buttons are switched off: the same words on every screen. */
+export const SAV_ACTIONS_OFF = "Actions désactivées sur le serveur";
 
 export class SavActionError extends Error {
   constructor(
@@ -38,7 +50,8 @@ export class SavActionError extends Error {
 
 export const isSavActionsEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => ["1", "true", "yes", "on"].includes(String(env.SAV_ACTIONS_ENABLED ?? "").trim().toLowerCase());
 
-export type ActionMode = "CANCEL_ORDER" | "CANCEL_LINE" | "REFUND_SHIPPING" | "GESTURE" | "ADDRESS_CHANGE";
+/** RETURN_CREDIT_BONUS: the bonus of a store credit refund, journaled apart (never a preview of its own). */
+export type ActionMode = "CANCEL_ORDER" | "CANCEL_LINE" | "REFUND_SHIPPING" | "GESTURE" | "ADDRESS_CHANGE" | "RETURN_CARD" | "RETURN_STORE_CREDIT" | "RETURN_CREDIT_BONUS";
 
 export type ActionInput = {
   orderName: string;
@@ -46,6 +59,9 @@ export type ActionInput = {
   lineId?: string | null;
   amount?: number | null;
   address?: Partial<Record<keyof AddressFields, unknown>> | null;
+  /** Return refund: the return file (MarketplaceReturn id) and how the money goes back. */
+  returnId?: string | null;
+  method?: ReturnRefundMethod | null;
 };
 
 export type ActionPreview = {
@@ -58,13 +74,21 @@ export type ActionPreview = {
   currency: string;
   /** Where it goes back. */
   methods: { label: string; amount: number }[];
+  /** What the action covers, article by article (and the delivery fee when it is refunded). */
+  items: { label: string; quantity: number; amount: number }[];
   /** What happens, in plain sentences. */
   summary: string[];
+  /** What the shop itself sends to the customer. */
+  customerNotice: string;
   /** False for a refund: money sent back cannot be recalled. */
   reversible: boolean;
   /** Whether the buttons are switched on at all. */
   enabled: boolean;
   authorization: Authorization;
+  /** Return refund only: the file, the method shown, and both choices with their amounts. */
+  returnId: string | null;
+  method: ReturnRefundMethod | null;
+  returnQuote: ReturnRefundQuote | null;
 };
 
 export type SavActionRow = {
@@ -80,8 +104,25 @@ export type SavActionRow = {
   error: string | null;
   by: string;
   createdAt: string;
+  updatedAt: string;
   /** Address before an address change, to put it back. */
   previousAddress: AddressFields | null;
+  /** Return refund and its bonus: the return file. */
+  returnId: string | null;
+  /** Store credit refund of a return: the bonus owed on top, credited apart (its own row, mode RETURN_CREDIT_BONUS). */
+  bonusDue: number | null;
+};
+
+/** The bonus of a store credit refund, credited apart once the refund went through. */
+export type ReturnBonusOutcome = {
+  returnId: string;
+  amount: number;
+  currency: string;
+  /** DONE: credited (or found already credited). FAILED: not credited, « Réessayer le bonus » never credits twice. */
+  status: "DONE" | "PENDING" | "FAILED";
+  /** Why it is not credited, in plain words. */
+  error: string | null;
+  action: SavActionRow | null;
 };
 
 type GqlResult<T> = { data: T; errors?: { message: string }[] };
@@ -92,6 +133,11 @@ export type SavActionDeps = {
   notify: (message: { title: string; message: string }) => Promise<unknown>;
   enabled: () => boolean;
   now: () => Date;
+  /**
+   * Refund a received Shopify return through the return itself (the return flow of the ops console: it is
+   * processed and closed in Shopify, its file is marked refunded). Throws with a status on refusal.
+   */
+  refundReturn: (input: { id: string; method: "original" | "store_credit"; amount: number; reason: string; by: string }) => Promise<{ ok: boolean; shopifyStatus?: string | null }>;
 };
 
 const PREVIEW_QUERY = /* GraphQL */ `
@@ -136,8 +182,42 @@ mutation SavOrderAddress($input: OrderInput!) {
   }
 }`;
 
+/**
+ * The store credit bonus of a return. Shopify takes no idempotency key on this mutation (none on 2026-07): the journal
+ * row keyed by the return file is the lock, and it is sent once per attempt (maxAttempts 1, no transport retry).
+ * No `notify`: Shopify's default sends no e-mail for it, the prepared reply announces the total.
+ * Needs the write_store_credit_account_transactions scope.
+ */
+const BONUS_MUTATION = /* GraphQL */ `
+mutation SavReturnBonusCredit($id: ID!, $creditInput: StoreCreditAccountCreditInput!) {
+  storeCreditAccountCredit(id: $id, creditInput: $creditInput) {
+    storeCreditAccountTransaction { id amount { amount currencyCode } account { id balance { amount currencyCode } } }
+    userErrors { field message }
+  }
+}`;
+
+/** Credits on the customer's store credit account since a moment: did an unclear attempt credit the bonus after all? */
+const BONUS_LOOKUP_QUERY = /* GraphQL */ `
+query SavReturnBonusLookup($id: ID!, $accounts: String!, $credits: String!) {
+  customer(id: $id) {
+    storeCreditAccounts(first: 2, query: $accounts) {
+      nodes {
+        id
+        transactions(first: 20, reverse: true, query: $credits) {
+          nodes {
+            amount { amount currencyCode }
+            createdAt
+            event
+            ... on StoreCreditAccountCreditTransaction { id }
+          }
+        }
+      }
+    }
+  }
+}`;
+
 /** The documents sent to the shop, exported so they can be checked against its schema. */
-export const SAV_ACTION_DOCUMENTS = { preview: PREVIEW_QUERY, refund: REFUND_MUTATION, cancel: CANCEL_MUTATION, address: ADDRESS_MUTATION } as const;
+export const SAV_ACTION_DOCUMENTS = { preview: PREVIEW_QUERY, refund: REFUND_MUTATION, cancel: CANCEL_MUTATION, address: ADDRESS_MUTATION, bonus: BONUS_MUTATION, bonusLookup: BONUS_LOOKUP_QUERY } as const;
 
 const num = (v: unknown): number => {
   const n = Number(v);
@@ -148,6 +228,27 @@ const orderGid = (id: string) => `gid://shopify/Order/${id}`;
 const lineGid = (id: string) => `gid://shopify/LineItem/${id}`;
 const STALE_PENDING_MS = 10 * 60_000;
 
+/** The journal key of a return's bonus: one row per return file, so it is credited once. */
+export const returnBonusKey = (returnId: string): string => `return-bonus-${returnId}`;
+/** After an unclear attempt, the shop is read again only once the call has surely ended. */
+const BONUS_RECHECK_AFTER_MS = 2 * 60_000;
+/** Credits looked at start this long before the first unclear attempt (clocks of the shop and of the server differ a little). */
+const BONUS_LOOKUP_MARGIN_MS = 60_000;
+/** Journal keys reserved for the bonus rows: never taken by an action sent from a screen. */
+const BONUS_KEY_PREFIX = "return-bonus-";
+/** Store credit movements that come from an order, never from a bonus credited by hand. */
+const ORDER_CREDIT_EVENTS = new Set(["ORDER_REFUND", "ORDER_CANCELLATION", "ORDER_PAYMENT", "RECURRING_PAYMENT", "PAYMENT_FAILURE", "PAYMENT_RETURNED", "TAX_FINALIZATION"]);
+const BONUS_BUSY = "Le bonus de ce retour est déjà en cours : patienter quelques secondes puis recharger la fiche.";
+/** The shop token lacks the store credit scopes: nothing was credited, the retry works once the scope is added. */
+export const BONUS_SCOPE_MISSING =
+  "Bonus non crédité : droit Shopify manquant (write_store_credit_account_transactions et read_store_credit_account_transactions). Rien n'a été crédité ; « Réessayer le bonus » une fois le droit ajouté à l'app Shopify.";
+const BONUS_LOOKUP_SCOPE_MISSING =
+  "Impossible de vérifier le compte d'avoir du client : droit Shopify manquant (read_store_credit_account_transactions). Rien n'a été crédité ; « Réessayer le bonus » une fois le droit ajouté à l'app Shopify.";
+/** Shopify refuses for a missing access scope (GraphQL ACCESS_DENIED, or an HTTP 401/403). */
+const scopeMissing = (text: string, code?: unknown): boolean =>
+  /ACCESS_DENIED/i.test(String(code ?? "")) || /access denied|access scope|store_credit_account_transactions|Shopify HTTP 40[13]/i.test(text);
+const BONUS_UNCLEAR = "Pas de réponse claire de Shopify pour le bonus : « Réessayer le bonus » regarde d'abord le compte d'avoir du client, il ne crédite jamais deux fois.";
+
 type Plan = {
   file: OrderFile;
   preview: ActionPreview;
@@ -155,7 +256,140 @@ type Plan = {
   quantity: number;
   address: { previous: AddressFields | null; next: AddressFields } | null;
   cancelReason: "CUSTOMER" | "INVENTORY";
+  /** Return refund: the file refunded. */
+  returnFile: SavReturnFile | null;
+  /** Store credit refund of a return: what the return refunds, and the bonus credited apart. */
+  split: { refund: number; bonus: number } | null;
 };
+
+const DAY_FMT = new Intl.DateTimeFormat("fr-CH", { timeZone: "Europe/Zurich", day: "2-digit", month: "2-digit", year: "numeric" });
+const dayOf = (iso: string | null | undefined) => (iso && !Number.isNaN(new Date(iso).getTime()) ? DAY_FMT.format(new Date(iso)) : "date inconnue");
+const itemLabel = (title: string, size: string | null | undefined) => `${title}${size ? ` (${size})` : ""}`;
+
+/** Return refunds recorded in the journal, by return file. */
+const journalReturnId = (result: Prisma.JsonValue | null | undefined): string | null => {
+  const r = result && typeof result === "object" && !Array.isArray(result) ? (result as Record<string, unknown>) : null;
+  return r && typeof r.returnId === "string" ? r.returnId : null;
+};
+
+const CONDITION_WORDS: Record<string, string> = { worn: "portée", damaged: "abîmée", wrong_item: "pas la paire vendue" };
+
+const RETURN_METHOD_LABEL: Record<ReturnRefundMethod, string> = {
+  CARD: "Moyen de paiement d'origine (carte, TWINT)",
+  STORE_CREDIT: "Avoir sur le compte client",
+};
+
+/** The two lines of a store credit refund, in the preview. */
+export const STORE_CREDIT_REFUND_LABEL = "Remboursement en avoir";
+export const storeCreditBonusLabel = (bonusPercent: number, capped: boolean): string => (capped ? "Bonus avoir (plafonné par l'accord de Théo)" : `Bonus avoir ${bonusPercent} %`);
+
+/**
+ * A received return, refunded by the rule of 2026-12-09. Reads only: the amounts come from the paid price of the
+ * returned articles (lib/sav/returnFiles.ts), the delivery country, the delivery date and the customer's request
+ * date (the file date when unknown, and the preview says so). An agreement of Théo on an amount caps the refund:
+ * a deduction he decided on a worn pair is what goes back, never more than the rule gives.
+ * Store credit is shown as it is done: the return refunds the paid price, the bonus is credited apart.
+ */
+function planReturnRefund(args: {
+  input: ActionInput;
+  role: ActorRole;
+  file: OrderFile;
+  agreements: Agreement[];
+  done: { action: string; result: Prisma.JsonValue | null }[];
+  enabled: boolean;
+}): Plan {
+  const { input, file } = args;
+  const { order } = file;
+  const ret = (file.returns ?? []).find((r) => r.id === String(input.returnId ?? "")) ?? null;
+  if (!ret) throw new SavActionError("Dossier de retour introuvable sur cette commande.", 404);
+  const method: ReturnRefundMethod | null = input.method === "CARD" || input.method === "STORE_CREDIT" ? input.method : null;
+  if (!method) throw new SavActionError("Choisir comment rembourser : sur la carte ou en avoir.");
+  const country = order.shippingCountry ?? file.address?.countryCode ?? null;
+  const quote = quoteReturnFile(ret, { currency: order.currency, countryCode: country });
+  const asked = returnRequestDate(ret);
+  const already = args.done.some((d) => d.action === "RETURN_REFUND" && journalReturnId(d.result) === ret.id);
+  let authorization: Authorization = already ? { ok: false, reason: "Ce retour a déjà été remboursé depuis la fiche." } : authorizeReturnRefund({ role: args.role, file: ret, quote, agreements: args.agreements, method });
+  // Store credit goes to the customer's account: an order without one cannot take it.
+  if (authorization.ok && method === "STORE_CREDIT" && !file.customer.id) {
+    authorization = { ok: false, reason: "Cette commande n'a pas de compte client : un avoir n'est pas possible. Rembourser sur la carte, ou voir avec Théo." };
+  }
+  const cap = authorization.ok && authorization.maxAmount !== undefined ? authorization.maxAmount : null;
+  const capAt = (n: number) => (cap !== null ? Math.min(n, cap) : n);
+  const card = capAt(quote.card.amount);
+  const credit = capAt(quote.storeCredit.amount);
+  const amount = method === "CARD" ? card : credit;
+  const split = method === "STORE_CREDIT" ? splitStoreCredit(credit, quote.gross) : null;
+  const money = (n: number) => `${n.toFixed(2)} ${order.currency}`;
+
+  const summary: string[] = [`Retour${ret.name ? ` ${ret.name}` : ""} : ${ret.items.map((i) => `${i.quantity > 1 ? `${i.quantity} × ` : ""}${itemLabel(i.title, i.size)}`).join(", ")}, payé ${money(quote.gross)}.`];
+  if (ret.items.some((i) => !i.priceFromOrder)) summary.push("Article pas retrouvé sur la commande : prix catalogue du dossier de retour, pas forcément le prix payé.");
+  const askedOn = asked.known ? `retour demandé le ${dayOf(asked.at)}` : `dossier de retour ouvert le ${dayOf(asked.at)} (${REQUEST_DATE_UNKNOWN})`;
+  summary.push(
+    quote.days === null
+      ? `Date de livraison inconnue : le délai de ${quote.windowDays} jours ne peut pas être vérifié (${askedOn}).`
+      : `Livré le ${dayOf(ret.deliveredAt)}, ${askedOn} : ${quote.days} jour${quote.days > 1 ? "s" : ""}, ${quote.withinWindow ? "dans le délai" : "hors délai"} de ${quote.windowDays} jours.`
+  );
+  if (ret.inspection && ret.inspection.condition !== "ok") summary.push(`Au contrôle, la paire est ${CONDITION_WORDS[ret.inspection.condition] ?? ret.inspection.condition}${ret.inspection.note ? ` (${ret.inspection.note})` : ""}.`);
+  if (!authorization.ok && authorization.ask === "AMOUNT") summary.push("Montant à confirmer par Théo : les montants ci-dessous ne sont que le calcul de la règle.");
+  if (cap !== null) summary.push(`Accord de Théo sur le montant : ${money(cap)} au plus.`);
+  if (method === "CARD") {
+    summary.push(
+      card < quote.card.amount
+        ? `${money(card)} remboursés sur le moyen de paiement d'origine : montant confirmé par Théo (la règle donne ${money(quote.card.amount)}).`
+        : quote.eu
+          ? `Client livré dans l'UE (${String(country).toUpperCase()}) : ${money(card)} remboursés en entier sur le moyen de paiement d'origine, sans frais.`
+          : `${money(card)} remboursés sur le moyen de paiement d'origine : ${money(quote.gross)} moins ${quote.card.feePercent} % de frais de retour (${money(quote.card.fee)}).`
+    );
+    summary.push(`L'autre choix du client : un avoir de ${money(credit)}.`);
+  } else {
+    summary.push(
+      credit < quote.storeCredit.amount
+        ? `Avoir de ${money(credit)} sur le compte client : montant confirmé par Théo (la règle donne ${money(quote.storeCredit.amount)}).`
+        : `Avoir de ${money(credit)} sur le compte client${quote.storeCredit.bonus > 0 ? ` : ${money(quote.gross)} plus ${quote.storeCredit.bonusPercent} % de bonus (${money(quote.storeCredit.bonus)})` : ""}, utilisable tout de suite dans la boutique.`
+    );
+    if (split && split.bonus > 0) {
+      summary.push(`En deux temps : le retour rembourse ${money(split.refund)} en avoir (Shopify ne rembourse pas plus que le prix payé), puis le bonus de ${money(split.bonus)} est crédité à part sur le compte d'avoir du client, une seule fois.`);
+    }
+    summary.push(`L'autre choix du client : ${money(card)} sur la carte.`);
+  }
+  summary.push("Le retour est ensuite fermé dans Shopify et marqué remboursé dans « Suivi des retours ».");
+  if (amount > 0) summary.push("Un remboursement ne peut pas être repris une fois lancé.");
+
+  const methods =
+    split === null
+      ? [{ label: RETURN_METHOD_LABEL[method], amount }]
+      : [{ label: STORE_CREDIT_REFUND_LABEL, amount: split.refund }, ...(split.bonus > 0 ? [{ label: storeCreditBonusLabel(quote.storeCredit.bonusPercent, split.bonus < quote.storeCredit.bonus), amount: split.bonus }] : [])];
+  return {
+    file,
+    preview: {
+      kind: "RETURN_REFUND",
+      mode: method === "CARD" ? "RETURN_CARD" : "RETURN_STORE_CREDIT",
+      orderName: order.name,
+      lineId: ret.lineIds[0] ?? null,
+      amount,
+      currency: order.currency,
+      methods,
+      items: ret.items.map((i) => ({ label: `${itemLabel(i.title, i.size)}${i.priceFromOrder ? "" : " (prix catalogue)"}`, quantity: i.quantity, amount: round2(i.unitPrice * i.quantity) })),
+      summary,
+      customerNotice:
+        split && split.bonus > 0
+          ? `La boutique envoie au client son e-mail de remboursement pour ${money(split.refund)}. Le bonus de ${money(split.bonus)} est crédité sans e-mail de la boutique : la réponse préparée annonce le total.`
+          : "La boutique envoie au client son e-mail de remboursement (toujours, pour un retour).",
+      reversible: false,
+      enabled: args.enabled,
+      authorization,
+      returnId: ret.id,
+      method,
+      returnQuote: quote,
+    },
+    parts: [],
+    quantity: 0,
+    address: null,
+    cancelReason: "CUSTOMER",
+    returnFile: ret,
+    split,
+  };
+}
 
 const toRow = (r: {
   id: string;
@@ -170,10 +404,12 @@ const toRow = (r: {
   error: string | null;
   by: string;
   createdAt: Date;
+  updatedAt?: Date | null;
   result: Prisma.JsonValue | null;
 }): SavActionRow => {
   const result = r.result && typeof r.result === "object" && !Array.isArray(r.result) ? (r.result as Record<string, unknown>) : {};
   const previous = result.previousAddress && typeof result.previousAddress === "object" ? checkAddress(result.previousAddress as Record<string, unknown>) : null;
+  const bonusDue = r.mode === "RETURN_STORE_CREDIT" && typeof result.bonus === "number" && result.bonus > 0 ? result.bonus : null;
   return {
     id: r.id,
     orderName: r.orderName,
@@ -187,9 +423,40 @@ const toRow = (r: {
     error: r.error,
     by: r.by,
     createdAt: r.createdAt.toISOString(),
+    updatedAt: (r.updatedAt ?? r.createdAt).toISOString(),
     previousAddress: previous?.ok ? previous.address : null,
+    returnId: typeof result.returnId === "string" ? result.returnId : null,
+    bonusDue,
   };
 };
+
+/** What the journal row of a return's bonus keeps. */
+type BonusRecord = {
+  returnId?: string;
+  refundActionId?: string;
+  customerId?: string;
+  attempts?: number;
+  /** Last time the credit was sent to the shop. */
+  creditCalledAt?: string;
+  /** When the first attempt without a clear answer was sent: the account is looked at from then on, never before. */
+  firstUnclearAt?: string;
+  /** The shop answered no: nothing was credited, a retry may credit at once. Absent or false: unclear, look first. */
+  refused?: boolean;
+  transactionId?: string | null;
+  accountId?: string | null;
+  /** Found already credited by looking at the account, not credited again. */
+  found?: boolean;
+};
+const bonusRecord = (v: Prisma.JsonValue | null | undefined): BonusRecord => (v && typeof v === "object" && !Array.isArray(v) ? (v as BonusRecord) : {});
+
+/** A thrown call that surely never reached the shop's books: stopped before sending, or answered 4xx (except 408). */
+const refusedBeforeTheBooks = (err: unknown): boolean => {
+  const message = String((err as Error)?.message ?? err);
+  return /lecture seule|SHOPIFY_READ_ONLY|Missing Shopify admin env/i.test(message) || /Shopify HTTP 4(?!08)\d\d/.test(message);
+};
+/** A GraphQL error that does not say whether the shop wrote anything. */
+const unclearGqlError = (e: { message?: string; extensions?: { code?: unknown } } | null | undefined): boolean =>
+  /INTERNAL_SERVER_ERROR|TIMEOUT/i.test(String(e?.extensions?.code ?? "")) || /internal error|timed? ?out/i.test(String(e?.message ?? ""));
 
 export async function listSavActions(orderNames: string[]): Promise<SavActionRow[]> {
   const names = orderNames.map(normalizeOrderName).filter((n): n is string => Boolean(n));
@@ -212,10 +479,11 @@ export function createSavActions(deps: SavActionDeps) {
     // Agreements already used by a finished action do not count twice.
     const [approved, done] = await Promise.all([
       prisma.savRequest.findMany({ where: { orderName, status: "APPROVED" }, orderBy: { answeredAt: "desc" } }),
-      prisma.savAction.findMany({ where: { orderName, status: "DONE" }, select: { action: true, lineId: true, amount: true, requestId: true } }),
+      prisma.savAction.findMany({ where: { orderName, status: "DONE" }, select: { action: true, lineId: true, amount: true, requestId: true, result: true } }),
     ]);
     const used = new Set(done.map((d) => d.requestId).filter(Boolean));
     const agreements: Agreement[] = approved.filter((r) => !used.has(r.id)).map((r) => ({ id: r.id, action: r.action, lineId: r.lineId, amount: r.amount === null ? null : Number(r.amount.toString()) }));
+    if (input.kind === "RETURN_REFUND") return planReturnRefund({ input, role, file, agreements, done, enabled: deps.enabled() });
     const gesturesDone = round2(done.filter((d) => d.action === "GESTURE").reduce((a, d) => a + (d.amount ? Number(d.amount.toString()) : 0), 0));
     const wanted = input.amount === null || input.amount === undefined ? null : round2(Number(input.amount));
     // The shop may take a moment to show a cancellation: what the journal says was done is not offered again.
@@ -223,7 +491,8 @@ export function createSavActions(deps: SavActionDeps) {
     const authorization: Authorization = repeated
       ? { ok: false, reason: input.kind === "CANCEL" ? "Cet article a déjà été annulé depuis la fiche : recharger la page dans un instant." : "La livraison a déjà été remboursée depuis la fiche." }
       : authorizeAction({ kind: input.kind, lineId, amount: wanted, role, decisions: file.assessment.decisions, agreements, gesturesDone, currency: order.currency });
-    const base = { kind: input.kind, orderName, lineId, currency: order.currency, enabled: deps.enabled(), authorization };
+    const base = { kind: input.kind, orderName, lineId, currency: order.currency, enabled: deps.enabled(), authorization, returnId: null, method: null, returnQuote: null };
+    const lineItem = (l: (typeof order.lines)[number]) => ({ label: itemLabel(l.title, l.size), quantity: l.quantity, amount: round2(l.unitPrice * l.quantity) });
 
     if (input.kind === "ADDRESS_CHANGE") {
       const checked = checkAddress(input.address);
@@ -233,11 +502,23 @@ export function createSavActions(deps: SavActionDeps) {
       summary.push("L'ancienne adresse reste dans le journal : elle peut être remise en un clic.");
       return {
         file,
-        preview: { ...base, mode: "ADDRESS_CHANGE", amount: 0, methods: [], summary, reversible: true },
+        preview: {
+          ...base,
+          mode: "ADDRESS_CHANGE",
+          amount: 0,
+          methods: [],
+          // What still leaves for the new address.
+          items: order.lines.filter((l) => l.stage !== "SHIPPED" && l.stage !== "REMOVED").map(lineItem),
+          summary,
+          customerNotice: "La boutique n'envoie rien au client : lui confirmer la nouvelle adresse avec la réponse préparée.",
+          reversible: true,
+        },
         parts: [],
         quantity: 0,
         address: { previous: file.address, next: checked.address },
         cancelReason: "CUSTOMER",
+        returnFile: null,
+        split: null,
       };
     }
 
@@ -289,13 +570,32 @@ export function createSavActions(deps: SavActionDeps) {
       if (line && (line.stage === "BOUGHT" || line.stage === "ARRIVED")) summary.push("La paire déjà achetée pour ce client reste chez nous : Théo est prévenu automatiquement.");
     }
     if (amount > 0) summary.push("Un remboursement ne peut pas être repris une fois lancé.");
+    const shippingItem = { label: `Livraison${file.shippingTitle ? ` (${file.shippingTitle})` : ""}`, quantity: 1, amount: round2(order.shippingPaid) };
+    const items =
+      mode === "CANCEL_LINE"
+        ? [lineItem(line!)]
+        : mode === "CANCEL_ORDER"
+          ? [...order.lines.filter((l) => l.stage !== "REMOVED").map(lineItem), ...file.services.map((s) => ({ label: s.title, quantity: 1, amount: round2(s.amount) })), ...(order.shippingPaid > 0 ? [shippingItem] : [])]
+          : mode === "REFUND_SHIPPING"
+            ? [{ ...shippingItem, amount }]
+            : [];
+    const customerNotice =
+      amount <= 0
+        ? mode === "CANCEL_ORDER"
+          ? "Par défaut, la boutique envoie au client son e-mail d'annulation."
+          : "Rien n'est remboursé : la boutique n'envoie pas d'e-mail de remboursement."
+        : mode === "CANCEL_ORDER"
+          ? "Par défaut, la boutique envoie au client son e-mail d'annulation et de remboursement."
+          : "Par défaut, la boutique envoie au client son e-mail de remboursement.";
     return {
       file,
-      preview: { ...base, mode, amount, methods: parts.map((p) => ({ label: p.label, amount: p.amount })), summary, reversible: false },
+      preview: { ...base, mode, amount, methods: parts.map((p) => ({ label: p.label, amount: p.amount })), items, summary, customerNotice, reversible: false },
       parts,
       quantity: line?.quantity ?? 0,
       address: null,
       cancelReason: line?.stage === "SUPPLIER_CANCELLED" ? "INVENTORY" : "CUSTOMER",
+      returnFile: null,
+      split: null,
     };
   }
 
@@ -303,14 +603,260 @@ export function createSavActions(deps: SavActionDeps) {
     return (await plan(input, role)).preview;
   }
 
-  async function execute(input: ActionInput & { opKey: string; notifyCustomer?: boolean; note?: string | null; expectedAmount?: number | null }, role: ActorRole): Promise<{ message: string; action: SavActionRow; repeated: boolean }> {
-    if (!deps.enabled()) throw new SavActionError("Les actions directes ne sont pas activées : faire l'opération dans Shopify (bouton « Ouvrir dans Shopify »).", 403);
+  type BonusJob = { returnId: string; amount: number; currency: string; customerId: string; orderName: string; shopifyOrderId: string; lineId: string | null; refundActionId: string; role: ActorRole };
+  type BonusResult = { outcome: ReturnBonusOutcome; repeated: boolean };
+
+  /**
+   * Credits on the customer's store credit account since `since` that can only be this bonus: same amount, not an order
+   * movement, and not already recorded as the credit of another return's bonus (a 2nd return at the same price).
+   */
+  async function findBonusCredit(job: BonusJob, since: Date, ownRowId: string): Promise<{ id: string | null } | null> {
+    const others = await prisma.savAction.findMany({ where: { mode: "RETURN_CREDIT_BONUS" }, select: { id: true, result: true } });
+    const taken = new Set(
+      others
+        .filter((o) => o.id !== ownRowId)
+        .map((o) => bonusRecord(o.result).transactionId)
+        .filter((t): t is string => typeof t === "string" && t.length > 0)
+    );
+    const r = await deps.gql<{ customer: { storeCreditAccounts?: { nodes?: { transactions?: { nodes?: any[] } | null }[] } | null } | null }>(
+      BONUS_LOOKUP_QUERY,
+      { id: job.customerId, accounts: `currency_code:${job.currency}`, credits: `type:credit AND created_at:>='${since.toISOString()}'` },
+      { estimatedQueryCost: 50, maxAttempts: 2 }
+    );
+    if (r.errors?.length) {
+      const text = r.errors.map((e) => e.message).join(" ; ");
+      if (r.errors.some((e) => scopeMissing(String(e.message ?? ""), (e as { extensions?: { code?: unknown } }).extensions?.code))) throw new SavActionError(BONUS_LOOKUP_SCOPE_MISSING, 403);
+      throw new Error(text);
+    }
+    if (!r.data?.customer) throw new Error("client introuvable dans la boutique");
+    const cents = Math.round(job.amount * 100);
+    for (const account of r.data.customer.storeCreditAccounts?.nodes ?? []) {
+      for (const t of account?.transactions?.nodes ?? []) {
+        const at = Date.parse(String(t?.createdAt ?? ""));
+        if (!Number.isFinite(at) || at < since.getTime()) continue;
+        if (String(t?.amount?.currencyCode ?? "").toUpperCase() !== job.currency.toUpperCase()) continue;
+        if (Math.round(num(t?.amount?.amount) * 100) !== cents) continue;
+        if (ORDER_CREDIT_EVENTS.has(String(t?.event ?? "").toUpperCase())) continue;
+        if (t?.id && taken.has(String(t.id))) continue;
+        return { id: t?.id ? String(t.id) : null };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Credit the bonus of a store credit refund, at most once. Its journal row (one per return file) is the lock: created
+   * here, or taken over from a failed attempt in the same statement that checks nobody moved it since. After a clear
+   * "no" from the shop, nothing was credited and the retry credits at once. After an unclear answer (or a crash), the
+   * shop may have credited it: the customer's store credit account is read first, and a credit of that amount since
+   * the first attempt counts as done. Sent once per attempt: no transport retry on this mutation.
+   */
+  async function grantReturnBonus(job: BonusJob): Promise<BonusResult> {
+    const opKey = returnBonusKey(job.returnId);
+    const outcome = (status: ReturnBonusOutcome["status"], error: string | null, row: Parameters<typeof toRow>[0] | null): ReturnBonusOutcome => ({
+      returnId: job.returnId,
+      amount: job.amount,
+      currency: job.currency,
+      status,
+      error,
+      action: row ? toRow(row) : null,
+    });
+    const started = deps.now();
+    let record: BonusRecord = { returnId: job.returnId, refundActionId: job.refundActionId, customerId: job.customerId, attempts: 1, creditCalledAt: started.toISOString() };
+    let lookSince: Date | null = null;
+    // Created by this call: its first attempt time is already on the row.
+    let fresh = false;
+    let row = await prisma.savAction.findUnique({ where: { opKey } });
+    if (!row) {
+      fresh = true;
+      try {
+        row = await prisma.savAction.create({
+          data: {
+            opKey,
+            orderName: job.orderName,
+            shopifyOrderId: job.shopifyOrderId,
+            lineId: job.lineId,
+            action: "RETURN_REFUND",
+            mode: "RETURN_CREDIT_BONUS",
+            amount: new Prisma.Decimal(job.amount.toFixed(2)),
+            currency: job.currency,
+            note: null,
+            status: "PENDING",
+            error: null,
+            by: job.role,
+            requestId: null,
+            result: record as Prisma.InputJsonValue,
+          },
+        });
+      } catch (err) {
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") throw new SavActionError(BONUS_BUSY, 409);
+        throw err;
+      }
+    } else {
+      // Only a bonus row counts as the bonus: anything else under this key is not touched.
+      if (row.mode !== "RETURN_CREDIT_BONUS") throw new SavActionError("Le journal du bonus de ce retour est occupé par une autre action : rien n'a été crédité. Voir avec Théo avant de créditer le bonus dans Shopify.", 422);
+      if (row.status === "DONE") return { outcome: outcome("DONE", null, row), repeated: true };
+      const last = bonusRecord(row.result);
+      if (row.status === "PENDING" && started.getTime() - row.updatedAt.getTime() < STALE_PENDING_MS) throw new SavActionError(BONUS_BUSY, 409);
+      if (!(row.status === "FAILED" && last.refused === true)) {
+        // Unclear last time, or interrupted: the shop may have credited it. Look before crediting again, once that call has surely ended.
+        const calledAt = Date.parse(String(last.creditCalledAt ?? "")) || row.updatedAt.getTime();
+        if (started.getTime() - calledAt < BONUS_RECHECK_AFTER_MS) {
+          throw new SavActionError("Pas de réponse claire de Shopify pour le bonus il y a un instant : réessayer dans deux minutes. Avant tout nouveau crédit, la fiche vérifie le compte d'avoir du client.", 409);
+        }
+        // From the first unclear attempt only: a credit of the same amount made before it is not this bonus.
+        const firstUnclear = Date.parse(String(last.firstUnclearAt ?? "")) || calledAt;
+        lookSince = new Date(firstUnclear - BONUS_LOOKUP_MARGIN_MS);
+      }
+      record = { ...last, returnId: job.returnId, refundActionId: last.refundActionId ?? job.refundActionId, customerId: job.customerId, attempts: (last.attempts ?? 1) + 1, refused: false };
+      const claimed = await prisma.savAction.updateMany({
+        where: { id: row.id, status: row.status, updatedAt: row.updatedAt },
+        data: { status: "PENDING", error: null, by: job.role, result: record as Prisma.InputJsonValue },
+      });
+      if (claimed.count !== 1) throw new SavActionError(BONUS_BUSY, 409);
+    }
+    const id = row.id;
+    const close = async (status: "DONE" | "FAILED", error: string | null, extra: BonusRecord): Promise<BonusResult> => {
+      record = { ...record, ...extra };
+      const saved = await prisma.savAction
+        .update({ where: { id }, data: { status, error: error ? error.slice(0, 500) : null, result: record as Prisma.InputJsonValue } })
+        .catch((err: unknown) => {
+          // The row stays « in progress »: after ten minutes a retry looks at the account before crediting anything.
+          console.error("[sav] return bonus journal:", (err as Error)?.message ?? err);
+          return null;
+        });
+      return { outcome: outcome(status, error, saved), repeated: false };
+    };
+
+    if (lookSince) {
+      let found: { id: string | null } | null;
+      try {
+        found = await findBonusCredit(job, lookSince, id);
+      } catch (err) {
+        console.error("[sav] return bonus lookup:", (err as Error)?.message ?? err);
+        if (err instanceof SavActionError) return close("FAILED", err.message, { refused: false });
+        return close("FAILED", "Impossible de vérifier dans Shopify si le bonus est déjà crédité, donc rien n'a été crédité : réessayer dans un instant, ou regarder le compte d'avoir du client dans Shopify.", { refused: false });
+      }
+      if (found) return close("DONE", null, { refused: false, found: true, transactionId: found.id });
+    }
+    // The credit was sent and no clear answer came back: the first such attempt is kept, the next lookups start there.
+    const unclear = (): BonusRecord => ({ refused: false, firstUnclearAt: record.firstUnclearAt ?? record.creditCalledAt });
+    if (!fresh) {
+      // Written before the call: an attempt cut short leaves its time, and the next one looks before crediting.
+      record = { ...record, creditCalledAt: deps.now().toISOString() };
+      await prisma.savAction.update({ where: { id }, data: { result: record as Prisma.InputJsonValue } });
+    }
+
+    type Credit = { storeCreditAccountCredit: { storeCreditAccountTransaction: { id?: string | null; account?: { id?: string | null } | null } | null; userErrors: { message: string }[] } | null };
+    let res: GqlResult<Credit>;
+    try {
+      res = await deps.gql<Credit>(BONUS_MUTATION, { id: job.customerId, creditInput: { creditAmount: { amount: job.amount.toFixed(2), currencyCode: job.currency } } }, { estimatedQueryCost: 10, maxAttempts: 1 });
+    } catch (err) {
+      const message = String((err as Error)?.message ?? err);
+      console.error("[sav] return bonus:", message);
+      if (refusedBeforeTheBooks(err)) return close("FAILED", scopeMissing(message) ? BONUS_SCOPE_MISSING : `La boutique a refusé le bonus : ${message.slice(0, 200)}`, { refused: true });
+      return close("FAILED", BONUS_UNCLEAR, unclear());
+    }
+    const payload = res.data?.storeCreditAccountCredit ?? null;
+    const tx = payload?.storeCreditAccountTransaction ?? null;
+    if (tx) return close("DONE", null, { refused: false, transactionId: tx.id ? String(tx.id) : null, accountId: tx.account?.id ? String(tx.account.id) : null });
+    const errs = [...(res.errors ?? []), ...(payload?.userErrors ?? [])];
+    if (errs.length && !(res.errors ?? []).some(unclearGqlError)) {
+      const denied = errs.some((e) => scopeMissing(String(e.message ?? ""), (e as { extensions?: { code?: unknown } }).extensions?.code));
+      return close("FAILED", denied ? BONUS_SCOPE_MISSING : `La boutique a refusé le bonus : ${errs.map((e) => e.message).join(" ; ")}`, { refused: true });
+    }
+    return close("FAILED", BONUS_UNCLEAR, unclear());
+  }
+
+  /** The bonus right after the refund: whatever happens to it, the refund stays done and the person is told. */
+  async function creditBonusAfterRefund(job: BonusJob): Promise<ReturnBonusOutcome> {
+    try {
+      return (await grantReturnBonus(job)).outcome;
+    } catch (err) {
+      console.error("[sav] return bonus:", (err as Error)?.message ?? err);
+      const busy = err instanceof SavActionError && err.status === 409;
+      return {
+        returnId: job.returnId,
+        amount: job.amount,
+        currency: job.currency,
+        status: busy ? "PENDING" : "FAILED",
+        error: err instanceof SavActionError ? err.message : "Le bonus n'a pas pu être lancé : « Réessayer le bonus » le reprend, sans jamais le créditer deux fois.",
+        action: null,
+      };
+    }
+  }
+
+  /**
+   * « Réessayer le bonus »: the bonus of a store credit refund made from the order file, keyed by its return file.
+   * Credited at most once, whatever the clicks: see grantReturnBonus.
+   */
+  async function retryReturnBonus(input: { orderName: string; returnId?: string | null }, role: ActorRole): Promise<{ message: string; bonus: ReturnBonusOutcome; repeated: boolean }> {
+    if (!deps.enabled()) throw new SavActionError(`${SAV_ACTIONS_OFF} : rien n'a été fait. Créditer le bonus dans Shopify, avec le montant de la fiche.`, 403);
+    if (role !== "admin" && role !== "sav") throw new SavActionError("Cette action est réservée au SAV et à Théo.", 403);
+    const orderName = normalizeOrderName(input.orderName);
+    const returnId = String(input.returnId ?? "").trim();
+    if (!orderName || !returnId) throw new SavActionError("Retour introuvable : recharger la fiche.");
+    const refunds = await prisma.savAction.findMany({ where: { orderName, mode: "RETURN_STORE_CREDIT", status: "DONE" }, orderBy: { createdAt: "desc" } });
+    const refund = refunds.find((r) => journalReturnId(r.result) === returnId) ?? null;
+    const facts = refund?.result && typeof refund.result === "object" && !Array.isArray(refund.result) ? (refund.result as Record<string, unknown>) : {};
+    const due = typeof facts.bonus === "number" ? round2(facts.bonus) : 0;
+    if (!refund || !(due > 0)) throw new SavActionError("Pas de bonus à créditer pour ce retour : il n'a pas été remboursé en avoir depuis la fiche.", 404);
+    const customerId = typeof facts.customerId === "string" ? facts.customerId : "";
+    if (!customerId) throw new SavActionError("Compte client inconnu pour ce remboursement : créditer le bonus dans Shopify, avec Théo.", 409);
+    const currency = refund.currency ?? "CHF";
+    const { outcome, repeated } = await grantReturnBonus({ returnId, amount: due, currency, customerId, orderName, shopifyOrderId: refund.shopifyOrderId, lineId: refund.lineId, refundActionId: refund.id, role });
+    const money = `${due.toFixed(2)} ${currency}`;
+    const message =
+      outcome.status === "DONE"
+        ? repeated
+          ? `Le bonus de ${money} est déjà crédité sur le compte d'avoir du client.`
+          : `Bonus de ${money} crédité sur le compte d'avoir du client.`
+        : `Le bonus de ${money} n'a pas été crédité : ${outcome.error ?? "réessayer dans un instant."}`;
+    if (outcome.status === "DONE" && !repeated) {
+      await deps.notify({ title: `SAV ${orderName} : bonus ${money}`, message: `${message} Fait par ${role === "admin" ? "Théo" : "le SAV"}.` }).catch(() => undefined);
+    }
+    return { message, bonus: outcome, repeated };
+  }
+
+  /**
+   * The same action asked again once done (a lost answer, then a second click). A store credit refund also says where
+   * its bonus stands, so the screen never shows the total as credited while the bonus is not.
+   */
+  async function alreadyDone(before: Parameters<typeof toRow>[0]): Promise<{ message: string; action: SavActionRow; repeated: true; bonus: ReturnBonusOutcome | null }> {
+    const action = toRow(before);
+    if (action.mode !== "RETURN_STORE_CREDIT" || !action.returnId || !(action.bonusDue && action.bonusDue > 0)) return { message: "Cette action a déjà été faite.", action, repeated: true, bonus: null };
+    const currency = action.currency ?? "CHF";
+    const money = (n: number) => `${n.toFixed(2)} ${currency}`;
+    const found = await prisma.savAction.findUnique({ where: { opKey: returnBonusKey(action.returnId) } });
+    const row = found && found.mode === "RETURN_CREDIT_BONUS" ? found : null;
+    const stale = row?.status === "PENDING" && deps.now().getTime() - row.updatedAt.getTime() >= STALE_PENDING_MS;
+    const status: ReturnBonusOutcome["status"] = row?.status === "DONE" ? "DONE" : row?.status === "PENDING" && !stale ? "PENDING" : "FAILED";
+    const error =
+      status === "DONE"
+        ? null
+        : status === "PENDING"
+          ? BONUS_BUSY
+          : (row?.error ?? (stale ? "Le dernier essai du bonus a été interrompu : « Réessayer le bonus » regarde d'abord le compte d'avoir du client." : "Le bonus n'a pas encore été crédité : « Réessayer le bonus »."));
+    const bonus: ReturnBonusOutcome = { returnId: action.returnId, amount: action.bonusDue, currency, status, error, action: row ? toRow(row) : null };
+    const refunded = action.amount ?? 0;
+    const message =
+      status === "DONE"
+        ? `Déjà fait : avoir de ${money(refunded + action.bonusDue)} créé pour le client (${money(refunded)} remboursés par le retour et ${money(action.bonusDue)} de bonus).`
+        : `Remboursement en avoir de ${money(refunded)} déjà fait. Le bonus de ${money(action.bonusDue)} n'est pas crédité : ${error}`;
+    return { message, action, repeated: true, bonus };
+  }
+
+  async function execute(
+    input: ActionInput & { opKey: string; notifyCustomer?: boolean; note?: string | null; expectedAmount?: number | null },
+    role: ActorRole
+  ): Promise<{ message: string; action: SavActionRow; repeated: boolean; bonus: ReturnBonusOutcome | null }> {
+    if (!deps.enabled()) throw new SavActionError(`${SAV_ACTIONS_OFF} : rien n'a été fait. Faire l'opération là où elle se fait aujourd'hui (Shopify, « Suivi des retours »), avec les montants de l'aperçu.`, 403);
     const opKey = String(input.opKey ?? "").trim();
-    if (!/^[A-Za-z0-9_-]{8,80}$/.test(opKey)) throw new SavActionError("Clé d'opération invalide : recharger la page.");
+    if (!/^[A-Za-z0-9_-]{8,80}$/.test(opKey) || opKey.toLowerCase().startsWith(BONUS_KEY_PREFIX)) throw new SavActionError("Clé d'opération invalide : recharger la page.");
     const note = String(input.note ?? "").trim().slice(0, 300) || null;
 
     const before = await prisma.savAction.findUnique({ where: { opKey } });
-    if (before?.status === "DONE") return { message: "Cette action a déjà été faite.", action: toRow(before), repeated: true };
+    if (before?.status === "DONE") return alreadyDone(before);
     if (before?.status === "PENDING" && deps.now().getTime() - before.createdAt.getTime() < STALE_PENDING_MS) {
       throw new SavActionError("Cette action est en cours : patienter quelques secondes puis recharger la fiche.", 409);
     }
@@ -329,20 +875,27 @@ export function createSavActions(deps: SavActionDeps) {
       data: { status: "FAILED", error: "Interrompue avant la réponse de la boutique : vérifier la commande dans Shopify." },
     });
 
+    // Store credit: this row is the refund through the return (the paid price); the bonus gets its own row.
+    const split = p.returnFile ? p.split : null;
+    const creditFacts = split ? { refund: split.refund, bonus: split.bonus, customerId: file.customer.id } : {};
     const data = {
       orderName: p.preview.orderName,
       shopifyOrderId: file.shopifyOrderId,
       lineId: p.preview.lineId,
       action: p.preview.kind,
       mode: p.preview.mode,
-      amount: p.preview.mode === "ADDRESS_CHANGE" ? null : new Prisma.Decimal(p.preview.amount.toFixed(2)),
+      amount: p.preview.mode === "ADDRESS_CHANGE" ? null : new Prisma.Decimal((split ? split.refund : p.preview.amount).toFixed(2)),
       currency: p.preview.currency,
       note,
       status: "PENDING",
       error: null,
       by: role,
       requestId: p.preview.authorization.requestId,
-      result: p.address ? ({ previousAddress: p.address.previous, newAddress: p.address.next } as unknown as Prisma.InputJsonValue) : Prisma.JsonNull,
+      result: p.address
+        ? ({ previousAddress: p.address.previous, newAddress: p.address.next } as unknown as Prisma.InputJsonValue)
+        : p.returnFile
+          ? ({ returnId: p.returnFile.id, method: p.preview.method, ...creditFacts } as Prisma.InputJsonValue)
+          : Prisma.JsonNull,
     };
     let row;
     try {
@@ -384,6 +937,43 @@ export function createSavActions(deps: SavActionDeps) {
         if (errs.length || !r.data?.orderCancel) return await fail(`La boutique a refusé : ${errs.map((e) => e.message).join(" ; ") || "réponse vide"}`, 422);
         result = { jobId: r.data.orderCancel.job?.id ?? null };
         message = p.preview.amount > 0 ? `Commande annulée : ${p.preview.amount.toFixed(2)} ${p.preview.currency} en cours de remboursement.` : "Commande annulée (rien à rembourser).";
+      } else if (p.returnFile) {
+        // Through the return itself: Shopify processes and closes it, « Suivi des retours » shows it refunded.
+        // Store credit: the return refunds the paid price at most (Shopify refuses more); the bonus comes after.
+        const card = p.preview.method === "CARD";
+        const q = p.preview.returnQuote;
+        const refunded = split ? split.refund : p.preview.amount;
+        const byRule = q ? (card ? q.card.amount : q.storeCredit.amount) : p.preview.amount;
+        const rule =
+          p.preview.amount < byRule
+            ? `montant confirmé par Théo, ${p.preview.amount.toFixed(2)} au lieu de ${byRule.toFixed(2)} ${p.preview.currency}`
+            : card
+              ? q?.eu
+                ? "client UE, remboursement intégral"
+                : `carte −${q?.card.feePercent ?? 5} %`
+              : `avoir +${q?.storeCredit.bonusPercent ?? 5} %`;
+        const apart = split && split.bonus > 0 ? ` ; ${split.refund.toFixed(2)} remboursés par le retour, bonus de ${split.bonus.toFixed(2)} crédité à part` : "";
+        let res: { ok: boolean; shopifyStatus?: string | null };
+        try {
+          res = await deps.refundReturn({
+            id: p.returnFile.id,
+            method: card ? "original" : "store_credit",
+            amount: refunded,
+            reason: `Règle de retour du 9.12.2026 : ${rule}${apart} (fiche SAV${note ? ` : ${note}` : ""})`,
+            by: role === "admin" ? "Admin (fiche SAV)" : "SAV (fiche)",
+          });
+        } catch (err) {
+          const status = typeof (err as { status?: unknown })?.status === "number" ? (err as { status: number }).status : null;
+          if (status === null) {
+            // No clear answer: Shopify may have processed it. The return flow refuses a return already processed.
+            console.error("[sav] return refund:", (err as Error)?.message ?? err);
+            return await fail("Pas de réponse claire de Shopify pour ce retour : vérifier dans « Suivi des retours » et dans Shopify avant de recommencer.");
+          }
+          return await fail(`Le retour n'a pas été remboursé : ${(err as Error).message}`, status >= 500 ? 502 : status);
+        }
+        if (!res?.ok) return await fail("Le retour n'a pas été remboursé : réponse vide. Vérifier dans « Suivi des retours ».", 502);
+        result = { returnId: p.returnFile.id, method: p.preview.method, shopifyStatus: res.shopifyStatus ?? null, ...creditFacts };
+        message = card ? `Retour remboursé : ${p.preview.amount.toFixed(2)} ${p.preview.currency} sur le moyen de paiement d'origine.` : `Avoir de ${refunded.toFixed(2)} ${p.preview.currency} créé pour le client.`;
       } else {
         const refund: Record<string, unknown> = {
           orderId: orderGid(file.shopifyOrderId),
@@ -415,15 +1005,40 @@ export function createSavActions(deps: SavActionDeps) {
     }
 
     const saved = await prisma.savAction.update({ where: { id: row.id }, data: { status: "DONE", error: null, result: result as Prisma.InputJsonValue } });
+
+    // Store credit +5 %: the bonus, apart, only now that the refund went through. Whatever happens to it, the refund is done.
+    let bonus: ReturnBonusOutcome | null = null;
+    let credited = p.preview.amount;
+    if (p.returnFile && split && split.bonus > 0 && file.customer.id) {
+      bonus = await creditBonusAfterRefund({
+        returnId: p.returnFile.id,
+        amount: split.bonus,
+        currency: p.preview.currency,
+        customerId: file.customer.id,
+        orderName: p.preview.orderName,
+        shopifyOrderId: file.shopifyOrderId,
+        lineId: p.preview.lineId,
+        refundActionId: row.id,
+        role,
+      });
+      const money = (n: number) => `${n.toFixed(2)} ${p.preview.currency}`;
+      if (bonus.status === "DONE") {
+        message = `Avoir de ${money(p.preview.amount)} créé pour le client : ${money(split.refund)} remboursés par le retour et ${money(split.bonus)} de bonus.`;
+      } else {
+        credited = split.refund;
+        message = `Remboursement en avoir de ${money(split.refund)} fait. Le bonus de ${money(split.bonus)} n'a pas été crédité : ${bonus.error ?? "le reprendre avec « Réessayer le bonus »."}`;
+      }
+    }
+
     if (p.preview.mode !== "ADDRESS_CHANGE") {
       const line = p.preview.lineId ? file.order.lines.find((l) => l.id === p.preview.lineId) : null;
       const keeps = line && (line.stage === "BOUGHT" || line.stage === "ARRIVED") ? ` La paire achetée (${line.title}${line.size ? `, ${line.size}` : ""}) reste chez nous.` : "";
       await deps
-        .notify({ title: `SAV ${p.preview.orderName} : ${p.preview.amount.toFixed(2)} ${p.preview.currency}`, message: `${message}${keeps} Fait par ${role === "admin" ? "Théo" : "le SAV"}.` })
+        .notify({ title: `SAV ${p.preview.orderName} : ${credited.toFixed(2)} ${p.preview.currency}${bonus && bonus.status !== "DONE" ? ", bonus pas crédité" : ""}`, message: `${message}${keeps} Fait par ${role === "admin" ? "Théo" : "le SAV"}.` })
         .catch(() => undefined);
     }
-    return { message, action: toRow(saved), repeated: false };
+    return { message, action: toRow(saved), repeated: false, bonus };
   }
 
-  return { preview, execute };
+  return { preview, execute, retryReturnBonus };
 }

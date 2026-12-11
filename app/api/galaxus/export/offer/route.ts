@@ -33,6 +33,11 @@ import {
   calcSuggestedRetailFromStoredStxBuyPrice,
 } from "@/galaxus/pricing/suggestedSellPrice";
 import { publishStxStockFromAsks } from "@/galaxus/stx/stockPublish";
+import {
+  expressShelfPublishedStock,
+  readExpressShelfStandardAsks,
+  resolveExpressShelfFeed,
+} from "@/galaxus/stx/expressShelfLock";
 import { isStxMarketplacePublishableDeliveryType } from "@/galaxus/stx/variantPriceLanes";
 import {
   isGalaxusCatalogReady,
@@ -402,7 +407,25 @@ export async function GET(request: Request) {
       continue;
     }
 
-    const effectiveStock = stockFor(physical);
+    let effectiveStock = stockFor(physical);
+    const shelf = resolveExpressShelfFeed({
+      providerKey,
+      gtin: gtinKey || variant?.gtin,
+      manualStock,
+      standardBuyPrice: variant?.standardBuyPrice,
+      standardSuggestedRetailInclVat: variant?.standardSuggestedRetailPriceInclVat,
+      standardAsks: readExpressShelfStandardAsks(variant?.manualNote),
+      deliveryType,
+      variantStock: baseStock,
+    });
+    if (shelf) {
+      effectiveStock = expressShelfPublishedStock(shelf, { deliveryType, computedStock: effectiveStock });
+      if (shelf.mode === "express") {
+        suggestedRetailPriceInclVat = shelf.srpInclVat.toFixed(2);
+      } else if (shelf.srpInclVat != null) {
+        suggestedRetailPriceInclVat = shelf.srpInclVat.toFixed(2);
+      }
+    }
     if (!Number.isFinite(effectiveStock) || effectiveStock <= 0) {
       continue;
     }

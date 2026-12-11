@@ -26,6 +26,7 @@ import { Card } from "@/components/ui/card";
 import { Input, Textarea } from "@/components/ui/input";
 import { Checkbox, Label, RadioCard, RadioGroup, Segmented } from "@/components/ui/misc";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { isEuCountry } from "@/shopify/returns/restockingFee";
 import { chf } from "../../_lib/format";
 import { REFUND_POLICY } from "../../_lib/vocabulary";
 import { PageBody, TopBar } from "../../_components/parts";
@@ -75,7 +76,16 @@ type ReturnableItem = {
 
 type ExistingReturn = { externalReturnId: string; productTitle: string | null; localStatus: string | null; createdAt: string };
 
-type Lookup = { orderId: string; orderName: string; items: ReturnableItem[]; existingReturns?: ExistingReturn[] };
+type Lookup = {
+  orderId: string;
+  orderName: string;
+  items: ReturnableItem[];
+  existingReturns?: ExistingReturn[];
+  /** Delivery country of the order, when Shopify has it. */
+  countryCode?: string | null;
+  /** Fee the server applies when none is chosen: the shop rule (env override wins), none in the EU. */
+  defaultRestockingFeePercent?: number;
+};
 
 type Created = {
   name: string;
@@ -174,7 +184,10 @@ function NewReturn() {
 
   const items = lookup?.items ?? [];
   const selected = items.filter((it) => (picked[it.fulfillmentLineItemId] ?? 0) > 0);
-  const feePercent = fee === "default" ? REFUND_POLICY.feePct : fee === "none" ? 0 : Number(customFee);
+  const eu = isEuCountry(lookup?.countryCode);
+  // The rule for this order as the server applies it (env override, EU in full); the code's rule if it said nothing.
+  const ruleFee = lookup?.defaultRestockingFeePercent ?? (eu ? 0 : REFUND_POLICY.feePct);
+  const feePercent = fee === "default" ? ruleFee : fee === "none" ? 0 : Number(customFee);
   const feeValid = Number.isFinite(feePercent) && feePercent >= 0 && feePercent <= 100 && (fee !== "custom" || customFee.trim() !== "");
   const gross = selected.reduce((s, it) => s + (it.unitAmount ?? 0) * (picked[it.fulfillmentLineItemId] ?? 0), 0);
   const feeAmount = Math.round(gross * feePercent) / 100;
@@ -195,7 +208,8 @@ function NewReturn() {
         reason: first,
         details: note.trim(),
         labelMode,
-        restockingFeePercent: feePercent,
+        // Rule chosen: sent empty, the server applies its own rule for this order.
+        restockingFeePercent: fee === "default" ? undefined : feePercent,
         items: selected.map((it) => ({
           fulfillmentLineItemId: it.fulfillmentLineItemId,
           quantity: picked[it.fulfillmentLineItemId],
@@ -420,13 +434,13 @@ function NewReturn() {
           {step === 2 && (
             <div className="space-y-5">
               <div className="grid gap-1.5">
-                <Label className="block">Frais de retour (retenus sur le remboursement)</Label>
+                <Label className="block">Frais de retour (retenus sur un remboursement carte)</Label>
                 <div className="flex flex-wrap items-center gap-3">
                   <Segmented
                     value={fee}
                     onChange={setFee}
                     options={[
-                      { value: "default", label: `${REFUND_POLICY.feePct} % (règle)` },
+                      { value: "default", label: eu ? "0 % (client UE)" : `${ruleFee} % (règle)` },
                       { value: "none", label: "Aucun" },
                       { value: "custom", label: "Autre" },
                     ]}
@@ -446,6 +460,11 @@ function NewReturn() {
                     </div>
                   )}
                 </div>
+                <p className="text-xs text-muted-foreground">
+                  {eu
+                    ? `Client livré dans l'UE${lookup?.countryCode ? ` (${lookup.countryCode})` : ""} : remboursement intégral, sans frais.`
+                    : `Règle du 9.12 : carte ou TWINT −${ruleFee} %, avoir +${REFUND_POLICY.storeCreditBonusPct} %. Le client choisit au remboursement.`}
+                </p>
               </div>
               <div className="grid gap-1.5">
                 <Label className="block">Étiquette envoyée au client</Label>
@@ -511,7 +530,7 @@ function NewReturn() {
                   <span className="tabular-nums">− {chf(feeAmount)}</span>
                 </div>
                 <div className="mt-1 flex justify-between border-t pt-1 font-medium">
-                  <span>Remboursement prévu</span>
+                  <span>Remboursement prévu (carte)</span>
                   <span className="tabular-nums">{chf(gross - feeAmount)}</span>
                 </div>
                 <div className="mt-2 text-xs text-muted-foreground">
@@ -552,7 +571,7 @@ function NewReturn() {
       </Card>
       <div className="mt-3 flex items-start gap-2 text-xs text-muted-foreground">
         <Info className="mt-0.5 size-3.5 shrink-0" />
-        Pas de limite de 14 jours ni d&apos;exclusion soldes ici : le SAV décide.
+        Portail client : {REFUND_POLICY.windowDays} jours après la livraison. Ici, pas de limite ni d&apos;exclusion soldes : le SAV décide.
       </div>
     </PageBody>
   );

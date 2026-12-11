@@ -1,7 +1,10 @@
 import { prisma } from "@/app/lib/prisma";
-import { isGorgiasConfigured, searchTicketsByEmail } from "./gorgias";
+import { gorgiasReadCache, isGorgiasConfigured, searchTicketsByEmail } from "./gorgias";
 import { normalizeOrderName } from "./orderFacts";
 import type { SavTaskRow } from "./tasks";
+
+/** A ticket on the app's Gorgias page: the team reads and answers it there, the page links on to Gorgias. */
+export const savGorgiasTicketHref = (ticketId: number): string => `/sav/gorgias?ticket=${ticketId}`;
 
 /**
  * The customer's e-mail for an order, from our own order tables (never guessed): Shopify from the matched lines
@@ -32,9 +35,10 @@ export async function customerEmailForOrder(channel: string | null | undefined, 
 }
 
 /**
- * For each task, the Gorgias ticket of the order's customer when there is one: `{ [taskId]: url }`. Bounded
- * (a few network calls at most, one per distinct e-mail); nothing when Gorgias is not configured; a failure
- * on one customer skips that task only.
+ * For each task, the Gorgias ticket of the order's customer when there is one, as a link to the app's Gorgias page:
+ * `{ [taskId]: "/sav/gorgias?ticket=…" }`. Bounded (a few network calls at most, one search per distinct e-mail,
+ * answered from the screens' memory for a minute); nothing when Gorgias is not configured; a failure on one customer
+ * skips that task only.
  */
 export async function gorgiasLinksForTasks(tasks: SavTaskRow[], opts: { max?: number } = {}): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
@@ -50,7 +54,7 @@ export async function gorgiasLinksForTasks(tasks: SavTaskRow[], opts: { max?: nu
       looked++;
       byEmail.set(
         email,
-        searchTicketsByEmail(email).then((r) => (r.ok && r.data[0] ? r.data[0].url : null))
+        searchTicketsByEmail(email, { cache: gorgiasReadCache }).then((r) => (r.ok && r.data[0] ? savGorgiasTicketHref(r.data[0].id) : null))
       );
     }
     const url = await byEmail.get(email)!;

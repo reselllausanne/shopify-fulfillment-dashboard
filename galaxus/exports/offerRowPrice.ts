@@ -1,4 +1,8 @@
 import { calcGalaxusStxSellFromSourceCost } from "@/galaxus/exports/pricing";
+import {
+  readExpressShelfStandardAsks,
+  resolveExpressShelfFeed,
+} from "@/galaxus/stx/expressShelfLock";
 import { classifyProductPricingKind, computeChannelVariantPrice } from "@/inventory/pricingPolicy";
 
 /**
@@ -25,6 +29,21 @@ export function parseNumber(value: unknown): number | null {
 export function resolveGalaxusRowPriceExVat(candidate: any): number {
   const variant = candidate?.variant as any;
   const providerKey = String(candidate?.providerKey ?? "");
+  const shelf = resolveExpressShelfFeed({
+    providerKey,
+    gtin: candidate?.gtin ?? candidate?.mapping?.gtin ?? variant?.gtin,
+    manualStock: variant?.manualStock,
+    standardBuyPrice: variant?.standardBuyPrice,
+    standardSuggestedRetailInclVat: variant?.standardSuggestedRetailPriceInclVat,
+    standardAsks: readExpressShelfStandardAsks(variant?.manualNote),
+    deliveryType: variant?.deliveryType,
+    variantStock: variant?.stock,
+  });
+  // Express allocation: locked shelf. Sold out: StockX standard lane, not the express ask.
+  if (shelf?.mode === "express") return shelf.purchaseExVat;
+  if (shelf?.mode === "standard" && shelf.purchaseExVat != null && shelf.purchaseExVat > 0) {
+    return shelf.purchaseExVat;
+  }
   const manualLock = Boolean(variant?.manualLock);
   const manualPrice = parseNumber(variant?.manualPrice);
   const sellPrice = Number(candidate?.sellPriceExVat);
