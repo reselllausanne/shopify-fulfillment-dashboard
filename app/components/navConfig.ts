@@ -43,8 +43,12 @@ function entrepotGroup(shipLive: boolean): NavGroup {
         links: [
           { label: "Prélèvement", href: "/warehouse/prelevement" },
           { label: shipLive ? "Emballage" : "Emballage (à blanc)", href: "/warehouse/emballage" },
-              { label: "Retours", href: "/warehouse/returns" },
-              { label: "Écarts", href: "/warehouse/exceptions" },
+          { label: "Arrivages", href: "/warehouse/receiving" },
+          { label: "Rangement", href: "/warehouse/putaway" },
+          { label: "Retours", href: "/warehouse/returns" },
+          { label: "Stock", href: "/warehouse/stock" },
+          { label: "Emplacements", href: "/warehouse/locations" },
+          { label: "Écarts", href: "/warehouse/exceptions" },
         ],
       },
     ],
@@ -85,6 +89,7 @@ const ADMIN: NavGroup = {
       title: "Achats",
       links: [
         { label: "À acheter", href: "/admin/achats" },
+        { label: "Commandes fournisseur", href: "/admin/fournisseurs" },
         { label: "Prix magasin", href: "/admin/releve-prix" },
       ],
     },
@@ -92,6 +97,8 @@ const ADMIN: NavGroup = {
       title: "Réglages entrepôt",
       warehouseOnly: true,
       links: [
+        { label: "Postes et imprimantes", href: "/warehouse/stations" },
+        { label: "Partenaires et tarifs", href: "/warehouse/partners" },
         { label: "Comptes partenaires", href: "/warehouse/partners/accounts" },
         { label: "Candidatures", href: "/warehouse/partners/applications" },
       ],
@@ -147,16 +154,13 @@ const LEGACY: NavGroup = {
     {
       title: "Achats",
       links: [
-        { label: "Commandes fournisseur", href: "/admin/fournisseurs" },
         { label: "Réglages de l'acheteur", href: "/admin/stockx-checkout" },
         { label: "Revue du stock fournisseurs", href: "/supplier-stock" },
       ],
     },
     {
       title: "Prix",
-      links: [
-        { label: "Prix Galaxus", href: "/galaxus/pricing" },
-      ],
+      links: [{ label: "Prix Galaxus", href: "/galaxus/pricing" }],
     },
     {
       title: "Finance",
@@ -202,13 +206,7 @@ const LEGACY: NavGroup = {
       links: [
         { label: "Vue d'ensemble", href: "/warehouse" },
         { label: "Commandes entrepôt (ancien)", href: "/warehouse/orders" },
-        { label: "Arrivages", href: "/warehouse/receiving" },
-        { label: "Rangement", href: "/warehouse/putaway" },
-        { label: "Stock", href: "/warehouse/stock" },
-        { label: "Emplacements", href: "/warehouse/locations" },
         { label: "Entrepôt et boutique (ancien)", href: "/warehouse/shop-stock" },
-        { label: "Postes et imprimantes", href: "/warehouse/stations" },
-        { label: "Partenaires et tarifs", href: "/warehouse/partners" },
         { label: "Écran mural", href: "/warehouse/tv" },
       ],
     },
