@@ -37,11 +37,19 @@ export type LiveReturn = {
   refusal: { reason: string | null; by?: string; at?: string } | null;
   failureMessage: string | null;
   stale: boolean;
+  platform: string;
+  /** Why the file must be put flat (« À remettre à plat »), in plain French; empty when fine. */
+  cleanup: Array<{ code: string; text: string }>;
+  /** SAV actions the file offers now. */
+  savActions: SavCleanupAction[];
+  savCleanup: { action: string; reason: string; by: string; at: string } | null;
 };
+
+export type SavCleanupAction = "close_done" | "close_no_refund" | "reopen" | "mark_received" | "cancel";
 
 export type Condition = "ok" | "worn" | "damaged" | "wrong_item";
 
-export type Stage = "transit" | "stale" | "inspect" | "refund" | "busy" | "done" | "refused";
+export type Stage = "transit" | "stale" | "inspect" | "refund" | "busy" | "done" | "refused" | "canceled" | "flat";
 
 export function stageOf(r: LiveReturn): Stage {
   switch (r.localStatus) {
@@ -56,6 +64,13 @@ export function stageOf(r: LiveReturn): Stage {
       return "busy";
     case "rejected":
       return "refused";
+    case "canceled":
+      return "canceled";
+    case "canceled_on_shopify":
+    case "closed_on_shopify":
+    case "declined_on_shopify":
+    case "missing_on_shopify":
+      return "flat";
     default:
       return "done";
   }
@@ -69,6 +84,8 @@ export const STAGE: Record<Stage, { label: string; tone: BadgeTone; hint: string
   busy: { label: "En cours…", tone: "neutral", hint: "Une action est en cours sur ce retour." },
   done: { label: "Remboursé", tone: "success", hint: "Retour terminé." },
   refused: { label: "Refusé", tone: "danger", hint: "Retour fermé sans remboursement." },
+  canceled: { label: "Annulé", tone: "neutral", hint: "Retour annulé, rien à rembourser." },
+  flat: { label: "À remettre à plat", tone: "warning", hint: "Terminé sur Shopify hors de l'app : le SAV vérifie et clôt." },
 };
 
 export const CONDITION: Record<Condition, { label: string; description: string; tone: BadgeTone }> = {

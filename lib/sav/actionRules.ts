@@ -152,6 +152,8 @@ export function authorizeReturnRefund(input: {
       return { ok: false, reason: "Ce retour est déjà remboursé." };
     case "rejected":
       return { ok: false, reason: "Ce retour a été refusé : pas de remboursement depuis la fiche." };
+    case "canceled":
+      return { ok: false, reason: "Ce retour est annulé : le rouvrir dans « Suivi des retours » si le colis arrive quand même." };
     case "inspecting":
     case "refunding":
       return { ok: false, reason: "Une action est en cours sur ce retour : recharger la fiche dans un instant." };
