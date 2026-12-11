@@ -15,7 +15,27 @@ export const NEVER_BUY_STOCKX: ReadonlyArray<{ token: string; label: string }> =
   { token: "HM9965-010", label: "nike_varsity_elite_backpack_hm9965" },
   { token: "STX_198480965312", label: "nike_varsity_elite_backpack_hm9965" },
   { token: "198480965312", label: "nike_varsity_elite_backpack_hm9965" },
+  // 2026-12-11: StockX pairs at ~80 CHF were not the product we sold (8 bought before anyone noticed).
+  { token: "S70739-13", label: "saucony_progrid_omni9_black_silver_grey" },
+  { token: "PROGRID OMNI 9 BLACK SILVER GREY", label: "saucony_progrid_omni9_black_silver_grey" },
+  { token: "195021205173", label: "saucony_progrid_omni9_black_silver_grey" },
+  { token: "195021205203", label: "saucony_progrid_omni9_black_silver_grey" },
+  { token: "195021205210", label: "saucony_progrid_omni9_black_silver_grey" },
+  { token: "195021205227", label: "saucony_progrid_omni9_black_silver_grey" },
 ];
+
+/**
+ * Underwear and socks are never bought on StockX (user 2026-12-11: "les chaussettes, comme les slips").
+ * Plural "socks" only: Nike Sock Dart / Balenciaga Speed Sock are sneakers. "Slip" only as a word
+ * on its own, never Slip-On, Slipper or Slipstream.
+ */
+const UNDERWEAR_SOCKS_RE =
+  /\b(socks|chaussettes?|boxers?|boxer\s*briefs?|briefs|underwear|unterw[äa]sche|unterhosen?|calzini|calzettoni)\b|\bslips?\b(?![-\s]?(?:on|ons)\b)|\bhanes\b/i;
+
+export function isUnderwearOrSocks(line: NeverBuyLine): boolean {
+  const hay = `${line.title ?? ""} ${line.sku ?? ""}`;
+  return UNDERWEAR_SOCKS_RE.test(hay);
+}
 
 export const NEVER_BUY_STOCKX_REASON = "never_buy_stockx";
 
@@ -168,6 +188,7 @@ export function isNeverBuyStockx(line: NeverBuyLine): { blocked: boolean; label?
   if (isFlashMcQueenCrocs(line)) return { blocked: true, label: "flash_mcqueen_crocs" };
   if (isClassicUltraMini(line)) return { blocked: true, label: "classic_ultra_mini" };
   if (isLowmelSand38or39(line)) return { blocked: true, label: "lowmel_sand_38_39" };
+  if (isUnderwearOrSocks(line)) return { blocked: true, label: "underwear_socks" };
   if (!hay) return { blocked: false };
   for (const e of NEVER_BUY_STOCKX) {
     if (hay.includes(e.token.toUpperCase())) return { blocked: true, label: e.label };
