@@ -570,7 +570,7 @@ export default function PackingPage() {
     if (!window.confirm(`Le code ${code} est bien celui de :\n\n${row.productName}${row.sizeLabel ? ` (${row.sizeLabel})` : ""}\n\nIl sera retenu pour les prochaines fois.`)) return;
     let linked = false;
     await flow.run(async () => {
-      const res = await fetch("/api/scan-awb/link-barcode", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ scanned: code, orderGtin: row.gtin, name: row.productName, sizeLabel: row.sizeLabel }) });
+      const res = await whFetch("/api/scan-awb/link-barcode", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ scanned: code, orderGtin: row.gtin, name: row.productName, sizeLabel: row.sizeLabel }) });
       const body = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
       if (!res.ok || !body?.ok) return flow.notify("error", body?.error ?? "Le code-barres n'a pas pu être enregistré.");
       linked = true;
