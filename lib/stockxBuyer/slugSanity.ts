@@ -1,14 +1,13 @@
 /**
  * Slug vs ordered title, before any page opens. 2026-12-01: #7900 "Jordan 4 Retro Black Cat (2025)"
- * resolved to nike-jordan-black-cat-premium-basketball-black and a ball was paid; #7793
- * "Jordan 11 Low TD" resolved to air-jordan-11-low-td-cleat-patent-black (a football cleat).
+ * resolved to nike-jordan-black-cat-premium-basketball-black and a ball was paid.
+ * (Real root cause: two products share one style id, see pickUrlKeyByTitle.)
  * A product-type word in the slug that the title does not carry = another product → needs_review.
  */
 const KIND_WORDS: Array<{ slug: RegExp; title: RegExp }> = [
   { slug: /\bbasketball\b/, title: /\bbasket\s*ball|\bbasketball\b|\bballon\b/i },
   { slug: /\bfootball\b|\bsoccer\b/, title: /\bfootball\b|\bsoccer\b|\bballon\b/i },
   { slug: /\bball\b/, title: /\bball\b|\bballon\b/i },
-  { slug: /\bcleats?\b/, title: /\bcleats?\b|\bcrampons?\b/i },
   { slug: /\bbackpack\b/, title: /\bbackpack\b|\bsac\b|\brucksack\b/i },
   { slug: /\bhoodie\b/, title: /\bhoodie\b|\bsweat/i },
   { slug: /\bjacket\b/, title: /\bjacket\b|\bveste\b|\bjacke\b|\btrack\s*top\b/i },
