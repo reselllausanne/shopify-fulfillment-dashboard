@@ -78,6 +78,17 @@ const TRANSIENT_REASONS = new Set([
 
 const SESSION_ROTATE_REASONS = new Set(["proxy_blank", "cf_abort_45s", "cf_no_sticky", "cf_sticky_abort", "proxy_402"]);
 
+/**
+ * Pure: the real Place Order button was clicked for this job. Only a linked number or a card
+ * decline is a sure answer; anything else (crash, "no charge", wrong lane, retry) is a possible
+ * buy that the StockX list must settle. 2026-12-10/11: 25 orphan buys from retries after the click.
+ */
+export function outcomeAfterPlaceOrderClick(o: JobOutcome): JobOutcome {
+  if (o.kind === "bought" || o.kind === "paid_no_number" || o.kind === "halt") return o;
+  if (o.kind === "verdict" && o.status === "needs_review" && o.reason === "inflight_possible_buy") return o;
+  return { kind: "paid_no_number", totalChf: null, lane: null };
+}
+
 /** Pure: map any checkout result to the next action. */
 export function classifyResult(r: RawCheckoutResult): JobOutcome {
   const lane = r.lane ? String(r.lane) : null;
