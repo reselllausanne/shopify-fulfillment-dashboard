@@ -1448,6 +1448,7 @@ model KickDBProduct {
   shopifySync ShopifySyncState?
 
   @@index([rawFetchedAt])
+  @@index([styleId])
   @@schema("public")
 }
 
