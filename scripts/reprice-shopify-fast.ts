@@ -104,6 +104,8 @@ const MAX_READS = Math.max(0, Math.floor(num("max-reads", 300)));
 const INCLUDE_SOLD_OUT = ONLY_DRIFTED && process.argv.includes("--include-sold-out");
 /** Website-stock location written by the bulk feed (1 with an ask, 0 without). */
 const ONLINE_LOCATION_ID = ONLINE_LOCATION.id;
+/** Drift ids per catalogue-join statement (keeps each statement well under the timeout). */
+const DRIFT_ID_BATCH = Math.max(1000, Math.floor(num("drift-batch", 15_000)));
 
 const VARIANTS_QUERY = /* GraphQL */ `
 query FastRepriceProduct($id: ID!, $first: Int!, $loc: ID!) {
@@ -369,6 +371,8 @@ async function main() {
   const orderBy = ONLY_DRIFTED ? `cls."lastSyncedAt" ASC NULLS FIRST, sv."updatedAt" DESC` : `sss."shopifyProductId"`;
 
   const baseLimit = Math.max(1, Math.floor(LIMIT));
+  /** The catalogue join for one batch of drift ids (or the whole shard when not drifting). */
+  async function loadChunk(params: unknown[], limit: number): Promise<Row[]> {
   // Pooled 2min statement_timeout cancels the catalogue join when the DB is busy.
   const gtinRows = await prisma.$transaction(
     async (tx) => {
@@ -415,8 +419,8 @@ async function main() {
       ${onlyUnpricedClause}
       ${onlyDriftedClause}
     ORDER BY ${orderBy}
-    LIMIT ${baseLimit}
-  `, ...driftParams);
+    LIMIT ${limit}
+  `, ...params);
     },
     txOptions
   );
@@ -479,19 +483,37 @@ async function main() {
       END,
       sv.stock DESC,
       sss."shopifyProductId"
-    LIMIT ${baseLimit}
-  `, ...driftParams);
+    LIMIT ${limit}
+  `, ...params);
     },
     txOptions
   );
+  return [...gtinRows, ...noGtinRows];
+  }
 
+  // Drift ids go through the join in batches: one statement over 90k ids outlives the timeout.
+  const idBatches: Array<string[] | null> = ONLY_DRIFTED
+    ? Array.from({ length: Math.ceil(driftIds.length / DRIFT_ID_BATCH) }, (_, i) =>
+        driftIds.slice(i * DRIFT_ID_BATCH, (i + 1) * DRIFT_ID_BATCH)
+      )
+    : [null];
+  void driftParams;
   const rows: Row[] = [];
   const seen = new Set<string>();
-  for (const r of [...gtinRows, ...noGtinRows]) {
-    if (seen.has(r.supplierVariantId)) continue;
-    seen.add(r.supplierVariantId);
-    rows.push(r);
-    if (rows.length >= baseLimit) break;
+  for (const ids of idBatches) {
+    const remaining = baseLimit - rows.length;
+    if (remaining <= 0) break;
+    const tBatch = Date.now();
+    const got = await loadChunk(ids ? [ids] : [], remaining);
+    if (ids && idBatches.length > 1) {
+      console.log(`  drift batch ${ids.length} ids → ${got.length} rows in ${Math.round((Date.now() - tBatch) / 1000)}s`);
+    }
+    for (const r of got) {
+      if (seen.has(r.supplierVariantId)) continue;
+      seen.add(r.supplierVariantId);
+      rows.push(r);
+      if (rows.length >= baseLimit) break;
+    }
   }
 
   // Sizes whose formula price equals our last push are skipped without a Shopify
