@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useState } from "react";
 import type { SaleAllocationView, SaleReturnRow } from "@/lib/warehouse/sales";
 import type { ScanResolution } from "@/lib/warehouse/units";
@@ -10,7 +9,8 @@ import { PRESENCE, QC, SALE, fmtDateTime, itemTitle, ownerLabel, ownerTone } fro
 import { useLoad } from "../_lib/hooks";
 import { PairRef, ReturnModal, saleChannelName } from "../_components/sales";
 import { FeedbackBanner, ScanInput, useScanFlow } from "../_components/scan";
-import { Card, Chip, EmptyState, ErrorNote, Loading, PageHeader, Thumb } from "../_components/ui";
+import { Btn, Card, Chip, EmptyState, ErrorNote, Loading, PageHeader, Thumb } from "../_components/ui";
+import { InspectReturnModal } from "./InspectReturnModal";
 
 type ScanAnswer = { scan: ScanResolution; sale: { active: SaleAllocationView | null; lastSale: SaleAllocationView | null } | null };
 
@@ -44,12 +44,10 @@ async function listAwaitedReturns(): Promise<{ items: CustomerReturn[] }> {
   if (!d?.ok) throw new Error(d?.message ?? "Les dossiers retours clients ne répondent pas.");
   return { items: (d.rows as CustomerReturn[]).filter((r) => AWAITED.has(r.localStatus) && (r.platform ?? "shopify") === "shopify") };
 }
-const returnFileHref = (r: CustomerReturn) => `/ops/retours?scan=${encodeURIComponent(r.tracking ?? r.orderName)}`;
 const returnProduct = (r: CustomerReturn) => {
   const first = r.lineItems[0];
   return first?.title ? `${first.title}${first.variantTitle ? ` · ${first.variantTitle}` : ""}${r.lineItems.length > 1 ? ` (+${r.lineItems.length - 1})` : ""}` : (r.productTitle ?? "Article");
 };
-const fileLink = "font-semibold underline";
 
 /** Return desk: a sold pair is back in hand. Scan its label, say where it is put down and in which state. */
 export default function WarehouseReturnsPage() {
@@ -57,8 +55,12 @@ export default function WarehouseReturnsPage() {
   const [returning, setReturning] = useState<SaleAllocationView | null>(null);
   const list = useLoad<{ items: SaleReturnRow[] }>(() => whGet("sales/returns", { limit: 80 }), []);
   const awaited = useLoad<{ items: CustomerReturn[] }>(listAwaitedReturns, []);
-  // The customer file of the pair being returned, to point at it once the pair is put down.
+  // The customer file of the pair being returned, to inspect it once the pair is put down.
   const [file, setFile] = useState<CustomerReturn | null>(null);
+  const [inspecting, setInspecting] = useState<CustomerReturn | null>(null);
+  // Old files (no parcel after 30 days) are the owner's and customer service's to sort out; a scan still finds them.
+  const expected = awaited.data?.items.filter((r) => !r.stale || r.localStatus === "failed") ?? [];
+  const oldCount = (awaited.data?.items.length ?? 0) - expected.length;
 
   const flow = useScanFlow(async (code) => {
     const res = await whGet<ScanAnswer>("sales/scan", { code });
@@ -67,13 +69,12 @@ export default function WarehouseReturnsPage() {
       const files = await findCustomerReturns(code);
       const found = files.find((f) => AWAITED.has(f.localStatus)) ?? files[0];
       if (found) {
-        flow.notify(
-          AWAITED.has(found.localStatus) ? "info" : "warn",
-          AWAITED.has(found.localStatus) ? `Colis retour de la commande ${found.orderName} : ${returnProduct(found)}.` : `Le retour de la commande ${found.orderName} a déjà été contrôlé.`,
-          <Link href={returnFileHref(found)} className={fileLink}>
-            {AWAITED.has(found.localStatus) ? "Ouvrir le contrôle du retour" : "Voir le dossier"}
-          </Link>
-        );
+        if (!AWAITED.has(found.localStatus)) flow.notify("warn", `Le retour de la commande ${found.orderName} a déjà été contrôlé.`);
+        else if ((found.platform ?? "shopify") !== "shopify") flow.notify("warn", `Retour ${found.orderName} (hors boutique) : mettre le colis de côté.`, "Le service client s'en occupe.");
+        else {
+          flow.notify("info", `Colis retour de la commande ${found.orderName} : ${returnProduct(found)}.`);
+          setInspecting(found);
+        }
         return;
       }
       flow.notify("warn", "Scanner l'étiquette de la paire revenue, ou le numéro de suivi du colis retour.", "hint" in res.scan ? res.scan.hint : undefined);
@@ -98,27 +99,22 @@ export default function WarehouseReturnsPage() {
       <PageHeader
         title="Retours"
         subtitle="Une paire vendue revient : scanner son étiquette (ou le suivi du colis), dire où elle est posée et dans quel état."
-        actions={
-          <Link href="/ops/retours" className="inline-flex min-h-[44px] items-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100">
-            Dossiers retours clients
-          </Link>
-        }
       />
       <div className="mb-4 space-y-3">
         <ScanInput prompt="Scanner la paire revenue ou le colis retour" hint="Sans étiquette lisible : chercher la paire dans Stock (commande ou modèle), puis « Retour » depuis Commandes › Sorties et retours." busy={flow.busy} disabled={wh.readOnly} onScan={flow.submit} />
         <FeedbackBanner feedback={flow.feedback} />
       </div>
 
-      <Card title={`Colis retour attendus${awaited.data ? ` (${awaited.data.items.length})` : ""}`} subtitle="Retours annoncés par les clients, pas encore contrôlés." flush className="mb-4">
+      <Card title={`Colis retour attendus${awaited.data ? ` (${expected.length})` : ""}`} subtitle={oldCount > 0 ? `Ces 30 derniers jours. ${oldCount} plus anciens sont masqués : un colis qui arrive se retrouve en le scannant.` : "Retours annoncés par les clients, pas encore contrôlés."} flush className="mb-4">
         {awaited.loading && !awaited.data ? (
           <Loading />
         ) : awaited.error ? (
           <ErrorNote error={awaited.error} onRetry={() => void awaited.reload()} className="m-3" />
-        ) : (awaited.data?.items.length ?? 0) === 0 ? (
+        ) : expected.length === 0 ? (
           <EmptyState title="Aucun colis retour attendu">Les retours ouverts par le service client apparaîtront ici.</EmptyState>
         ) : (
           <ul>
-            {awaited.data?.items.slice(0, 40).map((r) => (
+            {expected.slice(0, 40).map((r) => (
               <li key={r.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-100 px-4 py-3 last:border-0 dark:border-slate-800">
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">{returnProduct(r)}</div>
@@ -127,11 +123,10 @@ export default function WarehouseReturnsPage() {
                     {r.tracking ? ` · suivi ${r.tracking}` : ""}
                   </div>
                 </div>
-                {r.stale ? <Chip tone="amber">Plus de 30 jours</Chip> : null}
                 {r.localStatus === "failed" ? <Chip tone="red">À reprendre</Chip> : null}
-                <Link href={returnFileHref(r)} className="inline-flex min-h-[40px] items-center rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100">
+                <Btn disabled={wh.readOnly} onClick={() => setInspecting(r)}>
                   Contrôler
-                </Link>
+                </Btn>
               </li>
             ))}
           </ul>
@@ -186,14 +181,29 @@ export default function WarehouseReturnsPage() {
             "ok",
             message,
             file ? (
-              <Link href={returnFileHref(file)} className={fileLink}>
-                Le dossier retour du client attend son contrôle : l&apos;ouvrir
-              </Link>
+              <button type="button" className="font-semibold underline" onClick={() => setInspecting(file)}>
+                Le client avait annoncé ce retour : faire le contrôle
+              </button>
             ) : undefined
           );
           void list.reload();
         }}
       />
+
+      {inspecting ? (
+        <InspectReturnModal
+          key={inspecting.id}
+          target={{ id: inspecting.id, orderName: inspecting.orderName, product: returnProduct(inspecting) }}
+          onClose={() => setInspecting(null)}
+          onDone={(message) => {
+            setInspecting(null);
+            setFile(null);
+            flow.notify("ok", message);
+            void awaited.reload();
+            void list.reload();
+          }}
+        />
+      ) : null}
     </>
   );
 }
