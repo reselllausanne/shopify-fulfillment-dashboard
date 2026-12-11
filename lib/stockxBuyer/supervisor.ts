@@ -32,6 +32,8 @@ import {
   releaseLock,
 } from "@/lib/stockxAutoCheckout/galaxusNightBuyer";
 import { runShopifyBatchBuy, type ShopifyBatchBuyItem } from "@/lib/stockxAutoCheckout/shopifyBatchBuy";
+import { shopifyPlaceOrderClicks } from "@/lib/stockxCheckout";
+import { checkDuplicateOrphans, knownNumbersFromStates, SENTINEL_EVERY_MS } from "@/lib/stockxBuyer/duplicateSentinel";
 import { isClearlyNotStockxBuyable } from "@/lib/stockxAutoCheckout/nonStockxBuyable";
 import { findUnlinkedStockxMatches } from "@/lib/stockxAutoCheckout/prebuyDedupe";
 import { precheckStockxBuyability, resolveSupplierVariantForLine } from "@/lib/stockxAutoCheckout/precheckAvailability";
@@ -88,6 +90,7 @@ import {
   jobKey,
   mergeFreshHolds,
   orderQueue,
+  outcomeAfterPlaceOrderClick,
   stateBlocks,
   type JobOutcome,
   type JobState,
@@ -648,6 +651,14 @@ async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number>
     liveQuote: hints.get(j.key) ?? null,
   }));
   let batchFailed = false;
+  for (const j of pageBatch) shopifyPlaceOrderClicks.delete(j.orderName);
+  const clicked = (j: ShopifyJob) => shopifyPlaceOrderClicks.has(j.orderName);
+  const settle = (j: ShopifyJob, o: JobOutcome): JobOutcome => {
+    if (!clicked(j)) return o;
+    const out = outcomeAfterPlaceOrderClick(o);
+    if (out !== o) log(`${j.orderRef}: Place Order was clicked, ${o.kind} read as possible buy (no retry)`);
+    return out;
+  };
   try {
     const summary = await runShopifyBatchBuy({
       items,
@@ -683,7 +694,7 @@ async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number>
             pageTotalChf: r.totalChf ?? null,
           },
         },
-        classifyResult(r)
+        settle(j, classifyResult(r))
       );
     }
     if (summary.stoppedOn402) await halt(rt, "proxy_402: LemonPrime out of credit");
@@ -698,7 +709,7 @@ async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number>
       await handleOutcome(
         rt,
         { key: j.key, source: "shopify", orderRef: j.orderRef, title: j.title },
-        classifyResult({ kind: "aborted", reason: "bot_fail", detail: `batch_exception: ${rt.lastError}` })
+        settle(j, classifyResult({ kind: "aborted", reason: "bot_fail", detail: `batch_exception: ${rt.lastError}` }))
       );
     }
   } finally {
@@ -708,6 +719,10 @@ async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number>
   for (let i = 0; i < batch.length; i += 1) {
     if (used.has(i)) continue;
     const j = batch[i]!;
+    if (clicked(j)) {
+      await handleOutcome(rt, { key: j.key, source: "shopify", orderRef: j.orderRef, title: j.title }, settle(j, { kind: "retry", reason: "not_reached", detail: null, rotateSession: false }));
+      continue;
+    }
     const prev = rt.states.get(j.key);
     if (prev) await persistState(rt, { ...prev, at: Date.now(), status: "retry", nextAttemptAt: Date.now() + 30_000 });
     else if (!rt.cfg.dryRun) await appendEvent({ t: Date.now(), ev: "release", key: j.key, by: "not_reached" });
@@ -1270,6 +1285,7 @@ export async function runSupervisor(cfg: SupervisorConfig): Promise<void> {
       (cfg.spendCapChf != null ? ` spend=${rt.spentChf}+ext${rt.externalChf}/${cfg.spendCapChf}` : "")
   );
   let beatTimer: ReturnType<typeof setInterval> | null = null;
+  let lastSentinelAt = 0;
   try {
     await killLeftoverChrome();
     await reconcileShopifyInflight(rt, reduced.inflight);
@@ -1300,6 +1316,19 @@ export async function runSupervisor(cfg: SupervisorConfig): Promise<void> {
         if (cfg.once) break;
         await sleep(60_000);
         continue;
+      }
+      if (!cfg.dryRun && Date.now() - lastSentinelAt >= SENTINEL_EVERY_MS) {
+        lastSentinelAt = Date.now();
+        const since = Math.max(rt.sessionSince, Date.now() - 12 * 3600_000);
+        const check = await checkDuplicateOrphans(knownNumbersFromStates(rt.states.values()), since).catch(() => null);
+        if (check == null) log("sentinel: StockX list unreadable, skipped");
+        else if (check.groups.length) {
+          const what = check.groups
+            .map((g) => `${g.orderNumbers.length}x ${g.product.slice(0, 40)} ${g.size} (${g.orderNumbers.join(",")})`)
+            .join("; ");
+          await halt(rt, `duplicate_stockx_orders: unlinked StockX buys of the same pair — ${what}`.slice(0, 600));
+          continue;
+        } else if (check.orphans) log(`sentinel: ${check.orphans} unlinked StockX order(s), no duplicate`);
       }
       let res: CycleResult;
       try {

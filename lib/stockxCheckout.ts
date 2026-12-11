@@ -592,6 +592,12 @@ async function clickBuyNow(page: Page) {
   return !!clicked;
 }
 
+/**
+ * Shopify order name → time the real Place Order click was attempted. Whatever the page or the
+ * browser says afterwards (crash, "no charge", wrong lane), StockX may hold a paid order.
+ */
+export const shopifyPlaceOrderClicks = new Map<string, number>();
+
 const PLACE_ORDER_NAME =
   /Passer la commande|Passer commande|Place Order|Pay now|Payer maintenant|Payer|Submit order|Confirm order|Commander/i;
 
@@ -2334,7 +2340,9 @@ async function runStockxAutoCheckoutForOrderCore(options: {
       }
     }
 
+    shopifyPlaceOrderClicks.set(shopify.orderName, Date.now());
     if (!(await clickPlaceOrder(page))) {
+      shopifyPlaceOrderClicks.delete(shopify.orderName);
       return fail("bot_fail", {
         lanes,
         recommended: pick.lane,
