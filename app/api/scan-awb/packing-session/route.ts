@@ -1,3 +1,4 @@
+import { equivalentGtins } from "@/lib/barcodeAlias";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import { awbLookupCandidates } from "@/app/lib/stockxInboundHomeRoutes";
@@ -264,6 +265,9 @@ export async function POST(req: NextRequest): Promise<NextResponse<ResponseBody>
     if (sourceGtins.length === 0 && sourceSupplierPids.length === 0) {
       return reject("Scan is not a recognizable barcode / AWB", scanCodeRaw);
     }
+
+    // A barcode we have learned for the same pair counts too (lib/barcodeAlias.ts).
+    if (sourceGtins.length > 0) sourceGtins = await equivalentGtins(prisma, sourceGtins);
 
     // -------- Find candidate pending warehouse lines --------
     const orFilter: any[] = [];
