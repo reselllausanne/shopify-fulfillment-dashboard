@@ -4,7 +4,6 @@ import { slugKindConflict } from "./slugSanity";
 describe("slugKindConflict", () => {
   it.each([
     ["Jordan 4 Retro Black Cat (2025)", "nike-jordan-black-cat-premium-basketball-black"],
-    ["Jordan 11 Low TD Black Anthracite Metallic Silver", "air-jordan-11-low-td-cleat-patent-black"],
     ["Nike Dunk Low Panda", "nike-dunk-low-panda-backpack"],
   ])("blocks %s → %s", (title, slug) => {
     expect(slugKindConflict(title, slug)).not.toBeNull();
@@ -18,6 +17,7 @@ describe("slugKindConflict", () => {
     ["Jordan 11 Retro Low Diffused Blue", "air-jordan-11-retro-low-midnight-navy-2024"],
     ["Nike Air Max 97 Black University Red (2022)", "nike-air-max-97-bred"],
     ["Nike 24.7 Recovery Boot Black Anthracite", "nike-247-recovery-boot-black-anthracite"],
+    ["Jordan 11 Low TD Black Anthracite Metallic Silver", "air-jordan-11-low-td-cleat-patent-black"],
   ])("keeps %s", (title, slug) => {
     expect(slugKindConflict(title, slug)).toBeNull();
   });

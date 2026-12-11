@@ -194,8 +194,11 @@ export async function ingestPcktPricesForProducts(
           addFull(await ingestPcktProduct(productId), productId);
           return;
         }
-        const merged = applyLanesToCompatPayload(existing as Record<string, unknown>, lanes, tickAt);
-        if (skipUnchanged && compatAskSignature(existing) === compatAskSignature(merged)) {
+        const merged = {
+          ...applyLanesToCompatPayload(existing as Record<string, unknown>, lanes, tickAt),
+          price_rule: PCKT_PRICE_RULE,
+        };
+        if (skipUnchanged && !needsPriceRuleRewrite(existing, merged) && compatAskSignature(existing) === compatAskSignature(merged)) {
           unchangedIds.push(productId);
           return;
         }
@@ -228,6 +231,21 @@ export async function ingestPcktPricesForProducts(
     options.onProgress?.(done, ids.length);
   });
   return result;
+}
+
+/**
+ * Bump when the rule turning stored asks into prices changes: products it affects are
+ * rewritten once on their next read, even though their asks did not move.
+ */
+export const PCKT_PRICE_RULE = "shopify-express-expedited";
+
+/** Stored under an older rule and has an express lane (the only prices the rule touches). */
+export function needsPriceRuleRewrite(existing: unknown, merged: unknown): boolean {
+  if ((existing as any)?.price_rule === PCKT_PRICE_RULE) return false;
+  const variants = Array.isArray((merged as any)?.variants) ? ((merged as any).variants as Array<Record<string, unknown>>) : [];
+  return variants.some(
+    (v) => Array.isArray(v.prices) && (v.prices as Array<Record<string, unknown>>).some((r) => String(r.type ?? "").startsWith("express"))
+  );
 }
 
 /**

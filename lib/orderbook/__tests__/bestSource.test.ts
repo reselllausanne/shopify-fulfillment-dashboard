@@ -43,7 +43,7 @@ const row = (patch: Partial<SupplierRow> & Pick<SupplierRow, "supplierVariantId"
   ...patch,
 });
 
-const STX = row({ supplierVariantId: "stx_dunk-42", providerKey: "STX_0194513902217", price: 250, deliveryType: "express_standard", standardBuyPrice: 210, expressBuyPrice: 250, stock: 5 });
+const STX = row({ supplierVariantId: "stx_dunk-42", providerKey: "STX_0194513902217", price: 250, deliveryType: "express_expedited", standardBuyPrice: 210, expressBuyPrice: 250, stock: 5 });
 const NER = row({ supplierVariantId: "ner:DD1391-42.5", price: 190, stock: 1 });
 const GLD = row({ supplierVariantId: "gld_0194513902217", price: 120, stock: 3 });
 
@@ -71,12 +71,12 @@ describe("barcodes, lanes and sizes", () => {
   });
 
   it("reads the StockX lanes of a row", () => {
-    expect(stockxLanes(row({ supplierVariantId: "stx_a", price: 230, deliveryType: "express_expedited", standardBuyPrice: 200, expressBuyPrice: 240 }))).toEqual([
+    expect(stockxLanes(row({ supplierVariantId: "stx_a", price: 230, deliveryType: "express_standard", standardBuyPrice: 200, expressBuyPrice: 240 }))).toEqual([
       { lane: "standard", priceChf: 200 },
-      { lane: "express", priceChf: 240 },
-      { lane: "expedited", priceChf: 230 },
+      { lane: "expedited", priceChf: 240 },
+      { lane: "express", priceChf: 230 },
     ]);
-    expect(stockxLanes(row({ supplierVariantId: "stx_b", price: 240, deliveryType: "express_shipped", expressBuyPrice: 240 }))).toEqual([{ lane: "express", priceChf: 240 }]);
+    expect(stockxLanes(row({ supplierVariantId: "stx_b", price: 240, deliveryType: "express_expedited", expressBuyPrice: 240 }))).toEqual([{ lane: "expedited", priceChf: 240 }]);
     expect(stockxLanes(row({ supplierVariantId: "stx_c", price: 199, deliveryType: "standard" }))).toEqual([{ lane: "standard", priceChf: 199 }]);
     expect(stockxLanes(row({ supplierVariantId: "stx_d", price: 199 }))).toEqual([{ lane: null, priceChf: 199 }]);
     expect(stockxLanes(row({ supplierVariantId: "stx_e", price: 0 }))).toEqual([]);
@@ -84,9 +84,9 @@ describe("barcodes, lanes and sizes", () => {
   });
 
   it("knows which StockX lanes arrive in time for an express order", () => {
-    expect(laneFitsExpress("express", "SHOPIFY")).toBe(true);
-    expect(laneFitsExpress("expedited", "SHOPIFY")).toBe(false);
-    expect(laneFitsExpress("expedited", "GALAXUS")).toBe(true);
+    expect(laneFitsExpress("expedited", "SHOPIFY")).toBe(true);
+    expect(laneFitsExpress("express", "SHOPIFY")).toBe(false);
+    expect(laneFitsExpress("express", "GALAXUS")).toBe(true);
     expect(laneFitsExpress("standard", "GALAXUS")).toBe(false);
     expect(laneFitsExpress(null, "SHOPIFY")).toBeNull();
   });
@@ -111,7 +111,7 @@ describe("buildBestSource", () => {
 
   it("ranks every supplier with stock, cheapest landed cost first, with savings against StockX and the margin", () => {
     const r = buildBestSource({ rows: [STX, NER, GLD], gtin: "0194513902217", sizeLabel: "42.5", line: line(), sale: shopifySale, live: null, now: NOW });
-    expect(r.offers.map((o) => `${o.supplierKey}:${o.lane ?? "-"}`)).toEqual(["gld:-", "ner:-", "stx:standard", "stx:express"]);
+    expect(r.offers.map((o) => `${o.supplierKey}:${o.lane ?? "-"}`)).toEqual(["gld:-", "ner:-", "stx:standard", "stx:expedited"]);
     expect(r.stockx).toEqual({ chf: 210, source: "CATALOG", lane: "standard", checkedAt: HOURS_AGO(2).toISOString() });
     const [gld, ner, standard, express] = r.offers;
     expect(gld.cost.basis).toBe("LANDED");
@@ -148,10 +148,10 @@ describe("buildBestSource", () => {
   });
 
   it("for an express order, measures against the express lane and never proposes the slow one first", () => {
-    const cheapStandard = row({ supplierVariantId: "stx_x", price: 250, deliveryType: "express_standard", standardBuyPrice: 150, expressBuyPrice: 250, stock: 5 });
+    const cheapStandard = row({ supplierVariantId: "stx_x", price: 250, deliveryType: "express_expedited", standardBuyPrice: 150, expressBuyPrice: 250, stock: 5 });
     const r = buildBestSource({ rows: [cheapStandard, NER], gtin: "0194513902217", sizeLabel: "42.5", line: line({ express: true }), sale: { ...shopifySale, express: true }, live: null, now: NOW });
     expect(r.offers[0]).toMatchObject({ supplierKey: "stx", lane: "standard", fitsExpress: false });
-    expect(r.stockx).toMatchObject({ chf: 250, lane: "express" });
+    expect(r.stockx).toMatchObject({ chf: 250, lane: "expedited" });
     expect(r.best?.supplierKey).toBe("ner");
     expect(r.best?.savingsChf).toBe(60);
   });
@@ -353,7 +353,7 @@ describe("findBestSource (reads)", () => {
     expect(db.supplierVariant.findMany.mock.calls[0][0].where).toEqual({ gtin: { in: ["194513902217", "0194513902217", "00194513902217"] } });
     expect(r.line).toBeNull();
     expect(r.sale).toMatchObject({ channel: "GALAXUS", saleChf: 200, source: "prix saisi" });
-    expect(r.stockx).toMatchObject({ lane: "express", chf: 250 });
+    expect(r.stockx).toMatchObject({ lane: "expedited", chf: 250 });
     expect(r.offers.find((o) => o.supplierKey === "ner")?.supplier).toBe("NER");
 
     const none = fakeDb();

@@ -37,8 +37,8 @@ export type StockxLane = "standard" | "express" | "expedited";
 
 export const LANE_LABEL: Record<StockxLane, string> = {
   standard: "standard",
-  express: "express",
-  expedited: "express vendeur",
+  express: "express vendeur",
+  expedited: "express",
 };
 
 /** A price older than this is shown as old (StockX asks move every day). */
@@ -190,15 +190,15 @@ function laneOfLiveKey(key: string | null | undefined): StockxLane | null {
 }
 
 /**
- * The StockX lanes one row can be bought on: standard (standardBuyPrice), express in the StockX warehouse
- * (expressBuyPrice), and the row's active lane when it is another one (express_expedited: the seller ships).
+ * The StockX lanes one row can be bought on: standard (standardBuyPrice), expedited express, already at StockX
+ * (expressBuyPrice), and the row's active lane when it is another one (express_standard: a seller may ship).
  */
 export function stockxLanes(row: Pick<SupplierRow, "price" | "deliveryType" | "standardBuyPrice" | "expressBuyPrice">): Array<{ lane: StockxLane | null; priceChf: number }> {
   const lanes = new Map<StockxLane, number>();
   const standard = positive(row.standardBuyPrice);
   const express = positive(row.expressBuyPrice);
   if (standard != null) lanes.set("standard", standard);
-  if (express != null) lanes.set("express", express);
+  if (express != null) lanes.set("expedited", express);
   const active = positive(row.price);
   const activeLane = laneOfDeliveryType(row.deliveryType);
   if (active != null && activeLane && !lanes.has(activeLane)) lanes.set(activeLane, active);
@@ -207,10 +207,10 @@ export function stockxLanes(row: Pick<SupplierRow, "price" | "deliveryType" | "s
   return out;
 }
 
-/** Does this StockX lane arrive in time for an express order? Galaxus counts the seller-ships lane as direct delivery. */
+/** Does this StockX lane arrive in time for an express order? Galaxus also counts the seller-ships lane as direct delivery. */
 export function laneFitsExpress(lane: StockxLane | null, channel: SaleChannel | null): boolean | null {
-  if (lane === "express") return true;
-  if (lane === "expedited") return channel === "GALAXUS";
+  if (lane === "expedited") return true;
+  if (lane === "express") return channel === "GALAXUS";
   if (lane === "standard") return false;
   return null;
 }

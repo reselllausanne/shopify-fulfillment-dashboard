@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { ensureServerCheckoutCompleted } from "@/app/lib/funnel/serverPurchase";
 import {
   processOrdersPaidPayload,
@@ -20,6 +20,11 @@ export const maxDuration = 30;
  *
  * Webhook topic: orders/paid
  * Verify: HMAC-SHA256(raw body, SHOPIFY_API_SECRET) base64 == X-Shopify-Hmac-Sha256
+ *
+ * Shopify drops a webhook that does not answer within 5 s and, after enough timeouts, removes the
+ * subscription. The convergence (Shopify writes, StockX refresh, Galaxus push) takes longer than
+ * that, so it runs after the 200 is sent (`after`); the 5-min recent-paid cron is the safety net,
+ * both are idempotent per order line (ShopifyPaidLineState).
  */
 
 export async function POST(req: Request) {
@@ -50,49 +55,48 @@ export async function POST(req: Request) {
 
   const items = Array.isArray(payload.line_items) ? payload.line_items : [];
   const orderId = String(payload.admin_graphql_api_id ?? payload.id ?? "");
+  const receivedAt = Date.now();
 
-  let gtins: string[] = [];
-  let results: Awaited<ReturnType<typeof processOrdersPaidPayload>>["results"] = [];
-  try {
-    const processed = await processOrdersPaidPayload(payload);
-    gtins = processed.gtins;
-    results = processed.results;
-  } catch (err: any) {
-    console.error("[shopify][webhook][orders-paid] gtin resolve failed", {
+  after(async () => {
+    let gtins: string[] = [];
+    let results: Awaited<ReturnType<typeof processOrdersPaidPayload>>["results"] = [];
+    try {
+      const processed = await processOrdersPaidPayload(payload);
+      gtins = processed.gtins;
+      results = processed.results;
+    } catch (err: any) {
+      console.error("[shopify][webhook][orders-paid] gtin resolve failed", {
+        orderId,
+        error: err?.message ?? err,
+      });
+    }
+
+    let funnelBackup: Awaited<ReturnType<typeof ensureServerCheckoutCompleted>> | null = null;
+    try {
+      funnelBackup = await ensureServerCheckoutCompleted(payload);
+    } catch (err: unknown) {
+      console.error("[shopify][webhook][orders-paid] funnel backup failed", {
+        orderId,
+        error: err instanceof Error ? err.message : err,
+      });
+    }
+
+    console.info("[shopify][webhook][orders-paid] processed", {
+      topic,
+      shop,
+      webhookId,
       orderId,
-      error: err?.message ?? err,
+      lineItems: items.length,
+      gtins: gtins.length,
+      changed: results.filter((r) => r.changed).length,
+      errors: results.filter((r) => r.error).length,
+      funnelBackup,
+      durationMs: Date.now() - receivedAt,
     });
-  }
-
-  let funnelBackup: Awaited<ReturnType<typeof ensureServerCheckoutCompleted>> | null = null;
-  try {
-    funnelBackup = await ensureServerCheckoutCompleted(payload);
-  } catch (err: unknown) {
-    console.error("[shopify][webhook][orders-paid] funnel backup failed", {
-      orderId,
-      error: err instanceof Error ? err.message : err,
-    });
-  }
-
-  console.info("[shopify][webhook][orders-paid] processed", {
-    topic,
-    shop,
-    webhookId,
-    orderId,
-    lineItems: items.length,
-    gtins: gtins.length,
-    changed: results.filter((r) => r.changed).length,
-    errors: results.filter((r) => r.error).length,
-    funnelBackup,
   });
 
-  return NextResponse.json({
-    ok: true,
-    orderId,
-    gtins: gtins.length,
-    results,
-    funnelBackup,
-  });
+  // Answer at once: Shopify only needs the acknowledgement.
+  return NextResponse.json({ ok: true, orderId, lineItems: items.length, queued: true });
 }
 
 export async function GET() {

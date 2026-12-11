@@ -31,7 +31,7 @@ describe("quoteFromRawVariant", () => {
       {
         prices: [
           { type: "standard", price: 126, asks: 13 },
-          { type: "express_shipped", price: 143, asks: 6 },
+          { type: "express_expedited", price: 143, asks: 6 },
         ],
       },
       product,

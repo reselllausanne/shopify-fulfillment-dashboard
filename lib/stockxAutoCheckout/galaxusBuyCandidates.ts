@@ -218,6 +218,7 @@ export async function resolveGalaxusStxBuyCandidate(input: {
     expressBuyPrice: unknown;
     standardBuyPrice: unknown;
     price: unknown;
+    deliveryType: string | null;
   } | null = null;
 
   if (gtin) {
@@ -232,6 +233,7 @@ export async function resolveGalaxusStxBuyCandidate(input: {
         expressBuyPrice: true,
         standardBuyPrice: true,
         price: true,
+        deliveryType: true,
       },
     });
   }
@@ -309,7 +311,10 @@ export async function resolveGalaxusStxBuyCandidate(input: {
         })
       );
 
-  const expressBuyChf = decToNum(sv?.expressBuyPrice);
+  // expressBuyPrice is the web shop's lane (expedited); a Galaxus row may be express on the shipped lane only.
+  const expressBuyChf =
+    decToNum(sv?.expressBuyPrice) ??
+    (String(sv?.deliveryType ?? "").startsWith("express") ? decToNum(sv?.price) : null);
   const standardBuyChf = decToNum(sv?.standardBuyPrice) ?? decToNum(sv?.price);
   let desiredLaneHint = chooseGalaxusDesiredLane(expressBuyChf, standardBuyChf) ?? "EXPRESS";
   if (findExpressShelfLock({ gtin, providerKey: line.providerKey ?? sv?.providerKey })) {

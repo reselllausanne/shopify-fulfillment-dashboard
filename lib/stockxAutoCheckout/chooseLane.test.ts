@@ -110,16 +110,15 @@ describe("chooseLane", () => {
     if (result.ok) expect(result.lane.label).toBe("EXPEDITED");
   });
 
-  it("EXPRESS: keeps normal express when expedited far more expensive", () => {
-    // normal 140, expedited 200 → >5% and delta 60 → keep normal
+  it("EXPRESS: takes expedited even when dearer (the lane the customer was promised)", () => {
     const result = chooseLane("EXPRESS", lanes([
       ["Express", 140],
       ["Express Expedited", 200],
     ]));
     expect(result.ok).toBe(true);
     if (result.ok) {
-      expect(result.lane.label).toBe("EXPRESS");
-      expect(result.lane.totalChf).toBe(140);
+      expect(result.lane.label).toBe("EXPEDITED");
+      expect(result.lane.totalChf).toBe(200);
     }
   });
 
@@ -184,20 +183,7 @@ describe("chooseLane", () => {
     if (result.ok) expect(result.lane.label).toBe("STANDARD");
   });
 
-  it("EXPRESS: respects configurable thresholds via opts", () => {
-    // normal 140, expedited 145 but pct=0 and delta=0 → keep normal
-    const result = chooseLane(
-      "EXPRESS",
-      lanes([
-        ["Express", 140],
-        ["Express Expedited", 145],
-      ]),
-      250,
-      { expeditedUpgradeMaxPct: 0, expeditedUpgradeMaxDeltaChf: 0 }
-    );
-    expect(result.ok).toBe(true);
-    if (result.ok) expect(result.lane.label).toBe("EXPRESS");
-  });
+
 });
 
 describe("parseSingleXpressItemPriceChf", () => {
