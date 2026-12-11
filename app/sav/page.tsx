@@ -6,6 +6,7 @@ import type { SavRequestRow } from "@/lib/sav/requests";
 import type { SavTaskRow } from "@/lib/sav/tasks";
 import type { LateUnit, ReturnFileRow, ReturnRow, SavToday } from "@/lib/sav/today";
 import { GorgiasNotConfigured, GorgiasTicketRow } from "./_components/GorgiasParts";
+import { AskTheo } from "./_components/AskTheo";
 import { RequestItem } from "./_components/RequestItem";
 import { TaskItem, orderHref, orderLinkWord } from "./_components/TaskItem";
 import { Banner, Btn, Chip, btnCls, cardCls, fmtDay, fmtDayTime, savApi } from "./_components/ui";
@@ -66,13 +67,14 @@ function LateRow({ u }: { u: LateUnit }) {
         {u.tracking ? ` · colis ${u.tracking}` : ""}
         {u.eta ? ` · promis le ${fmtDay(u.eta)}` : ""}
       </p>
-      {href ? (
-        <div className="mt-2">
+      <div className="mt-2 flex flex-wrap gap-2">
+        {href ? (
           <Link href={href} className={btnCls()}>
             {orderLinkWord(u.channel)}
           </Link>
-        </div>
-      ) : null}
+        ) : null}
+        <AskTheo order={u.orderName} />
+      </div>
     </li>
   );
 }
@@ -89,13 +91,14 @@ function ReturnFileLine({ r }: { r: ReturnFileRow }) {
       </div>
       {r.productTitle ? <p className="mt-1 text-slate-900 dark:text-slate-100">{r.productTitle}</p> : null}
       <p className="text-slate-700 dark:text-slate-300">{r.word}</p>
-      {href ? (
-        <div className="mt-2">
+      <div className="mt-2 flex flex-wrap gap-2">
+        {href ? (
           <Link href={href} className={btnCls()}>
             {orderLinkWord(r.platform === "decathlon" ? "DECATHLON" : "SHOPIFY")}
           </Link>
-        </div>
-      ) : null}
+        ) : null}
+        <AskTheo order={r.orderName} />
+      </div>
     </li>
   );
 }
@@ -182,6 +185,7 @@ export default function SavTodayPage() {
           <Link href="/ops/retours/nouveau" className={btnCls("primary")}>
             Ouvrir un retour
           </Link>
+          <AskTheo onSent={() => void load()} />
           <Link href="/sav/commande" className={btnCls()}>
             Fiche commande
           </Link>
@@ -267,7 +271,7 @@ export default function SavTodayPage() {
           ) : null}
 
           {tab === "demandes" ? (
-          <Section title="Demandes à Théo en attente" count={data.requests.length} hint="Pour ce que le SAV ne peut pas décider seul (geste commercial, remboursement, erreur à confirmer). Pour en créer une : Fiche commande, taper le numéro, bouton « Demander à Théo ». La réponse revient sur la fiche." more={{ href: "/sav/demandes", label: "Toutes les demandes" }}>
+          <Section title="Demandes à Théo en attente" count={data.requests.length} hint="Pour ce que le SAV ne peut pas décider seul (geste commercial, remboursement, erreur à confirmer). La réponse revient ici et sur la fiche de la commande." more={{ href: "/sav/demandes", label: "Toutes les demandes" }}>
             {data.requests.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucune demande en attente.</p> : null}
             <ul className="space-y-4">
               {data.requests.map((r) => (
