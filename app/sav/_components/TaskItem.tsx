@@ -79,9 +79,10 @@ export function TaskItem({ item, gorgiasUrl, onChanged, onError }: { item: SavTa
           </Link>
         ) : null}
         {gorgiasUrl ? (
-          <a href={gorgiasUrl} target="_blank" rel="noreferrer" className={btnCls()}>
-            Voir dans Gorgias
-          </a>
+          // The customer's ticket on the app's Gorgias page (/sav/gorgias?ticket=…): read and answer without leaving.
+          <Link href={gorgiasUrl} className={btnCls()}>
+            Ticket Gorgias
+          </Link>
         ) : null}
         {item.status === "OPEN" ? (
           <>

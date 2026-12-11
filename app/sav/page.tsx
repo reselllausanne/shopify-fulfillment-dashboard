@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { SavRequestRow } from "@/lib/sav/requests";
 import type { SavTaskRow } from "@/lib/sav/tasks";
 import type { LateUnit, ReturnRow, SavToday } from "@/lib/sav/today";
+import { GorgiasNotConfigured, GorgiasTicketRow } from "./_components/GorgiasParts";
 import { RequestItem } from "./_components/RequestItem";
 import { TaskItem, orderHref, orderLinkWord } from "./_components/TaskItem";
 import { Banner, Btn, Chip, btnCls, cardCls, fmtDay, fmtDayTime, savApi } from "./_components/ui";
@@ -176,7 +177,7 @@ export default function SavTodayPage() {
           <Chip tone={data.counts.requests ? "amber" : "green"}>{data.counts.requests} demande(s) à Théo</Chip>
           <Chip tone={data.counts.late ? "red" : "green"}>{data.counts.late} livraison(s) en retard</Chip>
           <Chip tone={data.counts.returns ? "amber" : "green"}>{data.counts.returns} retour(s) ouvert(s)</Chip>
-          <Chip tone={data.gorgias.configured ? (data.counts.gorgias ? "blue" : "green") : "slate"}>{data.gorgias.configured ? `${data.counts.gorgias} ticket(s) Gorgias ouvert(s)` : "Gorgias non connecté"}</Chip>
+          <Chip tone={data.gorgias.configured ? (data.counts.gorgias ? "blue" : "green") : "slate"}>{data.gorgias.configured ? `${data.counts.gorgias} ticket(s) Gorgias ouvert(s)` : "Gorgias pas branché"}</Chip>
         </div>
       ) : null}
 
@@ -227,36 +228,15 @@ export default function SavTodayPage() {
           <Section
             title="Gorgias"
             count={data.gorgias.tickets.length}
-            hint={data.gorgias.configured ? "Tickets ouverts dans la boîte du service client, les plus récents d'abord." : undefined}
-            more={data.gorgias.domain ? { href: `https://${data.gorgias.domain}.gorgias.com/app`, label: "Ouvrir Gorgias" } : undefined}
+            hint={data.gorgias.configured ? "Tickets ouverts dans la boîte du service client, les plus récents d'abord. « Ouvrir » montre les messages et permet de répondre." : undefined}
+            more={data.gorgias.configured ? { href: "/sav/gorgias", label: "Tous les tickets" } : undefined}
           >
-            {!data.gorgias.configured ? <Banner tone="slate">Gorgias non connecté (variables GORGIAS_DOMAIN, GORGIAS_USER_EMAIL, GORGIAS_API_KEY absentes).</Banner> : null}
+            {!data.gorgias.configured ? <GorgiasNotConfigured missing={data.gorgias.missing ?? []} invalid={data.gorgias.invalid ?? []} /> : null}
             {data.gorgias.error ? <Banner tone="red">{data.gorgias.error}</Banner> : null}
             {data.gorgias.configured && !data.gorgias.error && data.gorgias.tickets.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucun ticket ouvert.</p> : null}
             <ul className="space-y-2">
               {data.gorgias.tickets.map((t) => (
-                <li key={t.id} className="rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Chip tone="blue">{t.status ?? "ticket"}</Chip>
-                    {t.channel ? <Chip>{t.channel}</Chip> : null}
-                    <span className="text-xs text-slate-500 dark:text-slate-400">
-                      {t.customerName ?? t.customerEmail ?? "client inconnu"}
-                      {t.updatedAt ? `, ${fmtDayTime(t.updatedAt)}` : ""}
-                    </span>
-                  </div>
-                  <p className="mt-1 font-medium text-slate-900 dark:text-slate-100">{t.subject ?? `Ticket ${t.id}`}</p>
-                  {t.excerpt ? <p className="text-slate-700 dark:text-slate-300">{t.excerpt}</p> : null}
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    <a href={t.url} target="_blank" rel="noreferrer" className={btnCls()}>
-                      Voir dans Gorgias
-                    </a>
-                    {t.customerEmail ? (
-                      <Link href={`/sav/commande?q=${encodeURIComponent(t.customerEmail)}`} className={btnCls()}>
-                        Commandes de ce client
-                      </Link>
-                    ) : null}
-                  </div>
-                </li>
+                <GorgiasTicketRow key={t.id} t={t} openHref={`/sav/gorgias?ticket=${t.id}`} />
               ))}
             </ul>
           </Section>
