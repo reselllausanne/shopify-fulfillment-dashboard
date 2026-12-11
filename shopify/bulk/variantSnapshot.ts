@@ -178,6 +178,9 @@ export type SnapshotVariantNode = {
   priceLocked: { value: string | null } | null;
   usSize: { value: string | null } | null;
   expressPrice: { value: string | null } | null;
+  inventoryItemId?: string | null;
+  /** "available" at the requested location; null = not stocked there / not requested. */
+  onlineAvailable?: number | null;
 };
 
 export function groupSnapshotByProduct(snapshot: Map<string, VariantSnapshot>): Map<string, SnapshotVariantNode[]> {
@@ -197,6 +200,8 @@ export function groupSnapshotByProduct(snapshot: Map<string, VariantSnapshot>): 
       priceLocked: mf(v.metafields.price_locked),
       usSize: mf(v.metafields.us_size),
       expressPrice: mf(v.metafields.express_price),
+      inventoryItemId: v.inventoryItemId,
+      onlineAvailable: v.available,
     });
   }
   return out;

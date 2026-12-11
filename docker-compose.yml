@@ -276,6 +276,31 @@ services:
     depends_on:
       - web
 
+  # Shopify feed from the DB (prices, express option, Website stock), same model as the Galaxus
+  # feed: drift pass every 10 min, full bulk-export verify once a night. Replaces the
+  # shopify-price-publish / verify crons and the Python SSE consumer's stock writes.
+  worker-shopify-bulk-feed:
+    logging: *default-logging
+    build: .
+    env_file:
+      - .env
+    environment:
+      - NODE_OPTIONS=${SHOPIFY_BULK_FEED_NODE_OPTIONS:---max-old-space-size=3072}
+      - SHOPIFY_BULK_FEED_INTERVAL_MIN=${SHOPIFY_BULK_FEED_INTERVAL_MIN:-10}
+      - SHOPIFY_BULK_FEED_DRIFT_WINDOW_HOURS=${SHOPIFY_BULK_FEED_DRIFT_WINDOW_HOURS:-2}
+      - SHOPIFY_BULK_FEED_LIMIT=${SHOPIFY_BULK_FEED_LIMIT:-150000}
+      - SHOPIFY_BULK_FEED_MAX_READS=${SHOPIFY_BULK_FEED_MAX_READS:-300}
+      - SHOPIFY_BULK_FEED_VERIFY_HOUR_UTC=${SHOPIFY_BULK_FEED_VERIFY_HOUR_UTC:-2}
+      - SHOPIFY_BULK_FEED_APPLY=${SHOPIFY_BULK_FEED_APPLY:-1}
+      # Continuous Shopify writer: leave room in the bucket for the web app and the warehouse.
+      - SHOPIFY_API_RESERVE_POINTS=${SHOPIFY_BULK_FEED_API_RESERVE_POINTS:-600}
+    command: ["npx", "tsx", "scripts/workers/shopifyBulkFeedWorker.ts"]
+    volumes:
+      - ./.data:/app/.data
+    restart: unless-stopped
+    depends_on:
+      - web
+
   # Nike Factory Store Aubonne levels. Daily letter-codes, weekly numeric codes.
   worker-aubonne-stock:
     logging: *default-logging
