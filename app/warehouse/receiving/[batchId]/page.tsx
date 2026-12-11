@@ -230,7 +230,7 @@ export default function BatchPage() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <Link href="/warehouse/receiving" className="text-sm text-slate-500 hover:underline dark:text-slate-400">
-            ← Réception et reprise
+            ← Arrivages
           </Link>
           <div className="mt-1 flex flex-wrap items-center gap-2">
             <h1 className="font-mono text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">{batch.reference}</h1>

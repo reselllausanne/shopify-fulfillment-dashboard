@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { BoardLine, SaleBoard, SyncResult } from "@/lib/warehouse/saleLines";
 import type { SaleAllocationView, SaleCandidate } from "@/lib/warehouse/sales";
@@ -87,7 +88,33 @@ function Row({ children }: { children: ReactNode }) {
   return <li className="grid gap-3 border-b border-slate-100 px-4 py-3 last:border-0 dark:border-slate-800 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)_minmax(0,2.3fr)] lg:items-center">{children}</li>;
 }
 
+/**
+ * Owner only: warehouse staff are here for the logistics, not the purchases. Any other role is sent to its own
+ * screen: Emballage once it really ships (WAREHOUSE_SHIP_LIVE=1), /scan before. The owner reaches the page from
+ * the staff menu's Legacy group.
+ */
 export default function WarehouseOrdersPage() {
+  const wh = useWarehouse();
+  const router = useRouter();
+  const role = wh.role;
+  useEffect(() => {
+    if (!role || role === "admin") return;
+    let cancelled = false;
+    fetch("/api/ops/me", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .catch(() => null)
+      .then((body) => {
+        if (!cancelled) router.replace(body?.shipLive === true ? "/warehouse/emballage" : "/scan");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [role, router]);
+  if (role !== "admin") return <Loading label={role ? "Page réservée à l'admin, redirection…" : "Chargement…"} />;
+  return <WarehouseOrdersBoard />;
+}
+
+function WarehouseOrdersBoard() {
   const wh = useWarehouse();
   const [tab, setTab] = useState<TabId>("prepare");
   const [ask, setAsk] = useState<Ask | null>(null);
@@ -215,7 +242,8 @@ export default function WarehouseOrdersPage() {
     return (
       <>
         <PageHeader title="Commandes" subtitle="Ce qu'il y a à traiter aujourd'hui, puis quelle paire part pour quelle commande." />
-        <Todo />
+        {/* Purchases, buyer verdicts and customer mail hints are the owner's: never on a warehouse-staff screen. */}
+        {wh.role === "admin" ? <Todo /> : null}
         <Notice tone="amber">
           Le lien entre les commandes et le stock étiqueté n'est pas encore activé sur ce serveur. Une fois activé, cette page liste aussi les commandes à servir depuis le stock, l'emplacement de chaque
           paire, et enregistre la sortie de la bonne paire quand le colis part. L'expédition se fait depuis <Link className="font-semibold underline" href="/warehouse/emballage">Emballage</Link>.
@@ -263,7 +291,8 @@ export default function WarehouseOrdersPage() {
         }
       />
 
-      <Todo />
+      {/* Purchases, buyer verdicts and customer mail hints are the owner's: never on a warehouse-staff screen. */}
+      {wh.role === "admin" ? <Todo /> : null}
 
       <div className="mb-4 space-y-3">
         <ScanInput prompt="Scanner une paire" hint="Paire en stock : elle est réservée pour la commande qui l'attend. Paire vendue : son retour est proposé." busy={flow.busy} disabled={wh.readOnly} onScan={flow.submit} />
