@@ -319,6 +319,21 @@ export function buyOrderNumbersMatch(stored: string | null | undefined, search: 
   return a === b || a.includes(b) || b.includes(a);
 }
 
+/**
+ * Pure: an answer without viewer.buying (PersistedQueryNotFound once StockX renames the query, a logged-out
+ * viewer…) means the list could not be read. Throw, so callers keep "unreadable" apart from "no order".
+ */
+export function assertBuyingListReadable(response: unknown, operationName: string): void {
+  const r = response as {
+    data?: { viewer?: { buying?: unknown } | null } | null;
+    errors?: Array<{ message?: unknown }>;
+  } | null;
+  if (r?.data?.viewer?.buying) return;
+  const msgs = Array.isArray(r?.errors) ? r.errors.map((e) => String(e?.message ?? "")).filter(Boolean) : [];
+  if (!msgs.length && r?.data?.viewer) return;
+  throw new Error(`StockX ${operationName}: buying list unreadable (${msgs.join("; ") || "no viewer"})`);
+}
+
 export async function fetchRecentStockxBuyingOrders(
   token: string,
   options?: {
@@ -394,6 +409,8 @@ export async function fetchRecentStockxBuyingOrders(
       }
     );
     const buying = response?.data?.viewer?.buying;
+    // An error answer is an unreadable list, never "no orders": a buyer that reads it as empty rebuys pairs it already paid.
+    assertBuyingListReadable(response, STOCKX_PERSISTED_OPERATION_NAME);
     const edges = Array.isArray(buying?.edges) ? buying.edges : [];
     for (const edge of edges) {
       const node = edge?.node;

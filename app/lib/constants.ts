@@ -103,10 +103,14 @@ export const STOCKX_LEGACY_VARIABLES = {
   order: "DESC",
 };
 
-/** Same as browser Network → graphql for pending bids list (hash can change on deploy). */
-export const STOCKX_PERSISTED_OPERATION_NAME = "FetchCurrentBids";
+/**
+ * Same as browser Network → graphql for the buying list (hash can change on deploy).
+ * 2026-12-10: StockX dropped FetchCurrentBids (PersistedQueryNotFound); the buying page now sends
+ * GetBuyingTableData, same variables, same viewer.buying.edges shape.
+ */
+export const STOCKX_PERSISTED_OPERATION_NAME = "GetBuyingTableData";
 export const STOCKX_PERSISTED_QUERY_HASH =
-  "a8c817d79585ec38b73a23a9487291b17924084b40ad5e934e5a10dfd068ad3c";
+  "1c6bd81d62599316be18d6a2b2e9ae1c92967bc6fcbe69f8e5cc2935dc75a167";
 export const STOCKX_PERSISTED_VARIABLES = {
   first: 100,
   state: "PENDING",
