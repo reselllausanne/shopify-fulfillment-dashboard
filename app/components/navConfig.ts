@@ -1,8 +1,8 @@
 /**
  * The single staff menu, in three views the owner switches between:
- *   Entrepôt  pick and pack (warehouse module), plus /scan until Emballage really ships (WAREHOUSE_SHIP_LIVE);
+ *   Entrepôt  the logistics team: pick, pack, arrivals, putaway, returns, stock (warehouse module);
  *   SAV       customer service;
- *   Admin     one home, the open orders, plus Legacy (every older screen, folded, owner only).
+ *   Admin     open orders, buying, supplier orders, shop prices, warehouse settings, plus Legacy (folded).
  * Other roles keep their single view. Visibility only. Access control stays in proxy.ts.
  */
 
@@ -26,36 +26,28 @@ export type NavGroup = {
 export const WAREHOUSE_OFF_NOTE = "Module entrepôt éteint sur ce serveur";
 
 /**
- * Entrepôt: pick and pack (warehouse module). Until WAREHOUSE_SHIP_LIVE=1, Emballage runs « à blanc » (nothing
- * ships) and the real shipping still goes through /scan, listed here as « Expédition réelle ».
+ * Entrepôt: everything the logistics team does, and only that: pick, pack, what comes in, where it goes, returns,
+ * stock and its gaps. Until WAREHOUSE_SHIP_LIVE=1, Emballage runs « à blanc » (nothing ships).
  */
 function entrepotGroup(shipLive: boolean): NavGroup {
-  const sections: NavSection[] = [
-    {
-      title: "Expédier",
-      warehouseOnly: true,
-      links: [
-        { label: "Prélèvement", href: "/warehouse/prelevement" },
-        { label: shipLive ? "Emballage" : "Emballage (à blanc)", href: "/warehouse/emballage" },
-      ],
-    },
-  ];
-  if (!shipLive) {
-    sections.push({
-      title: "Expédition réelle",
-      links: [
-        { label: "Scan", href: "/scan" },
-        { label: "Scan direct delivery", href: "/scan/direct-delivery" },
-      ],
-    });
-  }
   return {
     key: "entrepot",
     label: "Entrepôt",
     roles: ["admin", "logistics"],
-    home: shipLive ? "/warehouse/emballage" : "/scan",
+    home: "/warehouse/emballage",
     emptyNote: WAREHOUSE_OFF_NOTE,
-    sections,
+    sections: [
+      {
+        title: "Entrepôt",
+        warehouseOnly: true,
+        links: [
+          { label: "Prélèvement", href: "/warehouse/prelevement" },
+          { label: shipLive ? "Emballage" : "Emballage (à blanc)", href: "/warehouse/emballage" },
+              { label: "Retours", href: "/warehouse/returns" },
+              { label: "Écarts", href: "/warehouse/exceptions" },
+        ],
+      },
+    ],
   };
 }
 
@@ -81,13 +73,30 @@ const SAV: NavGroup = {
   ],
 };
 
-/** The owner's one screen: every open order, all channels. */
+/** The owner: open orders, what to buy, supplier orders, shop prices, and the warehouse settings. */
 const ADMIN: NavGroup = {
   key: "admin",
   label: "Admin",
   roles: ["admin"],
   home: "/admin",
-  sections: [{ title: "Admin", links: [{ label: "Commandes ouvertes", href: "/admin" }] }],
+  sections: [
+    { title: "Commandes", links: [{ label: "Commandes ouvertes", href: "/admin" }] },
+    {
+      title: "Achats",
+      links: [
+        { label: "À acheter", href: "/admin/achats" },
+        { label: "Prix magasin", href: "/admin/releve-prix" },
+      ],
+    },
+    {
+      title: "Réglages entrepôt",
+      warehouseOnly: true,
+      links: [
+        { label: "Comptes partenaires", href: "/warehouse/partners/accounts" },
+        { label: "Candidatures", href: "/warehouse/partners/applications" },
+      ],
+    },
+  ],
 };
 
 /** Every other screen, kept reachable for the owner but out of the views. Nothing here is deleted. */
@@ -138,7 +147,6 @@ const LEGACY: NavGroup = {
     {
       title: "Achats",
       links: [
-        { label: "À acheter et meilleure source", href: "/admin/achats" },
         { label: "Commandes fournisseur", href: "/admin/fournisseurs" },
         { label: "Réglages de l'acheteur", href: "/admin/stockx-checkout" },
         { label: "Revue du stock fournisseurs", href: "/supplier-stock" },
@@ -147,7 +155,6 @@ const LEGACY: NavGroup = {
     {
       title: "Prix",
       links: [
-        { label: "Relevé de prix et observations", href: "/admin/releve-prix" },
         { label: "Prix Galaxus", href: "/galaxus/pricing" },
       ],
     },
@@ -189,20 +196,17 @@ const LEGACY: NavGroup = {
       ],
     },
     {
-      title: "Stock (module entrepôt)",
+      title: "Entrepôt (ancien)",
       // Hidden while the warehouse module is disabled on this environment. « Retours en stock » stays out for now.
       warehouseOnly: true,
       links: [
         { label: "Vue d'ensemble", href: "/warehouse" },
         { label: "Commandes entrepôt (ancien)", href: "/warehouse/orders" },
-        { label: "Commandes fournisseur", href: "/warehouse/fournisseurs" },
         { label: "Arrivages", href: "/warehouse/receiving" },
         { label: "Rangement", href: "/warehouse/putaway" },
         { label: "Stock", href: "/warehouse/stock" },
         { label: "Emplacements", href: "/warehouse/locations" },
-        { label: "Écarts et contrôles", href: "/warehouse/exceptions" },
         { label: "Entrepôt et boutique (ancien)", href: "/warehouse/shop-stock" },
-        { label: "Relevé de prix magasin", href: "/warehouse/releve-prix" },
         { label: "Postes et imprimantes", href: "/warehouse/stations" },
         { label: "Partenaires et tarifs", href: "/warehouse/partners" },
         { label: "Écran mural", href: "/warehouse/tv" },
@@ -248,7 +252,7 @@ export function resolveView(role: NavRole, stored: string | null | undefined): N
   return role === "admin" ? "admin" : (views[0] ?? "entrepot");
 }
 
-/** The home page of a view (where the switch lands). Entrepôt: Emballage once it really ships, /scan before. */
+/** The home page of a view (where the switch lands). */
 export function viewHome(view: NavView, shipLive = false): string {
   return groups(shipLive).find((g) => g.key === view)?.home ?? "/";
 }
