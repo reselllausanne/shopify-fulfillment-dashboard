@@ -157,6 +157,51 @@ async function pageLocationLevels(
   return { rows, pages, capped };
 }
 
+export type PhysicalLevel = { available: number; gtin: string | null };
+
+/** Key for one (variant, location) level in a physical snapshot. */
+export function physicalLevelKey(shopifyVariantId: string, locationId: string): string {
+  return `${shopifyVariantId}|${locationId}`;
+}
+
+/**
+ * GTINs whose physical qty differs between two snapshots. A level missing from a
+ * snapshot counts as 0, so new stock and sell-outs both show up.
+ */
+export function changedPhysicalGtins(
+  before: Map<string, PhysicalLevel>,
+  after: Map<string, PhysicalLevel>
+): string[] {
+  const out = new Set<string>();
+  const keys = new Set([...before.keys(), ...after.keys()]);
+  for (const key of keys) {
+    const prev = before.get(key);
+    const next = after.get(key);
+    if ((prev?.available ?? 0) === (next?.available ?? 0)) continue;
+    const gtin = String(next?.gtin ?? prev?.gtin ?? "").trim();
+    if (gtin) out.add(gtin);
+  }
+  return Array.from(out).sort();
+}
+
+async function loadStockedPhysicalLevels(): Promise<Map<string, PhysicalLevel>> {
+  const rows = await prisma.shopifyVariantLocationStock.findMany({
+    where: {
+      locationId: { in: PHYSICAL_LOCATIONS.map((l) => l.id) },
+      available: { gt: 0 },
+    },
+    select: { shopifyVariantId: true, locationId: true, available: true, gtin: true },
+  });
+  const levels = new Map<string, PhysicalLevel>();
+  for (const row of rows) {
+    levels.set(physicalLevelKey(row.shopifyVariantId, row.locationId), {
+      available: row.available,
+      gtin: row.gtin,
+    });
+  }
+  return levels;
+}
+
 export type LocationSyncResult = {
   locationName: string;
   sourceType: string;
@@ -396,12 +441,16 @@ export async function syncAllLocationsBulk(options: { timeoutMs?: number } = {})
   ok: boolean;
   locations: LocationSyncResult[];
   variantsSeen: number;
+  /** GTINs whose physical qty changed in this run (feeds must re-read them). */
+  changedGtins: string[];
   ms: number;
 }> {
   const startedAt = Date.now();
   const timeoutMs = options.timeoutMs ?? 15 * 60 * 1000;
 
   const physicalIds = new Set(PHYSICAL_LOCATIONS.map((l) => l.id));
+  const levelsBefore = await loadStockedPhysicalLevels();
+  const levelsAfter = new Map<string, PhysicalLevel>();
 
   await startBulkOperation();
   const url = await pollBulkOperation(timeoutMs);
@@ -456,6 +505,7 @@ export async function syncAllLocationsBulk(options: { timeoutMs?: number } = {})
       now
     );
     seenByLocation.get(locId)!.add(variant.variantId);
+    levelsAfter.set(physicalLevelKey(variant.variantId, locId), { available, gtin: variant.gtin });
   };
 
   const flushPendingFor = async (parentKey: string) => {
@@ -553,6 +603,7 @@ export async function syncAllLocationsBulk(options: { timeoutMs?: number } = {})
         capped: false,
       })),
       variantsSeen,
+      changedGtins: [],
       ms: Date.now() - startedAt,
     };
   }
@@ -576,5 +627,11 @@ export async function syncAllLocationsBulk(options: { timeoutMs?: number } = {})
   );
   void reconcilePhysicalInStockMetafields().catch(() => {});
 
-  return { ok: true, locations: results, variantsSeen, ms: Date.now() - startedAt };
+  return {
+    ok: true,
+    locations: results,
+    variantsSeen,
+    changedGtins: changedPhysicalGtins(levelsBefore, levelsAfter),
+    ms: Date.now() - startedAt,
+  };
 }
