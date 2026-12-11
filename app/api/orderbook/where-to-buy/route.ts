@@ -1,6 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { prisma } from "@/app/lib/prisma";
 import { getStaffRoleFromRequest } from "@/app/lib/staffAuth";
 import { findBuyableOffers, type BuyableOffer, type ShopListing, type Verdict } from "@/lib/orderbook/buyElsewhere";
+import { isFresh, readFreshSearch, recordSearch, whereToBuyKey, type StoredSearch } from "@/lib/orderbook/buyElsewhereStore";
 import { SERPAPI_KEY } from "@/market-pricing/config";
 import { aubonneShelfForGtin } from "@/lib/aubonne/opportunity";
 
@@ -31,14 +34,19 @@ export type WhereToBuyResult =
   | { ok: false; error: string };
 
 type Fresh = Extract<WhereToBuyResult, { ok: true }>;
-const TTL_MS = 60 * 60_000;
 const cache = new Map<string, Fresh>();
+const NO_STORE = { "Cache-Control": "no-store" };
+
+function toFresh(r: StoredSearch, cached: boolean): Fresh {
+  return { ok: true, offers: r.offers, unverified: r.listings.slice(0, 20), query: r.query, size: r.size, cached, at: r.at, dropped: r.dropped, checked: r.checked, notes: r.notes };
+}
 
 /**
  * Where else a pair can be bought when StockX has none: candidate shops from Google (name, exact barcode) and
  * the shops we know, each shop page read for this barcode or this size in stock, with the link that buys it.
  * Proposals only: a person opens the link, checks and buys, then enters the purchase. One search an hour per
- * article and size.
+ * article and size: first the memory of this process, then the price observations of the database (they
+ * outlive a deploy), and only then a paid search, whose offers are kept as price observations.
  */
 export async function GET(req: NextRequest) {
   const role = await getStaffRoleFromRequest(req);
@@ -47,9 +55,29 @@ export async function GET(req: NextRequest) {
   const gtin = String(url.searchParams.get("gtin") ?? "").replace(/\D/g, "");
   const name = String(url.searchParams.get("q") ?? "").trim().slice(0, 160);
   const size = String(url.searchParams.get("size") ?? "").trim().slice(0, 30) || null;
+  const sku = String(url.searchParams.get("sku") ?? "").trim().slice(0, 64) || null;
   if (!gtin && !name) return NextResponse.json({ ok: false, error: "Code-barres ou nom manquant." }, { status: 400 });
   // The Nike Factory Store Aubonne shelf, from our store scan: a shop to visit, never a sure pair.
   const aubonne = gtin ? await aubonneOffer(gtin).catch(() => null) : null;
+  // Aubonne is read live each time (its shelf changes daily), never from the cached or stored answer.
+  const withAubonne = (f: Fresh): Fresh => {
+    const rest = f.offers.filter((o) => o.seller !== AUBONNE_SELLER);
+    return { ...f, offers: aubonne ? [aubonne, ...rest] : rest };
+  };
+
+  const key = whereToBuyKey({ gtin: gtin || null, name, size });
+  const hit = cache.get(key);
+  if (hit && isFresh(new Date(hit.at).getTime(), Date.now())) {
+    return NextResponse.json({ ...withAubonne(hit), cached: true } satisfies WhereToBuyResult, { headers: NO_STORE });
+  }
+  if (hit) cache.delete(key);
+  const stored = await readFreshSearch(prisma, { key, gtin: gtin || null }).catch(() => null);
+  if (stored) {
+    const fresh = toFresh(stored, true);
+    cache.set(key, fresh);
+    return NextResponse.json(withAubonne(fresh) satisfies WhereToBuyResult, { headers: NO_STORE });
+  }
+
   if (!SERPAPI_KEY && !String(process.env.BUY_ELSEWHERE_SHOPS ?? "").trim()) {
     if (aubonne) {
       const only: Fresh = { ok: true, offers: [aubonne], unverified: [], query: name, size, cached: false, at: new Date().toISOString(), dropped: 0, checked: 0, notes: ["Recherche Google non configurée sur ce serveur : seul le magasin Nike Aubonne est proposé."] };
@@ -57,18 +85,14 @@ export async function GET(req: NextRequest) {
     }
     return NextResponse.json({ ok: false, error: "Recherche de boutiques non configurée sur ce serveur (clé SerpAPI absente)." }, { status: 503 });
   }
-
-  const key = `${gtin}|${size ?? ""}|${name.toLowerCase()}`;
-  const hit = cache.get(key);
-  if (hit && Date.now() - new Date(hit.at).getTime() < TTL_MS) {
-    const offers = aubonne ? [aubonne, ...hit.offers.filter((o) => o.seller !== AUBONNE_SELLER)] : hit.offers.filter((o) => o.seller !== AUBONNE_SELLER);
-    return NextResponse.json({ ...hit, offers, cached: true } satisfies WhereToBuyResult, { headers: { "Cache-Control": "no-store" } });
-  }
   try {
     const r = await findBuyableOffers({ gtin: gtin || null, name, sizeLabel: size });
-    const fresh: Fresh = { ok: true, offers: aubonne ? [aubonne, ...r.offers] : r.offers, unverified: r.listings.slice(0, 20), query: r.query, size: r.size, cached: false, at: new Date().toISOString(), dropped: r.dropped, checked: r.checked, notes: r.notes };
+    const at = new Date();
+    const fresh = toFresh({ ...r, at: at.toISOString() }, false);
     cache.set(key, fresh);
-    return NextResponse.json(fresh satisfies WhereToBuyResult, { headers: { "Cache-Control": "no-store" } });
+    // Every offer seen is kept (price history, and the answer of the next hour); never fails the search.
+    await recordSearch(prisma, { key, run: randomUUID(), at, input: { gtin: gtin || null, sku, name, size }, result: r, observedBy: `ou-acheter:${role}` }).catch(() => null);
+    return NextResponse.json(withAubonne(fresh) satisfies WhereToBuyResult, { headers: NO_STORE });
   } catch (err) {
     return NextResponse.json({ ok: false, error: err instanceof Error ? err.message : String(err) }, { status: 502 });
   }

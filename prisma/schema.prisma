@@ -4990,6 +4990,45 @@ model WarehouseImportRow {
 }
 
 // ---------------------------------------------------------------------------
+// Price observations: every price seen for an article, wherever it was seen, kept and reused.
+// ---------------------------------------------------------------------------
+
+/// One sighting of a price: a Google Shopping listing or a shop page read by "Où acheter", a price noted by a
+/// person in a physical store, a partner / supplier CSV line. Append-only, one row per sighting. Read back to
+/// spare paid searches (a fresh "Où acheter" answer is served from here) and to show a barcode's price history.
+model PriceObservation {
+  id         String   @id @default(uuid())
+  /// Digits, one form per article: EAN-13 (a UPC-12 gains its leading 0), GTIN-14 only for a packaging code.
+  gtin       String?
+  sku        String?
+  size       String?
+  /// The article as the source names it.
+  title      String?
+  /// google_shopping | shop_page | store_manual | supplier_csv
+  sourceKind String
+  /// Shop, store or supplier ("Ochsner Sport", "Footlocker Lausanne", "NER").
+  sourceName String
+  url        String?
+  /// Null when the source showed the article without a price (a shop page with the barcode, no price published).
+  price      Decimal? @db.Decimal(10, 2)
+  /// ISO code (CHF, EUR); null when the shop did not say.
+  currency   String?
+  /// Null when nobody checked.
+  inStock    Boolean?
+  observedAt DateTime @default(now())
+  /// Who saw it: "ou-acheter:<role>" for the automatic search, the operator's name or the role for a person.
+  observedBy String?
+  notes      String?
+  /// Source-specific facts ("Où acheter": the search, its run, the verdict and the cart link).
+  details    Json?
+  createdAt  DateTime @default(now())
+
+  @@index([gtin, observedAt])
+  @@index([sourceKind, observedAt])
+  @@schema("public")
+}
+
+// ---------------------------------------------------------------------------
 // Order book (carnet de commandes): one row per unit to ship, from every channel, with its history and
 // the codes that find it. Additive, application-side (the warehouse module never reads these tables).
 // ---------------------------------------------------------------------------
