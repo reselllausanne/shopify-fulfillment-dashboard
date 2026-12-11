@@ -38,6 +38,9 @@ export type PackEntry = {
   /** The shelf pair in hand, when its own label was scanned: it is reserved for the line as it enters the parcel. */
   unitId: string | null;
   box: BoxUnit | null;
+  /** The code the pair was scanned with (carrier number, product barcode or our label): the channel route is given it. */
+  scanCode?: string | null;
+  via?: "AWB" | "GTIN" | "LABEL" | "MANUAL" | null;
   /** The pair is in the carton or parcel of ANOTHER station (shown, not this desk's to close). */
   station?: { id: string; label: string } | null;
 };

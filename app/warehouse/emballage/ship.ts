@@ -54,7 +54,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const localReprint = (d: LabelResponse): Reprint | null => (d.labelData?.base64 ? { kind: "LOCAL", label: { labelData: d.labelData, browserPrintConfig: d.browserPrintConfig } } : null);
 
 /** The code each pair of the parcel was scanned with: a carrier number (AWB) or a product barcode (GTIN). */
-export type ParcelCode = { key: string; lineRef: string; code: string; via: "AWB" | "GTIN" | "LABEL" };
+export type ParcelCode = { key: string; lineRef: string; code: string; via: "AWB" | "GTIN" | "LABEL" | "MANUAL" };
 
 /**
  * Shopify: the code sent as `awb` and the line it belongs to. Both come from the SAME pair: the route resolves the

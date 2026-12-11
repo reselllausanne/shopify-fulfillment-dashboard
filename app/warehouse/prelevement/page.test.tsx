@@ -73,16 +73,19 @@ describe("picking and packing screens", () => {
     expect(html).not.toMatch(/Étiquette|expédier|Ancien écran/i);
   });
 
-  it("packing: what is in the building, with its photo, and nothing to click on a line", async () => {
+  it("packing: what is in the building, with its photo; a pair without a readable label can be put in its parcel by hand", async () => {
     const { default: Page } = await import("../emballage/page");
     const html = renderToStaticMarkup(<Page />);
     expect(html).toContain("Emballage");
-    expect(html).toContain("Scanner une paire");
+    expect(html).toContain("Scanner un colis ou une paire");
     expect(html).toContain("À emballer");
     expect(html).toContain("https://img.test/3.jpg");
     expect(html).toContain("https://img.test/4.jpg");
     expect(html).not.toContain("https://img.test/5.jpg");
     expect(html).not.toContain("https://img.test/1.jpg");
     expect(html).not.toContain("Fermer le colis");
+    expect(html).toContain("Mettre en colis");
+    // No buyer or after-sales words at the packing table.
+    expect(html).not.toMatch(/En retard|Compléter l&#x27;achat|Compléter l'achat|retard de livraison/i);
   });
 });

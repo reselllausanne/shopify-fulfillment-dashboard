@@ -142,3 +142,19 @@ describe("Shopify parcel: AWB and line from the same pair", () => {
     expect(JSON.parse(String(calls[0].init.body))).toMatchObject({ orderDbId: "gdb", selection: [{ lineId: "L1", quantity: 1 }], allowReprint: false });
   });
 });
+
+describe("who carries the marker", () => {
+  it("/scan never sends it; the packing desk sends every channel call through the marked fetch", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const scan = readFileSync(join(process.cwd(), "app", "scan", "page.tsx"), "utf8");
+    expect(scan).not.toMatch(/x-resell-origin|origin: "warehouse"|emballage\/origin|whFetch/);
+    const desk = readFileSync(join(process.cwd(), "app", "warehouse", "emballage", "page.tsx"), "utf8");
+    const ship = readFileSync(join(process.cwd(), "app", "warehouse", "emballage", "ship.ts"), "utf8");
+    // The only unmarked fetch of the desk is the /scan search (a read).
+    expect(desk.match(/(?<![A-Za-z])fetch\(/g)?.length ?? 0).toBe(1);
+    expect(desk).toContain("fetch(`/api/scan-awb/suggest");
+    expect(desk).toContain('whFetch("/api/scan-awb"');
+    expect(ship).not.toMatch(/(?<![A-Za-z])fetch\(/);
+  });
+});
