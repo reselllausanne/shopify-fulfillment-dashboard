@@ -4,8 +4,9 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import type { SavRequestRow } from "@/lib/sav/requests";
 import type { SavTaskRow } from "@/lib/sav/tasks";
-import type { LateUnit, ReturnRow, SavToday } from "@/lib/sav/today";
+import type { LateUnit, ReturnFileRow, ReturnRow, SavToday } from "@/lib/sav/today";
 import { GorgiasNotConfigured, GorgiasTicketRow } from "./_components/GorgiasParts";
+import { AskTheo } from "./_components/AskTheo";
 import { RequestItem } from "./_components/RequestItem";
 import { TaskItem, orderHref, orderLinkWord } from "./_components/TaskItem";
 import { Banner, Btn, Chip, btnCls, cardCls, fmtDay, fmtDayTime, savApi } from "./_components/ui";
@@ -42,7 +43,7 @@ function Section({ title, count, hint, more, children }: { title: string; count:
   );
 }
 
-function LateRow({ u }: { u: LateUnit }) {
+function LateRow({ u, onHandled }: { u: LateUnit; onHandled: (id: string) => void }) {
   const href = orderHref(u.channel, u.orderName);
   const w = LATE_WORD[u.kind];
   return (
@@ -66,13 +67,42 @@ function LateRow({ u }: { u: LateUnit }) {
         {u.tracking ? ` · colis ${u.tracking}` : ""}
         {u.eta ? ` · promis le ${fmtDay(u.eta)}` : ""}
       </p>
-      {href ? (
-        <div className="mt-2">
+      <div className="mt-2 flex flex-wrap gap-2">
+        {href ? (
           <Link href={href} className={btnCls()}>
             {orderLinkWord(u.channel)}
           </Link>
-        </div>
-      ) : null}
+        ) : null}
+        <Btn onClick={() => onHandled(u.id)}>Client prévenu</Btn>
+        <AskTheo order={u.orderName} />
+      </div>
+    </li>
+  );
+}
+
+function ReturnFileLine({ r }: { r: ReturnFileRow }) {
+  const href = orderHref(r.platform === "decathlon" ? "DECATHLON" : "SHOPIFY", r.orderName);
+  return (
+    <li className="rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700">
+      <div className="flex flex-wrap items-center gap-2">
+        <Chip tone={r.owner === "WAREHOUSE" ? "slate" : "amber"}>{r.owner === "WAREHOUSE" ? "Entrepôt" : "SAV"}</Chip>
+        <Chip>{r.platform === "decathlon" ? "Decathlon" : "Shopify"}</Chip>
+        <span className="font-medium text-slate-900 dark:text-slate-100">{r.orderName}</span>
+        <span className="text-xs text-slate-500 dark:text-slate-400">ouvert le {fmtDay(r.createdAt)}</span>
+      </div>
+      {r.productTitle ? <p className="mt-1 text-slate-900 dark:text-slate-100">{r.productTitle}</p> : null}
+      <p className="text-slate-700 dark:text-slate-300">{r.word}</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {href ? (
+          <Link href={href} className={btnCls()}>
+            {orderLinkWord(r.platform === "decathlon" ? "DECATHLON" : "SHOPIFY")}
+          </Link>
+        ) : null}
+        <Link href={`/ops/retours?retour=${r.id}`} className={btnCls("primary")}>
+          Traiter le retour
+        </Link>
+        <AskTheo order={r.orderName} />
+      </div>
     </li>
   );
 }
@@ -132,8 +162,16 @@ export default function SavTodayPage() {
       const tasks = keep(d.tasks);
       const lostParcels = keep(d.lostParcels);
       const returns = item.status === "OPEN" ? d.returns : d.returns.filter((r) => r.taskId !== item.id);
-      return { ...d, tasks, lostParcels, returns, counts: { ...d.counts, tasks: tasks.length, lostParcels: lostParcels.length, returns: returns.length } };
+      return { ...d, tasks, lostParcels, returns, counts: { ...d.counts, tasks: tasks.length, lostParcels: lostParcels.length, returns: returns.length + (d.returnFiles?.length ?? 0) } };
     });
+  const markInformed = async (unitId: string) => {
+    try {
+      await savApi("/api/sav/late", { unitId });
+      setData((d) => (d ? { ...d, late: d.late.filter((u) => u.id !== unitId), counts: { ...d.counts, late: d.counts.late - 1 } } : d));
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
   const replaceRequest = (item: SavRequestRow) =>
     setData((d) => {
       if (!d) return d;
@@ -141,11 +179,12 @@ export default function SavTodayPage() {
       return { ...d, requests, counts: { ...d.counts, requests: requests.length } };
     });
 
+  const [tab, setTab] = useState<"retours" | "colis" | "demandes" | "retards" | "gorgias">("retours");
   const now = new Date();
   const late = data ? (allLate ? data.late : data.late.slice(0, 20)) : [];
 
   return (
-    <div className="mx-auto max-w-4xl space-y-4 p-4">
+    <div className="mx-auto max-w-6xl space-y-4 p-4">
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">SAV aujourd&apos;hui</h1>
@@ -155,6 +194,10 @@ export default function SavTodayPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <Link href="/ops/retours/nouveau" className={btnCls("primary")}>
+            Ouvrir un retour
+          </Link>
+          <AskTheo onSent={() => void load()} />
           <Link href="/sav/commande" className={btnCls()}>
             Fiche commande
           </Link>
@@ -174,18 +217,44 @@ export default function SavTodayPage() {
       ))}
 
       {data ? (
-        <div className="flex flex-wrap gap-2 text-sm">
-          <Chip tone={data.counts.tasks ? "amber" : "green"}>{data.counts.tasks} retour(s) à décider</Chip>
-          <Chip tone={data.counts.lostParcels ? "red" : "green"}>{data.counts.lostParcels} colis bloqué(s)</Chip>
-          <Chip tone={data.counts.requests ? "amber" : "green"}>{data.counts.requests} demande(s) à Théo</Chip>
-          <Chip tone={data.counts.late ? "red" : "green"}>{data.counts.late} livraison(s) en retard</Chip>
-          <Chip tone={data.counts.returns ? "amber" : "green"}>{data.counts.returns} retour(s) ouvert(s)</Chip>
-          <Chip tone={data.gorgias.configured ? (data.counts.gorgias ? "blue" : "green") : "slate"}>{data.gorgias.configured ? `${data.counts.gorgias} ticket(s) Gorgias ouvert(s)` : "Gorgias pas branché"}</Chip>
+        <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3 dark:border-slate-700" role="tablist">
+          {(
+            [
+              ["retours", "Retours", data.counts.tasks + data.counts.returns, data.counts.tasks ? "amber" : "slate"],
+              ["colis", "Colis bloqués", data.counts.lostParcels, "red"],
+              ["demandes", "Demandes à Théo", data.counts.requests, "amber"],
+              ["retards", "Livraisons en retard", data.counts.late, "red"],
+              ["gorgias", data.gorgias.configured ? "Gorgias" : "Gorgias (pas branché)", data.counts.gorgias, "blue"],
+            ] as const
+          ).map(([key, label, count, tone]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={tab === key}
+              onClick={() => setTab(key)}
+              className={`inline-flex items-center gap-2 rounded-lg border px-4 py-2 text-sm font-medium transition ${
+                tab === key
+                  ? "border-slate-900 bg-slate-900 text-white dark:border-[#55b3f3] dark:bg-[#55b3f3] dark:text-slate-950"
+                  : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              }`}
+            >
+              {label}
+              <span
+                className={`min-w-[1.5rem] rounded-full px-1.5 text-center text-xs font-semibold leading-5 ${
+                  count === 0 ? "bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300" : tone === "red" ? "bg-red-500 text-white" : tone === "amber" ? "bg-amber-500 text-white" : tone === "blue" ? "bg-blue-500 text-white" : "bg-slate-500 text-white"
+                }`}
+              >
+                {count}
+              </span>
+            </button>
+          ))}
         </div>
       ) : null}
 
       {data ? (
         <>
+          {tab === "retours" ? (
           <Section title="Retours à décider" count={data.tasks.length} hint="Une paire est revenue (scan à l'entrepôt ou carnet) : écrire ce que le client reçoit. Rien n'est remboursé d'ici." more={{ href: "/sav/taches", label: "Toutes les tâches" }}>
             {data.tasks.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucun retour en attente de décision.</p> : null}
             <ul className="space-y-3">
@@ -194,7 +263,9 @@ export default function SavTodayPage() {
               ))}
             </ul>
           </Section>
+          ) : null}
 
+          {tab === "colis" ? (
           <Section
             title="Colis bloqués"
             count={data.lostParcels.length}
@@ -209,8 +280,10 @@ export default function SavTodayPage() {
               ))}
             </ul>
           </Section>
+          ) : null}
 
-          <Section title="Demandes à Théo en attente" count={data.requests.length} hint="Questions posées depuis une fiche commande. Théo répond ici, la réponse revient sur la fiche." more={{ href: "/sav/demandes", label: "Toutes les demandes" }}>
+          {tab === "demandes" ? (
+          <Section title="Demandes à Théo en attente" count={data.requests.length} hint="Pour ce que le SAV ne peut pas décider seul (geste commercial, remboursement, erreur à confirmer). La réponse revient ici et sur la fiche de la commande." more={{ href: "/sav/demandes", label: "Toutes les demandes" }}>
             {data.requests.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucune demande en attente.</p> : null}
             <ul className="space-y-4">
               {data.requests.map((r) => (
@@ -218,23 +291,43 @@ export default function SavTodayPage() {
               ))}
             </ul>
           </Section>
+          ) : null}
 
+          {tab === "retards" ? (
           <Section
             title="Livraisons en retard"
             count={data.late.length}
-            hint="Paires que le client attend : promesse du fournisseur dépassée, achat pas arrivé après 10 jours, ou rien d'acheté après 3 jours. Le plus en retard d'abord."
+            hint="Paires que le client attend : promesse du fournisseur dépassée, achat pas arrivé après 10 jours, ou rien d'acheté après 3 jours. « Client prévenu » retire la ligne 7 jours ; elle revient si la paire n'est toujours pas là."
             more={{ href: "/ops/a-traiter", label: "À traiter (entrepôt)" }}
           >
             {data.late.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucune livraison en retard.</p> : null}
             <ul className="space-y-3">
               {late.map((u) => (
-                <LateRow key={u.id} u={u} />
+                <LateRow key={u.id} u={u} onHandled={(id) => void markInformed(id)} />
               ))}
             </ul>
             {data.late.length > 20 ? <Btn onClick={() => setAllLate((v) => !v)}>{allLate ? "Voir les 20 premières" : `Tout voir (${data.late.length})`}</Btn> : null}
           </Section>
+          ) : null}
 
-          <Section title="Retours ouverts" count={data.returns.length} hint="Retours vus par l'entrepôt ou notés dans le carnet, pas encore décidés. « Décider » mène à la tâche." more={{ href: "/ops/retours", label: "Suivi des retours" }}>
+          {tab === "retours" ? (
+          <Section
+            title="Dossiers de retour ouverts"
+            count={(data.returnFiles ?? []).length}
+            hint="Retours ouverts par le client ou le SAV (Shopify, Decathlon). Les mêmes que dans Retours (SAV) et Retours (entrepôt). « Entrepôt » = pas encore arrivé ; « SAV » = arrivé ou dossier à remettre à plat."
+            more={{ href: "/ops/retours", label: "Tous les retours" }}
+          >
+            {(data.returnFiles ?? []).length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucun dossier ouvert.</p> : null}
+            <ul className="space-y-3">
+              {(data.returnFiles ?? []).map((r) => (
+                <ReturnFileLine key={r.id} r={r} />
+              ))}
+            </ul>
+          </Section>
+          ) : null}
+
+          {tab === "retours" ? (
+          <Section title="Paires revenues sans dossier" count={data.returns.length} hint="Retours vus par l'entrepôt ou notés dans le carnet, pas encore décidés. « Décider » mène à la tâche." more={{ href: "/ops/retours", label: "Suivi des retours" }}>
             {data.returns.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucun retour ouvert.</p> : null}
             <ul className="space-y-3">
               {data.returns.map((r) => (
@@ -242,7 +335,9 @@ export default function SavTodayPage() {
               ))}
             </ul>
           </Section>
+          ) : null}
 
+          {tab === "gorgias" ? (
           <Section
             title="Gorgias"
             count={data.gorgias.tickets.length}
@@ -258,6 +353,7 @@ export default function SavTodayPage() {
               ))}
             </ul>
           </Section>
+          ) : null}
         </>
       ) : null}
     </div>

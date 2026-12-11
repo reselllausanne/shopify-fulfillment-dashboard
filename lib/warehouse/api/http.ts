@@ -1,6 +1,7 @@
 import { SignJWT, jwtVerify } from "jose";
 import { NextRequest, NextResponse } from "next/server";
 import { getStaffRoleFromRequest, isOpenAccess } from "@/app/lib/staffAuth";
+import { invalidateShippingBoard } from "../boardCache";
 import { isWarehouseModuleEnabled } from "../config";
 import { getWarehouseDb, toPlain, type WarehouseDb } from "../db";
 import { WarehouseError, isWarehouseError } from "../errors";
@@ -230,6 +231,8 @@ export async function handleStaffRequest(
       body,
     };
     const result = await route.handler(call);
+    // A gesture (reservation, release, reception, move…) may change what the shipping board shows.
+    if (req.method !== "GET") invalidateShippingBoard();
     if (result instanceof NextResponse) return result;
     return ok(result);
   } catch (err) {

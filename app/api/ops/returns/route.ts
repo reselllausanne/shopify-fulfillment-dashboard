@@ -2,16 +2,20 @@ import { NextResponse, type NextRequest } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import { formatSwissPostLabel, normalizeReturnLabelDigits } from "@/decathlon/returns/receipt/mapReturn";
 import { suggestedRefund } from "@/shopify/returns/opsReturnFlow";
+import { availableActions, classifyReturnForCleanup, countOpenByOrder, ENDED_ON_SHOPIFY } from "@/shopify/returns/savCleanup";
+import { maybeAutoSyncShopifyReturnStatuses } from "@/shopify/returns/syncReturnStatuses";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const ACTIVE = ["pending_receipt", "failed", "inspecting", "inspected", "refunding"];
-const DONE = ["completed", "rejected"];
+const DONE = ["completed", "rejected", "canceled"];
+/** Ended on Shopify, still open here: only the SAV closes them (« À remettre à plat »). */
+const FLAT = [...ENDED_ON_SHOPIFY];
 const DONE_WINDOW_DAYS = 45;
 const STALE_DAYS = 30;
 
-function serialize(row: any) {
+function serialize(row: any, openOrders?: Map<string, number>) {
   const raw = (row.rawJson as any) || {};
   const s = suggestedRefund(row);
   const ageDays = (Date.now() - new Date(row.createdAt).getTime()) / 86_400_000;
@@ -48,6 +52,11 @@ function serialize(row: any) {
     refusal: raw.opsRefusal ?? (row.localStatus === "rejected" ? { reason: row.staffNote } : null),
     failureMessage: row.failureMessage,
     stale: row.localStatus === "pending_receipt" && ageDays > STALE_DAYS,
+    platform: String(row.platform ?? "shopify"),
+    /** Why it needs to be put flat, in plain French; empty when it is fine. */
+    cleanup: classifyReturnForCleanup(row, new Date(), openOrders),
+    savActions: availableActions(row),
+    savCleanup: (raw.savCleanup ?? null) as { action: string; reason: string; by: string; at: string } | null,
   };
 }
 
@@ -57,6 +66,11 @@ export type OpsReturnRow = ReturnType<typeof serialize>;
 // `?scan=<tracking or order>` finds one return from a parcel scan.
 export async function GET(req: NextRequest) {
   try {
+    const one = req.nextUrl.searchParams.get("id")?.trim();
+    if (one) {
+      const row = await prisma.marketplaceReturn.findUnique({ where: { id: one } });
+      return NextResponse.json({ ok: true, rows: row ? [serialize(row)] : [] });
+    }
     const scan = req.nextUrl.searchParams.get("scan")?.trim();
     if (scan) {
       const digits = normalizeReturnLabelDigits(scan);
@@ -83,19 +97,29 @@ export async function GET(req: NextRequest) {
         rows = pool.filter((r) => normalizeReturnLabelDigits(r.returnLabelNumber) === digits);
       }
       const active = rows.filter((r) => ACTIVE.includes(r.localStatus));
-      return NextResponse.json({ ok: true, rows: (active.length ? active : rows).map(serialize) });
+      return NextResponse.json({ ok: true, rows: (active.length ? active : rows).map((r) => serialize(r)) });
     }
 
+    // Shopify's closed / cancelled returns are reflected here by themselves, at most hourly (never blocks the list).
+    void maybeAutoSyncShopifyReturnStatuses();
     const since = new Date(Date.now() - DONE_WINDOW_DAYS * 86_400_000);
     const rows = await prisma.marketplaceReturn.findMany({
       where: {
-        platform: "shopify",
-        OR: [{ localStatus: { in: ACTIVE } }, { localStatus: { in: DONE }, completedAt: { gte: since } }],
+        OR: [
+          { platform: "shopify", localStatus: { in: [...ACTIVE, ...FLAT] } },
+          { platform: "shopify", localStatus: { in: DONE }, completedAt: { gte: since } },
+          // Other marketplaces only when they need to be put flat (their own screens handle the rest).
+          { platform: { not: "shopify" }, localStatus: { in: ["pending_receipt", "failed"] } },
+        ],
       },
       orderBy: { createdAt: "desc" },
-      take: 400,
+      take: 500,
     });
-    return NextResponse.json({ ok: true, rows: rows.map(serialize) });
+    const openOrders = countOpenByOrder(rows);
+    const out = rows
+      .map((r) => serialize(r, openOrders))
+      .filter((r) => r.platform === "shopify" || r.cleanup.length > 0);
+    return NextResponse.json({ ok: true, rows: out });
   } catch (error) {
     console.error("[OPS][RETURNS][LIST]", error);
     return NextResponse.json({ ok: false, message: error instanceof Error ? error.message : "Erreur serveur" }, { status: 500 });

@@ -13,6 +13,7 @@ import { cn } from "@/lib/cn";
 import { chf, dateTimeLabel } from "../_lib/format";
 import type { ReturnFeeRule } from "@/shopify/returns/restockingFee";
 import { CONDITION, METHOD, STAGE, refundRuleHint, stageOf, type Condition, type LiveReturn, type LiveRole } from "./live";
+import { SavCleanupPanel } from "./SavCleanupPanel";
 
 const STEPS = ["Demandé", "En route", "Contrôle", "Remboursement", "Terminé"];
 const STEP_INDEX: Record<ReturnType<typeof stageOf>, number> = {
@@ -23,6 +24,8 @@ const STEP_INDEX: Record<ReturnType<typeof stageOf>, number> = {
   refund: 3,
   done: 5,
   refused: 3,
+  canceled: 5,
+  flat: 1,
 };
 
 async function post(id: string, body: Record<string, unknown>) {
@@ -50,6 +53,7 @@ export function LiveReturnDrawer({
   const canInspect = role === "admin" || role === "logistics";
   const canRefund = role === "admin" || role === "sav";
   const stage = ret ? stageOf(ret) : null;
+  const shopifyRow = ret?.platform === "shopify";
 
   return (
     <Sheet open={!!ret} onOpenChange={(v) => !v && onClose()}>
@@ -60,7 +64,8 @@ export function LiveReturnDrawer({
               <div className="min-w-0 flex-1">
                 <div className="mb-2 flex items-center gap-1.5">
                   <Badge tone={STAGE[stage].tone}>{STAGE[stage].label}</Badge>
-                  <Badge tone="outline">Shopify</Badge>
+                  <Badge tone="outline">{shopifyRow ? "Shopify" : ret.platform}</Badge>
+                  {ret.cleanup.length > 0 && <Badge tone="warning">À remettre à plat</Badge>}
                 </div>
                 <SheetTitle>
                   {ret.returnName ?? "Retour"} · {ret.orderName}
@@ -130,7 +135,11 @@ export function LiveReturnDrawer({
                 </p>
               )}
 
-              {(stage === "transit" || stage === "stale" || stage === "inspect") &&
+              {canRefund && (ret.cleanup.length > 0 || ret.savActions.length > 0) && (
+                <SavCleanupPanel key={`flat-${ret.id}`} ret={ret} onDone={onChanged} />
+              )}
+
+              {shopifyRow && (stage === "transit" || stage === "stale" || stage === "inspect") &&
                 (canInspect ? (
                   <InspectPanel key={ret.id} ret={ret} onDone={onChanged} />
                 ) : (
@@ -142,7 +151,7 @@ export function LiveReturnDrawer({
                     }
                   />
                 ))}
-              {stage === "refund" &&
+              {shopifyRow && stage === "refund" &&
                 (canRefund ? (
                   <RefundPanel key={ret.id} ret={ret} onDone={onChanged} />
                 ) : (

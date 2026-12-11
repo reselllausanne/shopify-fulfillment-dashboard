@@ -78,6 +78,11 @@ export const RETURN_WORDS: Record<string, string> = {
   completed: "terminé, remboursé",
   rejected: "refusé",
   failed: "en erreur",
+  canceled: "annulé",
+  canceled_on_shopify: "annulé sur Shopify, à remettre à plat",
+  closed_on_shopify: "fermé sur Shopify, à remettre à plat",
+  declined_on_shopify: "refusé sur Shopify, à remettre à plat",
+  missing_on_shopify: "introuvable sur Shopify, à remettre à plat",
 };
 
 /** Said wherever the window is counted from the file date because the request date is not known. */

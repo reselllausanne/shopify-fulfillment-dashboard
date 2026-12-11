@@ -144,7 +144,21 @@ async function hasBook(): Promise<boolean> {
   return ok;
 }
 
-async function fromBook(fresh: boolean): Promise<ShippingSnapshot> {
+/** One read of the book in flight at a time, per kind (stations asking together share it, and its channel pass). */
+const reading: { plain: Promise<ShippingSnapshot> | null; fresh: Promise<ShippingSnapshot> | null } = { plain: null, fresh: null };
+
+function fromBook(fresh: boolean): Promise<ShippingSnapshot> {
+  const slot = fresh ? "fresh" : "plain";
+  const running = reading[slot];
+  if (running) return running;
+  const p = readBook(fresh).finally(() => {
+    if (reading[slot] === p) reading[slot] = null;
+  });
+  reading[slot] = p;
+  return p;
+}
+
+async function readBook(fresh: boolean): Promise<ShippingSnapshot> {
   const seen = await oldestChannelReadAt(prisma);
   if (fresh || !seen || Date.now() - seen.getTime() > FRESH_MS) await syncOrderBook({ force: fresh });
   const units = await listOpenUnits(prisma);

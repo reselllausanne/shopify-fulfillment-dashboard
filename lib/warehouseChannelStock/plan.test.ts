@@ -42,8 +42,11 @@ describe("switch", () => {
     expect(warehouseGalaxusMirrorMode({ WAREHOUSE_GALAXUS_MIRROR: "0" })).toBe("off");
     expect(warehouseGalaxusMirrorMode({ WAREHOUSE_GALAXUS_MIRROR: "anything" })).toBe("off");
     expect(warehouseGalaxusMirrorMode({ WAREHOUSE_GALAXUS_MIRROR: "shadow" })).toBe("shadow");
-    expect(warehouseGalaxusMirrorMode({ WAREHOUSE_GALAXUS_MIRROR: "1" })).toBe("live");
-    expect(warehouseGalaxusMirrorMode({ WAREHOUSE_GALAXUS_MIRROR: " Live " })).toBe("live");
+    expect(warehouseGalaxusMirrorMode({ WAREHOUSE_GALAXUS_MIRROR: "1", WAREHOUSE_SHIP_LIVE: "1" })).toBe("live");
+    expect(warehouseGalaxusMirrorMode({ WAREHOUSE_GALAXUS_MIRROR: " Live ", WAREHOUSE_SHIP_LIVE: "true" })).toBe("live");
+    // Belt and braces with the warehouse « mode à blanc »: live needs WAREHOUSE_SHIP_LIVE too, else it stays shadow.
+    expect(warehouseGalaxusMirrorMode({ WAREHOUSE_GALAXUS_MIRROR: "1" })).toBe("shadow");
+    expect(warehouseGalaxusMirrorMode({ WAREHOUSE_GALAXUS_MIRROR: "live", WAREHOUSE_SHIP_LIVE: "0" })).toBe("shadow");
   });
 
   it("defaults: the warehouse count replaces the Shopify one, on the 2-day route", () => {

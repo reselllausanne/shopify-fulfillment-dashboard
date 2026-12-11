@@ -5,6 +5,7 @@ import { bookTablesExist, type BookUnit } from "@/lib/orderbook/book";
 import { CHANNEL_LABEL, OPEN_STATES, STATE_LABEL, type Channel, type UnitState } from "@/lib/orderbook/types";
 import { gorgiasEnvStatus, gorgiasReadCache, listOpenTickets, type GorgiasEnvStatus, type GorgiasTicket } from "./gorgias";
 import { gorgiasLinksForTasks } from "./gorgiasLinks";
+import { LATE_HANDLED_DAYS, LATE_HANDLED_KIND } from "./late";
 import { listSavRequests, type SavRequestRow } from "./requests";
 import { listSavTasks, savOrderName, type SavTaskRow } from "./tasks";
 
@@ -63,6 +64,51 @@ export type ReturnRow = {
   title: string;
 };
 
+export type ReturnFileRow = {
+  id: string;
+  platform: string;
+  orderName: string;
+  productTitle: string | null;
+  labelNumber: string | null;
+  localStatus: string;
+  createdAt: string;
+  receivedAt: string | null;
+  /** Who acts now: the warehouse (pair not arrived: scan it at arrival) or SAV (arrived, or the file is wrong). */
+  owner: "WAREHOUSE" | "SAV";
+  word: string;
+};
+
+const RETURN_FILE_OPEN = ["pending_receipt", "received", "inspected", "canceled_on_shopify", "closed_on_shopify", "missing_on_shopify"];
+
+function returnFileWord(localStatus: string, receivedAt: Date | null, processStep: string | null): { owner: ReturnFileRow["owner"]; word: string } {
+  if (localStatus === "canceled_on_shopify") return { owner: "SAV", word: "Annulé sur Shopify mais encore ouvert chez nous : à remettre à plat (SAV)." };
+  if (localStatus === "closed_on_shopify") return { owner: "SAV", word: "Fermé sur Shopify mais encore ouvert chez nous : à remettre à plat (SAV)." };
+  if (localStatus === "missing_on_shopify") return { owner: "SAV", word: "Introuvable sur Shopify : à vérifier puis fermer (SAV)." };
+  if (processStep === "awaiting_exchange_payment") return { owner: "SAV", word: "Échange : le client doit encore payer la différence." };
+  if (receivedAt) return { owner: "SAV", word: "Arrivé à l'entrepôt : le SAV décide et rembourse." };
+  return { owner: "WAREHOUSE", word: "Pas encore arrivé : l'entrepôt le scanne à l'arrivée (Retours), puis le SAV décide." };
+}
+
+async function openReturnFiles(): Promise<ReturnFileRow[]> {
+  const rows = await prisma.marketplaceReturn.findMany({
+    where: { localStatus: { in: RETURN_FILE_OPEN } },
+    orderBy: { createdAt: "desc" },
+    take: 300,
+    select: { id: true, platform: true, externalOrderId: true, productTitle: true, returnLabelNumber: true, localStatus: true, processStep: true, createdAt: true, receivedAt: true },
+  });
+  return rows.map((r) => ({
+    id: r.id,
+    platform: r.platform,
+    orderName: r.externalOrderId,
+    productTitle: r.productTitle,
+    labelNumber: r.returnLabelNumber,
+    localStatus: r.localStatus,
+    createdAt: r.createdAt.toISOString(),
+    receivedAt: r.receivedAt ? r.receivedAt.toISOString() : null,
+    ...returnFileWord(r.localStatus, r.receivedAt, r.processStep),
+  }));
+}
+
 export type SavToday = {
   at: string;
   /** Open tasks other than stuck parcels (the returns to decide). */
@@ -76,6 +122,8 @@ export type SavToday = {
   requests: SavRequestRow[];
   late: LateUnit[];
   returns: ReturnRow[];
+  /** Return files opened on Shopify/Decathlon and not finished: who must act now. Same rows as /ops/retours and /warehouse/returns. */
+  returnFiles: ReturnFileRow[];
   /** `missing` / `invalid`: the variables to set when it is not wired (names only, never a value). */
   gorgias: { configured: boolean; domain: string | null; missing: GorgiasEnvStatus["missing"]; invalid: GorgiasEnvStatus["invalid"]; tickets: GorgiasTicket[]; error: string | null };
   counts: { tasks: number; lostParcels: number; requests: number; late: number; returns: number; gorgias: number };
@@ -186,7 +234,7 @@ async function openReturns(openTasks: SavTaskRow[], now: Date): Promise<ReturnRo
   });
   const unseen = returned.filter((u) => !taskUnitIds.has(u.id));
   const decided = unseen.length
-    ? new Set((await prisma.savTask.findMany({ where: { unitId: { in: unseen.map((u) => u.id) }, status: { not: "OPEN" } }, select: { unitId: true } })).map((t) => t.unitId))
+    ? new Set((await prisma.savTask.findMany({ where: { unitId: { in: unseen.map((u) => u.id) }, status: { not: "OPEN" }, kind: { not: LATE_HANDLED_KIND } }, select: { unitId: true } })).map((t) => t.unitId))
     : new Set<string | null>();
   for (const u of unseen) {
     if (decided.has(u.id)) continue;
@@ -229,8 +277,15 @@ export async function buildSavToday(now: Date = new Date()): Promise<SavToday> {
   const requests = await part("Demandes à Théo", [] as SavRequestRow[], () => listSavRequests({ status: "OPEN", limit: 200 }));
   const hasBook = await bookTablesExist(prisma).catch(() => false);
   if (!hasBook) warnings.push("Carnet de commandes non installé sur cette base : retards et retours du carnet non lus.");
-  const late = hasBook ? await part("Livraisons en retard", [] as LateUnit[], () => lateUnits(now)) : [];
+  const allLate = hasBook ? await part("Livraisons en retard", [] as LateUnit[], () => lateUnits(now)) : [];
+  const handled = await part("Retards suivis", new Set<string | null>(), async () => {
+    const marks = await prisma.savTask.findMany({ where: { kind: LATE_HANDLED_KIND, createdAt: { gte: new Date(now.getTime() - LATE_HANDLED_DAYS * DAY) } }, select: { unitId: true } });
+    return new Set(marks.map((m) => m.unitId));
+  });
+  const late = allLate.filter((u) => !handled.has(u.id));
   const returns = hasBook ? await part("Retours ouverts", [] as ReturnRow[], () => openReturns(tasks, now)) : await openReturnsWithoutBook(tasks);
+
+  const returnFiles = await part("Dossiers de retour", [] as ReturnFileRow[], () => openReturnFiles());
 
   const setup = gorgiasEnvStatus(process.env);
   let gorgias: SavToday["gorgias"] = { configured: setup.configured, domain: setup.domain, missing: setup.missing, invalid: setup.invalid, tickets: [], error: null };
@@ -250,8 +305,9 @@ export async function buildSavToday(now: Date = new Date()): Promise<SavToday> {
     requests,
     late,
     returns,
+    returnFiles,
     gorgias,
-    counts: { tasks: tasks.length, lostParcels: lostParcels.length, requests: requests.length, late: late.length, returns: returns.length, gorgias: gorgias.tickets.length },
+    counts: { tasks: tasks.length, lostParcels: lostParcels.length, requests: requests.length, late: late.length, returns: returns.length + returnFiles.length, gorgias: gorgias.tickets.length },
     warnings,
   };
 }

@@ -25,314 +25,35 @@ import InStockShipPanel from "./InStockShipPanel";
 import type { PrintStationConfig } from "@/lib/printStation";
 import { usePackingSession } from "@/app/lib/usePackingSession";
 import { conflictMessage, type PackingSessionEntry } from "@/lib/packing/types";
+import type {
+  ScanStatus,
+  ScanShopifyOrderExtras,
+  ScanMatchPayload,
+  ScanUnitSelectionPayload,
+  ScanDirectOpenUnitPayload,
+  ScanDemoChannel,
+  ScanDemoDocument,
+  ScanResult,
+  BrowserPrintConfig,
+  LabelDataPayload,
+  PrintJobClientResult,
+  FulfillResponse,
+  DirectOpenUnit,
+  DirectProcurementInfo,
+  DirectShipSelection,
+  PackingSessionApiResponse,
+  SuggestKind,
+  SuggestItem,
+} from "@/app/lib/scanEngine/types";
+import {
+  directNeedsPopup,
+  mapDirectOpenUnits,
+  normalizeDirectSelection,
+  packingEntryFromMatch,
+  packingSessionPayload,
+  shopifyScanIdempotencyKey,
+} from "@/app/lib/scanEngine/units";
 
-type ScanStatus = "FOUND" | "NOT_FOUND" | "UNMATCHED" | "ERROR";
-
-type ScanShopifyOrderExtras = {
-  name?: string;
-  customerLocale?: string | null;
-  paymentGatewayNames?: string[];
-  shippingLines?: string[];
-  lineItems?: Array<{
-    id: string;
-    title: string;
-    name?: string | null;
-    quantity: number;
-    sku?: string | null;
-    variantTitle?: string | null;
-  }>;
-};
-
-type ScanMatchPayload = {
-  shopifyOrderId?: string | null;
-  shopifyOrderName?: string | null;
-  shopifyLineItemId?: string | null;
-  matchConfidence?: string | null;
-  matchScore?: number | null;
-  trackingUrl?: string | null;
-  customer?: {
-    name?: string | null;
-    email?: string | null;
-    phone?: string | null;
-    shippingAddress?: {
-      address1?: string | null;
-      address2?: string | null;
-      zip?: string | null;
-      city?: string | null;
-      province?: string | null;
-      country?: string | null;
-      company?: string | null;
-      name?: string | null;
-    } | null;
-  };
-  /** Checkout chose get-in-store → AWB label ships to store, not client. */
-  shipToStore?: boolean;
-  isStorePickup?: boolean;
-  pickupLabel?: string | null;
-  pickupLocation?: string | null;
-  labelShippingAddress?: {
-    address1?: string | null;
-    address2?: string | null;
-    zip?: string | null;
-    city?: string | null;
-    province?: string | null;
-    country?: string | null;
-    company?: string | null;
-    name?: string | null;
-  } | null;
-  lineItem?: {
-    title?: string | null;
-    variantTitle?: string | null;
-    sku?: string | null;
-    quantity?: number | null;
-  };
-  shopifyOrder?: ScanShopifyOrderExtras;
-  unitSelection?: {
-    requiresPopup?: boolean;
-    reason?: string;
-    totalOpenUnits?: number;
-    openLineCount?: number;
-  } | null;
-  openUnits?: Array<{
-    lineItemId: string;
-    title: string;
-    remainingQuantity: number;
-    isScannedLine?: boolean;
-    size?: string | null;
-    variantTitle?: string | null;
-    procurement?: DirectProcurementInfo[];
-  }>;
-};
-
-type ScanUnitSelectionPayload = {
-  requiresPopup?: boolean;
-  reason?: string;
-  totalOpenUnits?: number;
-  openLineCount?: number;
-} | null;
-
-type ScanDirectOpenUnitPayload = {
-  lineItemId: string;
-  lineId?: string;
-  title: string;
-  remainingQuantity: number;
-  isScannedLine?: boolean;
-  size?: string | null;
-  variantTitle?: string | null;
-  procurement?: DirectProcurementInfo[];
-};
-
-type ScanDemoChannel = "decathlon" | "galaxus";
-
-type ScanDemoDocument = {
-  parcelIndex: number;
-  type: "label" | "packing_slip" | "delivery_note";
-  base64: string;
-  mimeType: string;
-  filename: string;
-};
-
-type ScanResult = {
-  ok: boolean;
-  status: ScanStatus;
-  awb: string;
-  manualShopifySuggest?: boolean;
-  /** Picked from typeahead — never auto-fulfill / auto-print. */
-  manualSuggest?: boolean;
-  fulfillmentDemo?: ScanDemoChannel | null;
-  match: ScanMatchPayload | null;
-  decathlon?: {
-    matchId?: string | null;
-    orderId: string | null;
-    orderDbId: string | null;
-    orderNumber?: string | null;
-    orderState?: string | null;
-    lineId?: string | null;
-    miraklOrderLineId?: string | null;
-    quantity?: number | null;
-    source?: "decathlon_stockx_match" | "decathlon_warehouse_shipment" | null;
-    warehouseShipment?: {
-      shipmentId: string;
-      trackingNumber?: string | null;
-      carrierRaw?: string | null;
-      carrierFinal?: string | null;
-      shippedAt?: string | null;
-      labelGeneratedAt?: string | null;
-      partnerKey?: string | null;
-    } | null;
-  } | null;
-  galaxus?: {
-    matchId?: string | null;
-    orderId: string | null;
-    orderDbId: string | null;
-    orderNumber?: string | null;
-    /** Scanned AWB's Galaxus order line — required for partial ship. */
-    lineId?: string | null;
-    /** Every open pair on the order (direct delivery) + where each one is. */
-    openUnits?: ScanDirectOpenUnitPayload[];
-    unitSelection?: ScanUnitSelectionPayload;
-    deliveryType?: string | null;
-    isDirectDelivery?: boolean;
-    physicalDeliveryNoteRequired?: boolean;
-    allLinked?: boolean | null;
-    alreadyFulfilled?: boolean;
-    trackingNumber?: string | null;
-    source?: "galaxus_stockx_match" | "galaxus_warehouse_shipment" | null;
-    warehouseShipment?: {
-      shipmentId: string;
-      status?: string | null;
-      packageType?: string | null;
-      shipmentDeliveryType?: string | null;
-      shippedAt?: string | null;
-      delrStatus?: string | null;
-      delrSentAt?: string | null;
-      carrierFinal?: string | null;
-      carrierRaw?: string | null;
-      labelPdfUrl?: string | null;
-      recipient?: {
-        name?: string | null;
-        city?: string | null;
-        postalCode?: string | null;
-        countryCode?: string | null;
-      } | null;
-    } | null;
-  } | null;
-  inboundHome?: {
-    routeId: string;
-    stockxOrderNumber: string;
-    stockxAwb?: string | null;
-    stockxTrackingUrl?: string | null;
-  } | null;
-  gtin?: {
-    gtin: string;
-    productName?: string | null;
-    totalOpen: number;
-    openDirect: number;
-    openWarehouse: number;
-    openShopify?: number;
-    openDecathlon?: number;
-    requiresChannelChoice?: boolean;
-    autoDirectOrderDbId?: string | null;
-    autoDirectLineId?: string | null;
-    autoDirectRemaining?: number;
-    autoDirectOpenUnits?: Array<{
-      lineItemId: string;
-      lineId?: string;
-      title: string;
-      remainingQuantity: number;
-      isScannedLine?: boolean;
-      size?: string | null;
-      procurement?: DirectProcurementInfo[];
-    }>;
-    autoDirectUnitSelection?: {
-      requiresPopup: boolean;
-      totalOpenUnits: number;
-      openLineCount: number;
-      reason: string;
-    } | null;
-    autoShopify?: {
-      shopifyOrderId: string;
-      shopifyOrderName?: string | null;
-      shopifyLineItemId: string;
-      unitSelection?: {
-        requiresPopup: boolean;
-        totalOpenUnits: number;
-        openLineCount: number;
-        reason: string;
-      } | null;
-      openUnits?: Array<{
-        lineItemId: string;
-        title: string;
-        remainingQuantity: number;
-        isScannedLine?: boolean;
-        size?: string | null;
-        procurement?: DirectProcurementInfo[];
-      }>;
-    } | null;
-    autoDecathlon?: {
-      orderId: string;
-      orderDbId: string;
-      lineId: string;
-      quantity: number;
-    } | null;
-    autoDecathlonReprint?: {
-      orderId: string;
-      orderDbId: string;
-      shipmentId?: string | null;
-    } | null;
-    autoChannel?: "galaxus_direct" | "shopify" | "decathlon" | null;
-    orders: Array<{
-      channel?: "galaxus" | "shopify" | "decathlon";
-      lineId: string;
-      lineNumber?: number | null;
-      productName?: string | null;
-      quantity: number;
-      ordered?: number;
-      shipped?: number;
-      reserved?: number;
-      remaining?: number;
-      warehouseMarkedShippedAt?: string | null;
-      galaxusOrderDbId?: string;
-      galaxusOrderId?: string;
-      orderNumber?: string | null;
-      orderDate: string;
-      deliveryType?: string | null;
-      isDirectDelivery?: boolean;
-      physicalDeliveryNoteRequired?: boolean;
-      ordrSentAt?: string | null;
-      cancelledAt?: string | null;
-      recipient: {
-        name?: string | null;
-        city?: string | null;
-        postalCode?: string | null;
-        countryCode?: string | null;
-      };
-      shipments?: Array<{
-        id: string;
-        trackingNumber?: string | null;
-        status?: string | null;
-        deliveryType?: string | null;
-        packageType?: string | null;
-        shippedAt?: string | null;
-        delrStatus?: string | null;
-      }>;
-      stockxLinks?: Array<{
-        stockxOrderNumber?: string | null;
-        awb?: string | null;
-        etaMin?: string | null;
-        etaMax?: string | null;
-        cancelledAt?: string | null;
-      }>;
-      hasAnyShipment?: boolean;
-      hasStockxLink?: boolean;
-      shopifyOrderId?: string;
-      shopifyOrderName?: string | null;
-      shopifyLineItemId?: string | null;
-      shopifySku?: string | null;
-      decathlonOrderDbId?: string;
-      decathlonOrderId?: string;
-      decathlonOrderState?: string | null;
-    }>;
-  } | null;
-  stxInboundBuy?: {
-    unitId: string;
-    galaxusOrderDbId: string | null;
-    galaxusOrderId: string | null;
-    galaxusOrderNumber: string | null;
-    stockxOrderNumber: string | null;
-    awb: string | null;
-    gtin?: string | null;
-    lineId?: string | null;
-    openUnits?: ScanDirectOpenUnitPayload[];
-    unitSelection?: ScanUnitSelectionPayload;
-    deliveryType: string | null;
-    isDirectDelivery: boolean;
-    isWarehouse: boolean;
-    orderCancelledAt: string | null;
-  } | null;
-  shopifyMatchSuppressed?: boolean;
-  error?: { message?: string; code?: string };
-};
 
 type HistoryItem = {
   ts: string;
@@ -351,44 +72,6 @@ type AwbListItem = {
   trackingUrl?: string | null;
 };
 
-type BrowserPrintConfig = {
-  enabled?: boolean;
-  widthMm?: number;
-  heightMm?: number;
-  marginMm?: number;
-};
-
-type LabelDataPayload = {
-  base64?: string;
-  mimeType?: string;
-  extension?: string;
-};
-
-type PrintJobClientResult = {
-  ok?: boolean;
-  skipped?: boolean;
-  message?: string;
-  error?: string;
-};
-
-type FulfillResponse = {
-  ok?: boolean;
-  status?: string;
-  error?: string;
-  userErrors?: Array<{ message?: string }>;
-  labelFilePath?: string | null;
-  printJobResult?: PrintJobClientResult | null;
-  deliveryNotePrintResult?: PrintJobClientResult | null;
-  labelData?: LabelDataPayload | null;
-  browserPrintConfig?: BrowserPrintConfig;
-  orderNumber?: string | null;
-  galaxusOrderId?: string | null;
-  trackingNumber?: string | null;
-  shipmentId?: string | null;
-  physicalDeliveryNoteRequired?: boolean;
-  deliveryNoteUrl?: string | null;
-  deliveryNoteNotice?: string | null;
-};
 
 const resolveClientFlag = (value: string | undefined, fallback: boolean) => {
   const normalized = String(value || "").trim().toLowerCase();
@@ -437,26 +120,6 @@ const PACKING_BOXES_DEFAULT: Array<{ key: string; label: string }> = [
 ];
 const PACKING_BOX_LEGACY_KEY = "legacy";
 
-type DirectOpenUnit = {
-  lineId: string;
-  title: string;
-  remainingQuantity: number;
-  isScannedLine?: boolean;
-  size?: string | null;
-  procurement?: DirectProcurementInfo[];
-};
-
-type DirectProcurementInfo = {
-  source: "stockx" | "external" | "local";
-  supplier: string;
-  unitIndex: number;
-  reference: string | null;
-  status: string | null;
-  trackingNumber: string | null;
-  trackingUrl: string | null;
-  etaMin: string | null;
-  etaMax: string | null;
-};
 
 type DirectShipPromptState = {
   /** galaxus = DELR partial label; shopify = partial fulfillment of selected lines. */
@@ -470,7 +133,6 @@ type DirectShipPromptState = {
   selectedQtyByLineId: Record<string, number>;
 };
 
-type DirectShipSelection = Array<{ lineId: string; quantity: number }>;
 
 type DirectRescanHint = {
   gtin: string;
@@ -491,58 +153,6 @@ const formatProcurementDate = (value: string | null | undefined): string | null 
   }).format(date);
 };
 
-type PackingSessionApiResponse =
-  | {
-      ok: true;
-      matched: {
-        galaxusOrderId: string;
-        galaxusOrderDbId: string;
-        galaxusOrderNumber: string | null;
-        orderDate: string;
-        orderCreatedAt: string;
-        lineId: string;
-        lineNumber: number;
-        unitIndex: number;
-        supplierPid: string;
-        gtin: string | null;
-        productName: string | null;
-        sizeEU: string | null;
-        physicalDeliveryNoteRequired: boolean;
-        shipTo?: {
-          boxKey?: string;
-          label: string;
-          known: boolean;
-          summary: string;
-        };
-        remainingBefore: number;
-        resolvedVia: string;
-        notes?: string[];
-      };
-    }
-  | {
-      ok: false;
-      rejected: { reason: string; scanCode: string };
-    };
-
-type SuggestKind = "galaxus_direct" | "galaxus_warehouse" | "decathlon" | "shopify";
-
-type SuggestItem = {
-  id: string;
-  kind: SuggestKind;
-  orderId: string;
-  orderDbId: string;
-  orderNumber: string | null;
-  orderDate: string;
-  lineId: string;
-  supplierPid: string;
-  buyerPid?: string | null;
-  styleSku?: string | null;
-  gtin: string | null;
-  productName: string;
-  sizeEU?: string | null;
-  deliveryType?: string | null;
-  customerCity?: string | null;
-};
 
 const SUGGEST_LIMIT = 8;
 /** Stale suggest must not keep fulfilled orders after a ship. */
@@ -1143,14 +753,7 @@ export default function ScanPage() {
     openUnits: ScanDirectOpenUnitPayload[];
     unitSelection: ScanUnitSelectionPayload;
   }) => {
-    const openUnits = params.openUnits.filter(
-      (u) => Math.max(0, Number(u.remainingQuantity)) > 0
-    );
-    const needsPopup =
-      params.unitSelection?.requiresPopup === true ||
-      (!params.unitSelection &&
-        (openUnits.length > 1 ||
-          openUnits.some((u) => Math.max(0, Number(u.remainingQuantity)) > 1)));
+    const needsPopup = directNeedsPopup(params.unitSelection, params.openUnits);
     if (!needsPopup) {
       await runDirectLabelForOrder(
         params.orderDbId,
@@ -1159,23 +762,12 @@ export default function ScanPage() {
       );
       return;
     }
-    const mappedUnits: DirectOpenUnit[] = openUnits.map((u) => ({
-      lineId: String(u.lineId || u.lineItemId || ""),
-      title: String(u.title || "Item").trim() || "Item",
-      remainingQuantity: Math.max(0, Number(u.remainingQuantity) || 0),
-      isScannedLine:
-        Boolean(u.isScannedLine) || String(u.lineId || u.lineItemId) === params.lineId,
-      size: u.size ?? u.variantTitle ?? null,
-      procurement: u.procurement ?? [],
-    }));
-    if (mappedUnits.length === 0) {
-      mappedUnits.push({
-        lineId: params.lineId,
-        title: "Item",
-        remainingQuantity: 1,
-        isScannedLine: true,
-      });
-    }
+    const mappedUnits: DirectOpenUnit[] = mapDirectOpenUnits(
+      params.openUnits,
+      params.lineId,
+      { title: "Item", remainingQuantity: 1 },
+      { sizeFromVariantTitle: true }
+    );
     const selection = await promptDirectShipSelection({
       channel: "galaxus",
       orderDbId: params.orderDbId,
@@ -1301,21 +893,7 @@ export default function ScanPage() {
     options?: { requiresDeliveryNote?: boolean }
   ) => {
     if (!orderDbId) return;
-    const selectionList: DirectShipSelection = Array.isArray(selection)
-      ? selection
-          .map((s) => ({
-            lineId: String(s.lineId || "").trim(),
-            quantity: Math.max(0, Math.floor(Number(s.quantity) || 0)),
-          }))
-          .filter((s) => s.lineId && s.quantity > 0)
-      : selection?.lineId
-        ? [
-            {
-              lineId: String(selection.lineId).trim(),
-              quantity: Math.max(1, Math.floor(Number(selection.quantity) || 1)),
-            },
-          ]
-        : [];
+    const selectionList: DirectShipSelection = normalizeDirectSelection(selection);
     const shippedQtyTotal = selectionList.reduce((n, s) => n + s.quantity, 0);
     setFulfillLoading(true);
     setFulfillResult(null);
@@ -1848,39 +1426,12 @@ export default function ScanPage() {
           body: JSON.stringify({
             scanCode,
             scanSessionKey,
-            session: current.map((e) => ({
-              galaxusOrderId: e.galaxusOrderId,
-              galaxusOrderLineId: e.lineId,
-              unitIndex: e.unitIndex,
-              supplierPid: e.supplierPid,
-              gtin: e.gtin,
-              scanCode: e.scanCode,
-            })),
+            session: packingSessionPayload(current),
           }),
         });
         const data: PackingSessionApiResponse = await res.json();
         if (data.ok) {
-          const entry: PackingSessionEntry = {
-            scannedAt: new Date().toISOString(),
-            scanCode,
-            galaxusOrderId: data.matched.galaxusOrderId,
-            galaxusOrderDbId: data.matched.galaxusOrderDbId,
-            galaxusOrderNumber: data.matched.galaxusOrderNumber,
-            orderDate: data.matched.orderDate,
-            lineId: data.matched.lineId,
-            lineNumber: data.matched.lineNumber,
-            unitIndex: data.matched.unitIndex,
-            supplierPid: data.matched.supplierPid,
-            gtin: data.matched.gtin,
-            productName: data.matched.productName,
-            sizeEU: data.matched.sizeEU,
-            physicalDeliveryNoteRequired: Boolean(data.matched.physicalDeliveryNoteRequired),
-            shipToSummary: data.matched.shipTo?.summary ?? null,
-            shipToKnown: data.matched.shipTo?.known ?? false,
-            boxKey: data.matched.shipTo?.boxKey ?? PACKING_BOX_LEGACY_KEY,
-            boxLabel: data.matched.shipTo?.label ?? "Unknown warehouse",
-            resolvedVia: data.matched.resolvedVia,
-          };
+          const entry: PackingSessionEntry = packingEntryFromMatch(scanCode, data.matched);
           // The server decides: the same unit of a line must never be in two open cartons, on any station.
           // Added one at a time (the scans are chained) so the next scan sees this unit before it asks the route.
           const outcome = await packing.store.add(entry);
@@ -2299,17 +1850,9 @@ export default function ScanPage() {
               String(autoRow?.productName ?? data.gtin?.productName ?? "").trim() || "Item";
             const requiresDeliveryNote = Boolean(autoRow?.physicalDeliveryNoteRequired);
             const unitSelection = data.gtin?.autoDirectUnitSelection;
-            const openUnits = (data.gtin?.autoDirectOpenUnits ?? []).filter(
-              (u) => Math.max(0, Number(u.remainingQuantity)) > 0
-            );
+            const openUnits = data.gtin?.autoDirectOpenUnits ?? [];
             // Order-scoped: popup only when multi_line or multi_qty. Single unit → auto ship.
-            const needsPopup =
-              unitSelection?.requiresPopup === true ||
-              (!unitSelection &&
-                (openUnits.length > 1 ||
-                  remaining > 1 ||
-                  (openUnits.length === 1 &&
-                    Math.max(0, Number(openUnits[0]?.remainingQuantity)) > 1)));
+            const needsPopup = directNeedsPopup(unitSelection, openUnits, remaining);
 
             if (!needsPopup) {
               await runDirectLabelForOrder(
@@ -2318,25 +1861,11 @@ export default function ScanPage() {
                 { requiresDeliveryNote }
               );
             } else {
-              const mappedUnits: DirectOpenUnit[] = openUnits.map((u) => ({
-                lineId: String(u.lineId || u.lineItemId || ""),
-                title: String(u.title || "Item").trim() || "Item",
-                remainingQuantity: Math.max(0, Number(u.remainingQuantity) || 0),
-                isScannedLine:
-                  Boolean(u.isScannedLine) ||
-                  String(u.lineId || u.lineItemId) === lineId,
-                size: u.size ?? null,
-                procurement: u.procurement ?? [],
-              }));
               // Fallback: if API didn't return openUnits, at least show scanned line.
-              if (mappedUnits.length === 0) {
-                mappedUnits.push({
-                  lineId,
-                  title: productName,
-                  remainingQuantity: remaining,
-                  isScannedLine: true,
-                });
-              }
+              const mappedUnits: DirectOpenUnit[] = mapDirectOpenUnits(openUnits, lineId, {
+                title: productName,
+                remainingQuantity: remaining,
+              });
               const selection = await promptDirectShipSelection({
                 orderDbId: gtinAutoDirectOrderDbId,
                 scannedLineId: lineId,
@@ -2568,17 +2097,11 @@ export default function ScanPage() {
 
     setFulfillLoading(true);
     setFulfillResult(null);
-    const idempotencyKey = [
-      "scan",
-      String(scan.awb).toUpperCase(),
-      String(scan.match?.shopifyLineItemId ?? ""),
-      (options?.selectedUnits ?? []).length > 0
-        ? (options?.selectedUnits ?? [])
-            .map((u) => `${u.lineItemId}x${u.quantity}`)
-            .sort()
-            .join("+")
-        : "1",
-    ].join(":");
+    const idempotencyKey = shopifyScanIdempotencyKey(
+      scan.awb,
+      scan.match?.shopifyLineItemId,
+      options?.selectedUnits ?? []
+    );
     try {
       const res = await fetch("/api/fulfill-from-awb", {
         method: "POST",

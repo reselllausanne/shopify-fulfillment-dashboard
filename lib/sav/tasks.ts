@@ -1,5 +1,6 @@
 import { prisma } from "@/app/lib/prisma";
 import { TRACKING_STOP_DAYS } from "@/lib/lostParcel/stuck";
+import { LATE_HANDLED_KIND } from "./late";
 import { normalizeOrderName } from "./orderFacts";
 
 /**
@@ -303,7 +304,8 @@ export async function listSavTasks(filter: { status?: "OPEN" | "ALL"; orderNames
     where: {
       ...(filter.status === "OPEN" ? { status: "OPEN" } : {}),
       ...(alts?.length ? { orderName: { in: alts } } : {}),
-      ...(filter.kind ? { kind: filter.kind } : filter.notKind ? { kind: { not: filter.notKind } } : {}),
+      // The "customer informed" marks of late deliveries are not tasks anyone has to see.
+      kind: filter.kind ?? { notIn: [LATE_HANDLED_KIND, ...(filter.notKind ? [filter.notKind] : [])] },
     },
     orderBy: [{ createdAt: "desc" }],
     take: Math.min(Math.max(filter.limit ?? 100, 1), 300),

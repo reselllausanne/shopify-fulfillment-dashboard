@@ -256,7 +256,7 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
           opKey: newOpKey("stc"),
           extra: { kind: "create" },
         })
-      : await gesture.send(`batches/${batch.id}/receive`, { ...common, locationId: destination?.id ?? null }, `Réception : ${label}`, {
+      : await gesture.send(`batches/${batch.id}/receive`, { ...common, locationId: destination?.id ?? null }, `Arrivage : ${label}`, {
           prefix: "rcv",
           opKey: newOpKey("rcv"),
           extra: { kind: "create" },

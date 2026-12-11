@@ -100,7 +100,7 @@ function NewBatchModal({ open, onClose }: { open: boolean; onClose: () => void }
             onChange={setKind}
             options={[
               { value: "STOCK_TAKE", label: "Reprise de stock existant" },
-              { value: "RECEIVING", label: "Réception" },
+              { value: "RECEIVING", label: "Arrivage" },
             ]}
           />
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
@@ -247,7 +247,7 @@ function AnnouncedShipments() {
     }
   };
   return (
-    <Card title="Envois annoncés" subtitle="Annoncés par les déposants, pas encore reçus. Ouvrir la réception pointe chaque boîte contre la liste annoncée." flush>
+    <Card title="Envois annoncés" subtitle="Annoncés par les déposants, pas encore reçus. Ouvrir l'arrivage pointe chaque boîte contre la liste annoncée." flush>
       <ErrorNote error={list.error} onRetry={() => void list.reload()} />
       {error ? <Notice tone="red" className="m-3">{error}</Notice> : null}
       {!list.data ? (
@@ -268,7 +268,7 @@ function AnnouncedShipments() {
                 </div>
               </div>
               <Btn variant="primary" busy={busy === s.id} disabled={readOnly} onClick={() => void openIt(s)}>
-                Ouvrir la réception
+                Ouvrir l'arrivage
               </Btn>
             </li>
           ))}
@@ -288,7 +288,7 @@ export default function ReceivingPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="Réception et reprise"
+        title="Arrivages"
         subtitle="Un lot regroupe les boîtes d'une même arrivée ou d'une même reprise de stock."
         actions={
           <Btn variant="primary" disabled={readOnly} onClick={() => setCreating(true)}>

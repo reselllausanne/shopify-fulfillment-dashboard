@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { DocumentType } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
+import { warehouseShadowGate } from "@/lib/warehouseShipGate";
 import { SCAN_SOURCE_PACKING_SESSION } from "@/galaxus/warehouse/unitScans";
 import { createCompositeWarehouseShipment } from "@/galaxus/warehouse/shipments";
 import { galaxusWarehouseBoxKey, type GalaxusShipToInput } from "@/galaxus/warehouse/deliverySites";
@@ -200,6 +201,15 @@ function recipientKey(order: GalaxusShipToInput): string {
 
 export async function POST(req: NextRequest) {
   try {
+    // Warehouse screens in « mode à blanc »: no shipment, SSCC, Swiss Post label or DELR (the /scan screens never carry the marker).
+    const shadow = await warehouseShadowGate(req, "scan-awb/packing-session/finalize", (b) => ({
+      channel: "GALAXUS_WAREHOUSE",
+      action: "Envoi Galaxus entrepôt : SSCC + bon de livraison + étiquette Swiss Post + DELR",
+      entries: Array.isArray(b.entries) ? b.entries.length : 0,
+      orderDbIds: Array.isArray(b.entries) ? [...new Set((b.entries as Array<{ galaxusOrderDbId?: string }>).map((e) => e?.galaxusOrderDbId).filter(Boolean))] : [],
+    }));
+    if (shadow) return shadow;
+
     const body = await req.json().catch(() => ({}));
     const rawEntries: EntryIn[] = Array.isArray(body?.entries) ? body.entries : [];
     const entries = rawEntries

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import type { SavRequestRow } from "@/lib/sav/requests";
+import { AskTheo } from "../_components/AskTheo";
 import { RequestItem } from "../_components/RequestItem";
 import { Banner, Btn, btnCls, cardCls, savApi } from "../_components/ui";
 
@@ -38,9 +39,10 @@ export default function SavRequestsPage() {
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Demandes à Théo</h1>
-          <p className="text-sm text-slate-600 dark:text-slate-300">Les questions posées depuis une fiche commande, et leurs réponses.</p>
+          <p className="text-sm text-slate-600 dark:text-slate-300">Les questions du SAV et leurs réponses.</p>
         </div>
         <div className="flex gap-2">
+          <AskTheo primary label="Nouvelle demande" onSent={() => void load()} />
           <Link href="/sav" className={btnCls()}>
             Aujourd&apos;hui
           </Link>

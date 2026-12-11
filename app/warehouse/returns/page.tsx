@@ -24,6 +24,7 @@ type CustomerReturn = {
   localStatus: string;
   createdAt: string;
   stale: boolean;
+  platform?: string;
 };
 const AWAITED = new Set(["pending_receipt", "failed"]);
 
@@ -41,7 +42,7 @@ async function listAwaitedReturns(): Promise<{ items: CustomerReturn[] }> {
   const res = await fetch("/api/ops/returns", { cache: "no-store" });
   const d = await res.json().catch(() => null);
   if (!d?.ok) throw new Error(d?.message ?? "Les dossiers retours clients ne répondent pas.");
-  return { items: (d.rows as CustomerReturn[]).filter((r) => AWAITED.has(r.localStatus)) };
+  return { items: (d.rows as CustomerReturn[]).filter((r) => AWAITED.has(r.localStatus) && (r.platform ?? "shopify") === "shopify") };
 }
 const returnFileHref = (r: CustomerReturn) => `/ops/retours?scan=${encodeURIComponent(r.tracking ?? r.orderName)}`;
 const returnProduct = (r: CustomerReturn) => {

@@ -54,6 +54,8 @@ const PUBLIC_PATHS = [
   "/api/shopify/webhooks",
   // Health provider webhooks (Garmin/WHOOP). Verified via HEALTH_WEBHOOK_SECRET.
   "/api/health/integrations/webhook",
+  // The card beside a Gorgias ticket: gated by GORGIAS_WIDGET_TOKEN in the route (lib/gorgias/widgetAuth.ts).
+  "/api/gorgias/widget",
   "/api/tracking/token",
   // Shopify custom pixel funnel ingest. Own gate: FUNNEL_TRACK_KEY + origin allowlist + rate limit.
   "/api/track/funnel",

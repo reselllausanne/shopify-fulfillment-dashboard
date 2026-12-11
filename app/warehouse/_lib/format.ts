@@ -71,7 +71,7 @@ export const LOCATION_STATUS: Record<string, Labelled> = {
   BLOCKED: { label: "Bloqué", tone: "amber" },
   RETIRED: { label: "Retiré", tone: "slate" },
 };
-export const BATCH_KIND_LABELS: Record<string, string> = { STOCK_TAKE: "Reprise de stock", RECEIVING: "Réception" };
+export const BATCH_KIND_LABELS: Record<string, string> = { STOCK_TAKE: "Reprise de stock", RECEIVING: "Arrivage" };
 export const BATCH_FLOW_LABELS: Record<string, string> = {
   CONSIGNMENT: "Dépôt partenaire",
   OWN_STOCK: "Stock propre",
@@ -101,7 +101,7 @@ export const PRICE_STATUS: Record<string, Labelled> = {
   SUPERSEDED: { label: "Remplacé", tone: "slate" },
 };
 export const MOVEMENT_LABELS: Record<string, string> = {
-  RECEIVE: "Réception",
+  RECEIVE: "Arrivage",
   STOCK_TAKE: "Reprise de stock",
   PUTAWAY: "Rangement",
   RELOCATE: "Déplacement",

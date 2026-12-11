@@ -8,7 +8,7 @@ import type { PoStatus } from "@/lib/supplierOrders/types";
 import { fmtAge, fmtDate, fmtDateTime, fmtMoney, plural } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
 import { Btn, Card, Chip, EmptyState, ErrorNote, Field, Loading, Modal, Notice, PageHeader, Tabs, Td, Th, cx, inputCls, rowCls, tableCls, theadCls } from "../_components/ui";
-import { leaveNote, soFetch } from "./client";
+import { leaveNote, soFetch, useSupplierOrdersBase } from "./client";
 import { StatusChip, SupplierModal, ToBuyPicker, receivedWords } from "./parts";
 
 type TabId = "active" | "received" | "cancelled" | "suppliers";
@@ -89,6 +89,7 @@ function NewOrderModal({ open, suppliers, onClose, onCreated }: { open: boolean;
 
 function OrdersTable({ orders }: { orders: OrderSummaryDto[] }) {
   const router = useRouter();
+  const base = useSupplierOrdersBase();
   return (
     <div className="overflow-x-auto">
       <table className={tableCls}>
@@ -106,9 +107,9 @@ function OrdersTable({ orders }: { orders: OrderSummaryDto[] }) {
         </thead>
         <tbody>
           {orders.map((o) => (
-            <tr key={o.id} className={cx(rowCls, "cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50")} onClick={() => router.push(`/warehouse/fournisseurs/${o.id}`)}>
+            <tr key={o.id} className={cx(rowCls, "cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50")} onClick={() => router.push(`${base}/${o.id}`)}>
               <Td>
-                <Link href={`/warehouse/fournisseurs/${o.id}`} className="font-mono font-medium text-slate-900 hover:underline dark:text-slate-100" onClick={(e) => e.stopPropagation()}>
+                <Link href={`${base}/${o.id}`} className="font-mono font-medium text-slate-900 hover:underline dark:text-slate-100" onClick={(e) => e.stopPropagation()}>
                   {o.reference}
                 </Link>
                 {o.supplierRef ? <div className="text-xs text-slate-500 dark:text-slate-400">réf. fournisseur {o.supplierRef}</div> : null}
@@ -196,6 +197,7 @@ function SuppliersTable({ suppliers, onEdit }: { suppliers: SupplierDto[]; onEdi
 
 export default function SupplierOrdersPage() {
   const router = useRouter();
+  const base = useSupplierOrdersBase();
   const [tab, setTab] = useState<TabId>("active");
   const [lastOrderTab, setLastOrderTab] = useState<OrderTab>("active");
   const orderTab: OrderTab = tab === "suppliers" ? lastOrderTab : tab;
@@ -215,7 +217,7 @@ export default function SupplierOrdersPage() {
     if (id !== "suppliers") setLastOrderTab(id);
   };
 
-  const open = (id: string) => router.push(`/warehouse/fournisseurs/${id}`);
+  const open = (id: string) => router.push(`${base}/${id}`);
 
   return (
     <div className="mx-auto max-w-7xl">

@@ -2,16 +2,22 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PresentOutcome } from "@/app/lib/labelPresent";
+import { planScan, type ScanAction } from "@/app/lib/scanEngine/plan";
+import type { DirectShipSelection, ScanResult, SuggestItem } from "@/app/lib/scanEngine/types";
+import { directNeedsPopup, mapDirectOpenUnits, shopifyScanIdempotencyKey } from "@/app/lib/scanEngine/units";
 import { useLaneSession, usePackingSession } from "@/app/lib/usePackingSession";
-import type { ShippingBoard, ShippingRow, ShippingScan } from "@/lib/warehouse/shipping";
+import { looksLikeManualQuery, shouldAllowScanAutoActions } from "@/app/scan/scanInputGuards";
+import { classifyScan } from "@/lib/warehouse/codes";
+import type { ShippingBoard, ShippingBoardAnswer, ShippingRow, ShippingScan } from "@/lib/warehouse/shipping";
 import { errorMessage, newOpKey, whGesture, whGet, whPost } from "../_lib/api";
 import { markBook } from "../_lib/book";
 import { useWarehouse } from "../_lib/context";
-import { shortRefOf } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
 import { FeedbackBanner, ScanInput, useScanFlow } from "../_components/scan";
-import { Btn, Card, Chip, EmptyState, ErrorNote, Loading, Notice, PageHeader, Tabs, Td, Th, Thumb, inputCls, rowCls, tableCls, theadCls } from "../_components/ui";
-import { isPicked, locationLabel } from "../prelevement/pick";
+import { Btn, Card, Chip, EmptyState, ErrorNote, Loading, Notice, PageHeader, ShadowBadge, Tabs, Td, Th, inputCls, rowCls, tableCls, theadCls } from "../_components/ui";
+import { isPicked } from "../prelevement/pick";
+import { isGtinCode, rowForTarget, siblingsOf } from "./desk";
+import { whFetch } from "./origin";
 import {
   BOX_CHANNEL,
   SHELF_PAIR_NEEDS_LABEL,
@@ -20,6 +26,7 @@ import {
   boxUnitOf,
   chooseRow,
   isHere,
+  isShelfPair,
   orderEntriesOf,
   orderLane,
   orderParcelKey,
@@ -33,10 +40,27 @@ import {
   type Parcel,
   type ScanSessionEntry,
 } from "./pack";
-import { addToBox, closeBox, shipParcel } from "./ship";
+import { Article, EmptyBox, ParcelCard, SelectDialog, ShippedList, Where, type SelectRequest, type ShippedItem } from "./parts";
+import { addToBox, closeBox, decathlonReprint, decathlonShip, fulfillShopify, galaxusDirectLabel, reprint, returnToHome, shipParcel, warehouseShipmentLabel, type ParcelCode, type ShipResult } from "./ship";
 
-type TabId = "here" | "coming" | "other";
+/**
+ * The packing desk works like /scan (the same engine: /api/scan-awb and every fallback it has, the same channel
+ * routes, the same carton session), with what the table needs on top:
+ *   - our own pair label (exact pair, reservation) for the pairs of the shelves;
+ *   - one parcel per order: a multi-pair order fills its parcel pair by pair, shows where its other pairs are, and
+ *     leaves whole, or partially when the person decides (only the units in the parcel are sent to the channel);
+ *   - every open order at hand, with its photo, searchable (a SKU or a style code typed in the scan bar too);
+ *   - the last parcels of this desk, with a reprint button.
+ * Every channel call carries the warehouse marker; a « shadow » answer leaves the parcel unshipped.
+ */
+
+type TabId = "here" | "shelf" | "coming" | "other" | "all";
 const PAGE = 100;
+/** The Galaxus warehouse cartons always shown, as on /scan. */
+const DEFAULT_BOXES = [
+  { key: "wohlen", label: "Wohlen" },
+  { key: "buelach", label: "Bülach" },
+];
 
 const PRINTED: Record<PresentOutcome["how"], string> = {
   cups: "Étiquette imprimée.",
@@ -46,104 +70,37 @@ const PRINTED: Record<PresentOutcome["how"], string> = {
   none: "Étiquette non imprimée.",
 };
 
-const day = (iso: string) => new Date(iso).toLocaleDateString("fr-CH", { day: "2-digit", month: "2-digit", timeZone: "Europe/Zurich" });
 const headOf = (r: ShippingRow) => `${r.productName}${r.sizeLabel ? ` ${r.sizeLabel}` : ""}`;
-
-function Article({ r, size = 56 }: { r: ShippingRow; size?: number }) {
-  return (
-    <div className="flex min-w-0 items-center gap-3">
-      <Thumb src={r.imageUrl} size={size} alt={r.productName} />
-      <div className="min-w-0">
-        <div className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">{r.productName}</div>
-        <div className="text-xs text-slate-500 dark:text-slate-400">{[r.sizeLabel, r.gtin].filter(Boolean).join(" · ")}</div>
-      </div>
-    </div>
-  );
-}
-
-function Where({ r }: { r: ShippingRow }) {
-  if (isPicked(r) && r.pair) {
-    return (
-      <div className="flex flex-wrap items-center gap-2">
-        <Chip tone="green">Prélevée</Chip>
-        <span className="font-mono text-xs text-slate-500 dark:text-slate-400">{shortRefOf(r.pair.unitId)}</span>
-      </div>
-    );
-  }
-  if (r.step === "ARRIVED") {
-    return (
-      <div className="flex flex-wrap items-center gap-2">
-        <Chip tone="blue">Arrivée</Chip>
-        {r.tracking ? <span className="font-mono text-xs text-slate-500 dark:text-slate-400">{r.tracking}</span> : null}
-      </div>
-    );
-  }
-  if (r.step === "ON_THE_WAY") {
-    return (
-      <div className="flex flex-wrap items-center gap-2">
-        <Chip tone={r.late ? "red" : "slate"}>{r.late ? "En retard" : "En route"}</Chip>
-        <span className="text-xs text-slate-500 dark:text-slate-400">
-          {r.tracking ? <span className="font-mono">{r.tracking}</span> : r.supplierRef}
-          {r.eta ? ` · ${day(r.eta)}` : ""}
-        </span>
-      </div>
-    );
-  }
-  if (r.step === "PICK" && r.pair) {
-    return (
-      <div className="flex flex-wrap items-center gap-2">
-        <Chip tone="amber">En rayon</Chip>
-        <span className="font-mono text-sm font-semibold text-slate-900 dark:text-slate-100">{locationLabel(r.pair)}</span>
-      </div>
-    );
-  }
-  return <span className="text-xs text-slate-500 dark:text-slate-400">{r.note}</span>;
-}
-
-function ParcelCard({ parcel, busy, onClose, onRemove }: { parcel: Parcel; busy: boolean; onClose: () => void; onRemove: (e: PackEntry) => void }) {
-  const note = parcel.entries.some((e) => e.box?.deliveryNote);
-  return (
-    <Card
-      flush
-      title={parcel.label}
-      subtitle={`${parcel.channelLabel} · ${parcel.kind === "BOX" ? `${parcel.entries.length} ${parcel.entries.length > 1 ? "paires" : "paire"}` : `${parcel.entries.length} sur ${parcel.expected}`}`}
-      actions={
-        parcel.foreign ? (
-          <Chip tone="amber" title="Ce carton est ouvert sur un autre poste : seul ce poste le ferme.">
-            Poste {parcel.foreign.label}
-          </Chip>
-        ) : (
-          <Btn variant="primary" disabled={busy} onClick={onClose}>
-            Fermer le colis
-          </Btn>
-        )
-      }
-    >
-      <ul>
-        {parcel.entries.map((e) => (
-          <li key={e.key} className="flex items-center justify-between gap-3 border-b border-slate-100 px-4 py-2 last:border-0 dark:border-slate-800">
-            <Article r={e.row} size={44} />
-            <div className="flex shrink-0 items-center gap-2">
-              {parcel.kind === "BOX" ? <span className="text-xs tabular-nums text-slate-500 dark:text-slate-400">{e.row.orderRef}</span> : null}
-              <button type="button" disabled={busy} onClick={() => onRemove(e)} className="min-h-[36px] rounded-md px-2 text-xs text-slate-400 hover:text-red-700 disabled:opacity-50 dark:text-slate-500 dark:hover:text-red-400">
-                Retirer
-              </button>
-            </div>
-          </li>
-        ))}
-      </ul>
-      {note ? <div className="border-t border-slate-100 px-4 py-2 text-xs font-semibold text-red-700 dark:border-slate-800 dark:text-red-400">Bon de livraison à mettre dans le carton.</div> : null}
-    </Card>
-  );
-}
+const printWords = (r: ShipResult) => (r.print ? `${PRINTED[r.print.how]}${r.print.note ? ` ${r.print.note}` : ""}` : null);
 
 /** The packing desk: each scanned pair goes into its parcel; a closed parcel gets its label. */
 export default function PackingPage() {
   const wh = useWarehouse();
-  const board = useLoad<ShippingBoard>(() => whGet("shipping/board"), [], { intervalMs: 60_000 });
+  // « Mode à blanc » (WAREHOUSE_SHIP_LIVE off): the channel routes answer without shipping anything.
+  const shipLive = wh.config?.flags.shipLive === true;
+  /** Parcels closed « à blanc »: kept open here with their banner, never marked as labelled in the book. */
+  const [simulated, setSimulated] = useState<Record<string, string>>({});
+  // The list is asked with the version this screen shows: unchanged, the server answers in a few bytes and the
+  // screen keeps what it has (no re-render). The server builds it once for every station (see boardCache).
+  const boardRef = useRef<ShippingBoard | null>(null);
+  const readBoard = async (): Promise<ShippingBoard> => {
+    const prev = boardRef.current;
+    const v = prev?.available ? prev.version : undefined;
+    const answer = await whGet<ShippingBoardAnswer>("shipping/board", v ? { v } : undefined);
+    const next = "unchanged" in answer && prev ? prev : (answer as ShippingBoard);
+    boardRef.current = next;
+    return next;
+  };
+  const board = useLoad<ShippingBoard>(readBoard, [], { intervalMs: 60_000 });
   const [tab, setTab] = useState<TabId>("here");
   const [search, setSearch] = useState("");
   const [shown, setShown] = useState(PAGE);
+  const [shipped, setShipped] = useState<ShippedItem[]>([]);
+  const [suggestions, setSuggestions] = useState<SuggestItem[]>([]);
+  /** Same GTIN open in a Galaxus warehouse order and a direct one: the person chooses (as on /scan). */
+  const [choice, setChoice] = useState<{ code: string; scan: ScanResult } | null>(null);
+  const [selectRequest, setSelectRequest] = useState<SelectRequest | null>(null);
+  const selectResolve = useRef<((s: DirectShipSelection | null) => void) | null>(null);
 
   const d = board.data?.available ? board.data : null;
   const rows = useMemo(() => d?.rows ?? [], [d]);
@@ -175,6 +132,15 @@ export default function PackingPage() {
     return () => window.clearInterval(timer);
   }, [linked]);
 
+  const remember = (item: Omit<ShippedItem, "key" | "at">) => setShipped((list) => [{ ...item, key: `${Date.now()}-${list.length}`, at: Date.now() }, ...list].slice(0, 12));
+
+  /** The /scan dialog: which pairs go in this parcel. */
+  const askSelection = (req: SelectRequest) =>
+    new Promise<DirectShipSelection | null>((resolve) => {
+      selectResolve.current = resolve;
+      setSelectRequest(req);
+    });
+
   /** A pair taken out of its parcel by hand. A pair of another station's carton or parcel asks first: it is left open there. */
   const removeEntry = (e: PackEntry) => {
     const failed = (r: { ok: boolean; message?: string }) => (r.ok ? undefined : flow.notify("warn", "Paire non retirée.", r.message));
@@ -191,12 +157,38 @@ export default function PackingPage() {
     void packing.store.remove([target]).then(failed);
   };
 
+  /** A shipment made outside the parcels (as /scan does it): told and kept for a reprint. */
+  const report = (label: string, r: ShipResult) => {
+    if (r.shadow) {
+      flow.notify("warn", `${label} · À blanc — rien n'est parti`, r.message);
+      remember({ label, message: r.message, tone: "warn", tracking: null, shadow: true, reprint: null });
+      return;
+    }
+    const detail = [r.message, printWords(r)].filter(Boolean).join(" ");
+    flow.notify(r.ok && !r.alreadyDone ? "ok" : r.ok ? "warn" : "error", r.ok ? label : `${label} : rien n'est parti.`, detail);
+    if (r.ok) remember({ label, message: detail, tone: r.alreadyDone ? "warn" : "ok", tracking: r.tracking, shadow: false, reprint: r.reprint });
+  };
+
   /** One customer order: the channel makes the label and its shipping record, the book notes it. */
   const closeOrder = async (parcel: Parcel) => {
     const keys = new Set(parcel.entries.map((e) => e.key));
     // This station's pairs of the parcel, as the session holds them right now.
     const inside = orders.store.getSnapshot().mine.filter((e) => keys.has(e.key));
-    const result = await shipParcel(parcel.entries.map((e) => e.row));
+    const codes: ParcelCode[] = parcel.entries.filter((e) => e.scanCode && e.via && e.via !== "LABEL").map((e) => ({ key: e.key, lineRef: e.row.lineRef, code: e.scanCode!, via: e.via as ParcelCode["via"] }));
+    const result = await shipParcel(
+      parcel.entries.map((e) => e.row),
+      codes
+    );
+    if (result.shadow) {
+      setSimulated((m) => ({ ...m, [parcel.key]: result.message }));
+      flow.notify("warn", `${parcel.label} · À blanc — rien n'est parti`, result.message);
+      remember({ label: parcel.label, message: result.message, tone: "warn", tracking: null, shadow: true, reprint: null });
+      return;
+    }
+    if (result.needsUnitSelection) {
+      flow.notify("error", `${parcel.label} : Shopify demande le choix des articles.`, result.message);
+      return;
+    }
     if (!result.ok && !result.alreadyDone) {
       flow.notify("error", `${parcel.label} : colis non fermé.`, result.message);
       return;
@@ -206,9 +198,11 @@ export default function PackingPage() {
     );
     // The channel has the shipment: the pairs are free of every open parcel (on the server, for every station).
     await orders.store.close(inside);
+    setSimulated(({ [parcel.key]: _gone, ...rest }) => rest);
     const unwritten = marks.find((m) => !m.ok);
-    const detail = [result.message, result.print ? `${PRINTED[result.print.how]}${result.print.note ? ` ${result.print.note}` : ""}` : null, unwritten ? `Carnet non mis à jour : ${unwritten.error}` : null].filter(Boolean).join(" ");
+    const detail = [result.message, printWords(result), unwritten ? `Carnet non mis à jour : ${unwritten.error}` : null].filter(Boolean).join(" ");
     flow.notify(result.ok && !result.alreadyDone ? "ok" : "warn", `${parcel.label} · colis fermé`, detail);
+    remember({ label: parcel.label, message: detail, tone: result.ok && !result.alreadyDone ? "ok" : "warn", tracking: result.tracking, shadow: false, reprint: result.reprint });
     await board.reload();
   };
 
@@ -220,7 +214,13 @@ export default function PackingPage() {
       flow.notify("warn", `${parcel.label} : carton déjà fermé.`);
       return;
     }
-    const result = await closeBox(inside.map(boxUnitOf));
+    const result = await closeBox(inside.map(boxUnitOf), shipLive);
+    if (result.shadow) {
+      setSimulated((m) => ({ ...m, [parcel.key]: result.message }));
+      flow.notify("warn", `${parcel.label} · À blanc — rien n'est parti`, result.message);
+      remember({ label: `Carton ${parcel.label}`, message: result.message, tone: "warn", tracking: null, shadow: true, reprint: null });
+      return;
+    }
     const sent = new Map<string, string | null>();
     for (const s of result.shipments) for (const id of s.orderDbIds) sent.set(id, s.tracking);
     const left = inside.filter((e) => sent.has(e.galaxusOrderDbId));
@@ -228,95 +228,104 @@ export default function PackingPage() {
     await Promise.all(gone.map((e) => markBook(e.row, "LABELLED", { outTracking: sent.get(e.box!.orderDbId) ?? null, note: `Carton ${parcel.label} fermé à l'emballage.` })));
     // The shipment is made: the pairs that left are free of every open carton (on the server, for every station).
     await packing.store.close(left, left[0]?.boxKey);
-    if (result.ok) flow.notify("ok", `${parcel.label} · carton fermé`, `${gone.length} ${gone.length > 1 ? "paires" : "paire"}. ${result.message}`);
-    else flow.notify("error", `${parcel.label} : carton non fermé.`, result.message);
+    if (result.ok) {
+      flow.notify("ok", `${parcel.label} · carton fermé`, `${gone.length} ${gone.length > 1 ? "paires" : "paire"}. ${result.message}`);
+      remember({ label: `Carton ${parcel.label}`, message: `${gone.length} paire(s). ${result.message}`, tone: "ok", tracking: result.shipments[0]?.tracking ?? null, shadow: false, reprint: result.documents.length ? { kind: "URLS", urls: result.documents } : null });
+    } else flow.notify("error", `${parcel.label} : carton non fermé.`, result.message);
     await board.reload();
   };
 
-  const flow = useScanFlow(async (code) => {
-    const scan = await whGet<ShippingScan>("shipping/scan", { code });
-    // Every open carton and parcel of every station, read now: a pair another station holds is refused here and by the server.
+  /** The board, read again only when it does not know this unit yet (by version: unchanged costs a few bytes). */
+  const knownRows = async (key: string): Promise<ShippingRow[]> => {
+    if (rowsRef.current.some((r) => r.key === key)) return rowsRef.current;
+    const fresh = await readBoard();
+    board.setData(fresh);
+    return fresh.available ? fresh.rows : [];
+  };
+  /** The board read again (a line /scan named that this screen does not list yet). */
+  const rereadRows = async (): Promise<ShippingRow[]> => {
+    const fresh = await readBoard();
+    board.setData(fresh);
+    return fresh.available ? fresh.rows : [];
+  };
+
+  /** Every unit already in an open parcel or carton, of every station, read now. */
+  const takenNow = async () => {
     const [boxes, parcels] = await Promise.all([packing.store.refresh(), orders.store.refresh()]);
-    const cartons = boxes.all;
-    const taken = new Set([...parcels.all.map((e) => e.key), ...cartons.map(sessionUnitKey)]);
-    const pairs = new Set([...parcels.all.map((e) => e.unitId), ...cartons.map((e) => e.warehouseUnitId)].filter((id): id is string => Boolean(id)));
-    const choice = chooseRow(scan, taken, pairs);
-    if (!choice.ok) {
-      flow.notify(choice.tone, choice.message);
-      return;
-    }
-    // An order this screen has not read yet: the list is read again before its parcel is judged whole.
+    return {
+      cartons: boxes.all,
+      taken: new Set([...parcels.all.map((e) => e.key), ...boxes.all.map(sessionUnitKey)]),
+      pairs: new Set([...parcels.all.map((e) => e.unitId), ...boxes.all.map((e) => e.warehouseUnitId)].filter((id): id is string => Boolean(id))),
+    };
+  };
+
+  /**
+   * A pair enters its Galaxus warehouse carton: the scan screen's route chooses the order (oldest first, one carton
+   * per warehouse). `quiet`: another channel already took the scan, only a real packing conflict is told (as /scan).
+   */
+  const packBox = async (scanCode: string, unitId: string | null, labelCode: string | null, quiet = false, cartons?: ScanSessionEntry[]): Promise<{ entry: PackEntry; boxed: ScanSessionEntry; known: ShippingRow[] } | null> => {
     let known = rowsRef.current;
-    if (!known.some((r) => r.key === choice.row.key)) {
-      const fresh = await whGet<ShippingBoard>("shipping/board");
-      board.setData(fresh);
-      known = fresh.available ? fresh.rows : [];
+    // Two rounds at most: when another station took the unit the route chose meanwhile, the session is read again
+    // and the route is asked once more (it then gives the next unit).
+    // The open cartons, read now (or just read by the caller: not read twice for one scan).
+    let current = cartons ?? (await packing.store.refresh()).all;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const answer = await addToBox(scanCode, current, unitId);
+      if (!answer.ok) {
+        if (!quiet || /already|assigned|packed|remaining/i.test(answer.reason)) flow.notify(quiet ? "warn" : "error", boxRejectWords(answer.reason));
+        return null;
+      }
+      const unitKey = sessionUnitKey(answer.entry);
+      if (!known.some((r) => r.key === unitKey)) known = await knownRows(unitKey);
+      // Exact pair: the route picks the oldest order of the model by itself. If that unit is served by a pair of
+      // the shelves, a product barcode or a parcel number may not take it: only that pair's own label does.
+      const routed = known.find((r) => r.key === unitKey);
+      if (shelfPairNeedsLabel(routed, unitId)) {
+        flow.notify("warn", SHELF_PAIR_NEEDS_LABEL);
+        return null;
+      }
+      // Exact pair: a pair is accepted only for the line it was chosen for. If the route picked another line, the
+      // pair in hand is refused (and not reserved in its place): the sold pair must stay the chosen one.
+      const takes = routeLineTakesPair(routed, unitId);
+      if (!takes.ok) {
+        flow.notify("error", takes.message);
+        return null;
+      }
+      // The label as scanned is kept with the pair: it can be in one open carton only, on any station.
+      const candidate = unitId && labelCode ? { ...answer.entry, labelCode } : answer.entry;
+      // The pair is claimed on the server first: it refuses a pair that any open carton, here or on another
+      // station, already holds (same unit of the line, same shelf pair, same label), and says which one.
+      const claimed = await packing.store.add(candidate);
+      if (claimed.ok) {
+        const [entry] = boxEntriesOf([claimed.entry], known);
+        return { entry: { ...entry, scanCode, via: unitId ? "LABEL" : isGtinCode(scanCode) ? "GTIN" : "AWB" }, boxed: claimed.entry, known };
+      }
+      if (claimed.reason === "CONFLICT" && claimed.conflict.kind === "LINE_UNIT" && attempt === 0) {
+        current = (await packing.store.refresh()).all;
+        continue;
+      }
+      flow.notify("warn", claimed.message);
+      return null;
     }
-    const at = new Date().toISOString();
-    let entry: PackEntry;
-    // The pair as the shared session holds it once claimed (a carton pair or a customer-parcel pair): taken back out if the pair can not be reserved.
-    let boxed: ScanSessionEntry | null = null;
-    let parceled: OrderEntry | null = null;
-    if (choice.row.channel === BOX_CHANNEL) {
-      const scanCode = scan.kind === "PAIR" ? choice.row.gtin : code;
-      if (!scanCode) {
-        flow.notify("error", "Ligne sans code-barres.", choice.row.orderRef);
-        return;
-      }
-      // Two rounds at most: when another station took the unit the route chose meanwhile, the session is read again
-      // and the route is asked once more (it then gives the next unit).
-      let session = cartons;
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        const answer = await addToBox(scanCode, session, choice.unitId);
-        if (!answer.ok) {
-          flow.notify("error", boxRejectWords(answer.reason));
-          return;
-        }
-        // Exact pair: the route picks the oldest order of the model by itself. If that unit is served by a pair of
-        // the shelves, a product barcode or a parcel number may not take it: only that pair's own label does.
-        const routed = known.find((r) => r.key === sessionUnitKey(answer.entry));
-        if (shelfPairNeedsLabel(routed, choice.unitId)) {
-          flow.notify("warn", SHELF_PAIR_NEEDS_LABEL);
-          return;
-        }
-        // Exact pair: a pair is accepted only for the line it was chosen for. If the route picked another line, the
-        // pair in hand is refused (and not reserved in its place): the sold pair must stay the chosen one.
-        const takes = routeLineTakesPair(routed, choice.unitId);
-        if (!takes.ok) {
-          flow.notify("error", takes.message);
-          return;
-        }
-        // The route serves the oldest order of the model: the row shown is the one it chose. The label as scanned
-        // is kept with the pair: it can be in one open carton only, on any station.
-        const candidate = choice.unitId ? { ...answer.entry, labelCode: code.trim() } : answer.entry;
-        // The pair is claimed on the server first: it refuses a pair that any open carton, here or on another
-        // station, already holds (same unit of the line, same shelf pair, same label), and says which one.
-        const claimed = await packing.store.add(candidate);
-        if (claimed.ok) {
-          boxed = claimed.entry;
-          break;
-        }
-        if (claimed.reason === "CONFLICT" && claimed.conflict.kind === "LINE_UNIT" && attempt === 0) {
-          session = (await packing.store.refresh()).all;
-          continue;
-        }
-        flow.notify("warn", claimed.message);
-        return;
-      }
-      if (!boxed) return;
-      [entry] = boxEntriesOf([boxed], known);
-    } else {
-      const wanted: OrderEntry = { key: choice.row.key, parcel: orderParcelKey(choice.row), parcelLabel: choice.row.orderRef, at, row: choice.row, unitId: choice.unitId, box: null };
-      // The pair is claimed on the server first: it refuses a pair that any open parcel already holds, and an order
-      // whose parcel is open on another station (one parcel, one station), and says which one.
-      const claimed = await orders.store.add(wanted);
-      if (!claimed.ok) {
-        flow.notify("warn", claimed.message);
-        return;
-      }
-      parceled = claimed.entry;
-      [entry] = orderEntriesOf([claimed.entry]);
+    return null;
+  };
+
+  /** A pair enters the parcel of its customer order (one parcel per order, open on one station). */
+  const intoOrderParcel = async (row: ShippingRow, unitId: string | null, scanCode: string | null, via: PackEntry["via"]): Promise<{ entry: PackEntry; parceled: OrderEntry } | null> => {
+    const wanted: OrderEntry = { key: row.key, parcel: orderParcelKey(row), parcelLabel: row.orderRef, at: new Date().toISOString(), row, unitId, box: null, scanCode, via };
+    // The pair is claimed on the server first: it refuses a pair that any open parcel already holds, and an order
+    // whose parcel is open on another station (one parcel, one station), and says which one.
+    const claimed = await orders.store.add(wanted);
+    if (!claimed.ok) {
+      flow.notify("warn", claimed.message);
+      return null;
     }
+    const [entry] = orderEntriesOf([claimed.entry]);
+    return { entry, parceled: claimed.entry };
+  };
+
+  /** After a claim: the shelf pair is reserved, a whole order closes by itself, a partial one shows its other pairs. */
+  const afterClaim = async (entry: PackEntry, boxed: ScanSessionEntry | null, parceled: OrderEntry | null, known: ShippingRow[]) => {
     // The shelf pair in hand is reserved for the line it leaves for: the pair the board chose for that line (exact
     // pair, see chooseRow and routeLineTakesPair), never one that merely resembles it.
     const reserved = Boolean(entry.unitId && entry.row.pair?.allocationId && entry.row.pair.unitId === entry.unitId);
@@ -340,8 +349,251 @@ export default function PackingPage() {
     }
     // Only a pair of the stock is "packed" in the book: a pair bought for the order keeps its purchase state until the label.
     if ((entry.unitId && linked) || isPicked(entry.row)) void markBook(entry.row, "PACKED", { note: `Mise en colis (${entry.parcelLabel}).` });
-    flow.notify("ok", entry.parcelLabel, parcel && parcel.kind === "ORDER" ? `${headOf(entry.row)} · ${parcel.entries.length} sur ${parcel.expected}` : headOf(entry.row));
+    if (parcel && parcel.kind === "ORDER") {
+      const others = siblingsOf(entry.parcel, known, new Set(parcel.entries.map((e) => e.key)), new Set(), parcel.entries.map((e) => e.scanCode ?? "").filter(Boolean));
+      const here = others.filter((s) => s.here && s.state !== "IN_PARCEL");
+      flow.notify(
+        here.length ? "warn" : "ok",
+        `${entry.parcelLabel} · ${parcel.entries.length} sur ${parcel.expected}`,
+        here.length ? `${headOf(entry.row)}. À prendre avec : ${here.map((s) => `${headOf(s.row)} (${s.words})`).join(" · ")}` : `${headOf(entry.row)}. Autres paires pas encore là : « Envoi partiel » pour l'expédier seule.`
+      );
+    } else flow.notify("ok", entry.parcelLabel, headOf(entry.row));
+  };
+
+  /** Our own pair label (shelf pairs): the warehouse decides which line it serves (exact pair), never /scan. */
+  const scanPairLabel = async (code: string) => {
+    const scan = await whGet<ShippingScan>("shipping/scan", { code });
+    // Every open carton and parcel of every station, read now: a pair another station holds is refused here and by the server.
+    const { taken, pairs, cartons } = await takenNow();
+    const picked = chooseRow(scan, taken, pairs);
+    if (!picked.ok) {
+      flow.notify(picked.tone, picked.message);
+      return;
+    }
+    // An order this screen has not read yet: the list is read again before its parcel is judged whole.
+    const known = await knownRows(picked.row.key);
+    if (picked.row.channel === BOX_CHANNEL) {
+      const scanCode = scan.kind === "PAIR" ? picked.row.gtin : code;
+      if (!scanCode) {
+        flow.notify("error", "Ligne sans code-barres.", picked.row.orderRef);
+        return;
+      }
+      const got = await packBox(scanCode, picked.unitId, code.trim(), false, cartons);
+      if (got) await afterClaim(got.entry, got.boxed, null, got.known);
+      return;
+    }
+    const got = await intoOrderParcel(picked.row, picked.unitId, code, "LABEL");
+    if (got) await afterClaim(got.entry, null, got.parceled, known);
+  };
+
+  /** /scan named an order line (Shopify, Galaxus direct, Decathlon): the unit enters its order's parcel, else ships as on /scan. */
+  const orderLine = async (a: Extract<ScanAction, { kind: "GALAXUS_DIRECT" | "SHOPIFY_FULFILL" | "DECATHLON_SHIP" }>, code: string, scan: ScanResult) => {
+    const target = a.target;
+    if (!target || !target.lineRef) return shipLikeScan(a, code, scan);
+    const { taken } = await takenNow();
+    let known = rowsRef.current;
+    let found = rowForTarget(known, target, taken, code);
+    if (!found.ok && found.reason === "NOT_ON_BOARD") {
+      known = await rereadRows();
+      found = rowForTarget(known, target, taken, code);
+    }
+    if (!found.ok) {
+      // A line the order book does not list (yet): shipped exactly as /scan ships it.
+      if (found.reason === "NOT_ON_BOARD") return shipLikeScan(a, code, scan);
+      flow.notify("warn", found.message);
+      return;
+    }
+    const via = a.kind === "GALAXUS_DIRECT" ? (a.source === "gtin" ? "GTIN" : "AWB") : a.kind === "SHOPIFY_FULFILL" ? (a.source === "gtin" ? "GTIN" : "AWB") : isGtinCode(code) ? "GTIN" : "AWB";
+    const got = await intoOrderParcel(found.row, null, via === "AWB" && scan.awb ? scan.awb : code, via);
+    if (got) await afterClaim(got.entry, null, got.parceled, known);
+  };
+
+  /** The /scan way, for a line the board does not know: the dialog for a multi-pair order, then the channel route. */
+  const shipLikeScan = async (a: Extract<ScanAction, { kind: "GALAXUS_DIRECT" | "SHOPIFY_FULFILL" | "DECATHLON_SHIP" }>, code: string, scan: ScanResult) => {
+    if (a.kind === "GALAXUS_DIRECT") {
+      let selection: DirectShipSelection | null = [{ lineId: a.lineId, quantity: 1 }];
+      if (directNeedsPopup(a.unitSelection, a.openUnits, a.remaining)) {
+        selection = await askSelection({
+          title: "Galaxus direct — quelles paires dans ce colis ?",
+          orderLabel: a.orderLabel,
+          scannedLineId: a.lineId,
+          requiresDeliveryNote: a.requiresDeliveryNote,
+          units: mapDirectOpenUnits(a.openUnits, a.lineId, { title: a.productName, remainingQuantity: Math.max(1, a.remaining) }, { sizeFromVariantTitle: a.source !== "gtin" }),
+        });
+      }
+      if (!selection?.length) return flow.notify("info", "Rien n'est parti.");
+      return report(`Galaxus ${a.orderLabel}`, await galaxusDirectLabel({ orderDbId: a.orderDbId, selection, requiresDeliveryNote: a.requiresDeliveryNote }));
+    }
+    if (a.kind === "DECATHLON_SHIP") {
+      return report(`Decathlon ${a.orderRef}`, await decathlonShip({ orderRef: a.orderRef, items: [{ lineId: a.lineId, quantity: a.quantity }] }));
+    }
+    const m = a.match;
+    const openUnits = m.openUnits ?? [];
+    const label = `Shopify ${m.shopifyOrderName ?? m.shopifyOrderId ?? ""}`.trim();
+    const pick = async () => {
+      const scannedId = openUnits.find((u) => u.isScannedLine)?.lineItemId || m.shopifyLineItemId || openUnits[0]?.lineItemId || "";
+      const sel = await askSelection({
+        title: "Shopify — quels articles dans ce colis ?",
+        orderLabel: String(m.shopifyOrderName ?? m.shopifyOrderId ?? "Shopify"),
+        scannedLineId: scannedId,
+        requiresDeliveryNote: false,
+        units: openUnits.map((u) => ({ lineId: u.lineItemId, title: u.title, remainingQuantity: Math.max(0, Number(u.remainingQuantity) || 0), isScannedLine: u.lineItemId === scannedId, size: u.size ?? u.variantTitle ?? null, procurement: u.procurement ?? [] })),
+      });
+      return sel?.map((s) => ({ lineItemId: s.lineId, quantity: s.quantity })) ?? null;
+    };
+    let selectedUnits: Array<{ lineItemId: string; quantity: number }> = [];
+    let confirmed = a.unitSelectionConfirmed;
+    if (m.unitSelection?.requiresPopup && !confirmed) {
+      const sel = await pick();
+      if (!sel?.length) return flow.notify("info", "Rien n'est parti.");
+      selectedUnits = sel;
+      confirmed = true;
+    }
+    const awb = scan.awb || code;
+    const send = () =>
+      fulfillShopify({
+        awb,
+        orderId: m.shopifyOrderId ?? null,
+        lineItemId: m.shopifyLineItemId || selectedUnits[0]?.lineItemId || null,
+        selectedUnits,
+        unitSelectionConfirmed: confirmed,
+        gtinFulfill: a.gtinFulfill,
+        trackingUrl: m.trackingUrl ?? null,
+        idempotencyKey: shopifyScanIdempotencyKey(awb, m.shopifyLineItemId, selectedUnits, "emballage"),
+      });
+    let r = await send();
+    if (r.needsUnitSelection && openUnits.length) {
+      const sel = await pick();
+      if (!sel?.length) return flow.notify("info", "Rien n'est parti.");
+      selectedUnits = sel;
+      confirmed = true;
+      r = await send();
+    }
+    report(label, r);
+  };
+
+  /** A typed search (SKU, style code, order, name): the open orders below, and the /scan search. */
+  const searchFor = async (q: string) => {
+    setSearch(q);
+    setTab("all");
+    setShown(PAGE);
+    try {
+      const res = await fetch(`/api/scan-awb/suggest?q=${encodeURIComponent(q)}&limit=8`, { cache: "no-store" });
+      const data = (await res.json()) as { ok?: boolean; items?: SuggestItem[] };
+      setSuggestions(data?.ok && Array.isArray(data.items) ? data.items : []);
+    } catch {
+      setSuggestions([]);
+    }
+    flow.notify("info", `Recherche « ${q} »`, "Choisir la commande dans la liste, ou scanner la paire.");
+  };
+
+  const flow = useScanFlow(async (code) => {
+    setChoice(null);
+    // Our own pair label: the exact pair, reserved for its line.
+    if (classifyScan(code).kind === "UNIT_LABEL") return scanPairLabel(code);
+    // Typed by hand (SKU, style code, name): a search, never an action.
+    if (looksLikeManualQuery(code)) return searchFor(code);
+    const auto = shouldAllowScanAutoActions({ code, fromScannerBurst: true });
+    setSuggestions([]);
+    // The /scan engine: AWB of any carrier, live StockX lookup, inbound packages, Galaxus/Decathlon tracking,
+    // StockX purchase units, GTIN fallback, style SKU. A miss is logged by the route (WarehouseScanMiss).
+    const res = await whFetch("/api/scan-awb", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code, scanSessionKey: null }) });
+    const scan = (await res.json().catch(() => ({ ok: false, status: "ERROR", awb: code, match: null }))) as ScanResult;
+    const actions = planScan(scan, { allowAutoActions: auto });
+    let acted = false;
+    for (const a of actions) {
+      switch (a.kind) {
+        case "DEMO":
+          flow.notify("info", "Code de démonstration : à utiliser sur /scan.");
+          acted = true;
+          break;
+        case "RETURN_HOME":
+          report(`Retour maison ${scan.inboundHome?.stockxOrderNumber ?? ""}`.trim(), await returnToHome(scan.awb || scan.inboundHome?.stockxAwb || scan.inboundHome?.stockxOrderNumber || code));
+          acted = true;
+          break;
+        case "GALAXUS_WAREHOUSE_SHIPMENT":
+          if (a.reprint && a.shipmentId) report("Envoi Galaxus entrepôt déjà fait", await warehouseShipmentLabel(a.shipmentId));
+          else flow.notify("info", "Envoi Galaxus entrepôt déjà fait pour ce colis.");
+          acted = true;
+          break;
+        case "NOTICE":
+          flow.notify(a.tone === "warn" ? "warn" : "info", a.text);
+          acted = true;
+          break;
+        case "GALAXUS_DIRECT":
+        case "SHOPIFY_FULFILL":
+        case "DECATHLON_SHIP":
+          await orderLine(a, code, scan);
+          acted = true;
+          break;
+        case "DECATHLON_REPRINT":
+          report(`Decathlon ${a.orderId} (déjà expédiée)`, await decathlonReprint(a.orderId, a.shipmentId));
+          acted = true;
+          break;
+        case "CHANNEL_CHOICE":
+          setChoice({ code, scan });
+          flow.notify("warn", "Même code-barres ouvert en Galaxus entrepôt ET direct : une seule paire.", "Choisir où va cette paire.");
+          acted = true;
+          break;
+        case "PACK_BOX": {
+          const got = await packBox(code, null, null, acted || a.mainScanHandled);
+          if (got) {
+            await afterClaim(got.entry, got.boxed, null, got.known);
+            acted = true;
+          }
+          break;
+        }
+      }
+    }
+    if (!acted) {
+      flow.notify("warn", scan.error?.message ? `Code non reconnu : ${scan.error.message}` : "Aucune commande à expédier ne correspond.", "Chercher la commande dans la liste (SKU, nom, numéro).");
+      setSearch(code);
+      setTab("all");
+    }
   });
+
+  /** "Mettre en colis" from the list: the pair in hand has no readable label. */
+  const addByHand = async (row: ShippingRow) => {
+    if (row.step !== "ARRIVED" && !window.confirm(`La paire de ${row.orderRef} (${headOf(row)}) est-elle bien dans tes mains ?`)) return;
+    const { taken } = await takenNow();
+    if (taken.has(row.key)) return flow.notify("warn", "Cette paire est déjà dans un colis.");
+    const got = await intoOrderParcel(row, null, null, "MANUAL");
+    if (got) await afterClaim(got.entry, null, got.parceled, rowsRef.current);
+  };
+
+  /** The person chose where the pair of an ambiguous GTIN goes. */
+  const chooseChannel = async (to: "BOX" | "DIRECT") => {
+    if (!choice) return;
+    const { code, scan } = choice;
+    setChoice(null);
+    if (to === "BOX") {
+      const got = await packBox(code, null, null);
+      if (got) await afterClaim(got.entry, got.boxed, null, got.known);
+      return;
+    }
+    const g = scan.gtin;
+    const orderDbId = String(g?.autoDirectOrderDbId ?? "").trim();
+    const lineId = String(g?.autoDirectLineId ?? "").trim();
+    if (!g || !orderDbId || !lineId) return flow.notify("error", "Aucune commande Galaxus direct pour ce code-barres.");
+    const row = g.orders.find((o) => String(o.galaxusOrderDbId ?? "") === orderDbId && o.isDirectDelivery);
+    await orderLine(
+      {
+        kind: "GALAXUS_DIRECT",
+        source: "gtin",
+        orderDbId,
+        lineId,
+        orderLabel: String(row?.galaxusOrderId ?? orderDbId),
+        requiresDeliveryNote: Boolean(row?.physicalDeliveryNoteRequired),
+        openUnits: [],
+        unitSelection: { requiresPopup: false },
+        remaining: 1,
+        productName: String(row?.productName ?? g.productName ?? "Item"),
+        target: { channel: "GALAXUS_DIRECT", orderKey: orderDbId, lineRef: lineId },
+      },
+      code,
+      scan
+    );
+  };
 
   // An order closed or cancelled elsewhere leaves its open parcel.
   useEffect(() => {
@@ -355,6 +607,17 @@ export default function PackingPage() {
   const inParcels = useMemo(() => [...entries, ...boxEntriesOf(session, rows)], [entries, session, rows]);
   const parcels = useMemo(() => parcelsOf(inParcels, rows), [inParcels, rows]);
   const inParcel = useMemo(() => new Set(inParcels.map((e) => e.key)), [inParcels]);
+  const siblingsByParcel = useMemo(() => {
+    const out = new Map<string, ReturnType<typeof siblingsOf>>();
+    for (const p of parcels) {
+      if (p.kind !== "ORDER") continue;
+      const mine = new Set(p.entries.map((e) => e.key));
+      const elsewhere = new Set([...inParcel].filter((k) => !mine.has(k)));
+      out.set(p.key, siblingsOf(p.entries[0].parcel, rows, mine, elsewhere, p.entries.map((e) => e.scanCode ?? "").filter(Boolean)));
+    }
+    return out;
+  }, [parcels, rows, inParcel]);
+  const emptyBoxes = useMemo(() => DEFAULT_BOXES.filter((b) => !parcels.some((p) => p.kind === "BOX" && !p.foreign && p.key === sessionParcelKey({ boxKey: b.key }))), [parcels]);
 
   const lists = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -362,8 +625,10 @@ export default function PackingPage() {
     const open = rows.filter((r) => !inParcel.has(r.key) && match(r));
     const byTab: Record<TabId, ShippingRow[]> = {
       here: open.filter(isHere),
+      shelf: open.filter((r) => isShelfPair(r) && !isPicked(r)),
       coming: open.filter((r) => r.step === "ON_THE_WAY"),
-      other: open.filter((r) => r.step === "OTHER_STOCK"),
+      other: open.filter((r) => r.step === "OTHER_STOCK" || r.step === "TO_BUY" || r.step === "SUPPLIER_CANCELLED"),
+      all: open,
     };
     return byTab;
   }, [rows, inParcel, search]);
@@ -375,11 +640,30 @@ export default function PackingPage() {
 
   return (
     <>
-      <PageHeader title="Emballage" />
+      <PageHeader title="Emballage" actions={shipLive ? null : <ShadowBadge />} />
 
       <div className="mb-4 space-y-3">
-        <ScanInput prompt="Scanner une paire" busy={flow.busy} disabled={wh.readOnly} onScan={flow.submit} />
+        <ScanInput
+          prompt="Scanner un colis ou une paire"
+          hint="Numéro de colis (StockX, UPS, DHL, Poste…), code-barres de la paire, étiquette de rayon. Taper un SKU ou un nom pour chercher."
+          busy={flow.busy}
+          disabled={wh.readOnly}
+          onScan={flow.submit}
+        />
         <FeedbackBanner feedback={flow.feedback} />
+        {choice ? (
+          <Notice tone="amber" className="flex flex-wrap items-center justify-between gap-2">
+            <span>Code-barres {choice.code} : ouvert en Galaxus entrepôt et en direct. Où va cette paire ?</span>
+            <span className="flex gap-2">
+              <Btn size="sm" disabled={busy} onClick={() => void flow.run(() => chooseChannel("BOX"))}>
+                Carton entrepôt
+              </Btn>
+              <Btn size="sm" variant="primary" disabled={busy} onClick={() => void flow.run(() => chooseChannel("DIRECT"))}>
+                Galaxus direct + étiquette
+              </Btn>
+            </span>
+          </Notice>
+        ) : null}
         {!shared ? (
           <Notice tone="amber">Colis et cartons ouverts : serveur injoignable ou non installé. Ce poste travaille seul (colis gardés dans ce navigateur, renvoyés au retour du serveur).</Notice>
         ) : null}
@@ -405,18 +689,55 @@ export default function PackingPage() {
         ))}
       </div>
 
-      {parcels.length ? (
+      {parcels.length || emptyBoxes.length ? (
         <div className="mb-4 grid gap-3 lg:grid-cols-2">
           {parcels.map((p) => (
             <ParcelCard
               key={p.key}
               parcel={p}
               busy={busy}
+              simulated={simulated[p.key] ?? null}
+              siblings={siblingsByParcel.get(p.key) ?? []}
+              orders={p.kind === "BOX" ? new Set(p.entries.map((e) => e.box?.orderDbId)).size : undefined}
               onClose={() => void flow.run(() => (p.kind === "BOX" ? closeCarton(p) : closeOrder(p)))}
               onRemove={removeEntry}
             />
           ))}
+          {emptyBoxes.map((b) => (
+            <EmptyBox key={b.key} label={b.label} />
+          ))}
         </div>
+      ) : null}
+
+      <ShippedList items={shipped} busy={busy} onReprint={(i) => i.reprint && void flow.run(async () => report(`${i.label} (réimpression)`, await reprint(i.reprint!)))} />
+
+      {suggestions.length ? (
+        <Card flush title="Recherche /scan" className="mb-4" actions={<Btn size="sm" onClick={() => setSuggestions([])}>Fermer</Btn>}>
+          <ul>
+            {suggestions.map((s) => (
+              <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2 text-sm last:border-0 dark:border-slate-800">
+                <div className="min-w-0">
+                  <div className="truncate font-medium text-slate-900 dark:text-slate-100">{s.productName}</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    {[s.sizeEU, s.styleSku || s.supplierPid, s.gtin, s.orderNumber || s.orderId, s.customerCity].filter(Boolean).join(" · ")}
+                  </div>
+                </div>
+                <span className="flex items-center gap-2">
+                  <Chip>{s.kind === "galaxus_direct" ? "Galaxus direct" : s.kind === "galaxus_warehouse" ? "Galaxus entrepôt" : s.kind === "shopify" ? "Shopify" : "Decathlon"}</Chip>
+                  <Btn
+                    size="sm"
+                    onClick={() => {
+                      setSearch(String(s.orderNumber || s.orderId));
+                      setTab("all");
+                    }}
+                  >
+                    Voir
+                  </Btn>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </Card>
       ) : null}
 
       {d ? (
@@ -431,14 +752,16 @@ export default function PackingPage() {
                 }}
                 tabs={[
                   { id: "here", label: "À emballer", count: lists.here.length, tone: "amber" },
+                  { id: "shelf", label: "En rayon", count: lists.shelf.length },
                   { id: "coming", label: "En route", count: lists.coming.length },
-                  { id: "other", label: "Autre source", count: lists.other.length },
+                  { id: "other", label: "Pas encore là", count: lists.other.length },
+                  { id: "all", label: "Toutes", count: lists.all.length },
                 ]}
               />
             </div>
             <input
               className={inputCls + " w-56"}
-              placeholder="Chercher"
+              placeholder="Chercher (commande, SKU, nom…)"
               aria-label="Chercher dans la liste"
               value={search}
               onChange={(e) => {
@@ -458,6 +781,7 @@ export default function PackingPage() {
                       <Th>Article</Th>
                       <Th>Commande</Th>
                       <Th>Paire</Th>
+                      <Th />
                     </tr>
                   </thead>
                   <tbody>
@@ -471,11 +795,21 @@ export default function PackingPage() {
                             <span className="font-semibold tabular-nums text-slate-900 dark:text-slate-100">{r.orderRef}</span>
                             <Chip>{r.channelLabel}</Chip>
                             {r.express ? <Chip tone="amber">Express</Chip> : null}
+                            {r.unitCount > 1 ? <Chip tone="blue">{`Paire ${r.unitNo}/${r.unitCount}`}</Chip> : null}
                           </div>
                           <div className="text-xs text-slate-500 dark:text-slate-400">{[r.customerName, r.countryCode].filter(Boolean).join(" · ")}</div>
                         </Td>
                         <Td>
                           <Where r={r} />
+                        </Td>
+                        <Td className="text-right">
+                          {r.channel === BOX_CHANNEL || isShelfPair(r) ? (
+                            <span className="text-xs text-slate-400">{isShelfPair(r) ? "Scanner son étiquette" : "Scanner la paire"}</span>
+                          ) : (
+                            <Btn size="sm" disabled={busy} onClick={() => void flow.run(() => addByHand(r))}>
+                              Mettre en colis
+                            </Btn>
+                          )}
                         </Td>
                       </tr>
                     ))}
@@ -491,6 +825,15 @@ export default function PackingPage() {
           </Card>
         </>
       ) : null}
+
+      <SelectDialog
+        request={selectRequest}
+        onDone={(s) => {
+          setSelectRequest(null);
+          selectResolve.current?.(s);
+          selectResolve.current = null;
+        }}
+      />
     </>
   );
 }

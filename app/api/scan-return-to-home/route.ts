@@ -16,6 +16,7 @@ import {
   extractSwissPostLabelPayload,
 } from "@/lib/swissPostHomeLabel";
 import { isLocalStation, maybePrintLabelLocally } from "@/lib/printEnv";
+import { warehouseShadowGate } from "@/lib/warehouseShipGate";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -66,6 +67,13 @@ export async function POST(req: NextRequest) {
     if (!staffRole) {
       return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
     }
+    // Warehouse screens in « mode à blanc »: no Swiss Post label (the /scan screens never carry the marker).
+    const shadow = await warehouseShadowGate(req, "scan-return-to-home", (b) => ({
+      channel: "STOCKX_HOME",
+      action: "Étiquette Swiss Post retour maison",
+      code: b.code ?? null,
+    }));
+    if (shadow) return shadow;
 
     const body = await req.json().catch(() => ({}));
     const rawCode = String(body?.code ?? body?.awb ?? "").trim();

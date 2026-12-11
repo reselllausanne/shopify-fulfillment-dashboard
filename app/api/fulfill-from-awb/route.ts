@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { prisma } from "@/app/lib/prisma";
+import { warehouseShadowGate } from "@/lib/warehouseShipGate";
 import {
   buildLineItemsByFulfillmentOrder,
   createFulfillment,
@@ -59,6 +60,8 @@ import {
   validateFulfillUnitSelection,
 } from "@/lib/shopifyFulfillUnitSelection";
 import { listAllOpenUnits } from "@/lib/shopifyOrderOpenSiblings";
+import { isPersistableScannedAwb } from "@/lib/scan/awbPersist";
+import { isKnownProductGtin } from "@/lib/scan/knownGtin";
 
 const LABEL_OUTPUT_DIR =
   process.env.SWISS_POST_LABEL_OUTPUT_DIR ||
@@ -438,6 +441,16 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // Warehouse screens in « mode à blanc »: answered before any label, fulfillment or e-mail (the /scan screens never carry the marker).
+    const shadow = await warehouseShadowGate(req, "fulfill-from-awb", (b) => ({
+      channel: "SHOPIFY",
+      action: "Étiquette Swiss Post + fulfillment Shopify" + (b.notifyCustomer === false ? "" : " + e-mail client"),
+      shopifyOrderId: b.shopifyOrderId ?? null,
+      selectedUnits: b.selectedUnits ?? null,
+      awb: b.awb ?? null,
+    }));
+    if (shadow) return shadow;
+
     const body = await req.json().catch(() => ({}));
     const staffRole = await getStaffRoleFromRequest(req);
     const selectedFrankingLicense = resolveSwissPostFrankingLicenseForRole(staffRole);
@@ -447,6 +460,10 @@ export async function POST(req: NextRequest) {
     // GTIN-only fulfill: operator scanned product barcode, not inbound StockX AWB.
     // Resolve by shopifyLineItemId and do NOT write the GTIN into stockxAwb.
     const gtinFulfill = Boolean(body?.gtinFulfill);
+    // The caller may say the code is not a StockX parcel number (a purchase tracking of another supplier): never kept.
+    const persistAwbFlag = body?.persistAwb === false ? false : undefined;
+    let persistAwbMemo: Promise<boolean> | null = null;
+    const mayPersistAwb = () => (persistAwbMemo ??= isPersistableScannedAwb(awb, { gtinFulfill, persistAwb: persistAwbFlag }, isKnownProductGtin));
     const selectedUnits = Array.isArray(body?.selectedUnits)
       ? (body.selectedUnits as Array<{ lineItemId?: string; quantity?: number }>)
           .map((u) => ({
@@ -648,7 +665,7 @@ export async function POST(req: NextRequest) {
         })) as OrderMatchSelection[];
         if (byLineItem.length > 0) {
           matches = byLineItem;
-          await prisma.orderMatch
+          if (await mayPersistAwb()) await prisma.orderMatch
             .updateMany({
               where: { shopifyLineItemId: requestedShopifyLineItemId, stockxAwb: null },
               data: { stockxAwb: awb },
@@ -1445,8 +1462,9 @@ export async function POST(req: NextRequest) {
     });
 
     // Parcel physically scanned = ground truth AWB. StockX API can lag (stale states / reseller swap),
-    // leaving OrderMatch.stockxAwb null forever. Never overwrite an existing AWB.
-    if (awb) {
+    // leaving OrderMatch.stockxAwb null forever. Never overwrite an existing AWB. Only a real carrier number
+    // is stored: a product barcode (GTIN path, or an EAN scanned on a damaged parcel) or a typed SKU never is.
+    if (awb && (await mayPersistAwb())) {
       await prisma.orderMatch
         .updateMany({
           where: {

@@ -4,6 +4,8 @@ import { feedDecathlon } from "./feeders/decathlon";
 import { feedGalaxus } from "./feeders/galaxus";
 import { feedShopify } from "./feeders/shopify";
 import type { FeederResult } from "./feeders/common";
+import { invalidateShippingBoard } from "@/lib/warehouse/boardCache";
+import { withCatalogImages } from "./images";
 import type { UnitObservation } from "./types";
 
 /**
@@ -51,7 +53,8 @@ async function run(opts: { force?: boolean; db?: BookDb }): Promise<SyncReport> 
       try {
         const r = await f.run(db, started);
         if (f.paced) lastShopifyAt = started;
-        return { f, skipped: false, result: r };
+        // A line the channel gives no photo for takes the catalogue's (Decathlon never gives one).
+        return { f, skipped: false, result: { ...r, observations: await withCatalogImages(db, r.observations) } };
       } catch (err) {
         return { f, skipped: false, error: (err as Error)?.message ?? String(err) };
       }
@@ -83,6 +86,8 @@ async function run(opts: { force?: boolean; db?: BookDb }): Promise<SyncReport> 
   }
   report.ms = Date.now() - started;
   lastReport = report;
+  // New, changed or closed orders: every station reads the board again.
+  invalidateShippingBoard();
   return report;
 }
 
@@ -98,5 +103,5 @@ export async function observeAll(db: BookDb = prisma): Promise<{ observations: U
       })
     )
   );
-  return { observations: parts.flatMap((p) => p.observations), warnings: [...warnings, ...parts.flatMap((p) => p.warnings)] };
+  return { observations: await withCatalogImages(db, parts.flatMap((p) => p.observations)), warnings: [...warnings, ...parts.flatMap((p) => p.warnings)] };
 }

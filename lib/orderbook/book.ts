@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "@prisma/client";
+import { invalidateShippingBoard } from "@/lib/warehouse/boardCache";
 import { codesFor, decideState, lookupCodes, plainRef, relinkDecision, relinkMark, RELINK_PREFIX, RELINK_UNREAD, targetState, trackingKeys } from "./rules";
 import { LEFT_STATES, OPEN_STATES, STATE_RANK, type Channel, type StateSource, type UnitObservation, type UnitState } from "./types";
 
@@ -264,7 +265,7 @@ export async function setUnitState(
     });
     await tx.orderBookCode.createMany({ data: codesFor({ ...prior, outTracking: input.outTracking ?? prior.outTracking }).map((c) => ({ ...c, unitId: prior.id })), skipDuplicates: true });
     return unit;
-  }, TX);
+  }, TX).finally(invalidateShippingBoard);
 }
 
 export type SupplyInput = {
@@ -326,7 +327,7 @@ export async function setUnitSupply(db: BookDb, input: SupplyInput, now: Date = 
     if (events.length) await tx.orderBookEvent.createMany({ data: events });
     await tx.orderBookCode.createMany({ data: codesFor(unit).map((c) => ({ ...c, unitId: prior.id })), skipDuplicates: true });
     return unit;
-  }, TX);
+  }, TX).finally(invalidateShippingBoard);
 }
 
 /**
@@ -356,7 +357,7 @@ export async function cancelUnitSupply(db: BookDb, input: { unitId: string; acto
     const unit = await tx.orderBookUnit.update({ where: { id: prior.id }, data });
     if (events.length) await tx.orderBookEvent.createMany({ data: events });
     return unit;
-  }, TX);
+  }, TX).finally(invalidateShippingBoard);
 }
 
 export class RelinkConflict extends Error {}
@@ -431,7 +432,7 @@ export async function relinkUnitSupply(db: BookDb, input: { unitId: string; stoc
     if (stale.length) await tx.orderBookCode.deleteMany({ where: { unitId: prior.id, OR: stale } });
     await tx.orderBookCode.createMany({ data: codesFor(unit).map((c) => ({ ...c, unitId: prior.id })), skipDuplicates: true });
     return { unit, changed: true, released };
-  }, TX);
+  }, TX).finally(invalidateShippingBoard);
 }
 
 /**

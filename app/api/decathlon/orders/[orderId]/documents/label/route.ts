@@ -4,6 +4,7 @@ import path from "node:path";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
 import { prisma } from "@/app/lib/prisma";
+import { warehouseShadowGate } from "@/lib/warehouseShipGate";
 import { getPartnerSession } from "@/app/lib/partnerAuth";
 import { normalizeProviderKey } from "@/galaxus/supplier/providerKey";
 import { canPartnerAccessDecathlonOrder } from "@/decathlon/orders/partnerLineScope";
@@ -193,6 +194,8 @@ export async function POST(
 ) {
   try {
     const { orderId } = await params;
+    const shadow = await warehouseShadowGate(request, "decathlon/orders/documents/label", () => ({ channel: "DECATHLON", action: "Impression de l'étiquette", orderId }));
+    if (shadow) return shadow;
     const order = await resolveDecathlonOrder(orderId);
     if (!order) {
       return NextResponse.json({ ok: false, error: "Order not found" }, { status: 404 });

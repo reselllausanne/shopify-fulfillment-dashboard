@@ -6,6 +6,15 @@ import { shopifyGraphQL } from "@/lib/shopifyAdmin";
  * deleted) are never re-read by `syncShopifyReturnsFromAdmin`, which only lists
  * active returns. This pass re-checks every locally pending Shopify return by id
  * and records the Shopify outcome. It never writes to Shopify.
+ *
+ * Until 2026-12-11 it ran only by hand and parked every ended return in a limbo
+ * status (canceled_on_shopify, closed_on_shopify…) that no screen listed, so the
+ * files stayed open forever. Now it runs by itself (at most hourly, from the
+ * returns screen) and closes what is unambiguous, journaled:
+ *   - cancelled / declined on Shopify, no parcel here       -> canceled
+ *   - closed on Shopify with a refund made after the return -> completed
+ * What needs a person (closed without a refund, deleted, a receipt that failed)
+ * keeps its *_on_shopify status and shows in « À remettre à plat ».
  */
 
 const LOCAL_PENDING = ["pending_receipt", "failed"];
@@ -19,7 +28,8 @@ const RETURN_NODES_QUERY = `#graphql
         name
         status
         closedAt
-        order { name cancelledAt displayFinancialStatus }
+        createdAt
+        order { name cancelledAt displayFinancialStatus refunds(first: 20) { createdAt } }
       }
     }
   }
@@ -30,6 +40,8 @@ export type ShopifyReturnSnapshot = {
   closedAt: string | null;
   orderCancelledAt: string | null;
   financialStatus: string | null;
+  /** A refund on the order made after the return was opened. */
+  refundedSinceReturn?: boolean;
 } | null;
 
 export type ReturnSyncAction =
@@ -39,24 +51,36 @@ export type ReturnSyncAction =
 export function decideReturnSyncAction(
   snapshot: ShopifyReturnSnapshot,
   createdAt: Date,
-  now: Date = new Date()
+  now: Date = new Date(),
+  localStatus: string = "pending_receipt"
 ): ReturnSyncAction {
   if (!snapshot) {
     return { kind: "set_local_status", localStatus: "missing_on_shopify", reason: "Return not found on Shopify" };
   }
   const status = snapshot.status.toUpperCase();
+  // Nothing received here: a cancelled return has nothing left to do. A failed receipt may mean the parcel is here.
+  const nothingHere = localStatus === "pending_receipt";
   if (status === "CANCELED") {
-    return { kind: "set_local_status", localStatus: "canceled_on_shopify", reason: "Return cancelled on Shopify" };
+    return nothingHere
+      ? { kind: "set_local_status", localStatus: "canceled", reason: "Return cancelled on Shopify, no parcel received: closed automatically" }
+      : { kind: "set_local_status", localStatus: "canceled_on_shopify", reason: "Return cancelled on Shopify" };
   }
   if (status === "DECLINED") {
-    return { kind: "set_local_status", localStatus: "declined_on_shopify", reason: "Return declined on Shopify" };
+    return nothingHere
+      ? { kind: "set_local_status", localStatus: "canceled", reason: "Return declined on Shopify, no parcel received: closed automatically" }
+      : { kind: "set_local_status", localStatus: "declined_on_shopify", reason: "Return declined on Shopify" };
   }
   if (status === "CLOSED") {
-    return { kind: "set_local_status", localStatus: "closed_on_shopify", reason: "Return closed on Shopify outside the receipt flow" };
+    return nothingHere && snapshot.refundedSinceReturn
+      ? { kind: "set_local_status", localStatus: "completed", reason: "Return closed and refunded on Shopify outside the app: closed automatically" }
+      : { kind: "set_local_status", localStatus: "closed_on_shopify", reason: "Return closed on Shopify outside the receipt flow" };
   }
   const ageDays = (now.getTime() - createdAt.getTime()) / 86_400_000;
   return { kind: "keep", stale: ageDays > STALE_DAYS };
 }
+
+/** Local statuses the sync ends for good (the others wait for the SAV in « À remettre à plat »). */
+const AUTO_TERMINAL = new Set(["canceled", "completed"]);
 
 export type ReturnSyncPlanRow = {
   id: string;
@@ -88,6 +112,9 @@ async function fetchSnapshots(ids: string[]): Promise<Map<string, ShopifyReturnS
               closedAt: node.closedAt ?? null,
               orderCancelledAt: node.order?.cancelledAt ?? null,
               financialStatus: node.order?.displayFinancialStatus ?? null,
+              refundedSinceReturn: (node.order?.refunds ?? []).some(
+                (r: any) => r?.createdAt && node.createdAt && new Date(r.createdAt).getTime() >= new Date(node.createdAt).getTime() - 60_000
+              ),
             }
           : null
       );
@@ -113,7 +140,7 @@ export async function planShopifyReturnStatusSync(now: Date = new Date()): Promi
       localStatus: r.localStatus,
       shopifyStatus: snap?.status ?? null,
       financialStatus: snap?.financialStatus ?? null,
-      action: decideReturnSyncAction(snap, r.createdAt, now),
+      action: decideReturnSyncAction(snap, r.createdAt, now, r.localStatus),
     };
   });
 }
@@ -124,17 +151,24 @@ export async function applyShopifyReturnStatusSync(plan: ReturnSyncPlanRow[]): P
   for (const row of plan) {
     const current = await prisma.marketplaceReturn.findUnique({
       where: { id: row.id },
-      select: { localStatus: true, auditLogJson: true },
+      select: { localStatus: true, auditLogJson: true, rawJson: true },
     });
     if (!current || !LOCAL_PENDING.includes(current.localStatus)) continue;
     const audit = Array.isArray(current.auditLogJson) ? current.auditLogJson : [];
+    const raw = (current.rawJson && typeof current.rawJson === "object" && !Array.isArray(current.rawJson) ? current.rawJson : {}) as Record<string, any>;
+    // The stored Shopify status follows Shopify (it stayed "OPEN" on every ended file).
+    const rawJson = row.shopifyStatus && raw.return ? { ...raw, return: { ...raw.return, status: row.shopifyStatus } } : undefined;
     if (row.action.kind === "set_local_status") {
-      await prisma.marketplaceReturn.update({
-        where: { id: row.id },
+      const terminal = AUTO_TERMINAL.has(row.action.localStatus);
+      // Only if still where we read it: a SAV action in between wins.
+      const res = await prisma.marketplaceReturn.updateMany({
+        where: { id: row.id, localStatus: current.localStatus },
         data: {
           localStatus: row.action.localStatus,
           miraklStatus: row.shopifyStatus,
           syncedAt: at,
+          ...(terminal ? { processStep: "close_done", completedAt: at } : {}),
+          ...(rawJson ? { rawJson } : {}),
           auditLogJson: [
             ...audit,
             {
@@ -146,17 +180,47 @@ export async function applyShopifyReturnStatusSync(plan: ReturnSyncPlanRow[]): P
               shopifyStatus: row.shopifyStatus,
               financialStatus: row.financialStatus,
               reason: row.action.reason,
+              auto: terminal,
             },
           ],
         },
       });
-      updated += 1;
+      updated += res.count;
     } else if (row.shopifyStatus) {
       await prisma.marketplaceReturn.update({
         where: { id: row.id },
-        data: { miraklStatus: row.shopifyStatus, syncedAt: at },
+        data: { miraklStatus: row.shopifyStatus, syncedAt: at, ...(rawJson ? { rawJson } : {}) },
       });
     }
   }
   return { updated };
+}
+
+const AUTO_SYNC_CURSOR = "shopify_return_status";
+const AUTO_SYNC_EVERY_MS = 60 * 60_000;
+
+/**
+ * The status sync, by itself: at most once an hour (cursor in marketplace_return_sync_cursors), claimed first so
+ * two screens never run it together. Reads Shopify, writes only our database. Never throws.
+ */
+export async function maybeAutoSyncShopifyReturnStatuses(now: Date = new Date()): Promise<{ ran: boolean; updated?: number; error?: string }> {
+  try {
+    const cutoff = new Date(now.getTime() - AUTO_SYNC_EVERY_MS);
+    await prisma.marketplaceReturnSyncCursor.upsert({
+      where: { platform: AUTO_SYNC_CURSOR },
+      create: { platform: AUTO_SYNC_CURSOR, lastSuccessfulSyncAt: null },
+      update: {},
+    });
+    const claim = await prisma.marketplaceReturnSyncCursor.updateMany({
+      where: { platform: AUTO_SYNC_CURSOR, OR: [{ lastSuccessfulSyncAt: null }, { lastSuccessfulSyncAt: { lt: cutoff } }] },
+      data: { lastSuccessfulSyncAt: now },
+    });
+    if (claim.count !== 1) return { ran: false };
+    const plan = await planShopifyReturnStatusSync(now);
+    const { updated } = await applyShopifyReturnStatusSync(plan);
+    return { ran: true, updated };
+  } catch (error) {
+    console.warn("[RETURNS][STATUS-SYNC][AUTO]", error);
+    return { ran: false, error: error instanceof Error ? error.message : String(error) };
+  }
 }
