@@ -10,7 +10,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * The buttons of the Gorgias card (POST, JSON body). Two actions, both internal, none touches the shop or the customer:
+ * The buttons of the Gorgias card (POST; Gorgias sends a form, the in-app preview sends JSON). Two actions, both internal, none touches the shop or the customer:
  *   ask_theo       { action, order, text, urgent?, agent?, ticket? }  a question to the owner (push + /sav/demandes)
  *   late_informed  { action, order, agent?, ticket? }                 "client prévenu": the order's late pairs leave the list 7 days
  * Gorgias shows the returned `message` and keeps a record in the ticket. The agent id comes from {{action_performer_id}}.
@@ -20,9 +20,11 @@ export async function POST(req: NextRequest) {
   if (!caller) return NextResponse.json({ ok: false, error: "Non autorisé." }, { status: 401 });
   let body: Record<string, unknown>;
   try {
-    body = (await req.json()) as Record<string, unknown>;
+    body = (req.headers.get("content-type") ?? "").includes("application/x-www-form-urlencoded")
+      ? Object.fromEntries(new URLSearchParams(await req.text()))
+      : ((await req.json()) as Record<string, unknown>);
   } catch {
-    return NextResponse.json({ ok: false, error: "JSON invalide" }, { status: 400 });
+    return NextResponse.json({ ok: false, error: "Contenu illisible." }, { status: 400 });
   }
   const action = String(body.action ?? "").trim();
   const order = String(body.order ?? "").trim();

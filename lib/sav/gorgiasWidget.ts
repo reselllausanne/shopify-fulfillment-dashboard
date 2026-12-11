@@ -38,6 +38,9 @@ export type GorgiasWidget = {
   client: string;
   resume: string;
   alerte: string;
+  /** What the card's buttons are prefilled with: the newest order, and the late one (or the newest). */
+  derniere_commande: string;
+  commande_en_retard: string;
   commandes: WidgetOrder[];
   liens: { fiche_client: string; nouveau_retour: string; demandes: string; sav: string };
   /** Why a part is missing, in one sentence each; empty when everything was read. */
@@ -180,7 +183,7 @@ export async function buildGorgiasWidget(emailRaw: string, opts: { now?: Date; b
   const warnings: string[] = [];
   const liens = { fiche_client: `${base}/sav/commande?q=${encodeURIComponent(email)}`, nouveau_retour: `${base}/ops/retours/nouveau`, demandes: `${base}/sav/demandes`, sav: `${base}/sav` };
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    return { client: email || NONE, resume: "Pas d'adresse e-mail sur ce ticket : chercher la commande par son numéro.", alerte: "", commandes: [], liens, avertissements: [], lu_a: now.toISOString() };
+    return { client: email || NONE, resume: "Pas d'adresse e-mail sur ce ticket : chercher la commande par son numéro.", alerte: "", derniere_commande: "", commande_en_retard: "", commandes: [], liens, avertissements: [], lu_a: now.toISOString() };
   }
 
   // The shop (slowest) and the channels in parallel, each inside the Gorgias budget.
@@ -245,5 +248,6 @@ export async function buildGorgiasWidget(emailRaw: string, opts: { now?: Date; b
   const resume = commandes.length === 0 ? "Aucune commande trouvée pour cette adresse." : [`${commandes.length} commande${commandes.length > 1 ? "s" : ""}`, openReturns ? `${openReturns} retour${openReturns > 1 ? "s" : ""} en cours` : "", openQuestions ? `${openQuestions} question${openQuestions > 1 ? "s" : ""} à Théo en attente` : ""].filter(Boolean).join(" · ");
   const alerte = lateOrders.length ? `Retard : ${lateOrders.map((c) => `${c.numero} (${c.retard})`).join(" · ")}` : "";
   const name = files[0]?.customer ? [files[0].customer.firstName, files[0].customer.lastName].filter(Boolean).join(" ") : "";
-  return { client: name ? `${name} · ${email}` : email, resume, alerte, commandes, liens, avertissements: warnings, lu_a: now.toISOString() };
+  const latest = commandes[0]?.numero ?? "";
+  return { client: name ? `${name} · ${email}` : email, resume, alerte, derniere_commande: latest, commande_en_retard: lateOrders[0]?.numero ?? latest, commandes, liens, avertissements: warnings, lu_a: now.toISOString() };
 }
