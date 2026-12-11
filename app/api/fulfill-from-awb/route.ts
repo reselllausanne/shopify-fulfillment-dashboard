@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { prisma } from "@/app/lib/prisma";
+import { warehouseShadowGate } from "@/lib/warehouseShipGate";
 import {
   buildLineItemsByFulfillmentOrder,
   createFulfillment,
@@ -438,6 +439,16 @@ export async function POST(req: NextRequest) {
         );
       }
     }
+
+    // Warehouse screens in « mode à blanc »: answered before any label, fulfillment or e-mail (the /scan screens never carry the marker).
+    const shadow = await warehouseShadowGate(req, "fulfill-from-awb", (b) => ({
+      channel: "SHOPIFY",
+      action: "Étiquette Swiss Post + fulfillment Shopify" + (b.notifyCustomer === false ? "" : " + e-mail client"),
+      shopifyOrderId: b.shopifyOrderId ?? null,
+      selectedUnits: b.selectedUnits ?? null,
+      awb: b.awb ?? null,
+    }));
+    if (shadow) return shadow;
 
     const body = await req.json().catch(() => ({}));
     const staffRole = await getStaffRoleFromRequest(req);

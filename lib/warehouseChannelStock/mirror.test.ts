@@ -62,7 +62,7 @@ const row = (over: Record<string, unknown> = {}) => ({
   priceChf: null, priceSource: "CATALOG", ...over,
 });
 const MAPPINGS = [{ gtin: "0196149312345", providerKey: "STX_0196149312345" }];
-const LIVE = { WAREHOUSE_GALAXUS_MIRROR: "1" };
+const LIVE = { WAREHOUSE_GALAXUS_MIRROR: "1", WAREHOUSE_SHIP_LIVE: "1" };
 
 describe("one pass of the warehouse → channel mirror", () => {
   it("switch off: reads nothing, writes nothing", async () => {

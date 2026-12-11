@@ -54,6 +54,15 @@ export function PageHeader({ title, subtitle, actions }: { title: ReactNode; sub
   );
 }
 
+/** Permanent header badge of the shipping screens while WAREHOUSE_SHIP_LIVE is off (docs/warehouse/SHADOW-MODE.md). */
+export function ShadowBadge() {
+  return (
+    <Chip tone="amber" className="text-sm font-semibold" title="Mode à blanc : rien ne part pour de vrai (aucun envoi, aucun frais de port, aucun e-mail client, rien vers les canaux).">
+      Mode à blanc
+    </Chip>
+  );
+}
+
 const CHIP_TONES: Record<Tone, string> = {
   green: "border-[#BDEFCB] bg-[#E6F9EB] text-[#0A7A2C] dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300",
   amber: "border-[#FBEBC8] bg-[#FEF9E9] text-[#8A5A00] dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300",

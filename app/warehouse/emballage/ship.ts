@@ -49,7 +49,7 @@ const numeric = (gid: string | null | undefined) => /(\d+)$/.exec(String(gid ?? 
 const readJson = async <T extends object>(res: Response): Promise<T> => ((await res.json().catch(() => ({}))) ?? {}) as T;
 const firstError = (d: LabelResponse, res: Response) => d.error || d.userErrors?.[0]?.message || `Échec (${d.status || res.status}).`;
 const fail = (message: string, status = "FAILED", alreadyDone = false): ShipResult => ({ ok: false, status, message, tracking: null, print: null, alreadyDone, shadow: false, reprint: null });
-const shadowed = (what: string): ShipResult => ({ ok: true, status: "SHADOW", message: `${SHADOW_WORDS} (${what}).`, tracking: null, print: null, alreadyDone: false, shadow: true, reprint: null });
+const shadowed = (what: string, d?: object): ShipResult => ({ ok: true, status: "SHADOW", message: `${SHADOW_WORDS} (${what})${(d as { message?: string } | undefined)?.message ? ` · ${(d as { message: string }).message}` : "."}`, tracking: null, print: null, alreadyDone: false, shadow: true, reprint: null });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const localReprint = (d: LabelResponse): Reprint | null => (d.labelData?.base64 ? { kind: "LOCAL", label: { labelData: d.labelData, browserPrintConfig: d.browserPrintConfig } } : null);
 
@@ -108,7 +108,7 @@ export async function fulfillShopify(p: ShopifyFulfill): Promise<ShipResult> {
     }),
   });
   const d = await readJson<LabelResponse & { shadow?: boolean }>(res);
-  if (isShadow(d)) return shadowed("Shopify");
+  if (isShadow(d)) return shadowed("Shopify", d);
   if (d.status === "NEEDS_UNIT_SELECTION") return { ...fail(d.error || "Choisir les articles de ce colis.", "NEEDS_UNIT_SELECTION"), needsUnitSelection: true };
   if (!res.ok || !d.ok) return fail(firstError(d, res), d.status ?? "FAILED", d.status === "ALREADY_FULFILLED");
   const already = d.status === "ALREADY_FULFILLED";
@@ -162,7 +162,7 @@ export async function galaxusDirectLabel(p: { orderDbId: string; selection: Dire
   const d = await readJson<LabelResponse & { shadow?: boolean }>(res);
   if (isShadow(d)) {
     closeNote();
-    return shadowed("Galaxus direct");
+    return shadowed("Galaxus direct", d);
   }
   if (res.status === 409) {
     closeNote();
@@ -248,7 +248,7 @@ export async function decathlonShip(p: { orderRef: string; items: DirectShipSele
   const orderId = encodeURIComponent(p.orderRef);
   const res = await whFetch(`/api/decathlon/orders/${orderId}/ship`, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ items: p.items }) });
   const d = await readJson<DecathlonShipped>(res);
-  if (isShadow(d)) return shadowed("Decathlon");
+  if (isShadow(d)) return shadowed("Decathlon", d);
   if (!res.ok || !d.ok) {
     const msg = String(d.error ?? "");
     if (/already ship/i.test(msg)) return { ...fail("Déjà expédiée sur Decathlon.", "ALREADY_FULFILLED", true), reprint: { kind: "DECATHLON", orderId: p.orderRef, shipmentId: null } };
@@ -301,7 +301,7 @@ export async function returnToHome(code: string): Promise<ShipResult> {
   try {
     const res = await whFetch("/api/scan-return-to-home", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ code, includeLabelData: true }) });
     const d = await readJson<LabelResponse & { shadow?: boolean }>(res);
-    if (isShadow(d)) return shadowed("retour maison");
+    if (isShadow(d)) return shadowed("retour maison", d);
     if (!res.ok || !d.ok) return fail(firstError(d, res), d.status ?? "FAILED");
     const print = d.labelData?.base64 || d.printJobResult ? await presentLabel(d) : null;
     return { ok: true, status: d.status ?? "CREATED", message: "Étiquette retour maison créée.", tracking: d.trackingNumber ?? null, print, alreadyDone: false, shadow: false, reprint: localReprint(d) };
@@ -391,9 +391,10 @@ export type BoxResult = { ok: boolean; shadow: boolean; message: string; shipmen
  * route. Call it straight from the click: the three document tabs are opened before the first wait, or the
  * browser blocks them.
  */
-export async function closeBox(units: BoxUnit[]): Promise<BoxResult> {
+export async function closeBox(units: BoxUnit[], shipLive = true): Promise<BoxResult> {
   const tabs: Window[] = [];
-  for (let i = 0; i < 3; i += 1) {
+  // « Mode à blanc »: no document will come back, no tab is opened.
+  for (let i = 0; i < (shipLive ? 3 : 0); i += 1) {
     try {
       const w = window.open("about:blank", "_blank");
       if (w) {

@@ -10,7 +10,7 @@ import { useWarehouse } from "../_lib/context";
 import { shortRefOf } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
 import { FeedbackBanner, ScanInput, useScanFlow } from "../_components/scan";
-import { Btn, Card, Chip, EmptyState, ErrorNote, Loading, Notice, PageHeader, Tabs, Td, Th, Thumb, inputCls, rowCls, tableCls, theadCls } from "../_components/ui";
+import { Btn, Card, Chip, EmptyState, ErrorNote, Loading, Notice, PageHeader, ShadowBadge, Tabs, Td, Th, Thumb, inputCls, rowCls, tableCls, theadCls } from "../_components/ui";
 import { isPicked, locationLabel } from "../prelevement/pick";
 import {
   BOX_CHANNEL,
@@ -100,7 +100,7 @@ function Where({ r }: { r: ShippingRow }) {
   return <span className="text-xs text-slate-500 dark:text-slate-400">{r.note}</span>;
 }
 
-function ParcelCard({ parcel, busy, onClose, onRemove }: { parcel: Parcel; busy: boolean; onClose: () => void; onRemove: (e: PackEntry) => void }) {
+function ParcelCard({ parcel, busy, simulated, onClose, onRemove }: { parcel: Parcel; busy: boolean; simulated?: string | null; onClose: () => void; onRemove: (e: PackEntry) => void }) {
   const note = parcel.entries.some((e) => e.box?.deliveryNote);
   return (
     <Card
@@ -119,6 +119,11 @@ function ParcelCard({ parcel, busy, onClose, onRemove }: { parcel: Parcel; busy:
         )
       }
     >
+      {simulated ? (
+        <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm font-semibold text-amber-800 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300" title={simulated}>
+          À blanc — rien n&apos;est parti
+        </div>
+      ) : null}
       <ul>
         {parcel.entries.map((e) => (
           <li key={e.key} className="flex items-center justify-between gap-3 border-b border-slate-100 px-4 py-2 last:border-0 dark:border-slate-800">
@@ -140,6 +145,10 @@ function ParcelCard({ parcel, busy, onClose, onRemove }: { parcel: Parcel; busy:
 /** The packing desk: each scanned pair goes into its parcel; a closed parcel gets its label. */
 export default function PackingPage() {
   const wh = useWarehouse();
+  // « Mode à blanc » (WAREHOUSE_SHIP_LIVE off): the channel routes answer without shipping anything.
+  const shipLive = wh.config?.flags.shipLive === true;
+  /** Parcels closed « à blanc »: kept open here with their banner, never marked as labelled in the book. */
+  const [simulated, setSimulated] = useState<Record<string, string>>({});
   const board = useLoad<ShippingBoard>(() => whGet("shipping/board"), [], { intervalMs: 60_000 });
   const [tab, setTab] = useState<TabId>("here");
   const [search, setSearch] = useState("");
@@ -197,6 +206,11 @@ export default function PackingPage() {
     // This station's pairs of the parcel, as the session holds them right now.
     const inside = orders.store.getSnapshot().mine.filter((e) => keys.has(e.key));
     const result = await shipParcel(parcel.entries.map((e) => e.row));
+    if (result.shadow) {
+      setSimulated((m) => ({ ...m, [parcel.key]: result.message }));
+      flow.notify("warn", `${parcel.label} · À blanc — rien n'est parti`, result.message);
+      return;
+    }
     if (!result.ok && !result.alreadyDone) {
       flow.notify("error", `${parcel.label} : colis non fermé.`, result.message);
       return;
@@ -220,7 +234,12 @@ export default function PackingPage() {
       flow.notify("warn", `${parcel.label} : carton déjà fermé.`);
       return;
     }
-    const result = await closeBox(inside.map(boxUnitOf));
+    const result = await closeBox(inside.map(boxUnitOf), shipLive);
+    if (result.shadow) {
+      setSimulated((m) => ({ ...m, [parcel.key]: result.message }));
+      flow.notify("warn", `${parcel.label} · À blanc — rien n'est parti`, result.message);
+      return;
+    }
     const sent = new Map<string, string | null>();
     for (const s of result.shipments) for (const id of s.orderDbIds) sent.set(id, s.tracking);
     const left = inside.filter((e) => sent.has(e.galaxusOrderDbId));
@@ -375,7 +394,7 @@ export default function PackingPage() {
 
   return (
     <>
-      <PageHeader title="Emballage" />
+      <PageHeader title="Emballage" actions={shipLive ? null : <ShadowBadge />} />
 
       <div className="mb-4 space-y-3">
         <ScanInput prompt="Scanner une paire" busy={flow.busy} disabled={wh.readOnly} onScan={flow.submit} />
@@ -412,6 +431,7 @@ export default function PackingPage() {
               key={p.key}
               parcel={p}
               busy={busy}
+              simulated={simulated[p.key] ?? null}
               onClose={() => void flow.run(() => (p.kind === "BOX" ? closeCarton(p) : closeOrder(p)))}
               onRemove={removeEntry}
             />
