@@ -62,15 +62,16 @@ export type ParcelCode = { key: string; lineRef: string; code: string; via: "AWB
  * (taking the AWB from one row and the line from another was refused with 409). A scanned AWB comes first, then
  * a row's inbound tracking, then a product barcode (GTIN path: nothing is written as AWB).
  */
-export function shopifyAnchor(rows: ShippingRow[], codes: ParcelCode[] = []): { awb: string; lineRef: string; gtinFulfill: boolean } | null {
+export function shopifyAnchor(rows: ShippingRow[], codes: ParcelCode[] = []): { awb: string; lineRef: string; gtinFulfill: boolean; persistAwb: boolean } | null {
   const scannedAwb = codes.find((c) => c.via === "AWB" && rows.some((r) => r.key === c.key));
-  if (scannedAwb) return { awb: scannedAwb.code, lineRef: scannedAwb.lineRef, gtinFulfill: false };
+  if (scannedAwb) return { awb: scannedAwb.code, lineRef: scannedAwb.lineRef, gtinFulfill: false, persistAwb: true };
+  // The purchase tracking the book knows (maybe another supplier's): it names the line, it is never kept as the StockX AWB.
   const tracked = rows.find((r) => r.tracking);
-  if (tracked) return { awb: tracked.tracking!, lineRef: tracked.lineRef, gtinFulfill: false };
+  if (tracked) return { awb: tracked.tracking!, lineRef: tracked.lineRef, gtinFulfill: false, persistAwb: false };
   const scannedGtin = codes.find((c) => c.via === "GTIN" && rows.some((r) => r.key === c.key));
-  if (scannedGtin) return { awb: scannedGtin.code, lineRef: scannedGtin.lineRef, gtinFulfill: true };
+  if (scannedGtin) return { awb: scannedGtin.code, lineRef: scannedGtin.lineRef, gtinFulfill: true, persistAwb: false };
   const withGtin = rows.find((r) => r.gtin);
-  if (withGtin) return { awb: withGtin.gtin!, lineRef: withGtin.lineRef, gtinFulfill: true };
+  if (withGtin) return { awb: withGtin.gtin!, lineRef: withGtin.lineRef, gtinFulfill: true, persistAwb: false };
   return null;
 }
 
@@ -83,6 +84,8 @@ export type ShopifyFulfill = {
   selectedUnits: Array<{ lineItemId: string; quantity: number }>;
   unitSelectionConfirmed: boolean;
   gtinFulfill: boolean;
+  /** false: the code is not a StockX parcel number, the route never stores it as one. */
+  persistAwb?: boolean;
   trackingUrl?: string | null;
   idempotencyKey: string;
 };
@@ -103,6 +106,7 @@ export async function fulfillShopify(p: ShopifyFulfill): Promise<ShipResult> {
       includeLabelData: true,
       allowAlreadyFulfilled: false,
       gtinFulfill: p.gtinFulfill,
+      ...(p.persistAwb === false ? { persistAwb: false } : {}),
       notifyCustomer: true,
       scanSessionKey: null,
     }),
@@ -136,6 +140,7 @@ async function shipShopify(rows: ShippingRow[], codes: ParcelCode[]): Promise<Sh
     selectedUnits: selectionOf(rows).map((s) => ({ lineItemId: numeric(s.lineId), quantity: s.quantity })),
     unitSelectionConfirmed: true,
     gtinFulfill: anchor.gtinFulfill,
+    persistAwb: anchor.persistAwb,
     idempotencyKey: `emballage:SHOPIFY:${rows.map((r) => `${numeric(r.lineRef)}#${r.unitNo}`).sort().join("+")}:${anchor.awb.toUpperCase()}`,
   });
 }

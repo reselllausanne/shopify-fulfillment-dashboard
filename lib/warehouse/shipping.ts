@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { boardVersion, cachedBoard, invalidateShippingBoard } from "./boardCache";
 import { classifyScan } from "./codes";
 import { isSalesLinkEnabled } from "./config";
 import type { WarehouseConn, WarehouseDb } from "./db";
@@ -124,6 +125,7 @@ export async function searchShipping(query: string): Promise<{ hits: SearchHit[]
 
 let source: ShippingSource | null = null;
 export function setShippingSource(next: ShippingSource | null): void {
+  if (next !== source) invalidateShippingBoard();
   source = next;
 }
 
@@ -169,6 +171,8 @@ export type ShippingBoard =
   | {
       available: true;
       at: string;
+      /** Fingerprint of the board: a screen sends it back to learn whether anything changed. */
+      version?: string;
       rows: ShippingRow[];
       counts: Record<ShippingStep, number>;
       /** Units that need a person today (see whyBlocked). */
@@ -361,11 +365,10 @@ function summarize(rows: ShippingRow[]) {
   return { counts, blocked, channels: [...channels.values()].sort((a, b) => a.label.localeCompare(b.label)), countries: [...countries].sort() };
 }
 
-export async function getShippingBoard(conn: WarehouseConn, opts: { fresh?: boolean } = {}): Promise<ShippingBoard> {
-  if (!source) return { available: false, reason: "La liste des commandes n'est pas branchée sur cette installation." };
+async function buildShippingBoard(conn: WarehouseConn, src: ShippingSource, fresh: boolean): Promise<ShippingBoard> {
   let snapshot: ShippingSnapshot;
   try {
-    snapshot = await source.list(opts);
+    snapshot = await src.list({ fresh });
   } catch {
     return { available: false, reason: "La liste des commandes est illisible pour le moment." };
   }
@@ -375,7 +378,29 @@ export async function getShippingBoard(conn: WarehouseConn, opts: { fresh?: bool
     listActiveAllocations(conn),
   ]);
   const rows = buildShippingRows(snapshot.lines, candidates, allocations);
-  return { available: true, at: snapshot.at, rows, ...summarize(rows), warnings: snapshot.warnings, reservationsEnabled: isSalesLinkEnabled() };
+  const body = { rows, ...summarize(rows), warnings: snapshot.warnings, reservationsEnabled: isSalesLinkEnabled() };
+  return { available: true, at: snapshot.at, version: boardVersion(body), ...body };
+}
+
+/**
+ * The board. `shared` (the screens' routes): built at most once every few seconds for every station together (see
+ * boardCache), since 3000 open lines read by several stations every minute and on every scan would otherwise be
+ * rebuilt each time; any warehouse gesture or order-book write rebuilds it. Without `shared`: built now.
+ */
+export async function getShippingBoard(conn: WarehouseConn, opts: { fresh?: boolean; shared?: boolean } = {}): Promise<ShippingBoard> {
+  const src = source;
+  if (!src) return { available: false, reason: "La liste des commandes n'est pas branchée sur cette installation." };
+  if (!opts.shared) return buildShippingBoard(conn, src, Boolean(opts.fresh));
+  return cachedBoard((fresh) => buildShippingBoard(conn, src, fresh), { fresh: opts.fresh });
+}
+
+/** A screen that already shows version `since` gets « unchanged » instead of the whole list again. */
+export type ShippingBoardAnswer = ShippingBoard | { available: true; unchanged: true; version: string; at: string };
+
+export async function getShippingBoardSince(conn: WarehouseConn, opts: { fresh?: boolean; since?: string | null } = {}): Promise<ShippingBoardAnswer> {
+  const board = await getShippingBoard(conn, { fresh: opts.fresh, shared: true });
+  if (board.available && opts.since && board.version === opts.since) return { available: true, unchanged: true, version: board.version, at: board.at };
+  return board;
 }
 
 // ───────────────────────────── One scan ─────────────────────────────
@@ -420,10 +445,10 @@ export function matchRows(rows: ShippingRow[], code: string, trackingKeys: (c: s
   return { kind: "NOTHING", rows: [] };
 }
 
-export async function scanForShipping(conn: WarehouseConn, rawCode: string): Promise<ShippingScan> {
+export async function scanForShipping(conn: WarehouseConn, rawCode: string, opts: { shared?: boolean } = {}): Promise<ShippingScan> {
   const code = String(rawCode ?? "").trim();
   if (!code) return nothing("Rien à chercher.");
-  const board = await getShippingBoard(conn);
+  const board = await getShippingBoard(conn, { shared: opts.shared });
   if (!board.available) return nothing(board.reason);
 
   const kind = classifyScan(code).kind;

@@ -9,11 +9,14 @@ import type { UnitObservation } from "./types";
  *   Galaxus    the main image of the master data we send, by provider key (null once the key left the feed)
  *   Decathlon  never
  * A line without a photo takes the catalogue's, by barcode first, then by style code. Read in one batch per
- * pass and kept in memory (misses too), so the book's 90-second pass costs at most one query per new code.
+ * pass and kept in memory, misses too: a Decathlon line (never a channel photo) is looked up once per code, then
+ * not again for 30 min; a failed read is retried after 2 min. The book's 90-second pass costs one query at most.
  */
 
 const TTL_MS = 30 * 60_000;
-const cache = new Map<string, { url: string | null; at: number }>();
+/** A catalogue that could not be read is asked again after this, not on every 90-second pass. */
+const ERROR_TTL_MS = 2 * 60_000;
+const cache = new Map<string, { url: string | null; at: number; ttl: number }>();
 
 /** Barcode as the catalogue keys it: digits, no leading zeros. */
 export const gtinKeyOf = (v: string | null | undefined): string | null => {
@@ -55,7 +58,22 @@ export function pickImage(
 
 type Lookup = (gtins: string[], styles: string[]) => Promise<{ byGtin: Map<string, string | null>; byStyle: Map<string, string | null> }>;
 
-/** The catalogue, read once for every missing code: KickDB (barcode and style), our feed variants, our warehouse items. */
+/** Spellings a barcode key can be stored under: as keyed (no leading zeros) and zero-padded to UPC-A / EAN-13 / GTIN-14. */
+export function gtinSpellings(key: string): string[] {
+  const out = new Set<string>([key]);
+  for (const n of [12, 13, 14]) if (key.length <= n) out.add(key.padStart(n, "0"));
+  return [...out];
+}
+/** Spellings a style key can be stored under (keys are upper case). */
+export function styleSpellings(key: string): string[] {
+  return [...new Set([key, key.toUpperCase(), key.toLowerCase()])];
+}
+
+/**
+ * The catalogue, read in ONE query for every missing code: KickDB (barcode, EAN and style), our feed variants,
+ * our warehouse items. Every branch compares a plain indexed column with the code's spellings (no function on
+ * the column), so each branch is an index lookup, never a table scan.
+ */
 export function catalogLookup(db: BookDb): Lookup {
   return async (gtins, styles) => {
     const byGtin = new Map<string, string | null>();
@@ -63,26 +81,26 @@ export function catalogLookup(db: BookDb): Lookup {
     const put = (m: Map<string, string | null>, k: string | null, url: string | null) => {
       if (k && isUrl(url) && !m.get(k)) m.set(k, url.trim());
     };
-    if (gtins.length) {
-      const kick = await db.$queryRaw<Array<{ g: string | null; e: string | null; img: string | null }>>(Prisma.sql`
-        SELECT v."gtin" AS g, v."ean" AS e, p."imageUrl" AS img FROM "KickDBVariant" v JOIN "KickDBProduct" p ON p."id" = v."productId"
-        WHERE p."imageUrl" IS NOT NULL AND (ltrim(v."gtin", '0') IN (${Prisma.join(gtins)}) OR ltrim(v."ean", '0') IN (${Prisma.join(gtins)}))`);
-      for (const r of kick) {
-        put(byGtin, gtinKeyOf(r.g), r.img);
-        put(byGtin, gtinKeyOf(r.e), r.img);
-      }
-      const sv = await db.$queryRaw<Array<{ g: string | null; hosted: string | null; src: string | null; images: unknown }>>(Prisma.sql`
-        SELECT "gtin" AS g, "hostedImageUrl" AS hosted, "sourceImageUrl" AS src, "images" FROM "SupplierVariant" WHERE ltrim("gtin", '0') IN (${Prisma.join(gtins)})`);
-      for (const r of sv) put(byGtin, gtinKeyOf(r.g), r.hosted ?? r.src ?? firstJsonImage(r.images));
-      const wh = await db.$queryRaw<Array<{ g: string | null; img: string | null }>>(Prisma.sql`
-        SELECT a."value" AS g, i."imageUrl" AS img FROM "WarehouseItemAlias" a JOIN "WarehouseItem" i ON i."id" = a."itemId"
-        WHERE a."namespace" = 'GTIN' AND i."imageUrl" IS NOT NULL AND ltrim(a."value", '0') IN (${Prisma.join(gtins)})`);
-      for (const r of wh) put(byGtin, gtinKeyOf(r.g), r.img);
+    const g = [...new Set(gtins.flatMap(gtinSpellings))];
+    const st = [...new Set(styles.flatMap(styleSpellings))];
+    const parts: Prisma.Sql[] = [];
+    if (g.length) {
+      const inG = Prisma.join(g);
+      parts.push(
+        Prisma.sql`SELECT 'g' AS kind, v."gtin" AS code, p."imageUrl" AS img, NULL::jsonb AS images FROM "KickDBVariant" v JOIN "KickDBProduct" p ON p."id" = v."productId" WHERE p."imageUrl" IS NOT NULL AND v."gtin" IN (${inG})`,
+        Prisma.sql`SELECT 'g', v."ean", p."imageUrl", NULL::jsonb FROM "KickDBVariant" v JOIN "KickDBProduct" p ON p."id" = v."productId" WHERE p."imageUrl" IS NOT NULL AND v."ean" IN (${inG})`,
+        Prisma.sql`SELECT 'g', "gtin", COALESCE("hostedImageUrl", "sourceImageUrl"), "images"::jsonb FROM "SupplierVariant" WHERE "gtin" IN (${inG})`,
+        Prisma.sql`SELECT 'g', a."value", i."imageUrl", NULL::jsonb FROM "WarehouseItemAlias" a JOIN "WarehouseItem" i ON i."id" = a."itemId" WHERE a."namespace" = 'GTIN' AND i."imageUrl" IS NOT NULL AND a."value" IN (${inG})`
+      );
     }
-    if (styles.length) {
-      const kick = await db.$queryRaw<Array<{ s: string | null; img: string | null }>>(Prisma.sql`
-        SELECT upper("styleId") AS s, "imageUrl" AS img FROM "KickDBProduct" WHERE "imageUrl" IS NOT NULL AND upper("styleId") IN (${Prisma.join(styles)})`);
-      for (const r of kick) put(byStyle, r.s, r.img);
+    if (st.length) {
+      parts.push(Prisma.sql`SELECT 's', "styleId", "imageUrl", NULL::jsonb FROM "KickDBProduct" WHERE "imageUrl" IS NOT NULL AND "styleId" IN (${Prisma.join(st)})`);
+    }
+    if (!parts.length) return { byGtin, byStyle };
+    const rows = await db.$queryRaw<Array<{ kind: string; code: string | null; img: string | null; images: unknown }>>(Prisma.join(parts, " UNION ALL "));
+    for (const r of rows) {
+      if (r.kind === "s") put(byStyle, String(r.code ?? "").trim().toUpperCase() || null, r.img);
+      else put(byGtin, gtinKeyOf(r.code), r.img ?? firstJsonImage(r.images));
     }
     return { byGtin, byStyle };
   };
@@ -97,18 +115,20 @@ export async function withCatalogImages<T extends Pick<UnitObservation, "imageUr
   if (!missing.length) return observations;
   const fresh = (k: string) => {
     const c = cache.get(k);
-    return c && now - c.at < TTL_MS ? c : null;
+    return c && now - c.at < c.ttl ? c : null;
   };
   const gtins = [...new Set(missing.map((o) => gtinKeyOf(o.gtin)).filter((k): k is string => Boolean(k) && !fresh(`g:${k}`)))];
   const styles = [...new Set(missing.map((o) => styleKeyOf(o.sku)).filter((k): k is string => Boolean(k) && !fresh(`s:${k}`)))];
   if (gtins.length || styles.length) {
     try {
       const found = await lookup(gtins, styles);
-      for (const g of gtins) cache.set(`g:${g}`, { url: found.byGtin.get(g) ?? null, at: now });
-      for (const s of styles) cache.set(`s:${s}`, { url: found.byStyle.get(s) ?? null, at: now });
+      for (const g of gtins) cache.set(`g:${g}`, { url: found.byGtin.get(g) ?? null, at: now, ttl: TTL_MS });
+      for (const s of styles) cache.set(`s:${s}`, { url: found.byStyle.get(s) ?? null, at: now, ttl: TTL_MS });
     } catch (err) {
       console.warn(`[orderbook] catalogue photos: ${(err as Error)?.message ?? err}`);
-      return observations;
+      // Remember the miss briefly: a catalogue that cannot be read is not hit again on every pass.
+      for (const g of gtins) cache.set(`g:${g}`, { url: null, at: now, ttl: ERROR_TTL_MS });
+      for (const s of styles) cache.set(`s:${s}`, { url: null, at: now, ttl: ERROR_TTL_MS });
     }
   }
   const byGtin = new Map<string, string | null>();

@@ -8,7 +8,7 @@ import { directNeedsPopup, mapDirectOpenUnits, shopifyScanIdempotencyKey } from 
 import { useLaneSession, usePackingSession } from "@/app/lib/usePackingSession";
 import { looksLikeManualQuery, shouldAllowScanAutoActions } from "@/app/scan/scanInputGuards";
 import { classifyScan } from "@/lib/warehouse/codes";
-import type { ShippingBoard, ShippingRow, ShippingScan } from "@/lib/warehouse/shipping";
+import type { ShippingBoard, ShippingBoardAnswer, ShippingRow, ShippingScan } from "@/lib/warehouse/shipping";
 import { errorMessage, newOpKey, whGesture, whGet, whPost } from "../_lib/api";
 import { markBook } from "../_lib/book";
 import { useWarehouse } from "../_lib/context";
@@ -80,7 +80,18 @@ export default function PackingPage() {
   const shipLive = wh.config?.flags.shipLive === true;
   /** Parcels closed « à blanc »: kept open here with their banner, never marked as labelled in the book. */
   const [simulated, setSimulated] = useState<Record<string, string>>({});
-  const board = useLoad<ShippingBoard>(() => whGet("shipping/board"), [], { intervalMs: 60_000 });
+  // The list is asked with the version this screen shows: unchanged, the server answers in a few bytes and the
+  // screen keeps what it has (no re-render). The server builds it once for every station (see boardCache).
+  const boardRef = useRef<ShippingBoard | null>(null);
+  const readBoard = async (): Promise<ShippingBoard> => {
+    const prev = boardRef.current;
+    const v = prev?.available ? prev.version : undefined;
+    const answer = await whGet<ShippingBoardAnswer>("shipping/board", v ? { v } : undefined);
+    const next = "unchanged" in answer && prev ? prev : (answer as ShippingBoard);
+    boardRef.current = next;
+    return next;
+  };
+  const board = useLoad<ShippingBoard>(readBoard, [], { intervalMs: 60_000 });
   const [tab, setTab] = useState<TabId>("here");
   const [search, setSearch] = useState("");
   const [shown, setShown] = useState(PAGE);
@@ -224,10 +235,16 @@ export default function PackingPage() {
     await board.reload();
   };
 
-  /** The board, read again when it does not know a unit yet. */
-  const knownRows = async (key?: string): Promise<ShippingRow[]> => {
-    if (key && rowsRef.current.some((r) => r.key === key)) return rowsRef.current;
-    const fresh = await whGet<ShippingBoard>("shipping/board");
+  /** The board, read again only when it does not know this unit yet (by version: unchanged costs a few bytes). */
+  const knownRows = async (key: string): Promise<ShippingRow[]> => {
+    if (rowsRef.current.some((r) => r.key === key)) return rowsRef.current;
+    const fresh = await readBoard();
+    board.setData(fresh);
+    return fresh.available ? fresh.rows : [];
+  };
+  /** The board read again (a line /scan named that this screen does not list yet). */
+  const rereadRows = async (): Promise<ShippingRow[]> => {
+    const fresh = await readBoard();
     board.setData(fresh);
     return fresh.available ? fresh.rows : [];
   };
@@ -246,11 +263,12 @@ export default function PackingPage() {
    * A pair enters its Galaxus warehouse carton: the scan screen's route chooses the order (oldest first, one carton
    * per warehouse). `quiet`: another channel already took the scan, only a real packing conflict is told (as /scan).
    */
-  const packBox = async (scanCode: string, unitId: string | null, labelCode: string | null, quiet = false): Promise<{ entry: PackEntry; boxed: ScanSessionEntry } | null> => {
+  const packBox = async (scanCode: string, unitId: string | null, labelCode: string | null, quiet = false, cartons?: ScanSessionEntry[]): Promise<{ entry: PackEntry; boxed: ScanSessionEntry; known: ShippingRow[] } | null> => {
     let known = rowsRef.current;
     // Two rounds at most: when another station took the unit the route chose meanwhile, the session is read again
     // and the route is asked once more (it then gives the next unit).
-    let current = (await packing.store.refresh()).all;
+    // The open cartons, read now (or just read by the caller: not read twice for one scan).
+    let current = cartons ?? (await packing.store.refresh()).all;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const answer = await addToBox(scanCode, current, unitId);
       if (!answer.ok) {
@@ -280,7 +298,7 @@ export default function PackingPage() {
       const claimed = await packing.store.add(candidate);
       if (claimed.ok) {
         const [entry] = boxEntriesOf([claimed.entry], known);
-        return { entry: { ...entry, scanCode, via: unitId ? "LABEL" : isGtinCode(scanCode) ? "GTIN" : "AWB" }, boxed: claimed.entry };
+        return { entry: { ...entry, scanCode, via: unitId ? "LABEL" : isGtinCode(scanCode) ? "GTIN" : "AWB" }, boxed: claimed.entry, known };
       }
       if (claimed.reason === "CONFLICT" && claimed.conflict.kind === "LINE_UNIT" && attempt === 0) {
         current = (await packing.store.refresh()).all;
@@ -346,7 +364,7 @@ export default function PackingPage() {
   const scanPairLabel = async (code: string) => {
     const scan = await whGet<ShippingScan>("shipping/scan", { code });
     // Every open carton and parcel of every station, read now: a pair another station holds is refused here and by the server.
-    const { taken, pairs } = await takenNow();
+    const { taken, pairs, cartons } = await takenNow();
     const picked = chooseRow(scan, taken, pairs);
     if (!picked.ok) {
       flow.notify(picked.tone, picked.message);
@@ -360,8 +378,8 @@ export default function PackingPage() {
         flow.notify("error", "Ligne sans code-barres.", picked.row.orderRef);
         return;
       }
-      const got = await packBox(scanCode, picked.unitId, code.trim());
-      if (got) await afterClaim(got.entry, got.boxed, null, await knownRows());
+      const got = await packBox(scanCode, picked.unitId, code.trim(), false, cartons);
+      if (got) await afterClaim(got.entry, got.boxed, null, got.known);
       return;
     }
     const got = await intoOrderParcel(picked.row, picked.unitId, code, "LABEL");
@@ -376,7 +394,7 @@ export default function PackingPage() {
     let known = rowsRef.current;
     let found = rowForTarget(known, target, taken, code);
     if (!found.ok && found.reason === "NOT_ON_BOARD") {
-      known = await knownRows();
+      known = await rereadRows();
       found = rowForTarget(known, target, taken, code);
     }
     if (!found.ok) {
@@ -520,7 +538,7 @@ export default function PackingPage() {
         case "PACK_BOX": {
           const got = await packBox(code, null, null, acted || a.mainScanHandled);
           if (got) {
-            await afterClaim(got.entry, got.boxed, null, await knownRows());
+            await afterClaim(got.entry, got.boxed, null, got.known);
             acted = true;
           }
           break;
@@ -550,7 +568,7 @@ export default function PackingPage() {
     setChoice(null);
     if (to === "BOX") {
       const got = await packBox(code, null, null);
-      if (got) await afterClaim(got.entry, got.boxed, null, await knownRows());
+      if (got) await afterClaim(got.entry, got.boxed, null, got.known);
       return;
     }
     const g = scan.gtin;

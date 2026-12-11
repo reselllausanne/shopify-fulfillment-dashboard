@@ -175,6 +175,16 @@ describe.each(CASES)("$name", ({ call, url, body }) => {
   });
 });
 
+describe("reading a document back is never held", () => {
+  it("GET packing slip with the warehouse marker goes on (reprint of a document Mirakl already made)", async () => {
+    const { GET } = await import("@/app/api/decathlon/orders/[orderId]/documents/packing-slip/route");
+    const res = await GET(new Request("http://localhost/api/decathlon/orders/D-1/documents/packing-slip", { headers: MARK }) as never, params("D-1"));
+    const data = await res.json().catch(() => ({}));
+    expect(data.shadow).toBeUndefined();
+    expect(calls).not.toContain("warehouseOperation.create");
+  });
+});
+
 describe("buyer actions from the warehouse screens", () => {
   const url = "http://localhost/api/ops/tasks/action";
   const body = { action: "release", lineKey: "k", channel: "shopify", orderRef: "#1001" };
