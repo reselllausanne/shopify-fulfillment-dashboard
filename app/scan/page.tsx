@@ -389,6 +389,8 @@ export default function ScanPage() {
   const [fulfillLoading, setFulfillLoading] = useState(false);
   const [fulfillResult, setFulfillResult] = useState<FulfillResponse | null>(null);
   const [result, setResult] = useState<ScanResult | null>(null);
+  /** A product barcode nothing answers to: the person picks the pair in the search, the app remembers the code. */
+  const [unknownBarcode, setUnknownBarcode] = useState<string | null>(null);
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [scanSessionKey, setScanSessionKey] = useState<string | null>(null);
   const [awbList, setAwbList] = useState<AwbListItem[]>([]);
@@ -1621,7 +1623,39 @@ export default function ScanPage() {
     }
   };
 
+  /** Remember the barcode for this model and size, then scan it again: the engine takes the oldest order of the pair. */
+  const learnBarcode = async (barcode: string, item: SuggestItem) => {
+    try {
+      const res = await fetch("/api/scan-awb/link-barcode", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ scanned: barcode, orderGtin: item.gtin, name: item.productName, sizeLabel: item.sizeEU }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body?.ok) throw new Error(body?.error || "Le code-barres n'a pas pu être enregistré.");
+    } catch (err: any) {
+      setResult({ ok: false, status: "ERROR", awb: barcode, match: null, error: { message: err?.message || "Erreur réseau" } });
+      focusInput();
+      return;
+    }
+    setUnknownBarcode(null);
+    setCode(barcode);
+    await handleSubmit(barcode, { fromScannerBurst: true });
+  };
+
   const handleSuggestionSelect = (item: SuggestItem) => {
+    if (
+      unknownBarcode &&
+      item.gtin &&
+      item.gtin !== unknownBarcode &&
+      window.confirm(
+        `Le code ${unknownBarcode} est bien celui de :\n\n${item.productName}${item.sizeEU ? ` (${item.sizeEU})` : ""}\n\nOK : le code est retenu et la plus vieille commande de cette paire est traitée.`
+      )
+    ) {
+      closeSuggestions();
+      void learnBarcode(unknownBarcode, item);
+      return;
+    }
     const canonical =
       item.gtin || item.supplierPid || item.buyerPid || item.orderNumber || item.orderId || "";
     setCode(canonical);
@@ -1762,6 +1796,7 @@ export default function ScanPage() {
       if (opts?.fromSuggestion) data.manualSuggest = true;
       const finishedAt = Date.now();
       setResult(data);
+      setUnknownBarcode(data.status === "NOT_FOUND" && /^(\d{8}|\d{12,14})$/.test(scanCodeForPacking) ? scanCodeForPacking : null);
       setHistory((prev) => {
         const prevTs = prev[0]?.ts ? new Date(prev[0].ts).getTime() : null;
         const entry: HistoryItem = {
@@ -2357,6 +2392,11 @@ export default function ScanPage() {
               </p>
             </div>
           ) : null}
+          {unknownBarcode ? (
+            <div className="w-full rounded-lg border-2 border-amber-400 bg-amber-50 px-4 py-3 text-sm text-amber-900" role="status">
+              <b>Code-barres inconnu : {unknownBarcode}.</b> Tape le modèle ci-dessous et choisis la bonne taille. Le code sera retenu et la plus vieille commande de cette paire sera traitée.
+            </div>
+          ) : null}
           <div className="relative w-full">
             <input
               ref={inputRef}
@@ -2529,6 +2569,7 @@ export default function ScanPage() {
               onClick={() => {
                 setCode("");
                 setResult(null);
+                setUnknownBarcode(null);
                 closeSuggestions();
                 focusInput();
               }}
