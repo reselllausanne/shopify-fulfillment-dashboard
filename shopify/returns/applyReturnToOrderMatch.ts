@@ -9,6 +9,8 @@ export type ApplyShopifyReturnToOrderMatchesInput = {
   returnReasonCode?: string | null;
   marketplaceReturnId?: string;
   appliedAt?: Date;
+  /** Delivery country when known: an EU return keeps no default fee. */
+  countryCode?: string | null;
 };
 
 export type ApplyShopifyReturnToOrderMatchesResult = {
@@ -63,6 +65,7 @@ export function mapShopifyReturnReason(code?: string | null): ReturnReason {
 export function computeLineReturnFee(input: {
   line: RequestedShopifyReturnLine;
   fallbackGrossAmount?: number;
+  countryCode?: string | null;
 }): { feeAmount: number; feePercent: number | null; grossAmount: number } {
   const unitAmount = Number(input.line.unitAmount) || 0;
   const qty = Math.max(1, Math.trunc(Number(input.line.quantity) || 1));
@@ -74,6 +77,7 @@ export function computeLineReturnFee(input: {
   const feeResult = computeReturnRestockingFeeTotal({
     lineItems: [input.line as unknown as Record<string, unknown>],
     grossAmount,
+    countryCode: input.countryCode,
   });
 
   const feeAmount = feeResult.restockingFeeTotal;
@@ -176,6 +180,7 @@ export async function applyShopifyReturnToOrderMatches(
     const { feeAmount, feePercent } = computeLineReturnFee({
       line,
       fallbackGrossAmount: revenue,
+      countryCode: input.countryCode,
     });
     const effectiveRevenue = feeAmount;
     const marginAmount = effectiveRevenue - effectiveCost;

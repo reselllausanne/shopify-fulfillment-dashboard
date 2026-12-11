@@ -683,9 +683,13 @@ export async function syncShopifyReturnsFromAdmin(options: {
         unknown
       >;
       const mergedLineItems = mergeReturnLineItemsForStorage(existingRaw.lineItems, lineItems);
+      const existingOrder =
+        existingRaw.order && typeof existingRaw.order === "object" ? (existingRaw.order as Record<string, unknown>) : {};
       const nextRawJson = {
         ...existingRaw,
         order: {
+          // Keeps what the opening stored (e.g. the delivery country, for the EU full refund).
+          ...existingOrder,
           id: orderNode.id,
           name: orderNode.name,
           email: orderEmail,

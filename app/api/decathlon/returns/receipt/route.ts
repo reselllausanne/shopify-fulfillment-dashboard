@@ -43,6 +43,7 @@ function serializeReturn(row: any) {
       restockingFeeTotal = computeReturnRestockingFeeTotal({
         lineItems,
         grossAmount: gross,
+        countryCode: raw?.order?.countryCode ?? null,
       }).restockingFeeTotal;
     }
   } else {

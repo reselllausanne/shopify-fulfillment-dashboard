@@ -376,4 +376,64 @@ describe("requestedReturns", () => {
     expect(prismaMock.marketplaceReturn.upsert).toHaveBeenCalledTimes(1);
     expect(prismaMock.marketplaceReturnSyncCursor.upsert).toHaveBeenCalledTimes(1);
   });
+
+  it("keeps the delivery country stored at opening when it re-syncs a return", async () => {
+    mockShopifyGraphQL.mockResolvedValueOnce({
+      data: {
+        orders: {
+          edges: [
+            {
+              node: {
+                id: "gid://shopify/Order/6327",
+                name: "#6327",
+                email: "buyer@example.com",
+                customer: null,
+                returns: {
+                  edges: [
+                    {
+                      node: {
+                        id: "gid://shopify/Return/eu",
+                        name: "#6327-R1",
+                        status: "OPEN",
+                        createdAt: "2026-12-10T11:56:00Z",
+                        reverseFulfillmentOrders: { edges: [] },
+                        returnLineItems: {
+                          edges: [
+                            {
+                              node: {
+                                id: "gid://shopify/ReturnLineItem/2",
+                                quantity: 1,
+                                fulfillmentLineItem: {
+                                  lineItem: {
+                                    title: "Air Jordan 1",
+                                    sku: "AJ1-42",
+                                    originalUnitPriceSet: { shopMoney: { amount: "199.00", currencyCode: "CHF" } },
+                                  },
+                                },
+                              },
+                            },
+                          ],
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          ],
+        },
+      },
+    });
+    prismaMock.marketplaceReturn.findMany.mockResolvedValueOnce([
+      {
+        externalReturnId: "gid://shopify/Return/eu",
+        localStatus: "pending_receipt",
+        rawJson: { order: { id: "gid://shopify/Order/6327", name: "#6327", countryCode: "FR" } },
+      },
+    ]);
+
+    await syncShopifyReturnsFromAdmin();
+    const order = prismaMock.marketplaceReturn.upsert.mock.calls[0][0].update.rawJson.order;
+    expect(order).toMatchObject({ id: "gid://shopify/Order/6327", name: "#6327", email: "buyer@example.com", countryCode: "FR" });
+  });
 });
