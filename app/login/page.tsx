@@ -49,7 +49,8 @@ function LoginForm() {
   const [error, setError] = useState<string | null>(null);
   const router = useRouter();
   const searchParams = useSearchParams();
-  const callbackUrl = searchParams.get("callbackUrl") || "/";
+  // No page asked for: each role lands on its own home (the owner on the admin home, not the old "/").
+  const callbackUrl = searchParams.get("callbackUrl") || null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -67,7 +68,8 @@ function LoginForm() {
 
       if (res.ok) {
         // Redirect logic handled by the API response or callbackUrl
-        const destination = data.role === "logistics" ? "/scan" : callbackUrl;
+        const home = typeof data.redirect === "string" && data.redirect.startsWith("/") && !data.redirect.startsWith("//") ? data.redirect : "/";
+        const destination = data.role === "logistics" ? "/scan" : callbackUrl && callbackUrl !== "/" ? callbackUrl : home;
         router.push(destination);
         router.refresh();
       } else {

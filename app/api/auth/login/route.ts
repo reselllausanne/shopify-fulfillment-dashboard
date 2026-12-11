@@ -43,7 +43,7 @@ export async function POST(req: NextRequest) {
     const response = NextResponse.json({
       success: true,
       role,
-      redirect: role === "logistics" ? "/scan" : role === "sav" ? "/sav" : "/",
+      redirect: role === "logistics" ? "/scan" : role === "sav" ? "/sav" : role === "admin" ? "/admin" : "/",
     });
 
     // Set HTTP-only cookie
