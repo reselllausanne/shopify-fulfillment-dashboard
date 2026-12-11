@@ -17,6 +17,7 @@ import { lineIsFulfilled, REBUY_WINDOW_DAYS, rebuyJobKey, rebuyWindowAllows } fr
 import { recordVerdict } from "@/lib/stockxBuyer/verdictStore";
 import { isTerminalStockxBuyStatus } from "@/lib/stockxBuyer/terminalStatus";
 import { notifyNtfy } from "@/lib/notify/ntfy";
+import { slugKindConflict } from "@/lib/stockxBuyer/slugSanity";
 
 export type ShopifyJob = {
   key: string;
@@ -418,6 +419,12 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
         await queueSkip("needs_review", "no_slug", line.sku || null);
         continue;
       }
+      const kindConflict = slugKindConflict(line.title, slug);
+      if (kindConflict) {
+        log(`shopify skip ${orderName} slug_mismatch ${kindConflict}`);
+        await queueSkip("needs_review", "slug", `slug_mismatch: ${kindConflict}`);
+        continue;
+      }
       jobs.push({
         key: jobKey("shopify", { lineItemId: line.lineItemId, orderRef: orderName }),
         source: "shopify",
@@ -597,6 +604,12 @@ export async function buildCancelRebuyJobs(opts: {
     if (!slug) {
       log(`rebuy skip ${m.shopifyOrderName}: no_slug ${sku}`);
       await rebuySkip("no_slug", sku);
+      continue;
+    }
+    const kindConflict = slugKindConflict(m.shopifyProductTitle, slug);
+    if (kindConflict) {
+      log(`rebuy skip ${m.shopifyOrderName}: slug_mismatch ${kindConflict}`);
+      await rebuySkip("slug_mismatch", kindConflict);
       continue;
     }
     ready.push(m);
