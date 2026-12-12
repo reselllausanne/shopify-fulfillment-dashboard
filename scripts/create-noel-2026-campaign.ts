@@ -107,24 +107,25 @@ async function ensureDiscount() {
   console.log("code created", r.discountCodeBasicCreate.codeDiscountNode.id);
 }
 
-type Pick = { title: string; url: string; image: string; price: number };
-async function inStockPicks(n: number): Promise<Pick[]> {
-  const d = await sg(`{ collectionByHandle(handle:"livraison-48h"){ products(first:60, sortKey:BEST_SELLING){ nodes{ title handle status onlineStoreUrl totalInventory featuredImage{ url } variants(first:30){ nodes{ price compareAtPrice availableForSale } } } } } }`);
+const STOCK = "EN STOCK · LIVRÉ EN 48 H";
+const EXPRESS = "EXPRESS · AVANT NOËL";
+type Slot = { handle: string; label: string };
+type Pick = { title: string; url: string; image: string; price: number; label: string };
+async function picksFor(slots: readonly Slot[]): Promise<Pick[]> {
   const out: Pick[] = [];
-  for (const p of d.collectionByHandle.products.nodes) {
-    if (p.status !== "ACTIVE" || !p.featuredImage?.url) continue;
-    if (/\((GS|PS|TD|Kids?|Toddler)\)/i.test(p.title)) continue;
+  for (const s of slots) {
+    const d = await sg(`query($h:String!){ productByHandle(handle:$h){ title handle status featuredImage{ url } variants(first:40){ nodes{ price compareAtPrice availableForSale } } } }`, { h: s.handle });
+    const p = d.productByHandle;
+    if (!p || p.status !== "ACTIVE" || !p.featuredImage?.url) throw new Error(`pick not active: ${s.handle}`);
     const vs = p.variants.nodes.filter((v: any) => v.availableForSale && !v.compareAtPrice);
-    if (vs.length < 2) continue;
-    out.push({ title: p.title, url: `${SITE}/products/${p.handle}`, image: p.featuredImage.url, price: Math.min(...vs.map((v: any) => Number(v.price))) });
-    if (out.length === n) break;
+    if (vs.length < 2) throw new Error(`pick not available: ${s.handle}`);
+    out.push({ title: p.title, url: `${SITE}/products/${p.handle}`, image: p.featuredImage.url, price: Math.min(...vs.map((v: any) => Number(v.price))), label: s.label });
   }
-  if (out.length < n) throw new Error(`only ${out.length} in-stock picks`);
   return out;
 }
 
 const card = (p: Pick) =>
-  `<tr><td class="dm-border" style="border-top:1px solid #DDDDD7;padding:18px 0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td width="40%" valign="middle" style="padding-right:16px;"><a href="${utm(p.url)}"><img src="${esc(p.image)}" width="190" alt="${esc(p.title)}" style="display:block;width:100%;max-width:190px;height:auto;border:0;" /></a></td><td width="60%" valign="middle"><p class="dm-muted" style="margin:0 0 6px;font:700 10px Arial,Helvetica,sans-serif;letter-spacing:1px;color:#666660;">EN STOCK · LIVRÉ EN 48 H</p><p class="dm-ink product-name" style="margin:0 0 10px;font:700 17px/22px Arial,Helvetica,sans-serif;color:#101010;">${esc(p.title)}</p><p class="dm-ink" style="margin:0 0 10px;font:700 18px Arial,Helvetica,sans-serif;color:#101010;">dès CHF ${p.price.toFixed(2)}</p><a class="dm-ink" href="${utm(p.url)}" style="font:700 12px Arial,Helvetica,sans-serif;color:#101010;text-decoration:underline;">Voir la paire&nbsp;→</a></td></tr></table></td></tr>`;
+  `<tr><td class="dm-border" style="border-top:1px solid #DDDDD7;padding:18px 0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td width="40%" valign="middle" style="padding-right:16px;"><a href="${utm(p.url)}"><img src="${esc(p.image)}" width="190" alt="${esc(p.title)}" style="display:block;width:100%;max-width:190px;height:auto;border:0;" /></a></td><td width="60%" valign="middle"><p class="dm-muted" style="margin:0 0 6px;font:700 10px Arial,Helvetica,sans-serif;letter-spacing:1px;color:#666660;">${p.label}</p><p class="dm-ink product-name" style="margin:0 0 10px;font:700 17px/22px Arial,Helvetica,sans-serif;color:#101010;">${esc(p.title)}</p><p class="dm-ink" style="margin:0 0 10px;font:700 18px Arial,Helvetica,sans-serif;color:#101010;">dès CHF ${p.price.toFixed(2)}</p><a class="dm-ink" href="${utm(p.url)}" style="font:700 12px Arial,Helvetica,sans-serif;color:#101010;text-decoration:underline;">Voir la paire&nbsp;→</a></td></tr></table></td></tr>`;
 
 const button = (label: string, url: string, dark: boolean) =>
   `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 12px;"><tr><td ${dark ? 'bgcolor="#101010"' : 'class="dm-border"'} style="${dark ? "background:#101010;" : "border:2px solid #101010;"}padding:15px 26px;"><a href="${utm(url)}" style="font:700 13px Arial,Helvetica,sans-serif;letter-spacing:1px;color:${dark ? "#FFFFFF" : "#101010"};text-decoration:none;" ${dark ? "" : 'class="dm-ink"'}>${label}&nbsp;→</a></td></tr></table>`;
@@ -136,6 +137,13 @@ const MAILS = {
     name: "Noël 2026 — A Dernier jour (−10 %)",
     subject: "Dernier jour pour Noël : −10 % jusqu’à minuit",
     preview: "Commande aujourd’hui en stock ou en Express, livré avant le 24.",
+    listTitle: "NOS COUPS DE CŒUR",
+    slots: [
+      { handle: "air-jordan-1-retro-high-og-gorge-green", label: STOCK },
+      { handle: "asics-gel-1130-white-clay-canyon", label: STOCK },
+      { handle: "nike-sb-dunk-low-what-the-p-rod", label: STOCK },
+      { handle: "ugg-lowmel-chestnut", label: EXPRESS },
+    ],
     kicker: "DIMANCHE 13 DÉCEMBRE · JUSQU’À 23 H 59",
     headline: "DERNIER<br />JOUR POUR<br />NOËL.",
     body:
@@ -150,6 +158,13 @@ const MAILS = {
     name: "Noël 2026 — B Stock et Express seulement",
     subject: "Encore à temps pour Noël : stock et Express",
     preview: "Seules les paires en stock et les tailles Express arrivent avant le 24.",
+    listTitle: "EN STOCK À BUSSIGNY",
+    slots: [
+      { handle: "fear-of-god-essentials-fleece-hoodie-light-heather-gray", label: STOCK },
+      { handle: "fear-of-god-essentials-fleece-hoodie-fw24-black", label: STOCK },
+      { handle: "fear-of-god-essentials-fleece-essential-sweatpant-light-heather-gray", label: STOCK },
+      { handle: "supreme-hanes-boxer-briefs-black", label: STOCK },
+    ],
     kicker: "LIVRAISON AVANT NOËL",
     headline: "ENCORE<br />À TEMPS.",
     body:
@@ -167,7 +182,7 @@ const MAILS = {
   const M = MAILS[MAIL as "A" | "B"];
   if (!M) throw new Error("--mail=A|B");
 
-  const picks = await inStockPicks(4);
+  const picks = await picksFor(M.slots);
   console.log("picks", picks.map((x) => `${x.title} ${x.price}`).join(" | "));
 
   const src = readFileSync(PACK, "utf8");
@@ -185,13 +200,13 @@ const MAILS = {
   const intro = `<tr><td class="pad dm-panel" style="padding:30px 38px 8px;background:#FFFFFF;">${M.body}</td></tr>`;
   const box = `<tr><td class="pad dm-panel" style="padding:6px 38px 22px;background:#FFFFFF;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td class="dm-border dm-ink" style="border:2px solid #101010;padding:16px 18px;font:400 15px/22px Arial,Helvetica,sans-serif;color:#101010;">${M.box}</td></tr></table></td></tr>`;
   const ctas = `<tr><td class="pad dm-panel" style="padding:4px 38px 18px;background:#FFFFFF;">${button("VOIR LES PAIRES EN STOCK", `${SITE}/collections/livraison-48h`, true)}${button("VOIR LES TAILLES EXPRESS", `${SITE}/collections/express-delivery`, false)}</td></tr>`;
-  const list = `<tr><td class="pad dm-panel" style="padding:8px 38px 20px;background:#FFFFFF;"><p class="dm-ink" style="margin:0 0 8px;font:700 11px Arial,Helvetica,sans-serif;letter-spacing:1.6px;color:#101010;">EN STOCK À BUSSIGNY</p><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">${picks.map(card).join("")}</table></td></tr>`;
+  const list = `<tr><td class="pad dm-panel" style="padding:8px 38px 20px;background:#FFFFFF;"><p class="dm-ink" style="margin:0 0 8px;font:700 11px Arial,Helvetica,sans-serif;letter-spacing:1.6px;color:#101010;">${M.listTitle}</p><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">${picks.map(card).join("")}</table></td></tr>`;
   const html = head + hero + intro + box + ctas + list + foot;
 
   const text =
     M.text +
     `Voir les paires en stock → ${utm(`${SITE}/collections/livraison-48h`, false)}\nVoir les tailles Express → ${utm(`${SITE}/collections/express-delivery`, false)}\n\n` +
-    "EN STOCK À BUSSIGNY\n" +
+    `${M.listTitle}\n` +
     picks.map((x) => `${x.title} — dès CHF ${x.price.toFixed(2)}\n${utm(x.url, false)}\n`).join("\n") +
     "\nResell Lausanne · Chemin de Bas-de-Plan 6 · 1030 Bussigny\nSe désinscrire : {% unsubscribe_link %}\n";
 
