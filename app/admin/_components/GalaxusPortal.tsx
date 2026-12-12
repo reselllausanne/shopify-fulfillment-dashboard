@@ -16,7 +16,8 @@ export function GalaxusPortalProblems({ summary, status }: { summary: PortalSumm
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const failing = status?.error ?? null;
   const stale = summary ? summary.day !== TODAY() : false;
-  if (!failing && (!summary || summary.differences === 0)) return null;
+  const closed = summary?.closed && summary.closed.lines > 0 ? summary.closed : null;
+  if (!failing && !closed && !summary?.closeSkipped && (!summary || summary.differences === 0)) return null;
 
   return (
     <div className="space-y-2 rounded-lg border border-red-200 bg-red-50/60 p-3 text-sm dark:border-red-900 dark:bg-red-950/30">
@@ -24,6 +25,12 @@ export function GalaxusPortalProblems({ summary, status }: { summary: PortalSumm
         Portail Galaxus{summary && summary.differences ? ` : ${summary.differences} écart${summary.differences > 1 ? "s" : ""} avec notre base` : ""}
         <span className="ml-2 font-normal text-slate-600 dark:text-slate-300">{summary ? `liste du ${summary.day}${stale ? " (pas celle d'aujourd'hui)" : ""}` : ""}</span>
       </div>
+      {closed ? (
+        <p className="text-slate-700 dark:text-slate-300">
+          {closed.lines} position{closed.lines > 1 ? "s" : ""} fermée{closed.lines > 1 ? "s" : ""} automatiquement chez nous (Galaxus ne les attend plus){closed.orders ? `, dont ${closed.orders} commande${closed.orders > 1 ? "s" : ""} annulée${closed.orders > 1 ? "s" : ""}` : ""}.
+        </p>
+      ) : null}
+      {summary?.closeSkipped ? <p className="text-red-700 dark:text-red-300">Fermeture automatique retenue : {summary.closeSkipped}.</p> : null}
       {failing ? <p className="text-red-700 dark:text-red-300">{status?.sessionExpired ? "Téléchargement arrêté : la session du portail Galaxus a expiré, à recopier depuis le navigateur." : `Téléchargement en échec : ${failing}`}</p> : null}
       {summary?.groups.map((g) => {
         const shown = open[g.key] ? g.diffs : g.diffs.slice(0, FIRST);
