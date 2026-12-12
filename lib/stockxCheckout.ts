@@ -522,10 +522,16 @@ async function selectSizeEuOrUs(
     }
   } else {
     // EU-only charts (Moon Boot "EU 39/41") have no EU/US tabs: the tiles are EU already.
-    const re = new RegExp(`^\\s*EU\\s*${size.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\d./])`);
-    const tile = page.locator("button").filter({ hasText: re }).first();
+    // Tile text runs into the price ("EU 39/41189 CHF"): only a decimal or a third may not follow.
+    const re = new RegExp(`^\\s*EU\\s*${size.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![.,/]\\d)(?!\\s*[12]\\/3)`);
+    const tile = page.locator("button,[role=button],[role=option],[role=radio]").filter({ hasText: re }).first();
     if (await tile.isVisible({ timeout: 800 }).catch(() => false)) {
       await tile.click();
+      return { ok: true, used: "EU" };
+    }
+    const label = page.getByText(new RegExp(`^\\s*EU\\s*${size.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`)).first();
+    if (await label.isVisible({ timeout: 800 }).catch(() => false)) {
+      await label.click({ timeout: 5000 });
       return { ok: true, used: "EU" };
     }
   }
