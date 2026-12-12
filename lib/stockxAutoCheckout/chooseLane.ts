@@ -289,7 +289,7 @@ export function isCheckoutShellWithoutLanes(body: string | null | undefined): bo
 export function isNoSellersPage(body: string | null | undefined): boolean {
   const t = String(body || "");
   if (/Review Order|Place Order|Vérifier la commande|Passer la commande/i.test(t)) return false;
-  return /no sellers to buy from|there are no sellers|aucun vendeur|pas de vendeur|review offer|good offer|better offer/i.test(
+  return /no sellers to buy from|there are no sellers|aucun vendeur|pas de vendeur|review offer|good offer|better offer|not available to be bought in your region|pas disponible [^.\n]{0,30}dans votre r[ée]gion/i.test(
     t
   );
 }

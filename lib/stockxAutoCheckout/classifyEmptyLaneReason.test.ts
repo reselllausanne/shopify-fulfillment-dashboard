@@ -18,6 +18,13 @@ describe("classifyEmptyLaneReason", () => {
     );
   });
 
+  it("region-blocked item → oos_no_ask, not a proxy retry", () => {
+    // Galaxus 215334638 LEGO Jabba's Sail Barge: 6 retries + IP rotations every cycle.
+    const body =
+      "Passer au contenu principal\nFAQ\nOpens in new tab\nSorry, this item is not available\n\nThis item is not available to be bought in your region. We apologize for the inconvenience\n\nParcourir pour en savoir plus";
+    expect(classifyEmptyLaneReason(body)).toBe("oos_no_ask");
+  });
+
   it("buyable but STANDARD unparsed — single price present → express_only", () => {
     // #7536 adidas Ultra Boost 4.0 EU42 — buyable 173 CHF Xpress-only.
     const body = "adidas Ultra Boost 4.0\nIl n'en reste que 1\nXpress\n173,00 CHF";
