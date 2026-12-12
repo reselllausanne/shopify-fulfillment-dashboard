@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
+import { Todo } from "@/app/warehouse/orders/Todo";
 import type { OpenOrdersAnswer } from "@/app/api/admin/open-orders/route";
 import type { AdminSummary } from "@/app/api/admin/summary/route";
 import { OPEN_STAGE_LABEL, type OpenOrderRow, type OpenStage } from "@/lib/admin/openOrderStages";
@@ -49,12 +50,18 @@ export default function OpenOrdersPage() {
   const [channel, setChannel] = useState<string>("");
   const [stage, setStage] = useState<OpenStage | "">("");
   const [q, setQ] = useState("");
+  /** The order whose pairs and fixes are unfolded under its row. */
+  const [openKey, setOpenKey] = useState<string | null>(null);
 
   const rows = useMemo(() => orders.data?.rows ?? [], [orders.data]);
   const channels = useMemo(() => Array.from(new Map(rows.map((r) => [r.channel, r.channelLabel])).entries()), [rows]);
   const counts = useMemo(() => {
     const c: Partial<Record<OpenStage, number>> = {};
-    for (const r of rows) c[r.stage] = (c[r.stage] ?? 0) + 1;
+    // A late order counts as a problem AND under the step it is stuck at.
+    for (const r of rows) {
+      c[r.base] = (c[r.base] ?? 0) + 1;
+      if (r.stage === "PROBLEM") c.PROBLEM = (c.PROBLEM ?? 0) + 1;
+    }
     return c;
   }, [rows]);
   const shown = useMemo(() => {
@@ -62,7 +69,7 @@ export default function OpenOrdersPage() {
     return rows.filter(
       (r: OpenOrderRow) =>
         (!channel || r.channel === channel) &&
-        (!stage || r.stage === stage) &&
+        (!stage || r.stage === stage || r.base === stage) &&
         (!text || r.orderName.toLowerCase().includes(text) || (r.customerName ?? "").toLowerCase().includes(text))
     );
   }, [rows, channel, stage, q]);
@@ -137,7 +144,8 @@ export default function OpenOrdersPage() {
                 </tr>
               ) : (
                 shown.map((r) => (
-                  <tr key={r.key} className="border-b border-slate-100 last:border-0 dark:border-slate-800">
+                  <Fragment key={r.key}>
+                  <tr className="border-b border-slate-100 last:border-0 dark:border-slate-800">
                     <td className="whitespace-nowrap px-3 py-2 text-slate-600 dark:text-slate-300">{r.channelLabel}</td>
                     <td className="px-3 py-2">
                       <div className="font-mono font-medium text-slate-900 dark:text-slate-100">
@@ -156,11 +164,22 @@ export default function OpenOrdersPage() {
                     </td>
                     <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-600 dark:text-slate-300">{r.ageDays} j</td>
                     <td className="whitespace-nowrap px-3 py-2 text-right">
+                      <button type="button" aria-expanded={openKey === r.key} onClick={() => setOpenKey(openKey === r.key ? null : r.key)} className="mr-3 rounded-lg bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-700 dark:bg-[#55b3f3] dark:text-slate-950">
+                        {openKey === r.key ? "Fermer" : "Régler"}
+                      </button>
                       <Link href={r.detailHref} className="text-sm font-medium text-slate-700 hover:underline dark:text-slate-200">
-                        Voir →
+                        Fiche client →
                       </Link>
                     </td>
                   </tr>
+                  {openKey === r.key ? (
+                    <tr className="border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950">
+                      <td colSpan={7} className="p-3">
+                        <Todo isAdmin only={{ channel: r.channel, orderRef: r.orderRef }} />
+                      </td>
+                    </tr>
+                  ) : null}
+                  </Fragment>
                 ))
               )}
             </tbody>
@@ -168,7 +187,7 @@ export default function OpenOrdersPage() {
         </div>
         {orders.data ? (
           <p className="text-xs text-slate-400">
-            {shown.length} sur {rows.length} commandes · mis à jour {new Date(orders.data.at).toLocaleTimeString("fr-CH", { timeZone: "Europe/Zurich", hour: "2-digit", minute: "2-digit" })}, rafraîchi toutes les 2 minutes.
+            {shown.length} sur {rows.length} commandes · boutiques lues {orders.data.readAt ? `à ${new Date(orders.data.readAt).toLocaleTimeString("fr-CH", { timeZone: "Europe/Zurich", hour: "2-digit", minute: "2-digit" })}` : "à l'instant"}, relues toutes seules.
           </p>
         ) : null}
       </div>

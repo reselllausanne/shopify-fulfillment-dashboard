@@ -31,7 +31,7 @@ export default function AdminPurchasesPage() {
       <PageHeader title="À acheter" subtitle="Les paires des clients à acheter, la meilleure source pour chacune, et ce que l'acheteur automatique en dit." />
       {role === undefined ? <Loading label="Vérification du compte…" /> : role === "admin" ? (
         <WarehouseProvider>
-          <Todo />
+          <Todo isAdmin />
         </WarehouseProvider>
       ) : <Notice tone="amber">Réservé à l&apos;admin.</Notice>}
     </AdminFrame>

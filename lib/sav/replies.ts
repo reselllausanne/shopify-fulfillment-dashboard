@@ -38,6 +38,7 @@ export const REPLY_LABELS: Record<ReplyKind, string> = {
   CHECKING: "Nous vérifions et revenons vers vous",
 };
 
+const WAITING_TOO_LONG_MS = 7 * 86_400_000;
 const BANK_DELAY: Record<Lang, string> = { fr: "3 à 5 jours ouvrés", de: "3 bis 5 Werktagen", en: "3 to 5 business days" };
 
 const fmtDate = (iso: string | null | undefined, lang: Lang): string => {
@@ -92,9 +93,9 @@ function statusLine(l: SavLine, lang: Lang): string {
       }[lang];
     case "NOT_BOUGHT":
       return {
-        fr: `${a} : en cours d'approvisionnement. Nous vous confirmons la date d'envoi dès qu'elle est connue.`,
-        de: `${a}: in Beschaffung. Wir bestätigen Ihnen das Versanddatum, sobald es feststeht.`,
-        en: `${a}: being sourced. We will confirm the shipping date as soon as it is known.`,
+        fr: `${a} : pas encore parti. Nous sommes en train de nous le procurer et nous vous donnons la date d'envoi dès que nous l'avons.`,
+        de: `${a}: noch nicht versendet. Wir beschaffen den Artikel gerade und nennen Ihnen das Versanddatum, sobald wir es haben.`,
+        en: `${a}: not shipped yet. We are getting it for you and will give you the shipping date as soon as we have it.`,
       }[lang];
     case "SUPPLIER_CANCELLED":
       return {
@@ -132,11 +133,15 @@ export function draftReply(input: ReplyInput): string {
   const date = fmtDate(input.refundDate ?? new Date().toISOString(), lang);
   const ref = order.name;
   const eu = isEuCountry(order.shippingCountry);
+  const ordered = fmtDate(order.createdAt, lang);
+  // Still nothing to send after a week: say sorry and offer the way out, without being asked.
+  const waiting = lines.some((l) => l.stage === "NOT_BOUGHT" || l.stage === "SUPPLIER_CANCELLED") && Date.now() - Date.parse(order.createdAt) > WAITING_TOO_LONG_MS;
+  const status = lines.length === 1 ? statusLine(lines[0], lang) : lines.map((l) => `- ${statusLine(l, lang)}`).join("\n");
   const body: Record<ReplyKind, Record<Lang, string>> = {
     STATUS: {
-      fr: `Voici où en est votre commande ${ref} :\n${lines.map((l) => `- ${statusLine(l, "fr")}`).join("\n")}`,
-      de: `Hier der Stand Ihrer Bestellung ${ref}:\n${lines.map((l) => `- ${statusLine(l, "de")}`).join("\n")}`,
-      en: `Here is the status of your order ${ref}:\n${lines.map((l) => `- ${statusLine(l, "en")}`).join("\n")}`,
+      fr: `Merci pour votre message${waiting ? ", et désolé pour l'attente" : ""}. Voici où en est votre commande ${ref} du ${ordered} :\n\n${status}${waiting ? "\n\nSi vous préférez ne pas attendre, répondez simplement à ce message : nous annulons la commande et vous remboursons intégralement." : ""}`,
+      de: `Vielen Dank für Ihre Nachricht${waiting ? " und entschuldigen Sie die Wartezeit" : ""}. Hier der Stand Ihrer Bestellung ${ref} vom ${ordered}:\n\n${status}${waiting ? "\n\nWenn Sie nicht länger warten möchten, antworten Sie einfach auf diese Nachricht: Wir stornieren die Bestellung und erstatten den vollen Betrag." : ""}`,
+      en: `Thank you for your message${waiting ? ", and sorry for the wait" : ""}. Here is where your order ${ref} of ${ordered} stands:\n\n${status}${waiting ? "\n\nIf you would rather not wait, simply reply to this message: we will cancel the order and refund you in full." : ""}`,
     },
     DELAY_OFFER_CANCEL: {
       fr: `Nous vous présentons nos excuses pour le retard de votre commande ${ref}.\n${lines.map((l) => `- ${statusLine(l, "fr")}`).join("\n")}\n\nSi vous préférez ne pas attendre, nous annulons la commande et vous remboursons intégralement : dites-le-nous simplement en réponse à ce message.`,
