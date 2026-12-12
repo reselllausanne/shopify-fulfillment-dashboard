@@ -155,7 +155,7 @@ describe("evaluatePrecheck", () => {
     expect(isStockxAutoBuyExcluded({ title: "Fear of God Essentials Fleece Hoodie" }).excluded).toBe(
       true
     );
-    expect(isStockxAutoBuyExcluded({ title: "BAPE Shark Full Zip Hoodie" }).excluded).toBe(true);
+    expect(isStockxAutoBuyExcluded({ title: "BAPE Shark Full Zip Hoodie" }).excluded).toBe(false);
     expect(isStockxAutoBuyExcluded({ title: "Crocs Classic Clog Black" }).excluded).toBe(false);
     expect(isStockxAutoBuyExcluded({ title: "Crocs Classic Lined Clog NFL Minnesota Vikings" }).excluded).toBe(
       false

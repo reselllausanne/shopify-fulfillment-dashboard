@@ -8,8 +8,11 @@ MCP: `scripts/stockx-buyer-mcp.ts`.
 
 1. Rebuy sweep (every 15 min): cancelled StockX orders whose Shopify order is alive.
    Rebought only if the pair is still buyable. Sold out / over margin / excluded → skipped.
-2. Shopify: Express and rebuys first, then oldest. Batches of 5 on one browser session.
-3. Galaxus (direct delivery + warehouse): existing night-buyer state machine, same lock.
+2. Shopify: Express and rebuys always first. A standard line runs only when no Galaxus pair
+   waiting for a buy is older. Batches of 5 on one browser session.
+3. Galaxus (direct delivery + warehouse): oldest first, up to the order date of the oldest
+   standard Shopify line still waiting (line overrides, line caps and refund releases always pass).
+   Net effect: Express every cycle, then the oldest order of either channel.
 4. Per pair: ledger block check → GOAT watch → buy → classify → ledger + learning.
 
 ## Dedupe layers (a pair is never bought twice)

@@ -107,12 +107,15 @@ import { sumExternalSpendSince } from "@/lib/stockxBuyer/externalSpend";
 import { watchRefunds } from "@/lib/stockxBuyer/refundWatch";
 import {
   galaxusNeedsCheckoutGap,
+  galaxusPairsBefore,
   galaxusStateStreakOutcome,
   nextFailStreak,
+  oldestPairMs,
   orderForcedPairs,
   orderReleasedFirst,
   shopifyResultStreakOutcome,
   shouldYieldQueue,
+  splitShopifyByAge,
 } from "@/lib/stockxBuyer/queueFairness";
 import { forgetReleased, readReleasedPriority, rememberReleased } from "@/lib/stockxBuyer/refundPriority";
 import { lineCapBypassesBlock, readLineCaps } from "@/lib/stockxBuyer/lineCap";
@@ -739,27 +742,8 @@ function effectiveGalaxusUntil(staticUntil: Date | null): Date | null {
   return staticUntil && staticUntil.getTime() < delay.getTime() ? staticUntil : delay;
 }
 
-async function galaxusPhase(rt: Runtime): Promise<number> {
-  const night = await loadNightState();
-  if (!rt.cfg.dryRun) {
-    const released = await releaseRefundedNightBuys(night);
-    if (released.length) {
-      await saveNightState(night);
-      log(`stockx refund release ${released.length}: ${released.slice(0, 8).join(" ")}`);
-      await notifyNtfy({
-        title: "Remboursement StockX",
-        message: released.slice(0, 8).join(" "),
-        priority: "default",
-        tags: ["money_with_wings"],
-        dedupeKey: `refund:${released.slice(0, 6).join(",")}`,
-      });
-      for (const key of released) {
-        await appendEvent({ t: Date.now(), ev: "release", key: `galaxus:${key}`, by: "stockx_refund" });
-        rt.states.delete(`galaxus:${key}`);
-      }
-      await rememberReleased(released);
-    }
-  }
+/** Galaxus pairs the buyer may try now (blocked and held pairs removed), forced and released first. */
+async function galaxusTodo(rt: Runtime, night: Record<string, PairState>) {
   const untilInclude = await readUntilInclude();
   const overrides = await readLineOverrides();
   const queue = await buildNightQueue({
@@ -782,6 +766,7 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
     .map(pairKey);
   if (forceKeys.length) log(`line-override ${forceKeys.length}`);
   if (includeKeys.length) log(`until-include ${untilInclude.join(",")}`);
+  const pinnedKeys = [...forceKeys, ...capKeys, ...includeKeys, ...[...priority].filter((k) => !forceKeys.includes(k))];
   const todo = orderReleasedFirst(
     queue.filter((p) => {
       // A manual hold blocks a Galaxus pair as it blocks a Shopify line; only a person's line override passes.
@@ -793,11 +778,51 @@ async function galaxusPhase(rt: Runtime): Promise<number> {
       if (forced && overrideBypassesBlock(st?.status, st?.reason, Boolean(forced.slug))) return true;
       return lineCapBypassesBlock(st?.status, st?.reason, caps.has(String(p.galaxusOrderId)));
     }),
-    [...forceKeys, ...capKeys, ...includeKeys, ...[...priority].filter((k) => !forceKeys.includes(k))],
+    pinnedKeys,
     pairKey
   );
+  return { todo, overrides, caps, priority, pinned: new Set(pinnedKeys) };
+}
+
+/** Order date of the oldest Galaxus pair waiting for a buy, or null (none / Galaxus off). */
+async function oldestGalaxusTodoMs(rt: Runtime): Promise<number | null> {
+  const cfg = rt.cfg;
+  if (!cfg.galaxus || cfg.onlyOrders) return null;
+  try {
+    return oldestPairMs((await galaxusTodo(rt, await loadNightState())).todo);
+  } catch (e: any) {
+    log(`galaxus oldest unreadable: ${e?.message || e}`);
+    return null;
+  }
+}
+
+/** `beforeMs`: only pairs ordered up to that date (oldest waiting standard Shopify line). */
+async function galaxusPhase(rt: Runtime, beforeMs: number | null = null): Promise<number> {
+  const night = await loadNightState();
+  if (!rt.cfg.dryRun) {
+    const released = await releaseRefundedNightBuys(night);
+    if (released.length) {
+      await saveNightState(night);
+      log(`stockx refund release ${released.length}: ${released.slice(0, 8).join(" ")}`);
+      await notifyNtfy({
+        title: "Remboursement StockX",
+        message: released.slice(0, 8).join(" "),
+        priority: "default",
+        tags: ["money_with_wings"],
+        dedupeKey: `refund:${released.slice(0, 6).join(",")}`,
+      });
+      for (const key of released) {
+        await appendEvent({ t: Date.now(), ev: "release", key: `galaxus:${key}`, by: "stockx_refund" });
+        rt.states.delete(`galaxus:${key}`);
+      }
+      await rememberReleased(released);
+    }
+  }
+  const { todo: all, overrides, caps, priority, pinned } = await galaxusTodo(rt, night);
+  const todo = galaxusPairsBefore(all, beforeMs, (p) => pinned.has(pairKey(p)));
+  if (all.length && !todo.length) log(`galaxus wait: oldest todo is newer than Shopify ${new Date(beforeMs ?? 0).toISOString().slice(0, 10)}`);
   if (!todo.length) return 0;
-  log(`galaxus queue=${queue.length} todo=${todo.length}`);
+  log(`galaxus todo=${all.length} now=${todo.length}${beforeMs != null ? ` (≤ ${new Date(beforeMs).toISOString().slice(0, 10)})` : ""}`);
   let done = 0;
   // Browser attempts are the scarce resource. Non-StockX lines are an instant verdict:
   // they must not eat the per-cycle slots (278 todo were 90 % non-StockX = 20+ cycles).
@@ -1168,9 +1193,12 @@ export async function runCycle(rt: Runtime): Promise<CycleResult> {
     return { shopifyTried, galaxusTried, shopifyQueue, rebuyQueue: rt.rebuyJobs.length };
   }
 
+  // Express first, then the oldest order of either channel: a standard Shopify line waits
+  // while a Galaxus pair is older, and Galaxus stops at the oldest waiting Shopify line.
+  const galaxusOldestMs = cfg.shopify ? await oldestGalaxusTodoMs(rt) : null;
+  let shopifyDeferredMs: number | null = null;
   if (cfg.shopify) {
     rt.shopifyFailStreak = 0;
-    // Customers first: drain the Shopify queue (up to 4 batches) before any Galaxus work.
     const rounds = cfg.once ? 1 : 4;
     for (let round = 0; round < rounds; round += 1) {
       if (shouldYieldQueue(rt.shopifyFailStreak)) {
@@ -1200,7 +1228,12 @@ export async function runCycle(rt: Runtime): Promise<CycleResult> {
       const ordered = orderQueue(
         all.map((j) => ({ ...j, express: j.express || j.rebuyOfCancelled })) as Array<ShopifyJob & { express: boolean }>
       );
-      log(`shopify queue=${ordered.length} (express/rebuy first)`);
+      const split = splitShopifyByAge(ordered, galaxusOldestMs);
+      shopifyDeferredMs = split.deferredOldestMs;
+      log(
+        `shopify queue=${ordered.length} now=${split.now.length} (express/rebuy first` +
+          (galaxusOldestMs != null ? `, standard ≤ galaxus ${new Date(galaxusOldestMs).toISOString().slice(0, 10)})` : ")")
+      );
       if (round === 0 && !cfg.dryRun) {
         const slaLines: SlaLine[] = [];
         for (const j of ordered) {
@@ -1219,8 +1252,8 @@ export async function runCycle(rt: Runtime): Promise<CycleResult> {
         }
         await maybeDailyShopifySla(slaLines).catch(() => undefined);
       }
-      if (!ordered.length) break;
-      const tried = await shopifyPhase(rt, ordered);
+      if (!split.now.length) break;
+      const tried = await shopifyPhase(rt, split.now);
       shopifyTried += tried;
       if (!tried || (await isHalted()) || (!cfg.once && !(await isOn()))) break;
     }
@@ -1229,7 +1262,7 @@ export async function runCycle(rt: Runtime): Promise<CycleResult> {
   // `--orders=#…` names Shopify orders: it must never start a real Galaxus phase on the side.
   if (cfg.galaxus && !cfg.onlyOrders && !(await isHalted()) && !(await exists(NIGHT_HALT_FILE)) && (cfg.once || (await isOn()))) {
     rt.galaxusFailStreak = 0;
-    galaxusTried = await galaxusPhase(rt);
+    galaxusTried = await galaxusPhase(rt, shopifyDeferredMs);
   }
   rt.phase = "idle";
   await writeStatus(rt, { shopifyQueue, rebuyQueue: rt.rebuyJobs.length });

@@ -72,12 +72,12 @@ const DEFAULT_MARGIN_FLOOR_PCT = 0.05;
 const DEFAULT_STALE_HOURS = 24;
 
 /**
- * Brands / lines we must NOT source on StockX (not website stock). These almost never
- * make sense to auto-buy on StockX: BAPE, Fear of God *Essentials*, Crocs. Extendable
- * via STOCKX_AUTOBUY_EXCLUDE_KEYWORDS (comma-separated, case-insensitive substring).
+ * Brands / lines we must NOT source on StockX (not website stock): Fear of God *Essentials*.
+ * Extendable via STOCKX_AUTOBUY_EXCLUDE_KEYWORDS (comma-separated, case-insensitive substring).
+ * BAPE is bought on StockX except the owned fixed-price stock (see nonStockxBuyable).
  * Crocs are not in this list. Only Flash / Lightning McQueen clogs are never-buy.
  */
-const BASE_EXCLUDE_KEYWORDS = ["bape", "bathing ape", "essentials"] as const;
+const BASE_EXCLUDE_KEYWORDS = ["essentials"] as const;
 
 function excludeKeywords(): string[] {
   const extra = (process.env.STOCKX_AUTOBUY_EXCLUDE_KEYWORDS ?? "")

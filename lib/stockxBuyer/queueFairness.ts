@@ -64,6 +64,50 @@ export function dropPriority(existing: readonly string[], key: string): string[]
   return existing.filter((k) => k !== key);
 }
 
+/**
+ * Oldest order first across channels. Shopify Express and rebuys always run. A standard
+ * Shopify line runs only when no Galaxus pair has waited longer (`galaxusOldestMs`).
+ * `deferredOldestMs` = oldest standard line left for later: Galaxus works up to that date.
+ */
+export function splitShopifyByAge<T extends { express: boolean; rebuyOfCancelled?: boolean; createdAt: number }>(
+  jobs: readonly T[],
+  galaxusOldestMs: number | null
+): { now: T[]; deferredOldestMs: number | null } {
+  const now: T[] = [];
+  let deferredOldestMs: number | null = null;
+  for (const j of jobs) {
+    if (j.express || j.rebuyOfCancelled || galaxusOldestMs == null || !(j.createdAt > galaxusOldestMs)) {
+      now.push(j);
+    } else {
+      deferredOldestMs = deferredOldestMs == null ? j.createdAt : Math.min(deferredOldestMs, j.createdAt);
+    }
+  }
+  return { now, deferredOldestMs };
+}
+
+/** Oldest order date of the pairs, or null when there are none. */
+export function oldestPairMs<T extends { orderDate: Date }>(pairs: readonly T[]): number | null {
+  let min: number | null = null;
+  for (const p of pairs) {
+    const t = new Date(p.orderDate).getTime();
+    if (Number.isFinite(t) && (min == null || t < min)) min = t;
+  }
+  return min;
+}
+
+/**
+ * Galaxus pairs not newer than the oldest waiting standard Shopify line. Pinned pairs
+ * (a person's line override, line caps, refund releases) always pass.
+ */
+export function galaxusPairsBefore<T extends { orderDate: Date }>(
+  pairs: readonly T[],
+  beforeMs: number | null,
+  isPinned: (pair: T) => boolean
+): T[] {
+  if (beforeMs == null) return [...pairs];
+  return pairs.filter((p) => isPinned(p) || new Date(p.orderDate).getTime() <= beforeMs);
+}
+
 /** Forced (line-override) pairs: oldest order first, then unit index. Stable for ties. */
 export function orderForcedPairs<T extends { orderDate: Date; unitIndex: number }>(pairs: readonly T[]): T[] {
   return pairs
