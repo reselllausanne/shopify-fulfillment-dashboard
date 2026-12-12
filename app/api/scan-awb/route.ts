@@ -758,13 +758,13 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       }
     }
 
-    const gtinFallback =
-      !hasShipmentMatch && gtinCandidates.length > 0
-        ? // Every barcode we have learned for the same pair counts (lib/barcodeAlias.ts).
-          await resolveGtinFallback(await equivalentGtins(prisma, expandGtinCandidates(gtinCandidates)))
-        : null;
+    // Every barcode known for the same pair counts, learned or from the catalogue (lib/barcodeAlias.ts).
+    const pairCodes = !hasShipmentMatch && gtinCandidates.length > 0 ? await equivalentGtins(prisma, expandGtinCandidates(gtinCandidates)) : [];
+    const gtinFallback = pairCodes.length > 0 ? await resolveGtinFallback(pairCodes) : null;
 
-    const gtinPhoto = gtinFallback ? (await withCatalogImages(prisma, [{ imageUrl: null as string | null, gtin: gtinFallback.gtin, sku: null }]))[0].imageUrl : null;
+    const gtinPhoto = gtinFallback
+      ? ((await withCatalogImages(prisma, pairCodes.map((gtin) => ({ imageUrl: null as string | null, gtin, sku: null })))).find((p) => p.imageUrl)?.imageUrl ?? null)
+      : null;
 
     const hasAnyMatch = hasShipmentMatch || Boolean(gtinFallback);
     const status: ScanStatus = hasAnyMatch ? "FOUND" : "NOT_FOUND";

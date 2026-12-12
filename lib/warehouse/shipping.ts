@@ -1,5 +1,3 @@
-import type { BookDb } from "@/lib/orderbook/book";
-import { withCatalogImages } from "@/lib/orderbook/images";
 import { Prisma } from "@prisma/client";
 import { boardVersion, cachedBoard, invalidateShippingBoard } from "./boardCache";
 import { classifyScan } from "./codes";
@@ -379,8 +377,7 @@ async function buildShippingBoard(conn: WarehouseConn, src: ShippingSource, fres
     listSaleCandidates(conn, gtins, { allowStorageOnly: true }),
     listActiveAllocations(conn),
   ]);
-  // Marketplace lines rarely carry a photo: the catalogue gives one, by barcode then by style code.
-  const rows = await withCatalogImages(conn as unknown as BookDb, buildShippingRows(snapshot.lines, candidates, allocations));
+  const rows = buildShippingRows(snapshot.lines, candidates, allocations);
   const body = { rows, ...summarize(rows), warnings: snapshot.warnings, reservationsEnabled: isSalesLinkEnabled() };
   return { available: true, at: snapshot.at, version: boardVersion(body), ...body };
 }

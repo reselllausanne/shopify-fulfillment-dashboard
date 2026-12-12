@@ -2,9 +2,9 @@
 
 import { useState } from "react";
 import { CONDITION, type Condition } from "@/app/ops/retours/live";
-import { Btn, Modal, Toggle, cx, inputCls } from "../_components/ui";
+import { Btn, Modal, Thumb, Toggle, cx, inputCls } from "../_components/ui";
 
-export type InspectTarget = { id: string; orderName: string; product: string };
+export type InspectTarget = { id: string; orderName: string; product: string; imageUrl?: string | null };
 
 /**
  * The parcel is on the bench: the warehouse says in which state the pair came back, nothing else. No customer, no
@@ -58,7 +58,10 @@ export function InspectReturnModal({ target, onClose, onDone }: { target: Inspec
       }
     >
       <div className="space-y-4">
-        <div className="text-base font-semibold text-slate-900 dark:text-slate-100">{target.product}</div>
+        <div className="flex items-center gap-3">
+          <Thumb src={target.imageUrl} size={96} alt={target.product} />
+          <div className="text-base font-semibold text-slate-900 dark:text-slate-100">{target.product}</div>
+        </div>
         <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="État de la paire">
           {(Object.keys(CONDITION) as Condition[]).map((c) => (
             <button
