@@ -18,7 +18,7 @@ const STAGE_ORDER: Exclude<OpenStage, "PROBLEM">[] = ["TO_BUY", "BOUGHT", "IN_TR
 export type OpenOrderUnit = Pick<
   BookUnit,
   "channel" | "orderKey" | "orderRef" | "state" | "orderedAt" | "eta" | "purchasedAt" | "supplierName" | "tracking" | "express" | "customerName"
-> & { stateSource?: string | null };
+> & { stateSource?: string | null; channelOrderId?: string | null };
 
 const DAY = 86_400_000;
 
@@ -72,6 +72,8 @@ export function groupOpenOrders(units: OpenOrderUnit[], now: Date): OpenOrderRow
       channelLabel: first.channel in CHANNEL_LABEL ? CHANNEL_LABEL[first.channel as Channel] : first.channel,
       orderRef: first.orderRef,
       orderName,
+      // The number Galaxus searches by: on a direct delivery it is not the one of the delivery slip.
+      galaxusRef: first.channel === "GALAXUS_DIRECT" && first.channelOrderId && first.channelOrderId !== first.orderRef ? first.channelOrderId : null,
       orderedAt: first.orderedAt.toISOString(),
       items: list.length,
       stage,
@@ -92,7 +94,7 @@ const MAX_UNITS = 5000;
 export async function loadOpenOrders(db: Pick<PrismaClient, "orderBookUnit">, now: Date = new Date()): Promise<{ rows: OpenOrderRow[]; truncated: boolean }> {
   const units = await db.orderBookUnit.findMany({
     where: { state: { in: [...UNSETTLED_STATES] }, closedAt: null },
-    select: { channel: true, orderKey: true, orderRef: true, state: true, orderedAt: true, eta: true, purchasedAt: true, supplierName: true, tracking: true, express: true, customerName: true, stateSource: true },
+    select: { channel: true, orderKey: true, orderRef: true, state: true, orderedAt: true, eta: true, purchasedAt: true, supplierName: true, tracking: true, express: true, customerName: true, stateSource: true, channelOrderId: true },
     orderBy: { orderedAt: "asc" },
     take: MAX_UNITS,
   });
