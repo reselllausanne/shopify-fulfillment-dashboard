@@ -16,7 +16,13 @@ describe("sizeVerdictFromVariants (EU read on the product's own StockX chart)", 
   it("size missing from the chart or no usable token: never bought", () => {
     expect(sizeVerdictFromVariants([v("40", "US M 7"), v("41", "US M 8")], "45").kind).toBe("no_match");
     expect(sizeVerdictFromVariants([v("38", "US 6")], "38").kind).toBe("no_match");
-    expect(sizeVerdictFromVariants([v("39/41", "")], "39/41").kind).toBe("no_match");
+  });
+
+  it("EU-only chart (Moon Boot 39/41, no US label): buy the EU tile itself", () => {
+    const chart = [v("36/38", null), v("39/41", null), v("42/44", null)];
+    expect(sizeVerdictFromVariants(chart, "39/41")).toEqual({ kind: "eu_only", eu: "39/41" });
+    expect(sizeVerdictFromVariants(chart, "EU 42/44")).toEqual({ kind: "eu_only", eu: "42/44" });
+    expect(sizeVerdictFromVariants(chart, "40").kind).toBe("no_match");
   });
 
   it("no EU chart (apparel, US numbers in the EU column): brand chart fallback", () => {
