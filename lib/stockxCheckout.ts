@@ -520,6 +520,14 @@ async function selectSizeEuOrUs(
       await loose.click();
       return { ok: true, used: "EU" };
     }
+  } else {
+    // EU-only charts (Moon Boot "EU 39/41") have no EU/US tabs: the tiles are EU already.
+    const re = new RegExp(`^\\s*EU\\s*${size.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\d./])`);
+    const tile = page.locator("button").filter({ hasText: re }).first();
+    if (await tile.isVisible({ timeout: 800 }).catch(() => false)) {
+      await tile.click();
+      return { ok: true, used: "EU" };
+    }
   }
 
   if (!sizeUS) return { ok: false, used: null };
@@ -637,6 +645,19 @@ async function clickPlaceOrder(page: Page, opts?: { dry?: boolean }): Promise<bo
   if (!clicked) return false;
   console.warn(`[STOCKX-CHECKOUT] place order click label=${clicked}`);
   return true;
+}
+
+/**
+ * The review step can lag behind the lane page ("Continuer" spinner, 2026-12-12 #7900/#8140):
+ * wait for the Place Order button (dry check, never clicks) before reading totals.
+ */
+async function waitForReviewStep(page: Page, maxMs = 25_000): Promise<boolean> {
+  const until = Date.now() + maxMs;
+  for (;;) {
+    if (await clickPlaceOrder(page, { dry: true })) return true;
+    if (Date.now() >= until) return false;
+    await page.waitForTimeout(2_500);
+  }
 }
 
 /**
@@ -2253,6 +2274,7 @@ async function runStockxAutoCheckoutForOrderCore(options: {
       });
     }
     await page.waitForTimeout(4500);
+    await waitForReviewStep(page);
 
     const text = await page.locator("body").innerText().catch(() => "");
     const totals = parseCheckoutTotals(text);
@@ -2706,6 +2728,7 @@ export async function runStockxAutoCheckoutForGalaxusLine(options: {
       };
     }
     await page.waitForTimeout(4500);
+    await waitForReviewStep(page);
 
     const text = await page.locator("body").innerText().catch(() => "");
     const totals = parseCheckoutTotals(text);
