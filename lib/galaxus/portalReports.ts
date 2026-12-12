@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { day, reconcileMarkdown, reconcilePortal, VERDICT_LABEL, type LineRow, type LineVerdict, type Position, type Reconcile } from "./portalReconcile";
+import { applyPortalClosures, closuresOf, day, reconcileMarkdown, reconcilePortal, VERDICT_LABEL, type Closures, type LineRow, type LineVerdict, type Position, type Reconcile } from "./portalReconcile";
 
 /**
  * The daily comparison with the Galaxus supplier portal. Each day the two lists of open positions (not sent,
@@ -48,7 +48,23 @@ export type PortalSummary = {
   /** Orders whose every line Galaxus closed and we never shipped: to cancel on our side (the script with --live does it). */
   toCancel: number;
   toArchive: number;
+  /** What this run closed in our base (positions Galaxus no longer expects), null when nothing was closed. */
+  closed?: Closures | null;
+  /** Why the closing was left to a person this time (too many at once: the list may be incomplete). */
+  closeSkipped?: string | null;
 };
+
+/** At most this share of our open lines is closed in one run: more looks like an incomplete list. */
+const MAX_CLOSE_SHARE = 0.1;
+const MAX_CLOSE_FLOOR = 20;
+
+/** Pure: may a run close these lines by itself. */
+export function closeAllowed(r: Pick<Reconcile, "rows" | "notDelivered">, toClose: number): string | null {
+  if (toClose === 0) return null;
+  if (r.notDelivered === 0) return "la liste du portail est vide";
+  const max = Math.max(MAX_CLOSE_FLOOR, Math.floor(r.rows.length * MAX_CLOSE_SHARE));
+  return toClose > max ? `${toClose} positions à fermer d'un coup (au-delà de ${max}) : la liste est peut-être incomplète, à vérifier` : null;
+}
 
 const GROUP: Record<PortalGroupKey, { title: string; hint: string; tone: "red" | "amber" }> = {
   UNKNOWN_ORDER: { title: "Commandes Galaxus inconnues chez nous", hint: "Galaxus attend ces positions et nous n'avons jamais reçu la commande (ORDP manqué) : personne ne l'achète.", tone: "red" },
@@ -122,11 +138,22 @@ export function summarize(r: Reconcile, meta: { source: PortalSummary["source"];
 }
 
 /** Keeps the two lists of the day as they came, compares them with our base, keeps the report. Writes nothing in the base. */
-export async function runPortalComparisonOnPositions(input: { notSent: Position[]; notDelivered: Position[]; files: Record<string, Buffer | string>; source: PortalSummary["source"]; by?: string | null; now?: Date }): Promise<PortalSummary> {
+export async function runPortalComparisonOnPositions(input: { notSent: Position[]; notDelivered: Position[]; files: Record<string, Buffer | string>; source: PortalSummary["source"]; by?: string | null; now?: Date; autoClose?: boolean }): Promise<PortalSummary> {
   const now = input.now ?? new Date();
-  const report = await reconcilePortal(input.notSent, input.notDelivered, now);
+  let report = await reconcilePortal(input.notSent, input.notDelivered, now);
+  let closed: Closures | null = null;
+  let closeSkipped: string | null = null;
+  if (input.autoClose) {
+    const toClose = closuresOf(report).lineIds.length;
+    closeSkipped = closeAllowed(report, toClose);
+    if (toClose > 0 && !closeSkipped) {
+      closed = await applyPortalClosures(report, now);
+      // What is left once the closed positions are out.
+      report = await reconcilePortal(input.notSent, input.notDelivered, now);
+    }
+  }
   const today = day(now);
-  const summary = summarize(report, { source: input.source, by: input.by ?? null, day: today });
+  const summary: PortalSummary = { ...summarize(report, { source: input.source, by: input.by ?? null, day: today }), closed, closeSkipped };
   const dir = path.join(DIR, today);
   await fs.mkdir(dir, { recursive: true });
   await Promise.all([

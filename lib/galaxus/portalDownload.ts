@@ -14,6 +14,7 @@ import { xlsxRows } from "./xlsxRows";
  *   GALAXUS_PORTAL_SYNC=1            switch on (background worker; off by default)
  *   GALAXUS_PORTAL_HOUR=6            first hour of the day (Europe/Zurich) to download
  *   GALAXUS_SUPPLIER_ID              the portal's ProviderId
+ *   GALAXUS_PORTAL_AUTOCLOSE=0       do not close in our base the positions Galaxus no longer lists (on by default)
  */
 
 const DIR = path.join(process.cwd(), ".data", "galaxus-portal");
@@ -164,7 +165,7 @@ export async function loadPortalStatus(): Promise<PortalStatus> {
   }
 }
 
-/** Downloads today's two lists and compares them with our base. Writes nothing in the base. */
+/** Downloads today's two lists, compares them with our base and closes there what Galaxus no longer expects. */
 export async function downloadAndCompare(now: Date = new Date()): Promise<PortalSummary> {
   const providerId = String(process.env.GALAXUS_SUPPLIER_ID ?? "").trim();
   const status = await loadPortalStatus();
@@ -181,6 +182,7 @@ export async function downloadAndCompare(now: Date = new Date()): Promise<Portal
       files: { "not-sent.xlsx": notSent, "not-delivered.xlsx": notDelivered },
       source: "download",
       now,
+      autoClose: process.env.GALAXUS_PORTAL_AUTOCLOSE !== "0",
     });
     await writeJson(STATUS, { lastTryAt: tried.lastTryAt, lastOkAt: now.toISOString(), error: null, sessionExpired: false } satisfies PortalStatus, 0o644);
     return summary;
@@ -212,7 +214,7 @@ export function startGalaxusPortalLoop(): void {
       const [latest, status] = await Promise.all([loadLatestPortalSummary(), loadPortalStatus()]);
       if (downloadDue(new Date(), latest?.day ?? null, status, hour)) {
         const s = await downloadAndCompare();
-        console.info("[galaxus-portal] compared", { day: s.day, positions: s.exportPositions.notDelivered, differences: s.differences });
+        console.info("[galaxus-portal] compared", { day: s.day, positions: s.exportPositions.notDelivered, differences: s.differences, closedLines: s.closed?.lines ?? 0, closedOrders: s.closed?.orders ?? 0, closeSkipped: s.closeSkipped ?? null });
       }
     } catch (err) {
       console.error("[galaxus-portal] failed", err instanceof Error ? err.message : String(err));

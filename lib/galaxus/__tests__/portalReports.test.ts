@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { readPositions, type LineRow, type Reconcile } from "../portalReconcile";
-import { summarize } from "../portalReports";
+import { closuresOf, lineVerdict, readPositions, type LineRow, type Reconcile } from "../portalReconcile";
+import { closeAllowed, summarize } from "../portalReports";
 
 const HEADER = "Provider product key,Gtin,Product,Manufacturer key,Quantity,Order,Order date,Initial delivery date,Current delivery date,Dispatch notification date,Delivery type,Delivery state";
 
@@ -51,5 +51,44 @@ describe("summarize", () => {
     ]);
     expect(s.differences).toBe(4);
     expect(s.groups[1].diffs[0].note).toMatch(/achetée/);
+  });
+});
+
+describe("lineVerdict", () => {
+  const v = (listed: boolean, ordered: number, shipped: number, galaxusNotSent: number, galaxusOpen: number) => lineVerdict({ listed, ordered, shipped, galaxusNotSent, galaxusOpen });
+  it("agrees when Galaxus waits for exactly what we still owe, pairs in transit included", () => {
+    expect(v(true, 3, 2, 1, 1)).toBe("OK");
+    expect(v(true, 5, 5, 0, 2)).toBe("OK");
+    expect(v(true, 1, 0, 1, 1)).toBe("OK");
+  });
+  it("flags a pair we marked shipped that Galaxus never got notice of", () => {
+    expect(v(true, 1, 1, 1, 1)).toBe("WE_SHIPPED_GALAXUS_NOT_SENT");
+  });
+  it("splits lines Galaxus no longer lists into delivered and never shipped", () => {
+    expect(v(false, 8, 5, 0, 0)).toBe("CLOSED_NEVER_SHIPPED");
+    expect(v(false, 2, 2, 0, 0)).toBe("CLOSED_DELIVERED");
+  });
+  it("flags Galaxus waiting for more than ordered", () => {
+    expect(v(true, 1, 0, 2, 2)).toBe("GALAXUS_MORE");
+  });
+});
+
+describe("closuresOf / closeAllowed", () => {
+  const rows = [
+    line({ lineId: "a", verdict: "CLOSED_NEVER_SHIPPED" }),
+    line({ lineId: "b", verdict: "CLOSED_NEVER_SHIPPED", shipped: 1, ordered: 2 }),
+    line({ lineId: "c", verdict: "OK" }),
+  ];
+  it("closes only lines never fully shipped, and cancels only the listed orders", () => {
+    const r = report({ rows, toCancel: [{ galaxusOrderId: "1001", orderNumber: null, orderDbId: "o1", lines: 1 } as never] });
+    expect(closuresOf(r)).toEqual({ lineIds: ["a", "b"], orderIds: ["o1"] });
+  });
+  it("holds back when the list looks incomplete", () => {
+    expect(closeAllowed(report({ rows, notDelivered: 600 }), 2)).toBeNull();
+    expect(closeAllowed(report({ rows, notDelivered: 0 }), 2)).toMatch(/vide/);
+    const many = Array.from({ length: 300 }, (_, i) => line({ lineId: String(i) }));
+    expect(closeAllowed(report({ rows: many, notDelivered: 600 }), 30)).toBeNull();
+    expect(closeAllowed(report({ rows: many, notDelivered: 600 }), 31)).toMatch(/incomplète/);
+    expect(closeAllowed(report({ rows: many, notDelivered: 0 }), 0)).toBeNull();
   });
 });

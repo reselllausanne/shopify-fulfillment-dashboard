@@ -15,7 +15,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { prisma } from "@/app/lib/prisma";
-import { day, readPositions, reconcileMarkdown, reconcilePortal } from "@/lib/galaxus/portalReconcile";
+import { applyPortalClosures, day, readPositions, reconcileMarkdown, reconcilePortal } from "@/lib/galaxus/portalReconcile";
 
 function arg(name: string): string | null {
   const at = process.argv.indexOf(name);
@@ -55,33 +55,24 @@ async function main() {
   console.log(`Horodatage des écritures (pour les retrouver ou les défaire) : ${stamp.toISOString()}`);
   const reason = `Fermée côté Galaxus : absente des positions ouvertes du portail (export du ${day(stamp)}).`;
   const chunks = <T>(xs: T[], n = 200) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
-  let cancelled = 0;
-  for (const ids of chunks(toCancel.map((o) => o.orderDbId))) {
-    const r = await prisma.galaxusOrder.updateMany({ where: { id: { in: ids }, cancelledAt: null, archivedAt: null }, data: { cancelledAt: stamp, cancelReason: reason } });
-    cancelled += r.count;
+  if (closeLines) {
+    const done = await applyPortalClosures(r, stamp);
+    console.log(`Lignes fermées chez nous : ${done.lines}, commandes annulées chez nous : ${done.orders}`);
+  } else {
+    let cancelled = 0;
+    for (const ids of chunks(toCancel.map((o) => o.orderDbId))) {
+      const x = await prisma.galaxusOrder.updateMany({ where: { id: { in: ids }, cancelledAt: null, archivedAt: null }, data: { cancelledAt: stamp, cancelReason: reason } });
+      cancelled += x.count;
+    }
+    console.log(`Annulées chez nous : ${cancelled}/${toCancel.length}`);
   }
-  console.log(`Annulées chez nous : ${cancelled}/${toCancel.length}`);
   if (archiveDelivered) {
     let archived = 0;
     for (const ids of chunks(toArchive.map((o) => o.orderDbId))) {
-      const r = await prisma.galaxusOrder.updateMany({ where: { id: { in: ids }, cancelledAt: null, archivedAt: null }, data: { archivedAt: stamp } });
-      archived += r.count;
+      const x = await prisma.galaxusOrder.updateMany({ where: { id: { in: ids }, cancelledAt: null, archivedAt: null }, data: { archivedAt: stamp } });
+      archived += x.count;
     }
     console.log(`Archivées chez nous : ${archived}/${toArchive.length}`);
-  }
-  if (closeLines) {
-    // Lines in orders that stay open (other lines delivered or still expected): closed one by one.
-    const lineIds = rows.filter((r) => r.verdict === "CLOSED_NEVER_SHIPPED" && !toCancel.some((o) => o.galaxusOrderId === r.galaxusOrderId)).map((r) => r.lineId);
-    let closed = 0;
-    try {
-      for (const ids of chunks(lineIds)) {
-        const r = await prisma.galaxusOrderLine.updateMany({ where: { id: { in: ids }, closedAt: null }, data: { closedAt: stamp, closedReason: reason } });
-        closed += r.count;
-      }
-      console.log(`Lignes fermées chez nous : ${closed}/${lineIds.length}`);
-    } catch (e: any) {
-      console.log(`Lignes non fermées (${lineIds.length}) : ${String(e?.message ?? e).split("\n")[0]} — la colonne closedAt manque sans doute (migration à passer).`);
-    }
   }
 }
 

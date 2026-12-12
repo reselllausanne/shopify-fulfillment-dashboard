@@ -140,6 +140,21 @@ export type LineRow = {
   stockxShippedNoDelr: boolean;
 };
 
+/**
+ * Pure: how one of our lines compares with Galaxus. Galaxus lists a position until its pairs are received in its
+ * warehouse (or at the customer), and as « not sent » until our shipping notice: what it still waits for from us is
+ * its « not sent » quantity, which must equal what we have not shipped. Pairs sent and not yet received are normal.
+ */
+export function lineVerdict(x: { listed: boolean; ordered: number; shipped: number; galaxusOpen: number; galaxusNotSent: number }): LineVerdict {
+  const remaining = Math.max(0, x.ordered - x.shipped);
+  if (!x.listed) return x.shipped >= x.ordered ? "CLOSED_DELIVERED" : "CLOSED_NEVER_SHIPPED";
+  if (x.galaxusOpen > x.ordered) return "GALAXUS_MORE";
+  if (x.galaxusNotSent === remaining) return "OK";
+  if (x.galaxusNotSent > remaining) return "WE_SHIPPED_GALAXUS_NOT_SENT";
+  if (x.galaxusOpen - x.galaxusNotSent > x.shipped) return "GALAXUS_SENT_WE_OPEN";
+  return "PARTIAL_CLOSED";
+}
+
 export type ReconcileOrder = { galaxusOrderId: string; orderDbId: string; lines: LineRow[] };
 
 export type Reconcile = {
@@ -164,8 +179,8 @@ export const VERDICT_LABEL: Record<LineVerdict, string> = {
   OK: "Cohérent",
   CLOSED_NEVER_SHIPPED: "Fermée chez Galaxus, jamais expédiée par nous (annulée côté Galaxus)",
   CLOSED_DELIVERED: "Fermée chez Galaxus, expédiée par nous (livrée)",
-  PARTIAL_CLOSED: "Galaxus en attend moins que notre quantité (annulation partielle)",
-  GALAXUS_MORE: "Galaxus en attend plus que notre quantité",
+  PARTIAL_CLOSED: "Galaxus attend moins de paires que nous n'en avons à envoyer (annulation partielle)",
+  GALAXUS_MORE: "Galaxus a plus de paires que notre ligne",
   WE_SHIPPED_GALAXUS_NOT_SENT: "Expédiée chez nous, « not sent » chez Galaxus (DELR non reçu ?)",
   GALAXUS_SENT_WE_OPEN: "Avis d'expédition chez Galaxus, rien chez nous",
 };
@@ -243,7 +258,6 @@ export async function reconcilePortal(notSent: Position[], notDelivered: Positio
       const galaxusRows = open.get(k) ?? [];
       const galaxusOpen = galaxusRows.reduce((a, p) => a + p.qty, 0);
       const galaxusNotSent = unsent.get(k) ?? 0;
-      const galaxusSent = galaxusOpen - galaxusNotSent;
       const m = l.stockxMatches[0] ?? null;
       const sp = !m ? spare.find((p) => bare(p.gtin) === g && !known.has(String(p.stockxOrderNumber))) ?? null : null;
       const eb = l.externalBuys[0] ?? null;
@@ -251,13 +265,7 @@ export async function reconcilePortal(notSent: Position[], notDelivered: Positio
       const purchaseStatus = m?.stockxStatus ?? (sp ? "purchase unit" : eb ? "external" : null);
       const purchaseAwb = m?.stockxAwb ?? sp?.awb ?? eb?.trackingNumber ?? null;
       const purchaseSeenAt = day(m?.updatedAt ?? sp?.updatedAt ?? null);
-      let verdict: LineVerdict;
-      if (galaxusRows.length === 0) verdict = shipped >= ordered ? "CLOSED_DELIVERED" : "CLOSED_NEVER_SHIPPED";
-      else if (ordered > galaxusOpen) verdict = "PARTIAL_CLOSED";
-      else if (ordered < galaxusOpen) verdict = "GALAXUS_MORE";
-      else if (shipped > galaxusSent) verdict = "WE_SHIPPED_GALAXUS_NOT_SENT";
-      else if (shipped < galaxusSent) verdict = "GALAXUS_SENT_WE_OPEN";
-      else verdict = "OK";
+      const verdict = lineVerdict({ listed: galaxusRows.length > 0, ordered, shipped, galaxusOpen, galaxusNotSent });
       const direct = o.deliveryType !== "warehouse_delivery";
       const stockxShippedNoDelr = direct && galaxusNotSent > 0 && shipped === 0 && Boolean(purchaseAwb) && SHIPPED_STX.test(String(purchaseStatus ?? ""));
       if (galaxusRows[0] && day(o.orderDate) !== galaxusRows[0].orderDate) orderDateMismatch.push({ order: o.galaxusOrderId, ours: day(o.orderDate), galaxus: galaxusRows[0].orderDate });
@@ -309,7 +317,7 @@ export async function reconcilePortal(notSent: Position[], notDelivered: Positio
   const mixed: Array<{ galaxusOrderId: string; lines: LineRow[] }> = [];
   for (const [ref, ls] of byOrder) {
     const closed = ls.every((r) => r.verdict === "CLOSED_DELIVERED" || r.verdict === "CLOSED_NEVER_SHIPPED");
-    if (closed && ls.every((r) => r.verdict === "CLOSED_NEVER_SHIPPED")) toCancel.push({ galaxusOrderId: ref, orderDbId: ls[0].orderDbId, lines: ls });
+    if (closed && ls.every((r) => r.verdict === "CLOSED_NEVER_SHIPPED" && r.shipped === 0)) toCancel.push({ galaxusOrderId: ref, orderDbId: ls[0].orderDbId, lines: ls });
     else if (closed && ls.every((r) => r.verdict === "CLOSED_DELIVERED")) toArchive.push({ galaxusOrderId: ref, orderDbId: ls[0].orderDbId, lines: ls });
     else if (ls.some((r) => r.verdict === "CLOSED_DELIVERED" || r.verdict === "CLOSED_NEVER_SHIPPED" || r.verdict === "PARTIAL_CLOSED")) mixed.push({ galaxusOrderId: ref, lines: ls });
   }
@@ -404,4 +412,31 @@ export function reconcileMarkdown(r: Reconcile): string {
   md.push("");
 
   return md.join("\n");
+}
+
+export type Closures = { lines: number; orders: number; at: string; reason: string };
+
+/** Pure: the lines Galaxus no longer expects that we never fully shipped, and the orders left with nothing of them. */
+export function closuresOf(r: Reconcile): { lineIds: string[]; orderIds: string[] } {
+  const cancelled = new Set(r.toCancel.map((o) => o.orderDbId));
+  return {
+    lineIds: r.rows.filter((x) => x.verdict === "CLOSED_NEVER_SHIPPED").map((x) => x.lineId),
+    orderIds: [...cancelled],
+  };
+}
+
+/**
+ * Writes, in our base only (nothing goes to Galaxus), what the portal says is over: each line Galaxus no longer
+ * lists and that we did not ship in full is closed (its unshipped pairs leave the order book, the buyer skips it);
+ * an order with every line closed and nothing shipped is cancelled. Pairs already shipped stay confirmed.
+ */
+export async function applyPortalClosures(r: Reconcile, now: Date = new Date()): Promise<Closures> {
+  const { lineIds, orderIds } = closuresOf(r);
+  const reason = `Fermée côté Galaxus : absente des positions ouvertes du portail (liste du ${day(now)}).`;
+  const chunks = <T>(xs: T[], n = 200) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
+  let lines = 0;
+  for (const ids of chunks(lineIds)) lines += (await prisma.galaxusOrderLine.updateMany({ where: { id: { in: ids }, closedAt: null }, data: { closedAt: now, closedReason: reason } })).count;
+  let orders = 0;
+  for (const ids of chunks(orderIds)) orders += (await prisma.galaxusOrder.updateMany({ where: { id: { in: ids }, cancelledAt: null, archivedAt: null }, data: { cancelledAt: now, cancelReason: reason } })).count;
+  return { lines, orders, at: now.toISOString(), reason };
 }
