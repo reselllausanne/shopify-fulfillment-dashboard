@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseEvents, reduceEvents, renderReport, type LedgerEvent } from "@/lib/stockxBuyer/ledger";
+import { applyManualReleases, parseEvents, reduceEvents, renderReport, type LedgerEvent } from "@/lib/stockxBuyer/ledger";
 import type { JobState } from "@/lib/stockxBuyer/policy";
 
 const st = (key: string, status: JobState["status"], extra: Partial<JobState> = {}): JobState => ({
@@ -35,6 +35,22 @@ describe("ledger", () => {
       { t: 2, ev: "release", key: "k", by: "manual" },
     ]);
     expect(r.states.has("k")).toBe(false);
+  });
+
+  it("a manual Galaxus release drops an older night entry, not a newer one", () => {
+    const night: Record<string, { at: number; status: string }> = {
+      "line-a:0": { at: 100, status: "needs_review" },
+      "line-b:0": { at: 300, status: "needs_review" },
+      "line-c:0": { at: 100, status: "too_expensive" },
+    };
+    const dropped = applyManualReleases(night, [
+      { t: 200, ev: "release", key: "galaxus:line-a:0", by: "manual" },
+      { t: 200, ev: "release", key: "galaxus:line-b:0", by: "manual" },
+      { t: 200, ev: "release", key: "galaxus:line-c:0", by: "stockx_refund" },
+      { t: 200, ev: "release", key: "shopify:123", by: "manual" },
+    ]);
+    expect(dropped).toEqual(["line-a:0"]);
+    expect(Object.keys(night).sort()).toEqual(["line-b:0", "line-c:0"]);
   });
 
   it("report groups by status", () => {

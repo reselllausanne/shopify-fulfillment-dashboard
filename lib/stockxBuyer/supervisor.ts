@@ -64,6 +64,7 @@ import {
   REPORT_FILE,
   STATUS_FILE,
   appendEvent,
+  applyManualReleases,
   clearHalt,
   haltBuyer,
   isHalted,
@@ -799,6 +800,11 @@ async function oldestGalaxusTodoMs(rt: Runtime): Promise<number | null> {
 /** `beforeMs`: only pairs ordered up to that date (oldest waiting standard Shopify line). */
 async function galaxusPhase(rt: Runtime, beforeMs: number | null = null): Promise<number> {
   const night = await loadNightState();
+  const manual = applyManualReleases(night, await readEvents());
+  if (manual.length) {
+    if (!rt.cfg.dryRun) await saveNightState(night);
+    log(`manual release applied ${manual.length}: ${manual.slice(0, 8).join(" ")}`);
+  }
   if (!rt.cfg.dryRun) {
     const released = await releaseRefundedNightBuys(night);
     if (released.length) {

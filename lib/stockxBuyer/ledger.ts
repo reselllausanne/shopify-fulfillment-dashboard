@@ -83,6 +83,27 @@ export function reduceEvents(events: LedgerEvent[]): Reduced {
   return { states, inflight };
 }
 
+/**
+ * Pure: drop night-buyer entries (`lineId:unit`) that a manual `release galaxus:…` postdates.
+ * The CLI deletes the entry itself, but a running supervisor saves its in-memory copy over it.
+ */
+export function applyManualReleases<T extends { at: number }>(
+  night: Record<string, T>,
+  events: readonly LedgerEvent[]
+): string[] {
+  const dropped: string[] = [];
+  for (const e of events) {
+    if (e.ev !== "release" || e.by !== "manual" || !e.key.startsWith("galaxus:")) continue;
+    const k = e.key.slice("galaxus:".length);
+    const st = night[k];
+    if (st && st.at < e.t) {
+      delete night[k];
+      dropped.push(k);
+    }
+  }
+  return dropped;
+}
+
 export async function loadReduced(file = LEDGER_FILE): Promise<Reduced> {
   return reduceEvents(await readEvents(file));
 }
