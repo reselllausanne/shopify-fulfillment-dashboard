@@ -5,7 +5,8 @@ import { createItemTx, findItemsByGtin, linkGtinsTx } from "@/lib/warehouse/item
 /**
  * The barcodes we have learned. A box often carries another barcode than the order line (ASICS, Puma have several per
  * size). WarehouseItemAlias remembers every code of one model in one size; receiving fills it, and so does
- * « C'est cette paire » at packing. The order scan asks here for every code that means the same pair.
+ * « C'est cette paire » at packing. The catalogue also knows two codes for many sizes (US barcode and European one,
+ * Puma and ASICS above all). The order scan asks here for every code that means the same pair.
  */
 
 /**
@@ -15,17 +16,37 @@ import { createItemTx, findItemsByGtin, linkGtinsTx } from "@/lib/warehouse/item
 export async function equivalentGtins(db: PrismaClient, codes: string[]): Promise<string[]> {
   const asked = expandGtinCandidates(codes);
   if (asked.length === 0) return codes;
+  const [learned, catalogue] = await Promise.all([learnedGtins(db, asked), catalogueGtins(db, asked)]);
+  if (learned.length === 0 && catalogue.length === 0) return codes;
+  return Array.from(new Set([...codes, ...expandGtinCandidates([...learned, ...catalogue])]));
+}
+
+/** The other catalogue code of the same size. Refused when the code names two models or two sizes there. */
+async function catalogueGtins(db: PrismaClient, asked: string[]): Promise<string[]> {
+  try {
+    const rows = await db.$queryRaw<{ productId: string; size: string | null; gtin: string | null; ean: string | null }[]>(Prisma.sql`
+      SELECT "productId", COALESCE("sizeEu", "sizeUs") AS "size", "gtin", "ean" FROM "KickDBVariant" WHERE "gtin" IN (${Prisma.join(asked)})
+      UNION
+      SELECT "productId", COALESCE("sizeEu", "sizeUs"), "gtin", "ean" FROM "KickDBVariant" WHERE "ean" IN (${Prisma.join(asked)})`);
+    if (new Set(rows.map((r) => `${r.productId}|${r.size ?? ""}`)).size !== 1) return [];
+    return rows.flatMap((r) => [r.gtin, r.ean]).filter((v): v is string => Boolean(v));
+  } catch (err) {
+    console.error("[barcode] catalogue read:", (err as Error)?.message ?? err);
+    return [];
+  }
+}
+
+async function learnedGtins(db: PrismaClient, asked: string[]): Promise<string[]> {
   try {
     const rows = await db.$queryRaw<{ value: string }[]>(Prisma.sql`
       WITH mine AS (SELECT "itemId" FROM "WarehouseItemAlias" WHERE "namespace" = 'GTIN' AND "value" IN (${Prisma.join(asked)}))
       SELECT "value" FROM "WarehouseItemAlias" WHERE "namespace" = 'GTIN' AND "itemId" IN (SELECT "itemId" FROM mine)
       UNION
       SELECT "gtin" AS "value" FROM "WarehouseItem" WHERE "id" IN (SELECT "itemId" FROM mine) AND "gtin" IS NOT NULL`);
-    if (rows.length === 0) return codes;
-    return Array.from(new Set([...codes, ...expandGtinCandidates(rows.map((r) => r.value))]));
+    return rows.map((r) => r.value);
   } catch (err) {
     console.error("[barcode] alias read:", (err as Error)?.message ?? err);
-    return codes;
+    return [];
   }
 }
 

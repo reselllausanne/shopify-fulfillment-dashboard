@@ -94,7 +94,7 @@ export function catalogLookup(db: BookDb): Lookup {
       );
     }
     if (st.length) {
-      parts.push(Prisma.sql`SELECT 's', "styleId", "imageUrl", NULL::jsonb FROM "KickDBProduct" WHERE "imageUrl" IS NOT NULL AND "styleId" IN (${Prisma.join(st)})`);
+      parts.push(Prisma.sql`SELECT 's' AS kind, "styleId" AS code, "imageUrl" AS img, NULL::jsonb AS images FROM "KickDBProduct" WHERE "imageUrl" IS NOT NULL AND "styleId" IN (${Prisma.join(st)})`);
     }
     if (!parts.length) return { byGtin, byStyle };
     const rows = await db.$queryRaw<Array<{ kind: string; code: string | null; img: string | null; images: unknown }>>(Prisma.join(parts, " UNION ALL "));
