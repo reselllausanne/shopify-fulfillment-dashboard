@@ -110,7 +110,6 @@ const template = {
                 text("montant", "Montant", 1),
                 text("etat", "État", 2),
                 text("articles", "Articles", 3),
-                text("livraison", "Livraison", 4),
                 text("retard", "Retard", 5),
                 text("colis", "Colis", 6),
                 text("retour", "Retour", 7),
