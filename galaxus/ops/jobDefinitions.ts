@@ -9,7 +9,7 @@ export const DEFAULT_JOBS: Array<{
   intervalMs: number;
   enabled: boolean;
 }> = [
-  { jobKey: "partner-stock-sync", intervalMs: 5 * HOUR_MS, enabled: true }, // physical recovery; THE partner rows skipped unless THE_SUPPLIER_ENABLED=true
+  { jobKey: "partner-stock-sync", intervalMs: 5 * HOUR_MS, enabled: true }, // partner sync + physical recovery
   /**
    * KickDB → STX price/stock shard (ops-background). Default batch ~8k products /
    * ~45–75 min; hourly ticks rotate the catalog in ~1–1.5 days instead of one

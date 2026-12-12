@@ -5,7 +5,6 @@ import { toNumberSafe } from "@/app/utils/numbers";
 import { shopifySellDateUtcWindow, SHOPIFY_SELL_TIMEZONE } from "@/app/utils/shopifySellDate";
 import { estimateUnboughtMarginChf, aaaWarehouseMarginChf, presentShopifyLiveSale, summarizeDbShopifyOrder, type TvCostMatch } from "@/app/lib/tvShopifySale";
 import { isCrocsLightningMcQueenLine } from "@/galaxus/warehouse/lineInventorySource";
-import { isTheWarehouseGalaxusLine } from "@/galaxus/warehouse/theCatalogStock";
 import { resolveGalaxusLocalStockCostChf } from "@/galaxus/orders/localStockMatch";
 import { galaxusLineNetRevenueChf } from "@/galaxus/orders/margin";
 import { isNerGalaxusMarketplaceLine, nerMarginFromCaChf } from "@/galaxus/orders/nerMarketplaceMargin";
@@ -450,8 +449,7 @@ async function build() {
       const warehouse =
         fixed != null ||
         line.stockxMatches.some(isLocal) ||
-        isCrocsLightningMcQueenLine(line) ||
-        isTheWarehouseGalaxusLine(line);
+        isCrocsLightningMcQueenLine(line);
       const warehouseMargin = aaaWarehouseMarginChf({
         revenue,
         qty,

@@ -35,13 +35,6 @@ export function resolveBaseStock(variant: SupplierVariantLike): number {
 
 export function resolveInventoryAvailableStock(variant: SupplierVariantLike, delta = 0): number {
   const base = resolveBaseStock(variant);
-  // THE warehouse stock is decremented on SALE in SupplierVariant.stock — do not re-apply ledger.
-  const id = String(variant?.supplierVariantId ?? "")
-    .trim()
-    .toLowerCase();
-  if (id.startsWith("the_") || id.startsWith("the:")) {
-    return base;
-  }
   const sum = base + (Number.isFinite(delta) ? Math.trunc(delta) : 0);
   return Math.max(0, sum);
 }
@@ -90,7 +83,7 @@ function isScrapedSupplierVariantId(supplierVariantId: string): boolean {
 }
 
 /** Own stock: SupplierVariant.stock is never re-reported by a supplier, so the full ledger applies. */
-const OWN_STOCK_SUPPLIER_KEYS = new Set(["the", "golden", "gld"]);
+const OWN_STOCK_SUPPLIER_KEYS = new Set(["golden", "gld"]);
 
 /**
  * Feed suppliers (STX asks, NER / partner imports) re-report stock that already

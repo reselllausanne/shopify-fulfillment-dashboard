@@ -61,8 +61,6 @@ export function isJmoneyLockNote(note: string | null | undefined): boolean {
   return JMONEY_LOCK_NOTE_RE.test(String(note ?? ""));
 }
 
-export const JMONEY_STOP_RELEASE_NOTE = "phase4:dropship (jmoney-stopped)";
-
 /**
  * Sweep decision for one locked row. Liquidation locks go when the shelf is
  * empty; in-stock fixed-price locks go when the shelf is empty and the row

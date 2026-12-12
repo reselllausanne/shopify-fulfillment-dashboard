@@ -8,11 +8,8 @@ export const DECATHLON_VAT_RATE = 0.081;
 /** Per-pair fulfilment / ops lump in CHF (not Mirakl fees). */
 export const DECATHLON_FIXED_COST_CHF = 13;
 export const DECATHLON_PRICE_ROUND_TO = 0.01;
-/** THE warehouse rows: target loss as fraction of buy (15% → list gross-up only). */
-export const DECATHLON_TARGET_LOSS_FRACTION = 0.15;
 
 const DECATHLON_NER_SUPPLIER_KEY = "ner";
-const DECATHLON_THE_SUPPLIER_KEY = "the";
 const DECATHLON_STX_SUPPLIER_KEY = "stx";
 
 /**
@@ -129,8 +126,6 @@ export type DecathlonSalePriceOverrides = {
   targetNetMargin?: number;
   /** Fraction of buy (e.g. 0.12 = 12% on cost). */
   marginOnBuy?: number | null;
-  /** Fraction of buy treated as loss (THE only). */
-  targetLossFraction?: number | null;
 };
 
 /**
@@ -528,45 +523,6 @@ export function computeDecathlonOfferListPriceFromMarginOnBuy(
   return roundToIncrement(raw, DECATHLON_PRICE_ROUND_TO);
 }
 
-function readDecathlonTargetLossFraction(): number {
-  const raw = process.env.DECATHLON_TARGET_LOSS_FRACTION;
-  if (raw !== undefined && raw !== null && raw !== "") {
-    const parsed = Number.parseFloat(String(raw));
-    if (Number.isFinite(parsed) && parsed >= 0 && parsed < 1) return parsed;
-  }
-  return DECATHLON_TARGET_LOSS_FRACTION;
-}
-
-/**
- * THE list TTC: sell at a controlled loss on buy — `list = buy × (1 − loss) / retainedRate`.
- * No fixed-cost term (legacy Decathlon loss path).
- */
-export function computeDecathlonOfferListPriceFromLossFraction(
-  buyNow: number,
-  overrides?: DecathlonSalePriceOverrides
-): number | null {
-  if (!Number.isFinite(buyNow) || buyNow <= 0) return null;
-  const lossFraction =
-    overrides?.targetLossFraction !== null && overrides?.targetLossFraction !== undefined
-      ? (() => {
-          const v = overrides.targetLossFraction!;
-          if (!Number.isFinite(v) || v < 0 || v >= 1) return NaN;
-          return v > 1 ? v / 100 : v;
-        })()
-      : readDecathlonTargetLossFraction();
-  if (!Number.isFinite(lossFraction) || lossFraction < 0 || lossFraction >= 1) return null;
-
-  const retainedRate = computeDecathlonRetainedRate({
-    commissionRate: overrides?.commissionRate ?? DECATHLON_COMMISSION_RATE,
-    vatRate: overrides?.vatRate ?? DECATHLON_VAT_RATE,
-  });
-  if (!Number.isFinite(retainedRate) || retainedRate <= 0) return null;
-
-  const raw = (buyNow * (1 - lossFraction)) / retainedRate;
-  if (!Number.isFinite(raw) || raw <= 0) return null;
-  return roundToIncrement(raw, DECATHLON_PRICE_ROUND_TO);
-}
-
 function readDecathlonPricingMode(): string {
   return String(process.env.DECATHLON_PRICING_MODE ?? "")
     .trim()
@@ -615,14 +571,13 @@ export function computeDecathlonOfferListPriceFromBuyNow(
 /**
  * Own-catalog / scraper shoes (SNL, BAE, WEL, REI, …): Mirakl list keeps ~25%
  * headroom after the normal margin+fee stack (`list / 0.75`).
- * NER/partners already price as `buy / 0.75`; STX/THE use their own paths.
+ * NER/partners already price as `buy / 0.75`; STX uses its own path.
  */
 export const DECATHLON_OWN_CATALOG_FEED_GROSS_UP = 0.75;
 
 /**
  * Supplier-aware Mirakl list TTC from DB buy (`buyNow`):
  * - **NER / partners**: `buy / 0.75` (partner slice on list)
- * - **THE**: loss fraction on buy (default 15%)
  * - **STX**: fee-aware 40% margin on buy after commission + VAT + 13 CHF — no extra /0.75
  * - **others** (SNL, BAE, WEL, REI, …): margin-on-buy (default 15% net on buy after fees)
  *   then `/ {@link DECATHLON_OWN_CATALOG_FEED_GROSS_UP}` feed gross-up
@@ -635,9 +590,6 @@ export function computeDecathlonOfferListPriceFromBuyNowForSupplier(
   partnerKeysLower: Set<string> = new Set()
 ): number | null {
   const sk = supplierKey?.toLowerCase() ?? "";
-  if (sk === DECATHLON_THE_SUPPLIER_KEY) {
-    return computeDecathlonOfferListPriceFromLossFraction(buyNow, overrides);
-  }
   if (sk === DECATHLON_NER_SUPPLIER_KEY || partnerKeysLower.has(sk)) {
     return roundToIncrement(buyNow / 0.75, DECATHLON_PRICE_ROUND_TO);
   }
@@ -675,7 +627,6 @@ export function resolveDecathlonBuyNow(input: {
 }
 
 const OWN_CATALOG_LIST_MULT_ENV_KEYS = ["DECATHLON_OWN_CATALOG_LIST_MULTIPLIER"];
-const THE_LIST_MULT_ENV_KEYS = ["DECATHLON_THE_LIST_MULTIPLIER"];
 
 /** Non-partner / non-NER list after margin formula. Default `1` = raw formula output (no legacy +1%). Set `1.01` to restore old buffer. */
 function readDecathlonOwnCatalogListMultiplier(): number {
@@ -688,24 +639,12 @@ function readDecathlonOwnCatalogListMultiplier(): number {
   return 1;
 }
 
-/** Extra discount on **THE** warehouse lines only (after own-catalog mult, before rounding). Default `0.95` = −5%. */
-function readDecathlonTheListMultiplier(): number {
-  for (const key of THE_LIST_MULT_ENV_KEYS) {
-    const raw = process.env[key];
-    if (raw === undefined || raw === null || raw === "") continue;
-    const parsed = Number.parseFloat(String(raw));
-    if (Number.isFinite(parsed) && parsed > 0 && parsed <= 2) return parsed;
-  }
-  return 0.95;
-}
-
 /**
  * NER and other partner keys: **only** `input / 0.75` (25% partner slice on list TTC).
  * For margin-based exports, prefer {@link computeDecathlonOfferListPriceFromBuyNowForSupplier}
  * which already applies partner `buy / 0.75` and own-catalog `margin / 0.75`.
  *
- * Non-partner own catalog (STX, THE, …): `input ×` {@link readDecathlonOwnCatalogListMultiplier} (default 1).
- * THE rows get an extra `×` {@link readDecathlonTheListMultiplier} (default 0.95) when **not** on the partner /0.75 path.
+ * Non-partner own catalog (STX, …): `input ×` {@link readDecathlonOwnCatalogListMultiplier} (default 1).
  */
 export function applyDecathlonPartnerListPriceMultipliers(
   baseListPriceTtc: number,
@@ -714,12 +653,6 @@ export function applyDecathlonPartnerListPriceMultipliers(
 ): number {
   if (!Number.isFinite(baseListPriceTtc) || baseListPriceTtc <= 0) return baseListPriceTtc;
   const k = supplierKey?.toLowerCase() ?? "";
-  // THE is also a Partner row — keep loss/own-catalog path, never partner /0.75.
-  if (k === "the") {
-    const out =
-      baseListPriceTtc * readDecathlonOwnCatalogListMultiplier() * readDecathlonTheListMultiplier();
-    return roundToIncrement(out, DECATHLON_PRICE_ROUND_TO);
-  }
   if (k === DECATHLON_NER_SUPPLIER_KEY || partnerKeysLower.has(k)) {
     return roundToIncrement(baseListPriceTtc / 0.75, DECATHLON_PRICE_ROUND_TO);
   }

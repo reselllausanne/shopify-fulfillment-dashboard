@@ -65,7 +65,6 @@ describe("supplier codes and notes", () => {
   it("reads the prefix of the variant id, else of the provider key", () => {
     expect(supplierKeyOf("stx_ced60fe1-9421")).toBe("stx");
     expect(supplierKeyOf("ner:OLD-42")).toBe("ner");
-    expect(supplierKeyOf("the_warehouse-1")).toBe("the");
     expect(supplierKeyOf("ner:a_b")).toBe("ner");
     expect(supplierKeyOf("", "GLD_0194513902217")).toBe("gld");
     expect(supplierKeyOf(null, null)).toBeNull();

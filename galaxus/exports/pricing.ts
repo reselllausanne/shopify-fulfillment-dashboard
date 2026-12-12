@@ -161,12 +161,11 @@ export function resolvePricingOverrides(overrides?: PricingOverrides | null) {
 
 /**
  * Sell ex VAT = DB price as-is (no second uplift).
- * - ner / the: partner buy = sell
+ * - ner: partner buy = sell
  * - rei / wrk / fan / haw / exl / bae / ven / tus / alt: scrapers already store landed×margin shelf
  */
 const GALAXUS_ZERO_MARGIN_SUPPLIER_KEYS = new Set([
   "ner",
-  "the",
   "rei",
   "wrk",
   "fan",

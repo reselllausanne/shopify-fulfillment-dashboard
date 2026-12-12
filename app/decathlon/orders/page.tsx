@@ -1086,11 +1086,11 @@ export default function DecathlonOrdersPage() {
                   const status = (item.status ?? "").toUpperCase();
                   const restocked = Boolean(item.restockAppliedAt);
                   const skuLower = String(item.offerSku ?? "").toLowerCase();
-                  const isTheOrStx = skuLower.startsWith("the_") || skuLower.startsWith("stx_");
+                  const isStx = skuLower.startsWith("stx_");
                   const canRestockStatus = status === "CLOSED" || status === "RECEIVED";
                   const restockBusy = restockingId === item.id;
                   const restockEnabled =
-                    !restocked && canRestockStatus && isTheOrStx && !restockBusy && !loadingReturns;
+                    !restocked && canRestockStatus && isStx && !restockBusy && !loadingReturns;
                   const statusLabel = status || "PENDING";
                   const statusTone =
                     status === "CLOSED"
@@ -1155,11 +1155,11 @@ export default function DecathlonOrdersPage() {
                               type="button"
                               disabled={!restockEnabled}
                               title={
-                                !isTheOrStx
-                                  ? "THE_/STX_ on order line missing"
+                                !isStx
+                                  ? "STX_ on order line missing"
                                   : !canRestockStatus
                                     ? "CLOSED or RECEIVED required"
-                                    : "Add qty to THE stock"
+                                    : "Add qty to stock"
                               }
                               onClick={(e) => {
                                 e.stopPropagation();

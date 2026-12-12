@@ -98,14 +98,9 @@ export function attachProcurementToLines(
     const qty = Math.max(Number(line.quantity ?? 1), 1);
     const whHint = galaxusLineWarehouseStockHint(line);
     const buyOverride = resolveGalaxusBuySourceOverride(line);
-    /** Own / partner / Golden (THE_/NER_/GLD_): not fulfilled via StockX buy link. */
+    /** Partner / Golden (NER_/GLD_): not fulfilled via StockX buy link. */
     if (whHint) {
-      const source =
-        whHint === "MAISON"
-          ? ("maison_stock" as const)
-          : whHint === "NER_STOCK"
-            ? ("ner_stock" as const)
-            : ("golden_manual" as const);
+      const source = whHint === "NER_STOCK" ? ("ner_stock" as const) : ("golden_manual" as const);
       const overrideBuy =
         buyOverride?.buyPriceChfFallback != null && Number.isFinite(buyOverride.buyPriceChfFallback)
           ? Number(buyOverride.buyPriceChfFallback)

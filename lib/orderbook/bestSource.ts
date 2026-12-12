@@ -51,7 +51,6 @@ export const MAX_ROWS = 100;
 const SUPPLIER_LABELS: Record<string, string> = {
   stx: "StockX",
   ner: "NER",
-  the: "THE",
   gld: "Golden",
   golden: "Golden",
   trm: "Turum",

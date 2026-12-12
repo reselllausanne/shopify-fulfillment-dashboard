@@ -83,36 +83,6 @@ describe("mirakl deltas", () => {
     expect(resolveEffectivePrice(candidate, new Set())).toBe("133.33");
   });
 
-  it("uses loss-fraction rule for THE rows", () => {
-    const candidate = makeCandidate({
-      providerKey: "THE_1234567890123",
-      variant: {
-        supplierVariantId: "the_warehouse-1",
-        manualLock: false,
-        manualPrice: null,
-        manualStock: null,
-        stock: 10,
-        price: 99.5,
-      },
-    });
-    expect(resolveEffectivePrice(candidate, new Set())).toBe("112.01");
-  });
-
-  it("keeps THE loss-fraction rule when partner set includes THE", () => {
-    const candidate = makeCandidate({
-      providerKey: "THE_1234567890123",
-      variant: {
-        supplierVariantId: "the_warehouse-1",
-        manualLock: false,
-        manualPrice: null,
-        manualStock: null,
-        stock: 10,
-        price: 99.5,
-      },
-    });
-    expect(resolveEffectivePrice(candidate, new Set(["the"]))).toBe("112.01");
-  });
-
   it("STX high buy excluded when fee-aware list exceeds 400 cap", () => {
     const candidate = makeCandidate({
       providerKey: "STX_1234567890123",
@@ -265,9 +235,9 @@ describe("mirakl deltas", () => {
 
   it("emits stock=0 when offerCreatedAt missing and includeZeroStockWithoutOffer", () => {
     const candidate = makeCandidate({
-      providerKey: "THE_1234567890123",
+      providerKey: "STX_1234567890123",
       variant: {
-        supplierVariantId: "the:IM4002-100-40",
+        supplierVariantId: "stx_zero-stock",
         manualLock: false,
         manualPrice: null,
         manualStock: null,
@@ -281,6 +251,6 @@ describe("mirakl deltas", () => {
     expect(result.newOffers.length).toBe(0);
     expect(result.stockUpdates.length).toBe(1);
     expect(result.stockUpdates[0].stock).toBe(0);
-    expect(result.stockUpdates[0].offerSku).toBe("THE_1234567890123");
+    expect(result.stockUpdates[0].offerSku).toBe("STX_1234567890123");
   });
 });

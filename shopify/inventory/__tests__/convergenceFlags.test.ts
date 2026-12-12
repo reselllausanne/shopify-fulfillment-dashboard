@@ -65,11 +65,6 @@ vi.mock("@/shopify/inventory/locationConfig", () => ({
       "gid://shopify/Location/111267250562",
       "gid://shopify/Location/111272100226",
     ].includes(id),
-  isJmoneyPriceLockNote: (note?: string | null) =>
-    /jmoney-kicks/i.test(String(note ?? "")),
-  isJmoneyShopifyProduct: (tags?: string[] | null) =>
-    (tags ?? []).some((t) => /^jmoney-kicks$/i.test(String(t ?? "").trim())),
-  JMONEY_PRICE_LOCK_NOTE: "jmoney-kicks:price-lock",
 }));
 
 import { prisma } from "@/app/lib/prisma";

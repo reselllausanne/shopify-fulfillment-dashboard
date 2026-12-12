@@ -216,7 +216,7 @@ const CATEGORY_BLOCK_EXEMPT_PROVIDER_KEYS = galaxusCategoryBlockExemptProviderKe
 const HOBBY_TOY_EXEMPT_PROVIDER_KEYS = galaxusHobbyToyExemptProviderKeys();
 /** Absolute 300 CHF price-cap holes — same ledger. */
 const PRICE_CAP_EXEMPT_PROVIDER_KEYS = galaxusPriceCapExemptProviderKeys();
-const FASHION_UNKNOWN_KIND_SUPPLIERS = new Set(["stx", "ner", "the", "gld"]);
+const FASHION_UNKNOWN_KIND_SUPPLIERS = new Set(["stx", "ner", "gld"]);
 const APPAREL_SIZE_RE = /^(?:[2-5]?X{0,3}[SL]|XS|M|\d{2,3}(?:\/\d{2,3})?\s*cm)$/i;
 const APPAREL_TEXT_RE =
   /\b(t-?shirts?|tees?|shirts?|hoodies?|sweat\w*|pullover|crewneck|beanies?|m[uü]tze|caps?|hats?|slides?|jackets?|jacke|hosen?|cordhose|pants|shorts|jeans|socks?|socken|leggings?|tights|dress|kleid|body|strampler)\b/i;

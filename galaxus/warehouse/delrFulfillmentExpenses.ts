@@ -66,12 +66,12 @@ export function isNerGalaxusDelrShipment(shipment: {
       ner += 1;
       continue;
     }
-    if (hint === "MAISON" || hint === "GOLDEN") {
+    if (hint === "GOLDEN") {
       known += 1;
       continue;
     }
     const itemPk = normalizeProviderKey(pid);
-    if (itemPk === "STX" || itemPk === "THE" || itemPk === "GLD" || itemPk === "TRM") {
+    if (itemPk === "STX" || itemPk === "GLD" || itemPk === "TRM") {
       known += 1;
     }
   }

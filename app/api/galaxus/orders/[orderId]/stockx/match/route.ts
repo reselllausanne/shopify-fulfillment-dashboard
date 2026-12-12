@@ -207,12 +207,7 @@ export async function POST(
         continue;
       }
       if (whSkip) {
-        const reason =
-          whSkip === "MAISON"
-            ? "supplier_sku_THE_"
-            : whSkip === "NER_STOCK"
-              ? "supplier_sku_NER_"
-              : "supplier_GLD_golden";
+        const reason = whSkip === "NER_STOCK" ? "supplier_sku_NER_" : "supplier_GLD_golden";
         for (let unitIndex = 0; unitIndex < qty; unitIndex++) {
           results.push({
             lineId: line.id,

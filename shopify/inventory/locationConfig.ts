@@ -39,38 +39,13 @@ export const LOCATIONS: LocationConfig[] = [
   loc("SHOPIFY_LOC_ANTICA", "gid://shopify/Location/111267217794", "Antica Bottegas", "physical", 2),
   loc("SHOPIFY_LOC_LAB", "gid://shopify/Location/111267250562", "THE LAB CONCEPT STORE", "physical", 3),
   loc("SHOPIFY_LOC_COLD_BIEN", "gid://shopify/Location/111272100226", "COLD BIEN", "physical", 4),
-  // Supplier pool (shared group stock) — sellable online, NOT the dropship/Website pool.
-  loc("SHOPIFY_LOC_MONEY_KICKZ", "gid://shopify/Location/111274951042", "Money Kickz Supplier", "online", 50),
   CHEMIN_ONLINE,
 ];
-
-/** Money Kickz / JMoney Kickz supplier location (env override). */
-export function moneyKickzLocationId(): string {
-  return (
-    (process.env.SHOPIFY_LOC_MONEY_KICKZ ?? "").trim() ||
-    "gid://shopify/Location/111274951042"
-  );
-}
-
-/** DB manualNote marker for supplier fixed retail (must survive post-sale unlock). */
-export const JMONEY_PRICE_LOCK_NOTE = "jmoney-kicks:price-lock";
-
-export function isJmoneyPriceLockNote(note: string | null | undefined): boolean {
-  return /jmoney-kicks\s*:\s*price-lock|jmoney-kicks|money\s*kickz\s*price\s*lock/i.test(
-    String(note ?? "")
-  );
-}
-
-/** Shopify product tagged for Money Kickz fixed retail (never soldes STX−30%). */
-export function isJmoneyShopifyProduct(tags: string[] | null | undefined): boolean {
-  return (tags ?? []).some((t) => /^jmoney-kicks$/i.test(String(t ?? "").trim()));
-}
 
 export const PHYSICAL_LOCATIONS = LOCATIONS.filter((l) => l.sourceType === "physical");
 
 /**
- * Dropship / Website stock pool (Chemin). Must NOT be Money Kickz — that is a
- * separate supplier location. Restock zeros THIS location when physical qty rises.
+ * Dropship / Website stock pool (Chemin). Restock zeros THIS location when physical qty rises.
  */
 export const ONLINE_LOCATION: LocationConfig = CHEMIN_ONLINE;
 

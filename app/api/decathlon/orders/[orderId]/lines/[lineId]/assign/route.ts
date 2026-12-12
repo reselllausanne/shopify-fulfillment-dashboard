@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import { normalizeProviderKey } from "@/galaxus/supplier/providerKey";
-import { isTheSupplierEnabled } from "@/galaxus/supplier/theSupplierPolicy";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -27,24 +26,14 @@ export async function POST(
       if (!normalized) {
         return NextResponse.json({ ok: false, error: "Invalid partner key" }, { status: 400 });
       }
-      if (normalized === "THE") {
-        if (!isTheSupplierEnabled()) {
-          return NextResponse.json(
-            { ok: false, error: "THE supplier is disabled; assign a marketplace partner instead" },
-            { status: 400 }
-          );
-        }
-        partnerKey = normalized;
-      } else {
-        const partner = await prismaAny.partner.findFirst({
-          where: partnerId ? { id: partnerId } : { key: normalized },
-          select: { key: true },
-        });
-        if (!partner) {
-          return NextResponse.json({ ok: false, error: "Partner not found" }, { status: 404 });
-        }
-        partnerKey = normalizeProviderKey(partner.key);
+      const partner = await prismaAny.partner.findFirst({
+        where: partnerId ? { id: partnerId } : { key: normalized },
+        select: { key: true },
+      });
+      if (!partner) {
+        return NextResponse.json({ ok: false, error: "Partner not found" }, { status: 404 });
       }
+      partnerKey = normalizeProviderKey(partner.key);
     }
 
     const order =

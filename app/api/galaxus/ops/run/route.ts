@@ -12,7 +12,6 @@ import { startFeedSnapshotRebuildAsync } from "@/galaxus/exports/feedSnapshot";
 import { startMasterSpecsSnapshotRebuildAsync } from "@/galaxus/exports/masterSpecsSnapshotAsync";
 import { startImageSyncFullAsync } from "@/galaxus/ops/imageSyncPush";
 import { GALAXUS_FEED_UPLOADS_DISABLED } from "@/galaxus/config";
-import { gatePartnerSyncForTheSupplier } from "@/galaxus/supplier/theSupplierPolicy";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -94,13 +93,9 @@ export async function POST(request: Request) {
       const partnerScope = partnerKey.trim();
       if (!partnerScope) {
         return NextResponse.json(
-          { ok: false, error: "partnerKey is required (THE supplier sync is disabled)" },
+          { ok: false, error: "partnerKey is required" },
           { status: 400 }
         );
-      }
-      const partnerGate = gatePartnerSyncForTheSupplier(partnerScope);
-      if (!partnerGate.allowed) {
-        return NextResponse.json({ ok: false, error: partnerGate.reason }, { status: 400 });
       }
       const data = await runOpsTick(origin, {
         force: true,

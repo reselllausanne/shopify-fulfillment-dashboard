@@ -525,7 +525,7 @@ export const GALAXUS_CATEGORY_PATHS: Record<GalaxusProductKind, string> = {
  * They now resolve to "unknown", which the assortment policy blocks ("unclassified").
  * Kill switch: GALAXUS_DEFAULT_SNEAKERS_ALL=1 restores the old fallback.
  */
-export const SNEAKER_DEFAULT_SUPPLIERS: ReadonlySet<string> = new Set(["stx", "ner", "the", "gld", "nso"]);
+export const SNEAKER_DEFAULT_SUPPLIERS: ReadonlySet<string> = new Set(["stx", "ner", "gld", "nso"]);
 
 /** Default kind when no signal matches — supplier-aware. */
 export function defaultGalaxusProductKind(supplierKey?: string | null): GalaxusProductKind {

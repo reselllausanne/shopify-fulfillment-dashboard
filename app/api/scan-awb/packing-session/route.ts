@@ -223,7 +223,6 @@ export async function POST(req: NextRequest): Promise<NextResponse<ResponseBody>
       for (const g of gtinCandidates) {
         supplierPidCandidates.add(`STX_${g}`);
         supplierPidCandidates.add(`NER_${g}`);
-        supplierPidCandidates.add(`THE_${g}`);
         supplierPidCandidates.add(`GLD_${g}`);
       }
       sourceSupplierPids = Array.from(supplierPidCandidates).filter((v) => v.length > 0);
