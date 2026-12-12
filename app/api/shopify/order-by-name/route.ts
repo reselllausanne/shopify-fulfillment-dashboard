@@ -86,6 +86,7 @@ query OrderByName($first: Int!, $query: String!) {
               fulfillableQuantity
               variantTitle
               image { url }
+              product { id handle }
               customAttributes {
                 key
                 value
@@ -246,6 +247,8 @@ export async function POST(req: Request) {
         lineItemImageUrl: li.image?.url ?? null,
         title,
         sku: li.sku ?? null,
+        productId: li.product?.id ?? null,
+        productHandle: li.product?.handle ?? null,
         variantTitle,
         sizeEU,
         quantity: qty,
