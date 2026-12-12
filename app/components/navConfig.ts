@@ -100,7 +100,14 @@ const ADMIN: NavGroup = {
   roles: ["admin"],
   home: "/admin",
   sections: [
-    { title: "Commandes", links: [{ label: "Commandes ouvertes", href: "/admin" }, { label: "Questions du SAV", href: "/sav/demandes" }] },
+    {
+      title: "Commandes",
+      links: [
+        { label: "Tableau de bord", href: "/admin" },
+        { label: "Commandes ouvertes", href: "/admin/commandes" },
+        { label: "Questions du SAV", href: "/sav/demandes" },
+      ],
+    },
     {
       title: "Achats",
       links: [

@@ -1,197 +1,243 @@
 "use client";
 
 import Link from "next/link";
-import { Fragment, useMemo, useState } from "react";
-import { Todo } from "@/app/warehouse/orders/Todo";
+import { useCallback, useMemo, useState } from "react";
 import type { OpenOrdersAnswer } from "@/app/api/admin/open-orders/route";
-import type { AdminSummary } from "@/app/api/admin/summary/route";
-import { OPEN_STAGE_LABEL, type OpenOrderRow, type OpenStage } from "@/lib/admin/openOrderStages";
+import { ReturnFileLine } from "@/app/sav/_components/ReturnFileLine";
+import { TaskItem } from "@/app/sav/_components/TaskItem";
+import { Banner, Btn, btnCls, cardCls } from "@/app/sav/_components/ui";
+import { BuyerStatusWord, TodoBody, useTodo } from "@/app/warehouse/orders/Todo";
+import type { OpenOrderRow } from "@/lib/admin/openOrderStages";
+import { sectionOf } from "@/lib/orderbook/todoEntries";
+import type { SavToday } from "@/lib/sav/today";
 import { usePoll } from "./_components/usePoll";
 
-const EVERY_MS = 120_000;
-const STAGES: OpenStage[] = ["PROBLEM", "TO_BUY", "BOUGHT", "IN_TRANSIT", "TO_PACK", "SHIPPED"];
-const STAGE_TONE: Record<OpenStage, string> = {
-  PROBLEM: "bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300",
-  TO_BUY: "bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300",
-  BOUGHT: "bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300",
-  IN_TRANSIT: "bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300",
-  TO_PACK: "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300",
-  SHIPPED: "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300",
-};
+/**
+ * The owner's home: only what went wrong and what he can fix. The pairs the automatic buyer could not buy, with
+ * its log and the gestures; the pairs still to buy; the purchases on their way (folded: nothing to do but wait);
+ * the returns to handle. Packing belongs to the warehouse and is not here; a pair already with the customer is
+ * never a problem here.
+ */
 
+const EVERY_MS = 120_000;
+const TODAY = new Intl.DateTimeFormat("fr-CH", { timeZone: "Europe/Zurich", weekday: "long", day: "numeric", month: "long" });
+const TIME = new Intl.DateTimeFormat("fr-CH", { timeZone: "Europe/Zurich", hour: "2-digit", minute: "2-digit" });
 const fmtDate = (iso: string) => new Date(iso).toLocaleDateString("fr-CH", { day: "2-digit", month: "2-digit", year: "2-digit", timeZone: "Europe/Zurich" });
 
-/** The counters of the old summary, in one line above the table (one cheap request, cached on the server). */
-function Counters({ s }: { s: AdminSummary | null }) {
-  if (!s) return null;
-  const items: { label: string; href: string; n: number | null }[] = [
-    { label: "demandes à Théo", href: "/sav/demandes", n: s.requests },
-    { label: "tâches SAV", href: "/sav/taches", n: s.savTasks },
-    { label: "colis bloqués", href: "/sav", n: s.lostParcels },
-    { label: "retours à rembourser", href: "/ops/retours", n: s.refunds },
-    { label: "routage Galaxus", href: "/galaxus/routing-issues", n: s.routingIssues },
-    { label: "commandes fournisseur", href: "/admin/fournisseurs", n: s.supplierOrders },
-  ];
+type Tab = "problemes" | "achats" | "transit" | "retours";
+type Today = SavToday & { role: string };
+
+function Section({ title, count, hint, more, children }: { title: string; count: number; hint?: string; more?: { href: string; label: string }; children: React.ReactNode }) {
   return (
-    <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-500 dark:text-slate-400">
-      {items.map((i) => (
-        <Link key={i.label} href={i.href} className="hover:text-slate-900 hover:underline dark:hover:text-white">
-          <span className={`font-semibold tabular-nums ${i.n ? "text-slate-900 dark:text-slate-100" : ""}`}>{i.n ?? "–"}</span> {i.label}
-        </Link>
-      ))}
+    <section className={`${cardCls} space-y-3`}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            {title} <span className="text-slate-500 dark:text-slate-400">({count})</span>
+          </h2>
+          {hint ? <p className="text-xs text-slate-500 dark:text-slate-400">{hint}</p> : null}
+        </div>
+        {more ? (
+          <Link href={more.href} className={btnCls()}>
+            {more.label}
+          </Link>
+        ) : null}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** Purchases on their way: one line per order, oldest first. Nothing to do here but know. */
+function TransitTable({ rows }: { rows: OpenOrderRow[] }) {
+  if (rows.length === 0) return <p className="text-sm text-slate-600 dark:text-slate-300">Aucun achat en route.</p>;
+  return (
+    <div className="-mx-4 overflow-x-auto">
+      <table className="w-full text-sm">
+        <thead className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-400 dark:border-slate-800">
+          <tr>
+            <th className="px-4 py-2">Canal</th>
+            <th className="px-3 py-2">Commande</th>
+            <th className="px-3 py-2">Date</th>
+            <th className="px-3 py-2 text-right">Articles</th>
+            <th className="px-3 py-2">Étape</th>
+            <th className="px-3 py-2 text-right">Âge</th>
+            <th className="px-4 py-2" />
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.key} className="border-b border-slate-100 last:border-0 dark:border-slate-800">
+              <td className="whitespace-nowrap px-4 py-2 text-slate-600 dark:text-slate-300">{r.channelLabel}</td>
+              <td className="px-3 py-2">
+                <div className="font-mono font-medium text-slate-900 dark:text-slate-100">
+                  {r.orderName}
+                  {r.express ? <span className="ml-2 rounded bg-amber-100 px-1.5 text-[11px] font-sans text-amber-800 dark:bg-amber-900/50 dark:text-amber-300">Express</span> : null}
+                </div>
+                {r.galaxusRef ? <div className="font-mono text-xs text-slate-500 dark:text-slate-400">Galaxus {r.galaxusRef}</div> : null}
+                {r.customerName ? <div className="text-xs text-slate-500 dark:text-slate-400">{r.customerName}</div> : null}
+              </td>
+              <td className="whitespace-nowrap px-3 py-2 tabular-nums text-slate-600 dark:text-slate-300">{fmtDate(r.orderedAt)}</td>
+              <td className="px-3 py-2 text-right tabular-nums">{r.items}</td>
+              <td className="px-3 py-2 text-slate-600 dark:text-slate-300">{r.stageLabel}</td>
+              <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-600 dark:text-slate-300">{r.ageDays} j</td>
+              <td className="whitespace-nowrap px-4 py-2 text-right">
+                <Link href={r.detailHref} className="text-sm font-medium text-slate-700 hover:underline dark:text-slate-200">
+                  Fiche client →
+                </Link>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }
 
-/** The owner's home: every open order, all channels, one row each, with where it stands. */
-export default function OpenOrdersPage() {
+export default function AdminDashboard() {
+  const todo = useTodo({ intervalMs: EVERY_MS });
   const orders = usePoll<Extract<OpenOrdersAnswer, { ok: true }>>("/api/admin/open-orders", EVERY_MS);
-  const summary = usePoll<AdminSummary>("/api/admin/summary", EVERY_MS);
-  const [channel, setChannel] = useState<string>("");
-  const [stage, setStage] = useState<OpenStage | "">("");
-  const [q, setQ] = useState("");
-  /** The order whose pairs and fixes are unfolded under its row. */
-  const [openKey, setOpenKey] = useState<string | null>(null);
+  const sav = usePoll<Today>("/api/sav/today", EVERY_MS);
+  const [tab, setTab] = useState<Tab>("problemes");
+  const [failure, setFailure] = useState<string | null>(null);
 
-  const rows = useMemo(() => orders.data?.rows ?? [], [orders.data]);
-  const channels = useMemo(() => Array.from(new Map(rows.map((r) => [r.channel, r.channelLabel])).entries()), [rows]);
-  const counts = useMemo(() => {
-    const c: Partial<Record<OpenStage, number>> = {};
-    // A late order counts as a problem AND under the step it is stuck at.
-    for (const r of rows) {
-      c[r.base] = (c[r.base] ?? 0) + 1;
-      if (r.stage === "PROBLEM") c.PROBLEM = (c.PROBLEM ?? 0) + 1;
-    }
-    return c;
-  }, [rows]);
-  const shown = useMemo(() => {
-    const text = q.trim().toLowerCase();
-    return rows.filter(
-      (r: OpenOrderRow) =>
-        (!channel || r.channel === channel) &&
-        (!stage || r.stage === stage || r.base === stage) &&
-        (!text || r.orderName.toLowerCase().includes(text) || (r.galaxusRef ?? "").includes(text) || (r.customerName ?? "").toLowerCase().includes(text))
-    );
-  }, [rows, channel, stage, q]);
+  const units = todo.data?.units;
+  const problems = useMemo(() => (units ?? []).filter((u) => sectionOf(u) === "PROBLEM").length, [units]);
+  const toBuy = (units?.length ?? 0) - problems;
+  const transit = useMemo(() => (orders.data?.rows ?? []).filter((r) => (r.base === "BOUGHT" || r.base === "IN_TRANSIT") && r.stage !== "PROBLEM"), [orders.data]);
+  const returnTasks = sav.data?.tasks ?? [];
+  const returnFiles = sav.data?.returnFiles ?? [];
+  const reloadTodo = todo.reload;
+  const reloadOrders = orders.reload;
+  const reloadSav = sav.reload;
+  const reloadAll = useCallback(() => {
+    void reloadTodo();
+    reloadOrders();
+    reloadSav();
+  }, [reloadTodo, reloadOrders, reloadSav]);
 
-  const selectCls = "rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-900";
+  const now = new Date();
+  const readAt = todo.data?.at ? TIME.format(new Date(todo.data.at)) : null;
+  const todoError = todo.error ? (todo.error instanceof Error ? todo.error.message : String(todo.error)) : null;
+  const tabs: Array<[Tab, string, number | null, "red" | "amber" | "slate"]> = [
+    ["problemes", "Problèmes", todo.data ? problems : null, "red"],
+    ["achats", "À acheter", todo.data ? toBuy : null, "amber"],
+    ["transit", "En route", orders.data ? transit.length : null, "slate"],
+    ["retours", "Retours", sav.data ? returnTasks.length + returnFiles.length : null, "amber"],
+  ];
 
   return (
-    <div className="min-h-[calc(100vh-3.5rem)] bg-slate-50 dark:bg-slate-950">
-      <div className="mx-auto max-w-[1400px] space-y-4 px-4 py-6">
+    <div className="mx-auto max-w-6xl space-y-4 p-4">
+      <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">Commandes ouvertes</h1>
-          <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-            Toutes les commandes pas encore livrées, Shopify, Galaxus et Decathlon, la plus en retard en haut. Les autres écrans sont dans « Legacy ».
+          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Tableau de bord</h1>
+          <p className="text-sm text-slate-600 dark:text-slate-300">
+            {TODAY.format(now)}
+            {readAt ? ` · carnet lu à ${readAt}` : ""}. Ce qui a coincé et ce que tu peux régler, rien d&apos;autre.
           </p>
+          {todo.data?.buyer ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              <BuyerStatusWord buyer={todo.data.buyer} />
+            </p>
+          ) : null}
         </div>
-        <Counters s={summary.data} />
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button type="button" onClick={() => setStage("")} className={`rounded-full px-3 py-1 text-xs font-medium ${stage === "" ? "bg-slate-900 text-white dark:bg-[#55b3f3] dark:text-slate-950" : "bg-white text-slate-600 dark:bg-slate-900 dark:text-slate-300"}`}>
-            Toutes · {rows.length}
-          </button>
-          {STAGES.map((s) => (
-            <button key={s} type="button" onClick={() => setStage(stage === s ? "" : s)} className={`rounded-full px-3 py-1 text-xs font-medium ${stage === s ? "bg-slate-900 text-white dark:bg-[#55b3f3] dark:text-slate-950" : STAGE_TONE[s]}`}>
-              {OPEN_STAGE_LABEL[s]} · {counts[s] ?? 0}
-            </button>
-          ))}
-          <select value={channel} onChange={(e) => setChannel(e.target.value)} className={`ml-auto ${selectCls}`} aria-label="Canal">
-            <option value="">Tous les canaux</option>
-            {channels.map(([key, label]) => (
-              <option key={key} value={key}>
-                {label}
-              </option>
-            ))}
-          </select>
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="N° de commande ou client" className={`w-56 ${selectCls}`} />
+        <div className="flex flex-wrap gap-2">
+          <Link href="/sav/commande" className={btnCls()}>
+            Fiche commande
+          </Link>
+          <Link href="/admin/commandes" className={btnCls()}>
+            Toutes les commandes
+          </Link>
+          <Btn onClick={reloadAll} busy={todo.loading}>
+            Actualiser
+          </Btn>
         </div>
-
-        {orders.error ? (
-          <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">Liste indisponible : {orders.error}</div>
-        ) : null}
-        {orders.data?.truncated ? (
-          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
-            Liste coupée aux 5000 paires les plus anciennes : les commandes les plus récentes manquent.
-          </div>
-        ) : null}
-
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-          <table className="w-full text-sm">
-            <thead className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-400 dark:border-slate-800">
-              <tr>
-                <th className="px-3 py-2">Canal</th>
-                <th className="px-3 py-2">Commande</th>
-                <th className="px-3 py-2">Date</th>
-                <th className="px-3 py-2 text-right">Articles</th>
-                <th className="px-3 py-2">Étape</th>
-                <th className="px-3 py-2 text-right">Âge</th>
-                <th className="px-3 py-2" />
-              </tr>
-            </thead>
-            <tbody>
-              {!orders.data && !orders.error ? (
-                <tr>
-                  <td colSpan={7} className="px-3 py-6 text-center text-slate-400">
-                    Chargement…
-                  </td>
-                </tr>
-              ) : shown.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="px-3 py-6 text-center text-slate-400">
-                    Aucune commande ouverte{stage || channel || q ? " avec ces filtres" : ""}.
-                  </td>
-                </tr>
-              ) : (
-                shown.map((r) => (
-                  <Fragment key={r.key}>
-                  <tr className="border-b border-slate-100 last:border-0 dark:border-slate-800">
-                    <td className="whitespace-nowrap px-3 py-2 text-slate-600 dark:text-slate-300">{r.channelLabel}</td>
-                    <td className="px-3 py-2">
-                      <div className="font-mono font-medium text-slate-900 dark:text-slate-100">
-                        {r.orderName}
-                        {r.express ? <span className="ml-2 rounded bg-amber-100 px-1.5 text-[11px] font-sans text-amber-800 dark:bg-amber-900/50 dark:text-amber-300">Express</span> : null}
-                      </div>
-                      {r.galaxusRef ? <div className="font-mono text-xs text-slate-500 dark:text-slate-400">Galaxus {r.galaxusRef}</div> : null}
-                      {r.customerName ? <div className="text-xs text-slate-500 dark:text-slate-400">{r.customerName}</div> : null}
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-2 tabular-nums text-slate-600 dark:text-slate-300">{fmtDate(r.orderedAt)}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{r.items}</td>
-                    <td className="px-3 py-2">
-                      <span className={`inline-block rounded-full px-2 py-0.5 text-xs font-medium ${STAGE_TONE[r.stage]}`} title={r.problem ?? undefined}>
-                        {r.stageLabel}
-                      </span>
-                      {r.problem ? <div className="mt-0.5 max-w-md text-xs text-red-700 dark:text-red-300">{r.problem}</div> : null}
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-600 dark:text-slate-300">{r.ageDays} j</td>
-                    <td className="whitespace-nowrap px-3 py-2 text-right">
-                      <button type="button" aria-expanded={openKey === r.key} onClick={() => setOpenKey(openKey === r.key ? null : r.key)} className="mr-3 rounded-lg bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-700 dark:bg-[#55b3f3] dark:text-slate-950">
-                        {openKey === r.key ? "Fermer" : "Régler"}
-                      </button>
-                      <Link href={r.detailHref} className="text-sm font-medium text-slate-700 hover:underline dark:text-slate-200">
-                        Fiche client →
-                      </Link>
-                    </td>
-                  </tr>
-                  {openKey === r.key ? (
-                    <tr className="border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950">
-                      <td colSpan={7} className="p-3">
-                        <Todo isAdmin only={{ channel: r.channel, orderRef: r.orderRef }} onChanged={orders.reload} />
-                      </td>
-                    </tr>
-                  ) : null}
-                  </Fragment>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-        {orders.data ? (
-          <p className="text-xs text-slate-400">
-            {shown.length} sur {rows.length} commandes · boutiques lues {orders.data.readAt ? `à ${new Date(orders.data.readAt).toLocaleTimeString("fr-CH", { timeZone: "Europe/Zurich", hour: "2-digit", minute: "2-digit" })}` : "à l'instant"}, relues toutes seules.
-          </p>
-        ) : null}
       </div>
+
+      {todoError ? <Banner tone="red">Carnet indisponible : {todoError}</Banner> : null}
+      {failure ? <Banner tone="red">{failure}</Banner> : null}
+      {todo.data?.warnings.map((w) => (
+        <Banner key={w} tone="amber">
+          {w}
+        </Banner>
+      ))}
+
+      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3 dark:border-slate-700" role="tablist">
+        {tabs.map(([key, label, count, tone]) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={tab === key}
+            onClick={() => setTab(key)}
+            className={`inline-flex items-center gap-2 rounded-lg border px-4 py-2 text-sm font-medium transition ${
+              tab === key
+                ? "border-slate-900 bg-slate-900 text-white dark:border-[#55b3f3] dark:bg-[#55b3f3] dark:text-slate-950"
+                : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            }`}
+          >
+            {label}
+            <span
+              className={`min-w-[1.5rem] rounded-full px-1.5 text-center text-xs font-semibold leading-5 ${
+                count === null || count === 0 ? "bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300" : tone === "red" ? "bg-red-500 text-white" : tone === "amber" ? "bg-amber-500 text-white" : "bg-slate-500 text-white"
+              }`}
+            >
+              {count ?? "…"}
+            </span>
+          </button>
+        ))}
+      </div>
+
+      {tab === "problemes" ? (
+        <Section
+          title="Problèmes"
+          count={problems}
+          hint="Ce que l'acheteur automatique n'a pas pu acheter, avec son journal ; les achats annulés par le fournisseur, les colis sans numéro, les livraisons en retard. Le statut StockX dit si l'achat est parti. Une paire déjà chez le client n'est jamais ici."
+          more={{ href: "/admin/achats", label: "Vue achats" }}
+        >
+          <TodoBody isAdmin section="PROBLEM" todo={todo} onChanged={reloadOrders} />
+        </Section>
+      ) : null}
+
+      {tab === "achats" ? (
+        <Section title="À acheter" count={toBuy} hint="Commandées aujourd'hui, l'acheteur automatique ne les a pas encore regardées. Elles passent en « Problèmes » s'il n'y arrive pas ou après un jour." more={{ href: "/admin/achats", label: "Vue achats" }}>
+          <TodoBody isAdmin section="TO_BUY" todo={todo} onChanged={reloadOrders} />
+        </Section>
+      ) : null}
+
+      {tab === "transit" ? (
+        <Section title="En route" count={transit.length} hint="Achetées et pas encore arrivées, sans retard. Rien à faire : elles basculent en « Problèmes » si la promesse passe ou si le colis n'a pas de numéro." more={{ href: "/admin/commandes", label: "Toutes les commandes" }}>
+          {orders.error ? <Banner tone="red">Liste indisponible : {orders.error}</Banner> : null}
+          <TransitTable rows={transit} />
+        </Section>
+      ) : null}
+
+      {tab === "retours" ? (
+        <>
+          {sav.error ? <Banner tone="red">Retours indisponibles : {sav.error}</Banner> : null}
+          <Section title="Retours à décider" count={returnTasks.length} hint="Une paire est revenue (scan à l'entrepôt ou carnet) : écrire ce que le client reçoit. Rien n'est remboursé d'ici." more={{ href: "/sav/taches", label: "Toutes les tâches" }}>
+            {returnTasks.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucun retour en attente de décision.</p> : null}
+            <ul className="space-y-3">
+              {returnTasks.map((t) => (
+                <TaskItem key={t.id} item={t} gorgiasUrl={sav.data?.gorgiasLinks[t.id]} onChanged={reloadSav} onError={setFailure} />
+              ))}
+            </ul>
+          </Section>
+          <Section
+            title="Dossiers de retour ouverts"
+            count={returnFiles.length}
+            hint="Retours ouverts par le client ou le SAV (Shopify, Decathlon). « Entrepôt » = l'étiquette est partie, le colis n'est pas encore scanné ; « SAV » = arrivé et contrôlé, ou dossier à remettre à plat."
+            more={{ href: "/ops/retours", label: "Tous les retours" }}
+          >
+            {returnFiles.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucun dossier ouvert.</p> : null}
+            <ul className="space-y-3">
+              {returnFiles.map((r) => (
+                <ReturnFileLine key={r.id} r={r} />
+              ))}
+            </ul>
+          </Section>
+        </>
+      ) : null}
     </div>
   );
 }

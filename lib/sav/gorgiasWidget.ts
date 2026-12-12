@@ -76,6 +76,22 @@ const RETURN_WORD: Record<string, string> = {
   missing_on_shopify: "introuvable sur Shopify, à vérifier",
 };
 const returnWord = (status: string) => RETURN_WORD[status] ?? status;
+const CONDITION_WORD: Record<string, string> = { ok: "paire en bon état, remise en stock", damaged: "paire abîmée", worn: "paire portée", wrong_item: "mauvais article renvoyé", incomplete: "retour incomplet" };
+const METHOD_WORD: Record<string, string> = { store_credit: "en bon d'achat", original: "sur le moyen de paiement", original_payment: "sur le moyen de paiement", manual: "à la main" };
+
+/**
+ * One return file in a sentence the agent reads at a glance: where it stands, the label, what the warehouse found
+ * at the check, what was given back. Every step a date, so "has it been scanned?" is answered without leaving Gorgias.
+ */
+export function returnFileWord(r: { name: string | null; localStatus: string; createdAt: string | null; label: string | null; inspection: { condition: string; restocked: boolean; note: string | null } | null; refund: { method: string; amount: number } | null; currency?: string; items?: Array<{ title: string; size: string | null }> }): string {
+  const what = (r.items ?? []).map((i) => `${i.title}${i.size ? ` (${i.size})` : ""}`).join(", ");
+  const bits = [`${r.name ?? "Retour"}${what ? ` (${what})` : ""} : ${returnWord(r.localStatus)}`];
+  if (r.createdAt) bits.push(`ouvert le ${day(r.createdAt)}`);
+  if (r.label) bits.push(`étiquette ${r.label}`);
+  if (r.inspection) bits.push(`contrôle à l'entrepôt : ${CONDITION_WORD[r.inspection.condition] ?? r.inspection.condition}${r.inspection.note ? ` (${r.inspection.note})` : ""}`);
+  if (r.refund) bits.push(`remboursé ${chf(r.refund.amount, r.currency ?? "CHF")} ${METHOD_WORD[r.refund.method] ?? r.refund.method}`);
+  return bits.join(", ");
+}
 
 const PAYMENT_WORD: Record<string, string> = { PAID: "payée", PARTIALLY_REFUNDED: "partiellement remboursée", REFUNDED: "remboursée", PENDING: "paiement en attente", AUTHORIZED: "paiement autorisé", VOIDED: "paiement annulé", PARTIALLY_PAID: "partiellement payée" };
 const paymentWord = (status: string) => PAYMENT_WORD[status.toUpperCase()] ?? status.toLowerCase();
@@ -110,7 +126,7 @@ function shopifyRow(f: OrderFile, units: BookUnit[], requests: SavRequestRow[], 
   const links = orderLinks(base, o.name);
   const shipped = o.lines.filter((l) => l.trackingNumber);
   const colis = shipped.map((l) => `${l.trackingNumber}${l.shippedAt ? ` (parti le ${day(l.shippedAt)})` : ""}`).filter((v, i, a) => a.indexOf(v) === i);
-  const retours = f.returns.map((r) => `${r.name ?? "Retour"} : ${returnWord(r.localStatus)}${r.createdAt ? `, ouvert le ${day(r.createdAt)}` : ""}`);
+  const retours = f.returns.map(returnFileWord);
   const taskWords = tasks.filter((t) => t.status === "OPEN").map((t) => (t.kind === "LOST_PARCEL" ? `Colis bloqué chez La Poste (tâche SAV ouverte le ${day(t.createdAt)})` : `Paire revenue, décision SAV à écrire (${day(t.createdAt)})`));
   const fromBook = unitsWord(units.filter((u) => !handled.has(u.id)), now);
   const lineWords = o.lines.map((l) => `${l.quantity > 1 ? `${l.quantity} × ` : ""}${l.title}${l.size ? ` (${l.size})` : ""} : ${stageLabel(l.stage)}`);

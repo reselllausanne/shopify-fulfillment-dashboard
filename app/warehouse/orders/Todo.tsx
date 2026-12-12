@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { TodoIssueKind, TodoResult, TodoUnit } from "@/lib/orderbook/todo";
-import { entriesOf } from "@/lib/orderbook/todoEntries";
+import { entriesOf, sectionOf, type TodoSection } from "@/lib/orderbook/todoEntries";
 import type { WhereToBuyResult } from "@/app/api/orderbook/where-to-buy/route";
 import { fmtAge, fmtDateTime } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
@@ -37,6 +37,17 @@ async function post<T extends Answer>(url: string, body: unknown, headers: Recor
   return json;
 }
 
+/** The counts of one part of the to-do, the way the server counts the whole. */
+function countsOf(units: TodoUnit[]): TodoResult["counts"] {
+  const c = { TO_BUY: 0, SUPPLIER_CANCELLED: 0, NO_TRACKING: 0, LATE: 0, OLD: 0, total: units.length, express: 0, restock: 0 };
+  for (const u of units) {
+    c[u.issue.kind] += 1;
+    if (u.express) c.express += 1;
+    if (u.oversold) c.restock += 1;
+  }
+  return c;
+}
+
 type Supply = { supplierName: string; supplierRef: string; tracking: string; eta: string; note: string; hold: boolean };
 const emptySupply = (u: TodoUnit, seller = ""): Supply => ({ supplierName: seller, supplierRef: "", tracking: "", eta: "", note: "", hold: Boolean(u.task) });
 
@@ -68,17 +79,59 @@ function BuyerWord({ u }: { u: TodoUnit }) {
           .join(" · ")}
       </div>
       {t.suggestedAction ? <div className="mt-0.5 italic text-slate-500 dark:text-slate-400">{t.suggestedAction}</div> : null}
+      <BuyerLog u={u} />
     </div>
   );
 }
 
+/** Every pass of the automatic buyer over the line, newest first, folded under one line. */
+function BuyerLog({ u }: { u: TodoUnit }) {
+  const log = u.task?.history ?? [];
+  if (log.length === 0) return null;
+  return (
+    <details className="mt-1">
+      <summary className="cursor-pointer select-none text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100">
+        Journal de l'acheteur ({log.length})
+      </summary>
+      <ol className="mt-1 space-y-0.5 border-l-2 border-slate-200 pl-2 dark:border-slate-700">
+        {log.map((h, i) => (
+          <li key={`${h.at}-${i}`} className="tabular-nums text-slate-600 dark:text-slate-300">
+            <span className="text-slate-400">{fmtDateTime(h.at)}</span> · <span className="font-semibold">{h.status}</span>
+            {h.reason ? ` · ${h.reason}` : ""}
+            {h.cheapestChf != null ? ` · moins cher ${chf(h.cheapestChf)}${h.lane ? ` (${h.lane.toLowerCase()})` : ""}` : ""}
+            {h.pageTotalChf != null ? ` · total panier ${chf(h.pageTotalChf)}` : ""}
+            {h.detail ? <span className="text-slate-500 dark:text-slate-400"> — {h.detail}</span> : null}
+          </li>
+        ))}
+      </ol>
+    </details>
+  );
+}
+
+const STOCKX_WORD: Record<NonNullable<TodoUnit["stockx"]>["word"], { label: string; tone: "green" | "blue" | "red" | "amber" | "slate" }> = {
+  DELIVERED: { label: "StockX : livrée", tone: "green" },
+  SHIPPED: { label: "StockX : expédiée", tone: "blue" },
+  CANCELLED: { label: "StockX : annulée", tone: "red" },
+  PENDING: { label: "StockX : pas encore expédiée", tone: "amber" },
+  UNKNOWN: { label: "StockX : statut inconnu", tone: "slate" },
+};
+
 function SupplierWord({ u }: { u: TodoUnit }) {
   const s = u.supplier;
-  if (!s.name && !s.ref && !s.tracking) return null;
+  const x = u.stockx;
+  if (!s.name && !s.ref && !s.tracking && !x) return null;
   return (
     <div className="text-xs text-slate-600 dark:text-slate-300">
       {[s.name, s.ref ? `achat ${s.ref}` : null, s.tracking ? `colis ${s.tracking}` : "sans numéro de colis", s.eta ? `prévu le ${day(s.eta)}` : null, s.purchasedAt ? `acheté le ${day(s.purchasedAt)}` : null].filter(Boolean).join(" · ")}
       {s.source === "OPERATOR" ? <Chip tone="blue" className="ml-1.5">saisi à la main</Chip> : s.source === "MAIL" ? <Chip tone="blue" className="ml-1.5">trouvé dans les mails</Chip> : null}
+      {x ? (
+        <div className="mt-0.5">
+          <Chip tone={STOCKX_WORD[x.word].tone} title={x.status ? `Statut du compte StockX : ${x.status}` : undefined}>
+            {STOCKX_WORD[x.word].label}
+          </Chip>
+          <span className="ml-1.5 text-slate-500 dark:text-slate-400">{[x.orderNumber !== s.ref ? x.orderNumber : null, x.awb && x.awb !== s.tracking ? `colis ${x.awb}` : null].filter(Boolean).join(" · ")}</span>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -114,10 +167,10 @@ function Relink({ u, busy, onSubmit }: { u: TodoUnit; busy: boolean; onSubmit: (
   );
 }
 
-/**
- * What needs a person, with the actions to fix it. `only` narrows it to one order, inside « Commandes ouvertes ».
- */
-export function Todo({ isAdmin, only, onChanged }: { isAdmin: boolean; only?: { channel: string; orderRef: string }; onChanged?: () => void }) {
+/** The to-do as the server gives it, with how to read it again (after an action, the list must show the change). */
+export type TodoSource = { data: TodoResult | null; error: unknown; loading: boolean; reload: () => Promise<void> | void };
+
+export function useTodo(opts: { intervalMs?: number; onLoaded?: (d: TodoResult) => void } = {}): TodoSource {
   const todo = useLoad<TodoResult & { ok: boolean; error?: string }>(
     async () => {
       const res = await fetch("/api/orderbook/todo", { cache: "no-store" });
@@ -126,8 +179,30 @@ export function Todo({ isAdmin, only, onChanged }: { isAdmin: boolean; only?: { 
       return json;
     },
     [],
-    { intervalMs: 120_000 }
+    { intervalMs: opts.intervalMs ?? 120_000 }
   );
+  const onLoaded = opts.onLoaded;
+  const data = todo.data;
+  useEffect(() => {
+    if (data && onLoaded) onLoaded(data);
+  }, [data, onLoaded]);
+  return todo;
+}
+
+/**
+ * What needs a person, with the actions to fix it. `only` narrows it to one order, inside « Commandes ouvertes ».
+ */
+export function Todo({ isAdmin, only, onChanged }: { isAdmin: boolean; only?: { channel: string; orderRef: string }; onChanged?: () => void }) {
+  const todo = useTodo();
+  return <TodoBody isAdmin only={only} onChanged={onChanged} todo={todo} />;
+}
+
+/**
+ * The list and its gestures, on a to-do read elsewhere. `section` keeps one part of it (the owner's dashboard shows
+ * the problems and the pairs to buy apart) and drops the card frame, its tabs and filters: the page around it names
+ * the section.
+ */
+export function TodoBody({ isAdmin, only, section, onChanged, todo }: { isAdmin: boolean; only?: { channel: string; orderRef: string }; section?: TodoSection; onChanged?: () => void; todo: TodoSource }) {
   const [kind, setKind] = useState<TodoIssueKind | null>(null);
   const [expressOnly, setExpressOnly] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -143,7 +218,10 @@ export function Todo({ isAdmin, only, onChanged }: { isAdmin: boolean; only?: { 
   const [shown, setShown] = useState(50);
 
   const d = todo.data;
-  const rows = (d?.units ?? []).filter((u) => (only ? u.channel === only.channel && u.orderRef === only.orderRef : (!kind || u.issue.kind === kind) && (!expressOnly || u.express)));
+  // The part of the to-do this body shows (one order, one section of the dashboard, or all), then the person's filters.
+  const scope = (d?.units ?? []).filter((u) => (only ? u.channel === only.channel && u.orderRef === only.orderRef : section ? sectionOf(u) === section : true));
+  const rows = only ? scope : scope.filter((u) => (!kind || u.issue.kind === kind) && (!expressOnly || u.express));
+  const counts = section ? countsOf(scope) : d?.counts;
   const head = (u: TodoUnit) => `${u.orderRef} · ${u.productName}${u.sizeLabel ? ` ${u.sizeLabel}` : ""}`;
 
   const run = async (u: TodoUnit, call: () => Promise<Answer>, success: (a: Answer) => string) => {
@@ -248,7 +326,8 @@ export function Todo({ isAdmin, only, onChanged }: { isAdmin: boolean; only?: { 
     void run(u, () => post("/api/orderbook/mark", { channel: u.channel, lineRef: u.lineRef, unitIndex: u.unitIndex, state: "HANDED_OVER", source: "OPERATOR", note: "Marquée expédiée à la main." }), () => "retirée de la liste.");
   };
   const galaxus = (u: TodoUnit) => u.channel === "GALAXUS_DIRECT" || u.channel === "GALAXUS_WAREHOUSE";
-  const entries = entriesOf(rows, d?.groups ?? [], kind === "TO_BUY");
+  const entries = entriesOf(rows, d?.groups ?? [], kind === "TO_BUY" || section === "TO_BUY");
+  const bare = Boolean(only);
 
   const unitRow = (u: TodoUnit) => (
     <li key={u.id} className="grid gap-3 px-4 py-3 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1.6fr)_auto] lg:items-start">
@@ -328,26 +407,8 @@ export function Todo({ isAdmin, only, onChanged }: { isAdmin: boolean; only?: { 
     </li>
   );
 
-  return (
-    <Card
-      flush
-      className="mb-4"
-      title={only ? `Régler la commande ${only.orderRef}` : `À traiter aujourd'hui${d ? ` (${d.counts.total})` : ""}`}
-      subtitle={only ? undefined : "Ce que l'acheteur automatique n'a pas réussi, les achats annulés, les colis sans numéro, les livraisons en retard."}
-      actions={
-        <span className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-          {d?.buyer ? (
-            <span title={d.buyer.heartbeatAt ? `Dernier signe de vie ${fmtDateTime(d.buyer.heartbeatAt)}` : undefined}>
-              Acheteur automatique : {d.buyer.halted ? `arrêté (${d.buyer.halted})` : d.buyer.on ? (d.buyer.alive ? "en marche" : "en marche, sans signe de vie") : "éteint"}
-              {d.buyer.spentChf != null ? ` · dépensé ${chf(d.buyer.spentChf)}${d.buyer.spendCapChf != null ? ` / ${chf(d.buyer.spendCapChf)}` : ""}` : ""}
-            </span>
-          ) : null}
-          <Btn size="sm" onClick={() => void todo.reload()} busy={todo.loading}>
-            Actualiser
-          </Btn>
-        </span>
-      }
-    >
+  const body = (
+    <>
       {failure ? (
         <Notice tone="red" className="mx-4 mt-3">
           {failure}
@@ -367,21 +428,23 @@ export function Todo({ isAdmin, only, onChanged }: { isAdmin: boolean; only?: { 
               {w}
             </Notice>
           ))}
-          {only ? null : (
+          {bare || !counts ? null : (
           <>
-          <Tabs
-            tabs={[
-              { id: "ALL" as const, label: "Tout", count: d.counts.total },
-              ...ORDER.filter((k) => d.counts[k] > 0).map((k) => ({ id: k, label: KIND[k].label, count: d.counts[k], tone: KIND[k].tone })),
-            ]}
-            value={kind ?? "ALL"}
-            onChange={(id) => setKind(id === "ALL" ? null : id)}
-          />
+          {ORDER.filter((k) => counts[k] > 0).length > 1 ? (
+            <Tabs
+              tabs={[
+                { id: "ALL" as const, label: "Tout", count: counts.total },
+                ...ORDER.filter((k) => counts[k] > 0).map((k) => ({ id: k, label: section === "PROBLEM" && k === "TO_BUY" ? "Pas achetée" : KIND[k].label, count: counts[k], tone: KIND[k].tone })),
+              ]}
+              value={kind ?? "ALL"}
+              onChange={(id) => setKind(id === "ALL" ? null : id)}
+            />
+          ) : null}
           <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-            <Toggle checked={expressOnly} onChange={setExpressOnly} label={`Express seulement (${d.counts.express})`} />
-            {d.counts.restock > 0 ? (
+            <Toggle checked={expressOnly} onChange={setExpressOnly} label={`Express seulement (${counts.express})`} />
+            {counts.restock > 0 ? (
               <Chip tone="red" title="Unités vendues au-delà du stock, à commander">
-                Réassort : {d.counts.restock}
+                Réassort : {counts.restock}
               </Chip>
             ) : null}
             <span className="ml-auto text-xs text-slate-500 dark:text-slate-400">Carnet lu le {fmtDateTime(d.at)}</span>
@@ -390,7 +453,7 @@ export function Todo({ isAdmin, only, onChanged }: { isAdmin: boolean; only?: { 
           )}
           {rows.length === 0 ? (
             <div className="px-4 pb-4">
-              <EmptyState title={only ? "Rien à corriger : l'achat suit son cours." : d.counts.total === 0 ? "Rien à traiter : tout est acheté, en route ou en rayon." : "Rien ici avec ces filtres."} />
+              <EmptyState title={only ? "Rien à corriger : l'achat suit son cours." : section === "PROBLEM" ? "Aucun problème : l'acheteur automatique a tout acheté, rien d'annulé ni en retard." : section === "TO_BUY" ? "Rien à acheter : tout est acheté, en route ou en rayon." : d.counts.total === 0 ? "Rien à traiter : tout est acheté, en route ou en rayon." : "Rien ici avec ces filtres."} />
             </div>
           ) : (
             <ul className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -682,6 +745,37 @@ export function Todo({ isAdmin, only, onChanged }: { isAdmin: boolean; only?: { 
           {!entering.form.supplierRef ? <p className="mt-2 text-xs text-slate-500">Avec la référence de la commande fournisseur, le numéro de colis pourra être cherché dans la boîte mail de commande.</p> : null}
         </Modal>
       ) : null}
+    </>
+  );
+
+  // Inside a section of the owner's dashboard the page draws the frame; elsewhere the to-do is its own card.
+  if (section) return <div className="-mx-4">{body}</div>;
+  return (
+    <Card
+      flush
+      className="mb-4"
+      title={only ? `Régler la commande ${only.orderRef}` : `À traiter aujourd'hui${d ? ` (${d.counts.total})` : ""}`}
+      subtitle={only ? undefined : "Ce que l'acheteur automatique n'a pas réussi, les achats annulés, les colis sans numéro, les livraisons en retard."}
+      actions={
+        <span className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+          {d?.buyer ? <BuyerStatusWord buyer={d.buyer} /> : null}
+          <Btn size="sm" onClick={() => void todo.reload()} busy={todo.loading}>
+            Actualiser
+          </Btn>
+        </span>
+      }
+    >
+      {body}
     </Card>
+  );
+}
+
+/** The automatic buyer in one line: running or not, what it spent today against its cap. */
+export function BuyerStatusWord({ buyer }: { buyer: NonNullable<TodoResult["buyer"]> }) {
+  return (
+    <span title={buyer.heartbeatAt ? `Dernier signe de vie ${fmtDateTime(buyer.heartbeatAt)}` : undefined}>
+      Acheteur automatique : {buyer.halted ? `arrêté (${buyer.halted})` : buyer.on ? (buyer.alive ? "en marche" : "en marche, sans signe de vie") : "éteint"}
+      {buyer.spentChf != null ? ` · dépensé ${chf(buyer.spentChf)}${buyer.spendCapChf != null ? ` / ${chf(buyer.spendCapChf)}` : ""}` : ""}
+    </span>
   );
 }
