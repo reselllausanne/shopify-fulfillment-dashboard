@@ -2,6 +2,7 @@
  * Aubonne buying data: our sales, the orders still waiting, StockX prices, and the Nike store stock.
  * Read-only. Heavy reads are cached in the process (sales 30 min, the rest 3 min).
  */
+import { isGalaxusLineExpress } from "@/galaxus/orders/expressDelivery";
 import { prisma } from "@/app/lib/prisma";
 import { GALAXUS_STX_FIXED_BOX_AND_SHIPPING_CHF, GALAXUS_STX_VAT_FLAT_RATE } from "@/galaxus/exports/pricing";
 import { aubonneWaitUntil, shelfSeenRecently } from "@/lib/aubonne/buyerWait";
@@ -280,7 +281,7 @@ export const loadOpenOrders = cached(SHORT_TTL_MS, async (): Promise<OpenOrder[]
       deadline: r.deadline ? iso(r.deadline) : null,
       note: "Aucun achat StockX ni externe, rien expédié",
       lineId: String(r.lineId),
-      express: r.express === true,
+      express: isGalaxusLineExpress(r.express === true, r.at as Date | string | null, r.deadline as Date | string | null),
     });
   }
   for (const r of shopify) {

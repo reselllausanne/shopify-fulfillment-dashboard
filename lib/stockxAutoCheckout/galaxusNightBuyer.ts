@@ -13,6 +13,7 @@
  * Paid without number: recover from the StockX buying API, link, then continue.
  * Anything ambiguous after a payment: HALT file, no further click.
  */
+import { isGalaxusLineExpress } from "@/galaxus/orders/expressDelivery";
 import type { LiveQuoteHint } from "@/lib/stockxAutoCheckout/liveQuote";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -386,7 +387,7 @@ export async function buildNightQueue(opts: {
     return null;
   });
   const forces = opts.forceLines ?? [];
-  const waitEntry = (r: QueueRow) => ({ gtin: r.gtin, orderedAt: r.orderDate, express: r.express, deadline: r.deadline });
+  const waitEntry = (r: QueueRow) => ({ gtin: r.gtin, orderedAt: r.orderDate, express: isGalaxusLineExpress(r.express, r.orderDate, r.deadline), deadline: r.deadline });
   const aubonneWait = await aubonneWaitCheck(rows.map(waitEntry), log);
   for (const r of rows) {
     const orderId = String(r.galaxusOrderId);

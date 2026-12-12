@@ -29,3 +29,42 @@ export function isLegacy48hPromise(
 export function isExpressDeliveryRoute(routeId: string | null | undefined): boolean {
   return String(routeId ?? "").trim() === GALAXUS_DELIVERY_ROUTE_48H;
 }
+
+/** Most business days (Mon-Fri) between the order day and the promised arrival for a 48h promise. */
+const SHORT_PROMISE_BUSINESS_DAYS = 2;
+
+/**
+ * True when Galaxus promised this line within 2 business days of the order: the order (ORDP) carries a
+ * promised arrival per line, and that date is what the customer was sold. A whole order is never express
+ * because one of its lines is (2026-12-12: a 7-line order flagged express for one backpack, 6 lines due 20 days later).
+ */
+export function isShortGalaxusPromise(
+  orderDate: Date | string | null | undefined,
+  arrivalEnd: Date | string | null | undefined
+): boolean {
+  if (!orderDate || !arrivalEnd) return false;
+  const order = new Date(orderDate);
+  const end = new Date(arrivalEnd);
+  if (Number.isNaN(order.getTime()) || Number.isNaN(end.getTime())) return false;
+  const from = utcDay(order);
+  const to = utcDay(end);
+  if (to < from) return false;
+  let business = 0;
+  for (let d = from + 86_400_000; d <= to; d += 86_400_000) {
+    const wd = new Date(d).getUTCDay();
+    if (wd !== 0 && wd !== 6) business += 1;
+    if (business > SHORT_PROMISE_BUSINESS_DAYS) return false;
+  }
+  return true;
+}
+
+/** Express for one line: its own promised arrival decides; the order flag only when Galaxus sent no date. */
+export function isGalaxusLineExpress(
+  orderExpress: boolean | null | undefined,
+  orderDate: Date | string | null | undefined,
+  arrivalEnd: Date | string | null | undefined
+): boolean {
+  if (!orderExpress) return false;
+  if (!arrivalEnd) return true;
+  return isShortGalaxusPromise(orderDate, arrivalEnd);
+}

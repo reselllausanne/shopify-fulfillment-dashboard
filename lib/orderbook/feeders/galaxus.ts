@@ -1,3 +1,4 @@
+import { isGalaxusLineExpress } from "@/galaxus/orders/expressDelivery";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
 import { computeShipmentCoverageForOrders, loadDelrShipmentIdsForOrders, loadShipmentItemsForOrders, type WarehouseLineShipmentCoverage } from "@/galaxus/warehouse/shipmentLineCoverage";
@@ -50,6 +51,8 @@ export type GalaxusOrderNode = {
     supplierVariantId: string | null;
     quantity: number | null;
     warehouseMarkedShippedAt: Date | null;
+    /** Arrival Galaxus promised the customer for this line (ORDP). */
+    arrivalDateEnd?: Date | null;
     /** Galaxus no longer expects this position (closed on its side) although the order stays open. */
     closedAt?: Date | null;
     closedReason?: string | null;
@@ -103,7 +106,7 @@ export function galaxusUnits(
       imageUrl: images.get(String(line.supplierSku ?? "")) ?? null,
       customerName: text(order.recipientName) ?? text(order.customerName),
       countryCode: text(order.recipientCountryCode) ?? text(order.customerCountryCode),
-      express: Boolean(order.expressDelivery),
+      express: isGalaxusLineExpress(order.expressDelivery, order.orderDate, line.arrivalDateEnd),
       orderedAt: order.orderDate,
     };
     const supplyOf = (i: number): Supply => {
@@ -173,6 +176,7 @@ const ORDER_SELECT = {
       supplierVariantId: true,
       quantity: true,
       warehouseMarkedShippedAt: true,
+      arrivalDateEnd: true,
       closedAt: true,
       closedReason: true,
       stockxMatches: {
