@@ -32,7 +32,9 @@ describe("classifySlugMissingOutcome", () => {
   });
 
   it("excluded brands skip even without pattern match", () => {
-    expect(classifySlugMissingOutcome({ title: "BAPE Shark Full Zip Hoodie" })).toBe("skipped");
+    expect(classifySlugMissingOutcome({ title: "Fear of God Essentials Fleece Hoodie" })).toBe("skipped");
+    expect(classifySlugMissingOutcome({ title: "BAPE Sakura Tree Tee Black" })).toBe("skipped");
+    expect(classifySlugMissingOutcome({ title: "BAPE Shark Full Zip Hoodie" })).toBe("needs_human");
     expect(classifySlugMissingOutcome({ title: "Crocs Classic Clog Black" })).toBe("needs_human");
   });
 

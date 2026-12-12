@@ -141,7 +141,7 @@ describe("detectUnlinkedShopifyOrders", () => {
 
   it("excludes non-StockX brands (BAPE / Essentials / Crocs / Fear of God / watches)", () => {
     const titles = [
-      "BAPE A Bathing Ape Shark Hoodie",
+      "BAPE Sakura Tree Tee Black",
       "Fear of God Essentials Fleece Hoodie",
       "Crocs Lightning McQueen (42)",
       "Fear of God 1977 Sneaker",
