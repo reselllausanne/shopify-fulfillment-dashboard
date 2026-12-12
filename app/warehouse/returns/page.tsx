@@ -25,6 +25,7 @@ type CustomerReturn = {
   createdAt: string;
   stale: boolean;
   platform?: string;
+  imageUrl?: string | null;
 };
 const AWAITED = new Set(["pending_receipt", "failed"]);
 
@@ -116,6 +117,7 @@ export default function WarehouseReturnsPage() {
           <ul>
             {expected.slice(0, 40).map((r) => (
               <li key={r.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-100 px-4 py-3 last:border-0 dark:border-slate-800">
+                <Thumb src={r.imageUrl} size={56} />
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">{returnProduct(r)}</div>
                   <div className="text-xs text-slate-500">
@@ -193,7 +195,7 @@ export default function WarehouseReturnsPage() {
       {inspecting ? (
         <InspectReturnModal
           key={inspecting.id}
-          target={{ id: inspecting.id, orderName: inspecting.orderName, product: returnProduct(inspecting) }}
+          target={{ id: inspecting.id, orderName: inspecting.orderName, product: returnProduct(inspecting), imageUrl: inspecting.imageUrl }}
           onClose={() => setInspecting(null)}
           onDone={(message) => {
             setInspecting(null);
