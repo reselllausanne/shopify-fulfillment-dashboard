@@ -17,6 +17,8 @@ export type OpenOrderRow = {
   channelLabel: string;
   orderRef: string;
   orderName: string;
+  /** Galaxus order id of a direct delivery, when it differs from the order number shown. */
+  galaxusRef: string | null;
   orderedAt: string;
   items: number;
   stage: OpenStage;
