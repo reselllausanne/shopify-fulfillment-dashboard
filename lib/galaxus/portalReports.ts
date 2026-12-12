@@ -1,13 +1,13 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { day, readPositions, reconcileMarkdown, reconcilePortal, VERDICT_LABEL, type LineRow, type LineVerdict, type Position, type Reconcile } from "./portalReconcile";
+import { day, reconcileMarkdown, reconcilePortal, VERDICT_LABEL, type LineRow, type LineVerdict, type Position, type Reconcile } from "./portalReconcile";
 
 /**
- * The daily comparison with the Galaxus supplier portal. Each day the two exports of open positions (not sent,
- * not delivered) are dropped here, by hand on the admin dashboard or by the downloader, kept as they came, compared
- * with our base (read-only) and the result kept beside them. The dashboard shows the last one.
+ * The daily comparison with the Galaxus supplier portal. Each day the two lists of open positions (not sent,
+ * not delivered) are downloaded (portalDownload.ts), kept as they came, compared with our base (read-only) and the
+ * result kept beside them. The dashboard shows the last one among the problems.
  *
- *   .data/galaxus-portal/YYYY-MM-DD/not-sent.csv, not-delivered.csv, report.json, report.md
+ *   .data/galaxus-portal/YYYY-MM-DD/not-sent.xlsx, not-delivered.xlsx, report.json, report.md
  *   .data/galaxus-portal/latest.json   the summary of the newest comparison
  */
 
@@ -121,19 +121,16 @@ export function summarize(r: Reconcile, meta: { source: PortalSummary["source"];
   };
 }
 
-/** Keeps the two exports of the day, compares them with our base, keeps the report. Writes nothing in the base. */
-export async function runPortalComparison(input: { notSent: string; notDelivered: string; source: PortalSummary["source"]; by?: string | null; now?: Date }): Promise<PortalSummary> {
+/** Keeps the two lists of the day as they came, compares them with our base, keeps the report. Writes nothing in the base. */
+export async function runPortalComparisonOnPositions(input: { notSent: Position[]; notDelivered: Position[]; files: Record<string, Buffer | string>; source: PortalSummary["source"]; by?: string | null; now?: Date }): Promise<PortalSummary> {
   const now = input.now ?? new Date();
-  const notSent = readPositions(input.notSent, "l'export « not sent »");
-  const notDelivered = readPositions(input.notDelivered, "l'export « not delivered »");
-  const report = await reconcilePortal(notSent, notDelivered, now);
+  const report = await reconcilePortal(input.notSent, input.notDelivered, now);
   const today = day(now);
   const summary = summarize(report, { source: input.source, by: input.by ?? null, day: today });
   const dir = path.join(DIR, today);
   await fs.mkdir(dir, { recursive: true });
   await Promise.all([
-    fs.writeFile(path.join(dir, "not-sent.csv"), input.notSent),
-    fs.writeFile(path.join(dir, "not-delivered.csv"), input.notDelivered),
+    ...Object.entries(input.files).map(([name, data]) => fs.writeFile(path.join(dir, name), data)),
     fs.writeFile(path.join(dir, "report.json"), JSON.stringify(report)),
     fs.writeFile(path.join(dir, "report.md"), reconcileMarkdown(report)),
   ]);

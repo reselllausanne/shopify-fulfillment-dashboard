@@ -14,6 +14,7 @@ import { startAlertsLoop } from "@/lib/alerts/loop";
 import { startInboundParcelsLoop } from "@/lib/inboundParcels/loop";
 import { startLostParcelLoop } from "@/lib/lostParcel/loop";
 import { startOrderBookLoop } from "@/lib/orderbook/loop";
+import { startGalaxusPortalLoop } from "@/lib/galaxus/portalDownload";
 import { startPartnerPayoutsLoop } from "@/lib/partnerPayouts/loop";
 import { startMailTrackingLoop } from "@/lib/orderbook/mailTracking";
 import { startStockxSyncLoop } from "@/lib/orderbook/stockxSync";
@@ -52,6 +53,7 @@ async function run() {
   startStxSnapshotReconcileLoop(defaultOrigin);
   startInboundParcelsLoop();
   startOrderBookLoop();
+  startGalaxusPortalLoop();
   startMailTrackingLoop();
   startStockxSyncLoop();
   // Off unless WAREHOUSE_GALAXUS_MIRROR is set (shadow | live): shelves → WarehouseChannelStock → Galaxus feed.

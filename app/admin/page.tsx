@@ -10,8 +10,9 @@ import { BuyerStatusWord, TodoBody, useTodo } from "@/app/warehouse/orders/Todo"
 import type { OpenOrderRow } from "@/lib/admin/openOrderStages";
 import { sectionOf } from "@/lib/orderbook/todoEntries";
 import type { SavToday } from "@/lib/sav/today";
-import { GalaxusPortal } from "./_components/GalaxusPortal";
+import { GalaxusPortalProblems } from "./_components/GalaxusPortal";
 import { usePoll } from "./_components/usePoll";
+import type { PortalStatus } from "@/lib/galaxus/portalDownload";
 import type { PortalSummary } from "@/lib/galaxus/portalReports";
 
 /**
@@ -26,7 +27,7 @@ const TODAY = new Intl.DateTimeFormat("fr-CH", { timeZone: "Europe/Zurich", week
 const TIME = new Intl.DateTimeFormat("fr-CH", { timeZone: "Europe/Zurich", hour: "2-digit", minute: "2-digit" });
 const fmtDate = (iso: string) => new Date(iso).toLocaleDateString("fr-CH", { day: "2-digit", month: "2-digit", year: "2-digit", timeZone: "Europe/Zurich" });
 
-type Tab = "problemes" | "achats" | "transit" | "retours" | "galaxus";
+type Tab = "problemes" | "achats" | "transit" | "retours";
 type Today = SavToday & { role: string };
 
 function Section({ title, count, hint, more, children }: { title: string; count: number; hint?: string; more?: { href: string; label: string }; children: React.ReactNode }) {
@@ -100,9 +101,7 @@ export default function AdminDashboard() {
   const todo = useTodo({ intervalMs: EVERY_MS });
   const orders = usePoll<Extract<OpenOrdersAnswer, { ok: true }>>("/api/admin/open-orders", EVERY_MS);
   const sav = usePoll<Today>("/api/sav/today", EVERY_MS);
-  const portal = usePoll<{ ok: true; summary: PortalSummary | null }>("/api/admin/galaxus-portal", 10 * 60_000);
-  const [portalNow, setPortalNow] = useState<PortalSummary | null>(null);
-  const portalSummary = portalNow ?? portal.data?.summary ?? null;
+  const portal = usePoll<{ ok: true; summary: PortalSummary | null; status: PortalStatus | null }>("/api/admin/galaxus-portal", 10 * 60_000);
   const [tab, setTab] = useState<Tab>("problemes");
   const [failure, setFailure] = useState<string | null>(null);
 
@@ -129,7 +128,6 @@ export default function AdminDashboard() {
     ["achats", "À acheter", todo.data ? toBuy : null, "amber"],
     ["transit", "En route", orders.data ? transit.length : null, "slate"],
     ["retours", "Retours", sav.data ? returnTasks.length + returnFiles.length : null, "amber"],
-    ["galaxus", "Écarts Galaxus", portal.data || portalNow ? (portalSummary?.differences ?? 0) : null, "red"],
   ];
 
   return (
@@ -201,6 +199,7 @@ export default function AdminDashboard() {
           hint="Ce que l'acheteur automatique n'a pas pu acheter, avec son journal ; les achats annulés par le fournisseur, les colis sans numéro, les livraisons en retard. Le statut StockX dit si l'achat est parti. Une paire déjà chez le client n'est jamais ici."
           more={{ href: "/admin/achats", label: "Vue achats" }}
         >
+          <GalaxusPortalProblems summary={portal.data?.summary ?? null} status={portal.data?.status ?? null} />
           <TodoBody isAdmin section="PROBLEM" todo={todo} onChanged={reloadOrders} />
         </Section>
       ) : null}
@@ -215,12 +214,6 @@ export default function AdminDashboard() {
         <Section title="En route" count={transit.length} hint="Achetées et pas encore arrivées, sans retard. Rien à faire : elles basculent en « Problèmes » si la promesse passe ou si le colis n'a pas de numéro." more={{ href: "/admin/commandes", label: "Toutes les commandes" }}>
           {orders.error ? <Banner tone="red">Liste indisponible : {orders.error}</Banner> : null}
           <TransitTable rows={transit} />
-        </Section>
-      ) : null}
-
-      {tab === "galaxus" ? (
-        <Section title="Écarts avec le portail Galaxus" count={portalSummary?.differences ?? 0} hint="Ce que Galaxus attend encore (exports du portail) contre notre base, ligne par ligne. Zéro écart = à jour.">
-          <GalaxusPortal summary={portalSummary} error={portal.error} onChanged={setPortalNow} />
         </Section>
       ) : null}
 

@@ -60,7 +60,11 @@ export function parseCsv(text: string): string[][] {
 }
 
 export function readPositions(text: string, name: string): Position[] {
-  const rows = parseCsv(text.replace(/^\uFEFF/, ""));
+  return positionsFromRows(parseCsv(text.replace(/^\uFEFF/, "")), name);
+}
+
+/** The positions of a portal export already split in rows (CSV or the portal's Excel download). */
+export function positionsFromRows(rows: string[][], name: string): Position[] {
   if (rows.length === 0) throw new Error(`${name} est vide.`);
   const header = rows[0].map((h) => h.trim().toLowerCase());
   const label = name;
