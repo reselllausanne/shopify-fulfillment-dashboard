@@ -7,6 +7,7 @@ import { allocateShelf, productKey, type Allocation, type Shelf } from "./alloca
 import { listOpenUnits, type BookDb, type BookUnit } from "./book";
 import { gtinCodeKey } from "./rules";
 import { loadShelf } from "./shelf";
+import { wordFor, type StockxWord } from "./stockxSync";
 import { CHANNEL_LABEL, STATE_LABEL, type Channel, type UnitState } from "./types";
 
 /**
@@ -34,6 +35,28 @@ export type TodoTask = {
   gapPct: number | null;
   stockxOrderNumber: string | null;
   lastVerdictAt: string | null;
+  /** The buyer's log on this line, newest first: what it saw and why it stopped, each time it looked. */
+  history: TodoVerdict[];
+};
+
+/** One pass of the automatic buyer over a line, in the words of the person who reads the list. */
+export type TodoVerdict = {
+  at: string;
+  status: string;
+  reason: string | null;
+  detail: string | null;
+  source: string;
+  cheapestChf: number | null;
+  lane: string | null;
+  pageTotalChf: number | null;
+};
+
+/** What the StockX account says about the purchase of a unit: did it ship, is it still pending, was it cancelled. */
+export type TodoStockx = {
+  orderNumber: string;
+  status: string | null;
+  word: StockxWord;
+  awb: string | null;
 };
 
 export type TodoUnit = {
@@ -65,6 +88,8 @@ export type TodoUnit = {
   task: TodoTask | null;
   /** The word that keeps the automatic buyer off this article (excluded brand), null when it may buy it. */
   excludedWord: string | null;
+  /** The StockX purchase behind this unit, when there is one. */
+  stockx: TodoStockx | null;
 };
 
 /** The units to buy of one article and size, as one line: "× 8". */
@@ -169,7 +194,32 @@ function toTask(t: OpsTaskDto): TodoTask {
     gapPct: t.numbers?.gapPct ?? null,
     stockxOrderNumber: t.stockxOrderNumber,
     lastVerdictAt: t.history?.[0]?.at ?? null,
+    history: (t.history ?? []).slice(0, 12).map((h) => ({ at: h.at, status: h.status, reason: h.reason ? reasonWords(h.reason) : null, detail: h.detail, source: h.source, cheapestChf: h.cheapestChf, lane: h.chosenLane, pageTotalChf: h.pageTotalChf })),
   };
+}
+
+const isStockxRef = (ref: string | null | undefined): ref is string => /^\d{2}-[A-Z0-9]{4,20}$/i.test(String(ref ?? "").trim());
+
+/**
+ * The StockX account's word on the purchases behind these units (the three link tables, by order number).
+ * Read-only; a failure leaves every unit without it.
+ */
+export async function loadStockxStatus(db: BookDb, refs: string[]): Promise<Map<string, TodoStockx>> {
+  const out = new Map<string, TodoStockx>();
+  const wanted = [...new Set(refs.filter(isStockxRef).map((r) => r.trim().toUpperCase()))];
+  if (wanted.length === 0) return out;
+  const put = (num: string | null, status: string | null, awb: string | null) => {
+    const key = String(num ?? "").trim().toUpperCase();
+    if (!key || out.has(key)) return;
+    out.set(key, { orderNumber: key, status, word: wordFor(status), awb });
+  };
+  const [shopify, galaxus, decathlon] = await Promise.all([
+    db.orderMatch.findMany({ where: { stockxOrderNumber: { in: wanted, mode: "insensitive" } }, select: { stockxOrderNumber: true, stockxStatus: true, stockxAwb: true } }),
+    db.galaxusStockxMatch.findMany({ where: { stockxOrderNumber: { in: wanted, mode: "insensitive" } }, select: { stockxOrderNumber: true, stockxStatus: true, stockxAwb: true } }),
+    db.decathlonStockxMatch.findMany({ where: { stockxOrderNumber: { in: wanted, mode: "insensitive" } }, select: { stockxOrderNumber: true, stockxStatus: true, stockxAwb: true } }),
+  ]);
+  for (const r of [...shopify, ...galaxus, ...decathlon]) put(r.stockxOrderNumber, r.stockxStatus, r.stockxAwb);
+  return out;
 }
 
 /** The buyer's tasks, keyed the way the book names units: by line (Shopify) and by line and unit (Galaxus). */
@@ -303,7 +353,18 @@ export async function buildTodo(db: BookDb, now: Date = new Date()): Promise<Tod
       groupKey,
       task: taskFor(u, idx),
       excludedWord: isStockxAutoBuyExcluded({ title: u.productName, sku: u.sku }).keyword ?? null,
+      stockx: null,
     });
+  }
+  // What the StockX account says about each purchase: shipped, pending, cancelled.
+  try {
+    const stockx = await loadStockxStatus(db, units.map((u) => (u.supplier.name === "STOCKX" ? u.supplier.ref : u.task?.stockxOrderNumber) ?? ""));
+    for (const u of units) {
+      const ref = String((u.supplier.name === "STOCKX" ? u.supplier.ref : null) ?? u.task?.stockxOrderNumber ?? "").trim().toUpperCase();
+      u.stockx = (ref && stockx.get(ref)) || null;
+    }
+  } catch (err) {
+    warnings.push(`Le statut StockX des achats n'est pas lisible pour le moment : ${err instanceof Error ? err.message : String(err)}`);
   }
   // Express first, then the buyer's urgent ones, then the oldest orders.
   units.sort((a, b) => Number(b.express) - Number(a.express) || SEVERITY_RANK[a.task?.severity ?? "low"] - SEVERITY_RANK[b.task?.severity ?? "low"] || a.orderedAt.localeCompare(b.orderedAt));

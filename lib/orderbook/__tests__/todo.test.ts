@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { OpsTaskDto } from "@/lib/ops/opsTasks";
 import { allocateShelf, type GoneSale, type Shelf, type ShelfPair } from "../allocation";
 import type { BookUnit } from "../book";
+import { sectionOf } from "../todoEntries";
 import { restockMessage, restockNtfyEnabled } from "../restock";
 import { goneSales } from "../shelf";
 import { describeUnits, groupToBuy, indexTasks, isOurSupply, issueOf, reasonWords, taskFor, type TodoGroup, type TodoUnit } from "../todo";
@@ -307,5 +308,20 @@ describe("the to-do as shown: one line per article to buy", () => {
     const rows = [row("a", "g:1", "TO_BUY"), row("b", "g:2", "TO_BUY", true), row("c", "g:3", "TO_BUY"), row("d", "g:2", "TO_BUY", true)];
     const shown = entriesOf(rows, [group("g:2")], true);
     expect(shown.map((e) => (e.group ? e.group.key : e.u.id))).toEqual(["g:2", "a", "c"]);
+  });
+});
+
+describe("sectionOf (owner's dashboard)", () => {
+  const base = { issue: { kind: "TO_BUY" as const, text: "" }, task: null, excludedWord: null, ageDays: 0 };
+  it("a pair ordered today the buyer has not judged is simply to buy", () => {
+    expect(sectionOf(base)).toBe("TO_BUY");
+  });
+  it("the buyer's verdict, an excluded brand or a day without a buy make it a problem", () => {
+    expect(sectionOf({ ...base, task: { reason: "Trop cher" } as never })).toBe("PROBLEM");
+    expect(sectionOf({ ...base, excludedWord: "bape" })).toBe("PROBLEM");
+    expect(sectionOf({ ...base, ageDays: 1 })).toBe("PROBLEM");
+  });
+  it("every other issue is a problem", () => {
+    for (const kind of ["SUPPLIER_CANCELLED", "NO_TRACKING", "LATE", "OLD"] as const) expect(sectionOf({ ...base, issue: { kind, text: "" } })).toBe("PROBLEM");
   });
 });

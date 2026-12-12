@@ -107,6 +107,7 @@ export type OpsTasksResult = {
 const H = 3_600_000;
 const DAY = 24 * H;
 const LOOKBACK_MS = 60 * DAY;
+const HISTORY_DAYS = 30;
 const SHOPIFY_WINDOW_MS = 45 * DAY;
 
 type VerdictRow = {
@@ -211,7 +212,7 @@ async function loadHistory(lineKeys: string[], since: Date): Promise<Map<string,
   const rows = await prisma.buyerLineVerdict.findMany({
     where: { lineKey: { in: lineKeys }, decidedAt: { gte: since } },
     orderBy: { decidedAt: "desc" },
-    take: 3000,
+    take: 6000,
     select: { lineKey: true, decidedAt: true, status: true, reason: true, detail: true, source: true, cheapestChf: true, chosenLane: true, pageTotalChf: true },
   });
   for (const r of rows) {
@@ -686,9 +687,10 @@ export async function buildOpsTasks(opts: { now?: number } = {}): Promise<OpsTas
   const drafts = groupSystemAlerts([...shopify, ...galaxus]).sort(
     (a, b) => a.rank - b.rank || sevRank(a.severity) - sevRank(b.severity) || b.ageHours - a.ageHours
   );
+  // A month of the buyer's passes: the owner's dashboard shows them as the line's log (six per line at most).
   const history = await loadHistory(
     Array.from(new Set(drafts.flatMap((d) => [d.lineKey, d.lineKey.replace(/:rebuy:.*$/, "")]))),
-    new Date(now - 7 * DAY)
+    new Date(now - HISTORY_DAYS * DAY)
   ).catch(() => new Map<string, VerdictHistoryItem[]>());
   const tasks = drafts.map((d) => finish(d, history));
   const employee = tasks.filter((t) => t.ownerRole !== "owner" || t.type !== "to_buy");

@@ -1,5 +1,19 @@
 import type { TodoGroup, TodoUnit } from "./todo";
 
+/** Where the owner's dashboard lists a unit: a problem (the buyer failed or something went wrong after the buy) or a plain pair still to buy. */
+export type TodoSection = "PROBLEM" | "TO_BUY";
+
+/**
+ * Pure. A pair simply waiting for the buyer (ordered today, no verdict yet) is "to buy"; everything else needs
+ * a person: the buyer judged it and stopped, the brand is excluded, nobody bought it for a day, the supplier
+ * cancelled, the parcel has no number, the delivery is late, the order is too old.
+ */
+export function sectionOf(u: Pick<TodoUnit, "issue" | "task" | "excludedWord" | "ageDays">): TodoSection {
+  if (u.issue.kind !== "TO_BUY") return "PROBLEM";
+  if (u.task || u.excludedWord) return "PROBLEM";
+  return u.ageDays >= 1 ? "PROBLEM" : "TO_BUY";
+}
+
 /** One line of the to-do as shown: a single unit, or the units to buy of one article and size folded together. */
 export type TodoEntry = { group: null; u: TodoUnit } | { group: TodoGroup; units: TodoUnit[] };
 
