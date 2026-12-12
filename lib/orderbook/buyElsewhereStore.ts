@@ -44,6 +44,7 @@ type WtbDetails = {
   checked: number;
   notes: string[];
   isSelf: boolean;
+  searchLink?: boolean;
   verdict?: Verdict;
   checkoutUrl?: string | null;
   direct?: boolean;
@@ -99,7 +100,7 @@ export function observationsFromSearch(rec: SearchRecord): ObservationRow[] {
     };
   });
   const listings = rec.result.listings.slice(0, MAX_LISTINGS).map((l, rank): ObservationRow => {
-    const details: WtbDetails = { ...common, list: "listing", rank, isSelf: l.isSelf };
+    const details: WtbDetails = { ...common, list: "listing", rank, isSelf: l.isSelf, ...(l.searchLink ? { searchLink: true } : {}) };
     return {
       gtin,
       sku,
@@ -156,6 +157,7 @@ function readDetails(v: unknown): WtbDetails | null {
     checked: num(v.checked),
     notes: Array.isArray(v.notes) ? v.notes.filter((n): n is string => typeof n === "string") : [],
     isSelf: v.isSelf === true,
+    searchLink: v.searchLink === true,
     verdict: VERDICTS.includes(v.verdict as Verdict) ? (v.verdict as Verdict) : "UNVERIFIED",
     checkoutUrl: strOrNull(v.checkoutUrl),
     direct: v.direct === true,
@@ -198,7 +200,7 @@ export function selectFreshSearch(rows: StoredRow[], key: string, nowMs: number,
     });
   const listings: ShopListing[] = run
     .filter((x) => x.d.list === "listing")
-    .map(({ r, d }) => ({ seller: r.sourceName, title: r.title, priceChf: decimalToNumber(r.price), url: r.url, isSelf: d.isSelf }));
+    .map(({ r, d }) => ({ seller: r.sourceName, title: r.title, priceChf: decimalToNumber(r.price), url: r.url, isSelf: d.isSelf, ...(d.searchLink ? { searchLink: true } : {}) }));
   const s = latest.d;
   return { offers, listings, dropped: s.dropped, checked: s.checked, query: s.query, size: s.searchSize, notes: s.notes, at: latest.r.observedAt.toISOString() };
 }
