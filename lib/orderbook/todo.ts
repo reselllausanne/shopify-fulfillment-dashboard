@@ -1,6 +1,7 @@
 import { isStockxAutoBuyExcluded } from "@/lib/stockxAutoCheckout/precheckAvailability";
 import type { OpsAction, OpsChannel, OpsSeverity, OpsTaskType } from "@/lib/ops/lineTaskState";
 import { buildOpsTasks, type OpsBuyerStatusDto, type OpsTaskDto } from "@/lib/ops/opsTasks";
+import { LATE_SUPPLY_AFTER_DAYS } from "@/lib/sav/today";
 import { BLOCKED_AFTER_DAYS, NO_TRACKING_AFTER_DAYS } from "@/lib/warehouse/shipping";
 import { allocateShelf, productKey, type Allocation, type Shelf } from "./allocation";
 import { listOpenUnits, type BookDb, type BookUnit } from "./book";
@@ -117,6 +118,11 @@ export function issueOf(u: UnitFacts, now: Date, shelf: ShelfWord = null): TodoI
   }
   if ((u.state === "BOUGHT" || u.state === "IN_TRANSIT") && u.eta && u.eta.getTime() < now.getTime() - DAY) {
     return { kind: "LATE", text: `Livraison promise le ${day(u.eta)}, pas arrivée.` };
+  }
+  // Same delay as « Commandes ouvertes »: a row it calls late must offer something to do here.
+  if (u.state === "BOUGHT" || u.state === "IN_TRANSIT") {
+    const since = days(u.purchasedAt ?? u.orderedAt, now);
+    if (since > LATE_SUPPLY_AFTER_DAYS) return { kind: "LATE", text: `Achetée il y a ${since} j${u.supplierName ? ` (${u.supplierName})` : ""}, toujours pas arrivée.` };
   }
   if (age >= BLOCKED_AFTER_DAYS && u.state !== "IN_STOCK" && u.state !== "PICKED" && u.state !== "PACKED") return { kind: "OLD", text: `Commande ouverte depuis ${age} j.` };
   return null;

@@ -175,7 +175,7 @@ export default function OpenOrdersPage() {
                   {openKey === r.key ? (
                     <tr className="border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950">
                       <td colSpan={7} className="p-3">
-                        <Todo isAdmin only={{ channel: r.channel, orderRef: r.orderRef }} />
+                        <Todo isAdmin only={{ channel: r.channel, orderRef: r.orderRef }} onChanged={orders.reload} />
                       </td>
                     </tr>
                   ) : null}
