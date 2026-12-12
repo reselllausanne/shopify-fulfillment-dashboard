@@ -600,7 +600,7 @@ export function Todo({ isAdmin, only, onChanged }: { isAdmin: boolean; only?: { 
                         {o.title ? <span className="min-w-0 flex-1 truncate text-xs text-slate-500 dark:text-slate-400" title={o.title}>{o.title}</span> : null}
                         {o.url ? (
                           <a className="text-sm underline" href={o.url} target="_blank" rel="noopener noreferrer">
-                            Voir l'offre →
+                            {o.searchLink ? "Chercher chez eux →" : "Voir l'offre →"}
                           </a>
                         ) : null}
                         <Btn size="sm" className="ml-auto" onClick={() => setEntering({ u: shops.u, form: emptySupply(shops.u, o.seller ?? "") })}>
