@@ -5,7 +5,7 @@ import { ensureLocalStockMatchesForOrder } from "@/galaxus/orders/localStockMatc
 import { reconcileGalaxusOrderProcurement } from "@/galaxus/orders/galaxusProcurementReconcile";
 import { rewriteGalaxusOrderLinesPreservingLinks } from "@/galaxus/orders/rewriteLinesPreservingLinks";
 import { GALAXUS_DELIVERY_ROUTE_48H } from "@/galaxus/warehouse/delivery48h";
-import { isLegacy48hPromise } from "@/galaxus/orders/expressDelivery";
+import { isLegacy48hPromise, isShortGalaxusPromise } from "@/galaxus/orders/expressDelivery";
 
 type IngestResult = {
   galaxusOrderId: string;
@@ -255,8 +255,12 @@ async function shouldStampExpressDelivery(
   lines: Array<{ providerKey: string | null; arrivalDateEnd: Date | null }>
 ): Promise<boolean> {
   if (lines.some((line) => isLegacy48hPromise(orderDate, line.arrivalDateEnd))) return true;
+  // The promised arrival on the order is the truth: a line due in 2 business days is express, a later one never,
+  // whatever route our feed shows now. The feed route only decides for lines that came without a date.
+  if (lines.some((line) => line.arrivalDateEnd && isShortGalaxusPromise(orderDate, line.arrivalDateEnd))) return true;
+  const undated = lines.filter((line) => !line.arrivalDateEnd);
   const keys = Array.from(
-    new Set(lines.map((line) => String(line.providerKey ?? "").trim()).filter(Boolean))
+    new Set(undated.map((line) => String(line.providerKey ?? "").trim()).filter(Boolean))
   );
   if (keys.length === 0) return false;
   const rows = await prisma.galaxusFeedStockSnapshot.findMany({
