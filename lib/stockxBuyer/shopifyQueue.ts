@@ -43,6 +43,9 @@ export type CachedLine = {
   title: string;
   sku: string;
   gtin?: string | null;
+  /** Shopify product gid (absent on entries cached before this field existed). */
+  productId?: string | null;
+  productHandle?: string | null;
   sizeEU: string;
   express: boolean;
   skip: boolean;
@@ -167,6 +170,38 @@ export async function resolveUrlKeyForSku(
   return { urlKey: null, ambiguous: false };
 }
 
+/**
+ * The Shopify product was created from one KickDB product (ShopifySyncState): that is the StockX
+ * product sold, no guess. 2026-12-01 #7900: the line pointed at air-jordan-4-retro-black-cat-2025,
+ * the SKU guess bought a basketball. Then the variant GTIN, then the SKU + title.
+ */
+export async function resolveUrlKeyForLine(line: {
+  productId?: string | null;
+  productHandle?: string | null;
+  gtin?: string | null;
+  sku?: string | null;
+  title?: string | null;
+}): Promise<{ urlKey: string | null; ambiguous: boolean }> {
+  if (line.productId) {
+    const rows = await prisma.shopifySyncState
+      .findMany({ where: { shopifyProductId: line.productId }, select: { product: { select: { urlKey: true } } }, take: 5 })
+      .catch(() => []);
+    const keys = [...new Set(rows.map((r) => r.product?.urlKey?.trim()).filter((k): k is string => Boolean(k)))];
+    // A Shopify product can be synced from two KickDB rows (men/women, adult/kids): its handle decides.
+    const k = keys.length === 1 ? keys[0] : keys.find((x) => x === line.productHandle);
+    if (k) return { urlKey: k, ambiguous: false };
+  }
+  const gtin = String(line.gtin ?? "").replace(/\D/g, "");
+  if (gtin.length >= 8) {
+    const rows = await prisma.kickDBVariant
+      .findMany({ where: { gtin }, select: { product: { select: { urlKey: true } } }, take: 5 })
+      .catch(() => []);
+    const keys = [...new Set(rows.map((r) => r.product?.urlKey?.trim()).filter((k): k is string => Boolean(k)))];
+    if (keys.length === 1) return { urlKey: keys[0]!, ambiguous: false };
+  }
+  return line.sku ? resolveUrlKeyForSku(line.sku, line.title) : { urlKey: null, ambiguous: false };
+}
+
 export async function urlKeyForSku(sku: string, title?: string | null): Promise<string | null> {
   return (await resolveUrlKeyForSku(sku, title)).urlKey;
 }
@@ -240,6 +275,8 @@ async function fetchLines(orderName: string): Promise<CachedLine[]> {
       title,
       sku,
       gtin: String(line.gtin || "").trim() || null,
+      productId: String(line.productId || "") || null,
+      productHandle: String(line.productHandle || "") || null,
       sizeEU: String(line.sizeEU || line.variantTitle || "")
         .replace(/^EU\s*/i, "")
         .trim(),
@@ -467,7 +504,7 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
         await queueSkip("needs_review", "no_size", line.sku || null);
         continue;
       }
-      const resolved = line.sku ? await resolveUrlKeyForSku(line.sku, line.title) : { urlKey: null, ambiguous: false };
+      const resolved = await resolveUrlKeyForLine({ productId: line.productId, productHandle: line.productHandle, gtin: line.gtin, sku: line.sku, title: line.title });
       const slug = resolved.urlKey;
       if (!slug) {
         const why = resolved.ambiguous ? "slug_ambiguous" : "no_slug";
