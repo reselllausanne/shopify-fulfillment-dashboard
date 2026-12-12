@@ -154,6 +154,18 @@ export function isClassicUltraMini(line: NeverBuyLine): boolean {
   return /classic\s+ultra\s+mini/i.test(title) || /ultra\s+classic\s+mini/i.test(title);
 }
 
+/**
+ * UGG stock we manage ourselves (user 2026-12-11): every Lowmel (all colors, all sizes), every UGG
+ * Mini boot (Classic Mini II, Ultra Mini, Mini Dipper, Mini Bailey Bow…) and every Platform.
+ * Supersedes the narrower Lowmel Sand 38-40 and Ultra-Mini-not-Platform rules.
+ */
+export function isUggStockManaged(line: NeverBuyLine): boolean {
+  const blob = [line.title, line.sku, line.mpn, line.supplierPid, line.providerKey].map((v) => String(v ?? "")).join(" ");
+  if (/lowmel/i.test(blob)) return true;
+  if (/(?:^|[^0-9])(?:1144032|1152410|1016222|1116109|1137391|1135092)(?:[^0-9]|$)/.test(blob)) return true;
+  return /\bugg\b/i.test(blob) && /\bmini\b|\bplatform\b/i.test(blob);
+}
+
 function gtinDigits(raw: string | null | undefined): string {
   return String(raw ?? "").replace(/\D/g, "").replace(/^0+/, "");
 }
@@ -187,6 +199,7 @@ export function isNeverBuyStockx(line: NeverBuyLine): { blocked: boolean; label?
     .toUpperCase();
   if (isFlashMcQueenCrocs(line)) return { blocked: true, label: "flash_mcqueen_crocs" };
   if (isClassicUltraMini(line)) return { blocked: true, label: "classic_ultra_mini" };
+  if (isUggStockManaged(line)) return { blocked: true, label: "ugg_stock_managed" };
   if (isLowmelSand38or39(line)) return { blocked: true, label: "lowmel_sand_38_39" };
   if (isUnderwearOrSocks(line)) return { blocked: true, label: "underwear_socks" };
   if (!hay) return { blocked: false };

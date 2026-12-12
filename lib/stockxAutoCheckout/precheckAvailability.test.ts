@@ -156,12 +156,6 @@ describe("evaluatePrecheck", () => {
       true
     );
     expect(isStockxAutoBuyExcluded({ title: "BAPE Shark Full Zip Hoodie" }).excluded).toBe(false);
-    expect(isStockxAutoBuyExcluded({ title: "A Bathing Ape Bape Sta OS #2 Black Camo" }).excluded).toBe(false);
-    expect(isStockxAutoBuyExcluded({ title: "BAPE Color Camo Big Ape Head Tee Black/Purple" }).excluded).toBe(false);
-    // The three tees held in stock.
-    expect(isStockxAutoBuyExcluded({ title: "BAPE Sakura Tree Tee Black" }).excluded).toBe(true);
-    expect(isStockxAutoBuyExcluded({ title: "BAPE Big Ape Head Tee White" }).excluded).toBe(true);
-    expect(isStockxAutoBuyExcluded({ title: "BAPE A Bathing Ape Check by Bathing Tee White/Beige" }).excluded).toBe(true);
     expect(isStockxAutoBuyExcluded({ title: "Crocs Classic Clog Black" }).excluded).toBe(false);
     expect(isStockxAutoBuyExcluded({ title: "Crocs Classic Lined Clog NFL Minnesota Vikings" }).excluded).toBe(
       false

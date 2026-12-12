@@ -33,9 +33,16 @@ describe("classifySlugMissingOutcome", () => {
 
   it("excluded brands skip even without pattern match", () => {
     expect(classifySlugMissingOutcome({ title: "Fear of God Essentials Fleece Hoodie" })).toBe("skipped");
-    expect(classifySlugMissingOutcome({ title: "BAPE Sakura Tree Tee Black" })).toBe("skipped");
-    expect(classifySlugMissingOutcome({ title: "BAPE Shark Full Zip Hoodie" })).toBe("needs_human");
     expect(classifySlugMissingOutcome({ title: "Crocs Classic Clog Black" })).toBe("needs_human");
+  });
+
+  it("buys BAPE on StockX except the owned fixed-price BAPE stock", () => {
+    const sku = "1L30-191-309/1L30-291-308/001FWL301309-BLK-41";
+    expect(isClearlyNotStockxBuyable({ title: "A Bathing Ape Bape Sta OS #2 Black Camo", sku }).notBuyable).toBe(false);
+    expect(isClearlyNotStockxBuyable({ title: "BAPE Shark Full Zip Hoodie" }).notBuyable).toBe(false);
+    expect(isClearlyNotStockxBuyable({ title: "BAPE Big Ape Head Tee White" }).label).toBe("in_stock_fixed_price");
+    expect(isClearlyNotStockxBuyable({ title: "BAPE Sakura Tree Tee Black - M" }).label).toBe("in_stock_fixed_price");
+    expect(isClearlyNotStockxBuyable({ title: "Some Tee", productId: "15356478325122" }).notBuyable).toBe(true);
   });
 
   it("blocks only Flash / Lightning McQueen clogs, not other Crocs or Alexander McQueen", () => {

@@ -14,7 +14,6 @@ import { validateGtin } from "@/app/lib/normalize";
 import { normSizeEU, styleIdFromSku } from "@/lib/stockxAutoCheckout/prebuyDedupe";
 import { skuCaseVariants } from "@/lib/stockxAutoCheckout/skuCaseVariants";
 import type { StockxDesiredLane, StockxPrecheckStatus } from "@/lib/stockxAutoCheckout/types";
-import { isInStockFixedPriceProduct } from "@/shopify/inventory/inStockFixedPrice";
 
 /** StockX-origin SupplierVariant id prefix (see galaxus/jobs/stxSync.ts). */
 const STX_PREFIX = "stx_";
@@ -73,18 +72,12 @@ const DEFAULT_MARGIN_FLOOR_PCT = 0.05;
 const DEFAULT_STALE_HOURS = 24;
 
 /**
- * Brands / lines we must NOT source on StockX (not website stock). These almost never
- * make sense to auto-buy on StockX: Fear of God *Essentials* and the BAPE tees held in
- * stock (every other BAPE product is bought like the rest, user 2026-12-12). Extendable
- * via STOCKX_AUTOBUY_EXCLUDE_KEYWORDS (comma-separated, case-insensitive substring).
+ * Brands / lines we must NOT source on StockX (not website stock): Fear of God *Essentials*.
+ * Extendable via STOCKX_AUTOBUY_EXCLUDE_KEYWORDS (comma-separated, case-insensitive substring).
+ * BAPE is bought on StockX except the owned fixed-price stock (see nonStockxBuyable).
  * Crocs are not in this list. Only Flash / Lightning McQueen clogs are never-buy.
  */
 const BASE_EXCLUDE_KEYWORDS = ["essentials"] as const;
-
-/** BAPE is excluded only for what the in-stock registry lists (shopify/inventory/inStockFixedPrice.ts). */
-function isBapeInStock(line: { title?: string | null; sku?: string | null }): boolean {
-  return /\bbape\b|bathing ape/i.test(`${line.title ?? ""} ${line.sku ?? ""}`) && isInStockFixedPriceProduct(line);
-}
 
 function excludeKeywords(): string[] {
   const extra = (process.env.STOCKX_AUTOBUY_EXCLUDE_KEYWORDS ?? "")
@@ -99,7 +92,6 @@ export function isStockxAutoBuyExcluded(line: { title?: string | null; sku?: str
   excluded: boolean;
   keyword?: string;
 } {
-  if (isBapeInStock(line)) return { excluded: true, keyword: "tee BAPE en stock" };
   const hay = `${line.title ?? ""} ${line.sku ?? ""}`.toLowerCase();
   for (const kw of excludeKeywords()) {
     if (kw && hay.includes(kw)) return { excluded: true, keyword: kw };

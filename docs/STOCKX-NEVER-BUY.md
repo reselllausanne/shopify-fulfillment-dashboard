@@ -6,7 +6,7 @@ Code: `lib/stockxAutoCheckout/neverBuyStockx.ts` (`NEVER_BUY_STOCKX`). Substring
 |---|---|---|---|---|
 | Nike Varsity Elite Backpack White/Black/Metallic Silver (32 L) | HM9965-010 | STX_198480965312 | 198480965312 | In warehouse stock; auto buyer bought it on StockX anyway (2026-11-26). Galaxus product ID 66120208. |
 | UGG Classic Ultra Mini (not Platform) | styles 1116109, 1137391 | 1116109-* / 1137391-* | every GTIN of those styles | Never buy. Ultra Mini Platform, Cityfunc, Biarritz stay buyable. |
-| UGG Lowmel Sand EU 38 / 39 / 40 | 1144032-SAN, 1152410K-SAN | women's 38 `196565724335`, 39 `196565724373`, 40 `196565724380`; kids 38 `196565669575` | same | Sand only, those sizes. Other Lowmel colors and other Sand sizes stay buyable. Label `lowmel_sand_38_39`. |
+| UGG Lowmel (all colors, all sizes), every UGG Mini boot and Platform | 1144032, 1152410K, 1016222, 1116109, 1137391, 1135092 + titles | Lowmel Sand 38-40 GTINs `196565724335`, `196565724373`, `196565724380`, kids `196565669575` | same | Stock we manage (user 2026-12-11). Labels `ugg_stock_managed`, `classic_ultra_mini`, `lowmel_sand_38_39`. |
 
 Enforced in:
 - `isClearlyNotStockxBuyable` (Shopify queue, Shopify checkout slug-missing/hold, Galaxus night `resolvePair`) → label `never_buy_stockx`.

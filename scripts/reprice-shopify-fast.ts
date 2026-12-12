@@ -101,6 +101,8 @@ const NO_READ = !VERIFY_BULK && process.argv.includes("--no-read");
 /** Product reads allowed per run in --no-read mode (rows never stamped). */
 const MAX_READS = Math.max(0, Math.floor(num("max-reads", 300)));
 /** Drift mode: also sizes that fell to stock 0 (express removal + Website stock 0). */
+/** Most express options the verify sweep may remove in one pass (safety cap). */
+const EXPRESS_SWEEP_MAX = Math.max(0, num("express-sweep-max", 15000));
 const INCLUDE_SOLD_OUT = ONLY_DRIFTED && process.argv.includes("--include-sold-out");
 /** Website-stock location written by the bulk feed (1 with an ask, 0 without). */
 const ONLINE_LOCATION_ID = ONLINE_LOCATION.id;
@@ -249,6 +251,12 @@ function readStampMeta(meta: unknown): { locked: boolean; webStock: number | nul
   return { locked: m.locked === true, webStock: m.webStock == null || !Number.isFinite(ws) ? null : ws };
 }
 
+/**
+ * When this run read the DB. Stamps carry it as lastSyncedAt, not the write time: a row the
+ * DB changed after the read (a verify pass takes hours) then still counts as drifted.
+ */
+let RUN_READ_AT = new Date();
+
 /** One statement per product: row-by-row upserts made a full pass take days. */
 async function stampListingState(rows: StampRow[], productGid: string): Promise<void> {
   if (rows.length === 0) return;
@@ -263,7 +271,7 @@ async function stampListingState(rows: StampRow[], productGid: string): Promise<
               CASE WHEN v.stock IS NULL THEN NULL ELSE $10::text END, v.price, NULL,
               jsonb_build_object('expressPrice', v.express, 'locked', v.locked)
                 || CASE WHEN v.stock IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('webStock', v.stock) END,
-              now(), NULL, now(), now()
+              $12::timestamptz, NULL, now(), now()
        FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::numeric[], $7::numeric[],
                    $8::text[], $9::boolean[], $11::int[])
             AS v(pk, sv, gtin, vid, price, express, inv, locked, stock)
@@ -289,7 +297,8 @@ async function stampListingState(rows: StampRow[], productGid: string): Promise<
       unique.map((r) => r.inventoryItemId ?? null),
       unique.map((r) => r.locked === true),
       ONLINE_LOCATION_ID,
-      unique.map((r) => (r.stock === undefined ? null : r.stock))
+      unique.map((r) => (r.stock === undefined ? null : r.stock)),
+      RUN_READ_AT
     );
   } catch (err) {
     // best-effort bookkeeping: the next pass re-reads these rows
@@ -332,6 +341,7 @@ async function main() {
     `${APPLY ? "APPLY" : "DRY-RUN"} | mode=${MODE} | shard ${SHARD}/${SHARDS} | skip-fresh=${VERIFY_BULK ? 0 : SKIP_FRESH_HOURS}h | only-unpriced=${ONLY_UNPRICED} | only-drifted=${ONLY_DRIFTED} | only-cls-stock=${ONLY_CLS_STOCK} | concurrency=${CONCURRENCY} | max-price=${MAX_PRICE} | limit=${LIMIT}`
   );
   const startedAt = Date.now();
+  RUN_READ_AT = new Date(startedAt);
 
   const shardClause =
     SHARDS > 1
@@ -556,7 +566,7 @@ async function main() {
     // Website-stock level included: gives inventoryItemId + online quantity for the bulk feed.
     const snapshot = await exportVariantSnapshot({
       locationId: ONLINE_LOCATION_ID,
-      metafieldKeys: ["price_locked", "us_size", "express_price"],
+      metafieldKeys: ["price_locked", "us_size", "express_price", "express_available", "delivery_48h"],
     });
     snapshotNodes = groupSnapshotByProduct(snapshot);
     console.log(
@@ -564,6 +574,8 @@ async function main() {
     );
     snapshot.clear();
   }
+  /** Shopify variants a DB row was paired with this run (the verify sweep leaves them alone). */
+  const pairedVariantIds = new Set<string>();
   let productsMissingInSnapshot = 0;
   let verifiedStampSkipped = 0;
 
@@ -649,6 +661,15 @@ async function main() {
 
   function canPushFromStamp(bucket: { rows: Row[] }): boolean {
     if (!NO_READ) return false;
+    // Two sizes stamped on one Shopify variant: Shopify refuses the whole product
+    // ("Duplicated input value"), so read it and let the barcode say which one is right.
+    const sizeOfVariant = new Map<string, string>();
+    for (const r of bucket.rows) {
+      if (!r.externalVariantId) return false;
+      const other = sizeOfVariant.get(r.externalVariantId);
+      if (other && other !== r.supplierVariantId) return false;
+      sizeOfVariant.set(r.externalVariantId, r.supplierVariantId);
+    }
     return bucket.rows.every(
       (r) =>
         r.externalVariantId &&
@@ -678,7 +699,9 @@ async function main() {
       productData = { product: { id: productGid, variants: { pageInfo: { hasNextPage: false }, nodes: fromSnapshot } } };
     } else if (canPushFromStamp(bucket)) {
       productsFromStamp += 1;
-      stampPairings = bucket.rows.map((row) => ({ row, node: nodeFromStamp(row) }));
+      // The catalogue join can return one size twice: send each variant once.
+      const oncePerVariant = [...new Map(bucket.rows.map((r) => [r.externalVariantId, r])).values()];
+      stampPairings = oncePerVariant.map((row) => ({ row, node: nodeFromStamp(row) }));
       productData = {
         product: { id: productGid, variants: { pageInfo: { hasNextPage: false }, nodes: stampPairings.map((p) => p.node) } },
       };
@@ -804,6 +827,7 @@ async function main() {
       }
     }
 
+    for (const p of pairings) pairedVariantIds.add(p.node.id);
     for (const { row, node } of pairings) {
       const physical = physicalVariantIds.has(node.id);
       // Website-stock inventory item is only kept when the variant is stocked at that location.
@@ -1164,6 +1188,69 @@ async function main() {
     }
     console.log(`  [bulk ${op}] done in ${Math.round((Date.now() - t0) / 1000)}s`);
     return { ok, errors };
+  }
+
+  if (VERIFY_BULK && BULK_PUSH && snapshotNodes && SHARDS === 1) {
+    await sweepUnbackedExpress(snapshotNodes);
+  }
+
+  /**
+   * Express left on sizes no DB row backs anymore: StockX sold out (verify reads in-stock rows
+   * only), product not linked, or a stale stamp. On 2026-12-12, 3 500 sizes showed Express with
+   * no pre-verified StockX ask. Kept: own pairs, price locks, admin-only products, manual locks,
+   * non-StockX rows, and any size whose DB row still has an expedited ask in stock.
+   */
+  async function sweepUnbackedExpress(byProductNodes: Map<string, SnapshotVariantNode[]>): Promise<void> {
+    const candidates: string[] = [];
+    for (const [productGid, nodes] of byProductNodes) {
+      for (const node of nodes) {
+        // The site and the cart only sell Express when express_available is "true".
+        if (node.expressPrice?.value == null || !truthy(node.expressAvailable?.value)) continue;
+        if (truthy(node.delivery48h?.value)) continue; // own pair: warehouse rules decide
+        if (pairedVariantIds.has(node.id) || physicalVariantIds.has(node.id)) continue;
+        if (truthy(node.priceLocked?.value) || isAdminOnlyShopifyVariant(node.id, productGid)) continue;
+        candidates.push(node.id);
+      }
+    }
+    // Only the candidates are looked up: the unrestricted join outruns the statement timeout.
+    const allowed = new Set<string>();
+    for (let i = 0; i < candidates.length; i += 5000) {
+      const rows = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+        `SELECT DISTINCT cls."externalVariantId" AS id
+           FROM "ChannelListingState" cls
+           JOIN "SupplierVariant" sv ON sv."providerKey" = cls."providerKey"
+          WHERE cls."channel" = 'SHOPIFY' AND cls."externalVariantId" = ANY($1::text[])
+            AND ((sv."expressBuyPrice" IS NOT NULL AND sv.stock > 0)
+                 OR sv."manualLock" IS TRUE
+                 OR sv."supplierVariantId" NOT LIKE 'stx_%')`,
+        candidates.slice(i, i + 5000)
+      );
+      for (const r of rows) allowed.add(r.id);
+    }
+    const drop = candidates.filter((id) => !allowed.has(id)).map((id) => ({ id }));
+    // A broken allow-list must not wipe the catalogue's express options in one night.
+    if (drop.length > EXPRESS_SWEEP_MAX) {
+      console.error(`  [express sweep] ${drop.length} sizes > cap ${EXPRESS_SWEEP_MAX}: skipped, check the allow-list`);
+      return;
+    }
+    console.log(`  [express sweep] ${drop.length} sizes show Express without a backing expedited ask`);
+    if (!APPLY) return;
+    for (let i = 0; i < drop.length; i += 25) {
+      const slice = drop.slice(i, i + 25);
+      bulkLines.metaDelete.push({
+        metafields: slice.map((d) => ({ ownerId: d.id, namespace: "custom", key: "express_price" })),
+      });
+      bulkLines.metaSet.push({
+        metafields: slice.map((d) => ({
+          ownerId: d.id,
+          namespace: "custom",
+          key: "express_available",
+          type: "boolean",
+          value: "false",
+        })),
+      });
+    }
+    expressRemoved += drop.length;
   }
 
   if (APPLY && BULK_PUSH) {

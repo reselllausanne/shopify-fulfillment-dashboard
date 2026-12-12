@@ -54,7 +54,7 @@ function BuyerWord({ u }: { u: TodoUnit }) {
   if (u.excludedWord && (u.issue.kind === "TO_BUY" || u.issue.kind === "SUPPLIER_CANCELLED"))
     return (
       <div className="text-xs font-semibold text-amber-800 dark:text-amber-300">
-        Jamais acheté automatiquement (exclu : {u.excludedWord}). À prendre en rayon ou à acheter à la main.
+        Jamais acheté automatiquement : « {u.excludedWord} » est une marque exclue. À acheter à la main.
       </div>
     );
   if (!t) return <div className="text-xs text-slate-500 dark:text-slate-400">L'acheteur automatique n'a rien à dire sur cette paire.</div>;

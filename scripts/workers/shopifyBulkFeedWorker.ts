@@ -11,10 +11,10 @@
  *
  * Env:
  *   SHOPIFY_BULK_FEED_INTERVAL_MIN        default 10   minutes between drift passes
- *   SHOPIFY_BULK_FEED_DRIFT_WINDOW_HOURS  default 2    how far back a drift pass looks
+ *   SHOPIFY_BULK_FEED_DRIFT_WINDOW_HOURS  default 2    how far back a drift pass looks at least (more after a long gap)
  *   SHOPIFY_BULK_FEED_LIMIT               default 150000 sizes per drift pass
  *   SHOPIFY_BULK_FEED_MAX_READS           default 300  product reads per pass (never-stamped sizes)
- *   SHOPIFY_BULK_FEED_VERIFY_HOUR_UTC     default 2    hour of the nightly verify pass (-1 = never)
+ *   SHOPIFY_BULK_FEED_VERIFY_HOUR_UTC     default 22   hour of the nightly verify pass (-1 = never)
  *   SHOPIFY_BULK_FEED_APPLY               default 1    0 = dry runs only
  *   SHOPIFY_BULK_FEED_INITIAL_DELAY_MS    default 60000
  */
@@ -26,7 +26,7 @@ const INTERVAL_MS = Math.max(2, Number(process.env.SHOPIFY_BULK_FEED_INTERVAL_MI
 const DRIFT_WINDOW_HOURS = Math.max(1, Number(process.env.SHOPIFY_BULK_FEED_DRIFT_WINDOW_HOURS ?? 2));
 const LIMIT = Math.max(1000, Number(process.env.SHOPIFY_BULK_FEED_LIMIT ?? 150_000));
 const MAX_READS = Math.max(0, Number(process.env.SHOPIFY_BULK_FEED_MAX_READS ?? 300));
-const VERIFY_HOUR_UTC = Number(process.env.SHOPIFY_BULK_FEED_VERIFY_HOUR_UTC ?? 2);
+const VERIFY_HOUR_UTC = Number(process.env.SHOPIFY_BULK_FEED_VERIFY_HOUR_UTC ?? 22);
 const APPLY = !["0", "false", "no"].includes(String(process.env.SHOPIFY_BULK_FEED_APPLY ?? "1").toLowerCase());
 const INITIAL_DELAY_MS = Math.max(0, Number(process.env.SHOPIFY_BULK_FEED_INITIAL_DELAY_MS ?? 60_000));
 const STATE_PATH = process.env.SHOPIFY_BULK_FEED_STATE_PATH ?? ".data/shopify-bulk-feed.json";
@@ -95,11 +95,15 @@ async function main() {
       const r = await runPass([...common, "--verify-bulk", "--limit=5000000", "--max-products=1000000"], "verify");
       writeState({ ...state, lastVerifyDate: today, lastResult: r.resume || `exit ${r.code}` });
     } else {
+      // Cover everything changed since the last drift pass started (a nightly verify blocks
+      // drift passes for hours; a fixed 2 h window dropped the changes made meanwhile).
+      const sinceLastH = state.lastDriftAt ? (now.getTime() - Date.parse(state.lastDriftAt)) / 3_600_000 : 0;
+      const windowH = Math.min(48, Math.max(DRIFT_WINDOW_HOURS, Math.ceil(sinceLastH + 1)));
       const r = await runPass(
         [
           ...common,
           "--only-drifted",
-          `--drift-window-hours=${DRIFT_WINDOW_HOURS}`,
+          `--drift-window-hours=${windowH}`,
           "--include-sold-out",
           "--no-read",
           `--max-reads=${MAX_READS}`,

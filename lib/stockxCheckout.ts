@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { prisma } from "@/app/lib/prisma";
-import { sizeUsFromKickdb } from "@/lib/stockxAutoCheckout/kickdbSizeUs";
+import { kickdbSizeVerdict, sizeUsFromKickdb } from "@/lib/stockxAutoCheckout/kickdbSizeUs";
 import {
   nextStockxPlaywrightProxy,
   stockxBrowserProxyMode,
@@ -2063,13 +2063,24 @@ async function runStockxAutoCheckoutForOrderCore(options: {
     return { kind: "needs_human", reason: "slug", needsHuman: nh };
   }
 
+  // EU size read on this product's own StockX chart first; the brand chart only for products
+  // without EU labels. A size missing from the chart (kids "Y" sizes, wrong product) is never bought.
+  const chart = isStockxOneSizeToken(shopify.sizeEU)
+    ? ({ kind: "no_eu_chart" } as const)
+    : await kickdbSizeVerdict(slug, shopify.sizeEU).catch(() => ({ kind: "no_eu_chart" }) as const);
+  if (chart.kind === "no_match") {
+    const nh = needsHumanBase(shopify, { reason: "size_us_map", desiredLane, slug, detail: chart.detail });
+    return { kind: "needs_human", reason: "size_us_map", detail: chart.detail, needsHuman: nh };
+  }
   const sizeUS =
-    convertEuToUs(shopify.sizeEU, {
-      title: shopify.title,
-      brand: inferBrandFromTitle(shopify.title),
-      slug,
-      assumeUsIfSmall: true,
-    }) ?? (await sizeUsFromKickdb(slug, shopify.sizeEU).catch(() => null));
+    chart.kind === "exact"
+      ? chart.us
+      : convertEuToUs(shopify.sizeEU, {
+          title: shopify.title,
+          brand: inferBrandFromTitle(shopify.title),
+          slug,
+          assumeUsIfSmall: true,
+        }) ?? (await sizeUsFromKickdb(slug, shopify.sizeEU).catch(() => null));
   const productUrl = buildStockxBuyUrl(slug, sizeUS);
 
   let ctx: BrowserContext | null = null;
