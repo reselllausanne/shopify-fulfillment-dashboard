@@ -182,6 +182,7 @@ export type ScanResult = {
   } | null;
   gtin?: {
     gtin: string;
+    imageUrl?: string | null;
     productName?: string | null;
     totalOpen: number;
     openDirect: number;
@@ -424,4 +425,5 @@ export type SuggestItem = {
   sizeEU?: string | null;
   deliveryType?: string | null;
   customerCity?: string | null;
+  imageUrl?: string | null;
 };

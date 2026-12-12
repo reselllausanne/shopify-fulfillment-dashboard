@@ -154,6 +154,15 @@ const formatProcurementDate = (value: string | null | undefined): string | null 
 };
 
 
+/** The pair's picture, or an empty square of the same size so the rows stay aligned. */
+const Photo = ({ src, size }: { src?: string | null; size: number }) =>
+  src ? (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img src={src} alt="" width={size} height={size} loading="lazy" className="shrink-0 rounded-md border border-gray-200 bg-white object-contain" style={{ width: size, height: size }} />
+  ) : (
+    <span aria-hidden className="shrink-0 rounded-md border border-dashed border-gray-300 bg-gray-50" style={{ width: size, height: size }} />
+  );
+
 const SUGGEST_LIMIT = 8;
 /** Stale suggest must not keep fulfilled orders after a ship. */
 const SUGGEST_CACHE_TTL_MS = 5_000;
@@ -2521,6 +2530,9 @@ export default function ScanPage() {
                           isFocus ? "bg-indigo-50" : "bg-white hover:bg-gray-50"
                         }`}
                       >
+                        <div className="flex items-start gap-3">
+                        <Photo src={item.imageUrl} size={56} />
+                        <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
                           <div className="font-medium text-gray-900 truncate">
                             {item.productName}
@@ -2548,6 +2560,8 @@ export default function ScanPage() {
                             {new Date(item.orderDate).toLocaleDateString("de-CH")}
                           </span>
                           {item.customerCity ? <span>{item.customerCity}</span> : null}
+                        </div>
+                        </div>
                         </div>
                       </button>
                     );
@@ -3103,9 +3117,12 @@ export default function ScanPage() {
             )}
             {result.gtin && (
               <div className="mt-4 rounded-lg border border-fuchsia-300 bg-fuchsia-50 p-4 text-fuchsia-950">
-                <div className="font-semibold text-fuchsia-900">
-                  Product GTIN {result.gtin.gtin}
-                  {result.gtin.productName ? ` — ${result.gtin.productName}` : ""}
+                <div className="flex items-center gap-3 font-semibold text-fuchsia-900">
+                  <Photo src={result.gtin.imageUrl} size={88} />
+                  <span>
+                    Product GTIN {result.gtin.gtin}
+                    {result.gtin.productName ? ` — ${result.gtin.productName}` : ""}
+                  </span>
                 </div>
                 <p className="text-sm mt-1">
                   {result.gtin.totalOpen} open · {result.gtin.openDirect} Galaxus direct ·{" "}
