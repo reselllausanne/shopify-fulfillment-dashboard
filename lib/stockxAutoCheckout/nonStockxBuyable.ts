@@ -55,6 +55,8 @@ const NON_STOCKX_PATTERNS: ReadonlyArray<{ re: RegExp; label: string }> = [
   },
 ];
 
+const BAPE_RE = /\bbape\b|bathing ape/i;
+
 export function isStockxPlausibleWithoutSlug(line: NonStockxBuyableLine): boolean {
   const hay = `${line.title ?? ""} ${line.sku ?? ""}`.trim();
   return Boolean(hay) && STOCKX_PLAUSIBLE_RE.test(hay);
@@ -74,6 +76,11 @@ export function isClearlyNotStockxBuyable(line: NonStockxBuyableLine): {
   if (never.blocked) return { notBuyable: true, label: never.label ?? NEVER_BUY_STOCKX_REASON };
   for (const p of MANUAL_GOAT_HOLD) {
     if (p.re.test(hay)) return { notBuyable: true, label: p.label };
+  }
+
+  // Owned BAPE stock (fixed-price tees) is never sourced on StockX; every other BAPE item is.
+  if (BAPE_RE.test(hay) && isInStockFixedPriceProduct(line)) {
+    return { notBuyable: true, label: "in_stock_fixed_price" };
   }
 
   if (isStockxPlausibleWithoutSlug(line)) {

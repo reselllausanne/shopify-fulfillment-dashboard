@@ -23,7 +23,7 @@ export type StockxDesiredLane = "STANDARD" | "EXPRESS";
  *  - too_expensive   → margin below floor (skip; re-check only on price change).
  *  - stale_data      → no usable price OR the StockX feed went silent (caller may refresh + retry).
  *  - no_variant_match→ no StockX SupplierVariant matched the line (gtin / sku+size).
- *  - excluded_brand  → brand/line we must not source on StockX (BAPE / Essentials / Crocs
+ *  - excluded_brand  → brand/line we must not source on StockX (Essentials / Crocs
  *                      / non-website stock) — never auto-buy (sticky).
  */
 export type StockxPrecheckStatus =

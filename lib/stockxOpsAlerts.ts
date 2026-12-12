@@ -220,7 +220,7 @@ export function detectUnlinkedGalaxusOrders(
 
 /**
  * Brands / lines that must NOT be sourced on StockX (not website-stock StockX pairs):
- * BAPE, Fear of God *Essentials*, Crocs (via the auto-buy exclude list) + the fixed-price
+ * Fear of God *Essentials* (via the auto-buy exclude list) + the fixed-price
  * in-stock lane + explicit Fear of God / watches. Used to keep the hard-unlinked Shopify
  * alert to real StockX-eligible pairs only (never website-stock apparel / watches).
  */
