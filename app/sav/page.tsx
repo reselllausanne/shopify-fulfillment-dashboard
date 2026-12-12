@@ -4,10 +4,11 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import type { SavRequestRow } from "@/lib/sav/requests";
 import type { SavTaskRow } from "@/lib/sav/tasks";
-import type { LateUnit, ReturnFileRow, ReturnRow, SavToday } from "@/lib/sav/today";
+import type { LateUnit, ReturnRow, SavToday } from "@/lib/sav/today";
 import { GorgiasNotConfigured, GorgiasTicketRow } from "./_components/GorgiasParts";
 import { AskTheo } from "./_components/AskTheo";
 import { RequestItem } from "./_components/RequestItem";
+import { ReturnFileLine } from "./_components/ReturnFileLine";
 import { TaskItem, orderHref, orderLinkWord } from "./_components/TaskItem";
 import { Banner, Btn, Chip, btnCls, cardCls, fmtDay, fmtDayTime, savApi } from "./_components/ui";
 
@@ -75,33 +76,6 @@ function LateRow({ u, onHandled }: { u: LateUnit; onHandled: (id: string) => voi
         ) : null}
         <Btn onClick={() => onHandled(u.id)}>Client prévenu</Btn>
         <AskTheo order={u.orderName} />
-      </div>
-    </li>
-  );
-}
-
-function ReturnFileLine({ r }: { r: ReturnFileRow }) {
-  const href = orderHref(r.platform === "decathlon" ? "DECATHLON" : "SHOPIFY", r.orderName);
-  return (
-    <li className="rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700">
-      <div className="flex flex-wrap items-center gap-2">
-        <Chip tone={r.owner === "WAREHOUSE" ? "slate" : "amber"}>{r.owner === "WAREHOUSE" ? "Entrepôt" : "SAV"}</Chip>
-        <Chip>{r.platform === "decathlon" ? "Decathlon" : "Shopify"}</Chip>
-        <span className="font-medium text-slate-900 dark:text-slate-100">{r.orderName}</span>
-        <span className="text-xs text-slate-500 dark:text-slate-400">ouvert le {fmtDay(r.createdAt)}</span>
-      </div>
-      {r.productTitle ? <p className="mt-1 text-slate-900 dark:text-slate-100">{r.productTitle}</p> : null}
-      <p className="text-slate-700 dark:text-slate-300">{r.word}</p>
-      <div className="mt-2 flex flex-wrap gap-2">
-        {href ? (
-          <Link href={href} className={btnCls()}>
-            {orderLinkWord(r.platform === "decathlon" ? "DECATHLON" : "SHOPIFY")}
-          </Link>
-        ) : null}
-        <Link href={`/ops/retours?retour=${r.id}`} className={btnCls("primary")}>
-          Traiter le retour
-        </Link>
-        <AskTheo order={r.orderName} />
       </div>
     </li>
   );
