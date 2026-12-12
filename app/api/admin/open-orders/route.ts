@@ -20,7 +20,9 @@ export async function GET(req: NextRequest) {
   const role = await getStaffRoleFromRequest(req);
   if (role !== "admin") return NextResponse.json({ ok: false, error: "Réservé à l'admin." }, { status: role ? 403 : 401 });
   const now = Date.now();
-  if (cached && now - cached.at < TTL_MS) return NextResponse.json(cached.body, { headers: { "Cache-Control": "no-store" } });
+  // `fresh=1`: the screen just changed an order and wants the row as it now stands.
+  const fresh = req.nextUrl.searchParams.get("fresh") === "1";
+  if (!fresh && cached && now - cached.at < TTL_MS) return NextResponse.json(cached.body, { headers: { "Cache-Control": "no-store" } });
   try {
     if (!(await bookTablesExist(prisma).catch(() => false))) {
       return NextResponse.json({ ok: false, error: "Carnet de commandes non installé sur cette base." }, { status: 503 });
