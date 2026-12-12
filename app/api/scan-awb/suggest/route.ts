@@ -1,3 +1,4 @@
+import { withCatalogImages } from "@/lib/orderbook/images";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import { Prisma } from "@prisma/client";
@@ -53,6 +54,7 @@ type SuggestItem = {
   sizeEU?: string | null;
   deliveryType?: string | null;
   customerCity?: string | null;
+  imageUrl?: string | null;
 };
 
 type SuggestResponse =
@@ -60,6 +62,12 @@ type SuggestResponse =
   | { ok: false; error: string };
 
 const MAX_LIMIT = 20;
+
+/** The catalogue's photo of each pair, by barcode then by style code. */
+const withPhotos = async (items: SuggestItem[]): Promise<SuggestItem[]> => {
+  const found = await withCatalogImages(prisma, items.map((i) => ({ imageUrl: i.imageUrl ?? null, gtin: i.gtin, sku: i.styleSku || i.supplierPid || null })));
+  return items.map((item, n) => ({ ...item, imageUrl: found[n].imageUrl }));
+};
 const DEFAULT_LIMIT = 8;
 const FETCH_MULTIPLIER = 4;
 const LIVE_SHOPIFY_BUDGET_MS = 3_000;
@@ -506,7 +514,7 @@ export async function GET(req: NextRequest): Promise<NextResponse<SuggestRespons
 
     const res = NextResponse.json<SuggestResponse>({
       ok: true,
-      items: ranked,
+      items: await withPhotos(ranked),
       total: combined.length,
     });
     res.headers.set("Cache-Control", "no-store");

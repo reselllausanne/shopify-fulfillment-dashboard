@@ -1,3 +1,4 @@
+import { withCatalogImages } from "@/lib/orderbook/images";
 import { equivalentGtins } from "@/lib/barcodeAlias";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
@@ -763,6 +764,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           await resolveGtinFallback(await equivalentGtins(prisma, expandGtinCandidates(gtinCandidates)))
         : null;
 
+    const gtinPhoto = gtinFallback ? (await withCatalogImages(prisma, [{ imageUrl: null as string | null, gtin: gtinFallback.gtin, sku: null }]))[0].imageUrl : null;
+
     const hasAnyMatch = hasShipmentMatch || Boolean(gtinFallback);
     const status: ScanStatus = hasAnyMatch ? "FOUND" : "NOT_FOUND";
 
@@ -968,7 +971,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
             stockxTrackingUrl: inboundHomeRoute.stockxTrackingUrl,
           }
         : null,
-      gtin: gtinFallback,
+      gtin: gtinFallback ? { ...gtinFallback, imageUrl: gtinPhoto } : null,
       stxInboundBuy,
       shopifyMatchSuppressed: shouldSuppressShopifyMatch,
       shopifyAwbFallback,
