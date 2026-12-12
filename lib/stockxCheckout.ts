@@ -2347,7 +2347,8 @@ async function runStockxAutoCheckoutForOrderCore(options: {
     }
 
     // "Passer la commande" is a different button from "Passer commande".
-    if (!(await clickPlaceOrder(page, { dry: true }))) {
+    // The promo step can leave the button on a spinner for a few seconds.
+    if (!(await waitForReviewStep(page))) {
       return fail("bot_fail", {
         lanes,
         recommended: pick.lane,
@@ -2808,7 +2809,8 @@ export async function runStockxAutoCheckoutForGalaxusLine(options: {
       }
     }
 
-    if (!(await clickPlaceOrder(page, { dry: dryRun }))) {
+    // The promo step can leave the button on a spinner for a few seconds.
+    if (!(await waitForReviewStep(page)) || !(await clickPlaceOrder(page, { dry: dryRun }))) {
       return {
         kind: "needs_human",
         reason: "bot_fail",
