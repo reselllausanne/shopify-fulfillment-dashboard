@@ -226,3 +226,31 @@ describe("the whole search, with a pretend Google and two pretend shops", () => 
     expect(r.offers).toHaveLength(0);
   });
 });
+
+describe("Google Shopping listings", () => {
+  const fakeSerp = async (url: string) => {
+    const u = new URL(url);
+    if (u.hostname !== "serpapi.com") return new Response("", { status: 404 });
+    if (u.searchParams.get("engine") === "google_immersive_product")
+      return Response.json({ product_results: { stores: [{ name: "Reversible", link: "https://reversible.example/p/forum" }] } });
+    if (u.searchParams.get("engine") === "google_shopping")
+      return Response.json({
+        shopping_results: [
+          { title: "adidas Forum Luxe Low White", source: "StockX", extracted_price: 90, product_link: "https://www.google.com/shopping/product/1" },
+          { title: "adidas Forum Luxe Low White", source: "StockX - Europe", extracted_price: 95, product_link: "https://www.google.com/shopping/product/2" },
+          { title: "adidas Forum Luxe Low White", source: "HypedStuff", extracted_price: 50 },
+          { title: "adidas Forum Luxe Low White", source: "Reversible", extracted_price: 61, immersive_product_page_token: "t1" },
+          { title: "adidas Forum Luxe Low White", source: "Quiet Shop", extracted_price: 70 },
+        ],
+      });
+    return Response.json({});
+  };
+
+  it("keeps one line per shop, never HypedStuff, and always a link", async () => {
+    const r = await findBuyableOffers({ gtin: null, name: "adidas Forum Luxe Low White", sizeLabel: "42" }, { fetch: fakeSerp, serpKey: "test" });
+    expect(r.listings.map((l) => [l.seller, l.priceChf, Boolean(l.searchLink)])).toEqual([["Reversible", 61, false], ["Quiet Shop", 70, true], ["StockX", 90, true]]);
+    expect(r.listings[0].url).toBe("https://reversible.example/p/forum");
+    expect(r.listings[1].url).toContain("https://duckduckgo.com/?q=Quiet%20Shop");
+    expect(r.listings[2].url).toBe("https://stockx.com/search?s=adidas%20Forum%20Luxe%20Low%20White");
+  });
+});

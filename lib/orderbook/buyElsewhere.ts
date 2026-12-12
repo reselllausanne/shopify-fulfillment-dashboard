@@ -34,7 +34,8 @@ export type BuyableOffer = {
 };
 
 /** A plain Google Shopping listing: a lead, not checked. */
-export type ShopListing = { seller: string | null; title: string | null; priceChf: number | null; url: string | null; isSelf: boolean };
+/** `searchLink`: the url is a search for the article, not the shop's own page of it. */
+export type ShopListing = { seller: string | null; title: string | null; priceChf: number | null; url: string | null; isSelf: boolean; searchLink?: boolean };
 
 export type BuyElsewhereInput = { gtin: string | null; name: string; sizeLabel: string | null };
 
@@ -444,6 +445,24 @@ export function jsonLdMatch(offers: LdOffer[], want: { gtin: string | null; name
 
 const NOISE = /(^|\.)(google\.[a-z.]+|gstatic\.com|googleusercontent\.com|stockx\.com|ebay\.[a-z.]+|amazon\.[a-z.]+|aliexpress\.[a-z.]+|alibaba\.com|wish\.com|temu\.com|vinted\.[a-z]+|ricardo\.ch|tutti\.ch|anibis\.ch|facebook\.com|instagram\.com|pinterest\.[a-z.]+|youtube\.com|tiktok\.com|reddit\.com|wikipedia\.org|twitter\.com|x\.com|klarna\.com|idealo\.[a-z]+|toppreise\.ch|geizhals\.[a-z]+|pricerunner\.[a-z]+|shopping\.com|gs1\.[a-z]+|upcitemdb\.com|barcodelookup\.com|ean-search\.org|go-upc\.com|barcodespider\.com|ean-db\.com|eandata\.com|kickscrew\.com|goat\.com|klekt\.com|grailed\.com)$/i;
 const SELF = /resell[-\s]?lausanne/i;
+/** Shops never proposed (Théo 2026-12-12: same pairs as ours, nothing to buy there). */
+const BLOCKED = /hyped[-\s]?stuff/i;
+
+/** One name per shop: "StockX", "stockx.com" and "StockX - Europe" are the same line. */
+export function sellerKey(seller: string | null | undefined): string {
+  const s = String(seller ?? "").trim().toLowerCase();
+  if (s.includes("stockx")) return "stockx";
+  return s.split(/\s[-–|]\s/)[0].replace(/^www\./, "").replace(/\.(ch|com|de|fr|eu|net)$/, "").replace(/[^a-z0-9]+/g, "");
+}
+
+/** Where to look when Google gives no link to the shop: the shop's own search, else a web search that shows no consent wall. */
+export function searchLinkFor(seller: string | null, name: string): string {
+  const q = encodeURIComponent(name);
+  const s = String(seller ?? "").trim().toLowerCase();
+  if (sellerKey(s) === "stockx") return `https://stockx.com/search?s=${q}`;
+  if (/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(s)) return `https://${s}/search?q=${q}`;
+  return `https://duckduckgo.com/?q=${encodeURIComponent([seller, name].filter(Boolean).join(" "))}`;
+}
 
 export function hostOf(url: string | null | undefined): string | null {
   try {
@@ -686,17 +705,20 @@ export async function findBuyableOffers(input: BuyElsewhereInput, opts: BuyElsew
   if (web?.error && !noResults.test(web.error)) notes.push(`La recherche Google sur le code-barres n'a pas répondu (${web.error}).`);
 
   // Google Shopping listings: leads, kept when they look like the article.
-  const rows = (shopping?.shopping_results ?? []).filter((r) => !r.second_hand_condition);
+  const rows = (shopping?.shopping_results ?? []).filter((r) => !r.second_hand_condition && !BLOCKED.test(`${r.source ?? ""} ${r.link ?? ""}`));
   const kept = rows.filter((r) => looksLikeArticle(name, r.title));
   const dropped = rows.length - kept.length;
-  const listings: ShopListing[] = kept
-    .map((r): ShopListing => {
-      const seller = r.source ?? null;
-      // No link rather than a Google page: Théo followed one and landed on Google's consent wall.
-      return { seller, title: r.title ?? null, priceChf: typeof r.extracted_price === "number" ? r.extracted_price : parseChf(r.price), url: merchantLink(r.link) ?? merchantLink(r.product_link), isSelf: Boolean(seller && SELF.test(seller)) };
-    })
-    .filter((o) => o.priceChf != null && o.priceChf > 0)
-    .sort((a, b) => (a.priceChf ?? Infinity) - (b.priceChf ?? Infinity));
+  const priceOf = (r: SerpShopping) => (typeof r.extracted_price === "number" ? r.extracted_price : parseChf(r.price));
+  // One line per shop: its cheapest listing (StockX alone would fill the list, one line per country).
+  const perShop = new Map<string, SerpShopping>();
+  for (const r of [...kept].sort((a, b) => (priceOf(a) ?? Infinity) - (priceOf(b) ?? Infinity))) {
+    if (!((priceOf(r) ?? 0) > 0)) continue;
+    const shop = sellerKey(r.source) || `${r.title}`;
+    if (!perShop.has(shop)) perShop.set(shop, r);
+  }
+  const cheapest = [...perShop.values()];
+  /** The shop's own link of a listing, learnt from Google's product page. */
+  const storeLinks = new Map<SerpShopping, string>();
 
   // Candidate shop pages, one per host.
   const candidates: Candidate[] = [];
@@ -704,7 +726,7 @@ export async function findBuyableOffers(input: BuyElsewhereInput, opts: BuyElsew
   const add = (url: string | null | undefined, seller: string | null, title: string | null) => {
     const direct = unwrapGoogleLink(url);
     const host = hostOf(direct);
-    if (!direct || !host || isNoiseHost(host) || hosts.has(host)) return;
+    if (!direct || !host || isNoiseHost(host) || BLOCKED.test(host) || hosts.has(host)) return;
     hosts.add(host);
     candidates.push({ url: direct, seller, title });
   };
@@ -712,10 +734,15 @@ export async function findBuyableOffers(input: BuyElsewhereInput, opts: BuyElsew
   for (const r of kept) add(r.link, r.source ?? null, r.title ?? null);
   // Google's stores behind the cheapest listings that look like the article (one call each, in parallel).
   if (key && opts.deep !== false) {
-    const withToken = kept.filter((r) => r.immersive_product_page_token && !(r.source && SELF.test(r.source))).sort((a, b) => (a.extracted_price ?? Infinity) - (b.extracted_price ?? Infinity)).slice(0, 4);
+    const withToken = cheapest.filter((r) => r.immersive_product_page_token && sellerKey(r.source) !== "stockx" && !(r.source && SELF.test(r.source)) && !merchantLink(r.link)).slice(0, 8);
     const pages = await Promise.all(withToken.map((r) => fetchJsonAt<SerpImmersiveResponse>(f, serp({ engine: "google_immersive_product", page_token: String(r.immersive_product_page_token) }), serpTimeout)));
     pages.forEach((p, i) => {
-      for (const s of p?.product_results?.stores ?? []) add(s.link, s.name ?? null, s.title ?? withToken[i].title ?? null);
+      for (const s of p?.product_results?.stores ?? []) {
+        if (BLOCKED.test(`${s.name ?? ""} ${s.link ?? ""}`)) continue;
+        const link = merchantLink(s.link);
+        if (link && sellerKey(s.name) === sellerKey(withToken[i].source)) storeLinks.set(withToken[i], link);
+        add(s.link, s.name ?? null, s.title ?? withToken[i].title ?? null);
+      }
     });
   }
   // A listing whose source is written as a host ("galaxus.ch"): the shop itself, searched for the barcode.
@@ -736,5 +763,11 @@ export async function findBuyableOffers(input: BuyElsewhereInput, opts: BuyElsew
   const offers = rankOffers(results.map((r) => r.offer).filter((o): o is BuyableOffer => Boolean(o)));
   const checked = results.filter((r) => r.fetched).length;
   if (hosts.has("galaxus.ch") || hosts.has("digitec.ch")) notes.push("Galaxus liste aussi nos propres offres : vérifier le vendeur sur la page.");
+  const listings: ShopListing[] = cheapest.map((r): ShopListing => {
+    const seller = r.source ?? null;
+    // Never a Google page as a link: Théo followed one and landed on Google's consent wall.
+    const direct = merchantLink(r.link) ?? merchantLink(r.product_link) ?? storeLinks.get(r) ?? null;
+    return { seller, title: r.title ?? null, priceChf: priceOf(r), url: direct ?? searchLinkFor(seller, name || String(r.title ?? "")), isSelf: Boolean(seller && SELF.test(seller)), ...(direct ? {} : { searchLink: true }) };
+  });
   return { offers, listings, dropped, checked, query: name || gtinDigits || "", size, notes };
 }
