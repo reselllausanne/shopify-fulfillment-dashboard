@@ -20,6 +20,8 @@ export type OpenOrderRow = {
   orderedAt: string;
   items: number;
   stage: OpenStage;
+  /** Where the slowest pair stands, late or not: a late order is also listed under this step. */
+  base: Exclude<OpenStage, "PROBLEM">;
   stageLabel: string;
   /** Why the order is a problem (the first late pair), null otherwise. */
   problem: string | null;

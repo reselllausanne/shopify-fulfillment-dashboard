@@ -1,3 +1,4 @@
+import { isStockxAutoBuyExcluded } from "@/lib/stockxAutoCheckout/precheckAvailability";
 import type { OpsAction, OpsChannel, OpsSeverity, OpsTaskType } from "@/lib/ops/lineTaskState";
 import { buildOpsTasks, type OpsBuyerStatusDto, type OpsTaskDto } from "@/lib/ops/opsTasks";
 import { BLOCKED_AFTER_DAYS, NO_TRACKING_AFTER_DAYS } from "@/lib/warehouse/shipping";
@@ -61,6 +62,8 @@ export type TodoUnit = {
   /** Same article and size as the other units carrying this key (see TodoGroup). */
   groupKey: string;
   task: TodoTask | null;
+  /** The word that keeps the automatic buyer off this article (excluded brand), null when it may buy it. */
+  excludedWord: string | null;
 };
 
 /** The units to buy of one article and size, as one line: "× 8". */
@@ -293,6 +296,7 @@ export async function buildTodo(db: BookDb, now: Date = new Date()): Promise<Tod
       oversold,
       groupKey,
       task: taskFor(u, idx),
+      excludedWord: isStockxAutoBuyExcluded({ title: u.productName, sku: u.sku }).keyword ?? null,
     });
   }
   // Express first, then the buyer's urgent ones, then the oldest orders.

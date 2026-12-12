@@ -71,6 +71,7 @@ export function groupOpenOrders(units: OpenOrderUnit[], now: Date): OpenOrderRow
       orderedAt: first.orderedAt.toISOString(),
       items: list.length,
       stage,
+      base: slowest,
       stageLabel: late ? `${OPEN_STAGE_LABEL.PROBLEM} (${OPEN_STAGE_LABEL[slowest].toLowerCase()})` : OPEN_STAGE_LABEL[slowest],
       problem: late?.text ?? null,
       ageDays: Math.max(0, Math.floor((now.getTime() - first.orderedAt.getTime()) / DAY)),
