@@ -117,7 +117,7 @@ function Relink({ u, busy, onSubmit }: { u: TodoUnit; busy: boolean; onSubmit: (
 /**
  * What needs a person, with the actions to fix it. `only` narrows it to one order, inside « Commandes ouvertes ».
  */
-export function Todo({ isAdmin, only }: { isAdmin: boolean; only?: { channel: string; orderRef: string } }) {
+export function Todo({ isAdmin, only, onChanged }: { isAdmin: boolean; only?: { channel: string; orderRef: string }; onChanged?: () => void }) {
   const todo = useLoad<TodoResult & { ok: boolean; error?: string }>(
     async () => {
       const res = await fetch("/api/orderbook/todo", { cache: "no-store" });
@@ -158,6 +158,7 @@ export function Todo({ isAdmin, only }: { isAdmin: boolean; only?: { channel: st
       }
       setDone(`${head(u)} : ${success(a)}`);
       await todo.reload();
+      onChanged?.();
       return true;
     } catch (err) {
       setFailure(`${head(u)} : ${err instanceof Error ? err.message : String(err)}`);

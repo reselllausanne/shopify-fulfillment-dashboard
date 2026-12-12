@@ -47,7 +47,9 @@ describe("why an order needs a person today", () => {
   it("flags a promised delivery that passed and an order open too long, but not a pair already here", () => {
     expect(issueOf(unit({ state: "IN_TRANSIT", tracking: "1Z1", eta: ago(2) }), now)?.kind).toBe("LATE");
     expect(issueOf(unit({ state: "IN_TRANSIT", tracking: "1Z1", eta: ago(0.5) }), now)).toBeNull();
-    expect(issueOf(unit({ state: "IN_TRANSIT", tracking: "1Z1", orderedAt: ago(25) }), now)).toMatchObject({ kind: "OLD", text: "Commande ouverte depuis 25 j." });
+    expect(issueOf(unit({ state: "IN_TRANSIT", tracking: "1Z1", orderedAt: ago(25), purchasedAt: ago(3) }), now)).toMatchObject({ kind: "OLD", text: "Commande ouverte depuis 25 j." });
+    // Bought long ago and still not here: late, like its row in « Commandes ouvertes ».
+    expect(issueOf(unit({ state: "IN_TRANSIT", tracking: "1Z1", orderedAt: ago(15), purchasedAt: ago(14) }), now)?.kind).toBe("LATE");
     expect(issueOf(unit({ state: "IN_STOCK", orderedAt: ago(25) }), now)).toBeNull();
   });
 });
