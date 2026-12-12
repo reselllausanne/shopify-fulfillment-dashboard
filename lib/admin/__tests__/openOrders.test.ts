@@ -25,6 +25,16 @@ function unit(over: Partial<OpenOrderUnit>): OpenOrderUnit {
 }
 
 describe("open orders", () => {
+  it("drops a pair a person declared shipped, keeps one the warehouse scanned out", () => {
+    const rows = groupOpenOrders([unit({ orderKey: "a", state: "HANDED_OVER", stateSource: "OPERATOR" }), unit({ orderKey: "b", orderRef: "#1002", state: "HANDED_OVER", stateSource: "SCAN" })], NOW);
+    expect(rows.map((r) => r.orderRef)).toEqual(["#1002"]);
+  });
+
+  it("gives the Galaxus order id of a direct delivery when it is another number", () => {
+    const [row] = groupOpenOrders([unit({ channel: "GALAXUS_DIRECT", orderRef: "208766262", channelOrderId: "208767160" })], NOW);
+    expect(row.galaxusRef).toBe("208767160");
+  });
+
   it("maps each pair state to a stage, closed states to none", () => {
     expect(unitStage("ORDERED")).toBe("TO_BUY");
     expect(unitStage("IN_TRANSIT")).toBe("IN_TRANSIT");

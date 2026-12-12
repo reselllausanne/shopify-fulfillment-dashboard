@@ -3,7 +3,7 @@
  * ticket's customer, and the sidebar widget that shows it with its two buttons. Safe to run again.
  *
  *   GORGIAS_DOMAIN=… GORGIAS_USER_EMAIL=… GORGIAS_API_KEY=… GORGIAS_WIDGET_TOKEN=… \
- *   APP_URL=https://solutions.resell-lausanne.ch node scripts/sav/setup-gorgias-widget.mjs [--apply]
+ *   APP_URL=https://solution.resell-lausanne.ch node scripts/sav/setup-gorgias-widget.mjs [--apply]
  *
  * Without --apply it only says what exists and what it would do. No value of a key or token is ever printed.
  */
@@ -110,7 +110,6 @@ const template = {
                 text("montant", "Montant", 1),
                 text("etat", "État", 2),
                 text("articles", "Articles", 3),
-                text("livraison", "Livraison", 4),
                 text("retard", "Retard", 5),
                 text("colis", "Colis", 6),
                 text("retour", "Retour", 7),
@@ -133,8 +132,9 @@ if (!apply) {
 }
 mine = mine ? await api("PUT", `/api/integrations/${mine.id}`, integration) : await api("POST", "/api/integrations", integration);
 console.log(`Intégration « ${NAME} » prête (id ${mine.id}).`);
-const widgets = await api("GET", `/api/widgets?integration_id=${mine.id}`);
-const list = Array.isArray(widgets) ? widgets : (widgets?.data ?? []);
+// Gorgias may ignore the filter: keep only our own card, never overwrite someone else's.
+const widgets = await api("GET", `/api/widgets?integration_id=${mine.id}&limit=100`);
+const list = (Array.isArray(widgets) ? widgets : (widgets?.data ?? [])).filter((w) => w.integration_id === mine.id);
 const body = { type: "http", context: "ticket", integration_id: mine.id, order: 0, template };
 const widget = list[0] ? await api("PUT", `/api/widgets/${list[0].id}`, body) : await api("POST", "/api/widgets", body);
 console.log(`Carte ${list[0] ? "mise à jour" : "créée"} (id ${widget.id}).`);

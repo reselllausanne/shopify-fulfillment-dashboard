@@ -17,9 +17,13 @@ export type OpenOrderRow = {
   channelLabel: string;
   orderRef: string;
   orderName: string;
+  /** Galaxus order id of a direct delivery, when it differs from the order number shown. */
+  galaxusRef: string | null;
   orderedAt: string;
   items: number;
   stage: OpenStage;
+  /** Where the slowest pair stands, late or not: a late order is also listed under this step. */
+  base: Exclude<OpenStage, "PROBLEM">;
   stageLabel: string;
   /** Why the order is a problem (the first late pair), null otherwise. */
   problem: string | null;

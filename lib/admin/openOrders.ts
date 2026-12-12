@@ -18,12 +18,16 @@ const STAGE_ORDER: Exclude<OpenStage, "PROBLEM">[] = ["TO_BUY", "BOUGHT", "IN_TR
 export type OpenOrderUnit = Pick<
   BookUnit,
   "channel" | "orderKey" | "orderRef" | "state" | "orderedAt" | "eta" | "purchasedAt" | "supplierName" | "tracking" | "express" | "customerName"
->;
+> & { stateSource?: string | null; channelOrderId?: string | null };
 
 const DAY = 86_400_000;
 
-/** Pure: where one pair stands, null when it is no longer open. */
-export function unitStage(state: string): Exclude<OpenStage, "PROBLEM"> | null {
+/**
+ * Pure: where one pair stands, null when it is no longer open. A pair a person declared shipped (« Déjà expédiée »)
+ * is closed: no channel will ever confirm it. One scanned out by the warehouse still waits for that confirmation.
+ */
+export function unitStage(state: string, stateSource?: string | null): Exclude<OpenStage, "PROBLEM"> | null {
+  if (state === "HANDED_OVER" && stateSource === "OPERATOR") return null;
   switch (state as UnitState) {
     case "ORDERED":
       return "TO_BUY";
@@ -48,7 +52,7 @@ export function unitStage(state: string): Exclude<OpenStage, "PROBLEM"> | null {
 export function groupOpenOrders(units: OpenOrderUnit[], now: Date): OpenOrderRow[] {
   const byOrder = new Map<string, OpenOrderUnit[]>();
   for (const u of units) {
-    if (!unitStage(u.state)) continue;
+    if (!unitStage(u.state, u.stateSource)) continue;
     const key = `${u.channel}:${u.orderKey}`;
     const list = byOrder.get(key);
     if (list) list.push(u);
@@ -57,7 +61,7 @@ export function groupOpenOrders(units: OpenOrderUnit[], now: Date): OpenOrderRow
   const rows: OpenOrderRow[] = [];
   for (const [key, list] of byOrder) {
     const first = list.reduce((a, b) => (b.orderedAt < a.orderedAt ? b : a));
-    const stages = list.map((u) => unitStage(u.state)!);
+    const stages = list.map((u) => unitStage(u.state, u.stateSource)!);
     const slowest = STAGE_ORDER.find((s) => stages.includes(s)) ?? "TO_BUY";
     const late = list.map((u) => lateOf(u, now)).find((l) => l !== null) ?? null;
     const stage: OpenStage = late ? "PROBLEM" : slowest;
@@ -68,9 +72,12 @@ export function groupOpenOrders(units: OpenOrderUnit[], now: Date): OpenOrderRow
       channelLabel: first.channel in CHANNEL_LABEL ? CHANNEL_LABEL[first.channel as Channel] : first.channel,
       orderRef: first.orderRef,
       orderName,
+      // The number Galaxus searches by: on a direct delivery it is not the one of the delivery slip.
+      galaxusRef: first.channel === "GALAXUS_DIRECT" && first.channelOrderId && first.channelOrderId !== first.orderRef ? first.channelOrderId : null,
       orderedAt: first.orderedAt.toISOString(),
       items: list.length,
       stage,
+      base: slowest,
       stageLabel: late ? `${OPEN_STAGE_LABEL.PROBLEM} (${OPEN_STAGE_LABEL[slowest].toLowerCase()})` : OPEN_STAGE_LABEL[slowest],
       problem: late?.text ?? null,
       ageDays: Math.max(0, Math.floor((now.getTime() - first.orderedAt.getTime()) / DAY)),
@@ -87,7 +94,7 @@ const MAX_UNITS = 5000;
 export async function loadOpenOrders(db: Pick<PrismaClient, "orderBookUnit">, now: Date = new Date()): Promise<{ rows: OpenOrderRow[]; truncated: boolean }> {
   const units = await db.orderBookUnit.findMany({
     where: { state: { in: [...UNSETTLED_STATES] }, closedAt: null },
-    select: { channel: true, orderKey: true, orderRef: true, state: true, orderedAt: true, eta: true, purchasedAt: true, supplierName: true, tracking: true, express: true, customerName: true },
+    select: { channel: true, orderKey: true, orderRef: true, state: true, orderedAt: true, eta: true, purchasedAt: true, supplierName: true, tracking: true, express: true, customerName: true, stateSource: true, channelOrderId: true },
     orderBy: { orderedAt: "asc" },
     take: MAX_UNITS,
   });

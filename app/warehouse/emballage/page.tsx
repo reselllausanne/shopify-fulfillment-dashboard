@@ -94,6 +94,8 @@ export default function PackingPage() {
   const board = useLoad<ShippingBoard>(readBoard, [], { intervalMs: 60_000 });
   const [tab, setTab] = useState<TabId>("here");
   const [search, setSearch] = useState("");
+  /** A product barcode nothing answers to: the person says which pair it is, the app remembers it. */
+  const [unknownCode, setUnknownCode] = useState<string | null>(null);
   const [shown, setShown] = useState(PAGE);
   const [shipped, setShipped] = useState<ShippedItem[]>([]);
   const [suggestions, setSuggestions] = useState<SuggestItem[]>([]);
@@ -489,6 +491,7 @@ export default function PackingPage() {
 
   const flow = useScanFlow(async (code) => {
     setChoice(null);
+    setUnknownCode(null);
     // Our own pair label: the exact pair, reserved for its line.
     if (classifyScan(code).kind === "UNIT_LABEL") return scanPairLabel(code);
     // Typed by hand (SKU, style code, name): a search, never an action.
@@ -546,11 +549,37 @@ export default function PackingPage() {
       }
     }
     if (!acted) {
+      if (!scan.error?.message && isGtinCode(code)) {
+        setUnknownCode(code.replace(/\D/g, ""));
+        setSearch("");
+        setShown(PAGE);
+        setTab("all");
+        flow.notify("warn", "Code-barres inconnu.", "Chercher le modèle et la taille dans la liste, puis « C'est cette paire ».");
+        return;
+      }
       flow.notify("warn", scan.error?.message ? `Code non reconnu : ${scan.error.message}` : "Aucune commande à expédier ne correspond.", "Chercher la commande dans la liste (SKU, nom, numéro).");
       setSearch(code);
       setTab("all");
     }
   });
+
+  /** Remember the barcode for this model and size, then scan it again: the engine takes the oldest order of the pair. */
+  const learnBarcode = async (row: ShippingRow) => {
+    const code = unknownCode;
+    if (!code || !row.gtin) return;
+    if (!window.confirm(`Le code ${code} est bien celui de :\n\n${row.productName}${row.sizeLabel ? ` (${row.sizeLabel})` : ""}\n\nIl sera retenu pour les prochaines fois.`)) return;
+    let linked = false;
+    await flow.run(async () => {
+      const res = await whFetch("/api/scan-awb/link-barcode", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ scanned: code, orderGtin: row.gtin, name: row.productName, sizeLabel: row.sizeLabel }) });
+      const body = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+      if (!res.ok || !body?.ok) return flow.notify("error", body?.error ?? "Le code-barres n'a pas pu être enregistré.");
+      linked = true;
+    });
+    if (!linked) return;
+    setUnknownCode(null);
+    setSearch("");
+    flow.submit(code);
+  };
 
   /** "Mettre en colis" from the list: the pair in hand has no readable label. */
   const addByHand = async (row: ShippingRow) => {
@@ -770,6 +799,16 @@ export default function PackingPage() {
               }}
             />
           </div>
+          {unknownCode ? (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-amber-400 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-100" role="status">
+              <span>
+                <b>Code-barres inconnu : {unknownCode}.</b> Cherche le modèle et la taille, puis « C&apos;est cette paire ». La plus vieille commande part, et le code est retenu.
+              </span>
+              <Btn size="sm" onClick={() => setUnknownCode(null)}>
+                Annuler
+              </Btn>
+            </div>
+          ) : null}
           <Card flush className="mt-3">
             {list.length === 0 ? (
               <EmptyState title={tab === "here" ? "Rien à emballer" : "Aucune paire"} />
@@ -803,7 +842,11 @@ export default function PackingPage() {
                           <Where r={r} />
                         </Td>
                         <Td className="text-right">
-                          {r.channel === BOX_CHANNEL || isShelfPair(r) ? (
+                          {unknownCode && r.gtin && !isShelfPair(r) ? (
+                            <Btn size="sm" disabled={busy} onClick={() => void learnBarcode(r)}>
+                              C&apos;est cette paire
+                            </Btn>
+                          ) : r.channel === BOX_CHANNEL || isShelfPair(r) ? (
                             <span className="text-xs text-slate-400">{isShelfPair(r) ? "Scanner son étiquette" : "Scanner la paire"}</span>
                           ) : (
                             <Btn size="sm" disabled={busy} onClick={() => void flow.run(() => addByHand(r))}>

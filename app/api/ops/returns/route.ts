@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { prisma } from "@/app/lib/prisma";
+import { withCatalogImages } from "@/lib/orderbook/images";
 import { formatSwissPostLabel, normalizeReturnLabelDigits } from "@/decathlon/returns/receipt/mapReturn";
 import { suggestedRefund } from "@/shopify/returns/opsReturnFlow";
 import { availableActions, classifyReturnForCleanup, countOpenByOrder, ENDED_ON_SHOPIFY } from "@/shopify/returns/savCleanup";
@@ -60,7 +61,24 @@ function serialize(row: any, openOrders?: Map<string, number>) {
   };
 }
 
-export type OpsReturnRow = ReturnType<typeof serialize>;
+export type OpsReturnRow = ReturnType<typeof serialize> & { imageUrl?: string | null };
+
+/** The article's picture: the one of the sold order line, else the catalogue's by style code. Never fails the list. */
+async function withPictures(rows: ReturnType<typeof serialize>[]): Promise<OpsReturnRow[]> {
+  const skuOf = (r: ReturnType<typeof serialize>): string | null => r.lineItems[0]?.sku ?? r.sku ?? null;
+  const sold = new Map<string, string>();
+  try {
+    const skus = [...new Set(rows.map(skuOf).filter((s): s is string => Boolean(s)))];
+    const matches = skus.length
+      ? await prisma.orderMatch.findMany({ where: { shopifySku: { in: skus }, shopifyLineItemImageUrl: { not: null } }, select: { shopifySku: true, shopifyLineItemImageUrl: true } })
+      : [];
+    for (const m of matches) if (m.shopifySku && m.shopifyLineItemImageUrl) sold.set(m.shopifySku, m.shopifyLineItemImageUrl);
+  } catch (err) {
+    console.warn(`[OPS][RETURNS] line photos: ${(err as Error)?.message ?? err}`);
+  }
+  const found = await withCatalogImages(prisma, rows.map((r) => ({ imageUrl: sold.get(skuOf(r) ?? "") ?? null, gtin: null as string | null, sku: skuOf(r) })));
+  return rows.map((r, i) => ({ ...r, imageUrl: found[i].imageUrl }));
+}
 
 // Shopify returns for the ops console: open ones, plus those finished recently.
 // `?scan=<tracking or order>` finds one return from a parcel scan.
@@ -97,7 +115,7 @@ export async function GET(req: NextRequest) {
         rows = pool.filter((r) => normalizeReturnLabelDigits(r.returnLabelNumber) === digits);
       }
       const active = rows.filter((r) => ACTIVE.includes(r.localStatus));
-      return NextResponse.json({ ok: true, rows: (active.length ? active : rows).map((r) => serialize(r)) });
+      return NextResponse.json({ ok: true, rows: await withPictures((active.length ? active : rows).map((r) => serialize(r))) });
     }
 
     // Shopify's closed / cancelled returns are reflected here by themselves, at most hourly (never blocks the list).
@@ -119,7 +137,7 @@ export async function GET(req: NextRequest) {
     const out = rows
       .map((r) => serialize(r, openOrders))
       .filter((r) => r.platform === "shopify" || r.cleanup.length > 0);
-    return NextResponse.json({ ok: true, rows: out });
+    return NextResponse.json({ ok: true, rows: await withPictures(out) });
   } catch (error) {
     console.error("[OPS][RETURNS][LIST]", error);
     return NextResponse.json({ ok: false, message: error instanceof Error ? error.message : "Erreur serveur" }, { status: 500 });

@@ -154,6 +154,15 @@ const formatProcurementDate = (value: string | null | undefined): string | null 
 };
 
 
+/** The pair's picture, or an empty square of the same size so the rows stay aligned. */
+const Photo = ({ src, size }: { src?: string | null; size: number }) =>
+  src ? (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img src={src} alt="" width={size} height={size} loading="lazy" className="shrink-0 rounded-md border border-gray-200 bg-white object-contain" style={{ width: size, height: size }} />
+  ) : (
+    <span aria-hidden className="shrink-0 rounded-md border border-dashed border-gray-300 bg-gray-50" style={{ width: size, height: size }} />
+  );
+
 const SUGGEST_LIMIT = 8;
 /** Stale suggest must not keep fulfilled orders after a ship. */
 const SUGGEST_CACHE_TTL_MS = 5_000;
@@ -389,6 +398,8 @@ export default function ScanPage() {
   const [fulfillLoading, setFulfillLoading] = useState(false);
   const [fulfillResult, setFulfillResult] = useState<FulfillResponse | null>(null);
   const [result, setResult] = useState<ScanResult | null>(null);
+  /** A product barcode nothing answers to: the person picks the pair in the search, the app remembers the code. */
+  const [unknownBarcode, setUnknownBarcode] = useState<string | null>(null);
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [scanSessionKey, setScanSessionKey] = useState<string | null>(null);
   const [awbList, setAwbList] = useState<AwbListItem[]>([]);
@@ -1621,7 +1632,39 @@ export default function ScanPage() {
     }
   };
 
+  /** Remember the barcode for this model and size, then scan it again: the engine takes the oldest order of the pair. */
+  const learnBarcode = async (barcode: string, item: SuggestItem) => {
+    try {
+      const res = await fetch("/api/scan-awb/link-barcode", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ scanned: barcode, orderGtin: item.gtin, name: item.productName, sizeLabel: item.sizeEU }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body?.ok) throw new Error(body?.error || "Le code-barres n'a pas pu être enregistré.");
+    } catch (err: any) {
+      setResult({ ok: false, status: "ERROR", awb: barcode, match: null, error: { message: err?.message || "Erreur réseau" } });
+      focusInput();
+      return;
+    }
+    setUnknownBarcode(null);
+    setCode(barcode);
+    await handleSubmit(barcode, { fromScannerBurst: true });
+  };
+
   const handleSuggestionSelect = (item: SuggestItem) => {
+    if (
+      unknownBarcode &&
+      item.gtin &&
+      item.gtin !== unknownBarcode &&
+      window.confirm(
+        `Le code ${unknownBarcode} est bien celui de :\n\n${item.productName}${item.sizeEU ? ` (${item.sizeEU})` : ""}\n\nOK : le code est retenu et la plus vieille commande de cette paire est traitée.`
+      )
+    ) {
+      closeSuggestions();
+      void learnBarcode(unknownBarcode, item);
+      return;
+    }
     const canonical =
       item.gtin || item.supplierPid || item.buyerPid || item.orderNumber || item.orderId || "";
     setCode(canonical);
@@ -1762,6 +1805,7 @@ export default function ScanPage() {
       if (opts?.fromSuggestion) data.manualSuggest = true;
       const finishedAt = Date.now();
       setResult(data);
+      setUnknownBarcode(data.status === "NOT_FOUND" && /^(\d{8}|\d{12,14})$/.test(scanCodeForPacking) ? scanCodeForPacking : null);
       setHistory((prev) => {
         const prevTs = prev[0]?.ts ? new Date(prev[0].ts).getTime() : null;
         const entry: HistoryItem = {
@@ -2357,6 +2401,11 @@ export default function ScanPage() {
               </p>
             </div>
           ) : null}
+          {unknownBarcode ? (
+            <div className="w-full rounded-lg border-2 border-amber-400 bg-amber-50 px-4 py-3 text-sm text-amber-900" role="status">
+              <b>Code-barres inconnu : {unknownBarcode}.</b> Tape le modèle ci-dessous et choisis la bonne taille. Le code sera retenu et la plus vieille commande de cette paire sera traitée.
+            </div>
+          ) : null}
           <div className="relative w-full">
             <input
               ref={inputRef}
@@ -2481,6 +2530,9 @@ export default function ScanPage() {
                           isFocus ? "bg-indigo-50" : "bg-white hover:bg-gray-50"
                         }`}
                       >
+                        <div className="flex items-start gap-3">
+                        <Photo src={item.imageUrl} size={56} />
+                        <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
                           <div className="font-medium text-gray-900 truncate">
                             {item.productName}
@@ -2509,6 +2561,8 @@ export default function ScanPage() {
                           </span>
                           {item.customerCity ? <span>{item.customerCity}</span> : null}
                         </div>
+                        </div>
+                        </div>
                       </button>
                     );
                   });
@@ -2529,6 +2583,7 @@ export default function ScanPage() {
               onClick={() => {
                 setCode("");
                 setResult(null);
+                setUnknownBarcode(null);
                 closeSuggestions();
                 focusInput();
               }}
@@ -3062,9 +3117,12 @@ export default function ScanPage() {
             )}
             {result.gtin && (
               <div className="mt-4 rounded-lg border border-fuchsia-300 bg-fuchsia-50 p-4 text-fuchsia-950">
-                <div className="font-semibold text-fuchsia-900">
-                  Product GTIN {result.gtin.gtin}
-                  {result.gtin.productName ? ` — ${result.gtin.productName}` : ""}
+                <div className="flex items-center gap-3 font-semibold text-fuchsia-900">
+                  <Photo src={result.gtin.imageUrl} size={88} />
+                  <span>
+                    Product GTIN {result.gtin.gtin}
+                    {result.gtin.productName ? ` — ${result.gtin.productName}` : ""}
+                  </span>
                 </div>
                 <p className="text-sm mt-1">
                   {result.gtin.totalOpen} open · {result.gtin.openDirect} Galaxus direct ·{" "}
