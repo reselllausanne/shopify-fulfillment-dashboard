@@ -11,6 +11,8 @@ export function normalizeEuLabel(raw: string): string {
 
 export type KickdbSizeVerdict =
   | { kind: "exact"; us: string }
+  /** EU-only chart (Moon Boot "39/41"): no US label exists, pick the EU tile itself. */
+  | { kind: "eu_only"; eu: string }
   /** The product has an EU chart but not this size, or its label is not a StockX token (kids "US 6"). */
   | { kind: "no_match"; detail: string }
   /** No EU label on any variant (apparel, old rows): the brand chart may convert. */
@@ -43,6 +45,9 @@ export function sizeVerdictFromVariants(
     stockxSizeQueryFromKickdbLabel(us) ?? (/^\d$/.test(eu) && new RegExp(`^US\\s*${eu}$`, "i").test(String(us ?? "").trim()) ? eu : null);
   const tokens = new Set(hits.map((v) => token(v.sizeUs)).filter((t): t is string => Boolean(t)));
   if (tokens.size === 1) return { kind: "exact", us: [...tokens][0]! };
+  if (!tokens.size && hits.every((h) => !String(h.sizeUs ?? "").trim())) {
+    return { kind: "eu_only", eu: normalizeEuLabel(String(hits[0]!.sizeEu)) };
+  }
   return {
     kind: "no_match",
     detail: `EU ${normalizeEuLabel(sizeEU)} maps to ${tokens.size ? [...tokens].join("/") : hits.map((h) => h.sizeUs).join("/")} on StockX: no single size token`,
