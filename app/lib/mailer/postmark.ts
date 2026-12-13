@@ -1,3 +1,4 @@
+import { opsMailMuted } from "@/lib/alerts/opsMail";
 import type {
   MailSendResult,
   Mailer,
@@ -611,6 +612,9 @@ export function createPostmarkMailer(): Mailer {
     async sendRawEmail(input: RawEmailInput): Promise<MailSendResult> {
       const overrideTo = (process.env.POSTMARK_OVERRIDE_TO || "").trim();
       const to = input.ignoreOverride ? input.to : overrideTo || input.to;
+
+      // Reported as sent so that callers do not retry.
+      if (opsMailMuted(input.subject)) return { ok: true, provider: "postmark", to };
 
       if (!token || !from) {
         return {
