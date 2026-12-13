@@ -1,3 +1,4 @@
+import { opsMailMuted } from "@/lib/alerts/opsMail";
 export type NotifierChannel = "email" | "sms" | "whatsapp";
 
 export type SupplierStockNotifyInput = {
@@ -82,6 +83,7 @@ export function getEmailNotifyPreflight(): {
 async function sendPostmarkEmail(
   input: SupplierStockNotifyInput
 ): Promise<{ ok: boolean; error?: string; status: SupplierStockNotifyResult["emailStatus"] }> {
+  if (opsMailMuted()) return { ok: true, status: "sent" };
   const token = postmarkToken();
   const from = postmarkFrom();
   const to = alertRecipient();

@@ -6,6 +6,9 @@ import {
   notifyGalaxusMasterSpecsFeedStale,
 } from "@/galaxus/ops/feedFailureAlert";
 
+// Operator mail is off by default; these tests cover the send path.
+process.env.OPS_MAIL_ENABLED = "1";
+
 describe("notifyGalaxusFeedFailure", () => {
   const originalFetch = global.fetch;
 

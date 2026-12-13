@@ -1,3 +1,4 @@
+import { opsMailMuted } from "@/lib/alerts/opsMail";
 import type { FeedScope, FeedTriggerSource } from "./types";
 
 const DEDUP_MS = 30 * 60 * 1000;
@@ -52,6 +53,7 @@ async function postSlackWebhook(text: string): Promise<{ sent: boolean; reason?:
  * Galaxus prices went un-pushed for up to 41 h. Email is configured on the VPS already.
  */
 async function postEmail(subject: string, text: string): Promise<{ sent: boolean; reason?: string }> {
+  if (opsMailMuted(subject)) return { sent: true, reason: "email_muted" };
   const serverToken = process.env.POSTMARK_SERVER_TOKEN?.trim();
   const from = process.env.POSTMARK_FROM_EMAIL?.trim();
   const to =

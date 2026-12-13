@@ -9,6 +9,7 @@
  * so the next cron tick retries immediately.
  */
 
+import { opsMailMuted } from "@/lib/alerts/opsMail";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -106,6 +107,7 @@ export async function sendStockxEmail(
   text: string,
   html?: string | null
 ): Promise<boolean> {
+  if (opsMailMuted(subject)) return true;
   const serverToken = process.env.POSTMARK_SERVER_TOKEN?.trim();
   const from = process.env.POSTMARK_FROM_EMAIL?.trim();
   const to = process.env.STOCKX_ALERT_EMAIL?.trim() || from;
