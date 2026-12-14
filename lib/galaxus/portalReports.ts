@@ -29,7 +29,7 @@ export type PortalDiff = {
   note: string | null;
 };
 
-export type PortalGroupKey = "UNKNOWN_ORDER" | "OPEN_THERE_CLOSED_HERE" | "CLOSED_NEVER_SHIPPED" | "STOCKX_SHIPPED_NO_DELR" | "WE_SHIPPED_GALAXUS_NOT_SENT" | "GALAXUS_SENT_WE_OPEN" | "QTY" | "UNKNOWN_LINE";
+export type PortalGroupKey = "UNKNOWN_ORDER" | "OPEN_THERE_CLOSED_HERE" | "CLOSED_NEVER_SHIPPED" | "WE_SHIPPED_GALAXUS_NOT_SENT" | "GALAXUS_SENT_WE_OPEN" | "QTY" | "UNKNOWN_LINE";
 
 export type PortalGroup = { key: PortalGroupKey; title: string; hint: string; tone: "red" | "amber"; diffs: PortalDiff[] };
 
@@ -70,7 +70,6 @@ const GROUP: Record<PortalGroupKey, { title: string; hint: string; tone: "red" |
   UNKNOWN_ORDER: { title: "Commandes Galaxus inconnues chez nous", hint: "Galaxus attend ces positions et nous n'avons jamais reçu la commande (ORDP manqué) : personne ne l'achète.", tone: "red" },
   OPEN_THERE_CLOSED_HERE: { title: "Ouvertes chez Galaxus, annulées ou archivées chez nous", hint: "Galaxus les attend encore : à expédier, ou à annuler sur le portail.", tone: "red" },
   CLOSED_NEVER_SHIPPED: { title: "Annulées chez Galaxus, encore ouvertes chez nous", hint: "Galaxus ne les attend plus : ne pas acheter, fermer la position chez nous.", tone: "red" },
-  STOCKX_SHIPPED_NO_DELR: { title: "Parties de StockX, jamais annoncées à Galaxus", hint: "Livraison directe expédiée (numéro de colis connu) sans avis d'expédition (DELR) : Galaxus la croit en retard.", tone: "red" },
   WE_SHIPPED_GALAXUS_NOT_SENT: { title: "Expédiées chez nous, « pas envoyées » chez Galaxus", hint: "Notre avis d'expédition n'est pas arrivé ou pas compté chez Galaxus.", tone: "amber" },
   GALAXUS_SENT_WE_OPEN: { title: "Annoncées chez Galaxus, rien chez nous", hint: "Galaxus a un avis d'expédition que notre base ne connaît pas.", tone: "amber" },
   QTY: { title: "Quantités différentes", hint: "Galaxus en attend moins (annulation partielle) ou plus que notre ligne.", tone: "amber" },
@@ -110,12 +109,12 @@ const fromPosition = (p: Position, note: string | null = null): PortalDiff => ({
 /** Pure: the comparison as the dashboard reads it, the empty groups left out. */
 export function summarize(r: Reconcile, meta: { source: PortalSummary["source"]; by: string | null; day: string }): PortalSummary {
   const lines = (v: LineVerdict) => r.rows.filter((x) => x.verdict === v);
+  // A StockX parcel number is the supplier's inbound parcel, never a shipment to the customer: those lines are no problem.
   const delr = new Set(r.stockxNoDelr.map((x) => x.lineId));
   const groups: Record<PortalGroupKey, PortalDiff[]> = {
     UNKNOWN_ORDER: r.unknownOrders.map((p) => fromPosition(p, p.currentDelivery ? `livraison prévue ${p.currentDelivery}` : null)),
     OPEN_THERE_CLOSED_HERE: r.galaxusOpenWeClosed.map((p) => ({ ...fromPosition({ order: p.order, gtin: p.gtin, qty: p.qty } as Position), note: p.ours })),
     CLOSED_NEVER_SHIPPED: lines("CLOSED_NEVER_SHIPPED").map((x) => fromLine(x, x.purchase ? "une paire a été achetée pour elle" : null)),
-    STOCKX_SHIPPED_NO_DELR: r.stockxNoDelr.map((x) => fromLine(x)),
     WE_SHIPPED_GALAXUS_NOT_SENT: lines("WE_SHIPPED_GALAXUS_NOT_SENT").filter((x) => !delr.has(x.lineId)).map((x) => fromLine(x)),
     GALAXUS_SENT_WE_OPEN: lines("GALAXUS_SENT_WE_OPEN").filter((x) => !delr.has(x.lineId)).map((x) => fromLine(x)),
     QTY: [...lines("PARTIAL_CLOSED"), ...lines("GALAXUS_MORE")].map((x) => fromLine(x, VERDICT_LABEL[x.verdict])),
