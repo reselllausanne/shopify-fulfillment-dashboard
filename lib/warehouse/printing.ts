@@ -5,7 +5,7 @@ import { withTx, type WarehouseConn, type WarehouseDb, type WarehouseTx } from "
 import { conflict, invalid, isUniqueViolation, notFound } from "./errors";
 import { openExceptionTx } from "./exceptions";
 import { resolveOwnerCode } from "./depositorCodes";
-import { LABEL_PROFILES, renderLabelsPdf, type LabelPayload, type LocationLabelPayload, type PairLabelPayload } from "./labels";
+import { LABEL_PROFILES, renderLabelsPdf, type FileLabelPayload, type LabelPayload, type LocationLabelPayload, type PairLabelPayload } from "./labels";
 import { assertValidOpKey, assertWritesEnabled, runOperation, type OperationResult } from "./operations";
 import type { ActorContext, LabelKind, PrintJobKind, PrintJobStatus, PrinterAdapter } from "./types";
 import { applyUnitChangeTx, lockUnitTx } from "./units";
@@ -26,9 +26,12 @@ import { applyUnitChangeTx, lockUnitTx } from "./units";
  * - Reprint = a new explicit job on the same code, with a reason and a trace. Never a new unit.
  */
 
-const LABEL_KINDS: LabelKind[] = ["PAIR", "LOCATION", "PARCEL", "SHIPPING", "RETURN"];
-/** Kinds this module prints in lot 1. PARCEL / SHIPPING / RETURN keep the existing carrier circuit. */
-const PRINTABLE_KINDS: PrintJobKind[] = ["PAIR", "LOCATION", "TEST"];
+const LABEL_KINDS: LabelKind[] = ["PAIR", "LOCATION", "PARCEL", "SHIPPING", "RETURN", "DOCUMENT"];
+/**
+ * Kinds the station queue prints. SHIPPING (carrier / SSCC label) and DOCUMENT (A4 delivery note) carry a
+ * ready-made PDF from the shipping routes (payload kind FILE); PARCEL / RETURN keep the existing carrier circuit.
+ */
+const PRINTABLE_KINDS: PrintJobKind[] = ["PAIR", "LOCATION", "TEST", "SHIPPING", "DOCUMENT"];
 
 const sha256 = (v: string) => createHash("sha256").update(v).digest("hex");
 const iso = (d: Date | null | undefined) => (d ? new Date(d).toISOString() : null);
@@ -504,7 +507,8 @@ export async function listPrintJobs(
   }
   const rows = await conn.$queryRaw<any[]>(Prisma.sql`
     ${JOB_SELECT} WHERE ${Prisma.join(where, " AND ")} ORDER BY j."createdAt" DESC LIMIT ${Math.min(500, Math.max(1, input.limit ?? 100))}`);
-  return rows.map(toJob);
+  // A listing never carries the PDF bytes of a shipping label or a delivery note (the agent's claim does).
+  return rows.map(toJob).map((j) => (j.payload?.kind === "FILE" ? { ...j, payload: { ...j.payload, pdfBase64: "" } } : j));
 }
 
 export type PrintOutcome =
@@ -516,7 +520,7 @@ export type EnqueueInput = {
   siteId: string;
   stationId: string | null | undefined;
   labelKind: PrintJobKind;
-  objectType: "UNIT" | "LOCATION" | "PRINTER";
+  objectType: "UNIT" | "LOCATION" | "PRINTER" | "PARCEL";
   objectId: string;
   labelCode: string | null;
   payload: LabelPayload;
@@ -761,6 +765,41 @@ export async function enqueueTestPrint(
   });
 }
 
+/** Largest ready-made PDF the queue accepts (base64 characters, about 6 MB of PDF). */
+const MAX_FILE_BASE64 = 8_000_000;
+
+/**
+ * A shipping label or a delivery note a shipping route just made: printed at THIS station on the printer its
+ * route names for the kind (SHIPPING = label roll, DOCUMENT = A4), with no click. Nothing queued (no station,
+ * no route) = the caller shows the document as before. One job per opKey: a retry never prints twice.
+ */
+export async function enqueueFilePrint(
+  db: WarehouseDb,
+  input: { opKey: string; stationId: string | null; kind: "SHIPPING" | "DOCUMENT"; title: string; pdfBase64: string; objectId: string },
+  ctx: ActorContext
+): Promise<PrintOutcome> {
+  assertWritesEnabled();
+  assertValidOpKey(input.opKey);
+  if (input.kind !== "SHIPPING" && input.kind !== "DOCUMENT") throw invalid("Type de document invalide.");
+  const pdfBase64 = String(input.pdfBase64 ?? "").replace(/\s+/g, "");
+  if (!pdfBase64) throw invalid("Document vide.");
+  if (pdfBase64.length > MAX_FILE_BASE64) throw invalid("Document trop lourd pour la file d'impression.");
+  if (!Buffer.from(pdfBase64.slice(0, 12), "base64").toString("latin1").startsWith("%PDF")) throw invalid("Ce document n'est pas un PDF.");
+  if (!input.stationId) return { status: "NOT_QUEUED", reason: "NO_STATION", message: "Aucun poste sur ce navigateur." };
+  const title = String(input.title ?? "").trim().slice(0, 120) || (input.kind === "DOCUMENT" ? "Bon de livraison" : "Étiquette d'expédition");
+  const objectId = String(input.objectId ?? "").trim().slice(0, 120) || "parcel";
+  return withTx(db, async (tx) => {
+    const st = await tx.$queryRaw<{ siteId: string }[]>(Prisma.sql`SELECT "siteId" FROM "WarehouseStation" WHERE "id" = ${input.stationId}`);
+    if (!st[0]) return { status: "NOT_QUEUED", reason: "NO_STATION", message: "Poste inconnu." } as PrintOutcome;
+    const payload: FileLabelPayload = { kind: "FILE", title, pdfBase64 };
+    return enqueuePrintJobTx(
+      tx,
+      { siteId: st[0].siteId, stationId: input.stationId, labelKind: input.kind, objectType: "PARCEL", objectId, labelCode: null, payload, opKey: `${input.opKey}:print` },
+      ctx
+    );
+  });
+}
+
 /** CLAIMED jobs past their deadline become UNCERTAIN (+ an alert). They are never re-sent automatically. */
 export async function sweepPrintTimeouts(db: WarehouseDb): Promise<{ uncertain: number }> {
   return withTx(db, async (tx) => {
@@ -872,6 +911,8 @@ export function setLocalPrintSender(sender: LocalPrintSender | null): void {
 const MAX_LOCAL_JOBS_PER_CALL = 80;
 
 function sameSpool(a: ClaimedJob, b: ClaimedJob): boolean {
+  // A ready-made PDF (shipping label, delivery note) always goes out on its own.
+  if (a.payload.kind === "FILE" || b.payload.kind === "FILE") return false;
   return (
     String(a.printer.systemName ?? "").trim() === String(b.printer.systemName ?? "").trim() &&
     a.widthMm === b.widthMm &&

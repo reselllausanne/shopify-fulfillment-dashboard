@@ -15,7 +15,8 @@ type StationsData = { stations: StationRow[]; printers: PrinterRow[]; journal: {
 type QueueTab = "queued" | "failed" | "uncertain" | "sent";
 type Flash = { tone: "green" | "red" | "amber"; text: string } | null;
 
-const ROUTED_KINDS = ["PAIR", "LOCATION"] as const;
+/** PAIR / LOCATION: drawn here; SHIPPING (carrier + SSCC labels) and DOCUMENT (A4 delivery notes): made by the shipping routes. */
+const ROUTED_KINDS = ["PAIR", "LOCATION", "SHIPPING", "DOCUMENT"] as const;
 const MEDIA_PRESETS = [
   { id: "pair", label: "50 × 30 mm (paire et emplacement)", w: 50, h: 30 },
   { id: "custom", label: "Autre format", w: 0, h: 0 },
@@ -519,6 +520,7 @@ export default function StationsPage() {
     const p = j.payload as unknown as Record<string, string | null | undefined>;
     if (j.labelKind === "PAIR") return `${p.title ?? "Paire"}${p.sizeLabel ? ` · ${p.sizeLabel}` : ""}`;
     if (j.labelKind === "LOCATION") return `${p.shortCode ?? ""} ${p.code ?? ""}`.trim();
+    if (p.kind === "FILE") return p.title ?? "Document";
     return p.text ?? "Étiquette de test";
   };
 
@@ -695,7 +697,7 @@ export default function StationsPage() {
                       return (
                         <div key={kind} className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
                           <div className="mb-2 flex items-center justify-between gap-2">
-                            <span className="text-sm font-medium text-slate-900 dark:text-slate-100">Étiquettes {LABEL_KIND_LABELS[kind].toLowerCase()}</span>
+                            <span className="text-sm font-medium text-slate-900 dark:text-slate-100">{kind === "DOCUMENT" ? "Bons de livraison (A4)" : `Étiquettes ${LABEL_KIND_LABELS[kind].toLowerCase()}`}</span>
                             {route ? route.printerStatus === "ACTIVE" ? <Chip tone="green">Routée</Chip> : <Chip tone="red">Imprimante désactivée</Chip> : <Chip tone="amber">Aucune imprimante</Chip>}
                           </div>
                           {isAdmin ? (

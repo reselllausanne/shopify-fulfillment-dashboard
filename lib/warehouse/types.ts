@@ -109,8 +109,9 @@ export type ExceptionType =
   | "OTHER";
 export type ExceptionStatus = "OPEN" | "RESOLVED" | "DISMISSED";
 
-export type LabelKind = "PAIR" | "LOCATION" | "PARCEL" | "SHIPPING" | "RETURN";
-export type PrintJobKind = "PAIR" | "LOCATION" | "TEST";
+export type LabelKind = "PAIR" | "LOCATION" | "PARCEL" | "SHIPPING" | "RETURN" | "DOCUMENT";
+/** SHIPPING = a carrier / SSCC label made by a shipping route; DOCUMENT = an A4 sheet (delivery note, packing slip). */
+export type PrintJobKind = "PAIR" | "LOCATION" | "TEST" | "SHIPPING" | "DOCUMENT";
 /**
  * QZ_TRAY    the desk browser prints through QZ Tray (silent);
  * CUPS_LOCAL the server itself hands the PDF to a CUPS queue of the machine it runs on (`lp`);

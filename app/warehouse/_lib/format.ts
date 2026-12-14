@@ -125,7 +125,7 @@ export const MOVEMENT_LABELS: Record<string, string> = {
   RECOVERED: "Récupérée",
   CUSTOMER_RETURN: "Retour en stock",
 };
-export const LABEL_KIND_LABELS: Record<string, string> = { PAIR: "Paire", LOCATION: "Emplacement", TEST: "Test", PARCEL: "Colis", SHIPPING: "Expédition", RETURN: "Retour" };
+export const LABEL_KIND_LABELS: Record<string, string> = { PAIR: "Paire", LOCATION: "Emplacement", TEST: "Test", PARCEL: "Colis", SHIPPING: "Expédition", RETURN: "Retour", DOCUMENT: "Bon A4" };
 
 export function ownerLabel(ownerKind: string, ownerName: string | null | undefined): string {
   if (ownerKind === "OWN") return "Resell Lausanne";

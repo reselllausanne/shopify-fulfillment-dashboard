@@ -90,7 +90,8 @@ export function openLabelPreview(payload: LabelDataPayload): boolean {
   return true;
 }
 
-export type PresentOutcome = { printed: boolean; how: "cups" | "qz" | "browser" | "preview" | "none"; note: string | null };
+/** queue = handed to the warehouse station queue, printed by its agent on the printer routed for the kind. */
+export type PresentOutcome = { printed: boolean; how: "cups" | "qz" | "queue" | "browser" | "preview" | "none"; note: string | null };
 
 /** The label reaches paper, one way or another; says which way, or why not. */
 export async function presentLabel(r: Pick<LabelResponse, "labelData" | "browserPrintConfig" | "printJobResult" | "deliveryNotePrintResult">, opts: { browserPrint?: boolean } = {}): Promise<PresentOutcome> {

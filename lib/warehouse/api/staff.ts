@@ -124,8 +124,30 @@ const routes: StaffRoute[] = [
       operators: await operators.listOperators(c.db, { activeOnly: true }),
       operatorId: c.ctx.operatorId ?? null,
       station: c.station,
+      // Kinds this browser's station prints by itself (a route to an active printer): the packing screen then sends
+      // shipping labels and delivery notes to the queue instead of opening them.
+      stationPrintKinds: c.station
+        ? (await printing.getStation(c.db, c.station.id)).routes.filter((r) => r.printerStatus === "ACTIVE").map((r) => r.labelKind)
+        : [],
       labelProfiles: LABEL_PROFILES,
     }),
+  },
+  {
+    method: "POST",
+    path: "print/file",
+    handler: (c) =>
+      printing.enqueueFilePrint(
+        c.db,
+        {
+          opKey: reqStr(c.body.opKey, "opKey"),
+          stationId: c.station?.id ?? null,
+          kind: reqStr(c.body.kind, "Type") as "SHIPPING" | "DOCUMENT",
+          title: str(c.body.title) ?? "",
+          pdfBase64: reqStr(c.body.pdfBase64, "Document"),
+          objectId: str(c.body.objectId) ?? "",
+        },
+        c.ctx
+      ),
   },
   {
     method: "GET",

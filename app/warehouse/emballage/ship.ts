@@ -4,6 +4,7 @@ import { blobToBase64, presentLabel, type LabelResponse, type PresentOutcome } f
 import { normalizeDirectSelection, packingEntryFromMatch } from "@/app/lib/scanEngine/units";
 import type { DirectShipSelection } from "@/app/lib/scanEngine/types";
 import type { ShippingRow } from "@/lib/warehouse/shipping";
+import { autoPrints, queuePdf, queueUrl } from "../_lib/autoPrint";
 import { isShadow, SHADOW_WORDS, whFetch } from "./origin";
 import { selectionOf, sessionPayload, type BoxUnit, type ScanSessionEntry } from "./pack";
 
@@ -51,6 +52,19 @@ const firstError = (d: LabelResponse, res: Response) => d.error || d.userErrors?
 const fail = (message: string, status = "FAILED", alreadyDone = false): ShipResult => ({ ok: false, status, message, tracking: null, print: null, alreadyDone, shadow: false, reprint: null });
 const shadowed = (what: string, d?: object): ShipResult => ({ ok: true, status: "SHADOW", message: `${SHADOW_WORDS} (${what})${(d as { message?: string } | undefined)?.message ? ` · ${(d as { message: string }).message}` : "."}`, tracking: null, print: null, alreadyDone: false, shadow: true, reprint: null });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/**
+ * The carrier label of a closed parcel: to the station's label printer when it prints by itself (nothing to click),
+ * otherwise the old ladder (server CUPS, QZ, browser dialog).
+ */
+async function presentParcel(d: Pick<LabelResponse, "labelData" | "browserPrintConfig" | "printJobResult" | "deliveryNotePrintResult">, objectId: string): Promise<PresentOutcome> {
+  const serverPrinted = d.printJobResult?.ok === true && d.printJobResult.skipped !== true;
+  const isPdf = !d.labelData?.mimeType || String(d.labelData.mimeType).includes("pdf");
+  if (!serverPrinted && d.labelData?.base64 && isPdf && (await queuePdf("SHIPPING", d.labelData.base64, "Étiquette d'expédition", objectId))) {
+    return { printed: true, how: "queue", note: null };
+  }
+  return presentLabel(d);
+}
+
 const localReprint = (d: LabelResponse): Reprint | null => (d.labelData?.base64 ? { kind: "LOCAL", label: { labelData: d.labelData, browserPrintConfig: d.browserPrintConfig } } : null);
 
 /** The code each pair of the parcel was scanned with: a carrier number (AWB) or a product barcode (GTIN). */
@@ -116,7 +130,7 @@ export async function fulfillShopify(p: ShopifyFulfill): Promise<ShipResult> {
   if (d.status === "NEEDS_UNIT_SELECTION") return { ...fail(d.error || "Choisir les articles de ce colis.", "NEEDS_UNIT_SELECTION"), needsUnitSelection: true };
   if (!res.ok || !d.ok) return fail(firstError(d, res), d.status ?? "FAILED", d.status === "ALREADY_FULFILLED");
   const already = d.status === "ALREADY_FULFILLED";
-  const print = d.labelData?.base64 || d.printJobResult ? await presentLabel(d) : null;
+  const print = d.labelData?.base64 || d.printJobResult ? await presentParcel(d, `shopify:${p.orderId}`) : null;
   return {
     ok: true,
     status: d.status ?? "FULFILLED",
@@ -149,8 +163,8 @@ async function shipShopify(rows: ShippingRow[], codes: ParcelCode[]): Promise<Sh
 
 /** /api/scan-galaxus-direct-label: the Swiss Post label and the partial DELR for the pairs selected. */
 export async function galaxusDirectLabel(p: { orderDbId: string; selection: DirectShipSelection; awb?: string | null; requiresDeliveryNote?: boolean }): Promise<ShipResult> {
-  // The delivery note tab is opened before the first wait (the browser blocks it after).
-  const noteTab = p.requiresDeliveryNote ? window.open("", "_blank") : null;
+  // The delivery note tab is opened before the first wait (the browser blocks it after) — unless the station prints A4 by itself.
+  const noteTab = p.requiresDeliveryNote && !autoPrints("DOCUMENT") ? window.open("", "_blank") : null;
   const closeNote = () => {
     try {
       noteTab?.close();
@@ -178,10 +192,13 @@ export async function galaxusDirectLabel(p: { orderDbId: string; selection: Dire
     return fail(firstError(d, res), d.status ?? "FAILED");
   }
   const already = d.status === "ALREADY_FULFILLED";
-  const print = already ? null : await presentLabel(d);
+  const print = already ? null : await presentParcel(d, `galaxus:${p.orderDbId}`);
   const noteRequired = Boolean(d.physicalDeliveryNoteRequired || p.requiresDeliveryNote);
   let noteWords = "";
-  if (!already && noteRequired && d.deliveryNoteUrl) {
+  if (!already && noteRequired && d.deliveryNoteUrl && (await queueUrl("DOCUMENT", d.deliveryNoteUrl, "Bon de livraison", `galaxus:${p.orderDbId}`))) {
+    closeNote();
+    noteWords = " Bon de livraison envoyé à l'imprimante A4.";
+  } else if (!already && noteRequired && d.deliveryNoteUrl) {
     try {
       if (noteTab && !noteTab.closed) noteTab.location.href = d.deliveryNoteUrl;
       else window.open(d.deliveryNoteUrl, "_blank", "noopener,noreferrer");
@@ -217,11 +234,13 @@ async function shipGalaxusDirect(rows: ShippingRow[], codes: ParcelCode[]): Prom
 type DecathlonShipped = { ok?: boolean; error?: string; shipmentId?: string | null; reconciled?: boolean; shadow?: boolean };
 
 const decathlonLabelPrint = async (orderId: string): Promise<PresentOutcome | null> => {
-  // The label: CUPS on the packing Mac in the background, the PDF for the browser.
-  void whFetch(`/api/decathlon/orders/${orderId}/documents/label`, { method: "POST" }).catch(() => null);
+  // The label: the station's label printer when it prints by itself; otherwise CUPS on the packing Mac in the
+  // background and the PDF for the browser (never both: one label per parcel).
+  const stationPrints = autoPrints("SHIPPING");
+  if (!stationPrints) void whFetch(`/api/decathlon/orders/${orderId}/documents/label`, { method: "POST" }).catch(() => null);
   try {
     const r = await whFetch(`/api/decathlon/orders/${orderId}/documents/label`);
-    if (r.ok) return await presentLabel({ labelData: { base64: await blobToBase64(await r.blob()), mimeType: "application/pdf" }, browserPrintConfig: { enabled: true, widthMm: 62, heightMm: 100, marginMm: 0 } });
+    if (r.ok) return await presentParcel({ labelData: { base64: await blobToBase64(await r.blob()), mimeType: "application/pdf" }, browserPrintConfig: { enabled: true, widthMm: 62, heightMm: 100, marginMm: 0 } }, `decathlon:${orderId}`);
   } catch {
     // no stored label
   }
@@ -235,7 +254,11 @@ const decathlonSlip = async (orderId: string, shipmentId: string | null): Promis
     try {
       const r = await whFetch(slipUrl);
       if (r.ok) {
-        const url = URL.createObjectURL(await r.blob());
+        const blob = await r.blob();
+        if (autoPrints("DOCUMENT") && (await queuePdf("DOCUMENT", await blobToBase64(blob), "Bon de livraison Decathlon", `decathlon:${orderId}`))) {
+          return "Bon de livraison envoyé à l'imprimante A4.";
+        }
+        const url = URL.createObjectURL(blob);
         const opened = window.open(url, "_blank", "noopener,noreferrer");
         setTimeout(() => URL.revokeObjectURL(url), 120_000);
         return opened ? "Bon de livraison à mettre dans le colis." : "Bon de livraison prêt, fenêtre bloquée.";
@@ -308,7 +331,7 @@ export async function returnToHome(code: string): Promise<ShipResult> {
     const d = await readJson<LabelResponse & { shadow?: boolean }>(res);
     if (isShadow(d)) return shadowed("retour maison", d);
     if (!res.ok || !d.ok) return fail(firstError(d, res), d.status ?? "FAILED");
-    const print = d.labelData?.base64 || d.printJobResult ? await presentLabel(d) : null;
+    const print = d.labelData?.base64 || d.printJobResult ? await presentParcel(d, "return-home") : null;
     return { ok: true, status: d.status ?? "CREATED", message: "Étiquette retour maison créée.", tracking: d.trackingNumber ?? null, print, alreadyDone: false, shadow: false, reprint: localReprint(d) };
   } catch (err) {
     return fail((err as Error)?.message || "Erreur réseau.");
@@ -322,7 +345,7 @@ export async function warehouseShipmentLabel(shipmentId: string): Promise<ShipRe
     const d = await readJson<LabelResponse>(res);
     if (res.status === 404) return fail("Cet envoi entrepôt n'a pas encore d'étiquette.");
     if (!res.ok || !d.ok || !d.labelData?.base64) return fail(firstError(d, res));
-    const print = await presentLabel(d);
+    const print = await presentParcel(d, `galaxus-shipment:${shipmentId}`);
     return { ok: true, status: "REPRINT", message: "Étiquette de l'envoi entrepôt affichée.", tracking: d.trackingNumber ?? null, print, alreadyDone: true, shadow: false, reprint: { kind: "GALAXUS_WAREHOUSE", shipmentId } };
   } catch (err) {
     return fail((err as Error)?.message || "Erreur réseau.");
@@ -342,8 +365,10 @@ export async function reprint(r: Reprint): Promise<ShipResult> {
   try {
     switch (r.kind) {
       case "LOCAL": {
-        const print = await presentLabel(r.label);
-        for (const u of r.urls ?? []) window.open(u, "_blank", "noopener,noreferrer");
+        const print = await presentParcel(r.label, "reprint");
+        for (const u of r.urls ?? []) {
+          if (!(await queueUrl("DOCUMENT", u, "Bon de livraison", "reprint"))) window.open(u, "_blank", "noopener,noreferrer");
+        }
         return { ok: true, status: "REPRINT", message: "Étiquette réimprimée.", tracking: null, print, alreadyDone: true, shadow: false, reprint: r };
       }
       case "DECATHLON":
@@ -398,8 +423,12 @@ export type BoxResult = { ok: boolean; shadow: boolean; message: string; shipmen
  */
 export async function closeBox(units: BoxUnit[], shipLive = true): Promise<BoxResult> {
   const tabs: Window[] = [];
+  // Documents the station prints by itself need no tab: SSCC + Swiss Post label (label roll), delivery note (A4).
+  const autoLabels = autoPrints("SHIPPING");
+  const autoNote = autoPrints("DOCUMENT");
+  const tabsNeeded = (autoLabels ? 0 : 2) + (autoNote ? 0 : 1);
   // « Mode à blanc »: no document will come back, no tab is opened.
-  for (let i = 0; i < (shipLive ? 3 : 0); i += 1) {
+  for (let i = 0; i < (shipLive ? tabsNeeded : 0); i += 1) {
     try {
       const w = window.open("about:blank", "_blank");
       if (w) {
@@ -446,12 +475,34 @@ export async function closeBox(units: BoxUnit[], shipLive = true): Promise<BoxRe
     const results = Array.isArray(d.results) ? d.results : [];
     const done = results.filter((r) => r.ok);
     const documents: string[] = [];
-    // SSCC → delivery note → Swiss Post label (warehouse UI order).
-    for (const r of done) for (const u of [r.ssccUrl, r.packingSlipUrl, r.labelUrl]) if (u) documents.push(u);
-    for (const u of documents) show(u);
+    let queued = 0;
+    // SSCC → delivery note → Swiss Post label (warehouse UI order). Each one goes to the station's printer for
+    // its kind when it has one; a document the queue does not take opens in a tab as before.
+    for (const r of done) {
+      const ref = `galaxus-box:${(r.sourceOrderDbIds ?? []).join("+") || "carton"}`;
+      const docs: [string | null | undefined, "SHIPPING" | "DOCUMENT", string][] = [
+        [r.ssccUrl, "SHIPPING", "SSCC"],
+        [r.packingSlipUrl, "DOCUMENT", "Bon de livraison"],
+        [r.labelUrl, "SHIPPING", "Étiquette Poste"],
+      ];
+      for (const [u, kind, title] of docs) {
+        if (!u) continue;
+        documents.push(u);
+        if (await queueUrl(kind, u, title, ref)) queued += 1;
+        else show(u);
+      }
+    }
     closeTabs();
     const shipments = done.map((r) => ({ orderDbIds: r.sourceOrderDbIds ?? [], tracking: r.trackingNumber ?? null }));
-    if (res.ok && d.ok && results.length > 0 && done.length === results.length) return { ok: true, shadow: false, message: "Étiquette, SSCC et bon de livraison ouverts.", shipments, documents };
+    if (res.ok && d.ok && results.length > 0 && done.length === results.length) {
+      const message =
+        queued === documents.length
+          ? "Étiquette, SSCC et bon de livraison envoyés aux imprimantes du poste."
+          : queued > 0
+            ? "Documents envoyés aux imprimantes ; ceux sans imprimante sont ouverts."
+            : "Étiquette, SSCC et bon de livraison ouverts.";
+      return { ok: true, shadow: false, message, shipments, documents };
+    }
     return { ok: false, shadow: false, message: results.find((r) => !r.ok)?.error || d.error || `Échec (${res.status}).`, shipments, documents };
   } catch (err) {
     closeTabs();
