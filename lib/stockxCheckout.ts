@@ -2217,6 +2217,14 @@ async function runStockxAutoCheckoutForOrderCore(options: {
       }
     }
     if (!sized.ok) {
+      // A page that never loaded has no size picker: retry on a new session, not a size review.
+      const loadedChars = (await page.locator("body").innerText().catch(() => "")).trim().length;
+      if (/^chrome-error:|^about:blank/i.test(page.url()) || loadedChars < 300) {
+        return fail("proxy_blank", {
+          buyUrl: productUrl,
+          detail: `page not loaded at size step (${page.url().slice(0, 60)}, bodyChars=${loadedChars})`,
+        });
+      }
       return fail("size_us_map", {
         buyUrl: productUrl,
         detail: sizeUS ? `EU+US select failed (US ${sizeUS})` : "EU select failed + no US map",
@@ -2675,6 +2683,14 @@ export async function runStockxAutoCheckoutForGalaxusLine(options: {
     if (!onCheckout) {
       const sized = await selectSizeEuOrUs(page, c.sizeEU, sizeUS);
       if (!sized.ok) {
+        const loadedChars = (await page.locator("body").innerText().catch(() => "")).trim().length;
+        if (/^chrome-error:|^about:blank/i.test(page.url()) || loadedChars < 300) {
+          return {
+            kind: "needs_human",
+            reason: "proxy_blank",
+            detail: `page not loaded at size step (${page.url().slice(0, 60)}, bodyChars=${loadedChars})`,
+          };
+        }
         return {
           kind: "needs_human",
           reason: "size_us_map",

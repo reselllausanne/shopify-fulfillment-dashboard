@@ -31,8 +31,15 @@ describe("classifySlugMissingOutcome", () => {
     );
   });
 
-  it("excluded brands skip even without pattern match", () => {
-    expect(classifySlugMissingOutcome({ title: "Fear of God Essentials Fleece Hoodie" })).toBe("skipped");
+  it("Essentials: only the stocked SKUs stay off StockX", () => {
+    expect(classifySlugMissingOutcome({ title: "Fear of God Essentials Fleece Hoodie Black", sku: "192HO246250F-XXL" })).toBe("skipped");
+    expect(isClearlyNotStockxBuyable({ title: "Fear of God Essentials Fleece Hoodie Black", sku: "192HO246250F-XXL" }).label).toBe("excluded:essentials");
+    // #8188: colours we do not hold are bought.
+    expect(isClearlyNotStockxBuyable({ title: "Fear of God Essentials Fleece Hoodie Desert Sand", sku: "192HO246257F-XL" }).notBuyable).toBe(false);
+    expect(isClearlyNotStockxBuyable({ title: "Fear of God Essentials Sweatpants Jet Black", sku: "130SP242024F-XL" }).notBuyable).toBe(false);
+    expect(
+      isClearlyNotStockxBuyable({ title: "Fear of God Essentials Chest Logo Hoodie Jet Black/Jet Black", sku: "192250500126861 / 192SP242054F-XL" }).notBuyable
+    ).toBe(false);
     expect(classifySlugMissingOutcome({ title: "Crocs Classic Clog Black" })).toBe("needs_human");
   });
 

@@ -87,7 +87,8 @@ export function isClearlyNotStockxBuyable(line: NonStockxBuyableLine): {
     return { notBuyable: false };
   }
 
-  if (isInStockFixedPriceProduct(line)) {
+  // Essentials: only the stocked SKUs (excluded below), not every colour the registry titles match.
+  if (!/essentials/i.test(hay) && isInStockFixedPriceProduct(line)) {
     return { notBuyable: true, label: "in_stock_fixed_price" };
   }
 

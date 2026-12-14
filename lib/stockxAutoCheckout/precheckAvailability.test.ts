@@ -152,8 +152,11 @@ describe("evaluatePrecheck", () => {
   });
 
   it("does not keyword-exclude Crocs. Flash McQueen is a never-buy, other Crocs are not", () => {
-    expect(isStockxAutoBuyExcluded({ title: "Fear of God Essentials Fleece Hoodie" }).excluded).toBe(
+    expect(isStockxAutoBuyExcluded({ title: "Fear of God Essentials Fleece Hoodie", sku: "192HO246258F-M" }).excluded).toBe(
       true
+    );
+    expect(isStockxAutoBuyExcluded({ title: "Fear of God Essentials Fleece Hoodie Desert Sand", sku: "192HO246257F-XL" }).excluded).toBe(
+      false
     );
     expect(isStockxAutoBuyExcluded({ title: "BAPE Shark Full Zip Hoodie" }).excluded).toBe(false);
     expect(isStockxAutoBuyExcluded({ title: "Crocs Classic Clog Black" }).excluded).toBe(false);
