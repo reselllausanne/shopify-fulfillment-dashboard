@@ -354,12 +354,12 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo, search }: { 
       </div>
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="font-semibold tabular-nums">{u.orderRef}</span>
+          <span className="select-all font-semibold tabular-nums">{galaxus(u) && u.channelOrderId ? u.channelOrderId : u.orderRef}</span>
           <Chip tone="slate">{u.channelLabel}</Chip>
           {u.express ? <Chip tone="blue">Express</Chip> : null}
         </div>
         <div className="text-xs text-slate-500 dark:text-slate-400">
-          {[u.channelOrderId && u.channelOrderId !== u.orderRef ? `n° ${u.channelOrderId}` : null, u.customerName, u.countryCode, `commandée ${fmtAge(u.orderedAt)}`].filter(Boolean).join(" · ")}
+          {[u.channelOrderId && u.channelOrderId !== u.orderRef ? (galaxus(u) ? `bon de livraison ${u.orderRef}` : `n° ${u.channelOrderId}`) : null, u.customerName, u.countryCode, `commandée ${fmtAge(u.orderedAt)}`].filter(Boolean).join(" · ")}
         </div>
         <div className="text-xs text-slate-500 dark:text-slate-400">{u.stateLabel}</div>
       </div>

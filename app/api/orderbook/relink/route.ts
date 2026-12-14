@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import { getStaffRoleFromRequest } from "@/app/lib/staffAuth";
 import { bookTablesExist, RelinkConflict, relinkUnitSupply, setUnitSupply } from "@/lib/orderbook/book";
+import { lookupUnitTracking } from "@/lib/orderbook/mailTracking";
 import { checkStockxPurchase, describePurchase } from "@/lib/orderbook/stockxCheck";
 import { stockxOrderNumberOf } from "@/lib/orderbook/rules";
 import { STATE_LABEL, type UnitState } from "@/lib/orderbook/types";
@@ -35,7 +36,14 @@ export async function POST(req: NextRequest) {
   if (CLOSED.includes(unit.state as UnitState)) return NextResponse.json({ ok: false, error: `Paire déjà ${(STATE_LABEL[unit.state as UnitState] ?? unit.state).toLowerCase()} : plus rien à relier.` }, { status: 409 });
 
   const check = await checkStockxPurchase(number);
-  if (!check.ok) return NextResponse.json({ ok: false, error: check.error }, { status: check.status });
+  if (!check.ok) {
+    // Same number as the one on the pair and StockX does not list it: the StockX mails say what became of it.
+    if (check.status === 404 && number === stockxOrderNumberOf(unit.supplierRef)) {
+      const mail = await lookupUnitTracking(prisma, unitId, role);
+      return NextResponse.json({ ok: mail.ok, [mail.ok ? "message" : "error"]: `StockX ne liste plus l'achat ${number}. ${mail.message}` }, { status: mail.ok ? 200 : 404 });
+    }
+    return NextResponse.json({ ok: false, error: check.error }, { status: check.status });
+  }
   const p = check.purchase;
   if (p.word === "CANCELLED") return NextResponse.json({ ok: false, error: `Achat ${number} annulé chez StockX, rien n'a été modifié : ${describePurchase(p)}` }, { status: 409 });
 

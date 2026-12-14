@@ -53,7 +53,7 @@ async function build(now: Date): Promise<PostAlertReport> {
       const status = known.get(id) ?? null;
       if (status?.status === "DELIVERED") done.add(id);
       const alert = postAlertOf(status, parcel.shippedAt, now);
-      if (alert) alerts.push({ ...alert, orderName: parcel.orderName, channel: parcel.channel, trackingNumber: parcel.trackingNumber, trackingUrl: parcel.trackingUrl, shippedAt: parcel.shippedAt.toISOString() });
+      if (alert) alerts.push({ ...alert, orderName: parcel.portalRef ?? parcel.orderName, channel: parcel.channel, trackingNumber: parcel.trackingNumber, trackingUrl: parcel.trackingUrl, shippedAt: parcel.shippedAt.toISOString() });
     }
   }
   await fs.mkdir(path.dirname(DONE_FILE), { recursive: true });

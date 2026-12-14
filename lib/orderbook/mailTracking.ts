@@ -302,6 +302,27 @@ export async function lookupUnitTracking(db: BookDb, unitId: string, actor: stri
 }
 
 /**
+ * The purchases StockX no longer lists (neither pending nor history): its mails are the only word left on them.
+ * One mailbox session; arrival and cancellation are written like any other mail lookup.
+ */
+export async function learnFromMail(db: BookDb, units: BookUnit[], now: Date = new Date()): Promise<{ said: string[]; error: string | null }> {
+  const said: string[] = [];
+  if (!units.length || !mailboxConfigured()) return { said, error: null };
+  try {
+    await withMailbox(async (client) => {
+      for (const u of units) {
+        const r = await searchClient(client, { supplierRef: u.supplierRef!, since: sinceFor(u, now), wantTracking: false });
+        const got = await learn(db, u, r, null, now);
+        if (got.said.length) said.push(`${u.orderRef} · ${u.productName} : ${got.said.join(" ; ")} (mail).`);
+      }
+    });
+    return { said, error: null };
+  } catch (err) {
+    return { said, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
  * By itself: the purchases that still miss a parcel number (bought, 2 days or more), and those whose promised
  * delivery is past (late): one mailbox session, a few at a time, express and oldest first.
  */

@@ -22,6 +22,8 @@ export type WatchedParcel = {
   /** The order as the SAV screens write it ("#8101" for Shopify, the portal number elsewhere). */
   orderName: string;
   orderRef: string;
+  /** Galaxus: the number the partner portal searches by. */
+  portalRef?: string;
   trackingNumber: string;
   trackingUrl: string;
   carrier: string;
@@ -97,6 +99,7 @@ export function parcelFromGalaxusShipment(s: GalaxusShipmentRow): WatchedParcel 
     key: compactTracking(number),
     channel,
     orderName: savOrderName(channel, orderRef) ?? orderRef,
+    portalRef: s.order.galaxusOrderId,
     orderRef,
     trackingNumber: number,
     trackingUrl: swissPostTrackingLink(number),
