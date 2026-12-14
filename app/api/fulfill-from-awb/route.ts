@@ -21,6 +21,14 @@ import {
   describeSwissPostValidationErrors,
   parseSwissPostValidationErrors,
 } from "@/lib/swissPostRecipientHeal";
+import {
+  buildEurosenderOrder,
+  createEurosenderOrder,
+  fetchShippedLines,
+  shouldShipWithEurosender,
+  validateEurosenderOrder,
+  waitForEurosenderLabel,
+} from "@/lib/eurosender";
 import { pickLineDeliveryMode, resolveSwissPostPrzl } from "@/lib/swissPostShipping";
 import {
   getStaffRoleFromRequest,
@@ -1037,7 +1045,25 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const shouldCallSwissPost = swissPostEnabled || process.env.SWISS_POST_ENABLE === "1";
+    const recipientCountry =
+      orderInfo?.labelShippingAddress?.countryCodeV2 || orderInfo?.shippingAddress?.countryCodeV2;
+    const useEurosender = shouldShipWithEurosender(recipientCountry);
+    // An already-fulfilled order must never buy a second (paid) label.
+    if (useEurosender && skipShopifyFulfillment) {
+      await finishOnError("Order already fulfilled: reprint from Eurosender");
+      lockResolved = true;
+      return NextResponse.json(
+        {
+          ok: false,
+          status: "INVALID" as FulfillStatus,
+          awb,
+          error: "Commande déjà expédiée : réimprimer l'étiquette depuis Eurosender.",
+        },
+        { status: 409 }
+      );
+    }
+    const shouldCallSwissPost =
+      !useEurosender && (swissPostEnabled || process.env.SWISS_POST_ENABLE === "1");
 
     let swissPostResult: Awaited<ReturnType<typeof requestSwissPostLabel>> | null = null;
     let swissPostLabelId: string | null = null;
@@ -1277,14 +1303,84 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(payload, { status: 200 });
     }
 
-    // Owner rule: customer tracking is ONLY a Swiss Post number. If the Swiss Post label step
+    if (useEurosender) {
+      const units = lineItemsByFulfillmentOrder.flatMap((fo) =>
+        fo.fulfillmentOrderLineItems.map((li) => {
+          const node = map.order!.fulfillmentOrders.nodes
+            .find((n) => n.id === fo.fulfillmentOrderId)
+            ?.lineItems.nodes.find((x) => x.id === li.id);
+          return { lineItemId: String(node?.lineItem?.id || ""), quantity: li.quantity };
+        })
+      );
+      const recipient = toRecipient(orderInfo);
+      const address = orderInfo?.labelShippingAddress ?? orderInfo?.shippingAddress;
+      // Anything wrong here fails before money is spent, so the scan can be retried.
+      const order = buildEurosenderOrder({
+        orderName: map.order.name,
+        recipient: {
+          ...recipient,
+          name: address?.name || recipient.name1,
+          street: [address?.address1, address?.address2].filter(Boolean).join(" "),
+          phone: address?.phone || orderInfo?.phone,
+          country: recipientCountry,
+        },
+        lines: await fetchShippedLines(shopifyOrderId, units),
+      });
+      await validateEurosenderOrder(order);
+      await markExternalSideEffectUnknownBeforeRequest({
+        idempotencyKey: activeIdempotencyKey,
+        error: "Eurosender order request in flight",
+        partialResult: { phase: "eurosender_request" },
+      });
+      externalSideEffectStarted = true;
+      const orderCode = await createEurosenderOrder(order);
+      await markExternalSideEffectConfirmed({
+        idempotencyKey: activeIdempotencyKey,
+        partialResult: { phase: "eurosender_ok", eurosenderOrderCode: orderCode },
+      });
+      const label = await waitForEurosenderLabel(orderCode);
+      if (!label) {
+        lockResolved = true;
+        return NextResponse.json(
+          {
+            ok: false,
+            status: "RECONCILIATION_REQUIRED" as FulfillStatus,
+            awb,
+            eurosenderOrderCode: orderCode,
+            error: `Commande Eurosender ${orderCode} créée et payée, étiquette pas encore prête. Ne pas rescanner : imprimer depuis Eurosender.`,
+          },
+          { status: 409 }
+        );
+      }
+      labelGeneratedAt = new Date();
+      trackingNumberForFulfillment = label.trackingNumber;
+      trackingCompanyForFulfillment = "Eurosender";
+      trackingUrl = label.trackingUrl;
+      if (shouldReturnLabelData) {
+        labelData = { base64: label.base64, extension: "pdf", mimeType: extensionToMimeType("pdf") };
+      }
+      try {
+        labelFilePath = await persistLabel(label.base64, "pdf", `${shopifyOrderId}-${orderCode}`);
+        if (localStation) {
+          printJobResult = await maybePrintLabelLocally({
+            base64: label.base64,
+            extension: "pdf",
+            jobName: `${shopifyOrderId}-${orderCode}`,
+          });
+        }
+      } catch (persistError: any) {
+        console.error("[EUROSENDER] Failed to persist/print label:", persistError?.message || persistError);
+      }
+    }
+
+    // Owner rule: customer tracking is ONLY a Swiss Post number (or Eurosender's, abroad). If the Swiss Post label step
     // was skipped/unavailable, trackingNumberForFulfillment is still the inbound StockX AWB —
     // refuse here, before any Shopify fulfillment exists.
     const trackingGuard = guardSwissPostFulfillmentTracking({
       trackingNumber: trackingNumberForFulfillment,
       knownStockxAwbs: [awb, ...selectedMatches.map((m) => m.stockxAwb)],
     });
-    if (!trackingGuard.ok) {
+    if (!useEurosender && !trackingGuard.ok) {
       await finishOnError(`${trackingGuard.reason}: ${trackingGuard.message}`);
       lockResolved = true;
       return NextResponse.json(

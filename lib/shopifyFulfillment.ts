@@ -24,6 +24,7 @@ type FulfillmentOrderLineItemNode = {
   remainingQuantity: number;
   inventoryItemId?: string | null;
   variant?: { id?: string | null; sku?: string | null } | null;
+  lineItem?: { id: string } | null;
 };
 
 type FulfillmentOrderNode = {
@@ -182,6 +183,7 @@ query OrderFulfillmentMap($orderId: ID!) {
             remainingQuantity
             inventoryItemId
             variant { id sku }
+            lineItem { id }
           }
         }
       }
