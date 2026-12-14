@@ -11,6 +11,10 @@ const GALAXUS_MANUAL_BLOCKLIST = new Set<string>([
   "WEL_196744024119", // TeeTurtle Plushieverse Spongebob blind box
   // Supreme Hanes Boxer Briefs (4 Pack) White XXL — no physical stock (2026-11-06)
   "STX_0888977784846",
+  // Owner 2026-12-14: Galaxus warehouse kept ordering them by the dozen (orders 215730201, 215946626, 216159594),
+  // nothing left on the shelves: sold out on Galaxus, the open orders are bought.
+  "STX_623555572947", // Arc'teryx Bird Head Toque Beanie Arctic Silk/Rune
+  "STX_198480965312", // Nike Varsity Elite Backpack White/Black/Metallic Silver
 ]);
 
 /**
