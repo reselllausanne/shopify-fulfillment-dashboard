@@ -2,8 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShippingRow } from "@/lib/warehouse/shipping";
 
 vi.mock("@/app/lib/labelPresent", () => ({
-  presentLabel: vi.fn(async () => ({ printed: true, how: "browser", note: null })),
+  openLabelPrintDialog: vi.fn(() => true),
+  toBlobFromBase64: vi.fn(() => new Blob([])),
   blobToBase64: vi.fn(async (b: Blob) => Buffer.from(await b.arrayBuffer()).toString("base64")),
+}));
+// No QZ Tray in tests: the label printer is not ready, the print window is the fallback.
+vi.mock("@/app/lib/printStationClient", () => ({
+  tryStationAutoPrint: vi.fn(async () => ({ ok: false, skipped: true, reason: "qz_not_connected" })),
+  qzPrintPdfOnPrinter: vi.fn(async () => ({ ok: false, error: "qz_not_connected" })),
+  listQzPrinters: vi.fn(async () => []),
+  loadPrintStationConfig: vi.fn(() => ({ printerName: "", autoPrintEnabled: false, autoPrintOnCertainMatch: false, silentPrintValidated: false })),
 }));
 
 const queued: { kind: string; title: string; objectId: string }[] = [];
@@ -17,7 +25,7 @@ vi.mock("../_lib/api", async (orig) => ({
 
 import { markInit, ORIGIN_HEADER, WAREHOUSE_ORIGIN } from "./origin";
 import { setAutoPrintKinds } from "../_lib/autoPrint";
-import { presentLabel } from "@/app/lib/labelPresent";
+import { openLabelPrintDialog } from "@/app/lib/labelPresent";
 import { addToBox, closeBox, decathlonReprint, decathlonShip, fulfillShopify, galaxusDirectLabel, returnToHome, shipParcel, shopifyAnchor, warehouseShipmentLabel } from "./ship";
 
 const row = (line: string, extra: Partial<ShippingRow> = {}): ShippingRow => ({
@@ -186,25 +194,25 @@ describe("station prints by itself (routes for shipping labels and A4)", () => {
     expect(box.ok).toBe(true);
     expect(queued.map((q) => q.kind)).toEqual(["SHIPPING", "DOCUMENT", "SHIPPING"]);
     expect(window.open).not.toHaveBeenCalled();
-    expect(box.message).toContain("imprimantes du poste");
+    expect(box.printed).toBe("SSCC : imprimé. Bon de livraison : imprimé. Étiquette Poste : imprimé.");
   });
 
   it("a Shopify parcel label goes to the queue instead of the browser dialog", async () => {
     vi.useRealTimers();
     setAutoPrintKinds(["SHIPPING"]);
-    vi.mocked(presentLabel).mockClear();
+    vi.mocked(openLabelPrintDialog).mockClear();
     answer = () => ({ body: { ok: true, labelData: { base64: "JVBERi0xLjQ=", mimeType: "application/pdf" } } });
     const r = await fulfillShopify({ awb: "1Z1", orderId: "1", lineItemId: "2", selectedUnits: [], unitSelectionConfirmed: true, gtinFulfill: false, idempotencyKey: "k" });
-    expect(r.print).toMatchObject({ printed: true, how: "queue" });
-    expect(presentLabel).not.toHaveBeenCalled();
-    expect(queued).toEqual([{ kind: "SHIPPING", title: "Étiquette d'expédition", objectId: "shopify:1" }]);
+    expect(r.printed).toBe("Étiquette : imprimé.");
+    expect(openLabelPrintDialog).not.toHaveBeenCalled();
+    expect(queued).toEqual([{ kind: "SHIPPING", title: "Étiquette", objectId: "shopify:1" }]);
   });
 
   it("without routes nothing is queued: the old way stays", async () => {
     vi.useRealTimers();
     answer = () => ({ body: { ok: true, labelData: { base64: "JVBERi0xLjQ=", mimeType: "application/pdf" } } });
     const r = await fulfillShopify({ awb: "1Z1", orderId: "1", lineItemId: "2", selectedUnits: [], unitSelectionConfirmed: true, gtinFulfill: false, idempotencyKey: "k" });
-    expect(r.print?.how).toBe("browser");
+    expect(r.printed).toMatch(/fenêtre d'impression ouverte.*QZ Tray n'est pas ouvert/);
     expect(queued).toEqual([]);
   });
 });

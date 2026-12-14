@@ -549,6 +549,25 @@ async function qzPrintPdf(
 }
 
 /**
+ * A whole document (A4 delivery note, packing slip) on a named printer, on the paper its driver holds.
+ * No label sizing: the driver's own page (A4) is used. Never creates anything.
+ */
+export async function qzPrintPdfOnPrinter(printerName: string, base64: string): Promise<{ ok: boolean; error?: string }> {
+  const printer = String(printerName || "").trim();
+  if (!printer) return { ok: false, error: "no_printer" };
+  const ready = await ensureQzConnected();
+  if (!ready || !window.qz) return { ok: false, error: "qz_not_connected" };
+  if (!(await isConfiguredPrinterFound(printer))) return { ok: false, error: "printer_not_found" };
+  try {
+    const qzConfig = window.qz.configs.create(printer, { copies: 1, colorType: "grayscale", scaleContent: true });
+    await window.qz.print(qzConfig, [{ type: "pixel", format: "pdf", flavor: "base64", data: base64 }]);
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || String(err) };
+  }
+}
+
+/**
  * Attempt station auto-print for a certain match.
  * Uses per-station paper size. Never creates a label.
  */
