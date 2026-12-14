@@ -1,0 +1,231 @@
+/**
+ * Eurosender (https://api.eurosender.com/docs): labels for Shopify orders leaving Switzerland.
+ * Creating an order costs money — callers must hold the fulfill attempt lock first.
+ * Terms: DAP (the customer pays import VAT), goods made in Vietnam.
+ */
+
+import { shopifyGraphQL } from "@/lib/shopifyAdmin";
+import { toShopifyOrderGid } from "@/app/lib/swissPostCustomerTracking";
+
+const BASE_URL = () => process.env.EUROSENDER_BASE_URL || "https://api.eurosender.com";
+
+/** Off unless explicitly enabled; Switzerland and Liechtenstein stay on Swiss Post. */
+export function shouldShipWithEurosender(countryCode: string | null | undefined): boolean {
+  const country = String(countryCode || "").trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(country) || country === "CH" || country === "LI") return false;
+  return process.env.EUROSENDER_ENABLE === "1" && Boolean(process.env.EUROSENDER_API_KEY);
+}
+
+export function customsHsCode(title: string): string {
+  const t = title.toLowerCase();
+  if (/\b(hoodie|t-?shirt|tee|sweat|jacket|pants|shorts|cap|beanie|bag|backpack|socks?|figure|bearbrick)\b/.test(t)) {
+    throw new Error(`Not a shoe, ship it by hand in Eurosender: ${title}`);
+  }
+  if (/\b(slides?|foam|crocs|clogs?|sandals?)\b/.test(t)) return "640299";
+  if (/\b(knit|primeknit|flyknit|mesh|canvas|converse|vans)\b/.test(t)) return "640411";
+  return "640399";
+}
+
+export type ShippedLine = { title: string; quantity: number; unitValue: number; currency: string };
+
+/** What the customer really paid per pair, shipping excluded, in the currency they paid. */
+export async function fetchShippedLines(
+  orderId: string,
+  units: Array<{ lineItemId: string; quantity: number }>
+): Promise<ShippedLine[]> {
+  const { data, errors } = await shopifyGraphQL<{
+    order: {
+      lineItems: {
+        nodes: Array<{
+          id: string;
+          title: string;
+          discountedUnitPriceAfterAllDiscountsSet: {
+            presentmentMoney: { amount: string; currencyCode: string };
+          };
+        }>;
+      };
+    } | null;
+  }>(
+    `query EurosenderLines($orderId: ID!) { order(id: $orderId) { lineItems(first: 250) { nodes {
+      id title discountedUnitPriceAfterAllDiscountsSet { presentmentMoney { amount currencyCode } } } } } }`,
+    { orderId: toShopifyOrderGid(orderId) }
+  );
+  if (errors?.length) throw new Error(`Shopify errors: ${JSON.stringify(errors)}`);
+  const byId = new Map((data?.order?.lineItems.nodes ?? []).map((n) => [n.id, n]));
+  return units.map((u) => {
+    const line = byId.get(u.lineItemId);
+    if (!line) throw new Error(`Line not found on order: ${u.lineItemId}`);
+    const money = line.discountedUnitPriceAfterAllDiscountsSet.presentmentMoney;
+    return {
+      title: line.title,
+      quantity: u.quantity,
+      unitValue: Number(money.amount),
+      currency: money.currencyCode,
+    };
+  });
+}
+
+export type EurosenderRecipient = {
+  name?: string | null;
+  street?: string | null;
+  zip?: string | null;
+  city?: string | null;
+  country?: string | null;
+  phone?: string | null;
+  email?: string | null;
+};
+
+function required(label: string, value: unknown): string {
+  const text = String(value ?? "").trim();
+  if (!text) throw new Error(`Eurosender: missing ${label}`);
+  return text;
+}
+
+export function buildEurosenderOrder(input: {
+  orderName: string;
+  recipient: EurosenderRecipient;
+  lines: ShippedLine[];
+}) {
+  const r = input.recipient;
+  const sender = {
+    name: required("SWISS_POST_CUSTOMER_NAME1", process.env.SWISS_POST_CUSTOMER_NAME1),
+    street: required("SWISS_POST_CUSTOMER_STREET", process.env.SWISS_POST_CUSTOMER_STREET),
+    zip: required("SWISS_POST_CUSTOMER_ZIP", process.env.SWISS_POST_CUSTOMER_ZIP),
+    city: required("SWISS_POST_CUSTOMER_CITY", process.env.SWISS_POST_CUSTOMER_CITY),
+    phone: required("EUROSENDER_SENDER_PHONE", process.env.EUROSENDER_SENDER_PHONE),
+    email: required("EUROSENDER_SENDER_EMAIL", process.env.EUROSENDER_SENDER_EMAIL),
+  };
+  const to = {
+    name: required("recipient name", r.name),
+    street: required("recipient street", r.street),
+    zip: required("recipient zip", r.zip),
+    city: required("recipient city", r.city),
+    country: required("recipient country", r.country).toUpperCase(),
+    phone: required("recipient phone", r.phone),
+    email: required("recipient email", r.email),
+  };
+  const pairs = input.lines.reduce((n, l) => n + l.quantity, 0);
+  const value = input.lines.reduce((n, l) => n + l.unitValue * l.quantity, 0);
+  const contact = (c: { name: string; phone: string; email: string }) => ({
+    name: c.name,
+    phone: c.phone,
+    email: c.email,
+  });
+  return {
+    shipment: {
+      pickupAddress: { country: "CH", zip: sender.zip, city: sender.city, street: sender.street },
+      deliveryAddress: { country: to.country, zip: to.zip, city: to.city, street: to.street },
+      pickupContact: contact(sender),
+      deliveryContact: contact(to),
+    },
+    parcels: {
+      packages: [
+        {
+          parcelId: "A",
+          quantity: 1,
+          width: 25,
+          height: 15 * pairs,
+          length: 35,
+          weight: 2 * pairs,
+          content: "Sneakers",
+          value: Math.max(1, Math.round(value)),
+        },
+      ],
+    },
+    serviceType: process.env.EUROSENDER_SERVICE_TYPE || "regular_plus",
+    paymentMethod: "credit",
+    currencyCode: "EUR",
+    labelFormat: "pdf",
+    orderContact: contact(sender),
+    customerInternalReference: input.orderName,
+    customsDeclaration: {
+      contentType: "goods",
+      incoterm: "DAP",
+      reasonForExport: "commercial",
+      currencyCode: input.lines[0]?.currency || "EUR",
+      exporter: {
+        type: "business",
+        contact: { ...contact(sender), companyName: sender.name },
+        address: { street: sender.street, zip: sender.zip, city: sender.city, country: "CH" },
+      },
+      importer: {
+        type: "individual",
+        contact: contact(to),
+        address: { street: to.street, zip: to.zip, city: to.city, country: to.country },
+      },
+      items: input.lines.map((l) => ({
+        description: `Shoes - ${l.title}`.slice(0, 100),
+        hsCode: customsHsCode(l.title),
+        quantity: l.quantity,
+        unitWeight: 1.5,
+        unitValue: l.unitValue,
+        countryOfManufacture: "VN",
+      })),
+      invoice: { documentType: "commercial_invoice", source: "generated" },
+    },
+  };
+}
+
+async function call(path: string, init: { method?: string; body?: unknown; accept?: string } = {}) {
+  return fetch(`${BASE_URL()}${path}`, {
+    method: init.method || "GET",
+    headers: {
+      "x-api-key": String(process.env.EUROSENDER_API_KEY || ""),
+      Accept: init.accept || "application/json",
+      ...(init.body ? { "Content-Type": "application/json" } : {}),
+    },
+    body: init.body ? JSON.stringify(init.body) : undefined,
+    signal: AbortSignal.timeout(30_000),
+  });
+}
+
+async function json(res: Response): Promise<any> {
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(`Eurosender HTTP ${res.status}: ${JSON.stringify(data).slice(0, 600)}`);
+  }
+  return data;
+}
+
+/** Checks the payload without creating (or billing) anything. */
+export async function validateEurosenderOrder(order: unknown): Promise<void> {
+  await json(await call("/v1/orders/validate_creation", { method: "POST", body: order }));
+}
+
+export async function createEurosenderOrder(order: unknown): Promise<string> {
+  const data = await json(await call("/v1/orders", { method: "POST", body: order }));
+  if (!data?.orderCode) throw new Error("Eurosender: no orderCode in response");
+  return String(data.orderCode);
+}
+
+export type EurosenderLabel = { base64: string; trackingNumber: string; trackingUrl: string | null };
+
+/** The courier produces label and tracking asynchronously; null if still not there. */
+export async function waitForEurosenderLabel(
+  orderCode: string,
+  attempts = 15
+): Promise<EurosenderLabel | null> {
+  for (let i = 0; i < attempts; i += 1) {
+    try {
+      const order = await json(await call(`/v1/orders/${encodeURIComponent(orderCode)}`));
+      const tracking = order?.parcels?.packages?.[0]?.tracking;
+      if (tracking?.number) {
+        const res = await call(`/v1/orders/${encodeURIComponent(orderCode)}/labels`, {
+          accept: "application/pdf",
+        });
+        const bytes = res.ok ? Buffer.from(await res.arrayBuffer()) : null;
+        if (bytes && bytes.subarray(0, 4).toString() === "%PDF") {
+          return {
+            base64: bytes.toString("base64"),
+            trackingNumber: String(tracking.number),
+            trackingUrl: tracking.url ? String(tracking.url) : null,
+          };
+        }
+      }
+    } catch (err: any) {
+      console.warn("[EUROSENDER] label not ready:", err?.message || err);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 4000));
+  }
+  return null;
+}
