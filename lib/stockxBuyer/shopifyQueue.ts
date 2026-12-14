@@ -425,9 +425,13 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
   let cacheDirty = false;
 
   // Unlinked orders first (they need a buy). Linked ones only for the multi-line check.
+  // Among unlinked, orders never loaded come before stale caches: the load cap must not leave
+  // today's orders (Express) behind old ones whose cache expired. The caller re-orders jobs.
   const buyable = orders.filter(orderIsBuyable);
+  const unlinked = buyable.filter((o) => !linkedNames.has(o.orderName));
   const ordered = [
-    ...buyable.filter((o) => !linkedNames.has(o.orderName)),
+    ...unlinked.filter((o) => !cache[normName(o.orderName)]),
+    ...unlinked.filter((o) => cache[normName(o.orderName)]),
     ...buyable.filter((o) => linkedNames.has(o.orderName)),
   ];
 
