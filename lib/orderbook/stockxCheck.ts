@@ -12,6 +12,8 @@ export type StockxPurchase = {
   eta: Date | null;
   purchasedAt: Date | null;
   changedAt: Date | null;
+  /** False when StockX refused the order page: a missing parcel number then says nothing. */
+  pageRead: boolean;
 };
 
 export type StockxCheck = { ok: true; purchase: StockxPurchase } | { ok: false; status: 404 | 503; error: string };
@@ -50,6 +52,8 @@ export async function checkStockxPurchase(number: string): Promise<StockxCheck> 
       eta: date(details?.etaMax ?? node.estimatedDeliveryDateRange?.latestEstimatedDeliveryDate ?? node.estimatedDeliveryDateRange?.estimatedDeliveryDate),
       purchasedAt: date(node.purchaseDate ?? node.creationDate),
       changedAt: date(node.state?.changedAt ?? node.state?.updatedAt),
+      // The fallback built from the list carries no history of states.
+      pageRead: Array.isArray((details?.order as { states?: unknown } | null | undefined)?.states),
     },
   };
 }
@@ -63,7 +67,7 @@ export function describePurchase(p: StockxPurchase): string {
     [p.product, p.size].filter(Boolean).join(" "),
     `${WORD[p.word]}${p.changedAt ? ` le ${fr(p.changedAt)}` : ""}${p.statusKey ? ` (${p.statusKey})` : ""}`,
     p.purchasedAt ? `achetée le ${fr(p.purchasedAt)}` : null,
-    p.tracking ? `colis ${p.tracking}` : "pas encore de numéro de colis",
+    p.tracking ? `colis ${p.tracking}` : p.pageRead ? "pas encore de numéro de colis" : "numéro de colis non lu (StockX bloque la page de commande)",
     p.eta && p.word !== "DELIVERED" ? `prévue le ${fr(p.eta)}` : null,
   ]
     .filter(Boolean)
