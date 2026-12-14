@@ -159,7 +159,8 @@ export default function AdminDashboard() {
             value={search}
             onChange={(e) => {
               setSearch(e.target.value);
-              setTab("toutes");
+              // The problems and purchases lists filter themselves; elsewhere the search opens every order.
+              if (tab === "transit" || tab === "retours") setTab("toutes");
             }}
             placeholder="Chercher : n° de commande ou client"
             aria-label="Chercher une commande"
@@ -214,13 +215,13 @@ export default function AdminDashboard() {
         >
           <PostAlerts report={post.data ?? null} error={post.error ?? null} />
           <GalaxusPortalProblems summary={portal.data?.summary ?? null} status={portal.data?.status ?? null} />
-          <TodoBody isAdmin section="PROBLEM" todo={todo} onChanged={reloadOrders} />
+          <TodoBody isAdmin search={search} section="PROBLEM" todo={todo} onChanged={reloadOrders} />
         </Section>
       ) : null}
 
       {tab === "achats" ? (
         <Section title="À acheter" count={toBuy} hint="Commandées aujourd'hui, l'acheteur automatique ne les a pas encore regardées. Elles passent en « Problèmes » s'il n'y arrive pas ou après un jour." more={{ href: "/admin/achats", label: "Vue achats" }}>
-          <TodoBody isAdmin section="TO_BUY" todo={todo} onChanged={reloadOrders} />
+          <TodoBody isAdmin search={search} section="TO_BUY" todo={todo} onChanged={reloadOrders} />
         </Section>
       ) : null}
 

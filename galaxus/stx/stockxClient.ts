@@ -485,39 +485,28 @@ export async function findBuyOrderListNodeByOrderNumber(
   let hit = findHit();
   if (hit) return hit;
 
-  // Explicit common states in case null-state filter is ignored by API.
-  // HISTORICAL covers `BUYER_RECEIVED` / older deliveries — StockX excludes
-  // those from `state: null` on the current-bids feed, so warehouse lookups
-  // for AWBs on already-delivered buys otherwise return `order_not_found`.
-  for (const state of [
-    "HISTORICAL",
-    "PENDING",
-    "COMPLETED",
-    "AUTHENTICATED",
-    "SHIPPED",
-    "CANCELED",
-  ] as const) {
+  // StockX has two lists only: HISTORICAL (delivered, cancelled, refunded: left out of `state: null`) and PENDING.
+  // Any other state name is refused by their API and made the whole lookup unreadable.
+  for (const state of ["HISTORICAL", "PENDING"] as const) {
+    addBatch(await fetchRecentStockxBuyingOrders(token, { first: 100, maxPages: 4, state, query: needle }));
+    hit = findHit();
+    if (hit) return hit;
+  }
+
+  // The search by number can miss a closed purchase: read the lists themselves, as far back as the sync does.
+  for (const [state, maxPages] of [["PENDING", 8], ["HISTORICAL", 30]] as const) {
     addBatch(
       await fetchRecentStockxBuyingOrders(token, {
         first: 100,
-        maxPages: 4,
+        maxPages,
         state,
-        query: needle,
+        shouldStop: (nodes) => nodes.some((n) => buyOrderNumbersMatch(n.orderNumber, needle)),
       })
     );
     hit = findHit();
     if (hit) return hit;
   }
-
-  addBatch(
-    await fetchRecentStockxBuyingOrders(token, {
-      first: 100,
-      maxPages: 8,
-      state: "PENDING",
-      query: null,
-    })
-  );
-  return findHit();
+  return null;
 }
 
 async function fetchStockxBuyOrderPersisted(

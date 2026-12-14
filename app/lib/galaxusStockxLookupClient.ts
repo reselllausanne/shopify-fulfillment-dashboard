@@ -182,12 +182,10 @@ export async function lookupGalaxusStockxBuyViaProxy(
   // Same strategy as server findBuyOrderListNodeByOrderNumber: query + paginate, then states, then blind PENDING.
   const attempts: Array<{ state: string | null; query: string | null; maxPages: number }> = [
     { state: null, query: needle, maxPages: 12 },
+    { state: "HISTORICAL", query: needle, maxPages: 4 },
     { state: "PENDING", query: needle, maxPages: 4 },
-    { state: "COMPLETED", query: needle, maxPages: 4 },
-    { state: "AUTHENTICATED", query: needle, maxPages: 4 },
-    { state: "SHIPPED", query: needle, maxPages: 4 },
-    { state: "CANCELED", query: needle, maxPages: 4 },
     { state: "PENDING", query: null, maxPages: 8 },
+    { state: "HISTORICAL", query: null, maxPages: 12 },
   ];
 
   let listNode: any | null = null;
