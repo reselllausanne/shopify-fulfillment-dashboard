@@ -37,6 +37,7 @@ export type DecathlonOrderNode = {
       stockxAwb: string | null;
       stockxEstimatedDelivery: Date | null;
       stockxLatestEstimatedDelivery: Date | null;
+      stockxPurchaseDate?: Date | null;
       createdAt?: Date | null;
     } | null;
   }>;
@@ -69,7 +70,7 @@ export function decathlonUnits(order: DecathlonOrderNode, hasUnits: (lineRef: st
           stockxOrderNumber: m.stockxOrderNumber,
           tracking: m.stockxAwb,
           eta: m.stockxLatestEstimatedDelivery ?? m.stockxEstimatedDelivery,
-          purchasedAt: m.createdAt ?? null,
+          purchasedAt: m.stockxPurchaseDate ?? m.createdAt ?? null,
         })
       : NO_SUPPLY;
     const head = {
@@ -129,7 +130,7 @@ export async function feedDecathlon(db: BookDb, now: number = Date.now()): Promi
           quantity: true,
           shipmentLines: { select: { quantity: true, shipment: { select: { shippedAt: true, trackingNumber: true } } } },
           stockxMatch: {
-            select: { stockxOrderNumber: true, stockxStatus: true, matchType: true, stockxAwb: true, stockxEstimatedDelivery: true, stockxLatestEstimatedDelivery: true, createdAt: true },
+            select: { stockxOrderNumber: true, stockxStatus: true, matchType: true, stockxAwb: true, stockxEstimatedDelivery: true, stockxLatestEstimatedDelivery: true, stockxPurchaseDate: true, createdAt: true },
           },
         },
       },
