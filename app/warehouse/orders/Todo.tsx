@@ -142,7 +142,8 @@ function Relink({ u, busy, onSubmit }: { u: TodoUnit; busy: boolean; onSubmit: (
   const [value, setValue] = useState(current);
   useEffect(() => setValue(current), [current]);
   const typed = value.trim().toUpperCase();
-  const ready = typed !== current.toUpperCase() && /^\d{2}-[A-Z0-9]{4,20}$/.test(typed);
+  const same = typed === current.toUpperCase();
+  const ready = /^\d{2}-[A-Z0-9]{4,20}$/.test(typed);
   return (
     <form
       className="flex items-center gap-1.5"
@@ -160,7 +161,7 @@ function Relink({ u, busy, onSubmit }: { u: TodoUnit; busy: boolean; onSubmit: (
       />
       {ready ? (
         <Btn size="sm" type="submit" busy={busy}>
-          Relier
+          {same ? "Vérifier" : "Relier"}
         </Btn>
       ) : null}
     </form>
