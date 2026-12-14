@@ -1,4 +1,6 @@
 import { resolveStockxBuyForManualGalaxus } from "@/decathlon/stx/manualStockxEnrich";
+import { listStockxAccountTokens } from "@/lib/stockxToken";
+import { readOrderPage } from "./stockxOrderPage";
 import { normalizeOrderNumber, wordFor, type StockxWord } from "./stockxSync";
 
 /** What the StockX account says about one purchase, read before a person links it to a pair. */
@@ -40,6 +42,16 @@ export async function checkStockxPurchase(number: string): Promise<StockxCheck> 
 
   const order = (details?.order ?? {}) as { product?: { variant?: { product?: { title?: string; name?: string } } } };
   const statusKey = String(node.state?.statusKey ?? "").trim().toUpperCase();
+  // The direct read is often refused: go back to the order page through the browser.
+  let tracking = text(details?.awb);
+  let pageRead = Array.isArray((details?.order as { states?: unknown } | null | undefined)?.states);
+  if (!tracking && node.chainId && node.orderId) {
+    const page = await readOrderPage(await listStockxAccountTokens().catch(() => []), { chainId: String(node.chainId), orderId: String(node.orderId) });
+    if (page) {
+      pageRead = true;
+      tracking = page.tracking;
+    }
+  }
   return {
     ok: true,
     purchase: {
@@ -48,12 +60,11 @@ export async function checkStockxPurchase(number: string): Promise<StockxCheck> 
       statusKey,
       product: text(order.product?.variant?.product?.title ?? order.product?.variant?.product?.name ?? node.productVariant?.product?.title),
       size: text(node.localizedSizeTitle),
-      tracking: text(details?.awb),
+      tracking,
       eta: date(details?.etaMax ?? node.estimatedDeliveryDateRange?.latestEstimatedDeliveryDate ?? node.estimatedDeliveryDateRange?.estimatedDeliveryDate),
       purchasedAt: date(node.purchaseDate ?? node.creationDate),
       changedAt: date(node.state?.changedAt ?? node.state?.updatedAt),
-      // The fallback built from the list carries no history of states.
-      pageRead: Array.isArray((details?.order as { states?: unknown } | null | undefined)?.states),
+      pageRead,
     },
   };
 }

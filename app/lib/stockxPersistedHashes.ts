@@ -69,6 +69,9 @@ export async function writeStockxPersistedHashes(
   );
 }
 
+/** Queries StockX no longer knows: a copy stored on the server must not win over the current one. */
+const RETIRED = new Set(["9b06bf970cee1dd33455c0ef16834ba7ddee7764fb5e1ea078d3ef368a809f17"]);
+
 export function resolveStockxPersistedHash(
   operationName: string,
   hashes?: StockxPersistedHashes | null
@@ -77,7 +80,7 @@ export function resolveStockxPersistedHash(
   if (!op) return null;
   const map = hashes || {};
   const fromFile = normalizeHash((map as Record<string, unknown>)[op]);
-  if (fromFile) return fromFile;
+  if (fromFile && !RETIRED.has(fromFile)) return fromFile;
   if (op === STOCKX_PERSISTED_OPERATION_NAME) {
     return normalizeHash(STOCKX_PERSISTED_QUERY_HASH);
   }
