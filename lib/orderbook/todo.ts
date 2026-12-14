@@ -232,7 +232,8 @@ export function indexTasks(tasks: OpsTaskDto[]): { byUnit: Map<string, TodoTask>
     const task = toTask(t);
     const lineId = channel === "SHOPIFY" ? digits(t.lineId) : String(t.lineId ?? "");
     const lineKeys = lineId ? [`${channel}:${lineId}`] : [];
-    lineKeys.push(`${channel}:order:${t.orderRef}`);
+    // Only a verdict that names no line speaks for the whole order: one pair's must not show on its neighbours.
+    if (!lineId) lineKeys.push(`${channel}:order:${t.orderRef}`);
     for (const k of lineKeys) if (!byLine.has(k)) byLine.set(k, task);
     if (lineId && channel !== "SHOPIFY") {
       const k = `${channel}:${lineId}:${t.unitIndex}`;

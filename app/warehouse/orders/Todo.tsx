@@ -136,6 +136,25 @@ function SupplierWord({ u }: { u: TodoUnit }) {
   );
 }
 
+/** The other open pairs of the same order, wherever they stand in the list. */
+function SameOrder({ u, all }: { u: TodoUnit; all: TodoUnit[] }) {
+  const others = all.filter((x) => x.id !== u.id && x.channel === u.channel && x.orderRef === u.orderRef);
+  if (!others.length) return null;
+  return (
+    <div className="text-xs text-amber-800 dark:text-amber-300">
+      <span className="font-semibold">Aussi ouvert dans cette commande :</span>
+      <ul>
+        {others.map((x) => (
+          <li key={x.id}>
+            {x.productName}
+            {x.sizeLabel ? ` ${x.sizeLabel}` : ""} : {x.issue.text}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 /** The StockX order number of the unit's purchase, to correct when the automatic matching got it wrong. */
 function Relink({ u, busy, onSubmit }: { u: TodoUnit; busy: boolean; onSubmit: (number: string) => void }) {
   const current = u.supplier.name === "STOCKX" ? (u.supplier.ref ?? "") : "";
@@ -357,6 +376,7 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo }: { isAdmin:
       <div className="min-w-0 space-y-1">
         <BuyerWord u={u} />
         <SupplierWord u={u} />
+        <SameOrder u={u} all={d?.units ?? []} />
         <BestSourceWord state={bestSources.byUnit[u.id]} />
         <Relink u={u} busy={busy === u.id} onSubmit={(n) => relink(u, n)} />
       </div>
