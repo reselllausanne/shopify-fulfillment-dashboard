@@ -11,6 +11,7 @@ import { classifyScan } from "@/lib/warehouse/codes";
 import type { ShippingBoard, ShippingBoardAnswer, ShippingRow, ShippingScan } from "@/lib/warehouse/shipping";
 import { errorMessage, newOpKey, whGesture, whGet, whPost } from "../_lib/api";
 import { markBook } from "../_lib/book";
+import { setAutoPrintKinds } from "../_lib/autoPrint";
 import { useWarehouse } from "../_lib/context";
 import { useLoad } from "../_lib/hooks";
 import { FeedbackBanner, ScanInput, useScanFlow } from "../_components/scan";
@@ -65,6 +66,7 @@ const DEFAULT_BOXES = [
 const PRINTED: Record<PresentOutcome["how"], string> = {
   cups: "Étiquette imprimée.",
   qz: "Étiquette imprimée.",
+  queue: "Étiquette envoyée à l'imprimante du poste.",
   browser: "Impression ouverte.",
   preview: "Aperçu de l'étiquette ouvert.",
   none: "Étiquette non imprimée.",
@@ -76,6 +78,10 @@ const printWords = (r: ShipResult) => (r.print ? `${PRINTED[r.print.how]}${r.pri
 /** The packing desk: each scanned pair goes into its parcel; a closed parcel gets its label. */
 export default function PackingPage() {
   const wh = useWarehouse();
+  // Shipping labels and delivery notes go straight to this station's printers once its routes are set.
+  useEffect(() => {
+    setAutoPrintKinds(wh.stationValid ? wh.config?.stationPrintKinds : []);
+  }, [wh.config, wh.stationValid]);
   // « Mode à blanc » (WAREHOUSE_SHIP_LIVE off): the channel routes answer without shipping anything.
   const shipLive = wh.config?.flags.shipLive === true;
   /** Parcels closed « à blanc »: kept open here with their banner, never marked as labelled in the book. */

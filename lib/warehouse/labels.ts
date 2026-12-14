@@ -24,7 +24,13 @@ export type PairLabelPayload = {
 };
 export type LocationLabelPayload = { kind: "LOCATION"; code: string; shortCode: string; locationKind: string };
 export type TestLabelPayload = { kind: "TEST"; text: string; stationCode: string; printerName: string };
-export type LabelPayload = PairLabelPayload | LocationLabelPayload | TestLabelPayload;
+/**
+ * A finished PDF made elsewhere (carrier label, SSCC, delivery note): printed as it is, never re-drawn.
+ * Kept in the job so a reprint or a late agent prints exactly the same file.
+ */
+export type FileLabelPayload = { kind: "FILE"; title: string; pdfBase64: string };
+export type DrawnLabelPayload = PairLabelPayload | LocationLabelPayload | TestLabelPayload;
+export type LabelPayload = DrawnLabelPayload | FileLabelPayload;
 
 export const LABEL_PROFILES = {
   PAIR: { widthMm: 50, heightMm: 30 },
@@ -154,7 +160,7 @@ export function locationReadingLines(payload: { code: string; shortCode: string;
   return isLevel ? [head, sanitize(`Rack ${stripZeros(rack)} \u00b7 \u00c9tage ${stripZeros(level!)}`)] : [head, sanitize(`Rack ${stripZeros(rack)}`)];
 }
 
-export function layoutLabel(payload: LabelPayload, widthMm: number, heightMm: number): LabelLayout {
+export function layoutLabel(payload: DrawnLabelPayload, widthMm: number, heightMm: number): LabelLayout {
   const rects: Rect[] = [];
   const texts: Text[] = [];
   const pad = Math.max(1, Math.min(widthMm, heightMm) * 0.04);
@@ -247,8 +253,12 @@ export function layoutLabel(payload: LabelPayload, widthMm: number, heightMm: nu
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const n = (v: number) => (Math.round(v * 1000) / 1000).toString();
+const pdfSvgEscape = (v: string) => String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 export function renderLabelSvg(payload: LabelPayload, widthMm: number, heightMm: number): string {
+  if (payload.kind === "FILE") {
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n(widthMm)} ${n(heightMm)}"><text x="2" y="8" font-size="5" font-family="Helvetica">${pdfSvgEscape(payload.title)}</text></svg>`;
+  }
   const l = layoutLabel(payload, widthMm, heightMm);
   const rects = l.rects.map((r) => `<rect x="${n(r.x)}" y="${n(r.y)}" width="${n(r.w)}" height="${n(r.h)}"/>`).join("");
   const texts = l.texts
@@ -278,7 +288,13 @@ function pdfString(text: string): string {
  */
 export function renderLabelsPdf(labels: { payload: LabelPayload; widthMm: number; heightMm: number }[]): Buffer {
   if (labels.length === 0) throw new Error("No label to render");
-  return buildPdf(labels.map((label) => layoutLabel(label.payload, label.widthMm, label.heightMm)));
+  const files = labels.filter((l) => l.payload.kind === "FILE");
+  if (files.length) {
+    // A ready-made PDF is printed as is; it cannot be merged with drawn labels.
+    if (labels.length !== 1) throw new Error("A ready-made PDF prints on its own");
+    return Buffer.from((files[0].payload as FileLabelPayload).pdfBase64, "base64");
+  }
+  return buildPdf(labels.map((label) => layoutLabel(label.payload as DrawnLabelPayload, label.widthMm, label.heightMm)));
 }
 
 function buildPdf(layouts: LabelLayout[]): Buffer {

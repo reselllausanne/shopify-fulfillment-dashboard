@@ -39,6 +39,8 @@ export type WhConfig = {
   operators: OperatorRow[];
   operatorId: string | null;
   station: { id: string; siteId: string; siteCode: string; code: string; name: string } | null;
+  /** Kinds this station prints by itself (a route to an active printer): SHIPPING, DOCUMENT, PAIR… */
+  stationPrintKinds?: string[];
   labelProfiles: Record<string, { widthMm: number; heightMm: number }>;
 };
 

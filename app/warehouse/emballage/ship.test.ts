@@ -3,10 +3,21 @@ import type { ShippingRow } from "@/lib/warehouse/shipping";
 
 vi.mock("@/app/lib/labelPresent", () => ({
   presentLabel: vi.fn(async () => ({ printed: true, how: "browser", note: null })),
-  blobToBase64: vi.fn(async () => "QUJD"),
+  blobToBase64: vi.fn(async (b: Blob) => Buffer.from(await b.arrayBuffer()).toString("base64")),
+}));
+
+const queued: { kind: string; title: string; objectId: string }[] = [];
+vi.mock("../_lib/api", async (orig) => ({
+  ...(await orig<typeof import("../_lib/api")>()),
+  whPost: vi.fn(async (_path: string, body: { kind: string; title: string; objectId: string }) => {
+    queued.push({ kind: body.kind, title: body.title, objectId: body.objectId });
+    return { status: "QUEUED" };
+  }),
 }));
 
 import { markInit, ORIGIN_HEADER, WAREHOUSE_ORIGIN } from "./origin";
+import { setAutoPrintKinds } from "../_lib/autoPrint";
+import { presentLabel } from "@/app/lib/labelPresent";
 import { addToBox, closeBox, decathlonReprint, decathlonShip, fulfillShopify, galaxusDirectLabel, returnToHome, shipParcel, shopifyAnchor, warehouseShipmentLabel } from "./ship";
 
 const row = (line: string, extra: Partial<ShippingRow> = {}): ShippingRow => ({
@@ -44,7 +55,7 @@ const row = (line: string, extra: Partial<ShippingRow> = {}): ShippingRow => ({
 
 type Call = { url: string; init: RequestInit };
 let calls: Call[] = [];
-let answer: (url: string) => { status?: number; body: unknown; blob?: boolean } = () => ({ body: { ok: true } });
+let answer: (url: string) => { status?: number; body: unknown; blob?: boolean; raw?: boolean } = () => ({ body: { ok: true } });
 
 beforeEach(() => {
   calls = [];
@@ -52,12 +63,15 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
     calls.push({ url, init });
     const a = answer(url);
+    if (a.raw) return new Response(String(a.body), { status: a.status ?? 200, headers: { "content-type": "application/pdf" } });
     return new Response(JSON.stringify(a.body), { status: a.status ?? 200, headers: { "content-type": "application/json" } });
   });
   vi.stubGlobal("window", { open: vi.fn(() => null) });
   vi.useFakeTimers({ toFake: ["setTimeout"] });
 });
 afterEach(() => {
+  setAutoPrintKinds([]);
+  queued.length = 0;
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -157,5 +171,40 @@ describe("who carries the marker", () => {
     expect(desk).toContain("fetch(`/api/scan-awb/suggest");
     expect(desk).toContain('whFetch("/api/scan-awb"');
     expect(ship).not.toMatch(/(?<![A-Za-z])fetch\(/);
+  });
+});
+
+describe("station prints by itself (routes for shipping labels and A4)", () => {
+  it("a closed carton sends SSCC + Swiss Post label to the label printer and the delivery note to A4, no tab", async () => {
+    vi.useRealTimers();
+    setAutoPrintKinds(["SHIPPING", "DOCUMENT"]);
+    answer = (url) =>
+      url.includes("packing-session/finalize")
+        ? { body: { ok: true, results: [{ ok: true, sourceOrderDbIds: ["g"], ssccUrl: "/s", packingSlipUrl: "/p", labelUrl: "/l" }] } }
+        : { body: "%PDF-1.4 x", raw: true };
+    const box = await closeBox([{ orderDbId: "g", orderId: "G", lineId: "L", unitIndex: 0, supplierPid: "P", gtin: null, deliveryNote: true, scanCode: "c" }]);
+    expect(box.ok).toBe(true);
+    expect(queued.map((q) => q.kind)).toEqual(["SHIPPING", "DOCUMENT", "SHIPPING"]);
+    expect(window.open).not.toHaveBeenCalled();
+    expect(box.message).toContain("imprimantes du poste");
+  });
+
+  it("a Shopify parcel label goes to the queue instead of the browser dialog", async () => {
+    vi.useRealTimers();
+    setAutoPrintKinds(["SHIPPING"]);
+    vi.mocked(presentLabel).mockClear();
+    answer = () => ({ body: { ok: true, labelData: { base64: "JVBERi0xLjQ=", mimeType: "application/pdf" } } });
+    const r = await fulfillShopify({ awb: "1Z1", orderId: "1", lineItemId: "2", selectedUnits: [], unitSelectionConfirmed: true, gtinFulfill: false, idempotencyKey: "k" });
+    expect(r.print).toMatchObject({ printed: true, how: "queue" });
+    expect(presentLabel).not.toHaveBeenCalled();
+    expect(queued).toEqual([{ kind: "SHIPPING", title: "Étiquette d'expédition", objectId: "shopify:1" }]);
+  });
+
+  it("without routes nothing is queued: the old way stays", async () => {
+    vi.useRealTimers();
+    answer = () => ({ body: { ok: true, labelData: { base64: "JVBERi0xLjQ=", mimeType: "application/pdf" } } });
+    const r = await fulfillShopify({ awb: "1Z1", orderId: "1", lineItemId: "2", selectedUnits: [], unitSelectionConfirmed: true, gtinFulfill: false, idempotencyKey: "k" });
+    expect(r.print?.how).toBe("browser");
+    expect(queued).toEqual([]);
   });
 });
