@@ -63,7 +63,7 @@ export async function readBuyingLists(tokens: Array<{ token: string }>, opts: { 
     accounts += 1;
     for (const list of ["HISTORICAL", "PENDING"] as const) {
       try {
-        const got = await fetchRecentStockxBuyingOrders(token, { state: list, first: opts.first ?? 100, maxPages: list === "PENDING" ? (opts.pendingPages ?? 6) : (opts.historyPages ?? 3) });
+        const got = await fetchRecentStockxBuyingOrders(token, { state: list, first: opts.first ?? 100, maxPages: list === "PENDING" ? (opts.pendingPages ?? 6) : (opts.historyPages ?? 30) });
         nodes += got.length;
         for (const node of got) {
           const num = normalizeOrderNumber(node.orderNumber);

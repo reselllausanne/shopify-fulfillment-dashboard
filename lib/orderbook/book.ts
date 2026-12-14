@@ -143,6 +143,9 @@ export async function applyObservations(db: BookDb, observations: UnitObservatio
         : [];
       for (const [field, value] of supply) {
         if (same(prior[field], value)) continue;
+        // The same purchase, and the channel simply has no parcel number or date for it: what StockX, the mailbox
+        // or a person found stays.
+        if (value === null && (field === "tracking" || field === "eta" || field === "purchasedAt") && prior.supplierRef && plainRef(prior.supplierRef) === plainRef(o.supply.supplierRef)) continue;
         if (o.supply.stage === "CANCELLED" && value === null) continue;
         (data as Record<string, unknown>)[field] = value;
         // The channel now knows the purchase: its facts take over from what a person had entered.
