@@ -3,7 +3,8 @@
 Copy the GOAT session from Chrome on this Mac into .data/goat-session.json (Playwright storageState).
 Only goat.com cookies are taken. Nothing is printed but cookie names and expiry dates.
 
-    python3 scripts/goat-chrome-session.py
+    python3 scripts/goat-chrome-session.py                     # here
+    python3 scripts/goat-chrome-session.py --push resell-vps   # on the server, for the daily read (lib/goat/follow.ts)
 """
 import glob, hashlib, json, os, shutil, sqlite3, subprocess, sys, tempfile, time
 
@@ -54,12 +55,17 @@ def main():
                         "expires": (expires / 1e6 - 11644473600) if expires else -1,
                         "httpOnly": bool(httponly), "secure": bool(secure),
                         "sameSite": {0: "None", 2: "Strict"}.get(samesite, "Lax")})
-    os.makedirs(".data", exist_ok=True)
-    if os.path.exists(OUT):
-        shutil.copy(OUT, OUT + ".bak")
-    fd = os.open(OUT, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    os.write(fd, json.dumps({"cookies": cookies, "origins": []}).encode())
-    os.close(fd)
+    data = json.dumps({"cookies": cookies, "origins": []}).encode()
+    if "--push" in sys.argv:
+        cmd = "umask 077 && cat > /opt/resell/.data/goat-session.json.tmp && mv /opt/resell/.data/goat-session.json.tmp /opt/resell/.data/goat-session.json"
+        subprocess.run(["ssh", sys.argv[sys.argv.index("--push") + 1], cmd], input=data, check=True)
+    else:
+        os.makedirs(".data", exist_ok=True)
+        if os.path.exists(OUT):
+            shutil.copy(OUT, OUT + ".bak")
+        fd = os.open(OUT, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.write(fd, data)
+        os.close(fd)
     print(f"{len(cookies)} cookies GOAT copiés")
     for c in cookies:
         if c["name"] in ("jwt", "_sneakers_session", "cf_clearance"):
