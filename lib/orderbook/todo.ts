@@ -231,8 +231,8 @@ export function indexTasks(tasks: OpsTaskDto[]): { byUnit: Map<string, TodoTask>
     if (!channel) continue;
     const task = toTask(t);
     const lineId = channel === "SHOPIFY" ? digits(t.lineId) : String(t.lineId ?? "");
-    const lineKeys = lineId ? [`${channel}:${lineId}`] : [];
-    lineKeys.push(`${channel}:order:${t.orderRef}`);
+    // A line's task never speaks for the other lines of its order (Alo Yoga verdict shown on the Ugg of 211105460).
+    const lineKeys = lineId ? [`${channel}:${lineId}`] : [`${channel}:order:${t.orderRef}`];
     for (const k of lineKeys) if (!byLine.has(k)) byLine.set(k, task);
     if (lineId && channel !== "SHOPIFY") {
       const k = `${channel}:${lineId}:${t.unitIndex}`;

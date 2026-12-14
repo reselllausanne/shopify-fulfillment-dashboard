@@ -19,6 +19,8 @@ export type GalaxusMatch = {
   stockxAwb: string | null;
   stockxEstimatedDelivery: Date | null;
   stockxLatestEstimatedDelivery: Date | null;
+  /** When StockX took the order; a rebuy reuses the row, so createdAt is the first (cancelled) purchase. */
+  stockxPurchaseDate?: Date | null;
   createdAt?: Date | null;
 };
 
@@ -118,7 +120,7 @@ export function galaxusUnits(
           stockxOrderNumber: m.stockxOrderNumber,
           tracking: m.stockxAwb,
           eta: m.stockxLatestEstimatedDelivery ?? m.stockxEstimatedDelivery,
-          purchasedAt: m.createdAt ?? null,
+          purchasedAt: m.stockxPurchaseDate ?? m.createdAt ?? null,
         });
       }
       const b = outside.get(i);
@@ -180,7 +182,7 @@ const ORDER_SELECT = {
       closedAt: true,
       closedReason: true,
       stockxMatches: {
-        select: { unitIndex: true, stockxOrderNumber: true, stockxStatus: true, matchType: true, stockxAwb: true, stockxEstimatedDelivery: true, stockxLatestEstimatedDelivery: true, createdAt: true },
+        select: { unitIndex: true, stockxOrderNumber: true, stockxStatus: true, matchType: true, stockxAwb: true, stockxEstimatedDelivery: true, stockxLatestEstimatedDelivery: true, stockxPurchaseDate: true, createdAt: true },
       },
       externalBuys: { where: { cancelledAt: null }, select: { unitIndex: true, supplierOrderNumber: true, trackingNumber: true, etaMax: true, createdAt: true } },
     },

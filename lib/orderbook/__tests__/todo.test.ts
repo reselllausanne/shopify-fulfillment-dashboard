@@ -98,6 +98,8 @@ describe("the buyer's word on a unit of the book", () => {
     expect(taskFor({ channel: "GALAXUS_WAREHOUSE", lineRef: "L77", unitIndex: 0, orderRef: "210096829" }, idx)?.reason).toBe("Introuvable");
     expect(taskFor({ channel: "DECATHLON", lineRef: "D1", unitIndex: 0, orderRef: "D-1" }, idx)).toBeNull();
     expect(taskFor({ channel: "SHOPIFY", lineRef: "gid://shopify/LineItem/123", unitIndex: 0, orderRef: "#8101" }, idx)).toMatchObject({ sellChf: 200, bestBuyChf: 230, gapPct: -15 });
+    // Another line of the same order does not inherit the line's verdict (Alo Yoga on the Ugg of 211105460).
+    expect(taskFor({ channel: "GALAXUS_DIRECT", lineRef: "L10", unitIndex: 0, orderRef: "215746777" }, idx)).toBeNull();
   });
 });
 
