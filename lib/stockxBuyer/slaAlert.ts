@@ -69,6 +69,33 @@ export function slaAction(cause: SlaCause): string {
   }
 }
 
+/** The cause in words for a phone notification. */
+export function slaCauseWords(cause: SlaCause): string {
+  switch (cause) {
+    case "margin":
+      return "trop cher sur StockX";
+    case "oos":
+      return "aucun vendeur sur StockX";
+    case "no_slug":
+      return "produit introuvable sur StockX";
+    case "no_size":
+      return "taille introuvable sur StockX";
+    case "not_stockx":
+      return "pas sur StockX";
+    default:
+      return "le buyer n'arrive pas à l'acheter";
+  }
+}
+
+/** Pure: phone notification for one line past its delay. */
+export function slaPush(line: SlaLine, now: number): { title: string; message: string } {
+  const ageH = Math.round((now - line.createdAt) / 3600_000);
+  return {
+    title: `Pas achetée ${line.orderRef}${line.express ? " (express)" : ""}`,
+    message: `${line.title}\nDepuis ${ageH} h : ${slaCauseWords(line.cause)}.${line.detail ? `\n${line.detail.slice(0, 160)}` : ""}`,
+  };
+}
+
 export function slaMail(lines: SlaLine[], kind: "line" | "daily"): { subject: string; text: string } {
   const rows = lines.map((l) => {
     const ageH = Math.round((Date.now() - l.createdAt) / 3600_000);
@@ -127,9 +154,8 @@ export async function noteShopifySla(line: SlaLine, now = Date.now()): Promise<b
     const { subject, text } = slaMail([line], "line");
     const sent = await sendStockxEmail(subject, text).catch(() => false);
     await notifyNtfy({
-      title: line.express ? `SLA express ${line.orderRef}` : `SLA ${line.orderRef}`,
-      message: `${line.title} — ${line.cause}`,
-      priority: line.express ? "high" : "default",
+      ...slaPush(line, now),
+      priority: "high",
       tags: ["hourglass"],
       dedupeKey: `sla:${id}`,
     });
@@ -157,10 +183,10 @@ export async function maybeDailyShopifySla(lines: SlaLine[], now = Date.now()): 
     const sent = await sendStockxEmail(subject, text).catch(() => false);
     const day = new Date(now).toISOString().slice(0, 10);
     await notifyNtfy({
-      title: `SLA du jour (${due.length})`,
+      title: `Pas achetées (${due.length})`,
       message: due
         .slice(0, 12)
-        .map((l) => `${l.orderRef} ${l.cause}`)
+        .map((l) => `${l.orderRef} ${l.title.slice(0, 30)} : ${slaCauseWords(l.cause)}`)
         .join("\n"),
       priority: "default",
       tags: ["calendar"],

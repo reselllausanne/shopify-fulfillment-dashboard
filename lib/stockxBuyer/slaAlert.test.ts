@@ -7,6 +7,7 @@ import {
   slaExceeded,
   slaFresh,
   slaNotifyId,
+  slaPush,
   type SlaLine,
 } from "./slaAlert";
 
@@ -51,5 +52,13 @@ describe("slaFresh", () => {
     expect(slaFresh([row], [slaNotifyId(row.key, "margin")], now)).toEqual([]);
     expect(slaFresh([line({ cause: "oos", createdAt: 0 })], [slaNotifyId("shopify:1", "margin")], now)).toHaveLength(1);
     expect(slaAction("oos")).toMatch(/stock/i);
+  });
+});
+
+describe("slaPush", () => {
+  it("names the order, the age and the cause in words", () => {
+    const p = slaPush({ key: "shopify:1", orderRef: "#8048", title: "Jordan 4", express: false, createdAt: 0, cause: "margin", detail: null }, 50 * 3600_000);
+    expect(p.title).toBe("Pas achetée #8048");
+    expect(p.message).toBe("Jordan 4\nDepuis 50 h : trop cher sur StockX.");
   });
 });

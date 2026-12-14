@@ -41,3 +41,18 @@ describe("noteStuckLine", () => {
     expect(sendEmail).toHaveBeenCalledTimes(3);
   });
 });
+
+describe("stuckPush", () => {
+  it("price_moved says page vs quote in words", async () => {
+    const { stuckPush } = await import("@/lib/stockxBuyer/stuckAlert");
+    const p = stuckPush({
+      orderRef: "#8048",
+      title: "Jordan 4 Retro Rare Air",
+      cls: "price_moved",
+      count: 20,
+      detail: "live quote mismatch — page 230.70 vs live STANDARD 201.67 (Δ +29.03, limit ±16.13, quoted 58s ago)",
+    });
+    expect(p.title).toBe("Bloquée #8048");
+    expect(p.message).toContain("prix sur la page 230.70 CHF, cotation 201.67 CHF");
+  });
+});
