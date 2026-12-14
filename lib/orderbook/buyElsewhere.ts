@@ -512,6 +512,19 @@ export function shopifyHandle(url: string): string | null {
   }
 }
 
+/**
+ * What may be shown to a person (Théo 2026-12-14): the same barcode only, never a look-alike. An article without
+ * a barcode has no such proof: then the size in stock counts, under a title carrying every word of the name.
+ */
+export function exactOffers(offers: BuyableOffer[], want: { gtin: string | null; name: string }): BuyableOffer[] {
+  if (gtinKey(want.gtin)) return offers.filter((o) => o.verdict !== "SIZE_IN_STOCK");
+  const words = articleWords(want.name);
+  return offers.filter((o) => {
+    const have = new Set(articleWords(o.title ?? ""));
+    return words.length > 0 && words.every((w) => have.has(w));
+  });
+}
+
 /** The order in which a person wants to read the offers: sure first, cheap first; our own shop last (it is no purchase). */
 export function rankOffers(offers: BuyableOffer[]): BuyableOffer[] {
   const rank: Record<Verdict, number> = { GTIN_IN_STOCK: 0, SIZE_IN_STOCK: 1, UNVERIFIED: 2 };

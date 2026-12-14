@@ -7,6 +7,8 @@ export type NormalizedGoatOrder = {
   chainId: string;
   orderId: string;
   orderNumber: string;
+  /** The number the buyer sees on goat.com (and types in « Saisir l'achat »). */
+  number: string | null;
   purchaseDate: string | null;
   purchaseDateFormatted: string | null;
   statusKey: string | null;
@@ -268,6 +270,7 @@ export const normalizeGoatOrder = (raw: GoatRawOrder): NormalizedGoatOrder | nul
     chainId: "",
     orderId: rawOrderId,
     orderNumber,
+    number: pickFirst(raw.number),
     purchaseDate,
     purchaseDateFormatted: toFormattedDate(purchaseDate),
     statusKey,

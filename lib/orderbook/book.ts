@@ -274,7 +274,7 @@ export async function setUnitState(
 export type SupplyInput = {
   unitId: string;
   /** OPERATOR: a person typed it; MAIL: found in the order mailbox; STOCKX: read on the StockX account itself. */
-  source: "OPERATOR" | "MAIL" | "STOCKX";
+  source: "OPERATOR" | "MAIL" | "STOCKX" | "GOAT";
   actor: string | null;
   supplierName?: string | null;
   supplierRef?: string | null;

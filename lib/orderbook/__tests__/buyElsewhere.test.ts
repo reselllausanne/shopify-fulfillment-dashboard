@@ -17,8 +17,7 @@ import {
   merchantLink,
   unwrapGoogleLink,
   type BuyableOffer,
-  type ShopifyProduct,
-} from "../buyElsewhere";
+  type ShopifyProduct, exactOffers } from "../buyElsewhere";
 
 describe("barcodes", () => {
   it("reads the same article behind an EAN-13, a UPC-12 and a GTIN-14", () => {
@@ -252,5 +251,19 @@ describe("Google Shopping listings", () => {
     expect(r.listings[0].url).toBe("https://reversible.example/p/forum");
     expect(r.listings[1].url).toContain("https://duckduckgo.com/?q=Quiet%20Shop");
     expect(r.listings[2].url).toBe("https://stockx.com/search?s=adidas%20Forum%20Luxe%20Low%20White");
+  });
+});
+
+describe("exactOffers", () => {
+  const offer = (verdict: "GTIN_IN_STOCK" | "SIZE_IN_STOCK" | "UNVERIFIED", title: string) =>
+    ({ seller: title, title, url: "", checkoutUrl: null, direct: false, verdict, price: null, currency: null, sizeSeen: null, evidence: "", isSelf: false });
+  const offers = [offer("GTIN_IN_STOCK", "a"), offer("SIZE_IN_STOCK", "Saucony ProGrid Omni 9 Silver Pink"), offer("SIZE_IN_STOCK", "Saucony ProGrid Omni 9 St. Valentine"), offer("UNVERIFIED", "b")];
+
+  it("shows barcode matches only when the article has a barcode", () => {
+    expect(exactOffers(offers, { gtin: "195021032878", name: "Saucony ProGrid Omni 9 Silver Pink" }).map((o) => o.title)).toEqual(["a", "b"]);
+  });
+
+  it("without a barcode, asks for every word of the name", () => {
+    expect(exactOffers(offers, { gtin: null, name: "Saucony ProGrid Omni 9 Silver Pink" }).map((o) => o.title)).toEqual(["Saucony ProGrid Omni 9 Silver Pink"]);
   });
 });
