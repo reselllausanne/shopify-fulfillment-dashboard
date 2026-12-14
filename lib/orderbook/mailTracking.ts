@@ -301,14 +301,17 @@ export async function lookupUnitTracking(db: BookDb, unitId: string, actor: stri
   return { ok: false, message: `Rien de neuf dans les mails.${word}`, hit: r.hit, status: r.status };
 }
 
+/** Where the next automatic pass starts: purchases with no number yet would otherwise hold the first places for ever. */
+let sweepFrom = 0;
+
 /**
  * By itself: the purchases that still miss a parcel number (bought, 2 days or more), and those whose promised
- * delivery is past (late): one mailbox session, a few at a time, express and oldest first.
+ * delivery is past (late): one mailbox session, a few at a time, express and oldest first, each pass taking the next ones.
  */
 export async function sweepMailTracking(db: BookDb, now: Date = new Date(), limit = 20): Promise<{ looked: number; found: number; error: string | null }> {
   if (!mailboxConfigured()) return { looked: 0, found: 0, error: "mailbox not configured" };
   const recent = { gte: new Date(now.getTime() - 60 * DAY) };
-  const candidates = await db.orderBookUnit.findMany({
+  const all = await db.orderBookUnit.findMany({
     where: {
       supplierRef: { not: null },
       orderedAt: recent,
@@ -318,8 +321,10 @@ export async function sweepMailTracking(db: BookDb, now: Date = new Date(), limi
       ],
     },
     orderBy: [{ express: "desc" }, { orderedAt: "asc" }],
-    take: limit,
   });
+  if (sweepFrom >= all.length) sweepFrom = 0;
+  const candidates = all.slice(sweepFrom, sweepFrom + limit);
+  sweepFrom += candidates.length;
   if (!candidates.length) return { looked: 0, found: 0, error: null };
   let found = 0;
   try {
