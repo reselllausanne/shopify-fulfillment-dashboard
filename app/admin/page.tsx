@@ -210,7 +210,7 @@ export default function AdminDashboard() {
         <Section
           title="Problèmes"
           count={problems}
-          hint="Ce que l'acheteur automatique n'a pas pu acheter, avec son journal ; les achats annulés par le fournisseur, les colis sans numéro, les livraisons en retard. Le statut StockX dit si l'achat est parti. Une paire déjà chez le client n'est jamais ici."
+          hint="Après l'achat : colis sans numéro, livraisons en retard, écarts avec Galaxus et colis La Poste qui ne bougent pas. Le statut StockX dit si l'achat est parti. Une paire déjà chez le client n'est jamais ici."
           more={{ href: "/admin/achats", label: "Vue achats" }}
         >
           <PostAlerts report={post.data ?? null} error={post.error ?? null} />
@@ -220,7 +220,7 @@ export default function AdminDashboard() {
       ) : null}
 
       {tab === "achats" ? (
-        <Section title="À acheter" count={toBuy} hint="Commandées aujourd'hui, l'acheteur automatique ne les a pas encore regardées. Elles passent en « Problèmes » s'il n'y arrive pas ou après un jour." more={{ href: "/admin/achats", label: "Vue achats" }}>
+        <Section title="À acheter" count={toBuy} hint="Toutes les paires pas encore achetées ou annulées par le fournisseur, avec le journal de l'acheteur automatique." more={{ href: "/admin/achats", label: "Vue achats" }}>
           <TodoBody isAdmin search={search} section="TO_BUY" todo={todo} onChanged={reloadOrders} />
         </Section>
       ) : null}

@@ -314,16 +314,12 @@ describe("the to-do as shown: one line per article to buy", () => {
 });
 
 describe("sectionOf (owner's dashboard)", () => {
-  const base = { issue: { kind: "TO_BUY" as const, text: "" }, task: null, excludedWord: null, ageDays: 0 };
-  it("a pair ordered today the buyer has not judged is simply to buy", () => {
+  const base = { issue: { kind: "TO_BUY" as const, text: "" } };
+  it("every pair still to buy is under purchases, whatever its age or the buyer's verdict", () => {
     expect(sectionOf(base)).toBe("TO_BUY");
+    expect(sectionOf({ issue: { kind: "SUPPLIER_CANCELLED", text: "" } })).toBe("TO_BUY");
   });
-  it("the buyer's verdict, an excluded brand or a day without a buy make it a problem", () => {
-    expect(sectionOf({ ...base, task: { reason: "Trop cher" } as never })).toBe("PROBLEM");
-    expect(sectionOf({ ...base, excludedWord: "bape" })).toBe("PROBLEM");
-    expect(sectionOf({ ...base, ageDays: 1 })).toBe("PROBLEM");
-  });
-  it("every other issue is a problem", () => {
-    for (const kind of ["SUPPLIER_CANCELLED", "NO_TRACKING", "LATE", "OLD"] as const) expect(sectionOf({ ...base, issue: { kind, text: "" } })).toBe("PROBLEM");
+  it("what went wrong after the purchase is a problem", () => {
+    for (const kind of ["NO_TRACKING", "LATE", "OLD"] as const) expect(sectionOf({ issue: { kind, text: "" } })).toBe("PROBLEM");
   });
 });

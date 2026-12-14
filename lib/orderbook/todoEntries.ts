@@ -4,14 +4,11 @@ import type { TodoGroup, TodoUnit } from "./todo";
 export type TodoSection = "PROBLEM" | "TO_BUY";
 
 /**
- * Pure. A pair simply waiting for the buyer (ordered today, no verdict yet) is "to buy"; everything else needs
- * a person: the buyer judged it and stopped, the brand is excluded, nobody bought it for a day, the supplier
- * cancelled, the parcel has no number, the delivery is late, the order is too old.
+ * Pure. Every pair still to buy is under "À acheter", whatever its age or the buyer's verdict (never bought,
+ * cancelled by the supplier); "Problèmes" is what went wrong after the purchase (late, no parcel number, too old).
  */
-export function sectionOf(u: Pick<TodoUnit, "issue" | "task" | "excludedWord" | "ageDays">): TodoSection {
-  if (u.issue.kind !== "TO_BUY") return "PROBLEM";
-  if (u.task || u.excludedWord) return "PROBLEM";
-  return u.ageDays >= 1 ? "PROBLEM" : "TO_BUY";
+export function sectionOf(u: Pick<TodoUnit, "issue">): TodoSection {
+  return u.issue.kind === "TO_BUY" || u.issue.kind === "SUPPLIER_CANCELLED" ? "TO_BUY" : "PROBLEM";
 }
 
 /** One line of the to-do as shown: a single unit, or the units to buy of one article and size folded together. */
