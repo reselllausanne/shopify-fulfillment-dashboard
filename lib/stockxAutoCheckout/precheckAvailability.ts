@@ -14,6 +14,7 @@ import { validateGtin } from "@/app/lib/normalize";
 import { normSizeEU, styleIdFromSku } from "@/lib/stockxAutoCheckout/prebuyDedupe";
 import { skuCaseVariants } from "@/lib/stockxAutoCheckout/skuCaseVariants";
 import type { StockxDesiredLane, StockxPrecheckStatus } from "@/lib/stockxAutoCheckout/types";
+import { isInStockFixedPriceProduct } from "@/shopify/inventory/inStockFixedPrice";
 
 /** StockX-origin SupplierVariant id prefix (see galaxus/jobs/stxSync.ts). */
 const STX_PREFIX = "stx_";
@@ -72,7 +73,8 @@ const DEFAULT_MARGIN_FLOOR_PCT = 0.05;
 const DEFAULT_STALE_HOURS = 24;
 
 /**
- * Brands / lines we must NOT source on StockX (not website stock): Fear of God *Essentials*.
+ * Brands / lines we must NOT source on StockX (not website stock).
+ * Fear of God *Essentials*: only the SKUs we stock (fixed-price registry); every other Essentials item is bought.
  * Extendable via STOCKX_AUTOBUY_EXCLUDE_KEYWORDS (comma-separated, case-insensitive substring).
  * BAPE is bought on StockX except the owned fixed-price stock (see nonStockxBuyable).
  * Crocs are not in this list. Only Flash / Lightning McQueen clogs are never-buy.
@@ -87,14 +89,22 @@ function excludeKeywords(): string[] {
   return [...BASE_EXCLUDE_KEYWORDS, ...extra];
 }
 
+/** Pure: an Essentials line we stock. Registry SKU or product id only: its title patterns also match colours we do not hold. */
+export function isOwnedEssentials(line: { title?: string | null; sku?: string | null; productId?: string | null }): boolean {
+  if (!/essentials/i.test(`${line.title ?? ""} ${line.sku ?? ""}`)) return false;
+  return isInStockFixedPriceProduct({ sku: line.sku, productId: line.productId });
+}
+
 /** True when a line's title/sku matches an excluded (non-website-stock) brand. */
-export function isStockxAutoBuyExcluded(line: { title?: string | null; sku?: string | null }): {
+export function isStockxAutoBuyExcluded(line: { title?: string | null; sku?: string | null; productId?: string | null }): {
   excluded: boolean;
   keyword?: string;
 } {
   const hay = `${line.title ?? ""} ${line.sku ?? ""}`.toLowerCase();
   for (const kw of excludeKeywords()) {
-    if (kw && hay.includes(kw)) return { excluded: true, keyword: kw };
+    if (!kw || !hay.includes(kw)) continue;
+    if (kw === "essentials" && !isOwnedEssentials(line)) continue;
+    return { excluded: true, keyword: kw };
   }
   return { excluded: false };
 }

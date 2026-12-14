@@ -265,7 +265,8 @@ async function buyerStatus(): Promise<OpsBuyerStatusDto> {
     spentChf: num(st.spentChf),
     spendCapChf: num(st.spendCapChf),
     cardAlert: card && (card as { active?: boolean }).active !== false ? { orderRef: String(card.orderRef ?? ""), title: String(card.title ?? ""), at: String(card.at ?? "") } : null,
-    warehouseInQueue: ["1", "true", "yes", "on"].includes(String(process.env.STOCKX_BUYER_GALAXUS_WAREHOUSE ?? "").toLowerCase()),
+    // Same default as the buyer (on). The web container does not load buyer.env.
+    warehouseInQueue: !["0", "false", "no", "off"].includes(String(process.env.STOCKX_BUYER_GALAXUS_WAREHOUSE ?? "").toLowerCase()),
   };
 }
 

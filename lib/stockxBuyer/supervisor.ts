@@ -203,7 +203,8 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): SupervisorC
     liveGate: bool(env.STOCKX_BUYER_LIVE_GATE, true),
     goatHoldMs: num(env.GOAT_HOLD_MINUTES, 30) * 60_000,
     spendCapChf: parseSpendCapChf(env.STOCKX_BUYER_SPEND_CAP_CHF),
-    galaxusWarehouse: bool(env.STOCKX_BUYER_GALAXUS_WAREHOUSE, false),
+    // Warehouse orders queue with direct delivery, oldest first. "0" takes them out.
+    galaxusWarehouse: bool(env.STOCKX_BUYER_GALAXUS_WAREHOUSE, true),
   };
 }
 
