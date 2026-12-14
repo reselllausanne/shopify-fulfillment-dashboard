@@ -622,6 +622,15 @@ export default function PackingPage() {
     if (got) await afterClaim(got.entry, got.boxed, null, got.known);
   };
 
+  /** Every carton of this station leaves at once: one shipment and its documents per carton, one after the other. */
+  const closeAllCartons = async () => {
+    const mine = parcels.filter((p) => p.kind === "BOX" && !p.foreign && p.entries.length);
+    if (!mine.length) return;
+    const pairs = mine.reduce((n, p) => n + p.entries.length, 0);
+    if (!window.confirm(`Expédier ${mine.length} carton(s), ${pairs} paire(s), et imprimer leurs documents ?`)) return;
+    for (const p of mine) await closeCarton(p);
+  };
+
   /** Every pair of this station's carton goes back out (nothing shipped). */
   const emptyCarton = async (parcel: Parcel) => {
     if (!window.confirm(`Vider ${parcel.label} (${parcel.entries.length} paire(s)) ? Rien n'est expédié, les paires redeviennent à emballer.`)) return;
@@ -723,6 +732,13 @@ export default function PackingPage() {
         ))}
       </div>
 
+      {parcels.filter((p) => p.kind === "BOX" && !p.foreign && p.entries.length).length > 1 ? (
+        <div className="mb-2 flex justify-end">
+          <Btn variant="primary" disabled={busy} onClick={() => void flow.run(closeAllCartons)}>
+            Fermer et expédier tous les cartons ({parcels.filter((p) => p.kind === "BOX" && !p.foreign && p.entries.length).length})
+          </Btn>
+        </div>
+      ) : null}
       {parcels.length || emptyBoxes.length ? (
         <div className="mb-4 grid gap-3 lg:grid-cols-2">
           {parcels.map((p) => (
