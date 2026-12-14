@@ -247,7 +247,7 @@ type SwissPostTrackingResponse = {
   retryAfter?: string | null;
 };
 
-async function swissPostTrackingFetch(path: string, language: string): Promise<SwissPostTrackingResponse> {
+async function swissPostTrackingFetch(path: string, language: string, post?: string): Promise<SwissPostTrackingResponse> {
   const endpoint = resolveTrackingEndpoint();
   const clientId = resolveTrackingClientId();
   const clientSecret = resolveTrackingClientSecret();
@@ -266,12 +266,14 @@ async function swissPostTrackingFetch(path: string, language: string): Promise<S
   try {
     return await swissPostHttpsJsonWithRetry({
       url,
-      method: "GET",
+      method: post === undefined ? "GET" : "POST",
       headers: {
         accept: "application/json",
         authorization: `Bearer ${token}`,
         "accept-language": language,
+        ...(post === undefined ? {} : { "content-type": "application/json" }),
       },
+      body: post,
       timeoutMs: 12_000,
       attempts: 2,
       label: "tracking",
@@ -318,4 +320,9 @@ export async function fetchSwissPostMailpieceEvents(
     throw new Error("Missing Swiss Post mailpieceKey");
   }
   return swissPostTrackingFetch(`/mailpieces/${key}/events/`, language);
+}
+
+/** Up to 50 parcel numbers in one call (POST /mailpieces/?ids=). Numbers Swiss Post does not know are left out (206). */
+export async function fetchSwissPostMailpiecesByIds(ids: string[], language = "fr"): Promise<SwissPostTrackingResponse> {
+  return swissPostTrackingFetch(`/mailpieces/?ids=${ids.slice(0, 50).map(encodeURIComponent).join(",")}&limit=200`, language, "{}");
 }

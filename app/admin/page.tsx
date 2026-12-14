@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { OpenOrdersAnswer } from "@/app/api/admin/open-orders/route";
 import { ReturnFileLine } from "@/app/sav/_components/ReturnFileLine";
 import { TaskItem } from "@/app/sav/_components/TaskItem";
@@ -12,6 +12,9 @@ import { sectionOf } from "@/lib/orderbook/todoEntries";
 import type { SavToday } from "@/lib/sav/today";
 import { GalaxusPortalProblems } from "./_components/GalaxusPortal";
 import { usePoll } from "./_components/usePoll";
+import { PostAlerts } from "./_components/PostAlerts";
+import { OpenOrdersTable } from "./_components/OpenOrdersTable";
+import type { PostAlertReport } from "@/lib/lostParcel/postAlerts";
 import type { PortalStatus } from "@/lib/galaxus/portalDownload";
 import type { PortalSummary } from "@/lib/galaxus/portalReports";
 
@@ -27,7 +30,7 @@ const TODAY = new Intl.DateTimeFormat("fr-CH", { timeZone: "Europe/Zurich", week
 const TIME = new Intl.DateTimeFormat("fr-CH", { timeZone: "Europe/Zurich", hour: "2-digit", minute: "2-digit" });
 const fmtDate = (iso: string) => new Date(iso).toLocaleDateString("fr-CH", { day: "2-digit", month: "2-digit", year: "2-digit", timeZone: "Europe/Zurich" });
 
-type Tab = "problemes" | "achats" | "transit" | "retours";
+type Tab = "problemes" | "achats" | "transit" | "retours" | "toutes";
 type Today = SavToday & { role: string };
 
 function Section({ title, count, hint, more, children }: { title: string; count: number; hint?: string; more?: { href: string; label: string }; children: React.ReactNode }) {
@@ -103,7 +106,12 @@ export default function AdminDashboard() {
   const sav = usePoll<Today>("/api/sav/today", EVERY_MS);
   const portal = usePoll<{ ok: true; summary: PortalSummary | null; status: PortalStatus | null }>("/api/admin/galaxus-portal", 10 * 60_000);
   const [tab, setTab] = useState<Tab>("problemes");
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("tab") === "toutes") setTab("toutes");
+  }, []);
   const [failure, setFailure] = useState<string | null>(null);
+  const post = usePoll<{ ok: true } & PostAlertReport>("/api/admin/post-alerts", 10 * 60_000);
+  const [search, setSearch] = useState("");
 
   const units = todo.data?.units;
   const problems = useMemo(() => (units ?? []).filter((u) => sectionOf(u) === "PROBLEM").length, [units]);
@@ -124,10 +132,11 @@ export default function AdminDashboard() {
   const readAt = todo.data?.at ? TIME.format(new Date(todo.data.at)) : null;
   const todoError = todo.error ? (todo.error instanceof Error ? todo.error.message : String(todo.error)) : null;
   const tabs: Array<[Tab, string, number | null, "red" | "amber" | "slate"]> = [
-    ["problemes", "Problèmes", todo.data ? problems : null, "red"],
+    ["problemes", "Problèmes", todo.data ? problems + (post.data?.alerts.length ?? 0) : null, "red"],
     ["achats", "À acheter", todo.data ? toBuy : null, "amber"],
     ["transit", "En route", orders.data ? transit.length : null, "slate"],
     ["retours", "Retours", sav.data ? returnTasks.length + returnFiles.length : null, "amber"],
+    ["toutes", "Toutes les commandes", orders.data ? orders.data.rows.length : null, "slate"],
   ];
 
   return (
@@ -146,12 +155,16 @@ export default function AdminDashboard() {
           ) : null}
         </div>
         <div className="flex flex-wrap gap-2">
-          <Link href="/sav/commande" className={btnCls()}>
-            Fiche commande
-          </Link>
-          <Link href="/admin/commandes" className={btnCls()}>
-            Toutes les commandes
-          </Link>
+          <input
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setTab("toutes");
+            }}
+            placeholder="Chercher : n° de commande ou client"
+            aria-label="Chercher une commande"
+            className="w-72 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-900"
+          />
           <Btn onClick={reloadAll} busy={todo.loading}>
             Actualiser
           </Btn>
@@ -199,6 +212,7 @@ export default function AdminDashboard() {
           hint="Ce que l'acheteur automatique n'a pas pu acheter, avec son journal ; les achats annulés par le fournisseur, les colis sans numéro, les livraisons en retard. Le statut StockX dit si l'achat est parti. Une paire déjà chez le client n'est jamais ici."
           more={{ href: "/admin/achats", label: "Vue achats" }}
         >
+          <PostAlerts report={post.data ?? null} error={post.error ?? null} />
           <GalaxusPortalProblems summary={portal.data?.summary ?? null} status={portal.data?.status ?? null} />
           <TodoBody isAdmin section="PROBLEM" todo={todo} onChanged={reloadOrders} />
         </Section>
@@ -211,11 +225,13 @@ export default function AdminDashboard() {
       ) : null}
 
       {tab === "transit" ? (
-        <Section title="En route" count={transit.length} hint="Achetées et pas encore arrivées, sans retard. Rien à faire : elles basculent en « Problèmes » si la promesse passe ou si le colis n'a pas de numéro." more={{ href: "/admin/commandes", label: "Toutes les commandes" }}>
+        <Section title="En route" count={transit.length} hint="Achetées et pas encore arrivées, sans retard. Rien à faire : elles basculent en « Problèmes » si la promesse passe ou si le colis n'a pas de numéro." >
           {orders.error ? <Banner tone="red">Liste indisponible : {orders.error}</Banner> : null}
           <TransitTable rows={transit} />
         </Section>
       ) : null}
+
+      {tab === "toutes" ? <OpenOrdersTable orders={orders} q={search} /> : null}
 
       {tab === "retours" ? (
         <>
