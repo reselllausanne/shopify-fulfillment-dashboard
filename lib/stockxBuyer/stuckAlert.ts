@@ -56,6 +56,16 @@ export function stuckAlertText(lines: StuckLine[]): { subject: string; text: str
   };
 }
 
+/** Pure: phone notification for a line the buyer stopped retrying. */
+export function stuckPush(line: Pick<StuckLine, "orderRef" | "title" | "cls" | "count" | "detail">): { title: string; message: string } {
+  const m = /page ([\d.]+) vs live ([A-Z]+) ([\d.]+)/.exec(line.detail ?? "");
+  const why =
+    line.cls === "price_moved" && m
+      ? `prix sur la page ${m[1]} CHF, cotation ${m[3]} CHF : écart trop grand, le buyer refuse de payer`
+      : `${line.cls} x${line.count}${line.detail ? ` — ${line.detail.slice(0, 140)}` : ""}`;
+  return { title: `Bloquée ${line.orderRef}`, message: `${line.title}\n${why}.\nLe buyer ne réessaie plus.`.slice(0, 400) };
+}
+
 /** Record a stuck line; email the full stuck list once per newly stuck line. Never throws. */
 export async function noteStuckLine(line: Omit<StuckLine, "at">): Promise<boolean> {
   try {
@@ -70,9 +80,8 @@ export async function noteStuckLine(line: Omit<StuckLine, "at">): Promise<boolea
     const sent = await sendStockxEmail(subject, text).catch(() => false);
     await postSlack(`:no_entry: ${subject}\n${text}`).catch(() => false);
     await notifyNtfy({
-      title: "Achat en boucle",
-      message: `${line.orderRef} ${line.title} ${line.cls}`.slice(0, 300),
-      priority: "default",
+      ...stuckPush(line),
+      priority: "high",
       tags: ["repeat"],
       dedupeKey: `stuck:${line.key}`,
     });

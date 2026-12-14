@@ -50,6 +50,7 @@ import { postSlack } from "@/lib/stockxAuthAlert";
 import { raiseCardDeclined, readCardAlert } from "@/lib/stockxBuyer/cardAlert";
 import { isMaxAttemptsReason } from "@/lib/stockxBuyer/attemptCap";
 import { noteStuckLine } from "@/lib/stockxBuyer/stuckAlert";
+import { priceMovedReads, stablePageTotal, trustStablePage } from "@/lib/stockxBuyer/stablePagePrice";
 import { maybeDailyShopifySla, noteShopifySla, slaCause, type SlaLine } from "@/lib/stockxBuyer/slaAlert";
 import { notifyNtfy } from "@/lib/notify/ntfy";
 import { CARD_DECLINED_HALT_REASON } from "@/lib/stockxPaymentDiag";
@@ -474,6 +475,16 @@ async function liveGateFor(
   return { kind: "refuse", verdict, hint };
 }
 
+/** A line refused on price_moved whose page kept showing one total: that total replaces the quote. */
+async function withStablePage(rt: Runtime, key: string, hint: LiveQuoteHint | null, ledger: { events?: LedgerEvent[] }): Promise<LiveQuoteHint | null> {
+  if (!hint || !String(rt.states.get(key)?.reason ?? "").includes("price_moved")) return hint;
+  ledger.events ??= await readEvents();
+  const stable = stablePageTotal(priceMovedReads(ledger.events, key));
+  if (!stable) return hint;
+  log(`stable page ${key} ${stable.lane} ${stable.pageChf.toFixed(2)} — page trusted over live quote`);
+  return trustStablePage(hint, stable);
+}
+
 /** Live gate verdict → the same outcome the browser would have produced, without the browser. */
 function liveGateRawResult(verdict: Exclude<LiveGateVerdict, { status: "buyable" | "wrong_lane_only" }>): RawCheckoutResult {
   const reason = verdict.status === "oos_no_ask" ? "oos_no_ask" : verdict.status === "cap" ? "cap" : "margin";
@@ -549,6 +560,7 @@ function matchResult(
 async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number> {
   const batch: ShopifyJob[] = [];
   const hints = new Map<string, LiveQuoteHint>();
+  const ledger: { events?: LedgerEvent[] } = {};
   for (const j of ordered) {
     if (batch.length >= rt.cfg.batchSize) break;
     if (!(await isOn()) && !rt.cfg.once) break;
@@ -604,7 +616,8 @@ async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number>
         );
         continue;
       }
-      if (gate.hint) hints.set(j.key, gate.hint);
+      const hint = await withStablePage(rt, j.key, gate.hint, ledger);
+      if (hint) hints.set(j.key, hint);
       log(`live gate ${j.orderRef} ok — ${gate.detail}`);
     }
     if (await goatHold(rt, { ...j, lane: j.express ? "EXPRESS" : "STANDARD", slug: j.slug })) {
@@ -830,6 +843,7 @@ async function galaxusPhase(rt: Runtime, beforeMs: number | null = null): Promis
   if (!todo.length) return 0;
   log(`galaxus todo=${all.length} now=${todo.length}${beforeMs != null ? ` (≤ ${new Date(beforeMs).toISOString().slice(0, 10)})` : ""}`);
   let done = 0;
+  const ledger: { events?: LedgerEvent[] } = {};
   // Browser attempts are the scarce resource. Non-StockX lines are an instant verdict:
   // they must not eat the per-cycle slots (278 todo were 90 % non-StockX = 20+ cycles).
   let browserTried = 0;
@@ -882,7 +896,7 @@ async function galaxusPhase(rt: Runtime, beforeMs: number | null = null): Promis
         handled += 1;
         continue;
       }
-      liveQuote = gated.hint;
+      liveQuote = await withStablePage(rt, key, gated.hint, ledger);
       if (gated.detail) log(`live gate galaxus ${pair.galaxusOrderId} u${pair.unitIndex} ok — ${gated.detail}`);
     }
     if (!forced && !caps.has(String(pair.galaxusOrderId)) && (await galaxusGoatHold(rt, pair, key))) continue;
@@ -1323,6 +1337,17 @@ export async function runSupervisor(cfg: SupervisorConfig): Promise<void> {
     `start dry=${cfg.dryRun} shopify=${cfg.shopify} galaxus=${cfg.galaxus} rebuy=${cfg.rebuy} batch=${cfg.batchSize} shopifyAccount=${shopifyStockxAccount()}` +
       (cfg.spendCapChf != null ? ` spend=${rt.spentChf}+ext${rt.externalChf}/${cfg.spendCapChf}` : "")
   );
+  // 7–10.12: STOCKX_BUYER_SHOPIFY=0 left on for three days, no Shopify order bought, nobody told.
+  if (!cfg.shopify && !cfg.dryRun && !cfg.once) {
+    await notifyNtfy({
+      title: "Achats Shopify coupés",
+      message: "Le buyer tourne sans acheter les commandes Shopify (STOCKX_BUYER_SHOPIFY=0). Remettre à 1 dans buyer.env.",
+      priority: "high",
+      tags: ["warning"],
+      dedupeKey: "shopify-off",
+      dedupeTtlMs: 2 * 3600_000,
+    });
+  }
   let beatTimer: ReturnType<typeof setInterval> | null = null;
   let lastSentinelAt = 0;
   try {
