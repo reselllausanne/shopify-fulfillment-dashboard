@@ -360,11 +360,13 @@ export default function PackingPage() {
     if (parcel && parcel.kind === "ORDER") {
       const others = siblingsOf(entry.parcel, known, new Set(parcel.entries.map((e) => e.key)), new Set(), parcel.entries.map((e) => e.scanCode ?? "").filter(Boolean));
       const here = others.filter((s) => s.here && s.state !== "IN_PARCEL");
-      flow.notify(
-        here.length ? "warn" : "ok",
-        `${entry.parcelLabel} · ${parcel.entries.length} sur ${parcel.expected}`,
-        here.length ? `${headOf(entry.row)}. À prendre avec : ${here.map((s) => `${headOf(s.row)} (${s.words})`).join(" · ")}` : `${headOf(entry.row)}. Autres paires pas encore là : « Envoi partiel » pour l'expédier seule.`
-      );
+      // Scan → label: the order's other pairs are not in the building, so this pair leaves now, alone. Only a pair
+      // whose sibling is already here waits for it (one parcel, one label), and the parcel closes on that scan.
+      if (!here.length) {
+        await closeOrder(parcel);
+        return;
+      }
+      flow.notify("warn", `${entry.parcelLabel} · ${parcel.entries.length} sur ${parcel.expected}`, `${headOf(entry.row)}. À prendre avec : ${here.map((s) => `${headOf(s.row)} (${s.words})`).join(" · ")}`);
     } else flow.notify("ok", entry.parcelLabel, headOf(entry.row));
   };
 
@@ -640,7 +642,8 @@ export default function PackingPage() {
   }, [d, rows]);
 
   const inParcels = useMemo(() => [...entries, ...boxEntriesOf(session, rows)], [entries, session, rows]);
-  const parcels = useMemo(() => parcelsOf(inParcels, rows), [inParcels, rows]);
+  // Each station sees its own parcels and cartons only; another station's stay theirs (the server still refuses a pair they hold).
+  const parcels = useMemo(() => parcelsOf(inParcels, rows).filter((p) => !p.foreign), [inParcels, rows]);
   const inParcel = useMemo(() => new Set(inParcels.map((e) => e.key)), [inParcels]);
   const siblingsByParcel = useMemo(() => {
     const out = new Map<string, ReturnType<typeof siblingsOf>>();
