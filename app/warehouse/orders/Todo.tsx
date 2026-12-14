@@ -385,7 +385,7 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo, search }: { 
             Meilleure source
           </Btn>
         ) : null}
-        <Btn size="sm" busy={busy === u.id} onClick={() => void openShops(u)} title="Les boutiques que Google Shopping liste pour ce code-barres">
+        <Btn size="sm" busy={busy === u.id} onClick={() => void openShops(u)} title="Les boutiques dont la fiche porte ce code-barres">
           Où acheter ailleurs
         </Btn>
         {/* A bought pair is followed by the StockX and parcel jobs: nothing to press. */}
@@ -610,17 +610,16 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo, search }: { 
         >
           <p className="mb-3 text-sm text-slate-700 dark:text-slate-300">
             {head(shops.u)}
-            {shops.u.gtin ? ` · ${shops.u.gtin}` : ""}. Les boutiques que Google connaît pour cet article sont ouvertes une à une : celles qui vendent ce code-barres ou cette taille, en stock, viennent en premier avec le lien du panier. Les autres sont des pistes à vérifier. Rien n'est acheté ici.
+            {shops.u.gtin ? ` · ${shops.u.gtin}` : ""}. Seules les boutiques dont la fiche porte ce code-barres sont montrées. Rien n'est acheté ici.
             {shops.u.task?.bestBuyChf != null ? ` Meilleur achat StockX connu : ${chf(shops.u.task.bestBuyChf)}.` : ""}
           </p>
           {!shops.result ? (
             <Loading label="Recherche des boutiques, puis lecture de chaque fiche produit (jusqu'à 30 secondes)…" />
           ) : !shops.result.ok ? (
             <Notice tone="amber">{shops.result.error}</Notice>
-          ) : shops.result.offers.length === 0 && shops.result.unverified.length === 0 ? (
-            <EmptyState title="Aucune boutique trouvée pour cet article.">
-              {shops.result.checked > 0 ? `${shops.result.checked} fiche(s) de boutique lue(s) : aucune ne vend ce code-barres ou cette taille en stock. ` : ""}
-              {shops.result.dropped > 0 ? `Google Shopping n'a proposé que des articles sans rapport (${shops.result.dropped} écartés).` : shops.result.checked === 0 ? "Google ne connaît aucune boutique pour cet article." : ""}
+          ) : shops.result.offers.length === 0 ? (
+            <EmptyState title="Aucune boutique ne vend ce code-barres.">
+              {shops.result.checked > 0 ? `${shops.result.checked} fiche(s) de boutique lue(s).` : "Google ne connaît aucune boutique pour cet article."}
             </EmptyState>
           ) : (
             <div className="space-y-4">
@@ -652,36 +651,6 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo, search }: { 
                           </a>
                         ) : null}
                         <Btn size="sm" className="ml-auto" onClick={() => setEntering({ u: shops.u, form: emptySupply(shops.u, o.seller) })}>
-                          Acheté ici
-                        </Btn>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              ) : null}
-              {shops.result.unverified.length > 0 ? (
-                <section>
-                  <h3 className="mb-1 text-sm font-semibold text-slate-900 dark:text-slate-100">Vu sur Google Shopping, à vérifier ({shops.result.unverified.length})</h3>
-                  <p className="mb-1 text-xs text-slate-500 dark:text-slate-400">
-                    {shops.result.checked > 0 ? `${shops.result.checked} fiche(s) de boutique lue(s)` : "Aucune fiche de boutique n'a pu être lue"}
-                    {shops.result.offers.length === 0 && shops.result.checked > 0 ? " : aucune ne vend ce code-barres ou cette taille en stock" : ""}. Prix Google, pointure à vérifier sur la boutique.
-                  </p>
-                  <ul className="divide-y divide-slate-100 text-sm dark:divide-slate-800">
-                    {shops.result.unverified.map((o, i) => (
-                      <li key={`${o.seller}-${i}`} className="flex flex-wrap items-center gap-3 py-2">
-                        <span className="min-w-[10rem] font-semibold">
-                          {o.seller ?? "Boutique"}
-                          {o.isSelf ? <Chip tone="slate" className="ml-1.5">nous</Chip> : null}
-                        </span>
-                        <span className="tabular-nums">{chf(o.priceChf)}</span>
-                        {o.priceChf != null && shops.u.task?.bestBuyChf != null && o.priceChf < shops.u.task.bestBuyChf ? <Chip tone="green">moins cher que StockX</Chip> : null}
-                        {o.title ? <span className="min-w-0 flex-1 truncate text-xs text-slate-500 dark:text-slate-400" title={o.title}>{o.title}</span> : null}
-                        {o.url ? (
-                          <a className="text-sm underline" href={o.url} target="_blank" rel="noopener noreferrer">
-                            {o.searchLink ? "Chercher chez eux →" : "Voir l'offre →"}
-                          </a>
-                        ) : null}
-                        <Btn size="sm" className="ml-auto" onClick={() => setEntering({ u: shops.u, form: emptySupply(shops.u, o.seller ?? "") })}>
                           Acheté ici
                         </Btn>
                       </li>
