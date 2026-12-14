@@ -405,8 +405,8 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo }: { isAdmin:
           {u.supplier.name || u.supplier.ref ? "Compléter l'achat" : "Saisir l'achat"}
         </Btn>
         {u.supplier.ref && (!u.supplier.tracking || u.issue.kind === "LATE" || u.issue.kind === "OLD") ? (
-          <Btn size="sm" busy={busy === u.id} onClick={() => mailLookup(u)} title="Lit les mails du fournisseur sur cet achat : numéro de colis, et « livrée » quand il le dit">
-            {u.supplier.tracking ? "Vérifier dans les mails" : "Chercher le suivi dans les mails"}
+          <Btn size="sm" busy={busy === u.id} onClick={() => mailLookup(u)} title="Lit l'achat sur StockX, puis les mails du fournisseur pour le numéro de colis">
+            {u.supplier.tracking ? "Vérifier le suivi" : "Chercher le suivi"}
           </Btn>
         ) : null}
         {isAdmin && u.task?.actions.includes("hold") ? (
