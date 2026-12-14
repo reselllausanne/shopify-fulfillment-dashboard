@@ -19,7 +19,6 @@ import { startPartnerPayoutsLoop } from "@/lib/partnerPayouts/loop";
 import { startMailTrackingLoop } from "@/lib/orderbook/mailTracking";
 import { startStockxSyncLoop } from "@/lib/orderbook/stockxSync";
 import { startWarehouseChannelStockLoop } from "@/lib/warehouseChannelStock/loop";
-import { startReturnsAutoAcceptLoop } from "@/shopify/returns/autoAccept";
 import {
   OPS_GLD_REFRESH_JOB,
   OPS_IMAGE_SYNC_JOB,
@@ -64,8 +63,6 @@ async function run() {
   startLostParcelLoop();
   // Off unless PARTNER_PAYOUTS=1: shipped sales of depositor pairs → ledger entries (lib/partnerPayouts).
   startPartnerPayoutsLoop();
-  // On unless RETURNS_AUTO_ACCEPT=0: customer return requests on Shopify are accepted and the label sent.
-  startReturnsAutoAcceptLoop();
 
   for (;;) {
     let claimed = false;
