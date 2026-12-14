@@ -1,4 +1,4 @@
-/** Mirakl return lines often carry shop/product ids; THE_/STX_ lives on `DecathlonOrderLine.offerSku`. */
+/** Mirakl return lines often carry shop/product ids; STX_ lives on `DecathlonOrderLine.offerSku`. */
 export function resolveDecathlonReturnOfferSku(row: {
   offerSku?: string | null;
   productId?: string | null;
@@ -7,13 +7,9 @@ export function resolveDecathlonReturnOfferSku(row: {
   const lineSku = row.orderLine?.offerSku?.trim() ?? null;
   const rowSku = row.offerSku?.trim() ?? null;
   const productId = row.productId?.trim() ?? null;
-  const isTheStx = (s: string | null) => {
-    if (!s) return false;
-    const l = s.toLowerCase();
-    return l.startsWith("the_") || l.startsWith("stx_");
-  };
-  if (isTheStx(lineSku)) return lineSku;
-  if (isTheStx(rowSku)) return rowSku;
-  if (isTheStx(productId)) return productId;
+  const isStx = (s: string | null) => Boolean(s && s.toLowerCase().startsWith("stx_"));
+  if (isStx(lineSku)) return lineSku;
+  if (isStx(rowSku)) return rowSku;
+  if (isStx(productId)) return productId;
   return lineSku ?? rowSku ?? productId ?? null;
 }

@@ -126,7 +126,6 @@ export function resolveOfferLogisticClass(candidate: DecathlonExportCandidate): 
 
 export function resolveOfferLeadTimeToShip(candidate: DecathlonExportCandidate): string {
   const supplierKey = extractSupplierKey(candidate);
-  if (supplierKey === "the") return "2";
   const deliveryType = String(candidate?.variant?.deliveryType ?? "").toLowerCase();
   if (deliveryType.includes("expedited")) return "1";
   if (deliveryType.includes("express")) return "2";

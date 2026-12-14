@@ -15,12 +15,10 @@ export const maxDuration = 60;
  *
  * Shows, per GTIN present in the physical mirror:
  *   - physical qty (Σ Bussigny/Antica/Lab/COLD BIEN)
- *   - which STX/THE SupplierVariant rows exist for the same GTIN (feed impact)
+ *   - which SupplierVariant rows exist for the same GTIN (feed impact)
  *   - the preferred location (lowest priority number).
  *
- * Purpose: sanity-check the additive merge before flipping the flag, and spot
- * GTIN collisions where both a THE_ and STX_ row exist (double-count risk pre
- * THE_ purge migration).
+ * Purpose: sanity-check the additive merge before flipping the flag.
  */
 export async function GET(req: Request) {
   const authError = checkSharedSecret(req);
@@ -41,7 +39,7 @@ export async function GET(req: Request) {
     const gtins = mirrorGtins.map((r) => r.gtin).filter(Boolean);
 
     if (gtins.length === 0) {
-      return NextResponse.json({ ok: true, rows: [], summary: { gtins: 0, withSupplier: 0, collisions: 0 } });
+      return NextResponse.json({ ok: true, rows: [], summary: { gtins: 0, withSupplier: 0 } });
     }
 
     const physical = await loadPhysicalMirrorStockByGtin(gtins);
@@ -81,16 +79,11 @@ export async function GET(req: Request) {
     }
 
     let withSupplier = 0;
-    let collisions = 0;
 
     const rows = gtins.map((gtin) => {
       const p = physical.get(gtin);
       const supplierList = byGtin.get(gtin) ?? [];
-      const supplierKeys = new Set(supplierList.map((s) => s.key));
-      const hasStx = supplierKeys.has("stx");
-      const hasThe = supplierKeys.has("the");
       if (supplierList.length > 0) withSupplier += 1;
-      if (hasStx && hasThe) collisions += 1;
       return {
         gtin,
         physicalQty: p?.qty ?? 0,
@@ -101,7 +94,6 @@ export async function GET(req: Request) {
           supplierVariantId: s.supplierVariantId,
           stock: s.stock,
         })),
-        collision_stx_and_the: hasStx && hasThe,
       };
     });
 
@@ -110,10 +102,6 @@ export async function GET(req: Request) {
       summary: {
         gtins: gtins.length,
         withSupplier,
-        collisions,
-        note: collisions > 0
-          ? "STX+THE collisions exist. Run the THE_ purge migration before flipping RESOLVER_MERGE_PHYSICAL, else physical qty risks double counting on non-winning row."
-          : "No STX+THE collisions among stocked physical GTINs.",
       },
       rows,
     });

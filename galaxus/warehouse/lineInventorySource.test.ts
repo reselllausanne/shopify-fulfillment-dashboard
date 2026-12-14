@@ -27,7 +27,6 @@ describe("GLD / Golden line detection", () => {
   it("surfaces GOLDEN warehouse hint", () => {
     expect(galaxusLineWarehouseStockHint({ providerKey: "GLD_4067" })).toBe("GOLDEN");
     expect(galaxusLineWarehouseStockHint({ supplierVariantId: "golden:9" })).toBe("GOLDEN");
-    expect(galaxusLineWarehouseStockHint({ supplierSku: "THE_x" })).toBe("MAISON");
   });
 
   it("AF1 White STX listing → GOLDEN buy-source override (no StockX)", () => {

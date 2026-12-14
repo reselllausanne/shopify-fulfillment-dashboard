@@ -741,9 +741,7 @@ export default function WarehouseBulkPage() {
                         !physicalOnHand &&
                         !isShipped &&
                         (proc?.source === "local_stock" ||
-                          proc?.source === "maison_stock" ||
                           proc?.source === "ner_stock" ||
-                          proc?.warehouseStockHint === "MAISON" ||
                           proc?.warehouseStockHint === "NER_STOCK");
                       const shipBusy = busy === `ship-${line.id}`;
                       const revenueChf = galaxusLineNetRevenueChf(line);
@@ -829,11 +827,7 @@ export default function WarehouseBulkPage() {
                                   <span className="text-gray-300 shrink-0">○</span>
                                 )}
                                 <span className="truncate">{buildLineTitle(line)}</span>
-                                {proc?.warehouseStockHint === "MAISON" ? (
-                                  <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-violet-100 text-violet-900 shrink-0">
-                                    THE / your stock
-                                  </span>
-                                ) : proc?.warehouseStockHint === "NER_STOCK" ? (
+                                {proc?.warehouseStockHint === "NER_STOCK" ? (
                                   <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-amber-100 text-amber-950 shrink-0">
                                     NER_ · partner stock
                                   </span>
@@ -1019,8 +1013,7 @@ export default function WarehouseBulkPage() {
                                 </div>
                               ) : !linked ? (
                                 <div className="text-amber-800 text-[11px]">
-                                  {proc?.warehouseStockHint === "MAISON" ||
-                                  proc?.warehouseStockHint === "NER_STOCK" ||
+                                  {proc?.warehouseStockHint === "NER_STOCK" ||
                                   proc?.warehouseStockHint === "GOLDEN" ? (
                                     <span>
                                       {proc?.warehouseStockHint === "GOLDEN"
@@ -1031,7 +1024,7 @@ export default function WarehouseBulkPage() {
                                                 : ""
                                             }. Do not buy StockX — order Golden, then mark shipped.`
                                           : "GLD/Golden — do not buy on StockX. Order on Golden manually, then mark shipped."
-                                        : "Supplier SKU THE_/the_ or NER_/ner_ — no StockX link. Mark shipped when ready."}
+                                        : "Supplier SKU NER_/ner_ — no StockX link. Mark shipped when ready."}
                                     </span>
                                   ) : stxSoldOut ? (
                                     <span>

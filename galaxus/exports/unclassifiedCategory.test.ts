@@ -37,7 +37,7 @@ describe("no guessed Sneakers category for non-footwear suppliers (Galaxus mail 
     for (const s of ["haw", "alt", "ven", "exl", "bwz", "wrk", "fan", "bae"]) {
       expect(defaultGalaxusProductKind(s)).toBe("unknown");
     }
-    for (const s of ["stx", "ner", "the", "gld", "nso"]) {
+    for (const s of ["stx", "ner", "gld", "nso"]) {
       expect(defaultGalaxusProductKind(s)).toBe("sneakers");
     }
     // Legacy callers without a supplier keep the old fallback.

@@ -9,11 +9,6 @@ import {
   chunkArray,
   remapRowsToExistingProviderKeyGtin,
 } from "@/galaxus/jobs/bulkSql";
-import {
-  gatePartnerSyncForTheSupplier,
-  isThePartnerUploadProviderKey,
-  isTheSupplierEnabled,
-} from "@/galaxus/supplier/theSupplierPolicy";
 
 type PartnerSyncOptions = {
   limit?: number;
@@ -40,18 +35,6 @@ function buildSupplierVariantId(providerKey: string, sku: string, sizeNormalized
   return `${cleanKey}:${cleanSku}-${cleanSize}`;
 }
 
-const emptyPartnerSyncResult = (startedAt: number): PartnerSyncResult => ({
-  scanned: 0,
-  processed: 0,
-  created: 0,
-  updated: 0,
-  skippedInvalid: 0,
-  removedZeroStock: 0,
-  mappingInserted: 0,
-  mappingUpdated: 0,
-  durationMs: Date.now() - startedAt,
-});
-
 /**
  * Newest upload per partner. Older uploads are history: replaying their RESOLVED rows re-creates
  * SupplierVariants the latest import already removed (NER: ~88k stale rows per cycle, stock up
@@ -73,12 +56,6 @@ export async function runPartnerSync(options: PartnerSyncOptions = {}): Promise<
   const offset = Math.max(options.offset ?? 0, 0);
   const partnerKeyFilter = normalizeProviderKey(options.partnerKey);
   const startedAt = Date.now();
-
-  const partnerGate = gatePartnerSyncForTheSupplier(partnerKeyFilter);
-  if (!partnerGate.allowed) {
-    console.info("[galaxus][sync:partner] skipped", { reason: partnerGate.reason, partnerKeyFilter });
-    return emptyPartnerSyncResult(startedAt);
-  }
 
   const latestUploadIds = await loadLatestPartnerUploadIds(partnerKeyFilter);
   const rows = await (prisma as any).partnerUploadRow.findMany({
@@ -118,10 +95,6 @@ export async function runPartnerSync(options: PartnerSyncOptions = {}): Promise<
   const seenSupplierVariantIds = new Set<string>();
   for (const row of rows) {
     const supplierCode = normalizeProviderKey(row.providerKey);
-    if (!isTheSupplierEnabled() && isThePartnerUploadProviderKey(row.providerKey)) {
-      skippedInvalid += 1;
-      continue;
-    }
     const gtin = validateGtin(row.gtinResolved) ? row.gtinResolved : null;
     if (!supplierCode || !gtin) {
       skippedInvalid += 1;

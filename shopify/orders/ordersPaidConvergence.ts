@@ -407,14 +407,13 @@ export async function processOrdersPaidPayload(
     schedulePostSaleMarketplacePricePush(null, Array.from(providerKeys));
   }
 
-  // Auto-match OrderMatch pour les lanes cost-0 (physical) et Money Kickz (inventoryItem.unitCost).
+  // Auto-match OrderMatch pour les lanes cost-0 (physical) et inventoryItem.unitCost.
   // Idempotent, ne touche pas aux matches manuels / StockX existants.
   if (orderId) {
     try {
       const autoMatch = await upsertAutoOrderMatchesForPaidOrder(orderId);
       if (
         autoMatch.fixedRule +
-          autoMatch.moneyKickz +
           autoMatch.physicalUnitCost +
           autoMatch.physicalZero >
           0 ||
@@ -424,7 +423,6 @@ export async function processOrdersPaidPayload(
           orderId,
           orderName: autoMatch.orderName,
           fixedRule: autoMatch.fixedRule,
-          moneyKickz: autoMatch.moneyKickz,
           physicalUnitCost: autoMatch.physicalUnitCost,
           physicalZero: autoMatch.physicalZero,
           skippedProtected: autoMatch.skippedProtected,

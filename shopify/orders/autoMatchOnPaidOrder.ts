@@ -6,8 +6,8 @@
  *
  * Ordre de résolution du coût par ligne:
  *   1. Ligne déjà matchée (MANUAL / StockX réel / manualCostOverride) → skip
- *   2. Fulfillment location NON physical/money-kickz → skip (laisse StockX auto-match faire)
- *   3. `inventoryItem.unitCost` > 0 (Essentials 26.45, Bape 35.20, AP 41, MK 59.96…) → cost = unitCost
+ *   2. Fulfillment location NON physical → skip (laisse StockX auto-match faire)
+ *   3. `inventoryItem.unitCost` > 0 (Essentials 26.45, Bape 35.20, AP 41…) → cost = unitCost
  *   4. Sinon (chaussures physical, retour, warehouse) → cost = 0 (already expensed)
  *
  * Format `shopifyLineItemId` = GID complet (`gid://shopify/LineItem/…`) pour matcher la
@@ -23,17 +23,12 @@ import { toShopifyOrderGid } from "@/app/lib/swissPostCustomerTracking";
 import { toShopifyCreatedAtStorage } from "@/app/utils/shopifySellDate";
 import { isPackageProtectionShopifyLine } from "@/app/utils/matching";
 import { resolveInStockFixedPriceRule } from "@/shopify/inventory/inStockFixedPrice";
-import {
-  isMoneyKickzLocationName,
-  isPhysicalFulfillmentLocationName,
-} from "@/shopify/orders/physicalFulfillmentLocations";
+import { isPhysicalFulfillmentLocationName } from "@/shopify/orders/physicalFulfillmentLocations";
 
 export const PHYSICAL_FULFILLMENT_MATCH_TYPE = "physical_fulfillment";
 export const PHYSICAL_FULFILLMENT_STATUS = "PHYSICAL_STOCK";
 export const FIXED_PRICE_MATCH_TYPE = "fixed_price_cost";
 export const FIXED_PRICE_STATUS = "FIXED_PRICE_COST";
-export const MONEY_KICKZ_MATCH_TYPE = "money_kickz_cost";
-export const MONEY_KICKZ_STATUS = "MONEY_KICKZ_COST";
 
 /** Format canonique du lineItemId dans OrderMatch (matches legacy UI/protection rows). */
 function toLineItemGid(idOrGid: string | null | undefined): string {
@@ -141,7 +136,6 @@ const ORDER_DETAILS_QUERY = /* GraphQL */ `
 export type AutoMatchResult = {
   orderName: string | null;
   fixedRule: number;
-  moneyKickz: number;
   /** Physical location with Shopify inventoryItem.unitCost > 0. */
   physicalUnitCost: number;
   /** Physical location, no unitCost — already-expensed shoes/returns. */
@@ -173,7 +167,7 @@ async function isMatchProtected(lineItemGid: string): Promise<boolean> {
 }
 
 /**
- * Auto-match cost-0 (physical) + inventoryItem.unitCost (Essentials/Bape/AP/MK/etc)
+ * Auto-match cost-0 (physical) + inventoryItem.unitCost (Essentials/Bape/AP/etc)
  * pour une commande Shopify donnée. Ne remplace pas les matches existants protégés.
  */
 export async function upsertAutoOrderMatchesForPaidOrder(
@@ -182,7 +176,6 @@ export async function upsertAutoOrderMatchesForPaidOrder(
   const result: AutoMatchResult = {
     orderName: null,
     fixedRule: 0,
-    moneyKickz: 0,
     physicalUnitCost: 0,
     physicalZero: 0,
     skippedProtected: 0,
@@ -237,9 +230,7 @@ export async function upsertAutoOrderMatchesForPaidOrder(
       continue;
     }
 
-    const physical = isPhysicalFulfillmentLocationName(loc.locationName);
-    const moneyKickz = isMoneyKickzLocationName(loc.locationName);
-    if (!physical && !moneyKickz) continue; // Laisse StockX auto-match faire son travail
+    if (!isPhysicalFulfillmentLocationName(loc.locationName)) continue; // Laisse StockX auto-match faire son travail
 
     if (await isMatchProtected(lineItemGid)) {
       result.skippedProtected += 1;
@@ -254,9 +245,8 @@ export async function upsertAutoOrderMatchesForPaidOrder(
 
     // Résolution du coût par priorité:
     //   1. Fixed-price rule (Essentials / Bape allowlist / AP) — source: code
-    //   2. Money Kickz location → inventoryItem.unitCost (required)
-    //   3. Physical location + inventoryItem.unitCost > 0 → use Shopify COGS
-    //   4. Physical location sans unitCost → 0 (chaussure/retour déjà expensé)
+    //   2. Physical location + inventoryItem.unitCost > 0 → use Shopify COGS
+    //   3. Physical location sans unitCost → 0 (chaussure/retour déjà expensé)
     const productId =
       li.variant?.product?.id?.match(/Product\/(\d+)/)?.[1] ??
       li.variant?.id?.match(/Product\/(\d+)/)?.[1] ??
@@ -268,7 +258,7 @@ export async function upsertAutoOrderMatchesForPaidOrder(
     let stockxStatus: string;
     let stockxOrderPrefix: string;
     let matchReasons: string[];
-    let bucket: "fixed" | "mk" | "physCost" | "physZero";
+    let bucket: "fixed" | "physCost" | "physZero";
 
     if (fixedRule) {
       supplierCost = Number((fixedRule.costChf * qty).toFixed(2));
@@ -280,23 +270,6 @@ export async function upsertAutoOrderMatchesForPaidOrder(
         `unit_cost:${fixedRule.costChf}`,
       ];
       bucket = "fixed";
-    } else if (moneyKickz) {
-      const unitCostRaw = Number(li.variant?.inventoryItem?.unitCost?.amount ?? 0);
-      if (!Number.isFinite(unitCostRaw) || unitCostRaw <= 0) {
-        result.errors.push(`line ${lineItemGid} money-kickz missing unitCost`);
-        continue;
-      }
-      const unitCost = Number(unitCostRaw.toFixed(4));
-      supplierCost = Number((unitCost * qty).toFixed(2));
-      matchType = MONEY_KICKZ_MATCH_TYPE;
-      stockxStatus = MONEY_KICKZ_STATUS;
-      stockxOrderPrefix = "MK";
-      matchReasons = [
-        "money_kickz_unit_cost",
-        `location:${loc.locationName}`,
-        `unit_cost:${unitCost}`,
-      ];
-      bucket = "mk";
     } else {
       const unitCostRaw = Number(li.variant?.inventoryItem?.unitCost?.amount ?? 0);
       matchType = PHYSICAL_FULFILLMENT_MATCH_TYPE;
@@ -371,7 +344,6 @@ export async function upsertAutoOrderMatchesForPaidOrder(
         },
       });
       if (bucket === "fixed") result.fixedRule += 1;
-      else if (bucket === "mk") result.moneyKickz += 1;
       else if (bucket === "physCost") result.physicalUnitCost += 1;
       else result.physicalZero += 1;
     } catch (err: any) {

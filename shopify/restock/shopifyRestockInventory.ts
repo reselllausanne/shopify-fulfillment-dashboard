@@ -948,7 +948,7 @@ export async function restockShopifyVariantByGtin(input: {
 
     // Physical restock invariant: same variant must not keep dropship/Website
     // (Chemin) qty > 0 — checkout would sell StockX stock while we hold physical.
-    // ONLINE_LOCATION is Chemin only (not Money Kickz).
+    // ONLINE_LOCATION is Chemin only.
     try {
       const { ONLINE_LOCATION } = await import("@/shopify/inventory/locationConfig");
       const onlineLoc = ONLINE_LOCATION;

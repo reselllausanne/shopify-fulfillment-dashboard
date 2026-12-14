@@ -47,7 +47,7 @@ function extractSupplierKey(supplierVariantId?: string | null): string | null {
 function parseSupplierKeyFilter(input: string): string | null {
   const trimmed = String(input ?? "").trim();
   if (!trimmed) return null;
-  // Accept formats: "THE_", "the", "the:", "the_" etc.
+  // Accept formats: "STX_", "stx", "stx:", "stx_" etc.
   const cleaned = trimmed.replace(/[:_]+$/g, "");
   if (!cleaned) return null;
   if (/^[A-Za-z0-9]{2,10}$/.test(cleaned)) return cleaned.toLowerCase();

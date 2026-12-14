@@ -50,7 +50,6 @@ async function main() {
 
   const totals = {
     fixedRule: 0,
-    moneyKickz: 0,
     physicalUnitCost: 0,
     physicalZero: 0,
     skippedProtected: 0,
@@ -61,7 +60,6 @@ async function main() {
   const changed: Array<{
     order: string;
     fixedRule: number;
-    moneyKickz: number;
     physicalUnitCost: number;
     physicalZero: number;
   }> = [];
@@ -71,18 +69,16 @@ async function main() {
     try {
       const res = await upsertAutoOrderMatchesForPaidOrder(toGid(o.shopifyOrderId));
       totals.fixedRule += res.fixedRule;
-      totals.moneyKickz += res.moneyKickz;
       totals.physicalUnitCost += res.physicalUnitCost;
       totals.physicalZero += res.physicalZero;
       totals.skippedProtected += res.skippedProtected;
       totals.skippedNoLocation += res.skippedNoLocation;
       totals.errors += res.errors.length;
-      const created = res.fixedRule + res.moneyKickz + res.physicalUnitCost + res.physicalZero;
+      const created = res.fixedRule + res.physicalUnitCost + res.physicalZero;
       if (created > 0) {
         changed.push({
           order: o.orderName,
           fixedRule: res.fixedRule,
-          moneyKickz: res.moneyKickz,
           physicalUnitCost: res.physicalUnitCost,
           physicalZero: res.physicalZero,
         });
@@ -96,7 +92,7 @@ async function main() {
     }
     if ((i + 1) % 25 === 0) {
       console.log(
-        `  [${i + 1}/${orders.length}] fix=${totals.fixedRule} mk=${totals.moneyKickz} physCost=${totals.physicalUnitCost} phys0=${totals.physicalZero} err=${totals.errors}`,
+        `  [${i + 1}/${orders.length}] fix=${totals.fixedRule} physCost=${totals.physicalUnitCost} phys0=${totals.physicalZero} err=${totals.errors}`,
       );
     }
     // Shopify rate limit safety

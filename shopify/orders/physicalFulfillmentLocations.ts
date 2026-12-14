@@ -9,8 +9,6 @@ import { PHYSICAL_LOCATIONS } from "@/shopify/inventory/locationConfig";
  * retour marketplace, achat local) — on ne doit pas les recompter.
  *
  * Locations exclues intentionnellement:
- * - "Money Kickz Supplier" → dropship supplier avec COGS stocké dans inventoryItem.cost
- *   (voir upsertMetafieldCostMatches / autoMatchOnPaidOrder pour la lane metafield-cost)
  * - "Website stock" / "Chemin de Bas-de-Plan 6" → dropship online pool (GOAT/StockX
  *   unmatched). Cost=0 y est FAUX — StockX auto-match doit poser le vrai COG une fois
  *   la commande fournisseur reçue. Bug fix 2026-08-16.
@@ -60,11 +58,4 @@ export function isPhysicalFulfillmentLocationName(
 /** Nom canonique (pour storage) — retourne le nom original si pas de canonicalisation. */
 export function canonicalPhysicalLocationName(name: string | null | undefined): string {
   return String(name ?? "").trim();
-}
-
-export const MONEY_KICKZ_LOCATION_NAME_MATCHERS = [/money\s*kickz/i, /jmoney/i];
-
-export function isMoneyKickzLocationName(name: string | null | undefined): boolean {
-  const key = String(name ?? "");
-  return MONEY_KICKZ_LOCATION_NAME_MATCHERS.some((rx) => rx.test(key));
 }

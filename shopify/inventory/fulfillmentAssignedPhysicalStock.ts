@@ -1,6 +1,5 @@
 import {
   getLocationConfig,
-  moneyKickzLocationId,
   PHYSICAL_LOCATIONS,
 } from "@/shopify/inventory/locationConfig";
 import type { OrderLinePhysicalStock } from "@/shopify/inventory/orderLinePhysicalStock.types";
@@ -22,7 +21,7 @@ type FoNode = {
 
 /**
  * Map Shopify lineItemId → physical location from open fulfillment orders.
- * When Shopify commits Lab/Bussigny/etc. or Money Kickz supplier stock to an
+ * When Shopify commits Lab/Bussigny/etc. stock to an
  * order, mirror `available` drops to 0 — FO assignedLocation is source of
  * truth for matching UI.
  */
@@ -68,7 +67,7 @@ function resolvePhysicalLocation(
 ): { id: string; name: string } | null {
   if (locationId) {
     const cfg = getLocationConfig(locationId);
-    if (cfg?.sourceType === "physical" || cfg?.id === moneyKickzLocationId()) {
+    if (cfg?.sourceType === "physical") {
       return { id: cfg.id, name: cfg.name };
     }
     return null;

@@ -105,7 +105,6 @@ describe("Galaxus STX locked margin", () => {
   it("does not add CHF 0.50 when the round step is 0.50", () => {
     process.env.GALAXUS_PRICE_ROUND_TO = "0.5";
     expect(resolveGalaxusSellExVatForChannel(58, "ner", new Set())).toBe(58);
-    expect(resolveGalaxusSellExVatForChannel(58.5, "the", new Set())).toBe(58.5);
     expect(
       computeGalaxusSellPriceExVat({
         buyPriceExVatCHF: 80,

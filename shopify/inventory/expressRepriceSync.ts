@@ -119,7 +119,7 @@ function isTruthyMetafield(raw: string | null | undefined): boolean {
 /**
  * On-hand physical qty per variant across express-capable locations
  * (Bussigny + Antica + Lab + COLD BIEN). Keyed by Shopify variant gid.
- * Excludes the online/dropship (Chemin) + supplier (Money Kickz) pools.
+ * Excludes the online/dropship (Chemin) pool.
  */
 export async function loadPhysicalQtyByVariantId(
   variantIds: string[]

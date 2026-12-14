@@ -7,7 +7,6 @@ import { isNerGalaxusMarketplaceLine, nerMarginFromCaChf } from "@/galaxus/order
 import { galaxusLineStockxCostChfByLineId } from "@/galaxus/orders/galaxusLineStockxCostMetrics";
 import { resolveGalaxusLocalStockCostChf } from "@/galaxus/orders/localStockMatch";
 import { isCrocsLightningMcQueenLine } from "@/galaxus/warehouse/lineInventorySource";
-import { isTheWarehouseGalaxusLine } from "@/galaxus/warehouse/theCatalogStock";
 import {
   aaaWarehouseMarginChf,
   estimateUnboughtMarginChf,
@@ -211,8 +210,7 @@ export async function buildTvMonthTotals(input: {
     const warehouse =
       fixed != null ||
       line.stockxMatches.some(isLocal) ||
-      isCrocsLightningMcQueenLine(line) ||
-      isTheWarehouseGalaxusLine(line);
+      isCrocsLightningMcQueenLine(line);
     const warehouseMargin = aaaWarehouseMarginChf({
       revenue,
       qty,

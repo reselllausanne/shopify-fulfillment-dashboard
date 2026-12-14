@@ -1,7 +1,7 @@
 /**
  * Live Shopify Admin discovery of open (unfulfilled/partial) order lines by SKU.
  *
- * OrderMatch is only created for physical / Money Kickz / StockX-linked dropship.
+ * OrderMatch is only created for physical / StockX-linked dropship.
  * Warehouse scan must still surface Website-stock lines that were never linked.
  */
 

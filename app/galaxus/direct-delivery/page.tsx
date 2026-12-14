@@ -1035,7 +1035,7 @@ export default function GalaxusDirectDeliveryPage() {
   const lineNeedsManualTracking = (line: any, match: any, proc: any, procOk: boolean) => {
     if (!procOk || line.physicalStock) return false;
     const hint = proc?.warehouseStockHint;
-    if (hint === "GOLDEN" || hint === "MAISON" || hint === "NER_STOCK") return false;
+    if (hint === "GOLDEN" || hint === "NER_STOCK") return false;
     const status = String(match?.stockxStatus ?? "").trim().toUpperCase();
     if (status === "LOCAL_STOCK" || status === "ESSENTIAL_STOCK") return false;
     const awb = firstNonEmptyText(match?.stockxAwb, proc?.awb);
@@ -1057,7 +1057,6 @@ export default function GalaxusDirectDeliveryPage() {
       }
       return "GLD/Golden — no StockX";
     }
-    if (proc?.warehouseStockHint === "MAISON") return "THE_ your stock";
     if (proc?.warehouseStockHint === "NER_STOCK") return "NER_ partner stock";
     if (line.physicalStock) return "Warehouse stock";
     if (proc?.source === "external_buy") {
@@ -1500,11 +1499,6 @@ export default function GalaxusDirectDeliveryPage() {
                               physicalStock={line.physicalStock}
                               avoidStockxHint={!procOk || Boolean(line.physicalStock)}
                             />
-                            {proc?.warehouseStockHint === "MAISON" ? (
-                              <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-violet-100 text-violet-900">
-                                THE_
-                              </span>
-                            ) : null}
                             {proc?.warehouseStockHint === "NER_STOCK" ? (
                               <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-amber-100 text-amber-950">
                                 NER_

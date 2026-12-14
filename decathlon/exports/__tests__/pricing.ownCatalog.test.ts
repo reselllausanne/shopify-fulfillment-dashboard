@@ -26,19 +26,6 @@ describe("own-catalog Decathlon list (margin then /0.75)", () => {
     expect(list).toBe(150.69);
   });
 
-  it("THE stays on loss path even when listed as partner key", () => {
-    const list = computeDecathlonOfferListPriceFromBuyNowForSupplier(
-      100,
-      "the",
-      { targetLossFraction: 0.15 },
-      undefined,
-      new Set(["the"])
-    );
-    // loss path — not buy/0.75 (133.33)
-    expect(list).not.toBe(133.33);
-    expect(list).toBeTruthy();
-  });
-
   it("NER stays buy/0.75 only (no double gross-up)", () => {
     expect(computeDecathlonOfferListPriceFromBuyNowForSupplier(100, "ner")).toBe(133.33);
   });

@@ -3,7 +3,6 @@ import { parseScraperShops } from "@/app/lib/scraperShops";
 import { createLimiter } from "@/galaxus/jobs/bulkSql";
 import { hostSupplierImage } from "@/galaxus/images/imageHosting";
 import { resolveCanonicalKickdbImageFromList } from "@/galaxus/kickdb/imageResolver";
-import { isTheSupplierEnabled } from "@/galaxus/supplier/theSupplierPolicy";
 
 type ImageSyncStatus = "PENDING" | "SYNCED" | "FAILED" | "NO_SOURCE";
 
@@ -44,10 +43,9 @@ type ImageSyncResult = ImageSyncBatchResult & {
 /** `ner` = physically stocked rows; they need hosted images to clear the Galaxus catalog gate. */
 const DEFAULT_SUPPLIER_KEYS = ["stx", "ner"] as const;
 
-/** STX + physical, plus legacy THE when enabled, and any configured SCRAPER_SHOPS keys (e.g. wel). */
+/** STX + physical, and any configured SCRAPER_SHOPS keys (e.g. wel). */
 export function resolveImageSyncSupplierKeys(extra?: string[]): string[] {
   const keys = new Set<string>([...DEFAULT_SUPPLIER_KEYS]);
-  if (isTheSupplierEnabled()) keys.add("the");
   for (const shop of parseScraperShops()) keys.add(shop.key);
   for (const raw of extra ?? []) {
     const k = String(raw).trim().toLowerCase();
