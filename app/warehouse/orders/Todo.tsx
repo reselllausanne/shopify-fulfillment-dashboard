@@ -314,7 +314,6 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo }: { isAdmin:
       setSourceFor(null);
     }
   };
-  const mailLookup = (u: TodoUnit) => void run(u, () => post("/api/orderbook/mail-tracking", { unitId: u.id }), (a) => a.message ?? "mails lus.");
   const relink = (u: TodoUnit, stockxOrderNumber: string) => void run(u, () => post("/api/orderbook/relink", { unitId: u.id, stockxOrderNumber }), (a) => a.message ?? "achat relié.");
   const closeLine = async () => {
     if (!closing) return;
@@ -380,12 +379,10 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo }: { isAdmin:
             Où acheter ailleurs
           </Btn>
         ) : null}
-        <Btn size="sm" busy={busy === u.id} onClick={() => setEntering({ u, form: emptySupply(u) })} title="Fournisseur, référence, numéro de colis : écrits dans le carnet">
-          {u.supplier.name || u.supplier.ref ? "Compléter l'achat" : "Saisir l'achat"}
-        </Btn>
-        {u.supplier.ref && (!u.supplier.tracking || u.issue.kind === "LATE" || u.issue.kind === "OLD") ? (
-          <Btn size="sm" busy={busy === u.id} onClick={() => mailLookup(u)} title="Lit les mails du fournisseur sur cet achat : numéro de colis, et « livrée » quand il le dit">
-            {u.supplier.tracking ? "Vérifier dans les mails" : "Chercher le suivi dans les mails"}
+        {/* A bought pair is followed by the StockX and parcel jobs: nothing to press. */}
+        {!u.supplier.ref ? (
+          <Btn size="sm" busy={busy === u.id} onClick={() => setEntering({ u, form: emptySupply(u) })} title="Pour une paire achetée ailleurs : fournisseur, référence, numéro de colis">
+            Saisir l'achat
           </Btn>
         ) : null}
         {isAdmin && u.task?.actions.includes("hold") ? (
@@ -393,12 +390,12 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo }: { isAdmin:
             Mettre en attente
           </Btn>
         ) : null}
-        {isAdmin ? (
+        {isAdmin && !u.supplier.ref ? (
           <Btn size="sm" variant="ghost" busy={busy === u.id} onClick={() => alreadyShipped(u)} title="La paire est déjà chez le client : la ligne sort de la liste">
             Déjà expédiée
           </Btn>
         ) : null}
-        {galaxus(u) ? (
+        {galaxus(u) && !u.supplier.ref ? (
           <Btn size="sm" variant="ghost" busy={busy === u.id} onClick={() => setClosing({ u, reason: "" })} title="Tu l'as annulée dans le portail fournisseur Galaxus : la position se ferme chez nous, la paire sort du carnet, l'acheteur la laisse">
             Annulée sur le portail Galaxus
           </Btn>

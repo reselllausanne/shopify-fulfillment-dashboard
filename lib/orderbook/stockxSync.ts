@@ -2,6 +2,7 @@ import { prisma } from "@/app/lib/prisma";
 import { touch } from "@/lib/alerts/heartbeat";
 import { fetchRecentStockxBuyingOrders, fetchStockxBuyOrderDetailsFull, type StockxBuyingNode } from "@/galaxus/stx/stockxClient";
 import { listStockxAccountTokens } from "@/lib/stockxToken";
+import { readOrderPage } from "./stockxOrderPage";
 import { bookTablesExist, cancelUnitSupply, setUnitSupply, type BookDb } from "./book";
 
 /**
@@ -178,6 +179,7 @@ export async function syncBookFromStockxBuying(
         } catch (err) {
           result.errors.push(`${num} : page de commande illisible (${err instanceof Error ? err.message : String(err)})`);
         }
+        if (!awb) awb = (await readOrderPage([{ token }], { chainId: String(node.chainId), orderId: String(node.orderId) }))?.tracking ?? null;
       }
       if (u.state === "IN_TRANSIT" && (u.tracking || !awb) && (u.eta || !etaMax)) {
         result.unchanged += 1;
