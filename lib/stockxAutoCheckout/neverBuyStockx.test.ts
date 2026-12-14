@@ -83,15 +83,15 @@ describe("NEVER_BUY_STOCKX", () => {
   });
 });
 
-describe("Nike Pro Hyperwarm Hood (own stock)", () => {
+describe("Nike Pro Hyperwarm Hood Black/White (own stock)", () => {
   it("blocks the Galaxus short title by GTIN and the StockX titles by name", () => {
     expect(isNeverBuyStockx({ title: "Nike Pro Therma-Fit", gtin: "887791072221" }).blocked).toBe(true);
     expect(isNeverBuyStockx({ title: "Nike Pro Therma-Fit", sku: "STX_887791072221" }).blocked).toBe(true);
     expect(isNeverBuyStockx({ title: "Nike Pro THERMA-FIT Hyperwarm Hood Black/White" }).blocked).toBe(true);
-    expect(isNeverBuyStockx({ title: "Nike Pro Hyperwarm Hood Balaclava White/Black" }).blocked).toBe(true);
   });
 
-  it("leaves other Therma-FIT and hoodies buyable", () => {
+  it("leaves the White/Black colorway, other Therma-FIT and hoodies buyable", () => {
+    expect(isNeverBuyStockx({ title: "Nike Pro Hyperwarm Hood Balaclava White/Black" }).blocked).toBe(false);
     expect(isNeverBuyStockx({ title: "Nike Pro Therma-Fit", gtin: "196975000000" }).blocked).toBe(false);
     expect(isNeverBuyStockx({ title: "Nike Tech Fleece Hoodie Black" }).blocked).toBe(false);
   });

@@ -22,9 +22,9 @@ export const NEVER_BUY_STOCKX: ReadonlyArray<{ token: string; label: string }> =
   { token: "195021205203", label: "saucony_progrid_omni9_black_silver_grey" },
   { token: "195021205210", label: "saucony_progrid_omni9_black_silver_grey" },
   { token: "195021205227", label: "saucony_progrid_omni9_black_silver_grey" },
-  // 2026-12-14: ~50 in our stock; Galaxus names it only "Nike Pro Therma-Fit" (3 bought on StockX).
+  // 2026-12-14: Black/White only, ~50 in our stock; Galaxus names it only "Nike Pro Therma-Fit" (3 bought on StockX).
   { token: "887791072221", label: "nike_pro_hyperwarm_hood" },
-  { token: "HYPERWARM HOOD", label: "nike_pro_hyperwarm_hood" },
+  { token: "HYPERWARM HOOD BLACK/WHITE", label: "nike_pro_hyperwarm_hood" },
 ];
 
 /**
