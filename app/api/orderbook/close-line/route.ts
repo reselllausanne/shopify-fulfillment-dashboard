@@ -10,8 +10,8 @@ export const dynamic = "force-dynamic";
 /**
  * A Galaxus position the person cancelled in the supplier portal (Galaxus sends no message for it): the line is
  * closed in our copy of the order, its units still open leave the book as CANCELLED, the buyer stops looking at
- * it. When every line of the order is closed and nothing left, the order itself is cancelled. Nothing is sent to
- * Galaxus. Auth: proxy.ts (admin or logistics); the role is the actor.
+ * it. When every line of the order is closed and nothing left, the order itself is cancelled. If it was invoiced,
+ * the credit note follows (galaxus/edi/creditNote.ts). Auth: proxy.ts (admin or logistics); the role is the actor.
  */
 export async function POST(req: NextRequest) {
   const role = await getStaffRoleFromRequest(req);
@@ -63,7 +63,7 @@ export async function POST(req: NextRequest) {
       closed: moved.length,
       orderCancelled,
       moved: moved.map((u) => ({ unitIndex: u.unitIndex, state: u.state, stateLabel: STATE_LABEL[u.state as UnitState] ?? u.state })),
-      message: `${moved.length} paire${moved.length > 1 ? "s" : ""} sortie${moved.length > 1 ? "s" : ""} du carnet, position fermée chez nous${orderCancelled ? ", commande annulée chez nous" : ""}. Rien n'est envoyé à Galaxus.`,
+      message: `${moved.length} paire${moved.length > 1 ? "s" : ""} sortie${moved.length > 1 ? "s" : ""} du carnet, position fermée chez nous${orderCancelled ? ", commande annulée chez nous" : ""}. Si elle était déjà facturée, l'avoir part par mail à la comptabilité Galaxus.`,
     },
     { headers: { "Cache-Control": "no-store" } }
   );

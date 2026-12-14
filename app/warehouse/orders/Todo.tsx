@@ -555,7 +555,7 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo, search }: { 
           }
         >
           <p className="mb-3 text-sm text-slate-700 dark:text-slate-300">
-            {head(closing.u)} : à faire seulement après l'annulation dans le portail fournisseur Galaxus. Chez nous la position se ferme, ses paires encore ouvertes sortent du carnet et l'acheteur automatique ne la tente plus. Rien n'est envoyé à Galaxus.
+            {head(closing.u)} : à faire seulement après l'annulation dans le portail fournisseur Galaxus. Chez nous la position se ferme, ses paires encore ouvertes sortent du carnet et l'acheteur automatique ne la tente plus. Si elle était déjà facturée, l'avoir part tout seul par mail à la comptabilité Galaxus.
           </p>
           <Field label="Pourquoi (facultatif)">
             <input className={inputCls} value={closing.reason} onChange={(e) => setClosing({ ...closing, reason: e.target.value })} placeholder="Trop en retard, annulée par le fournisseur…" />

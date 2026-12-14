@@ -1,4 +1,6 @@
 import { orderHasInvoiceBlock } from "@/galaxus/warehouse/supersedeWrongItemShipment";
+import { holdCustomForOrder, holdForOrder } from "./invoiceHoldApply";
+import { heldText } from "./invoiceHoldRules";
 import { prisma } from "@/app/lib/prisma";
 import { createHash, randomUUID } from "crypto";
 import { ingestGalaxusOrders } from "@/galaxus/orders/ingest";
@@ -448,6 +450,19 @@ export async function sendOutgoingEdi(options: {
             }
           }
 
+          // Applies with force too: the invoice screen always forces.
+          let billedLines = invoiceLines;
+          let heldNote: string | undefined;
+          if (type === "INVO") {
+            const hold = await holdForOrder(order, invoiceLines);
+            billedLines = hold.lines;
+            heldNote = hold.held.length ? heldText(hold.held) : undefined;
+            if (billedLines.length === 0) {
+              results.push({ docType: type, filename: "", status: "skipped", message: heldNote });
+              continue;
+            }
+          }
+
           const alreadySent = await (prisma as any).galaxusEdiFile.findFirst({
             where: {
               direction: "OUT",
@@ -464,7 +479,7 @@ export async function sendOutgoingEdi(options: {
           const edi = await buildOutgoingXml(
             type,
             order,
-            type === "INVO" ? invoiceLines : order.lines,
+            type === "INVO" ? billedLines : order.lines,
             { deliveryCharge: options.deliveryCharge, ordrMode: options.ordrMode }
           );
           await uploadTempThenRename(client, GALAXUS_SFTP_OUT_DIR, edi.filename, edi.content);
@@ -473,7 +488,7 @@ export async function sendOutgoingEdi(options: {
             type === "INVO"
               ? {
                   rawXml: clampXml(edi.content),
-                  items: buildInvoicePayloadItems(invoiceLines, order.galaxusOrderId),
+                  items: buildInvoicePayloadItems(billedLines, order.galaxusOrderId),
                   deliveryCharge: options.deliveryCharge ?? null,
                 }
               : undefined;
@@ -493,7 +508,7 @@ export async function sendOutgoingEdi(options: {
             uploadStatus: "uploaded",
             responseJson: { orderId: order.id, docType: type },
           });
-          results.push({ docType: type, filename: edi.filename, status: "uploaded" });
+          results.push({ docType: type, filename: edi.filename, status: "uploaded", message: heldNote });
           if (type === "ORDR") {
             const ordrMode = edi.ordrMode ?? options.ordrMode ?? "WITHOUT_POSITIONS";
             await prisma.galaxusOrder.update({
@@ -563,10 +578,16 @@ export async function buildOutgoingEdiXml(options: {
   if (options.type === "INVO") {
     assertOutgoingInvoiceAllowed(order.lines, invoiceLines, invoicedSoFar);
   }
+  let billedLines = invoiceLines;
+  if (options.type === "INVO") {
+    const hold = await holdForOrder(order, invoiceLines);
+    billedLines = hold.lines;
+    if (billedLines.length === 0) throw new Error(heldText(hold.held));
+  }
   const edi = await buildOutgoingXml(
     options.type,
     order,
-    options.type === "INVO" ? invoiceLines : order.lines,
+    options.type === "INVO" ? billedLines : order.lines,
     { deliveryCharge: options.deliveryCharge }
   );
   return { filename: edi.filename, content: edi.content };
@@ -616,7 +637,9 @@ export async function buildCustomInvoicePreview(options: {
     const invoicedSoFar = await getInvoicedQuantitiesByOrderLineId(order.id, order.lines);
     assertCustomInvoiceAllowed(order.lines, options.lines, invoicedSoFar);
   }
-  const edi = buildCustomInvoice(order, options.lines, {
+  const hold = await holdCustomForOrder(order, options.lines);
+  if (hold.lines.length === 0) throw new Error(heldText(hold.held));
+  const edi = buildCustomInvoice(order, hold.lines, {
     supplierId: GALAXUS_SUPPLIER_ID,
     deliveryCharge: options.deliveryCharge,
   });
@@ -646,7 +669,12 @@ export async function sendCustomInvoice(options: {
     assertCustomInvoiceAllowed(order.lines, options.lines, invoicedSoFar);
   }
 
-  const edi = buildCustomInvoice(order, options.lines, {
+  const hold = await holdCustomForOrder(order, options.lines);
+  const lines = hold.lines;
+  const heldNote = hold.held.length ? heldText(hold.held) : undefined;
+  if (lines.length === 0) throw new Error(heldNote);
+
+  const edi = buildCustomInvoice(order, lines, {
     supplierId: GALAXUS_SUPPLIER_ID,
     deliveryCharge: options.deliveryCharge,
   });
@@ -665,11 +693,11 @@ export async function sendCustomInvoice(options: {
   const checksum = createHash("sha256").update(edi.content).digest("hex");
   const payloadJson = {
     rawXml: clampXml(edi.content),
-    items: buildInvoicePayloadItems(options.lines, order.galaxusOrderId),
+    items: buildInvoicePayloadItems(lines, order.galaxusOrderId),
     deliveryCharge: options.deliveryCharge ?? null,
     orderRefs: Array.from(
       new Set(
-        options.lines
+        lines
           .map((line) => String(line?.orderReferenceId ?? "").trim())
           .filter((value) => value.length > 0)
       )
@@ -684,7 +712,7 @@ export async function sendCustomInvoice(options: {
     status: "uploaded",
     payloadJson,
   });
-  return { filename: edi.filename, status: "uploaded" };
+  return { filename: edi.filename, status: "uploaded", message: heldNote };
 }
 
 export async function sendPendingOutgoingEdi(limit = 5): Promise<OutgoingResult[]> {

@@ -345,7 +345,7 @@ export async function reconcilePortal(notSent: Position[], notDelivered: Positio
 
 /** The report in Markdown, the same one the script has always written. */
 export function reconcileMarkdown(r: Reconcile): string {
-  const { rows, unknownOrders, galaxusOpenWeClosed, unknownLines, orderDateMismatch, toCancel, toArchive, mixed, stockxNoDelr } = r;
+  const { rows, unknownOrders, galaxusOpenWeClosed, unknownLines, orderDateMismatch, toCancel, toArchive, mixed } = r;
   const count = (v: LineVerdict) => rows.filter((x) => x.verdict === v).length;
   const units = (rs: LineRow[]) => rs.reduce((a, x) => a + Math.max(0, x.ordered - x.shipped), 0);
   const withPurchase = (rs: LineRow[]) => rs.filter((x) => x.purchase);
@@ -372,7 +372,6 @@ export function reconcileMarkdown(r: Reconcile): string {
   md.push(`- À annuler chez nous (toutes les lignes fermées chez Galaxus, rien expédié) : **${toCancel.length} commandes, ${cancelLines.length} lignes, ${units(cancelLines)} unités**, dont ${withPurchase(cancelLines).length} lignes avec un achat (paire achetée pour une commande annulée).`);
   md.push(`- À archiver (toutes les lignes fermées chez Galaxus, tout expédié) : ${toArchive.length} commandes.`);
   md.push(`- Mixtes (une partie fermée chez Galaxus, le reste ouvert) : ${mixed.length} commandes — rien à faire sans annulation par ligne.`);
-  md.push(`- Livraison directe expédiée par StockX (numéro de colis connu) mais jamais annoncée à Galaxus (pas de DELR) : **${stockxNoDelr.length} lignes**.`);
   md.push("");
   const table = (rs: LineRow[]) => {
     md.push(`| Commande | N° client | Date | Type | Produit | GTIN | Qté | Exp. | Galaxus ouvert | Achat | Statut achat | Colis | Vu le |`);
@@ -382,8 +381,6 @@ export function reconcileMarkdown(r: Reconcile): string {
   };
   md.push(`## Fermées chez Galaxus, jamais expédiées (${count("CLOSED_NEVER_SHIPPED")})`);
   table(rows.filter((r) => r.verdict === "CLOSED_NEVER_SHIPPED"));
-  md.push(`## StockX a expédié, Galaxus n'a pas reçu notre avis d'expédition (${stockxNoDelr.length})`);
-  table(stockxNoDelr);
   md.push(`## Expédiée chez nous, « not sent » chez Galaxus (${count("WE_SHIPPED_GALAXUS_NOT_SENT")})`);
   table(rows.filter((r) => r.verdict === "WE_SHIPPED_GALAXUS_NOT_SENT"));
   md.push(`## Avis d'expédition chez Galaxus, rien chez nous (${count("GALAXUS_SENT_WE_OPEN")})`);
