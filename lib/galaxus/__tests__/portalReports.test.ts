@@ -33,7 +33,7 @@ describe("summarize", () => {
     expect(s.ok).toBe(1);
     expect(s.groups).toEqual([]);
   });
-  it("groups what differs, a StockX parcel without DELR counted once", () => {
+  it("groups what differs, a StockX parcel number never shown as a problem", () => {
     const noDelr = line({ lineId: "l2", verdict: "WE_SHIPPED_GALAXUS_NOT_SENT", stockxShippedNoDelr: true, purchaseAwb: "1Z" });
     const s = summarize(
       report({
@@ -46,10 +46,9 @@ describe("summarize", () => {
     expect(s.groups.map((g) => [g.key, g.diffs.length])).toEqual([
       ["UNKNOWN_ORDER", 1],
       ["CLOSED_NEVER_SHIPPED", 1],
-      ["STOCKX_SHIPPED_NO_DELR", 1],
       ["QTY", 1],
     ]);
-    expect(s.differences).toBe(4);
+    expect(s.differences).toBe(3);
     expect(s.groups[1].diffs[0].note).toMatch(/achetée/);
   });
 });
