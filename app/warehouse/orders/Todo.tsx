@@ -203,7 +203,7 @@ export function Todo({ isAdmin, only, onChanged }: { isAdmin: boolean; only?: { 
  * the problems and the pairs to buy apart) and drops the card frame, its tabs and filters: the page around it names
  * the section.
  */
-export function TodoBody({ isAdmin, only, section, onChanged, todo }: { isAdmin: boolean; only?: { channel: string; orderRef: string }; section?: TodoSection; onChanged?: () => void; todo: TodoSource }) {
+export function TodoBody({ isAdmin, only, section, onChanged, todo, search }: { search?: string; isAdmin: boolean; only?: { channel: string; orderRef: string }; section?: TodoSection; onChanged?: () => void; todo: TodoSource }) {
   const [kind, setKind] = useState<TodoIssueKind | null>(null);
   const [expressOnly, setExpressOnly] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -217,11 +217,21 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo }: { isAdmin:
   const [sourceFor, setSourceFor] = useState<TodoUnit | null>(null);
   const bestSources = useBestSources();
   const [shown, setShown] = useState(50);
+  /** The screen's own search box, unless the page already has one. */
+  const [ownSearch, setOwnSearch] = useState("");
+  const q = (search ?? ownSearch).trim().toLowerCase().replace(/^#/, "");
 
   const d = todo.data;
   // The part of the to-do this body shows (one order, one section of the dashboard, or all), then the person's filters.
   const scope = (d?.units ?? []).filter((u) => (only ? u.channel === only.channel && u.orderRef === only.orderRef : section ? sectionOf(u) === section : true));
-  const rows = only ? scope : scope.filter((u) => (!kind || u.issue.kind === kind) && (!expressOnly || u.express));
+  const rows = only
+    ? scope
+    : scope.filter(
+        (u) =>
+          (!kind || u.issue.kind === kind) &&
+          (!expressOnly || u.express) &&
+          (!q || [u.orderRef, u.channelOrderId, u.customerName, u.productName, u.gtin, u.sku, u.supplier.ref].some((v) => (v ?? "").toLowerCase().includes(q)))
+      );
   const counts = section ? countsOf(scope) : d?.counts;
   const head = (u: TodoUnit) => `${u.orderRef} · ${u.productName}${u.sizeLabel ? ` ${u.sizeLabel}` : ""}`;
 
@@ -344,12 +354,12 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo }: { isAdmin:
       </div>
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="font-semibold tabular-nums">{u.orderRef}</span>
+          <span className="select-all font-semibold tabular-nums">{galaxus(u) && u.channelOrderId ? u.channelOrderId : u.orderRef}</span>
           <Chip tone="slate">{u.channelLabel}</Chip>
           {u.express ? <Chip tone="blue">Express</Chip> : null}
         </div>
         <div className="text-xs text-slate-500 dark:text-slate-400">
-          {[u.channelOrderId && u.channelOrderId !== u.orderRef ? `n° ${u.channelOrderId}` : null, u.customerName, u.countryCode, `commandée ${fmtAge(u.orderedAt)}`].filter(Boolean).join(" · ")}
+          {[u.channelOrderId && u.channelOrderId !== u.orderRef ? (galaxus(u) ? `bon de livraison ${u.orderRef}` : `n° ${u.channelOrderId}`) : null, u.customerName, u.countryCode, `commandée ${fmtAge(u.orderedAt)}`].filter(Boolean).join(" · ")}
         </div>
         <div className="text-xs text-slate-500 dark:text-slate-400">{u.stateLabel}</div>
       </div>
@@ -375,11 +385,9 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo }: { isAdmin:
             Meilleure source
           </Btn>
         ) : null}
-        {u.issue.kind === "TO_BUY" || u.issue.kind === "SUPPLIER_CANCELLED" ? (
-          <Btn size="sm" busy={busy === u.id} onClick={() => void openShops(u)} title="Les boutiques que Google Shopping liste pour ce code-barres">
-            Où acheter ailleurs
-          </Btn>
-        ) : null}
+        <Btn size="sm" busy={busy === u.id} onClick={() => void openShops(u)} title="Les boutiques que Google Shopping liste pour ce code-barres">
+          Où acheter ailleurs
+        </Btn>
         {/* A bought pair is followed by the StockX and parcel jobs: nothing to press. */}
         {!u.supplier.ref ? (
           <Btn size="sm" busy={busy === u.id} onClick={() => setEntering({ u, form: emptySupply(u) })} title="Pour une paire achetée ailleurs : fournisseur, référence, numéro de colis">
@@ -439,6 +447,15 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo }: { isAdmin:
             />
           ) : null}
           <div className="flex flex-wrap items-center gap-2 px-4 py-3">
+            {search === undefined ? (
+              <input
+                value={ownSearch}
+                onChange={(e) => setOwnSearch(e.target.value)}
+                placeholder="Chercher : commande, client, article, n° StockX"
+                aria-label="Chercher dans la liste"
+                className="w-80 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-900"
+              />
+            ) : null}
             <Toggle checked={expressOnly} onChange={setExpressOnly} label={`Express seulement (${counts.express})`} />
             {counts.restock > 0 ? (
               <Chip tone="red" title="Unités vendues au-delà du stock, à commander">

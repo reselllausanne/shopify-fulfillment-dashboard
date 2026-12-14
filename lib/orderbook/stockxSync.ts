@@ -1,3 +1,4 @@
+import { learnFromMail } from "./mailTracking";
 import { prisma } from "@/app/lib/prisma";
 import { touch } from "@/lib/alerts/heartbeat";
 import { fetchRecentStockxBuyingOrders, fetchStockxBuyOrderDetailsFull, type StockxBuyingNode } from "@/galaxus/stx/stockxClient";
@@ -144,10 +145,14 @@ export async function syncBookFromStockxBuying(
     if (result.sample.length < 12) result.sample.push(s);
   };
 
+  const unlisted: typeof units = [];
   for (const u of units) {
     const num = normalizeOrderNumber(u.supplierRef);
     const entry = lists.index.get(num);
-    if (!entry) continue;
+    if (!entry) {
+      unlisted.push(u);
+      continue;
+    }
     result.matched += 1;
     const { node, token } = entry;
     const statusKey = String(node.state?.statusKey ?? "").trim().toUpperCase();
@@ -215,6 +220,13 @@ export async function syncBookFromStockxBuying(
       }
     }
   }
+  // Only when both lists were read whole: otherwise "not listed" means nothing.
+  if (!dryRun && !lists.errors.length) {
+    const mail = await learnFromMail(db, unlisted.slice(0, 60), now);
+    for (const line of mail.said) say(line);
+    if (mail.error) result.errors.push(`Boîte mail : ${mail.error}`);
+  }
+
   result.ok = result.errors.length === 0;
   return result;
 }
