@@ -15,11 +15,12 @@ import { chf, dateLabel } from "../_lib/format";
 import { PageBody, PageTitle, TopBar } from "../_components/parts";
 import { useLiveRole } from "../_components/useLiveRole";
 import { LiveReturnDrawer } from "./LiveReturnDrawer";
+import { ReturnRequestsPanel, type ReturnRequest } from "./ReturnRequestsPanel";
 import { CONDITION, STAGE, stageOf, type LiveReturn, type LiveRole, type Stage } from "./live";
 
-type View = "todo" | "refund" | "transit" | "stale" | "flat" | "done" | "all";
+type View = "requests" | "todo" | "refund" | "transit" | "stale" | "flat" | "done" | "all";
 
-const IN_VIEW: Record<Exclude<View, "todo" | "flat">, (s: Stage) => boolean> = {
+const IN_VIEW: Record<Exclude<View, "requests" | "todo" | "flat">, (s: Stage) => boolean> = {
   refund: (s) => s === "refund",
   transit: (s) => s === "transit",
   stale: (s) => s === "stale",
@@ -42,6 +43,26 @@ function ReturnsView({ role }: { role: LiveRole }) {
   const [scan, setScan] = React.useState("");
   const [scanning, setScanning] = React.useState(false);
   const scanRef = React.useRef<HTMLInputElement>(null);
+  const canDecide = role === "admin" || role === "sav";
+  const [requests, setRequests] = React.useState<ReturnRequest[] | null>(null);
+  const [loadingRequests, setLoadingRequests] = React.useState(false);
+
+  // Customer return requests waiting for the SAV (Shopify « demande »): read live from Shopify.
+  const loadRequests = React.useCallback(async () => {
+    if (!canDecide) return;
+    setLoadingRequests(true);
+    try {
+      const res = await fetch("/api/ops/returns/requests", { cache: "no-store" });
+      const d = await res.json();
+      if (!d?.ok) throw new Error(d?.message ?? "Demandes de retour illisibles");
+      setRequests(d.rows);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+      setRequests((prev) => prev ?? []);
+    } finally {
+      setLoadingRequests(false);
+    }
+  }, [canDecide]);
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -59,12 +80,13 @@ function ReturnsView({ role }: { role: LiveRole }) {
 
   React.useEffect(() => {
     void load();
+    void loadRequests();
     const params = new URLSearchParams(window.location.search);
     const initial = params.get("scan");
     if (initial) void doScan(initial);
     const one = params.get("retour");
     if (one) void openById(one);
-  }, [load]);
+  }, [load, loadRequests]);
 
   // Opened from the order sheet: the file is fetched by id, whatever its state.
   const openById = async (id: string) => {
@@ -92,7 +114,9 @@ function ReturnsView({ role }: { role: LiveRole }) {
   const todoStages: Stage[] =
     role === "logistics" ? ["inspect"] : role === "sav" ? ["refund"] : ["inspect", "refund"];
   const data =
-    view === "flat"
+    view === "requests"
+      ? []
+      : view === "flat"
       ? flat
       : view === "todo"
         ? all.filter((r) => todoStages.includes(stageOf(r)))
@@ -129,6 +153,7 @@ function ReturnsView({ role }: { role: LiveRole }) {
   };
 
   const views: { value: View; label: string; n: number }[] = [
+    ...(canDecide ? [{ value: "requests" as View, label: "Demandes à valider", n: requests?.length ?? 0 }] : []),
     {
       value: "todo",
       label: role === "logistics" ? "À contrôler" : role === "sav" ? "À rembourser" : "À traiter",
@@ -236,7 +261,7 @@ function ReturnsView({ role }: { role: LiveRole }) {
           description="La logistique scanne le colis et contrôle la paire. Le SAV vérifie le montant et rembourse. Rien n'est remboursé avant ces deux étapes."
           actions={
             <div className="flex gap-2">
-              <Button variant="ghost" size="icon-sm" onClick={() => void load()} aria-label="Recharger" disabled={loading}>
+              <Button variant="ghost" size="icon-sm" onClick={() => { void load(); void loadRequests(); }} aria-label="Recharger" disabled={loading}>
                 <RefreshCw className={loading ? "animate-spin" : undefined} />
               </Button>
               {role !== "logistics" && (
@@ -277,6 +302,16 @@ function ReturnsView({ role }: { role: LiveRole }) {
           </form>
         )}
 
+        {canDecide && (requests?.length ?? 0) > 0 && view !== "requests" && (
+          <button
+            type="button"
+            onClick={() => setView("requests")}
+            className="mb-4 w-full rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-left text-sm"
+          >
+            {requests!.length} demande{requests!.length > 1 ? "s" : ""} de retour à valider : le client attend ta réponse.
+          </button>
+        )}
+
         <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
           <KpiCard label="En route" value={count(IN_VIEW.transit)} active={view === "transit"} onClick={() => setView("transit")} />
           <KpiCard
@@ -301,6 +336,16 @@ function ReturnsView({ role }: { role: LiveRole }) {
           </TabsList>
         </Tabs>
 
+        {view === "requests" ? (
+          <ReturnRequestsPanel
+            rows={requests}
+            loading={loadingRequests}
+            onChanged={() => {
+              void loadRequests();
+              void load();
+            }}
+          />
+        ) : (
         <DataTable
           data={data}
           columns={columns}
@@ -333,6 +378,7 @@ function ReturnsView({ role }: { role: LiveRole }) {
             />
           }
         />
+        )}
       </PageBody>
       <LiveReturnDrawer
         ret={open}

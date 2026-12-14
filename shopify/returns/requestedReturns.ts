@@ -1204,3 +1204,46 @@ export async function acceptRequestedShopifyReturn(
     reverseDeliveryId: reverseDelivery.id || null,
   };
 }
+
+const RETURN_DECLINE_MUTATION = /* GraphQL */ `
+mutation ReturnDeclineRequest($input: ReturnDeclineRequestInput!) {
+  returnDeclineRequest(input: $input) {
+    return { id name status }
+    userErrors { code field message }
+  }
+}
+`;
+
+export type ReturnDeclineReason = "RETURN_PERIOD_ENDED" | "FINAL_SALE" | "OTHER";
+
+/** Refuses a customer return request on Shopify. Shopify e-mails the customer the note when notifyCustomer is on. */
+export async function declineRequestedShopifyReturn(
+  returnId: string,
+  options: { reason: ReturnDeclineReason; note?: string; notifyCustomer?: boolean }
+): Promise<{ success: true; returnId: string; name: string; status: string }> {
+  const id = String(returnId || "").trim();
+  if (!id) throw new ShopifyReturnRequestError("VALIDATION_ERROR", "Missing returnId", 400);
+  const note = String(options.note ?? "").trim().slice(0, 500);
+  const result = await shopifyGraphQL<{
+    returnDeclineRequest: {
+      return?: { id: string; name: string; status: string } | null;
+      userErrors: ShopifyReturnUserError[];
+    };
+  }>(RETURN_DECLINE_MUTATION, {
+    input: {
+      id,
+      declineReason: options.reason,
+      ...(note ? { declineNote: note } : {}),
+      notifyCustomer: options.notifyCustomer ?? true,
+    },
+  });
+  if (result.errors?.length) {
+    throw new ShopifyReturnRequestError("SERVER_ERROR", "Shopify returnDeclineRequest failed", 502, result.errors);
+  }
+  assertNoReturnUserErrors("returnDeclineRequest", result.data?.returnDeclineRequest?.userErrors);
+  const declined = result.data?.returnDeclineRequest?.return;
+  if (!declined?.id) {
+    throw new ShopifyReturnRequestError("SERVER_ERROR", "Shopify returnDeclineRequest returned no return", 502);
+  }
+  return { success: true, returnId: declined.id, name: declined.name, status: declined.status };
+}
