@@ -1,12 +1,16 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { DirectOpenUnit, DirectShipSelection } from "@/app/lib/scanEngine/types";
+import type { ScanResult } from "@/app/lib/scanEngine/types";
 import type { ShippingRow } from "@/lib/warehouse/shipping";
+import PrintStationWizard from "@/app/scan/PrintStationWizard";
 import { shortRefOf } from "../_lib/format";
 import { Btn, Card, Chip, Modal, Thumb, cx } from "../_components/ui";
 import { isPicked, locationLabel } from "../prelevement/pick";
 import { siblingAdvice, type Sibling } from "./desk";
+import { orderRef, orderState, type Explanation } from "./explain";
+import { dismissPending, labelPrinterName, listQzPrinters, loadA4Printer, printDoc, printPending, saveA4Printer, usePendingDocs, type PendingDoc } from "./print";
+import { STATION_TEST_LABEL_PDF_BASE64 } from "@/lib/printStation";
 import type { PackEntry, Parcel } from "./pack";
 import type { Reprint } from "./ship";
 
@@ -108,6 +112,7 @@ export function ParcelCard({
   orders,
   onClose,
   onRemove,
+  onEmpty,
 }: {
   parcel: Parcel;
   busy: boolean;
@@ -117,7 +122,11 @@ export function ParcelCard({
   orders?: number;
   onClose: () => void;
   onRemove: (e: PackEntry) => void;
+  /** Empty a carton of this station (every pair taken out, nothing shipped). */
+  onEmpty?: () => void;
 }) {
+  const first = parcel.entries[0]?.row;
+  const route = parcel.kind === "ORDER" && first ? carrierOf(first) : null;
   const note = parcel.entries.some((e) => e.box?.deliveryNote);
   const partial = parcel.kind === "ORDER" && !parcel.complete;
   const count = (n: number) => `${n} ${n > 1 ? "paires" : "paire"}`;
@@ -128,7 +137,7 @@ export function ParcelCard({
       subtitle={
         parcel.kind === "BOX"
           ? `${parcel.channelLabel} · ${count(parcel.entries.length)}${orders ? ` · ${orders} commande${orders > 1 ? "s" : ""}` : ""}`
-          : `${parcel.channelLabel} · ${parcel.entries.length} sur ${parcel.expected}`
+          : `${parcel.channelLabel} · ${parcel.entries.length} sur ${parcel.expected}${route ? ` · ${route}` : ""}${first?.customerName ? ` · ${first.customerName}` : ""}`
       }
       actions={
         parcel.foreign ? (
@@ -136,9 +145,16 @@ export function ParcelCard({
             Poste {parcel.foreign.label}
           </Chip>
         ) : (
-          <Btn variant={partial ? "warn" : "primary"} disabled={busy} onClick={onClose}>
-            {parcel.kind === "BOX" ? `Fermer le carton (${count(parcel.entries.length)})` : partial ? `Envoi partiel : ${count(parcel.entries.length)}` : "Fermer le colis"}
-          </Btn>
+          <span className="flex gap-2">
+            {parcel.kind === "BOX" && onEmpty ? (
+              <Btn size="sm" disabled={busy} onClick={onEmpty}>
+                Vider
+              </Btn>
+            ) : null}
+            <Btn variant={partial ? "warn" : "primary"} disabled={busy} onClick={onClose}>
+              {parcel.kind === "BOX" ? `Fermer le carton (${count(parcel.entries.length)})` : partial ? `Envoi partiel : ${count(parcel.entries.length)}` : "Fermer le colis"}
+            </Btn>
+          </span>
         )
       }
     >
@@ -178,7 +194,14 @@ export function EmptyBox({ label }: { label: string }) {
 
 export type ShippedItem = { key: string; at: number; label: string; message: string; tone: "ok" | "warn" | "error"; tracking: string | null; shadow: boolean; reprint: Reprint | null };
 
-/** The parcels closed at this desk since the page was opened, with a reprint button. */
+/** Which carrier the label will come from (Shopify abroad: Eurosender; everything else: La Poste). */
+export function carrierOf(r: Pick<ShippingRow, "channel" | "countryCode">): string {
+  const c = String(r.countryCode ?? "CH").toUpperCase();
+  if (r.channel === "SHOPIFY" && c !== "CH" && c !== "LI") return `${c} · Eurosender`;
+  return c === "CH" ? "La Poste" : `${c} · La Poste`;
+}
+
+/** The parcels closed at this desk (kept in this browser), with a reprint button. */
 export function ShippedList({ items, busy, onReprint }: { items: ShippedItem[]; busy: boolean; onReprint: (i: ShippedItem) => void }) {
   if (!items.length) return null;
   return (
@@ -194,6 +217,7 @@ export function ShippedList({ items, busy, onReprint }: { items: ShippedItem[]; 
                 </Chip>
               ) : null}
               <div className="text-xs text-slate-500 dark:text-slate-400">
+                <span className="tabular-nums">{new Date(i.at).toLocaleTimeString("fr-CH", { hour: "2-digit", minute: "2-digit" })} · </span>
                 {i.tracking ? <span className="font-mono">{i.tracking} · </span> : null}
                 {i.message}
               </div>
@@ -210,126 +234,141 @@ export function ShippedList({ items, busy, onReprint }: { items: ShippedItem[]; 
   );
 }
 
-export type SelectRequest = {
-  title: string;
-  orderLabel: string;
-  scannedLineId: string;
-  requiresDeliveryNote: boolean;
-  units: DirectOpenUnit[];
-};
+// ───────────────────────────── À imprimer ─────────────────────────────
 
-const procTone = (status: string) =>
-  /deliver|livr|received|complete/i.test(status)
-    ? "border-emerald-200 bg-emerald-50 text-emerald-950"
-    : /ship|carrier|transit|route|pick.?up/i.test(status)
-      ? "border-blue-200 bg-blue-50 text-blue-950"
-      : "border-slate-200 bg-slate-50 text-slate-800";
-
-/**
- * Which pairs go in THIS parcel (the /scan dialog): the scanned line is preselected, the others stay open on the
- * channel (partial shipment). Each open pair shows where its purchase stands.
- */
-export function SelectDialog({ request, onDone }: { request: SelectRequest | null; onDone: (selection: DirectShipSelection | null) => void }) {
-  const [qty, setQty] = useState<Record<string, number>>({});
-  useEffect(() => {
-    if (!request) return;
-    const scanned = request.units.find((u) => u.isScannedLine || u.lineId === request.scannedLineId);
-    setQty({ [scanned?.lineId ?? request.scannedLineId]: 1 });
-  }, [request]);
-  if (!request) return null;
-  const total = request.units.reduce((n, u) => n + Math.max(0, u.remainingQuantity), 0);
-  const selected = Object.values(qty).reduce((n, q) => n + Math.max(0, q || 0), 0);
-  const submit = () => {
-    const selection = Object.entries(qty)
-      .map(([lineId, quantity]) => ({ lineId, quantity: Math.max(0, Math.floor(quantity || 0)) }))
-      .filter((s) => s.lineId && s.quantity > 0);
-    if (selection.length) onDone(selection);
+/** Documents that could not print by themselves: they stay here, with the reason, until printed or dismissed. */
+export function PendingDocs({ onDone }: { onDone: (title: string, words: string, ok: boolean) => void }) {
+  const docs = usePendingDocs();
+  const [busy, setBusy] = useState<string | null>(null);
+  if (!docs.length) return null;
+  const run = async (d: PendingDoc) => {
+    setBusy(d.id);
+    try {
+      const r = await printPending(d);
+      onDone(d.title, r.printed ? "imprimé." : r.note ?? "non imprimé.", r.printed);
+    } finally {
+      setBusy(null);
+    }
   };
   return (
-    <Modal
-      open
-      wide
-      title={request.title}
-      onClose={() => onDone(null)}
-      footer={
-        <div className="flex justify-end gap-2">
-          <Btn onClick={() => onDone(null)}>Annuler</Btn>
-          <Btn variant="primary" disabled={selected === 0} onClick={submit}>
-            {selected > 1 ? `Expédier ${selected} paires` : "Expédier cette paire"}
-          </Btn>
-        </div>
-      }
-    >
-      <p className="text-sm text-slate-600 dark:text-slate-300">
-        Commande <span className="font-mono font-semibold">{request.orderLabel}</span> · {selected} choisie{selected > 1 ? "s" : ""} sur {total} ouverte{total > 1 ? "s" : ""}. Les autres restent ouvertes (envoi partiel).
-      </p>
-      {total > 1 ? <div className="mt-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">Vérifier ci-dessous si les autres paires sont déjà ici avant de fermer ce colis.</div> : null}
-      <ul className="mt-3 max-h-[55vh] space-y-2 overflow-y-auto">
-        {request.units.map((u) => {
-          const max = Math.max(1, u.remainingQuantity);
-          const on = (qty[u.lineId] ?? 0) > 0;
-          const scanned = Boolean(u.isScannedLine) || u.lineId === request.scannedLineId;
-          return (
-            <li key={u.lineId} className={cx("rounded-md border px-3 py-2 text-sm", scanned ? "border-emerald-400 bg-emerald-50/60" : "border-slate-200")}>
-              <label className="flex items-start gap-2">
-                <input
-                  type="checkbox"
-                  className="mt-1"
-                  checked={on}
-                  onChange={(e) =>
-                    setQty((prev) => {
-                      const next = { ...prev };
-                      if (e.target.checked) next[u.lineId] = Math.max(1, Math.min(max, next[u.lineId] || 1));
-                      else delete next[u.lineId];
-                      return next;
-                    })
-                  }
-                />
-                <span className="min-w-0 flex-1">
-                  <span className="font-medium">
-                    {u.title}
-                    {u.size ? <span className="text-slate-500"> · {u.size}</span> : null}
-                  </span>
-                  {scanned ? <span className="ml-1 text-[10px] font-semibold uppercase text-emerald-800">scannée</span> : null}
-                  <span className="mt-1 flex items-center gap-2 text-xs text-slate-600">
-                    ×{u.remainingQuantity} ouverte{u.remainingQuantity > 1 ? "s" : ""}
-                    {on && max > 1 ? (
-                      <input
-                        type="number"
-                        min={1}
-                        max={max}
-                        value={qty[u.lineId]}
-                        onChange={(e) => setQty((prev) => ({ ...prev, [u.lineId]: Math.min(max, Math.max(1, Math.floor(Number(e.target.value) || 1))) }))}
-                        className="w-14 rounded border border-slate-300 px-1 py-0.5 text-xs"
-                      />
-                    ) : null}
-                  </span>
-                </span>
-              </label>
-              <div className="ml-6 mt-2 space-y-1">
-                {(u.procurement ?? []).length ? (
-                  (u.procurement ?? []).map((p, i) => {
-                    const status = String(p.status ?? "").trim();
-                    const eta = p.etaMax ?? p.etaMin;
-                    return (
-                      <div key={`${p.source}-${p.reference ?? i}-${p.unitIndex}`} className={cx("rounded border px-2 py-1 text-xs", procTone(status))}>
-                        <span className="font-semibold">{p.supplier}</span>
-                        {p.reference ? <span className="ml-1 font-mono opacity-75">{p.reference}</span> : null}
-                        {status ? <span> · {status}</span> : null}
-                        {p.trackingNumber ? <span> · suivi {p.trackingNumber}</span> : null}
-                        {eta ? <span> · livraison prévue {day(eta)}</span> : null}
-                      </div>
-                    );
-                  })
-                ) : (
-                  <div className="rounded border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-700">Provenance inconnue : vérifier si la paire est ici.</div>
-                )}
-              </div>
-            </li>
-          );
-        })}
+    <Card flush title={`À imprimer (${docs.length})`} subtitle="Pas sorti tout seul : à imprimer et mettre dans le colis." className="mb-4 border-2 border-red-400 dark:border-red-700">
+      <ul>
+        {docs.map((d) => (
+          <li key={d.id} className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2 text-sm last:border-0 dark:border-slate-800">
+            <div className="min-w-0">
+              <span className="font-semibold text-slate-900 dark:text-slate-100">{d.title}</span> <span className="text-xs text-slate-500">{d.ref}</span>
+              <div className="text-xs text-red-700 dark:text-red-400">{d.reason}</div>
+            </div>
+            <span className="flex gap-2">
+              <Btn size="sm" variant="primary" disabled={busy !== null} onClick={() => void run(d)}>
+                Imprimer
+              </Btn>
+              <Btn size="sm" disabled={busy !== null} onClick={() => dismissPending(d.id)}>
+                Fait
+              </Btn>
+            </span>
+          </li>
+        ))}
       </ul>
-      {request.requiresDeliveryNote ? <div className="mt-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">Bon de livraison requis : il s&apos;ouvre avec l&apos;étiquette, les deux vont dans le colis.</div> : null}
-    </Modal>
+    </Card>
+  );
+}
+
+// ───────────────────────────── Imprimantes ─────────────────────────────
+
+/** This computer's printers: the label printer (the /scan station set-up) and the A4 printer of the desk. */
+export function PrintSetup({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const [printers, setPrinters] = useState<string[] | null>(null);
+  const [a4, setA4] = useState("");
+  const [label, setLabel] = useState<string | null>(null);
+  const [wizard, setWizard] = useState(false);
+  const [test, setTest] = useState<string | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    setA4(loadA4Printer());
+    setLabel(labelPrinterName());
+    setPrinters(null);
+    // QZ Tray closed: the search never answers; after 8 s the panel says so.
+    void Promise.race([listQzPrinters(), new Promise<string[]>((r) => setTimeout(() => r([]), 8000))]).then(setPrinters);
+  }, [open, wizard]);
+  const testPrint = async (kind: "LABEL" | "A4") => {
+    setTest("…");
+    const r = await printDoc({ kind, base64: STATION_TEST_LABEL_PDF_BASE64, mimeType: "application/pdf", title: kind === "LABEL" ? "Test étiquette" : "Test A4", ref: "test", park: false });
+    setTest(r.printed ? "Test envoyé : vérifier le papier." : r.note ?? "Pas imprimé.");
+  };
+  return (
+    <>
+      <Modal open={open && !wizard} title="Imprimantes de ce poste" onClose={onClose} footer={<div className="flex justify-end"><Btn onClick={onClose}>Fermer</Btn></div>}>
+        <div className="space-y-4 text-sm">
+          {printers === null ? <p>Recherche des imprimantes (QZ Tray)…</p> : printers.length === 0 ? <p className="text-red-700">QZ Tray n&apos;est pas ouvert sur cet ordinateur (ou refuse ce site) : rien ne peut s&apos;imprimer tout seul. Ouvrir QZ Tray, puis rouvrir ce panneau.</p> : null}
+          <div>
+            <div className="font-semibold">Étiquettes (colis, SSCC)</div>
+            <p className="text-slate-600 dark:text-slate-300">{label ? `Prêt : ${label}.` : "Pas réglée : les étiquettes ouvrent une fenêtre d'impression."}</p>
+            <div className="mt-2 flex gap-2">
+              <Btn size="sm" onClick={() => setWizard(true)}>Régler l&apos;imprimante d&apos;étiquettes</Btn>
+              <Btn size="sm" disabled={!label} onClick={() => void testPrint("LABEL")}>Test</Btn>
+            </div>
+          </div>
+          <div>
+            <div className="font-semibold">A4 (bons de livraison)</div>
+            <div className="mt-2 flex gap-2">
+              <select
+                className="min-h-[36px] rounded-md border border-slate-300 bg-white px-2 dark:border-slate-700 dark:bg-slate-900"
+                value={a4}
+                onChange={(e) => {
+                  setA4(e.target.value);
+                  saveA4Printer(e.target.value);
+                }}
+              >
+                <option value="">— aucune (fenêtre d&apos;impression) —</option>
+                {[...new Set([...(printers ?? []), ...(a4 ? [a4] : [])])].map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+              <Btn size="sm" disabled={!a4} onClick={() => void testPrint("A4")}>Test</Btn>
+            </div>
+          </div>
+          {test ? <p className="font-semibold">{test}</p> : null}
+        </div>
+      </Modal>
+      <PrintStationWizard open={open && wizard} onClose={() => setWizard(false)} onSaved={() => setWizard(false)} />
+    </>
+  );
+}
+
+// ───────────────────────────── Pourquoi ─────────────────────────────
+
+/** Why the last scan made nothing leave, and every order the barcode names (open, shipped, cancelled). */
+export function ExplainCard({ explanation, scan, onClose }: { explanation: Explanation; scan: ScanResult | null; onClose: () => void }) {
+  const orders = scan?.gtin?.orders ?? [];
+  return (
+    <Card title={explanation.title} className="mb-4 border-2 border-amber-400" actions={<Btn size="sm" onClick={onClose}>OK</Btn>}>
+      {explanation.lines.length ? (
+        <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700 dark:text-slate-200">
+          {explanation.lines.map((l) => (
+            <li key={l}>{l}</li>
+          ))}
+        </ul>
+      ) : null}
+      {orders.length > 1 || (orders.length && !explanation.lines.length) ? (
+        <table className="mt-3 w-full text-xs">
+          <tbody>
+            {orders.slice(0, 12).map((o) => {
+              const st = orderState(o);
+              return (
+                <tr key={`${o.channel}-${o.lineId}`} className="border-t border-slate-100 dark:border-slate-800">
+                  <td className="py-1 pr-2 font-medium">{orderRef(o)}</td>
+                  <td className="py-1 pr-2 tabular-nums text-slate-500">{day(o.orderDate)}</td>
+                  <td className="py-1 pr-2 text-slate-500">{[o.recipient?.name, o.recipient?.city].filter(Boolean).join(", ")}</td>
+                  <td className={cx("py-1 text-right font-semibold", st.tone === "ok" ? "text-emerald-700" : st.tone === "warn" ? "text-amber-700" : "text-slate-400")}>{st.text}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      ) : null}
+    </Card>
   );
 }
