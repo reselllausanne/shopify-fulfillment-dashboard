@@ -125,7 +125,7 @@ export const STOCKX_PERSISTED_VARIABLES = {
 /** Single buy order (tracking, AWB, pricing) — same as browser persisted op. Hash changes on deploy. */
 export const STOCKX_GET_BUY_ORDER_OPERATION_NAME = "getBuyOrder";
 export const STOCKX_GET_BUY_ORDER_PERSISTED_HASH =
-  "9b06bf970cee1dd33455c0ef16834ba7ddee7764fb5e1ea078d3ef368a809f17";
+  "a0f7f667e80cd82a2c17b9f4c8a57e9a0a4e88852e3af028ec186229d0fd2355";
 
 /** Variables required by persisted getBuyOrder (StockX adds flags over time). */
 export function buildStockxGetBuyOrderVariables(params: {
