@@ -2,7 +2,9 @@
 
 import { useState } from "react";
 import { CONDITION, type Condition } from "@/app/ops/retours/live";
+import type { ReturnPair } from "@/shopify/returns/returnPairs";
 import { Btn, Modal, Thumb, Toggle, cx, inputCls } from "../_components/ui";
+import { ReturnIntakePairs } from "./ReturnIntake";
 
 export type InspectTarget = { id: string; orderName: string; product: string; imageUrl?: string | null };
 
@@ -16,6 +18,8 @@ export function InspectReturnModal({ target, onClose, onDone }: { target: Inspec
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // « ok »: the pairs now enter the warehouse here (label printed at this desk, rack place reserved).
+  const [intake, setIntake] = useState<{ orderName: string; pairs: ReturnPair[] } | null>(null);
   const needsNote = condition !== null && condition !== "ok";
 
   const submit = async () => {
@@ -30,18 +34,36 @@ export function InspectReturnModal({ target, onClose, onDone }: { target: Inspec
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || data?.ok === false) throw new Error(String(data?.message ?? `Erreur ${res.status}`));
-      onDone(
-        !data?.restocked
-          ? `${target.orderName} contrôlé. Mettre la paire de côté : le service client décide.`
-          : data.restockOk === false
-            ? `${target.orderName} contrôlé, mais la remise en stock est incomplète : prévenir Théo.`
-            : `${target.orderName} contrôlé : paire remise en stock.`
-      );
+      if (!data?.restocked) {
+        onDone(`${target.orderName} contrôlé. Mettre la paire de côté : le service client décide.`);
+        return;
+      }
+      setIntake({ orderName: String(data.orderName ?? target.orderName), pairs: Array.isArray(data.pairs) ? data.pairs : [] });
+      setBusy(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setBusy(false);
     }
   };
+
+  if (intake) {
+    return (
+      <Modal
+        open
+        title={`Retour ${target.orderName} : en stock`}
+        onClose={() => onDone(`${target.orderName} contrôlé : paire rentrée en stock entrepôt.`)}
+        footer={
+          <div className="flex justify-end">
+            <Btn variant="primary" onClick={() => onDone(`${target.orderName} contrôlé : paire rentrée en stock entrepôt.`)}>
+              Terminé
+            </Btn>
+          </div>
+        }
+      >
+        <ReturnIntakePairs returnId={target.id} orderName={intake.orderName} pairs={intake.pairs} imageUrl={target.imageUrl} />
+      </Modal>
+    );
+  }
 
   return (
     <Modal

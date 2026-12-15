@@ -149,7 +149,11 @@ export function ReturnModal({ sale, onClose, onDone }: { sale: SaleAllocationVie
     setBusy(true);
     setError(null);
     try {
-      const r = await whGesture<{ savTask?: { id: string; title: string } | null }>("sales/return", {
+      const r = await whGesture<{
+        savTask?: { id: string; title: string } | null;
+        place?: { code: string; shortCode: string } | null;
+        noRoom?: { familyLabel: string } | null;
+      }>("sales/return", {
         opKey: newOpKey("rt"),
         unitId: sale.unitId,
         locationId,
@@ -159,7 +163,12 @@ export function ReturnModal({ sale, onClose, onDone }: { sale: SaleAllocationVie
         note: note.trim() || null,
       });
       const word = state === "QUARANTINE" ? "Paire revenue, mise en quarantaine." : state === "PASSED" ? "Paire revenue et contrôlée : à ranger." : "Paire revenue : contrôle à faire.";
-      onDone(r?.savTask ? `${word} Le SAV a une tâche : décider le remboursement.` : word);
+      const where = r?.place
+        ? ` À ranger en ${r.place.shortCode || r.place.code}.`
+        : r?.noRoom
+          ? ` Plus de place pour « ${r.noRoom.familyLabel} » : créer un nouveau rack.`
+          : "";
+      onDone(`${word}${where}${r?.savTask ? " Le SAV a une tâche : décider le remboursement." : ""}`);
       onClose();
     } catch (err) {
       setError(errorMessage(err));

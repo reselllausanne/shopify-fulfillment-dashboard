@@ -3,8 +3,7 @@ import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { resolveProcessReturnLineItems } from "@/shopify/returns/returnLineItemsForReceipt";
 import { computeReturnRestockingFeeTotal } from "@/shopify/returns/restockingFee";
 import { applyShopifyReturnToOrderMatches } from "@/shopify/returns/applyReturnToOrderMatch";
-import { restockShopifyReturnOnReceipt } from "@/shopify/returns/restockOnReceipt";
-import { intakeLocalStockLotsFromReturnReceipt } from "@/shopify/localStock/intakeFromReturnReceipt";
+import { resolveReturnPairs, type ReturnPair } from "@/shopify/returns/returnPairs";
 
 /**
  * Two-step Shopify return handling for the ops console:
@@ -91,14 +90,12 @@ async function claim(id: string, from: string[], to: string) {
   }
 }
 
-async function restockTrio(row: { id: string; externalOrderId: string; returnReasonCode: string | null }, raw: any, lineItems: any[]) {
-  const now = new Date();
-  let restock: Awaited<ReturnType<typeof restockShopifyReturnOnReceipt>> = { ok: false, lines: [] };
-  try {
-    restock = await restockShopifyReturnOnReceipt({ rawJson: { ...raw, lineItems } });
-  } catch (error) {
-    console.error("[OPS][RETURN] restock failed", row.id, error);
-  }
+/**
+ * A pair checked « ok » goes back to stock in the warehouse module only (its desk then creates the pair, prints its
+ * label and reserves its rack place). Nothing is added on Shopify any more (no +1 on « AAAAAAA-Warehouse
+ * Bussigny », no old THE_ lot): the warehouse is the single stock. The order-match ledger still records the return.
+ */
+async function backToStock(row: { id: string; externalOrderId: string; returnReasonCode: string | null }, raw: any, lineItems: any[]) {
   let orderMatchApply: Awaited<ReturnType<typeof applyShopifyReturnToOrderMatches>> | null = null;
   try {
     orderMatchApply = await applyShopifyReturnToOrderMatches({
@@ -106,24 +103,19 @@ async function restockTrio(row: { id: string; externalOrderId: string; returnRea
       lineItems,
       returnReasonCode: row.returnReasonCode,
       marketplaceReturnId: row.id,
-      appliedAt: now,
+      appliedAt: new Date(),
       countryCode: raw?.order?.countryCode ?? null,
     });
   } catch (error) {
     console.error("[OPS][RETURN] order match apply failed", row.id, error);
   }
-  let localStockIntake: Awaited<ReturnType<typeof intakeLocalStockLotsFromReturnReceipt>> | null = null;
+  let pairs: ReturnPair[] = [];
   try {
-    localStockIntake = await intakeLocalStockLotsFromReturnReceipt({
-      marketplaceReturnId: row.id,
-      updatedMatchIds: orderMatchApply?.updatedMatchIds ?? [],
-      restockLines: restock.lines,
-      now,
-    });
+    pairs = await resolveReturnPairs(lineItems);
   } catch (error) {
-    console.error("[OPS][RETURN] local stock intake failed", row.id, error);
+    console.error("[OPS][RETURN] pairs lookup failed", row.id, error);
   }
-  return { restock, orderMatchApply, localStockIntake };
+  return { orderMatchApply, pairs };
 }
 
 export async function inspectShopifyReturn(input: {
@@ -149,7 +141,7 @@ export async function inspectShopifyReturn(input: {
     const resolved = await resolveProcessReturnLineItems({ rawJson: raw, returnId: row.externalReturnId });
     const lineItems = resolved.lineItemsForStorage.length ? resolved.lineItemsForStorage : raw.lineItems ?? [];
     const restocked = input.condition === "ok";
-    const side = restocked ? await restockTrio(row, raw, lineItems) : null;
+    const side = restocked ? await backToStock(row, raw, lineItems) : null;
     const now = new Date();
     const inspection = {
       condition: input.condition,
@@ -170,18 +162,17 @@ export async function inspectShopifyReturn(input: {
           ...raw,
           lineItems,
           opsInspection: inspection,
-          ...(side ? { restock: side.restock, orderMatchApply: side.orderMatchApply, localStockIntake: side.localStockIntake } : {}),
+          ...(side ? { orderMatchApply: side.orderMatchApply, warehousePairs: side.pairs } : {}),
         },
         auditLogJson: pushAudit(row.auditLogJson, {
           ...inspection,
           step: "ops_return_inspected",
           ok: true,
-          restockOk: side?.restock.ok ?? null,
-          restockLines: side?.restock.lines ?? null,
+          warehousePairs: side?.pairs.length ?? null,
         }),
       },
     });
-    return { ok: true, restocked, restockOk: side?.restock.ok ?? null };
+    return { ok: true, restocked, returnId: row.id, orderName: raw?.order?.name ?? row.externalOrderId, pairs: side?.pairs ?? [] };
   } catch (error) {
     await prisma.marketplaceReturn.update({
       where: { id: row.id },
@@ -202,7 +193,7 @@ export async function restockInspectedShopifyReturn(input: { id: string; by: str
   await claim(row.id, ["inspected"], "inspecting");
   try {
     const lineItems = Array.isArray(raw.lineItems) ? raw.lineItems : [];
-    const side = await restockTrio(row, raw, lineItems);
+    const side = await backToStock(row, raw, lineItems);
     const now = new Date();
     await prisma.marketplaceReturn.update({
       where: { id: row.id },
@@ -211,24 +202,53 @@ export async function restockInspectedShopifyReturn(input: { id: string; by: str
         rawJson: {
           ...raw,
           opsInspection: { ...raw.opsInspection, restocked: true, restockedBy: input.by, restockedAt: now.toISOString() },
-          restock: side.restock,
           orderMatchApply: side.orderMatchApply,
-          localStockIntake: side.localStockIntake,
+          warehousePairs: side.pairs,
         },
         auditLogJson: pushAudit(row.auditLogJson, {
           at: now.toISOString(),
           step: "ops_return_restocked_after_quarantine",
           ok: true,
           by: input.by,
-          restockOk: side.restock.ok,
+          warehousePairs: side.pairs.length,
         }),
       },
     });
-    return { ok: true, restockOk: side.restock.ok };
+    return { ok: true, returnId: row.id, orderName: raw?.order?.name ?? row.externalOrderId, pairs: side.pairs };
   } catch (error) {
     await prisma.marketplaceReturn.update({ where: { id: row.id }, data: { localStatus: "inspected" } });
     throw error;
   }
+}
+
+/** The pairs of a return put back to stock, for the warehouse desk to take them in (labels, rack places). */
+export async function returnPairsFor(input: { id: string }) {
+  const row = await prisma.marketplaceReturn.findUnique({ where: { id: input.id } });
+  if (!row || row.platform !== "shopify") throw new OpsReturnError("Retour introuvable", 404);
+  const raw = (row.rawJson as any) || {};
+  if (!raw.opsInspection?.restocked) throw new OpsReturnError("Cette paire n'a pas été remise en stock au contrôle.", 409);
+  const stored = Array.isArray(raw.warehousePairs) ? (raw.warehousePairs as ReturnPair[]) : null;
+  const pairs = stored && stored.length ? stored : await resolveReturnPairs(Array.isArray(raw.lineItems) ? raw.lineItems : []);
+  if (!stored?.length && pairs.length) {
+    await prisma.marketplaceReturn.update({ where: { id: row.id }, data: { rawJson: { ...raw, warehousePairs: pairs } } });
+  }
+  return { ok: true, returnId: row.id, orderName: raw?.order?.name ?? row.externalOrderId, pairs };
+}
+
+/** The desk says the pairs of this return are not on the shelves (sold meanwhile, never came back): stop listing it. */
+export async function skipReturnIntake(input: { id: string; by: string }) {
+  const row = await prisma.marketplaceReturn.findUnique({ where: { id: input.id } });
+  if (!row || row.platform !== "shopify") throw new OpsReturnError("Retour introuvable", 404);
+  const raw = (row.rawJson as any) || {};
+  const at = new Date().toISOString();
+  await prisma.marketplaceReturn.update({
+    where: { id: row.id },
+    data: {
+      rawJson: { ...raw, warehouseIntake: { skipped: true, by: input.by, at } },
+      auditLogJson: pushAudit(row.auditLogJson, { at, step: "warehouse_intake_skipped", ok: true, by: input.by }),
+    },
+  });
+  return { ok: true };
 }
 
 export type OrderPayment = {
