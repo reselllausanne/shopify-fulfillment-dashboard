@@ -12,7 +12,7 @@ import { sectionOf } from "@/lib/orderbook/todoEntries";
 import type { SavToday } from "@/lib/sav/today";
 import { GalaxusPortalProblems } from "./_components/GalaxusPortal";
 import { usePoll } from "./_components/usePoll";
-import { PostAlerts } from "./_components/PostAlerts";
+import { PostAlertList, postAlertTabs } from "./_components/PostAlerts";
 import { OpenOrdersTable } from "./_components/OpenOrdersTable";
 import type { PostAlertReport } from "@/lib/lostParcel/postAlerts";
 import type { PortalStatus } from "@/lib/galaxus/portalDownload";
@@ -213,9 +213,15 @@ export default function AdminDashboard() {
           hint="Après l'achat : colis sans numéro, livraisons en retard, écarts avec Galaxus et colis La Poste qui ne bougent pas. Le statut StockX dit si l'achat est parti. Une paire déjà chez le client n'est jamais ici."
           more={{ href: "/admin/achats", label: "Vue achats" }}
         >
-          <PostAlerts report={post.data ?? null} error={post.error ?? null} />
           <GalaxusPortalProblems summary={portal.data?.summary ?? null} status={portal.data?.status ?? null} />
-          <TodoBody isAdmin search={search} section="PROBLEM" todo={todo} onChanged={reloadOrders} />
+          <TodoBody
+            isAdmin
+            search={search}
+            section="PROBLEM"
+            todo={todo}
+            onChanged={reloadOrders}
+            extra={{ tabs: postAlertTabs(post.data ?? null), render: (id) => <PostAlertList report={post.data ?? null} error={post.error ?? null} tab={id} /> }}
+          />
         </Section>
       ) : null}
 
