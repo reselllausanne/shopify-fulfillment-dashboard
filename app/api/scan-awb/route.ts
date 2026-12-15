@@ -325,6 +325,22 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       return NextResponse.json(buildScanDemoScanPayload(demoChannel), { status: 200 });
     }
 
+    // A product barcode (8-14 digits) is resolved while the AWB lookups run, not after them: the two do not depend
+    // on each other, and the answer is only used when no shipment matched. (Measured on the server: ~1.5 s for a GTIN
+    // scan, most of it this chain.)
+    // Only the 12-14 digit barcodes (UPC / EAN / ITF-14): 8-11 digit codes are mostly carrier AWBs and must not cost a Shopify lookup.
+    const earlyGtinCandidates = Array.from(new Set(awbCandidates.filter((candidate) => /^\d{12,14}$/.test(candidate))));
+    const earlyGtin = earlyGtinCandidates.length
+      ? (async () => {
+          const pairCodes = await equivalentGtins(prisma, expandGtinCandidates(earlyGtinCandidates));
+          const fallback = pairCodes.length > 0 ? await resolveGtinFallback(pairCodes) : null;
+          return { key: earlyGtinCandidates.join("|"), pairCodes, fallback };
+        })().catch((err: unknown) => {
+          console.warn("[SCAN-AWB] early GTIN lookup failed:", err instanceof Error ? err.message : err);
+          return null;
+        })
+      : null;
+
     let inboundHomeRoute = await findStockxInboundHomeRouteByCode(rawClean || awb);
 
     // Look for a match by AWB / StockX order # / tracking URL.
@@ -759,8 +775,15 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     }
 
     // Every barcode known for the same pair counts, learned or from the catalogue (lib/barcodeAlias.ts).
-    const pairCodes = !hasShipmentMatch && gtinCandidates.length > 0 ? await equivalentGtins(prisma, expandGtinCandidates(gtinCandidates)) : [];
-    const gtinFallback = pairCodes.length > 0 ? await resolveGtinFallback(pairCodes) : null;
+    // The early lookup answers when it ran for exactly these candidates (a style SKU adds candidates later: then it is done here).
+    const early = !hasShipmentMatch && gtinCandidates.length > 0 && earlyGtin ? await earlyGtin : null;
+    const useEarly = Boolean(early && early.key === gtinCandidates.join("|"));
+    const pairCodes = useEarly
+      ? early!.pairCodes
+      : !hasShipmentMatch && gtinCandidates.length > 0
+        ? await equivalentGtins(prisma, expandGtinCandidates(gtinCandidates))
+        : [];
+    const gtinFallback = useEarly ? early!.fallback : pairCodes.length > 0 ? await resolveGtinFallback(pairCodes) : null;
 
     const gtinPhoto = gtinFallback
       ? ((await withCatalogImages(prisma, pairCodes.map((gtin) => ({ imageUrl: null as string | null, gtin, sku: null })))).find((p) => p.imageUrl)?.imageUrl ?? null)
