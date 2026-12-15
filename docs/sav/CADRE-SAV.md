@@ -211,6 +211,29 @@ humain.
 Rien de l'étape 3 ne se construit avant d'avoir un mois de motifs de contact : c'est eux qui disent quoi
 automatiser.
 
+## 5 bis. Appliqué le 2026-12-15 (accord de Théo)
+
+**Gorgias (réglages, sauvegarde avant changement hors dépôt)**
+- Règles StockX et Galaxus réparées (elles ne se déclenchaient jamais) ; nos mails « commande placée » fermés
+  (`noise-commande-placee`) ; « Return requested » étiqueté `retour-demande`. Rattrapage fait sur les tickets ouverts.
+- Modèles : 17 anciens supprimés, dont les 4 qui remboursaient, annulaient ou changeaient l'adresse dans Shopify ;
+  « SAV 1 » à « SAV 17 » en FR et DE depuis `docs/sav/modeles.json`.
+- Enquête de satisfaction en français et en allemand.
+- Vues « 1 · Tâches de l'appli », « 2 · Demandes de retour », « 3 · Galaxus », « 4 · Clients ».
+- Motif de contact obligatoire : annulé. Gorgias refuse alors de fermer un ticket par l'API ; à revoir avec un motif
+  rempli par règle.
+
+**Appli (PR #825, contient #822)**
+- Étape 1 : tickets ouverts par l'appli, réponse de Théo dans le ticket, carte avec « Tu peux » et « Modèle conseillé »,
+  menu SAV réduit, assistant en lecture seule.
+- Étape 2 : page des règles lue depuis le code, modèles synchronisés, bouton « Proposer une amélioration ».
+
+**Reste à faire par Théo (impossible par l'API)**
+- Shopify : retirer au compte SAV le droit de rembourser.
+- Gorgias : vérifier que son rôle est « Lead » (l'API dit `agent`), plafond de remboursement Gorgias si souhaité.
+- Rôle base en lecture seule et jeton Shopify en lecture seule pour l'assistant (le code les prend dès qu'ils existent).
+- Étape 3 : pas avant un mois de motifs de contact.
+
 ## 6. Décisions pour Théo
 
 1. Rôle Gorgias de l'agente : Lead (autonome, peut techniquement rembourser dans Gorgias) ou Lite (verrou
