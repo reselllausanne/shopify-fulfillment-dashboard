@@ -11,6 +11,7 @@ import { PairRef, ReturnModal, saleChannelName } from "../_components/sales";
 import { FeedbackBanner, ScanInput, useScanFlow } from "../_components/scan";
 import { Btn, Card, Chip, EmptyState, ErrorNote, Loading, PageHeader, Thumb } from "../_components/ui";
 import { InspectReturnModal } from "./InspectReturnModal";
+import { fileMatchesModel } from "./match";
 
 type ScanAnswer = { scan: ScanResolution; sale: { active: SaleAllocationView | null; lastSale: SaleAllocationView | null } | null };
 
@@ -82,6 +83,26 @@ export default function WarehouseReturnsPage() {
 
   const flow = useScanFlow(async (code) => {
     const res = await whGet<ScanAnswer>("sales/scan", { code });
+    if (res.scan.kind === "GTIN") {
+      // A product barcode names a model and a size, not a parcel: say what it is and offer the announced returns of that model.
+      const g = res.scan.resolution;
+      const model = g.status === "ITEM" ? g.item : g.status === "CANDIDATES" ? g.candidates[0] : null;
+      const label = model ? `${itemTitle(model.brand ?? null, model.name ?? null)}${model.sizeLabel ? ` · taille ${model.sizeLabel}` : ""}` : null;
+      if (!model || !label) {
+        flow.notify("warn", `Code-barres ${g.gtin} inconnu de l'entrepôt.`, "Scanner l'étiquette de la paire revenue, ou le numéro de suivi du colis retour.");
+        return;
+      }
+      const hits = expected.filter((r) => fileMatchesModel(r, { brand: model.brand ?? null, name: model.name ?? "", sizeLabel: model.sizeLabel ?? null, sizeEu: "sizeEu" in model ? model.sizeEu : null }));
+      if (hits.length === 1) {
+        flow.notify("info", `${label} : colis retour de la commande ${hits[0].orderName}.`);
+        setInspecting(hits[0]);
+      } else if (hits.length > 1) {
+        flow.notify("warn", `${label} : ${hits.length} retours annoncés pour ce modèle (commandes ${hits.map((h) => h.orderName).join(", ")}).`, "Choisir le bon dans la liste « Colis retour attendus » et cliquer sur Contrôler.");
+      } else {
+        flow.notify("warn", `${label} : aucun retour annoncé pour ce modèle.`, "Scanner l'étiquette de la paire (ou le suivi du colis), sinon la chercher dans Stock.");
+      }
+      return;
+    }
     if (res.scan.kind !== "UNIT") {
       // Not a pair label: it may be the return parcel's tracking number, or an order number.
       const files = await findCustomerReturns(code);
