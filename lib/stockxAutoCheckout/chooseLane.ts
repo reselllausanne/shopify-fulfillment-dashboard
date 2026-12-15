@@ -37,9 +37,10 @@ const LANE_LABEL_RE = String.raw`(Standard|Express|Xpress|Fastest|Expedited)`;
  * standard lane exists we must still buy (take the faster lane) rather than refuse.
  * Upgrade-by-preference is bounded by pct/delta; "standard missing" always takes faster.
  */
-export const STANDARD_UPGRADE_MAX_PCT_DEFAULT = 0.05;
-/** Hard rule: Xpress expedited within +2 CHF of Standard MUST be taken (and up to +10). */
-export const STANDARD_UPGRADE_MAX_DELTA_CHF_DEFAULT = 10;
+/** Off: a % lets a 300 CHF pair pay 15 CHF more for Express. Only the CHF delta below counts. */
+export const STANDARD_UPGRADE_MAX_PCT_DEFAULT = 0;
+/** Owner rule (15.12): cheapest lane; Express when it costs at most 5 CHF more than Standard. */
+export const STANDARD_UPGRADE_MAX_DELTA_CHF_DEFAULT = 5;
 
 function envNum(name: string, def: number): number {
   const v = process.env[name];

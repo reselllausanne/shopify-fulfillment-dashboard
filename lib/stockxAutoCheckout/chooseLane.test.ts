@@ -151,13 +151,22 @@ describe("chooseLane", () => {
     if (result.ok) expect(result.lane.label).toBe("EXPEDITED");
   });
 
-  it("STANDARD upgrades to Express when ~same price (+7 CHF, screenshot case)", () => {
+  it("STANDARD keeps Standard when Express costs more than 5 CHF more (+7.61)", () => {
     const result = chooseLane("STANDARD", lanes([
       ["Standard", 209.23],
       ["Express", 216.84],
     ]));
     expect(result.ok).toBe(true);
-    if (result.ok) expect(result.lane.label).toBe("EXPRESS");
+    if (result.ok) expect(result.lane.label).toBe("STANDARD");
+  });
+
+  it("STANDARD takes Express up to +5 CHF, and whenever Express is cheaper", () => {
+    const within = chooseLane("STANDARD", lanes([["Standard", 209.23], ["Express", 214.23]]));
+    expect(within.ok && within.lane.label).toBe("EXPRESS");
+    const cheaper = chooseLane("STANDARD", lanes([["Standard", 209.23], ["Express", 199]]));
+    expect(cheaper.ok && cheaper.lane.label).toBe("EXPRESS");
+    const onlyExpress = chooseLane("STANDARD", lanes([["Express", 250]]));
+    expect(onlyExpress.ok && onlyExpress.lane.label).toBe("EXPRESS");
   });
 
   it("STANDARD keeps Standard when faster lane far more expensive", () => {
