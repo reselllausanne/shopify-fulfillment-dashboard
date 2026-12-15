@@ -13,6 +13,36 @@ export function googleClientFromEnv(env: NodeJS.ProcessEnv = process.env): Googl
   return { clientId, clientSecret };
 }
 
+/**
+ * Public address the browser sees. Behind the reverse proxy the app only sees its own listen address
+ * (http://localhost:3000), so `req.nextUrl.origin` is wrong on the server: Google would send the person back to
+ * localhost. The server environment wins (not client-controlled), then the proxy's forwarded host, then the
+ * request's own origin (local development).
+ */
+export function publicOrigin(
+  input: { origin: string; forwardedHost?: string | null; forwardedProto?: string | null },
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  const clean = (raw: string | null | undefined) => {
+    const value = String(raw ?? "").trim();
+    if (!value) return null;
+    try {
+      return new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`).origin;
+    } catch {
+      return null;
+    }
+  };
+  const fromEnv = clean(env.WAREHOUSE_PUBLIC_BASE_URL) || clean(env.NEXT_PUBLIC_BASE_URL);
+  if (fromEnv) return fromEnv;
+  const host = String(input.forwardedHost ?? "").split(",")[0].trim();
+  if (host) {
+    const proto = String(input.forwardedProto ?? "").split(",")[0].trim() || "https";
+    const fromProxy = clean(`${/^https?$/i.test(proto) ? proto : "https"}://${host}`);
+    if (fromProxy) return fromProxy;
+  }
+  return input.origin;
+}
+
 /** Only a path inside the warehouse UI. Anything else goes back to the warehouse home. */
 export function safeWarehouseNext(raw: string | null | undefined): string {
   const value = String(raw ?? "").trim();

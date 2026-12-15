@@ -3,7 +3,7 @@ import { signOperatorToken } from "@/lib/warehouse/api/http";
 import { getWarehouseDb } from "@/lib/warehouse/db";
 import { WarehouseError } from "@/lib/warehouse/errors";
 import { operatorFromGoogle } from "@/lib/warehouse/operators";
-import { googleClientFromEnv, googleProfileFromCode, safeWarehouseNext } from "@/lib/warehouseGoogleLogin";
+import { googleClientFromEnv, googleProfileFromCode, publicOrigin, safeWarehouseNext } from "@/lib/warehouseGoogleLogin";
 
 const COOKIE = "wh_google_oauth";
 const STORAGE_KEY = "warehouse.operator.v1";
@@ -17,8 +17,13 @@ location.replace(${JSON.stringify(next)});
 }
 
 export async function GET(req: NextRequest) {
+  const origin = publicOrigin({
+    origin: req.nextUrl.origin,
+    forwardedHost: req.headers.get("x-forwarded-host"),
+    forwardedProto: req.headers.get("x-forwarded-proto"),
+  });
   const fail = (code: string) => {
-    const res = NextResponse.redirect(new URL(`/warehouse/login?error=${code}`, req.url));
+    const res = NextResponse.redirect(new URL(`/warehouse/login?error=${code}`, origin));
     res.cookies.set(COOKIE, "", { path: "/api/warehouse/auth/google", maxAge: 0 });
     return res;
   };
@@ -35,7 +40,7 @@ export async function GET(req: NextRequest) {
   if (!code || !state || state !== saved.state) return fail("state");
   const client = googleClientFromEnv();
   if (!client) return fail("config");
-  const redirectUri = new URL("/api/warehouse/auth/google/callback", req.nextUrl.origin).toString();
+  const redirectUri = new URL("/api/warehouse/auth/google/callback", origin).toString();
   try {
     const profile = await googleProfileFromCode({ client, code, redirectUri });
     const db = await getWarehouseDb();

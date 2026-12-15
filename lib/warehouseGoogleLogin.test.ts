@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { googleClientFromEnv, safeWarehouseNext } from "./warehouseGoogleLogin";
+import { googleClientFromEnv, publicOrigin, safeWarehouseNext } from "./warehouseGoogleLogin";
 
 describe("warehouse Google login", () => {
   it("keeps the return path inside the warehouse", () => {
@@ -18,5 +18,14 @@ describe("warehouse Google login", () => {
       clientId: "w",
       clientSecret: "s",
     });
+  });
+
+  it("sends Google back to the public address, never to the app's own localhost", () => {
+    const local = { origin: "http://localhost:3000" };
+    expect(publicOrigin(local, { NEXT_PUBLIC_BASE_URL: "https://solution.resell-lausanne.ch" })).toBe("https://solution.resell-lausanne.ch");
+    expect(publicOrigin(local, { NEXT_PUBLIC_BASE_URL: "solution.resell-lausanne.ch/" })).toBe("https://solution.resell-lausanne.ch");
+    expect(publicOrigin({ ...local, forwardedHost: "solution.resell-lausanne.ch", forwardedProto: "https" }, {})).toBe("https://solution.resell-lausanne.ch");
+    expect(publicOrigin({ ...local, forwardedHost: "evil.example" }, { NEXT_PUBLIC_BASE_URL: "https://solution.resell-lausanne.ch" })).toBe("https://solution.resell-lausanne.ch");
+    expect(publicOrigin(local, {})).toBe("http://localhost:3000");
   });
 });
