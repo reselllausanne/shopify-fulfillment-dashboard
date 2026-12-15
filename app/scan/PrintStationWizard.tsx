@@ -80,7 +80,7 @@ export default function PrintStationWizard({ open, onClose, onSaved }: Props) {
       const connected = await ensureQzConnected();
       setQzConnected(connected);
       if (connected) {
-        const list = await listQzPrinters();
+        const list = await listQzPrinters({ fresh: true });
         setPrinters(list);
       } else {
         setPrinters([]);

@@ -289,7 +289,7 @@ export function PrintSetup({ open, onClose }: { open: boolean; onClose: () => vo
     setLabel(labelPrinterName());
     setPrinters(null);
     // QZ Tray closed: the search never answers; after 8 s the panel says so.
-    void Promise.race([listQzPrinters(), new Promise<string[]>((r) => setTimeout(() => r([]), 8000))]).then(setPrinters);
+    void Promise.race([listQzPrinters({ fresh: true }), new Promise<string[]>((r) => setTimeout(() => r([]), 8000))]).then(setPrinters);
   }, [open, wizard]);
   const testPrint = async (kind: "LABEL" | "A4") => {
     setTest("…");
