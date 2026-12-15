@@ -173,14 +173,23 @@ function gtinDigits(raw: string | null | undefined): string {
   return String(raw ?? "").replace(/\D/g, "").replace(/^0+/, "");
 }
 
-/** Crocs Flash / Lightning McQueen only. Other Crocs, and Alexander McQueen sneakers, stay buyable. */
+/** Our Flash McQueen stock: style 205759-610 (36-37, 42-43, 46-47). */
+const FLASH_MCQUEEN_STYLE = /(?:^|[^0-9])205759-610(?:[^0-9]|$)/;
+
+/**
+ * Only the Flash McQueen clogs we stock (GTIN or style 205759-610). Other McQueen Crocs
+ * (Crocband Cars Dinoco 213582-90H, user 15.12) are bought on StockX. The title is used only
+ * when the line carries no GTIN and no SKU (old Galaxus rows).
+ */
 export function isFlashMcQueenCrocs(line: NeverBuyLine): boolean {
   const ids = [line.gtin, line.sku, line.mpn, line.supplierPid, line.providerKey];
   for (const raw of ids) {
     const digits = gtinDigits(raw);
     if (digits && FLASH_MCQUEEN_GTIN_SET.has(digits)) return true;
+    if (FLASH_MCQUEEN_STYLE.test(String(raw ?? ""))) return true;
   }
-  const hay = `${line.title ?? ""} ${line.sku ?? ""}`;
+  if (gtinDigits(line.gtin) || String(line.sku ?? "").trim()) return false;
+  const hay = `${line.title ?? ""}`;
   if (!/crocs/i.test(hay)) return false;
   return /lightning\s*mcqueen|flash\s*mcqueen|\bmcqueen\b/i.test(hay);
 }
