@@ -26,8 +26,10 @@ import {
   fetchPickupPlace,
   createEurosenderOrder,
   fetchShippedLines,
+  scheduleLatestPickup,
   shouldShipWithEurosender,
-  validateEurosenderOrder,
+  todayPickupDate,
+  validateEurosenderOrderWithPickup,
   waitForEurosenderLabel,
 } from "@/lib/eurosender";
 import { pickLineDeliveryMode, resolveSwissPostPrzl } from "@/lib/swissPostShipping";
@@ -1332,7 +1334,7 @@ export async function POST(req: NextRequest) {
       const recipient = toRecipient(orderInfo);
       const address = orderInfo?.labelShippingAddress ?? orderInfo?.shippingAddress;
       // Anything wrong here fails before money is spent, so the scan can be retried.
-      const order = buildEurosenderOrder({
+      const draft = buildEurosenderOrder({
         orderName: map.order.name,
         recipient: {
           ...recipient,
@@ -1343,8 +1345,9 @@ export async function POST(req: NextRequest) {
         },
         lines: await fetchShippedLines(shopifyOrderId, units),
         pickup: await fetchPickupPlace(),
+        pickupDate: todayPickupDate(),
       });
-      await validateEurosenderOrder(order);
+      const order = await validateEurosenderOrderWithPickup(draft);
       await markExternalSideEffectUnknownBeforeRequest({
         idempotencyKey: activeIdempotencyKey,
         error: "Eurosender order request in flight",
@@ -1356,6 +1359,10 @@ export async function POST(req: NextRequest) {
         idempotencyKey: activeIdempotencyKey,
         partialResult: { phase: "eurosender_ok", eurosenderOrderCode: orderCode },
       });
+      // Courier as late as possible today (packing first); before the label, which may wait for it.
+      const pickupWindow = await scheduleLatestPickup(orderCode);
+      if (pickupWindow) warnings.push(`Retrait Eurosender ${pickupWindow.date ?? ""} entre ${pickupWindow.from} et ${pickupWindow.to}.`.replace("  ", " "));
+      else warnings.push(`Créneau de retrait Eurosender ${orderCode} pas réservé : créneau par défaut d'Eurosender.`);
       const label = await waitForEurosenderLabel(orderCode);
       if (!label) {
         lockResolved = true;
