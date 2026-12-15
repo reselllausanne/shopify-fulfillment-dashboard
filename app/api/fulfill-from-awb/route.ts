@@ -23,6 +23,7 @@ import {
 } from "@/lib/swissPostRecipientHeal";
 import {
   buildEurosenderOrder,
+  fetchPickupPlace,
   createEurosenderOrder,
   fetchShippedLines,
   shouldShipWithEurosender,
@@ -1335,6 +1336,7 @@ export async function POST(req: NextRequest) {
           country: recipientCountry,
         },
         lines: await fetchShippedLines(shopifyOrderId, units),
+        pickup: await fetchPickupPlace(),
       });
       await validateEurosenderOrder(order);
       await markExternalSideEffectUnknownBeforeRequest({

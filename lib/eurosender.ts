@@ -75,6 +75,32 @@ export type EurosenderRecipient = {
   email?: string | null;
 };
 
+/** Where the courier collects the parcels: the Shopify location the website sells from. */
+export type PickupPlace = { name: string | null; street: string; zip: string; city: string };
+
+let pickupCache: { at: number; place: PickupPlace } | null = null;
+
+/** The address of the Shopify location "Website stock" (or EUROSENDER_PICKUP_LOCATION), read at most once an hour. */
+export async function fetchPickupPlace(): Promise<PickupPlace> {
+  if (pickupCache && Date.now() - pickupCache.at < 3_600_000) return pickupCache.place;
+  const wanted = (process.env.EUROSENDER_PICKUP_LOCATION || "Website stock").trim().toLowerCase();
+  const { data, errors } = await shopifyGraphQL<{
+    locations: { nodes: Array<{ name: string; address: { address1: string | null; address2: string | null; zip: string | null; city: string | null; countryCode: string | null } }> };
+  }>(`query EurosenderPickup { locations(first: 50) { nodes { name address { address1 address2 zip city countryCode } } } }`, {});
+  if (errors?.length) throw new Error(`Shopify errors: ${JSON.stringify(errors)}`);
+  const loc = (data?.locations.nodes ?? []).find((l) => l.name.trim().toLowerCase() === wanted);
+  if (!loc) throw new Error(`Eurosender: Shopify location "${wanted}" not found (pickup address)`);
+  if (String(loc.address.countryCode || "").toUpperCase() !== "CH") throw new Error(`Eurosender: pickup location "${loc.name}" is not in Switzerland`);
+  const place: PickupPlace = {
+    name: String(loc.address.address2 || "").trim() || null,
+    street: required("pickup street", loc.address.address1),
+    zip: required("pickup zip", loc.address.zip),
+    city: required("pickup city", loc.address.city),
+  };
+  pickupCache = { at: Date.now(), place };
+  return place;
+}
+
 function required(label: string, value: unknown): string {
   const text = String(value ?? "").trim();
   if (!text) throw new Error(`Eurosender: missing ${label}`);
@@ -85,6 +111,8 @@ export function buildEurosenderOrder(input: {
   orderName: string;
   recipient: EurosenderRecipient;
   lines: ShippedLine[];
+  /** Where the courier collects the parcel; without it, the company address. */
+  pickup?: PickupPlace | null;
 }) {
   const r = input.recipient;
   const sender = {
@@ -105,6 +133,7 @@ export function buildEurosenderOrder(input: {
     phone: String(r.phone ?? "").trim() || sender.phone,
     email: required("recipient email", r.email),
   };
+  const pickup = input.pickup ?? { name: null, street: sender.street, zip: sender.zip, city: sender.city };
   const pairs = input.lines.reduce((n, l) => n + l.quantity, 0);
   const value = input.lines.reduce((n, l) => n + l.unitValue * l.quantity, 0);
   const contact = (c: { name: string; phone: string; email: string }) => ({
@@ -114,9 +143,10 @@ export function buildEurosenderOrder(input: {
   });
   return {
     shipment: {
-      pickupAddress: { country: "CH", zip: sender.zip, city: sender.city, street: sender.street },
+      pickupAddress: { country: "CH", zip: pickup.zip, city: pickup.city, street: pickup.street },
       deliveryAddress: { country: to.country, zip: to.zip, city: to.city, street: to.street },
-      pickupContact: contact(sender),
+      // No pickup date: Eurosender takes the first possible day (minPickupDate of the quote).
+      pickupContact: contact({ ...sender, name: pickup.name || sender.name }),
       deliveryContact: contact(to),
     },
     parcels: {
