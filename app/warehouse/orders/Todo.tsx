@@ -203,8 +203,13 @@ export function Todo({ isAdmin, only, onChanged }: { isAdmin: boolean; only?: { 
  * the problems and the pairs to buy apart) and drops the card frame, its tabs and filters: the page around it names
  * the section.
  */
-export function TodoBody({ isAdmin, only, section, onChanged, todo, search }: { search?: string; isAdmin: boolean; only?: { channel: string; orderRef: string }; section?: TodoSection; onChanged?: () => void; todo: TodoSource }) {
-  const [kind, setKind] = useState<TodoIssueKind | null>(null);
+/** Tabs next to the issue kinds that show something else than order lines (the owner's dashboard: La Poste parcels). */
+export type ExtraTabs = { tabs: { id: string; label: string; count: number; tone: "red" | "amber" | "slate" }[]; render: (id: string) => React.ReactNode };
+
+export function TodoBody({ isAdmin, only, section, onChanged, todo, search, extra }: { search?: string; isAdmin: boolean; only?: { channel: string; orderRef: string }; section?: TodoSection; onChanged?: () => void; todo: TodoSource; extra?: ExtraTabs }) {
+  const [kind, setKind] = useState<string | null>(null);
+  const extraTabs = (extra?.tabs ?? []).filter((t) => t.count > 0);
+  const extraOpen = extraTabs.some((t) => t.id === kind);
   const [expressOnly, setExpressOnly] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
@@ -436,13 +441,14 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo, search }: { 
           ))}
           {bare || !counts ? null : (
           <>
-          {ORDER.filter((k) => counts[k] > 0).length > 1 ? (
-            <Tabs
+          {ORDER.filter((k) => counts[k] > 0).length > 1 || extraTabs.length > 0 ? (
+            <Tabs<string>
               tabs={[
-                { id: "ALL" as const, label: "Tout", count: counts.total },
-                ...ORDER.filter((k) => counts[k] > 0).map((k) => ({ id: k, label: section === "PROBLEM" && k === "TO_BUY" ? "Pas achetée" : KIND[k].label, count: counts[k], tone: KIND[k].tone })),
+                { id: "ALL", label: "Tout", count: counts.total },
+                ...ORDER.filter((k) => counts[k] > 0).map((k) => ({ id: k as string, label: section === "PROBLEM" && k === "TO_BUY" ? "Pas achetée" : KIND[k].label, count: counts[k], tone: KIND[k].tone })),
+                ...extraTabs,
               ]}
-              value={kind ?? "ALL"}
+              value={kind && (extraOpen || ORDER.includes(kind as TodoIssueKind)) ? kind : "ALL"}
               onChange={(id) => setKind(id === "ALL" ? null : id)}
             />
           ) : null}
@@ -466,7 +472,9 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo, search }: { 
           </div>
           </>
           )}
-          {rows.length === 0 ? (
+          {extraOpen && extra && kind ? (
+            extra.render(kind)
+          ) : rows.length === 0 ? (
             <div className="px-4 pb-4">
               <EmptyState title={only ? "Rien à corriger : l'achat suit son cours." : section === "PROBLEM" ? "Aucun problème : l'acheteur automatique a tout acheté, rien d'annulé ni en retard." : section === "TO_BUY" ? "Rien à acheter : tout est acheté, en route ou en rayon." : d.counts.total === 0 ? "Rien à traiter : tout est acheté, en route ou en rayon." : "Rien ici avec ces filtres."} />
             </div>

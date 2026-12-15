@@ -4,7 +4,7 @@ import { prisma } from "@/app/lib/prisma";
 import { fetchSwissPostMailpiecesByIds } from "@/lib/swissPost";
 import { toSwissPostMailpieceId } from "@/lib/swissPostTracking";
 import { listWatchedParcels, type WatchedParcel } from "./parcels";
-import { postAlertOf, type PostAlert, type PostStatus } from "./postAlertRules";
+import { latestPostStatus, postAlertOf, type PostAlert, type PostStatus } from "./postAlertRules";
 
 /**
  * The parcels we sent with La Poste that need a person: read from the tracking API, at most once an hour, shown
@@ -44,11 +44,13 @@ async function build(now: Date): Promise<PostAlertReport> {
     const res = await fetchSwissPostMailpiecesByIds(batch.map((b) => b.id));
     // A refused or failed call stops the pass: a half-read list would look like lost parcels.
     if (!res.ok && res.status !== 404) throw new Error(`La Poste répond ${res.status}`);
-    const known = new Map<string, PostStatus>();
+    // One number may carry several mailpieces: delivered to the customer, then sent back with the same number.
+    const pieces = new Map<string, PostStatus[]>();
     for (const m of (res.data?.mailpieces ?? []) as Array<{ mailpieceId?: string; status?: { status?: string; title?: string }; lastUpdateTimestamp?: string }>) {
       const id = toSwissPostMailpieceId(m.mailpieceId);
-      if (id) known.set(id, { status: m.status?.status ?? null, title: m.status?.title ?? null, lastUpdateAt: m.lastUpdateTimestamp ?? null });
+      if (id) pieces.set(id, [...(pieces.get(id) ?? []), { status: m.status?.status ?? null, title: m.status?.title ?? null, lastUpdateAt: m.lastUpdateTimestamp ?? null }]);
     }
+    const known = new Map<string, PostStatus>([...pieces].map(([id, list]) => [id, latestPostStatus(list)]));
     for (const { id, parcel } of batch) {
       const status = known.get(id) ?? null;
       if (status?.status === "DELIVERED") done.add(id);
