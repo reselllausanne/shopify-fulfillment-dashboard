@@ -5,6 +5,7 @@ import { formatSwissPostLabel, normalizeReturnLabelDigits } from "@/decathlon/re
 import { suggestedRefund } from "@/shopify/returns/opsReturnFlow";
 import { availableActions, classifyReturnForCleanup, countOpenByOrder, ENDED_ON_SHOPIFY } from "@/shopify/returns/savCleanup";
 import { maybeAutoSyncShopifyReturnStatuses } from "@/shopify/returns/syncReturnStatuses";
+import { returnParcelPosts, type ReturnParcelPost } from "@/shopify/returns/returnParcelPost";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -61,7 +62,20 @@ function serialize(row: any, openOrders?: Map<string, number>) {
   };
 }
 
-export type OpsReturnRow = ReturnType<typeof serialize> & { imageUrl?: string | null };
+export type OpsReturnRow = ReturnType<typeof serialize> & { imageUrl?: string | null; imageFallbackUrl?: string | null; post?: ReturnParcelPost | null };
+
+/** Awaited return parcels: where La Poste has them (arrived, on the way with its expected day, not handed over). */
+async function withPost(rows: OpsReturnRow[]): Promise<OpsReturnRow[]> {
+  const awaited = rows.filter((r) => r.tracking && (r.localStatus === "pending_receipt" || r.localStatus === "failed") && !r.receivedAt);
+  if (!awaited.length) return rows;
+  try {
+    const posts = await returnParcelPosts(awaited.map((r) => r.tracking));
+    return rows.map((r) => (r.tracking && posts.has(r.tracking) ? { ...r, post: posts.get(r.tracking)! } : r));
+  } catch (err) {
+    console.warn(`[OPS][RETURNS] La Poste: ${(err as Error)?.message ?? err}`);
+    return rows;
+  }
+}
 
 /** The article's picture: the one of the sold order line, else the catalogue's by style code. Never fails the list. */
 async function withPictures(rows: ReturnType<typeof serialize>[]): Promise<OpsReturnRow[]> {
@@ -76,8 +90,13 @@ async function withPictures(rows: ReturnType<typeof serialize>[]): Promise<OpsRe
   } catch (err) {
     console.warn(`[OPS][RETURNS] line photos: ${(err as Error)?.message ?? err}`);
   }
-  const found = await withCatalogImages(prisma, rows.map((r) => ({ imageUrl: sold.get(skuOf(r) ?? "") ?? null, gtin: null as string | null, sku: skuOf(r) })));
-  return rows.map((r, i) => ({ ...r, imageUrl: found[i].imageUrl }));
+  // The sold line's photo may be gone from Shopify (product replaced): the catalogue's is the fallback.
+  const catalogue = await withCatalogImages(prisma, rows.map((r) => ({ imageUrl: null as string | null, gtin: null as string | null, sku: skuOf(r) })));
+  return rows.map((r, i) => {
+    const own = sold.get(skuOf(r) ?? "") ?? null;
+    const cat = catalogue[i].imageUrl ?? null;
+    return { ...r, imageUrl: own ?? cat, imageFallbackUrl: own && cat && cat !== own ? cat : null };
+  });
 }
 
 // Shopify returns for the ops console: open ones, plus those finished recently.
@@ -115,7 +134,7 @@ export async function GET(req: NextRequest) {
         rows = pool.filter((r) => normalizeReturnLabelDigits(r.returnLabelNumber) === digits);
       }
       const active = rows.filter((r) => ACTIVE.includes(r.localStatus));
-      return NextResponse.json({ ok: true, rows: await withPictures((active.length ? active : rows).map((r) => serialize(r))) });
+      return NextResponse.json({ ok: true, rows: await withPost(await withPictures((active.length ? active : rows).map((r) => serialize(r)))) });
     }
 
     // Shopify's closed / cancelled returns are reflected here by themselves, at most hourly (never blocks the list).
@@ -137,7 +156,7 @@ export async function GET(req: NextRequest) {
     const out = rows
       .map((r) => serialize(r, openOrders))
       .filter((r) => r.platform === "shopify" || r.cleanup.length > 0);
-    return NextResponse.json({ ok: true, rows: await withPictures(out) });
+    return NextResponse.json({ ok: true, rows: await withPost(await withPictures(out)) });
   } catch (error) {
     console.error("[OPS][RETURNS][LIST]", error);
     return NextResponse.json({ ok: false, message: error instanceof Error ? error.message : "Erreur serveur" }, { status: 500 });

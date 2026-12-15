@@ -26,7 +26,21 @@ type CustomerReturn = {
   stale: boolean;
   platform?: string;
   imageUrl?: string | null;
+  imageFallbackUrl?: string | null;
+  receivedAt?: string | null;
+  post?: { state: "DELIVERED" | "ON_THE_WAY" | "NOT_POSTED"; title: string | null; at: string | null; expectedFrom: string | null; expectedTo: string | null } | null;
 };
+const dayOf = (iso: string) => new Date(/^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso}T12:00:00Z` : iso).toLocaleDateString("fr-CH", { weekday: "short", day: "2-digit", month: "2-digit", timeZone: "Europe/Zurich" });
+/** Where La Poste has the return parcel, in a few words. */
+function postWords(p: NonNullable<CustomerReturn["post"]>): { tone: "green" | "blue" | "slate"; text: string } {
+  if (p.state === "DELIVERED") return { tone: "green", text: `Arrivé ${p.at ? fmtDateTime(p.at) : ""} : à contrôler` };
+  if (p.state === "ON_THE_WAY") {
+    const eta = p.expectedFrom ? (p.expectedTo && p.expectedTo !== p.expectedFrom ? `prévu ${dayOf(p.expectedFrom)}–${dayOf(p.expectedTo)}` : `prévu ${dayOf(p.expectedFrom)}`) : "date pas encore donnée";
+    return { tone: "blue", text: `En route · ${eta}` };
+  }
+  return { tone: "slate", text: "Pas encore déposé par le client" };
+}
+const POST_RANK = { DELIVERED: 0, ON_THE_WAY: 1, NOT_POSTED: 2 } as const;
 const AWAITED = new Set(["pending_receipt", "failed"]);
 
 /** Customer return files matching a parcel tracking number or an order number. Empty when none or unreachable. */
@@ -60,7 +74,10 @@ export default function WarehouseReturnsPage() {
   const [file, setFile] = useState<CustomerReturn | null>(null);
   const [inspecting, setInspecting] = useState<CustomerReturn | null>(null);
   // Old files (no parcel after 30 days) are the owner's and customer service's to sort out; a scan still finds them.
-  const expected = awaited.data?.items.filter((r) => !r.stale || r.localStatus === "failed") ?? [];
+  // Arrived first (to inspect now), then on the way by expected day, then not handed over.
+  const expected = (awaited.data?.items.filter((r) => !r.stale || r.localStatus === "failed" || r.post?.state === "DELIVERED") ?? []).sort(
+    (a, b) => (a.post ? POST_RANK[a.post.state] : 3) - (b.post ? POST_RANK[b.post.state] : 3) || String(a.post?.expectedFrom ?? "").localeCompare(String(b.post?.expectedFrom ?? ""))
+  );
   const oldCount = (awaited.data?.items.length ?? 0) - expected.length;
 
   const flow = useScanFlow(async (code) => {
@@ -117,7 +134,7 @@ export default function WarehouseReturnsPage() {
           <ul>
             {expected.slice(0, 40).map((r) => (
               <li key={r.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-100 px-4 py-3 last:border-0 dark:border-slate-800">
-                <Thumb src={r.imageUrl} size={56} />
+                <Thumb src={r.imageUrl} fallback={r.imageFallbackUrl} size={56} />
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">{returnProduct(r)}</div>
                   <div className="text-xs text-slate-500">
@@ -125,6 +142,7 @@ export default function WarehouseReturnsPage() {
                     {r.tracking ? ` · suivi ${r.tracking}` : ""}
                   </div>
                 </div>
+                {r.post ? <Chip tone={postWords(r.post).tone}>{postWords(r.post).text}</Chip> : null}
                 {r.localStatus === "failed" ? <Chip tone="red">À reprendre</Chip> : null}
                 <Btn disabled={wh.readOnly} onClick={() => setInspecting(r)}>
                   Contrôler

@@ -428,11 +428,13 @@ export function Drawer({ open, title, onClose, children, footer }: { open: boole
 
 // ───────────── data bits ─────────────
 
-export function Thumb({ src, size = 48, alt = "" }: { src: string | null | undefined; size?: number; alt?: string }) {
-  const [broken, setBroken] = useState(false);
-  useEffect(() => setBroken(false), [src]);
+export function Thumb({ src, fallback, size = 48, alt = "" }: { src: string | null | undefined; fallback?: string | null; size?: number; alt?: string }) {
+  // 0: the photo, 1: the fallback photo, 2: neither loads.
+  const [broken, setBroken] = useState(0);
+  useEffect(() => setBroken(0), [src, fallback]);
   const style = { width: size, height: size };
-  if (!src || broken) {
+  const shown = broken === 0 ? src : broken === 1 ? fallback : null;
+  if (!shown) {
     return (
       <span
         style={style}
@@ -448,10 +450,10 @@ export function Thumb({ src, size = 48, alt = "" }: { src: string | null | undef
   return (
     // eslint-disable-next-line @next/next/no-img-element
     <img
-      src={src}
+      src={shown}
       alt={alt}
       loading="lazy"
-      onError={() => setBroken(true)}
+      onError={() => setBroken((b) => (b === 0 && fallback ? 1 : 2))}
       style={style}
       className="shrink-0 rounded-md border border-slate-200 bg-white object-contain dark:border-slate-700"
     />
