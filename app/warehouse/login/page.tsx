@@ -5,7 +5,7 @@ import { useSearchParams } from "next/navigation";
 
 const ERRORS: Record<string, string> = {
   config: "Les identifiants Google ne sont pas chargés sur ce serveur.",
-  google: "Google a refusé la connexion. Si la page Google parle de redirect_uri, ajoute cette adresse dans le client OAuth Cloud : http://localhost:3112/api/warehouse/auth/google/callback",
+  google: "Google a refusé la connexion. Si la page Google parle de redirect_uri, ajoute cette adresse dans le client OAuth Cloud : https://solution.resell-lausanne.ch/api/warehouse/auth/google/callback",
   state: "La connexion a expiré. Recommence.",
   denied: "Ce compte Google est désactivé.",
 };
