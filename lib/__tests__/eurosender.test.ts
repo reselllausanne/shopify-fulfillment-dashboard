@@ -42,4 +42,21 @@ describe("eurosender", () => {
     expect(order.customsDeclaration.incoterm).toBe("DAP");
     expect(order.customsDeclaration.items[0]).toMatchObject({ unitValue: 167.99, countryOfManufacture: "VN" });
   });
+
+  it("a customer without a phone gets ours: the parcel never waits on it", () => {
+    for (const [k, v] of Object.entries({
+      SWISS_POST_CUSTOMER_NAME1: "Shop",
+      SWISS_POST_CUSTOMER_STREET: "Street 1",
+      SWISS_POST_CUSTOMER_ZIP: "1030",
+      SWISS_POST_CUSTOMER_CITY: "Bussigny",
+      EUROSENDER_SENDER_PHONE: "+41000000000",
+      EUROSENDER_SENDER_EMAIL: "sender@example.com",
+    })) vi.stubEnv(k, v);
+    const order = buildEurosenderOrder({
+      orderName: "#2",
+      recipient: { name: "A B", street: "1 rue X", zip: "75011", city: "Paris", country: "FR", phone: null, email: "a@example.com" },
+      lines: [{ title: "Nike Dunk Low", quantity: 1, unitValue: 100, currency: "EUR" }],
+    });
+    expect(JSON.stringify(order)).toContain("+41000000000");
+  });
 });

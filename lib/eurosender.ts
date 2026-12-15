@@ -101,7 +101,8 @@ export function buildEurosenderOrder(input: {
     zip: required("recipient zip", r.zip),
     city: required("recipient city", r.city),
     country: required("recipient country", r.country).toUpperCase(),
-    phone: required("recipient phone", r.phone),
+    // Many customers leave no phone (Shopify asks none): the carrier then has ours, so the parcel never waits on it.
+    phone: String(r.phone ?? "").trim() || sender.phone,
     email: required("recipient email", r.email),
   };
   const pairs = input.lines.reduce((n, l) => n + l.quantity, 0);
