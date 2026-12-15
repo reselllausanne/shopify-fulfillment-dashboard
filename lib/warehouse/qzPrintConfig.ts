@@ -17,6 +17,9 @@ import { buildQzPdfDataOptions, buildQzPixelConfigOptions, defaultPrintStationCo
  * label, so the orientation sent is always "portrait", whatever the printer record says. The
  * stored orientation only applies to the driver-paper path, where QZ gets no size.
  */
+/** The resolution of the warehouse label printers (Inateck PR40: 203 dpi). */
+export const LABEL_PRINTER_DPI = 203;
+
 export type WarehouseJobPrinter = {
   systemName: string | null;
   mediaWidthMm: number;
@@ -38,7 +41,9 @@ export function warehouseQzStationConfig(job: WarehouseQzJob, printerName: strin
     labelHeightMm: job.heightMm,
     // Explicit size: the PDF page is already the label, never rotate it.
     orientation: driverPaper && job.printer.orientation === "landscape" ? "landscape" : "portrait",
-    dpi: job.printer.dpi ?? null,
+    // Thermal label printers (Inateck PR40, Zebra, …) are 203 dpi. Without it QZ draws the label at its own
+    // default density and the label comes out at the wrong size: a printer saved without dpi gets 203.
+    dpi: job.printer.dpi && job.printer.dpi > 0 ? job.printer.dpi : LABEL_PRINTER_DPI,
     marginTopMm: margin,
     marginRightMm: margin,
     marginBottomMm: margin,
