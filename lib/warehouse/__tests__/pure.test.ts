@@ -277,6 +277,12 @@ describe("QZ options of a warehouse label (same builders as the /scan auto-print
     expect(warehouseQzOptions({ ...job, printer: { ...printer, orientation: "portrait" } }, "x").config).toEqual(config);
   });
 
+  it("a printer saved without dpi prints at 203 dpi, like the Inateck set-up that worked", async () => {
+    const { warehouseQzOptions } = await import("../qzPrintConfig");
+    const saved = warehouseQzOptions(job, "Inateck PR40").config;
+    expect(warehouseQzOptions({ ...job, printer: { ...printer, dpi: null } }, "Inateck PR40").config).toEqual(saved);
+  });
+
   it("matches the size of the PDF page it prints", () => {
     const pdf = renderLabelsPdf([{ payload: { kind: "TEST", text: "t", stationCode: "S", printerName: "P" }, widthMm: 50, heightMm: 30 }]).toString("latin1");
     const box = /\/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]/.exec(pdf);
