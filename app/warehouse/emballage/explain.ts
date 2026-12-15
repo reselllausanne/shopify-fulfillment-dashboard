@@ -9,17 +9,15 @@ type GtinOrder = NonNullable<ScanResult["gtin"]>["orders"][number];
 const open = (o: GtinOrder) => !o.cancelledAt && Math.max(0, Number(o.remaining ?? o.quantity - (o.shipped ?? 0))) > 0;
 
 /**
- * Same barcode open in a Galaxus warehouse order AND a Galaxus direct one: the oldest order gets the pair.
- * Equal dates: the direct order (a customer waits for it).
+ * Same barcode open in a Galaxus warehouse order AND a Galaxus direct one: the customer order gets the pair and
+ * leaves on the scan (owner 2026-12-15: cartons are for what no customer waits for). The oldest direct order first.
  */
 export function oldestGalaxusTarget(scan: ScanResult): { to: "BOX" | "DIRECT"; order: GtinOrder | null } {
   const rows = (scan.gtin?.orders ?? []).filter((o) => (o.channel ?? "galaxus") === "galaxus" && open(o));
   const oldest = (list: GtinOrder[]) => [...list].sort((a, b) => a.orderDate.localeCompare(b.orderDate))[0] ?? null;
   const direct = oldest(rows.filter((o) => o.isDirectDelivery));
-  const box = oldest(rows.filter((o) => !o.isDirectDelivery));
-  if (!direct) return { to: "BOX", order: box };
-  if (!box) return { to: "DIRECT", order: direct };
-  return box.orderDate < direct.orderDate ? { to: "BOX", order: box } : { to: "DIRECT", order: direct };
+  if (direct) return { to: "DIRECT", order: direct };
+  return { to: "BOX", order: oldest(rows.filter((o) => !o.isDirectDelivery)) };
 }
 
 const day = (iso: string | null | undefined) =>

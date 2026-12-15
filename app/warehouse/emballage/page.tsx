@@ -201,12 +201,16 @@ export default function PackingPage() {
       remember({ label: parcel.label, message: result.message, tone: "warn", tracking: null, shadow: true, reprint: null });
       return;
     }
+    // Nothing left: the pairs leave the parcel, so the next scan of the same pair tries again instead of
+    // « Cette paire est déjà dans un colis » (2026-12-15, #8045 stuck after a refusal).
     if (result.needsUnitSelection) {
+      await orders.store.remove(inside);
       flow.notify("error", `${parcel.label} : Shopify demande le choix des articles.`, result.message);
       return;
     }
     if (!result.ok && !result.alreadyDone) {
-      flow.notify("error", `${parcel.label} : colis non fermé.`, result.message);
+      await orders.store.remove(inside);
+      flow.notify("error", `${parcel.label} : rien n'est parti.`, result.message);
       return;
     }
     const marks = await Promise.all(
