@@ -103,6 +103,8 @@ const MAX_READS = Math.max(0, Math.floor(num("max-reads", 300)));
 /** Drift mode: also sizes that fell to stock 0 (express removal + Website stock 0). */
 /** Most express options the verify sweep may remove in one pass (safety cap). */
 const EXPRESS_SWEEP_MAX = Math.max(0, num("express-sweep-max", 15000));
+/** Most Website-stock zeroings the verify sweep may send in one pass (safety cap). */
+const WEB_STOCK_SWEEP_MAX = Math.max(0, num("web-stock-sweep-max", 5000));
 const INCLUDE_SOLD_OUT = ONLY_DRIFTED && process.argv.includes("--include-sold-out");
 /** Website-stock location written by the bulk feed (1 with an ask, 0 without). */
 const ONLINE_LOCATION_ID = ONLINE_LOCATION.id;
@@ -1192,6 +1194,49 @@ async function main() {
 
   if (VERIFY_BULK && BULK_PUSH && snapshotNodes && SHARDS === 1) {
     await sweepUnbackedExpress(snapshotNodes);
+    await sweepUnbackedWebStock(snapshotNodes);
+  }
+
+  /**
+   * Website stock left on sizes whose StockX row is sold out. Drift passes only see sizes changed in their window,
+   * and the verify reads in-stock rows only: a sell-out older than the window (a gap, the paused sync) stayed
+   * sellable on the site for days (2026-12-15: 193 sizes, e.g. 315371-300 EU 43 sold out on StockX since 12-10).
+   * Only sizes with a StockX row are touched, and only when none of their rows is in stock, locked or non-StockX.
+   * Own pairs (delivery_48h), price locks, admin-only products and sizes paired this run are kept.
+   */
+  async function sweepUnbackedWebStock(byProductNodes: Map<string, SnapshotVariantNode[]>): Promise<void> {
+    const candidates = new Map<string, string>();
+    for (const [productGid, nodes] of byProductNodes) {
+      for (const node of nodes) {
+        if ((node.onlineAvailable ?? 0) <= 0 || !node.inventoryItemId) continue;
+        if (truthy(node.delivery48h?.value)) continue;
+        if (pairedVariantIds.has(node.id) || physicalVariantIds.has(node.id)) continue;
+        if (truthy(node.priceLocked?.value) || isAdminOnlyShopifyVariant(node.id, productGid)) continue;
+        candidates.set(node.id, node.inventoryItemId);
+      }
+    }
+    const ids = [...candidates.keys()];
+    const drop: string[] = [];
+    for (let i = 0; i < ids.length; i += 5000) {
+      const rows = await prisma.$queryRawUnsafe<Array<{ id: string; keep: boolean }>>(
+        `SELECT cls."externalVariantId" AS id,
+                bool_or(COALESCE(sv.stock, 0) > 0 OR sv."manualLock" IS TRUE OR sv."supplierVariantId" NOT LIKE 'stx_%') AS keep
+           FROM "ChannelListingState" cls
+           JOIN "SupplierVariant" sv ON sv."providerKey" = cls."providerKey"
+          WHERE cls."channel" = 'SHOPIFY' AND cls."externalVariantId" = ANY($1::text[])
+          GROUP BY 1`,
+        ids.slice(i, i + 5000)
+      );
+      for (const r of rows) if (!r.keep) drop.push(r.id);
+    }
+    if (drop.length > WEB_STOCK_SWEEP_MAX) {
+      console.error(`  [web stock sweep] ${drop.length} sizes > cap ${WEB_STOCK_SWEEP_MAX}: skipped, check the query`);
+      return;
+    }
+    console.log(`  [web stock sweep] ${drop.length} sizes sellable on the site with StockX sold out`);
+    if (!APPLY) return;
+    for (const id of drop) bulkLines.stock.push(stockLine(candidates.get(id)!, 0));
+    stockWrites += drop.length;
   }
 
   /**
