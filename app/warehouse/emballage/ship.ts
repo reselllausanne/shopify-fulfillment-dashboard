@@ -25,7 +25,7 @@ import { selectionOf, sessionPayload, type BoxUnit, type ScanSessionEntry } from
 /** How to print the same documents again later, without shipping anything again. */
 export type Reprint =
   /** The label as the route sent it (kept in this browser) and the documents that went with it. */
-  | { kind: "LOCAL"; label: Pick<LabelResponse, "labelData" | "browserPrintConfig">; urls?: string[] }
+  | { kind: "LOCAL"; label: Pick<LabelResponse, "labelData" | "browserPrintConfig">; urls?: string[]; exportInvoice?: string | null }
   | { kind: "DECATHLON"; orderId: string; shipmentId: string | null }
   | { kind: "GALAXUS_WAREHOUSE"; shipmentId: string }
   | { kind: "URLS"; docs: { url: string; doc: DocKind; title: string }[] };
@@ -157,6 +157,14 @@ export async function fulfillShopify(p: ShopifyFulfill): Promise<ShipResult> {
   const already = d.status === "ALREADY_FULFILLED";
   const print = await presentParcel(d, `shopify:${p.orderId}`);
   const carrier = (d as { trackingCompany?: string }).trackingCompany;
+  // Abroad (Eurosender): the commercial invoice goes in the box for customs.
+  const invoice = (d as { exportInvoice?: { base64?: string } | null }).exportInvoice?.base64 ?? null;
+  const invoiceWords = invoice
+    ? printWords("Facture export (à mettre dans le carton)", await printDoc({ kind: "A4", base64: invoice, title: "Facture export", ref: `shopify:${p.orderId}` }))
+    : carrier === "Eurosender" && !already
+      ? "Facture export pas reçue d'Eurosender : l'imprimer depuis Eurosender et la mettre dans le carton."
+      : null;
+  const reprintThis = localReprint(d);
   return {
     ok: true,
     status: d.status ?? "FULFILLED",
@@ -166,10 +174,10 @@ export async function fulfillShopify(p: ShopifyFulfill): Promise<ShipResult> {
         ? `Expédiée sur Shopify${carrier ? ` (${carrier})` : ""}, client prévenu.`
         : "Expédiée sur Shopify, mais l'étiquette manque dans la réponse : la réimprimer depuis la commande.",
     tracking: d.trackingNumber ?? null,
-    printed: labelWords(print),
+    printed: [labelWords(print), invoiceWords].filter(Boolean).join(" ") || null,
     alreadyDone: already,
     shadow: false,
-    reprint: localReprint(d),
+    reprint: reprintThis && reprintThis.kind === "LOCAL" ? { ...reprintThis, exportInvoice: invoice } : reprintThis,
   };
 }
 
@@ -362,6 +370,7 @@ export async function reprint(r: Reprint): Promise<ShipResult> {
         const print = await presentParcel(r.label, "reprint");
         const words = [labelWords(print)];
         for (const u of r.urls ?? []) words.push(printWords("Bon de livraison", await printUrl("A4", u, "Bon de livraison", "reprint")));
+        if (r.exportInvoice) words.push(printWords("Facture export", await printDoc({ kind: "A4", base64: r.exportInvoice, title: "Facture export", ref: "reprint" })));
         return { ok: true, status: "REPRINT", message: "Réimpression.", tracking: null, printed: words.filter(Boolean).join(" "), alreadyDone: true, shadow: false, reprint: r };
       }
       case "DECATHLON":

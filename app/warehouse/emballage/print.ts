@@ -19,6 +19,51 @@ export type PrintHow = "server" | "queue" | "qz" | "popup" | "tray";
 export type PrintTry = { printed: boolean; how: PrintHow; note: string | null };
 
 const A4_KEY = "resell.emballage.a4Printer.v1";
+const LABEL_SIZE_KEY = "resell.emballage.labelSize.v1";
+
+/** The labels on the roll of this desk's label printer. Every label is printed at exactly this size. */
+export type LabelRoll = { widthMm: number; heightMm: number };
+export const LABEL_ROLLS: Array<LabelRoll & { name: string }> = [
+  { name: "102 × 152 mm (4×6 pouces)", widthMm: 102, heightMm: 152 },
+  { name: "100 × 150 mm", widthMm: 100, heightMm: 150 },
+  { name: "105 × 148 mm (A6)", widthMm: 105, heightMm: 148 },
+  { name: "102 × 127 mm (4×5 pouces)", widthMm: 102, heightMm: 127 },
+  { name: "102 × 102 mm", widthMm: 102, heightMm: 102 },
+];
+
+export function loadLabelRoll(): LabelRoll {
+  try {
+    const v = JSON.parse(window.localStorage.getItem(LABEL_SIZE_KEY) ?? "null") as LabelRoll | null;
+    if (v && v.widthMm > 20 && v.heightMm > 20) return { widthMm: v.widthMm, heightMm: v.heightMm };
+  } catch {
+    // default below
+  }
+  return { widthMm: LABEL_ROLLS[0].widthMm, heightMm: LABEL_ROLLS[0].heightMm };
+}
+
+export function saveLabelRoll(roll: LabelRoll): void {
+  try {
+    window.localStorage.setItem(LABEL_SIZE_KEY, JSON.stringify(roll));
+  } catch {
+    // private mode
+  }
+}
+
+/**
+ * The label as one page of exactly the roll's size: Eurosender's office page cut to the label,
+ * La Poste's landscape label turned along the roll, everything centred. A PDF it cannot read is kept as is.
+ */
+export async function fitToRoll(base64: string, roll: LabelRoll = loadLabelRoll()): Promise<string> {
+  try {
+    const { fitLabelPdf, base64ToBytes, bytesToBase64, eurosenderLabelBox } = await import("@/lib/labelFit");
+    const { PDFDocument } = await import("pdf-lib");
+    const bytes = base64ToBytes(base64);
+    const first = (await PDFDocument.load(bytes, { ignoreEncryption: true })).getPage(0).getSize();
+    return bytesToBase64(await fitLabelPdf(bytes, roll, { crop: eurosenderLabelBox(first.width, first.height) }));
+  } catch {
+    return base64;
+  }
+}
 const TRAY_KEY = "resell.emballage.toPrint.v1";
 
 export function loadA4Printer(): string {
@@ -111,7 +156,8 @@ function park(doc: Omit<PendingDoc, "id" | "at">): void {
 }
 
 function openDoc(d: Pick<PendingDoc, "kind" | "base64" | "mimeType" | "config">): boolean {
-  if (d.kind === "LABEL") return openLabelPrintDialog({ base64: d.base64, mimeType: d.mimeType }, d.config);
+  // A PDF label is already the roll's size (fitToRoll): opened as is, the PDF viewer prints it page for page.
+  if (d.kind === "LABEL" && !(d.mimeType || "application/pdf").includes("pdf")) return openLabelPrintDialog({ base64: d.base64, mimeType: d.mimeType }, d.config);
   const url = URL.createObjectURL(toBlobFromBase64(d.base64, d.mimeType || "application/pdf"));
   const w = window.open(url, "_blank");
   setTimeout(() => URL.revokeObjectURL(url), 120_000);
@@ -147,10 +193,17 @@ export async function printDoc(d: {
   const mimeType = d.mimeType || "application/pdf";
   const isPdf = mimeType.includes("pdf");
   const notes: string[] = [];
+  const roll = loadLabelRoll();
+  if (d.kind === "LABEL" && isPdf) d = { ...d, base64: await fitToRoll(d.base64, roll), config: { ...d.config, widthMm: roll.widthMm, heightMm: roll.heightMm, marginMm: 0 } };
   if (isPdf && (await queuePdf(d.kind === "LABEL" ? "SHIPPING" : "DOCUMENT", d.base64, d.title, d.ref))) return { printed: true, how: "queue", note: null };
   if (d.kind === "LABEL") {
     try {
-      const r = await tryStationAutoPrint({ matchCertainty: "certain", job: { base64: d.base64, extension: mimeType.includes("png") ? "png" : "pdf", jobName: d.title, copies: 1 } });
+      // The roll's exact size is sent to the printer (not the driver's default paper, often A4/Letter).
+      const station = loadPrintStationConfig();
+      const config = isPdf
+        ? { ...station, useDriverPaperSize: false, labelWidthMm: roll.widthMm, labelHeightMm: roll.heightMm, orientation: "portrait" as const, scaleContent: true, marginTopMm: 0, marginRightMm: 0, marginBottomMm: 0, marginLeftMm: 0, dpi: null }
+        : station;
+      const r = await tryStationAutoPrint({ matchCertainty: "certain", config, job: { base64: d.base64, extension: mimeType.includes("png") ? "png" : "pdf", jobName: d.title, copies: 1 } });
       if (r.ok) return { printed: true, how: "qz", note: null };
       notes.push(`Étiquette : ${why(r.reason === "qz_error" ? r.error : r.reason)}`);
     } catch (err) {
