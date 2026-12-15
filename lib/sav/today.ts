@@ -195,7 +195,7 @@ export function sortLate(units: LateUnit[]): LateUnit[] {
   return [...units].sort((a, b) => b.daysLate - a.daysLate || Number(b.express) - Number(a.express) || a.orderedAt.localeCompare(b.orderedAt));
 }
 
-async function lateUnits(now: Date): Promise<LateUnit[]> {
+export async function lateUnits(now: Date): Promise<LateUnit[]> {
   const rows = await prisma.orderBookUnit.findMany({
     where: { state: { in: [...OPEN_STATES] }, closedAt: null },
     orderBy: [{ orderedAt: "asc" }],

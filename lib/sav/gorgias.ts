@@ -460,6 +460,101 @@ export async function addInternalNote(
 }
 
 /**
+ * A ticket the app opens for the SAV (a return received, a parcel without news, a late order): on the customer's
+ * profile, with an internal note as its only message (nothing is sent to anyone). `externalId` names the event, so
+ * the same event never opens two tickets (see findTicketByExternalId). Refused unless writes are on.
+ */
+export async function createNoteTicket(
+  input: { customerEmail: string; subject: string; note: string; tags?: string[]; externalId: string },
+  deps: GorgiasDeps = {}
+): Promise<GorgiasResult<{ id: number; url: string }>> {
+  const env = deps.env ?? process.env;
+  const cfg = gorgiasConfig(env);
+  if (!cfg) return { ok: false, error: GORGIAS_NOT_CONFIGURED, status: 503 };
+  if (!canWriteGorgias(env)) return { ok: false, error: GORGIAS_WRITES_OFF, status: 403 };
+  const email = String(input.customerEmail ?? "").trim().toLowerCase();
+  const subject = String(input.subject ?? "").trim().slice(0, 200);
+  const note = String(input.note ?? "").trim().slice(0, 10_000);
+  const externalId = String(input.externalId ?? "").trim().slice(0, 200);
+  if (!isEmail(email) || !subject || !note || !externalId) return { ok: false, error: "E-mail, sujet, note et référence requis.", status: 400 };
+  const res = await call<unknown>(
+    "/tickets",
+    {
+      method: "POST",
+      body: {
+        channel: "email",
+        via: "api",
+        status: "open",
+        subject,
+        external_id: externalId,
+        customer: { email },
+        tags: (input.tags ?? []).map((name) => ({ name: String(name).trim() })).filter((t) => t.name),
+        messages: [
+          {
+            channel: "internal-note",
+            via: "api",
+            from_agent: true,
+            public: false,
+            body_text: note,
+            body_html: textToHtml(note),
+            sender: { email: cfg.email },
+            source: { type: "internal-note" },
+          },
+        ],
+      },
+    },
+    deps
+  );
+  if (!res.ok) return res;
+  const id = positiveId(obj(res.data)?.id);
+  return id ? { ok: true, data: { id, url: gorgiasTicketUrl(cfg.domain, id) } } : { ok: false, error: "Ticket créé mais réponse Gorgias illisible.", status: 502 };
+}
+
+/** The live state of a ticket the app follows. */
+export type TicketState = { id: number; status: string | null; closedAt: string | null; updatedAt: string | null; url: string };
+
+const ticketState = (raw: unknown, domain: string): TicketState | null => {
+  const r = obj(raw);
+  const id = positiveId(r?.id);
+  if (!r || !id || r.spam === true || text(r.trashed_datetime, 40)) return null;
+  return { id, status: text(r.status, 40), closedAt: text(r.closed_datetime, 40), updatedAt: text(r.updated_datetime, 40), url: gorgiasTicketUrl(domain, id) };
+};
+
+/** The ticket opened for one event (its external id), or null when there is none. Read only, never cached. */
+export async function findTicketByExternalId(externalId: string, deps: GorgiasDeps = {}): Promise<GorgiasResult<TicketState | null>> {
+  const cfg = gorgiasConfig(deps.env ?? process.env);
+  if (!cfg) return { ok: false, error: GORGIAS_NOT_CONFIGURED, status: 503 };
+  const ref = String(externalId ?? "").trim();
+  if (!ref) return { ok: false, error: "Référence vide.", status: 400 };
+  const res = await call<Page<unknown>>(`/tickets?external_id=${encodeURIComponent(ref)}&limit=5`, {}, { ...deps, cache: undefined });
+  if (!res.ok) return res;
+  const found = (res.data?.data ?? []).map((t) => ticketState(t, cfg.domain)).filter((t): t is TicketState => t !== null);
+  return { ok: true, data: found[0] ?? null };
+}
+
+/** One ticket's state, read live (no cache). */
+export async function getTicketState(ticketId: number | string, deps: GorgiasDeps = {}): Promise<GorgiasResult<TicketState | null>> {
+  const cfg = gorgiasConfig(deps.env ?? process.env);
+  if (!cfg) return { ok: false, error: GORGIAS_NOT_CONFIGURED, status: 503 };
+  const id = positiveId(ticketId);
+  if (!id) return { ok: false, error: "Numéro de ticket invalide.", status: 400 };
+  const res = await call<unknown>(`/tickets/${id}`, {}, { ...deps, cache: undefined });
+  if (!res.ok) return res.status === 404 ? { ok: true, data: null } : res;
+  return { ok: true, data: ticketState(res.data, cfg.domain) };
+}
+
+/** Puts a ticket back in the open queue (a new fact arrived on it). Refused unless writes are on. */
+export async function reopenTicket(ticketId: number | string, deps: GorgiasDeps = {}): Promise<GorgiasResult<null>> {
+  const env = deps.env ?? process.env;
+  if (!gorgiasConfig(env)) return { ok: false, error: GORGIAS_NOT_CONFIGURED, status: 503 };
+  if (!canWriteGorgias(env)) return { ok: false, error: GORGIAS_WRITES_OFF, status: 403 };
+  const id = positiveId(ticketId);
+  if (!id) return { ok: false, error: "Numéro de ticket invalide.", status: 400 };
+  const res = await call<unknown>(`/tickets/${id}`, { method: "PUT", body: { status: "open" } }, deps);
+  return res.ok ? { ok: true, data: null } : res;
+}
+
+/**
  * A reply to the customer by e-mail, on the ticket: Gorgias sends it from the shop's address, to the customer.
  * Refused unless writes are on. The route (from, to, subject) comes from `replyRoute` on the live ticket.
  */

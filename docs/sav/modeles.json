@@ -1,0 +1,181 @@
+{
+ "_lisezmoi": "Source unique des modèles de réponse SAV. Gorgias est synchronisé depuis ce fichier par scripts/sav/sync-gorgias-macros.mjs (--apply pour écrire). Nom dans Gorgias : « SAV <clé>. <titre> [FR|DE] ». Signature ajoutée sauf signature:false. « supprimer » : anciens modèles retirés de Gorgias (dont ceux qui remboursaient sans nos règles).",
+ "signature": {
+  "fr": "\n\nCordialement\nL'équipe Resell Lausanne",
+  "de": "\n\nFreundliche Grüsse\nIhr Resell Lausanne Team"
+ },
+ "modeles": [
+  {
+   "key": "1",
+   "title": "Commande en cours, dans les délais",
+   "text": {
+    "fr": "Bonjour [prénom], merci pour votre message. Votre commande est en cours de traitement. Nos délais sont de 5 à 12 jours ouvrables (2 à 5 en express). Dès l'expédition, vous recevrez automatiquement un mail avec le lien de suivi. Merci de votre patience.",
+    "de": "Guten Tag [Vorname], vielen Dank für Ihre Nachricht. Ihre Bestellung wird bearbeitet. Unsere Lieferzeit beträgt 5 bis 12 Werktage (Express: 2 bis 5). Sobald Ihre Bestellung versendet wird, erhalten Sie automatisch eine Versandbestätigung mit Sendungsverfolgung. Vielen Dank für Ihre Geduld."
+   }
+  },
+  {
+   "key": "2",
+   "title": "En route vers notre centre de vérification",
+   "text": {
+    "fr": "Votre commande est en route vers notre centre de vérification. Une fois l'authenticité et la qualité contrôlées, elle sera expédiée et vous recevrez le suivi par mail.",
+    "de": "Ihre Bestellung ist auf dem Weg zu unserem Prüfzentrum. Nach der Echtheits- und Qualitätskontrolle wird sie versendet; die Sendungsverfolgung erhalten Sie per E-Mail."
+   }
+  },
+  {
+   "key": "3",
+   "title": "Colis expédié / lien de suivi",
+   "text": {
+    "fr": "Votre commande a été expédiée. Suivi : [lien]. N'hésitez pas à revenir vers nous si le colis n'avance plus d'ici quelques jours ouvrables.",
+    "de": "Ihre Bestellung wurde versendet. Sendungsverfolgung: [Link]. Melden Sie sich gerne, falls das Paket in einigen Werktagen nicht vorankommt."
+   }
+  },
+  {
+   "key": "4",
+   "title": "Colis sans mouvement / perdu (plus de 3 jours ouvrables)",
+   "text": {
+    "fr": "Nous avons constaté que votre colis n'a plus avancé depuis plusieurs jours. Nous ouvrons une enquête auprès de La Poste et revenons vers vous très vite avec une solution (renvoi ou remboursement). Veuillez nous excuser pour ce désagrément.",
+    "de": "Wir haben festgestellt, dass Ihr Paket seit mehreren Tagen nicht vorankommt. Wir leiten eine Nachforschung bei der Post ein und melden uns umgehend mit einer Lösung (Neuversand oder Rückerstattung). Wir entschuldigen uns für die Unannehmlichkeiten."
+   }
+  },
+  {
+   "key": "5",
+   "title": "Retour accepté — proposer le crédit boutique",
+   "text": {
+    "fr": "Vous pouvez retourner votre commande dans les 14 jours suivant la réception (article non porté, dans son emballage ; frais d'envoi à votre charge). Nous vous proposons un crédit boutique de [montant + 5 %], sans frais. Sinon, remboursement sur votre moyen de paiement, avec 5 % de frais. Adresse de retour : [adresse]. Dites-nous votre choix.",
+    "de": "Sie können Ihre Bestellung innerhalb von 14 Tagen nach Erhalt zurücksenden (ungetragen, in der Verpackung; Versandkosten zu Ihren Lasten). Wir bieten Ihnen einen Shop-Gutschein von [Betrag + 5 %] ohne Gebühren an. Alternativ erstatten wir den Betrag auf Ihr Zahlungsmittel, abzüglich 5 % Gebühren. Rücksendeadresse: [Adresse]. Teilen Sie uns Ihre Wahl mit."
+   }
+  },
+  {
+   "key": "6",
+   "title": "Retour refusé (hors délai / hygiène / scellé ouvert / liquidation)",
+   "text": {
+    "fr": "Nous sommes désolés, mais ce retour ne peut pas être accepté : [raison : délai de 14 jours dépassé / article d'hygiène / emballage scellé ouvert / article en liquidation ou soldé / article de plus de 650 CHF, non retournable selon nos conditions générales].",
+    "de": "Leider können wir diese Rücksendung nicht akzeptieren: [Grund: Frist von 14 Tagen überschritten / Hygieneartikel / Siegel geöffnet / Liquidations- oder Sale-Artikel / Artikel über 650 CHF, laut AGB nicht rückgabefähig]."
+   }
+  },
+  {
+   "key": "7",
+   "title": "Remboursement effectué",
+   "text": {
+    "fr": "Votre remboursement de [montant] a été effectué sur votre moyen de paiement initial. Selon votre banque, il peut falloir quelques jours ouvrables avant qu'il apparaisse.",
+    "de": "Ihre Rückerstattung von [Betrag] wurde auf Ihr ursprüngliches Zahlungsmittel veranlasst. Je nach Bank kann es einige Werktage dauern."
+   }
+  },
+  {
+   "key": "8",
+   "title": "Annulation avant achat",
+   "text": {
+    "fr": "Votre commande n'étant pas encore passée chez notre fournisseur, nous l'annulons et vous remboursons intégralement.",
+    "de": "Da Ihre Bestellung noch nicht bei unserem Lieferanten aufgegeben wurde, stornieren wir sie und erstatten den vollen Betrag."
+   }
+  },
+  {
+   "key": "8b",
+   "title": "Annulation : article déjà acheté, encore en route vers nous",
+   "text": {
+    "fr": "Votre article a déjà été commandé, mais il n'est pas encore arrivé chez nous : nous pouvons donc annuler. Remboursement sur votre moyen de paiement avec 5 % de frais d'annulation. Nous vous proposons aussi un crédit boutique de [montant + 5 %], sans frais. Quelle option préférez-vous ?",
+    "de": "Ihr Artikel wurde bereits bestellt, ist aber noch nicht bei uns eingetroffen; wir können daher stornieren. Rückerstattung auf Ihr Zahlungsmittel mit 5 % Stornogebühr. Wir bieten Ihnen auch einen Shop-Gutschein von [Betrag + 5 %] ohne Gebühren an. Welche Option bevorzugen Sie?"
+   }
+  },
+  {
+   "key": "9",
+   "title": "Annulation impossible (déjà arrivé chez nous / expédié)",
+   "text": {
+    "fr": "Votre article est déjà arrivé chez nous et part chez vous : l'annulation n'est plus possible. Vous pourrez le retourner après réception (frais d'envoi à votre charge, dans les 14 jours), selon nos conditions de retour.",
+    "de": "Ihr Artikel ist bereits bei uns eingetroffen und unterwegs zu Ihnen; eine Stornierung ist nicht mehr möglich. Nach Erhalt können Sie ihn zurücksenden (Versandkosten zu Ihren Lasten, innerhalb von 14 Tagen), gemäss unseren Rückgabebedingungen."
+   }
+  },
+  {
+   "key": "9b",
+   "title": "Passage en express",
+   "text": {
+    "fr": "Le passage en express est possible (livraison en 2 à 5 jours ouvrables). Le supplément de livraison est de [montant] CHF. Confirmez-vous ?",
+    "de": "Ein Wechsel auf Express ist möglich (Lieferung in 2 bis 5 Werktagen). Der Versandzuschlag beträgt [Betrag] CHF. Bestätigen Sie?"
+   }
+  },
+  {
+   "key": "10",
+   "title": "Mauvais article / erreur de notre part",
+   "text": {
+    "fr": "Nous sommes désolés pour cette erreur. Nous vous envoyons une étiquette de retour à nos frais ; dès réception, remboursement intégral ou échange, comme vous préférez.",
+    "de": "Es tut uns leid für den Fehler. Wir senden Ihnen ein Rücksendeetikett auf unsere Kosten; nach Erhalt erstatten wir den vollen Betrag oder tauschen um, wie Sie möchten."
+   }
+  },
+  {
+   "key": "11",
+   "title": "Paiement sur facture (PowerPay / CembraPay)",
+   "text": {
+    "fr": "Le paiement a été effectué par facture via [PowerPay/CembraPay] : la facture et le QR-code sont envoyés directement par eux, pas par nous. Merci de contacter leur service client pour toute question sur la facture (délai d'envoi, QR-code, rappel). Si vous choisissez un crédit boutique, la facture reste due.",
+    "de": "Die Zahlung erfolgte per Rechnung über [PowerPay/CembraPay]; Rechnung und QR-Code werden direkt von dort zugestellt, nicht von uns. Bitte wenden Sie sich bei Fragen zur Rechnung (Versandzeitpunkt, QR-Code, Mahnung) an deren Kundendienst. Bei einem Shop-Gutschein bleibt die Rechnung geschuldet."
+   }
+  },
+  {
+   "key": "12",
+   "title": "Disponibilité et délai avant achat",
+   "text": {
+    "fr": "Bonjour [prénom], merci pour votre message. La paire [modèle] est disponible en taille [taille]. Le délai de livraison est de 5 à 12 jours ouvrables, ou de 2 à 5 jours ouvrables avec l'option express. Nous restons à votre disposition.",
+    "de": "Guten Tag [Vorname], vielen Dank für Ihre Nachricht. Das Modell [Modell] ist in Grösse [Grösse] verfügbar. Die Lieferzeit beträgt 5 bis 12 Werktage, mit Express 2 bis 5 Werktage. Bei Fragen sind wir gerne für Sie da."
+   }
+  },
+  {
+   "key": "13",
+   "title": "Date garantie (express expedited, après réponse de Théo)",
+   "text": {
+    "fr": "Bonjour [prénom], avec l'option express, nous pouvons vous garantir la livraison au plus tard le [date StockX + 1 jour ouvrable]. Une livraison le [date StockX] est possible, mais nous ne pouvons pas la garantir. Pour tenir ce délai, la commande doit être passée aujourd'hui.",
+    "de": "Guten Tag [Vorname], mit der Express-Option garantieren wir Ihnen die Lieferung spätestens am [Datum StockX + 1 Werktag]. Eine Lieferung am [Datum StockX] ist möglich, können wir aber nicht garantieren. Damit dieser Termin eingehalten wird, muss die Bestellung heute aufgegeben werden."
+   }
+  },
+  {
+   "key": "14",
+   "title": "Excuses avec bon de 10 %",
+   "text": {
+    "fr": "Bonjour [prénom], nous sommes désolés pour [le retard / ce désagrément]. Pour nous excuser, voici un bon de 10 % valable sur votre prochaine commande : [code]. Merci pour votre compréhension.",
+    "de": "Guten Tag [Vorname], es tut uns leid für [die Verzögerung / diese Unannehmlichkeit]. Als Entschuldigung erhalten Sie einen Gutschein über 10 % für Ihre nächste Bestellung: [Code]. Vielen Dank für Ihr Verständnis."
+   }
+  },
+  {
+   "key": "15",
+   "title": "Galaxus : refus d'annulation (paire en cours de traitement)",
+   "text": {
+    "fr": "Bonjour, la commande [n° Galaxus] est déjà en cours de traitement chez nous et ne peut plus être annulée. Elle sera expédiée dans les délais annoncés.",
+    "de": "Guten Tag, die Bestellung [Galaxus-Nr.] ist bei uns bereits in Bearbeitung und kann nicht mehr storniert werden. Sie wird innerhalb der angegebenen Lieferfrist versendet."
+   }
+  },
+  {
+   "key": "16",
+   "title": "Réponse publique à un avis négatif (Google / Trustpilot)",
+   "text": {
+    "fr": "Bonjour [prénom], merci pour votre retour et désolés que votre expérience n'ait pas été à la hauteur. Nous aimerions comprendre ce qui s'est passé et trouver une solution : pouvez-vous nous écrire à contact@resell-lausanne.ch avec votre n° de commande ? L'équipe Resell Lausanne",
+    "de": "Guten Tag [Vorname], vielen Dank für Ihre Rückmeldung; es tut uns leid, dass Ihre Erfahrung nicht Ihren Erwartungen entsprach. Wir möchten verstehen, was passiert ist, und eine Lösung finden: Schreiben Sie uns bitte an contact@resell-lausanne.ch mit Ihrer Bestellnummer. Das Team von Resell Lausanne"
+   },
+   "signature": false
+  },
+  {
+   "key": "17",
+   "title": "Commande en retard : excuses et remboursement",
+   "text": {
+    "fr": "Bonjour [prénom], votre commande [n° de commande] a pris du retard et nous en sommes désolés. Pour nous excuser, nous vous remboursons [montant] CHF sur votre moyen de paiement ; selon votre banque, il apparaît sous 3 à 5 jours ouvrables. Votre commande reste en cours et vous recevrez le lien de suivi dès l'expédition. Si vous préférez l'annuler, dites-le-nous : nous la remboursons intégralement.",
+    "de": "Guten Tag [Vorname], Ihre Bestellung [Bestellnummer] hat sich verzögert, das tut uns leid. Als Entschuldigung erstatten wir Ihnen [Betrag] CHF auf Ihr Zahlungsmittel; je nach Bank ist der Betrag in 3 bis 5 Werktagen sichtbar. Ihre Bestellung bleibt in Bearbeitung, und Sie erhalten die Sendungsverfolgung, sobald sie versendet wird. Möchten Sie lieber stornieren, sagen Sie es uns: Wir erstatten den vollen Betrag."
+   }
+  }
+ ],
+ "supprimer": [
+  "Order Change/Cancel: Already Shipped",
+  "Return & Exchange: Damaged Items",
+  "Order Status: Delivered Not Received",
+  "Order Status: No order found",
+  "Order Change/Cancel: Cancel & Refund last order",
+  "Order Change/Cancel: Edit Address",
+  "Return & Exchange: Return Instructions",
+  "Refund: Partial refund last order",
+  "Refund: Full refund last order",
+  "Order Status: Shipped",
+  "Order Status: Not shipped - still in processing window",
+  "Generic: Sign off",
+  "Generic: How can I help?",
+  "Commande non acheté - ALL",
+  "Acheté - en route centre de vérification ",
+  "Acheté - en route centre de vérification",
+  "Annulé et remboursé"
+ ]
+}

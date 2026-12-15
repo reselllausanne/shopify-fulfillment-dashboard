@@ -62,3 +62,25 @@ l'affiche qu'après un nouveau message.
 - Le chemin est public dans `proxy.ts` ; la route refuse tout sans le jeton (comparaison à temps constant) ou une session staff.
 - Les réponses ne contiennent que ce que le SAV voit déjà dans l'appli : pas d'adresse postale, pas de moyen de paiement.
 - Les actions n'écrivent que dans notre base (SavRequest, SavTask). Aucun appel Shopify, Galaxus ou e-mail.
+
+## Tickets ouverts par l'appli (2026-12-15, docs/sav/CADRE-SAV.md étape 1)
+
+- `lib/sav/gorgiasSync.ts`, toutes les 10 minutes dans `worker-ops-background` quand `SAV_GORGIAS_TICKETS=1`.
+  Un ticket (note interne, rien n'est envoyé au client) par retour reçu à décider, colis bloqué et commande en retard.
+  Idempotent par `external_id` (`savtask:<id>`, `sav-retard:<commande>`), 15 nouveaux tickets au plus par passage.
+- Ticket fermé dans Gorgias = tâche close dans l'appli ; tâche close dans l'appli = une note dans le ticket.
+- Réponse de Théo à « Demander à Théo » = note dans le ticket, qui se rouvre.
+- À la main : `docker compose exec -T worker-ops-background npx tsx scripts/sav/gorgias-sync.ts [--apply] [--max=N]`
+  (sans `--apply` : rien n'est écrit).
+- Vues Gorgias : « 1 · Tâches de l'appli » (étiquette `sav-appli`), « 2 · Demandes de retour », « 3 · Galaxus », « 4 · Clients ».
+
+## Carte : champs ajoutés
+
+« Tu peux » (verdicts OK/ASK de `lib/sav/rules.ts`, montant compris) et « Modèle conseillé » (SAV 1 à 17).
+Bouton « Proposer une amélioration » : une `SavRequest` action `AMELIORATION`, relue chaque semaine.
+Après déploiement, réappliquer le gabarit : `node scripts/sav/setup-gorgias-widget.mjs --apply`.
+
+## Modèles de réponse
+
+Source unique : `docs/sav/modeles.json`. `node scripts/sav/sync-gorgias-macros.mjs` montre l'écart, `--apply` l'écrit dans
+Gorgias (noms « SAV <n>. <titre> [FR|DE] »).

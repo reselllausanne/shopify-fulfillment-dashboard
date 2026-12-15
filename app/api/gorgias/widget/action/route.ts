@@ -3,7 +3,7 @@ import { prisma } from "@/app/lib/prisma";
 import { widgetCaller } from "@/lib/gorgias/widgetAuth";
 import { notifyNtfy } from "@/lib/notify/ntfy";
 import { markLateInformed } from "@/lib/sav/late";
-import { SavRequestError, createSavRequest } from "@/lib/sav/requests";
+import { SUGGESTION_ACTION, SUGGESTION_ORDER, SavRequestError, createSavRequest } from "@/lib/sav/requests";
 import { widgetBaseUrl } from "@/lib/sav/gorgiasWidget";
 
 export const runtime = "nodejs";
@@ -13,6 +13,7 @@ export const dynamic = "force-dynamic";
  * The buttons of the Gorgias card (POST; Gorgias sends a form, the in-app preview sends JSON). Two actions, both internal, none touches the shop or the customer:
  *   ask_theo       { action, order, text, urgent?, agent?, ticket? }  a question to the owner (push + /sav/demandes)
  *   late_informed  { action, order, agent?, ticket? }                 "client prévenu": the order's late pairs leave the list 7 days
+ *   suggest        { action, text, agent?, ticket? }                  « Proposer une amélioration »: an idea for the tools, to Théo (Admin, Questions du SAV)
  * Gorgias shows the returned `message` and keeps a record in the ticket. The agent id comes from {{action_performer_id}}.
  */
 export async function POST(req: NextRequest) {
@@ -31,7 +32,7 @@ export async function POST(req: NextRequest) {
   const agent = String(body.agent ?? "").trim();
   const ticket = String(body.ticket ?? "").trim();
   const by = caller.kind === "staff" ? caller.role : `gorgias${agent ? `:${agent}` : ""}`;
-  if (!order) return NextResponse.json({ ok: false, error: "Numéro de commande manquant." }, { status: 400 });
+  if (!order && action !== "suggest") return NextResponse.json({ ok: false, error: "Numéro de commande manquant." }, { status: 400 });
 
   try {
     if (action === "ask_theo") {
@@ -46,6 +47,13 @@ export async function POST(req: NextRequest) {
         ...(base ? { click: `${base}/sav/demandes` } : {}),
       });
       return NextResponse.json({ ok: true, message: `Question envoyée à Théo pour ${item.orderName}. La réponse arrive dans la carte et sur /sav/demandes.` });
+    }
+    if (action === "suggest") {
+      const text = String(body.text ?? "").trim();
+      const item = await createSavRequest({ orderName: SUGGESTION_ORDER, action: SUGGESTION_ACTION, text: ticket ? `${text} (ticket Gorgias ${ticket})` : text, askedBy: by });
+      const base = widgetBaseUrl();
+      await notifyNtfy({ title: "SAV : idée d'amélioration", message: item.text, priority: "low", tags: ["bulb"], ...(base ? { click: `${base}/sav/demandes` } : {}) });
+      return NextResponse.json({ ok: true, message: "Idée envoyée à Théo. Merci : elle est relue chaque semaine." });
     }
     if (action === "late_informed") {
       await markLateInformed(prisma, { orderName: order }, by);

@@ -11,5 +11,7 @@ COPY prisma ./prisma
 RUN --mount=type=cache,target=/root/.npm,sharing=locked \
     PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install --include=dev
 COPY . .
+# Keys stay out of the image (Dockerfile.sav.dockerignore); this line only guards against an old builder.
+RUN find /app -maxdepth 1 -name '.env*' ! -name .env.example -delete
 ENV NODE_ENV=production
 CMD ["node", "sav-agent/server.mjs"]

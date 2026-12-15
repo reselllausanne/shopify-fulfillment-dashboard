@@ -58,8 +58,12 @@ const toRow = (r: {
   createdAt: r.createdAt.toISOString(),
 });
 
+/** An idea for the tools sent from the Gorgias card (« Proposer une amélioration »): a question without an order. */
+export const SUGGESTION_ACTION = "AMELIORATION";
+export const SUGGESTION_ORDER = "Amélioration";
+
 export async function createSavRequest(input: { orderName: string; lineId?: string | null; action?: string | null; text: string; amount?: number | null; urgent?: boolean; askedBy: string }): Promise<SavRequestRow> {
-  const orderName = normalizeOrderName(input.orderName);
+  const orderName = input.action === SUGGESTION_ACTION ? SUGGESTION_ORDER : normalizeOrderName(input.orderName);
   const text = String(input.text ?? "").trim().slice(0, 800);
   if (!orderName) throw new SavRequestError("Numéro de commande invalide.");
   if (text.length < 5) throw new SavRequestError("Écrire la question (5 caractères au moins).");

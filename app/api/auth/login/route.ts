@@ -45,7 +45,7 @@ export async function POST(req: NextRequest) {
       success: true,
       role,
       // Logistics lands on Emballage when the warehouse module is on (à blanc until WAREHOUSE_SHIP_LIVE=1).
-      redirect: role === "logistics" ? (isWarehouseModuleEnabled() ? "/warehouse/emballage" : "/scan") : role === "sav" ? "/sav" : role === "admin" ? "/admin" : "/",
+      redirect: role === "logistics" ? (isWarehouseModuleEnabled() ? "/warehouse/emballage" : "/scan") : role === "sav" ? "/sav/commande" : role === "admin" ? "/admin" : "/",
     });
 
     // Set HTTP-only cookie

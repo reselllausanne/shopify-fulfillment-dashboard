@@ -24,13 +24,13 @@ describe("single staff menu", () => {
     expect(groups.find((g) => g.key === "legacy")?.collapsed).toBe(true);
   });
 
-  it("keeps SAV to its own pages", () => {
-    expect(hrefs("sav")).toEqual(["/sav", "/sav/commande", "/sav/gorgias", "/sav/carte", "/sav/demandes", "/sav/taches", "/ops/retours", "/sav/assistant"]);
+  it("keeps SAV to what Gorgias cannot do: money, returns, rules, assistant (2026-12-15)", () => {
+    expect(hrefs("sav")).toEqual(["/sav/commande", "/ops/retours", "/ops/regles", "/sav/assistant"]);
   });
 
-  it("opens the SAV space on its day screen", () => {
-    expect(navGroupsFor("sav", true)[0]?.sections[0]?.links[0]).toEqual({ label: "Aujourd'hui", href: "/sav" });
-    expect(activeHref("/sav/taches", navGroupsFor("sav", true))).toBe("/sav/taches");
+  it("opens the SAV space on the order file", () => {
+    expect(navGroupsFor("sav", true)[0]?.sections[0]?.links[0]).toEqual({ label: "Fiche commande", href: "/sav/commande" });
+    expect(activeHref("/sav/commande", navGroupsFor("sav", true))).toBe("/sav/commande");
   });
 
   const ENTREPOT = ["/warehouse/prelevement", "/warehouse/emballage", "/warehouse/receiving", "/warehouse/putaway", "/warehouse/returns", "/warehouse/stock", "/warehouse/locations", "/warehouse/exceptions"];
@@ -151,7 +151,7 @@ describe("view switch", () => {
 
   it("lands each view on its home page", () => {
     for (const live of [false, true]) expect(viewHome("entrepot", live)).toBe("/warehouse/emballage");
-    expect(viewHome("sav")).toBe("/sav");
+    expect(viewHome("sav")).toBe("/sav/commande");
     expect(viewHome("admin")).toBe("/admin");
   });
 
