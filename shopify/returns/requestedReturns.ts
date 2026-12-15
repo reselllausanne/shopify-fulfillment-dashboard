@@ -2,7 +2,13 @@ import { prisma } from "@/app/lib/prisma";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import {
   ShopifyReturnRequestError,
+  type ReturnLabelMode,
 } from "@/shopify/returns/createAndOpenReturn";
+import { isVoluntaryReturnReason } from "@/lib/sav/returnFees";
+import {
+  parseRefundChoiceFromNote,
+  type CustomerRefundChoice,
+} from "@/shopify/returns/refundPreference";
 import { generateShopifyReturnLabel } from "@/shopify/returns/label";
 import {
   fetchShopifyReturnLineItems,
@@ -53,6 +59,8 @@ type AcceptRequestedResult = {
   returnLabelUrl?: string | null;
   returnTrackingNumber?: string | null;
   reverseDeliveryId?: string | null;
+  labelMode?: ReturnLabelMode;
+  refundChoice?: CustomerRefundChoice | null;
 };
 
 const SHOPIFY_ACTIVE_RETURN_ORDER_QUERY =
@@ -852,7 +860,7 @@ export async function listRequestedShopifyReturns(options: {
 
 export async function acceptRequestedShopifyReturn(
   returnId: string,
-  options: { publicBaseUrl?: string } = {}
+  options: { publicBaseUrl?: string; labelMode?: ReturnLabelMode } = {}
 ): Promise<AcceptRequestedResult> {
   const normalizedReturnId = String(returnId || "").trim();
   if (!normalizedReturnId) {
@@ -912,6 +920,16 @@ export async function acceptRequestedShopifyReturn(
     );
   }
 
+  // Who pays the label: the customer (default, voluntary return: label bought at the Post, Shopify e-mails the
+  // return instructions), or us when the reason is on our side (defect, wrong / non-conform item) or the SAV asks.
+  const refundChoice =
+    lineItems.map((line) => parseRefundChoiceFromNote(line.customerNote)).find(Boolean) ?? null;
+  const labelMode: ReturnLabelMode =
+    options.labelMode ??
+    (lineItems.every((line) => isVoluntaryReturnReason(line.returnReason ?? line.returnReasonLabel))
+      ? "none"
+      : "return_license");
+
   const approveResult = await shopifyGraphQL<{
     returnApproveRequest: {
       return?: {
@@ -931,7 +949,7 @@ export async function acceptRequestedShopifyReturn(
       userErrors: ShopifyReturnUserError[];
     };
   }>(RETURN_APPROVE_MUTATION, {
-    input: { id: normalizedReturnId, notifyCustomer: false },
+    input: { id: normalizedReturnId, notifyCustomer: labelMode === "none" },
   });
 
   if (approveResult.errors?.length) {
@@ -994,50 +1012,67 @@ export async function acceptRequestedShopifyReturn(
   }
 
   const publicBaseUrl = String(options.publicBaseUrl || "").trim();
-  const label = await generateShopifyReturnLabel({
-    reference: approvedReturn.name || requestedReturn.order?.name || normalizedReturnId,
-    publicBaseUrl,
-  });
+  let label: Awaited<ReturnType<typeof generateShopifyReturnLabel>> | null = null;
+  let reverseDelivery: {
+    id?: string | null;
+    deliverable?: {
+      label?: { publicFileUrl?: string | null } | null;
+      tracking?: { number?: string | null; url?: string | null } | null;
+    } | null;
+  } | null = null;
 
-  const reverseDeliveryResult = await shopifyGraphQL<{
-    reverseDeliveryCreateWithShipping: {
-      reverseDelivery?: {
-        id?: string | null;
-        deliverable?: {
-          label?: { publicFileUrl?: string | null } | null;
-          tracking?: { number?: string | null; url?: string | null } | null;
+  if (labelMode !== "none") {
+    label = await generateShopifyReturnLabel({
+      reference: approvedReturn.name || requestedReturn.order?.name || normalizedReturnId,
+      publicBaseUrl,
+    });
+
+    const reverseDeliveryResult = await shopifyGraphQL<{
+      reverseDeliveryCreateWithShipping: {
+        reverseDelivery?: {
+          id?: string | null;
+          deliverable?: {
+            label?: { publicFileUrl?: string | null } | null;
+            tracking?: { number?: string | null; url?: string | null } | null;
+          } | null;
         } | null;
-      } | null;
-      userErrors: ShopifyReturnUserError[];
-    };
-  }>(REVERSE_DELIVERY_CREATE_MUTATION, {
-    reverseFulfillmentOrderId,
-    labelFileUrl: label.labelPublicUrl,
-    trackingNumber: label.trackingNumber,
-    trackingUrl: label.trackingUrl,
-    notifyCustomer: true,
-  });
-  if (reverseDeliveryResult.errors?.length) {
-    throw new ShopifyReturnRequestError(
-      "SERVER_ERROR",
-      "Shopify reverseDeliveryCreateWithShipping failed",
-      502,
-      reverseDeliveryResult.errors
+        userErrors: ShopifyReturnUserError[];
+      };
+    }>(REVERSE_DELIVERY_CREATE_MUTATION, {
+      reverseFulfillmentOrderId,
+      labelFileUrl: label.labelPublicUrl,
+      trackingNumber: label.trackingNumber,
+      trackingUrl: label.trackingUrl,
+      notifyCustomer: true,
+    });
+    if (reverseDeliveryResult.errors?.length) {
+      throw new ShopifyReturnRequestError(
+        "SERVER_ERROR",
+        "Shopify reverseDeliveryCreateWithShipping failed",
+        502,
+        reverseDeliveryResult.errors
+      );
+    }
+    assertNoReturnUserErrors(
+      "reverseDeliveryCreateWithShipping",
+      reverseDeliveryResult.data?.reverseDeliveryCreateWithShipping?.userErrors
     );
+    reverseDelivery =
+      reverseDeliveryResult.data?.reverseDeliveryCreateWithShipping?.reverseDelivery ?? null;
+    if (!reverseDelivery?.id) {
+      throw new ShopifyReturnRequestError(
+        "SERVER_ERROR",
+        "Reverse delivery was not created",
+        502
+      );
+    }
   }
-  assertNoReturnUserErrors(
-    "reverseDeliveryCreateWithShipping",
-    reverseDeliveryResult.data?.reverseDeliveryCreateWithShipping?.userErrors
-  );
-  const reverseDelivery =
-    reverseDeliveryResult.data?.reverseDeliveryCreateWithShipping?.reverseDelivery;
-  if (!reverseDelivery?.id) {
-    throw new ShopifyReturnRequestError(
-      "SERVER_ERROR",
-      "Reverse delivery was not created",
-      502
-    );
-  }
+  const labelPublicFileUrl =
+    reverseDelivery?.deliverable?.label?.publicFileUrl || label?.labelPublicUrl || null;
+  const labelTrackingNumber =
+    reverseDelivery?.deliverable?.tracking?.number || label?.trackingNumber || null;
+  const labelTrackingUrl =
+    reverseDelivery?.deliverable?.tracking?.url || label?.trackingUrl || null;
 
   const order = requestedReturn.order;
   const firstLine = storedLineItems[0];
@@ -1059,6 +1094,62 @@ export async function acceptRequestedShopifyReturn(
   // counts to the customer's request in Shopify, not to the day we accepted it.
   const storedReturn = { ...approvedReturn, createdAt: requestedReturn.createdAt ?? null };
 
+  const rawJson = {
+    order: {
+      id: order?.id || approvedReturn.order?.id || null,
+      name: order?.name || approvedReturn.order?.name || null,
+      email: customerEmail,
+      customerId,
+    },
+    return: storedReturn,
+    reverseFulfillmentOrderId,
+    reverseDelivery: reverseDelivery
+      ? {
+          id: reverseDelivery.id,
+          labelPublicFileUrl: labelPublicFileUrl,
+          trackingNumber: labelTrackingNumber,
+          trackingUrl: labelTrackingUrl,
+        }
+      : null,
+    generatedLabel: label
+      ? {
+          key: label.labelKey,
+          localPath: label.filePath,
+          url: label.labelPublicUrl,
+          mimeType: label.mimeType,
+        }
+      : null,
+    source: "shopify_return_request_accept",
+    // What the customer asked for on the portal: the SAV credits / refunds accordingly (fees and bonus: lib/sav).
+    form: { labelMode, refundChoice },
+    lineItems: storedLineItems,
+  };
+  const sharedFields = {
+    externalOrderId: order?.name || order?.id || approvedReturn.order?.name || "",
+    productTitle:
+      storedLineItems.length > 1
+        ? `${firstLine.title} (+${storedLineItems.length - 1} more)`
+        : firstLine.title,
+    sku: firstLine.sku,
+    returnLabelNumber: label?.trackingNumber ?? null,
+    labelKey: label?.labelKey ?? null,
+    labelStorageUrl: label?.labelStorageUrl ?? null,
+    returnAmount,
+    currency,
+    returnReasonCode,
+    returnReasonLabel,
+    miraklStatus: approvedReturn.status,
+    localStatus: "pending_receipt",
+    processStep: "pending",
+    syncedAt: new Date(),
+    quantity: storedLineItems.reduce(
+      (sum: number, line: RequestedShopifyReturnLine) => sum + line.quantity,
+      0
+    ),
+    apiSource: "shopify-admin-request-accept",
+    rawJson,
+  };
+
   await prisma.marketplaceReturn.upsert({
     where: {
       platform_externalReturnId: {
@@ -1069,56 +1160,9 @@ export async function acceptRequestedShopifyReturn(
     create: {
       platform: "shopify",
       externalReturnId: approvedReturn.id,
-      externalOrderId: order?.name || order?.id || approvedReturn.order?.name || "",
       externalOrderLineId: null,
       productId: null,
-      productTitle:
-        storedLineItems.length > 1
-          ? `${firstLine.title} (+${storedLineItems.length - 1} more)`
-          : firstLine.title,
-      sku: firstLine.sku,
-      returnLabelNumber: label.trackingNumber,
-      labelKey: label.labelKey,
-      labelStorageUrl: label.labelStorageUrl,
-      returnAmount,
-      currency,
-      returnReasonCode,
-      returnReasonLabel,
-      miraklStatus: approvedReturn.status,
-      localStatus: "pending_receipt",
-      processStep: "pending",
-      syncedAt: new Date(),
-      quantity: storedLineItems.reduce(
-        (sum: number, line: RequestedShopifyReturnLine) => sum + line.quantity,
-        0
-      ),
-      apiSource: "shopify-admin-request-accept",      rawJson: {
-        order: {
-          id: order?.id || approvedReturn.order?.id || null,
-          name: order?.name || approvedReturn.order?.name || null,
-          email: customerEmail,
-          customerId,
-        },
-        return: storedReturn,
-        reverseFulfillmentOrderId,
-        reverseDelivery: {
-          id: reverseDelivery.id,
-          labelPublicFileUrl:
-            reverseDelivery.deliverable?.label?.publicFileUrl || label.labelPublicUrl,
-          trackingNumber:
-            reverseDelivery.deliverable?.tracking?.number || label.trackingNumber,
-          trackingUrl:
-            reverseDelivery.deliverable?.tracking?.url || label.trackingUrl,
-        },
-        generatedLabel: {
-          key: label.labelKey,
-          localPath: label.filePath,
-          url: label.labelPublicUrl,
-          mimeType: label.mimeType,
-        },
-        source: "shopify_return_request_accept",
-        lineItems: storedLineItems,
-      },
+      ...sharedFields,
       auditLogJson: [
         {
           at: new Date().toISOString(),
@@ -1126,67 +1170,29 @@ export async function acceptRequestedShopifyReturn(
           ok: true,
           requestedReturnId: normalizedReturnId,
           status: approvedReturn.status,
+          labelMode,
+          refundChoice,
         },
-        {
-          at: new Date().toISOString(),
-          step: "shopify_reverse_delivery_label_created",
-          ok: true,
-          reverseDeliveryId: reverseDelivery.id,
-          reverseFulfillmentOrderId,
-          trackingNumber: label.trackingNumber,
-          labelPublicUrl: label.labelPublicUrl,
-        },
+        label && reverseDelivery
+          ? {
+              at: new Date().toISOString(),
+              step: "shopify_reverse_delivery_label_created",
+              ok: true,
+              reverseDeliveryId: reverseDelivery.id,
+              reverseFulfillmentOrderId,
+              trackingNumber: label.trackingNumber,
+              labelPublicUrl: label.labelPublicUrl,
+            }
+          : {
+              at: new Date().toISOString(),
+              step: "customer_pays_return_label",
+              ok: true,
+              reverseFulfillmentOrderId,
+            },
       ],
     },
     update: {
-      externalOrderId: order?.name || order?.id || approvedReturn.order?.name || "",
-      productTitle:
-        storedLineItems.length > 1
-          ? `${firstLine.title} (+${storedLineItems.length - 1} more)`
-          : firstLine.title,
-      sku: firstLine.sku,
-      returnLabelNumber: label.trackingNumber,
-      labelKey: label.labelKey,
-      labelStorageUrl: label.labelStorageUrl,
-      returnAmount,
-      currency,
-      returnReasonCode,
-      returnReasonLabel,
-      miraklStatus: approvedReturn.status,
-      localStatus: "pending_receipt",
-      processStep: "pending",
-      syncedAt: new Date(),
-      quantity: storedLineItems.reduce(
-        (sum: number, line: RequestedShopifyReturnLine) => sum + line.quantity,
-        0
-      ),
-      apiSource: "shopify-admin-request-accept",      rawJson: {
-        order: {
-          id: order?.id || approvedReturn.order?.id || null,
-          name: order?.name || approvedReturn.order?.name || null,
-          email: customerEmail,
-          customerId,
-        },
-        return: storedReturn,
-        reverseFulfillmentOrderId,
-        reverseDelivery: {
-          id: reverseDelivery.id,
-          labelPublicFileUrl:
-            reverseDelivery.deliverable?.label?.publicFileUrl || label.labelPublicUrl,
-          trackingNumber:
-            reverseDelivery.deliverable?.tracking?.number || label.trackingNumber,
-          trackingUrl:
-            reverseDelivery.deliverable?.tracking?.url || label.trackingUrl,
-        },
-        generatedLabel: {
-          key: label.labelKey,
-          localPath: label.filePath,
-          url: label.labelPublicUrl,
-          mimeType: label.mimeType,
-        },
-        source: "shopify_return_request_accept",
-        lineItems: storedLineItems,
-      },
+      ...sharedFields,
       failureMessage: null,
     },
   });
@@ -1197,11 +1203,11 @@ export async function acceptRequestedShopifyReturn(
     status: approvedReturn.status,
     orderId: order?.id || approvedReturn.order?.id || "",
     name: approvedReturn.name ?? approvedReturn.id,
-    returnLabelUrl:
-      reverseDelivery.deliverable?.label?.publicFileUrl || label.labelPublicUrl,
-    returnTrackingNumber:
-      reverseDelivery.deliverable?.tracking?.number || label.trackingNumber,
-    reverseDeliveryId: reverseDelivery.id || null,
+    returnLabelUrl: labelPublicFileUrl,
+    returnTrackingNumber: labelTrackingNumber,
+    reverseDeliveryId: reverseDelivery?.id || null,
+    labelMode,
+    refundChoice,
   };
 }
 

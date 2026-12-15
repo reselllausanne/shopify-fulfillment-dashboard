@@ -569,6 +569,38 @@ describe("createAndOpenReturnFromFormData", () => {
     expect(mockGenerateShopifyReturnLabel.mock.calls.at(-1)?.[0].frankingLicenseOverride).toBeUndefined();
   });
 
+  it("requestOnly (public return): only a return request, no approval, no file, fee by the customer's choice", async () => {
+    const run = async (refundChoice: string, mocks: { restockingFee?: unknown; countryCode?: string | null }) => {
+      setupHappyPathGraphqlMocks(mocks);
+      mockGenerateShopifyReturnLabel.mockClear();
+      prismaMock.marketplaceReturn.upsert.mockClear();
+      mockShopifyGraphQL.mockClear();
+      const result = await createAndOpenReturnFromFormData(
+        { orderNumber: "#1234", reason: "WRONG_SIZE", details: "Too small", refundChoice },
+        { publicBaseUrl: "https://solution.resell-lausanne.ch", requestOnly: true, labelMode: "none" }
+      );
+      const requestCall = mockShopifyGraphQL.mock.calls.find(([q]) => String(q).includes("mutation ReturnRequestCreate"));
+      return { result, line: requestCall?.[1].input.returnLineItems[0] };
+    };
+
+    const credit = await run("store_credit", { countryCode: "CH", restockingFee: undefined });
+    expect(credit.result).toMatchObject({ success: true, requestPending: true, refundChoice: "store_credit" });
+    expect(credit.line.restockingFee).toBeUndefined();
+    expect(credit.line.customerNote).toContain("avoir magasin +5 %");
+    expect(
+      mockShopifyGraphQL.mock.calls.some(([q]) => String(q).includes("mutation ReturnApproveRequest"))
+    ).toBe(false);
+    expect(mockGenerateShopifyReturnLabel).not.toHaveBeenCalled();
+    expect(prismaMock.marketplaceReturn.upsert).not.toHaveBeenCalled();
+
+    const card = await run("original_payment", { countryCode: "CH" });
+    expect(card.line.restockingFee).toEqual({ percentage: 5 });
+    expect(card.line.customerNote).toContain("remboursement carte/TWINT");
+
+    const cardEu = await run("original_payment", { countryCode: "FR", restockingFee: undefined });
+    expect(cardEu.line.restockingFee).toBeUndefined();
+  });
+
   it("labelMode none opens the return without a label and lets Shopify notify the customer", async () => {
     setupHappyPathGraphqlMocks();
     mockGenerateShopifyReturnLabel.mockClear();

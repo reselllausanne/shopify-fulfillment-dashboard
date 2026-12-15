@@ -205,6 +205,10 @@ function PublicReturnsWizard() {
   } | null>(null);
   const [exchangeQuoteLoading, setExchangeQuoteLoading] = useState(false);
   const [consentAccepted, setConsentAccepted] = useState(false);
+  // Return path: nothing pre-selected, the customer picks how he wants the money back.
+  const [refundChoice, setRefundChoice] = useState<"original_payment" | "store_credit" | null>(null);
+  const [cardFeePercent, setCardFeePercent] = useState(5);
+  const [euDelivery, setEuDelivery] = useState(false);
   const [consentError, setConsentError] = useState<string | null>(null);
 
   function excludeReasonMessage(reason: ExcludedReturnItem["excludeReason"]): string {
@@ -341,6 +345,13 @@ function PublicReturnsWizard() {
         : [];
       setReturnableItems(items);
       setExcludedItems(excluded);
+      setCardFeePercent(
+        typeof data?.defaultRestockingFeePercent === "number" ? data.defaultRestockingFeePercent : 5
+      );
+      setEuDelivery(
+        typeof data?.defaultRestockingFeePercent === "number" && data.defaultRestockingFeePercent === 0
+      );
+      setRefundChoice(null);
       const defaults: Record<
         string,
         { checked: boolean; quantity: number; replacementVariantId?: string | null }
@@ -386,6 +397,10 @@ function PublicReturnsWizard() {
       return;
     }
     setConsentError(null);
+    if (!isExchangeFlow && !refundChoice) {
+      setSubmitState({ type: "error", code: "VALIDATION_ERROR", message: copy.refundChoiceRequired });
+      return;
+    }
     setSubmitState({ type: "loading" });
     try {
       const chosenItems = Object.entries(selectedItems)
@@ -414,6 +429,7 @@ function PublicReturnsWizard() {
           reason,
           details: details.trim(),
           intent: isExchangeFlow ? "exchange" : "return",
+          ...(isExchangeFlow ? {} : { refundChoice }),
           items: chosenItems,
         }),
       });
@@ -459,6 +475,7 @@ function PublicReturnsWizard() {
       setEmailError(null);
       setConsentAccepted(false);
       setConsentError(null);
+      setRefundChoice(null);
       setStep(4);
       if (typeof window !== "undefined") {
         window.scrollTo({ top: 0, behavior: "smooth" });
@@ -553,6 +570,14 @@ function PublicReturnsWizard() {
     if (!known) return null;
     return Number(sum.toFixed(2));
   })();
+
+  const roundChf = (n: number) => Math.round(n * 20) / 20;
+  const returnCardAmount =
+    returnRefundEstimate != null
+      ? roundChf(returnRefundEstimate * (1 - cardFeePercent / 100))
+      : null;
+  const returnCreditAmount =
+    returnRefundEstimate != null ? roundChf(returnRefundEstimate * 1.05) : null;
 
   async function goToStep3() {
     if (selectedCount === 0) {
@@ -1136,14 +1161,69 @@ function PublicReturnsWizard() {
                     </span>
                   </p>
                 ) : null}
-                {!isExchangeFlow && returnRefundEstimate != null ? (
-                  <p className="mt-2 text-sm text-neutral-600">
-                    {copy.confirmReturnRefundTitle}:{" "}
-                    <span className="font-medium text-neutral-900">
-                      CHF {returnRefundEstimate.toFixed(2)}
-                    </span>
-                  </p>
-                ) : null}
+              </div>
+
+              {!isExchangeFlow ? (
+                <fieldset className="space-y-2 rounded-sm border border-neutral-200 p-4">
+                  <legend className="px-1 text-base font-semibold">{copy.refundChoiceTitle}</legend>
+                  {(
+                    [
+                      {
+                        value: "store_credit" as const,
+                        text:
+                          returnCreditAmount != null
+                            ? copy.refundChoiceCredit.replace("{amount}", returnCreditAmount.toFixed(2))
+                            : copy.refundChoiceCreditShort,
+                      },
+                      {
+                        value: "original_payment" as const,
+                        text:
+                          returnCardAmount != null
+                            ? (euDelivery ? copy.refundChoiceCardEu : copy.refundChoiceCard).replace(
+                                "{amount}",
+                                returnCardAmount.toFixed(2)
+                              )
+                            : copy.refundChoiceCardShort,
+                      },
+                    ]
+                  ).map((option) => (
+                    <label
+                      key={option.value}
+                      className={`flex cursor-pointer items-start gap-3 rounded-sm border p-3 text-base ${
+                        refundChoice === option.value
+                          ? "border-neutral-900 bg-neutral-50"
+                          : "border-neutral-300"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="refundChoice"
+                        value={option.value}
+                        checked={refundChoice === option.value}
+                        onChange={() => {
+                          setRefundChoice(option.value);
+                          setSubmitState({ type: "idle" });
+                        }}
+                        className="mt-1 h-5 w-5 shrink-0"
+                      />
+                      <span>{option.text}</span>
+                    </label>
+                  ))}
+                </fieldset>
+              ) : null}
+
+              <div className="rounded-sm border border-neutral-200 bg-neutral-50 p-4">
+                <h3 className="text-base font-semibold">{copy.rulesTitle}</h3>
+                <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-neutral-700">
+                  {(isExchangeFlow
+                    ? copy.rulesExchange
+                    : euDelivery
+                      ? copy.rulesReturnEu
+                      : copy.rulesReturn
+                  ).map((rule) => (
+                    <li key={rule}>{rule}</li>
+                  ))}
+                </ul>
               </div>
 
               <label className="block">

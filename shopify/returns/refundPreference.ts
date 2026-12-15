@@ -19,3 +19,28 @@ export function unitPriceDelta(
   if (!Number.isFinite(orderedUnit) || !Number.isFinite(replacementUnit)) return null;
   return Number((replacementUnit - orderedUnit).toFixed(2));
 }
+
+/** What the customer asks for at the return request (public portal): money back to the payment method, or store credit. */
+export type CustomerRefundChoice = "original_payment" | "store_credit";
+
+export function normalizeRefundChoice(value: unknown): CustomerRefundChoice | null {
+  const v = String(value ?? "").trim().toLowerCase();
+  if (v === "store_credit" || v === "credit" || v === "avoir") return "store_credit";
+  if (v === "original_payment" || v === "card" || v === "refund") return "original_payment";
+  return null;
+}
+
+const CHOICE_NOTE_CARD = "[Choix client : remboursement carte/TWINT]";
+const CHOICE_NOTE_CREDIT = "[Choix client : avoir magasin +5 %]";
+
+/** Marker written in the customer note of each return line: it travels with the return on Shopify, to the SAV file. */
+export function refundChoiceNote(choice: CustomerRefundChoice): string {
+  return choice === "store_credit" ? CHOICE_NOTE_CREDIT : CHOICE_NOTE_CARD;
+}
+
+export function parseRefundChoiceFromNote(note: string | null | undefined): CustomerRefundChoice | null {
+  const text = String(note ?? "");
+  if (text.includes(CHOICE_NOTE_CREDIT)) return "store_credit";
+  if (text.includes(CHOICE_NOTE_CARD)) return "original_payment";
+  return null;
+}

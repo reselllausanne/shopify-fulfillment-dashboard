@@ -6,7 +6,12 @@ import {
   snapshotReplacementVariant,
   type PublicCustomerExchangeLine,
 } from "@/shopify/returns/publicCustomerExchange";
-import { refundPreferenceForAmount } from "@/shopify/returns/refundPreference";
+import {
+  normalizeRefundChoice,
+  refundChoiceNote,
+  refundPreferenceForAmount,
+  type CustomerRefundChoice,
+} from "@/shopify/returns/refundPreference";
 import { fetchShopifyReturnLineItems } from "@/shopify/returns/returnLineItemsForReceipt";
 import {
   defaultReturnRestockingFeeInput,
@@ -53,6 +58,8 @@ export type ShopifyReturnRequestInput = {
   reason: ReturnFormReason | string;
   details: string;
   intent?: CustomerReturnIntent | string;
+  /** Public portal: money back to the payment method (5 % fee outside the EU) or store credit (+5 %). */
+  refundChoice?: CustomerRefundChoice | string;
   items?: Array<{
     fulfillmentLineItemId?: string;
     lineItemId?: string;
@@ -626,6 +633,11 @@ export type CreateReturnOptions = {
    */
   labelMode?: ReturnLabelMode;
   /**
+   * Public return: only send the request to Shopify (status REQUESTED). The SAV accepts it in the Retours list,
+   * then the customer gets the instructions. No approval, no label, no file here.
+   */
+  requestOnly?: boolean;
+  /**
    * Restocking fee per line, in percent. Default: the shop rule (5 %, SHOPIFY_RETURN_RESTOCKING_FEE_PERCENT
    * overrides it), none for an order delivered in the EU. 0 = no fee.
    */
@@ -773,7 +785,9 @@ function validateInput(input: ShopifyReturnRequestInput, staffMode = false) {
     }
   }
 
-  return { orderNumber, email, customerProvidedEmail, reason, details, requestedItems, intent };
+  const refundChoice = normalizeRefundChoice(input.refundChoice);
+
+  return { orderNumber, email, customerProvidedEmail, reason, details, requestedItems, intent, refundChoice };
 }
 
 function normalizeRequestedItems(input: ShopifyReturnRequestInput["items"]): NormalizedRequestedItem[] {
@@ -1170,6 +1184,9 @@ type CreateAndOpenResult = {
   priceCreditDue?: number | null;
   exchangeInvoiceUrl?: string | null;
   labelPendingPayment?: boolean;
+  /** True when the return waits for the SAV acceptance (request only). */
+  requestPending?: boolean;
+  refundChoice?: CustomerRefundChoice | null;
 };
 
 type OpenedShopifyReturn = {
@@ -1199,9 +1216,9 @@ type ReturnableItemsResult = {
   orderName: string;
   items: ShopifyReturnableItem[];
   excludedItems?: ShopifyExcludedReturnItem[];
-  /** Staff lookup only: delivery country of the order (two letters), null when unknown. */
+  /** Delivery country of the order (two letters), null when unknown. */
   countryCode?: string | null;
-  /** Staff lookup only: fee a return gets when none is chosen (shop rule, none in the EU). */
+  /** Fee a return gets when none is chosen (shop rule, none in the EU). */
   defaultRestockingFeePercent?: number;
 };
 
@@ -1231,6 +1248,9 @@ export async function getReturnableItemsForOrder(input: {
       ...toPublicReturnableItem(line),
       excludeReason: line.excludeReason,
     })),
+    // The customer's own order (e-mail checked): the portal shows him the fee that applies to his country.
+    countryCode: orderShippingCountry(order),
+    defaultRestockingFeePercent: defaultReturnRestockingFeePercent(orderShippingCountry(order)),
   };
 }
 
@@ -1362,17 +1382,21 @@ export async function createAndOpenReturnFromFormData(
     nativeReverseFulfillmentOrderId = nativeExchangeResult.reverseFulfillmentOrderId;
   } else {
     // No fee chosen: the shop rule (env override wins), none for an EU delivery. A chosen fee is kept as is.
+    // Store credit asked by the customer: no card fee (the +5 % bonus is added by the SAV when it credits).
     const restockingFee =
       feePercent == null
-        ? defaultReturnRestockingFeeInput(countryCode)
+        ? validated.refundChoice === "store_credit"
+          ? undefined
+          : defaultReturnRestockingFeeInput(countryCode)
         : feePercent > 0
           ? { percentage: feePercent }
           : undefined;
+    const choiceNote = validated.refundChoice ? refundChoiceNote(validated.refundChoice) : null;
     const returnLineItems = selectedLines.map((entry) => ({
       fulfillmentLineItemId: entry.line.fulfillmentLineItemId,
       quantity: entry.quantity,
       returnReason: entry.reason,
-      customerNote: entry.customerNote,
+      customerNote: [entry.customerNote, choiceNote].filter(Boolean).join(" ").slice(0, 300) || undefined,
       ...(restockingFee ? { restockingFee } : {}),
     }));
 
@@ -1407,6 +1431,19 @@ export async function createAndOpenReturnFromFormData(
       );
     }
     requestedReturn = requested;
+
+    if (options.requestOnly && !staffMode) {
+      return {
+        success: true,
+        returnId: requested.id,
+        status: requested.status,
+        orderId: order.id,
+        name: requested.name ?? requested.id,
+        intent: "return",
+        requestPending: true,
+        refundChoice: validated.refundChoice,
+      };
+    }
 
     const approveResult = await shopifyGraphQL<{
       returnApproveRequest: {

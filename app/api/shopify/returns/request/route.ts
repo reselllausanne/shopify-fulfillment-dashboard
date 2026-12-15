@@ -140,8 +140,15 @@ export async function POST(request: Request) {
       reason: body?.reason,
       details: body?.details,
       intent: body?.intent,
+      refundChoice: body?.refundChoice,
       items: Array.isArray(body?.items) ? body.items : undefined,
-    }, { publicBaseUrl });
+    }, {
+      publicBaseUrl,
+      // Return: request only, the SAV accepts it (then the customer gets the instructions and buys his label at the
+      // Post). Exchange: opened at once, no label of ours either.
+      requestOnly: true,
+      labelMode: "none",
+    });
 
     return NextResponse.json(result, { status: 200, headers });
   } catch (error: any) {
