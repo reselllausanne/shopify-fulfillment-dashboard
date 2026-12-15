@@ -40,6 +40,17 @@ export function isUnderwearOrSocks(line: NeverBuyLine): boolean {
   return UNDERWEAR_SOCKS_RE.test(hay);
 }
 
+/**
+ * Beanies / toques / bonnets — never auto-buy on StockX (user 2026-12-15).
+ * Word-boundary: sneakers and apparel without these hat words stay buyable.
+ */
+const BEANIE_HAT_RE = /\b(beanie|toque|bonnet|m[uü]tze|watch\s*cap)\b/i;
+
+export function isBeanieHat(line: NeverBuyLine): boolean {
+  const hay = `${line.title ?? ""} ${line.sku ?? ""}`;
+  return BEANIE_HAT_RE.test(hay);
+}
+
 export const NEVER_BUY_STOCKX_REASON = "never_buy_stockx";
 
 /**
@@ -214,6 +225,7 @@ export function isNeverBuyStockx(line: NeverBuyLine): { blocked: boolean; label?
   if (isUggStockManaged(line)) return { blocked: true, label: "ugg_stock_managed" };
   if (isLowmelSand38or39(line)) return { blocked: true, label: "lowmel_sand_38_39" };
   if (isUnderwearOrSocks(line)) return { blocked: true, label: "underwear_socks" };
+  if (isBeanieHat(line)) return { blocked: true, label: "beanie_hat" };
   if (!hay) return { blocked: false };
   for (const e of NEVER_BUY_STOCKX) {
     if (hay.includes(e.token.toUpperCase())) return { blocked: true, label: e.label };
