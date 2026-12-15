@@ -177,18 +177,19 @@ describe("recognising a missing table", () => {
 });
 
 describe("customer-order parcels (kind ORDER) in the same tables", () => {
-  it("an order's parcel is open on ONE station: another station's pair of the same order is refused and names the station", async () => {
+  it("an order's parcel never blocks another station: the station that scans takes it over, with its pairs", async () => {
     const f = makeFakePackingDb();
     expect((await addParcel(f, A)).ok).toBe(true);
-    // Same order, ANOTHER unit of it, from another station: not the same unit, but the parcel is A's.
+    // Same order, ANOTHER unit of it, from another station: the parcel moves to B (a pair not sent is free).
     const second = await addParcel(f, B, { lineRef: "SHOPIFY:L2", payload: { key: "SHOPIFY:L2:0" } });
-    expect(second).toMatchObject({ ok: false, reason: "CONFLICT", conflict: { kind: "ORDER", cartonLabel: "#1009", station: "station-a", stationLabel: "Poste A", sameCarton: false } });
-    expect(second.ok === false && second.reason === "CONFLICT" && second.conflict.message).toBe("Cette commande est déjà en cours d'emballage au poste « Poste A ».");
-    // The refused pair opened nothing: no empty parcel is left holding the order.
-    expect(f.cartons.filter((c) => c.closedAt === null)).toHaveLength(1);
-    // The owner adds its other pairs to the same parcel.
-    expect((await addParcel(f, A, { lineRef: "SHOPIFY:L2", payload: { key: "SHOPIFY:L2:0" } })).ok).toBe(true);
-    expect(f.cartons.filter((c) => c.closedAt === null && c.kind === "ORDER")).toHaveLength(1);
+    expect(second).toMatchObject({ ok: true, entry: { station: "station-b", stationLabel: "Poste B" } });
+    const parcel = f.cartons.filter((c) => c.closedAt === null && c.kind === "ORDER");
+    expect(parcel).toHaveLength(1);
+    expect(parcel[0]).toMatchObject({ createdByStation: "station-b", createdByLabel: "Poste B" });
+    // The pair A had put in is still in the same parcel, now B's.
+    expect(f.entries.filter((e) => e.closedAt === null && e.cartonId === parcel[0].id)).toHaveLength(2);
+    // The same pair scanned again into its own parcel is no refusal.
+    expect((await addParcel(f, B)).ok).toBe(true);
   });
 
   it("a BOX and an ORDER parcel are different cartons, and different orders open different parcels", async () => {
@@ -245,8 +246,9 @@ describe("customer-order parcels (kind ORDER) in the same tables", () => {
   it("a refused pair that opened a carton closes it again (an empty parcel would hold the order)", async () => {
     const f = makeFakePackingDb();
     await addParcel(f, A);
-    // Station A's second parcel pair is the same unit again: refused, the parcel stays A's with its one pair.
-    expect(await addParcel(f, A)).toMatchObject({ ok: false, conflict: { kind: "LINE_UNIT", sameCarton: true } });
+    // Station A scans the same unit again: it is already in its parcel (no refusal, no second pair).
+    expect((await addParcel(f, A)).ok).toBe(true);
+    expect(f.entries.filter((e) => e.closedAt === null)).toHaveLength(1);
     expect(f.cartons.filter((c) => c.closedAt === null)).toHaveLength(1);
     // A pair of another order refused because its shelf pair is taken leaves no empty parcel behind.
     await addParcel(f, A, { lineRef: "SHOPIFY:L3", unitId: "u-3", payload: {} });
