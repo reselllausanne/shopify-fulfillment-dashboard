@@ -496,7 +496,7 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
           source: "queue_skip",
         });
       };
-      const nb = isClearlyNotStockxBuyable({ title: line.title, sku: line.sku });
+      const nb = isClearlyNotStockxBuyable({ title: line.title, sku: line.sku, gtin: line.gtin ?? null });
       if (nb.notBuyable) {
         log(`shopify skip ${orderName} not_stockx ${line.sku}`);
         await queueSkip("not_stockx", "non_stockx", nb.label ?? line.sku);

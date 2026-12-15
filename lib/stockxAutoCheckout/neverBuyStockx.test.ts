@@ -30,6 +30,14 @@ describe("NEVER_BUY_STOCKX", () => {
     expect(isNeverBuyStockx({}).blocked).toBe(false);
   });
 
+  it("McQueen Crocs: only our Flash stock (GTIN / 205759-610), Dinoco 213582-90H is bought", () => {
+    expect(isNeverBuyStockx({ title: "Crocs Lightning McQueen", sku: "205759-610-42-43" }).blocked).toBe(true);
+    expect(
+      isNeverBuyStockx({ title: "Crocs Crocband Clog Cars Lightning McQueen Dinoco", sku: "213582-90H-36-37", gtin: "198445511455" }).blocked
+    ).toBe(false);
+    expect(isNeverBuyStockx({ title: "Crocs Crocband Clog Cars Lightning McQueen Dinoco", sku: "213582-90H-43-44" }).blocked).toBe(false);
+  });
+
   it("blocks Flash McQueen Crocs by GTIN or title, not other Crocs or Alexander McQueen", () => {
     expect(isNeverBuyStockx({ gtin: "191448538825" }).label).toBe("flash_mcqueen_crocs");
     expect(isNeverBuyStockx({ title: "Crocs Lightning McQueen (46, 47)" }).blocked).toBe(true);
