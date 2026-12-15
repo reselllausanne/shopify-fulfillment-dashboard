@@ -5,13 +5,16 @@
  *   SOURCE_URL=postgresql://warehouse:warehouse@127.0.0.1:54329/warehouse_test \
  *   TARGET_ENV_FILE=<path of the main .env>   (its DIRECT_URL is read by name, never printed; or TARGET_URL=<url>) \
  *   npx tsx scripts/warehouse/load-to-shared-db.ts [--apply] [--allow-nonempty] [--keep-target-seeds]
- *       [--skip 'OrderBook*,SavTask'] [--partner-map KEY=<target partner id>|KEY=create] [--quick]
+ *       [--skip 'OrderBook*,SavTask'] [--partner-map KEY=<target partner id>|KEY=create] [--quick] [--new-only]
  *
  *   --allow-nonempty     the target may hold rows the source does not have (they are left alone)
  *   --keep-target-seeds  a migration-made row edited on the Mac: keep the target's version instead of refusing
  *   --skip               tables left out (exact names, or a prefix followed by *)
  *   --partner-map        decide by hand where a partner goes (needed when only the letter case of the key differs)
  *   --quick              no catalogue report, no report on the other tables of the source
+ *   --new-only           the shared database is the truth since go-live: a row it already holds under the same key
+ *                        with another content is kept as it is there (listed), only rows it lacks are inserted.
+ *                        A numbered row (bigint key, e.g. the label journal) with another content still refuses.
  *
  * What it guarantees:
  * - The source is only read (one REPEATABLE READ, READ ONLY transaction) and must be a local database.
@@ -57,6 +60,7 @@ const APPLY = flag("--apply");
 const ALLOW_NONEMPTY = flag("--allow-nonempty");
 const KEEP_TARGET_SEEDS = flag("--keep-target-seeds");
 const QUICK = flag("--quick");
+const NEW_ONLY = flag("--new-only");
 const SKIP = values("--skip").flatMap((v) => v.split(",")).map((s) => s.trim()).filter(Boolean);
 const PARTNER_MAP = new Map(
   values("--partner-map").map((v) => {
@@ -467,6 +471,7 @@ async function main() {
       const existing = await readTarget(t, seeded);
       plan.targetBefore = existing.size;
       const sourceKeys = new Set(rows.map((r) => r.k));
+      let changedKept = 0;
       plan.targetExtra = [...existing.keys()].filter((k) => !sourceKeys.has(k)).length;
       for (const r of rows) {
         const e = existing.get(r.k);
@@ -482,8 +487,12 @@ async function main() {
             if (KEEP_TARGET_SEEDS) warnings.push(`Ligne de départ différente, la cible garde la sienne : ${txt}`);
             else blocking.push(`Ligne créée par la migration, modifiée sur le Mac : ${txt}. --keep-target-seeds garde la version de la cible (à corriger ensuite dans l'écran).`);
           }
+        } else if (NEW_ONLY && !tMeta.get(t)!.pk.some((c) => /^(bigint|integer|smallint)$/.test(tMeta.get(t)!.cols.find((x) => x.name === c)?.type ?? ""))) {
+          plan.kept.add(r.k);
+          changedKept++;
         } else plan.conflicts.push(r.k);
       }
+      if (changedKept) warnings.push(`${t} : ${changedKept} ligne(s) déjà dans la base partagée avec un autre contenu : la base partagée garde la sienne (--new-only).`);
       if (plan.conflicts.length) blocking.push(`${t} : ${plan.conflicts.length} ligne(s) existent dans la cible avec un autre contenu (ex. ${plan.conflicts.slice(0, 3).join(" ")}). Jamais écrasées.`);
       if (plan.targetExtra && !seeded && !SHARED_ALREADY.has(t) && !ALLOW_NONEMPTY)
         blocking.push(`${t} : la cible contient ${plan.targetExtra} ligne(s) que la source n'a pas. Refus sans --allow-nonempty.`);
