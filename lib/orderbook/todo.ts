@@ -311,19 +311,28 @@ export async function findRestock(db: BookDb, now: Date = new Date()): Promise<T
 
 export async function buildTodo(db: BookDb, now: Date = new Date()): Promise<TodoResult> {
   const warnings: string[] = [];
-  const open = await listOpenUnits(db);
   let idx = indexTasks([]);
   let buyer: OpsBuyerStatusDto | null = null;
-  try {
-    const ops = await buildOpsTasks({ now: now.getTime() });
-    idx = indexTasks(ops.tasks);
-    buyer = ops.buyer;
-    warnings.push(...ops.warnings);
-  } catch (err) {
+  // The buyer's verdicts and the open units + shelf do not depend on each other: read side by side.
+  const [opsRead, { open, shelf }] = await Promise.all([
+    buildOpsTasks({ now: now.getTime() }).then(
+      (ops) => ({ ops, error: null as unknown }),
+      (error: unknown) => ({ ops: null, error })
+    ),
+    (async () => {
+      const open = await listOpenUnits(db);
+      return { open, shelf: await loadShelf(db, open.filter(isOurSupply)) };
+    })(),
+  ]);
+  if (opsRead.ops) {
+    idx = indexTasks(opsRead.ops.tasks);
+    buyer = opsRead.ops.buyer;
+    warnings.push(...opsRead.ops.warnings);
+  } else {
+    const err = opsRead.error;
     warnings.push(`Les verdicts de l'acheteur automatique ne sont pas lisibles pour le moment : ${err instanceof Error ? err.message : String(err)}`);
   }
 
-  const shelf = await loadShelf(db, open.filter(isOurSupply));
   const { rows, allocation } = describeUnits(open, shelf, now);
   const units: TodoUnit[] = [];
   for (const { unit: u, issue, oversold, groupKey } of rows) {

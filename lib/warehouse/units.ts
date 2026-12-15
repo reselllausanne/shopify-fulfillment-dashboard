@@ -83,6 +83,19 @@ export async function getUnitSummary(conn: WarehouseConn, unitId: string): Promi
   return toUnitSummary(rows[0]);
 }
 
+/** Several pairs in ONE read (a list screen used to read them one by one: one round trip each). Same order as `unitIds`. */
+export async function getUnitSummaries(conn: WarehouseConn, unitIds: string[]): Promise<UnitSummary[]> {
+  const ids = [...new Set(unitIds)];
+  if (ids.length === 0) return [];
+  const rows = await conn.$queryRaw<UnitSummaryDb[]>(Prisma.sql`${UNIT_SELECT} WHERE u."id" IN (${Prisma.join(ids)})`);
+  const byId = new Map(rows.map((r) => { const u = toUnitSummary(r); return [u.id, u] as const; }));
+  return unitIds.map((id) => {
+    const u = byId.get(id);
+    if (!u) throw notFound("Paire", { unitId: id });
+    return u;
+  });
+}
+
 export type ListUnitsInput = {
   siteId?: string;
   ownerKind?: OwnerKind;

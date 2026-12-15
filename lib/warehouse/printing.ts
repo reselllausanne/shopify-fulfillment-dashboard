@@ -802,6 +802,11 @@ export async function enqueueFilePrint(
 
 /** CLAIMED jobs past their deadline become UNCERTAIN (+ an alert). They are never re-sent automatically. */
 export async function sweepPrintTimeouts(db: WarehouseDb): Promise<{ uncertain: number }> {
+  // Called on every claim (each station, every second) and every overview: almost always nothing is due.
+  // One plain read answers that, instead of a transaction (three round trips to the database) for nothing.
+  const due = await db.$queryRaw<{ one: number }[]>(Prisma.sql`
+    SELECT 1 AS "one" FROM "WarehousePrintJob" WHERE "status" = 'CLAIMED' AND "timeoutAt" < now() LIMIT 1`);
+  if (due.length === 0) return { uncertain: 0 };
   return withTx(db, async (tx) => {
     const rows = await tx.$queryRaw<{ id: string; siteId: string; objectType: string; objectId: string; labelCode: string | null }[]>(Prisma.sql`
       UPDATE "WarehousePrintJob"
