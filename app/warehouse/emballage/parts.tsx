@@ -372,3 +372,72 @@ export function ExplainCard({ explanation, scan, onClose }: { explanation: Expla
     </Card>
   );
 }
+
+/** The pairs of one order at the table: the ones already in the parcel and the other open ones, with where each is. */
+export type OrderPairsRequest = { orderLabel: string; inParcel: PackEntry[]; siblings: Sibling[] };
+
+/** A pair of the order the person may tick: in the building and not a shelf pair (those leave on their own label). */
+export const tickable = (s: Sibling): boolean => s.state === "ARRIVED" || s.state === "SAME_PARCEL";
+
+/**
+ * An order with several open pairs: one checkbox per pair, each says where it is (here, on its way with its date, not
+ * bought). The ticked pairs leave in ONE parcel with one label; « Attendre » keeps the parcel open for the others.
+ */
+export function OrderPairsDialog({ request, onDone }: { request: OrderPairsRequest | null; onDone: (keys: string[] | null) => void }) {
+  const [on, setOn] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    if (request) setOn(new Set(request.siblings.filter(tickable).map((s) => s.row.key)));
+  }, [request]);
+  if (!request) return null;
+  const count = request.inParcel.length + on.size;
+  return (
+    <Modal
+      open
+      wide
+      title={`Commande ${request.orderLabel} : quelles paires dans ce colis ?`}
+      onClose={() => onDone(null)}
+      footer={
+        <div className="flex justify-end gap-2">
+          <Btn onClick={() => onDone(null)}>Attendre les autres paires</Btn>
+          <Btn variant="primary" onClick={() => onDone([...on])}>
+            {count > 1 ? `Expédier ${count} paires ensemble` : "Expédier cette paire seule"}
+          </Btn>
+        </div>
+      }
+    >
+      <ul className="space-y-2">
+        {request.inParcel.map((e) => (
+          <li key={e.key} className="flex items-center gap-3 rounded-md border border-emerald-400 bg-emerald-50/60 px-3 py-2 text-sm dark:bg-emerald-950/40">
+            <input type="checkbox" checked disabled />
+            <Article r={e.row} size={40} />
+            <span className="ml-auto text-xs font-semibold uppercase text-emerald-800 dark:text-emerald-300">scannée</span>
+          </li>
+        ))}
+        {request.siblings.map((s) => {
+          const can = tickable(s);
+          return (
+            <li key={s.row.key} className={cx("rounded-md border px-3 py-2 text-sm", s.here ? "border-amber-300 bg-amber-50/60 dark:bg-amber-950/30" : "border-slate-200 dark:border-slate-700")}>
+              <label className={cx("flex items-center gap-3", can ? "cursor-pointer" : "opacity-80")}>
+                <input
+                  type="checkbox"
+                  disabled={!can}
+                  checked={on.has(s.row.key)}
+                  onChange={(ev) =>
+                    setOn((prev) => {
+                      const next = new Set(prev);
+                      if (ev.target.checked) next.add(s.row.key);
+                      else next.delete(s.row.key);
+                      return next;
+                    })
+                  }
+                />
+                <Article r={s.row} size={40} />
+              </label>
+              <div className={cx("ml-7 mt-1 text-xs", s.here ? "font-medium text-amber-900 dark:text-amber-200" : "text-slate-600 dark:text-slate-400")}>{s.words}</div>
+            </li>
+          );
+        })}
+      </ul>
+    </Modal>
+  );
+}

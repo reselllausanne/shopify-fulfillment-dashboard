@@ -400,6 +400,14 @@ function buildSwissPostPayload(
   };
 }
 
+
+/** A bare Shopify id becomes its gid; a gid (or anything else) is kept as given; empty → null. */
+function toShopifyGid(kind: "LineItem" | "Order", value: unknown): string | null {
+  const v = String(value ?? "").trim();
+  if (!v) return null;
+  return /^\d+$/.test(v) ? `gid://shopify/${kind}/${v}` : v;
+}
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
@@ -463,8 +471,10 @@ export async function POST(req: NextRequest) {
     const staffRole = await getStaffRoleFromRequest(req);
     const selectedFrankingLicense = resolveSwissPostFrankingLicenseForRole(staffRole);
     const awb = normalizeAwb(body?.awb ?? body?.code);
-    const requestedShopifyLineItemId = String(body?.shopifyLineItemId ?? "").trim() || null;
-    const requestedShopifyOrderId = String(body?.shopifyOrderId ?? "").trim() || null;
+    // Shopify ids as Shopify and OrderMatch store them (gid://shopify/…/123). The packing desk sends the bare
+    // number: compared as is, every match was "Requested line item does not match scanned AWB" (2026-12-15).
+    const requestedShopifyLineItemId = toShopifyGid("LineItem", body?.shopifyLineItemId);
+    const requestedShopifyOrderId = toShopifyGid("Order", body?.shopifyOrderId);
     // GTIN-only fulfill: operator scanned product barcode, not inbound StockX AWB.
     // Resolve by shopifyLineItemId and do NOT write the GTIN into stockxAwb.
     const gtinFulfill = Boolean(body?.gtinFulfill);
@@ -475,7 +485,7 @@ export async function POST(req: NextRequest) {
     const selectedUnits = Array.isArray(body?.selectedUnits)
       ? (body.selectedUnits as Array<{ lineItemId?: string; quantity?: number }>)
           .map((u) => ({
-            lineItemId: String(u?.lineItemId ?? "").trim(),
+            lineItemId: toShopifyGid("LineItem", u?.lineItemId) ?? "",
             quantity: Math.floor(Number(u?.quantity ?? 0)),
           }))
           .filter((u) => u.lineItemId && u.quantity > 0)

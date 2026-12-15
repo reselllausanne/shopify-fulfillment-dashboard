@@ -41,7 +41,7 @@ import {
   type ScanSessionEntry,
 } from "./pack";
 import { explainNothing, oldestGalaxusTarget, orderRef, type Explanation } from "./explain";
-import { Article, carrierOf, EmptyBox, ExplainCard, ParcelCard, PendingDocs, PrintSetup, ShippedList, Where, type ShippedItem } from "./parts";
+import { Article, carrierOf, EmptyBox, ExplainCard, OrderPairsDialog, ParcelCard, PendingDocs, PrintSetup, ShippedList, Where, type OrderPairsRequest, type ShippedItem } from "./parts";
 import { addToBox, closeBox, decathlonReprint, decathlonShip, fulfillShopify, galaxusDirectLabel, reprint, returnToHome, shipParcel, warehouseShipmentLabel, type ParcelCode, type ShipResult } from "./ship";
 
 /**
@@ -100,6 +100,14 @@ export default function PackingPage() {
   const [search, setSearch] = useState("");
   /** A product barcode nothing answers to: the person says which pair it is, the app remembers it. */
   const [unknownCode, setUnknownCode] = useState<string | null>(null);
+  /** An order with several open pairs: which ones leave in this parcel (null = wait for the others). */
+  const [pairsRequest, setPairsRequest] = useState<OrderPairsRequest | null>(null);
+  const pairsResolve = useRef<((keys: string[] | null) => void) | null>(null);
+  const askPairs = (req: OrderPairsRequest) =>
+    new Promise<string[] | null>((resolve) => {
+      pairsResolve.current = resolve;
+      setPairsRequest(req);
+    });
   const [shown, setShown] = useState(PAGE);
   /** The parcels closed at this desk, kept in this browser (reprint after a reload too). */
   const [shipped, setShipped] = useState<ShippedItem[]>([]);
@@ -201,12 +209,16 @@ export default function PackingPage() {
       remember({ label: parcel.label, message: result.message, tone: "warn", tracking: null, shadow: true, reprint: null });
       return;
     }
+    // Nothing left: the pairs leave the parcel, so the next scan of the same pair tries again instead of
+    // « Cette paire est déjà dans un colis » (2026-12-15, #8045 stuck after a refusal).
     if (result.needsUnitSelection) {
+      await orders.store.remove(inside);
       flow.notify("error", `${parcel.label} : Shopify demande le choix des articles.`, result.message);
       return;
     }
     if (!result.ok && !result.alreadyDone) {
-      flow.notify("error", `${parcel.label} : colis non fermé.`, result.message);
+      await orders.store.remove(inside);
+      flow.notify("error", `${parcel.label} : rien n'est parti.`, result.message);
       return;
     }
     const marks = await Promise.all(
@@ -368,14 +380,20 @@ export default function PackingPage() {
     if ((entry.unitId && linked) || isPicked(entry.row)) void markBook(entry.row, "PACKED", { note: `Mise en colis (${entry.parcelLabel}).` });
     if (parcel && parcel.kind === "ORDER") {
       const others = siblingsOf(entry.parcel, known, new Set(parcel.entries.map((e) => e.key)), new Set(), parcel.entries.map((e) => e.scanCode ?? "").filter(Boolean));
-      const here = others.filter((s) => s.here && s.state !== "IN_PARCEL");
-      // Scan → label: the order's other pairs are not in the building, so this pair leaves now, alone. Only a pair
-      // whose sibling is already here waits for it (one parcel, one label), and the parcel closes on that scan.
-      if (!here.length) {
-        await closeOrder(parcel);
+      // Several open pairs: the person sees where each one is (here, its arrival date, not bought) and ticks the
+      // ones that leave in this parcel. One parcel, one label for the ticked pairs; « Attendre » keeps it open.
+      const keys = await askPairs({ orderLabel: entry.parcelLabel, inParcel: parcel.entries, siblings: others });
+      if (keys === null) {
+        flow.notify("warn", `${entry.parcelLabel} · ${parcel.entries.length} sur ${parcel.expected}`, `${headOf(entry.row)}. Colis ouvert : il part avec le scan des autres paires ou « Envoi partiel ».`);
         return;
       }
-      flow.notify("warn", `${entry.parcelLabel} · ${parcel.entries.length} sur ${parcel.expected}`, `${headOf(entry.row)}. À prendre avec : ${here.map((s) => `${headOf(s.row)} (${s.words})`).join(" · ")}`);
+      for (const key of keys) {
+        const s = others.find((o) => o.row.key === key);
+        if (s) await intoOrderParcel(s.row, null, null, "MANUAL");
+      }
+      const whole = parcelsOf(orderEntriesOf(orders.store.getSnapshot().all), known).find((p) => p.key === entry.parcel) ?? parcel;
+      await closeOrder(whole);
+      return;
     } else flow.notify("ok", entry.parcelLabel, headOf(entry.row));
   };
 
@@ -921,6 +939,14 @@ export default function PackingPage() {
       ) : null}
 
       <PrintSetup open={printSetup} onClose={() => setPrintSetup(false)} />
+      <OrderPairsDialog
+        request={pairsRequest}
+        onDone={(keys) => {
+          setPairsRequest(null);
+          pairsResolve.current?.(keys);
+          pairsResolve.current = null;
+        }}
+      />
     </>
   );
 }

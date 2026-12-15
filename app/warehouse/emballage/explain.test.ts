@@ -7,8 +7,8 @@ const order = (o: Record<string, unknown>) => ({ channel: "galaxus", lineId: "l"
 const withOrders = (orders: unknown[]): ScanResult => ({ ...base, gtin: { gtin: "123", totalOpen: 1, openDirect: 1, openWarehouse: 1, orders: orders as never } });
 
 describe("oldestGalaxusTarget", () => {
-  it("gives the pair to the oldest order", () => {
-    expect(oldestGalaxusTarget(withOrders([order({ isDirectDelivery: true, orderDate: "2026-12-05" }), order({ isDirectDelivery: false, orderDate: "2026-12-02" })])).to).toBe("BOX");
+  it("gives the pair to the customer order before the warehouse carton", () => {
+    expect(oldestGalaxusTarget(withOrders([order({ isDirectDelivery: true, orderDate: "2026-12-05" }), order({ isDirectDelivery: false, orderDate: "2026-12-02" })])).to).toBe("DIRECT");
     expect(oldestGalaxusTarget(withOrders([order({ isDirectDelivery: true, orderDate: "2026-12-01" }), order({ isDirectDelivery: false, orderDate: "2026-12-02" })])).to).toBe("DIRECT");
   });
 
