@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
+import { warehouseShadowGate } from "@/lib/warehouseShipGate";
 import { runDirectSwissPostLabelForOrder } from "@/galaxus/directDelivery/runDirectSwissPostLabel";
 import { printDirectDeliveryDocumentsLocally } from "@/galaxus/directDelivery/printDirectDocuments";
 import { resolveDirectDeliveryNoteMeta } from "@/galaxus/directDelivery/resolveDeliveryNoteUrl";
@@ -37,6 +38,16 @@ function parseSelection(body: unknown): SelectionItem[] {
  */
 export async function POST(req: NextRequest) {
   try {
+    // Warehouse screens in « mode à blanc »: no Swiss Post label, no DELR, no print (the /scan screens never carry the marker).
+    const shadow = await warehouseShadowGate(req, "scan-galaxus-direct-label", (b) => ({
+      channel: "GALAXUS_DIRECT",
+      action: "Étiquette Swiss Post + avis d'expédition Galaxus (DELR)",
+      orderDbId: b.orderDbId ?? null,
+      selection: b.selection ?? null,
+      awb: b.awb ?? null,
+    }));
+    if (shadow) return shadow;
+
     const body = await req.json().catch(() => ({}));
     const orderDbId = String(body?.orderDbId ?? "").trim();
     const rawCode = String(body?.awb ?? body?.code ?? "").trim();

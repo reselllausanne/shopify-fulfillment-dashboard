@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  apparelLetterSize,
   buildStockxBuyUrl,
+  buildStockxCheckoutBuyUrl,
   convertEuToUs,
   inferBrandFromTitle,
+  isStockxOneSizeToken,
+  stockxCheckoutSizeToken,
+  stockxSizeQueryFromKickdbLabel,
 } from "@/lib/stockxAutoCheckout/sizeUsFallback";
 
 describe("convertEuToUs", () => {
@@ -26,10 +31,132 @@ describe("convertEuToUs", () => {
   it("returns null when chart miss", () => {
     expect(convertEuToUs("EU 99", { brand: "Nike" })).toBeNull();
   });
+
+  it("passthrough apparel letter sizes (no footwear chart)", () => {
+    expect(convertEuToUs("S", { title: "Nike Tech Fleece Hoodie" })).toBe("S");
+    expect(convertEuToUs("M", { title: "NOCTA Jacket" })).toBe("M");
+    expect(convertEuToUs("US S", { title: "Travis Hoodie" })).toBe("S");
+    expect(convertEuToUs("XL", { brand: "Nike" })).toBe("XL");
+    expect(convertEuToUs("2XL", { brand: "Nike" })).toBe("2XL");
+  });
+
+  it("does not treat longsleeve as grade-school or map size 1 to 1Y", () => {
+    expect(
+      convertEuToUs("1", {
+        title: "Kanye West Bully Longsleeve White",
+        slug: "kanye-west-bully-longsleeve-white",
+        assumeUsIfSmall: true,
+      })
+    ).toBe("1");
+  });
+
+  it("still maps a real GS title to a youth size token", () => {
+    expect(convertEuToUs("36", { title: "Nike Dunk Low GS", brand: "Nike" })).toMatch(/Y$/);
+  });
+
+  it("appends W for women's footwear StockX deep-link (?size=8W)", () => {
+    expect(
+      convertEuToUs("EU 40", {
+        brand: "adidas",
+        title: "adidas Stan Smith Cloud White Off White Wonder White (Women's)",
+      })
+    ).toBe("8W");
+  });
+});
+
+describe("apparelLetterSize", () => {
+  it("passes through all letter sizes, case + whitespace normalized", () => {
+    expect(apparelLetterSize("S")).toBe("S");
+    expect(apparelLetterSize("m")).toBe("M");
+    expect(apparelLetterSize(" L ")).toBe("L");
+    expect(apparelLetterSize("xl")).toBe("XL");
+    expect(apparelLetterSize("XS")).toBe("XS");
+    expect(apparelLetterSize("xxl")).toBe("XXL");
+    expect(apparelLetterSize("US S")).toBe("S");
+    expect(apparelLetterSize("EU M")).toBe("M");
+    expect(apparelLetterSize("2XL")).toBe("2XL");
+  });
+
+  it("returns null for footwear numeric / OS / junk (no false apparel match)", () => {
+    expect(apparelLetterSize("42")).toBeNull();
+    expect(apparelLetterSize("8.5")).toBeNull();
+    expect(apparelLetterSize("36 2/3")).toBeNull();
+    expect(apparelLetterSize("OS")).toBeNull();
+    expect(apparelLetterSize("")).toBeNull();
+    expect(apparelLetterSize(null)).toBeNull();
+    expect(apparelLetterSize("Small")).toBeNull();
+  });
 });
 
 describe("buildStockxBuyUrl", () => {
   it("appends size query", () => {
     expect(buildStockxBuyUrl("nike-dunk-low", "8.5")).toContain("?size=8.5");
+  });
+
+  it("appends apparel letter size query", () => {
+    expect(buildStockxBuyUrl("nike-tech-fleece-hoodie", "S")).toContain("?size=S");
+    expect(buildStockxBuyUrl("nocta-jacket", "M")).toContain("?size=M");
+  });
+});
+
+describe("buildStockxCheckoutBuyUrl", () => {
+  it("uses /buy/ path with size", () => {
+    expect(buildStockxCheckoutBuyUrl("nike-dunk-low", "8.5")).toBe(
+      "https://stockx.com/fr-fr/buy/nike-dunk-low?size=8.5"
+    );
+  });
+});
+
+describe("convertEuToUs assumeUsIfSmall", () => {
+  const title = "361 Degrees Joker 1 GT SE NYC";
+  it("returns null without the flag when brand has no chart", () => {
+    expect(convertEuToUs("11", { title })).toBeNull();
+  });
+  it("treats small numeric label as US when no chart hit", () => {
+    expect(convertEuToUs("11", { title, assumeUsIfSmall: true })).toBe("11");
+    expect(convertEuToUs("9.5", { title, assumeUsIfSmall: true })).toBe("9.5");
+  });
+  it("adds W suffix for women's titles", () => {
+    expect(convertEuToUs("8", { title: "361 Degrees Wmns Runner", assumeUsIfSmall: true })).toBe("8W");
+  });
+  it("never treats an adult EU size as US", () => {
+    expect(convertEuToUs("44", { title, assumeUsIfSmall: true })).toBeNull();
+  });
+  it("chart hit still wins", () => {
+    expect(convertEuToUs("48", { title: "adidas Top Ten Hi", assumeUsIfSmall: true })).toBe("13");
+  });
+});
+
+describe("stockxSizeQueryFromKickdbLabel", () => {
+  it("keeps explicit toddler/child/youth suffixes", () => {
+    expect(stockxSizeQueryFromKickdbLabel("US 6T")).toBe("6T");
+    expect(stockxSizeQueryFromKickdbLabel("US 13C")).toBe("13C");
+    expect(stockxSizeQueryFromKickdbLabel("US 6y")).toBe("6Y");
+  });
+  it("leaves existing forms alone; plain kids 'US 6' stays unresolved", () => {
+    expect(stockxSizeQueryFromKickdbLabel("US M 7")).toBe("7");
+    expect(stockxSizeQueryFromKickdbLabel("US W 8")).toBe("8W");
+    expect(stockxSizeQueryFromKickdbLabel("US 6")).toBe(null);
+  });
+});
+
+describe("one size checkout token", () => {
+  it("drops OS / One Size / empty / bare US and keeps real sizes", () => {
+    expect(isStockxOneSizeToken("OS")).toBe(true);
+    expect(isStockxOneSizeToken("One Size")).toBe(true);
+    expect(isStockxOneSizeToken("")).toBe(true);
+    expect(isStockxOneSizeToken("US")).toBe(true);
+    expect(isStockxOneSizeToken("42.5")).toBe(false);
+    expect(isStockxOneSizeToken("S")).toBe(false);
+    expect(isStockxOneSizeToken("8W")).toBe(false);
+    expect(isStockxOneSizeToken("US 10")).toBe(false);
+    expect(stockxCheckoutSizeToken(null, "OS")).toBeNull();
+    expect(stockxCheckoutSizeToken("US", "OS")).toBeNull();
+    expect(stockxCheckoutSizeToken(null, "42.5")).toBe("42.5");
+    expect(stockxCheckoutSizeToken("8.5", "42")).toBe("8.5");
+    expect(stockxCheckoutSizeToken("S", "S")).toBe("S");
+    expect(buildStockxCheckoutBuyUrl("nike-pro-hyperwarm-hood-balaclava-white-black", null)).toBe(
+      "https://stockx.com/fr-fr/buy/nike-pro-hyperwarm-hood-balaclava-white-black"
+    );
   });
 });

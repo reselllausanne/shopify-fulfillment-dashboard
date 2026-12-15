@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import NikeUrlCard from "./NikeUrlCard";
 
 type LookupResult =
   | {
@@ -30,7 +31,8 @@ type LookupResult =
   | {
       status: "resolved";
       gtin: string;
-      slug: string;
+      /** Real KickDB URL key; null when only a supplier SKU is known. */
+      slug: string | null;
       title: string | null;
       brand: string | null;
       styleSku: string | null;
@@ -42,7 +44,8 @@ type LookupResult =
   | {
       status: "shopify-exists-no-gtin";
       gtin: string;
-      slug: string;
+      /** Real KickDB URL key; null when only a supplier SKU matched. */
+      slug: string | null;
       title: string | null;
       brand: string | null;
       styleSku: string | null;
@@ -112,6 +115,8 @@ const LOCATION_STORAGE_KEY = "restock.locationId";
 
 const AUTO_MODE_STORAGE_KEY = "restock.autoMode";
 
+const SELL_MODE_STORAGE_KEY = "restock.sellMode";
+
 const FIXED_PRICE_MODE_STORAGE_KEY = "restock.fixedPriceMode";
 const FIXED_PRICE_VALUE_STORAGE_KEY = "restock.fixedPriceValue";
 const FIXED_COMPARE_AT_STORAGE_KEY = "restock.fixedCompareAt";
@@ -128,6 +133,20 @@ type HistoryEntry = {
   warning?: string;
   price?: number | null;
   compareAt?: number | null;
+};
+
+/** In-flight entry for non-blocking auto-mode concurrent scans */
+type InFlightEntry = {
+  id: string;
+  gtin: string;
+  at: number;
+  status: "processing" | "done" | "error" | "attention";
+  title?: string | null;
+  errorMsg?: string | null;
+  /** POST result kept for "attention" items so we can restore state */
+  result?: ApplyResult | null;
+  /** "sell" for Vendre/delist entries; undefined or "restock" for normal */
+  mode?: "sell" | "restock";
 };
 
 function isAwaitingManualAction(
@@ -166,14 +185,22 @@ export default function RestockScanPage() {
   const [locations, setLocations] = useState<LocationOption[]>([]);
   const [locationId, setLocationId] = useState<string>("");
   const [autoMode, setAutoMode] = useState<boolean>(false);
+  const [sellMode, setSellMode] = useState<boolean>(false);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [inFlight, setInFlight] = useState<InFlightEntry[]>([]);
   const [manualSizeEu, setManualSizeEu] = useState("");
   const [manualSellPrice, setManualSellPrice] = useState("");
   const [manualCompareAt, setManualCompareAt] = useState("");
   const [fixedPriceMode, setFixedPriceMode] = useState(false);
   const [fixedPrice, setFixedPrice] = useState("");
   const [fixedCompareAt, setFixedCompareAt] = useState("");
+  // Product search (not-found flow)
+  const [productQuery, setProductQuery] = useState("");
+  const [productResults, setProductResults] = useState<Array<{ slug: string; title: string; brand: string | null; sku: string | null; image?: string | null; gtinMatch?: boolean }>>([]);
+  const [productSearchOpen, setProductSearchOpen] = useState(false);
+  const [productSearchLoading, setProductSearchLoading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const productSearchRef = useRef<HTMLInputElement>(null);
   const lookupBusyRef = useRef(false);
 
   function focusScanInput() {
@@ -191,6 +218,9 @@ export default function RestockScanPage() {
     setManualCompareAt("");
     setManualId("");
     setError(null);
+    setProductQuery("");
+    setProductResults([]);
+    setProductSearchOpen(false);
     focusScanInput();
   }
 
@@ -232,6 +262,7 @@ export default function RestockScanPage() {
     if (typeof window === "undefined") return;
     const saved = window.localStorage.getItem(AUTO_MODE_STORAGE_KEY);
     if (saved === null || saved === "1") setAutoMode(true);
+    setSellMode(window.localStorage.getItem(SELL_MODE_STORAGE_KEY) === "1");
   }, []);
 
   function toggleAutoMode(next: boolean) {
@@ -240,6 +271,25 @@ export default function RestockScanPage() {
       window.localStorage.setItem(AUTO_MODE_STORAGE_KEY, next ? "1" : "0");
     }
   }
+
+  function toggleSellMode(next: boolean) {
+    setSellMode(next);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(SELL_MODE_STORAGE_KEY, next ? "1" : "0");
+    }
+  }
+
+  // Ctrl+V keyboard shortcut to toggle sell mode (only in auto-mode)
+  useEffect(() => {
+    function handleKey(e: KeyboardEvent) {
+      if (e.ctrlKey && e.key === "v" && autoMode) {
+        e.preventDefault();
+        toggleSellMode(!sellMode);
+      }
+    }
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [autoMode, sellMode]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -306,10 +356,13 @@ export default function RestockScanPage() {
     setPendingIdentifier(null);
     setError(null);
     setManualId("");
+    setProductQuery("");
+    setProductResults([]);
+    setProductSearchOpen(false);
   }
 
-  async function runLookup() {
-    const cleaned = gtin.trim();
+  async function runLookup(forceGtin?: string) {
+    const cleaned = (forceGtin ?? gtin).trim();
     if (!cleaned || lookupBusyRef.current || busy) return;
 
     if (awaitingManual) {
@@ -318,6 +371,7 @@ export default function RestockScanPage() {
       return;
     }
 
+    if (forceGtin) setGtin(cleaned); // sync state when called programmatically
     lookupBusyRef.current = true;
     resetAll();
     setBusy("Recherche…");
@@ -375,7 +429,16 @@ export default function RestockScanPage() {
     setBusy(busyLabel);
     setError(null);
     try {
-      const scannedGtin = gtin.trim();
+      // Auto-mode clears the gtin input state before the POST fires (setGtin("") is
+      // called on scan). If a second scan races with an in-flight GET lookup and
+      // clears the state again, gtin.trim() can be "" when runApply is eventually
+      // called from the not-found / confirmation panels. Fall back to the gtin stored
+      // on the latest lookup result or the last apply result so we always send a
+      // non-empty gtin and avoid the spurious "Missing gtin" 400 error.
+      const scannedGtin =
+        gtin.trim() ||
+        (lookup?.gtin ?? "") ||
+        (applyResult?.gtin ?? "");
       const currentLoc = currentLocationName ?? "?";
       const sell = parsedFixedPrice();
       const compare = sell != null ? parsedFixedCompareAt(sell) : null;
@@ -457,6 +520,176 @@ export default function RestockScanPage() {
     } finally {
       setBusy(null);
     }
+  }
+
+  /**
+   * Non-blocking auto-scan: fires POST immediately, clears input for next scan.
+   * History / in-flight list updates async when response arrives.
+   * Used in auto-mode only — manual mode keeps the existing blocking GET→POST flow.
+   */
+  function fireAutoRestock(scannedGtin: string) {
+    const id = Math.random().toString(36).slice(2);
+    const sell = parsedFixedPrice();
+    const compare = sell != null ? parsedFixedCompareAt(sell) : null;
+    const qty = quantity;
+    const locId = locationId;
+    const locName = currentLocationName ?? "?";
+
+    setInFlight((prev) => [
+      { id, gtin: scannedGtin, at: Date.now(), status: "processing" },
+      ...prev.slice(0, 99),
+    ]);
+
+    const post = (extra: Record<string, unknown>): Promise<ApplyResult> =>
+      fetch("/api/restock/scan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          gtin: scannedGtin,
+          quantity: qty,
+          locationId: locId,
+          ...(sell != null ? { salePrice: sell } : {}),
+          ...(compare != null ? { compareAtPrice: compare } : {}),
+          ...extra,
+        }),
+      }).then((r) => r.json());
+
+    // Known pair (KickDB confirmed GTIN) but not on Shopify yet: create + restock
+    // automatically instead of waiting for a click. Anything unsure stays in "attention".
+    const autoResolve = async (): Promise<ApplyResult> => {
+      const first = await post({});
+      if (first.ok || !(first.error ?? "").includes("fournir un identifiant")) return first;
+      try {
+        const lk = await fetch(`/api/restock/scan?gtin=${encodeURIComponent(scannedGtin)}`).then((r) => r.json());
+        const res = lk?.result as LookupResult | undefined;
+        if (
+          lk?.ok &&
+          res &&
+          (res.status === "resolved" || res.status === "shopify-exists-no-gtin") &&
+          res.gtinConfirmed
+        ) {
+          return await post({ identifier: res.slug });
+        }
+      } catch {
+        // fall through: keep the original result (attention list)
+      }
+      return first;
+    };
+
+    autoResolve()
+      .then((data: ApplyResult) => {
+        if (data.ok && (data.status === "restocked" || data.status === "created-restocked")) {
+          const title = data.shopify?.restock?.variant?.productTitle ?? null;
+          pushHistory({
+            gtin: scannedGtin,
+            status: data.status as HistoryEntry["status"],
+            ok: true,
+            title,
+            quantity: qty,
+            location: locName,
+            warning: data.warnings?.[0],
+            price: sell,
+            compareAt: compare,
+          });
+          setInFlight((prev) => prev.filter((e) => e.id !== id));
+        } else if (
+          data.status === "size-confirmation-required" ||
+          data.status === "gtin-confirmation-required" ||
+          data.status === "manual-price-required" ||
+          (!data.ok && (data.error ?? "").includes("fournir un identifiant"))
+        ) {
+          // Needs human attention — park in in-flight panel with "attention" badge
+          const titleFromResult =
+            data.shopify?.restock?.variant?.productTitle ??
+            data.variantChoices?.[0]?.title ??
+            data.slug ??
+            null;
+          setInFlight((prev) =>
+            prev.map((e) =>
+              e.id === id ? { ...e, status: "attention", result: data, title: titleFromResult } : e
+            )
+          );
+        } else {
+          const errMsg = data.error ?? "Échec";
+          setInFlight((prev) =>
+            prev.map((e) => (e.id === id ? { ...e, status: "error", errorMsg: errMsg } : e))
+          );
+          pushHistory({
+            gtin: scannedGtin,
+            status: "error",
+            ok: false,
+            title: null,
+            quantity: qty,
+            location: locName,
+            warning: errMsg,
+            price: sell,
+            compareAt: compare,
+          });
+          // Auto-dismiss error from in-flight after 4 s (already in history)
+          setTimeout(() => setInFlight((prev) => prev.filter((e) => e.id !== id)), 4000);
+        }
+      })
+      .catch((err: any) => {
+        const errMsg = err?.message ?? "Erreur réseau";
+        setInFlight((prev) =>
+          prev.map((e) => (e.id === id ? { ...e, status: "error", errorMsg: errMsg } : e))
+        );
+        setTimeout(() => setInFlight((prev) => prev.filter((e) => e.id !== id)), 4000);
+      });
+  }
+
+  /**
+   * "Vendre" mode — record a physical sale for a scanned GTIN.
+   * Decrements inventory by 1 and resets liquidation pricing via convergeVariant.
+   */
+  function fireDelist(scannedGtin: string) {
+    const id = Math.random().toString(36).slice(2);
+    const locId = locationId;
+
+    setInFlight((prev) => [
+      { id, gtin: scannedGtin, at: Date.now(), status: "processing", title: null, mode: "sell" },
+      ...prev.slice(0, 99),
+    ]);
+
+    fetch("/api/restock/delist", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ gtin: scannedGtin, locationId: locId }),
+    })
+      .then((r) => r.json())
+      .then((data: { ok: boolean; title?: string | null; newPrice?: number | null; error?: string; warnings?: string[] }) => {
+        if (data.ok) {
+          setInFlight((prev) =>
+            prev.map((e) =>
+              e.id === id
+                ? { ...e, status: "done", title: data.title ?? scannedGtin }
+                : e
+            )
+          );
+          // Auto-dismiss after 4 s
+          setTimeout(() => setInFlight((prev) => prev.filter((e) => e.id !== id)), 4000);
+        } else {
+          const errMsg = data.error ?? "Échec vente";
+          setInFlight((prev) =>
+            prev.map((e) => (e.id === id ? { ...e, status: "error", errorMsg: errMsg } : e))
+          );
+          setTimeout(() => setInFlight((prev) => prev.filter((e) => e.id !== id)), 4000);
+        }
+      })
+      .catch((err: any) => {
+        const errMsg = err?.message ?? "Erreur réseau";
+        setInFlight((prev) =>
+          prev.map((e) => (e.id === id ? { ...e, status: "error", errorMsg: errMsg } : e))
+        );
+        setTimeout(() => setInFlight((prev) => prev.filter((e) => e.id !== id)), 4000);
+      });
+  }
+
+  /** Restore an in-flight "attention" item into the blocking manual flow. */
+  function handleAttentionItem(entry: InFlightEntry) {
+    setInFlight((prev) => prev.filter((e) => e.id !== entry.id));
+    resetAll();
+    void runLookup(entry.gtin);
   }
 
   const doneOk = applyResult?.ok === true;
@@ -547,6 +780,44 @@ export default function RestockScanPage() {
     setManualSizeEu((prev) => prev || sizeConfirmMatchedEu);
   }, [sizeConfirmMatchedEu, gtin]);
 
+  // Debounced product search for not-found flow
+  useEffect(() => {
+    if (productQuery.length < 2) {
+      setProductResults([]);
+      setProductSearchOpen(false);
+      return;
+    }
+    setProductSearchLoading(true);
+    const timer = setTimeout(async () => {
+      try {
+        const scannedGtin = lookup?.status === "not-found" ? lookup.gtin : "";
+        const searchUrl = scannedGtin
+          ? `/api/restock/search?q=${encodeURIComponent(productQuery)}&gtin=${encodeURIComponent(scannedGtin)}`
+          : `/api/restock/search?q=${encodeURIComponent(productQuery)}`;
+        const res = await fetch(searchUrl);
+        const data = await res.json();
+        if (data.ok) {
+          setProductResults(data.results ?? []);
+          setProductSearchOpen((data.results ?? []).length > 0);
+        }
+      } catch {
+        // silent
+      } finally {
+        setProductSearchLoading(false);
+      }
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [productQuery]);
+
+  // Auto-scroll + focus product search when GTIN is not found
+  useEffect(() => {
+    if (lookup?.status !== "not-found") return;
+    requestAnimationFrame(() => {
+      productSearchRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      productSearchRef.current?.focus();
+    });
+  }, [lookup?.status]);
+
   return (
     <div className="mx-auto max-w-2xl px-4 py-8">
       <h1 className="text-2xl font-bold">Restock — Scan produit</h1>
@@ -555,7 +826,7 @@ export default function RestockScanPage() {
         <strong>{currentLocationName ?? "…choisir emplacement…"}</strong>.
       </p>
 
-      <div className="mt-3 flex items-center gap-2 text-sm">
+      <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
         <label className="inline-flex items-center gap-2 select-none">
           <input
             type="checkbox"
@@ -567,6 +838,22 @@ export default function RestockScanPage() {
             Mode scanette (auto-restock si GTIN unique sur Shopify — sinon choix manuel)
           </span>
         </label>
+
+        {/* Vendre toggle — only visible in auto-mode */}
+        {autoMode && (
+          <button
+            type="button"
+            onClick={() => toggleSellMode(!sellMode)}
+            className={`inline-flex items-center gap-1.5 rounded-sm border px-3 py-1 text-sm font-semibold transition-colors ${
+              sellMode
+                ? "border-orange-600 bg-orange-500 text-white"
+                : "border-gray-300 bg-white text-gray-700 hover:border-gray-500"
+            }`}
+            title="Ctrl+V pour basculer"
+          >
+            {sellMode ? "💰 Mode: Vendre" : "Mode: Restock"}
+          </button>
+        )}
       </div>
 
       <div className="mt-3 rounded-sm border border-gray-200 bg-white p-3">
@@ -657,6 +944,25 @@ export default function RestockScanPage() {
                 setError("Choisir une action ci-dessous (ou Annuler) avant le prochain scan");
                 return;
               }
+              const cleaned = gtin.trim();
+              if (!cleaned) return;
+              // Auto-mode: fire POST immediately, clear input for next scan
+              if (autoMode && locationId) {
+                if (sellMode) {
+                  setGtin("");
+                  fireDelist(cleaned);
+                  focusScanInput();
+                  return;
+                }
+                if (fixedPriceMode && parsedFixedPrice() == null) {
+                  setError("Prix fixe activé — saisir un prix valide (CHF) ou décocher");
+                  return;
+                }
+                setGtin("");
+                fireAutoRestock(cleaned);
+                focusScanInput();
+                return;
+              }
               void runLookup();
             }
           }}
@@ -664,8 +970,12 @@ export default function RestockScanPage() {
           inputMode="numeric"
           autoComplete="off"
           readOnly={awaitingManual}
-          className={`flex-1 rounded-sm border px-3 py-2 text-lg focus:border-black focus:outline-none ${
-            awaitingManual ? "border-amber-400 bg-amber-50 text-gray-500" : "border-gray-300"
+          className={`flex-1 rounded-sm border px-3 py-2 text-lg focus:outline-none ${
+            awaitingManual
+              ? "border-amber-400 bg-amber-50 text-gray-500 focus:border-amber-500"
+              : sellMode && autoMode
+                ? "border-orange-400 bg-orange-50 focus:border-orange-600"
+                : "border-gray-300 focus:border-black"
           }`}
         />
         <input
@@ -685,11 +995,33 @@ export default function RestockScanPage() {
         />
         <button
           type="button"
-          onClick={() => void runLookup()}
+          onClick={() => {
+            const cleaned = gtin.trim();
+            if (!cleaned || awaitingManual) return;
+            if (autoMode && locationId) {
+              if (sellMode) {
+                setGtin("");
+                fireDelist(cleaned);
+                focusScanInput();
+                return;
+              }
+              if (fixedPriceMode && parsedFixedPrice() == null) {
+                setError("Prix fixe activé — saisir un prix valide ou décocher");
+                return;
+              }
+              setGtin("");
+              fireAutoRestock(cleaned);
+              focusScanInput();
+              return;
+            }
+            void runLookup();
+          }}
           disabled={!!busy || !gtin.trim() || awaitingManual}
-          className="rounded-sm bg-black px-5 py-2 font-medium text-white disabled:opacity-40"
+          className={`rounded-sm px-5 py-2 font-medium text-white disabled:opacity-40 ${
+            sellMode && autoMode ? "bg-orange-500" : "bg-black"
+          }`}
         >
-          {busy ?? "Scanner"}
+          {busy ?? (sellMode && autoMode ? "💰 Vendre" : "Scanner")}
         </button>
       </div>
 
@@ -883,29 +1215,114 @@ export default function RestockScanPage() {
         </div>
       )}
 
-      {/* Lookup: not found -> manual input */}
+      {/* Lookup: not found -> product search + manual fallback */}
       {lookup?.status === "not-found" && !applyResult && (
         <div className="mt-6 rounded-sm border border-amber-300 bg-amber-50 p-4">
           <div className="text-sm font-semibold text-amber-900">{lookup.message}</div>
-          <div className="mt-3 flex gap-2">
+          <div className="mt-1 text-xs text-amber-700">
+            GTIN <span className="font-mono">{lookup.gtin}</span> absent du catalogue StockX.
+            Rechercher le produit par nom ou SKU pour lier et restock.
+          </div>
+
+          {/* Auto: Google (SerpAPI) → official brand page → price + stock */}
+          <NikeUrlCard
+            key={lookup.gtin}
+            locationId={locationId}
+            autoGtin={lookup.gtin}
+            fixedPrice={parsedFixedPrice()}
+            fixedCompareAt={(() => {
+              const sell = parsedFixedPrice();
+              return sell != null ? parsedFixedCompareAt(sell) : null;
+            })()}
+          />
+
+          {/* Product search input */}
+          <div className="relative mt-3">
             <input
-              value={manualId}
-              onChange={(e) => setManualId(e.target.value)}
+              ref={productSearchRef}
+              value={productQuery}
+              onChange={(e) => setProductQuery(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && manualId.trim()) {
-                  runApply({ identifier: manualId.trim() }, "Création + restock…");
+                if (e.key === "Escape") {
+                  setProductSearchOpen(false);
                 }
               }}
-              placeholder="SKU boîte ou slug StockX"
-              className="flex-1 rounded-sm border border-gray-300 px-3 py-2 focus:border-black focus:outline-none"
+              placeholder="Rechercher un produit (nom, SKU, marque)…"
+              autoComplete="off"
+              className="w-full rounded-sm border border-amber-600 bg-white px-3 py-2 text-sm focus:border-black focus:outline-none"
             />
-            <button
-              onClick={() => runApply({ identifier: manualId.trim() }, "Création + restock…")}
-              disabled={!!busy || !manualId.trim() || !locationReady}
-              className="rounded-sm bg-black px-4 py-2 text-sm font-medium text-white disabled:opacity-40"
-            >
-              Créer + restock
-            </button>
+            {productSearchLoading && (
+              <span className="absolute right-3 top-2.5 text-xs text-gray-400 animate-pulse select-none">
+                …
+              </span>
+            )}
+            {productSearchOpen && productResults.length > 0 && (
+              <div className="absolute z-20 mt-1 w-full rounded-sm border border-gray-200 bg-white shadow-lg max-h-56 overflow-y-auto">
+                {productResults.map((r) => (
+                  <button
+                    key={r.slug}
+                    type="button"
+                    onMouseDown={(e) => {
+                      // prevent blur before click
+                      e.preventDefault();
+                    }}
+                    onClick={() => {
+                      setManualId(r.slug);
+                      setProductQuery(r.title);
+                      setProductSearchOpen(false);
+                      runApply({ identifier: r.slug }, "Création + restock…");
+                    }}
+                    className={`w-full px-3 py-2 text-left text-sm border-b border-gray-100 last:border-0 transition-colors flex items-center gap-2 ${r.gtinMatch ? "bg-green-50 hover:bg-green-100" : "hover:bg-amber-50"}`}
+                  >
+                    {r.image && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={r.image} alt="" className="h-10 w-10 rounded object-contain flex-shrink-0 bg-gray-50" />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="font-medium text-gray-900 truncate flex items-center gap-1">
+                        {r.gtinMatch && <span className="text-green-600 text-xs font-bold shrink-0">✓ GTIN</span>}
+                        {r.title}
+                      </div>
+                      <div className="text-xs text-gray-500 truncate">
+                        {[r.brand, r.sku, r.slug].filter(Boolean).join(" · ")}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+            {productQuery.length >= 2 && !productSearchLoading && productResults.length === 0 && (
+              <div className="mt-1 text-xs text-amber-700">
+                Aucun produit trouvé — coller le slug StockX directement ci-dessous.
+              </div>
+            )}
+          </div>
+
+          {/* Fallback: direct slug paste */}
+          <div className="mt-3 border-t border-amber-200 pt-3">
+            <div className="text-xs font-medium text-amber-900 mb-1.5">
+              Slug StockX direct (fallback)
+            </div>
+            <div className="flex gap-2">
+              <input
+                value={manualId}
+                onChange={(e) => setManualId(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && manualId.trim()) {
+                    runApply({ identifier: manualId.trim() }, "Création + restock…");
+                  }
+                }}
+                placeholder="ex. adidas-forum-low-white-black"
+                className="flex-1 rounded-sm border border-gray-300 bg-white px-3 py-2 text-sm focus:border-black focus:outline-none"
+              />
+              <button
+                onClick={() => runApply({ identifier: manualId.trim() }, "Création + restock…")}
+                disabled={!!busy || !manualId.trim() || !locationReady}
+                className="rounded-sm bg-black px-4 py-2 text-sm font-medium text-white disabled:opacity-40"
+              >
+                Créer + restock
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1099,6 +1516,80 @@ export default function RestockScanPage() {
         </div>
       )}
 
+      {/* In-flight concurrent scan queue (auto-mode) */}
+      {autoMode && inFlight.length > 0 && (
+        <div className="mt-6 rounded-sm border border-blue-200 bg-blue-50">
+          <div className="border-b border-blue-200 px-4 py-2 text-xs font-semibold uppercase tracking-wide text-blue-700 flex items-center gap-3">
+            <span>
+              En cours: {inFlight.filter((e) => e.status === "processing").length} traitement
+              {inFlight.filter((e) => e.status === "attention").length > 0 && (
+                <span className="ml-2 font-bold text-amber-700">
+                  · {inFlight.filter((e) => e.status === "attention").length} action requise
+                </span>
+              )}
+            </span>
+          </div>
+          <ul className="divide-y divide-blue-100 text-sm max-h-52 overflow-y-auto">
+            {inFlight.map((e) => (
+              <li
+                key={e.id}
+                className={`flex items-center gap-2 px-4 py-2 ${
+                  e.status === "error"
+                    ? "bg-red-50"
+                    : e.status === "attention"
+                      ? "bg-amber-50"
+                      : e.mode === "sell" && e.status === "done"
+                        ? "bg-orange-50"
+                        : ""
+                }`}
+              >
+                <span className={`text-sm ${e.status === "processing" ? "animate-pulse" : ""}`}>
+                  {e.status === "processing" && (e.mode === "sell" ? "💰" : "⏳")}
+                  {e.status === "done" && (e.mode === "sell" ? "✓" : "✓")}
+                  {e.status === "error" && "✗"}
+                  {e.status === "attention" && "⚠"}
+                </span>
+                <span className="min-w-0 flex-1 truncate">
+                  {e.title ? (
+                    <span className="font-medium text-gray-800">{e.title}</span>
+                  ) : (
+                    <span className="font-mono text-xs text-gray-500">{e.gtin}</span>
+                  )}
+                  {e.title && (
+                    <span className="ml-1 font-mono text-[10px] text-gray-400">{e.gtin}</span>
+                  )}
+                </span>
+                {e.status === "done" && e.mode === "sell" && (
+                  <span className="text-xs text-orange-700 font-medium shrink-0">
+                    Vendu — prix restauré
+                  </span>
+                )}
+                {e.status === "error" && (
+                  <span className="text-xs text-red-700 truncate">{e.errorMsg}</span>
+                )}
+                {e.status === "attention" && (
+                  <>
+                    <span className="text-xs text-amber-800 shrink-0">
+                      {e.result?.status === "size-confirmation-required" && "Taille ?"}
+                      {e.result?.status === "gtin-confirmation-required" && "Produit ?"}
+                      {e.result?.status === "manual-price-required" && "Prix ?"}
+                      {e.result?.error?.includes("fournir un identifiant") && "GTIN inconnu"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleAttentionItem(e)}
+                      className="ml-auto text-xs rounded-sm border border-amber-600 bg-white px-2 py-0.5 hover:border-black"
+                    >
+                      Traiter
+                    </button>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {/* Final result */}
       {/* Mass-scan history */}
       {autoMode && history.length > 0 && (
@@ -1201,6 +1692,17 @@ export default function RestockScanPage() {
             Scanner la paire suivante
           </button>
         </div>
+      )}
+
+      {lookup?.status !== "not-found" && (
+        <NikeUrlCard
+          locationId={locationId}
+          fixedPrice={parsedFixedPrice()}
+          fixedCompareAt={(() => {
+            const sell = parsedFixedPrice();
+            return sell != null ? parsedFixedCompareAt(sell) : null;
+          })()}
+        />
       )}
     </div>
   );

@@ -1,3 +1,4 @@
+import { resolveManualLockStock } from "@/inventory/manualLockStock";
 import {
   buildGalaxusAlternativeMasterRows,
   buildGalaxusAlternativeSpecRows,
@@ -15,6 +16,11 @@ import {
 } from "@/galaxus/exports/feedValidation";
 import { pickGalaxusProductImageList } from "@/galaxus/exports/productImages";
 import { publishStxStockFromAsks } from "@/galaxus/stx/stockPublish";
+import {
+  expressShelfPublishedStock,
+  readExpressShelfStandardAsks,
+  resolveExpressShelfFeed,
+} from "@/galaxus/stx/expressShelfLock";
 import { isStxMarketplacePublishableDeliveryType } from "@/galaxus/stx/variantPriceLanes";
 import { isGalaxusSellableStock } from "@/galaxus/exports/feedEligibility";
 import {
@@ -25,7 +31,22 @@ import { buildGalaxusSizeSpecRow } from "@/galaxus/exports/sizeSpecifications";
 import { buildLightingSpecRows } from "@/galaxus/exports/lightingSpecs";
 import { extractKickdbClassificationSignals } from "@/galaxus/kickdb/classificationSignals";
 import { parseSupplierKeyFromVariantId } from "@/galaxus/exports/supplierKey";
+import {
+  galaxusHardRemovedSuppliers,
+  isHardRemovedProviderKey,
+} from "@/galaxus/exports/hardRemovedSuppliers";
 import { attachAvailableStock } from "@/inventory/availableStock";
+
+/** Hard-removed suppliers (see hardRemovedSuppliers.ts) stay out of master/specs, not only stock/offer. */
+function skipDisabledSupplierInMasterSpecs(
+  providerKey: string | null | undefined,
+  supplierVariantId: string | null | undefined
+): boolean {
+  const removed = galaxusHardRemovedSuppliers();
+  if (removed.size === 0) return false;
+  if (isHardRemovedProviderKey(providerKey, removed)) return true;
+  return removed.has(parseSupplierKeyFromVariantId(String(supplierVariantId ?? "")) ?? "");
+}
 import {
   isPhysicalMergeEnabled,
   loadPhysicalMirrorStockByGtin,
@@ -148,7 +169,7 @@ function parseReicheltNoteDescription(manualNote: unknown): string | null {
   }
 }
 
-function buildMasterRowsFromCandidates(
+export function buildMasterRowsFromCandidates(
   exportCandidates: FeedExportCandidate[],
   stockBySupplierVariantId: Map<string, number>,
   includeWeight: boolean,
@@ -161,6 +182,8 @@ function buildMasterRowsFromCandidates(
     const supplierVariant = candidate.variant as any;
     const product = candidate.product as any;
     const providerKey = candidate.providerKey ?? "";
+    const earlySupplierVariantId = String(supplierVariant?.supplierVariantId ?? "");
+    if (skipDisabledSupplierInMasterSpecs(providerKey, earlySupplierVariantId)) continue;
     const sellPrice = Number(candidate.sellPriceExVat);
     if (!Number.isFinite(sellPrice) || sellPrice <= 0) continue;
 
@@ -178,11 +201,17 @@ function buildMasterRowsFromCandidates(
     const supplierVariantId = String(supplierVariant?.supplierVariantId ?? "");
     const availableStock = supplierVariantId ? stockBySupplierVariantId.get(supplierVariantId) : undefined;
     const baseStock = Number.parseInt(String(supplierVariant?.stock ?? 0), 10);
+    const lockedStock = resolveManualLockStock({
+      manualLock,
+      manualStock,
+      supplierVariantId,
+      providerKey,
+    });
     const rawStock =
       availableStock !== undefined
         ? availableStock
-        : manualLock && manualStock !== null
-          ? manualStock
+        : lockedStock !== null
+          ? lockedStock
           : baseStock;
     const isStx = supplierVariantId.startsWith("stx_") || providerKey.startsWith("STX_");
     const deliveryType = String(supplierVariant?.deliveryType ?? "");
@@ -210,6 +239,19 @@ function buildMasterRowsFromCandidates(
         liquidationLocked: manualLock,
       });
       effectiveStock = merged.finalStock;
+    }
+    const shelf = resolveExpressShelfFeed({
+      providerKey,
+      gtin: gtinKey || supplierVariant?.gtin,
+      manualStock,
+      standardBuyPrice: supplierVariant?.standardBuyPrice,
+      standardSuggestedRetailInclVat: supplierVariant?.standardSuggestedRetailPriceInclVat,
+      standardAsks: readExpressShelfStandardAsks(supplierVariant?.manualNote),
+      deliveryType,
+      variantStock: baseStock,
+    });
+    if (shelf) {
+      effectiveStock = expressShelfPublishedStock(shelf, { deliveryType, computedStock: effectiveStock });
     }
     if (!Number.isFinite(effectiveStock) || effectiveStock <= 0) continue;
     // GLD MOQ 3: never add assortment rows that cannot fill a min order (stock 1–2 → Galaxus OOS).
@@ -318,13 +360,14 @@ function buildMasterRowsFromCandidates(
   return rows;
 }
 
-function buildSpecsRowsFromCandidates(exportCandidates: FeedExportCandidate[]): ExportRow[] {
+export function buildSpecsRowsFromCandidates(exportCandidates: FeedExportCandidate[]): ExportRow[] {
   const rows: ExportRow[] = [];
   for (const candidate of exportCandidates) {
     const variant = candidate.variant as any;
     const product = candidate.product as any;
     const providerKey = candidate.providerKey;
     if (!providerKey) continue;
+    if (skipDisabledSupplierInMasterSpecs(providerKey, variant?.supplierVariantId)) continue;
     const traits = product?.traitsJson ?? null;
     const specSignals = extractKickdbClassificationSignals((product as any)?.rawJson ?? null);
     const specSupplierKey = parseSupplierKeyFromVariantId(String(variant?.supplierVariantId ?? ""));
@@ -496,6 +539,7 @@ export async function buildMasterSpecsFeedExport(params: {
     });
     const { exportable } = filterAlternativeProducts({
       alternatives,
+      galaxusHardRemove: true,
       normalByGtin,
       normalByProviderKey,
     });

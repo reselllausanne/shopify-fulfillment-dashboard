@@ -437,6 +437,11 @@ export async function listShopifyVariantsByGtinDetailed(gtin: string): Promise<S
  * API 2026-07: every change MUST include changeFromQuantity (int or null).
  * We read current available and pass it (CAS). On STALE, re-read + retry once.
  * Falls back to changeFromQuantity: null only if level missing after activate.
+ *
+ * Positive deltas refuse by default when Shopify "committed" (reserved on
+ * unfulfilled orders) is > 0 — avoids accidental double-count outside restock.
+ * Physical restock / scan paths pass `allowWhenCommitted: true` so duplicates
+ * and re-scans still increment available; caller may surface `committedWarning`.
  */
 export async function adjustInventoryAtLocation(input: {
   inventoryItemId: string;
@@ -446,19 +451,28 @@ export async function adjustInventoryAtLocation(input: {
   idempotencyKey?: string;
   reason?: string;
   referenceDocumentUri?: string;
-}): Promise<void> {
+  /**
+   * Physical warehouse restock: allow +delta even if units are committed.
+   * Non-restock callers keep the hard refuse.
+   */
+  allowWhenCommitted?: boolean;
+}): Promise<{ committedWarning?: string }> {
   const delta = Math.trunc(input.delta);
-  if (delta === 0) return;
+  if (delta === 0) return {};
 
+  let committedWarning: string | undefined;
   if (delta > 0) {
     const committed = await getInventoryCommittedAtLocation({
       inventoryItemId: input.inventoryItemId,
       locationId: input.locationId,
     });
     if (committed > 0) {
-      throw new Error(
-        `Refusing +${delta} at location: ${committed} unit(s) committed on unfulfilled order(s) (would double-count on hand)`
-      );
+      if (!input.allowWhenCommitted) {
+        throw new Error(
+          `Refusing +${delta} at location: ${committed} unit(s) committed on unfulfilled order(s) (would double-count on hand)`
+        );
+      }
+      committedWarning = `${committed} unit(s) committed on unfulfilled order(s) — still adding +${delta} (restock allows duplicates)`;
     }
   }
 
@@ -500,7 +514,7 @@ export async function adjustInventoryAtLocation(input: {
       break;
     }
     const userErrors = data?.inventoryAdjustQuantities?.userErrors ?? [];
-    if (userErrors.length === 0) return;
+    if (userErrors.length === 0) return { committedWarning };
 
     const stale = userErrors.some(
       (e) =>
@@ -893,11 +907,16 @@ export async function restockShopifyVariantByGtin(input: {
       inventoryItemId: match.inventoryItemId,
       locationId,
     });
-    await adjustInventoryAtLocation({
+    const adjustResult = await adjustInventoryAtLocation({
       inventoryItemId: match.inventoryItemId,
       locationId,
       delta: quantity,
+      // Scan / physical restock: duplicates + committed units OK — always +qty.
+      allowWhenCommitted: true,
     });
+    if (adjustResult.committedWarning) {
+      warnings.push(adjustResult.committedWarning);
+    }
 
     for (const loc of PHYSICAL_LOCATIONS) {
       if (loc.id === locationId) continue;
@@ -929,7 +948,7 @@ export async function restockShopifyVariantByGtin(input: {
 
     // Physical restock invariant: same variant must not keep dropship/Website
     // (Chemin) qty > 0 — checkout would sell StockX stock while we hold physical.
-    // ONLINE_LOCATION is Chemin only (not Money Kickz).
+    // ONLINE_LOCATION is Chemin only.
     try {
       const { ONLINE_LOCATION } = await import("@/shopify/inventory/locationConfig");
       const onlineLoc = ONLINE_LOCATION;
@@ -1042,10 +1061,10 @@ export async function restockShopifyVariantByGtin(input: {
       warnings.push(`Operator price lock failed: ${err?.message ?? err}`);
     }
   } else if (!dryRun && quantity > 0) {
-    const { isLiquidationPhysicalLocation } = await import("@/shopify/inventory/locationConfig");
-    if (!isLiquidationPhysicalLocation(locationId)) {
+    const { isPhysicalWarehouseLocation } = await import("@/shopify/inventory/locationConfig");
+    if (!isPhysicalWarehouseLocation(locationId)) {
       actions.push(
-        `Non-liquidation location (${locationName ?? locationId}) — liquidation pricing skipped`
+        `Non-warehouse location (${locationName ?? locationId}) — warehouse pricing skipped`
       );
     } else {
       try {
@@ -1084,6 +1103,25 @@ export async function restockShopifyVariantByGtin(input: {
       } catch (err: any) {
         warnings.push(`Liquidation pricing failed: ${err?.message ?? err}`);
       }
+    }
+  }
+
+  // Every scanned pair = "Livraison 48H" (smart collection on product
+  // custom.physical_in_stock). Set it now, awaited, instead of relying on the
+  // debounced mirror hook (lost on process exit). Idempotent.
+  if (!dryRun && quantity > 0 && match.productId) {
+    try {
+      const { isPhysicalWarehouseLocation } = await import("@/shopify/inventory/locationConfig");
+      if (isPhysicalWarehouseLocation(locationId)) {
+        const { syncPhysicalInStockMetafieldForProduct } = await import(
+          "@/shopify/inventory/physicalInStockMetafield"
+        );
+        const changes: string[] = [];
+        await syncPhysicalInStockMetafieldForProduct(match.productId, changes, warnings);
+        actions.push(...changes);
+      }
+    } catch (err: any) {
+      warnings.push(`48h delivery category sync failed: ${err?.message ?? err}`);
     }
   }
 

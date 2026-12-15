@@ -1,3 +1,4 @@
+import { withCatalogImages } from "@/lib/orderbook/images";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import { Prisma } from "@prisma/client";
@@ -8,6 +9,7 @@ import {
 } from "@/app/api/scan-awb/catalogSkuLookup";
 import { expandGtinCandidates } from "@/lib/gtinCandidates";
 import { resolveShopifySkusForGtinCandidates } from "@/lib/shopifyGtinSkuResolve";
+import { searchLiveOpenShopifyLinesBySkus } from "@/lib/shopifyOpenOrdersBySku";
 import {
   computeShipmentCoverageForOrders,
   loadDelrShipmentIdsForOrders,
@@ -52,6 +54,7 @@ type SuggestItem = {
   sizeEU?: string | null;
   deliveryType?: string | null;
   customerCity?: string | null;
+  imageUrl?: string | null;
 };
 
 type SuggestResponse =
@@ -59,14 +62,25 @@ type SuggestResponse =
   | { ok: false; error: string };
 
 const MAX_LIMIT = 20;
+
+/** The catalogue's photo of each pair, by barcode then by style code. */
+const withPhotos = async (items: SuggestItem[]): Promise<SuggestItem[]> => {
+  const found = await withCatalogImages(prisma, items.map((i) => ({ imageUrl: i.imageUrl ?? null, gtin: i.gtin, sku: i.styleSku || i.supplierPid || null })));
+  return items.map((item, n) => ({ ...item, imageUrl: found[n].imageUrl }));
+};
 const DEFAULT_LIMIT = 8;
 const FETCH_MULTIPLIER = 4;
+const LIVE_SHOPIFY_BUDGET_MS = 3_000;
 const DECATHLON_TERMINAL_STATES = new Set([
   "CANCELED",
   "CANCELLED",
   "ORDER_CANCELLED",
   "CLOSED",
   "SHIPPED",
+  // Mirakl post-shipment states: parcel already left / delivered. Never offer to ship again.
+  "TO_COLLECT",
+  "RECEIVED",
+  "DELIVERED",
   "REFUSED",
   "REFUNDED",
 ]);
@@ -167,24 +181,24 @@ async function searchGalaxus(
   );
   let remainingByLineId = new Map<string, number>();
   if (orderDbIds.length > 0) {
-    const fullOrders = await prisma.galaxusOrder.findMany({
-      where: { id: { in: orderDbIds } },
-      select: {
-        id: true,
-        galaxusOrderId: true,
-        lines: {
-          select: {
-            id: true,
-            quantity: true,
-            buyerPid: true,
-            supplierPid: true,
-            gtin: true,
-            warehouseMarkedShippedAt: true,
+    const [fullOrders, delrShipmentIds, existingItems] = await Promise.all([
+      prisma.galaxusOrder.findMany({
+        where: { id: { in: orderDbIds } },
+        select: {
+          id: true,
+          galaxusOrderId: true,
+          lines: {
+            select: {
+              id: true,
+              quantity: true,
+              buyerPid: true,
+              supplierPid: true,
+              gtin: true,
+              warehouseMarkedShippedAt: true,
+            },
           },
         },
-      },
-    });
-    const [delrShipmentIds, existingItems] = await Promise.all([
+      }),
       loadDelrShipmentIdsForOrders(orderDbIds, orderRefs),
       loadShipmentItemsForOrders(orderDbIds),
     ]);
@@ -238,13 +252,38 @@ async function searchGalaxus(
   return items;
 }
 
-async function searchShopify(q: string, limit: number): Promise<SuggestItem[]> {
+async function searchShopify(q: string, limit: number, signal: AbortSignal): Promise<SuggestItem[]> {
   const digits = digitsOnly(q);
   const contains: Prisma.StringFilter = { contains: q, mode: "insensitive" };
-  const skus =
+  const skusFromGtin =
     digits.length >= 8
       ? await resolveShopifySkusForGtinCandidates(expandGtinCandidates([digits]))
       : [];
+  // Typed style SKU (JR3733) + GTIN-resolved SKUs → live Admin open lines.
+  const liveSkuNeedles = Array.from(
+    new Set(
+      [q.trim(), ...skusFromGtin]
+        .map((s) => String(s ?? "").trim())
+        .filter((s) => s.length >= 2)
+    )
+  );
+
+  const livePromise =
+    liveSkuNeedles.length > 0 && !signal.aborted
+      ? searchLiveOpenShopifyLinesBySkus({
+          skus: liveSkuNeedles,
+          take: limit * FETCH_MULTIPLIER,
+          signal: AbortSignal.any([signal, AbortSignal.timeout(LIVE_SHOPIFY_BUDGET_MS)]),
+        }).catch((err) => {
+          if (!signal.aborted) {
+            console.warn(
+              "[scan-awb/suggest] live Shopify SKU search failed:",
+              err instanceof Error ? err.message : err
+            );
+          }
+          return [] as Awaited<ReturnType<typeof searchLiveOpenShopifyLinesBySkus>>;
+        })
+      : Promise.resolve([] as Awaited<ReturnType<typeof searchLiveOpenShopifyLinesBySkus>>);
 
   const or: Prisma.OrderMatchWhereInput[] = [
     { shopifyOrderName: contains },
@@ -252,30 +291,33 @@ async function searchShopify(q: string, limit: number): Promise<SuggestItem[]> {
     { shopifyProductTitle: contains },
     { stockxSkuKey: contains },
   ];
-  if (skus.length > 0) {
-    or.push({ shopifySku: { in: skus } });
+  if (skusFromGtin.length > 0) {
+    or.push({ shopifySku: { in: skusFromGtin } });
   }
 
-  const rows = await prisma.orderMatch.findMany({
-    where: {
-      OR: or,
-      returnAppliedAt: null,
-      // Drop fulfilled / ancient Shopify orders from typeahead.
-      shopifyCreatedAt: { gte: shopifyMatchMinCreatedAt() },
-    },
-    select: {
-      id: true,
-      shopifyOrderId: true,
-      shopifyOrderName: true,
-      shopifyLineItemId: true,
-      shopifySku: true,
-      shopifyProductTitle: true,
-      shopifySizeEU: true,
-      shopifyCreatedAt: true,
-    },
-    orderBy: { shopifyCreatedAt: "desc" },
-    take: limit * FETCH_MULTIPLIER,
-  });
+  const [liveLines, rows] = await Promise.all([
+    livePromise,
+    prisma.orderMatch.findMany({
+      where: {
+        OR: or,
+        returnAppliedAt: null,
+        // Drop fulfilled / ancient Shopify orders from typeahead.
+        shopifyCreatedAt: { gte: shopifyMatchMinCreatedAt() },
+      },
+      select: {
+        id: true,
+        shopifyOrderId: true,
+        shopifyOrderName: true,
+        shopifyLineItemId: true,
+        shopifySku: true,
+        shopifyProductTitle: true,
+        shopifySizeEU: true,
+        shopifyCreatedAt: true,
+      },
+      orderBy: { shopifyCreatedAt: "desc" },
+      take: limit * FETCH_MULTIPLIER,
+    }),
+  ]);
 
   const orderIds = Array.from(new Set(rows.map((r) => r.shopifyOrderId)));
   const [fulfilled, cancelled] = await Promise.all([
@@ -287,7 +329,7 @@ async function searchShopify(q: string, limit: number): Promise<SuggestItem[]> {
       : Promise.resolve([] as Array<{ shopifyOrderId: string }>),
     orderIds.length
       ? prisma.shopifyOrder.findMany({
-          where: { shopifyOrderId: { in: orderIds }, cancelledAt: { not: null } },
+          where: { shopifyOrderId: { in: orderIds }, OR: [{ cancelledAt: { not: null } }, { financialStatus: { in: ["REFUNDED", "VOIDED"] } }] },
           select: { shopifyOrderId: true },
         })
       : Promise.resolve([] as Array<{ shopifyOrderId: string }>),
@@ -295,18 +337,42 @@ async function searchShopify(q: string, limit: number): Promise<SuggestItem[]> {
   const fulfilledSet = new Set(fulfilled.map((f) => f.shopifyOrderId));
   const cancelledSet = new Set(cancelled.map((c) => c.shopifyOrderId));
 
-  const items: SuggestItem[] = [];
+  const itemsByLineId = new Map<string, SuggestItem>();
+
+  for (const live of liveLines) {
+    const lineId = live.shopifyLineItemId;
+    if (!lineId || itemsByLineId.has(lineId)) continue;
+    itemsByLineId.set(lineId, {
+      id: `shopify:live:${lineId}`,
+      kind: "shopify",
+      orderId: live.shopifyOrderId,
+      orderDbId: live.shopifyOrderId,
+      orderNumber: live.shopifyOrderName ?? null,
+      orderDate: live.createdAt,
+      lineId,
+      supplierPid: String(live.shopifySku ?? "").trim(),
+      buyerPid: null,
+      gtin: digits.length >= 8 ? digits : null,
+      productName: live.productTitle || live.shopifySku || "—",
+      sizeEU: live.sizeTitle ?? null,
+      deliveryType: null,
+      customerCity: null,
+    });
+  }
+
   for (const row of rows) {
     if (fulfilledSet.has(row.shopifyOrderId)) continue;
     if (cancelledSet.has(row.shopifyOrderId)) continue;
-    items.push({
+    const lineId = String(row.shopifyLineItemId ?? "").trim();
+    if (!lineId || itemsByLineId.has(lineId)) continue;
+    itemsByLineId.set(lineId, {
       id: `shopify:${row.id}`,
       kind: "shopify",
       orderId: row.shopifyOrderId,
       orderDbId: row.id,
       orderNumber: row.shopifyOrderName ?? null,
       orderDate: (row.shopifyCreatedAt ?? new Date(0)).toISOString(),
-      lineId: row.shopifyLineItemId,
+      lineId,
       supplierPid: String(row.shopifySku ?? "").trim(),
       buyerPid: null,
       gtin: digits.length >= 8 ? digits : null,
@@ -316,7 +382,7 @@ async function searchShopify(q: string, limit: number): Promise<SuggestItem[]> {
       customerCity: null,
     });
   }
-  return items;
+  return Array.from(itemsByLineId.values());
 }
 
 async function searchDecathlon(
@@ -424,15 +490,13 @@ export async function GET(req: NextRequest): Promise<NextResponse<SuggestRespons
     }
 
     // Catalog style SKU (MW 3A03GS, …) → GTIN before line search.
-    const catalogHits = /[a-z]/i.test(q)
-      ? await resolveCatalogSkuHits(q, limit * FETCH_MULTIPLIER)
-      : [];
-    const catalog = catalogSkuHitIndexes(catalogHits);
-
+    const catalog = /[a-z]/i.test(q)
+      ? resolveCatalogSkuHits(q, limit * FETCH_MULTIPLIER).then(catalogSkuHitIndexes)
+      : Promise.resolve(undefined);
     const [galaxusItems, decathlonItems, shopifyItems] = await Promise.all([
-      searchGalaxus(q, limit, catalog),
-      searchDecathlon(q, limit, catalog),
-      searchShopify(q, limit),
+      catalog.then((hits) => req.signal.aborted ? [] : searchGalaxus(q, limit, hits)),
+      catalog.then((hits) => req.signal.aborted ? [] : searchDecathlon(q, limit, hits)),
+      searchShopify(q, limit, req.signal),
     ]);
 
     const combined = [...galaxusItems, ...decathlonItems, ...shopifyItems];
@@ -450,7 +514,7 @@ export async function GET(req: NextRequest): Promise<NextResponse<SuggestRespons
 
     const res = NextResponse.json<SuggestResponse>({
       ok: true,
-      items: ranked,
+      items: await withPhotos(ranked),
       total: combined.length,
     });
     res.headers.set("Cache-Control", "no-store");

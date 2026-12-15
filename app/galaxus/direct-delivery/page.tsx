@@ -10,11 +10,13 @@ import GalaxusExternalBuyPanel, {
   isExternalBuyLine,
 } from "@/app/galaxus/_components/GalaxusExternalBuyPanel";
 import { runPurgeGalaxusOrderFromDbUi } from "@/galaxus/_lib/purgeGalaxusOrderClient";
+import { orderMatchesDirectDeliveryTab } from "@/app/galaxus/direct-delivery/orderListTab";
 import {
   orderListCardClass,
   orderListFullyLinked,
   orderListNeedsLink,
 } from "@/app/galaxus/direct-delivery/orderListTone";
+import { ExpressOrderBadge } from "@/app/galaxus/_components/ExpressOrderBadge";
 
 type OrderListItem = {
   id: string;
@@ -29,6 +31,7 @@ type OrderListItem = {
   hasPhysicalStock?: boolean;
   physicalStockLineCount?: number;
   physicalStockLabel?: string | null;
+  expressDelivery?: boolean;
   _count?: { lines: number; shipments: number };
 };
 
@@ -122,14 +125,22 @@ export default function GalaxusDirectDeliveryPage() {
   const [selectedOrder, setSelectedOrder] = useState<any | null>(null);
   const [loadingOrders, setLoadingOrders] = useState(false);
   const [loadingMoreOrders, setLoadingMoreOrders] = useState(false);
+  const [listTotal, setListTotal] = useState<number | null>(null);
   const [loadingOrder, setLoadingOrder] = useState(false);
   const [opsLog, setOpsLog] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [newOrderIds, setNewOrderIds] = useState<Set<string>>(new Set());
   const knownOrderIds = useRef<Set<string>>(readKnownOrderIds());
-  const ordersListCacheRef = useRef<{ at: number; items: OrderListItem[] } | null>(null);
+  const ordersListCacheRef = useRef<{
+    at: number;
+    bucket: "open" | "fulfilled";
+    items: OrderListItem[];
+    total: number | null;
+  } | null>(null);
   const orderDetailCacheRef = useRef<Map<string, { at: number; order: any }>>(new Map());
   const selectedOrderIdRef = useRef<string | null>(null);
+  const ordersLoadInFlightRef = useRef(false);
+  const listBucketRef = useRef<"open" | "fulfilled">("open");
   const detailLoadSeq = useRef(0);
   const ordersLoadSeq = useRef(0);
   const searchSeq = useRef(0);
@@ -144,6 +155,8 @@ export default function GalaxusDirectDeliveryPage() {
   const [selectedPairs, setSelectedPairs] = useState<Record<string, number>>({});
   const [shipping, setShipping] = useState(false);
   const [leftTab, setLeftTab] = useState<"to_process" | "fulfilled">("to_process");
+  const leftTabRef = useRef(leftTab);
+  leftTabRef.current = leftTab;
   const [orderSearch, setOrderSearch] = useState("");
   const [debouncedOrderSearch, setDebouncedOrderSearch] = useState("");
   /** null = no search; array = filtered hits (may be local preview then server). */
@@ -165,14 +178,37 @@ export default function GalaxusDirectDeliveryPage() {
     return () => clearTimeout(t);
   }, [orderSearch]);
 
-  const loadOrders = useCallback(async (opts?: { selectFirstIfEmpty?: boolean; force?: boolean }) => {
-    const seq = ++ordersLoadSeq.current;
-    const force = Boolean(opts?.force);
+  const loadOrders = useCallback(async (opts?: {
+    selectFirstIfEmpty?: boolean;
+    force?: boolean;
+    /** Background poll — never abort an in-flight multi-page load. */
+    soft?: boolean;
+    bucket?: "open" | "fulfilled";
+  }) => {
+    // À traiter = still-unshipped only (server bucket=open). Fulfilled is a
+    // separate short page. Loading every active order hid the older open ones
+    // and made the list slow.
+    const bucket: "open" | "fulfilled" =
+      opts?.bucket ?? (leftTabRef.current === "fulfilled" ? "fulfilled" : "open");
+    if (opts?.soft && ordersLoadInFlightRef.current) return;
+
+    const force = Boolean(opts?.force) && !opts?.soft;
+
+    if (listBucketRef.current !== bucket) {
+      setOrders([]);
+      listBucketRef.current = bucket;
+    }
 
     const cached = ordersListCacheRef.current;
-    if (!force && cached && Date.now() - cached.at < ORDERS_LIST_CACHE_TTL_MS) {
+    if (
+      !force &&
+      cached &&
+      cached.bucket === bucket &&
+      Date.now() - cached.at < ORDERS_LIST_CACHE_TTL_MS
+    ) {
       const items = dedupeById(cached.items);
       setOrders(items);
+      setListTotal(cached.total);
       const current = selectedOrderIdRef.current;
       if (opts?.selectFirstIfEmpty && !current && items[0]?.id) {
         setSelectedOrderId(items[0].id);
@@ -182,18 +218,17 @@ export default function GalaxusDirectDeliveryPage() {
       return;
     }
 
+    const seq = ++ordersLoadSeq.current;
+    ordersLoadInFlightRef.current = true;
     setLoadingOrders(true);
     setLoadingMoreOrders(false);
     setError(null);
     try {
-      // Active direct-delivery set is >500 (1170 on 2026-09-21). A single page
-      // hid everything older than ~8 Sep, including unlinked/unbought orders.
-      // Server sort is orderDate desc + id desc, so OFFSET pages stay unique.
-      // dedupeById still guards a row that shifts while pages are in flight.
-      const PAGE_SIZE = 500;
-      const MAX_PAGES = 20;
+      const PAGE_SIZE = bucket === "fulfilled" ? 100 : 250;
+      const MAX_PAGES = 8;
       const collected: OrderListItem[] = [];
       let offset = 0;
+      let total: number | null = null;
       const prevKnown = knownOrderIds.current;
       for (let page = 0; page < MAX_PAGES; page += 1) {
         if (page > 0) setLoadingMoreOrders(true);
@@ -205,6 +240,7 @@ export default function GalaxusDirectDeliveryPage() {
           deliveryType: "direct_delivery",
           includeInvoice: "0",
           includeWarehouse: "0",
+          bucket,
         });
         const res = await fetch(`/api/galaxus/orders?${params.toString()}`, {
           cache: "no-store",
@@ -212,6 +248,10 @@ export default function GalaxusDirectDeliveryPage() {
         const data = await res.json();
         if (seq !== ordersLoadSeq.current) return;
         if (!res.ok || !data.ok) throw new Error(data.error ?? "Failed to load orders");
+        if (typeof data.total === "number") {
+          total = data.total;
+          setListTotal(data.total);
+        }
         const pageItems: OrderListItem[] = Array.isArray(data.items) ? data.items : [];
         collected.push(...pageItems);
         const items = dedupeById(collected);
@@ -222,8 +262,6 @@ export default function GalaxusDirectDeliveryPage() {
           if (opts?.selectFirstIfEmpty && !current && items[0]?.id) {
             setSelectedOrderId(items[0].id);
           }
-          // Only the newest page can be "just arrived". Older pages are the
-          // backlog the 500 cap used to drop — not new orders.
           const fresh = new Set<string>();
           for (const item of pageItems) {
             if (!prevKnown.has(item.id)) fresh.add(item.id);
@@ -243,17 +281,19 @@ export default function GalaxusDirectDeliveryPage() {
         offset = nextOffset;
       }
 
+      if (seq !== ordersLoadSeq.current) return;
       const items = dedupeById(collected);
       setOrders(items);
       const nextKnown = new Set([...prevKnown, ...items.map((item) => item.id)]);
       knownOrderIds.current = nextKnown;
       writeKnownOrderIds(nextKnown);
-      ordersListCacheRef.current = { at: Date.now(), items };
+      ordersListCacheRef.current = { at: Date.now(), bucket, items, total };
     } catch (err: any) {
       if (seq !== ordersLoadSeq.current) return;
       setError(err.message);
     } finally {
       if (seq === ordersLoadSeq.current) {
+        ordersLoadInFlightRef.current = false;
         setLoadingOrders(false);
         setLoadingMoreOrders(false);
       }
@@ -304,17 +344,14 @@ export default function GalaxusDirectDeliveryPage() {
         if (seq !== searchSeq.current) return;
         if (!res.ok || !data.ok) throw new Error(data.error ?? "Search failed");
         const pageItems: OrderListItem[] = Array.isArray(data.items) ? data.items : [];
-        setSearchHits(dedupeById(pageItems));
-        if (pageItems.length === 0) {
-          setSelectedOrderId(null);
-          return;
-        }
-        const firstId = pageItems[0]?.id;
-        if (firstId) {
-          const current = selectedOrderIdRef.current;
-          const stillVisible = current ? pageItems.some((o) => o.id === current) : false;
-          if (!current || !stillVisible) setSelectedOrderId(firstId);
-        }
+        const hits = dedupeById(pageItems);
+        setSearchHits(hits);
+        const visible = hits.filter((order) =>
+          orderMatchesDirectDeliveryTab(order, leftTabRef.current),
+        );
+        const current = selectedOrderIdRef.current;
+        const stillVisible = current ? visible.some((order) => order.id === current) : false;
+        if (!stillVisible) setSelectedOrderId(visible[0]?.id ?? null);
       } catch (err: any) {
         if (seq !== searchSeq.current) return;
         setError(err?.message ?? "Search failed");
@@ -395,16 +432,21 @@ export default function GalaxusDirectDeliveryPage() {
   };
 
   useEffect(() => {
-    void loadOrders({ selectFirstIfEmpty: true });
-  }, [loadOrders]);
+    void loadOrders({
+      selectFirstIfEmpty: true,
+      bucket: leftTab === "fulfilled" ? "fulfilled" : "open",
+    });
+  }, [loadOrders, leftTab]);
 
   const softRefreshLinked = useCallback(async () => {
-    await loadOrders({ force: true });
+    // soft: respects cache + never aborts multi-page backlog load.
+    await loadOrders({ soft: true });
+    if (ordersLoadInFlightRef.current) return;
     const id = selectedOrderIdRef.current;
     if (id) await loadOrderDetail(id, { force: true });
   }, [loadOrders, loadOrderDetail]);
 
-  useSoftPageRefresh(softRefreshLinked, { intervalMs: 30_000 });
+  useSoftPageRefresh(softRefreshLinked, { intervalMs: 60_000 });
 
   useEffect(() => {
     setSelectedPairs({});
@@ -508,17 +550,20 @@ export default function GalaxusDirectDeliveryPage() {
     return [...fresh, ...rest];
   }, [orders, searchHits, newOrderIds]);
 
-  const ordersByTab = useMemo(() => {
-    // Search: show hits across both tabs (fulfilled order must not vanish).
-    if (searchHits !== null) return orderedList;
-    return orderedList.filter((order) => {
-      const state = order.fulfillmentState ?? "to_process";
-      if (leftTab === "fulfilled") return state === "fulfilled";
-      // "shipped" is the fallback when open-line coverage fails. Keep those
-      // visible in À traiter so a tracked-but-unbought order cannot vanish.
-      return state === "to_process" || state === "shipped";
-    });
-  }, [orderedList, leftTab, searchHits]);
+  const ordersByTab = useMemo(
+    () => orderedList.filter((order) => orderMatchesDirectDeliveryTab(order, leftTab)),
+    [orderedList, leftTab],
+  );
+
+  // Search keeps both tabs in memory. Switching À traiter / Fulfilled refilters
+  // without a new request. Move the detail pane onto a row that is actually listed.
+  useEffect(() => {
+    if (searchHits === null) return;
+    const current = selectedOrderIdRef.current;
+    const stillVisible = current != null && ordersByTab.some((order) => order.id === current);
+    if (stillVisible) return;
+    setSelectedOrderId(ordersByTab[0]?.id ?? null);
+  }, [searchHits, ordersByTab]);
 
   const runBulkStockxSyncVisible = async () => {
     const targets = ordersByTab;
@@ -990,7 +1035,7 @@ export default function GalaxusDirectDeliveryPage() {
   const lineNeedsManualTracking = (line: any, match: any, proc: any, procOk: boolean) => {
     if (!procOk || line.physicalStock) return false;
     const hint = proc?.warehouseStockHint;
-    if (hint === "GOLDEN" || hint === "MAISON" || hint === "NER_STOCK") return false;
+    if (hint === "GOLDEN" || hint === "NER_STOCK") return false;
     const status = String(match?.stockxStatus ?? "").trim().toUpperCase();
     if (status === "LOCAL_STOCK" || status === "ESSENTIAL_STOCK") return false;
     const awb = firstNonEmptyText(match?.stockxAwb, proc?.awb);
@@ -1012,7 +1057,6 @@ export default function GalaxusDirectDeliveryPage() {
       }
       return "GLD/Golden — no StockX";
     }
-    if (proc?.warehouseStockHint === "MAISON") return "THE_ your stock";
     if (proc?.warehouseStockHint === "NER_STOCK") return "NER_ partner stock";
     if (line.physicalStock) return "Warehouse stock";
     if (proc?.source === "external_buy") {
@@ -1101,7 +1145,13 @@ export default function GalaxusDirectDeliveryPage() {
                   ? "0 matches"
                   : `${ordersByTab.length} match${ordersByTab.length === 1 ? "" : "es"}${
                       searchLoading ? "…" : ""
-                    } (all tabs)`}
+                    } · ${leftTab === "fulfilled" ? "Fulfilled" : "À traiter"}${
+                      searchHits && searchHits.length > ordersByTab.length
+                        ? ` · ${searchHits.length - ordersByTab.length} on ${
+                            leftTab === "fulfilled" ? "À traiter" : "Fulfilled"
+                          }`
+                        : ""
+                    }`}
             </div>
           ) : null}
           <div className="mb-2 grid grid-cols-2 gap-1 text-xs">
@@ -1128,6 +1178,14 @@ export default function GalaxusDirectDeliveryPage() {
               Fulfilled
             </button>
           </div>
+          {debouncedOrderSearch.trim().length < 2 ? (
+            <div className="text-[11px] text-gray-500 mb-2">
+              {leftTab === "fulfilled"
+                ? `${ordersByTab.length} fulfilled`
+                : `${listTotal ?? ordersByTab.length} open`}
+              {loadingMoreOrders ? " · loading older…" : ""}
+            </div>
+          ) : null}
           <div className="space-y-2 max-h-[70vh] overflow-auto">
             {ordersByTab.map((order) => {
               const selected = selectedOrderId === order.id;
@@ -1143,6 +1201,7 @@ export default function GalaxusDirectDeliveryPage() {
                 >
                   <div className="font-medium flex items-center gap-1.5 flex-wrap">
                     <span>{order.orderNumber ?? order.galaxusOrderId}</span>
+                    <ExpressOrderBadge express={order.expressDelivery} />
                     {order.hasPhysicalStock ? (
                       <span
                         className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-green-600 text-white"
@@ -1177,11 +1236,19 @@ export default function GalaxusDirectDeliveryPage() {
             })}
             {ordersByTab.length === 0 && !loadingOrders && !searchLoading ? (
               <div className="text-xs text-gray-500">
-                {searchHits !== null ? "No matching orders." : "No orders in this tab."}
+                {searchHits !== null
+                  ? searchHits.length > 0
+                    ? `No matches in this tab. ${searchHits.length} on ${
+                        leftTab === "fulfilled" ? "À traiter" : "Fulfilled"
+                      }.`
+                    : "No matching orders."
+                  : "No orders in this tab."}
               </div>
             ) : null}
             {loadingMoreOrders ? (
-              <div className="text-xs text-gray-400 pt-1">Loading more orders…</div>
+              <div className="text-xs text-amber-700 pt-1">
+                Loading older… {orders.length} loaded (scroll after this finishes)
+              </div>
             ) : null}
           </div>
         </div>
@@ -1263,7 +1330,8 @@ export default function GalaxusDirectDeliveryPage() {
                     {selectedOrder.recipientCountryCode ?? selectedOrder.recipientCountry ?? ""}
                   </div>
                   <div className="text-gray-600 mt-1">
-                    {selectedOrder.galaxusOrderId} · {selectedOrder.orderNumber ?? "—"}
+                    {selectedOrder.galaxusOrderId} · {selectedOrder.orderNumber ?? "—"}{" "}
+                    <ExpressOrderBadge express={orders.find((order) => order.id === selectedOrder.id)?.expressDelivery} />
                   </div>
                   {selectedOrder.cancelledAt ? (
                     <span className="block text-xs text-red-600 mt-0.5">
@@ -1431,11 +1499,6 @@ export default function GalaxusDirectDeliveryPage() {
                               physicalStock={line.physicalStock}
                               avoidStockxHint={!procOk || Boolean(line.physicalStock)}
                             />
-                            {proc?.warehouseStockHint === "MAISON" ? (
-                              <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-violet-100 text-violet-900">
-                                THE_
-                              </span>
-                            ) : null}
                             {proc?.warehouseStockHint === "NER_STOCK" ? (
                               <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-amber-100 text-amber-950">
                                 NER_

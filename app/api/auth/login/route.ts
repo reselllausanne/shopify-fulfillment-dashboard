@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { SignJWT } from "jose";
+import { isWarehouseModuleEnabled } from "@/lib/warehouse/config";
 
 export async function POST(req: NextRequest) {
   try {
@@ -7,6 +8,7 @@ export async function POST(req: NextRequest) {
 
     const adminPass = process.env.ADMIN_PASSWORD;
     const logisticsPass = process.env.LOGISTICS_PASSWORD;
+    const savPass = process.env.SAV_PASSWORD;
     const jwtSecret = process.env.JWT_SECRET;
 
     if (!adminPass || !logisticsPass || !jwtSecret) {
@@ -17,12 +19,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    let role: "admin" | "logistics" | null = null;
+    let role: "admin" | "logistics" | "sav" | null = null;
 
     if (password === adminPass) {
       role = "admin";
     } else if (password === logisticsPass) {
       role = "logistics";
+    } else if (savPass && password === savPass) {
+      role = "sav";
     }
 
     if (!role) {
@@ -40,7 +44,8 @@ export async function POST(req: NextRequest) {
     const response = NextResponse.json({
       success: true,
       role,
-      redirect: role === "logistics" ? "/scan" : "/",
+      // Logistics lands on Emballage when the warehouse module is on (à blanc until WAREHOUSE_SHIP_LIVE=1).
+      redirect: role === "logistics" ? (isWarehouseModuleEnabled() ? "/warehouse/emballage" : "/scan") : role === "sav" ? "/sav" : role === "admin" ? "/admin" : "/",
     });
 
     // Set HTTP-only cookie

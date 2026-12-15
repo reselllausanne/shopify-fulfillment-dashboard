@@ -5,23 +5,42 @@ import {
 } from "@/galaxus/kickdb/client";
 import { extractBrand } from "@/galaxus/kickdb/extract";
 import { prisma } from "@/app/lib/prisma";
-import { deriveStockxRawAskFromStoredBuyPrice } from "@/galaxus/pricing/suggestedSellPrice";
 import { STX_SUPPLIER_VARIANT_WHERE } from "@/galaxus/supplier/supplierKeyGuards";
 import { gtinCandidates } from "@/shopify/restock/gtinNormalize";
 import { resolveKickdbSlugForGtin } from "@/shopify/restock/resolveKickdbSlugForGtin";
 import {
-  calcPhysicalLiquidationSellPrice,
+  calcShopifySellFromSourceCost,
   calcShopifySellPrice,
   calcShopifyTouchPrice,
 } from "@/shopify/pricing/calcShopifySellPrice";
 
 export type PhysicalRestockPricing = {
+  /** Raw StockX ask, CHF, before fees. From KickDB on this call. Null on stored fallback. */
   stockxRaw: number | null;
+  /** Buy Now AFTER fees (CHF): `calcShopifyTouchPrice(raw)` from KickDB, else stored landed price. */
+  buyNowAfterFees: number | null;
   cost: number | null;
+  /** Storefront compare-at. Same number as `buyNowAfterFees`. */
   compareAt: number | null;
+  /** `warehouseHalfBuyNowPrice(buyNowAfterFees)`. */
   sellPrice: number | null;
+  /** Normal site price after the pair sells (`calcShopifySellPrice`). */
+  siteSellPrice: number | null;
   source: string;
+  /** Landed SupplierVariant.price (CHF) when an stx row existed. Often list×1.1065+ship. */
+  storedBuyPrice: number | null;
 };
+
+/**
+ * Warehouse shelf sell: half the StockX Buy Now AFTER fees, floored to the nearest 0.50 CHF.
+ * `Math.floor(buyNow * 0.5 * 2) / 2`. Returns null when the result is not a positive price.
+ */
+export function warehouseHalfBuyNowPrice(buyNowChf: number): number | null {
+  if (!Number.isFinite(buyNowChf) || buyNowChf <= 0) return null;
+  const sale = Math.floor(buyNowChf * 0.5 * 2) / 2;
+  if (!(sale > 0)) return null;
+  return sale;
+}
 
 async function resolveProductContextForGtin(gtin: string): Promise<{
   handle: string | null;
@@ -50,6 +69,10 @@ async function resolveProductContextForGtin(gtin: string): Promise<{
   }
 
   return { handle: null, name: null, brand: null, slug: null };
+}
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
 }
 
 function priceFromKickdbVariant(variant: any): number | null {
@@ -120,13 +143,15 @@ export type PhysicalRestockPricingContext = {
 };
 
 /**
- * Physical restock pricing:
- * - cost = calc_touch_price(stockx raw)
- * - compareAt = calcShopifySellPrice(stockx raw)
- * - sell = cost − 30% (LIQUIDATION_DISCOUNT_PCT)
+ * Physical warehouse pricing. Recalculated on every call from KickDB (CHF):
+ * - raw ask = KickDB live (GTIN, else slug + EU size)
+ * - Buy Now after fees = `calcShopifyTouchPrice` (raw × STX multiplier + 20 CHF)
+ * - compareAt = that Buy Now after fees
+ * - sell = Buy Now after fees / 2, floored to 0.50 CHF
+ * - siteSellPrice = calcShopifySellPrice — used only after the pair is sold
  *
- * Ask resolution order: stx DB row by GTIN → KickDB live by GTIN → KickDB
- * live by slug + EU size (KickDB barcode coverage is unreliable).
+ * Stored `SupplierVariant.price` is not the sale anchor. It is only a fallback
+ * when this call gets no KickDB ask. A stored row never blocks the live ask.
  */
 export async function resolvePhysicalRestockPricing(
   gtin: string,
@@ -135,10 +160,13 @@ export async function resolvePhysicalRestockPricing(
   const cleanGtin = String(gtin ?? "").trim();
   const empty: PhysicalRestockPricing = {
     stockxRaw: null,
+    buyNowAfterFees: null,
     cost: null,
     compareAt: null,
     sellPrice: null,
+    siteSellPrice: null,
     source: "none",
+    storedBuyPrice: null,
   };
   if (!cleanGtin) return empty;
 
@@ -151,29 +179,27 @@ export async function resolvePhysicalRestockPricing(
   const sizeEu = String(context.sizeEu ?? "").trim() || null;
   let stockxRaw: number | null = null;
   let source = "none";
+  let storedBuyPrice: number | null = null;
 
+  const gtinLookup = gtinCandidates(cleanGtin);
   const stxRow = await prisma.supplierVariant.findFirst({
     where: {
-      gtin: cleanGtin,
+      gtin: { in: gtinLookup.length > 0 ? gtinLookup : [cleanGtin] },
       ...STX_SUPPLIER_VARIANT_WHERE,
     },
     select: { price: true, supplierProductName: true, deliveryType: true, supplierBrand: true },
     orderBy: { updatedAt: "desc" },
   });
 
+  let buyNowAfterFees: number | null = null;
+
   if (stxRow?.price) {
     const buy = Number(stxRow.price);
-    if (Number.isFinite(buy) && buy > 0) {
-      stockxRaw = deriveStockxRawAskFromStoredBuyPrice(buy, {
-        slug: ctx.slug,
-        urlKey: ctx.handle,
-        name: ctx.name ?? stxRow.supplierProductName,
-      });
-      if (stockxRaw) source = "stx-db";
-    }
+    if (Number.isFinite(buy) && buy > 0) storedBuyPrice = buy;
   }
 
-  if (!stockxRaw && ctx.slug) {
+  // Every call: live KickDB ask, then fees. Stored price does not win.
+  if (ctx.slug) {
     const live = await resolveStockxRawFromKickdbLive(cleanGtin, ctx.slug, sizeEu);
     if (live.stockxRaw) {
       stockxRaw = live.stockxRaw;
@@ -183,23 +209,45 @@ export async function resolvePhysicalRestockPricing(
     }
   }
 
-  if (!stockxRaw) return empty;
+  if (stockxRaw) {
+    const touch = calcShopifyTouchPrice({
+      stockxRaw,
+      productHandle: ctx.handle,
+      productCategory: undefined,
+    });
+    if (touch != null && touch > 0) buyNowAfterFees = round2(touch);
+  }
+
+  if (buyNowAfterFees == null && storedBuyPrice != null) {
+    buyNowAfterFees = round2(storedBuyPrice);
+    source = "stx-db";
+  }
+
+  if (buyNowAfterFees == null || buyNowAfterFees <= 0) return { ...empty, storedBuyPrice };
 
   const isExpress = String(stxRow?.deliveryType ?? "").startsWith("express_");
-  const category = undefined;
-  const cost = calcShopifyTouchPrice({
-    stockxRaw,
-    productHandle: ctx.handle,
-    productCategory: category,
-  });
-  const compareAt = calcShopifySellPrice({
-    stockxRaw,
-    productHandle: ctx.handle,
-    productName: ctx.name ?? stxRow?.supplierProductName,
-    brand: ctx.brand ?? stxRow?.supplierBrand,
-    isExpress,
-  });
-  const sellPrice = cost != null ? calcPhysicalLiquidationSellPrice(cost) : null;
+  const cost = buyNowAfterFees;
+  const siteSellPrice = stockxRaw
+    ? calcShopifySellPrice({
+        stockxRaw,
+        productHandle: ctx.handle,
+        productName: ctx.name ?? stxRow?.supplierProductName,
+        brand: ctx.brand ?? stxRow?.supplierBrand,
+        isExpress,
+      })
+    : // stx row: landed cost is the source cost; no raw ask to re-derive.
+      calcShopifySellFromSourceCost(buyNowAfterFees);
+  const compareAt = buyNowAfterFees;
+  const sellPrice = warehouseHalfBuyNowPrice(buyNowAfterFees);
 
-  return { stockxRaw, cost, compareAt, sellPrice, source };
+  return {
+    stockxRaw,
+    buyNowAfterFees,
+    cost,
+    compareAt,
+    sellPrice,
+    siteSellPrice,
+    source,
+    storedBuyPrice,
+  };
 }

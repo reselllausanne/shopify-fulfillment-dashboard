@@ -1,20 +1,26 @@
 import { withAdvisoryLock } from "@/galaxus/jobs/advisoryLock";
 import { runOpsJob } from "./jobRunner";
 import { listJobDefinitions, updateJobDefinition } from "./jobDefinitions";
-import { checkGalaxusPriceFeedHealth, drainFeedPushQueue } from "./feedPipeline";
+import {
+  checkGalaxusMasterSpecsFeedHealth,
+  checkGalaxusPriceFeedHealth,
+  drainFeedPushQueue,
+} from "./feedPipeline";
+import { pruneGalaxusJobRunPayloads } from "./jobRunRetention";
+import { runDbRetention } from "./dbRetention";
+import { ensureFeedSnapshotRebuild } from "./snapshotWatchdog";
+import { checkPartnerFeedImportHealth } from "./partnerFeedHealth";
 import { runPartnerSync } from "@/galaxus/jobs/partnerSync";
 import { runEdiInPipeline } from "./orderPipeline";
 import { resolveImageSyncSupplierKeys, runImageSync } from "@/galaxus/jobs/imageSync";
 import { startGldRefreshAsync } from "@/galaxus/ops/gldRefreshPush";
+import { startStxHotRefreshAsync } from "@/galaxus/ops/stxHotRefreshPush";
 import { startStxRefreshAsync } from "@/galaxus/ops/stxRefreshPush";
 import type { OpsJobKey } from "./types";
 import { runInventoryReconciliation, runMultiChannelStockSync } from "@/inventory/sync";
 import { runShopifyOrdersSync } from "@/shopify/orders/sync";
 import { recoverPhysicalStockForGalaxus } from "@/galaxus/jobs/physicalStockRecovery";
-import { retryStuckDirectDelrs } from "@/galaxus/warehouse/delrRetry";
-import {
-  gatePartnerSyncForTheSupplier,
-} from "@/galaxus/supplier/theSupplierPolicy";
+import { retryStuckDirectDelrs, retryStuckWarehouseDelrs } from "@/galaxus/warehouse/delrRetry";
 
 type TickJobResult = {
   due: boolean;
@@ -77,20 +83,7 @@ export type OpsTickOptions = {
 async function executeJob(jobKey: OpsJobKey, origin: string, tickOptions?: OpsTickOptions) {
   if (jobKey === "partner-stock-sync") {
     return runOpsJob(jobKey, async () => {
-      const partnerGate = gatePartnerSyncForTheSupplier(tickOptions?.partnerKey);
-      const partnerSync = partnerGate.allowed
-        ? await runPartnerSyncAll(tickOptions?.partnerKey)
-        : {
-            skipped: partnerGate.reason,
-            scanned: 0,
-            processed: 0,
-            created: 0,
-            updated: 0,
-            skippedInvalid: 0,
-            removedZeroStock: 0,
-            mappingInserted: 0,
-            mappingUpdated: 0,
-          };
+      const partnerSync = await runPartnerSyncAll(tickOptions?.partnerKey);
       const physicalRecovery = await recoverPhysicalStockForGalaxus({
         dryRun: false,
         triggerFeedPush: true,
@@ -110,6 +103,19 @@ async function executeJob(jobKey: OpsJobKey, origin: string, tickOptions?: OpsTi
         throw new Error(started.error ?? "Failed to enqueue stx-refresh");
       }
       return { enqueued: true, accepted: true, mode };
+    });
+  }
+  if (jobKey === "stx-hot-refresh") {
+    // Small KickDB set (recent Galaxus STX sales) — still off web.
+    return runOpsJob(jobKey, async () => {
+      const started = await startStxHotRefreshAsync();
+      if (!started.ok) {
+        if (started.status === 409) {
+          return { enqueued: false, skipped: "already_queued" as const };
+        }
+        throw new Error(started.error ?? "Failed to enqueue stx-hot-refresh");
+      }
+      return { enqueued: true, accepted: true };
     });
   }
   if (jobKey === "gld-refresh") {
@@ -159,13 +165,17 @@ async function executeJob(jobKey: OpsJobKey, origin: string, tickOptions?: OpsTi
     );
   }
   if (jobKey === "delr-retry") {
-    return runOpsJob(jobKey, async () => retryStuckDirectDelrs());
+    return runOpsJob(jobKey, async () => {
+      const direct = await retryStuckDirectDelrs();
+      const warehouse = await retryStuckWarehouseDelrs();
+      return { direct, warehouse };
+    });
   }
   throw new Error(`Unknown jobKey ${jobKey}`);
 }
 
 /** Enqueue-only jobs — must run before heavy inline work so cron --max-time 600s cannot starve them. */
-const ENQUEUE_FIRST_JOBS: OpsJobKey[] = ["stx-refresh", "gld-refresh"];
+const ENQUEUE_FIRST_JOBS: OpsJobKey[] = ["stx-hot-refresh", "stx-refresh", "gld-refresh"];
 
 type JobDefRow = {
   jobKey: string;
@@ -271,5 +281,58 @@ export async function runOpsTick(origin: string, options?: OpsTickOptions) {
     console.error("[galaxus][ops][tick] feed health check failed", err);
   }
 
-  return { ok: true, now: now.toISOString(), jobs: results, feedHealth };
+  let masterSpecsFeedHealth: Awaited<
+    ReturnType<typeof checkGalaxusMasterSpecsFeedHealth>
+  > | null = null;
+  try {
+    masterSpecsFeedHealth = await checkGalaxusMasterSpecsFeedHealth();
+  } catch (err) {
+    console.error("[galaxus][ops][tick] master-specs feed health check failed", err);
+  }
+
+  try {
+    const pruned = await pruneGalaxusJobRunPayloads();
+    if (!pruned.skipped && pruned.cleared > 0) {
+      console.info("[galaxus][ops][tick] pruned GalaxusJobRun payloads", pruned);
+    }
+  } catch (err) {
+    console.error("[galaxus][ops][tick] job-run payload prune failed", err);
+  }
+
+  try {
+    // Invalid snapshot => every push does a full live catalog export (egress + IO). Re-arm rebuild.
+    const watchdog = await ensureFeedSnapshotRebuild({ origin });
+    if (watchdog.action !== "skipped") {
+      console.info("[galaxus][ops][tick] feed snapshot watchdog", watchdog);
+    }
+  } catch (err) {
+    console.error("[galaxus][ops][tick] feed snapshot watchdog failed", err);
+  }
+
+  try {
+    // Partner feed (NER etc.) still uploading but not importing for >2d → stock/delist frozen.
+    const partnerFeedHealth = await checkPartnerFeedImportHealth();
+    if (partnerFeedHealth.stale.length > 0) {
+      console.warn("[galaxus][ops][tick] partner feed import stale", partnerFeedHealth.stale);
+    }
+  } catch (err) {
+    console.error("[galaxus][ops][tick] partner feed health check failed", err);
+  }
+
+  try {
+    const retention = await runDbRetention();
+    if (!retention.skipped && (retention.manifestCleared > 0 || retention.driftDeleted > 0)) {
+      console.info("[galaxus][ops][tick] db retention", retention);
+    }
+  } catch (err) {
+    console.error("[galaxus][ops][tick] db retention failed", err);
+  }
+
+  return {
+    ok: true,
+    now: now.toISOString(),
+    jobs: results,
+    feedHealth,
+    masterSpecsFeedHealth,
+  };
 }

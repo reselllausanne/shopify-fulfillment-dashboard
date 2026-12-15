@@ -4,7 +4,8 @@
  * Express 48h ship while physical > 0; price is manual — never StockX −30%.
  * Match by productId first (sizes share one product), then SKU base, then title.
  *
- * COGS: per-unit acquisition cost below (Essentials tee 26, hoodie 42, Bape 35, AP 40, boxers 20).
+ * COGS: Essentials 42 all-in, Crocs Lightning McQueen 42, Bape 40, AP×Travis 41, boxers 20,
+ * Arc'teryx Eden/Arctic Silk beanies 46 (37 + 9 shipping), Nike Tech grey 49.
  * Sell prices stay fixed (Essentials tee/shorts 59/89, hoodies 129/169, Bape 69/99, AP×Travis 89/109, boxers 49/69).
  * Never StockX −30% soldes / never soldes-48h collection (`delivery_48h`).
  */
@@ -14,9 +15,11 @@ export const ESSENTIALS_SELL_CHF = 59;
 /** Essentials express metafield price (CHF). Never overwritten by StockX. */
 export const ESSENTIALS_EXPRESS_CHF = 89;
 
-/** Light Heather + FW24 Black hoodies — retail 129, express 169, never 59/89 lane. */
+/** Light Heather + FW24 Black hoodies — Shopify shelf 129, express 169. */
 export const ESSENTIALS_HOODIE_SELL_CHF = 129;
 export const ESSENTIALS_HOODIE_EXPRESS_CHF = 169;
+/** Galaxus invoice. Sync job writes this, never the Shopify 129. */
+export const ESSENTIALS_HOODIE_GALAXUS_EX_VAT_CHF = 69;
 
 /** Audemars × Travis in-stock Shopify sell price (CHF). Never overwritten by StockX. */
 export const AUDEMARS_TRAVIS_SELL_CHF = 89;
@@ -33,6 +36,16 @@ export const SUPREME_BOXER_SELL_CHF = 49;
 /** Supreme boxers express metafield. Only when physical location stock > 0. */
 export const SUPREME_BOXER_EXPRESS_CHF = 69;
 
+/** Supreme Hanes Crew Socks (4 Pack) White, One Size, 1 unit on Website stock. Fixed 19 (user, 2026-12-02). */
+export const SUPREME_SOCKS_WHITE_SELL_CHF = 19;
+
+/** Eden/Black Bird Head beanie — owned stock 10, Shopify 79 (hard target), express +20. */
+export const EDEN_BEANIE_SELL_CHF = 79;
+export const EDEN_BEANIE_EXPRESS_CHF = 99;
+/** Nike Tech Fleece Dark Grey Heather/Black (joggers FB8002-063, windrunner FB7921-063) S/M/L. */
+export const NIKE_TECH_GREY_SELL_CHF = 99;
+export const NIKE_TECH_GREY_EXPRESS_CHF = 119;
+
 export type InStockFixedPriceConfig = {
   costChf: number;
   label: string;
@@ -41,6 +54,14 @@ export type InStockFixedPriceConfig = {
   sellChf?: number;
   /** Shopify custom.express_price when this lane is listed (Essentials = 89). */
   expressChf?: number;
+  /** Never offer express for this lane (standard shipping only), even with physical stock. */
+  noExpress?: boolean;
+  /** Registry sell is exact: never kept at a higher existing shelf price (default lanes keep the max). */
+  hardSell?: boolean;
+  /** Keep the product out of the "Livraison 48H" collection (custom.physical_in_stock stays false). Express only. */
+  skipLivraison48h?: boolean;
+  /** Galaxus invoice ex VAT. Shopify shelf stays sellChf. The sync job must not copy sellChf here. */
+  galaxusExVatChf?: number;
 };
 
 export type InStockFixedPriceRule = InStockFixedPriceConfig & {
@@ -49,35 +70,53 @@ export type InStockFixedPriceRule = InStockFixedPriceConfig & {
   /** Model SKU base (same for S/M/L) — `125HO244368F` or `125HO244368F-M`. */
   skuBases?: string[];
   titlePatterns?: RegExp[];
+  /**
+   * Exact GTINs. Only used for COGS on lines that carry a GTIN but a generic name
+   * (Galaxus: "Arc'teryx Bird Head Toque (One size)"). Never forces the local-stock lane.
+   */
+  gtins?: string[];
 };
 
-/** Owned warehouse / Lab stock cost per unit (CHF). Values per user 2026-08-23. */
-const ESSENTIALS_TEE_COST_CHF = 26;
+/** Owned warehouse cost per unit (CHF). Essentials 42 all-in, Crocs 42, Bape 40. */
+const ESSENTIALS_COST_CHF = 42;
 const ESSENTIALS_HOODIE_COST_CHF = 42;
-const BAPE_COST_CHF = 35;
-const AUDEMARS_TRAVIS_COST_CHF = 40;
+const CROCS_MCQUEEN_COST_CHF = 42;
+const BAPE_COST_CHF = 40;
+/** AP×Travis tees: 41 all-in per unit (user, 2026-12-01). */
+const AUDEMARS_TRAVIS_COST_CHF = 41;
 const SUPREME_BOXER_COST_CHF = 20;
+/** PLACEHOLDER (= boxers): real socks COGS not given yet. Only feeds margin reporting, never the price. */
+const SUPREME_SOCKS_WHITE_COST_CHF = 20;
+/** Arc'teryx beanies Eden/Black + Arctic Silk/Rune: USD 45 = CHF 37 purchase + 9 shipping = 46 all-in per unit (user, 2026-12-01). */
+const EDEN_BEANIE_COST_CHF = 46;
+/** Nike Tech grey windrunner + joggers: 49 all-in per unit (user, 2026-12-01). */
+const NIKE_TECH_GREY_COST_CHF = 49;
 
 export const IN_STOCK_FIXED_PRICE_RULES: InStockFixedPriceRule[] = [
   {
     costChf: ESSENTIALS_HOODIE_COST_CHF,
     sellChf: ESSENTIALS_HOODIE_SELL_CHF,
-    expressChf: ESSENTIALS_HOODIE_EXPRESS_CHF,
+    noExpress: true,
+    galaxusExVatChf: ESSENTIALS_HOODIE_GALAXUS_EX_VAT_CHF,
     label: "Essential Hoodie (in stock)",
-    matchReason: "Essential Hoodie (fixed 129/169, cost 42)",
+    matchReason: "Essential Hoodie (Shopify 129, Galaxus 69)",
     productIds: [
       "15139794682242", // Fleece Hoodie Light Heather Gray
       "15139794616706", // Fleece Hoodie (FW24) Black
     ],
     skuBases: ["192HO246258F", "192HO246250F"],
-    // SKU + productId only — title patterns matched Kids / NBA hoodies by mistake.
+    // SKU + productId, plus the exact Fleece Hoodie title (no Kids / NBA).
+    titlePatterns: [
+      /Fear of God Essentials Fleece Hoodie/i,
+      /Fear of God Essentials Fleece Essential Sweatpant/i,
+    ],
   },
   {
-    costChf: ESSENTIALS_TEE_COST_CHF,
+    costChf: ESSENTIALS_COST_CHF,
     sellChf: ESSENTIALS_SELL_CHF,
     expressChf: ESSENTIALS_EXPRESS_CHF,
     label: "Essential T-Shirt (in stock)",
-    matchReason: "Essential T-Shirt (fixed 59/89, cost 26)",
+    matchReason: "Essential T-Shirt (fixed 59/89, cost 42)",
     productIds: [
       "15340411617666", // Tee Stretch Limo SS22
       "15349630501250", // Tee Light Oatmeal (SS22)
@@ -92,11 +131,11 @@ export const IN_STOCK_FIXED_PRICE_RULES: InStockFixedPriceRule[] = [
     ],
   },
   {
-    costChf: ESSENTIALS_TEE_COST_CHF,
+    costChf: ESSENTIALS_COST_CHF,
     sellChf: ESSENTIALS_SELL_CHF,
     expressChf: ESSENTIALS_EXPRESS_CHF,
     label: "Essential Shorts (in stock)",
-    matchReason: "Essential Shorts (fixed 59/89, cost 26)",
+    matchReason: "Essential Shorts (fixed 59/89, cost 42)",
     productIds: [
       "15340410732930", // Shorts Stretch Limo (SS22)
       "15340410831234", // Shorts Dark Oatmeal (SS22)
@@ -110,15 +149,19 @@ export const IN_STOCK_FIXED_PRICE_RULES: InStockFixedPriceRule[] = [
     sellChf: BAPE_SELL_CHF,
     expressChf: BAPE_EXPRESS_CHF,
     label: "Bape Tee (in stock)",
-    matchReason: "Bape Tee (fixed 69/99, cost 35)",
+    matchReason: "Bape Tee (fixed 69/99, cost 40)",
     productIds: [
       "15356478325122", // Check by Bathing Tee White/Beige
       "15356478357890", // Big Ape Head Tee White
     ],
-    // Titles only for the two warehouse retail SKUs — never all BAPE * Tee (dropship).
+    // Warehouse retail tees only — never all BAPE * Tee (dropship / MK).
+    skuBases: [
+      "8d665d38-a271-46ee-9b51-9da28c3bbb6c", // Sakura Tree Tee Black
+    ],
     titlePatterns: [
       /^BAPE A Bathing Ape Check by Bathing Tee White\/Beige\b/i,
       /^BAPE Big Ape Head Tee White\b/i,
+      /^BAPE Sakura Tree Tee Black\b/i,
     ],
   },
   {
@@ -126,7 +169,7 @@ export const IN_STOCK_FIXED_PRICE_RULES: InStockFixedPriceRule[] = [
     sellChf: AUDEMARS_TRAVIS_SELL_CHF,
     expressChf: AUDEMARS_TRAVIS_EXPRESS_CHF,
     label: "Audemars x Travis Tee (in stock)",
-    matchReason: "Audemars x Travis Tee (fixed 89/109, cost 40)",
+    matchReason: "Audemars x Travis Tee (fixed 89/109, cost 41)",
     productIds: [
       "15115016733058", // Vintage Tee Black
       "15115016831362", // Watch Face Tee Green
@@ -151,6 +194,66 @@ export const IN_STOCK_FIXED_PRICE_RULES: InStockFixedPriceRule[] = [
       "5ae9ed80-6772-46d8-922d-a7d03b251d01",
     ],
     titlePatterns: [/Supreme Hanes Boxer Briefs \(4 Pack\)/i],
+  },
+  {
+    costChf: SUPREME_SOCKS_WHITE_COST_CHF,
+    sellChf: SUPREME_SOCKS_WHITE_SELL_CHF,
+    hardSell: true,
+    noExpress: true,
+    label: "Supreme Hanes Crew Socks (4 Pack) White (in stock)",
+    matchReason: "Supreme Hanes white crew socks (fixed 19, standard only)",
+    // productId + SKU base only: no title pattern, so other Hanes socks keep StockX pricing.
+    productIds: ["15077869289858"],
+    skuBases: ["39b0e924-ddec-48ea-afb1-0d416d076ee4"],
+  },
+  {
+    costChf: EDEN_BEANIE_COST_CHF,
+    sellChf: EDEN_BEANIE_SELL_CHF,
+    expressChf: EDEN_BEANIE_EXPRESS_CHF,
+    hardSell: true,
+    skipLivraison48h: true,
+    label: "Arc'teryx Bird Head Beanie Eden/Black + Arctic Silk/Rune (in stock)",
+    matchReason: "Arc'teryx Eden/Black + Arctic Silk/Rune beanies (fixed 79/99, express only)",
+    productIds: [
+      "15233996095874", // Arc'teryx Bird Head Toque Beanie Eden/Black (single One Size variant)
+      "15240946155906", // Arc'teryx Bird Head Toque Beanie Arctic Silk/Rune (owned stock, bought 27 Nov)
+    ],
+    gtins: [
+      "623555527589", // Eden/Black
+      "623555572947", // Arctic Silk/Rune
+    ],
+  },
+  {
+    costChf: NIKE_TECH_GREY_COST_CHF,
+    sellChf: NIKE_TECH_GREY_SELL_CHF,
+    expressChf: NIKE_TECH_GREY_EXPRESS_CHF,
+    hardSell: true,
+    skipLivraison48h: true,
+    label: "Nike Tech Fleece Dark Grey Heather (in stock)",
+    matchReason: "Nike Tech grey joggers/windrunner S/M/L (fixed 99/119, express only)",
+    // Exact variant SKUs only: other sizes of these products stay dropship at StockX pricing.
+    skuBases: [
+      "CU4495-063-S", // Joggers FB8002-063 (Shopify SKU still CU4495-063)
+      "CU4495-063-M",
+      "CU4495-063-L",
+      "281c30b7-d092-4607-a39d-37d27b5a3ac9-S", // Windrunner FB7921-063
+      "FB7921-063-M",
+      "281c30b7-d092-4607-a39d-37d27b5a3ac9-L",
+    ],
+    gtins: [
+      "196607415061", // Joggers S
+      "196607415078", // Joggers M
+      "196607415085", // Joggers L
+      "196607413241", // Windrunner S
+      "196607413258", // Windrunner M (FB7921-063-M)
+      "196607413265", // Windrunner L
+    ],
+  },
+  {
+    costChf: CROCS_MCQUEEN_COST_CHF,
+    label: "Crocs Lightning McQueen (warehouse)",
+    matchReason: "Crocs Lightning McQueen warehouse buy 42",
+    titlePatterns: [/Crocs Lightning McQueen/i],
   },
 ];
 
@@ -177,6 +280,8 @@ export function resolveInStockFixedPriceRule(input: {
   sku?: string | null;
   title?: string | null;
   productId?: string | null;
+  /** Optional exact GTIN (last resort, after productId / title / SKU). */
+  gtin?: string | null;
 }): InStockFixedPriceRule | null {
   const productId = normalizeShopifyNumericId(input.productId);
   const sku = input.sku?.trim() ?? "";
@@ -202,6 +307,13 @@ export function resolveInStockFixedPriceRule(input: {
     }
   }
 
+  const gtin = input.gtin?.trim() ?? "";
+  if (gtin) {
+    for (const rule of IN_STOCK_FIXED_PRICE_RULES) {
+      if (rule.gtins?.includes(gtin)) return rule;
+    }
+  }
+
   return null;
 }
 
@@ -209,6 +321,7 @@ export function resolveInStockFixedPrice(input: {
   sku?: string | null;
   title?: string | null;
   productId?: string | null;
+  gtin?: string | null;
 }): InStockFixedPriceConfig | null {
   const rule = resolveInStockFixedPriceRule(input);
   if (!rule) return null;
@@ -218,6 +331,10 @@ export function resolveInStockFixedPrice(input: {
     matchReason: rule.matchReason,
     sellChf: rule.sellChf,
     expressChf: rule.expressChf,
+    noExpress: rule.noExpress,
+    hardSell: rule.hardSell,
+    skipLivraison48h: rule.skipLivraison48h,
+    galaxusExVatChf: rule.galaxusExVatChf,
   };
 }
 

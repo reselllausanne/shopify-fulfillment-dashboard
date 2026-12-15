@@ -1,15 +1,17 @@
 import {
-  KICKDB_API_BASE_URL,
-  KICKDB_API_KEY,
-  KICKDB_API_KEY_HEADER,
-  KICKDB_API_KEY_PREFIX,
-} from "../config";
+  legacyFetchStockxProductByIdOrSlugRaw,
+  legacySearchStockxProducts,
+  legacySearchUnifiedGtins,
+} from "@/legacy/kickdb/kicksDevClient";
+import { PcktHttpError, pcktClient } from "@/pckt/client";
+import { stxDataSource } from "@/pckt/config";
+import { fetchPcktProductCompat } from "@/pckt/fetch";
 import { FALLBACK_SIZE_CHARTS, type SizeChartEntry } from "@/galaxus/kickdb/sizeCharts";
 import { normalizeSize as normalizeSizeValue } from "@/app/lib/normalize";
 import { validateGtin } from "@/app/lib/normalize";
 import { gtinCandidates, gtinEquals } from "@/shopify/restock/gtinNormalize";
 
-type KickDbProduct = {
+export type KickDbProduct = {
   id: string;
   title?: string;
   sku?: string;
@@ -17,7 +19,7 @@ type KickDbProduct = {
   variants?: KickDbVariant[];
 };
 
-type KickDbVariant = {
+export type KickDbVariant = {
   id?: string;
   size?: string;
   size_type?: string;
@@ -29,7 +31,7 @@ type KickDbVariant = {
   ean?: string;
 };
 
-type KickDbSearchResponse = {
+export type KickDbSearchResponse = {
   data: KickDbProduct[];
   meta?: { total?: number };
 };
@@ -43,49 +45,76 @@ type KickDbVariantWithIdentifiers = KickDbVariant & {
   identifiers?: KickDbIdentifier[] | Record<string, string | string[]>;
 };
 
-function buildHeaders(): HeadersInit {
-  if (!KICKDB_API_KEY) {
-    throw new Error("Missing KICKDB_API_KEY");
+/**
+ * StockX market-data reads. `STX_DATA_SOURCE=pckt` serves them from pckt.sh (cached
+ * catalog, market PCKT_MARKET) rendered in the KicksDB shape; otherwise the legacy
+ * KicksDB client in legacy/kickdb/kicksDevClient.ts is used. Error messages keep the
+ * `KickDB request failed (<status>)` prefix some callers parse for 404.
+ */
+export async function searchStockxProducts(
+  query: string,
+  opts?: { includeVariants?: boolean }
+): Promise<KickDbSearchResponse> {
+  if (stxDataSource() === "pckt") {
+    const res = await pcktClient().searchKdb(query, { includeVariants: opts?.includeVariants });
+    return { data: (res.data ?? []) as KickDbProduct[], meta: res.meta };
   }
-  return {
-    "Content-Type": "application/json",
-    [KICKDB_API_KEY_HEADER]: `${KICKDB_API_KEY_PREFIX}${KICKDB_API_KEY}`,
-  };
+  return legacySearchStockxProducts(query, opts);
 }
 
-export async function searchStockxProducts(query: string): Promise<KickDbSearchResponse> {
-  const baseUrl = KICKDB_API_BASE_URL.replace(/\/$/, "");
-  const url = new URL(`${baseUrl}/stockx/products`);
-  url.searchParams.set("query", query);
+/** One StockX variant matched by its barcode. Paid KickDB endpoint; product search does not index GTINs. */
+export type UnifiedGtinHit = {
+  brand?: string | null;
+  name?: string | null;
+  sku?: string | null;
+  size?: string | null;
+  image?: string | null;
+  slug?: string | null;
+  variant_id?: string | null;
+  product_id?: string | null;
+  identifier?: string | null;
+  identifier_type?: string | null;
+  source?: string | null;
+};
 
-  const response = await fetch(url.toString(), { headers: buildHeaders() });
-  if (!response.ok) {
-    const body = await response.text();
-    throw new Error(`KickDB request failed (${response.status}): ${body}`);
+export async function searchUnifiedGtins(identifier: string): Promise<UnifiedGtinHit[]> {
+  return legacySearchUnifiedGtins(identifier);
+}
+
+/**
+ * pckt.sh barcode lookup: the catalogue search filtered on `barcodes` (indexed on markets US/DE only), then the
+ * product in the KicksDB shape (variants with every size label and their barcodes). The caller keeps the variant
+ * whose barcode is the scanned one: its sizes are StockX's own (EU, UK, US), nothing converted.
+ */
+export async function searchPcktProductsByBarcode(code: string): Promise<KickDbProduct[]> {
+  const digits = String(code ?? "").replace(/\D/g, "");
+  if (!digits) return [];
+  const hits = (await pcktClient().searchCatalog("", { filter: `barcodes = "${digits}"`, market: "DE" })) as unknown;
+  const list = (Array.isArray(hits) ? hits : []) as Array<{ id?: string; slug?: string }>;
+  const out: KickDbProduct[] = [];
+  for (const hit of list.slice(0, 3)) {
+    const id = hit.id ?? hit.slug;
+    if (!id) continue;
+    out.push((await fetchPcktProductCompat(id)) as unknown as KickDbProduct);
   }
-  return response.json() as Promise<KickDbSearchResponse>;
+  return out;
 }
 
 export async function fetchStockxProductByIdOrSlugRaw(
   idOrSlug: string
 ): Promise<{ product: KickDbProduct; raw: unknown }> {
-  const baseUrl = KICKDB_API_BASE_URL.replace(/\/$/, "");
-  const url = new URL(`${baseUrl}/stockx/products/${idOrSlug}`);
-  url.searchParams.set("currency", "CHF");
-  url.searchParams.set("market", "CH");
-  url.searchParams.set("display[variants]", "true");
-  url.searchParams.set("display[traits]", "true");
-  url.searchParams.set("display[identifiers]", "true");
-  url.searchParams.set("display[prices]", "true");
-
-  const response = await fetch(url.toString(), { headers: buildHeaders() });
-  if (!response.ok) {
-    const body = await response.text();
-    throw new Error(`KickDB request failed (${response.status}): ${body}`);
+  if (stxDataSource() === "pckt") {
+    try {
+      const product = await fetchPcktProductCompat(idOrSlug);
+      return { product: product as unknown as KickDbProduct, raw: { data: product } };
+    } catch (err) {
+      if (err instanceof PcktHttpError) {
+        throw new Error(`KickDB request failed (${err.status}): ${err.message}`);
+      }
+      throw err;
+    }
   }
-  const data = (await response.json()) as any;
-  const product = (data?.product ?? data?.data ?? data) as KickDbProduct;
-  return { product, raw: data };
+  return legacyFetchStockxProductByIdOrSlugRaw(idOrSlug);
 }
 
 export async function fetchStockxProductByIdOrSlug(idOrSlug: string): Promise<KickDbProduct> {

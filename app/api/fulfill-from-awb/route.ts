@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { prisma } from "@/app/lib/prisma";
+import { warehouseShadowGate } from "@/lib/warehouseShipGate";
 import {
   buildLineItemsByFulfillmentOrder,
   createFulfillment,
@@ -12,7 +13,25 @@ import {
   orderHasTrackingNumber,
 } from "@/lib/shopifyFulfillment";
 import { normalizeSwissPostRecipientPhone, requestSwissPostLabel } from "@/lib/swissPost";
-import { buildSwissPostRecipientNameFields } from "@/lib/swissPostRecipient";
+import {
+  buildSwissPostRecipientNameFields,
+  sanitizeStreetForSwissPost,
+} from "@/lib/swissPostRecipient";
+import {
+  describeSwissPostValidationErrors,
+  parseSwissPostValidationErrors,
+} from "@/lib/swissPostRecipientHeal";
+import {
+  buildEurosenderOrder,
+  fetchPickupPlace,
+  createEurosenderOrder,
+  fetchShippedLines,
+  scheduleLatestPickup,
+  shouldShipWithEurosender,
+  todayPickupDate,
+  validateEurosenderOrderWithPickup,
+  waitForEurosenderLabel,
+} from "@/lib/eurosender";
 import { pickLineDeliveryMode, resolveSwissPostPrzl } from "@/lib/swissPostShipping";
 import {
   getStaffRoleFromRequest,
@@ -25,6 +44,10 @@ import {
 } from "@/lib/fulfillmentTiming";
 import { normalizeInboundHomeAwb } from "@/app/lib/stockxInboundHomeRoutes";
 import { findBlockedDirectDeliveryRoute } from "@/app/api/fulfill-from-awb/directDeliveryGuard";
+import {
+  buildSwissPostTrackingUrl,
+  guardSwissPostFulfillmentTracking,
+} from "@/app/lib/swissPostCustomerTracking";
 import { upsertShopifyFulfillmentExpenses } from "@/shopify/fulfillmentExpenses";
 import { notifyCustomerShippedViaLaPoste } from "@/app/lib/notifications/shopifyShippedEmail";
 import { isLocalStation, maybePrintLabelLocally } from "@/lib/printEnv";
@@ -48,6 +71,8 @@ import {
   validateFulfillUnitSelection,
 } from "@/lib/shopifyFulfillUnitSelection";
 import { listAllOpenUnits } from "@/lib/shopifyOrderOpenSiblings";
+import { isPersistableScannedAwb } from "@/lib/scan/awbPersist";
+import { isKnownProductGtin } from "@/lib/scan/knownGtin";
 
 const LABEL_OUTPUT_DIR =
   process.env.SWISS_POST_LABEL_OUTPUT_DIR ||
@@ -182,6 +207,8 @@ type OrderMatchSelection = {
   shopifyProductTitle: string | null;
   shopifySizeEU: string | null;
   stockxTrackingUrl: string | null;
+  /** Inbound StockX AWB of the match; only used to refuse it as customer tracking. */
+  stockxAwb?: string | null;
 };
 
 type SwissPostRecipient = {
@@ -209,19 +236,15 @@ function normalizeAddressLine(value: unknown, ignore: Set<string>) {
   return text;
 }
 
+/**
+ * Swiss Post street Pattern rejects commas and access notes ("Code bâtiment 1910").
+ * Never join address1/address2 with ", " — sanitize instead.
+ */
 function buildStreetLine(address: any, ignore: Set<string>) {
   const line1 = normalizeAddressLine(address?.address1, ignore);
   const line2 = normalizeAddressLine(address?.address2, ignore);
-  if (line1 && line2) {
-    const lower1 = line1.toLowerCase();
-    const lower2 = line2.toLowerCase();
-    if (lower1.includes(lower2)) return line1;
-    if (lower2.includes(lower1)) return line2;
-    if (line1.length <= 4 && line2.length >= 6) {
-      return `${line1} ${line2}`.trim();
-    }
-    return `${line1}, ${line2}`.trim();
-  }
+  const street = sanitizeStreetForSwissPost(line1 ?? "", line2 ?? "");
+  if (street) return street;
   return line1 ?? line2 ?? null;
 }
 
@@ -304,7 +327,9 @@ function buildSwissPostPayload(
   orderInfo: Awaited<ReturnType<typeof fetchOrderShippingInfo>>,
   awb: string,
   frankingLicenseOverride?: string,
-  preferredLineItemIds: Array<string | null | undefined> = []
+  preferredLineItemIds: Array<string | null | undefined> = [],
+  /** The packing desk ticked « Express »: A-Post (PRI) whatever the order says. */
+  forceExpress = false
 ) {
   const language = swissPostLanguageFromOrderLocale(orderInfo?.customerLocale);
   const frankingLicense =
@@ -338,7 +363,7 @@ function buildSwissPostPayload(
   };
 
   const recipient = toRecipient(orderInfo);
-  const deliveryMode = pickLineDeliveryMode(orderInfo, preferredLineItemIds);
+  const deliveryMode = forceExpress ? "express" : pickLineDeliveryMode(orderInfo, preferredLineItemIds);
   const przlResolution = resolveSwissPostPrzl({ orderInfo, deliveryMode });
   console.log("[SWISS POST] przl resolution", przlResolution, {
     shippingLine: getActiveShippingLine(orderInfo)?.title ?? null,
@@ -380,6 +405,14 @@ function buildSwissPostPayload(
   };
 }
 
+
+/** A bare Shopify id becomes its gid; a gid (or anything else) is kept as given; empty → null. */
+function toShopifyGid(kind: "LineItem" | "Order", value: unknown): string | null {
+  const v = String(value ?? "").trim();
+  if (!v) return null;
+  return /^\d+$/.test(v) ? `gid://shopify/${kind}/${v}` : v;
+}
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
@@ -395,6 +428,8 @@ type FulfillStatus =
   | "ALREADY_PROCESSING"
   | "FORCE_FULFILL_DISABLED"
   | "RECONCILIATION_REQUIRED"
+  | "SWISS_POST_REJECTED"
+  | "TRACKING_NOT_SWISS_POST"
   | "LOCK_TABLE_MISSING";
 
 const normalizeAwb = (code?: string | null) => normalizeInboundHomeAwb(code);
@@ -427,18 +462,35 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // Warehouse screens in « mode à blanc »: answered before any label, fulfillment or e-mail (the /scan screens never carry the marker).
+    const shadow = await warehouseShadowGate(req, "fulfill-from-awb", (b) => ({
+      channel: "SHOPIFY",
+      action: "Étiquette Swiss Post + fulfillment Shopify" + (b.notifyCustomer === false ? "" : " + e-mail client"),
+      shopifyOrderId: b.shopifyOrderId ?? null,
+      selectedUnits: b.selectedUnits ?? null,
+      awb: b.awb ?? null,
+    }));
+    if (shadow) return shadow;
+
     const body = await req.json().catch(() => ({}));
     const staffRole = await getStaffRoleFromRequest(req);
     const selectedFrankingLicense = resolveSwissPostFrankingLicenseForRole(staffRole);
     const awb = normalizeAwb(body?.awb ?? body?.code);
-    const requestedShopifyLineItemId = String(body?.shopifyLineItemId ?? "").trim() || null;
+    // Shopify ids as Shopify and OrderMatch store them (gid://shopify/…/123). The packing desk sends the bare
+    // number: compared as is, every match was "Requested line item does not match scanned AWB" (2026-12-15).
+    const requestedShopifyLineItemId = toShopifyGid("LineItem", body?.shopifyLineItemId);
+    const requestedShopifyOrderId = toShopifyGid("Order", body?.shopifyOrderId);
     // GTIN-only fulfill: operator scanned product barcode, not inbound StockX AWB.
     // Resolve by shopifyLineItemId and do NOT write the GTIN into stockxAwb.
     const gtinFulfill = Boolean(body?.gtinFulfill);
+    // The caller may say the code is not a StockX parcel number (a purchase tracking of another supplier): never kept.
+    const persistAwbFlag = body?.persistAwb === false ? false : undefined;
+    let persistAwbMemo: Promise<boolean> | null = null;
+    const mayPersistAwb = () => (persistAwbMemo ??= isPersistableScannedAwb(awb, { gtinFulfill, persistAwb: persistAwbFlag }, isKnownProductGtin));
     const selectedUnits = Array.isArray(body?.selectedUnits)
       ? (body.selectedUnits as Array<{ lineItemId?: string; quantity?: number }>)
           .map((u) => ({
-            lineItemId: String(u?.lineItemId ?? "").trim(),
+            lineItemId: toShopifyGid("LineItem", u?.lineItemId) ?? "",
             quantity: Math.floor(Number(u?.quantity ?? 0)),
           }))
           .filter((u) => u.lineItemId && u.quantity > 0)
@@ -453,6 +505,7 @@ export async function POST(req: NextRequest) {
         ? true
         : Boolean(body.notifyCustomer);
     const swissPostEnabled = Boolean(body?.swissPostEnabled ?? false);
+    const forceExpress = body?.forceExpress === true;
     const swissPostPayload = body?.swissPostPayload ?? null;
     const allowAlreadyFulfilledRaw = body?.allowAlreadyFulfilled ?? false;
     const forceGuard = assertForceFulfillDisabled(allowAlreadyFulfilledRaw);
@@ -594,6 +647,7 @@ export async function POST(req: NextRequest) {
       shopifyProductTitle: true,
       shopifySizeEU: true,
       stockxTrackingUrl: true,
+      stockxAwb: true,
     } as const;
 
     let matches: OrderMatchSelection[] = [];
@@ -603,6 +657,22 @@ export async function POST(req: NextRequest) {
         where: { shopifyLineItemId: requestedShopifyLineItemId },
         select: matchSelect,
       })) as OrderMatchSelection[];
+      // Website-stock / unlinked dropship: scan found the open line live in Shopify
+      // with no OrderMatch row. Fulfill from the order + line ids the client verified.
+      if (matches.length === 0 && requestedShopifyOrderId) {
+        matches = [
+          {
+            id: requestedShopifyLineItemId,
+            shopifyOrderId: requestedShopifyOrderId,
+            shopifyOrderName: null,
+            shopifyLineItemId: requestedShopifyLineItemId,
+            shopifySku: null,
+            shopifyProductTitle: null,
+            shopifySizeEU: null,
+            stockxTrackingUrl: null,
+          },
+        ];
+      }
     } else {
       matches = (await prisma.orderMatch.findMany({
         where: { stockxAwb: awb },
@@ -619,7 +689,7 @@ export async function POST(req: NextRequest) {
         })) as OrderMatchSelection[];
         if (byLineItem.length > 0) {
           matches = byLineItem;
-          await prisma.orderMatch
+          if (await mayPersistAwb()) await prisma.orderMatch
             .updateMany({
               where: { shopifyLineItemId: requestedShopifyLineItemId, stockxAwb: null },
               data: { stockxAwb: awb },
@@ -627,6 +697,19 @@ export async function POST(req: NextRequest) {
             .catch((err: any) => {
               console.error("[FULFILL-FROM-AWB] AWB persist failed:", err?.message || err);
             });
+        } else if (requestedShopifyOrderId) {
+          matches = [
+            {
+              id: requestedShopifyLineItemId,
+              shopifyOrderId: requestedShopifyOrderId,
+              shopifyOrderName: null,
+              shopifyLineItemId: requestedShopifyLineItemId,
+              shopifySku: null,
+              shopifyProductTitle: null,
+              shopifySizeEU: null,
+              stockxTrackingUrl: null,
+            },
+          ];
         }
       }
     }
@@ -892,13 +975,26 @@ export async function POST(req: NextRequest) {
         });
       }
     } else {
-      dbItems = selectedMatches.map((m: OrderMatchSelection) => ({
-        sku: m.shopifySku ?? null,
-        title: m.shopifyProductTitle ?? null,
-        sizeEU: m.shopifySizeEU ?? null,
-        quantity: 1,
-        sourceId: m.id,
-      }));
+      // Prefer live order line SKU/title when OrderMatch is missing / stubbed
+      // (unlinked Website-stock GTIN fulfill).
+      const byLineId = new Map(
+        orderLineItems.map((li: any) => [String(li.id), li] as const)
+      );
+      dbItems = selectedMatches.map((m: OrderMatchSelection) => {
+        const live = m.shopifyLineItemId ? byLineId.get(String(m.shopifyLineItemId)) : null;
+        return {
+          sku:
+            m.shopifySku ??
+            live?.sku ??
+            live?.variantSku ??
+            live?.variant?.sku ??
+            null,
+          title: m.shopifyProductTitle ?? live?.title ?? null,
+          sizeEU: m.shopifySizeEU ?? null,
+          quantity: 1,
+          sourceId: m.shopifyLineItemId || m.id,
+        };
+      });
     }
 
     const buildResult = buildLineItemsByFulfillmentOrder(
@@ -965,7 +1061,25 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const shouldCallSwissPost = swissPostEnabled || process.env.SWISS_POST_ENABLE === "1";
+    const recipientCountry =
+      orderInfo?.labelShippingAddress?.countryCodeV2 || orderInfo?.shippingAddress?.countryCodeV2;
+    const useEurosender = shouldShipWithEurosender(recipientCountry);
+    // An already-fulfilled order must never buy a second (paid) label.
+    if (useEurosender && skipShopifyFulfillment) {
+      await finishOnError("Order already fulfilled: reprint from Eurosender");
+      lockResolved = true;
+      return NextResponse.json(
+        {
+          ok: false,
+          status: "INVALID" as FulfillStatus,
+          awb,
+          error: "Commande déjà expédiée : réimprimer l'étiquette depuis Eurosender.",
+        },
+        { status: 409 }
+      );
+    }
+    const shouldCallSwissPost =
+      !useEurosender && (swissPostEnabled || process.env.SWISS_POST_ENABLE === "1");
 
     let swissPostResult: Awaited<ReturnType<typeof requestSwissPostLabel>> | null = null;
     let swissPostLabelId: string | null = null;
@@ -974,6 +1088,9 @@ export async function POST(req: NextRequest) {
     let labelFilePath: string | null = null;
     let printJobResult: PrintJobResult | null = null;
     let labelData: LabelDataPayload | null = null;
+    /** Eurosender abroad: the commercial invoice to print (A4) and put in the box. */
+    let exportInvoice: { base64: string; mimeType: string } | null = null;
+    let eurosenderOrderCode: string | null = null;
     let labelGeneratedAt: Date | null = null;
     let trackingNumberForFulfillment = awb;
     let trackingCompanyForFulfillment = trackingCompany || "Swiss Post";
@@ -993,7 +1110,7 @@ export async function POST(req: NextRequest) {
         const payload =
           swissPostPayload && typeof swissPostPayload === "object"
             ? swissPostPayload
-            : buildSwissPostPayload(orderInfo, awb, selectedFrankingLicense, preferredLineItemIds);
+            : buildSwissPostPayload(orderInfo, awb, selectedFrankingLicense, preferredLineItemIds, forceExpress);
         console.log("[SWISS POST] payload", payload);
         // Durable lock BEFORE any Swiss Post HTTP — never swallow DB failure then call.
         try {
@@ -1044,6 +1161,28 @@ export async function POST(req: NextRequest) {
         }
         console.log("[SWISS POST] response", swissRes);
         swissPostStatus = swissRes.ok ? "OK" : `HTTP_${swissRes.status}`;
+        if (!swissRes.ok && swissRes.status === 400) {
+          // Swiss Post validation reject: no item created → safe to fix data and retry with same key.
+          const validationErrors = parseSwissPostValidationErrors(swissRes.data);
+          const rejectMessage = describeSwissPostValidationErrors(validationErrors);
+          await failFulfillAttemptBeforeExternal({
+            idempotencyKey: activeIdempotencyKey,
+            error: rejectMessage,
+          }).catch(() => null);
+          lockResolved = true;
+          return NextResponse.json(
+            {
+              ok: false,
+              status: "SWISS_POST_REJECTED" as FulfillStatus,
+              awb,
+              error: rejectMessage,
+              swissPostStatus,
+              swissPostResponse: swissRes.data,
+              healedFields: swissRes.healedFields ?? [],
+            },
+            { status: 422 }
+          );
+        }
         if (!swissRes.ok) {
           await markExternalSideEffectUnknown({
             idempotencyKey: activeIdempotencyKey,
@@ -1099,9 +1238,7 @@ export async function POST(req: NextRequest) {
         }
         trackingNumberForFulfillment = swissPostLabelId;
         trackingCompanyForFulfillment = "Swiss Post";
-        trackingUrl = `https://service.post.ch/ekp-web/ui/entry/search/${encodeURIComponent(
-          swissPostLabelId
-        )}`;
+        trackingUrl = buildSwissPostTrackingUrl(swissPostLabelId);
 
         const labelPayload = extractLabelPayload(swissRes.data);
         if (labelPayload?.base64) {
@@ -1183,6 +1320,111 @@ export async function POST(req: NextRequest) {
       }).catch(() => null);
       lockResolved = true;
       return NextResponse.json(payload, { status: 200 });
+    }
+
+    if (useEurosender) {
+      const units = lineItemsByFulfillmentOrder.flatMap((fo) =>
+        fo.fulfillmentOrderLineItems.map((li) => {
+          const node = map.order!.fulfillmentOrders.nodes
+            .find((n) => n.id === fo.fulfillmentOrderId)
+            ?.lineItems.nodes.find((x) => x.id === li.id);
+          return { lineItemId: String(node?.lineItem?.id || ""), quantity: li.quantity };
+        })
+      );
+      const recipient = toRecipient(orderInfo);
+      const address = orderInfo?.labelShippingAddress ?? orderInfo?.shippingAddress;
+      // Anything wrong here fails before money is spent, so the scan can be retried.
+      const draft = buildEurosenderOrder({
+        orderName: map.order.name,
+        recipient: {
+          ...recipient,
+          name: address?.name || recipient.name1,
+          street: [address?.address1, address?.address2].filter(Boolean).join(" "),
+          phone: address?.phone || orderInfo?.phone,
+          country: recipientCountry,
+        },
+        lines: await fetchShippedLines(shopifyOrderId, units),
+        pickup: await fetchPickupPlace(),
+        pickupDate: todayPickupDate(),
+      });
+      const order = await validateEurosenderOrderWithPickup(draft);
+      await markExternalSideEffectUnknownBeforeRequest({
+        idempotencyKey: activeIdempotencyKey,
+        error: "Eurosender order request in flight",
+        partialResult: { phase: "eurosender_request" },
+      });
+      externalSideEffectStarted = true;
+      const orderCode = await createEurosenderOrder(order);
+      await markExternalSideEffectConfirmed({
+        idempotencyKey: activeIdempotencyKey,
+        partialResult: { phase: "eurosender_ok", eurosenderOrderCode: orderCode },
+      });
+      // Courier as late as possible today (packing first); before the label, which may wait for it.
+      const pickupWindow = await scheduleLatestPickup(orderCode);
+      if (pickupWindow) warnings.push(`Retrait Eurosender ${pickupWindow.date ?? ""} entre ${pickupWindow.from} et ${pickupWindow.to}.`.replace("  ", " "));
+      else warnings.push(`Créneau de retrait Eurosender ${orderCode} pas réservé : créneau par défaut d'Eurosender.`);
+      const label = await waitForEurosenderLabel(orderCode);
+      if (!label) {
+        lockResolved = true;
+        return NextResponse.json(
+          {
+            ok: false,
+            status: "RECONCILIATION_REQUIRED" as FulfillStatus,
+            awb,
+            eurosenderOrderCode: orderCode,
+            error: `Commande Eurosender ${orderCode} créée et payée, étiquette pas encore prête. Ne pas rescanner : imprimer depuis Eurosender.`,
+          },
+          { status: 409 }
+        );
+      }
+      labelGeneratedAt = new Date();
+      trackingNumberForFulfillment = label.trackingNumber;
+      trackingCompanyForFulfillment = "Eurosender";
+      trackingUrl = label.trackingUrl;
+      eurosenderOrderCode = orderCode;
+      if (label.invoiceBase64) exportInvoice = { base64: label.invoiceBase64, mimeType: "application/pdf" };
+      else warnings.push(`Facture export Eurosender ${orderCode} pas encore prête : l'imprimer depuis Eurosender et la mettre dans le carton.`);
+      if (shouldReturnLabelData) {
+        labelData = { base64: label.base64, extension: "pdf", mimeType: extensionToMimeType("pdf") };
+      }
+      try {
+        labelFilePath = await persistLabel(label.base64, "pdf", `${shopifyOrderId}-${orderCode}`);
+        if (localStation) {
+          printJobResult = await maybePrintLabelLocally({
+            base64: label.base64,
+            extension: "pdf",
+            jobName: `${shopifyOrderId}-${orderCode}`,
+          });
+        }
+      } catch (persistError: any) {
+        console.error("[EUROSENDER] Failed to persist/print label:", persistError?.message || persistError);
+      }
+    }
+
+    // Owner rule: customer tracking is ONLY a Swiss Post number (or Eurosender's, abroad). If the Swiss Post label step
+    // was skipped/unavailable, trackingNumberForFulfillment is still the inbound StockX AWB —
+    // refuse here, before any Shopify fulfillment exists.
+    const trackingGuard = guardSwissPostFulfillmentTracking({
+      trackingNumber: trackingNumberForFulfillment,
+      knownStockxAwbs: [awb, ...selectedMatches.map((m) => m.stockxAwb)],
+    });
+    if (!useEurosender && !trackingGuard.ok) {
+      await finishOnError(`${trackingGuard.reason}: ${trackingGuard.message}`);
+      lockResolved = true;
+      return NextResponse.json(
+        {
+          ok: false,
+          status: "TRACKING_NOT_SWISS_POST" as FulfillStatus,
+          awb,
+          reason: trackingGuard.reason,
+          error: trackingGuard.message,
+          swissPostLabelId,
+          swissPostBarcode,
+          swissPost: shouldCallSwissPost ? "attempted" : "skipped",
+          warnings,
+        },
+        { status: 409 }
+      );
     }
 
     const fulfillmentInput = {
@@ -1343,6 +1585,23 @@ export async function POST(req: NextRequest) {
       },
     });
 
+    // Parcel physically scanned = ground truth AWB. StockX API can lag (stale states / reseller swap),
+    // leaving OrderMatch.stockxAwb null forever. Never overwrite an existing AWB. Only a real carrier number
+    // is stored: a product barcode (GTIN path, or an EAN scanned on a damaged parcel) or a typed SKU never is.
+    if (awb && (await mayPersistAwb())) {
+      await prisma.orderMatch
+        .updateMany({
+          where: {
+            id: { in: selectedMatches.map((m) => m.id) },
+            OR: [{ stockxAwb: null }, { stockxAwb: "" }],
+          },
+          data: { stockxAwb: awb },
+        })
+        .catch((err: any) => {
+          console.error("[FULFILL-FROM-AWB] stockxAwb backfill failed", err?.message ?? String(err));
+        });
+    }
+
     // Auto Business ship+fulfill cost for shoe orders (idempotent; recoverable via note marker).
     await upsertShopifyFulfillmentExpenses({
       shopifyOrderId,
@@ -1386,6 +1645,8 @@ export async function POST(req: NextRequest) {
       labelFilePath,
       printJobResult,
       labelData,
+      exportInvoice,
+      eurosenderOrderCode,
       browserPrintConfig,
       warnings,
       swissPost: shouldCallSwissPost ? "attempted" : "skipped",

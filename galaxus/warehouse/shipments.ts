@@ -1,12 +1,22 @@
+import { validateUnitScansForLines, type UnitScanInput, type ValidatedUnitScan } from "@/galaxus/warehouse/unitScans";
 import "server-only";
 
 import type { GalaxusOrder, GalaxusOrderLine, Shipment } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
 import { buildDocNumber } from "@/galaxus/edi/docNumbers";
+import { excludeSuperseded, isSupersededShipment } from "@/galaxus/warehouse/supersededShipment";
 import { allocateSscc } from "@/galaxus/sscc/generator";
 import { generateSsccLabelPdf } from "@/galaxus/labels/ssccLabel";
+import {
+  describeGalaxusWarehouseShipTo,
+  galaxusWarehouseShipToConflict,
+} from "@/galaxus/warehouse/deliverySites";
 import { getStorageAdapter } from "@/galaxus/storage/storage";
 import { packOrderLines } from "./packing";
+import {
+  CANCELLED_ORDER_SHIP_MESSAGE,
+  shipmentBlockedByCancelledOrder,
+} from "@/galaxus/warehouse/cancelledShipmentGuard";
 import { buildProviderKey, extractProviderKeyFromOrderKey, normalizeProviderKey, resolveSupplierCode } from "@/galaxus/supplier/providerKey";
 import { accumulateBestCandidates } from "@/galaxus/exports/gtinSelection";
 import { renderDeliveryNoteHtml } from "@/galaxus/documents/templates/deliveryNote";
@@ -80,11 +90,17 @@ export async function createShipmentsForOrder(options: CreateShipmentsOptions): 
   if (!order) {
     return { status: "error", shipments: [], message: "Order not found" };
   }
+  if (shipmentBlockedByCancelledOrder([order])) {
+    return { status: "error", shipments: [], message: CANCELLED_ORDER_SHIP_MESSAGE };
+  }
 
-  const existingShipments = await prisma.shipment.findMany({
-    where: { orderId: order.id },
-    orderBy: { createdAt: "asc" },
-  });
+  // Wrong-item shipments are kept for audit only; they never block a (re)ship.
+  const existingShipments = excludeSuperseded(
+    await prisma.shipment.findMany({
+      where: { orderId: order.id },
+      orderBy: { createdAt: "asc" },
+    })
+  );
   if (existingShipments.length > 0) {
     const hasPlaced = existingShipments.some((shipment) => Boolean((shipment as any).supplierOrderRef));
     return {
@@ -243,6 +259,9 @@ export async function createManualShipmentsForOrder(
   if (!order) {
     return { status: "error", shipments: [], message: "Order not found" };
   }
+  if (shipmentBlockedByCancelledOrder([order])) {
+    return { status: "error", shipments: [], message: CANCELLED_ORDER_SHIP_MESSAGE };
+  }
   const existingShipments = await prisma.shipment.findMany({
     where: { orderId: order.id },
     orderBy: { createdAt: "asc" },
@@ -257,6 +276,7 @@ export async function createManualShipmentsForOrder(
     const delrStatus = String(shipment?.delrStatus ?? "").toUpperCase();
     const status = String(shipment?.status ?? "").toUpperCase();
     if (status === "MANUAL") return false;
+    if (isSupersededShipment(shipment)) return false;
     if (shipment?.delrSentAt) return false;
     if (delrStatus === "UPLOADED") return false;
     return true;
@@ -500,9 +520,7 @@ export type CompositeLineInput = {
 };
 
 function sameGalaxusDeliveryAddress(a: any, b: any): boolean {
-  const norm = (o: any) =>
-    `${String(o?.recipientPostalCode ?? "").trim().toLowerCase()}|${String(o?.recipientAddress1 ?? "").trim().toLowerCase()}|${String(o?.recipientCity ?? "").trim().toLowerCase()}`;
-  return norm(a) === norm(b);
+  return !galaxusWarehouseShipToConflict(a, b);
 }
 
 function buildCompositeDeliveryNoteData(
@@ -635,6 +653,9 @@ export async function createCompositeWarehouseShipment(
     carrierFinal?: string | null;
     shippedAt?: Date | null;
     packageType?: "PARCEL" | "PALLET";
+    /** Per-unit scan evidence; required unless skipUnitScans (partner-run warehouses only). */
+    scans?: UnitScanInput[];
+    skipUnitScans?: boolean;
   }
 ): Promise<CreateShipmentsResult> {
   const prismaAny = prisma as any;
@@ -677,15 +698,20 @@ export async function createCompositeWarehouseShipment(
         return { status: "error", shipments: [], message: `Order not found: ${row.sourceOrderId}` };
       }
       if (!sameGalaxusDeliveryAddress(anchorAny, o)) {
+        const left = describeGalaxusWarehouseShipTo(anchorAny);
+        const right = describeGalaxusWarehouseShipTo(o);
         return {
           status: "error",
           shipments: [],
-          message:
-            "All orders must share the same Galaxus delivery address (postal code, street, city) to combine shipments.",
+          message: `Cannot combine ${left.summary} with ${right.summary}.`,
         };
       }
       orderMap.set(o.id, o);
     }
+  }
+
+  if (shipmentBlockedByCancelledOrder([...orderMap.values()])) {
+    return { status: "error", shipments: [], message: CANCELLED_ORDER_SHIP_MESSAGE };
   }
 
   const lineById = new Map<string, any>();
@@ -718,6 +744,24 @@ export async function createCompositeWarehouseShipment(
     } catch (err: any) {
       return { status: "error", shipments: [], message: err?.message ?? "Invalid order line" };
     }
+  }
+
+  // Scan guard runs before any destructive purge below.
+  let scanRows: ValidatedUnitScan[] = [];
+  if (!options.skipUnitScans) {
+    const scanCheck = validateUnitScansForLines(
+      packed.map((p) => ({
+        lineId: String(p.line.id),
+        sourceOrderId: String(p.sourceOrder.id),
+        quantity: p.quantity,
+        gtin: (p.line as any).gtin,
+      })),
+      Array.isArray(options.scans) ? options.scans : []
+    );
+    if (!scanCheck.ok) {
+      return { status: "error", shipments: [], message: scanCheck.message };
+    }
+    scanRows = scanCheck.rows;
   }
 
   const providerKeys = new Set<string>();
@@ -855,8 +899,15 @@ export async function createCompositeWarehouseShipment(
         packageType,
         shippedAt,
         delrStatus: "PENDING",
+        requiresUnitScans: !options.skipUnitScans,
       },
     });
+
+    if (scanRows.length > 0) {
+      await tx.shipmentUnitScan.createMany({
+        data: scanRows.map((r) => ({ ...r, shipmentId: shipment.id })),
+      });
+    }
 
     await tx.shipmentItem.createMany({
       data: packed.map((item) => ({

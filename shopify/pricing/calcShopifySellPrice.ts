@@ -26,38 +26,41 @@ export type ShopifyPricingRule = "half" | "lego" | "manual_override";
 export const SHOPIFY_CPA_CAP_HALF = 24.0;
 
 // ---------------------------------------------------------------------------
-// LOCKED Shopify sell formula (v2026-10-11) — manual constants only.
-// Do not silently update from Shopify plan data or payment-method mix.
+// LOCKED Shopify sell formula (v2026-11-09) — volume sweet-spot structure.
+// Shape of 2026-09-19 (ads + CM2 as % of sell, no fixed ads/profit CHF),
+// with real StockX CH checkout cost (raw × 1.1065 + 20).
+//
 // shopifySellPrice =
-//   (sourceCostChf + fixedFulfillmentAndShippingChf + adsPerOrderChf + targetProfitPerOrderChf)
-//   / (1 - blendedPaymentCostRate - VATFlatRate - discountLeakageRate - paidAdsRate - targetCM2Rate)
-// then ceil to whole CHF (WeTheNew-style clean francs; never below floor).
-// sourceCostChf = real StockX checkout cost: raw × 1.1065 + 20.
-// No …9/…5 psych bump.
+//   (sourceCostChf + fixedFulfillmentAndShippingChf)
+//   / (1 - blendedPaymentCostRate - VATFlatRate - paidAdsRate - targetCM2Rate)
+// then ceil to whole CHF.
+// sourceCostChf = raw × 1.1065 + 20.
+// Express uses the same locked calc (no flat +20 surcharge).
 // ---------------------------------------------------------------------------
-export const SHOPIFY_PRICING_LOCK_VERSION = "2026-10-11-profit-15-plus-3pct";
+export const SHOPIFY_PRICING_LOCK_VERSION = "2026-11-17-aug19-ceil";
 /** Measured Sep 2026 per order: fulfilment 6.2 + postage 4.7 + apps 3.2 + fixed 0.4. */
 export const SHOPIFY_FIXED_FULFILLMENT_AND_SHIPPING_CHF = 14.5;
-/** Shopify payouts Jan–Sep 2026 = 97.1% of net sales (fees + refunds). No +0.30. */
+/** Shopify payouts Jan–Sep 2026 = 97.1% of net sales (fees + refunds). */
 export const SHOPIFY_BLENDED_PAYMENT_COST_RATE = 0.029;
 /** Saldo VAT rate. */
 export const SHOPIFY_VAT_FLAT_RATE = 0.021;
 /**
- * Discount codes used at checkout: 2.96% of website sales over the 90 days to Oct 2026.
- * Comes off the paid price after the formula, so the formula must carry it.
+ * @deprecated Not in this lock. Kept at 0 so old call sites that still subtract it
+ * from the denom do not change the locked price.
  */
-export const SHOPIFY_DISCOUNT_LEAKAGE_RATE = 0.03;
+export const SHOPIFY_DISCOUNT_LEAKAGE_RATE = 0;
 /**
- * Ads per order = fixed part + share of price. Blended Google spend per order
- * (90 days to Oct 2026) rises with price but not proportionally: ~21 CHF under
- * 100, ~41 at 150–400, ~60 above 400. 18 + 7% of price fits that curve.
+ * @deprecated Ads are a share of sell again (SHOPIFY_PAID_ADS_RATE). Kept at 0.
  */
-export const SHOPIFY_ADS_PER_ORDER_CHF = 18;
-export const SHOPIFY_PAID_ADS_RATE = 0.07;
-/** Profit per StockX pair after every cost (owner target: 15 CHF). */
-export const SHOPIFY_TARGET_PROFIT_PER_ORDER_CHF = 15;
-/** Extra profit share on top of the fixed 15 CHF: pays for capital, return and fraud risk on expensive pairs. */
-export const SHOPIFY_TARGET_CM2_RATE = 0.03;
+export const SHOPIFY_ADS_PER_ORDER_CHF = 0;
+/** Ads share of sell — matches high-volume week CPA (~15% of ~180 CHF ≈ 27 CHF). */
+export const SHOPIFY_PAID_ADS_RATE = 0.15;
+/**
+ * @deprecated Fixed profit CHF removed; CM2 is SHOPIFY_TARGET_CM2_RATE only.
+ */
+export const SHOPIFY_TARGET_PROFIT_PER_ORDER_CHF = 0;
+/** Target contribution after reserved fees/ads (12% of sell). */
+export const SHOPIFY_TARGET_CM2_RATE = 0.12;
 
 /** Exact floor before storefront publish (centime). */
 export function ceilToCentime(value: number): number {
@@ -79,7 +82,6 @@ export function shopifyLockedDenom(): number {
     1 -
     SHOPIFY_BLENDED_PAYMENT_COST_RATE -
     SHOPIFY_VAT_FLAT_RATE -
-    SHOPIFY_DISCOUNT_LEAKAGE_RATE -
     SHOPIFY_PAID_ADS_RATE -
     SHOPIFY_TARGET_CM2_RATE
   );
@@ -99,18 +101,16 @@ export function calcShopifySellFromSourceCost(sourceCostChf: number): number | n
   if (!Number.isFinite(C) || C <= 0) return null;
   const denom = shopifyLockedDenom();
   if (!(denom > 0)) return null;
-  return ceilToWholeFranc(
-    (C +
-      SHOPIFY_FIXED_FULFILLMENT_AND_SHIPPING_CHF +
-      SHOPIFY_ADS_PER_ORDER_CHF +
-      SHOPIFY_TARGET_PROFIT_PER_ORDER_CHF) /
-      denom
-  );
+  return ceilToWholeFranc((C + SHOPIFY_FIXED_FULFILLMENT_AND_SHIPPING_CHF) / denom);
 }
 
 /**
- * Locked Shopify sell from StockX raw ask.
- * sourceCost = raw×1.1065+20 (sneakers) or raw×1.10+legoShip (LEGO markup path separate).
+ * Shopify sell from StockX raw ask — **2026-11-17 revert to the 19-Aug-2026 formula**.
+ *
+ * That formula ran 3–23 Aug (Google Ads: ROAS 5.3–5.7, ~1.2% click→sale). Prices are
+ * ~12–18% below the 2026-11-09 lock. Ported from commit ff08281c (hybrid ads-cost
+ * model): % path up to 190 CHF, CPA-cap path above, brand/category margin discounts,
+ * low-AOV floor, express +5%, psychological round-up. Profitability is not guaranteed.
  */
 export function calcShopifySellPrice(input: CalcShopifySellPriceInput): number | null {
   const stockxRaw = Number(input.stockxRaw);
@@ -118,6 +118,7 @@ export function calcShopifySellPrice(input: CalcShopifySellPriceInput): number |
 
   const productHandle = String(input.productHandle ?? "");
   const productName = String(input.productName ?? "");
+  const brand = String(input.brand ?? "");
   const category =
     typeof input.productCategory === "string" &&
     (input.productCategory === "sneakers" ||
@@ -128,17 +129,72 @@ export function calcShopifySellPrice(input: CalcShopifySellPriceInput): number |
           productHandle,
           productName,
         });
+  const isExpress = Boolean(input.isExpress);
 
+  const PSP = 0.032;
+  const VAT = 0.023;
+  const ADS_PCT = 0.19;
+  const CPA_CAP = 17.0;
+  const CM2_TARGET = 0.19;
+  const SHIP_F = isExpress ? 15.0 : 7.0;
+  const EXPRESS_UPSELL_PCT = 0.05;
+  const BRAND_MARGIN_DISCOUNT = 0.1; // Onitsuka sneakers
+  const SAUCONY_MARGIN_DISCOUNT = 0.08;
+  const SNEAKER_MARGIN_DISCOUNT = 0.05;
+  const CLOTHING_MARGIN_DISCOUNT = 0.02;
+  const LOW_AOV_COST_THRESHOLD = 100.0;
+  const LOW_AOV_MIN_MARGIN = 50.0;
+  const LOW_AOV_FULFIL = isExpress ? 15.0 : 13.0;
+
+  const handleLower = productHandle.toLowerCase();
+  const brandLower = brand.toLowerCase();
   const isLego = category === "lego";
 
+  let C: number;
   if (isLego) {
-    const legoShipping = getLegoInboundShippingChf(productHandle);
-    const C = stockxRaw * 1.1 + legoShipping;
-    const finalPriceRaw = (C + SHOPIFY_FIXED_FULFILLMENT_AND_SHIPPING_CHF) * 1.33;
+    C = stockxRaw * 1.1 + getLegoInboundShippingChf(productHandle);
+  } else {
+    C = stockxRaw * 1.08 + 20.0;
+  }
+  const C_plus_ship = C + SHIP_F;
+
+  if (isLego) {
+    let finalPriceRaw = C_plus_ship * 1.33;
+    if (isExpress) finalPriceRaw *= 1 + EXPRESS_UPSELL_PCT;
     return ceilToWholeFranc(finalPriceRaw);
   }
 
-  return calcShopifySellFromSourceCost(stxSourceCostChfFromRaw(stockxRaw));
+  const kPct = 1.0 / (1.0 - (PSP + VAT + ADS_PCT + CM2_TARGET));
+  const pricePct = C_plus_ship * kPct;
+
+  // Ads cost = min(19% of sell, CPA_CAP): price is the lower of the two solutions.
+  // (Old branch at pricePct<=190 made price drop when cost rose, ~raw 74→75.)
+  const denomCap = 1.0 - (PSP + VAT + CM2_TARGET);
+  const priceCap = (C_plus_ship + CPA_CAP) / denomCap;
+  const finalPriceRawBase = Math.min(pricePct, priceCap);
+  let finalPriceRaw: number = finalPriceRawBase;
+
+  const isSaucony = brandLower.includes("saucony") || (handleLower.includes("saucony") && !brandLower);
+  const isOnitsuka =
+    brandLower.includes("onitsuka") || (handleLower.includes("onitsuka") && !brandLower);
+  const isSneaker = category === "sneakers";
+
+  if (isOnitsuka && isSneaker) {
+    finalPriceRaw *= 1.0 - BRAND_MARGIN_DISCOUNT;
+  } else if (isSaucony && isSneaker) {
+    finalPriceRaw *= 1.0 - SAUCONY_MARGIN_DISCOUNT;
+  } else {
+    finalPriceRaw *= 1.0 - (isSneaker ? SNEAKER_MARGIN_DISCOUNT : CLOTHING_MARGIN_DISCOUNT);
+  }
+
+  if (C <= LOW_AOV_COST_THRESHOLD) {
+    const lowAovFloor = C + LOW_AOV_MIN_MARGIN + LOW_AOV_FULFIL;
+    if (finalPriceRaw < lowAovFloor) finalPriceRaw = lowAovFloor;
+  }
+
+  if (isExpress) finalPriceRaw *= 1 + EXPRESS_UPSELL_PCT;
+
+  return ceilToWholeFranc(finalPriceRaw);
 }
 
 /** Which production rule `calcShopifySellPrice` would apply (never `full`). */
@@ -214,57 +270,47 @@ export function explainShopifySellPrice(
 }
 
 /**
- * Flat CHF surcharge added on top of the standard sell price to guarantee a
- * meaningful express premium on STX dropship variants. Mirrors the warehouse
- * liquidation rule (LIQUIDATION_EXPRESS_SURCHARGE_CHF, default 20).
+ * @deprecated Express no longer adds a flat surcharge. Always returns 0.
+ * Env vars ignored so old configs cannot reintroduce +20.
  */
 export function readStxExpressSurchargeChf(): number {
-  const raw =
-    process.env.STX_EXPRESS_SURCHARGE_CHF ??
-    process.env.SHOPIFY_STX_EXPRESS_SURCHARGE_CHF ??
-    "20";
-  const n = Number.parseFloat(String(raw));
-  if (!Number.isFinite(n) || n < 0) return 20;
-  return n;
+  return 0;
 }
 
 /**
- * Single-offer express premium: express_price = standard_sell + surcharge (ceil).
- * Dual-lane: do NOT use this — each lane uses locked calc independently.
+ * Express floor = standard sell (same locked calc). No flat +20.
+ * When expressCalc is above standard, keep it.
  */
 export function applyStxExpressFloor(
   standardSell: number,
   expressCalc: number | null
 ): number | null {
   if (!Number.isFinite(standardSell) || standardSell <= 0) return expressCalc;
-  const floor = ceilToWholeFranc(standardSell + readStxExpressSurchargeChf());
-  if (expressCalc == null) return floor;
-  // Legacy dual-lane callers: prefer calc when above standard; else surcharge floor.
-  // New dual_lane path skips this helper entirely.
-  return expressCalc <= standardSell ? floor : Math.max(expressCalc, floor);
+  if (expressCalc == null) return ceilToWholeFranc(standardSell);
+  if (expressCalc <= standardSell) return ceilToWholeFranc(standardSell);
+  return ceilToWholeFranc(expressCalc);
 }
 
 export type StxWebsiteSellPrices = {
   normalSell: number | null;
   expressSell: number | null;
   /**
-   * single_plus20 = one StockX offer (or identical buys):
-   *   standard = calc(that buy); express = standard + 20
+   * single_lane = one StockX offer (or identical buys): one price;
+   *   express is only set when an express ask exists
    * dual_lane = distinct standard + express buys:
-   *   standard = calc(standard buy); express = max(calc(express buy), standard) + 20
+   *   standard = locked(standard); express = max(locked(express), standard)
    */
-  mode: "single_plus20" | "dual_lane" | "none";
+  mode: "single_lane" | "dual_lane" | "none";
 };
 
 /**
- * Website STX dual pricing.
+ * Website STX dual pricing:
  *
- * - Only one offer (standard XOR express, or both buys equal):
- *   standard = locked(calc); express = standard + 20 (ceil).
- *   (Express-only: standard still = calc(express buy); express metafield = +20.)
  * - Distinct standard + express StockX asks:
- *   standard = locked(standard buy); express = max(locked(express buy), standard) + 20,
- *   so the express premium is earned on every lane and express never undercuts standard.
+ *   standard = locked(standard buy); express = locked(express buy).
+ *   Never undercut standard. No flat +20.
+ * - Same ask on both lanes, or express only: standard = express = locked(calc).
+ * - Standard only: no express option.
  */
 export function resolveStxWebsiteSellPrices(input: {
   standardBuyPrice: number | null;
@@ -278,9 +324,11 @@ export function resolveStxWebsiteSellPrices(input: {
   const standardBuy =
     input.standardBuyPrice ??
     (delivery === "standard" ? input.fallbackBuyPrice ?? null : null);
+  // Fallback only from the pre-verified lane (`express_expedited`): a shipped active lane
+  // (stored as `express_standard`) is never an express promise on the web shop.
   const expressBuy =
     input.expressBuyPrice ??
-    (delivery.startsWith("express_") ? input.fallbackBuyPrice ?? null : null);
+    (delivery === "express_expedited" ? input.fallbackBuyPrice ?? null : null);
   const soleBuy = standardBuy ?? expressBuy ?? input.fallbackBuyPrice ?? null;
   if (soleBuy == null || !(soleBuy > 0)) {
     return { normalSell: null, expressSell: null, mode: "none" };
@@ -298,18 +346,20 @@ export function resolveStxWebsiteSellPrices(input: {
     if (normalSell == null) return { normalSell: null, expressSell: null, mode: "none" };
     return {
       normalSell,
-      expressSell: ceilToWholeFranc(normalSell + readStxExpressSurchargeChf()),
-      mode: "single_plus20",
+      // No express ask on StockX → no express option. Selling express anyway
+      // meant buying a lane that does not exist, at the standard price.
+      expressSell: expressBuy != null && expressBuy > 0 ? normalSell : null,
+      mode: "single_lane",
     };
   }
 
   const normalSell = input.calcFromBuy(standardBuy!, false);
   if (normalSell == null) return { normalSell: null, expressSell: null, mode: "none" };
   const expressCalc = input.calcFromBuy(expressBuy!, true);
-  const expressBase = Math.max(expressCalc ?? normalSell, normalSell);
+  const expressSell = ceilToWholeFranc(Math.max(expressCalc ?? normalSell, normalSell));
   return {
     normalSell,
-    expressSell: ceilToWholeFranc(expressBase + readStxExpressSurchargeChf()),
+    expressSell,
     mode: "dual_lane",
   };
 }
@@ -337,7 +387,7 @@ export function calcShopifyTouchPrice(input: {
     return Math.round((stockxRaw * 1.1 + shipping) * 100) / 100;
   }
 
-  return Math.round((stockxRaw * 1.08 + 20) * 100) / 100;
+  return Math.round(stxSourceCostChfFromRaw(stockxRaw) * 100) / 100;
 }
 
 function readLiquidationDiscountPct(): number {
@@ -348,8 +398,10 @@ function readLiquidationDiscountPct(): number {
 }
 
 /**
- * Physical liquidation sell on Shopify: **cost minus 30%** (default).
- * compareAt = calcShopifySellPrice(stockx raw) is applied separately.
+ * Old physical liquidation sell: cost × 0.70 (default 30% off).
+ * Warehouse shelf no longer uses this. In-stock physical price is
+ * `warehouseHalfBuyNowPrice` (Buy Now / 2). Convergence must not write this
+ * over a `price_locked` variant that still has physical stock.
  */
 export function calcPhysicalLiquidationSellPrice(costChf: number): number | null {
   if (!Number.isFinite(costChf) || costChf <= 0) return null;

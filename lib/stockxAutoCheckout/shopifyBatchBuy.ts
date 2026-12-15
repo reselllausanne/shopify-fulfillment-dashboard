@@ -11,6 +11,7 @@
  *
  * Default dryRun=true — never Place Order unless confirmLive / --go.
  */
+import type { LiveQuoteHint } from "@/lib/stockxAutoCheckout/liveQuote";
 import { prisma } from "@/app/lib/prisma";
 import { pageLooksLikeCloudflare } from "@/lib/stockxAutoLogin";
 import {
@@ -24,18 +25,38 @@ import {
   type StockxAutoCheckoutResult,
 } from "@/lib/stockxCheckout";
 import { buildStockxBuyUrl } from "@/lib/stockxAutoCheckout/sizeUsFallback";
-import { MAX_ALL_IN_CHF } from "@/lib/stockxAutoCheckout/types";
+import { detectShopifyExpress } from "@/lib/stockxAutoCheckout/detectShopifyExpress";
+import { SHOPIFY_MAX_ALL_IN_CHF, type StockxDesiredLane } from "@/lib/stockxAutoCheckout/types";
+import { shopifyStockxAccount } from "@/lib/stockxBuyer/shopifyStockxAccount";
 import type { BrowserContext, Page } from "playwright";
 
 /** Sit on CF then abort — never rotate through 20 stickies. */
 const CF_ABORT_MS = 45_000;
 const CF_PROBE_MS = 8_000;
+/**
+ * The FIRST direct (datacenter) attempt almost always hits Cloudflare on the VPS, so
+ * don't waste the full 45s sitting on it — probe briefly then fall back to one sticky.
+ * Env STOCKX_CF_DIRECT_PROBE_MS (default 12s). Saves ~33s per batch on the VPS.
+ */
+const CF_DIRECT_PROBE_MS = Math.max(
+  4_000,
+  Number(process.env.STOCKX_CF_DIRECT_PROBE_MS ?? "12000")
+);
 
 export type ShopifyBatchBuyItem = {
   orderName: string;
   slug: string;
   sizeEU: string;
   lineItemId?: string | null;
+  /**
+   * Buy lane. If omitted, resolved from the customer's Shopify delivery choice
+   * (Express → EXPRESS, else STANDARD). Set explicitly to force a lane.
+   */
+  ship?: StockxDesiredLane;
+  /** Rebuy over a CANCELLED StockX match (relinks the Shopify line). */
+  allowRebuyOfCancelled?: boolean;
+  /** Live pckt lane totals taken by the supervisor gate; the checkout checks the page against them. */
+  liveQuote?: LiveQuoteHint | null;
 };
 
 export type ShopifyBatchBuyItemResult = {
@@ -45,18 +66,22 @@ export type ShopifyBatchBuyItemResult = {
   stickyRotates: number;
   proxyLabel: string | null;
   navMethod?: "soft_search" | "hard_goto" | "cf" | "skipped" | "direct";
+  lane?: StockxDesiredLane;
   result: StockxAutoCheckoutResult | { kind: "aborted"; reason: string; detail?: string };
 };
 
 export type ShopifyBatchBuySummary = {
   dryRun: boolean;
-  desiredLane: "STANDARD";
+  /** Dominant lane used across the batch (per-item lane is on each result). */
+  desiredLane: StockxDesiredLane | "MIXED";
   attempted: number;
   bought: number;
   aborted: number;
   skipped: number;
   needsHuman: number;
   stoppedOn402: boolean;
+  /** Total residential/direct transfer MB across all sessions this batch. */
+  bandwidthMb: number;
   items: ShopifyBatchBuyItemResult[];
 };
 
@@ -66,7 +91,75 @@ type LiveSession = {
   proxy: PlaywrightProxyConfig | null;
   /** 0 = direct; 1 = one sticky fallback for whole batch. */
   stickyUsed: number;
+  /** Cumulative transfer MB for this session (metered + capped). */
+  bandwidthMb: () => number;
 };
+
+/**
+ * Stable sort: items the CUSTOMER chose Express for come FIRST, everything else
+ * keeps original order. Express orders are time-critical and get forgotten, so
+ * buy them before the browser session risks CF / 402.
+ */
+export function sortExpressFirst<T>(
+  items: T[],
+  isExpress: (item: T) => boolean
+): { sorted: T[]; expressCount: number } {
+  const express: T[] = [];
+  const rest: T[] = [];
+  for (const item of items) {
+    if (isExpress(item)) express.push(item);
+    else rest.push(item);
+  }
+  return { sorted: [...express, ...rest], expressCount: express.length };
+}
+
+function normalizeOrderName(orderName: string): string {
+  return orderName.startsWith("#") ? orderName : `#${orderName}`;
+}
+
+/**
+ * Resolve customer Express choice per batch item via Shopify order-by-name.
+ * Read-only lookup (no browser / proxy). Ambiguous / failure → Standard (false).
+ */
+async function resolveExpressFlags(
+  items: ShopifyBatchBuyItem[]
+): Promise<Map<string, boolean>> {
+  const flags = new Map<string, boolean>();
+  const { POST } = await import("@/app/api/shopify/order-by-name/route");
+  for (const item of items) {
+    const name = normalizeOrderName(item.orderName);
+    if (flags.has(name)) continue;
+    try {
+      const res = await POST(
+        new Request("http://local/api/shopify/order-by-name", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ orderName: name }),
+        }) as any
+      );
+      const json: any = await res.json();
+      const lines: any[] = Array.isArray(json?.lineItems) ? json.lineItems : [];
+      const line =
+        (item.lineItemId
+          ? lines.find((l) => String(l.lineItemId) === String(item.lineItemId))
+          : null) ?? lines[0];
+      const express = line
+        ? detectShopifyExpress({
+            deliveryMode: line.deliveryMode ?? null,
+            deliveryModeLabel: line.deliveryModeLabel ?? null,
+            shippingLineTitles: line.shippingLineTitles ?? null,
+          })
+        : false;
+      flags.set(name, express);
+    } catch (e: any) {
+      console.warn(
+        `[SHOPIFY-BATCH-BUY] express detect failed for ${name}: ${e?.message || e}`
+      );
+      flags.set(name, false);
+    }
+  }
+  return flags;
+}
 
 class Proxy402Error extends Error {
   constructor(detail: string) {
@@ -95,7 +188,10 @@ async function sitCfOrAbort(page: Page, budgetMs = CF_ABORT_MS): Promise<boolean
   return !(await isCf(page));
 }
 
-async function warmBuyingOrders(page: Page): Promise<{ ok: boolean; cf: boolean }> {
+async function warmBuyingOrders(
+  page: Page,
+  cfBudgetMs = CF_ABORT_MS
+): Promise<{ ok: boolean; cf: boolean }> {
   try {
     await page.goto("https://stockx.com/buying/orders", {
       waitUntil: "domcontentloaded",
@@ -107,7 +203,7 @@ async function warmBuyingOrders(page: Page): Promise<{ ok: boolean; cf: boolean 
   }
   await page.waitForTimeout(Math.min(CF_PROBE_MS, 6_000));
   if (await isCf(page)) {
-    const cleared = await sitCfOrAbort(page, CF_ABORT_MS);
+    const cleared = await sitCfOrAbort(page, cfBudgetMs);
     return { ok: cleared, cf: !cleared };
   }
   return { ok: true, cf: false };
@@ -174,6 +270,7 @@ async function openSession(opts: {
     );
   }
   const launched = await launchStockxContext({
+    account: shopifyStockxAccount(),
     proxy: opts.proxy,
     useStickyProxy: Boolean(opts.proxy),
   });
@@ -182,6 +279,7 @@ async function openSession(opts: {
     page: launched.page,
     proxy: launched.proxy,
     stickyUsed: opts.stickyUsed,
+    bandwidthMb: () => launched.bandwidth.mb(),
   };
 }
 
@@ -190,13 +288,27 @@ async function openSession(opts: {
  * Never rotate stickies on CF (GB killer).
  */
 async function ensureWarmSession(): Promise<LiveSession> {
-  // Never force MODE=always here — that burned ~10GB via challenges.cloudflare.com.
+  // MODE=always is an explicit operator choice (VPS direct IP renders blank/guest checkout):
+  // start on ONE sticky proxy. Other modes keep direct-first (~10GB was once burned on CF challenges).
+  if (stockxBrowserProxyMode() === "always") {
+    const sticky = nextStockxPlaywrightProxy();
+    if (sticky) {
+      const forced = await openSession({ proxy: sticky, stickyUsed: 1 });
+      const w = await warmBuyingOrders(forced.page);
+      if (w.cf) {
+        await forced.ctx.close().catch(() => undefined);
+        throw new Error("Cloudflare/Turnstile on the sticky proxy (mode=always) — abort batch, no rotate storm");
+      }
+      return forced;
+    }
+  }
   let session = await openSession({ proxy: null, stickyUsed: 0 });
-  let warm = await warmBuyingOrders(session.page);
+  // Short probe on the doomed direct attempt, then fall straight to one sticky.
+  let warm = await warmBuyingOrders(session.page, CF_DIRECT_PROBE_MS);
 
   if (warm.cf && stockxBrowserProxyMode() !== "off") {
     console.warn(
-      "[SHOPIFY-BATCH-BUY] direct CF after ≤45s sit — trying ONE sticky (no rotate storm)"
+      `[SHOPIFY-BATCH-BUY] direct CF after ≤${Math.round(CF_DIRECT_PROBE_MS / 1000)}s probe — trying ONE sticky (no rotate storm)`
     );
     await session.ctx.close().catch(() => undefined);
     const sticky = nextStockxPlaywrightProxy();
@@ -216,10 +328,27 @@ async function ensureWarmSession(): Promise<LiveSession> {
   return session;
 }
 
-async function alreadyMatchedOrder(orderName: string): Promise<string | null> {
+export function isBrowserClosedError(e: unknown): boolean {
+  return /has been closed|Browser closed|browser has disconnected|Target closed/i.test(String((e as Error)?.message ?? e));
+}
+
+async function alreadyMatchedOrder(
+  orderName: string,
+  lineItemId?: string | null
+): Promise<string | null> {
   const name = orderName.startsWith("#") ? orderName : `#${orderName}`;
+  // Multi-line orders: match the LINE, not the order. Otherwise buying line 1 makes line 2
+  // look "already matched" and the second pair is never bought.
+  const lineId = String(lineItemId ?? "").trim();
+  const ids = lineId ? [lineId, lineId.replace(/\D/g, "")].filter(Boolean) : [];
   const hit = await prisma.orderMatch.findFirst({
-    where: { shopifyOrderName: name, stockxOrderNumber: { not: "" } },
+    where: ids.length
+      ? {
+          shopifyLineItemId: { in: ids },
+          stockxOrderNumber: { not: "" },
+          NOT: { stockxOrderNumber: { startsWith: "pp:" } },
+        }
+      : { shopifyOrderName: name, stockxOrderNumber: { not: "" } },
     select: { stockxOrderNumber: true },
   });
   const n = hit?.stockxOrderNumber?.trim();
@@ -236,10 +365,15 @@ export async function runShopifyBatchBuy(options: {
   /** Must be true to Place Order. */
   confirmLive?: boolean;
   maxAllInChf?: number;
+  /** Session spend cap: true → stop before the next checkout. Not a failure. */
+  shouldStop?: () => boolean | Promise<boolean>;
+  /** After a real purchase. "stop" ends the batch (cap reached). */
+  onBought?: (totalChf: number | null) => void | Promise<void | "stop">;
+  /** After each item. true → leave the rest of this batch for the other queue. */
+  onResult?: (result: { kind?: string; reason?: string | null; stockxOrderNumber?: string | null }) => boolean | Promise<boolean>;
 }): Promise<ShopifyBatchBuySummary> {
   const dryRun = options.confirmLive === true ? false : options.dryRun !== false;
-  const desiredLane = "STANDARD" as const;
-  const maxAllInChf = Math.min(MAX_ALL_IN_CHF, Number(options.maxAllInChf ?? MAX_ALL_IN_CHF));
+  const maxAllInChf = Math.min(SHOPIFY_MAX_ALL_IN_CHF, Number(options.maxAllInChf ?? SHOPIFY_MAX_ALL_IN_CHF));
 
   const out: ShopifyBatchBuyItemResult[] = [];
   let bought = 0;
@@ -247,27 +381,57 @@ export async function runShopifyBatchBuy(options: {
   let skipped = 0;
   let needsHuman = 0;
   let stoppedOn402 = false;
+  let bandwidthMb = 0;
+  const lanesUsed = new Set<StockxDesiredLane>();
+
+  // Express-priority: buy customer-chosen Express orders first (stable sort).
+  const expressFlags = await resolveExpressFlags(options.items);
+  const { sorted: orderedItems, expressCount } = sortExpressFirst(
+    options.items,
+    (it) => expressFlags.get(normalizeOrderName(it.orderName)) ?? false
+  );
+  console.log(
+    `[SHOPIFY-BATCH-BUY] express-priority: ${expressCount} express first`
+  );
 
   let session: LiveSession | null = null;
+  const openCheckout = async (): Promise<LiveSession> => {
+    if (!session) session = await ensureWarmSession();
+    return session;
+  };
+  // Chrome died (crash, deploy, manual cleanup): close what is left and open a new one for the
+  // rest of the batch instead of failing every remaining line (2026-12: 43 lines in 7 days).
+  const dropDeadSession = async (why: string): Promise<void> => {
+    const s = session as LiveSession | null;
+    if (!s) return;
+    console.warn(`[SHOPIFY-BATCH-BUY] browser closed (${why}) — reopening for the rest of the batch`);
+    bandwidthMb += s.bandwidthMb();
+    await s.ctx.close().catch(() => undefined);
+    session = null;
+  };
   try {
-    session = await ensureWarmSession();
-
-    for (const item of options.items) {
+    for (const item of orderedItems) {
+      if (options.shouldStop && (await options.shouldStop())) {
+        console.warn("[SHOPIFY-BATCH-BUY] spend cap — stop before next order");
+        break;
+      }
       const orderName = item.orderName.startsWith("#")
         ? item.orderName
         : `#${item.orderName}`;
       const slug = item.slug.trim();
       const sizeEU = item.sizeEU.trim();
 
-      const matched = await alreadyMatchedOrder(orderName);
+      const matched = item.allowRebuyOfCancelled
+        ? null
+        : await alreadyMatchedOrder(orderName, item.lineItemId);
       if (matched) {
         skipped += 1;
         out.push({
           orderName,
           slug,
           sizeEU,
-          stickyRotates: session.stickyUsed,
-          proxyLabel: session.proxy?.label ?? null,
+          stickyRotates: session?.stickyUsed ?? 0,
+          proxyLabel: session?.proxy?.label ?? null,
           navMethod: "skipped",
           result: {
             kind: "skipped",
@@ -279,9 +443,16 @@ export async function runShopifyBatchBuy(options: {
         continue;
       }
 
+      if (session && (session as LiveSession).page.isClosed()) await dropDeadSession("page closed");
       let nav: { ok: boolean; method: "soft_search" | "hard_goto" | "cf" };
       try {
-        nav = await softNavToPdp(session.page, slug, null);
+        try {
+          nav = await softNavToPdp((await openCheckout()).page, slug, null);
+        } catch (e) {
+          if (!isBrowserClosedError(e)) throw e;
+          await dropDeadSession(String((e as Error)?.message || e).slice(0, 80));
+          nav = await softNavToPdp((await openCheckout()).page, slug, null);
+        }
       } catch (e) {
         if (e instanceof Proxy402Error) {
           stoppedOn402 = true;
@@ -290,8 +461,8 @@ export async function runShopifyBatchBuy(options: {
             orderName,
             slug,
             sizeEU,
-            stickyRotates: session.stickyUsed,
-            proxyLabel: session.proxy?.label ?? null,
+            stickyRotates: session?.stickyUsed ?? 0,
+            proxyLabel: session?.proxy?.label ?? null,
             navMethod: "cf",
             result: { kind: "aborted", reason: "proxy_402", detail: e.message },
           });
@@ -300,6 +471,19 @@ export async function runShopifyBatchBuy(options: {
         }
         throw e;
       }
+      if (!session) {
+        aborted += 1;
+        out.push({
+          orderName,
+          slug,
+          sizeEU,
+          stickyRotates: 0,
+          proxyLabel: null,
+          navMethod: "cf",
+          result: { kind: "aborted", reason: "setup", detail: "checkout session did not open" },
+        });
+        continue;
+      }
 
       if (!nav.ok) {
         // One sticky fallback for whole batch if still on direct.
@@ -307,6 +491,7 @@ export async function runShopifyBatchBuy(options: {
           console.warn(
             `[SHOPIFY-BATCH-BUY] CF on ${orderName} via direct — switching to ONE sticky for rest of batch`
           );
+          bandwidthMb += session.bandwidthMb();
           await session.ctx.close().catch(() => undefined);
           const sticky = nextStockxPlaywrightProxy();
           if (!sticky) {
@@ -340,10 +525,11 @@ export async function runShopifyBatchBuy(options: {
               result: {
                 kind: "aborted",
                 reason: "cf_sticky_abort",
-                detail: "CF after ≤45s on one sticky — abort item (no rotate)",
+                detail: "CF after ≤45s on one sticky — STOP batch (no rotate)",
               },
             });
-            continue;
+            console.error("[SHOPIFY-BATCH-BUY] one sticky CF — STOP batch (no pool burn)");
+            break;
           }
           nav = await softNavToPdp(session.page, slug, null);
         }
@@ -361,12 +547,24 @@ export async function runShopifyBatchBuy(options: {
           result: {
             kind: "aborted",
             reason: "cf_abort_45s",
-            detail: "CF after ≤45s sit — abort item, no sticky rotate",
+            detail:
+              session.stickyUsed >= 1
+                ? "CF on sole sticky ≤45s — STOP batch (no rotate)"
+                : "CF after ≤45s sit — abort item, no sticky rotate",
           },
         });
+        if (session.stickyUsed >= 1) {
+          console.error("[SHOPIFY-BATCH-BUY] sole sticky CF mid-batch — STOP");
+          break;
+        }
         await warmBuyingOrders(session.page).catch(() => undefined);
         continue;
       }
+
+      // Lane = explicit item.ship override, else the customer's Shopify Express choice.
+      const itemLane: StockxDesiredLane =
+        item.ship ?? (expressFlags.get(orderName) ? "EXPRESS" : "STANDARD");
+      lanesUsed.add(itemLane);
 
       const result = await runStockxAutoCheckoutForOrder({
         orderName,
@@ -375,7 +573,9 @@ export async function runShopifyBatchBuy(options: {
         sizeEUOverride: sizeEU,
         maxAllInChf,
         dryRun,
-        desiredLane,
+        desiredLane: itemLane,
+        allowRebuyOfCancelled: item.allowRebuyOfCancelled,
+        liveQuote: item.liveQuote ?? null,
         reuse: { ctx: session.ctx, page: session.page },
         skipGoto: true,
       });
@@ -388,11 +588,32 @@ export async function runShopifyBatchBuy(options: {
         orderName,
         slug,
         sizeEU,
+        lane: itemLane,
         stickyRotates: session.stickyUsed,
         proxyLabel: session.proxy?.label ?? null,
         navMethod: session.proxy ? nav.method : "direct",
         result,
       });
+
+      if (result.kind === "easy_buy" && !dryRun && options.onBought) {
+        const total = "totalChf" in result ? result.totalChf ?? null : null;
+        const stop = await options.onBought(total);
+        if (stop === "stop") {
+          console.warn("[SHOPIFY-BATCH-BUY] spend cap — stop after this purchase");
+          break;
+        }
+      }
+
+      if (options.onResult && (await options.onResult(result as { kind?: string; reason?: string | null; stockxOrderNumber?: string | null }))) {
+        console.warn("[SHOPIFY-BATCH-BUY] yield — stop batch after repeated failures");
+        break;
+      }
+
+      // Card declined: never click Place Order on the next line of this batch.
+      if (result.kind === "needs_human" && (result as { reason?: string }).reason === "payment_declined") {
+        console.error("[SHOPIFY-BATCH-BUY] card declined — STOP batch (no further Place Order)");
+        break;
+      }
 
       // Soft reset to buying/orders between SKUs (keep same session).
       await warmBuyingOrders(session.page).catch((e: any) => {
@@ -411,8 +632,15 @@ export async function runShopifyBatchBuy(options: {
       throw e;
     }
   } finally {
+    if (session) bandwidthMb += session.bandwidthMb();
     await session?.ctx.close().catch(() => undefined);
+    console.log(
+      `[SHOPIFY-BATCH-BUY] total transfer ~${bandwidthMb.toFixed(1)}MB (bought=${bought} attempted=${out.length})`
+    );
   }
+
+  const desiredLane: StockxDesiredLane | "MIXED" =
+    lanesUsed.size > 1 ? "MIXED" : (Array.from(lanesUsed)[0] ?? "STANDARD");
 
   return {
     dryRun,
@@ -423,6 +651,7 @@ export async function runShopifyBatchBuy(options: {
     skipped,
     needsHuman,
     stoppedOn402,
+    bandwidthMb: Number(bandwidthMb.toFixed(1)),
     items: out,
   };
 }

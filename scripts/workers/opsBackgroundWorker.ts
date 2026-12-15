@@ -1,15 +1,31 @@
 import os from "os";
 import { resolveAppOriginForPartnerJobs } from "@/app/lib/partnerJobOrigin";
 import { rebuildFeedSnapshotFromExports } from "@/galaxus/exports/feedSnapshot";
+import { rebuildMasterSpecsSnapshot } from "@/galaxus/exports/masterSpecsSnapshot";
+import { MASTER_SPECS_REBUILD_JOB_NAME } from "@/galaxus/exports/masterSpecsSnapshotAsync";
 import { resolveImageSyncSupplierKeys, runImageSync } from "@/galaxus/jobs/imageSync";
 import { runStockPriceSync } from "@/galaxus/jobs/stockSync";
+import { runStxHotSellersRefresh } from "@/galaxus/jobs/stxHotSellersRefresh";
 import { runStxPriceStockRefresh, runStxSync } from "@/galaxus/jobs/stxSync";
-import { claimJob, completeJob, failJob } from "@/galaxus/jobs/queue";
+import { claimJob, completeJob, failJob, touchJob } from "@/galaxus/jobs/queue";
 import { runOpsJob } from "@/galaxus/ops/jobRunner";
+import { startStxSnapshotReconcileLoop } from "@/galaxus/ops/stxSnapshotReconcile";
+import { startAlertsLoop } from "@/lib/alerts/loop";
+import { startInboundParcelsLoop } from "@/lib/inboundParcels/loop";
+import { startLostParcelLoop } from "@/lib/lostParcel/loop";
+import { startOrderBookLoop } from "@/lib/orderbook/loop";
+import { startGoatFollowLoop } from "@/lib/goat/follow";
+import { startGalaxusPortalLoop } from "@/lib/galaxus/portalDownload";
+import { startPartnerPayoutsLoop } from "@/lib/partnerPayouts/loop";
+import { startMailTrackingLoop } from "@/lib/orderbook/mailTracking";
+import { startStockxSyncLoop } from "@/lib/orderbook/stockxSync";
+import { startWarehouseChannelStockLoop } from "@/lib/warehouseChannelStock/loop";
 import {
   OPS_GLD_REFRESH_JOB,
   OPS_IMAGE_SYNC_JOB,
+  OPS_MASTER_SPECS_SNAPSHOT_REBUILD_JOB,
   OPS_SNAPSHOT_REBUILD_JOB,
+  OPS_STX_HOT_REFRESH_JOB,
   OPS_STX_REFRESH_JOB,
 } from "@/galaxus/ops/opsBackgroundJobs";
 
@@ -18,10 +34,16 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function run() {
   const workerId = process.env.WORKER_ID || `${os.hostname()}-${process.pid}`;
   const pollMs = Math.max(Number(process.env.WORKER_POLL_MS ?? "3000"), 500);
+  // Snapshot rebuilds run 1–4 h. Without a heartbeat the queue's stale reaper
+  // (WORKER_STALE_MS, 15 min) marks the RUNNING row FAILED mid-job ("stale lock released
+  // with no attempts left"), so a second rebuild can be enqueued on top of the live one.
+  const heartbeatMs = Math.max(Number(process.env.WORKER_HEARTBEAT_MS ?? "60000"), 0);
   const jobTypes = [
+    OPS_STX_HOT_REFRESH_JOB,
     OPS_STX_REFRESH_JOB,
     OPS_IMAGE_SYNC_JOB,
     OPS_SNAPSHOT_REBUILD_JOB,
+    OPS_MASTER_SPECS_SNAPSHOT_REBUILD_JOB,
     OPS_GLD_REFRESH_JOB,
   ];
   const defaultOrigin =
@@ -29,6 +51,20 @@ async function run() {
     "http://127.0.0.1:3000";
 
   console.info(`[ops-background-worker] start ${workerId} poll=${pollMs}ms`);
+  startStxSnapshotReconcileLoop(defaultOrigin);
+  startInboundParcelsLoop();
+  startOrderBookLoop();
+  startGalaxusPortalLoop();
+  startGoatFollowLoop();
+  startMailTrackingLoop();
+  startStockxSyncLoop();
+  // Off unless WAREHOUSE_GALAXUS_MIRROR is set (shadow | live): shelves → WarehouseChannelStock → Galaxus feed.
+  startWarehouseChannelStockLoop(defaultOrigin);
+  startAlertsLoop();
+  // Off unless LOST_PARCEL_SCAN=1: shipped parcels silent at La Poste for 3 business days → SAV task.
+  startLostParcelLoop();
+  // Off unless PARTNER_PAYOUTS=1: shipped sales of depositor pairs → ledger entries (lib/partnerPayouts).
+  startPartnerPayoutsLoop();
 
   for (;;) {
     let claimed = false;
@@ -37,13 +73,30 @@ async function run() {
       if (!job) continue;
       claimed = true;
       console.info("[ops-background-worker] claimed", { jobType, jobId: job.id });
+      let stopHeartbeat: (() => void) | null = null;
       try {
+        if (heartbeatMs > 0) {
+          const beat = async () => {
+            try {
+              await touchJob(job.id, workerId);
+            } catch (error: unknown) {
+              console.warn("[ops-background-worker] heartbeat failed", {
+                jobId: job.id,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+          };
+          const interval = setInterval(beat, heartbeatMs);
+          stopHeartbeat = () => clearInterval(interval);
+        }
         const payload = (job.payloadJson ?? {}) as Record<string, unknown>;
         const origin =
           typeof payload.origin === "string" && payload.origin.trim()
             ? payload.origin.trim()
             : defaultOrigin;
-        if (jobType === OPS_STX_REFRESH_JOB) {
+        if (jobType === OPS_STX_HOT_REFRESH_JOB) {
+          await runOpsJob("stx-hot-refresh", () => runStxHotSellersRefresh());
+        } else if (jobType === OPS_STX_REFRESH_JOB) {
           const mode = payload.stxRefreshMode === "full" ? "full" : "price";
           await runOpsJob("stx-refresh", () =>
             mode === "full" ? runStxSync() : runStxPriceStockRefresh()
@@ -59,6 +112,8 @@ async function run() {
           );
         } else if (jobType === OPS_GLD_REFRESH_JOB) {
           await runOpsJob("gld-refresh", () => runStockPriceSync());
+        } else if (jobType === OPS_MASTER_SPECS_SNAPSHOT_REBUILD_JOB) {
+          await runOpsJob(MASTER_SPECS_REBUILD_JOB_NAME, () => rebuildMasterSpecsSnapshot());
         } else {
           await runOpsJob("feed-snapshot-rebuild", () => rebuildFeedSnapshotFromExports(origin));
         }
@@ -67,6 +122,8 @@ async function run() {
         const message = err instanceof Error ? err.message : String(err);
         console.error("[ops-background-worker] failed", { jobType, message });
         await failJob(job.id, message);
+      } finally {
+        stopHeartbeat?.();
       }
     }
     if (!claimed) await sleep(pollMs);

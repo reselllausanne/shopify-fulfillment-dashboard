@@ -128,12 +128,24 @@ export async function startInteractiveStockxLogin(
     body: JSON.stringify({
       headless: false,
       persistent: true,
+      // Route the interactive VNC login through the residential CH pool. The VPS
+      // datacenter IP is hard-blocked by Cloudflare Turnstile (infinite spinner),
+      // so a human solving the challenge still fails on the direct IP. A residential
+      // proxy makes the Turnstile solvable (this is how the token seed path works).
+      useProxy: true,
       forceLogin: Boolean(options.reset),
       reuseTokenFile: false,
-      autoLogin: true,
+      // Interactive VNC login = 100% hands-off for the operator. Server-side
+      // autoLogin triggers a 15s kick-navigation loop + Cloudflare reloads that
+      // reset Turnstile under the human's fingers ("page keeps refreshing").
+      // Disable it: the operator solves Turnstile + logs in by hand, and the token
+      // is still captured passively (response listener + cookie/localStorage poll).
+      autoLogin: false,
       browser: "chromium",
       startUrl: "https://stockx.com/login",
-      waitForUserClose: false,
+      // Keep the browser idle (no periodic kick nav) until the operator finishes
+      // and the bearer is captured, or the login window times out.
+      waitForUserClose: true,
       maxWaitMs: LOGIN_WINDOW_MS,
       sessionFile: files.sessionFile,
       sessionMetaFile: files.sessionMetaFile,

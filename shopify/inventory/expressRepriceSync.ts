@@ -53,6 +53,7 @@ query ExpressRepriceVariantState($ids: [ID!]!) {
       barcode
       expressAvailable: metafield(namespace: "custom", key: "express_available") { value }
       expressPrice: metafield(namespace: "custom", key: "express_price") { value }
+      priceLocked: metafield(namespace: "custom", key: "price_locked") { value }
     }
   }
 }
@@ -118,7 +119,7 @@ function isTruthyMetafield(raw: string | null | undefined): boolean {
 /**
  * On-hand physical qty per variant across express-capable locations
  * (Bussigny + Antica + Lab + COLD BIEN). Keyed by Shopify variant gid.
- * Excludes the online/dropship (Chemin) + supplier (Money Kickz) pools.
+ * Excludes the online/dropship (Chemin) pool.
  */
 export async function loadPhysicalQtyByVariantId(
   variantIds: string[]
@@ -178,6 +179,7 @@ export async function syncExpressForVariants(
           barcode: string | null;
           expressAvailable: { value: string | null } | null;
           expressPrice: { value: string | null } | null;
+          priceLocked?: { value: string | null } | null;
         }
       | null
     >;
@@ -217,8 +219,10 @@ export async function syncExpressForVariants(
 
     // 2) express_price floor: raise back over the current price when a reprice
     //    left it stale (theme hides express when express_price < price).
+    //    Price-locked variants (fixed retail lanes, soldes) own their express_price.
     const currentExpress = parseExpressPriceMetafieldAmount(node.expressPrice?.value);
     if (
+      !isTruthyMetafield(node.priceLocked?.value) &&
       currentExpress != null &&
       price != null &&
       price > 0 &&

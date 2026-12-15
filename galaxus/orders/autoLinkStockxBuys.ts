@@ -2,6 +2,7 @@ import { prisma } from "@/app/lib/prisma";
 import {
   buildStockxOrderClaimIndex,
   findStockxOrderClaim,
+  findShopifyOrderMatchClaim,
   registerStockxOrderClaim,
 } from "@/app/lib/stockxCrossChannelClaims";
 import { applyStockxDetailsToDecathlonMatchFields } from "@/decathlon/stx/manualStockxEnrich";
@@ -32,6 +33,7 @@ import {
   resolveStockxBearerToken,
 } from "@/lib/stockxToken";
 import { shouldSkipGalaxusOrderForMatching } from "@/galaxus/orders/openGalaxusOrderFilter";
+import { linkedBuyBlocksNewPurchase } from "@/lib/stockxBuyer/refundRelease";
 
 const computeTimeDiffHours = computeCausalTimeDiffHours;
 
@@ -59,17 +61,40 @@ export type AutoLinkGalaxusStockxBuysOptions = {
   }>;
 };
 
-export function filterGalaxusLinesNeedingStockxAutoLink(
-  lines: any[],
-  matches: Array<{ galaxusOrderLineId?: unknown; stockxOrderNumber?: string | null }>
-) {
+/**
+ * Resolve the StockX variant ids (stx_ prefix stripped) for an order's STX lines.
+ * Cheap pre-filter: lets a bulk sweep skip the heavy procurement reconcile for orders
+ * whose lines cannot possibly match any prefetched buy.
+ */
+export async function resolveGalaxusOrderStxVariantIds(order: {
+  lines?: any[] | null;
+}): Promise<string[]> {
+  const out: string[] = [];
+  for (const line of order.lines ?? []) {
+    if (!isGalaxusStxSupplierLine(line) || galaxusLineWarehouseStockHint(line)) continue;
+    const svid = await resolveSupplierVariantIdForGalaxusLine(line).catch(() => null);
+    if (svid) out.push(svid.replace(/^stx_/i, "").trim());
+  }
+  return out;
+}
+
+/**
+ * A cancelled / refunded buy no longer occupies its unit: the line needs a link again and a fresh buy
+ * (night buyer, manual, or this sweep) must be able to take the unit. Blank / unknown status = live.
+ */
+type SweepMatch = {
+  galaxusOrderLineId?: unknown;
+  unitIndex?: unknown;
+  stockxOrderNumber?: string | null;
+  stockxStatus?: string | null;
+};
+
+export function filterGalaxusLinesNeedingStockxAutoLink(lines: any[], matches: SweepMatch[]) {
   return (lines ?? []).filter((line) => {
     if (!isGalaxusStxSupplierLine(line) || galaxusLineWarehouseStockHint(line)) return false;
     const qty = Math.max(1, Math.round(Number(line.quantity ?? 1)));
     const linked = (matches ?? []).filter(
-      (m) =>
-        String(m.galaxusOrderLineId ?? "") === String(line.id) &&
-        String(m.stockxOrderNumber ?? "").trim()
+      (m) => String(m.galaxusOrderLineId ?? "") === String(line.id) && linkedBuyBlocksNewPurchase(m)
     ).length;
     return linked < qty;
   });
@@ -78,7 +103,7 @@ export function filterGalaxusLinesNeedingStockxAutoLink(
 export function nextUnlinkedUnitIndex(
   lineId: string,
   qty: number,
-  matches: Array<{ galaxusOrderLineId?: unknown; unitIndex?: unknown; stockxOrderNumber?: string | null }>,
+  matches: SweepMatch[],
   startFrom = 0
 ): number | null {
   for (let unitIndex = startFrom; unitIndex < qty; unitIndex++) {
@@ -86,7 +111,7 @@ export function nextUnlinkedUnitIndex(
       (m) =>
         String(m.galaxusOrderLineId ?? "") === String(lineId) &&
         Number(m.unitIndex ?? 0) === unitIndex &&
-        String(m.stockxOrderNumber ?? "").trim()
+        linkedBuyBlocksNewPurchase(m)
     );
     if (!taken) return unitIndex;
   }
@@ -257,6 +282,22 @@ export async function autoLinkUnclaimedStockxBuysForGalaxusOrder(
         auto.stockxAmount != null && Number.isFinite(Number(auto.stockxAmount))
           ? Number(auto.stockxAmount)
           : null;
+
+      // Belt-and-suspenders vs the claim index: a StockX buy already linked to a Shopify
+      // line (e.g. linked after the index was built) must never also back a Galaxus line.
+      // Checked BEFORE linkOldestPendingStxUnit so a refusal leaves no unit link behind.
+      const shopifyClaim = await findShopifyOrderMatchClaim({
+        stockxOrderNumber,
+        stockxOrderId: buyOrderId,
+      });
+      if (shopifyClaim) {
+        console.warn("[GALAXUS][STX][AUTO_LINK] skipped buy already linked to Shopify", {
+          stockxOrderId: buyOrderId,
+          stockxOrderNumber,
+          shopifyOrderName: shopifyClaim.shopifyOrderName,
+        });
+        continue;
+      }
 
       const linkResult = await linkOldestPendingStxUnit({
         galaxusOrderId: order.galaxusOrderId,

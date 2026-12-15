@@ -1,6 +1,6 @@
 import { prisma } from "@/app/lib/prisma";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
-import { attachShopifyReturnShippingLabel } from "@/shopify/returns/exchangeReturnShipping";
+import { generateShopifyReturnLabel } from "@/shopify/returns/label";
 import {
   computeUnitPriceDelta,
   snapshotReplacementVariant,
@@ -8,7 +8,10 @@ import {
 } from "@/shopify/returns/publicCustomerExchange";
 import { refundPreferenceForAmount } from "@/shopify/returns/refundPreference";
 import { fetchShopifyReturnLineItems } from "@/shopify/returns/returnLineItemsForReceipt";
-import { defaultReturnRestockingFeeInput } from "@/shopify/returns/restockingFee";
+import {
+  defaultReturnRestockingFeeInput,
+  defaultReturnRestockingFeePercent,
+} from "@/shopify/returns/restockingFee";
 import { parseStrictPublicOrderNumber } from "@/shopify/returns/publicOrderNumber";
 import {
   PUBLIC_RETURN_WINDOW_DAYS,
@@ -73,6 +76,7 @@ type ShopifyOrderNode = {
   } | null;
   displayFinancialStatus?: string | null;
   displayFulfillmentStatus?: string | null;
+  shippingAddress?: { countryCodeV2?: string | null } | null;
   fulfillments?: Array<{
     id?: string | null;
     status?: string | null;
@@ -164,6 +168,9 @@ query OrderLookupForReturn($first: Int!, $query: String!) {
         }
         displayFinancialStatus
         displayFulfillmentStatus
+        shippingAddress {
+          countryCodeV2
+        }
         fulfillments(first: 20) {
           id
           status
@@ -283,6 +290,7 @@ mutation ReturnRequestCreate($input: ReturnRequestInput!) {
       id
       name
       status
+      createdAt
       order {
         id
         name
@@ -558,6 +566,12 @@ export function lineItemVariantLabel(
   return null;
 }
 
+
+/** Delivery country of the order (two letters), null when Shopify has no shipping address. */
+function orderShippingCountry(node: ShopifyOrderNode): string | null {
+  return String(node.shippingAddress?.countryCodeV2 ?? "").trim().toUpperCase() || null;
+}
+
 type ReturnLineItemFields = {
   id?: string | null;
   title?: string | null;
@@ -605,6 +619,27 @@ export type CreateReturnOptions = {
   staffMode?: boolean;
   /** Public portal only; ignored when staffMode is true. */
   enforceReturnWindow?: boolean;
+  /**
+   * Which Swiss Post label goes to the customer. Default `return_license` (same as the
+   * customer portal). `standard_license` bills the shipping license; `none` opens the
+   * return without a label and lets Shopify email the return instructions.
+   */
+  labelMode?: ReturnLabelMode;
+  /**
+   * Restocking fee per line, in percent. Default: the shop rule (5 %, SHOPIFY_RETURN_RESTOCKING_FEE_PERCENT
+   * overrides it), none for an order delivered in the EU. 0 = no fee.
+   */
+  restockingFeePercent?: number;
+};
+
+export type ReturnLabelMode = "return_license" | "standard_license" | "none";
+
+type ReverseDeliveryNode = {
+  id?: string | null;
+  deliverable?: {
+    label?: { publicFileUrl?: string | null } | null;
+    tracking?: { number?: string | null; url?: string | null } | null;
+  } | null;
 };
 
 function moneyAmount(
@@ -1141,6 +1176,7 @@ type OpenedShopifyReturn = {
   id: string;
   name: string;
   status: string;
+  createdAt?: string | null;
   reverseFulfillmentOrders?: {
     edges?: Array<{ node?: { id?: string | null } | null }>;
     nodes?: Array<{ id?: string | null }>;
@@ -1163,6 +1199,10 @@ type ReturnableItemsResult = {
   orderName: string;
   items: ShopifyReturnableItem[];
   excludedItems?: ShopifyExcludedReturnItem[];
+  /** Staff lookup only: delivery country of the order (two letters), null when unknown. */
+  countryCode?: string | null;
+  /** Staff lookup only: fee a return gets when none is chosen (shop rule, none in the EU). */
+  defaultRestockingFeePercent?: number;
 };
 
 export async function getReturnableItemsForOrder(input: {
@@ -1209,12 +1249,15 @@ export async function getReturnableItemsForOrderAdmin(input: {
   }
   const order = await findOrderByNumberAndEmail(orderNumber, null);
   const lines = await listReturnableLineItemsForStaff(order.id);
+  const countryCode = orderShippingCountry(order);
   return {
     success: true,
     orderId: order.id,
     orderName: order.name,
     items: lines.map(toPublicReturnableItem),
     excludedItems: [],
+    countryCode,
+    defaultRestockingFeePercent: defaultReturnRestockingFeePercent(countryCode),
   };
 }
 
@@ -1244,9 +1287,13 @@ export async function createAndOpenReturnFromFormData(
   );
 
   const isCustomerExchange = !staffMode && validated.intent === "exchange";
+  const labelMode: ReturnLabelMode = options.labelMode ?? "return_license";
+  const countryCode = orderShippingCountry(order);
+  const feePercent = options.restockingFeePercent;
+
   let requestedReturn: OpenedShopifyReturn;
   let approvedReturn: OpenedShopifyReturn;
-  let reverseFulfillmentOrderId: string | null = null;
+  let nativeReverseFulfillmentOrderId: string | null = null;
   let nativeExchangeResult:
     | Awaited<
         ReturnType<
@@ -1263,9 +1310,6 @@ export async function createAndOpenReturnFromFormData(
     );
     const { openNativeCustomerExchange } = await import(
       "@/shopify/returns/customerNativeExchange"
-    );
-    const { snapshotReplacementVariant } = await import(
-      "@/shopify/returns/publicCustomerExchange"
     );
     const nativeExchangeLines = [];
     for (const entry of selectedLines) {
@@ -1315,14 +1359,21 @@ export async function createAndOpenReturnFromFormData(
     });
     requestedReturn = nativeExchangeResult.return;
     approvedReturn = nativeExchangeResult.return;
-    reverseFulfillmentOrderId = nativeExchangeResult.reverseFulfillmentOrderId;
+    nativeReverseFulfillmentOrderId = nativeExchangeResult.reverseFulfillmentOrderId;
   } else {
+    // No fee chosen: the shop rule (env override wins), none for an EU delivery. A chosen fee is kept as is.
+    const restockingFee =
+      feePercent == null
+        ? defaultReturnRestockingFeeInput(countryCode)
+        : feePercent > 0
+          ? { percentage: feePercent }
+          : undefined;
     const returnLineItems = selectedLines.map((entry) => ({
       fulfillmentLineItemId: entry.line.fulfillmentLineItemId,
       quantity: entry.quantity,
       returnReason: entry.reason,
       customerNote: entry.customerNote,
-      restockingFee: defaultReturnRestockingFeeInput(),
+      ...(restockingFee ? { restockingFee } : {}),
     }));
 
     const requestResult = await shopifyGraphQL<{
@@ -1363,7 +1414,7 @@ export async function createAndOpenReturnFromFormData(
         userErrors: ShopifyReturnUserError[];
       };
     }>(RETURN_APPROVE_MUTATION, {
-      input: { id: requestedReturn.id, notifyCustomer: false },
+      input: { id: requestedReturn.id, notifyCustomer: labelMode === "none" },
     });
 
     if (approveResult.errors?.length) {
@@ -1397,351 +1448,398 @@ export async function createAndOpenReturnFromFormData(
         { returnId: approvedReturn.id, status: approvedReturn.status }
       );
     }
-    reverseFulfillmentOrderId =
-      approvedReturn.reverseFulfillmentOrders?.edges?.[0]?.node?.id ?? null;
   }
 
-  if (!reverseFulfillmentOrderId) {
-    const reverseResult = await shopifyGraphQL<{
-      return?: { reverseFulfillmentOrders?: { edges?: Array<{ node?: { id?: string | null } | null }> } | null } | null;
-    }>(RETURN_REVERSE_FULFILLMENTS_QUERY, { id: approvedReturn.id });
-    if (reverseResult.errors?.length) {
-      throw new ShopifyReturnRequestError(
-        "SERVER_ERROR",
-        "Failed to fetch reverse fulfillment order",
-        502,
-        reverseResult.errors
-      );
-    }
-    reverseFulfillmentOrderId =
-      reverseResult.data?.return?.reverseFulfillmentOrders?.edges?.[0]?.node?.id ?? null;
-  }
-  if (!reverseFulfillmentOrderId) {
-    throw new ShopifyReturnRequestError(
-      "SERVER_ERROR",
-      "Missing reverse fulfillment order on approved return",
-      502
-    );
-  }
-
-  const publicBaseUrl = String(options.publicBaseUrl || "").trim();
-
-  const totalAmount = selectedLines.reduce((sum, entry) => {
-    if (entry.line.unitAmount == null) return sum;
-    return sum + entry.line.unitAmount * entry.quantity;
-  }, 0);
-  const returnAmount = Number.isFinite(totalAmount) ? Number(totalAmount.toFixed(2)) : 0;
-  const currency = selectedLines.find((entry) => entry.line.currencyCode)?.line.currencyCode ?? "CHF";
-  const storedLineItems = await fetchShopifyReturnLineItems(approvedReturn.id);
-  const receiptLineItems =
-    storedLineItems.length > 0
-      ? storedLineItems
-      : selectedLines.map((entry) => ({
-          id: "",
-          title: entry.line.title ?? "Item",
-          sku: entry.line.sku ?? null,
-          variantTitle: null,
-          quantity: entry.quantity,
-          unitAmount: entry.line.unitAmount,
-          currencyCode: entry.line.currencyCode ?? null,
-          returnReason: entry.reason,
-          returnReasonLabel: mapReasonLabel(entry.reason),
-          customerNote: entry.customerNote,
-          restockingFeePercent: null,
-          restockingFeeAmount: null,
-        }));
-  const firstLine = selectedLines[0]?.line;
-  const customerId =
-    approvedReturn.order?.customer?.id || order.customer?.id || null;
-  const customerEmail = orderNodeEmail(order);
-  const customerEmailComment = validated.customerProvidedEmail
-    ? `Customer declared order email: ${validated.customerProvidedEmail}`
-    : null;
-
-  const exchangeLines: PublicCustomerExchangeLine[] = [];
-  let priceDifferenceDue = nativeExchangeResult?.priceDifferenceDue ?? 0;
-  let priceCreditDue = nativeExchangeResult?.priceCreditDue ?? 0;
-
-  if (isCustomerExchange) {
-    const byFli = new Map(
-      validated.requestedItems
-        .filter((item) => item.fulfillmentLineItemId)
-        .map((item) => [item.fulfillmentLineItemId!, item])
-    );
-    for (const entry of selectedLines) {
-      const req = byFli.get(entry.line.fulfillmentLineItemId);
-      const replacementVariantId = req?.replacementVariantId;
-      if (!replacementVariantId) continue;
-      const snap = await snapshotReplacementVariant(replacementVariantId);
-      const unitDelta = computeUnitPriceDelta(entry.line.unitAmount, snap.unitPrice);
-      exchangeLines.push({
-        fulfillmentLineItemId: entry.line.fulfillmentLineItemId,
-        replacementVariantId,
-        replacementSku: snap.sku,
-        replacementTitle: snap.title,
-        unitPriceDelta: unitDelta,
-      });
-    }
-  }
-
-  const exchangePayment: {
-    orderId: string;
-    orderName: string | null;
-    invoiceUrl: string | null;
-  } | null = nativeExchangeResult
-    ? {
-        // Native exchange invoice belongs to the original order.
-        orderId: order.id,
-        orderName: order.name,
-        invoiceUrl: nativeExchangeResult.invoiceUrl,
+  // The return is open on Shopify from here: whatever fails next (label, reverse delivery), our file must exist,
+  // else the SAV never sees it, opens a second one, and the first is left open on Shopify (2026-12-11 cleanup).
+  let rowWritten = false;
+  try {
+    let reverseFulfillmentOrderId =
+      nativeReverseFulfillmentOrderId ??
+      approvedReturn.reverseFulfillmentOrders?.edges?.[0]?.node?.id ??
+      null;
+    if (!reverseFulfillmentOrderId) {
+      const reverseResult = await shopifyGraphQL<{
+        return?: { reverseFulfillmentOrders?: { edges?: Array<{ node?: { id?: string | null } | null }> } | null } | null;
+      }>(RETURN_REVERSE_FULFILLMENTS_QUERY, { id: approvedReturn.id });
+      if (reverseResult.errors?.length) {
+        throw new ShopifyReturnRequestError(
+          "SERVER_ERROR",
+          "Failed to fetch reverse fulfillment order",
+          502,
+          reverseResult.errors
+        );
       }
-    : null;
-
-  const deferLabelUntilExchangePayment =
-    isCustomerExchange && priceDifferenceDue > 0 && !staffMode;
-
-  type GeneratedLabel = Awaited<
-    ReturnType<typeof attachShopifyReturnShippingLabel>
-  >["label"];
-  let label: GeneratedLabel | null = null;
-  let reverseDelivery: {
-    id: string;
-    deliverable?: {
-      label?: { publicFileUrl?: string | null } | null;
-      tracking?: { number?: string | null; url?: string | null } | null;
-    } | null;
-  } | null = null;
-  let returnLabelUrl: string | null = null;
-  let returnTrackingNumber: string | null = null;
-
-  if (!deferLabelUntilExchangePayment) {
-    if (!publicBaseUrl) {
+      reverseFulfillmentOrderId =
+        reverseResult.data?.return?.reverseFulfillmentOrders?.edges?.[0]?.node?.id ?? null;
+    }
+    if (!reverseFulfillmentOrderId) {
       throw new ShopifyReturnRequestError(
         "SERVER_ERROR",
-        "Missing public base URL for return label",
+        "Missing reverse fulfillment order on approved return",
         502
       );
     }
-    const shipped = await attachShopifyReturnShippingLabel({
-      reverseFulfillmentOrderId,
-      reference: approvedReturn.name || validated.orderNumber,
-      publicBaseUrl,
-      notifyCustomer: true,
-    });
-    label = shipped.label;
-    returnLabelUrl = shipped.returnLabelUrl;
-    returnTrackingNumber = shipped.returnTrackingNumber;
-    reverseDelivery = {
-      id: shipped.reverseDeliveryId,
-      deliverable: {
-        label: { publicFileUrl: shipped.returnLabelUrl },
-        tracking: { number: shipped.returnTrackingNumber, url: shipped.label.trackingUrl },
-      },
-    };
-  }
 
-  const exchangeCreditRefundPreference =
-    isCustomerExchange && priceCreditDue > 0
-      ? nativeExchangeResult?.refundPreference ?? refundPreferenceForAmount(priceCreditDue)
-      : null;
+    const publicBaseUrl = String(options.publicBaseUrl || "").trim();
 
-  const customerExchangePayload = isCustomerExchange
-    ? {
-        intent: "exchange" as const,
-        lines: exchangeLines,
-        priceDifferenceDue,
-        priceCreditDue: priceCreditDue > 0 ? priceCreditDue : null,
-        creditRefundPreference: exchangeCreditRefundPreference,
-        paymentRequired: priceDifferenceDue > 0,
-        exchangePaymentStatus: deferLabelUntilExchangePayment
-          ? ("pending" as const)
-          : ("not_required" as const),
-        publicBaseUrl: publicBaseUrl || null,
-        /** Native Shopify exchange balance on the original order. */
-        paymentOrder: exchangePayment,
+    // Exchange bookkeeping: what the replacement pair costs more / less than the returned one.
+    const exchangeLines: PublicCustomerExchangeLine[] = [];
+    const priceDifferenceDue = nativeExchangeResult?.priceDifferenceDue ?? 0;
+    const priceCreditDue = nativeExchangeResult?.priceCreditDue ?? 0;
+    if (isCustomerExchange) {
+      const byFli = new Map(
+        validated.requestedItems
+          .filter((item) => item.fulfillmentLineItemId)
+          .map((item) => [item.fulfillmentLineItemId!, item])
+      );
+      for (const entry of selectedLines) {
+        const req = byFli.get(entry.line.fulfillmentLineItemId);
+        const replacementVariantId = req?.replacementVariantId;
+        if (!replacementVariantId) continue;
+        const snap = await snapshotReplacementVariant(replacementVariantId);
+        const unitDelta = computeUnitPriceDelta(entry.line.unitAmount, snap.unitPrice);
+        exchangeLines.push({
+          fulfillmentLineItemId: entry.line.fulfillmentLineItemId,
+          replacementVariantId,
+          replacementSku: snap.sku,
+          replacementTitle: snap.title,
+          unitPriceDelta: unitDelta,
+        });
       }
-    : undefined;
-
-  const processStep = deferLabelUntilExchangePayment ? "awaiting_exchange_payment" : "pending";
-
-  const reverseDeliveryJson =
-    reverseDelivery && label
+    }
+    const exchangePayment: {
+      orderId: string;
+      orderName: string | null;
+      invoiceUrl: string | null;
+    } | null = nativeExchangeResult
       ? {
-          id: reverseDelivery.id,
-          labelPublicFileUrl:
-            reverseDelivery.deliverable?.label?.publicFileUrl || label.labelPublicUrl,
-          trackingNumber:
-            reverseDelivery.deliverable?.tracking?.number || label.trackingNumber,
-          trackingUrl:
-            reverseDelivery.deliverable?.tracking?.url || label.trackingUrl,
+          // Native exchange invoice belongs to the original order.
+          orderId: order.id,
+          orderName: order.name,
+          invoiceUrl: nativeExchangeResult.invoiceUrl,
         }
       : null;
+    // The file waits for the customer's payment of the difference before anything else happens.
+    const awaitingExchangePayment = isCustomerExchange && priceDifferenceDue > 0 && !staffMode;
+    // A label we pay for is only sent once the difference is paid; `none` = the customer buys the label at the Post.
+    const deferLabelUntilExchangePayment = awaitingExchangePayment && labelMode !== "none";
 
-  const generatedLabelJson = label
-    ? {
-        key: label.labelKey,
-        localPath: label.filePath,
-        url: label.labelPublicUrl,
-        mimeType: label.mimeType,
+    let label: Awaited<ReturnType<typeof generateShopifyReturnLabel>> | null = null;
+    let reverseDelivery: ReverseDeliveryNode | null = null;
+    if (labelMode !== "none" && !deferLabelUntilExchangePayment) {
+      const standardLicense = String(process.env.SWISS_POST_FRANKING_LICENSE || "").trim();
+      if (labelMode === "standard_license" && !standardLicense) {
+        throw new ShopifyReturnRequestError(
+          "SERVER_ERROR",
+          "SWISS_POST_FRANKING_LICENSE is not set",
+          500
+        );
       }
-    : null;
+      label = await generateShopifyReturnLabel({
+        reference: approvedReturn.name || validated.orderNumber,
+        publicBaseUrl,
+        frankingLicenseOverride: labelMode === "standard_license" ? standardLicense : undefined,
+      });
 
-  const auditEntries: object[] = [
-    {
-      at: new Date().toISOString(),
-      step: "shopify_return_auto_open",
-      ok: true,
-      requestReturnId: requestedReturn.id,
-      status: approvedReturn.status,
-    },
-  ];
-  if (deferLabelUntilExchangePayment) {
-    auditEntries.push({
-      at: new Date().toISOString(),
-      step: "exchange_payment_required_before_label",
-      ok: true,
-      priceDifferenceDue,
-      orderId: exchangePayment?.orderId ?? order.id,
-    });
-  } else if (reverseDelivery && label) {
-    auditEntries.push({
-      at: new Date().toISOString(),
-      step: "shopify_reverse_delivery_label_created",
-      ok: true,
-      reverseDeliveryId: reverseDelivery.id,
+      const reverseDeliveryResult = await shopifyGraphQL<{
+        reverseDeliveryCreateWithShipping: {
+          reverseDelivery?: ReverseDeliveryNode | null;
+          userErrors: ShopifyReturnUserError[];
+        };
+      }>(REVERSE_DELIVERY_CREATE_MUTATION, {
+        reverseFulfillmentOrderId,
+        labelFileUrl: label.labelPublicUrl,
+        trackingNumber: label.trackingNumber,
+        trackingUrl: label.trackingUrl,
+        notifyCustomer: true,
+      });
+      if (reverseDeliveryResult.errors?.length) {
+        throw new ShopifyReturnRequestError(
+          "SERVER_ERROR",
+          "Shopify reverseDeliveryCreateWithShipping failed",
+          502,
+          reverseDeliveryResult.errors
+        );
+      }
+      assertNoReturnUserErrors(
+        "reverseDeliveryCreateWithShipping",
+        reverseDeliveryResult.data?.reverseDeliveryCreateWithShipping?.userErrors
+      );
+      reverseDelivery =
+        reverseDeliveryResult.data?.reverseDeliveryCreateWithShipping?.reverseDelivery ?? null;
+      if (!reverseDelivery?.id) {
+        throw new ShopifyReturnRequestError(
+          "SERVER_ERROR",
+          "Reverse delivery was not created",
+          502
+        );
+      }
+    }
+    const labelPublicFileUrl =
+      reverseDelivery?.deliverable?.label?.publicFileUrl || label?.labelPublicUrl || null;
+    const labelTrackingNumber =
+      reverseDelivery?.deliverable?.tracking?.number || label?.trackingNumber || null;
+    const labelTrackingUrl =
+      reverseDelivery?.deliverable?.tracking?.url || label?.trackingUrl || null;
+
+    const totalAmount = selectedLines.reduce((sum, entry) => {
+      if (entry.line.unitAmount == null) return sum;
+      return sum + entry.line.unitAmount * entry.quantity;
+    }, 0);
+    const returnAmount = Number.isFinite(totalAmount) ? Number(totalAmount.toFixed(2)) : 0;
+    const currency = selectedLines.find((entry) => entry.line.currencyCode)?.line.currencyCode ?? "CHF";
+    const storedLineItems = await fetchShopifyReturnLineItems(approvedReturn.id);
+    const receiptLineItems =
+      storedLineItems.length > 0
+        ? storedLineItems
+        : selectedLines.map((entry) => ({
+            id: "",
+            title: entry.line.title ?? "Item",
+            sku: entry.line.sku ?? null,
+            variantTitle: null,
+            quantity: entry.quantity,
+            unitAmount: entry.line.unitAmount,
+            currencyCode: entry.line.currencyCode ?? null,
+            returnReason: entry.reason,
+            returnReasonLabel: mapReasonLabel(entry.reason),
+            customerNote: entry.customerNote,
+            restockingFeePercent: null,
+            restockingFeeAmount: null,
+          }));
+    const firstLine = selectedLines[0]?.line;
+    const customerId =
+      approvedReturn.order?.customer?.id || order.customer?.id || null;
+    const customerEmail = orderNodeEmail(order);
+    const customerEmailComment = validated.customerProvidedEmail
+      ? `Customer declared order email: ${validated.customerProvidedEmail}`
+      : null;
+
+    const exchangeCreditRefundPreference =
+      isCustomerExchange && priceCreditDue > 0
+        ? nativeExchangeResult?.refundPreference ?? refundPreferenceForAmount(priceCreditDue)
+        : null;
+    const customerExchangePayload = isCustomerExchange
+      ? {
+          intent: "exchange" as const,
+          lines: exchangeLines,
+          priceDifferenceDue,
+          priceCreditDue: priceCreditDue > 0 ? priceCreditDue : null,
+          creditRefundPreference: exchangeCreditRefundPreference,
+          paymentRequired: priceDifferenceDue > 0,
+          exchangePaymentStatus: awaitingExchangePayment
+            ? ("pending" as const)
+            : ("not_required" as const),
+          publicBaseUrl: publicBaseUrl || null,
+          /** Native Shopify exchange balance on the original order. */
+          paymentOrder: exchangePayment,
+        }
+      : undefined;
+    const processStep = awaitingExchangePayment ? "awaiting_exchange_payment" : "pending";
+
+    const rawJson = {
+      order: {
+        id: order.id,
+        name: order.name,
+        email: customerEmail || null,
+        customerId,
+        countryCode,
+      },
+      customerExchange: customerExchangePayload,
+      // Request date from the returnRequest payload (the approve payload has none): the 14-day window counts to it.
+      return: { ...approvedReturn, createdAt: requestedReturn.createdAt ?? null },
       reverseFulfillmentOrderId,
-      trackingNumber: label.trackingNumber,
-      labelPublicUrl: label.labelPublicUrl,
-      customerProvidedEmail: validated.customerProvidedEmail || null,
-    });
-  }
+      reverseDelivery: reverseDelivery
+        ? {
+            id: reverseDelivery.id,
+            labelPublicFileUrl,
+            trackingNumber: labelTrackingNumber,
+            trackingUrl: labelTrackingUrl,
+          }
+        : null,
+      generatedLabel: label
+        ? {
+            key: label.labelKey,
+            localPath: label.filePath,
+            url: label.labelPublicUrl,
+            mimeType: label.mimeType,
+          }
+        : null,
+      form: {
+        reason: String(validated.reason).toUpperCase(),
+        details: validated.details,
+        intent: validated.intent,
+        customerProvidedEmail: validated.customerProvidedEmail || null,
+        comment: customerEmailComment,
+        labelMode,
+        restockingFeePercent: feePercent ?? null,
+      },
+      swissPost: label?.swissResponse ?? null,
+      lineItems: receiptLineItems,
+    };
+    const sharedFields = {
+      externalOrderId: order.name || order.id,
+      externalOrderLineId: firstLine?.fulfillmentLineItemId ?? null,
+      productId: firstLine?.lineItemId ?? null,
+      productTitle:
+        selectedLines.length > 1
+          ? `${firstLine?.title ?? "Item"} (+${selectedLines.length - 1} more)`
+          : firstLine?.title ?? null,
+      sku: firstLine?.sku ?? null,
+      returnLabelNumber: label?.trackingNumber ?? null,
+      labelKey: label?.labelKey ?? null,
+      labelStorageUrl: label?.labelStorageUrl ?? null,
+      returnAmount,
+      currency,
+      returnReasonCode: isCustomerExchange
+        ? "EXCHANGE"
+        : String(validated.reason).toUpperCase(),
+      returnReasonLabel: isCustomerExchange
+        ? "Échange client"
+        : mapReasonLabel(validated.reason),
+      miraklStatus: approvedReturn.status,
+      localStatus: "pending_receipt",
+      processStep,
+      syncedAt: new Date(),
+      quantity: selectedLines.reduce((sum, entry) => sum + entry.quantity, 0),
+      apiSource: "shopify-admin-graphql",
+      rawJson,
+    };
 
-  await prisma.marketplaceReturn.upsert({
-    where: {
-      platform_externalReturnId: {
+    const auditEntries: object[] = [
+      {
+        at: new Date().toISOString(),
+        step: "shopify_return_auto_open",
+        ok: true,
+        requestReturnId: requestedReturn.id,
+        status: approvedReturn.status,
+      },
+    ];
+    if (awaitingExchangePayment) {
+      auditEntries.push({
+        at: new Date().toISOString(),
+        step: "exchange_payment_required",
+        ok: true,
+        priceDifferenceDue,
+        labelMode,
+        orderId: exchangePayment?.orderId ?? order.id,
+      });
+    }
+    if (reverseDelivery && label) {
+      auditEntries.push({
+        at: new Date().toISOString(),
+        step: "shopify_reverse_delivery_label_created",
+        ok: true,
+        reverseDeliveryId: reverseDelivery.id,
+        reverseFulfillmentOrderId,
+        trackingNumber: label.trackingNumber,
+        labelPublicUrl: label.labelPublicUrl,
+        labelMode,
+        customerProvidedEmail: validated.customerProvidedEmail || null,
+      });
+    } else if (!deferLabelUntilExchangePayment) {
+      auditEntries.push({
+        at: new Date().toISOString(),
+        step: "shopify_return_opened_without_label",
+        ok: true,
+        reverseFulfillmentOrderId,
+        customerProvidedEmail: validated.customerProvidedEmail || null,
+      });
+    }
+
+    rowWritten = true;
+    await prisma.marketplaceReturn.upsert({
+      where: {
+        platform_externalReturnId: {
+          platform: "shopify",
+          externalReturnId: approvedReturn.id,
+        },
+      },
+      create: {
         platform: "shopify",
         externalReturnId: approvedReturn.id,
+        ...sharedFields,
+        auditLogJson: auditEntries,
       },
-    },
+      update: {
+        ...sharedFields,
+        failureMessage: null,
+      },
+    });
+
+    await afterReturnOpened(approvedReturn.id);
+
+    return {
+      success: true,
+      returnId: approvedReturn.id,
+      status: approvedReturn.status,
+      orderId: order.id,
+      name: approvedReturn.name ?? approvedReturn.id,
+      returnLabelUrl: deferLabelUntilExchangePayment ? null : labelPublicFileUrl,
+      returnTrackingNumber: deferLabelUntilExchangePayment ? null : labelTrackingNumber,
+      reverseDeliveryId: reverseDelivery?.id || null,
+      intent: validated.intent,
+      priceDifferenceDue: isCustomerExchange ? priceDifferenceDue : null,
+      priceCreditDue: isCustomerExchange && priceCreditDue > 0 ? priceCreditDue : null,
+      exchangeInvoiceUrl: exchangePayment?.invoiceUrl ?? null,
+      labelPendingPayment: deferLabelUntilExchangePayment,
+    };
+  } catch (error) {
+    if (!rowWritten) {
+      await recordIncompleteOpen({
+        returnId: approvedReturn.id,
+        returnName: approvedReturn.name ?? null,
+        requestReturnId: requestedReturn.id,
+        requestedAt: requestedReturn.createdAt ?? null,
+        order,
+        orderNumber: validated.orderNumber,
+        reason: String(validated.reason).toUpperCase(),
+        error,
+      }).catch((e) => console.error("[RETURNS][OPEN] could not record the incomplete return", approvedReturn.id, e));
+    }
+    throw error;
+  }
+}
+
+/**
+ * A return opened on Shopify whose label or reverse delivery then failed: kept as a file with the error, so it shows
+ * in « À remettre à plat » instead of being invisible here and open on Shopify.
+ */
+async function recordIncompleteOpen(input: {
+  returnId: string;
+  returnName: string | null;
+  requestReturnId: string;
+  requestedAt: string | null;
+  order: { id: string; name?: string | null };
+  orderNumber: string;
+  reason: string;
+  error: unknown;
+}) {
+  const message = input.error instanceof Error ? input.error.message : String(input.error);
+  const at = new Date().toISOString();
+  await prisma.marketplaceReturn.upsert({
+    where: { platform_externalReturnId: { platform: "shopify", externalReturnId: input.returnId } },
     create: {
       platform: "shopify",
-      externalReturnId: approvedReturn.id,
-      externalOrderId: order.name || order.id,
-      externalOrderLineId: firstLine?.fulfillmentLineItemId ?? null,
-      productId: firstLine?.lineItemId ?? null,
-      productTitle:
-        selectedLines.length > 1
-          ? `${firstLine?.title ?? "Item"} (+${selectedLines.length - 1} more)`
-          : firstLine?.title ?? null,
-      sku: firstLine?.sku ?? null,
-      returnLabelNumber: label?.trackingNumber ?? null,
-      labelKey: label?.labelKey ?? null,
-      labelStorageUrl: label?.labelStorageUrl ?? null,
-      returnAmount,
-      currency,
-      returnReasonCode: isCustomerExchange
-        ? "EXCHANGE"
-        : String(validated.reason).toUpperCase(),
-      returnReasonLabel: isCustomerExchange
-        ? "Échange client"
-        : mapReasonLabel(validated.reason),
-      miraklStatus: approvedReturn.status,
+      externalReturnId: input.returnId,
+      externalOrderId: input.order.name || input.order.id,
+      returnAmount: 0,
+      currency: "CHF",
+      returnReasonCode: input.reason,
+      miraklStatus: "OPEN",
       localStatus: "pending_receipt",
-      processStep,
+      processStep: "pending",
       syncedAt: new Date(),
-      quantity: selectedLines.reduce((sum, entry) => sum + entry.quantity, 0),
       apiSource: "shopify-admin-graphql",
+      failureMessage: `Retour ouvert sur Shopify mais pas terminé : ${message}`.slice(0, 500),
       rawJson: {
-        order: {
-          id: order.id,
-          name: order.name,
-          email: customerEmail || null,
-          customerId,
-        },
-        customerExchange: customerExchangePayload,
-        return: approvedReturn,
-        reverseFulfillmentOrderId,
-        reverseDelivery: reverseDeliveryJson,
-        generatedLabel: generatedLabelJson,
-        form: {
-          reason: String(validated.reason).toUpperCase(),
-          details: validated.details,
-          intent: validated.intent,
-          customerProvidedEmail: validated.customerProvidedEmail || null,
-          comment: customerEmailComment,
-        },
-        swissPost: label?.swissResponse ?? null,
-        lineItems: receiptLineItems,
+        order: { id: input.order.id, name: input.order.name ?? input.orderNumber },
+        return: { id: input.returnId, name: input.returnName, status: "OPEN", createdAt: input.requestedAt },
       },
-      auditLogJson: auditEntries,
+      auditLogJson: [{ at, step: "shopify_return_open_incomplete", ok: false, requestReturnId: input.requestReturnId, error: message }],
     },
     update: {
-      externalOrderId: order.name || order.id,
-      externalOrderLineId: firstLine?.fulfillmentLineItemId ?? null,
-      productId: firstLine?.lineItemId ?? null,
-      productTitle:
-        selectedLines.length > 1
-          ? `${firstLine?.title ?? "Item"} (+${selectedLines.length - 1} more)`
-          : firstLine?.title ?? null,
-      sku: firstLine?.sku ?? null,
-      returnLabelNumber: label?.trackingNumber ?? null,
-      labelKey: label?.labelKey ?? null,
-      labelStorageUrl: label?.labelStorageUrl ?? null,
-      returnAmount,
-      currency,
-      returnReasonCode: isCustomerExchange
-        ? "EXCHANGE"
-        : String(validated.reason).toUpperCase(),
-      returnReasonLabel: isCustomerExchange
-        ? "Échange client"
-        : mapReasonLabel(validated.reason),
-      miraklStatus: approvedReturn.status,
-      localStatus: "pending_receipt",
-      processStep,
-      syncedAt: new Date(),
-      quantity: selectedLines.reduce((sum, entry) => sum + entry.quantity, 0),
-      apiSource: "shopify-admin-graphql",
-      rawJson: {
-        order: {
-          id: order.id,
-          name: order.name,
-          email: customerEmail || null,
-          customerId,
-        },
-        customerExchange: customerExchangePayload,
-        return: approvedReturn,
-        reverseFulfillmentOrderId,
-        reverseDelivery: reverseDeliveryJson,
-        generatedLabel: generatedLabelJson,
-        form: {
-          reason: String(validated.reason).toUpperCase(),
-          details: validated.details,
-          intent: validated.intent,
-          customerProvidedEmail: validated.customerProvidedEmail || null,
-          comment: customerEmailComment,
-        },
-        swissPost: label?.swissResponse ?? null,
-        lineItems: receiptLineItems,
-      },
-      failureMessage: null,
+      failureMessage: `Retour ouvert sur Shopify mais pas terminé : ${message}`.slice(0, 500),
     },
   });
-
-  await afterReturnOpened(approvedReturn.id);
-
-  return {
-    success: true,
-    returnId: approvedReturn.id,
-    status: approvedReturn.status,
-    orderId: order.id,
-    name: approvedReturn.name ?? approvedReturn.id,
-    returnLabelUrl: deferLabelUntilExchangePayment ? null : returnLabelUrl,
-    returnTrackingNumber: deferLabelUntilExchangePayment ? null : returnTrackingNumber,
-    reverseDeliveryId: reverseDelivery?.id ?? null,
-    intent: validated.intent,
-    priceDifferenceDue: isCustomerExchange ? priceDifferenceDue : null,
-    priceCreditDue: isCustomerExchange && priceCreditDue > 0 ? priceCreditDue : null,
-    exchangeInvoiceUrl: exchangePayment?.invoiceUrl ?? null,
-    labelPendingPayment: deferLabelUntilExchangePayment,
-  };
 }

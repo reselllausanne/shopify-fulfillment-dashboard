@@ -13,8 +13,12 @@
  */
 
 import {
+  PRINT_STATION_PROFILES_STORAGE_KEY,
   PRINT_STATION_STORAGE_KEY,
   QZ_TRAY_DOWNLOAD_URL,
+  parsePrintStationProfiles,
+  upsertPrintStationProfile,
+  type PrintStationProfiles,
   STATION_TEST_LABEL_PDF_BASE64,
   buildQzPdfDataOptions,
   buildQzPixelConfigOptions,
@@ -40,6 +44,7 @@ declare global {
         connect: (opts?: Record<string, unknown>) => Promise<void>;
         disconnect?: () => Promise<void>;
         isActive: () => boolean;
+        setClosedCallbacks?: (fn: () => void) => void;
       };
       printers: {
         find: (name?: string) => Promise<string | string[]>;
@@ -86,6 +91,45 @@ export function loadPrintStationConfig(): PrintStationConfig {
 export function savePrintStationConfig(config: PrintStationConfig): void {
   if (typeof window === "undefined") return;
   window.localStorage.setItem(PRINT_STATION_STORAGE_KEY, JSON.stringify(config));
+  // Remember this printer's settings so it can be re-selected from the dropdown.
+  if (String(config.printerName || "").trim()) {
+    savePrinterProfiles(upsertPrintStationProfile(loadPrinterProfiles(), config));
+  }
+}
+
+export function loadPrinterProfiles(): PrintStationProfiles {
+  if (typeof window === "undefined") return {};
+  return parsePrintStationProfiles(
+    window.localStorage.getItem(PRINT_STATION_PROFILES_STORAGE_KEY)
+  );
+}
+
+function savePrinterProfiles(profiles: PrintStationProfiles): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(PRINT_STATION_PROFILES_STORAGE_KEY, JSON.stringify(profiles));
+}
+
+export function deletePrinterProfile(printerName: string): void {
+  const profiles = { ...loadPrinterProfiles() };
+  delete profiles[printerName];
+  savePrinterProfiles(profiles);
+}
+
+/**
+ * Make a saved printer profile the active one (keeps this station's id/name).
+ * Returns the new active config, or null if no such profile.
+ */
+export function switchPrinterProfile(printerName: string): PrintStationConfig | null {
+  const profile = loadPrinterProfiles()[printerName];
+  if (!profile) return null;
+  const current = loadPrintStationConfig();
+  const next = defaultPrintStationConfig({
+    ...profile,
+    stationId: current.stationId,
+    stationName: current.stationName || profile.stationName,
+  });
+  savePrintStationConfig(next);
+  return next;
 }
 
 export function clearPrintStationConfig(): void {
@@ -123,11 +167,17 @@ export async function ensureQzScriptLoaded(): Promise<boolean> {
     script.async = true;
     script.dataset.qzTray = "1";
     script.onload = () => resolve(Boolean(window.qz?.websocket));
-    script.onerror = () => resolve(false);
+    script.onerror = () => {
+      script.remove();
+      resolve(false);
+    };
     document.head.appendChild(script);
   });
 
-  return qzScriptPromise;
+  // A failed load is tried again next time (network back), not remembered forever.
+  const ok = await qzScriptPromise;
+  if (!ok) qzScriptPromise = null;
+  return ok;
 }
 
 /**
@@ -226,33 +276,136 @@ export function isQzSigningWired(): boolean {
   return qzSigningConfigured;
 }
 
+let qzConnecting: Promise<boolean> | null = null;
+let qzClosedHooked = false;
+/** Why the last connection attempt failed (QZ's own words), for the set-up panel. */
+let lastQzConnectError: string | null = null;
+
+/** Connected already: no certificate fetch, no round trip. Several callers at once share one connection attempt. */
 export async function ensureQzConnected(): Promise<boolean> {
-  const loaded = await ensureQzScriptLoaded();
-  if (!loaded) return false;
-  const qz = window.qz;
-  if (!qz?.websocket) return false;
-  await wireQzSecurity();
-  try {
-    if (!qz.websocket.isActive()) {
-      await qz.websocket.connect();
+  if (typeof window !== "undefined" && window.qz?.websocket?.isActive()) return true;
+  if (qzConnecting) return qzConnecting;
+  qzConnecting = (async () => {
+    const loaded = await ensureQzScriptLoaded();
+    if (!loaded) return false;
+    const qz = window.qz;
+    if (!qz?.websocket) return false;
+    await wireQzSecurity();
+    try {
+      if (!qz.websocket.isActive()) {
+        await qz.websocket.connect();
+      }
+      if (!qzClosedHooked) {
+        qzClosedHooked = true;
+        qz.websocket.setClosedCallbacks?.(() => {
+          printerCache = null;
+        });
+      }
+      lastQzConnectError = null;
+      return qz.websocket.isActive();
+    } catch (err: any) {
+      lastQzConnectError = String(err?.message || err || "connexion refusée");
+      return false;
     }
-    return qz.websocket.isActive();
-  } catch {
-    return false;
-  }
+  })().finally(() => {
+    qzConnecting = null;
+  });
+  return qzConnecting;
 }
 
-export async function listQzPrinters(): Promise<string[]> {
+/**
+ * The printers QZ reported, kept for a few minutes. Asking QZ costs a signed round trip to the server plus the
+ * system's own printer scan, and it used to happen two or three times for each label.
+ */
+const PRINTER_LIST_TTL_MS = 10 * 60_000;
+let printerCache: { at: number; list: string[] } | null = null;
+
+async function fetchQzPrinters(): Promise<string[]> {
   const connected = await ensureQzConnected();
   if (!connected || !window.qz) return [];
   try {
     const found = await window.qz.printers.find();
-    if (Array.isArray(found)) return found.map(String);
-    if (found) return [String(found)];
-    return [];
+    const list = Array.isArray(found) ? found.map(String) : found ? [String(found)] : [];
+    if (list.length) printerCache = { at: Date.now(), list };
+    return list;
   } catch {
     return [];
   }
+}
+
+export async function listQzPrinters(options?: { fresh?: boolean }): Promise<string[]> {
+  if (!options?.fresh && printerCache && Date.now() - printerCache.at < PRINTER_LIST_TTL_MS && window.qz?.websocket?.isActive()) {
+    return printerCache.list;
+  }
+  return fetchQzPrinters();
+}
+
+/**
+ * Called when the packing desk opens: connects QZ and reads the printers now, so the first label does not pay for it.
+ * Only on a computer already set up for printing (a station activated on /scan, or an A4 printer chosen), so a
+ * computer without QZ is never asked to « Allow » for nothing.
+ */
+export async function warmQz(extra?: { a4Printer?: string }): Promise<void> {
+  try {
+    if (typeof window === "undefined") return;
+    if (!isPrintStationActivated() && !extra?.a4Printer) return;
+    if (await ensureQzConnected()) await listQzPrinters();
+  } catch {
+    // warming is only a head start
+  }
+}
+
+export type QzCheck =
+  | { state: "ok"; printers: string[]; defaultPrinter: string | null }
+  /** The QZ page script could not load (no internet, or a blocker). */
+  | { state: "script_blocked" }
+  /** QZ Tray is not installed or not open on this computer, or « Block » was clicked. */
+  | { state: "not_running"; error: string | null };
+
+/** One honest look at QZ Tray on this computer: open or not, and its printers. Connects (may ask « Allow » once). */
+export async function checkQz(): Promise<QzCheck> {
+  if (typeof window === "undefined") return { state: "not_running", error: null };
+  if (!(await ensureQzScriptLoaded())) return { state: "script_blocked" };
+  if (!(await ensureQzConnected())) return { state: "not_running", error: lastQzConnectError };
+  const printers = await listQzPrinters({ fresh: true });
+  let defaultPrinter: string | null = null;
+  try {
+    defaultPrinter = (await window.qz?.printers.getDefault?.()) || null;
+  } catch {
+    defaultPrinter = null;
+  }
+  return { state: "ok", printers, defaultPrinter };
+}
+
+/** Names of label (thermal) printers: Zebra, Brother QL, Dymo, Rollo, Inateck, Xprinter, Munbyn, TSC, … */
+const LABEL_PRINTER_RE = /label|[ée]tiquet|zebra|zdesigner|\bzd\d|\bgk\d|\bgx\d|brother.?ql|\bql[-_ ]?\d|dymo|rollo|inateck|\bpr40\b|xprinter|munbyn|\btsc\b|godex|phomemo|hprt|thermal|4x6|idprt|polono|jadens|nelko|itari/i;
+
+export function looksLikeLabelPrinter(name: string): boolean {
+  return LABEL_PRINTER_RE.test(name);
+}
+
+/** The likely label printer and A4 printer among this computer's printers (null when there is no good guess). */
+export function guessPrinters(printers: string[], defaultPrinter?: string | null): { label: string | null; a4: string | null } {
+  const label = printers.find(looksLikeLabelPrinter) ?? null;
+  const others = printers.filter((p) => !looksLikeLabelPrinter(p) && !/pdf|fax|onenote|xps|cloud|send to/i.test(p));
+  const a4 = defaultPrinter && others.includes(defaultPrinter) ? defaultPrinter : others[0] ?? null;
+  return { label, a4 };
+}
+
+/** This computer prints labels silently on this printer (null: labels open a print window). */
+export function setLabelPrinter(printerName: string | null): PrintStationConfig {
+  const name = String(printerName || "").trim();
+  const next = defaultPrintStationConfig({
+    ...loadPrintStationConfig(),
+    provider: "qz_tray",
+    printerName: name,
+    autoPrintEnabled: Boolean(name),
+    autoPrintOnCertainMatch: Boolean(name),
+    silentPrintValidated: Boolean(name),
+    silentPrintValidatedAt: name ? new Date().toISOString() : null,
+  });
+  savePrintStationConfig(next);
+  return next;
 }
 
 export async function isConfiguredPrinterFound(
@@ -261,8 +414,11 @@ export async function isConfiguredPrinterFound(
 ): Promise<boolean> {
   const name = String(printerName || "").trim().toLowerCase();
   if (!name) return false;
-  const list = printers ?? (await listQzPrinters());
-  return list.some((p) => String(p).trim().toLowerCase() === name);
+  const has = (list: string[]) => list.some((p) => String(p).trim().toLowerCase() === name);
+  if (printers) return has(printers);
+  if (has(await listQzPrinters())) return true;
+  // Not in the kept list: the printer may have been switched on since. Ask QZ once more.
+  return has(await listQzPrinters({ fresh: true }));
 }
 
 export type PrintStationProbeStatus = {
@@ -499,6 +655,25 @@ async function qzPrintPdf(
       },
     ];
     await window.qz.print(qzConfig, data);
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || String(err) };
+  }
+}
+
+/**
+ * A whole document (A4 delivery note, packing slip) on a named printer, on the paper its driver holds.
+ * No label sizing: the driver's own page (A4) is used. Never creates anything.
+ */
+export async function qzPrintPdfOnPrinter(printerName: string, base64: string): Promise<{ ok: boolean; error?: string }> {
+  const printer = String(printerName || "").trim();
+  if (!printer) return { ok: false, error: "no_printer" };
+  const ready = await ensureQzConnected();
+  if (!ready || !window.qz) return { ok: false, error: "qz_not_connected" };
+  if (!(await isConfiguredPrinterFound(printer))) return { ok: false, error: "printer_not_found" };
+  try {
+    const qzConfig = window.qz.configs.create(printer, { copies: 1, colorType: "grayscale", scaleContent: true });
+    await window.qz.print(qzConfig, [{ type: "pixel", format: "pdf", flavor: "base64", data: base64 }]);
     return { ok: true };
   } catch (err: any) {
     return { ok: false, error: err?.message || String(err) };

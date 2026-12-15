@@ -58,6 +58,9 @@ type AcceptRequestedResult = {
 const SHOPIFY_ACTIVE_RETURN_ORDER_QUERY =
   "return_status:return_requested OR return_status:in_progress";
 
+/** Rows the ops console is working on (received, awaiting refund, refused); the admin sync leaves them alone. */
+const OPS_CONSOLE_OWNED_STATUSES = new Set(["inspecting", "inspected", "refunding", "rejected"]);
+
 const TERMINAL_SHOPIFY_RETURN_STATUSES = new Set([
   "CLOSED",
   "DECLINED",
@@ -537,6 +540,7 @@ function shouldUpsertShopifyReturnForSync(
   const status = String(returnNode?.status || "").toUpperCase();
   if (TERMINAL_SHOPIFY_RETURN_STATUSES.has(status)) return false;
   if (existing?.localStatus === "completed") return false;
+  if (existing && OPS_CONSOLE_OWNED_STATUSES.has(existing.localStatus)) return false;
   if (status === "OPEN") return true;
   if (status === "REQUESTED" && hasReverseFulfillment(returnNode)) return true;
   return false;
@@ -679,9 +683,13 @@ export async function syncShopifyReturnsFromAdmin(options: {
         unknown
       >;
       const mergedLineItems = mergeReturnLineItemsForStorage(existingRaw.lineItems, lineItems);
+      const existingOrder =
+        existingRaw.order && typeof existingRaw.order === "object" ? (existingRaw.order as Record<string, unknown>) : {};
       const nextRawJson = {
         ...existingRaw,
         order: {
+          // Keeps what the opening stored (e.g. the delivery country, for the EU full refund).
+          ...existingOrder,
           id: orderNode.id,
           name: orderNode.name,
           email: orderEmail,
@@ -1047,6 +1055,9 @@ export async function acceptRequestedShopifyReturn(
     order?.customer?.defaultEmailAddress?.emailAddress || order?.email || null;
   const returnReasonCode = firstLine.returnReason ?? "OTHER";
   const returnReasonLabel = firstLine.returnReasonLabel ?? "Other";
+  // The approve payload has no createdAt: keep the request date read above, so the 14-day window
+  // counts to the customer's request in Shopify, not to the day we accepted it.
+  const storedReturn = { ...approvedReturn, createdAt: requestedReturn.createdAt ?? null };
 
   await prisma.marketplaceReturn.upsert({
     where: {
@@ -1088,7 +1099,7 @@ export async function acceptRequestedShopifyReturn(
           email: customerEmail,
           customerId,
         },
-        return: approvedReturn,
+        return: storedReturn,
         reverseFulfillmentOrderId,
         reverseDelivery: {
           id: reverseDelivery.id,
@@ -1156,7 +1167,7 @@ export async function acceptRequestedShopifyReturn(
           email: customerEmail,
           customerId,
         },
-        return: approvedReturn,
+        return: storedReturn,
         reverseFulfillmentOrderId,
         reverseDelivery: {
           id: reverseDelivery.id,
@@ -1192,4 +1203,47 @@ export async function acceptRequestedShopifyReturn(
       reverseDelivery.deliverable?.tracking?.number || label.trackingNumber,
     reverseDeliveryId: reverseDelivery.id || null,
   };
+}
+
+const RETURN_DECLINE_MUTATION = /* GraphQL */ `
+mutation ReturnDeclineRequest($input: ReturnDeclineRequestInput!) {
+  returnDeclineRequest(input: $input) {
+    return { id name status }
+    userErrors { code field message }
+  }
+}
+`;
+
+export type ReturnDeclineReason = "RETURN_PERIOD_ENDED" | "FINAL_SALE" | "OTHER";
+
+/** Refuses a customer return request on Shopify. Shopify e-mails the customer the note when notifyCustomer is on. */
+export async function declineRequestedShopifyReturn(
+  returnId: string,
+  options: { reason: ReturnDeclineReason; note?: string; notifyCustomer?: boolean }
+): Promise<{ success: true; returnId: string; name: string; status: string }> {
+  const id = String(returnId || "").trim();
+  if (!id) throw new ShopifyReturnRequestError("VALIDATION_ERROR", "Missing returnId", 400);
+  const note = String(options.note ?? "").trim().slice(0, 500);
+  const result = await shopifyGraphQL<{
+    returnDeclineRequest: {
+      return?: { id: string; name: string; status: string } | null;
+      userErrors: ShopifyReturnUserError[];
+    };
+  }>(RETURN_DECLINE_MUTATION, {
+    input: {
+      id,
+      declineReason: options.reason,
+      ...(note ? { declineNote: note } : {}),
+      notifyCustomer: options.notifyCustomer ?? true,
+    },
+  });
+  if (result.errors?.length) {
+    throw new ShopifyReturnRequestError("SERVER_ERROR", "Shopify returnDeclineRequest failed", 502, result.errors);
+  }
+  assertNoReturnUserErrors("returnDeclineRequest", result.data?.returnDeclineRequest?.userErrors);
+  const declined = result.data?.returnDeclineRequest?.return;
+  if (!declined?.id) {
+    throw new ShopifyReturnRequestError("SERVER_ERROR", "Shopify returnDeclineRequest returned no return", 502);
+  }
+  return { success: true, returnId: declined.id, name: declined.name, status: declined.status };
 }

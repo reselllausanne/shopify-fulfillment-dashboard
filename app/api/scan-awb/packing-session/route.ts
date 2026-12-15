@@ -1,3 +1,4 @@
+import { equivalentGtins } from "@/lib/barcodeAlias";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import { awbLookupCandidates } from "@/app/lib/stockxInboundHomeRoutes";
@@ -12,12 +13,18 @@ import {
   filterGalaxusLinesForAwbPin,
   type AwbGalaxusPin,
 } from "@/app/api/scan-awb/packing-session/awbGalaxusPin";
+import {
+  describeGalaxusWarehouseShipTo,
+  type GalaxusShipToView,
+} from "@/galaxus/warehouse/deliverySites";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-/** Max pairs per packing session (one warehouse box). */
-export const PACKING_SESSION_CAP = 8;
+/**
+ * No pair cap. Scans split into one open box per Galaxus warehouse
+ * (`shipTo.boxKey`); the client groups by it. Never mix warehouses in one shipment.
+ */
 
 type SessionEntry = {
   galaxusOrderId: string;
@@ -30,13 +37,11 @@ type SessionEntry = {
 
 type RejectResponse = {
   ok: false;
-  sessionCap: number;
   rejected: { reason: string; scanCode: string };
 };
 
 type MatchResponse = {
   ok: true;
-  sessionCap: number;
   matched: {
     galaxusOrderId: string;
     galaxusOrderDbId: string;
@@ -51,6 +56,7 @@ type MatchResponse = {
     productName: string | null;
     sizeEU: string | null;
     physicalDeliveryNoteRequired: boolean;
+    shipTo: GalaxusShipToView;
     remainingBefore: number;
     resolvedVia: "awb_stx_purchase_unit" | "gtin" | "supplier_pid" | "buyer_pid" | "supplier_sku";
     notes?: string[];
@@ -74,7 +80,7 @@ function normalizeGtinCandidates(candidates: string[]): string[] {
 
 function reject(reason: string, scanCode: string): NextResponse<RejectResponse> {
   return NextResponse.json(
-    { ok: false, sessionCap: PACKING_SESSION_CAP, rejected: { reason, scanCode } },
+    { ok: false, rejected: { reason, scanCode } },
     { status: 200 }
   );
 }
@@ -97,13 +103,6 @@ export async function POST(req: NextRequest): Promise<NextResponse<ResponseBody>
         gtin: row?.gtin ? String(row.gtin).trim() : null,
       }))
       .filter((row: SessionEntry) => row.galaxusOrderLineId);
-
-    if (session.length >= PACKING_SESSION_CAP) {
-      return reject(
-        `Session already at cap ${PACKING_SESSION_CAP} pairs`,
-        scanCodeRaw
-      );
-    }
 
     const notes: string[] = [];
     const awbCandidatesBase = awbLookupCandidates(scanCodeRaw);
@@ -224,7 +223,6 @@ export async function POST(req: NextRequest): Promise<NextResponse<ResponseBody>
       for (const g of gtinCandidates) {
         supplierPidCandidates.add(`STX_${g}`);
         supplierPidCandidates.add(`NER_${g}`);
-        supplierPidCandidates.add(`THE_${g}`);
         supplierPidCandidates.add(`GLD_${g}`);
       }
       sourceSupplierPids = Array.from(supplierPidCandidates).filter((v) => v.length > 0);
@@ -236,7 +234,11 @@ export async function POST(req: NextRequest): Promise<NextResponse<ResponseBody>
       if (skuNeedle.length >= 4 && !/^\d{8,14}$/.test(skuNeedle.replace(/\D/g, "") || "")) {
         const variants = await prisma.supplierVariant.findMany({
           where: {
-            supplierSku: { equals: skuNeedle, mode: "insensitive" },
+            // Exact spellings hit @@index([supplierSku]); mode "insensitive" compiled to ILIKE
+            // and scanned the whole SupplierVariant table (~4M rows) on every unmatched scan.
+            supplierSku: {
+              in: Array.from(new Set([skuNeedle, skuNeedle.toUpperCase(), skuNeedle.toLowerCase()])),
+            },
             gtin: { not: null },
           },
           select: { gtin: true, providerKey: true, supplierSku: true },
@@ -262,6 +264,9 @@ export async function POST(req: NextRequest): Promise<NextResponse<ResponseBody>
     if (sourceGtins.length === 0 && sourceSupplierPids.length === 0) {
       return reject("Scan is not a recognizable barcode / AWB", scanCodeRaw);
     }
+
+    // A barcode we have learned for the same pair counts too (lib/barcodeAlias.ts).
+    if (sourceGtins.length > 0) sourceGtins = await equivalentGtins(prisma, sourceGtins);
 
     // -------- Find candidate pending warehouse lines --------
     const orFilter: any[] = [];
@@ -300,6 +305,12 @@ export async function POST(req: NextRequest): Promise<NextResponse<ResponseBody>
             createdAt: true,
             deliveryType: true,
             physicalDeliveryNoteRequired: true,
+            recipientName: true,
+            recipientAddress1: true,
+            recipientAddress2: true,
+            recipientPostalCode: true,
+            recipientCity: true,
+            recipientCountry: true,
           },
         },
       },
@@ -394,7 +405,18 @@ export async function POST(req: NextRequest): Promise<NextResponse<ResponseBody>
       const availableAfterSession = cov.remaining - inSession;
       if (availableAfterSession <= 0) continue;
 
-      let unitIndex = cov.shipped + cov.reserved + inSession;
+      // Skip indexes already taken in session: an earlier AWB-pinned scan may hold e.g. unit 1,
+      // so shipped+reserved+inSession would collide with it and the client dedup drops the unit.
+      const takenInSession = new Set(
+        session.filter((s) => s.galaxusOrderLineId === line.id).map((s) => s.unitIndex)
+      );
+      let unitIndex = cov.shipped + cov.reserved;
+      while (takenInSession.has(unitIndex)) unitIndex += 1;
+      if (unitIndex >= cov.ordered) {
+        unitIndex = cov.ordered - 1;
+        while (unitIndex >= cov.shipped && takenInSession.has(unitIndex)) unitIndex -= 1;
+        if (unitIndex < cov.shipped) continue;
+      }
       if (
         awbPin?.galaxusOrderLineId &&
         line.id === awbPin.galaxusOrderLineId &&
@@ -433,7 +455,6 @@ export async function POST(req: NextRequest): Promise<NextResponse<ResponseBody>
       return NextResponse.json(
         {
           ok: true,
-          sessionCap: PACKING_SESSION_CAP,
           matched: {
             galaxusOrderId: line.order.galaxusOrderId,
             galaxusOrderDbId: line.order.id,
@@ -448,6 +469,7 @@ export async function POST(req: NextRequest): Promise<NextResponse<ResponseBody>
             productName: line.productName ?? null,
             sizeEU: line.size ?? null,
             physicalDeliveryNoteRequired: Boolean(line.order.physicalDeliveryNoteRequired),
+            shipTo: describeGalaxusWarehouseShipTo(line.order),
             remainingBefore: cov.remaining,
             resolvedVia,
             ...(notes.length > 0 ? { notes } : {}),
@@ -473,7 +495,6 @@ export async function POST(req: NextRequest): Promise<NextResponse<ResponseBody>
     return NextResponse.json(
       {
         ok: false,
-        sessionCap: PACKING_SESSION_CAP,
         rejected: {
           reason: err?.message || "Internal error",
           scanCode: "",

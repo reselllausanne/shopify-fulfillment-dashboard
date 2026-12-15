@@ -162,14 +162,22 @@ else
   bad "missing sha rejected: $msg2"
 fi
 
-# --- migrate-before-up order (static) ---
+# --- --migrate is honoured when the SHA is already live (skip-rebuild path) ---
+if awk '/try skip-rebuild if web healthy/,/DEPLOY_OK skipped_rebuild/' "$ROOT/scripts/vps-deploy-from-github.sh" \
+  | grep -q 'migrate_already_live'; then
+  pass "migrate: runs before skipped_rebuild exit"
+else
+  bad "migrate: runs before skipped_rebuild exit"
+fi
+
+# --- migrate-before-up order (static; match deploy main path, not helper up -d) ---
 mig_block="$(awk '/if \[ "\$RUN_MIGRATE" = "1" \]/,/^  else$/' "$ROOT/scripts/vps-deploy-from-github.sh" | head -20)"
 if echo "$mig_block" | grep -q 'prisma migrate deploy' \
   && awk '
     /echo/ { next }
-    /docker compose build/ && !b { b=NR }
+    /ensure_image "\$DEPLOY_SERVICE"/ && !b { b=NR }
     /prisma migrate deploy/ && !m { m=NR }
-    /docker compose up -d/ && !u { u=NR }
+    /docker compose up -d --no-deps "\$DEPLOY_SERVICE"/ && !u { u=NR }
     END { exit !(b && m && u && b < m && m < u) }
   ' "$ROOT/scripts/vps-deploy-from-github.sh"; then
   pass "migrate: build < migrate < up order"
@@ -183,6 +191,89 @@ if grep -q 'verify_web_deployment' "$ROOT/scripts/vps-deploy-from-github.sh" \
   pass "post-deploy verify_web_deployment present"
 else
   bad "post-deploy verify missing"
+fi
+
+# --- feed worker must not stay Created after deploy ---
+if grep -q 'verify_compose_service_running' "$ROOT/scripts/vps-deploy-from-github.sh" \
+  && grep -q 'verify_critical_workers_running' "$ROOT/scripts/vps-deploy-from-github.sh" \
+  && grep -q 'worker-galaxus-feed' "$ROOT/scripts/vps-deploy-from-github.sh" \
+  && grep -q 'exit 17' "$ROOT/scripts/vps-deploy-from-github.sh"; then
+  pass "post-deploy worker running guard (feed worker) present"
+else
+  bad "post-deploy worker running guard missing"
+fi
+
+if awk '
+  /for svc in \$workers/ { in_loop=1 }
+  in_loop && /verify_compose_service_running "\$svc"/ { hit=1 }
+  in_loop && /^  done$/ { exit !(hit) }
+' "$ROOT/scripts/vps-deploy-from-github.sh"; then
+  pass "each worker up followed by running verify"
+else
+  bad "worker loop missing verify_compose_service_running"
+fi
+
+# --- feed worker recreated LAST (its 25 min drain must not delay other services) ---
+ord="$(order_workers_feed_last worker-a worker-galaxus-feed worker-b worker-c)"
+if [ "$ord" = "worker-a worker-b worker-c worker-galaxus-feed" ]; then
+  pass "feed worker ordered last"
+else
+  bad "feed worker ordering: '$ord'"
+fi
+ord2="$(order_workers_feed_last worker-a worker-b)"
+if [ "$ord2" = "worker-a worker-b" ]; then pass "ordering unchanged without feed worker"; else bad "ordering w/o feed: '$ord2'"; fi
+ord3="$(order_workers_feed_last worker-galaxus-feed)"
+if [ "$ord3" = "worker-galaxus-feed" ]; then pass "ordering feed-only"; else bad "ordering feed-only: '$ord3'"; fi
+ord4="$(DEPLOY_WORKERS='x worker-galaxus-feed y' DEPLOY_SERVICE=web resolve_deploy_workers)"
+if [ "$ord4" = "x y worker-galaxus-feed" ]; then pass "explicit DEPLOY_WORKERS also feed-last"; else bad "explicit workers: '$ord4'"; fi
+
+# --- docker GC guarantees (static) ---
+GC="$ROOT/scripts/vps-docker-gc.sh"
+if [ -f "$GC" ]; then pass "vps-docker-gc.sh exists"; else bad "vps-docker-gc.sh missing"; fi
+if grep -vE '^\s*#' "$GC" | grep -qE 'volume prune|system prune|--volumes|docker volume|docker rm|docker stop|docker kill'; then
+  bad "gc must never touch volumes/containers"
+else
+  pass "gc never touches volumes/containers"
+fi
+if grep -q 'image prune -a -f --filter "until=' "$GC" && grep -q 'builder prune -f --keep-storage "' "$GC"; then
+  pass "gc image prune age-filtered, build cache size-bounded"
+else
+  bad "gc image prune needs until= filter and builder prune needs --keep-storage"
+fi
+set +e
+DOCKER_GC_UNTIL_HOURS=1 bash "$GC" >/dev/null 2>&1
+gc_code=$?
+set -e
+if [ "$gc_code" -eq 2 ]; then pass "gc rejects cutoff < 24h"; else bad "gc cutoff guard exit=$gc_code"; fi
+if grep -q 'vps-docker-gc.sh' "$ROOT/scripts/vps-deploy-from-github.sh" \
+  && grep -q 'docker gc failed (non-fatal)' "$ROOT/scripts/vps-deploy-from-github.sh"; then
+  pass "deploy calls gc non-fatally"
+else
+  bad "deploy must call gc non-fatally"
+fi
+
+# --- selective worker redeploy ---
+cl="$(mktemp)"
+printf 'worker-a\tlib/x.ts\nworker-b\tlib/y.ts\n' >"$cl"
+out="$(printf 'app/page.tsx\ndocs/a.md\n' | plan_worker_redeploy "$cl" worker-a worker-b)"
+if [ -z "$out" ]; then pass "web-only change redeploys no worker"; else bad "web-only change -> '$out'"; fi
+out="$(printf 'lib/x.ts\n' | plan_worker_redeploy "$cl" worker-a worker-b)"
+if [ "$out" = "worker-a" ]; then pass "lib change redeploys only importing worker"; else bad "lib change -> '$out'"; fi
+for g in package.json prisma/schema.prisma Dockerfile docker-compose.yml scripts/foo.ts data/x.json; do
+  out="$(printf '%s\n' "$g" | plan_worker_redeploy "$cl" worker-a worker-b)"
+  if [ "$out" = "ALL" ]; then pass "global input $g -> ALL"; else bad "global input $g -> '$out'"; fi
+done
+rm -f "$cl"
+ent="$(compose_worker_entries "$ROOT/docker-compose.yml")"
+if echo "$ent" | grep -q "^worker-galaxus-feed	scripts/workers/galaxusFeedWorker.ts$" && ! echo "$ent" | grep -q '^web'; then
+  pass "compose_worker_entries parses feed worker, skips web"
+else
+  bad "compose_worker_entries: $ent"
+fi
+if grep -q 'DEPLOY_ALL_WORKERS' "$ROOT/scripts/vps-deploy-from-github.sh" && grep -q '"ALL"' "$ROOT/scripts/vps-deploy-from-github.sh"; then
+  pass "selective deploy falls back to ALL"
+else
+  bad "selective deploy must fall back to ALL"
 fi
 
 if [ "$fail" -ne 0 ]; then

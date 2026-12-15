@@ -50,7 +50,43 @@ Docker Compose service `stockx-warm` runs this continuously. Hourly cron then at
 
 ## Hourly cron
 
-`scripts/stockx-awb-cron.sh` → `POST /api/admin/stockx-awb-sync` (`refreshOnly`, then AWB).
+`scripts/stockx-awb-cron.sh` → `POST /api/admin/stockx-awb-sync` (`refreshOnly` → `autoLinkOnly` → `awbOnly`).
+
+Ops digest also runs on `autoLinkOnly` + `awbOnly` success. Dedicated lightweight path (survives autoLink hang):
+
+`scripts/stockx-ops-alerts-cron.sh` → `{"opsAlertsOnly":true}` every ~20m (`CRON_TZ=Europe/Zurich`).
+
+Mid-hour AWB (no remint / autoLink; shares flock with hourly):
+
+`scripts/stockx-awb-only-cron.sh` → `{"awbOnly":true}` every ~30m.
+
+autoLink health watch (email once after 2 consecutive hourly autoLink fails/timeouts):
+
+`scripts/stockx-autolink-watch-cron.sh` → `{"autolinkFailAlert":true}` (e.g. `:50` Zurich).
+
+### Shopify buy crons (`CRON_TZ=Europe/Zurich`)
+
+- Express lag-0: `scripts/shopify-express-daily-buy-cron.sh` @ 09:15 → `express_daily_buy` + `confirmLive`
+- Cashflow lag queue: `scripts/shopify-cashflow-lag-buy-cron.sh` @ 10:00 → `auto_easy_email_rest` + `useQueue` + `confirmLive` (`--dry-run` supported)
+
+### Operator email (`STOCKX_ALERT_EMAIL`)
+
+Postmark recipient for ops digests (cancel / refund / delayed / missing AWB / not-purchased / unlinked), auth-broken alerts, and autoLink ≥2h fail watch. Falls back to `POSTMARK_FROM_EMAIL` if unset. Requires `POSTMARK_SERVER_TOKEN` + `POSTMARK_FROM_EMAIL` on the web container.
+
+### Shopify customer delay / cancel-rebuy (`STOCKX_CUSTOMER_DELAY_MAIL`)
+
+Wired into `opsAlertsOnly` / AWB opsAlerts path (`lib/stockxDelayRebuy`). Default **OFF**.
+
+| Env | Meaning |
+|-----|---------|
+| `STOCKX_CUSTOMER_DELAY_MAIL=1` | Enable: fresh Shopify **DELAYED** → customer delay mail; fresh **CANCELLED** → optional auto-rebuy; relink after cancel → cancel-rebuy apology + new ETA |
+| `STOCKX_CUSTOMER_DELAY_MAIL_TO=` | Force recipient (TEST). Never hits real customer when set |
+| `STOCKX_AUTO_REBUY_ON_CANCEL=1` | Place Order on fresh cancel when KickDB buyable (default OFF — Turnstile/cost) |
+| `STOCKX_CUSTOMER_DELAY_MAIL_MAX=5` | Cap per opsAlerts run |
+
+Dedup: `StockXStatusEvent` keys `CUSTOMER_DELAY_SUPPLIER_CHANGE` / `CUSTOMER_CANCEL_REBUY`. Baseline seed never customer-mails.
+
+Delay / cancel-rebuy mails send Postmark HtmlBody (not the `normal-ship` / `express-ship` TemplateAlias). Layout keeps that chrome — 640px, tracker, summary rows, footer — with purchase-confirm placement: greeting, one-line status, ETA band, product image in the summary, short body under the card. Supplier is never named. TEST: `npx tsx scripts/send-customer-delay-mails-test.ts --order=7602 --to=ops@example.com`.
 
 **Avoid** crontab `--force-refresh` every few hours while Auth0 is healthy — thrashing cold Chromium elevates Turnstile to interactive checkbox.
 

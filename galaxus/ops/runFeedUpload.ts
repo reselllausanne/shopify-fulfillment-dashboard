@@ -38,6 +38,8 @@ import {
   rebuildFeedSnapshotFromExports,
   tryExportCsvFromSnapshot,
 } from "@/galaxus/exports/feedSnapshot";
+import { syncGalaxusListingStockFromCsv } from "@/galaxus/exports/galaxusWasLiveKeys";
+import { tryUploadMasterSpecsFromSnapshot } from "@/galaxus/ops/masterSpecsSnapshotUpload";
 import type { FeedTriggerSource } from "@/galaxus/ops/types";
 
 export type FeedUploadInput = {
@@ -101,6 +103,33 @@ function hashContent(value: string | Buffer): string {
   const hash = createHash("sha256");
   hash.update(value);
   return hash.digest("hex");
+}
+
+/**
+ * Checksum of the last feed we actually uploaded to a given SFTP path. Used to skip
+ * a byte-identical re-upload (Galaxus drops identical files anyway). Keyed by
+ * storagePointer so per-supplier filenames never collide. Fail-safe: any lookup
+ * error returns null so the caller uploads rather than wrongly skipping.
+ */
+async function lastPushedChecksum(
+  exportType: string,
+  storagePointer: string
+): Promise<string | null> {
+  try {
+    const row = await (prisma as any).galaxusExportManifest.findFirst({
+      where: {
+        exportType,
+        storagePointer,
+        uploadStatus: "uploaded",
+        checksum: { not: null },
+      },
+      orderBy: { createdAt: "desc" },
+      select: { checksum: true },
+    });
+    return row?.checksum ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function extractSupplierKeysFromCsv(csv: string | Buffer): string[] {
@@ -255,6 +284,72 @@ export async function runFeedUpload(input: FeedUploadInput): Promise<FeedUploadR
       },
     }))?.id ?? null;
 
+    if (
+      useSinglePassMasterSpecs &&
+      !supplier &&
+      !providerKeysRaw &&
+      String(process.env.GALAXUS_MASTER_SPECS_SNAPSHOT_UPLOAD ?? "1").trim() !== "0"
+    ) {
+      const masterName = buildFeedFilename("product", providerName, assortmentFile);
+      const specsName = buildFeedFilename("specifications", providerName, assortmentFile);
+      const snapshotResult = await tryUploadMasterSpecsFromSnapshot({
+        runId,
+        auditId,
+        masterFilename: masterName,
+        specsFilename: specsName,
+        triggerSource: input.triggerSource ?? null,
+      });
+      if (snapshotResult) {
+        return {
+          ok: snapshotResult.ok,
+          status: snapshotResult.status,
+          runId: snapshotResult.runId,
+          uploaded: snapshotResult.uploaded,
+          counts: {
+            master: snapshotResult.counts.master,
+            stock: null,
+            offer: null,
+            specs: snapshotResult.counts.specs,
+          },
+          omittedByFeed: snapshotResult.omittedByFeed,
+          error: snapshotResult.error,
+          source: "snapshot",
+        };
+      }
+      // Full-catalog live build OOMs (~10GB). Nightly cron rebuilds the snap first;
+      // refuse live fallback unless explicitly armed for emergencies.
+      const allowLive =
+        String(process.env.GALAXUS_MASTER_SPECS_ALLOW_LIVE ?? "").trim() === "1";
+      if (!allowLive) {
+        const msg =
+          "master-specs snapshot not ready — refusing live full-catalog build (OOM). Rebuild via scripts/run-master-specs-snapshot-rebuild.ts / galaxus-ops-cron.sh push-master-specs, or set GALAXUS_MASTER_SPECS_ALLOW_LIVE=1";
+        console.error(`[GALAXUS][FEEDS][UPLOAD] ${msg}`);
+        if (auditId) {
+          await (prisma as any).galaxusJobRun.update({
+            where: { id: auditId },
+            data: {
+              finishedAt: new Date(),
+              success: false,
+              errorMessage: msg,
+            },
+          });
+        }
+        return {
+          ok: false,
+          status: 503,
+          runId,
+          uploaded: [],
+          counts: { master: null, stock: null, offer: null, specs: null },
+          omittedByFeed: { master: 0, stock: 0, offer: 0, specs: 0 },
+          error: msg,
+          source: "snapshot-required",
+        };
+      }
+      console.warn(
+        "[GALAXUS][FEEDS][UPLOAD] master-specs snapshot not ready, GALAXUS_MASTER_SPECS_ALLOW_LIVE=1 — legacy build"
+      );
+    }
+
     let masterCsv: string | Buffer = "";
     let stockCsv = "";
     let offerCsv = "";
@@ -305,12 +400,17 @@ export async function runFeedUpload(input: FeedUploadInput): Promise<FeedUploadR
           })
         : null;
 
-      const [masterRes, stockRes, offerRes, specsRes] = await Promise.all([
-        needsMaster ? runGalaxusExportGET(masterUrl) : Promise.resolve(null),
-        needsStock && !stockFromSnapshot ? runGalaxusExportGET(stockUrl) : Promise.resolve(null),
-        needsOffer && !offerFromSnapshot ? runGalaxusExportGET(offerUrl) : Promise.resolve(null),
-        needsSpecs ? runGalaxusExportGET(specsUrl) : Promise.resolve(null),
-      ]);
+      // Serialize the export GETs (was Promise.all). Each export route runs heavy
+      // chunked queries over the full catalog (NER ~1M). Running master+stock+offer+
+      // specs concurrently starved the small Prisma pool (connection_limit) and
+      // produced "Unable to start a transaction in the given time" at scale. One at
+      // a time keeps each export within the pool budget; ticks are slower but reliable.
+      const masterRes = needsMaster ? await runGalaxusExportGET(masterUrl) : null;
+      const stockRes =
+        needsStock && !stockFromSnapshot ? await runGalaxusExportGET(stockUrl) : null;
+      const offerRes =
+        needsOffer && !offerFromSnapshot ? await runGalaxusExportGET(offerUrl) : null;
+      const specsRes = needsSpecs ? await runGalaxusExportGET(specsUrl) : null;
 
       if (masterRes && !masterRes.ok) {
         const body = await masterRes.text().catch(() => "");
@@ -569,34 +669,27 @@ export async function runFeedUpload(input: FeedUploadInput): Promise<FeedUploadR
       };
     }
     // Stock and offer exports each apply their own skip rules (offer drops rows
-    // with invalid price, stock drops rows with no eta/qty resolution), so the
-    // two CSVs can naturally diverge even though they are built from the same
-    // catalog. Galaxus requires strict row parity between the two feeds, so we
-    // reconcile by intersecting the ProviderKey sets and dropping the divergent
-    // rows on both sides instead of aborting the upload.
+    // with invalid price, stock keeps QuantityOnStock=0 delist rows), so offer is
+    // naturally a subset of stock. Never shrink stock to match offer — that made
+    // stock-only uploads (~1.2M) and stock-price uploads (~0.5M) look like the
+    // assortment was oscillating (Tali 2026-10-27). Trim orphan offer rows only.
     const parityDrops = { fromStock: [] as string[], fromOffer: [] as string[] };
-    if (needsStock && needsOffer && stockCsv && offerCsv && stockCount !== offerCount) {
+    if (needsStock && needsOffer && stockCsv && offerCsv) {
       const stockKeys = collectProviderKeysFromCsv(stockCsv);
       const offerKeys = collectProviderKeysFromCsv(offerCsv);
-      const shared = new Set<string>();
-      for (const key of stockKeys) if (offerKeys.has(key)) shared.add(key);
-      for (const key of stockKeys) if (!shared.has(key)) parityDrops.fromStock.push(key);
-      for (const key of offerKeys) if (!shared.has(key)) parityDrops.fromOffer.push(key);
+      for (const key of offerKeys) if (!stockKeys.has(key)) parityDrops.fromOffer.push(key);
 
-      const stockReconciled = keepCsvRowsByProviderKey(stockCsv, shared);
-      const offerReconciled = keepCsvRowsByProviderKey(offerCsv, shared);
-      stockCsv = stockReconciled.csv;
-      offerCsv = offerReconciled.csv;
-      stockCount = stockReconciled.kept;
-      offerCount = offerReconciled.kept;
-
-      console.warn("[GALAXUS][FEEDS][UPLOAD] Reconciled stock<->offer row parity", {
-        sharedProviderKeys: shared.size,
-        droppedFromStock: parityDrops.fromStock.length,
-        droppedFromOffer: parityDrops.fromOffer.length,
-        sampleDroppedFromStock: parityDrops.fromStock.slice(0, 10),
-        sampleDroppedFromOffer: parityDrops.fromOffer.slice(0, 10),
-      });
+      if (parityDrops.fromOffer.length > 0) {
+        const offerReconciled = keepCsvRowsByProviderKey(offerCsv, stockKeys);
+        offerCsv = offerReconciled.csv;
+        offerCount = offerReconciled.kept;
+        console.warn("[GALAXUS][FEEDS][UPLOAD] Trimmed offer rows missing from stock", {
+          stockProviderKeys: stockKeys.size,
+          droppedFromOffer: parityDrops.fromOffer.length,
+          sampleDroppedFromOffer: parityDrops.fromOffer.slice(0, 10),
+        });
+      }
+      stockCount = stockKeys.size;
     }
     // Master/specs are catalog-oriented and can have more rows than stock/offer.
 
@@ -641,6 +734,41 @@ export async function runFeedUpload(input: FeedUploadInput): Promise<FeedUploadR
     const specsName = buildFeedFilename("specifications", providerName, assortmentFile);
 
     const uploads: UploadedFile[] = [];
+
+    // Skip-unchanged (#1): Galaxus silently drops a byte-identical re-upload, so don't
+    // waste the SFTP transfer on a feed we already pushed. Compare each file's sha256 to
+    // the last manifest for the same path. Stock and offer upload independently so a
+    // price-only change does not rewrite the stock file (stable position count).
+    // Fail-safe: a null last-checksum (first run / lookup error) forces an upload.
+    const feedsBase = GALAXUS_SFTP_FEEDS_DIR.replace(/\/$/, "");
+    const masterSha = needsMaster ? (masterStreamFile?.sha256 ?? hashContent(masterCsv)) : null;
+    const stockSha = needsStock ? hashContent(stockCsv) : null;
+    const offerSha = needsOffer ? hashContent(offerCsv) : null;
+    const specsSha = needsSpecs ? (specsStreamFile?.sha256 ?? hashContent(specsCsv)) : null;
+    const [lastMasterSha, lastStockSha, lastOfferSha, lastSpecsSha] = await Promise.all([
+      needsMaster ? lastPushedChecksum("master", `${feedsBase}/${masterName}`) : Promise.resolve(null),
+      needsStock ? lastPushedChecksum("stock", `${feedsBase}/${stockName}`) : Promise.resolve(null),
+      needsOffer ? lastPushedChecksum("offer", `${feedsBase}/${offerName}`) : Promise.resolve(null),
+      needsSpecs ? lastPushedChecksum("specs", `${feedsBase}/${specsName}`) : Promise.resolve(null),
+    ]);
+    const pushMaster = needsMaster && masterSha !== lastMasterSha;
+    const pushStock = needsStock && stockSha !== lastStockSha;
+    const pushOffer = needsOffer && offerSha !== lastOfferSha;
+    const pushSpecs = needsSpecs && specsSha !== lastSpecsSha;
+    const anyUpload = pushMaster || pushStock || pushOffer || pushSpecs;
+    const skippedUnchanged = [
+      needsMaster && !pushMaster ? "master" : null,
+      needsStock && !pushStock ? "stock" : null,
+      needsOffer && !pushOffer ? "offer" : null,
+      needsSpecs && !pushSpecs ? "specs" : null,
+    ].filter(Boolean);
+    if (skippedUnchanged.length > 0) {
+      console.info("[GALAXUS][FEEDS][UPLOAD] skip unchanged feeds (sha256 == last push)", {
+        runId,
+        skipped: skippedUnchanged,
+      });
+    }
+
     const manifestEntries: Array<{
       exportType: string;
       csv?: string | Buffer;
@@ -652,7 +780,7 @@ export async function runFeedUpload(input: FeedUploadInput): Promise<FeedUploadR
       size: number;
     }> = [];
 
-    await withSftp(
+    if (anyUpload) await withSftp(
       {
         host: GALAXUS_SFTP_HOST,
         port: GALAXUS_SFTP_PORT,
@@ -662,7 +790,7 @@ export async function runFeedUpload(input: FeedUploadInput): Promise<FeedUploadR
       async (client) => {
         const sftpStarted = Date.now();
         // One SFTP client — ops must stay sequential (ssh2-sftp is not concurrent-safe).
-        if (needsMaster) {
+        if (pushMaster) {
           if (masterStreamFile) {
             await uploadLocalFileTempThenRename(
               client,
@@ -695,7 +823,7 @@ export async function runFeedUpload(input: FeedUploadInput): Promise<FeedUploadR
           });
         }
 
-        if (needsStock) {
+        if (pushStock) {
           await uploadTempThenRename(client, GALAXUS_SFTP_FEEDS_DIR, stockName, stockCsv);
           uploads.push({
             name: stockName,
@@ -711,7 +839,7 @@ export async function runFeedUpload(input: FeedUploadInput): Promise<FeedUploadR
             size: Buffer.byteLength(stockCsv),
           });
         }
-        if (needsOffer) {
+        if (pushOffer) {
           await uploadTempThenRename(client, GALAXUS_SFTP_FEEDS_DIR, offerName, offerCsv);
           uploads.push({
             name: offerName,
@@ -727,7 +855,7 @@ export async function runFeedUpload(input: FeedUploadInput): Promise<FeedUploadR
             size: Buffer.byteLength(offerCsv),
           });
         }
-        if (needsSpecs) {
+        if (pushSpecs) {
           const specsUploadStarted = Date.now();
           if (specsStreamFile) {
             await uploadLocalFileTempThenRename(
@@ -764,6 +892,19 @@ export async function runFeedUpload(input: FeedUploadInput): Promise<FeedUploadR
       },
       { timeoutMs: GALAXUS_SFTP_FEED_UPLOAD_TIMEOUT_MS }
     );
+
+    // After SFTP closes: mirror stock qty into CLS so sticky lastPushedStock>0 clears.
+    if (pushStock && stockCsv) {
+      try {
+        const synced = await syncGalaxusListingStockFromCsv(stockCsv);
+        console.info("[GALAXUS][FEEDS][UPLOAD] synced ChannelListingState stock", synced);
+      } catch (err: any) {
+        console.warn(
+          "[GALAXUS][FEEDS][UPLOAD] ChannelListingState stock sync failed (non-fatal)",
+          err?.message ?? err
+        );
+      }
+    }
 
     const destination = `sftp://${GALAXUS_SFTP_HOST}:${GALAXUS_SFTP_PORT}${GALAXUS_SFTP_FEEDS_DIR}`;
     for (const entry of manifestEntries) {

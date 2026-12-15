@@ -1,0 +1,20 @@
+import { notifyNtfy } from "@/lib/notify/ntfy";
+import { shopifyGraphQL } from "@/lib/shopifyAdmin";
+import { refundShopifyReturn } from "@/shopify/returns/opsReturnFlow";
+import { createSavActions, isSavActionsEnabled } from "./actions";
+import { loadOrderFiles } from "./orderFile";
+
+/**
+ * The SAV actions wired to the real shop, the live order file and the owner's notifications. A return is refunded
+ * by the return flow of the ops console (processed and closed in Shopify), only ever called behind the
+ * SAV_ACTIONS_ENABLED check of `execute`. The store credit bonus of a return goes through `gql`
+ * (storeCreditAccountCredit), behind the same check (`execute`, `retryReturnBonus`).
+ */
+export const savActions = createSavActions({
+  gql: (query, variables, options) => shopifyGraphQL(query, variables, options),
+  loadFile: async (orderName) => (await loadOrderFiles(orderName)).find((f) => f.order.name === orderName) ?? null,
+  notify: (m) => notifyNtfy({ title: m.title, message: m.message, tags: ["moneybag"] }),
+  enabled: () => isSavActionsEnabled(),
+  now: () => new Date(),
+  refundReturn: (input) => refundShopifyReturn(input),
+});

@@ -1,4 +1,5 @@
 import path from "path";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
 import { parseCsv } from "@/app/lib/csv";
 import { normalizeSize, normalizeSku, parsePriceSafe, validateGtin } from "@/app/lib/normalize";
@@ -8,14 +9,29 @@ import {
   bulkUpsertSupplierVariantsPartnerImport,
   bulkUpsertVariantMappings,
   bulkUpdateSupplierVariants,
+  bulkTouchSupplierVariantsLastSync,
   chunkArray,
   remapRowsToExistingProviderKeyGtin,
 } from "@/galaxus/jobs/bulkSql";
 import { requestFeedPush } from "@/galaxus/ops/feedPipelineCore";
 import { resolveAppOriginForPartnerJobs } from "@/app/lib/partnerJobOrigin";
 import { enqueueJob } from "@/galaxus/jobs/queue";
+import { startFeedSnapshotRebuildAsync } from "@/galaxus/exports/feedSnapshot";
+import {
+  decidePartnerImportSnapshotRebuild,
+  partnerImportWriteBatches,
+} from "@/galaxus/partners/partnerImportSnapshot";
 
 const REQUIRED_HEADERS = ["providerKey", "sku", "size", "rawStock", "price"];
+
+/**
+ * Read-only `findMany` lookups (existing rows, remap backfill, mapping presence, gtin resolution)
+ * run once per chunk over the whole import — for NER's ~1.6M-row re-import that was ~13k chunks of
+ * 500, and the 4h runtime was mostly per-chunk Supabase round-trip latency. Reads can't hit the
+ * "one bad row kills the batch" hazard that forced the write batches small, so we page them far
+ * bigger. Write batch sizes below stay at their tuned values. Tunable without a deploy.
+ */
+const PARTNER_READ_CHUNK = Math.max(Number(process.env.GALAXUS_PARTNER_READ_CHUNK ?? 4000) || 0, 500);
 
 const PARTNER_PENDING_STATUSES = ["PENDING_ENRICH", "PENDING_GTIN", "AMBIGUOUS_GTIN"] as const;
 
@@ -318,14 +334,42 @@ export async function runPartnerCsvImport(
   if (!dryRun && validImports.length > 0) {
     const now = new Date();
     const uniqueIds = [...new Set(validImports.map((v) => v.supplierVariantId))];
-    const existingById = new Map<string, { gtin: string | null; providerKey: string | null }>();
-    for (const batch of chunkArray(uniqueIds, 500)) {
+    const existingById = new Map<
+      string,
+      {
+        gtin: string | null;
+        providerKey: string | null;
+        price: number | null;
+        stock: number | null;
+        sizeRaw: string | null;
+        sizeNormalized: string | null;
+        supplierSku: string | null;
+      }
+    >();
+    for (const batch of chunkArray(uniqueIds, PARTNER_READ_CHUNK)) {
       const found = await prismaAny.supplierVariant.findMany({
         where: { supplierVariantId: { in: batch } },
-        select: { supplierVariantId: true, gtin: true, providerKey: true },
+        select: {
+          supplierVariantId: true,
+          gtin: true,
+          providerKey: true,
+          price: true,
+          stock: true,
+          sizeRaw: true,
+          sizeNormalized: true,
+          supplierSku: true,
+        },
       });
       for (const r of found) {
-        existingById.set(r.supplierVariantId, { gtin: r.gtin ?? null, providerKey: r.providerKey ?? null });
+        existingById.set(r.supplierVariantId, {
+          gtin: r.gtin ?? null,
+          providerKey: r.providerKey ?? null,
+          price: r.price ?? null,
+          stock: r.stock ?? null,
+          sizeRaw: r.sizeRaw ?? null,
+          sizeNormalized: r.sizeNormalized ?? null,
+          supplierSku: r.supplierSku ?? null,
+        });
       }
     }
 
@@ -475,14 +519,163 @@ export async function runPartnerCsvImport(
     }
     const variantBulk = [...variantBulkDedup.values()];
 
-    for (const batch of chunkArray(variantBulk, 400)) {
+    // Remap can point CSV rows at a canonical supplierVariantId that was NOT in the
+    // original CSV id list (existingById was loaded only for those). Load those too
+    // so the write-diff doesn't treat a live DB row as "missing".
+    const remappedIdsMissingExisting = variantBulk
+      .map((r) => r.supplierVariantId)
+      .filter((id) => id && !existingById.has(id));
+    for (const batch of chunkArray([...new Set(remappedIdsMissingExisting)], PARTNER_READ_CHUNK)) {
+      if (batch.length === 0) continue;
+      const found = await prismaAny.supplierVariant.findMany({
+        where: { supplierVariantId: { in: batch } },
+        select: {
+          supplierVariantId: true,
+          gtin: true,
+          providerKey: true,
+          price: true,
+          stock: true,
+          sizeRaw: true,
+          sizeNormalized: true,
+          supplierSku: true,
+        },
+      });
+      for (const r of found) {
+        existingById.set(r.supplierVariantId, {
+          gtin: r.gtin ?? null,
+          providerKey: r.providerKey ?? null,
+          price: r.price ?? null,
+          stock: r.stock ?? null,
+          sizeRaw: r.sizeRaw ?? null,
+          sizeNormalized: r.sizeNormalized ?? null,
+          supplierSku: r.supplierSku ?? null,
+        });
+      }
+    }
+
+    // Diff vs DB: only rows whose import values differ need the heavy upsert. Existing rows
+    // that are byte-identical just get lastSyncAt/updatedAt bumped (same effect the upsert's
+    // ON CONFLICT path has on an unchanged row), turning most of NER's ~1M re-import rows
+    // into cheap bulk touches. Conservative: anything not provably identical is fully upserted.
+    const rowIsUnchanged = (
+      existing: {
+        gtin: string | null;
+        providerKey: string | null;
+        price: number | null;
+        stock: number | null;
+        sizeRaw: string | null;
+        sizeNormalized: string | null;
+        supplierSku: string | null;
+      } | undefined,
+      row: VariantBulkRow
+    ): boolean => {
+      if (!existing) return false;
+      if (Number(existing.price) !== Number(row.price)) return false;
+      if (Number(existing.stock) !== Number(row.stock)) return false;
+      if ((existing.sizeRaw ?? null) !== (row.sizeRaw ?? null)) return false;
+      if ((existing.sizeNormalized ?? null) !== (row.sizeNormalized ?? null)) return false;
+      if ((existing.supplierSku ?? null) !== (row.supplierSku ?? null)) return false;
+      // Upsert does gtin = COALESCE(existing, excluded): only changes when existing is null.
+      if (existing.gtin == null && row.gtin != null) return false;
+      // Upsert providerKey CASE: only changes when excluded.gtin set, existing key null, new key set.
+      if (row.gtin != null && existing.providerKey == null && row.providerKey != null) return false;
+      return true;
+    };
+
+    // VariantMapping FK → SupplierVariant.supplierVariantId. Never touch-only a row that still
+    // needs a mapping upsert if we can't prove the SV exists (NER 1.6M import failed 23503).
+    const mappingTargetIds = new Set(
+      mappingUpserts.map((m) => m.supplierVariantId).filter(Boolean)
+    );
+
+    const changedRows: VariantBulkRow[] = [];
+    const unchangedIds: string[] = [];
+    for (const row of variantBulk) {
+      const mustUpsertForMapping =
+        mappingTargetIds.has(row.supplierVariantId) && !existingById.has(row.supplierVariantId);
+      if (
+        !mustUpsertForMapping &&
+        rowIsUnchanged(existingById.get(row.supplierVariantId), row)
+      ) {
+        unchangedIds.push(row.supplierVariantId);
+      } else {
+        changedRows.push(row);
+      }
+    }
+
+    for (const batch of chunkArray(changedRows, 400)) {
       await bulkUpsertSupplierVariantsPartnerImport(batch, now);
     }
-    for (const batch of chunkArray(mappingUpserts, 200)) {
+    await bulkTouchSupplierVariantsLastSync(unchangedIds, now);
+    console.info("[PARTNER-IMPORT] supplier-variant write diff", {
+      total: variantBulk.length,
+      changed: changedRows.length,
+      unchangedTouched: unchangedIds.length,
+      mappingTargets: mappingTargetIds.size,
+    });
+    // Stock/price are in the DB now; the Galaxus feed reads the snapshot, so ask for its rebuild
+    // here rather than after the (long) mapping phase or the next night. 409 = already running.
+    const rebuildOrigin = resolveAppOriginForPartnerJobs(ctx.origin ?? null);
+    const rebuildDecision = decidePartnerImportSnapshotRebuild({
+      changed: changedRows.length,
+      dryRun: Boolean(ctx.dryRun),
+      origin: rebuildOrigin,
+    });
+    if (rebuildDecision.rebuild && rebuildOrigin) {
+      try {
+        const res = await startFeedSnapshotRebuildAsync(rebuildOrigin);
+        console.info("[PARTNER-IMPORT] feed snapshot rebuild requested", {
+          changed: changedRows.length,
+          accepted: res.ok,
+          status: res.status ?? null,
+          error: res.error ?? null,
+        });
+      } catch (error: any) {
+        console.warn("[PARTNER-IMPORT] feed snapshot rebuild request failed", {
+          message: error?.message ?? String(error),
+        });
+      }
+    } else {
+      console.info("[PARTNER-IMPORT] feed snapshot rebuild skipped", {
+        reason: rebuildDecision.reason,
+        changed: changedRows.length,
+      });
+    }
+    const writeBatches = partnerImportWriteBatches();
+
+    // Belt-and-suspenders: only map IDs that actually exist after the SV write (avoids
+    // VariantMapping_supplierVariantId_fkey killing the whole NER import).
+    let safeMappingUpserts = mappingUpserts;
+    if (mappingUpserts.length > 0) {
+      const mappingIds = [...mappingTargetIds];
+      const present = new Set<string>();
+      for (const batch of chunkArray(mappingIds, PARTNER_READ_CHUNK)) {
+        const found = await prismaAny.supplierVariant.findMany({
+          where: { supplierVariantId: { in: batch } },
+          select: { supplierVariantId: true },
+        });
+        for (const r of found) present.add(r.supplierVariantId);
+      }
+      safeMappingUpserts = mappingUpserts.filter((m) => present.has(m.supplierVariantId));
+      const dropped = mappingUpserts.length - safeMappingUpserts.length;
+      if (dropped > 0) {
+        console.warn("[PARTNER-IMPORT] skipped VariantMapping upserts missing SupplierVariant", {
+          dropped,
+          sample: mappingUpserts
+            .filter((m) => !present.has(m.supplierVariantId))
+            .slice(0, 5)
+            .map((m) => m.supplierVariantId),
+        });
+      }
+    }
+
+    // bulkUpsertVariantMappings JOIN-filters missing SVs (23503 cannot fire), so batches are
+    // sized for round trips: 100 rows meant ~25 000 statements for a NER file (≈ 2 h at the pooler).
+    for (const batch of chunkArray(safeMappingUpserts, writeBatches.mapping)) {
       if (batch.length === 0) continue;
       await bulkUpsertVariantMappings(batch, now, { doNotDowngradeFromMatched: false });
     }
-    for (const batch of chunkArray(supplierUpdates, 200)) {
+    for (const batch of chunkArray(supplierUpdates, writeBatches.supplierUpdate)) {
       if (batch.length === 0) continue;
       await bulkUpdateSupplierVariants(batch, now, { updateGtinWhenProvided: true });
     }
@@ -495,7 +688,7 @@ export async function runPartnerCsvImport(
       resolutionIds.add(v.supplierVariantId);
     }
     const gtinBySupplierVariantId = new Map<string, string | null>();
-    for (const batch of chunkArray([...resolutionIds], 500)) {
+    for (const batch of chunkArray([...resolutionIds], PARTNER_READ_CHUNK)) {
       if (batch.length === 0) continue;
       const found = await prismaAny.supplierVariant.findMany({
         where: { supplierVariantId: { in: batch } },
@@ -625,6 +818,7 @@ export async function runPartnerCsvImport(
   }
 
   let removedMissing = 0;
+  let delistedZeroed = 0;
   let removeSkipped = false;
   if (!dryRun && !errors.length && cleanPartnerKey && seenSupplierVariantIds.size > 0) {
     const existing = await prismaAny.supplierVariant.findMany({
@@ -634,14 +828,65 @@ export async function runPartnerCsvImport(
     const missing = existing
       .map((row: { supplierVariantId: string }) => row.supplierVariantId)
       .filter((id: string) => !seenSupplierVariantIds.has(id));
-    for (const batch of chunkArray(missing, 500)) {
-      const res = await prismaAny.supplierVariant.deleteMany({
-        where: { supplierVariantId: { in: batch } },
+    const maxRatio = Math.max(
+      0.05,
+      Math.min(0.95, Number(process.env.GALAXUS_PARTNER_CSV_MAX_DELETE_RATIO ?? 0.35))
+    );
+    const deleteRatio =
+      existing.length > 0 ? missing.length / existing.length : 0;
+    if (existing.length >= 100 && deleteRatio > maxRatio) {
+      removeSkipped = true;
+      console.error("[PARTNER][CSV] refuse delist-after-absence — coverage collapse", {
+        partnerKey: cleanPartnerKey,
+        existing: existing.length,
+        seenInCsv: seenSupplierVariantIds.size,
+        missing: missing.length,
+        deleteRatio: Number(deleteRatio.toFixed(3)),
+        maxRatio,
       });
-      removedMissing += res.count ?? 0;
+    } else {
+      // Capture the delisted keys' providerKeys BEFORE deleting the rows. A hard delete alone
+      // removes the row from the export, so no QuantityOnStock=0 is ever emitted and Galaxus
+      // keeps selling the cached offer (the NER phantom-sale bug). So we assert 0 in the feed
+      // snapshot first; the end-of-import push then tells Galaxus to delist.
+      const missingProviderKeys = new Set<string>();
+      for (const batch of chunkArray(missing, PARTNER_READ_CHUNK)) {
+        const found = await prismaAny.supplierVariant.findMany({
+          where: { supplierVariantId: { in: batch } },
+          select: { providerKey: true },
+        });
+        for (const r of found) {
+          const pk = String(r.providerKey ?? "").trim();
+          if (pk) missingProviderKeys.add(pk);
+        }
+      }
+      for (const batch of chunkArray(missing, 500)) {
+        const res = await prismaAny.supplierVariant.deleteMany({
+          where: { supplierVariantId: { in: batch } },
+        });
+        removedMissing += res.count ?? 0;
+      }
+      for (const batch of chunkArray([...missingProviderKeys], 2000)) {
+        await prismaAny.$executeRaw(Prisma.sql`
+          UPDATE "GalaxusFeedStockSnapshot"
+          SET "rowJson" = jsonb_set("rowJson"::jsonb, '{QuantityOnStock}', '"0"'), "updatedAt" = now()
+          WHERE "providerKey" IN (${Prisma.join(batch)})
+            AND ("rowJson"->>'QuantityOnStock') IS DISTINCT FROM '0'`);
+        await prismaAny.galaxusFeedOfferSnapshot.deleteMany({
+          where: { providerKey: { in: batch } },
+        });
+      }
+      delistedZeroed = missingProviderKeys.size;
     }
   } else {
     removeSkipped = true;
+  }
+  if (delistedZeroed > 0 || removedMissing > 0) {
+    console.info("[PARTNER-IMPORT] delist-after-absence", {
+      partnerKey: cleanPartnerKey,
+      removedMissing,
+      delistedZeroed,
+    });
   }
 
   if (!dryRun && importedRows > 0 && ctx.origin) {

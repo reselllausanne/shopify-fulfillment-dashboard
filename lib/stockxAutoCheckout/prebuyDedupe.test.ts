@@ -2,11 +2,27 @@ import { describe, expect, it } from "vitest";
 import {
   normSizeEU,
   prebuyBlocksNewPurchase,
+  prebuySkipGmailFromEnv,
   sizeFromSku,
   sizesCompatible,
   styleIdFromSku,
   type PrebuyDedupeResult,
 } from "@/lib/stockxAutoCheckout/prebuyDedupe";
+
+describe("prebuySkipGmailFromEnv", () => {
+  it("accepts 1/true/yes/on", () => {
+    expect(prebuySkipGmailFromEnv("1")).toBe(true);
+    expect(prebuySkipGmailFromEnv("true")).toBe(true);
+    expect(prebuySkipGmailFromEnv("YES")).toBe(true);
+    expect(prebuySkipGmailFromEnv("on")).toBe(true);
+  });
+
+  it("rejects empty/other", () => {
+    expect(prebuySkipGmailFromEnv("")).toBe(false);
+    expect(prebuySkipGmailFromEnv(undefined)).toBe(false);
+    expect(prebuySkipGmailFromEnv("0")).toBe(false);
+  });
+});
 
 describe("styleIdFromSku / sizeFromSku", () => {
   it("strips Nike size suffix", () => {
@@ -23,6 +39,11 @@ describe("styleIdFromSku / sizeFromSku", () => {
   it("handles OS backpack", () => {
     expect(sizeFromSku("1af0c9af-b837-43ab-8e62-ac4eb576f295-OS")).toBe("OS");
   });
+
+  it("strips apparel letter size from styleId", () => {
+    expect(styleIdFromSku("FB8016-010-S")).toBe("FB8016-010");
+    expect(styleIdFromSku("FV1931-107-M")).toBe("FV1931-107");
+  });
 });
 
 describe("sizesCompatible", () => {
@@ -36,6 +57,37 @@ describe("sizesCompatible", () => {
   it("normalizes EU prefix", () => {
     expect(normSizeEU("EU 43")).toBe("43");
     expect(normSizeEU("EUEU 39")).toBe("39");
+  });
+});
+
+describe("normSizeEU fractional/EU formats (regression: no_variant_match)", () => {
+  // Fractions must survive the `EU ` prefix (extractEUSize used to drop them).
+  it("thirds with EU prefix compare equal to plain thirds", () => {
+    expect(normSizeEU("EU 41 1/3")).toBe("41⅓");
+    expect(normSizeEU("41 1/3")).toBe("41⅓");
+    expect(normSizeEU("EU 39 1/3")).toBe("39⅓");
+    expect(normSizeEU("EU 42 2/3")).toBe("42⅔");
+    expect(normSizeEU("42 2/3")).toBe("42⅔");
+  });
+
+  it("canonicalizes unicode and decimal thirds", () => {
+    expect(normSizeEU("41⅓")).toBe("41⅓");
+    expect(normSizeEU("EU 41⅓")).toBe("41⅓");
+    expect(normSizeEU("EU 41.333")).toBe("41⅓");
+    expect(normSizeEU("EU 42.667")).toBe("42⅔");
+  });
+
+  it("keeps half sizes (no false third)", () => {
+    expect(normSizeEU("EU 40.5")).toBe("40.5");
+    expect(normSizeEU("40,5")).toBe("40.5");
+    expect(normSizeEU("EU 35.5")).toBe("35.5");
+  });
+
+  it("the two real orders map to the stored sizeRaw", () => {
+    // #7582 adidas Forum Wings 1.0 — Shopify "41 1/3" vs DB "EU 41 1/3"
+    expect(normSizeEU("41 1/3")).toBe(normSizeEU("EU 41 1/3"));
+    // #7590 Hoka Skyflow (W) — Shopify "39 1/3" vs DB "EU 39 1/3"
+    expect(normSizeEU("39 1/3")).toBe(normSizeEU("EU 39 1/3"));
   });
 });
 

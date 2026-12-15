@@ -12,12 +12,12 @@
  */
 
 import { ImapFlow } from "imapflow";
+import { redactSecrets } from "@/lib/stockxBuyer/redact";
 import { simpleParser } from "mailparser";
 import { prisma } from "@/app/lib/prisma";
 import { buildStockxOrderClaimIndex } from "@/app/lib/stockxCrossChannelClaims";
 import { getCachedStockxBuyingOrders } from "@/galaxus/stx/buyingOrdersCache";
 import type { StockxBuyingNode } from "@/galaxus/stx/stockxClient";
-import { extractEUSize } from "@/lib/shopifyAdmin";
 import { listStockxAccountTokens } from "@/lib/stockxToken";
 
 export type PrebuyVerdict =
@@ -38,6 +38,9 @@ export type PrebuyDedupeInput = {
   /** Shopify product handle / StockX urlKey hint */
   urlKeyHint?: string | null;
   gtin?: string | null;
+  customerEmail?: string | null;
+  customerFirstName?: string | null;
+  customerLastName?: string | null;
 };
 
 export type PrebuyGmailHit = {
@@ -127,33 +130,55 @@ export function sizeFromSku(sku: string | null | undefined): string | null {
 export function styleIdFromSku(sku: string | null | undefined): string | null {
   if (!sku) return null;
   const s = String(sku).trim();
-  // Strip trailing size: -39 | -37.5 | -43 1/3 | -OS
-  const stripped = s.replace(/-(\d{2}(?:\s*[12]\s*\/\s*3|\.\d+)?|OS)\s*$/i, "");
+  // Strip trailing size: -39 | -37.5 | -43 1/3 | -OS | apparel -S/-M/-L/…
+  const stripped = s
+    .replace(/-(\d{2}(?:\s*[12]\s*\/\s*3|\.\d+)?|OS)\s*$/i, "")
+    .replace(/-(XX?S|S|M|L|XX?L|XXXL|[2-4]XL)\s*$/i, "");
   return stripped || s;
 }
 
+/**
+ * Canonicalize an EU shoe size to a single comparable token so Shopify and
+ * SupplierVariant strings compare equal regardless of formatting.
+ *
+ * Handles: `EU ` prefix (one or many) + whitespace, unicode fractions `⅓`/`⅔`,
+ * ascii fractions `1/3`/`2/3` (any spacing), decimal thirds `.333`/`.667`,
+ * half sizes `.5`, comma decimals, and `OS`. Fraction/decimal detection is done
+ * directly here — we no longer defer to `extractEUSize`, whose `EU NN` regex
+ * silently drops the fractional suffix (`EU 41 1/3` → `41`), which was the root
+ * cause of fractional sizes failing to map to an in-stock variant.
+ *
+ * Canonical output: whole → "41", third → "41⅓"/"41⅔", half → "40.5", OS → "OS".
+ */
 export function normSizeEU(s: string | null | undefined): string | null {
   if (!s) return null;
-  const raw = String(s).trim();
-  if (/^os$/i.test(raw)) return "OS";
-  let extracted =
-    extractEUSize(raw)?.replace(/^EU\s*/i, "") ??
-    raw.replace(/^EU\s*/i, "").replace(/^EUEU\s*/i, "").trim();
-  extracted = extracted.replace(/\s*1\s*\/\s*3/, "⅓").replace(/\s*2\s*\/\s*3/, "⅔");
-  if (/⅓|⅔/.test(extracted)) {
-    const m = extracted.match(/(\d+)\s*([⅓⅔])/);
-    return m ? `${m[1]}${m[2]}` : extracted;
-  }
-  const n = Number(String(extracted).replace(",", "."));
-  if (!Number.isFinite(n)) return String(extracted).replace(",", ".");
-  const thirds = Math.round(n * 3) / 3;
-  if (Math.abs(thirds - Math.round(thirds)) < 1e-6) return String(Math.round(thirds));
-  if (Math.abs(thirds - (Math.floor(thirds) + 1 / 3)) < 0.05) return `${Math.floor(thirds)}⅓`;
-  if (Math.abs(thirds - (Math.floor(thirds) + 2 / 3)) < 0.05) return `${Math.floor(thirds)}⅔`;
-  if (Math.abs(n - Math.round(n * 2) / 2) < 0.05) {
-    const half = Math.round(n * 2) / 2;
-    return Number.isInteger(half) ? String(half) : half.toFixed(1);
-  }
+  if (/^os$/i.test(String(s).trim())) return "OS";
+
+  // Strip EU prefix(es) + whitespace, normalize unicode fractions to ascii.
+  const raw = String(s)
+    .trim()
+    .replace(/^(?:EU\s*)+/i, "")
+    .replace(/⅓/g, " 1/3")
+    .replace(/⅔/g, " 2/3")
+    .trim();
+
+  // Explicit "NN 1/3" / "NN 2/3" (any spacing) → canonical unicode third.
+  const frac = raw.match(/^(\d{1,2})\s*([12])\s*\/\s*3\b/);
+  if (frac) return `${frac[1]}${frac[2] === "1" ? "⅓" : "⅔"}`;
+
+  // Numeric core (first number, optional decimals); ignore trailing width letters.
+  const num = raw.replace(",", ".").match(/^(\d{1,2}(?:\.\d+)?)/);
+  if (!num) return raw;
+  const n = Number(num[1]);
+  if (!Number.isFinite(n)) return raw;
+
+  const whole = Math.floor(n);
+  const f = n - whole;
+  if (f < 0.08) return String(whole);
+  if (Math.abs(f - 1 / 3) < 0.04) return `${whole}⅓`;
+  if (Math.abs(f - 0.5) < 0.08) return `${whole}.5`;
+  if (Math.abs(f - 2 / 3) < 0.04) return `${whole}⅔`;
+  if (f > 0.92) return String(whole + 1);
   return String(n);
 }
 
@@ -169,11 +194,25 @@ export function sizesCompatible(a: string | null, b: string | null): boolean {
   return Number.isFinite(fa) && Number.isFinite(fb) && Math.abs(fa - fb) < 0.15;
 }
 
+/**
+ * Shopify's "sizeEU" label can be a US size ("11"). StockX list nodes carry the EU title
+ * (localizedSizeTitle) AND the US trait ("11", "8W", "5.5Y"). Match the label against both,
+ * otherwise a US-labelled line never matches its own purchase (=> double buy).
+ */
+export function sizeMatchesUsTrait(label: string | null, usTrait: string | null): boolean {
+  if (!label || !usTrait) return false;
+  const strip = (v: string) => v.replace(/^(?:EU|US)\s*/i, "").replace(/\s*[MWYC]$/i, "").trim();
+  const a = Number(strip(String(label)).replace(",", "."));
+  const b = Number(strip(String(usTrait)).replace(",", "."));
+  return Number.isFinite(a) && Number.isFinite(b) && a > 0 && a < 20 && Math.abs(a - b) < 0.01;
+}
+
 function buyNodeMeta(n: StockxBuyingNode): {
   styleId: string | null;
   urlKey: string | null;
   title: string | null;
   sizeEU: string | null;
+  sizeUs: string | null;
 } {
   const pv = n.productVariant ?? {};
   const product = pv.product ?? {};
@@ -181,6 +220,7 @@ function buyNodeMeta(n: StockxBuyingNode): {
     styleId: product.styleId ? String(product.styleId) : null,
     urlKey: product.urlKey ? String(product.urlKey) : null,
     title: product.title || product.primaryTitle || product.name || null,
+    sizeUs: (pv as any).traits?.size ? String((pv as any).traits.size) : null,
     sizeEU: n.localizedSizeTitle
       ? String(n.localizedSizeTitle)
       : pv.sizeChart?.displayOptions?.[0]?.size
@@ -227,9 +267,25 @@ function productMatchesLine(
   return false;
 }
 
+/** Escape hatch when Gmail IMAP app-password is down — StockX API dedupe still runs. */
+export function prebuySkipGmailFromEnv(
+  envValue: string | undefined | null = process.env.STOCKX_PREBUY_SKIP_GMAIL
+): boolean {
+  const v = String(envValue ?? "")
+    .trim()
+    .toLowerCase();
+  return v === "1" || v === "true" || v === "yes" || v === "on";
+}
+
 export async function searchGmailPurchaseHits(
   line: PrebuyDedupeInput
 ): Promise<PrebuyGmailHit[]> {
+  if (prebuySkipGmailFromEnv()) {
+    console.warn(
+      "[PREBUY] STOCKX_PREBUY_SKIP_GMAIL set — skipping Gmail IMAP (StockX API dedupe only)"
+    );
+    return [];
+  }
   const creds = imapCreds();
   if (!creds) {
     throw new Error("STOCKX_OTP_IMAP_* missing — cannot run Gmail prebuy dedupe");
@@ -352,8 +408,10 @@ export async function searchGmailPurchaseHits(
 }
 
 export async function findUnlinkedStockxMatches(
-  line: PrebuyDedupeInput
+  line: PrebuyDedupeInput,
+  opts?: { forceRefresh?: boolean }
 ): Promise<PrebuyStxHit[]> {
+  const forceRefresh = opts?.forceRefresh === true;
   const accounts = await listStockxAccountTokens();
   if (!accounts.length) {
     throw new Error("No StockX account tokens — cannot run STX prebuy dedupe");
@@ -374,11 +432,13 @@ export async function findUnlinkedStockxMatches(
       state: "PENDING",
       first: 100,
       maxPages: 5,
+      forceRefresh,
     });
     const hist = await getCachedStockxBuyingOrders(acc.token, {
       state: "HISTORICAL",
       first: 100,
       maxPages: 3,
+      forceRefresh,
     });
     const nodes = [...pending.nodes, ...hist.nodes];
     const nums = nodes.map((n) => n.orderNumber).filter(Boolean) as string[];
@@ -401,7 +461,7 @@ export async function findUnlinkedStockxMatches(
       if (buyMs && buyMs < sellMs) continue;
       const meta = buyNodeMeta(n);
       if (!productMatchesLine(line, meta.styleId, meta.urlKey)) continue;
-      if (!isOS && !sizesCompatible(sizeEU, meta.sizeEU)) continue;
+      if (!isOS && !sizesCompatible(sizeEU, meta.sizeEU) && !sizeMatchesUsTrait(sizeEU, meta.sizeUs)) continue;
       out.push({
         account: acc.source,
         orderNumber: num,
@@ -464,6 +524,9 @@ async function linkUnlinkedMatch(
           shopifySizeEU: normSizeEU(line.sizeEU ?? sizeFromSku(line.sku)),
           shopifyTotalPrice: 0,
           shopifyCurrencyCode: "CHF",
+          shopifyCustomerEmail: line.customerEmail ?? null,
+          shopifyCustomerFirstName: line.customerFirstName ?? null,
+          shopifyCustomerLastName: line.customerLastName ?? null,
           stockxOrderNumber: hit.orderNumber,
           stockxChainId: hit.chainId,
           stockxOrderId: hit.orderId,
@@ -490,12 +553,42 @@ async function linkUnlinkedMatch(
   }
 }
 
+/** The cancelled StockX buy a rebuy replaces: its own receipts and history rows are not duplicates. */
+export type PrebuyRebuyOf = { stockxOrderNumber: string; purchasedAt: string | Date | null };
+
+const REBUY_SLACK_MS = 60_000;
+
+/**
+ * Pure. For a rebuy, drop the hits that belong to the cancelled buy itself: the same StockX
+ * order number, and anything dated at or before that purchase. What remains is a purchase made
+ * AFTER the cancellation: a real possible duplicate (a human rebought by hand, a previous rebuy
+ * attempt that paid without linking).
+ */
+export function filterRebuyHits(
+  hits: { gmailHits: PrebuyGmailHit[]; stxCandidates: PrebuyStxHit[] },
+  rebuyOf: PrebuyRebuyOf
+): { gmailHits: PrebuyGmailHit[]; stxCandidates: PrebuyStxHit[] } {
+  const prev = String(rebuyOf.stockxOrderNumber ?? "").trim();
+  const at = rebuyOf.purchasedAt ? new Date(rebuyOf.purchasedAt).getTime() : NaN;
+  const cutoff = Number.isFinite(at) ? at + REBUY_SLACK_MS : null;
+  const after = (d: string | null | undefined): boolean => {
+    if (cutoff == null) return true;
+    const t = d ? new Date(d).getTime() : NaN;
+    return !Number.isFinite(t) || t > cutoff;
+  };
+  return {
+    gmailHits: hits.gmailHits.filter((h) => after(h.date)),
+    stxCandidates: hits.stxCandidates.filter((c) => c.orderNumber.trim() !== prev && after(c.purchaseDate)),
+  };
+}
+
 /**
  * Full pre-buy gate. When `linkIfClear` and exactly one unlinked STX match → save-match.
+ * `rebuyOf`: the line already has a cancelled match; keep checking for a NEWER purchase.
  */
 export async function runPrebuyDedupeCheck(
   input: PrebuyDedupeInput,
-  options?: { linkIfClear?: boolean; skipGmail?: boolean; skipStockx?: boolean }
+  options?: { linkIfClear?: boolean; skipGmail?: boolean; skipStockx?: boolean; rebuyOf?: PrebuyRebuyOf | null }
 ): Promise<PrebuyDedupeResult> {
   const line = input;
   const linkIfClear = options?.linkIfClear !== false;
@@ -504,7 +597,7 @@ export async function runPrebuyDedupeCheck(
     where: { shopifyLineItemId: line.shopifyLineItemId },
     select: { stockxOrderNumber: true, supplierSource: true },
   });
-  if (existing?.stockxOrderNumber) {
+  if (existing?.stockxOrderNumber && !options?.rebuyOf) {
     return {
       verdict: "ALREADY_MATCHED",
       detail: `OrderMatch ${existing.stockxOrderNumber}`,
@@ -522,10 +615,11 @@ export async function runPrebuyDedupeCheck(
       options?.skipStockx ? Promise.resolve([] as PrebuyStxHit[]) : findUnlinkedStockxMatches(line),
       findPeerSameSkuSize(line),
     ]);
+    if (options?.rebuyOf) ({ gmailHits, stxCandidates } = filterRebuyHits({ gmailHits, stxCandidates }, options.rebuyOf));
   } catch (e: any) {
     return {
       verdict: "SKIP_REASON",
-      detail: `prebuy check failed (fail closed): ${e?.message || e}`,
+      detail: `prebuy check failed (fail closed): ${redactSecrets(String(e?.message || e))}`,
       gmailHits: [],
       stxCandidates: [],
     };

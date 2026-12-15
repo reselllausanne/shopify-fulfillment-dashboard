@@ -2,11 +2,6 @@ import { prisma } from "@/app/lib/prisma";
 import { validateGtin } from "@/app/lib/normalize";
 import { buildProviderKey, isValidProviderKeyWithGtin } from "@/galaxus/supplier/providerKey";
 import { attachAvailableStock } from "@/inventory/availableStock";
-import {
-  isTheSupplierEnabled,
-  isTheSupplierProviderKey,
-  isTheSupplierVariantId,
-} from "@/galaxus/supplier/theSupplierPolicy";
 import { extractDecathlonOfferSupplierKey } from "./stxOfferPolicy";
 import { isAllowedDecathlonBrand } from "./brands";
 import type {
@@ -242,29 +237,6 @@ export async function loadDecathlonCandidates(
         continue;
       }
 
-      const supplierKey = extractDecathlonOfferSupplierKey({
-        providerKey,
-        variant,
-        mapping,
-        kickdbVariant: mapping?.kickdbVariant ?? null,
-        product: mapping?.kickdbVariant?.product ?? null,
-        gtin,
-      });
-      if (
-        !isTheSupplierEnabled() &&
-        (isTheSupplierVariantId(supplierVariantId) ||
-          isTheSupplierProviderKey(providerKey) ||
-          supplierKey === "the")
-      ) {
-        recordDecathlonExclusion(summary, {
-          reason: "MISSING_STOCK",
-          message: "THE supplier disabled",
-          supplierVariantId,
-          providerKey,
-          gtin,
-        });
-        continue;
-      }
       const expectedProviderKey = buildProviderKey(gtin, supplierVariantId);
       if (expectedProviderKey && expectedProviderKey !== providerKey) {
         recordDecathlonExclusion(summary, {

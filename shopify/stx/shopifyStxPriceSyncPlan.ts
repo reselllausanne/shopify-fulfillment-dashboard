@@ -5,6 +5,7 @@ import {
   syncShopifyStxPricesForGtins,
   syncShopifyStxPricesForSupplierVariantIds,
 } from "@/shopify/stx/syncShopifyStxPrices";
+import { readLastPushedExpress, sameShopifyPush } from "@/shopify/stx/lastPushed";
 
 const MAPPING_FAILURE_REASONS = new Set([
   "no_shopify_variant",
@@ -27,36 +28,37 @@ export type PlannedShopifyStxSyncResult = {
   };
 };
 
-function priceNeedsPush(computed: number | null, lastPushed: number | null): boolean {
-  if (computed == null || !(computed > 0)) return false;
-  if (lastPushed == null || !Number.isFinite(lastPushed)) return true;
-  return Math.abs(lastPushed - computed) >= 0.005;
-}
+type LastPushed = { price: number | null; express: number | null | undefined };
 
-async function readLastPushedForRow(input: {
-  providerKey: string | null;
-  gtin: string | null;
-  supplierVariantId: string;
-}): Promise<number | null> {
-  const key = resolveShopifyStxListingProviderKey(input);
-  if (!key) return null;
+async function readLastPushedByProviderKeys(
+  providerKeys: string[]
+): Promise<Map<string, LastPushed>> {
+  const out = new Map<string, LastPushed>();
+  const keys = Array.from(new Set(providerKeys.map((k) => String(k ?? "").trim()).filter(Boolean)));
+  if (keys.length === 0) return out;
   const cls = (prisma as any).channelListingState;
-  if (!cls?.findUnique) return null;
+  if (!cls?.findMany) return out;
   try {
-    const row = await cls.findUnique({
-      where: { channel_providerKey: { channel: "SHOPIFY", providerKey: key } },
-      select: { lastPushedPrice: true },
+    const rows = await cls.findMany({
+      where: { channel: "SHOPIFY", providerKey: { in: keys } },
+      select: { providerKey: true, lastPushedPrice: true, metadataJson: true },
     });
-    const v = row?.lastPushedPrice == null ? null : Number(row.lastPushedPrice);
-    return Number.isFinite(v as number) ? (v as number) : null;
+    for (const row of rows as Array<{ providerKey: string; lastPushedPrice: unknown; metadataJson?: unknown }>) {
+      const v = row.lastPushedPrice == null ? null : Number(row.lastPushedPrice);
+      out.set(String(row.providerKey), {
+        price: Number.isFinite(v as number) ? (v as number) : null,
+        express: readLastPushedExpress(row.metadataJson),
+      });
+    }
   } catch {
-    return null;
+    /* ignore */
   }
+  return out;
 }
 
 /**
  * SSE / ingest path: DB is always updated first; Shopify gets a write only when
- * the locked sell price moved vs last push (zero GraphQL when unchanged).
+ * the normal or express sell price moved vs last push (zero GraphQL when unchanged).
  */
 export async function filterSupplierVariantsNeedingShopifyPricePush(
   supplierVariantIds: string[]
@@ -73,33 +75,41 @@ export async function filterSupplierVariantsNeedingShopifyPricePush(
   const gtins: string[] = [];
   const pendingNoGtin: string[] = [];
   let unchanged = 0;
+  if (ids.length === 0) return { gtins, pendingNoGtin, unchanged };
 
-  for (const supplierVariantId of ids) {
-    const row = await prisma.supplierVariant.findFirst({
-      where: { supplierVariantId },
-      select: {
-        supplierVariantId: true,
-        providerKey: true,
-        gtin: true,
-        manualLock: true,
-        stock: true,
-        deliveryType: true,
-        price: true,
-        standardBuyPrice: true,
-        expressBuyPrice: true,
-        supplierProductName: true,
-        supplierBrand: true,
-        mappings: {
-          orderBy: { updatedAt: "desc" },
-          take: 1,
-          select: { kickdbVariant: { select: { product: { select: { urlKey: true } } } } },
-        },
+  // One findMany (+ one CLS batch) instead of N× findFirst — keep-current batches were hanging here.
+  const rows = await prisma.supplierVariant.findMany({
+    where: {
+      supplierVariantId: { in: ids },
+      manualLock: false,
+      stock: { gt: 0 },
+    },
+    select: {
+      supplierVariantId: true,
+      providerKey: true,
+      gtin: true,
+      deliveryType: true,
+      price: true,
+      standardBuyPrice: true,
+      expressBuyPrice: true,
+      supplierProductName: true,
+      supplierBrand: true,
+      mappings: {
+        orderBy: { updatedAt: "desc" },
+        take: 1,
+        select: { kickdbVariant: { select: { product: { select: { urlKey: true } } } } },
       },
-    });
-    if (!row || row.manualLock || !(Number(row.stock) > 0)) continue;
+    },
+  });
 
+  const providerKeys: string[] = [];
+  const computedById = new Map<
+    string,
+    { normalSell: number | null; expressSell: number | null; providerKey: string | null; gtin: string | null }
+  >();
+  for (const row of rows) {
     const handle = row.mappings?.[0]?.kickdbVariant?.product?.urlKey ?? null;
-    const { normalSell } = computeStxSellPrices({
+    const { normalSell, expressSell } = computeStxSellPrices({
       stxRow: {
         deliveryType: row.deliveryType ?? null,
         price: row.price,
@@ -110,19 +120,33 @@ export async function filterSupplierVariantsNeedingShopifyPricePush(
       },
       productHandle: handle,
     });
-
-    const lastPushed = await readLastPushedForRow({
+    const providerKey = resolveShopifyStxListingProviderKey({
       providerKey: row.providerKey,
       gtin: row.gtin,
       supplierVariantId: row.supplierVariantId,
     });
+    if (providerKey) providerKeys.push(providerKey);
+    computedById.set(row.supplierVariantId, {
+      normalSell,
+      expressSell,
+      providerKey,
+      gtin: row.gtin ? String(row.gtin) : null,
+    });
+  }
 
-    if (!priceNeedsPush(normalSell, lastPushed)) {
+  const lastByKey = await readLastPushedByProviderKeys(providerKeys);
+  for (const row of rows) {
+    const computed = computedById.get(row.supplierVariantId);
+    if (!computed) continue;
+    const lastPushed = (computed.providerKey != null ? lastByKey.get(computed.providerKey) : null) ?? {
+      price: null,
+      express: undefined,
+    };
+    if (computed.normalSell == null || sameShopifyPush(lastPushed, computed)) {
       unchanged += 1;
       continue;
     }
-
-    if (row.gtin) gtins.push(String(row.gtin));
+    if (computed.gtin) gtins.push(computed.gtin);
     else pendingNoGtin.push(row.supplierVariantId);
   }
 

@@ -16,6 +16,8 @@ export type MarketOffer = {
   source: string;
   /** Shop / seller name when known (e.g. "Galaxus", "Ochsner Sport", "Amazon"). */
   seller: string | null;
+  /** The listing's own title when the source gives one: lets a caller judge whether it is the same article. */
+  title?: string | null;
   /** Consumer price incl. Swiss VAT, CHF. Null when the source gave no price. */
   priceChf: number | null;
   /** Price incl. cheapest shipping when the source exposes it, else null. */

@@ -1,12 +1,9 @@
 import { prisma } from "@/app/lib/prisma";
 import { upsertLocalStockMatchAfterMarketplaceSale } from "@/galaxus/orders/localStockMatch";
-import {
-  applyTheCatalogStockDeltaInTx,
-  isTheSupplierVariantId,
-} from "@/galaxus/warehouse/theCatalogStock";
 import { routeMarketplacePhysicalSale } from "@/shopify/inventory/marketplacePhysicalSale";
 import { refreshAfterShopifySale } from "@/shopify/orders/postSaleRefresh";
 import { resolveSupplierVariantForInventoryLine } from "./resolveSupplierVariant";
+import { applyExpressShelfLockQtyDelta } from "@/galaxus/stx/expressShelfLockDb";
 import { scheduleMarketplaceStockPush } from "./marketplaceStockSync";
 import { schedulePostSaleMarketplacePricePush } from "./postSaleMarketplacePricePush";
 import type {
@@ -164,13 +161,13 @@ export async function applyInventoryOrderLine(
         });
       }
 
-      if (isTheSupplierVariantId(resolvedVariant.supplierVariantId)) {
-        await applyTheCatalogStockDeltaInTx(
-          txAny,
-          resolvedVariant.supplierVariantId,
+      if (channel === "GALAXUS") {
+        await applyExpressShelfLockQtyDelta(txAny, {
+          supplierVariantId: resolvedVariant.supplierVariantId,
+          gtin: resolvedVariant.gtin ?? input.gtin,
+          providerKey,
           quantityDelta,
-          `${channel}:${externalLineId}`
-        );
+        });
       }
 
       return {

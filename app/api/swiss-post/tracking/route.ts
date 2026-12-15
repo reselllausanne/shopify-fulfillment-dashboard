@@ -3,7 +3,9 @@ import { prisma } from "@/app/lib/prisma";
 import {
   fetchSwissPostMailpieceDetail,
   fetchSwissPostMailpieceEvents,
+  fetchSwissPostMailpiecesById,
 } from "@/lib/swissPost";
+import { findSwissPostMailpiece, swissPostMailpieceIds } from "@/lib/swissPostTracking";
 import {
   createFulfillmentEvent,
   findFulfillmentIdByTrackingNumber,
@@ -35,6 +37,8 @@ type TrackingSummary = {
   } | null;
   updatedAt: string;
   mailpieceKey: string;
+  /** The parcel number the key was found by (null when the caller gave the key itself). */
+  mailpieceId: string | null;
   detail: any;
   events: any;
 };
@@ -164,10 +168,36 @@ export async function POST(req: NextRequest) {
       shopifyOrderId = record.shopifyOrderId || "";
     }
 
-    const resolvedMailpieceKey =
-      mailpieceKeyInput || record.swissPostLabelId || record.trackingNumber || record.swissPostBarcode || "";
-    if (!resolvedMailpieceKey) {
-      return NextResponse.json({ ok: false, error: "Missing swissPost mailpieceKey" }, { status: 400 });
+    // The tracking calls take Swiss Post's own mailpieceKey, not the number printed on the label (identCode,
+    // refused with 400 "MailpieceKey decode failed"): a parcel number is first searched
+    // (GET /mailpieces/?mailpieceId=). An input that is not a parcel number is a mailpieceKey the caller holds.
+    const parcelNumbers = mailpieceKeyInput
+      ? [mailpieceKeyInput]
+      : [record.swissPostLabelId, record.trackingNumber, record.swissPostBarcode];
+    let resolvedMailpieceKey = "";
+    let resolvedMailpieceId: string | null = null;
+    if (mailpieceKeyInput && swissPostMailpieceIds(parcelNumbers).length === 0) {
+      resolvedMailpieceKey = mailpieceKeyInput;
+    } else {
+      const lookup = await findSwissPostMailpiece(parcelNumbers, (id) => fetchSwissPostMailpiecesById(id, language));
+      if (!lookup.ok) {
+        if (lookup.why === "NO_NUMBER") {
+          return NextResponse.json({ ok: false, error: "Missing Swiss Post parcel number" }, { status: 400 });
+        }
+        const unknown = lookup.why === "UNKNOWN";
+        return NextResponse.json(
+          {
+            ok: false,
+            error: unknown ? "Swiss Post does not know this parcel number" : "Swiss Post mailpiece search failed",
+            mailpieceId: lookup.mailpieceId,
+            searchStatus: lookup.status,
+            search: lookup.data,
+          },
+          { status: unknown ? 404 : 502 }
+        );
+      }
+      resolvedMailpieceKey = lookup.mailpiece.mailpieceKey;
+      resolvedMailpieceId = lookup.mailpieceId;
     }
 
     const detailRes = await fetchSwissPostMailpieceDetail(resolvedMailpieceKey, language);
@@ -210,6 +240,7 @@ export async function POST(req: NextRequest) {
         : null,
       updatedAt: new Date().toISOString(),
       mailpieceKey: resolvedMailpieceKey,
+      mailpieceId: resolvedMailpieceId,
       detail,
       events,
     };
@@ -263,6 +294,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       ok: true,
       mailpieceKey: resolvedMailpieceKey,
+      mailpieceId: resolvedMailpieceId,
       shopifyOrderId,
       tracking: trackingSummary,
       shopify: {

@@ -1,3 +1,5 @@
+import { withCatalogImages } from "@/lib/orderbook/images";
+import { equivalentGtins } from "@/lib/barcodeAlias";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import {
@@ -35,6 +37,8 @@ import { resolveVerifiedShopifyAwbFallback } from "@/app/lib/shopifyOpenLineCand
 import type { OpenShopifyLineCandidate } from "@/app/lib/shopifyAwbFallback";
 import { resolveScannedAwbViaStockxLive } from "@/galaxus/stx/scanLiveAwbResolve";
 import { galaxusScanDisplayRecipient } from "@/lib/swissPostRecipient";
+import { listGalaxusDirectOpenUnits } from "@/lib/galaxusDirectOpenUnits";
+import { loadShopifyOpenUnitProcurement } from "@/lib/shopifyOpenUnitProcurement";
 import { expandGtinCandidates } from "@/lib/gtinCandidates";
 
 export const runtime = "nodejs";
@@ -92,7 +96,7 @@ async function enrichOrderMatchFromShopify(match: {
         })
       : [];
 
-    const openUnits: FulfillOpenUnit[] = fulfillmentMap.order
+    const baseOpenUnits: FulfillOpenUnit[] = fulfillmentMap.order
       ? listAllOpenUnits({
           orderLineItems: lineNodes,
           fulfillmentOrders: fulfillmentMap.order.fulfillmentOrders.nodes,
@@ -101,7 +105,20 @@ async function enrichOrderMatchFromShopify(match: {
           isScannedLine: Boolean(targetId && u.lineItemId === targetId),
         }))
       : [];
-    const unitSelection = decideFulfillUnitSelection(openUnits);
+    const unitSelection = decideFulfillUnitSelection(baseOpenUnits);
+    // Multi-product order: show where each other pair is (StockX status / ETA / local stock).
+    const procurementByLine =
+      baseOpenUnits.length > 1
+        ? await loadShopifyOpenUnitProcurement(
+            match.shopifyOrderId,
+            baseOpenUnits.map((u) => u.lineItemId)
+          ).catch(() => new Map())
+        : new Map();
+    const openUnits = baseOpenUnits.map((u) => ({
+      ...u,
+      size: u.variantTitle ?? null,
+      procurement: procurementByLine.get(u.lineItemId) ?? [],
+    }));
 
     return {
       openSiblingLines,
@@ -307,6 +324,22 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     if (demoChannel) {
       return NextResponse.json(buildScanDemoScanPayload(demoChannel), { status: 200 });
     }
+
+    // A product barcode (8-14 digits) is resolved while the AWB lookups run, not after them: the two do not depend
+    // on each other, and the answer is only used when no shipment matched. (Measured on the server: ~1.5 s for a GTIN
+    // scan, most of it this chain.)
+    // Only the 12-14 digit barcodes (UPC / EAN / ITF-14): 8-11 digit codes are mostly carrier AWBs and must not cost a Shopify lookup.
+    const earlyGtinCandidates = Array.from(new Set(awbCandidates.filter((candidate) => /^\d{12,14}$/.test(candidate))));
+    const earlyGtin = earlyGtinCandidates.length
+      ? (async () => {
+          const pairCodes = await equivalentGtins(prisma, expandGtinCandidates(earlyGtinCandidates));
+          const fallback = pairCodes.length > 0 ? await resolveGtinFallback(pairCodes) : null;
+          return { key: earlyGtinCandidates.join("|"), pairCodes, fallback };
+        })().catch((err: unknown) => {
+          console.warn("[SCAN-AWB] early GTIN lookup failed:", err instanceof Error ? err.message : err);
+          return null;
+        })
+      : null;
 
     let inboundHomeRoute = await findStockxInboundHomeRouteByCode(rawClean || awb);
 
@@ -515,6 +548,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // where the incoming parcel is going and (b) suppress Shopify auto-fulfill
     // driven by any stale `OrderMatch` row that happens to share the same AWB.
     let stxInboundBuy: {
+      openUnits?: Awaited<ReturnType<typeof listGalaxusDirectOpenUnits>>["openUnits"];
+      unitSelection?: Awaited<ReturnType<typeof listGalaxusDirectOpenUnits>>["unitSelection"] | null;
       unitId: string;
       galaxusOrderDbId: string | null;
       galaxusOrderId: string | null;
@@ -549,7 +584,16 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         (parent?.lines ?? []).find((l) => String(l.gtin ?? "").trim() === unitGtin) ??
         (parent?.lines ?? []).find((l) => String(l.providerKey ?? "").trim() === unitGtin) ??
         null;
+      const stxDirectOpen =
+        isDirect && parent?.id
+          ? await listGalaxusDirectOpenUnits({
+              orderDbId: parent.id,
+              scannedLineId: matchedLine?.id ?? null,
+            }).catch(() => null)
+          : null;
       stxInboundBuy = {
+        openUnits: stxDirectOpen?.openUnits ?? [],
+        unitSelection: stxDirectOpen?.unitSelection ?? null,
         unitId: stxInboundBuyUnit.id,
         galaxusOrderDbId: parent?.id ?? null,
         galaxusOrderId: parent?.galaxusOrderId ?? stxInboundBuyUnit.galaxusOrderId ?? null,
@@ -582,7 +626,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
             select: { shopifyOrderId: true },
           }),
           prisma.shopifyOrder.findFirst({
-            where: { shopifyOrderId: match.shopifyOrderId, cancelledAt: { not: null } },
+            where: { shopifyOrderId: match.shopifyOrderId, OR: [{ cancelledAt: { not: null } }, { financialStatus: { in: ["REFUNDED", "VOIDED"] } }] },
             select: { shopifyOrderId: true },
           }),
         ]);
@@ -619,11 +663,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           sizeEU: pkg.sizeEU,
           productName: pkg.productName,
           purchaseDate: pkg.purchaseDate,
+          stockxOrderNumber: pkg.stockxOrderNumber ?? null,
           stockxAccountKey: pkg.stockxAccountKey,
         });
         shopifyAwbFallback = {
           status: resolved.status,
-          reason: resolved.status === "none" ? undefined : resolved.reason,
+          reason: resolved.reason,
           candidates:
             resolved.status === "ambiguous"
               ? resolved.candidates
@@ -729,10 +774,20 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       }
     }
 
-    const gtinFallback =
-      !hasShipmentMatch && gtinCandidates.length > 0
-        ? await resolveGtinFallback(expandGtinCandidates(gtinCandidates))
-        : null;
+    // Every barcode known for the same pair counts, learned or from the catalogue (lib/barcodeAlias.ts).
+    // The early lookup answers when it ran for exactly these candidates (a style SKU adds candidates later: then it is done here).
+    const early = !hasShipmentMatch && gtinCandidates.length > 0 && earlyGtin ? await earlyGtin : null;
+    const useEarly = Boolean(early && early.key === gtinCandidates.join("|"));
+    const pairCodes = useEarly
+      ? early!.pairCodes
+      : !hasShipmentMatch && gtinCandidates.length > 0
+        ? await equivalentGtins(prisma, expandGtinCandidates(gtinCandidates))
+        : [];
+    const gtinFallback = useEarly ? early!.fallback : pairCodes.length > 0 ? await resolveGtinFallback(pairCodes) : null;
+
+    const gtinPhoto = gtinFallback
+      ? ((await withCatalogImages(prisma, pairCodes.map((gtin) => ({ imageUrl: null as string | null, gtin, sku: null })))).find((p) => p.imageUrl)?.imageUrl ?? null)
+      : null;
 
     const hasAnyMatch = hasShipmentMatch || Boolean(gtinFallback);
     const status: ScanStatus = hasAnyMatch ? "FOUND" : "NOT_FOUND";
@@ -801,15 +856,28 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         (s) => Boolean(s.delrSentAt) || String(s.delrStatus ?? "").toUpperCase() === "UPLOADED"
       );
       const deliveryType = String(galaxusOrder?.deliveryType ?? "").toLowerCase();
+      const galaxusOrderDbId = galaxusOrder?.id ?? galaxusMatch.galaxusOrderId ?? null;
+      const isDirectGalaxus = deliveryType === "direct_delivery";
+      // Multi-pair direct order: ship the full open-unit list (with procurement / ETA of the
+      // pairs still on the way) so the scan page can ask which pairs go in this parcel.
+      const directOpen =
+        isDirectGalaxus && galaxusOrderDbId
+          ? await listGalaxusDirectOpenUnits({
+              orderDbId: galaxusOrderDbId,
+              scannedLineId: galaxusMatch.galaxusOrderLineId ?? null,
+            }).catch(() => null)
+          : null;
       galaxusPayload = {
         matchId: galaxusMatch.id,
         orderId: galaxusOrder?.galaxusOrderId ?? null,
-        orderDbId: galaxusOrder?.id ?? galaxusMatch.galaxusOrderId ?? null,
+        orderDbId: galaxusOrderDbId,
         orderNumber: galaxusOrder?.orderNumber ?? null,
         // Pair the scanned AWB belongs to — required for partial Swiss Post label.
         lineId: galaxusMatch.galaxusOrderLineId ?? null,
+        openUnits: directOpen?.openUnits ?? [],
+        unitSelection: directOpen?.unitSelection ?? null,
         deliveryType: galaxusOrder?.deliveryType ?? null,
-        isDirectDelivery: deliveryType === "direct_delivery",
+        isDirectDelivery: isDirectGalaxus,
         physicalDeliveryNoteRequired: Boolean(galaxusOrder?.physicalDeliveryNoteRequired),
         allLinked: linkStatus?.allLinked ?? null,
         alreadyFulfilled,
@@ -926,7 +994,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
             stockxTrackingUrl: inboundHomeRoute.stockxTrackingUrl,
           }
         : null,
-      gtin: gtinFallback,
+      gtin: gtinFallback ? { ...gtinFallback, imageUrl: gtinPhoto } : null,
       stxInboundBuy,
       shopifyMatchSuppressed: shouldSuppressShopifyMatch,
       shopifyAwbFallback,

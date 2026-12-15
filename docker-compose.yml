@@ -1,5 +1,14 @@
+# Every service: bounded json-file logs (no /etc/docker/daemon.json on the VPS, so the
+# default driver had no size cap). 5 x 20 MB per container.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 services:
   web:
+    logging: *default-logging
     build: .
     env_file:
       - .env
@@ -8,6 +17,11 @@ services:
       # Web + feed both at 10GB on a 15GB box is what OOM-killed next-server today.
       # 8GB: feed snapshot rebuild (cron exec web) OOM'd at 4GB on ~983k rows.
       - NODE_OPTIONS=${WEB_NODE_OPTIONS:---max-old-space-size=8192}
+      # The site's own database connection. WEB_DATABASE_URL = the direct connection (db.<ref>.supabase.co:5432, over
+      # the `v6` network, small connection_limit) answers a query in ~34 ms against ~160 ms through the transaction
+      # pooler (6543) from Helsinki: every page, scan and label waited on that. Unset: the shared DATABASE_URL, as
+      # before. Workers keep DATABASE_URL.
+      - DATABASE_URL=${WEB_DATABASE_URL:-${DATABASE_URL}}
       - GALAXUS_FEED_RUN_ON=${GALAXUS_FEED_RUN_ON:-worker}
       - PLAYWRIGHT_USE_XVFB=${PLAYWRIGHT_USE_XVFB:-1}
       - PLAYWRIGHT_ENABLE_REMOTE_DESKTOP=${PLAYWRIGHT_ENABLE_REMOTE_DESKTOP:-1}
@@ -17,7 +31,8 @@ services:
       # Needed so cron/exec Playwright headed refresh can find the entrypoint Xvfb.
       - DISPLAY=${DISPLAY:-:99}
     ports:
-      - "3000:3000"
+      # Loopback only: the internet reaches the app through nginx (TLS) on 443.
+      - "127.0.0.1:3000:3000"
       # Remote desktop reaches the internet only through the TLS-terminated /stockx-vnc/ proxy.
       - "127.0.0.1:6080:6080"
     volumes:
@@ -26,9 +41,31 @@ services:
       - ./.data:/app/.data
       # Host `.env` on disk (same as `env_file`) so `next start` always sees PARTNER_* etc.
       - ./.env:/app/.env:ro
+    # `v6`: the Supabase direct host (db.<ref>.supabase.co) is IPv6 only. Measured from the VPS: ~34 ms per query
+    # there, against ~162 ms through the transaction pooler (6543); the session pooler (5432) has too few slots.
+    networks:
+      - default
+      - v6
+    restart: unless-stopped
+
+  # SAV agent (Cursor SDK). Full access like the owner: full .env, full DB, repo cwd.
+  sav-agent:
+    logging: *default-logging
+    build:
+      context: .
+      dockerfile: Dockerfile.sav
+    env_file:
+      - .env
+    environment:
+      - PORT=3100
+      - SAV_CWD=/app
+    command: ["node", "sav-agent/server.mjs"]
+    volumes:
+      - ./.data:/app/.data
     restart: unless-stopped
 
   worker-partner-enrich:
+    logging: *default-logging
     build: .
     env_file:
       - .env
@@ -44,6 +81,7 @@ services:
     restart: unless-stopped
 
   worker-partner-csv-import:
+    logging: *default-logging
     build: .
     env_file:
       - .env
@@ -59,6 +97,7 @@ services:
     restart: unless-stopped
 
   worker-kickdb-enrich:
+    logging: *default-logging
     build: .
     env_file:
       - .env
@@ -74,6 +113,7 @@ services:
     restart: unless-stopped
 
   worker-stx-import-slugs:
+    logging: *default-logging
     build: .
     env_file:
       - .env
@@ -91,18 +131,22 @@ services:
     restart: unless-stopped
 
   worker-shopify-sold-check:
+    logging: *default-logging
     build: .
     env_file:
       - .env
     environment:
       - SHOPIFY_SOLD_CHECK_INTERVAL_MS=${SHOPIFY_SOLD_CHECK_INTERVAL_MS:-172800000}
       - SHOPIFY_SOLD_CHECK_INITIAL_DELAY_MS=${SHOPIFY_SOLD_CHECK_INITIAL_DELAY_MS:-60000}
+      # Leave ~300 pts for dashboard / returns (shared Shopify bucket).
+      - SHOPIFY_API_RESERVE_POINTS=${SHOPIFY_API_RESERVE_POINTS:-300}
     command: ["npx", "tsx", "scripts/workers/shopifySoldCheckWorker.ts"]
     volumes:
       - ./.data:/app/.data
     restart: unless-stopped
 
   worker-galaxus-edi:
+    logging: *default-logging
     build: .
     env_file:
       - .env
@@ -123,6 +167,7 @@ services:
     restart: unless-stopped
 
   worker-galaxus-feed:
+    logging: *default-logging
     build: .
     env_file:
       - .env
@@ -134,7 +179,16 @@ services:
       - GALAXUS_FEED_WORKER_ORIGIN=${GALAXUS_FEED_WORKER_ORIGIN:-http://127.0.0.1:3000}
       - GALAXUS_FEED_STALE_MINUTES=${GALAXUS_FEED_STALE_MINUTES:-45}
       - GALAXUS_PAUSE_HEAVY_FEEDS=${GALAXUS_PAUSE_HEAVY_FEEDS:-0}
-    command: ["npx", "tsx", "scripts/workers/galaxusFeedWorker.ts"]
+    # Run node directly (not `npx tsx`): npx is PID1 and does NOT forward SIGTERM to its
+    # child, so the worker's drain handler never fired on deploy recreate and builds died
+    # as "crash recovery". `node --import tsx` makes the script's node process PID1 so it
+    # receives SIGTERM and drains. init: true reaps any grandchildren.
+    command: ["node", "--import", "tsx", "scripts/workers/galaxusFeedWorker.ts"]
+    init: true
+    # Deploy recreate sends SIGTERM; the worker drains the in-flight build (up to
+    # GALAXUS_FEED_WORKER_DRAIN_MS=25min) before exit. Grace must exceed that budget
+    # so docker does not SIGKILL mid-build (the old "crash recovery" loop).
+    stop_grace_period: 30m
     volumes:
       - ./.data:/app/.data
     restart: unless-stopped
@@ -142,6 +196,7 @@ services:
       - web
 
   worker-kickdb-buffer:
+    logging: *default-logging
     build: .
     env_file:
       - .env
@@ -149,19 +204,25 @@ services:
       - NODE_OPTIONS=${KICKDB_BUFFER_NODE_OPTIONS:---max-old-space-size=4096}
       - KICKDB_BUFFER_PORT=3002
       - KICKDB_BUFFER_HOST=0.0.0.0
+      # Leave ~300 pts for dashboard / returns (shared Shopify bucket).
+      - SHOPIFY_API_RESERVE_POINTS=${SHOPIFY_API_RESERVE_POINTS:-300}
     command: ["npx", "tsx", "scripts/workers/kickdbBufferServer.ts"]
     ports:
-      - "3002:3002"
+      # Loopback only: callers are host-side (Python consumer on 127.0.0.1:3002).
+      - "127.0.0.1:3002:3002"
     volumes:
       - ./.data:/app/.data
     restart: unless-stopped
 
   worker-ops-background:
+    logging: *default-logging
     build: .
     env_file:
       - .env
     environment:
-      - NODE_OPTIONS=${OPS_BACKGROUND_NODE_OPTIONS:---max-old-space-size=8192}
+      # Master/specs snapshot rebuild peaks ~8–10GB. Cap 10GB + expose-gc — NOT 12GB
+      # (12GB + web/feed left no headroom → OS OOM on 15GB box).
+      - NODE_OPTIONS=${OPS_BACKGROUND_NODE_OPTIONS:---max-old-space-size=10240 --expose-gc}
       - WORKER_POLL_MS=${OPS_BACKGROUND_POLL_MS:-3000}
       # STX shards ~15–20 min; keep above that so live jobs not marked stale mid-run.
       - WORKER_STALE_MS=${OPS_BACKGROUND_STALE_MS:-3600000}
@@ -169,6 +230,8 @@ services:
       # STX price/stock shards — keep under ~1h so pooler stays alive.
       - STX_REFRESH_PRODUCT_BATCH=${STX_REFRESH_PRODUCT_BATCH:-8000}
       - STX_REFRESH_CONCURRENCY=${STX_REFRESH_CONCURRENCY:-4}
+      # Leave ~300 pts for dashboard / returns (shared Shopify bucket).
+      - SHOPIFY_API_RESERVE_POINTS=${SHOPIFY_API_RESERVE_POINTS:-300}
     command: ["npx", "tsx", "scripts/workers/opsBackgroundWorker.ts"]
     volumes:
       - ./.data:/app/.data
@@ -176,46 +239,99 @@ services:
     depends_on:
       - web
 
+  # Dual keep-current: KickDB → STX DB + Shopify prices. Oldest stale first until
+  # ≤5d; idle when empty (no alphabet wrap / no weekly re-walk of fresh catalog).
+  # Checkpoint in .data survives deploy/restart.
   worker-shopify-stx-price-sync:
+    logging: *default-logging
     build: .
     env_file:
       - .env
     environment:
       - NODE_OPTIONS=${SHOPIFY_STX_SYNC_NODE_OPTIONS:---max-old-space-size=2048}
-      - SHOPIFY_STX_SYNC_INTERVAL_MS=${SHOPIFY_STX_SYNC_INTERVAL_MS:-3600000}
-      - SHOPIFY_STX_SYNC_INITIAL_DELAY_MS=${SHOPIFY_STX_SYNC_INITIAL_DELAY_MS:-120000}
-      - SHOPIFY_STX_SYNC_BATCH_SIZE=${SHOPIFY_STX_SYNC_BATCH_SIZE:-50}
-      - SHOPIFY_STX_SYNC_BATCH_SLEEP_MS=${SHOPIFY_STX_SYNC_BATCH_SLEEP_MS:-1500}
-      - SHOPIFY_STX_SYNC_ONLY_ON_SHOPIFY=${SHOPIFY_STX_SYNC_ONLY_ON_SHOPIFY:-1}
+      - STX_KEEP_CURRENT_MAX_AGE_HOURS=${STX_KEEP_CURRENT_MAX_AGE_HOURS:-24}
+      # Daily KickDB pass (DB only); shopify-price-publish-cron.sh pushes the changes.
+      - STX_KEEP_CURRENT_BATCH_PRODUCTS=${STX_KEEP_CURRENT_BATCH_PRODUCTS:-150}
+      - STX_KEEP_CURRENT_CONCURRENCY=${STX_KEEP_CURRENT_CONCURRENCY:-8}
+      - STX_KEEP_CURRENT_TICK_MS=${STX_KEEP_CURRENT_TICK_MS:-200}
+      - STX_KEEP_CURRENT_IDLE_MS=${STX_KEEP_CURRENT_IDLE_MS:-30000}
+      - STX_KEEP_CURRENT_INITIAL_DELAY_MS=${STX_KEEP_CURRENT_INITIAL_DELAY_MS:-15000}
+      - STX_KEEP_CURRENT_PRICE_ONLY=${STX_KEEP_CURRENT_PRICE_ONLY:-0}
+      - STX_KEEP_CURRENT_SHOPIFY_PUSH=${STX_KEEP_CURRENT_SHOPIFY_PUSH:-0}
+      - STX_KEEP_CURRENT_CHECKPOINT_PATH=${STX_KEEP_CURRENT_CHECKPOINT_PATH:-.data/stx-shopify-keep-current.json}
+      # Higher reserve than other workers — continuous Shopify writer.
       - SHOPIFY_API_RESERVE_POINTS=${SHOPIFY_STX_SYNC_API_RESERVE_POINTS:-800}
-    command: ["npx", "tsx", "scripts/workers/shopifyStxPriceSyncWorker.ts"]
+    command: ["npx", "tsx", "scripts/workers/stxShopifyKeepCurrentWorker.ts"]
     volumes:
       - ./.data:/app/.data
     restart: unless-stopped
+    depends_on:
+      - web
 
-  worker-shopify-fast-reprice:
+  # pckt.sh change feed → DB (prices every ~2h per market, products hourly, daily sweep).
+  # Active only with STX_DATA_SOURCE=pckt (idles otherwise). See pckt/README.md.
+  worker-pckt-changes:
+    logging: *default-logging
     build: .
     env_file:
       - .env
     environment:
-      - NODE_OPTIONS=${SHOPIFY_FAST_REPRICE_NODE_OPTIONS:---max-old-space-size=2048}
-      - SHOPIFY_FAST_REPRICE_SHARDS=${SHOPIFY_FAST_REPRICE_SHARDS:-1}
-      - SHOPIFY_FAST_REPRICE_PAUSE_MS=${SHOPIFY_FAST_REPRICE_PAUSE_MS:-1800000}
-      - SHOPIFY_FAST_REPRICE_SKIP_FRESH_HOURS=${SHOPIFY_FAST_REPRICE_SKIP_FRESH_HOURS:-6}
-      - SHOPIFY_FAST_REPRICE_INITIAL_DELAY_MS=${SHOPIFY_FAST_REPRICE_INITIAL_DELAY_MS:-60000}
-      - SHOPIFY_FAST_REPRICE_DRIFT_PAUSE_MS=${SHOPIFY_FAST_REPRICE_DRIFT_PAUSE_MS:-900000}
-      - SHOPIFY_FAST_REPRICE_DRIFT_MAX_PRODUCTS=${SHOPIFY_FAST_REPRICE_DRIFT_MAX_PRODUCTS:-500}
-      - SHOPIFY_FAST_REPRICE_VERIFY_PAUSE_MS=${SHOPIFY_FAST_REPRICE_VERIFY_PAUSE_MS:-21600000}
-      - SHOPIFY_STX_STOCK_RECONCILE_AT=${SHOPIFY_STX_STOCK_RECONCILE_AT-03:00}
-      - SHOPIFY_API_RESERVE_POINTS=${SHOPIFY_FAST_REPRICE_API_RESERVE_POINTS:-800}
-      - SHOPIFY_API_METRICS_LOG_MS=${SHOPIFY_FAST_REPRICE_API_METRICS_LOG_MS:-300000}
-    command: ["npx", "tsx", "scripts/workers/shopifyFastRepriceWorker.ts"]
+      - NODE_OPTIONS=${PCKT_WORKER_NODE_OPTIONS:---max-old-space-size=2048}
+      - PCKT_POLL_SEC=${PCKT_POLL_SEC:-120}
+      - PCKT_SWEEP_EVERY_HOURS=${PCKT_SWEEP_EVERY_HOURS:-0.25}
+    command: ["npx", "tsx", "scripts/workers/pcktChangesWorker.ts"]
+    volumes:
+      - ./.data:/app/.data
     restart: unless-stopped
+    depends_on:
+      - web
 
-  # Server-side Google Tag Manager — OFF by default (docs/tracking/SGTM-VPS.md).
-  # Profile "sgtm": `docker compose config --services` (deploy script) skips these until the
-  # VPS .env sets COMPOSE_PROFILES=sgtm + SGTM_CONTAINER_CONFIG. No env_file on purpose:
-  # the tagging server must never see app secrets. Localhost-only; host nginx terminates TLS.
+  # Shopify feed from the DB (prices, express option, Website stock), same model as the Galaxus
+  # feed: drift pass every 10 min, full bulk-export verify once a night. Replaces the
+  # shopify-price-publish / verify crons and the Python SSE consumer's stock writes.
+  worker-shopify-bulk-feed:
+    logging: *default-logging
+    build: .
+    env_file:
+      - .env
+    environment:
+      - NODE_OPTIONS=${SHOPIFY_BULK_FEED_NODE_OPTIONS:---max-old-space-size=3072}
+      - SHOPIFY_BULK_FEED_INTERVAL_MIN=${SHOPIFY_BULK_FEED_INTERVAL_MIN:-10}
+      - SHOPIFY_BULK_FEED_DRIFT_WINDOW_HOURS=${SHOPIFY_BULK_FEED_DRIFT_WINDOW_HOURS:-2}
+      - SHOPIFY_BULK_FEED_LIMIT=${SHOPIFY_BULK_FEED_LIMIT:-150000}
+      - SHOPIFY_BULK_FEED_MAX_READS=${SHOPIFY_BULK_FEED_MAX_READS:-300}
+      - SHOPIFY_BULK_FEED_VERIFY_HOUR_UTC=${SHOPIFY_BULK_FEED_VERIFY_HOUR_UTC:-22}
+      - SHOPIFY_BULK_FEED_APPLY=${SHOPIFY_BULK_FEED_APPLY:-1}
+      # Continuous Shopify writer: leave room in the bucket for the web app and the warehouse.
+      - SHOPIFY_API_RESERVE_POINTS=${SHOPIFY_BULK_FEED_API_RESERVE_POINTS:-600}
+    command: ["npx", "tsx", "scripts/workers/shopifyBulkFeedWorker.ts"]
+    volumes:
+      - ./.data:/app/.data
+    restart: unless-stopped
+    depends_on:
+      - web
+
+  # Nike Factory Store Aubonne levels. Daily letter-codes, weekly numeric codes.
+  worker-aubonne-stock:
+    logging: *default-logging
+    build: .
+    env_file:
+      - .env
+    environment:
+      - NODE_OPTIONS=--max-old-space-size=1024
+      - AUBONNE_CONCURRENCY=${AUBONNE_CONCURRENCY:-8}
+    command: ["npx", "tsx", "scripts/workers/aubonneStockWorker.ts"]
+    volumes:
+      - ./.data:/app/.data
+    restart: unless-stopped
+    depends_on:
+      - web
+
+  # REMOVED 2026-10-24: continuous fast-reprice worker fought SSE/convergence.
+  # One-shot still OK: docker compose run --rm web npx tsx scripts/reprice-shopify-fast.ts --apply --verify-bulk
+  # Former service: worker-shopify-fast-reprice (shopifyFastRepriceWorker.ts)
+
+
   sgtm-tagging:
     image: gcr.io/cloud-tagging-10302018/gtm-cloud-image:${SGTM_IMAGE_TAG:-stable}
     profiles: ["sgtm"]
@@ -255,3 +371,11 @@ services:
         max-size: "10m"
         max-file: "3"
     restart: unless-stopped
+
+networks:
+  # IPv6 egress for the web service only (see web.networks). Private range, NAT by Docker.
+  v6:
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: fd00:5e11:6::/64

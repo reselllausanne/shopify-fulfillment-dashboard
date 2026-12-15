@@ -14,21 +14,24 @@
 #
 #   Detached heavy scrapers (own container, survive web restarts; skip if still running):
 #     0 3 * * 0 /opt/resell/scripts/run-reichelt-detached.sh >> /opt/resell/scrape-rei-cron.log 2>&1
-#   REI is weekly: Galaxus only lists the REI allowlist (reiGalaxusAllowlist.ts) and REI
-#   stock stays valid 8 days (SUPPLIER_STOCK_MAX_AGE_DAYS_REI).
+#   Daily REI in-stock only (allowlist-first; no sitemap — rate-limit safe):
+#     30 4 * * * /opt/resell/scripts/run-reichelt-stock-sweep.sh >> /opt/resell/scrape-rei-stock-cron.log 2>&1
+#   REI: weekly full sitemap + daily stock sweep. Galaxus lists allowlist only
+#   (reiGalaxusAllowlist.ts); stock valid 8d (SUPPLIER_STOCK_MAX_AGE_DAYS_REI).
 #   EXL/BWZ/WRK run in the shared batch; run-*-detached.sh is for manual full passes.
 #
 #   Single-shop via API (examples from vps-patch scripts):
 #     0 4 * * * /opt/resell/scripts/scrape-cron.sh tus >> /opt/resell/scrape-tus-cron.log 2>&1
 #
-#   SCRAPER_CRON_SKIP is read from the cron shell env, NOT from .env (default: rei).
+#   SCRAPER_CRON_SKIP is read from the cron shell env, NOT from .env (default: rei,exl).
 #   So bwz/wrk run in the shared batch even when .env lists them.
-#   EXL/FAN run on shared cron (fire-and-forget API). Optional detached: run-*-detached.sh.
+#   FAN runs on shared cron (fire-and-forget API). Optional detached: run-*-detached.sh.
+#   EXL skipped by default (Galaxus delisted 2026-11-11).
 #   Shops on shared cron (when in SCRAPER_SHOPS and not skipped): haw, alt, ven, bwz, wrk, wel, …
 #   Galaxus feed push after scrape is automatic when variants_upserted > 0.
 #
 # Env:
-#   SCRAPER_CRON_SKIP=rei,fan   — comma/space keys skipped when no shop arg (default: rei)
+#   SCRAPER_CRON_SKIP=rei,exl,fan   — comma/space keys skipped when no shop arg (default: rei,exl)
 set -euo pipefail
 
 REPO_DIR="${REPO_DIR:-/opt/resell}"
@@ -69,8 +72,8 @@ if [ -n "$SHOP" ]; then
   exit 0
 fi
 
-# No arg: all SCRAPER_SHOPS keys except SCRAPER_CRON_SKIP (default rei).
-SKIP_RAW="${SCRAPER_CRON_SKIP:-rei}"
+# No arg: all SCRAPER_SHOPS keys except SCRAPER_CRON_SKIP (default rei,exl).
+SKIP_RAW="${SCRAPER_CRON_SKIP:-rei,exl}"
 SKIP=$(echo "$SKIP_RAW" | tr '[:upper:]' '[:lower:]' | tr ', ' '\n' | tr -s '\n' | grep -v '^$' || true)
 SHOPS_RAW=$(grep -m1 '^SCRAPER_SHOPS=' .env | cut -d= -f2- | sed -e 's/^["'"'"']//' -e 's/["'"'"']$//')
 KEYS=$(echo "$SHOPS_RAW" | tr ',' '\n' | while IFS= read -r entry; do

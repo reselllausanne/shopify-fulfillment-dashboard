@@ -23,9 +23,60 @@ export function shopifyOrderIdAliases(raw: string | number | null | undefined): 
   return out;
 }
 
+/**
+ * Public Swiss Post tracking link, as documented on post.ch ("Sendungsinformationen für Ihre Kunden"):
+ * `www.post.ch/swisspost-tracking?formattedParcelCodes=<code>` (dotted or compact code). It redirects to
+ * the "My consignments" search on mys.post.ch, shown in the browser's language.
+ * Keep `www.post.ch` without a language prefix: `www.swisspost.ch/...` and `www.post.ch/fr/...` answer 404
+ * (checked 2026-12-10).
+ */
+const SWISS_POST_TRACKING_LINK = "https://www.post.ch/swisspost-tracking";
+
 export function buildSwissPostTrackingUrl(trackingNumber: string): string {
-  const code = trackingNumber.trim();
-  return `https://service.post.ch/ekp-web/ui/entry/search/${encodeURIComponent(code)}`;
+  const code = trackingNumber.replace(/\s+/g, "");
+  return `${SWISS_POST_TRACKING_LINK}?formattedParcelCodes=${encodeURIComponent(code)}`;
+}
+
+/**
+ * The old Swiss Post search page (`service.post.ch/ekp-web/...`) is gone: every link to it answers 404.
+ * Fulfillments and emails made before the switch still carry it.
+ */
+export function isRetiredSwissPostTrackingUrl(raw: string | null | undefined): boolean {
+  const value = String(raw ?? "").trim();
+  if (!value) return false;
+  try {
+    const url = new URL(value);
+    return url.hostname.toLowerCase() === "service.post.ch" && url.pathname.toLowerCase().startsWith("/ekp-web/");
+  } catch {
+    return false;
+  }
+}
+
+/** The parcel code inside an old `service.post.ch/ekp-web/ui/entry/search/<code>` link. */
+function codeFromRetiredSwissPostUrl(raw: string): string {
+  if (!isRetiredSwissPostTrackingUrl(raw)) return "";
+  const match = new URL(raw.trim()).pathname.match(/\/entry\/search\/([^/]+)/i);
+  if (!match) return "";
+  try {
+    return decodeURIComponent(match[1]).trim();
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The link to give a customer for a stored Swiss Post link: an old (dead) link is rebuilt in the
+ * current form from the parcel number, or from the code the old link carries. Other links pass through.
+ */
+export function refreshSwissPostTrackingUrl(
+  trackingUrl: string | null | undefined,
+  trackingNumber?: string | null
+): string | null {
+  const url = String(trackingUrl ?? "").trim();
+  if (!url) return null;
+  if (!isRetiredSwissPostTrackingUrl(url)) return url;
+  const code = String(trackingNumber ?? "").trim() || codeFromRetiredSwissPostUrl(url);
+  return code ? buildSwissPostTrackingUrl(code) : url;
 }
 
 export function isSwissPostTrackingUrl(raw: string | null | undefined): boolean {
@@ -84,13 +135,64 @@ export function resolveSwissPostCustomerTracking(opts: {
   if (!isSwissPostOutbound(opts)) return null;
 
   const trackingUrl = isSwissPostTrackingUrl(trackingUrlRaw)
-    ? trackingUrlRaw
+    ? (refreshSwissPostTrackingUrl(trackingUrlRaw, trackingNumber) ?? trackingUrlRaw)
     : trackingNumber
       ? buildSwissPostTrackingUrl(trackingNumber)
       : trackingUrlRaw;
   if (!trackingUrl) return null;
   return {
-    trackingNumber: trackingNumber || trackingUrl,
+    trackingNumber: trackingNumber || codeFromRetiredSwissPostUrl(trackingUrlRaw) || trackingUrlRaw,
     trackingUrl,
   };
+}
+
+export type SwissPostFulfillmentTrackingGuard =
+  | { ok: true }
+  | {
+      ok: false;
+      reason: "tracking_missing" | "tracking_is_stockx_awb" | "tracking_not_swiss_post";
+      message: string;
+    };
+
+function compactTracking(raw: unknown): string {
+  return String(raw ?? "").replace(/[\s.]/g, "").toUpperCase();
+}
+
+/**
+ * Owner rule (absolute): the tracking a customer receives is ONLY ever a Swiss Post number.
+ * A StockX inbound AWB must never reach a Shopify fulfillment.
+ *
+ * Pure guard for the last step before `fulfillmentCreate`: refuses an empty number, a number
+ * equal to any known StockX AWB of the match, and anything that does not look like a
+ * Swiss Post ident (`99.xx.xxxxxx...`, 18 digits starting with 99).
+ */
+export function guardSwissPostFulfillmentTracking(opts: {
+  trackingNumber?: string | null;
+  knownStockxAwbs?: Array<string | null | undefined>;
+}): SwissPostFulfillmentTrackingGuard {
+  const trackingNumber = String(opts.trackingNumber ?? "").trim();
+  if (!trackingNumber) {
+    return { ok: false, reason: "tracking_missing", message: "No tracking number for the customer fulfillment." };
+  }
+  const compact = compactTracking(trackingNumber);
+  for (const known of opts.knownStockxAwbs ?? []) {
+    const k = compactTracking(known);
+    if (k && k === compact) {
+      return {
+        ok: false,
+        reason: "tracking_is_stockx_awb",
+        message:
+          "Refused: the tracking is the inbound StockX AWB. Customers only ever get the Swiss Post number.",
+      };
+    }
+  }
+  if (!looksLikeSwissPostIdent(trackingNumber)) {
+    return {
+      ok: false,
+      reason: "tracking_not_swiss_post",
+      message:
+        "Refused: the tracking is not a Swiss Post number (Swiss Post label missing or skipped). No fulfillment created.",
+    };
+  }
+  return { ok: true };
 }

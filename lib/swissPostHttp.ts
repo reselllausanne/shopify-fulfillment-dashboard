@@ -45,7 +45,15 @@ type SwissPostHttpResult = {
   ok: boolean;
   status: number;
   data: any;
+  /** The Retry-After header as sent (seconds or an HTTP date), with a 429 or a 503; null when absent. */
+  retryAfter: string | null;
 };
+
+/** One header value: the first when Node gives a list. */
+function headerValue(value: string | string[] | undefined): string | null {
+  const v = Array.isArray(value) ? value[0] : value;
+  return typeof v === "string" && v.trim() ? v.trim() : null;
+}
 
 /**
  * Raw HTTPS to Swiss Post with forced IPv4 + explicit connect/socket timeouts.
@@ -101,6 +109,7 @@ export async function swissPostHttpsJson(options: {
             ok: status >= 200 && status < 300,
             status,
             data,
+            retryAfter: headerValue(res.headers?.["retry-after"]),
           });
         });
       }

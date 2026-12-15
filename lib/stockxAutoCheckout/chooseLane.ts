@@ -1,5 +1,7 @@
+import { chooseGalaxusDesiredLane } from "@/lib/stockxAutoCheckout/galaxusLanePolicy";
 import {
   MAX_ALL_IN_CHF,
+  MAX_LOSS_PCT,
   type StockxDesiredLane,
   type StockxLaneCard,
   type StockxLaneLabel,
@@ -9,18 +11,87 @@ import {
 /** Galaxus DD CSAT: Express if live margin vs sell > 5%. */
 export const GALAXUS_CSAT_MIN_MARGIN = 0.05;
 
-/** Ignore bare ask scraps; checkout all-in lanes are typically ≥ this. */
-export const LANE_MIN_ALL_IN_CHF = 80;
+/**
+ * Ignore bare ask scraps / 0,00 placeholders. Must stay BELOW real cheap all-in
+ * sneakers (Stan Smith ~68 CHF) or date-tier parse returns [] → express_unparsed
+ * / express_only fail-closed on an otherwise buyable checkout.
+ * Item-only "Prix de l'article" (~40–50) stays under this; use XPRESS_ITEM_MIN_CHF
+ * for the single-price Xpress synth path.
+ */
+export const LANE_MIN_ALL_IN_CHF = 50;
+/**
+ * Single-price Xpress "Prix de l'article" can be well under all-in (fees/ship added
+ * to Sous-total). Live subtotal still gates Place Order — only seed the synth path.
+ */
+export const XPRESS_ITEM_MIN_CHF = 15;
 
 /** Require decimals — bare `\d{1,3}` alone matches "86" from "86,74 CHF" and drops under min. */
 const MONEY_RE = String.raw`(\d{1,3}(?:[’'\s]\d{3})*[.,]\d{2})`;
-const LANE_LABEL_RE = String.raw`(Standard|Express|Xpress|Fastest)`;
+/** Money w/ optional decimals — single-price Xpress shows "119 CHF" (no decimals). */
+const MONEY_OPT_DEC_RE = String.raw`(\d{1,3}(?:[’'\s]\d{3})*(?:[.,]\d{2})?)`;
+const LANE_LABEL_RE = String.raw`(Standard|Express|Xpress|Fastest|Expedited)`;
+
+/**
+ * STANDARD → faster-lane (EXPRESS/EXPEDITED) upgrade. A customer who paid for standard
+ * is strictly better off on a faster lane when it costs about the same, and when NO
+ * standard lane exists we must still buy (take the faster lane) rather than refuse.
+ * Upgrade-by-preference is bounded by pct/delta; "standard missing" always takes faster.
+ */
+/** Off: a % lets a 300 CHF pair pay 15 CHF more for Express. Only the CHF delta below counts. */
+export const STANDARD_UPGRADE_MAX_PCT_DEFAULT = 0;
+/** Owner rule (15.12): cheapest lane; Express when it costs at most 5 CHF more than Standard. */
+export const STANDARD_UPGRADE_MAX_DELTA_CHF_DEFAULT = 5;
+
+function envNum(name: string, def: number): number {
+  const v = process.env[name];
+  if (v == null || v === "") return def;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : def;
+}
 
 export function classifyLaneLabel(raw: string): StockxLaneLabel {
   const t = String(raw || "").toLowerCase();
-  if (/\b(express|xpress|fastest)\b/.test(t)) return "EXPRESS";
+  if (/\b(expedited|fastest)\b/.test(t)) return "EXPEDITED";
+  if (/\b(express|xpress)\b/.test(t)) return "EXPRESS";
   if (/\bstandard\b/.test(t)) return "STANDARD";
   return "UNKNOWN";
+}
+
+/** Express family = normal express or the fastest/expedited tier. */
+export function isExpressFamily(label: StockxLaneLabel): boolean {
+  return label === "EXPRESS" || label === "EXPEDITED";
+}
+
+/**
+ * Single-price Xpress direct-ship pages show only an item price
+ * ("Prix de l'article 119 CHF" / "Item price") and no Standard/Express cards.
+ * Parse that item price so a single EXPRESS lane can be synthesized.
+ */
+export function parseSingleXpressItemPriceChf(
+  body: string | null | undefined
+): number | null {
+  const t = String(body || "");
+  // FR sometimes inserts "de" between label and amount ("Prix de l'article\nde\n43 CHF").
+  const patterns = [
+    new RegExp(
+      String.raw`Prix de l['’]article\s*(?:de\s*)?(?:CHF\s*)?${MONEY_OPT_DEC_RE}(?:\s*CHF)?`,
+      "i"
+    ),
+    new RegExp(
+      String.raw`Item price\s*(?:from\s*)?(?:CHF\s*)?${MONEY_OPT_DEC_RE}(?:\s*CHF)?`,
+      "i"
+    ),
+  ];
+  for (const re of patterns) {
+    const m = t.match(re);
+    if (!m || m.index == null) continue;
+    const span = t.slice(m.index, m.index + m[0].length + 4);
+    // "233 €" is not 233 CHF. Optional CHF in the pattern must not swallow euros.
+    if (/€|\bEUR\b/i.test(span) && !/CHF/i.test(span)) continue;
+    const n = moneyToNumber(m[1] ?? null);
+    if (n != null && n >= XPRESS_ITEM_MIN_CHF) return n;
+  }
+  return null;
 }
 
 export function moneyToNumber(raw: string | null | undefined): number | null {
@@ -70,8 +141,7 @@ function pushLane(
   totalChf: number,
   eta: string | null = null
 ): void {
-  let label = classifyLaneLabel(rawLabel);
-  if (label === "UNKNOWN" && /^fastest$/i.test(rawLabel)) label = "EXPRESS";
+  const label = classifyLaneLabel(rawLabel);
   if (label === "UNKNOWN") return;
   if (!(totalChf >= LANE_MIN_ALL_IN_CHF)) return;
   const key = `${label}:${totalChf.toFixed(2)}`;
@@ -89,9 +159,18 @@ function parseDateTierLanes(text: string): StockxLaneCard[] {
   const dateRows: Array<{ eta: string; totalChf: number }> = [];
   const monthTok = String.raw`[A-Za-zÀ-ÿ]{3,12}\.?`;
   const dateSpan = String.raw`((?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)?\s*\d{1,2}\s+${monthTok}(?:\s*[–—-]\s*\d{1,2}\s+${monthTok})?)`;
+  // en-US checkout: "November 13 - 21" then "CHF 71.66" (month before day, no Standard word).
+  const monthFirst = String.raw`(${monthTok}\s+\d{1,2}(?:\s*[–—-]\s*\d{1,2}(?:\s+${monthTok})?)?)`;
   const patterns = [
     new RegExp(String.raw`${dateSpan}\s*\n?\s*CHF\s*${MONEY_RE}`, "gi"),
     new RegExp(String.raw`${dateSpan}\s*\n?\s*${MONEY_RE}\s*CHF`, "gi"),
+    // Same card, up to ~60 chars of noise between date span and price
+    new RegExp(String.raw`${dateSpan}[\s\S]{0,60}?CHF\s*${MONEY_RE}`, "gi"),
+    new RegExp(String.raw`${dateSpan}[\s\S]{0,60}?${MONEY_RE}\s*CHF`, "gi"),
+    new RegExp(String.raw`${monthFirst}\s*\n?\s*CHF\s*${MONEY_RE}`, "gi"),
+    new RegExp(String.raw`${monthFirst}\s*\n?\s*${MONEY_RE}\s*CHF`, "gi"),
+    new RegExp(String.raw`${monthFirst}[\s\S]{0,60}?CHF\s*${MONEY_RE}`, "gi"),
+    new RegExp(String.raw`${monthFirst}[\s\S]{0,60}?${MONEY_RE}\s*CHF`, "gi"),
   ];
   for (const dateRe of patterns) {
     for (const m of text.matchAll(dateRe)) {
@@ -139,6 +218,8 @@ export function parseLaneCardsFromText(text: string): StockxLaneCard[] {
   );
   for (const match of text.matchAll(namedRe)) {
     const rawLabel = String(match[1] || "").trim();
+    const span = text.slice(match.index ?? 0, (match.index ?? 0) + match[0].length + 3);
+    if (/€|\bEUR\b/i.test(span) && !/CHF/i.test(span)) continue;
     const totalChf = moneyToNumber(match[2]);
     if (totalChf == null || totalChf <= 0) continue;
     const between = String(match[0] || "").slice(rawLabel.length);
@@ -181,6 +262,117 @@ export function countDistinctShippingTierInText(
   return prices.size;
 }
 
+/** Product/size chrome without CHF or ask CTA — SPA/CF hydrate incomplete (retryable). */
+export function isCheckoutShellWithoutLanes(body: string | null | undefined): boolean {
+  const t = String(body || "");
+  if (!t.trim()) return true;
+  const noAskRe = /aucune demande|no asks?|make an offer|faire une offre/i;
+  const hasPriceRe = new RegExp(
+    String.raw`(?:CHF\s*${MONEY_RE})|(?:${MONEY_RE}\s*CHF)`,
+    "i"
+  );
+  const hasLaneUi =
+    /\b(standard|express|xpress|fastest|expedited|sous[- ]?total|subtotal)\b/i.test(t) ||
+    hasPriceRe.test(t);
+  if (hasLaneUi || noAskRe.test(t)) return false;
+  // Size-selected buy shell / marketing chrome (Stan Smith #7566 skeleton ~200 chars).
+  const hasShell =
+    /taille\s*:|size\s*:|nouveautés?\s*vérifiées|verified\s*new|\bretour\b|passer au contenu/i.test(
+      t
+    );
+  return hasShell || t.replace(/\s+/g, "").length < 400;
+}
+
+/**
+ * StockX "no sellers" checkout = bid-only page (Good Offer / Better Offer / Review Offer).
+ * Not a purchase. Never click Review Offer / Confirm Offer.
+ */
+export function isNoSellersPage(body: string | null | undefined): boolean {
+  const t = String(body || "");
+  if (/Review Order|Place Order|Vérifier la commande|Passer la commande/i.test(t)) return false;
+  return /no sellers to buy from|there are no sellers|aucun vendeur|pas de vendeur|review offer|good offer|better offer|not available to be bought in your region|pas disponible [^.\n]{0,30}dans votre r[ée]gion/i.test(
+    t
+  );
+}
+
+/**
+ * When lanes parse EMPTY, read raw checkout/PDP body to tell TRUE out-of-stock
+ * from a parser miss (buyable, Express-only) or soft hydrate fail. Distinguishes:
+ *  - `oos_no_ask`  : body says "aucune demande" / "no asks" / "make an offer" and
+ *                    shows NO CHF price → genuinely nobody selling this size.
+ *                    Only this one is safe to tell a customer "unavailable".
+ *  - `express_only`: a single buyable signal is present (e.g. "il n'en reste que 1",
+ *                    "Prix de l'article", Xpress/Express) but STANDARD was not parsed
+ *                    → buyable, NOT out of stock (parser miss).
+ *  - `proxy_blank` : product/size chrome or truncated shell, no CHF/lanes/ask CTA
+ *                    → incomplete hydrate / CF — retry, NOT hard OOS.
+ *  - `oos`         : unknown / unparseable (keep the conservative default).
+ */
+/**
+ * StockX /buy/ page stuck on the size picker ("Select Size" + tiles + Cancel):
+ * ?size= token not recognised. NOT a proxy problem; the right tile must be clicked.
+ */
+export function isSizeGridBody(body: string | null | undefined): boolean {
+  const t = String(body || "");
+  // fr-fr picker is half translated: "Sélectionnez du Size" (seen on Ugg enfant / Li-Ning / Toddler dumps).
+  if (
+    !/Select Size|Choose Size|Sélectionner la taille|Choisir la taille|S[ée]lectionnez\s+(?:du\s+|la\s+)?(?:Size|taille)/i.test(
+      t
+    )
+  ) {
+    return false;
+  }
+  return !/Review Order|Place Order|Subtotal|Sous[- ]?total|Vérifier la commande|Passer commande/i.test(t);
+}
+
+/**
+ * Size-picker tile for an EU size: innerText is "EU 38" + newline + price. Price is "CHF 76",
+ * "76 CHF", "€111" (guest/EU region) or an offer-only label. "EU 38" must never match "EU 38.5".
+ */
+export function euSizeTilePattern(size: string): RegExp {
+  const esc = String(size).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const num = String.raw`[\d’'.,]+`;
+  return new RegExp(
+    String.raw`^EU\s*${esc}\s+(?:CHF\s*${num}|${num}\s*CHF|[€$£]\s*${num}|${num}\s*[€$£]|${num}\s*EUR|Offer|Offre|Make an offer|Faire une offre)\s*$`,
+    "i"
+  );
+}
+
+/**
+ * Size-picker tile for a US token ("9.5", "6T", "6Y", "M 9.5"): "US M 9.5" / "US 6T" + newline + price.
+ * Used when the product has no EU tab (Li-Ning: "Size: US M" only). "9.5" never matches "19.5".
+ */
+export function usSizeTilePattern(token: string): RegExp {
+  const clean = String(token).replace(/^US\s*/i, "").replace(/^[MW]\s*/i, "").trim();
+  const esc = clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const num = String.raw`[\d’'.,]+`;
+  return new RegExp(
+    String.raw`^US\s*(?:[MW]\s*)?${esc}\s+(?:CHF\s*${num}|${num}\s*CHF|[€$£]\s*${num}|${num}\s*[€$£]|${num}\s*EUR|Offer|Offre|Make an offer|Faire une offre)\s*$`,
+    "i"
+  );
+}
+
+export function classifyEmptyLaneReason(
+  body: string | null | undefined
+): "oos_no_ask" | "express_only" | "proxy_blank" | "oos" {
+  const t = String(body || "");
+  if (isNoSellersPage(t)) return "oos_no_ask";
+  const noAskRe = /aucune demande|no asks?|make an offer|faire une offre/i;
+  const buyableRe =
+    /il n['’]en reste que\s*\d|prix de l['’]article|\b(xpress|express)\b/i;
+  // Any CHF money token on the page (prefix or suffix form).
+  const hasPriceRe = new RegExp(
+    String.raw`(?:CHF\s*${MONEY_RE})|(?:${MONEY_RE}\s*CHF)`,
+    "i"
+  );
+  const hasPrice = hasPriceRe.test(t);
+
+  if (noAskRe.test(t) && !hasPrice) return "oos_no_ask";
+  if (buyableRe.test(t) || hasPrice) return "express_only";
+  if (isCheckoutShellWithoutLanes(t)) return "proxy_blank";
+  return "oos";
+}
+
 export type ChooseLaneResult =
   | { ok: true; lane: StockxLaneCard }
   | {
@@ -199,32 +391,87 @@ export type ChooseLaneResult =
 export function chooseLane(
   desired: StockxDesiredLane,
   lanes: StockxLaneCard[],
-  maxAllInChf: number = MAX_ALL_IN_CHF
+  maxAllInChf: number = MAX_ALL_IN_CHF,
+  opts?: {
+    /** STANDARD→faster accepted if faster <= standard*(1+pct). Default env STOCKX_STANDARD_UPGRADE_MAX_PCT. */
+    standardUpgradeMaxPct?: number;
+    /** …or if (faster-standard) <= delta CHF. Default env STOCKX_STANDARD_UPGRADE_MAX_DELTA_CHF. */
+    standardUpgradeMaxDeltaChf?: number;
+  }
 ): ChooseLaneResult {
   if (!lanes.length) return { ok: false, reason: "oos", lane: null };
 
   const underCap = lanes.filter((l) => l.totalChf <= maxAllInChf);
-  const desiredUnderCap = underCap.filter((l) => l.label === desired);
 
-  if (desiredUnderCap.length === 0) {
-    const desiredAny = lanes.filter((l) => l.label === desired);
-    if (desiredAny.length > 0) return { ok: false, reason: "cap", lane: null };
-    const otherUnderCap = underCap.filter(
-      (l) => l.label === "STANDARD" || l.label === "EXPRESS"
-    );
-    if (otherUnderCap.length > 0) return { ok: false, reason: "wrong_lane_only", lane: null };
+  if (desired === "EXPRESS") {
+    const normals = underCap
+      .filter((l) => l.label === "EXPRESS")
+      .sort((a, b) => a.totalChf - b.totalChf);
+    const expedited = underCap
+      .filter((l) => l.label === "EXPEDITED")
+      .sort((a, b) => a.totalChf - b.totalChf);
+
+    if (!normals.length && !expedited.length) {
+      const anyExpress = lanes.filter((l) => isExpressFamily(l.label));
+      if (anyExpress.length > 0) return { ok: false, reason: "cap", lane: null };
+      // Only STANDARD offered: buy it (price gate downstream) instead of parking the order.
+      const otherUnderCap = underCap
+        .filter((l) => l.label === "STANDARD")
+        .sort((a, b) => a.totalChf - b.totalChf);
+      if (otherUnderCap.length > 0) return { ok: true, lane: otherUnderCap[0]! };
+      return { ok: false, reason: "oos", lane: null };
+    }
+
+    // The web shop promises Express from the expedited lane (pre-verified, already at StockX).
+    if (expedited.length) return { ok: true, lane: expedited[0]! };
+
+    // Ambiguous only when 2+ DISTINCT normal-express prices.
+    const normalPrices = new Set(normals.map((l) => l.totalChf.toFixed(2)));
+    if (normalPrices.size > 1) return { ok: false, reason: "multi_price", lane: null };
+    return { ok: true, lane: normals[0]! };
+  }
+
+  // desired === "STANDARD" — a faster lane is strictly better service for the customer,
+  // so UPGRADE to EXPRESS/EXPEDITED when it is ~same price, and when NO standard lane
+  // exists take the faster lane rather than refusing (never go slower than standard).
+  // Still bounded by the all-in cap here + the margin gate downstream.
+  const stdPct =
+    opts?.standardUpgradeMaxPct ??
+    envNum("STOCKX_STANDARD_UPGRADE_MAX_PCT", STANDARD_UPGRADE_MAX_PCT_DEFAULT);
+  const stdDelta =
+    opts?.standardUpgradeMaxDeltaChf ??
+    envNum("STOCKX_STANDARD_UPGRADE_MAX_DELTA_CHF", STANDARD_UPGRADE_MAX_DELTA_CHF_DEFAULT);
+
+  const standards = underCap
+    .filter((l) => l.label === "STANDARD")
+    .sort((a, b) => a.totalChf - b.totalChf);
+  const fasterUnderCap = underCap
+    .filter((l) => isExpressFamily(l.label))
+    .sort((a, b) => a.totalChf - b.totalChf);
+
+  if (standards.length === 0) {
+    // No standard lane: take the cheapest faster lane under cap (don't refuse the buy).
+    if (fasterUnderCap.length > 0) return { ok: true, lane: fasterUnderCap[0]! };
+    const standardAny = lanes.filter((l) => l.label === "STANDARD");
+    if (standardAny.length > 0) return { ok: false, reason: "cap", lane: null };
+    // Nothing standard anywhere, nothing faster under cap → over-cap express or OOS.
+    if (lanes.some((l) => isExpressFamily(l.label))) return { ok: false, reason: "cap", lane: null };
     return { ok: false, reason: "oos", lane: null };
   }
 
-  const priceKeys = new Set(desiredUnderCap.map((l) => l.totalChf.toFixed(2)));
+  const priceKeys = new Set(standards.map((l) => l.totalChf.toFixed(2)));
   if (priceKeys.size > 1) return { ok: false, reason: "multi_price", lane: null };
 
-  const lane = [...desiredUnderCap].sort((a, b) => a.totalChf - b.totalChf)[0]!;
-  // Safety: never escalate to Express unless requested
-  if (desired === "STANDARD" && lane.label === "EXPRESS") {
-    return { ok: false, reason: "wrong_lane_only", lane: null };
+  const chosenStd = standards[0]!;
+  // Upgrade to a faster lane if it costs about the same (few CHF / small %).
+  const cheapestFaster = fasterUnderCap[0] ?? null;
+  if (cheapestFaster) {
+    const upgrade =
+      cheapestFaster.totalChf <= chosenStd.totalChf * (1 + stdPct) ||
+      cheapestFaster.totalChf - chosenStd.totalChf <= stdDelta;
+    if (upgrade) return { ok: true, lane: cheapestFaster };
   }
-  return { ok: true, lane };
+  return { ok: true, lane: chosenStd };
 }
 
 export type ChooseGalaxusLaneResult =
@@ -236,6 +483,152 @@ export type ChooseGalaxusLaneResult =
     };
 
 /**
+ * Galaxus HARD RULE lane pick from LIVE checkout cards:
+ * EXPRESS default; STANDARD only when standard ≤ express * ratio (~50%).
+ * Does NOT use Shopify customer-express detection.
+ */
+export function chooseLaneByGalaxusExpressFirst(
+  lanes: StockxLaneCard[],
+  options?: {
+    maxAllInChf?: number;
+    standardMaxRatioOfExpress?: number;
+    /** Distinct CHF tiers in raw text — fail closed if Express unparsed. */
+    shippingTierInText?: number;
+  }
+): ChooseGalaxusLaneResult {
+  const maxAllInChf = options?.maxAllInChf ?? MAX_ALL_IN_CHF;
+  const under = lanes
+    .filter(
+      (l) =>
+        l.totalChf >= LANE_MIN_ALL_IN_CHF &&
+        l.totalChf <= maxAllInChf &&
+        (isExpressFamily(l.label) || l.label === "STANDARD")
+    )
+    .sort((a, b) => a.totalChf - b.totalChf);
+
+  if (!under.length) {
+    return { ok: false, reason: "no_lane_under_cap", detail: "no lanes under cap" };
+  }
+
+  const exp = under.filter((l) => isExpressFamily(l.label))[0] ?? null;
+  const std = under.filter((l) => l.label === "STANDARD")[0] ?? null;
+  const tiers =
+    options?.shippingTierInText ??
+    new Set(under.map((l) => l.totalChf.toFixed(2))).size;
+
+  if (!exp && tiers >= 2) {
+    return {
+      ok: false,
+      reason: "express_unparsed",
+      detail: `tiers=${tiers} std=${std?.totalChf ?? "n/a"}`,
+    };
+  }
+
+  const desired = chooseGalaxusDesiredLane(
+    exp?.totalChf ?? null,
+    std?.totalChf ?? null,
+    options?.standardMaxRatioOfExpress
+  );
+  if (!desired) {
+    return { ok: false, reason: "no_lane_under_cap", detail: "no desired lane" };
+  }
+
+  const pick = chooseLane(desired, lanes, maxAllInChf);
+  if (!pick.ok || !pick.lane) {
+    return {
+      ok: false,
+      reason: "no_lane_under_cap",
+      detail: `desired=${desired} pick=${pick.ok ? "ok" : pick.reason}`,
+    };
+  }
+
+  const ratioNote =
+    exp && std
+      ? ` std/exp=${((std.totalChf / exp.totalChf) * 100).toFixed(0)}%`
+      : exp
+        ? " express-only"
+        : " standard-only";
+  return {
+    ok: true,
+    lane: pick.lane,
+    reason: `galaxus_${desired}${ratioNote}`,
+  };
+}
+
+/** Max loss vs sell price for the night buyer (= MAX_LOSS_PCT, default 10 %, env STOCKX_MAX_LOSS_PCT). */
+export const GALAXUS_NOLOSS_MAX_STANDARD_LOSS = MAX_LOSS_PCT;
+
+/**
+ * Galaxus night-buyer lane rule (LIVE checkout cards):
+ * - EXPRESS if on page and margin >= 0 (no loss)
+ * - else STANDARD if loss <= MAX_LOSS_PCT (default 10 %)
+ * - else EXPRESS if loss <= MAX_LOSS_PCT (Standard missing or dearer)
+ * - else abort (report sell / ask / margin)
+ * Standard-only pages (no Express card) are fine: Standard when loss <= MAX_LOSS_PCT.
+ */
+export function chooseLaneByGalaxusNoLoss(
+  sellChf: number,
+  lanes: StockxLaneCard[],
+  options?: { maxAllInChf?: number; ignoreMargin?: boolean }
+): ChooseGalaxusLaneResult {
+  const maxAllInChf = options?.maxAllInChf ?? MAX_ALL_IN_CHF;
+  const under = lanes
+    .filter(
+      (l) =>
+        l.totalChf >= LANE_MIN_ALL_IN_CHF &&
+        l.totalChf <= maxAllInChf &&
+        (isExpressFamily(l.label) || l.label === "STANDARD")
+    )
+    .sort((a, b) => a.totalChf - b.totalChf);
+  if (!under.length) {
+    const seen = lanes.map((l) => `${l.label}:${l.totalChf}`).join(",") || "none";
+    return { ok: false, reason: "no_lane_under_cap", detail: `sell=${sellChf} cap=${maxAllInChf} lanes=${seen}` };
+  }
+  if (options?.ignoreMargin) {
+    const cheapest = under[0]!;
+    return {
+      ok: true,
+      lane: cheapest,
+      reason: `line_cap ${cheapest.label} ${cheapest.totalChf}<=${maxAllInChf}`,
+    };
+  }
+  const exp = under.filter((l) => isExpressFamily(l.label))[0] ?? null;
+  const std = under.filter((l) => l.label === "STANDARD")[0] ?? null;
+  const expMargin = exp ? laneMarginPct(sellChf, exp.totalChf) : null;
+  const stdMargin = std ? laneMarginPct(sellChf, std.totalChf) : null;
+  if (exp && expMargin != null && expMargin >= 0) {
+    return {
+      ok: true,
+      lane: exp,
+      reason: `noloss_EXP margin ${(expMargin * 100).toFixed(1)}%`,
+    };
+  }
+  if (std && stdMargin != null && stdMargin >= -GALAXUS_NOLOSS_MAX_STANDARD_LOSS) {
+    return {
+      ok: true,
+      lane: std,
+      reason: `noloss_STD margin ${(stdMargin * 100).toFixed(1)}%`,
+    };
+  }
+  // Only Express is within the accepted loss (Standard missing or too dear).
+  if (exp && expMargin != null && expMargin >= -MAX_LOSS_PCT) {
+    return {
+      ok: true,
+      lane: exp,
+      reason: `loss_EXP margin ${(expMargin * 100).toFixed(1)}%`,
+    };
+  }
+  return {
+    ok: false,
+    reason: "margin_abort",
+    detail: `sell=${sellChf} exp=${exp?.totalChf ?? "n/a"} (${expMargin == null ? "n/a" : (expMargin * 100).toFixed(1) + "%"}) std=${std?.totalChf ?? "n/a"} (${stdMargin == null ? "n/a" : (stdMargin * 100).toFixed(1) + "%"})`,
+  };
+}
+
+/**
+ * @deprecated Prefer chooseLaneByGalaxusExpressFirst (HARD RULE: EXPRESS default,
+ * STANDARD only when ~50% cheaper). Kept for legacy CSAT margin-vs-sell callers.
+ *
  * Galaxus DD / CSAT lane pick (LIVE prices only):
  * - Express if margin > 5% vs sell
  * - Standard only if Express missing or Express margin dead
@@ -259,7 +652,7 @@ export function chooseLaneByCsAtMargin(
       (l) =>
         l.totalChf >= LANE_MIN_ALL_IN_CHF &&
         l.totalChf <= maxAllInChf &&
-        (l.label === "EXPRESS" || l.label === "STANDARD")
+        (isExpressFamily(l.label) || l.label === "STANDARD")
     )
     .sort((a, b) => a.totalChf - b.totalChf);
 
@@ -267,7 +660,8 @@ export function chooseLaneByCsAtMargin(
     return { ok: false, reason: "no_lane_under_cap", detail: `sell=${sellChf}` };
   }
 
-  const exp = under.filter((l) => l.label === "EXPRESS")[0];
+  // Expedited counts as express-equivalent (cheapest express-family lane).
+  const exp = under.filter((l) => isExpressFamily(l.label))[0];
   const std = under.filter((l) => l.label === "STANDARD")[0];
   const tiers =
     options?.shippingTierInText ??
@@ -316,5 +710,5 @@ export function chooseLaneByCsAtMargin(
 /** Shopify auto path: sale ≥ total (not Galaxus 5% CSAT). */
 export function marginOk(saleChf: number | null, totalChf: number | null): boolean {
   if (saleChf == null || totalChf == null) return false;
-  return saleChf + 0.001 >= totalChf;
+  return saleChf * (1 + MAX_LOSS_PCT) + 0.001 >= totalChf;
 }

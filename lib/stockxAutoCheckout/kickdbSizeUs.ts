@@ -1,0 +1,90 @@
+import { prisma } from "@/app/lib/prisma";
+import { stockxSizeQueryFromKickdbLabel } from "@/lib/stockxAutoCheckout/sizeUsFallback";
+
+/** "EU 38" / "38 " / "38,5" → "38" / "38.5". */
+export function normalizeEuLabel(raw: string): string {
+  return String(raw ?? "")
+    .replace(/^EU\s*/i, "")
+    .trim()
+    .replace(/,/g, ".");
+}
+
+export type KickdbSizeVerdict =
+  | { kind: "exact"; us: string }
+  /** EU-only chart (Moon Boot "39/41"): no US label exists, pick the EU tile itself. */
+  | { kind: "eu_only"; eu: string }
+  /** The product has an EU chart but not this size, or its label is not a StockX token (kids "US 6"). */
+  | { kind: "no_match"; detail: string }
+  /** No EU label on any variant (apparel, old rows): the brand chart may convert. */
+  | { kind: "no_eu_chart" };
+
+const euKey = (raw: string | null | undefined) => normalizeEuLabel(String(raw ?? "")).replace(/\s+/g, "").toLowerCase();
+
+/**
+ * Pure. The ordered EU size read on the product's own StockX chart (KickDB variants of the exact
+ * product). Shopify variant titles are written from these same labels, so EU→EU is exact; a brand
+ * chart is only a fallback for products without any EU label.
+ */
+export function sizeVerdictFromVariants(
+  variants: Array<{ sizeEu: string | null; sizeUs: string | null }>,
+  sizeEU: string
+): KickdbSizeVerdict {
+  const eu = euKey(sizeEU);
+  // The Shopify label is already a StockX kids token (#7979 Saucony GS "7Y"): nothing to convert.
+  const kidsToken = eu.match(/^(?:us)?(\d{1,2}(?:\.5)?)([yct])$/);
+  if (kidsToken) return { kind: "exact", us: `${kidsToken[1]}${kidsToken[2]!.toUpperCase()}` };
+  const withEu = variants.filter((v) => euKey(v.sizeEu));
+  if (!eu || !withEu.length) return { kind: "no_eu_chart" };
+  // Some KickDB rows carry US numbers in the EU column (NB 9060, On Cloudtilt: 4…15): not an EU chart.
+  const numeric = withEu.map((v) => Number(euKey(v.sizeEu).replace(/[^0-9.]/g, ""))).filter((n) => Number.isFinite(n) && n > 0);
+  const usNumbersChart = numeric.length === withEu.length && Math.max(...numeric) < 16;
+  if (usNumbersChart && Number(eu) >= 16) return { kind: "no_eu_chart" };
+  const hits = withEu.filter((v) => euKey(v.sizeEu) === eu);
+  // Same US-numbers chart, and the Shopify label came from that column: it is a US size the
+  // KickDB rows simply lack (#8175 361 Degrees "8.5" vs 5…13). The US path converts it.
+  if (!hits.length && usNumbersChart && Number(eu) > 0 && Number(eu) < 16) return { kind: "no_eu_chart" };
+  if (!hits.length) {
+    const sizes = [...new Set(withEu.map((v) => normalizeEuLabel(String(v.sizeEu))))].slice(0, 12).join(",");
+    return { kind: "no_match", detail: `EU ${normalizeEuLabel(sizeEU)} not on the StockX chart of this product (${sizes})` };
+  }
+  // Apparel numbered sizes (Yeezy Gap 1/2/3): "EU 3" = "US 3", same token.
+  const token = (us: string | null) =>
+    stockxSizeQueryFromKickdbLabel(us) ?? (/^\d$/.test(eu) && new RegExp(`^US\\s*${eu}$`, "i").test(String(us ?? "").trim()) ? eu : null);
+  const tokens = new Set(hits.map((v) => token(v.sizeUs)).filter((t): t is string => Boolean(t)));
+  if (tokens.size === 1) return { kind: "exact", us: [...tokens][0]! };
+  if (!tokens.size && hits.every((h) => !String(h.sizeUs ?? "").trim())) {
+    return { kind: "eu_only", eu: normalizeEuLabel(String(hits[0]!.sizeEu)) };
+  }
+  return {
+    kind: "no_match",
+    detail: `EU ${normalizeEuLabel(sizeEU)} maps to ${tokens.size ? [...tokens].join("/") : hits.map((h) => h.sizeUs).join("/")} on StockX: no single size token`,
+  };
+}
+
+export async function kickdbSizeVerdict(slug: string, sizeEU: string): Promise<KickdbSizeVerdict> {
+  if (!slug) return { kind: "no_eu_chart" };
+  const variants = await prisma.kickDBVariant.findMany({
+    where: { product: { urlKey: slug } },
+    select: { sizeEu: true, sizeUs: true },
+    take: 120,
+  });
+  return sizeVerdictFromVariants(variants, sizeEU);
+}
+
+/**
+ * EU → StockX `?size=` token from the product's own KickDB variants (exact EU label on the
+ * exact slug). Used when the brand chart has no entry (e.g. Alexander McQueen women's:
+ * EU 38 = "US W 8" → "8W"). Null when there is no exact variant: never guess a size.
+ */
+export async function sizeUsFromKickdb(slug: string, sizeEU: string): Promise<string | null> {
+  const eu = normalizeEuLabel(sizeEU);
+  if (!slug || !eu) return null;
+  const rows = await prisma.kickDBVariant.findMany({
+    where: { sizeEu: eu, product: { urlKey: slug } },
+    select: { sizeUs: true },
+    take: 3,
+  });
+  const tokens = new Set(rows.map((r) => stockxSizeQueryFromKickdbLabel(r.sizeUs)).filter((t): t is string => Boolean(t)));
+  // Several rows must agree; ambiguity = no answer.
+  return tokens.size === 1 ? [...tokens][0] : null;
+}

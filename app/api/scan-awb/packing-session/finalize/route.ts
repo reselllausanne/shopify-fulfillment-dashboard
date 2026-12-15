@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { DocumentType } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
+import { warehouseShadowGate } from "@/lib/warehouseShipGate";
+import { SCAN_SOURCE_PACKING_SESSION } from "@/galaxus/warehouse/unitScans";
 import { createCompositeWarehouseShipment } from "@/galaxus/warehouse/shipments";
+import { galaxusWarehouseBoxKey, type GalaxusShipToInput } from "@/galaxus/warehouse/deliverySites";
 import { DocumentService } from "@/galaxus/documents/DocumentService";
 import {
   applySuccessfulSwissPostLabelToShipment,
@@ -189,21 +192,24 @@ async function resolveSsccLabelUrl(shipmentId: string): Promise<string | null> {
 }
 
 /**
- * Mirror `sameGalaxusDeliveryAddress` from `galaxus/warehouse/shipments.ts` so
- * the pre-flight grouping matches the composite function's own validator (any
- * mismatch would cause `createCompositeWarehouseShipment` to reject the group).
+ * Same key the composite builder validates with (`galaxusWarehouseShipToConflict`),
+ * so a group here is never rejected there. Known warehouse → site key.
  */
-function recipientKey(order: {
-  recipientPostalCode?: string | null;
-  recipientAddress1?: string | null;
-  recipientCity?: string | null;
-}): string {
-  const norm = (v: unknown) => String(v ?? "").trim().toLowerCase();
-  return `${norm(order.recipientPostalCode)}|${norm(order.recipientAddress1)}|${norm(order.recipientCity)}`;
+function recipientKey(order: GalaxusShipToInput): string {
+  return galaxusWarehouseBoxKey(order);
 }
 
 export async function POST(req: NextRequest) {
   try {
+    // Warehouse screens in « mode à blanc »: no shipment, SSCC, Swiss Post label or DELR (the /scan screens never carry the marker).
+    const shadow = await warehouseShadowGate(req, "scan-awb/packing-session/finalize", (b) => ({
+      channel: "GALAXUS_WAREHOUSE",
+      action: "Envoi Galaxus entrepôt : SSCC + bon de livraison + étiquette Swiss Post + DELR",
+      entries: Array.isArray(b.entries) ? b.entries.length : 0,
+      orderDbIds: Array.isArray(b.entries) ? [...new Set((b.entries as Array<{ galaxusOrderDbId?: string }>).map((e) => e?.galaxusOrderDbId).filter(Boolean))] : [],
+    }));
+    if (shadow) return shadow;
+
     const body = await req.json().catch(() => ({}));
     const rawEntries: EntryIn[] = Array.isArray(body?.entries) ? body.entries : [];
     const entries = rawEntries
@@ -233,9 +239,12 @@ export async function POST(req: NextRequest) {
         orderDate: true,
         orderNumber: true,
         physicalDeliveryNoteRequired: true,
+        recipientName: true,
         recipientPostalCode: true,
         recipientAddress1: true,
+        recipientAddress2: true,
         recipientCity: true,
+        recipientCountry: true,
       },
     });
     const orderById = new Map(orderRows.map((o) => [o.id, o]));
@@ -314,6 +323,16 @@ export async function POST(req: NextRequest) {
           anchorOrderId: anchorOrderDbId,
           items,
           confirmReplace: true,
+          // Packing session = one scanned entry per unit (unitIndex unique per line).
+          scans: entries
+            .filter((e) => orderIdsSet.has(e.galaxusOrderDbId))
+            .map((e) => ({
+              sourceOrderId: e.galaxusOrderDbId,
+              lineId: e.galaxusOrderLineId,
+              unitIndex: e.unitIndex,
+              gtin: e.gtin,
+              source: SCAN_SOURCE_PACKING_SESSION,
+            })),
         });
         if (composite.status === "error") {
           result.error = composite.message ?? "Composite shipment failed";

@@ -3,6 +3,12 @@ import {
   isSwissPostConnectTimeout,
   swissPostHttpsJsonWithRetry,
 } from "@/lib/swissPostHttp";
+import {
+  healSwissPostPayloadRecipient,
+  parseSwissPostValidationErrors,
+  type SwissPostValidationError,
+} from "@/lib/swissPostRecipientHeal";
+import { toSwissPostMailpieceId } from "@/lib/swissPostTracking";
 
 type SwissPostToken = {
   access_token: string;
@@ -173,13 +179,7 @@ export async function getSwissPostToken(options: TokenOptions = {}) {
   return token;
 }
 
-export async function requestSwissPostLabel(payload: Record<string, any>) {
-  const endpoint = getLabelEndpoint();
-  if (!endpoint) {
-    throw new Error("Missing SWISS_POST_LABEL_ENDPOINT");
-  }
-
-  const token = await getSwissPostToken();
+async function postSwissPostLabelOnce(endpoint: string, token: string, payload: Record<string, any>) {
   try {
     const result = await swissPostHttpsJsonWithRetry({
       url: endpoint,
@@ -204,13 +204,50 @@ export async function requestSwissPostLabel(payload: Record<string, any>) {
   }
 }
 
+/**
+ * Create a Swiss Post label. A 400 means Swiss Post rejected the payload before
+ * creating an item, so recipient-field rejections are auto-healed (re-sanitized
+ * fields) and retried ONCE with the same itemID. Other 400s are returned as-is.
+ */
+export async function requestSwissPostLabel(payload: Record<string, any>) {
+  const endpoint = getLabelEndpoint();
+  if (!endpoint) {
+    throw new Error("Missing SWISS_POST_LABEL_ENDPOINT");
+  }
+
+  const token = await getSwissPostToken();
+  const first = await postSwissPostLabelOnce(endpoint, token, payload);
+  if (first.ok || first.status !== 400) {
+    return { ...first, healedFields: [] as string[], validationErrors: [] as SwissPostValidationError[] };
+  }
+
+  const validationErrors = parseSwissPostValidationErrors(first.data);
+  const healed = healSwissPostPayloadRecipient(payload, validationErrors);
+  if (healed.changedFields.length === 0) {
+    return { ...first, healedFields: [] as string[], validationErrors };
+  }
+
+  console.warn("[SWISS POST] recipient rejected, auto-healed and retrying once", {
+    healedFields: healed.changedFields,
+    rejected: validationErrors.map((e) => `${e.field}:${e.error}`),
+  });
+  const second = await postSwissPostLabelOnce(endpoint, token, healed.payload);
+  return {
+    ...second,
+    healedFields: healed.changedFields,
+    validationErrors,
+  };
+}
+
 type SwissPostTrackingResponse = {
   ok: boolean;
   status: number;
   data: any;
+  /** Retry-After of a 429 (too many requests), as sent. */
+  retryAfter?: string | null;
 };
 
-async function swissPostTrackingFetch(path: string, language: string): Promise<SwissPostTrackingResponse> {
+async function swissPostTrackingFetch(path: string, language: string, post?: string): Promise<SwissPostTrackingResponse> {
   const endpoint = resolveTrackingEndpoint();
   const clientId = resolveTrackingClientId();
   const clientSecret = resolveTrackingClientSecret();
@@ -229,12 +266,14 @@ async function swissPostTrackingFetch(path: string, language: string): Promise<S
   try {
     return await swissPostHttpsJsonWithRetry({
       url,
-      method: "GET",
+      method: post === undefined ? "GET" : "POST",
       headers: {
         accept: "application/json",
         authorization: `Bearer ${token}`,
         "accept-language": language,
+        ...(post === undefined ? {} : { "content-type": "application/json" }),
       },
+      body: post,
       timeoutMs: 12_000,
       attempts: 2,
       label: "tracking",
@@ -242,6 +281,23 @@ async function swissPostTrackingFetch(path: string, language: string): Promise<S
   } catch (err) {
     throw new Error(formatSwissPostNetworkError(err));
   }
+}
+
+/**
+ * The mailpieces Swiss Post knows under a parcel number (GET /mailpieces/?mailpieceId=). Each one carries the
+ * mailpieceKey that the detail and events calls below take: the number printed on the label (identCode) is not
+ * a mailpieceKey. Pure helpers to read the answer: lib/swissPostTracking.ts.
+ */
+export async function fetchSwissPostMailpiecesById(
+  mailpieceId: string,
+  language = "fr"
+): Promise<SwissPostTrackingResponse> {
+  const raw = String(mailpieceId || "").trim();
+  const id = toSwissPostMailpieceId(raw) ?? raw;
+  if (!id) {
+    throw new Error("Missing Swiss Post mailpieceId");
+  }
+  return swissPostTrackingFetch(`/mailpieces/?mailpieceId=${encodeURIComponent(id)}`, language);
 }
 
 export async function fetchSwissPostMailpieceDetail(
@@ -264,4 +320,9 @@ export async function fetchSwissPostMailpieceEvents(
     throw new Error("Missing Swiss Post mailpieceKey");
   }
   return swissPostTrackingFetch(`/mailpieces/${key}/events/`, language);
+}
+
+/** Up to 50 parcel numbers in one call (POST /mailpieces/?ids=). Numbers Swiss Post does not know are left out (206). */
+export async function fetchSwissPostMailpiecesByIds(ids: string[], language = "fr"): Promise<SwissPostTrackingResponse> {
+  return swissPostTrackingFetch(`/mailpieces/?ids=${ids.slice(0, 50).map(encodeURIComponent).join(",")}&limit=200`, language, "{}");
 }

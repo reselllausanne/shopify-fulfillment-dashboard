@@ -1,12 +1,33 @@
 import { createHash } from "crypto";
 import { prisma } from "@/app/lib/prisma";
+import { withTransientDbRetry } from "@/galaxus/exports/transientDbRetry";
 import { GALAXUS_PRICE_CURRENCY, GALAXUS_PRICE_MODEL } from "@/galaxus/edi/config";
 import { toCsv } from "@/galaxus/exports/csv";
+import { GALAXUS_OFFER_ROUTE_HEADER } from "@/galaxus/warehouse/delivery48h";
 import { runGalaxusExportGET } from "@/galaxus/ops/internalExportGet";
 import { skipGalaxusFeedValidationForTrigger } from "@/galaxus/feedExecutor";
 import { enqueueOpsBackgroundJob } from "@/galaxus/ops/enqueueOpsBackgroundJob";
 import { runOpsJob } from "@/galaxus/ops/jobRunner";
 import { OPS_SNAPSHOT_REBUILD_JOB } from "@/galaxus/ops/opsBackgroundJobs";
+import { reconcileDeletedKeysByBucket } from "@/galaxus/exports/snapshotDeleteReconcile";
+import {
+  applySnapshotDiff,
+  upsertPatchedSnapshotRows,
+  useDiffSnapshotRebuild,
+} from "@/galaxus/exports/snapshotDiffApply";
+import {
+  expandProviderKeysWithGtinSiblings,
+  findGtinElectionLosers,
+  gtinCoreOfProviderKey,
+  liveWinnerKeyByGtin,
+} from "@/galaxus/exports/gtinElection";
+
+export { useDiffSnapshotRebuild };
+import {
+  clearSnapshotLocalCache,
+  readSnapshotLocalCache,
+  writeSnapshotLocalCache,
+} from "@/galaxus/exports/feedSnapshotLocalCache";
 
 export const GALAXUS_STOCK_CSV_HEADERS = [
   "ProviderKey",
@@ -18,7 +39,9 @@ export const GALAXUS_STOCK_CSV_HEADERS = [
   "TradeUnit",
   "LogisticUnit",
   "WarehouseCountry",
+  "WarehouseId",
   "DirectDeliverySupported",
+  "DeliveryRouteId",
 ] as const;
 
 const SNAPSHOT_META_ID = "default";
@@ -86,8 +109,14 @@ export function defaultOfferCsvHeaders(): string[] {
     ? `SalesPriceExclVat_${currency}`
     : `PurchasePriceExclVat_${currency}`;
   return isMerchant
-    ? ["ProviderKey", priceHeader, "VatRatePercentage"]
-    : ["ProviderKey", priceHeader, "SuggestedRetailPriceInclVat_CHF", "VatRatePercentage"];
+    ? ["ProviderKey", priceHeader, "VatRatePercentage", GALAXUS_OFFER_ROUTE_HEADER]
+    : [
+        "ProviderKey",
+        priceHeader,
+        "SuggestedRetailPriceInclVat_CHF",
+        "VatRatePercentage",
+        GALAXUS_OFFER_ROUTE_HEADER,
+      ];
 }
 
 export function parseCsvToRows(csv: string): {
@@ -156,7 +185,7 @@ export async function getFeedSnapshotMeta() {
  * rebuilt earlier still carry rows the new rules drop, so uploads fall back to live.
  */
 /** Bump when assortment/pricing rules change so uploads skip stale snapshots until rebuild. */
-export const GALAXUS_FEED_RULES_CHANGED_AT = new Date("2026-10-20T14:45:00Z");
+export const GALAXUS_FEED_RULES_CHANGED_AT = new Date("2026-11-28T15:00:00Z");
 
 export async function isFeedSnapshotReady(scope: "stock" | "offer"): Promise<boolean> {
   const meta = await getFeedSnapshotMeta();
@@ -167,6 +196,17 @@ export async function isFeedSnapshotReady(scope: "stock" | "offer"): Promise<boo
   if (ageMs > snapshotMaxAgeMs()) return false;
   const count = scope === "stock" ? meta.stockRowCount : meta.offerRowCount;
   return Number(count) > 0;
+}
+
+/**
+ * Patch/upsert into existing stock+offer snapshot tables even when uploads must
+ * fall back to live (rules bump / age). Reconcile + stx-refresh patches were
+ * no-oping while RULES_CHANGED_AT > rebuiltAt, leaving Magia/Phantom etc. at
+ * stale PurchasePrice (86 CHF while StockX ask 260+).
+ */
+export async function canPatchFeedSnapshotTables(): Promise<boolean> {
+  const meta = await getFeedSnapshotMeta();
+  return Number(meta?.stockRowCount ?? 0) > 0 && Number(meta?.offerRowCount ?? 0) > 0;
 }
 
 export function shouldUseFeedSnapshotForTrigger(
@@ -191,19 +231,40 @@ async function bulkReplaceSnapshotRows(params: {
       : prismaAny.galaxusFeedOfferSnapshot;
   const now = new Date();
 
-  await model.deleteMany({});
+  await withTransientDbRetry("snapshot-delete-all", () => model.deleteMany({}));
 
   for (let offset = 0; offset < params.rows.length; offset += CHUNK_SIZE) {
     const chunk = params.rows.slice(offset, offset + CHUNK_SIZE);
-    await model.createMany({
-      data: chunk.map((row) => ({
-        providerKey: String(row.ProviderKey ?? "").trim(),
-        rowJson: row,
-        updatedAt: now,
-      })),
-      skipDuplicates: true,
-    });
+    const chunkLabel = `snapshot-create-chunk-${offset / CHUNK_SIZE}`;
+    await withTransientDbRetry(chunkLabel, () =>
+      model.createMany({
+        data: chunk.map((row) => ({
+          providerKey: String(row.ProviderKey ?? "").trim(),
+          rowJson: row,
+          updatedAt: now,
+        })),
+        skipDuplicates: true,
+      })
+    );
   }
+}
+
+async function persistSnapshotRows(params: {
+  table: "stock" | "offer";
+  headers: string[];
+  rows: Array<Record<string, string>>;
+  exportStartedAt: Date;
+}): Promise<void> {
+  if (!useDiffSnapshotRebuild()) {
+    await bulkReplaceSnapshotRows(params);
+    return;
+  }
+  const result = await applySnapshotDiff({
+    table: params.table === "stock" ? "GalaxusFeedStockSnapshot" : "GalaxusFeedOfferSnapshot",
+    rows: params.rows,
+    exportStartedAt: params.exportStartedAt,
+  });
+  console.info("[GALAXUS][FEED][SNAPSHOT] diff applied", { table: params.table, ...result });
 }
 
 /** Clear `rebuiltAt` so the snapshot path is skipped and exports fall back to live. */
@@ -224,8 +285,8 @@ async function assertSnapshotRowCounts(expected: {
 }): Promise<void> {
   const prismaAny = prisma as any;
   const [stockCount, offerCount] = await Promise.all([
-    prismaAny.galaxusFeedStockSnapshot.count(),
-    prismaAny.galaxusFeedOfferSnapshot.count(),
+    withTransientDbRetry<number>("snapshot-assert-stock-count", () => prismaAny.galaxusFeedStockSnapshot.count()),
+    withTransientDbRetry<number>("snapshot-assert-offer-count", () => prismaAny.galaxusFeedOfferSnapshot.count()),
   ]);
 
   const shortfall = (actual: number, target: number) => target > 0 && actual < target * 0.99;
@@ -246,65 +307,108 @@ async function fetchExportCsv(origin: string, path: string): Promise<string> {
   return res.text();
 }
 
+function maybeExposeGc(): void {
+  try {
+    if (typeof global.gc === "function") global.gc();
+  } catch {
+    // expose-gc not enabled — ignore
+  }
+}
+
+/**
+ * Stock + offer exports each peak near the old-space limit when run in-process.
+ * Never build both at once (Promise.all doubled the heap and OOMed ~8GB during
+ * stock paginate). Build → parse → persist → free → GC, one scope at a time.
+ */
 export async function rebuildFeedSnapshotFromExports(origin: string): Promise<{
   stockRows: number;
   offerRows: number;
   ms: number;
 }> {
   const startedAt = Date.now();
-  const [stockCsv, offerCsv] = await Promise.all([
-    fetchExportCsv(origin, "/api/galaxus/export/stock?all=1"),
-    fetchExportCsv(origin, "/api/galaxus/export/offer?all=1"),
-  ]);
 
+  const diffMode = useDiffSnapshotRebuild();
+  console.info("[GALAXUS][FEED][SNAPSHOT] rebuild phase", { phase: "export-stock", diffMode });
+  // Patches written after this instant are fresher than the export; diff-apply leaves them be.
+  const stockExportStartedAt = new Date();
+  let stockCsv = await fetchExportCsv(origin, "/api/galaxus/export/stock?all=1");
   const stockParsed = parseCsvToRows(stockCsv);
-  const offerParsed = parseCsvToRows(offerCsv);
-  const offerHeaders =
-    offerParsed.headers.length > 0 ? offerParsed.headers : defaultOfferCsvHeaders();
-
-  if (stockParsed.rows.length === 0 || offerParsed.rows.length === 0) {
-    throw new Error(
-      `Refusing to rebuild snapshot from empty export (stock=${stockParsed.rows.length}, offer=${offerParsed.rows.length})`
-    );
+  stockCsv = "";
+  maybeExposeGc();
+  const stockRowCount = stockParsed.rows.length;
+  if (stockRowCount === 0) {
+    throw new Error(`Refusing to rebuild snapshot from empty export (stock=0)`);
   }
 
-  // Invalidate before wiping. The rebuild is delete-then-insert across two tables and
-  // cannot be one transaction at this row count, so a crash mid-rebuild would otherwise
-  // leave truncated tables still flagged ready by the previous run's `rebuiltAt` —
-  // and a truncated offer CSV delists every product missing from it.
-  await invalidateFeedSnapshot();
+  // Legacy path only: delete-then-insert across two tables cannot be one transaction at this
+  // row count, so a crash mid-rebuild would leave truncated tables still flagged ready by the
+  // previous run's `rebuiltAt` — and a truncated offer CSV delists every product missing from
+  // it. Diff-apply never truncates, so the snapshot can stay valid (patches + readers keep working).
+  if (!diffMode) await invalidateFeedSnapshot();
 
-  await bulkReplaceSnapshotRows({
+  await persistSnapshotRows({
     table: "stock",
     headers: [...GALAXUS_STOCK_CSV_HEADERS],
     rows: stockParsed.rows,
+    exportStartedAt: stockExportStartedAt,
   });
-  await bulkReplaceSnapshotRows({
+  stockParsed.rows.length = 0;
+  maybeExposeGc();
+
+  console.info("[GALAXUS][FEED][SNAPSHOT] rebuild phase", {
+    phase: "export-offer",
+    stockRowsPersisted: stockRowCount,
+  });
+  const offerExportStartedAt = new Date();
+  let offerCsv = await fetchExportCsv(origin, "/api/galaxus/export/offer?all=1");
+  const offerParsed = parseCsvToRows(offerCsv);
+  offerCsv = "";
+  maybeExposeGc();
+  const offerHeaders =
+    offerParsed.headers.length > 0 ? offerParsed.headers : defaultOfferCsvHeaders();
+  const offerRowCount = offerParsed.rows.length;
+  if (offerRowCount === 0) {
+    throw new Error(
+      `Refusing to rebuild snapshot from empty export (stock=${stockRowCount}, offer=0)`
+    );
+  }
+
+  await persistSnapshotRows({
     table: "offer",
     headers: offerHeaders,
     rows: offerParsed.rows,
+    exportStartedAt: offerExportStartedAt,
   });
+  offerParsed.rows.length = 0;
+  maybeExposeGc();
 
-  await assertSnapshotRowCounts({
-    stockExpected: stockParsed.rows.length,
-    offerExpected: offerParsed.rows.length,
-  });
+  try {
+    await assertSnapshotRowCounts({
+      stockExpected: stockRowCount,
+      offerExpected: offerRowCount,
+    });
+  } catch (err) {
+    // Diff mode keeps the snapshot valid throughout; a failed count check must still take it
+    // out of service (the legacy path is already invalid at this point).
+    if (diffMode) await invalidateFeedSnapshot().catch(() => undefined);
+    throw err;
+  }
 
   const now = new Date();
   await (prisma as any).galaxusFeedSnapshotMeta.upsert({
     where: { id: SNAPSHOT_META_ID },
     create: {
       id: SNAPSHOT_META_ID,
-      stockRowCount: stockParsed.rows.length,
-      offerRowCount: offerParsed.rows.length,
+      stockRowCount,
+      offerRowCount,
       stockHeadersJson: [...GALAXUS_STOCK_CSV_HEADERS],
       offerHeadersJson: offerHeaders,
       rebuiltAt: now,
       updatedAt: now,
     },
     update: {
-      stockRowCount: stockParsed.rows.length,
-      offerRowCount: offerParsed.rows.length,
+      stockRowCount,
+      offerRowCount,
       stockHeadersJson: [...GALAXUS_STOCK_CSV_HEADERS],
       offerHeadersJson: offerHeaders,
       rebuiltAt: now,
@@ -313,14 +417,14 @@ export async function rebuildFeedSnapshotFromExports(origin: string): Promise<{
   });
 
   console.info("[GALAXUS][FEED][SNAPSHOT] rebuilt", {
-    stockRows: stockParsed.rows.length,
-    offerRows: offerParsed.rows.length,
+    stockRows: stockRowCount,
+    offerRows: offerRowCount,
     ms: Date.now() - startedAt,
   });
 
   return {
-    stockRows: stockParsed.rows.length,
-    offerRows: offerParsed.rows.length,
+    stockRows: stockRowCount,
+    offerRows: offerRowCount,
     ms: Date.now() - startedAt,
   };
 }
@@ -336,59 +440,213 @@ export function missingProviderKeys(
 export async function patchFeedSnapshotsForProviderKeys(params: {
   origin: string;
   providerKeys: string[];
+  /**
+   * When true (default) keys the live export no longer emits are deleted from the snapshot
+   * (a real gate change, e.g. hard-removed supplier). Pass false for the periodic reconcile:
+   * a transient thin-ask / export blip must only ever UPDATE a row, never remove a still-in-DB
+   * offer — otherwise the item silently leaves the file while Galaxus keeps selling it cached.
+   */
+  deleteStale?: boolean;
 }): Promise<{ patched: number }> {
+  const deleteStale = params.deleteStale !== false;
   const keys = Array.from(
     new Set(params.providerKeys.map((k) => String(k ?? "").trim()).filter(Boolean))
   );
   if (keys.length === 0) return { patched: 0 };
 
-  const ready = (await isFeedSnapshotReady("stock")) && (await isFeedSnapshotReady("offer"));
-  if (!ready) return { patched: 0 };
+  // Patch into DB snap even when uploads are forced live (rules bump). Blocking
+  // patches here left underwater STX offers frozen until the next full rebuild.
+  if (!(await canPatchFeedSnapshotTables())) return { patched: 0 };
 
-  const encoded = encodeURIComponent(keys.join(","));
-  const [stockCsv, offerCsv] = await Promise.all([
-    fetchExportCsv(params.origin, `/api/galaxus/export/stock?all=1&providerKeys=${encoded}`),
-    fetchExportCsv(params.origin, `/api/galaxus/export/offer?all=1&providerKeys=${encoded}`),
-  ]);
+  // Same-GTIN siblings join the export so the patch runs the same one-offer-per-GTIN election
+  // as the full rebuild. Without them a refreshed loser (STX 95.28) is re-published next to
+  // the winner (NER 50) until the next rebuild.
+  let exportKeys = keys;
+  let publishedSiblings: string[] = [];
+  let siblingsByKey = new Map<string, string[]>();
+  try {
+    const expanded = await expandProviderKeysWithGtinSiblings(keys);
+    exportKeys = expanded.keys;
+    publishedSiblings = expanded.publishedSiblings;
+    siblingsByKey = expanded.siblingsByKey;
+  } catch (err: any) {
+    console.warn("[snapshot-patch] GTIN sibling lookup failed — patching requested keys only", {
+      message: err?.message ?? String(err),
+    });
+  }
 
-  const stockParsed = parseCsvToRows(stockCsv);
-  const offerParsed = parseCsvToRows(offerCsv);
+  const exportFor = async (forKeys: string[]) => {
+    const encoded = encodeURIComponent(forKeys.join(","));
+    const [stockCsv, offerCsv] = await Promise.all([
+      fetchExportCsv(params.origin, `/api/galaxus/export/stock?all=1&providerKeys=${encoded}`),
+      fetchExportCsv(params.origin, `/api/galaxus/export/offer?all=1&providerKeys=${encoded}`),
+    ]);
+    return { stock: parseCsvToRows(stockCsv).rows, offer: parseCsvToRows(offerCsv).rows };
+  };
+
+  const first = await exportFor(exportKeys);
+  const stockParsed = { rows: first.stock };
+  const offerParsed = { rows: first.offer };
+  const losers = findGtinElectionLosers(
+    [...exportKeys, ...publishedSiblings],
+    stockParsed.rows,
+    offerParsed.rows
+  );
+
+  // A requested key whose product has no live row only because siblings joined (winner blocked
+  // or published at 0) gets its old solo export back, so the patch never darkens a product.
+  const liveCores = liveWinnerKeyByGtin(stockParsed.rows, offerParsed.rows);
+  const firstOfferKeys = new Set(offerParsed.rows.map((row) => String(row.ProviderKey ?? "").trim()));
+  const soloKeys = keys.filter((key) => {
+    if (!siblingsByKey.has(key) || losers.has(key) || firstOfferKeys.has(key)) return false;
+    const core = gtinCoreOfProviderKey(key);
+    return !core || !liveCores.has(core);
+  });
+  if (soloKeys.length > 0) {
+    const solo = await exportFor(soloKeys);
+    stockParsed.rows.push(...solo.stock);
+    offerParsed.rows.push(...solo.offer);
+  }
+
   const now = new Date();
   const prismaAny = prisma as any;
 
-  for (const row of stockParsed.rows) {
-    const providerKey = String(row.ProviderKey ?? "").trim();
-    if (!providerKey) continue;
-    await prismaAny.galaxusFeedStockSnapshot.upsert({
-      where: { providerKey },
-      create: { providerKey, rowJson: row, updatedAt: now },
-      update: { rowJson: row, updatedAt: now },
-    });
-  }
-  for (const row of offerParsed.rows) {
-    const providerKey = String(row.ProviderKey ?? "").trim();
-    if (!providerKey) continue;
-    await prismaAny.galaxusFeedOfferSnapshot.upsert({
-      where: { providerKey },
-      create: { providerKey, rowJson: row, updatedAt: now },
-      update: { rowJson: row, updatedAt: now },
-    });
-  }
+  // One statement per table (per 1000 keys) instead of one upsert per row.
+  // Rows are always rewritten, identical or not, exactly like the sequential upserts this
+  // replaces: findStaleStxStockKeys compares SupplierVariant.updatedAt with the stock row's
+  // updatedAt, and a rebuild in flight relies on the offer row's bump. Skipping identical
+  // offer rows (supported by upsertPatchedSnapshotRows) would save little WAL for a subtle
+  // risk, so it stays off.
+  await upsertPatchedSnapshotRows({
+    table: "GalaxusFeedStockSnapshot",
+    rows: stockParsed.rows,
+    writtenAt: now,
+    rebuildJobName: FEED_SNAPSHOT_REBUILD_JOB,
+    bumpUnchanged: true,
+  });
+  await upsertPatchedSnapshotRows({
+    table: "GalaxusFeedOfferSnapshot",
+    rows: offerParsed.rows,
+    writtenAt: now,
+    rebuildJobName: FEED_SNAPSHOT_REBUILD_JOB,
+    bumpUnchanged: true,
+  });
 
   // Keys the live export no longer emits (newly gated / blocked) must leave the snapshot,
   // otherwise the stale row keeps the offer published until the next full rebuild.
-  const staleStock = missingProviderKeys(keys, stockParsed.rows);
-  const staleOffer = missingProviderKeys(keys, offerParsed.rows);
+  // Election losers always leave, even with deleteStale=false: another key of their GTIN is
+  // live in this very export, so their absence is not a blip.
+  const loserKeys = Array.from(losers);
+  const blipCandidates = keys.filter((key) => !losers.has(key));
+  const staleStock = [
+    ...missingProviderKeys(loserKeys, stockParsed.rows),
+    ...(deleteStale ? missingProviderKeys(blipCandidates, stockParsed.rows) : []),
+  ];
+  const staleOffer = [
+    ...loserKeys,
+    ...(deleteStale ? missingProviderKeys(blipCandidates, offerParsed.rows) : []),
+  ];
+  if (!deleteStale) {
+    const skipped =
+      missingProviderKeys(blipCandidates, stockParsed.rows).length +
+      missingProviderKeys(blipCandidates, offerParsed.rows).length;
+    if (skipped > 0) {
+      console.info("[snapshot-patch] deleteStale=false, kept rows the export skipped", { skipped });
+    }
+  }
+  if (loserKeys.length > 0 || soloKeys.length > 0) {
+    console.info("[snapshot-patch] GTIN election", {
+      requested: keys.length,
+      exported: exportKeys.length,
+      losers: loserKeys.length,
+      soloFallback: soloKeys.length,
+      sampleLosers: loserKeys.slice(0, 5),
+    });
+  }
   if (staleStock.length > 0) {
-    await prismaAny.galaxusFeedStockSnapshot.deleteMany({ where: { providerKey: { in: staleStock } } });
+    await withTransientDbRetry("snapshot-patch-stale-stock-delete", () =>
+      prismaAny.galaxusFeedStockSnapshot.deleteMany({ where: { providerKey: { in: staleStock } } })
+    );
   }
   if (staleOffer.length > 0) {
-    await prismaAny.galaxusFeedOfferSnapshot.deleteMany({ where: { providerKey: { in: staleOffer } } });
+    await withTransientDbRetry("snapshot-patch-stale-offer-delete", () =>
+      prismaAny.galaxusFeedOfferSnapshot.deleteMany({ where: { providerKey: { in: staleOffer } } })
+    );
   }
 
   return { patched: keys.length };
 }
 
+type SnapshotPullBatch = { providerKey: string; rowJson: unknown; updatedAt: Date };
+
+async function pullSnapshotRows(
+  model: any,
+  where: Record<string, unknown> | undefined,
+  into: Map<string, Record<string, string>>
+): Promise<{ pulled: number; maxUpdatedAtMs: number }> {
+  let pulled = 0;
+  let maxUpdatedAtMs = 0;
+  let cursor: string | undefined;
+  for (;;) {
+    const batchLabel = `snapshot-pull-page-${cursor ?? "start"}`;
+    const batch: SnapshotPullBatch[] = await withTransientDbRetry(batchLabel, () =>
+      model.findMany({
+        ...(where ? { where } : {}),
+        orderBy: { providerKey: "asc" },
+        take: CHUNK_SIZE,
+        ...(cursor ? { cursor: { providerKey: cursor }, skip: 1 } : {}),
+        select: { providerKey: true, rowJson: true, updatedAt: true },
+      })
+    );
+    if (batch.length === 0) break;
+    for (const item of batch) {
+      into.set(item.providerKey, item.rowJson as Record<string, string>);
+      const t = new Date(item.updatedAt).getTime();
+      if (Number.isFinite(t) && t > maxUpdatedAtMs) maxUpdatedAtMs = t;
+      pulled += 1;
+    }
+    cursor = batch[batch.length - 1]?.providerKey;
+    if (batch.length < CHUNK_SIZE) break;
+  }
+  return { pulled, maxUpdatedAtMs };
+}
+
+const MISSING_ROW_FETCH_CHUNK = 2000;
+
+/** Load the given keys into `into`; returns how many of them still exist. */
+export async function fetchSnapshotRowsByKeys(
+  model: any,
+  keys: string[],
+  into: Map<string, Record<string, string>>
+): Promise<number> {
+  let fetched = 0;
+  for (let offset = 0; offset < keys.length; offset += MISSING_ROW_FETCH_CHUNK) {
+    const part = keys.slice(offset, offset + MISSING_ROW_FETCH_CHUNK);
+    const batch: Array<{ providerKey: string; rowJson: unknown }> = await withTransientDbRetry(
+      "snapshot-missing-row-fetch",
+      () =>
+        model.findMany({
+          where: { providerKey: { in: part } },
+          select: { providerKey: true, rowJson: true },
+        })
+    );
+    for (const item of batch) {
+      into.set(item.providerKey, item.rowJson as Record<string, string>);
+      fetched += 1;
+    }
+  }
+  return fetched;
+}
+
+/** Re-pull rows written up to this long before the watermark (same-timestamp races). */
+const SNAPSHOT_INCREMENTAL_OVERLAP_MS = 60_000;
+
+/**
+ * Load snapshot rows for CSV export — from the local disk cache plus an incremental
+ * DB pull (`updatedAt` > watermark) instead of re-reading the full ~1.6M-row table
+ * from Supabase on every push. Deletes are detected via a row-count mismatch and
+ * reconciled with a key-only pull; any remaining drift falls back to a full reload.
+ */
 async function loadSnapshotCsv(scope: "stock" | "offer"): Promise<{ csv: string; count: number }> {
   const meta = await getFeedSnapshotMeta();
   const prismaAny = prisma as any;
@@ -397,28 +655,134 @@ async function loadSnapshotCsv(scope: "stock" | "offer"): Promise<{ csv: string;
       ? (meta?.stockHeadersJson as string[]) ?? [...GALAXUS_STOCK_CSV_HEADERS]
       : (meta?.offerHeadersJson as string[]) ?? defaultOfferCsvHeaders();
 
-  const rows: Array<Record<string, string>> = [];
   const model =
     scope === "stock" ? prismaAny.galaxusFeedStockSnapshot : prismaAny.galaxusFeedOfferSnapshot;
+  const rebuiltAtIso = meta?.rebuiltAt ? new Date(meta.rebuiltAt).toISOString() : null;
 
-  let cursor: string | undefined;
-  for (;;) {
-    const batch: Array<{ providerKey: string; rowJson: unknown }> = await model.findMany({
-      orderBy: { providerKey: "asc" },
-      take: CHUNK_SIZE,
-      ...(cursor ? { cursor: { providerKey: cursor }, skip: 1 } : {}),
-      select: { providerKey: true, rowJson: true },
-    });
-    if (batch.length === 0) break;
-    for (const item of batch) {
-      rows.push(item.rowJson as Record<string, string>);
+  let rows = new Map<string, Record<string, string>>();
+  let maxUpdatedAtMs = 0;
+  let source: "cache-incremental" | "full-pull" = "full-pull";
+  let pulledRows = 0;
+  let cacheMutated = true;
+
+  const cached = rebuiltAtIso
+    ? await readSnapshotLocalCache(scope).catch((err: any) => {
+        console.warn("[GALAXUS][FEED][SNAPSHOT] local cache read failed — full pull", {
+          scope,
+          error: err?.message ?? String(err),
+        });
+        return null;
+      })
+    : null;
+
+  if (cached && cached.rebuiltAt === rebuiltAtIso) {
+    rows = cached.rows;
+    maxUpdatedAtMs = cached.maxUpdatedAtMs;
+    const since = new Date(Math.max(0, maxUpdatedAtMs - SNAPSHOT_INCREMENTAL_OVERLAP_MS));
+    const changed = await pullSnapshotRows(model, { updatedAt: { gte: since } }, rows);
+    pulledRows = changed.pulled;
+    // The overlap window re-pulls the last already-cached rows on every push; only a
+    // strictly newer updatedAt means the table actually changed since the cache write.
+    cacheMutated = changed.maxUpdatedAtMs > maxUpdatedAtMs;
+    if (changed.maxUpdatedAtMs > maxUpdatedAtMs) maxUpdatedAtMs = changed.maxUpdatedAtMs;
+    source = "cache-incremental";
+
+    // Patches can also DELETE rows (keys the live export stopped emitting). Upserts all
+    // bump `updatedAt` and are caught above, so a count mismatch can only mean deletes
+    // (or drift) — reconcile with a key-only pull, and full-reload if that is not enough.
+    const dbCount: number = await withTransientDbRetry<number>("snapshot-count", () => model.count());
+    if (rows.size !== dbCount) {
+      // Cheap path first: per-prefix counts (~200 KB) → pull keys only for buckets that differ.
+      // Falls back to the full key pull (~45 MB) if it is not applicable or errors.
+      let reconciled = null as Awaited<ReturnType<typeof reconcileDeletedKeysByBucket>>;
+      try {
+        reconciled = await reconcileDeletedKeysByBucket(
+          scope === "stock" ? "GalaxusFeedStockSnapshot" : "GalaxusFeedOfferSnapshot",
+          rows
+        );
+      } catch (err: any) {
+        console.warn("[GALAXUS][FEED][SNAPSHOT] bucket reconcile failed — full key pull", {
+          scope,
+          error: err?.message ?? String(err),
+        });
+      }
+      // What the cache must hold once reconciled. The bucket reconcile reads the table after
+      // `dbCount` was taken, so its own view of the table is the reference (comparing against
+      // the older `dbCount` turned every concurrent patch into a full reload).
+      let expectedCount = dbCount;
+      if (reconciled !== null) {
+        expectedCount = reconciled.dbRowCount;
+        if (reconciled.missingKeys.length > 0) {
+          // Rows the cache never saw: fetch just these by primary key instead of reloading
+          // the whole table. The watermark is left alone (these rows are not a pull horizon).
+          try {
+            const fetched = await fetchSnapshotRowsByKeys(model, reconciled.missingKeys, rows);
+            // A key deleted since the reconcile is simply gone — not drift.
+            expectedCount -= reconciled.missingKeys.length - fetched;
+          } catch (err: any) {
+            console.warn("[GALAXUS][FEED][SNAPSHOT] missing-row fetch failed — full reload", {
+              scope,
+              error: err?.message ?? String(err),
+            });
+          }
+        }
+      }
+      if (reconciled === null && rows.size !== dbCount) {
+        const keyRows: Array<{ providerKey: string }> = await withTransientDbRetry(
+          "snapshot-key-pull",
+          () => model.findMany({ select: { providerKey: true } })
+        );
+        const keep = new Set(keyRows.map((row) => row.providerKey));
+        for (const key of Array.from(rows.keys())) {
+          if (!keep.has(key)) rows.delete(key);
+        }
+      }
+      cacheMutated = true;
+      if (rows.size !== expectedCount) {
+        console.warn("[GALAXUS][FEED][SNAPSHOT] cache drift — full reload", {
+          scope,
+          cacheRows: rows.size,
+          dbCount: expectedCount,
+        });
+        await clearSnapshotLocalCache(scope);
+        rows = new Map();
+        const full = await pullSnapshotRows(model, undefined, rows);
+        pulledRows = full.pulled;
+        maxUpdatedAtMs = full.maxUpdatedAtMs;
+        source = "full-pull";
+      }
     }
-    cursor = batch[batch.length - 1]?.providerKey;
-    if (batch.length < CHUNK_SIZE) break;
+  } else {
+    const full = await pullSnapshotRows(model, undefined, rows);
+    pulledRows = full.pulled;
+    maxUpdatedAtMs = full.maxUpdatedAtMs;
   }
 
-  const csv = toCsv(headers, rows);
-  return { csv, count: rows.length };
+  // Rewriting ~1.6M JSONL lines (~300MB) per push is pure waste when nothing changed —
+  // most pushes touch a handful of keys in ONE scope and none in the other.
+  if (rebuiltAtIso && cacheMutated) {
+    await writeSnapshotLocalCache(scope, { rebuiltAt: rebuiltAtIso, maxUpdatedAtMs, rows }).catch(
+      (err: any) => {
+        console.warn("[GALAXUS][FEED][SNAPSHOT] local cache write failed (non-fatal)", {
+          scope,
+          error: err?.message ?? String(err),
+        });
+      }
+    );
+  }
+
+  console.info("[GALAXUS][FEED][SNAPSHOT] load", {
+    scope,
+    source,
+    rows: rows.size,
+    pulledFromDb: pulledRows,
+  });
+
+  // Deterministic order so the upload sha256 skip-unchanged check stays stable run-to-run.
+  const sortedKeys = Array.from(rows.keys()).sort();
+  const rowList = sortedKeys.map((key) => rows.get(key)!);
+  const csv = toCsv(headers, rowList);
+  return { csv, count: rowList.length };
 }
 
 export async function tryExportCsvFromSnapshot(params: {

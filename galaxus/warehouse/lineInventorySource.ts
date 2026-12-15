@@ -1,6 +1,6 @@
 import { resolveGalaxusBuySourceOverride } from "@/galaxus/warehouse/buySourceOverride";
 
-/** Money Kickz / Bussigny Crocs Lightning McQueen GTINs — never StockX auto-buy. */
+/** Crocs Lightning McQueen GTINs. Not an auto-link and not a StockX buy. */
 const CROCS_LIGHTNING_MCQUEEN_GTINS = new Set([
   "191448430891",
   "191448430907",
@@ -15,7 +15,7 @@ function digitsNoLeadingZeros(raw: string | null | undefined): string {
   return digits.replace(/^0+/, "") || "";
 }
 
-/** Crocs Lightning McQueen — warehouse/MK bulk. Do not reserve or auto-link StockX. */
+/** Crocs Lightning McQueen. Do not reserve, auto-link, or buy on StockX. */
 export function isCrocsLightningMcQueenLine(line: {
   productName?: string | null;
   description?: string | null;
@@ -58,7 +58,7 @@ export function isGalaxusStxSupplierLine(line: {
   return false;
 }
 
-/** Golden / GLD dropship — warehouse Poland, not StockX, not Swiss direct delivery. */
+/** Golden / GLD dropship — not StockX. Stock file country is Switzerland. */
 export function isGalaxusGldSupplierLine(line: {
   supplierPid?: string | null;
   supplierVariantId?: string | null;
@@ -78,15 +78,10 @@ export function isGalaxusGldSupplierLine(line: {
 
 /**
  * Galaxus offer / provider prefix:
- * - `THE_` — own in-stock (no StockX)
  * - `NER_` — partner in-stock (no StockX)
  * - `GLD_` / `golden:` — Golden dropship (manual order later; no StockX)
  */
-export type GalaxusWarehouseStockHint = "MAISON" | "NER_STOCK" | "GOLDEN";
-
-export function isTheWarehouseSupplierSku(sku: string | null | undefined): boolean {
-  return /^THE_/i.test(String(sku ?? "").trim());
-}
+export type GalaxusWarehouseStockHint = "NER_STOCK" | "GOLDEN";
 
 export function isNerWarehouseSupplierSku(sku: string | null | undefined): boolean {
   return /^NER_/i.test(String(sku ?? "").trim());
@@ -96,25 +91,17 @@ export function isGldWarehouseSupplierSku(sku: string | null | undefined): boole
   return /^GLD_/i.test(String(sku ?? "").trim()) || String(sku ?? "").trim().toUpperCase() === "GLD";
 }
 
-/** Galaxus offer SKU (NER_/THE_/GLD_ prefix or providerKey), not catalog style id. */
+/** Galaxus offer SKU (NER_/GLD_ prefix or providerKey), not catalog style id. */
 export function resolveGalaxusLineOfferSupplierSku(line: {
   supplierSku?: string | null;
   providerKey?: string | null;
 }): string | null {
   const rawLineSku = String(line?.supplierSku ?? "").trim();
   const providerKey = String(line?.providerKey ?? "").trim();
-  if (
-    isTheWarehouseSupplierSku(rawLineSku) ||
-    isNerWarehouseSupplierSku(rawLineSku) ||
-    isGldWarehouseSupplierSku(rawLineSku)
-  ) {
+  if (isNerWarehouseSupplierSku(rawLineSku) || isGldWarehouseSupplierSku(rawLineSku)) {
     return rawLineSku;
   }
-  if (
-    isTheWarehouseSupplierSku(providerKey) ||
-    isNerWarehouseSupplierSku(providerKey) ||
-    isGldWarehouseSupplierSku(providerKey)
-  ) {
+  if (isNerWarehouseSupplierSku(providerKey) || isGldWarehouseSupplierSku(providerKey)) {
     return providerKey;
   }
   return rawLineSku || providerKey || null;
@@ -138,7 +125,6 @@ export function galaxusLineWarehouseStockHint(line: {
       providerKey: line.providerKey,
     });
   if (!offer) return null;
-  if (isTheWarehouseSupplierSku(offer)) return "MAISON";
   if (isNerWarehouseSupplierSku(offer)) return "NER_STOCK";
   if (isGldWarehouseSupplierSku(offer)) return "GOLDEN";
   return null;

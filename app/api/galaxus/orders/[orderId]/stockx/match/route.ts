@@ -23,6 +23,8 @@ import {
   buildStockxOrderClaimIndex,
   registerStockxOrderClaim,
 } from "@/app/lib/stockxCrossChannelClaims";
+import { linkedBuyBlocksNewPurchase } from "@/lib/stockxBuyer/refundRelease";
+import { closeStxUnitsQuiet } from "@/lib/stockxBuyer/terminalUnits";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -176,6 +178,17 @@ export async function POST(
         !usedSupplierOrderIds.has(String(order.orderId ?? "").trim())
     );
 
+    // Units that already hold a buy. A LIVE one is never overwritten by a match from the pending list (that would
+    // drop its buy and leave an extra pair); a cancelled / refunded one is free again and its unit is closed below.
+    const slotRows: Array<{ galaxusOrderLineId: string; unitIndex: number; stockxOrderNumber: string | null; stockxOrderId: string | null; stockxStatus: string | null }> =
+      await (prisma as any).galaxusStockxMatch
+        .findMany({
+          where: { galaxusOrderId: order.id },
+          select: { galaxusOrderLineId: true, unitIndex: true, stockxOrderNumber: true, stockxOrderId: true, stockxStatus: true },
+        })
+        .catch(() => []);
+    const slotOf = new Map(slotRows.map((r) => [`${r.galaxusOrderLineId}:${r.unitIndex}`, r]));
+
     const results: any[] = [];
 
     for (const line of order.lines) {
@@ -194,12 +207,7 @@ export async function POST(
         continue;
       }
       if (whSkip) {
-        const reason =
-          whSkip === "MAISON"
-            ? "supplier_sku_THE_"
-            : whSkip === "NER_STOCK"
-              ? "supplier_sku_NER_"
-              : "supplier_GLD_golden";
+        const reason = whSkip === "NER_STOCK" ? "supplier_sku_NER_" : "supplier_GLD_golden";
         for (let unitIndex = 0; unitIndex < qty; unitIndex++) {
           results.push({
             lineId: line.id,
@@ -217,6 +225,11 @@ export async function POST(
         ? resolvedSupplierVariantId.replace(/^stx_/i, "")
         : null;
       for (let unitIndex = 0; unitIndex < qty; unitIndex++) {
+        const slot = slotOf.get(`${line.id}:${unitIndex}`);
+        if (slot && linkedBuyBlocksNewPurchase(slot)) {
+          results.push({ lineId: line.id, unitIndex, status: "skipped", reason: "unit_already_linked", stockxOrderNumber: slot.stockxOrderNumber });
+          continue;
+        }
         const candidates = variantId
           ? availableSupplier.filter(
               (s) =>
@@ -366,6 +379,14 @@ export async function POST(
           },
           create: payload,
         });
+        // The cancelled / refunded buy this one replaces no longer counts as a bought unit.
+        if (slot?.stockxOrderNumber) {
+          await closeStxUnitsQuiet({
+            status: slot.stockxStatus,
+            stockxOrderNumbers: [slot.stockxOrderNumber],
+            stockxOrderIds: [slot.stockxOrderId],
+          });
+        }
         registerStockxOrderClaim(stockxClaimIndex, {
           channel: "galaxus",
           matchId: String(saved.id ?? `${line.id}:${unitIndex}`),

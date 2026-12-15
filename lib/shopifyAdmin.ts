@@ -1,5 +1,6 @@
 // lib/shopifyAdmin.ts
 
+import { setTimeout as abortableSleep } from "node:timers/promises";
 import {
   missingShopifyAdminEnvKeys,
   resolveShopifyAdminEnv,
@@ -47,6 +48,11 @@ export type ShopifyGraphQLOptions = {
   reservePoints?: number;
   /** "analytics" uses SHOPIFY_ANALYTICS_ACCESS_TOKEN (own bucket) when set. */
   tokenPurpose?: ShopifyTokenPurpose;
+  /** Skip the process-wide serial queue. The bucket limiter still applies. */
+  bypassQueue?: boolean;
+  /** Override the 15-attempt throttle/transport loop. */
+  maxAttempts?: number;
+  signal?: AbortSignal;
 };
 
 const UNKNOWN_QUERY_COST = 50;
@@ -74,9 +80,10 @@ export class ShopifyRateLimiter {
   }
 
   /** Resolves once the request may be sent; returns ms waited. */
-  async acquire(cost: number, reserve: number): Promise<number> {
+  async acquire(cost: number, reserve: number, signal?: AbortSignal): Promise<number> {
     let waited = 0;
     for (;;) {
+      signal?.throwIfAborted();
       const nowMs = this.now();
       const state = this.store.read();
       const waitMs = computeAdmissionWaitMs({ state, nowMs, cost, reserve });
@@ -86,7 +93,8 @@ export class ShopifyRateLimiter {
       }
       // Re-read in chunks: other processes refresh the shared state meanwhile.
       const chunk = Math.min(waitMs + 25, MAX_ADMISSION_SLEEP_MS);
-      await this.sleep(chunk);
+      if (signal) await abortableSleep(chunk, undefined, { signal });
+      else await this.sleep(chunk);
       waited += chunk;
     }
   }
@@ -211,12 +219,14 @@ function isThrottledShopifyGraphQLError(errors: ShopifyGqlError[] | undefined): 
 async function shopifyGraphQLOnce<T>(
   env: { shop: string; token: string; version: string },
   query: string,
-  variables: Record<string, any> = {}
+  variables: Record<string, any> = {},
+  signal?: AbortSignal,
 ): Promise<ShopifyGraphQLResult<T>> {
   const url = `https://${env.shop}/admin/api/${env.version}/graphql.json`;
 
   const res = await fetch(url, {
     method: "POST",
+    signal,
     headers: {
       "content-type": "application/json",
       "X-Shopify-Access-Token": env.token,
@@ -243,11 +253,28 @@ async function shopifyGraphQLOnce<T>(
   };
 }
 
+/** True when the document changes something in the shop (a mutation operation), comments ignored. */
+export function isShopifyMutation(query: string): boolean {
+  const text = String(query ?? "").replace(/#[^\n]*/g, " ");
+  return /(^|[\s}])mutation[\s({]/.test(text);
+}
+
+/**
+ * SHOPIFY_READ_ONLY=1: this process may read the shop but never change it. For previews and local copies
+ * that run on demo data with the real shop connected. Unset everywhere else.
+ */
+export function isShopifyReadOnly(env: NodeJS.ProcessEnv = process.env): boolean {
+  return ["1", "true", "yes", "on"].includes(String(env.SHOPIFY_READ_ONLY ?? "").trim().toLowerCase());
+}
+
 export async function shopifyGraphQL<T>(
   query: string,
   variables: Record<string, any> = {},
   options?: ShopifyGraphQLOptions
 ): Promise<ShopifyGraphQLResult<T>> {
+  if (isShopifyReadOnly() && isShopifyMutation(query)) {
+    throw new Error("Boutique en lecture seule sur cette copie (SHOPIFY_READ_ONLY) : la modification n'a pas été envoyée.");
+  }
   const env = resolveShopifyAdminEnv(options?.tokenPurpose ?? "admin");
   if (!env.shop || !env.token) {
     const missing = missingShopifyAdminEnvKeys(env);
@@ -257,31 +284,35 @@ export async function shopifyGraphQL<T>(
   const normalizedVariables = normalizeShopifyGraphQLVariables(variables) as Record<string, any>;
   const slot = limiterSlot(env.shop, env.token);
   const reserve = options?.reservePoints ?? envReservePoints();
+  const signal = options?.signal;
+  const wait = (ms: number) => signal ? abortableSleep(ms, undefined, { signal }) : sleepMs(ms);
   ensureMetricsTimer();
 
   const run = async (): Promise<ShopifyGraphQLResult<T>> => {
     let lastResult: ShopifyGraphQLResult<T> | null = null;
     const estimatedCost = Number(options?.estimatedQueryCost ?? 0);
 
-    for (let attempt = 0; attempt < 15; attempt += 1) {
+    const maxAttempts = Math.max(1, Math.min(15, options?.maxAttempts ?? 15));
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const requiredCost =
         Number(lastResult?.extensions?.cost?.requestedQueryCost ?? 0) ||
         (estimatedCost > 0 ? estimatedCost : lastRequestedCostByQuery.get(query) ?? UNKNOWN_QUERY_COST);
-      apiMetrics.admissionWaitMs += await slot.limiter.acquire(requiredCost, reserve);
+      apiMetrics.admissionWaitMs += await slot.limiter.acquire(requiredCost, reserve, signal);
 
       let result: ShopifyGraphQLResult<T>;
       try {
         apiMetrics.requests += 1;
-        result = await shopifyGraphQLOnce<T>(env, query, normalizedVariables);
+        result = await shopifyGraphQLOnce<T>(env, query, normalizedVariables, signal);
       } catch (error) {
-        if (isTransientShopifyTransportError(error) && attempt < 14) {
+        signal?.throwIfAborted();
+        if (isTransientShopifyTransportError(error) && attempt < maxAttempts - 1) {
           apiMetrics.transportRetries += 1;
           const delayMs = Math.min(20000, 1000 + attempt * 1200);
           console.warn(
             `[SHOPIFY] transport retry ${attempt + 1}/15 in ${delayMs}ms`,
             error instanceof Error ? error.message : String(error)
           );
-          await sleepMs(delayMs);
+          await wait(delayMs);
           continue;
         }
         throw error;
@@ -300,7 +331,7 @@ export async function shopifyGraphQL<T>(
         return result;
       }
 
-      if (!isThrottledShopifyGraphQLError(result.errors) || attempt >= 14) {
+      if (!isThrottledShopifyGraphQLError(result.errors) || attempt >= maxAttempts - 1) {
         return result;
       }
 
@@ -311,12 +342,17 @@ export async function shopifyGraphQL<T>(
         })`
       );
       // Next acquire() waits for the bucket to refill; small floor avoids a hot loop.
-      await sleepMs(250 + attempt * 250);
+      await wait(250 + attempt * 250);
     }
 
     return lastResult as ShopifyGraphQLResult<T>;
   };
 
+  // Default: serialize callers (legacy safe). TURBO reprice sets SHOPIFY_ALLOW_PARALLEL=1
+  // so N in-flight requests can fill the Admin API bucket instead of 1 req/s.
+  if (options?.bypassQueue || process.env.SHOPIFY_ALLOW_PARALLEL === "1") {
+    return run();
+  }
   const resultPromise = slot.chain.then(run, run);
   slot.chain = resultPromise.then(
     () => undefined,

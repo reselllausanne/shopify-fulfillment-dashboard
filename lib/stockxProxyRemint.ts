@@ -14,7 +14,13 @@
  */
 import fs from "node:fs/promises";
 import path from "node:path";
-import { chromium } from "playwright";
+// Patchright (stealth Playwright) so the unattended cron remint uses the same
+// CDP-leak-patched engine as the interactive login — vanilla Playwright gets
+// fingerprinted by Cloudflare Turnstile + PerimeterX on accounts.stockx.com.
+// Cast to Playwright's chromium type so the page/context stay compatible with the
+// playwright-typed helpers in stockxAutoLogin (identical runtime API).
+import { chromium as patchrightChromium } from "patchright";
+const chromium = patchrightChromium as unknown as typeof import("playwright").chromium;
 import {
   nextStockxPlaywrightProxy,
   stockxPlaywrightProxyAvailable,
@@ -23,6 +29,7 @@ import {
 import { tryConsumeStockxCfRotateBudget } from "@/lib/stockxProxyCfBudget";
 import { writeStockxTokenFile } from "@/lib/stockxSilentAuth0";
 import { stockxTokenExpiresAt } from "@/lib/stockxServerToken";
+import { stockxCredentialsFromEnv, tryStockxCredentialLogin } from "@/lib/stockxAutoLogin";
 import type { StockxWarmAccount } from "@/lib/stockxWarmBrowser";
 
 const DATA_DIR = path.join(process.cwd(), ".data");
@@ -125,8 +132,10 @@ async function remintOnceViaProxy(opts: {
     `[STOCKX-PROXY-REMINT] account=${account} proxy=${proxy.label} auth0Cookies=${seed.auth0Count}`
   );
 
+  const chromeChannel = String(process.env.STOCKX_CHROME_CHANNEL ?? "").trim() || undefined;
   const browser = await chromium.launch({
     headless: false,
+    ...(chromeChannel ? { channel: chromeChannel } : {}),
     proxy: {
       server: proxy.server,
       username: proxy.username,
@@ -152,9 +161,9 @@ async function remintOnceViaProxy(opts: {
       storageState: seededPath,
       locale: "fr-FR",
       timezoneId: "Europe/Zurich",
-      userAgent:
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
-      viewport: { width: 1440, height: 900 },
+      // Stealth: no fake UA / forced viewport (Patchright best practice — a hand-set
+      // UA that disagrees with the real browser is a stronger bot signal than none).
+      viewport: null,
     });
     await ctx.addInitScript(() => {
       Object.defineProperty(navigator, "webdriver", { get: () => undefined });
@@ -225,6 +234,71 @@ async function remintOnceViaProxy(opts: {
         continue;
       }
       await page.waitForTimeout(2000);
+    }
+
+    // SSO cold: residential proxy cleared CF but the Auth0 session did not silently
+    // mint a bearer (StockX redirected to /u/login/identifier). Passively waiting never
+    // yields a token. Fall through to credential + Gmail/IMAP OTP login IN THIS proxy
+    // context (CF already clear here), then capture the fresh JWT. This is the robust
+    // "datacenter IP can't pass Turnstile" escape: residential IP + real login.
+    const creds = stockxCredentialsFromEnv(account);
+    if (!captured && creds) {
+      // Even on a stockx.com hard-block (403) or cold SSO, try the Auth0 login ORIGIN
+      // directly. accounts.stockx.com is a separate host that is often reachable even
+      // when stockx.com/buying/orders 403s via this proxy IP, so a /buying/orders 403
+      // must NOT skip the credential login entirely (durable #234 fix). We only give up
+      // if the login origin ITSELF is blocked.
+      if (
+        stockxHardBlock ||
+        !/accounts\.stockx\.com|\/login|identifier/i.test(page.url())
+      ) {
+        await page
+          .goto("https://accounts.stockx.com/u/login/identifier", {
+            waitUntil: "domcontentloaded",
+            timeout: 60_000,
+          })
+          .catch(() => undefined);
+      }
+      const url = page.url();
+      const title = await page.title().catch(() => "");
+      const body = (await page.locator("body").innerText().catch(() => "")) || "";
+      const loginOriginBlocked =
+        /^error$/i.test(title.trim()) ||
+        /\baccess denied\b/i.test(body) ||
+        looksCloudflare(url, title, body);
+      const onLoginWall =
+        /accounts\.stockx\.com|\/login|identifier/i.test(url) ||
+        /log in|se connecter/i.test(title);
+      if (onLoginWall && !loginOriginBlocked) {
+        console.log(
+          `[STOCKX-PROXY-REMINT] login origin reachable (hardBlock=${stockxHardBlock}) → credential + OTP login account=${account} via ${proxy.label}`
+        );
+        const login = await tryStockxCredentialLogin(page, creds);
+        console.log(
+          `[STOCKX-PROXY-REMINT] credential login attempted=${login.attempted} needsOtp=${login.needsOtp} error=${login.error ?? "none"}`
+        );
+        // Re-capture after login: ctx request hook grabs Authorization bearer; also poll cookie.
+        const reUntil = Date.now() + 45_000;
+        while (!captured && Date.now() < reUntil) {
+          for (const c of await ctx.cookies()) {
+            if (c.name === "token" && c.value.startsWith("eyJ") && isFreshJwt(c.value)) {
+              captured = c.value;
+              break;
+            }
+          }
+          if (captured) break;
+          if (!/buying|account/i.test(page.url())) {
+            await page
+              .goto("https://stockx.com/buying/orders", { waitUntil: "domcontentloaded" })
+              .catch(() => undefined);
+          }
+          await page.waitForTimeout(3000);
+        }
+      } else {
+        console.warn(
+          `[STOCKX-PROXY-REMINT] login origin unreachable (blocked=${loginOriginBlocked} title=${title.slice(0, 40)}) — cannot credential-login via ${proxy.label} (proxy pool likely burned)`
+        );
+      }
     }
 
     if (!captured) {

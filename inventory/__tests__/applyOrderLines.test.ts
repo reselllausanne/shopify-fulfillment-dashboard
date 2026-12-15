@@ -26,16 +26,6 @@ vi.mock("@/inventory/postSaleMarketplacePricePush", () => ({
   schedulePostSaleMarketplacePricePush: vi.fn(),
 }));
 
-vi.mock("@/galaxus/warehouse/theCatalogStock", async () => {
-  const actual = await vi.importActual<typeof import("@/galaxus/warehouse/theCatalogStock")>(
-    "@/galaxus/warehouse/theCatalogStock"
-  );
-  return {
-    ...actual,
-    applyTheCatalogStockDeltaInTx: vi.fn().mockResolvedValue(true),
-  };
-});
-
 import { prisma } from "@/app/lib/prisma";
 import { resolveSupplierVariantForInventoryLine } from "@/inventory/resolveSupplierVariant";
 import { applyInventoryOrderLine } from "@/inventory/applyOrderLines";
@@ -43,7 +33,6 @@ import { scheduleMarketplaceStockPush } from "@/inventory/marketplaceStockSync";
 import { routeMarketplacePhysicalSale } from "@/shopify/inventory/marketplacePhysicalSale";
 import { refreshAfterShopifySale } from "@/shopify/orders/postSaleRefresh";
 import { schedulePostSaleMarketplacePricePush } from "@/inventory/postSaleMarketplacePricePush";
-import { applyTheCatalogStockDeltaInTx } from "@/galaxus/warehouse/theCatalogStock";
 
 const mockedPrisma = prisma as unknown as {
   $transaction: ReturnType<typeof vi.fn>;

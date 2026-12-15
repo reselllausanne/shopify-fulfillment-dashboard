@@ -24,6 +24,7 @@ type ExistingVariantImage = {
   sourceImageUrl: string | null;
   hostedImageUrl: string | null;
   imageSyncStatus: string | null;
+  stock: number | null;
 };
 
 async function updateRun(runId: number, fields: Record<string, unknown>) {
@@ -78,7 +79,14 @@ function formatBabyWalzNote(product: BabyWalzProduct) {
     parcelClass: product.parcel.parcelClass,
     shipChf: product.parcel.shipChf,
     parcelSource: product.parcel.source ?? null,
-    stockSource: "nuxt_variant_stock.quantity",
+    nuxtQty: product.nuxtQty,
+    usedDefaultStock: product.usedDefaultStock,
+    stockSource:
+      product.nuxtQty != null
+        ? "nuxt_variant_stock.quantity"
+        : product.usedDefaultStock
+          ? "default_stock_rejected"
+          : "no_nuxt_qty",
     buyPriceSource: "nuxt_variant_price.withTax",
   });
 }
@@ -131,6 +139,7 @@ export async function scrapeBabyWalzShop(
       sourceImageUrl: true,
       hostedImageUrl: true,
       imageSyncStatus: true,
+      stock: true,
     },
   })) as Array<ExistingVariantImage & { supplierVariantId: string }>;
   const existingById = new Map(
@@ -140,6 +149,7 @@ export async function scrapeBabyWalzShop(
         sourceImageUrl: row.sourceImageUrl ?? null,
         hostedImageUrl: row.hostedImageUrl ?? null,
         imageSyncStatus: row.imageSyncStatus ?? null,
+        stock: row.stock ?? null,
       },
     ])
   );
@@ -155,14 +165,19 @@ export async function scrapeBabyWalzShop(
     const queueImage = !deferBabyWalzImageSync() && needsImageHosting(existing, product.imageUrl);
     const now = new Date();
     const decision = decideBwzPublishedQty({
-      nuxtQty: product.stock,
-      inStock: product.stock > 0,
+      nuxtQty: product.nuxtQty,
+      inStock: product.inStock,
       name: product.name,
       productType: product.productType,
       url: product.productUrl,
       sku: product.sku,
     });
-    const stockWrite = mayMutateMarketplaceStock() ? decision.proposedQty : undefined;
+    // Observation-only: normally freeze SV.stock. Still repair absurd/gutschein frozen rows
+    // so dashboard + non-evidence readers stop showing million-qty gift cards / warehouse dumps.
+    const existingStock = Number(existing?.stock ?? 0) || 0;
+    const repairAbsurd = decision.excluded || existingStock > 12;
+    const stockWrite =
+      mayMutateMarketplaceStock() || repairAbsurd ? decision.proposedQty : undefined;
     recordBwzObservation(
       {
         productUrl: product.productUrl,
@@ -171,8 +186,9 @@ export async function scrapeBabyWalzShop(
         productName: product.name,
         productType: product.productType,
         priceChf: product.priceChf,
-        nuxtQty: product.stock,
-        inStock: product.stock > 0,
+        nuxtQty: product.nuxtQty,
+        inStock: product.inStock,
+        usedDefaultStock: product.usedDefaultStock,
       },
       { scrapeRunId: runId, observedAt: now }
     );
@@ -243,6 +259,7 @@ export async function scrapeBabyWalzShop(
       sourceImageUrl: product.imageUrl,
       hostedImageUrl: queueImage ? null : existing?.hostedImageUrl ?? null,
       imageSyncStatus: queueImage ? "PENDING" : existing?.imageSyncStatus ?? null,
+      stock: stockWrite !== undefined ? stockWrite : existing?.stock ?? null,
     });
     if (queueImage) imageSyncQueue.add(supplierVariantId);
     return true;

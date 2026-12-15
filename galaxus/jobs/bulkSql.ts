@@ -121,6 +121,34 @@ export async function bulkInsertSupplierVariants(
       ${r.supplierBrand},
       ${r.supplierProductName},
       ${jsonb(r.images)},
+      ${(() => {
+        const images = r.images;
+        let source: string | null = null;
+        if (Array.isArray(images) && images.length > 0) {
+          const first = images[0];
+          if (typeof first === "string" && (first.startsWith("http://") || first.startsWith("https://"))) source = first.trim();
+          else if (first && typeof first === "object") {
+            const o = first as Record<string, unknown>;
+            for (const k of ["url", "src", "href", "imageUrl", "image"]) {
+              const u = o[k];
+              if (typeof u === "string" && (u.startsWith("http://") || u.startsWith("https://"))) {
+                source = u.trim();
+                break;
+              }
+            }
+          }
+        }
+        return source;
+      })()},
+      ${(() => {
+        // PENDING when we have a source URL so image-sync picks STX up like scrapers.
+        const images = r.images;
+        if (!Array.isArray(images) || images.length === 0) return null;
+        const first = images[0];
+        if (typeof first === "string" && first.startsWith("http")) return "PENDING";
+        if (first && typeof first === "object") return "PENDING";
+        return null;
+      })()},
       ${r.leadTimeDays},
       ${r.deliveryType ?? null},
       ${numericOrNull(r.suggestedRetailPriceInclVat, "numeric")},
@@ -148,6 +176,8 @@ export async function bulkInsertSupplierVariants(
         "supplierBrand",
         "supplierProductName",
         "images",
+        "sourceImageUrl",
+        "imageSyncStatus",
         "leadTimeDays",
         "deliveryType",
         "suggestedRetailPriceInclVat",
@@ -318,6 +348,33 @@ export async function bulkUpsertSupplierVariantsPartnerImport(
   );
 }
 
+/**
+ * Mark existing SupplierVariant rows as "seen in this import" without rewriting
+ * price/stock/sku/size — used for rows whose import values are byte-identical to the DB.
+ *
+ * This is exactly the effect bulkUpsertSupplierVariantsPartnerImport's ON CONFLICT path
+ * has on an unchanged row (it only bumps lastSyncAt + updatedAt there too), so it is
+ * observationally identical — just a single-column write with no VALUES/ON CONFLICT
+ * overhead. At NER scale (~1M rows, most unchanged on a re-import) this turns thousands
+ * of heavy upserts into a handful of cheap bulk updates. lastSyncAt MUST still be bumped
+ * so availableStock delta windows and delist-after-absence logic stay correct.
+ */
+export async function bulkTouchSupplierVariantsLastSync(
+  supplierVariantIds: string[],
+  now: Date
+): Promise<void> {
+  if (supplierVariantIds.length === 0) return;
+  for (const batch of chunkArray(supplierVariantIds, 10000)) {
+    await prisma.$executeRaw(
+      Prisma.sql`
+        UPDATE "public"."SupplierVariant"
+        SET "lastSyncAt" = ${now}, "updatedAt" = ${now}
+        WHERE "supplierVariantId" IN (${Prisma.join(batch)})
+      `
+    );
+  }
+}
+
 export async function bulkUpdateSupplierVariantsByProviderKeyGtin(
   rows: Array<{
     providerKey: string;
@@ -460,6 +517,33 @@ export async function bulkUpdateSupplierVariants(
       "standardSuggestedRetailPriceInclVat"
     )})`;
 
+  /**
+   * A real change of what the row says. `lanesEvaluated` alone is not one: it only means
+   * StockX re-confirmed the sizes, which must stamp `lastSyncAt` (sales are counted after
+   * the last confirm) but must not move `updatedAt`. Moving it on every confirm made each
+   * re-confirmed size a non-HOT update (updatedAt is indexed: 13 index inserts per size),
+   * 74 % of the database WAL on 2026-12-10, and flooded the Shopify drift publish and the
+   * snapshot reconcile (both select on updatedAt) with sizes whose price had not moved.
+   */
+  const rowChanged = Prisma.sql`(
+    t."price" IS DISTINCT FROM COALESCE(vals."price", t."price") OR
+    t."stock" IS DISTINCT FROM COALESCE(vals."stock", t."stock") OR
+    t."sizeRaw" IS DISTINCT FROM COALESCE(vals."sizeRaw", t."sizeRaw") OR
+    t."sizeNormalized" IS DISTINCT FROM COALESCE(vals."sizeNormalized", t."sizeNormalized") OR
+    t."supplierBrand" IS DISTINCT FROM COALESCE(vals."supplierBrand", t."supplierBrand") OR
+    t."supplierProductName" IS DISTINCT FROM COALESCE(vals."supplierProductName", t."supplierProductName") OR
+    (vals."images" IS NOT NULL AND t."images" IS DISTINCT FROM vals."images") OR
+    t."leadTimeDays" IS DISTINCT FROM COALESCE(vals."leadTimeDays", t."leadTimeDays") OR
+    t."deliveryType" IS DISTINCT FROM COALESCE(vals."deliveryType", t."deliveryType") OR
+    t."supplierGender" IS DISTINCT FROM COALESCE(vals."supplierGender", t."supplierGender") OR
+    t."supplierColorway" IS DISTINCT FROM COALESCE(vals."supplierColorway", t."supplierColorway") OR
+    t."suggestedRetailPriceInclVat" IS DISTINCT FROM COALESCE(vals."suggestedRetailPriceInclVat", t."suggestedRetailPriceInclVat") OR
+    ${laneChanged} OR
+    (t."gtin" IS NULL AND vals."gtin" IS NOT NULL) OR
+    (t."providerKey" IS NULL AND vals."providerKey" IS NOT NULL) OR
+    (vals."supplierSku" IS NOT NULL AND t."supplierSku" IS DISTINCT FROM vals."supplierSku")
+  )`;
+
   const query = Prisma.sql`
     WITH vals (
       "supplierVariantId",
@@ -524,49 +608,15 @@ export async function bulkUpdateSupplierVariants(
         END,
         "gtin" = COALESCE(t."gtin", vals."gtin"),
         "lastSyncAt" = CASE
-          WHEN (
-            t."price" IS DISTINCT FROM COALESCE(vals."price", t."price") OR
-            t."stock" IS DISTINCT FROM COALESCE(vals."stock", t."stock") OR
-            t."sizeRaw" IS DISTINCT FROM COALESCE(vals."sizeRaw", t."sizeRaw") OR
-            t."sizeNormalized" IS DISTINCT FROM COALESCE(vals."sizeNormalized", t."sizeNormalized") OR
-            t."supplierBrand" IS DISTINCT FROM COALESCE(vals."supplierBrand", t."supplierBrand") OR
-            t."supplierProductName" IS DISTINCT FROM COALESCE(vals."supplierProductName", t."supplierProductName") OR
-            (vals."images" IS NOT NULL AND t."images" IS DISTINCT FROM vals."images") OR
-            t."leadTimeDays" IS DISTINCT FROM COALESCE(vals."leadTimeDays", t."leadTimeDays") OR
-            t."deliveryType" IS DISTINCT FROM COALESCE(vals."deliveryType", t."deliveryType") OR
-            t."supplierGender" IS DISTINCT FROM COALESCE(vals."supplierGender", t."supplierGender") OR
-            t."supplierColorway" IS DISTINCT FROM COALESCE(vals."supplierColorway", t."supplierColorway") OR
-            t."suggestedRetailPriceInclVat" IS DISTINCT FROM COALESCE(vals."suggestedRetailPriceInclVat", t."suggestedRetailPriceInclVat") OR
-            ${laneChanged} OR
-            (t."gtin" IS NULL AND vals."gtin" IS NOT NULL) OR
-            (t."providerKey" IS NULL AND vals."providerKey" IS NOT NULL) OR
-            (vals."supplierSku" IS NOT NULL AND t."supplierSku" IS DISTINCT FROM vals."supplierSku")
-          )
-          THEN ${now}
+          WHEN ${rowChanged} OR vals."lanesEvaluated" THEN ${now}
           ELSE t."lastSyncAt"
         END,
-        "updatedAt" = ${now}
+        -- Same value when nothing but the confirm stamp moves: the update can then stay HOT.
+        "updatedAt" = CASE WHEN ${rowChanged} THEN ${now} ELSE t."updatedAt" END
       FROM vals
       WHERE t."supplierVariantId" = vals."supplierVariantId"
         AND (t."manualLock" IS DISTINCT FROM TRUE)
-        AND (
-          t."price" IS DISTINCT FROM COALESCE(vals."price", t."price") OR
-          t."stock" IS DISTINCT FROM COALESCE(vals."stock", t."stock") OR
-          t."sizeRaw" IS DISTINCT FROM COALESCE(vals."sizeRaw", t."sizeRaw") OR
-          t."sizeNormalized" IS DISTINCT FROM COALESCE(vals."sizeNormalized", t."sizeNormalized") OR
-          t."supplierBrand" IS DISTINCT FROM COALESCE(vals."supplierBrand", t."supplierBrand") OR
-          t."supplierProductName" IS DISTINCT FROM COALESCE(vals."supplierProductName", t."supplierProductName") OR
-          (vals."images" IS NOT NULL AND t."images" IS DISTINCT FROM vals."images") OR
-          t."leadTimeDays" IS DISTINCT FROM COALESCE(vals."leadTimeDays", t."leadTimeDays") OR
-          t."deliveryType" IS DISTINCT FROM COALESCE(vals."deliveryType", t."deliveryType") OR
-          t."supplierGender" IS DISTINCT FROM COALESCE(vals."supplierGender", t."supplierGender") OR
-          t."supplierColorway" IS DISTINCT FROM COALESCE(vals."supplierColorway", t."supplierColorway") OR
-          t."suggestedRetailPriceInclVat" IS DISTINCT FROM COALESCE(vals."suggestedRetailPriceInclVat", t."suggestedRetailPriceInclVat") OR
-          ${laneChanged} OR
-          (t."gtin" IS NULL AND vals."gtin" IS NOT NULL) OR
-          (t."providerKey" IS NULL AND vals."providerKey" IS NOT NULL) OR
-          (vals."supplierSku" IS NOT NULL AND t."supplierSku" IS DISTINCT FROM vals."supplierSku")
-        )
+        AND (${rowChanged} OR vals."lanesEvaluated")
       RETURNING 1
     )
     SELECT COUNT(*)::int AS "count" FROM upd;
@@ -600,11 +650,12 @@ export async function bulkUpsertVariantMappings(
   const doNotDowngrade = options?.doNotDowngradeFromMatched !== false;
   const onlySetPendingIfMissing = options?.onlySetPendingIfMissing === true;
 
-  // Insert missing mappings.
+  // Insert missing mappings. JOIN SupplierVariant so a stale/missing id can never
+  // trip VariantMapping_supplierVariantId_fkey (NER 1.3M re-import was dying on 23503
+  // even after a pre-insert presence filter — INSERT…VALUES is not FK-safe under remap).
   const insertValues = rowsDeduped.map(
     (r) =>
       Prisma.sql`(
-        ${Prisma.sql`gen_random_uuid()`},
         ${r.supplierVariantId},
         ${r.gtin},
         ${r.providerKey},
@@ -615,7 +666,18 @@ export async function bulkUpsertVariantMappings(
       )`
   );
   const insertQuery = Prisma.sql`
-    WITH ins AS (
+    WITH vals (
+      "supplierVariantId",
+      "gtin",
+      "providerKey",
+      "status",
+      "kickdbVariantId",
+      "createdAt",
+      "updatedAt"
+    ) AS (
+      VALUES ${Prisma.join(insertValues)}
+    ),
+    ins AS (
       INSERT INTO "public"."VariantMapping" (
         "id",
         "supplierVariantId",
@@ -626,7 +688,18 @@ export async function bulkUpsertVariantMappings(
         "createdAt",
         "updatedAt"
       )
-      VALUES ${Prisma.join(insertValues)}
+      SELECT
+        gen_random_uuid()::text,
+        v."supplierVariantId",
+        v."gtin",
+        v."providerKey",
+        v."status",
+        v."kickdbVariantId",
+        v."createdAt",
+        v."updatedAt"
+      FROM vals v
+      INNER JOIN "public"."SupplierVariant" sv
+        ON sv."supplierVariantId" = v."supplierVariantId"
       ON CONFLICT ("supplierVariantId") DO NOTHING
       RETURNING 1
     )

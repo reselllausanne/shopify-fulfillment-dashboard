@@ -68,7 +68,34 @@ function combinedText(input: ClassificationInput): string {
 
 const FOOTWEAR_RE =
   /\b(sneaker|samba|gazelle|campus|superstar|jordan|dunk|air ?max|yeezy|asics|new ?balance|salomon|shoe|shoes|trainer)\b/i;
-const SHORTS_RE = /\b(shorts?|sweatshort|sweat short)\b/i;
+/** Running / trail models StockX files under "sneakers" → Sport > Running > Laufschuhe. */
+const RUNNING_SHOE_RE =
+  /\b(gel-?(nimbus|kayano|cumulus|pulse)|cloud(flow|monster|surfer|runner|swift|boom)|speedgoat|clifton|bondi|pegasus|vomero|invincible|alphafly|vaporfly|adizero (evo|adios|boston|takumi)|fuelcell rebel|endorphin|glycerin|wave rider|hoka .*challenger)\b/i;
+/** Running lines only read under the StockX "performance" leaf ("Brooks Ghost 16", "Norda 001A"), never under "lifestyle". */
+const PERFORMANCE_RUNNING_RE =
+  /\b(brooks (ghost|adrenaline|launch|hyperion|revel|anthem|cascadia|catamount|caldera)|norda 00\d\w*|gt-?2000|novablast|superblast|metaspeed|magic ?speed|fuelcell (supercomp|sc elite|speedrift)|cloud(ultra|vista|venture|stratus|eclipse)|norvan|kinvara|mythos blushield)\b/i;
+const HOODIE_TITLE_RE = /\b(hoodie|hooded sweat\w*|sweatshirt|crewneck|pullover)\b/i;
+/** "Short Sleeve Crewneck Classic Fit T-shirt": the crew neck of a tee is not a sweatshirt. */
+const TEE_NOUN_RE = /\b(tee|t-?shirt)\b/i;
+/** "Boxer Brief Shorts" under a generic apparel alias is underwear, not Shorts. */
+const BOXER_TITLE_RE = /\b(boxers?|boxer briefs?|briefs?|underwear)\b/i;
+const FOOTBALL_BOOT_RE =
+  /\b(predator|f50|copa (pure|mundial|icon)|mercurial|phantom (gx|luna|nemesis)|tiempo|x crazyfast|firm ground|artificial grass|soft ground)\b/i;
+/** Soccer stud codes / lines, only read under the StockX "cleats" leaf ("Puma Ultra Pro FG/AG", "adidas World Cup Cleats"). */
+const CLEATS_STUD_CODE_RE = /(?:^|[\s/])(?:FG|AG|MG|HG|TF)(?=$|[\s/])/;
+const CLEATS_FOOTBALL_LINE_RE =
+  /\b(world cup cleats?|morelia|hypervenom|superfly|king (ultimate|pro|match)|puma (ultra|future)|nike phantom)\b/i;
+const CLEATS_OTHER_SPORT_RE = /\b(rugby|golf|baseball|softball|lacrosse|track|spikes?)\b/i;
+const COLLECTIBLE_FIGURE_RE =
+  /\b(bearbrick|be@rbrick|vinyl figure|action figure|figurine|youtooz|kaws|medicom|funko|statue|collectible figure|blind box)\b/i;
+const GLOVE_TITLE_RE = /\b(gloves?|mittens?|handschuhe?)\b/i;
+const BELT_TITLE_RE = /\b(belt|gürtel|ceinture)\b/i;
+const SCARF_TITLE_RE = /\b(scarf|scarves|schal|écharpe)\b/i;
+const BALACLAVA_TITLE_RE = /\b(balaclava|neck ?warmer|neck gaiter|face mask|sturmhaube)\b/i;
+const FLIP_FLOP_TITLE_RE = /\b(flip[- ]?flops?|thongs?)\b/i;
+const ADILETTE_RE = /\badilette\b/i;
+// "Short Sleeve T-shirt" / "Short-Sleeve Polo" name a sleeve length, not shorts.
+const SHORTS_RE = /\b(shorts|short(?![- ]?sleeves?\b)|sweatshorts?|sweat short)\b/i;
 const APPAREL_RE =
   /\b(hoodie|sweatshirt|crewneck|tee|t-shirt|shirt|jogger|jacket|pullover|sweater|track ?pant|essentials|jersey|polo)\b/i;
 const KNIT_TOP_RE = /\b(hoodie|hooded|sweatshirt|crewneck|sweater|pullover|fleece|cardigan)\b/i;
@@ -96,6 +123,12 @@ const CHARGER_RE = /\b(magsafe|power ?bank|charger|charging station|wireless cha
 const CONSOLE_RE = /\b(playstation|xbox|nintendo switch|games console|retro console|\bn64\b|\bconsole\b)\b/i;
 const CONTROLLER_RE = /\b(dualsense|dualshock|controller|gamepad|joy-?con)\b/i;
 const LEGO_RE = /\b(lego set|lego duplo|building block|construction toy)\b/i;
+/** Soft toys / stuffed animals (Jellycat et al.). Not art figures (Bearbrick / KAWS hard). */
+const PLUSH_RE =
+  /\b(plushieverse|plush(?:ie)?s?|soft ?toys?|stuffed (?:animal|toy)|kuscheltiere?|stofftiere?|peluches?|doudous?)\b/i;
+/** Wallet / garment words: "Pokémon wallet", "Plush neck warmer" are merch, not toys. */
+const TOY_CARRIER_RE =
+  /\b(wallets?|purses?|coin purse|crossbody|waist bags?|neck warmers?|tour de cou|balaclavas?|pyjamas?|pajamas?|poncho|mittens?|neoprene|loose set|clogs?|flip[- ]?flops?|sunglasses)\b/i;
 const TRADINGCARD_RE = /\b(trading card|booster box|blaster box|card box|elite trainer box|pokemon|pokémon|tcg)\b/i;
 const STICKER_RE = /\bstickers?\b/i;
 const SKATEBOARD_RE = /\b(skateboard|skate deck|grip tape)\b/i;
@@ -114,14 +147,24 @@ const STOCKX_ALIAS_TO_KIND: Record<string, GalaxusProductKind> = {
   shoes: "sneakers",
   footwear: "sneakers",
   clogs: "slippers",
+  // StockX leaf aliases (breadcrumb level 2/3). Without them every boot, sandal and loafer under
+  // "shoes" shipped as Sneakers and every accessory under "accessories" as Cap.
+  boots: "boots",
+  "slides-and-sandals": "sandals",
+  loafers: "halbschuhe",
+  oxfords: "halbschuhe",
   "t-shirts": "apparel",
   tshirts: "apparel",
   tee: "apparel",
-  hoodies: "apparel",
-  hoodie: "apparel",
-  sweatshirts: "apparel",
-  sweatshirt: "apparel",
-  crewneck: "apparel",
+  hoodies: "pullover",
+  hoodie: "pullover",
+  "hoodies-and-sweatshirts": "pullover",
+  "sweaters-and-knits": "pullover",
+  "jackets-and-coats": "light_jacket",
+  vest: "vest",
+  sweatshirts: "pullover",
+  sweatshirt: "pullover",
+  crewneck: "pullover",
   shirts: "apparel",
   shirt: "apparel",
   polos: "apparel",
@@ -152,7 +195,13 @@ const STOCKX_ALIAS_TO_KIND: Record<string, GalaxusProductKind> = {
   hat: "hat",
   cap: "cap",
   caps: "cap",
-  beanies: "hat",
+  beanies: "beanie",
+  "bucket-hats": "hat",
+  sunglasses: "sunglasses",
+  watches: "watch",
+  gloves: "gloves",
+  scarves: "scarf",
+  belts: "belt",
   bag: "bag",
   bags: "bag",
   backpack: "backpack",
@@ -161,6 +210,8 @@ const STOCKX_ALIAS_TO_KIND: Record<string, GalaxusProductKind> = {
   toys: "lego",
   collectibles: "tradingcard",
   lego: "lego",
+  plush: "plush",
+  "soft toys": "plush",
   "trading-cards": "tradingcard",
   "trading cards": "tradingcard",
   pokemon: "tradingcard",
@@ -172,6 +223,7 @@ const BRAND_CATEGORY: Record<string, GalaxusProductKind> = {
   canon: "camera",
   swatch: "watch",
   lego: "lego",
+  jellycat: "plush",
   pokemon: "tradingcard",
   "pokémon": "tradingcard",
   topps: "tradingcard",
@@ -195,6 +247,16 @@ export function classifyFromBreadcrumbAliases(
     if (kind) return kind;
   }
   return null;
+}
+
+/** Most specific StockX breadcrumb alias ("lifestyle", "performance", "cleats", "t-shirts", …). */
+function leafBreadcrumbAlias(aliases?: string[] | null): string {
+  if (!Array.isArray(aliases)) return "";
+  for (let i = aliases.length - 1; i >= 0; i -= 1) {
+    const alias = normalizeAlias(aliases[i]);
+    if (alias) return alias;
+  }
+  return "";
 }
 
 function classifyFromProductType(value?: string | null): GalaxusProductKind | null {
@@ -225,6 +287,7 @@ function classifyUggFootwearKind(title?: string | null): GalaxusProductKind {
 
 const FOOTWEAR_KINDS = new Set<GalaxusProductKind>([
   "sneakers",
+  "football_boots",
   "slippers",
   "boots",
   "halbschuhe",
@@ -307,6 +370,69 @@ export function isGalaxusLengthCmKind(kind: GalaxusProductKind): boolean {
   return LENGTH_CM_KINDS.has(kind);
 }
 
+/**
+ * StockX breadcrumb / productType aliases are coarse ("sneakers", "apparel"). Galaxus rejects
+ * those as "Product Type assignment is missing" when the title is clearly a slide, clog,
+ * running shoe, jacket, hoodie, shorts or pants (AssortmentErrors 2026-11-26). Refine by title.
+ */
+function refineGenericKindByTitle(kind: GalaxusProductKind, title: string, leafAlias = ""): GalaxusProductKind {
+  if (!title) return kind;
+  if (kind === "cap") {
+    // StockX "accessories" alias lands every accessory in Cap — send obvious non-caps elsewhere.
+    if (GLOVE_TITLE_RE.test(title)) return "gloves";
+    if (BELT_TITLE_RE.test(title)) return "belt";
+    if (SCARF_TITLE_RE.test(title)) return "scarf";
+    if (BALACLAVA_TITLE_RE.test(title)) return "ski_mask";
+    return kind;
+  }
+  if (kind === "tradingcard") {
+    // StockX "collectibles" alias → Sammelkarten; figures / vinyl / Bearbrick are not cards.
+    if (COLLECTIBLE_FIGURE_RE.test(title)) return "collectible_figure";
+    return kind;
+  }
+  if (kind === "sandals") {
+    // StockX "slides-and-sandals" leaf: thongs and clogs/mules keep their own leaf, the rest is Sandalen.
+    if (FLIP_FLOP_TITLE_RE.test(title)) return "flip_flops";
+    if (SLIPPERS_RE.test(title) && !SANDALS_RE.test(title) && !ADILETTE_RE.test(title)) return "slippers";
+    return kind;
+  }
+  if (kind === "light_jacket") {
+    // StockX "jackets-and-coats" leaf: an "Atom Hoodie" / "Hoodie Jacket" filed there is a jacket, not a pullover.
+    if (VEST_RE.test(title)) return "vest";
+    if (WINTER_JACKET_RE.test(title)) return "winter_jacket";
+    if (RAIN_JACKET_RE.test(title)) return "rain_jacket";
+    return kind;
+  }
+  if (kind === "sneakers") {
+    if (FOOTBALL_BOOT_RE.test(title)) return "football_boots";
+    if (
+      leafAlias === "cleats" &&
+      (CLEATS_STUD_CODE_RE.test(title) || CLEATS_FOOTBALL_LINE_RE.test(title)) &&
+      !CLEATS_OTHER_SPORT_RE.test(title)
+    ) {
+      return "football_boots";
+    }
+    if (RUNNING_SHOE_RE.test(title)) return "running_shoes";
+    if (leafAlias === "performance" && PERFORMANCE_RUNNING_RE.test(title)) return "running_shoes";
+    if (FLIP_FLOP_TITLE_RE.test(title)) return "flip_flops";
+    if (SANDALS_RE.test(title) || ADILETTE_RE.test(title)) return "sandals";
+    if (SLIPPERS_RE.test(title)) return "slippers";
+    return kind;
+  }
+  if (kind === "apparel") {
+    if (HOODIE_TITLE_RE.test(title) && !TEE_NOUN_RE.test(title)) return "pullover";
+    if (VEST_RE.test(title)) return "vest";
+    if (WINTER_JACKET_RE.test(title)) return "winter_jacket";
+    if (RAIN_JACKET_RE.test(title)) return "rain_jacket";
+    if (LIGHT_JACKET_RE.test(title)) return "light_jacket";
+    if (BOXER_TITLE_RE.test(title) && !TEE_NOUN_RE.test(title)) return "underwear";
+    if (SHORTS_RE.test(title)) return "shorts";
+    if (TROUSERS_RE.test(title)) return "trousers";
+    return kind;
+  }
+  return kind;
+}
+
 export function classifyGalaxusProductKind(input: ClassificationInput): GalaxusProductKind {
   const supplierKey = String(input.supplierKey ?? "").toLowerCase();
   const brand = sanitizeText(input.brand ?? "").toLowerCase();
@@ -342,7 +468,7 @@ export function classifyGalaxusProductKind(input: ClassificationInput): GalaxusP
   }
 
   if (supplierKey === "ner") {
-    const fromNer = classifyNerGalaxusKind({ title: input.title });
+    const fromNer = classifyNerGalaxusKind({ title: input.title, brand: input.brand });
     if (fromNer) return fromNer;
   }
 
@@ -356,14 +482,23 @@ export function classifyGalaxusProductKind(input: ClassificationInput): GalaxusP
     return "unknown";
   }
 
-  if (brand && BRAND_CATEGORY[brand]) return BRAND_CATEGORY[brand];
+  if (brand && BRAND_CATEGORY[brand]) {
+    const brandKind = BRAND_CATEGORY[brand];
+    // Pokémon / Jellycat-style brand → toy kind, except wallets, bags-on-body, garments.
+    const merch = (brandKind === "tradingcard" || brandKind === "plush") && TOY_CARRIER_RE.test(combinedText(input));
+    if (!merch) return brandKind;
+  }
   if (brand === "ugg") return classifyUggFootwearKind(input.title);
 
+  const leafAlias = leafBreadcrumbAlias(input.breadcrumbAliases);
+  const refineSneakers = (kind: GalaxusProductKind): GalaxusProductKind =>
+    refineGenericKindByTitle(kind, sanitizeText(input.title ?? ""), leafAlias);
+
   const byBreadcrumb = classifyFromBreadcrumbAliases(input.breadcrumbAliases);
-  if (byBreadcrumb) return byBreadcrumb;
+  if (byBreadcrumb) return refineSneakers(byBreadcrumb);
 
   const byProductType = classifyFromProductType(input.productType);
-  if (byProductType) return byProductType;
+  if (byProductType) return refineSneakers(byProductType);
 
   const text = combinedText(input);
   if (!text) {
@@ -377,11 +512,15 @@ export function classifyGalaxusProductKind(input: ClassificationInput): GalaxusP
   if (CAMERA_RE.test(text)) return "camera";
   if (HEADPHONE_RE.test(text)) return "headphone";
   if (CHARGER_RE.test(text)) return "charger";
-  if (CONSOLE_RE.test(text)) return "console";
+  // Controllers before consoles: "PlayStation 5 DualSense …" matches both; keep as controller.
   if (CONTROLLER_RE.test(text)) return "controller";
+  if (CONSOLE_RE.test(text)) return "console";
   if (LEGO_RE.test(text)) return "lego";
+  // Before footwear / default sneakers — StockX plush titles otherwise fall into Mode.
+  const toyCarrier = TOY_CARRIER_RE.test(text);
+  if (PLUSH_RE.test(text) && !toyCarrier) return "plush";
   // Sized "Pokémon" rows are collab sneakers / apparel (adidas, Puma, Levi's), not cards.
-  if (TRADINGCARD_RE.test(text) && !classifyFromSizeRaw(input.sizeRaw)) return "tradingcard";
+  if (TRADINGCARD_RE.test(text) && !toyCarrier && !classifyFromSizeRaw(input.sizeRaw)) return "tradingcard";
   if (STICKER_RE.test(text)) return "sticker";
   if (SKATEBOARD_RE.test(text)) return "skateboard";
   if (WATCH_RE.test(text)) return "watch";

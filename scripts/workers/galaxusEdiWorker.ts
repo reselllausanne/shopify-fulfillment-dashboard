@@ -28,6 +28,7 @@
 import { prisma } from "@/app/lib/prisma";
 import { withAdvisoryLock } from "@/galaxus/jobs/advisoryLock";
 import { runEdiInPipeline } from "@/galaxus/ops/orderPipeline";
+import { runEdiFollowUps } from "@/galaxus/edi/followUps";
 
 const LOOP_MS = Number(process.env.GALAXUS_EDI_WORKER_LOOP_MS ?? 15_000);
 const DIRECT_INTERVAL_MS = Number(process.env.GALAXUS_EDI_DIRECT_INTERVAL_MS ?? 5 * 60_000);
@@ -36,10 +37,13 @@ const WAREHOUSE_MINUTE = Number(process.env.GALAXUS_EDI_WAREHOUSE_MINUTE ?? 5);
 const DIRECT_TIMEOUT_MS = Number(process.env.GALAXUS_EDI_DIRECT_SFTP_TIMEOUT_MS ?? 120_000);
 const WAREHOUSE_TIMEOUT_MS = Number(process.env.GALAXUS_EDI_WAREHOUSE_SFTP_TIMEOUT_MS ?? 600_000);
 const INITIAL_DELAY_MS = Number(process.env.GALAXUS_EDI_WORKER_INITIAL_DELAY_MS ?? 5_000);
+/** EOLN and ORDR date updates: every 30 min. CANR answers go with every direct poll (a CANP waits for nobody). */
+const FOLLOWUP_INTERVAL_MS = Number(process.env.GALAXUS_EDI_FOLLOWUP_INTERVAL_MS ?? 30 * 60_000);
 
 const LOCK_NAME = "galaxus:ops:edi-in";
 const DIRECT_STATE_KEY = "edi-in-direct-worker";
 const WAREHOUSE_STATE_KEY = "edi-in-warehouse-worker";
+const FOLLOWUP_STATE_KEY = "edi-followups-worker";
 const TZ = "Europe/Zurich";
 
 function sleep(ms: number) {
@@ -106,13 +110,15 @@ function isWarehouseDue(lastRunAt: Date | null, now: Date): boolean {
 
 async function tick() {
   const now = new Date();
-  const [lastDirect, lastWarehouse] = await Promise.all([
+  const [lastDirect, lastWarehouse, lastFollowUp] = await Promise.all([
     getLastRunAt(DIRECT_STATE_KEY),
     getLastRunAt(WAREHOUSE_STATE_KEY),
+    getLastRunAt(FOLLOWUP_STATE_KEY),
   ]);
 
   const wantWarehouse = isWarehouseDue(lastWarehouse, now);
   const wantDirect = isDirectDue(lastDirect, now);
+  const wantFollowUp = !lastFollowUp || now.getTime() - lastFollowUp.getTime() >= FOLLOWUP_INTERVAL_MS;
   if (!wantWarehouse && !wantDirect) return;
 
   // One lock for the whole tick so warehouse→direct does not race unlock.
@@ -150,6 +156,18 @@ async function tick() {
         errors: pipeline.errors.slice(0, 5),
       });
       await markRun(DIRECT_STATE_KEY, now);
+      // After the orders: the answers Galaxus waits for. CANR every pass; EOLN and date updates on their own clock.
+      const followUps = await runEdiFollowUps({ only: wantFollowUp ? ["canr", "eoln", "ordr"] : ["canr"] });
+      if (followUps.canr.length || followUps.eoln.length || followUps.ordr.length || followUps.errors.length) {
+        console.info("[WORKER][GALAXUS_EDI] follow-ups", {
+          canr: followUps.canr.map((c) => `${c.orderNumber ?? c.galaxusOrderId}:${c.status}:${c.decisions.map((d) => (d.accepted ? "ok" : "no")).join("")}`),
+          eoln: followUps.eoln.map((e) => `${e.orderNumber ?? e.galaxusOrderId}:${e.status}`),
+          ordr: followUps.ordr.map((o) => `${o.orderNumber ?? o.galaxusOrderId}:${o.status}`),
+          skipped: followUps.skipped,
+          errors: followUps.errors.slice(0, 5),
+        });
+      }
+      if (wantFollowUp) await markRun(FOLLOWUP_STATE_KEY, now);
     }
   });
 

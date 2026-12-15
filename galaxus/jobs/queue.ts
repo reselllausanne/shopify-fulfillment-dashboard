@@ -44,13 +44,46 @@ export async function claimJob(
       await prisma.$executeRaw(Prisma.sql`
         UPDATE "public"."GalaxusJobQueue"
         SET
-          "status" = 'PENDING',
+          "status" = CASE
+            WHEN "attempts" >= "maxAttempts" THEN 'FAILED'
+            ELSE 'PENDING'
+          END,
           "lockedAt" = NULL,
           "lockedBy" = NULL,
+          "finishedAt" = CASE
+            WHEN "attempts" >= "maxAttempts" THEN NOW()
+            ELSE "finishedAt"
+          END,
+          "errorMessage" = CASE
+            WHEN "attempts" >= "maxAttempts" THEN COALESCE(
+              "errorMessage",
+              'stale lock released with no attempts left'
+            )
+            ELSE "errorMessage"
+          END,
           "updatedAt" = NOW()
         WHERE "status" = 'RUNNING'
           AND "lockedAt" IS NOT NULL
           AND "lockedAt" < ${staleCutoff}
+      `);
+      // A stale RUNNING row with attempts already at max was reset to PENDING
+      // and then never claimable (attempts < maxAttempts is false) while still
+      // blocking enqueue (status PENDING). Fail those so the next tick can queue.
+      await prisma.$executeRaw(Prisma.sql`
+        UPDATE "public"."GalaxusJobQueue"
+        SET
+          "status" = 'FAILED',
+          "lockedAt" = NULL,
+          "lockedBy" = NULL,
+          "finishedAt" = COALESCE("finishedAt", NOW()),
+          "errorMessage" = COALESCE(
+            "errorMessage",
+            'pending but attempts exhausted'
+          ),
+          "updatedAt" = NOW()
+        WHERE "status" = 'PENDING'
+          AND "attempts" >= "maxAttempts"
+          AND ("lockedAt" IS NULL OR "lockedAt" < ${staleCutoff})
       `);
     } catch (err: any) {
       console.warn("[queue] stale recovery failed:", err?.message ?? err);

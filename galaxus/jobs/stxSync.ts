@@ -2,6 +2,7 @@ import { prisma, prismaDirect } from "@/app/lib/prisma";
 import { validateGtin } from "@/app/lib/normalize";
 import { fetchStockxProductByIdOrSlugRaw, extractVariantGtin, extractVariantEan } from "@/galaxus/kickdb/client";
 import { assertMappingIntegrity, buildProviderKey } from "@/galaxus/supplier/providerKey";
+import { stxDataSource } from "@/pckt/config";
 import { listForceImportStxSupplierVariantIds } from "@/galaxus/stx/forceImportSlugs";
 import { type StxDeliveryType } from "@/galaxus/stx/offerSelection";
 import {
@@ -25,8 +26,16 @@ import {
 } from "@/galaxus/jobs/bulkSql";
 import { resolveCanonicalKickdbImageList } from "@/galaxus/kickdb/imageResolver";
 import { scheduleStxRefreshMarketplaceFeedPush } from "@/galaxus/ops/stxRefreshFeedPush";
+import { rememberExpressShelfStandardAsksFromPayload } from "@/galaxus/stx/expressShelfLockDb";
+import { IngestLogBatch } from "@/galaxus/jobs/ingestLogBatch";
+import {
+  loadFocusBrandOverdueProducts,
+  mergeStxRefreshTargets,
+} from "@/galaxus/jobs/stxRefreshPriority";
 
-type StxSyncResult = {
+export type StxSyncResult = {
+  /** Products whose StockX fetch failed: their prices were not refreshed. */
+  failedProductIds?: string[];
   processedProducts: number;
   processedVariants: number;
   created: number;
@@ -107,6 +116,9 @@ type ParsedStxRow = {
 };
 
 const STX_PREFIX = "stx_";
+/** Per-product ingest log line (11 lines × ~17k products a day). Off by default since 2026-12-07. */
+const INGEST_LOG_EACH = String(process.env.GALAXUS_INGEST_LOG_EACH ?? "").trim() === "1";
+const ingestLogBatch = new IngestLogBatch({ maxProducts: 200, maxAgeMs: 60_000 });
 
 function pickString(...values: unknown[]): string | null {
   for (const value of values) {
@@ -277,8 +289,9 @@ async function listStxSupplierVariantIdsForKickdbProductId(kickdbProductId: stri
 }
 
 /**
- * Price refresh only: variants that stay in DB but are no longer returned as eligible (no express offer, bad GTIN,
- * size removed from StockX payload, etc.) get stock 0 instead of keeping a stale ask count / price-looking state.
+ * Price refresh only: variants that stay in DB but are no longer returned as eligible (0 asks on every
+ * lane, bad GTIN, size removed from StockX payload, etc.) get stock 0 instead of keeping a stale ask
+ * count / price-looking state. Applies to LEGO the same as sneakers (express preferred, else standard).
  * Does not touch manualLock rows (bulkUpdateSupplierVariants skips them).
  */
 async function zeroStockForStxVariantsNotInEligibleBatch(
@@ -304,7 +317,7 @@ async function zeroStockForStxVariantsNotInEligibleBatch(
 
 /**
  * Zero stock for `stx_{variantId}` rows present in the SSE payload but no longer eligible
- * (no express offer, invalid GTIN, etc.). Works even when VariantMapping is missing.
+ * (0 asks on every lane, invalid GTIN, etc.). Works even when VariantMapping is missing.
  */
 async function zeroStockForPayloadStxVariantsNotInEligibleBatch(
   payload: any,
@@ -491,9 +504,9 @@ export async function ingestStxFromRawPayload(
   const remappedResult = await remapRowsToExistingProviderKeyGtin(parsed);
   const rows = remappedResult.rows as IngestParsedRow[];
   const eligibleIds = new Set(rows.map((r) => r.supplierVariantId));
-  const skipZeroStock =
-    options?.skipZeroStock === true ||
-    allowsStxStandardImport(payload);
+  // LEGO/force-import used to skip zeroing and left stale stock>0 when asks hit 0.
+  // Same rule for everyone: no usable ask (express or standard) → stock 0.
+  const skipZeroStock = options?.skipZeroStock === true;
 
   for (const row of rows) {
     assertMappingIntegrity({
@@ -582,10 +595,21 @@ export async function ingestStxFromRawPayload(
     }
   }
 
+  // Galaxus offer/stock used to update only from cron stx-refresh waves. SSE already
+  // wrote SupplierVariant + Shopify here, so Digitec kept yesterday's sell for hours
+  // (2026-10-29: 8h33m stx-refresh gap → Ugg/Ja/ASICS sold below live buy). Debounced
+  // patch+push shares the same path as sync:stx-price-stock.
+  if (created > 0 || updated > 0 || stockZeroed > 0) {
+    scheduleStxRefreshMarketplaceFeedPush(supplierVariantIds);
+  }
+
+  await rememberExpressShelfStandardAsksFromPayload(payload).catch((err) => {
+    console.warn("[galaxus][express-shelf-lock] standard asks note failed", err);
+  });
+
   const durationMs = Date.now() - startedAt;
   if (created > 0 || updated > 0 || stockZeroed > 0 || mappingRes.inserted > 0) {
-    console.info("[galaxus][ingest:stx-raw-payload] done", {
-      kickdbProductId: cleanId,
+    const counts = {
       offered: rows.length,
       created,
       updated,
@@ -593,8 +617,15 @@ export async function ingestStxFromRawPayload(
       mappingsInserted: mappingRes.inserted,
       mappingsUpdated: mappingRes.updated,
       remappedToCanonical: remappedResult.remapped,
+      feedScheduled: created > 0 || updated > 0 || stockZeroed > 0,
       durationMs,
-    });
+    };
+    if (INGEST_LOG_EACH) {
+      console.info(`[galaxus][ingest:stx-raw-payload] done ${JSON.stringify({ kickdbProductId: cleanId, ...counts })}`);
+    }
+    // One line per 200 products / 60 s instead of 11 lines per product (≈200k lines a day).
+    const batch = ingestLogBatch.add(counts);
+    if (batch) console.info(`[galaxus][ingest:stx-raw-payload] batch ${JSON.stringify(batch)}`);
   }
 
   return {
@@ -805,6 +836,123 @@ export async function runStxSync(options: StxSyncOptions = {}): Promise<StxSyncR
   };
 }
 
+/**
+ * Price refresh writes a newly found barcode onto SupplierVariant
+ * (`gtin = COALESCE(existing, incoming)`) but used to leave VariantMapping at
+ * PENDING_GTIN with a null gtin. The Galaxus feed only reads the mapping, so
+ * those sizes never entered the price file.
+ * Copy the variant barcode onto the mapping when the provider key already is
+ * STX_{gtin} and no other variant owns that key.
+ */
+/**
+ * The refresh itself already upserts SUPPLIER_GTIN mappings for every row it writes with a
+ * barcode, so this sweep only repairs backlog / out-of-band writes. Its query scans all ~525k
+ * PENDING_GTIN mappings with one SupplierVariant index probe each (~42 s cold, ~5 s warm,
+ * 200 MB of reads) and returns nothing once the backlog is drained — yet it ran at the start of
+ * EVERY refresh. Re-sweep only after this interval, or immediately while a sweep still finds work.
+ */
+export const PROMOTE_PENDING_SWEEP_MIN_INTERVAL_MS = 6 * 60 * 60 * 1000;
+let lastPromoteSweepAtMs = 0;
+let lastPromoteSweepFoundWork = true;
+
+export function __resetPromotePendingSweepThrottle(): void {
+  lastPromoteSweepAtMs = 0;
+  lastPromoteSweepFoundWork = true;
+}
+
+export async function promotePendingStxMappingsThatAlreadyHaveGtin(
+  now = new Date(),
+  opts: { force?: boolean } = {}
+): Promise<number> {
+  const nowMs = now.getTime();
+  if (
+    !opts.force &&
+    !lastPromoteSweepFoundWork &&
+    nowMs - lastPromoteSweepAtMs < PROMOTE_PENDING_SWEEP_MIN_INTERVAL_MS
+  ) {
+    return 0;
+  }
+  const total = await sweepPromotePendingStxMappings(now);
+  lastPromoteSweepAtMs = nowMs;
+  lastPromoteSweepFoundWork = total > 0;
+  return total;
+}
+
+async function sweepPromotePendingStxMappings(now: Date): Promise<number> {
+  let total = 0;
+  // Hard stop so a logic bug cannot spin. 2_000 * 500 covers the historical backlog.
+  for (let batch = 0; batch < 2000; batch++) {
+    const updated = await prisma.$executeRaw`
+      WITH todo AS (
+        SELECT m."id", v."gtin" AS gtin, v."providerKey" AS provider_key
+        FROM "VariantMapping" AS m
+        JOIN "SupplierVariant" AS v ON v."supplierVariantId" = m."supplierVariantId"
+        WHERE m."status" = 'PENDING_GTIN'
+          AND (m."gtin" IS NULL OR btrim(m."gtin") = '')
+          AND v."supplierVariantId" LIKE 'stx_%'
+          AND v."gtin" ~ '^[0-9]{8}$|^[0-9]{12,14}$'
+          AND v."providerKey" = 'STX_' || v."gtin"
+          AND NOT EXISTS (
+            SELECT 1
+            FROM "SupplierVariant" AS other
+            WHERE other."providerKey" = v."providerKey"
+              AND other."supplierVariantId" <> v."supplierVariantId"
+          )
+        LIMIT 500
+      )
+      UPDATE "VariantMapping" AS m
+      SET
+        "gtin" = todo.gtin,
+        "providerKey" = todo.provider_key,
+        "status" = 'SUPPLIER_GTIN',
+        "updatedAt" = ${now}
+      FROM todo
+      WHERE m."id" = todo."id"
+    `;
+    const n = Number(updated) || 0;
+    total += n;
+    if (n < 500) break;
+  }
+  return total;
+}
+
+/**
+ * pckt mode: the change-feed worker already refreshes every product pckt touched, so the
+ * Galaxus shard only catches products no wave has named for PCKT_STALE_REFRESH_HOURS
+ * (delisted, dormant, or missed pages): stalest first, 20 products per 0.4 credit, absent
+ * ones verified in full (404 → notFound → stock 0 everywhere).
+ */
+async function runStxPriceStockRefreshViaPckt(limitProducts: number, startedAt: number): Promise<StxSyncResult> {
+  const staleHours = Math.max(1, Number(process.env.PCKT_STALE_REFRESH_HOURS ?? 20));
+  const rows = await (stxDb() as any).$queryRawUnsafe(
+    `SELECT "kickdbProductId" AS id FROM "KickDBProduct"
+     WHERE COALESCE("notFound", false) = false
+       AND ("lastFetchedAt" IS NULL OR "lastFetchedAt" < NOW() - ($1::float * INTERVAL '1 hour'))
+     ORDER BY "lastFetchedAt" ASC NULLS FIRST
+     LIMIT $2::int`,
+    staleHours,
+    limitProducts
+  ) as Array<{ id: string }>;
+  const ids = rows.map((r) => r.id);
+  const { refreshStxPricesViaPckt } = await import("@/pckt/refresh");
+  const res = ids.length > 0 ? await refreshStxPricesViaPckt(ids, { minAgeHours: 0 }) : null;
+  const result: StxSyncResult = {
+    failedProductIds: res?.failedProductIds ?? [],
+    processedProducts: res?.processedProducts ?? 0,
+    processedVariants: res?.processedVariants ?? 0,
+    created: 0,
+    updated: res?.updated ?? 0,
+    mappingInserted: 0,
+    mappingUpdated: 0,
+    removedMissingOrIneligible: 0,
+    stockZeroed: res?.stockZeroed ?? 0,
+    productsSeen: ids.length,
+    durationMs: Date.now() - startedAt,
+  };
+  console.info("[galaxus][sync:stx-price-stock] done (pckt stale shard)", { staleHours, batchLimit: limitProducts, ...result, failedProductIds: result.failedProductIds?.length ?? 0 });
+  return result;
+}
+
 export async function runStxPriceStockRefresh(options: StxSyncOptions = {}): Promise<StxSyncResult> {
   const startedAt = Date.now();
   const concurrency = Math.max(1, options.concurrency ?? readStxRefreshConcurrency());
@@ -812,17 +960,59 @@ export async function runStxPriceStockRefresh(options: StxSyncOptions = {}): Pro
   const limitProducts = Math.max(1, options.limitProducts ?? readStxRefreshProductBatch());
   const now = new Date();
   const db = stxDb() as any;
+  // A statement timeout here used to kill the whole refresh (2026-12-06); the promotion is
+  // a courtesy, the refresh is the job.
+  let promotedPendingGtin = 0;
+  try {
+    promotedPendingGtin = await promotePendingStxMappingsThatAlreadyHaveGtin(now);
+  } catch (err: unknown) {
+    console.warn("[galaxus][sync:stx-price-stock] pending-mapping promotion skipped", err instanceof Error ? err.message : err);
+  }
+  if (stxDataSource() === "pckt") {
+    return runStxPriceStockRefreshViaPckt(limitProducts, startedAt);
+  }
+  if (promotedPendingGtin > 0) {
+    console.info("[galaxus][sync:stx-price-stock] promoted pending mappings that already had a GTIN", {
+      promotedPendingGtin,
+    });
+  }
 
-  // Stalest first so hourly shards rotate the whole catalog instead of re-hitting the same head.
-  const products = await db.kickDBProduct.findMany({
-    select: { kickdbProductId: true, urlKey: true },
-    where: { notFound: false },
-    orderBy: [
-      { lastFetchedAt: { sort: "asc", nulls: "first" } },
-      { updatedAt: "asc" },
-    ],
-    take: limitProducts,
-  });
+  // Focus brands in stock and older than 48h take the shard first.
+  // Whatever is left stays stalest-first so the whole catalog still rotates (~32h at 8k/h).
+  let focus: Awaited<ReturnType<typeof loadFocusBrandOverdueProducts>> = [];
+  try {
+    focus = await loadFocusBrandOverdueProducts(limitProducts, now);
+  } catch (err: unknown) {
+    console.warn(
+      "[galaxus][sync:stx-price-stock] focus lane failed, stalest-only",
+      err instanceof Error ? err.message : err
+    );
+  }
+  const need = Math.max(0, limitProducts - focus.length);
+  const focusIds = focus.map((row) => row.kickdbProductId);
+  const rest =
+    need > 0
+      ? await db.kickDBProduct.findMany({
+          select: { kickdbProductId: true, urlKey: true },
+          where: {
+            notFound: false,
+            ...(focusIds.length > 0 ? { kickdbProductId: { notIn: focusIds } } : {}),
+          },
+          orderBy: [
+            { lastFetchedAt: { sort: "asc", nulls: "first" } },
+            { updatedAt: "asc" },
+          ],
+          take: need,
+        })
+      : [];
+  const products = mergeStxRefreshTargets(
+    focus,
+    rest.map((row: { kickdbProductId?: string | null; urlKey?: string | null }) => ({
+      kickdbProductId: String(row.kickdbProductId ?? ""),
+      urlKey: row.urlKey ?? null,
+    })),
+    limitProducts
+  );
 
   const limit = createLimiter(concurrency);
   let processedProducts = 0;
@@ -832,6 +1022,7 @@ export async function runStxPriceStockRefresh(options: StxSyncOptions = {}): Pro
   let shopifyStockRestored = 0;
   let remappedToCanonical = 0;
   let updated = 0;
+  let mappingsPromoted = 0;
   const dirtySupplierVariantIds = new Set<string>();
   /** Flush DB writes every wave so a mid-shard crash keeps progress. */
   const WAVE = 400;
@@ -873,15 +1064,10 @@ export async function runStxPriceStockRefresh(options: StxSyncOptions = {}): Pro
           const remappedResult = await parseStxRefreshRows(payload, dbProductId);
           const rows = remappedResult.rows;
           const eligibleIds = new Set(rows.map((r) => r.supplierVariantId));
-          const skipZeroStock = allowsStxStandardImport(
-            payload,
-            pickString(payload?.slug, payload?.url_key, payload?.urlKey, row?.urlKey)
-          );
           const zeroed = await zeroStockForStxVariantsNotInEligibleBatch(
             dbProductId,
             eligibleIds,
-            now,
-            { skip: skipZeroStock }
+            now
           );
           const shopify = await syncShopifyStockAfterRefresh(dbProductId, payload, rows, zeroed);
           return {
@@ -916,6 +1102,21 @@ export async function runStxPriceStockRefresh(options: StxSyncOptions = {}): Pro
       updated += await bulkUpdateSupplierVariants(batch.map(stxVariantSyncPatch), now, {
         updateGtinWhenProvided: false,
       });
+      const mappingRows = batch
+        .filter((row) => row.gtin && row.providerKey)
+        .map((row) => ({
+          supplierVariantId: row.supplierVariantId,
+          gtin: row.gtin,
+          providerKey: row.providerKey,
+          status: "SUPPLIER_GTIN",
+        }));
+      if (mappingRows.length > 0) {
+        const mapped = await bulkUpsertVariantMappings(mappingRows, now, {
+          doNotDowngradeFromMatched: true,
+          onlySetPendingIfMissing: true,
+        });
+        mappingsPromoted += mapped.inserted + mapped.updated;
+      }
     }
     // Persist cursor after each wave so retries skip already-rotated products.
     await bumpKickdbLastFetchedAt(
@@ -936,6 +1137,8 @@ export async function runStxPriceStockRefresh(options: StxSyncOptions = {}): Pro
     processedProducts,
     processedVariants,
     updatedCount: updated,
+    mappingsPromoted,
+    promotedPendingGtin,
     stockZeroed,
     shopifySoldoutZeroed,
     shopifyStockRestored,
@@ -1013,15 +1216,9 @@ export async function refreshStxProductByUrlKey(urlKey: string): Promise<StxSync
   const remappedResult = await parseStxRefreshRows(payload, dbProductId || slug);
   const rows = remappedResult.rows;
   const eligibleIds = new Set(rows.map((r) => r.supplierVariantId));
-  const skipZeroStock = allowsStxStandardImport(
-    payload,
-    pickString(payload?.slug, payload?.url_key, payload?.urlKey, row?.urlKey, slug)
-  );
   const stockZeroed =
     dbProductId.length > 0
-      ? await zeroStockForStxVariantsNotInEligibleBatch(dbProductId, eligibleIds, now, {
-          skip: skipZeroStock,
-        })
+      ? await zeroStockForStxVariantsNotInEligibleBatch(dbProductId, eligibleIds, now)
       : 0;
   const { zeroed: shopifySoldoutZeroed, restored: shopifyStockRestored } = await syncShopifyStockAfterRefresh(
     dbProductId,
@@ -1084,10 +1281,17 @@ export async function refreshStxProductByUrlKey(urlKey: string): Promise<StxSync
 
 export async function refreshStxProductsByKickdbProductIds(
   productIds: string[],
-  options: { concurrency?: number } = {}
+  options: { concurrency?: number; skipMarketplaceFeedPush?: boolean; pcktMinAgeHours?: number } = {}
 ): Promise<StxSyncResult> {
+  if (stxDataSource() === "pckt") {
+    // 20 products per call on pckt.sh; the ingest schedules the Galaxus feed push itself.
+    // Products fetched since the last pckt wave are skipped (same cached data).
+    const { refreshStxPricesViaPckt } = await import("@/pckt/refresh");
+    return refreshStxPricesViaPckt(productIds, { minAgeHours: options.pcktMinAgeHours });
+  }
   const startedAt = Date.now();
   const concurrency = Math.max(1, options.concurrency ?? 2);
+  const skipMarketplaceFeedPush = Boolean(options.skipMarketplaceFeedPush);
   const now = new Date();
 
   const cleanIds = Array.from(
@@ -1106,6 +1310,7 @@ export async function refreshStxProductsByKickdbProductIds(
 
   const limit = createLimiter(concurrency);
   const parsedRows: ParsedStxRow[] = [];
+  const failedProductIds: string[] = [];
 
   const chunks = await Promise.all(
     productIds.map((productId) =>
@@ -1136,20 +1341,16 @@ export async function refreshStxProductsByKickdbProductIds(
           const res = await fetchStockxProductByIdOrSlugRaw(fetchId);
           payload = res.product;
         } catch {
+          failedProductIds.push(cleanId);
           return empty;
         }
         const remappedResult = await parseStxRefreshRows(payload, cleanId);
         const rows = remappedResult.rows;
         const eligibleIds = new Set(rows.map((r) => r.supplierVariantId));
-        const skipZeroStock = allowsStxStandardImport(
-          payload,
-          pickString(payload?.slug, payload?.url_key, payload?.urlKey, kickRow?.urlKey)
-        );
         const stockZeroed = await zeroStockForStxVariantsNotInEligibleBatch(
           cleanId,
           eligibleIds,
-          now,
-          { skip: skipZeroStock }
+          now
         );
         const shopify = await syncShopifyStockAfterRefresh(cleanId, payload, rows, stockZeroed);
         return {
@@ -1196,7 +1397,7 @@ export async function refreshStxProductsByKickdbProductIds(
     );
   }
 
-  if (rows.length > 0) {
+  if (rows.length > 0 && !skipMarketplaceFeedPush) {
     scheduleStxRefreshMarketplaceFeedPush(rows.map((r) => r.supplierVariantId));
   }
 
@@ -1211,6 +1412,7 @@ export async function refreshStxProductsByKickdbProductIds(
     shopifySoldoutZeroed,
     shopifyStockRestored,
     remappedToCanonical,
+    skipMarketplaceFeedPush,
     durationMs,
   });
 
@@ -1222,6 +1424,7 @@ export async function refreshStxProductsByKickdbProductIds(
     mappingInserted: 0,
     mappingUpdated: 0,
     removedMissingOrIneligible: 0,
+    failedProductIds,
     stockZeroed,
     shopifySoldoutZeroed,
     shopifyStockRestored,

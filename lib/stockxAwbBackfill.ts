@@ -1,3 +1,4 @@
+import { clearRefreshBackoff, loadBackedOffIds, noteRefreshFailure } from "@/lib/stockxLifecycle/refreshBackoff";
 import { NextRequest } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import { extractAwbFromTrackingUrl, hashStockXStates } from "@/app/lib/stockxTracking";
@@ -12,10 +13,15 @@ import {
   markOrderMatchMetafieldsSynced,
   setSupplierOrderMetafields,
 } from "@/shopify/orders/setSupplierMetafields";
+import { stockxStatusNotTerminalWhere } from "@/lib/stockxBuyer/terminalStatus";
 
 const DETAIL_DELAY_MS = 400;
 const MAX_CONSECUTIVE_AUTH_FAILURES = 3;
 const CANDIDATE_POOL_MULTIPLIER = 6;
+/** An open link not refreshed for this long is read again before the recent ones. */
+const STALE_LINK_AFTER_MS = 24 * 60 * 60 * 1000;
+/** Statuses that mean the pair is already with us: nothing left to refresh (exact, plus any "DELIVER..." spelling). */
+const DELIVERED_STATUSES = ["BUYER_RECEIVED", "COMPLETE", "COMPLETED"] as const;
 /** Hourly cron: heal OrderMatches that have 03-… but never got chainId (pre-enrich buys). */
 const ENRICH_MISSING_CHAIN_LIMIT = 40;
 
@@ -61,7 +67,15 @@ export type AwbBackfillOptions = {
   includeFulfilled?: boolean;
   /** Cap for missing-chainId enrich pass (default 40). */
   enrichLimit?: number;
+  /**
+   * Soft wall-clock budget for this pass. When exhausted, returns partial results
+   * with abortedReason="budget_exhausted" so cron can finish before curl --max-time.
+   */
+  budgetMs?: number;
 };
+
+/** Shared abort reason when a timed cron pass stops early (partial OK). */
+export const AWB_BUDGET_EXHAUSTED = "budget_exhausted";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -133,7 +147,7 @@ export async function selectMissingChainIdCandidates(args: {
       stockxOrderNumber: { startsWith: "0" },
       shopifyCreatedAt: { gte: args.since },
       OR: [{ stockxChainId: null }, { stockxOrderId: null }],
-      NOT: { stockxStatus: { in: ["CANCELLED", "REFUNDED"] } },
+      AND: [stockxStatusNotTerminalWhere({ nullable: false })],
     },
     select: {
       id: true,
@@ -159,11 +173,13 @@ export async function enrichMissingChainIdCandidates(args: {
   since: Date;
   limit?: number;
   dryRun?: boolean;
+  deadlineAt?: number;
 }): Promise<{
   attempted: number;
   enriched: number;
   failed: number;
   items: AwbEnrichHealItem[];
+  budgetExhausted: boolean;
 }> {
   const limit = Math.min(
     Math.max(Number(args.limit ?? ENRICH_MISSING_CHAIN_LIMIT) || ENRICH_MISSING_CHAIN_LIMIT, 1),
@@ -173,8 +189,13 @@ export async function enrichMissingChainIdCandidates(args: {
   const items: AwbEnrichHealItem[] = [];
   let enriched = 0;
   let failed = 0;
+  let budgetExhausted = false;
 
   for (const [index, row] of candidates.entries()) {
+    if (args.deadlineAt != null && Date.now() >= args.deadlineAt) {
+      budgetExhausted = true;
+      break;
+    }
     const stockxOrderNumber = String(row.stockxOrderNumber || "").trim();
     const label = {
       shopifyOrderName: row.shopifyOrderName,
@@ -208,7 +229,7 @@ export async function enrichMissingChainIdCandidates(args: {
     }
   }
 
-  return { attempted: candidates.length, enriched, failed, items };
+  return { attempted: items.length, enriched, failed, items, budgetExhausted };
 }
 
 /**
@@ -224,13 +245,17 @@ export async function selectAwbCandidates(args: {
   limit: number;
   includeFulfilled: boolean;
 }) {
+  // Links whose last refreshes failed wait out a backoff: they must not hold the head of the oldest-first half.
+  const backedOff = await loadBackedOffIds("shopify");
+  const notBackedOff = backedOff.length ? { id: { notIn: backedOff } } : {};
   const pool = await prisma.orderMatch.findMany({
     where: {
+      ...notBackedOff,
       stockxChainId: { not: null },
       stockxOrderId: { not: null },
       stockxOrderNumber: { startsWith: "0" },
       shopifyCreatedAt: { gte: args.since },
-      NOT: { stockxStatus: { in: ["CANCELLED", "REFUNDED"] } },
+      AND: [stockxStatusNotTerminalWhere({ nullable: false })],
     },
     select: {
       id: true,
@@ -249,7 +274,44 @@ export async function selectAwbCandidates(args: {
     take: args.includeFulfilled ? args.limit : args.limit * CANDIDATE_POOL_MULTIPLIER,
   });
 
-  const orderIds = Array.from(new Set(pool.map((row) => row.shopifyOrderId).filter(Boolean)));
+  // Recency starves old open links (see galaxusAwbBackfill): half of every run goes to the open links refreshed
+  // LONGEST ago (updatedAt ASC). Each run moves its rows to the back, so every open link is re-read within a few
+  // runs. Cancelled / refunded / delivered links are skipped.
+  const oldestPool = await prisma.orderMatch.findMany({
+    where: {
+      ...notBackedOff,
+      stockxChainId: { not: null },
+      stockxOrderId: { not: null },
+      stockxOrderNumber: { startsWith: "0" },
+      shopifyCreatedAt: { gte: args.since },
+      updatedAt: { lt: new Date(Date.now() - STALE_LINK_AFTER_MS) },
+      AND: [
+        stockxStatusNotTerminalWhere({
+          nullable: false,
+          extraTerminal: DELIVERED_STATUSES,
+          extraContains: ["DELIVER"],
+        }),
+      ],
+    },
+    select: {
+      id: true,
+      shopifyOrderId: true,
+      shopifyOrderName: true,
+      stockxOrderNumber: true,
+      stockxChainId: true,
+      stockxOrderId: true,
+      stockxAwb: true,
+      stockxStatesHash: true,
+      supplierCost: true,
+      marginAmount: true,
+      marginPercent: true,
+    },
+    orderBy: { updatedAt: "asc" },
+    take: Math.max(1, Math.ceil(args.limit / 2)),
+  });
+  const orderIds = Array.from(
+    new Set([...oldestPool, ...pool].map((row) => row.shopifyOrderId).filter(Boolean))
+  );
   const fulfilledIds = new Set(
     args.includeFulfilled
       ? []
@@ -266,11 +328,23 @@ export async function selectAwbCandidates(args: {
   const fulfilledMissingAwb = args.includeFulfilled
     ? []
     : pool.filter((row) => fulfilledIds.has(row.shopifyOrderId) && !row.stockxAwb);
+  // Longest-unrefreshed first (already updatedAt ASC), then the recent ones: missing AWB first, parcel later.
+  const oldest = oldestPool.filter(
+    (row) => !fulfilledIds.has(row.shopifyOrderId) || args.includeFulfilled || !row.stockxAwb
+  );
+  const picked = new Set<string>();
   return [
+    ...oldest,
     ...open.filter((row) => !row.stockxAwb),
     ...fulfilledMissingAwb,
     ...open.filter((row) => Boolean(row.stockxAwb)),
-  ].slice(0, args.limit);
+  ]
+    .filter((row) => {
+      if (picked.has(row.id)) return false;
+      picked.add(row.id);
+      return true;
+    })
+    .slice(0, args.limit);
 }
 
 export async function runAwbBackfill(options: AwbBackfillOptions): Promise<AwbBackfillResult> {
@@ -293,14 +367,22 @@ export async function runAwbBackfill(options: AwbBackfillOptions): Promise<AwbBa
 
   // Heal backlog: orderNumber present but chainId/orderId missing (skipped by selectAwbCandidates).
   // Cap per run so hourly cron drains without blowing StockX rate limits. No customer email.
+  const deadlineAt =
+    options.budgetMs != null && Number.isFinite(options.budgetMs) && options.budgetMs > 0
+      ? Date.now() + Math.max(5_000, Math.floor(options.budgetMs))
+      : null;
+
   const enrichHeal = await enrichMissingChainIdCandidates({
     since,
     limit: enrichLimit,
     dryRun,
+    deadlineAt: deadlineAt ?? undefined,
   });
   if (enrichHeal.attempted > 0) {
     console.log(
-      `[STOCKX-AWB] enrich missing chainId: attempted=${enrichHeal.attempted} ok=${enrichHeal.enriched} fail=${enrichHeal.failed}`
+      `[STOCKX-AWB] enrich missing chainId: attempted=${enrichHeal.attempted} ok=${enrichHeal.enriched} fail=${enrichHeal.failed}${
+        enrichHeal.budgetExhausted ? " budget_exhausted" : ""
+      }`
     );
   }
 
@@ -311,9 +393,13 @@ export async function runAwbBackfill(options: AwbBackfillOptions): Promise<AwbBa
   let emailsSent = 0;
   let authFailures = 0;
   let consecutiveAuthFailures = 0;
-  let abortedReason: string | null = null;
+  let abortedReason: string | null = enrichHeal.budgetExhausted ? AWB_BUDGET_EXHAUSTED : null;
 
   for (const [index, candidate] of candidates.entries()) {
+    if (deadlineAt != null && Date.now() >= deadlineAt) {
+      abortedReason = AWB_BUDGET_EXHAUSTED;
+      break;
+    }
     const label = {
       shopifyOrderName: candidate.shopifyOrderName,
       stockxOrderNumber: candidate.stockxOrderNumber,
@@ -333,6 +419,8 @@ export async function runAwbBackfill(options: AwbBackfillOptions): Promise<AwbBa
           status: authFailed ? "AUTH_FAILED" : "ERROR",
           error: error || `HTTP ${httpStatus}`,
         });
+        // A link that cannot be read waits longer each time (a token problem is not the link's fault).
+        if (!authFailed && !dryRun) await noteRefreshFailure("shopify", candidate.id, error || `HTTP ${httpStatus}`);
         if (authFailed) {
           authFailures += 1;
           consecutiveAuthFailures += 1;
@@ -370,9 +458,13 @@ export async function runAwbBackfill(options: AwbBackfillOptions): Promise<AwbBa
         continue;
       }
 
-      await prisma.orderMatch.update({
-        where: { id: candidate.id },
+      // Guarded by the order number read at selection time (see galaxusAwbBackfill): a line re-bought while this
+      // run waited for StockX must not receive the old buy's status / parcel.
+      const written = await prisma.orderMatch.updateMany({
+        where: { id: candidate.id, stockxOrderNumber: candidate.stockxOrderNumber },
         data: {
+          // Every successful read moves the link to the back of the oldest-first queue, even when nothing changed.
+          updatedAt: new Date(),
           ...(awb ? { stockxAwb: awb, stockxTrackingUrl: trackingUrl } : {}),
           ...(stockxStatus ? { stockxStatus } : {}),
           ...(buyOrder?.checkoutType ? { stockxCheckoutType: buyOrder.checkoutType } : {}),
@@ -385,6 +477,11 @@ export async function runAwbBackfill(options: AwbBackfillOptions): Promise<AwbBa
             : {}),
         },
       });
+      if (!written.count) {
+        items.push({ ...label, status: "ERROR", error: "relinked_during_refresh: link now holds another purchase, answer dropped" });
+        continue;
+      }
+      await clearRefreshBackoff("shopify", candidate.id);
 
       // Keep Shopify supplier.* metafields (status / ETA / AWB) in sync with StockX.
       if (candidate.shopifyOrderId && candidate.stockxOrderNumber) {
@@ -461,6 +558,7 @@ export async function runAwbBackfill(options: AwbBackfillOptions): Promise<AwbBa
       }
     } catch (error: any) {
       items.push({ ...label, status: "ERROR", error: error?.message || "Unknown error" });
+      if (!dryRun) await noteRefreshFailure("shopify", candidate.id, error?.message || "Unknown error");
     }
 
     if (index + 1 < candidates.length) {

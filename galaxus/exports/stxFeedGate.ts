@@ -18,12 +18,14 @@
  *                         Semi-automated, hand-curated after running the detector.
  */
 
+import { feedGateKeysCacheMs, memoizeAsyncWithTtl } from "@/galaxus/exports/ttlMemo";
 import { prisma } from "@/app/lib/prisma";
 import { parseSupplierKeyFromVariantId } from "@/galaxus/exports/supplierKey";
 import {
   classifyStxBrand,
   STX_HARD_CAP_CHF,
 } from "@/galaxus/exports/stxBrandBuckets";
+import { galaxusStxFeedGateExemptProviderKeys } from "@/galaxus/exports/galaxusAssortmentExceptions";
 import aberrantOverrides from "@/galaxus/exports/stxAberrantOverrides.json";
 
 export const STX_NONFOCUS_MAX_CHF = 500;
@@ -49,6 +51,7 @@ function loadAberrantOverrideSet(): Set<string> {
 
 /** Cached at module load — JSON is committed, changes require a redeploy. */
 const ABERRANT_OVERRIDE_KEYS: ReadonlySet<string> = loadAberrantOverrideSet();
+const STX_FEED_GATE_EXEMPT_KEYS: ReadonlySet<string> = galaxusStxFeedGateExemptProviderKeys();
 
 export function isStxSupplierKey(input: {
   supplierKey?: string | null;
@@ -95,7 +98,8 @@ export function shouldOmitStxFromGalaxusFeed(input: {
   if (
     Number.isFinite(priceNum) &&
     priceNum > STX_NONFOCUS_MAX_CHF &&
-    classifyStxBrand(input.supplierBrand) === "MAINSTREAM"
+    classifyStxBrand(input.supplierBrand) === "MAINSTREAM" &&
+    !(providerKey && STX_FEED_GATE_EXEMPT_KEYS.has(providerKey.toUpperCase()))
   ) {
     return { omit: true, reason: "NONFOCUS_OVER_500" };
   }
@@ -108,9 +112,35 @@ export function shouldOmitStxFromGalaxusFeed(input: {
  * out of any CSV before upload — belt-and-braces for stale snapshots that predate
  * the row-level guard.
  *
- * Runs one DB scan; the query uses the `providerKey` index and filters in Postgres.
+ * Served by the partial index "SupplierVariant_stx_over500_idx" (STX rows priced above
+ * STX_NONFOCUS_MAX_CHF, ~70k of 1M): index-only scan, ~80 ms instead of a 3 GB seq scan.
+ * The index predicate hard-codes 500: lowering STX_NONFOCUS_MAX_CHF below it stays correct
+ * but falls back to the seq scan until the index is rebuilt.
  */
 export async function loadStxFeedGateProviderKeys(): Promise<Set<string>> {
+  // Callers add to / iterate the set: hand out a copy, keep the memoized one intact.
+  return new Set(await stxFeedGateKeysMemo.get());
+}
+
+/** Test helper. */
+export function __resetStxFeedGateKeysCache() {
+  stxFeedGateKeysMemo.reset();
+}
+
+/**
+ * Every feed upload asks for this set; it is reused for a few minutes inside the worker
+ * (GALAXUS_FEED_GATE_KEYS_CACHE_MS, default 10 min, 0 = off). The query itself is cheap
+ * since "SupplierVariant_stx_over500_idx" (it used to seq-scan ~3 GB, 12-60 s per call).
+ */
+const stxFeedGateKeysMemo = memoizeAsyncWithTtl(queryStxFeedGateProviderKeys, feedGateKeysCacheMs);
+
+async function queryStxFeedGateProviderKeys(): Promise<Set<string>> {
+  const exemptNonFocusSql =
+    STX_FEED_GATE_EXEMPT_KEYS.size > 0
+      ? ` AND UPPER("providerKey") NOT IN (${Array.from(STX_FEED_GATE_EXEMPT_KEYS)
+          .map((k) => `'${k.replace(/'/g, "''")}'`)
+          .join(",")})`
+      : "";
   const rows = await prisma.$queryRawUnsafe<Array<{ providerKey: string | null }>>(
     `
     SELECT "providerKey"
@@ -120,7 +150,7 @@ export async function loadStxFeedGateProviderKeys(): Promise<Set<string>> {
         price >= $1
         OR (
           price > $2
-          AND LOWER(COALESCE("supplierBrand", '')) NOT IN (${MAINSTREAM_EXEMPT_SQL_LIST})
+          AND LOWER(COALESCE("supplierBrand", '')) NOT IN (${MAINSTREAM_EXEMPT_SQL_LIST})${exemptNonFocusSql}
         )
       )
     `,

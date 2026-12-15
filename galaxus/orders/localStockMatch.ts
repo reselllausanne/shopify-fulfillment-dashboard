@@ -130,6 +130,8 @@ export function resolveGalaxusLocalStockCostChf(line: {
   styleSku?: string | null;
   offerSupplierSku?: string | null;
   shopifySku?: string | null;
+  /** Exact GTIN: COGS for generically named lines (Arc'teryx beanies, Nike Tech grey). */
+  gtin?: string | null;
 }): { costChf: number; label: string; matchReason: string } | null {
   const title = String(line.productName ?? line.description ?? "").trim();
   const sku =
@@ -137,7 +139,11 @@ export function resolveGalaxusLocalStockCostChf(line: {
     String(line.styleSku ?? "").trim() ||
     String(line.offerSupplierSku ?? "").trim() ||
     String(line.supplierSku ?? "").trim();
-  const rule = resolveInStockFixedPrice({ sku: sku || null, title: title || null });
+  const rule = resolveInStockFixedPrice({
+    sku: sku || null,
+    title: title || null,
+    gtin: String(line.gtin ?? "").trim() || null,
+  });
   if (!rule) return null;
   return {
     costChf: rule.costChf,
@@ -154,12 +160,17 @@ export function shouldAutoLocalStockMatch(line: {
   styleSku?: string | null;
   offerSupplierSku?: string | null;
   shopifySku?: string | null;
+  gtin?: string | null;
   warehouseMarkedShippedAt?: Date | string | null;
 }): { ok: boolean; reason: string; costChf: number } {
   const localQty = Number(line?.physicalStock?.qty ?? 0);
   const hasLiveStock = Number.isFinite(localQty) && localQty > 0;
   const alreadyShipped = Boolean(line?.warehouseMarkedShippedAt);
-  const fixed = resolveGalaxusLocalStockCostChf(line);
+  // Lane detection stays name/SKU only: a GTIN hit must never force LOCAL_STOCK
+  // once physical stock is gone (that unit gets bought on StockX).
+  const fixed = resolveGalaxusLocalStockCostChf({ ...line, gtin: null });
+  // Owned-unit COGS also resolves by GTIN (generic Galaxus names).
+  const ownedCostChf = resolveGalaxusLocalStockCostChf(line)?.costChf ?? 0;
 
   // Known warehouse apparel lane (Essentials / Bape / AP / boxers) → always LOCAL_STOCK
   // on Galaxus even if mirror qty already hit 0 after the sale reserved the unit.
@@ -180,7 +191,7 @@ export function shouldAutoLocalStockMatch(line: {
     return {
       ok: true,
       reason: "LOCAL_PHYSICAL_STOCK",
-      costChf: 0,
+      costChf: ownedCostChf,
     };
   }
 
@@ -188,7 +199,7 @@ export function shouldAutoLocalStockMatch(line: {
     return {
       ok: true,
       reason: "LOCAL_PHYSICAL_STOCK_AFTER_SHIP",
-      costChf: 0,
+      costChf: ownedCostChf,
     };
   }
 

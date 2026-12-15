@@ -3,7 +3,6 @@ import { fetchStockxProductByIdOrSlugRaw, pickPersistedKickdbBarcodes } from "@/
 import { digestProductFields, pickPersistedKickdbSizes, pickString } from "@/galaxus/kickdb/extract";
 import { ingestStxFromRawPayload } from "@/galaxus/jobs/stxSync";
 import { scheduleMarketplaceStockPush } from "@/inventory/marketplaceStockSync";
-import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { convergeVariant, type ConvergeVariantResult } from "@/shopify/inventory/convergence";
 import {
   createProductFullFlow,
@@ -14,58 +13,10 @@ import { resolveKickdbSlugForGtin } from "@/shopify/restock/resolveKickdbSlugFor
 import { findShopifyVariantByGtin } from "@/shopify/restock/shopifyRestockInventory";
 import { isEssentialsShopifyVariant } from "@/shopify/inventory/essentialsProduct";
 import { isAdminOnlyShopifyVariant } from "@/shopify/protection/adminOnlyProducts";
-import { isJmoneyPriceLockNote } from "@/shopify/inventory/locationConfig";
 import {
   decrementShopifyWebSaleStock,
   syncMirrorForGtinFromShopify,
 } from "@/shopify/orders/webSaleInventory";
-
-async function hasJmoneyPriceLockInDb(gtin: string): Promise<boolean> {
-  const prismaAny = prisma as any;
-  const row = await prismaAny.supplierVariant
-    .findFirst({
-      where: { gtin },
-      orderBy: [{ updatedAt: "desc" }],
-      select: { manualLock: true, manualNote: true },
-    })
-    .catch(() => null);
-  if (!row) return false;
-  return Boolean(row.manualLock) && isJmoneyPriceLockNote(row.manualNote);
-}
-
-/**
- * Shopify-side JMoney signal. Survives DB manualNote drift (past cleanup wiped
- * jmoney notes → post-sale ran createProductFullFlow and relisted Chemin qty).
- *
- * ONLY the product tag `jmoney-kicks`. Do NOT treat bare `custom.price_locked`
- * as JMoney — liquidation soldes also sets price_locked=true, and that false
- * positive skipped unlock + KickDB upsert so sold-out liquidations kept the
- * Sale badge (compareAt) and never fully exited soldes.
- */
-async function hasJmoneyPriceLockOnShopify(variantId: string | null | undefined): Promise<boolean> {
-  const id = String(variantId ?? "").trim();
-  if (!id) return false;
-  try {
-    const { data } = await shopifyGraphQL<{
-      productVariant: {
-        product: { tags: string[] } | null;
-      } | null;
-    }>(
-      `query($id: ID!) {
-        productVariant(id: $id) {
-          product { tags }
-        }
-      }`,
-      { id }
-    );
-    const tags = (data?.productVariant?.product?.tags ?? []).map((t) =>
-      String(t ?? "").toLowerCase()
-    );
-    return tags.includes("jmoney-kicks");
-  } catch {
-    return false;
-  }
-}
 
 export type PostSaleRefreshOptions = {
   /** Units sold on this paid order line — decrements home/warehouse stock before converge. */
@@ -137,24 +88,16 @@ export async function refreshAfterShopifySale(
 
   let isEssentials = false;
   let isAdminOnly = false;
-  let shopifyMatchVariantId: string | null = null;
   try {
     const { match } = await findShopifyVariantByGtin(cleanGtin);
     isEssentials = isEssentialsShopifyVariant(match);
     isAdminOnly = isAdminOnlyShopifyVariant(match?.variantId, match?.productId);
-    shopifyMatchVariantId = match?.variantId ?? null;
   } catch {
     // Non-fatal — fall through to StockX refresh attempt.
   }
 
-  const [dbJmoneyLocked, shopifyJmoneyLocked] = await Promise.all([
-    hasJmoneyPriceLockInDb(cleanGtin),
-    hasJmoneyPriceLockOnShopify(preferredVariantId ?? shopifyMatchVariantId),
-  ]);
-  const jmoneyLocked = dbJmoneyLocked || shopifyJmoneyLocked;
-  if (jmoneyLocked) {
-    warnings.push("JMoney Kickz price lock — unlock/reprice skipped");
-  } else if (!isAdminOnly) {
+  // JMoney / Money Kickz is stopped (2026-12-09): a jmoney tag or note no longer skips unlock / reprice.
+  if (!isAdminOnly) {
     const unlock = await unlockShopifyPriceByBarcode(cleanGtin);
     if (!unlock.ok && unlock.error && unlock.error !== "empty_barcode") {
       warnings.push(`unlock: ${unlock.error}`);
@@ -181,7 +124,7 @@ export async function refreshAfterShopifySale(
   const stillLiquidation = convergence?.desired === "liquidation";
 
   let kickdbSync: PostSaleRefreshResult["kickdbSync"];
-  if (isEssentials || isAdminOnly || jmoneyLocked) {
+  if (isEssentials || isAdminOnly) {
     kickdbSync = { ok: true, updated: 0, error: null };
   } else if (!stillLiquidation) {
     // Fresh KickDB → STX DB before Shopify upsert (price + stock source of truth).
@@ -204,8 +147,6 @@ export async function refreshAfterShopifySale(
       action: isAdminOnly ? "skipped_admin_only" : "skipped",
       error: null,
     };
-  } else if (jmoneyLocked) {
-    shopifyRefresh = { ok: true, action: "skipped_jmoney_price_lock", error: null };
   } else if (stillLiquidation) {
     shopifyRefresh = { ok: true, action: "skipped_liquidation", error: null };
   } else if (skipDropshipRelist) {

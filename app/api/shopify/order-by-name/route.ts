@@ -35,7 +35,13 @@ query OrderByName($first: Int!, $query: String!) {
         cancelledAt
         displayFinancialStatus
         displayFulfillmentStatus
-        customer { displayName }
+        email
+        customer {
+          displayName
+          firstName
+          lastName
+          defaultEmailAddress { emailAddress }
+        }
         shippingLines(first: 5) {
           edges {
             node {
@@ -79,6 +85,8 @@ query OrderByName($first: Int!, $query: String!) {
               quantity
               fulfillableQuantity
               variantTitle
+              image { url }
+              product { id handle }
               customAttributes {
                 key
                 value
@@ -137,15 +145,21 @@ export async function POST(req: Request) {
     const node = data?.orders?.edges?.[0]?.node;
     if (!node) {
       console.log(`[SHOPIFY] Order not found: ${orderName}`);
-      return NextResponse.json({ lineItems: [] });
+      return NextResponse.json({ lineItems: [], found: false });
     }
 
     if (shouldSkipOrderForFulfillmentMatching(node)) {
       console.log(`[SHOPIFY] Order skipped (cancelled / void / refunded): ${orderName}`);
-      return NextResponse.json({ lineItems: [] });
+      return NextResponse.json({ lineItems: [], found: true });
     }
 
     const riskNorm = normalizeOrderRisk(node.risk);
+
+    const customerName = node.customer?.displayName ?? null;
+    const customerFirstName = node.customer?.firstName ?? null;
+    const customerLastName = node.customer?.lastName ?? null;
+    const customerEmail =
+      node.customer?.defaultEmailAddress?.emailAddress ?? node.email ?? null;
 
     const orderShippingLines = (node.shippingLines?.edges ?? [])
       .map((edge: any) => edge?.node)
@@ -197,9 +211,9 @@ export async function POST(req: Request) {
           shopifyTotalPrice: Number.parseFloat(String(totalAmount)) || 0,
           shopifyCurrencyCode: currencyCode,
           shopifyCreatedAt: node.createdAt,
-          shopifyCustomerEmail: null,
-          shopifyCustomerFirstName: null,
-          shopifyCustomerLastName: null,
+          shopifyCustomerEmail: customerEmail,
+          shopifyCustomerFirstName: customerFirstName,
+          shopifyCustomerLastName: customerLastName,
         });
         continue;
       }
@@ -225,10 +239,16 @@ export async function POST(req: Request) {
         createdAt: node.createdAt,
         displayFinancialStatus: node.displayFinancialStatus ?? null,
         displayFulfillmentStatus: node.displayFulfillmentStatus ?? null,
-        customerName: node.customer?.displayName ?? null,
+        customerName,
+        customerEmail,
+        customerFirstName,
+        customerLastName,
         lineItemId: li.id,
+        lineItemImageUrl: li.image?.url ?? null,
         title,
         sku: li.sku ?? null,
+        productId: li.product?.id ?? null,
+        productHandle: li.product?.handle ?? null,
         variantTitle,
         sizeEU,
         quantity: qty,
@@ -266,7 +286,7 @@ export async function POST(req: Request) {
 
     console.log(`[SHOPIFY] Found order ${orderName} with ${lineItems.length} line items`);
 
-    return NextResponse.json({ lineItems });
+    return NextResponse.json({ lineItems, found: true });
   } catch (err: any) {
     console.error("[/api/shopify/order-by-name] error:", err);
     return NextResponse.json(

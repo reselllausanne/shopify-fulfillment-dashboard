@@ -23,6 +23,7 @@ export type GalaxusProductKind =
   | "tumbler"
   | "watch"
   | "lego"
+  | "plush"
   | "tradingcard"
   | "boardgame"
   | "cardgame"
@@ -230,6 +231,8 @@ export type GalaxusProductKind =
   | "robot_accessory"
   /** Manufactum / XNT home + fashion accessories (partner category hints; Galaxus AI remaps). */
   | "belt"
+  | "football_boots"
+  | "collectible_figure"
   | "gloves"
   | "scarf"
   | "dress"
@@ -270,6 +273,8 @@ export const GALAXUS_CATEGORY_PATHS: Record<GalaxusProductKind, string> = {
   tumbler: "Sport + Toys > Wasserflaschen + Thermosflaschen",
   watch: "Mode > Alles in Mode > Uhren",
   lego: "Sport + Toys > LEGO",
+  // Soft toys blocked by assortmentPolicy (reason plush); path only for logs / edge cases.
+  plush: "Spielzeug > Kuscheltiere",
   tradingcard: "Sport + Toys > Sammelkarten",
   boardgame: "Sport + Toys > Brettspiele",
   cardgame: "Sport + Toys > Kartenspiele",
@@ -490,6 +495,10 @@ export const GALAXUS_CATEGORY_PATHS: Record<GalaxusProductKind, string> = {
   robot_accessory:
     "IT + Multimedia > Drohnen + Elektronik > Robotik + Elektrotechnik > Robotik > Robotik Zubehör",
   belt: "Mode > Alles in Mode > Accessoires > Gürtel",
+  // Producttypes.xlsx (Partner Help Center): Sports > Ball sports > Football > Football boots
+  football_boots: "Sport > Ballsport > Fussball > Fussballschuhe",
+  // Producttypes.xlsx: Toys > Dolls + Soft toys > Collectable figures
+  collectible_figure: "Spielzeug > Puppen + Kuscheltiere > Sammelfiguren",
   gloves: "Mode > Alles in Mode > Accessoires > Handschuhe",
   scarf: "Mode > Alles in Mode > Accessoires > Schals + Tücher",
   dress: "Mode > Alles in Mode > Bekleidung > Kleider",
@@ -507,12 +516,28 @@ export const GALAXUS_CATEGORY_PATHS: Record<GalaxusProductKind, string> = {
   unknown: "Mode > Alles in Mode > Schuhe > Sneakers",
 };
 
+/**
+ * Suppliers whose catalogue is (almost) all footwear: no keyword hit still means "sneakers"
+ * (StockX/GOAT titles like "Jordan 1 Retro High OG Chicago" carry no shoe word).
+ * Every other supplier (HAW toys/condoms, ALT appliances, VEN batteries, EXL toys, BWZ baby, …)
+ * used to inherit the same Sneakers fallback and shipped to Galaxus as
+ * "Mode > Alles in Mode > Schuhe > Sneakers" (Galaxus complaint, 2026-11-11).
+ * They now resolve to "unknown", which the assortment policy blocks ("unclassified").
+ * Kill switch: GALAXUS_DEFAULT_SNEAKERS_ALL=1 restores the old fallback.
+ */
+export const SNEAKER_DEFAULT_SUPPLIERS: ReadonlySet<string> = new Set(["stx", "ner", "gld", "nso"]);
+
 /** Default kind when no signal matches — supplier-aware. */
 export function defaultGalaxusProductKind(supplierKey?: string | null): GalaxusProductKind {
-  if (String(supplierKey ?? "").toLowerCase() === "wel") return "boardgame";
-  if (String(supplierKey ?? "").toLowerCase() === "rei") return "passive_component";
-  if (String(supplierKey ?? "").toLowerCase() === "xnt") return "home_accessory";
-  return "sneakers";
+  const key = String(supplierKey ?? "").toLowerCase();
+  if (key === "wel") return "boardgame";
+  if (key === "rei") return "passive_component";
+  if (key === "xnt") return "home_accessory";
+  // Callers that do not know the supplier keep the legacy fallback.
+  if (!key) return "sneakers";
+  if (SNEAKER_DEFAULT_SUPPLIERS.has(key)) return "sneakers";
+  if (String(process.env.GALAXUS_DEFAULT_SNEAKERS_ALL ?? "").trim() === "1") return "sneakers";
+  return "unknown";
 }
 
 export function galaxusCategoryPathForKind(

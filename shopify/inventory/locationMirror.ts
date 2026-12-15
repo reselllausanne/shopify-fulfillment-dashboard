@@ -157,6 +157,51 @@ async function pageLocationLevels(
   return { rows, pages, capped };
 }
 
+export type PhysicalLevel = { available: number; gtin: string | null };
+
+/** Key for one (variant, location) level in a physical snapshot. */
+export function physicalLevelKey(shopifyVariantId: string, locationId: string): string {
+  return `${shopifyVariantId}|${locationId}`;
+}
+
+/**
+ * GTINs whose physical qty differs between two snapshots. A level missing from a
+ * snapshot counts as 0, so new stock and sell-outs both show up.
+ */
+export function changedPhysicalGtins(
+  before: Map<string, PhysicalLevel>,
+  after: Map<string, PhysicalLevel>
+): string[] {
+  const out = new Set<string>();
+  const keys = new Set([...before.keys(), ...after.keys()]);
+  for (const key of keys) {
+    const prev = before.get(key);
+    const next = after.get(key);
+    if ((prev?.available ?? 0) === (next?.available ?? 0)) continue;
+    const gtin = String(next?.gtin ?? prev?.gtin ?? "").trim();
+    if (gtin) out.add(gtin);
+  }
+  return Array.from(out).sort();
+}
+
+async function loadStockedPhysicalLevels(): Promise<Map<string, PhysicalLevel>> {
+  const rows = await prisma.shopifyVariantLocationStock.findMany({
+    where: {
+      locationId: { in: PHYSICAL_LOCATIONS.map((l) => l.id) },
+      available: { gt: 0 },
+    },
+    select: { shopifyVariantId: true, locationId: true, available: true, gtin: true },
+  });
+  const levels = new Map<string, PhysicalLevel>();
+  for (const row of rows) {
+    levels.set(physicalLevelKey(row.shopifyVariantId, row.locationId), {
+      available: row.available,
+      gtin: row.gtin,
+    });
+  }
+  return levels;
+}
+
 export type LocationSyncResult = {
   locationName: string;
   sourceType: string;
@@ -200,7 +245,27 @@ async function upsertRow(location: LocationConfig, row: SeenRow, now: Date): Pro
   await upsertLocationStockRow(location, row, now);
 }
 
-async function zeroOutUnseen(location: LocationConfig, seenIds: string[], now: Date): Promise<number> {
+async function zeroOutUnseen(
+  location: LocationConfig,
+  seenIds: string[],
+  now: Date,
+  options: { allowEmptySeen?: boolean } = {}
+): Promise<number> {
+  // Empty seen + allowEmptySeen=false → refuse wipe. Bulk JSONL can miss every
+  // stocked level (parent/child order) and previously zeroed the whole warehouse.
+  if (seenIds.length === 0 && options.allowEmptySeen !== true) {
+    const previous = await prisma.shopifyVariantLocationStock.count({
+      where: { locationId: location.id, available: { gt: 0 } },
+    });
+    if (previous > 0) {
+      console.error(
+        `[LOCATION-MIRROR] refuse zero-out ${location.name}: seen=0 but mirror still has ${previous} stocked rows`
+      );
+      return 0;
+    }
+    return 0;
+  }
+
   const toZero =
     seenIds.length > 0
       ? await prisma.shopifyVariantLocationStock.findMany({
@@ -260,7 +325,10 @@ export async function syncAllLocations(options: {
     const { rows, pages, capped } = await pageLocationLevels(location, maxPages, delayMs);
     const now = new Date();
     for (const row of rows) await upsertRow(location, row, now);
-    const zeroedOut = await zeroOutUnseen(location, rows.map((r) => r.shopifyVariantId), now);
+    // Paginated path: empty seen is trustworthy (we walked the location).
+    const zeroedOut = await zeroOutUnseen(location, rows.map((r) => r.shopifyVariantId), now, {
+      allowEmptySeen: true,
+    });
     results.push({
       locationName: location.name,
       sourceType: location.sourceType,
@@ -373,12 +441,16 @@ export async function syncAllLocationsBulk(options: { timeoutMs?: number } = {})
   ok: boolean;
   locations: LocationSyncResult[];
   variantsSeen: number;
+  /** GTINs whose physical qty changed in this run (feeds must re-read them). */
+  changedGtins: string[];
   ms: number;
 }> {
   const startedAt = Date.now();
   const timeoutMs = options.timeoutMs ?? 15 * 60 * 1000;
 
   const physicalIds = new Set(PHYSICAL_LOCATIONS.map((l) => l.id));
+  const levelsBefore = await loadStockedPhysicalLevels();
+  const levelsAfter = new Map<string, PhysicalLevel>();
 
   await startBulkOperation();
   const url = await pollBulkOperation(timeoutMs);
@@ -390,12 +462,24 @@ export async function syncAllLocationsBulk(options: { timeoutMs?: number } = {})
   // inventory-level lines. In bulk exports an inventory-level's __parentId is
   // the ProductVariant id (the inline `inventoryItem` is NOT a separate node),
   // so we key the map by variant id.
-  const variantById = new Map<
-    string,
-    { variantId: string; inventoryItemId: string; sku: string | null; gtin: string | null }
-  >();
+  type VariantInfo = {
+    variantId: string;
+    inventoryItemId: string;
+    sku: string | null;
+    gtin: string | null;
+  };
+  type PendingLevel = {
+    parentId: string;
+    locId: string;
+    available: number;
+  };
+
+  const variantById = new Map<string, VariantInfo>();
   const seenByLocation = new Map<string, Set<string>>();
   for (const l of PHYSICAL_LOCATIONS) seenByLocation.set(l.id, new Set());
+  // InventoryLevel lines can arrive before their ProductVariant parent in JSONL.
+  const pendingByParent = new Map<string, PendingLevel[]>();
+  let orphanLevelsDropped = 0;
 
   const now = new Date();
   let variantsSeen = 0;
@@ -403,6 +487,40 @@ export async function syncAllLocationsBulk(options: { timeoutMs?: number } = {})
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+
+  const applyLevel = async (variant: VariantInfo, locId: string, available: number) => {
+    if (available <= 0) return;
+    if (isRetiredSupplierSku(variant.sku)) return;
+    const location = PHYSICAL_LOCATIONS.find((l) => l.id === locId);
+    if (!location) return;
+    await upsertRow(
+      location,
+      {
+        shopifyVariantId: variant.variantId,
+        inventoryItemId: variant.inventoryItemId,
+        sku: variant.sku,
+        gtin: variant.gtin,
+        available,
+      },
+      now
+    );
+    seenByLocation.get(locId)!.add(variant.variantId);
+    levelsAfter.set(physicalLevelKey(variant.variantId, locId), { available, gtin: variant.gtin });
+  };
+
+  const flushPendingFor = async (parentKey: string) => {
+    const pending = pendingByParent.get(parentKey);
+    if (!pending?.length) return;
+    pendingByParent.delete(parentKey);
+    const variant = variantById.get(parentKey);
+    if (!variant) {
+      orphanLevelsDropped += pending.length;
+      return;
+    }
+    for (const level of pending) {
+      await applyLevel(variant, level.locId, level.available);
+    }
+  };
 
   const handleLine = async (line: string) => {
     if (!line.trim()) return;
@@ -417,7 +535,7 @@ export async function syncAllLocationsBulk(options: { timeoutMs?: number } = {})
     // it to the variant id or the inventoryItem id.
     if (typeof obj.id === "string" && obj.id.includes("/ProductVariant/")) {
       variantsSeen += 1;
-      const info = {
+      const info: VariantInfo = {
         variantId: obj.id,
         inventoryItemId: obj.inventoryItem?.id ?? "",
         sku: obj.sku ?? null,
@@ -425,9 +543,11 @@ export async function syncAllLocationsBulk(options: { timeoutMs?: number } = {})
       };
       variantById.set(obj.id, info);
       if (info.inventoryItemId) variantById.set(info.inventoryItemId, info);
+      await flushPendingFor(obj.id);
+      if (info.inventoryItemId) await flushPendingFor(info.inventoryItemId);
       return;
     }
-    // Inventory-level line: __parentId = ProductVariant id, plus location.
+    // Inventory-level line: __parentId = ProductVariant or InventoryItem id.
     if (obj.__parentId && obj.location?.id) {
       const locId = obj.location.id;
       if (!physicalIds.has(locId)) return;
@@ -436,17 +556,13 @@ export async function syncAllLocationsBulk(options: { timeoutMs?: number } = {})
         : 0;
       if (available <= 0) return;
       const variant = variantById.get(obj.__parentId);
-      if (!variant) return;
-      if (isRetiredSupplierSku(variant.sku)) return;
-      const location = PHYSICAL_LOCATIONS.find((l) => l.id === locId)!;
-      await upsertRow(location, {
-        shopifyVariantId: variant.variantId,
-        inventoryItemId: variant.inventoryItemId,
-        sku: variant.sku,
-        gtin: variant.gtin,
-        available,
-      }, now);
-      seenByLocation.get(locId)!.add(variant.variantId);
+      if (!variant) {
+        const list = pendingByParent.get(obj.__parentId) ?? [];
+        list.push({ parentId: obj.__parentId, locId, available });
+        pendingByParent.set(obj.__parentId, list);
+        return;
+      }
+      await applyLevel(variant, locId, available);
     }
   };
 
@@ -464,10 +580,38 @@ export async function syncAllLocationsBulk(options: { timeoutMs?: number } = {})
   }
   if (buffer.trim()) await handleLine(buffer);
 
+  // Leftover levels whose parent never appeared — do not invent stock; count only.
+  for (const [, pending] of pendingByParent) orphanLevelsDropped += pending.length;
+  pendingByParent.clear();
+  if (orphanLevelsDropped > 0) {
+    console.warn(`[LOCATION-MIRROR] bulk orphan inventory levels dropped=${orphanLevelsDropped}`);
+  }
+
+  const totalStocked = Array.from(seenByLocation.values()).reduce((n, s) => n + s.size, 0);
+  if (totalStocked === 0 && variantsSeen > 1000) {
+    console.error(
+      `[LOCATION-MIRROR] bulk saw variants=${variantsSeen} but stocked=0 — skip zero-out, abort ok=false`
+    );
+    return {
+      ok: false,
+      locations: PHYSICAL_LOCATIONS.map((location) => ({
+        locationName: location.name,
+        sourceType: location.sourceType,
+        stocked: 0,
+        zeroedOut: 0,
+        pages: 0,
+        capped: false,
+      })),
+      variantsSeen,
+      changedGtins: [],
+      ms: Date.now() - startedAt,
+    };
+  }
+
   const results: LocationSyncResult[] = [];
   for (const location of PHYSICAL_LOCATIONS) {
     const seen = Array.from(seenByLocation.get(location.id) ?? []);
-    const zeroedOut = await zeroOutUnseen(location, seen, now);
+    const zeroedOut = await zeroOutUnseen(location, seen, now, { allowEmptySeen: false });
     results.push({
       locationName: location.name,
       sourceType: location.sourceType,
@@ -483,5 +627,11 @@ export async function syncAllLocationsBulk(options: { timeoutMs?: number } = {})
   );
   void reconcilePhysicalInStockMetafields().catch(() => {});
 
-  return { ok: true, locations: results, variantsSeen, ms: Date.now() - startedAt };
+  return {
+    ok: true,
+    locations: results,
+    variantsSeen,
+    changedGtins: changedPhysicalGtins(levelsBefore, levelsAfter),
+    ms: Date.now() - startedAt,
+  };
 }

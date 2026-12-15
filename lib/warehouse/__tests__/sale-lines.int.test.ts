@@ -1,0 +1,260 @@
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import * as putaway from "../putaway";
+import * as saleLines from "../saleLines";
+import * as sales from "../sales";
+import * as units from "../units";
+import { HAS_DB, closeTestDb, expectCode, makeItem, makeReceivingBatch, makeWorld, op, randomGtin, receiveOne, type World } from "./harness";
+
+const d = describe.skipIf(!HAS_DB);
+
+/** One pair received, controlled and put away on a level. */
+async function shelved(w: World, itemId: string, level = 0) {
+  const batch = await makeReceivingBatch(w);
+  const { unit } = await receiveOne(w, batch.id, itemId);
+  await units.setUnitQcState(w.db, { opKey: op("qc"), unitId: unit.id, qcState: "PASSED" }, w.ctx);
+  await putaway.relocateUnit(w.db, { opKey: op("mv"), unitId: unit.id, toLocationId: w.levels[level].id, reason: "Rangement test" }, w.ctx);
+  return unit;
+}
+
+/** A source the test drives by hand: what is open, and what became of the rest. */
+function fakeSource() {
+  const state = { open: [] as saleLines.SaleLineInput[], fates: [] as saleLines.LineFate[], asked: [] as string[] };
+  saleLines.setSaleLineSource({
+    listOpen: async () => state.open,
+    resolveFates: async (lines) => {
+      state.asked = lines.map((l) => l.id);
+      return state.fates;
+    },
+  });
+  return state;
+}
+
+// The database is shared with the other suites: every test works on its own channel code.
+const newChannel = () => `T${randomUUID().replace(/-/g, "").slice(0, 10).toUpperCase()}`;
+const line = (channel: string, n: string, gtin: string | null, patch: Partial<saleLines.SaleLineInput> = {}): saleLines.SaleLineInput => ({
+  channel,
+  orderRef: `#${n}`,
+  orderKey: `order-${n}`,
+  lineRef: `line-${n}`,
+  gtin,
+  productName: "Paire de test",
+  sizeLabel: "42",
+  customerName: "Client Test",
+  express: false,
+  orderDate: "2026-12-01T10:00:00.000Z",
+  openQuantity: 1,
+  ...patch,
+});
+const mine = (board: saleLines.SaleBoard, channel: string) => ({
+  toPrepare: board.toPrepare.filter((l) => l.channel === channel),
+  toName: board.toName.filter((l) => l.channel === channel),
+  toPutBack: board.toPutBack.filter((l) => l.channel === channel),
+  elsewhere: board.elsewhere.filter((l) => l.channel === channel),
+  dismissed: board.dismissed.filter((l) => l.channel === channel),
+});
+const unitState = async (w: World, id: string) =>
+  (await w.db.$queryRaw<{ presence: string; outReason: string | null; currentLocationId: string | null; saleState: string }[]>`
+    SELECT "presence", "outReason", "currentLocationId", "saleState" FROM "WarehouseUnit" WHERE "id" = ${id}`)[0];
+
+d("sale lines — the order lines the stock must serve", () => {
+  beforeEach(() => {
+    process.env.WAREHOUSE_SALES_LINK_ENABLED = "true";
+  });
+  afterAll(async () => {
+    saleLines.setSaleLineSource(null);
+    delete process.env.WAREHOUSE_SALES_LINK_ENABLED;
+    await closeTestDb();
+  });
+
+  it("does nothing while the link is off", async () => {
+    const w = await makeWorld();
+    const src = fakeSource();
+    const ch = newChannel();
+    src.open = [line(ch, "0001", randomGtin())];
+    process.env.WAREHOUSE_SALES_LINK_ENABLED = "false";
+    const r = await saleLines.syncSaleLines(w.db);
+    expect(r.enabled).toBe(false);
+    expect((await saleLines.getSaleBoard(w.db)).enabled).toBe(false);
+    await expectCode(saleLines.getSaleLine(w.db, ch, "line-0001"), "NOT_FOUND");
+  });
+
+  it("shows where the pair is, and sets apart a line the labelled stock cannot serve", async () => {
+    const w = await makeWorld();
+    const item = await makeItem(w.db);
+    const unit = await shelved(w, item.id);
+    const src = fakeSource();
+    const ch = newChannel();
+    src.open = [line(ch, "1001", item.gtin as string), line(ch, "1002", randomGtin())];
+    const r = await saleLines.syncSaleLines(w.db);
+    expect(r.enabled).toBe(true);
+    const board = mine(await saleLines.getSaleBoard(w.db), ch);
+    expect(board.toPrepare.map((l) => l.orderRef)).toEqual(["#1001"]);
+    expect(board.toPrepare[0].missing).toBe(1);
+    expect(board.toPrepare[0].candidates.map((c) => c.unitId)).toEqual([unit.id]);
+    expect(board.toPrepare[0].candidates[0].locationCode).toBe(w.levels[0].code);
+    expect(board.elsewhere.map((l) => l.orderRef)).toEqual(["#1002"]);
+  });
+
+  it("never concludes from an absence; a shipped line lets its reserved pair leave, once", async () => {
+    const w = await makeWorld();
+    const item = await makeItem(w.db);
+    const unit = await shelved(w, item.id);
+    const src = fakeSource();
+    const ch = newChannel();
+    src.open = [line(ch, "2001", item.gtin as string)];
+    await saleLines.syncSaleLines(w.db);
+    await sales.reserveUnitForLine(w.db, { opKey: op("rs"), unitId: unit.id, channel: ch, orderRef: "#2001", lineRef: "line-2001", allowStorageOnly: true }, w.ctx);
+    expect(mine(await saleLines.getSaleBoard(w.db), ch).toPrepare[0].missing).toBe(0);
+
+    // The line is no longer listed and the source has no answer: it stays open, the pair stays reserved.
+    src.open = [];
+    await saleLines.syncSaleLines(w.db);
+    expect(src.asked).toContain(`${ch}:line-2001`);
+    expect((await saleLines.getSaleLine(w.db, ch, "line-2001")).state).toBe("OPEN");
+    expect((await unitState(w, unit.id)).presence).toBe("PRESENT");
+
+    src.fates = [{ channel: ch, lineRef: "line-2001", fate: "SHIPPED", note: "Colis parti" }];
+    const r = await saleLines.syncSaleLines(w.db);
+    expect(r.closed).toBeGreaterThanOrEqual(1);
+    expect(await unitState(w, unit.id)).toMatchObject({ presence: "OUT", outReason: "SOLD", currentLocationId: null });
+    const board = mine(await saleLines.getSaleBoard(w.db), ch);
+    expect(board.toPrepare).toEqual([]);
+    expect(board.toName).toEqual([]);
+
+    // A second pass changes nothing.
+    const before = (await units.getUnitDetail(w.db, unit.id)).movements.length;
+    await saleLines.syncSaleLines(w.db);
+    expect((await units.getUnitDetail(w.db, unit.id)).movements.length).toBe(before);
+  });
+
+  it("asks which pair left when a parcel went without one, and lets a wrong answer be undone", async () => {
+    const w = await makeWorld();
+    const item = await makeItem(w.db);
+    const unit = await shelved(w, item.id, 1);
+    const src = fakeSource();
+    const ch = newChannel();
+    src.open = [line(ch, "3001", item.gtin as string)];
+    await saleLines.syncSaleLines(w.db);
+    src.open = [];
+    src.fates = [{ channel: ch, lineRef: "line-3001", fate: "SHIPPED" }];
+    await saleLines.syncSaleLines(w.db);
+
+    let board = mine(await saleLines.getSaleBoard(w.db), ch);
+    expect(board.toName.map((l) => l.orderRef)).toEqual(["#3001"]);
+    expect(board.toName[0].missing).toBe(1);
+    expect(board.toName[0].candidates.map((c) => c.unitId)).toEqual([unit.id]);
+
+    const shipped = await sales.shipUnitForLine(w.db, { opKey: op("sd"), unitId: unit.id, channel: ch, orderRef: "#3001", lineRef: "line-3001", allowStorageOnly: true }, w.ctx);
+    expect((await unitState(w, unit.id)).presence).toBe("OUT");
+    expect(mine(await saleLines.getSaleBoard(w.db), ch).toName).toEqual([]);
+
+    // Wrong pair: it goes back to its address, with the state it had, and the line asks again.
+    await expectCode(sales.cancelShipment(w.db, { opKey: op("cs"), allocationId: shipped.allocationId, reason: "" }, w.ctx), "INVALID_INPUT");
+    const undone = await sales.cancelShipment(w.db, { opKey: op("cs"), allocationId: shipped.allocationId, reason: "Mauvaise paire scannée" }, w.ctx);
+    expect(undone.locationId).toBe(w.levels[1].id);
+    expect(await unitState(w, unit.id)).toMatchObject({ presence: "PRESENT", outReason: null, currentLocationId: w.levels[1].id, saleState: "STORAGE_ONLY" });
+    board = mine(await saleLines.getSaleBoard(w.db), ch);
+    expect(board.toName.map((l) => l.orderRef)).toEqual(["#3001"]);
+    // An exit is undone once.
+    await expectCode(sales.cancelShipment(w.db, { opKey: op("cs"), allocationId: shipped.allocationId, reason: "Encore" }, w.ctx), "UNIT_STATE_CONFLICT");
+    // The automatic pass does not take the pair out again.
+    await saleLines.syncSaleLines(w.db);
+    expect((await unitState(w, unit.id)).presence).toBe("PRESENT");
+  });
+
+  it("a cancelled order keeps its reserved pair until a person puts it back", async () => {
+    const w = await makeWorld();
+    const item = await makeItem(w.db);
+    const unit = await shelved(w, item.id);
+    const src = fakeSource();
+    const ch = newChannel();
+    src.open = [line(ch, "4001", item.gtin as string)];
+    await saleLines.syncSaleLines(w.db);
+    const r = await sales.reserveUnitForLine(w.db, { opKey: op("rs"), unitId: unit.id, channel: ch, orderRef: "#4001", lineRef: "line-4001", allowStorageOnly: true }, w.ctx);
+    src.open = [];
+    src.fates = [{ channel: ch, lineRef: "line-4001", fate: "CANCELLED", note: "Commande annulée" }];
+    await saleLines.syncSaleLines(w.db);
+
+    let board = mine(await saleLines.getSaleBoard(w.db), ch);
+    expect(board.toPutBack.map((l) => l.orderRef)).toEqual(["#4001"]);
+    expect(board.toPutBack[0].stateNote).toBe("Commande annulée");
+    expect((await unitState(w, unit.id)).presence).toBe("PRESENT");
+
+    await sales.releaseReservation(w.db, { opKey: op("rl"), allocationId: r.allocationId, reason: "Commande annulée, paire remise en place" }, w.ctx);
+    board = mine(await saleLines.getSaleBoard(w.db), ch);
+    expect(board.toPutBack).toEqual([]);
+    expect(await unitState(w, unit.id)).toMatchObject({ presence: "PRESENT", currentLocationId: w.levels[0].id });
+    // The pair is free again for another line.
+    expect((await sales.listSaleCandidates(w.db, [item.gtin as string], { allowStorageOnly: true })).map((c) => c.unitId)).toEqual([unit.id]);
+  });
+
+  it("a line put aside asks nothing more, and can be brought back", async () => {
+    const w = await makeWorld();
+    const item = await makeItem(w.db);
+    await shelved(w, item.id);
+    const src = fakeSource();
+    const ch = newChannel();
+    src.open = [line(ch, "5001", item.gtin as string)];
+    await saleLines.syncSaleLines(w.db);
+    await expectCode(saleLines.dismissLine(w.db, { channel: ch, lineRef: "line-5001", reason: "" }), "INVALID_INPUT");
+    await saleLines.dismissLine(w.db, { channel: ch, lineRef: "line-5001", reason: "Servie depuis le magasin" });
+    let board = mine(await saleLines.getSaleBoard(w.db), ch);
+    expect(board.toPrepare).toEqual([]);
+    expect(board.dismissed.map((l) => l.dismissReason)).toEqual(["Servie depuis le magasin"]);
+    // Seeing the line again does not undo the person's decision.
+    await saleLines.syncSaleLines(w.db);
+    expect(mine(await saleLines.getSaleBoard(w.db), ch).toPrepare).toEqual([]);
+    await saleLines.restoreLine(w.db, { channel: ch, lineRef: "line-5001" });
+    board = mine(await saleLines.getSaleBoard(w.db), ch);
+    expect(board.toPrepare.map((l) => l.orderRef)).toEqual(["#5001"]);
+    expect(board.dismissed).toEqual([]);
+  });
+
+  it("a closed line that is listed again is open again, and counts what already left", async () => {
+    const w = await makeWorld();
+    const item = await makeItem(w.db);
+    const first = await shelved(w, item.id, 0);
+    const second = await shelved(w, item.id, 1);
+    const src = fakeSource();
+    const ch = newChannel();
+    src.open = [line(ch, "6001", item.gtin as string)];
+    await saleLines.syncSaleLines(w.db);
+    await sales.reserveUnitForLine(w.db, { opKey: op("rs"), unitId: first.id, channel: ch, orderRef: "#6001", lineRef: "line-6001", allowStorageOnly: true }, w.ctx);
+    src.open = [];
+    src.fates = [{ channel: ch, lineRef: "line-6001", fate: "SHIPPED" }];
+    await saleLines.syncSaleLines(w.db);
+    expect((await unitState(w, first.id)).presence).toBe("OUT");
+
+    // The same line asks for one more unit (second parcel).
+    src.open = [line(ch, "6001", item.gtin as string)];
+    src.fates = [];
+    await saleLines.syncSaleLines(w.db);
+    const reopened = await saleLines.getSaleLine(w.db, ch, "line-6001");
+    expect(reopened).toMatchObject({ state: "OPEN", quantity: 2, openQuantity: 1, closedAt: null });
+    const board = mine(await saleLines.getSaleBoard(w.db), ch);
+    expect(board.toPrepare[0].missing).toBe(1);
+    expect(board.toPrepare[0].candidates.map((c) => c.unitId)).toEqual([second.id]);
+    expect(board.toPrepare[0].shipped.map((a) => a.unitId)).toEqual([first.id]);
+  });
+
+  it("reports a reserved pair that cannot leave instead of forcing it", async () => {
+    const w = await makeWorld();
+    const item = await makeItem(w.db);
+    const unit = await shelved(w, item.id);
+    const src = fakeSource();
+    const ch = newChannel();
+    src.open = [line(ch, "7001", item.gtin as string)];
+    await saleLines.syncSaleLines(w.db);
+    await sales.reserveUnitForLine(w.db, { opKey: op("rs"), unitId: unit.id, channel: ch, orderRef: "#7001", lineRef: "line-7001", allowStorageOnly: true }, w.ctx);
+    await units.markUnitMissing(w.db, { opKey: op("ms"), unitId: unit.id, reason: "Introuvable au rayon" }, w.ctx);
+    src.open = [];
+    src.fates = [{ channel: ch, lineRef: "line-7001", fate: "SHIPPED" }];
+    const r = await saleLines.syncSaleLines(w.db);
+    expect(r.problems.filter((p) => p.channel === ch).map((p) => p.code)).toEqual(["UNIT_NOT_PRESENT"]);
+    expect((await unitState(w, unit.id)).presence).toBe("MISSING");
+    const board = mine(await saleLines.getSaleBoard(w.db), ch);
+    expect(board.toName.map((l) => l.orderRef)).toEqual(["#7001"]);
+    expect(board.toName[0].reserved.map((a) => a.unitId)).toEqual([unit.id]);
+  });
+});

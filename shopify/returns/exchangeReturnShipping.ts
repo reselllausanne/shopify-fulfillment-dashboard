@@ -288,7 +288,11 @@ export async function tryCompleteExchangeReturnAfterOrderPaid(
     returnName ||
     row.externalReturnId;
 
-  if (!reverseFulfillmentOrderId || !publicBaseUrl) {
+  // `none` = the customer buys the return label at the Post: nothing to generate once the difference is paid.
+  const customerPaysLabel =
+    String((raw.form as { labelMode?: string } | undefined)?.labelMode ?? "") === "none";
+
+  if (!reverseFulfillmentOrderId || (!customerPaysLabel && !publicBaseUrl)) {
     return { handled: true, error: "missing_reverse_fulfillment_or_base_url" };
   }
 
@@ -296,12 +300,14 @@ export async function tryCompleteExchangeReturnAfterOrderPaid(
     const releasedFulfillmentOrderIds = paidOrderGid
       ? await releasePaidExchangeFulfillmentHolds(paidOrderGid)
       : [];
-    const shipped = await attachShopifyReturnShippingLabel({
-      reverseFulfillmentOrderId,
-      reference: returnRef,
-      publicBaseUrl,
-      notifyCustomer: true,
-    });
+    const shipped = customerPaysLabel
+      ? null
+      : await attachShopifyReturnShippingLabel({
+          reverseFulfillmentOrderId,
+          reference: returnRef,
+          publicBaseUrl,
+          notifyCustomer: true,
+        });
 
     const nextRaw = {
       ...raw,
@@ -311,25 +317,33 @@ export async function tryCompleteExchangeReturnAfterOrderPaid(
         paidOrderId: paidOrderGid || paidOrderIdNum || null,
         paidAt: new Date().toISOString(),
       },
-      reverseDelivery: {
-        id: shipped.reverseDeliveryId,
-        labelPublicFileUrl: shipped.returnLabelUrl,
-        trackingNumber: shipped.returnTrackingNumber,
-      },
-      generatedLabel: {
-        key: shipped.label.labelKey,
-        localPath: shipped.label.filePath,
-        url: shipped.label.labelPublicUrl,
-        mimeType: shipped.label.mimeType,
-      },
+      ...(shipped
+        ? {
+            reverseDelivery: {
+              id: shipped.reverseDeliveryId,
+              labelPublicFileUrl: shipped.returnLabelUrl,
+              trackingNumber: shipped.returnTrackingNumber,
+            },
+            generatedLabel: {
+              key: shipped.label.labelKey,
+              localPath: shipped.label.filePath,
+              url: shipped.label.labelPublicUrl,
+              mimeType: shipped.label.mimeType,
+            },
+          }
+        : {}),
     };
 
     await prisma.marketplaceReturn.update({
       where: { id: row.id },
       data: {
-        returnLabelNumber: shipped.returnTrackingNumber,
-        labelKey: shipped.label.labelKey,
-        labelStorageUrl: shipped.label.labelStorageUrl ?? null,
+        ...(shipped
+          ? {
+              returnLabelNumber: shipped.returnTrackingNumber,
+              labelKey: shipped.label.labelKey,
+              labelStorageUrl: shipped.label.labelStorageUrl ?? null,
+            }
+          : {}),
         processStep: "pending",
         localStatus: "pending_receipt",
         rawJson: nextRaw as object,
@@ -337,7 +351,7 @@ export async function tryCompleteExchangeReturnAfterOrderPaid(
           ...((row.auditLogJson as object[] | null) ?? []),
           {
             at: new Date().toISOString(),
-            step: "exchange_price_paid_label_created",
+            step: shipped ? "exchange_price_paid_label_created" : "exchange_price_paid",
             ok: true,
             paidOrderId: paidOrderGid || paidOrderIdNum,
             releasedFulfillmentOrderIds,

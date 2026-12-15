@@ -12,6 +12,7 @@ import { runPurgeGalaxusOrderFromDbUi } from "@/galaxus/_lib/purgeGalaxusOrderCl
 import { galaxusLineNetRevenueChf, galaxusProfitFromRevenueAndStockxCost } from "@/galaxus/orders/margin";
 import { isGalaxusStxSupplierLine } from "@/galaxus/warehouse/lineInventorySource";
 import { dedupeById } from "@/galaxus/_lib/dedupeById";
+import { ExpressOrderBadge } from "@/app/galaxus/_components/ExpressOrderBadge";
 
 type OrderListItem = {
   id: string;
@@ -21,6 +22,7 @@ type OrderListItem = {
   shippedCount: number;
   fulfilledCount: number;
   _count?: { shipments: number; lines: number };
+  expressDelivery?: boolean;
 };
 
 type OrderDetail = {
@@ -122,8 +124,9 @@ export default function WarehouseBulkPage() {
     return next != null && Number.isFinite(Number(next.unitIndex)) ? Number(next.unitIndex) : 0;
   };
 
-  const loadOrders = async (opts?: { force?: boolean }) => {
+  const loadOrders = async (opts?: { force?: boolean; silent?: boolean }) => {
     const force = Boolean(opts?.force);
+    const silent = Boolean(opts?.silent);
     const cached = ordersListCacheRef.current;
     if (!force && cached && Date.now() - cached.at < ORDERS_LIST_CACHE_TTL_MS) {
       const items = dedupeById(cached.items);
@@ -131,11 +134,13 @@ export default function WarehouseBulkPage() {
       if (items[0]?.id) {
         setSelectedOrderId((prev) => prev || items[0].id);
       }
-      setLoading(false);
+      if (!silent) setLoading(false);
       return;
     }
-    setLoading(true);
-    setError(null);
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const res = await fetch(
         "/api/galaxus/orders?view=active&limit=100&excludeDeliveryType=direct_delivery",
@@ -152,9 +157,9 @@ export default function WarehouseBulkPage() {
         setSelectedOrderId((prev) => prev || items[0].id);
       }
     } catch (err: any) {
-      setError(err?.message ?? "Failed to load orders");
+      if (!silent) setError(err?.message ?? "Failed to load orders");
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
@@ -172,19 +177,26 @@ export default function WarehouseBulkPage() {
     }
   };
 
-  const loadDetail = async (orderId: string, opts?: { force?: boolean }) => {
+  const loadDetail = async (orderId: string, opts?: { force?: boolean; silent?: boolean }) => {
     if (!orderId) {
       setDetail(null);
       return;
     }
     const force = Boolean(opts?.force);
+    const silent = Boolean(opts?.silent);
     const cached = orderDetailCacheRef.current.get(orderId);
     if (!force && cached && Date.now() - cached.at < ORDER_DETAIL_CACHE_TTL_MS) {
       setDetail(cached.order);
       return;
     }
-    setBusy("detail");
-    setError(null);
+    // Keep current order painted during soft/background reloads (no CLS banner).
+    // Only clear when switching to a different order with no usable cache.
+    setDetail((prev) => {
+      if (prev?.id === orderId) return prev;
+      if (cached?.order?.id === orderId) return cached.order;
+      return null;
+    });
+    if (!silent) setError(null);
     try {
       const res = await fetch(
         `/api/galaxus/orders/${orderId}?view=minimal&ensureLocal=0&reserveStx=0`,
@@ -196,9 +208,7 @@ export default function WarehouseBulkPage() {
       orderDetailCacheRef.current.set(orderId, { at: Date.now(), order });
       setDetail(order);
     } catch (err: any) {
-      setError(err?.message ?? "Failed to load order detail");
-    } finally {
-      setBusy(null);
+      if (!silent) setError(err?.message ?? "Failed to load order detail");
     }
   };
 
@@ -264,7 +274,14 @@ export default function WarehouseBulkPage() {
         method: "POST",
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.ok) throw new Error(data.error ?? "Could not mark shipped");
+      if (!res.ok || !data.ok) {
+        // Shipment may exist with DELR PENDING/ERROR: line stays open until Galaxus upload succeeds.
+        throw new Error(
+          data.error ??
+            "Could not ship (DELR not sent). Check /galaxus/warehouse-shipments; DELR retries automatically."
+        );
+      }
+      if (data.labelUrl) window.open(data.labelUrl, "_blank");
       await loadDetail(selectedOrderId, { force: true });
       await loadOrders({ force: true });
     } catch (err: any) {
@@ -516,8 +533,8 @@ export default function WarehouseBulkPage() {
   }, []);
 
   const softRefreshLinked = useCallback(async () => {
-    await loadOrders({ force: true });
-    if (selectedOrderId) await loadDetail(selectedOrderId, { force: true });
+    await loadOrders({ force: true, silent: true });
+    if (selectedOrderId) await loadDetail(selectedOrderId, { force: true, silent: true });
   }, [selectedOrderId]);
 
   useSoftPageRefresh(softRefreshLinked, { intervalMs: 30_000 });
@@ -647,7 +664,10 @@ export default function WarehouseBulkPage() {
                     }`}
                     onClick={() => setSelectedOrderId(order.id)}
                   >
-                    <div className="font-semibold">{order.galaxusOrderId}</div>
+                    <div className="font-semibold flex items-center gap-1.5 flex-wrap">
+                      {order.galaxusOrderId}
+                      <ExpressOrderBadge express={order.expressDelivery} />
+                    </div>
                     <div className="text-gray-600">
                       {order.deliveryType ?? "—"} · {order._count?.lines ?? 0} lines
                     </div>
@@ -665,6 +685,7 @@ export default function WarehouseBulkPage() {
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="text-sm min-w-0">
                     <span className="font-semibold">{selected.galaxusOrderId}</span>
+                    <ExpressOrderBadge express={selected.expressDelivery} />
                     <span className="text-gray-600"> · {selected.deliveryType ?? "—"}</span>
                     {detail?.cancelledAt ? (
                       <span className="block text-xs text-red-600 mt-0.5">
@@ -686,14 +707,10 @@ export default function WarehouseBulkPage() {
                 <StockxOrderTools
                   orderId={selectedOrderId}
                   onAfterAction={async () => {
-                    await loadOrders({ force: true });
-                    await loadDetail(selectedOrderId, { force: true });
+                    await loadOrders({ force: true, silent: true });
+                    await loadDetail(selectedOrderId, { force: true, silent: true });
                   }}
                 />
-
-                {busy === "detail" ? (
-                  <div className="text-xs text-gray-500">Loading order…</div>
-                ) : null}
 
                 <div className="border rounded p-2">
                   <div className="font-medium mb-2 text-xs">Products</div>
@@ -724,9 +741,7 @@ export default function WarehouseBulkPage() {
                         !physicalOnHand &&
                         !isShipped &&
                         (proc?.source === "local_stock" ||
-                          proc?.source === "maison_stock" ||
                           proc?.source === "ner_stock" ||
-                          proc?.warehouseStockHint === "MAISON" ||
                           proc?.warehouseStockHint === "NER_STOCK");
                       const shipBusy = busy === `ship-${line.id}`;
                       const revenueChf = galaxusLineNetRevenueChf(line);
@@ -812,11 +827,7 @@ export default function WarehouseBulkPage() {
                                   <span className="text-gray-300 shrink-0">○</span>
                                 )}
                                 <span className="truncate">{buildLineTitle(line)}</span>
-                                {proc?.warehouseStockHint === "MAISON" ? (
-                                  <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-violet-100 text-violet-900 shrink-0">
-                                    THE / your stock
-                                  </span>
-                                ) : proc?.warehouseStockHint === "NER_STOCK" ? (
+                                {proc?.warehouseStockHint === "NER_STOCK" ? (
                                   <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-amber-100 text-amber-950 shrink-0">
                                     NER_ · partner stock
                                   </span>
@@ -1002,8 +1013,7 @@ export default function WarehouseBulkPage() {
                                 </div>
                               ) : !linked ? (
                                 <div className="text-amber-800 text-[11px]">
-                                  {proc?.warehouseStockHint === "MAISON" ||
-                                  proc?.warehouseStockHint === "NER_STOCK" ||
+                                  {proc?.warehouseStockHint === "NER_STOCK" ||
                                   proc?.warehouseStockHint === "GOLDEN" ? (
                                     <span>
                                       {proc?.warehouseStockHint === "GOLDEN"
@@ -1014,7 +1024,7 @@ export default function WarehouseBulkPage() {
                                                 : ""
                                             }. Do not buy StockX — order Golden, then mark shipped.`
                                           : "GLD/Golden — do not buy on StockX. Order on Golden manually, then mark shipped."
-                                        : "Supplier SKU THE_/the_ or NER_/ner_ — no StockX link. Mark shipped when ready."}
+                                        : "Supplier SKU NER_/ner_ — no StockX link. Mark shipped when ready."}
                                     </span>
                                   ) : stxSoldOut ? (
                                     <span>

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { classifyNerGalaxusKind } from "@/app/lib/nerGalaxusCategories";
 import { classifyGalaxusProductKind, resolveGalaxusProductCategoryPath } from "@/galaxus/exports/productClassification";
 import { buildGalaxusSizeSpecRow } from "@/galaxus/exports/sizeSpecifications";
+import { galaxusAssortmentBlockReason } from "@/galaxus/exports/assortmentPolicy";
 
 describe("classifyNerGalaxusKind", () => {
   it.each([
@@ -101,5 +102,132 @@ describe("size spec kind follows sizeRaw when the title has no signal", () => {
       buildGalaxusSizeSpecRow({ providerKey: "STX_1", sizeRaw: "S", supplierTitle: "Palace Ferg Sky Blue", supplierKey: "stx" })
         ?.SpecificationKey
     ).toBe("Clothing size");
+  });
+});
+
+/**
+ * English NER titles (tradeinn feed): "<Brand> <model> <descriptors> <noun>". Prod sample 2026-12-10:
+ * 2 366 rows under Shorts, of which 1 427 were short-sleeve T-shirts; 737 sunglasses under Sneakers.
+ */
+describe("classifyNerGalaxusKind — English titles end with the product noun", () => {
+  it.each([
+    ["Puma Ess Tape short sleeve T-shirt", "Puma", "tshirt"],
+    ["Kruskis Camplife short sleeve T-shirt", "Kruskis", "tshirt"],
+    ["Yonex Team 20240 short sleeve polo", "Yonex", "tshirt"],
+    ["Etxeondo Alda short sleeve jersey", "Etxeondo", "tshirt"],
+    ["Etxeondo Barden short sleeve enduro jersey", "Etxeondo", "bike_jersey"],
+    ["Pelagic Dockside Stretch Woven short sleeve shirt", "Pelagic", "hemd"],
+    ["Grimey Day Dreamer short sleeve hoodie", "Grimey", "pullover"],
+    ["Thousand Bike short gloves", "Thousand", "gloves"],
+    ["Hummel Basic short socks 3 pairs", "Hummel", "sport_socks"],
+    ["Bridgedale Midweight Merino Performance Boot socks", "Bridgedale", "sport_socks"],
+    ["Lacotex Short sleeve base layer", "Lacotex", "base_layer_top"],
+    ["Icebreaker 200 Oasis Merino 3/4 base layer pants", "Icebreaker", "base_layer_bottom"],
+    ["Golden catch SBK192GR polarized sunglasses", "Golden catch", "sunglasses"],
+    ["Timberland TB9086-6209D polarized sunglasses", "Timberland", "sunglasses"],
+    ["Oakley Half Jacket 2.0 XL sunglasses", "Oakley", "sunglasses"],
+    ["Zeox Element CM202 neck warmer", "Zeox", "ski_mask"],
+    ["DEVOLD OF NORWAY Expedition Merino 235 balaclava", "DEVOLD OF NORWAY", "ski_mask"],
+    ["Havaianas Top flip flops", "Havaianas", "flip_flops"],
+    ["Crocs Bistro clogs", "Crocs", "slippers"],
+    ["Golden catch Boots bag", "Golden catch", "bag"],
+    ["High peak Torino waist bag", "High peak", "waist_bag"],
+    ["Snap climbing Roll Top 20L backpack", "Snap climbing", "backpack"],
+    ["Puma Ess Tape sweat pants", "Puma", "trousers"],
+    ["Fundango Delon sweat shorts", "Fundango", "shorts"],
+    ["Etxeondo Ilun bib tights", "Etxeondo", "bike_pants"],
+    ["Pelagic High Spot 18´´ Porp Wash swimming shorts", "Pelagic", "swim_trunks"],
+    ["Rip curl Mirage Ultimate bikini top", "Rip curl", "swimsuit"],
+    ["Vertigo alpes Vasel hiking shoes", "Vertigo alpes", "hiking_boots"],
+    ["Helly hansen Stega hiking boots", "Helly hansen", "hiking_boots"],
+    ["Puma Voyage NITRO 3 running shoes", "Puma", "running_shoes"],
+    ["Icebug Haze RB9X GORE-TEX trail running shoes", "Icebug", "trail_shoes"],
+    ["Hunter Original Short rain boots", "Hunter", "boots"],
+    ["Polo Ralph Lauren 809P15746 trainers", "Polo Ralph Lauren", "sneakers"],
+    ["Polo ralph lauren 785B18656 short sleeve polo", "Polo ralph lauren", "tshirt"],
+    ["Polo ralph lauren 785B20493 sweatshirt", "Polo ralph lauren", "pullover"],
+    ["Vans Classic slip-on trainers", "Vans", "sneakers"],
+    ["Nebbia Mesh Me sports bra", "Nebbia", "sport_bra"],
+    ["Yonex Team skirt", "Yonex", "dress"],
+    ["Lolë Alizé Short trench coat", "Lolë", "light_jacket"],
+    ["Kruskis Hiking Boots hoodie", "Kruskis", "pullover"],
+    ["Dim paris Pockets AD04C17.DP6 panties 3 units", "Dim paris", "underwear"],
+    ["Rip curl Double Stitch belt", "Rip curl", "belt"],
+    ["VeloToze Short Road 2.0 overshoes", "VeloToze", "gaiters"],
+    ["Converse kids Lil Chuck long sleeve jumpsuit", "Converse kids", "apparel"],
+    ["Nike Freeze Tag Sprinter short sleeve set", "Nike", "apparel"],
+    ["Cocoon Adventure Nightwear short sleeve pyjama", "Cocoon", "apparel"],
+  ])("%s → %s", (title, brand, kind) => {
+    expect(classifyNerGalaxusKind({ title, brand })).toBe(kind);
+  });
+
+  it("real shorts stay shorts", () => {
+    expect(classifyNerGalaxusKind({ title: "Etxeondo Ixa Commuter shorts", brand: "Etxeondo" })).toBe("shorts");
+    expect(classifyNerGalaxusKind({ title: "Etxeondo Baea bib shorts", brand: "Etxeondo" })).toBe("bike_pants");
+    expect(classifyNerGalaxusKind({ title: "Short Running Oxsitis X-Train Noir Femme", brand: "Oxsitis" })).toBe("shorts");
+    expect(classifyNerGalaxusKind({ title: "Shorts Under Armour UA TECH GRAPHIC SHORT", brand: "Under Armour" })).toBe("shorts");
+  });
+
+  it("works without a brand (title does not open with a product noun)", () => {
+    expect(classifyNerGalaxusKind({ title: "Puma Ess Tape short sleeve T-shirt" })).toBe("tshirt");
+    expect(classifyNerGalaxusKind({ title: "Golden catch SBK192GR polarized sunglasses" })).toBe("sunglasses");
+  });
+
+  it("French titles still lead with the noun, whatever they end with", () => {
+    expect(classifyNerGalaxusKind({ title: "Chaussures Homme Topo Athletic MTN Racer 4 Grey / Sunset", brand: "Topo Athletic" })).toBe("sneakers");
+    expect(classifyNerGalaxusKind({ title: "Sac de Randonnée Osprey Talon Velocity 20 Bleu Homme", brand: "Osprey" })).toBe("bag");
+    expect(classifyNerGalaxusKind({ title: "T-Shirt Manches Courtes Oakley Wire B1B Noir Homme", brand: "Oakley" })).toBe("tshirt");
+    expect(classifyNerGalaxusKind({ title: "Lunettes Oakley Sutro Lite Sweep Top", brand: "Oakley" })).toBe("sunglasses");
+    expect(classifyNerGalaxusKind({ title: "Veste Hiver LeBram Telegraphe Noir Coupe Ajustée", brand: "LeBram" })).toBe("outdoor_jacket");
+    expect(classifyNerGalaxusKind({ title: "NEATT Paire de Chaussettes Hautes Noir / Bleu Marine", brand: "NEATT" })).toBe("sport_socks");
+  });
+
+  it("a brand that is itself a noun still classifies a title with no other noun", () => {
+    expect(classifyNerGalaxusKind({ title: "Buff Original EcoStretch", brand: "Buff" })).toBe("ski_mask");
+    expect(classifyNerGalaxusKind({ title: "Buff Coolnet UV neck warmer", brand: "Buff" })).toBe("ski_mask");
+    expect(classifyNerGalaxusKind({ title: "Buff Pack Speed cap", brand: "Buff" })).toBe("cap");
+  });
+
+  it("does not guess a leaf for nouns without one", () => {
+    // Optical frames, sport belts, replacement lenses: no leaf mapped, previous behaviour kept.
+    expect(classifyNerGalaxusKind({ title: "Dsquared DQ5057-015-56 glasses", brand: "Dsquared" })).toBeNull();
+    expect(classifyNerGalaxusKind({ title: "Instinct trail Reflex running belt", brand: "Instinct trail" })).toBeNull();
+    expect(classifyNerGalaxusKind({ title: "adidas Gazelle Indoor - Trace Brown", brand: "adidas" })).toBeNull();
+  });
+
+  it("category path and size spec follow the trailing noun", () => {
+    expect(
+      resolveGalaxusProductCategoryPath({ title: "Puma Ess Tape short sleeve T-shirt", brand: "Puma", supplierKey: "ner", sizeRaw: "M" })
+    ).toBe("Mode > Alles in Mode > Bekleidung > Shirts");
+    expect(
+      resolveGalaxusProductCategoryPath({ title: "Golden catch SBK192GR polarized sunglasses", brand: "Golden catch", supplierKey: "ner", sizeRaw: "OS" })
+    ).toBe("Mode > Alles in Mode > Accessoires > Sonnenbrille");
+    const row = (title: string, brand: string, sizeRaw: string) =>
+      buildGalaxusSizeSpecRow({ providerKey: "NER_1", sizeRaw, supplierTitle: title, brand, supplierKey: "ner" });
+    // Was "Trouser size" (Shorts).
+    expect(row("Puma Ess Tape short sleeve T-shirt", "Puma", "M")?.SpecificationKey).toBe("Clothing size");
+    // Was "Shoe size (EU)" = "CAT3" (Sneakers).
+    expect(row("Loubsol Cutback polarized sunglasses", "Loubsol", "GREY/CAT3")).toBeNull();
+    expect(row("Havaianas Top flip flops", "Havaianas", "39")?.SpecificationKey).toBe("Shoe size (EU)");
+  });
+
+  it("a new category never changes what is listed (same rows kept as before)", () => {
+    const kept: Array<[string, string, string]> = [
+      ["Puma Ess Tape short sleeve T-shirt", "Puma", "M"],
+      ["Golden catch SBK192GR polarized sunglasses", "Golden catch", "OS"],
+      ["Havaianas Top flip flops", "Havaianas", "39"],
+      ["Icebreaker 200 Oasis Merino 3/4 base layer pants", "Icebreaker", "M"],
+      ["Zeox Element CM202 neck warmer", "Zeox", "OS"],
+      ["Vertigo alpes Vasel hiking shoes", "Vertigo alpes", "42"],
+      ["Golden catch Boots bag", "Golden catch", "OS"],
+      ["High peak Torino waist bag", "High peak", "OS"],
+      ["Pelagic High Spot 18´´ Porp Wash swimming shorts", "Pelagic", "32"],
+      ["VeloToze Short Road 2.0 overshoes", "VeloToze", "43-45"],
+    ];
+    for (const [title, brand, sizeRaw] of kept) {
+      expect(
+        galaxusAssortmentBlockReason({ providerKey: "NER_1", title, brand, sizeRaw, purchasePriceExVatChf: 30 })
+      ).toBeNull();
+    }
   });
 });

@@ -21,11 +21,11 @@ import {
   stxSourceCostChfFromRaw,
 } from "@/shopify/pricing/calcShopifySellPrice";
 
-/** Locked floor: raw 100 → C=130.65 → (130.65+14.5+18+15)/0.82 → ceil whole CHF. */
-const EXPECTED_SELL_RAW_100 = 218;
-const EXPECTED_SELL_RAW_108_45 = 229;
-const EXPECTED_SELL_RAW_126 = 253;
-const EXPECTED_SELL_RAW_170 = 312;
+/** 2026-11-17 revert to the 19-Aug formula (hybrid ads model, psych round-up). */
+const EXPECTED_SELL_RAW_100 = 192;
+const EXPECTED_SELL_RAW_108_45 = 203;
+const EXPECTED_SELL_RAW_126 = 227;
+const EXPECTED_SELL_RAW_170 = 287;
 const BUY_CHF_140 = 140;
 const EXPECTED_RAW_FROM_BUY_140 = 108.45;
 
@@ -57,22 +57,22 @@ describe("calcShopifySellPrice locked formula", () => {
     expect(SHOPIFY_FIXED_FULFILLMENT_AND_SHIPPING_CHF).toBe(14.5);
     expect(SHOPIFY_BLENDED_PAYMENT_COST_RATE).toBe(0.029);
     expect(SHOPIFY_VAT_FLAT_RATE).toBe(0.021);
-    expect(SHOPIFY_DISCOUNT_LEAKAGE_RATE).toBe(0.03);
-    expect(SHOPIFY_PAID_ADS_RATE).toBe(0.07);
-    expect(SHOPIFY_ADS_PER_ORDER_CHF).toBe(18);
-    expect(SHOPIFY_TARGET_PROFIT_PER_ORDER_CHF).toBe(15);
-    expect(SHOPIFY_TARGET_CM2_RATE).toBe(0.03);
-    expect(shopifyLockedDenom()).toBeCloseTo(0.82, 6);
+    expect(SHOPIFY_DISCOUNT_LEAKAGE_RATE).toBe(0);
+    expect(SHOPIFY_PAID_ADS_RATE).toBe(0.15);
+    expect(SHOPIFY_ADS_PER_ORDER_CHF).toBe(0);
+    expect(SHOPIFY_TARGET_PROFIT_PER_ORDER_CHF).toBe(0);
+    expect(SHOPIFY_TARGET_CM2_RATE).toBe(0.12);
+    expect(shopifyLockedDenom()).toBeCloseTo(0.68, 6);
   });
 
   it("source cost is the real StockX checkout (217 list → 260.11)", () => {
     expect(stxSourceCostChfFromRaw(217)).toBeCloseTo(260.11, 2);
   });
 
-  it("ads 18 CHF + 7%, profit 15 CHF + 3% per pair", () => {
-    expect(calcShopifySellPrice({ stockxRaw: 60, productCategory: "sneakers" })).toBe(164);
-    expect(calcShopifySellPrice({ stockxRaw: 147, productCategory: "sneakers" })).toBe(281);
-    expect(calcShopifySellPrice({ stockxRaw: 300, productCategory: "sneakers" })).toBe(488);
+  it("ads 15% + CM2 12% of sell, real STX cost", () => {
+    expect(calcShopifySellPrice({ stockxRaw: 60, productCategory: "sneakers" })).toBe(148);
+    expect(calcShopifySellPrice({ stockxRaw: 147, productCategory: "sneakers" })).toBe(256);
+    expect(calcShopifySellPrice({ stockxRaw: 300, productCategory: "sneakers" })).toBe(464);
   });
 
   it("ceilToCentime never rounds down", () => {
@@ -86,11 +86,11 @@ describe("calcShopifySellPrice locked formula", () => {
     expect(ceilToWholeFranc(286.36)).toBe(287);
   });
 
-  it("sourceCost 180.08 → 278 (whole CHF)", () => {
-    expect(calcShopifySellFromSourceCost(180.08)).toBe(278);
+  it("sourceCost 180.08 → 287 (whole CHF)", () => {
+    expect(calcShopifySellFromSourceCost(180.08)).toBe(287);
   });
 
-  it("prices brands the same", () => {
+  it("Saucony gets its −8% margin discount, Adidas/Nike −5%", () => {
     const adidas = calcShopifySellPrice({
       stockxRaw: 100,
       productCategory: "sneakers",
@@ -111,7 +111,7 @@ describe("calcShopifySellPrice locked formula", () => {
     });
     expect(adidas).toBe(EXPECTED_SELL_RAW_100);
     expect(adidas).toBe(nike);
-    expect(adidas).toBe(saucony);
+    expect(saucony).toBe(186);
   });
 
   it("lifestyle families at buy CHF 140 → locked floor", () => {
@@ -169,10 +169,11 @@ describe("calcShopifySellPrice locked formula", () => {
     expect(resolveShopifyPricingRule({ productHandle: "adidas-campus-00s" })).toBe("half");
   });
 
-  it("isExpress does not change locked base sell", () => {
+  it("express adds shipping delta and +5% upsell (Aug formula)", () => {
     const std = calcShopifySellPrice({ stockxRaw: 100, isExpress: false });
     const exp = calcShopifySellPrice({ stockxRaw: 100, isExpress: true });
-    expect(std).toBe(exp);
+    expect(std).toBe(192);
+    expect(exp).toBe(212);
   });
 
   it("returns whole-franc lego price", () => {
@@ -197,30 +198,30 @@ describe("resolveStxWebsiteSellPrices", () => {
   const calcFromBuy = (buy: number, isExpress: boolean) =>
     isExpress ? Math.round(buy + 40) : Math.round(buy + 20);
 
-  it("single offer → standard=calc, express=calc+20", () => {
+  it("standard-only → no express option", () => {
     const r = resolveStxWebsiteSellPrices({
       standardBuyPrice: 100,
       expressBuyPrice: null,
       calcFromBuy: () => 210,
     });
-    expect(r.mode).toBe("single_plus20");
+    expect(r.mode).toBe("single_lane");
     expect(r.normalSell).toBe(210);
-    expect(r.expressSell).toBe(230);
+    expect(r.expressSell).toBeNull();
   });
 
-  it("express-only → standard=calc(express), express=standard+20", () => {
+  it("express-only → standard = express = calc(express)", () => {
     const r = resolveStxWebsiteSellPrices({
       standardBuyPrice: null,
       expressBuyPrice: 150,
       deliveryType: "express_standard",
       calcFromBuy: () => 260,
     });
-    expect(r.mode).toBe("single_plus20");
+    expect(r.mode).toBe("single_lane");
     expect(r.normalSell).toBe(260);
-    expect(r.expressSell).toBe(280);
+    expect(r.expressSell).toBe(260);
   });
 
-  it("distinct dual lanes → express = calc(express) + 20", () => {
+  it("distinct dual lanes → express = calc(express), no +20", () => {
     const r = resolveStxWebsiteSellPrices({
       standardBuyPrice: 100,
       expressBuyPrice: 130,
@@ -228,10 +229,11 @@ describe("resolveStxWebsiteSellPrices", () => {
     });
     expect(r.mode).toBe("dual_lane");
     expect(r.normalSell).toBe(120);
-    expect(r.expressSell).toBe(190);
+    // calc(express)=170; no flat surcharge
+    expect(r.expressSell).toBe(170);
   });
 
-  it("express ask cheaper than standard → express = standard + 20", () => {
+  it("express ask cheaper than standard → floor at standard (no +20)", () => {
     const r = resolveStxWebsiteSellPrices({
       standardBuyPrice: 200,
       expressBuyPrice: 120,
@@ -239,16 +241,17 @@ describe("resolveStxWebsiteSellPrices", () => {
     });
     expect(r.mode).toBe("dual_lane");
     expect(r.normalSell).toBe(250);
-    expect(r.expressSell).toBe(270);
+    // calc(120)=170 < standard 250 → floor at standard
+    expect(r.expressSell).toBe(250);
   });
 
-  it("identical dual buys treat as single_plus20", () => {
+  it("identical dual buys treat as single_lane", () => {
     const r = resolveStxWebsiteSellPrices({
       standardBuyPrice: 100,
       expressBuyPrice: 100,
       calcFromBuy: () => 210,
     });
-    expect(r.mode).toBe("single_plus20");
-    expect(r.expressSell).toBe(230);
+    expect(r.mode).toBe("single_lane");
+    expect(r.expressSell).toBe(210);
   });
 });

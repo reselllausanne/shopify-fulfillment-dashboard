@@ -9,6 +9,7 @@ import {
   SCRAPER_SUPPLIER_KEYS,
   type SupplierStockPolicyStatus,
 } from "@/inventory/supplierStock";
+import { resolveManualLockStock } from "@/inventory/manualLockStock";
 
 type SupplierVariantLike = {
   supplierVariantId?: string | null;
@@ -25,22 +26,15 @@ function toInt(value: unknown): number | null {
 }
 
 export function resolveBaseStock(variant: SupplierVariantLike): number {
-  const manualLock = Boolean(variant?.manualLock);
-  const manualStock = toInt(variant?.manualStock);
+  // Locked StockX rows never publish their (frozen) ask count at the manual price.
+  const locked = resolveManualLockStock(variant ?? {});
+  if (locked !== null) return locked;
   const stock = toInt(variant?.stock) ?? 0;
-  if (manualLock && manualStock !== null) return Math.max(0, manualStock);
   return Math.max(0, stock);
 }
 
 export function resolveInventoryAvailableStock(variant: SupplierVariantLike, delta = 0): number {
   const base = resolveBaseStock(variant);
-  // THE warehouse stock is decremented on SALE in SupplierVariant.stock — do not re-apply ledger.
-  const id = String(variant?.supplierVariantId ?? "")
-    .trim()
-    .toLowerCase();
-  if (id.startsWith("the_") || id.startsWith("the:")) {
-    return base;
-  }
   const sum = base + (Number.isFinite(delta) ? Math.trunc(delta) : 0);
   return Math.max(0, sum);
 }
@@ -89,7 +83,7 @@ function isScrapedSupplierVariantId(supplierVariantId: string): boolean {
 }
 
 /** Own stock: SupplierVariant.stock is never re-reported by a supplier, so the full ledger applies. */
-const OWN_STOCK_SUPPLIER_KEYS = new Set(["the", "golden", "gld"]);
+const OWN_STOCK_SUPPLIER_KEYS = new Set(["golden", "gld"]);
 
 /**
  * Feed suppliers (STX asks, NER / partner imports) re-report stock that already
@@ -230,11 +224,19 @@ export async function attachAvailableStock<T extends SupplierVariantLike>(
   const ledgerWindowHours = supplierLedgerWindowHours();
   if (ledgerWindowHours > 0) {
     const windowStart = new Date(now.getTime() - ledgerWindowHours * 3_600_000);
-    const windowed = new Map<string, Date | null>(
-      [...deltas.entries()]
-        .filter(([id, delta]) => delta !== 0 && isWindowedLedgerSupplierVariantId(id))
-        .map(([id]) => [id, windowStart])
-    );
+    const windowedIds = [...deltas.entries()]
+      .filter(([id, delta]) => delta !== 0 && isWindowedLedgerSupplierVariantId(id))
+      .map(([id]) => id);
+    // Supplier stock already includes sales from before the last confirm.
+    // Only subtract sales after that confirm, and never look back more than the window.
+    const lastSyncWindowed = await loadLastSyncAtBySupplierVariantId(windowedIds);
+    const windowed = new Map<string, Date | null>();
+    for (const id of windowedIds) {
+      const syncedAt = lastSyncWindowed.get(id) ?? null;
+      const start =
+        syncedAt && syncedAt.getTime() > windowStart.getTime() ? syncedAt : windowStart;
+      windowed.set(id, start);
+    }
     for (const [id, delta] of await loadDeltasSinceLastSync(windowed)) {
       deltas.set(id, delta);
     }

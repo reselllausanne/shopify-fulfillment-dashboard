@@ -24,7 +24,8 @@ export function packOrderLines(
   const shipments: PackedShipment[] = [];
 
   for (const line of lines) {
-    let remaining = Math.max(1, line.quantity);
+    if (!line.quantity || line.quantity <= 0) continue;
+    let remaining = line.quantity;
 
     if (!allowSplit && remaining > maxPairs) {
       throw new Error(`Line ${line.lineNumber} exceeds max pairs per parcel`);

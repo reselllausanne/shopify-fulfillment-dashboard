@@ -303,7 +303,7 @@ async function resolvePersistedHashForSync(operationName: string): Promise<strin
   return resolveStockxPersistedHash(operationName, hashes);
 }
 
-function normalizeOrderNumberKey(raw: string): string {
+export function normalizeOrderNumberKey(raw: string): string {
   return String(raw ?? "")
     .trim()
     .replace(/^#+/, "")
@@ -317,6 +317,21 @@ export function buyOrderNumbersMatch(stored: string | null | undefined, search: 
   const b = normalizeOrderNumberKey(String(search ?? ""));
   if (!a || !b) return false;
   return a === b || a.includes(b) || b.includes(a);
+}
+
+/**
+ * Pure: an answer without viewer.buying (PersistedQueryNotFound once StockX renames the query, a logged-out
+ * viewer…) means the list could not be read. Throw, so callers keep "unreadable" apart from "no order".
+ */
+export function assertBuyingListReadable(response: unknown, operationName: string): void {
+  const r = response as {
+    data?: { viewer?: { buying?: unknown } | null } | null;
+    errors?: Array<{ message?: unknown }>;
+  } | null;
+  if (r?.data?.viewer?.buying) return;
+  const msgs = Array.isArray(r?.errors) ? r.errors.map((e) => String(e?.message ?? "")).filter(Boolean) : [];
+  if (!msgs.length && r?.data?.viewer) return;
+  throw new Error(`StockX ${operationName}: buying list unreadable (${msgs.join("; ") || "no viewer"})`);
 }
 
 export async function fetchRecentStockxBuyingOrders(
@@ -394,6 +409,8 @@ export async function fetchRecentStockxBuyingOrders(
       }
     );
     const buying = response?.data?.viewer?.buying;
+    // An error answer is an unreadable list, never "no orders": a buyer that reads it as empty rebuys pairs it already paid.
+    assertBuyingListReadable(response, STOCKX_PERSISTED_OPERATION_NAME);
     const edges = Array.isArray(buying?.edges) ? buying.edges : [];
     for (const edge of edges) {
       const node = edge?.node;
@@ -468,39 +485,28 @@ export async function findBuyOrderListNodeByOrderNumber(
   let hit = findHit();
   if (hit) return hit;
 
-  // Explicit common states in case null-state filter is ignored by API.
-  // HISTORICAL covers `BUYER_RECEIVED` / older deliveries — StockX excludes
-  // those from `state: null` on the current-bids feed, so warehouse lookups
-  // for AWBs on already-delivered buys otherwise return `order_not_found`.
-  for (const state of [
-    "HISTORICAL",
-    "PENDING",
-    "COMPLETED",
-    "AUTHENTICATED",
-    "SHIPPED",
-    "CANCELED",
-  ] as const) {
+  // StockX has two lists only: HISTORICAL (delivered, cancelled, refunded: left out of `state: null`) and PENDING.
+  // Any other state name is refused by their API and made the whole lookup unreadable.
+  for (const state of ["HISTORICAL", "PENDING"] as const) {
+    addBatch(await fetchRecentStockxBuyingOrders(token, { first: 100, maxPages: 4, state, query: needle }));
+    hit = findHit();
+    if (hit) return hit;
+  }
+
+  // The search by number can miss a closed purchase: read the lists themselves, as far back as the sync does.
+  for (const [state, maxPages] of [["PENDING", 8], ["HISTORICAL", 30]] as const) {
     addBatch(
       await fetchRecentStockxBuyingOrders(token, {
         first: 100,
-        maxPages: 4,
+        maxPages,
         state,
-        query: needle,
+        shouldStop: (nodes) => nodes.some((n) => buyOrderNumbersMatch(n.orderNumber, needle)),
       })
     );
     hit = findHit();
     if (hit) return hit;
   }
-
-  addBatch(
-    await fetchRecentStockxBuyingOrders(token, {
-      first: 100,
-      maxPages: 8,
-      state: "PENDING",
-      query: null,
-    })
-  );
-  return findHit();
+  return null;
 }
 
 async function fetchStockxBuyOrderPersisted(
@@ -672,6 +678,14 @@ export function extractStockxVariantId(
 
 function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Dead sticky / CONNECT 400 is a transport miss, not a StockX verdict. */
+function isProxyTransportError(err: unknown): boolean {
+  const msg = String((err as { message?: string } | null)?.message || err || "");
+  return /CONNECT tunnel failed|curl: \((?:6|7|18|28|35|52|55|56|97)\)|Proxy CONNECT|ECONNRESET|ETIMEDOUT|socket hang up/i.test(
+    msg
+  );
 }
 
 function stockxProxyEnabled(): boolean {
@@ -1183,9 +1197,23 @@ async function callStockx<T>(
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       const useProxy = preferProxy && stockxProxyEnabled();
-      const http = await withStockxRateLimit(() =>
-        useProxy ? stockxPostViaProxy(url, headers, body) : stockxPostDirect(url, headers, body)
-      );
+      let http: StockxHttpResult;
+      try {
+        http = await withStockxRateLimit(() =>
+          useProxy ? stockxPostViaProxy(url, headers, body) : stockxPostDirect(url, headers, body)
+        );
+      } catch (err) {
+        if (useProxy && isProxyTransportError(err) && attempt < maxAttempts) {
+          preferProxy = false;
+          console.warn("[STOCKX] proxy transport failed → direct", {
+            operationName,
+            attempt,
+            error: String((err as { message?: string })?.message || err).slice(0, 180),
+          });
+          continue;
+        }
+        throw err;
+      }
 
       const raw = http.raw;
       const status = http.status;

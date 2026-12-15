@@ -114,32 +114,34 @@ describe("applyLiquidationSaleDisplay — hard gate on pricing", () => {
 
   it("liq ok: price written + price_locked + DB manualLock", async () => {
     mockedPricing.mockResolvedValue({
-      stockxRaw: 120,
-      cost: 185.6,
-      compareAt: 219,
-      sellPrice: 129.9,
-      source: "kickdb-live-size",
+      stockxRaw: null,
+      buyNowAfterFees: 217,
+      cost: 217,
+      compareAt: 217,
+      sellPrice: 108.5,
+      siteSellPrice: 400,
+      source: "stx-db",
     });
 
     const result = await applyLiquidationSaleDisplay({ gtin: GTIN, variant: VARIANT });
 
     expect(result.applied).toBe(true);
-    expect(result.salePrice).toBe(129.9);
-    expect(result.referencePrice).toBe(219);
+    expect(result.salePrice).toBe(108.5);
+    expect(result.referencePrice).toBe(217);
     expect(mockedSalePrice).toHaveBeenCalledWith(
-      expect.objectContaining({ salePrice: 129.9, compareAtPrice: 219 })
+      expect.objectContaining({ salePrice: 108.5, compareAtPrice: 217 })
     );
     // price_locked read + write via GraphQL
     expect(mockedGraphQL).toHaveBeenCalled();
     expect(mockedStxUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ manualLock: true, manualPrice: 129.9 }),
+        data: expect.objectContaining({ manualLock: true, manualPrice: 108.5 }),
       })
     );
     expect(mockedWrite48h).toHaveBeenCalledWith("gid://shopify/ProductVariant/1", true);
     expect(mockedExpressSync).toHaveBeenCalledWith({
       variantId: "gid://shopify/ProductVariant/1",
-      liquidationPriceChf: 129.9,
+      liquidationPriceChf: 108.5,
     });
   });
 
@@ -147,9 +149,10 @@ describe("applyLiquidationSaleDisplay — hard gate on pricing", () => {
     mockedStxFindFirst.mockResolvedValue(null);
     mockedPricing.mockResolvedValue({
       stockxRaw: 120,
-      cost: 185.6,
-      compareAt: 219,
-      sellPrice: 129.9,
+      buyNowAfterFees: 152.78,
+      cost: 152.78,
+      compareAt: 152.78,
+      sellPrice: 76,
       source: "kickdb-live-size",
     });
 
@@ -158,5 +161,25 @@ describe("applyLiquidationSaleDisplay — hard gate on pricing", () => {
     expect(result.applied).toBe(true);
     expect(result.warnings.join(" ")).toContain("No stx_ SupplierVariant");
     expect(mockedStxUpdate).not.toHaveBeenCalled();
+  });
+
+  it("writes compareAt = after-fees Buy Now and price = half of it", async () => {
+    mockedPricing.mockResolvedValue({
+      stockxRaw: null,
+      buyNowAfterFees: 76.81,
+      cost: 76.81,
+      compareAt: 76.81,
+      sellPrice: 38,
+      siteSellPrice: 120,
+      source: "stx-db",
+      storedBuyPrice: 76.81,
+    });
+
+    const result = await applyLiquidationSaleDisplay({ gtin: GTIN, variant: VARIANT });
+
+    expect(result.applied).toBe(true);
+    expect(mockedSalePrice).toHaveBeenCalledWith(
+      expect.objectContaining({ salePrice: 38, compareAtPrice: 76.81 })
+    );
   });
 });

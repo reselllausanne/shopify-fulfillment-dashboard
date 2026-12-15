@@ -1,12 +1,24 @@
 import { NextRequest, NextResponse } from "next/server";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { prisma } from "@/app/lib/prisma";
+import { applyGoatOrders } from "@/lib/orderbook/goatSync";
 import { extractOrdersArray, normalizeGoatOrder, type NormalizedGoatOrder } from "@/app/lib/goat/normalize";
 import { POST as goatPlaywright } from "@/app/api/goat/playwright/route";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 900;
+
+/** What GOAT says about the pairs bought there goes into the order book; a book problem never hides the orders. */
+async function followInBook(orders: NormalizedGoatOrder[]): Promise<void> {
+  try {
+    const r = await applyGoatOrders(prisma, orders);
+    if (r.said.length) console.info("[GOAT] order book", r.said);
+  } catch (err) {
+    console.warn("[GOAT] order book not updated:", err instanceof Error ? err.message : String(err));
+  }
+}
 
 async function hasGoatSession(): Promise<boolean> {
   const sessionFile = path.join(process.cwd(), ".data", "goat-session.json");
@@ -44,6 +56,7 @@ async function fetchGoatOrdersViaPlaywright(): Promise<NextResponse | null> {
     const json = await response.json().catch(() => ({}));
     if (!response.ok || json?.ok === false) return null;
     const orders = Array.isArray(json?.orders) ? json.orders : [];
+    await followInBook(orders);
     return NextResponse.json({
       ok: true,
       page: 1,
@@ -169,6 +182,7 @@ export async function POST(req: NextRequest) {
       .map((raw) => normalizeGoatOrder(raw))
       .filter((order): order is NormalizedGoatOrder => Boolean(order));
 
+    await followInBook(normalizedOrders);
     return NextResponse.json({
       ok: true,
       page,

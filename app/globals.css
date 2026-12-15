@@ -15,9 +15,85 @@
     @apply bg-gray-50 text-gray-900 antialiased dark:bg-slate-950 dark:text-slate-100;
   }
 
-  .dark input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
-  .dark select,
-  .dark textarea {
+  /* Ops console design tokens (HSL triplets, consumed via tailwind.config.ts) */
+  :root {
+    --background: 0 0% 100%;
+    --foreground: 240 10% 9%;
+    --canvas: 240 5% 97.5%;
+    --card: 0 0% 100%;
+    --card-foreground: 240 10% 9%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 240 10% 9%;
+    --primary: 232 72% 52%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 240 5% 95%;
+    --secondary-foreground: 240 6% 15%;
+    --muted: 240 5% 95.5%;
+    --muted-foreground: 240 4% 44%;
+    --accent: 240 5% 94%;
+    --accent-foreground: 240 6% 12%;
+    --destructive: 0 72% 50%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 240 6% 90%;
+    --input: 240 6% 86%;
+    --ring: 232 72% 52%;
+    --sidebar: 240 5% 97.5%;
+    --sidebar-foreground: 240 5% 30%;
+    --sidebar-accent: 240 5% 92%;
+    --sidebar-border: 240 6% 91%;
+    --success: 152 62% 34%;
+    --warning: 32 92% 44%;
+    --danger: 0 72% 50%;
+    --info: 212 82% 48%;
+    --stock: 268 56% 52%;
+  }
+
+  .dark {
+    --background: 240 6% 7%;
+    --foreground: 240 5% 94%;
+    --canvas: 240 6% 5%;
+    --card: 240 6% 8.5%;
+    --card-foreground: 240 5% 94%;
+    --popover: 240 6% 9%;
+    --popover-foreground: 240 5% 94%;
+    --primary: 232 86% 66%;
+    --primary-foreground: 240 10% 6%;
+    --secondary: 240 5% 14%;
+    --secondary-foreground: 240 5% 92%;
+    --muted: 240 5% 13%;
+    --muted-foreground: 240 4% 62%;
+    --accent: 240 5% 15%;
+    --accent-foreground: 240 5% 94%;
+    --destructive: 0 70% 56%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 240 5% 16%;
+    --input: 240 5% 20%;
+    --ring: 232 86% 66%;
+    --sidebar: 240 6% 6%;
+    --sidebar-foreground: 240 5% 70%;
+    --sidebar-accent: 240 5% 13%;
+    --sidebar-border: 240 5% 13%;
+    --success: 152 52% 50%;
+    --warning: 36 92% 58%;
+    --danger: 0 76% 64%;
+    --info: 212 90% 64%;
+    --stock: 268 70% 72%;
+  }
+
+  [data-ops] {
+    @apply bg-canvas text-foreground;
+    font-feature-settings: "cv11", "ss01";
+  }
+
+  [data-ops] *,
+  [data-ops] *::before,
+  [data-ops] *::after {
+    @apply border-border;
+  }
+
+  .dark input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):where(:not([data-ops] *)),
+  .dark select:where(:not([data-ops] *)),
+  .dark textarea:where(:not([data-ops] *)) {
     @apply bg-slate-900 border-slate-600 text-slate-100;
   }
 

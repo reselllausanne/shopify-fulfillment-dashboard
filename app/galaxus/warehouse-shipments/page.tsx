@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { dedupeById } from "@/galaxus/_lib/dedupeById";
+import { describeGalaxusWarehouseShipTo } from "@/galaxus/warehouse/deliverySites";
 
 type OrderListItem = {
   id: string;
@@ -49,8 +50,11 @@ type EligibleOrder = {
   currencyCode?: string | null;
   recipientName?: string | null;
   recipientAddress1?: string | null;
+  recipientAddress2?: string | null;
   recipientPostalCode?: string | null;
   recipientCity?: string | null;
+  recipientCountry?: string | null;
+  deliveryPartyGln?: string | null;
   lines: EligibleLine[];
 };
 
@@ -92,6 +96,9 @@ type SelectedLine = {
   lineId: string;
   sourceOrderId: string;
   quantity: number;
+  /** Units physically scanned (GTIN scan only; never from typed quantity). */
+  scannedCount: number;
+  gtin: string;
 };
 
 type CreatedShipment = {
@@ -261,7 +268,6 @@ export default function GalaxusWarehouseShipmentsPage() {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<string>("");
   const [labelResult, setLabelResult] = useState<string>("");
-  const [scanInput, setScanInput] = useState("");
   const [scanResult, setScanResult] = useState("");
   const [replaceDrafts, setReplaceDrafts] = useState(true);
   const [trackingHint, setTrackingHint] = useState("");
@@ -409,7 +415,7 @@ export default function GalaxusWarehouseShipmentsPage() {
     setCreatedShipment(null);
     setResult("");
     setLabelResult("");
-    setScanInput("");
+    if (scanInputRef.current) scanInputRef.current.value = "";
     setScanResult("");
     if (selectedOrderId) void loadEligibility(selectedOrderId);
   }, [selectedOrderId]);
@@ -428,7 +434,11 @@ export default function GalaxusWarehouseShipmentsPage() {
           continue;
         }
         if (item.quantity > remaining) {
-          next[lid] = { ...item, quantity: remaining };
+          next[lid] = {
+            ...item,
+            quantity: remaining,
+            scannedCount: Math.min(item.scannedCount, remaining),
+          };
           changed = true;
         }
       }
@@ -469,7 +479,12 @@ export default function GalaxusWarehouseShipmentsPage() {
   const selectedItems = useMemo(() => Object.values(selectedLines), [selectedLines]);
   const selectedQty = selectedItems.reduce((acc, item) => acc + Math.max(0, Number(item.quantity ?? 0)), 0);
 
-  const toggleLine = (lineId: string, sourceOrderId: string, remaining: number, checked: boolean) => {
+  const unscannedSelected = useMemo(
+    () => selectedItems.filter((item) => item.scannedCount < item.quantity),
+    [selectedItems]
+  );
+
+  const toggleLine = (lineId: string, sourceOrderId: string, remaining: number, checked: boolean, gtin = "") => {
     setSelectedLines((prev) => {
       const next = { ...prev };
       if (!checked) {
@@ -477,7 +492,7 @@ export default function GalaxusWarehouseShipmentsPage() {
         return next;
       }
       const qty = clampQty(Math.max(1, remaining), 1, Math.max(1, remaining));
-      next[lineId] = { lineId, sourceOrderId, quantity: qty };
+      next[lineId] = prev[lineId] ?? { lineId, sourceOrderId, quantity: qty, scannedCount: 0, gtin };
       return next;
     });
   };
@@ -486,13 +501,18 @@ export default function GalaxusWarehouseShipmentsPage() {
     setSelectedLines((prev) => {
       const entry = prev[lineId];
       if (!entry) return prev;
-      const nextQty = clampQty(Number(raw), 1, Math.max(1, maxQty));
+      // Typed quantity can never exceed physically scanned units.
+      const nextQty = clampQty(Number(raw), 1, Math.max(1, Math.min(maxQty, entry.scannedCount)));
       return { ...prev, [lineId]: { ...entry, quantity: nextQty } };
     });
   };
 
   const clearSelection = () => {
     setSelectedLines({});
+  };
+
+  const clearScanInput = () => {
+    if (scanInputRef.current) scanInputRef.current.value = "";
   };
 
   const focusScanInput = () => {
@@ -509,7 +529,7 @@ export default function GalaxusWarehouseShipmentsPage() {
     const cleaned = normalizeGtinKey(raw);
     if (!cleaned) {
       setError("Scan a GTIN to select a line.");
-      setScanInput("");
+      clearScanInput();
       focusScanInput();
       return;
     }
@@ -539,7 +559,7 @@ export default function GalaxusWarehouseShipmentsPage() {
 
     if (matches.length === 0) {
       setError(`No remaining line found for GTIN ${cleaned}.`);
-      setScanInput("");
+      clearScanInput();
       focusScanInput();
       return;
     }
@@ -561,12 +581,18 @@ export default function GalaxusWarehouseShipmentsPage() {
     setSelectedLines((prev) => {
       const existing = prev[lid];
       const nextQty = existing ? clampQty(existing.quantity + 1, 1, Math.max(1, target.remaining)) : 1;
+      const scannedCount = Math.min(
+        (existing?.scannedCount ?? 0) + 1,
+        Math.max(1, target.remaining)
+      );
       return {
         ...prev,
         [lid]: {
           lineId: lid,
           sourceOrderId: target.order.id,
           quantity: nextQty,
+          scannedCount,
+          gtin: cleaned,
         },
       };
     });
@@ -575,7 +601,7 @@ export default function GalaxusWarehouseShipmentsPage() {
     const size = displaySize(target.line);
     const label = target.order.orderNumber ?? target.order.galaxusOrderId;
     setScanResult(`Added ${title} (${size}) from order ${label}.`);
-    setScanInput("");
+    clearScanInput();
     focusScanInput();
   };
 
@@ -583,6 +609,10 @@ export default function GalaxusWarehouseShipmentsPage() {
     if (!selectedOrderId) return;
     if (selectedItems.length === 0) {
       setError("Select at least one line to create a shipment.");
+      return;
+    }
+    if (unscannedSelected.length > 0) {
+      setError("Scan every unit (GTIN) before creating the shipment.");
       return;
     }
     let createdId = "";
@@ -601,6 +631,15 @@ export default function GalaxusWarehouseShipmentsPage() {
             sourceOrderId: item.sourceOrderId,
             quantity: item.quantity,
           })),
+          scans: selectedItems.flatMap((item) =>
+            Array.from({ length: item.quantity }, (_, unitIndex) => ({
+              lineId: item.lineId,
+              sourceOrderId: item.sourceOrderId,
+              unitIndex,
+              gtin: item.gtin,
+              source: "warehouse_page",
+            }))
+          ),
           confirmReplace: true,
         }),
       });
@@ -928,13 +967,13 @@ export default function GalaxusWarehouseShipmentsPage() {
             </div>
             <div className="flex items-center gap-2 text-xs text-gray-600">
               <span>
-                Selected: {selectedItems.length} line{selectedItems.length === 1 ? "" : "s"} - {selectedQty} qty
+                Selected: {selectedItems.length} line{selectedItems.length === 1 ? "" : "s"} - {selectedQty} qty{unscannedSelected.length > 0 ? ` (scan ${unscannedSelected.reduce((a, i) => a + i.quantity - i.scannedCount, 0)} more unit(s))` : ""}
               </span>
               <button
                 type="button"
                 className="px-2 py-1 rounded bg-gray-100 text-xs disabled:opacity-50"
                 onClick={clearSelection}
-                disabled={selectedItems.length === 0 || busy !== null}
+                disabled={selectedItems.length === 0 || busy !== null || unscannedSelected.length > 0}
               >
                 Clear
               </button>
@@ -1115,24 +1154,22 @@ export default function GalaxusWarehouseShipmentsPage() {
               ref={scanInputRef}
               className="border rounded px-2 py-1 text-xs w-56"
               placeholder="Scan GTIN to add line"
-              value={scanInput}
               autoFocus
-              onChange={(e) => {
-                setScanInput(e.target.value);
+              onChange={() => {
                 if (error?.includes("GTIN")) setError(null);
               }}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   e.preventDefault();
-                  scanAndSelect(scanInput);
+                  scanAndSelect(e.currentTarget.value);
                 }
               }}
             />
             <button
               type="button"
               className="px-3 py-1.5 rounded bg-gray-900 text-white text-xs disabled:opacity-50"
-              onClick={() => scanAndSelect(scanInput)}
-              disabled={!scanInput.trim() || busy !== null}
+              onClick={() => scanAndSelect(scanInputRef.current?.value ?? "")}
+              disabled={busy !== null}
             >
               Add by GTIN
             </button>
@@ -1182,7 +1219,9 @@ export default function GalaxusWarehouseShipmentsPage() {
                     <input
                       type="checkbox"
                       checked={Boolean(selected)}
-                      onChange={(e) => toggleLine(lid, order.id, remainingQty, e.target.checked)}
+                      onChange={(e) =>
+                        toggleLine(lid, order.id, remainingQty, e.target.checked, normalizeGtinKey(String(line.gtin ?? "")))
+                      }
                       disabled={disabled}
                     />
                   </td>
@@ -1263,6 +1302,7 @@ export default function GalaxusWarehouseShipmentsPage() {
               );
             };
 
+            const shipTo = describeGalaxusWarehouseShipTo(order);
             return (
               <div key={order.id} className="border rounded bg-white">
                 <div className="border-b px-3 py-2 text-sm flex flex-wrap items-center justify-between gap-2">
@@ -1270,8 +1310,16 @@ export default function GalaxusWarehouseShipmentsPage() {
                     {order.orderNumber ?? order.galaxusOrderId}
                     <span className="text-xs text-gray-500"> - {formatOrderListDate(order.orderDate)}</span>
                   </div>
-                  <div className="text-xs text-gray-500">
-                    {order.recipientName ?? "-"} - {order.recipientPostalCode ?? ""} {order.recipientCity ?? ""}
+                  <div
+                    className={`text-xs font-medium ${
+                      shipTo.known
+                        ? shipTo.siteKey === "buelach"
+                          ? "text-sky-800"
+                          : "text-gray-700"
+                        : "text-amber-800"
+                    }`}
+                  >
+                    Ship to {shipTo.summary}
                   </div>
                 </div>
                 <div className="overflow-auto">
@@ -1346,7 +1394,7 @@ export default function GalaxusWarehouseShipmentsPage() {
               type="button"
               className="px-3 py-2 rounded bg-blue-600 text-white text-sm disabled:opacity-50"
               onClick={() => void createShipment()}
-              disabled={busy !== null || selectedItems.length === 0}
+              disabled={busy !== null || selectedItems.length === 0 || unscannedSelected.length > 0}
             >
               {busy === "create" ? "Creating shipment..." : "Create shipment"}
             </button>

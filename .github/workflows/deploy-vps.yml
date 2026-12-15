@@ -3,6 +3,15 @@ name: Deploy VPS
 on:
   push:
     branches: [main]
+    # Docs/tests-only merges change nothing that runs on the VPS, but each deploy recreates
+    # every worker (kills the in-flight feed run + 25 min drain). Mixed commits still deploy.
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - ".cursor/**"
+      - "**/*.test.ts"
+      - "**/*.test.tsx"
+      - "**/__tests__/**"
   workflow_dispatch:
     inputs:
       sha:
@@ -19,6 +28,10 @@ on:
         required: false
         type: boolean
         default: false
+
+permissions:
+  contents: read
+  packages: read
 
 concurrency:
   group: deploy-vps
@@ -50,7 +63,8 @@ jobs:
   deploy:
     needs: validate
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # next build on VPS can exceed 30m under load; keep headroom above command_timeout
+    timeout-minutes: 75
     steps:
       - name: Resolve target SHA
         id: target
@@ -84,11 +98,19 @@ jobs:
 
       - name: Deploy exact SHA on VPS
         uses: appleboy/ssh-action@v1.2.0
+        env:
+          # Short-lived job token: lets the VPS pull the image built by build-image.yml.
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PREBUILT_IMAGE_REPO: ghcr.io/${{ github.repository }}
         with:
+          envs: GHCR_USER,GHCR_TOKEN,PREBUILT_IMAGE_REPO
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
-          command_timeout: 40m
+          # Was 40m: PR #341 next build hit Run Command Timeout mid-compile; #342 then
+          # refused on deploy flock. Allow slow builds + lock wait in deploy script.
+          command_timeout: 60m
           script: |
             set -euo pipefail
             cd /opt/resell

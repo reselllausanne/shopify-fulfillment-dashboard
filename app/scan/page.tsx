@@ -20,288 +20,40 @@ import {
   type PrintStationProbeStatus,
 } from "@/app/lib/printStationClient";
 import PrintStationWizard from "./PrintStationWizard";
+import PrinterProfileSelect from "./PrinterProfileSelect";
 import InStockShipPanel from "./InStockShipPanel";
 import type { PrintStationConfig } from "@/lib/printStation";
+import { usePackingSession } from "@/app/lib/usePackingSession";
+import { conflictMessage, type PackingSessionEntry } from "@/lib/packing/types";
+import type {
+  ScanStatus,
+  ScanShopifyOrderExtras,
+  ScanMatchPayload,
+  ScanUnitSelectionPayload,
+  ScanDirectOpenUnitPayload,
+  ScanDemoChannel,
+  ScanDemoDocument,
+  ScanResult,
+  BrowserPrintConfig,
+  LabelDataPayload,
+  PrintJobClientResult,
+  FulfillResponse,
+  DirectOpenUnit,
+  DirectProcurementInfo,
+  DirectShipSelection,
+  PackingSessionApiResponse,
+  SuggestKind,
+  SuggestItem,
+} from "@/app/lib/scanEngine/types";
+import {
+  directNeedsPopup,
+  mapDirectOpenUnits,
+  normalizeDirectSelection,
+  packingEntryFromMatch,
+  packingSessionPayload,
+  shopifyScanIdempotencyKey,
+} from "@/app/lib/scanEngine/units";
 
-type ScanStatus = "FOUND" | "NOT_FOUND" | "UNMATCHED" | "ERROR";
-
-type ScanShopifyOrderExtras = {
-  name?: string;
-  customerLocale?: string | null;
-  paymentGatewayNames?: string[];
-  shippingLines?: string[];
-  lineItems?: Array<{
-    id: string;
-    title: string;
-    name?: string | null;
-    quantity: number;
-    sku?: string | null;
-    variantTitle?: string | null;
-  }>;
-};
-
-type ScanMatchPayload = {
-  shopifyOrderId?: string | null;
-  shopifyOrderName?: string | null;
-  shopifyLineItemId?: string | null;
-  matchConfidence?: string | null;
-  matchScore?: number | null;
-  trackingUrl?: string | null;
-  customer?: {
-    name?: string | null;
-    email?: string | null;
-    phone?: string | null;
-    shippingAddress?: {
-      address1?: string | null;
-      address2?: string | null;
-      zip?: string | null;
-      city?: string | null;
-      province?: string | null;
-      country?: string | null;
-      company?: string | null;
-      name?: string | null;
-    } | null;
-  };
-  /** Checkout chose get-in-store → AWB label ships to store, not client. */
-  shipToStore?: boolean;
-  isStorePickup?: boolean;
-  pickupLabel?: string | null;
-  pickupLocation?: string | null;
-  labelShippingAddress?: {
-    address1?: string | null;
-    address2?: string | null;
-    zip?: string | null;
-    city?: string | null;
-    province?: string | null;
-    country?: string | null;
-    company?: string | null;
-    name?: string | null;
-  } | null;
-  lineItem?: {
-    title?: string | null;
-    variantTitle?: string | null;
-    sku?: string | null;
-    quantity?: number | null;
-  };
-  shopifyOrder?: ScanShopifyOrderExtras;
-  unitSelection?: {
-    requiresPopup?: boolean;
-    reason?: string;
-    totalOpenUnits?: number;
-    openLineCount?: number;
-  } | null;
-  openUnits?: Array<{
-    lineItemId: string;
-    title: string;
-    remainingQuantity: number;
-    isScannedLine?: boolean;
-  }>;
-};
-
-type ScanDemoChannel = "decathlon" | "galaxus";
-
-type ScanDemoDocument = {
-  parcelIndex: number;
-  type: "label" | "packing_slip" | "delivery_note";
-  base64: string;
-  mimeType: string;
-  filename: string;
-};
-
-type ScanResult = {
-  ok: boolean;
-  status: ScanStatus;
-  awb: string;
-  manualShopifySuggest?: boolean;
-  /** Picked from typeahead — never auto-fulfill / auto-print. */
-  manualSuggest?: boolean;
-  fulfillmentDemo?: ScanDemoChannel | null;
-  match: ScanMatchPayload | null;
-  decathlon?: {
-    matchId?: string | null;
-    orderId: string | null;
-    orderDbId: string | null;
-    orderNumber?: string | null;
-    orderState?: string | null;
-    lineId?: string | null;
-    miraklOrderLineId?: string | null;
-    quantity?: number | null;
-    source?: "decathlon_stockx_match" | "decathlon_warehouse_shipment" | null;
-    warehouseShipment?: {
-      shipmentId: string;
-      trackingNumber?: string | null;
-      carrierRaw?: string | null;
-      carrierFinal?: string | null;
-      shippedAt?: string | null;
-      labelGeneratedAt?: string | null;
-      partnerKey?: string | null;
-    } | null;
-  } | null;
-  galaxus?: {
-    matchId?: string | null;
-    orderId: string | null;
-    orderDbId: string | null;
-    orderNumber?: string | null;
-    /** Scanned AWB's Galaxus order line — required for partial ship. */
-    lineId?: string | null;
-    deliveryType?: string | null;
-    isDirectDelivery?: boolean;
-    physicalDeliveryNoteRequired?: boolean;
-    allLinked?: boolean | null;
-    alreadyFulfilled?: boolean;
-    trackingNumber?: string | null;
-    source?: "galaxus_stockx_match" | "galaxus_warehouse_shipment" | null;
-    warehouseShipment?: {
-      shipmentId: string;
-      status?: string | null;
-      packageType?: string | null;
-      shipmentDeliveryType?: string | null;
-      shippedAt?: string | null;
-      delrStatus?: string | null;
-      delrSentAt?: string | null;
-      carrierFinal?: string | null;
-      carrierRaw?: string | null;
-      labelPdfUrl?: string | null;
-      recipient?: {
-        name?: string | null;
-        city?: string | null;
-        postalCode?: string | null;
-        countryCode?: string | null;
-      } | null;
-    } | null;
-  } | null;
-  inboundHome?: {
-    routeId: string;
-    stockxOrderNumber: string;
-    stockxAwb?: string | null;
-    stockxTrackingUrl?: string | null;
-  } | null;
-  gtin?: {
-    gtin: string;
-    productName?: string | null;
-    totalOpen: number;
-    openDirect: number;
-    openWarehouse: number;
-    openShopify?: number;
-    openDecathlon?: number;
-    requiresChannelChoice?: boolean;
-    autoDirectOrderDbId?: string | null;
-    autoDirectLineId?: string | null;
-    autoDirectRemaining?: number;
-    autoDirectOpenUnits?: Array<{
-      lineItemId: string;
-      lineId?: string;
-      title: string;
-      remainingQuantity: number;
-      isScannedLine?: boolean;
-      size?: string | null;
-      procurement?: DirectProcurementInfo[];
-    }>;
-    autoDirectUnitSelection?: {
-      requiresPopup: boolean;
-      totalOpenUnits: number;
-      openLineCount: number;
-      reason: string;
-    } | null;
-    autoShopify?: {
-      shopifyOrderId: string;
-      shopifyOrderName?: string | null;
-      shopifyLineItemId: string;
-      unitSelection?: {
-        requiresPopup: boolean;
-        totalOpenUnits: number;
-        openLineCount: number;
-        reason: string;
-      } | null;
-      openUnits?: Array<{
-        lineItemId: string;
-        title: string;
-        remainingQuantity: number;
-        isScannedLine?: boolean;
-      }>;
-    } | null;
-    autoDecathlon?: {
-      orderId: string;
-      orderDbId: string;
-      lineId: string;
-      quantity: number;
-    } | null;
-    autoDecathlonReprint?: {
-      orderId: string;
-      orderDbId: string;
-      shipmentId?: string | null;
-    } | null;
-    autoChannel?: "galaxus_direct" | "shopify" | "decathlon" | null;
-    orders: Array<{
-      channel?: "galaxus" | "shopify" | "decathlon";
-      lineId: string;
-      lineNumber?: number | null;
-      productName?: string | null;
-      quantity: number;
-      ordered?: number;
-      shipped?: number;
-      reserved?: number;
-      remaining?: number;
-      warehouseMarkedShippedAt?: string | null;
-      galaxusOrderDbId?: string;
-      galaxusOrderId?: string;
-      orderNumber?: string | null;
-      orderDate: string;
-      deliveryType?: string | null;
-      isDirectDelivery?: boolean;
-      physicalDeliveryNoteRequired?: boolean;
-      ordrSentAt?: string | null;
-      cancelledAt?: string | null;
-      recipient: {
-        name?: string | null;
-        city?: string | null;
-        postalCode?: string | null;
-        countryCode?: string | null;
-      };
-      shipments?: Array<{
-        id: string;
-        trackingNumber?: string | null;
-        status?: string | null;
-        deliveryType?: string | null;
-        packageType?: string | null;
-        shippedAt?: string | null;
-        delrStatus?: string | null;
-      }>;
-      stockxLinks?: Array<{
-        stockxOrderNumber?: string | null;
-        awb?: string | null;
-        etaMin?: string | null;
-        etaMax?: string | null;
-        cancelledAt?: string | null;
-      }>;
-      hasAnyShipment?: boolean;
-      hasStockxLink?: boolean;
-      shopifyOrderId?: string;
-      shopifyOrderName?: string | null;
-      shopifyLineItemId?: string | null;
-      shopifySku?: string | null;
-      decathlonOrderDbId?: string;
-      decathlonOrderId?: string;
-      decathlonOrderState?: string | null;
-    }>;
-  } | null;
-  stxInboundBuy?: {
-    unitId: string;
-    galaxusOrderDbId: string | null;
-    galaxusOrderId: string | null;
-    galaxusOrderNumber: string | null;
-    stockxOrderNumber: string | null;
-    awb: string | null;
-    gtin?: string | null;
-    lineId?: string | null;
-    deliveryType: string | null;
-    isDirectDelivery: boolean;
-    isWarehouse: boolean;
-    orderCancelledAt: string | null;
-  } | null;
-  shopifyMatchSuppressed?: boolean;
-  error?: { message?: string; code?: string };
-};
 
 type HistoryItem = {
   ts: string;
@@ -320,44 +72,6 @@ type AwbListItem = {
   trackingUrl?: string | null;
 };
 
-type BrowserPrintConfig = {
-  enabled?: boolean;
-  widthMm?: number;
-  heightMm?: number;
-  marginMm?: number;
-};
-
-type LabelDataPayload = {
-  base64?: string;
-  mimeType?: string;
-  extension?: string;
-};
-
-type PrintJobClientResult = {
-  ok?: boolean;
-  skipped?: boolean;
-  message?: string;
-  error?: string;
-};
-
-type FulfillResponse = {
-  ok?: boolean;
-  status?: string;
-  error?: string;
-  userErrors?: Array<{ message?: string }>;
-  labelFilePath?: string | null;
-  printJobResult?: PrintJobClientResult | null;
-  deliveryNotePrintResult?: PrintJobClientResult | null;
-  labelData?: LabelDataPayload | null;
-  browserPrintConfig?: BrowserPrintConfig;
-  orderNumber?: string | null;
-  galaxusOrderId?: string | null;
-  trackingNumber?: string | null;
-  shipmentId?: string | null;
-  physicalDeliveryNoteRequired?: boolean;
-  deliveryNoteUrl?: string | null;
-  deliveryNoteNotice?: string | null;
-};
 
 const resolveClientFlag = (value: string | undefined, fallback: boolean) => {
   const normalized = String(value || "").trim().toLowerCase();
@@ -399,31 +113,17 @@ const ENABLE_FORCE_FULFILL = resolveClientFlag(
   false
 );
 const SCAN_SESSION_STORAGE_KEY = "scan.fulfillment.session.key.v1";
-const PACKING_SESSION_STORAGE_KEY = "scan.packingSession.entries.v1";
-const PACKING_SESSION_CAP = 8;
+/** Boxes always shown (current Galaxus warehouses). No pair limit per box. */
+const PACKING_BOXES_DEFAULT: Array<{ key: string; label: string }> = [
+  { key: "wohlen", label: "Wohlen" },
+  { key: "buelach", label: "Bülach" },
+];
+const PACKING_BOX_LEGACY_KEY = "legacy";
 
-type DirectOpenUnit = {
-  lineId: string;
-  title: string;
-  remainingQuantity: number;
-  isScannedLine?: boolean;
-  size?: string | null;
-  procurement?: DirectProcurementInfo[];
-};
-
-type DirectProcurementInfo = {
-  source: "stockx" | "external" | "local";
-  supplier: string;
-  unitIndex: number;
-  reference: string | null;
-  status: string | null;
-  trackingNumber: string | null;
-  trackingUrl: string | null;
-  etaMin: string | null;
-  etaMax: string | null;
-};
 
 type DirectShipPromptState = {
+  /** galaxus = DELR partial label; shopify = partial fulfillment of selected lines. */
+  channel: "galaxus" | "shopify";
   orderDbId: string;
   scannedLineId: string;
   orderLabel: string;
@@ -433,7 +133,6 @@ type DirectShipPromptState = {
   selectedQtyByLineId: Record<string, number>;
 };
 
-type DirectShipSelection = Array<{ lineId: string; quantity: number }>;
 
 type DirectRescanHint = {
   gtin: string;
@@ -454,72 +153,15 @@ const formatProcurementDate = (value: string | null | undefined): string | null 
   }).format(date);
 };
 
-type PackingSessionEntry = {
-  scannedAt: string;
-  scanCode: string;
-  galaxusOrderId: string;
-  galaxusOrderDbId: string;
-  galaxusOrderNumber: string | null;
-  orderDate: string;
-  lineId: string;
-  lineNumber: number;
-  unitIndex: number;
-  supplierPid: string;
-  gtin: string | null;
-  productName: string | null;
-  sizeEU: string | null;
-  physicalDeliveryNoteRequired: boolean;
-  resolvedVia: string;
-};
 
-type PackingSessionApiResponse =
-  | {
-      ok: true;
-      sessionCap: number;
-      matched: {
-        galaxusOrderId: string;
-        galaxusOrderDbId: string;
-        galaxusOrderNumber: string | null;
-        orderDate: string;
-        orderCreatedAt: string;
-        lineId: string;
-        lineNumber: number;
-        unitIndex: number;
-        supplierPid: string;
-        gtin: string | null;
-        productName: string | null;
-        sizeEU: string | null;
-        physicalDeliveryNoteRequired: boolean;
-        remainingBefore: number;
-        resolvedVia: string;
-        notes?: string[];
-      };
-    }
-  | {
-      ok: false;
-      sessionCap: number;
-      rejected: { reason: string; scanCode: string };
-    };
-
-type SuggestKind = "galaxus_direct" | "galaxus_warehouse" | "decathlon" | "shopify";
-
-type SuggestItem = {
-  id: string;
-  kind: SuggestKind;
-  orderId: string;
-  orderDbId: string;
-  orderNumber: string | null;
-  orderDate: string;
-  lineId: string;
-  supplierPid: string;
-  buyerPid?: string | null;
-  styleSku?: string | null;
-  gtin: string | null;
-  productName: string;
-  sizeEU?: string | null;
-  deliveryType?: string | null;
-  customerCity?: string | null;
-};
+/** The pair's picture, or an empty square of the same size so the rows stay aligned. */
+const Photo = ({ src, size }: { src?: string | null; size: number }) =>
+  src ? (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img src={src} alt="" width={size} height={size} loading="lazy" className="shrink-0 rounded-md border border-gray-200 bg-white object-contain" style={{ width: size, height: size }} />
+  ) : (
+    <span aria-hidden className="shrink-0 rounded-md border border-dashed border-gray-300 bg-gray-50" style={{ width: size, height: size }} />
+  );
 
 const SUGGEST_LIMIT = 8;
 /** Stale suggest must not keep fulfilled orders after a ship. */
@@ -756,9 +398,14 @@ export default function ScanPage() {
   const [fulfillLoading, setFulfillLoading] = useState(false);
   const [fulfillResult, setFulfillResult] = useState<FulfillResponse | null>(null);
   const [result, setResult] = useState<ScanResult | null>(null);
+  /** A product barcode nothing answers to: the person picks the pair in the search, the app remembers the code. */
+  const [unknownBarcode, setUnknownBarcode] = useState<string | null>(null);
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [scanSessionKey, setScanSessionKey] = useState<string | null>(null);
   const [awbList, setAwbList] = useState<AwbListItem[]>([]);
+  const [awbListOpen, setAwbListOpen] = useState(false);
+  const [awbListLoading, setAwbListLoading] = useState(false);
+  const [awbListError, setAwbListError] = useState(false);
   const [awbFilter, setAwbFilter] = useState("");
   const [suggestions, setSuggestions] = useState<SuggestItem[]>([]);
   const [suggestOpen, setSuggestOpen] = useState(false);
@@ -769,9 +416,12 @@ export default function ScanPage() {
   const suggestReqIdRef = useRef(0);
   const suggestDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const firstKeystrokeAtRef = useRef<number | null>(null);
-  const [packingSession, setPackingSession] = useState<PackingSessionEntry[]>([]);
+  // Open cartons: kept on the server and shared by every station (lib/packing). This browser keeps a copy
+  // (same localStorage key as before) and falls back to it alone when the server is out of reach.
+  const packing = usePackingSession();
+  const packingSession = packing.snapshot.mine;
+  const packingOthers = packing.snapshot.others;
   const [packingReject, setPackingReject] = useState<{ scanCode: string; reason: string } | null>(null);
-  const [packingSessionReady, setPackingSessionReady] = useState<boolean>(false);
   const [directShipPrompt, setDirectShipPrompt] = useState<DirectShipPromptState | null>(null);
   const directShipPromptResolver = useRef<((selection: DirectShipSelection | null) => void) | null>(
     null
@@ -871,13 +521,15 @@ export default function ScanPage() {
     await refreshPrintStation(false);
   };
   const [finalizeBusy, setFinalizeBusy] = useState(false);
+  const [shipmentVersion, setShipmentVersion] = useState(0);
   const [finalizeStatus, setFinalizeStatus] = useState<
     { tone: "ok" | "error"; text: string } | null
   >(null);
-  const packingSessionRef = useRef<PackingSessionEntry[]>([]);
-  useEffect(() => {
-    packingSessionRef.current = packingSession;
-  }, [packingSession]);
+  // Serialize packing-session scans. They are fired `void` (not awaited), and the server derives
+  // each unit's unitIndex from the session we send. If two scans of the SAME size overlap (hardware
+  // scanner fires fast), both read a session that misses the other, both get unitIndex 0, and the
+  // client dedup (lineId+unitIndex) drops the second — so scanning a duplicate size added only one.
+  const packingScanChainRef = useRef<Promise<void>>(Promise.resolve());
   const canceledStates = useMemo(
     () => new Set(["CANCELED", "CANCELLED", "ORDER_CANCELLED", "CLOSED"]),
     []
@@ -911,34 +563,7 @@ export default function ScanPage() {
   }, []);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    try {
-      const raw = window.localStorage.getItem(PACKING_SESSION_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          setPackingSession(parsed as PackingSessionEntry[]);
-          setPackingSessionReady(parsed.length >= PACKING_SESSION_CAP);
-        }
-      }
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    try {
-      window.localStorage.setItem(
-        PACKING_SESSION_STORAGE_KEY,
-        JSON.stringify(packingSession)
-      );
-    } catch {
-      // ignore
-    }
-  }, [packingSession]);
-
-  useEffect(() => {
+    const reqId = ++suggestReqIdRef.current;
     if (suggestDebounceRef.current) {
       clearTimeout(suggestDebounceRef.current);
       suggestDebounceRef.current = null;
@@ -961,12 +586,12 @@ export default function ScanPage() {
       return;
     }
     setSuggestLoading(true);
-    const reqId = ++suggestReqIdRef.current;
+    const controller = new AbortController();
     suggestDebounceRef.current = setTimeout(async () => {
       try {
         const res = await fetch(
           `/api/scan-awb/suggest?q=${encodeURIComponent(q)}&limit=${SUGGEST_LIMIT}`,
-          { cache: "no-store" }
+          { cache: "no-store", signal: controller.signal }
         );
         const data = await res.json();
         if (reqId !== suggestReqIdRef.current) return;
@@ -993,6 +618,8 @@ export default function ScanPage() {
       }
     }, SUGGEST_DEBOUNCE_MS);
     return () => {
+      controller.abort();
+      ++suggestReqIdRef.current;
       if (suggestDebounceRef.current) {
         clearTimeout(suggestDebounceRef.current);
         suggestDebounceRef.current = null;
@@ -1001,17 +628,25 @@ export default function ScanPage() {
   }, [code]);
 
   useEffect(() => {
+    if (!awbListOpen) return;
+    const controller = new AbortController();
+    setAwbListLoading(true);
+    setAwbListError(false);
     const loadAwbList = async () => {
       try {
-        const res = await fetch("/api/scan-awb?list=1&limit=500");
+        const res = await fetch("/api/scan-awb?list=1&limit=500", { signal: controller.signal });
         const data = await res.json();
-        if (data?.items) setAwbList(data.items);
+        if (!res.ok || !Array.isArray(data?.items)) throw new Error("AWB list unavailable");
+        setAwbList(data.items);
       } catch {
-        // Non-blocking
+        if (!controller.signal.aborted) setAwbListError(true);
+      } finally {
+        if (!controller.signal.aborted) setAwbListLoading(false);
       }
     };
-    loadAwbList();
-  }, []);
+    void loadAwbList();
+    return () => controller.abort();
+  }, [awbListOpen]);
 
   const downloadPdf = async (url: string, fallbackName: string) => {
     const res = await fetch(url, { method: "GET", cache: "no-store" });
@@ -1106,11 +741,56 @@ export default function ScanPage() {
       );
       return;
     }
-    await runDirectLabelForOrder(
+    const requiresDeliveryNote = Boolean(scan.galaxus?.physicalDeliveryNoteRequired);
+    await shipDirectOrderWithPicker({
       orderDbId,
-      { lineId, quantity: 1 },
-      { requiresDeliveryNote: Boolean(scan.galaxus?.physicalDeliveryNoteRequired) }
+      lineId,
+      orderLabel: galaxusOrderRef(scan.galaxus!),
+      requiresDeliveryNote,
+      openUnits: scan.galaxus?.openUnits ?? [],
+      unitSelection: scan.galaxus?.unitSelection ?? null,
+    });
+  };
+
+  /**
+   * Galaxus direct, AWB path: one open pair → label straight away; several open pairs
+   * (or qty > 1) → picker with the other pairs' procurement / ETA, then partial DELR.
+   */
+  const shipDirectOrderWithPicker = async (params: {
+    orderDbId: string;
+    lineId: string;
+    orderLabel: string;
+    requiresDeliveryNote: boolean;
+    openUnits: ScanDirectOpenUnitPayload[];
+    unitSelection: ScanUnitSelectionPayload;
+  }) => {
+    const needsPopup = directNeedsPopup(params.unitSelection, params.openUnits);
+    if (!needsPopup) {
+      await runDirectLabelForOrder(
+        params.orderDbId,
+        { lineId: params.lineId, quantity: 1 },
+        { requiresDeliveryNote: params.requiresDeliveryNote }
+      );
+      return;
+    }
+    const mappedUnits: DirectOpenUnit[] = mapDirectOpenUnits(
+      params.openUnits,
+      params.lineId,
+      { title: "Item", remainingQuantity: 1 },
+      { sizeFromVariantTitle: true }
     );
+    const selection = await promptDirectShipSelection({
+      channel: "galaxus",
+      orderDbId: params.orderDbId,
+      scannedLineId: params.lineId,
+      orderLabel: params.orderLabel,
+      requiresDeliveryNote: params.requiresDeliveryNote,
+      openUnits: mappedUnits,
+    });
+    if (!selection || selection.length === 0) return;
+    await runDirectLabelForOrder(params.orderDbId, selection, {
+      requiresDeliveryNote: params.requiresDeliveryNote,
+    });
   };
 
   const closeDirectShipPrompt = (selection: DirectShipSelection | null) => {
@@ -1132,6 +812,7 @@ export default function ScanPage() {
    * (partial DELR), same idea as Direct Delivery / warehouse packing.
    */
   const promptDirectShipSelection = (params: {
+    channel?: "galaxus" | "shopify";
     orderDbId: string;
     scannedLineId: string;
     orderLabel: string;
@@ -1151,6 +832,7 @@ export default function ScanPage() {
       }
       directShipPromptResolver.current = resolve;
       setDirectShipPrompt({
+        channel: params.channel ?? "galaxus",
         orderDbId: params.orderDbId,
         scannedLineId: params.scannedLineId,
         orderLabel: params.orderLabel,
@@ -1222,21 +904,7 @@ export default function ScanPage() {
     options?: { requiresDeliveryNote?: boolean }
   ) => {
     if (!orderDbId) return;
-    const selectionList: DirectShipSelection = Array.isArray(selection)
-      ? selection
-          .map((s) => ({
-            lineId: String(s.lineId || "").trim(),
-            quantity: Math.max(0, Math.floor(Number(s.quantity) || 0)),
-          }))
-          .filter((s) => s.lineId && s.quantity > 0)
-      : selection?.lineId
-        ? [
-            {
-              lineId: String(selection.lineId).trim(),
-              quantity: Math.max(1, Math.floor(Number(selection.quantity) || 1)),
-            },
-          ]
-        : [];
+    const selectionList: DirectShipSelection = normalizeDirectSelection(selection);
     const shippedQtyTotal = selectionList.reduce((n, s) => n + s.quantity, 0);
     setFulfillLoading(true);
     setFulfillResult(null);
@@ -1270,6 +938,9 @@ export default function ScanPage() {
         return;
       }
       const orderRef = String(data.galaxusOrderId || data.orderNumber || "").trim() || "—";
+      if (res.ok && data.ok && ["CREATED", "REPRINT", "ALREADY_FULFILLED"].includes(data.status ?? "")) {
+        setShipmentVersion((version) => version + 1);
+      }
       if (res.ok && data.ok && data.status === "ALREADY_FULFILLED") {
         try {
           deliveryNoteWin?.close();
@@ -1676,9 +1347,16 @@ export default function ScanPage() {
       // payload was missing — still auto-print Swiss Post label for THAT pair only.
       const lineId = String(scan.stxInboundBuy.lineId ?? "").trim();
       if (lineId) {
-        await runDirectLabelForOrder(scan.stxInboundBuy.galaxusOrderDbId, {
+        await shipDirectOrderWithPicker({
+          orderDbId: scan.stxInboundBuy.galaxusOrderDbId,
           lineId,
-          quantity: 1,
+          orderLabel:
+            String(
+              scan.stxInboundBuy.galaxusOrderNumber ?? scan.stxInboundBuy.galaxusOrderId ?? ""
+            ).trim() || scan.stxInboundBuy.galaxusOrderDbId,
+          requiresDeliveryNote: false,
+          openUnits: scan.stxInboundBuy.openUnits ?? [],
+          unitSelection: scan.stxInboundBuy.unitSelection ?? null,
         });
       } else {
         window.alert(
@@ -1729,76 +1407,78 @@ export default function ScanPage() {
    * - When mainScanHandled is false and no pair matches, surfaces reject reason
    *   as red text on the panel (never as an alert).
    */
-  const tryAddScanToPackingSession = async (
+  const tryAddScanToPackingSession = (
+    scanCode: string,
+    opts: { mainScanHandled: boolean }
+  ): Promise<void> => {
+    // Chain so each packing scan sees the previous one's committed unit before building its
+    // request — prevents two scans of the same size from both claiming unitIndex 0.
+    const run = packingScanChainRef.current.then(() =>
+      doAddScanToPackingSession(scanCode, opts)
+    );
+    packingScanChainRef.current = run.catch(() => undefined);
+    return run;
+  };
+
+  const doAddScanToPackingSession = async (
     scanCode: string,
     opts: { mainScanHandled: boolean }
   ) => {
     if (!scanCode.trim()) return;
-    const current = packingSessionRef.current;
-    if (current.length >= PACKING_SESSION_CAP) {
-      // Don't nag when a direct-delivery / home-return / decathlon scan already ran.
-      if (!opts.mainScanHandled) {
-        setPackingReject({
-          scanCode,
-          reason: `Session full (${PACKING_SESSION_CAP}/${PACKING_SESSION_CAP}) — pack + close first.`,
-        });
-      }
-      return;
-    }
     try {
-      const res = await fetch("/api/scan-awb/packing-session", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          scanCode,
-          scanSessionKey,
-          session: current.map((e) => ({
-            galaxusOrderId: e.galaxusOrderId,
-            galaxusOrderLineId: e.lineId,
-            unitIndex: e.unitIndex,
-            supplierPid: e.supplierPid,
-            gtin: e.gtin,
-            scanCode: e.scanCode,
-          })),
-        }),
-      });
-      const data: PackingSessionApiResponse = await res.json();
-      if (data.ok) {
-        setPackingReject(null);
-        const entry: PackingSessionEntry = {
-          scannedAt: new Date().toISOString(),
-          scanCode,
-          galaxusOrderId: data.matched.galaxusOrderId,
-          galaxusOrderDbId: data.matched.galaxusOrderDbId,
-          galaxusOrderNumber: data.matched.galaxusOrderNumber,
-          orderDate: data.matched.orderDate,
-          lineId: data.matched.lineId,
-          lineNumber: data.matched.lineNumber,
-          unitIndex: data.matched.unitIndex,
-          supplierPid: data.matched.supplierPid,
-          gtin: data.matched.gtin,
-          productName: data.matched.productName,
-          sizeEU: data.matched.sizeEU,
-          physicalDeliveryNoteRequired: Boolean(data.matched.physicalDeliveryNoteRequired),
-          resolvedVia: data.matched.resolvedVia,
-        };
-        setPackingSession((prev) => {
-          // Dedup: same lineId + unitIndex should never appear twice.
-          if (prev.some((p) => p.lineId === entry.lineId && p.unitIndex === entry.unitIndex)) {
-            return prev;
+      // Two rounds at most: when another station took the unit the route chose meanwhile (its carton is not in
+      // the session we sent), the session is read again and the route is asked once more.
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        // The route is told every pair of every open carton, of every station.
+        const current = attempt === 0 ? packing.store.getSnapshot().all : (await packing.store.refresh()).all;
+        const res = await fetch("/api/scan-awb/packing-session", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            scanCode,
+            scanSessionKey,
+            session: packingSessionPayload(current),
+          }),
+        });
+        const data: PackingSessionApiResponse = await res.json();
+        if (data.ok) {
+          const entry: PackingSessionEntry = packingEntryFromMatch(scanCode, data.matched);
+          // The server decides: the same unit of a line must never be in two open cartons, on any station.
+          // Added one at a time (the scans are chained) so the next scan sees this unit before it asks the route.
+          const outcome = await packing.store.add(entry);
+          if (outcome.ok) {
+            setPackingReject(null);
+            // Stale success/error line invalid once box changes.
+            setFinalizeStatus(null);
+            return;
           }
-          const next = [...prev, entry];
-          if (next.length >= PACKING_SESSION_CAP) setPackingSessionReady(true);
-          // Stale success/error line invalid once box changes.
-          setFinalizeStatus(null);
-          return next;
-        });
-      } else if (!opts.mainScanHandled) {
-        // Only nag when nothing else claimed this scan.
-        setPackingReject({
-          scanCode,
-          reason: data.rejected?.reason || "Rejected",
-        });
+          if (outcome.reason === "CONFLICT" && outcome.conflict.kind === "LINE_UNIT" && attempt === 0) continue;
+          // Server returned a unit already in a box. Tell the operator instead of silently dropping it —
+          // otherwise a duplicate-size scan looks like nothing happened.
+          setPackingReject({
+            scanCode,
+            reason:
+              outcome.reason === "CONFLICT"
+                ? `${conflictMessage(outcome.conflict, "en")} (${entry.productName ?? entry.supplierPid ?? "pair"}${
+                    entry.sizeEU ? ` ${entry.sizeEU}` : ""
+                  }, unit ${entry.unitIndex + 1}) — no remaining unit to add.`
+                : `Already in the box (${entry.productName ?? entry.supplierPid ?? "pair"}${
+                    entry.sizeEU ? ` ${entry.sizeEU}` : ""
+                  }, unit ${entry.unitIndex + 1}) — no remaining unit to add.`,
+          });
+          return;
+        }
+        // A warehouse pair that could not be assigned (all units already packed / no remaining)
+        // must be surfaced even when another channel handled the main scan — the whole symptom
+        // the operator sees is "I scan the 2nd pair and nothing happens".
+        const reason = data.rejected?.reason || "Rejected";
+        // Surface only "can't add another unit" conflicts when another channel handled the scan;
+        // stay quiet for "not a warehouse pair" rejects (those fire on every non-warehouse scan).
+        const isPackConflict = /already|assigned|packed|remaining/i.test(reason);
+        if (!opts.mainScanHandled || isPackConflict) {
+          setPackingReject({ scanCode, reason });
+        }
+        return;
       }
     } catch (err: any) {
       if (!opts.mainScanHandled) {
@@ -1816,9 +1496,12 @@ export default function ScanPage() {
     firstKeystrokeAtRef.current = null;
   };
 
-  const handleFinalizeSession = async () => {
+  /** Pack ONE box (one warehouse). Other boxes stay open. */
+  const handleFinalizeSession = async (boxKey: string) => {
     if (finalizeBusy) return;
-    const snapshot = packingSessionRef.current;
+    const snapshot = packing.store
+      .getSnapshot()
+      .mine.filter((e) => (e.boxKey ?? PACKING_BOX_LEGACY_KEY) === boxKey);
     if (snapshot.length === 0) return;
     const entries = snapshot.map((e) => ({
       galaxusOrderDbId: e.galaxusOrderDbId,
@@ -1909,6 +1592,7 @@ export default function ScanPage() {
       closeLeftoverTabs();
 
       const total = results.length || 0;
+      if (results.some((r) => r?.ok)) setShipmentVersion((version) => version + 1);
       const failCount = Number(data?.errorCount ?? results.filter((r) => !r?.ok).length);
       if (res.ok && data?.ok && total > 0 && failCount === 0) {
         setFinalizeStatus({
@@ -1919,10 +1603,9 @@ export default function ScanPage() {
               : `${total} composite shipments done (${entries.length} pairs)`,
         });
         // Auto-clear: only on full success. Partial failures keep entries so
-        // operator can retry. `packingSession` effect persists [] to
-        // localStorage key `scan.packingSession.entries.v1` automatically.
-        setPackingSession([]);
-        setPackingSessionReady(false);
+        // operator can retry. The carton is closed on the server (its pairs are free of every open
+        // carton) and the browser copy (localStorage `scan.packingSession.entries.v1`) follows.
+        await packing.store.close(snapshot, boxKey);
       } else if (total > 0) {
         const firstError =
           results.find((r) => !r?.ok)?.error || data?.error || "unknown error";
@@ -1949,7 +1632,39 @@ export default function ScanPage() {
     }
   };
 
+  /** Remember the barcode for this model and size, then scan it again: the engine takes the oldest order of the pair. */
+  const learnBarcode = async (barcode: string, item: SuggestItem) => {
+    try {
+      const res = await fetch("/api/scan-awb/link-barcode", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ scanned: barcode, orderGtin: item.gtin, name: item.productName, sizeLabel: item.sizeEU }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body?.ok) throw new Error(body?.error || "Le code-barres n'a pas pu être enregistré.");
+    } catch (err: any) {
+      setResult({ ok: false, status: "ERROR", awb: barcode, match: null, error: { message: err?.message || "Erreur réseau" } });
+      focusInput();
+      return;
+    }
+    setUnknownBarcode(null);
+    setCode(barcode);
+    await handleSubmit(barcode, { fromScannerBurst: true });
+  };
+
   const handleSuggestionSelect = (item: SuggestItem) => {
+    if (
+      unknownBarcode &&
+      item.gtin &&
+      item.gtin !== unknownBarcode &&
+      window.confirm(
+        `Le code ${unknownBarcode} est bien celui de :\n\n${item.productName}${item.sizeEU ? ` (${item.sizeEU})` : ""}\n\nOK : le code est retenu et la plus vieille commande de cette paire est traitée.`
+      )
+    ) {
+      closeSuggestions();
+      void learnBarcode(unknownBarcode, item);
+      return;
+    }
     const canonical =
       item.gtin || item.supplierPid || item.buyerPid || item.orderNumber || item.orderId || "";
     setCode(canonical);
@@ -2090,6 +1805,7 @@ export default function ScanPage() {
       if (opts?.fromSuggestion) data.manualSuggest = true;
       const finishedAt = Date.now();
       setResult(data);
+      setUnknownBarcode(data.status === "NOT_FOUND" && /^(\d{8}|\d{12,14})$/.test(scanCodeForPacking) ? scanCodeForPacking : null);
       setHistory((prev) => {
         const prevTs = prev[0]?.ts ? new Date(prev[0].ts).getTime() : null;
         const entry: HistoryItem = {
@@ -2178,17 +1894,9 @@ export default function ScanPage() {
               String(autoRow?.productName ?? data.gtin?.productName ?? "").trim() || "Item";
             const requiresDeliveryNote = Boolean(autoRow?.physicalDeliveryNoteRequired);
             const unitSelection = data.gtin?.autoDirectUnitSelection;
-            const openUnits = (data.gtin?.autoDirectOpenUnits ?? []).filter(
-              (u) => Math.max(0, Number(u.remainingQuantity)) > 0
-            );
+            const openUnits = data.gtin?.autoDirectOpenUnits ?? [];
             // Order-scoped: popup only when multi_line or multi_qty. Single unit → auto ship.
-            const needsPopup =
-              unitSelection?.requiresPopup === true ||
-              (!unitSelection &&
-                (openUnits.length > 1 ||
-                  remaining > 1 ||
-                  (openUnits.length === 1 &&
-                    Math.max(0, Number(openUnits[0]?.remainingQuantity)) > 1)));
+            const needsPopup = directNeedsPopup(unitSelection, openUnits, remaining);
 
             if (!needsPopup) {
               await runDirectLabelForOrder(
@@ -2197,25 +1905,11 @@ export default function ScanPage() {
                 { requiresDeliveryNote }
               );
             } else {
-              const mappedUnits: DirectOpenUnit[] = openUnits.map((u) => ({
-                lineId: String(u.lineId || u.lineItemId || ""),
-                title: String(u.title || "Item").trim() || "Item",
-                remainingQuantity: Math.max(0, Number(u.remainingQuantity) || 0),
-                isScannedLine:
-                  Boolean(u.isScannedLine) ||
-                  String(u.lineId || u.lineItemId) === lineId,
-                size: u.size ?? null,
-                procurement: u.procurement ?? [],
-              }));
               // Fallback: if API didn't return openUnits, at least show scanned line.
-              if (mappedUnits.length === 0) {
-                mappedUnits.push({
-                  lineId,
-                  title: productName,
-                  remainingQuantity: remaining,
-                  isScannedLine: true,
-                });
-              }
+              const mappedUnits: DirectOpenUnit[] = mapDirectOpenUnits(openUnits, lineId, {
+                title: productName,
+                remainingQuantity: remaining,
+              });
               const selection = await promptDirectShipSelection({
                 orderDbId: gtinAutoDirectOrderDbId,
                 scannedLineId: lineId,
@@ -2401,62 +2095,57 @@ export default function ScanPage() {
     const unitSelection = (scan.match as any)?.unitSelection as
       | { requiresPopup?: boolean; reason?: string; totalOpenUnits?: number }
       | undefined;
-    const openUnits = ((scan.match as any)?.openUnits as Array<{
-      lineItemId: string;
-      title: string;
-      remainingQuantity: number;
-      isScannedLine?: boolean;
-    }>) || [];
+    const openUnits = (scan.match?.openUnits ?? []) as NonNullable<ScanMatchPayload["openUnits"]>;
 
-    // Multi-line / qty>1: force operator to confirm exact units before fulfill.
+    // Multi-product / qty>1: operator picks exactly which items go in THIS parcel.
+    // Unselected items stay open on Shopify (partial fulfillment).
     if (
       unitSelection?.requiresPopup &&
       !options?.unitSelectionConfirmed &&
       !(options?.selectedUnits && options.selectedUnits.length > 0)
     ) {
-      const scanned =
-        openUnits.find((u) => u.isScannedLine) ||
-        openUnits.find((u) => u.lineItemId === scan.match?.shopifyLineItemId) ||
-        openUnits[0];
-      const others = openUnits.filter((u) => u !== scanned);
-      const summary = openUnits
-        .map((u) => {
-          const mark = u === scanned || u.isScannedLine ? " ← scanned now" : "";
-          return `• ${u.title} ×${u.remainingQuantity}${mark}`;
-        })
-        .join("\n");
-      const otherNote =
-        others.length > 0
-          ? `\n\n⚠️ Other open pairs on this order (do NOT forget):\n` +
-            others.map((u) => `• ${u.title} ×${u.remainingQuantity}`).join("\n")
-          : "";
-      const ok = window.confirm(
-        `Multi-product / qty>1 order — select units for THIS parcel only.\n\n` +
-          `${summary || "(open units)"}${otherNote}\n\n` +
-          `OK = ship 1× scanned line only` +
-          (scanned ? ` (${scanned.title})` : "") +
-          `\nCancel = abort (no whole-order fulfill).`
-      );
-      if (!ok) return;
+      const scannedId =
+        openUnits.find((u) => u.isScannedLine)?.lineItemId ||
+        openUnits.find((u) => u.lineItemId === scan.match?.shopifyLineItemId)?.lineItemId ||
+        scan.match?.shopifyLineItemId ||
+        openUnits[0]?.lineItemId ||
+        "";
+      const shopifyUnits: DirectOpenUnit[] = openUnits.map((u) => ({
+        lineId: u.lineItemId,
+        title: u.title,
+        remainingQuantity: Math.max(0, Number(u.remainingQuantity) || 0),
+        isScannedLine: u.lineItemId === scannedId,
+        size: u.size ?? u.variantTitle ?? null,
+        procurement: u.procurement ?? [],
+      }));
+      const selection = await promptDirectShipSelection({
+        channel: "shopify",
+        orderDbId: String(scan.match?.shopifyOrderId ?? ""),
+        scannedLineId: scannedId,
+        orderLabel:
+          String(scan.match?.shopifyOrderName ?? scan.match?.shopifyOrderId ?? "").trim() ||
+          "Shopify",
+        requiresDeliveryNote: false,
+        openUnits: shopifyUnits,
+      });
+      if (!selection || selection.length === 0) return;
       options = {
         ...options,
         unitSelectionConfirmed: true,
-        selectedUnits: scanned
-          ? [{ lineItemId: scanned.lineItemId, quantity: 1 }]
-          : scan.match?.shopifyLineItemId
-            ? [{ lineItemId: scan.match.shopifyLineItemId, quantity: 1 }]
-            : [],
+        selectedUnits: selection.map((row) => ({
+          lineItemId: row.lineId,
+          quantity: row.quantity,
+        })),
       };
     }
 
     setFulfillLoading(true);
     setFulfillResult(null);
-    const idempotencyKey = [
-      "scan",
-      String(scan.awb).toUpperCase(),
-      String(scan.match?.shopifyLineItemId ?? ""),
-      String(options?.selectedUnits?.[0]?.quantity ?? 1),
-    ].join(":");
+    const idempotencyKey = shopifyScanIdempotencyKey(
+      scan.awb,
+      scan.match?.shopifyLineItemId,
+      options?.selectedUnits ?? []
+    );
     try {
       const res = await fetch("/api/fulfill-from-awb", {
         method: "POST",
@@ -2464,10 +2153,11 @@ export default function ScanPage() {
         body: JSON.stringify({
           awb: scan.awb,
           trackingUrl: scan.match?.trackingUrl || null,
+          shopifyOrderId: scan.match?.shopifyOrderId || null,
+          // Keep the AWB-matched line: the server resolves the order from it; the exact
+          // lines to ship travel in selectedUnits (may exclude the scanned line).
           shopifyLineItemId:
-            options?.selectedUnits?.[0]?.lineItemId ||
-            scan.match?.shopifyLineItemId ||
-            null,
+            scan.match?.shopifyLineItemId || options?.selectedUnits?.[0]?.lineItemId || null,
           selectedUnits: options?.selectedUnits ?? [],
           unitSelectionConfirmed: Boolean(options?.unitSelectionConfirmed),
           idempotencyKey,
@@ -2483,6 +2173,9 @@ export default function ScanPage() {
       });
       const data: FulfillResponse = await res.json();
       setFulfillResult(data);
+      if (res.ok && data.ok && ["FULFILLED", "ALREADY_FULFILLED"].includes(data.status ?? "")) {
+        setShipmentVersion((version) => version + 1);
+      }
       if (data.status === "NEEDS_UNIT_SELECTION") {
         window.alert(
           data.error ||
@@ -2578,11 +2271,20 @@ export default function ScanPage() {
     void handleSubmit(next, { fromSuggestion: true });
   };
 
+  // Opened from the shipping screen (/scan?code=…): show what the code answers. Nothing prints by itself.
+  const openedWithCodeRef = useRef(false);
+  useEffect(() => {
+    if (openedWithCodeRef.current || !scanSessionKey) return;
+    openedWithCodeRef.current = true;
+    pickInStockGtin(new URLSearchParams(window.location.search).get("code") ?? "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scanSessionKey]);
+
   return (
     <div className="min-h-screen bg-gray-50 flex flex-col items-center p-6">
-      <InStockShipPanel onPickGtin={pickInStockGtin} />
+      <InStockShipPanel onPickGtin={pickInStockGtin} shipmentVersion={shipmentVersion} />
       <div className="w-full max-w-3xl relative">
-        <div className="absolute right-0 top-0 flex items-center gap-2 flex-wrap justify-end max-w-[75%]">
+        <div className="mb-3 flex items-center gap-2 flex-wrap justify-end">
           <a
             href="/api/qz/override.crt"
             download="override.crt"
@@ -2614,6 +2316,10 @@ export default function ScanPage() {
                     ? "off"
                     : printStationStatus.reason}
               </span>
+              <PrinterProfileSelect
+                refreshKey={printStationStatus?.printerName}
+                onChanged={() => void refreshPrintStation(false)}
+              />
               <button
                 type="button"
                 onClick={() => setPrintStationWizardOpen(true)}
@@ -2693,6 +2399,11 @@ export default function ScanPage() {
                 again when the next physical item is packed (or change qty in the popup to ship
                 several at once).
               </p>
+            </div>
+          ) : null}
+          {unknownBarcode ? (
+            <div className="w-full rounded-lg border-2 border-amber-400 bg-amber-50 px-4 py-3 text-sm text-amber-900" role="status">
+              <b>Code-barres inconnu : {unknownBarcode}.</b> Tape le modèle ci-dessous et choisis la bonne taille. Le code sera retenu et la plus vieille commande de cette paire sera traitée.
             </div>
           ) : null}
           <div className="relative w-full">
@@ -2819,6 +2530,9 @@ export default function ScanPage() {
                           isFocus ? "bg-indigo-50" : "bg-white hover:bg-gray-50"
                         }`}
                       >
+                        <div className="flex items-start gap-3">
+                        <Photo src={item.imageUrl} size={56} />
+                        <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
                           <div className="font-medium text-gray-900 truncate">
                             {item.productName}
@@ -2847,6 +2561,8 @@ export default function ScanPage() {
                           </span>
                           {item.customerCity ? <span>{item.customerCity}</span> : null}
                         </div>
+                        </div>
+                        </div>
                       </button>
                     );
                   });
@@ -2867,6 +2583,7 @@ export default function ScanPage() {
               onClick={() => {
                 setCode("");
                 setResult(null);
+                setUnknownBarcode(null);
                 closeSuggestions();
                 focusInput();
               }}
@@ -2877,219 +2594,243 @@ export default function ScanPage() {
           </div>
         </div>
 
-        {/* Packing session panel — always visible. Empty until first warehouse-pair scan lands. */}
+        {/* Packing boxes — one open box per Galaxus warehouse, no pair limit. */}
         <div className="mt-6 border rounded-lg bg-white shadow p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-              <div className="text-base font-semibold text-gray-900">
-                Packing session · {packingSession.length}/{PACKING_SESSION_CAP} pairs
-              </div>
-              <div className="flex gap-2">
-                {packingSession.length > 0 && packingSession.length < PACKING_SESSION_CAP && (
-                  <button
-                    type="button"
-                    onClick={() => setPackingSessionReady(true)}
-                    className="px-3 py-1.5 text-sm rounded bg-green-700 text-white hover:bg-green-800"
-                  >
-                    Mark session ready (Done)
-                  </button>
-                )}
-                {packingSession.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPackingSession([]);
-                      setPackingSessionReady(false);
-                      setPackingReject(null);
-                      setFinalizeStatus(null);
-                      setFinalizeBusy(false);
-                    }}
-                    className="px-3 py-1.5 text-sm rounded bg-gray-200 text-gray-800 hover:bg-gray-300"
-                  >
-                    Clear session
-                  </button>
-                )}
-              </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div className="text-base font-semibold text-gray-900">
+              Packing boxes · {packingSession.length} pair{packingSession.length === 1 ? "" : "s"}
+              <span
+                className={`ml-2 rounded px-1.5 py-0.5 align-middle text-[10px] font-medium ${
+                  packing.snapshot.shared
+                    ? "bg-green-100 text-green-800"
+                    : "bg-amber-100 text-amber-900"
+                }`}
+                title={
+                  packing.snapshot.shared
+                    ? "Open boxes are kept on the server and seen by every station."
+                    : "Server out of reach (or shared boxes not installed): boxes stay in this browser and are sent when it answers."
+                }
+              >
+                {packing.snapshot.shared
+                  ? `shared · ${packing.station?.label ?? "this station"}`
+                  : "offline · this browser only"}
+              </span>
             </div>
-
-            {packingReject && (
-              <div className="mb-3 rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800">
-                <span className="font-mono">{packingReject.scanCode || "(empty)"}</span>{" "}
-                — {packingReject.reason}
-              </div>
+            {packingSession.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  void packing.store.remove(packingSession);
+                  setPackingReject(null);
+                  setFinalizeStatus(null);
+                  setFinalizeBusy(false);
+                }}
+                className="px-3 py-1.5 text-sm rounded bg-gray-200 text-gray-800 hover:bg-gray-300"
+              >
+                Clear all boxes
+              </button>
             )}
+          </div>
 
-            {packingSession.length === 0 ? (
-              <p className="text-sm text-gray-600">
-                Scan an AWB / GTIN / SKU per pair. Each scan is FIFO-matched to the oldest pending
-                warehouse Galaxus order that still needs that shoe.
+          {packing.snapshot.notice && (
+            <div className="mb-3 flex items-start justify-between gap-2 rounded border border-amber-400 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              <span>{packing.snapshot.notice}</span>
+              <button
+                type="button"
+                onClick={() => packing.store.dismissNotice()}
+                className="text-[11px] underline"
+              >
+                dismiss
+              </button>
+            </div>
+          )}
+          {packingReject && (
+            <div className="mb-3 rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800">
+              <span className="font-mono">{packingReject.scanCode || "(empty)"}</span> —{" "}
+              {packingReject.reason}
+            </div>
+          )}
+          {finalizeStatus && (
+            <div
+              className={`mb-3 rounded border px-3 py-2 text-sm font-medium ${
+                finalizeStatus.tone === "ok"
+                  ? "border-green-500 bg-green-50 text-green-900"
+                  : "border-red-500 bg-red-50 text-red-800"
+              }`}
+            >
+              {finalizeStatus.text}
+            </div>
+          )}
+          <p className="text-xs text-gray-600 mb-3">
+            Scan an AWB / GTIN / SKU per pair. Each pair goes to the box of the Galaxus warehouse its
+            order ships to. No limit per box. Pack each box when full.
+          </p>
+
+          <div className="grid gap-4 md:grid-cols-2">
+            {(() => {
+              const boxes: Array<{ key: string; label: string; entries: PackingSessionEntry[] }> =
+                PACKING_BOXES_DEFAULT.map((b) => ({ ...b, entries: [] }));
+              for (const e of packingSession) {
+                const key = e.boxKey ?? PACKING_BOX_LEGACY_KEY;
+                let box = boxes.find((b) => b.key === key);
+                if (!box) {
+                  box = {
+                    key,
+                    label:
+                      key === PACKING_BOX_LEGACY_KEY
+                        ? "Older scans (address-grouped)"
+                        : e.boxLabel || "Other address",
+                    entries: [],
+                  };
+                  boxes.push(box);
+                }
+                box.entries.push(e);
+              }
+              return boxes.map((box) => {
+                const orderCount = new Set(box.entries.map((e) => e.galaxusOrderDbId)).size;
+                const shipSummary = box.entries.find((e) => e.shipToSummary)?.shipToSummary;
+                const needsNote = box.entries.some((e) => e.physicalDeliveryNoteRequired);
+                return (
+                  <div
+                    key={box.key}
+                    className={`rounded-lg border p-3 ${
+                      box.entries.length > 0 ? "border-green-400 bg-green-50/40" : "border-gray-200"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="font-semibold text-gray-900">
+                        {box.label} · {box.entries.length} pair{box.entries.length === 1 ? "" : "s"}
+                      </div>
+                      {box.entries.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => void packing.store.remove(box.entries)}
+                          className="text-[11px] text-gray-600 hover:underline"
+                        >
+                          clear box
+                        </button>
+                      )}
+                    </div>
+                    {shipSummary && <div className="text-xs text-gray-600 mt-0.5">{shipSummary}</div>}
+                    {box.entries.length === 0 ? (
+                      <p className="text-xs text-gray-500 mt-2">Empty.</p>
+                    ) : (
+                      <>
+                        <div className="overflow-x-auto mt-2">
+                          <table className="w-full text-xs border-collapse">
+                            <thead>
+                              <tr className="border-b text-gray-600 text-left">
+                                <th className="py-1 pr-2">#</th>
+                                <th className="py-1 pr-2">Shoe</th>
+                                <th className="py-1 pr-2">Size</th>
+                                <th className="py-1 pr-2">Order</th>
+                                <th className="py-1"></th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {box.entries.map((e, idx) => (
+                                <tr
+                                  key={`${e.lineId}-${e.unitIndex}-${idx}`}
+                                  className="border-b align-top"
+                                >
+                                  <td className="py-1 pr-2 font-mono">{idx + 1}</td>
+                                  <td className="py-1 pr-2">
+                                    {e.productName || "—"}
+                                    <div className="text-[10px] text-gray-500 font-mono">
+                                      {e.gtin || e.supplierPid || "—"} · unit #{e.unitIndex + 1}
+                                    </div>
+                                  </td>
+                                  <td className="py-1 pr-2">{e.sizeEU || "—"}</td>
+                                  <td className="py-1 pr-2 font-mono">
+                                    {e.galaxusOrderId}
+                                    {e.galaxusOrderNumber ? ` (${e.galaxusOrderNumber})` : ""}
+                                    <div className="text-[10px] text-gray-500">
+                                      {new Date(e.orderDate).toLocaleDateString("de-CH")}
+                                    </div>
+                                  </td>
+                                  <td className="py-1 text-right">
+                                    <button
+                                      type="button"
+                                      onClick={() => void packing.store.remove([e])}
+                                      className="text-red-700 hover:underline text-[11px]"
+                                    >
+                                      remove
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                        {needsNote && (
+                          <div className="mt-2 rounded border-2 border-red-500 bg-red-50 px-2 py-1.5 text-xs text-red-900">
+                            Delivery note required before sealing this box. Finalize opens delivery
+                            note + label.
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handleFinalizeSession(box.key)}
+                          disabled={finalizeBusy}
+                          className="w-full mt-2 px-3 py-2 rounded bg-green-700 text-white text-sm font-semibold hover:bg-green-800 disabled:opacity-50"
+                        >
+                          {finalizeBusy
+                            ? "Creating shipment…"
+                            : `Pack ${box.label} box — ${box.entries.length} pair${
+                                box.entries.length === 1 ? "" : "s"
+                              } · ${orderCount} order${orderCount === 1 ? "" : "s"}`}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                );
+              });
+            })()}
+          </div>
+
+          {packingOthers.length > 0 && (
+            <div className="mt-4 rounded-lg border border-gray-300 bg-gray-50 p-3">
+              <div className="text-sm font-semibold text-gray-800">
+                Open on other stations · {packingOthers.length} pair
+                {packingOthers.length === 1 ? "" : "s"}
+              </div>
+              <p className="mt-0.5 text-xs text-gray-600">
+                These pairs are already in a box on another station: they cannot be added here. Taking one out
+                frees it (only for a box that was left open).
               </p>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs border-collapse">
-                  <thead>
-                    <tr className="border-b text-gray-600 text-left">
-                      <th className="py-1 pr-2">#</th>
-                      <th className="py-1 pr-2">Shoe</th>
-                      <th className="py-1 pr-2">Size</th>
-                      <th className="py-1 pr-2">GTIN / PID</th>
-                      <th className="py-1 pr-2">Order</th>
-                      <th className="py-1 pr-2">Order date</th>
-                      <th className="py-1 pr-2">Unit</th>
-                      <th className="py-1"></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {packingSession.map((e, idx) => (
-                      <tr key={`${e.lineId}-${e.unitIndex}-${idx}`} className="border-b align-top">
-                        <td className="py-1 pr-2 font-mono">{idx + 1}</td>
-                        <td className="py-1 pr-2">
-                          {e.productName || "—"}
-                          <div className="text-[10px] text-gray-500">
-                            line #{e.lineNumber} · via {e.resolvedVia}
-                          </div>
-                        </td>
-                        <td className="py-1 pr-2">{e.sizeEU || "—"}</td>
-                        <td className="py-1 pr-2 font-mono">
-                          {e.gtin || "—"}
-                          <div className="text-[10px] text-gray-500">{e.supplierPid || "—"}</div>
-                        </td>
-                        <td className="py-1 pr-2 font-mono">
-                          {e.galaxusOrderId}
-                          {e.galaxusOrderNumber ? ` (${e.galaxusOrderNumber})` : ""}
-                        </td>
-                        <td className="py-1 pr-2 whitespace-nowrap">
-                          {new Date(e.orderDate).toLocaleDateString("de-CH")}
-                        </td>
-                        <td className="py-1 pr-2">#{e.unitIndex + 1}</td>
-                        <td className="py-1 text-right">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const next = packingSession.filter((_, i) => i !== idx);
-                              setPackingSession(next);
-                              if (next.length < PACKING_SESSION_CAP) {
-                                setPackingSessionReady(false);
-                              }
-                            }}
-                            className="text-red-700 hover:underline text-[11px]"
-                          >
-                            remove
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            {(packingSessionReady || packingSession.length >= PACKING_SESSION_CAP) &&
-              packingSession.length > 0 && (
-                <div className="mt-4 rounded-lg border border-green-400 bg-green-50 p-4 text-green-950">
-                  <div className="font-semibold text-green-900">
-                    Session ready — one warehouse shipment
-                  </div>
-                  <p className="text-sm mt-1">
-                    Put the {packingSession.length} pair
-                    {packingSession.length === 1 ? "" : "s"} in one box. One button = same as
-                    warehouse builder: <strong>one composite Shipment</strong> across these
-                    orders (one SSCC, one Swiss Post label, one delivery note). DELR only for
-                    the pairs in this box — not the rest of each order.
-                  </p>
-                  <p className="text-xs mt-1 text-green-800">
-                    Reminder: put the Swiss Post label + delivery note (+ any required customs docs)
-                    inside the parcel before sealing.
-                  </p>
-                  <div className="mt-3 space-y-2">
-                    {(() => {
-                      const byOrder = new Map<
-                        string,
-                        {
-                          dbId: string;
-                          orderId: string;
-                          orderNumber: string | null;
-                          orderDate: string;
-                          count: number;
-                          requiresDeliveryNote: boolean;
+              <ul className="mt-2 divide-y text-xs">
+                {packingOthers.map((e) => (
+                  <li
+                    key={e.serverId ?? `${e.station}-${e.lineId}-${e.unitIndex}`}
+                    className="flex items-center justify-between gap-2 py-1"
+                  >
+                    <span>
+                      <span className="font-semibold">{e.boxLabel || "Box"}</span> ·{" "}
+                      <span className="font-mono">{e.stationLabel}</span> — {e.productName || "—"}
+                      {e.sizeEU ? ` ${e.sizeEU}` : ""} · {e.galaxusOrderId}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            `This pair is in the box "${e.boxLabel || "Box"}" of station "${
+                              e.stationLabel
+                            }". Take it out of that box?`
+                          )
+                        ) {
+                          void packing.store.remove([e]);
                         }
-                      >();
-                      for (const e of packingSession) {
-                        const key = e.galaxusOrderDbId;
-                        const prev = byOrder.get(key);
-                        if (prev) {
-                          prev.count += 1;
-                          prev.requiresDeliveryNote =
-                            prev.requiresDeliveryNote || Boolean(e.physicalDeliveryNoteRequired);
-                        } else {
-                          byOrder.set(key, {
-                            dbId: e.galaxusOrderDbId,
-                            orderId: e.galaxusOrderId,
-                            orderNumber: e.galaxusOrderNumber,
-                            orderDate: e.orderDate,
-                            count: 1,
-                            requiresDeliveryNote: Boolean(e.physicalDeliveryNoteRequired),
-                          });
-                        }
-                      }
-                      const rows = Array.from(byOrder.values()).sort(
-                        (a, b) =>
-                          new Date(a.orderDate).getTime() - new Date(b.orderDate).getTime()
-                      );
-                      if (finalizeStatus) {
-                        return (
-                          <div
-                            className={`rounded border px-3 py-2 text-sm font-medium ${
-                              finalizeStatus.tone === "ok"
-                                ? "border-green-500 bg-white text-green-900"
-                                : "border-red-500 bg-white text-red-800"
-                            }`}
-                          >
-                            {finalizeStatus.text}
-                          </div>
-                        );
-                      }
-                      return (
-                        <>
-                          {rows.map((r) => (
-                            <div
-                              key={r.dbId}
-                              className="rounded border border-green-300 bg-white px-3 py-2 text-sm"
-                            >
-                              <span className="font-mono">{r.orderId}</span>
-                              {r.orderNumber ? ` (${r.orderNumber})` : ""} ·{" "}
-                              <span className="text-gray-600">
-                                {new Date(r.orderDate).toLocaleDateString("de-CH")}
-                              </span>{" "}
-                              · {r.count} pair{r.count === 1 ? "" : "s"}
-                              {r.requiresDeliveryNote ? " · delivery note required" : ""}
-                            </div>
-                          ))}
-                          {hasDeliveryNoteRequirement && (
-                            <div className="rounded border-2 border-red-500 bg-red-50 px-3 py-2 text-sm text-red-900">
-                              <div className="font-semibold">Delivery note required before sealing parcel.</div>
-                              <div className="mt-1 text-xs">
-                                Required for {deliveryNoteRequiredOrders.length} order
-                                {deliveryNoteRequiredOrders.length === 1 ? "" : "s"}.
-                              </div>
-                              <div className="mt-2 text-xs">Finalize auto-opens delivery note + label for immediate print.</div>
-                            </div>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => void handleFinalizeSession()}
-                            disabled={finalizeBusy || packingSession.length === 0}
-                            className="w-full mt-1 px-3 py-2 rounded bg-green-700 text-white text-sm font-semibold hover:bg-green-800 disabled:opacity-50"
-                          >
-                            {finalizeBusy
-                              ? "Creating composite shipment…"
-                              : `Pack box — 1 shipment (${packingSession.length} pairs · ${rows.length} order${rows.length === 1 ? "" : "s"})`}
-                          </button>
-                        </>
-                      );
-                    })()}
-                  </div>
-                </div>
-              )}
+                      }}
+                      className="text-[11px] text-red-700 hover:underline"
+                    >
+                      take out
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
 
         {/* Result */}
@@ -3376,9 +3117,12 @@ export default function ScanPage() {
             )}
             {result.gtin && (
               <div className="mt-4 rounded-lg border border-fuchsia-300 bg-fuchsia-50 p-4 text-fuchsia-950">
-                <div className="font-semibold text-fuchsia-900">
-                  Product GTIN {result.gtin.gtin}
-                  {result.gtin.productName ? ` — ${result.gtin.productName}` : ""}
+                <div className="flex items-center gap-3 font-semibold text-fuchsia-900">
+                  <Photo src={result.gtin.imageUrl} size={88} />
+                  <span>
+                    Product GTIN {result.gtin.gtin}
+                    {result.gtin.productName ? ` — ${result.gtin.productName}` : ""}
+                  </span>
                 </div>
                 <p className="text-sm mt-1">
                   {result.gtin.totalOpen} open · {result.gtin.openDirect} Galaxus direct ·{" "}
@@ -3922,15 +3666,27 @@ export default function ScanPage() {
               }}
             >
               <h2 id="direct-ship-prompt-title" className="text-lg font-semibold text-gray-900">
-                Galaxus direct — quelles paires dans ce colis ?
+                {directShipPrompt.channel === "shopify"
+                  ? "Shopify — commande multi-produits : quels articles dans ce colis ?"
+                  : "Galaxus direct — quelles paires dans ce colis ?"}
               </h2>
               <p className="mt-1 text-sm text-gray-600">
                 Order{" "}
                 <span className="font-mono font-medium">{directShipPrompt.orderLabel}</span>
               </p>
               <p className="mt-2 text-xs text-gray-500">
-                Comme un warehouse shipment : coche les paires que tu mets dans{" "}
-                <strong>cette</strong> boîte. Les autres restent ouvertes (partial DELR).
+                {directShipPrompt.channel === "shopify" ? (
+                  <>
+                    Coche les articles que tu mets dans <strong>cette</strong> boîte. Les autres
+                    restent ouverts sur Shopify (expédition partielle, tracking sur les articles
+                    cochés seulement).
+                  </>
+                ) : (
+                  <>
+                    Comme un warehouse shipment : coche les paires que tu mets dans{" "}
+                    <strong>cette</strong> boîte. Les autres restent ouvertes (partial DELR).
+                  </>
+                )}
               </p>
               {(() => {
                 const totalOpen = directShipPrompt.openUnits.reduce(
@@ -4120,10 +3876,16 @@ export default function ScanPage() {
         ) : null}
 
         {/* AWB List */}
-        <div className="mt-8 bg-white rounded-lg shadow p-4">
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="text-sm font-semibold text-gray-800">AWB List (from DB)</h3>
-            <span className="text-xs text-gray-500">{awbList.length} items</span>
+        <details
+          className="mt-8 bg-white rounded-lg shadow p-4"
+          onToggle={(event) => setAwbListOpen(event.currentTarget.open)}
+        >
+          <summary className="mb-3 cursor-pointer text-sm font-semibold text-gray-800">
+            AWB List (from DB)
+          </summary>
+          {awbListOpen && <>
+          <div className="mb-2 text-xs text-gray-500">
+            {awbListLoading ? "Loading…" : awbListError ? "Failed to load AWBs." : `${awbList.length} items`}
           </div>
           <input
             value={awbFilter}
@@ -4154,11 +3916,12 @@ export default function ScanPage() {
                   </div>
                 </div>
               ))}
-            {awbList.length === 0 && (
+            {!awbListLoading && !awbListError && awbList.length === 0 && (
               <div className="text-gray-500">No AWBs found in DB.</div>
             )}
           </div>
-        </div>
+          </>}
+        </details>
       </div>
 
       <PrintStationWizard

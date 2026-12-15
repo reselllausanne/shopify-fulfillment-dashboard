@@ -29,7 +29,10 @@ import { renderLabelHtml } from "./templates/label";
 import { renderPdfFromHtml } from "./renderers/playwrightRenderer";
 import type { Address, Company, DeliveryNoteData, DeliveryNoteOrderGroup, InvoiceData, LabelData, OrderLine, VatSummaryLine } from "./types";
 import { buildProviderKey } from "../supplier/providerKey";
+import { ssccRecipientFromGalaxusOrder } from "@/galaxus/warehouse/deliverySites";
 import crypto from "crypto";
+import { holdForOrder } from "@/galaxus/edi/invoiceHoldApply";
+import { heldText } from "@/galaxus/edi/invoiceHoldRules";
 
 type GenerateOptions = {
   orderId: string;
@@ -295,7 +298,10 @@ export class DocumentService {
     if (dbLines.length === 0) {
       throw new Error("No order lines selected for invoice PDF");
     }
-    let orderLines = buildOrderLines(dbLines);
+    // The PDF bills the same units as the INVO file.
+    const hold = await holdForOrder(order, dbLines);
+    if (hold.lines.length === 0) throw new Error(heldText(hold.held));
+    let orderLines = buildOrderLines(hold.lines);
     const charge =
       typeof options.deliveryCharge === "number" && Number.isFinite(options.deliveryCharge)
         ? Math.max(0, options.deliveryCharge)
@@ -691,7 +697,7 @@ async function buildLabelData(
     shipmentId: shipment?.shipmentId ?? "",
     orderNumbers: [order.orderNumber ?? order.galaxusOrderId],
     sender: buildSupplierAddress(),
-    recipient: buildRecipient(order),
+    recipient: ssccRecipientFromGalaxusOrder(order),
     sscc,
     barcodeDataUrl,
   };

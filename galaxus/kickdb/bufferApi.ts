@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
 import { kickdbUpsertGate } from "@/galaxus/kickdb/upsertGate";
 import { upsertKickdbProductPayload } from "@/galaxus/kickdb/upsertProduct";
@@ -94,12 +95,11 @@ export async function queryKickdbFreshProducts(params: {
       LIMIT ${limit}
     `;
   } else {
-    rows = await prisma.$queryRaw<Row[]>`
-      SELECT
-        p."kickdbProductId", p."urlKey", p."styleId", p."name",
-        p."rawJson", p."rawFetchedAt",
-        s."syncStatus", s."shopifyProductId", s."shopifyHandle",
-        s."shopifySyncedAt", s."priorityScore"
+    // Two steps: rank ids on narrow rows, then fetch rawJson for the winners only. Sorting
+    // the joined rows with rawJson spilled to disk on every poll (prod 2026-12-07: 84 689
+    // calls, 722 GB of temp files since 11-12, 1.5 s each).
+    const ranked = await prisma.$queryRaw<{ kickdbProductId: string }[]>`
+      SELECT p."kickdbProductId"
       FROM "public"."ShopifySyncState" s
       INNER JOIN "public"."KickDBProduct" p
         ON p."kickdbProductId" = s."kickdbProductId"
@@ -119,6 +119,24 @@ export async function queryKickdbFreshProducts(params: {
         GREATEST(p."rawFetchedAt", COALESCE(p."stockChangedAt", p."rawFetchedAt")) DESC
       LIMIT ${limit}
     `;
+    const ids = ranked.map((r) => r.kickdbProductId);
+    if (ids.length === 0) {
+      rows = [];
+    } else {
+      const fetched = await prisma.$queryRaw<Row[]>`
+        SELECT
+          p."kickdbProductId", p."urlKey", p."styleId", p."name",
+          p."rawJson", p."rawFetchedAt",
+          s."syncStatus", s."shopifyProductId", s."shopifyHandle",
+          s."shopifySyncedAt", s."priorityScore"
+        FROM "public"."ShopifySyncState" s
+        INNER JOIN "public"."KickDBProduct" p
+          ON p."kickdbProductId" = s."kickdbProductId"
+        WHERE p."kickdbProductId" IN (${Prisma.join(ids)})
+      `;
+      const byId = new Map(fetched.map((r) => [r.kickdbProductId, r]));
+      rows = ids.map((id) => byId.get(id)).filter((r): r is Row => Boolean(r));
+    }
   }
 
   return { ok: true, count: rows.length, products: rows, ms: Date.now() - startedAt };
@@ -199,6 +217,13 @@ export async function markKickdbProductSynced(body: Record<string, unknown>): Pr
   return { ok: true, kickdbProductId, syncStatus };
 }
 
+/**
+ * Products the sweeper must re-fetch: Shopify catalog products AND marketplace-only products
+ * that still carry STX stock > 0 (Galaxus/Decathlon feed). SSE never fires when the last ask
+ * expires, so without this those rows keep selling a sold-out size.
+ * Live-stock products come first so a capped daily budget hits oversell risk before catalog decay.
+ * `notFound` products are skipped (already zeroed; a real SSE payload resets the flag).
+ */
 export async function queryKickdbStaleProducts(params: {
   maxAgeDays: number;
   limit: number;
@@ -208,16 +233,30 @@ export async function queryKickdbStaleProducts(params: {
   const limit = Math.min(Math.max(params.limit, 1), 10000);
 
   const rows = await prisma.$queryRaw<
-    Array<{ kickdbProductId: string; urlKey: string | null; rawFetchedAt: Date | null }>
+    Array<{
+      kickdbProductId: string;
+      urlKey: string | null;
+      rawFetchedAt: Date | null;
+      hasLiveStock: boolean;
+    }>
   >`
-    SELECT p."kickdbProductId", p."urlKey", p."rawFetchedAt"
-    FROM "public"."ShopifySyncState" s
-    INNER JOIN "public"."KickDBProduct" p
-      ON p."kickdbProductId" = s."kickdbProductId"
+    WITH live AS (
+      SELECT DISTINCT kv."productId"
+      FROM "public"."SupplierVariant" sv
+      INNER JOIN "public"."VariantMapping" vm ON vm."supplierVariantId" = sv."supplierVariantId"
+      INNER JOIN "public"."KickDBVariant" kv ON kv.id = vm."kickdbVariantId"
+      WHERE sv."supplierVariantId" LIKE 'stx\\_%'
+        AND sv.stock > 0
+    )
+    SELECT p."kickdbProductId", p."urlKey", p."rawFetchedAt",
+           (l."productId" IS NOT NULL) AS "hasLiveStock"
+    FROM "public"."KickDBProduct" p
+    LEFT JOIN live l ON l."productId" = p.id
+    LEFT JOIN "public"."ShopifySyncState" s ON s."kickdbProductId" = p."kickdbProductId"
     WHERE p."notFound" = false
-      AND (p."rawFetchedAt" IS NULL
-       OR p."rawFetchedAt" < NOW() - (${maxAgeDays} * INTERVAL '1 day'))
-    ORDER BY p."rawFetchedAt" ASC NULLS FIRST
+      AND (p."rawFetchedAt" IS NULL OR p."rawFetchedAt" < NOW() - (${maxAgeDays} * INTERVAL '1 day'))
+      AND (l."productId" IS NOT NULL OR s."kickdbProductId" IS NOT NULL)
+    ORDER BY (l."productId" IS NOT NULL) DESC, p."rawFetchedAt" ASC NULLS FIRST
     LIMIT ${limit}
   `;
 

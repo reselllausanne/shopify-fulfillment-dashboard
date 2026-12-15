@@ -1,0 +1,394 @@
+/**
+ * SAV rules: for one order, what the customer-service person may do herself, what needs the owner's
+ * agreement, and what is not possible, each with its reason and its next steps.
+ *
+ * Pure: no database, no network. The facts come from lib/sav/orderFile.ts (live order + purchase state).
+ * Sources of the rules: sav-agent/workspace/SAV.md (playbook), docs/jarvis/memory/decisions.md, and the return
+ * rule of 2026-12-09 in lib/sav/returnFees.ts (14 days, card −5 %, store credit +5 %, EU in full).
+ * Every threshold is in SavPolicy so it can be changed in one place.
+ */
+
+import { RETURN_FEE_POLICY, quoteReturnRefund, swissDay, type ReturnFeePolicy } from "./returnFees";
+
+export type LineStage =
+  /** Nothing bought for this line yet. */
+  | "NOT_BOUGHT"
+  /** Bought from the supplier, on its way to us. */
+  | "BOUGHT"
+  /** Arrived in Switzerland / at our place, not sent to the customer yet. */
+  | "ARRIVED"
+  /** Served from our own stock, not sent yet. */
+  | "IN_STOCK"
+  /** Sent to the customer. */
+  | "SHIPPED"
+  /** The supplier cancelled our purchase: the customer has nothing coming. */
+  | "SUPPLIER_CANCELLED"
+  /** Removed from the order (refunded / cancelled line). */
+  | "REMOVED";
+
+export type SavLine = {
+  id: string;
+  title: string;
+  size: string | null;
+  quantity: number;
+  /** What the customer paid for one unit, after discounts. */
+  unitPrice: number;
+  stage: LineStage;
+  shippedAt: string | null;
+  /** Delivery date, or its estimate (sent + 3 working days), used for the return window. */
+  deliveredAt: string | null;
+  trackingNumber: string | null;
+  trackingUrl: string | null;
+  /** Latest delivery estimate of the supplier leg, when known. */
+  etaEnd: string | null;
+  /** A return already exists for this line (its status), else null. */
+  returnStatus: string | null;
+  /** Article reference, to find the line again in a return file. */
+  sku?: string | null;
+};
+
+export type SavOrder = {
+  name: string;
+  createdAt: string;
+  currency: string;
+  totalPaid: number;
+  totalRefunded: number;
+  shippingPaid: number;
+  express: boolean;
+  cancelledAt: string | null;
+  /** PAID, PARTIALLY_REFUNDED, REFUNDED, PENDING… as the shop says it. */
+  financialStatus: string;
+  lines: SavLine[];
+  /** Delivery country (two letters): an EU customer gets a return refunded in full. */
+  shippingCountry?: string | null;
+};
+
+export type SavPolicy = {
+  returnWindowDays: number;
+  /** Return refunded to the card / original payment: this share is kept (none for an EU customer). */
+  returnCardFeePercent: number;
+  /** Return taken as store credit: this share is added. */
+  returnStoreCreditBonusPercent: number;
+  /** A goodwill refund up to this amount (and this share of the line) needs no agreement. */
+  gestureMaxChf: number;
+  gestureMaxPercent: number;
+  /** After this many working days without shipping, the order is late: cancellation is offered. */
+  lateAfterBusinessDays: number;
+  /** Same, for an order paid with express delivery. */
+  lateAfterBusinessDaysExpress: number;
+  /** Sent this many days ago with no delivery: carrier inquiry. */
+  lostParcelAfterDays: number;
+  refundBankDelay: string;
+};
+
+export const DEFAULT_SAV_POLICY: SavPolicy = {
+  returnWindowDays: RETURN_FEE_POLICY.windowDays,
+  returnCardFeePercent: RETURN_FEE_POLICY.cardFeePercent,
+  returnStoreCreditBonusPercent: RETURN_FEE_POLICY.storeCreditBonusPercent,
+  gestureMaxChf: 20,
+  gestureMaxPercent: 10,
+  lateAfterBusinessDays: 10,
+  lateAfterBusinessDaysExpress: 4,
+  lostParcelAfterDays: 10,
+  refundBankDelay: "3 à 5 jours ouvrés",
+};
+
+/** OK: she does it. ASK: the owner decides. NO: not possible (the reason says what to do instead). */
+export type Verdict = "OK" | "ASK" | "NO";
+
+export type ActionId = "CANCEL" | "ADDRESS_CHANGE" | "RETURN" | "GESTURE" | "REFUND_SHIPPING" | "REBUY" | "LOST_PARCEL" | "WRONG_ITEM";
+
+export type Decision = {
+  action: ActionId;
+  /** The line concerned; null = the whole order. */
+  lineId: string | null;
+  verdict: Verdict;
+  title: string;
+  reason: string;
+  /** Amount at stake in the order currency (refund, fee, gesture ceiling), when it makes sense. */
+  amount: number | null;
+  /** What to do, in order. */
+  steps: string[];
+};
+
+const DAY = 86_400_000;
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/** Working days (Mon–Fri) between two dates. */
+export function businessDaysBetween(from: Date, to: Date): number {
+  if (to <= from) return 0;
+  let days = 0;
+  const cursor = new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth(), from.getUTCDate()));
+  const end = Date.UTC(to.getUTCFullYear(), to.getUTCMonth(), to.getUTCDate());
+  while (cursor.getTime() < end) {
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+    const d = cursor.getUTCDay();
+    if (d !== 0 && d !== 6) days += 1;
+  }
+  return days;
+}
+
+export function isOrderLate(order: SavOrder, now: Date, policy: SavPolicy = DEFAULT_SAV_POLICY): boolean {
+  const waiting = order.lines.some((l) => !["SHIPPED", "REMOVED"].includes(l.stage));
+  if (!waiting || order.cancelledAt) return false;
+  const limit = order.express ? policy.lateAfterBusinessDaysExpress : policy.lateAfterBusinessDays;
+  return businessDaysBetween(new Date(order.createdAt), now) > limit;
+}
+
+const lineLabel = (l: SavLine) => `${l.title}${l.size ? ` (${l.size})` : ""}`;
+const lineAmount = (l: SavLine) => round2(l.unitPrice * l.quantity);
+
+function cancelDecision(order: SavOrder, line: SavLine, now: Date, policy: SavPolicy, deadline: Date | null): Decision {
+  const base = { action: "CANCEL" as const, lineId: line.id, title: `Annuler et rembourser : ${lineLabel(line)}`, amount: lineAmount(line) };
+  const refundSteps = [
+    `Annuler la ligne dans Shopify avec remboursement de ${lineAmount(line).toFixed(2)} ${order.currency}.`,
+    `Répondre au client : montant, date du jour, délai bancaire de ${policy.refundBankDelay}.`,
+  ];
+  switch (line.stage) {
+    case "REMOVED":
+      return { ...base, verdict: "NO", reason: "Cette ligne est déjà annulée ou remboursée.", steps: ["Donner au client le montant et la date du remboursement déjà fait."] };
+    case "SHIPPED":
+      return { ...base, verdict: "NO", reason: "Le colis est déjà parti : on ne peut plus annuler.", steps: ["Proposer un retour une fois le colis reçu."] };
+    case "NOT_BOUGHT":
+      return { ...base, verdict: "OK", reason: "Rien n'est encore acheté pour cette ligne : l'annulation ne coûte rien.", steps: refundSteps };
+    case "IN_STOCK":
+      return {
+        ...base,
+        verdict: "OK",
+        reason: "La paire vient de notre stock et n'est pas partie : elle reste en rayon.",
+        steps: [...refundSteps, "Prévenir l'entrepôt si la paire était déjà sortie du rayon (elle apparaît dans « À remettre en place »)."],
+      };
+    case "SUPPLIER_CANCELLED":
+      return {
+        ...base,
+        verdict: "OK",
+        reason: "L'approvisionnement a échoué et le client n'a rien reçu : s'il préfère être remboursé, on rembourse.",
+        steps: ["Vérifier d'abord si un rachat est en cours (voir « Racheter »).", ...refundSteps],
+      };
+    case "BOUGHT":
+    case "ARRIVED": {
+      const late = isOrderLate(order, now, policy);
+      const missesDeadline = deadline !== null && (line.etaEnd === null || new Date(line.etaEnd) > deadline);
+      if (late || missesDeadline) {
+        return {
+          ...base,
+          verdict: "OK",
+          reason: late ? "La commande est en retard : on propose l'annulation avec remboursement." : "L'article n'arrivera pas avant l'échéance du client : on propose l'annulation avec remboursement.",
+          steps: [...refundSteps, "Signaler à Théo que la paire achetée reste chez nous (elle ira en stock)."],
+        };
+      }
+      return {
+        ...base,
+        verdict: "ASK",
+        reason:
+          line.stage === "ARRIVED"
+            ? "La paire achetée pour ce client est arrivée et part sous 1 à 2 jours ouvrés : annuler nous laisse la paire sur les bras."
+            : "La paire est déjà achetée pour ce client et en route : annuler nous laisse la paire sur les bras.",
+        steps: ["Demander l'accord de Théo avant de répondre.", "En attendant : « nous vérifions et revenons vers vous aujourd'hui »."],
+      };
+    }
+  }
+}
+
+function addressDecision(order: SavOrder): Decision {
+  const base = { action: "ADDRESS_CHANGE" as const, lineId: null, title: "Changer l'adresse de livraison", amount: null };
+  const open = order.lines.filter((l) => l.stage !== "REMOVED");
+  if (order.cancelledAt || open.length === 0) return { ...base, verdict: "NO", reason: "La commande est annulée.", steps: [] };
+  const shipped = open.filter((l) => l.stage === "SHIPPED");
+  if (shipped.length === open.length) {
+    return {
+      ...base,
+      verdict: "NO",
+      reason: "Tout est déjà parti : l'adresse ne peut plus être changée chez nous.",
+      steps: ["Donner le numéro de suivi : le client peut demander une réexpédition à la Poste.", "Si le colis revient chez nous : le renvoyer à la bonne adresse (frais de port à voir avec Théo)."],
+    };
+  }
+  return {
+    ...base,
+    verdict: "OK",
+    reason: shipped.length ? "Une partie est déjà partie : le changement ne vaut que pour ce qui reste à envoyer." : "Rien n'est encore parti : l'adresse peut être changée.",
+    steps: ["Modifier l'adresse de livraison dans Shopify.", "Confirmer la nouvelle adresse au client, en entier."],
+  };
+}
+
+/** The return rule of 2026-12-09 with the thresholds of this policy. */
+export const returnFeePolicyOf = (policy: SavPolicy): ReturnFeePolicy => ({
+  ...RETURN_FEE_POLICY,
+  windowDays: policy.returnWindowDays,
+  cardFeePercent: policy.returnCardFeePercent,
+  storeCreditBonusPercent: policy.returnStoreCreditBonusPercent,
+});
+
+function returnDecision(order: SavOrder, line: SavLine, now: Date, policy: SavPolicy): Decision {
+  const quote = quoteReturnRefund({
+    items: [{ unitPrice: line.unitPrice, quantity: line.quantity }],
+    currency: order.currency,
+    deliveredAt: line.deliveredAt,
+    requestedAt: now,
+    countryCode: order.shippingCountry,
+    policy: returnFeePolicyOf(policy),
+  });
+  const money = (n: number) => `${n.toFixed(2)} ${order.currency}`;
+  const base = { action: "RETURN" as const, lineId: line.id, title: `Retour : ${lineLabel(line)}`, amount: quote.card.amount };
+  if (line.stage === "REMOVED") return { ...base, verdict: "NO", reason: "Cette ligne est déjà remboursée.", amount: null, steps: [] };
+  if (line.stage !== "SHIPPED") {
+    return { ...base, verdict: "NO", reason: "Le colis n'est pas encore parti : c'est une annulation, pas un retour.", amount: null, steps: ["Voir « Annuler et rembourser »."] };
+  }
+  if (line.returnStatus) {
+    return { ...base, verdict: "NO", reason: `Un retour existe déjà pour cette ligne (${line.returnStatus}).`, steps: ["Suivre le dossier plus haut (« Dossiers de retour ») : le remboursement s'y fait après réception et contrôle."] };
+  }
+  if (!quote.withinWindow) {
+    return {
+      ...base,
+      verdict: "ASK",
+      reason: `Le délai de retour de ${policy.returnWindowDays} jours est dépassé (livré il y a ${quote.days} jours).`,
+      steps: ["Demander à Théo s'il accepte une exception.", "Sinon : expliquer au client que le délai de retour est passé."],
+    };
+  }
+  const until = quote.lastDay ? ` (jusqu'au ${swissDay(quote.lastDay)})` : " (date de livraison inconnue : délai à vérifier avec le client)";
+  const card = quote.eu
+    ? `Client livré dans l'UE : remboursement intégral sur la carte, ${money(quote.card.amount)}`
+    : `Sur la carte : ${money(quote.card.amount)} (frais de retour de ${quote.card.feePercent} % : ${money(quote.card.fee)})`;
+  const credit = `en avoir : ${money(quote.storeCredit.amount)}${quote.storeCredit.bonus > 0 ? ` (bonus de ${quote.storeCredit.bonusPercent} %)` : ""}`;
+  return {
+    ...base,
+    verdict: "OK",
+    reason: `Dans le délai de ${policy.returnWindowDays} jours${until}. ${card} ; ${credit}.`,
+    steps: [
+      "Ouvrir le retour (bouton « Ouvrir un retour ») : le client reçoit son étiquette.",
+      `Proposer les deux choix au client : ${money(quote.card.amount)} sur la carte, ou ${money(quote.storeCredit.amount)} en avoir.`,
+      "Rembourser après réception et contrôle de la paire (« Rembourser le retour » sur le dossier de retour).",
+    ],
+  };
+}
+
+function wrongItemDecision(order: SavOrder, line: SavLine): Decision | null {
+  if (line.stage !== "SHIPPED") return null;
+  return {
+    action: "WRONG_ITEM",
+    lineId: line.id,
+    verdict: "ASK",
+    title: `Article non conforme ou abîmé : ${lineLabel(line)}`,
+    reason: "Mauvaise taille envoyée, défaut ou colis abîmé : le retour est à nos frais, sans retenue. Théo valide, sur photos.",
+    amount: lineAmount(line),
+    steps: ["Demander au client des photos (paire, étiquette de la boîte, colis).", "Envoyer les photos à Théo avec le numéro de commande.", "Après accord : ouvrir le retour sans frais et annoncer le remboursement complet ou l'échange."],
+  };
+}
+
+function gestureDecision(order: SavOrder, policy: SavPolicy): Decision | null {
+  const paidLeft = round2(order.totalPaid - order.totalRefunded);
+  if (order.cancelledAt || paidLeft <= 0) return null;
+  const ceiling = round2(Math.min(policy.gestureMaxChf, (paidLeft * policy.gestureMaxPercent) / 100));
+  return {
+    action: "GESTURE",
+    lineId: null,
+    verdict: "OK",
+    title: "Geste commercial",
+    reason: `Jusqu'à ${ceiling.toFixed(2)} ${order.currency} sans accord (retard, désagrément). Au-delà : demander à Théo.`,
+    amount: ceiling,
+    steps: [`Rembourser le montant choisi (maximum ${ceiling.toFixed(2)} ${order.currency}) dans Shopify, avec une note.`, "Le dire au client : montant, date, délai bancaire."],
+  };
+}
+
+function shippingRefundDecision(order: SavOrder, now: Date, policy: SavPolicy): Decision | null {
+  if (!order.express || order.shippingPaid <= 0 || order.cancelledAt) return null;
+  const late = isOrderLate(order, now, policy);
+  return {
+    action: "REFUND_SHIPPING",
+    lineId: null,
+    verdict: late ? "OK" : "ASK",
+    title: "Rembourser la livraison express",
+    reason: late ? "L'express a été payé et la commande est en retard : on rembourse les frais de livraison." : "L'express a été payé mais la commande n'est pas en retard : accord de Théo nécessaire.",
+    amount: order.shippingPaid,
+    steps: late ? [`Rembourser ${order.shippingPaid.toFixed(2)} ${order.currency} de frais de livraison dans Shopify.`, "Le dire au client avec des excuses pour le retard."] : ["Demander à Théo."],
+  };
+}
+
+function rebuyDecision(line: SavLine): Decision | null {
+  if (line.stage !== "SUPPLIER_CANCELLED") return null;
+  return {
+    action: "REBUY",
+    lineId: line.id,
+    verdict: "ASK",
+    title: `Racheter : ${lineLabel(line)}`,
+    reason: "L'approvisionnement a été annulé. Un rachat se décide par Théo (prix du moment, perte maximale de 10 %). Le SAV ne lance jamais d'achat.",
+    amount: null,
+    steps: ["Prévenir Théo en urgent (bouton « Demander à Théo »).", "Dire la vérité au client sans nommer de fournisseur : problème d'approvisionnement, réponse sous 24 h, rachat ou remboursement."],
+  };
+}
+
+function lostParcelDecision(line: SavLine, now: Date, policy: SavPolicy): Decision | null {
+  if (line.stage !== "SHIPPED" || !line.shippedAt) return null;
+  const days = Math.floor((now.getTime() - new Date(line.shippedAt).getTime()) / DAY);
+  if (days < policy.lostParcelAfterDays) return null;
+  return {
+    action: "LOST_PARCEL",
+    lineId: line.id,
+    verdict: "ASK",
+    title: `Colis non reçu : ${lineLabel(line)}`,
+    reason: `Envoyé il y a ${days} jours. Si le suivi ne montre pas de livraison : enquête auprès du transporteur, puis renvoi ou remboursement décidé par Théo.`,
+    amount: lineAmount(line),
+    steps: ["Vérifier le suivi" + (line.trackingNumber ? ` (${line.trackingNumber})` : "") + ".", "Si « livré » : demander au client de vérifier boîte aux lettres, voisins, avis de retrait.", "Sinon : ouvrir une recherche à la Poste et prévenir Théo."],
+  };
+}
+
+export type SavAssessment = {
+  late: boolean;
+  /** Plain summary of where the order stands, for the person and for the reply. */
+  headline: string;
+  decisions: Decision[];
+};
+
+const STAGE_WORDS: Record<LineStage, string> = {
+  NOT_BOUGHT: "pas encore acheté",
+  BOUGHT: "acheté, en route vers nous",
+  ARRIVED: "arrivé chez nous, part après contrôle",
+  IN_STOCK: "en stock chez nous, à expédier",
+  SHIPPED: "expédié",
+  SUPPLIER_CANCELLED: "approvisionnement annulé",
+  REMOVED: "annulé / remboursé",
+};
+export const stageLabel = (stage: LineStage): string => STAGE_WORDS[stage];
+
+export function assessOrder(order: SavOrder, opts: { now?: Date; policy?: SavPolicy; customerDeadline?: string | null } = {}): SavAssessment {
+  const now = opts.now ?? new Date();
+  const policy = opts.policy ?? DEFAULT_SAV_POLICY;
+  const deadline = opts.customerDeadline ? new Date(opts.customerDeadline) : null;
+  const late = isOrderLate(order, now, policy);
+  const decisions: Decision[] = [];
+  const live = order.lines.filter((l) => l.stage !== "REMOVED");
+
+  if (order.cancelledAt) {
+    return {
+      late: false,
+      headline: `Commande annulée le ${order.cancelledAt.slice(0, 10)}. Remboursé : ${order.totalRefunded.toFixed(2)} ${order.currency} sur ${order.totalPaid.toFixed(2)}.`,
+      decisions: [],
+    };
+  }
+
+  for (const line of order.lines) {
+    if (line.stage === "REMOVED") continue;
+    const rebuy = rebuyDecision(line);
+    if (rebuy) decisions.push(rebuy);
+    decisions.push(cancelDecision(order, line, now, policy, deadline));
+    if (line.stage === "SHIPPED") {
+      decisions.push(returnDecision(order, line, now, policy));
+      const lost = lostParcelDecision(line, now, policy);
+      if (lost) decisions.push(lost);
+      const wrong = wrongItemDecision(order, line);
+      if (wrong) decisions.push(wrong);
+    }
+  }
+  decisions.push(addressDecision(order));
+  const shipping = shippingRefundDecision(order, now, policy);
+  if (shipping) decisions.push(shipping);
+  const gesture = gestureDecision(order, policy);
+  if (gesture) decisions.push(gesture);
+
+  const parts = live.map((l) => `${lineLabel(l)} : ${STAGE_WORDS[l.stage]}`);
+  const headline = `${parts.join(" · ") || "Aucun article en cours"}${late ? " — EN RETARD" : ""}`;
+  // What she can do first, then what needs an agreement, then what is closed.
+  const rank: Record<Verdict, number> = { OK: 0, ASK: 1, NO: 2 };
+  decisions.sort((a, b) => rank[a.verdict] - rank[b.verdict]);
+  return { late, headline, decisions };
+}

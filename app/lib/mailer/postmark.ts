@@ -1,4 +1,11 @@
-import type { MailSendResult, Mailer, StockXMilestoneEmailInput } from "@/app/lib/mailer/types";
+import { opsMailMuted } from "@/lib/alerts/opsMail";
+import type {
+  MailSendResult,
+  Mailer,
+  RawEmailInput,
+  StockXMilestoneEmailInput,
+} from "@/app/lib/mailer/types";
+import { resolveMailLanguage, type MailLanguage } from "@/app/lib/mailer/language";
 import type { StockXState } from "@/app/lib/stockxTracking";
 import { resolveSwissPostCustomerTracking } from "@/app/lib/swissPostCustomerTracking";
 
@@ -7,8 +14,6 @@ type PostmarkSendResponse = {
   ErrorCode?: number;
   Message?: string;
 };
-
-type MailLanguage = "fr" | "en";
 
 function normalizePublicBaseUrl(raw: string | null | undefined): string | null {
   const value = String(raw || "").trim();
@@ -42,7 +47,7 @@ function isCustomerTrackingEnabled(): boolean {
 function toLocalizedDate(d: Date | null, language: MailLanguage): string | null {
   if (!d) return null;
   try {
-    const locale = language === "fr" ? "fr-CH" : "en-CH";
+    const locale = language === "fr" ? "fr-CH" : language === "de" ? "de-CH" : "en-CH";
     return d.toLocaleDateString(locale, { year: "numeric", month: "2-digit", day: "2-digit" });
   } catch {
     return null;
@@ -78,25 +83,22 @@ const isExpressFlow = (
 };
 
 function detectLanguage(input: StockXMilestoneEmailInput): MailLanguage {
-  const override = (process.env.POSTMARK_LANGUAGE_OVERRIDE || "").trim().toLowerCase();
-  if (override === "fr" || override === "en") return override;
-  if (input.language === "fr" || input.language === "en") return input.language;
-
-  const emailDomain = input.to.split("@")[1]?.toLowerCase() || "";
+  let domainMap: Record<string, string> | null = null;
   const mapRaw = (process.env.POSTMARK_LANGUAGE_DOMAIN_MAP || "").trim();
   if (mapRaw) {
     try {
-      const parsed = JSON.parse(mapRaw) as Record<string, string>;
-      const mapped = (parsed[emailDomain] || "").toLowerCase();
-      if (mapped === "fr" || mapped === "en") return mapped;
+      domainMap = JSON.parse(mapRaw) as Record<string, string>;
     } catch {
-      // Ignore invalid env map; continue with heuristic.
+      domainMap = null;
     }
   }
-
-  if (/\.(fr|be|ch|qc)$/i.test(emailDomain)) return "fr";
-  if (/\.(uk|us|com|net|org)$/i.test(emailDomain)) return "en";
-  return "fr";
+  return resolveMailLanguage({
+    override: process.env.POSTMARK_LANGUAGE_OVERRIDE,
+    explicit: input.language,
+    customerLocale: input.customerLocale,
+    email: input.to,
+    domainMap,
+  });
 }
 
 const COPY: Record<
@@ -234,6 +236,60 @@ const COPY: Record<
     laPosteTrackingNumberLabel: "Swiss Post tracking number",
     trackingLabelLaPoste: "Swiss Post tracking",
   },
+  de: {
+    stepLabelsStandard: [
+      "Bestellung bestätigt",
+      "Authentifizierung läuft",
+      "Versand wird vorbereitet",
+      "Unterwegs mit der Schweizerischen Post",
+    ],
+    stepLabelsExpress: [
+      "Bestellung bestätigt",
+      "Authentifizierung läuft",
+      "Versand wird vorbereitet",
+      "Unterwegs mit der Schweizerischen Post",
+    ],
+    trackingCta: "Vollständiges Tracking öffnen",
+    trackingPending: "Lokales Tracking erscheint nach der Übernahme durch den Transporteur",
+    labelOrder: "Bestellung",
+    labelEta: "Voraussichtliche Ankunft",
+    labelTracking: "Tracking",
+    labelStatus: "Status",
+    labelStyleId: "Style-ID",
+    labelSize: "Grösse",
+    labelOrderNumber: "Bestellnummer",
+    labelSalePrice: "Verkaufspreis",
+    faqIntro: "FAQ, Fristen und Retouren:",
+    faqLinkText: "Hilfe-Seite öffnen",
+    footerRights: "Alle Rechte vorbehalten.",
+    footerSender:
+      "Absender: Resell Lausanne, Chemin de Bas de Plan 6, 1030 Bussigny, Schweiz.",
+    footerHelp: "Brauchst du Hilfe?",
+    topNote: "Automatisches Update zu deiner Bestellung.",
+    subjectPrefix: "Bestellupdate",
+    statusNoteStandard:
+      "Gute Nachricht. Dein Artikel ist in unserem Prüfzentrum. Nach der Prüfung versenden wir ihn und schicken dir die Lieferinfos.",
+    statusNoteExpress:
+      "Gute Nachricht. Deine Prioritätsbestellung läuft schneller. Nach der Prüfung versenden wir das Paket und schicken dir die Lieferinfos.",
+    statusNoteShipped:
+      "Gute Nachricht. Dein Paket ist unterwegs mit der Schweizerischen Post. Verfolge die Lieferung über den Button unten.",
+    nextStepsTitle: "Bevor du den Support kontaktierst:",
+    nextStepStandard1: "Du erhältst bei jedem Schritt eine automatische E-Mail.",
+    nextStepStandard2: "Warte bitte bis zum geschätzten Lieferdatum oben.",
+    nextStepStandard3:
+      "Kommt 48 Stunden danach nichts an, schreib uns mit deiner Bestellnummer.",
+    nextStepExpress1: "Du erhältst bei jedem Schritt eine automatische E-Mail.",
+    nextStepExpress2: "Warte bitte bis zum geschätzten Lieferdatum oben.",
+    nextStepExpress3:
+      "Kommt 48 Stunden danach nichts an, schreib uns mit deiner Bestellnummer.",
+    closing1: "Die meisten Antworten stehen auf unserer Hilfe-Seite.",
+    closing2: "Prioritäts-Support, wenn die Lieferung 48 Stunden über dem geschätzten Datum liegt.",
+    laPosteReady: "Dein Paket wurde der Schweizerischen Post übergeben.",
+    laPostePending: "Das Post-Tracking folgt, sobald die Post das Paket übernommen hat.",
+    laPosteCta: "Sendung verfolgen",
+    laPosteTrackingNumberLabel: "Sendungsnummer Schweizerische Post",
+    trackingLabelLaPoste: "Tracking Schweizerische Post",
+  },
 };
 
 function buildTemplateModel(input: StockXMilestoneEmailInput) {
@@ -263,7 +319,12 @@ function buildTemplateModel(input: StockXMilestoneEmailInput) {
     return Math.max(1, Math.min(3, done));
   })();
 
-  const activeIndex = outbound ? 4 : completedCount;
+  const ov = input.templateOverrides;
+  const activeIndex = outbound
+    ? 4
+    : ov?.activeStepIndex
+      ? Math.min(4, Math.max(1, ov.activeStepIndex))
+      : completedCount;
   const styleFor = (idx: number) =>
     activeIndex === idx
       ? "font-weight:700;color:#3ea8f4;"
@@ -285,10 +346,11 @@ function buildTemplateModel(input: StockXMilestoneEmailInput) {
 
   const supportEmail = process.env.SUPPORT_EMAIL || process.env.POSTMARK_FROM_EMAIL || "";
   const faqUrl =
-    process.env.FAQ_URL ||
-    (language === "fr"
-      ? "https://www.resell-lausanne.ch/fr-fr/pages/faq"
-      : "https://www.resell-lausanne.ch/en/pages/faq");
+    language === "fr"
+      ? "https://www.resell-lausanne.ch/pages/faq"
+      : language === "de"
+        ? "https://www.resell-lausanne.ch/de/pages/faq"
+        : "https://www.resell-lausanne.ch/en/pages/faq";
 
   const purchasePriceChf =
     typeof input.match.shopifyTotalPriceChf === "number" && Number.isFinite(input.match.shopifyTotalPriceChf)
@@ -314,12 +376,25 @@ function buildTemplateModel(input: StockXMilestoneEmailInput) {
     return result;
   };
 
-  const emailSubject = `${copy.subjectPrefix} ${input.match.shopifyOrderName}`;
+  const emailSubject =
+    (ov?.emailSubject || "").trim() ||
+    `${copy.subjectPrefix} ${input.match.shopifyOrderName}`;
 
-  const estimatedStart = input.match.stockxEstimatedDelivery;
-  const estimatedEnd = input.match.stockxLatestEstimatedDelivery || input.match.stockxEstimatedDelivery;
-  const estimatedStartPlus2 = addBusinessDays(estimatedStart, 2);
-  const estimatedEndPlus2 = addBusinessDays(estimatedEnd, 2);
+  const estimatedStart =
+    ov?.estimatedArrivalStart !== undefined
+      ? ov.estimatedArrivalStart
+      : input.match.stockxEstimatedDelivery;
+  const estimatedEnd =
+    ov?.estimatedArrivalEnd !== undefined
+      ? ov.estimatedArrivalEnd
+      : input.match.stockxLatestEstimatedDelivery || input.match.stockxEstimatedDelivery;
+  // Delay/cancel-rebuy pass final announce window — no extra +2 pad.
+  const useRawEta = Boolean(
+    ov &&
+      (ov.estimatedArrivalStart !== undefined || ov.estimatedArrivalEnd !== undefined)
+  );
+  const estimatedStartPlus2 = useRawEta ? estimatedStart : addBusinessDays(estimatedStart, 2);
+  const estimatedEndPlus2 = useRawEta ? estimatedEnd : addBusinessDays(estimatedEnd, 2);
 
   let trackingUrl = "";
   const trackingEnabled = isCustomerTrackingEnabled();
@@ -366,9 +441,12 @@ function buildTemplateModel(input: StockXMilestoneEmailInput) {
 
     // Hero
     email_subject: emailSubject,
-    preheader_text: activeLabel || input.milestone.description || "",
-    headline: activeLabel || input.milestone.description || "",
-    hero_text: activeLabel || input.milestone.description || "",
+    preheader_text:
+      (ov?.preheaderText || "").trim() || activeLabel || input.milestone.description || "",
+    headline:
+      (ov?.headline || "").trim() || activeLabel || input.milestone.description || "",
+    hero_text:
+      (ov?.headline || "").trim() || activeLabel || input.milestone.description || "",
     estimated_arrival_start: toLocalizedDate(estimatedStartPlus2, language),
     estimated_arrival_end: toLocalizedDate(estimatedEndPlus2, language),
     hero_image_url: input.match.shopifyLineItemImageUrl || brandHeroImageUrl,
@@ -391,7 +469,8 @@ function buildTemplateModel(input: StockXMilestoneEmailInput) {
     language,
     is_fr: language === "fr",
     is_en: language === "en",
-    status_note: statusNote,
+    is_de: language === "de",
+    status_note: (ov?.statusNote || "").trim() || statusNote,
 
     // Status
     active_step_title: stepLabels[activeIndex - 1],
@@ -442,9 +521,9 @@ function buildTemplateModel(input: StockXMilestoneEmailInput) {
     footer_sender: copy.footerSender,
     footer_help: copy.footerHelp,
     next_steps_title: copy.nextStepsTitle,
-    next_step_1: nextStep1,
-    next_step_2: nextStep2,
-    next_step_3: nextStep3,
+    next_step_1: (ov?.nextStep1 || "").trim() || nextStep1,
+    next_step_2: (ov?.nextStep2 || "").trim() || nextStep2,
+    next_step_3: (ov?.nextStep3 || "").trim() || nextStep3,
     closing_1: copy.closing1,
     closing_2: copy.closing2,
     laposte_ready_text: copy.laPosteReady,
@@ -472,7 +551,7 @@ export function createPostmarkMailer(): Mailer {
   return {
     async sendStockXMilestoneEmail(input: StockXMilestoneEmailInput): Promise<MailSendResult> {
       const overrideTo = (process.env.POSTMARK_OVERRIDE_TO || "").trim();
-      const to = overrideTo || input.to;
+      const to = input.ignoreOverride ? input.to : overrideTo || input.to;
 
       if (!token || !from) {
         return {
@@ -528,6 +607,56 @@ export function createPostmarkMailer(): Mailer {
         to,
         providerMessageId: json?.MessageID,
       };
+    },
+
+    async sendRawEmail(input: RawEmailInput): Promise<MailSendResult> {
+      const overrideTo = (process.env.POSTMARK_OVERRIDE_TO || "").trim();
+      const to = input.ignoreOverride ? input.to : overrideTo || input.to;
+
+      // Reported as sent so that callers do not retry.
+      if (opsMailMuted(input.subject)) return { ok: true, provider: "postmark", to };
+
+      if (!token || !from) {
+        return {
+          ok: false,
+          provider: "postmark",
+          to,
+          skipped: true,
+          error:
+            "Postmark not configured (missing POSTMARK_SERVER_TOKEN and/or POSTMARK_FROM_EMAIL).",
+        };
+      }
+      if (!to) {
+        return { ok: false, provider: "postmark", to: "", skipped: true, error: "No recipient" };
+      }
+
+      const res = await fetch("https://api.postmarkapp.com/email", {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-Postmark-Server-Token": token,
+        },
+        body: JSON.stringify({
+          From: fromHeader,
+          To: to,
+          Subject: input.subject,
+          TextBody: input.textBody,
+          ...(input.htmlBody ? { HtmlBody: input.htmlBody } : {}),
+          MessageStream: messageStream,
+        }),
+      });
+
+      const json = (await res.json().catch(() => null)) as PostmarkSendResponse | null;
+      if (!res.ok) {
+        return {
+          ok: false,
+          provider: "postmark",
+          to,
+          error: `Postmark HTTP ${res.status}: ${JSON.stringify(json)}`,
+        };
+      }
+      return { ok: true, provider: "postmark", to, providerMessageId: json?.MessageID };
     },
   };
 }

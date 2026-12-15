@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
+import { warehouseShadowGate } from "@/lib/warehouseShipGate";
 import { getPartnerSession } from "@/app/lib/partnerAuth";
 import { normalizeProviderKey } from "@/galaxus/supplier/providerKey";
 import { getStorageAdapter } from "@/galaxus/storage/storage";
@@ -430,6 +431,11 @@ async function handlePackingSlipRequest(
   mode: "pdf" | "json"
 ) {
   const { orderId } = await params;
+  // Only the POST (document request) is held « à blanc »: a GET reads back a document Mirakl already made (reprint).
+  if (String(request.method ?? "GET").toUpperCase() !== "GET") {
+    const shadow = await warehouseShadowGate(request, "decathlon/orders/documents/packing-slip", () => ({ channel: "DECATHLON", action: "Bon de livraison Mirakl", orderId }));
+    if (shadow) return shadow;
+  }
   const order = await resolveDecathlonOrder(orderId);
   if (!order) {
     return NextResponse.json({ ok: false, error: "Order not found" }, { status: 404 });

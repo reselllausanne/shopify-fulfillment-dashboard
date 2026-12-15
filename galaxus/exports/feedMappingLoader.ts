@@ -1,6 +1,12 @@
 import { prismaDirect } from "@/app/lib/prisma";
+import { withTransientDbRetry } from "@/galaxus/exports/transientDbRetry";
 import { buildFeedMappingsWhere } from "@/galaxus/exports/trmExport";
-import { accumulateBestCandidates, filterExportCandidates } from "@/galaxus/exports/gtinSelection";
+import {
+  accumulateBestCandidates,
+  accumulateSlimGtinWinners,
+  filterExportCandidates,
+  type SlimGtinWinner,
+} from "@/galaxus/exports/gtinSelection";
 import { PARTNER_KEY_SELECT, partnerKeysLowerSet } from "@/galaxus/exports/partnerPricing";
 import {
   createTrmFeedExclusionStats,
@@ -49,6 +55,45 @@ export const FEED_MAPPING_INCLUDE = {
           description: true,
           styleId: true,
           traitsJson: true,
+        },
+      },
+    },
+  },
+} as const;
+
+/** Pass-1 slim scan: score fields only — no KickDB description/traits/rawJson. */
+export const FEED_MAPPING_SLIM_SELECT = {
+  id: true,
+  gtin: true,
+  providerKey: true,
+  supplierKey: true,
+  supplierVariantId: true,
+  updatedAt: true,
+  supplierVariant: {
+    select: {
+      supplierVariantId: true,
+      providerKey: true,
+      gtin: true,
+      price: true,
+      stock: true,
+      sizeRaw: true,
+      supplierBrand: true,
+      supplierProductName: true,
+      images: true,
+      hostedImageUrl: true,
+      sourceImageUrl: true,
+      imageSyncStatus: true,
+      manualNote: true,
+      deliveryType: true,
+      updatedAt: true,
+    },
+  },
+  kickdbVariant: {
+    select: {
+      product: {
+        select: {
+          name: true,
+          brand: true,
         },
       },
     },
@@ -163,6 +208,8 @@ export async function loadFeedExportCandidates(params: {
 
     accumulateBestCandidates(mappings, bestByGtin, {
       keyBy: "gtin",
+      // Cheapest offer wins only among in-stock offers: sold-out STX must not hide in-stock NER.
+      preferInStock: true,
       requireProductName: false,
       requireImage,
       galaxusPartnerKeysLower,
@@ -280,6 +327,7 @@ export async function loadMasterAndSpecsExportCandidates(params: {
 
     const accumulateOpts = {
       keyBy: "gtin" as const,
+      preferInStock: true,
       requireProductName: false,
       galaxusPartnerKeysLower,
       onExclude: recordExclude,
@@ -318,6 +366,144 @@ export async function loadMasterAndSpecsExportCandidates(params: {
   };
 }
 
+export type SlimMasterSpecsWinners = {
+  masterByGtin: Map<string, SlimGtinWinner>;
+  specsByGtin: Map<string, SlimGtinWinner>;
+  trmExclusionStats: TrmFeedExclusionStats;
+  exclusionStats: Record<string, number>;
+  pages: number;
+  mappingsScanned: number;
+  ms: number;
+};
+
+/**
+ * Phase-2 pass 1: cursor scan with slim selects. Keeps only mappingId + score per GTIN
+ * (master requireImage + specs without). Never holds full-catalog candidate graphs.
+ */
+export async function scanSlimMasterSpecsWinners(params: {
+  supplier?: string | null;
+  providerKeys?: string[];
+  includeTrmDiagnostics?: boolean;
+}): Promise<SlimMasterSpecsWinners> {
+  const {
+    supplier,
+    providerKeys = [],
+    includeTrmDiagnostics = false,
+  } = params;
+
+  const mappingsWhere = buildFeedMappingsWhere(supplier, includeTrmDiagnostics);
+  const providerKeyFilter = providerKeys.length > 0 ? { providerKey: { in: providerKeys } } : null;
+  const pageSize = FEED_EXPORT_PAGE_SIZE;
+  let lastBatch = 0;
+  let cursorId: string | null = null;
+  const prismaAny = prismaDirect as any;
+  const partners = await prismaAny.partner.findMany({ select: PARTNER_KEY_SELECT });
+  const galaxusPartnerKeysLower = partnerKeysLowerSet(partners);
+  const trmExclusionStats = createTrmFeedExclusionStats();
+  const exclusionStats: Record<string, number> = {
+    MISSING_GTIN: 0,
+    INVALID_GTIN: 0,
+    ENRICHMENT_PENDING: 0,
+    KICKDB_NOT_FOUND: 0,
+    MISSING_PRODUCT_NAME: 0,
+    MISSING_IMAGE: 0,
+    INVALID_PRICE: 0,
+    INVALID_PROVIDER_KEY: 0,
+  };
+
+  const masterByGtin = new Map<string, SlimGtinWinner>();
+  const specsByGtin = new Map<string, SlimGtinWinner>();
+
+  const recordExclude = (payload: { reason?: string; supplierKey?: string | null }) => {
+    const reason = String(payload?.reason ?? "UNKNOWN");
+    if (reason in exclusionStats) {
+      exclusionStats[reason] += 1;
+    }
+    if (payload.supplierKey === "trm") {
+      recordTrmFeedExclusion(trmExclusionStats, payload.reason);
+    }
+  };
+
+  const scanStarted = Date.now();
+  let pages = 0;
+  let mappingsScanned = 0;
+  do {
+    const baseWhere = {
+      ...mappingsWhere,
+      ...(providerKeyFilter ? providerKeyFilter : {}),
+    };
+    const whereClause =
+      cursorId
+        ? {
+            ...baseWhere,
+            id: { lt: cursorId },
+          }
+        : baseWhere;
+
+    const mappings: any[] = await withTransientDbRetry("slim-scan-page", () =>
+      prismaAny.variantMapping.findMany({
+        where: whereClause,
+        select: FEED_MAPPING_SLIM_SELECT,
+        orderBy: [{ id: "desc" }],
+        take: pageSize,
+      })
+    );
+
+    lastBatch = mappings.length;
+    pages += 1;
+    mappingsScanned += lastBatch;
+    if (mappings.length > 0) {
+      const last: any = mappings[mappings.length - 1];
+      cursorId = last.id ?? null;
+    }
+
+    const accumulateOpts = {
+      keyBy: "gtin" as const,
+      requireProductName: false,
+      galaxusPartnerKeysLower,
+      onExclude: recordExclude,
+    };
+
+    accumulateSlimGtinWinners(mappings, masterByGtin, { ...accumulateOpts, requireImage: true });
+    accumulateSlimGtinWinners(mappings, specsByGtin, { ...accumulateOpts, requireImage: false });
+
+    if (pages % 10 === 0 || lastBatch < pageSize) {
+      const heap = process.memoryUsage();
+      console.info("[GALAXUS][MASTER][SLIM] mapping scan progress", {
+        pages,
+        mappingsScanned,
+        masterGtins: masterByGtin.size,
+        specsGtins: specsByGtin.size,
+        heapMb: Math.round(heap.heapUsed / 1024 / 1024),
+        rssMb: Math.round(heap.rss / 1024 / 1024),
+        ms: Date.now() - scanStarted,
+      });
+    }
+  } while (lastBatch === pageSize);
+
+  return {
+    masterByGtin,
+    specsByGtin,
+    trmExclusionStats,
+    exclusionStats,
+    pages,
+    mappingsScanned,
+    ms: Date.now() - scanStarted,
+  };
+}
+
+/** Pass-2: load full FEED_MAPPING_INCLUDE rows for a batch of winner mapping IDs. */
+export async function loadMappingsByIdsForExport(mappingIds: string[]): Promise<any[]> {
+  if (mappingIds.length === 0) return [];
+  const prismaAny = prismaDirect as any;
+  return withTransientDbRetry("load-mappings-by-ids", () =>
+    prismaAny.variantMapping.findMany({
+      where: { id: { in: mappingIds } },
+      include: FEED_MAPPING_INCLUDE,
+    })
+  );
+}
+
 const RAW_JSON_HYDRATE_CHUNK = 2000;
 
 /**
@@ -345,10 +531,12 @@ export async function hydrateExportCandidateKickdbRawJson(
   for (let offset = 0; offset < productIds.length; offset += RAW_JSON_HYDRATE_CHUNK) {
     const chunk = productIds.slice(offset, offset + RAW_JSON_HYDRATE_CHUNK);
     chunks += 1;
-    const rows = await prismaAny.kickDBProduct.findMany({
-      where: { id: { in: chunk } },
-      select: { id: true, rawJson: true },
-    });
+    const rows: Array<{ id?: string; rawJson?: unknown }> = await withTransientDbRetry("hydrate-kickdb-rawjson", () =>
+      prismaAny.kickDBProduct.findMany({
+        where: { id: { in: chunk } },
+        select: { id: true, rawJson: true },
+      })
+    );
     for (const row of rows ?? []) {
       const id = String(row?.id ?? "").trim();
       if (!id) continue;

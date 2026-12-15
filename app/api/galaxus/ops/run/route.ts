@@ -9,9 +9,9 @@ import {
   startFeedPushAsync,
 } from "@/galaxus/ops/feedPipeline";
 import { startFeedSnapshotRebuildAsync } from "@/galaxus/exports/feedSnapshot";
+import { startMasterSpecsSnapshotRebuildAsync } from "@/galaxus/exports/masterSpecsSnapshotAsync";
 import { startImageSyncFullAsync } from "@/galaxus/ops/imageSyncPush";
 import { GALAXUS_FEED_UPLOADS_DISABLED } from "@/galaxus/config";
-import { gatePartnerSyncForTheSupplier } from "@/galaxus/supplier/theSupplierPolicy";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -55,6 +55,17 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, accepted: true }, { status: 202 });
     }
 
+    if (action === "rebuild-master-specs-snapshot") {
+      const started = await startMasterSpecsSnapshotRebuildAsync();
+      if (!started.ok) {
+        return NextResponse.json(
+          { ok: false, error: started.error ?? "Master/specs snapshot rebuild rejected" },
+          { status: started.status ?? 409 }
+        );
+      }
+      return NextResponse.json({ ok: true, accepted: true }, { status: 202 });
+    }
+
     if (action === "drain-queue") {
       const staleMinutes = Number(body?.staleMinutes);
       if (Number.isFinite(staleMinutes) && staleMinutes > 0) {
@@ -82,13 +93,9 @@ export async function POST(request: Request) {
       const partnerScope = partnerKey.trim();
       if (!partnerScope) {
         return NextResponse.json(
-          { ok: false, error: "partnerKey is required (THE supplier sync is disabled)" },
+          { ok: false, error: "partnerKey is required" },
           { status: 400 }
         );
-      }
-      const partnerGate = gatePartnerSyncForTheSupplier(partnerScope);
-      if (!partnerGate.allowed) {
-        return NextResponse.json({ ok: false, error: partnerGate.reason }, { status: 400 });
       }
       const data = await runOpsTick(origin, {
         force: true,
@@ -109,6 +116,14 @@ export async function POST(request: Request) {
         stxRefreshMode: stxMode,
       });
       return NextResponse.json({ ok: true, data, stxMode });
+    }
+
+    if (action === "stx-hot-refresh") {
+      const data = await runOpsTick(origin, {
+        force: true,
+        only: ["stx-hot-refresh"],
+      });
+      return NextResponse.json({ ok: true, accepted: true, data }, { status: 202 });
     }
 
     if (action === "gld-refresh") {

@@ -275,7 +275,8 @@ export default function DecathlonReturnsReceiptPage() {
 
   const onShopifyScanSubmit = (event: FormEvent) => {
     event.preventDefault();
-    void lookupLabel(shopifyScanValue, "shopify");
+    const code = shopifyScanValue.trim();
+    if (code) window.location.href = `/ops/retours?scan=${encodeURIComponent(code)}`;
   };
 
   const runDecathlonSync = async () => {
@@ -569,7 +570,7 @@ export default function DecathlonReturnsReceiptPage() {
         <div>
           <h2 className="text-xl font-semibold tracking-tight">Shopify returns</h2>
           <p className="mt-1 text-sm text-slate-600">
-            Sync from Shopify Admin, accept return requests, then scan label for store credit.
+            Sync from Shopify Admin and accept return requests. Received parcels are checked and refunded in /ops/retours.
           </p>
           <p className="mt-1 text-xs text-slate-500">
             Last sync:{" "}
@@ -674,7 +675,7 @@ export default function DecathlonReturnsReceiptPage() {
 
       <form onSubmit={onShopifyScanSubmit} className="mb-6">
         <label className="mb-2 block text-sm font-medium text-slate-700">
-          Scan Shopify return label (receipt + store credit)
+          Scan Shopify return label (opens it in /ops/retours)
         </label>
         <input
           value={shopifyScanValue}
@@ -985,7 +986,7 @@ export default function DecathlonReturnsReceiptPage() {
                 selected.restockingFeeAmount != null &&
                 selected.restockingFeeAmount > 0 && (
                 <div className="flex justify-between gap-4">
-                  <dt className="text-slate-500">Restocking fee (10%)</dt>
+                  <dt className="text-slate-500">Restocking fee</dt>
                   <dd className="text-red-600">
                     −{selected.restockingFeeAmount.toFixed(2)} {selected.currency}
                   </dd>
@@ -1018,15 +1019,17 @@ export default function DecathlonReturnsReceiptPage() {
               )}
             </dl>
 
-            <label className="mt-5 flex items-start gap-2 text-sm">
-              <input
-                type="checkbox"
-                className="mt-1"
-                checked={physicallyChecked}
-                onChange={(e) => setPhysicallyChecked(e.target.checked)}
-              />
-              <span>I physically checked the returned item</span>
-            </label>
+            {selected.platform !== "shopify" && (
+              <label className="mt-5 flex items-start gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  className="mt-1"
+                  checked={physicallyChecked}
+                  onChange={(e) => setPhysicallyChecked(e.target.checked)}
+                />
+                <span>I physically checked the returned item</span>
+              </label>
+            )}
 
             {selected.platform !== "shopify" && (
               <div className="mt-4">
@@ -1043,16 +1046,30 @@ export default function DecathlonReturnsReceiptPage() {
             )}
 
             <div className="mt-5 flex flex-col gap-2">
-              <button
-                type="button"
-                disabled={busyAction || !physicallyChecked}
-                onClick={() => void postReturnAction("confirm")}
-                className="rounded-md bg-emerald-700 px-3 py-2 text-sm font-medium text-white disabled:opacity-40"
-              >
-                {selected.platform === "shopify"
-                  ? "Accept received & issue store credit"
-                  : "Confirm received & refund"}
-              </button>
+              {selected.platform === "shopify" ? (
+                <>
+                  <p className="text-sm text-slate-600">
+                    Shopify returns are checked in the ops console: logistics checks the pair, then SAV refunds.
+                  </p>
+                  <a
+                    href={`/ops/retours?scan=${encodeURIComponent(
+                      selected.returnLabelNumber || selected.orderName || selected.externalOrderId
+                    )}`}
+                    className="rounded-md bg-emerald-700 px-3 py-2 text-center text-sm font-medium text-white"
+                  >
+                    Open in /ops/retours
+                  </a>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busyAction || !physicallyChecked}
+                  onClick={() => void postReturnAction("confirm")}
+                  className="rounded-md bg-emerald-700 px-3 py-2 text-sm font-medium text-white disabled:opacity-40"
+                >
+                  Confirm received & refund
+                </button>
+              )}
 
               {selected.platform !== "shopify" && (
                 <button

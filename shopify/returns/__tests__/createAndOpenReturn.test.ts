@@ -30,12 +30,13 @@ import {
   normalizeOrderNumber,
 } from "../createAndOpenReturn";
 
-function setupHappyPathGraphqlMocks() {
+function setupHappyPathGraphqlMocks(opts: { restockingFee?: unknown; countryCode?: string | null } = {}) {
+  const expectedFee = "restockingFee" in opts ? opts.restockingFee : { percentage: 5 };
   mockGenerateShopifyReturnLabel.mockResolvedValue({
     labelKey: "abc123.pdf",
     labelPublicUrl: "https://solution.resell-lausanne.ch/api/shopify/returns/label/abc123.pdf",
     trackingNumber: "99.6000.1234.5678.90",
-    trackingUrl: "https://service.post.ch/ekp-web/ui/entry/search/99.6000.1234.5678.90",
+    trackingUrl: "https://www.post.ch/swisspost-tracking?formattedParcelCodes=99.6000.1234.5678.90",
     filePath: "/tmp/abc123.pdf",
     mimeType: "application/pdf",
     swissResponse: { ok: true },
@@ -57,6 +58,7 @@ function setupHappyPathGraphqlMocks() {
                     email: "customer@example.com",
                     defaultEmailAddress: { emailAddress: "customer@example.com" },
                   },
+                  shippingAddress: opts.countryCode === undefined ? null : { countryCodeV2: opts.countryCode },
                 },
               },
             ],
@@ -103,7 +105,7 @@ function setupHappyPathGraphqlMocks() {
     }
     if (query.includes("mutation ReturnRequestCreate")) {
       expect(variables.input.returnLineItems[0].returnReason).toBe("SIZE_TOO_SMALL");
-      expect(variables.input.returnLineItems[0].restockingFee).toEqual({ percentage: 10 });
+      expect(variables.input.returnLineItems[0].restockingFee).toEqual(expectedFee);
       return {
         data: {
           returnRequest: {
@@ -111,6 +113,7 @@ function setupHappyPathGraphqlMocks() {
               id: "gid://shopify/Return/12",
               name: "#1234-R1",
               status: "REQUESTED",
+              createdAt: "2026-12-01T08:00:00Z",
               order: { id: "gid://shopify/Order/1", name: "#1234" },
             },
             userErrors: [],
@@ -155,9 +158,9 @@ function setupHappyPathGraphqlMocks() {
                     id: "gid://shopify/ReturnLineItem/1",
                     quantity: 1,
                     restockingFee: {
-                      percentage: 10,
+                      percentage: 5,
                       amountSet: {
-                        shopMoney: { amount: "10.00", currencyCode: "CHF" },
+                        shopMoney: { amount: "5.00", currencyCode: "CHF" },
                       },
                     },
                     fulfillmentLineItem: {
@@ -190,7 +193,7 @@ function setupHappyPathGraphqlMocks() {
                 },
                 tracking: {
                   number: "99.6000.1234.5678.90",
-                  url: "https://service.post.ch/ekp-web/ui/entry/search/99.6000.1234.5678.90",
+                  url: "https://www.post.ch/swisspost-tracking?formattedParcelCodes=99.6000.1234.5678.90",
                 },
               },
             },
@@ -206,6 +209,9 @@ function setupHappyPathGraphqlMocks() {
 describe("createAndOpenReturnFromFormData", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // A local .env must not change the default fee these tests expect.
+    vi.unstubAllEnvs();
+    vi.stubEnv("SHOPIFY_RETURN_RESTOCKING_FEE_PERCENT", undefined);
   });
 
   it("normalizes order number and reason mapping", () => {
@@ -351,6 +357,44 @@ describe("createAndOpenReturnFromFormData", () => {
     expect(upsertPayload.create.processStep).toBe("pending");
   });
 
+  it("keeps a file when the label fails after Shopify opened the return, so it is never invisible", async () => {
+    setupHappyPathGraphqlMocks();
+    mockGenerateShopifyReturnLabel.mockRejectedValue(new Error("Swiss Post 503"));
+    prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+
+    await expect(
+      createAndOpenReturnFromFormData({ orderNumber: "#1234", reason: "WRONG_SIZE", details: "Too small" }, { publicBaseUrl: "https://x" }),
+    ).rejects.toThrow(/Swiss Post 503/);
+
+    expect(prismaMock.marketplaceReturn.upsert).toHaveBeenCalledTimes(1);
+    const payload = prismaMock.marketplaceReturn.upsert.mock.calls[0][0];
+    expect(payload.where.platform_externalReturnId.externalReturnId).toBe("gid://shopify/Return/12");
+    expect(payload.create.localStatus).toBe("pending_receipt");
+    expect(payload.create.failureMessage).toMatch(/ouvert sur Shopify mais pas terminé : Swiss Post 503/);
+    expect(payload.create.auditLogJson[0]).toMatchObject({ step: "shopify_return_open_incomplete", ok: false });
+  });
+
+  it("stores the Shopify request date with the return (the approve payload has none)", async () => {
+    setupHappyPathGraphqlMocks();
+    prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+
+    await createAndOpenReturnFromFormData(
+      { orderNumber: "#1234", reason: "WRONG_SIZE", details: "Too small" },
+      { publicBaseUrl: "https://solution.resell-lausanne.ch" }
+    );
+
+    const requestCall = mockShopifyGraphQL.mock.calls.find(([q]) => String(q).includes("mutation ReturnRequestCreate"));
+    expect(String(requestCall?.[0])).toMatch(/\bcreatedAt\b/);
+    const upsertPayload = prismaMock.marketplaceReturn.upsert.mock.calls[0][0];
+    for (const fields of [upsertPayload.create, upsertPayload.update]) {
+      expect(fields.rawJson.return).toMatchObject({
+        id: "gid://shopify/Return/12",
+        status: "OPEN",
+        createdAt: "2026-12-01T08:00:00Z",
+      });
+    }
+  });
+
   it("creates return for selected subset item quantity only", async () => {
     setupHappyPathGraphqlMocks();
     prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
@@ -375,7 +419,7 @@ describe("createAndOpenReturnFromFormData", () => {
     );
     expect(returnRequestCall?.[1]?.input?.returnLineItems?.[0]?.quantity).toBe(1);
     expect(returnRequestCall?.[1]?.input?.returnLineItems?.[0]?.restockingFee).toEqual({
-      percentage: 10,
+      percentage: 5,
     });
 
     const upsertPayload = prismaMock.marketplaceReturn.upsert.mock.calls[0][0];
@@ -509,12 +553,155 @@ describe("createAndOpenReturnFromFormData", () => {
     expect(mockShopifyGraphQL).toHaveBeenCalled();
   });
 
+  it("default options keep the return-license label and the 5% restocking fee of the 2026-12-09 rule", async () => {
+    setupHappyPathGraphqlMocks();
+    prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+
+    await createAndOpenReturnFromFormData(
+      { orderNumber: "1234", reason: "WRONG_SIZE", details: "" },
+      { publicBaseUrl: "https://solution.resell-lausanne.ch", staffMode: true }
+    );
+
+    const requestCall = mockShopifyGraphQL.mock.calls.find(([q]) => String(q).includes("mutation ReturnRequestCreate"));
+    expect(requestCall?.[1].input.returnLineItems[0].restockingFee).toEqual({ percentage: 5 });
+    const approveCall = mockShopifyGraphQL.mock.calls.find(([q]) => String(q).includes("mutation ReturnApproveRequest"));
+    expect(approveCall?.[1].input.notifyCustomer).toBe(false);
+    expect(mockGenerateShopifyReturnLabel.mock.calls.at(-1)?.[0].frankingLicenseOverride).toBeUndefined();
+  });
+
+  it("labelMode none opens the return without a label and lets Shopify notify the customer", async () => {
+    setupHappyPathGraphqlMocks();
+    mockGenerateShopifyReturnLabel.mockClear();
+    prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+
+    const result = await createAndOpenReturnFromFormData(
+      { orderNumber: "1234", reason: "WRONG_SIZE", details: "" },
+      { publicBaseUrl: "https://solution.resell-lausanne.ch", staffMode: true, labelMode: "none" }
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.returnLabelUrl).toBeNull();
+    expect(result.returnTrackingNumber).toBeNull();
+    expect(mockGenerateShopifyReturnLabel).not.toHaveBeenCalled();
+    expect(
+      mockShopifyGraphQL.mock.calls.some(([q]) => String(q).includes("mutation CreateReverseDeliveryWithExternalLabel"))
+    ).toBe(false);
+    const approveCall = mockShopifyGraphQL.mock.calls.find(([q]) => String(q).includes("mutation ReturnApproveRequest"));
+    expect(approveCall?.[1].input.notifyCustomer).toBe(true);
+    const upsertArgs = prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)?.[0];
+    expect(upsertArgs.create.returnLabelNumber).toBeNull();
+    expect(upsertArgs.create.auditLogJson[1].step).toBe("shopify_return_opened_without_label");
+  });
+
+  it("labelMode standard_license uses the shipping franking license", async () => {
+    setupHappyPathGraphqlMocks();
+    prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+    const previous = process.env.SWISS_POST_FRANKING_LICENSE;
+    process.env.SWISS_POST_FRANKING_LICENSE = "LIC-STANDARD";
+    try {
+      await createAndOpenReturnFromFormData(
+        { orderNumber: "1234", reason: "WRONG_SIZE", details: "" },
+        { publicBaseUrl: "https://solution.resell-lausanne.ch", staffMode: true, labelMode: "standard_license" }
+      );
+    } finally {
+      if (previous === undefined) delete process.env.SWISS_POST_FRANKING_LICENSE;
+      else process.env.SWISS_POST_FRANKING_LICENSE = previous;
+    }
+    expect(mockGenerateShopifyReturnLabel.mock.calls.at(-1)?.[0].frankingLicenseOverride).toBe("LIC-STANDARD");
+  });
+
+  it("SHOPIFY_RETURN_RESTOCKING_FEE_PERCENT still wins over the 5% default", async () => {
+    vi.stubEnv("SHOPIFY_RETURN_RESTOCKING_FEE_PERCENT", "10");
+    try {
+      setupHappyPathGraphqlMocks({ restockingFee: { percentage: 10 }, countryCode: "CH" });
+      prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+
+      await createAndOpenReturnFromFormData(
+        { orderNumber: "1234", reason: "WRONG_SIZE", details: "" },
+        { publicBaseUrl: "https://solution.resell-lausanne.ch", staffMode: true }
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    const requestCall = mockShopifyGraphQL.mock.calls.findLast(([q]) => String(q).includes("mutation ReturnRequestCreate"));
+    expect(requestCall?.[1].input.returnLineItems[0].restockingFee).toEqual({ percentage: 10 });
+  });
+
+  it("an order delivered in the EU gets no restocking fee by default and keeps its country", async () => {
+    setupHappyPathGraphqlMocks({ restockingFee: undefined, countryCode: "FR" });
+    prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+
+    await createAndOpenReturnFromFormData(
+      { orderNumber: "1234", reason: "WRONG_SIZE", details: "" },
+      { publicBaseUrl: "https://solution.resell-lausanne.ch", staffMode: true }
+    );
+
+    const requestCall = mockShopifyGraphQL.mock.calls.findLast(([q]) => String(q).includes("mutation ReturnRequestCreate"));
+    expect(requestCall?.[1].input.returnLineItems[0]).not.toHaveProperty("restockingFee");
+    const upsertArgs = prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)?.[0];
+    expect(upsertArgs.create.rawJson.order.countryCode).toBe("FR");
+  });
+
+  it("the public portal applies the EU full refund too", async () => {
+    setupHappyPathGraphqlMocks({ restockingFee: undefined, countryCode: "DE" });
+    prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+
+    await createAndOpenReturnFromFormData(
+      { orderNumber: "#1234", reason: "WRONG_SIZE", details: "Too small" },
+      { publicBaseUrl: "https://solution.resell-lausanne.ch" }
+    );
+
+    const requestCall = mockShopifyGraphQL.mock.calls.findLast(([q]) => String(q).includes("mutation ReturnRequestCreate"));
+    expect(requestCall?.[1].input.returnLineItems[0]).not.toHaveProperty("restockingFee");
+  });
+
+  it("a fee chosen by the SAV is kept for an EU order", async () => {
+    setupHappyPathGraphqlMocks({ restockingFee: { percentage: 5 }, countryCode: "FR" });
+    prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+
+    await createAndOpenReturnFromFormData(
+      { orderNumber: "1234", reason: "WRONG_SIZE", details: "" },
+      { publicBaseUrl: "https://solution.resell-lausanne.ch", staffMode: true, restockingFeePercent: 5 }
+    );
+
+    const requestCall = mockShopifyGraphQL.mock.calls.findLast(([q]) => String(q).includes("mutation ReturnRequestCreate"));
+    expect(requestCall?.[1].input.returnLineItems[0].restockingFee).toEqual({ percentage: 5 });
+  });
+
+  it("staff lookup gives the delivery country and the default fee for it", async () => {
+    setupHappyPathGraphqlMocks({ countryCode: "AT" });
+    const eu = await getReturnableItemsForOrderAdmin({ orderNumber: "1234" });
+    expect(eu).toMatchObject({ countryCode: "AT", defaultRestockingFeePercent: 0 });
+
+    setupHappyPathGraphqlMocks({ countryCode: "CH" });
+    const ch = await getReturnableItemsForOrderAdmin({ orderNumber: "1234" });
+    expect(ch).toMatchObject({ countryCode: "CH", defaultRestockingFeePercent: 5 });
+
+    setupHappyPathGraphqlMocks();
+    const unknown = await getReturnableItemsForOrderAdmin({ orderNumber: "1234" });
+    expect(unknown).toMatchObject({ countryCode: null, defaultRestockingFeePercent: 5 });
+  });
+
+  it("restockingFeePercent 0 sends no restocking fee", async () => {
+    setupHappyPathGraphqlMocks({ restockingFee: undefined });
+    prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+
+    await createAndOpenReturnFromFormData(
+      { orderNumber: "1234", reason: "WRONG_SIZE", details: "" },
+      { publicBaseUrl: "https://solution.resell-lausanne.ch", staffMode: true, restockingFeePercent: 0 }
+    );
+
+    const requestCall = mockShopifyGraphQL.mock.calls.findLast(([q]) => String(q).includes("mutation ReturnRequestCreate"));
+    expect(requestCall?.[1].input.returnLineItems[0]).not.toHaveProperty("restockingFee");
+  });
+
   it("staff mode falls back to fulfilled lines when returnableFulfillments is empty", async () => {
     mockGenerateShopifyReturnLabel.mockResolvedValue({
       labelKey: "abc123.pdf",
       labelPublicUrl: "https://solution.resell-lausanne.ch/api/shopify/returns/label/abc123.pdf",
       trackingNumber: "99.6000.1234.5678.90",
-      trackingUrl: "https://service.post.ch/ekp-web/ui/entry/search/99.6000.1234.5678.90",
+      trackingUrl: "https://www.post.ch/swisspost-tracking?formattedParcelCodes=99.6000.1234.5678.90",
       filePath: "/tmp/abc123.pdf",
       mimeType: "application/pdf",
       swissResponse: { ok: true },

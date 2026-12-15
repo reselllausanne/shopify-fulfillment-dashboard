@@ -4,6 +4,7 @@ import path from "node:path";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
 import { prisma } from "@/app/lib/prisma";
+import { warehouseShadowGate } from "@/lib/warehouseShipGate";
 import { getPartnerSession } from "@/app/lib/partnerAuth";
 import { normalizeProviderKey } from "@/galaxus/supplier/providerKey";
 import { normalizeSwissPostRecipientPhone, requestSwissPostLabel } from "@/lib/swissPost";
@@ -647,6 +648,16 @@ export async function POST(
   { params }: { params: Promise<{ orderId: string }> }
 ) {
   try {
+    const { orderId: shadowOrderId } = await params;
+    // Warehouse screens in « mode à blanc »: no Swiss Post label, no Mirakl ship, no stock push (the /scan screens never carry the marker).
+    const shadow = await warehouseShadowGate(request, "decathlon/orders/ship", (b) => ({
+      channel: "DECATHLON",
+      action: "Étiquette Swiss Post + expédition Mirakl + déduction de stock",
+      orderId: shadowOrderId,
+      items: b.items ?? null,
+    }));
+    if (shadow) return shadow;
+
     const staffRole = await getStaffRoleFromRequest(request);
     const selectedFrankingLicense = resolveSwissPostFrankingLicenseForRole(staffRole);
     const { orderId } = await params;

@@ -1,9 +1,15 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { selectStxActiveOffer, selectStxStandardOffer } from "@/galaxus/stx/offerSelection";
+import {
+  isStxBuyableLaneType,
+  selectStxActiveOffer,
+  selectStxStandardOffer,
+  stxGalaxusExpressLanes,
+} from "@/galaxus/stx/offerSelection";
 import {
   buildStxDualPriceFields,
   isOutlierStxOffer,
   isStxMarketplacePublishableDeliveryType,
+  shouldPreferStandardForRetailCap,
   shouldPreferStandardOverExpress,
   stxProductAskMedian,
 } from "@/galaxus/stx/variantPriceLanes";
@@ -60,13 +66,22 @@ describe("selectStxStandardOffer", () => {
 });
 
 describe("selectStxActiveOffer", () => {
-  it("treats express_shipped as express lane", () => {
-    const selected = selectStxActiveOffer([
-      { type: "standard", price: 60, asks: 227 },
-      { type: "express_shipped", price: 70, asks: 116 },
-      { type: "express_expedited", price: 77, asks: 1 },
-    ]);
-    expect(selected).toEqual({ deliveryType: "express_standard", price: 70, asks: 116 });
+  const prices = [
+    { type: "standard", price: 60, asks: 227 },
+    { type: "express_shipped", price: 70, asks: 116 },
+    { type: "express_expedited", price: 77, asks: 1 },
+  ];
+
+  it("web shop express = expedited only", () => {
+    expect(selectStxActiveOffer(prices)).toEqual({ deliveryType: "express_expedited", price: 77, asks: 1 });
+  });
+
+  it("Galaxus also counts express_shipped", () => {
+    expect(selectStxActiveOffer(prices, { expressLanes: stxGalaxusExpressLanes() })).toEqual({
+      deliveryType: "express_standard",
+      price: 70,
+      asks: 116,
+    });
   });
 });
 
@@ -81,6 +96,25 @@ describe("shouldPreferStandardOverExpress", () => {
 
   it("matches Hoka Clifton complaint (~5× express)", () => {
     expect(shouldPreferStandardOverExpress(1051.26, 212.53, 2)).toBe(true);
+  });
+});
+
+describe("shouldPreferStandardForRetailCap", () => {
+  it("falls back when express SRP is over the Galaxus max and standard clears it", () => {
+    expect(shouldPreferStandardForRetailCap(349, 269, 300)).toBe(true);
+  });
+
+  it("keeps express when both lanes clear the cap", () => {
+    expect(shouldPreferStandardForRetailCap(279, 259, 300)).toBe(false);
+  });
+
+  it("does not fall back when standard also sits over the cap", () => {
+    expect(shouldPreferStandardForRetailCap(349, 319, 300)).toBe(false);
+  });
+
+  it("ignores missing lanes", () => {
+    expect(shouldPreferStandardForRetailCap(349, null, 300)).toBe(false);
+    expect(shouldPreferStandardForRetailCap(null, 269, 300)).toBe(false);
   });
 });
 
@@ -100,6 +134,46 @@ describe("buildStxDualPriceFields — outlier asks", () => {
     expect(lanes?.standardBuyPrice).toBeNull();
     expect(lanes?.expressBuyPrice).toBeGreaterThan(0);
     expect(lanes?.deliveryType).toBe("express_expedited");
+  });
+
+  it("shipped lane (a seller may ship): a Galaxus DD offer, never a Shopify express price", () => {
+    const lanes = buildStxDualPriceFields(
+      {
+        prices: [
+          { type: "standard", price: 200, asks: 10 },
+          { type: "express_shipped", price: 190, asks: 4 },
+        ],
+      },
+      { slug: "nike-mercurial", title: "Nike Mercurial" },
+      "Nike Mercurial",
+      { productAskMedian: 200 }
+    );
+    // Galaxus active lane = cheapest express lane, shipped included.
+    expect(lanes?.deliveryType).toBe("express_standard");
+    expect(lanes?.stock).toBe(4);
+    expect(lanes?.standardBuyPrice).toBeGreaterThan(0);
+    expect(lanes?.expressBuyPrice).toBeNull();
+    expect(selectStxActiveOffer([{ type: "express_shipped", price: 190, asks: 4 }])).toBeNull();
+  });
+
+  it("Galaxus keeps the shipped lane at equal price", () => {
+    expect(
+      selectStxActiveOffer(
+        [
+          { type: "express_expedited", price: 410, asks: 7 },
+          { type: "express_shipped", price: 410, asks: 9 },
+        ],
+        { expressLanes: stxGalaxusExpressLanes() }
+      )
+    ).toEqual({ deliveryType: "express_standard", price: 410, asks: 9 });
+  });
+
+  it("isStxBuyableLaneType never counts nextday or unknown lanes", () => {
+    expect(isStxBuyableLaneType("standard")).toBe(true);
+    expect(isStxBuyableLaneType("express_shipped")).toBe(true);
+    expect(isStxBuyableLaneType("EXPRESS_EXPEDITED")).toBe(true);
+    expect(isStxBuyableLaneType("express_nextday")).toBe(false);
+    expect(isStxBuyableLaneType(undefined)).toBe(false);
   });
 
   it("returns null when every lane of the variant is an outlier", () => {
@@ -129,7 +203,7 @@ describe("buildStxDualPriceFields", () => {
     expect(lanes!.expressBuyPrice).toBeCloseTo(513.65, 1);
     expect(lanes!.standardBuyPrice).toBeCloseTo(474.94, 1);
     expect(lanes!.price).toBe(lanes!.expressBuyPrice);
-    expect(lanes!.deliveryType).toBe("express_expedited");
+    expect(lanes!.deliveryType).toBe("express_standard");
   });
 
   it("ingests standard-only sneakers (no express lane)", () => {
@@ -147,7 +221,7 @@ describe("buildStxDualPriceFields", () => {
     const lanes = buildStxDualPriceFields(
       {
         prices: [
-          { type: "express_standard", price: 932, asks: 1 },
+          { type: "express_expedited", price: 932, asks: 1 },
           { type: "standard", price: 175, asks: 12 },
         ],
       },
@@ -165,7 +239,7 @@ describe("buildStxDualPriceFields", () => {
     const lanes = buildStxDualPriceFields(
       {
         prices: [
-          { type: "express_standard", price: 200, asks: 4 },
+          { type: "express_expedited", price: 200, asks: 4 },
           { type: "standard", price: 175, asks: 12 },
         ],
       },
@@ -173,8 +247,38 @@ describe("buildStxDualPriceFields", () => {
       "Nike Dunk Low"
     );
     expect(lanes).not.toBeNull();
-    expect(lanes!.deliveryType).toBe("express_standard");
+    expect(lanes!.deliveryType).toBe("express_expedited");
     expect(lanes!.price).toBe(lanes!.expressBuyPrice);
+  });
+
+  it("falls back to standard when express SRP would hit Galaxus max retail (AMP 40)", () => {
+    const prev = process.env.GALAXUS_MAX_RETAIL_CHF;
+    process.env.GALAXUS_MAX_RETAIL_CHF = "300";
+    try {
+      // Express ask fat enough for SRP > 300; standard ask lands under the cap.
+      const lanes = buildStxDualPriceFields(
+        {
+          prices: [
+            { type: "express_expedited", price: 220, asks: 2 },
+            { type: "standard", price: 160, asks: 8 },
+          ],
+        },
+        { slug: "nike-air-max-plus-triple-black", title: "Nike Air Max Plus Triple Black" },
+        "Nike Air Max Plus Triple Black"
+      );
+      expect(lanes).not.toBeNull();
+      expect(lanes!.expressBuyPrice).toBeGreaterThan(0);
+      expect(lanes!.standardBuyPrice).toBeGreaterThan(0);
+      expect(lanes!.expressBuyPrice!).toBeLessThan(lanes!.standardBuyPrice! * 2);
+      expect(lanes!.deliveryType).toBe("standard");
+      expect(lanes!.price).toBe(lanes!.standardBuyPrice);
+      expect(lanes!.suggestedRetailPriceInclVat).toBe(lanes!.standardSuggestedRetailPriceInclVat);
+      expect(lanes!.suggestedRetailPriceInclVat!).toBeLessThanOrEqual(300);
+      expect(lanes!.stock).toBe(8);
+    } finally {
+      if (prev === undefined) delete process.env.GALAXUS_MAX_RETAIL_CHF;
+      else process.env.GALAXUS_MAX_RETAIL_CHF = prev;
+    }
   });
 });
 

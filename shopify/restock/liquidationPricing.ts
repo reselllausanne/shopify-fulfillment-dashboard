@@ -18,6 +18,7 @@ import {
 } from "@/shopify/restock/liquidationExpressPrice";
 import { gtinCandidates } from "@/shopify/restock/gtinNormalize";
 import { resolvePhysicalCatalogIdentity } from "@/galaxus/jobs/physicalCatalogHydrate";
+import { syncProductSoldes48hMetafield } from "@/shopify/inventory/productSoldes48hMetafield";
 
 const METAFIELD_SET_MUTATION = /* GraphQL */ `
 mutation LiqSetMetafield($metafields: [MetafieldsSetInput!]!) {
@@ -68,9 +69,12 @@ async function writeShopifyPriceLocked(variantId: string, locked: boolean): Prom
 }
 
 /**
- * Physical stock restock → storefront sale badge:
- * compareAt = calcShopifySellPrice(stockx raw) — normal website listing.
- * price = calc_touch_price(stockx raw) − 30% (liquidation).
+ * Physical warehouse stock → locked sale badge:
+ * compareAt = StockX Buy Now AFTER fees (CHF), recalculated each call from KickDB:
+ * raw ask × STX multiplier + 20 CHF. Stored stx price only if KickDB has no ask.
+ * price = Buy Now after fees / 2, floored to 0.50 CHF.
+ * Metafields the storefront already reads: variant `custom.price_locked`,
+ * variant `custom.delivery_48h`, product `custom.soldes_48h`.
  */
 export async function applyLiquidationSaleDisplay(input: {
   gtin: string;
@@ -115,6 +119,7 @@ export async function applyLiquidationSaleDisplay(input: {
     slug: input.slug ?? null,
     sizeEu: input.sizeEu ?? null,
   });
+  // compareAt is Buy Now after fees. sellPrice is already half of it (0.50 floor).
   const reference = pricing.compareAt;
   const salePrice = pricing.sellPrice;
 
@@ -220,6 +225,9 @@ export async function applyLiquidationSaleDisplay(input: {
   } catch (err: any) {
     warnings.push(`express_price metafield failed: ${err?.message ?? err}`);
   }
+
+  // Same hook reprice uses to clear the badge: sale on → soldes_48h true.
+  await syncProductSoldes48hMetafield(input.variant.productId, [], warnings);
 
   return { applied: true, referencePrice: reference, salePrice, warnings };
 }

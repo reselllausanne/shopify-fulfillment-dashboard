@@ -103,10 +103,14 @@ export const STOCKX_LEGACY_VARIABLES = {
   order: "DESC",
 };
 
-/** Same as browser Network → graphql for pending bids list (hash can change on deploy). */
-export const STOCKX_PERSISTED_OPERATION_NAME = "FetchCurrentBids";
+/**
+ * Same as browser Network → graphql for the buying list (hash can change on deploy).
+ * 2026-12-10: StockX dropped FetchCurrentBids (PersistedQueryNotFound); the buying page now sends
+ * GetBuyingTableData, same variables, same viewer.buying.edges shape.
+ */
+export const STOCKX_PERSISTED_OPERATION_NAME = "GetBuyingTableData";
 export const STOCKX_PERSISTED_QUERY_HASH =
-  "a8c817d79585ec38b73a23a9487291b17924084b40ad5e934e5a10dfd068ad3c";
+  "1c6bd81d62599316be18d6a2b2e9ae1c92967bc6fcbe69f8e5cc2935dc75a167";
 export const STOCKX_PERSISTED_VARIABLES = {
   first: 100,
   state: "PENDING",
@@ -121,7 +125,7 @@ export const STOCKX_PERSISTED_VARIABLES = {
 /** Single buy order (tracking, AWB, pricing) — same as browser persisted op. Hash changes on deploy. */
 export const STOCKX_GET_BUY_ORDER_OPERATION_NAME = "getBuyOrder";
 export const STOCKX_GET_BUY_ORDER_PERSISTED_HASH =
-  "9b06bf970cee1dd33455c0ef16834ba7ddee7764fb5e1ea078d3ef368a809f17";
+  "a0f7f667e80cd82a2c17b9f4c8a57e9a0a4e88852e3af028ec186229d0fd2355";
 
 /** Variables required by persisted getBuyOrder (StockX adds flags over time). */
 export function buildStockxGetBuyOrderVariables(params: {

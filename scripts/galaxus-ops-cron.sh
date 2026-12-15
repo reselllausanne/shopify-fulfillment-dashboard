@@ -3,21 +3,22 @@
 # Galaxus scheduled ops (VPS cron).
 #
 # Usage:
-#   bash scripts/galaxus-ops-cron.sh stock-price-flow # snapshots → stock + price
-#   bash scripts/galaxus-ops-cron.sh full-flow   # stock → price → master-specs (manual/catalog recovery)
-#   bash scripts/galaxus-ops-cron.sh full-push   # single push-full (heavy; can OOM)
-#   bash scripts/galaxus-ops-cron.sh stx-full    # full StockX/KickDB catalog sync
-#   bash scripts/galaxus-ops-cron.sh push-master-specs  # master+specs only (recovery)
+#   bash scripts/galaxus-ops-cron.sh stock-price-flow   # nightly: stock/offer snap → stock + price
+#   bash scripts/galaxus-ops-cron.sh push-master-specs  # nightly: master/specs snap → COPY → SFTP
+#   bash scripts/galaxus-ops-cron.sh stx-full           # full StockX/KickDB catalog sync
+#
+# Durable nightly (VPS crontab): stock-price-flow @02:00 UTC, push-master-specs @04:00 UTC.
+# Locks are PER ACTION — stock must never block master (shared flock caused 04:00 SKIP).
+# Master = Postgres COPY + oneshot SFTP only. Never feed-worker Prisma stream.
 #
 # Env overrides:
 #   GALAXUS_OPS_BASE_URL   default http://127.0.0.1:3000
 #   GALAXUS_OPS_LOG_DIR    default /var/log/resell
 #   GALAXUS_OPS_WAIT_SEC            default 3600 (stock/price max wait)
-#   GALAXUS_OPS_MASTER_WAIT_SEC     default 14400 (master-specs max wait; export+SFTP is slow)
-#   GALAXUS_OPS_IMAGE_SYNC_WAIT_SEC default 5400 (max wait for image-sync before feeds; ~90m)
-#   GALAXUS_OPS_IMAGE_SYNC_BLOCK_FEEDS default 0 — when 1, abort full-flow if image-sync still busy
-#   GALAXUS_OPS_SNAPSHOT_WAIT_SEC     default 4500 (max wait for async snapshot rebuild; ~75m — rebuild often 35–45m)
-#   GALAXUS_OPS_MASTER_NONBLOCKING    default 1 — full-flow WARN+continue if master-specs fails
+#   GALAXUS_OPS_IMAGE_SYNC_WAIT_SEC default 5400
+#   GALAXUS_OPS_IMAGE_SYNC_BLOCK_FEEDS default 0
+#   GALAXUS_OPS_SNAPSHOT_WAIT_SEC     default 4500
+#   GALAXUS_MASTER_SPECS_SKIP_REBUILD_IF_FRESH_HOURS default 12
 #
 set -euo pipefail
 
@@ -29,20 +30,67 @@ MASTER_WAIT_SEC="${GALAXUS_OPS_MASTER_WAIT_SEC:-14400}"
 IMAGE_SYNC_WAIT_SEC="${GALAXUS_OPS_IMAGE_SYNC_WAIT_SEC:-5400}"
 IMAGE_SYNC_BLOCK_FEEDS="${GALAXUS_OPS_IMAGE_SYNC_BLOCK_FEEDS:-0}"
 SNAPSHOT_WAIT_SEC="${GALAXUS_OPS_SNAPSHOT_WAIT_SEC:-4500}"
-MASTER_NONBLOCKING="${GALAXUS_OPS_MASTER_NONBLOCKING:-1}"
 mkdir -p "$LOG_DIR"
 LOG_FILE="$LOG_DIR/galaxus-ops-cron.log"
-LOCK_FILE="/tmp/galaxus-ops-cron.lock"
-
-exec 9>"$LOCK_FILE"
-if ! flock -n 9; then
-  echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] SKIP already running (lock $LOCK_FILE)" | tee -a "$LOG_FILE"
-  exit 0
-fi
 
 log() {
   echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] $*" | tee -a "$LOG_FILE"
 }
+
+# Stock/price need worker-galaxus-feed. Deploy once left it Created 20h → silent stall.
+# Start it if down; Slack + abort stock-price-flow if still not running.
+ensure_galaxus_feed_worker() {
+  local svc="worker-galaxus-feed"
+  local timeout_sec="${GALAXUS_FEED_WORKER_ENSURE_SEC:-90}"
+  local deadline=$((SECONDS + timeout_sec))
+  local cid state webhook
+
+  cd /opt/resell
+  while (( SECONDS < deadline )); do
+    cid="$(docker compose ps -aq "$svc" 2>/dev/null | head -1 || true)"
+    if [ -n "$cid" ]; then
+      state="$(docker inspect -f '{{.State.Status}}' "$cid" 2>/dev/null || echo missing)"
+      if [ "$state" = "running" ]; then
+        log "OK $svc running cid=$cid"
+        return 0
+      fi
+      log "WARN $svc state=$state — starting"
+      docker start "$cid" 2>/dev/null || true
+    else
+      log "WARN $svc missing — compose up -d --no-deps"
+    fi
+    docker compose up -d --no-deps "$svc" || true
+    sleep 3
+  done
+
+  log "ERROR: $svc not running after ${timeout_sec}s — stock/price cannot upload"
+  docker compose ps -a "$svc" || true
+  webhook="$(
+    docker compose exec -T web printenv GALAXUS_ALERT_SLACK_WEBHOOK_URL 2>/dev/null \
+      || docker compose exec -T web printenv SLACK_WEBHOOK_URL 2>/dev/null \
+      || true
+  )"
+  webhook="$(echo "$webhook" | tr -d '\r' | head -1)"
+  if [[ -n "${webhook:-}" ]]; then
+    curl -sS -X POST "$webhook" -H "content-type: application/json" \
+      --data "{\"text\":\":rotating_light: *Galaxus feed worker DOWN*\\n• service: \\\`$svc\\\`\\n• cron action: \\\`$ACTION\\\`\\n• host: $(hostname)\\n• at: $(date -u +%Y-%m-%dT%H:%M:%SZ)\\n\\nStock/price enqueue aborted. \\\`docker compose up -d --no-deps $svc\\\` then re-run cron.\"}" \
+      --max-time 15 >/dev/null 2>&1 || log "WARN: Slack alert failed"
+  fi
+  return 1
+}
+
+if [[ -z "$ACTION" ]]; then
+  log "ERROR: missing action (stock-price-flow | push-master-specs | stx-full)"
+  exit 2
+fi
+
+# Per-action flock — stock-price-flow and push-master-specs may overlap.
+LOCK_FILE="/tmp/galaxus-ops-${ACTION}.lock"
+exec 9>"$LOCK_FILE"
+if ! flock -n 9; then
+  log "SKIP already running (lock $LOCK_FILE)"
+  exit 0
+fi
 
 feed_scope_for_action() {
   case "$1" in
@@ -270,24 +318,125 @@ run_image_sync_full() {
 run_snapshot_rebuild() {
   log "START rebuild-feed-snapshots (tsx, off web HTTP)"
   snapshot_started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  if ! docker compose exec -T web npx tsx scripts/run-feed-snapshot-rebuild.ts; then
+  # Survive deploys: plain docker run labelled resell-oneshot (compose run on
+  # project=resell gets SIGKILL when worker-ops-background is rebuilt).
+  if ! bash scripts/vps-ops-oneshot-run.sh feed-snap-rebuild \
+    npx tsx scripts/run-feed-snapshot-rebuild.ts; then
     log "WARN: rebuild-feed-snapshots tsx failed — continuing with best-available snapshots"
     return 0
   fi
   log "DONE rebuild-feed-snapshots"
 }
 
-if [[ -z "$ACTION" ]]; then
-  log "ERROR: missing action (stock-price-flow | full-flow | full-push | stx-full | push-master-specs)"
-  exit 2
-fi
+run_master_specs_snapshot_rebuild() {
+  log "START rebuild-master-specs-snapshot (tsx, ops-background heap, Phase-2 memory-flat)"
+  if ! bash scripts/vps-ops-oneshot-run.sh master-specs-snap-rebuild \
+    npx tsx scripts/run-master-specs-snapshot-rebuild.ts; then
+    # Mid-rebuild DB drop / OOM wipes snap tables + meta — still SFTP last good CSV.
+    log "ERROR: rebuild-master-specs-snapshot failed (DB/OOM) — will try last good CSV SFTP"
+    return 1
+  fi
+  log "DONE rebuild-master-specs-snapshot"
+}
+
+# SFTP already-dumped CSVs only (no Postgres COPY). Used when rebuild wiped DB snap
+# but Nov-good files remain under .data/galaxus-master-specs-snap.
+run_master_specs_sftp_prebuilt() {
+  local dump_dir="${GALAXUS_MASTER_SPECS_DUMP_DIR:-/opt/resell/.data/galaxus-master-specs-snap}"
+  local container_dir="/app/.data/galaxus-master-specs-snap"
+  local master_csv="$dump_dir/ProductData_resell_lausanne.csv"
+  local specs_csv="$dump_dir/SpecificationData_resell_lausanne.csv"
+  local master_lines specs_lines
+  if [[ ! -f "$master_csv" || ! -f "$specs_csv" ]]; then
+    log "ERROR: prebuilt master/specs CSV missing under $dump_dir"
+    return 1
+  fi
+  master_lines="$(wc -l < "$master_csv" | tr -d ' ')"
+  specs_lines="$(wc -l < "$specs_csv" | tr -d ' ')"
+  # Header + ~2M / ~7M rows — refuse tiny/corrupt leftovers from a bad dump.
+  if (( master_lines < 1500000 || specs_lines < 5000000 )); then
+    log "ERROR: prebuilt CSV too small master_lines=$master_lines specs_lines=$specs_lines"
+    return 1
+  fi
+  log "START master-specs SFTP prebuilt only (master_lines=$master_lines specs_lines=$specs_lines)"
+  if ! bash scripts/vps-ops-oneshot-run.sh master-specs-copy-sftp \
+    env GALAXUS_MASTER_SPECS_PREBUILT_DIR="$container_dir" \
+      GALAXUS_MASTER_SPECS_TRUST_PREBUILT=1 \
+    npx tsx scripts/sftp-galaxus-master-specs-csv.ts; then
+    log "ERROR: master-specs SFTP of prebuilt CSVs failed"
+    return 1
+  fi
+  log "DONE master-specs SFTP prebuilt only"
+}
+
+# Postgres COPY → CSV → SFTP. Feed-worker Prisma stream hangs/OOM on ~7M specs rows.
+# Dump into a temp dir first — never rm last-good CSVs until the new dump passes size gates.
+run_master_specs_copy_push() {
+  local dump_dir="${GALAXUS_MASTER_SPECS_DUMP_DIR:-/opt/resell/.data/galaxus-master-specs-snap}"
+  local container_dir="/app/.data/galaxus-master-specs-snap"
+  local tmp_dir="${dump_dir}.tmp.$$"
+  log "START master-specs COPY dump + SFTP (dir=$dump_dir)"
+  rm -rf "$tmp_dir"
+  mkdir -p "$tmp_dir"
+  if ! bash scripts/dump-galaxus-master-specs-snapshot-csv.sh "$tmp_dir"; then
+    log "ERROR: master-specs COPY dump failed — keeping previous CSVs in $dump_dir"
+    rm -rf "$tmp_dir"
+    return 1
+  fi
+  local master_lines specs_lines
+  master_lines="$(wc -l < "$tmp_dir/ProductData_resell_lausanne.csv" | tr -d ' ')"
+  specs_lines="$(wc -l < "$tmp_dir/SpecificationData_resell_lausanne.csv" | tr -d ' ')"
+  if (( master_lines < 1500000 || specs_lines < 5000000 )); then
+    log "ERROR: fresh COPY too small master_lines=$master_lines specs_lines=$specs_lines — refusing to replace last-good CSVs (half-wiped snap?)"
+    rm -rf "$tmp_dir"
+    return 1
+  fi
+  mkdir -p "$dump_dir"
+  mv -f "$tmp_dir/ProductData_resell_lausanne.csv" "$dump_dir/"
+  mv -f "$tmp_dir/SpecificationData_resell_lausanne.csv" "$dump_dir/"
+  rm -rf "$tmp_dir"
+  if ! bash scripts/vps-ops-oneshot-run.sh master-specs-copy-sftp \
+    env GALAXUS_MASTER_SPECS_PREBUILT_DIR="$container_dir" \
+    npx tsx scripts/sftp-galaxus-master-specs-csv.ts; then
+    log "ERROR: master-specs SFTP of COPY CSVs failed"
+    return 1
+  fi
+  log "DONE master-specs COPY dump + SFTP"
+}
+
+# Skip snap rebuild when meta is fresh. Rebuild takes ~5h and meta stamps its END (~09:00 UTC), so the next 04:00 run sees ~19h.
+# Threshold must stay <19h or the nightly rebuild is skipped every other day (portal shows stale stamps).
+master_specs_snapshot_is_fresh() {
+  local max_hours="${GALAXUS_MASTER_SPECS_SKIP_REBUILD_IF_FRESH_HOURS:-12}"
+  docker compose exec -T web node -e "
+const {PrismaClient}=require('@prisma/client');
+const p=new PrismaClient();
+const maxH=Number(process.env.MAX_H||${max_hours});
+(async()=>{
+  const m=await p.galaxusFeedSnapshotMeta.findUnique({where:{id:'default'},select:{masterRebuiltAt:true,specsRebuiltAt:true,masterRowCount:true,specsRowCount:true}});
+  await p.\$disconnect();
+  if(!m?.masterRebuiltAt||!m?.specsRebuiltAt||!(m.masterRowCount>0)||!(m.specsRowCount>0)){process.exit(1)}
+  const age=Math.max(Date.now()-new Date(m.masterRebuiltAt).getTime(), Date.now()-new Date(m.specsRebuiltAt).getTime());
+  process.exit(age <= maxH*3600*1000 ? 0 : 1);
+})().catch(()=>process.exit(1));
+" 2>/dev/null
+}
 
 cd /opt/resell
 
 case "$ACTION" in
   stock-price-flow)
     log "START stock-price-flow (rebuild snapshots -> stock + price)"
+    if ! ensure_galaxus_feed_worker; then
+      log "ERROR: stock-price-flow aborted — worker-galaxus-feed not running"
+      exit 1
+    fi
     run_snapshot_rebuild || true
+    # Re-check after snapshot (long) — deploy mid-rebuild can leave worker Created again.
+    if ! ensure_galaxus_feed_worker; then
+      log "ERROR: stock-price-flow aborted after snapshot — worker-galaxus-feed not running"
+      exit 1
+    fi
     step_started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     post_json '{"action":"push-stock"}' >/dev/null || log "WARN: enqueue push-stock failed"
     post_json '{"action":"push-price"}' >/dev/null || log "WARN: enqueue push-price failed"
@@ -297,35 +446,37 @@ case "$ACTION" in
       || log "WARN: price failed/timed out"
     log "DONE stock-price-flow"
     ;;
-  full-flow)
-    run_image_sync_full || true
-    log "START full-flow (rebuild snapshots -> stock + price + master-specs; stock/price failure must not skip master)"
-    run_snapshot_rebuild || true
-    # Enqueue all three up front so the per-scope worker can run them in parallel.
-    # Then wait sequentially for verification. Never abort before master — new ProviderKeys
-    # only land via master, and a stuck stock wait used to skip it for a whole night.
-    step_started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    post_json '{"action":"push-stock"}' >/dev/null || log "WARN: enqueue push-stock failed"
-    post_json '{"action":"push-price"}' >/dev/null || log "WARN: enqueue push-price failed"
-    post_json '{"action":"push-master-specs"}' >/dev/null || log "WARN: enqueue push-master-specs failed"
-    wait_scope_success "stock" "$step_started" "$WAIT_SEC" \
-      || log "WARN: stock failed/timed out — continuing (master already queued)"
-    wait_scope_success "price" "$step_started" "$WAIT_SEC" \
-      || log "WARN: price failed/timed out — continuing (master already queued)"
-    wait_scope_success "master-specs" "$step_started" "$MASTER_WAIT_SEC" \
-      || log "WARN: push-master-specs failed/timed out"
-    log "DONE full-flow"
-    ;;
   push-master-specs)
-    run_push "push-master-specs"
+    # Nightly durable: rebuild snap (if stale) → Postgres COPY CSVs → SFTP oneshot.
+    # Never use feed-worker Prisma stream for 7M specs (hangs / heap blowup).
+    # If rebuild dies mid-wipe (DB drop/OOM), still SFTP last-good on-disk CSVs —
+    # aborting with zero push left Galaxus on stale portal stamps for days.
+    rebuild_ok=1
+    if master_specs_snapshot_is_fresh; then
+      log "SKIP master/specs snapshot rebuild — meta fresh (<${GALAXUS_MASTER_SPECS_SKIP_REBUILD_IF_FRESH_HOURS:-12}h)"
+    elif ! run_master_specs_snapshot_rebuild; then
+      rebuild_ok=0
+      log "WARN: snapshot rebuild failed — falling back to last-good CSV SFTP"
+    fi
+    if [[ "$rebuild_ok" == "1" ]]; then
+      if ! run_master_specs_copy_push; then
+        log "WARN: COPY dump/SFTP failed — trying last-good prebuilt CSV"
+        if ! run_master_specs_sftp_prebuilt; then
+          log "ERROR: push-master-specs aborted — COPY and prebuilt SFTP both failed"
+          exit 1
+        fi
+      fi
+    else
+      if ! run_master_specs_sftp_prebuilt; then
+        log "ERROR: push-master-specs aborted — rebuild failed and no usable prebuilt CSV"
+        exit 1
+      fi
+    fi
     log "DONE push-master-specs"
     ;;
-  full-push)
-    log "START action=full-push"
-    step_started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    post_json '{"action":"push-full"}' >/dev/null
-    wait_scope_success "full" "$step_started" "$MASTER_WAIT_SEC"
-    log "DONE action=full-push"
+  full-flow|full-push)
+    log "ERROR: '$ACTION' removed — run stock-price-flow and push-master-specs separately (split locks)"
+    exit 2
     ;;
   stx-full)
     log "START action=stx-full"
@@ -333,7 +484,7 @@ case "$ACTION" in
     log "DONE action=stx-full (async job accepted)"
     ;;
   *)
-    log "ERROR: unknown action '$ACTION'"
+    log "ERROR: unknown action '$ACTION' (stock-price-flow | push-master-specs | stx-full)"
     exit 2
     ;;
 esac

@@ -1,9 +1,10 @@
 /**
  * Cron-safe Shopify ↔ StockX auto-link (same rules as dashboard HIGH auto-save).
  *
- * After StockX token refresh: fetch recent buys (PENDING + short HISTORICAL) on the
- * Shopify StockX account only, match unmatched paid Shopify lines via
- * `matchShopifyToSupplier`, persist HIGH-confidence links only.
+ * After StockX token refresh: fetch recent buys (PENDING + short HISTORICAL) on
+ * every known StockX account (dashboard + Galaxus), match unmatched paid Shopify
+ * lines via `matchShopifyToSupplier`, persist HIGH-confidence links only.
+ * A buy already claimed by a Galaxus line is not linked again.
  *
  * FIRST LINK only (never-matched lines):
  * - Age gate = Shopify order `days` lookback (default 30) — mega-old unmatched stay out.
@@ -34,7 +35,8 @@ import { toShopifyCreatedAtStorage } from "@/app/utils/shopifySellDate";
 import { getCachedStockxBuyingOrders } from "@/galaxus/stx/buyingOrdersCache";
 import type { StockxBuyingNode } from "@/galaxus/stx/stockxClient";
 import { shopifyGraphQL, type ShopifyGraphQLResult } from "@/lib/shopifyAdmin";
-import { resolveStockxBearerToken } from "@/lib/stockxToken";
+import { listStockxAccountTokens, resolveStockxBearerToken } from "@/lib/stockxToken";
+import { tokensForShopifyAutoLink } from "@/lib/stockxBuyer/shopifyStockxAccount";
 import {
   emailShopifyStockxMediumCandidates,
   type MediumMatchEmailItem,
@@ -130,6 +132,12 @@ export type ShopifyStockxAutoLinkResult = {
   mediumEmailed: number;
   mediumEmailDeduped: number;
   mediumEmailSent: boolean;
+  /**
+   * Order names that still have a plausible StockX buy candidate (HIGH pending / medium /
+   * low). These are "buyable-in-progress" or handled by the medium ops email — the UNLINKED
+   * hard-unlinked alert must EXCLUDE them so we never double-alert.
+   */
+  candidateOrderNames: string[];
   items: Array<{
     shopifyOrderName: string;
     shopifyLineItemId: string;
@@ -555,7 +563,8 @@ async function fetchShopifyAccountBuys(token: string): Promise<StockxBuyingNode[
 }
 
 /**
- * Match recent unlinked Shopify lines to unclaimed StockX buys (Shopify account).
+ * Match recent unlinked Shopify lines to unclaimed StockX buys on every known
+ * account (dashboard + Galaxus). A buy already claimed by a Galaxus line is skipped.
  * HIGH confidence + cost only. Safe for hourly cron.
  */
 export async function runShopifyStockxAutoLinkSweep(
@@ -583,13 +592,20 @@ export async function runShopifyStockxAutoLinkSweep(
     mediumEmailed: 0,
     mediumEmailDeduped: 0,
     mediumEmailSent: false,
+    candidateOrderNames: [],
     items: [],
   };
 
-  const auth = options?.token
-    ? { token: options.token }
-    : await resolveStockxBearerToken();
-  if (!auth?.token) {
+  const listed = options?.token || options?.prefetchedBuys ? [] : await listStockxAccountTokens().catch(() => []);
+  const tokens = tokensForShopifyAutoLink(
+    options?.token,
+    listed.map((row) => row.token)
+  );
+  if (!options?.prefetchedBuys && tokens.length === 0) {
+    const auth = await resolveStockxBearerToken();
+    if (auth?.token) tokens.push(auth.token);
+  }
+  if (!options?.prefetchedBuys && tokens.length === 0) {
     return { ...result, ok: false, error: "no_stockx_token" };
   }
 
@@ -597,8 +613,14 @@ export async function runShopifyStockxAutoLinkSweep(
   result.unmatchedLines = lines.length;
   if (lines.length === 0) return result;
 
-  const rawBuys =
-    options?.prefetchedBuys ?? (await fetchShopifyAccountBuys(auth.token));
+  const fetched = options?.prefetchedBuys ?? (await Promise.all(tokens.map((token) => fetchShopifyAccountBuys(token)))).flat();
+  const deduped = new Map<string, StockxBuyingNode>();
+  for (const node of fetched) {
+    const key = String(node.orderNumber || node.orderId || "");
+    if (!key || deduped.has(key)) continue;
+    deduped.set(key, node);
+  }
+  const rawBuys = Array.from(deduped.values());
   result.buysFetched = rawBuys.length;
 
   const normalized: NormalizedSupplierOrder[] = [];
@@ -628,9 +650,11 @@ export async function runShopifyStockxAutoLinkSweep(
     stockxOrderNumbers: normalized.map((n) => n.supplierOrderNumber),
   });
   for (const n of normalized) {
-    if (findStockxOrderClaim(crossClaims, n.orderId, n.supplierOrderNumber)) {
+    const claim = findStockxOrderClaim(crossClaims, n.orderId, n.supplierOrderNumber);
+    if (claim) {
       usedSupplierNumbers.add(n.supplierOrderNumber);
-      result.skippedClaimed += 1;
+      // Shopify claims are already in usedSupplierNumbers above; keep the counter cross-channel only.
+      if (claim.channel !== "shopify") result.skippedClaimed += 1;
     }
   }
 
@@ -653,6 +677,16 @@ export async function runShopifyStockxAutoLinkSweep(
   result.noneSkipped = noneSkipped;
   result.skippedNoCost = skippedNoCost;
   result.highCandidates = picks.length;
+
+  // Any order with a plausible buy candidate (pending high / medium / low) is either
+  // buyable-in-progress or handled by the medium ops email → exclude from UNLINKED alert.
+  {
+    const candidateNames = new Set<string>();
+    for (const p of picks) candidateNames.add(p.line.orderName);
+    for (const c of mediumCandidates) candidateNames.add(c.line.orderName);
+    for (const c of lowCandidates) candidateNames.add(c.line.orderName);
+    result.candidateOrderNames = Array.from(candidateNames);
+  }
 
   for (const pick of picks) {
     if (Date.now() - startedAt > budgetMs) {
