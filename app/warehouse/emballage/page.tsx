@@ -398,6 +398,31 @@ export default function PackingPage() {
     } else flow.notify("ok", entry.parcelLabel, headOf(entry.row));
   };
 
+  /**
+   * A pair of a customer order. Alone in its order (no other open pair): it leaves at once, no parcel at all (scan →
+   * label). With other open pairs: its order's parcel, and the person chooses which pairs leave together.
+   */
+  const orderScan = async (row: ShippingRow, unitId: string | null, scanCode: string | null, via: PackEntry["via"], known: ShippingRow[]) => {
+    if (siblingsOf(orderParcelKey(row), known, new Set([row.key])).length) {
+      const got = await intoOrderParcel(row, unitId, scanCode, via);
+      if (got) await afterClaim(got.entry, null, got.parceled, known);
+      return;
+    }
+    const wanted: OrderEntry = { key: row.key, parcel: orderParcelKey(row), parcelLabel: row.orderRef, at: new Date().toISOString(), row, unitId, box: null, scanCode, via };
+    const [entry] = orderEntriesOf([wanted]);
+    // The shelf pair in hand is reserved for the line first (it leaves the stock when the channel has the shipment).
+    const reserved = Boolean(unitId && row.pair?.allocationId && row.pair.unitId === unitId);
+    if (unitId && linked && !reserved) {
+      try {
+        await whGesture("shipping/reserve", { opKey: newOpKey("em"), unitId, channel: row.channel, lineRef: row.lineRef });
+      } catch (err) {
+        flow.notify("error", "Paire non réservée.", errorMessage(err));
+        return;
+      }
+    }
+    await closeOrder({ key: entry.parcel, kind: "ORDER", foreign: null, label: row.orderRef, channelLabel: row.channelLabel, entries: [entry], expected: 1, complete: true });
+  };
+
   /** Our own pair label (shelf pairs): the warehouse decides which line it serves (exact pair), never /scan. */
   const scanPairLabel = async (code: string) => {
     const scan = await whGet<ShippingScan>("shipping/scan", { code });
@@ -420,8 +445,7 @@ export default function PackingPage() {
       if (got) await afterClaim(got.entry, got.boxed, null, got.known);
       return;
     }
-    const got = await intoOrderParcel(picked.row, picked.unitId, code, "LABEL");
-    if (got) await afterClaim(got.entry, null, got.parceled, known);
+    await orderScan(picked.row, picked.unitId, code, "LABEL", known);
   };
 
   /** /scan named an order line (Shopify, Galaxus direct, Decathlon): the unit enters its order's parcel, else ships as on /scan. */
@@ -442,8 +466,7 @@ export default function PackingPage() {
       return;
     }
     const via = a.kind === "GALAXUS_DIRECT" ? (a.source === "gtin" ? "GTIN" : "AWB") : a.kind === "SHOPIFY_FULFILL" ? (a.source === "gtin" ? "GTIN" : "AWB") : isGtinCode(code) ? "GTIN" : "AWB";
-    const got = await intoOrderParcel(found.row, null, via === "AWB" && scan.awb ? scan.awb : code, via);
-    if (got) await afterClaim(got.entry, null, got.parceled, known);
+    await orderScan(found.row, null, via === "AWB" && scan.awb ? scan.awb : code, via, known);
   };
 
   /**
@@ -598,8 +621,7 @@ export default function PackingPage() {
     if (row.step !== "ARRIVED" && !window.confirm(`La paire de ${row.orderRef} (${headOf(row)}) est-elle bien dans tes mains ?`)) return;
     const { taken } = await takenNow();
     if (taken.has(row.key)) return flow.notify("warn", "Cette paire est déjà dans un colis.");
-    const got = await intoOrderParcel(row, null, null, "MANUAL");
-    if (got) await afterClaim(got.entry, null, got.parceled, rowsRef.current);
+    await orderScan(row, null, null, "MANUAL", rowsRef.current);
   };
 
   /** The pair of a barcode open in both Galaxus flows goes to the order chosen (the oldest). */
