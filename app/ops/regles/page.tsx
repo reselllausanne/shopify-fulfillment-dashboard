@@ -1,8 +1,18 @@
 "use client";
 
-import { Ban, BookOpen, Clock, EyeOff, PackageCheck, Percent, PiggyBank, ShieldCheck, Undo2, Wallet } from "lucide-react";
+import { Ban, BookOpen, Clock, EyeOff, Gift, PackageCheck, PackageSearch, Percent, PiggyBank, ShieldCheck, Timer, Undo2, Wallet } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { LOST_PARCEL_BUSINESS_DAYS } from "@/lib/lostParcel/stuck";
+import { RETURN_FEE_POLICY } from "@/lib/sav/returnFees";
+import { DEFAULT_SAV_POLICY, SAV_SELF_DECIDE_MAX_CHF } from "@/lib/sav/rules";
 import { PageBody, PageTitle, TopBar } from "../_components/parts";
+
+// SAV numbers come from the code that applies them (docs/sav/CADRE-SAV.md: one source of rules), so this page can
+// never disagree with the buttons. The playbook and docs/sav/modeles.json quote the same values.
+const P = DEFAULT_SAV_POLICY;
+const F = RETURN_FEE_POLICY;
+const chf = (n: number) => `${n.toLocaleString("fr-CH")} CHF`;
+const EXAMPLE_PAID = 200;
 
 const RULES = [
   {
@@ -27,8 +37,27 @@ const RULES = [
   {
     id: "SAV",
     icon: Wallet,
-    title: "Remboursement : plafond 1 000 CHF",
-    body: "La SAV et les opérations remboursent seules jusqu'à 1 000 CHF. Au-delà, le bouton demande la validation de Théo.",
+    title: `Remboursement : seule jusqu'à ${chf(SAV_SELF_DECIDE_MAX_CHF)} par commande`,
+    body: `Le SAV décide seul jusqu'à ${chf(SAV_SELF_DECIDE_MAX_CHF)} remboursés par commande. Au-delà : « Demander à Théo » dans la carte Gorgias.`,
+  },
+  {
+    id: "SAV",
+    icon: Gift,
+    title: `Geste commercial : ${P.gestureMaxPercent} % de la commande, ${chf(P.gestureMaxChf)} maximum`,
+    body: `Sans accord, un geste va jusqu'à ${P.gestureMaxPercent} % du montant payé, plafonné à ${chf(P.gestureMaxChf)}. Plus : « Demander à Théo ».`,
+  },
+  {
+    id: "SAV",
+    icon: Timer,
+    title: "Commande en retard : différence express, sinon " + chf(P.lateCompensationFlatChf),
+    body: `En retard = pas expédiée après ${P.lateAfterBusinessDays} jours ouvrables (${P.lateAfterBusinessDaysExpress} en express). Payée en express : on rembourse la différence entre le prix express et le prix normal, même grande. Pas de différence : ${chf(P.lateCompensationFlatChf)} fixes. Sans accord de Théo.`,
+    example: `Payée 260 CHF en express, prix normal 220 CHF : 40 CHF remboursés. Commande normale : ${chf(P.lateCompensationFlatChf)}.`,
+  },
+  {
+    id: "SAV",
+    icon: PackageSearch,
+    title: `Colis bloqué : ${LOST_PARCEL_BUSINESS_DAYS} jours ouvrables sans nouveau scan`,
+    body: `Après ${LOST_PARCEL_BUSINESS_DAYS} jours ouvrables sans mouvement, l'appli ouvre un ticket « Colis bloqué » dans Gorgias : réclamation à La Poste, modèle SAV 4 au client.`,
   },
   {
     id: "SAV",
@@ -41,14 +70,14 @@ const RULES = [
     id: "RETOURS",
     icon: PackageCheck,
     title: "Retour : la logistique contrôle, le SAV rembourse",
-    body: "Aucun remboursement au scan. La logistique contrôle la paire et la marque prête ; le SAV vérifie le montant proposé et rembourse. Tout montant différent demande une raison.",
+    body: "Aucun remboursement avant le contrôle : le bouton reste bloqué tant que la logistique n'a pas scanné et contrôlé la paire. Ensuite le SAV vérifie le montant proposé et rembourse. Tout montant différent demande une raison.",
   },
   {
     id: "RETOURS",
     icon: Percent,
-    title: "Frais de retour : carte −5 %, avoir +5 %, client UE sans frais",
-    body: "Retour demandé dans les 14 jours après la livraison. Remboursé sur la carte ou TWINT : 5 % de frais. En avoir : 5 % de bonus (pas encore versé par le bouton). Client livré dans l'UE : remboursé en entier. Le SAV propose les deux au client. Règle du 9.12.2026.",
-    example: "Paire payée 200 CHF : 190 CHF sur la carte ou 210 CHF en avoir. Client livré en France : 200 CHF sur la carte.",
+    title: `Frais de retour : carte −${F.cardFeePercent} %, avoir +${F.storeCreditBonusPercent} %, client UE sans frais`,
+    body: `Retour demandé dans les ${F.windowDays} jours après la livraison. Remboursé sur la carte ou TWINT : ${F.cardFeePercent} % de frais. En avoir : ${F.storeCreditBonusPercent} % de bonus (pas encore versé par le bouton). Client livré dans l'UE : remboursé en entier. Le SAV propose les deux au client. Règle du 9.12.2026.`,
+    example: `Paire payée ${chf(EXAMPLE_PAID)} : ${chf((EXAMPLE_PAID * (100 - F.cardFeePercent)) / 100)} sur la carte ou ${chf((EXAMPLE_PAID * (100 + F.storeCreditBonusPercent)) / 100)} en avoir. Client livré en France : ${chf(EXAMPLE_PAID)} sur la carte.`,
   },
   {
     id: "SAV",
@@ -71,7 +100,7 @@ export default function RulesPage() {
       <PageBody className="max-w-4xl">
         <PageTitle
           title="Règles"
-          description="Les règles métier actives. Les boutons les appliquent déjà : cette page explique pourquoi."
+          description="Les règles métier actives. Les chiffres viennent du code qui les applique : cette page et les boutons disent toujours la même chose."
         />
         <div className="grid gap-3">
           {RULES.map((r) => {

@@ -103,6 +103,13 @@ export const DEFAULT_SAV_POLICY: SavPolicy = {
   refundBankDelay: "3 à 5 jours ouvrés",
 };
 
+/**
+ * The SAV decides alone up to this amount refunded per order (Théo, 2026-12-15); above it she asks him with
+ * « Demander à Théo ». A working rule shown on /ops/regles and in the playbook, not a lock in code: the locks are
+ * the return inspection and the gesture ceiling.
+ */
+export const SAV_SELF_DECIDE_MAX_CHF = 1000;
+
 /** OK: she does it. ASK: the owner decides. NO: not possible (the reason says what to do instead). */
 export type Verdict = "OK" | "ASK" | "NO";
 

@@ -1,7 +1,11 @@
 #!/usr/bin/env node
-// Full SQL on prod DB (read + write). Usage: sav-sql "<sql>" | --tables | --schema <Table>
+// Read-only SQL on the prod DB. Usage: sav-sql "<sql>" | --tables | --schema <Table>
+// SAV_DB_URL = the sav_readonly role (SELECT only, read-only by default). Every query also runs inside a
+// READ ONLY transaction that is rolled back, so nothing can be written even through a broader URL.
+// Transaction-scoped, never a session SET: safe on the transaction pooler (incident 2026-12-10).
 import pg from "pg";
-const url = process.env.DATABASE_URL || process.env.DIRECT_URL;
+const url = process.env.SAV_DB_URL;
+if (!url) { console.error("SAV_DB_URL missing"); process.exit(2); }
 const arg = process.argv.slice(2);
 let sql = arg[0] ?? "";
 if (sql === "--tables") sql = `select table_name from information_schema.tables where table_schema='public' order by 1`;
@@ -9,8 +13,10 @@ else if (sql === "--schema") sql = `select column_name, data_type from informati
 const c = new pg.Client({ connectionString: String(url).replace(/\?.*$/, ""), statement_timeout: 60000 });
 try {
   await c.connect();
+  await c.query("BEGIN TRANSACTION READ ONLY");
   const r = await c.query(sql);
-  const rows = r.rows ?? [];
+  const rows = (Array.isArray(r) ? r.at(-1) : r).rows ?? [];
   console.log(JSON.stringify(rows.slice(0, 300)));
   if (rows.length > 300) console.log(`... ${rows.length} rows total`);
-} catch (e) { console.error("sql error:", e.message); process.exit(1); } finally { await c.end().catch(() => {}); }
+} catch (e) { console.error("sql error:", e.message); process.exitCode = 1; }
+finally { await c.query("ROLLBACK").catch(() => {}); await c.end().catch(() => {}); }

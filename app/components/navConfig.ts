@@ -72,21 +72,18 @@ function entrepotGroup(shipLive: boolean): NavGroup {
 const SAV: NavGroup = {
   key: "sav",
   label: "SAV",
-  // The customer-service account only: the SAV work happens in Gorgias (card beside each ticket, docs/sav/GORGIAS-WIDGET.md).
-  // The owner has no SAV view (Théo, 2026-12-11): questions to answer are in Admin, the pages stay in Legacy.
+  // The customer-service account only. The SAV works in Gorgias (docs/sav/CADRE-SAV.md): every task is a ticket there,
+  // the card beside it says what to do. The app keeps what Gorgias cannot do: money with its locks (order file), returns,
+  // the rules, and the read-only assistant. The day, tasks and questions screens stay reachable but are no longer in the menu.
   roles: ["sav"],
-  home: "/sav",
+  home: "/sav/commande",
   sections: [
     {
       title: "Service client",
       links: [
-        { label: "Aujourd'hui", href: "/sav" },
         { label: "Fiche commande", href: "/sav/commande" },
-        { label: "Gorgias", href: "/sav/gorgias" },
-        { label: "Carte Gorgias", href: "/sav/carte" },
-        { label: "Demandes à Théo", href: "/sav/demandes" },
-        { label: "Tâches", href: "/sav/taches" },
         { label: "Retours", href: "/ops/retours" },
+        { label: "Règles", href: "/ops/regles" },
         { label: "Assistant", href: "/sav/assistant" },
       ],
     },

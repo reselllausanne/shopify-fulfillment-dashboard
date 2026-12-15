@@ -54,11 +54,29 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.sav
-    env_file:
-      - .env
+    # Read-only assistant (docs/sav/CADRE-SAV.md, 2026-12-15). No env_file: the whole .env would hand it every
+    # key (Shopify, StockX, Galaxus, payments). Only what its read tools need (sav-agent/bin).
+    # SAV_DB_URL = the sav_readonly DB role; until it exists the main URL, still wrapped in read-only transactions.
+    # SAV_SHOPIFY_READ_TOKEN = a Shopify token with read scopes only; until it exists the main token.
     environment:
       - PORT=3100
       - SAV_CWD=/app
+      - CURSOR_API_KEY=${CURSOR_API_KEY:-}
+      - SAV_AGENT_TOKEN=${SAV_AGENT_TOKEN:-}
+      - SAV_MODEL=${SAV_MODEL:-}
+      - SAV_RECAP_HOUR=${SAV_RECAP_HOUR:-}
+      - SAV_NTFY_TOPIC=${SAV_NTFY_TOPIC:-}
+      - SAV_NTFY_URL=${SAV_NTFY_URL:-}
+      - SAV_DB_URL=${SAV_DB_URL:-${DATABASE_URL:-}}
+      - SAV_IMAP_HOST=${SAV_IMAP_HOST:-}
+      - SAV_IMAP_MAILBOX=${SAV_IMAP_MAILBOX:-}
+      - SAV_IMAP_USER=${SAV_IMAP_USER:-${STOCKX_OTP_IMAP_USER:-}}
+      - SAV_IMAP_PASSWORD=${SAV_IMAP_PASSWORD:-${STOCKX_OTP_IMAP_PASSWORD:-}}
+      - SHOP_NAME_SHOPIFY=${SHOP_NAME_SHOPIFY:-}
+      - API_VERSION_SHOPIFY=${API_VERSION_SHOPIFY:-}
+      - SHOPIFY_ADMIN_ACCESS_TOKEN=${SAV_SHOPIFY_READ_TOKEN:-${SHOPIFY_ADMIN_ACCESS_TOKEN:-${ACCESS_TOKEN_SHOPIFY:-}}}
+      - SHOPIFY_READ_ONLY=1
+      - SERPAPI_KEY=${SERPAPI_KEY:-}
     command: ["node", "sav-agent/server.mjs"]
     volumes:
       - ./.data:/app/.data

@@ -1,6 +1,6 @@
 /**
  * Creates (or updates) the Resell card in Gorgias: one HTTP integration that reads /api/gorgias/widget for the
- * ticket's customer, and the sidebar widget that shows it with its two buttons. Safe to run again.
+ * ticket's customer, and the sidebar widget that shows it with its three buttons. Safe to run again.
  *
  *   GORGIAS_DOMAIN=… GORGIAS_USER_EMAIL=… GORGIAS_API_KEY=… GORGIAS_WIDGET_TOKEN=… \
  *   APP_URL=https://solution.resell-lausanne.ch node scripts/sav/setup-gorgias-widget.mjs [--apply]
@@ -81,6 +81,12 @@ const template = {
               field("agent", "Agent", "{{current_user.firstname}}"),
               field("ticket", "Ticket", "{{ticket.id}}"),
             ]),
+            button("Proposer une amélioration", [
+              field("action", "Action", "suggest"),
+              field("text", "Ton idée (outil, règle, modèle)", "", true, true),
+              field("agent", "Agent", "{{current_user.firstname}}"),
+              field("ticket", "Ticket", "{{ticket.id}}"),
+            ]),
             button("Client prévenu du retard", [
               field("action", "Action", "late_informed"),
               field("order", "Commande", "{{commande_en_retard}}", true, true),
@@ -109,11 +115,13 @@ const template = {
                 text("date", "Date", 0),
                 text("montant", "Montant", 1),
                 text("etat", "État", 2),
-                text("articles", "Articles", 3),
-                text("retard", "Retard", 5),
-                text("colis", "Colis", 6),
-                text("retour", "Retour", 7),
-                text("question_theo", "Question à Théo", 8),
+                text("a_faire", "Tu peux", 3),
+                text("modele", "Modèle conseillé", 4),
+                text("articles", "Articles", 5),
+                text("retard", "Retard", 6),
+                text("colis", "Colis", 7),
+                text("retour", "Retour", 8),
+                text("question_theo", "Question à Théo", 9),
               ],
             },
           ],

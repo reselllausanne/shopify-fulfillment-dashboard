@@ -68,6 +68,10 @@ export type SavTaskDetails = {
   soldChf?: number | null;
   /** Where the pair is now, in words. */
   stockWord?: string | null;
+  /** The Gorgias ticket the app opened for this task (lib/sav/gorgiasSync.ts). */
+  gorgiasTicketId?: number | null;
+  /** The app's own closing of the task was written on that ticket. */
+  gorgiasClosedNoted?: boolean;
 };
 
 export type SavTaskRow = {

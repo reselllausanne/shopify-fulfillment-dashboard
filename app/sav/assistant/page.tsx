@@ -62,6 +62,7 @@ export default function SavAssistantPage() {
       <h1 className="text-xl font-semibold">Assistant SAV</h1>
       <p className="text-sm text-gray-500">
         Pose une question : n° de commande, email client, « pourquoi pas expédiée », « où est la paire »…
+        Il lit et explique, il n&apos;agit pas : remboursements et annulations se font dans la fiche commande.
       </p>
       <div className="flex flex-1 flex-col gap-3">
         {msgs.map((m, i) => (

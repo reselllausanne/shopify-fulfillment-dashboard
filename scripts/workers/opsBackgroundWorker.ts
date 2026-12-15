@@ -13,6 +13,7 @@ import { startStxSnapshotReconcileLoop } from "@/galaxus/ops/stxSnapshotReconcil
 import { startAlertsLoop } from "@/lib/alerts/loop";
 import { startInboundParcelsLoop } from "@/lib/inboundParcels/loop";
 import { startLostParcelLoop } from "@/lib/lostParcel/loop";
+import { startSavGorgiasLoop } from "@/lib/sav/gorgiasSyncLoop";
 import { startOrderBookLoop } from "@/lib/orderbook/loop";
 import { startGoatFollowLoop } from "@/lib/goat/follow";
 import { startGalaxusPortalLoop } from "@/lib/galaxus/portalDownload";
@@ -63,6 +64,8 @@ async function run() {
   startAlertsLoop();
   // Off unless LOST_PARCEL_SCAN=1: shipped parcels silent at La Poste for 3 business days → SAV task.
   startLostParcelLoop();
+  // Off unless SAV_GORGIAS_TICKETS=1: returns received, stuck parcels and late orders → Gorgias tickets.
+  startSavGorgiasLoop();
   // Off unless PARTNER_PAYOUTS=1: shipped sales of depositor pairs → ledger entries (lib/partnerPayouts).
   startPartnerPayoutsLoop();
 

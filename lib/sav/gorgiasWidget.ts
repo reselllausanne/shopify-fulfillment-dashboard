@@ -4,7 +4,7 @@ import type { BookUnit } from "@/lib/orderbook/book";
 import { LATE_HANDLED_DAYS, LATE_HANDLED_KIND } from "./late";
 import { loadOrderFiles, type OrderFile } from "./orderFile";
 import { listSavRequests, type SavRequestRow } from "./requests";
-import { stageLabel } from "./rules";
+import { stageLabel, type Decision } from "./rules";
 import { listSavTasks, type SavTaskRow } from "./tasks";
 import { lateOf } from "./today";
 
@@ -30,6 +30,10 @@ export type WidgetOrder = {
   retour: string;
   question_theo: string;
   retard: string;
+  /** What the SAV may do now on this order, by the rules (lib/sav/rules.ts): « Avec Théo : » when it needs his agreement. */
+  a_faire: string;
+  /** The reply template that fits the order's state (docs/sav/modeles.json). */
+  modele: string;
   fiche_lien: string;
   ouvrir_retour_lien: string;
 };
@@ -102,6 +106,31 @@ function requestWord(r: SavRequestRow): string {
   return `${head} : ${r.text}${answer}`;
 }
 
+/** Decisions worth showing in the card: what can be done, never the always-there goodwill ceiling or address form. */
+const CARD_ACTIONS = new Set(["CANCEL", "REFUND_SHIPPING", "GESTURE", "RETURN", "REBUY", "LOST_PARCEL", "WRONG_ITEM"]);
+
+/** Pure: « Annuler et rembourser : Dunk (CHF 150.00) · Avec Théo : Racheter … », at most four. */
+export function cardActions(decisions: Pick<Decision, "action" | "verdict" | "title" | "amount">[], currency = "CHF"): string {
+  const words = decisions
+    .filter((d) => d.verdict !== "NO" && CARD_ACTIONS.has(d.action) && (d.action !== "GESTURE" || d.title === "Geste pour retard"))
+    .map((d) => `${d.verdict === "ASK" ? "Avec Théo : " : ""}${d.title}${d.amount !== null && d.amount > 0 ? ` (${chf(d.amount, currency)})` : ""}`);
+  return words.slice(0, 4).join(" · ") || NONE;
+}
+
+/** Pure: the reply template that fits where the order stands. */
+export function suggestedTemplate(input: { late: boolean; cancelled: boolean; stages: string[]; returnStatuses: string[]; lostParcel: boolean }): string {
+  if (input.lostParcel) return "SAV 4. Colis sans mouvement / perdu";
+  if (input.returnStatuses.includes("completed")) return "SAV 7. Remboursement effectué";
+  if (input.returnStatuses.length) return "SAV 5. Retour accepté";
+  if (input.cancelled) return "SAV 7. Remboursement effectué";
+  if (input.late) return "SAV 17. Commande en retard";
+  const live = input.stages.filter((s) => s !== "REMOVED");
+  if (live.length && live.every((s) => s === "SHIPPED")) return "SAV 3. Colis expédié / lien de suivi";
+  if (live.some((s) => s === "BOUGHT" || s === "ARRIVED")) return "SAV 2. En route vers notre centre de vérification";
+  if (live.some((s) => s === "NOT_BOUGHT" || s === "IN_STOCK")) return "SAV 1. Commande en cours, dans les délais";
+  return NONE;
+}
+
 /** One sentence on where each pair of the order is, from the order book (supplier, promise, state). */
 function unitsWord(units: BookUnit[], now: Date): { livraison: string; retard: string } {
   if (units.length === 0) return { livraison: "", retard: "" };
@@ -145,6 +174,14 @@ function shopifyRow(f: OrderFile, units: BookUnit[], requests: SavRequestRow[], 
     retour: [...retours, ...taskWords].join(" · ") || NONE,
     question_theo: requests.map(requestWord).join(" · ") || NONE,
     retard: lateWord || NONE,
+    a_faire: cardActions(f.assessment.decisions, o.currency),
+    modele: suggestedTemplate({
+      late: f.assessment.late,
+      cancelled: Boolean(o.cancelledAt),
+      stages: o.lines.map((l) => l.stage),
+      returnStatuses: f.returns.map((r) => r.localStatus),
+      lostParcel: tasks.some((t) => t.status === "OPEN" && t.kind === "LOST_PARCEL"),
+    }),
     fiche_lien: links.fiche,
     // A return needs a shipped article: nothing to open before that.
     ouvrir_retour_lien: o.lines.some((l) => l.stage === "SHIPPED") ? links.retour : "",
@@ -168,6 +205,8 @@ function channelRow(input: { numero: string; canal: Channel; date: Date; montant
     retour: "Retour ouvert par la plateforme, pas par nous.",
     question_theo: requests.map(requestWord).join(" · ") || NONE,
     retard: fromBook.retard || NONE,
+    a_faire: input.canal === "DECATHLON" ? NONE : "Répondre au SAV Galaxus (pas au client). Annulation demandée : SAV 15, accepter si Galaxus insiste.",
+    modele: fromBook.retard ? "Répondre au SAV Galaxus avec la date (section 6 du playbook)" : NONE,
     // The order sheet reads Shopify only.
     fiche_lien: "",
     ouvrir_retour_lien: "",
