@@ -41,16 +41,14 @@ const same = (a: string | null | undefined, b: string | null | undefined): boole
  */
 export function findHolder<E extends CartonTransient>(lane: Lane<E>, session: readonly E[], entry: E): { holder: E; kind: PackingConflict["kind"] } | null {
   const item = lane.toItem(entry);
+  // An order's parcel on another station holds nothing: a pair not sent is free to be scanned here (the server
+  // moves the parcel to this station). Only a Galaxus warehouse carton keeps its pairs from every other station.
+  const pool = item.kind === "ORDER" ? session.filter((e) => !e.station) : session;
   const hit = (kind: PackingConflict["kind"], test: (other: CartonItem, e: E) => boolean) => {
-    const holder = session.find((e) => test(lane.toItem(e), e));
+    const holder = pool.find((e) => test(lane.toItem(e), e));
     return holder ? { holder, kind } : null;
   };
-  return (
-    hit("UNIT", (o) => same(o.unitId, item.unitId)) ??
-    hit("LABEL", (o) => same(o.labelCode, item.labelCode)) ??
-    hit("LINE_UNIT", (o) => unitKeyOf(o) === unitKeyOf(item)) ??
-    (item.kind === "ORDER" ? hit("ORDER", (o, e) => o.boxKey === item.boxKey && Boolean(e.station)) : null)
-  );
+  return hit("UNIT", (o) => same(o.unitId, item.unitId)) ?? hit("LABEL", (o) => same(o.labelCode, item.labelCode)) ?? hit("LINE_UNIT", (o) => unitKeyOf(o) === unitKeyOf(item));
 }
 
 const object = (raw: unknown): Record<string, unknown> | null => (raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null);

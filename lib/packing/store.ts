@@ -327,6 +327,9 @@ export function createPackingStore<E extends CartonTransient>(deps: PackingStore
             const stored = { ...clean, serverId: sent.data.entry.id };
             mine = [...mine, stored];
             writeLocal();
+            // The order's parcel came over from another station: its pairs are this station's now.
+            const item = lane.toItem(clean);
+            if (item.kind === "ORDER" && others.some((o) => lane.toItem(o).boxKey === item.boxKey)) await sync();
             publish();
             return { ok: true, entry: stored, shared: true };
           }

@@ -154,11 +154,11 @@ describe("shared open parcels of customer orders — API", () => {
     expect(db.entries.find((e) => e.channel === "DECATHLON")?.payload).not.toHaveProperty("serverId");
   });
 
-  it("another station's pair of an order whose parcel is open elsewhere is a 409 naming that station", async () => {
+  it("another station's pair of an order whose parcel is open elsewhere takes the parcel over (no 409)", async () => {
     await addParcel(A);
     const res = await addParcel(B, { lineRef: "DECATHLON:L2", payload: { key: "DECATHLON:L2:0" } });
-    expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({ ok: false, error: "Cette commande est déjà en cours d'emballage au poste « Poste A ».", conflict: { kind: "ORDER", station: "station-a", stationLabel: "Poste A" } });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: true, entry: { station: "station-b" } });
   });
 
   it("closing the parcel by its pairs frees the order for the other station", async () => {

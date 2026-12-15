@@ -117,7 +117,7 @@ const cartonOf = (r: CartonRow): OpenCarton => ({ id: r.id, label: r.label, stat
 
 /**
  * The open carton a pair goes into. A BOX is this station's carton for the site. An ORDER is the order's parcel,
- * wherever it was opened: it may belong to another station (the caller then refuses the pair). Created on the first pair.
+ * wherever it was opened: it may belong to another station (the caller then takes it over). Created on the first pair.
  */
 async function openCarton(db: PackingDb, item: CartonItem, station: PackingStation): Promise<OpenCarton> {
   const find = async () => {
@@ -175,8 +175,8 @@ const conflictOf = (carton: OpenCarton, kind: PackingConflict["kind"], sameCarto
 
 /**
  * A pair enters an open carton. Refused (conflict) when any open carton, this station's or another's, already
- * holds the same unit of the line, the same shelf pair or the same label, or when the order's parcel is open on
- * another station.
+ * holds the same unit of the line, the same shelf pair or the same label. An order's parcel open on another station
+ * is taken over by this one (never a refusal).
  */
 export async function addEntry(db: PackingDb, input: AddInput): Promise<AddResult> {
   const { item, station } = input;
@@ -185,7 +185,16 @@ export async function addEntry(db: PackingDb, input: AddInput): Promise<AddResul
     // Three rounds: a carton closed (or a blocker released) between our statements is met by the next one.
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const carton = await openCarton(db, item, station);
-      if (item.kind === "ORDER" && carton.station !== station.id) return { ok: false, reason: "CONFLICT", conflict: conflictOf(carton, "ORDER", false) };
+      // An order's parcel is not a lock: a pair not yet sent is free to be scanned at any station. The station that
+      // scans it takes the parcel over (with what is already in it); only a Galaxus warehouse carton keeps its pairs.
+      if (item.kind === "ORDER" && carton.station !== station.id) {
+        await db.$queryRaw(Prisma.sql`/* packing:carton-takeover */
+          UPDATE "PackingCarton" SET "createdByStation" = ${station.id}, "createdByLabel" = ${station.label}, "updatedByStation" = ${station.id}, "updatedAt" = ${UTC_NOW}
+          WHERE "id" = ${carton.id} AND "closedAt" IS NULL
+          RETURNING "id"`);
+        carton.station = station.id;
+        carton.stationLabel = station.label;
+      }
       // FOR SHARE: a carton being closed at this very moment waits for this insert (or the insert sees it closed).
       const inserted = await db.$queryRaw<{ id: string }[]>(Prisma.sql`/* packing:entry-add */
         INSERT INTO "PackingCartonEntry" ("id", "cartonId", "channel", "orderKey", "lineRef", "unitIndex", "unitId", "labelCode", "payload", "addedByStation", "addedAt")
@@ -204,6 +213,15 @@ export async function addEntry(db: PackingDb, input: AddInput): Promise<AddResul
         return { ok: true, entry: toShared(rows[0]) };
       }
       const conflict = await findBlocker(db, item, carton.id);
+      // The same pair scanned again into its own order parcel: it is already there, nothing to refuse.
+      if (conflict && item.kind === "ORDER" && conflict.sameCarton) {
+        const rows = await db.$queryRaw<EntryRow[]>(Prisma.sql`/* packing:entry-same */
+          SELECT ${ENTRY_COLUMNS}
+          FROM "PackingCartonEntry" e JOIN "PackingCarton" c ON c."id" = e."cartonId"
+          WHERE e."cartonId" = ${carton.id} AND e."closedAt" IS NULL AND e."channel" = ${item.channel} AND e."lineRef" = ${item.lineRef} AND e."unitIndex" = ${item.unitIndex}::int
+          LIMIT 1`);
+        if (rows[0]) return { ok: true, entry: toShared(rows[0]) };
+      }
       // A carton the refused pair would have opened stays empty: close it, or an empty order parcel would hold the order.
       await closeEmptyCartons(db, [carton.id], station.id);
       if (conflict) return { ok: false, reason: "CONFLICT", conflict };

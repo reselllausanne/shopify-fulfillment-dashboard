@@ -283,8 +283,9 @@ export default function PackingPage() {
     const [boxes, parcels] = await Promise.all([packing.store.refresh(), orders.store.refresh()]);
     return {
       cartons: boxes.all,
-      taken: new Set([...parcels.all.map((e) => e.key), ...boxes.all.map(sessionUnitKey)]),
-      pairs: new Set([...parcels.all.map((e) => e.unitId), ...boxes.all.map((e) => e.warehouseUnitId)].filter((id): id is string => Boolean(id))),
+      // Another station's order parcel holds nothing: a pair not sent is free to be scanned here (the parcel comes over).
+      taken: new Set([...parcels.all.filter((e) => !e.station).map((e) => e.key), ...boxes.all.map(sessionUnitKey)]),
+      pairs: new Set([...parcels.all.filter((e) => !e.station).map((e) => e.unitId), ...boxes.all.map((e) => e.warehouseUnitId)].filter((id): id is string => Boolean(id))),
     };
   };
 
@@ -671,7 +672,9 @@ export default function PackingPage() {
   const inParcels = useMemo(() => [...entries, ...boxEntriesOf(session, rows)], [entries, session, rows]);
   // Each station sees its own parcels and cartons only; another station's stay theirs (the server still refuses a pair they hold).
   const parcels = useMemo(() => parcelsOf(inParcels, rows).filter((p) => !p.foreign), [inParcels, rows]);
-  const inParcel = useMemo(() => new Set(inParcels.map((e) => e.key)), [inParcels]);
+  // Hidden from the lists: pairs of a Galaxus carton (any station) and of this station's parcels. A pair in another
+  // station's order parcel stays listed: it is not sent, any station may scan it.
+  const inParcel = useMemo(() => new Set(inParcels.filter((e) => e.box || !e.station).map((e) => e.key)), [inParcels]);
   const siblingsByParcel = useMemo(() => {
     const out = new Map<string, ReturnType<typeof siblingsOf>>();
     for (const p of parcels) {

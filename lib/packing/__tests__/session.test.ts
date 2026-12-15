@@ -109,17 +109,17 @@ const pair = (line: string, extra: Partial<Parcel> = {}): Parcel => ({ key: `SHO
 const sharedParcel = (p: Parcel, station: string): SharedCartonEntry => ({ ...shared(entry(), station, `row-${p.key}`), cartonLabel: "#1009", boxKey: p.parcel, channel: p.channel, lineRef: p.key.split(":")[1], unitIndex: 0, unitId: p.unitId, kind: "ORDER", payload: p });
 
 describe("customer-order parcels in a session (lane ORDER)", () => {
-  it("the same unit, or the same shelf pair, in another parcel is refused", () => {
-    const held = [pair("L1", { unitId: "u-1", station: "b", stationLabel: "Poste b" })];
+  it("the same unit, or the same shelf pair, already in this station's parcels is refused", () => {
+    const held = [pair("L1", { unitId: "u-1" })];
     expect(findHolder(parcelLane, held, pair("L1"))?.kind).toBe("LINE_UNIT");
     expect(findHolder(parcelLane, held, pair("L2", { parcel: "SHOPIFY:order-10", unitId: "u-1" }))?.kind).toBe("UNIT");
     expect(findHolder(parcelLane, held, pair("L2", { parcel: "SHOPIFY:order-10" }))).toBeNull();
   });
 
-  it("an order whose parcel another station holds takes no pair here, even another unit of it", () => {
-    const theirs = pair("L1", { station: "b", stationLabel: "Poste b" });
-    expect(findHolder(parcelLane, [theirs], pair("L2"))).toMatchObject({ kind: "ORDER", holder: theirs });
-    // This station's own parcel of the order takes more pairs.
+  it("another station's order parcel holds nothing here: a pair not sent is free to be scanned (the parcel comes over)", () => {
+    const theirs = pair("L1", { unitId: "u-1", station: "b", stationLabel: "Poste b" });
+    expect(findHolder(parcelLane, [theirs], pair("L2"))).toBeNull();
+    expect(findHolder(parcelLane, [theirs], pair("L1"))).toBeNull();
     expect(findHolder(parcelLane, [pair("L1")], pair("L2"))).toBeNull();
   });
 

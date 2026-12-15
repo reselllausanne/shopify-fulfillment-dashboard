@@ -193,12 +193,10 @@ describe.skipIf(!HAS_DB)("open cartons — the SQL, for real", () => {
     expect(await releaseEntries(db, { station: A, refs: [{ id: randomUUID() }, { lineRef: id("nope") }], reason: "REMOVED" })).toEqual({ available: true, released: 0 });
   });
 
-  it("an order's parcel (ORDER) is open on one station: another station's pair of it is refused, and the refused pair opens nothing", async () => {
+  it("an order's parcel (ORDER) never blocks: another station's pair of it takes the parcel over, and a refused pair opens nothing", async () => {
     expect(await addParcel(A, "o1", "o1-l1")).toMatchObject({ ok: true });
-    const second = await addParcel(B, "o1", "o1-l2");
-    expect(second).toMatchObject({ ok: false, reason: "CONFLICT", conflict: { kind: "ORDER", cartonLabel: "#o1", station: A.id, stationLabel: "Poste a" } });
-    expect(second.ok === false && second.reason === "CONFLICT" && second.conflict.message).toBe("Cette commande est déjà en cours d'emballage au poste « Poste a ».");
-    expect(await addParcel(A, "o1", "o1-l2")).toMatchObject({ ok: true }); // the owner adds its other pair
+    expect(await addParcel(B, "o1", "o1-l2")).toMatchObject({ ok: true, entry: { station: B.id } });
+    expect(await addParcel(A, "o1", "o1-l2")).toMatchObject({ ok: true }); // the same pair again: already in the parcel
     // A pair of another order refused for its shelf pair leaves no empty parcel that would hold that order.
     await addParcel(A, "o2", "o2-l1", { unitId: id("u-o2") });
     expect(await addParcel(B, "o3", "o3-l1", { unitId: id("u-o2") })).toMatchObject({ ok: false, conflict: { kind: "UNIT", stationLabel: "Poste a" } });
@@ -368,10 +366,9 @@ describe.skipIf(!HAS_DB)("the routes and the browser stores of two stations, on 
     const pa = orderStore(station("sa"));
     const pb = orderStore(station("sb"));
     expect((await pa.add(pair("api-o", "api-ol1"))).ok).toBe(true);
-    expect(await pb.add(pair("api-o", "api-ol2"))).toMatchObject({ ok: false, message: "Cette commande est déjà en cours d'emballage au poste « Poste sa »." });
-    await pa.close(pa.getSnapshot().mine);
-    await pb.refresh(); // the desk reads the session before every scan
+    // B scans the other pair: the parcel comes over to B (a pair not sent is free at any station).
     expect((await pb.add(pair("api-o", "api-ol2"))).ok).toBe(true);
+    expect(pb.getSnapshot().mine).toHaveLength(2);
     // Cleanup of what the stores opened is done by afterAll (stations are named after this run).
   });
 });

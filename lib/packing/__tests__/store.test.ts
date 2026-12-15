@@ -255,29 +255,27 @@ const pair = (line: string, extra: Partial<OrderEntry> = {}, order = "order-9"):
   }) as unknown as OrderEntry;
 
 describe("two packing stations and the parcels of customer orders", () => {
-  it("an order's parcel is shown to the other station and takes no pair there, not even another unit of the order", async () => {
+  it("an order's parcel is shown to the other station and comes over when that station scans a pair of the order", async () => {
     const a = parcelStation("st-a", "Poste A");
     const b = parcelStation("st-b", "Poste B");
     expect((await a.store.add(pair("L1"))).ok).toBe(true);
     const seen = await b.store.refresh();
     expect(seen.mine).toEqual([]);
     expect(seen.others.map((e) => [e.key, e.station, e.stationLabel])).toEqual([["SHOPIFY:L1:0", "st-a", "Poste A"]]);
-    // The other unit of the same order, scanned at B: refused before it leaves the browser (the session says so)…
-    expect(await b.store.add(pair("L2"))).toMatchObject({ ok: false, reason: "DUPLICATE", message: "Cette commande est déjà en cours d'emballage au poste « Poste A »." });
-    // …and by the server when B had not read A's parcel yet.
-    const late = parcelStation("st-b", "Poste B");
-    expect(await late.store.add(pair("L2"))).toMatchObject({ ok: false, reason: "CONFLICT", conflict: { kind: "ORDER", stationLabel: "Poste A" } });
-    // A's own station keeps adding to its parcel.
-    expect((await a.store.add(pair("L2"))).ok).toBe(true);
+    // The other unit of the same order, scanned at B: a pair not sent is free, the parcel moves to B with A's pair.
+    expect((await b.store.add(pair("L2"))).ok).toBe(true);
+    expect(b.store.getSnapshot().others).toEqual([]);
+    expect(b.store.getSnapshot().mine.map((e) => e.key).sort()).toEqual(["SHOPIFY:L1:0", "SHOPIFY:L2:0"]);
+    expect(db.cartons.filter((c) => c.closedAt === null)).toMatchObject([{ kind: "ORDER", createdByStation: "st-b" }]);
     expect(db.entries.filter((e) => e.closedAt === null)).toHaveLength(2);
   });
 
-  it("two stations scanning the same unit at the same moment: exactly one wins", async () => {
+  it("two stations scanning the same unit at the same moment: the pair is in the parcel once", async () => {
     const a = parcelStation("st-a", "Poste A");
     const b = parcelStation("st-b", "Poste B");
-    const [x, y] = await Promise.all([a.store.add(pair("L1")), b.store.add(pair("L1"))]);
-    expect([x.ok, y.ok].filter(Boolean)).toHaveLength(1);
+    await Promise.all([a.store.add(pair("L1")), b.store.add(pair("L1"))]);
     expect(db.entries.filter((e) => e.closedAt === null)).toHaveLength(1);
+    expect(db.cartons.filter((c) => c.closedAt === null)).toHaveLength(1);
   });
 
   it("closing the parcel frees the order: the other station can open it, with the pair that left gone from every list", async () => {

@@ -86,6 +86,16 @@ export function makeFakePackingDb() {
         entries.push({ id, cartonId, channel, orderKey, lineRef, unitIndex: Number(unitIndex), unitId, labelCode, payload: JSON.parse(payload), addedByStation: station, addedAt: new Date(Date.UTC(2026, 11, 10, 9, 0, ++tick)), closedAt: null, closeReason: null });
         return [{ id }];
       }
+      case "carton-takeover": {
+        const [station, label, , cartonId] = v as string[];
+        const c = cartons.find((x) => x.id === cartonId && x.closedAt === null);
+        if (c) Object.assign(c, { createdByStation: station, createdByLabel: label, updatedByStation: station });
+        return c ? [{ id: c.id }] : [];
+      }
+      case "entry-same": {
+        const [cartonId, channel, lineRef, unitIndex] = v as [string, string, string, number];
+        return entries.filter((e) => open(e) && e.cartonId === cartonId && e.channel === channel && e.lineRef === lineRef && e.unitIndex === Number(unitIndex)).slice(0, 1).map(row);
+      }
       case "carton-touch": {
         const [station, cartonId] = v as string[];
         const c = cartons.find((x) => x.id === cartonId);
