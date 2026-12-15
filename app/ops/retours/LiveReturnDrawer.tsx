@@ -195,9 +195,7 @@ function InspectPanel({ ret, onDone }: { ret: LiveReturn; onDone: () => void }) 
       const res = await post(ret.id, { action: "inspect", condition, boxOk, note });
       toast.success(`${ret.orderName} contrôlé`, {
         description: res.restocked
-          ? res.restockOk === false
-            ? "Remise en stock partielle : vérifier le stock."
-            : "Paire remise en stock. Le SAV peut rembourser."
+          ? "Paire bonne pour le stock : l'entrepôt la rentre (Retours › À rentrer en stock). Le SAV peut rembourser."
           : "Paire mise de côté. Le SAV décide.",
       });
       onDone();
@@ -317,7 +315,7 @@ function RefundPanel({ ret, onDone }: { ret: LiveReturn; onDone: () => void }) {
               variant="secondary"
               size="sm"
               disabled={busy}
-              onClick={() => run({ action: "restock" }, "Paire remise en stock")}
+              onClick={() => run({ action: "restock" }, "Paire bonne pour le stock : l'entrepôt la rentre (Retours › À rentrer en stock)")}
             >
               <PackagePlus />
               Remettre en stock quand même

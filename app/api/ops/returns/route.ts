@@ -59,6 +59,14 @@ function serialize(row: any, openOrders?: Map<string, number>) {
     cleanup: classifyReturnForCleanup(row, new Date(), openOrders),
     savActions: availableActions(row),
     savCleanup: (raw.savCleanup ?? null) as { action: string; reason: string; by: string; at: string } | null,
+    /** Pairs put back to stock at the control: how many the warehouse has to take in (labels, rack places). */
+    intake: raw.opsInspection?.restocked && !["rejected", "canceled"].includes(row.localStatus)
+      ? {
+          expected: (Array.isArray(raw.lineItems) ? raw.lineItems : []).reduce((n: number, l: any) => n + Math.max(1, Math.trunc(Number(l?.quantity ?? 1) || 1)), 0),
+          done: 0,
+          skipped: Boolean(raw.warehouseIntake?.skipped),
+        }
+      : null,
   };
 }
 
@@ -73,6 +81,23 @@ async function withPost(rows: OpsReturnRow[]): Promise<OpsReturnRow[]> {
     return rows.map((r) => (r.tracking && posts.has(r.tracking) ? { ...r, post: posts.get(r.tracking)! } : r));
   } catch (err) {
     console.warn(`[OPS][RETURNS] La Poste: ${(err as Error)?.message ?? err}`);
+    return rows;
+  }
+}
+
+/** How many pairs of each return the warehouse already took in (one operation per pair, keyed by the return). */
+async function withIntake(rows: OpsReturnRow[]): Promise<OpsReturnRow[]> {
+  const ids = rows.filter((r) => r.intake && !r.intake.skipped).map((r) => r.id);
+  if (!ids.length) return rows;
+  try {
+    const counts = await prisma.$queryRaw<{ id: string; n: bigint }[]>`
+      SELECT split_part("opKey", ':', 2) AS "id", count(*) AS "n" FROM "WarehouseOperation"
+      WHERE "kind" = 'RETURN_INTAKE' AND "status" = 'DONE' AND "opKey" LIKE 'return-intake:%' AND split_part("opKey", ':', 2) = ANY(${ids})
+      GROUP BY 1`;
+    const by = new Map(counts.map((c) => [c.id, Number(c.n)]));
+    return rows.map((r) => (r.intake ? { ...r, intake: { ...r.intake, done: by.get(r.id) ?? 0 } } : r));
+  } catch (err) {
+    console.warn(`[OPS][RETURNS] warehouse intake: ${(err as Error)?.message ?? err}`);
     return rows;
   }
 }
@@ -156,7 +181,7 @@ export async function GET(req: NextRequest) {
     const out = rows
       .map((r) => serialize(r, openOrders))
       .filter((r) => r.platform === "shopify" || r.cleanup.length > 0);
-    return NextResponse.json({ ok: true, rows: await withPost(await withPictures(out)) });
+    return NextResponse.json({ ok: true, rows: await withIntake(await withPost(await withPictures(out))) });
   } catch (error) {
     console.error("[OPS][RETURNS][LIST]", error);
     return NextResponse.json({ ok: false, message: error instanceof Error ? error.message : "Erreur serveur" }, { status: 500 });

@@ -17,6 +17,10 @@ const { prismaMock, mockShopifyGraphQL, mockRestock, mockApplyMatches, mockIntak
 vi.mock("@/app/lib/prisma", () => ({ prisma: prismaMock }));
 vi.mock("@/lib/shopifyAdmin", () => ({ shopifyGraphQL: (...a: any[]) => mockShopifyGraphQL(...a) }));
 vi.mock("@/shopify/returns/restockOnReceipt", () => ({ restockShopifyReturnOnReceipt: (...a: any[]) => mockRestock(...a) }));
+vi.mock("@/shopify/returns/returnPairs", () => ({
+  resolveReturnPairs: async (lines: any[]) =>
+    lines.map((l: any, i: number) => ({ key: `${i}:0`, sku: l.sku, gtin: "0194955123456", name: "Air Max", sizeLabel: "42.5", styleCode: null, imageUrl: null, problem: null })),
+}));
 vi.mock("@/shopify/returns/applyReturnToOrderMatch", () => ({ applyShopifyReturnToOrderMatches: (...a: any[]) => mockApplyMatches(...a) }));
 vi.mock("@/shopify/localStock/intakeFromReturnReceipt", () => ({ intakeLocalStockLotsFromReturnReceipt: (...a: any[]) => mockIntake(...a) }));
 
@@ -58,12 +62,13 @@ beforeEach(() => {
 });
 
 describe("inspectShopifyReturn", () => {
-  it("restocks an ok pair and hands the return to SAV", async () => {
+  it("sends an ok pair to the warehouse only (no Shopify +1) and hands the return to SAV", async () => {
     prismaMock.marketplaceReturn.findUnique.mockResolvedValue(row());
     const res = await inspectShopifyReturn({ id: "r1", condition: "ok", boxOk: true, note: "", by: "Logistique" });
-    expect(res).toMatchObject({ ok: true, restocked: true });
-    expect(mockRestock).toHaveBeenCalledOnce();
-    expect(mockIntake).toHaveBeenCalledOnce();
+    expect(res).toMatchObject({ ok: true, restocked: true, pairs: [{ key: "0:0", gtin: "0194955123456" }] });
+    expect(mockRestock).not.toHaveBeenCalled();
+    expect(mockIntake).not.toHaveBeenCalled();
+    expect(mockApplyMatches).toHaveBeenCalledOnce();
     const data = prismaMock.marketplaceReturn.update.mock.calls.at(-1)?.[0].data;
     expect(data.localStatus).toBe("inspected");
     expect(data.rawJson.opsInspection).toMatchObject({ condition: "ok", restocked: true });

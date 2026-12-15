@@ -8,6 +8,8 @@ import {
   refundShopifyReturn,
   refuseShopifyReturn,
   restockInspectedShopifyReturn,
+  returnPairsFor,
+  skipReturnIntake,
   type InspectionCondition,
   type RefundMethod,
 } from "@/shopify/returns/opsReturnFlow";
@@ -28,6 +30,8 @@ const CAN: Record<string, OpsRole[]> = {
   restock: ["admin", "sav"],
   refund: ["admin", "sav"],
   refuse: ["admin", "sav"],
+  pairs: ["admin", "logistics"],
+  "intake-skip": ["admin", "logistics"],
 };
 
 // Payment summary of the order (what the customer paid, what is left to refund), and the return rule for its
@@ -64,6 +68,12 @@ export async function POST(req: NextRequest, { params }: Params) {
       return NextResponse.json(
         await inspectShopifyReturn({ id, condition, boxOk: Boolean(body?.boxOk), note: String(body?.note ?? ""), by }),
       );
+    }
+    if (action === "pairs") {
+      return NextResponse.json(await returnPairsFor({ id }));
+    }
+    if (action === "intake-skip") {
+      return NextResponse.json(await skipReturnIntake({ id, by }));
     }
     if (action === "restock") {
       return NextResponse.json(await restockInspectedShopifyReturn({ id, by }));

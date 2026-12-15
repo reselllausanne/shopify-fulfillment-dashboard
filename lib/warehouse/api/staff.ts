@@ -18,6 +18,7 @@ import * as pricing from "../pricing";
 import * as printing from "../printing";
 import * as putaway from "../putaway";
 import * as saleLines from "../saleLines";
+import * as returnIntake from "../returnIntake";
 import * as sales from "../sales";
 import { getShippingBoardSince, reserveForShipping, scanForShipping, searchShipping } from "../shipping";
 import { getShopStockGaps, toStockScope } from "../shopStock";
@@ -1208,8 +1209,42 @@ const routes: StaffRoute[] = [
         by: c.ctx.role,
       });
       const savTask = opened.task;
-      return { ...r, savTask, savTaskError: opened.error };
+      // Back at the receiving zone and checked: its rack level is reserved now (its family, same model first), or
+      // the answer says no level of its family has room (a rack has to be added).
+      let placed: Awaited<ReturnType<typeof returnIntake.placeReturnedPair>> | null = null;
+      if (r.putawayTaskId) {
+        try {
+          const u = await units.getUnitSummary(c.db, r.unitId);
+          placed = await returnIntake.placeReturnedPair(c.db, { siteId: u.currentSiteId!, unitId: r.unitId, itemId: u.itemId }, c.ctx);
+        } catch {
+          placed = null;
+        }
+      }
+      return { ...r, savTask, savTaskError: opened.error, place: placed?.place ?? null, noRoom: placed?.noRoom ?? null };
     },
+  },
+  {
+    method: "POST",
+    path: "sales/return-intake",
+    operator: true,
+    handler: (c) =>
+      returnIntake.intakeCustomerReturn(
+        c.db,
+        {
+          opKey: reqStr(c.body.opKey, "opKey"),
+          gtin: reqStr(c.body.gtin, "Code-barres"),
+          name: reqStr(c.body.name, "Article"),
+          brand: str(c.body.brand) ?? null,
+          styleCode: str(c.body.styleCode) ?? null,
+          sizeLabel: str(c.body.sizeLabel) ?? null,
+          imageUrl: str(c.body.imageUrl) ?? null,
+          ok: c.body.ok === true,
+          orderRef: str(c.body.orderRef) ?? null,
+          returnRef: str(c.body.returnRef) ?? null,
+          note: str(c.body.note) ?? null,
+        },
+        c.ctx
+      ),
   },
   {
     method: "POST",
