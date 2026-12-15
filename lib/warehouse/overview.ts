@@ -60,8 +60,10 @@ async function journalSinkHealth(dir: string | null): Promise<{ freeMb: number |
 export async function getOverview(conn: WarehouseConn, siteIdOrCode: string): Promise<Overview> {
   const site = await getSite(conn, siteIdOrCode);
   const staleHours = staleTaskHours();
-  const [backlog, putawayIssues] = await Promise.all([getPutawayBacklog(conn, site.id), findPutawayIssues(conn, site.id)]);
-  const [stock, capacity, putaway, exceptions, printing, journal, requests, openBatches, today, dbState, sink] = await Promise.all([
+  // One wave: every read below only needs the site (each round trip to the database costs ~35 ms).
+  const [backlog, putawayIssues, stock, capacity, putaway, exceptions, printing, journal, requests, openBatches, today, dbState, sink] = await Promise.all([
+    getPutawayBacklog(conn, site.id),
+    findPutawayIssues(conn, site.id),
     conn.$queryRaw<any[]>(Prisma.sql`
       SELECT count(*) FILTER (WHERE u."presence" = 'PRESENT')::int AS "present",
              count(*) FILTER (WHERE u."presence" = 'PRESENT' AND l."kind" IN ('LEVEL', 'STORAGE'))::int AS "shelved",

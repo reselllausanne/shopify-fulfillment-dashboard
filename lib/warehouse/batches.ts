@@ -26,6 +26,7 @@ import {
   assertExpectedVersion,
   createUnitTx,
   getUnitSummary,
+  getUnitSummaries,
   lockUnitTx,
   moveOccupancyTx,
   releaseActiveTaskTx,
@@ -534,13 +535,14 @@ export async function getCountSession(conn: WarehouseConn, sessionId: string): P
     WHERE cs."id" = ${sessionId}`);
   const s = rows[0];
   if (!s) throw notFound("Session de comptage");
-  const scans = await conn.$queryRaw<{ unitId: string; result: any; createdAt: Date }[]>(Prisma.sql`
+  // The scans and the pairs not yet scanned are read side by side, then every pair in one read (not one each).
+  const [scans, missing] = await Promise.all([
+    conn.$queryRaw<{ unitId: string; result: any; createdAt: Date }[]>(Prisma.sql`
     SELECT c."unitId", c."result", c."createdAt" FROM "WarehouseCountScan" c
     WHERE c."sessionId" = ${sessionId}
       AND NOT EXISTS (SELECT 1 FROM "WarehouseMovement" m WHERE m."unitId" = c."unitId" AND m."type" = 'VOID_SCAN')
-    ORDER BY c."createdAt" DESC LIMIT 500`);
-  const scanned = await Promise.all(scans.map(async (sc) => ({ unitId: sc.unitId, result: sc.result, scannedAt: new Date(sc.createdAt).toISOString(), unit: await getUnitSummary(conn, sc.unitId) })));
-  const missing = await conn.$queryRaw<{ id: string }[]>(Prisma.sql`
+    ORDER BY c."createdAt" DESC LIMIT 500`),
+    conn.$queryRaw<{ id: string }[]>(Prisma.sql`
     SELECT u."id" FROM "WarehouseUnit" u
     WHERE u."currentLocationId" = ${s.locationId} AND u."presence" = 'PRESENT'
       AND NOT EXISTS (SELECT 1 FROM "WarehouseCountScan" c WHERE c."sessionId" = ${sessionId} AND c."unitId" = u."id")
@@ -548,7 +550,10 @@ export async function getCountSession(conn: WarehouseConn, sessionId: string): P
         SELECT 1 FROM "WarehouseCountScan" prev
         JOIN "WarehouseCountSession" ps ON ps."id" = prev."sessionId"
         WHERE prev."unitId" = u."id" AND ps."locationId" = ${s.locationId} AND ps."status" = 'CLOSED' AND ps."id" <> ${sessionId})
-    ORDER BY u."receivedAt" LIMIT 500`);
+    ORDER BY u."receivedAt" LIMIT 500`),
+  ]);
+  const [scanUnits, notYetScanned] = await Promise.all([getUnitSummaries(conn, scans.map((sc) => sc.unitId)), getUnitSummaries(conn, missing.map((m) => m.id))]);
+  const scanned = scans.map((sc, i) => ({ unitId: sc.unitId, result: sc.result, scannedAt: new Date(sc.createdAt).toISOString(), unit: scanUnits[i] }));
   return {
     ...s,
     openedAt: iso(s.openedAt),
@@ -556,7 +561,7 @@ export async function getCountSession(conn: WarehouseConn, sessionId: string): P
     scans: scanned,
     // Derived from the scans (voided ones excluded), never from the stored counter: a stored counter drifts.
     countedUnits: scanned.length,
-    notYetScanned: await Promise.all(missing.map((m) => getUnitSummary(conn, m.id))),
+    notYetScanned,
   };
 }
 
