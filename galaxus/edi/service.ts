@@ -11,8 +11,11 @@ import {
   buildOrderResponse,
   buildOutOfStockNotice,
   buildCustomInvoice,
+  cancelItemsFromLines,
   type CustomInvoiceLineInput,
 } from "./documents";
+import type { EdiCancelConfirmationItem, EdiCancelItem } from "./opentrans/cancel";
+import { parseCancelRequestFromXml } from "./cancelRequest";
 import { EdiDocType } from "./filenames";
 import { assertSftpConfig, GALAXUS_SFTP_HOST, GALAXUS_SFTP_IN_DIR, GALAXUS_SFTP_OUT_DIR, GALAXUS_SFTP_PASSWORD, GALAXUS_SFTP_PORT, GALAXUS_SFTP_USER, GALAXUS_SUPPLIER_ID } from "./config";
 import { downloadRemoteFile, listRemoteFiles, uploadTempThenRename, withSftp } from "./sftpClient";
@@ -261,6 +264,15 @@ export async function pollIncomingEdi(
   return results;
 }
 
+export type OutgoingCancelOptions = {
+  /** CANR: the answer per requested item (required for a CANR). */
+  cancelDecisions?: EdiCancelConfirmationItem[];
+  /** EOLN: the items we cannot deliver (default: every line of the order, whole). */
+  eolnItems?: EdiCancelItem[];
+  /** ORDR date update: list only the positions that have a date (see buildOrderResponse). */
+  ordrAllowPartialDates?: boolean;
+};
+
 export async function sendOutgoingEdi(options: {
   orderId: string;
   types: EdiDocType[];
@@ -269,7 +281,7 @@ export async function sendOutgoingEdi(options: {
   lineIds?: string[];
   lineQuantities?: Record<string, number>;
   deliveryCharge?: number | null;
-}): Promise<OutgoingResult[]> {
+} & OutgoingCancelOptions): Promise<OutgoingResult[]> {
   assertSftpConfig();
   const force = Boolean(options.force);
   const order =
@@ -480,7 +492,13 @@ export async function sendOutgoingEdi(options: {
             type,
             order,
             type === "INVO" ? billedLines : order.lines,
-            { deliveryCharge: options.deliveryCharge, ordrMode: options.ordrMode }
+            {
+              deliveryCharge: options.deliveryCharge,
+              ordrMode: options.ordrMode,
+              cancelDecisions: options.cancelDecisions,
+              eolnItems: options.eolnItems,
+              ordrAllowPartialDates: options.ordrAllowPartialDates,
+            }
           );
           await uploadTempThenRename(client, GALAXUS_SFTP_OUT_DIR, edi.filename, edi.content);
           const checksum = createHash("sha256").update(edi.content).digest("hex");
@@ -491,7 +509,16 @@ export async function sendOutgoingEdi(options: {
                   items: buildInvoicePayloadItems(billedLines, order.galaxusOrderId),
                   deliveryCharge: options.deliveryCharge ?? null,
                 }
-              : undefined;
+              : type === "CANR"
+                ? {
+                    items: options.cancelDecisions ?? [],
+                    anyAccepted: (options.cancelDecisions ?? []).some((d) => d.accepted),
+                  }
+                : type === "EOLN"
+                  ? { items: options.eolnItems ?? cancelItemsFromLines(order.lines) }
+                  : type === "ORDR"
+                    ? { ordrMode: edi.ordrMode ?? options.ordrMode ?? "WITHOUT_POSITIONS", arrival: edi.arrivalSent ?? {} }
+                    : undefined;
           await upsertEdiFile({
             filename: edi.filename,
             direction: "OUT",
@@ -741,8 +768,9 @@ export async function sendPendingOutgoingEdi(limit = 5): Promise<OutgoingResult[
     if (hasUploadedDelr && !(await orderHasInvoiceBlock(order.id))) {
       types.push("INVO");
     }
-    if (hasCancel) types.push("CANR");
-    if (hasOutOfStock) types.push("EOLN");
+    // CANR and EOLN carry a per-item decision: galaxus/edi/cancelRequests.ts and autoEoln.ts send them.
+    void hasCancel;
+    void hasOutOfStock;
 
     const rawOrdrMode =
       "ordrMode" in order ? (order as { ordrMode?: string | null }).ordrMode : null;
@@ -761,7 +789,7 @@ async function buildOutgoingXml(
   docType: EdiDocType,
   order: any,
   lines: any[],
-  options: { deliveryCharge?: number | null; ordrMode?: "WITH_ARRIVAL_DATES" | "WITHOUT_POSITIONS" } = {}
+  options: { deliveryCharge?: number | null; ordrMode?: "WITH_ARRIVAL_DATES" | "WITHOUT_POSITIONS" } & OutgoingCancelOptions = {}
 ) {
   if (docType === "ORDR") {
     const ordrMode = options.ordrMode === "WITH_ARRIVAL_DATES" ? "WITH_ARRIVAL_DATES" : "WITHOUT_POSITIONS";
@@ -772,17 +800,18 @@ async function buildOutgoingXml(
       status: "ACCEPTED",
       arrivalByGtin,
       ordrMode,
+      allowPartialDates: Boolean(options.ordrAllowPartialDates),
     });
   }
   if (docType === "CANR") {
-    return buildCancelResponse(order, lines, {
-      supplierId: GALAXUS_SUPPLIER_ID,
-    });
+    if (!options.cancelDecisions?.length) {
+      throw new Error("CANR needs the decision per requested item (galaxus/edi/cancelRequests.ts).");
+    }
+    return buildCancelResponse(order, options.cancelDecisions, { supplierId: GALAXUS_SUPPLIER_ID });
   }
   if (docType === "EOLN") {
-    return buildOutOfStockNotice(order, lines, {
-      supplierId: GALAXUS_SUPPLIER_ID,
-    });
+    const items = (options.eolnItems ?? cancelItemsFromLines(lines)).filter((item) => item.quantity > 0);
+    return buildOutOfStockNotice(order, items, { supplierId: GALAXUS_SUPPLIER_ID });
   }
   if (docType === "INVO") {
     return buildInvoice(order, lines, {
@@ -807,7 +836,15 @@ function isStxLine(line: any): boolean {
   return variantId.startsWith("stx_");
 }
 
-async function buildArrivalByGtinForOrder(order: any) {
+/** Days between the supplier's promised delivery to us and our promise to Galaxus (receive, control, ship). */
+export const ARRIVAL_BUFFER_DAYS = 3;
+
+/**
+ * Arrival dates per GTIN for an ORDR: the StockX purchase units first, then the StockX links of the order's
+ * lines (a live match with an estimated delivery), then the shipments' manual dates. Exported for the
+ * date-update pass (ordrUpdates.ts), which compares them with the last ORDR sent.
+ */
+export async function buildArrivalByGtinForOrder(order: any) {
   const arrivalByGtin: Record<string, { start: Date; end: Date }> = {};
   const stxGtins = new Set<string>();
   for (const line of order.lines ?? []) {
@@ -816,6 +853,17 @@ async function buildArrivalByGtinForOrder(order: any) {
     if (isStxLine(line)) stxGtins.add(gtin);
   }
 
+  const byGtin = new Map<string, { min: Date; max: Date }>();
+  const widen = (gtin: string, etaMin: Date, etaMax: Date) => {
+    if (!byGtin.has(gtin)) {
+      byGtin.set(gtin, { min: etaMin, max: etaMax });
+      return;
+    }
+    const current = byGtin.get(gtin)!;
+    if (etaMin.getTime() < current.min.getTime()) current.min = etaMin;
+    if (etaMax.getTime() > current.max.getTime()) current.max = etaMax;
+  };
+
   if (stxGtins.size > 0) {
     const rows = await (prisma as any).stxPurchaseUnit.findMany({
       where: {
@@ -823,29 +871,43 @@ async function buildArrivalByGtinForOrder(order: any) {
         gtin: { in: Array.from(stxGtins) },
         etaMin: { not: null },
         etaMax: { not: null },
+        cancelledAt: null,
       },
       select: { gtin: true, etaMin: true, etaMax: true, awb: true },
     });
-    const byGtin = new Map<string, { min: Date; max: Date }>();
     for (const row of rows) {
       const gtin = String(row?.gtin ?? "").trim();
       if (!gtin || !row?.etaMin || !row?.etaMax) continue;
-      const etaMin = new Date(row.etaMin);
-      const etaMax = new Date(row.etaMax);
-      if (!byGtin.has(gtin)) {
-        byGtin.set(gtin, { min: etaMin, max: etaMax });
-        continue;
-      }
-      const current = byGtin.get(gtin)!;
-      if (etaMin.getTime() < current.min.getTime()) current.min = etaMin;
-      if (etaMax.getTime() > current.max.getTime()) current.max = etaMax;
+      widen(gtin, new Date(row.etaMin), new Date(row.etaMax));
     }
-    for (const [gtin, range] of byGtin.entries()) {
-      arrivalByGtin[gtin] = {
-        start: addDays(range.min, 3),
-        end: addDays(range.max, 3),
-      };
+  }
+
+  // The StockX links of the lines: what the buyer and the hourly StockX sync know about each pair.
+  if (order.id) {
+    const matches = await (prisma as any).galaxusStockxMatch.findMany({
+      where: {
+        galaxusOrderId: order.id,
+        OR: [{ stockxLatestEstimatedDelivery: { not: null } }, { stockxEstimatedDelivery: { not: null } }],
+      },
+      select: { galaxusGtin: true, galaxusOrderLineId: true, stockxStatus: true, stockxEstimatedDelivery: true, stockxLatestEstimatedDelivery: true },
+    });
+    const gtinByLineId = new Map<string, string>((order.lines ?? []).map((l: any) => [String(l.id), String(l.gtin ?? "").trim()]));
+    for (const m of matches) {
+      const st = String(m?.stockxStatus ?? "").toUpperCase();
+      if (st.includes("CANCEL") || st.includes("REFUND")) continue;
+      const gtin = String(m?.galaxusGtin ?? "").trim() || gtinByLineId.get(String(m.galaxusOrderLineId)) || "";
+      if (!gtin || byGtin.has(gtin)) continue;
+      const eta = m.stockxLatestEstimatedDelivery ?? m.stockxEstimatedDelivery;
+      if (!eta) continue;
+      widen(gtin, new Date(eta), new Date(eta));
     }
+  }
+
+  for (const [gtin, range] of byGtin.entries()) {
+    arrivalByGtin[gtin] = {
+      start: addDays(range.min, ARRIVAL_BUFFER_DAYS),
+      end: addDays(range.max, ARRIVAL_BUFFER_DAYS),
+    };
   }
 
   const manualShipments = (order.shipments ?? []).filter(
@@ -1018,17 +1080,23 @@ function selectRecipientAddress2(
   return combined || undefined;
 }
 
+/**
+ * A CANP is kept as a CANCEL_REQUEST status event with the parsed items; the answer (CANR) is decided and sent by
+ * galaxus/edi/cancelRequests.ts, which looks for requests without a CANCEL_RESPONSE event.
+ */
 async function recordCancelRequest(orderRef: string, xml: string) {
-  const order = await prisma.galaxusOrder.findFirst({
-    where: { galaxusOrderId: orderRef },
-  });
-  if (!order) return;
+  const request = parseCancelRequestFromXml(xml, orderRef);
+  const ref = request.orderId || orderRef;
+  const order =
+    (await prisma.galaxusOrder.findFirst({ where: { galaxusOrderId: ref } })) ??
+    (await prisma.galaxusOrder.findFirst({ where: { orderNumber: ref } }));
+  if (!order) throw new Error(`CANP for unknown order ${ref}`);
   await prisma.orderStatusEvent.create({
     data: {
       orderId: order.id,
       source: "galaxus",
       type: "CANCEL_REQUEST",
-      payloadJson: { orderRef, raw: xml },
+      payloadJson: { orderRef: ref, request: JSON.parse(JSON.stringify(request)), raw: clampXml(xml, 50_000) },
     },
   });
 }
