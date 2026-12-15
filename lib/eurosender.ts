@@ -6,6 +6,7 @@
 
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { toShopifyOrderGid } from "@/app/lib/swissPostCustomerTracking";
+import { cropEurosenderLabel } from "@/lib/labelFit";
 
 const BASE_URL = () => process.env.EUROSENDER_BASE_URL || "https://api.eurosender.com";
 
@@ -229,7 +230,40 @@ export async function createEurosenderOrder(order: unknown): Promise<string> {
   return String(data.orderCode);
 }
 
-export type EurosenderLabel = { base64: string; trackingNumber: string; trackingUrl: string | null };
+export type EurosenderLabel = {
+  /** Only the label, cut out of Eurosender's office page (sized to the roll when printed). */
+  base64: string;
+  trackingNumber: string;
+  trackingUrl: string | null;
+  /** Commercial invoice (A4) that travels in the box for customs; null when Eurosender has none yet. */
+  invoiceBase64: string | null;
+};
+
+/** The commercial invoice Eurosender generated for this order, if any. */
+export async function fetchEurosenderInvoice(orderCode: string, order?: any): Promise<string | null> {
+  try {
+    const o = order ?? (await json(await call(`/v1/orders/${encodeURIComponent(orderCode)}`)));
+    const doc = (o?.documents ?? []).find((d: any) => /invoice/i.test(String(d?.type ?? "")) && /pdf/i.test(String(d?.fileFormat ?? "pdf")));
+    if (!doc?.id) return null;
+    const res = await call(`/v1/orders/${encodeURIComponent(orderCode)}/documents/${encodeURIComponent(String(doc.id))}`, {
+      accept: "application/pdf",
+    });
+    const bytes = res.ok ? Buffer.from(await res.arrayBuffer()) : null;
+    return bytes && bytes.subarray(0, 4).toString() === "%PDF" ? bytes.toString("base64") : null;
+  } catch (err: any) {
+    console.warn("[EUROSENDER] invoice not fetched:", err?.message || err);
+    return null;
+  }
+}
+
+async function labelOnly(bytes: Buffer): Promise<string> {
+  try {
+    return Buffer.from(await cropEurosenderLabel(new Uint8Array(bytes))).toString("base64");
+  } catch (err: any) {
+    console.warn("[EUROSENDER] label kept uncut:", err?.message || err);
+    return bytes.toString("base64");
+  }
+}
 
 /** The courier produces label and tracking asynchronously; null if still not there. */
 export async function waitForEurosenderLabel(
@@ -246,10 +280,16 @@ export async function waitForEurosenderLabel(
         });
         const bytes = res.ok ? Buffer.from(await res.arrayBuffer()) : null;
         if (bytes && bytes.subarray(0, 4).toString() === "%PDF") {
+          let invoiceBase64 = await fetchEurosenderInvoice(orderCode, order);
+          for (let j = 0; !invoiceBase64 && j < 3; j += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 3000));
+            invoiceBase64 = await fetchEurosenderInvoice(orderCode);
+          }
           return {
-            base64: bytes.toString("base64"),
+            base64: await labelOnly(bytes),
             trackingNumber: String(tracking.number),
             trackingUrl: tracking.url ? String(tracking.url) : null,
+            invoiceBase64,
           };
         }
       }

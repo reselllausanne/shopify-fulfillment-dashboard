@@ -9,7 +9,7 @@ import { Btn, Card, Chip, Modal, Thumb, cx } from "../_components/ui";
 import { isPicked, locationLabel } from "../prelevement/pick";
 import { siblingAdvice, type Sibling } from "./desk";
 import { orderRef, orderState, type Explanation } from "./explain";
-import { dismissPending, labelPrinterName, listQzPrinters, loadA4Printer, printDoc, printPending, saveA4Printer, usePendingDocs, type PendingDoc } from "./print";
+import { LABEL_ROLLS, dismissPending, labelPrinterName, listQzPrinters, loadA4Printer, loadLabelRoll, printDoc, printPending, saveA4Printer, saveLabelRoll, usePendingDocs, type PendingDoc } from "./print";
 import { STATION_TEST_LABEL_PDF_BASE64 } from "@/lib/printStation";
 import type { PackEntry, Parcel } from "./pack";
 import type { Reprint } from "./ship";
@@ -283,8 +283,11 @@ export function PrintSetup({ open, onClose }: { open: boolean; onClose: () => vo
   const [label, setLabel] = useState<string | null>(null);
   const [wizard, setWizard] = useState(false);
   const [test, setTest] = useState<string | null>(null);
+  const [roll, setRoll] = useState("");
   useEffect(() => {
     if (!open) return;
+    const r = loadLabelRoll();
+    setRoll(`${r.widthMm}x${r.heightMm}`);
     setA4(loadA4Printer());
     setLabel(labelPrinterName());
     setPrinters(null);
@@ -308,6 +311,24 @@ export function PrintSetup({ open, onClose }: { open: boolean; onClose: () => vo
               <Btn size="sm" onClick={() => setWizard(true)}>Régler l&apos;imprimante d&apos;étiquettes</Btn>
               <Btn size="sm" disabled={!label} onClick={() => void testPrint("LABEL")}>Test</Btn>
             </div>
+            <label className="mt-2 block">
+              <span className="text-slate-600 dark:text-slate-300">Taille des étiquettes du rouleau (toutes les étiquettes sont mises à cette taille, centrées, dans le sens long) :</span>
+              <select
+                className="mt-1 block min-h-[36px] rounded-md border border-slate-300 bg-white px-2 dark:border-slate-700 dark:bg-slate-900"
+                value={roll}
+                onChange={(e) => {
+                  setRoll(e.target.value);
+                  const [w, h] = e.target.value.split("x").map(Number);
+                  saveLabelRoll({ widthMm: w, heightMm: h });
+                }}
+              >
+                {LABEL_ROLLS.map((r) => (
+                  <option key={r.name} value={`${r.widthMm}x${r.heightMm}`}>
+                    {r.name}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
           <div>
             <div className="font-semibold">A4 (bons de livraison)</div>

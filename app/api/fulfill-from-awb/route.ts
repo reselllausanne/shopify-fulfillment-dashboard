@@ -1086,6 +1086,9 @@ export async function POST(req: NextRequest) {
     let labelFilePath: string | null = null;
     let printJobResult: PrintJobResult | null = null;
     let labelData: LabelDataPayload | null = null;
+    /** Eurosender abroad: the commercial invoice to print (A4) and put in the box. */
+    let exportInvoice: { base64: string; mimeType: string } | null = null;
+    let eurosenderOrderCode: string | null = null;
     let labelGeneratedAt: Date | null = null;
     let trackingNumberForFulfillment = awb;
     let trackingCompanyForFulfillment = trackingCompany || "Swiss Post";
@@ -1371,6 +1374,9 @@ export async function POST(req: NextRequest) {
       trackingNumberForFulfillment = label.trackingNumber;
       trackingCompanyForFulfillment = "Eurosender";
       trackingUrl = label.trackingUrl;
+      eurosenderOrderCode = orderCode;
+      if (label.invoiceBase64) exportInvoice = { base64: label.invoiceBase64, mimeType: "application/pdf" };
+      else warnings.push(`Facture export Eurosender ${orderCode} pas encore prête : l'imprimer depuis Eurosender et la mettre dans le carton.`);
       if (shouldReturnLabelData) {
         labelData = { base64: label.base64, extension: "pdf", mimeType: extensionToMimeType("pdf") };
       }
@@ -1632,6 +1638,8 @@ export async function POST(req: NextRequest) {
       labelFilePath,
       printJobResult,
       labelData,
+      exportInvoice,
+      eurosenderOrderCode,
       browserPrintConfig,
       warnings,
       swissPost: shouldCallSwissPost ? "attempted" : "skipped",

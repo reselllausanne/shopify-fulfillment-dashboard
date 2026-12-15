@@ -217,6 +217,8 @@ describe("station prints by itself (routes for shipping labels and A4)", () => {
 
   it("without routes nothing is queued: the old way stays", async () => {
     vi.useRealTimers();
+    // The PDF label (already at the roll's size) opens as is in a print window.
+    vi.mocked(window.open).mockReturnValueOnce({} as Window);
     answer = () => ({ body: { ok: true, labelData: { base64: "JVBERi0xLjQ=", mimeType: "application/pdf" } } });
     const r = await fulfillShopify({ awb: "1Z1", orderId: "1", lineItemId: "2", selectedUnits: [], unitSelectionConfirmed: true, gtinFulfill: false, idempotencyKey: "k" });
     expect(r.printed).toMatch(/fenêtre d'impression ouverte.*QZ Tray n'est pas ouvert/);
