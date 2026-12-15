@@ -9,8 +9,9 @@ import { Btn, Card, Chip, Modal, Thumb, cx } from "../_components/ui";
 import { isPicked, locationLabel } from "../prelevement/pick";
 import { siblingAdvice, type Sibling } from "./desk";
 import { orderRef, orderState, type Explanation } from "./explain";
-import { LABEL_ROLLS, dismissPending, labelPrinterName, listQzPrinters, loadA4Printer, loadLabelRoll, printDoc, printPending, saveA4Printer, saveLabelRoll, usePendingDocs, type PendingDoc } from "./print";
-import { STATION_TEST_LABEL_PDF_BASE64 } from "@/lib/printStation";
+import { LABEL_ROLLS, dismissPending, labelPrinterName, loadA4Printer, loadLabelRoll, printDoc, printPending, saveA4Printer, saveLabelRoll, usePendingDocs, type PendingDoc } from "./print";
+import { QZ_TRAY_DOWNLOAD_URL, STATION_TEST_LABEL_PDF_BASE64 } from "@/lib/printStation";
+import { checkQz, guessPrinters, setLabelPrinter, type QzCheck } from "@/app/lib/printStationClient";
 import type { PackEntry, Parcel } from "./pack";
 import type { Reprint } from "./ship";
 
@@ -276,45 +277,146 @@ export function PendingDocs({ onDone }: { onDone: (title: string, words: string,
 
 // ───────────────────────────── Imprimantes ─────────────────────────────
 
-/** This computer's printers: the label printer (the /scan station set-up) and the A4 printer of the desk. */
+/** This computer's printers, set up in one place: QZ Tray found on its own, the label and A4 printers picked on their own. */
 export function PrintSetup({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const [printers, setPrinters] = useState<string[] | null>(null);
+  const [qz, setQz] = useState<QzCheck | null>(null);
   const [a4, setA4] = useState("");
-  const [label, setLabel] = useState<string | null>(null);
+  const [label, setLabel] = useState("");
+  const [auto, setAuto] = useState<string | null>(null);
   const [wizard, setWizard] = useState(false);
   const [test, setTest] = useState<string | null>(null);
   const [roll, setRoll] = useState("");
+  const [copied, setCopied] = useState(false);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open || wizard) return;
     const r = loadLabelRoll();
     setRoll(`${r.widthMm}x${r.heightMm}`);
     setA4(loadA4Printer());
-    setLabel(labelPrinterName());
-    setPrinters(null);
-    // QZ Tray closed: the search never answers; after 8 s the panel says so.
-    void Promise.race([listQzPrinters({ fresh: true }), new Promise<string[]>((r) => setTimeout(() => r([]), 8000))]).then(setPrinters);
+    setLabel(labelPrinterName() ?? "");
+    setQz(null);
+    setTest(null);
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    // Not found: looked for again every 4 s, so installing or opening QZ Tray is enough (no need to reopen anything).
+    const look = async () => {
+      const c = await Promise.race([checkQz(), new Promise<QzCheck>((res) => setTimeout(() => res({ state: "not_running", error: null }), 15000))]);
+      if (!live) return;
+      setQz(c);
+      if (c.state !== "ok") {
+        timer = setTimeout(() => void look(), 4000);
+        return;
+      }
+      // First time on this computer: the printers are chosen without asking.
+      const guess = guessPrinters(c.printers, c.defaultPrinter);
+      const picked: string[] = [];
+      if (!labelPrinterName() && guess.label) {
+        setLabelPrinter(guess.label);
+        setLabel(guess.label);
+        picked.push(`étiquettes → ${guess.label}`);
+      }
+      if (!loadA4Printer() && guess.a4) {
+        saveA4Printer(guess.a4);
+        setA4(guess.a4);
+        picked.push(`A4 → ${guess.a4}`);
+      }
+      setAuto(picked.length ? `Choisi tout seul : ${picked.join(", ")}. À changer ci-dessous si faux, puis « Test ».` : null);
+    };
+    void look();
+    return () => {
+      live = false;
+      if (timer) clearTimeout(timer);
+    };
   }, [open, wizard]);
+
   const testPrint = async (kind: "LABEL" | "A4") => {
-    setTest("…");
+    setTest("Envoi du test…");
     const r = await printDoc({ kind, base64: STATION_TEST_LABEL_PDF_BASE64, mimeType: "application/pdf", title: kind === "LABEL" ? "Test étiquette" : "Test A4", ref: "test", park: false });
-    setTest(r.printed ? "Test envoyé : vérifier le papier." : r.note ?? "Pas imprimé.");
+    setTest(r.printed ? `${kind === "LABEL" ? "Étiquette" : "A4"} : test envoyé, vérifier que la feuille est sortie.` : r.note ?? "Pas imprimé.");
   };
+
+  const printers = qz?.state === "ok" ? qz.printers : [];
+  const options = (current: string) => [...new Set([...printers, ...(current ? [current] : [])])];
+  const isMac = typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  const trustCmd = isMac
+    ? `curl -fsSL ${origin}/api/qz/override.crt -o /tmp/override.crt && sudo cp /tmp/override.crt "/Applications/QZ Tray.app/Contents/Resources/override.crt" && osascript -e 'quit app "QZ Tray"'; sleep 3; open -a "QZ Tray"`
+    : `Invoke-WebRequest ${origin}/api/qz/override.crt -OutFile "$env:ProgramFiles\\QZ Tray\\override.crt"`;
+  const selectCls = "min-h-[40px] min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 dark:border-slate-700 dark:bg-slate-900";
+  const ready = qz?.state === "ok";
+
   return (
     <>
-      <Modal open={open && !wizard} title="Imprimantes de ce poste" onClose={onClose} footer={<div className="flex justify-end"><Btn onClick={onClose}>Fermer</Btn></div>}>
-        <div className="space-y-4 text-sm">
-          {printers === null ? <p>Recherche des imprimantes (QZ Tray)…</p> : printers.length === 0 ? <p className="text-red-700">QZ Tray n&apos;est pas ouvert sur cet ordinateur (ou refuse ce site) : rien ne peut s&apos;imprimer tout seul. Ouvrir QZ Tray, puis rouvrir ce panneau.</p> : null}
-          <div>
-            <div className="font-semibold">Étiquettes (colis, SSCC)</div>
-            <p className="text-slate-600 dark:text-slate-300">{label ? `Prêt : ${label}.` : "Pas réglée : les étiquettes ouvrent une fenêtre d'impression."}</p>
+      <Modal open={open && !wizard} title="Imprimantes de cet ordinateur" onClose={onClose} footer={<div className="flex justify-end"><Btn variant="primary" onClick={onClose}>Terminé</Btn></div>}>
+        <div className="space-y-5 text-sm">
+          <section>
+            <div className="font-semibold">1. QZ Tray (le programme qui imprime sans clic)</div>
+            {qz === null ? (
+              <p className="mt-1 text-slate-600 dark:text-slate-300">Recherche de QZ Tray sur cet ordinateur…</p>
+            ) : qz.state === "ok" ? (
+              <p className="mt-1 font-semibold text-emerald-700 dark:text-emerald-400">✓ QZ Tray est ouvert : {qz.printers.length} imprimante{qz.printers.length > 1 ? "s" : ""} trouvée{qz.printers.length > 1 ? "s" : ""}.</p>
+            ) : qz.state === "script_blocked" ? (
+              <p className="mt-1 text-red-700">Le site de QZ ne se charge pas : pas d&apos;internet, ou un bloqueur de publicité. Le couper pour ce site. Ce panneau réessaie tout seul.</p>
+            ) : (
+              <div className="mt-1 space-y-1">
+                <p className="font-semibold text-red-700">QZ Tray n&apos;est pas ouvert sur cet ordinateur.</p>
+                <ol className="list-decimal space-y-1 pl-5 text-slate-700 dark:text-slate-200">
+                  <li>
+                    Pas encore installé ?{" "}
+                    <a className="font-semibold underline" href={QZ_TRAY_DOWNLOAD_URL} target="_blank" rel="noreferrer">
+                      Télécharger QZ Tray
+                    </a>{" "}
+                    et l&apos;installer.
+                  </li>
+                  <li>L&apos;ouvrir (icône QZ en haut de l&apos;écran sur Mac, en bas à droite sur Windows).</li>
+                  <li>Si une fenêtre demande « Allow » : cocher « Remember this decision », puis « Allow ».</li>
+                </ol>
+                <p className="text-slate-500">Ce panneau se met à jour tout seul dès que QZ Tray répond.{qz.error ? ` (${qz.error})` : ""}</p>
+              </div>
+            )}
+            <details className="mt-2 text-slate-600 dark:text-slate-300">
+              <summary className="cursor-pointer">QZ demande « Allow » à chaque impression ? (à faire une fois par ordinateur)</summary>
+              <p className="mt-1">{isMac ? "Ouvrir Terminal, coller cette ligne, taper le mot de passe du Mac :" : "Ouvrir PowerShell en administrateur, coller cette ligne, puis quitter et rouvrir QZ Tray :"}</p>
+              <div className="mt-1 flex items-start gap-2">
+                <code className="block flex-1 break-all rounded bg-slate-100 p-2 text-xs dark:bg-slate-800">{trustCmd}</code>
+                <Btn
+                  size="sm"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(trustCmd).then(() => setCopied(true));
+                  }}
+                >
+                  {copied ? "Copié" : "Copier"}
+                </Btn>
+              </div>
+            </details>
+          </section>
+
+          <section className={ready ? "" : "opacity-50"}>
+            <div className="font-semibold">2. Étiquettes (colis, transporteur)</div>
             <div className="mt-2 flex gap-2">
-              <Btn size="sm" onClick={() => setWizard(true)}>Régler l&apos;imprimante d&apos;étiquettes</Btn>
-              <Btn size="sm" disabled={!label} onClick={() => void testPrint("LABEL")}>Test</Btn>
-            </div>
-            <label className="mt-2 block">
-              <span className="text-slate-600 dark:text-slate-300">Taille des étiquettes du rouleau (toutes les étiquettes sont mises à cette taille, centrées, dans le sens long) :</span>
               <select
-                className="mt-1 block min-h-[36px] rounded-md border border-slate-300 bg-white px-2 dark:border-slate-700 dark:bg-slate-900"
+                className={selectCls}
+                value={label}
+                disabled={!ready}
+                onChange={(e) => {
+                  setLabel(e.target.value);
+                  setLabelPrinter(e.target.value || null);
+                  setAuto(null);
+                }}
+              >
+                <option value="">— aucune (fenêtre d&apos;impression) —</option>
+                {options(label).map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+              <Btn size="sm" disabled={!ready || !label} onClick={() => void testPrint("LABEL")}>Test</Btn>
+            </div>
+            <label className="mt-2 flex items-center gap-2">
+              <span className="shrink-0 text-slate-600 dark:text-slate-300">Taille du rouleau</span>
+              <select
+                className={selectCls}
                 value={roll}
                 onChange={(e) => {
                   setRoll(e.target.value);
@@ -329,29 +431,37 @@ export function PrintSetup({ open, onClose }: { open: boolean; onClose: () => vo
                 ))}
               </select>
             </label>
-          </div>
-          <div>
-            <div className="font-semibold">A4 (bons de livraison)</div>
+          </section>
+
+          <section className={ready ? "" : "opacity-50"}>
+            <div className="font-semibold">3. A4 (bons de livraison, factures)</div>
             <div className="mt-2 flex gap-2">
               <select
-                className="min-h-[36px] rounded-md border border-slate-300 bg-white px-2 dark:border-slate-700 dark:bg-slate-900"
+                className={selectCls}
                 value={a4}
+                disabled={!ready}
                 onChange={(e) => {
                   setA4(e.target.value);
                   saveA4Printer(e.target.value);
+                  setAuto(null);
                 }}
               >
                 <option value="">— aucune (fenêtre d&apos;impression) —</option>
-                {[...new Set([...(printers ?? []), ...(a4 ? [a4] : [])])].map((p) => (
+                {options(a4).map((p) => (
                   <option key={p} value={p}>
                     {p}
                   </option>
                 ))}
               </select>
-              <Btn size="sm" disabled={!a4} onClick={() => void testPrint("A4")}>Test</Btn>
+              <Btn size="sm" disabled={!ready || !a4} onClick={() => void testPrint("A4")}>Test</Btn>
             </div>
-          </div>
+          </section>
+
+          {auto ? <p className="rounded-md bg-emerald-50 p-2 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">{auto}</p> : null}
           {test ? <p className="font-semibold">{test}</p> : null}
+          <button type="button" className="text-xs text-slate-500 underline" onClick={() => setWizard(true)}>
+            Réglages avancés de l&apos;imprimante d&apos;étiquettes
+          </button>
         </div>
       </Modal>
       <PrintStationWizard open={open && wizard} onClose={() => setWizard(false)} onSaved={() => setWizard(false)} />

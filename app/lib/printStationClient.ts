@@ -167,11 +167,17 @@ export async function ensureQzScriptLoaded(): Promise<boolean> {
     script.async = true;
     script.dataset.qzTray = "1";
     script.onload = () => resolve(Boolean(window.qz?.websocket));
-    script.onerror = () => resolve(false);
+    script.onerror = () => {
+      script.remove();
+      resolve(false);
+    };
     document.head.appendChild(script);
   });
 
-  return qzScriptPromise;
+  // A failed load is tried again next time (network back), not remembered forever.
+  const ok = await qzScriptPromise;
+  if (!ok) qzScriptPromise = null;
+  return ok;
 }
 
 /**
@@ -272,6 +278,8 @@ export function isQzSigningWired(): boolean {
 
 let qzConnecting: Promise<boolean> | null = null;
 let qzClosedHooked = false;
+/** Why the last connection attempt failed (QZ's own words), for the set-up panel. */
+let lastQzConnectError: string | null = null;
 
 /** Connected already: no certificate fetch, no round trip. Several callers at once share one connection attempt. */
 export async function ensureQzConnected(): Promise<boolean> {
@@ -293,8 +301,10 @@ export async function ensureQzConnected(): Promise<boolean> {
           printerCache = null;
         });
       }
+      lastQzConnectError = null;
       return qz.websocket.isActive();
-    } catch {
+    } catch (err: any) {
+      lastQzConnectError = String(err?.message || err || "connexion refusée");
       return false;
     }
   })().finally(() => {
@@ -343,6 +353,59 @@ export async function warmQz(extra?: { a4Printer?: string }): Promise<void> {
   } catch {
     // warming is only a head start
   }
+}
+
+export type QzCheck =
+  | { state: "ok"; printers: string[]; defaultPrinter: string | null }
+  /** The QZ page script could not load (no internet, or a blocker). */
+  | { state: "script_blocked" }
+  /** QZ Tray is not installed or not open on this computer, or « Block » was clicked. */
+  | { state: "not_running"; error: string | null };
+
+/** One honest look at QZ Tray on this computer: open or not, and its printers. Connects (may ask « Allow » once). */
+export async function checkQz(): Promise<QzCheck> {
+  if (typeof window === "undefined") return { state: "not_running", error: null };
+  if (!(await ensureQzScriptLoaded())) return { state: "script_blocked" };
+  if (!(await ensureQzConnected())) return { state: "not_running", error: lastQzConnectError };
+  const printers = await listQzPrinters({ fresh: true });
+  let defaultPrinter: string | null = null;
+  try {
+    defaultPrinter = (await window.qz?.printers.getDefault?.()) || null;
+  } catch {
+    defaultPrinter = null;
+  }
+  return { state: "ok", printers, defaultPrinter };
+}
+
+/** Names of label (thermal) printers: Zebra, Brother QL, Dymo, Rollo, Inateck, Xprinter, Munbyn, TSC, … */
+const LABEL_PRINTER_RE = /label|[ée]tiquet|zebra|zdesigner|\bzd\d|\bgk\d|\bgx\d|brother.?ql|\bql[-_ ]?\d|dymo|rollo|inateck|\bpr40\b|xprinter|munbyn|\btsc\b|godex|phomemo|hprt|thermal|4x6|idprt|polono|jadens|nelko|itari/i;
+
+export function looksLikeLabelPrinter(name: string): boolean {
+  return LABEL_PRINTER_RE.test(name);
+}
+
+/** The likely label printer and A4 printer among this computer's printers (null when there is no good guess). */
+export function guessPrinters(printers: string[], defaultPrinter?: string | null): { label: string | null; a4: string | null } {
+  const label = printers.find(looksLikeLabelPrinter) ?? null;
+  const others = printers.filter((p) => !looksLikeLabelPrinter(p) && !/pdf|fax|onenote|xps|cloud|send to/i.test(p));
+  const a4 = defaultPrinter && others.includes(defaultPrinter) ? defaultPrinter : others[0] ?? null;
+  return { label, a4 };
+}
+
+/** This computer prints labels silently on this printer (null: labels open a print window). */
+export function setLabelPrinter(printerName: string | null): PrintStationConfig {
+  const name = String(printerName || "").trim();
+  const next = defaultPrintStationConfig({
+    ...loadPrintStationConfig(),
+    provider: "qz_tray",
+    printerName: name,
+    autoPrintEnabled: Boolean(name),
+    autoPrintOnCertainMatch: Boolean(name),
+    silentPrintValidated: Boolean(name),
+    silentPrintValidatedAt: name ? new Date().toISOString() : null,
+  });
+  savePrintStationConfig(next);
+  return next;
 }
 
 export async function isConfiguredPrinterFound(
