@@ -1404,9 +1404,13 @@ export type ShopifyLineCtx = {
   physicalStockQty: number | null;
 };
 
+/** The order exists but the line has nothing left to fulfil (shipped, removed, cancelled, refunded). */
+export const NO_OPEN_LINE = "no open line";
+
 export async function loadShopifyLine(
   orderName: string,
-  lineItemId?: string | null
+  lineItemId?: string | null,
+  opts?: { strictLine?: boolean }
 ): Promise<ShopifyLineCtx> {
   const name = orderName.startsWith("#") ? orderName : `#${orderName}`;
   const { POST } = await import("@/app/api/shopify/order-by-name/route");
@@ -1418,13 +1422,18 @@ export async function loadShopifyLine(
     }) as any
   );
   const json: any = await res.json();
+  if (json?.error) throw new Error(`Shopify order ${name} lookup failed: ${String(json.error).slice(0, 120)}`);
   const lines: any[] = Array.isArray(json?.lineItems) ? json.lineItems : [];
+  if (!lines.length && json?.found === true) throw new Error(`Shopify order ${name}: ${NO_OPEN_LINE}`);
   if (!lines.length) throw new Error(`Shopify order ${name} not found or empty`);
 
+  const digits = (v: unknown) => String(v ?? "").replace(/\D/g, "");
   let line = lines[0];
   if (lineItemId) {
-    const hit = lines.find((l) => String(l.lineItemId) === String(lineItemId));
+    const hit = lines.find((l) => digits(l.lineItemId) === digits(lineItemId));
     if (hit) line = hit;
+    // Buying lines[0] for a line that is gone would buy another product of the order.
+    else if (opts?.strictLine) throw new Error(`Shopify order ${name} line ${digits(lineItemId)}: ${NO_OPEN_LINE}`);
   }
 
   const shippingLineTitles = Array.isArray(line.shippingLineTitles)
@@ -1611,7 +1620,7 @@ export async function previewStockxCheckout(options: {
   desiredLane?: StockxDesiredLane | null;
 }): Promise<StockxCheckoutPreview> {
   const maxAllInChf = Math.min(SHOPIFY_MAX_ALL_IN_CHF, Number(options.maxAllInChf ?? SHOPIFY_MAX_ALL_IN_CHF));
-  const shopify = await loadShopifyLine(options.orderName, options.lineItemId);
+  const shopify = await loadShopifyLine(options.orderName, options.lineItemId, { strictLine: true });
   const shopifyExpress = detectShopifyExpress({
     deliveryMode: shopify.deliveryMode,
     deliveryModeLabel: shopify.deliveryModeLabel,
@@ -1918,7 +1927,7 @@ async function runStockxAutoCheckoutForOrderCore(options: {
   const maxAllInChf = Math.min(SHOPIFY_MAX_ALL_IN_CHF, Number(options.maxAllInChf ?? SHOPIFY_MAX_ALL_IN_CHF));
   let shopify: ShopifyLineCtx;
   try {
-    shopify = await loadShopifyLine(options.orderName, options.lineItemId);
+    shopify = await loadShopifyLine(options.orderName, options.lineItemId, { strictLine: true });
     if (options.sizeEUOverride) {
       shopify = { ...shopify, sizeEU: options.sizeEUOverride };
     }

@@ -51,8 +51,11 @@ import { raiseCardDeclined, readCardAlert } from "@/lib/stockxBuyer/cardAlert";
 import { isMaxAttemptsReason } from "@/lib/stockxBuyer/attemptCap";
 import { noteStuckLine } from "@/lib/stockxBuyer/stuckAlert";
 import { priceMovedReads, stablePageTotal, trustStablePage } from "@/lib/stockxBuyer/stablePagePrice";
-import { maybeDailyShopifySla, noteShopifySla, slaCause, type SlaLine } from "@/lib/stockxBuyer/slaAlert";
+import { maybeDailyShopifySla, noteShopifySla, reviewPush, slaCause, type SlaLine } from "@/lib/stockxBuyer/slaAlert";
 import { notifyNtfy } from "@/lib/notify/ntfy";
+import { listStockxAccountTokens } from "@/lib/stockxToken";
+import { recoverShopifyPaidNoNumber } from "@/lib/stockxBuyer/recoverShopifyBuy";
+import { maybeMorningReport } from "@/lib/stockxBuyer/morningReport";
 import { CARD_DECLINED_HALT_REASON } from "@/lib/stockxPaymentDiag";
 import { redactSecrets } from "@/lib/stockxBuyer/redact";
 import { checkGoat, goatAlertText } from "@/lib/stockxBuyer/goatWatch";
@@ -113,6 +116,7 @@ import {
   galaxusStateStreakOutcome,
   nextFailStreak,
   oldestPairMs,
+  pairsHoldingShopify,
   orderForcedPairs,
   orderReleasedFirst,
   shopifyResultStreakOutcome,
@@ -334,7 +338,8 @@ async function learn(rt: Runtime, key: string, out: JobOutcome): Promise<void> {
     else return;
     const l = makeLearning({ key, reason, detail });
     if (!rt.cfg.dryRun) await recordLearning(l);
-    if (l.remedy === "halt_all") await halt(rt, `${l.playbookId}: ${reason} ${detail ?? ""}`.trim());
+    const lineOnly = out.kind === "paid_no_number" && out.checked === true;
+    if (l.remedy === "halt_all" && !lineOnly) await halt(rt, `${l.playbookId}: ${reason} ${detail ?? ""}`.trim());
 
     const esc = unknownSignatureEscalations(summarizeLearnings(await readLearnings()), 3);
     for (const e of esc) {
@@ -367,6 +372,7 @@ async function handleOutcome(
   base: Pick<JobState, "key" | "source" | "orderRef" | "title"> & { express?: boolean; createdAt?: number; ctx?: VerdictCtx },
   out: JobOutcome
 ): Promise<void> {
+  const prevStatus = rt.states.get(base.key)?.status;
   const next = applyOutcome(rt.states.get(base.key), base, out, Date.now());
   if (base.source === "shopify" && out.kind === "retry" && out.reason === "bot_fail") {
     next.status = "parked";
@@ -414,6 +420,23 @@ async function handleOutcome(
         detail: next.detail ?? null,
       }).catch(() => undefined);
     }
+  }
+  // A line entering review is never retried on its own: say it now, not after the SLA.
+  // paid_no_number has its own push (recoverShopify), max_attempts its own (stuckAlert).
+  if (
+    next.status === "needs_review" &&
+    prevStatus !== "needs_review" &&
+    base.source !== "galaxus" &&
+    !rt.cfg.dryRun &&
+    next.reason !== "paid_no_number" &&
+    !isMaxAttemptsReason(next.reason)
+  ) {
+    await notifyNtfy({
+      ...reviewPush({ orderRef: base.orderRef ?? "?", title: base.title ?? "", express: Boolean(base.express), reason: next.reason, detail: next.detail ?? null }),
+      priority: base.express ? "high" : "default",
+      tags: ["mag"],
+      dedupeKey: `review:${base.key}:${next.reason}`,
+    });
   }
   if (isMaxAttemptsReason(next.reason) && base.source !== "galaxus" && !rt.cfg.dryRun) {
     const cls = String(next.reason).slice("max_attempts:".length);
@@ -476,9 +499,12 @@ async function liveGateFor(
   return { kind: "refuse", verdict, hint };
 }
 
-/** A line refused on price_moved whose page kept showing one total: that total replaces the quote. */
+/**
+ * A line refused on price_moved whose page kept showing one total: that total replaces the quote.
+ * The reads come from the ledger, so a manual release in between does not reset them.
+ */
 async function withStablePage(rt: Runtime, key: string, hint: LiveQuoteHint | null, ledger: { events?: LedgerEvent[] }): Promise<LiveQuoteHint | null> {
-  if (!hint || !String(rt.states.get(key)?.reason ?? "").includes("price_moved")) return hint;
+  if (!hint) return hint;
   ledger.events ??= await readEvents();
   const stable = stablePageTotal(priceMovedReads(ledger.events, key));
   if (!stable) return hint;
@@ -556,6 +582,43 @@ function matchResult(
       j.slug === row.slug &&
       j.sizeEU === row.sizeEU
   );
+}
+
+/** Paid without a number on the page: StockX history, then Gmail. Found = bought; else only this line is blocked. */
+async function recoverShopify(
+  rt: Runtime,
+  j: ShopifyJob,
+  out: Extract<JobOutcome, { kind: "paid_no_number" }>,
+  sinceMs: number,
+  claimed: Set<string>
+): Promise<JobOutcome> {
+  if (rt.cfg.dryRun) return out;
+  log(`${j.orderRef} paid without number — StockX history, then Gmail`);
+  const rec = await recoverShopifyPaidNoNumber(j, { sinceMs, totalChf: out.totalChf, claimed });
+  if (rec.kind === "linked") {
+    claimed.add(rec.orderNumber);
+    log(`${j.orderRef} recovered ${rec.orderNumber} via ${rec.via}${rec.linkError ? ` (link failed: ${rec.linkError})` : ""}`);
+    if (rec.linkError) {
+      await notifyNtfy({
+        title: `Achat à relier ${j.orderRef}`,
+        message: `${j.title}\nAchat StockX ${rec.orderNumber} retrouvé, liaison refusée : ${rec.linkError}`,
+        priority: "high",
+        tags: ["link"],
+        dedupeKey: `recover-link:${j.key}`,
+      });
+    }
+    await noteSpend(rt, out.totalChf);
+    return { kind: "bought", stockxOrderNumber: rec.orderNumber, totalChf: out.totalChf, lane: rec.lane };
+  }
+  log(`${j.orderRef} not recovered: ${rec.detail}`);
+  await notifyNtfy({
+    title: `Achat à vérifier ${j.orderRef}`,
+    message: `${j.title}\n« Passer commande » cliqué sans numéro : ${rec.detail}.\n${rec.readable ? "Ligne bloquée, le buyer continue les autres." : "Buyer arrêté : liste StockX illisible."}`,
+    priority: "high",
+    tags: ["warning"],
+    dedupeKey: `recover:${j.key}`,
+  });
+  return { ...out, checked: rec.readable };
 }
 
 async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number> {
@@ -677,6 +740,7 @@ async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number>
     if (out !== o) log(`${j.orderRef}: Place Order was clicked, ${o.kind} read as possible buy (no retry)`);
     return out;
   };
+  const batchStartedAt = Date.now();
   try {
     const summary = await runShopifyBatchBuy({
       items,
@@ -690,6 +754,9 @@ async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number>
         return shouldYieldQueue(rt.shopifyFailStreak);
       },
     });
+    const claimed = new Set(
+      summary.items.map((row) => String((row.result as RawCheckoutResult)?.stockxOrderNumber ?? "")).filter(Boolean)
+    );
     for (const row of summary.items) {
       const idx = matchResult(batch, used, row);
       if (idx < 0) continue;
@@ -712,7 +779,10 @@ async function shopifyPhase(rt: Runtime, ordered: ShopifyJob[]): Promise<number>
             pageTotalChf: r.totalChf ?? null,
           },
         },
-        settle(j, classifyResult(r))
+        await (async () => {
+          const out = settle(j, classifyResult(r));
+          return out.kind === "paid_no_number" ? recoverShopify(rt, j, out, batchStartedAt, claimed) : out;
+        })()
       );
     }
     if (summary.stoppedOn402) await halt(rt, "proxy_402: LemonPrime out of credit");
@@ -804,7 +874,9 @@ async function oldestGalaxusTodoMs(rt: Runtime): Promise<number | null> {
   const cfg = rt.cfg;
   if (!cfg.galaxus || cfg.onlyOrders) return null;
   try {
-    return oldestPairMs((await galaxusTodo(rt, await loadNightState())).todo);
+    const night = await loadNightState();
+    const { todo } = await galaxusTodo(rt, night);
+    return oldestPairMs(pairsHoldingShopify(todo, (p) => night[pairKey(p)], Date.now()));
   } catch (e: any) {
     log(`galaxus oldest unreadable: ${e?.message || e}`);
     return null;
@@ -1076,11 +1148,72 @@ async function reconcileShopifyInflight(rt: Runtime, inflight: Awaited<ReturnTyp
 const HEAL_AFTER_MS = 20 * 60_000;
 
 /**
+ * One Shopify line parked on paid_no_number, at least 20 min after the click:
+ * - StockX list readable + 0 unlinked buys of the product (any size) = never paid → release.
+ * - Exactly one unlinked buy of the product and size since the click = this line → link, bought.
+ * - Anything else (more buys, list unreadable, too early) stays parked.
+ */
+async function healPaidNoNumberLine(rt: Runtime, s: JobState): Promise<"bought" | "released" | "wait"> {
+  if (Date.now() - s.at < HEAL_AFTER_MS) return "wait";
+  const att = (await readEvents()).filter((e) => e.ev === "attempt" && e.key === s.key).pop() as
+    | Extract<LedgerEvent, { ev: "attempt" }>
+    | undefined;
+  let hits: Array<{ orderNumber: string }>;
+  try {
+    hits = await findUnlinkedStockxMatches(
+      {
+        shopifyOrderName: s.orderRef ?? "",
+        shopifyOrderId: "",
+        shopifyLineItemId: s.key.replace(/\D/g, ""),
+        shopifyCreatedAt: new Date((att?.t ?? s.at) - 3600_000).toISOString(),
+        title: s.title ?? "",
+        sku: null,
+        // Size-agnostic on purpose: a missed match here = release = rebuy = double buy.
+        sizeEU: null,
+        urlKeyHint: att?.slug ?? null,
+      },
+      { forceRefresh: true }
+    );
+  } catch {
+    return "wait";
+  }
+  if (hits.length) {
+    const rec = await recoverShopifyPaidNoNumber(
+      {
+        orderName: s.orderRef ?? "",
+        lineItemId: s.key.replace(/\D/g, ""),
+        title: s.title ?? "",
+        sku: null,
+        sizeEU: att?.sizeEU ?? null,
+        slug: att?.slug ?? null,
+        createdAt: (s as JobState & { createdAt?: number }).createdAt ?? (att?.t ?? s.at) - 3600_000,
+      },
+      { sinceMs: att?.t ?? s.at, totalChf: s.totalChf ?? null, claimed: new Set() },
+      { tries: 1, everyMs: 0 }
+    ).catch(() => null);
+    if (rec?.kind !== "linked") return "wait";
+    await persistState(rt, { ...s, at: Date.now(), status: "bought", reason: "bought_recovered", stockxOrderNumber: rec.orderNumber, lane: rec.lane });
+    log(`paid_no_number healed: ${s.orderRef} linked to ${rec.orderNumber} (${rec.via})`);
+    return "bought";
+  }
+  await appendEvent({ t: Date.now(), ev: "release", key: s.key, by: "paid_no_number_no_buy_found" });
+  rt.states.delete(s.key);
+  log(`paid_no_number healed: ${s.orderRef} never paid (0 StockX buys after 20 min) → released`);
+  return "released";
+}
+
+/** Lines parked on paid_no_number without a global halt (StockX list was readable): same heal. */
+async function healParkedPaidNoNumber(rt: Runtime): Promise<void> {
+  for (const s of [...rt.states.values()]) {
+    if (s.source === "galaxus" || s.status !== "needs_review" || s.reason !== "paid_no_number") continue;
+    await healPaidNoNumberLine(rt, s).catch(() => "wait");
+  }
+}
+
+/**
  * Unified-halt self heal (paid_no_number). A halt must never idle the buyer for hours.
- * - Shopify job: StockX list readable + 0 unlinked buys after 20 min = never paid → release job, clear halt.
- * - >=1 unlinked buy = money may be spent → stay halted (human links it).
- * - Galaxus job: night-buyer owns the check; once its halt file is gone, clear ours.
- * Returns true when the halt was cleared.
+ * Shopify lines: healPaidNoNumberLine. Galaxus job: night-buyer owns the check; once its
+ * halt file is gone, clear ours. Returns true when the halt was cleared.
  */
 export async function healBuyerHalt(rt: Runtime): Promise<boolean> {
   const reason = (await readHalt()) ?? "";
@@ -1096,33 +1229,7 @@ export async function healBuyerHalt(rt: Runtime): Promise<boolean> {
       if (await exists(NIGHT_HALT_FILE)) return false;
       continue;
     }
-    if (Date.now() - s.at < HEAL_AFTER_MS) return false;
-    const att = (await readEvents()).filter((e) => e.ev === "attempt" && e.key === s.key).pop() as
-      | Extract<LedgerEvent, { ev: "attempt" }>
-      | undefined;
-    let hits: Array<{ orderNumber: string }>;
-    try {
-      hits = await findUnlinkedStockxMatches(
-        {
-          shopifyOrderName: s.orderRef ?? "",
-          shopifyOrderId: "",
-          shopifyLineItemId: s.key.replace(/\D/g, ""),
-          shopifyCreatedAt: new Date((att?.t ?? s.at) - 3600_000).toISOString(),
-          title: s.title ?? "",
-          sku: null,
-          // Size-agnostic on purpose: a missed match here = release = rebuy = double buy.
-          sizeEU: null,
-          urlKeyHint: att?.slug ?? null,
-        },
-        { forceRefresh: true }
-      );
-    } catch {
-      return false;
-    }
-    if (hits.length) return false;
-    await appendEvent({ t: Date.now(), ev: "release", key: s.key, by: "paid_no_number_no_buy_found" });
-    rt.states.delete(s.key);
-    log(`halt healed: ${s.orderRef} never paid (0 StockX buys after 20 min) → released`);
+    if ((await healPaidNoNumberLine(rt, s)) === "wait") return false;
   }
   await clearHalt();
   return true;
@@ -1312,6 +1419,21 @@ export function createRuntime(cfg: SupervisorConfig, states: Map<string, JobStat
   };
 }
 
+/** No valid StockX token = the duplicate check cannot run, so nothing gets bought. Say it instead of parking lines silently. */
+async function checkStockxTokens(): Promise<void> {
+  const n = (await listStockxAccountTokens().catch(() => [])).length;
+  if (n > 0) return;
+  log("no valid StockX token: duplicate check impossible, lines retry");
+  await notifyNtfy({
+    title: "Tokens StockX expirés",
+    message: "Aucun token StockX valide : le contrôle anti double achat ne peut pas tourner, donc aucun achat. Les lignes réessaient toutes seules dès qu'un token revient.",
+    priority: "high",
+    tags: ["warning"],
+    dedupeKey: "stockx-tokens-none",
+    dedupeTtlMs: 3600_000,
+  });
+}
+
 export async function runSupervisor(cfg: SupervisorConfig): Promise<void> {
   if (!(await acquireSingleInstanceLock())) {
     log("another buyer is alive (lock). exit.");
@@ -1351,6 +1473,7 @@ export async function runSupervisor(cfg: SupervisorConfig): Promise<void> {
   }
   let beatTimer: ReturnType<typeof setInterval> | null = null;
   let lastSentinelAt = 0;
+  let lastTokenCheckAt = 0;
   try {
     await killLeftoverChrome();
     await reconcileShopifyInflight(rt, reduced.inflight);
@@ -1394,6 +1517,12 @@ export async function runSupervisor(cfg: SupervisorConfig): Promise<void> {
           await halt(rt, `duplicate_stockx_orders: unlinked StockX buys of the same pair — ${what}`.slice(0, 600));
           continue;
         } else if (check.orphans) log(`sentinel: ${check.orphans} unlinked StockX order(s), no duplicate`);
+      }
+      if (!cfg.dryRun && Date.now() - lastTokenCheckAt >= 15 * 60_000) {
+        lastTokenCheckAt = Date.now();
+        await checkStockxTokens();
+        if (!cfg.once) await maybeMorningReport(rt.states.values());
+        await healParkedPaidNoNumber(rt);
       }
       let res: CycleResult;
       try {

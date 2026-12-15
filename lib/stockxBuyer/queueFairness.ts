@@ -95,6 +95,25 @@ export function oldestPairMs<T extends { orderDate: Date }>(pairs: readonly T[])
   return min;
 }
 
+const REFUSED = new Set(["too_expensive", "no_sellers", "not_stockx"]);
+export const RECENT_REFUSAL_MS = 24 * 3600_000;
+
+/**
+ * Pairs that should hold back standard Shopify lines. A pair refused (too expensive, no seller,
+ * not on StockX) in the last 24 h comes back every 3 h for a recheck, but it is not a pair we can
+ * buy now: with it, an October order kept every December Shopify line waiting.
+ */
+export function pairsHoldingShopify<T>(
+  pairs: readonly T[],
+  stateOf: (p: T) => { status: string; at: number } | undefined,
+  now: number
+): T[] {
+  return pairs.filter((p) => {
+    const s = stateOf(p);
+    return !(s && REFUSED.has(s.status) && now - s.at < RECENT_REFUSAL_MS);
+  });
+}
+
 /**
  * Galaxus pairs not newer than the oldest waiting standard Shopify line. Pinned pairs
  * (a person's line override, line caps, refund releases) always pass.

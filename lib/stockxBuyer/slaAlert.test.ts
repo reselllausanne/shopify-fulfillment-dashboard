@@ -35,7 +35,8 @@ describe("slaCause", () => {
 });
 
 describe("slaExceeded", () => {
-  it("uses 12 h for express and 48 h for standard", () => {
+  it("uses 3 h for express and 48 h for standard", () => {
+    expect(EXPRESS_SLA_MS).toBe(3 * 3600_000);
     const now = STANDARD_SLA_MS + EXPRESS_SLA_MS;
     expect(slaExceeded(true, now - EXPRESS_SLA_MS, now)).toBe(true);
     expect(slaExceeded(true, now - EXPRESS_SLA_MS + 1000, now)).toBe(false);

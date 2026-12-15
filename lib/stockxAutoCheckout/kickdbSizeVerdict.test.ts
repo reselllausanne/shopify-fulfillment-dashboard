@@ -30,6 +30,17 @@ describe("sizeVerdictFromVariants (EU read on the product's own StockX chart)", 
     expect(sizeVerdictFromVariants([v("10", "US M 10"), v("13", "US M 13")], "42.5").kind).toBe("no_eu_chart");
   });
 
+  it("#8175: US numbers in the EU column, Shopify half size missing from the rows → US path", () => {
+    const chart = ["5", "6", "7", "8", "9", "10", "11", "12", "13"].map((n) => v(n, `US M ${n}`));
+    expect(sizeVerdictFromVariants(chart, "8.5").kind).toBe("no_eu_chart");
+    expect(sizeVerdictFromVariants(chart, "9")).toEqual({ kind: "exact", us: "9" });
+  });
+
+  it("#7979: Shopify label already a kids token (7Y) is the StockX token", () => {
+    expect(sizeVerdictFromVariants([v("38", "US 5.5Y")], "7Y")).toEqual({ kind: "exact", us: "7Y" });
+    expect(sizeVerdictFromVariants([], "US 13C")).toEqual({ kind: "exact", us: "13C" });
+  });
+
   it("numbered apparel: EU 3 = US 3", () => {
     expect(sizeVerdictFromVariants([v("1", "US 1"), v("3", "US 3")], "3")).toEqual({ kind: "exact", us: "3" });
   });

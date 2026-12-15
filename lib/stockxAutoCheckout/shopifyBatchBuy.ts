@@ -328,6 +328,10 @@ async function ensureWarmSession(): Promise<LiveSession> {
   return session;
 }
 
+export function isBrowserClosedError(e: unknown): boolean {
+  return /has been closed|Browser closed|browser has disconnected|Target closed/i.test(String((e as Error)?.message ?? e));
+}
+
 async function alreadyMatchedOrder(
   orderName: string,
   lineItemId?: string | null
@@ -395,6 +399,16 @@ export async function runShopifyBatchBuy(options: {
     if (!session) session = await ensureWarmSession();
     return session;
   };
+  // Chrome died (crash, deploy, manual cleanup): close what is left and open a new one for the
+  // rest of the batch instead of failing every remaining line (2026-12: 43 lines in 7 days).
+  const dropDeadSession = async (why: string): Promise<void> => {
+    const s = session as LiveSession | null;
+    if (!s) return;
+    console.warn(`[SHOPIFY-BATCH-BUY] browser closed (${why}) — reopening for the rest of the batch`);
+    bandwidthMb += s.bandwidthMb();
+    await s.ctx.close().catch(() => undefined);
+    session = null;
+  };
   try {
     for (const item of orderedItems) {
       if (options.shouldStop && (await options.shouldStop())) {
@@ -429,10 +443,16 @@ export async function runShopifyBatchBuy(options: {
         continue;
       }
 
+      if (session && (session as LiveSession).page.isClosed()) await dropDeadSession("page closed");
       let nav: { ok: boolean; method: "soft_search" | "hard_goto" | "cf" };
       try {
-        const live = await openCheckout();
-        nav = await softNavToPdp(live.page, slug, null);
+        try {
+          nav = await softNavToPdp((await openCheckout()).page, slug, null);
+        } catch (e) {
+          if (!isBrowserClosedError(e)) throw e;
+          await dropDeadSession(String((e as Error)?.message || e).slice(0, 80));
+          nav = await softNavToPdp((await openCheckout()).page, slug, null);
+        }
       } catch (e) {
         if (e instanceof Proxy402Error) {
           stoppedOn402 = true;

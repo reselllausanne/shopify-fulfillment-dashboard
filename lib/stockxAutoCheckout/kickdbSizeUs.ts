@@ -30,12 +30,19 @@ export function sizeVerdictFromVariants(
   sizeEU: string
 ): KickdbSizeVerdict {
   const eu = euKey(sizeEU);
+  // The Shopify label is already a StockX kids token (#7979 Saucony GS "7Y"): nothing to convert.
+  const kidsToken = eu.match(/^(?:us)?(\d{1,2}(?:\.5)?)([yct])$/);
+  if (kidsToken) return { kind: "exact", us: `${kidsToken[1]}${kidsToken[2]!.toUpperCase()}` };
   const withEu = variants.filter((v) => euKey(v.sizeEu));
   if (!eu || !withEu.length) return { kind: "no_eu_chart" };
   // Some KickDB rows carry US numbers in the EU column (NB 9060, On Cloudtilt: 4…15): not an EU chart.
   const numeric = withEu.map((v) => Number(euKey(v.sizeEu).replace(/[^0-9.]/g, ""))).filter((n) => Number.isFinite(n) && n > 0);
-  if (numeric.length === withEu.length && Math.max(...numeric) < 16 && Number(eu) >= 16) return { kind: "no_eu_chart" };
+  const usNumbersChart = numeric.length === withEu.length && Math.max(...numeric) < 16;
+  if (usNumbersChart && Number(eu) >= 16) return { kind: "no_eu_chart" };
   const hits = withEu.filter((v) => euKey(v.sizeEu) === eu);
+  // Same US-numbers chart, and the Shopify label came from that column: it is a US size the
+  // KickDB rows simply lack (#8175 361 Degrees "8.5" vs 5…13). The US path converts it.
+  if (!hits.length && usNumbersChart && Number(eu) > 0 && Number(eu) < 16) return { kind: "no_eu_chart" };
   if (!hits.length) {
     const sizes = [...new Set(withEu.map((v) => normalizeEuLabel(String(v.sizeEu))))].slice(0, 12).join(",");
     return { kind: "no_match", detail: `EU ${normalizeEuLabel(sizeEU)} not on the StockX chart of this product (${sizes})` };

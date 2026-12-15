@@ -27,7 +27,8 @@ export type JobOutcome =
   | { kind: "bought"; stockxOrderNumber: string; totalChf: number | null; lane: string | null }
   | { kind: "done"; detail: string }
   | { kind: "verdict"; status: Exclude<JobStatus, "bought" | "done" | "retry" | "parked">; reason: string; detail: string | null }
-  | { kind: "paid_no_number"; totalChf: number | null; lane: string | null }
+  /** `checked`: the StockX history was read and Gmail searched; only this line stays blocked. */
+  | { kind: "paid_no_number"; totalChf: number | null; lane: string | null; checked?: boolean }
   | { kind: "halt"; reason: string }
   | { kind: "retry"; reason: string; detail: string | null; rotateSession: boolean };
 
@@ -126,6 +127,12 @@ export function classifyResult(r: RawCheckoutResult): JobOutcome {
     return { kind: "retry", reason, detail, rotateSession: SESSION_ROTATE_REASONS.has(reason) };
   }
 
+  // Chrome died before Place Order (a click is settled by outcomeAfterPlaceOrderClick): the batch reopens it.
+  if ((reason === "bot_fail" || reason === "setup") && /has been closed|browser has disconnected|Target closed/i.test(detail ?? "")) {
+    return { kind: "retry", reason: "browser_closed", detail, rotateSession: false };
+  }
+  // The order has nothing left to buy for this line (shipped, removed, cancelled). 2026-12: #8091 retried 20 times.
+  if (reason === "setup" && /: no open line\b/.test(detail ?? "")) return { kind: "done", detail: `no_open_line ${detail}` };
   // needs_human family
   if (reason === CARD_DECLINED_REASON || (reason === "bot_fail" && isCardDeclined(detail ?? ""))) {
     return { kind: "halt", reason: `${CARD_DECLINED_HALT_REASON}: ${String(detail ?? "").slice(0, 200)}` };
@@ -147,6 +154,11 @@ export function classifyResult(r: RawCheckoutResult): JobOutcome {
   if (reason === "non_stockx") return { kind: "verdict", status: "not_stockx", reason, detail };
   if (reason === "size_us_map" || reason === "slug" || reason === "size_grid") {
     return { kind: "verdict", status: "needs_review", reason, detail };
+  }
+  // The duplicate check itself could not run (expired token, Gmail down): nothing seen, nothing bought.
+  // The check runs again before every attempt, so a retry is safe.
+  if (reason === "prebuy_dedupe" && /prebuy check failed \(fail closed\)/i.test(detail ?? "")) {
+    return { kind: "retry", reason: "prebuy_unavailable", detail, rotateSession: false };
   }
   // A possible duplicate (unlinked StockX buy, Gmail receipt) is NEVER bought through.
   if (reason === "prebuy_dedupe" || reason === "already_matched" || reason === "suspect_cheap") {
