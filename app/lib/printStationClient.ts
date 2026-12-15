@@ -44,6 +44,7 @@ declare global {
         connect: (opts?: Record<string, unknown>) => Promise<void>;
         disconnect?: () => Promise<void>;
         isActive: () => boolean;
+        setClosedCallbacks?: (fn: () => void) => void;
       };
       printers: {
         find: (name?: string) => Promise<string | string[]>;
@@ -269,32 +270,78 @@ export function isQzSigningWired(): boolean {
   return qzSigningConfigured;
 }
 
+let qzConnecting: Promise<boolean> | null = null;
+let qzClosedHooked = false;
+
+/** Connected already: no certificate fetch, no round trip. Several callers at once share one connection attempt. */
 export async function ensureQzConnected(): Promise<boolean> {
-  const loaded = await ensureQzScriptLoaded();
-  if (!loaded) return false;
-  const qz = window.qz;
-  if (!qz?.websocket) return false;
-  await wireQzSecurity();
-  try {
-    if (!qz.websocket.isActive()) {
-      await qz.websocket.connect();
+  if (typeof window !== "undefined" && window.qz?.websocket?.isActive()) return true;
+  if (qzConnecting) return qzConnecting;
+  qzConnecting = (async () => {
+    const loaded = await ensureQzScriptLoaded();
+    if (!loaded) return false;
+    const qz = window.qz;
+    if (!qz?.websocket) return false;
+    await wireQzSecurity();
+    try {
+      if (!qz.websocket.isActive()) {
+        await qz.websocket.connect();
+      }
+      if (!qzClosedHooked) {
+        qzClosedHooked = true;
+        qz.websocket.setClosedCallbacks?.(() => {
+          printerCache = null;
+        });
+      }
+      return qz.websocket.isActive();
+    } catch {
+      return false;
     }
-    return qz.websocket.isActive();
-  } catch {
-    return false;
-  }
+  })().finally(() => {
+    qzConnecting = null;
+  });
+  return qzConnecting;
 }
 
-export async function listQzPrinters(): Promise<string[]> {
+/**
+ * The printers QZ reported, kept for a few minutes. Asking QZ costs a signed round trip to the server plus the
+ * system's own printer scan, and it used to happen two or three times for each label.
+ */
+const PRINTER_LIST_TTL_MS = 10 * 60_000;
+let printerCache: { at: number; list: string[] } | null = null;
+
+async function fetchQzPrinters(): Promise<string[]> {
   const connected = await ensureQzConnected();
   if (!connected || !window.qz) return [];
   try {
     const found = await window.qz.printers.find();
-    if (Array.isArray(found)) return found.map(String);
-    if (found) return [String(found)];
-    return [];
+    const list = Array.isArray(found) ? found.map(String) : found ? [String(found)] : [];
+    if (list.length) printerCache = { at: Date.now(), list };
+    return list;
   } catch {
     return [];
+  }
+}
+
+export async function listQzPrinters(options?: { fresh?: boolean }): Promise<string[]> {
+  if (!options?.fresh && printerCache && Date.now() - printerCache.at < PRINTER_LIST_TTL_MS && window.qz?.websocket?.isActive()) {
+    return printerCache.list;
+  }
+  return fetchQzPrinters();
+}
+
+/**
+ * Called when the packing desk opens: connects QZ and reads the printers now, so the first label does not pay for it.
+ * Only on a computer already set up for printing (a station activated on /scan, or an A4 printer chosen), so a
+ * computer without QZ is never asked to « Allow » for nothing.
+ */
+export async function warmQz(extra?: { a4Printer?: string }): Promise<void> {
+  try {
+    if (typeof window === "undefined") return;
+    if (!isPrintStationActivated() && !extra?.a4Printer) return;
+    if (await ensureQzConnected()) await listQzPrinters();
+  } catch {
+    // warming is only a head start
   }
 }
 
@@ -304,8 +351,11 @@ export async function isConfiguredPrinterFound(
 ): Promise<boolean> {
   const name = String(printerName || "").trim().toLowerCase();
   if (!name) return false;
-  const list = printers ?? (await listQzPrinters());
-  return list.some((p) => String(p).trim().toLowerCase() === name);
+  const has = (list: string[]) => list.some((p) => String(p).trim().toLowerCase() === name);
+  if (printers) return has(printers);
+  if (has(await listQzPrinters())) return true;
+  // Not in the kept list: the printer may have been switched on since. Ask QZ once more.
+  return has(await listQzPrinters({ fresh: true }));
 }
 
 export type PrintStationProbeStatus = {

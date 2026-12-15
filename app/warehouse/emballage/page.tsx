@@ -18,6 +18,8 @@ import { Btn, Card, Chip, EmptyState, ErrorNote, Loading, Notice, PageHeader, Sh
 import { isPicked } from "../prelevement/pick";
 import { isGtinCode, rowForTarget, siblingsOf } from "./desk";
 import { whFetch } from "./origin";
+import { warmQz } from "@/app/lib/printStationClient";
+import { loadA4Printer } from "./print";
 import {
   BOX_CHANNEL,
   SHELF_PAIR_NEEDS_LABEL,
@@ -76,6 +78,10 @@ const loadShipped = (): ShippedItem[] => {
 /** The packing desk: each scanned pair goes into its parcel; a closed parcel gets its label. */
 export default function PackingPage() {
   const wh = useWarehouse();
+  // QZ connected and printers read before the first label, not during it.
+  useEffect(() => {
+    void warmQz({ a4Printer: loadA4Printer() });
+  }, []);
   // Shipping labels and delivery notes go straight to this station's printers once its routes are set.
   useEffect(() => {
     setAutoPrintKinds(wh.stationValid ? wh.config?.stationPrintKinds : []);

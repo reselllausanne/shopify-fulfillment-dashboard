@@ -96,7 +96,7 @@ function PrinterModal({ open, printer, siteId, withStation, onClose, onSaved }: 
   const loadQz = async () => {
     setQzBusy(true);
     try {
-      setQzPrinters(await listQzPrinters());
+      setQzPrinters(await listQzPrinters({ fresh: true }));
     } finally {
       setQzBusy(false);
     }
