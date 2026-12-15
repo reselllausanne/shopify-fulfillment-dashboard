@@ -24,7 +24,7 @@ export async function deadOrderIds(since: Date): Promise<string[]> {
   return [...new Set([...lines.map((l) => l.orderId), ...orders.map((o) => o.id)])];
 }
 
-export async function creditDueForOrder(orderId: string): Promise<{ galaxusOrderId: string; orderNumber: string | null; due: CreditDue; notes: number } | null> {
+export async function creditDueForOrder(orderId: string, since: Date): Promise<{ galaxusOrderId: string; orderNumber: string | null; due: CreditDue; notes: number } | null> {
   const invoiceFiles = await prisma.galaxusEdiFile.findMany({ where: { orderId, direction: "OUT", docType: "INVO", status: "uploaded" } });
   if (!invoiceFiles.length) return null;
   const order = await prisma.galaxusOrder.findUnique({ where: { id: orderId }, include: { lines: true } });
@@ -35,7 +35,6 @@ export async function creditDueForOrder(orderId: string): Promise<{ galaxusOrder
     prisma.orderStatusEvent.findMany({ where: { orderId, type: CREDIT_NOTE_EVENT } }),
   ]);
   const coverage = computeShipmentCoverageForOrders([{ id: order.id, galaxusOrderId: order.galaxusOrderId, lines: order.lines }] as never, items as never, delrIds);
-  const orderDead = Boolean(order.cancelledAt);
   const lines: CreditLine[] = order.lines.map((l) => ({
     id: l.id,
     productName: l.productName,
@@ -43,7 +42,8 @@ export async function creditDueForOrder(orderId: string): Promise<{ galaxusOrder
     gtin: l.gtin,
     vatRate: Number(l.vatRate),
     unitNetPrice: Number(l.unitNetPrice),
-    dead: orderDead || Boolean(l.closedAt),
+    // Only what died since `since`: an older cancellation in the same order may already be settled.
+    dead: (l.closedAt ?? order.cancelledAt ?? new Date(0)) >= since,
     gone: l.warehouseMarkedShippedAt ? l.quantity : Number(coverage[l.id]?.shipped ?? 0) + Number(coverage[l.id]?.reserved ?? 0),
   }));
   const invoices: SentInvoice[] = invoiceFiles.map((f) => {
@@ -115,8 +115,8 @@ async function mail(number: string, galaxusOrderId: string, gross: number, pdf: 
 }
 
 /** The claim is written before the mail leaves: a crash in between costs a missing mail, never a double credit. */
-export async function sendCreditNote(orderId: string, now = new Date()): Promise<string | null> {
-  const found = await creditDueForOrder(orderId);
+export async function sendCreditNote(orderId: string, since: Date, now = new Date()): Promise<string | null> {
+  const found = await creditDueForOrder(orderId, since);
   if (!found) return null;
   const { due, galaxusOrderId } = found;
   const number = `GCN-${now.toISOString().slice(0, 10).replace(/-/g, "")}-${galaxusOrderId}${found.notes ? `-${found.notes + 1}` : ""}`;
@@ -142,7 +142,7 @@ export function startCreditNoteLoop(): void {
   const tick = async () => {
     try {
       for (const orderId of await deadOrderIds(since)) {
-        const number = await sendCreditNote(orderId).catch((err) => {
+        const number = await sendCreditNote(orderId, since).catch((err) => {
           console.error("[galaxus-credit] not sent", orderId, err instanceof Error ? err.message : String(err));
           return null;
         });
