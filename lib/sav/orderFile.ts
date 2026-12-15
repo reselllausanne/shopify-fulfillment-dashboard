@@ -72,6 +72,8 @@ query SavOrderFile($q: String!) {
           quantity
           currentQuantity
           unfulfilledQuantity
+          customAttributes { key value }
+          variant { price }
           discountedUnitPriceAfterAllDiscountsSet { shopMoney { amount } }
         }
       }
@@ -170,6 +172,8 @@ export async function loadOrderFiles(input: string, opts: { now?: Date; customer
         etaEnd: match?.stockxLatestEstimatedDelivery ? new Date(match.stockxLatestEstimatedDelivery).toISOString() : null,
         returnStatus: null,
         sku: li.sku ? String(li.sku) : null,
+        express: Array.isArray(li.customAttributes) && li.customAttributes.some((a: any) => a?.key === "_delivery" && /express/i.test(String(a?.value ?? ""))),
+        standardUnitPrice: li.variant?.price != null && num(li.variant.price) > 0 ? num(li.variant.price) : null,
       };
     });
     // Return files, newest first; each line shows the newest file it is in.

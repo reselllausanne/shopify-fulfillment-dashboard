@@ -155,3 +155,30 @@ describe("reply drafts", () => {
     expect(draftReply({ kind: "STATUS", lang: "de", order: o })).toMatch(/voraussichtliche Ankunft bis 12\.12\.2026/);
   });
 });
+
+describe("late order compensation (Théo, 2026-12-15)", () => {
+  const LATE = { createdAt: "2026-11-20T09:00:00Z" };
+  it("refunds the express price minus the standard price, however large, without asking Théo", () => {
+    const o = order([line("BOUGHT", { express: true, unitPrice: 260, standardUnitPrice: 190 })], { ...LATE, express: true });
+    const g = pick(o, "GESTURE");
+    expect(g.amount).toBe(70);
+    expect(g.title).toBe("Geste pour retard");
+    expect(g.reason).toMatch(/express 260\.00 − standard 190\.00 = 70\.00/);
+  });
+  it("refunds 20 CHF flat when there is no express difference (standard order, same price, price unknown)", () => {
+    expect(pick(order([line("BOUGHT")], LATE), "GESTURE").amount).toBe(20);
+    expect(pick(order([line("BOUGHT", { express: true, unitPrice: 150, standardUnitPrice: 150 })], LATE), "GESTURE").amount).toBe(20);
+    expect(pick(order([line("BOUGHT", { express: true, standardUnitPrice: null })], LATE), "GESTURE").amount).toBe(20);
+  });
+  it("adds the flat amount only once, next to the express differences", () => {
+    const o = order([line("BOUGHT", { id: "a", express: true, unitPrice: 200, standardUnitPrice: 170 }), line("BOUGHT", { id: "b" })], LATE);
+    expect(pick(o, "GESTURE").amount).toBe(50);
+  });
+  it("never goes past what is left to refund on the order", () => {
+    const o = order([line("BOUGHT", { express: true, unitPrice: 30, standardUnitPrice: 5 })], { ...LATE, totalPaid: 30, totalRefunded: 20 });
+    expect(pick(o, "GESTURE").amount).toBe(10);
+  });
+  it("keeps the ordinary goodwill ceiling (10 %, 20 CHF max) when the order is not late", () => {
+    expect(pick(order([line("BOUGHT", { express: true, unitPrice: 260, standardUnitPrice: 190 })], { createdAt: "2026-12-07T09:00:00Z" }), "GESTURE").amount).toBe(20);
+  });
+});
