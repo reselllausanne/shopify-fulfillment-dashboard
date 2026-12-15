@@ -91,6 +91,28 @@ describe("NEVER_BUY_STOCKX", () => {
   });
 });
 
+describe("beanies / toques (user 2026-12-15)", () => {
+  it("blocks beanie, toque, bonnet, mütze, watch cap", () => {
+    for (const title of [
+      "Arc'teryx Bird Head Toque (One size)",
+      "Supreme New Era Box Logo Beanie (FW24) Stone",
+      "Columbia Whirlibird Watch Cap Beanie",
+      "Bonnet Nike NSW Black",
+      "The North Face Mütze TNF Black",
+    ]) {
+      expect(isNeverBuyStockx({ title }).blocked, title).toBe(true);
+      expect(isNeverBuyStockx({ title }).label, title).toBe("beanie_hat");
+    }
+  });
+
+  it("leaves sneakers and non-hat apparel buyable", () => {
+    expect(isNeverBuyStockx({ title: "Nike Air Max Plus Black Blue Crystal", sku: "FZ3898-001-43" }).blocked).toBe(
+      false
+    );
+    expect(isNeverBuyStockx({ title: "Arc'teryx Beta Jacket Black" }).blocked).toBe(false);
+  });
+});
+
 describe("Nike Pro Hyperwarm Hood Black/White (own stock)", () => {
   it("blocks the Galaxus short title by GTIN and the StockX titles by name", () => {
     expect(isNeverBuyStockx({ title: "Nike Pro Therma-Fit", gtin: "887791072221" }).blocked).toBe(true);
