@@ -76,7 +76,7 @@ d("W-52 depositor code — migration backfill (the migration file itself, in a s
     { key: "ton_3", name: "Tony ter" }, // TOB
     { key: "é1", name: "Zoé Shop" }, // shorter than 3 letters, completed by the name: EZO
     { key: "STXSHOP", name: "Reserved" }, // base STX is reserved: STA
-    { key: "NER", name: "Ner" }, // NER is reserved: NEA
+    { key: "NERO", name: "Nero" }, // NER is reserved (only the partner keyed exactly NER gets it): NEA
     { key: "Q", name: "" }, // QXX
   ];
 

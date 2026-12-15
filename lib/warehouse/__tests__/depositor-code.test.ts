@@ -42,6 +42,12 @@ describe("W-52 depositor code — generation and validation (pure)", () => {
     expect(suggestDepositorCode({ key: "NERO", name: "Nero" }, [])).toBe("NEA");
   });
 
+  it("gives NER to Nerny, the partner whose key is exactly NER, and to no one else", () => {
+    expect(suggestDepositorCode({ key: "NER", name: "new_sole" }, [])).toBe("NER");
+    expect(suggestDepositorCode({ key: "ner", name: "new_sole" }, [])).toBe("NEA");
+    expect(reservedDepositorCodes()).toContain("NER");
+  });
+
   it("candidate sequence covers every 3-letter code exactly once from n = 703 on, and starts with the base", () => {
     expect(candidateCodeAt("ABC", 0)).toBe("ABC");
     expect(candidateCodeAt("ABC", 1)).toBe("ABA");

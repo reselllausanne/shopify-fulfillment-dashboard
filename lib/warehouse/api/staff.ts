@@ -1013,13 +1013,19 @@ const routes: StaffRoute[] = [
     path: "agent/claim",
     station: true,
     handler: async (c) => {
-      await journal.flushJournalAfterIssue(c.db);
       const stationId = c.station!.id;
-      // Jobs for a CUPS queue of this server print right here, whatever the browser bridge is doing.
-      const local = await printing.runLocalPrintJobs(c.db, { stationId }, c.ctx);
       // `qz: false` = the agent has no QZ Tray up (and never connects to it unless it is needed).
       const qzUp = c.body.qz === undefined ? true : bool(c.body.qz);
-      const job = qzUp ? await printing.claimNextPrintJob(c.db, { stationId }) : null;
+      // Side by side, not one after the other: each database round trip costs ~160 ms from the server, and a label
+      // waited for all of them. Jobs for a CUPS queue of this server print right here, whatever the browser bridge
+      // is doing; the journal flush still comes before the QZ claim (a PAIR job may wait for its exported code).
+      const [local, job] = await Promise.all([
+        printing.runLocalPrintJobs(c.db, { stationId }, c.ctx),
+        (async () => {
+          await journal.flushJournalAfterIssue(c.db);
+          return qzUp ? printing.claimNextPrintJob(c.db, { stationId }) : null;
+        })(),
+      ]);
       if (!job) return { job: null, local, qzWaiting: !qzUp && (await printing.hasQueuedJobs(c.db, { stationId, adapter: "QZ_TRAY" })) };
       const pdf = renderLabelsPdf([{ payload: job.payload, widthMm: job.widthMm, heightMm: job.heightMm }]);
       return { job: { ...job, pdfBase64: pdf.toString("base64") }, local, qzWaiting: false };
