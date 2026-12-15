@@ -49,13 +49,13 @@ describe("aubonneWaitCheck", () => {
   it("makes only the pairs on the Aubonne shelf wait, whatever the GTIN spelling", async () => {
     findMany.mockResolvedValue([{ gtin: "00198967960793" }]);
     const entries = [fresh("198967960793"), fresh("4061234567890")];
-    const waits = await aubonneWaitCheck(entries);
+    const waits = await aubonneWaitCheck(entries, undefined, {});
     expect(waits(entries[0])).toBeInstanceOf(Date);
     expect(waits(entries[1])).toBeNull();
   });
 
   it("does not read the stock when no order is recent enough to wait", async () => {
-    const waits = await aubonneWaitCheck([{ gtin: "198967960793", orderedAt: new Date(Date.now() - 10 * DAY) }]);
+    const waits = await aubonneWaitCheck([{ gtin: "198967960793", orderedAt: new Date(Date.now() - 10 * DAY) }], undefined, {});
     expect(findMany).not.toHaveBeenCalled();
     expect(waits({ gtin: "198967960793", orderedAt: new Date() })).toBeNull();
   });
@@ -64,7 +64,57 @@ describe("aubonneWaitCheck", () => {
     findMany.mockRejectedValue(new Error("db down"));
     const log = vi.fn();
     const entry = fresh("198967960793");
-    expect((await aubonneWaitCheck([entry], log))(entry)).toBeNull();
+    expect((await aubonneWaitCheck([entry], log, {}))(entry)).toBeNull();
     expect(log).toHaveBeenCalledWith(expect.stringContaining("db down"));
   });
 });
+
+describe("shelf check (Galaxus line waits for a person's answer)", () => {
+  const lineId = "line-1";
+  const order = (days: number) => ({ gtin: "198967960793", orderedAt: new Date(Date.now() - days * DAY), express: false, deadline: null, lineId });
+  const pending = (orderedDaysAgo: number, deadlineInDays: number | null = null) => ({
+    [lineId]: {
+      lineId,
+      status: "pending" as const,
+      orderRef: "215065300",
+      title: "Jordan 3",
+      size: "45",
+      priceChf: 187,
+      orderedAt: new Date(Date.now() - orderedDaysAgo * DAY).toISOString(),
+      deadline: deadlineInDays == null ? null : new Date(Date.now() + deadlineInDays * DAY).toISOString(),
+      at: new Date().toISOString(),
+      answeredAt: null,
+    },
+  });
+
+  it("the buyer waits while the check is pending, up to 5 days after the order", async () => {
+    const e = order(1);
+    const until = (await aubonneWaitCheck([e], undefined, pending(1)))(e);
+    expect(until).toBeInstanceOf(Date);
+    expect(until!.getTime() - Date.now()).toBeGreaterThan(3 * DAY);
+  });
+
+  it("stops waiting after 5 days even without an answer", async () => {
+    const e = order(5.5);
+    expect(await aubonneWaitCheck([e], undefined, pending(5.5))).toBeTypeOf("function");
+    expect((await aubonneWaitCheck([e], undefined, pending(5.5)))(e)).toBeNull();
+  });
+
+  it("stops waiting 10 days before the delivery deadline", async () => {
+    const e = { ...order(0), deadline: new Date(Date.now() + 8 * DAY) };
+    expect((await aubonneWaitCheck([e], undefined, pending(0, 8)))(e)).toBeNull();
+  });
+
+  it("a « Pas dispo » answer releases the buyer at once", async () => {
+    const checks = pending(1);
+    checks[lineId] = { ...checks[lineId], status: "no", answeredAt: new Date().toISOString() };
+    const e = order(1);
+    expect((await aubonneWaitCheck([e], undefined, checks))(e)).toBeNull();
+  });
+
+  it("an express line is never held for a check", async () => {
+    const e = { ...order(0), express: true };
+    expect((await aubonneWaitCheck([e], undefined, pending(0)))(e)).toBeNull();
+  });
+});
+

@@ -387,7 +387,7 @@ export async function buildNightQueue(opts: {
     return null;
   });
   const forces = opts.forceLines ?? [];
-  const waitEntry = (r: QueueRow) => ({ gtin: r.gtin, orderedAt: r.orderDate, express: isGalaxusLineExpress(r.express, r.orderDate, r.deadline), deadline: r.deadline });
+  const waitEntry = (r: QueueRow) => ({ gtin: r.gtin, orderedAt: r.orderDate, express: isGalaxusLineExpress(r.express, r.orderDate, r.deadline), deadline: r.deadline, lineId: r.lineId });
   const aubonneWait = await aubonneWaitCheck(rows.map(waitEntry), log);
   for (const r of rows) {
     const orderId = String(r.galaxusOrderId);
