@@ -134,6 +134,9 @@ export async function findCatalogCandidatesByGtin(conn: WarehouseConn, gtin: str
       altGtins: [],
     });
   }
+  const merged = mergeSameVariant(out);
+  out.length = 0;
+  out.push(...merged);
   // The other GTINs of each variant (US UPC, EU EAN, other suppliers' codes): shown to the operator, registered on creation.
   for (const c of out.slice(0, 5)) {
     const known = await findVariantGtins(conn, { kickdbVariantId: c.kickdbVariantId, supplierVariantId: c.supplierVariantId });
@@ -144,6 +147,45 @@ export async function findCatalogCandidatesByGtin(conn: WarehouseConn, gtin: str
       if (n && !own.has(n) && !alts.has(gtinKey(n))) alts.set(gtinKey(n), n);
     }
     c.altGtins = [...alts.values()].slice(0, MAX_VARIANT_GTINS);
+  }
+  return out;
+}
+
+/** "EU 41 1/3", "41 1/3", "eu41.5" → "411/3" / "41.5": the size written without system or spaces. */
+function bareSize(c: CatalogCandidate): string {
+  const raw = c.sizeEu ?? (c.sizeSystem === "US" ? null : c.sizeLabel) ?? "";
+  return String(raw).toLowerCase().replace(/^\s*eu\b/, "").replace(/\s+/g, "").replace(",", ".");
+}
+
+/**
+ * One pair = one choice. The same barcode is often in StockX's catalogue AND in one or two suppliers' feeds (same style
+ * code, same size, other names): shown as 3 « fiches » for one shoe. Rows of the same style code and the same size are
+ * merged into one, the StockX row first (clean name, picture), keeping a supplier row's id for the links.
+ */
+export function mergeSameVariant(candidates: CatalogCandidate[]): CatalogCandidate[] {
+  const out: CatalogCandidate[] = [];
+  const keyOf = (c: CatalogCandidate) => {
+    const style = String(c.styleCode ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    const size = bareSize(c);
+    return style && size ? `${style}|${size}` : null;
+  };
+  const rank = (c: CatalogCandidate) => (c.source === "KICKDB" ? 0 : c.imageUrl ? 1 : 2);
+  const sorted = [...candidates].sort((a, b) => rank(a) - rank(b));
+  const byKey = new Map<string, CatalogCandidate>();
+  for (const c of sorted) {
+    const key = keyOf(c);
+    const kept = key ? byKey.get(key) : undefined;
+    if (!kept) {
+      const copy = { ...c };
+      out.push(copy);
+      if (key) byKey.set(key, copy);
+      continue;
+    }
+    kept.supplierVariantId = kept.supplierVariantId ?? c.supplierVariantId;
+    kept.kickdbVariantId = kept.kickdbVariantId ?? c.kickdbVariantId;
+    kept.imageUrl = kept.imageUrl ?? c.imageUrl;
+    kept.brand = kept.brand ?? c.brand;
+    kept.colorway = kept.colorway ?? c.colorway;
   }
   return out;
 }
