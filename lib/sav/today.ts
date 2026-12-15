@@ -271,30 +271,32 @@ export async function buildSavToday(now: Date = new Date()): Promise<SavToday> {
   };
 
   // Read apart: a burst of stuck parcels must never push the returns to decide out of the list.
-  const tasks = await part("Tâches SAV", [] as SavTaskRow[], () => listSavTasks({ status: "OPEN", notKind: "LOST_PARCEL", limit: 200 }));
-  const lostParcels = await part("Colis bloqués", [] as SavTaskRow[], () => listSavTasks({ status: "OPEN", kind: "LOST_PARCEL", limit: 200 }));
-  const lostParcelWatch = describeLostParcelWatch(await part<LostParcelRun | null>("Contrôle des colis", null, () => lastLostParcelRun(prisma)), now, lostParcelThreshold(process.env));
-  const requests = await part("Demandes à Théo", [] as SavRequestRow[], () => listSavRequests({ status: "OPEN", limit: 200 }));
-  const hasBook = await bookTablesExist(prisma).catch(() => false);
-  if (!hasBook) warnings.push("Carnet de commandes non installé sur cette base : retards et retours du carnet non lus.");
-  const allLate = hasBook ? await part("Livraisons en retard", [] as LateUnit[], () => lateUnits(now)) : [];
-  const handled = await part("Retards suivis", new Set<string | null>(), async () => {
-    const marks = await prisma.savTask.findMany({ where: { kind: LATE_HANDLED_KIND, createdAt: { gte: new Date(now.getTime() - LATE_HANDLED_DAYS * DAY) } }, select: { unitId: true } });
-    return new Set(marks.map((m) => m.unitId));
-  });
-  const late = allLate.filter((u) => !handled.has(u.id));
-  const returns = hasBook ? await part("Retours ouverts", [] as ReturnRow[], () => openReturns(tasks, now)) : await openReturnsWithoutBook(tasks);
-
-  const returnFiles = await part("Dossiers de retour", [] as ReturnFileRow[], () => openReturnFiles());
-
+  // Every read that needs nothing else runs side by side (each one is a round trip to the database or to Gorgias).
   const setup = gorgiasEnvStatus(process.env);
+  const [tasks, lostParcels, lostRun, requests, hasBook, handled, returnFiles, gorgiasRes] = await Promise.all([
+    part("Tâches SAV", [] as SavTaskRow[], () => listSavTasks({ status: "OPEN", notKind: "LOST_PARCEL", limit: 200 })),
+    part("Colis bloqués", [] as SavTaskRow[], () => listSavTasks({ status: "OPEN", kind: "LOST_PARCEL", limit: 200 })),
+    part<LostParcelRun | null>("Contrôle des colis", null, () => lastLostParcelRun(prisma)),
+    part("Demandes à Théo", [] as SavRequestRow[], () => listSavRequests({ status: "OPEN", limit: 200 })),
+    bookTablesExist(prisma).catch(() => false),
+    part("Retards suivis", new Set<string | null>(), async () => {
+      const marks = await prisma.savTask.findMany({ where: { kind: LATE_HANDLED_KIND, createdAt: { gte: new Date(now.getTime() - LATE_HANDLED_DAYS * DAY) } }, select: { unitId: true } });
+      return new Set(marks.map((m) => m.unitId));
+    }),
+    part("Dossiers de retour", [] as ReturnFileRow[], () => openReturnFiles()),
+    setup.configured ? listOpenTickets({ limit: 20 }, { cache: gorgiasReadCache }) : Promise.resolve(null),
+  ]);
+  const lostParcelWatch = describeLostParcelWatch(lostRun, now, lostParcelThreshold(process.env));
+  if (!hasBook) warnings.push("Carnet de commandes non installé sur cette base : retards et retours du carnet non lus.");
+
   let gorgias: SavToday["gorgias"] = { configured: setup.configured, domain: setup.domain, missing: setup.missing, invalid: setup.invalid, tickets: [], error: null };
-  let gorgiasLinks: Record<string, string> = {};
-  if (setup.configured) {
-    const res = await listOpenTickets({ limit: 20 }, { cache: gorgiasReadCache });
-    gorgias = res.ok ? { ...gorgias, tickets: res.data } : { ...gorgias, error: res.error };
-    gorgiasLinks = await part("Liens Gorgias", {}, () => gorgiasLinksForTasks([...tasks, ...lostParcels], { max: 10 }));
-  }
+  if (gorgiasRes) gorgias = gorgiasRes.ok ? { ...gorgias, tickets: gorgiasRes.data } : { ...gorgias, error: gorgiasRes.error };
+  const [allLate, returns, gorgiasLinks] = await Promise.all([
+    hasBook ? part("Livraisons en retard", [] as LateUnit[], () => lateUnits(now)) : Promise.resolve([] as LateUnit[]),
+    hasBook ? part("Retours ouverts", [] as ReturnRow[], () => openReturns(tasks, now)) : openReturnsWithoutBook(tasks),
+    setup.configured ? part("Liens Gorgias", {} as Record<string, string>, () => gorgiasLinksForTasks([...tasks, ...lostParcels], { max: 10 })) : Promise.resolve({} as Record<string, string>),
+  ]);
+  const late = allLate.filter((u) => !handled.has(u.id));
 
   return {
     at: now.toISOString(),
