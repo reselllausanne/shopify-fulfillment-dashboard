@@ -17,6 +17,10 @@ services:
       # Web + feed both at 10GB on a 15GB box is what OOM-killed next-server today.
       # 8GB: feed snapshot rebuild (cron exec web) OOM'd at 4GB on ~983k rows.
       - NODE_OPTIONS=${WEB_NODE_OPTIONS:---max-old-space-size=8192}
+      # The site's own database connection. WEB_DATABASE_URL (session mode, port 5432, small connection_limit) answers
+      # a query in ~34 ms against ~160 ms through the transaction pooler (6543) from Helsinki: every page, scan and
+      # label waited on that. Unset: the shared DATABASE_URL, as before. Workers keep DATABASE_URL.
+      - DATABASE_URL=${WEB_DATABASE_URL:-${DATABASE_URL}}
       - GALAXUS_FEED_RUN_ON=${GALAXUS_FEED_RUN_ON:-worker}
       - PLAYWRIGHT_USE_XVFB=${PLAYWRIGHT_USE_XVFB:-1}
       - PLAYWRIGHT_ENABLE_REMOTE_DESKTOP=${PLAYWRIGHT_ENABLE_REMOTE_DESKTOP:-1}
