@@ -10,7 +10,7 @@ import {
   type GorgiasDeps,
   type TicketState,
 } from "./gorgias";
-import { customerEmailForOrder } from "./gorgiasLinks";
+import { customerEmailForOrder, shopifyOrderEmail } from "./gorgiasLinks";
 import { widgetBaseUrl } from "./gorgiasWidget";
 import { LATE_HANDLED_DAYS, LATE_HANDLED_KIND, markLateInformed } from "./late";
 import type { SavRequestRow } from "./requests";
@@ -292,9 +292,9 @@ export async function runSavGorgiasPass(opts: { apply: boolean; now?: Date; maxN
       }
       const ticket = found.data;
       if (!ticket) {
-        const email = await customerEmailForOrder("SHOPIFY", list[0].orderRef);
+        const email = (await customerEmailForOrder("SHOPIFY", list[0].orderRef)) ?? (await shopifyOrderEmail(orderName).catch(() => null));
         if (!email) {
-          report.skipped.push(`${label} : pas d'e-mail client dans nos tables`);
+          report.skipped.push(`${label} : pas d'e-mail client (ni nos tables ni la boutique)`);
           continue;
         }
         await open(lateTicketRef(orderName), label, email, ticketForLateOrder(orderName, list, base));

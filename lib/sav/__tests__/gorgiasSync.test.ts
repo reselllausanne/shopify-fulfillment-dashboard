@@ -22,7 +22,7 @@ vi.mock("@/app/lib/prisma", () => ({
     },
   },
 }));
-vi.mock("../gorgiasLinks", () => ({ customerEmailForOrder: vi.fn(async () => "client@example.com") }));
+vi.mock("../gorgiasLinks", () => ({ customerEmailForOrder: vi.fn(async () => "client@example.com"), shopifyOrderEmail: vi.fn(async () => null) }));
 vi.mock("../today", () => ({ lateUnits: vi.fn(async () => []) }));
 vi.mock("../late", () => ({ LATE_HANDLED_DAYS: 7, LATE_HANDLED_KIND: "LATE_HANDLED", markLateInformed: vi.fn(async () => ({ marked: 1 })) }));
 
@@ -162,6 +162,21 @@ describe("one pass", () => {
     expect(note.body.external_id).toBe("savtask:t1:clos");
     expect(r.notes).toHaveLength(1);
     expect(db.updates[0].data.details.gorgiasClosedNoted).toBe(true);
+  });
+  it("a late order served from our stock takes the customer's e-mail from the shop", async () => {
+    const links = await import("../gorgiasLinks");
+    const today = await import("../today");
+    vi.mocked(links.customerEmailForOrder).mockResolvedValueOnce(null);
+    vi.mocked(links.shopifyOrderEmail).mockResolvedValueOnce("stock@example.com");
+    vi.mocked(today.lateUnits).mockResolvedValueOnce([
+      { id: "u1", channel: "SHOPIFY", orderName: "#8300", orderRef: "#8300", productName: "Jordan 4", sizeLabel: "43", text: "Promesse dépassée.", stateLabel: "en stock", express: false, orderedAt: "2026-12-01T10:00:00Z", ageDays: 14 },
+    ] as any);
+    const g = fakeGorgias();
+    const r = await runSavGorgiasPass({ apply: true, now: NOW, paceMs: 0, deps: g.deps });
+    const post = g.calls.find((c) => c.method === "POST" && c.path === "/tickets")!;
+    expect(post.body.external_id).toBe("sav-retard:#8300");
+    expect(post.body.customer).toEqual({ email: "stock@example.com" });
+    expect(r.skipped).toHaveLength(0);
   });
   it("writes nothing when the SAV actions switch is off", async () => {
     db.tasks = [returnTask()];
