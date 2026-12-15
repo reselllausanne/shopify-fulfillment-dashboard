@@ -517,6 +517,9 @@ export default function GalaxusInvoicesPage() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) throw new Error((data as { error?: string })?.error ?? "INVO send failed");
       setResult(JSON.stringify(data, null, 2));
+      // Units left off the invoice (we do not have them) must not go unnoticed.
+      const note = (data?.results ?? []).map((r: { message?: string }) => r.message).filter(Boolean).join(" ");
+      if (note) setError(note);
       void loadInvoiceCoverage(selectedOrderId);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "INVO send failed");
@@ -633,6 +636,8 @@ export default function GalaxusInvoicesPage() {
         throw new Error((data as { error?: string })?.error ?? "Custom INVO send failed");
       }
       setCustomResult(JSON.stringify(data, null, 2));
+      const note = (data as { result?: { message?: string } })?.result?.message;
+      if (note) setCustomError(note);
     } catch (err: unknown) {
       setCustomError(err instanceof Error ? err.message : "Custom INVO send failed");
     } finally {
