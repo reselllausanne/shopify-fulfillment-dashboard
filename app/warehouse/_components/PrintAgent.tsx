@@ -27,7 +27,8 @@ type AgentJob = ClaimedJob & { pdfBase64: string };
 type ClaimAnswer = { job: AgentJob | null; local?: { sent: number; failed: number }; qzWaiting?: boolean };
 type AgentState = "idle" | "starting" | "connected" | "printing" | "no-qz" | "qz-wait" | "paused" | "revoked" | "standby" | "read-only" | "offline";
 
-const CLAIM_INTERVAL_MS = 2000;
+/** Pause between two empty claims. A label queued meanwhile waits at most this long. */
+const CLAIM_INTERVAL_MS = 800;
 const QZ_RETRY_MS = 8000;
 const QZ_ANSWER_TIMEOUT_MS = 12_000;
 const LEASE_KEY = "warehouse.agentLease.v1";
@@ -241,7 +242,9 @@ export default function PrintAgent() {
         setState("printing");
         try {
           await printJob(job);
-          await report(job, "SENT", null, signal);
+          // The report is not waited for: the next label is claimed straight away (the report repeats on its own
+          // until the server acknowledges it, and a job is never claimed twice).
+          void report(job, "SENT", null, signal);
           setPrinted((n) => n + 1);
           setLastError(null);
         } catch (err) {

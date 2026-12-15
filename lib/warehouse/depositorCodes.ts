@@ -15,11 +15,15 @@ import { WarehouseError, notFound } from "./errors";
  */
 
 export const DEPOSITOR_CODE_RE = /^[A-Z]{3}$/;
-/** Never given to a partner: STX = own stock (see `ownDepositorCode`), NER = the NER supplier. */
+/** Never given to a partner: STX = own stock (see `ownDepositorCode`), NER = Nerny, the Galaxus depositor (see below). */
 const ALWAYS_RESERVED = ["STX", "NER"];
 
-export function reservedDepositorCodes(): string[] {
-  return [...new Set([...ALWAYS_RESERVED, ownDepositorCode()])];
+/** Nerny, the Galaxus depositor, is the partner whose key is exactly "NER": its pairs print NER (Théo, 2026-12-15). */
+export const NER_PARTNER_KEY = "NER";
+
+export function reservedDepositorCodes(partner?: { key: string }): string[] {
+  const all = [...new Set([...ALWAYS_RESERVED, ownDepositorCode()])];
+  return partner && String(partner.key).trim() === NER_PARTNER_KEY ? all.filter((c) => c !== "NER") : all;
 }
 
 /** Uppercase letters A-Z only (accents folded): "Étienne-Müller 2" → "ETIENNEMULLER". */
@@ -64,7 +68,7 @@ export function depositorCodeBase(partner: { key: string; name: string }): strin
  * Deterministic suggestion: TONY → TON; if taken TOA, TOB… (first two letters + A..Z), then T + AA.., then AAA..ZZZ.
  * `taken` = codes of the other partners; reserved codes are always skipped. Returns null only if all 17 576 codes are gone.
  */
-export function suggestDepositorCode(partner: { key: string; name: string }, taken: Iterable<string>, reserved: string[] = reservedDepositorCodes()): string | null {
+export function suggestDepositorCode(partner: { key: string; name: string }, taken: Iterable<string>, reserved: string[] = reservedDepositorCodes(partner)): string | null {
   const blocked = new Set<string>([...reserved, ...taken].map((c) => String(c).toUpperCase()));
   const base = depositorCodeBase(partner);
   for (let n = 0; n < 17576 + 703; n += 1) {
@@ -84,7 +88,7 @@ type PartnerRow = { id: string; key: string; name: string };
  */
 async function suggestFree(conn: WarehouseConn, partner: { key: string; name: string }, exceptPartnerId?: string, skipFree = 0): Promise<string | null> {
   const base = depositorCodeBase(partner);
-  const reserved = new Set(reservedDepositorCodes());
+  const reserved = new Set(reservedDepositorCodes(partner));
   for (let from = 0; from < 17576 + 703; from += 64) {
     const batch: string[] = [];
     for (let n = from; n < Math.min(from + 64, 17576 + 703); n += 1) {
