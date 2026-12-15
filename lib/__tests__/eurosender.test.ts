@@ -81,3 +81,17 @@ describe("eurosender", () => {
     expect(order.customsDeclaration.exporter.address).toMatchObject({ city: "Bussigny" });
   });
 });
+
+describe("pickup as late as possible today", () => {
+  it("takes the latest end and the latest start before it", async () => {
+    const { latestPickupWindow } = await import("@/lib/eurosender");
+    expect(latestPickupWindow({ timeFrom: ["14:30", "15:00", "15:30", "16:00"], timeTo: ["16:30", "17:00", "17:30", "18:00"] })).toEqual({ from: "16:00", to: "18:00" });
+    expect(latestPickupWindow({ timeFrom: [], timeTo: [] })).toBeNull();
+  });
+  it("today in Zurich on weekdays, none on weekends", async () => {
+    const { todayPickupDate } = await import("@/lib/eurosender");
+    expect(todayPickupDate(new Date("2026-12-15T22:30:00Z"))).toBe("2026-12-15");
+    expect(todayPickupDate(new Date("2026-12-14T23:30:00Z"))).toBe("2026-12-15");
+    expect(todayPickupDate(new Date("2026-12-19T10:00:00Z"))).toBeNull();
+  });
+});

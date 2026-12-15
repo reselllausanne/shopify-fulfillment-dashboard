@@ -114,6 +114,8 @@ export function buildEurosenderOrder(input: {
   lines: ShippedLine[];
   /** Where the courier collects the parcel; without it, the company address. */
   pickup?: PickupPlace | null;
+  /** YYYY-MM-DD; null lets Eurosender take the first possible day. */
+  pickupDate?: string | null;
 }) {
   const r = input.recipient;
   const sender = {
@@ -146,7 +148,9 @@ export function buildEurosenderOrder(input: {
     shipment: {
       pickupAddress: { country: "CH", zip: pickup.zip, city: pickup.city, street: pickup.street },
       deliveryAddress: { country: to.country, zip: to.zip, city: to.city, street: to.street },
-      // No pickup date: Eurosender takes the first possible day (minPickupDate of the quote).
+      // Today (Zurich) when it is a weekday; the time window is chosen after creation (scheduleLatestPickup).
+      ...(input.pickupDate ? { pickupDate: `${input.pickupDate}T00:00:00Z` } : {}),
+      independentPickup: true,
       pickupContact: contact({ ...sender, name: pickup.name || sender.name }),
       deliveryContact: contact(to),
     },
@@ -222,6 +226,68 @@ async function json(res: Response): Promise<any> {
 /** Checks the payload without creating (or billing) anything. */
 export async function validateEurosenderOrder(order: unknown): Promise<void> {
   await json(await call("/v1/orders/validate_creation", { method: "POST", body: order }));
+}
+
+/** Today in Zurich (YYYY-MM-DD), or null on a weekend (no same-day pickup then). */
+export function todayPickupDate(now = new Date()): string | null {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Zurich", year: "numeric", month: "2-digit", day: "2-digit", weekday: "short" })
+      .formatToParts(now)
+      .map((p) => [p.type, p.value])
+  );
+  if (parts.weekday === "Sat" || parts.weekday === "Sun") return null;
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
+/**
+ * Validates the order with a pickup today; if Eurosender refuses today (too late, holiday),
+ * the date is dropped and Eurosender takes the first possible day.
+ */
+export async function validateEurosenderOrderWithPickup<T extends { shipment: Record<string, unknown> }>(order: T): Promise<T> {
+  if (!order.shipment.pickupDate) {
+    await validateEurosenderOrder(order);
+    return order;
+  }
+  try {
+    await validateEurosenderOrder(order);
+    return order;
+  } catch (err: any) {
+    console.warn("[EUROSENDER] pickup today refused, first possible day instead:", err?.message || err);
+    const { pickupDate: _today, ...shipment } = order.shipment;
+    const later = { ...order, shipment } as T;
+    await validateEurosenderOrder(later);
+    return later;
+  }
+}
+
+/** The latest window among Eurosender's slots: latest end, then the latest start before it. */
+export function latestPickupWindow(slots: { timeFrom?: string[]; timeTo?: string[] }): { from: string; to: string } | null {
+  const to = [...(slots.timeTo ?? [])].sort().pop();
+  if (!to) return null;
+  const from = [...(slots.timeFrom ?? [])].filter((t) => t < to).sort().pop();
+  return from ? { from, to } : null;
+}
+
+/**
+ * Asks the courier to come as late as possible in the day (e.g. 16:00–18:00), so the parcel is packed
+ * before pickup. If this fails, Eurosender books its default window by itself after 30 minutes.
+ */
+export async function scheduleLatestPickup(orderCode: string): Promise<{ from: string; to: string; date: string | null } | null> {
+  try {
+    const raw = await json(await call(`/v1/pickup/${encodeURIComponent(orderCode)}/availability`));
+    const slots = Array.isArray(raw) ? raw[0] : raw;
+    const window = latestPickupWindow(slots ?? {});
+    if (!window) return null;
+    const res = await call(`/v1/pickup/${encodeURIComponent(orderCode)}`, {
+      method: "POST",
+      body: { pickupTimeFrom: window.from, pickupTimeTo: window.to },
+    });
+    if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 300)}`);
+    return { ...window, date: slots?.pickupDate ? String(slots.pickupDate).slice(0, 10) : null };
+  } catch (err: any) {
+    console.warn("[EUROSENDER] latest pickup window not booked (Eurosender default applies):", err?.message || err);
+    return null;
+  }
 }
 
 export async function createEurosenderOrder(order: unknown): Promise<string> {
