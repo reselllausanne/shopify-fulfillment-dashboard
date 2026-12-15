@@ -5,6 +5,7 @@ import { POST as manualEntry } from "@/app/api/galaxus/orders/[orderId]/stockx/m
 import { forgetAubonneOpenOrders } from "@/lib/aubonne/opportunity";
 import { runOpsAction } from "@/lib/ops/opsActions";
 import { linkedBuyBlocksNewPurchase } from "@/lib/stockxBuyer/refundRelease";
+import { answerShelfCheck } from "@/lib/aubonne/shelfStore";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -76,6 +77,7 @@ export async function POST(req: NextRequest) {
     return fail(500, `Achat non enregistré : ${answer.error ?? linked.status}.${held.ok ? " L'acheteur automatique est quand même bloqué sur cette paire." : ""}`);
   }
   forgetAubonneOpenOrders();
+  await answerShelfCheck(line.id, "yes").catch(() => false);
 
   const next = direct ? "Scanne la boîte dans « Scan » pour sortir l'étiquette client." : `À mettre dans le carton Galaxus de la commande ${orderRef}.`;
   const warning = held.ok ? "" : " Attention : la mise en attente de l'acheteur a échoué.";

@@ -134,6 +134,7 @@ import {
   type ShopifyJob,
 } from "@/lib/stockxBuyer/shopifyQueue";
 import { aubonneWaitCheck } from "@/lib/aubonne/buyerWait";
+import { syncShelfChecks } from "@/lib/aubonne/shelfSync";
 
 export type SupervisorConfig = {
   dryRun: boolean;
@@ -1314,6 +1315,8 @@ export async function runCycle(rt: Runtime): Promise<CycleResult> {
   let shopifyQueue = 0;
 
   await runRefundAndRebuyWatch(rt);
+  // Sold pairs on the Aubonne shelf: open the check and notify the phone, even while the buyer is halted.
+  await syncShelfChecks(log).catch((e) => log(`aubonne check sync failed: ${(e as Error)?.message || e}`));
 
   if (await capAlreadyHit(rt)) {
     rt.phase = "idle";
