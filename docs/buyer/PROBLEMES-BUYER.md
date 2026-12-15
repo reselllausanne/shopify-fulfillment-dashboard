@@ -1,9 +1,25 @@
 # Buyer StockX : problèmes connus, questions ouvertes, décisions
 
-État au 14.12.2026, 23:50. Source : ledger du buyer (7 derniers jours), logs VPS, base de données.
+État au 14.12.2026, 23:50. Mise à jour 15.12 : section A0 (ce qui a été corrigé de la liste A). Source : ledger du buyer (7 derniers jours), logs VPS, base de données.
 Chaque point a un numéro. Pour en faire corriger un, il suffit de donner le numéro.
 
-## A. Bugs à corriger
+## A0. Corrigé le 15.12 (une PR)
+
+| # | Correction |
+|---|---|
+| A1 | Payé sans numéro : le buyer cherche d'abord dans l'historique StockX (même produit, même taille, acheté après le clic, pas encore relié). Un seul résultat = relié et compté acheté. Sinon il cherche le mail de confirmation. Pas trouvé : seule la ligne est bloquée et tu reçois « Achat à vérifier #… ». Halt global seulement si la liste StockX est illisible. Toutes les 15 min, une ligne bloquée est revérifiée : 1 achat trouvé = relié, 0 achat après 20 min = relâchée. |
+| A2 | Déjà corrigé depuis le 10.12 (un numéro Express sur un choix Standard est relié comme acheté). Reste de l'incident du 10–11.12 : 5 paires Saucony ProGrid Omni 9 pour #8099 (`01-8MH8H6QFGV`, `01-0BP8X0VZ9B`, `01-V94L5LRC5X`, `01-GAXZKZ4R7P` livrées, `01-BH1978TUKR` en route), #8099 reliée à aucune ; 4 Sprayground Drip Check Shark pour #8108 (reliée à `01-MDK99C3FC8`, `01-Y8TENGS4BN`, `01-SK79DZY0BK`, `01-J781DTKHX9` livrées en plus). |
+| A3 | Contrôle anti double achat impossible (token expiré, Gmail en panne) : la ligne réessaie au lieu de partir en revue. Notif « Tokens StockX expirés » si aucun token valide. |
+| A4 | #8045 achetée le 09.12 (`01-DYAVVHL2AH`). Pas de fix : une Express bloquée alerte maintenant après 3 h (A10). |
+| A5 | Chrome fermé en plein lot : le lot rouvre Chrome et continue. Avant le clic, la ligne réessaie dans 30 s au lieu de 15 min de pause. |
+| A6 | Commande sans ligne ouverte (#8091) : ligne marquée faite. Si la ligne demandée n'est plus ouverte, le checkout ne prend plus la première ligne de la commande (risque d'acheter un autre produit). |
+| A7 | #8175 : grille KickDB en tailles US, « 8.5 » traité comme US 8.5. #7979 : « 7Y » passe tel quel comme taille StockX. |
+| A8 | Règle « page stable » appliquée même après un release. |
+| A9 | Une ligne Galaxus refusée dans les dernières 24 h ne retient plus les Shopify standard. |
+| A10 | Notif « En revue #… » dès qu'une ligne passe en revue, avec la raison. Express non achetée : notif après 3 h (avant 12 h). |
+| E1 | Rapport du matin à 08:00 (achetées 24 h, Express en attente, lignes en revue par raison, échecs). |
+
+## A. Bugs à corriger (liste du 14.12)
 
 ### A1. Un mail « Commande en livraison Xpress confirmée » arrête tout le buyer
 - **Ce qui se passe :** après « Passer commande », le buyer cherche le numéro StockX dans Gmail. Le mail Xpress a un autre format, il ne trouve pas le numéro, donc il croit à un paiement sans numéro et arrête tout le buyer, pas seulement la ligne.

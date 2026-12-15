@@ -4,8 +4,8 @@ import { sendStockxEmail } from "@/lib/stockxAuthAlert";
 import { notifyNtfy } from "@/lib/notify/ntfy";
 import { BUYER_DIR } from "@/lib/stockxBuyer/ledger";
 
-/** Express customers: alert if still unbought after 12 h. Standard: 48 h. */
-export const EXPRESS_SLA_MS = 12 * 60 * 60 * 1000;
+/** Express customers: alert if still unbought after 3 h. Standard: 48 h. */
+export const EXPRESS_SLA_MS = 3 * 60 * 60 * 1000;
 export const STANDARD_SLA_MS = 48 * 60 * 60 * 1000;
 export const SLA_DAILY_MS = 24 * 60 * 60 * 1000;
 
@@ -96,6 +96,26 @@ export function slaPush(line: SlaLine, now: number): { title: string; message: s
   };
 }
 
+/** Review reason in words for a phone notification. */
+export function reviewWords(reason: string): string {
+  const r = String(reason ?? "");
+  if (r === "prebuy_dedupe") return "un achat StockX non relié ou un mail de confirmation existe déjà pour cette paire : vérifier avant de racheter";
+  if (r === "already_matched") return "déjà reliée à un achat StockX";
+  if (r === "inflight_possible_buy") return "un achat StockX a peut-être été passé : vérifier l'historique StockX";
+  if (r === "suspect_cheap") return "prix StockX suspect (bien plus bas que le retail)";
+  if (r === "size_us_map" || r === "size_grid") return "taille introuvable sur la grille StockX";
+  if (r === "slug" || r === "slug_unresolved") return "produit introuvable sur StockX";
+  return r;
+}
+
+/** Pure: phone notification for a line that just went to review. */
+export function reviewPush(l: { orderRef: string; title: string; express: boolean; reason: string; detail: string | null }): { title: string; message: string } {
+  return {
+    title: `En revue ${l.orderRef}${l.express ? " (express)" : ""}`,
+    message: `${l.title}\n${reviewWords(l.reason)}.${l.detail ? `\n${l.detail.slice(0, 160)}` : ""}\nLe buyer ne la reprend pas seul.`,
+  };
+}
+
 export function slaMail(lines: SlaLine[], kind: "line" | "daily"): { subject: string; text: string } {
   const rows = lines.map((l) => {
     const ageH = Math.round((Date.now() - l.createdAt) / 3600_000);
@@ -110,7 +130,7 @@ export function slaMail(lines: SlaLine[], kind: "line" | "daily"): { subject: st
     subject,
     text: [
       kind === "daily"
-        ? "Commandes Shopify encore non achetées après le délai (express 12 h, standard 48 h)."
+        ? "Commandes Shopify encore non achetées après le délai (express 3 h, standard 48 h)."
         : "Une commande Shopify a dépassé le délai sans achat.",
       "",
       ...rows,

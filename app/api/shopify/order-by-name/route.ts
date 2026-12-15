@@ -145,12 +145,12 @@ export async function POST(req: Request) {
     const node = data?.orders?.edges?.[0]?.node;
     if (!node) {
       console.log(`[SHOPIFY] Order not found: ${orderName}`);
-      return NextResponse.json({ lineItems: [] });
+      return NextResponse.json({ lineItems: [], found: false });
     }
 
     if (shouldSkipOrderForFulfillmentMatching(node)) {
       console.log(`[SHOPIFY] Order skipped (cancelled / void / refunded): ${orderName}`);
-      return NextResponse.json({ lineItems: [] });
+      return NextResponse.json({ lineItems: [], found: true });
     }
 
     const riskNorm = normalizeOrderRisk(node.risk);
@@ -286,7 +286,7 @@ export async function POST(req: Request) {
 
     console.log(`[SHOPIFY] Found order ${orderName} with ${lineItems.length} line items`);
 
-    return NextResponse.json({ lineItems });
+    return NextResponse.json({ lineItems, found: true });
   } catch (err: any) {
     console.error("[/api/shopify/order-by-name] error:", err);
     return NextResponse.json(
