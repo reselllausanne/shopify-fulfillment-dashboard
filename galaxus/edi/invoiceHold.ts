@@ -19,7 +19,7 @@ const CANCELLED_BUY = /CANCEL|REFUND/i;
 type Line = { id: string; gtin: string | null; supplierVariantId: string | null; unitNetPrice: unknown };
 
 /** Cheapest price asked today by a supplier that has the article in stock. */
-async function cheapestOffer(line: Line): Promise<number | null> {
+export async function cheapestOffer(line: Line): Promise<number | null> {
   const spellings = line.gtin ? gtinSpellings(line.gtin) : [];
   const where = [...(spellings.length ? [{ gtin: { in: spellings } }] : []), ...(line.supplierVariantId ? [{ supplierVariantId: line.supplierVariantId }] : [])];
   if (!where.length) return null;
