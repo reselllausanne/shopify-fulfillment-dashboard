@@ -48,6 +48,10 @@ export type RequestedShopifyReturn = {
   totalAmount: number | null;
   currency: string;
   alreadyTracked: boolean;
+  /** What the customer asked for on the portal (money back to the card, or store credit), null if not stated. */
+  refundChoice: CustomerRefundChoice | null;
+  /** Label rule applied on accept unless the SAV overrides it: customer pays (voluntary) or we pay (defect...). */
+  defaultLabelMode: ReturnLabelMode;
 };
 
 type AcceptRequestedResult = {
@@ -491,6 +495,8 @@ function buildRequestedReturn(
     totalAmount: Number.isFinite(totalAmount) ? Number(totalAmount.toFixed(2)) : null,
     currency,
     alreadyTracked: false,
+    refundChoice: refundChoiceOfLines(lineItems),
+    defaultLabelMode: defaultLabelModeOfLines(lineItems),
   };
 }
 
@@ -858,6 +864,21 @@ export async function listRequestedShopifyReturns(options: {
   return { success: true, returns };
 }
 
+/** The customer's refund choice, written in the note of his return lines by the portal. */
+function refundChoiceOfLines(lines: RequestedShopifyReturnLine[]): CustomerRefundChoice | null {
+  return lines.map((line) => parseRefundChoiceFromNote(line.customerNote)).find(Boolean) ?? null;
+}
+
+/**
+ * Who pays the return label by default: the customer (voluntary return: bought at the Post, Shopify e-mails the
+ * instructions), or us when the reason is on our side (defect, damaged, wrong / non-conform item).
+ */
+function defaultLabelModeOfLines(lines: RequestedShopifyReturnLine[]): ReturnLabelMode {
+  return lines.every((line) => isVoluntaryReturnReason(line.returnReason ?? line.returnReasonLabel))
+    ? "none"
+    : "return_license";
+}
+
 export async function acceptRequestedShopifyReturn(
   returnId: string,
   options: { publicBaseUrl?: string; labelMode?: ReturnLabelMode } = {}
@@ -920,15 +941,8 @@ export async function acceptRequestedShopifyReturn(
     );
   }
 
-  // Who pays the label: the customer (default, voluntary return: label bought at the Post, Shopify e-mails the
-  // return instructions), or us when the reason is on our side (defect, wrong / non-conform item) or the SAV asks.
-  const refundChoice =
-    lineItems.map((line) => parseRefundChoiceFromNote(line.customerNote)).find(Boolean) ?? null;
-  const labelMode: ReturnLabelMode =
-    options.labelMode ??
-    (lineItems.every((line) => isVoluntaryReturnReason(line.returnReason ?? line.returnReasonLabel))
-      ? "none"
-      : "return_license");
+  const refundChoice = refundChoiceOfLines(lineItems);
+  const labelMode: ReturnLabelMode = options.labelMode ?? defaultLabelModeOfLines(lineItems);
 
   const approveResult = await shopifyGraphQL<{
     returnApproveRequest: {

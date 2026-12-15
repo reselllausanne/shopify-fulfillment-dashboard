@@ -11,8 +11,8 @@ import { chf, dateLabel } from "../_lib/format";
 
 /**
  * « Demandes à valider »: customer return requests made on the shop (Shopify status REQUESTED). Nothing is accepted
- * on its own: the SAV accepts (Swiss Post label e-mailed to the customer, the return opens in « En route ») or
- * refuses (Shopify e-mails the customer the reason).
+ * on its own: the SAV accepts (the return opens in « En route »; the customer buys his label at the Post, or gets
+ * ours when the reason is on our side) or refuses (Shopify e-mails the customer the reason).
  */
 
 type RequestLine = {
@@ -32,7 +32,14 @@ export type ReturnRequest = {
   orderName: string;
   lineItems: RequestLine[];
   totalAmount: number | null;
+  refundChoice?: "original_payment" | "store_credit" | null;
+  defaultLabelMode?: "none" | "return_license";
 };
+
+const REFUND_CHOICE_LABEL = {
+  store_credit: "Avoir magasin (+5 %)",
+  original_payment: "Remboursement carte / TWINT (−5 %, hors UE)",
+} as const;
 
 const REASONS = [
   { value: "RETURN_PERIOD_ENDED", label: "Délai de retour dépassé" },
@@ -55,9 +62,22 @@ export function ReturnRequestsPanel({
   const [refusing, setRefusing] = React.useState<string | null>(null);
   const [reason, setReason] = React.useState<string>("OTHER");
   const [note, setNote] = React.useState("");
+  // Label rule per request, default from the server (customer pays for a voluntary return, we pay for a defect).
+  const [labelOverride, setLabelOverride] = React.useState<Record<string, "none" | "return_license">>({});
+  const labelModeOf = (r: ReturnRequest) => labelOverride[r.returnId] ?? r.defaultLabelMode ?? "none";
 
   const act = async (r: ReturnRequest, action: "accept" | "decline") => {
-    if (action === "accept" && !window.confirm(`Accepter le retour ${r.orderName} ? Le client reçoit l'étiquette de retour par e-mail.`)) return;
+    const labelMode = labelModeOf(r);
+    if (
+      action === "accept" &&
+      !window.confirm(
+        `Accepter le retour ${r.orderName} ? ` +
+          (labelMode === "none"
+            ? "Le client reçoit l'adresse et les instructions par e-mail, et paie son étiquette à la Poste."
+            : "Le client reçoit notre étiquette de retour par e-mail (à nos frais).")
+      )
+    )
+      return;
     if (action === "decline" && !note.trim() && reason === "OTHER") {
       toast.error("Écris la raison du refus : le client la reçoit.");
       return;
@@ -67,7 +87,7 @@ export function ReturnRequestsPanel({
       const res = await fetch("/api/ops/returns/requests", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ returnId: r.returnId, action, reason, note }),
+        body: JSON.stringify({ returnId: r.returnId, action, reason, note, labelMode }),
       });
       const d = await res.json();
       if (!res.ok || !d?.ok) throw new Error(d?.message ?? "Action impossible");
@@ -112,6 +132,20 @@ export function ReturnRequestsPanel({
                     {age != null ? ` · il y a ${age} j` : ""}
                   </span>
                   {age != null && age > 14 && <Badge tone="warning">plus de 14 jours</Badge>}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <Badge tone={r.refundChoice ? "info" : "warning"}>
+                    {r.refundChoice ? REFUND_CHOICE_LABEL[r.refundChoice] : "Choix avoir / remboursement non précisé"}
+                  </Badge>
+                  <select
+                    value={labelModeOf(r)}
+                    onChange={(e) => setLabelOverride((prev) => ({ ...prev, [r.returnId]: e.target.value as "none" | "return_license" }))}
+                    className="h-7 rounded-md border bg-background px-2 text-xs"
+                    aria-label="Étiquette de retour"
+                  >
+                    <option value="none">Étiquette à la charge du client (Poste)</option>
+                    <option value="return_license">Notre étiquette (à nos frais)</option>
+                  </select>
                 </div>
                 {r.lineItems.map((l) => (
                   <div key={l.id} className="text-sm">

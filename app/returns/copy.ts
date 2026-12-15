@@ -111,6 +111,7 @@ export type ReturnsCopy = {
   refundChoiceCardEu: string;
   refundChoiceCreditShort: string;
   refundChoiceCardShort: string;
+  returnAlreadyInProgress: string;
   rulesTitle: string;
   rulesReturn: string[];
   rulesReturnEu: string[];
@@ -292,6 +293,7 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     refundChoiceCardEu: "Remboursement integral sur votre moyen de paiement : CHF {amount} (livraison standard incluse)",
     refundChoiceCreditShort: "Avoir magasin",
     refundChoiceCardShort: "Remboursement",
+    returnAlreadyInProgress: "Un retour est deja en cours pour cette commande. Verifiez vos e-mails ou ecrivez-nous : contact@resell-lausanne.ch",
     rulesTitle: "A savoir avant de valider",
     rulesReturn: [
       "Retour possible dans les 14 jours apres livraison, article non porte, dans sa boite d'origine.",
@@ -448,6 +450,7 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     refundChoiceCardEu: "Full refund to your payment method: CHF {amount} (standard delivery included)",
     refundChoiceCreditShort: "Store credit",
     refundChoiceCardShort: "Refund",
+    returnAlreadyInProgress: "A return is already in progress for this order. Check your e-mail or write to us: contact@resell-lausanne.ch",
     rulesTitle: "Good to know before you confirm",
     rulesReturn: [
       "Returns accepted within 14 days after delivery, unworn, in the original box.",
@@ -604,6 +607,7 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     refundChoiceCardEu: "Volle Rueckerstattung auf Ihr Zahlungsmittel: CHF {amount} (Standardversand inklusive)",
     refundChoiceCreditShort: "Guthaben",
     refundChoiceCardShort: "Rueckerstattung",
+    returnAlreadyInProgress: "Fuer diese Bestellung laeuft bereits eine Rueckgabe. Pruefen Sie Ihre E-Mails oder schreiben Sie uns: contact@resell-lausanne.ch",
     rulesTitle: "Wichtig vor der Bestaetigung",
     rulesReturn: [
       "Rueckgabe innerhalb von 14 Tagen nach Lieferung, ungetragen, in der Originalbox.",

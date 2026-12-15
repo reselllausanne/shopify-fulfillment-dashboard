@@ -983,6 +983,17 @@ async function listReturnableLineItems(orderId: string): Promise<ReturnableLine[
   }
 
   if (!lines.length) {
+    // Nothing left to return: either everything is already in a return (customer request waiting for the SAV, or a
+    // return the SAV opened) — then say so, the same return must not be opened twice — or nothing was fulfilled.
+    const active = await activeReturnsOnOrder(orderId);
+    if (active.length) {
+      throw new ShopifyReturnRequestError(
+        "RETURN_ALREADY_IN_PROGRESS",
+        `A return is already in progress for this order (${active.map((r) => r.name).join(", ")}).`,
+        409,
+        { returns: active }
+      );
+    }
     throw new ShopifyReturnRequestError(
       "NO_RETURNABLE_ITEMS",
       "No returnable items available on this order",
@@ -991,6 +1002,40 @@ async function listReturnableLineItems(orderId: string): Promise<ReturnableLine[
   }
 
   return lines;
+}
+
+const ACTIVE_RETURNS_QUERY = /* GraphQL */ `
+query ActiveReturnsOnOrder($id: ID!) {
+  order(id: $id) {
+    returns(first: 20) {
+      edges { node { id name status } }
+    }
+  }
+}
+`;
+
+/** Returns of the order still alive on Shopify: asked by the customer (REQUESTED) or accepted and not closed (OPEN). */
+async function activeReturnsOnOrder(
+  orderId: string
+): Promise<Array<{ id: string; name: string; status: string }>> {
+  let result;
+  try {
+    result = await shopifyGraphQL<{
+      order?: { returns?: { edges?: Array<{ node?: { id: string; name?: string | null; status?: string | null } | null }> } | null } | null;
+    }>(ACTIVE_RETURNS_QUERY, { id: orderId });
+  } catch {
+    return []; // best effort: only sharpens the error message, never blocks
+  }
+  const { data, errors } = result;
+  if (errors?.length) return [];
+  const out: Array<{ id: string; name: string; status: string }> = [];
+  for (const edge of data?.order?.returns?.edges ?? []) {
+    const node = edge?.node;
+    const status = String(node?.status ?? "").toUpperCase();
+    if (!node?.id || (status !== "REQUESTED" && status !== "OPEN")) continue;
+    out.push({ id: node.id, name: String(node.name ?? node.id), status });
+  }
+  return out;
 }
 
 /** Staff-only fallback when Shopify returnableFulfillments is empty (e.g. outside store window). */

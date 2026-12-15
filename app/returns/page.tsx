@@ -55,6 +55,7 @@ function messageForPublicError(
     return copy.lookupFailed;
   }
   if (code === "NO_RETURNABLE_ITEMS") return copy.noEligibleProducts;
+  if (code === "RETURN_ALREADY_IN_PROGRESS") return copy.returnAlreadyInProgress;
   if (code === "RETURN_POLICY_EXCLUDED") return copy.returnPolicyExcluded;
   if (code === "RATE_LIMITED") {
     return "Shopify est occupe — attendez quelques secondes et reessayez.";

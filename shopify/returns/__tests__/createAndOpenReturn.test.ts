@@ -323,6 +323,64 @@ describe("createAndOpenReturnFromFormData", () => {
     ).rejects.toMatchObject({ code: "NO_RETURNABLE_ITEMS" });
   });
 
+  it("RETURN_ALREADY_IN_PROGRESS when every line is already in a return (customer request or SAV opened), staff too", async () => {
+    mockShopifyGraphQL.mockImplementation(async (query: string) => {
+      if (query.includes("query OrderLookupForReturn")) {
+        return {
+          data: {
+            orders: {
+              edges: [
+                {
+                  node: {
+                    id: "gid://shopify/Order/1",
+                    name: "#1234",
+                    email: "customer@example.com",
+                    customer: { id: "gid://shopify/Customer/1", email: "customer@example.com" },
+                  },
+                },
+              ],
+            },
+          },
+        };
+      }
+      if (query.includes("query ReturnableFulfillmentsForOrder")) {
+        return { data: { returnableFulfillments: { edges: [] } } };
+      }
+      if (query.includes("query ActiveReturnsOnOrder")) {
+        return {
+          data: {
+            order: {
+              returns: {
+                edges: [
+                  { node: { id: "gid://shopify/Return/5", name: "#1234-R1", status: "REQUESTED" } },
+                  { node: { id: "gid://shopify/Return/4", name: "#1234-R0", status: "CLOSED" } },
+                ],
+              },
+            },
+          },
+        };
+      }
+      throw new Error("Unexpected query");
+    });
+
+    await expect(
+      createAndOpenReturnFromFormData({
+        orderNumber: "#1234",
+        email: "customer@example.com",
+        reason: "OTHER",
+        details: "again",
+      })
+    ).rejects.toMatchObject({ code: "RETURN_ALREADY_IN_PROGRESS", details: { returns: [{ name: "#1234-R1" }] } });
+
+    // The SAV staff form must not open a second return over the customer's pending request.
+    await expect(
+      createAndOpenReturnFromFormData(
+        { orderNumber: "#1234", reason: "OTHER", details: "" },
+        { publicBaseUrl: "https://solution.resell-lausanne.ch", staffMode: true }
+      )
+    ).rejects.toMatchObject({ code: "RETURN_ALREADY_IN_PROGRESS" });
+  });
+
   it("creates and approves return then upserts marketplace return row", async () => {
     setupHappyPathGraphqlMocks();
     prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
