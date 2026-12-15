@@ -109,6 +109,17 @@ export default function PackingPage() {
       setPairsRequest(req);
     });
   const [shown, setShown] = useState(PAGE);
+  /** Orders the person ticked « Express » (Swiss Post A-Post), by order parcel key: read when the parcel ships. */
+  const [expressOrders, setExpressOrders] = useState<ReadonlySet<string>>(new Set());
+  const expressRef = useRef(expressOrders);
+  expressRef.current = expressOrders;
+  const toggleExpress = (key: string, on: boolean) =>
+    setExpressOrders((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(key);
+      else next.delete(key);
+      return next;
+    });
   /** The parcels closed at this desk, kept in this browser (reprint after a reload too). */
   const [shipped, setShipped] = useState<ShippedItem[]>([]);
   useEffect(() => setShipped(loadShipped()), []);
@@ -199,9 +210,11 @@ export default function PackingPage() {
     // This station's pairs of the parcel, as the session holds them right now.
     const inside = orders.store.getSnapshot().mine.filter((e) => keys.has(e.key));
     const codes: ParcelCode[] = parcel.entries.filter((e) => e.scanCode && e.via && e.via !== "LABEL").map((e) => ({ key: e.key, lineRef: e.row.lineRef, code: e.scanCode!, via: e.via as ParcelCode["via"] }));
+    const express = parcel.entries.some((e) => expressRef.current.has(orderParcelKey(e.row)));
     const result = await shipParcel(
       parcel.entries.map((e) => e.row),
-      codes
+      codes,
+      { express }
     );
     if (result.shadow) {
       setSimulated((m) => ({ ...m, [parcel.key]: result.message }));
@@ -947,6 +960,17 @@ export default function PackingPage() {
                               Mettre en colis
                             </Btn>
                           )}
+                          {r.channel === "SHOPIFY" && (!r.countryCode || r.countryCode === "CH" || r.countryCode === "LI") ? (
+                            <label className="ml-3 inline-flex cursor-pointer items-center gap-1.5 align-middle text-xs text-slate-600 dark:text-slate-300" title="Étiquette La Poste en A-Post (PostPac Priority)">
+                              <input
+                                type="checkbox"
+                                className="h-4 w-4 accent-amber-500"
+                                checked={expressOrders.has(orderParcelKey(r))}
+                                onChange={(e) => toggleExpress(orderParcelKey(r), e.target.checked)}
+                              />
+                              Express A-Post
+                            </label>
+                          ) : null}
                         </Td>
                       </tr>
                     ))}
