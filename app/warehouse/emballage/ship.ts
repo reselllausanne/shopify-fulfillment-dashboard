@@ -122,6 +122,8 @@ export type ShopifyFulfill = {
   gtinFulfill: boolean;
   /** false: the code is not a StockX parcel number, the route never stores it as one. */
   persistAwb?: boolean;
+  /** Ticked « Express » at the packing desk: Swiss Post A-Post (PRI) whatever the order says. */
+  forceExpress?: boolean;
   trackingUrl?: string | null;
   idempotencyKey: string;
 };
@@ -143,6 +145,7 @@ export async function fulfillShopify(p: ShopifyFulfill): Promise<ShipResult> {
       allowAlreadyFulfilled: false,
       gtinFulfill: p.gtinFulfill,
       ...(p.persistAwb === false ? { persistAwb: false } : {}),
+      ...(p.forceExpress ? { forceExpress: true } : {}),
       notifyCustomer: true,
       scanSessionKey: null,
     }),
@@ -170,7 +173,7 @@ export async function fulfillShopify(p: ShopifyFulfill): Promise<ShipResult> {
   };
 }
 
-async function shipShopify(rows: ShippingRow[], codes: ParcelCode[]): Promise<ShipResult> {
+async function shipShopify(rows: ShippingRow[], codes: ParcelCode[], express = false): Promise<ShipResult> {
   const [first] = rows;
   const anchor = shopifyAnchor(rows, codes);
   if (!anchor) return fail("Ni numéro de colis ni code-barres : impossible de créer l'étiquette.");
@@ -182,6 +185,7 @@ async function shipShopify(rows: ShippingRow[], codes: ParcelCode[]): Promise<Sh
     unitSelectionConfirmed: true,
     gtinFulfill: anchor.gtinFulfill,
     persistAwb: anchor.persistAwb,
+    forceExpress: express,
     idempotencyKey: `emballage:SHOPIFY:${rows.map((r) => `${numeric(r.lineRef)}#${r.unitNo}`).sort().join("+")}:${anchor.awb.toUpperCase()}`,
   });
 }
@@ -291,14 +295,15 @@ async function shipDecathlon(rows: ShippingRow[]): Promise<ShipResult> {
 }
 
 /** One customer parcel: the label and the channel's shipping record for the rows of one order (partial or whole). */
-export async function shipParcel(rows: ShippingRow[], codes: ParcelCode[] = []): Promise<ShipResult> {
+/** `express`: the person ticked « Express » (Shopify, Swiss Post A-Post; abroad and other channels unchanged). */
+export async function shipParcel(rows: ShippingRow[], codes: ParcelCode[] = [], opts: { express?: boolean } = {}): Promise<ShipResult> {
   const [first] = rows;
   if (!first) return fail("Colis vide.");
   if (rows.some((r) => r.channel !== first.channel || (r.orderKey ?? r.orderRef) !== (first.orderKey ?? first.orderRef))) return fail("Ce colis mélange plusieurs commandes.");
   try {
     switch (first.channel) {
       case "SHOPIFY":
-        return await shipShopify(rows, codes);
+        return await shipShopify(rows, codes, Boolean(opts.express));
       case "GALAXUS_DIRECT":
         return await shipGalaxusDirect(rows, codes);
       case "DECATHLON":

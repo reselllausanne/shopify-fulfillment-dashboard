@@ -325,7 +325,9 @@ function buildSwissPostPayload(
   orderInfo: Awaited<ReturnType<typeof fetchOrderShippingInfo>>,
   awb: string,
   frankingLicenseOverride?: string,
-  preferredLineItemIds: Array<string | null | undefined> = []
+  preferredLineItemIds: Array<string | null | undefined> = [],
+  /** The packing desk ticked « Express »: A-Post (PRI) whatever the order says. */
+  forceExpress = false
 ) {
   const language = swissPostLanguageFromOrderLocale(orderInfo?.customerLocale);
   const frankingLicense =
@@ -359,7 +361,7 @@ function buildSwissPostPayload(
   };
 
   const recipient = toRecipient(orderInfo);
-  const deliveryMode = pickLineDeliveryMode(orderInfo, preferredLineItemIds);
+  const deliveryMode = forceExpress ? "express" : pickLineDeliveryMode(orderInfo, preferredLineItemIds);
   const przlResolution = resolveSwissPostPrzl({ orderInfo, deliveryMode });
   console.log("[SWISS POST] przl resolution", przlResolution, {
     shippingLine: getActiveShippingLine(orderInfo)?.title ?? null,
@@ -501,6 +503,7 @@ export async function POST(req: NextRequest) {
         ? true
         : Boolean(body.notifyCustomer);
     const swissPostEnabled = Boolean(body?.swissPostEnabled ?? false);
+    const forceExpress = body?.forceExpress === true;
     const swissPostPayload = body?.swissPostPayload ?? null;
     const allowAlreadyFulfilledRaw = body?.allowAlreadyFulfilled ?? false;
     const forceGuard = assertForceFulfillDisabled(allowAlreadyFulfilledRaw);
@@ -1102,7 +1105,7 @@ export async function POST(req: NextRequest) {
         const payload =
           swissPostPayload && typeof swissPostPayload === "object"
             ? swissPostPayload
-            : buildSwissPostPayload(orderInfo, awb, selectedFrankingLicense, preferredLineItemIds);
+            : buildSwissPostPayload(orderInfo, awb, selectedFrankingLicense, preferredLineItemIds, forceExpress);
         console.log("[SWISS POST] payload", payload);
         // Durable lock BEFORE any Swiss Post HTTP — never swallow DB failure then call.
         try {

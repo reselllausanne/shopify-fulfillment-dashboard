@@ -159,6 +159,13 @@ describe("Shopify parcel: AWB and line from the same pair", () => {
     expect(await shipParcel([a])).toMatchObject({ ok: false, needsUnitSelection: true });
   });
 
+  it("« Express A-Post » ticked: the route is asked for A-Post; not ticked, nothing is forced", async () => {
+    await shipParcel([row("1")], [], { express: true });
+    expect(JSON.parse(String(calls[0].init.body))).toMatchObject({ forceExpress: true });
+    await shipParcel([row("1")]);
+    expect(JSON.parse(String(calls[1].init.body)).forceExpress).toBeUndefined();
+  });
+
   it("Galaxus direct parcel: partial selection of the lines in the parcel", async () => {
     const g = (line: string) => row(line, { channel: "GALAXUS_DIRECT", orderKey: "gdb", lineRef: line, key: `GALAXUS_DIRECT:${line}:0` });
     await shipParcel([g("L1")]);
