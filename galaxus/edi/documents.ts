@@ -9,6 +9,12 @@ import {
   buildOrderResponseXml,
 } from "./opentrans/builder";
 import {
+  buildCancelConfirmationXml,
+  buildSupplierCancelNotificationXml,
+  type EdiCancelConfirmationItem,
+  type EdiCancelItem,
+} from "./opentrans/cancel";
+import {
   buildBuyerParty,
   buildDeliveryParty,
   buildDispatchLines,
@@ -19,11 +25,13 @@ import {
 import type { DispatchShipmentItemInput } from "./mapper";
 import type { EdiOrderLine } from "./opentrans/types";
 
-type EdiOutput = {
+export type EdiOutput = {
   docType: EdiDocType;
   filename: string;
   content: string;
   ordrMode?: AutoOrdrMode;
+  /** ORDR: the arrival dates written per GTIN-14 (end date), so a later update can be compared. */
+  arrivalSent?: Record<string, string>;
 };
 
 export type CustomInvoiceLineInput = {
@@ -66,6 +74,11 @@ export function buildOrderResponse(
     reason?: string | null;
     arrivalByGtin?: Record<string, { start: Date; end: Date }>;
     ordrMode?: AutoOrdrMode;
+    /**
+     * Date update: keep only the positions that have a date. Galaxus leaves the positions not listed as they
+     * were (cancellation through ORDR is off for us), so a partial list is a plain update.
+     */
+    allowPartialDates?: boolean;
   }
 ): EdiOutput {
   const docId = buildDocNumber("GORDR");
@@ -83,6 +96,9 @@ export function buildOrderResponse(
       arrivalDateEnd: end,
     };
   });
+  if (options.allowPartialDates) {
+    ediLines = ediLines.filter((line) => Boolean(line.arrivalDateStart || line.arrivalDateEnd));
+  }
   const allHaveDates =
     ediLines.length > 0 &&
     ediLines.every((line) => Boolean(line.arrivalDateStart || line.arrivalDateEnd));
@@ -120,6 +136,11 @@ export function buildOrderResponse(
     }),
     content: xml,
     ordrMode,
+    arrivalSent: Object.fromEntries(
+      ediLines
+        .filter((line) => line.gtin && (line.arrivalDateEnd || line.arrivalDateStart))
+        .map((line) => [line.gtin as string, ((line.arrivalDateEnd ?? line.arrivalDateStart) as Date).toISOString().slice(0, 10)])
+    ),
   };
 }
 
@@ -229,25 +250,30 @@ export function buildDispatchNotification(
   };
 }
 
+/** The cancel items of order lines, whole lines unless `quantities` says less (by line id). */
+export function cancelItemsFromLines(
+  lines: GalaxusOrderLine[],
+  quantities: Record<string, number> = {}
+): EdiCancelItem[] {
+  return lines.map((line) => ({
+    supplierPid: line.supplierPid ?? line.providerKey ?? null,
+    gtin: line.gtin ?? null,
+    buyerPid: ("buyerPid" in line ? (line as { buyerPid?: string | null }).buyerPid : null) ?? null,
+    quantity: Math.max(0, Math.min(line.quantity, quantities[line.id] ?? line.quantity)),
+  }));
+}
+
+/** EOLN: we cannot deliver these items; Galaxus closes them and hides the products for 7 days. */
 export function buildOutOfStockNotice(
   order: GalaxusOrder,
-  lines: GalaxusOrderLine[],
-  options: { supplierId: string; reason?: string | null }
+  items: EdiCancelItem[],
+  options: { supplierId: string; date?: Date }
 ): EdiOutput {
   const docId = buildDocNumber("GEOLN");
-  const ediLines = buildEdiLines(lines);
-  const xml = buildOrderResponseXml({
-    docId,
+  const xml = buildSupplierCancelNotificationXml({
     orderId: order.galaxusOrderId,
-    orderNumber: order.orderNumber ?? null,
-    orderDate: order.orderDate,
-    responseDate: new Date(),
-    currency: order.currencyCode,
-    buyer: buildBuyerParty(order),
-    supplier: buildSupplierParty(),
-    lines: ediLines,
-    status: "OUT_OF_STOCK",
-    statusReason: options.reason ?? "OUT_OF_STOCK",
+    date: options.date ?? new Date(),
+    items,
   });
 
   return {
@@ -262,25 +288,17 @@ export function buildOutOfStockNotice(
   };
 }
 
+/** CANR: our answer to a Galaxus cancel request, item by item (see cancelRequest.ts for the decision). */
 export function buildCancelResponse(
   order: GalaxusOrder,
-  lines: GalaxusOrderLine[],
-  options: { supplierId: string; reason?: string | null }
+  items: EdiCancelConfirmationItem[],
+  options: { supplierId: string; date?: Date }
 ): EdiOutput {
   const docId = buildDocNumber("GCANR");
-  const ediLines = buildEdiLines(lines);
-  const xml = buildOrderResponseXml({
-    docId,
+  const xml = buildCancelConfirmationXml({
     orderId: order.galaxusOrderId,
-    orderNumber: order.orderNumber ?? null,
-    orderDate: order.orderDate,
-    responseDate: new Date(),
-    currency: order.currencyCode,
-    buyer: buildBuyerParty(order),
-    supplier: buildSupplierParty(),
-    lines: ediLines,
-    status: "REJECTED",
-    statusReason: options.reason ?? "CANCEL_CONFIRMED",
+    date: options.date ?? new Date(),
+    items,
   });
 
   return {

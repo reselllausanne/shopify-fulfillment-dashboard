@@ -239,8 +239,13 @@ async function loadCancellations(orderIds: string[]): Promise<{ confirmed: Map<s
   try {
     const wanted = new Set(orderIds);
     // The CANR files are a handful (read by their own index); the events are asked for by order.
-    const files = await prisma.galaxusEdiFile.findMany({ where: { direction: "OUT", docType: "CANR", status: "uploaded", orderId: { not: null } }, select: { orderId: true, createdAt: true } });
-    for (const f of files) if (f.orderId && wanted.has(f.orderId) && !confirmed.has(f.orderId)) confirmed.set(f.orderId, f.createdAt);
+    const files = await prisma.galaxusEdiFile.findMany({ where: { direction: "OUT", docType: "CANR", status: "uploaded", orderId: { not: null } }, select: { orderId: true, createdAt: true, payloadJson: true } });
+    for (const f of files) {
+      // Since 2026-12-15 a CANR answers item by item: one that refused everything (pair already bought) confirms nothing.
+      const anyAccepted = (f.payloadJson as { anyAccepted?: boolean } | null)?.anyAccepted;
+      if (anyAccepted === false) continue;
+      if (f.orderId && wanted.has(f.orderId) && !confirmed.has(f.orderId)) confirmed.set(f.orderId, f.createdAt);
+    }
     for (let i = 0; i < orderIds.length; i += 1000) {
       const events = await prisma.orderStatusEvent.findMany({ where: { orderId: { in: orderIds.slice(i, i + 1000) }, type: "CANCEL_REQUEST" }, select: { orderId: true, createdAt: true } });
       for (const e of events) if (!requested.has(e.orderId)) requested.set(e.orderId, e.createdAt);
