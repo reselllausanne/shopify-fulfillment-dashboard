@@ -17,9 +17,10 @@ services:
       # Web + feed both at 10GB on a 15GB box is what OOM-killed next-server today.
       # 8GB: feed snapshot rebuild (cron exec web) OOM'd at 4GB on ~983k rows.
       - NODE_OPTIONS=${WEB_NODE_OPTIONS:---max-old-space-size=8192}
-      # The site's own database connection. WEB_DATABASE_URL (session mode, port 5432, small connection_limit) answers
-      # a query in ~34 ms against ~160 ms through the transaction pooler (6543) from Helsinki: every page, scan and
-      # label waited on that. Unset: the shared DATABASE_URL, as before. Workers keep DATABASE_URL.
+      # The site's own database connection. WEB_DATABASE_URL = the direct connection (db.<ref>.supabase.co:5432, over
+      # the `v6` network, small connection_limit) answers a query in ~34 ms against ~160 ms through the transaction
+      # pooler (6543) from Helsinki: every page, scan and label waited on that. Unset: the shared DATABASE_URL, as
+      # before. Workers keep DATABASE_URL.
       - DATABASE_URL=${WEB_DATABASE_URL:-${DATABASE_URL}}
       - GALAXUS_FEED_RUN_ON=${GALAXUS_FEED_RUN_ON:-worker}
       - PLAYWRIGHT_USE_XVFB=${PLAYWRIGHT_USE_XVFB:-1}
@@ -40,6 +41,11 @@ services:
       - ./.data:/app/.data
       # Host `.env` on disk (same as `env_file`) so `next start` always sees PARTNER_* etc.
       - ./.env:/app/.env:ro
+    # `v6`: the Supabase direct host (db.<ref>.supabase.co) is IPv6 only. Measured from the VPS: ~34 ms per query
+    # there, against ~162 ms through the transaction pooler (6543); the session pooler (5432) has too few slots.
+    networks:
+      - default
+      - v6
     restart: unless-stopped
 
   # SAV agent (Cursor SDK). Full access like the owner: full .env, full DB, repo cwd.
@@ -365,3 +371,11 @@ services:
         max-size: "10m"
         max-file: "3"
     restart: unless-stopped
+
+networks:
+  # IPv6 egress for the web service only (see web.networks). Private range, NAT by Docker.
+  v6:
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: fd00:5e11:6::/64
