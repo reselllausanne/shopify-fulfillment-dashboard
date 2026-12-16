@@ -177,7 +177,9 @@ export type PutawayScope = { siteId: string; batchId?: string | null; cartLocati
 function scopeSql(scope: PutawayScope): Prisma.Sql {
   const parts: Prisma.Sql[] = [Prisma.sql`t."siteId" = ${scope.siteId}`, Prisma.sql`t."status" IN ('PENDING', 'RESERVED')`];
   if (scope.batchId) parts.push(Prisma.sql`t."batchId" = ${scope.batchId}`);
-  if (scope.cartLocationId) parts.push(Prisma.sql`t."cartLocationId" = ${scope.cartLocationId}`);
+  // A zone tile (cart or receiving zone) covers the pairs sitting there: cart tasks carry
+  // cartLocationId, pairs landed on a receiving zone (returns, stock-take) only fromLocationId.
+  if (scope.cartLocationId) parts.push(Prisma.sql`COALESCE(t."cartLocationId", t."fromLocationId") = ${scope.cartLocationId}`);
   if (scope.fromLocationId) parts.push(Prisma.sql`t."fromLocationId" = ${scope.fromLocationId}`);
   return Prisma.join(parts, " AND ");
 }
