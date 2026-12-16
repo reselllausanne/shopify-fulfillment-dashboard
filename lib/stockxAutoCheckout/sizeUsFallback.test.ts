@@ -6,6 +6,7 @@ import {
   convertEuToUs,
   inferBrandFromTitle,
   isStockxOneSizeToken,
+  preferPlainKickdbUsOverYouth,
   stockxCheckoutSizeToken,
   stockxSizeQueryFromKickdbLabel,
 } from "@/lib/stockxAutoCheckout/sizeUsFallback";
@@ -137,6 +138,20 @@ describe("stockxSizeQueryFromKickdbLabel", () => {
     expect(stockxSizeQueryFromKickdbLabel("US M 7")).toBe("7");
     expect(stockxSizeQueryFromKickdbLabel("US W 8")).toBe("8W");
     expect(stockxSizeQueryFromKickdbLabel("US 6")).toBe(null);
+  });
+});
+
+describe("preferPlainKickdbUsOverYouth (UGG Lowmel Sand Kids: StockX sizes 4, 6)", () => {
+  it("replaces a chart youth token with KickDB's plain US size", () => {
+    expect(preferPlainKickdbUsOverYouth("US 4", "4Y")).toBe("4");
+    expect(preferPlainKickdbUsOverYouth("US 6", "6Y")).toBe("6");
+  });
+  it("leaves women's, men's, suffixed labels and missing labels alone", () => {
+    expect(preferPlainKickdbUsOverYouth("US 8", "8W")).toBe("8W");
+    expect(preferPlainKickdbUsOverYouth("US 9", "9")).toBe("9");
+    expect(preferPlainKickdbUsOverYouth("US 6Y", "6Y")).toBe("6Y");
+    expect(preferPlainKickdbUsOverYouth(null, "6Y")).toBe("6Y");
+    expect(preferPlainKickdbUsOverYouth("US 6", null)).toBe(null);
   });
 });
 

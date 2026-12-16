@@ -132,6 +132,17 @@ export function stockxSizeQueryFromKickdbLabel(raw: string | null | undefined): 
 }
 
 /**
+ * Some kids products (UGG Lowmel Sand Kids) use plain StockX sizes "4", "6" while the EU chart
+ * says youth ("4Y"). KickDB's plain "US 4" for that exact GTIN is the real token: `?size=4Y`
+ * opens a US-only picker with no "4Y" tile. Only overrides a youth token, never W or men's.
+ */
+export function preferPlainKickdbUsOverYouth(kickdbLabel: string | null | undefined, converted: string | null): string | null {
+  const plain = /^US\s*([0-9]+(?:\.[0-9]+)?)$/i.exec(String(kickdbLabel ?? "").trim())?.[1];
+  if (plain && converted && /^[0-9]+(?:\.[0-9]+)?Y$/i.test(converted)) return plain;
+  return converted;
+}
+
+/**
  * No wearable size: empty, OS, One Size, or KickDB's bare "US" placeholder.
  * A real size ("US 10", "S", "42.5") is not this.
  */
