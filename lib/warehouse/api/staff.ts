@@ -25,6 +25,7 @@ import { getShippingBoardSince, reserveForShipping, scanForShipping, searchShipp
 import { getShopStockGaps, toStockScope } from "../shopStock";
 import * as transfers from "../transfers";
 import * as units from "../units";
+import { returnDeskSeen } from "../returnDesk";
 import { openReturnTask } from "../returnHook";
 import {
   bool,
@@ -1168,6 +1169,9 @@ const routes: StaffRoute[] = [
       const kind = c.body.kind === "SHIPMENT_CANCELLED" ? "SHIPMENT_CANCELLED" : "CUSTOMER_RETURN";
       const returnRef = str(c.body.returnRef) ?? null;
       const note = str(c.body.note) ?? null;
+      // The desk says what it saw in the four words of the return file (ok / worn / damaged / wrong_item); the older
+      // callers still send a control state.
+      const seen = returnDeskSeen(str(c.body.condition) ?? null, str(c.body.qcState) ?? null, c.body.boxOk);
       const r = await sales.returnUnitToStock(
         c.db,
         {
@@ -1175,9 +1179,9 @@ const routes: StaffRoute[] = [
           unitId: reqStr(c.body.unitId, "Paire"),
           locationId: reqStr(c.body.locationId, "Emplacement"),
           kind,
-          qcState: (str(c.body.qcState) as any) ?? "PENDING",
-          condition: str(c.body.condition) as any,
-          boxCondition: str(c.body.boxCondition) as any,
+          qcState: seen.qcState,
+          condition: seen.condition,
+          boxCondition: seen.boxCondition,
           returnRef,
           note,
         },
@@ -1206,6 +1210,7 @@ const routes: StaffRoute[] = [
           labelCode: r.pair.labelCode,
           warehouseUnitId: r.unitId,
           soldChf,
+          ...(seen.inspection ? { inspection: { ...seen.inspection, note, by: c.ctx.operatorId ?? c.ctx.role, at: new Date().toISOString(), restocked: seen.qcState === "PASSED" } } : {}),
         },
         by: c.ctx.role,
       });
@@ -1228,8 +1233,10 @@ const routes: StaffRoute[] = [
     method: "POST",
     path: "sales/return-intake",
     operator: true,
-    handler: (c) =>
-      returnIntake.intakeCustomerReturn(
+    handler: async (c) => {
+      const returnRef = str(c.body.returnRef) ?? null;
+      const orderRef = str(c.body.orderRef) ?? null;
+      const r = await returnIntake.intakeCustomerReturn(
         c.db,
         {
           opKey: reqStr(c.body.opKey, "opKey"),
@@ -1240,12 +1247,39 @@ const routes: StaffRoute[] = [
           sizeLabel: str(c.body.sizeLabel) ?? null,
           imageUrl: str(c.body.imageUrl) ?? null,
           ok: c.body.ok === true,
-          orderRef: str(c.body.orderRef) ?? null,
-          returnRef: str(c.body.returnRef) ?? null,
+          orderRef,
+          returnRef,
           note: str(c.body.note) ?? null,
         },
         c.ctx
-      ),
+      );
+      // The pair now has its label and its place: the task of the return file (opened at the control) learns it.
+      const opened = returnRef
+        ? await openReturnTask({
+            channel: str(c.body.channel) ?? null,
+            orderRef,
+            orderName: orderRef,
+            lineId: null,
+            marketplaceReturnId: returnRef,
+            details: {
+              seenBy: "WAREHOUSE",
+              productName: r.unit.itemName,
+              sizeLabel: r.unit.itemSizeLabel,
+              gtin: r.unit.itemGtin,
+              returnKind: "CUSTOMER_RETURN",
+              qcState: r.unit.qcState,
+              condition: r.unit.condition,
+              boxCondition: r.unit.boxCondition,
+              location: r.place?.code ?? r.receivingCode,
+              returnRef,
+              labelCode: r.unit.labelCode,
+              warehouseUnitId: r.unit.id,
+            },
+            by: c.ctx.role,
+          })
+        : { task: null, error: null };
+      return { ...r, savTask: opened.task, savTaskError: opened.error };
+    },
   },
   {
     method: "POST",

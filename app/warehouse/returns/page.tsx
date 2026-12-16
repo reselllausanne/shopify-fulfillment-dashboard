@@ -58,16 +58,19 @@ async function findCustomerReturns(code: string): Promise<CustomerReturn[]> {
   }
 }
 async function listAwaitedReturns(): Promise<{ items: CustomerReturn[]; toTakeIn: CustomerReturn[] }> {
-  const res = await fetch("/api/ops/returns", { cache: "no-store" });
+  // Every channel's return files: a Decathlon or Galaxus parcel is controlled at this desk like a shop one.
+  const res = await fetch("/api/ops/returns?scope=warehouse", { cache: "no-store" });
   const d = await res.json().catch(() => null);
   if (!d?.ok) throw new Error(d?.message ?? "Les dossiers retours clients ne répondent pas.");
-  const rows = (d.rows as CustomerReturn[]).filter((r) => (r.platform ?? "shopify") === "shopify");
+  const rows = d.rows as CustomerReturn[];
   return {
     items: rows.filter((r) => AWAITED.has(r.localStatus)),
     // Checked « ok » but not yet a warehouse pair (before the warehouse became the stock, or put back by customer service).
     toTakeIn: rows.filter((r) => r.intake && !r.intake.skipped && r.intake.done < r.intake.expected),
   };
 }
+const CHANNEL_WORD: Record<string, string> = { shopify: "boutique", decathlon: "Decathlon", galaxus: "Galaxus" };
+const channelWord = (r: CustomerReturn) => CHANNEL_WORD[String(r.platform ?? "shopify").toLowerCase()] ?? r.platform ?? "boutique";
 const returnProduct = (r: CustomerReturn) => {
   const first = r.lineItems[0];
   return first?.title ? `${first.title}${first.variantTitle ? ` · ${first.variantTitle}` : ""}${r.lineItems.length > 1 ? ` (+${r.lineItems.length - 1})` : ""}` : (r.productTitle ?? "Article");
@@ -136,9 +139,8 @@ export default function WarehouseReturnsPage() {
       const found = files.find((f) => AWAITED.has(f.localStatus)) ?? files[0];
       if (found) {
         if (!AWAITED.has(found.localStatus)) flow.notify("warn", `Le retour de la commande ${found.orderName} a déjà été contrôlé.`);
-        else if ((found.platform ?? "shopify") !== "shopify") flow.notify("warn", `Retour ${found.orderName} (hors boutique) : mettre le colis de côté.`, "Le service client s'en occupe.");
         else {
-          flow.notify("info", `Colis retour de la commande ${found.orderName} : ${returnProduct(found)}.`);
+          flow.notify("info", `Colis retour ${channelWord(found)}, commande ${found.orderName} : ${returnProduct(found)}.`);
           setInspecting(found);
         }
         return;
@@ -190,6 +192,7 @@ export default function WarehouseReturnsPage() {
                     {r.tracking ? ` · suivi ${r.tracking}` : ""}
                   </div>
                 </div>
+                {(r.platform ?? "shopify") !== "shopify" ? <Chip tone="blue">{channelWord(r)}</Chip> : null}
                 {r.post ? <Chip tone={postWords(r.post).tone}>{postWords(r.post).text}</Chip> : null}
                 {r.localStatus === "failed" ? <Chip tone="red">À reprendre</Chip> : null}
                 <Btn disabled={wh.readOnly} onClick={() => setInspecting(r)}>
@@ -321,7 +324,7 @@ export default function WarehouseReturnsPage() {
       {inspecting ? (
         <InspectReturnModal
           key={inspecting.id}
-          target={{ id: inspecting.id, orderName: inspecting.orderName, product: returnProduct(inspecting), imageUrl: inspecting.imageUrl }}
+          target={{ id: inspecting.id, orderName: inspecting.orderName, product: returnProduct(inspecting), imageUrl: inspecting.imageUrl, platform: inspecting.platform ?? "shopify" }}
           onClose={() => setInspecting(null)}
           onDone={(message) => {
             setInspecting(null);

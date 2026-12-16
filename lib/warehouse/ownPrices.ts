@@ -36,11 +36,35 @@ export type OwnPriceRow = {
   /** Cheapest price of a depositor's pair of the same variant, when one is for sale: the one the channel picks first if lower. */
   partnerPrice: number | null;
   lastReceivedAt: string | null;
+  /**
+   * Own pairs of the line that came back from a customer since our price was last set (or that never had one): the
+   * return asks for a look at the price here; nothing is discounted by itself.
+   */
+  returnedToPrice: number;
+  lastReturnedAt: string | null;
 };
+
+/** Own pairs on site that came back from a customer and whose price was not looked at since (the "à repricer" count). */
+export async function countReturnsToPrice(conn: WarehouseConn, siteId?: string | null): Promise<number> {
+  const rows = await conn.$queryRaw<{ n: number }[]>(Prisma.sql`
+    SELECT count(*)::int AS n FROM "WarehouseUnit" u
+    CROSS JOIN LATERAL (${RETURNED_AT_SQL}) rt
+    LEFT JOIN LATERAL (SELECT max(v."validatedAt") AS "pricedAt" FROM "WarehouseUnitPrice" v WHERE v."unitId" = u."id" AND v."status" = 'VALIDATED' AND v."publicPrice" > 0) pv ON true
+    WHERE u."ownerKind" = 'OWN' AND u."presence" = 'PRESENT' ${siteId ? Prisma.sql`AND u."currentSiteId" = ${siteId}` : Prisma.empty}
+      AND rt."returnedAt" IS NOT NULL AND (pv."pricedAt" IS NULL OR pv."pricedAt" < rt."returnedAt")`);
+  return rows[0]?.n ?? 0;
+}
+
+/** When the pair last came back from a customer: its return movement, or its arrival when it entered as a return. */
+const RETURNED_AT_SQL = Prisma.sql`
+  SELECT GREATEST(
+    (SELECT max(m."createdAt") FROM "WarehouseMovement" m WHERE m."unitId" = u."id" AND m."type" = 'CUSTOMER_RETURN'),
+    CASE WHEN u."originType" = 'CUSTOMER_RETURN' THEN u."receivedAt" END
+  ) AS "returnedAt"`;
 
 export async function listOwnPrices(
   conn: WarehouseConn,
-  input: { search?: string | null; only?: "PRICED" | "UNPRICED" | null; limit?: number; offset?: number } = {}
+  input: { search?: string | null; only?: "PRICED" | "UNPRICED" | "RETURNED" | null; limit?: number; offset?: number } = {}
 ): Promise<{ items: OwnPriceRow[]; total: number }> {
   const limit = Math.min(300, Math.max(1, input.limit ?? 100));
   const offset = Math.max(0, input.offset ?? 0);
@@ -52,6 +76,7 @@ export async function listOwnPrices(
   }
   if (input.only === "PRICED") where.push(Prisma.sql`g."ourPrice" IS NOT NULL`);
   if (input.only === "UNPRICED") where.push(Prisma.sql`g."ourPrice" IS NULL`);
+  if (input.only === "RETURNED") where.push(Prisma.sql`g."returnedToPrice" > 0`);
   const filter = where.length ? Prisma.sql`WHERE ${Prisma.join(where, " AND ")}` : Prisma.empty;
   const rows = await conn.$queryRaw<(OwnPriceRow & { total: number })[]>(Prisma.sql`
     WITH g AS (
@@ -60,9 +85,12 @@ export async function listOwnPrices(
              count(*) FILTER (WHERE u."qcState" = 'PASSED' AND u."saleState" <> 'BLOCKED')::int AS "sellable",
              min(v."publicPrice")::float8 AS "ourPrice",
              (count(DISTINCT v."publicPrice") > 1 OR (count(v."id") > 0 AND count(v."id") < count(*)))::bool AS "mixed",
-             max(u."receivedAt") AS "lastReceivedAt"
+             max(u."receivedAt") AS "lastReceivedAt",
+             count(*) FILTER (WHERE rt."returnedAt" IS NOT NULL AND (v."validatedAt" IS NULL OR v."validatedAt" < rt."returnedAt"))::int AS "returnedToPrice",
+             max(rt."returnedAt") AS "lastReturnedAt"
       FROM "WarehouseUnit" u
       LEFT JOIN "WarehouseUnitPrice" v ON v."unitId" = u."id" AND v."status" = 'VALIDATED' AND v."currency" = 'CHF' AND v."publicPrice" > 0
+      CROSS JOIN LATERAL (${RETURNED_AT_SQL}) rt
       WHERE u."ownerKind" = 'OWN' AND u."presence" = 'PRESENT'
       GROUP BY u."itemId"),
     p AS (
@@ -71,7 +99,7 @@ export async function listOwnPrices(
       WHERE u."ownerKind" = 'PARTNER' AND u."presence" = 'PRESENT' AND u."saleState" = 'SALE_AUTHORIZED'
       GROUP BY u."itemId")
     SELECT g."itemId", i."gtin", i."name" AS "itemName", i."brand" AS "itemBrand", i."styleCode" AS "itemStyleCode", i."sizeLabel" AS "itemSizeLabel",
-           i."imageUrl" AS "itemImageUrl", g."present", g."sellable", g."ourPrice", g."mixed", p."partnerPrice", g."lastReceivedAt",
+           i."imageUrl" AS "itemImageUrl", g."present", g."sellable", g."ourPrice", g."mixed", p."partnerPrice", g."lastReceivedAt", g."returnedToPrice", g."lastReturnedAt",
            count(*) OVER ()::int AS "total"
     FROM g JOIN "WarehouseItem" i ON i."id" = g."itemId" LEFT JOIN p ON p."itemId" = g."itemId"
     ${filter}
@@ -83,6 +111,8 @@ export async function listOwnPrices(
     partnerPrice: r.partnerPrice == null ? null : Number(r.partnerPrice),
     catalogPrice: catalogFor(catalog, r.gtin),
     lastReceivedAt: r.lastReceivedAt ? new Date(r.lastReceivedAt as unknown as string).toISOString() : null,
+    returnedToPrice: Number(r.returnedToPrice ?? 0),
+    lastReturnedAt: r.lastReturnedAt ? new Date(r.lastReturnedAt as unknown as string).toISOString() : null,
   }));
   return { items, total: rows[0]?.total ?? 0 };
 }

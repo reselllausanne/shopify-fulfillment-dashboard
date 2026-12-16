@@ -1,4 +1,7 @@
 import { prisma } from "@/app/lib/prisma";
+import { validateGtin } from "@/app/lib/normalize";
+import { extractGtinFromOfferSku } from "@/decathlon/returns/restockFromReturnLine";
+import { closeReturnTasksForFile, openReturnDecisionTask, type ReturnInspection } from "@/lib/sav/tasks";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { resolveProcessReturnLineItems } from "@/shopify/returns/returnLineItemsForReceipt";
 import { computeReturnRestockingFeeTotal } from "@/shopify/returns/restockingFee";
@@ -6,13 +9,14 @@ import { applyShopifyReturnToOrderMatches } from "@/shopify/returns/applyReturnT
 import { resolveReturnPairs, type ReturnPair } from "@/shopify/returns/returnPairs";
 
 /**
- * Two-step Shopify return handling for the ops console:
- *   1. Logistics receives the parcel and records the condition. Only an "ok" pair
- *      goes back to stock; anything else stays in quarantine.
- *   2. SAV refunds (store credit or original payment, amount editable) or refuses.
+ * Two-step return handling for the ops console, every channel's return file (Shopify, Decathlon, Galaxus):
+ *   1. The returns desk receives the parcel and records the condition (one pop-up). Only an "ok" pair goes back
+ *      to stock; anything else stays aside. The same gesture opens (or completes) the customer-service task of
+ *      the file (lib/sav/tasks), so nobody has to say twice that the parcel is here.
+ *   2. The SAV decides from its sheet: refund (store credit or original payment, Shopify) or close without refund.
+ *      That decision closes the task by itself. Decathlon and Galaxus money moves on their portals.
  *
  * Statuses on marketplace_returns: pending_receipt -> inspected -> completed | rejected.
- * The legacy one-shot receipt (`confirmShopifyReturnReceipt`) refuses rows owned by this flow.
  */
 
 export const OPS_FLOW_STATUSES = ["inspecting", "inspected", "refunding"] as const;
@@ -82,12 +86,142 @@ function userErrorMessage(errors: Array<{ message?: string | null }> | undefined
 /** Claims a row by moving it from one of `from` to `to`; fails if another action got there first. */
 async function claim(id: string, from: string[], to: string) {
   const res = await prisma.marketplaceReturn.updateMany({
-    where: { id, platform: "shopify", localStatus: { in: from } },
+    where: { id, localStatus: { in: from } },
     data: { localStatus: to },
   });
   if (res.count !== 1) {
     throw new OpsReturnError("Ce retour a changé d'état entre-temps. Recharge la page.", 409);
   }
+}
+
+/** The channel word of the customer-service screens for a return file's platform. */
+export function channelForPlatform(platform: string | null | undefined): string {
+  const p = String(platform ?? "shopify").toLowerCase();
+  if (p === "decathlon") return "DECATHLON";
+  if (p.startsWith("galaxus")) return "GALAXUS";
+  return "SHOPIFY";
+}
+
+/** The return file platform behind a warehouse sale channel (SHOPIFY, GALAXUS_WAREHOUSE, DECATHLON…); null when none. */
+export function platformForChannel(channel: string | null | undefined): string | null {
+  const c = String(channel ?? "").toUpperCase();
+  if (c.startsWith("SHOPIFY")) return "shopify";
+  if (c.startsWith("DECATHLON")) return "decathlon";
+  if (c.startsWith("GALAXUS")) return "galaxus";
+  return null;
+}
+
+type MarketplaceRowLike = { sku: string | null; productTitle: string | null; quantity: number; rawJson: unknown; externalReturnId?: string | null };
+
+/**
+ * A parcel of ours that came back undelivered (lib/outboundTracking): a return file with no marketplace or Shopify
+ * return behind it. Its lines are its own (title, size, barcode), whatever the platform.
+ */
+export function isUndeliverableFile(row: { externalReturnId?: string | null; rawJson: unknown }): boolean {
+  const raw = (row.rawJson as any) || {};
+  return raw.kind === "UNDELIVERABLE" || String(row.externalReturnId ?? "").startsWith("undeliverable:");
+}
+
+/**
+ * The pairs of a marketplace (non-Shopify) or undeliverable return file, from what the file holds: its lines when
+ * they carry a barcode, else the offer SKU (`STX_<gtin>`), one entry per pair. Without a barcode the desk takes the
+ * pair in by scanning its box.
+ */
+export function pairsFromMarketplaceRow(row: MarketplaceRowLike): ReturnPair[] {
+  const raw = (row.rawJson as any) || {};
+  const lines: any[] = Array.isArray(raw.lineItems) ? raw.lineItems : [];
+  if (lines.some((l) => l?.gtin || l?.title)) {
+    return lines.flatMap((l, i) => {
+      const digits = String(l?.gtin ?? "").replace(/\D/g, "");
+      const lineSku = String(l?.sku ?? "").trim() || null;
+      const gtin = (digits && validateGtin(digits) ? digits : null) ?? extractGtinFromOfferSku(lineSku);
+      const quantity = Math.max(1, Math.trunc(Number(l?.quantity ?? 1) || 1));
+      return Array.from({ length: quantity }, (_, k) => ({
+        key: `${i}:${k}`,
+        sku: lineSku,
+        gtin,
+        name: String(l?.title ?? "").trim() || lineSku || "Article retourné",
+        sizeLabel: String(l?.variantTitle ?? "").trim() || null,
+        styleCode: null,
+        imageUrl: String(l?.imageUrl ?? "").trim() || null,
+        problem: gtin ? null : "Code-barres inconnu : la rentrer par Réception en scannant la boîte",
+      }));
+    });
+  }
+  const sku = String(row.sku ?? raw.offerSku ?? raw.sku ?? "").trim() || null;
+  const given = String(raw.gtin ?? raw.ean ?? "").replace(/\D/g, "");
+  const gtin = (given && validateGtin(given) ? given : null) ?? extractGtinFromOfferSku(sku) ?? (sku && validateGtin(sku) ? sku : null);
+  const name = String(row.productTitle ?? raw.productTitle ?? "").trim() || sku || "Article retourné";
+  const sizeLabel = String(raw.sizeLabel ?? raw.size ?? "").trim() || null;
+  const quantity = Math.max(1, Math.trunc(Number(row.quantity ?? 1) || 1));
+  return Array.from({ length: quantity }, (_, k) => ({
+    key: `0:${k}`,
+    sku,
+    gtin,
+    name,
+    sizeLabel,
+    styleCode: null,
+    imageUrl: null,
+    problem: gtin ? null : "Code-barres inconnu : la rentrer par Réception en scannant la boîte",
+  }));
+}
+
+const INSPECTION_UNIT_CONDITION: Record<InspectionCondition, string> = { ok: "NEW", worn: "USED", damaged: "DAMAGED", wrong_item: "UNKNOWN" };
+
+type FileRow = { id: string; platform: string; externalOrderId: string; externalReturnId?: string | null; returnLabelNumber: string | null; productTitle: string | null; returnAmount: unknown; rawJson: unknown };
+
+/**
+ * The desk controlled the parcel: the customer-service task of the file opens (or is completed) with what was seen,
+ * whatever the channel. The SAV refunds a Shopify return from its sheet; a Decathlon or Galaxus one on the portal.
+ * Never fails the control: an error comes back as null and is logged.
+ */
+async function openTaskForInspectedFile(row: FileRow, raw: any, inspection: ReturnInspection, pairs: ReturnPair[]): Promise<{ id: string; title: string } | null> {
+  try {
+    const first = pairs[0] ?? null;
+    const line = Array.isArray(raw.lineItems) ? raw.lineItems[0] : null;
+    const gross = suggestedRefund(row).gross;
+    const task = await openReturnDecisionTask({
+      channel: channelForPlatform(row.platform),
+      orderRef: row.externalOrderId,
+      orderName: raw?.order?.name ?? row.externalOrderId,
+      marketplaceReturnId: row.id,
+      details: {
+        seenBy: "WAREHOUSE",
+        productName: first?.name ?? line?.title ?? row.productTitle ?? null,
+        sizeLabel: first?.sizeLabel ?? line?.variantTitle ?? null,
+        gtin: first?.gtin ?? null,
+        returnKind: isUndeliverableFile(row) ? "SHIPMENT_CANCELLED" : "CUSTOMER_RETURN",
+        qcState: inspection.condition === "ok" ? "PASSED" : "QUARANTINE",
+        condition: INSPECTION_UNIT_CONDITION[inspection.condition] ?? "UNKNOWN",
+        boxCondition: inspection.boxOk === false ? "DAMAGED" : inspection.boxOk ? "GOOD" : "UNKNOWN",
+        note: inspection.note,
+        returnRef: raw?.return?.name ?? row.returnLabelNumber ?? null,
+        soldChf: gross > 0 ? gross : null,
+        inspection,
+      },
+      by: inspection.by ?? "warehouse",
+    });
+    return { id: task.id, title: task.title };
+  } catch (error) {
+    console.error("[OPS][RETURN] customer-service task", row.id, error);
+    return null;
+  }
+}
+
+/** The task of a return file closes with the SAV's decision; never fails the decision itself. */
+async function closeTaskOfFile(fileId: string, decision: string, by: string): Promise<void> {
+  try {
+    await closeReturnTasksForFile(fileId, decision, by);
+  } catch (error) {
+    console.warn("[OPS][RETURN] task close soft-fail", fileId, error);
+  }
+}
+
+/**
+ * The lines of a marketplace return file as the control stores them (what the marketplace gave, one line).
+ */
+function marketplaceLineItems(row: { sku: string | null; productTitle: string | null; quantity: number }, raw: any): any[] {
+  return Array.isArray(raw.lineItems) && raw.lineItems.length ? raw.lineItems : [{ title: row.productTitle, sku: row.sku, quantity: row.quantity }];
 }
 
 /**
@@ -130,7 +264,7 @@ export async function inspectShopifyReturn(input: {
     throw new OpsReturnError("Décris le problème quand la paire n'est pas ok.");
   }
   const row = await prisma.marketplaceReturn.findUnique({ where: { id: input.id } });
-  if (!row || row.platform !== "shopify") throw new OpsReturnError("Retour introuvable", 404);
+  if (!row) throw new OpsReturnError("Retour introuvable", 404);
   if (!RECEIVABLE.includes(row.localStatus)) {
     throw new OpsReturnError(`Ce retour n'attend pas de colis (état : ${row.localStatus}).`, 409);
   }
@@ -138,10 +272,19 @@ export async function inspectShopifyReturn(input: {
 
   try {
     const raw = (row.rawJson as any) || {};
-    const resolved = await resolveProcessReturnLineItems({ rawJson: raw, returnId: row.externalReturnId });
-    const lineItems = resolved.lineItemsForStorage.length ? resolved.lineItemsForStorage : raw.lineItems ?? [];
+    // An undelivered parcel of ours has no Shopify return to ask: its file knows its lines.
+    const shopify = row.platform === "shopify" && !isUndeliverableFile(row);
+    let lineItems: any[];
+    if (shopify) {
+      const resolved = await resolveProcessReturnLineItems({ rawJson: raw, returnId: row.externalReturnId });
+      lineItems = resolved.lineItemsForStorage.length ? resolved.lineItemsForStorage : raw.lineItems ?? [];
+    } else {
+      lineItems = marketplaceLineItems(row, raw);
+    }
     const restocked = input.condition === "ok";
-    const side = restocked ? await backToStock(row, raw, lineItems) : null;
+    // Shopify: the order-match ledger records the return and the pairs are read from the shop. A marketplace file
+    // has no ledger line: its pairs come from the offer SKU.
+    const side = restocked ? (shopify ? await backToStock(row, raw, lineItems) : { orderMatchApply: null, pairs: pairsFromMarketplaceRow(row) }) : null;
     const now = new Date();
     const inspection = {
       condition: input.condition,
@@ -172,7 +315,8 @@ export async function inspectShopifyReturn(input: {
         }),
       },
     });
-    return { ok: true, restocked, returnId: row.id, orderName: raw?.order?.name ?? row.externalOrderId, pairs: side?.pairs ?? [] };
+    const savTask = await openTaskForInspectedFile(row, raw, inspection, side?.pairs ?? []);
+    return { ok: true, restocked, returnId: row.id, platform: row.platform, orderName: raw?.order?.name ?? row.externalOrderId, pairs: side?.pairs ?? [], savTask };
   } catch (error) {
     await prisma.marketplaceReturn.update({
       where: { id: row.id },
@@ -185,7 +329,7 @@ export async function inspectShopifyReturn(input: {
 /** SAV puts a quarantined pair back to stock after all. */
 export async function restockInspectedShopifyReturn(input: { id: string; by: string }) {
   const row = await prisma.marketplaceReturn.findUnique({ where: { id: input.id } });
-  if (!row || row.platform !== "shopify") throw new OpsReturnError("Retour introuvable", 404);
+  if (!row) throw new OpsReturnError("Retour introuvable", 404);
   const raw = (row.rawJson as any) || {};
   if (row.localStatus !== "inspected" || raw.opsInspection?.restocked) {
     throw new OpsReturnError("Seule une paire contrôlée et pas encore remise en stock peut l'être.", 409);
@@ -193,7 +337,7 @@ export async function restockInspectedShopifyReturn(input: { id: string; by: str
   await claim(row.id, ["inspected"], "inspecting");
   try {
     const lineItems = Array.isArray(raw.lineItems) ? raw.lineItems : [];
-    const side = await backToStock(row, raw, lineItems);
+    const side = row.platform === "shopify" && !isUndeliverableFile(row) ? await backToStock(row, raw, lineItems) : { orderMatchApply: null, pairs: pairsFromMarketplaceRow(row) };
     const now = new Date();
     await prisma.marketplaceReturn.update({
       where: { id: row.id },
@@ -224,11 +368,11 @@ export async function restockInspectedShopifyReturn(input: { id: string; by: str
 /** The pairs of a return put back to stock, for the warehouse desk to take them in (labels, rack places). */
 export async function returnPairsFor(input: { id: string }) {
   const row = await prisma.marketplaceReturn.findUnique({ where: { id: input.id } });
-  if (!row || row.platform !== "shopify") throw new OpsReturnError("Retour introuvable", 404);
+  if (!row) throw new OpsReturnError("Retour introuvable", 404);
   const raw = (row.rawJson as any) || {};
   if (!raw.opsInspection?.restocked) throw new OpsReturnError("Cette paire n'a pas été remise en stock au contrôle.", 409);
   const stored = Array.isArray(raw.warehousePairs) ? (raw.warehousePairs as ReturnPair[]) : null;
-  const pairs = stored && stored.length ? stored : await resolveReturnPairs(Array.isArray(raw.lineItems) ? raw.lineItems : []);
+  const pairs = stored && stored.length ? stored : row.platform === "shopify" && !isUndeliverableFile(row) ? await resolveReturnPairs(Array.isArray(raw.lineItems) ? raw.lineItems : []) : pairsFromMarketplaceRow(row);
   if (!stored?.length && pairs.length) {
     await prisma.marketplaceReturn.update({ where: { id: row.id }, data: { rawJson: { ...raw, warehousePairs: pairs } } });
   }
@@ -238,7 +382,7 @@ export async function returnPairsFor(input: { id: string }) {
 /** The desk says the pairs of this return are not on the shelves (sold meanwhile, never came back): stop listing it. */
 export async function skipReturnIntake(input: { id: string; by: string }) {
   const row = await prisma.marketplaceReturn.findUnique({ where: { id: input.id } });
-  if (!row || row.platform !== "shopify") throw new OpsReturnError("Retour introuvable", 404);
+  if (!row) throw new OpsReturnError("Retour introuvable", 404);
   const raw = (row.rawJson as any) || {};
   const at = new Date().toISOString();
   await prisma.marketplaceReturn.update({
@@ -468,6 +612,7 @@ export async function refundShopifyReturn(input: {
         auditLogJson: pushAudit(row.auditLogJson, { ...refund, step: "ops_return_refunded", ok: true, shopifyStatus }),
       },
     });
+    await closeTaskOfFile(row.id, `Remboursé ${amount.toFixed(2)} ${currency} ${input.method === "store_credit" ? "en avoir" : "sur le moyen de paiement d'origine"}${input.reason.trim() ? ` — ${input.reason.trim()}` : ""}.`, input.by);
     return { ok: true, shopifyStatus };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -512,6 +657,7 @@ export async function refuseShopifyReturn(input: { id: string; reason: string; b
         auditLogJson: pushAudit(row.auditLogJson, { at: now.toISOString(), step: "ops_return_refused", ok: true, reason, by: input.by }),
       },
     });
+    await closeTaskOfFile(row.id, `Fermé sans remboursement : ${reason}`, input.by);
     return { ok: true };
   } catch (error) {
     await prisma.marketplaceReturn.update({
@@ -520,4 +666,76 @@ export async function refuseShopifyReturn(input: { id: string; reason: string; b
     });
     throw error;
   }
+}
+
+/** The announced return file of an order a labelled pair came back from, when there is exactly one to receive. */
+export async function findReturnFileForOrder(channel: string | null | undefined, orderRef: string | null | undefined): Promise<{ id: string; localStatus: string } | null> {
+  const platform = platformForChannel(channel);
+  const ref = String(orderRef ?? "").trim();
+  if (!platform || !ref) return null;
+  const bare = ref.replace(/^#/, "");
+  const rows = await prisma.marketplaceReturn.findMany({
+    where: { platform, externalOrderId: { in: [...new Set([ref, bare, `#${bare}`])] }, localStatus: { in: [...RECEIVABLE, "inspected"] } },
+    orderBy: { createdAt: "desc" },
+    select: { id: true, localStatus: true },
+    take: 5,
+  });
+  const awaiting = rows.filter((r) => RECEIVABLE.includes(r.localStatus));
+  if (awaiting.length === 1) return awaiting[0];
+  if (awaiting.length === 0 && rows.length === 1) return rows[0];
+  return null;
+}
+
+/**
+ * A labelled pair scanned back at the desk belongs to an announced return file: the file is received and controlled
+ * in that same gesture (no second « Contrôler »). The pair already is a warehouse unit, so there is nothing to take
+ * in. False when the file was not waiting for a parcel (already controlled, closed).
+ */
+export async function receiveReturnFileByPairScan(input: { id: string; inspection: ReturnInspection; by: string; labelCode: string | null }): Promise<boolean> {
+  const row = await prisma.marketplaceReturn.findUnique({ where: { id: input.id } });
+  if (!row || !RECEIVABLE.includes(row.localStatus)) return false;
+  const taken = await prisma.marketplaceReturn.updateMany({ where: { id: row.id, localStatus: { in: RECEIVABLE } }, data: { localStatus: "inspecting" } });
+  if (taken.count !== 1) return false;
+  const raw = (row.rawJson as any) || {};
+  const now = new Date();
+  const restocked = input.inspection.condition === "ok";
+  let orderMatchApply = raw.orderMatchApply ?? null;
+  if (row.platform === "shopify" && !isUndeliverableFile(row) && restocked && !orderMatchApply) {
+    try {
+      orderMatchApply = await applyShopifyReturnToOrderMatches({
+        externalOrderId: row.externalOrderId,
+        lineItems: Array.isArray(raw.lineItems) ? raw.lineItems : [],
+        returnReasonCode: row.returnReasonCode,
+        marketplaceReturnId: row.id,
+        appliedAt: now,
+        countryCode: raw?.order?.countryCode ?? null,
+      });
+    } catch (error) {
+      console.error("[OPS][RETURN] order match apply failed", row.id, error);
+    }
+  }
+  const inspection = { condition: input.inspection.condition, boxOk: input.inspection.boxOk ?? true, note: input.inspection.note, restocked, by: input.by, at: now.toISOString(), viaPairScan: true, pairLabel: input.labelCode };
+  try {
+    await prisma.marketplaceReturn.update({
+      where: { id: row.id },
+      data: {
+        localStatus: "inspected",
+        processStep: "awaiting_refund",
+        receivedAt: now,
+        failureMessage: null,
+        rawJson: {
+          ...raw,
+          opsInspection: inspection,
+          ...(orderMatchApply ? { orderMatchApply } : {}),
+          // The pair is already a pair of the warehouse: nothing to take in from this file.
+          warehouseIntake: { skipped: true, by: input.by, at: now.toISOString(), reason: "paire étiquetée, déjà une paire de l'entrepôt" },
+        },
+        auditLogJson: pushAudit(row.auditLogJson, { ...inspection, step: "ops_return_inspected", ok: true, warehousePairs: null }),
+      },
+    });
+  } catch (error) {
+    await prisma.marketplaceReturn.update({ where: { id: row.id }, data: { localStatus: row.localStatus, failureMessage: error instanceof Error ? error.message : String(error) } });
+    throw error;
+  }
+  return true;
 }

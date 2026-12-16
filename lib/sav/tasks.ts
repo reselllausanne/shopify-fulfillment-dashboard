@@ -19,6 +19,30 @@ export type SavTaskStatus = "OPEN" | "DONE" | "DISMISSED";
 export type ReturnSeenBy = "WAREHOUSE" | "ORDERBOOK";
 export type ReturnKind = "CUSTOMER_RETURN" | "SHIPMENT_CANCELLED";
 
+/** What the returns desk saw when it opened the parcel (the same four words as the return file's control). */
+export type ReturnInspectionCondition = "ok" | "worn" | "damaged" | "wrong_item";
+export type ReturnInspection = {
+  condition: ReturnInspectionCondition;
+  /** Original box in good state; null when the desk did not say. */
+  boxOk: boolean | null;
+  note: string | null;
+  by?: string | null;
+  at?: string | null;
+  /** Checked « ok »: the pair is back on the shelves (or about to be, label printed at the desk). */
+  restocked?: boolean;
+};
+
+const INSPECTION_WORD: Record<ReturnInspectionCondition, string> = { ok: "bon état", worn: "portée", damaged: "abîmée", wrong_item: "mauvais article (pas la paire vendue)" };
+
+/** Pure: the desk's control in one line, for the person who decides. */
+export function inspectionWords(i: ReturnInspection): string {
+  const parts = [INSPECTION_WORD[i.condition] ?? i.condition];
+  if (i.boxOk === false) parts.push("boîte abîmée ou absente");
+  else if (i.boxOk === true) parts.push("boîte d'origine ok");
+  const head = parts.join(", ");
+  return i.note ? `${head} : ${i.note}` : head;
+}
+
 /** A parcel the carrier has not scanned for a while (task kind LOST_PARCEL). Dates are ISO strings. */
 export type LostParcelFacts = {
   /** The parcel number without dots or spaces: one task per key, ever. */
@@ -72,6 +96,10 @@ export type SavTaskDetails = {
   gorgiasTicketId?: number | null;
   /** The app's own closing of the task was written on that ticket. */
   gorgiasClosedNoted?: boolean;
+  /** The returns desk's control of the parcel (one pop-up, every channel). */
+  inspection?: ReturnInspection | null;
+  /** How many pairs of the return file the desk took in so far (several pairs share one task). */
+  pairsSeen?: number | null;
 };
 
 export type SavTaskRow = {
@@ -82,6 +110,8 @@ export type SavTaskRow = {
   orderRef: string | null;
   unitId: string | null;
   lineId: string | null;
+  /** The return file the parcel belongs to (MarketplaceReturn.id), when known. */
+  marketplaceReturnId: string | null;
   title: string;
   details: SavTaskDetails | null;
   status: SavTaskStatus;
@@ -111,8 +141,12 @@ export function savOrderName(channel: string | null | undefined, orderRef: strin
 }
 
 /** Where the pair is now, for the person who decides the refund. */
-export function stockWordFor(d: Pick<SavTaskDetails, "seenBy" | "qcState" | "note" | "location">): string {
+export function stockWordFor(d: Pick<SavTaskDetails, "seenBy" | "qcState" | "note" | "location" | "inspection" | "warehouseUnitId">): string {
   if (d.seenBy === "ORDERBOOK") return "pas de fiche en stock : paire achetée pour cette commande, à recevoir à l'entrepôt";
+  // The parcel was opened at the returns desk and the pair has no label yet (it never was in the warehouse).
+  if (d.inspection && !d.warehouseUnitId) {
+    return d.inspection.condition === "ok" ? "contrôlée bon état : l'entrepôt la rentre en stock (étiquette imprimée au comptoir)" : `mise de côté à l'entrepôt (${inspectionWords(d.inspection)})`;
+  }
   if (d.qcState === "QUARANTINE") return `en quarantaine${d.location ? ` (${d.location})` : ""}${d.note ? ` : ${d.note}` : ""}`;
   if (d.qcState === "PASSED") return `contrôlée, en stock${d.location ? ` (${d.location})` : ""}, sans droit de vente tant que personne ne le rend`;
   return `en stock${d.location ? ` (${d.location})` : ""}, contrôle à faire, sans droit de vente`;
@@ -133,6 +167,7 @@ const toRow = (r: {
   orderRef: string | null;
   unitId: string | null;
   lineId: string | null;
+  marketplaceReturnId?: string | null;
   title: string;
   details: unknown;
   status: string;
@@ -149,6 +184,7 @@ const toRow = (r: {
   orderRef: r.orderRef,
   unitId: r.unitId,
   lineId: r.lineId,
+  marketplaceReturnId: r.marketplaceReturnId ?? null,
   title: r.title,
   details: r.details && typeof r.details === "object" ? (r.details as SavTaskDetails) : null,
   status: r.status as SavTaskStatus,
@@ -165,8 +201,9 @@ const clean = (v: unknown, max = 200) => {
 };
 
 /**
- * A returned pair was seen: one open task per pair. Seen again (scanned twice, scanned after the order book
- * already said "returned"), the same task is updated, never doubled. Returns the task.
+ * A returned pair was seen: one open task per pair, or per return file when the parcel came with one (its pairs
+ * share the task). Seen again (scanned twice, scanned after the order book already said "returned", a second
+ * pair of the same return), the same task is updated, never doubled. Returns the task.
  */
 export async function openReturnDecisionTask(input: {
   channel: string | null;
@@ -175,6 +212,8 @@ export async function openReturnDecisionTask(input: {
   orderName?: string | null;
   unitId?: string | null;
   lineId?: string | null;
+  /** The return file (MarketplaceReturn.id) the parcel belongs to: one task per file. */
+  marketplaceReturnId?: string | null;
   details: SavTaskDetails;
   by: string;
 }): Promise<SavTaskRow> {
@@ -195,24 +234,51 @@ export async function openReturnDecisionTask(input: {
   const by = clean(input.by, 40) ?? "system";
   const unitId = clean(input.unitId, 60);
   const lineId = clean(input.lineId, 80);
+  const fileId = clean(input.marketplaceReturnId, 60);
   const sameUnit = [
+    ...(fileId ? [{ marketplaceReturnId: fileId }] : []),
     ...(unitId ? [{ unitId }] : []),
     ...(details.warehouseUnitId ? [{ details: { path: ["warehouseUnitId"], equals: details.warehouseUnitId } }] : []),
     ...(!unitId && !details.warehouseUnitId && lineId ? [{ orderName, lineId }] : []),
   ];
   const existing = sameUnit.length ? await prisma.savTask.findFirst({ where: { kind: "RETURN_DECISION", status: "OPEN", OR: sameUnit }, orderBy: { createdAt: "desc" } }) : null;
   if (existing) {
-    const merged: SavTaskDetails = { ...((existing.details as SavTaskDetails | null) ?? { seenBy: details.seenBy }), ...details };
+    const before = (existing.details as SavTaskDetails | null) ?? { seenBy: details.seenBy };
+    // A second pair of the same return file: the task counts it, the newest pair's facts win.
+    const another = Boolean(fileId && existing.marketplaceReturnId === fileId && details.warehouseUnitId && before.warehouseUnitId && before.warehouseUnitId !== details.warehouseUnitId);
+    const merged: SavTaskDetails = { ...before, ...details, pairsSeen: another ? (before.pairsSeen ?? 1) + 1 : (before.pairsSeen ?? (details.warehouseUnitId ? 1 : null)) };
     const row = await prisma.savTask.update({
       where: { id: existing.id },
-      data: { title: returnTaskTitle(merged, orderName), details: merged as object, channel: input.channel ?? existing.channel, orderRef: clean(input.orderRef, 80) ?? existing.orderRef, unitId: unitId ?? existing.unitId, lineId: lineId ?? existing.lineId },
+      data: {
+        title: returnTaskTitle(merged, orderName),
+        details: merged as object,
+        channel: input.channel ?? existing.channel,
+        orderRef: clean(input.orderRef, 80) ?? existing.orderRef,
+        unitId: unitId ?? existing.unitId,
+        lineId: lineId ?? existing.lineId,
+        marketplaceReturnId: fileId ?? existing.marketplaceReturnId,
+      },
     });
     return toRow(row);
   }
   const row = await prisma.savTask.create({
-    data: { kind: "RETURN_DECISION", orderName, channel: clean(input.channel, 40), orderRef: clean(input.orderRef, 80), unitId, lineId, title, details: details as object, createdBy: by },
+    data: { kind: "RETURN_DECISION", orderName, channel: clean(input.channel, 40), orderRef: clean(input.orderRef, 80), unitId, lineId, marketplaceReturnId: fileId, title, details: details as object, createdBy: by },
   });
   return toRow(row);
+}
+
+/**
+ * The SAV sheet refunded (or closed without refund) the return file: its open task closes by itself with that
+ * decision written, so nobody decides twice. Returns how many tasks it closed (0 when none was open).
+ */
+export async function closeReturnTasksForFile(marketplaceReturnId: string, decision: string, by: string): Promise<number> {
+  const id = clean(marketplaceReturnId, 60);
+  if (!id) return 0;
+  const done = await prisma.savTask.updateMany({
+    where: { kind: "RETURN_DECISION", status: "OPEN", marketplaceReturnId: id },
+    data: { status: "DONE", decision: clean(decision, 800), decidedBy: clean(by, 40) ?? "sav", decidedAt: new Date() },
+  });
+  return done.count;
 }
 
 /** Who opens, refreshes and closes the lost-parcel tasks by itself (the parcel watch). */

@@ -101,12 +101,22 @@ export function ReasonModal({
 
 type ReturnLocation = { id: string; siteId: string; siteCode: string; code: string; kind: string };
 type ReturnState = "PENDING" | "PASSED" | "QUARANTINE";
+/** What the desk saw, the same four words as the customer's return file (app/ops/retours/live CONDITION). */
+type DeskCondition = "ok" | "worn" | "damaged" | "wrong_item";
+const DESK_CONDITIONS: { value: DeskCondition; label: string; hint: string; state: ReturnState }[] = [
+  { value: "ok", label: "Bon état", hint: "Comme neuve : repart en vente telle quelle.", state: "PASSED" },
+  { value: "worn", label: "Portée", hint: "Traces d'usage : mise de côté, le SAV décide.", state: "QUARANTINE" },
+  { value: "damaged", label: "Abîmée", hint: "Dégât, défaut : mise de côté.", state: "QUARANTINE" },
+  { value: "wrong_item", label: "Mauvais article", hint: "Pas la paire vendue : mise de côté.", state: "QUARANTINE" },
+];
 
 /** A sold pair is physically back: where it is put down and in which state. */
 export function ReturnModal({ sale, onClose, onDone }: { sale: SaleAllocationView | null; onClose: () => void; onDone: (message: string) => void }) {
   const { siteId } = useWarehouse();
   const [kind, setKind] = useState<"CUSTOMER_RETURN" | "SHIPMENT_CANCELLED">("CUSTOMER_RETURN");
-  const [state, setState] = useState<ReturnState>("PENDING");
+  const [seen, setSeen] = useState<DeskCondition | null>(null);
+  const [boxOk, setBoxOk] = useState(true);
+  const state: ReturnState = DESK_CONDITIONS.find((c) => c.value === seen)?.state ?? "PENDING";
   const [locations, setLocations] = useState<ReturnLocation[] | null>(null);
   const [locationId, setLocationId] = useState("");
   const [returnRef, setReturnRef] = useState("");
@@ -117,7 +127,8 @@ export function ReturnModal({ sale, onClose, onDone }: { sale: SaleAllocationVie
   useEffect(() => {
     if (!sale) return;
     setKind("CUSTOMER_RETURN");
-    setState("PENDING");
+    setSeen(null);
+    setBoxOk(true);
     setReturnRef("");
     setNote("");
     setError(null);
@@ -144,7 +155,7 @@ export function ReturnModal({ sale, onClose, onDone }: { sale: SaleAllocationVie
   }, [state, locations]);
 
   if (!sale) return null;
-  const valid = Boolean(locationId) && (state !== "QUARANTINE" || note.trim().length >= 3);
+  const valid = Boolean(locationId) && seen !== null && (state !== "QUARANTINE" || note.trim().length >= 3);
   const submit = async () => {
     setBusy(true);
     setError(null);
@@ -158,11 +169,13 @@ export function ReturnModal({ sale, onClose, onDone }: { sale: SaleAllocationVie
         unitId: sale.unitId,
         locationId,
         kind,
+        condition: seen,
+        boxOk,
         qcState: state,
         returnRef: returnRef.trim() || null,
         note: note.trim() || null,
       });
-      const word = state === "QUARANTINE" ? "Paire revenue, mise en quarantaine." : state === "PASSED" ? "Paire revenue et contrôlée : à ranger." : "Paire revenue : contrôle à faire.";
+      const word = state === "QUARANTINE" ? "Paire revenue, mise de côté." : "Paire revenue, bon état : de nouveau en stock, à ranger.";
       const where = r?.place
         ? ` À ranger en ${r.place.shortCode || r.place.code}.`
         : r?.noRoom
@@ -208,19 +221,28 @@ export function ReturnModal({ sale, onClose, onDone }: { sale: SaleAllocationVie
             { value: "SHIPMENT_CANCELLED", label: "Colis revenu / jamais livré" },
           ]}
         />
-        {/* Not a <label>: a click on its text would press the first choice. */}
         <div className="text-sm">
           <div className="mb-1 text-xs font-medium text-slate-600 dark:text-slate-300">État de la paire</div>
-          <Segmented<ReturnState>
-            value={state}
-            onChange={setState}
-            options={[
-              { value: "PENDING", label: "À contrôler" },
-              { value: "PASSED", label: "Contrôlée, comme neuve" },
-              { value: "QUARANTINE", label: "Problème" },
-            ]}
-          />
-          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">La paire revient sans droit de vente : il se redonne sur sa fiche, après contrôle.</div>
+          <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="État de la paire">
+            {DESK_CONDITIONS.map((c) => (
+              <button
+                key={c.value}
+                type="button"
+                role="radio"
+                aria-checked={seen === c.value}
+                onClick={() => setSeen(c.value)}
+                className={`rounded-lg border-2 p-2 text-left ${seen === c.value ? "border-[#02C73A] bg-green-50 dark:bg-green-950" : "border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900"}`}
+              >
+                <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">{c.label}</span>
+                <span className="mt-0.5 block text-xs text-slate-500">{c.hint}</span>
+              </button>
+            ))}
+          </div>
+          <label className="mt-2 flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={boxOk} onChange={(e) => setBoxOk(e.target.checked)} />
+            Boîte d&apos;origine en bon état
+          </label>
+          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">Bon état : la paire repart en vente (prix du déposant, ou le nôtre / catalogue). Sinon elle reste de côté, le SAV décide.</div>
         </div>
         <Field label="Posée où">
           {locations === null ? (

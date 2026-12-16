@@ -125,7 +125,8 @@ async function withPictures(rows: ReturnType<typeof serialize>[]): Promise<OpsRe
 }
 
 // Shopify returns for the ops console: open ones, plus those finished recently.
-// `?scan=<tracking or order>` finds one return from a parcel scan.
+// `?scan=<tracking or order>` finds one return from a parcel scan (any channel's file).
+// `?scope=warehouse`: what the returns desk expects, every channel (the marketplace files waiting for their parcel too).
 export async function GET(req: NextRequest) {
   try {
     const one = req.nextUrl.searchParams.get("id")?.trim();
@@ -140,7 +141,6 @@ export async function GET(req: NextRequest) {
       const order = scan.replace(/^#/, "");
       const candidates = await prisma.marketplaceReturn.findMany({
         where: {
-          platform: "shopify",
           OR: [
             { returnLabelNumber: scan },
             ...(dotted ? [{ returnLabelNumber: dotted }] : []),
@@ -153,7 +153,7 @@ export async function GET(req: NextRequest) {
       let rows = candidates;
       if (!rows.length && digits && digits.length >= 10) {
         const pool = await prisma.marketplaceReturn.findMany({
-          where: { platform: "shopify", returnLabelNumber: { not: null }, localStatus: { in: ACTIVE } },
+          where: { returnLabelNumber: { not: null }, localStatus: { in: ACTIVE } },
           take: 500,
         });
         rows = pool.filter((r) => normalizeReturnLabelDigits(r.returnLabelNumber) === digits);
@@ -164,14 +164,15 @@ export async function GET(req: NextRequest) {
 
     // Shopify's closed / cancelled returns are reflected here by themselves, at most hourly (never blocks the list).
     void maybeAutoSyncShopifyReturnStatuses();
+    const warehouse = req.nextUrl.searchParams.get("scope") === "warehouse";
     const since = new Date(Date.now() - DONE_WINDOW_DAYS * 86_400_000);
     const rows = await prisma.marketplaceReturn.findMany({
       where: {
         OR: [
           { platform: "shopify", localStatus: { in: [...ACTIVE, ...FLAT] } },
           { platform: "shopify", localStatus: { in: DONE }, completedAt: { gte: since } },
-          // Other marketplaces only when they need to be put flat (their own screens handle the rest).
-          { platform: { not: "shopify" }, localStatus: { in: ["pending_receipt", "failed"] } },
+          // Other marketplaces: the desk expects their parcels like any other; the SAV console only sees the ones to put flat.
+          { platform: { not: "shopify" }, localStatus: { in: warehouse ? ["pending_receipt", "failed", "inspecting", "inspected"] : ["pending_receipt", "failed"] } },
         ],
       },
       orderBy: { createdAt: "desc" },
@@ -180,7 +181,7 @@ export async function GET(req: NextRequest) {
     const openOrders = countOpenByOrder(rows);
     const out = rows
       .map((r) => serialize(r, openOrders))
-      .filter((r) => r.platform === "shopify" || r.cleanup.length > 0);
+      .filter((r) => warehouse || r.platform === "shopify" || r.cleanup.length > 0);
     return NextResponse.json({ ok: true, rows: await withIntake(await withPost(await withPictures(out))) });
   } catch (error) {
     console.error("[OPS][RETURNS][LIST]", error);
