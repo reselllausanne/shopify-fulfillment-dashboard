@@ -455,46 +455,123 @@ export function autoFloorFromMarket(market: number): number {
   return Math.round(market * (1 - AUTO_FLOOR_UNDER_PCT / 100) * 20) / 20;
 }
 
-export type MarketRef = { itemId: string; lowest: number; currency: string; offers: number; providerKey: string | null; observedAt: string | null };
+export type MarketRef = {
+  itemId: string;
+  lowest: number;
+  currency: string;
+  offers: number;
+  providerKey: string | null;
+  observedAt: string | null;
+  /** How the offer was tied to the item: one of its barcodes (or the sister code KickDB knows), or the style code + size. */
+  matchedBy: "GTIN" | "STYLE_SIZE";
+};
 
-export type MarketOffer = { gtin: string; price: string; providerKey: string | null; lastSyncAt: Date | null };
-let marketOffersReader: ((gtins: string[]) => Promise<MarketOffer[]>) | null = null;
+export type MarketOffer = {
+  gtin: string | null;
+  price: string;
+  providerKey: string | null;
+  lastSyncAt: Date | null;
+  /** Needed for the style + size fallback; readers that only match barcodes may leave them out. */
+  supplierSku?: string | null;
+  sizeRaw?: string | null;
+  sizeNormalized?: string | null;
+};
+export type MarketOffersReader = (gtins: string[], styleCodes: string[]) => Promise<MarketOffer[]>;
+let marketOffersReader: MarketOffersReader | null = null;
 /** Where the supplier offers are read when they are not in this database (injected by the API route). */
-export function setMarketOffersReader(fn: ((gtins: string[]) => Promise<MarketOffer[]>) | null): void {
+export function setMarketOffersReader(fn: MarketOffersReader | null): void {
   marketOffersReader = fn;
 }
 
-/** Lowest price at which the same GTIN is on offer in our supplier tables (StockX and others, in stock). Read-only. */
+/** "EU 39", "39", "eu 39,0", "36-37" → "39" / "36-37": the size without system, spaces or trailing ".0". */
+export function bareMarketSize(v: string | null | undefined): string {
+  return String(v ?? "")
+    .toLowerCase()
+    .replace(/^\s*(eu|eur)\b\.?/, "")
+    .replace(/\s+/g, "")
+    .replace(",", ".")
+    .replace(/\.0$/, "");
+}
+const normStyle = (v: string | null | undefined) => String(v ?? "").trim().toUpperCase().replace(/[^A-Z0-9]+/g, "");
+
+/**
+ * Lowest price at which the same shoe is on offer in our supplier tables (StockX and every supplier feed, in stock).
+ * Read-only. An item is matched by any of its barcodes, by the sister code KickDB knows for the same variant (adidas
+ * prints the EAN on the box while StockX lists the UPC), and failing that by style code + size.
+ */
 export async function marketForItems(conn: WarehouseConn, itemIds: string[]): Promise<Record<string, MarketRef>> {
   const ids = [...new Set(itemIds.filter(Boolean))].slice(0, 300);
   if (ids.length === 0) return {};
-  const aliases = await conn.$queryRaw<{ itemId: string; value: string }[]>(Prisma.sql`
-    SELECT "itemId", "value" FROM "WarehouseItemAlias" WHERE "namespace" = 'GTIN' AND "itemId" IN (${Prisma.join(ids)})`);
+  const [aliases, items] = await Promise.all([
+    conn.$queryRaw<{ itemId: string; value: string }[]>(Prisma.sql`
+      SELECT "itemId", "value" FROM "WarehouseItemAlias" WHERE "namespace" = 'GTIN' AND "itemId" IN (${Prisma.join(ids)})`),
+    conn.$queryRaw<{ id: string; styleCode: string | null; sizeEu: string | null; sizeLabel: string | null }[]>(Prisma.sql`
+      SELECT "id", "styleCode", "sizeEu", "sizeLabel" FROM "WarehouseItem" WHERE "id" IN (${Prisma.join(ids)})`),
+  ]);
   const byGtin = new Map<string, string>();
-  for (const a of aliases) for (const g of gtinLookupVariants(a.value)) byGtin.set(g, a.itemId);
-  if (byGtin.size === 0) return {};
+  for (const a of aliases) for (const g of gtinLookupVariants(a.value)) if (!byGtin.has(g)) byGtin.set(g, a.itemId);
+  // Sister codes of the same KickDB variant (UPC ↔ EAN): the feed often lists the other one.
+  if (byGtin.size > 0) {
+    const known = [...byGtin.keys()];
+    const sisters = await conn
+      .$queryRaw<{ gtin: string | null; ean: string | null }[]>(Prisma.sql`
+        SELECT "gtin", "ean" FROM "KickDBVariant" WHERE "gtin" IN (${Prisma.join(known)}) OR "ean" IN (${Prisma.join(known)}) LIMIT 2000`)
+      .catch(() => []);
+    for (const s of sisters) {
+      const itemId = (s.gtin && byGtin.get(s.gtin)) || (s.ean && byGtin.get(s.ean)) || null;
+      if (!itemId) continue;
+      for (const code of [s.gtin, s.ean]) for (const g of gtinLookupVariants(code ?? "")) if (!byGtin.has(g)) byGtin.set(g, itemId);
+    }
+  }
+  const byStyle = new Map<string, { itemId: string; size: string }[]>();
+  for (const it of items) {
+    const style = normStyle(it.styleCode);
+    const size = bareMarketSize(it.sizeEu ?? it.sizeLabel);
+    if (!style || !size) continue;
+    const list = byStyle.get(style) ?? [];
+    list.push({ itemId: it.id, size });
+    byStyle.set(style, list);
+  }
+  if (byGtin.size === 0 && byStyle.size === 0) return {};
   const gtins = [...byGtin.keys()];
+  const styleCodes = [...new Set(items.map((i) => String(i.styleCode ?? "").trim()).filter(Boolean))];
   let offers: MarketOffer[];
   try {
     offers = marketOffersReader
-      ? await marketOffersReader(gtins)
+      ? await marketOffersReader(gtins, styleCodes)
       : await conn.$queryRaw<MarketOffer[]>(Prisma.sql`
-          SELECT "gtin", "price"::text AS "price", "providerKey", "lastSyncAt" FROM "SupplierVariant"
-          WHERE "gtin" IN (${Prisma.join(gtins)}) AND "stock" > 0 AND "price" > 0`);
+          SELECT "gtin", "price"::text AS "price", "providerKey", "lastSyncAt", "supplierSku", "sizeRaw", "sizeNormalized" FROM "SupplierVariant"
+          WHERE ("gtin" IN (${Prisma.join(gtins.length ? gtins : ["-"])}) OR upper("supplierSku") IN (${Prisma.join(styleCodes.length ? styleCodes.map((c) => c.toUpperCase()) : ["-"])}))
+            AND "stock" > 0 AND "price" > 0`);
   } catch {
     // A reference, not a gesture: when the offers cannot be read, "no market price" is shown, nothing fails.
     return {};
   }
   const out: Record<string, MarketRef> = {};
-  for (const o of offers) {
-    const itemId = byGtin.get(o.gtin);
-    if (!itemId) continue;
+  const take = (itemId: string, o: MarketOffer, matchedBy: MarketRef["matchedBy"]) => {
     const price = Number(o.price);
+    if (!(price > 0)) return;
     const cur = out[itemId];
-    if (!cur) out[itemId] = { itemId, lowest: price, currency: "CHF", offers: 1, providerKey: o.providerKey, observedAt: iso(o.lastSyncAt) };
+    if (!cur) out[itemId] = { itemId, lowest: price, currency: "CHF", offers: 1, providerKey: o.providerKey, observedAt: iso(o.lastSyncAt), matchedBy };
     else {
       cur.offers += 1;
-      if (price < cur.lowest) Object.assign(cur, { lowest: price, providerKey: o.providerKey, observedAt: iso(o.lastSyncAt) });
+      if (price < cur.lowest) Object.assign(cur, { lowest: price, providerKey: o.providerKey, observedAt: iso(o.lastSyncAt), matchedBy });
+    }
+  };
+  for (const o of offers) {
+    const itemId = o.gtin ? byGtin.get(o.gtin) : undefined;
+    if (itemId) take(itemId, o, "GTIN");
+  }
+  // Style code + size for the items no barcode reached (older items with one code only, feeds without barcodes).
+  for (const o of offers) {
+    const candidates = byStyle.get(normStyle(o.supplierSku));
+    if (!candidates) continue;
+    const size = bareMarketSize(o.sizeNormalized ?? o.sizeRaw);
+    if (!size) continue;
+    for (const c of candidates) {
+      if (c.size !== size) continue;
+      if (out[c.itemId]?.matchedBy === "GTIN") continue;
+      take(c.itemId, o, "STYLE_SIZE");
     }
   }
   return out;

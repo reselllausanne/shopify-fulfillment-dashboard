@@ -765,6 +765,10 @@ export default function PartnerPage() {
   const { partnerId } = useParams<{ partnerId: string }>();
   const { isAdmin, readOnly } = useWarehouse();
   const [tab, setTab] = useState<TabId>("prices");
+  // Opened from the admin « Problèmes » list: land on the requests straight away.
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("tab") === "requests") setTab("requests");
+  }, []);
   const partners = useLoad<WarehousePartnerRow[]>(() => whGet<WarehousePartnerRow[]>("partners"), []);
   const agreements = useLoad<AgreementRow[]>(() => whGet<AgreementRow[]>(`partners/${partnerId}/agreements`), [partnerId]);
   const partner = useMemo(() => partners.data?.find((p) => p.id === partnerId) ?? null, [partners.data, partnerId]);
