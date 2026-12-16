@@ -22,6 +22,7 @@ import { startPartnerPayoutsLoop } from "@/lib/partnerPayouts/loop";
 import { startMailTrackingLoop } from "@/lib/orderbook/mailTracking";
 import { startStockxSyncLoop } from "@/lib/orderbook/stockxSync";
 import { startWarehouseChannelStockLoop } from "@/lib/warehouseChannelStock/loop";
+import { startShopifyCategorySyncLoop } from "@/shopify/classify/categorySync";
 import {
   OPS_GLD_REFRESH_JOB,
   OPS_IMAGE_SYNC_JOB,
@@ -72,6 +73,9 @@ async function run() {
   startSavGorgiasLoop();
   // Off unless PARTNER_PAYOUTS=1: shipped sales of depositor pairs → ledger entries (lib/partnerPayouts).
   startPartnerPayoutsLoop();
+  // On unless SHOPIFY_CATEGORY_SYNC=0: each night, products whose Shopify category contradicts
+  // StockX's own category path (a figurine under "Sneakers") are corrected (shopify/classify).
+  startShopifyCategorySyncLoop();
 
   for (;;) {
     let claimed = false;

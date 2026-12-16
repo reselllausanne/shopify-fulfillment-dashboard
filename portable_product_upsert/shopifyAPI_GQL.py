@@ -1118,6 +1118,31 @@ def _all_normalized_breadcrumb_tokens(product_data):
     return tokens
 
 
+def _stockx_department(product_data):
+    """First element of StockX's category path (pckt / KicksDB `categories`), e.g. 'collectibles'."""
+    cats = (product_data or {}).get("categories")
+    if isinstance(cats, list) and cats:
+        return str(cats[0] or "").strip().lower().replace(" ", "-") or None
+    return None
+
+
+def _with_breadcrumbs_from_categories(product_data):
+    """pckt payloads (since 2026-12-06) have no `breadcrumbs` but always `categories`
+    (["apparel", "tops", "t-shirts"]): rebuild level-numbered breadcrumbs from it so the
+    alias rules below see the StockX path again. Returns a shallow copy; never mutates."""
+    if not isinstance(product_data, dict) or product_data.get("breadcrumbs"):
+        return product_data
+    cats = product_data.get("categories")
+    if not isinstance(cats, list) or not cats:
+        return product_data
+    crumbs = [
+        {"level": i + 1, "alias": str(c).strip().lower().replace(" ", "-"), "value": str(c).replace("-", " ").title()}
+        for i, c in enumerate(cats)
+        if str(c or "").strip()
+    ]
+    return {**product_data, "breadcrumbs": crumbs}
+
+
 def derive_taxonomy_category(product_data):
     """Derive Shopify taxonomy GID from StockX/Kicks product data.
 
@@ -1129,13 +1154,19 @@ def derive_taxonomy_category(product_data):
     4. Title keyword scan (hoodie / sweatpant / …)
     5. Mid-level alias (tops / bottoms) only if no leaf/title hit
     6. product_type / coarse apparel fallback
-    7. default → sneakers
+    7. default → sneakers, only for StockX shoe departments; anything else is left
+       unset (the nightly category sync in shopify/classify sets it from StockX's path)
     """
-    if is_basketball_shoe_product(product_data):
+    product_data = _with_breadcrumbs_from_categories(product_data)
+    department = _stockx_department(product_data)
+    # Shoe series rules match titles ("LeBron", "Kobe"): only for StockX shoe departments,
+    # never for a LeBron t-shirt or a Kobe figurine.
+    shoe_department = department in (None, "sneakers", "shoes")
+    if shoe_department and is_basketball_shoe_product(product_data):
         print(f"[TAXONOMY] Basketball shoe -> {_TAXONOMY_BASKETBALL_SHOES}")
         return _TAXONOMY_BASKETBALL_SHOES
 
-    if is_athletic_shoe_product(product_data):
+    if shoe_department and is_athletic_shoe_product(product_data):
         print(f"[TAXONOMY] Athletic shoe (Performance/Spikes/Trail) -> {_TAXONOMY_ATHLETIC_SHOES}")
         return _TAXONOMY_ATHLETIC_SHOES
 
@@ -1172,8 +1203,9 @@ def derive_taxonomy_category(product_data):
             print(f"[TAXONOMY] breadcrumb token {token!r} -> {gid}")
             return gid
 
-    # Title keywords beat coarse mid/product_type (streetwear/tops).
-    title_gid = title_keyword_gid(title)
+    # Title keywords beat coarse mid/product_type (streetwear/tops). Only for clothing and
+    # accessories: "cap" / "hat" inside "Captain America" or "What" must not make a figurine a hat.
+    title_gid = title_keyword_gid(title) if department in (None, "apparel", "accessories") else None
     if title_gid:
         print(f"[TAXONOMY] title keyword -> {title_gid} ({title!r})")
         return title_gid
@@ -1206,6 +1238,9 @@ def derive_taxonomy_category(product_data):
             print(f"[TAXONOMY] breadcrumb coarse L{level} {token!r} -> {STOCKX_COARSE_TO_GID[token]}")
             return STOCKX_COARSE_TO_GID[token]
 
+    if not shoe_department:
+        print(f"[TAXONOMY] No match for StockX department {department!r}; leaving category unset (nightly sync sets it)")
+        return None
     print(f"[TAXONOMY] No match for levels={levels} product_type={pt!r}; defaulting to sneakers")
     return _TAXONOMY_SNEAKERS
 
