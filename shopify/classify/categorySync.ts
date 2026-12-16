@@ -181,7 +181,8 @@ export async function applyCategoryChanges(
       const r = await shopifyGraphQL<{ productUpdate: { userErrors: Array<{ message: string }> } }>(
         `mutation($product: ProductUpdateInput!) { productUpdate(product: $product) { userErrors { field message } } }`,
         { product },
-        { reservePoints: opts.reservePoints, estimatedQueryCost: 10 }
+        // bypassQueue: waiting for the 1000-point reserve must not hold the worker's other Shopify calls.
+        { reservePoints: opts.reservePoints, estimatedQueryCost: 10, bypassQueue: true }
       );
       const ue = r.data?.productUpdate?.userErrors ?? [];
       if (r.errors?.length || ue.length) {
