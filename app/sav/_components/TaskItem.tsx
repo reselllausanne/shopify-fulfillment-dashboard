@@ -78,7 +78,12 @@ export function TaskItem({ item, gorgiasUrl, onChanged, onError }: { item: SavTa
   };
   const href = orderHref(item.channel, item.orderName);
   const parcel = item.kind === "LOST_PARCEL" ? (d?.parcel ?? null) : null;
+  const back = item.kind === "PARCEL_RETURNED" ? (d?.parcelReturn ?? null) : null;
   const facts: string[] = [];
+  if (back) {
+    facts.push(`Parti le ${fmtDay(back.shippedAt)}, retour vers nous annoncé par La Poste le ${fmtDay(back.returnedAt)}${back.carrierStatusText ? ` (${back.carrierStatusText})` : ""}.`);
+    facts.push(`À faire : ${back.guidance}`);
+  }
   if (d?.stockWord) facts.push(`Paire : ${d.stockWord}.`);
   if (d?.qcState && d.seenBy === "WAREHOUSE") facts.push(`Contrôle : ${QC_WORD[d.qcState] ?? d.qcState}${d.condition && d.condition !== "UNKNOWN" ? `, état ${d.condition.toLowerCase()}` : ""}${d.boxCondition && d.boxCondition !== "UNKNOWN" ? `, boîte ${d.boxCondition.toLowerCase()}` : ""}.`);
   if (d?.returnRef) facts.push(`Référence du retour : ${d.returnRef}.`);
@@ -92,6 +97,8 @@ export function TaskItem({ item, gorgiasUrl, onChanged, onError }: { item: SavTa
         {item.channel ? <Chip>{CHANNEL_WORD[item.channel] ?? item.channel}</Chip> : null}
         {item.kind === "LOST_PARCEL" ? (
           <Chip tone={parcel?.movedAt ? "green" : "red"}>{parcel?.movedAt ? "Colis reparti" : "Colis bloqué"}</Chip>
+        ) : item.kind === "PARCEL_RETURNED" ? (
+          <Chip tone="red">Colis revenu</Chip>
         ) : (
           <Chip>{d?.seenBy === "WAREHOUSE" ? "Scannée à l'entrepôt" : "Notée dans le carnet"}</Chip>
         )}
@@ -115,8 +122,8 @@ export function TaskItem({ item, gorgiasUrl, onChanged, onError }: { item: SavTa
         </p>
       ) : null}
       <div className="mt-2 flex flex-wrap items-center gap-2">
-        {parcel ? (
-          <a href={parcel.trackingUrl} target="_blank" rel="noreferrer" className={btnCls()}>
+        {parcel || back ? (
+          <a href={(parcel ?? back)!.trackingUrl} target="_blank" rel="noreferrer" className={btnCls()}>
             Suivi La Poste
           </a>
         ) : null}

@@ -2,7 +2,7 @@ import type { PrismaClient } from "@prisma/client";
 import { isSwissPostOutbound, shopifyOrderIdAliases, toShopifyOrderGid } from "@/app/lib/swissPostCustomerTracking";
 import { savOrderName } from "@/lib/sav/tasks";
 import { swissPostMailpieceIds } from "@/lib/swissPostTracking";
-import { compactTracking, isTerminalStatus, swissPostTrackingLink } from "./stuck";
+import { compactTracking, isFinalStatus, isTerminalStatus, swissPostTrackingLink } from "./stuck";
 
 /**
  * The parcels we sent with Swiss Post and that may still be on their way: Shopify parcels made at the scan
@@ -60,9 +60,10 @@ export type ShopifyOrderFacts = { cancelledAt: Date | null; financialStatus: str
  * Pure: a Shopify parcel worth watching, or null (cancelled or refunded order, not Swiss Post, or a status after which
  * it is not lost: delivered or returned, kept on the record by the watch, or waiting at a post office).
  */
-export function parcelFromShopifyRecord(r: ShopifyRecordRow, order: ShopifyOrderFacts | null | undefined): WatchedParcel | null {
+export function parcelFromShopifyRecord(r: ShopifyRecordRow, order: ShopifyOrderFacts | null | undefined, opts?: { keepUntilFinal?: boolean }): WatchedParcel | null {
   if (order?.cancelledAt || /^refunded$/i.test(String(order?.financialStatus ?? "").trim())) return null;
-  if (isTerminalStatus(r.swissPostStatus)) return null;
+  // keepUntilFinal: a parcel waiting at a post office is still followed (it may come back to us).
+  if (opts?.keepUntilFinal ? isFinalStatus(r.swissPostStatus) : isTerminalStatus(r.swissPostStatus)) return null;
   const number = clean(r.trackingNumber) ?? clean(r.swissPostLabelId) ?? clean(r.swissPostBarcode);
   if (!number || !isSwissPostOutbound({ trackingNumber: number, trackingUrl: r.trackingUrl, trackingCompany: r.trackingCompany })) return null;
   const orderRef = clean(r.shopifyOrderName) ?? clean(order?.orderName) ?? r.shopifyOrderId;
@@ -166,7 +167,7 @@ const PER_SOURCE = 2000;
  * The parcels sent in the last `windowDays` days. Each source is read on its own: one table missing on this
  * database names itself in `warnings` and the others still count.
  */
-export async function listWatchedParcels(db: ParcelDb, opts: { now: Date; windowDays: number }): Promise<{ parcels: WatchedParcel[]; warnings: string[] }> {
+export async function listWatchedParcels(db: ParcelDb, opts: { now: Date; windowDays: number; keepUntilFinal?: boolean }): Promise<{ parcels: WatchedParcel[]; warnings: string[] }> {
   const since = new Date(opts.now.getTime() - opts.windowDays * 86_400_000);
   const warnings: string[] = [];
   const soft = async (label: string, run: () => Promise<Array<WatchedParcel | null>>) => {
@@ -204,7 +205,7 @@ export async function listWatchedParcels(db: ParcelDb, opts: { now: Date; window
       ? await db.shopifyOrder.findMany({ where: { shopifyOrderId: { in: ids } }, select: { shopifyOrderId: true, orderName: true, cancelledAt: true, financialStatus: true } })
       : [];
     const byGid = new Map(orders.map((o) => [toShopifyOrderGid(o.shopifyOrderId), o]));
-    return rows.map((r) => parcelFromShopifyRecord(r, byGid.get(toShopifyOrderGid(r.shopifyOrderId))));
+    return rows.map((r) => parcelFromShopifyRecord(r, byGid.get(toShopifyOrderGid(r.shopifyOrderId)), { keepUntilFinal: opts.keepUntilFinal }));
   });
 
   const galaxus = await soft("Colis Galaxus", async () => {
