@@ -1163,7 +1163,7 @@ export async function POST(req: NextRequest) {
         swissPostStatus = swissRes.ok ? "OK" : `HTTP_${swissRes.status}`;
         if (!swissRes.ok && swissRes.status === 400) {
           // Swiss Post validation reject: no item created → safe to fix data and retry with same key.
-          const validationErrors = parseSwissPostValidationErrors(swissRes.data);
+          const validationErrors = swissRes.validationErrors?.length ? swissRes.validationErrors : parseSwissPostValidationErrors(swissRes.data);
           const rejectMessage = describeSwissPostValidationErrors(validationErrors);
           await failFulfillAttemptBeforeExternal({
             idempotencyKey: activeIdempotencyKey,
