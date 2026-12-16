@@ -33,6 +33,11 @@ export type ReturnIntakeInput = {
   returnRef?: string | null;
   note?: string | null;
   print?: boolean;
+  /**
+   * NO_ORDER: a pair in hand at packing that no open order waits for (surplus buy, order already gone). It enters the
+   * stock like a checked return: own pair, label, rack place. Default: a customer return.
+   */
+  origin?: "CUSTOMER_RETURN" | "NO_ORDER";
 };
 
 export type ReturnPlace = { code: string; shortCode: string } | null;
@@ -113,7 +118,7 @@ export async function intakeCustomerReturn(db: WarehouseDb, input: ReturnIntakeI
         ownerKind: "OWN",
         ownerPartnerId: null,
         agreementId: null,
-        originType: "CUSTOMER_RETURN",
+        originType: input.origin === "NO_ORDER" ? "RECOVERED" : "CUSTOMER_RETURN",
         locationId: landing.locationId,
         condition: input.ok ? "NEW" : "USED",
         boxCondition: input.ok ? "GOOD" : "UNKNOWN",

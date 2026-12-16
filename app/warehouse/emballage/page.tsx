@@ -9,6 +9,7 @@ import { looksLikeManualQuery, shouldAllowScanAutoActions } from "@/app/scan/sca
 import { classifyScan } from "@/lib/warehouse/codes";
 import type { SearchHit, ShippingBoard, ShippingBoardAnswer, ShippingRow, ShippingScan } from "@/lib/warehouse/shipping";
 import { errorMessage, newOpKey, whGesture, whGet, whPost } from "../_lib/api";
+import { NoOrderToStock } from "./NoOrderToStock";
 import { markBook } from "../_lib/book";
 import { setAutoPrintKinds } from "../_lib/autoPrint";
 import { useWarehouse } from "../_lib/context";
@@ -910,11 +911,14 @@ export default function PackingPage() {
           </div>
           {unknownCode ? (
             <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-amber-400 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-100" role="status">
-              <span>
-                <b>Code-barres inconnu : {unknownCode}.</b> Cherche le modèle et la taille, puis « C&apos;est cette paire ». La plus vieille commande part, et le code est retenu.
-              </span>
+              <div className="min-w-0 flex-1 space-y-2">
+                <div>
+                  <b>Aucune commande à expédier pour le code {unknownCode}.</b> Si la boîte porte un autre code que la commande : cherche le modèle et la taille, puis « C&apos;est cette paire » (le code est retenu). Sinon, la paire va en stock.
+                </div>
+                <NoOrderToStock code={unknownCode} />
+              </div>
               <Btn size="sm" onClick={() => setUnknownCode(null)}>
-                Annuler
+                Fermer
               </Btn>
             </div>
           ) : null}
