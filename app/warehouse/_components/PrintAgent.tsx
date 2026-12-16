@@ -1,5 +1,6 @@
 "use client";
 
+import { matchPrinterName } from "../_lib/printerMatch";
 import { useEffect, useRef, useState } from "react";
 import type { ClaimedJob } from "@/lib/warehouse/printing";
 import { ensureQzConnected, isQzSigningWired, listQzPrinters } from "@/app/lib/printStationClient";
@@ -91,8 +92,9 @@ async function printJob(job: AgentJob): Promise<void> {
   const listed = await withTimeout(listQzPrinters(), QZ_ANSWER_TIMEOUT_MS);
   if (listed === TIMED_OUT) throw new Error("QZ Tray ne répond pas (autorisation en attente sur le poste ?)");
   const printers = listed;
-  const match = printers.find((p) => p.trim().toLowerCase() === systemName.toLowerCase());
-  if (!match) throw new Error(`Imprimante introuvable sur ce poste : ${systemName}`);
+  const found = matchPrinterName(systemName, printers);
+  if (!found.match) throw new Error(found.error ?? `Imprimante introuvable sur ce poste : ${systemName}`);
+  const match = found.match;
 
   // Same QZ option builders as the /scan auto-print; the settings come from lib/warehouse/qzPrintConfig.ts
   // (explicit media size, never rotated: the label PDF already has the media's shape).
