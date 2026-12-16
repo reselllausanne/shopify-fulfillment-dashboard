@@ -66,6 +66,7 @@ import {
   stockxCheckoutSizeToken,
   stockxSizeQueryFromKickdbLabel,
   inferBrandFromTitle,
+  preferPlainKickdbUsOverYouth,
 } from "@/lib/stockxAutoCheckout/sizeUsFallback";
 import { linkStockxBuyToShopify } from "@/lib/stockxAutoCheckout/linkAfterBuy";
 import { galaxusLinkFailResult, linkStockxBuyToGalaxus } from "@/lib/stockxAutoCheckout/linkAfterBuyGalaxus";
@@ -2647,11 +2648,14 @@ export async function runStockxAutoCheckoutForGalaxusLine(options: {
 
   const sizeUS =
     stockxSizeQueryFromKickdbLabel(c.sizeUsLabel) ??
-    convertEuToUs(c.sizeEU, {
-    title: c.productName,
-    brand: inferBrandFromTitle(c.productName),
-    slug: c.slug,
-  });
+    preferPlainKickdbUsOverYouth(
+      c.sizeUsLabel,
+      convertEuToUs(c.sizeEU, {
+        title: c.productName,
+        brand: inferBrandFromTitle(c.productName),
+        slug: c.slug,
+      })
+    );
   // Hard checkout deep-link — same path every time (lane pick + Place Order).
   const checkoutUrl = buildStockxCheckoutBuyUrl(c.slug, stockxCheckoutSizeToken(sizeUS, c.sizeEU));
 
