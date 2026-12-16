@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { listCupsQueues, matchCupsQueue } from "@/lib/cupsQueues";
 import { isLocalStation, printLabelLocally } from "@/lib/printEnv";
 import { openReturnDecisionTask, type SavTaskDetails } from "@/lib/sav/tasks";
+import { findReturnFileForOrder, receiveReturnFileByPairScan } from "@/shopify/returns/opsReturnFlow";
 import { closeSupplierLineFromReceivedUnit, undoSupplierReceiptOfVoidedUnit } from "@/lib/supplierOrders/autoReceive";
 import { cachedLookupGtinOnline, lookupStyleOnline } from "@/lib/warehouseGtinLookup";
 import { handleStaffRequest } from "@/lib/warehouse/api/http";
@@ -68,7 +69,22 @@ setStyleCatalogLookup(lookupStyleOnline);
  */
 setSaleLineSource(channelSaleLineSource);
 // A pair scanned back opens a task for customer service (lib/sav), plugged in here to keep lib/warehouse isolated.
-setReturnTaskOpener((input) => openReturnDecisionTask({ ...input, details: input.details as SavTaskDetails }));
+// A labelled pair the customer had announced: its return file is received and controlled by that same scan, and the
+// task is the file's (one thread from the parcel to the refund). Looking up the file never blocks the return.
+setReturnTaskOpener(async (input) => {
+  const details = input.details as SavTaskDetails;
+  let fileId = input.marketplaceReturnId ?? null;
+  if (!fileId && details.seenBy === "WAREHOUSE" && details.inspection) {
+    const file = await findReturnFileForOrder(input.channel, input.orderRef).catch(() => null);
+    if (file) {
+      fileId = file.id;
+      await receiveReturnFileByPairScan({ id: file.id, inspection: details.inspection, by: input.by, labelCode: details.labelCode ?? null }).catch((err) =>
+        console.warn("[warehouse] return file not received by the scan:", (err as Error)?.message ?? err)
+      );
+    }
+  }
+  return openReturnDecisionTask({ ...input, marketplaceReturnId: fileId, details });
+});
 // A pair received may be one a supplier order waits for (lib/supplierOrders): its line closes by itself, no button.
 // Plugged in here to keep lib/warehouse isolated; never breaks nor slows the reception.
 setReceivedUnitListener((db, facts) => closeSupplierLineFromReceivedUnit(db, facts));

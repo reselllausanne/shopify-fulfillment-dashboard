@@ -401,8 +401,9 @@ export async function returnUnitToStock(
         outReason: null,
         outAt: null,
         qcState,
-        // The sale right is never given back by a return: it is a decision, taken after the control.
-        saleState: qcState === "QUARANTINE" ? "BLOCKED" : "STORAGE_ONLY",
+        // Checked « ok » at the desk: a pair that was for sale goes straight back on sale (a depositor's pair at its
+        // own price, ours at our price or the catalogue's). A doubt blocks it; « to be checked » keeps it in storage.
+        saleState: qcState === "QUARANTINE" ? "BLOCKED" : qcState === "PASSED" && unit.saleState === "SALE_AUTHORIZED" ? "SALE_AUTHORIZED" : "STORAGE_ONLY",
         ...(input.condition ? { condition: input.condition } : {}),
         ...(input.boxCondition ? { boxCondition: input.boxCondition } : {}),
         ...(note && qcState === "QUARANTINE" ? { conditionNote: note } : {}),

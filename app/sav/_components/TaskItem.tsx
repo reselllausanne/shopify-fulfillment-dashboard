@@ -3,10 +3,10 @@
 import Link from "next/link";
 import { useState } from "react";
 import { TRACKING_STOP_DAYS, businessDaysSince, silentSince } from "@/lib/lostParcel/stuck";
-import type { LostParcelFacts, SavTaskRow } from "@/lib/sav/tasks";
+import { inspectionWords, type LostParcelFacts, type SavTaskRow } from "@/lib/sav/tasks";
 import { Btn, Chip, WHO, btnCls, fieldCls, fmtDay, fmtDayTime, savApi } from "./ui";
 
-export const CHANNEL_WORD: Record<string, string> = { SHOPIFY: "Shopify", GALAXUS_DIRECT: "Galaxus direct", GALAXUS_WAREHOUSE: "Galaxus entrepôt", DECATHLON: "Decathlon" };
+export const CHANNEL_WORD: Record<string, string> = { SHOPIFY: "Shopify", GALAXUS: "Galaxus", GALAXUS_DIRECT: "Galaxus direct", GALAXUS_WAREHOUSE: "Galaxus entrepôt", DECATHLON: "Decathlon" };
 const QC_WORD: Record<string, string> = { PENDING: "contrôle à faire", QUARANTINE: "quarantaine", PASSED: "contrôlée" };
 
 /** Where the order can be looked at: the order file for Shopify, the channel's page otherwise. */
@@ -14,6 +14,7 @@ export function orderHref(channel: string | null | undefined, orderName: string)
   const ch = String(channel ?? "").toUpperCase();
   if (!channel || ch.startsWith("SHOPIFY")) return `/sav/commande?q=${encodeURIComponent(orderName)}`;
   if (ch === "GALAXUS_DIRECT") return "/galaxus/direct-delivery";
+  if (ch === "GALAXUS") return "/galaxus/warehouse";
   if (ch === "GALAXUS_WAREHOUSE") return "/galaxus/warehouse";
   if (ch === "DECATHLON") return "/decathlon/orders";
   return null;
@@ -85,7 +86,10 @@ export function TaskItem({ item, gorgiasUrl, onChanged, onError }: { item: SavTa
     facts.push(`À faire : ${back.guidance}`);
   }
   if (d?.stockWord) facts.push(`Paire : ${d.stockWord}.`);
-  if (d?.qcState && d.seenBy === "WAREHOUSE") facts.push(`Contrôle : ${QC_WORD[d.qcState] ?? d.qcState}${d.condition && d.condition !== "UNKNOWN" ? `, état ${d.condition.toLowerCase()}` : ""}${d.boxCondition && d.boxCondition !== "UNKNOWN" ? `, boîte ${d.boxCondition.toLowerCase()}` : ""}.`);
+  if (d?.inspection) facts.push(`Vu au comptoir retours : ${inspectionWords(d.inspection)}${d.pairsSeen && d.pairsSeen > 1 ? ` (${d.pairsSeen} paires de ce retour)` : ""}.`);
+  else if (d?.qcState && d.seenBy === "WAREHOUSE") facts.push(`Contrôle : ${QC_WORD[d.qcState] ?? d.qcState}${d.condition && d.condition !== "UNKNOWN" ? `, état ${d.condition.toLowerCase()}` : ""}${d.boxCondition && d.boxCondition !== "UNKNOWN" ? `, boîte ${d.boxCondition.toLowerCase()}` : ""}.`);
+  if (item.kind === "RETURN_DECISION" && item.channel && !item.channel.toUpperCase().startsWith("SHOPIFY")) facts.push(`Le remboursement se fait sur le portail ${CHANNEL_WORD[item.channel] ?? item.channel} ; écrire ici ce qui a été fait.`);
+  else if (item.kind === "RETURN_DECISION" && item.marketplaceReturnId) facts.push("Rembourser depuis la fiche commande : cette tâche se ferme alors toute seule.");
   if (d?.returnRef) facts.push(`Référence du retour : ${d.returnRef}.`);
   if (d?.note && d.qcState !== "QUARANTINE") facts.push(`Note de l'entrepôt : ${d.note}`);
   if (d?.soldChf) facts.push(`Vendue ${d.soldChf.toFixed(2)} CHF.`);

@@ -6,11 +6,19 @@ import type { ReturnPair } from "@/shopify/returns/returnPairs";
 import { Btn, Modal, Thumb, Toggle, cx, inputCls } from "../_components/ui";
 import { ReturnIntakePairs } from "./ReturnIntake";
 
-export type InspectTarget = { id: string; orderName: string; product: string; imageUrl?: string | null };
+export type InspectTarget = { id: string; orderName: string; product: string; imageUrl?: string | null; platform?: string | null };
+
+/** Who takes it from here, per channel: the SAV sheet for the shop, the marketplace portal otherwise. */
+export function nextStepWords(platform: string | null | undefined, restocked: boolean): string {
+  const p = String(platform ?? "shopify").toLowerCase();
+  const where = p === "shopify" ? "Le SAV décide du remboursement depuis la fiche commande." : p === "decathlon" ? "Le SAV a sa tâche : remboursement sur le portail Decathlon." : p.startsWith("galaxus") ? "Le SAV a sa tâche : à régler avec Galaxus." : "Le SAV a sa tâche.";
+  return restocked ? where : `Mettre la paire de côté. ${where}`;
+}
 
 /**
  * The parcel is on the bench: the warehouse says in which state the pair came back, nothing else. No customer, no
- * amounts, no refund: customer service does those from its own file. Same server action as that file.
+ * amounts, no refund: customer service does those from its own file (its task opens by itself from this gesture,
+ * whatever the channel). Same server action as that file.
  */
 export function InspectReturnModal({ target, onClose, onDone }: { target: InspectTarget; onClose: () => void; onDone: (message: string) => void }) {
   const [condition, setCondition] = useState<Condition | null>(null);
@@ -35,7 +43,7 @@ export function InspectReturnModal({ target, onClose, onDone }: { target: Inspec
       const data = await res.json().catch(() => null);
       if (!res.ok || data?.ok === false) throw new Error(String(data?.message ?? `Erreur ${res.status}`));
       if (!data?.restocked) {
-        onDone(`${target.orderName} contrôlé. Mettre la paire de côté : le service client décide.`);
+        onDone(`${target.orderName} contrôlé. ${nextStepWords(target.platform, false)}`);
         return;
       }
       setIntake({ orderName: String(data.orderName ?? target.orderName), pairs: Array.isArray(data.pairs) ? data.pairs : [] });
@@ -51,10 +59,10 @@ export function InspectReturnModal({ target, onClose, onDone }: { target: Inspec
       <Modal
         open
         title={`Retour ${target.orderName} : en stock`}
-        onClose={() => onDone(`${target.orderName} contrôlé : paire rentrée en stock entrepôt.`)}
+        onClose={() => onDone(`${target.orderName} contrôlé : paire rentrée en stock entrepôt. ${nextStepWords(target.platform, true)}`)}
         footer={
           <div className="flex justify-end">
-            <Btn variant="primary" onClick={() => onDone(`${target.orderName} contrôlé : paire rentrée en stock entrepôt.`)}>
+            <Btn variant="primary" onClick={() => onDone(`${target.orderName} contrôlé : paire rentrée en stock entrepôt. ${nextStepWords(target.platform, true)}`)}>
               Terminé
             </Btn>
           </div>

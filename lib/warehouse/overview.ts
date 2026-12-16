@@ -6,6 +6,7 @@ import { listBatches, type BatchRow } from "./batches";
 import { getPutawayBacklog, type PutawayBacklog } from "./boxRules";
 import { findPutawayIssues } from "./heal";
 import { getSite, type SiteRow } from "./locations";
+import { countReturnsToPrice } from "./ownPrices";
 
 /**
  * "Vue d'ensemble" for one site: open batches, pairs to put away, blocked tasks, discrepancies
@@ -40,6 +41,8 @@ export type Overview = {
   /** C29: can the database and the journal sink still take writes? */
   health: { databaseReadOnly: boolean; journalSinkFreeMb: number | null; journalSinkWritable: boolean | null };
   partnerRequestsOpen: number;
+  /** Our own pairs back from a customer whose price was not looked at since (nothing is discounted by itself). */
+  returnsToPrice: number;
   openBatches: BatchRow[];
   alerts: OverviewAlert[];
 };
@@ -61,9 +64,10 @@ export async function getOverview(conn: WarehouseConn, siteIdOrCode: string): Pr
   const site = await getSite(conn, siteIdOrCode);
   const staleHours = staleTaskHours();
   // One wave: every read below only needs the site (each round trip to the database costs ~35 ms).
-  const [backlog, putawayIssues, stock, capacity, putaway, exceptions, printing, journal, requests, openBatches, today, dbState, sink] = await Promise.all([
+  const [backlog, putawayIssues, returnsToPrice, stock, capacity, putaway, exceptions, printing, journal, requests, openBatches, today, dbState, sink] = await Promise.all([
     getPutawayBacklog(conn, site.id),
     findPutawayIssues(conn, site.id),
+    countReturnsToPrice(conn, site.id).catch(() => 0),
     conn.$queryRaw<any[]>(Prisma.sql`
       SELECT count(*) FILTER (WHERE u."presence" = 'PRESENT')::int AS "present",
              count(*) FILTER (WHERE u."presence" = 'PRESENT' AND l."kind" IN ('LEVEL', 'STORAGE'))::int AS "shelved",
@@ -205,6 +209,7 @@ export async function getOverview(conn: WarehouseConn, siteIdOrCode: string): Pr
     today: { day: today[0].day, timezone: site.timezone, pairsEntered: today[0].entered, pairsShelved: today[0].shelved },
     health: { databaseReadOnly: Boolean(dbState[0]?.readOnly), journalSinkFreeMb: sink.freeMb, journalSinkWritable: sink.writable },
     partnerRequestsOpen: requests[0].n,
+    returnsToPrice,
     openBatches,
     alerts,
   };

@@ -4940,6 +4940,8 @@ model SavTask {
   /// Order book unit, when the pair is known there.
   unitId    String?
   lineId    String?
+  /// The return file (MarketplaceReturn.id) the parcel belongs to, when the task comes from one.
+  marketplaceReturnId String?
   title     String
   details   Json?
   /// OPEN | DONE | DISMISSED
@@ -4952,6 +4954,7 @@ model SavTask {
   updatedAt DateTime  @default(now()) @updatedAt
 
   @@index([status, createdAt])
+  @@index([marketplaceReturnId])
   @@index([orderName])
   @@index([unitId])
   @@schema("public")

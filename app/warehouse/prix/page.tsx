@@ -1,5 +1,6 @@
 "use client";
 
+import { useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import type { OwnPriceRow } from "@/lib/warehouse/ownPrices";
 import { errorMessage, newOpKey, whGet, whPost } from "../_lib/api";
@@ -15,11 +16,15 @@ const chf = (n: number | null | undefined) => (n == null ? "—" : `${n.toFixed(
  * price of ours a pair sells at the catalogue price (the StockX-based price the Galaxus feed publishes); a price typed
  * here replaces it for every own pair of the line. Depositors' pairs are priced by the depositors themselves.
  */
+type Only = "ALL" | "PRICED" | "UNPRICED" | "RETURNED";
+
 export default function OwnPricesPage() {
   const wh = useWarehouse();
+  const params = useSearchParams();
   const [search, setSearch] = useState("");
   const [term, setTerm] = useState("");
-  const [only, setOnly] = useState<"ALL" | "PRICED" | "UNPRICED">("ALL");
+  // `?only=RETURNED` comes from the overview's « Retours à repricer » block.
+  const [only, setOnly] = useState<Only>(() => (["PRICED", "UNPRICED", "RETURNED"].includes(String(params.get("only"))) ? (params.get("only") as Only) : "ALL"));
   useEffect(() => {
     const t = setTimeout(() => setTerm(search.trim()), 300);
     return () => clearTimeout(t);
@@ -59,17 +64,18 @@ export default function OwnPricesPage() {
     <div className="space-y-4">
       <PageHeader
         title="Prix du stock"
-        subtitle="Nos propres paires en rayon. Sans prix saisi, une paire part au prix catalogue (prix StockX du flux). Un prix saisi ici vaut pour toutes les paires de la ligne et remplace le prix catalogue sur les canaux."
+        subtitle="Nos propres paires en rayon. Sans prix saisi, une paire part au prix catalogue (prix StockX du flux). Un prix saisi ici vaut pour toutes les paires de la ligne et remplace le prix catalogue sur les canaux. Une paire revenue d'un client demande un regard sur son prix : rien ne baisse tout seul."
       />
       <div className="flex flex-wrap items-center gap-3">
         <input className={inputCls + " w-72"} placeholder="Modèle, marque, code article ou code-barres" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Rechercher" />
-        <Segmented<"ALL" | "PRICED" | "UNPRICED">
+        <Segmented<Only>
           value={only}
           onChange={setOnly}
           options={[
             { value: "ALL", label: "Toutes" },
             { value: "PRICED", label: "Avec notre prix" },
             { value: "UNPRICED", label: "Au prix catalogue" },
+            { value: "RETURNED", label: "Retours à repricer" },
           ]}
         />
         {list.data ? (
@@ -136,6 +142,13 @@ function PriceRow({ row, readOnly, onSave }: { row: OwnPriceRow; readOnly: boole
       <Td className="text-right tabular-nums">
         {row.present}
         {row.sellable < row.present ? <div className="text-xs text-amber-700">{row.present - row.sellable} pas en vente</div> : null}
+        {row.returnedToPrice > 0 ? (
+          <div className="mt-1">
+            <Chip tone="amber">
+              {row.returnedToPrice > 1 ? `${row.returnedToPrice} retours` : "Retour"} : prix à revoir{row.lastReturnedAt ? ` (${fmtDateTime(row.lastReturnedAt)})` : ""}
+            </Chip>
+          </div>
+        ) : null}
       </Td>
       <Td className="text-right tabular-nums">
         {row.catalogPrice === null ? <Chip tone="amber">Aucun prix connu</Chip> : chf(row.catalogPrice)}
