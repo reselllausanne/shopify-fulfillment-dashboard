@@ -55,7 +55,7 @@ export { ensurePutawayTaskTx };
 type Slot = { id: string; code: string; shortCode: string };
 
 /**
- * Atomically reserve one place on the first usable level in walk order (same variant first, so
+ * Atomically reserve one place on the first usable level, rack A first then in walk order (same variant first, so
  * identical models end up together). The box format is NOT a filter (W-53): any box fits any level, the
  * format is only shown to the operator. The product family (W-54) IS a filter. Returns null when no level is free.
  */
@@ -77,14 +77,17 @@ async function reserveSlotTx(
         AND "status" = 'ACTIVE' AND "manuallyFull" = false AND "occupiedCount" + "reservedCount" < "capacity"
       RETURNING "id", "code", "shortCode"`);
 
+  // Rack by rack, the first rack (A) first: every rack restarts its walk numbers at 10101, so the walk sequence alone
+  // would send a pair to the first level of the last rack (C-01-01-1) while a hole waits on rack B.
+  const order = Prisma.sql`l."sector" NULLS LAST, l."walkSequence", l."code"`;
   const sameItem = Prisma.sql`
     SELECT l."id" FROM "WarehouseLocation" l
     WHERE ${free} AND l."id" IN (
       SELECT u."currentLocationId" FROM "WarehouseUnit" u
       WHERE u."itemId" = ${input.itemId} AND u."presence" = 'PRESENT' AND u."currentSiteId" = ${input.siteId})
-    ORDER BY l."walkSequence", l."code" LIMIT 1`;
+    ORDER BY ${order} LIMIT 1`;
   const anyLevel = Prisma.sql`
-    SELECT l."id" FROM "WarehouseLocation" l WHERE ${free} ORDER BY l."walkSequence", l."code" LIMIT 1`;
+    SELECT l."id" FROM "WarehouseLocation" l WHERE ${free} ORDER BY ${order} LIMIT 1`;
 
   for (const [candidate, skipLocked] of [
     [sameItem, true],
