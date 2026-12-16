@@ -99,7 +99,8 @@ function normalizeLineKey(line: ComparableLine): string {
     line.providerKey ?? "",
     line.quantity,
     line.qtyConfirmed ?? "",
-    String(line.vatRate ?? ""),
+    // vatRate left out: derived from taxAmountPerUnit and unitNetPrice (compared here), and filled in later on old
+    // lines (scripts/backfill-galaxus-line-vat-rate.ts); a difference there alone must not rewrite the lines.
     line.taxAmountPerUnit ?? "",
     String(line.unitNetPrice ?? ""),
     String(line.lineNetAmount ?? ""),
