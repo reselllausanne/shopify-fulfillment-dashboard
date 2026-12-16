@@ -71,8 +71,8 @@ export function explainNothing(scan: ScanResult, code: string, registry: string 
   if (registry) return { title: registry, lines };
   const gtinLike = /^\d{8}$|^\d{12,14}$/.test(code.replace(/\s+/g, ""));
   return {
-    title: gtinLike ? "Code-barres inconnu : aucune commande ne porte ce code." : "Code inconnu : ni colis attendu, ni commande.",
-    lines: lines.length ? lines : [gtinLike ? "Chercher le modèle et la taille dans la liste, puis « C'est cette paire » : le code sera retenu." : "Vérifier le numéro (étiquette StockX, UPS, DHL) ou chercher la commande par SKU ou nom."],
+    title: gtinLike ? "Aucune commande à expédier ne porte ce code-barres." : "Code inconnu : ni colis attendu, ni commande.",
+    lines: lines.length ? lines : [gtinLike ? "Autre code que la commande : chercher le modèle et la taille, puis « C'est cette paire ». Sinon : « Rentrer en stock »." : "Vérifier le numéro (étiquette StockX, UPS, DHL) ou chercher la commande par SKU ou nom."],
   };
 }
 

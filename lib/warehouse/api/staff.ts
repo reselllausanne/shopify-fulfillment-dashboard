@@ -1250,6 +1250,7 @@ const routes: StaffRoute[] = [
           orderRef,
           returnRef,
           note: str(c.body.note) ?? null,
+          origin: c.body.origin === "NO_ORDER" ? "NO_ORDER" : "CUSTOMER_RETURN",
         },
         c.ctx
       );

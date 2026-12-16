@@ -35,6 +35,6 @@ describe("explainNothing", () => {
   });
 
   it("says an unknown barcode is unknown", () => {
-    expect(explainNothing(base, "4064037123456", null).title).toMatch(/Code-barres inconnu/);
+    expect(explainNothing(base, "4064037123456", null).title).toMatch(/Aucune commande à expédier/);
   });
 });
