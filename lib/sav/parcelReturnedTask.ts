@@ -65,12 +65,23 @@ export async function openParcelReturnedTask(input: {
   if (existing) {
     if (existing.status !== "OPEN") return { task: toSavTaskRow(existing), created: false };
     const details: SavTaskDetails = { ...((existing.details as SavTaskDetails | null) ?? {}), parcelReturn, returnRef: parcelReturn.returnFileId ?? undefined };
-    const row = await prisma.savTask.update({ where: { id: existing.id }, data: { title, details: details as object } });
+    const fileId = clean(parcelReturn.returnFileId, 60);
+    const row = await prisma.savTask.update({ where: { id: existing.id }, data: { title, details: details as object, ...(fileId ? { marketplaceReturnId: fileId } : {}) } });
     return { task: toSavTaskRow(row), created: false };
   }
   const details: SavTaskDetails = { parcelReturn, returnRef: parcelReturn.returnFileId ?? undefined, stockWord: "colis en route vers nous : la paire rentre en stock au scan de l'entrepôt" };
   const row = await prisma.savTask.create({
-    data: { kind: PARCEL_RETURNED_KIND, orderName, channel: clean(input.channel, 40), orderRef: clean(input.orderRef, 80), title, details: details as object, createdBy: PARCEL_RETURNED_ACTOR },
+    data: {
+      kind: PARCEL_RETURNED_KIND,
+      orderName,
+      channel: clean(input.channel, 40),
+      orderRef: clean(input.orderRef, 80),
+      // The return file link: the warehouse scan finds this task through it and completes it instead of opening a second one.
+      marketplaceReturnId: clean(parcelReturn.returnFileId, 60),
+      title,
+      details: details as object,
+      createdBy: PARCEL_RETURNED_ACTOR,
+    },
   });
   return { task: toSavTaskRow(row), created: true };
 }

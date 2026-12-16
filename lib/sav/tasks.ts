@@ -222,6 +222,14 @@ const clean = (v: unknown, max = 200) => {
   return s ? s.slice(0, max) : null;
 };
 
+/** Pure: the "Colis revenu" title once the parcel is back on the shelf (the scan said what it holds). */
+export function parcelTaskBackTitle(title: string, d: Pick<SavTaskDetails, "productName" | "sizeLabel" | "location">): string {
+  const base = title.replace(/ Revenu à l'entrepôt.*$/, "").replace(/ Réexpédier ou rembourser \?$/, "");
+  const what = [d.productName, d.sizeLabel].filter(Boolean).join(" ");
+  const where = d.location ? `, ${d.location}` : "";
+  return `${base} Revenu à l'entrepôt${what ? ` : ${what}` : ""}${where}. Réexpédier ou rembourser ?`;
+}
+
 /**
  * A returned pair was seen: one open task per pair, or per return file when the parcel came with one (its pairs
  * share the task). Seen again (scanned twice, scanned after the order book already said "returned", a second
@@ -264,6 +272,23 @@ export async function openReturnDecisionTask(input: {
     ...(!unitId && !details.warehouseUnitId && lineId ? [{ orderName, lineId }] : []),
   ];
   const existing = sameUnit.length ? await prisma.savTask.findFirst({ where: { kind: "RETURN_DECISION", status: "OPEN", OR: sameUnit }, orderBy: { createdAt: "desc" } }) : null;
+  // An undelivered parcel already has its "Colis revenu" task (opened by the parcel watch): the scan completes
+  // that one with what the warehouse saw, never a second task for the same parcel.
+  const parcelTask = !existing && fileId ? await prisma.savTask.findFirst({ where: { kind: "PARCEL_RETURNED", status: "OPEN", marketplaceReturnId: fileId }, orderBy: { createdAt: "desc" } }) : null;
+  if (parcelTask) {
+    const before = (parcelTask.details as SavTaskDetails | null) ?? {};
+    const merged: SavTaskDetails = { ...before, ...details, parcelReturn: before.parcelReturn ?? null, pairsSeen: (before.pairsSeen ?? 0) + (details.warehouseUnitId && details.warehouseUnitId !== before.warehouseUnitId ? 1 : 0) || null };
+    const row = await prisma.savTask.update({
+      where: { id: parcelTask.id },
+      data: {
+        title: parcelTaskBackTitle(parcelTask.title, merged),
+        details: merged as object,
+        unitId: unitId ?? parcelTask.unitId,
+        lineId: lineId ?? parcelTask.lineId,
+      },
+    });
+    return toRow(row);
+  }
   if (existing) {
     const before = (existing.details as SavTaskDetails | null) ?? { seenBy: details.seenBy };
     // A second pair of the same return file: the task counts it, the newest pair's facts win.
@@ -297,7 +322,7 @@ export async function closeReturnTasksForFile(marketplaceReturnId: string, decis
   const id = clean(marketplaceReturnId, 60);
   if (!id) return 0;
   const done = await prisma.savTask.updateMany({
-    where: { kind: "RETURN_DECISION", status: "OPEN", marketplaceReturnId: id },
+    where: { kind: { in: ["RETURN_DECISION", "PARCEL_RETURNED"] }, status: "OPEN", marketplaceReturnId: id },
     data: { status: "DONE", decision: clean(decision, 800), decidedBy: clean(by, 40) ?? "sav", decidedAt: new Date() },
   });
   return done.count;
