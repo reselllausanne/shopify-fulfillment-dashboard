@@ -20,14 +20,14 @@ export type Ident =
   | { step: "candidates"; gtin: string; checksumValid: boolean; candidates: CatalogCandidate[]; agree: boolean }
   | { step: "items"; gtin: string; checksumValid: boolean; items: ItemSummary[] }
   | { step: "unknown"; gtin: string | null; checksumValid: boolean; liveLookup?: LiveLookupOutcome }
-  | { step: "ready"; gtin: string | null; item: ItemSummary | null; candidate: CatalogCandidate | null };
+  | { step: "ready"; gtin: string | null; item: ItemSummary | null; candidate: CatalogCandidate | null; warning?: string | null };
 
 export const NO_IDENT: Ident = { step: "none" };
 
 export function identFromGtin(res: GtinResolution): Ident {
   switch (res.status) {
     case "ITEM":
-      return { step: "ready", gtin: res.gtin, item: res.item, candidate: null };
+      return { step: "ready", gtin: res.gtin, item: res.item, candidate: null, warning: res.warning ?? null };
     case "AMBIGUOUS_ITEMS":
       return { step: "items", gtin: res.gtin, checksumValid: res.checksumValid, items: res.items };
     case "CANDIDATES":
@@ -430,6 +430,11 @@ export function ConfirmBoxCard({
   return (
     <div className="rounded-lg border-2 border-amber-400 bg-white p-4 dark:bg-slate-900">
       <ItemHero item={view} gtin={ident.gtin} />
+      {ident.warning ? (
+        <Notice tone="amber" className="mt-3">
+          {ident.warning}
+        </Notice>
+      ) : null}
       {!ident.item && ident.candidate ? <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">Fiche du catalogue : la variante sera ajoutée à l'entrepôt à la confirmation.</p> : null}
 
       <div className="mt-4 flex flex-wrap items-end gap-x-4 gap-y-3">

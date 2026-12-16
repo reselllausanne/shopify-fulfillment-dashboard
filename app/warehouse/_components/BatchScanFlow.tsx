@@ -340,13 +340,15 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
         const next = identFromGtin(res.resolution);
         const bad = res.resolution.checksumValid ? "" : " Clé de contrôle du code-barres invalide : vérifiez la lecture.";
         // A single known variant on a stock-take: the pair is the scan. Labels print when the level ends.
-        if (stockTake && session && next.step === "ready" && res.resolution.checksumValid) {
+        // Not when the sources disagree on the barcode: the operator reads the box first.
+        if (stockTake && session && next.step === "ready" && res.resolution.checksumValid && !next.warning) {
           await createReady(next);
           return;
         }
         setIdent(next);
         setOptions(DEFAULT_BOX_OPTIONS);
-        if (next.step === "ready") flow.notify("warn", `Variante identifiée : vérifiez, puis confirmez.${bad}`);
+        if (next.step === "ready" && next.warning) flow.notify("error", "Code-barres à vérifier : les sources ne décrivent pas la même paire.", next.warning);
+        else if (next.step === "ready") flow.notify("warn", `Variante identifiée : vérifiez, puis confirmez.${bad}`);
         else if (next.step === "unknown") flow.notify("error", `Code-barres inconnu (${res.resolution.gtin}) : identifiez la boîte.${bad}`);
         else flow.notify("warn", `Plusieurs variantes possibles : choisissez la bonne.${bad}`);
         return;
