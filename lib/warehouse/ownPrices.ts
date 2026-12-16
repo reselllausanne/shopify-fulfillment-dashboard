@@ -1,0 +1,127 @@
+import { Prisma } from "@prisma/client";
+import type { WarehouseConn, WarehouseDb } from "./db";
+import { invalid, notFound } from "./errors";
+import { runOperation, type OperationResult } from "./operations";
+import { setUnitPrice } from "./pricing";
+import type { ActorContext } from "./types";
+import { readCatalogPrices } from "./sales";
+
+/**
+ * Prices of OUR OWN pairs in the warehouse (ownerKind OWN): the stock bought on StockX and the customer returns,
+ * sold from the shelves in 2 days. We are our own depositor here: no agreement, no commission.
+ *
+ * Without a price of ours, an own pair goes out at the catalogue price (what the channel feed publishes for the
+ * elected offer of its barcode, usually the StockX-based price; read through the source the application plugs in). A price set here (one per model and size, every
+ * own pair of the variant gets it) replaces that: it is the validated unit price the channel mirror and the choice
+ * of the pair that sells already read (lib/warehouseChannelStock, lib/warehouse/pairChoice). Clearing it goes back
+ * to the catalogue price. Nothing here talks to a channel: the mirror carries the change at its next pass.
+ */
+
+export type OwnPriceRow = {
+  itemId: string;
+  gtin: string | null;
+  itemName: string;
+  itemBrand: string | null;
+  itemStyleCode: string | null;
+  itemSizeLabel: string | null;
+  itemImageUrl: string | null;
+  /** Own pairs on site (present), and those among them that may sell (checked, not blocked). */
+  present: number;
+  sellable: number;
+  /** Our price, when set (the min validated price of those pairs; `mixed` when they differ). */
+  ourPrice: number | null;
+  mixed: boolean;
+  /** The catalogue price the pairs sell at without a price of ours (null = unknown: no offer elected). */
+  catalogPrice: number | null;
+  /** Cheapest price of a depositor's pair of the same variant, when one is for sale: the one the channel picks first if lower. */
+  partnerPrice: number | null;
+  lastReceivedAt: string | null;
+};
+
+export async function listOwnPrices(
+  conn: WarehouseConn,
+  input: { search?: string | null; only?: "PRICED" | "UNPRICED" | null; limit?: number; offset?: number } = {}
+): Promise<{ items: OwnPriceRow[]; total: number }> {
+  const limit = Math.min(300, Math.max(1, input.limit ?? 100));
+  const offset = Math.max(0, input.offset ?? 0);
+  const where: Prisma.Sql[] = [];
+  const term = input.search?.trim();
+  if (term) {
+    const like = `%${term}%`;
+    where.push(Prisma.sql`(i."name" ILIKE ${like} OR i."brand" ILIKE ${like} OR i."styleCode" ILIKE ${like} OR i."gtin" LIKE ${`%${term.replace(/\D/g, "") || "§"}%`})`);
+  }
+  if (input.only === "PRICED") where.push(Prisma.sql`g."ourPrice" IS NOT NULL`);
+  if (input.only === "UNPRICED") where.push(Prisma.sql`g."ourPrice" IS NULL`);
+  const filter = where.length ? Prisma.sql`WHERE ${Prisma.join(where, " AND ")}` : Prisma.empty;
+  const rows = await conn.$queryRaw<(OwnPriceRow & { total: number })[]>(Prisma.sql`
+    WITH g AS (
+      SELECT u."itemId",
+             count(*)::int AS "present",
+             count(*) FILTER (WHERE u."qcState" = 'PASSED' AND u."saleState" <> 'BLOCKED')::int AS "sellable",
+             min(v."publicPrice")::float8 AS "ourPrice",
+             (count(DISTINCT v."publicPrice") > 1 OR (count(v."id") > 0 AND count(v."id") < count(*)))::bool AS "mixed",
+             max(u."receivedAt") AS "lastReceivedAt"
+      FROM "WarehouseUnit" u
+      LEFT JOIN "WarehouseUnitPrice" v ON v."unitId" = u."id" AND v."status" = 'VALIDATED' AND v."currency" = 'CHF' AND v."publicPrice" > 0
+      WHERE u."ownerKind" = 'OWN' AND u."presence" = 'PRESENT'
+      GROUP BY u."itemId"),
+    p AS (
+      SELECT u."itemId", min(v."publicPrice")::float8 AS "partnerPrice"
+      FROM "WarehouseUnit" u JOIN "WarehouseUnitPrice" v ON v."unitId" = u."id" AND v."status" = 'VALIDATED' AND v."publicPrice" > 0
+      WHERE u."ownerKind" = 'PARTNER' AND u."presence" = 'PRESENT' AND u."saleState" = 'SALE_AUTHORIZED'
+      GROUP BY u."itemId")
+    SELECT g."itemId", i."gtin", i."name" AS "itemName", i."brand" AS "itemBrand", i."styleCode" AS "itemStyleCode", i."sizeLabel" AS "itemSizeLabel",
+           i."imageUrl" AS "itemImageUrl", g."present", g."sellable", g."ourPrice", g."mixed", p."partnerPrice", g."lastReceivedAt",
+           count(*) OVER ()::int AS "total"
+    FROM g JOIN "WarehouseItem" i ON i."id" = g."itemId" LEFT JOIN p ON p."itemId" = g."itemId"
+    ${filter}
+    ORDER BY i."name", i."sizeLabel", g."itemId" LIMIT ${limit} OFFSET ${offset}`);
+  const catalog = await readCatalogPrices(rows.map((r) => r.gtin).filter((g): g is string => Boolean(g)), false);
+  const items = rows.map(({ total: _t, ...r }) => ({
+    ...r,
+    ourPrice: r.ourPrice == null ? null : Number(r.ourPrice),
+    partnerPrice: r.partnerPrice == null ? null : Number(r.partnerPrice),
+    catalogPrice: catalogFor(catalog, r.gtin),
+    lastReceivedAt: r.lastReceivedAt ? new Date(r.lastReceivedAt as unknown as string).toISOString() : null,
+  }));
+  return { items, total: rows[0]?.total ?? 0 };
+}
+
+function catalogFor(map: Map<string, number>, gtin: string | null): number | null {
+  if (!gtin) return null;
+  const digits = gtin.replace(/\D/g, "");
+  for (const k of [digits, digits.replace(/^0+/, ""), digits.padStart(13, "0"), digits.padStart(14, "0")]) {
+    const v = map.get(k);
+    if (v != null) return v;
+  }
+  return null;
+}
+
+/**
+ * Our price for every own pair of one variant (null clears it: back to the catalogue price). One operation per
+ * pair underneath (`<opKey>:<unitId>`), so a retry never doubles a price.
+ */
+export async function setOwnItemPrice(
+  db: WarehouseDb,
+  input: { opKey: string; itemId: string; publicPrice: number | string | null; note?: string | null },
+  ctx: ActorContext
+): Promise<OperationResult<{ itemId: string; units: number; publicPrice: number | null }>> {
+  const raw = input.publicPrice;
+  const price = raw === null || raw === undefined || String(raw).trim() === "" ? null : Number(String(raw).replace(",", "."));
+  if (price !== null && (!Number.isFinite(price) || price <= 0 || price > 100_000)) throw invalid("Prix invalide.");
+  const units = await db.$queryRaw<{ id: string }[]>(Prisma.sql`
+    SELECT "id" FROM "WarehouseUnit" WHERE "itemId" = ${input.itemId} AND "ownerKind" = 'OWN' AND "presence" = 'PRESENT' ORDER BY "id"`);
+  if (!units.length) throw notFound("Paire de notre stock pour ce modèle");
+  if (price !== null) {
+    for (const u of units) {
+      await setUnitPrice(db, { opKey: `${input.opKey}:${u.id}`, unitId: u.id, publicPrice: price, sellerNet: null, currency: "CHF", note: input.note ?? "Prix du stock propre" }, ctx);
+    }
+    return { opKey: input.opKey, replayed: false, itemId: input.itemId, units: units.length, publicPrice: price };
+  }
+  return runOperation(db, { opKey: input.opKey, kind: "OWN_PRICE_CLEAR", request: input, ctx }, async (tx) => {
+    await tx.$executeRaw(Prisma.sql`
+      UPDATE "WarehouseUnitPrice" SET "status" = 'SUPERSEDED', "updatedAt" = now()
+      WHERE "unitId" IN (${Prisma.join(units.map((u) => u.id))}) AND "status" IN ('PROPOSED', 'VALIDATED')`);
+    return { itemId: input.itemId, units: units.length, publicPrice: null };
+  });
+}

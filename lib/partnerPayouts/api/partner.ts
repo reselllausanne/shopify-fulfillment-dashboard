@@ -7,10 +7,11 @@ import { compileRoutes, fail, fileResponse, int, matchRoute, moduleDisabledRespo
 import { isPartnerPayoutsEnabled } from "../config";
 import { defaultNotifier, type ProfileNotifier } from "../notify";
 import { getPartnerBalance, getPartnerProfileView, listPartnerSales, listPartnerStatements } from "../partnerView";
-import { saveProfile } from "../profileDb";
+import { getProfile, saveProfile } from "../profileDb";
+import { debtorFromEnv } from "../config";
 import { zurichDayEnd, zurichDayStart } from "../schedule";
 import { loadAccountStatement, loadPayoutStatement } from "../statementsDb";
-import { accountStatementCsv, payoutStatementCsv, renderAccountStatementHtml, renderPayoutStatementHtml } from "../statements";
+import { accountStatementCsv, payoutStatementCsv, renderAccountStatementHtml, renderPartnerInvoiceHtml, renderPayoutStatementHtml, type InvoiceParties } from "../statements";
 
 /**
  * Partner API of the payouts (`/api/partners/payouts/...`, entry: app/api/partners/payouts/[...path]/route.ts).
@@ -55,6 +56,16 @@ export const partnerPayoutRouteTable: PartnerPayoutRoute[] = [
       return fileResponse(payoutStatementCsv(s), "text/csv; charset=utf-8", `releve-${s.header.statementNumber}.csv`);
     },
   },
+  {
+    // The depositor's invoice to us for one payout (his profile as issuer, our company as recipient).
+    method: "GET",
+    path: "statements/:id/invoice",
+    handler: async (c) => {
+      const s = await loadPayoutStatement(c.db, c.params.id, { partnerId: c.partnerId, visibleToPartner: true });
+      const profile = await getProfile(c.db, c.partnerId);
+      return fileResponse(renderPartnerInvoiceHtml(s, invoiceParties(s.header.partnerName, profile), c.now), "text/html; charset=utf-8");
+    },
+  },
   { method: "GET", path: "sales", handler: (c) => listPartnerSales(c.db, c.partnerId, c.now, { limit: int(c.query.get("limit")), offset: int(c.query.get("offset")) }) },
   {
     method: "GET",
@@ -89,6 +100,25 @@ export const partnerPayoutRouteTable: PartnerPayoutRoute[] = [
       ),
   },
 ];
+
+/** Our company on the depositor's invoice: the payout debtor of the env, else the Bussigny address. */
+function invoiceParties(partnerName: string, profile: Awaited<ReturnType<typeof getProfile>>): InvoiceParties {
+  const d = debtorFromEnv();
+  return {
+    issuer: {
+      name: partnerName,
+      addressLines: profile ? [profile.addressLine1 ?? "", profile.addressLine2 ?? "", [profile.postalCode, profile.city].filter(Boolean).join(" "), profile.country !== "CH" ? profile.country : ""] : [],
+      iban: profile?.iban ?? null,
+      bic: profile?.bic ?? null,
+      accountHolder: profile?.accountHolder ?? null,
+      vatNumber: profile?.vatNumber ?? null,
+    },
+    recipient: {
+      name: d.name ?? "Resell Lausanne",
+      addressLines: [d.street ?? "Chemin de Bas-de-Plan 6", [d.postCode ?? "1030", d.city ?? "Bussigny"].join(" ")],
+    },
+  };
+}
 
 const compiled = compileRoutes(partnerPayoutRouteTable);
 

@@ -12,15 +12,40 @@ import { TEXT_MUTED, cx } from "../_components/ui";
 import { errorMessage, partnerApi } from "../_lib/api";
 import { formatDate, pairs, productTitle } from "../_lib/format";
 import { useApi } from "../_lib/useApi";
+import { BalanceTab, SalesTab } from "../_components/PayoutPanels";
+import { payoutsApi } from "../_lib/payoutsApi";
 
 const NO_PAYOUT_REASON = "Les montants des versements ne sont pas encore calculés ici.";
 
 // No payout is computed for stock in deposit at this stage: the tiles never show an amount.
 const WALLET_TILES = ["Solde", "Disponible", "En attente"];
 
+/** Payouts open: the amounts (sold, commission deducted, net) and the balance, the same figures as Solde. */
+function PaidSalesScreen() {
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        title="Ventes et versements"
+        description="Chaque paire vendue, ce qu'il vous revient une fois la commission déduite, et le prochain versement (toutes les deux semaines)."
+      />
+      <BalanceTab />
+      <SalesTab />
+      <p className={cx("text-sm", TEXT_MUTED)}>
+        Relevés, factures et coordonnées bancaires :{" "}
+        <ButtonLink href="/partners/solde" icon={<ReceiptIcon size={17} />}>
+          Solde et versements
+        </ButtonLink>
+      </p>
+    </div>
+  );
+}
+
 function SalesScreen() {
-  const sales = useApi(() => partnerApi.sales(), []);
+  const open = useApi(() => payoutsApi.enabled(), []);
+  const sales = useApi(() => partnerApi.sales(), [open.data], open.data === false);
   const items = sales.data?.items ?? [];
+  if (open.data === null && !open.error) return <p className={cx("text-sm", TEXT_MUTED)}>Chargement…</p>;
+  if (open.data === true) return <PaidSalesScreen />;
 
   return (
     <div className="space-y-5">

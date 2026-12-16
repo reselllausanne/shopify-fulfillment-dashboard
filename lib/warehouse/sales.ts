@@ -562,7 +562,7 @@ export function setCatalogPriceSource(next: CatalogPriceSource | null): void {
  * Catalogue prices of these barcodes, one batch. `strict`: a failing reader throws (the reservation gesture must not
  * pick a pair on a guess); otherwise it answers « unknown » for all (a list or a screen still shows).
  */
-async function readCatalogPrices(gtins: string[], strict: boolean): Promise<Map<string, number>> {
+export async function readCatalogPrices(gtins: string[], strict: boolean): Promise<Map<string, number>> {
   if (!catalogPriceSource || gtins.length === 0) return new Map();
   try {
     return await catalogPriceSource(gtins);
