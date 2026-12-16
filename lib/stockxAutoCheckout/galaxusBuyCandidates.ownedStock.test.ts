@@ -58,6 +58,15 @@ describe("resolveGalaxusStxBuyCandidate own-stock guard", () => {
     ).rejects.toThrow(/prisma must not be reached/);
   });
 
+  it("a line-override bypasses never-buy (UGG stock-managed) and own stock", async () => {
+    const ugg = { ...stxLine, gtin: "197634810614", providerKey: "STX_197634810614", productName: "Ugg Lo Lowmel (38)" };
+    ownedGtins.add("197634810614");
+    expect(await resolveGalaxusStxBuyCandidate({ order, line: ugg })).toEqual({ ok: false, reason: "never_buy_stockx" });
+    await expect(resolveGalaxusStxBuyCandidate({ order, line: ugg, forced: true })).rejects.toThrow(
+      /prisma must not be reached/
+    );
+  });
+
   it("keeps resolving when nothing is in own stock", async () => {
     await expect(resolveGalaxusStxBuyCandidate({ order, line: stxLine })).rejects.toThrow(
       /prisma must not be reached/
