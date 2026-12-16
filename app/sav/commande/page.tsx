@@ -5,13 +5,16 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { addressOneLine, type AddressFields, type SavActionKind } from "@/lib/sav/actionRules";
 import type { ActionPreview, SavActionRow } from "@/lib/sav/actions";
+import type { GalaxusFile } from "@/lib/sav/galaxusFile";
 import type { OrderFile } from "@/lib/sav/orderFile";
 import { REPLY_LABELS, REPLY_USES_AMOUNT, draftReply, suggestedReply, type Lang, type ReplyKind } from "@/lib/sav/replies";
 import type { SavRequestRow } from "@/lib/sav/requests";
 import { REQUEST_DATE_UNKNOWN, quoteReturnFile, returnRequestDate, type SavReturnFile } from "@/lib/sav/returnFiles";
 import { stageLabel, type ActionId, type Decision, type LineStage, type SavLine, type Verdict } from "@/lib/sav/rules";
 import { ActionModal, type ActionTarget } from "../_components/ActionModal";
+import { AskModal, type AskState } from "../_components/AskModal";
 import { Banner, Btn, Chip, RequestLine, WHO, btnCls, cardCls, fieldCls, fmtDay, fmtDayTime, fmtMoney, savApi } from "../_components/ui";
+import { GalaxusCard } from "./GalaxusCard";
 
 type FileRow = OrderFile & { requests: SavRequestRow[]; actions: SavActionRow[] };
 
@@ -111,7 +114,6 @@ function replyForAction(preview: ActionPreview, newAddress: AddressFields | null
   return { kind: "REFUND_DONE", lineId: null, amount: preview.amount.toFixed(2), address: "" };
 }
 
-type AskState = { action: string | null; lineId: string | null; text: string; amount: number | null; urgent: boolean };
 const askFromDecision = (d: Decision): AskState => ({ action: d.action, lineId: d.lineId, text: `${d.title}. ${d.reason}`, amount: null, urgent: d.action === "REBUY" });
 const ACTION_STATUS: Record<SavActionRow["status"], { label: string; tone: "green" | "amber" | "red" }> = {
   DONE: { label: "Fait", tone: "green" },
@@ -206,49 +208,6 @@ function ReturnFilesCard({ file, onRefund }: { file: FileRow; onRefund: (r: SavR
         })}
       </ul>
     </section>
-  );
-}
-
-function AskModal({ order, currency, draft, onClose, onSent }: { order: string; currency: string; draft: AskState; onClose: () => void; onSent: (item: SavRequestRow, pushed: boolean) => void }) {
-  const { amount } = draft;
-  const [text, setText] = useState(draft.text);
-  const [urgent, setUrgent] = useState(draft.urgent);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const send = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const r = await savApi<{ item: SavRequestRow; pushed: boolean }>("/api/sav/requests", { order, lineId: draft.lineId, action: draft.action, text, amount, urgent });
-      onSent(r.item, r.pushed);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-4 sm:items-center" onClick={onClose}>
-      <div className={`${cardCls} w-full max-w-lg space-y-3`} role="dialog" aria-modal="true" aria-label="Demander à Théo" onClick={(e) => e.stopPropagation()}>
-        <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Demander à Théo, commande {order}</h2>
-        <p className="text-sm text-slate-600 dark:text-slate-300">
-          La question reste visible jusqu&apos;à sa réponse ; la réponse s&apos;affiche sur cette fiche.
-          {amount !== null ? ` L'accord vaudra pour ${fmtMoney(amount, currency)} au plus.` : ""}
-        </p>
-        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} className={fieldCls} autoFocus aria-label="Question" />
-        <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
-          <input type="checkbox" checked={urgent} onChange={(e) => setUrgent(e.target.checked)} />
-          Urgent (le client attend une réponse aujourd&apos;hui)
-        </label>
-        {error ? <Banner tone="red">{error}</Banner> : null}
-        <div className="flex justify-end gap-2">
-          <Btn onClick={onClose}>Fermer</Btn>
-          <Btn variant="primary" busy={busy} disabled={text.trim().length < 5} onClick={() => void send()}>
-            Envoyer à Théo
-          </Btn>
-        </div>
-      </div>
-    </div>
   );
 }
 
@@ -736,8 +695,10 @@ function OrderDesk() {
   const [q, setQ] = useState(params.get("q") ?? "");
   const [deadline, setDeadline] = useState(params.get("deadline") ?? "");
   const [files, setFiles] = useState<FileRow[] | null>(null);
+  const [galaxus, setGalaxus] = useState<GalaxusFile[]>([]);
   const [actionsEnabled, setActionsEnabled] = useState(false);
-  const [selected, setSelected] = useState(0);
+  // "s:<Shopify id>" or "g:<Galaxus id>"; empty = the first one found.
+  const [selected, setSelected] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const lastCall = useRef(0);
@@ -751,16 +712,18 @@ function OrderDesk() {
       setError(null);
       try {
         const url = `/api/sav/order?q=${encodeURIComponent(text)}${need ? `&deadline=${encodeURIComponent(need)}` : ""}`;
-        const r = await savApi<{ files: FileRow[]; actionsEnabled: boolean }>(url);
+        const r = await savApi<{ files: FileRow[]; galaxus?: GalaxusFile[]; actionsEnabled: boolean }>(url);
         // A slower earlier search must not overwrite a newer one.
         if (call !== lastCall.current) return;
-        setFiles(r.files);
+        setFiles(r.files ?? []);
+        setGalaxus(r.galaxus ?? []);
         setActionsEnabled(r.actionsEnabled === true);
-        if (!keepSelection) setSelected(0);
+        if (!keepSelection) setSelected("");
         router.replace(`/sav/commande?q=${encodeURIComponent(text)}${need ? `&deadline=${encodeURIComponent(need)}` : ""}`, { scroll: false });
       } catch (err) {
         if (call !== lastCall.current) return;
         setFiles(null);
+        setGalaxus([]);
         setError((err as Error).message);
       } finally {
         if (call === lastCall.current) setBusy(false);
@@ -778,13 +741,16 @@ function OrderDesk() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const file = files?.[selected] ?? null;
+  const choices = [...(files ?? []).map((f) => ({ id: `s:${f.shopifyOrderId}`, label: `${f.order.name} · ${fmtDay(f.order.createdAt)}` })), ...galaxus.map((g) => ({ id: `g:${g.id}`, label: `Galaxus ${g.galaxusOrderId} · ${fmtDay(g.orderedAt)}` }))];
+  const current = choices.find((c) => c.id === selected)?.id ?? choices[0]?.id ?? "";
+  const file = current.startsWith("s:") ? ((files ?? []).find((f) => `s:${f.shopifyOrderId}` === current) ?? null) : null;
+  const gFile = current.startsWith("g:") ? (galaxus.find((g) => `g:${g.id}` === current) ?? null) : null;
 
   return (
     <div className="mx-auto max-w-5xl space-y-4 p-4">
       <div>
         <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Fiche commande</h1>
-        <p className="text-sm text-slate-600 dark:text-slate-300">Numéro de commande ou e-mail du client : où en est chaque article, ce qui peut être fait, et la réponse à envoyer.</p>
+        <p className="text-sm text-slate-600 dark:text-slate-300">Numéro de commande (Shopify ou Galaxus) ou e-mail du client : où en est chaque article, ce qui peut être fait, et la réponse à envoyer.</p>
       </div>
       <form
         className={`${cardCls} flex flex-wrap items-end gap-3`}
@@ -795,7 +761,7 @@ function OrderDesk() {
       >
         <label className="min-w-[14rem] flex-1 text-sm">
           <span className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">Commande ou e-mail</span>
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="#8101 ou client@exemple.ch" className={fieldCls} autoFocus />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="#8101, 214108517 (Galaxus) ou client@exemple.ch" className={fieldCls} autoFocus />
         </label>
         <label className="text-sm">
           <span className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">Le client en a besoin pour le (facultatif)</span>
@@ -807,18 +773,22 @@ function OrderDesk() {
       </form>
 
       {error ? <Banner tone="red">{error}</Banner> : null}
-      {files && files.length === 0 ? <Banner tone="amber">Aucune commande trouvée. Vérifier le numéro (4 chiffres après le #) ou l&apos;e-mail utilisé à l&apos;achat.</Banner> : null}
+      {files && choices.length === 0 ? (
+        <Banner tone="amber">Aucune commande trouvée. Vérifier le numéro (4 chiffres après le # pour le site, 9 chiffres pour Galaxus) ou l&apos;e-mail utilisé à l&apos;achat.</Banner>
+      ) : null}
 
-      {files && files.length > 1 ? (
-        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Commandes du client">
-          <span className="text-sm text-slate-600 dark:text-slate-300">{files.length} commandes :</span>
-          {files.map((f, i) => (
-            <button key={f.shopifyOrderId} type="button" onClick={() => setSelected(i)} aria-pressed={selected === i} className={btnCls(selected === i ? "primary" : "plain")}>
-              {f.order.name} · {fmtDay(f.order.createdAt)}
+      {choices.length > 1 ? (
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Commandes trouvées">
+          <span className="text-sm text-slate-600 dark:text-slate-300">{choices.length} commandes :</span>
+          {choices.map((c) => (
+            <button key={c.id} type="button" onClick={() => setSelected(c.id)} aria-pressed={current === c.id} className={btnCls(current === c.id ? "primary" : "plain")}>
+              {c.label}
             </button>
           ))}
         </div>
       ) : null}
+
+      {gFile ? <GalaxusCard key={gFile.id} file={gFile} onReload={() => void search(q, deadline, true)} onChanged={(next) => setGalaxus((all) => all.map((g) => (g.id === next.id ? next : g)))} /> : null}
 
       {file ? <OrderCard key={file.shopifyOrderId} file={file} actionsEnabled={actionsEnabled} onReload={() => void search(q, deadline, true)} onChanged={(next) => setFiles((all) => (all ? all.map((f) => (f.shopifyOrderId === next.shopifyOrderId ? next : f)) : all))} /> : null}
     </div>
