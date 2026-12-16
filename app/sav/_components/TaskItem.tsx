@@ -9,10 +9,11 @@ import { Btn, Chip, WHO, btnCls, fieldCls, fmtDay, fmtDayTime, savApi } from "./
 export const CHANNEL_WORD: Record<string, string> = { SHOPIFY: "Shopify", GALAXUS: "Galaxus", GALAXUS_DIRECT: "Galaxus direct", GALAXUS_WAREHOUSE: "Galaxus entrepôt", DECATHLON: "Decathlon" };
 const QC_WORD: Record<string, string> = { PENDING: "contrôle à faire", QUARANTINE: "quarantaine", PASSED: "contrôlée" };
 
-/** Where the order can be looked at: the order file for Shopify, the channel's page otherwise. */
+/** Where the order can be looked at: the order file for Shopify and Galaxus (by its number), the channel's page otherwise. */
 export function orderHref(channel: string | null | undefined, orderName: string): string | null {
   const ch = String(channel ?? "").toUpperCase();
   if (!channel || ch.startsWith("SHOPIFY")) return `/sav/commande?q=${encodeURIComponent(orderName)}`;
+  if (ch.startsWith("GALAXUS") && /^#?\d{7,12}$/.test(orderName.trim())) return `/sav/commande?q=${encodeURIComponent(orderName.trim().replace(/^#/, ""))}`;
   if (ch === "GALAXUS_DIRECT") return "/galaxus/direct-delivery";
   if (ch === "GALAXUS") return "/galaxus/warehouse";
   if (ch === "GALAXUS_WAREHOUSE") return "/galaxus/warehouse";

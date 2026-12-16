@@ -1,6 +1,8 @@
 import { prisma } from "@/app/lib/prisma";
 import { CHANNEL_LABEL, OPEN_STATES, STATE_LABEL, type Channel, type UnitState } from "@/lib/orderbook/types";
 import type { BookUnit } from "@/lib/orderbook/book";
+import { galaxusRefsInText, loadGalaxusFiles, loadGalaxusFilesByEmail, type GalaxusFile } from "./galaxusFile";
+import { getTicketDetail } from "./gorgias";
 import { LATE_HANDLED_DAYS, LATE_HANDLED_KIND } from "./late";
 import { loadOrderFiles, type OrderFile } from "./orderFile";
 import { listSavRequests, type SavRequestRow } from "./requests";
@@ -188,6 +190,44 @@ function shopifyRow(f: OrderFile, units: BookUnit[], requests: SavRequestRow[], 
   };
 }
 
+/** Galaxus's customer service, accounting and portal write from these domains: their mails are about Galaxus orders. */
+export function isGalaxusSender(email: string): boolean {
+  return /@(?:[\w-]+\.)*(?:galaxus\.(?:ch|de|at|fr|it|nl|be|com|eu)|digitec\.ch|digitecgalaxus\.ch)$/i.test(String(email ?? "").trim());
+}
+
+const CANCEL_WORD = { OK: "déjà annulée, le confirmer", ASK: "possible avec Théo (rien n'est acheté)", NO: "refuser" } as const;
+
+/** Pure: one Galaxus order (lib/sav/galaxusFile.ts) → one row of the card, numbered as Galaxus's support quotes it. */
+export function galaxusRow(f: GalaxusFile, base: string): WidgetOrder {
+  const a = f.assessment;
+  const parcels = f.shipments.filter((s) => s.tracking);
+  const cancel = a.answers.find((x) => x.topic === "CANCEL");
+  const status = a.answers.find((x) => x.topic === "STATUS");
+  const promised = f.lines.map((l) => l.promisedBy).filter((v): v is string => Boolean(v)).sort().pop() ?? null;
+  const toDo = [
+    cancel ? `Si annulation demandée : ${CANCEL_WORD[cancel.verdict]}${cancel.template && cancel.verdict === "NO" ? ` (${cancel.template.replace(/\. .*$/, "")})` : ""}` : "",
+    a.creditNote ? `Avec Théo : note de crédit ${chf(a.creditNote.gross)} à préparer dans la fiche` : "",
+  ].filter(Boolean);
+  return {
+    numero: f.galaxusOrderId,
+    canal: `Galaxus ${f.direct ? "direct" : "entrepôt"}${f.express ? " · Express" : ""}`,
+    date: day(f.orderedAt),
+    montant: chf(f.lines.reduce((n, l) => n + l.unitGross * l.quantity, 0)),
+    etat: a.headline,
+    articles: f.lines.map((l) => `${l.quantity > 1 ? `${l.quantity} × ` : ""}${l.title}${l.size ? ` (${l.size})` : ""}`).join(" · ") || NONE,
+    livraison: a.unitWords.join(" · ") || NONE,
+    colis: parcels.map((s) => `${s.tracking}${s.shippedAt ? ` (parti le ${day(s.shippedAt)})` : ""}`).join(" · ") || NONE,
+    suivi_lien: parcels.find((s) => s.trackingUrl)?.trackingUrl ?? "",
+    retour: f.returns.map((r) => `${r.kind === "UNDELIVERABLE" ? "Colis revenu chez nous" : "Retour"} le ${day(r.at)}`).join(" · ") || NONE,
+    question_theo: f.requests.map(requestWord).join(" · ") || NONE,
+    retard: a.late ? `Promise au client pour le ${day(promised)}` : NONE,
+    a_faire: toDo.join(" · ") || NONE,
+    modele: status?.template ?? NONE,
+    fiche_lien: `${base}/sav/commande?q=${encodeURIComponent(f.galaxusOrderId)}`,
+    ouvrir_retour_lien: "",
+  };
+}
+
 /** Galaxus or Decathlon order known by e-mail: the book says where the pairs are; the money stays on the portal. */
 function channelRow(input: { numero: string; canal: Channel; date: Date; montant: string | null; etat: string }, units: BookUnit[], requests: SavRequestRow[], handled: Set<string | null>, now: Date): WidgetOrder {
   const fromBook = unitsWord(units.filter((u) => !handled.has(u.id)), now);
@@ -205,8 +245,8 @@ function channelRow(input: { numero: string; canal: Channel; date: Date; montant
     retour: "Retour ouvert par la plateforme, pas par nous.",
     question_theo: requests.map(requestWord).join(" · ") || NONE,
     retard: fromBook.retard || NONE,
-    a_faire: input.canal === "DECATHLON" ? NONE : "Répondre au SAV Galaxus (pas au client). Annulation demandée : SAV 15, accepter si Galaxus insiste.",
-    modele: fromBook.retard ? "Répondre au SAV Galaxus avec la date (section 6 du playbook)" : NONE,
+    a_faire: NONE,
+    modele: NONE,
     // The order sheet reads Shopify only.
     fiche_lien: "",
     ouvrir_retour_lien: "",
@@ -231,7 +271,37 @@ async function withBudget<T>(label: string, ms: number, run: () => Promise<T>, f
   }
 }
 
-export async function buildGorgiasWidget(emailRaw: string, opts: { now?: Date; base?: string; shopBudgetMs?: number } = {}): Promise<GorgiasWidget> {
+/**
+ * A mail from Galaxus (support, accounting): no customer of ours behind the address, the order numbers are in the
+ * mail. They are read from the ticket (subject and messages) and looked up in our Galaxus orders.
+ */
+async function galaxusTicketWidget(email: string, ticketId: string | null, base: string, now: Date, liens: GorgiasWidget["liens"]): Promise<GorgiasWidget> {
+  const warnings: string[] = [];
+  const empty = (resume: string): GorgiasWidget => ({ client: `Galaxus · ${email}`, resume, alerte: "", derniere_commande: "", commande_en_retard: "", commandes: [], liens: { ...liens, fiche_client: `${base}/sav/commande` }, avertissements: warnings, lu_a: now.toISOString() });
+  if (!ticketId) return empty("Mail de Galaxus : chercher la commande par son numéro Galaxus (9 chiffres) dans la fiche commande.");
+  const ticket = await withBudget("Ticket Gorgias", 1_800, () => getTicketDetail(ticketId), null, warnings);
+  if (ticket && !ticket.ok) warnings.push(`Ticket Gorgias : ${ticket.error}`);
+  const refs = ticket?.ok ? galaxusRefsInText([ticket.data.subject ?? "", ...ticket.data.messages.map((m) => m.text ?? "")].join("\n")) : [];
+  if (!refs.length) return empty("Aucun numéro de commande Galaxus trouvé dans le mail : le chercher dans la fiche commande (9 chiffres).");
+  const files = await withBudget("Commandes Galaxus", 2_400, () => loadGalaxusFiles(refs, { now }), [] as GalaxusFile[], warnings);
+  if (!files.length) return empty(`Numéros du mail (${refs.slice(0, 3).join(", ")}) inconnus chez nous : vérifier dans la fiche commande.`);
+  const commandes = files.map((f) => galaxusRow(f, base));
+  const late = commandes.filter((c) => c.retard !== NONE);
+  const credits = files.filter((f) => f.assessment.creditNote);
+  return {
+    client: `Galaxus · ${email}`,
+    resume: `Mail de Galaxus : ${commandes.length} commande${commandes.length > 1 ? "s" : ""} citée${commandes.length > 1 ? "s" : ""} · répondre à Galaxus, jamais au client final`,
+    alerte: [late.length ? `Retard : ${late.map((c) => c.numero).join(", ")}` : "", credits.length ? `Note de crédit due : ${credits.map((f) => f.galaxusOrderId).join(", ")}` : ""].filter(Boolean).join(" · "),
+    derniere_commande: commandes[0].numero,
+    commande_en_retard: late[0]?.numero ?? commandes[0].numero,
+    commandes,
+    liens: { ...liens, fiche_client: commandes[0].fiche_lien },
+    avertissements: warnings,
+    lu_a: now.toISOString(),
+  };
+}
+
+export async function buildGorgiasWidget(emailRaw: string, opts: { now?: Date; base?: string; shopBudgetMs?: number; ticketId?: string | null } = {}): Promise<GorgiasWidget> {
   const now = opts.now ?? new Date();
   const base = opts.base ?? widgetBaseUrl();
   const email = String(emailRaw ?? "").trim().toLowerCase();
@@ -240,18 +310,18 @@ export async function buildGorgiasWidget(emailRaw: string, opts: { now?: Date; b
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return { client: email || NONE, resume: "Pas d'adresse e-mail sur ce ticket : chercher la commande par son numéro.", alerte: "", derniere_commande: "", commande_en_retard: "", commandes: [], liens, avertissements: [], lu_a: now.toISOString() };
   }
+  if (isGalaxusSender(email)) return galaxusTicketWidget(email, opts.ticketId ? String(opts.ticketId).trim() : null, base, now, liens);
 
   // The shop (slowest) and the channels in parallel, each inside the Gorgias budget.
   const [files, galaxus, decathlon] = await Promise.all([
     withBudget("Boutique Shopify", opts.shopBudgetMs ?? 3_500, () => loadOrderFiles(email, { now }), [] as OrderFile[], warnings),
-    withBudget("Commandes Galaxus", 2_000, () => prisma.galaxusOrder.findMany({ where: { customerEmail: { equals: email, mode: "insensitive" } }, orderBy: { orderDate: "desc" }, take: 5, select: { orderNumber: true, orderDate: true, ordrStatus: true, cancelledAt: true, deliveryType: true } }), [], warnings),
+    withBudget("Commandes Galaxus", 2_500, () => loadGalaxusFilesByEmail(email, { now }), [] as GalaxusFile[], warnings),
     withBudget("Commandes Decathlon", 2_000, () => prisma.decathlonOrder.findMany({ where: { customerEmail: { equals: email, mode: "insensitive" } }, orderBy: { orderDate: "desc" }, take: 5, select: { orderId: true, orderNumber: true, orderDate: true, orderState: true, totalPrice: true } }), [], warnings),
   ]);
 
   const shopifyNames = files.map((f) => f.order.name);
-  const galaxusRefs = galaxus.map((g) => g.orderNumber).filter((v): v is string => Boolean(v));
   const decathlonRefs = decathlon.flatMap((d) => [d.orderId, d.orderNumber]).filter((v): v is string => Boolean(v));
-  const allRefs = [...shopifyNames, ...galaxusRefs, ...decathlonRefs];
+  const allRefs = [...shopifyNames, ...decathlonRefs];
 
   const [units, requests, tasks, handledMarks] = allRefs.length
     ? await Promise.all([
@@ -265,22 +335,14 @@ export async function buildGorgiasWidget(emailRaw: string, opts: { now?: Date; b
   // A mark on the order itself (no pair in the order book): its delay shows as already handled.
   const informed = new Map(handledMarks.filter((m) => !m.unitId).map((m) => [m.orderName, m.createdAt]));
   const unitsOf = (refs: string[]) => units.filter((u) => refs.includes(u.orderRef));
-  const requestsOf = (refs: string[]) => requests.filter((r) => refs.includes(r.orderName));
+  // Questions are stored under "#<number>" (normalizeOrderName), whatever was typed.
+  const bare = (s: string) => s.replace(/^#/, "");
+  const requestsOf = (refs: string[]) => requests.filter((r) => refs.some((x) => x && bare(x) === bare(r.orderName)));
   const tasksOf = (refs: string[]) => tasks.filter((t) => refs.includes(t.orderName));
 
   const commandes: WidgetOrder[] = [
     ...files.map((f) => shopifyRow(f, unitsOf([f.order.name]), requestsOf([f.order.name]), tasksOf([f.order.name]), handled, base, now)),
-    ...galaxus
-      .filter((g) => g.orderNumber)
-      .map((g) =>
-        channelRow(
-          { numero: g.orderNumber as string, canal: g.deliveryType === "warehouse_delivery" ? "GALAXUS_WAREHOUSE" : "GALAXUS_DIRECT", date: g.orderDate, montant: null, etat: g.cancelledAt ? `Annulée le ${day(g.cancelledAt)}` : (g.ordrStatus ?? "Ouverte") },
-          unitsOf([g.orderNumber as string]),
-          requestsOf([g.orderNumber as string]),
-          handled,
-          now
-        )
-      ),
+    ...galaxus.map((g) => galaxusRow(g, base)),
     ...decathlon.map((d) =>
       channelRow(
         { numero: d.orderNumber ?? d.orderId, canal: "DECATHLON", date: d.orderDate, montant: d.totalPrice ? chf(Number(d.totalPrice.toString())) : null, etat: d.orderState ?? "Ouverte" },
