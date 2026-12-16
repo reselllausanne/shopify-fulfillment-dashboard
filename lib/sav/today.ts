@@ -115,6 +115,8 @@ export type SavToday = {
   tasks: SavTaskRow[];
   /** Open "Colis bloqué" tasks: a parcel with no new carrier scan for 3 business days (lib/lostParcel). */
   lostParcels: SavTaskRow[];
+  /** Open "Colis revenu" tasks: a parcel we sent is coming back undelivered (lib/outboundTracking). */
+  parcelsReturned: SavTaskRow[];
   /** When the parcels were last checked at the carrier, in one sentence. */
   lostParcelWatch: WatchWord;
   /** Gorgias ticket of the order's customer, by task id, when known: its page in the app (/sav/gorgias?ticket=…). */
@@ -126,7 +128,7 @@ export type SavToday = {
   returnFiles: ReturnFileRow[];
   /** `missing` / `invalid`: the variables to set when it is not wired (names only, never a value). */
   gorgias: { configured: boolean; domain: string | null; missing: GorgiasEnvStatus["missing"]; invalid: GorgiasEnvStatus["invalid"]; tickets: GorgiasTicket[]; error: string | null };
-  counts: { tasks: number; lostParcels: number; requests: number; late: number; returns: number; gorgias: number };
+  counts: { tasks: number; lostParcels: number; parcelsReturned: number; requests: number; late: number; returns: number; gorgias: number };
   warnings: string[];
 };
 
@@ -273,9 +275,10 @@ export async function buildSavToday(now: Date = new Date()): Promise<SavToday> {
   // Read apart: a burst of stuck parcels must never push the returns to decide out of the list.
   // Every read that needs nothing else runs side by side (each one is a round trip to the database or to Gorgias).
   const setup = gorgiasEnvStatus(process.env);
-  const [tasks, lostParcels, lostRun, requests, hasBook, handled, returnFiles, gorgiasRes] = await Promise.all([
-    part("Tâches SAV", [] as SavTaskRow[], () => listSavTasks({ status: "OPEN", notKind: "LOST_PARCEL", limit: 200 })),
+  const [tasks, lostParcels, parcelsReturned, lostRun, requests, hasBook, handled, returnFiles, gorgiasRes] = await Promise.all([
+    part("Tâches SAV", [] as SavTaskRow[], () => listSavTasks({ status: "OPEN", notKind: ["LOST_PARCEL", "PARCEL_RETURNED"], limit: 200 })),
     part("Colis bloqués", [] as SavTaskRow[], () => listSavTasks({ status: "OPEN", kind: "LOST_PARCEL", limit: 200 })),
+    part("Colis revenus", [] as SavTaskRow[], () => listSavTasks({ status: "OPEN", kind: "PARCEL_RETURNED", limit: 200 })),
     part<LostParcelRun | null>("Contrôle des colis", null, () => lastLostParcelRun(prisma)),
     part("Demandes à Théo", [] as SavRequestRow[], () => listSavRequests({ status: "OPEN", limit: 200 })),
     bookTablesExist(prisma).catch(() => false),
@@ -294,7 +297,7 @@ export async function buildSavToday(now: Date = new Date()): Promise<SavToday> {
   const [allLate, returns, gorgiasLinks] = await Promise.all([
     hasBook ? part("Livraisons en retard", [] as LateUnit[], () => lateUnits(now)) : Promise.resolve([] as LateUnit[]),
     hasBook ? part("Retours ouverts", [] as ReturnRow[], () => openReturns(tasks, now)) : openReturnsWithoutBook(tasks),
-    setup.configured ? part("Liens Gorgias", {} as Record<string, string>, () => gorgiasLinksForTasks([...tasks, ...lostParcels], { max: 10 })) : Promise.resolve({} as Record<string, string>),
+    setup.configured ? part("Liens Gorgias", {} as Record<string, string>, () => gorgiasLinksForTasks([...tasks, ...lostParcels, ...parcelsReturned], { max: 10 })) : Promise.resolve({} as Record<string, string>),
   ]);
   const late = allLate.filter((u) => !handled.has(u.id));
 
@@ -302,6 +305,7 @@ export async function buildSavToday(now: Date = new Date()): Promise<SavToday> {
     at: now.toISOString(),
     tasks,
     lostParcels,
+    parcelsReturned,
     lostParcelWatch,
     gorgiasLinks,
     requests,
@@ -309,7 +313,7 @@ export async function buildSavToday(now: Date = new Date()): Promise<SavToday> {
     returns,
     returnFiles,
     gorgias,
-    counts: { tasks: tasks.length, lostParcels: lostParcels.length, requests: requests.length, late: late.length, returns: returns.length + returnFiles.length, gorgias: gorgias.tickets.length },
+    counts: { tasks: tasks.length, lostParcels: lostParcels.length, parcelsReturned: parcelsReturned.length, requests: requests.length, late: late.length, returns: returns.length + returnFiles.length, gorgias: gorgias.tickets.length },
     warnings,
   };
 }

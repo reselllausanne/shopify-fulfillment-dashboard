@@ -14,7 +14,8 @@ import { normalizeOrderName } from "./orderFacts";
  * is done where it is done today (Shopify, the Galaxus portal, La Poste).
  */
 
-export type SavTaskKind = "RETURN_DECISION" | "LOST_PARCEL";
+/** PARCEL_RETURNED: a parcel we sent is coming back to us, undelivered (lib/outboundTracking, lib/sav/parcelReturnedTask.ts). */
+export type SavTaskKind = "RETURN_DECISION" | "LOST_PARCEL" | "PARCEL_RETURNED";
 export type SavTaskStatus = "OPEN" | "DONE" | "DISMISSED";
 export type ReturnSeenBy = "WAREHOUSE" | "ORDERBOOK";
 export type ReturnKind = "CUSTOMER_RETURN" | "SHIPMENT_CANCELLED";
@@ -46,11 +47,30 @@ export type LostParcelFacts = {
   trackingStoppedAt?: string | null;
 };
 
+/** A parcel we sent that Swiss Post is bringing back to us (task kind PARCEL_RETURNED). Dates are ISO strings. */
+export type ParcelReturnedFacts = {
+  /** The parcel number without dots or spaces: one task per parcel, ever. */
+  key: string;
+  carrier: string;
+  trackingNumber: string;
+  trackingUrl: string;
+  shippedAt: string;
+  /** When Swiss Post first said "returned". */
+  returnedAt: string;
+  carrierStatusText: string | null;
+  /** The return file (MarketplaceReturn) the warehouse scan finds. */
+  returnFileId: string | null;
+  /** What the customer-service person does, channel by channel, in words. */
+  guidance: string;
+};
+
 export type SavTaskDetails = {
   /** Return tasks: who saw the pair come back. */
   seenBy?: ReturnSeenBy;
   /** Lost-parcel tasks: the parcel and what the carrier last said. */
   parcel?: LostParcelFacts | null;
+  /** Parcel-returned tasks: the undelivered parcel coming back (lib/sav/parcelReturnedTask.ts). */
+  parcelReturn?: ParcelReturnedFacts | null;
   productName?: string | null;
   sizeLabel?: string | null;
   gtin?: string | null;
@@ -124,6 +144,8 @@ export function returnTaskTitle(d: SavTaskDetails, orderName: string): string {
   const what = d.returnKind === "SHIPMENT_CANCELLED" ? "Colis revenu" : "Retour reçu";
   return `${what} : ${pair}, commande ${orderName}. Rembourser ?`;
 }
+
+export const toSavTaskRow = (r: Parameters<typeof toRow>[0]): SavTaskRow => toRow(r);
 
 const toRow = (r: {
   id: string;
@@ -301,15 +323,16 @@ export async function closeLostParcelTask(id: string, decision: string, parcel?:
 }
 
 /** `kind` keeps one kind only, `notKind` leaves one out (the SAV day lists stuck parcels apart from the returns). */
-export async function listSavTasks(filter: { status?: "OPEN" | "ALL"; orderNames?: string[]; kind?: SavTaskKind; notKind?: SavTaskKind; limit?: number } = {}): Promise<SavTaskRow[]> {
+export async function listSavTasks(filter: { status?: "OPEN" | "ALL"; orderNames?: string[]; kind?: SavTaskKind; notKind?: SavTaskKind | SavTaskKind[]; limit?: number } = {}): Promise<SavTaskRow[]> {
   const names = filter.orderNames?.map((n) => String(n ?? "").trim()).filter(Boolean);
   const alts = names?.flatMap((n) => [n, normalizeOrderName(n) ?? n]);
+  const notKinds = filter.notKind ? (Array.isArray(filter.notKind) ? filter.notKind : [filter.notKind]) : [];
   const rows = await prisma.savTask.findMany({
     where: {
       ...(filter.status === "OPEN" ? { status: "OPEN" } : {}),
       ...(alts?.length ? { orderName: { in: alts } } : {}),
       // The "customer informed" marks of late deliveries are not tasks anyone has to see.
-      kind: filter.kind ?? { notIn: [LATE_HANDLED_KIND, ...(filter.notKind ? [filter.notKind] : [])] },
+      kind: filter.kind ?? { notIn: [LATE_HANDLED_KIND, ...notKinds] },
     },
     orderBy: [{ createdAt: "desc" }],
     take: Math.min(Math.max(filter.limit ?? 100, 1), 300),
