@@ -135,8 +135,9 @@ export default function SavTodayPage() {
       const keep = (list: SavTaskRow[]) => (item.status === "OPEN" ? list.map((x) => (x.id === item.id ? item : x)) : list.filter((x) => x.id !== item.id));
       const tasks = keep(d.tasks);
       const lostParcels = keep(d.lostParcels);
+      const parcelsReturned = keep(d.parcelsReturned ?? []);
       const returns = item.status === "OPEN" ? d.returns : d.returns.filter((r) => r.taskId !== item.id);
-      return { ...d, tasks, lostParcels, returns, counts: { ...d.counts, tasks: tasks.length, lostParcels: lostParcels.length, returns: returns.length + (d.returnFiles?.length ?? 0) } };
+      return { ...d, tasks, lostParcels, parcelsReturned, returns, counts: { ...d.counts, tasks: tasks.length, lostParcels: lostParcels.length, parcelsReturned: parcelsReturned.length, returns: returns.length + (d.returnFiles?.length ?? 0) } };
     });
   const markInformed = async (unitId: string) => {
     try {
@@ -195,7 +196,7 @@ export default function SavTodayPage() {
           {(
             [
               ["retours", "Retours", data.counts.tasks + data.counts.returns, data.counts.tasks ? "amber" : "slate"],
-              ["colis", "Colis bloqués", data.counts.lostParcels, "red"],
+              ["colis", "Colis bloqués ou revenus", data.counts.lostParcels + (data.counts.parcelsReturned ?? 0), "red"],
               ["demandes", "Demandes à Théo", data.counts.requests, "amber"],
               ["retards", "Livraisons en retard", data.counts.late, "red"],
               ["gorgias", data.gorgias.configured ? "Gorgias" : "Gorgias (pas branché)", data.counts.gorgias, "blue"],
@@ -240,6 +241,19 @@ export default function SavTodayPage() {
           ) : null}
 
           {tab === "colis" ? (
+          <>
+          <Section
+            title="Colis revenus"
+            count={(data.parcelsReturned ?? []).length}
+            hint="Colis partis de chez nous que La Poste nous renvoie (adresse fausse, jamais retiré, refusé). Détecté tout seul au suivi ; la paire rentre en stock quand l'entrepôt scanne le colis. Une tâche par colis : réexpédier ou rembourser depuis la fiche commande."
+          >
+            {(data.parcelsReturned ?? []).length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-300">Aucun colis en retour vers nous.</p> : null}
+            <ul className="space-y-3">
+              {(data.parcelsReturned ?? []).map((t) => (
+                <TaskItem key={t.id} item={t} gorgiasUrl={data.gorgiasLinks[t.id]} onChanged={replaceTask} onError={setError} />
+              ))}
+            </ul>
+          </Section>
           <Section
             title="Colis bloqués"
             count={data.lostParcels.length}
@@ -254,6 +268,7 @@ export default function SavTodayPage() {
               ))}
             </ul>
           </Section>
+          </>
           ) : null}
 
           {tab === "demandes" ? (

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { prismaMock, mockShopifyGraphQL, mockRestock, mockApplyMatches, mockIntake, mockOpenTask, mockCloseTasks } = vi.hoisted(() => ({
+const { prismaMock, mockShopifyGraphQL, mockApplyMatches, mockIntake, mockOpenTask, mockCloseTasks } = vi.hoisted(() => ({
   prismaMock: {
     marketplaceReturn: {
       findUnique: vi.fn(),
@@ -9,7 +9,6 @@ const { prismaMock, mockShopifyGraphQL, mockRestock, mockApplyMatches, mockIntak
     },
   },
   mockShopifyGraphQL: vi.fn(),
-  mockRestock: vi.fn(),
   mockApplyMatches: vi.fn(),
   mockIntake: vi.fn(),
   mockOpenTask: vi.fn(),
@@ -18,7 +17,6 @@ const { prismaMock, mockShopifyGraphQL, mockRestock, mockApplyMatches, mockIntak
 
 vi.mock("@/app/lib/prisma", () => ({ prisma: prismaMock }));
 vi.mock("@/lib/shopifyAdmin", () => ({ shopifyGraphQL: (...a: any[]) => mockShopifyGraphQL(...a) }));
-vi.mock("@/shopify/returns/restockOnReceipt", () => ({ restockShopifyReturnOnReceipt: (...a: any[]) => mockRestock(...a) }));
 vi.mock("@/shopify/returns/returnPairs", () => ({
   resolveReturnPairs: async (lines: any[]) =>
     lines.map((l: any, i: number) => ({ key: `${i}:0`, sku: l.sku, gtin: "0194955123456", name: "Air Max", sizeLabel: "42.5", styleCode: null, imageUrl: null, problem: null })),
@@ -64,7 +62,6 @@ beforeEach(() => {
   vi.stubEnv("SHOPIFY_RETURN_RESTOCKING_FEE_PERCENT", undefined);
   prismaMock.marketplaceReturn.updateMany.mockResolvedValue({ count: 1 });
   prismaMock.marketplaceReturn.update.mockResolvedValue({});
-  mockRestock.mockResolvedValue({ ok: true, lines: [{ sku: "SKU-1", quantity: 1, status: "restocked" }] });
   mockApplyMatches.mockResolvedValue({ updatedMatchIds: ["m1"], skipped: [] });
   mockIntake.mockResolvedValue({ created: 1, skipped: 0, warnings: [], lotIds: ["l1"] });
   mockOpenTask.mockResolvedValue({ id: "t1", title: "Retour reçu" });
@@ -76,7 +73,6 @@ describe("inspectShopifyReturn", () => {
     prismaMock.marketplaceReturn.findUnique.mockResolvedValue(row());
     const res = await inspectShopifyReturn({ id: "r1", condition: "ok", boxOk: true, note: "", by: "Logistique" });
     expect(res).toMatchObject({ ok: true, restocked: true, pairs: [{ key: "0:0", gtin: "0194955123456" }] });
-    expect(mockRestock).not.toHaveBeenCalled();
     expect(mockIntake).not.toHaveBeenCalled();
     expect(mockApplyMatches).toHaveBeenCalledOnce();
     const data = prismaMock.marketplaceReturn.update.mock.calls.at(-1)?.[0].data;
@@ -89,7 +85,6 @@ describe("inspectShopifyReturn", () => {
     prismaMock.marketplaceReturn.findUnique.mockResolvedValue(row());
     const res = await inspectShopifyReturn({ id: "r1", condition: "damaged", boxOk: false, note: "Semelle décollée", by: "Logistique" });
     expect(res).toMatchObject({ restocked: false });
-    expect(mockRestock).not.toHaveBeenCalled();
     expect(mockIntake).not.toHaveBeenCalled();
   });
 
@@ -112,7 +107,6 @@ describe("inspectShopifyReturn", () => {
     await expect(
       inspectShopifyReturn({ id: "r1", condition: "ok", boxOk: true, note: "", by: "Logistique" })
     ).rejects.toThrow(/changé d'état/);
-    expect(mockRestock).not.toHaveBeenCalled();
   });
 });
 

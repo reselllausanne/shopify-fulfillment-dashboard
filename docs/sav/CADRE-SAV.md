@@ -125,9 +125,17 @@ sont des files dans Gorgias.
 
 ### Une seule porte pour l'argent
 
-Aujourd'hui un remboursement peut partir de quatre endroits : la fiche commande (verrouillée), le panneau
-Shopify de Gorgias et ses modèles, l'administration Shopify, et l'assistant. Seule la première applique nos
-règles.
+Décision de Théo (16 décembre) : **tout remboursement passe par le SAV, par un clic d'une personne, jamais
+automatiquement, et une seule porte dans l'appli** : la fiche commande (`/sav/commande`, action « Rembourser le
+retour »). Elle applique les règles (frais carte, avoir avec bonus, UE en entier) et le verrou « pas de
+remboursement avant le scan ». La console des retours (`/ops/retours`) ne rembourse ni ne refuse plus : une fois la
+paire contrôlée, elle renvoie vers la fiche SAV de la commande ; sa route répond 403. Fermer un retour sans
+remboursement reste possible dans « À remettre à plat » (aucun argent ne bouge). Le scan d'un retour à l'entrepôt
+ne rembourse jamais : il ouvre une tâche SAV.
+
+Avant cela, un remboursement pouvait partir de quatre endroits : la fiche commande (verrouillée), la console des
+retours, le panneau Shopify de Gorgias et ses modèles, et l'administration Shopify. Restent à fermer hors de
+l'appli : Gorgias et Shopify (ci-dessous).
 
 Gorgias ne sait pas bloquer un remboursement selon l'état d'un retour. Il propose seulement un plafond fixe par
 remboursement, qui ne couvre ni les annulations ni les modèles. Les droits y sont fixés par rôle :

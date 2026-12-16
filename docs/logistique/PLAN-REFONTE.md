@@ -290,9 +290,9 @@ deviennent du stock et sont réaffectées.
 - *Côté client et SAV* : le client ouvre son retour seul sur `/returns` (numéro de commande + e-mail, 14 jours après
   la livraison, exclus : plus de 650 CHF, soldes et promos) ; le SAV ou l'admin peut l'ouvrir à sa place sans la
   limite des 14 jours. Le retour est créé chez Shopify avec une étiquette de retour Poste, et suivi chez nous
-  (`MarketplaceReturn` : attendu → reçu/contrôlé → remboursement → terminé ou refusé). Le remboursement proposé est le
-  montant moins 10 % de frais de traitement ; il part soit en avoir boutique, soit sur le paiement d'origine, depuis
-  la console ops (admin). La fiche SAV donne pour chaque action le verdict « elle fait / elle demande à Théo / pas
+  (`MarketplaceReturn` : attendu → reçu/contrôlé → remboursement → terminé ou refusé). Le remboursement proposé suit
+  `lib/sav/returnFees.ts` (carte −5 %, avoir +5 %, livraison UE en entier ; le 10 % du 9 décembre est abandonné) et
+  part **uniquement** depuis la fiche SAV de la commande (16 décembre : la console ops ne rembourse plus). La fiche SAV donne pour chaque action le verdict « elle fait / elle demande à Théo / pas
   possible » (`lib/sav/rules.ts` ; seuils : 14 jours, 10 %, geste jusqu'à 20 CHF ou 10 %, retard à 10 jours ouvrés,
   4 en express) ; les boutons qui touchent la boutique sont éteints (`SAV_ACTIONS_ENABLED`). Rien ne s'appelle
   « Georgia » dans le code ni les documents : à préciser.
@@ -302,9 +302,8 @@ deviennent du stock et sont réaffectées.
   droit de vente** : le remettre est une décision après contrôle. Ce geste n'avertit ni le dossier de retour ni le
   remboursement. Une paire qui n'est jamais passée par le stock (achetée sur StockX et envoyée depuis l'écran
   Expédition) n'a pas de fiche : elle ne peut pas « revenir », il faut la recevoir comme une paire neuve en Réception.
-- *Côté Shopify* : à la réception d'un retour, l'ancien flux remonte le stock Shopify à Bussigny et la ligne THE_
-  (l'ancien monde du stock), ce qui contredit « le stock entrepôt commande » : à couper quand le lot 2 est en
-  production.
+- *Côté Shopify* : l'ancien flux qui remontait le stock Shopify à Bussigny et la ligne THE_ à la réception est
+  supprimé (16 décembre) ; l'entrepôt est le seul stock.
 
 **Ce que Théo veut (9 décembre au soir)** : le remboursement n'est jamais automatique, il **ouvre une tâche chez la
 personne du SAV** ; un retour en entrepôt dit où la paire est posée et dans quel état ; deux cas distincts, « retour

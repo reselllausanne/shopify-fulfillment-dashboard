@@ -2400,6 +2400,42 @@ model MarketplaceReturn {
   @@schema("public")
 }
 
+/// A parcel we sent with Swiss Post, followed until it is delivered or comes back (lib/outboundTracking). One
+/// row per parcel number; a parcel sent back to us becomes a return file (MarketplaceReturn, kind UNDELIVERABLE)
+/// and a customer-service task (SavTask PARCEL_RETURNED).
+model OutboundParcelTracking {
+  id             String    @id @default(uuid())
+  /// The parcel number without dots or spaces: one parcel, one row.
+  key            String    @unique
+  trackingNumber String
+  /// SHOPIFY | GALAXUS_DIRECT | GALAXUS_WAREHOUSE | DECATHLON
+  channel        String
+  /// The order as the customer-service screens write it ("#8101", the portal number).
+  orderName      String
+  orderRef       String
+  portalRef      String?
+  shippedAt      DateTime
+  /// Swiss Post: NOT_YET_SENT, ON_GOING_DELIVERY, WAITING_FOR_PICKUP, DELIVERED, RETURNED, CUSTOMS; null = never answered.
+  status         String?
+  statusTitle    String?
+  lastEventAt    DateTime?
+  checkedAt      DateTime?
+  checks         Int       @default(0)
+  /// Swiss Post is no longer asked about it (fair use): delivered, returned, long without news, or too old.
+  stoppedAt      DateTime?
+  stopReason     String?
+  returnedAt     DateTime?
+  returnFileId   String?
+  savTaskId      String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([stoppedAt, shippedAt])
+  @@index([status])
+  @@map("outbound_parcel_tracking")
+  @@schema("public")
+}
+
 model MarketplaceReturnSyncCursor {
   id                   String    @id @default(uuid())
   platform             String    @unique

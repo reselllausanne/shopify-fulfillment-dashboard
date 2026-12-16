@@ -6,6 +6,7 @@ import { suggestedRefund } from "@/shopify/returns/opsReturnFlow";
 import { availableActions, classifyReturnForCleanup, countOpenByOrder, ENDED_ON_SHOPIFY } from "@/shopify/returns/savCleanup";
 import { maybeAutoSyncShopifyReturnStatuses } from "@/shopify/returns/syncReturnStatuses";
 import { returnParcelPosts, type ReturnParcelPost } from "@/shopify/returns/returnParcelPost";
+import { isUndeliverableReturn } from "@/lib/outboundTracking/rules";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -55,6 +56,9 @@ function serialize(row: any, openOrders?: Map<string, number>) {
     failureMessage: row.failureMessage,
     stale: row.localStatus === "pending_receipt" && ageDays > STALE_DAYS,
     platform: String(row.platform ?? "shopify"),
+    /** A parcel we sent that came back undelivered (lib/outboundTracking): no marketplace return behind it. */
+    undeliverable: isUndeliverableReturn(row),
+    channel: (raw.channel as string | undefined) ?? null,
     /** Why it needs to be put flat, in plain French; empty when it is fine. */
     cleanup: classifyReturnForCleanup(row, new Date(), openOrders),
     savActions: availableActions(row),
@@ -139,12 +143,14 @@ export async function GET(req: NextRequest) {
       const digits = normalizeReturnLabelDigits(scan);
       const dotted = digits ? formatSwissPostLabel(digits) : null;
       const order = scan.replace(/^#/, "");
+      // By parcel number on every platform (a parcel of ours coming back may be a Galaxus or Decathlon one); by
+      // order number on the shop only.
       const candidates = await prisma.marketplaceReturn.findMany({
         where: {
           OR: [
             { returnLabelNumber: scan },
             ...(dotted ? [{ returnLabelNumber: dotted }] : []),
-            ...(/^\d{3,6}$/.test(order) ? [{ externalOrderId: `#${order}` }, { externalOrderId: order }] : []),
+            ...(/^\d{3,6}$/.test(order) ? [{ platform: "shopify", externalOrderId: `#${order}` }, { platform: "shopify", externalOrderId: order }] : []),
           ],
         },
         orderBy: { createdAt: "desc" },
@@ -181,7 +187,7 @@ export async function GET(req: NextRequest) {
     const openOrders = countOpenByOrder(rows);
     const out = rows
       .map((r) => serialize(r, openOrders))
-      .filter((r) => warehouse || r.platform === "shopify" || r.cleanup.length > 0);
+      .filter((r) => warehouse || r.platform === "shopify" || r.cleanup.length > 0 || r.undeliverable);
     return NextResponse.json({ ok: true, rows: await withIntake(await withPost(await withPictures(out))) });
   } catch (error) {
     console.error("[OPS][RETURNS][LIST]", error);
