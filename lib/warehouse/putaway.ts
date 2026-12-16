@@ -79,7 +79,8 @@ async function reserveSlotTx(
 
   // Rack by rack, the first rack (A) first: every rack restarts its walk numbers at 10101, so the walk sequence alone
   // would send a pair to the first level of the last rack (C-01-01-1) while a hole waits on rack B.
-  const order = Prisma.sql`l."sector" NULLS LAST, l."walkSequence", l."code"`;
+  // A place freed by a pair that left (level still holding pairs) comes before an empty level.
+  const order = Prisma.sql`(l."occupiedCount" = 0), l."sector" NULLS LAST, l."walkSequence", l."code"`;
   const sameItem = Prisma.sql`
     SELECT l."id" FROM "WarehouseLocation" l
     WHERE ${free} AND l."id" IN (
@@ -564,13 +565,17 @@ async function lockFullLevelTx(tx: WarehouseTx, locationId: string): Promise<Ful
 /**
  * W-49 — mark a level full by hand (nothing more fits on the shelf). It is never proposed again,
  * the places reserved on it are given back (their tasks go back to PENDING and are re-proposed).
- * Pairs already there stay. The mark clears itself when a pair leaves the level (moveOccupancyTx),
- * or by hand (`setLevelFullTx(…, false)`). Different from BLOCKED (shelf unusable).
+ * Pairs already there stay and become its capacity. The mark clears itself when a pair leaves the
+ * level (moveOccupancyTx), which then has exactly one free place, or by hand (`setLevelFullTx(…, false)`,
+ * one free place). Different from BLOCKED (shelf unusable).
  */
 async function setLevelFullTx(tx: WarehouseTx, loc: FullLevelRow, full: boolean, reason: string | null): Promise<number> {
   if (!full) {
+    // "Libérer": there is room for one more pair than it holds now.
     await tx.$executeRaw(Prisma.sql`
-      UPDATE "WarehouseLocation" SET "manuallyFull" = false, "fullSetAt" = NULL, "fullReason" = NULL, "updatedAt" = now() WHERE "id" = ${loc.id}`);
+      UPDATE "WarehouseLocation" SET "manuallyFull" = false, "fullSetAt" = NULL, "fullReason" = NULL,
+        "capacity" = CASE WHEN "capacity" IS NULL THEN NULL ELSE GREATEST("capacity", "occupiedCount" + "reservedCount" + 1) END, "updatedAt" = now()
+      WHERE "id" = ${loc.id}`);
     return 0;
   }
   const released = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
@@ -581,7 +586,9 @@ async function setLevelFullTx(tx: WarehouseTx, loc: FullLevelRow, full: boolean,
   await tx.$executeRaw(Prisma.sql`
     UPDATE "WarehouseLocation"
     SET "manuallyFull" = true, "fullSetAt" = CASE WHEN "manuallyFull" THEN "fullSetAt" ELSE now() END,
-        "fullReason" = ${reason}, "reservedCount" = 0, "updatedAt" = now()
+        "fullReason" = ${reason}, "reservedCount" = 0,
+        -- What it holds now is its real size: the next pair that leaves opens exactly one place.
+        "capacity" = CASE WHEN "capacity" IS NULL THEN NULL ELSE "occupiedCount" END, "updatedAt" = now()
     WHERE "id" = ${loc.id}`);
   return released.length;
 }

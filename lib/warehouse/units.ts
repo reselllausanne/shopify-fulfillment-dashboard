@@ -645,20 +645,27 @@ export async function moveOccupancyTx(
       continue;
     }
     const consume = input.consumeReservation ? 1 : 0;
+    // A level's capacity is what it really holds (rule of 2026-12-17: every level is full except
+    // where a pair left). A pair squeezed in on confirmation, or recorded by force, grows it, so the
+    // next pair that leaves opens exactly one place.
     const updated = await tx.$queryRaw<{ capacity: number | null; occupiedCount: number; reservedCount: number }[]>(Prisma.sql`
-      UPDATE "WarehouseLocation"
-      SET "occupiedCount" = "occupiedCount" + 1,
-          "reservedCount" = GREATEST("reservedCount" - ${consume}, 0),
+      UPDATE "WarehouseLocation" l
+      SET "occupiedCount" = l."occupiedCount" + 1,
+          "reservedCount" = GREATEST(l."reservedCount" - ${consume}, 0),
+          "capacity" = CASE WHEN l."kind" = 'LEVEL' AND l."capacity" IS NOT NULL
+                            THEN GREATEST(l."capacity", l."occupiedCount" + 1 + GREATEST(l."reservedCount" - ${consume}, 0)) ELSE l."capacity" END,
           "updatedAt" = now()
-      WHERE "id" = ${op.id} AND "holdsUnits" = true AND "status" <> 'RETIRED'
+      FROM (SELECT "id", "capacity" FROM "WarehouseLocation" WHERE "id" = ${op.id} FOR UPDATE) old
+      WHERE l."id" = old."id" AND l."holdsUnits" = true AND l."status" <> 'RETIRED'
         AND (${Boolean(input.force)} OR (
-          "status" = 'ACTIVE'
-          AND ("capacity" IS NULL OR "occupiedCount" + "reservedCount" - ${consume} < "capacity")
-          AND (NOT "manuallyFull" OR ${Boolean(input.acceptManualFull)})))
-      RETURNING "capacity", "occupiedCount", "reservedCount"`);
+          l."status" = 'ACTIVE'
+          AND (${Boolean(input.acceptManualFull)} OR (
+            (l."capacity" IS NULL OR l."occupiedCount" + l."reservedCount" - ${consume} < l."capacity")
+            AND NOT l."manuallyFull"))))
+      RETURNING old."capacity", l."occupiedCount", l."reservedCount"`);
     if (updated.length === 0) {
-      const loc = await tx.$queryRaw<{ code: string; shortCode: string; status: string; holdsUnits: boolean; capacity: number | null; occupiedCount: number; reservedCount: number; manuallyFull: boolean }[]>(
-        Prisma.sql`SELECT "code", "shortCode", "status", "holdsUnits", "capacity", "occupiedCount", "reservedCount", "manuallyFull" FROM "WarehouseLocation" WHERE "id" = ${op.id}`
+      const loc = await tx.$queryRaw<{ code: string; shortCode: string; kind: string; status: string; holdsUnits: boolean; capacity: number | null; occupiedCount: number; reservedCount: number; manuallyFull: boolean }[]>(
+        Prisma.sql`SELECT "code", "shortCode", "kind", "status", "holdsUnits", "capacity", "occupiedCount", "reservedCount", "manuallyFull" FROM "WarehouseLocation" WHERE "id" = ${op.id}`
       );
       const l = loc[0];
       if (!l) throw notFound("Emplacement");
@@ -668,9 +675,9 @@ export async function moveOccupancyTx(
           locationStatus: l.status,
         });
       }
-      const countFull = l.capacity !== null && l.occupiedCount + l.reservedCount - consume >= l.capacity;
-      if (l.manuallyFull && !countFull) {
-        throw conflict("LEVEL_FULL", `${l.shortCode} est marqué plein à la main (plus de place sur l'étagère). Confirmer pour y ranger quand même.`, {
+      // Full by hand or by count: the operator sees the shelf and may confirm (capacity is learned, not a hard limit).
+      if (l.manuallyFull || l.kind === "LEVEL") {
+        throw conflict("LEVEL_FULL", `${l.shortCode} est plein (${l.occupiedCount} paire${l.occupiedCount > 1 ? "s" : ""} et aucune place libérée). Confirmer pour y ranger quand même.`, {
           confirm: "acceptManualFull",
           manual: true,
           locationCode: l.code,
