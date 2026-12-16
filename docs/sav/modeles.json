@@ -157,6 +157,14 @@
     "fr": "Bonjour [prénom], votre commande [n° de commande] a pris du retard et nous en sommes désolés. Pour nous excuser, nous vous remboursons [montant] CHF sur votre moyen de paiement ; selon votre banque, il apparaît sous 3 à 5 jours ouvrables. Votre commande reste en cours et vous recevrez le lien de suivi dès l'expédition. Si vous préférez l'annuler, dites-le-nous : nous la remboursons intégralement.",
     "de": "Guten Tag [Vorname], Ihre Bestellung [Bestellnummer] hat sich verzögert, das tut uns leid. Als Entschuldigung erstatten wir Ihnen [Betrag] CHF auf Ihr Zahlungsmittel; je nach Bank ist der Betrag in 3 bis 5 Werktagen sichtbar. Ihre Bestellung bleibt in Bearbeitung, und Sie erhalten die Sendungsverfolgung, sobald sie versendet wird. Möchten Sie lieber stornieren, sagen Sie es uns: Wir erstatten den vollen Betrag."
    }
+  },
+  {
+   "key": "18",
+   "title": "Retrait sur place à Etoy",
+   "text": {
+    "fr": "Bonjour [prénom], oui, vous pouvez venir chercher votre commande à notre local : En Courta Rama 10, 1163 Etoy (sous réserve de disponibilité, sur rendez-vous). Attention : le retrait ne change rien au délai : la paire doit d'abord arriver chez nous (5 à 12 jours ouvrables, 2 à 5 en express). Nous vous écrivons dès qu'elle est prête, avec les créneaux possibles.",
+    "de": "Guten Tag [Vorname], ja, Sie können Ihre Bestellung in unserem Lokal abholen: En Courta Rama 10, 1163 Etoy (nach Verfügbarkeit, mit Termin). Bitte beachten Sie: Die Abholung ändert nichts an der Lieferzeit, das Paar muss zuerst bei uns eintreffen (5 bis 12 Werktage, Express 2 bis 5). Wir melden uns, sobald es bereitliegt, mit den möglichen Terminen."
+   }
   }
  ],
  "supprimer": [
