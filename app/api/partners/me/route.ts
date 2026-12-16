@@ -3,6 +3,7 @@ import { prisma } from "@/app/lib/prisma";
 import { getPartnerSession } from "@/app/lib/partnerAuth";
 import { getProfile } from "@/lib/partnerAccounts/members";
 import { getAccountsDb } from "@/lib/partnerAccounts/types";
+import { partnerHasDropshipping } from "@/lib/partnerPortal/dropshipping";
 
 export const runtime = "nodejs";
 
@@ -34,7 +35,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
   }
-  return NextResponse.json({ ok: true, partner, user, termsPending: Boolean(session.termsPending) });
+  return NextResponse.json({ ok: true, partner: { ...partner, dropshipping: partnerHasDropshipping(String(partner.key)) }, user, termsPending: Boolean(session.termsPending) });
 }
 
 export async function PATCH(req: NextRequest) {

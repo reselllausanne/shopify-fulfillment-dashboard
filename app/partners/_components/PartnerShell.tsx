@@ -38,6 +38,8 @@ type NavItem = {
   icon: Icon;
   exact?: boolean;
   badge?: number;
+  /** Shown but not open for this partner: leads to the access page. */
+  locked?: boolean;
 };
 
 type NavGroup = { id: string; title: string | null; items: NavItem[] };
@@ -75,7 +77,13 @@ function isActive(pathname: string | null, item: NavItem): boolean {
   return !item.exact && pathname.startsWith(`${item.href}/`);
 }
 
-function buildNav(showStock: boolean, openRequests: number, user: PartnerUserInfo | null, showPayouts = false): { groups: NavGroup[]; tabs: NavItem[] } {
+const DROPSHIPPING_ACCESS = "/partners/dropshipping/acces";
+/** Dropshipping entries for a partner without that mode: same labels, blurred, every one leading to the access page. */
+const lockItems = (items: NavItem[]): NavItem[] => items.map((item) => ({ ...item, locked: true, href: DROPSHIPPING_ACCESS, exact: true }));
+
+function buildNav(showStock: boolean, openRequests: number, user: PartnerUserInfo | null, showPayouts = false, dropshipping = true): { groups: NavGroup[]; tabs: NavItem[] } {
+  const dropItems = dropshipping ? DROPSHIPPING_ITEMS : lockItems(DROPSHIPPING_ITEMS);
+  const dropDashboard = dropshipping ? DROPSHIPPING_DASHBOARD : lockItems([DROPSHIPPING_DASHBOARD])[0];
   // The account entries exist for a signed-in person (email + password), not for a quick-access session.
   const accountGroup: NavGroup[] = user
     ? [{ id: "account", title: "Compte", items: user.role === "OWNER" ? [ACCOUNT, ACCOUNT_USERS] : [ACCOUNT] }]
@@ -85,10 +93,10 @@ function buildNav(showStock: boolean, openRequests: number, user: PartnerUserInf
     return {
       groups: [
         { id: "home", title: null, items: [HOME] },
-        { id: "dropshipping", title: "Dropshipping", items: DROPSHIPPING_ITEMS },
+        { id: "dropshipping", title: "Dropshipping", items: dropItems },
         ...accountGroup,
       ],
-      tabs: [HOME, DROPSHIPPING_ITEMS[0], DROPSHIPPING_ITEMS[1], DROPSHIPPING_ITEMS[4]],
+      tabs: dropshipping ? [HOME, dropItems[0], dropItems[1], dropItems[4]] : [HOME, dropDashboard],
     };
   }
   const stock = STOCK_ITEMS.map((item) => (item.href === "/partners/requests" && openRequests > 0 ? { ...item, badge: openRequests } : item));
@@ -97,7 +105,7 @@ function buildNav(showStock: boolean, openRequests: number, user: PartnerUserInf
     groups: [
       { id: "home", title: null, items: [HOME] },
       { id: "stock", title: "Stock en dépôt", items: stock },
-      { id: "dropshipping", title: "Dropshipping", items: [DROPSHIPPING_DASHBOARD, ...DROPSHIPPING_ITEMS] },
+      { id: "dropshipping", title: "Dropshipping", items: [dropDashboard, ...dropItems] },
       ...accountGroup,
     ],
     tabs: [HOME, stock[0], stock[2], stock[4]],
@@ -139,8 +147,13 @@ function RailLink({ item, active, onNavigate }: { item: NavItem; active: boolean
           : "text-[#3D473F] hover:bg-[#F2F4F2] hover:text-[#141A16] dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
       )}
     >
-      <IconCmp size={19} className="shrink-0" />
-      <span className="truncate">{item.label}</span>
+      <IconCmp size={19} className={cx("shrink-0", item.locked && "opacity-50")} />
+      <span className={cx("truncate", item.locked && "opacity-50 blur-[1px]")}>{item.label}</span>
+      {item.locked ? (
+        <span className="ml-auto inline-flex items-center rounded-md border border-dashed border-[#C9CFCA] px-1.5 text-[10px] font-semibold uppercase tracking-wide text-[#8A948D] dark:border-slate-600">
+          Sur demande
+        </span>
+      ) : null}
       {item.badge ? <Badge count={item.badge} /> : null}
     </Link>
   );
@@ -164,7 +177,7 @@ function NavGroups({
           {group.title ? <div className={cx("mb-1.5 px-2.5 text-[11px] font-semibold uppercase tracking-[0.08em]", TEXT_FAINT)}>{group.title}</div> : null}
           <ul className="space-y-0.5">
             {group.items.map((item) => (
-              <li key={item.href}>
+              <li key={`${item.href}:${item.label}`}>
                 <RailLink item={item} active={isActive(pathname, item)} onNavigate={onNavigate} />
               </li>
             ))}
@@ -262,7 +275,7 @@ type PartnerShellProps = {
 export function PartnerShell({ children, pathname, partner, partnerLoading, user, showStock, navPending, openRequests, onLogout }: PartnerShellProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [payoutsOpen, setPayoutsOpen] = useState(false);
-  const { groups, tabs } = buildNav(showStock, openRequests, user, payoutsOpen);
+  const { groups, tabs } = buildNav(showStock, openRequests, user, payoutsOpen, partner?.dropshipping !== false);
   const tabActive = tabs.some((item) => isActive(pathname, item));
 
   // One yes/no question, asked once: does this partner get the payouts area?

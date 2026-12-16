@@ -15,7 +15,7 @@ import {
  * behind the rate limits (so the limit holds across instances and restarts).
  */
 
-export type AuditKind = "LOGIN" | "LOGIN_BLOCKED" | "RESET_REQUEST" | "SET_PASSWORD";
+export type AuditKind = "LOGIN" | "LOGIN_BLOCKED" | "RESET_REQUEST" | "SET_PASSWORD" | "SIGNUP";
 
 export type AuditInput = {
   kind: AuditKind;
