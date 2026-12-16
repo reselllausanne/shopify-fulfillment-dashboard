@@ -18,6 +18,7 @@ import * as pricing from "../pricing";
 import * as printing from "../printing";
 import * as putaway from "../putaway";
 import * as saleLines from "../saleLines";
+import * as ownPrices from "../ownPrices";
 import * as returnIntake from "../returnIntake";
 import * as sales from "../sales";
 import { getShippingBoardSince, reserveForShipping, scanForShipping, searchShipping } from "../shipping";
@@ -1303,6 +1304,24 @@ const routes: StaffRoute[] = [
         limit: int(c.query.get("limit")),
         cursor: str(c.query.get("cursor")) ?? null,
       }),
+  },
+  {
+    // Our own pairs: one price per model and size, else the catalogue price (admin).
+    method: "GET",
+    path: "own-prices",
+    handler: (c) =>
+      ownPrices.listOwnPrices(c.db, {
+        search: str(c.query.get("search")),
+        only: str(c.query.get("only")) as any,
+        limit: int(c.query.get("limit")),
+        offset: int(c.query.get("offset")),
+      }),
+  },
+  {
+    method: "POST",
+    path: "own-prices/item",
+    handler: (c) =>
+      ownPrices.setOwnItemPrice(c.db, { opKey: reqStr(c.body.opKey, "opKey"), itemId: reqStr(c.body.itemId, "Modèle"), publicPrice: c.body.publicPrice ?? null, note: str(c.body.note) ?? null }, c.ctx),
   },
   {
     method: "POST",

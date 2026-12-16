@@ -23,13 +23,7 @@ import { useDebounced } from "../_lib/useApi";
 
 const PAGE_SIZE = 30;
 
-// Sales channels of Resell Lausanne. None is active for stock in deposit at this stage: every
-// row is shown switched off, with its reason, and without any price.
-const CHANNELS = [
-  { id: "shop", name: "Boutique en ligne Resell Lausanne" },
-  { id: "galaxus", name: "Galaxus" },
-  { id: "decathlon", name: "Decathlon" },
-];
+type ChannelView = { id: string; name: string; active: boolean; note: string };
 
 const sourceLabel = (key: string | null) => (key && /^stx/i.test(key) ? "StockX" : "fournisseurs");
 
@@ -282,38 +276,43 @@ function PriceTable({
   );
 }
 
-function ChannelsPanel({ reason }: { reason: string | null }) {
+function ChannelsPanel({ channels, reason }: { channels: ChannelView[] | undefined; reason: string | null }) {
   const baseId = useId();
+  const active = (channels ?? []).filter((c) => c.active).length;
   return (
     <Card as="section" flush aria-labelledby="channels">
       <div className="p-4 sm:p-5">
         <CardHeader
           id="channels"
           title="Canaux de vente"
-          description={reason ?? "Aucune publication sur un canal de vente n'est active pour le stock en dépôt à ce stade."}
-          action={<Chip tone="neutral">Non actifs</Chip>}
+          description={reason ?? "Où vos paires avec un prix sont publiées."}
+          action={<Chip tone={active > 0 ? "green" : "neutral"}>{active > 0 ? `${active} actif${active > 1 ? "s" : ""}` : "Non actifs"}</Chip>}
         />
       </div>
       <ul className={cx("divide-y border-t", HAIRLINE, "divide-[#EEF0EE] dark:divide-slate-800")}>
-        {CHANNELS.map((channel) => {
+        {(channels ?? []).map((channel) => {
           const reasonId = `${baseId}-${channel.id}`;
           return (
             <li key={channel.id} className="flex items-start gap-3 px-4 py-3.5 sm:px-5">
-              <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#F2F4F2] text-[#8A948D] dark:bg-slate-800 dark:text-slate-500">
+              <span
+                className={cx(
+                  "mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg",
+                  channel.active ? "bg-[#E6F9EB] text-[#017723] dark:bg-[#02C73A]/10 dark:text-[#5BE584]" : "bg-[#F2F4F2] text-[#8A948D] dark:bg-slate-800 dark:text-slate-500"
+                )}
+              >
                 <StoreIcon size={18} />
               </span>
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <span className={cx("text-sm font-medium", TEXT_MUTED)}>{channel.name}</span>
-                  <Chip tone="neutral">Non actif</Chip>
+                  <span className={cx("text-sm font-medium", channel.active ? "" : TEXT_MUTED)}>{channel.name}</span>
+                  <Chip tone={channel.active ? "green" : "neutral"}>{channel.active ? "Actif" : "Non actif"}</Chip>
                 </div>
                 <p id={reasonId} className={cx("mt-1 text-xs leading-5", TEXT_MUTED)}>
-                  Publication sur {channel.name} : non active pour le stock en dépôt à ce stade. Prix sur ce canal : aucun, tant que la publication n'est pas
-                  active.
+                  {channel.note}
                 </p>
               </div>
               <div className="shrink-0 pt-1">
-                <DisabledSwitch label={`Publication sur ${channel.name}`} reasonId={reasonId} />
+                <DisabledSwitch label={`Publication sur ${channel.name}`} reasonId={reasonId} on={channel.active} />
               </div>
             </li>
           );
@@ -587,7 +586,7 @@ function PricesScreen() {
         ) : null}
       </Card>
 
-      <ChannelsPanel reason={summary?.publishedReason ?? null} />
+      <ChannelsPanel channels={summary?.channels} reason={summary?.publishedReason ?? null} />
 
     </div>
   );

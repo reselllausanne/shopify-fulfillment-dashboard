@@ -38,7 +38,7 @@ export const UNIT_STATUS: Record<PartnerUnitStatus, { label: string; tone: Tone;
   SOLD: {
     label: "Vendu",
     tone: "green",
-    explain: "Cette paire a été vendue. Elle apparaît dans « Ventes et versements » ; le montant qui vous revient n'y est pas encore calculé.",
+    explain: "Cette paire a été vendue. Le prix, la commission et ce qui vous revient sont dans « Ventes et versements ».",
   },
   OUT: {
     label: "Sorti",

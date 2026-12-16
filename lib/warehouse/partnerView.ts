@@ -86,6 +86,15 @@ const STATUS_SQL = Prisma.sql`
 
 const owned = (partnerId: string) => Prisma.sql`u."ownerPartnerId" = ${partnerId} AND u."ownerKind" = 'PARTNER'`;
 
+/** The channel status is the application's business (env switches of the channel modules): it hands a reader over. */
+export type PartnerChannelView = { id: string; name: string; active: boolean; note: string };
+type ChannelStatus = { channels: PartnerChannelView[]; publishedReason: string };
+const NO_CHANNELS: ChannelStatus = { channels: [], publishedReason: "Aucune publication sur un canal de vente n'est active pour le stock en dépôt à ce stade." };
+let channelStatusReader: (() => ChannelStatus) | null = null;
+export function setChannelStatusReader(fn: (() => ChannelStatus) | null): void {
+  channelStatusReader = fn;
+}
+
 export type PartnerStockSummary = {
   /** W-52: the depositor code printed on the labels of this partner's pairs (read-only for the partner). */
   depositorCode: string | null;
@@ -99,9 +108,11 @@ export type PartnerStockSummary = {
   blocked: number;
   inTransit: number;
   checking: number;
-  /** Lot 1 has no channel publication: null + reason instead of an invented number. */
+  /** No per-channel count is kept: null + the reason, never an invented number. */
   published: null;
   publishedReason: string;
+  /** The sales channels and whether the depositor's priced pairs are published there today. */
+  channels: PartnerChannelView[];
   pricedUnits: number;
   /** Sum of validated public prices of held pairs, per currency. */
   publicValue: { currency: string; amount: string; units: number }[];
@@ -152,7 +163,8 @@ export async function getPartnerStockSummary(conn: WarehouseConn, partnerId: str
     inTransit: c.inTransit,
     checking: c.checking,
     published: null,
-    publishedReason: "Aucune publication sur un canal de vente n'est active pour le stock en dépôt à ce stade.",
+    publishedReason: (channelStatusReader?.() ?? NO_CHANNELS).publishedReason,
+    channels: (channelStatusReader?.() ?? NO_CHANNELS).channels,
     pricedUnits: value.reduce((n, v) => n + v.units, 0),
     publicValue: value,
     payoutValue: payout,

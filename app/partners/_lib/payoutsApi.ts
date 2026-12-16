@@ -64,6 +64,7 @@ export const payoutsApi = {
   saveProfile: (form: ProfileForm) => request<ProfileSaved>("profile", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(form) }),
   statementHtmlUrl: (id: string) => `${BASE}/statements/${encodeURIComponent(id)}/html`,
   statementCsvUrl: (id: string) => `${BASE}/statements/${encodeURIComponent(id)}/csv`,
+  statementInvoiceUrl: (id: string) => `${BASE}/statements/${encodeURIComponent(id)}/invoice`,
   accountUrl: (kind: "html" | "csv", from: string, to: string) => `${BASE}/account/${kind}?from=${from}&to=${to}`,
 };
 
