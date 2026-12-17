@@ -573,7 +573,7 @@ const routes: StaffRoute[] = [
         case "relocate":
           return putaway.relocateUnit(
             c.db,
-            { ...base, toLocationId: reqStr(c.body.toLocationId, "Destination"), force: bool(c.body.force), acceptProfileMismatch: bool(c.body.acceptProfileMismatch), acceptManualFull: bool(c.body.acceptManualFull) },
+            { ...base, toLocationId: reqStr(c.body.toLocationId, "Destination"), force: bool(c.body.force), acceptProfileMismatch: bool(c.body.acceptProfileMismatch), acceptManualFull: bool(c.body.acceptManualFull), pieceOnly: bool(c.body.pieceOnly) },
             c.ctx
           );
         case "duplicate-label":
@@ -678,6 +678,7 @@ const routes: StaffRoute[] = [
             boxProfile: str(c.body.boxProfile) ?? null,
             hold: bool(c.body.hold),
             print: c.body.print === undefined ? true : bool(c.body.print),
+            quantity: int(c.body.quantity) ?? null,
           },
           c.ctx
         )
@@ -709,6 +710,7 @@ const routes: StaffRoute[] = [
             boxProfile: str(c.body.boxProfile) ?? null,
             ownerUncertain: bool(c.body.ownerUncertain),
             print: c.body.print === undefined ? true : bool(c.body.print),
+            quantity: int(c.body.quantity) ?? null,
           },
           c.ctx
         )

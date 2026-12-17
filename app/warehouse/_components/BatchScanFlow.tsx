@@ -68,6 +68,8 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
   const identRef = useRef<Ident>(ident);
   identRef.current = ident;
   const [options, setOptions] = useState<BoxOptions>(DEFAULT_BOX_OPTIONS);
+  /** Next scan is a box of several identical pieces: always confirmed by hand (the quantity is typed). */
+  const [boxMode, setBoxMode] = useState(false);
   const [recent, setRecent] = useState<CreatedEntry[]>([]);
   const [takeover, setTakeover] = useState<{ location: LocationSummary; message: string } | null>(null);
   const [unitConfirm, setUnitConfirm] = useState<UnitConfirm | null>(null);
@@ -91,16 +93,20 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
     if (exceptions.length) notes.push(`Écart ouvert : ${exceptions.map((e) => exceptionLabel(e.type)).join(", ")}`);
     if ("line" in r && r.line) notes.push(`Ligne ${r.line.lineNo} : ${r.line.receivedQty}${r.line.expectedQty !== null ? ` / ${r.line.expectedQty}` : ""} reçue(s)`);
     if ("countedInSession" in r) notes.push(`${plural(r.countedInSession, "paire comptée", "paires comptées")} sur ce niveau`);
+    if (r.case) notes.unshift(`Boîte ${r.case.code} : ${r.case.quantity} pièces, une seule étiquette`);
     setRecent((prev) => [{ unit: r.unit, print: r.print, note: notes.join(" · ") }, ...prev].slice(0, 30));
     setIdent(NO_IDENT);
     setOptions(DEFAULT_BOX_OPTIONS);
+    setBoxMode(false);
     const printed = r.print?.status === "QUEUED";
     const deferred = stockTake && r.print?.status === "NOT_QUEUED" && r.print.message === "Impression non demandée.";
     notify(
       surplus ? "warn" : "ok",
       surplus
         ? `Paire créée ${r.unit.shortRef} — excédent : cette boîte ne correspond à aucune ligne attendue.`
-        : deferred
+        : r.case
+          ? `Boîte de ${r.case.quantity} pièces enregistrée · ${itemTitle(r.unit.itemBrand, r.unit.itemName)} · ${r.unit.itemSizeLabel ?? ""}${deferred ? ". Étiquette à la fin du niveau." : ""}`
+          : deferred
           ? `Paire ${r.unit.shortRef} enregistrée · ${itemTitle(r.unit.itemBrand, r.unit.itemName)} · ${r.unit.itemSizeLabel ?? ""}. Étiquette à la fin du niveau.`
           : printed
             ? `Paire créée ${r.unit.shortRef} · ${itemTitle(r.unit.itemBrand, r.unit.itemName)} · ${r.unit.itemSizeLabel ?? ""}`
@@ -249,7 +255,7 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
     if (stockTake && !session) return;
     const label = identLabel(ready);
     const item = await materializeItem(ready);
-    const common = { itemId: item.id, condition: options.condition, boxCondition: options.boxCondition, boxProfile: options.boxProfile, print: !stockTake };
+    const common = { itemId: item.id, condition: options.condition, boxCondition: options.boxCondition, boxProfile: options.boxProfile, print: !stockTake, quantity: options.quantity };
     const r = stockTake
       ? await gesture.send(`sessions/${session!.id}/create-unit`, { ...common, ownerUncertain: options.flag }, `Création : ${label} sur ${session!.locationShortCode}`, {
           prefix: "stc",
@@ -341,12 +347,12 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
         const bad = res.resolution.checksumValid ? "" : " Clé de contrôle du code-barres invalide : vérifiez la lecture.";
         // A single known variant on a stock-take: the pair is the scan. Labels print when the level ends.
         // Not when the sources disagree on the barcode: the operator reads the box first.
-        if (stockTake && session && next.step === "ready" && res.resolution.checksumValid && !next.warning) {
+        if (stockTake && session && !boxMode && next.step === "ready" && res.resolution.checksumValid && !next.warning) {
           await createReady(next);
           return;
         }
         setIdent(next);
-        setOptions(DEFAULT_BOX_OPTIONS);
+        setOptions(boxMode ? { ...DEFAULT_BOX_OPTIONS, quantity: 2 } : DEFAULT_BOX_OPTIONS);
         if (next.step === "ready" && next.warning) flow.notify("error", "Code-barres à vérifier : les sources ne décrivent pas la même paire.", next.warning);
         else if (next.step === "ready") flow.notify("warn", `Variante identifiée : vérifiez, puis confirmez.${bad}`);
         else if (next.step === "unknown") flow.notify("error", `Code-barres inconnu (${res.resolution.gtin}) : identifiez la boîte.${bad}`);
@@ -426,6 +432,7 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
     if (flow.busy || identRef.current.step === "none") return;
     setIdent(NO_IDENT);
     setOptions(DEFAULT_BOX_OPTIONS);
+    setBoxMode(false);
     flow.notify("info", "Boîte annulée : rien n'a été créé.");
   };
 
@@ -472,9 +479,20 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
             }
             right={
               (!stockTake || session) && ident.step === "none" ? (
-                <Btn size="md" disabled={flow.busy || readOnly || Boolean(gesture.pending)} onClick={() => setIdent({ step: "unknown", gtin: null, checksumValid: true })}>
-                  Boîte sans code-barres
-                </Btn>
+                <div className="flex flex-wrap gap-2">
+                  <Btn
+                    size="md"
+                    variant={boxMode ? "primary" : undefined}
+                    disabled={flow.busy || readOnly || Boolean(gesture.pending)}
+                    onClick={() => setBoxMode((v) => !v)}
+                    title="Plusieurs pièces identiques dans une boîte : un scan, une étiquette pour la boîte."
+                  >
+                    {boxMode ? "Boîte de plusieurs pièces : scannez" : "Boîte de plusieurs pièces"}
+                  </Btn>
+                  <Btn size="md" disabled={flow.busy || readOnly || Boolean(gesture.pending)} onClick={() => setIdent({ step: "unknown", gtin: null, checksumValid: true })}>
+                    Boîte sans code-barres
+                  </Btn>
+                </div>
               ) : undefined
             }
           />

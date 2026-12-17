@@ -123,7 +123,7 @@ export async function shipTransferUnit(
     if (allocated[0]) throw conflict("ALREADY_ALLOCATED", "Paire engagée sur une vente : traiter la réservation avant un transfert.");
 
     await releaseActiveTaskTx(tx, unit.id, "TRANSFER");
-    await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: null });
+    await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: null, unitId: unit.id });
     await tx.$executeRaw(Prisma.sql`
       INSERT INTO "WarehouseTransferUnit" ("id", "transferId", "unitId") VALUES (${randomUUID()}, ${t.id}, ${unit.id})
       ON CONFLICT ("transferId", "unitId") DO UPDATE SET "status" = 'IN_TRANSIT', "receivedAt" = NULL, "receivedLocationId" = NULL, "updatedAt" = now()`);
@@ -172,7 +172,7 @@ export async function receiveTransferUnit(
     if (otherSite && !input.acceptOtherSite) {
       throw conflict("SITE_MISMATCH", "Cet emplacement n'est pas sur le site de destination du transfert. Confirmer pour enregistrer le site réel.", { confirm: "acceptOtherSite" });
     }
-    await moveOccupancyTx(tx, { fromId: null, toId: loc.id });
+    await moveOccupancyTx(tx, { fromId: null, toId: loc.id, unitId: unit.id });
     await tx.$executeRaw(Prisma.sql`
       UPDATE "WarehouseTransferUnit" SET "status" = 'RECEIVED', "receivedAt" = now(), "receivedLocationId" = ${loc.id}, "updatedAt" = now() WHERE "id" = ${line.id}`);
     await applyUnitChangeTx(

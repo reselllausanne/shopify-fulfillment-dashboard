@@ -172,9 +172,10 @@ function PutawayInner() {
     }
     const deviated = "deviated" in r && r.deviated;
     const over = "overCapacity" in r && r.overCapacity;
+    const what = r.unit.caseCode ? `Boîte ${r.unit.caseCode}` : `Paire ${r.unit.shortRef}`;
     flow.notify(
       over ? "warn" : "ok",
-      `Paire ${r.unit.shortRef} ${mode === "move" ? "déplacée" : "rangée"} en ${location.shortCode}${deviated ? " (autre place que prévu)" : ""}${over ? " — capacité dépassée, écart ouvert" : ""}`,
+      `${what} ${mode === "move" ? (r.unit.caseCode ? "déplacée entière" : "déplacée") : "rangée"} en ${location.shortCode}${deviated ? " (autre place que prévu)" : ""}${over ? " — capacité dépassée, écart ouvert" : ""}`,
       left !== undefined && mode === "putaway" ? (left === 0 ? "Plus rien à ranger ici." : `Reste ${plural(left, "paire", "paires")} à ranger.`) : undefined
     );
   };

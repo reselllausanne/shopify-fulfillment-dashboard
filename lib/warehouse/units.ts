@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import { parseProfile } from "./boxProfiles";
 import { resolveProductFamily } from "./productFamily";
 import { resolveBoxProfileForUnitTx, suggestBoxProfile } from "./boxRules";
-import { UNIT_LABEL_FORMAT_V1, buildUnitLabelCode, classifyScan, isUuidV4, stripScannerTransport, swapYZ, toCsv, unitShortRef } from "./codes";
+import { UNIT_LABEL_FORMAT_V1, buildCaseCode, buildUnitLabelCode, classifyScan, isUuidV4, stripScannerTransport, swapYZ, toCsv, unitShortRef } from "./codes";
 import type { WarehouseConn, WarehouseDb, WarehouseTx } from "./db";
 import { DEPOSIT_NO_PRICE } from "./depositSale";
 import { WarehouseError, conflict, invalid, notFound } from "./errors";
@@ -48,9 +48,11 @@ const UNIT_SELECT = Prisma.sql`
          u."presence", u."currentSiteId", s."code" AS "currentSiteCode", u."currentLocationId",
          l."code" AS "currentLocationCode", l."shortCode" AS "currentLocationShortCode", l."kind" AS "currentLocationKind",
          u."qcState", u."saleState", u."condition", u."boxCondition", u."boxProfile", u."outReason", u."labelPrintCount",
-         u."labelVerifiedAt", u."version", u."observedAt", u."receivedAt"
+         u."labelVerifiedAt", u."version", u."observedAt", u."receivedAt",
+         u."caseId", cs."code" AS "caseCode", cs."initialQty" AS "caseQty"
   FROM "WarehouseUnit" u
   JOIN "WarehouseItem" i ON i."id" = u."itemId"
+  LEFT JOIN "WarehouseCase" cs ON cs."id" = u."caseId"
   LEFT JOIN "Partner" p ON p."id" = u."ownerPartnerId"
   LEFT JOIN "WarehouseSite" s ON s."id" = u."currentSiteId"
   LEFT JOIN "WarehouseLocation" l ON l."id" = u."currentLocationId"`;
@@ -134,6 +136,8 @@ function unitFilters(input: ListUnitsInput): Prisma.Sql[] {
     const hex = q.toLowerCase().replace(/[^0-9a-f]/g, "");
     if (scan.kind === "UNIT_LABEL") {
       where.push(Prisma.sql`u."id" = ${scan.unitId}`);
+    } else if (scan.kind === "CASE_LABEL") {
+      where.push(Prisma.sql`u."caseId" IN (SELECT "id" FROM "WarehouseCase" WHERE "code" = ${scan.code})`);
     } else if (scan.kind === "GTIN") {
       // Eight digits are a GTIN-8 or the first 8 characters of a pair id (2 % of ids are all digits): both are searched.
       where.push(
@@ -389,7 +393,7 @@ async function scanVoidable(conn: WarehouseConn, unitId: string): Promise<boolea
 // ───────────────────────────── Scan resolution (read-only) ─────────────────────────────
 
 export type ScanResolution =
-  | { kind: "UNIT"; unit: UnitSummary; scannedCode: string; via: "LABEL" | "ALIAS" | "EXTERNAL_REF" | "PREFIX" }
+  | { kind: "UNIT"; unit: UnitSummary; scannedCode: string; via: "LABEL" | "ALIAS" | "EXTERNAL_REF" | "PREFIX" | "CASE"; case?: CaseView }
   | { kind: "UNIT_CODE_UNKNOWN"; scannedCode: string; hint: string }
   | { kind: "EXTERNAL_REF_UNKNOWN"; scannedCode: string; hint: string }
   | { kind: "EXTERNAL_REF_AMBIGUOUS"; scannedCode: string; unitIds: string[]; hint: string }
@@ -399,6 +403,41 @@ export type ScanResolution =
   | { kind: "MANGLED_NUMBER"; raw: string; hint: string }
   | { kind: "EMPTY" }
   | { kind: "UNKNOWN"; raw: string; hint: string };
+
+export type CaseView = {
+  id: string;
+  code: string;
+  initialQty: number;
+  itemId: string;
+  /** Pieces of the box still in stock (PRESENT), wherever they are. */
+  present: number;
+  /** Every piece of the box still PRESENT, the representative first. */
+  presentUnitIds: string[];
+};
+
+/**
+ * A box of identical pieces and the piece that stands for it: the one waiting to be put away, else a piece not
+ * reserved for an order, else any piece still here, else the last one. Read only.
+ */
+export async function getCaseView(conn: WarehouseConn, where: { code: string } | { id: string }): Promise<(CaseView & { representativeId: string | null }) | null> {
+  const rows = await conn.$queryRaw<{ id: string; code: string; initialQty: number; itemId: string }[]>(
+    "code" in where
+      ? Prisma.sql`SELECT "id", "code", "initialQty", "itemId" FROM "WarehouseCase" WHERE "code" = ${where.code}`
+      : Prisma.sql`SELECT "id", "code", "initialQty", "itemId" FROM "WarehouseCase" WHERE "id" = ${where.id}`
+  );
+  const c = rows[0];
+  if (!c) return null;
+  const units = await conn.$queryRaw<{ id: string; presence: string; hasTask: boolean; allocated: boolean }[]>(Prisma.sql`
+    SELECT u."id", u."presence",
+           EXISTS (SELECT 1 FROM "WarehousePutawayTask" t WHERE t."unitId" = u."id" AND t."status" IN ('PENDING', 'RESERVED')) AS "hasTask",
+           EXISTS (SELECT 1 FROM "WarehouseSaleAllocation" a WHERE a."unitId" = u."id" AND a."status" = 'ACTIVE') AS "allocated"
+    FROM "WarehouseUnit" u WHERE u."caseId" = ${c.id}
+    ORDER BY u."receivedAt", u."id"`);
+  const present = units.filter((u) => u.presence === "PRESENT");
+  const rep = present.find((u) => u.hasTask) ?? present.find((u) => !u.allocated) ?? present[0] ?? units[units.length - 1] ?? null;
+  const presentUnitIds = rep && rep.presence === "PRESENT" ? [rep.id, ...present.filter((u) => u.id !== rep.id).map((u) => u.id)] : present.map((u) => u.id);
+  return { ...c, present: present.length, presentUnitIds, representativeId: rep?.id ?? null };
+}
 
 /**
  * What is this code? Asks the registries; never writes, never moves anything (a lookup is not
@@ -412,6 +451,14 @@ export async function resolveScan(conn: WarehouseConn, raw: string): Promise<Sca
   switch (scan.kind) {
     case "EMPTY":
       return { kind: "EMPTY" };
+    case "CASE_LABEL": {
+      const view = await getCaseView(conn, { code: scan.code });
+      if (!view || !view.representativeId) {
+        return { kind: "UNIT_CODE_UNKNOWN", scannedCode: scan.code, hint: "Étiquette de boîte absente du registre." };
+      }
+      const { representativeId, ...box } = view;
+      return { kind: "UNIT", unit: await getUnitSummary(conn, representativeId), scannedCode: scan.code, via: "CASE", case: box };
+    }
     case "UNIT_LABEL":
     case "EXTERNAL_UUID_REF": {
       let reg = await conn.$queryRaw<{ unitId: string; format: string; isOriginal: boolean }[]>(Prisma.sql`
@@ -583,6 +630,7 @@ export type UnitRow = {
   labelVerifiedAt: Date | null;
   version: number;
   observedAt: Date;
+  caseId: string | null;
 };
 
 /** Lock one unit for the rest of the transaction. Every gesture locks the unit first, then locations. */
@@ -591,7 +639,7 @@ export async function lockUnitTx(tx: WarehouseTx, unitId: string): Promise<UnitR
   const rows = await tx.$queryRaw<UnitRow[]>(Prisma.sql`
     SELECT "id", "labelCode", "issuingSiteId", "issuingSiteCode", "itemId", "ownerKind", "ownerPartnerId", "agreementId",
            "originType", "originBatchId", "presence", "currentSiteId", "currentLocationId", "qcState", "saleState",
-           "condition", "boxCondition", "boxProfile", "conditionNote", "outReason", "labelPrintCount", "labelVerifiedAt", "version", "observedAt"
+           "condition", "boxCondition", "boxProfile", "conditionNote", "outReason", "labelPrintCount", "labelVerifiedAt", "version", "observedAt", "caseId"
     FROM "WarehouseUnit" WHERE "id" = ${unitId.toLowerCase()} FOR UPDATE`);
   if (!rows[0]) throw notFound("Paire", { unitId });
   return rows[0];
@@ -623,10 +671,26 @@ const releasedFullLevels = new WeakMap<object, { id: string; code: string }[]>()
 
 export async function moveOccupancyTx(
   tx: WarehouseTx,
-  input: { fromId: string | null; toId: string | null; consumeReservation?: boolean; force?: boolean; acceptManualFull?: boolean }
+  input: { fromId: string | null; toId: string | null; consumeReservation?: boolean; force?: boolean; acceptManualFull?: boolean; unitId?: string }
 ): Promise<{ overCapacity: boolean }> {
-  const { fromId, toId } = input;
+  let { fromId, toId } = input;
   if (fromId === toId) return { overCapacity: false };
+  // A box of pieces takes one place: a piece only frees the place when it is the last of its box there, and
+  // only takes one when no other piece of its box is there yet.
+  if (input.unitId) {
+    const box = await tx.$queryRaw<{ caseId: string | null; atFrom: boolean; atTo: boolean }[]>(Prisma.sql`
+      SELECT u."caseId",
+             EXISTS (SELECT 1 FROM "WarehouseUnit" o WHERE o."caseId" = u."caseId" AND o."id" <> u."id" AND o."presence" = 'PRESENT'
+                       AND o."currentLocationId" = ${fromId ?? ""}) AS "atFrom",
+             EXISTS (SELECT 1 FROM "WarehouseUnit" o WHERE o."caseId" = u."caseId" AND o."id" <> u."id" AND o."presence" = 'PRESENT'
+                       AND o."currentLocationId" = ${toId ?? ""}) AS "atTo"
+      FROM "WarehouseUnit" u WHERE u."id" = ${input.unitId}`);
+    if (box[0]?.caseId) {
+      if (box[0].atFrom) fromId = null;
+      if (box[0].atTo) toId = null;
+      if (fromId === toId) return { overCapacity: false };
+    }
+  }
   let overCapacity = false;
   const ops = [
     ...(fromId ? [{ id: fromId, dir: -1 as const }] : []),
@@ -867,6 +931,24 @@ export async function releaseActiveTaskTx(tx: WarehouseTx, unitId: string, reaso
   return task.id;
 }
 
+/**
+ * A piece leaves alone (sold, voided, missing, out) while its box still waits to be put away: the putaway task goes to
+ * another piece of the box left at the same place, so the box stays in the putaway queue.
+ */
+export async function releaseTaskKeepBoxTx(tx: WarehouseTx, unit: Pick<UnitRow, "id" | "caseId" | "currentLocationId" | "originBatchId">, reason: string, ctx: ActorContext): Promise<string | null> {
+  const released = await releaseActiveTaskTx(tx, unit.id, reason);
+  if (!released || !unit.caseId || !unit.currentLocationId) return released;
+  const next = await tx.$queryRaw<{ id: string; siteId: string; kind: LocationKind }[]>(Prisma.sql`
+    SELECT u."id", l."siteId", l."kind" FROM "WarehouseUnit" u JOIN "WarehouseLocation" l ON l."id" = u."currentLocationId"
+    WHERE u."caseId" = ${unit.caseId} AND u."id" <> ${unit.id} AND u."presence" = 'PRESENT' AND u."currentLocationId" = ${unit.currentLocationId}
+      AND u."qcState" <> 'QUARANTINE'
+    ORDER BY u."receivedAt", u."id" LIMIT 1`);
+  if (next[0] && (next[0].kind === "RECEIVING" || next[0].kind === "CART")) {
+    await ensurePutawayTaskTx(tx, { unitId: next[0].id, siteId: next[0].siteId, batchId: unit.originBatchId, fromLocationId: unit.currentLocationId, fromKind: next[0].kind }, ctx);
+  }
+  return released;
+}
+
 export type CreateUnitInput = {
   siteId: string;
   siteCode: string;
@@ -890,6 +972,8 @@ export type CreateUnitInput = {
   observedAt?: Date | null;
   movementType: "RECEIVE" | "STOCK_TAKE";
   note?: string | null;
+  /** Box of identical pieces (createCaseTx) this piece is put in. */
+  caseId?: string | null;
   /** Test seam: lets a test force a collision. Production uses the platform generator. */
   generateId?: () => string;
 };
@@ -931,13 +1015,13 @@ export async function createUnitTx(
       INSERT INTO "WarehouseUnit"
         ("id", "labelCode", "issuingSiteId", "issuingSiteCode", "itemId", "ownerKind", "ownerPartnerId", "agreementId",
          "originType", "originBatchId", "originLineId", "presence", "currentSiteId", "currentLocationId",
-         "qcState", "saleState", "condition", "boxCondition", "boxProfile", "boxProfileSource", "conditionNote", "observedAt", "receivedAt")
+         "qcState", "saleState", "condition", "boxCondition", "boxProfile", "boxProfileSource", "conditionNote", "observedAt", "receivedAt", "caseId")
       VALUES
         (${candidate}, ${code}, ${input.siteId}, ${input.siteCode}, ${input.itemId}, ${input.ownerKind},
          ${input.ownerPartnerId ?? null}, ${input.agreementId ?? null}, ${input.originType}, ${input.originBatchId ?? null},
          ${input.originLineId ?? null}, 'PRESENT', ${input.siteId}, ${input.locationId},
          ${input.qcState ?? "PENDING"}, ${input.saleState ?? "STORAGE_ONLY"}, ${input.condition ?? "UNKNOWN"},
-         ${input.boxCondition ?? "UNKNOWN"}, ${format.profile}, ${format.source}, ${input.conditionNote ?? null}, ${observedAt}, now())
+         ${input.boxCondition ?? "UNKNOWN"}, ${format.profile}, ${format.source}, ${input.conditionNote ?? null}, ${observedAt}, now(), ${input.caseId ?? null})
       ON CONFLICT ("id") DO NOTHING
       RETURNING "id"`);
     if (inserted.length === 0) {
@@ -973,7 +1057,7 @@ export async function createUnitTx(
     INSERT INTO "WarehouseLabelJournal" ("code", "unitId", "payload", "payloadHash")
     VALUES (${labelCode}, ${unitId}, ${payloadJson}::jsonb, ${createHash("sha256").update(payloadJson).digest("hex")})`);
 
-  const { overCapacity } = await moveOccupancyTx(tx, { fromId: null, toId: input.locationId, force: input.forceOccupancy });
+  const { overCapacity } = await moveOccupancyTx(tx, { fromId: null, toId: input.locationId, force: input.forceOccupancy, unitId });
 
   await insertMovementTx(tx, {
     unitId,
@@ -989,6 +1073,42 @@ export async function createUnitTx(
   });
 
   return { unit: await lockUnitTx(tx, unitId), overCapacity, collisions };
+}
+
+/** Largest box of identical pieces received under one label. */
+export const MAX_CASE_QTY = 200;
+
+/** A new box of `quantity` identical pieces: its own registered code, printed once for the whole box. */
+export async function createCaseTx(
+  tx: WarehouseTx,
+  input: { siteId: string; siteCode: string; itemId: string; originBatchId: string | null; quantity: number }
+): Promise<{ id: string; code: string }> {
+  if (!Number.isInteger(input.quantity) || input.quantity < 2 || input.quantity > MAX_CASE_QTY) {
+    throw invalid(`Une boîte compte de 2 à ${MAX_CASE_QTY} pièces.`);
+  }
+  assertSiteInPilot(input.siteCode);
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const id = randomUUID().toLowerCase();
+    const code = buildCaseCode(id, input.siteCode);
+    const inserted = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+      INSERT INTO "WarehouseCase" ("id", "code", "siteId", "itemId", "originBatchId", "initialQty")
+      VALUES (${id}, ${code}, ${input.siteId}, ${input.itemId}, ${input.originBatchId}, ${input.quantity})
+      ON CONFLICT DO NOTHING RETURNING "id"`);
+    if (inserted.length) return { id, code };
+  }
+  throw new WarehouseError("CONFLICT", "Impossible d'attribuer un code de boîte unique : réessayer.", 500);
+}
+
+/** Other pieces of the same box still PRESENT at `locationId` (the box moves as one). Locked, oldest first. */
+export async function lockCaseSiblingsTx(tx: WarehouseTx, unit: Pick<UnitRow, "id" | "caseId">, locationId: string | null): Promise<UnitRow[]> {
+  if (!unit.caseId || !locationId) return [];
+  const ids = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+    SELECT "id" FROM "WarehouseUnit"
+    WHERE "caseId" = ${unit.caseId} AND "id" <> ${unit.id} AND "presence" = 'PRESENT' AND "currentLocationId" = ${locationId}
+    ORDER BY "id" FOR UPDATE`);
+  const out: UnitRow[] = [];
+  for (const r of ids) out.push(await lockUnitTx(tx, r.id));
+  return out;
 }
 
 // ───────────────────────────── Gestures on an existing unit ─────────────────────────────
@@ -1245,8 +1365,8 @@ export async function markUnitMissing(db: WarehouseDb, input: GestureBase, ctx: 
     if (unit.presence !== "PRESENT") {
       throw conflict("UNIT_NOT_PRESENT", "Seule une paire présente peut être déclarée introuvable.", { presence: unit.presence });
     }
-    await releaseActiveTaskTx(tx, unit.id, "MISSING");
-    await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: null });
+    await releaseTaskKeepBoxTx(tx, unit, "MISSING", ctx);
+    await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: null, unitId: unit.id });
     await applyUnitChangeTx(
       tx,
       unit,
@@ -1337,8 +1457,8 @@ export async function markUnitOut(
     if (active[0] && input.outReason !== "SOLD") {
       throw conflict("ALREADY_ALLOCATED", "Paire engagée sur une vente : traiter la réservation avant la sortie.");
     }
-    await releaseActiveTaskTx(tx, unit.id, "OUT");
-    if (unit.presence === "PRESENT") await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: null });
+    await releaseTaskKeepBoxTx(tx, unit, "OUT", ctx);
+    if (unit.presence === "PRESENT") await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: null, unitId: unit.id });
     await applyUnitChangeTx(
       tx,
       unit,

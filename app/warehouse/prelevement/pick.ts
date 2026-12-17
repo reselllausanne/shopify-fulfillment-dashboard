@@ -109,3 +109,24 @@ export function nextStop(rows: ShippingRow[], taken: PickLine): string | null {
   const here = rest.find((l) => l.pair.locationCode === taken.pair.locationCode);
   return locationLabel((here ?? rest[0]).pair);
 }
+
+export type BoxPickDecision =
+  /** Every piece of the box this order still needs here: taken with one scan of the box label. */
+  | { kind: "PICK_BOX"; lines: PickLine[] }
+  | { kind: "LOCATION_FIRST"; label: string }
+  /** No line to pick wants a piece of this box. */
+  | { kind: "NONE" };
+
+/**
+ * A box label names several identical pieces. One scan takes, for the most urgent order that waits for pieces of this
+ * box, every piece that order needs (its quantity), at the location the operator stands at.
+ */
+export function decideBoxPick(rows: ShippingRow[], active: string | null, boxUnitIds: string[]): BoxPickDecision {
+  const inBox = new Set(boxUnitIds);
+  const lines = linesToPick(rows).filter((l) => inBox.has(l.pair.unitId));
+  if (!lines.length) return { kind: "NONE" };
+  const first = lines.find((l) => !l.pair.locationCode || l.pair.locationCode === active) ?? lines[0];
+  if (first.pair.locationCode && first.pair.locationCode !== active) return { kind: "LOCATION_FIRST", label: locationLabel(first.pair) };
+  const order = lines.filter((l) => l.channel === first.channel && l.orderRef === first.orderRef && l.pair.locationCode === first.pair.locationCode);
+  return { kind: "PICK_BOX", lines: order };
+}
