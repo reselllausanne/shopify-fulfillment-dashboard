@@ -586,6 +586,8 @@ export type SaleCandidate = {
   itemImageUrl: string | null;
   ownerKind: string;
   ownerName: string | null;
+  /** The depositor's 3-letter key (NER, MLO…) of a partner pair; null for our own. */
+  ownerPartnerKey?: string | null;
   /** Always PRESENT here: the list only holds pairs on site. */
   presence: string;
   qcState: string;
@@ -647,7 +649,7 @@ export async function listSaleCandidates(
   if (asked.size === 0) return [];
   const rows = await conn.$queryRaw<any[]>(Prisma.sql`
     SELECT u."id" AS "unitId", u."labelCode", a."value" AS "aliasGtin", u."itemId", i."name" AS "itemName", i."brand" AS "itemBrand",
-           i."sizeLabel" AS "itemSizeLabel", i."imageUrl" AS "itemImageUrl", u."ownerKind", p."name" AS "ownerName",
+           i."sizeLabel" AS "itemSizeLabel", i."imageUrl" AS "itemImageUrl", u."ownerKind", p."name" AS "ownerName", p."key" AS "ownerPartnerKey",
            u."presence", u."qcState", u."saleState", s."code" AS "siteCode", u."currentLocationId" AS "locationId",
            l."code" AS "locationCode", l."shortCode" AS "locationShortCode", l."kind" AS "locationKind",
            l."walkSequence" AS "locationWalkSequence", u."receivedAt",
@@ -695,6 +697,7 @@ export async function listSaleCandidates(
       itemImageUrl: r.itemImageUrl,
       ownerKind: r.ownerKind,
       ownerName: r.ownerName,
+      ownerPartnerKey: r.ownerPartnerKey ?? null,
       presence: r.presence,
       qcState: r.qcState,
       saleState: r.saleState,

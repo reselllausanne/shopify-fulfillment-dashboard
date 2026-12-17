@@ -220,6 +220,16 @@ export function notFreeToSellReason(c: SaleCandidate): string | null {
 
 export const isFreeToSell = (c: SaleCandidate): boolean => notFreeToSellReason(c) === null;
 
+/** The 3-letter depositor key a channel SKU starts with (NER_195… → NER), or "" for none. */
+export const skuDepositorKey = (sku: string | null | undefined): string => {
+  const m = /^([A-Z]{3})_/i.exec(String(sku ?? "").trim());
+  return m ? m[1].toUpperCase() : "";
+};
+
+/** The depositor sold its own offer (line SKU NER_…) and this is its pair: it goes, sale right or not. */
+export const isDepositorOwnSale = (sku: string | null | undefined, c: SaleCandidate): boolean =>
+  c.ownerKind === "PARTNER" && !c.blockers.length && Boolean(c.ownerPartnerKey) && skuDepositorKey(sku) === String(c.ownerPartnerKey).toUpperCase();
+
 /**
  * Kept for the callers that still ask for it (the wall screen): a candidate now carries the depositor facts itself
  * (partnerActive, agreementActive, validatedPrice, sellable), so nothing is read here any more.
@@ -272,6 +282,24 @@ export function buildShippingRows(
     if (isFreeToSell(c)) free.set(key, [...(free.get(key) ?? []), c]);
     else if (c.blockers.length === 0) kept.set(key, (kept.get(key) ?? 0) + 1);
   }
+  // A depositor's own pairs here, by depositor and barcode: a line the depositor sold itself (NER_… on Galaxus)
+  // whose pair it left with us is ours to ship, sale right or not (the depositor made the sale).
+  const depositorShelf = new Map<string, SaleCandidate[]>();
+  for (const c of candidates) {
+    if (c.ownerKind !== "PARTNER" || !c.ownerPartnerKey || c.blockers.length) continue;
+    const key = `${c.ownerPartnerKey.toUpperCase()}:${gtinKey(c.gtin)}`;
+    depositorShelf.set(key, [...(depositorShelf.get(key) ?? []), c]);
+  }
+  const takeDepositorPair = (supplier: string | undefined, sku: string | null, gtin: string): SaleCandidate | null => {
+    const who = String(supplier ?? "").trim().toUpperCase();
+    if (!who || skuDepositorKey(sku) !== who || !gtin) return null;
+    const pair = depositorShelf.get(`${who}:${gtin}`)?.shift() ?? null;
+    if (pair) {
+      const list = free.get(gtin);
+      if (list) free.set(gtin, list.filter((c) => c.unitId !== pair.unitId));
+    }
+    return pair;
+  };
   const reserved = new Map<string, SaleAllocationView[]>();
   for (const a of allocations) {
     if (a.status !== "ACTIVE") continue;
@@ -299,10 +327,16 @@ export function buildShippingRows(
       let step: ShippingStep;
       let pair: ShippingPair | null = null;
       let note: string | null = null;
+      let depositorPair: SaleCandidate | null = null;
       const allocation = held.get(i);
       if (allocation) {
         step = "PICK";
         pair = pairFromAllocation(allocation);
+      } else if (unit.stage === "OTHER_SUPPLIER" && (depositorPair = takeDepositorPair(unit.supplierName, line.sku, key))) {
+        // The depositor sold its own offer and its pair is on our shelf: it cannot send it, we do.
+        step = "PICK";
+        pair = pairFromCandidate(depositorPair);
+        note = `Paire de ${unit.supplierName} déposée chez nous : à expédier d'ici.`;
       } else if (unit.stage === "OTHER_SUPPLIER") {
         // Someone else may be sending it: offering a shelf pair here could ship the order twice.
         step = "OTHER_STOCK";
@@ -529,8 +563,9 @@ export async function reserveForShipping(
   // strictCatalog: the pair is chosen on the catalogue price of our own pairs: never on a guess when it cannot be read.
   const candidates = await listSaleCandidates(db, [line.gtin], { allowStorageOnly: true, strictCatalog: true });
   const pair = candidates.find((c) => c.unitId === input.unitId);
+  const depositorSale = Boolean(pair && isDepositorOwnSale(line.sku, pair));
   // A pair already reserved or gone is left to the reservation itself, which answers a repeated gesture.
-  if (pair && !isFreeToSell(pair)) {
+  if (pair && !depositorSale && !isFreeToSell(pair)) {
     throw conflict("UNIT_STATE_CONFLICT", `Paire non réservable : ${notFreeToSellReason(pair)}.`);
   }
   if (!pair) {
@@ -547,7 +582,7 @@ export async function reserveForShipping(
   // The pair that sells is exactly the one the choice names (cheapest sellable, then ours, then the earliest received),
   // never another, not even at the same price: a depositor is paid for the pair that was reserved.
   const best = bestSaleCandidate(line.gtin, candidates);
-  if (pair && best && best.unitId !== pair.unitId) {
+  if (pair && !depositorSale && best && best.unitId !== pair.unitId) {
     throw conflict(
       "UNIT_STATE_CONFLICT",
       `Ce n'est pas la paire à vendre : prendre la moins chère (${best.shortRef}${best.locationCode ? `, ${best.locationCode}` : ""}).`,
