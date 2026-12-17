@@ -258,7 +258,9 @@ async function applyPlan(client: Client, lower: Partner, upper: Partner, p: Plan
 async function main() {
   const { from, to } = parseArgs(process.argv.slice(2));
   const apply = process.env.APPLY === "1";
-  const client = new Client({ connectionString: connectionString(), statement_timeout: 120_000 });
+  // Supabase's direct connection presents a certificate chain Node does not trust by default (same as the other scripts).
+  const url = connectionString();
+  const client = new Client({ connectionString: url.replace(/\?.*$/, ""), ssl: /localhost|127\.0\.0\.1/.test(url) ? undefined : { rejectUnauthorized: false }, statement_timeout: 120_000 });
   await client.connect();
   try {
     await client.query(apply ? "BEGIN" : "BEGIN READ ONLY");
