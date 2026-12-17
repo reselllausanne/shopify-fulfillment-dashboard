@@ -93,6 +93,8 @@ export function GalaxusCard({ file, onChanged, onReload }: { file: GalaxusFile; 
   const creditRequest = quote ? (file.requests.find((r) => r.action === CREDIT_NOTE_ACTION && r.status !== "WITHDRAWN" && r.amount !== null && Math.abs(r.amount - quote.gross) < 0.005) ?? null) : null;
   const otherRequests = file.requests.filter((r) => r.id !== creditRequest?.id);
   const [checked, setChecked] = useState(false);
+  // The check is made for one order: never carried over to the next file shown.
+  useEffect(() => setChecked(false), [file.galaxusOrderId, quote?.gross]);
 
   const makeCredit = async () => {
     setBusy("make");
