@@ -46,6 +46,16 @@ export function agreementTerms(item: { action: string | null; amount: number | n
 
 export type ActorRole = "admin" | "sav" | "logistics";
 
+/**
+ * Théo, 2026-12-17: « elle peut tout faire ». The SAV decides alone the cases the rules mark "ask the owner"
+ * (a pair already on its way, outside the return window, a worn pair, a gesture above the ceiling, an express fee
+ * on an order that is not late). What stays closed for everyone is unchanged: what the rules mark "not possible",
+ * what is not yet received and checked, and every purchase (a rebuy is never the SAV's). SAV_DECIDES_ALONE=0 in the
+ * server settings gives the decision back to Théo at once (no deploy): the SAV is then asked to use « Demander à Théo ».
+ */
+export const savDecidesAloneNow = (env: NodeJS.ProcessEnv = process.env): boolean => env.SAV_DECIDES_ALONE !== "0";
+const decidesAlone = (role: ActorRole, savDecidesAlone: boolean) => role === "admin" || (role === "sav" && savDecidesAlone);
+
 /** An owner agreement that has not been used yet. */
 export type Agreement = { id: string; action: string | null; lineId: string | null; amount: number | null };
 
@@ -80,16 +90,19 @@ export function authorizeAction(input: {
   /** Goodwill refunds already made on this order from the order file. */
   gesturesDone: number;
   currency: string;
+  /** Tests: force the setting (default: SAV_DECIDES_ALONE in the server settings, on unless "0"). */
+  savDecidesAlone?: boolean;
 }): Authorization {
   const { kind, lineId, role } = input;
   if (role !== "admin" && role !== "sav") return { ok: false, reason: "Cette action est réservée au SAV et à Théo." };
+  const owner = decidesAlone(role, input.savDecidesAlone ?? savDecidesAloneNow());
   const decision = input.decisions.find((d) => d.action === kind && sameLine(d.lineId, lineId));
   if (!decision) return { ok: false, reason: "Cette action ne s'applique pas à cette commande dans son état actuel." };
   if (decision.verdict === "NO") return { ok: false, reason: decision.reason };
   const agreement = input.agreements.find((a) => a.action === kind && sameLine(a.lineId, lineId)) ?? null;
 
   if (decision.verdict === "ASK") {
-    if (role === "admin") return { ok: true, requestId: agreement?.id ?? null };
+    if (owner) return { ok: true, requestId: agreement?.id ?? null };
     if (!agreement) return { ok: false, reason: "Il faut l'accord de Théo : utiliser « Demander à Théo », puis revenir ici une fois l'accord donné." };
     if (kind !== "GESTURE") return { ok: true, requestId: agreement.id };
   }
@@ -100,7 +113,7 @@ export function authorizeAction(input: {
     const ceiling = decision.amount ?? 0;
     const total = round2(input.gesturesDone + amount);
     if (total <= ceiling) return { ok: true, requestId: null };
-    if (role === "admin") return { ok: true, requestId: agreement?.id ?? null };
+    if (owner) return { ok: true, requestId: agreement?.id ?? null };
     if (agreement && agreement.amount !== null && amount <= agreement.amount) return { ok: true, requestId: agreement.id };
     const done = input.gesturesDone > 0 ? ` (déjà fait sur cette commande : ${input.gesturesDone.toFixed(2)} ${input.currency})` : "";
     return {
@@ -142,6 +155,8 @@ export function authorizeReturnRefund(input: {
   agreements: Agreement[];
   /** The choice shown. */
   method: ReturnRefundMethod;
+  /** Tests: force the setting (default: SAV_DECIDES_ALONE in the server settings, on unless "0"). */
+  savDecidesAlone?: boolean;
 }): Authorization {
   const { role, file, quote } = input;
   if (role !== "admin" && role !== "sav") return { ok: false, reason: "Cette action est réservée au SAV et à Théo." };
@@ -171,7 +186,7 @@ export function authorizeReturnRefund(input: {
       reason: `Motif « ${file.reasonLabel || file.reasonCode} » : défaut ou mauvais article, ce n'est pas un retour volontaire (pas de frais de retour). Le montant se décide avec Théo, dans « Suivi des retours ».`,
     };
   }
-  const admin = role === "admin";
+  const admin = decidesAlone(role, input.savDecidesAlone ?? savDecidesAloneNow());
   const fileKey = returnFileKey(file.id);
   const covers = (a: Agreement) => a.lineId !== null && (a.lineId === fileKey || file.lineIds.includes(a.lineId));
   // The caller gives the agreements newest first: Théo's latest answer counts.
