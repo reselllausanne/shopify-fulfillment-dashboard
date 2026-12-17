@@ -39,6 +39,11 @@ from shopifyAPI_GQL import (
     RateLimitException,
 )
 from main import get_eu_size, extended_size_lookup, PRESERVE_COPY_ON_UPDATE
+from size_resolution import is_bare_numeric, match_existing_variant
+
+# Per-run notes from resolve_shopify_size: EU title -> old bare US title / sizes with no EU.
+_LEGACY_TITLE = {}
+_NO_EU = set()
 
 
 def resolve_shopify_size(variant, brand, gender):
@@ -63,8 +68,14 @@ def resolve_shopify_size(variant, brand, gender):
         mapped = extended_size_lookup(brand, gender, us_label)
         if mapped:
             print(f"[DEBUG] US '{us_label}' -> EU '{mapped}' ({brand})")
+            if is_bare_numeric(us_label) and us_label != mapped:
+                _LEGACY_TITLE[mapped] = us_label
             return mapped
-        print(f"[INFO] No EU map for brand '{brand}' US '{us_label}' — using as-is")
+        if is_bare_numeric(us_label):
+            print(f"[NO EU] brand '{brand}' US '{us_label}': no EU size, never created")
+            _NO_EU.add(us_label)
+        else:
+            print(f"[INFO] No EU map for brand '{brand}' US '{us_label}' — using as-is")
         return us_label
 
     alpha_candidates = {
@@ -327,7 +338,7 @@ def update_single_product(url_slug, allow_new_variants=True, images_only=False, 
 
         if not available_prices:
             new_variant_titles.add(eu_size)
-            matched_variant = next((v for v in existing_variants if v['title'] == eu_size), None)
+            matched_variant = match_existing_variant(existing_variants, eu_size, _LEGACY_TITLE.get(eu_size))
             if matched_variant:
                 print(f"[UPDATE STOCK] {title} - Size {eu_size}: sold out (qty -> 0)")
                 current_qty = matched_variant.get('inventoryQuantity', 0)
@@ -426,7 +437,7 @@ def update_single_product(url_slug, allow_new_variants=True, images_only=False, 
         new_variant_titles.add(eu_size)
         
         # Find matching variant in Shopify
-        matched_variant = next((v for v in existing_variants if v['title'] == eu_size), None)
+        matched_variant = match_existing_variant(existing_variants, eu_size, _LEGACY_TITLE.get(eu_size))
         
         total_asks = int(variant.get('total_asks', 0) or 0)
         if eu_size == "One Size":
@@ -487,6 +498,9 @@ def update_single_product(url_slug, allow_new_variants=True, images_only=False, 
                 sku = product_data.get('sku', '')
                 variant_sku = f"{sku}-{eu_size}" if sku else f"SKU-{eu_size}"
                 
+                if eu_size in _NO_EU:
+                    print(f"[NO EU] {title} - Size {eu_size}: no EU size, not creating")
+                    continue
                 variants_to_create.append({
                     'size': eu_size,
                     'price': str(sell_price),
@@ -501,6 +515,8 @@ def update_single_product(url_slug, allow_new_variants=True, images_only=False, 
     
     # Remove variants that no longer exist in StockX (if --allow-new-variants is used)
     if allow_new_variants:
+        # Old bare US titles of sizes now shown in EU (e.g. "6" for "38") are the same pairs, not gone.
+        new_variant_titles |= {_LEGACY_TITLE[t] for t in list(new_variant_titles) if t in _LEGACY_TITLE}
         variants_to_remove = [v for v in existing_variants if v['title'] not in new_variant_titles]
         
         if variants_to_remove:

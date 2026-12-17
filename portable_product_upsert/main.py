@@ -294,6 +294,10 @@ def filter_variants(variants, for_create=False):
         if is_fast_delivery(title):
             continue
 
+        # A footwear size with no EU equivalent is never created (kept on update only to match old variants).
+        if for_create and variant.get("no_eu"):
+            continue
+
         qty = int(variant.get("quantity") or variant.get("inventory_quantity") or 0)
         price_raw = variant.get("price")
         price = float(price_raw) if price_raw is not None else 0.0
@@ -1078,6 +1082,8 @@ def process_partial_product(url, product_id, pending_skus, completed_skus, actio
             
         # Filter variants to only process pending ones
         pending_variants = [v for v in product_info["variants"] if v["sku"] in pending_skus]
+        if action_type == "create":
+            pending_variants = [v for v in pending_variants if not v.get("no_eu")]
         
         if action_type == "create":
             # Continue creating variants for existing product
@@ -1103,11 +1109,16 @@ def process_partial_product(url, product_id, pending_skus, completed_skus, actio
                 variants_to_update = []
                 variants_to_create = []
                 
+                used_ids = set()
                 for variant in pending_variants:
                     size_title = variant["size"]
                     new_price = variant["price"]
-                    matched_variant = next((v for v in product_variants if v["title"] == size_title), None)
+                    matched_variant = match_existing_variant(
+                        [v for v in product_variants if v["id"] not in used_ids],
+                        size_title, variant.get("legacy_size"), variant.get("barcode"),
+                    )
                     if matched_variant:
+                        used_ids.add(matched_variant["id"])
                         variants_to_update.append({
                             "id": matched_variant["id"],
                             "price": str(new_price),
@@ -1117,6 +1128,9 @@ def process_partial_product(url, product_id, pending_skus, completed_skus, actio
                     else:
                         if NO_NEW_VARIANTS_MODE:
                             print(f"[SKIP NEW VARIANT] partial update {size_title} (--no-new-variants)")
+                            continue
+                        if variant.get("no_eu"):
+                            print(f"[NO EU] partial update {size_title}: no EU size, not creating")
                             continue
                         variants_to_create.append(variant)
                 
@@ -1696,13 +1710,22 @@ def update_product_enhanced(url, title, product_info, existing_product):
             return False
         
         # Process each new variant
+        matched_ids = set()
         for variant in new_variants:
             size_title = variant["size"]
             new_price = variant.get("price")
             new_barcode = variant.get("barcode", "")
             express_price = variant.get("express_price")
             variant_qty = int(variant.get("quantity") or 0)
-            matched_variant = next((v for v in product_variants if v["title"] == size_title), None)
+            # Same title, else the old bare US title (before the EU fix), else the same barcode.
+            matched_variant = match_existing_variant(
+                [v for v in product_variants if v["id"] not in matched_ids],
+                size_title, variant.get("legacy_size"), new_barcode,
+            )
+            if matched_variant:
+                matched_ids.add(matched_variant["id"])
+                if matched_variant.get("title") != size_title:
+                    print(f"[SIZE TITLE] {title}: Shopify '{matched_variant.get('title')}' is EU '{size_title}' (rename pending)")
             
             if matched_variant:
                 # Price lock: keep Shopify price until unlock / mark_sold.
@@ -1779,6 +1802,9 @@ def update_product_enhanced(url, title, product_info, existing_product):
                     else:
                         print(f"[SKIP NEW VARIANT] {title} - Size {size_title}: missing on Shopify (--no-new-variants)")
                     continue
+                if variant.get("no_eu"):
+                    print(f"[NO EU] {title} - Size {size_title}: no EU size, not creating")
+                    continue
                 # Skip creating new variants that are sold out on StockX (except physical restock scan).
                 if (variant_qty <= 0 or variant.get("sold_out")) and not variant.get("physical_restock"):
                     print(f"[SKIP VARIANT] {title} - Size {size_title}: sold out on StockX, not creating")
@@ -1803,8 +1829,8 @@ def update_product_enhanced(url, title, product_info, existing_product):
                 })
         
         # Zero out or remove variants no longer available on StockX.
-        new_variant_titles = {v["size"] for v in new_variants}
-        variants_off_stockx = [v for v in product_variants if v["title"] not in new_variant_titles]
+        # By id: a variant matched under its old bare title (e.g. "6" for EU "38") is not off StockX.
+        variants_off_stockx = [v for v in product_variants if v["id"] not in matched_ids]
         
         # CRITICAL: Also remove any existing EXPRESS/FAST DELIVERY variants
         express_variants_to_remove = [v for v in product_variants if is_fast_delivery(v["title"])]
@@ -2123,319 +2149,29 @@ def build_description(original_description, traits, title="", sku="", product_da
     return "\n".join(filter(None, [intro, detail_block, footer]))
 
 # ----------------------------------------------------------------------------
-# Extended fallback size chart (all brands, genders, and sizes as provided)
-FALLBACK_SIZE_CHARTS = [
-    {
-        "Brand": "Nike",
-        "Gender": "women",
-        "Sizes": {
-            "US": ["5", "5.5", "6", "6.5", "7", "7.5", "8", "8.5", "9", "9.5", "10", "10.5", "11", "11.5", "12", "12.5", "13", "13.5", "14", "14.5", "16", "16.5", "17", "17.5", "18"],
-            "EU": ["35.5", "36", "36.5", "37.5", "38", "38.5", "39", "40", "40.5", "41", "42", "42.5", "43", "44", "44.5", "45", "45.5", "46", "47", "47.5", "49", "50", "50.5", "51", "51.5"]
-        }
-    },
-    {
-        "Brand": "Nike",
-        "Gender": "men",
-        "Sizes": {
-            "US": ["3.5", "4", "4.5", "5", "5.5", "6", "6.5", "7", "7.5", "8", "8.5", "9", "9.5", "10", "10.5", "11", "11.5", "12", "12.5", "13", "14", "15"],
-            "EU": ["35.5", "36", "36.5", "37.5", "38", "38.5", "39", "40", "40.5", "41", "42", "42.5", "43", "44", "44.5", "45", "45.5", "46", "47", "47.5", "48.5", "49.5"]
-        }
-    },
-    {
-        "Brand": "Nike",
-        "Gender": "youth",
-        "Sizes": {
-            "US": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "10.5", "11", "11.5", "12", "12.5", "13", "13.5", "1", "1.5", "2", "2.5", "3", "3.5", "4", "4.5", "5", "5.5", "6", "6.5", "7"],
-            "EU": ["16", "17", "18.5", "19.5", "21", "22", "23.5", "25", "26", "27", "27.5", "28", "28.5", "29.5", "30", "31", "31.5", "32", "33", "33.5", "34", "35", "35.5", "36", "36.5", "37.5", "38", "38.5", "39", "40"]
-        }
-    },
-    {
-        "Brand": "adidas",
-        "Gender": "men",
-        "Sizes": {
-            "US": ["3.5", "4", "4.5", "5", "5.5", "6", "6.5", "7", "7.5", "8", "8.5", "9", "9.5", "10", "10.5", "11", "11.5", "12", "12.5", "13", "13.5", "14", "15"],
-            "EU": ["35 1/3", "36", "36 2/3", "37 1/3", "38", "38 2/3", "39 1/3", "40", "40 2/3", "41 1/3", "42", "42 2/3", "43 1/3", "44", "44 2/3", "45 1/3", "46", "46 2/3", "47 1/3", "48", "48 2/3", "49 1/3", "50 2/3"]
-        }
-    },
-    {
-        "Brand": "adidas",
-        "Gender": "women",
-        "Sizes": {
-            "US": ["4.5", "5", "5.5", "6", "6.5", "7", "7.5", "8", "8.5", "9", "9.5", "10", "10.5", "11", "11.5", "12"],
-            "EU": ["35 1/3", "36", "36 2/3", "37 1/3", "38", "38 2/3", "39 1/3", "40", "40 2/3", "41 1/3", "42", "42 2/3", "43 1/3", "44", "44 2/3", "45 1/3"]
-        }
-    },
-    {
-        "Brand": "adidas",
-        "Gender": "youth",
-        "Sizes": {
-            "US": ["10", "10.5", "11", "11.5", "12", "12.5", "13", "13.5", "1", "1.5", "2", "2.5", "3", "3.5", "4", "4.5", "5", "5.5", "6", "6.5", "7"],
-            "EU": [ "27", "27 1/2", "28", "28 2/3", "29", "30", "30 2/3", "31", "31 2/3", "32", "33", "33 1/2", "34", "35", "35 1/2", "36", "36 1/2", "37 1/2", "38", "38 1/2", "39", "40"]
-        }
-    },
-    {
-        "Brand": "Air Jordan",
-        "Gender": "men",
-        "Sizes": {
-            "US": ["3.5", "4", "4.5", "5", "5.5", "6", "6.5", "7", "7.5", "8", "8.5", "9", "9.5", "10", "10.5", "11", "11.5", "12", "12.5", "13", "14", "15", "16", "17", "18"],
-            "EU": ["35.5", "36", "36.5", "37.5", "38", "38.5", "39", "40", "40.5", "41", "42", "42.5", "43", "44", "44.5", "45", "45.5", "46", "47", "47.5", "48.5", "49.5", "50.5", "51.5", "52.5"]
-        }
-    },
-    {
-        "Brand": "Air Jordan",
-        "Gender": "women",
-        "Sizes": {
-            "US": ["5", "5.5", "6", "6.5", "7", "7.5", "8", "8.5", "9", "9.5", "10", "10.5", "11", "11.5", "12", "12.5", "13", "13.5", "14", "14.5"],
-            "EU": ["35.5", "36", "36.5", "37.5", "38", "38.5", "39", "40", "40.5", "41", "42", "42.5", "43", "44", "44.5", "45", "45.5", "46", "47", "47.5"]
-        }
-    },
-    {
-        "Brand": "Air Jordan",
-        "Gender": "youth",
-        "Sizes": {
-            "US": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "10.5", "11", "11.5", "12", "12.5", "13", "13.5", "1", "1.5", "2", "2.5", "3", "3.5", "4", "4.5", "5", "5.5", "6", "6.5", "7"],
-            "EU": ["16", "17", "18.5", "19.5", "21", "22", "23.5", "25", "26", "27", "27.5", "28", "28.5", "29.5", "30", "31", "31.5", "32", "33", "33.5", "34", "35", "35.5", "36", "36.5", "37.5", "38", "38.5", "39", "40"]
-        }
-    },
-    {
-        "Brand": "ASICS",
-        "Gender": "men",
-        "Sizes": {
-            "US": ["3.5","4", "4.5", "5", "5.5", "6", "6.5", "7", "7.5", "8", "8.5", "9", "9.5", "10", "10.5", "11", "11.5", "12", "12.5", "13", "13.5", "14", "14.5"],
-            "EU": ["35.5","36", "37", "37.5", "38", "39", "39.5", "40", "40.5", "41.5", "42", "42.5", "43.5", "44", "44.5", "45", "46", "46.5", "47", "48", "48.5", "49", "49.5"]
-        }
-    },
-    {
-        "Brand": "ASICS",
-        "Gender": "women",
-        "Sizes": {
-            "US": ["4.5", "5", "5.5", "6", "6.5", "7", "7.5", "8", "8.5", "9", "9.5", "10", "10.5", "11", "11.5", "12", "12.5"],
-            "EU": ["35", "35.5", "36", "37", "37.5", "38", "39", "39.5", "40", "40.5", "41.5", "42", "42.5", "43.5", "44", "44.5", "45"]
-        }
-    },
-    {
-        "Brand": "ASICS",
-        "Gender": "youth",
-        "Sizes": {
-            "US": ["3.5", "4", "4.5", "5", "5.5", "6", "6.5", "7"],
-            "EU": ["35.5", "36", "37", "37.5", "38", "39", "39.5", "40"]
-        }
-    },
-    {
-        "Brand": "UGG",
-        "Gender": "men",
-        "Sizes": {
-            "US": ["5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18"],
-            "EU": ["38", "39", "40", "41", "42", "43", "44", "45", "46", "48.5", "49.5", "50.5", "51", "52"]
-        }
-    },
-    {
-        "Brand": "UGG",
-        "Gender": "women",
-        "Sizes": {
-            "US": ["5", "6", "7", "8", "9", "10", "11", "12"],
-            "EU": ["36", "37", "38", "39", "40", "41", "42", "43"]
-        }
-    },
-    {
-        "Brand": "UGG",
-        "Gender": "youth",
-        "Sizes": {
-            "US": ["13", "1", "2", "3", "4", "5", "6"],
-            "EU": ["31", "32.5", "33.5", "35", "36", "37", "38"]
-        }
-    },
-    {
-        "Brand": "New Balance",
-        "Gender": "men",
-        "Sizes": {
-            "US": ["3.5", "4", "4.5", "5", "5.5", "6", "6.5", "7", "7.5", "8", "8.5", "9", "9.5", "10", "10.5", "11", "11.5", "12", "12.5", "13", "13.5", "14", "15", "16"],
-            "EU": ["35", "36", "37", "37.5", "38", "38.5", "39.5", "40", "40.5", "41.5", "42", "42.5", "43", "44", "44.5", "45", "45.5", "46.5", "47", "47.5", "48.5", "49", "50", "51"]
-        }
-    },
-    {
-        "Brand": "New Balance",
-        "Gender": "women",
-        "Sizes": {
-            "US": ["5", "5.5", "6", "6.5", "7", "7.5", "8", "8.5", "9", "9.5", "10", "10.5", "11", "11.5", "12"],
-            "EU": ["35", "36", "36.5", "37", "37.5", "38", "39", "40", "40.5", "41", "41.5", "42.5", "43", "43.5", "44"]
-        }
-    },
-    {
-        "Brand": "New Balance",
-        "Gender": "youth",
-        "Sizes": {
-            "US": ["3.5", "4", "4.5", "5", "5.5", "6", "6.5", "7"],
-            "EU": ["35.5", "36", "37", "37.5", "38", "38.5", "39", "40"]
-        }
-    },
-    {
-        "Brand": "Onitsuka Tiger",
-        "Gender": "men",
-        "Sizes": {
-            "US": ["4", "4.5", "5", "5.5", "6", "6.5", "7", "7.5", "8", "8.5", "9", "9.5", "10", "10.5", "11", "11.5", "12", "12.5", "13", "13.5", "14", "14.5"],
-            "EU": ["36", "37", "37.5", "38", "39", "39.5", "40", "40.5", "41.5", "42", "42.5", "43.5", "44", "44.5", "45", "46", "46.5", "47", "48", "48.5", "49", "49.5"]
-        }
-    },
-    {
-        "Brand": "Golden Goose",
-        "Gender": "men",
-        "Sizes": {
-            "US": ["35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47"],
-            "EU": ["35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47"]
-        }
-    },
-    {
-        "Brand": "Golden Goose",
-        "Gender": "women",
-        "Sizes": {
-            "US": ["4", "4.5", "5", "5.5", "6", "6.5", "7", "7.5", "8", "8.5", "9", "9.5", "10", "10.5", "11", "11.5", "12", "12.5", "13", "13.5", "14", "14.5"],
-            "EU": ["36", "37", "37.5", "38", "39", "39.5", "40", "40.5", "41.5", "42", "42.5", "43.5", "44", "44.5", "45", "46", "46.5", "47", "48", "48.5", "49", "49.5"]
-        }
-    },
-    {
-        "Brand": "Timberland",
-        "Gender": "men",
-        "Sizes": {
-            "US": ["5", "5.5", "6", "6.5", "7", "7.5", "8", "8.5", "9", "9.5", "10", "10.5", "11", "11.5", "12", "12.5", "13", "13.5", "14", "14.5", "15"],
-            "EU": ["37.5", "38", "39", "39.5", "40", "41", "41.5", "42", "43", "43.5", "44", "44.5", "45", "45.5", "46", "47", "47.5", "48", "49", "49.5", "50"]
-        }
-    },
-    {
-        "Brand": "Timberland",
-        "Gender": "women",
-        "Sizes": {
-            "US": ["4", "4.5", "5", "5.5", "6", "6.5", "7", "7.5", "8", "8.5", "9", "9.5", "10", "11", "11.5", "12"],
-            "EU": ["34.5", "35", "35.5", "36", "37", "37.5", "38", "38.5", "39", "39.5", "40", "41", "41.5", "42", "44", "44.5"]
-        }
-    },
-    {
-        "Brand": "Timberland",
-        "Gender": "youth",
-        "Sizes": {
-            "US": ["3.5", "4", "4.5", "5", "5.5", "6", "6.5", "7"],
-            "EU": ["35.5", "36", "37", "37.5", "38", "39", "39.5", "40"]
-        }
-    },
-    {
-        "Brand": "Puma",
-        "Gender": "men",
-        "Sizes": {
-            "US": ["4", "4.5", "5", "5.5", "6", "6.5", "7", "7.5", "8", "8.5", "9", "9.5", "10", "10.5", "11", "11.5", "12", "13", "14"],
-            "EU": ["35.5", "36", "37", "37.5", "38", "38.5", "39", "40", "40.5", "41", "42", "42.5", "43", "44", "44.5", "45", "46", "47", "48.5"]
-        }
-    },
-    {
-        "Brand": "Puma",
-        "Gender": "women",
-        "Sizes": {
-            "US": ["4", "4.5", "5", "5.5", "6", "6.5", "7", "7.5", "8", "8.5", "9", "9.5", "10", "11", "11.5", "12", "13", "13.5", "14"],
-            "EU": ["34.5", "35", "35.5", "36", "37", "37.5", "38", "38.5", "39", "39.5", "40", "41", "41.5", "42", "44", "44.5"]
-        }
-    },
-    {
-        "Brand": "Puma",
-        "Gender": "youth",
-        "Sizes": {
-            "US": ["3.5", "4", "4.5", "5", "5.5", "6", "6.5", "7"],
-            "EU": ["35.5", "36", "37", "37.5", "38", "39", "39.5", "40"]
-        }
-    },
-    {
-        "Brand": "yeezyslide",
-        "Gender": "men",
-        "Sizes": {
-            "US": ["4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16"],
-            "EU": ["37", "38", "39", "40.5", "42", "43", "44.5", "46", "47", "48.5", "50", "51", "52"]
-        }
-    },
-    {
-        "Brand": "Saucony",
-        "Gender": "men",
-        "Sizes": {
-            "US": ["3", "3.5", "4", "4.5", "5", "5.5", "6", "6.5", "7", "7.5", "8", "8.5", "9", "9.5", "10", "10.5", "11", "11.5", "12", "12.5", "13", "14", "15", "16"],
-            "EU": ["35", "35.5", "36", "37", "37.5", "38", "38.5", "39", "40", "40.5", "41", "42", "42.5", "43", "44", "44.5", "45", "46", "46.5", "47", "48", "49", "50", "51.5"]
-        }
-    },
-    {
-        "Brand": "Saucony",
-        "Gender": "women",
-        "Sizes": {
-            "US": ["4", "4.5", "5", "5.5", "6", "6.5", "7", "7.5", "8", "8.5", "9", "9.5", "10", "10.5", "11", "11.5", "12", "13"],
-            "EU": ["34.5", "35", "35.5", "36", "37", "37.5", "38", "38.5", "39", "40", "40.5", "41", "42", "42.5", "43", "44", "44.5", "46"]
-        }
-    },
-    {
-        "Brand": "Saucony",
-        "Gender": "kids",
-        "Sizes": {
-            "US": ["12.5", "13", "13.5", "1", "1.5", "2", "2.5", "3", "3.5", "4", "4.5", "5", "5.5", "6", "6.5", "7"],
-            "EU": ["30.5", "31", "32", "32.5", "33", "33.5", "34.5", "35", "35.5", "36", "37", "37.5", "38", "38.5", "39.5", "40"]
-        }
-    },
-    {
-        "Brand": "Fear of God",
-        "Gender": "men",
-        "Sizes": {
-            "US": ["XS", "S", "M", "L", "XL", "XXL"],
-            "EU": ["XS", "S", "M", "L", "XL", "XXL"]
-        }
-    },
-    {
-        "Brand": "Fear of God",
-        "Gender": "women",
-        "Sizes": {
-            "US": ["XS", "S", "M", "L", "XL", "XXL"],
-            "EU": ["XS", "S", "M", "L", "XL", "XXL"]
-        }
-    }
-]
+# US -> EU sizes: one chart file (size_charts.json) and one resolver shared with the TS side.
+from size_resolution import (  # noqa: E402
+    FALLBACK_SIZE_CHARTS,
+    chart_lookup,
+    resolve_eu,
+    is_bare_numeric,
+    match_existing_variant,
+)
 
-# ----------------------------------------------------------------------------
-# Helper function: Extended size lookup (US -> EU) based on brand and gender.
+
 def extended_size_lookup(brand, gender, us_size):
-    """
-    Given a brand (e.g., "Nike"), gender (e.g., "Men"), and a US size,
-    look up the corresponding EU size from FALLBACK_SIZE_CHARTS.
-    Returns the EU size if found; otherwise, returns None.
-    """
-    if not brand or not gender or not us_size:
+    """Brand chart lookup (US -> EU). Returns the EU size or None. Kept for update_single.py."""
+    return chart_lookup(brand, gender, us_size)
+
+
+def eu_by_gtin_lookup(product_data, barcode):
+    """EU size listed for the same GTIN by another supplier, attached by the DB buffer (__eu_by_gtin__)."""
+    table = (product_data or {}).get("__eu_by_gtin__") or {}
+    if not table or not barcode:
         return None
-    
-    brand = str(brand).strip().lower() if brand else ""
-    gender = str(gender).strip().lower() if gender else ""
-    us_size = str(us_size).strip() if us_size else ""
-    
-    # Handle specific brand name variations
-    if "yeezy slide" in brand or "yeezyslide" in brand or "yeezy" in brand and "slide" in brand:
-        brand = "yeezyslide"  # Use specific yeezyslide chart
-    elif "yeezy" in brand or "yeez" in brand:
-        brand = "adidas"  # Map other Yeezy to adidas for size lookup
-    elif "jordan" in brand:
-        brand = "air jordan"
-    
-    for entry in FALLBACK_SIZE_CHARTS:
-        entry_brand = entry["Brand"].strip().lower()
-        if entry_brand == brand and entry["Gender"].strip().lower() == gender:
-            us_list = entry["Sizes"]["US"]
-            eu_list = entry["Sizes"]["EU"]
-            if us_size in us_list:
-                index = us_list.index(us_size)
-                if index < len(eu_list):
-                    return eu_list[index]
-    
-    # Try a second pass with just "adidas" for any remaining Yeezy variations
-    if (brand == "adidas" and "yeezy" in brand) or "yeez" in brand:
-        for entry in FALLBACK_SIZE_CHARTS:
-            if entry["Brand"].strip().lower() == "adidas" and entry["Gender"].strip().lower() == gender:
-                us_list = entry["Sizes"]["US"]
-                eu_list = entry["Sizes"]["EU"]
-                if us_size in us_list:
-                    index = us_list.index(us_size)
-                    if index < len(eu_list):
-                        return eu_list[index]
-    
-    return None
+    key = str(barcode).strip().lstrip("0")
+    return table.get(key) or table.get(str(barcode).strip())
+
 
 def check_limit_reset(last_limit_hit_time):
     """Check if 24 hours have passed since the last time we hit the limit"""
@@ -2519,8 +2255,6 @@ def _build_variant_structured_payloads(product_info, size_to_id_map, include_exp
     gender = str(raw.get("gender") or "").strip().lower()
     age_group = "kids" if "kid" in gender or "youth" in gender or "child" in gender else "adult"
     product_type = str(raw.get("product_type") or "").lower()
-    # size_system: EU for sneakers/shoes, leave default EU for all (store sells EU sizes).
-    size_system = "EU"
     payloads = []
     for v in product_info.get("variants") or []:
         vid = size_to_id_map.get(str(v.get("size", "")))
@@ -2533,7 +2267,8 @@ def _build_variant_structured_payloads(product_info, size_to_id_map, include_exp
             "gender": gender,
             "age_group": age_group,
             "mpn": v.get("sku"),
-            "size_system": size_system,
+            # Real system of the title: EU unless the size could not be converted (bare US, never created).
+            "size_system": "US" if v.get("no_eu") else "EU",
             "condition": "new",
         }
         if not include_express:
@@ -2791,6 +2526,8 @@ def process_url(url, thread_id=0, prefetched=None):
         # Extract EU size via helper.
         sizes_list = variant.get("sizes", []) or []
         eu_size = get_eu_size(variant)
+        legacy_size = None  # bare US title used before the EU fix, so old variants still match
+        no_eu = False  # numeric US size with no EU anywhere: never created on Shopify
 
         # Fallback: try US size mapping if EU not found
         if not eu_size:
@@ -2805,14 +2542,28 @@ def process_url(url, thread_id=0, prefetched=None):
                         break
             
             if us_label:
-                mapped = extended_size_lookup(brand, product_data.get("gender", ""), us_label)
+                mapped, source = resolve_eu(
+                    stockx_eu=None,
+                    other_supplier_eu=eu_by_gtin_lookup(product_data, get_upc(variant) or product_barcode),
+                    brand=brand,
+                    gender=product_data.get("gender", ""),
+                    us=us_label,
+                )
                 if mapped:
                     eu_size = mapped
-                    print(f"[Thread {thread_id}] [DEBUG] Fallback conversion: US '{us_label}' -> EU '{eu_size}' for {brand}")
-                else:
-                    # No brand mapping found - use US size as-is for clothing/accessories
+                    if is_bare_numeric(us_label) and us_label != mapped:
+                        legacy_size = us_label
+                    print(f"[Thread {thread_id}] [DEBUG] Fallback conversion ({source}): US '{us_label}' -> EU '{eu_size}' for {brand}")
+                elif is_bare_numeric(us_label):
+                    # Footwear US number with no EU anywhere: keep the old title only so an existing
+                    # variant still gets its stock/price; never create it (filter_variants, update path).
                     eu_size = us_label
-                    print(f"[Thread {thread_id}] [INFO] No size mapping for brand '{brand}', using US size as-is: '{us_label}'")
+                    no_eu = True
+                    print(f"[Thread {thread_id}] [NO EU] {brand} ({product_data.get('gender', '')}) US '{us_label}': no EU size, not created")
+                else:
+                    # Letter sizes (S/M/L), kids "4Y"/"10C": unambiguous, used as they are.
+                    eu_size = us_label
+                    print(f"[Thread {thread_id}] [INFO] No size mapping for brand '{brand}', using size as-is: '{us_label}'")
             else:
                 # Try apparel alpha sizes (XS–XXL) before defaulting to One Size
                 alpha_size = None
@@ -2939,6 +2690,8 @@ def process_url(url, thread_id=0, prefetched=None):
                     "express_price": None,
                     "express_available": False,
                     "us_size": us_size_clean,
+                    "legacy_size": legacy_size,
+                    "no_eu": no_eu,
                 })
                 continue
             print(f"[Thread {thread_id}] [INFO] No StockX asks for size {eu_size}; marking sold out")
@@ -2956,6 +2709,8 @@ def process_url(url, thread_id=0, prefetched=None):
                 "express_price": None,
                 "express_available": False,
                 "us_size": us_size_clean,
+                "legacy_size": legacy_size,
+                "no_eu": no_eu,
             })
             continue
         
@@ -3069,6 +2824,8 @@ def process_url(url, thread_id=0, prefetched=None):
             "express_price": express_sell_price if express_sell_price is not None else None,
             "express_available": express_sell_price is not None,
             "us_size": us_size_clean,
+            "legacy_size": legacy_size,
+            "no_eu": no_eu,
         }
         if compare_at_price is not None and compare_at_price > sell_price:
             variant_row["compare_at_price"] = compare_at_price

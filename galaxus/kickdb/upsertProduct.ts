@@ -145,7 +145,7 @@ export async function upsertKickdbProductPayload(body: KickdbUpsertBody): Promis
     .map((v) => {
       const kickdbVariantId = pickString(v?.id);
       if (!kickdbVariantId) return null;
-      const { sizeEu, sizeUs } = pickPersistedKickdbSizes(v);
+      const { sizeEu, sizeUs } = pickPersistedKickdbSizes(v, { brand: digest.brand, gender: digest.gender });
       const { gtin, ean } = pickPersistedKickdbBarcodes(v);
       return { kickdbVariantId, sizeEu, sizeUs, gtin, ean };
     })
