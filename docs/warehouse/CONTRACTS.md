@@ -90,7 +90,7 @@ Colonnes : **A** = réservé à l'administration ; **O** = geste physique (opér
 | GET | `shipping/search?q=` | | | recherche libre (deux caractères ou plus) : numéro de commande, numéro propre au canal, client, début du nom du modèle, taille, SKU, fin d'un code-barres, référence d'achat, numéro de colis ; chaque mot doit correspondre ; au plus 30 lignes, les ouvertes d'abord, avec l'état de chaque paire (`SearchHit`) |
 | POST | `shipping/reserve` | O | `opKey`, `unitId`, `channel`, `lineRef` | réserve la paire pour la ligne (même modèle et taille ; exactement la paire que le choix désigne, la moins chère vendable, jamais une autre même au même prix ; une paire de déposant sans prix, sans accord actif ou de partenaire désactivé est refusée) ; annulée par `sales/allocations/:id/release` ; demande `WAREHOUSE_SALES_LINK_ENABLED` |
 | GET | `shop-stock/gaps?scope=ALL\|OWN\|AUTHORIZED&location=` | | | lecture seule : paires sur place comparées au stock physique affiché par la boutique (source fournie par l'application, `lib/warehouseShopStockSource.ts`) |
-| GET | `scan?code=` | | | `ScanResolution` (`UNIT.via` : `LABEL` · `ALIAS` · `EXTERNAL_REF` · `PREFIX`, W-50 : 8 premiers caractères, code court `800F-1A00`, code retapé avec des espaces ; plusieurs paires = `EXTERNAL_REF_AMBIGUOUS`, jamais un choix au hasard) : `UNIT` · `LOCATION` · `GTIN` · `UNIT_CODE_UNKNOWN` · `LOCATION_UNKNOWN` · `EXTERNAL_REF_AMBIGUOUS` · `MANGLED_NUMBER` · `UNKNOWN` · `EMPTY` |
+| GET | `scan?code=` | | | `ScanResolution` (`UNIT.via` : `LABEL` · `ALIAS` · `EXTERNAL_REF` · `PREFIX`, W-50 : 8 premiers caractères, code court `800F-1A00`, code retapé avec des espaces ; plusieurs paires = `EXTERNAL_REF_AMBIGUOUS`, jamais un choix au hasard ; `CASE` : étiquette d'une boîte qui a des pièces dedans, la paire rendue la représente et `case` dit combien elle en contient, W-55) : `UNIT` · `CASE` (boîte vide ou retirée : la boîte elle-même, `case` + `hint`) · `LOCATION` · `GTIN` · `UNIT_CODE_UNKNOWN` · `LOCATION_UNKNOWN` · `EXTERNAL_REF_AMBIGUOUS` · `MANGLED_NUMBER` · `UNKNOWN` · `EMPTY` |
 | GET | `operations/:opKey` | | | résultat enregistré d'une clé d'action (reprise après coupure) |
 | GET/POST | `sites` · `sites/:id/status` | A (POST) | `{ code, name, countryCode, timezone?, isTest? }` | `SiteRow` |
 | GET | `locations?siteId=&kinds=&status=&sector=&search=&onlyFree=&cursor=` | | | `{ items: LocationSummary[], nextCursor }` |
@@ -175,6 +175,27 @@ Colonnes : **A** = réservé à l'administration ; **O** = geste physique (opér
 Codes d'erreur ajoutés : `SESSION_STALE` (409, `details { sessionId, locationId, locationCode, idleMinutes }` — rescanner le niveau), `SIZE_PROFILE_MISMATCH` (409), `STORAGE_UNAVAILABLE` (503, `details { reason: READ_ONLY | DISK_FULL | OVERLOADED | UNREACHABLE, nothingWritten: true }`). `CONFIRMATION_REQUIRED` en reprise peut porter `details.countedElsewhereCode` (paire déjà comptée sur un autre niveau du même lot). `REROUTE` répond 409 `PRINT_ROUTE_MISSING` si l'imprimante n'est pas déclarée pour ce type d'étiquette.
 
 Lecture des codes : un tiret remplacé partout par le même caractère (douchette en mode clavier sur une autre disposition) est rétabli ; un code d'étiquette ou d'emplacement inconnu est réessayé avec Y et Z échangés (QWERTZ / QWERTY).
+
+### Boîtes de pièces identiques (« Boîtes », W-55)
+
+Une boîte = une place, toujours le même article dedans, une seule étiquette `BOX-<site>-<8 hex>`. Les pièces restent des `WarehouseUnit` sans étiquette propre ; une pièce est **dans** la boîte quand elle est `PRESENT` à la place de la boîte. Les gestes sur la boîte elle-même sont écrits dans `WarehouseCaseEvent` (ajout seul).
+
+| Méthode | Route | | Corps / paramètres | Réponse (`data`) |
+|---|---|---|---|---|
+| GET | `cases?siteId=&search=&status=ACTIVE\|RETIRED\|ALL&limit=` | | | `{ rows: CaseListRow[], totals: { boxes, pieces, empty } }` ; `search` : code, article, marque, référence, place ou code-barres exact |
+| GET | `cases/:code` | | | `CaseDetail` : `inBox` (dans la boîte), `reserved`, `free`, `elsewhere`, `missing`, `out`, `gtins[]`, `piecesElsewhere[]`, `putaway`, `history[]` (gestes de la boîte + mouvements de ses pièces faits par d'autres gestes) |
+| GET | `cases/:code/label?format=pdf\|svg` | | | étiquette de la boîte (50 × 30, sans quantité) ; pas de règle de journal (C01 ne vise que les identités de paire) |
+| POST | `cases` | O | `{ opKey, siteId, itemId, locationId, quantity 0..200, ownerKind? OWN\|PARTNER\|UNKNOWN, ownerPartnerId?, condition?, note?, print? (vrai), acceptManualFull? }` | `{ case: { id, code, inBox, locationShortCode }, print, overCapacity, taskId }` ; place : niveau, zone de stockage, réception ou chariot (`WRONG_CODE_TYPE` sinon ; `FAMILY_MISMATCH` sur un niveau d'un autre type de produit) ; posée en réception / sur un chariot, une tâche de rangement pour toute la boîte |
+| POST | `cases/:code/add` | O | `{ opKey, quantity 1..200, condition?, note? }` | `{ case, added }` ; pièces créées dans la boîte, sur sa place : même propriétaire, état et contrôle que les pièces déjà dedans, prix validé recopié ; rien à imprimer ni à ranger |
+| POST | `cases/:code/remove` | O | `{ opKey, quantity 1..200, outReason: SOLD\|WITHDRAWN\|RETURNED_TO_SUPPLIER\|DISPOSED\|OTHER, reason, note? }` | `{ case, removed, unitIds }` ; pièces libres seulement, les plus anciennes d'abord ; pas assez : 409 `UNIT_STATE_CONFLICT`, `details { free, reserved }`, rien n'est retiré |
+| POST | `cases/:code/count` | O | `{ opKey, counted 0..5000, reason?, note? }` | `{ case, before, counted, found, created, missing, exceptionId }` ; plus : les introuvables de la boîte reviennent d'abord, puis des pièces sont créées ; moins : pièces libres déclarées introuvables + un écart `COUNT_MISMATCH` ; jamais sous les réservées (409) |
+| POST | `cases/:code/move` | O | `{ opKey, toLocationId, reason?, acceptManualFull?, force? }` | `{ case, result: MOVED\|ALREADY_THERE, overCapacity, taskId }` ; une place change, toutes les pièces dans la boîte suivent ; `force` passe le type de produit du niveau |
+| POST | `cases/:code/print` | O | `{ opKey, reason }` | `{ case, print }` ; même code réimprimé |
+| POST | `cases/:code/retire` | O | `{ opKey, reason }` | `{ case }` ; boîte vide seulement (409 sinon) ; la place est rendue, le code reste connu |
+| POST | `batches/:id/receive` · `sessions/:id/create-unit` | O | `caseCode?` | les pièces vont **dans** la boîte, sur sa place (plus de tâche de rangement pour un réassort) ; pièces à contrôler + `caseCode` : 409 `UNIT_STATE_CONFLICT` ; `case.total` = pièces dans la boîte, `case.locationShortCode` ajouté |
+| POST | `units/:id/relocate` | O | `pieceOnly?` | la pièce scannée dans sa boîte déplace toute la boîte ; `pieceOnly: true` ne déplace que cette pièce ; une pièce remise à la place de sa boîte y rentre |
+
+Compteurs de place : une boîte en service compte **une** place à sa place, vide ou pleine ; ses pièces dedans n'en comptent aucune ; une pièce de la boîte posée ailleurs compte normalement. `locations/reconcile` suit la même règle.
 
 ## 7. API partenaire — `/api/partners/warehouse/…`
 

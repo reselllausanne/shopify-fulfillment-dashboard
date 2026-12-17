@@ -1626,6 +1626,7 @@ model Partner {
   warehouseBatches          WarehouseBatch[]
   warehouseAgreements       WarehouseDepositAgreement[]
   warehouseRequests         WarehousePartnerRequest[]
+  warehouseCases            WarehouseCase[]
   /// W-52: 3-letter depositor code printed on pair labels.
   warehouseCode             WarehouseDepositorCode?
   /// Payouts: bank details, money ledger, statements.
@@ -3948,6 +3949,8 @@ model WarehouseLocation {
   fromTasks     WarehousePutawayTask[]  @relation("WarehouseTaskFromLocation")
   proposedTasks WarehousePutawayTask[]  @relation("WarehouseTaskProposedLocation")
   countSessions WarehouseCountSession[]
+  /// Boxes of identical pieces standing here (each takes one place, whatever it holds).
+  cases         WarehouseCase[]
 
   @@index([siteId, holdsUnits, status, walkSequence])
   @@index([parentId])
@@ -4313,24 +4316,69 @@ model WarehouseUnit {
   @@schema("public")
 }
 
-/// Box of N identical pieces received under ONE label (`BOX-<site>-<8 hex>`). Every piece is still a
-/// WarehouseUnit (sales, owners, prices stay per piece); the box occupies one place on a level.
+/// Box of identical pieces under ONE permanent label (`BOX-<site>-<8 hex>`): it stands on one place and
+/// always holds the same model; its content changes (refill, removal, count). Every piece is still a
+/// WarehouseUnit (sales, owners, prices stay per piece); the box takes one place on its level, even empty,
+/// and the pieces inside it take none of their own.
 model WarehouseCase {
-  id            String   @id
+  id             String    @id
   /// Printed QR text, unique forever.
-  code          String   @unique
-  siteId        String
-  itemId        String
-  originBatchId String?
-  /// Pieces put in the box when it was received.
-  initialQty    Int
-  createdAt     DateTime @default(now())
+  code           String    @unique
+  siteId         String
+  itemId         String
+  originBatchId  String?
+  /// Pieces put in the box when it was created.
+  initialQty     Int
+  /// Where the box stands. NULL = not placed yet (or retired). Pieces whose currentLocationId is this place are "in the box".
+  locationId     String?
+  /// OWN | PARTNER | UNKNOWN — the owner of every piece put in it.
+  ownerKind      String    @default("OWN")
+  ownerPartnerId String?
+  agreementId    String?
+  /// ACTIVE | RETIRED (emptied and taken out of service; it keeps its code).
+  status         String    @default("ACTIVE")
+  retiredAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
 
-  site        WarehouseSite   @relation(fields: [siteId], references: [id], onDelete: Restrict)
-  item        WarehouseItem   @relation(fields: [itemId], references: [id], onDelete: Restrict)
-  originBatch WarehouseBatch? @relation(fields: [originBatchId], references: [id], onDelete: Restrict)
-  units       WarehouseUnit[]
+  site         WarehouseSite        @relation(fields: [siteId], references: [id], onDelete: Restrict)
+  item         WarehouseItem        @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  originBatch  WarehouseBatch?      @relation(fields: [originBatchId], references: [id], onDelete: Restrict)
+  location     WarehouseLocation?   @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  ownerPartner Partner?             @relation(fields: [ownerPartnerId], references: [id], onDelete: Restrict)
+  units        WarehouseUnit[]
+  events       WarehouseCaseEvent[]
 
+  @@index([locationId])
+  @@index([siteId, status])
+  @@schema("public")
+}
+
+/// Append-only story of a box (DB trigger): CREATE | ADD | REMOVE | COUNT | MOVE | PRINT | RETIRE.
+/// The pieces keep their own movements; this row says what the box went through and what it held after.
+model WarehouseCaseEvent {
+  id             String   @id
+  caseId         String
+  type           String
+  /// Pieces added (+) or taken out (−) by this event.
+  delta          Int      @default(0)
+  /// Pieces in the box right after.
+  quantityAfter  Int
+  fromLocationId String?
+  toLocationId   String?
+  reason         String?
+  note           String?
+  details        Json?
+  batchId        String?
+  opKey          String?
+  operatorId     String?
+  actorRole      String
+  stationId      String?
+  createdAt      DateTime @default(now())
+
+  case WarehouseCase @relation(fields: [caseId], references: [id], onDelete: Restrict)
+
+  @@index([caseId, createdAt])
   @@schema("public")
 }
 

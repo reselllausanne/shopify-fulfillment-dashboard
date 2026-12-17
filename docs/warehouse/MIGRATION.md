@@ -72,3 +72,20 @@ SELECT relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 ```
 
 Puis `GET /api/warehouse/config` avec une session équipe : 404 tant que le module est désactivé, 200 ensuite.
+
+## Migration `20261218140000_warehouse_case_place` (boîtes permanentes, W-55)
+
+**Ce qu'elle fait** : ajoute à `WarehouseCase` la place, le propriétaire, le statut (`ACTIVE`/`RETIRED`), `retiredAt` et `updatedAt` (colonnes avec valeurs par défaut, `IF NOT EXISTS`) ; reprend pour chaque boîte existante le propriétaire de sa première pièce et la place où se trouvent la plupart de ses pièces présentes ; autorise une boîte vide (`initialQty` 0 à 200) ; ajoute les contraintes de statut, de propriétaire et « une boîte retirée n'a pas de place » ; crée `WarehouseCaseEvent` (journal de la boîte, déclencheur d'ajout seul `trg_warehouse_case_event_append_only`).
+
+**Ordre** : l'appliquer **avant** de déployer le code qui l'utilise (le nouveau code lit `WarehouseCase.locationId` et `status`). Le code en service l'ignore : elle peut être appliquée seule, sans arrêt. Application explicite (workflow de déploiement, option « Also run prisma migrate deploy »).
+
+**Après le déploiement** : lancer « Contrôler les compteurs » (`POST locations/reconcile` avec `fix`) sur chaque site : les places sont recomptées avec la règle des boîtes (une boîte = une place, ses pièces dedans n'en prennent pas).
+
+**Vérifications** :
+
+```sql
+SELECT count(*) FROM "WarehouseCase" WHERE "status" = 'ACTIVE' AND "locationId" IS NULL;   -- boîtes sans place (sans pièce présente au moment de la reprise)
+SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_warehouse_case_event_append_only';    -- 1
+```
+
+**Retour arrière** : redéployer le code précédent ; les colonnes et la table restent et sont ignorées (aucune suppression : les boîtes et leur journal sont conservés).

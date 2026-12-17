@@ -16,8 +16,10 @@ import { mkdtempSync, readFileSync, readdirSync, writeFileSync, existsSync } fro
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 
-const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
+// fileURLToPath, not URL.pathname: a checkout whose path holds a space would stay percent-encoded and resolve nothing.
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const require = createRequire(path.join(root, "package.json"));
 const { Client } = require("pg");
 
@@ -38,10 +40,17 @@ const schema = readFileSync(path.join(root, "prisma/schema.prisma"), "utf8");
 const markerIdx = schema.indexOf(WAREHOUSE_MARKER);
 if (markerIdx < 0) throw new Error("warehouse marker not found in prisma/schema.prisma");
 const sectionStart = schema.lastIndexOf("// ────", markerIdx);
+// Models and enums declared in the stripped section: a baseline field typed with one of them (Partner.payouts, …)
+// would point at nothing, so it goes too — not only the `warehouseX WarehouseY` relations.
+const sectionTypes = new Set([...schema.slice(sectionStart).matchAll(/^\s*(?:model|enum)\s+(\w+)/gm)].map((m) => m[1]));
+const typedWithSection = (line) => {
+  const m = /^\s*\w+\s+(\w+)(\[\]|\?)?(\s|$)/.exec(line);
+  return Boolean(m && sectionTypes.has(m[1]));
+};
 const baseline = schema
   .slice(0, sectionStart)
   .split("\n")
-  .filter((line) => !/^\s*(warehouse\w+\s+Warehouse\w+(\[\]|\?)|\/\/\/ Warehouse module \(lot 1\))/.test(line))
+  .filter((line) => !/^\s*(warehouse\w+\s+Warehouse\w+(\[\]|\?)|\/\/\/ Warehouse module \(lot 1\))/.test(line) && !typedWithSection(line))
   .join("\n");
 
 const tmp = mkdtempSync(path.join(tmpdir(), "wh-baseline-"));

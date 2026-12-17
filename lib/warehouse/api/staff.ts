@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import * as batches from "../batches";
 import * as boxRules from "../boxRules";
+import * as cases from "../cases";
 import * as heal from "../heal";
 import * as inbound from "../inbound";
 import { isSalesLinkEnabled, isWarehouseWritesEnabled, warehouseFlagsSnapshot } from "../config";
@@ -532,8 +533,8 @@ const routes: StaffRoute[] = [
     path: "units/:id/label",
     handler: async (c) => {
       const payload = await printing.buildPairLabelPayload(c.db, c.params.id, bool(c.query.get("reprint")));
-      // The fallback PDF follows the same rule as the station queue (C01).
-      await journal.assertLabelProtected(c.db, payload.code);
+      // The fallback PDF follows the same rule as the station queue (C01). A box label names the box, not a pair identity.
+      if (payload.kind === "PAIR") await journal.assertLabelProtected(c.db, payload.code);
       return labelFile([{ payload, widthMm: LABEL_PROFILES.PAIR.widthMm, heightMm: LABEL_PROFILES.PAIR.heightMm }], str(c.query.get("format")), `etiquette-${payload.code.slice(0, 8)}`);
     },
   },
@@ -584,6 +585,90 @@ const routes: StaffRoute[] = [
           return printing.confirmUnitLabelScan(c.db, { opKey: base.opKey, unitId: base.unitId }, c.ctx);
         case "external-ref":
           return units.addUnitExternalRef(c.db, { unitId: base.unitId, namespace: reqStr(c.body.namespace, "Type de référence"), value: reqStr(c.body.value, "Valeur"), note: base.note });
+        default:
+          throw new WarehouseError("NOT_FOUND", "Geste inconnu.", 404);
+      }
+    },
+  },
+
+  // ---- boxes of identical pieces (« Boîtes ») ----
+  {
+    method: "GET",
+    path: "cases",
+    handler: (c) =>
+      cases.listCases(c.db, {
+        siteId: str(c.query.get("siteId")) ?? null,
+        search: str(c.query.get("search")) ?? null,
+        status: (str(c.query.get("status")) as any) ?? null,
+        limit: int(c.query.get("limit")) ?? null,
+      }),
+  },
+  {
+    method: "POST",
+    path: "cases",
+    operator: true,
+    handler: (c) =>
+      afterIssue(
+        c,
+        cases.createCase(
+          c.db,
+          {
+            opKey: reqStr(c.body.opKey, "opKey"),
+            siteId: reqStr(c.body.siteId, "Site"),
+            itemId: reqStr(c.body.itemId, "Article"),
+            locationId: reqStr(c.body.locationId, "Emplacement"),
+            quantity: reqInt(c.body.quantity, "Pièces dans la boîte"),
+            ownerKind: (str(c.body.ownerKind) as any) ?? null,
+            ownerPartnerId: str(c.body.ownerPartnerId) ?? null,
+            condition: (str(c.body.condition) as any) ?? null,
+            note: str(c.body.note) ?? null,
+            print: c.body.print === undefined ? true : bool(c.body.print),
+            acceptManualFull: bool(c.body.acceptManualFull),
+          },
+          c.ctx
+        )
+      ),
+  },
+  { method: "GET", path: "cases/:code", handler: (c) => cases.getCaseDetail(c.db, c.params.code) },
+  {
+    method: "GET",
+    path: "cases/:code/label",
+    handler: async (c) => {
+      const box = await cases.getCaseDetail(c.db, c.params.code);
+      // A box label names the box, not a pair identity: no journal rule (its pieces are journaled one by one).
+      const { siteId: _site, ...payload } = await printing.buildCaseLabelPayload(c.db, box.id, bool(c.query.get("reprint")));
+      return labelFile([{ payload, widthMm: LABEL_PROFILES.PAIR.widthMm, heightMm: LABEL_PROFILES.PAIR.heightMm }], str(c.query.get("format")), `etiquette-${box.code}`);
+    },
+  },
+  {
+    method: "POST",
+    path: "cases/:code/:action",
+    operator: true,
+    handler: async (c) => {
+      const opKey = reqStr(c.body.opKey, "opKey");
+      const code = c.params.code;
+      const note = str(c.body.note) ?? null;
+      switch (c.params.action) {
+        case "add":
+          return afterIssue(c, cases.addToCase(c.db, { opKey, code, quantity: reqInt(c.body.quantity, "Pièces ajoutées"), condition: (str(c.body.condition) as any) ?? null, note }, c.ctx));
+        case "remove":
+          return cases.removeFromCase(
+            c.db,
+            { opKey, code, quantity: reqInt(c.body.quantity, "Pièces retirées"), outReason: reqStr(c.body.outReason, "Motif de sortie") as any, reason: reqStr(c.body.reason, "Motif"), note },
+            c.ctx
+          );
+        case "count":
+          return afterIssue(c, cases.countCase(c.db, { opKey, code, counted: reqInt(c.body.counted, "Nombre compté"), reason: str(c.body.reason) ?? null, note }, c.ctx));
+        case "move":
+          return cases.moveCase(
+            c.db,
+            { opKey, code, toLocationId: reqStr(c.body.toLocationId, "Destination"), reason: str(c.body.reason) ?? null, acceptManualFull: bool(c.body.acceptManualFull), force: bool(c.body.force) },
+            c.ctx
+          );
+        case "print":
+          return cases.reprintCaseLabel(c.db, { opKey, code, reason: reqStr(c.body.reason, "Motif de réimpression") }, c.ctx);
+        case "retire":
+          return cases.retireCase(c.db, { opKey, code, reason: reqStr(c.body.reason, "Motif") }, c.ctx);
         default:
           throw new WarehouseError("NOT_FOUND", "Geste inconnu.", 404);
       }
