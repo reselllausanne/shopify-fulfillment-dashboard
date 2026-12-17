@@ -58,6 +58,27 @@ export const accountApi = {
 
 /** Pages visited before signing in: a 401 here is an answer, not a reason to redirect. */
 export const publicAuthApi = {
+  /** Self sign-up from the invitation link. Answers where to go once signed in. */
+  signup: async (input: { name: string; contactName: string; email: string; password: string; code: string; website: string }): Promise<{ redirect: string }> => {
+    let res: Response;
+    try {
+      res = await fetch("/api/partners/auth/signup", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify(input) });
+    } catch {
+      throw new PartnerApiError("NETWORK", "Connexion impossible. Vérifiez votre réseau puis réessayez.", 0);
+    }
+    const data = (await res.json().catch(() => null)) as { ok?: boolean; redirect?: string; error?: string; code?: string } | null;
+    if (!res.ok || !data?.ok) throw new PartnerApiError(data?.code ?? "SIGNUP_FAILED", data?.error ?? "Inscription impossible.", res.status);
+    return { redirect: data.redirect ?? "/partners/dashboard" };
+  },
+  signupOpen: async (): Promise<boolean> => {
+    try {
+      const res = await fetch("/api/partners/auth/signup", { cache: "no-store" });
+      const data = (await res.json().catch(() => null)) as { open?: boolean } | null;
+      return Boolean(data?.open);
+    } catch {
+      return false;
+    }
+  },
   login: async (email: string, password: string): Promise<{ redirect: string }> => {
     let res: Response;
     try {
