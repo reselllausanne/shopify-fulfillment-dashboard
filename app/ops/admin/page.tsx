@@ -33,7 +33,7 @@ export default function AdminPage() {
           <Section title="Finance">
             <LinkGrid
               tiles={[
-                { label: "Tableau de bord", description: "Ventes et marges", href: "/dashboard", icon: BarChart3, legacy: true },
+                { label: "Tableau de bord", description: "Problèmes, ventes et marges", href: "/admin", icon: BarChart3 },
                 { label: "Financier", description: "Comptes de résultat", href: "/financial", icon: LineChart, legacy: true },
                 { label: "Trésorerie", description: "Flux de trésorerie", href: "/cash-flow", icon: Wallet, legacy: true },
                 { label: "Dépenses", description: "Charges fixes et variables", href: "/expenses", icon: Banknote, legacy: true },

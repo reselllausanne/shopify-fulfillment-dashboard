@@ -271,7 +271,7 @@ export function boxEntriesOf(session: ScanSessionEntry[], rows: ShippingRow[]): 
       countryCode: null,
       express: false,
       orderDate: e.orderDate,
-      labelScreen: "/scan",
+      labelScreen: "/warehouse/emballage",
       key,
       unitNo: e.unitIndex + 1,
       unitCount: e.unitIndex + 1,
