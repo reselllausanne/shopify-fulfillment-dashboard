@@ -12,6 +12,8 @@ import type { AccountsDb } from "./types";
 export type Recipient = { id: string; email: string; name: string | null };
 
 const FIELD: Record<NotificationKind, "notifyOnSale" | "notifyOnPayout"> = { SALE: "notifyOnSale", PAYOUT: "notifyOnPayout" };
+/** Where the button of the email lands: the sales list, or the balance and statements. */
+const PORTAL_PATH: Record<NotificationKind, string> = { SALE: "/partners/sales", PAYOUT: "/partners/solde" };
 
 /** Active users of the partner who asked for this kind of email. */
 export async function listNotificationRecipients(db: AccountsDb, partnerId: string, kind: NotificationKind): Promise<Recipient[]> {
@@ -37,7 +39,7 @@ export async function notifyPartnerUsers(
       kind: input.kind,
       partnerName: input.partnerName,
       lines: input.lines,
-      portalUrl: base ? `${base}/partners/sales` : null,
+      portalUrl: base ? `${base}${PORTAL_PATH[input.kind]}` : null,
     });
     const delivery = await sendAccountMail(r.email, mail, mailer);
     if (delivery.sent) sent += 1;

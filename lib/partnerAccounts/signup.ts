@@ -1,4 +1,5 @@
 import { recordAudit } from "./audit";
+import { createDefaultAgreement } from "./defaultAgreement";
 import { AccountError, invalid } from "./errors";
 import { normalizeEmail } from "./identity";
 import { createPartnerWithUniqueKey, findKeyConflicts, suggestPartnerKey } from "./keys";
@@ -92,6 +93,8 @@ export async function signUpPartner(db: AccountsDb, input: SignupInput, meta: Re
       },
       select: { id: true, sessionVersion: true },
     });
+    // Version 1 of the deposit agreement with the defaults: his pairs can be received and sold from day one.
+    await createDefaultAgreement(tx, String(partner.id), now);
     return { partner, user };
   });
   await recordAudit(db, { kind: "SIGNUP", success: true, email, partnerUserId: String(created.user.id), partnerId: String(created.partner.id), meta }, now);

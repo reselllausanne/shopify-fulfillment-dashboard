@@ -23,3 +23,16 @@ export function isLockedDropshippingPath(pathname: string | null | undefined): b
   if (pathname === DROPSHIPPING_ACCESS_PATH || pathname.startsWith(`${DROPSHIPPING_ACCESS_PATH}/`)) return false;
   return DROPSHIPPING_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 }
+
+/**
+ * Partners whose « sold » history tab is hidden on the dropshipping orders screen (they only process what is to ship).
+ * PARTNER_HIDE_SOLD_HISTORY_KEYS, comma-separated, case-insensitive; default XNT. Read on the server, handed to the page.
+ */
+const DEFAULT_HIDE_SOLD_HISTORY_KEYS = ["XNT"];
+
+export function partnerHidesSoldHistory(partnerKey: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (!partnerKey) return false;
+  const raw = env.PARTNER_HIDE_SOLD_HISTORY_KEYS;
+  const keys = raw === undefined ? DEFAULT_HIDE_SOLD_HISTORY_KEYS : raw.split(",").map((k) => k.trim().toUpperCase()).filter(Boolean);
+  return keys.includes(partnerKey.trim().toUpperCase());
+}

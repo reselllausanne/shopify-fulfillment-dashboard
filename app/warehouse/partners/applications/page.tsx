@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { whGet, whPost, errorMessage } from "../../_lib/api";
 import { fmtDateTime } from "../../_lib/format";
@@ -20,7 +21,7 @@ export default function PartnerApplicationsPage() {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<{ text: string; link: string | null } | null>(null);
+  const [result, setResult] = useState<{ text: string; link: string | null; partnerId: string | null } | null>(null);
 
   const openAccept = (a: ApplicationRow) => {
     setKey(a.suggestedKey);
@@ -37,8 +38,8 @@ export default function PartnerApplicationsPage() {
       const res = await whPost<AcceptResult>(`partner-applications/${encodeURIComponent(accepting.id)}`, { action: "accept", key, name });
       setResult(
         res.invitation.delivery.sent
-          ? { text: `Partenaire ${res.partner.key} créé, invitation envoyée à ${res.invitation.user.email}.`, link: null }
-          : { text: `Partenaire ${res.partner.key} créé. E-mail non envoyé : transmettez ce lien à ${res.invitation.user.email} (72 heures, usage unique).`, link: res.invitation.link }
+          ? { text: `Partenaire ${res.partner.key} créé avec un accord de dépôt par défaut (10 %, toutes les deux semaines), invitation envoyée à ${res.invitation.user.email}.`, link: null, partnerId: res.partner.id }
+          : { text: `Partenaire ${res.partner.key} créé avec un accord de dépôt par défaut. E-mail non envoyé : transmettez ce lien à ${res.invitation.user.email} (72 heures, usage unique).`, link: res.invitation.link, partnerId: res.partner.id }
       );
       setAccepting(null);
       await list.reload();
@@ -82,6 +83,13 @@ export default function PartnerApplicationsPage() {
         <Notice tone={result.link ? "amber" : "green"}>
           {result.text}
           {result.link ? <div className="mt-1 break-all font-mono text-xs">{result.link}</div> : null}
+          {result.partnerId ? (
+            <div className="mt-1">
+              <Link href={`/warehouse/partners/${encodeURIComponent(result.partnerId)}`} className="underline">
+                Ajuster l'accord de dépôt (commission, versements)
+              </Link>
+            </div>
+          ) : null}
         </Notice>
       ) : null}
 

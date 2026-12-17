@@ -54,11 +54,16 @@ describe("pickCanonicalPartner", () => {
     expect(pickCanonicalPartner([{ key: "ner" }, { key: "NER" }])).toEqual({ key: "NER" });
     expect(pickCanonicalPartner([{ key: "scl" }, { key: "Scl" }])).toEqual({ key: "Scl" });
   });
-  it("keeps the row of the exact typed key (a partner's data may sit on the lower-case row)", () => {
+  it("the upper-case row is canonical: a lower-case key typed exactly never wins over it", () => {
     const rows = [{ key: "XNT" }, { key: "xnt" }];
-    expect(pickCanonicalPartner(rows, "xnt")).toEqual({ key: "xnt" });
+    expect(pickCanonicalPartner(rows, "xnt")).toEqual({ key: "XNT" });
     expect(pickCanonicalPartner(rows, "XNT")).toEqual({ key: "XNT" });
     expect(pickCanonicalPartner(rows, "Xnt")).toEqual({ key: "XNT" });
+  });
+  it("without an upper-case row, the exact typed key wins, else the first by key", () => {
+    const rows = [{ key: "scl" }, { key: "Scl" }];
+    expect(pickCanonicalPartner(rows, "scl")).toEqual({ key: "scl" });
+    expect(pickCanonicalPartner(rows, "SCL")).toEqual({ key: "Scl" });
   });
 });
 

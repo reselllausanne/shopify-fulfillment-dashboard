@@ -88,21 +88,21 @@ function PriceReferenceHint(props: { row: CatalogItem; priceFieldValue: string }
   if (your != null && Number.isFinite(your)) {
     const d = your - ref;
     if (Math.abs(d) < 0.01) {
-      deltaEl = <span className="text-slate-500">Same as lowest elsewhere</span>;
+      deltaEl = <span className="text-slate-500">Égal au prix le plus bas ailleurs</span>;
     } else if (d > 0) {
-      deltaEl = <span className="text-amber-800">+{d.toFixed(2)} CHF above min</span>;
+      deltaEl = <span className="text-amber-800">+{d.toFixed(2)} CHF au-dessus du minimum</span>;
     } else {
-      deltaEl = <span className="text-emerald-800">{d.toFixed(2)} CHF below min</span>;
+      deltaEl = <span className="text-emerald-800">{d.toFixed(2)} CHF sous le minimum</span>;
     }
   }
 
   return (
     <div
       className="mt-1 max-w-[9rem] space-y-0.5 text-left text-[10px] leading-tight text-slate-500"
-      title={`Lowest SupplierVariant.price among other suppliers for GTIN ${row.gtin ?? ""} (${count} listing(s))`}
+      title={`Prix le plus bas des autres fournisseurs pour le GTIN ${row.gtin ?? ""} (${count} offre(s))`}
     >
       <div>
-        Others min{" "}
+        Min. ailleurs{" "}
         <span className="tabular-nums font-medium text-slate-700">{ref.toFixed(2)}</span>
         {count > 0 ? <span className="text-slate-400"> ({count})</span> : null}
       </div>
@@ -155,23 +155,23 @@ function hasImage(item: CatalogItem): boolean {
 
 function preflightGalaxus(item: CatalogItem): PreflightResult {
   const issues: PreflightIssue[] = [];
-  if (!isGtinValid(item.gtin)) issues.push({ field: "GTIN", message: "GTIN missing or invalid (needs 12-13 digits)" });
+  if (!isGtinValid(item.gtin)) issues.push({ field: "GTIN", message: "GTIN manquant ou invalide (12 ou 13 chiffres)" });
   const price = typeof item.price === "number" ? item.price : Number(item.price ?? 0);
-  if (!price || price <= 0) issues.push({ field: "Price", message: "No buy price" });
+  if (!price || price <= 0) issues.push({ field: "Prix", message: "Aucun prix" });
   const stock = Number(item.stock ?? 0);
   if (stock <= 0) issues.push({ field: "Stock", message: "Stock = 0" });
-  if (!item.supplierBrand) issues.push({ field: "Brand", message: "Brand missing" });
-  if (!item.supplierProductName) issues.push({ field: "Name", message: "Product name missing" });
-  if (!hasImage(item)) issues.push({ field: "Image", message: "No image (hostedImageUrl / sourceImageUrl / images[])" });
-  if (!item.weightGrams || Number(item.weightGrams) <= 0) issues.push({ field: "Weight", message: "Weight (grams) missing — required for Galaxus shipping" });
+  if (!item.supplierBrand) issues.push({ field: "Marque", message: "Marque manquante" });
+  if (!item.supplierProductName) issues.push({ field: "Nom", message: "Nom du produit manquant" });
+  if (!hasImage(item)) issues.push({ field: "Image", message: "Aucune image" });
+  if (!item.weightGrams || Number(item.weightGrams) <= 0) issues.push({ field: "Poids", message: "Poids (grammes) manquant : requis pour l'expédition Galaxus" });
   return { pass: issues.length === 0, issues };
 }
 
 function preflightDecathlon(item: CatalogItem): PreflightResult {
   const issues: PreflightIssue[] = [];
-  if (!isGtinValid(item.gtin)) issues.push({ field: "GTIN", message: "GTIN missing or invalid" });
+  if (!isGtinValid(item.gtin)) issues.push({ field: "GTIN", message: "GTIN manquant ou invalide" });
   const price = typeof item.price === "number" ? item.price : Number(item.price ?? 0);
-  if (!price || price <= 0) issues.push({ field: "Price", message: "No buy price" });
+  if (!price || price <= 0) issues.push({ field: "Prix", message: "Aucun prix" });
   const stock = Number(item.stock ?? 0);
   if (stock <= 0) issues.push({ field: "Stock", message: "Stock = 0" });
   const svId = String(item.supplierVariantId ?? "").toLowerCase();
@@ -184,13 +184,13 @@ function preflightDecathlon(item: CatalogItem): PreflightResult {
     });
     if (approxSell != null && approxSell > 400) {
       issues.push({
-        field: "Price cap",
-        message: `Estimated sell price ~${approxSell.toFixed(0)} CHF exceeds 400 CHF Decathlon cap`,
+        field: "Plafond de prix",
+        message: `Prix de vente estimé ~${approxSell.toFixed(0)} CHF au-dessus du plafond Decathlon de 400 CHF`,
       });
     } else if (approxSell == null) {
       issues.push({
-        field: "Price cap",
-        message: "Estimated sell price exceeds 400 CHF Decathlon cap",
+        field: "Plafond de prix",
+        message: "Prix de vente estimé au-dessus du plafond Decathlon de 400 CHF",
       });
     }
   }
@@ -223,21 +223,21 @@ function PreflightBadge({ label, result, liveState }: {
   if (isLiveError) tone = "border-red-200 bg-red-50 text-red-700";
 
   const preflightSummary = result.pass
-    ? "All checks pass"
+    ? "Tous les contrôles passent"
     : result.issues.map((i) => `✗ ${i.field}: ${i.message}`).join("\n");
 
   const liveSummary = isLiveActive
-    ? `Live: ACTIVE`
+    ? `En ligne : ACTIF`
     : liveError
-      ? `Live error: ${liveError}`
+      ? `Erreur en ligne : ${liveError}`
       : liveStatus
-        ? `Live: ${liveStatus}`
-        : "Not yet live";
+        ? `En ligne : ${liveStatus}`
+        : "Pas encore en ligne";
 
   const tooltip = [preflightSummary, liveSummary].filter(Boolean).join("\n---\n");
   const displayLabel = result.pass
-    ? `${label}:${isLiveActive ? "ACTIVE" : "READY"}`
-    : `${label}:FAIL(${result.issues.length})`;
+    ? `${label}:${isLiveActive ? "ACTIF" : "PRÊT"}`
+    : `${label}:ÉCHEC(${result.issues.length})`;
 
   return (
     <span
@@ -297,7 +297,7 @@ export default function PartnerCatalogPage() {
       params.set("offset", String(next));
       const res = await fetch(`/api/partners/catalog/variants?${params.toString()}`, { cache: "no-store" });
       const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error ?? "Failed to load catalog");
+      if (!res.ok || !data.ok) throw new Error(data.error ?? "Chargement du catalogue impossible");
       setGalaxusFeedExcluded(Boolean(data.galaxusFeedExcludedForPartner));
       const incoming = Array.isArray(data.items) ? data.items : [];
       setItems((prev) => {
@@ -316,7 +316,7 @@ export default function PartnerCatalogPage() {
         setEditStock({});
       }
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to load catalog");
+      setError(err instanceof Error ? err.message : "Chargement du catalogue impossible");
     } finally {
       setLoading(false);
     }
@@ -337,7 +337,7 @@ export default function PartnerCatalogPage() {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.ok) {
-      throw new Error((data as { error?: string }).error ?? "Update failed");
+      throw new Error((data as { error?: string }).error ?? "Mise à jour impossible");
     }
     await loadItems(offset, "replace");
   };
@@ -352,11 +352,11 @@ export default function PartnerCatalogPage() {
       const stockValue = editStock[id] ?? String(row.stock ?? "");
       const price = parseNumberOrNull(priceValue);
       const stock = parseIntOrNull(stockValue);
-      if (price === null) throw new Error("Price must be a number");
-      if (stock === null) throw new Error("Stock must be a number");
+      if (price === null) throw new Error("Le prix doit être un nombre");
+      if (stock === null) throw new Error("Le stock doit être un nombre");
       await applyUpdates([{ supplierVariantId: id, price, stock }]);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Update failed");
+      setError(err instanceof Error ? err.message : "Mise à jour impossible");
     } finally {
       setBusyId(null);
     }
@@ -364,7 +364,7 @@ export default function PartnerCatalogPage() {
 
   const deleteRow = async (row: CatalogItem) => {
     if (!row.owned) return;
-    if (!confirm(`Remove ${row.supplierSku ?? row.supplierVariantId}?`)) return;
+    if (!confirm(`Retirer ${row.supplierSku ?? row.supplierVariantId} ?`)) return;
     setBusyId(row.supplierVariantId);
     setError(null);
     try {
@@ -372,10 +372,10 @@ export default function PartnerCatalogPage() {
         method: "DELETE",
       });
       const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error ?? "Delete failed");
+      if (!res.ok || !data.ok) throw new Error(data.error ?? "Suppression impossible");
       await loadItems(offset);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Delete failed");
+      setError(err instanceof Error ? err.message : "Suppression impossible");
     } finally {
       setBusyId(null);
     }
@@ -387,22 +387,21 @@ export default function PartnerCatalogPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold text-slate-900">Catalog & Pricing</h1>
+          <h1 className="text-2xl font-semibold text-slate-900">Catalogue et prix</h1>
           <p className="text-sm text-slate-500">
             {isNer
-              ? "Browse the full catalog. Open Product data for GTIN, images, and Galaxus fields; use Save on the row for quick price/stock only."
-              : "You can view and edit only your own products (price + stock)."}
+              ? "Parcourez tout le catalogue. Ouvrez « Fiche produit » pour le GTIN, les images et les champs Galaxus ; « Enregistrer » sur la ligne ne change que le prix et le stock."
+              : "Vous voyez et modifiez uniquement vos propres produits (prix et stock)."}
           </p>
           {galaxusFeedExcluded ? (
             <p className="mt-2 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
-              Galaxus supplier feeds exclude this partner key (server{" "}
-              <code className="rounded bg-amber-100 px-1">GALAXUS_FEED_SUPPLIER_BLOCKLIST</code>
-              ). Decathlon export still includes your rows when GTIN, brand, price, and stock rules pass.
+              Vos produits ne sont pas publiés sur Galaxus pour le moment (réglage côté serveur). L'export Decathlon
+              les reprend quand le GTIN, la marque, le prix et le stock sont corrects.
             </p>
           ) : null}
         </div>
         <div className="text-xs text-slate-500">
-          {isNer ? `Owned: ${ownedCount} · Loaded: ${items.length}` : `Loaded: ${items.length}`}
+          {isNer ? `À vous : ${ownedCount} · Chargés : ${items.length}` : `Chargés : ${items.length}`}
         </div>
       </div>
 
@@ -416,7 +415,7 @@ export default function PartnerCatalogPage() {
             className="w-64 rounded border border-slate-200 px-3 py-2 text-sm"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search by SKU, GTIN, variant id..."
+            placeholder="Rechercher par référence, GTIN, identifiant de variante…"
           />
           {isNer ? (
             <label className="flex items-center gap-2 text-xs text-slate-600">
@@ -425,7 +424,7 @@ export default function PartnerCatalogPage() {
                 checked={mineOnly}
                 onChange={(event) => setMineOnly(event.target.checked)}
               />
-              Only my products
+              Mes produits seulement
             </label>
           ) : null}
           <select
@@ -433,16 +432,16 @@ export default function PartnerCatalogPage() {
             value={limit}
             onChange={(event) => setLimit(Number(event.target.value))}
           >
-            <option value={100}>100 rows</option>
-            <option value={200}>200 rows</option>
-            <option value={400}>400 rows</option>
+            <option value={100}>100 lignes</option>
+            <option value={200}>200 lignes</option>
+            <option value={400}>400 lignes</option>
           </select>
           <button
             className="rounded-full bg-slate-900 px-4 py-2 text-xs font-semibold text-white"
             onClick={applySearch}
             disabled={loading}
           >
-            {loading ? "Loading…" : "Apply"}
+            {loading ? "Chargement…" : "Rechercher"}
           </button>
         </div>
       </div>
@@ -451,18 +450,18 @@ export default function PartnerCatalogPage() {
         <table className="min-w-full text-xs">
           <thead className="bg-slate-50">
             <tr>
-              <th className="px-2 py-2 text-left">Variant ID</th>
-              <th className="px-2 py-2 text-left">Partner</th>
-              <th className="px-2 py-2 text-left">Product</th>
-              <th className="px-2 py-2 text-left">SKU</th>
+              <th className="px-2 py-2 text-left">Identifiant</th>
+              <th className="px-2 py-2 text-left">Partenaire</th>
+              <th className="px-2 py-2 text-left">Produit</th>
+              <th className="px-2 py-2 text-left">Référence</th>
               <th className="px-2 py-2 text-left">GTIN</th>
-              <th className="px-2 py-2 text-left">Size</th>
-              <th className="px-2 py-2 text-right" title="Your price; under it: lowest price elsewhere for same GTIN">
-                Price
+              <th className="px-2 py-2 text-left">Pointure</th>
+              <th className="px-2 py-2 text-right" title="Votre prix ; en dessous : le prix le plus bas ailleurs pour le même GTIN">
+                Prix
               </th>
               <th className="px-2 py-2 text-right">Stock</th>
-              <th className="px-2 py-2 text-left">Channels</th>
-              <th className="px-2 py-2 text-left">Updated</th>
+              <th className="px-2 py-2 text-left">Canaux</th>
+              <th className="px-2 py-2 text-left">Mis à jour</th>
               <th className="px-2 py-2 text-left">Actions</th>
             </tr>
           </thead>
@@ -522,7 +521,7 @@ export default function PartnerCatalogPage() {
                 <td className="px-2 py-2 min-w-[18rem]">
                   <div className="flex flex-wrap gap-1">
                     {/* DB: product exists in catalog (trivially true here) */}
-                    <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] text-emerald-700" title="Product record exists in DB">
+                    <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] text-emerald-700" title="Le produit existe dans notre base">
                       DB:OK
                     </span>
                     {/* Shopify live state */}
@@ -541,7 +540,7 @@ export default function PartnerCatalogPage() {
                     />
                   </div>
                 </td>
-                <td className="px-2 py-2">{row.updatedAt ? new Date(row.updatedAt).toLocaleString() : "-"}</td>
+                <td className="px-2 py-2">{row.updatedAt ? new Date(row.updatedAt).toLocaleString("fr-CH") : "-"}</td>
                 <td className="px-2 py-2">
                   {row.owned ? (
                     <div className="flex flex-wrap gap-2">
@@ -550,25 +549,25 @@ export default function PartnerCatalogPage() {
                         className="rounded-full border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-800"
                         onClick={() => setDetailVariantId(row.supplierVariantId)}
                       >
-                        Product data
+                        Fiche produit
                       </button>
                       <button
                         className="rounded-full bg-[#55b3f3] px-3 py-1 text-xs font-semibold text-slate-950 disabled:opacity-50"
                         onClick={() => saveInline(row)}
                         disabled={busyId === row.supplierVariantId}
                       >
-                        {busyId === row.supplierVariantId ? "Saving…" : "Save"}
+                        {busyId === row.supplierVariantId ? "Enregistrement…" : "Enregistrer"}
                       </button>
                       <button
                         className="rounded-full border border-red-200 px-3 py-1 text-xs text-red-600"
                         onClick={() => deleteRow(row)}
                         disabled={busyId === row.supplierVariantId}
                       >
-                        Remove
+                        Retirer
                       </button>
                     </div>
                   ) : (
-                    <span className="text-slate-400">Read only</span>
+                    <span className="text-slate-400">Lecture seule</span>
                   )}
                 </td>
               </tr>
@@ -576,7 +575,7 @@ export default function PartnerCatalogPage() {
             {items.length === 0 && (
               <tr>
                 <td className="px-2 py-4 text-center text-slate-500" colSpan={11}>
-                  No catalog rows found.
+                  Aucun produit trouvé.
                 </td>
               </tr>
             )}
@@ -590,7 +589,7 @@ export default function PartnerCatalogPage() {
           onClick={() => loadItems(nextOffset, "append")}
           disabled={loading}
         >
-          Load more
+          Charger la suite
         </button>
       )}
 

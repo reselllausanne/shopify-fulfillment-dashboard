@@ -53,7 +53,7 @@ export default function PartnerInvoicesPage() {
 
   const download = async (format: "csv" | "pdf") => {
     if (!canRun) {
-      setError("Pick a valid date.");
+      setError("Choisissez une date valide.");
       return;
     }
     setBusy(format);
@@ -65,7 +65,7 @@ export default function PartnerInvoicesPage() {
       );
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        throw new Error((data as { error?: string }).error ?? `Download failed (${res.status})`);
+        throw new Error((data as { error?: string }).error ?? `Téléchargement impossible (${res.status})`);
       }
       const blob = await res.blob();
       const disposition = res.headers.get("content-disposition") ?? "";
@@ -73,7 +73,7 @@ export default function PartnerInvoicesPage() {
         disposition.match(/filename\*=UTF-8''([^;]+)$/i) ||
         disposition.match(/filename="([^"]+)"/i) ||
         disposition.match(/filename=([^;]+)/i);
-      const fallback = `partner-sales-${date}.${format}`;
+      const fallback = `ventes-${date}.${format}`;
       const filename = match?.[1] ? decodeURIComponent(match[1]) : fallback;
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -82,7 +82,7 @@ export default function PartnerInvoicesPage() {
       a.click();
       URL.revokeObjectURL(url);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Download failed");
+      setError(err instanceof Error ? err.message : "Téléchargement impossible");
     } finally {
       setBusy(null);
     }
@@ -90,7 +90,7 @@ export default function PartnerInvoicesPage() {
 
   const preview = async () => {
     if (!canRun) {
-      setError("Pick a valid date.");
+      setError("Choisissez une date valide.");
       return;
     }
     setBusy("preview");
@@ -102,12 +102,12 @@ export default function PartnerInvoicesPage() {
       );
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !(data as { ok?: boolean }).ok) {
-        throw new Error((data as { error?: string }).error ?? "Preview failed");
+        throw new Error((data as { error?: string }).error ?? "Aperçu impossible");
       }
       setInvoice((data as { invoice: PreviewInvoice }).invoice);
     } catch (err: unknown) {
       setInvoice(null);
-      setError(err instanceof Error ? err.message : "Preview failed");
+      setError(err instanceof Error ? err.message : "Aperçu impossible");
     } finally {
       setBusy(null);
     }
@@ -116,13 +116,13 @@ export default function PartnerInvoicesPage() {
   return (
     <div className="space-y-6">
       <div className="space-y-2">
-        <h1 className="text-2xl font-semibold text-slate-900">Sales invoice</h1>
+        <h1 className="text-2xl font-semibold text-slate-900">Relevé de ventes</h1>
         <p className="text-sm text-slate-500">
-          Pick a day. Export CSV or PDF of your Galaxus sales (product name / SKU / size / sell
-          price from the Galaxus order — works even if catalog products were deleted).
+          Choisissez un jour. Exportez en CSV ou en PDF vos ventes Galaxus (nom du produit, référence, pointure,
+          prix de vente tels que dans la commande Galaxus ; fonctionne même si le produit a été retiré du catalogue).
         </p>
         <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-          Sell prices already account for the <strong>2% Galaxus fast-payment</strong> deduction.
+          Les prix de vente tiennent déjà compte de la retenue de <strong>2 % de Galaxus pour paiement rapide</strong>.
         </p>
       </div>
 
@@ -150,7 +150,7 @@ export default function PartnerInvoicesPage() {
             onClick={() => void preview()}
             disabled={busy != null || !canRun}
           >
-            {busy === "preview" ? "Loading…" : "Preview"}
+            {busy === "preview" ? "Chargement…" : "Aperçu"}
           </button>
           <button
             type="button"
@@ -158,7 +158,7 @@ export default function PartnerInvoicesPage() {
             onClick={() => void download("csv")}
             disabled={busy != null || !canRun}
           >
-            {busy === "csv" ? "…" : "Download CSV"}
+            {busy === "csv" ? "…" : "Télécharger le CSV"}
           </button>
           <button
             type="button"
@@ -166,11 +166,11 @@ export default function PartnerInvoicesPage() {
             onClick={() => void download("pdf")}
             disabled={busy != null || !canRun}
           >
-            {busy === "pdf" ? "…" : "Download PDF"}
+            {busy === "pdf" ? "…" : "Télécharger le PDF"}
           </button>
         </div>
         <p className="text-xs text-slate-500">
-          Uses Galaxus <strong>order date</strong>, not ship date. Cancelled orders excluded.
+          Basé sur la <strong>date de commande</strong> Galaxus, pas la date d'expédition. Les commandes annulées sont exclues.
         </p>
       </section>
 
@@ -182,7 +182,7 @@ export default function PartnerInvoicesPage() {
                 {invoice.partnerName} · {invoice.date}
               </div>
               <div className="text-xs text-slate-500">
-                {invoice.rows.length} line(s) · {invoice.totalUnits} unit(s)
+                {invoice.rows.length} ligne(s) · {invoice.totalUnits} paire(s)
               </div>
             </div>
             <div className="text-lg font-semibold tabular-nums text-slate-900">
@@ -194,20 +194,20 @@ export default function PartnerInvoicesPage() {
             <table className="min-w-full text-xs">
               <thead className="bg-slate-50 sticky top-0">
                 <tr>
-                  <th className="px-2 py-2 text-left">Order</th>
-                  <th className="px-2 py-2 text-left">Product</th>
-                  <th className="px-2 py-2 text-left">SKU</th>
-                  <th className="px-2 py-2 text-left">Size</th>
-                  <th className="px-2 py-2 text-right">Qty</th>
-                  <th className="px-2 py-2 text-right">Unit net</th>
-                  <th className="px-2 py-2 text-right">Line net</th>
+                  <th className="px-2 py-2 text-left">Commande</th>
+                  <th className="px-2 py-2 text-left">Produit</th>
+                  <th className="px-2 py-2 text-left">Référence</th>
+                  <th className="px-2 py-2 text-left">Pointure</th>
+                  <th className="px-2 py-2 text-right">Qté</th>
+                  <th className="px-2 py-2 text-right">Net unitaire</th>
+                  <th className="px-2 py-2 text-right">Net ligne</th>
                 </tr>
               </thead>
               <tbody>
                 {invoice.rows.length === 0 ? (
                   <tr>
                     <td className="px-2 py-3 text-slate-500" colSpan={7}>
-                      No partner sales on this date.
+                      Aucune vente à cette date.
                     </td>
                   </tr>
                 ) : (

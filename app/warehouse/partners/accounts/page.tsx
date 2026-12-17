@@ -214,6 +214,25 @@ export default function PartnerAccountsPage() {
     }
   };
 
+  const togglePartner = async (partner: StaffPartnerRow) => {
+    const next = !partner.active;
+    const question = next
+      ? `Réactiver le partenaire ${partner.key} ? Ses utilisateurs pourront se reconnecter et ses paires être proposées à nouveau.`
+      : `Désactiver le partenaire ${partner.key} ? Ses utilisateurs ne pourront plus se connecter et ses paires ne seront plus proposées. Rien n'est supprimé.`;
+    if (!window.confirm(question)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await whPost("partner-accounts", { action: "setPartnerActive", partnerId: partner.id, active: next });
+      setNotice(next ? `Partenaire ${partner.key} réactivé.` : `Partenaire ${partner.key} désactivé.`);
+      await list.reload();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const resend = async (partner: StaffPartnerRow, user: UserRow) => {
     setError(null);
     try {
@@ -260,9 +279,14 @@ export default function PartnerAccountsPage() {
               </span>
             }
             actions={
-              <Btn size="sm" onClick={() => setInviting(p)}>
-                Inviter
-              </Btn>
+              <div className="flex flex-wrap gap-1.5">
+                <Btn size="sm" onClick={() => setInviting(p)}>
+                  Inviter
+                </Btn>
+                <Btn size="sm" variant="ghost" busy={busy} onClick={() => void togglePartner(p)}>
+                  {p.active ? "Désactiver le partenaire" : "Réactiver"}
+                </Btn>
+              </div>
             }
           >
             {p.users.length === 0 ? (

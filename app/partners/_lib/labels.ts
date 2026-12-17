@@ -68,6 +68,7 @@ export const BOX_LABELS: Record<string, string> = {
 export const REQUEST_TYPE_LABELS: Record<PartnerRequestType, string> = {
   PRICE_CHANGE: "Modification de prix",
   DISCREPANCY: "Écart constaté",
+  WITHDRAWAL: "Retrait de paires",
   OTHER: "Autre",
 };
 

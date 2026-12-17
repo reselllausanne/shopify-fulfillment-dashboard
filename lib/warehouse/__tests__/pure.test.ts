@@ -4,7 +4,7 @@ import { buildLevelCode, buildLevelShortCode, buildUnitLabelCode, classifyScan, 
 import { parseCsv } from "../imports";
 import { LABEL_PROFILES, layoutLabel, locationReadingLines, qrMatrix, renderLabelSvg, renderLabelsPdf, type PairLabelPayload } from "../labels";
 import { assertValidOpKey, hashRequest } from "../operations";
-import { computeBreakdown, computeStockxProposal } from "../pricing";
+import { computeBreakdown, computeStockxProposal, effectiveCommissionRate, priceForMode } from "../pricing";
 
 const UUID = "2f6c1a7e-9b3d-4c21-8e5f-0a1b2c3d4e5f";
 
@@ -233,9 +233,20 @@ describe("pricing math (B21–B30)", () => {
     expect(computeBreakdown(129.99, terms)).toEqual({ publicPrice: 129.99, fees: 18, sellerNet: 111.99, margin: 18 });
   });
 
-  it("never invents amounts when terms are missing", () => {
+  it("never invents amounts when there is no agreement at all", () => {
     expect(computeBreakdown(200, null)).toEqual({ publicPrice: 200, fees: null, sellerNet: null, margin: null });
     expect(computeBreakdown(null, terms)).toEqual({ publicPrice: null, fees: null, sellerNet: null, margin: null });
+  });
+
+  it("an agreement without a stated commission applies the owner default of 10 % (as the settlement does)", () => {
+    expect(effectiveCommissionRate({ commissionRate: null })).toBe(0.1);
+    expect(effectiveCommissionRate({ commissionRate: 0.15 })).toBe(0.15);
+    expect(effectiveCommissionRate(null)).toBeNull();
+    expect(computeBreakdown(200, { commissionRate: null, fixedFee: null })).toEqual({ publicPrice: 200, fees: 20, sellerNet: 180, margin: 20 });
+    expect(computeBreakdown(200, { commissionRate: null, fixedFee: 5 })).toEqual({ publicPrice: 200, fees: 25, sellerNet: 175, margin: 25 });
+    // NET mode: the net the depositor wants, grossed up with the default commission.
+    expect(priceForMode("NET", 90, { current: null, market: null, terms: { commissionRate: null, fixedFee: null } })).toEqual({ price: 100, skipped: null });
+    expect(priceForMode("NET", 90, { current: null, market: null, terms: null }).price).toBeNull();
   });
 
   it("an explicit seller net wins and fees are the difference", () => {

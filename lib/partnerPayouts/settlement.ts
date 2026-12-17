@@ -3,6 +3,7 @@ import { ts, lockPartnerTx, withTx, type PayoutConn, type PayoutDb } from "./db"
 import { computeReversalEntries, computeSaleEntries, settlementAction, type SaleSkipReason } from "./engine";
 import { returnStateOf, saleFactsFromAllocation, termsFromAgreement, type AllocationRow } from "./facts";
 import { entriesForAllocation, insertEntriesTx, lockedEntryIds } from "./ledger";
+import { notifySettledSales, type SettledSale } from "./saleNotify";
 import type { AgreementTerms } from "./types";
 
 /**
@@ -16,7 +17,7 @@ const SINCE = "since";
 
 export type SettleOutcome =
   | { allocationId: string; action: "NONE" }
-  | { allocationId: string; action: "SETTLED"; created: number }
+  | { allocationId: string; action: "SETTLED"; created: number; partnerId: string }
   | { allocationId: string; action: "REVERSED"; created: number }
   | { allocationId: string; action: "SKIPPED"; reason: SaleSkipReason; detail: string };
 
@@ -89,7 +90,7 @@ export async function settleAllocation(
       ? result.entries.map((e) => ({ ...e, createdBy: opts.actor ?? e.createdBy, note: e.kind === "SALE" ? `Prix saisi à la main : ${opts.override!.note}` : e.note }))
       : result.entries;
     const { inserted } = await insertEntriesTx(tx, entries);
-    return { allocationId, action: "SETTLED", created: inserted };
+    return { allocationId, action: "SETTLED", created: inserted, partnerId: facts.partnerId };
   });
 }
 
@@ -111,6 +112,8 @@ export type BatchReport = {
   failed: number;
   failedIds: string[];
   more: boolean;
+  /** Sale emails: partners written to, mails that left (0 when no user asked for them or the mailer is off). */
+  emails: { partners: number; sent: number };
 };
 
 /**
@@ -118,9 +121,9 @@ export type BatchReport = {
  * one. Indexed on (updatedAt, id), bounded by LIMIT. A failing allocation is logged and retried next pass (the cursor
  * stays before it); the others are not held back.
  */
-export async function settleBatch(db: PayoutDb, opts: { now: Date; limit?: number; giveUp?: ReadonlySet<string> }): Promise<BatchReport> {
+export async function settleBatch(db: PayoutDb, opts: { now: Date; limit?: number; giveUp?: ReadonlySet<string>; notify?: boolean }): Promise<BatchReport> {
   const limit = Math.min(500, Math.max(1, opts.limit ?? 200));
-  const report: BatchReport = { scanned: 0, settled: 0, reversed: 0, entries: 0, skipped: [], failed: 0, failedIds: [], more: false };
+  const report: BatchReport = { scanned: 0, settled: 0, reversed: 0, entries: 0, skipped: [], failed: 0, failedIds: [], more: false, emails: { partners: 0, sent: 0 } };
   const cur = await db.$queryRaw<{ cursorAt: Date; cursorId: string; bound: Date }[]>(Prisma.sql`
     SELECT "cursorAt", "cursorId", (date_trunc('milliseconds', now()) - interval '30 seconds')::timestamp(3) AS "bound"
     FROM "PartnerPayoutCursor" WHERE "name" = ${CURSOR}`);
@@ -136,10 +139,16 @@ export async function settleBatch(db: PayoutDb, opts: { now: Date; limit?: numbe
     ORDER BY a."updatedAt", a."id" LIMIT ${limit}`);
   report.scanned = page.length;
   let firstFailure: { updatedAt: Date; id: string } | null = null;
+  const settledSales: SettledSale[] = [];
   for (const r of page) {
     try {
       const out = await settleAllocation(db, r.id, { now: opts.now });
-      if (out.action === "SETTLED") (report.settled += 1, (report.entries += out.created));
+      if (out.action === "SETTLED") {
+        report.settled += 1;
+        report.entries += out.created;
+        // Only a sale written now (idempotent re-reads create nothing and send nothing).
+        if (out.created > 0) settledSales.push({ partnerId: out.partnerId, allocationId: out.allocationId });
+      }
       else if (out.action === "REVERSED") (report.reversed += 1, (report.entries += out.created));
       else if (out.action === "SKIPPED") report.skipped.push({ allocationId: out.allocationId, reason: out.reason });
     } catch (err) {
@@ -160,6 +169,8 @@ export async function settleBatch(db: PayoutDb, opts: { now: Date; limit?: numbe
   } else {
     await setCursor(db, new Date(bound), "￿", false);
   }
+  // Emails after the transactions, never inside them: a mail that fails changes nothing in the ledger.
+  if (opts.notify !== false && settledSales.length > 0) report.emails = await notifySettledSales(db, settledSales);
   return report;
 }
 

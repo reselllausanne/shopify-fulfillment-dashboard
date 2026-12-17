@@ -75,6 +75,8 @@ export default function PartnerOrdersPage() {
   const [markingGalaxus, setMarkingGalaxus] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [partnerKey, setPartnerKey] = useState<string>("");
+  // Server decision (PARTNER_HIDE_SOLD_HISTORY_KEYS): this partner only sees what is to ship.
+  const [hideSoldHistory, setHideSoldHistory] = useState(false);
   const [leftTab, setLeftTab] = useState<"to_process" | "fulfilled">("to_process");
   const [productSearchInput, setProductSearchInput] = useState("");
   const [productSearch, setProductSearch] = useState("");
@@ -88,7 +90,6 @@ export default function PartnerOrdersPage() {
     return () => clearTimeout(t);
   }, [productSearchInput]);
 
-  const hideSoldHistory = partnerKey === "XNT";
   const activeLeftTab: "to_process" | "fulfilled" = hideSoldHistory ? "to_process" : leftTab;
 
   useEffect(() => {
@@ -100,6 +101,7 @@ export default function PartnerOrdersPage() {
         if (!res.ok || !data.ok || !active) return;
         const partner: PartnerIdentity | null = data.partner ?? null;
         setPartnerKey(String(partner?.key ?? "").trim().toUpperCase());
+        setHideSoldHistory(Boolean((data.partner as { hideSoldHistory?: boolean } | null)?.hideSoldHistory));
       } catch {
         // silent
       }
