@@ -206,7 +206,7 @@ export function galaxusRow(f: GalaxusFile, base: string): WidgetOrder {
   const promised = f.lines.map((l) => l.promisedBy).filter((v): v is string => Boolean(v)).sort().pop() ?? null;
   const toDo = [
     cancel ? `Si annulation demandée : ${CANCEL_WORD[cancel.verdict]}${cancel.template && cancel.verdict === "NO" ? ` (${cancel.template.replace(/\. .*$/, "")})` : ""}` : "",
-    a.creditNote ? `Avec Théo : note de crédit ${chf(a.creditNote.gross)} à préparer dans la fiche` : "",
+    a.creditNote ? `Note de crédit ${chf(a.creditNote.gross)} à faire dans la fiche` : "",
   ].filter(Boolean);
   return {
     numero: f.galaxusOrderId,

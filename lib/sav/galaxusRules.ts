@@ -12,6 +12,8 @@
 
 /** The action of a credit note agreement (SavRequest) and of its journal row (SavAction). */
 export const CREDIT_NOTE_ACTION = "GALAXUS_CREDIT_NOTE";
+/** Journal mode of a credit note that was noted as already settled outside this tool (no document made). */
+export const SETTLED_MODE = "SETTLED";
 /** Where Galaxus wants credit notes: a PDF by mail, deducted from a later payment (no EDI document for it). */
 export const GALAXUS_ACCOUNTING_EMAIL = "accounting@digitecgalaxus.ch";
 
@@ -73,7 +75,8 @@ export type GalaxusFacts = {
   supplierCancelsSentAt: string[];
   returns: { kind: "UNDELIVERABLE" | "RETURN"; status: string; at: string; parcel: string | null }[];
   /** Credit notes already made from the SAV file (journal), with what each one credited. */
-  creditNotes: { number: string; at: string; amount: number; lines: { lineId: string; quantity: number }[]; shipping: boolean; requestId: string | null }[];
+  /** `settled`: noted as already settled outside this tool (no document made here). */
+  creditNotes: { number: string; at: string; amount: number; lines: { lineId: string; quantity: number }[]; shipping: boolean; requestId: string | null; settled?: boolean }[];
 };
 
 export type GalaxusSituation = "CANCELLED" | "NOT_BOUGHT" | "ON_THE_WAY" | "HERE" | "PARTLY_SHIPPED" | "SHIPPED" | "CAME_BACK";
@@ -304,11 +307,11 @@ export function assessGalaxusOrder(f: GalaxusFacts, now: Date): GalaxusAssessmen
     answers.push({ topic: "ADDRESS", verdict: "ASK", todo: "Pas encore partie : possible tant que l'étiquette n'est pas faite. Demander à Théo avec la nouvelle adresse.", template: null });
   }
   // Credit note.
-  const done = f.creditNotes.map((c) => `${c.number} (${c.amount.toFixed(2)} CHF, le ${day(c.at)})`).join(", ");
+  const done = f.creditNotes.map((c) => (c.settled ? `déjà réglée (${c.amount.toFixed(2)} CHF, notée le ${day(c.at)})` : `${c.number} (${c.amount.toFixed(2)} CHF, le ${day(c.at)})`)).join(", ");
   if (credit && back) {
-    answers.push({ topic: "CREDIT", verdict: "ASK", todo: `Colis revenu : Théo choisit entre le renvoi et une note de crédit de ${credit.gross.toFixed(2)} CHF TTC (${credit.lines.map((l) => `${l.quantity} × ${l.title}`).join(", ")}). Note de crédit seulement si la commande n'est pas renvoyée.`, template: "SAV G3. Galaxus : note de crédit (réponse au support)" });
+    answers.push({ topic: "CREDIT", verdict: "OK", todo: `Colis revenu chez nous : si Galaxus ne demande pas de renvoi, faire la note de crédit de ${credit.gross.toFixed(2)} CHF TTC (${credit.lines.map((l) => `${l.quantity} × ${l.title}`).join(", ")}). Si Galaxus veut le renvoi : pas de note de crédit, demander l'adresse exacte.`, template: "SAV G3. Galaxus : note de crédit (réponse au support)" });
   } else if (credit) {
-    answers.push({ topic: "CREDIT", verdict: "ASK", todo: `Note de crédit due : ${credit.gross.toFixed(2)} CHF TTC (${credit.lines.map((l) => `${l.quantity} × ${l.title}`).join(", ")}). La préparer ici, Théo valide avant l'envoi.`, template: "SAV G3. Galaxus : note de crédit (réponse au support)" });
+    answers.push({ topic: "CREDIT", verdict: "OK", todo: `Note de crédit due : ${credit.gross.toFixed(2)} CHF TTC (${credit.lines.map((l) => `${l.quantity} × ${l.title}`).join(", ")}). La faire ici (PDF), l'envoyer à la comptabilité Galaxus, puis répondre au support.`, template: "SAV G3. Galaxus : note de crédit (réponse au support)" });
   } else if (!invoiced) {
     answers.push({ topic: "CREDIT", verdict: "NO", todo: "Rien n'a été facturé à Galaxus pour cette commande : pas de note de crédit à faire, seulement l'annulation.", template: null });
   } else {

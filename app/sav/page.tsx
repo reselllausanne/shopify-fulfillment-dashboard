@@ -176,6 +176,9 @@ export default function SavTodayPage() {
           <Link href="/sav/commande" className={btnCls()}>
             Fiche commande
           </Link>
+          <Link href="/sav/notes-de-credit" className={btnCls()}>
+            Notes de crédit Galaxus
+          </Link>
           <Link href="/sav/assistant" className={btnCls()}>
             Assistant
           </Link>
