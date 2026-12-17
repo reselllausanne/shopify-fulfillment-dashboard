@@ -10,7 +10,7 @@ import { useWarehouse } from "../_lib/context";
 import { LOCATION_KIND_LABELS, exceptionLabel, itemTitle, plural } from "../_lib/format";
 import { PendingGestureCard, useGesture } from "../_lib/gesture";
 import type { PendingGesture } from "../_lib/hooks";
-import { ConfirmBoxCard, DEFAULT_BOX_OPTIONS, IdentifyPanel, NO_IDENT, identFromGtin, identLabel, materializeItem, type BoxOptions, type Ident } from "./box";
+import { ConfirmBoxCard, DEFAULT_BOX_OPTIONS, MAX_BOX_PIECES, IdentifyPanel, NO_IDENT, identFromGtin, identLabel, materializeItem, type BoxOptions, type Ident } from "./box";
 import { FeedbackBanner, ScanInput, useScanFlow } from "./scan";
 import { PrintOutcomeNote, UnitLine } from "./units";
 import { Btn, Card, Chip, Modal, Notice, OccupancyBar, cx } from "./ui";
@@ -70,6 +70,10 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
   const [options, setOptions] = useState<BoxOptions>(DEFAULT_BOX_OPTIONS);
   /** Next scan is a box of several identical pieces: always confirmed by hand (the quantity is typed). */
   const [boxMode, setBoxMode] = useState(false);
+  /** Box label scanned to add pieces: the box keeps its label, only the stock changes. */
+  const [refill, setRefill] = useState<{ code: string; title: string; size: string | null; present: number; quantity: number } | null>(null);
+  const refillRef = useRef(refill);
+  refillRef.current = refill;
   const [recent, setRecent] = useState<CreatedEntry[]>([]);
   const [takeover, setTakeover] = useState<{ location: LocationSummary; message: string } | null>(null);
   const [unitConfirm, setUnitConfirm] = useState<UnitConfirm | null>(null);
@@ -93,19 +97,22 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
     if (exceptions.length) notes.push(`Écart ouvert : ${exceptions.map((e) => exceptionLabel(e.type)).join(", ")}`);
     if ("line" in r && r.line) notes.push(`Ligne ${r.line.lineNo} : ${r.line.receivedQty}${r.line.expectedQty !== null ? ` / ${r.line.expectedQty}` : ""} reçue(s)`);
     if ("countedInSession" in r) notes.push(`${plural(r.countedInSession, "paire comptée", "paires comptées")} sur ce niveau`);
-    if (r.case) notes.unshift(`Boîte ${r.case.code} : ${r.case.quantity} pièces, une seule étiquette`);
+    if (r.case) notes.unshift(`Boîte ${r.case.code} : ${r.case.total} en stock`);
     setRecent((prev) => [{ unit: r.unit, print: r.print, note: notes.join(" · ") }, ...prev].slice(0, 30));
     setIdent(NO_IDENT);
     setOptions(DEFAULT_BOX_OPTIONS);
     setBoxMode(false);
+    setRefill(null);
     const printed = r.print?.status === "QUEUED";
     const deferred = stockTake && r.print?.status === "NOT_QUEUED" && r.print.message === "Impression non demandée.";
     notify(
       surplus ? "warn" : "ok",
       surplus
         ? `Paire créée ${r.unit.shortRef} — excédent : cette boîte ne correspond à aucune ligne attendue.`
-        : r.case
-          ? `Boîte de ${r.case.quantity} pièces enregistrée · ${itemTitle(r.unit.itemBrand, r.unit.itemName)} · ${r.unit.itemSizeLabel ?? ""}${deferred ? ". Étiquette à la fin du niveau." : ""}`
+        : r.case?.refilled
+          ? `+${r.case.quantity} dans la boîte ${r.case.code} · ${r.case.total} en stock · ${itemTitle(r.unit.itemBrand, r.unit.itemName)}. Pas de nouvelle étiquette.`
+          : r.case
+          ? `Boîte ${r.case.code} créée · ${r.case.total} en stock · ${itemTitle(r.unit.itemBrand, r.unit.itemName)}${deferred ? ". Étiquette à la fin du niveau." : ""}`
           : deferred
           ? `Paire ${r.unit.shortRef} enregistrée · ${itemTitle(r.unit.itemBrand, r.unit.itemName)} · ${r.unit.itemSizeLabel ?? ""}. Étiquette à la fin du niveau.`
           : printed
@@ -255,7 +262,7 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
     if (stockTake && !session) return;
     const label = identLabel(ready);
     const item = await materializeItem(ready);
-    const common = { itemId: item.id, condition: options.condition, boxCondition: options.boxCondition, boxProfile: options.boxProfile, print: !stockTake, quantity: options.quantity };
+    const common = { itemId: item.id, condition: options.condition, boxCondition: options.boxCondition, boxProfile: options.boxProfile, print: !stockTake, quantity: options.quantity, asBox: Boolean(options.asBox) };
     const r = stockTake
       ? await gesture.send(`sessions/${session!.id}/create-unit`, { ...common, ownerUncertain: options.flag }, `Création : ${label} sur ${session!.locationShortCode}`, {
           prefix: "stc",
@@ -272,6 +279,30 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
     if (stockTake && session) await refreshSession(session.id);
   };
 
+  // ----- pieces added to an existing box -----
+
+  const confirmRefill = () =>
+    flow.run(async () => {
+      const box = refillRef.current;
+      if (!box || gesture.pending || readOnly) return;
+      if (stockTake && !session) return;
+      const body = { caseCode: box.code, quantity: box.quantity, condition: "NEW", boxCondition: "GOOD" };
+      const label = `+${box.quantity} dans ${box.code}`;
+      const r = stockTake
+        ? await gesture.send(`sessions/${session!.id}/create-unit`, body, label, { prefix: "stc", opKey: newOpKey("stc"), extra: { kind: "create" } })
+        : await gesture.send(`batches/${batch.id}/receive`, { ...body, locationId: destination?.id ?? null }, label, { prefix: "rcv", opKey: newOpKey("rcv"), extra: { kind: "create" } });
+      if (!r) return;
+      applyCreated(r as StockTakeCreateResult | ReceiveUnitResult, flow.notify);
+      if (stockTake && session) await refreshSession(session.id);
+    });
+
+  const cancelRefill = () => {
+    if (flow.busy) return;
+    setRefill(null);
+    setBoxMode(false);
+    flow.notify("info", "Ajout annulé : rien n'a été créé.");
+  };
+
   // ----- scan dispatcher -----
 
   async function handleScan(code: string) {
@@ -285,7 +316,7 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
     }
     // Hard lock: while IdentifyPanel / ConfirmBox is open, the wedge must not advance to the next pair.
     // Dismiss only via the panel button (not Escape, not another scan).
-    if (identRef.current.step !== "none") {
+    if (identRef.current.step !== "none" || refillRef.current) {
       flow.notify("error", "Boîte en cours : terminez-la avant le prochain scan. Rien n'a été créé.");
       return;
     }
@@ -352,7 +383,7 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
           return;
         }
         setIdent(next);
-        setOptions(boxMode ? { ...DEFAULT_BOX_OPTIONS, quantity: 2 } : DEFAULT_BOX_OPTIONS);
+        setOptions(boxMode ? { ...DEFAULT_BOX_OPTIONS, quantity: 1, asBox: true } : DEFAULT_BOX_OPTIONS);
         if (next.step === "ready" && next.warning) flow.notify("error", "Code-barres à vérifier : les sources ne décrivent pas la même paire.", next.warning);
         else if (next.step === "ready") flow.notify("warn", `Variante identifiée : vérifiez, puis confirmez.${bad}`);
         else if (next.step === "unknown") flow.notify("error", `Code-barres inconnu (${res.resolution.gtin}) : identifiez la boîte.${bad}`);
@@ -360,6 +391,18 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
         return;
       }
       case "UNIT": {
+        // A box label: add pieces to it (box mode, or a new delivery of a box already shelved). Never reprinted.
+        const boxWaitingHere =
+          res.unit.originBatchId === batch.id && res.unit.presence === "PRESENT" && (res.unit.currentLocationKind === null || TEMP_KINDS.includes(res.unit.currentLocationKind));
+        if (res.via === "CASE" && res.case && (boxMode || (!stockTake && !boxWaitingHere))) {
+          if (stockTake && !session) {
+            flow.notify("error", "Scannez d'abord le niveau où se trouve cette boîte.");
+            return;
+          }
+          setRefill({ code: res.case.code, title: itemTitle(res.unit.itemBrand, res.unit.itemName), size: res.unit.itemSizeLabel, present: res.case.present, quantity: 1 });
+          flow.notify("warn", `Boîte ${res.case.code} : ${res.case.present} en stock. Combien de pièces ajoutez-vous ?`);
+          return;
+        }
         if (stockTake) {
           if (!session) {
             flow.notify("error", "Scannez d'abord le niveau où se trouve cette paire.");
@@ -443,7 +486,9 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
     ? "Vérifiez l'action en attente"
     : stockTake && !session
       ? "Scannez un niveau"
-      : ident.step === "ready"
+      : refill
+        ? "Combien de pièces dans la boîte ?"
+        : ident.step === "ready"
         ? "Confirmez la boîte"
         : ident.step !== "none"
           ? "Choisissez la variante"
@@ -463,7 +508,8 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
             disabled={readOnly}
             onScan={flow.submit}
             onEmptyEnter={() => {
-              if (ident.step === "ready") void confirmBox();
+              if (refillRef.current) void confirmRefill();
+              else if (ident.step === "ready") void confirmBox();
             }}
             // Escape must not dismiss an open box: only the panel « Annuler » button does.
             hint={
@@ -478,16 +524,16 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
                     : undefined
             }
             right={
-              (!stockTake || session) && ident.step === "none" ? (
+              (!stockTake || session) && ident.step === "none" && !refill ? (
                 <div className="flex flex-wrap gap-2">
                   <Btn
                     size="md"
                     variant={boxMode ? "primary" : undefined}
                     disabled={flow.busy || readOnly || Boolean(gesture.pending)}
                     onClick={() => setBoxMode((v) => !v)}
-                    title="Plusieurs pièces identiques dans une boîte : un scan, une étiquette pour la boîte."
+                    title="Plusieurs pièces identiques dans une boîte : une étiquette BOÎTE pour toujours. Scannez le code-barres pour une nouvelle boîte, ou l'étiquette d'une boîte pour y ajouter des pièces."
                   >
-                    {boxMode ? "Boîte de plusieurs pièces : scannez" : "Boîte de plusieurs pièces"}
+                    {boxMode ? "Boîte : scannez le code-barres ou l'étiquette de la boîte" : "Boîte de plusieurs pièces"}
                   </Btn>
                   <Btn size="md" disabled={flow.busy || readOnly || Boolean(gesture.pending)} onClick={() => setIdent({ step: "unknown", gtin: null, checksumValid: true })}>
                     Boîte sans code-barres
@@ -500,6 +546,44 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
 
         <FeedbackBanner feedback={flow.feedback} />
         <PendingGestureCard gesture={gesture} />
+        {refill ? (
+          <Card className="border-emerald-300 p-4 dark:border-emerald-800" data-testid="box-refill">
+            <div className="text-lg font-semibold">Ajouter à la boîte {refill.code}</div>
+            <div className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+              {refill.title}
+              {refill.size ? ` · ${refill.size}` : ""} · {plural(refill.present, "pièce en stock", "pièces en stock")}
+            </div>
+            <div className="mt-3 flex flex-wrap items-end gap-3">
+              <div>
+                <div className="mb-1 text-xs font-medium text-slate-600 dark:text-slate-300">Pièces ajoutées</div>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  max={MAX_BOX_PIECES}
+                  value={refill.quantity}
+                  autoFocus
+                  onChange={(e) => {
+                    const n = Math.floor(Number(e.target.value));
+                    setRefill({ ...refill, quantity: Number.isFinite(n) ? Math.min(MAX_BOX_PIECES, Math.max(1, n)) : 1 });
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void confirmRefill();
+                  }}
+                  className="w-28 rounded-lg border border-slate-300 px-3 py-2 text-lg font-semibold tabular-nums dark:border-slate-700 dark:bg-slate-950"
+                  data-testid="box-refill-quantity"
+                />
+              </div>
+              <Btn variant="primary" size="xl" busy={flow.busy} disabled={readOnly || Boolean(gesture.pending)} onClick={() => void confirmRefill()}>
+                Ajouter {refill.quantity} → {refill.present + refill.quantity} en stock
+              </Btn>
+              <Btn size="xl" disabled={flow.busy} onClick={cancelRefill}>
+                Annuler
+              </Btn>
+            </div>
+            <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">Pas de nouvelle étiquette : celle de la boîte reste.</div>
+          </Card>
+        ) : null}
         {noStation ? (
           <Notice tone="amber">
             Ce navigateur n'est pas appairé à un poste : les étiquettes ne partent pas à l'imprimante. Chaque paire propose « Ouvrir le PDF ».{" "}

@@ -24,10 +24,12 @@ import type {
 import {
   applyUnitChangeTx,
   assertExpectedVersion,
+  countCasePresentTx,
   createCaseTx,
   createUnitTx,
   getUnitSummary,
   getUnitSummaries,
+  lockCaseForRefillTx,
   lockCaseSiblingsTx,
   lockUnitTx,
   MAX_CASE_QTY,
@@ -354,7 +356,8 @@ async function requireOpenBatchTx(tx: WarehouseTx, batchId: string, kind: BatchK
 export type ReceiveUnitInput = {
   opKey: string;
   batchId: string;
-  itemId: string;
+  /** Variant received. May be omitted when refilling a box (`caseCode`): the box gives it. */
+  itemId?: string | null;
   /** Expected line confirmed by the operator (otherwise matched on the variant). */
   lineId?: string | null;
   /** Override of the batch's temporary position (another cart). */
@@ -370,6 +373,10 @@ export type ReceiveUnitInput = {
   print?: boolean;
   /** Identical pieces in this box (default 1). Above 1: one box label, one unit per piece. */
   quantity?: number | null;
+  /** New box even for a single piece (the box is permanent, refilled later). */
+  asBox?: boolean;
+  /** Existing box being refilled: the pieces join it, nothing is printed (its label is already on it). */
+  caseCode?: string | null;
 };
 
 export type ReceiveUnitResult = {
@@ -379,9 +386,34 @@ export type ReceiveUnitResult = {
   line: { id: string; lineNo: number; expectedQty: number | null; receivedQty: number } | null;
   /** SURPLUS when the box matches no expected line of a batch with a known content. */
   exception: { id: string; type: string } | null;
-  /** Box of several pieces received under one label (`unit` is its first piece). */
-  case?: { id: string; code: string; quantity: number; unitIds: string[] } | null;
+  /** Box received under one label (`unit` is its first new piece). */
+  case?: ReceivedCase | null;
 };
+
+/** `quantity` pieces just added; `total` = pieces of the box in stock now; `refilled` = box already existed. */
+export type ReceivedCase = { id: string; code: string; quantity: number; total: number; refilled: boolean; unitIds: string[] };
+
+const REFILL_NO_PRINT: PrintOutcome = { status: "NOT_QUEUED", reason: "NO_STATION", message: "Boîte déjà étiquetée : rien à imprimer." };
+
+/** The box the pieces go into: an existing one (refill), a new one, or none (a single pair). */
+async function boxForPiecesTx(
+  tx: WarehouseTx,
+  batch: { id: string; siteId: string; siteCode: string },
+  input: { itemId?: string | null; quantity: number; asBox?: boolean; caseCode?: string | null }
+): Promise<{ itemId: string; box: { id: string; code: string } | null; refilled: boolean }> {
+  if (input.caseCode) {
+    const c = await lockCaseForRefillTx(tx, { code: input.caseCode, siteId: batch.siteId, itemId: input.itemId });
+    return { itemId: c.itemId, box: { id: c.id, code: c.code }, refilled: true };
+  }
+  if (!input.itemId) throw invalid("Variante requise.");
+  const item = await tx.$queryRaw<{ id: string; status: string }[]>(Prisma.sql`SELECT "id", "status" FROM "WarehouseItem" WHERE "id" = ${input.itemId}`);
+  if (!item[0] || item[0].status === "MERGED") throw notFound("Article");
+  const box =
+    input.quantity > 1 || input.asBox
+      ? await createCaseTx(tx, { siteId: batch.siteId, siteCode: batch.siteCode, itemId: item[0].id, originBatchId: batch.id, quantity: input.quantity })
+      : null;
+  return { itemId: item[0].id, box, refilled: false };
+}
 
 /**
  * One confirmed box = one new permanent identity. The same GTIN scanned for ten boxes gives ten
@@ -402,14 +434,22 @@ export async function receiveUnit(db: WarehouseDb, input: ReceiveUnitInput, ctx:
     if (!["RECEIVING", "CART", "QUARANTINE"].includes(loc.kind)) {
       throw conflict("WRONG_CODE_TYPE", `${loc.code} : une réception se pose en zone de réception, sur un chariot ou en quarantaine. Le rayon vient au rangement.`);
     }
-    const item = await tx.$queryRaw<{ id: string; gtin: string | null; status: string }[]>(Prisma.sql`
-      SELECT "id", "gtin", "status" FROM "WarehouseItem" WHERE "id" = ${input.itemId}`);
-    if (!item[0] || item[0].status === "MERGED") throw notFound("Article");
-
     const quantity = input.quantity ?? 1;
     if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_CASE_QTY) throw invalid(`Quantité de la boîte : de 1 à ${MAX_CASE_QTY} pièces.`);
-    // A box of identical pieces: one code for the box, one unit per piece, one label.
-    const box = quantity > 1 ? await createCaseTx(tx, { siteId: batch.siteId, siteCode: batch.siteCode, itemId: item[0].id, originBatchId: batch.id, quantity }) : null;
+    // A box of identical pieces: one code for the box, one unit per piece, one label printed once for good.
+    const target = await boxForPiecesTx(tx, batch, { itemId: input.itemId, quantity, asBox: input.asBox, caseCode: input.caseCode });
+    const box = target.box;
+    const item = await tx.$queryRaw<{ id: string; gtin: string | null }[]>(Prisma.sql`
+      SELECT "id", "gtin" FROM "WarehouseItem" WHERE "id" = ${target.itemId}`);
+    // A refilled box already waiting here to be put away keeps its one task.
+    const boxTaskHere =
+      target.refilled && box
+        ? (
+            await tx.$queryRaw<{ n: number }[]>(Prisma.sql`
+              SELECT count(*)::int AS n FROM "WarehousePutawayTask" t JOIN "WarehouseUnit" u ON u."id" = t."unitId"
+              WHERE u."caseId" = ${box.id} AND u."presence" = 'PRESENT' AND u."currentLocationId" = ${loc.id} AND t."status" IN ('PENDING', 'RESERVED')`)
+          )[0].n > 0
+        : false;
 
     // Expected line: explicit, else first open line of this variant with room left.
     const takeLine = async (): Promise<{ id: string; lineNo: number; expectedQty: number | null; receivedQty: number } | null> => {
@@ -505,14 +545,15 @@ export async function receiveUnit(db: WarehouseDb, input: ReceiveUnitInput, ctx:
         exception = { id, type: "SURPLUS" };
       }
       // The box is put away as one: only its first piece carries the putaway task.
-      if (i === 0 && !hold) {
+      if (i === 0 && !hold && !boxTaskHere) {
         taskId = await ensurePutawayTaskTx(tx, { unitId: unit.id, siteId: batch.siteId, batchId: batch.id, fromLocationId: loc.id, fromKind: loc.kind }, ctx);
       }
     }
     const unit = first!;
 
-    const print: PrintOutcome =
-      input.print === false
+    const print: PrintOutcome = target.refilled
+      ? REFILL_NO_PRINT
+      : input.print === false
         ? { status: "NOT_QUEUED", reason: "NO_STATION", message: "Impression non demandée." }
         : await enqueuePrintJobTx(
             tx,
@@ -534,7 +575,7 @@ export async function receiveUnit(db: WarehouseDb, input: ReceiveUnitInput, ctx:
       taskId,
       line,
       exception,
-      case: box ? { id: box.id, code: box.code, quantity, unitIds } : null,
+      case: box ? { id: box.id, code: box.code, quantity, total: await countCasePresentTx(tx, box.id), refilled: target.refilled, unitIds } : null,
     };
   });
   // Whoever waits for this pair hears it (receiveHook.ts: its supplier-order line closes by itself). Never throws,
@@ -767,7 +808,8 @@ async function recordCountScanTx(tx: WarehouseTx, session: OpenSession, unitId: 
 export type StockTakeCreateInput = {
   opKey: string;
   sessionId: string;
-  itemId: string;
+  /** Variant found. May be omitted when adding pieces to a box (`caseCode`). */
+  itemId?: string | null;
   condition?: UnitCondition;
   boxCondition?: BoxCondition;
   conditionNote?: string | null;
@@ -777,6 +819,10 @@ export type StockTakeCreateInput = {
   print?: boolean;
   /** Identical pieces in this box (default 1). Above 1: one box label, one unit per piece. */
   quantity?: number | null;
+  /** New box even for a single piece. */
+  asBox?: boolean;
+  /** Existing box found with more pieces: they join it, nothing is printed. */
+  caseCode?: string | null;
 };
 
 export type StockTakeCreateResult = {
@@ -786,8 +832,8 @@ export type StockTakeCreateResult = {
   /** Declared line this box was compared with (batch with a declared content), else null. */
   line: { id: string; lineNo: number; expectedQty: number | null; receivedQty: number } | null;
   exceptions: { id: string; type: string }[];
-  /** Box of several pieces recorded under one label (`unit` is its first piece). */
-  case?: { id: string; code: string; quantity: number; unitIds: string[] } | null;
+  /** Box recorded under one label (`unit` is its first new piece). */
+  case?: ReceivedCase | null;
 };
 
 /**
@@ -800,10 +846,18 @@ export async function stockTakeCreateUnit(db: WarehouseDb, input: StockTakeCreat
   return runOperation(db, { opKey: input.opKey, kind: "STOCK_TAKE_CREATE", request: input, ctx, timeoutMs: quantity > 1 ? 120_000 : undefined }, async (tx) => {
     const session = await requireOpenSessionTx(tx, input.sessionId, ctx);
     const batch = await requireOpenBatchTx(tx, session.batchId, "STOCK_TAKE");
-    const item = await tx.$queryRaw<{ id: string; status: string }[]>(Prisma.sql`SELECT "id", "status" FROM "WarehouseItem" WHERE "id" = ${input.itemId}`);
-    if (!item[0] || item[0].status === "MERGED") throw notFound("Article");
     if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_CASE_QTY) throw invalid(`Quantité de la boîte : de 1 à ${MAX_CASE_QTY} pièces.`);
-    const box = quantity > 1 ? await createCaseTx(tx, { siteId: batch.siteId, siteCode: batch.siteCode, itemId: item[0].id, originBatchId: batch.id, quantity }) : null;
+    const target = await boxForPiecesTx(tx, batch, { itemId: input.itemId, quantity, asBox: input.asBox, caseCode: input.caseCode });
+    const box = target.box;
+    const item = [{ id: target.itemId }];
+    const boxTaskHere =
+      target.refilled && box
+        ? (
+            await tx.$queryRaw<{ n: number }[]>(Prisma.sql`
+              SELECT count(*)::int AS n FROM "WarehousePutawayTask" t JOIN "WarehouseUnit" u ON u."id" = t."unitId"
+              WHERE u."caseId" = ${box.id} AND u."presence" = 'PRESENT' AND u."currentLocationId" = ${session.locationId} AND t."status" IN ('PENDING', 'RESERVED')`)
+          )[0].n > 0
+        : false;
     const uncertain = Boolean(input.ownerUncertain);
     const exceptions: { id: string; type: string }[] = [];
     let first: UnitRow | null = null;
@@ -872,13 +926,14 @@ export async function stockTakeCreateUnit(db: WarehouseDb, input: StockTakeCreat
         });
       }
       // A box left on a cart / receiving zone during a stock-take still has to be put away (as one).
-      if (i === 0 && (session.locationKind === "RECEIVING" || session.locationKind === "CART")) {
+      if (i === 0 && !boxTaskHere && (session.locationKind === "RECEIVING" || session.locationKind === "CART")) {
         await ensurePutawayTaskTx(tx, { unitId: unit.id, siteId: batch.siteId, batchId: batch.id, fromLocationId: session.locationId, fromKind: session.locationKind }, ctx);
       }
     }
     const unit = first!;
-    const print: PrintOutcome =
-      input.print === false
+    const print: PrintOutcome = target.refilled
+      ? REFILL_NO_PRINT
+      : input.print === false
         ? { status: "NOT_QUEUED", reason: "NO_STATION", message: "Impression non demandée." }
         : await enqueuePrintJobTx(
             tx,
@@ -901,7 +956,7 @@ export async function stockTakeCreateUnit(db: WarehouseDb, input: StockTakeCreat
       countedInSession: counted[0].countedUnits,
       line,
       exceptions,
-      case: box ? { id: box.id, code: box.code, quantity, unitIds } : null,
+      case: box ? { id: box.id, code: box.code, quantity, total: await countCasePresentTx(tx, box.id), refilled: target.refilled, unitIds } : null,
     };
   });
 }

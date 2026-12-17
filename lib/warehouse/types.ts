@@ -183,6 +183,7 @@ export type UnitSummary = {
   /** Box of identical pieces this unit belongs to (one label for the box), else null. */
   caseId: string | null;
   caseCode: string | null;
+  /** Pieces of the box in stock now (the box is permanent, its content changes). */
   caseQty: number | null;
 };
 

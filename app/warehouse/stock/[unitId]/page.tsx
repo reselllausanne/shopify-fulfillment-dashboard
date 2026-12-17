@@ -219,7 +219,7 @@ export default function UnitDetailPage() {
                     [
                       "Boîte",
                       <Link key="box" href={`/warehouse/stock?search=${encodeURIComponent(u.caseCode)}&tab=all`} className="font-mono text-[#0A7A2C] underline dark:text-emerald-400">
-                        {u.caseCode} · {u.caseQty} pièces à l'arrivée
+                        {u.caseCode} · {u.caseQty} en stock
                       </Link>,
                     ],
                   ] as [string, ReactNode][])
