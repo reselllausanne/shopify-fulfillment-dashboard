@@ -6,7 +6,7 @@
  *
  * Writes nothing to the shop or the database. --write-snapshot refreshes portable_product_upsert/size_brand_counts.json
  * (live products with bare sizes per brand), read by the guard test in test_size_resolution.py.
- * The last block, « Tailles sans équivalent EU », is the list of sizes the pipeline now skips, by brand.
+ * The last block, « Tailles sans équivalent EU », lists the shoe sizes shown as "US 9" for lack of a chart, by brand.
  */
 import { writeFileSync } from "node:fs";
 import { Prisma } from "@prisma/client";
@@ -65,7 +65,10 @@ async function main() {
         AND v."sizeUs" IS NOT NULL
         AND (v."sizeEu" IS NULL OR v."sizeEu" ~ '^[0-9]{1,2}(\\.[0-9])?$')`;
     // Only rows whose title may be a bare number need the cross-supplier lookup.
-    const candidates = rows.filter((r) => planSize({ ...r, otherSupplierEu: null }).bare);
+    const candidates = rows.filter((r) => {
+      const p = planSize({ ...r, otherSupplierEu: null });
+      return p.bare || p.fix;
+    });
     if (!candidates.length) continue;
     const gtins = [...new Set(candidates.map((r) => r.gtin).filter((g): g is string => Boolean(g)))];
     const cross = gtins.length
@@ -88,7 +91,9 @@ async function main() {
       : new Set<string>();
 
     for (const r of candidates) {
-      const plan = planSize({ ...r, otherSupplierEu: r.gtin ? cross.get(r.gtin.replace(/^0+/, "")) ?? null : null });
+      const planned = planSize({ ...r, otherSupplierEu: r.gtin ? cross.get(r.gtin.replace(/^0+/, "")) ?? null : null });
+      // "chart_fix": a title from an old chart value corrected since (Puma women "37" for US 6, now "36").
+      const plan = { ...planned, source: planned.fix ? ("chart_fix" as const) : planned.source };
       const inStock = Boolean(r.gtin && active.has(r.gtin));
       const brand = r.brand ?? "(sans marque)";
       lines.push([r.shopifyProductId, r.shopifyHandle, brand, r.gender, r.name, r.gtin, plan.currentTitle, plan.proposed ?? "", plan.source, inStock ? "1" : "0"].map(csvCell).join(","));
@@ -106,8 +111,8 @@ async function main() {
       b.bySource[plan.source] = (b.bySource[plan.source] ?? 0) + 1;
       if (plan.source === "none" && !b.example) b.example = `${r.name ?? ""} US ${plan.currentTitle}`;
       byBrand.set(brand, b);
-      // Guard snapshot = footwear only: bare numbers on apparel (waist 32, hat 7 1/4) are not shoe sizes.
-      if ((r.productType ?? "sneakers").toLowerCase() === "sneakers") {
+      // Guard snapshot = shoe sizes still without EU (shown "US 9"); bare numbers on apparel (waist 32) are not shoe sizes.
+      if (plan.source === "none" && (r.productType ?? "sneakers").toLowerCase() === "sneakers") {
         const bp = bareProducts.get(brand) ?? new Set<string>();
         bp.add(r.shopifyProductId);
         bareProducts.set(brand, bp);
@@ -123,7 +128,7 @@ async function main() {
   for (const [brand, b] of sorted.slice(0, 40)) {
     console.log(`  ${brand}: ${b.products.size} / ${b.variants} / ${b.inStockVariants} / ${JSON.stringify(b.bySource)}`);
   }
-  console.log("\nTailles sans équivalent EU (jamais créées par le pipeline) :");
+  console.log("\nTailles sans équivalent EU (affichées « US 9 », tableau à ajouter) :");
   for (const [brand, b] of sorted.filter(([, b]) => (b.bySource.none ?? 0) > 0).slice(0, 40)) {
     console.log(`  ${brand}: ${b.bySource.none} tailles, ex. ${b.example}`);
   }
@@ -131,7 +136,7 @@ async function main() {
 
   if (writeSnapshot) {
     const snapshot = {
-      _doc: "Live Shopify footwear products (KicksDB product_type sneakers) whose sizes were bare US numbers, per brand (scripts/size-conversion-dry-run.ts --write-snapshot). Read by the guard test.",
+      _doc: "Live Shopify footwear products (KicksDB product_type sneakers) with sizes that still have no EU (shown \"US 9\"), per brand (scripts/size-conversion-dry-run.ts --write-snapshot). Read by the guard test.",
       generatedAt: new Date().toISOString(),
       bareProductsByBrand: Object.fromEntries(
         [...bareProducts.entries()].sort((a, b) => b[1].size - a[1].size).map(([k, v]) => [k, v.size])

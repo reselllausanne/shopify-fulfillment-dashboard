@@ -1,6 +1,8 @@
 /**
- * Renames Shopify size option values shown as a bare US number ("6") to their EU size ("38"), one product per
- * productOptionUpdate call. Variant ids, SKUs, URLs and stock stay as they are.
+ * Renames Shopify size option values shown as a bare US number ("6") to their EU size ("38"), or to "US 6" for a
+ * shoe with no EU chart, and titles from a corrected chart (Puma women "37" for US 6, now "36"). One product per
+ * productOptionUpdate call (two when names shift along, through temporary names). Variant ids, SKUs, URLs and
+ * stock stay as they are.
  *
  *   npx tsx scripts/size-conversion-rename.ts                         dry run (reads Shopify, changes nothing)
  *   npx tsx scripts/size-conversion-rename.ts --in-stock-only --limit 50
@@ -19,7 +21,15 @@ import { crossEuByGtin, planOptionRenames, planSize } from "@/lib/sizeConversion
 const RESERVE_POINTS = 1200;
 const MIN_GAP_MS = 1000;
 
-type Row = { shopifyProductId: string; brand: string | null; gender: string | null; sizeUs: string | null; sizeEu: string | null; gtin: string | null };
+type Row = {
+  shopifyProductId: string;
+  brand: string | null;
+  gender: string | null;
+  productType: string | null;
+  sizeUs: string | null;
+  sizeEu: string | null;
+  gtin: string | null;
+};
 
 const arg = (name: string) => {
   const i = process.argv.indexOf(name);
@@ -44,7 +54,7 @@ const RENAME_MUTATION = `mutation RenameSizes($productId: ID!, $option: OptionUp
 
 async function plannedProducts(inStockOnly: boolean, limit: number): Promise<Map<string, Map<string, string | null>>> {
   const rows = await prisma.$queryRaw<Row[]>`
-    SELECT s."shopifyProductId", p.brand, p.gender, v."sizeUs", v."sizeEu", v.gtin
+    SELECT s."shopifyProductId", p.brand, p.gender, p."rawJson"->>'product_type' AS "productType", v."sizeUs", v."sizeEu", v.gtin
     FROM "public"."ShopifySyncState" s
     JOIN "public"."KickDBProduct" p ON p."kickdbProductId" = s."kickdbProductId"
     JOIN "public"."KickDBVariant" v ON v."productId" = p.id
@@ -52,7 +62,10 @@ async function plannedProducts(inStockOnly: boolean, limit: number): Promise<Map
       AND (v."sizeEu" IS NULL OR v."sizeEu" ~ '^[0-9]{1,2}(\\.[0-9])?$')
       ${inStockOnly ? Prisma.sql`AND EXISTS (SELECT 1 FROM "public"."ChannelListingState" c
             WHERE c.channel::text = 'SHOPIFY' AND c.status = 'ACTIVE' AND c."providerKey" = 'STX_' || v.gtin)` : Prisma.empty}`;
-  const bare = rows.filter((r) => planSize({ ...r, otherSupplierEu: null }).bare);
+  const bare = rows.filter((r) => {
+    const p = planSize({ ...r, otherSupplierEu: null });
+    return p.bare || p.fix;
+  });
   const gtins = [...new Set(bare.map((r) => r.gtin).filter((g): g is string => Boolean(g)))];
   const cross = new Map<string, string>();
   for (let i = 0; i < gtins.length; i += 5000) {
@@ -104,7 +117,7 @@ async function main() {
     }
     const option = product.options.find((o) => /^(taille|size|gr[öo]sse)$/i.test(o.name.trim())) ?? product.options[0];
     if (!option) continue;
-    const { renames, skipped } = planOptionRenames(option.optionValues, proposed);
+    const { renames, skipped, twoStep } = planOptionRenames(option.optionValues, proposed);
     for (const s of skipped) {
       stats.skipped += 1;
       appendFileSync(logPath, [new Date().toISOString(), productId, product.title, s.from, s.to ?? "", `ignoré: ${s.why}`].map(csv).join(",") + "\n");
@@ -115,15 +128,23 @@ async function main() {
     }
     let result = "essai à blanc";
     if (apply) {
-      const wait = last + MIN_GAP_MS - Date.now();
-      if (wait > 0) await sleep(wait);
-      last = Date.now();
-      const res = await shopifyGraphQL<{ productOptionUpdate: { userErrors: { message: string }[] } }>(
-        RENAME_MUTATION,
-        { productId: product.id, option: { id: option.id }, values: renames.map((r) => ({ id: r.id, name: r.to })) },
-        { reservePoints: RESERVE_POINTS }
-      );
-      const errs = [...(res.errors ?? []).map((e) => e.message), ...(res.data?.productOptionUpdate?.userErrors ?? []).map((e) => e.message)];
+      // Names that shift along ("37" -> "36" while "36" -> "35.5") go through temporary names first.
+      const steps = twoStep
+        ? [renames.map((r) => ({ id: r.id, name: `${r.to} (maj)` })), renames.map((r) => ({ id: r.id, name: r.to }))]
+        : [renames.map((r) => ({ id: r.id, name: r.to }))];
+      const errs: string[] = [];
+      for (const values of steps) {
+        const wait = last + MIN_GAP_MS - Date.now();
+        if (wait > 0) await sleep(wait);
+        last = Date.now();
+        const res = await shopifyGraphQL<{ productOptionUpdate: { userErrors: { message: string }[] } }>(
+          RENAME_MUTATION,
+          { productId: product.id, option: { id: option.id }, values },
+          { reservePoints: RESERVE_POINTS }
+        );
+        errs.push(...(res.errors ?? []).map((e) => e.message), ...(res.data?.productOptionUpdate?.userErrors ?? []).map((e) => e.message));
+        if (errs.length) break;
+      }
       result = errs.length ? `erreur: ${errs.join(" | ")}` : "renommé";
       if (errs.length) stats.errors += 1;
       else stats.renamed += renames.length;

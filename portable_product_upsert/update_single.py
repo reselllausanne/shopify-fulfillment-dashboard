@@ -39,14 +39,13 @@ from shopifyAPI_GQL import (
     RateLimitException,
 )
 from main import get_eu_size, extended_size_lookup, PRESERVE_COPY_ON_UPDATE
-from size_resolution import is_bare_numeric, match_existing_variant
+from size_resolution import is_bare_numeric, match_existing_variant, us_fallback_title, wants_us_title
 
-# Per-run notes from resolve_shopify_size: EU title -> old bare US title / sizes with no EU.
+# Per-run notes from resolve_shopify_size: new title -> old bare US title ("38" -> "6", "US 9" -> "9").
 _LEGACY_TITLE = {}
-_NO_EU = set()
 
 
-def resolve_shopify_size(variant, brand, gender):
+def resolve_shopify_size(variant, brand, gender, product_type=None):
     """Same US→EU resolution as main.py process_url (Shopify uses EU variant titles)."""
     sizes_list = variant.get("sizes", []) or []
     eu_size = get_eu_size(variant)
@@ -54,9 +53,11 @@ def resolve_shopify_size(variant, brand, gender):
         return eu_size
 
     us_label = None
+    us_type = None
     for s in sizes_list:
         size_type = str(s.get("type", "") or "").lower()
         if size_type in ("us m", "us w", "us"):
+            us_type = size_type
             size_val = s.get("size")
             if size_val is not None:
                 us_label = str(size_val).strip().replace("US M", "").replace("US W", "").replace("US", "").strip()
@@ -71,9 +72,11 @@ def resolve_shopify_size(variant, brand, gender):
             if is_bare_numeric(us_label) and us_label != mapped:
                 _LEGACY_TITLE[mapped] = us_label
             return mapped
-        if is_bare_numeric(us_label):
-            print(f"[NO EU] brand '{brand}' US '{us_label}': no EU size, never created")
-            _NO_EU.add(us_label)
+        if wants_us_title(us_label, product_type, us_type):
+            title = us_fallback_title(us_label)
+            print(f"[NO EU] brand '{brand}' US '{us_label}': no EU chart, shown as '{title}'")
+            _LEGACY_TITLE[title] = us_label
+            return title
         else:
             print(f"[INFO] No EU map for brand '{brand}' US '{us_label}' — using as-is")
         return us_label
@@ -314,7 +317,7 @@ def update_single_product(url_slug, allow_new_variants=True, images_only=False, 
     new_variant_titles = set()  # Track which sizes exist in StockX data
     
     for variant in variants:
-        eu_size = resolve_shopify_size(variant, brand, gender)
+        eu_size = resolve_shopify_size(variant, brand, gender, product_data.get('product_type'))
         
         prices_list = variant.get('prices', [])
         total_asks = int(variant.get('total_asks', 0) or 0)
@@ -436,8 +439,8 @@ def update_single_product(url_slug, allow_new_variants=True, images_only=False, 
         # Track this size as available in StockX
         new_variant_titles.add(eu_size)
         
-        # Find matching variant in Shopify
-        matched_variant = match_existing_variant(existing_variants, eu_size, _LEGACY_TITLE.get(eu_size))
+        # Find matching variant in Shopify (same barcode first, see match_existing_variant)
+        matched_variant = match_existing_variant(existing_variants, eu_size, _LEGACY_TITLE.get(eu_size), barcode)
         
         total_asks = int(variant.get('total_asks', 0) or 0)
         if eu_size == "One Size":
@@ -496,11 +499,9 @@ def update_single_product(url_slug, allow_new_variants=True, images_only=False, 
                 
                 # Generate SKU
                 sku = product_data.get('sku', '')
-                variant_sku = f"{sku}-{eu_size}" if sku else f"SKU-{eu_size}"
-                
-                if eu_size in _NO_EU:
-                    print(f"[NO EU] {title} - Size {eu_size}: no EU size, not creating")
-                    continue
+                # "US 9" keeps the bare-number SKU it always had.
+                size_key = _LEGACY_TITLE.get(eu_size, eu_size) if eu_size.startswith("US ") else eu_size
+                variant_sku = f"{sku}-{size_key}" if sku else f"SKU-{size_key}"
                 variants_to_create.append({
                     'size': eu_size,
                     'price': str(sell_price),

@@ -1,3 +1,4 @@
+import { stripUsTitlePrefix } from "@/galaxus/kickdb/sizeResolve";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
@@ -1448,7 +1449,7 @@ export async function loadShopifyLine(
     title: String(line.title || ""),
     sku: String(line.sku || "").trim(),
     gtin: String(line.gtin || line.barcode || "").trim() || null,
-    sizeEU: String(line.sizeEU || line.variantTitle || "").replace(/^EU\s*/i, "EU ").trim() || "EU ?",
+    sizeEU: stripUsTitlePrefix(String(line.sizeEU || line.variantTitle || "")).replace(/^EU\s*/i, "EU ").trim() || "EU ?",
     saleChf: moneyToNumber(String(line.totalPrice ?? line.price ?? "")),
     createdAt: line.createdAt ? String(line.createdAt) : null,
     customerEmail: line.customerEmail ? String(line.customerEmail) : null,

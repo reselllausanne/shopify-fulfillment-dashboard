@@ -4,7 +4,7 @@
  *   1. StockX/KicksDB own EU size for the variant
  *   2. the same GTIN at another supplier that lists EU sizes (NER, bwz)
  *   3. the brand chart (portable_product_upsert/size_charts.json)
- *   4. none: a numeric US size is never published bare; callers skip and record it.
+ *   4. none: a footwear size is still sold, titled "US 9" (usFallbackTitle), never a bare "9" read as EU 9.
  */
 import { SIZE_CHART_FILE } from "@/galaxus/kickdb/sizeCharts";
 
@@ -16,6 +16,39 @@ const EU_CROSS = /^(\d{2})(?:[.,](5)|\s?([12])\/([23]))?$/;
 /** A size like "6" or "10.5": only a number, nothing says which system. */
 export function isBareNumericSize(label: string | null | undefined): boolean {
   return BARE_NUMERIC.test(String(label ?? "").trim());
+}
+
+const FOOTWEAR_TYPES = new Set(["sneakers", "shoes", "footwear"]);
+
+/** Shoes: KicksDB product_type sneakers, or a size typed "us m" / "us w". A waist 32 or a cap size is not. */
+export function isFootwear(productType: string | null | undefined, sizeType?: string | null): boolean {
+  if (FOOTWEAR_TYPES.has(String(productType ?? "").trim().toLowerCase())) return true;
+  const t = String(sizeType ?? "").trim().toLowerCase();
+  return t === "us m" || t === "us w";
+}
+
+/**
+ * A shoe size with no EU anywhere that must read "US 9": a bare number up to 22 on footwear. Above 22 it is already
+ * an EU number (Golden Goose "40"); clothing numbers (waist 32) stay as they are. Same as size_resolution.py.
+ */
+export function wantsUsTitle(us: string | null | undefined, productType?: string | null, sizeType?: string | null): boolean {
+  const s = cleanUsLabel(us);
+  return isBareNumericSize(s) && Number(s) <= 22 && isFootwear(productType, sizeType);
+}
+
+/** Title of a footwear size with no EU anywhere: "US 9" (same rule as size_resolution.py us_fallback_title). */
+export function usFallbackTitle(us: string): string {
+  const s = cleanUsLabel(us);
+  return s ? `US ${s}` : s;
+}
+
+/**
+ * A Shopify size title "US 9" (footwear with no EU chart) as the plain US number "9" that the StockX buyer
+ * already handles for the old bare titles. Any other label is returned unchanged.
+ */
+export function stripUsTitlePrefix(label: string): string {
+  const m = /^US\s+(\d{1,2}(?:\.\d)?)$/i.exec(String(label ?? "").trim());
+  return m ? m[1] : String(label ?? "");
 }
 
 export function normalizeChartBrand(brand: string | null | undefined): string {

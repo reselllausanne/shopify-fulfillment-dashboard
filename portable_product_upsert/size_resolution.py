@@ -6,7 +6,7 @@ One resolver order, the same as galaxus/kickdb/sizeResolve.ts:
   1. StockX/KicksDB own EU size for that variant
   2. the same GTIN at another supplier that lists EU sizes (NER, bwz), passed in by the DB buffer
   3. the brand chart
-  4. none: the size is never published as a bare US number (callers skip and record it)
+  4. none: a footwear size is still sold, titled "US 9" (us_fallback_title), never a bare "9" that reads as EU
 Shared test cases: size_cases.json (test_size_resolution.py and sizeResolve.test.ts).
 """
 
@@ -39,6 +39,31 @@ _EU_CROSS = re.compile(r"^(\d{2})(?:[.,](5)|\s?([12])/([23]))?$")
 def is_bare_numeric(label):
     """A size like "6" or "10.5": only a number, nothing says which system."""
     return bool(_BARE_NUMERIC.match(str(label or "").strip()))
+
+
+_FOOTWEAR_TYPES = {"sneakers", "shoes", "footwear"}
+
+
+def is_footwear(product_type=None, size_type=None):
+    """Shoes: KicksDB product_type sneakers, or a size typed "us m" / "us w". A waist 32 or a cap 7 1/4 is not."""
+    if str(product_type or "").strip().lower() in _FOOTWEAR_TYPES:
+        return True
+    return str(size_type or "").strip().lower() in ("us m", "us w")
+
+
+def wants_us_title(us_label, product_type=None, size_type=None):
+    """
+    A shoe size with no EU anywhere that must read "US 9": a bare number up to 22 on footwear. Above 22 it is
+    already an EU number (Golden Goose "40") and stays as it is; clothing numbers (waist 32) too.
+    """
+    us = clean_us_label(us_label)
+    return is_bare_numeric(us) and float(us) <= 22 and is_footwear(product_type, size_type)
+
+
+def us_fallback_title(us_label):
+    """Title of a footwear size with no EU anywhere: "US 9", so it is never read as EU 9 (Dr. Martens, 2026-12-17)."""
+    us = clean_us_label(us_label)
+    return f"US {us}" if us else us
 
 
 def normalize_brand(brand):
@@ -122,10 +147,16 @@ def _digits(v):
 
 def match_existing_variant(existing_variants, size_title, legacy_title=None, barcode=None):
     """
-    The Shopify variant a computed row updates: same title first, then the old bare title
-    (variants created before the EU fix, e.g. "6" now "38"), then the same barcode.
+    The Shopify variant a computed row updates: the single variant with the same barcode first (a size whose
+    title changes, e.g. a corrected chart "37" -> "36", stays on its own pair and never lands on the variant
+    that already carries the new title), then the same title, then the old title (bare "6" now "38" or "US 6").
     Never matches two rows to a variant the caller already used (pass only unused ones).
     """
+    want = _digits(barcode)
+    if want:
+        hits = [v for v in existing_variants if _digits(v.get("barcode")) == want]
+        if len(hits) == 1:
+            return hits[0]
     for v in existing_variants:
         if v.get("title") == size_title:
             return v
@@ -133,9 +164,4 @@ def match_existing_variant(existing_variants, size_title, legacy_title=None, bar
         for v in existing_variants:
             if v.get("title") == legacy_title:
                 return v
-    want = _digits(barcode)
-    if want:
-        hits = [v for v in existing_variants if _digits(v.get("barcode")) == want]
-        if len(hits) == 1:
-            return hits[0]
     return None

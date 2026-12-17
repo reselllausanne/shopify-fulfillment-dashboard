@@ -13,6 +13,8 @@ from size_resolution import (  # noqa: E402
     is_bare_numeric,
     match_existing_variant,
     resolve_eu,
+    us_fallback_title,
+    wants_us_title,
 )
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -77,6 +79,30 @@ class Matching(unittest.TestCase):
         self.assertEqual(match_existing_variant(existing, "38", None, "0883985044654")["id"], "a")
         self.assertEqual(match_existing_variant(existing, "41", "8", None)["id"], "b")
         self.assertIsNone(match_existing_variant(existing, "45", "11", "999"))
+
+    def test_barcode_first_when_a_corrected_chart_shifts_titles(self):
+        # Puma women: US 6 was titled "37", US 5.5 "36". The corrected chart says US 6 = "36": the US 6 row must
+        # stay on its own variant (barcode), not land on the US 5.5 variant that carries "36".
+        existing = [{"id": "us55", "title": "36", "barcode": "111"}, {"id": "us6", "title": "37", "barcode": "222"}]
+        self.assertEqual(match_existing_variant(existing, "36", None, "222")["id"], "us6")
+        self.assertEqual(match_existing_variant(existing, "35.5", None, "111")["id"], "us55")
+        # Two variants with one barcode: barcode says nothing, title decides.
+        dup = [{"id": "x", "title": "40", "barcode": "9"}, {"id": "y", "title": "41", "barcode": "9"}]
+        self.assertEqual(match_existing_variant(dup, "41", None, "9")["id"], "y")
+
+
+class UsFallback(unittest.TestCase):
+    def test_shoe_without_eu_reads_us(self):
+        self.assertTrue(wants_us_title("9", "sneakers"))
+        self.assertTrue(wants_us_title("10.5", None, "us w"))
+        self.assertEqual(us_fallback_title("US M 9"), "US 9")
+        self.assertEqual(match_existing_variant([{"id": "a", "title": "9"}], "US 9", "9")["id"], "a")
+
+    def test_clothing_and_eu_numbers_stay(self):
+        self.assertFalse(wants_us_title("32", "streetwear"))
+        self.assertFalse(wants_us_title("32", None, "us"))
+        self.assertFalse(wants_us_title("40", "sneakers"))
+        self.assertFalse(wants_us_title("M", "sneakers"))
 
 
 if __name__ == "__main__":

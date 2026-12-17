@@ -294,10 +294,6 @@ def filter_variants(variants, for_create=False):
         if is_fast_delivery(title):
             continue
 
-        # A footwear size with no EU equivalent is never created (kept on update only to match old variants).
-        if for_create and variant.get("no_eu"):
-            continue
-
         qty = int(variant.get("quantity") or variant.get("inventory_quantity") or 0)
         price_raw = variant.get("price")
         price = float(price_raw) if price_raw is not None else 0.0
@@ -1082,8 +1078,6 @@ def process_partial_product(url, product_id, pending_skus, completed_skus, actio
             
         # Filter variants to only process pending ones
         pending_variants = [v for v in product_info["variants"] if v["sku"] in pending_skus]
-        if action_type == "create":
-            pending_variants = [v for v in pending_variants if not v.get("no_eu")]
         
         if action_type == "create":
             # Continue creating variants for existing product
@@ -1128,9 +1122,6 @@ def process_partial_product(url, product_id, pending_skus, completed_skus, actio
                     else:
                         if NO_NEW_VARIANTS_MODE:
                             print(f"[SKIP NEW VARIANT] partial update {size_title} (--no-new-variants)")
-                            continue
-                        if variant.get("no_eu"):
-                            print(f"[NO EU] partial update {size_title}: no EU size, not creating")
                             continue
                         variants_to_create.append(variant)
                 
@@ -1802,9 +1793,6 @@ def update_product_enhanced(url, title, product_info, existing_product):
                     else:
                         print(f"[SKIP NEW VARIANT] {title} - Size {size_title}: missing on Shopify (--no-new-variants)")
                     continue
-                if variant.get("no_eu"):
-                    print(f"[NO EU] {title} - Size {size_title}: no EU size, not creating")
-                    continue
                 # Skip creating new variants that are sold out on StockX (except physical restock scan).
                 if (variant_qty <= 0 or variant.get("sold_out")) and not variant.get("physical_restock"):
                     print(f"[SKIP VARIANT] {title} - Size {size_title}: sold out on StockX, not creating")
@@ -2155,6 +2143,8 @@ from size_resolution import (  # noqa: E402
     chart_lookup,
     resolve_eu,
     is_bare_numeric,
+    wants_us_title,
+    us_fallback_title,
     match_existing_variant,
 )
 
@@ -2527,7 +2517,7 @@ def process_url(url, thread_id=0, prefetched=None):
         sizes_list = variant.get("sizes", []) or []
         eu_size = get_eu_size(variant)
         legacy_size = None  # bare US title used before the EU fix, so old variants still match
-        no_eu = False  # numeric US size with no EU anywhere: never created on Shopify
+        no_eu = False  # footwear US size with no EU anywhere: created as "US 9" (Google size system US)
 
         # Fallback: try US size mapping if EU not found
         if not eu_size:
@@ -2554,12 +2544,13 @@ def process_url(url, thread_id=0, prefetched=None):
                     if is_bare_numeric(us_label) and us_label != mapped:
                         legacy_size = us_label
                     print(f"[Thread {thread_id}] [DEBUG] Fallback conversion ({source}): US '{us_label}' -> EU '{eu_size}' for {brand}")
-                elif is_bare_numeric(us_label):
-                    # Footwear US number with no EU anywhere: keep the old title only so an existing
-                    # variant still gets its stock/price; never create it (filter_variants, update path).
-                    eu_size = us_label
+                elif wants_us_title(us_label, product_data.get("product_type"), size_type):
+                    # Footwear US number with no EU anywhere: still sold, shown as "US 9" so nobody reads it
+                    # as EU 9. The old bare title still matches; the SKU keeps the bare number (unchanged).
+                    eu_size = us_fallback_title(us_label)
+                    legacy_size = us_label
                     no_eu = True
-                    print(f"[Thread {thread_id}] [NO EU] {brand} ({product_data.get('gender', '')}) US '{us_label}': no EU size, not created")
+                    print(f"[Thread {thread_id}] [NO EU] {brand} ({product_data.get('gender', '')}) US '{us_label}': no EU chart, created as '{eu_size}'")
                 else:
                     # Letter sizes (S/M/L), kids "4Y"/"10C": unambiguous, used as they are.
                     eu_size = us_label
@@ -2682,7 +2673,7 @@ def process_url(url, thread_id=0, prefetched=None):
                     "price": sell_price,
                     "compare_at_price": compare_at_price,
                     "cost": {"amount": f"{cost_value:.2f}", "currencyCode": "CHF"},
-                    "sku": f"{base_sku}-OS" if eu_size == "One Size" else f"{base_sku}-{eu_size}",
+                    "sku": f"{base_sku}-OS" if eu_size == "One Size" else f"{base_sku}-{legacy_size if no_eu else eu_size}",
                     "quantity": 0,
                     "sold_out": False,
                     "physical_restock": True,
@@ -2702,7 +2693,7 @@ def process_url(url, thread_id=0, prefetched=None):
                 "size": eu_size,
                 "price": None,
                 "cost": {"amount": "0.00", "currencyCode": "CHF"},
-                "sku": f"{base_sku}-OS" if eu_size == "One Size" else f"{base_sku}-{eu_size}",
+                "sku": f"{base_sku}-OS" if eu_size == "One Size" else f"{base_sku}-{legacy_size if no_eu else eu_size}",
                 "quantity": 0,
                 "sold_out": True,
                 "barcode": barcode,
@@ -2817,7 +2808,7 @@ def process_url(url, thread_id=0, prefetched=None):
             "size": eu_size,
             "price": sell_price,
             "cost": {"amount": f"{cost_value:.2f}", "currencyCode": "CHF"},
-            "sku": f"{base_sku}-OS" if eu_size == "One Size" else f"{base_sku}-{eu_size}",
+            "sku": f"{base_sku}-OS" if eu_size == "One Size" else f"{base_sku}-{legacy_size if no_eu else eu_size}",
             "quantity": valid_quantity,
             "sold_out": valid_quantity <= 0,
             "barcode": barcode,

@@ -1,40 +1,438 @@
 {
  "_doc": "Shared cases for size_resolution.py (test_size_resolution.py) and galaxus/kickdb/sizeResolve.ts (sizeResolve.test.ts). Add one when you add or change a chart.",
  "resolve": [
-  {"name": "Dr. Martens US M 6 (order #7898) is EU 38", "brand": "Dr. Martens", "gender": "men", "us": "US M 6", "expect": {"eu": "38", "source": "chart"}},
-  {"name": "Dr. Martens US W 9 is EU 41", "brand": "Dr. Martens", "gender": "women", "us": "US W 9", "expect": {"eu": "41", "source": "chart"}},
-  {"name": "Dr. Martens unisex uses the men's chart", "brand": "Dr. Martens", "gender": "unisex", "us": "8", "expect": {"eu": "41", "source": "chart"}},
-  {"name": "Converse men 7.5", "brand": "Converse", "gender": "men", "us": "7.5", "expect": {"eu": "41", "source": "chart"}},
-  {"name": "Converse women 6 (= men 4)", "brand": "Converse", "gender": "women", "us": "6", "expect": {"eu": "36.5", "source": "chart"}},
-  {"name": "Hoka One One men 9.5", "brand": "Hoka One One", "gender": "men", "us": "9.5", "expect": {"eu": "43 1/3", "source": "chart"}},
-  {"name": "Hoka women 8", "brand": "Hoka", "gender": "women", "us": "8", "expect": {"eu": "40", "source": "chart"}},
-  {"name": "Salomon men 8", "brand": "Salomon", "gender": "men", "us": "US M 8", "expect": {"eu": "41 1/3", "source": "chart"}},
-  {"name": "Salomon women 7", "brand": "Salomon", "gender": "women", "us": "7", "expect": {"eu": "38 2/3", "source": "chart"}},
-  {"name": "On men 9.5", "brand": "On", "gender": "men", "us": "9.5", "expect": {"eu": "43", "source": "chart"}},
-  {"name": "On women 8.5", "brand": "On", "gender": "women", "us": "8.5", "expect": {"eu": "40", "source": "chart"}},
-  {"name": "Brooks men 10", "brand": "Brooks", "gender": "men", "us": "10", "expect": {"eu": "44", "source": "chart"}},
-  {"name": "Mizuno men 9", "brand": "Mizuno", "gender": "men", "us": "9", "expect": {"eu": "42", "source": "chart"}},
-  {"name": "Mizuno women has no chart", "brand": "Mizuno", "gender": "women", "us": "8", "expect": {"eu": null, "source": "none"}},
-  {"name": "Nike men 10 unchanged", "brand": "Nike", "gender": "men", "us": "10", "expect": {"eu": "44", "source": "chart"}},
-  {"name": "Nike unisex now uses men's chart", "brand": "Nike", "gender": "unisex", "us": "9", "expect": {"eu": "42.5", "source": "chart"}},
-  {"name": "Jordan alias", "brand": "Jordan", "gender": "men", "us": "11", "expect": {"eu": "45", "source": "chart"}},
-  {"name": "Yeezy slide alias", "brand": "adidas Yeezy Slide", "gender": "men", "us": "9", "expect": {"eu": "43", "source": "chart"}},
-  {"name": "Saucony kids still matches its youth chart", "brand": "Saucony", "gender": "kids", "us": "13", "expect": {"eu": "31", "source": "chart"}},
-  {"name": "Li-Ning has no chart: never bare", "brand": "Li-Ning", "gender": "men", "us": "9", "expect": {"eu": null, "source": "none"}},
-  {"name": "StockX EU wins over chart", "brand": "Dr. Martens", "gender": "men", "us": "6", "stockxEu": "EU 38", "expect": {"eu": "38", "source": "stockx"}},
-  {"name": "Other supplier EU wins over chart", "brand": "Li-Ning", "gender": "men", "us": "9", "otherSupplierEu": "42", "expect": {"eu": "42", "source": "other_supplier"}},
-  {"name": "NER third size format", "brand": "Li-Ning", "gender": "men", "us": "9", "otherSupplierEu": "422/3", "expect": {"eu": "42 2/3", "source": "other_supplier"}},
-  {"name": "NER half as 1/2", "brand": "Li-Ning", "gender": "men", "us": "9", "otherSupplierEu": "421/2", "expect": {"eu": "42.5", "source": "other_supplier"}},
-  {"name": "Other supplier comma half", "brand": "Li-Ning", "gender": "men", "us": "9", "otherSupplierEu": "36,5", "expect": {"eu": "36.5", "source": "other_supplier"}},
-  {"name": "Kids clothing size is not an EU shoe size", "brand": "Li-Ning", "gender": "men", "us": "9", "otherSupplierEu": "98/104", "expect": {"eu": null, "source": "none"}},
-  {"name": "Baby clothing 68 is out of the shoe range", "brand": "Li-Ning", "gender": "men", "us": "9", "otherSupplierEu": "68", "expect": {"eu": null, "source": "none"}}
+  {
+   "name": "Dr. Martens US M 6 (order #7898) is EU 38",
+   "brand": "Dr. Martens",
+   "gender": "men",
+   "us": "US M 6",
+   "expect": {
+    "eu": "38",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "Dr. Martens US W 9 is EU 41",
+   "brand": "Dr. Martens",
+   "gender": "women",
+   "us": "US W 9",
+   "expect": {
+    "eu": "41",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "Dr. Martens unisex uses the men's chart",
+   "brand": "Dr. Martens",
+   "gender": "unisex",
+   "us": "8",
+   "expect": {
+    "eu": "41",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "Converse men 7.5",
+   "brand": "Converse",
+   "gender": "men",
+   "us": "7.5",
+   "expect": {
+    "eu": "41",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "Converse women 6 (= men 4)",
+   "brand": "Converse",
+   "gender": "women",
+   "us": "6",
+   "expect": {
+    "eu": "36.5",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "Hoka One One men 9.5",
+   "brand": "Hoka One One",
+   "gender": "men",
+   "us": "9.5",
+   "expect": {
+    "eu": "43 1/3",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "Hoka women 8",
+   "brand": "Hoka",
+   "gender": "women",
+   "us": "8",
+   "expect": {
+    "eu": "40",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "Salomon men 8",
+   "brand": "Salomon",
+   "gender": "men",
+   "us": "US M 8",
+   "expect": {
+    "eu": "41 1/3",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "Salomon women 7",
+   "brand": "Salomon",
+   "gender": "women",
+   "us": "7",
+   "expect": {
+    "eu": "38 2/3",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "On men 9.5",
+   "brand": "On",
+   "gender": "men",
+   "us": "9.5",
+   "expect": {
+    "eu": "43",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "On women 8.5",
+   "brand": "On",
+   "gender": "women",
+   "us": "8.5",
+   "expect": {
+    "eu": "40",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "Brooks men 10",
+   "brand": "Brooks",
+   "gender": "men",
+   "us": "10",
+   "expect": {
+    "eu": "44",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "Mizuno men 9",
+   "brand": "Mizuno",
+   "gender": "men",
+   "us": "9",
+   "expect": {
+    "eu": "42",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "Mizuno women 8 (official chart, W = M + 1.5)",
+   "brand": "Mizuno",
+   "gender": "women",
+   "us": "8",
+   "expect": {
+    "eu": "38.5",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "Nike men 10 unchanged",
+   "brand": "Nike",
+   "gender": "men",
+   "us": "10",
+   "expect": {
+    "eu": "44",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "Nike unisex now uses men's chart",
+   "brand": "Nike",
+   "gender": "unisex",
+   "us": "9",
+   "expect": {
+    "eu": "42.5",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "Jordan alias",
+   "brand": "Jordan",
+   "gender": "men",
+   "us": "11",
+   "expect": {
+    "eu": "45",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "Yeezy slide alias",
+   "brand": "adidas Yeezy Slide",
+   "gender": "men",
+   "us": "9",
+   "expect": {
+    "eu": "43",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "Saucony kids still matches its youth chart",
+   "brand": "Saucony",
+   "gender": "kids",
+   "us": "13",
+   "expect": {
+    "eu": "31",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "Li-Ning men 9 (Way of Wade chart, thirds)",
+   "brand": "Li-Ning",
+   "gender": "men",
+   "us": "9",
+   "expect": {
+    "eu": "42 1/3",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "StockX EU wins over chart",
+   "brand": "Dr. Martens",
+   "gender": "men",
+   "us": "6",
+   "stockxEu": "EU 38",
+   "expect": {
+    "eu": "38",
+    "source": "stockx"
+   }
+  },
+  {
+   "name": "Other supplier EU wins over chart",
+   "brand": "Li-Ning",
+   "gender": "men",
+   "us": "9",
+   "otherSupplierEu": "42",
+   "expect": {
+    "eu": "42",
+    "source": "other_supplier"
+   }
+  },
+  {
+   "name": "NER third size format",
+   "brand": "Li-Ning",
+   "gender": "men",
+   "us": "9",
+   "otherSupplierEu": "422/3",
+   "expect": {
+    "eu": "42 2/3",
+    "source": "other_supplier"
+   }
+  },
+  {
+   "name": "NER half as 1/2",
+   "brand": "Li-Ning",
+   "gender": "men",
+   "us": "9",
+   "otherSupplierEu": "421/2",
+   "expect": {
+    "eu": "42.5",
+    "source": "other_supplier"
+   }
+  },
+  {
+   "name": "Other supplier comma half",
+   "brand": "Li-Ning",
+   "gender": "men",
+   "us": "9",
+   "otherSupplierEu": "36,5",
+   "expect": {
+    "eu": "36.5",
+    "source": "other_supplier"
+   }
+  },
+  {
+   "name": "Kids clothing size is not an EU shoe size",
+   "brand": "Zzz No Chart",
+   "gender": "men",
+   "us": "9",
+   "otherSupplierEu": "98/104",
+   "expect": {
+    "eu": null,
+    "source": "none"
+   }
+  },
+  {
+   "name": "Baby clothing 68 is out of the shoe range",
+   "brand": "Zzz No Chart",
+   "gender": "men",
+   "us": "9",
+   "otherSupplierEu": "68",
+   "expect": {
+    "eu": null,
+    "source": "none"
+   }
+  },
+  {
+   "name": "Puma women US 6 is 36 (old chart said 37; StockX on 777 products)",
+   "brand": "Puma",
+   "gender": "women",
+   "us": "US W 6",
+   "expect": {
+    "eu": "36",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "Golden Goose women US 6 is 36 (old chart said 39)",
+   "brand": "Golden Goose",
+   "gender": "women",
+   "us": "6",
+   "expect": {
+    "eu": "36",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "adidas men 3.5 is 35.5 (StockX)",
+   "brand": "adidas",
+   "gender": "men",
+   "us": "3.5",
+   "expect": {
+    "eu": "35.5",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "Nike men 17 (official chart up to 22)",
+   "brand": "Nike",
+   "gender": "men",
+   "us": "17",
+   "expect": {
+    "eu": "51.5",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "Anta men 9",
+   "brand": "Anta",
+   "gender": "men",
+   "us": "9",
+   "expect": {
+    "eu": "42.5",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "361 Degrees men 9",
+   "brand": "361 Degrees",
+   "gender": "men",
+   "us": "9",
+   "expect": {
+    "eu": "42.5",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "Merrell men 9",
+   "brand": "Merrell",
+   "gender": "men",
+   "us": "9",
+   "expect": {
+    "eu": "43",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "Ferragamo women 7 (EU = US + 30.5)",
+   "brand": "Ferragamo",
+   "gender": "women",
+   "us": "7",
+   "expect": {
+    "eu": "37.5",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "Clarks men 9",
+   "brand": "Clarks",
+   "gender": "men",
+   "us": "9",
+   "expect": {
+    "eu": "42",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "Tory Burch women 7",
+   "brand": "Tory Burch",
+   "gender": "women",
+   "us": "7",
+   "expect": {
+    "eu": "37.5",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "The North Face men 10",
+   "brand": "The North Face",
+   "gender": "men",
+   "us": "10",
+   "expect": {
+    "eu": "43",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "Brooks men 12.5 (official chart)",
+   "brand": "Brooks",
+   "gender": "men",
+   "us": "12.5",
+   "expect": {
+    "eu": "46.5",
+    "source": "chart"
+   }
+  },
+  {
+   "name": "John Geiger has no EU chart anywhere: none (shown US 9)",
+   "brand": "John Geiger",
+   "gender": "men",
+   "us": "9",
+   "expect": {
+    "eu": null,
+    "source": "none"
+   }
+  }
  ],
  "bareNumeric": [
-  {"label": "6", "expect": true},
-  {"label": "10.5", "expect": true},
-  {"label": "4Y", "expect": false},
-  {"label": "M", "expect": false},
-  {"label": "42 2/3", "expect": false},
-  {"label": "One Size", "expect": false}
+  {
+   "label": "6",
+   "expect": true
+  },
+  {
+   "label": "10.5",
+   "expect": true
+  },
+  {
+   "label": "4Y",
+   "expect": false
+  },
+  {
+   "label": "M",
+   "expect": false
+  },
+  {
+   "label": "42 2/3",
+   "expect": false
+  },
+  {
+   "label": "One Size",
+   "expect": false
+  }
  ]
 }
