@@ -17,9 +17,16 @@ async function main() {
   const apply = process.argv.includes("--apply");
   const maxWrites = Number(arg("max") ?? 4000);
   const reservePoints = Number(arg("reserve") ?? 1000);
-  const { summary, changes } = await runShopifyCategorySync({ apply, maxWrites, reservePoints });
   const out = arg("out");
-  if (out) fs.writeFileSync(out, JSON.stringify(changes, null, 1));
+  // The plan (with each product's previous category and type) is saved before any write.
+  const { summary } = await runShopifyCategorySync({
+    apply,
+    maxWrites,
+    reservePoints,
+    onPlan: (changes) => {
+      if (out) fs.writeFileSync(out, JSON.stringify(changes, null, 1));
+    },
+  });
   console.log(JSON.stringify(summary, null, 2));
   if (!apply) console.log("plan only (add --apply to write)");
   process.exit(0);

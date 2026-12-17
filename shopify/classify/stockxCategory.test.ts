@@ -80,7 +80,7 @@ describe("planCategoryChange", () => {
   it("plans category and type together", () => {
     expect(
       planCategoryChange("gid://shopify/Product/2", { productType: "Sneakers", categoryId: "gid://shopify/TaxonomyCategory/aa-8-8" }, { cat: ["collectibles", "figures"], pt: "collectibles", t: "Bearbrick 400%", b: "Bearbrick", g: "unisex" })
-    ).toEqual({ productId: "gid://shopify/Product/2", from: "aa-8-8", category: "tg-5-8-1", productType: "Collectibles", rule: "collectibles/figures" });
+    ).toEqual({ productId: "gid://shopify/Product/2", from: "aa-8-8", fromType: "Sneakers", category: "tg-5-8-1", productType: "Collectibles", rule: "collectibles/figures" });
   });
 });
 

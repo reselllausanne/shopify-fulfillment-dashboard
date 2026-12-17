@@ -25,6 +25,8 @@ import {
 export type CategoryChange = {
   productId: string;
   from: string | null;
+  /** Product type before the change (backup). */
+  fromType: string;
   category: string | null;
   productType: string | null;
   rule: string;
@@ -127,7 +129,14 @@ export function planCategoryChange(
   const category = categoryFits(shop.categoryId, c) ? null : c.target;
   const productType = productTypeFix(shop.productType, c, stockx.pt);
   if (!category && !productType) return null;
-  return { productId, from: shop.categoryId ? shortTaxonomyId(shop.categoryId) : null, category, productType, rule: c.rule };
+  return {
+    productId,
+    from: shop.categoryId ? shortTaxonomyId(shop.categoryId) : null,
+    fromType: shop.productType,
+    category,
+    productType,
+    rule: c.rule,
+  };
 }
 
 export async function planCategorySync(log: (m: string) => void = console.info): Promise<{ changes: CategoryChange[]; summary: CategorySyncSummary }> {
@@ -205,10 +214,13 @@ export async function runShopifyCategorySync(opts: {
   maxWrites?: number;
   reservePoints?: number;
   log?: (m: string) => void;
+  /** Called with the plan before any write (e.g. to save a backup of the previous values). */
+  onPlan?: (changes: CategoryChange[]) => void;
 }): Promise<{ summary: CategorySyncSummary; changes: CategoryChange[] }> {
   const log = opts.log ?? console.info;
   const { changes, summary } = await planCategorySync(log);
   log(`[category-sync] plan ${JSON.stringify({ ...summary, byRule: undefined })}`);
+  opts.onPlan?.(changes);
   if (opts.apply && changes.length) {
     const r = await applyCategoryChanges(changes, {
       maxWrites: opts.maxWrites ?? 4000,
