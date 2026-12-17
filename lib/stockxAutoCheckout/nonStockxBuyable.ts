@@ -5,7 +5,7 @@
  * StockX-plausible categories (sneakers, hobby boxes, TCG) stay needs_human so ops can
  * map the slug manually.
  */
-import { isNeverBuyStockx, NEVER_BUY_STOCKX_REASON } from "@/lib/stockxAutoCheckout/neverBuyStockx";
+import { isNeverBuyStockx, NEVER_BUY_STOCKX_REASON, type NeverBuyOptions } from "@/lib/stockxAutoCheckout/neverBuyStockx";
 import { isStockxAutoBuyExcluded } from "@/lib/stockxAutoCheckout/precheckAvailability";
 import { isInStockFixedPriceProduct } from "@/shopify/inventory/inStockFixedPrice";
 
@@ -66,13 +66,16 @@ export function isStockxPlausibleWithoutSlug(line: NonStockxBuyableLine): boolea
  * True when product is clearly not StockX-sourced (warehouse fixed-price, excluded
  * brands, merch/socks denylist). False for StockX-plausible titles and unknowns.
  */
-export function isClearlyNotStockxBuyable(line: NonStockxBuyableLine): {
+export function isClearlyNotStockxBuyable(
+  line: NonStockxBuyableLine,
+  opts: NeverBuyOptions = {}
+): {
   notBuyable: boolean;
   label?: string;
 } {
   const hay = `${line.title ?? ""} ${line.sku ?? ""}`;
   // Hard never-buy list first: beats the StockX-plausible short-circuit.
-  const never = isNeverBuyStockx(line);
+  const never = isNeverBuyStockx(line, opts);
   if (never.blocked) return { notBuyable: true, label: never.label ?? NEVER_BUY_STOCKX_REASON };
   for (const p of MANUAL_GOAT_HOLD) {
     if (p.re.test(hay)) return { notBuyable: true, label: p.label };
