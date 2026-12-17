@@ -359,8 +359,16 @@ export function IdentifyPanel({ ident, onPick, onCancel, busy }: { ident: Ident;
  * `boxProfile`: AUTO (the rule table proposes — normal case, nothing to click) or a format chosen by hand
  * (STANDARD | LARGE | SMALL | OTHER). Only levels of that format are proposed at putaway.
  */
-export type BoxOptions = { condition: UnitCondition; boxCondition: BoxCondition; boxProfile: "AUTO" | BoxProfile; flag: boolean };
-export const DEFAULT_BOX_OPTIONS: BoxOptions = { condition: "NEW", boxCondition: "GOOD", boxProfile: "AUTO", flag: false };
+export type BoxOptions = {
+  condition: UnitCondition;
+  boxCondition: BoxCondition;
+  boxProfile: "AUTO" | BoxProfile;
+  flag: boolean;
+  /** Identical pieces in the box (1 = a single pair). Above 1: one box label, no label per piece. */
+  quantity: number;
+};
+export const DEFAULT_BOX_OPTIONS: BoxOptions = { condition: "NEW", boxCondition: "GOOD", boxProfile: "AUTO", flag: false, quantity: 1 };
+export const MAX_BOX_PIECES = 200;
 
 /** Same rule as the server (receiveUnit): anything but new + good box waits for the depositor's OK. */
 export const needsCheck = (o: Pick<BoxOptions, "condition" | "boxCondition">) => o.condition !== "NEW" || o.boxCondition !== "GOOD";
@@ -491,6 +499,23 @@ export function ConfirmBoxCard({
             </div>
           ) : null}
         </div>
+        <div>
+          <div className="mb-1 text-xs font-medium text-slate-600 dark:text-slate-300">Pièces dans la boîte</div>
+          <input
+            type="number"
+            inputMode="numeric"
+            min={1}
+            max={MAX_BOX_PIECES}
+            value={options.quantity}
+            onChange={(e) => {
+              const n = Math.floor(Number(e.target.value));
+              onOptions({ ...options, quantity: Number.isFinite(n) ? Math.min(MAX_BOX_PIECES, Math.max(1, n)) : 1 });
+            }}
+            className={inputCls + " w-28 text-lg font-semibold tabular-nums"}
+            data-testid="box-quantity"
+          />
+          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">{options.quantity > 1 ? "Une seule étiquette pour la boîte." : "1 = une paire, une étiquette."}</div>
+        </div>
         {flagLabel ? (
           <div>
             <Toggle checked={options.flag} onChange={(flag) => onOptions({ ...options, flag })} label={flagLabel} />
@@ -505,7 +530,7 @@ export function ConfirmBoxCard({
 
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <Btn variant="primary" size="xl" className="min-w-[260px] flex-1 sm:flex-none" busy={busy} disabled={disabled} onClick={onConfirm}>
-          {confirmLabel}
+          {options.quantity > 1 ? confirmLabel.replace("la paire", `la boîte de ${options.quantity} pièces`) : confirmLabel}
           <kbd className="ml-1 hidden rounded border border-slate-900/30 px-1.5 py-0.5 text-xs font-medium sm:inline">Entrée</kbd>
         </Btn>
         <Btn size="xl" disabled={busy} onClick={onCancel}>

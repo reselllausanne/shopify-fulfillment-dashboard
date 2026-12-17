@@ -3897,6 +3897,7 @@ model WarehouseSite {
   batches      WarehouseBatch[]
   issuedUnits  WarehouseUnit[]     @relation("WarehouseUnitIssuingSite")
   currentUnits WarehouseUnit[]     @relation("WarehouseUnitCurrentSite")
+  cases        WarehouseCase[]
 
   @@schema("public")
 }
@@ -4000,6 +4001,7 @@ model WarehouseItem {
 
   aliases WarehouseItemAlias[]
   units   WarehouseUnit[]
+  cases   WarehouseCase[]
 
   @@index([gtin])
   @@index([styleCode])
@@ -4136,6 +4138,7 @@ model WarehouseBatch {
   lines         WarehouseBatchLine[]
   parcels       WarehouseBatchParcel[]
   units         WarehouseUnit[]
+  cases         WarehouseCase[]
   countSessions WarehouseCountSession[]
 
   @@index([siteId, status, createdAt])
@@ -4278,10 +4281,13 @@ model WarehouseUnit {
   receivedAt        DateTime  @default(now())
   historyArchivedAt DateTime?
   historyArchiveRef String?
+  /// Box of identical pieces this unit was received in (one label for the box, none per piece).
+  caseId            String?
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @default(now()) @updatedAt
 
   item            WarehouseItem              @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  case            WarehouseCase?             @relation(fields: [caseId], references: [id], onDelete: Restrict)
   ownerPartner    Partner?                   @relation(fields: [ownerPartnerId], references: [id], onDelete: Restrict)
   issuingSite     WarehouseSite              @relation("WarehouseUnitIssuingSite", fields: [issuingSiteId], references: [id], onDelete: Restrict)
   currentSite     WarehouseSite?             @relation("WarehouseUnitCurrentSite", fields: [currentSiteId], references: [id], onDelete: Restrict)
@@ -4303,6 +4309,28 @@ model WarehouseUnit {
   @@index([itemId, presence])
   @@index([originBatchId])
   @@index([receivedAt, id])
+  @@index([caseId, presence, currentLocationId])
+  @@schema("public")
+}
+
+/// Box of N identical pieces received under ONE label (`BOX-<site>-<8 hex>`). Every piece is still a
+/// WarehouseUnit (sales, owners, prices stay per piece); the box occupies one place on a level.
+model WarehouseCase {
+  id            String   @id
+  /// Printed QR text, unique forever.
+  code          String   @unique
+  siteId        String
+  itemId        String
+  originBatchId String?
+  /// Pieces put in the box when it was received.
+  initialQty    Int
+  createdAt     DateTime @default(now())
+
+  site        WarehouseSite   @relation(fields: [siteId], references: [id], onDelete: Restrict)
+  item        WarehouseItem   @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  originBatch WarehouseBatch? @relation(fields: [originBatchId], references: [id], onDelete: Restrict)
+  units       WarehouseUnit[]
+
   @@schema("public")
 }
 

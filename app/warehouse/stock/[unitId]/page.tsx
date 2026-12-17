@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { FAMILY_LABEL, PRODUCT_FAMILIES } from "@/lib/warehouse/productFamily";
 import type { UnitDetail } from "@/lib/warehouse/units";
 import { errorMessage, whGet, whPost } from "../../_lib/api";
@@ -214,6 +214,16 @@ export default function UnitDetailPage() {
             rows={[
               ["Identifiant (UUID)", <span key="id" className="break-all font-mono text-xs">{u.id}</span>],
               ["Code de l'étiquette", <span key="lc" className="break-all font-mono text-xs">{u.labelCode}</span>],
+              ...(u.caseCode
+                ? ([
+                    [
+                      "Boîte",
+                      <Link key="box" href={`/warehouse/stock?search=${encodeURIComponent(u.caseCode)}&tab=all`} className="font-mono text-[#0A7A2C] underline dark:text-emerald-400">
+                        {u.caseCode} · {u.caseQty} pièces à l'arrivée
+                      </Link>,
+                    ],
+                  ] as [string, ReactNode][])
+                : []),
               ["Site d'émission", <span key="is" className="font-mono">{u.issuingSiteCode}</span>],
               ["Site actuel", <span key="cs" className="font-mono">{u.currentSiteCode ?? "—"}</span>],
               ["Origine", ORIGIN_LABELS[u.originType] ?? u.originType],

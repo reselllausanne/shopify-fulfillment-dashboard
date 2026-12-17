@@ -10,7 +10,7 @@ import { shortRefOf } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
 import { FeedbackBanner, ScanInput, useScanFlow } from "../_components/scan";
 import { Card, Chip, EmptyState, ErrorNote, Loading, Notice, PageHeader, ShadowBadge, Tabs, Thumb, cx } from "../_components/ui";
-import { decidePick, linesPicked, linesToPick, locationLabel, nextStop, stopsOf, type PickLine } from "./pick";
+import { decideBoxPick, decidePick, linesPicked, linesToPick, locationLabel, nextStop, stopsOf, type PickLine } from "./pick";
 
 type TabId = "todo" | "done";
 type Place = { code: string; label: string };
@@ -79,11 +79,39 @@ export default function PickingPage() {
     await board.reload();
   };
 
+  // One scan of a box label takes every piece the order needs from that box (its quantity).
+  const takeBox = async (lines: PickLine[]) => {
+    const first = lines[0];
+    let failed: string | null = null;
+    for (const line of lines) {
+      if (line.pair.allocationId === null) {
+        await whGesture("shipping/reserve", { opKey: newOpKey("pk"), unitId: line.pair.unitId, channel: line.channel, lineRef: line.lineRef });
+      }
+      const book = await markBook(line, "PICKED", { note: `Prélevée dans la boîte (${locationLabel(line.pair)}).` });
+      if (!book.ok) failed = book.error ?? "carnet non mis à jour";
+    }
+    const head = `${first.orderRef} · ${first.productName}${first.sizeLabel ? ` ${first.sizeLabel}` : ""} · ${lines.length} pièce${lines.length > 1 ? "s" : ""}`;
+    if (failed) flow.notify("warn", "Pièces réservées, carnet non mis à jour", failed);
+    else flow.notify("ok", `Prélevé dans la boîte : ${lines.length} pièce${lines.length > 1 ? "s" : ""}`, head);
+    await board.reload();
+  };
+
   const flow = useScanFlow(async (code) => {
     const res = await whGet<ScanResolution>("scan", { code });
     if (res.kind !== "LOCATION" && res.kind !== "UNIT") {
       flow.notify("warn", "Scanner un emplacement ou une paire.", "hint" in res ? res.hint : undefined);
       return;
+    }
+    if (res.kind === "UNIT" && res.case) {
+      const box = decideBoxPick(rows, place?.code ?? null, res.case.presentUnitIds);
+      if (box.kind === "LOCATION_FIRST") {
+        flow.notify("warn", "Scanner d'abord l'emplacement.", box.label);
+        return;
+      }
+      if (box.kind === "PICK_BOX") {
+        await takeBox(box.lines);
+        return;
+      }
     }
     const decision = decidePick(
       rows,

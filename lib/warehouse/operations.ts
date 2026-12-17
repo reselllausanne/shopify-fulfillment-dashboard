@@ -49,6 +49,8 @@ export type OperationMeta = {
   /** Business payload: a retry must carry the same payload. */
   request: unknown;
   ctx: ActorContext;
+  /** Transaction budget for gestures that write many rows at once (a box of N pieces). */
+  timeoutMs?: number;
 };
 
 export type OperationResult<T> = T & { opKey: string; replayed: boolean };
@@ -120,7 +122,7 @@ export async function runOperation<T extends Record<string, unknown>>(
     await tx.$executeRaw(Prisma.sql`
       UPDATE "WarehouseOperation" SET "result" = ${JSON.stringify(result)}::jsonb WHERE "opKey" = ${meta.opKey}`);
     return { ...result, opKey: meta.opKey, replayed: false };
-  });
+  }, meta.timeoutMs ? { timeoutMs: meta.timeoutMs } : {});
 }
 
 /** Look up the outcome of a gesture whose HTTP answer was lost (C06 / C08). */

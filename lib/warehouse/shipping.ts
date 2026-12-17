@@ -7,10 +7,10 @@ import { DEPOSIT_NO_AGREEMENT } from "./depositSale";
 import { conflict, invalid, notFound } from "./errors";
 import { assertWritesEnabled } from "./operations";
 import { recordOpenLines } from "./saleLines";
-import { bestSaleCandidate, listActiveAllocations, listSaleCandidates, reserveUnitForLine, type SaleAllocationView, type SaleCandidate } from "./sales";
+import { bestSaleCandidate, listActiveAllocations, listSaleCandidates, orderSaleCandidates, reserveUnitForLine, type SaleAllocationView, type SaleCandidate } from "./sales";
 import { gtinKey } from "./shopStock";
 import type { ActorContext } from "./types";
-import { resolveScan } from "./units";
+import { getUnitSummary, resolveScan } from "./units";
 
 /**
  * Everything that still has to be shipped, and where each pair is.
@@ -447,6 +447,8 @@ export type ScannedPair = {
   locationCode: string | null;
   /** Why this pair cannot serve an order, in words; empty when it can. */
   blockers: string[];
+  /** Box label scanned: every piece of the box still in stock (any of them answers the scan). */
+  boxUnitIds?: string[];
 };
 
 export type ShippingScan = {
@@ -486,14 +488,26 @@ export async function scanForShipping(conn: WarehouseConn, rawCode: string, opts
   if (!board.available) return nothing(board.reason);
 
   const kind = classifyScan(code).kind;
-  if (kind === "UNIT_LABEL") {
-    const scan = await resolveScan(conn, code);
-    if (scan.kind !== "UNIT") return nothing("Étiquette inconnue dans le stock.");
+  if (kind === "UNIT_LABEL" || kind === "CASE_LABEL") {
+    const resolved = await resolveScan(conn, code);
+    if (resolved.kind !== "UNIT") return nothing("Étiquette inconnue dans le stock.");
+    if (resolved.case && resolved.case.present === 0) return nothing("Boîte vide : toutes ses pièces sont sorties du stock.");
     const gtins = await conn.$queryRaw<{ value: string }[]>(Prisma.sql`
-      SELECT "value" FROM "WarehouseItemAlias" WHERE "itemId" = ${scan.unit.itemId} AND "namespace" = 'GTIN'`);
+      SELECT "value" FROM "WarehouseItemAlias" WHERE "itemId" = ${resolved.unit.itemId} AND "namespace" = 'GTIN'`);
     const candidates = await listSaleCandidates(conn, gtins.map((g) => g.value), { allowStorageOnly: true });
+    // A box label names the box, not one piece: the piece is the one already reserved for an open order, else the
+    // piece the order book would choose among the box's free pieces.
+    let scan = resolved;
+    if (resolved.case) {
+      const inBox = new Set(resolved.case.presentUnitIds);
+      const heldId = board.rows.find((r) => r.pair?.allocationId && inBox.has(r.pair.unitId))?.pair?.unitId;
+      const free = orderSaleCandidates(candidates.filter((c) => inBox.has(c.unitId) && isFreeToSell(c)));
+      const pick = heldId ?? free[0]?.unitId ?? null;
+      if (pick && pick !== resolved.unit.id) scan = { ...resolved, unit: await getUnitSummary(conn, pick) };
+    }
     const mine = candidates.find((c) => c.unitId === scan.unit.id) ?? null;
-    const held = board.rows.filter((r) => r.pair?.unitId === scan.unit.id && r.pair.allocationId);
+    const box = resolved.case ? new Set(resolved.case.presentUnitIds) : null;
+    const held = board.rows.filter((r) => r.pair && (box ? box.has(r.pair.unitId) : r.pair.unitId === scan.unit.id) && r.pair.allocationId);
     const pair: ScannedPair = {
       unitId: scan.unit.id,
       shortRef: String(scan.unit.id).slice(0, 8),
@@ -501,8 +515,13 @@ export async function scanForShipping(conn: WarehouseConn, rawCode: string, opts
       sizeLabel: scan.unit.itemSizeLabel,
       locationCode: scan.unit.currentLocationCode,
       blockers: held.length ? [] : !mine ? ["paire sortie du stock ou déjà réservée"] : [notFreeToSellReason(mine)].filter((x): x is string => x !== null),
+      ...(resolved.case ? { boxUnitIds: resolved.case.presentUnitIds } : {}),
     };
-    if (held.length) return { kind: "PAIR", message: "Cette paire est réservée pour cette commande.", pair, rows: held };
+    if (held.length) {
+      if (!box) return { kind: "PAIR", message: "Cette paire est réservée pour cette commande.", pair, rows: held };
+      const proposed = board.rows.filter((r) => r.pair && box.has(r.pair.unitId) && !r.pair.allocationId && r.step === "PICK");
+      return { kind: "PAIR", message: `Boîte : ${held.length} pièce(s) réservée(s) pour des commandes.`, pair, rows: [...held, ...proposed] };
+    }
     const keys = new Set(gtins.map((g) => gtinKey(g.value)));
     const same = board.rows.filter((r) => r.gtin && keys.has(gtinKey(r.gtin)) && !r.pair?.allocationId);
     // An order whose own bought pair is already here does not wait for a shelf pair: shown last, for the record.

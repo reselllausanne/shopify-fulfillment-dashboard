@@ -542,7 +542,8 @@ export default function PackingPage() {
     setWhy(null);
     setUnknownCode(null);
     // Our own pair label: the exact pair, reserved for its line.
-    if (classifyScan(code).kind === "UNIT_LABEL") return scanPairLabel(code);
+    const own = classifyScan(code).kind;
+    if (own === "UNIT_LABEL" || own === "CASE_LABEL") return scanPairLabel(code);
     // Typed by hand (SKU, style code, name): a search, never an action.
     if (looksLikeManualQuery(code)) return searchFor(code);
     const auto = shouldAllowScanAutoActions({ code, fromScannerBurst: true });

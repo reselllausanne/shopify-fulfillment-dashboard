@@ -180,6 +180,10 @@ export type UnitSummary = {
   version: number;
   observedAt: string;
   receivedAt: string;
+  /** Box of identical pieces this unit belongs to (one label for the box), else null. */
+  caseId: string | null;
+  caseCode: string | null;
+  caseQty: number | null;
 };
 
 export type LocationSummary = {
