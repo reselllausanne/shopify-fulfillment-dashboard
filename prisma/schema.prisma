@@ -2427,11 +2427,20 @@ model OutboundParcelTracking {
   returnedAt     DateTime?
   returnFileId   String?
   savTaskId      String?
+  /// Departure scan: the parcel was put in the carrier's bag (who, at which desk). Null = never scanned out.
+  handedOverAt       DateTime?
+  handedOverBy       String?
+  handedOverStation  String?
+  /// First time Swiss Post reported anything but "not yet sent": the carrier has the parcel.
+  firstCarrierScanAt DateTime?
+  /// SavTask LOST_PARCEL opened because the carrier never scanned a parcel we handed over (3 business days).
+  notPostedTaskId    String?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
   @@index([stoppedAt, shippedAt])
   @@index([status])
+  @@index([handedOverAt])
   @@map("outbound_parcel_tracking")
   @@schema("public")
 }

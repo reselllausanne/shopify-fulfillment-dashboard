@@ -21,6 +21,7 @@ import * as saleLines from "../saleLines";
 import * as ownPrices from "../ownPrices";
 import * as returnIntake from "../returnIntake";
 import * as sales from "../sales";
+import { departure } from "../departureHook";
 import { getShippingBoardSince, reserveForShipping, scanForShipping, searchShipping } from "../shipping";
 import { getShopStockGaps, toStockScope } from "../shopStock";
 import * as transfers from "../transfers";
@@ -166,6 +167,9 @@ const routes: StaffRoute[] = [
   { method: "GET", path: "shipping/board", handler: (c) => getShippingBoardSince(c.db, { fresh: c.query.get("fresh") === "1", since: c.query.get("v") }) },
   { method: "GET", path: "shipping/scan", handler: (c) => scanForShipping(c.db, c.query.get("code") ?? "", { shared: true }) },
   { method: "GET", path: "shipping/search", handler: (c) => searchShipping(c.query.get("q") ?? "") },
+  // The door: what left today and what is still here (lib/warehouse/departure.ts).
+  { method: "GET", path: "shipping/depart", handler: () => departure.board() },
+  { method: "POST", path: "shipping/depart", operator: true, handler: (c) => departure.scan(c.db, { code: reqStr(c.body.code, "Code") }, c.ctx) },
   {
     method: "POST",
     path: "shipping/reserve",
