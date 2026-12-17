@@ -39,10 +39,17 @@ async function main() {
   const backup = arg("backup");
   if (!backup) throw new Error("--backup=<file> is required with --apply");
   writeFileSync(backup, JSON.stringify({ at: new Date().toISOString(), ids: Array.from(byRate.values()).flat() }));
-  const counts = await prisma.$transaction(
-    Array.from(byRate.entries()).map(([rate, ids]) => prisma.galaxusOrderLine.updateMany({ where: { id: { in: ids }, vatRate: 0 }, data: { vatRate: Number(rate) } })),
-  );
-  console.log(`written: ${counts.reduce((n, c) => n + c.count, 0)} lines (backup ${backup})`);
+  // Interactive transaction: the app's client is extended, so an array of its calls is refused by $transaction.
+  const written = await prisma.$transaction(async (tx) => {
+    let n = 0;
+    for (const [rate, ids] of byRate.entries()) {
+      for (let i = 0; i < ids.length; i += 1000) {
+        n += (await tx.galaxusOrderLine.updateMany({ where: { id: { in: ids.slice(i, i + 1000) }, vatRate: 0 }, data: { vatRate: Number(rate) } })).count;
+      }
+    }
+    return n;
+  }, { timeout: 120_000 });
+  console.log(`written: ${written} lines (backup ${backup})`);
 }
 
 main()
