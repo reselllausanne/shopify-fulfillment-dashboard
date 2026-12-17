@@ -129,7 +129,16 @@ export default function WarehouseReturnsPage() {
       } else if (hits.length > 1) {
         flow.notify("warn", `${label} : ${hits.length} retours annoncés pour ce modèle (commandes ${hits.map((h) => h.orderName).join(", ")}).`, "Choisir le bon dans la liste « Colis retour attendus » et cliquer sur Contrôler.");
       } else {
-        flow.notify("warn", `${label} : aucun retour annoncé pour ce modèle.`, "Scanner l'étiquette de la paire (ou le suivi du colis), sinon la chercher dans Stock.");
+        // Already checked « ok » (or a parcel refused by the customer and checked) but not yet a warehouse pair: take it in.
+        const toTake = (awaited.data?.toTakeIn ?? []).filter((r) => fileMatchesModel(r, { brand: model.brand ?? null, name: model.name ?? "", sizeLabel: model.sizeLabel ?? null, sizeEu: "sizeEu" in model ? model.sizeEu : null }));
+        if (toTake.length === 1) {
+          flow.notify("info", `${label} : retour contrôlé de la commande ${toTake[0].orderName}, à rentrer en stock.`);
+          void startTakeIn(toTake[0]);
+        } else if (toTake.length > 1) {
+          flow.notify("warn", `${label} : ${toTake.length} retours contrôlés à rentrer (commandes ${toTake.map((h) => h.orderName).join(", ")}).`, "Choisir le bon dans « À rentrer en stock ».");
+        } else {
+          flow.notify("warn", `${label} : aucun retour ouvert pour ce modèle (annoncé, colis refusé ou à rentrer).`, "Scanner le suivi du colis ou le n° de commande ; sinon la chercher dans Stock.");
+        }
       }
       return;
     }
