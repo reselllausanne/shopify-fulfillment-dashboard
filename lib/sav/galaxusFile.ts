@@ -1,7 +1,7 @@
 import { prisma } from "@/app/lib/prisma";
 import { buildSwissPostTrackingUrl, looksLikeSwissPostIdent } from "@/app/lib/swissPostCustomerTracking";
 import { matchPayloadItemToOrderLineId, type InvoicePayloadItem } from "@/galaxus/edi/invoiceCoverage";
-import { CREDIT_NOTE_ACTION } from "./galaxusCreditNote";
+import { CREDIT_NOTE_ACTION, SETTLED_MODE } from "./galaxusCreditNote";
 import { listSavRequests, type SavRequestRow } from "./requests";
 import { UNIT_LEFT_STATES, assessGalaxusOrder, type GalaxusAssessment, type GalaxusFacts, type GalaxusLineFacts, type GalaxusUnitFacts } from "./galaxusRules";
 
@@ -113,6 +113,17 @@ export async function loadGalaxusFiles(refsRaw: string[], opts: { now?: Date } =
   return buildFiles(orders, now);
 }
 
+/** Galaxus orders by their database ids, in chunks (the list of credit notes still to make). */
+export async function loadGalaxusFilesByIds(ids: string[], opts: { now?: Date } = {}): Promise<GalaxusFile[]> {
+  const now = opts.now ?? new Date();
+  const out: GalaxusFile[] = [];
+  for (let i = 0; i < ids.length; i += 40) {
+    const orders = await prisma.galaxusOrder.findMany({ where: { id: { in: ids.slice(i, i + 40) } }, select: ORDER_SELECT });
+    out.push(...(await buildFiles(orders, now)));
+  }
+  return out;
+}
+
 /** Galaxus orders of a customer e-mail (direct deliveries carry the end customer's address). */
 export async function loadGalaxusFilesByEmail(email: string, opts: { now?: Date } = {}): Promise<GalaxusFile[]> {
   const now = opts.now ?? new Date();
@@ -146,7 +157,7 @@ async function buildFiles(orders: OrderRow[], now: Date): Promise<GalaxusFile[]>
     prisma.savAction.findMany({
       where: { action: CREDIT_NOTE_ACTION, status: "DONE", shopifyOrderId: { in: orders.map((o) => o.galaxusOrderId) } },
       orderBy: { createdAt: "asc" },
-      select: { shopifyOrderId: true, note: true, amount: true, createdAt: true, result: true, requestId: true },
+      select: { shopifyOrderId: true, mode: true, note: true, amount: true, createdAt: true, result: true, requestId: true },
     }),
   ]);
   return orders.map((o) => {
@@ -169,7 +180,7 @@ type UnitRow = {
   outTracking: string | null;
   supplyCancelledAt: Date | null;
 };
-type NoteRow = { shopifyOrderId: string | null; note: string | null; amount: unknown; createdAt: Date; result: unknown; requestId: string | null };
+type NoteRow = { shopifyOrderId: string | null; mode?: string | null; note: string | null; amount: unknown; createdAt: Date; result: unknown; requestId: string | null };
 type ReturnRow = { externalOrderId: string; externalReturnId: string; localStatus: string; createdAt: Date; returnLabelNumber: string | null };
 
 const gtinKey = (g: string | null | undefined) => String(g ?? "").replace(/\D/g, "").replace(/^0+/, "");
@@ -269,8 +280,10 @@ export function factsOf(o: OrderRow, allUnits: UnitRow[], allReturns: ReturnRow[
       .filter((n) => n.shopifyOrderId === o.galaxusOrderId)
       .map((n) => {
         const res = (n.result ?? {}) as { lines?: { lineId?: unknown; quantity?: unknown }[]; shipping?: unknown };
+        const settled = n.mode === SETTLED_MODE;
         return {
-          number: String(n.note ?? ""),
+          number: settled ? "" : String(n.note ?? ""),
+          settled,
           at: n.createdAt.toISOString(),
           amount: num(String(n.amount ?? 0)),
           lines: (Array.isArray(res.lines) ? res.lines : []).map((l) => ({ lineId: String(l.lineId ?? ""), quantity: num(l.quantity) })),

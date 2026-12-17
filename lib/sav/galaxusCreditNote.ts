@@ -7,7 +7,7 @@ import type { CreditNoteQuote, GalaxusFacts } from "./galaxusRules";
  * Pure: HTML only (the route renders the PDF). Amounts come from the quote (lib/sav/galaxusRules.ts), never typed.
  */
 
-export { CREDIT_NOTE_ACTION, GALAXUS_ACCOUNTING_EMAIL } from "./galaxusRules";
+export { CREDIT_NOTE_ACTION, GALAXUS_ACCOUNTING_EMAIL, SETTLED_MODE } from "./galaxusRules";
 
 export type Supplier = { name: string; addressLines: string[]; phone: string; email: string; website: string; vatId: string };
 
