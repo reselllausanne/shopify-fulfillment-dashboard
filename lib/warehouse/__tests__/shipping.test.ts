@@ -137,6 +137,16 @@ describe("shipping rows — one unit, one next step", () => {
     expect(row.note).toBe("Fournisseur ABC. Une paire identique est en rayon.");
   });
 
+  it("a depositor's own sale (NER_… line) takes the pair it left on our shelf, even without a sale right", () => {
+    const ner = pair("N1", { ownerKind: "PARTNER", ownerPartnerKey: "NER", ownerName: "New Era", sellable: false });
+    const [row] = buildShippingRows([line("1", [supply("OTHER_SUPPLIER", { supplierName: "NER" })], { sku: "NER_195866123456" })], [ner, pair("OWN1")], [], NOW);
+    expect([row.step, row.pair?.unitId]).toEqual(["PICK", "N1"]);
+    expect(row.note).toContain("à expédier d'ici");
+    // Our own pair never serves a NER line; another depositor's pair neither.
+    const [own] = buildShippingRows([line("2", [supply("OTHER_SUPPLIER", { supplierName: "NER" })], { sku: "NER_195866123456" })], [pair("OWN1"), pair("M1", { ownerKind: "PARTNER", ownerPartnerKey: "MLO" })], [], NOW);
+    expect([own.step, own.pair]).toEqual(["OTHER_STOCK", null]);
+  });
+
   it("ignores a pair that cannot leave", () => {
     const [row] = buildShippingRows([line("1", [supply("SUPPLIER_CANCELLED")])], [pair("P1", { blockers: ["paire en quarantaine"] })], [], NOW);
     expect(row.step).toBe("SUPPLIER_CANCELLED");
