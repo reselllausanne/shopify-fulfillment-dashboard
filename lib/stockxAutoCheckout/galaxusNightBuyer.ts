@@ -408,7 +408,8 @@ export async function buildNightQueue(opts: {
       log(`galaxus skip ${orderId} zippo`);
       continue;
     }
-    if (!forced && isNeverBuyStockx({ title: r.productName, gtin: r.gtin }).blocked) {
+    const directDelivery = r.deliveryType === "direct_delivery";
+    if (!forced && isNeverBuyStockx({ title: r.productName, gtin: r.gtin }, { directDelivery }).blocked) {
       log(`galaxus skip ${orderId} never_buy`);
       continue;
     }
@@ -789,12 +790,15 @@ export async function resolvePair(
     galaxusOrderId: order.galaxusOrderId,
     gtin: line.gtin,
   });
-  const nb = isClearlyNotStockxBuyable({
-    title: line.productName,
-    sku: line.supplierSku,
-    gtin: line.gtin,
-    supplierPid: line.supplierPid,
-  });
+  const nb = isClearlyNotStockxBuyable(
+    {
+      title: line.productName,
+      sku: line.supplierSku,
+      gtin: line.gtin,
+      supplierPid: line.supplierPid,
+    },
+    { directDelivery: order.deliveryType === "direct_delivery" }
+  );
   if (!forced && nb.notBuyable) return { ok: false, status: "not_stockx", reason: nb.label ?? "not_stockx" };
   if (!forced && line.gtin && ownedStockBlocks(await loadOwnedStockIndex(), { gtin: line.gtin })) {
     return { ok: false, status: "not_stockx", reason: "local_stock" };

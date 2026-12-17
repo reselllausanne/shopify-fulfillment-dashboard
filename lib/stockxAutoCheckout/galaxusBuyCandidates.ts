@@ -154,6 +154,7 @@ export async function resolveGalaxusStxBuyCandidate(input: {
     id: string;
     galaxusOrderId: string;
     orderDate?: Date | null;
+    deliveryType?: string | null;
   };
   line: {
     id: string;
@@ -184,13 +185,16 @@ export async function resolveGalaxusStxBuyCandidate(input: {
   const { order, line } = input;
   if (
     !input.forced &&
-    isNeverBuyStockx({
-      title: line.productName,
-      sku: line.supplierSku,
-      gtin: line.gtin,
-      supplierPid: line.supplierPid,
-      providerKey: line.providerKey,
-    }).blocked
+    isNeverBuyStockx(
+      {
+        title: line.productName,
+        sku: line.supplierSku,
+        gtin: line.gtin,
+        supplierPid: line.supplierPid,
+        providerKey: line.providerKey,
+      },
+      { directDelivery: order.deliveryType === "direct_delivery" }
+    ).blocked
   ) {
     return { ok: false, reason: NEVER_BUY_STOCKX_REASON };
   }
