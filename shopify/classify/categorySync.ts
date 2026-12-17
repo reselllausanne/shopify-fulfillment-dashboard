@@ -176,13 +176,15 @@ export async function planCategorySync(log: (m: string) => void = console.info):
 
 export async function applyCategoryChanges(
   changes: CategoryChange[],
-  opts: { maxWrites: number; reservePoints: number; log?: (m: string) => void }
+  opts: { maxWrites: number; reservePoints: number; concurrency?: number; log?: (m: string) => void }
 ): Promise<{ written: number; errors: number; firstErrors: string[] }> {
   const log = opts.log ?? console.info;
+  const todo = changes.slice(0, opts.maxWrites);
   let written = 0;
   let errors = 0;
+  let next = 0;
   const firstErrors: string[] = [];
-  for (const c of changes.slice(0, opts.maxWrites)) {
+  const writeOne = async (c: CategoryChange) => {
     const product: Record<string, string> = { id: c.productId };
     if (c.category) product.category = `${TAXONOMY_GID_PREFIX}${c.category}`;
     if (c.productType) product.productType = c.productType;
@@ -204,8 +206,16 @@ export async function applyCategoryChanges(
       errors += 1;
       if (firstErrors.length < 5) firstErrors.push(`${c.productId}: ${err instanceof Error ? err.message : String(err)}`);
     }
-    if ((written + errors) % 500 === 0) log(`[category-sync] ${written + errors}/${Math.min(changes.length, opts.maxWrites)} (errors ${errors})`);
-  }
+    if ((written + errors) % 500 === 0) log(`[category-sync] ${written + errors}/${todo.length} (errors ${errors})`);
+  };
+  // Each write takes ~1 s of Shopify time and costs 10 points: a few in parallel stay far under the
+  // 100 points/s refill, and every call still waits for the reserve kept for price syncs.
+  const lanes = Math.max(1, Math.min(8, opts.concurrency ?? 1));
+  await Promise.all(
+    Array.from({ length: lanes }, async () => {
+      while (next < todo.length) await writeOne(todo[next++]);
+    })
+  );
   return { written, errors, firstErrors };
 }
 
@@ -213,6 +223,7 @@ export async function runShopifyCategorySync(opts: {
   apply: boolean;
   maxWrites?: number;
   reservePoints?: number;
+  concurrency?: number;
   log?: (m: string) => void;
   /** Called with the plan before any write (e.g. to save a backup of the previous values). */
   onPlan?: (changes: CategoryChange[]) => void;
@@ -225,6 +236,7 @@ export async function runShopifyCategorySync(opts: {
     const r = await applyCategoryChanges(changes, {
       maxWrites: opts.maxWrites ?? 4000,
       reservePoints: opts.reservePoints ?? 1000,
+      concurrency: opts.concurrency,
       log,
     });
     Object.assign(summary, r);

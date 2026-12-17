@@ -5,7 +5,7 @@
  *
  *   npx tsx scripts/shopify-category-sync.ts                 # plan only, writes nothing
  *   npx tsx scripts/shopify-category-sync.ts --apply         # write (max 4000, reserve 1000 pts)
- *   npx tsx scripts/shopify-category-sync.ts --apply --max=20000 --out=/tmp/plan.json
+ *   npx tsx scripts/shopify-category-sync.ts --apply --max=20000 --concurrency=4 --out=/tmp/plan.json
  */
 import "dotenv/config";
 import fs from "node:fs";
@@ -17,12 +17,14 @@ async function main() {
   const apply = process.argv.includes("--apply");
   const maxWrites = Number(arg("max") ?? 4000);
   const reservePoints = Number(arg("reserve") ?? 1000);
+  const concurrency = Number(arg("concurrency") ?? 1);
   const out = arg("out");
   // The plan (with each product's previous category and type) is saved before any write.
   const { summary } = await runShopifyCategorySync({
     apply,
     maxWrites,
     reservePoints,
+    concurrency,
     onPlan: (changes) => {
       if (out) fs.writeFileSync(out, JSON.stringify(changes, null, 1));
     },
