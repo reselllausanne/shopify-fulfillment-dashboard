@@ -366,6 +366,8 @@ export type BoxOptions = {
   flag: boolean;
   /** Identical pieces in the box (1 = a single pair). Above 1: one box label, no label per piece. */
   quantity: number;
+  /** A permanent box even for one piece: its label carries no quantity, pieces are added later. */
+  asBox?: boolean;
 };
 export const DEFAULT_BOX_OPTIONS: BoxOptions = { condition: "NEW", boxCondition: "GOOD", boxProfile: "AUTO", flag: false, quantity: 1 };
 export const MAX_BOX_PIECES = 200;
@@ -514,7 +516,7 @@ export function ConfirmBoxCard({
             className={inputCls + " w-28 text-lg font-semibold tabular-nums"}
             data-testid="box-quantity"
           />
-          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">{options.quantity > 1 ? "Une seule étiquette pour la boîte." : "1 = une paire, une étiquette."}</div>
+          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">{options.asBox || options.quantity > 1 ? "Une étiquette BOÎTE, sans quantité : la boîte reste, le stock bouge." : "1 = une paire, une étiquette."}</div>
         </div>
         {flagLabel ? (
           <div>
@@ -530,7 +532,7 @@ export function ConfirmBoxCard({
 
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <Btn variant="primary" size="xl" className="min-w-[260px] flex-1 sm:flex-none" busy={busy} disabled={disabled} onClick={onConfirm}>
-          {options.quantity > 1 ? confirmLabel.replace("la paire", `la boîte de ${options.quantity} pièces`) : confirmLabel}
+          {options.asBox || options.quantity > 1 ? confirmLabel.replace("la paire", `la boîte (${options.quantity} pièce${options.quantity > 1 ? "s" : ""})`) : confirmLabel}
           <kbd className="ml-1 hidden rounded border border-slate-900/30 px-1.5 py-0.5 text-xs font-medium sm:inline">Entrée</kbd>
         </Btn>
         <Btn size="xl" disabled={busy} onClick={onCancel}>

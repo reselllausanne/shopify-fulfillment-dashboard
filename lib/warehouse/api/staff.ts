@@ -669,7 +669,7 @@ const routes: StaffRoute[] = [
           {
             opKey: reqStr(c.body.opKey, "opKey"),
             batchId: c.params.id,
-            itemId: reqStr(c.body.itemId, "Variante"),
+            itemId: str(c.body.caseCode) ? str(c.body.itemId) ?? null : reqStr(c.body.itemId, "Variante"),
             lineId: str(c.body.lineId) ?? null,
             locationId: str(c.body.locationId) ?? null,
             condition: str(c.body.condition) as any,
@@ -679,6 +679,8 @@ const routes: StaffRoute[] = [
             hold: bool(c.body.hold),
             print: c.body.print === undefined ? true : bool(c.body.print),
             quantity: int(c.body.quantity) ?? null,
+            asBox: bool(c.body.asBox),
+            caseCode: str(c.body.caseCode) ?? null,
           },
           c.ctx
         )
@@ -703,7 +705,7 @@ const routes: StaffRoute[] = [
           {
             opKey: reqStr(c.body.opKey, "opKey"),
             sessionId: c.params.id,
-            itemId: reqStr(c.body.itemId, "Variante"),
+            itemId: str(c.body.caseCode) ? str(c.body.itemId) ?? null : reqStr(c.body.itemId, "Variante"),
             condition: str(c.body.condition) as any,
             boxCondition: str(c.body.boxCondition) as any,
             conditionNote: str(c.body.conditionNote) ?? null,
@@ -711,6 +713,8 @@ const routes: StaffRoute[] = [
             ownerUncertain: bool(c.body.ownerUncertain),
             print: c.body.print === undefined ? true : bool(c.body.print),
             quantity: int(c.body.quantity) ?? null,
+            asBox: bool(c.body.asBox),
+            caseCode: str(c.body.caseCode) ?? null,
           },
           c.ctx
         )
