@@ -280,6 +280,7 @@ export async function POST(req: NextRequest): Promise<NextResponse<ResponseBody>
     const candidateLines = await prisma.galaxusOrderLine.findMany({
       where: {
         OR: orFilter,
+        closedAt: null,
         order: {
           cancelledAt: null,
           archivedAt: null,

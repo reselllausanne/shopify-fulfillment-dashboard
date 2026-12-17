@@ -97,6 +97,9 @@ export async function POST(
     if ((line as any).warehouseMarkedShippedAt) {
       return NextResponse.json({ ok: false, error: "Already marked shipped" }, { status: 409 });
     }
+    if ((line as any).closedAt) {
+      return NextResponse.json({ ok: false, error: "Line closed (cancelled by Galaxus): nothing to ship" }, { status: 409 });
+    }
 
     const ready = await isLineReadyToShip(order as any, line as any);
     if (!ready) {
