@@ -41,7 +41,7 @@ import {
   type PhysicalStockRow,
 } from "@/shopify/inventory/physicalAvailability";
 import { loadGalaxusPhysicalStockByGtin } from "@/lib/warehouseChannelStock/feedOverlay";
-import { physicalAfterElection } from "@/lib/warehouseChannelStock/feedRules";
+import { physicalAfterElection, assortmentBlockWithWarehouse } from "@/lib/warehouseChannelStock/feedRules";
 import { resolveGalaxusRowPriceExVat } from "@/galaxus/exports/offerRowPrice";
 import {
   formatGalaxusStockMoqFields,
@@ -544,7 +544,10 @@ export async function GET(request: Request) {
       }
       return;
     }
-    const assortmentBlock = galaxusAssortmentBlockReasonForCandidate(candidate, stxSizeMedianIndex);
+    const assortmentBlock = assortmentBlockWithWarehouse(
+      galaxusAssortmentBlockReasonForCandidate(candidate, stxSizeMedianIndex),
+      physicalByGtin.get(String(candidate?.mapping?.gtin ?? "").trim())
+    );
     // Blocked rows stay in master/specs but are omitted from stock + offer.
     if (assortmentBlock) {
       assortmentStats[assortmentBlock] += 1;
