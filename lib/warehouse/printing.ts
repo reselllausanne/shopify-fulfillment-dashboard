@@ -624,7 +624,7 @@ export async function buildPairLabelPayload(conn: WarehouseConn, unitId: string,
   const title = r.brand && !r.name.toLowerCase().startsWith(r.brand.toLowerCase()) ? `${r.brand} ${r.name}` : r.name;
   // W-52: the owner is resolved NOW (a reprint after an owner change or a code change shows the current code).
   const depositorCode = await resolveOwnerCode(conn, r);
-  if (r.caseCode) return { kind: "CASE", code: r.caseCode, title, sizeLabel: r.sizeLabel, quantity: r.caseQty ?? 0, depositorCode, isReprint };
+  if (r.caseCode) return { kind: "CASE", code: r.caseCode, title, sizeLabel: r.sizeLabel, depositorCode, isReprint };
   return { kind: "PAIR", code: r.labelCode, unitId, title, sizeLabel: r.sizeLabel, styleCode: r.styleCode, depositorCode, isReprint };
 }
 

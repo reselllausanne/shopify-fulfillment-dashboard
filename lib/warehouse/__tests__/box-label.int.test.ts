@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, it } from "vitest";
 import * as batches from "../batches";
 import { classifyScan } from "../codes";
+import { layoutLabel } from "../labels";
 import * as putaway from "../putaway";
 import * as units from "../units";
 import { HAS_DB, closeTestDb, count, makeItem, makeReceivingBatch, makeWorld, op } from "./harness";
@@ -14,6 +15,16 @@ describe("box code", () => {
     expect(classifyScan("box-ch01-7f3a9c21").kind).toBe("CASE_LABEL");
     expect(classifyScan("BOX'CH01'7F3A9C21").kind).toBe("CASE_LABEL");
     expect(classifyScan("CH01-A-R01-T01-N01").kind).toBe("LOCATION");
+  });
+
+  it("box label prints the model, never a quantity, and no bare size system", () => {
+    const texts = (sizeLabel: string | null) =>
+      layoutLabel({ kind: "CASE", code: "BOX-CH01-ABCDEF00", title: "Nike Pro Hyperwarm Hood", sizeLabel, quantity: 21 }, 50, 30).texts.map((t) => t.text);
+    expect(texts("US US")[0]).toBe("BOITE");
+    expect(texts("US US").slice(1, -1).join(" ")).toBe("Nike Pro Hyperwarm Hood");
+    expect(texts("US US").at(-1)).toBe("BOX-CH01-ABCDEF00");
+    expect(texts("M")).toContain("Taille M");
+    expect(texts("US US").join(" ")).not.toContain("21");
   });
 });
 
@@ -71,6 +82,43 @@ d("box of identical pieces under one label", () => {
     await batches.voidReceivedScan(w.db, { opKey: op("void"), unitId: r.unit.id, reason: "Une de trop" }, w.ctx);
     expect(await count(w.db, `"WarehousePutawayTask" WHERE "unitId" = ANY($1::text[]) AND "status" IN ('PENDING','RESERVED')`, r.case!.unitIds)).toBe(1);
     expect(await occupied(w, w.cart.id)).toBe(1);
+  });
+
+  it("a box is permanent: created with one piece, refilled later without a new label, its stock read live", async () => {
+    const w = await makeWorld();
+    const item = await makeItem(w.db);
+    const batch = await makeReceivingBatch(w);
+    const r = await batches.receiveUnit(w.db, { opKey: op("rcv"), batchId: batch.id, itemId: item.id, condition: "NEW", quantity: 1, asBox: true }, w.ctx);
+    expect(r.case?.refilled).toBe(false);
+    expect(r.case?.total).toBe(1);
+    expect(r.print.status).toBe("QUEUED");
+    const level = w.levels[0];
+    await putaway.confirmPutaway(w.db, { opKey: op("pa"), unitId: r.unit.id, locationId: level.id }, w.ctx);
+    const before = await occupied(w, level.id);
+
+    const batch2 = await makeReceivingBatch(w);
+    const more = await batches.receiveUnit(w.db, { opKey: op("rcv"), batchId: batch2.id, caseCode: r.case!.code.toLowerCase(), condition: "NEW", quantity: 20 }, w.ctx);
+    expect(more.case).toMatchObject({ id: r.case!.id, code: r.case!.code, quantity: 20, total: 21, refilled: true });
+    expect(more.print.status).toBe("NOT_QUEUED");
+    expect(await count(w.db, `"WarehousePrintJob" WHERE "objectId" = ANY($1::text[])`, more.case!.unitIds)).toBe(0);
+    expect(await count(w.db, `"WarehousePutawayTask" WHERE "unitId" = ANY($1::text[]) AND "status" IN ('PENDING','RESERVED')`, more.case!.unitIds)).toBe(1);
+    expect(more.unit.caseQty).toBe(21);
+
+    // Put on the shelf where the box already is: still one place.
+    await putaway.confirmPutaway(w.db, { opKey: op("pa"), unitId: more.unit.id, locationId: level.id }, w.ctx);
+    expect(await occupied(w, level.id)).toBe(before);
+    expect(await count(w.db, `"WarehouseUnit" WHERE "caseId" = $1 AND "currentLocationId" = $2`, r.case!.id, level.id)).toBe(21);
+
+    await batches.voidReceivedScan(w.db, { opKey: op("void"), unitId: more.unit.id, reason: "Une de trop" }, w.ctx);
+    const scan = await units.resolveScan(w.db, r.case!.code);
+    if (scan.kind !== "UNIT") throw new Error("scan");
+    expect(scan.case?.present).toBe(20);
+    expect(scan.unit.caseQty).toBe(20);
+
+    const other = await makeItem(w.db);
+    await expect(batches.receiveUnit(w.db, { opKey: op("rcv"), batchId: batch2.id, caseCode: r.case!.code, itemId: other.id, condition: "NEW", quantity: 1 }, w.ctx)).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
   });
 
   it("refuses a box above the limit", async () => {

@@ -28,10 +28,17 @@ export type CaseLabelPayload = {
   code: string;
   title: string;
   sizeLabel: string | null;
-  quantity: number;
+  /** Never printed: the box is permanent and its content changes. Kept for jobs queued before. */
+  quantity?: number;
   depositorCode?: string | null;
   isReprint?: boolean;
 };
+/** Size worth printing on a box label: a bare size system (« US US ») is no size. */
+export function caseSizeText(sizeLabel: string | null | undefined): string | null {
+  const raw = String(sizeLabel ?? "").trim();
+  const rest = raw.replace(/\b(US|EU|UK|FR|IT|JP|CM|INT)\b/gi, "").trim();
+  return rest ? raw : null;
+}
 export type LocationLabelPayload = { kind: "LOCATION"; code: string; shortCode: string; locationKind: string };
 export type TestLabelPayload = { kind: "TEST"; text: string; stationCode: string; printerName: string };
 /**
@@ -217,16 +224,23 @@ export function layoutLabel(payload: DrawnLabelPayload, widthMm: number, heightM
   }
 
   if (payload.kind === "CASE") {
-    // QR left, right column: « BOITE x N » as big as fits, model, size, then the box code small at the bottom.
+    // QR left, right column: « BOITE » as big as fits, model, size, then the box code small at the bottom.
+    // No quantity: the box label stays for good while pieces come and go.
     const qr = qrDark(payload.code, 1.2, heightMm / 2, 5, 22);
     rects.push(...qr.rects);
     const tx = 1.2 + qr.side + 2 * qr.module;
     const tw = widthMm - tx - 1.5;
     const capMm = (pt: number) => pt * MM_PER_PT * 0.72;
-    const head = `BOITE x ${payload.quantity}`;
+    const head = "BOITE";
     const headPt = fitBoldSize(head, tw, 14, 8);
-    const body = [sanitize(payload.title), sanitize(payload.sizeLabel ? `Taille ${payload.sizeLabel}` : "")].filter(Boolean);
+    const size = caseSizeText(payload.sizeLabel);
     const bodyPt = 7;
+    // The model on two lines at most, cut between words: it is what the picker reads.
+    const words = sanitize(payload.title).split(/\s+/).filter(Boolean);
+    let first = "";
+    while (words.length && boldWidthMm(first ? `${first} ${words[0]}` : words[0], bodyPt) <= tw) first = first ? `${first} ${words.shift()}` : words.shift()!;
+    const titleLines = [first, words.join(" ")].filter(Boolean);
+    const body = [...titleLines, sanitize(size ? `Taille ${size}` : "")].filter(Boolean);
     const code = sanitize(payload.code);
     const codePt = fitBoldSize(code, tw, 6.5, 5);
     const gap = 1.6;

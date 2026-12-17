@@ -49,7 +49,9 @@ const UNIT_SELECT = Prisma.sql`
          l."code" AS "currentLocationCode", l."shortCode" AS "currentLocationShortCode", l."kind" AS "currentLocationKind",
          u."qcState", u."saleState", u."condition", u."boxCondition", u."boxProfile", u."outReason", u."labelPrintCount",
          u."labelVerifiedAt", u."version", u."observedAt", u."receivedAt",
-         u."caseId", cs."code" AS "caseCode", cs."initialQty" AS "caseQty"
+         u."caseId", cs."code" AS "caseCode",
+         CASE WHEN u."caseId" IS NULL THEN NULL
+              ELSE (SELECT count(*)::int FROM "WarehouseUnit" cu WHERE cu."caseId" = u."caseId" AND cu."presence" = 'PRESENT') END AS "caseQty"
   FROM "WarehouseUnit" u
   JOIN "WarehouseItem" i ON i."id" = u."itemId"
   LEFT JOIN "WarehouseCase" cs ON cs."id" = u."caseId"
@@ -1078,13 +1080,13 @@ export async function createUnitTx(
 /** Largest box of identical pieces received under one label. */
 export const MAX_CASE_QTY = 200;
 
-/** A new box of `quantity` identical pieces: its own registered code, printed once for the whole box. */
+/** A new box of `quantity` identical pieces: its own registered code, printed once for good. */
 export async function createCaseTx(
   tx: WarehouseTx,
   input: { siteId: string; siteCode: string; itemId: string; originBatchId: string | null; quantity: number }
 ): Promise<{ id: string; code: string }> {
-  if (!Number.isInteger(input.quantity) || input.quantity < 2 || input.quantity > MAX_CASE_QTY) {
-    throw invalid(`Une boîte compte de 2 à ${MAX_CASE_QTY} pièces.`);
+  if (!Number.isInteger(input.quantity) || input.quantity < 1 || input.quantity > MAX_CASE_QTY) {
+    throw invalid(`Une boîte reçoit de 1 à ${MAX_CASE_QTY} pièces à la fois.`);
   }
   assertSiteInPilot(input.siteCode);
   for (let attempt = 0; attempt < 6; attempt += 1) {
@@ -1097,6 +1099,36 @@ export async function createCaseTx(
     if (inserted.length) return { id, code };
   }
   throw new WarehouseError("CONFLICT", "Impossible d'attribuer un code de boîte unique : réessayer.", 500);
+}
+
+/**
+ * An existing box being refilled: same label, no reprint. Locked so two refills of one box queue up.
+ * The pieces added take the box's article; another article named alongside is refused.
+ */
+export async function lockCaseForRefillTx(
+  tx: WarehouseTx,
+  input: { code: string; siteId: string; itemId?: string | null }
+): Promise<{ id: string; code: string; itemId: string }> {
+  const code = String(input.code ?? "").trim().toUpperCase();
+  const rows = await tx.$queryRaw<{ id: string; code: string; siteId: string; itemId: string; itemStatus: string; mergedIntoId: string | null }[]>(Prisma.sql`
+    SELECT c."id", c."code", c."siteId", c."itemId", i."status" AS "itemStatus", i."mergedIntoId"
+    FROM "WarehouseCase" c JOIN "WarehouseItem" i ON i."id" = c."itemId"
+    WHERE c."code" = ${code} FOR UPDATE OF c`);
+  const c = rows[0];
+  if (!c) throw notFound("Boîte");
+  if (c.siteId !== input.siteId) throw conflict("SITE_MISMATCH", `${c.code} appartient à un autre site.`);
+  const itemId = c.itemStatus === "MERGED" && c.mergedIntoId ? c.mergedIntoId : c.itemId;
+  if (input.itemId && input.itemId !== itemId && input.itemId !== c.itemId) {
+    throw conflict("CONFLICT", `${c.code} contient un autre article : rien n'a été ajouté.`, { caseItemId: itemId });
+  }
+  return { id: c.id, code: c.code, itemId };
+}
+
+/** Pieces of a box still in stock, wherever they stand. */
+export async function countCasePresentTx(tx: WarehouseConn, caseId: string): Promise<number> {
+  const rows = await tx.$queryRaw<{ n: number }[]>(Prisma.sql`
+    SELECT count(*)::int AS n FROM "WarehouseUnit" WHERE "caseId" = ${caseId} AND "presence" = 'PRESENT'`);
+  return rows[0]?.n ?? 0;
 }
 
 /** Other pieces of the same box still PRESENT at `locationId` (the box moves as one). Locked, oldest first. */
