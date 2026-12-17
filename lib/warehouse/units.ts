@@ -106,6 +106,10 @@ export type ListUnitsInput = {
   itemId?: string;
   locationId?: string;
   batchId?: string;
+  /** How the pair entered (RECOVERED, CONSIGNMENT…), one or several. */
+  originType?: UnitOrigin | UnitOrigin[];
+  /** Pairs received at or after this instant (the reception desk's « today »). */
+  receivedSince?: Date;
   /** Free text: label / short ref / GTIN / model / style / size. */
   search?: string;
   limit?: number;
@@ -127,6 +131,11 @@ function unitFilters(input: ListUnitsInput): Prisma.Sql[] {
   if (input.itemId) where.push(Prisma.sql`u."itemId" = ${input.itemId}`);
   if (input.locationId) where.push(Prisma.sql`u."currentLocationId" = ${input.locationId}`);
   if (input.batchId) where.push(Prisma.sql`u."originBatchId" = ${input.batchId}`);
+  if (input.originType) {
+    const list = Array.isArray(input.originType) ? input.originType : [input.originType];
+    if (list.length) where.push(Prisma.sql`u."originType" IN (${Prisma.join(list)})`);
+  }
+  if (input.receivedSince) where.push(Prisma.sql`u."receivedAt" >= ${input.receivedSince}`);
 
   const q = String(input.search ?? "").trim();
   if (q) {

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import type { WarehouseDb, WarehouseTx } from "./db";
 import { conflict, invalid } from "./errors";
@@ -38,7 +39,28 @@ export type ReturnIntakeInput = {
    * stock like a checked return: own pair, label, rack place. Default: a customer return.
    */
   origin?: "CUSTOMER_RETURN" | "NO_ORDER";
+  /**
+   * References the pair came with (StockX order number, carrier AWB): written on the unit in the same transaction, so
+   * a scan of the parcel number finds the pair again and the surplus can be traced to its buy.
+   */
+  externalRefs?: { namespace: string; value: string; note?: string | null }[];
 };
+
+const REF_NAMESPACE = /^[A-Z0-9_]{2,32}$/;
+
+/** External references, cleaned: upper-case namespace, trimmed value, duplicates dropped; an invalid one is refused. */
+export function cleanExternalRefs(refs: ReturnIntakeInput["externalRefs"]): { namespace: string; value: string; note: string | null }[] {
+  const out: { namespace: string; value: string; note: string | null }[] = [];
+  for (const r of refs ?? []) {
+    const namespace = String(r?.namespace ?? "").trim().toUpperCase();
+    const value = String(r?.value ?? "").trim();
+    if (!value) continue;
+    if (!REF_NAMESPACE.test(namespace) || value.length > 200) throw invalid("Référence externe invalide.");
+    if (out.some((o) => o.namespace === namespace && o.value === value)) continue;
+    out.push({ namespace, value, note: String(r?.note ?? "").trim() || null });
+  }
+  return out;
+}
 
 export type ReturnPlace = { code: string; shortCode: string } | null;
 
@@ -96,6 +118,8 @@ export async function intakeCustomerReturn(db: WarehouseDb, input: ReturnIntakeI
   const name = String(input.name ?? "").trim();
   if (!name) throw invalid("Nom de l'article manquant.");
   const note = [input.returnRef ? `Retour ${input.returnRef}` : null, input.orderRef ? `commande ${input.orderRef}` : null, input.note?.trim() || null].filter(Boolean).join(" · ") || null;
+  const refs = cleanExternalRefs(input.externalRefs);
+  const surplus = input.origin === "NO_ORDER";
 
   const done = await runOperation(db, { opKey: input.opKey, kind: "RETURN_INTAKE", request: input, ctx }, async (tx) => {
     const landing = await landingTx(tx);
@@ -118,20 +142,26 @@ export async function intakeCustomerReturn(db: WarehouseDb, input: ReturnIntakeI
         ownerKind: "OWN",
         ownerPartnerId: null,
         agreementId: null,
-        originType: input.origin === "NO_ORDER" ? "RECOVERED" : "CUSTOMER_RETURN",
+        originType: surplus ? "RECOVERED" : "CUSTOMER_RETURN",
         locationId: landing.locationId,
         condition: input.ok ? "NEW" : "USED",
         boxCondition: input.ok ? "GOOD" : "UNKNOWN",
         conditionNote: input.ok ? null : input.note?.trim() || null,
         // The desk just looked at the pair: « ok » is the control. A doubt waits for customer service.
         qcState: input.ok ? "PASSED" : "QUARANTINE",
-        saleState: input.ok ? "STORAGE_ONLY" : "BLOCKED",
+        // A surplus buy (new pair, no customer) is ours to sell at once; a customer return waits for the owner's word.
+        saleState: !input.ok ? "BLOCKED" : surplus ? "SALE_AUTHORIZED" : "STORAGE_ONLY",
         movementType: "RECEIVE",
         note,
       },
       ctx,
       input.opKey
     );
+    for (const r of refs) {
+      await tx.$executeRaw(Prisma.sql`
+        INSERT INTO "WarehouseUnitExternalRef" ("id", "unitId", "namespace", "value", "note")
+        VALUES (${randomUUID()}, ${unit.id}, ${r.namespace}, ${r.value}, ${r.note})`);
+    }
     if (input.ok) {
       await ensurePutawayTaskTx(tx, { unitId: unit.id, siteId: landing.siteId, batchId: null, fromLocationId: landing.locationId, fromKind: "RECEIVING" }, ctx);
     }

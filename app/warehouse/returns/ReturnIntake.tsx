@@ -72,7 +72,7 @@ export function ReturnIntakePairs({ returnId, orderName, pairs, imageUrl }: { re
     })();
   }, [pairs, take]);
 
-  if (!pairs.length) return <p className="text-sm text-amber-700">Aucune paire lisible dans ce retour : la rentrer par Réception (scan du code-barres).</p>;
+  if (!pairs.length) return <p className="text-sm text-amber-700">Aucune paire lisible dans ce retour : la rentrer sur la page Réception (scan du code-barres de la boîte).</p>;
   return (
     <ul className="space-y-2">
       {rows.map((r, i) => (
@@ -112,7 +112,7 @@ export function ReturnIntakePairs({ returnId, orderName, pairs, imageUrl }: { re
             {r.error && !r.busy ? (
               <div className="text-sm text-red-700">
                 {r.error}
-                {!r.pair.gtin ? " — la rentrer par Réception en scannant son code-barres." : null}
+                {!r.pair.gtin ? " — la rentrer sur la page Réception en scannant le code-barres de la boîte." : null}
               </div>
             ) : null}
           </div>

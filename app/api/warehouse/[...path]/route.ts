@@ -14,8 +14,10 @@ import { setSaleLineSource } from "@/lib/warehouse/saleLines";
 import { setCatalogPriceSource } from "@/lib/warehouse/sales";
 import { setShippingSource } from "@/lib/warehouse/shipping";
 import { setShopStockSource } from "@/lib/warehouse/shopStock";
+import { setSurplusSource } from "@/lib/warehouse/surplus";
 import { channelSaleLineSource } from "@/lib/warehouseOrders/source";
 import { shippingSource } from "@/lib/warehouseShipping/source";
+import { surplusSource } from "@/lib/warehouseShipping/surplusSource";
 import { warehouseCatalogPriceSource } from "@/lib/warehouseCatalogPrices";
 import { shopStockSource } from "@/lib/warehouseShopStockSource";
 import { setCupsQueueLister, setLocalPrintSender } from "@/lib/warehouse/printing";
@@ -99,6 +101,8 @@ setVoidedUnitListener((db, facts) => undoSupplierReceiptOfVoidedUnit(db, facts))
 setShopStockSource(shopStockSource);
 // The shipping screen: every line still to ship on every channel, read-only.
 setShippingSource(shippingSource);
+// The order book's side of « this pair has no order any more » (packing and reception desks).
+setSurplusSource(surplusSource);
 /**
  * The catalogue price of our own pairs without a validated price (the price the Galaxus price file publishes): the
  * cheapest pair of a barcode, ours or a depositor's, is chosen on it. Read-only, one read per batch of barcodes.
