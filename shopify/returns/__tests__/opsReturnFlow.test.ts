@@ -35,8 +35,21 @@ import {
   pairsFromMarketplaceRow,
   refundShopifyReturn,
   refuseShopifyReturn,
+  returnTaskQuote,
   suggestedRefund,
 } from "../opsReturnFlow";
+
+describe("returnTaskQuote (what the return task shows before the sheet opens)", () => {
+  it("quotes a Shopify file by the rule, our fault without fee, an undelivered parcel in full on the card only", () => {
+    const base = { platform: "shopify", returnAmount: 150, returnReasonCode: "SIZE_CHANGE", currency: "CHF", externalReturnId: "gid://shopify/Return/1", rawJson: { order: { countryCode: "CH" } } };
+    expect(returnTaskQuote(base)).toEqual({ currency: "CHF", gross: 150, card: 142.5, storeCredit: 157.5, fullRefund: false });
+    expect(returnTaskQuote({ ...base, rawJson: { order: { countryCode: "FR" } } })).toMatchObject({ card: 150, fullRefund: true });
+    expect(returnTaskQuote({ ...base, returnReasonCode: "DEFECTIVE_ITEM" })).toEqual({ currency: "CHF", gross: 150, card: 150, storeCredit: 157.5, fullRefund: true });
+    expect(returnTaskQuote({ ...base, externalReturnId: "undeliverable:99601", returnReasonCode: "UNDELIVERABLE" })).toEqual({ currency: "CHF", gross: 150, card: 150, storeCredit: null, fullRefund: true });
+    expect(returnTaskQuote({ ...base, returnAmount: 0 })).toBeNull();
+    expect(returnTaskQuote({ ...base, platform: "galaxus" })).toBeNull();
+  });
+});
 
 const LINE = { id: "gid://shopify/ReturnLineItem/1", quantity: 1, sku: "SKU-1", unitAmount: 126, restockingFeePercent: 10 };
 

@@ -107,6 +107,10 @@ describe.skipIf(!URL)("SAV actions (journal and shop calls)", () => {
       refundReturn: async () => {
         throw new Error("no return refund in these tests");
       },
+      refuseReturn: async () => {
+        throw new Error("no return refusal in these tests");
+      },
+      completeReturnFile: async () => true,
     });
     return { actions, calls, notes };
   }

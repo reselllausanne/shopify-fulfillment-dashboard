@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agreementTerms, authorizeAction, authorizeReturnRefund, cancelMode, checkAddress, returnFileKey, returnRefundAction, returnRefundAgreementMethod, splitRefund, type Agreement } from "./actionRules";
+import { agreementTerms, authorizeAction, authorizeReturnRefund, authorizeReturnRefuse, cancelMode, checkAddress, overSelfDecideCap, returnFileKey, returnRefundAction, returnRefundAgreementMethod, splitRefund, type Agreement } from "./actionRules";
 import type { SavReturnFile } from "./returnFiles";
 import type { Decision, SavLine } from "./rules";
 
@@ -44,6 +44,23 @@ describe("who may press the button", () => {
     expect(gesture(30)).toEqual({ ok: true, requestId: "R1" });
     expect(gesture(31).ok).toBe(false);
   });
+  it("above 1000 CHF refunded on the order (what the shop refunded plus this action), the SAV asks Théo; his agreement opens it; Théo never asks", () => {
+    expect(overSelfDecideCap({ role: "sav", amount: 150, totalRefunded: 0, currency: "CHF" })).toBeNull();
+    expect(overSelfDecideCap({ role: "sav", amount: 150, totalRefunded: 850, currency: "CHF" })).toBeNull();
+    expect(overSelfDecideCap({ role: "sav", amount: 150.01, totalRefunded: 850, currency: "CHF" })).toMatch(/Au-delà de 1000 CHF.*1000\.01 CHF au total.*déjà remboursé sur cette commande : 850\.00 CHF/);
+    expect(overSelfDecideCap({ role: "admin", amount: 5000, totalRefunded: 0, currency: "CHF" })).toBeNull();
+    // A cancellation worth 1200 (the shop's quote, given once known).
+    expect(ask({ amount: 1200 })).toEqual({ ok: false, reason: expect.stringMatching(/c'est Théo qui décide.*Demander l'accord de Théo\.$/), ask: "AGREEMENT" });
+    expect(ask({ amount: 1200, agreements: [agreement()] })).toEqual({ ok: true, requestId: "R1" });
+    expect(ask({ amount: 1200, role: "admin" })).toEqual({ ok: true, requestId: null });
+    expect(ask({ amount: 200, totalRefunded: 900 }).ok).toBe(false);
+    expect(ask({ amount: null, totalRefunded: 900 })).toEqual({ ok: true, requestId: null });
+    // A gesture within its own ceiling still counts against the order's.
+    const gesture = [decision({ action: "GESTURE", lineId: null, amount: 20 })];
+    expect(ask({ kind: "GESTURE", lineId: null, amount: 15, decisions: gesture, totalRefunded: 990 })).toMatchObject({ ok: false, ask: "AGREEMENT" });
+    // An address change moves no money.
+    expect(ask({ kind: "ADDRESS_CHANGE", lineId: null, amount: 1200, decisions: [decision({ action: "ADDRESS_CHANGE", lineId: null })], totalRefunded: 900 })).toEqual({ ok: true, requestId: null });
+  });
 });
 
 describe("refunding a return file from the order file", () => {
@@ -72,25 +89,75 @@ describe("refunding a return file from the order file", () => {
     expect(refund()).toEqual({ ok: true, requestId: null });
     expect(refund({ role: "logistics" }).ok).toBe(false);
   });
-  it("a missing price stays refused for everyone", () => {
-    expect(refund({ quote: { ...inTime, gross: 0 } })).toEqual({ ok: false, reason: expect.stringMatching(/prix des articles retournés est introuvable/) });
-    expect(refund({ quote: { ...inTime, gross: 0 }, role: "admin", agreements: [agreed({ amount: 100 })] }).ok).toBe(false);
+  it("a missing price: the SAV asks Théo for an amount, Théo types his own", () => {
+    expect(refund({ quote: { ...inTime, gross: 0 } })).toEqual({ ok: false, reason: expect.stringMatching(/prix des articles retournés est introuvable.*Demander l'accord de Théo, avec le montant/), ask: "AMOUNT" });
+    expect(refund({ quote: { ...inTime, gross: 0 }, role: "admin" })).toEqual({ ok: true, requestId: null });
+    expect(refund({ quote: { ...inTime, gross: 0 }, agreements: [agreed({ amount: 100 })] })).toEqual({ ok: true, requestId: "R1", maxAmount: 100 });
   });
-  it("an article not found on the order (catalogue price) is refused, even for Théo, until he agrees on an amount", () => {
+  it("no refusal ever sends anyone to « Suivi des retours »: the sheet is the only door", () => {
+    for (const localStatus of ["pending_receipt", "failed", "canceled", "rejected", "completed", "refunding", "weird"]) {
+      const r = refund({ file: file({ localStatus }) });
+      expect(r.ok, localStatus).toBe(false);
+      expect(!r.ok && r.reason, localStatus).not.toMatch(/Suivi des retours/);
+    }
+    expect(refund({ file: file({ localStatus: "pending_receipt" }) })).toEqual({ ok: false, reason: expect.stringMatching(/le remboursement se débloque ici après le contrôle/) });
+  });
+  it("a defect or a wrong article: no fee, Théo decides; his agreement on « Retour » opens it for the SAV", () => {
+    const defect = file({ reasonCode: "DEFECTIVE_ITEM", reasonLabel: "Article reçu défectueux" });
+    expect(refund({ file: defect })).toEqual({ ok: false, reason: "Motif « Article reçu défectueux » : défaut ou mauvais article, ce n'est pas un retour volontaire (remboursé sans frais de retour). Théo décide. Demander l'accord de Théo.", ask: "AGREEMENT" });
+    expect(refund({ file: defect, role: "admin" })).toEqual({ ok: true, requestId: null });
+    expect(refund({ file: defect, agreements: [agreed({ action: "RETURN" })] })).toEqual({ ok: true, requestId: "R1" });
+    expect(refund({ file: defect, agreements: [agreed()] })).toEqual({ ok: true, requestId: "R1" });
+    // The 14 days do not apply to our own fault.
+    expect(refund({ file: defect, quote: late, agreements: [agreed()] })).toEqual({ ok: true, requestId: "R1" });
+    // A defective pair found worn at the check still needs an amount.
+    expect(refund({ file: { ...defect, inspection: { condition: "worn", restocked: false, note: null } } })).toMatchObject({ ok: false, ask: "AMOUNT" });
+  });
+  it("a parcel that came back undelivered: paid back in full on the card by the SAV alone, never as store credit", () => {
+    const back = file({ reasonCode: "UNDELIVERABLE", reasonLabel: "Colis non livré, revenu à l'expéditeur", undeliverable: true });
+    const full = { ...noDelivery, card: { amount: 150, fee: 0, feePercent: 0 }, storeCredit: { amount: 150, bonus: 0, bonusPercent: 0 } };
+    expect(refund({ file: back, quote: full })).toEqual({ ok: true, requestId: null });
+    expect(refund({ file: back, quote: { ...late, ...full } })).toEqual({ ok: true, requestId: null });
+    expect(refund({ file: back, quote: full, method: "STORE_CREDIT" })).toEqual({ ok: false, reason: expect.stringMatching(/pas en avoir/) });
+    expect(refund({ file: back, quote: { ...full, gross: 0 } })).toMatchObject({ ok: false, ask: "AMOUNT" });
+    expect(refund({ file: back, quote: { ...full, gross: 0 }, role: "admin" })).toEqual({ ok: true, requestId: null });
+    expect(refund({ file: back, quote: full, totalRefunded: 900 })).toMatchObject({ ok: false, ask: "AGREEMENT" });
+    expect(refund({ file: { ...back, localStatus: "pending_receipt" }, quote: full }).ok).toBe(false);
+  });
+  it("above 1000 CHF refunded on the order, the SAV asks Théo; his agreement on the return opens it", () => {
+    const dear = { ...inTime, gross: 1200, card: { amount: 1140, fee: 60, feePercent: 5 }, storeCredit: { amount: 1260, bonus: 60, bonusPercent: 5 } };
+    expect(refund({ quote: dear })).toEqual({ ok: false, reason: expect.stringMatching(/^Au-delà de 1000 CHF remboursés sur une commande, c'est Théo qui décide : 1140\.00 CHF au total avec cette action\. Demander l'accord de Théo\.$/), ask: "AGREEMENT" });
+    expect(refund({ quote: dear, role: "admin" })).toEqual({ ok: true, requestId: null });
+    expect(refund({ quote: dear, agreements: [agreed()] })).toEqual({ ok: true, requestId: "R1" });
+    expect(refund({ quote: dear, agreements: [agreed({ amount: 1000 })] })).toEqual({ ok: true, requestId: "R1", maxAmount: 1000 });
+    expect(refund({ totalRefunded: 900 })).toMatchObject({ ok: false, ask: "AGREEMENT", reason: expect.stringMatching(/déjà remboursé sur cette commande : 900\.00 CHF/) });
+    expect(refund({ totalRefunded: 850 })).toEqual({ ok: true, requestId: null });
+    // Without the amounts of the quote, the gross counts.
+    expect(refund({ quote: { ...inTime, gross: 1001 } })).toMatchObject({ ok: false, ask: "AGREEMENT" });
+  });
+  it("refusing a return: the SAV and Théo, once the parcel is checked; never an undelivered parcel", () => {
+    expect(authorizeReturnRefuse({ role: "sav", file: file() })).toEqual({ ok: true, requestId: null });
+    expect(authorizeReturnRefuse({ role: "admin", file: file() })).toEqual({ ok: true, requestId: null });
+    expect(authorizeReturnRefuse({ role: "logistics", file: file() }).ok).toBe(false);
+    expect(authorizeReturnRefuse({ role: "sav", file: file({ localStatus: "pending_receipt" }) })).toEqual({ ok: false, reason: expect.stringMatching(/le refus se débloque ici après le contrôle/) });
+    expect(authorizeReturnRefuse({ role: "sav", file: file({ localStatus: "rejected" }) })).toEqual({ ok: false, reason: expect.stringMatching(/déjà été refusé/) });
+    expect(authorizeReturnRefuse({ role: "sav", file: file({ undeliverable: true }) })).toEqual({ ok: false, reason: expect.stringMatching(/pas de retour Shopify à refuser/) });
+  });
+  it("an article not found on the order (catalogue price) waits for Théo's amount; Théo refunds it himself", () => {
     expect(refund({ file: unmatched })).toEqual({
       ok: false,
       reason: expect.stringMatching(/^Article pas retrouvé sur la commande : le prix payé n'est pas connu \(prix catalogue du dossier de retour\)\. Montant à confirmer par Théo\. Demander l'accord de Théo, avec le montant à rembourser\.$/),
       ask: "AMOUNT",
     });
-    expect(refund({ file: unmatched, role: "admin" })).toEqual({ ok: false, reason: expect.stringMatching(/pas retrouvé sur la commande.*Faire le remboursement dans « Suivi des retours »/) });
+    expect(refund({ file: unmatched, role: "admin" })).toEqual({ ok: true, requestId: null });
     // An agreement without an amount does not settle a price nobody knows. No line to name: the agreement names the file.
     expect(refund({ file: unmatched, agreements: [agreed({ lineId: returnFileKey("r1") })] })).toMatchObject({ ok: false, ask: "AMOUNT", reason: expect.stringMatching(/L'accord de Théo ne donne pas de montant\. Montant à confirmer par Théo/) });
     expect(refund({ file: unmatched, agreements: [agreed({ lineId: returnFileKey("r1"), amount: 120 })] })).toEqual({ ok: true, requestId: "R1", maxAmount: 120 });
     expect(refund({ file: unmatched, role: "admin", agreements: [agreed({ lineId: returnFileKey("r1"), amount: 120 })] })).toEqual({ ok: true, requestId: "R1", maxAmount: 120 });
   });
-  it("an unknown delivery date is refused, even for Théo, until he agrees", () => {
+  it("an unknown delivery date: the SAV asks Théo's agreement; Théo refunds himself", () => {
     expect(refund({ quote: noDelivery })).toEqual({ ok: false, reason: "Date de livraison inconnue : le délai de 14 jours ne peut pas être vérifié. Demander l'accord de Théo.", ask: "AGREEMENT" });
-    expect(refund({ quote: noDelivery, role: "admin" })).toEqual({ ok: false, reason: expect.stringMatching(/^Date de livraison inconnue.*Faire le remboursement dans « Suivi des retours »\.$/) });
+    expect(refund({ quote: noDelivery, role: "admin" })).toEqual({ ok: true, requestId: null });
     expect(refund({ quote: noDelivery, agreements: [agreed({ action: "RETURN" })] })).toEqual({ ok: true, requestId: "R1" });
     expect(refund({ quote: noDelivery, agreements: [agreed()] })).toEqual({ ok: true, requestId: "R1" });
     expect(refund({ quote: noDelivery, agreements: [agreed({ lineId: "999" })] }).ok).toBe(false);

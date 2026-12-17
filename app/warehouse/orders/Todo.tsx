@@ -22,9 +22,10 @@ const KIND: Record<TodoIssueKind, { label: string; tone: "red" | "amber" | "slat
   SUPPLIER_CANCELLED: { label: "Achat annulé", tone: "red" },
   NO_TRACKING: { label: "Sans suivi", tone: "amber" },
   LATE: { label: "En retard", tone: "red" },
+  ARRIVED_UNSCANNED: { label: "Livrée, jamais scannée", tone: "amber" },
   OLD: { label: "Trop ancienne", tone: "slate" },
 };
-const ORDER: TodoIssueKind[] = ["SUPPLIER_CANCELLED", "TO_BUY", "LATE", "NO_TRACKING", "OLD"];
+const ORDER: TodoIssueKind[] = ["SUPPLIER_CANCELLED", "TO_BUY", "LATE", "ARRIVED_UNSCANNED", "NO_TRACKING", "OLD"];
 const chf = (v: number | null) => (v == null ? "—" : `${Math.round(v)} CHF`);
 const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("fr-CH", { day: "2-digit", month: "2-digit", timeZone: "Europe/Zurich" }) : null);
 const JSON_HEADERS = { "content-type": "application/json" };
@@ -39,7 +40,7 @@ async function post<T extends Answer>(url: string, body: unknown, headers: Recor
 
 /** The counts of one part of the to-do, the way the server counts the whole. */
 function countsOf(units: TodoUnit[]): TodoResult["counts"] {
-  const c = { TO_BUY: 0, SUPPLIER_CANCELLED: 0, NO_TRACKING: 0, LATE: 0, OLD: 0, total: units.length, express: 0, restock: 0 };
+  const c = { TO_BUY: 0, SUPPLIER_CANCELLED: 0, NO_TRACKING: 0, LATE: 0, ARRIVED_UNSCANNED: 0, OLD: 0, total: units.length, express: 0, restock: 0 };
   for (const u of units) {
     c[u.issue.kind] += 1;
     if (u.express) c.express += 1;
@@ -340,6 +341,16 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo, search, extr
     if (!window.confirm(`${head(u)}\n\nCette paire est déjà partie chez le client ? Elle sort de la liste (rien n'est envoyé au canal).`)) return;
     void run(u, () => post("/api/orderbook/mark", { channel: u.channel, lineRef: u.lineRef, unitIndex: u.unitIndex, state: "HANDED_OVER", source: "OPERATOR", note: "Marquée expédiée à la main." }), () => "retirée de la liste.");
   };
+  // A purchase a person knows more about than the jobs do: the parcel is here, or the supplier cancelled it.
+  const received = (u: TodoUnit) => {
+    if (!window.confirm(`${head(u)}\n\nLa paire est arrivée au dépôt ? Elle passe « arrivée » dans le carnet (la scanner ensuite pour l'étiqueter).`)) return;
+    void run(u, () => post("/api/orderbook/supply", { channel: u.channel, lineRef: u.lineRef, unitIndex: u.unitIndex, received: true }), (a) => a.message ?? "paire marquée arrivée.");
+  };
+  const purchaseCancelled = (u: TodoUnit) => {
+    if (!window.confirm(`${head(u)}\n\nL'achat chez ${u.supplier.name ?? "le fournisseur"} est annulé ? La paire repasse « à acheter » (l'acheteur automatique peut la racheter).`)) return;
+    void run(u, () => post("/api/orderbook/supply", { channel: u.channel, lineRef: u.lineRef, unitIndex: u.unitIndex, cancel: true }), (a) => a.message ?? "achat annulé, paire à racheter.");
+  };
+  const bought = (u: TodoUnit) => Boolean(u.supplier.ref) && (u.state === "BOUGHT" || u.state === "IN_TRANSIT");
   const galaxus = (u: TodoUnit) => u.channel === "GALAXUS_DIRECT" || u.channel === "GALAXUS_WAREHOUSE";
   const entries = entriesOf(rows, d?.groups ?? [], kind === "TO_BUY" || section === "TO_BUY");
   const bare = Boolean(only);
@@ -397,6 +408,16 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo, search, extr
         {!u.supplier.ref ? (
           <Btn size="sm" busy={busy === u.id} onClick={() => setEntering({ u, form: emptySupply(u) })} title="Pour une paire achetée ailleurs : fournisseur, référence, numéro de colis">
             Saisir l'achat
+          </Btn>
+        ) : null}
+        {bought(u) ? (
+          <Btn size="sm" busy={busy === u.id} onClick={() => received(u)} title="Le colis du fournisseur est là : la paire passe « arrivée », à scanner ensuite">
+            Reçue
+          </Btn>
+        ) : null}
+        {bought(u) ? (
+          <Btn size="sm" variant="ghost" busy={busy === u.id} onClick={() => purchaseCancelled(u)} title="Le fournisseur a annulé ou remboursé l'achat : la paire repasse à acheter">
+            Achat annulé (à racheter)
           </Btn>
         ) : null}
         {isAdmin && u.task?.actions.includes("hold") ? (

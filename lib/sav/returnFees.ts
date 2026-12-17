@@ -47,6 +47,18 @@ export function isVoluntaryReturnReason(code: string | null | undefined): boolea
   return !/DEFECT|DAMAGE|WRONG_ITEM|NOT_AS_DESCRIBED|NON_CONFORM/.test(c);
 }
 
+/**
+ * The fee policy of one return file (2026-12-17):
+ * - a voluntary return: the rule as it stands (card −5 %, store credit +5 %, EU in full);
+ * - a defect or a wrong article (our fault): no fee on the card, the store credit bonus stays (the customer's choice);
+ * - a parcel that came back undelivered (no Shopify return behind it): what was paid, in full, no fee and no bonus.
+ */
+export function feePolicyFor(file: { reasonCode: string | null | undefined; undeliverable?: boolean | null }, policy: ReturnFeePolicy = RETURN_FEE_POLICY): ReturnFeePolicy {
+  if (file.undeliverable) return { ...policy, cardFeePercent: 0, storeCreditBonusPercent: 0 };
+  if (!isVoluntaryReturnReason(file.reasonCode)) return { ...policy, cardFeePercent: 0 };
+  return policy;
+}
+
 const DAY = 86_400_000;
 const ZURICH_DAY = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Zurich", year: "numeric", month: "2-digit", day: "2-digit" });
 
