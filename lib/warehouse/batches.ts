@@ -417,6 +417,10 @@ async function boxForPiecesTx(
 ): Promise<{ itemId: string; box: CaseRow | null; refilled: boolean; placedHere: boolean; locationId: string }> {
   if (input.caseCode) {
     const c = await lockCaseForRefillTx(tx, { code: input.caseCode, siteId: batch.siteId, itemId: input.itemId });
+    // The pieces take the box's owner: a batch of another owner must not fill it (they would be sold under the wrong terms).
+    if (!input.ownerUnknown && (c.ownerKind !== batch.ownerKind || (c.ownerPartnerId ?? null) !== (batch.ownerPartnerId ?? null))) {
+      throw conflict("CONFLICT", `${c.code} appartient à un autre propriétaire que ce lot : rien n'a été ajouté. Recevoir ces pièces dans une autre boîte.`, { caseOwnerKind: c.ownerKind });
+    }
     if (c.locationId) return { itemId: c.itemId, box: c, refilled: true, placedHere: false, locationId: c.locationId };
     // A box recorded before boxes had a place of their own: it takes one where it is refilled.
     await placeCaseTx(tx, c, input.locationId, { force: true });
@@ -536,6 +540,7 @@ export async function receiveUnit(db: WarehouseDb, input: ReceiveUnitInput, ctx:
       return rows[0] ?? null;
     };
 
+    const refillBox = box && target.refilled ? box : null;
     let first: UnitRow | null = null;
     let line: { id: string; lineNo: number; expectedQty: number | null; receivedQty: number } | null = null;
     let exception: ReceiveUnitResult["exception"] = null;
@@ -550,10 +555,11 @@ export async function receiveUnit(db: WarehouseDb, input: ReceiveUnitInput, ctx:
           siteId: batch.siteId,
           siteCode: batch.siteCode,
           itemId: item[0].id,
-          // A23: an unexpected box inherits no supposed owner, price or right.
-          ownerKind: surplus ? "UNKNOWN" : batch.ownerKind,
-          ownerPartnerId: surplus ? null : batch.ownerPartnerId,
-          agreementId: surplus ? null : batch.agreementId,
+          // A23: an unexpected box inherits no supposed owner, price or right. A piece put in an existing box takes the
+          // box's own owner and terms (the box is one owner's; the surplus check still opens below).
+          ownerKind: refillBox ? refillBox.ownerKind : surplus ? "UNKNOWN" : batch.ownerKind,
+          ownerPartnerId: refillBox ? refillBox.ownerPartnerId : surplus ? null : batch.ownerPartnerId,
+          agreementId: refillBox ? refillBox.agreementId : surplus ? null : batch.agreementId,
           originType: FLOW_ORIGIN[batch.flow],
           originBatchId: batch.id,
           originLineId: pieceLine?.id ?? null,
@@ -933,6 +939,7 @@ export async function stockTakeCreateUnit(db: WarehouseDb, input: StockTakeCreat
       for (const p of await lockCasePiecesTx(tx, box)) await recordCountScanTx(tx, session, p.id, "FOUND_HERE");
     }
     const exceptions: { id: string; type: string }[] = [];
+    const refillBox = box && target.refilled ? box : null;
     let first: UnitRow | null = null;
     let line: StockTakeCreateResult["line"] = null;
     const unitIds: string[] = [];
@@ -948,9 +955,9 @@ export async function stockTakeCreateUnit(db: WarehouseDb, input: StockTakeCreat
           siteId: batch.siteId,
           siteCode: batch.siteCode,
           itemId: item[0].id,
-          ownerKind: uncertain ? "UNKNOWN" : batch.ownerKind,
-          ownerPartnerId: uncertain ? null : batch.ownerPartnerId,
-          agreementId: uncertain ? null : batch.agreementId,
+          ownerKind: refillBox ? refillBox.ownerKind : uncertain ? "UNKNOWN" : batch.ownerKind,
+          ownerPartnerId: refillBox ? refillBox.ownerPartnerId : uncertain ? null : batch.ownerPartnerId,
+          agreementId: refillBox ? refillBox.agreementId : uncertain ? null : batch.agreementId,
           originType: "STOCK_TAKE",
           originBatchId: batch.id,
           originLineId: pieceLine?.id ?? null,

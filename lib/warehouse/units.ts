@@ -1351,6 +1351,14 @@ export async function moveCaseTx(
   const from = box.locationId;
   const pieces = await lockCasePiecesTx(tx, box);
   const { overCapacity } = await placeCaseTx(tx, box, to.id, { consumeReservation: opts.consumeReservation, force: opts.force, acceptManualFull: opts.acceptManualFull });
+  // A piece of this box already standing where the box arrives (taken out earlier, "this piece alone") counted one
+  // place of its own there; it is in the box now, which has its own: give that place back.
+  if (from !== to.id) {
+    const alreadyThere = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+      SELECT "id" FROM "WarehouseUnit"
+      WHERE "caseId" = ${box.id} AND "presence" = 'PRESENT' AND "currentLocationId" = ${to.id} ORDER BY "id" FOR UPDATE`);
+    for (let i = 0; i < alreadyThere.length; i += 1) await moveOccupancyTx(tx, { fromId: to.id, toId: null });
+  }
   const moved: UnitRow[] = [];
   for (const piece of pieces) {
     if (piece.id !== opts.taskUnitId) await releaseActiveTaskTx(tx, piece.id, "BOX_MOVED");
@@ -1566,6 +1574,9 @@ export async function changeUnitOwner(
     const unit = await lockUnitTx(tx, input.unitId);
     assertExpectedVersion(unit, input.expectedVersion);
     if (unit.ownerKind === input.ownerKind && unit.ownerPartnerId === ownerPartnerId) return done(tx, unit.id);
+    if (await lockCaseOfPieceTx(tx, unit)) {
+      throw conflict("UNIT_STATE_CONFLICT", "Cette pièce est dans une boîte : la boîte a un seul propriétaire. La sortir de la boîte d'abord (déplacement « cette pièce seule »).");
+    }
     if (ownerPartnerId) {
       const p = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`SELECT "id" FROM "Partner" WHERE "id" = ${ownerPartnerId}`);
       if (!p[0]) throw notFound("Partenaire");
@@ -1607,6 +1618,9 @@ export async function correctUnitItem(
     const unit = await lockUnitTx(tx, input.unitId);
     assertExpectedVersion(unit, input.expectedVersion);
     if (unit.itemId === input.itemId) return done(tx, unit.id);
+    if (await lockCaseOfPieceTx(tx, unit)) {
+      throw conflict("UNIT_STATE_CONFLICT", "Cette pièce est dans une boîte : la boîte ne contient qu'un seul article. La sortir de la boîte d'abord (déplacement « cette pièce seule »).");
+    }
     const item = await tx.$queryRaw<{ id: string; status: string }[]>(Prisma.sql`SELECT "id", "status" FROM "WarehouseItem" WHERE "id" = ${input.itemId}`);
     if (!item[0] || item[0].status === "MERGED") throw notFound("Article");
     await tx.$executeRaw(Prisma.sql`
