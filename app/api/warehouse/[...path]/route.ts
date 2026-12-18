@@ -8,6 +8,8 @@ import { cachedLookupGtinOnline, lookupStyleOnline } from "@/lib/warehouseGtinLo
 import { handleStaffRequest } from "@/lib/warehouse/api/http";
 import { staffRoutes } from "@/lib/warehouse/api/staff";
 import { setLiveCatalogLookup, setStyleCatalogLookup } from "@/lib/warehouse/items";
+import { setSecondOpinionSearch } from "@/lib/warehouse/gtinSecondOpinion";
+import { serpApiSearch } from "@/shopify/restock/findBrandPageByGtin";
 import { setReceivedUnitListener, setVoidedUnitListener } from "@/lib/warehouse/receiveHook";
 import { setReturnTaskOpener } from "@/lib/warehouse/returnHook";
 import { setDepartureHandlers } from "@/lib/warehouse/departureHook";
@@ -68,6 +70,9 @@ setLiveCatalogLookup(cachedLookupGtinOnline);
 setDepartureHandlers({ scan: (conn, input, ctx) => scanDeparture(conn, input, ctx), board: () => departureBoard() });
 /** A typed style code (HQ8716) asks KickDB for the model and every size. */
 setStyleCatalogLookup(lookupStyleOnline);
+/** Second opinion on a barcode StockX names (StockX can be wrong; Barcodes.gg copies it): one Google search per code. */
+const serpKey = process.env.SERPAPI_KEY?.trim();
+setSecondOpinionSearch(serpKey ? serpApiSearch(serpKey) : null);
 
 /**
  * Sales link (WAREHOUSE_SALES_LINK_ENABLED, off by default): the order lines to ship from our stock come from

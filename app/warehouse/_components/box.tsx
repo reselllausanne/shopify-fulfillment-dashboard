@@ -411,6 +411,7 @@ export function ConfirmBoxCard({
   confirmLabel,
   onConfirm,
   onCancel,
+  onWrongModel,
   busy,
   disabled,
   disabledReason,
@@ -423,6 +424,8 @@ export function ConfirmBoxCard({
   confirmLabel: string;
   onConfirm: () => void;
   onCancel: () => void;
+  /** The barcode points to another model (a wrong code on StockX happens): search the right one, keeping the code read. */
+  onWrongModel?: () => void;
   busy: boolean;
   disabled?: boolean;
   disabledReason?: string;
@@ -539,6 +542,11 @@ export function ConfirmBoxCard({
           Annuler
           <kbd className="ml-1 hidden rounded border border-slate-300 px-1.5 py-0.5 text-xs font-medium dark:border-slate-600 sm:inline">Échap</kbd>
         </Btn>
+        {onWrongModel && ident.gtin ? (
+          <Btn size="xl" disabled={busy} onClick={onWrongModel} title="Le code-barres sera rattaché au modèle choisi : les prochains scans le trouveront.">
+            Pas ce modèle
+          </Btn>
+        ) : null}
         {disabled && disabledReason ? <span className="text-sm text-amber-700 dark:text-amber-400">{disabledReason}</span> : null}
       </div>
     </div>
