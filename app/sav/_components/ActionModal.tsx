@@ -26,6 +26,7 @@ const TITLES: Record<SavActionKind, string> = {
   REFUND_SHIPPING: "Rembourser la livraison",
   ADDRESS_CHANGE: "Changer l'adresse de livraison",
   RETURN_REFUND: "Rembourser le retour",
+  RETURN_REFUSE: "Refuser le retour",
 };
 
 /** Shown at the confirmation step while SAV_ACTIONS_ENABLED is off (the server refuses anyway). */
@@ -76,6 +77,9 @@ export function ActionModal({
   const [amount, setAmount] = useState(target.amount ? String(target.amount) : "");
   const [address, setAddress] = useState<AddressFields>(target.address ?? EMPTY_ADDRESS);
   const [method, setMethod] = useState<ReturnRefundMethod>(target.method ?? "STORE_CREDIT");
+  // Théo's own amount on a return refund (the server says whether he may type one; once seen, the box stays).
+  const [ownAmount, setOwnAmount] = useState("");
+  const [canTypeAmount, setCanTypeAmount] = useState(false);
   const [note, setNote] = useState("");
   const [notifyCustomer, setNotifyCustomer] = useState(true);
   const [preview, setPreview] = useState<ActionPreview | null>(null);
@@ -94,20 +98,23 @@ export function ActionModal({
 
   const needsInput = target.kind === "GESTURE" || target.kind === "ADDRESS_CHANGE";
   const isReturn = target.kind === "RETURN_REFUND";
+  const isRefuse = target.kind === "RETURN_REFUSE";
   const parsedAmount = amount.trim() === "" ? null : Number(amount.replace(",", "."));
   const amountOk = parsedAmount !== null && Number.isFinite(parsedAmount) && parsedAmount > 0;
+  const parsedOwn = ownAmount.trim() === "" ? null : Number(ownAmount.replace(",", "."));
+  const ownOk = parsedOwn === null || (Number.isFinite(parsedOwn) && parsedOwn > 0);
 
   const body = useCallback(
     () => ({
       order,
       kind: target.kind,
       lineId: target.lineId,
-      amount: target.kind === "GESTURE" ? parsedAmount : null,
+      amount: target.kind === "GESTURE" ? parsedAmount : isReturn && ownOk ? parsedOwn : null,
       address: target.kind === "ADDRESS_CHANGE" ? address : null,
-      returnId: isReturn ? (target.returnId ?? null) : null,
+      returnId: isReturn || isRefuse ? (target.returnId ?? null) : null,
       method: isReturn ? method : null,
     }),
-    [order, target, parsedAmount, address, isReturn, method]
+    [order, target, parsedAmount, address, isReturn, isRefuse, method, parsedOwn, ownOk]
   );
 
   const load = useCallback(async () => {
@@ -118,6 +125,7 @@ export function ActionModal({
       const r = await savApi<{ preview: ActionPreview }>("/api/sav/actions/preview", body());
       if (mine === call.current) {
         setPreview(r.preview);
+        if (r.preview.amountEditable) setCanTypeAmount(true);
         if (r.preview.returnQuote) {
           setLastQuote(r.preview.returnQuote);
           setLastCap(r.preview.authorization.ok ? (r.preview.authorization.maxAmount ?? null) : null);
@@ -151,8 +159,9 @@ export function ActionModal({
     setError(null);
   };
 
+  const reasonMissing = isRefuse && note.trim().length === 0;
   const confirm = async () => {
-    if (!preview || !preview.enabled || partial) return;
+    if (!preview || !preview.enabled || partial || reasonMissing) return;
     setBusy(true);
     setError(null);
     try {
@@ -202,7 +211,9 @@ export function ActionModal({
             ? `Rembourser ${fmtMoney(preview.amount, currency)} sur la carte`
             : preview.mode === "RETURN_STORE_CREDIT"
               ? `Créer un avoir de ${fmtMoney(preview.amount, currency)}`
-              : `Rembourser ${fmtMoney(preview.amount, currency)}`;
+              : preview.mode === "RETURN_REFUSE"
+                ? "Refuser le retour (fermer sans rembourser)"
+                : `Rembourser ${fmtMoney(preview.amount, currency)}`;
   const quote = preview?.returnQuote ?? lastQuote;
   const draft = preview && customerMessage ? customerMessage(preview, target.kind === "ADDRESS_CHANGE" ? address : null) : null;
   // What Théo is asked from a refused return refund: his agreement, or his agreement on an amount (worn pair, price unknown).
@@ -295,6 +306,31 @@ export function ActionModal({
           </div>
         ) : null}
 
+        {isReturn && canTypeAmount ? (
+          // Théo only: his amount replaces the rule's (a deduction on a worn pair, a price the order does not give).
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="block flex-1 text-sm">
+              <span className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">Montant à rembourser ({currency}) : vide = montant de la règle</span>
+              <input
+                value={ownAmount}
+                onChange={(e) => edit(setOwnAmount)(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && ownOk) void load();
+                }}
+                inputMode="decimal"
+                className={fieldCls}
+                aria-invalid={!ownOk}
+                disabled={busy || partial !== null}
+              />
+            </label>
+            {!preview ? (
+              <Btn variant="primary" busy={loading} disabled={!ownOk} onClick={() => void load()}>
+                Recalculer
+              </Btn>
+            ) : null}
+          </div>
+        ) : null}
+
         {needsInput && !preview ? (
           <Btn variant="primary" busy={loading} disabled={target.kind === "GESTURE" && !amountOk} onClick={() => void load()}>
             Voir ce qui sera fait
@@ -364,21 +400,21 @@ export function ActionModal({
             ) : null}
             {allowed && preview.enabled && !partial ? (
               <>
-                {preview.mode !== "ADDRESS_CHANGE" && !isReturn ? (
+                {preview.mode !== "ADDRESS_CHANGE" && !isReturn && !isRefuse ? (
                   <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
                     <input type="checkbox" checked={notifyCustomer} onChange={(e) => setNotifyCustomer(e.target.checked)} />
                     Envoyer au client l&apos;e-mail automatique de la boutique
                   </label>
                 ) : null}
                 <label className="block text-sm">
-                  <span className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">Note interne (facultatif)</span>
-                  <input value={note} onChange={(e) => setNote(e.target.value)} className={fieldCls} />
+                  <span className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">{isRefuse ? "Raison du refus (obligatoire : écrite sur le dossier et dans la tâche SAV)" : "Note interne (facultatif)"}</span>
+                  <input value={note} onChange={(e) => setNote(e.target.value)} className={fieldCls} aria-invalid={reasonMissing} placeholder={isRefuse ? "Paire portée, semelle marquée ; client prévenu…" : undefined} autoFocus={isRefuse} />
                 </label>
               </>
             ) : null}
             {allowed && !preview.enabled ? (
               <Banner tone="blue">
-                <span className="font-semibold">{ACTIONS_OFF_TEXT}.</span> Rien n&apos;est fait d&apos;ici : faire l&apos;opération là où elle se fait aujourd&apos;hui (Shopify{isReturn ? ", « Suivi des retours »" : ""}), avec ces montants.
+                <span className="font-semibold">{ACTIONS_OFF_TEXT}.</span> Rien n&apos;est fait d&apos;ici tant que Théo ne les a pas activées (SAV_ACTIONS_ENABLED) : lui écrire, avec ces montants.
               </Banner>
             ) : null}
           </div>
@@ -406,7 +442,7 @@ export function ActionModal({
             {partial ? "Fermer" : "Fermer sans rien faire"}
           </Btn>
           {preview && allowed && !partial ? (
-            <Btn variant={preview.reversible ? "primary" : "danger"} busy={busy} disabled={!preview.enabled || loading} onClick={() => void confirm()}>
+            <Btn variant={preview.reversible ? "primary" : "danger"} busy={busy} disabled={!preview.enabled || loading || reasonMissing} onClick={() => void confirm()}>
               {confirmLabel}
             </Btn>
           ) : null}

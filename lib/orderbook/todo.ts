@@ -1,6 +1,7 @@
 import { isStockxAutoBuyExcluded } from "@/lib/stockxAutoCheckout/precheckAvailability";
 import type { OpsAction, OpsChannel, OpsSeverity, OpsTaskType } from "@/lib/ops/lineTaskState";
 import { buildOpsTasks, type OpsBuyerStatusDto, type OpsTaskDto } from "@/lib/ops/opsTasks";
+import { businessDaysBetween } from "@/lib/sav/rules";
 import { LATE_SUPPLY_AFTER_DAYS } from "@/lib/sav/today";
 import { BLOCKED_AFTER_DAYS, NO_TRACKING_AFTER_DAYS } from "@/lib/warehouse/shipping";
 import { allocateShelf, productKey, type Allocation, type Shelf } from "./allocation";
@@ -16,7 +17,7 @@ import { CHANNEL_LABEL, STATE_LABEL, type Channel, type UnitState } from "./type
  * what the automatic buyer tried and why it stopped, when it did.
  */
 
-export type TodoIssueKind = "TO_BUY" | "SUPPLIER_CANCELLED" | "NO_TRACKING" | "LATE" | "OLD";
+export type TodoIssueKind = "TO_BUY" | "SUPPLIER_CANCELLED" | "NO_TRACKING" | "LATE" | "ARRIVED_UNSCANNED" | "OLD";
 export type TodoIssue = { kind: TodoIssueKind; text: string };
 
 export type TodoTask = {
@@ -124,7 +125,10 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
 const days = (from: Date, now: Date) => Math.max(0, Math.floor((now.getTime() - from.getTime()) / DAY));
 const day = (d: Date) => d.toLocaleDateString("fr-CH", { day: "2-digit", month: "2-digit", timeZone: "Europe/Zurich" });
 
-type UnitFacts = Pick<BookUnit, "state" | "orderedAt" | "supplierRef" | "supplierName" | "tracking" | "eta" | "purchasedAt" | "supplyCancelledAt">;
+type UnitFacts = Pick<BookUnit, "state" | "stateAt" | "stateSource" | "orderedAt" | "supplierRef" | "supplierName" | "tracking" | "eta" | "purchasedAt" | "supplyCancelledAt">;
+
+/** After this many working days, a pair the supplier calls delivered but nobody scanned is to be looked for. */
+export const ARRIVED_UNSCANNED_AFTER_BUSINESS_DAYS = 1;
 
 /** What the shelves say about a unit nothing was bought for: a pair serves it, or none is left. Null: not asked. */
 export type ShelfWord = "SERVED" | "SHORT" | null;
@@ -137,6 +141,10 @@ export function issueOf(u: UnitFacts, now: Date, shelf: ShelfWord = null): TodoI
   if (u.state === "IN_STOCK" && shelf === "SHORT") return { kind: "TO_BUY", text: "Vendue sur stock, plus de paire en rayon." };
   if (u.supplyCancelledAt && u.state === "ORDERED") return { kind: "SUPPLIER_CANCELLED", text: `Achat annulé par le fournisseur le ${day(u.supplyCancelledAt)} : on cherche un nouveau vendeur (rachat automatique, client prévenu).` };
   if (u.state === "ORDERED") return { kind: "TO_BUY", text: age === 0 ? "Pas encore achetée." : `Pas encore achetée, commandée il y a ${age} j.` };
+  // The supplier (its account, its mail, the parcel tracking) says delivered, no scan at the desk since: the pair is somewhere.
+  if (u.state === "ARRIVED" && u.stateSource !== "SCAN" && u.stateSource !== "OPERATOR" && businessDaysBetween(u.stateAt, now) > ARRIVED_UNSCANNED_AFTER_BUSINESS_DAYS) {
+    return { kind: "ARRIVED_UNSCANNED", text: `Livrée selon le fournisseur le ${day(u.stateAt)}${u.supplierName ? ` (${u.supplierName})` : ""}, jamais scannée : à chercher au dépôt.` };
+  }
   if (u.state === "BOUGHT" && !u.tracking) {
     const since = u.purchasedAt ? days(u.purchasedAt, now) : age;
     if (since >= NO_TRACKING_AFTER_DAYS) return { kind: "NO_TRACKING", text: `Achetée il y a ${since} j${u.supplierName ? ` (${u.supplierName})` : ""}, toujours sans numéro de colis.` };
@@ -377,7 +385,7 @@ export async function buildTodo(db: BookDb, now: Date = new Date()): Promise<Tod
   }
   // Express first, then the buyer's urgent ones, then the oldest orders.
   units.sort((a, b) => Number(b.express) - Number(a.express) || SEVERITY_RANK[a.task?.severity ?? "low"] - SEVERITY_RANK[b.task?.severity ?? "low"] || a.orderedAt.localeCompare(b.orderedAt));
-  const counts = { TO_BUY: 0, SUPPLIER_CANCELLED: 0, NO_TRACKING: 0, LATE: 0, OLD: 0, total: units.length, express: 0, restock: 0 };
+  const counts = { TO_BUY: 0, SUPPLIER_CANCELLED: 0, NO_TRACKING: 0, LATE: 0, ARRIVED_UNSCANNED: 0, OLD: 0, total: units.length, express: 0, restock: 0 };
   for (const u of units) {
     counts[u.issue.kind] += 1;
     if (u.express) counts.express += 1;

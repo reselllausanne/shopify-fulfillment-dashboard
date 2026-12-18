@@ -240,9 +240,9 @@ function SupplierOrderDrawer({ po, onClose }: { po: SupplierOrder | null; onClos
               )}
               {(role === "owner" || role === "logistics") && po.state !== "received" && (
                 <Button size="sm" className="ml-auto" asChild>
-                  <Link href="/scan">
+                  <Link href="/warehouse/receiving">
                     <ScanLine />
-                    Réceptionner au scan
+                    Réceptionner à l&apos;entrepôt
                   </Link>
                 </Button>
               )}

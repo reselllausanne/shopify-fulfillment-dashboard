@@ -10,12 +10,16 @@ import { staffRoutes } from "@/lib/warehouse/api/staff";
 import { setLiveCatalogLookup, setStyleCatalogLookup } from "@/lib/warehouse/items";
 import { setReceivedUnitListener, setVoidedUnitListener } from "@/lib/warehouse/receiveHook";
 import { setReturnTaskOpener } from "@/lib/warehouse/returnHook";
+import { setDepartureHandlers } from "@/lib/warehouse/departureHook";
+import { departureBoard, scanDeparture } from "@/lib/departure";
 import { setSaleLineSource } from "@/lib/warehouse/saleLines";
 import { setCatalogPriceSource } from "@/lib/warehouse/sales";
 import { setShippingSource } from "@/lib/warehouse/shipping";
 import { setShopStockSource } from "@/lib/warehouse/shopStock";
+import { setSurplusSource } from "@/lib/warehouse/surplus";
 import { channelSaleLineSource } from "@/lib/warehouseOrders/source";
 import { shippingSource } from "@/lib/warehouseShipping/source";
+import { surplusSource } from "@/lib/warehouseShipping/surplusSource";
 import { warehouseCatalogPriceSource } from "@/lib/warehouseCatalogPrices";
 import { shopStockSource } from "@/lib/warehouseShopStockSource";
 import { setCupsQueueLister, setLocalPrintSender } from "@/lib/warehouse/printing";
@@ -60,6 +64,8 @@ setCupsQueueLister(async () => (isLocalStation() ? listCupsQueues() : []));
  * cascade as the restock scan) before the operator is asked to search by hand. Read-only; see warehouseGtinLookup.
  */
 setLiveCatalogLookup(cachedLookupGtinOnline);
+// The door: departure scan and its board, outside the module (carrier tracking table + order book).
+setDepartureHandlers({ scan: (conn, input, ctx) => scanDeparture(conn, input, ctx), board: () => departureBoard() });
 /** A typed style code (HQ8716) asks KickDB for the model and every size. */
 setStyleCatalogLookup(lookupStyleOnline);
 
@@ -99,6 +105,8 @@ setVoidedUnitListener((db, facts) => undoSupplierReceiptOfVoidedUnit(db, facts))
 setShopStockSource(shopStockSource);
 // The shipping screen: every line still to ship on every channel, read-only.
 setShippingSource(shippingSource);
+// The order book's side of « this pair has no order any more » (packing and reception desks).
+setSurplusSource(surplusSource);
 /**
  * The catalogue price of our own pairs without a validated price (the price the Galaxus price file publishes): the
  * cheapest pair of a barcode, ours or a depositor's, is chosen on it. Read-only, one read per batch of barcodes.

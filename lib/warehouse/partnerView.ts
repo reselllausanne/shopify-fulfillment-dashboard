@@ -3,6 +3,7 @@ import { classifyScan, toCsv, unitShortRef } from "./codes";
 import type { WarehouseConn } from "./db";
 import { getDepositorCode } from "./depositorCodes";
 import { invalid, notFound } from "./errors";
+import { effectiveCommissionRate } from "./pricing";
 
 /**
  * Partner-facing read model ("Accueil", "Mon stock").
@@ -88,7 +89,8 @@ const owned = (partnerId: string) => Prisma.sql`u."ownerPartnerId" = ${partnerId
 
 /** The channel status is the application's business (env switches of the channel modules): it hands a reader over. */
 export type PartnerChannelView = { id: string; name: string; active: boolean; note: string };
-type ChannelStatus = { channels: PartnerChannelView[]; publishedReason: string };
+/** `countPublished`: a channel really publishes the depositor pairs, so the summary counts the ones that qualify. */
+type ChannelStatus = { channels: PartnerChannelView[]; publishedReason: string; countPublished?: boolean };
 const NO_CHANNELS: ChannelStatus = { channels: [], publishedReason: "Aucune publication sur un canal de vente n'est active pour le stock en dépôt à ce stade." };
 let channelStatusReader: (() => ChannelStatus) | null = null;
 export function setChannelStatusReader(fn: (() => ChannelStatus) | null): void {
@@ -109,7 +111,8 @@ export type PartnerStockSummary = {
   inTransit: number;
   checking: number;
   /** No per-channel count is kept: null + the reason, never an invented number. */
-  published: null;
+  /** Pairs on sale on a live channel right now; null while no channel publishes the depositor stock. */
+  published: number | null;
   publishedReason: string;
   /** The sales channels and whether the depositor's priced pairs are published there today. */
   channels: PartnerChannelView[];
@@ -118,7 +121,7 @@ export type PartnerStockSummary = {
   publicValue: { currency: string; amount: string; units: number }[];
   /** Sum of the seller nets of held pairs (what the depositor receives), per currency. */
   payoutValue: { currency: string; amount: string; units: number }[];
-  /** Terms of the active agreement, to show the estimated payout of a typed price (null = no agreement). */
+  /** Terms of the active agreement, to show the estimated payout of a typed price (null = no agreement). A commission the agreement does not state is the 10 % default. */
   terms: { commissionRate: number | null; fixedFee: number | null } | null;
   sites: { siteCode: string; siteName: string; held: number }[];
   openRequests: number;
@@ -151,6 +154,22 @@ export async function getPartnerStockSummary(conn: WarehouseConn, partnerId: str
   const requests = await conn.$queryRaw<{ n: number }[]>(Prisma.sql`
     SELECT count(*)::int AS n FROM "WarehousePartnerRequest" WHERE "partnerId" = ${partnerId} AND "status" = 'OPEN'`);
   const c = counts[0];
+  const channelStatus = channelStatusReader?.() ?? NO_CHANNELS;
+  // What the channel mirror publishes (lib/warehouseChannelStock/plan.ts unitSkipReason): on the shelf, accepted
+  // (active partner, ACTIVE agreement), controlled, not blocked, a validated CHF price, new, box fine, a barcode, not reserved.
+  const published = channelStatus.countPublished
+    ? (
+        await conn.$queryRaw<{ n: number }[]>(Prisma.sql`
+          SELECT count(*)::int AS n
+          FROM "WarehouseUnit" u JOIN "WarehouseItem" i ON i."id" = u."itemId"
+          CROSS JOIN LATERAL (SELECT ${STATUS_SQL} AS st) s
+          WHERE ${owned(partnerId)} AND u."presence" = 'PRESENT' AND s.st = 'SALE_AUTHORIZED'
+            AND u."condition" = 'NEW' AND u."boxCondition" NOT IN ('DAMAGED', 'MISSING')
+            AND i."status" = 'ACTIVE'
+            AND (nullif(i."gtin", '') IS NOT NULL OR EXISTS (SELECT 1 FROM "WarehouseItemAlias" al WHERE al."itemId" = i."id" AND al."namespace" = 'GTIN'))
+            AND NOT EXISTS (SELECT 1 FROM "WarehouseSaleAllocation" x WHERE x."unitId" = u."id" AND x."status" = 'ACTIVE')`)
+      )[0].n
+    : null;
   const agr = await conn.$queryRaw<{ commissionRate: string | null; fixedFee: string | null }[]>(Prisma.sql`
     SELECT "commissionRate"::text AS "commissionRate", "fixedFee"::text AS "fixedFee" FROM "WarehouseDepositAgreement"
     WHERE "partnerId" = ${partnerId} AND "status" = 'ACTIVE' LIMIT 1`);
@@ -162,13 +181,13 @@ export async function getPartnerStockSummary(conn: WarehouseConn, partnerId: str
     blocked: c.blocked,
     inTransit: c.inTransit,
     checking: c.checking,
-    published: null,
-    publishedReason: (channelStatusReader?.() ?? NO_CHANNELS).publishedReason,
-    channels: (channelStatusReader?.() ?? NO_CHANNELS).channels,
+    published,
+    publishedReason: channelStatus.publishedReason,
+    channels: channelStatus.channels,
     pricedUnits: value.reduce((n, v) => n + v.units, 0),
     publicValue: value,
     payoutValue: payout,
-    terms: agr[0] ? { commissionRate: agr[0].commissionRate === null ? null : Number(agr[0].commissionRate), fixedFee: agr[0].fixedFee === null ? null : Number(agr[0].fixedFee) } : null,
+    terms: agr[0] ? { commissionRate: effectiveCommissionRate({ commissionRate: agr[0].commissionRate === null ? null : Number(agr[0].commissionRate) }), fixedFee: agr[0].fixedFee === null ? null : Number(agr[0].fixedFee) } : null,
     sites,
     openRequests: requests[0].n,
     lastReceivedAt: c.lastReceivedAt ? new Date(c.lastReceivedAt).toISOString() : null,

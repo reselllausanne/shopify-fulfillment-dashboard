@@ -4,7 +4,8 @@ import { prisma } from "@/app/lib/prisma";
 import { fetchSwissPostMailpiecesByIds } from "@/lib/swissPost";
 import { toSwissPostMailpieceId } from "@/lib/swissPostTracking";
 import { listWatchedParcels, type WatchedParcel } from "./parcels";
-import { latestPostStatus, postAlertOf, type PostAlert, type PostStatus } from "./postAlertRules";
+import { DEPARTURE_SCAN_SINCE } from "@/lib/departure";
+import { latestPostStatus, postAlertOf, type HandoverFacts, type PostAlert, type PostStatus } from "./postAlertRules";
 
 /**
  * The parcels we sent with La Poste that need a person: read from the tracking API, at most once an hour, shown
@@ -33,6 +34,15 @@ async function readDone(): Promise<Set<string>> {
 async function build(now: Date): Promise<PostAlertReport> {
   const { parcels, warnings } = await listWatchedParcels(prisma, { now, windowDays: WINDOW_DAYS });
   const done = await readDone();
+  // The door's word on each parcel (departure scan), when the tracking table exists.
+  const handovers = new Map<string, HandoverFacts>();
+  try {
+    const keys = parcels.map((p) => p.mailpieceIds[0]).filter(Boolean);
+    const rows = keys.length ? await prisma.outboundParcelTracking.findMany({ where: { key: { in: keys } }, select: { key: true, handedOverAt: true, shippedAt: true } }) : [];
+    for (const r of rows) handovers.set(r.key, { handedOverAt: r.handedOverAt, watched: r.shippedAt >= DEPARTURE_SCAN_SINCE });
+  } catch (err) {
+    warnings.push(`Scan de départ illisible : ${err instanceof Error ? err.message.split("\n")[0] : String(err)}`);
+  }
   const todo: Array<{ id: string; parcel: WatchedParcel }> = [];
   for (const parcel of parcels) {
     const id = parcel.mailpieceIds[0];
@@ -54,7 +64,7 @@ async function build(now: Date): Promise<PostAlertReport> {
     for (const { id, parcel } of batch) {
       const status = known.get(id) ?? null;
       if (status?.status === "DELIVERED") done.add(id);
-      const alert = postAlertOf(status, parcel.shippedAt, now);
+      const alert = postAlertOf(status, parcel.shippedAt, now, handovers.get(id) ?? null);
       if (alert) alerts.push({ ...alert, orderName: parcel.portalRef ?? parcel.orderName, channel: parcel.channel, trackingNumber: parcel.trackingNumber, trackingUrl: parcel.trackingUrl, shippedAt: parcel.shippedAt.toISOString() });
     }
   }

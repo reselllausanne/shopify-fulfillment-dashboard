@@ -1,7 +1,8 @@
 import { prisma } from "@/app/lib/prisma";
 import { validateGtin } from "@/app/lib/normalize";
 import { extractGtinFromOfferSku } from "@/decathlon/returns/restockFromReturnLine";
-import { closeReturnTasksForFile, openReturnDecisionTask, type ReturnInspection } from "@/lib/sav/tasks";
+import { feePolicyFor, quoteReturnRefund } from "@/lib/sav/returnFees";
+import { closeReturnTasksForFile, openReturnDecisionTask, type ReturnInspection, type SavTaskDetails } from "@/lib/sav/tasks";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { resolveProcessReturnLineItems } from "@/shopify/returns/returnLineItemsForReceipt";
 import { computeReturnRestockingFeeTotal } from "@/shopify/returns/restockingFee";
@@ -168,7 +169,29 @@ export function pairsFromMarketplaceRow(row: MarketplaceRowLike): ReturnPair[] {
 
 const INSPECTION_UNIT_CONDITION: Record<InspectionCondition, string> = { ok: "NEW", worn: "USED", damaged: "DAMAGED", wrong_item: "UNKNOWN" };
 
-type FileRow = { id: string; platform: string; externalOrderId: string; externalReturnId?: string | null; returnLabelNumber: string | null; productTitle: string | null; returnAmount: unknown; rawJson: unknown };
+type FileRow = { id: string; platform: string; externalOrderId: string; externalReturnId?: string | null; returnLabelNumber: string | null; productTitle: string | null; returnAmount: unknown; returnReasonCode?: string | null; currency?: string | null; rawJson: unknown };
+
+/**
+ * Pure: what the customer gets back for a Shopify return file by the rule of 2026-12-09, from what the file holds
+ * (the list price of the return; the order sheet refines it with the paid price). Null when the file has no amount
+ * or is not a Shopify file: a marketplace refund is the portal's.
+ */
+export function returnTaskQuote(row: Pick<FileRow, "platform" | "returnAmount" | "returnReasonCode" | "currency" | "externalReturnId" | "rawJson">): SavTaskDetails["refundQuote"] {
+  if (row.platform !== "shopify") return null;
+  const gross = Number(row.returnAmount ?? 0) || 0;
+  if (!(gross > 0)) return null;
+  const raw = (row.rawJson as any) || {};
+  const currency = String(row.currency || "CHF");
+  const undeliverable = isUndeliverableFile(row);
+  const q = quoteReturnRefund({
+    items: [{ unitPrice: gross, quantity: 1 }],
+    currency,
+    deliveredAt: null,
+    countryCode: raw.order?.countryCode ?? null,
+    policy: feePolicyFor({ reasonCode: row.returnReasonCode ?? null, undeliverable }),
+  });
+  return { currency: q.currency, gross: q.gross, card: q.card.amount, storeCredit: undeliverable ? null : q.storeCredit.amount, fullRefund: q.card.feePercent === 0 };
+}
 
 /**
  * The desk controlled the parcel: the customer-service task of the file opens (or is completed) with what was seen,
@@ -198,6 +221,7 @@ async function openTaskForInspectedFile(row: FileRow, raw: any, inspection: Retu
         returnRef: raw?.return?.name ?? row.returnLabelNumber ?? null,
         soldChf: gross > 0 ? gross : null,
         inspection,
+        refundQuote: returnTaskQuote(row),
       },
       by: inspection.by ?? "warehouse",
     });
@@ -666,6 +690,33 @@ export async function refuseShopifyReturn(input: { id: string; reason: string; b
     });
     throw error;
   }
+}
+
+/**
+ * An undelivered parcel's file (no Shopify return behind it) once the order sheet refunded its lines through the
+ * order itself (refundCreate, lib/sav/actions.ts): the file is marked refunded and its SAV task closes with the
+ * decision. Nothing is sent to Shopify here. False when the file is not an undeliverable one waiting for a decision.
+ */
+export async function completeUndeliverableReturnFile(input: { id: string; amount: number; currency: string; reason: string; by: string; refundId: string | null }): Promise<boolean> {
+  const row = await prisma.marketplaceReturn.findUnique({ where: { id: input.id } });
+  if (!row || !isUndeliverableFile(row) || row.localStatus !== "inspected") return false;
+  const now = new Date();
+  const raw = (row.rawJson as any) || {};
+  const amount = Math.round(Number(input.amount) * 100) / 100;
+  const refund = { method: "original", amount: amount.toFixed(2), currencyCode: input.currency, suggested: amount, correction: null, by: input.by, at: now.toISOString(), via: "order_refund", refundId: input.refundId };
+  await prisma.marketplaceReturn.update({
+    where: { id: row.id },
+    data: {
+      localStatus: "completed",
+      processStep: "close_done",
+      completedAt: now,
+      failureMessage: null,
+      rawJson: { ...raw, opsRefund: refund },
+      auditLogJson: pushAudit(row.auditLogJson, { ...refund, step: "ops_return_refunded", ok: true }),
+    },
+  });
+  await closeTaskOfFile(row.id, `Remboursé ${amount.toFixed(2)} ${input.currency} sur le moyen de paiement d'origine (colis revenu non livré) — ${input.reason}.`, input.by);
+  return true;
 }
 
 /** The announced return file of an order a labelled pair came back from, when there is exactly one to receive. */

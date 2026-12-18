@@ -1,6 +1,7 @@
 import { AccountError, conflict, invalid, notFound } from "./errors";
 import { hashIp, normalizeEmail } from "./identity";
 import { dispatchInvitation, prepareInvitation, type Deps, type InvitationResult } from "./invitations";
+import { createDefaultAgreement } from "./defaultAgreement";
 import { createPartnerWithUniqueKey, suggestPartnerKey } from "./keys";
 import { APPLICATION_CATEGORIES, APPLICATION_KINDS, APPLICATION_VOLUMES } from "./applicationOptions";
 import { APPLICATION_MAX_PER_IP_PER_HOUR, type AccountsDb, type RequestMeta } from "./types";
@@ -178,6 +179,8 @@ export async function acceptApplication(
       now
     );
     await tx.partnerApplication.update({ where: { id: input.id }, data: { partnerId: String(created.id) } });
+    // Without an ACTIVE agreement nothing of his can be sold or received: version 1 with the defaults, to adjust.
+    await createDefaultAgreement(tx, String(created.id), now);
     return { partner: created, prepared };
   });
   const invitation = await dispatchInvitation(prepared, deps);

@@ -26,7 +26,7 @@ export type RequestUnit = Pick<
   "id" | "shortRef" | "itemName" | "itemBrand" | "itemSizeLabel" | "itemStyleCode" | "itemImageUrl" | "currency" | "publicPrice"
 >;
 
-const ALL_TYPES: PartnerRequestType[] = ["PRICE_CHANGE", "DISCREPANCY", "OTHER"];
+const ALL_TYPES: PartnerRequestType[] = ["PRICE_CHANGE", "DISCREPANCY", "WITHDRAWAL", "OTHER"];
 const MESSAGE_MAX = 1800;
 const PRICE_PATTERN = /^\d{1,7}(?:[.,]\d{1,2})?$/;
 // Currency recorded by default on a request when the pair has no price yet.
@@ -35,6 +35,7 @@ const DEFAULT_CURRENCY = "CHF";
 const PLACEHOLDERS: Record<PartnerRequestType, string> = {
   PRICE_CHANGE: "Expliquez votre demande (par exemple : prix constaté sur le marché, à quelle date).",
   DISCREPANCY: "Décrivez l'écart constaté (par exemple : pointure, état de la paire ou de la boîte, paire manquante).",
+  WITHDRAWAL: "Indiquez quelles paires vous souhaitez récupérer (modèles, pointures ou références) et à partir de quand. L'entrepôt vous confirme la date de remise.",
   OTHER: "Votre message.",
 };
 

@@ -4,9 +4,8 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../_components/Button";
 import { Card, CardHeader } from "../_components/Card";
-import { DisabledAction } from "../_components/DisabledAction";
 import { EmptyState } from "../_components/EmptyState";
-import { MessageIcon, PlusIcon } from "../_components/icons";
+import { BoxIcon, MessageIcon, PlusIcon } from "../_components/icons";
 import { Notice } from "../_components/Notice";
 import { PageHeader } from "../_components/PageHeader";
 import { RequestForm } from "../_components/RequestForm";
@@ -21,13 +20,13 @@ import { useApi } from "../_lib/useApi";
 type Filter = "ALL" | PartnerRequestStatus;
 
 const LIST_LIMIT = 200;
-const TYPES: PartnerRequestType[] = ["PRICE_CHANGE", "DISCREPANCY", "OTHER"];
+const TYPES: PartnerRequestType[] = ["PRICE_CHANGE", "DISCREPANCY", "WITHDRAWAL", "OTHER"];
 
 function RequestsScreen() {
   const params = useSearchParams();
   const wantsNew = params.get("nouvelle") === "1" || params.has("unitId");
   const typeParam = params.get("type") as PartnerRequestType | null;
-  const initialType = typeParam && TYPES.includes(typeParam) ? typeParam : undefined;
+  const [initialType, setInitialType] = useState<PartnerRequestType | undefined>(typeParam && TYPES.includes(typeParam) ? typeParam : undefined);
   const initialUnitId = params.get("unitId");
 
   const { data, error, loading, reload } = useApi(() => partnerApi.requests({ limit: LIST_LIMIT }), []);
@@ -55,7 +54,8 @@ function RequestsScreen() {
     { value: "CLOSED", label: "Closes", count: data ? counts.CLOSED : null },
   ];
 
-  const openForm = () => {
+  const openForm = (type?: PartnerRequestType) => {
+    setInitialType(type);
     setFormOpen(true);
     setFormKey((k) => k + 1);
     window.requestAnimationFrame(() => formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
@@ -68,7 +68,7 @@ function RequestsScreen() {
         description="Écrivez à notre équipe au sujet de votre stock en dépôt : un prix à revoir, un écart constaté, une question. Nous vous répondons ici."
         actions={
           !formOpen ? (
-            <Button variant="primary" onClick={openForm} icon={<PlusIcon size={17} />}>
+            <Button variant="primary" onClick={() => openForm()} icon={<PlusIcon size={17} />}>
               Nouvelle demande
             </Button>
           ) : null
@@ -95,12 +95,10 @@ function RequestsScreen() {
       ) : null}
 
       <Card as="section" aria-labelledby="withdrawal">
-        <CardHeader id="withdrawal" title="Retrait de paires" description="Récupérer des paires confiées à l'entrepôt." />
-        <DisabledAction
-          className="mt-3"
-          label="Demander un retrait"
-          reason="Retrait de paires : à convenir avec l'entrepôt ; envoyez une demande « Autre » en précisant les paires."
-        />
+        <CardHeader id="withdrawal" title="Retrait de paires" description="Récupérer des paires confiées à l'entrepôt : dites lesquelles et à partir de quand, l'entrepôt vous confirme la date de remise." />
+        <Button className="mt-3" onClick={() => openForm("WITHDRAWAL")} icon={<BoxIcon size={17} />}>
+          Demander un retrait
+        </Button>
       </Card>
 
       <Card as="section" flush aria-labelledby="my-requests">
@@ -130,7 +128,7 @@ function RequestsScreen() {
               title="Aucune demande pour l'instant"
               action={
                 !formOpen ? (
-                  <Button variant="primary" onClick={openForm}>
+                  <Button variant="primary" onClick={() => openForm()}>
                     Nouvelle demande
                   </Button>
                 ) : null

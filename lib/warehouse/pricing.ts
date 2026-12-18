@@ -46,6 +46,7 @@ export type AgreementRow = {
   pricingMode: "MANUAL" | "STOCKX_BUYNOW_FACTOR";
   pricingFactor: string | null;
   pricingBasisIs: "PUBLIC_PRICE" | "SELLER_NET" | "UNCONFIRMED";
+  /** Fraction of the public price (0.1000 = 10 %). NULL = the owner default of 10 % applies (DEFAULT_COMMISSION_RATE). */
   commissionRate: string | null;
   fixedFee: string | null;
   currency: string;
@@ -53,15 +54,60 @@ export type AgreementRow = {
   validTo: string | null;
   notes: string | null;
   createdAt: string;
+  /** Payout terms (lib/partnerPayouts reads them): integers in rappen or days, frequency as a word. */
+  commissionMinRappen: number;
+  handlingFeeRappen: number;
+  returnWindowDays: number;
+  minPayoutRappen: number;
+  payoutFrequency: PayoutFrequency;
+  refundFeesOnReturn: boolean;
+  priceBasis: PriceBasis;
+  commissionVatRateBp: number;
+};
+
+export type PayoutFrequency = "WEEKLY" | "BIWEEKLY" | "MONTHLY";
+export type PriceBasis = "INC_VAT" | "EX_VAT";
+const PAYOUT_FREQUENCIES: PayoutFrequency[] = ["WEEKLY", "BIWEEKLY", "MONTHLY"];
+
+/**
+ * Owner decisions of 2026-12-10 for an agreement that does not say otherwise (the same numbers as
+ * lib/partnerPayouts/config.ts, which applies them when it settles a sale): 10 % commission, paid every two weeks,
+ * 14 days for returns, CHF 50 minimum.
+ */
+export const DEFAULT_COMMISSION_RATE = 0.1;
+export const AGREEMENT_DEFAULTS = {
+  commissionMinRappen: 0,
+  handlingFeeRappen: 0,
+  returnWindowDays: 14,
+  minPayoutRappen: 5000,
+  payoutFrequency: "BIWEEKLY" as PayoutFrequency,
+  refundFeesOnReturn: false,
+  priceBasis: "INC_VAT" as PriceBasis,
+  commissionVatRateBp: 0,
 };
 
 const AGREEMENT_SELECT = Prisma.sql`
   SELECT "id", "partnerId", "version", "status", "saleAllowed", "channels", "pricingMode", "pricingFactor"::text AS "pricingFactor",
          "pricingBasisIs", "commissionRate"::text AS "commissionRate", "fixedFee"::text AS "fixedFee", "currency",
-         "validFrom", "validTo", "notes", "createdAt"
+         "validFrom", "validTo", "notes", "createdAt",
+         "commissionMinRappen", "handlingFeeRappen", "returnWindowDays", "minPayoutRappen", "payoutFrequency",
+         "refundFeesOnReturn", "priceBasis", "commissionVatRateBp"
   FROM "WarehouseDepositAgreement"`;
 const iso = (d: Date | null | undefined) => (d ? new Date(d).toISOString() : null);
-const toAgreement = (a: any): AgreementRow => ({ ...a, validFrom: iso(a.validFrom), validTo: iso(a.validTo), createdAt: iso(a.createdAt) });
+const toAgreement = (a: any): AgreementRow => ({
+  ...a,
+  validFrom: iso(a.validFrom),
+  validTo: iso(a.validTo),
+  createdAt: iso(a.createdAt),
+  commissionMinRappen: Number(a.commissionMinRappen ?? AGREEMENT_DEFAULTS.commissionMinRappen),
+  handlingFeeRappen: Number(a.handlingFeeRappen ?? AGREEMENT_DEFAULTS.handlingFeeRappen),
+  returnWindowDays: Number(a.returnWindowDays ?? AGREEMENT_DEFAULTS.returnWindowDays),
+  minPayoutRappen: Number(a.minPayoutRappen ?? AGREEMENT_DEFAULTS.minPayoutRappen),
+  payoutFrequency: (PAYOUT_FREQUENCIES.find((f) => f === a.payoutFrequency) ?? AGREEMENT_DEFAULTS.payoutFrequency) as PayoutFrequency,
+  refundFeesOnReturn: a.refundFeesOnReturn === true,
+  priceBasis: a.priceBasis === "EX_VAT" ? "EX_VAT" : "INC_VAT",
+  commissionVatRateBp: Number(a.commissionVatRateBp ?? AGREEMENT_DEFAULTS.commissionVatRateBp),
+});
 
 export async function listAgreements(conn: WarehouseConn, partnerId: string): Promise<AgreementRow[]> {
   const rows = await conn.$queryRaw<any[]>(Prisma.sql`${AGREEMENT_SELECT} WHERE "partnerId" = ${partnerId} ORDER BY "version" DESC`);
@@ -80,12 +126,32 @@ export type AgreementInput = {
   pricingMode?: "MANUAL" | "STOCKX_BUYNOW_FACTOR";
   pricingFactor?: number | string | null;
   pricingBasisIs?: "PUBLIC_PRICE" | "SELLER_NET" | "UNCONFIRMED";
-  /** 0.15 = 15 % of the public price. */
+  /** 0.15 = 15 % of the public price. Null = the owner default (10 %) applies. */
   commissionRate?: number | string | null;
   fixedFee?: number | string | null;
   currency?: string;
   notes?: string | null;
+  /** Payout terms. A field left undefined keeps the value of the previous active version (or the default for a first version). */
+  commissionMinRappen?: number | string | null;
+  handlingFeeRappen?: number | string | null;
+  returnWindowDays?: number | string | null;
+  minPayoutRappen?: number | string | null;
+  payoutFrequency?: string | null;
+  refundFeesOnReturn?: boolean | null;
+  priceBasis?: string | null;
+  commissionVatRateBp?: number | string | null;
 };
+
+/** A whole number from the form (digits, or "12.50" CHF → 1250 rappen when `rappen`), bounded. */
+function wholeNumber(value: number | string | null | undefined, what: string, max: number, opts: { rappen?: boolean } = {}): number | undefined {
+  if (value === undefined) return undefined;
+  if (value === null || value === "") return undefined;
+  const n = Number(String(value).replace(",", "."));
+  if (!Number.isFinite(n) || n < 0) throw invalid(`${what} : nombre positif attendu.`);
+  const whole = opts.rappen ? Math.round(n * 100) : Math.round(n);
+  if (whole > max) throw invalid(`${what} : valeur trop grande.`);
+  return whole;
+}
 
 /**
  * Agreements are versioned and never edited in place: saving creates version n+1 and ends the
@@ -107,12 +173,40 @@ export async function saveAgreement(db: WarehouseDb, input: AgreementInput, ctx:
   const channels = [...new Set((input.channels ?? []).map((c) => String(c).trim().toUpperCase()).filter(Boolean))].slice(0, 20);
   const currency = String(input.currency ?? "CHF").trim().toUpperCase();
   if (!/^[A-Z]{3}$/.test(currency)) throw invalid("Devise : code ISO à 3 lettres.");
+  // Payout terms: validated here, filled from the previous active version (then the defaults) inside the transaction.
+  const sent = {
+    commissionMinRappen: wholeNumber(input.commissionMinRappen, "Commission minimum", 100_000_00),
+    handlingFeeRappen: wholeNumber(input.handlingFeeRappen, "Frais de manutention", 100_000_00),
+    returnWindowDays: wholeNumber(input.returnWindowDays, "Fenêtre de retour", 365),
+    minPayoutRappen: wholeNumber(input.minPayoutRappen, "Minimum de versement", 1_000_000_00),
+    payoutFrequency: input.payoutFrequency === undefined || input.payoutFrequency === null || input.payoutFrequency === "" ? undefined : String(input.payoutFrequency).trim().toUpperCase(),
+    refundFeesOnReturn: input.refundFeesOnReturn === undefined || input.refundFeesOnReturn === null ? undefined : Boolean(input.refundFeesOnReturn),
+    priceBasis: input.priceBasis === undefined || input.priceBasis === null || input.priceBasis === "" ? undefined : String(input.priceBasis).trim().toUpperCase(),
+    commissionVatRateBp: wholeNumber(input.commissionVatRateBp, "TVA sur commission", 10_000),
+  };
+  if (sent.payoutFrequency !== undefined && !PAYOUT_FREQUENCIES.includes(sent.payoutFrequency as PayoutFrequency)) throw invalid("Fréquence de versement invalide (hebdomadaire, toutes les deux semaines, mensuelle).");
+  if (sent.priceBasis !== undefined && !["INC_VAT", "EX_VAT"].includes(sent.priceBasis)) throw invalid("Base de prix invalide (TTC ou HT).");
 
   const id = await withTx(db, async (tx) => {
     const partner = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`SELECT "id" FROM "Partner" WHERE "id" = ${input.partnerId} FOR SHARE`);
     if (!partner[0]) throw notFound("Partenaire");
     const max = await tx.$queryRaw<{ v: number }[]>(Prisma.sql`
       SELECT coalesce(max("version"), 0)::int AS v FROM "WarehouseDepositAgreement" WHERE "partnerId" = ${input.partnerId}`);
+    // The payout terms the form did not send are carried forward: a new version never silently resets them to the defaults.
+    const prev = await tx.$queryRaw<any[]>(Prisma.sql`
+      SELECT "commissionMinRappen", "handlingFeeRappen", "returnWindowDays", "minPayoutRappen", "payoutFrequency", "refundFeesOnReturn", "priceBasis", "commissionVatRateBp"
+      FROM "WarehouseDepositAgreement" WHERE "partnerId" = ${input.partnerId} AND "status" = 'ACTIVE' ORDER BY "version" DESC LIMIT 1`);
+    const base = prev[0] ?? AGREEMENT_DEFAULTS;
+    const terms = {
+      commissionMinRappen: sent.commissionMinRappen ?? Number(base.commissionMinRappen ?? AGREEMENT_DEFAULTS.commissionMinRappen),
+      handlingFeeRappen: sent.handlingFeeRappen ?? Number(base.handlingFeeRappen ?? AGREEMENT_DEFAULTS.handlingFeeRappen),
+      returnWindowDays: sent.returnWindowDays ?? Number(base.returnWindowDays ?? AGREEMENT_DEFAULTS.returnWindowDays),
+      minPayoutRappen: sent.minPayoutRappen ?? Number(base.minPayoutRappen ?? AGREEMENT_DEFAULTS.minPayoutRappen),
+      payoutFrequency: sent.payoutFrequency ?? String(base.payoutFrequency ?? AGREEMENT_DEFAULTS.payoutFrequency),
+      refundFeesOnReturn: sent.refundFeesOnReturn ?? Boolean(base.refundFeesOnReturn ?? AGREEMENT_DEFAULTS.refundFeesOnReturn),
+      priceBasis: sent.priceBasis ?? String(base.priceBasis ?? AGREEMENT_DEFAULTS.priceBasis),
+      commissionVatRateBp: sent.commissionVatRateBp ?? Number(base.commissionVatRateBp ?? AGREEMENT_DEFAULTS.commissionVatRateBp),
+    };
     await tx.$executeRaw(Prisma.sql`
       UPDATE "WarehouseDepositAgreement" SET "status" = 'ENDED', "validTo" = now(), "updatedAt" = now()
       WHERE "partnerId" = ${input.partnerId} AND "status" = 'ACTIVE'`);
@@ -120,10 +214,14 @@ export async function saveAgreement(db: WarehouseDb, input: AgreementInput, ctx:
     await tx.$executeRaw(Prisma.sql`
       INSERT INTO "WarehouseDepositAgreement"
         ("id", "partnerId", "version", "status", "saleAllowed", "channels", "pricingMode", "pricingFactor", "pricingBasisIs",
-         "commissionRate", "fixedFee", "currency", "validFrom", "notes")
+         "commissionRate", "fixedFee", "currency", "validFrom", "notes",
+         "commissionMinRappen", "handlingFeeRappen", "returnWindowDays", "minPayoutRappen", "payoutFrequency",
+         "refundFeesOnReturn", "priceBasis", "commissionVatRateBp")
       VALUES
         (${newId}, ${input.partnerId}, ${max[0].v + 1}, 'ACTIVE', ${Boolean(input.saleAllowed)}, ${channels}::text[], ${mode},
-         ${factor}::numeric, ${basisIs}, ${commission}::numeric, ${fixedFee}::numeric, ${currency}, now(), ${input.notes?.trim().slice(0, 2000) || null})`);
+         ${factor}::numeric, ${basisIs}, ${commission}::numeric, ${fixedFee}::numeric, ${currency}, now(), ${input.notes?.trim().slice(0, 2000) || null},
+         ${terms.commissionMinRappen}::int, ${terms.handlingFeeRappen}::int, ${terms.returnWindowDays}::int, ${terms.minPayoutRappen}::int, ${terms.payoutFrequency},
+         ${terms.refundFeesOnReturn}, ${terms.priceBasis}, ${terms.commissionVatRateBp}::int)`);
     return newId;
   });
   const rows = await db.$queryRaw<any[]>(Prisma.sql`${AGREEMENT_SELECT} WHERE "id" = ${id}`);
@@ -140,7 +238,16 @@ export type PriceBreakdown = {
   margin: number | null;
 };
 
-/** Public price → fees, seller net, margin under an agreement. Missing terms give nulls, never invented amounts. */
+/** The commission the agreement applies: its own rate, or the owner default of 10 % when it states none. */
+export function effectiveCommissionRate(terms: { commissionRate: number | null } | null): number | null {
+  if (!terms) return null;
+  return terms.commissionRate ?? DEFAULT_COMMISSION_RATE;
+}
+
+/**
+ * Public price → fees, seller net, margin under an agreement. No agreement at all gives nulls, never invented
+ * amounts; an agreement without a commission applies the 10 % default, as the settlement does (lib/partnerPayouts).
+ */
 export function computeBreakdown(
   publicPrice: number | null,
   terms: { commissionRate: number | null; fixedFee: number | null } | null,
@@ -153,10 +260,10 @@ export function computeBreakdown(
     const fees = round2(publicPrice - explicitSellerNet);
     return { publicPrice, fees, sellerNet: explicitSellerNet, margin: fees };
   }
-  if (!terms || (terms.commissionRate === null && terms.fixedFee === null)) {
+  if (!terms) {
     return { publicPrice, fees: null, sellerNet: null, margin: null };
   }
-  const fees = round2(publicPrice * (terms.commissionRate ?? 0) + (terms.fixedFee ?? 0));
+  const fees = round2(publicPrice * (effectiveCommissionRate(terms) ?? 0) + (terms.fixedFee ?? 0));
   return { publicPrice, fees, sellerNet: round2(Math.max(0, publicPrice - fees)), margin: fees };
 }
 
@@ -603,10 +710,11 @@ export function priceForMode(
   let price: number | null = null;
   if (mode === "FIXED") price = round2(value);
   else if (mode === "NET") {
-    const rate = ctx.terms?.commissionRate ?? null;
-    if (!ctx.terms || (rate === null && ctx.terms.fixedFee === null)) return { price: null, skipped: "pas d'accord de dépôt avec commission, donc pas de calcul du net : l'entrepôt doit le saisir, ou choisissez « Prix public affiché »" };
-    if ((rate ?? 0) >= 1) return { price: null, skipped: "Commission de 100 % ou plus" };
-    price = round2((value + (ctx.terms.fixedFee ?? 0)) / (1 - (rate ?? 0)));
+    // An agreement without a stated commission applies the 10 % default (same rule as the settlement).
+    const rate = effectiveCommissionRate(ctx.terms);
+    if (!ctx.terms || rate === null) return { price: null, skipped: "pas d'accord de dépôt, donc pas de calcul du net : l'entrepôt doit le saisir, ou choisissez « Prix public affiché »" };
+    if (rate >= 1) return { price: null, skipped: "Commission de 100 % ou plus" };
+    price = round2((value + (ctx.terms.fixedFee ?? 0)) / (1 - rate));
   } else if (mode === "PERCENT") {
     if (ctx.current === null) return { price: null, skipped: "Pas de prix actuel" };
     price = whole(ctx.current * (1 + value / 100));
@@ -783,6 +891,10 @@ export async function refreshAutoPrices(db: WarehouseDb, partnerId: string, opts
 
 // ───────────────────────────── Partner requests ─────────────────────────────
 
+/** PRICE_CHANGE: a new public price; DISCREPANCY: a difference noticed; WITHDRAWAL: he wants pairs back (which, when); OTHER. */
+export type PartnerRequestType = "PRICE_CHANGE" | "DISCREPANCY" | "WITHDRAWAL" | "OTHER";
+export const PARTNER_REQUEST_TYPES: PartnerRequestType[] = ["PRICE_CHANGE", "DISCREPANCY", "WITHDRAWAL", "OTHER"];
+
 export type PartnerRequestRow = {
   id: string;
   partnerId: string;
@@ -791,7 +903,7 @@ export type PartnerRequestRow = {
   unitShortRef: string | null;
   itemName: string | null;
   itemSizeLabel: string | null;
-  type: "PRICE_CHANGE" | "DISCREPANCY" | "OTHER";
+  type: PartnerRequestType;
   message: string;
   requestedPublicPrice: string | null;
   currency: string;
@@ -808,10 +920,10 @@ export type PartnerRequestRow = {
  */
 export async function createPartnerRequest(
   db: WarehouseDb,
-  input: { partnerId: string; unitId?: string | null; type: "PRICE_CHANGE" | "DISCREPANCY" | "OTHER"; message: string; requestedPublicPrice?: number | string | null }
+  input: { partnerId: string; unitId?: string | null; type: PartnerRequestType; message: string; requestedPublicPrice?: number | string | null }
 ): Promise<{ id: string }> {
   assertWritesEnabled();
-  if (!["PRICE_CHANGE", "DISCREPANCY", "OTHER"].includes(input.type)) throw invalid("Type de demande invalide.");
+  if (!PARTNER_REQUEST_TYPES.includes(input.type)) throw invalid("Type de demande invalide.");
   const message = String(input.message ?? "").trim();
   if (message.length < 3 || message.length > 2000) throw invalid("Message attendu : 3 à 2000 caractères.");
   const requested = money(input.requestedPublicPrice, "Prix demandé", { nullable: true });

@@ -23,6 +23,11 @@ export type AgreementSummary = {
   validFrom: string | null;
   validTo: string | null;
   notes: string | null;
+  /** Payout terms (defaults when the row predates them: every two weeks, 14 days, CHF 50, no handling fee). */
+  payoutFrequency: string;
+  returnWindowDays: number;
+  minPayoutRappen: number;
+  handlingFeeRappen: number;
 };
 
 export type TermsStatus = {
@@ -49,6 +54,10 @@ function summarize(row: Record<string, any>): AgreementSummary {
     validFrom: iso(row.validFrom),
     validTo: iso(row.validTo),
     notes: row.notes ? String(row.notes) : null,
+    payoutFrequency: String(row.payoutFrequency ?? "BIWEEKLY"),
+    returnWindowDays: Number(row.returnWindowDays ?? 14),
+    minPayoutRappen: Number(row.minPayoutRappen ?? 5000),
+    handlingFeeRappen: Number(row.handlingFeeRappen ?? 0),
   };
 }
 
@@ -66,6 +75,10 @@ const AGREEMENT_SELECT = {
   validFrom: true,
   validTo: true,
   notes: true,
+  payoutFrequency: true,
+  returnWindowDays: true,
+  minPayoutRappen: true,
+  handlingFeeRappen: true,
 } as const;
 
 export async function getTermsStatus(db: AccountsDb, partnerId: string): Promise<TermsStatus> {

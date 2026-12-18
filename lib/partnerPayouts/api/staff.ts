@@ -9,6 +9,7 @@ import { addAdjustment } from "../ledger";
 import { decimalToRappen } from "../money";
 import { approvePayouts, buildDraftPayouts, cancelPayout, exportPayouts, listPayouts, markFailed, markPaid } from "../payouts";
 import { partnerBalances } from "../balances";
+import { notifyPayoutPaid } from "../saleNotify";
 import { currentAgreement, settleAllocation, unsettledSales } from "../settlement";
 import { loadAccountStatement, loadPayoutStatement } from "../statementsDb";
 import { accountStatementCsv, payoutStatementCsv, renderAccountStatementHtml, renderPayoutStatementHtml } from "../statements";
@@ -97,7 +98,16 @@ const routes: StaffPayoutRoute[] = [
     path: "payouts/export",
     handler: (c) => exportPayouts(c.db, ids(c.body.ids), { actor: c.actor, now: c.now, executionDate: str(c.body.executionDate) }),
   },
-  { method: "POST", path: "payouts/:id/paid", handler: (c) => markPaid(c.db, c.params.id, { actor: c.actor, now: c.now, bankReference: reqStr(c.body.bankReference, "Référence bancaire") }) },
+  {
+    method: "POST",
+    path: "payouts/:id/paid",
+    handler: async (c) => {
+      const paid = await markPaid(c.db, c.params.id, { actor: c.actor, now: c.now, bankReference: reqStr(c.body.bankReference, "Référence bancaire") });
+      // The depositor's users hear of it once, on the real move to PAID; a mail that fails never undoes the state.
+      if (paid.moved) await notifyPayoutPaid(c.db, paid);
+      return { id: paid.id, status: paid.status };
+    },
+  },
   { method: "POST", path: "payouts/:id/failed", handler: (c) => markFailed(c.db, c.params.id, { actor: c.actor, now: c.now, reason: reqStr(c.body.reason, "Motif") }) },
   { method: "POST", path: "payouts/:id/cancel", handler: (c) => cancelPayout(c.db, c.params.id, { actor: c.actor, now: c.now, reason: reqStr(c.body.reason, "Motif") }) },
   {

@@ -18,12 +18,15 @@ import { getOverview, getStockReconciliation } from "../overview";
 import * as pricing from "../pricing";
 import * as printing from "../printing";
 import * as putaway from "../putaway";
+import * as receptionDesk from "../receptionDesk";
 import * as saleLines from "../saleLines";
 import * as ownPrices from "../ownPrices";
 import * as returnIntake from "../returnIntake";
 import * as sales from "../sales";
+import { departure } from "../departureHook";
 import { getShippingBoardSince, reserveForShipping, scanForShipping, searchShipping } from "../shipping";
 import { getShopStockGaps, toStockScope } from "../shopStock";
+import { surplusLookup } from "../surplus";
 import * as transfers from "../transfers";
 import * as units from "../units";
 import { returnDeskSeen } from "../returnDesk";
@@ -167,6 +170,39 @@ const routes: StaffRoute[] = [
   { method: "GET", path: "shipping/board", handler: (c) => getShippingBoardSince(c.db, { fresh: c.query.get("fresh") === "1", since: c.query.get("v") }) },
   { method: "GET", path: "shipping/scan", handler: (c) => scanForShipping(c.db, c.query.get("code") ?? "", { shared: true }) },
   { method: "GET", path: "shipping/search", handler: (c) => searchShipping(c.query.get("q") ?? "") },
+  // The order book's side of the surplus verdict (lib/warehouse/surplus.ts): every unit the code ever named, and the
+  // catalogue barcode of a StockX SKU + size when the parcel carries none.
+  { method: "GET", path: "shipping/surplus", handler: (c) => surplusLookup({ code: c.query.get("code") ?? "", sku: str(c.query.get("sku")), size: str(c.query.get("size")) }) },
+  // ---- reception desk ----
+  { method: "GET", path: "reception/today", handler: (c) => receptionDesk.listReceivedToday(c.db, reqStr(c.query.get("siteId"), "Site")) },
+  {
+    method: "POST",
+    path: "reception/receive",
+    operator: true,
+    handler: (c) =>
+      afterIssue(
+        c,
+        receptionDesk.deskReceive(
+          c.db,
+          {
+            opKey: reqStr(c.body.opKey, "opKey"),
+            siteId: reqStr(c.body.siteId, "Site"),
+            itemId: reqStr(c.body.itemId, "Variante"),
+            ownerKind: c.body.ownerKind === "PARTNER" ? "PARTNER" : "OWN",
+            ownerPartnerId: str(c.body.ownerPartnerId) ?? null,
+            grade: reqStr(c.body.grade, "Grade") as receptionDesk.DeskGrade,
+            boxCondition: (str(c.body.boxCondition) as any) ?? null,
+            note: str(c.body.note) ?? null,
+            boxProfile: str(c.body.boxProfile) ?? null,
+            print: c.body.print === undefined ? true : bool(c.body.print),
+          },
+          c.ctx
+        )
+      ),
+  },
+  // The door: what left today and what is still here (lib/warehouse/departure.ts).
+  { method: "GET", path: "shipping/depart", handler: () => departure.board() },
+  { method: "POST", path: "shipping/depart", operator: true, handler: (c) => departure.scan(c.db, { code: reqStr(c.body.code, "Code") }, c.ctx) },
   {
     method: "POST",
     path: "shipping/reserve",
@@ -1342,6 +1378,9 @@ const routes: StaffRoute[] = [
           returnRef,
           note: str(c.body.note) ?? null,
           origin: c.body.origin === "NO_ORDER" ? "NO_ORDER" : "CUSTOMER_RETURN",
+          externalRefs: Array.isArray(c.body.externalRefs)
+            ? c.body.externalRefs.slice(0, 10).map((r: any) => ({ namespace: String(r?.namespace ?? ""), value: String(r?.value ?? ""), note: str(r?.note) ?? null }))
+            : [],
         },
         c.ctx
       );
@@ -1415,6 +1454,15 @@ const routes: StaffRoute[] = [
           fixedFee: c.body.fixedFee ?? null,
           currency: str(c.body.currency),
           notes: str(c.body.notes) ?? null,
+          // Payout terms: undefined = keep the previous active version's value (pricing.saveAgreement).
+          commissionMinRappen: c.body.commissionMinRappen,
+          handlingFeeRappen: c.body.handlingFeeRappen,
+          returnWindowDays: c.body.returnWindowDays,
+          minPayoutRappen: c.body.minPayoutRappen,
+          payoutFrequency: c.body.payoutFrequency,
+          refundFeesOnReturn: typeof c.body.refundFeesOnReturn === "boolean" ? c.body.refundFeesOnReturn : undefined,
+          priceBasis: c.body.priceBasis,
+          commissionVatRateBp: c.body.commissionVatRateBp,
         },
         c.ctx
       ),

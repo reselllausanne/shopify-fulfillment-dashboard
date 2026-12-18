@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { WAREHOUSE_OFF_NOTE, activeHref, navGroupsFor, resolveView, viewHome, viewOfPath, viewsFor, type NavRole, type NavView } from "./navConfig";
+import { REDIRECTED_PAGES, WAREHOUSE_OFF_NOTE, activeHref, navGroupsFor, resolveView, viewHome, viewOfPath, viewsFor, type NavRole, type NavView } from "./navConfig";
 
 const hrefs = (role: NavRole, warehouse = true, view?: NavView, shipLive = false) =>
   navGroupsFor(role, warehouse, view, shipLive).flatMap((g) => g.sections.flatMap((s) => s.links.map((l) => l.href)));
@@ -33,9 +33,9 @@ describe("single staff menu", () => {
     expect(activeHref("/sav/commande", navGroupsFor("sav", true))).toBe("/sav/commande");
   });
 
-  const ENTREPOT = ["/warehouse/prelevement", "/warehouse/emballage", "/warehouse/receiving", "/warehouse/putaway", "/warehouse/returns", "/warehouse/stock", "/warehouse/locations", "/warehouse/exceptions"];
+  const ENTREPOT = ["/warehouse/prelevement", "/warehouse/emballage", "/warehouse/depart", "/warehouse/reception", "/warehouse/receiving", "/warehouse/putaway", "/warehouse/returns", "/warehouse/stock", "/warehouse/locations", "/warehouse/exceptions"];
 
-  it("gives Entrepôt the eight logistics pages and nothing else (Théo, 2026-12-11)", () => {
+  it("gives Entrepôt the logistics pages and nothing else (Théo, 2026-12-11; Départ and Réception added 2026-12-17)", () => {
     expect(groupHrefs("entrepot", true, true)).toEqual(ENTREPOT);
     expect(hrefs("logistics")).toEqual(ENTREPOT);
     expect(navGroupsFor("logistics", true, null, true)[0]?.sections[0]?.links[1]).toEqual({ label: "Emballage", href: "/warehouse/emballage" });
@@ -70,9 +70,9 @@ describe("single staff menu", () => {
     const views = [...groupHrefs("entrepot", true, true), ...groupHrefs("admin")];
     const moved = [
       "/ops/a-traiter", "/", "/galaxus/direct-delivery", "/galaxus/warehouse", "/galaxus/warehouse-shipments", "/decathlon/orders",
-      "/scan", "/scan/direct-delivery", "/scan/stats", "/restock", "/decathlon/returns",
+      "/restock", "/decathlon/returns",
       "/admin/resume", "/galaxus/routing-issues", "/finance/admin",
-      "/dashboard", "/galaxus/dashboard", "/health", "/cash-flow", "/partners/dashboard", "/scraper", "/aubonne", "/tv",
+      "/health", "/cash-flow", "/partners/dashboard", "/scraper", "/aubonne", "/tv",
     ];
     for (const href of moved) {
       expect(legacy, href).toContain(href);
@@ -85,6 +85,19 @@ describe("single staff menu", () => {
     }
     // A page is listed once: no view entry is repeated in Legacy.
     for (const href of views) expect(legacy, href).not.toContain(href);
+  });
+
+  it("never lists a page that only redirects to a new desk (lot 8), but keeps the old tools", () => {
+    for (const live of [false, true]) {
+      const all = hrefs("admin", true, undefined, live);
+      for (const href of REDIRECTED_PAGES) expect(all, href).not.toContain(href);
+    }
+    const legacy = navGroupsFor("admin", true).find((g) => g.key === "legacy");
+    const tools = legacy?.sections.find((s) => s.title === "Anciens écrans (outils)");
+    expect(tools?.links.map((l) => l.href)).toEqual(["/ops/a-traiter", "/", "/galaxus", "/galaxus/direct-delivery", "/galaxus/warehouse", "/galaxus/warehouse-shipments", "/decathlon/orders", "/restock"]);
+    expect(legacy?.sections.map((s) => s.title)).not.toContain("Scan");
+    // Every redirect still has a page.tsx (the redirect itself), so old links never 404.
+    for (const href of REDIRECTED_PAGES) expect(existsSync(join(process.cwd(), "app", href, "page.tsx")), href).toBe(true);
   });
 
   it("keeps Legacy, finance and health away from logistics and SAV", () => {
@@ -158,9 +171,11 @@ describe("view switch", () => {
   it("follows a page that only another view lists", () => {
     expect(viewOfPath("/warehouse/emballage", "admin", true, "admin")).toBe("entrepot");
     expect(viewOfPath("/sav/gorgias", "admin", true, "entrepot")).toBe("admin");
-    // The old /scan is only in Legacy, under Admin.
-    for (const live of [false, true]) expect(viewOfPath("/scan", "admin", true, "entrepot", live)).toBe("admin");
-    expect(viewOfPath("/scan", "admin", true, "admin")).toBeNull();
+    // The old /restock is only in Legacy, under Admin.
+    for (const live of [false, true]) expect(viewOfPath("/restock", "admin", true, "entrepot", live)).toBe("admin");
+    expect(viewOfPath("/restock", "admin", true, "admin")).toBeNull();
+    // /scan is a redirect now: no view lists it.
+    expect(viewOfPath("/scan", "admin", true, "entrepot", true)).toBeNull();
     expect(viewOfPath("/ops/retours", "admin", true, "admin")).toBeNull();
     expect(viewOfPath("/nowhere", "admin", true, "admin")).toBeNull();
   });

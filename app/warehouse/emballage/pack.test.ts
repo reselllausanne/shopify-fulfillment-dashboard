@@ -299,7 +299,7 @@ describe("packing — the cartons are the shared packing session", () => {
   const gw = (lineId: string, extra: Partial<ShippingRow> = {}) => row(lineId, { channel: "GALAXUS_WAREHOUSE", channelLabel: "Galaxus entrepôt", lineRef: lineId, key: `GALAXUS_WAREHOUSE:${lineId}:0`, ...extra });
 
   it("keeps the scan screen's storage key for the browser copy, and both screens use the shared store", () => {
-    const scanScreen = readFileSync(join(process.cwd(), "app", "scan", "page.tsx"), "utf8");
+    const scanScreen = readFileSync(join(process.cwd(), "app", "scan", "LegacyScanPage.tsx"), "utf8");
     const desk = readFileSync(join(process.cwd(), "app", "warehouse", "emballage", "page.tsx"), "utf8");
     expect(SCAN_SESSION_KEY).toBe("scan.packingSession.entries.v1");
     expect(PACKING_SESSION_STORAGE_KEY).toBe(SCAN_SESSION_KEY);

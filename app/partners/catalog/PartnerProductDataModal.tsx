@@ -61,7 +61,7 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
           cache: "no-store",
         });
         const data = await res.json();
-        if (!res.ok || !data.ok) throw new Error(data.error ?? "Load failed");
+        if (!res.ok || !data.ok) throw new Error(data.error ?? "Chargement impossible");
         const variant = data.variant as VariantJson;
         const parsedMoq = parseMoqFromManualNote(
           variant.manualNote != null ? String(variant.manualNote) : null
@@ -81,7 +81,7 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
         setImageUrl2(arr[1] ?? "");
         setImageUrl3(arr[2] ?? "");
       } catch (e: unknown) {
-        setErr(e instanceof Error ? e.message : "Load failed");
+        setErr(e instanceof Error ? e.message : "Chargement impossible");
         setV(null);
         setMoq("");
       } finally {
@@ -104,26 +104,26 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
 
       const price = Number.parseFloat(String(v.price ?? "").replace(",", "."));
       const stock = Number.parseInt(String(v.stock ?? ""), 10);
-      if (!Number.isFinite(price) || price < 0) throw new Error("Invalid price");
-      if (!Number.isFinite(stock) || stock < 0) throw new Error("Invalid stock");
+      if (!Number.isFinite(price) || price < 0) throw new Error("Prix invalide");
+      if (!Number.isFinite(stock) || stock < 0) throw new Error("Stock invalide");
 
       const wg = String(v.weightGrams ?? "").trim();
       const weightGrams = wg === "" ? null : Number.parseInt(wg, 10);
-      if (wg !== "" && !Number.isFinite(weightGrams)) throw new Error("Invalid weight (grams)");
+      if (wg !== "" && !Number.isFinite(weightGrams)) throw new Error("Poids (grammes) invalide");
 
       const lead = String(v.leadTimeDays ?? "").trim();
       const leadTimeDays = lead === "" ? null : Number.parseInt(lead, 10);
-      if (lead !== "" && !Number.isFinite(leadTimeDays)) throw new Error("Invalid lead time days");
+      if (lead !== "" && !Number.isFinite(leadTimeDays)) throw new Error("Délai de livraison (jours) invalide");
 
       const moqTrim = moq.trim();
       const moqValue = moqTrim === "" ? null : Number.parseInt(moqTrim, 10);
       if (moqTrim !== "" && (!Number.isFinite(moqValue) || (moqValue ?? 0) < 1)) {
-        throw new Error("MOQ must be a positive integer");
+        throw new Error("La quantité minimale doit être un nombre entier positif");
       }
 
       const iv = String(v.imageVersion ?? "").trim();
       const imageVersion = iv === "" ? null : Number.parseInt(iv, 10);
-      if (iv !== "" && !Number.isFinite(imageVersion)) throw new Error("Invalid image version");
+      if (iv !== "" && !Number.isFinite(imageVersion)) throw new Error("Version d'image invalide");
 
       const payload: Record<string, unknown> = {
         supplierVariantId: String(v.supplierVariantId),
@@ -157,7 +157,7 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
         const mp = String(v.manualPrice ?? "").trim();
         if (mp !== "") {
           const m = Number.parseFloat(mp.replace(",", "."));
-          if (!Number.isFinite(m)) throw new Error("Invalid manual price");
+          if (!Number.isFinite(m)) throw new Error("Prix manuel invalide");
           payload.manualPrice = m;
         } else {
           payload.manualPrice = null;
@@ -166,7 +166,7 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
         const ms = String(v.manualStock ?? "").trim();
         if (ms !== "") {
           const m = Number.parseInt(ms, 10);
-          if (!Number.isFinite(m)) throw new Error("Invalid manual stock");
+          if (!Number.isFinite(m)) throw new Error("Stock manuel invalide");
           payload.manualStock = m;
         } else {
           payload.manualStock = null;
@@ -181,11 +181,11 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
         body: JSON.stringify({ updates: [payload] }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.ok) throw new Error(data.error ?? "Save failed");
-      setMsg("Saved.");
+      if (!res.ok || !data.ok) throw new Error(data.error ?? "Enregistrement impossible");
+      setMsg("Enregistré.");
       onSaved();
     } catch (e: unknown) {
-      setErr(e instanceof Error ? e.message : "Save failed");
+      setErr(e instanceof Error ? e.message : "Enregistrement impossible");
     } finally {
       setSaving(false);
     }
@@ -202,11 +202,11 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
         { method: "POST" }
       );
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.ok) throw new Error(data.error ?? "Could not mark listing-ready");
-      setMsg(data.message ?? "Marked for feeds (no KickDB).");
+      if (!res.ok || !data.ok) throw new Error(data.error ?? "Impossible de marquer le produit comme prêt");
+      setMsg(data.message ?? "Marqué comme prêt pour la publication (sans fiche KickDB).");
       onSaved();
     } catch (e: unknown) {
-      setErr(e instanceof Error ? e.message : "listing-ready failed");
+      setErr(e instanceof Error ? e.message : "Marquage impossible");
     } finally {
       setListingBusy(false);
     }
@@ -219,12 +219,12 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
       <div className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl">
         <div className="sticky top-0 flex items-center justify-between border-b border-slate-100 bg-white px-4 py-3">
           <div>
-            <div className="text-sm font-semibold text-slate-900">Product data (DB)</div>
+            <div className="text-sm font-semibold text-slate-900">Fiche produit</div>
             <div className="text-xs text-slate-500 font-mono">{supplierVariantId ?? ""}</div>
             {mapping ? (
               <div className="text-[11px] text-slate-500 mt-0.5">
-                Mapping: {mapping.status ?? "—"}
-                {mapping.kickdbVariantId ? " · KickDB-linked" : " · no KickDB"}
+                Correspondance : {mapping.status ?? "—"}
+                {mapping.kickdbVariantId ? " · liée à une fiche KickDB" : " · sans fiche KickDB"}
               </div>
             ) : null}
           </div>
@@ -233,7 +233,7 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
             className="rounded-full border border-slate-200 px-3 py-1 text-xs text-slate-600 hover:bg-slate-50"
             onClick={onClose}
           >
-            Close
+            Fermer
           </button>
         </div>
 
@@ -246,11 +246,11 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
           ) : null}
 
           {loading ? (
-            <div className="text-slate-500 py-8 text-center">Loading…</div>
+            <div className="text-slate-500 py-8 text-center">Chargement…</div>
           ) : v ? (
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="space-y-1 sm:col-span-2">
-                <span className="text-[11px] font-medium text-slate-600">Supplier SKU</span>
+                <span className="text-[11px] font-medium text-slate-600">Votre référence</span>
                 <input
                   className="w-full rounded border border-slate-200 px-2 py-1.5 font-mono"
                   value={field(v, "supplierSku")}
@@ -266,18 +266,18 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
                 />
               </label>
               <label className="space-y-1">
-                <span className="text-[11px] font-medium text-slate-600">Provider key</span>
+                <span className="text-[11px] font-medium text-slate-600">Clé fournisseur</span>
                 <input
                   className="w-full rounded border border-slate-200 px-2 py-1.5 font-mono text-[11px]"
                   value={field(v, "providerKey")}
                   onChange={(e) => setScalar("providerKey", e.target.value)}
                 />
                 <span className="block text-[10px] text-slate-400">
-                  Must match Galaxus rule: built from GTIN + variant id for feeds.
+                  Doit suivre la règle Galaxus : construite à partir du GTIN et de l'identifiant de variante.
                 </span>
               </label>
               <label className="space-y-1">
-                <span className="text-[11px] font-medium text-slate-600">Price (CHF)</span>
+                <span className="text-[11px] font-medium text-slate-600">Prix (CHF)</span>
                 <input
                   className="w-full rounded border border-slate-200 px-2 py-1.5 text-right"
                   value={field(v, "price")}
@@ -293,7 +293,7 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
                 />
               </label>
               <label className="space-y-1">
-                <span className="text-[11px] font-medium text-slate-600">Brand</span>
+                <span className="text-[11px] font-medium text-slate-600">Marque</span>
                 <input
                   className="w-full rounded border border-slate-200 px-2 py-1.5"
                   value={field(v, "supplierBrand")}
@@ -301,7 +301,7 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
                 />
               </label>
               <label className="space-y-1 sm:col-span-2">
-                <span className="text-[11px] font-medium text-slate-600">Product name</span>
+                <span className="text-[11px] font-medium text-slate-600">Nom du produit</span>
                 <textarea
                   className="w-full min-h-[3rem] rounded border border-slate-200 px-2 py-1.5"
                   rows={2}
@@ -310,31 +310,31 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
                 />
               </label>
               <label className="space-y-1">
-                <span className="text-[11px] font-medium text-slate-600">Gender (Decathlon / specs)</span>
+                <span className="text-[11px] font-medium text-slate-600">Genre (Decathlon / caractéristiques)</span>
                 <input
                   className="w-full rounded border border-slate-200 px-2 py-1.5"
-                  placeholder="e.g. men, women, unisex"
+                  placeholder="ex. homme, femme, unisexe"
                   value={field(v, "supplierGender")}
                   onChange={(e) => setScalar("supplierGender", e.target.value)}
                 />
                 <span className="block text-[10px] text-slate-400">
-                  Used when there is no KickDB link (replaces KickDB product gender).
+                  Utilisé quand il n'y a pas de fiche KickDB (remplace le genre de la fiche).
                 </span>
               </label>
               <label className="space-y-1">
-                <span className="text-[11px] font-medium text-slate-600">Colorway (Decathlon / specs)</span>
+                <span className="text-[11px] font-medium text-slate-600">Coloris (Decathlon / caractéristiques)</span>
                 <input
                   className="w-full rounded border border-slate-200 px-2 py-1.5"
-                  placeholder="e.g. Cement / Douglas Fir"
+                  placeholder="ex. Cement / Douglas Fir"
                   value={field(v, "supplierColorway")}
                   onChange={(e) => setScalar("supplierColorway", e.target.value)}
                 />
                 <span className="block text-[10px] text-slate-400">
-                  Used when there is no KickDB link (replaces KickDB colorway).
+                  Utilisé quand il n'y a pas de fiche KickDB (remplace le coloris de la fiche).
                 </span>
               </label>
               <label className="space-y-1">
-                <span className="text-[11px] font-medium text-slate-600">Size (raw)</span>
+                <span className="text-[11px] font-medium text-slate-600">Pointure (telle que saisie)</span>
                 <input
                   className="w-full rounded border border-slate-200 px-2 py-1.5"
                   value={field(v, "sizeRaw")}
@@ -342,7 +342,7 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
                 />
               </label>
               <label className="space-y-1">
-                <span className="text-[11px] font-medium text-slate-600">Size (normalized)</span>
+                <span className="text-[11px] font-medium text-slate-600">Pointure (normalisée)</span>
                 <input
                   className="w-full rounded border border-slate-200 px-2 py-1.5"
                   value={field(v, "sizeNormalized")}
@@ -350,7 +350,7 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
                 />
               </label>
               <label className="space-y-1">
-                <span className="text-[11px] font-medium text-slate-600">Weight (g)</span>
+                <span className="text-[11px] font-medium text-slate-600">Poids (g)</span>
                 <input
                   className="w-full rounded border border-slate-200 px-2 py-1.5 text-right"
                   value={field(v, "weightGrams")}
@@ -358,7 +358,7 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
                 />
               </label>
               <label className="space-y-1">
-                <span className="text-[11px] font-medium text-slate-600">Lead time (days)</span>
+                <span className="text-[11px] font-medium text-slate-600">Délai de livraison (jours)</span>
                 <input
                   className="w-full rounded border border-slate-200 px-2 py-1.5 text-right"
                   value={field(v, "leadTimeDays")}
@@ -366,7 +366,7 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
                 />
               </label>
               <label className="space-y-1">
-                <span className="text-[11px] font-medium text-slate-600">MOQ (Galaxus min order qty)</span>
+                <span className="text-[11px] font-medium text-slate-600">Quantité minimale de commande (Galaxus)</span>
                 <input
                   className="w-full rounded border border-slate-200 px-2 py-1.5 text-right"
                   value={moq}
@@ -374,11 +374,11 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
                   placeholder="1"
                 />
                 <span className="block text-[10px] text-slate-400">
-                  Blank = default 1. Clears existing moq= in note on save.
+                  Vide = 1 par défaut. Remplace la valeur « moq= » de la note à l'enregistrement.
                 </span>
               </label>
               <label className="space-y-1 sm:col-span-2">
-                <span className="text-[11px] font-medium text-slate-600">Image 1 URL (main)</span>
+                <span className="text-[11px] font-medium text-slate-600">Adresse de l'image 1 (principale)</span>
                 <input
                   className="w-full rounded border border-slate-200 px-2 py-1.5 font-mono text-[11px]"
                   value={imageUrl1}
@@ -387,7 +387,7 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
                 />
               </label>
               <label className="space-y-1 sm:col-span-2">
-                <span className="text-[11px] font-medium text-slate-600">Image 2 URL</span>
+                <span className="text-[11px] font-medium text-slate-600">Adresse de l'image 2</span>
                 <input
                   className="w-full rounded border border-slate-200 px-2 py-1.5 font-mono text-[11px]"
                   value={imageUrl2}
@@ -396,7 +396,7 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
                 />
               </label>
               <label className="space-y-1 sm:col-span-2">
-                <span className="text-[11px] font-medium text-slate-600">Image 3 URL</span>
+                <span className="text-[11px] font-medium text-slate-600">Adresse de l'image 3</span>
                 <input
                   className="w-full rounded border border-slate-200 px-2 py-1.5 font-mono text-[11px]"
                   value={imageUrl3}
@@ -407,7 +407,7 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
               {isNer ? (
                 <>
                   <label className="space-y-1">
-                    <span className="text-[11px] font-medium text-slate-600">Image sync status</span>
+                    <span className="text-[11px] font-medium text-slate-600">État de synchronisation des images</span>
                     <input
                       className="w-full rounded border border-slate-200 px-2 py-1.5"
                       value={field(v, "imageSyncStatus")}
@@ -415,7 +415,7 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
                     />
                   </label>
                   <label className="space-y-1">
-                    <span className="text-[11px] font-medium text-slate-600">Image version</span>
+                    <span className="text-[11px] font-medium text-slate-600">Version des images</span>
                     <input
                       className="w-full rounded border border-slate-200 px-2 py-1.5 text-right"
                       value={field(v, "imageVersion")}
@@ -423,7 +423,7 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
                     />
                   </label>
                   <label className="space-y-1 sm:col-span-2">
-                    <span className="text-[11px] font-medium text-slate-600">Image sync error (read/write)</span>
+                    <span className="text-[11px] font-medium text-slate-600">Erreur de synchronisation des images</span>
                     <input
                       className="w-full rounded border border-slate-200 px-2 py-1.5 text-[11px]"
                       value={field(v, "imageSyncError")}
@@ -431,7 +431,7 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
                     />
                   </label>
                   <label className="space-y-1 sm:col-span-2">
-                    <span className="text-[11px] font-medium text-slate-600">Delivery type</span>
+                    <span className="text-[11px] font-medium text-slate-600">Type de livraison</span>
                     <input
                       className="w-full rounded border border-slate-200 px-2 py-1.5"
                       value={field(v, "deliveryType")}
@@ -439,7 +439,7 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
                     />
                   </label>
                   <label className="space-y-1">
-                    <span className="text-[11px] font-medium text-slate-600">Manual price</span>
+                    <span className="text-[11px] font-medium text-slate-600">Prix manuel</span>
                     <input
                       className="w-full rounded border border-slate-200 px-2 py-1.5 text-right"
                       value={field(v, "manualPrice")}
@@ -447,7 +447,7 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
                     />
                   </label>
                   <label className="space-y-1">
-                    <span className="text-[11px] font-medium text-slate-600">Manual stock</span>
+                    <span className="text-[11px] font-medium text-slate-600">Stock manuel</span>
                     <input
                       className="w-full rounded border border-slate-200 px-2 py-1.5 text-right"
                       value={field(v, "manualStock")}
@@ -460,12 +460,12 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
                       checked={Boolean(v.manualLock)}
                       onChange={(e) => setV((prev) => (prev ? { ...prev, manualLock: e.target.checked } : prev))}
                     />
-                    <span className="text-[11px] font-medium text-slate-600">Manual lock</span>
+                    <span className="text-[11px] font-medium text-slate-600">Verrou manuel</span>
                   </label>
                 </>
               ) : null}
               <label className="space-y-1 sm:col-span-2">
-                <span className="text-[11px] font-medium text-slate-600">Manual note</span>
+                <span className="text-[11px] font-medium text-slate-600">Note</span>
                 <input
                   className="w-full rounded border border-slate-200 px-2 py-1.5"
                   value={field(v, "manualNote")}
@@ -473,12 +473,12 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
                 />
               </label>
               <div className="sm:col-span-2 rounded border border-slate-100 bg-slate-50 px-2 py-2 text-[10px] text-slate-500 space-y-0.5">
-                <div>lastSyncAt: {field(v, "lastSyncAt") || "—"}</div>
-                <div>updatedAt: {field(v, "updatedAt") || "—"}</div>
+                <div>Dernière synchronisation : {field(v, "lastSyncAt") || "—"}</div>
+                <div>Dernière modification : {field(v, "updatedAt") || "—"}</div>
               </div>
             </div>
           ) : (
-            <div className="text-slate-500 py-6 text-center">No data</div>
+            <div className="text-slate-500 py-6 text-center">Aucune donnée</div>
           )}
 
           <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-3">
@@ -487,7 +487,7 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
               className="rounded-full border border-slate-200 px-3 py-1.5 text-xs text-slate-700"
               onClick={onClose}
             >
-              Cancel
+              Annuler
             </button>
             <button
               type="button"
@@ -495,7 +495,7 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
               disabled={!v || listingBusy || saving}
               onClick={() => void listingReady()}
             >
-              {listingBusy ? "…" : "Skip KickDB — ready for feeds"}
+              {listingBusy ? "…" : "Sans fiche KickDB : prêt à publier"}
             </button>
             <button
               type="button"
@@ -503,15 +503,15 @@ export function PartnerProductDataModal({ open, supplierVariantId, isNer = false
               disabled={!v || saving || listingBusy}
               onClick={() => void save()}
             >
-              {saving ? "Saving…" : "Save to DB"}
+              {saving ? "Enregistrement…" : "Enregistrer"}
             </button>
           </div>
           <p className="text-[10px] text-slate-500 leading-snug">
-            Use <strong>Save to DB</strong> for ProductData fields (GTIN, images, names, etc.). When KickDB cannot
-            enrich this SKU, use <strong>Skip KickDB — ready for feeds</strong> after GTIN + provider key + image are
-            correct: it sets mapping to SUPPLIER_GTIN (no KickDB) and resolves inbox rows so Galaxus export / Decathlon
-            catalog paths can treat it like a normal supplier-GTIN offer. For Decathlon product CSV without KickDB, also
-            set <strong>Gender</strong> and <strong>Colorway</strong> above (mirrors KickDB fields).
+            <strong>Enregistrer</strong> sauvegarde la fiche (GTIN, images, noms, etc.). Quand aucune fiche KickDB
+            n'existe pour cette référence, utilisez <strong>Sans fiche KickDB : prêt à publier</strong> une fois le GTIN,
+            la clé fournisseur et l'image corrects : le produit est alors publié sur Galaxus et Decathlon à partir de vos
+            propres données. Pour Decathlon sans fiche KickDB, renseignez aussi le <strong>Genre</strong> et le{" "}
+            <strong>Coloris</strong> ci-dessus.
           </p>
         </div>
       </div>

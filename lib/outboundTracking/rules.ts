@@ -153,3 +153,48 @@ export function isUndeliverableReturn(row: { externalReturnId?: string | null; r
   const kind = (row.rawJson as { kind?: unknown } | null)?.kind;
   return kind === UNDELIVERABLE_KIND || String(row.externalReturnId ?? "").startsWith("undeliverable:");
 }
+
+// ---- departure scan ----
+
+/** Business days without a carrier scan after our departure scan before a parcel is a problem. */
+export const HANDOVER_NOT_POSTED_BUSINESS_DAYS = 3;
+
+export type HandoverRow = {
+  handedOverAt: Date | null;
+  firstCarrierScanAt: Date | null;
+  notPostedTaskId: string | null;
+  status: string | null;
+};
+
+/** NOT_YET_SENT or unknown: the carrier has only the electronic pre-advice, it never touched the parcel. */
+export function carrierHasParcel(status: string | null | undefined): boolean {
+  const s = String(status ?? "").toUpperCase();
+  return s !== "" && s !== "NOT_YET_SENT";
+}
+
+export type HandoverJudgement = {
+  /** The carrier's first scan, learnt by this reading (to write once). */
+  firstCarrierScanAt: Date | null;
+  /** We handed it over, the carrier still has nothing after the threshold: open the task (once). */
+  openNotPosted: boolean;
+  /** The task was open and the carrier finally scanned it: close the task. */
+  closeNotPosted: boolean;
+  businessDays: number;
+};
+
+/**
+ * Pure: what a reading means for a parcel we scanned at departure. `businessDays(since, now)` is injected so the
+ * rule stays free of the calendar (Vaud holidays live in lib/lostParcel/stuck.ts).
+ */
+export function judgeHandover(row: HandoverRow, applied: { status: string | null; lastEventAt: Date | null }, now: Date, businessDays: (since: Date, now: Date) => number): HandoverJudgement {
+  const has = carrierHasParcel(applied.status);
+  const first = has && !row.firstCarrierScanAt ? (applied.lastEventAt ?? now) : null;
+  if (!row.handedOverAt) return { firstCarrierScanAt: first, openNotPosted: false, closeNotPosted: false, businessDays: 0 };
+  const days = businessDays(row.handedOverAt, now);
+  return {
+    firstCarrierScanAt: first,
+    openNotPosted: !has && !row.notPostedTaskId && days >= HANDOVER_NOT_POSTED_BUSINESS_DAYS,
+    closeNotPosted: has && Boolean(row.notPostedTaskId),
+    businessDays: days,
+  };
+}

@@ -14,7 +14,8 @@ export type MailerLike = Pick<Mailer, "sendRawEmail">;
 export async function sendAccountMail(to: string, mail: RenderedMail, mailer?: MailerLike): Promise<MailDelivery> {
   try {
     const m = mailer ?? (await import("@/app/lib/mailer")).getMailer();
-    const result = await m.sendRawEmail({ to, subject: mail.subject, textBody: mail.textBody, htmlBody: mail.htmlBody });
+    // A partner's mail always goes to the partner: POSTMARK_OVERRIDE_TO (test redirection of customer mails) is not applied.
+    const result = await m.sendRawEmail({ to, subject: mail.subject, textBody: mail.textBody, htmlBody: mail.htmlBody, ignoreOverride: true });
     if (result.ok) return { sent: true, reason: null };
     console.warn(`[partner-accounts] mail not sent (${result.skipped ? "mailer not configured" : "provider refused"}); the link is returned to the caller.`);
     return { sent: false, reason: result.skipped ? "MAIL_NOT_CONFIGURED" : "MAIL_REFUSED" };

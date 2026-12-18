@@ -49,7 +49,7 @@ describe("a book unit on the shipping screen", () => {
       new Map([["GALAXUS_DIRECT:L1", 3]])
     );
     expect(lines).toHaveLength(2);
-    expect(lines[0]).toMatchObject({ channel: "GALAXUS_DIRECT", channelLabel: "Galaxus direct", labelScreen: "/scan", lineQuantity: 3, express: true, orderDate: "2026-12-05T10:00:00.000Z" });
+    expect(lines[0]).toMatchObject({ channel: "GALAXUS_DIRECT", channelLabel: "Galaxus direct", labelScreen: "/warehouse/emballage", lineQuantity: 3, express: true, orderDate: "2026-12-05T10:00:00.000Z" });
     expect(lines[0].units.map((u) => [u.index, u.stage])).toEqual([
       [1, "BOUGHT"],
       [2, "NOT_BOUGHT"],
