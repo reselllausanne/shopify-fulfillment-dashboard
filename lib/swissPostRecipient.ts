@@ -258,8 +258,30 @@ function isSwissPostAccessNote(value: string): boolean {
   );
 }
 
+/**
+ * Access note written INSIDE address1 after the house number, e.g.
+ * "Rue de la Navigation 21bis. Appt: 3.05" or "Bahnhofstrasse 4 3. Stock" → the street stops before the note.
+ * Returns the street part and the note (kept for Name2/Name3), or note=null when there is none.
+ */
+export function splitSwissPostStreetAccessNote(address1: unknown): { street: string; note: string | null } {
+  const raw = normalizeSwissPostText(address1);
+  if (!raw) return { street: "", note: null };
+  const keyword =
+    "appt?\\.?|apt\\.?|app\\.?|appartement|apartment|wohnung|whg\\.?|étage|etage|floor|stock|og|eg|c\\/o|chez|digicode|interphone|buzzer|klingel|door\\s*code|code\\s*(?:porte|d'entrée|entree|bâtiment|batiment|acces|accès)?|bâtiment|batiment|bat\\.?|entrée|entree|escalier|esc\\.?|porte|door|niveau|lvl|level|boîte\\s*aux\\s*lettres|bal";
+  // street … house number (21, 21bis, 21 bis, 12A) · separator · note (optionally "3. Stock" / "2e étage" / "Appt: 3.05" …)
+  const match = new RegExp(
+    `^(.*?\\d+(?:\\s?(?:bis|ter|quater)|[a-zA-Z])?)\\s*[.,;:\\-–/]*\\s+((?:\\d+(?:er|e|ème|eme|st|nd|rd|th)?\\.?\\s*)?(?:${keyword})\\b\\s*[:.\\-]?\\s*.*)$`,
+    "iu"
+  ).exec(raw);
+  if (!match) return { street: raw, note: null };
+  const street = (match[1] ?? "").replace(/[\s.,;:\-–/]+$/u, "").trim();
+  const note = normalizeSwissPostText(match[2]).replace(/[\s.,;:]+$/u, "");
+  if (!street || !/\d/.test(street)) return { street: raw, note: null };
+  return { street, note: note || null };
+}
+
 export function sanitizeStreetForSwissPost(baseStreet: unknown, extraStreet?: unknown): string {
-  const base = normalizeSwissPostText(baseStreet);
+  const base = splitSwissPostStreetAccessNote(baseStreet).street;
   const extra = normalizeSwissPostText(extraStreet);
   let street = base;
 
@@ -300,7 +322,9 @@ export function sanitizeStreetForSwissPost(baseStreet: unknown, extraStreet?: un
   street = street
     .replace(/[^\p{L}\p{N}\s.\-/'’]/gu, " ")
     .replace(/\s+/g, " ")
-    .trim();
+    .trim()
+    // "21bis." / "8," → no punctuation after the house number
+    .replace(/(\d[a-zA-Z]{0,3})[.,;:\-/]+$/u, "$1");
 
   return street;
 }
@@ -351,12 +375,18 @@ export function buildSwissPostRecipient(input: {
 
   const country = normalizeSwissPostCountryCode(input.countryCodeOrName) ?? "CH";
   const zip = normalizeSwissPostPostalCode(input.postalCode) ?? "";
-  const baseStreet = normalizeSwissPostText(input.address1);
+  const split = splitSwissPostStreetAccessNote(input.address1);
+  const baseStreet = split.street;
   const extraStreet = normalizeSwissPostText(input.address2);
   const street = sanitizeStreetForSwissPost(baseStreet, extraStreet);
 
-  // If address2 was not used as street continuation and is not already a name field, keep as name2/3 filler.
+  // An access note found inside address1 ("Appt 3.05", "3. Stock") goes on the label as Name2/Name3, never in the street.
   let { name2, name3 } = names;
+  if (split.note) {
+    if (!name2) name2 = truncateSwissPostName(split.note);
+    else if (!name3) name3 = truncateSwissPostName(split.note);
+  }
+  // If address2 was not used as street continuation and is not already a name field, keep as name2/3 filler.
   const leftover =
     extraStreet &&
     extraStreet !== street &&
