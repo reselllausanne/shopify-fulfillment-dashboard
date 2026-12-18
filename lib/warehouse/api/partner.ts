@@ -74,7 +74,7 @@ const routes: PartnerRoute[] = [
         SELECT DISTINCT "itemId" FROM "WarehouseUnit" WHERE "ownerPartnerId" = ${c.partnerId} AND "ownerKind" = 'PARTNER' AND "itemId" = ANY(${ids}::text[])`;
       // Automatic prices follow the market: recomputed when the depositor looks at his prices.
       await pricing.refreshAutoPrices(c.db, c.partnerId).catch(() => undefined);
-      return pricing.marketForItems(c.db, owned.map((o) => o.itemId));
+      return pricing.marketForItems(c.db, owned.map((o) => o.itemId), { partnerId: c.partnerId });
     },
   },
   {

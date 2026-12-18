@@ -44,6 +44,28 @@ const UI_MODES: { id: UiMode; label: string; hint: string }[] = [
 
 const toNum = (v: string) => Number(v.replace(",", "."));
 
+/** Commission when the agreement states none (same default as the settlement). */
+const DEFAULT_COMMISSION = 0.1;
+
+/**
+ * What an « Auto » rule gives today, as the server computes it (lib/warehouse/pricing.ts priceForMode): the lowest
+ * price minus the gap, to 5 centimes, never more than 30 % under it; then what the depositor receives once our
+ * commission (and fixed fee) is taken.
+ */
+function autoEstimate(
+  lowest: number,
+  gap: number,
+  unit: "CHF" | "PCT",
+  terms: { commissionRate: number | null; fixedFee: number | null } | null
+): { sale: number; net: number; rate: number } {
+  const raw = unit === "CHF" ? lowest - gap : lowest * (1 - gap / 100);
+  const floor = Math.round(lowest * 0.7 * 20) / 20;
+  const sale = Math.max(floor, Math.round(raw * 20) / 20);
+  const rate = terms?.commissionRate ?? DEFAULT_COMMISSION;
+  const net = Math.max(0, Math.round((sale * (1 - rate) - (terms?.fixedFee ?? 0)) * 100) / 100);
+  return { sale, net, rate };
+}
+
 const FIELD = "h-11 sm:h-9 !py-0 text-base sm:text-sm";
 
 /** Number field with its unit written inside, on the right. */
@@ -92,8 +114,11 @@ function PriceLine({
   disabled,
   onSave,
   bulk,
+  lowest,
 }: {
   itemIds: string[];
+  /** Lowest market price of this model (other sellers only), for the « Auto » estimate; absent in bulk. */
+  lowest?: number | null;
   rule: PricingRuleRow | undefined;
   currentNet: string | null;
   disabled: boolean;
@@ -125,6 +150,10 @@ function PriceLine({
   }, [key]);
 
   const auto = ui === "AUTO";
+  const { summary } = usePartnerPortal();
+  const terms = summary?.terms ?? null;
+  const ratePct = Math.round((terms?.commissionRate ?? DEFAULT_COMMISSION) * 100);
+  const estimate = auto && lowest != null && lowest > 0 && toNum(value) > 0 ? autoEstimate(lowest, toNum(value), unit, terms) : null;
   const apiMode: LineMode = ui === "NET" ? "NET" : unit === "PCT" ? "UNDERCUT_PCT" : "UNDERCUT_CHF";
   const valid = toNum(value) > 0;
   const changed = ui !== initial.ui || unit !== initial.unit || value !== initial.value;
@@ -179,7 +208,20 @@ function PriceLine({
         )}
       </div>
       {auto ? (
-        <p className={cx("text-xs", TEXT_FAINT)}>Toujours {unit === "PCT" ? `${value || "X"} %` : `${value || "X"} CHF`} sous le prix le plus bas. Plancher automatique : jamais plus de 30 % sous ce prix.</p>
+        <div className="space-y-0.5">
+          <p className={cx("text-xs", TEXT_FAINT)}>Toujours {unit === "PCT" ? `${value || "X"} %` : `${value || "X"} CHF`} sous le prix le plus bas. Plancher automatique : jamais plus de 30 % sous ce prix.</p>
+          {estimate ? (
+            <p className="text-xs">
+              <span className={TEXT_FAINT}>Prix de vente {estimate.sale.toFixed(2)} CHF · </span>
+              <span className="font-semibold text-[#017723] dark:text-[#5BE584]">vous recevez {estimate.net.toFixed(2)} CHF</span>
+              <span className={TEXT_FAINT}> ({ratePct} % de commission déduits)</span>
+            </p>
+          ) : (
+            <p className={cx("text-xs", TEXT_FAINT)}>
+              Vous recevez le prix de vente moins {ratePct} % de commission.{!bulk && lowest == null ? " Aucun prix d'un autre vendeur pour ce modèle : choisissez « Je reçois »." : ""}
+            </p>
+          )}
+        </div>
       ) : null}
     </div>
   );
@@ -251,7 +293,7 @@ function PriceTable({
                 </div>
               </div>
               <div className="min-w-0 2xl:w-[700px]">
-                <PriceLine itemIds={[group.itemId]} rule={rules[group.itemId]} currentNet={singleNet} disabled={saving} onSave={onSave} />
+                <PriceLine itemIds={[group.itemId]} lowest={m?.lowest ?? null} rule={rules[group.itemId]} currentNet={singleNet} disabled={saving} onSave={onSave} />
                 <div className="mt-1.5 flex justify-end">
                   <button type="button" onClick={() => onReport(reportFor === group.itemId ? null : group.itemId)} className={cx("text-xs underline", TEXT_FAINT, "hover:text-[#141A16] dark:hover:text-slate-100")}>
                     {reportFor === group.itemId ? "Fermer" : "Signaler un problème sur cette paire"}

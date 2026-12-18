@@ -86,6 +86,29 @@ d("the depositor sets his own prices", () => {
     }
   });
 
+  it("the depositor's own feed is not his market: his NER_… offer of the same pair is left out", async () => {
+    const w = await makeWorld();
+    const item = await setup(w, 1);
+    const gtin = await gtinOf(w, item.id);
+    const [p] = await w.db.$queryRawUnsafe<{ key: string }[]>(`SELECT "key" FROM "Partner" WHERE "id" = $1`, w.partner.id);
+    try {
+      pricing.setMarketOffersReader(async () => [
+        { gtin, price: "107.00", providerKey: `${p.key}_${gtin}`, lastSyncAt: null },
+        { gtin, price: "138.40", providerKey: "STX_1", lastSyncAt: null },
+      ]);
+      // Seen from the warehouse, the lowest offer is his feed; seen from his prices, it is StockX.
+      expect((await pricing.marketForItems(w.db, [item.id]))[item.id]).toMatchObject({ lowest: 107 });
+      expect((await pricing.marketForItems(w.db, [item.id], { partnerId: w.partner.id }))[item.id]).toMatchObject({ lowest: 138.4, providerKey: "STX_1" });
+      const pv = await pricing.previewPartnerPricing(w.db, { partnerId: w.partner.id, itemIds: [item.id], mode: "UNDERCUT_CHF", value: 1 });
+      expect(pv.lines[0]).toMatchObject({ market: 138.4, newPublicPrice: "137.40" });
+      // Only his own feed: no market price, never his own price as the reference.
+      pricing.setMarketOffersReader(async () => [{ gtin, price: "107.00", providerKey: `${p.key.toLowerCase()}_${gtin}`, lastSyncAt: null }]);
+      expect(await pricing.marketForItems(w.db, [item.id], { partnerId: w.partner.id })).toEqual({});
+    } finally {
+      pricing.setMarketOffersReader(null);
+    }
+  });
+
   it("automatic undercut: CHF or %, rounded to 5 centimes, never under the minimum", async () => {
     const w = await makeWorld();
     const item = await setup(w, 1);
