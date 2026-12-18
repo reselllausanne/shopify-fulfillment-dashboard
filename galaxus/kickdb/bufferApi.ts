@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
+import { normalizeCrossEu } from "@/galaxus/kickdb/sizeResolve";
 import { kickdbUpsertGate } from "@/galaxus/kickdb/upsertGate";
 import { upsertKickdbProductPayload } from "@/galaxus/kickdb/upsertProduct";
 
@@ -139,7 +140,51 @@ export async function queryKickdbFreshProducts(params: {
     }
   }
 
-  return { ok: true, count: rows.length, products: rows, ms: Date.now() - startedAt };
+  const euByProduct = await loadOtherSupplierEuByGtin(rows.map((r) => r.kickdbProductId));
+  const products = rows.map((r) => ({ ...r, euByGtin: euByProduct.get(r.kickdbProductId) ?? {} }));
+  return { ok: true, count: products.length, products, ms: Date.now() - startedAt };
+}
+
+/**
+ * Size resolver step 2 (portable_product_upsert/size_resolution.py): the EU size other suppliers (NER, bwz)
+ * list for the same GTIN, per product, keyed by GTIN without leading zeros. Ambiguous GTINs (two different EU
+ * sizes) are left out. One indexed query for the whole batch.
+ */
+async function loadOtherSupplierEuByGtin(kickdbProductIds: string[]): Promise<Map<string, Record<string, string>>> {
+  const out = new Map<string, Record<string, string>>();
+  if (!kickdbProductIds.length) return out;
+  try {
+    const hits = await prisma.$queryRaw<{ kickdbProductId: string; gtin: string; eu: string }[]>`
+      SELECT p."kickdbProductId", v.gtin, s."sizeNormalized" AS eu
+      FROM "public"."KickDBProduct" p
+      JOIN "public"."KickDBVariant" v ON v."productId" = p.id
+      JOIN "public"."SupplierVariant" s ON s.gtin = v.gtin
+      WHERE p."kickdbProductId" IN (${Prisma.join(kickdbProductIds)})
+        AND v.gtin IS NOT NULL
+        AND (s."supplierVariantId" LIKE 'ner:%' OR s."supplierVariantId" LIKE 'bwz!_%' ESCAPE '!')
+        AND s."sizeNormalized" ~ '^[0-9]{2}([.,]5| ?[12]/[23])?$'
+    `;
+    const seen = new Map<string, Map<string, Set<string>>>();
+    for (const h of hits) {
+      const eu = normalizeCrossEu(h.eu);
+      if (!eu) continue;
+      const key = String(h.gtin).trim().replace(/^0+/, "");
+      const perProduct = seen.get(h.kickdbProductId) ?? new Map<string, Set<string>>();
+      const set = perProduct.get(key) ?? new Set<string>();
+      set.add(eu);
+      perProduct.set(key, set);
+      seen.set(h.kickdbProductId, perProduct);
+    }
+    for (const [productId, perProduct] of seen) {
+      const table: Record<string, string> = {};
+      for (const [gtin, set] of perProduct) if (set.size === 1) table[gtin] = [...set][0];
+      out.set(productId, table);
+    }
+  } catch (err) {
+    // Step 2 is optional: the chart (step 3) still applies.
+    console.warn("[kickdb-buffer] euByGtin lookup failed", err instanceof Error ? err.message : String(err));
+  }
+  return out;
 }
 
 export async function markKickdbProductSynced(body: Record<string, unknown>): Promise<{

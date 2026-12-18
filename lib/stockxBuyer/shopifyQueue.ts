@@ -4,6 +4,7 @@
  * Order lines are cached on disk: lines never change after the sale, and the Shopify
  * API throttle (~150 points) makes re-scanning 400+ orders take minutes.
  */
+import { stripUsTitlePrefix } from "@/galaxus/kickdb/sizeResolve";
 import path from "node:path";
 import { prisma } from "@/app/lib/prisma";
 import { isPackageProtectionShopifyLine } from "@/app/utils/matching";
@@ -277,7 +278,8 @@ async function fetchLines(orderName: string): Promise<CachedLine[]> {
       gtin: String(line.gtin || "").trim() || null,
       productId: String(line.productId || "") || null,
       productHandle: String(line.productHandle || "") || null,
-      sizeEU: String(line.sizeEU || line.variantTitle || "")
+      // "US 9" (footwear with no EU chart) is read as the plain US number, like the old bare titles.
+      sizeEU: stripUsTitlePrefix(String(line.sizeEU || line.variantTitle || ""))
         .replace(/^EU\s*/i, "")
         .trim(),
       express: detectShopifyExpress({
@@ -692,7 +694,7 @@ export async function buildCancelRebuyJobs(opts: {
       continue;
     }
     const sku = m.shopifySku ?? "";
-    const sizeEU = String(m.shopifySizeEU ?? "").replace(/^EU\s*/i, "").trim();
+    const sizeEU = stripUsTitlePrefix(String(m.shopifySizeEU ?? "")).replace(/^EU\s*/i, "").trim();
     if (!sku || !sizeEU) {
       log(`rebuy skip ${m.shopifyOrderName}: no_sku_or_size`);
       await rebuySkip("no_sku_or_size", sku || null);
@@ -721,7 +723,7 @@ export async function buildCancelRebuyJobs(opts: {
   const { precheckStockxBuyability } = await import("@/lib/stockxAutoCheckout/precheckAvailability");
   for (const m of ready) {
     const sku = m.shopifySku ?? "";
-    const sizeEU = String(m.shopifySizeEU ?? "").replace(/^EU\s*/i, "").trim();
+    const sizeEU = stripUsTitlePrefix(String(m.shopifySizeEU ?? "")).replace(/^EU\s*/i, "").trim();
     const slug = await urlKeyForSku(sku, m.shopifyProductTitle);
     if (!slug) continue;
     const lineStatus = fulfilled.get(m.shopifyLineItemId) ?? fulfilled.get(m.shopifyLineItemId.replace(/\D/g, ""));

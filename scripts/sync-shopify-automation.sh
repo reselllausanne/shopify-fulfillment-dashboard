@@ -17,7 +17,8 @@ if [[ ! -d "$SRC" || ! -d "$DST" ]]; then
   exit 0
 fi
 
-mapfile -t FILES < <(cd "$SRC" && ls -1 *.py scripts/*.sh 2>/dev/null)
+# size_charts.json: read by size_resolution.py at import (one chart file shared with the TS side).
+mapfile -t FILES < <(cd "$SRC" && ls -1 *.py size_charts.json scripts/*.sh 2>/dev/null)
 CHANGED=()
 for f in "${FILES[@]}"; do
   if ! cmp -s "$SRC/$f" "$DST/$f"; then

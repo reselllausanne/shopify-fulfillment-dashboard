@@ -9,6 +9,7 @@
  */
 
 import { resolveCanonicalKickdbImage } from "@/galaxus/kickdb/imageResolver";
+import { chartLookupEu } from "@/galaxus/kickdb/sizeResolve";
 
 export function pickString(...values: Array<unknown>) {
   for (const v of values) {
@@ -86,8 +87,15 @@ export function collectVariantSizes(variant: any): Array<{ type: string; size: s
   return sizes;
 }
 
-/** Fill `KickDBVariant.sizeEu` / `sizeUs` from API, including `sizes[]` when top-level fields are empty. */
-export function pickPersistedKickdbSizes(matchedVariant: any): { sizeEu: string | null; sizeUs: string | null } {
+/**
+ * Fill `KickDBVariant.sizeEu` / `sizeUs` from API, including `sizes[]` when top-level fields are empty.
+ * A US number is never stored as EU: without an EU size the brand chart converts it (when the caller knows
+ * the brand), else sizeEu stays null (portable_product_upsert/size_charts.json, sizeResolve.ts).
+ */
+export function pickPersistedKickdbSizes(
+  matchedVariant: any,
+  context?: { brand?: string | null; gender?: string | null }
+): { sizeEu: string | null; sizeUs: string | null } {
   let sizeEu = pickString(matchedVariant?.size_eu);
   let sizeUs = pickString(matchedVariant?.size_us);
   if ((!sizeEu || !sizeUs) && matchedVariant && typeof matchedVariant === "object") {
@@ -104,10 +112,14 @@ export function pickPersistedKickdbSizes(matchedVariant: any): { sizeEu: string 
   if (rawSize) {
     if (!sizeEu && st.includes("eu")) sizeEu = normalizeEuSizeLabel(rawSize);
     if (!sizeUs && st.includes("us")) sizeUs = rawSize;
-    // Plain EU numeric (40, 39 1/3) when KickDB only sends variant.size without size_type.
-    if (!sizeEu && /^\d+(\s+\d\/\d)?$/.test(rawSize.trim())) {
+    // Plain EU numeric (40, 39 1/3) when KickDB only sends variant.size without size_type. Never a typed US
+    // size ("us m" 6 was stored as EU 6: Dr. Martens 2026-12-17) and never a number below any adult/kid EU size.
+    if (!sizeEu && !st && /^\d+(\s+\d\/\d)?$/.test(rawSize.trim()) && Number(rawSize.trim().split(/\s+/)[0]) >= 19) {
       sizeEu = rawSize.trim();
     }
+  }
+  if (!sizeEu && sizeUs && context?.brand) {
+    sizeEu = chartLookupEu(context.brand, context.gender ?? null, sizeUs);
   }
   sizeEu = normalizeEuSizeLabel(sizeEu);
   return { sizeEu, sizeUs };
