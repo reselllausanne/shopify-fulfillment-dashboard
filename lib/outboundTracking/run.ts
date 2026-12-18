@@ -2,7 +2,11 @@ import { prisma } from "@/app/lib/prisma";
 import { listWatchedParcels, type WatchedParcel } from "@/lib/lostParcel/parcels";
 import { fetchSwissPostMailpiecesByIds } from "@/lib/swissPost";
 import { openParcelReturnedTask, parcelReturnedGuidance } from "@/lib/sav/parcelReturnedTask";
-import { applyReading, batches, OUTBOUND_BATCH, OUTBOUND_MAX_BATCHES, OUTBOUND_WINDOW_DAYS, planPass, readingsOf, type Reading, type StopReason, type TrackedRow } from "./rules";
+import { businessDaysSince, swissPostTrackingLink } from "@/lib/lostParcel/stuck";
+import { closeLostParcelTask, openLostParcelTask, type LostParcelFacts } from "@/lib/sav/tasks";
+import { notifyNtfy } from "@/lib/notify/ntfy";
+import { ddmm } from "@/lib/alerts/time";
+import { applyReading, batches, HANDOVER_NOT_POSTED_BUSINESS_DAYS, judgeHandover, OUTBOUND_BATCH, OUTBOUND_MAX_BATCHES, OUTBOUND_WINDOW_DAYS, planPass, readingsOf, type Reading, type StopReason, type TrackedRow } from "./rules";
 import { upsertUndeliverableReturn } from "./returnFile";
 
 /**
@@ -36,6 +40,10 @@ export type PassSummary = {
   returned: number;
   filesOpened: number;
   tasksOpened: number;
+  /** Parcels we scanned out that the carrier still had not scanned after the threshold: tasks opened this pass. */
+  notPostedOpened: number;
+  /** Those tasks closed because the carrier finally scanned the parcel. */
+  notPostedClosed: number;
   /** A carrier call failed: the pass stopped there. */
   stoppedEarly: string | null;
   warnings: string[];
@@ -48,7 +56,19 @@ export function outboundTrackingEnabled(env: Record<string, string | undefined> 
   return Boolean(id && secret);
 }
 
-type Row = TrackedRow & { id: string; channel: string; orderName: string; orderRef: string; portalRef: string | null; trackingNumber: string; returnFileId: string | null; savTaskId: string | null };
+type Row = TrackedRow & {
+  id: string;
+  channel: string;
+  orderName: string;
+  orderRef: string;
+  portalRef: string | null;
+  trackingNumber: string;
+  returnFileId: string | null;
+  savTaskId: string | null;
+  handedOverAt: Date | null;
+  firstCarrierScanAt: Date | null;
+  notPostedTaskId: string | null;
+};
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err)).split("\n")[0].slice(0, 200);
 
@@ -59,6 +79,10 @@ export type PassDeps = {
   /** One Swiss Post call for up to 50 numbers; throws or returns ok:false on failure. */
   fetchStatuses: (ids: string[]) => Promise<{ ok: boolean; status: number; data: unknown }>;
   onReturned: (row: Row, applied: { statusTitle: string | null }) => Promise<{ returnFileId: string; fileCreated: boolean; savTaskId: string; taskCreated: boolean }>;
+  /** We handed the parcel over, the carrier never scanned it: open the task (once) and push. Returns the task id. */
+  onNotPosted?: (row: Row, businessDays: number) => Promise<{ taskId: string; created: boolean }>;
+  /** The carrier scanned a parcel whose "never posted" task is open: close it. */
+  onPostedAfterAll?: (row: Row, applied: { statusTitle: string | null; lastEventAt: Date | null }) => Promise<boolean>;
 };
 
 async function syncRows(parcels: WatchedParcel[], dryRun: boolean): Promise<number> {
@@ -77,7 +101,7 @@ async function syncRows(parcels: WatchedParcel[], dryRun: boolean): Promise<numb
 
 export async function runOutboundTrackingScan(deps: PassDeps): Promise<PassSummary> {
   const { now, dryRun } = deps;
-  const summary: PassSummary = { at: now.toISOString(), dryRun, listed: 0, added: 0, following: 0, stopped: {}, asked: 0, answered: 0, overCap: 0, returned: 0, filesOpened: 0, tasksOpened: 0, stoppedEarly: null, warnings: [] };
+  const summary: PassSummary = { at: now.toISOString(), dryRun, listed: 0, added: 0, following: 0, stopped: {}, asked: 0, answered: 0, overCap: 0, returned: 0, filesOpened: 0, tasksOpened: 0, notPostedOpened: 0, notPostedClosed: 0, stoppedEarly: null, warnings: [] };
   const warn = (t: string) => {
     if (summary.warnings.length < 20) summary.warnings.push(t);
   };
@@ -125,9 +149,21 @@ export async function runOutboundTrackingScan(deps: PassDeps): Promise<PassSumma
           if (r.fileCreated) summary.filesOpened++;
           if (r.taskCreated) summary.tasksOpened++;
         }
+        // Departure scan: the carrier's first scan, and the parcel we handed over that it never scanned.
+        const handover = judgeHandover(row, applied, now, businessDaysSince);
+        const handoverData: { firstCarrierScanAt?: Date; notPostedTaskId?: string } = {};
+        if (handover.firstCarrierScanAt) handoverData.firstCarrierScanAt = handover.firstCarrierScanAt;
+        if (handover.openNotPosted && deps.onNotPosted) {
+          const t = await deps.onNotPosted(row, handover.businessDays);
+          handoverData.notPostedTaskId = t.taskId;
+          if (t.created) summary.notPostedOpened++;
+        }
+        if (handover.closeNotPosted && deps.onPostedAfterAll) {
+          if (await deps.onPostedAfterAll(row, applied)) summary.notPostedClosed++;
+        }
         await prisma.outboundParcelTracking.update({
           where: { id: row.id },
-          data: { status: applied.status, statusTitle: applied.statusTitle, lastEventAt: applied.lastEventAt, checkedAt: applied.checkedAt, checks: { increment: 1 }, stoppedAt: applied.stoppedAt, stopReason: applied.stopReason, ...link },
+          data: { status: applied.status, statusTitle: applied.statusTitle, lastEventAt: applied.lastEventAt, checkedAt: applied.checkedAt, checks: { increment: 1 }, stoppedAt: applied.stoppedAt, stopReason: applied.stopReason, ...link, ...handoverData },
         });
       } catch (err) {
         // Left unstopped: asked again next pass rather than a parcel coming back and nobody told.
@@ -173,6 +209,59 @@ export async function handleReturnedParcel(row: Row, applied: { statusTitle: str
   return { returnFileId: file.id, fileCreated: file.created, savTaskId: task.task.id, taskCreated: task.created };
 }
 
+function lostFacts(row: Row, businessDays: number, applied?: { statusTitle: string | null; lastEventAt: Date | null; status?: string | null }): LostParcelFacts {
+  return {
+    key: row.key,
+    carrier: "Poste suisse",
+    trackingNumber: row.trackingNumber,
+    trackingUrl: swissPostTrackingLink(row.key),
+    shippedAt: (row.handedOverAt ?? row.shippedAt).toISOString(),
+    lastScanAt: applied?.lastEventAt ? applied.lastEventAt.toISOString() : null,
+    lastScanText: applied?.statusTitle ?? null,
+    carrierStatus: applied?.status ?? row.status ?? "NOT_YET_SENT",
+    carrierStatusText: applied?.statusTitle ?? null,
+    businessDays,
+    threshold: HANDOVER_NOT_POSTED_BUSINESS_DAYS,
+    checkedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * A parcel we scanned at the door that the carrier never scanned: one SAV task per parcel, ever, and one push to
+ * the team's phone (ntfy topic SAV_NTFY_TOPIC, else NTFY_TOPIC). The task is the LOST_PARCEL kind the SAV day
+ * screen already lists.
+ */
+export async function handleNotPosted(row: Row, businessDays: number, now: Date): Promise<{ taskId: string; created: boolean }> {
+  const facts = lostFacts(row, businessDays);
+  const { task, created } = await openLostParcelTask({ channel: row.channel, orderRef: row.orderRef, orderName: row.orderName, parcel: facts });
+  if (created) {
+    const topic = String(process.env.SAV_NTFY_TOPIC ?? "").trim() || String(process.env.NTFY_TOPIC ?? "").trim();
+    if (topic) {
+      const when = row.handedOverAt ?? row.shippedAt;
+      await notifyNtfy(
+        {
+          title: `Colis jamais scanné par la Poste ${row.orderName}`,
+          message: `Remis à la Poste le ${ddmm(when)}${row.handedOverAt ? "" : " (étiquette)"}, aucun scan depuis (${businessDays} jours ouvrés). Suivi ${row.trackingNumber}. Tâche ouverte dans SAV, Aujourd'hui.`,
+          priority: "high",
+          tags: ["package", "warning"],
+          click: swissPostTrackingLink(row.key),
+          dedupeKey: `not-posted:${row.key}`,
+          dedupeTtlMs: 30 * 86_400_000,
+        },
+        { ...process.env, NTFY_TOPIC: topic }
+      ).catch((err) => console.warn("[outbound-tracking] push not sent:", errorText(err), now.toISOString()));
+    }
+  }
+  return { taskId: task.id, created };
+}
+
+/** The carrier scanned it after all: the task closes by itself, with the carrier's word written. */
+export async function handlePostedAfterAll(row: Row, applied: { statusTitle: string | null; lastEventAt: Date | null; status?: string | null }): Promise<boolean> {
+  if (!row.notPostedTaskId) return false;
+  const when = applied.lastEventAt ? ` le ${ddmm(applied.lastEventAt)}` : "";
+  return closeLostParcelTask(row.notPostedTaskId, `La Poste a scanné le colis${when}${applied.statusTitle ? ` : ${applied.statusTitle}` : ""}.`, lostFacts(row, 0, applied));
+}
+
 /** The real pass: our tables, the Swiss Post tracking API, the return files and SAV tasks. `dryRun` writes nothing. */
 export async function runOutboundTrackingPass(opts: { now?: Date; dryRun?: boolean } = {}): Promise<PassSummary> {
   const now = opts.now ?? new Date();
@@ -184,6 +273,8 @@ export async function runOutboundTrackingPass(opts: { now?: Date; dryRun?: boole
     listParcels: () => listWatchedParcels(prisma, { now, windowDays: OUTBOUND_WINDOW_DAYS, keepUntilFinal: true }),
     fetchStatuses: (ids) => fetchSwissPostMailpiecesByIds(ids, "fr"),
     onReturned: (row, applied) => handleReturnedParcel(row, applied, now),
+    onNotPosted: (row, days) => handleNotPosted(row, days, now),
+    onPostedAfterAll: (row, applied) => handlePostedAfterAll(row, applied),
   });
   if (!dryRun) {
     await prisma.galaxusJobRun

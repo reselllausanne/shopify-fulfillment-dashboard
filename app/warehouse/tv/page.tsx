@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { TvCount, TvLine } from "@/lib/warehouse/tvBoard";
+import type { TvBoard, TvCount, TvLine } from "@/lib/warehouse/tvBoard";
 import type { TvAnswer } from "@/lib/warehouseTv/source";
 import { isWhError, whGet } from "../_lib/api";
 import { useLoad } from "../_lib/hooks";
@@ -12,6 +12,7 @@ import { useLoad } from "../_lib/hooks";
  */
 
 const REFRESH_MS = 30_000;
+type TvBoardDeparture = NonNullable<TvBoard["departure"]>;
 /** The order book is normally read every two minutes: older than this, the screen says so. */
 const STALE_AFTER_MS = 10 * 60_000;
 const TZ = "Europe/Zurich";
@@ -45,6 +46,31 @@ function Tile({ label, unit, count, tone = "plain", children }: { label: string;
       </div>
       <div className={`wtv-figure font-black tabular-nums ${alert ? "text-[#ff9c9c]" : "text-white"}`}>{count ? num(count.total) : "–"}</div>
       {children ?? <Split count={count} />}
+    </div>
+  );
+}
+
+/** Parcels still to put in the Post bag before the daily deadline; red once the deadline is near with parcels left. */
+function DepartureTile({ d }: { d: TvBoardDeparture | undefined }) {
+  const left = d?.toHandOver ?? 0;
+  const urgent = Boolean(d) && left > 0 && d!.minutesLeft <= 60;
+  const late = Boolean(d) && left > 0 && d!.minutesLeft < 0;
+  const alert = urgent || late;
+  const when = !d ? "" : d.minutesLeft >= 60 ? `${Math.floor(d.minutesLeft / 60)} h ${String(d.minutesLeft % 60).padStart(2, "0")}` : d.minutesLeft >= 0 ? `${d.minutesLeft} min` : "dépassé";
+  return (
+    <div className={`wtv-tile flex min-w-0 flex-col justify-between rounded-[1.6vh] border ${alert ? "border-[#dc3c3d] bg-[#dc3c3d]/[0.14]" : "border-white/10 bg-white/[0.04]"}`}>
+      <div className={`wtv-label flex items-center gap-[0.5vw] font-semibold ${alert ? "text-[#ff9c9c]" : "text-white/65"}`}>
+        {alert ? <AlertIcon /> : null}
+        <span className="truncate">À remettre à la Poste</span>
+        <span className="wtv-label-unit ml-auto truncate font-normal text-white/45">avant {d?.deadline ?? "16:00"}</span>
+      </div>
+      <div className={`wtv-figure font-black tabular-nums ${alert ? "text-[#ff9c9c]" : "text-white"}`}>{d ? num(left) : "–"}</div>
+      <div className="wtv-split flex flex-wrap gap-x-[1.2vw] text-white/55">
+        <span className="whitespace-nowrap">
+          Remis <span className="font-semibold tabular-nums text-white/85">{d ? num(d.handedOver) : "–"}</span>
+        </span>
+        {d ? <span className="whitespace-nowrap">{late ? "Heure dépassée" : `Reste ${when}`}</span> : null}
+      </div>
     </div>
   );
 }
@@ -187,6 +213,7 @@ export default function WarehouseTvPage() {
         </Tile>
         <Tile label="En retard" unit="commandes" count={c?.late} tone="alert" />
         <Tile label="À acheter" count={c?.toBuy} />
+        <DepartureTile d={board?.departure} />
       </section>
 
       <main className="wtv-main grid min-h-0 flex-1">
@@ -274,7 +301,7 @@ export default function WarehouseTvPage() {
           width: 1em;
         }
         .wtv-tiles {
-          grid-template-columns: repeat(5, minmax(0, 1fr));
+          grid-template-columns: repeat(6, minmax(0, 1fr));
           gap: 1.2vw;
         }
         .wtv-tile {

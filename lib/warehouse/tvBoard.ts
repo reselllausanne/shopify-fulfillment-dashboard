@@ -76,6 +76,8 @@ export type TvBoard = {
   moreLines: number;
   throughput: { today: number; yesterday: number; yesterdaySameTime: number; yesterdaySplit: TvCount };
   arrivals: { today: TvArrivals; tomorrow: TvArrivals; onTheWay: number };
+  /** The door: parcels handed to the carrier today, parcels labelled but still here, and the daily deadline. */
+  departure?: { deadline: string; minutesLeft: number; handedOver: number; toHandOver: number };
 };
 
 export type TvPolicy = {
