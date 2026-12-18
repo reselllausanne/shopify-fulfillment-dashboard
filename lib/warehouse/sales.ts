@@ -256,6 +256,69 @@ export async function reserveUnitForLine(
   });
 }
 
+/**
+ * Two pairs nobody can tell apart and that pay the same person the same: the same article (model and size), the same
+ * owner, and for a depositor the same validated price. One may leave in the other's place: the operator takes any of
+ * the identical pieces on the shelf, not only the one the board happened to name. Our own pairs of one article are
+ * always interchangeable; a depositor's pair only with another of HIS pairs at the SAME price (he is paid on the
+ * reserved pair, so the swap never changes what he gets).
+ */
+export async function pairsInterchangeable(conn: WarehouseConn, aId: string, bId: string): Promise<boolean> {
+  if (aId === bId) return true;
+  const rows = await conn.$queryRaw<{ id: string; itemId: string; ownerKind: string; ownerPartnerId: string | null; price: string | null }[]>(Prisma.sql`
+    SELECT u."id", u."itemId", u."ownerKind", u."ownerPartnerId",
+           (SELECT max(p."publicPrice")::text FROM "WarehouseUnitPrice" p
+            WHERE p."unitId" = u."id" AND p."status" = 'VALIDATED' AND upper(coalesce(p."currency", 'CHF')) = 'CHF') AS "price"
+    FROM "WarehouseUnit" u WHERE u."id" IN (${aId}, ${bId})`);
+  const a = rows.find((r) => r.id === aId);
+  const b = rows.find((r) => r.id === bId);
+  if (!a || !b || a.itemId !== b.itemId || a.ownerKind !== b.ownerKind) return false;
+  if (a.ownerKind === "OWN") return true;
+  if (a.ownerKind !== "PARTNER" || a.ownerPartnerId !== b.ownerPartnerId) return false;
+  return a.price !== null && b.price !== null && Number(a.price) === Number(b.price);
+}
+
+/**
+ * "This pair leaves instead of the reserved one": the line keeps one reservation, now on the pair in hand. One
+ * gesture, one transaction: the old pair is released (it stays on its shelf, free again) and the new one reserved,
+ * with its own frozen terms. Interchangeability is checked here, inside the transaction.
+ */
+export async function swapReservationForLine(
+  db: WarehouseDb,
+  input: ReserveInput & { fromAllocationId: string },
+  ctx: ActorContext
+): Promise<OperationResult<{ allocationId: string; unitId: string; releasedAllocationId: string; warnings: string[] }>> {
+  const line = normalizeLine(input);
+  const { catalogPriceChf: _readNow, ...identified } = input;
+  return runOperation(db, { opKey: input.opKey, kind: "SALE_SWAP", request: identified, ctx }, async (tx) => {
+    const rows = await tx.$queryRaw<any[]>(Prisma.sql`
+      SELECT "id", "unitId", "channel", "orderRef", "lineRef", "status", "terms", "createdAt", "releasedAt", "shippedAt"
+      FROM "WarehouseSaleAllocation" WHERE "id" = ${input.fromAllocationId} FOR UPDATE`);
+    const from = rows[0] ? toAllocation(rows[0]) : null;
+    if (!from || from.status !== "ACTIVE" || !sameLine(from, line)) {
+      throw conflict("CONFLICT", "La réservation à remplacer n'est plus active pour cette commande : recharger.");
+    }
+    if (from.unitId === input.unitId) return { allocationId: from.id, unitId: from.unitId, releasedAllocationId: from.id, warnings: [] };
+    if (!(await pairsInterchangeable(tx, from.unitId, input.unitId))) {
+      throw conflict("CONFLICT", "Cette paire ne peut pas remplacer la paire réservée : autre article, autre propriétaire ou autre prix.");
+    }
+    const old = await lockUnitTx(tx, from.unitId);
+    await tx.$executeRaw(Prisma.sql`
+      UPDATE "WarehouseSaleAllocation" SET "status" = 'RELEASED', "releasedAt" = now(), "updatedAt" = now() WHERE "id" = ${from.id} AND "status" = 'ACTIVE'`);
+    await applyUnitChangeTx(
+      tx,
+      old,
+      {},
+      { type: "RELEASE", reason: `Remplacée par une paire identique (${String(input.unitId).slice(0, 8)}) pour ${line.orderRef}`, changes: { allocationId: from.id } },
+      ctx,
+      input.opKey
+    );
+    const unit = await lockUnitTx(tx, input.unitId);
+    const r = await reserveTx(tx, unit, line, input, ctx, input.opKey);
+    return { allocationId: r.allocationId, unitId: unit.id, releasedAllocationId: from.id, warnings: r.warnings };
+  });
+}
+
 export async function releaseReservation(
   db: WarehouseDb,
   input: { opKey: string; allocationId: string; reason: string },
