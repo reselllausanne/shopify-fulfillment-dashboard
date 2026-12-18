@@ -41,12 +41,24 @@ const LANE_LABEL_RE = String.raw`(Standard|Express|Xpress|Fastest|Expedited)`;
 export const STANDARD_UPGRADE_MAX_PCT_DEFAULT = 0;
 /** Owner rule (15.12): cheapest lane; Express when it costs at most 5 CHF more than Standard. */
 export const STANDARD_UPGRADE_MAX_DELTA_CHF_DEFAULT = 5;
+/**
+ * Owner rule (18.12): customer satisfaction first. When a faster lane is bought, Expedited
+ * (Xpress, already at StockX) wins over normal Express if it costs at most this much more.
+ */
+export const EXPEDITED_PREFER_MAX_DELTA_CHF_DEFAULT = 5;
 
 function envNum(name: string, def: number): number {
   const v = process.env[name];
   if (v == null || v === "") return def;
   const n = Number(v);
   return Number.isFinite(n) ? n : def;
+}
+
+/** `faster` sorted by price. Swap a normal Express pick for Expedited when it costs about the same. */
+function preferExpedited(pick: StockxLaneCard, faster: StockxLaneCard[], maxDeltaChf: number): StockxLaneCard {
+  if (pick.label === "EXPEDITED") return pick;
+  const expedited = faster.find((l) => l.label === "EXPEDITED");
+  return expedited && expedited.totalChf - pick.totalChf <= maxDeltaChf ? expedited : pick;
 }
 
 export function classifyLaneLabel(raw: string): StockxLaneLabel {
@@ -397,6 +409,8 @@ export function chooseLane(
     standardUpgradeMaxPct?: number;
     /** …or if (faster-standard) <= delta CHF. Default env STOCKX_STANDARD_UPGRADE_MAX_DELTA_CHF. */
     standardUpgradeMaxDeltaChf?: number;
+    /** Expedited over Express if (expedited-express) <= delta CHF. Default env STOCKX_EXPEDITED_PREFER_MAX_DELTA_CHF. */
+    expeditedPreferMaxDeltaChf?: number;
   }
 ): ChooseLaneResult {
   if (!lanes.length) return { ok: false, reason: "oos", lane: null };
@@ -441,6 +455,9 @@ export function chooseLane(
   const stdDelta =
     opts?.standardUpgradeMaxDeltaChf ??
     envNum("STOCKX_STANDARD_UPGRADE_MAX_DELTA_CHF", STANDARD_UPGRADE_MAX_DELTA_CHF_DEFAULT);
+  const expeditedDelta =
+    opts?.expeditedPreferMaxDeltaChf ??
+    envNum("STOCKX_EXPEDITED_PREFER_MAX_DELTA_CHF", EXPEDITED_PREFER_MAX_DELTA_CHF_DEFAULT);
 
   const standards = underCap
     .filter((l) => l.label === "STANDARD")
@@ -451,7 +468,9 @@ export function chooseLane(
 
   if (standards.length === 0) {
     // No standard lane: take the cheapest faster lane under cap (don't refuse the buy).
-    if (fasterUnderCap.length > 0) return { ok: true, lane: fasterUnderCap[0]! };
+    if (fasterUnderCap.length > 0) {
+      return { ok: true, lane: preferExpedited(fasterUnderCap[0]!, fasterUnderCap, expeditedDelta) };
+    }
     const standardAny = lanes.filter((l) => l.label === "STANDARD");
     if (standardAny.length > 0) return { ok: false, reason: "cap", lane: null };
     // Nothing standard anywhere, nothing faster under cap → over-cap express or OOS.
@@ -469,7 +488,7 @@ export function chooseLane(
     const upgrade =
       cheapestFaster.totalChf <= chosenStd.totalChf * (1 + stdPct) ||
       cheapestFaster.totalChf - chosenStd.totalChf <= stdDelta;
-    if (upgrade) return { ok: true, lane: cheapestFaster };
+    if (upgrade) return { ok: true, lane: preferExpedited(cheapestFaster, fasterUnderCap, expeditedDelta) };
   }
   return { ok: true, lane: chosenStd };
 }

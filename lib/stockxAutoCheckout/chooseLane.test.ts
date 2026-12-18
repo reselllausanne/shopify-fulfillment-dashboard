@@ -326,9 +326,9 @@ Vérifier la commande
     const pick = chooseLane("STANDARD", parsed);
     expect(pick.ok).toBe(true);
     if (pick.ok) {
-      // +1 CHF Xpress vs Standard → MUST upgrade (≤2 / ≤10 CHF rule)
-      expect(pick.lane.label).toBe("EXPRESS");
-      expect(pick.lane.totalChf).toBe(69.73);
+      // +1 CHF faster vs Standard → MUST upgrade; Expedited only +1 over Express → Expedited (18.12).
+      expect(pick.lane.label).toBe("EXPEDITED");
+      expect(pick.lane.totalChf).toBe(70.73);
     }
   });
 });
@@ -340,7 +340,6 @@ describe("STANDARD → Xpress upgrade (≤2 CHF hard rule)", () => {
       lanes([
         ["Standard", 68.73],
         ["Xpress", 69.73],
-        ["Fastest", 70.73],
       ])
     );
     expect(result.ok).toBe(true);
@@ -348,6 +347,21 @@ describe("STANDARD → Xpress upgrade (≤2 CHF hard rule)", () => {
       expect(result.lane.label).toBe("EXPRESS");
       expect(result.lane.totalChf).toBe(69.73);
     }
+  });
+
+  it("upgrade takes Expedited over Express when it costs at most 5 CHF more (18.12, #8217)", () => {
+    const near = chooseLane("STANDARD", lanes([["Standard", 210.28], ["Express", 210.28], ["Expedited", 211.28]]));
+    expect(near.ok && near.lane.label).toBe("EXPEDITED");
+    const cheaper = chooseLane("STANDARD", lanes([["Standard", 210.28], ["Express", 210.28], ["Expedited", 209.2]]));
+    expect(cheaper.ok && cheaper.lane.label).toBe("EXPEDITED");
+    const far = chooseLane("STANDARD", lanes([["Standard", 210.28], ["Express", 210.28], ["Expedited", 216]]));
+    expect(far.ok && far.lane.label).toBe("EXPRESS");
+    const noStandard = chooseLane("STANDARD", lanes([["Express", 150], ["Expedited", 153]]));
+    expect(noStandard.ok && noStandard.lane.label).toBe("EXPEDITED");
+    const off = chooseLane("STANDARD", lanes([["Standard", 100], ["Express", 100], ["Expedited", 101]]), undefined, {
+      expeditedPreferMaxDeltaChf: 0,
+    });
+    expect(off.ok && off.lane.label).toBe("EXPRESS");
   });
 
   it("keeps STANDARD when Xpress is far more expensive", () => {
