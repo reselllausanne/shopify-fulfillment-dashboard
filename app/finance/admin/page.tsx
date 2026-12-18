@@ -274,7 +274,7 @@ export default function FinanceAdminPage() {
             Manual inputs, payout rules visibility, event generation, diagnostics.
           </p>
           <nav className="flex flex-wrap gap-2 mt-4">
-            <a href="/dashboard" className="px-3 py-1.5 rounded-md bg-slate-200 text-sm font-medium">Dashboard</a>
+            <a href="/admin" className="px-3 py-1.5 rounded-md bg-slate-200 text-sm font-medium">Dashboard</a>
             <a href="/financial" className="px-3 py-1.5 rounded-md bg-violet-600 text-white text-sm font-medium">P&amp;L</a>
             <a href="/cash-flow" className="px-3 py-1.5 rounded-md bg-emerald-600 text-white text-sm font-medium">Cash flow</a>
           </nav>

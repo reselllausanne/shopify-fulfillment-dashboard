@@ -15,12 +15,12 @@ export const CHANNEL_LABEL: Record<Channel, string> = {
   DECATHLON: "Decathlon",
 };
 
-/** Where the parcel label of a unit of this channel is made today. */
+/** Where the parcel label of a unit of this channel is made: the packing desk, whatever the channel (lot 8). */
 export const CHANNEL_LABEL_SCREEN: Record<Channel, string> = {
-  SHOPIFY: "/scan",
-  GALAXUS_DIRECT: "/scan",
-  GALAXUS_WAREHOUSE: "/galaxus/warehouse",
-  DECATHLON: "/scan",
+  SHOPIFY: "/warehouse/emballage",
+  GALAXUS_DIRECT: "/warehouse/emballage",
+  GALAXUS_WAREHOUSE: "/warehouse/emballage",
+  DECATHLON: "/warehouse/emballage",
 };
 
 /**

@@ -10,21 +10,16 @@ export const CHANNEL_WORD: Record<string, string> = { SHOPIFY: "Shopify", GALAXU
 const QC_WORD: Record<string, string> = { PENDING: "contrôle à faire", QUARANTINE: "quarantaine", PASSED: "contrôlée" };
 
 /**
- * Where the order can be looked at: the order file for Shopify and Galaxus (by its number), the channel's page otherwise.
+ * Where the order can be looked at: the order file, whatever the channel (it searches Shopify, Galaxus and Decathlon).
  * A Shopify return file given: the sheet opens on that file's refund window (the only door to a refund).
  */
 export function orderHref(channel: string | null | undefined, orderName: string, returnFileId?: string | null): string | null {
-  const ch = String(channel ?? "").toUpperCase();
-  if (!channel || ch.startsWith("SHOPIFY")) return `/sav/commande?q=${encodeURIComponent(orderName)}${returnFileId ? `&retour=${encodeURIComponent(returnFileId)}` : ""}`;
-  if (ch.startsWith("GALAXUS") && /^#?\d{7,12}$/.test(orderName.trim())) return `/sav/commande?q=${encodeURIComponent(orderName.trim().replace(/^#/, ""))}`;
-  if (ch === "GALAXUS_DIRECT") return "/galaxus/direct-delivery";
-  if (ch === "GALAXUS") return "/galaxus/warehouse";
-  if (ch === "GALAXUS_WAREHOUSE") return "/galaxus/warehouse";
-  if (ch === "DECATHLON") return "/decathlon/orders";
-  return null;
+  const ref = String(channel ?? "").toUpperCase().startsWith("GALAXUS") ? orderName.trim().replace(/^#/, "") : orderName.trim();
+  if (!ref) return null;
+  return `/sav/commande?q=${encodeURIComponent(ref)}${returnFileId ? `&retour=${encodeURIComponent(returnFileId)}` : ""}`;
 }
 
-export const orderLinkWord = (channel: string | null | undefined, toRefund = false) => (channel && !String(channel).toUpperCase().startsWith("SHOPIFY") ? "Voir les commandes du canal" : toRefund ? "Rembourser depuis la fiche" : "Fiche commande");
+export const orderLinkWord = (_channel?: string | null | undefined, toRefund = false) => (toRefund ? "Rembourser depuis la fiche" : "Fiche commande");
 
 /** The amounts a return task carries, in one line: what the card and the store credit would give by the rule. */
 export function refundQuoteWords(q: NonNullable<NonNullable<SavTaskRow["details"]>["refundQuote"]>): string {

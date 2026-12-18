@@ -11,6 +11,7 @@ import type { OpenOrderRow } from "@/lib/admin/openOrderStages";
 import { sectionOf } from "@/lib/orderbook/todoEntries";
 import type { SavToday } from "@/lib/sav/today";
 import { GalaxusPortalProblems } from "./_components/GalaxusPortal";
+import { MarginTiles } from "./_components/MarginTiles";
 import { usePoll } from "./_components/usePoll";
 import { PARTNER_TAB, PartnerRequestList, partnerRequestTabs } from "./_components/PartnerRequests";
 import { PostAlertList, postAlertTabs } from "./_components/PostAlerts";
@@ -24,7 +25,7 @@ import type { PortalSummary } from "@/lib/galaxus/portalReports";
  * The owner's home: only what went wrong and what he can fix. The pairs the automatic buyer could not buy, with
  * its log and the gestures; the pairs still to buy; the purchases on their way (folded: nothing to do but wait);
  * the returns to handle. Packing belongs to the warehouse and is not here; a pair already with the customer is
- * never a problem here.
+ * never a problem here. At the bottom, the figures kept from the old /dashboard (sales, margin, net after ads).
  */
 
 const EVERY_MS = 120_000;
@@ -272,6 +273,8 @@ export default function AdminDashboard() {
           </Section>
         </>
       ) : null}
+
+      <MarginTiles />
     </div>
   );
 }

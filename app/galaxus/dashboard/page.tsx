@@ -1,4 +1,6 @@
-"use client";
+import { redirect } from "next/navigation";
 
-export { GalaxusDashboardHome as default } from "../page";
-
+/** Same screen as the Galaxus orders page. */
+export default function GalaxusDashboardPage() {
+  redirect("/galaxus");
+}
