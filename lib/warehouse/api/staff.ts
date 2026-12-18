@@ -22,6 +22,7 @@ import * as saleLines from "../saleLines";
 import * as ownPrices from "../ownPrices";
 import * as returnIntake from "../returnIntake";
 import * as sales from "../sales";
+import { departure } from "../departureHook";
 import { getShippingBoardSince, reserveForShipping, scanForShipping, searchShipping } from "../shipping";
 import { getShopStockGaps, toStockScope } from "../shopStock";
 import { surplusLookup } from "../surplus";
@@ -198,6 +199,9 @@ const routes: StaffRoute[] = [
         )
       ),
   },
+  // The door: what left today and what is still here (lib/warehouse/departure.ts).
+  { method: "GET", path: "shipping/depart", handler: () => departure.board() },
+  { method: "POST", path: "shipping/depart", operator: true, handler: (c) => departure.scan(c.db, { code: reqStr(c.body.code, "Code") }, c.ctx) },
   {
     method: "POST",
     path: "shipping/reserve",

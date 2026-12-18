@@ -10,6 +10,8 @@ import { staffRoutes } from "@/lib/warehouse/api/staff";
 import { setLiveCatalogLookup, setStyleCatalogLookup } from "@/lib/warehouse/items";
 import { setReceivedUnitListener, setVoidedUnitListener } from "@/lib/warehouse/receiveHook";
 import { setReturnTaskOpener } from "@/lib/warehouse/returnHook";
+import { setDepartureHandlers } from "@/lib/warehouse/departureHook";
+import { departureBoard, scanDeparture } from "@/lib/departure";
 import { setSaleLineSource } from "@/lib/warehouse/saleLines";
 import { setCatalogPriceSource } from "@/lib/warehouse/sales";
 import { setShippingSource } from "@/lib/warehouse/shipping";
@@ -62,6 +64,8 @@ setCupsQueueLister(async () => (isLocalStation() ? listCupsQueues() : []));
  * cascade as the restock scan) before the operator is asked to search by hand. Read-only; see warehouseGtinLookup.
  */
 setLiveCatalogLookup(cachedLookupGtinOnline);
+// The door: departure scan and its board, outside the module (carrier tracking table + order book).
+setDepartureHandlers({ scan: (conn, input, ctx) => scanDeparture(conn, input, ctx), board: () => departureBoard() });
 /** A typed style code (HQ8716) asks KickDB for the model and every size. */
 setStyleCatalogLookup(lookupStyleOnline);
 

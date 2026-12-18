@@ -27,6 +27,7 @@ const icon = (d: string) => (
 export const WAREHOUSE_NAV: NavEntry[] = [
   { group: "Sortant", href: "/warehouse/prelevement", label: "Prélèvement", short: "Prélèvement", icon: icon("M4 5h16M4 12h16M4 19h16M9 5v14M15 5v14M10.5 15.5l1.5 1.5 3-3.5") },
   { group: "Sortant", href: "/warehouse/emballage", label: "Emballage", short: "Emballage", icon: icon("M3 8l9-5 9 5v8l-9 5-9-5V8Zm9 5 9-5M12 13v8M12 13 3 8M7.5 5.5l9 5") },
+  { group: "Sortant", href: "/warehouse/depart", label: "Départ", short: "Départ", icon: icon("M3 12h13M11 6l6 6-6 6M19 5v14") },
   { group: "Entrant", href: "/warehouse/reception", label: "Réception", short: "Réception", icon: icon("M12 3v12m0 0 4-4m-4 4-4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2") },
   { group: "Entrant", href: "/warehouse/receiving", label: "Arrivages", short: "Arrivages", icon: icon("M3 8l9-5 9 5v8l-9 5-9-5V8Zm9 5 9-5M12 13v8M12 13 3 8") },
   { group: "Entrant", href: "/warehouse/putaway", label: "Rangement", short: "Rangement", icon: icon("M4 5h16M4 12h16M4 19h16M8 5v14M16 5v14") },

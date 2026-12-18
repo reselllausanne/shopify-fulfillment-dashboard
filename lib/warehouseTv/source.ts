@@ -4,6 +4,7 @@ import { LEFT_STATES, OPEN_STATES } from "@/lib/orderbook/types";
 import { DEFAULT_SAV_POLICY } from "@/lib/sav/rules";
 import { isWarehouseModuleEnabled } from "@/lib/warehouse/config";
 import { getWarehouseDb } from "@/lib/warehouse/db";
+import { departureSummary } from "@/lib/departure";
 import { listActiveAllocations, listSaleCandidates, type SaleAllocationView } from "@/lib/warehouse/sales";
 import { buildShippingRows, withDepositSaleFacts, type ShippingCandidate } from "@/lib/warehouse/shipping";
 import { buildTvBoard, type TvBoard, type TvGroup, type TvRow, type TvShipped } from "@/lib/warehouse/tvBoard";
@@ -86,8 +87,9 @@ export async function readTvBoard(now: Date = new Date()): Promise<TvAnswer | nu
     policy: { lateAfterBusinessDays: DEFAULT_SAV_POLICY.lateAfterBusinessDays, lateAfterBusinessDaysExpress: DEFAULT_SAV_POLICY.lateAfterBusinessDaysExpress },
     now: now.getTime(),
   });
-  const seen = await lastSeenAt(prisma);
-  return { ...board, dataAt: seen ? seen.toISOString() : null, warnings };
+  // The door's figures are a bonus on the wall: unreadable, the tile just stays empty.
+  const [seen, departure] = await Promise.all([lastSeenAt(prisma), departureSummary(now).catch(() => undefined)]);
+  return { ...board, departure, dataAt: seen ? seen.toISOString() : null, warnings };
 }
 
 const CACHE_MS = 10_000;
