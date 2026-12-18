@@ -4,11 +4,10 @@ import { unitShortRef } from "./codes";
 import type { WarehouseConn, WarehouseDb, WarehouseTx } from "./db";
 import { conflict, invalid, notFound } from "./errors";
 import { openExceptionTx } from "./exceptions";
-import { itemFamilyOnSite } from "./familyFilter";
 import { listItemGtins } from "./items";
 import { runOperation, type OperationResult } from "./operations";
 import { buildCaseLabelPayload, enqueuePrintJobTx, type PrintOutcome } from "./printing";
-import { familyLabel } from "./productFamily";
+import { BOXES_FAMILY } from "./productFamily";
 import {
   isStorageKind,
   type ActorContext,
@@ -275,7 +274,7 @@ export async function getCaseDetail(conn: WarehouseConn, codeOrId: string): Prom
 
 type PlaceRow = { id: string; siteId: string; code: string; shortCode: string; kind: LocationKind; holdsUnits: boolean; status: string; productFamily: string };
 
-async function placeForBoxTx(tx: WarehouseTx, locationId: string, siteId: string, itemId: string, opts: { force?: boolean } = {}): Promise<PlaceRow> {
+async function placeForBoxTx(tx: WarehouseTx, locationId: string, siteId: string, _itemId: string, opts: { force?: boolean } = {}): Promise<PlaceRow> {
   const rows = await tx.$queryRaw<PlaceRow[]>(Prisma.sql`
     SELECT "id", "siteId", "code", "shortCode", "kind", "holdsUnits", "status", "productFamily" FROM "WarehouseLocation" WHERE "id" = ${locationId}`);
   const loc = rows[0];
@@ -286,15 +285,13 @@ async function placeForBoxTx(tx: WarehouseTx, locationId: string, siteId: string
   if (!(isStorageKind(loc.kind) || loc.kind === "RECEIVING" || loc.kind === "CART")) {
     throw conflict("WRONG_CODE_TYPE", `${loc.code} : une boîte se pose sur un niveau, en zone de stockage, en réception ou sur un chariot.`);
   }
-  // W-54: a rack level only takes its own product family.
-  if (loc.kind === "LEVEL" && !opts.force) {
-    const family = await itemFamilyOnSite(tx, loc.siteId, itemId);
-    if (family !== loc.productFamily) {
-      throw conflict("FAMILY_MISMATCH", `${loc.shortCode} est réservé à « ${familyLabel(loc.productFamily)} » : cet article va dans « ${familyLabel(family)} ».`, {
-        locationFamily: loc.productFamily,
-        itemFamily: family,
-      });
-    }
+  // A rack level takes a box only when it is a « Boîtes » level (pairs and boxes never share a level). The reception
+  // desk, carts and storage zones take any box; `force` records reality (stock-take).
+  if (loc.kind === "LEVEL" && !opts.force && loc.productFamily !== BOXES_FAMILY) {
+    throw conflict("FAMILY_MISMATCH", `${loc.shortCode} n'est pas un niveau de boîtes : une boîte se pose sur un niveau « Boîtes » (Emplacements › Type de rack).`, {
+      locationFamily: loc.productFamily,
+      itemFamily: BOXES_FAMILY,
+    });
   }
   return loc;
 }

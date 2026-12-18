@@ -1200,8 +1200,11 @@ export async function createCaseTx(
   if (!Number.isInteger(input.quantity) || input.quantity < min || input.quantity > MAX_CASE_QTY) {
     throw invalid(`Une boîte reçoit de ${min} à ${MAX_CASE_QTY} pièces à la fois.`);
   }
-  if (input.ownerKind === "PARTNER" && !input.ownerPartnerId) throw invalid("Déposant requis pour une boîte de partenaire.");
-  if (input.ownerKind !== "PARTNER" && input.ownerPartnerId) throw invalid("Un déposant n'est renseigné que pour une boîte de partenaire.");
+  // Boxes are for our own stock only: a depositor's pieces (or pieces of unknown origin) are labelled one by one,
+  // so that nothing can be mixed up between owners.
+  if (input.ownerKind !== "OWN") {
+    throw conflict("UNIT_STATE_CONFLICT", "Seul notre propre stock se range en boîte : les pièces d'un déposant (ou d'origine inconnue) s'étiquettent une par une.");
+  }
   assertSiteInPilot(input.siteCode);
   for (let attempt = 0; attempt < 6; attempt += 1) {
     const id = randomUUID().toLowerCase();

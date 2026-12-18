@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { getPutawayBacklog, type PutawayBacklog } from "./boxRules";
 import { itemFamilyOnSite } from "./familyFilter";
-import { familyLabel } from "./productFamily";
+import { BOXES_FAMILY, familyLabel } from "./productFamily";
 import { reservationTtlMinutes } from "./config";
 import { withTx, type WarehouseConn, type WarehouseDb, type WarehouseTx } from "./db";
 import { WarehouseError, conflict, invalid, notFound } from "./errors";
@@ -63,12 +63,13 @@ type Slot = { id: string; code: string; shortCode: string };
  */
 async function reserveSlotTx(
   tx: WarehouseTx,
-  input: { siteId: string; itemId: string; excludeLocationIds: string[] }
+  input: { siteId: string; itemId: string; excludeLocationIds: string[]; asBox?: boolean }
 ): Promise<Slot | null> {
   const exclude = input.excludeLocationIds.length
     ? Prisma.sql`AND l."id" NOT IN (${Prisma.join(input.excludeLocationIds)})`
     : Prisma.empty;
-  const family = await itemFamilyOnSite(tx, input.siteId, input.itemId);
+  // A box is put away as one, on a level reserved for boxes; a pair never goes on one (W-54).
+  const family = input.asBox ? BOXES_FAMILY : await itemFamilyOnSite(tx, input.siteId, input.itemId);
   const free = Prisma.sql`
     l."productFamily" = ${family} AND l."siteId" = ${input.siteId} AND l."holdsUnits" = true AND l."status" = 'ACTIVE' AND l."kind" = 'LEVEL'
     AND l."capacity" IS NOT NULL AND l."occupiedCount" + l."reservedCount" < l."capacity" AND l."manuallyFull" = false ${exclude}`;
@@ -119,6 +120,14 @@ async function reserveSlotTx(
   return null;
 }
 
+/** The piece carries its box's putaway task: it is in an active box standing where the piece stands. */
+async function isBoxCarrierTx(tx: WarehouseTx, unitId: string): Promise<boolean> {
+  const rows = await tx.$queryRaw<{ n: number }[]>(Prisma.sql`
+    SELECT 1 AS "n" FROM "WarehouseUnit" u JOIN "WarehouseCase" c ON c."id" = u."caseId"
+    WHERE u."id" = ${unitId} AND u."presence" = 'PRESENT' AND c."status" = 'ACTIVE' AND c."locationId" = u."currentLocationId"`);
+  return rows.length > 0;
+}
+
 async function reserveForTaskTx(
   tx: WarehouseTx,
   task: Pick<TaskRow, "id" | "siteId" | "unitId">,
@@ -129,6 +138,7 @@ async function reserveForTaskTx(
     siteId: task.siteId,
     itemId,
     excludeLocationIds: opts.excludeLocationIds ?? [],
+    asBox: await isBoxCarrierTx(tx, task.unitId),
   });
   if (!slot) {
     await tx.$executeRaw(Prisma.sql`
@@ -298,7 +308,7 @@ export async function proposeDestinations(
       const task = await getActiveTaskTx(tx, p.unitId);
       if (!task || task.id !== p.id || task.status !== "PENDING") return "SKIP" as const;
       if (unit.presence !== "PRESENT" || unit.qcState === "QUARANTINE") return "SKIP" as const;
-      const family = await itemFamilyOnSite(tx, input.siteId, unit.itemId);
+      const family = (await isBoxCarrierTx(tx, unit.id)) ? BOXES_FAMILY : await itemFamilyOnSite(tx, input.siteId, unit.itemId);
       if (fullFamilies.has(family)) {
         await tx.$executeRaw(Prisma.sql`UPDATE "WarehousePutawayTask" SET "holdReason" = 'NO_SLOT', "updatedAt" = now() WHERE "id" = ${task.id}`);
         return "NO_ROOM" as const;
@@ -336,8 +346,15 @@ async function getLocTx(tx: WarehouseTx, locationId: string): Promise<LocRow> {
  */
 
 /** W-54: a rack level only takes its own product family. Storage zones, carts and other positions take anything. */
-async function assertFamilyFits(tx: WarehouseTx, loc: LocRow, itemId: string): Promise<void> {
+async function assertFamilyFits(tx: WarehouseTx, loc: LocRow, itemId: string, asBox = false): Promise<void> {
   if (loc.kind !== "LEVEL") return;
+  if (asBox) {
+    if (loc.productFamily === BOXES_FAMILY) return;
+    throw conflict("FAMILY_MISMATCH", `${loc.shortCode} n'est pas un niveau de boîtes : une boîte se range sur un niveau « Boîtes » (Emplacements › Type de rack).`, {
+      locationFamily: loc.productFamily,
+      itemFamily: BOXES_FAMILY,
+    });
+  }
   const family = await itemFamilyOnSite(tx, loc.siteId, itemId);
   if (family === loc.productFamily) return;
   throw conflict("FAMILY_MISMATCH", `${loc.shortCode} est réservé à « ${familyLabel(loc.productFamily)} » : cet article va dans « ${familyLabel(family)} ».`, {
@@ -405,7 +422,7 @@ export async function confirmPutaway(
       throw conflict("UNIT_STATE_CONFLICT", "Paire en quarantaine : elle ne se range pas en rayon avant décision.");
     }
 
-    await assertFamilyFits(tx, loc, unit.itemId);
+    await assertFamilyFits(tx, loc, unit.itemId, Boolean(box));
 
     let consume = false;
     let deviated = false;
@@ -533,7 +550,7 @@ export async function relocateUnit(
       throw invalid(found ? "Motif requis : où et comment la paire a été retrouvée." : "Motif requis pour sortir une paire de son niveau ou forcer une position.");
     }
 
-    if (!input.force) await assertFamilyFits(tx, loc, unit.itemId);
+    if (!input.force) await assertFamilyFits(tx, loc, unit.itemId, Boolean(box));
 
     const temporary = loc.kind === "RECEIVING" || loc.kind === "CART";
     let taskId: string | null = null;

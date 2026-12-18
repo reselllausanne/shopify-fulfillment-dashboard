@@ -4,7 +4,7 @@ import { classifyScan } from "../codes";
 import { layoutLabel } from "../labels";
 import * as putaway from "../putaway";
 import * as units from "../units";
-import { HAS_DB, closeTestDb, count, makeItem, makeReceivingBatch, makeWorld, op } from "./harness";
+import { HAS_DB, closeTestDb, count, makeBoxWorld, makeItem, makeReceivingBatch, makeWorld, op } from "./harness";
 
 const d = describe.skipIf(!HAS_DB);
 afterAll(closeTestDb);
@@ -33,7 +33,7 @@ d("box of identical pieces under one label", () => {
     (await w.db.$queryRawUnsafe<{ n: number }[]>(`SELECT "occupiedCount" AS n FROM "WarehouseLocation" WHERE "id" = $1`, id))[0].n;
 
   it("one scan receives N pieces, one label, one place; the box moves and leaves as one", async () => {
-    const w = await makeWorld();
+    const w = await makeBoxWorld();
     const item = await makeItem(w.db);
     const batch = await makeReceivingBatch(w);
     await batches.addBatchLines(w.db, batch.id, [{ itemId: item.id, gtin: item.gtin, expectedQty: 5 }]);
@@ -75,7 +75,7 @@ d("box of identical pieces under one label", () => {
   });
 
   it("a piece leaving before putaway hands the task to the rest of the box", async () => {
-    const w = await makeWorld();
+    const w = await makeBoxWorld();
     const item = await makeItem(w.db);
     const batch = await makeReceivingBatch(w);
     const r = await batches.receiveUnit(w.db, { opKey: op("rcv"), batchId: batch.id, itemId: item.id, condition: "NEW", quantity: 3 }, w.ctx);
@@ -85,7 +85,7 @@ d("box of identical pieces under one label", () => {
   });
 
   it("a box is permanent: created with one piece, refilled later straight into it on its shelf, its stock read live", async () => {
-    const w = await makeWorld();
+    const w = await makeBoxWorld();
     const item = await makeItem(w.db);
     const batch = await makeReceivingBatch(w);
     const r = await batches.receiveUnit(w.db, { opKey: op("rcv"), batchId: batch.id, itemId: item.id, condition: "NEW", quantity: 1, asBox: true }, w.ctx);
@@ -129,7 +129,7 @@ d("box of identical pieces under one label", () => {
   });
 
   it("refuses a box above the limit", async () => {
-    const w = await makeWorld();
+    const w = await makeBoxWorld();
     const item = await makeItem(w.db);
     const batch = await makeReceivingBatch(w);
     await expect(batches.receiveUnit(w.db, { opKey: op("rcv"), batchId: batch.id, itemId: item.id, condition: "NEW", quantity: units.MAX_CASE_QTY + 1 }, w.ctx)).rejects.toMatchObject({

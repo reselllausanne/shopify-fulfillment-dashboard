@@ -4,7 +4,7 @@ import * as cases from "../cases";
 import * as locations from "../locations";
 import * as putaway from "../putaway";
 import * as units from "../units";
-import { HAS_DB, admin, closeTestDb, count, expectCode, makeItem, makeWorld, op, type World } from "./harness";
+import { HAS_DB, admin, closeTestDb, count, expectCode, makeBoxWorld, makeItem, makeWorld, op, type World } from "./harness";
 
 const d = describe.skipIf(!HAS_DB);
 afterAll(closeTestDb);
@@ -16,7 +16,7 @@ const noDrift = async (w: World) => expect((await locations.reconcileLocationCou
 
 d("boxes of identical pieces (« Boîtes »)", () => {
   it("a box is created on its shelf with 12 pieces: one place, one label, the scan says 12; one taken out leaves 11", async () => {
-    const w = await makeWorld();
+    const w = await makeBoxWorld();
     const item = await makeItem(w.db);
     const level = w.levels[0];
     const before = await occupied(w, level.id);
@@ -60,7 +60,7 @@ d("boxes of identical pieces (« Boîtes »)", () => {
   });
 
   it("an empty box keeps its place and is still scanned; restocking it fills it without a new label", async () => {
-    const w = await makeWorld();
+    const w = await makeBoxWorld();
     const item = await makeItem(w.db);
     const level = w.levels[1];
     const before = await occupied(w, level.id);
@@ -82,7 +82,7 @@ d("boxes of identical pieces (« Boîtes »)", () => {
   });
 
   it("restocked pieces carry the price of the box's pieces", async () => {
-    const w = await makeWorld();
+    const w = await makeBoxWorld();
     const item = await makeItem(w.db);
     const created = await cases.createCase(w.db, { opKey: op("box"), siteId: w.site.id, itemId: item.id, locationId: w.levels[0].id, quantity: 2, print: false }, w.ctx);
     const first = (await w.db.$queryRawUnsafe<{ id: string }[]>(`SELECT "id" FROM "WarehouseUnit" WHERE "caseId" = $1 LIMIT 1`, created.case.id))[0].id;
@@ -96,7 +96,7 @@ d("boxes of identical pieces (« Boîtes »)", () => {
   });
 
   it("a count follows the box: fewer → pieces missing and one discrepancy; more → the missing come back first", async () => {
-    const w = await makeWorld();
+    const w = await makeBoxWorld();
     const item = await makeItem(w.db);
     const level = w.levels[0];
     const created = await cases.createCase(w.db, { opKey: op("box"), siteId: w.site.id, itemId: item.id, locationId: level.id, quantity: 10, print: false }, w.ctx);
@@ -119,7 +119,7 @@ d("boxes of identical pieces (« Boîtes »)", () => {
   });
 
   it("the box moves whole: one place moves, its pieces follow; a piece taken out alone counts on its own", async () => {
-    const w = await makeWorld();
+    const w = await makeBoxWorld();
     const item = await makeItem(w.db);
     const [a, b, c] = w.levels;
     const created = await cases.createCase(w.db, { opKey: op("box"), siteId: w.site.id, itemId: item.id, locationId: a.id, quantity: 6, print: false }, w.ctx);
@@ -156,7 +156,7 @@ d("boxes of identical pieces (« Boîtes »)", () => {
   });
 
   it("a piece sold or lost leaves the box without freeing its place; an empty box is retired and gives its place back", async () => {
-    const w = await makeWorld();
+    const w = await makeBoxWorld();
     const item = await makeItem(w.db);
     const level = w.levels[0];
     const before = await occupied(w, level.id);
@@ -184,7 +184,7 @@ d("boxes of identical pieces (« Boîtes »)", () => {
   });
 
   it("a box set down at the reception desk is put away as one", async () => {
-    const w = await makeWorld();
+    const w = await makeBoxWorld();
     const item = await makeItem(w.db);
     const created = await cases.createCase(w.db, { opKey: op("box"), siteId: w.site.id, itemId: item.id, locationId: w.receiving.id, quantity: 4, print: false }, w.ctx);
     expect(created.taskId).toBeTruthy();
@@ -202,12 +202,12 @@ d("boxes of identical pieces (« Boîtes »)", () => {
   });
 
   it("a count of a level finds the box elsewhere: confirmed, the whole box moves there and is counted in one scan", async () => {
-    const w = await makeWorld();
+    const w = await makeBoxWorld();
     const item = await makeItem(w.db);
     const [a, b] = w.levels;
     const created = await cases.createCase(
       w.db,
-      { opKey: op("box"), siteId: w.site.id, itemId: item.id, locationId: a.id, quantity: 5, ownerKind: "PARTNER", ownerPartnerId: w.partner.id, print: false },
+      { opKey: op("box"), siteId: w.site.id, itemId: item.id, locationId: a.id, quantity: 5, print: false },
       w.ctx
     );
     const batch = await batches.createBatch(w.db, { siteId: w.site.id, kind: "STOCK_TAKE", flow: "CONSIGNMENT", ownerKind: "PARTNER", ownerPartnerId: w.partner.id, title: "Reprise" }, w.ctx);
@@ -225,8 +225,8 @@ d("boxes of identical pieces (« Boîtes »)", () => {
   });
 
   it("refuses what makes no sense: another site's place, a structure marker, an article of another family on a level", async () => {
-    const w = await makeWorld();
-    const other = await makeWorld();
+    const w = await makeBoxWorld();
+    const other = await makeBoxWorld();
     const item = await makeItem(w.db);
     await expectCode(cases.createCase(w.db, { opKey: op("box"), siteId: w.site.id, itemId: item.id, locationId: other.levels[0].id, quantity: 1 }, w.ctx), "SITE_MISMATCH");
     await expectCode(cases.createCase(w.db, { opKey: op("box"), siteId: w.site.id, itemId: item.id, locationId: w.levels[0].id, quantity: units.MAX_CASE_QTY + 1 }, w.ctx), "INVALID_INPUT");
@@ -235,7 +235,7 @@ d("boxes of identical pieces (« Boîtes »)", () => {
   });
 
   it("the counter check counts a box as one place, whatever it holds", async () => {
-    const w = await makeWorld();
+    const w = await makeBoxWorld();
     const item = await makeItem(w.db);
     const level = w.levels[0];
     const created = await cases.createCase(w.db, { opKey: op("box"), siteId: w.site.id, itemId: item.id, locationId: level.id, quantity: 30, print: false }, w.ctx);
@@ -246,5 +246,34 @@ d("boxes of identical pieces (« Boîtes »)", () => {
     expect(fixed.drifts.find((d) => d.locationId === level.id)).toMatchObject({ occupiedCount: 30, actualOccupied: 1 });
     expect(await occupied(w, level.id)).toBe(1);
     expect(await inBox(w, created.case.code)).toBe(30);
+  });
+
+  it("boxes are for our own stock only: a depositor's pieces or an unknown owner are refused", async () => {
+    const w = await makeBoxWorld();
+    const item = await makeItem(w.db);
+    const level = w.levels[0];
+    await expectCode(cases.createCase(w.db, { opKey: op("box"), siteId: w.site.id, itemId: item.id, locationId: level.id, quantity: 3, ownerKind: "PARTNER", ownerPartnerId: w.partner.id }, w.ctx), "UNIT_STATE_CONFLICT");
+    await expectCode(cases.createCase(w.db, { opKey: op("box"), siteId: w.site.id, itemId: item.id, locationId: level.id, quantity: 3, ownerKind: "UNKNOWN" }, w.ctx), "UNIT_STATE_CONFLICT");
+  });
+
+  it("a box only stands on a « Boîtes » level; a pair never goes on one, and putaway proposes only the right kind", async () => {
+    const w = await makeWorld();
+    const item = await makeItem(w.db);
+    const [boxLevel, shoeLevel] = w.levels;
+    await locations.setLevelsFamily(w.db, { ids: [boxLevel.id], productFamily: "BOXES" });
+
+    // A box on a shoe level is refused; on the boxes level it is accepted.
+    await expectCode(cases.createCase(w.db, { opKey: op("box"), siteId: w.site.id, itemId: item.id, locationId: shoeLevel.id, quantity: 3, print: false }, w.ctx), "FAMILY_MISMATCH");
+    const created = await cases.createCase(w.db, { opKey: op("box"), siteId: w.site.id, itemId: item.id, locationId: boxLevel.id, quantity: 3, print: false }, w.ctx);
+    expect(created.case.locationId).toBe(boxLevel.id);
+    await expectCode(cases.moveCase(w.db, { opKey: op("mv"), code: created.case.code, toLocationId: shoeLevel.id }, w.ctx), "FAMILY_MISMATCH");
+
+    // A box left at the reception desk is proposed the boxes level only.
+    const desk = await cases.createCase(w.db, { opKey: op("box"), siteId: w.site.id, itemId: item.id, locationId: w.receiving.id, quantity: 2, print: false }, w.ctx);
+    expect(desk.taskId).not.toBeNull();
+    await putaway.proposeDestinations(w.db, { siteId: w.site.id }, w.ctx);
+    const reserved = await w.db.$queryRawUnsafe<{ proposedLocationId: string | null }[]>(`SELECT "proposedLocationId" FROM "WarehousePutawayTask" WHERE "id" = $1`, desk.taskId);
+    expect(reserved[0].proposedLocationId).toBe(boxLevel.id);
+    await noDrift(w);
   });
 });
