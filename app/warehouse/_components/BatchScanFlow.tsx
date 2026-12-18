@@ -6,6 +6,7 @@ import type { BatchDetail, CloseSessionResult, CountSessionView, ReceiveUnitResu
 import type { LocationSummary, UnitSummary } from "@/lib/warehouse/types";
 import type { CaseDetail } from "@/lib/warehouse/cases";
 import type { ScanResolution } from "@/lib/warehouse/units";
+import type { SecondOpinion } from "@/lib/warehouse/gtinSecondOpinion";
 import { isWhError, newOpKey, whGet, whPost } from "../_lib/api";
 import { useWarehouse } from "../_lib/context";
 import { LOCATION_KIND_LABELS, exceptionLabel, itemTitle, plural } from "../_lib/format";
@@ -304,6 +305,28 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
     flow.notify("info", "Ajout annulé : rien n'a été créé.");
   };
 
+  // ----- second opinion on a barcode StockX names (Google, in the background: the scan never waits) -----
+
+  const checkOnline = (next: Ident) => {
+    if (next.step !== "ready" || next.item || !next.candidate || !next.gtin) return;
+    const gtin = next.gtin;
+    const c = next.candidate;
+    const model = itemTitle(c.brand, c.name);
+    void whGet<SecondOpinion>("items/gtin-check", { gtin, name: c.name, style: c.styleCode ?? "", brand: c.brand ?? "" }, { silent: true, timeoutMs: 40_000 })
+      .then((r) => {
+        if (r.verdict !== "DOUBT") return;
+        const web = r.webTitle ? ` : « ${r.webTitle} »` : "";
+        const cur = identRef.current;
+        if (cur.step === "ready" && cur.gtin === gtin && !cur.item) {
+          setIdent({ ...cur, warning: `Google décrit ce code-barres autrement${web}. Lisez la boîte : si ce n'est pas ${model}, utilisez « Pas ce modèle ».` });
+          flow.notify("error", "Code-barres à vérifier : Google ne décrit pas le même modèle que StockX.", `Google${web}`);
+        } else {
+          flow.notify("error", `Code-barres ${gtin}, scanné juste avant : Google ne décrit pas ${model}.`, `Google${web}. Si la pièce a été créée, ouvrez-la et vérifiez le modèle.`);
+        }
+      })
+      .catch(() => undefined);
+  };
+
   // ----- scan dispatcher -----
 
   async function handleScan(code: string) {
@@ -376,6 +399,7 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
           return;
         }
         const next = identFromGtin(res.resolution);
+        checkOnline(next);
         const bad = res.resolution.checksumValid ? "" : " Clé de contrôle du code-barres invalide : vérifiez la lecture.";
         // A single known variant on a stock-take: the pair is the scan. Labels print when the level ends.
         // Not when the sources disagree on the barcode: the operator reads the box first.

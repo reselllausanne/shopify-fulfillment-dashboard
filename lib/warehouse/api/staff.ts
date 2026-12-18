@@ -9,6 +9,7 @@ import { WarehouseError, invalid } from "../errors";
 import * as exceptions from "../exceptions";
 import * as imports from "../imports";
 import * as items from "../items";
+import * as gtinSecondOpinion from "../gtinSecondOpinion";
 import * as journal from "../journal";
 import { LABEL_PROFILES, renderLabelSvg, renderLabelsPdf, type LabelPayload } from "../labels";
 import * as locations from "../locations";
@@ -447,6 +448,17 @@ const routes: StaffRoute[] = [
   // ---- catalog / items ----
   { method: "GET", path: "items/search", handler: (c) => items.searchItems(c.db, c.query.get("q") ?? "", int(c.query.get("limit")) ?? 25) },
   { method: "GET", path: "items/catalog", handler: (c) => items.searchCatalog(c.db, c.query.get("q") ?? "", int(c.query.get("limit")) ?? 80) },
+  {
+    // Second opinion (Google) on a barcode the catalogue names: read-only, asked by the scan screen in the background.
+    method: "GET",
+    path: "items/gtin-check",
+    handler: (c) =>
+      gtinSecondOpinion.secondOpinion(c.query.get("gtin") ?? "", {
+        name: c.query.get("name") ?? "",
+        styleCode: c.query.get("style"),
+        brand: c.query.get("brand"),
+      }),
+  },
   {
     method: "POST",
     path: "items/:id/remember-gtin",
