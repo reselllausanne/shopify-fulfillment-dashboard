@@ -33,9 +33,9 @@ describe("single staff menu", () => {
     expect(activeHref("/sav/commande", navGroupsFor("sav", true))).toBe("/sav/commande");
   });
 
-  const ENTREPOT = ["/warehouse/prelevement", "/warehouse/emballage", "/warehouse/receiving", "/warehouse/putaway", "/warehouse/returns", "/warehouse/stock", "/warehouse/locations", "/warehouse/exceptions"];
+  const ENTREPOT = ["/warehouse/prelevement", "/warehouse/emballage", "/warehouse/depart", "/warehouse/reception", "/warehouse/receiving", "/warehouse/putaway", "/warehouse/returns", "/warehouse/stock", "/warehouse/locations", "/warehouse/exceptions"];
 
-  it("gives Entrepôt the eight logistics pages and nothing else (Théo, 2026-12-11)", () => {
+  it("gives Entrepôt the logistics pages and nothing else (Théo, 2026-12-11; Départ and Réception added 2026-12-17)", () => {
     expect(groupHrefs("entrepot", true, true)).toEqual(ENTREPOT);
     expect(hrefs("logistics")).toEqual(ENTREPOT);
     expect(navGroupsFor("logistics", true, null, true)[0]?.sections[0]?.links[1]).toEqual({ label: "Emballage", href: "/warehouse/emballage" });
