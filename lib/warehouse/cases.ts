@@ -551,7 +551,9 @@ export async function addToCase(
     const box = await lockCaseTx(tx, { code: input.code });
     requireActivePlacedCase(box);
     const note = String(input.note ?? "").trim().slice(0, 500) || null;
-    await putNewPiecesTx(tx, box, quantity, { condition: input.condition, note: `Ajout dans la boîte ${box.code}` }, ctx, input.opKey);
+    const addedIds = await putNewPiecesTx(tx, box, quantity, { condition: input.condition, note: `Ajout dans la boîte ${box.code}` }, ctx, input.opKey);
+    // A box set up at the desk or on a cart and filled afterwards still has to be put away.
+    if (addedIds.length) await ensureCaseTaskTx(tx, box, { batchId: null, firstNewUnitId: addedIds[0] }, ctx);
     const total = await countCaseInBoxTx(tx, box.id);
     await insertCaseEventTx(tx, { caseId: box.id, type: "ADD", delta: quantity, quantityAfter: total, toLocationId: box.locationId, note, opKey: input.opKey }, ctx);
     return { case: await answer(tx, box), added: quantity };
@@ -658,7 +660,10 @@ export async function countCase(
         found += 1;
       }
       created = counted - before - found;
-      if (created > 0) await putNewPiecesTx(tx, box, created, { note: `Comptage de la boîte ${box.code}` }, ctx, input.opKey);
+      if (created > 0) {
+        const createdIds = await putNewPiecesTx(tx, box, created, { note: `Comptage de la boîte ${box.code}` }, ctx, input.opKey);
+        if (createdIds.length) await ensureCaseTaskTx(tx, box, { batchId: null, firstNewUnitId: createdIds[0] }, ctx);
+      }
     } else if (counted < before) {
       const short = before - counted;
       const pieces = await lockFreePiecesTx(tx, box, short, true);
