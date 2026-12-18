@@ -662,9 +662,11 @@ export default function PackingPage() {
     flow.submit(code);
   };
 
-  /** "Mettre en colis" from the list: the pair in hand has no readable label. */
+  /**
+   * "Mettre en colis" from the list: the pair in hand has no readable label. Whatever the list says of its
+   * supply (« Pas encore là », no date): the pair is in hand, it ships — no question asked (owner, 2026-12-18).
+   */
   const addByHand = async (row: ShippingRow) => {
-    if (row.step !== "ARRIVED" && !window.confirm(`La paire de ${row.orderRef} (${headOf(row)}) est-elle bien dans tes mains ?`)) return;
     const { taken } = await takenNow();
     if (taken.has(row.key)) return flow.notify("warn", "Cette paire est déjà dans un colis.");
     await orderScan(row, null, null, "MANUAL", rowsRef.current);
