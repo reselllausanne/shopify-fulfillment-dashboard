@@ -41,6 +41,18 @@ describe("sizeVerdictFromVariants (EU read on the product's own StockX chart)", 
     expect(sizeVerdictFromVariants([], "US 13C")).toEqual({ kind: "exact", us: "13C" });
   });
 
+  it("#8225: letter size missing from the EU column but on the US column is the StockX token", () => {
+    const chart = [v("XS", "US XS"), v("S", "US S"), v(null, "US M"), v("L", "US L"), v("XL", "US XL")];
+    expect(sizeVerdictFromVariants(chart, "M")).toEqual({ kind: "exact", us: "M" });
+    expect(sizeVerdictFromVariants(chart, "XXL").kind).toBe("no_match");
+  });
+
+  it("#8236: plain US label on an adult EU size goes the brand chart / EU tile way; kids stay blocked", () => {
+    const chart = [v("47", "US 12.5"), v("47.5", "US 13"), v("49", "US 14")];
+    expect(sizeVerdictFromVariants(chart, "47.5")).toEqual({ kind: "eu_only", eu: "47.5" });
+    expect(sizeVerdictFromVariants([v("38", "US 6"), v("40", "US 7")], "40").kind).toBe("no_match");
+  });
+
   it("numbered apparel: EU 3 = US 3", () => {
     expect(sizeVerdictFromVariants([v("1", "US 1"), v("3", "US 3")], "3")).toEqual({ kind: "exact", us: "3" });
   });
