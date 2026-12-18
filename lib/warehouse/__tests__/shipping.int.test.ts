@@ -5,7 +5,7 @@ import * as putaway from "../putaway";
 import * as sales from "../sales";
 import { getShippingBoard, reserveForShipping, scanForShipping, setShippingSource, type ShippingLineInput } from "../shipping";
 import * as units from "../units";
-import { HAS_DB, admin, closeTestDb, expectCode, makeItem, makeReceivingBatch, makeWorld, op, receiveOne, type World } from "./harness";
+import { HAS_DB, admin, closeTestDb, count, expectCode, makeItem, makeReceivingBatch, makeWorld, op, receiveOne, type World } from "./harness";
 
 /** One of our own pairs, controlled and on a level (`deposit`: a pair of the world's partner, whose agreement is ACTIVE; no price until someone enters one). */
 async function shelved(w: World, itemId: string, level = 0, deposit = false) {
@@ -67,20 +67,30 @@ describe.skipIf(!HAS_DB)("shipping — scan a pair, reserve it for its order", (
     const scanned = await scanForShipping(w.db, first.labelCode);
     expect(scanned).toMatchObject({ kind: "PAIR", message: "Une commande attend cette paire.", pair: { unitId: first.id, blockers: [] } });
 
-    // Same model, same (unknown) price, both ours: only the pair the choice names (the earliest received) is taken, never the other.
+    // Same model, both ours: any of the identical pairs is taken, the one the choice names or another.
     const gesture = { opKey: op("sh"), unitId: first.id, channel: "TESTCHANNEL", lineRef: `line-${ref}` };
-    await expectCode(reserveForShipping(w.db, { ...gesture, opKey: op("sh"), unitId: second.id }, w.ctx), "UNIT_STATE_CONFLICT");
     const done = await reserveForShipping(w.db, gesture, w.ctx);
     expect((await reserveForShipping(w.db, gesture, w.ctx)).allocationId).toBe(done.allocationId);
-    await expectCode(reserveForShipping(w.db, { ...gesture, opKey: op("sh"), unitId: second.id }, w.ctx), "ALREADY_ALLOCATED");
+    // The order has its pair; the other identical pair in hand takes its place (the first is free again)…
+    const swapped = await reserveForShipping(w.db, { ...gesture, opKey: op("sh"), unitId: second.id }, w.ctx);
+    expect(swapped.unitId).toBe(second.id);
+    expect(await count(w.db, `"WarehouseSaleAllocation" WHERE "lineRef" = $1 AND "status" = 'ACTIVE'`, `line-${ref}`)).toBe(1);
+    // …and back again: still one pair for the order.
+    const back1 = await reserveForShipping(w.db, { ...gesture, opKey: op("sh") }, w.ctx);
+    expect(back1.unitId).toBe(first.id);
+    // A pair of another article is never taken.
+    const other = await makeItem(w.db);
+    const stranger = await shelved(w, other.id, 0);
+    await expectCode(reserveForShipping(w.db, { ...gesture, opKey: op("sh"), unitId: stranger.id }, w.ctx), "CONFLICT");
 
     const after = await getShippingBoard(w.db);
     if (!after.available) throw new Error(after.reason);
-    expect(after.rows[0].pair).toMatchObject({ unitId: first.id, allocationId: done.allocationId });
+    expect(after.rows[0].pair).toMatchObject({ unitId: first.id, allocationId: back1.allocationId });
     expect(await scanForShipping(w.db, first.labelCode)).toMatchObject({ message: "Cette paire est réservée pour cette commande." });
+    const done2 = back1;
 
     // Undone: the pair is free again and the order is offered a shelf pair.
-    await sales.releaseReservation(w.db, { opKey: op("rl"), allocationId: done.allocationId, reason: "Erreur de paire" }, w.ctx);
+    await sales.releaseReservation(w.db, { opKey: op("rl"), allocationId: done2.allocationId, reason: "Erreur de paire" }, w.ctx);
     const back = await getShippingBoard(w.db);
     if (!back.available) throw new Error(back.reason);
     expect(back.rows[0].pair?.allocationId).toBeNull();

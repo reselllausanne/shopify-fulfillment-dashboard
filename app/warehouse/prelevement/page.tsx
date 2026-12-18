@@ -65,13 +65,13 @@ export default function PickingPage() {
     return () => window.clearTimeout(timer);
   }, [doubt]);
 
-  // The pair scanned is always the one the line expects (decidePick refuses any other): it is reserved for the
-  // line when the board only proposed it.
-  const take = async (line: PickLine, unitId: string) => {
-    if (line.pair.allocationId === null) {
+  // The pair scanned is the one the line expects, or an identical one: it is reserved for the line when the board only
+  // proposed a pair, and the reservation moves to it when it is another identical pair (the server refuses any other).
+  const take = async (line: PickLine, unitId: string, where?: string | null) => {
+    if (line.pair.allocationId === null || line.pair.unitId !== unitId) {
       await whGesture("shipping/reserve", { opKey: newOpKey("pk"), unitId, channel: line.channel, lineRef: line.lineRef });
     }
-    const book = await markBook(line, "PICKED", { note: `Prélevée en rayon (${locationLabel(line.pair)}).` });
+    const book = await markBook(line, "PICKED", { note: `Prélevée en rayon (${where ?? locationLabel(line.pair)}).` });
     const next = nextStop(rows, line);
     const head = `${line.orderRef} · ${line.productName}${line.sizeLabel ? ` ${line.sizeLabel}` : ""}`;
     if (book.ok) flow.notify("ok", "Prélevée", next ? `${head} · suivant : ${next}` : head);
@@ -133,8 +133,8 @@ export default function PickingPage() {
       case "ALREADY_PICKED":
         flow.notify("info", "Déjà prélevée.", decision.line.orderRef);
         return;
-      case "WRONG_PAIR":
-        flow.notify("error", "Pas la bonne paire.", `${decision.line.orderRef} · ${decision.line.productName}${decision.line.sizeLabel ? ` ${decision.line.sizeLabel}` : ""} · paire attendue : ${decision.expected}`);
+      case "PICK_TWIN":
+        await take(decision.line, decision.unitId, res.kind === "UNIT" ? (res.unit.currentLocationShortCode ?? res.unit.currentLocationCode ?? null) : null);
         return;
       case "NOT_EXPECTED":
         flow.notify("error", "Cette paire n'est pas à prélever.", res.kind === "UNIT" ? `${res.unit.itemName}${res.unit.itemSizeLabel ? ` ${res.unit.itemSizeLabel}` : ""}` : undefined);

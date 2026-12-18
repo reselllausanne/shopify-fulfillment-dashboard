@@ -7,7 +7,17 @@ import { DEPOSIT_NO_AGREEMENT } from "./depositSale";
 import { conflict, invalid, notFound } from "./errors";
 import { assertWritesEnabled } from "./operations";
 import { recordOpenLines } from "./saleLines";
-import { bestSaleCandidate, listActiveAllocations, listSaleCandidates, orderSaleCandidates, reserveUnitForLine, type SaleAllocationView, type SaleCandidate } from "./sales";
+import {
+  bestSaleCandidate,
+  listActiveAllocations,
+  listSaleCandidates,
+  orderSaleCandidates,
+  pairsInterchangeable,
+  reserveUnitForLine,
+  swapReservationForLine,
+  type SaleAllocationView,
+  type SaleCandidate,
+} from "./sales";
 import { gtinKey } from "./shopStock";
 import type { ActorContext } from "./types";
 import { getUnitSummary, resolveScan } from "./units";
@@ -537,7 +547,10 @@ export async function scanForShipping(conn: WarehouseConn, rawCode: string, opts
     // An order whose own bought pair is already here does not wait for a shelf pair: shown last, for the record.
     const settled = (r: ShippingRow) => r.step === "ARRIVED" || r.step === "OTHER_STOCK";
     const waiting = same.filter((r) => !settled(r));
-    const rows = [...waiting, ...same.filter(settled)];
+    // Lines already holding an identical pair (reserved, maybe picked): the pair in hand may take its place at the
+    // packing desk (the reservation swaps when both pairs are identical). After the lines without a pair.
+    const twins = board.rows.filter((r) => r.gtin && keys.has(gtinKey(r.gtin)) && r.step === "PICK" && r.pair?.allocationId && r.pair.unitId !== scan.unit.id);
+    const rows = [...waiting, ...twins, ...same.filter(settled)];
     const message = !waiting.length
       ? "Aucune commande n'attend cette paire."
       : pair.blockers.length
@@ -603,15 +616,25 @@ export async function reserveForShipping(
       WHERE u."id" = ${input.unitId} AND ltrim(a."value", '0') = ${gtinKey(line.gtin)} LIMIT 1`);
     if (!same.length) throw conflict("CONFLICT", "Cette paire n'est pas le modèle et la taille de la commande.");
   }
-  const taken = await db.$queryRaw<{ unitId: string }[]>(Prisma.sql`
-    SELECT "unitId" FROM "WarehouseSaleAllocation" WHERE "channel" = ${line.channel} AND "lineRef" = ${line.lineRef} AND "status" = 'ACTIVE'`);
+  const taken = await db.$queryRaw<{ id: string; unitId: string }[]>(Prisma.sql`
+    SELECT "id", "unitId" FROM "WarehouseSaleAllocation" WHERE "channel" = ${line.channel} AND "lineRef" = ${line.lineRef} AND "status" = 'ACTIVE'
+    ORDER BY "createdAt" DESC`);
+  // The line already has its pair(s): an identical pair in hand (same article, same owner, same price) takes the place
+  // of one of them, which goes back to being free on its shelf. Any other pair is refused.
+  let swapFrom: string | null = null;
   if (taken.length >= line.units.length && !taken.some((t) => t.unitId === input.unitId)) {
-    throw conflict("ALREADY_ALLOCATED", "Cette commande a déjà sa paire : la libérer avant d'en choisir une autre.");
+    for (const t of taken) {
+      if (await pairsInterchangeable(db, t.unitId, input.unitId)) {
+        swapFrom = t.id;
+        break;
+      }
+    }
+    if (!swapFrom) throw conflict("ALREADY_ALLOCATED", "Cette commande a déjà sa paire, et celle-ci n'est pas identique (article, propriétaire ou prix) : la libérer avant d'en choisir une autre.");
   }
-  // The pair that sells is exactly the one the choice names (cheapest sellable, then ours, then the earliest received),
-  // never another, not even at the same price: a depositor is paid for the pair that was reserved.
+  // The pair that sells is the one the choice names (cheapest sellable, then ours, then the earliest received), or a
+  // pair identical to it: same article, same owner, same price, so nobody is paid differently.
   const best = bestSaleCandidate(line.gtin, candidates);
-  if (pair && !depositorSale && best && best.unitId !== pair.unitId) {
+  if (pair && !depositorSale && !swapFrom && best && best.unitId !== pair.unitId && !(await pairsInterchangeable(db, best.unitId, pair.unitId))) {
     throw conflict(
       "UNIT_STATE_CONFLICT",
       `Ce n'est pas la paire à vendre : prendre la moins chère (${best.shortRef}${best.locationCode ? `, ${best.locationCode}` : ""}).`,
@@ -633,18 +656,16 @@ export async function reserveForShipping(
       openQuantity: line.units.length,
     },
   ]);
-  return reserveUnitForLine(
-    db,
-    {
-      opKey: input.opKey,
-      unitId: input.unitId,
-      channel: line.channel,
-      orderRef: line.orderRef,
-      lineRef: line.lineRef,
-      allowStorageOnly: true,
-      terms: { orderDate: line.orderDate },
-      catalogPriceChf: pair?.catalogPriceChf ?? null,
-    },
-    ctx
-  );
+  const reserve = {
+    opKey: input.opKey,
+    unitId: input.unitId,
+    channel: line.channel,
+    orderRef: line.orderRef,
+    lineRef: line.lineRef,
+    allowStorageOnly: true,
+    terms: { orderDate: line.orderDate },
+    catalogPriceChf: pair?.catalogPriceChf ?? null,
+  };
+  if (swapFrom) return swapReservationForLine(db, { ...reserve, fromAllocationId: swapFrom }, ctx);
+  return reserveUnitForLine(db, reserve, ctx);
 }
