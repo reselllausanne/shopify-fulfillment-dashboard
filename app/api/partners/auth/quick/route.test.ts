@@ -151,13 +151,13 @@ describe("partner quick login: the partner row is only read", () => {
     expect(mocks.createPartnerToken).not.toHaveBeenCalled();
   });
 
-  it("logs into the row of the exact typed key when duplicates are all active (data may sit on the lower-case row)", async () => {
+  it("logs into the upper-case row when duplicates are all active (the canonical row; duplicates are merged into it)", async () => {
     mocks.findMany.mockResolvedValue([
       { id: "up", key: "SCL", active: true },
       { id: "low", key: "scl", active: true },
     ]);
     expect((await call({ partnerKey: "scl", accessCode: CODE })).status).toBe(200);
-    expect(mocks.createPartnerToken).toHaveBeenCalledWith({ partnerId: "low", partnerKey: "scl", role: "partner" });
+    expect(mocks.createPartnerToken).toHaveBeenCalledWith({ partnerId: "up", partnerKey: "SCL", role: "partner" });
   });
 
   it("keeps the 400s for a missing or malformed key", async () => {
