@@ -22,7 +22,10 @@ const BASIS_LABELS: Record<string, string> = {
   SELLER_NET: "Le résultat est le net versé au partenaire",
   UNCONFIRMED: "À confirmer avec le partenaire",
 };
-const REQUEST_TYPE: Record<string, string> = { PRICE_CHANGE: "Changement de prix", DISCREPANCY: "Écart signalé", OTHER: "Autre" };
+const REQUEST_TYPE: Record<string, string> = { PRICE_CHANGE: "Changement de prix", DISCREPANCY: "Écart signalé", WITHDRAWAL: "Demande de retrait", OTHER: "Autre" };
+/** Owner default when the agreement states no commission (lib/partnerPayouts/config.ts). */
+const DEFAULT_COMMISSION_RATE = 0.1;
+const FREQUENCY_LABELS: Record<string, string> = { WEEKLY: "Chaque semaine", BIWEEKLY: "Toutes les deux semaines", MONTHLY: "Chaque mois" };
 const REQUEST_STATUS: Record<string, { label: string; tone: "amber" | "green" | "slate" }> = {
   OPEN: { label: "Ouverte", tone: "amber" },
   ANSWERED: { label: "Répondue", tone: "green" },
@@ -37,11 +40,11 @@ const num = (v: string): number | null => {
 };
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
-/** Same rule as the server (net = public − commission − fixed fee); shown as an estimate before saving. */
+/** Same rule as the server (net = public − commission − fixed fee; no commission stated = 10 % default); shown as an estimate before saving. */
 function estimate(publicPrice: number | null, terms: Terms | null): PriceBreakdown {
   if (publicPrice === null) return { publicPrice: null, fees: null, sellerNet: null, margin: null };
-  if (!terms || (terms.commissionRate === null && terms.fixedFee === null)) return { publicPrice, fees: null, sellerNet: null, margin: null };
-  const fees = round2(publicPrice * (terms.commissionRate ?? 0) + (terms.fixedFee ?? 0));
+  if (!terms) return { publicPrice, fees: null, sellerNet: null, margin: null };
+  const fees = round2(publicPrice * (terms.commissionRate ?? DEFAULT_COMMISSION_RATE) + (terms.fixedFee ?? 0));
   return { publicPrice, fees, sellerNet: round2(Math.max(0, publicPrice - fees)), margin: fees };
 }
 
@@ -58,7 +61,7 @@ function PricePair({ publicPrice, sellerNet, fees, currency, muted }: { publicPr
         <div className="text-base font-semibold tabular-nums text-[#0A7A2C] dark:text-emerald-400">{fmtMoney(sellerNet, currency)}</div>
       </div>
       <div className="col-span-2 -mt-2 text-xs tabular-nums text-slate-500 dark:text-slate-400">
-        {fees === null || fees === undefined || fees === "" ? "Frais non calculés (accord sans commission ni frais fixes)" : `Frais retenus : ${fmtMoney(fees, currency)}`}
+        {fees === null || fees === undefined || fees === "" ? "Frais non calculés (aucun accord de dépôt)" : `Frais retenus : ${fmtMoney(fees, currency)}`}
       </div>
     </div>
   );
@@ -68,7 +71,26 @@ function PricePair({ publicPrice, sellerNet, fees, currency, muted }: { publicPr
 
 function AgreementTab({ partnerId, agreements, canEdit, onSaved }: { partnerId: string; agreements: AgreementRow[]; canEdit: boolean; onSaved: () => void }) {
   const active = agreements.find((a) => a.status === "ACTIVE") ?? null;
-  const [f, setF] = useState({ saleAllowed: false, pricingMode: "MANUAL", pricingFactor: "0.7", pricingBasisIs: "UNCONFIRMED", commissionPct: "", fixedFee: "", currency: "CHF", notes: "" });
+  const [f, setF] = useState({
+    saleAllowed: false,
+    pricingMode: "MANUAL",
+    pricingFactor: "0.7",
+    pricingBasisIs: "UNCONFIRMED",
+    commissionPct: "",
+    fixedFee: "",
+    currency: "CHF",
+    notes: "",
+    channels: "",
+    // Payout terms (defaults of 2026-12-10: 14 days, CHF 50, every two weeks, no fees).
+    commissionMin: "",
+    handlingFee: "",
+    returnWindowDays: "14",
+    minPayout: "50",
+    payoutFrequency: "BIWEEKLY",
+    refundFeesOnReturn: false,
+    priceBasis: "INC_VAT",
+    commissionVatPct: "",
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -84,6 +106,15 @@ function AgreementTab({ partnerId, agreements, canEdit, onSaved }: { partnerId: 
       fixedFee: active.fixedFee === null ? "" : String(Number(active.fixedFee)),
       currency: active.currency,
       notes: active.notes ?? "",
+      channels: (active.channels ?? []).join(", "),
+      commissionMin: active.commissionMinRappen > 0 ? String(active.commissionMinRappen / 100) : "",
+      handlingFee: active.handlingFeeRappen > 0 ? String(active.handlingFeeRappen / 100) : "",
+      returnWindowDays: String(active.returnWindowDays),
+      minPayout: String(active.minPayoutRappen / 100),
+      payoutFrequency: active.payoutFrequency,
+      refundFeesOnReturn: active.refundFeesOnReturn,
+      priceBasis: active.priceBasis,
+      commissionVatPct: active.commissionVatRateBp > 0 ? String(active.commissionVatRateBp / 100) : "",
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active?.id]);
@@ -104,6 +135,16 @@ function AgreementTab({ partnerId, agreements, canEdit, onSaved }: { partnerId: 
         fixedFee: num(f.fixedFee),
         currency: f.currency.trim().toUpperCase() || "CHF",
         notes: f.notes.trim() || null,
+        channels: f.channels.split(",").map((c) => c.trim().toUpperCase()).filter(Boolean),
+        // Amounts in CHF here, rappen on the server (× 100).
+        commissionMinRappen: num(f.commissionMin) === null ? 0 : Math.round((num(f.commissionMin) as number) * 100),
+        handlingFeeRappen: num(f.handlingFee) === null ? 0 : Math.round((num(f.handlingFee) as number) * 100),
+        returnWindowDays: num(f.returnWindowDays) ?? 14,
+        minPayoutRappen: num(f.minPayout) === null ? 5000 : Math.round((num(f.minPayout) as number) * 100),
+        payoutFrequency: f.payoutFrequency,
+        refundFeesOnReturn: f.refundFeesOnReturn,
+        priceBasis: f.priceBasis,
+        commissionVatRateBp: num(f.commissionVatPct) === null ? 0 : Math.round((num(f.commissionVatPct) as number) * 100),
       });
       setSaved(true);
       onSaved();
@@ -161,7 +202,7 @@ function AgreementTab({ partnerId, agreements, canEdit, onSaved }: { partnerId: 
                 ))}
               </select>
             </Field>
-            <Field label="Commission (% du prix public)" hint="Vide = pas de commission définie.">
+            <Field label="Commission (% du prix public)" hint="Vide = 10 % (défaut).">
               <input inputMode="decimal" value={f.commissionPct} onChange={(e) => setF({ ...f, commissionPct: e.target.value })} className={inputCls + " tabular-nums"} placeholder="ex. 10" />
             </Field>
             <Field label="Frais fixes par paire">
@@ -170,9 +211,54 @@ function AgreementTab({ partnerId, agreements, canEdit, onSaved }: { partnerId: 
             <Field label="Devise">
               <input value={f.currency} onChange={(e) => setF({ ...f, currency: e.target.value.toUpperCase() })} maxLength={3} className={inputCls + " font-mono"} />
             </Field>
+            <Field label="Canaux de vente" hint="Séparés par des virgules (ex. GALAXUS, SHOP). Vide = tous." className="sm:col-span-2">
+              <input value={f.channels} onChange={(e) => setF({ ...f, channels: e.target.value })} className={inputCls + " font-mono"} placeholder="GALAXUS, SHOP" />
+            </Field>
             <Field label="Notes" className="sm:col-span-2">
               <textarea value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} rows={2} className={inputCls + " py-2"} />
             </Field>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+            <div className="mb-2 text-xs font-medium text-slate-600 dark:text-slate-300">Versements au partenaire</div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Frais de manutention par paire vendue" hint="En CHF. Vide = aucun.">
+                <input inputMode="decimal" value={f.handlingFee} onChange={(e) => setF({ ...f, handlingFee: e.target.value })} className={inputCls + " tabular-nums"} placeholder="ex. 7.00" />
+              </Field>
+              <Field label="Commission minimum par paire" hint="En CHF. Vide = aucun plancher.">
+                <input inputMode="decimal" value={f.commissionMin} onChange={(e) => setF({ ...f, commissionMin: e.target.value })} className={inputCls + " tabular-nums"} placeholder="ex. 5.00" />
+              </Field>
+              <Field label="Fenêtre de retour (jours)" hint="L'argent d'une vente devient versable après ce délai.">
+                <input inputMode="numeric" value={f.returnWindowDays} onChange={(e) => setF({ ...f, returnWindowDays: e.target.value })} className={inputCls + " tabular-nums"} />
+              </Field>
+              <Field label="Fréquence de versement">
+                <select value={f.payoutFrequency} onChange={(e) => setF({ ...f, payoutFrequency: e.target.value })} className={inputCls}>
+                  {Object.entries(FREQUENCY_LABELS).map(([k, v]) => (
+                    <option key={k} value={k}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Minimum de versement" hint="En CHF. En dessous, le solde attend le versement suivant.">
+                <input inputMode="decimal" value={f.minPayout} onChange={(e) => setF({ ...f, minPayout: e.target.value })} className={inputCls + " tabular-nums"} />
+              </Field>
+              <Field label="Frais remboursés en cas de retour">
+                <select value={f.refundFeesOnReturn ? "yes" : "no"} onChange={(e) => setF({ ...f, refundFeesOnReturn: e.target.value === "yes" })} className={inputCls}>
+                  <option value="no">Non : les frais de manutention restent acquis</option>
+                  <option value="yes">Oui : les frais sont rendus au partenaire</option>
+                </select>
+              </Field>
+              <Field label="Le prix du partenaire s'entend">
+                <select value={f.priceBasis} onChange={(e) => setF({ ...f, priceBasis: e.target.value })} className={inputCls}>
+                  <option value="INC_VAT">TVA comprise</option>
+                  <option value="EX_VAT">Hors TVA</option>
+                </select>
+              </Field>
+              <Field label="TVA sur commission et frais (%)" hint="Vide = pas de TVA.">
+                <input inputMode="decimal" value={f.commissionVatPct} onChange={(e) => setF({ ...f, commissionVatPct: e.target.value })} className={inputCls + " tabular-nums"} placeholder="ex. 8.1" />
+              </Field>
+            </div>
           </div>
         </fieldset>
 
@@ -206,6 +292,10 @@ function AgreementTab({ partnerId, agreements, canEdit, onSaved }: { partnerId: 
                   {a.pricingBasisIs === "UNCONFIRMED" ? <Chip tone="amber">Base à confirmer</Chip> : null}
                 </div>
                 <div className="mt-1 text-slate-700 dark:text-slate-200">{agreementSummary({ agreementId: a.id, ...a })}</div>
+                <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  {FREQUENCY_LABELS[a.payoutFrequency] ?? a.payoutFrequency} · retour {a.returnWindowDays} j · minimum {fmtMoney(a.minPayoutRappen / 100, a.currency)}
+                  {a.handlingFeeRappen > 0 ? ` · manutention ${fmtMoney(a.handlingFeeRappen / 100, a.currency)}` : ""}
+                </div>
                 <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                   du {fmtDateTime(a.validFrom ?? a.createdAt)}
                   {a.validTo ? ` au ${fmtDateTime(a.validTo)}` : ""}

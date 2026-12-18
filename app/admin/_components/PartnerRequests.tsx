@@ -5,7 +5,7 @@ import type { PartnerRequestReport } from "@/app/api/admin/partner-requests/rout
 import type { PartnerRequestRow } from "@/lib/warehouse/pricing";
 
 export const PARTNER_TAB = "PARTNER_REQUESTS";
-const TYPE: Record<PartnerRequestRow["type"], string> = { PRICE_CHANGE: "Prix à revoir", DISCREPANCY: "Problème sur une paire", OTHER: "Message" };
+const TYPE: Record<PartnerRequestRow["type"], string> = { PRICE_CHANGE: "Prix à revoir", DISCREPANCY: "Problème sur une paire", WITHDRAWAL: "Retrait de paires", OTHER: "Message" };
 const when = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString("fr-CH", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Zurich" }) : "";
 

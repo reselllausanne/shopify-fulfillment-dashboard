@@ -1419,6 +1419,15 @@ const routes: StaffRoute[] = [
           fixedFee: c.body.fixedFee ?? null,
           currency: str(c.body.currency),
           notes: str(c.body.notes) ?? null,
+          // Payout terms: undefined = keep the previous active version's value (pricing.saveAgreement).
+          commissionMinRappen: c.body.commissionMinRappen,
+          handlingFeeRappen: c.body.handlingFeeRappen,
+          returnWindowDays: c.body.returnWindowDays,
+          minPayoutRappen: c.body.minPayoutRappen,
+          payoutFrequency: c.body.payoutFrequency,
+          refundFeesOnReturn: typeof c.body.refundFeesOnReturn === "boolean" ? c.body.refundFeesOnReturn : undefined,
+          priceBasis: c.body.priceBasis,
+          commissionVatRateBp: c.body.commissionVatRateBp,
         },
         c.ctx
       ),

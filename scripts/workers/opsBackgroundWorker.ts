@@ -19,6 +19,7 @@ import { startOrderBookLoop } from "@/lib/orderbook/loop";
 import { startGoatFollowLoop } from "@/lib/goat/follow";
 import { startGalaxusPortalLoop } from "@/lib/galaxus/portalDownload";
 import { startPartnerPayoutsLoop } from "@/lib/partnerPayouts/loop";
+import { startPartnerAutoPricesLoop } from "@/lib/partnerPortal/autoPricesLoop";
 import { startMailTrackingLoop } from "@/lib/orderbook/mailTracking";
 import { startStockxSyncLoop } from "@/lib/orderbook/stockxSync";
 import { startWarehouseChannelStockLoop } from "@/lib/warehouseChannelStock/loop";
@@ -63,6 +64,8 @@ async function run() {
   startStockxSyncLoop();
   // Off unless WAREHOUSE_GALAXUS_MIRROR is set (shadow | live): shelves → WarehouseChannelStock → Galaxus feed.
   startWarehouseChannelStockLoop(defaultOrigin);
+  // Off unless PARTNER_AUTO_PRICES=1: depositors' automatic prices follow the market every 30 min, not only when they open the portal.
+  startPartnerAutoPricesLoop();
   startAlertsLoop();
   // Off unless LOST_PARCEL_SCAN=1: shipped parcels silent at La Poste for 3 business days → SAV task.
   startLostParcelLoop();

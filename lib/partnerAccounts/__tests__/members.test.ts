@@ -105,4 +105,18 @@ describe("profile, password and notification preferences", () => {
     expect(res).toEqual({ attempted: 1, sent: 1 });
     expect(mailer.sendRawEmail.mock.calls[0][0]).toMatchObject({ to: "all@a.ch", subject: "Une de vos paires a été vendue" });
   });
+
+  it("a partner's mail reaches the partner (never redirected by POSTMARK_OVERRIDE_TO) and links the right page", async () => {
+    process.env.PARTNER_PORTAL_BASE_URL = "https://portal.example.ch";
+    db.addUser(A.id, "all@a.ch");
+    const mailer = { sendRawEmail: vi.fn(async (i: any) => ({ ok: true as const, provider: "t", to: i.to })) };
+    await notifyPartnerUsers(db.as(), { partnerId: A.id, partnerName: "A", kind: "SALE", lines: ["x"] }, mailer);
+    await notifyPartnerUsers(db.as(), { partnerId: A.id, partnerName: "A", kind: "PAYOUT", lines: ["CHF 120.00, relevé n° 2026-000001"] }, mailer);
+    const [sale, payout] = mailer.sendRawEmail.mock.calls.map((c) => c[0]);
+    expect(sale.ignoreOverride).toBe(true);
+    expect(sale.textBody).toContain("https://portal.example.ch/partners/sales");
+    expect(payout).toMatchObject({ ignoreOverride: true, subject: "Un versement a été effectué" });
+    expect(payout.textBody).toContain("https://portal.example.ch/partners/solde");
+    expect(payout.textBody).not.toContain("/partners/sales");
+  });
 });

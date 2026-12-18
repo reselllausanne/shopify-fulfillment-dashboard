@@ -3,7 +3,7 @@ import { isWarehouseGalaxusMirrorLive } from "../warehouseChannelStock/config";
 /** What each sales channel does with a depositor's priced pairs today: read from the env switches, no database. */
 export type PartnerChannelView = { id: "galaxus" | "shop" | "decathlon"; name: string; active: boolean; note: string };
 
-export function partnerChannelStatus(env: NodeJS.ProcessEnv = process.env): { channels: PartnerChannelView[]; publishedReason: string } {
+export function partnerChannelStatus(env: NodeJS.ProcessEnv = process.env): { channels: PartnerChannelView[]; publishedReason: string; countPublished: boolean } {
   const galaxus = isWarehouseGalaxusMirrorLive(env);
   return {
     channels: [
@@ -19,7 +19,8 @@ export function partnerChannelStatus(env: NodeJS.ProcessEnv = process.env): { ch
       { id: "decathlon", name: "Decathlon", active: false, note: "Plus tard." },
     ],
     publishedReason: galaxus
-      ? "Vos paires avec un prix sont publiées sur Galaxus ; le nombre exact n'est pas affiché ici."
+      ? "Paires contrôlées, neuves, avec un prix, en vente sur Galaxus en ce moment."
       : "Aucune publication sur un canal de vente n'est active pour le stock en dépôt à ce stade.",
+    countPublished: galaxus,
   };
 }

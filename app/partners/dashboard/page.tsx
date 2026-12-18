@@ -106,7 +106,14 @@ function StockHome({ summary }: { summary: PartnerStockSummary }) {
             }
             href="/partners/prices"
           />
-          <KpiTile label="Publiées sur les canaux" value="—" unavailable hint={summary.publishedReason} />
+          <KpiTile
+            label="Publiées sur les canaux"
+            value={summary.published === null ? "—" : formatCount(summary.published)}
+            unavailable={summary.published === null}
+            accent={(summary.published ?? 0) > 0}
+            hint={summary.publishedReason}
+            href={summary.published === null ? undefined : "/partners/stock?statut=SALE_AUTHORIZED"}
+          />
         </div>
 
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">

@@ -138,7 +138,7 @@ const routes: PartnerRoute[] = [
       return pricing.createPartnerRequest(c.db, {
         partnerId: c.partnerId,
         unitId,
-        type: (["PRICE_CHANGE", "DISCREPANCY", "OTHER"].includes(String(c.body.type)) ? c.body.type : "OTHER") as any,
+        type: (pricing.PARTNER_REQUEST_TYPES.includes(String(c.body.type) as any) ? c.body.type : "OTHER") as any,
         message: reqStr(c.body.message, "Message"),
         requestedPublicPrice: str(c.body.requestedPublicPrice) ?? null,
       });
