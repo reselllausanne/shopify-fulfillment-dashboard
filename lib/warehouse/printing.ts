@@ -520,7 +520,7 @@ export type EnqueueInput = {
   siteId: string;
   stationId: string | null | undefined;
   labelKind: PrintJobKind;
-  objectType: "UNIT" | "LOCATION" | "PRINTER" | "PARCEL";
+  objectType: "UNIT" | "CASE" | "LOCATION" | "PRINTER" | "PARCEL";
   objectId: string;
   labelCode: string | null;
   payload: LabelPayload;
@@ -626,6 +626,19 @@ export async function buildPairLabelPayload(conn: WarehouseConn, unitId: string,
   const depositorCode = await resolveOwnerCode(conn, r);
   if (r.caseCode) return { kind: "CASE", code: r.caseCode, title, sizeLabel: r.sizeLabel, depositorCode, isReprint };
   return { kind: "PAIR", code: r.labelCode, unitId, title, sizeLabel: r.sizeLabel, styleCode: r.styleCode, depositorCode, isReprint };
+}
+
+/** The label of a box of identical pieces, read from the box itself (an empty box is relabelled too). No quantity. */
+export async function buildCaseLabelPayload(conn: WarehouseConn, caseId: string, isReprint = false): Promise<CaseLabelPayload & { siteId: string }> {
+  const rows = await conn.$queryRaw<{ code: string; siteId: string; brand: string | null; name: string; sizeLabel: string | null; ownerKind: string; ownerPartnerId: string | null }[]>(
+    Prisma.sql`SELECT c."code", c."siteId", i."brand", i."name", i."sizeLabel", c."ownerKind", c."ownerPartnerId"
+               FROM "WarehouseCase" c JOIN "WarehouseItem" i ON i."id" = c."itemId" WHERE c."id" = ${caseId}`
+  );
+  const r = rows[0];
+  if (!r) throw notFound("Boîte");
+  const title = r.brand && !r.name.toLowerCase().startsWith(r.brand.toLowerCase()) ? `${r.brand} ${r.name}` : r.name;
+  const depositorCode = await resolveOwnerCode(conn, r);
+  return { kind: "CASE", code: r.code, title, sizeLabel: r.sizeLabel, depositorCode, isReprint, siteId: r.siteId };
 }
 
 const KIND_FR: Record<string, string> = {
@@ -879,7 +892,7 @@ export async function claimNextPrintJob(
       SELECT j."id" FROM "WarehousePrintJob" j
       JOIN "WarehousePrinter" p ON p."id" = j."printerId"
       WHERE j."stationId" = ${input.stationId} AND j."status" = 'QUEUED' AND p."status" = 'ACTIVE' AND p."adapter" = ${input.adapter ?? "QZ_TRAY"}
-        AND (${!enforce} OR j."labelKind" <> 'PAIR' OR EXISTS (
+        AND (${!enforce} OR j."labelKind" <> 'PAIR' OR j."objectType" = 'CASE' OR EXISTS (
               SELECT 1 FROM "WarehouseLabelJournal" lj WHERE lj."code" = j."labelCode" AND lj."exportedAt" IS NOT NULL))
       ORDER BY j."createdAt", j."id"
       FOR UPDATE OF j SKIP LOCKED LIMIT 1)
@@ -1145,7 +1158,8 @@ export async function actOnPrintJob(
         if (printer[0]?.adapter !== "PDF_MANUAL") {
           throw conflict("PRINT_STATE_CONFLICT", "Cette imprimante est pilotée par le poste : l'envoi est déclaré par l'agent d'impression.");
         }
-        if (isLabelJournalEnforced() && job.labelKind === "PAIR" && job.labelCode) {
+        // A box label (objectType CASE) names the box, not a pair identity: its pieces are journaled one by one.
+        if (isLabelJournalEnforced() && job.labelKind === "PAIR" && job.objectType !== "CASE" && job.labelCode) {
           const protectedRow = await tx.$queryRaw<{ n: number }[]>(Prisma.sql`
             SELECT count(*)::int AS n FROM "WarehouseLabelJournal" WHERE "code" = ${job.labelCode} AND "exportedAt" IS NOT NULL`);
           if (protectedRow[0].n === 0) {

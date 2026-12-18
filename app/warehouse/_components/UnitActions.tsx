@@ -99,6 +99,8 @@ export default function UnitActionModal({ action, detail, onClose, onDone }: { a
   const [dest, setDest] = useState<LocationSummary | null>(null);
   const [zones, setZones] = useState<LocationSummary[]>([]);
   const [force, setForce] = useState(false);
+  /** A piece of a box moves the whole box, unless this one piece is taken out of it on purpose. */
+  const [pieceOnly, setPieceOnly] = useState(false);
   const [profileAsk, setProfileAsk] = useState<string | null>(null);
   const [acceptProfile, setAcceptProfile] = useState(false);
   const [boxProfile, setBoxProfile] = useState(unit.boxProfile);
@@ -127,6 +129,7 @@ export default function UnitActionModal({ action, detail, onClose, onDone }: { a
     setDest(null);
     setDestCode("");
     setForce(false);
+    setPieceOnly(false);
     setProfileAsk(null);
     setAcceptProfile(false);
     setBoxProfile(unit.boxProfile);
@@ -196,7 +199,7 @@ export default function UnitActionModal({ action, detail, onClose, onDone }: { a
         return { path: "void-scan", body: base };
       case "relocate":
         if (!dest) return "Scannez ou choisissez la destination.";
-        return { path: "relocate", body: { ...base, toLocationId: dest.id, force: force ? true : undefined, acceptProfileMismatch: acceptProfile ? true : undefined } };
+        return { path: "relocate", body: { ...base, toLocationId: dest.id, force: force ? true : undefined, acceptProfileMismatch: acceptProfile ? true : undefined, pieceOnly: pieceOnly ? true : undefined } };
       case "duplicate-label":
         return { path: "duplicate-label", body: { ...base, note: reason.trim() || null } };
       case "confirm-item":
@@ -426,6 +429,12 @@ export default function UnitActionModal({ action, detail, onClose, onDone }: { a
                 <p className="text-sm text-slate-600 dark:text-slate-300">
                   {found ? "Indiquez où la paire a été retrouvée." : `Actuellement en ${unit.currentLocationCode ?? "—"}.`}
                 </p>
+                {unit.caseCode && unit.presence === "PRESENT" ? (
+                  <label className="flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-200 px-3 text-sm text-slate-700 dark:border-slate-700 dark:text-slate-200">
+                    <input type="checkbox" checked={pieceOnly} onChange={(e) => setPieceOnly(e.target.checked)} className="h-5 w-5" />
+                    {pieceOnly ? `Cette pièce seulement : elle sort de la boîte ${unit.caseCode}, la boîte reste à sa place.` : `Toute la boîte ${unit.caseCode} est déplacée avec elle. Cocher pour ne déplacer que cette pièce.`}
+                  </label>
+                ) : null}
                 {dest ? (
                   <Notice tone="green">
                     <div className="flex flex-wrap items-center justify-between gap-2">

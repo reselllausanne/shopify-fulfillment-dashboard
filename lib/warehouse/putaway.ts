@@ -14,36 +14,13 @@ import {
   assertExpectedVersion,
   ensurePutawayTaskTx,
   getUnitSummary,
-  lockCaseSiblingsTx,
+  lockCaseOfPieceTx,
   lockUnitTx,
+  moveCaseTx,
   moveOccupancyTx,
   releaseActiveTaskTx,
   type UnitRow,
 } from "./units";
-
-/** The other pieces of a box follow the piece that was scanned: one scan moves the whole box. */
-async function moveBoxPiecesTx(
-  tx: WarehouseTx,
-  siblings: UnitRow[],
-  loc: { id: string; siteId: string },
-  movement: { type: "PUTAWAY" | "RELOCATE" | "FOUND"; taskId?: string | null; batchId?: string | null; reason?: string | null; note?: string | null; quarantine?: boolean },
-  ctx: ActorContext,
-  opKey: string
-): Promise<number> {
-  for (const sib of siblings) {
-    await releaseActiveTaskTx(tx, sib.id, "BOX_MOVED");
-    await moveOccupancyTx(tx, { fromId: sib.currentLocationId, toId: loc.id, force: true, unitId: sib.id });
-    await applyUnitChangeTx(
-      tx,
-      sib,
-      { currentLocationId: loc.id, currentSiteId: loc.siteId, ...(movement.quarantine ? { qcState: "QUARANTINE" as const, saleState: "BLOCKED" as const } : {}) },
-      { type: movement.type, taskId: movement.taskId ?? null, batchId: movement.batchId ?? null, reason: movement.reason ?? null, note: movement.note, changes: { withBox: true } },
-      ctx,
-      opKey
-    );
-  }
-  return siblings.length;
-}
 
 /**
  * Directed putaway.
@@ -383,7 +360,8 @@ export async function confirmPutaway(
   return runOperation(db, { opKey: input.opKey, kind: "PUTAWAY_CONFIRM", request: input, ctx, timeoutMs: 120_000 }, async (tx) => {
     const unit = await lockUnitTx(tx, input.unitId);
     assertExpectedVersion(unit, input.expectedVersion);
-    const siblings = unit.presence === "PRESENT" ? await lockCaseSiblingsTx(tx, unit, unit.currentLocationId) : [];
+    // A piece scanned in its box puts the whole box away: the box's one place moves, its pieces follow.
+    const box = await lockCaseOfPieceTx(tx, unit);
     const loc = await getLocTx(tx, input.locationId);
     const task = await getActiveTaskTx(tx, unit.id);
     const remaining = async () => {
@@ -431,14 +409,34 @@ export async function confirmPutaway(
       deviated = true;
     }
 
-    await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: loc.id, consumeReservation: consume, acceptManualFull: input.acceptManualFull, unitId: unit.id });
-    if (task) {
+    const closeTask = async () => {
+      if (!task) return;
       await tx.$executeRaw(Prisma.sql`
         UPDATE "WarehousePutawayTask"
         SET "status" = 'DONE', "confirmedLocationId" = ${loc.id}, "confirmedAt" = now(), "operatorId" = ${ctx.operatorId ?? null},
             "holdReason" = NULL, "updatedAt" = now()
         WHERE "id" = ${task.id}`);
+    };
+    if (box) {
+      const { pieces } = await moveCaseTx(
+        tx,
+        box,
+        loc,
+        {
+          movement: { type: "PUTAWAY", taskId: task?.id ?? null, batchId: task?.batchId ?? null, note: input.note, changes: deviated ? { deviatedFrom: task?.proposedLocationId } : null },
+          consumeReservation: consume,
+          acceptManualFull: input.acceptManualFull,
+          taskUnitId: unit.id,
+        },
+        ctx,
+        input.opKey
+      );
+      await closeTask();
+      return { result: "MOVED" as const, unit: await getUnitSummary(tx, unit.id), locationCode: loc.code, deviated, remainingInScope: await remaining(), boxPieces: Math.max(pieces.length - 1, 0) };
     }
+
+    await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: loc.id, consumeReservation: consume, acceptManualFull: input.acceptManualFull, unitId: unit.id });
+    await closeTask();
     await applyUnitChangeTx(
       tx,
       unit,
@@ -453,8 +451,7 @@ export async function confirmPutaway(
       ctx,
       input.opKey
     );
-    const boxPieces = await moveBoxPiecesTx(tx, siblings, loc, { type: "PUTAWAY", taskId: task?.id ?? null, batchId: task?.batchId ?? null, note: input.note }, ctx, input.opKey);
-    return { result: "MOVED" as const, unit: await getUnitSummary(tx, unit.id), locationCode: loc.code, deviated, remainingInScope: await remaining(), boxPieces };
+    return { result: "MOVED" as const, unit: await getUnitSummary(tx, unit.id), locationCode: loc.code, deviated, remainingInScope: await remaining(), boxPieces: 0 };
   });
 }
 
@@ -502,8 +499,8 @@ export async function relocateUnit(
   return runOperation(db, { opKey: input.opKey, kind: "UNIT_RELOCATE", request: input, ctx, timeoutMs: 120_000 }, async (tx) => {
     const unit = await lockUnitTx(tx, input.unitId);
     assertExpectedVersion(unit, input.expectedVersion);
-    // A box moves whole unless one piece is taken out of it on purpose.
-    const siblings = unit.presence === "PRESENT" && !input.pieceOnly ? await lockCaseSiblingsTx(tx, unit, unit.currentLocationId) : [];
+    // A piece scanned in its box moves the whole box, unless that one piece is taken out of it on purpose.
+    const box = input.pieceOnly ? null : await lockCaseOfPieceTx(tx, unit);
     const loc = await getLocTx(tx, input.toLocationId);
     if (unit.presence === "PRESENT" && unit.currentLocationId === loc.id) {
       return { result: "ALREADY_THERE" as const, unit: await getUnitSummary(tx, unit.id), taskId: null, overCapacity: false };
@@ -526,9 +523,31 @@ export async function relocateUnit(
     const temporary = loc.kind === "RECEIVING" || loc.kind === "CART";
     let taskId: string | null = null;
     if (!temporary) await releaseActiveTaskTx(tx, unit.id, isStorageKind(loc.kind) ? "MANUAL_MOVE" : `MOVED_TO_${loc.kind}`);
+    const quarantine = loc.kind === "QUARANTINE";
+
+    if (box) {
+      const { overCapacity } = await moveCaseTx(
+        tx,
+        box,
+        loc,
+        {
+          movement: { type: "RELOCATE", reason: reason || null, note: input.note },
+          force: Boolean(input.force),
+          acceptManualFull: input.acceptManualFull,
+          quarantine,
+          taskUnitId: temporary ? unit.id : null,
+        },
+        ctx,
+        input.opKey
+      );
+      // Left on a cart or at the reception desk, the box still has to be put away (as one).
+      if (temporary && !quarantine && unit.qcState !== "QUARANTINE") {
+        taskId = await ensurePutawayTaskTx(tx, { unitId: unit.id, siteId: loc.siteId, batchId: unit.originBatchId, fromLocationId: loc.id, fromKind: loc.kind }, ctx);
+      }
+      return { result: "MOVED" as const, unit: await getUnitSummary(tx, unit.id), taskId, overCapacity };
+    }
 
     const { overCapacity } = await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: loc.id, force: Boolean(input.force), acceptManualFull: input.acceptManualFull, unitId: unit.id });
-    const quarantine = loc.kind === "QUARANTINE";
     await applyUnitChangeTx(
       tx,
       unit,
@@ -550,7 +569,6 @@ export async function relocateUnit(
     if (temporary && !quarantine && unit.qcState !== "QUARANTINE") {
       taskId = await ensurePutawayTaskTx(tx, { unitId: unit.id, siteId: loc.siteId, batchId: unit.originBatchId, fromLocationId: loc.id, fromKind: loc.kind }, ctx);
     }
-    await moveBoxPiecesTx(tx, siblings, loc, { type: found ? "FOUND" : "RELOCATE", reason: reason || null, note: input.note, quarantine }, ctx, input.opKey);
     // The operator scanned the pair onto this level. A number lower than the shelf is not an exception:
     // the scan is the stock. « Plein » is how a level that looks full is closed to new proposals.
     return { result: "MOVED" as const, unit: await getUnitSummary(tx, unit.id), taskId, overCapacity };

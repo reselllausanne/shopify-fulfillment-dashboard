@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { BatchDetail, CloseSessionResult, CountSessionView, ReceiveUnitResult, StockTakeCreateResult, StockTakeScanResult } from "@/lib/warehouse/batches";
 import type { LocationSummary, UnitSummary } from "@/lib/warehouse/types";
+import type { CaseDetail } from "@/lib/warehouse/cases";
 import type { ScanResolution } from "@/lib/warehouse/units";
 import { isWhError, newOpKey, whGet, whPost } from "../_lib/api";
 import { useWarehouse } from "../_lib/context";
@@ -97,7 +98,7 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
     if (exceptions.length) notes.push(`Écart ouvert : ${exceptions.map((e) => exceptionLabel(e.type)).join(", ")}`);
     if ("line" in r && r.line) notes.push(`Ligne ${r.line.lineNo} : ${r.line.receivedQty}${r.line.expectedQty !== null ? ` / ${r.line.expectedQty}` : ""} reçue(s)`);
     if ("countedInSession" in r) notes.push(`${plural(r.countedInSession, "paire comptée", "paires comptées")} sur ce niveau`);
-    if (r.case) notes.unshift(`Boîte ${r.case.code} : ${r.case.total} en stock`);
+    if (r.case) notes.unshift(`Boîte ${r.case.code} : ${r.case.total} dans la boîte${r.case.locationShortCode ? ` (${r.case.locationShortCode})` : ""}`);
     setRecent((prev) => [{ unit: r.unit, print: r.print, note: notes.join(" · ") }, ...prev].slice(0, 30));
     setIdent(NO_IDENT);
     setOptions(DEFAULT_BOX_OPTIONS);
@@ -110,9 +111,9 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
       surplus
         ? `Paire créée ${r.unit.shortRef} — excédent : cette boîte ne correspond à aucune ligne attendue.`
         : r.case?.refilled
-          ? `+${r.case.quantity} dans la boîte ${r.case.code} · ${r.case.total} en stock · ${itemTitle(r.unit.itemBrand, r.unit.itemName)}. Pas de nouvelle étiquette.`
+          ? `+${r.case.quantity} dans la boîte ${r.case.code}${r.case.locationShortCode ? ` (${r.case.locationShortCode})` : ""} · ${r.case.total} dedans · ${itemTitle(r.unit.itemBrand, r.unit.itemName)}. Pas de nouvelle étiquette.`
           : r.case
-          ? `Boîte ${r.case.code} créée · ${r.case.total} en stock · ${itemTitle(r.unit.itemBrand, r.unit.itemName)}${deferred ? ". Étiquette à la fin du niveau." : ""}`
+          ? `Boîte ${r.case.code} créée · ${r.case.total} dedans · ${itemTitle(r.unit.itemBrand, r.unit.itemName)}${deferred ? ". Étiquette à la fin du niveau." : ""}`
           : deferred
           ? `Paire ${r.unit.shortRef} enregistrée · ${itemTitle(r.unit.itemBrand, r.unit.itemName)} · ${r.unit.itemSizeLabel ?? ""}. Étiquette à la fin du niveau.`
           : printed
@@ -400,7 +401,7 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
             return;
           }
           setRefill({ code: res.case.code, title: itemTitle(res.unit.itemBrand, res.unit.itemName), size: res.unit.itemSizeLabel, present: res.case.present, quantity: 1 });
-          flow.notify("warn", `Boîte ${res.case.code} : ${res.case.present} en stock. Combien de pièces ajoutez-vous ?`);
+          flow.notify("warn", `Boîte ${res.case.code} : ${res.case.present} dans la boîte. Combien de pièces ajoutez-vous ?`);
           return;
         }
         if (stockTake) {
@@ -442,6 +443,21 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
           flow.notify("ok", `Étiquette ${res.unit.shortRef} lue et vérifiée.`, `${itemTitle(res.unit.itemBrand, res.unit.itemName)} · ${res.unit.itemSizeLabel ?? "—"}`);
           onChanged();
         }
+        return;
+      }
+      case "CASE": {
+        // An empty box (no piece in it): the only gesture here is to put pieces in it. A retired box takes none.
+        if (res.case.status !== "ACTIVE") {
+          flow.notify("error", res.hint);
+          return;
+        }
+        if (stockTake && !session) {
+          flow.notify("error", "Scannez d'abord le niveau où se trouve cette boîte.");
+          return;
+        }
+        const box = await whGet<CaseDetail>(`cases/${encodeURIComponent(res.case.code)}`);
+        setRefill({ code: box.code, title: itemTitle(box.itemBrand, box.itemName), size: box.itemSizeLabel, present: box.inBox, quantity: 1 });
+        flow.notify("warn", `Boîte ${box.code} vide${box.locationShortCode ? ` (${box.locationShortCode})` : ""}. Combien de pièces y mettez-vous ?`);
         return;
       }
       case "EXTERNAL_REF_AMBIGUOUS":
@@ -551,7 +567,7 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
             <div className="text-lg font-semibold">Ajouter à la boîte {refill.code}</div>
             <div className="mt-1 text-sm text-slate-600 dark:text-slate-300">
               {refill.title}
-              {refill.size ? ` · ${refill.size}` : ""} · {plural(refill.present, "pièce en stock", "pièces en stock")}
+              {refill.size ? ` · ${refill.size}` : ""} · {plural(refill.present, "pièce dans la boîte", "pièces dans la boîte")}
             </div>
             <div className="mt-3 flex flex-wrap items-end gap-3">
               <div>
@@ -575,7 +591,7 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
                 />
               </div>
               <Btn variant="primary" size="xl" busy={flow.busy} disabled={readOnly || Boolean(gesture.pending)} onClick={() => void confirmRefill()}>
-                Ajouter {refill.quantity} → {refill.present + refill.quantity} en stock
+                Ajouter {refill.quantity} → {refill.present + refill.quantity} dans la boîte
               </Btn>
               <Btn size="xl" disabled={flow.busy} onClick={cancelRefill}>
                 Annuler

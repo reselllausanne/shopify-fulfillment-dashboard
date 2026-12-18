@@ -490,6 +490,7 @@ export async function scanForShipping(conn: WarehouseConn, rawCode: string, opts
   const kind = classifyScan(code).kind;
   if (kind === "UNIT_LABEL" || kind === "CASE_LABEL") {
     const resolved = await resolveScan(conn, code);
+    if (resolved.kind === "CASE") return nothing(`Boîte ${resolved.case.code} vide : aucune pièce à prélever dedans.`);
     if (resolved.kind !== "UNIT") return nothing("Étiquette inconnue dans le stock.");
     if (resolved.case && resolved.case.present === 0) return nothing("Boîte vide : toutes ses pièces sont sorties du stock.");
     const gtins = await conn.$queryRaw<{ value: string }[]>(Prisma.sql`

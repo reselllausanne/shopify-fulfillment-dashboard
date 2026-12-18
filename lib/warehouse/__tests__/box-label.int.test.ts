@@ -84,7 +84,7 @@ d("box of identical pieces under one label", () => {
     expect(await occupied(w, w.cart.id)).toBe(1);
   });
 
-  it("a box is permanent: created with one piece, refilled later without a new label, its stock read live", async () => {
+  it("a box is permanent: created with one piece, refilled later straight into it on its shelf, its stock read live", async () => {
     const w = await makeWorld();
     const item = await makeItem(w.db);
     const batch = await makeReceivingBatch(w);
@@ -96,20 +96,27 @@ d("box of identical pieces under one label", () => {
     await putaway.confirmPutaway(w.db, { opKey: op("pa"), unitId: r.unit.id, locationId: level.id }, w.ctx);
     const before = await occupied(w, level.id);
 
+    // Restocking the box = restocking a place: the pieces go into it where it stands. No label, nothing to put away.
     const batch2 = await makeReceivingBatch(w);
     const more = await batches.receiveUnit(w.db, { opKey: op("rcv"), batchId: batch2.id, caseCode: r.case!.code.toLowerCase(), condition: "NEW", quantity: 20 }, w.ctx);
-    expect(more.case).toMatchObject({ id: r.case!.id, code: r.case!.code, quantity: 20, total: 21, refilled: true });
+    expect(more.case).toMatchObject({ id: r.case!.id, code: r.case!.code, quantity: 20, total: 21, refilled: true, locationShortCode: level.shortCode });
     expect(more.print.status).toBe("NOT_QUEUED");
+    expect(more.taskId).toBeNull();
     expect(await count(w.db, `"WarehousePrintJob" WHERE "objectId" = ANY($1::text[])`, more.case!.unitIds)).toBe(0);
-    expect(await count(w.db, `"WarehousePutawayTask" WHERE "unitId" = ANY($1::text[]) AND "status" IN ('PENDING','RESERVED')`, more.case!.unitIds)).toBe(1);
+    expect(await count(w.db, `"WarehousePutawayTask" WHERE "unitId" = ANY($1::text[]) AND "status" IN ('PENDING','RESERVED')`, more.case!.unitIds)).toBe(0);
     expect(more.unit.caseQty).toBe(21);
-
-    // Put on the shelf where the box already is: still one place.
-    await putaway.confirmPutaway(w.db, { opKey: op("pa"), unitId: more.unit.id, locationId: level.id }, w.ctx);
+    expect(more.unit.currentLocationId).toBe(level.id);
     expect(await occupied(w, level.id)).toBe(before);
     expect(await count(w.db, `"WarehouseUnit" WHERE "caseId" = $1 AND "currentLocationId" = $2`, r.case!.id, level.id)).toBe(21);
+    expect(await count(w.db, `"WarehouseCaseEvent" WHERE "caseId" = $1 AND "type" = 'ADD' AND "delta" = 20 AND "quantityAfter" = 21`, r.case!.id)).toBe(1);
+
+    // Pieces to check do not go into the box.
+    await expect(
+      batches.receiveUnit(w.db, { opKey: op("rcv"), batchId: batch2.id, caseCode: r.case!.code, condition: "USED", quantity: 1 }, w.ctx)
+    ).rejects.toMatchObject({ code: "UNIT_STATE_CONFLICT" });
 
     await batches.voidReceivedScan(w.db, { opKey: op("void"), unitId: more.unit.id, reason: "Une de trop" }, w.ctx);
+    expect(await occupied(w, level.id)).toBe(before);
     const scan = await units.resolveScan(w.db, r.case!.code);
     if (scan.kind !== "UNIT") throw new Error("scan");
     expect(scan.case?.present).toBe(20);
