@@ -1546,7 +1546,7 @@ export async function voidReceivedScan(
 
     if (unit.presence !== "OUT") {
       await releaseTaskKeepBoxTx(tx, unit, "VOID_SCAN", ctx);
-      if (unit.presence === "PRESENT") await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: null, unitId: unit.id });
+      if (unit.presence === "PRESENT") await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: null, unitId: unit.id, correction: true });
       await applyUnitChangeTx(
         tx,
         unit,

@@ -704,7 +704,19 @@ const releasedFullLevels = new WeakMap<object, { id: string; code: string }[]>()
 
 export async function moveOccupancyTx(
   tx: WarehouseTx,
-  input: { fromId: string | null; toId: string | null; consumeReservation?: boolean; force?: boolean; acceptManualFull?: boolean; unitId?: string }
+  input: {
+    fromId: string | null;
+    toId: string | null;
+    consumeReservation?: boolean;
+    force?: boolean;
+    acceptManualFull?: boolean;
+    unitId?: string;
+    /**
+     * The pair leaves the records, not the shelf (scan cancelled, exit « autre », pair declared missing): nothing was taken
+     * off the level, so no place opens. A full level stays full and its capacity shrinks with what it holds.
+     */
+    correction?: boolean;
+  }
 ): Promise<{ overCapacity: boolean }> {
   let { fromId, toId } = input;
   if (fromId === toId) return { overCapacity: false };
@@ -732,6 +744,17 @@ export async function moveOccupancyTx(
   ].sort((a, b) => (a.id < b.id ? -1 : 1));
 
   for (const op of ops) {
+    if (op.dir === -1 && input.correction) {
+      await tx.$executeRaw(Prisma.sql`
+        UPDATE "WarehouseLocation" l
+        SET "occupiedCount" = GREATEST(l."occupiedCount" - 1, 0),
+            "capacity" = CASE WHEN l."kind" = 'LEVEL' AND l."capacity" IS NOT NULL
+                              THEN GREATEST(l."capacity" - 1, GREATEST(l."occupiedCount" - 1, 0) + l."reservedCount") ELSE l."capacity" END,
+            "updatedAt" = now()
+        FROM (SELECT "id" FROM "WarehouseLocation" WHERE "id" = ${op.id} FOR UPDATE) old
+        WHERE l."id" = old."id"`);
+      continue;
+    }
     if (op.dir === -1) {
       const left = await tx.$queryRaw<{ code: string; wasFull: boolean }[]>(Prisma.sql`
         UPDATE "WarehouseLocation" l
@@ -1651,7 +1674,7 @@ export async function markUnitMissing(db: WarehouseDb, input: GestureBase, ctx: 
       throw conflict("UNIT_NOT_PRESENT", "Seule une paire présente peut être déclarée introuvable.", { presence: unit.presence });
     }
     await releaseTaskKeepBoxTx(tx, unit, "MISSING", ctx);
-    await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: null, unitId: unit.id });
+    await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: null, unitId: unit.id, correction: true });
     await applyUnitChangeTx(
       tx,
       unit,
@@ -1743,7 +1766,7 @@ export async function markUnitOut(
       throw conflict("ALREADY_ALLOCATED", "Paire engagée sur une vente : traiter la réservation avant la sortie.");
     }
     await releaseTaskKeepBoxTx(tx, unit, "OUT", ctx);
-    if (unit.presence === "PRESENT") await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: null, unitId: unit.id });
+    if (unit.presence === "PRESENT") await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: null, unitId: unit.id, correction: input.outReason === "OTHER" });
     await applyUnitChangeTx(
       tx,
       unit,

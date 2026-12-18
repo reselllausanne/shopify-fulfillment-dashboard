@@ -124,17 +124,37 @@ d("W-49 — level marked full by hand", () => {
     expect(await proposedFor(w, next.batchId, next.unitId)).toBe(l1);
   });
 
-  it("auto-release also on missing and on a move to another level", async () => {
+  it("a pair moved to another level frees a place; a pair declared missing does not (it was never taken off)", async () => {
     const w = await makeWorld({ levelsPerRack: 2, capacity: 5 });
     const [l1, l2] = w.levels.map((l) => l.id);
     const a = await stored(w, l1);
     const b = await stored(w, l1);
+    await stored(w, l1);
     await putaway.setLevelFull(w.db, { opKey: op("full"), locationIds: [l1], full: true }, w.ctx);
     await units.markUnitMissing(w.db, { opKey: op("mis"), unitId: a.unitId, reason: "Introuvable" }, w.ctx);
-    expect((await lvl(w, l1)).manuallyFull).toBe(false);
-    await putaway.setLevelFull(w.db, { opKey: op("full"), locationIds: [l1], full: true }, w.ctx);
+    const afterMissing = await lvl(w, l1);
+    expect(afterMissing.manuallyFull).toBe(true);
+    expect(afterMissing.occupiedCount).toBe(2);
+    expect(afterMissing.capacity).toBe(2);
     await putaway.relocateUnit(w.db, { opKey: op("rel"), unitId: b.unitId, toLocationId: l2, reason: "Réorganisation" }, w.ctx);
-    expect((await lvl(w, l1)).manuallyFull).toBe(false);
+    const afterMove = await lvl(w, l1);
+    expect(afterMove.manuallyFull).toBe(false);
+    expect(afterMove.capacity! - afterMove.occupiedCount - afterMove.reservedCount).toBe(1);
+  });
+
+  it("an exit « autre » (correction from the office) keeps the level full; a real exit frees one place", async () => {
+    const w = await makeWorld({ levelsPerRack: 1, capacity: 5 });
+    const [l1] = w.levels.map((l) => l.id);
+    const a = await stored(w, l1);
+    const b = await stored(w, l1);
+    await stored(w, l1);
+    await putaway.setLevelFull(w.db, { opKey: op("full"), locationIds: [l1], full: true }, w.ctx);
+    await units.markUnitOut(w.db, { opKey: op("out"), unitId: a.unitId, outReason: "OTHER", reason: "Comptée deux fois" } as any, admin);
+    expect((await lvl(w, l1)).manuallyFull).toBe(true);
+    await units.markUnitOut(w.db, { opKey: op("out"), unitId: b.unitId, outReason: "WITHDRAWN", reason: "Reprise par le déposant" } as any, admin);
+    const after = await lvl(w, l1);
+    expect(after.manuallyFull).toBe(false);
+    expect(after.capacity! - after.occupiedCount - after.reservedCount).toBe(1);
   });
 
   it("manual release ('Libérer') clears the mark; marking is idempotent and bulk", async () => {
@@ -224,5 +244,30 @@ d("W-49 — bulk capacity", () => {
     expect(r.updated).toBe(3);
     for (const id of ids) expect((await lvl(w, id)).capacity).toBe(12);
     await expectCode(locations.setLevelsCapacity(w.db, { ids, capacity: -1 }), "INVALID_INPUT");
+  });
+});
+
+d("putaway — identical pieces and the same model end up together", () => {
+  it("a twin still waiting on the table pulls the next identical piece to its reserved level", async () => {
+    const w = await makeWorld({ levelsPerRack: 3, capacity: 5 });
+    const [l1, l2] = w.levels.map((l) => l.id);
+    const bag = await makeItem(w.db, { name: "Sprayground Drip Check Shark Backpack", styleCode: "910B6020NSZ", sizeLabel: "Unique" });
+    const first = await waiting(w, bag.id);
+    expect(await proposedFor(w, first.batchId, first.unitId)).toBe(l1);
+    // Another pair lands on l2: l2 now holds pairs, the empty-level rule alone would send the next bag there.
+    await stored(w, l2);
+    const second = await waiting(w, bag.id);
+    expect(await proposedFor(w, second.batchId, second.unitId)).toBe(l1);
+  });
+
+  it("the same model in another size goes where that model already stands, when there is room", async () => {
+    const w = await makeWorld({ levelsPerRack: 3, capacity: 5 });
+    const [, l2, l3] = w.levels.map((l) => l.id);
+    const size42 = await makeItem(w.db, { name: "Nike A'One", styleCode: "FZ8605-101", sizeLabel: "EU 42" });
+    const size39 = await makeItem(w.db, { name: "Nike A'One", styleCode: "FZ8605-101", sizeLabel: "EU 39" });
+    await stored(w, l2);
+    await stored(w, l3, size42.id);
+    const p = await waiting(w, size39.id);
+    expect(await proposedFor(w, p.batchId, p.unitId)).toBe(l3);
   });
 });

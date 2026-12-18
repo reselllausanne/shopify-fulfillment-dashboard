@@ -87,7 +87,10 @@ for (const name of names) {
   // Every migration whose tables sit after the warehouse marker of schema.prisma (warehouse lots from lot 1 on,
   // SAV requests and actions): they are not in the baseline, so they must really run. Older ones are part of it.
   // Lot migrations (lot0 indexes, order book) run too: proves their SQL on a fresh database (idempotent on the baseline).
-  if (/_(warehouse|sav|lot\d|orderbook)_/.test(name) && name >= "20261128040000_warehouse_lot1") {
+  // Named after the module, or touching its tables under another name (20261211000000_partner_payouts adds
+  // WarehouseDepositAgreement columns): the baseline has no warehouse table, so these must really run.
+  const touchesWarehouse = /"Warehouse\w*"/.test(readFileSync(path.join(migrationsDir, name, "migration.sql"), "utf8"));
+  if ((/_(warehouse|sav|lot\d|orderbook)_/.test(name) || touchesWarehouse) && name >= "20261128040000_warehouse_lot1") {
     pending.push(name);
     continue;
   }

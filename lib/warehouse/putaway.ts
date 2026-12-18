@@ -57,8 +57,8 @@ export { ensurePutawayTaskTx };
 type Slot = { id: string; code: string; shortCode: string };
 
 /**
- * Atomically reserve one place on the first usable level, rack A first then in walk order (same variant first, so
- * identical models end up together). The box format is NOT a filter (W-53): any box fits any level, the
+ * Atomically reserve one place on the first usable level, rack A first then in walk order (same variant first, where
+ * its twins are or are going, then the same model: identical pieces end up together). The box format is NOT a filter (W-53): any box fits any level, the
  * format is only shown to the operator. The product family (W-54) IS a filter. Returns null when no level is free.
  */
 async function reserveSlotTx(
@@ -83,17 +83,32 @@ async function reserveSlotTx(
   // would send a pair to the first level of the last rack (C-01-01-1) while a hole waits on rack B.
   // A place freed by a pair that left (level still holding pairs) comes before an empty level.
   const order = Prisma.sql`(l."occupiedCount" = 0), l."sector" NULLS LAST, l."walkSequence", l."code"`;
+  // Where its twins already are, or are going (a pair still waiting on the table holds its reserved place):
+  // four identical bags received together end up on one level, not three.
+  const twinsOf = (items: Prisma.Sql) => Prisma.sql`
+    SELECT u."currentLocationId" FROM "WarehouseUnit" u
+    WHERE u."itemId" IN (${items}) AND u."presence" = 'PRESENT' AND u."currentSiteId" = ${input.siteId} AND u."currentLocationId" IS NOT NULL
+    UNION
+    SELECT t."proposedLocationId" FROM "WarehousePutawayTask" t JOIN "WarehouseUnit" u ON u."id" = t."unitId"
+    WHERE u."itemId" IN (${items}) AND t."status" = 'RESERVED' AND t."siteId" = ${input.siteId} AND t."proposedLocationId" IS NOT NULL`;
   const sameItem = Prisma.sql`
     SELECT l."id" FROM "WarehouseLocation" l
-    WHERE ${free} AND l."id" IN (
-      SELECT u."currentLocationId" FROM "WarehouseUnit" u
-      WHERE u."itemId" = ${input.itemId} AND u."presence" = 'PRESENT' AND u."currentSiteId" = ${input.siteId})
+    WHERE ${free} AND l."id" IN (${twinsOf(Prisma.sql`${input.itemId}`)})
+    ORDER BY ${order} LIMIT 1`;
+  // Then the same model in another size or under another reference (same style code): only an order, never more room.
+  const sameModel = Prisma.sql`
+    SELECT l."id" FROM "WarehouseLocation" l
+    WHERE ${free} AND l."id" IN (${twinsOf(Prisma.sql`
+      SELECT o."id" FROM "WarehouseItem" o, "WarehouseItem" me
+      WHERE me."id" = ${input.itemId} AND length(btrim(coalesce(me."styleCode", ''))) >= 4
+        AND upper(btrim(o."styleCode")) = upper(btrim(me."styleCode")) AND o."id" <> me."id"`)})
     ORDER BY ${order} LIMIT 1`;
   const anyLevel = Prisma.sql`
     SELECT l."id" FROM "WarehouseLocation" l WHERE ${free} ORDER BY ${order} LIMIT 1`;
 
   for (const [candidate, skipLocked] of [
     [sameItem, true],
+    [sameModel, true],
     [anyLevel, true],
     // Every free level may be momentarily locked by the other station: wait for the first one instead of giving up.
     [anyLevel, false],
