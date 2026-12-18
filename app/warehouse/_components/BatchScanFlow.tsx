@@ -495,6 +495,20 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
     flow.notify("info", "Boîte annulée : rien n'a été créé.");
   };
 
+  // The catalogue gave the wrong model for this barcode: search the right one. The code read stays and is
+  // attached to the model picked, so the next scan of it finds the right one.
+  const wrongModel = () => {
+    const cur = identRef.current;
+    if (flow.busy || cur.step !== "ready" || !cur.gtin) return;
+    setIdent({ step: "unknown", gtin: cur.gtin, checksumValid: true });
+    flow.notify(
+      "warn",
+      cur.item
+        ? `Cherchez le bon modèle. Le code-barres ${cur.gtin} est déjà rattaché à une fiche de l'entrepôt : il n'est pas déplacé, signalez-le.`
+        : `Cherchez le bon modèle : le code-barres ${cur.gtin} lui sera rattaché pour les prochains scans.`
+    );
+  };
+
   // ----- render -----
 
   const step: 1 | 2 | 3 = !stockTake ? 2 : !session ? 1 : 2;
@@ -626,6 +640,7 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
           confirmLabel={stockTake ? "Créer la paire" : "Créer la paire et imprimer"}
           onConfirm={() => void confirmBox()}
           onCancel={cancelBox}
+          onWrongModel={wrongModel}
           busy={flow.busy}
           disabled={Boolean(gesture.pending) || readOnly}
           disabledReason={gesture.pending ? "Une action attend d'être vérifiée." : undefined}
