@@ -973,6 +973,10 @@ async function galaxusPhase(rt: Runtime, beforeMs: number | null = null): Promis
       }
       liveQuote = await withStablePage(rt, key, gated.hint, ledger);
       if (gated.detail) log(`live gate galaxus ${pair.galaxusOrderId} u${pair.unitIndex} ok — ${gated.detail}`);
+    } else if (forced && rt.cfg.liveGate) {
+      // An override buys past the gate, but its live quote still has to vouch for the page total.
+      liveQuote = (await galaxusLiveGate(rt, pair)).hint;
+      if (liveQuote) log(`live quote galaxus ${pair.galaxusOrderId} u${pair.unitIndex} (override) lanes=${JSON.stringify(liveQuote.lanes)}`);
     }
     if (!forced && !caps.has(String(pair.galaxusOrderId)) && (await galaxusGoatHold(rt, pair, key))) continue;
     const before = night[pairKey(pair)];
