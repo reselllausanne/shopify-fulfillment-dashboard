@@ -1,6 +1,6 @@
 import { notifyNtfy } from "@/lib/notify/ntfy";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
-import { refundShopifyReturn } from "@/shopify/returns/opsReturnFlow";
+import { completeUndeliverableReturnFile, refundShopifyReturn, refuseShopifyReturn } from "@/shopify/returns/opsReturnFlow";
 import { createSavActions, isSavActionsEnabled } from "./actions";
 import { loadOrderFiles } from "./orderFile";
 
@@ -17,4 +17,6 @@ export const savActions = createSavActions({
   enabled: () => isSavActionsEnabled(),
   now: () => new Date(),
   refundReturn: (input) => refundShopifyReturn(input),
+  refuseReturn: (input) => refuseShopifyReturn(input),
+  completeReturnFile: (input) => completeUndeliverableReturnFile(input),
 });

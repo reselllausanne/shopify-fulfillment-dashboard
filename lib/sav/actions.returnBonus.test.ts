@@ -102,6 +102,7 @@ const ret: SavReturnFile = {
   deliveredAt: "2026-12-04T09:00:00Z",
   inspection: { condition: "ok", restocked: true, note: null },
   refund: null,
+  undeliverable: false,
 };
 function orderFile(): OrderFile {
   const order: SavOrder = { name: "#8101", createdAt: "2026-11-28T10:00:00Z", currency: "CHF", totalPaid: 158, totalRefunded: 0, shippingPaid: 8, express: false, cancelledAt: null, financialStatus: "PAID", lines: [line], shippingCountry: "CH" };
@@ -180,6 +181,8 @@ function setup(opts: { enabled?: boolean } = {}) {
     enabled: () => enabled.value,
     now: () => now,
     refundReturn,
+    refuseReturn: vi.fn(async () => ({ ok: true })),
+    completeReturnFile: vi.fn(async () => true),
   });
   /** Bonus credits the shop really made (refunds through the return are not bonuses). */
   const bonusesCredited = () => shop.movements.filter((m) => m.event === "ADJUSTMENT").length;

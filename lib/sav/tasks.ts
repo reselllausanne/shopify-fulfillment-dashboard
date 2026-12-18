@@ -120,6 +120,11 @@ export type SavTaskDetails = {
   inspection?: ReturnInspection | null;
   /** How many pairs of the return file the desk took in so far (several pairs share one task). */
   pairsSeen?: number | null;
+  /**
+   * Return tasks (Shopify): what the rule of 2026-12-09 gives back, from the file's list price, so the person sees
+   * the amounts before opening the order sheet (which refines them with the paid price). storeCredit null: not offered.
+   */
+  refundQuote?: { currency: string; gross: number; card: number; storeCredit: number | null; fullRefund: boolean } | null;
 };
 
 export type SavTaskRow = {

@@ -9,14 +9,24 @@ import { Btn, Chip, WHO, btnCls, fieldCls, fmtDay, fmtDayTime, savApi } from "./
 export const CHANNEL_WORD: Record<string, string> = { SHOPIFY: "Shopify", GALAXUS: "Galaxus", GALAXUS_DIRECT: "Galaxus direct", GALAXUS_WAREHOUSE: "Galaxus entrepôt", DECATHLON: "Decathlon" };
 const QC_WORD: Record<string, string> = { PENDING: "contrôle à faire", QUARANTINE: "quarantaine", PASSED: "contrôlée" };
 
-/** Where the order can be looked at: the order file, whatever the channel (it searches Shopify, Galaxus and Decathlon). */
-export function orderHref(channel: string | null | undefined, orderName: string): string | null {
+/**
+ * Where the order can be looked at: the order file, whatever the channel (it searches Shopify, Galaxus and Decathlon).
+ * A Shopify return file given: the sheet opens on that file's refund window (the only door to a refund).
+ */
+export function orderHref(channel: string | null | undefined, orderName: string, returnFileId?: string | null): string | null {
   const ref = String(channel ?? "").toUpperCase().startsWith("GALAXUS") ? orderName.trim().replace(/^#/, "") : orderName.trim();
   if (!ref) return null;
-  return `/sav/commande?q=${encodeURIComponent(ref)}`;
+  return `/sav/commande?q=${encodeURIComponent(ref)}${returnFileId ? `&retour=${encodeURIComponent(returnFileId)}` : ""}`;
 }
 
-export const orderLinkWord = (_channel?: string | null | undefined) => "Fiche commande";
+export const orderLinkWord = (_channel?: string | null | undefined, toRefund = false) => (toRefund ? "Rembourser depuis la fiche" : "Fiche commande");
+
+/** The amounts a return task carries, in one line: what the card and the store credit would give by the rule. */
+export function refundQuoteWords(q: NonNullable<NonNullable<SavTaskRow["details"]>["refundQuote"]>): string {
+  const money = (n: number) => `${n.toFixed(2)} ${q.currency}`;
+  const card = `${money(q.card)} sur la carte${q.fullRefund ? " (intégral, sans frais)" : ""}`;
+  return q.storeCredit === null ? `Règle : ${card}.` : `Règle : ${card}, ou ${money(q.storeCredit)} en avoir.`;
+}
 
 const workingDays = (n: number) => `${n} jour${n > 1 ? "s" : ""} ouvré${n > 1 ? "s" : ""}`;
 
@@ -73,7 +83,8 @@ export function TaskItem({ item, gorgiasUrl, onChanged, onError }: { item: SavTa
       setBusy(null);
     }
   };
-  const href = orderHref(item.channel, item.orderName);
+  const shopifyReturn = (item.kind === "RETURN_DECISION" || item.kind === "PARCEL_RETURNED") && Boolean(item.marketplaceReturnId) && (!item.channel || item.channel.toUpperCase().startsWith("SHOPIFY"));
+  const href = orderHref(item.channel, item.orderName, shopifyReturn && item.status === "OPEN" ? item.marketplaceReturnId : null);
   const parcel = item.kind === "LOST_PARCEL" ? (d?.parcel ?? null) : null;
   const back = item.kind === "PARCEL_RETURNED" ? (d?.parcelReturn ?? null) : null;
   const facts: string[] = [];
@@ -85,7 +96,8 @@ export function TaskItem({ item, gorgiasUrl, onChanged, onError }: { item: SavTa
   if (d?.inspection) facts.push(`Vu au comptoir retours : ${inspectionWords(d.inspection)}${d.pairsSeen && d.pairsSeen > 1 ? ` (${d.pairsSeen} paires de ce retour)` : ""}.`);
   else if (d?.qcState && d.seenBy === "WAREHOUSE") facts.push(`Contrôle : ${QC_WORD[d.qcState] ?? d.qcState}${d.condition && d.condition !== "UNKNOWN" ? `, état ${d.condition.toLowerCase()}` : ""}${d.boxCondition && d.boxCondition !== "UNKNOWN" ? `, boîte ${d.boxCondition.toLowerCase()}` : ""}.`);
   if (item.kind === "RETURN_DECISION" && item.channel && !item.channel.toUpperCase().startsWith("SHOPIFY")) facts.push(`Le remboursement se fait sur le portail ${CHANNEL_WORD[item.channel] ?? item.channel} ; écrire ici ce qui a été fait.`);
-  else if (item.kind === "RETURN_DECISION" && item.marketplaceReturnId) facts.push("Rembourser depuis la fiche commande : cette tâche se ferme alors toute seule.");
+  else if (item.kind === "RETURN_DECISION" && item.marketplaceReturnId) facts.push("Rembourser (ou refuser) depuis la fiche commande : cette tâche se ferme alors toute seule.");
+  if (d?.refundQuote && item.status === "OPEN") facts.push(refundQuoteWords(d.refundQuote));
   if (d?.returnRef) facts.push(`Référence du retour : ${d.returnRef}.`);
   if (d?.note && d.qcState !== "QUARANTINE") facts.push(`Note de l'entrepôt : ${d.note}`);
   if (d?.soldChf) facts.push(`Vendue ${d.soldChf.toFixed(2)} CHF.`);
@@ -128,8 +140,8 @@ export function TaskItem({ item, gorgiasUrl, onChanged, onError }: { item: SavTa
           </a>
         ) : null}
         {href ? (
-          <Link href={href} className={btnCls()}>
-            {orderLinkWord(item.channel)}
+          <Link href={href} className={btnCls(shopifyReturn && item.status === "OPEN" ? "primary" : undefined)}>
+            {orderLinkWord(item.channel, shopifyReturn && item.status === "OPEN")}
           </Link>
         ) : null}
         {gorgiasUrl ? (

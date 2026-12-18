@@ -112,6 +112,7 @@ export async function loadOrderFiles(input: string, opts: { now?: Date; customer
       orderBy: { createdAt: "desc" },
       select: {
         id: true,
+        externalReturnId: true,
         externalOrderId: true,
         externalOrderLineId: true,
         productId: true,

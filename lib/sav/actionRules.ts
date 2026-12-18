@@ -1,6 +1,6 @@
 import { isVoluntaryReturnReason, type ReturnRefundQuote } from "./returnFees";
 import { REQUEST_DATE_UNKNOWN, type SavReturnFile } from "./returnFiles";
-import type { Decision, SavOrder } from "./rules";
+import { SAV_SELF_DECIDE_MAX_CHF, type Decision, type SavOrder } from "./rules";
 
 /**
  * Who may press which SAV button, and how a refund is laid out. Pure: no database, no network.
@@ -8,8 +8,8 @@ import type { Decision, SavOrder } from "./rules";
  * into yes or no for one person, one action, one amount.
  */
 
-export type SavActionKind = "CANCEL" | "GESTURE" | "REFUND_SHIPPING" | "ADDRESS_CHANGE" | "RETURN_REFUND";
-export const SAV_ACTION_KINDS: readonly SavActionKind[] = ["CANCEL", "GESTURE", "REFUND_SHIPPING", "ADDRESS_CHANGE", "RETURN_REFUND"];
+export type SavActionKind = "CANCEL" | "GESTURE" | "REFUND_SHIPPING" | "ADDRESS_CHANGE" | "RETURN_REFUND" | "RETURN_REFUSE";
+export const SAV_ACTION_KINDS: readonly SavActionKind[] = ["CANCEL", "GESTURE", "REFUND_SHIPPING", "ADDRESS_CHANGE", "RETURN_REFUND", "RETURN_REFUSE"];
 
 /** How a returned article is paid back: to the card / original payment (−5 %), or as store credit (+5 %). */
 export type ReturnRefundMethod = "CARD" | "STORE_CREDIT";
@@ -55,6 +55,8 @@ export type ActorRole = "admin" | "sav" | "logistics";
  */
 export const savDecidesAloneNow = (env: NodeJS.ProcessEnv = process.env): boolean => env.SAV_DECIDES_ALONE !== "0";
 const decidesAlone = (role: ActorRole, savDecidesAlone: boolean) => role === "admin" || (role === "sav" && savDecidesAlone);
+/** Who settles the doubts and may type the amount of a return refund: Théo, and the SAV while she decides alone. */
+export const actsAsOwner = (role: ActorRole, env: NodeJS.ProcessEnv = process.env): boolean => decidesAlone(role, savDecidesAloneNow(env));
 
 /** An owner agreement that has not been used yet. */
 export type Agreement = { id: string; action: string | null; lineId: string | null; amount: number | null };
@@ -79,10 +81,26 @@ export type Authorization =
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const sameLine = (a: string | null | undefined, b: string | null | undefined) => (a ?? null) === (b ?? null);
 
+/**
+ * The SAV decides alone up to SAV_SELF_DECIDE_MAX_CHF refunded per order (Théo, 2026-12-15), everything counted:
+ * what the shop already refunded plus this action. Above it, Théo is asked; his agreement on the action opens it.
+ * Returns the sentence of the refusal, or null when the amount is within what she decides alone. Théo: never.
+ */
+export function overSelfDecideCap(input: { role: ActorRole; amount: number | null | undefined; totalRefunded: number | null | undefined; currency: string }): string | null {
+  if (input.role === "admin") return null;
+  const amount = Number(input.amount ?? 0);
+  const before = Math.max(0, Number(input.totalRefunded ?? 0) || 0);
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  const total = round2(before + amount);
+  if (total <= SAV_SELF_DECIDE_MAX_CHF) return null;
+  const already = before > 0 ? ` (déjà remboursé sur cette commande : ${before.toFixed(2)} ${input.currency})` : "";
+  return `Au-delà de ${SAV_SELF_DECIDE_MAX_CHF} ${input.currency} remboursés sur une commande, c'est Théo qui décide : ${total.toFixed(2)} ${input.currency} au total avec cette action${already}.`;
+}
+
 export function authorizeAction(input: {
   kind: SavActionKind;
   lineId: string | null;
-  /** Amount asked (goodwill refund). */
+  /** Amount asked (goodwill refund), or the amount the shop will refund (cancel, delivery) once it is known. */
   amount: number | null;
   role: ActorRole;
   decisions: Decision[];
@@ -90,6 +108,8 @@ export function authorizeAction(input: {
   /** Goodwill refunds already made on this order from the order file. */
   gesturesDone: number;
   currency: string;
+  /** What the shop already refunded on this order: the SAV's own ceiling counts it (SAV_SELF_DECIDE_MAX_CHF). */
+  totalRefunded?: number | null;
   /** Tests: force the setting (default: SAV_DECIDES_ALONE in the server settings, on unless "0"). */
   savDecidesAlone?: boolean;
 }): Authorization {
@@ -100,10 +120,19 @@ export function authorizeAction(input: {
   if (!decision) return { ok: false, reason: "Cette action ne s'applique pas à cette commande dans son état actuel." };
   if (decision.verdict === "NO") return { ok: false, reason: decision.reason };
   const agreement = input.agreements.find((a) => a.action === kind && sameLine(a.lineId, lineId)) ?? null;
+  // Money above what the SAV decides alone: Théo's agreement on this action opens it, nothing else does.
+  // While she decides alone (2026-12-17) the ceiling is hers too: it is said in the preview, not a lock.
+  const capped = (auth: Authorization): Authorization => {
+    if (owner || !auth.ok || auth.requestId !== null || kind === "ADDRESS_CHANGE") return auth;
+    const over = overSelfDecideCap({ role, amount: input.amount, totalRefunded: input.totalRefunded, currency: input.currency });
+    if (!over) return auth;
+    if (agreement) return { ok: true, requestId: agreement.id };
+    return { ok: false, reason: `${over} Demander l'accord de Théo.`, ask: "AGREEMENT" };
+  };
 
   if (decision.verdict === "ASK") {
     if (owner) return { ok: true, requestId: agreement?.id ?? null };
-    if (!agreement) return { ok: false, reason: "Il faut l'accord de Théo : utiliser « Demander à Théo », puis revenir ici une fois l'accord donné." };
+    if (!agreement) return { ok: false, reason: "Il faut l'accord de Théo : utiliser « Demander à Théo », puis revenir ici une fois l'accord donné.", ask: "AGREEMENT" };
     if (kind !== "GESTURE") return { ok: true, requestId: agreement.id };
   }
 
@@ -112,7 +141,7 @@ export function authorizeAction(input: {
     if (amount === null || !Number.isFinite(amount) || amount <= 0) return { ok: false, reason: "Indiquer le montant du geste." };
     const ceiling = decision.amount ?? 0;
     const total = round2(input.gesturesDone + amount);
-    if (total <= ceiling) return { ok: true, requestId: null };
+    if (total <= ceiling) return capped({ ok: true, requestId: null });
     if (owner) return { ok: true, requestId: agreement?.id ?? null };
     if (agreement && agreement.amount !== null && amount <= agreement.amount) return { ok: true, requestId: agreement.id };
     const done = input.gesturesDone > 0 ? ` (déjà fait sur cette commande : ${input.gesturesDone.toFixed(2)} ${input.currency})` : "";
@@ -123,7 +152,7 @@ export function authorizeAction(input: {
         : `Sans accord, un geste va jusqu'à ${ceiling.toFixed(2)} ${input.currency}${done}. Au-delà : demander à Théo, avec le montant.`,
     };
   }
-  return { ok: true, requestId: agreement?.id ?? null };
+  return capped({ ok: true, requestId: agreement?.id ?? null });
 }
 
 const CONDITION_WORDS: Record<string, string> = { worn: "portée", damaged: "abîmée", wrong_item: "pas la paire vendue" };
@@ -135,58 +164,65 @@ const CONDITION_WORDS: Record<string, string> = { worn: "portée", damaged: "ab�
  */
 export const returnFileKey = (returnId: string): string => `return:${returnId}`;
 
+/** The states a return file must be in before money (or a refusal) can move: received and checked at the desk. */
+function returnFileGate(file: Pick<SavReturnFile, "localStatus">, what: "le remboursement" | "le refus"): Authorization | null {
+  switch (file.localStatus) {
+    case "inspected":
+      return null;
+    case "completed":
+      return { ok: false, reason: "Ce retour est déjà remboursé." };
+    case "rejected":
+      return { ok: false, reason: "Ce retour a déjà été refusé (fermé sans remboursement)." };
+    case "canceled":
+      return { ok: false, reason: "Ce retour est annulé : rien à faire ici. Si le colis arrive quand même, le comptoir retours le reçoit et la fiche rouvre la décision." };
+    case "inspecting":
+    case "refunding":
+      return { ok: false, reason: "Une action est en cours sur ce retour : recharger la fiche dans un instant." };
+    case "pending_receipt":
+      return { ok: false, reason: `Le colis retour n'est pas encore reçu et contrôlé au comptoir retours : ${what} se débloque ici après le contrôle.` };
+    case "failed":
+      return { ok: false, reason: `Ce retour est en erreur (« Vérifier / remettre à plat » sur le dossier) : ${what} se fera ici une fois le dossier remis à plat.` };
+    default:
+      return { ok: false, reason: `État du retour inconnu (${file.localStatus}) : « Vérifier / remettre à plat » sur le dossier, puis revenir ici.` };
+  }
+}
+
 /**
- * Refunding a return file from the order file, by the rule of 2026-12-09. Only once the parcel is received and
- * checked, and only for a voluntary return (a defect or a wrong article is decided with Théo, without fee).
- * What the order file cannot vouch for is refused, and only Théo's agreement on this refund (or on « Retour », for
- * the window), naming this file or one of its lines, opens it (an agreement that names neither opens nothing):
- * - the amount. An article not found on the order is priced from the catalogue, not at what was paid: refused for
- *   everyone, like a missing price. A pair found worn or damaged at the check takes a deduction Théo decides (he may
- *   refund it himself). Only an agreement that carries an amount opens these, and the refund goes up to that amount;
- * - the window. Delivery date unknown: the 14 days cannot be checked, refused for everyone. Asked after the 14 days:
- *   Théo may refund it himself.
+ * Refunding a return file from the order file, by the rule of 2026-12-09, from the sheet and nowhere else
+ * (2026-12-16: « Suivi des retours » no longer refunds). Only once the parcel is received and checked.
+ * - Théo may always refund: a doubt is listed in the preview, the amount is his (he can type it);
+ * - the SAV refunds alone a voluntary return in time, at the price paid, on a pair found « ok », up to
+ *   SAV_SELF_DECIDE_MAX_CHF refunded on the order. Everything else needs Théo's agreement on this refund (or on
+ *   « Retour »), naming this file or one of its lines (an agreement that names neither opens nothing):
+ *   - a defect or a wrong article (our fault): no fee, Théo agrees (AGREEMENT);
+ *   - delivery date unknown or the 14 days passed: Théo agrees (AGREEMENT);
+ *   - an article not found on the order (catalogue price), a pair found worn or damaged: Théo agrees on an amount
+ *     (AMOUNT), and the refund goes up to it;
+ * - a parcel that came back undelivered: paid back in full on the original payment, no window, no fee; store credit
+ *   is not offered for it (no return in Shopify to carry it).
  * An agreement that names a choice (card or store credit) opens that choice only: « un avoir de 120 » is not 120 on
  * the card. Every doubt is listed in the refusal, so the question to Théo carries all of them.
  */
 export function authorizeReturnRefund(input: {
   role: ActorRole;
-  file: Pick<SavReturnFile, "id" | "localStatus" | "reasonCode" | "reasonLabel" | "lineIds" | "inspection" | "items" | "requestedAt">;
-  quote: Pick<ReturnRefundQuote, "withinWindow" | "days" | "windowDays" | "gross">;
+  file: Pick<SavReturnFile, "id" | "localStatus" | "reasonCode" | "reasonLabel" | "lineIds" | "inspection" | "items" | "requestedAt"> & Partial<Pick<SavReturnFile, "undeliverable">>;
+  quote: Pick<ReturnRefundQuote, "withinWindow" | "days" | "windowDays" | "gross"> & Partial<Pick<ReturnRefundQuote, "card" | "storeCredit">>;
   agreements: Agreement[];
   /** The choice shown. */
   method: ReturnRefundMethod;
+  /** What the shop already refunded on this order (SAV_SELF_DECIDE_MAX_CHF counts it). */
+  totalRefunded?: number | null;
+  currency?: string;
   /** Tests: force the setting (default: SAV_DECIDES_ALONE in the server settings, on unless "0"). */
   savDecidesAlone?: boolean;
 }): Authorization {
   const { role, file, quote } = input;
   if (role !== "admin" && role !== "sav") return { ok: false, reason: "Cette action est réservée au SAV et à Théo." };
-  switch (file.localStatus) {
-    case "inspected":
-      break;
-    case "completed":
-      return { ok: false, reason: "Ce retour est déjà remboursé." };
-    case "rejected":
-      return { ok: false, reason: "Ce retour a été refusé : pas de remboursement depuis la fiche." };
-    case "canceled":
-      return { ok: false, reason: "Ce retour est annulé : le rouvrir dans « Suivi des retours » si le colis arrive quand même." };
-    case "inspecting":
-    case "refunding":
-      return { ok: false, reason: "Une action est en cours sur ce retour : recharger la fiche dans un instant." };
-    case "pending_receipt":
-      return { ok: false, reason: "Le colis retour n'est pas encore reçu et contrôlé : le remboursement se débloque après le contrôle (« Suivi des retours »)." };
-    case "failed":
-      return { ok: false, reason: "Ce retour est en erreur : le reprendre dans « Suivi des retours » avant de rembourser." };
-    default:
-      return { ok: false, reason: `État du retour inconnu (${file.localStatus}) : voir « Suivi des retours ».` };
-  }
-  if (!(quote.gross > 0)) return { ok: false, reason: "Le prix des articles retournés est introuvable : faire le remboursement dans « Suivi des retours »." };
-  if (!isVoluntaryReturnReason(file.reasonCode)) {
-    return {
-      ok: false,
-      reason: `Motif « ${file.reasonLabel || file.reasonCode} » : défaut ou mauvais article, ce n'est pas un retour volontaire (pas de frais de retour). Le montant se décide avec Théo, dans « Suivi des retours ».`,
-    };
-  }
+  const gate = returnFileGate(file, "le remboursement");
+  if (gate) return gate;
+  // Théo, or the SAV while she decides alone (2026-12-17): the doubts are listed, the amount is theirs.
   const admin = decidesAlone(role, input.savDecidesAlone ?? savDecidesAloneNow());
+  const currency = input.currency ?? "CHF";
   const fileKey = returnFileKey(file.id);
   const covers = (a: Agreement) => a.lineId !== null && (a.lineId === fileKey || file.lineIds.includes(a.lineId));
   // The caller gives the agreements newest first: Théo's latest answer counts.
@@ -198,22 +234,43 @@ export function authorizeReturnRefund(input: {
   const otherChoice = onRefund.map((a) => returnRefundAgreementMethod(a.action)).find((m): m is ReturnRefundMethod => Boolean(m) && m !== input.method) ?? null;
   const withAmount = forRefund.find((a) => a.amount !== null) ?? null;
   const forReturn = forRefund[0] ?? input.agreements.find((a) => a.action === "RETURN" && covers(a)) ?? null;
+  const amountShown = input.method === "CARD" ? (quote.card?.amount ?? quote.gross) : (quote.storeCredit?.amount ?? quote.gross);
+
+  if (file.undeliverable) {
+    if (input.method !== "CARD") return { ok: false, reason: "Colis revenu non livré : le remboursement se fait sur le moyen de paiement d'origine, pas en avoir (il n'y a pas de retour Shopify derrière ce dossier)." };
+    if (!(quote.gross > 0)) {
+      return admin
+        ? { ok: true, requestId: forReturn?.id ?? null }
+        : { ok: false, reason: "Le prix des articles du colis est introuvable sur la commande : montant à confirmer par Théo. Demander l'accord de Théo, avec le montant à rembourser.", ask: "AMOUNT" };
+    }
+    const over = admin ? null : overSelfDecideCap({ role, amount: amountShown, totalRefunded: input.totalRefunded, currency });
+    if (over) return forReturn ? { ok: true, requestId: forReturn.id, ...(forReturn.amount !== null ? { maxAmount: forReturn.amount } : {}) } : { ok: false, reason: `${over} Demander l'accord de Théo.`, ask: "AGREEMENT" };
+    return { ok: true, requestId: forReturn?.id ?? null };
+  }
+
+  const voluntary = isVoluntaryReturnReason(file.reasonCode);
   const condition = file.inspection?.condition ?? "ok";
   const unmatched = file.items.some((i) => !i.priceFromOrder);
+  const priceUnknown = !(quote.gross > 0);
   const deliveryUnknown = quote.days === null;
   const late = !deliveryUnknown && !quote.withinWindow;
 
   let used: Agreement | null = null;
   const doubts: { text: string; amount: boolean }[] = [];
   // The amount first: an agreement on an amount also settles the window, so Théo is asked once.
-  if (unmatched || condition !== "ok") {
+  if (priceUnknown || unmatched || condition !== "ok") {
     if (withAmount) used = withAmount;
     else {
-      if (unmatched) doubts.push({ text: "Article pas retrouvé sur la commande : le prix payé n'est pas connu (prix catalogue du dossier de retour).", amount: true });
-      if (condition !== "ok" && !admin) doubts.push({ text: `Au contrôle, la paire est ${CONDITION_WORDS[condition] ?? condition} : retenue ou refus à décider.`, amount: true });
+      if (priceUnknown) doubts.push({ text: "Le prix des articles retournés est introuvable sur la commande : le montant ne peut pas être calculé.", amount: true });
+      else if (unmatched) doubts.push({ text: "Article pas retrouvé sur la commande : le prix payé n'est pas connu (prix catalogue du dossier de retour).", amount: true });
+      if (condition !== "ok") doubts.push({ text: `Au contrôle, la paire est ${CONDITION_WORDS[condition] ?? condition} : retenue ou refus à décider.`, amount: true });
     }
   }
-  if (deliveryUnknown || (late && !admin)) {
+  if (!voluntary) {
+    const agreement = used ?? forReturn;
+    if (agreement) used = agreement;
+    else doubts.push({ text: `Motif « ${file.reasonLabel || file.reasonCode} » : défaut ou mauvais article, ce n'est pas un retour volontaire (remboursé sans frais de retour). Théo décide.`, amount: false });
+  } else if (deliveryUnknown || late) {
     const agreement = used ?? forReturn;
     if (agreement) used = agreement;
     else if (deliveryUnknown) doubts.push({ text: `Date de livraison inconnue : le délai de ${quote.windowDays} jours ne peut pas être vérifié.`, amount: false });
@@ -224,17 +281,35 @@ export function authorizeReturnRefund(input: {
       doubts.push({ text, amount: false });
     }
   }
+  if (!admin && !used && !doubts.length) {
+    const over = overSelfDecideCap({ role, amount: amountShown, totalRefunded: input.totalRefunded, currency });
+    if (over) {
+      if (forReturn) used = forReturn;
+      else doubts.push({ text: over, amount: false });
+    }
+  }
 
   if (doubts.length) {
+    // Théo settles it himself: the doubts are in the preview, the amount is his.
+    if (admin) return { ok: true, requestId: forReturn?.id ?? null };
     const text = doubts.map((d) => d.text).join(" ");
     // Théo agreed to the other choice: said, so the question asks for this one.
     const elsewhere = forRefund.length === 0 && otherChoice ? ` L'accord de Théo vaut pour ${RETURN_METHOD_PHRASE[otherChoice]}, pas pour ${RETURN_METHOD_PHRASE[input.method]}.` : "";
-    if (admin) return { ok: false, reason: `${text}${elsewhere} Faire le remboursement dans « Suivi des retours ».` };
     if (!doubts.some((d) => d.amount)) return { ok: false, reason: `${text}${elsewhere} Demander l'accord de Théo.`, ask: "AGREEMENT" };
     const without = forRefund.length > 0 ? " L'accord de Théo ne donne pas de montant." : "";
     return { ok: false, reason: `${text}${without}${elsewhere} Montant à confirmer par Théo. Demander l'accord de Théo, avec le montant à rembourser.`, ask: "AMOUNT" };
   }
   return used && used.amount !== null ? { ok: true, requestId: used.id, maxAmount: used.amount } : { ok: true, requestId: used?.id ?? null };
+}
+
+/**
+ * Closing a received return without money back (a pair worn or damaged, a return refused after the check), from the
+ * sheet: Théo or the SAV, once the parcel is received and checked, with the reason written (checked at the click).
+ */
+export function authorizeReturnRefuse(input: { role: ActorRole; file: Pick<SavReturnFile, "localStatus"> & Partial<Pick<SavReturnFile, "undeliverable">> }): Authorization {
+  if (input.role !== "admin" && input.role !== "sav") return { ok: false, reason: "Cette action est réservée au SAV et à Théo." };
+  if (input.file.undeliverable) return { ok: false, reason: "Colis revenu non livré : il n'y a pas de retour Shopify à refuser. Réexpédier depuis /scan, ou rembourser depuis cette fiche." };
+  return returnFileGate(input.file, "le refus") ?? { ok: true, requestId: null };
 }
 
 /**

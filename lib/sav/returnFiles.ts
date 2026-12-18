@@ -1,4 +1,4 @@
-import { quoteReturnRefund, type ReturnRefundQuote } from "./returnFees";
+import { feePolicyFor, quoteReturnRefund, type ReturnRefundQuote } from "./returnFees";
 import type { SavLine } from "./rules";
 
 /**
@@ -51,10 +51,16 @@ export type SavReturnFile = {
   inspection: { condition: string; restocked: boolean; note: string | null } | null;
   /** The refund already made on this file. */
   refund: { method: string; amount: number } | null;
+  /**
+   * A parcel of ours that came back undelivered (lib/outboundTracking/returnFile.ts): no Shopify return behind it,
+   * so the refund goes through the order itself (refundCreate), in full, never through returnProcess.
+   */
+  undeliverable: boolean;
 };
 
 export type ReturnRow = {
   id: string;
+  externalReturnId?: string | null;
   externalOrderLineId: string | null;
   productId: string | null;
   productTitle: string | null;
@@ -93,10 +99,29 @@ export function returnRequestDate(file: Pick<SavReturnFile, "requestedAt" | "cre
   return file.requestedAt ? { at: file.requestedAt, known: true } : { at: file.createdAt, known: false };
 }
 
-/** What a return file gives back by the rule of 2026-12-09: the same quote on the order file and in the preview. */
-export function quoteReturnFile(file: Pick<SavReturnFile, "items" | "deliveredAt" | "requestedAt" | "createdAt">, order: { currency: string; countryCode: string | null }): ReturnRefundQuote {
-  return quoteReturnRefund({ items: file.items, currency: order.currency, deliveredAt: file.deliveredAt, requestedAt: returnRequestDate(file).at, countryCode: order.countryCode });
+/**
+ * What a return file gives back by the rule of 2026-12-09: the same quote on the order file and in the preview.
+ * A defect or a wrong article takes no fee; an undelivered parcel is paid back in full (lib/sav/returnFees.ts).
+ */
+export function quoteReturnFile(
+  file: Pick<SavReturnFile, "items" | "deliveredAt" | "requestedAt" | "createdAt"> & Partial<Pick<SavReturnFile, "reasonCode" | "undeliverable">>,
+  order: { currency: string; countryCode: string | null }
+): ReturnRefundQuote {
+  return quoteReturnRefund({
+    items: file.items,
+    currency: order.currency,
+    deliveredAt: file.deliveredAt,
+    requestedAt: returnRequestDate(file).at,
+    countryCode: order.countryCode,
+    policy: feePolicyFor({ reasonCode: file.reasonCode ?? null, undeliverable: file.undeliverable ?? false }),
+  });
 }
+
+/** A parcel of ours that came back undelivered: a return file with no Shopify return behind it. */
+export const isUndeliverableReturnRow = (row: Pick<ReturnRow, "externalReturnId" | "rawJson">): boolean => {
+  const raw = obj(row.rawJson);
+  return raw.kind === "UNDELIVERABLE" || String(row.externalReturnId ?? "").startsWith("undeliverable:");
+};
 
 const num = (v: unknown): number => {
   const n = Number(v);
@@ -176,5 +201,6 @@ export function toReturnFile(row: ReturnRow, lines: SavLine[], fallbackCurrency 
     deliveredAt: delivered[0] ?? null,
     inspection: inspection.condition ? { condition: String(inspection.condition), restocked: inspection.restocked === true, note: inspection.note ? String(inspection.note) : null } : null,
     refund: refundAmount !== undefined && refundAmount !== null ? { method: String(refund.method ?? (legacyCredit.amount !== undefined ? "store_credit" : "original")), amount: num(refundAmount) } : null,
+    undeliverable: isUndeliverableReturnRow(row),
   };
 }

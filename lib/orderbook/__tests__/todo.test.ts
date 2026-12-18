@@ -23,6 +23,8 @@ const now = new Date("2026-12-09T12:00:00Z");
 const ago = (d: number) => new Date(now.getTime() - d * 86_400_000);
 const unit = (patch: Partial<Parameters<typeof issueOf>[0]> = {}) => ({
   state: "ORDERED",
+  stateAt: ago(2),
+  stateSource: "CHANNEL",
   orderedAt: ago(2),
   supplierRef: null,
   supplierName: null,
@@ -52,6 +54,22 @@ describe("why an order needs a person today", () => {
     // Bought long ago and still not here: late, like its row in « Commandes ouvertes ».
     expect(issueOf(unit({ state: "IN_TRANSIT", tracking: "1Z1", orderedAt: ago(15), purchasedAt: ago(14) }), now)?.kind).toBe("LATE");
     expect(issueOf(unit({ state: "IN_STOCK", orderedAt: ago(25) }), now)).toBeNull();
+  });
+
+  it("a pair the supplier calls delivered, never scanned at the desk after a working day, is to be looked for", () => {
+    // now is Wednesday 2026-12-09 12:00. Delivered (system) Monday the 7th: two working days, flagged.
+    const delivered = (patch: Partial<Parameters<typeof issueOf>[0]> = {}) => unit({ state: "ARRIVED", stateAt: ago(2), stateSource: "SYSTEM", supplierName: "STOCKX", supplierRef: "03-ABCD", tracking: "1Z1", purchasedAt: ago(6), ...patch });
+    expect(issueOf(delivered(), now)).toEqual({ kind: "ARRIVED_UNSCANNED", text: "Livrée selon le fournisseur le 07.12 (STOCKX), jamais scannée : à chercher au dépôt." });
+    expect(issueOf(delivered({ stateSource: "CHANNEL" }), now)?.kind).toBe("ARRIVED_UNSCANNED");
+    // Delivered Tuesday the 8th: one working day, still on its way to the desk.
+    expect(issueOf(delivered({ stateAt: ago(1) }), now)).toBeNull();
+    // Scanned at the desk, or said by a person: the pair is accounted for.
+    expect(issueOf(delivered({ stateSource: "SCAN" }), now)).toBeNull();
+    expect(issueOf(delivered({ stateSource: "OPERATOR" }), now)).toBeNull();
+    // Delivered Friday the 4th, looked at Monday the 7th: one working day only (the week-end does not count).
+    const monday = new Date("2026-12-07T12:00:00Z");
+    expect(issueOf(delivered({ stateAt: new Date("2026-12-04T12:00:00Z") }), monday)).toBeNull();
+    expect(issueOf(delivered({ stateAt: new Date("2026-12-03T12:00:00Z") }), monday)?.kind).toBe("ARRIVED_UNSCANNED");
   });
 });
 
