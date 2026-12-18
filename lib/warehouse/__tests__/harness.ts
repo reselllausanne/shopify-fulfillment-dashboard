@@ -98,6 +98,13 @@ export type World = {
 };
 
 /** A fresh site with its own racks, zones, partner, two stations and one QZ printer routed for PAIR labels. */
+/** A world whose rack levels are reserved for boxes (a box only stands on a « Boîtes » level). */
+export async function makeBoxWorld(opts: Parameters<typeof makeWorld>[0] = {}): Promise<World> {
+  const w = await makeWorld(opts);
+  await locations.setLevelsFamily(w.db, { ids: w.levels.map((l) => l.id), productFamily: "BOXES" });
+  return w;
+}
+
 export async function makeWorld(opts: { rows?: number; racksPerRow?: number; levelsPerRack?: number; capacity?: number; routePrinter?: boolean } = {}): Promise<World> {
   const db = testDb();
   const site = await locations.createSite(db, { code: await freeSiteCode(db), name: "Site de test", countryCode: "CH" });

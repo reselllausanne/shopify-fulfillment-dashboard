@@ -10,7 +10,18 @@ export type ProductFamily = (typeof PRODUCT_FAMILIES)[number];
 export const FAMILY_LABEL: Record<ProductFamily, string> = { SHOES: "Chaussures", APPAREL: "Vêtements", POKEMON: "Pokémon", GOODS: "Jeux & divers" };
 
 export const isProductFamily = (v: unknown): v is ProductFamily => typeof v === "string" && (PRODUCT_FAMILIES as readonly string[]).includes(v);
-export const familyLabel = (v: string): string => (isProductFamily(v) ? FAMILY_LABEL[v] : v);
+
+/**
+ * Boxes of identical small pieces (socks, cards…) stand on levels of their own: a level is « Boîtes » or it is a
+ * family of pairs, never both. An ITEM never has this family (it is only a level type), so a pair is never proposed
+ * a boxes level, and a box is never proposed any other.
+ */
+export const BOXES_FAMILY = "BOXES" as const;
+export const LEVEL_FAMILIES = [...PRODUCT_FAMILIES, BOXES_FAMILY] as const;
+export type LevelFamily = (typeof LEVEL_FAMILIES)[number];
+export const LEVEL_FAMILY_LABEL: Record<LevelFamily, string> = { ...FAMILY_LABEL, BOXES: "Boîtes" };
+export const isLevelFamily = (v: unknown): v is LevelFamily => typeof v === "string" && (LEVEL_FAMILIES as readonly string[]).includes(v);
+export const familyLabel = (v: string): string => (isLevelFamily(v) ? LEVEL_FAMILY_LABEL[v] : v);
 
 export type FamilyFacts = { override?: string | null; brand?: string | null; name?: string | null; sizeLabel?: string | null; sizeEu?: string | null };
 

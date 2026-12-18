@@ -12,7 +12,7 @@ import {
 } from "./codes";
 import { BOX_PROFILE_LABEL, parseProfile } from "./boxProfiles";
 import { releaseWrongFamilyReservationsTx } from "./familyFilter";
-import { FAMILY_LABEL, isProductFamily, type ProductFamily } from "./productFamily";
+import { LEVEL_FAMILY_LABEL, isLevelFamily, type LevelFamily } from "./productFamily";
 import { withTx, type WarehouseConn, type WarehouseDb, type WarehouseTx } from "./db";
 import { WarehouseError, conflict, invalid, isUniqueViolation, notFound } from "./errors";
 import { assertWritesEnabled } from "./operations";
@@ -161,10 +161,10 @@ export function normalizeLevelProfile(value: string | null | undefined): string 
 }
 
 /** W-54: family a level is dedicated to. Empty = SHOES (general); anything else is refused. */
-export function normalizeFamily(value: string | null | undefined): ProductFamily {
+export function normalizeFamily(value: string | null | undefined): LevelFamily {
   const raw = String(value ?? "").trim().toUpperCase();
   if (!raw) return "SHOES";
-  if (!isProductFamily(raw)) throw invalid(`Type de rack : ${Object.values(FAMILY_LABEL).join(", ")}.`);
+  if (!isLevelFamily(raw)) throw invalid(`Type de rack : ${Object.values(LEVEL_FAMILY_LABEL).join(", ")}.`);
   return raw;
 }
 
