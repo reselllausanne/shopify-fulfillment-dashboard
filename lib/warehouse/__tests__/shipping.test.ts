@@ -144,7 +144,13 @@ describe("shipping rows — one unit, one next step", () => {
     expect(row.note).toContain("à expédier d'ici");
     // Our own pair never serves a NER line; another depositor's pair neither.
     const [own] = buildShippingRows([line("2", [supply("OTHER_SUPPLIER", { supplierName: "NER" })], { sku: "NER_195866123456" })], [pair("OWN1"), pair("M1", { ownerKind: "PARTNER", ownerPartnerKey: "MLO" })], [], NOW);
-    expect([own.step, own.pair]).toEqual(["OTHER_STOCK", null]);
+    expect([own.step, own.pair]).toEqual(["ARRIVED", null]);
+  });
+
+  it("a NER line without a NER pair on our shelf is packed here like an arrived pair, with no supplier note", () => {
+    const [row] = buildShippingRows([line("1", [supply("OTHER_SUPPLIER", { supplierName: "NER" })], { sku: "NER_5056578421445" })], [pair("OWN1")], [], NOW);
+    expect([row.step, row.pair, row.note]).toEqual(["ARRIVED", null, null]);
+    expect(whyBlocked({ ...row, ageDays: 40 })).toBeNull();
   });
 
   it("ignores a pair that cannot leave", () => {

@@ -220,6 +220,12 @@ export function notFreeToSellReason(c: SaleCandidate): string | null {
 
 export const isFreeToSell = (c: SaleCandidate): boolean => notFreeToSellReason(c) === null;
 
+/**
+ * Suppliers whose stock stands in our own building (NER): their lines are packed here like an arrived pair,
+ * listed « à emballer », with no supplier note and no « paire dans tes mains ? » question.
+ */
+export const SAME_BUILDING_SUPPLIERS: ReadonlySet<string> = new Set(["NER"]);
+
 /** The 3-letter depositor key a channel SKU starts with (NER_195… → NER), or "" for none. */
 export const skuDepositorKey = (sku: string | null | undefined): string => {
   const m = /^([A-Z]{3})_/i.exec(String(sku ?? "").trim());
@@ -337,6 +343,9 @@ export function buildShippingRows(
         step = "PICK";
         pair = pairFromCandidate(depositorPair);
         note = `Paire de ${unit.supplierName} déposée chez nous : à expédier d'ici.`;
+      } else if (unit.stage === "OTHER_SUPPLIER" && SAME_BUILDING_SUPPLIERS.has(String(unit.supplierName ?? "").trim().toUpperCase())) {
+        // Its stock stands in our building and we pack it (owner, 2026-12-18): here, like an arrived pair, no note.
+        step = "ARRIVED";
       } else if (unit.stage === "OTHER_SUPPLIER") {
         // Someone else may be sending it: offering a shelf pair here could ship the order twice.
         step = "OTHER_STOCK";
