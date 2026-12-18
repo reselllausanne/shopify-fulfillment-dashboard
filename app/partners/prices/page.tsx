@@ -378,6 +378,12 @@ function PricesScreen() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [saving, setSaving] = useState(false);
   const [flash, setFlash] = useState<string | null>(null);
+  // The confirmation goes away by itself: saving a price is not an event to dismiss.
+  useEffect(() => {
+    if (!flash) return;
+    const t = setTimeout(() => setFlash(null), 3500);
+    return () => clearTimeout(t);
+  }, [flash]);
 
   useEffect(() => {
     const seq = ++requestSeq.current;
@@ -416,8 +422,10 @@ function PricesScreen() {
 
   // Market reference + automatic rules for the models on screen. Asking for the market also brings the automatic
   // prices up to date, so the rules are read after it.
+  // Keyed on the models on screen, not on their prices: a saved price patches the list without asking the market again.
+  const idsKey = groups.map((g) => g.itemId).join(",");
   useEffect(() => {
-    const ids = groups.map((g) => g.itemId);
+    const ids = idsKey ? idsKey.split(",") : [];
     if (ids.length === 0) return;
     let live = true;
     (async () => {
@@ -430,13 +438,34 @@ function PricesScreen() {
     return () => {
       live = false;
     };
-  }, [groups]);
+  }, [idsKey]);
 
+  /**
+   * A price is saved in the background: the line shows its new net at once from the server's answer, the other
+   * lines stay editable, and the list is never read again for it (owner, 2026-12-18: « fluide, qu'ils n'y pensent pas »).
+   * Only a bulk change (several models at once) holds the bulk bar until it is done.
+   */
   const saveLine = async (itemIds: string[], mode: LineMode, value: string, floor: string) => {
-    setSaving(true);
+    const bulk = itemIds.length > 1;
+    if (bulk) setSaving(true);
     setError(null);
     try {
       const r = await partnerApi.applyPrices({ itemIds, mode, value, floor: mode.startsWith("UNDERCUT") ? floor : undefined });
+      const done = new Map(r.lines.filter((l) => l.newPublicPrice !== null).map((l) => [l.itemId, l]));
+      setGroups((prev) =>
+        prev.map((g) => {
+          const l = done.get(g.itemId);
+          return l ? { ...g, minPublicPrice: l.newPublicPrice, maxPublicPrice: l.newPublicPrice, minSellerNet: l.newSellerNet, maxSellerNet: l.newSellerNet } : g;
+        })
+      );
+      setRules((prev) => {
+        const next = { ...prev };
+        for (const id of done.keys()) {
+          if (mode === "UNDERCUT_CHF" || mode === "UNDERCUT_PCT") next[id] = { itemId: id, mode, amount: value, floor: floor || "0" };
+          else delete next[id];
+        }
+        return next;
+      });
       const skipped = r.lines.filter((l) => l.skipped);
       setFlash(
         r.updated > 0
@@ -445,13 +474,12 @@ function PricesScreen() {
             ? `Inchangé : ${skipped[0].skipped}.`
             : "Rien à modifier."
       );
-      setSelected(new Set());
-      setReloadTick((t) => t + 1);
+      if (bulk) setSelected(new Set());
       refreshSummary();
     } catch (err) {
       setError(errorMessage(err));
     } finally {
-      setSaving(false);
+      if (bulk) setSaving(false);
     }
   };
 

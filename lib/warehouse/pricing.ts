@@ -607,6 +607,15 @@ export function offerFeedPrefix(providerKey: string | null | undefined): string 
   return m ? m[1].toUpperCase() : "";
 }
 
+/**
+ * The spellings a style code may be stored under (as typed, upper, lower): matched with = on the indexed column.
+ * upper("supplierSku") = … cannot use the index and scanned the whole table (12 s per screen, 2026-12-18).
+ */
+export function styleSpellings(codes: string[]): string[] {
+  const out = [...new Set(codes.flatMap((c) => [c, c.toUpperCase(), c.toLowerCase()]).filter(Boolean))];
+  return out.length ? out : ["-"];
+}
+
 /** The feed prefix of a depositor (his partner key, upper case), or null when unknown. */
 async function ownFeedPrefix(conn: WarehouseConn, partnerId: string): Promise<string | null> {
   const rows = await conn.$queryRaw<{ key: string | null }[]>(Prisma.sql`SELECT "key" FROM "Partner" WHERE "id" = ${partnerId}`).catch(() => []);
@@ -668,8 +677,10 @@ export async function marketForItems(
       ? await marketOffersReader(gtins, styleCodes)
       : await conn.$queryRaw<MarketOffer[]>(Prisma.sql`
           SELECT "gtin", "price"::text AS "price", "providerKey", "lastSyncAt", "supplierSku", "sizeRaw", "sizeNormalized" FROM "SupplierVariant"
-          WHERE ("gtin" IN (${Prisma.join(gtins.length ? gtins : ["-"])}) OR upper("supplierSku") IN (${Prisma.join(styleCodes.length ? styleCodes.map((c) => c.toUpperCase()) : ["-"])}))
-            AND "stock" > 0 AND "price" > 0`);
+          WHERE "gtin" IN (${Prisma.join(gtins.length ? gtins : ["-"])}) AND "stock" > 0 AND "price" > 0
+          UNION
+          SELECT "gtin", "price"::text AS "price", "providerKey", "lastSyncAt", "supplierSku", "sizeRaw", "sizeNormalized" FROM "SupplierVariant"
+          WHERE "supplierSku" IN (${Prisma.join(styleSpellings(styleCodes))}) AND "stock" > 0 AND "price" > 0`);
   } catch {
     // A reference, not a gesture: when the offers cannot be read, "no market price" is shown, nothing fails.
     return {};
@@ -769,7 +780,9 @@ async function planPartnerPricing(conn: WarehouseConn, input: PartnerPricingInpu
     LEFT JOIN "WarehouseUnitPrice" v ON v."unitId" = u."id" AND v."status" = 'VALIDATED'
     WHERE u."ownerPartnerId" = ${input.partnerId} AND u."ownerKind" = 'PARTNER' AND u."presence" <> 'OUT' AND u."itemId" IN (${Prisma.join(ids)})
     GROUP BY u."itemId"`);
-  const market = await marketForItems(conn, groups.map((g) => g.itemId), { partnerId: input.partnerId });
+  // Only the market modes need the market (a « Je reçois » price must not wait for it).
+  const needsMarket = input.mode === "MARKET" || isAuto(input.mode);
+  const market = needsMarket ? await marketForItems(conn, groups.map((g) => g.itemId), { partnerId: input.partnerId }) : {};
   const lines: PartnerPricingLine[] = groups.map((g) => {
     const m = market[g.itemId]?.lowest ?? null;
     const { price, skipped } = priceForMode(input.mode, value, { current: g.current === null ? null : Number(g.current), market: m, terms });
@@ -803,36 +816,37 @@ const isAuto = (mode: string) => mode === "UNDERCUT_CHF" || mode === "UNDERCUT_P
 async function writePricesTx(tx: WarehouseTx, input: PartnerPricingInput, terms: Terms, plan: { lines: PartnerPricingLine[]; value: number }, ctx: ActorContext) {
   const currency = terms?.currency ?? "CHF";
   const fromMarket = input.mode === "MARKET" || isAuto(input.mode);
-  let updated = 0;
-  let units = 0;
-  for (const line of plan.lines) {
-    if (line.newPublicPrice === null) continue;
-    const breakdown = computeBreakdown(Number(line.newPublicPrice), terms);
-    const pairs = await tx.$queryRaw<PricedUnit[]>(Prisma.sql`
-      SELECT "id", "itemId", "ownerKind", "ownerPartnerId", "presence" FROM "WarehouseUnit"
-      WHERE "ownerPartnerId" = ${input.partnerId} AND "ownerKind" = 'PARTNER' AND "itemId" = ${line.itemId} AND "presence" <> 'OUT'
-      ORDER BY "id" FOR UPDATE`);
-    for (const unit of pairs) {
-      await insertPriceTx(
-        tx,
-        {
-          unit,
-          agreementId: terms?.id ?? null,
-          currency,
-          breakdown,
-          source: fromMarket ? "PARTNER_MARKET" : "PARTNER",
-          status: "VALIDATED",
-          basisAmount: fromMarket ? line.market : null,
-          basisCurrency: fromMarket ? "CHF" : null,
-          note: `Fixé par le déposant (${input.mode}${input.mode === "FIXED" ? "" : ` ${plan.value}`})`,
-        },
-        ctx
-      );
+  const priced = plan.lines.filter((l) => l.newPublicPrice !== null);
+  if (priced.length === 0) return { updated: 0, units: 0 };
+  // One round trip each, whatever the number of models (mass edit): lock the pairs, retire their prices, insert the new ones.
+  const pairs = await tx.$queryRaw<PricedUnit[]>(Prisma.sql`
+    SELECT "id", "itemId", "ownerKind", "ownerPartnerId", "presence" FROM "WarehouseUnit"
+    WHERE "ownerPartnerId" = ${input.partnerId} AND "ownerKind" = 'PARTNER' AND "itemId" IN (${Prisma.join(priced.map((l) => l.itemId))}) AND "presence" <> 'OUT'
+    ORDER BY "id" FOR UPDATE`);
+  const note = `Fixé par le déposant (${input.mode}${input.mode === "FIXED" ? "" : ` ${plan.value}`})`.slice(0, 500);
+  const byItem = new Map(priced.map((l) => [l.itemId, l]));
+  const now = new Date();
+  const values = pairs.map((unit) => {
+    const line = byItem.get(unit.itemId)!;
+    const b = computeBreakdown(Number(line.newPublicPrice), terms);
+    const basis = fromMarket ? line.market : null;
+    return Prisma.sql`(${randomUUID()}, ${unit.id}, ${unit.itemId}, ${terms?.id ?? null}, ${currency}, ${b.publicPrice}::numeric, ${b.sellerNet}::numeric,
+      ${b.fees}::numeric, ${b.margin}::numeric, ${fromMarket ? "PARTNER_MARKET" : "PARTNER"}, ${basis}::numeric, ${fromMarket ? "CHF" : null},
+      ${null}, ${null}, ${null}::timestamp, ${null}::numeric, 'VALIDATED', ${note}, ${ctx.role}, ${ctx.operatorId ?? null}, ${now})`;
+  });
+  if (pairs.length) {
+    await tx.$executeRaw(Prisma.sql`
+      UPDATE "WarehouseUnitPrice" SET "status" = 'SUPERSEDED', "updatedAt" = now()
+      WHERE "unitId" IN (${Prisma.join(pairs.map((u) => u.id))}) AND "status" IN ('PROPOSED', 'VALIDATED')`);
+    for (let i = 0; i < values.length; i += 500) {
+      await tx.$executeRaw(Prisma.sql`
+        INSERT INTO "WarehouseUnitPrice"
+          ("id", "unitId", "itemId", "agreementId", "currency", "publicPrice", "sellerNet", "fees", "margin", "source", "basisAmount",
+           "basisCurrency", "basisRef", "basisIncludesFees", "basisObservedAt", "factor", "status", "note", "setByRole", "setByOperatorId", "validatedAt")
+        VALUES ${Prisma.join(values.slice(i, i + 500))}`);
     }
-    updated += 1;
-    units += pairs.length;
   }
-  return { updated, units };
+  return { updated: priced.length, units: pairs.length };
 }
 
 /**
