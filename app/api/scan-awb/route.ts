@@ -1,3 +1,4 @@
+import { pickOpenOrderMatch } from "@/app/lib/pickOpenOrderMatch";
 import { withCatalogImages } from "@/lib/orderbook/images";
 import { equivalentGtins } from "@/lib/barcodeAlias";
 import { NextRequest, NextResponse } from "next/server";
@@ -352,14 +353,17 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // Shopify auto-fulfill (would print a wrong customer label from a stale
     // OrderMatch row that shares the same AWB).
     const [
-      match,
+      shopifyMatchRows,
       decathlonMatch,
       galaxusMatch,
       galaxusWarehouseShipment,
       decathlonWarehouseShipment,
       stxInboundBuyUnit,
     ] = await Promise.all([
-      prisma.orderMatch.findFirst({
+      // One parcel may carry several pairs for several orders (shared AWB): read them all, pick the one that waits.
+      prisma.orderMatch.findMany({
+        take: 25,
+        orderBy: { shopifyCreatedAt: "asc" },
         where: {
           AND: [
             {
@@ -538,6 +542,20 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         },
       }),
     ]);
+
+    const match = await (async () => {
+      if (shopifyMatchRows.length <= 1) return shopifyMatchRows[0] ?? null;
+      const ids = [...new Set(shopifyMatchRows.map((r) => r.shopifyOrderId))];
+      const [fulfilled, cancelled] = await Promise.all([
+        prisma.shopifyFulfillmentRecord.findMany({ where: { shopifyOrderId: { in: ids } }, select: { shopifyOrderId: true } }),
+        prisma.shopifyOrder.findMany({
+          where: { shopifyOrderId: { in: ids }, OR: [{ cancelledAt: { not: null } }, { financialStatus: { in: ["REFUNDED", "VOIDED"] } }] },
+          select: { shopifyOrderId: true },
+        }),
+      ]);
+      const closed = new Set([...fulfilled, ...cancelled].map((r) => r.shopifyOrderId));
+      return pickOpenOrderMatch(shopifyMatchRows, closed);
+    })();
 
     if (!inboundHomeRoute && match?.shopifyOrderName) {
       inboundHomeRoute = await findStockxInboundHomeRouteByShopifyOrderName(match.shopifyOrderName);
