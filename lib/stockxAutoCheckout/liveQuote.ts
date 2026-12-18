@@ -274,6 +274,26 @@ export function liveQuoteDrift(
   };
 }
 
+/** A page total the live quote matches this closely is the real price, whatever the lane card read. */
+export const LIVE_VOUCH_MAX_CHF = 1;
+export const LIVE_VOUCH_MAX_PCT = 0.01;
+
+/**
+ * Pure: the page total moved away from the picked lane card. The gap is no move when the live quote
+ * for that lane matches the total (lane card misread, 2026-12-18: card 155.45, total and live 159.75).
+ */
+export function laneTotalMoved(
+  laneChf: number,
+  totalChf: number,
+  hint: LiveQuoteHint | null | undefined,
+  lane: StockxLaneLabel | null | undefined
+): boolean {
+  if (Math.abs(totalChf - laneChf) <= 0.5) return false;
+  const live = hint && lane && lane !== "UNKNOWN" ? hint.lanes[lane] : null;
+  if (live == null || !(live > 0)) return true;
+  return Math.abs(totalChf - live) > Math.max(LIVE_VOUCH_MAX_CHF, live * LIVE_VOUCH_MAX_PCT);
+}
+
 export function toLiveQuoteHint(q: LiveVariantQuote, at: number = Date.now()): LiveQuoteHint {
   return { lanes: { ...q.lanes }, at, source: "pckt_subtotal" };
 }

@@ -338,6 +338,18 @@ export function isSizeGridBody(body: string | null | undefined): boolean {
 }
 
 /**
+ * StockX /buy/ page opened on the bid tab ("Fixez votre prix", offer expiry, "Vérifier l'offre"):
+ * no ship lanes render until the "Acheter maintenant" tab is clicked.
+ */
+export function isBidModeBody(body: string | null | undefined): boolean {
+  const t = String(body || "");
+  if (!/Expiration de l['’]offre|Bid Expiration|Offer Expiration|Vérifier l['’]offre|Review (?:Bid|Offer)/i.test(t)) {
+    return false;
+  }
+  return /Acheter maintenant|Buy Now/i.test(t);
+}
+
+/**
  * Size-picker tile for an EU size: innerText is "EU 38" + newline + price. Price is "CHF 76",
  * "76 CHF", "€111" (guest/EU region) or an offer-only label. "EU 38" must never match "EU 38.5".
  */
