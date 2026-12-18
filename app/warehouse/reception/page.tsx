@@ -72,7 +72,9 @@ function NewPairForm({ gtin, ident, onIdent, onDone, onCancel }: { gtin: string;
   const [error, setError] = useState<string | null>(null);
   // One key per pair at the desk: a lost answer is retried with the same key, never two pairs.
   const [opKey] = useState(() => newOpKey("desk"));
-  const depositors = (partners.data ?? []).filter((p) => p.active && p.agreementId);
+  // Every active depositor, with or without a signed deposit agreement (NER, XNT, Malo… hold pairs without one; the
+  // server takes a partner pair without agreement too). Our own pseudo-partner « resell_lausanne » is « Mes paires ».
+  const depositors = (partners.data ?? []).filter((p) => p.active && !/^resell[_ ]?lausanne$/i.test(p.name ?? ""));
 
   const save = async () => {
     if (ident.step !== "ready" || !siteId) return;
