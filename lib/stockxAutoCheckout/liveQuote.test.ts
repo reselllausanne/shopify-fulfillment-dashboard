@@ -2,9 +2,29 @@ import { describe, expect, it } from "vitest";
 import {
   evaluateLiveQuote,
   laneFromStockxMethodType,
+  laneTotalMoved,
   liveQuoteDrift,
   parseSubtotalResponse,
 } from "./liveQuote";
+
+describe("laneTotalMoved", () => {
+  const hint = (lanes: Record<string, number>) => ({ lanes, at: Date.now(), source: "pckt_subtotal" as const });
+
+  it("no move when the total matches the lane card", () => {
+    expect(laneTotalMoved(155.45, 155.6, null, "EXPRESS")).toBe(false);
+  });
+
+  it("a lane-card misread is no move when the live quote matches the total (Bailey Bow 217828213)", () => {
+    expect(laneTotalMoved(155.45, 159.75, hint({ STANDARD: 159.75, EXPRESS: 159.75 }), "EXPRESS")).toBe(false);
+  });
+
+  it("moved when no live quote vouches for the total", () => {
+    expect(laneTotalMoved(155.45, 159.75, null, "EXPRESS")).toBe(true);
+    expect(laneTotalMoved(155.45, 159.75, hint({ STANDARD: 159.75 }), "EXPRESS")).toBe(true);
+    expect(laneTotalMoved(123.2, 157.6, hint({ STANDARD: 173.72 }), "STANDARD")).toBe(true);
+    expect(laneTotalMoved(112.45, 116.75, hint({ STANDARD: 112.45 }), "STANDARD")).toBe(true);
+  });
+});
 
 const meta = { productId: "p1", countryCode: "CH", currencyCode: "CHF", fetchedAt: 1 };
 

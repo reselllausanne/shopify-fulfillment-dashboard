@@ -1,8 +1,22 @@
 import { describe, expect, it } from "vitest";
 import {
   classifyEmptyLaneReason,
+  isBidModeBody,
   isCheckoutShellWithoutLanes,
 } from "@/lib/stockxAutoCheckout/chooseLane";
+
+describe("isBidModeBody", () => {
+  it("buy page opened on the bid tab (NB 530 Salehe 217883164, 18.12)", () => {
+    const body =
+      "New Balance 530 Salehe Bembury La prospérité est le prix\nTaille :\nEU 36\nMODIFIER\n150 CHF\nPrix de détail\n79 CHF\nAcheter maintenant\nFixez votre prix\nCHF\nExpiration de l'offre\n1 jour\n3 jours\nSous-total\n0,00 CHF\nVérifier l'offre";
+    expect(isBidModeBody(body)).toBe(true);
+  });
+
+  it("buy-now checkout with lanes is not bid mode", () => {
+    const body = "Acheter maintenant\nStandard\n120,50 CHF\nExpress\n135,00 CHF\nSous-total\nVérifier la commande";
+    expect(isBidModeBody(body)).toBe(false);
+  });
+});
 
 describe("classifyEmptyLaneReason", () => {
   it("true OOS — FR 'aucune demande' with no price → oos_no_ask", () => {

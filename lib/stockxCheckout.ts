@@ -37,6 +37,7 @@ import {
   classifyEmptyLaneReason,
   classifyLaneLabel,
   isNoSellersPage,
+  isBidModeBody,
   isSizeGridBody,
   euSizeTilePattern,
   usSizeTilePattern,
@@ -52,7 +53,7 @@ import {
   parseLaneCardsFromText,
   parseSingleXpressItemPriceChf,
 } from "@/lib/stockxAutoCheckout/chooseLane";
-import { liveQuoteDrift, type LiveQuoteHint } from "@/lib/stockxAutoCheckout/liveQuote";
+import { laneTotalMoved, liveQuoteDrift, type LiveQuoteHint } from "@/lib/stockxAutoCheckout/liveQuote";
 import { ensureStockxDisplayChf } from "@/lib/stockxAutoCheckout/displayCurrency";
 import {
   detectShopifyExpress,
@@ -997,6 +998,12 @@ export async function selectAndVerifyStockxLane(
   }
   let body = await page.locator("body").innerText().catch(() => "");
   let lanes = await parseLanesFromPage(page);
+  if (!lanes.length && isBidModeBody(body) && (await clickBuyNow(page))) {
+    console.warn("[STOCKX-CHECKOUT] page opened on the bid tab → clicked Acheter maintenant");
+    await waitShipBody(15_000);
+    body = await page.locator("body").innerText().catch(() => "");
+    lanes = await parseLanesFromPage(page);
+  }
   // Extra settle polls — SPA often injects cards after shell chrome.
   for (let i = 0; !lanes.length && i < 4; i += 1) {
     await page.waitForTimeout(2000);
@@ -2314,7 +2321,7 @@ async function runStockxAutoCheckoutForOrderCore(options: {
       });
     }
 
-    if (Math.abs(totalChf - pick.lane.totalChf) > 0.5) {
+    if (laneTotalMoved(pick.lane.totalChf, totalChf, options.liveQuote, pick.lane.label)) {
       return fail("price_moved", {
         lanes,
         recommended: pick.lane,
@@ -2780,7 +2787,7 @@ export async function runStockxAutoCheckoutForGalaxusLine(options: {
         pickReason: selected.pickReason,
       };
     }
-    if (Math.abs(totalChf - selected.lane.totalChf) > 0.5) {
+    if (laneTotalMoved(selected.lane.totalChf, totalChf, options.liveQuote, selected.lane.label)) {
       return {
         kind: "needs_human",
         reason: "price_moved",
