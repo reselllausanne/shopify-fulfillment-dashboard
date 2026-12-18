@@ -43,6 +43,14 @@ export function sizeVerdictFromVariants(
   // Same US-numbers chart, and the Shopify label came from that column: it is a US size the
   // KickDB rows simply lack (#8175 361 Degrees "8.5" vs 5…13). The US path converts it.
   if (!hits.length && usNumbersChart && Number(eu) > 0 && Number(eu) < 16) return { kind: "no_eu_chart" };
+  // Letter size whose row lacks the EU label (#8225 FOG Essentials hoodie: M only as "US M").
+  if (
+    !hits.length &&
+    /^(?:x{0,3}s|m|x{0,3}l)$/.test(eu) &&
+    variants.some((x) => euKey(String(x.sizeUs ?? "").replace(/^US\s*/i, "")) === eu)
+  ) {
+    return { kind: "exact", us: eu.toUpperCase() };
+  }
   if (!hits.length) {
     const sizes = [...new Set(withEu.map((v) => normalizeEuLabel(String(v.sizeEu))))].slice(0, 12).join(",");
     return { kind: "no_match", detail: `EU ${normalizeEuLabel(sizeEU)} not on the StockX chart of this product (${sizes})` };
@@ -53,6 +61,11 @@ export function sizeVerdictFromVariants(
   const tokens = new Set(hits.map((v) => token(v.sizeUs)).filter((t): t is string => Boolean(t)));
   if (tokens.size === 1) return { kind: "exact", us: [...tokens][0]! };
   if (!tokens.size && hits.every((h) => !String(h.sizeUs ?? "").trim())) {
+    return { kind: "eu_only", eu: normalizeEuLabel(String(hits[0]!.sizeEu)) };
+  }
+  // Plain "US 13" is ambiguous only on kids charts, and no kids size reaches EU 41
+  // (#8236 NB 9060 EU 47.5): the gender-aware brand chart and the EU tile pick the size.
+  if (!tokens.size && Number(eu) >= 41 && hits.every((h) => /^US\s*\d{1,2}(?:\.5)?$/i.test(String(h.sizeUs ?? "").trim()))) {
     return { kind: "eu_only", eu: normalizeEuLabel(String(hits[0]!.sizeEu)) };
   }
   return {
