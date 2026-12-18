@@ -10,8 +10,8 @@ import { Banner, Btn, Chip, RequestLine, btnCls, cardCls, fieldCls, fmtDay, fmtM
 
 /**
  * The file of one Galaxus order, for the mails of Galaxus's customer service: where each article is, what to answer
- * them by subject, and the credit note when one is owed. Read-only, except asking Théo; the PDF of a credit note is
- * made only once he agreed.
+ * them by subject, and the credit note when one is owed. The SAV makes the credit note itself (decision of Théo,
+ * 2026-12-17); asking Théo stays for what is not hers to decide.
  */
 
 const TOPICS: { id: GalaxusTopic; label: string }[] = [
@@ -71,7 +71,7 @@ export function GalaxusCard({ file, onChanged, onReload }: { file: GalaxusFile; 
   const [busy, setBusy] = useState<string | null>(null);
 
   // The last credit note made: what G3 and G3b quote.
-  const lastNote = file.creditNotes[file.creditNotes.length - 1] ?? null;
+  const lastNote = [...file.creditNotes].reverse().find((c) => !c.settled) ?? null;
   const noteDone: CreditNoteDone | null = lastNote
     ? {
         number: lastNote.number,
@@ -89,17 +89,35 @@ export function GalaxusCard({ file, onChanged, onReload }: { file: GalaxusFile; 
     if (k) setKey(k);
   };
 
-  // The agreement that covers the credit owed now (same amount), if any.
+  // The credit note asked or made for the amount owed now, if any (a refusal of Théo stands).
   const creditRequest = quote ? (file.requests.find((r) => r.action === CREDIT_NOTE_ACTION && r.status !== "WITHDRAWN" && r.amount !== null && Math.abs(r.amount - quote.gross) < 0.005) ?? null) : null;
   const otherRequests = file.requests.filter((r) => r.id !== creditRequest?.id);
+  const [checked, setChecked] = useState(false);
+  // The check is made for one order: never carried over to the next file shown.
+  useEffect(() => setChecked(false), [file.galaxusOrderId, quote?.gross]);
 
-  const askCredit = async () => {
-    setBusy("ask");
+  const makeCredit = async () => {
+    setBusy("make");
     setNotice(null);
     try {
-      const r = await savApi<{ item: SavRequestRow; pushed?: boolean; already?: boolean }>("/api/sav/galaxus/credit-note", { order: file.galaxusOrderId });
-      if (!r.already) onChanged({ ...file, requests: [r.item, ...file.requests] });
-      setNotice(r.already ? { tone: "amber", text: "Déjà demandé : la réponse de Théo s'affichera ici." } : r.pushed === false ? { tone: "amber", text: "Demande enregistrée, mais la notification n'est pas partie : prévenir Théo directement." } : { tone: "green", text: "Accord demandé : Théo est prévenu." });
+      const r = await savApi<{ item: SavRequestRow }>("/api/sav/galaxus/credit-note", { order: file.galaxusOrderId });
+      onChanged({ ...file, requests: [r.item, ...file.requests.filter((x) => x.id !== r.item.id)] });
+      setBusy(null);
+      await download(r.item.id);
+    } catch (err) {
+      setNotice({ tone: "red", text: (err as Error).message });
+      setBusy(null);
+    }
+  };
+
+  const markSettled = async (undo: boolean) => {
+    if (!undo && !window.confirm("Noter cette note de crédit comme déjà réglée ? Plus rien ne sera dû sur cette commande dans l'outil.")) return;
+    setBusy("settled");
+    setNotice(null);
+    try {
+      await savApi("/api/sav/galaxus/credit-note", { order: file.galaxusOrderId, ...(undo ? { unsettle: true } : { settled: true }) });
+      setNotice({ tone: "green", text: undo ? "Mention retirée : la note de crédit est de nouveau due." : "Notée comme déjà réglée." });
+      onReload();
     } catch (err) {
       setNotice({ tone: "red", text: (err as Error).message });
     } finally {
@@ -244,10 +262,15 @@ export function GalaxusCard({ file, onChanged, onReload }: { file: GalaxusFile; 
           <div className="space-y-1 text-sm text-slate-700 dark:text-slate-200">
             <span className="font-medium">Notes de crédit faites : </span>
             {file.creditNotes.map((c) => (
-              <div key={c.number} className="flex flex-wrap items-center gap-2">
+              <div key={`${c.number}-${c.at}`} className="flex flex-wrap items-center gap-2">
                 <span>
-                  {c.number}, {fmtMoney(c.amount)} TTC, le {fmtDay(c.at)}
+                  {c.settled ? "Déjà réglée" : c.number}, {fmtMoney(c.amount)} TTC, le {fmtDay(c.at)}
                 </span>
+                {c.settled ? (
+                  <Btn busy={busy === "settled"} disabled={busy !== null} onClick={() => void markSettled(true)}>
+                    Retirer cette mention
+                  </Btn>
+                ) : null}
                 {c.requestId ? (
                   <Btn busy={busy === `pdf:${c.requestId}`} disabled={busy !== null} onClick={() => void download(c.requestId!)}>
                     Télécharger à nouveau
@@ -321,24 +344,34 @@ export function GalaxusCard({ file, onChanged, onReload }: { file: GalaxusFile; 
               {quote.shipping ? <li>Frais de livraison facturés : {fmtMoney(quote.shipping.net)} HT</li> : null}
             </ul>
             {creditRequest ? <RequestLine item={creditRequest} currency="CHF" /> : null}
-            <div className="flex flex-wrap gap-2">
-              {!creditRequest ? (
-                <Btn variant="primary" busy={busy === "ask"} disabled={busy !== null} onClick={() => void askCredit()}>
-                  Demander l&apos;accord de Théo
-                </Btn>
-              ) : creditRequest.status === "APPROVED" ? (
+            {a.situation === "CAME_BACK" ? <p className="text-xs text-amber-800 dark:text-amber-200">Le colis est revenu chez nous : la paire est de nouveau en stock. La note de crédit abandonne cette vente : ne pas la faire si Galaxus demande un renvoi.</p> : null}
+            {creditRequest?.status === "REFUSED" ? (
+              <span className="text-sm text-slate-600 dark:text-slate-300">Théo a refusé cette note de crédit : ne pas la faire. {creditRequest.answer ?? ""}</span>
+            ) : creditRequest?.status === "APPROVED" ? (
+              <div className="flex flex-wrap gap-2">
                 <Btn variant="primary" busy={busy === `pdf:${creditRequest.id}`} disabled={busy !== null} onClick={() => void download(creditRequest.id)}>
                   Télécharger la note de crédit (PDF)
                 </Btn>
-              ) : creditRequest.status === "OPEN" ? (
-                <span className="text-sm text-slate-600 dark:text-slate-300">En attente de Théo.</span>
-              ) : (
-                <span className="text-sm text-slate-600 dark:text-slate-300">Refusée par Théo : pas de note de crédit.</span>
-              )}
-            </div>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <label className="flex items-start gap-2 text-sm text-slate-800 dark:text-slate-100">
+                  <input type="checkbox" className="mt-1" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
+                  <span>J&apos;ai regardé les mails de Galaxus (Gorgias) sur cette commande : aucune note de crédit déjà demandée, faite ou payée.</span>
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <Btn variant="primary" busy={busy === "make"} disabled={busy !== null || !checked} onClick={() => void makeCredit()}>
+                    Faire la note de crédit (PDF)
+                  </Btn>
+                  <Btn busy={busy === "settled"} disabled={busy !== null} onClick={() => void markSettled(false)}>
+                    Déjà réglée, rien à faire
+                  </Btn>
+                </div>
+              </div>
+            )}
             <ol className="list-decimal space-y-0.5 pl-5 text-xs text-slate-600 dark:text-slate-300">
-              <li>Demander l&apos;accord de Théo (montant calculé ici, jamais tapé). Les notes de crédit faites hors de cette fiche ne sont pas connues ici : Théo vérifie qu&apos;elle n&apos;est pas déjà réglée.</li>
-              <li>Une fois accordée : télécharger le PDF.</li>
+              <li>Vérifier dans Gorgias qu&apos;elle n&apos;est pas déjà réglée (les notes faites hors de cette fiche ne sont pas connues ici). Si elle l&apos;est : « Déjà réglée ».</li>
+              <li>Faire la note de crédit : le montant est calculé ici, jamais tapé. Le PDF se télécharge.</li>
               <li>L&apos;envoyer à {GALAXUS_ACCOUNTING_EMAIL} depuis Gorgias, PDF joint (modèle G3b).</li>
               <li>Répondre au support Galaxus (modèle G3). Galaxus la déduit d&apos;un paiement suivant.</li>
             </ol>

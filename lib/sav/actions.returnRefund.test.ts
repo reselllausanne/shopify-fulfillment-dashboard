@@ -3,7 +3,16 @@
  * the journal is a mock, the shop and the return flow are fakes. Nothing here reaches a real shop or a real base.
  */
 import { Prisma } from "@prisma/client";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+// These cases are the ones the SAV used to ask Théo about: the gate is tested with the setting switched off
+// (the default, SAV_DECIDES_ALONE unset, is tested in actionRules.test.ts).
+beforeAll(() => {
+  process.env.SAV_DECIDES_ALONE = "0";
+});
+afterAll(() => {
+  delete process.env.SAV_DECIDES_ALONE;
+});
 
 const { prismaMock } = vi.hoisted(() => ({
   prismaMock: {

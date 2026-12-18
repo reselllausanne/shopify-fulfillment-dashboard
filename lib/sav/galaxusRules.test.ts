@@ -114,9 +114,12 @@ describe("where a Galaxus order stands", () => {
     expect(st.todo).toMatch(/^Achetée/);
     expect(answer(facts({ lines: [line({ promisedBy: "2026-12-10T00:00:00Z" })] }), "STATUS").verdict).toBe("ASK");
   });
-  it("came back: Théo picks reship or credit", () => {
+  it("came back: the SAV makes the credit note unless Galaxus asks for a reship", () => {
     const f = shipped({ returns: [{ kind: "UNDELIVERABLE", status: "received", at: "2026-12-15T00:00:00Z", parcel: null }] });
-    expect(answer(f, "CREDIT").todo).toMatch(/renvoi/);
+    const a = answer(f, "CREDIT");
+    expect(a.verdict).toBe("OK");
+    expect(a.todo).toMatch(/renvoi/);
+    expect(a.todo).not.toMatch(/Théo/);
   });
   it("late when the promised date passed and nothing left", () => {
     const f = facts({ lines: [line({ promisedBy: "2026-12-10T00:00:00Z" })] });
@@ -139,7 +142,8 @@ describe("credit notes", () => {
     expect(q.net).toBe(105);
     expect(q.gross).toBe(113.51);
     expect(q.invoices).toEqual(["GINVO-9"]);
-    expect(answer(f, "CREDIT").verdict).toBe("ASK");
+    expect(answer(f, "CREDIT").verdict).toBe("OK");
+    expect(answer(f, "CREDIT").todo).not.toMatch(/Théo/);
   });
   it("parcel back to us: the shipped units are owed", () => {
     const f = shipped({ returns: [{ kind: "UNDELIVERABLE", status: "received", at: "2026-12-15T00:00:00Z", parcel: null }] });
@@ -152,6 +156,11 @@ describe("credit notes", () => {
     const f = facts({ cancelledAt: "2026-12-14T00:00:00Z", lines: [line({ invoiced: 1 })], invoicedShipping: 5, creditNotes: [{ number: "GCN-20261215-214108517", at: "2026-12-15T00:00:00Z", amount: 113.51, lines: [{ lineId: "L1", quantity: 1 }], shipping: true, requestId: "r1" }] });
     expect(creditNoteQuote(f)).toBeNull();
     expect(answer(f, "CREDIT").todo).toMatch(/GCN-20261215-214108517/);
+  });
+  it("noted as already settled outside the tool: not owed, said as such", () => {
+    const f = facts({ cancelledAt: "2026-12-14T00:00:00Z", lines: [line({ invoiced: 1 })], invoicedShipping: 5, creditNotes: [{ number: "", settled: true, at: "2026-12-17T00:00:00Z", amount: 113.51, lines: [{ lineId: "L1", quantity: 1 }], shipping: true, requestId: null }] });
+    expect(creditNoteQuote(f)).toBeNull();
+    expect(answer(f, "CREDIT").todo).toMatch(/déjà réglée/);
   });
   it("one line of two cancelled: no shipping back", () => {
     const f = facts({ lines: [line({ invoiced: 1, closedAt: "2026-12-14T00:00:00Z" }), line({ id: "L2", lineNumber: 2, invoiced: 1, shipped: 1 })], invoicedShipping: 5 });

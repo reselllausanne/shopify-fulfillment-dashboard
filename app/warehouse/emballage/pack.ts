@@ -120,15 +120,21 @@ export function chooseRow(scan: ShippingScan, taken: ReadonlySet<string>, pairsI
     case "PAIR": {
       const pair = scan.pair;
       if (!pair) return no("Étiquette inconnue dans le stock.", "error");
-      if (pairsInParcels.has(pair.unitId)) return no("Cette paire est déjà dans un colis.");
-      const mine = (r: ShippingRow) => r.pair?.unitId === pair.unitId && Boolean(r.pair.allocationId);
+      // A box label: any piece of the box still out of a parcel answers it.
+      const box = pair.boxUnitIds ? new Set(pair.boxUnitIds.filter((id) => !pairsInParcels.has(id))) : null;
+      if (box && box.size === 0) return no("Toutes les pièces de cette boîte sont déjà dans un colis.");
+      const named = (id: string | undefined) => Boolean(id) && (box ? box.has(id!) : id === pair.unitId);
+      if (!box && pairsInParcels.has(pair.unitId)) return no("Cette paire est déjà dans un colis.");
+      const mine = (r: ShippingRow) => named(r.pair?.unitId) && Boolean(r.pair?.allocationId);
       const held = free.find(mine);
-      if (held) return { ok: true, row: held, unitId: pair.unitId };
+      if (held) return { ok: true, row: held, unitId: held.pair!.unitId };
+      const boxProposed = box ? free.find((r) => r.step === "PICK" && named(r.pair?.unitId)) : undefined;
+      if (boxProposed) return { ok: true, row: boxProposed, unitId: boxProposed.pair!.unitId };
       if (scan.rows.some(mine)) return no("Cette paire est déjà dans un colis.");
       if (pair.blockers.length) return no(`Cette paire ne peut pas partir : ${pair.blockers.join(", ")}.`, "error");
       // Exact pair: only the pair the board chose for a line (proposed, not reserved yet) takes that line.
-      const proposed = free.find((r) => r.step === "PICK" && r.pair?.unitId === pair.unitId);
-      if (proposed) return { ok: true, row: proposed, unitId: pair.unitId };
+      const proposed = free.find((r) => r.step === "PICK" && named(r.pair?.unitId));
+      if (proposed) return { ok: true, row: proposed, unitId: proposed.pair!.unitId };
       // Any other free pair of the model is not the one for the line: refused, and it names the expected pair.
       const expected = free.find((r) => r.step === "PICK" && r.pair);
       if (expected?.pair) return no(wrongPairMessage(expected.pair), "error");

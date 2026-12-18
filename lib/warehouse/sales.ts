@@ -6,7 +6,7 @@ import { conflict, invalid, isUniqueViolation, notFound } from "./errors";
 import { runOperation, type OperationResult } from "./operations";
 import { bestSellablePair, comparePairs, depositorGaps, frozenSaleTerms, gtinKey, pairPrice, pairSaleBlocker, type PairBlocker } from "./pairChoice";
 import type { ActorContext, BoxCondition, LocationKind, UnitCondition } from "./types";
-import { applyUnitChangeTx, ensurePutawayTaskTx, lockUnitTx, moveOccupancyTx, releaseActiveTaskTx, type UnitRow } from "./units";
+import { applyUnitChangeTx, ensurePutawayTaskTx, lockUnitTx, moveOccupancyTx, releaseTaskKeepBoxTx, type UnitRow } from "./units";
 
 /**
  * Sales seam (lot 2), warehouse side only: which physical pair leaves for which order line, and how a
@@ -201,8 +201,8 @@ async function shipTx(tx: WarehouseTx, unit: UnitRow, allocation: SaleAllocation
   if (unit.presence !== "PRESENT") {
     throw conflict("UNIT_NOT_PRESENT", "Paire non présente : la retrouver (ou la déclarer manquante) avant d'enregistrer sa sortie.", { presence: unit.presence });
   }
-  await releaseActiveTaskTx(tx, unit.id, "OUT");
-  await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: null });
+  await releaseTaskKeepBoxTx(tx, unit, "OUT", ctx);
+  await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: null, unitId: unit.id });
   await applyUnitChangeTx(
     tx,
     unit,
@@ -384,7 +384,7 @@ export async function returnUnitToStock(
     const loc = await tx.$queryRaw<{ id: string; siteId: string; kind: LocationKind; code: string }[]>(Prisma.sql`
       SELECT "id", "siteId", "kind", "code" FROM "WarehouseLocation" WHERE "id" = ${input.locationId}`);
     if (!loc[0]) throw notFound("Emplacement");
-    await moveOccupancyTx(tx, { fromId: null, toId: loc[0].id });
+    await moveOccupancyTx(tx, { fromId: null, toId: loc[0].id, unitId: unit.id });
     const last = await tx.$queryRaw<{ id: string; channel: string; orderRef: string; lineRef: string | null; terms: unknown }[]>(Prisma.sql`
       SELECT "id", "channel", "orderRef", "lineRef", "terms" FROM "WarehouseSaleAllocation"
       WHERE "unitId" = ${unit.id} AND "status" = 'SHIPPED' ORDER BY "shippedAt" DESC NULLS LAST LIMIT 1`);
@@ -482,7 +482,7 @@ export async function cancelShipment(
       throw conflict("LOCATION_NOT_USABLE", `L'emplacement ${loc[0].code} n'existe plus : scanner l'endroit où la paire se trouve.`, { locationRequired: true });
     }
     // The pair is physically there: the count follows the fact, even on a level that filled up meanwhile.
-    await moveOccupancyTx(tx, { fromId: null, toId: loc[0].id, force: true });
+    await moveOccupancyTx(tx, { fromId: null, toId: loc[0].id, force: true, unitId: unit.id });
     const before = String(allocation.terms?.saleStateAtAllocation ?? "");
     await applyUnitChangeTx(
       tx,

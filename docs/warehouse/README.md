@@ -23,7 +23,7 @@ Le lot 1 est **inerte pour les canaux** : aucune écriture vers Shopify, Galaxus
 
 ```
 app/warehouse/**            écrans équipe (Vue d'ensemble, Emplacements, Réception / Reprise, Rangement,
-                            Stock, Postes et imprimantes, Écarts et contrôles, Partenaires / Tarifs)
+                            Stock, Boîtes, Postes et imprimantes, Écarts et contrôles, Partenaires / Tarifs)
 app/partners/**             portail partenaire (Accueil, Mon stock, Envois, Prix et canaux,
                             Ventes et versements, Demandes et retraits)
         │  fetch

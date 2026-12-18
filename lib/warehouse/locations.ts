@@ -859,8 +859,10 @@ export type CounterDrift = {
 };
 
 /**
- * C42: compare the denormalized counters with the source of truth (units present at the address,
- * RESERVED tasks). `fix` rewrites the counters from the truth — identities are never touched.
+ * C42: compare the denormalized counters with the source of truth (what takes a place at the address, RESERVED tasks).
+ * A place is taken by a pair, or by a box in service standing there (one place, whatever it holds); a piece in its
+ * box takes none, a piece of a box standing elsewhere counts like a pair. `fix` rewrites the counters from the
+ * truth — identities are never touched.
  */
 export async function reconcileLocationCounters(
   db: WarehouseDb,
@@ -874,8 +876,16 @@ export async function reconcileLocationCounters(
         SELECT l."id" AS "locationId", l."code", l."occupiedCount", coalesce(u.n, 0)::int AS "actualOccupied",
                l."reservedCount", coalesce(t.n, 0)::int AS "actualReserved"
         FROM "WarehouseLocation" l
-        LEFT JOIN (SELECT "currentLocationId" AS id, count(*) AS n FROM "WarehouseUnit"
-                   WHERE "presence" = 'PRESENT' AND "currentSiteId" = ${input.siteId} GROUP BY 1) u ON u.id = l."id"
+        LEFT JOIN (SELECT id, sum(n) AS n FROM (
+                     SELECT wu."currentLocationId" AS id, count(*) AS n FROM "WarehouseUnit" wu
+                     LEFT JOIN "WarehouseCase" wc ON wc."id" = wu."caseId" AND wc."status" = 'ACTIVE'
+                     WHERE wu."presence" = 'PRESENT' AND wu."currentSiteId" = ${input.siteId}
+                       AND wu."currentLocationId" IS DISTINCT FROM wc."locationId"
+                     GROUP BY 1
+                     UNION ALL
+                     SELECT wc."locationId" AS id, count(*) AS n FROM "WarehouseCase" wc
+                     WHERE wc."status" = 'ACTIVE' AND wc."locationId" IS NOT NULL AND wc."siteId" = ${input.siteId}
+                     GROUP BY 1) places GROUP BY id) u ON u.id = l."id"
         LEFT JOIN (SELECT "proposedLocationId" AS id, count(*) AS n FROM "WarehousePutawayTask"
                    WHERE "status" = 'RESERVED' AND "siteId" = ${input.siteId} GROUP BY 1) t ON t.id = l."id"
         WHERE l."siteId" = ${input.siteId} AND l."holdsUnits" = true

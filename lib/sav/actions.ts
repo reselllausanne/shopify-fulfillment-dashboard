@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
 import {
+  actsAsOwner,
   addressOneLine,
   authorizeAction,
   authorizeReturnRefund,
@@ -322,7 +323,8 @@ async function planReturnRefund(args: {
   if (!ret) throw new SavActionError("Dossier de retour introuvable sur cette commande.", 404);
   const method: ReturnRefundMethod | null = input.method === "CARD" || input.method === "STORE_CREDIT" ? input.method : null;
   if (!method) throw new SavActionError("Choisir comment rembourser : sur la carte ou en avoir.");
-  const admin = args.role === "admin";
+  // Théo, or the SAV while she decides alone (2026-12-17): the doubts are hers, and so is the amount.
+  const admin = actsAsOwner(args.role);
   const country = order.shippingCountry ?? file.address?.countryCode ?? null;
   const quote = quoteReturnFile(ret, { currency: order.currency, countryCode: country });
   const asked = returnRequestDate(ret);

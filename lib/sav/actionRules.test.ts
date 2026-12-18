@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { agreementTerms, authorizeAction, authorizeReturnRefund, authorizeReturnRefuse, cancelMode, checkAddress, overSelfDecideCap, returnFileKey, returnRefundAction, returnRefundAgreementMethod, splitRefund, type Agreement } from "./actionRules";
+import { agreementTerms, authorizeAction, authorizeReturnRefund, authorizeReturnRefuse, cancelMode, checkAddress, overSelfDecideCap, returnFileKey, returnRefundAction, returnRefundAgreementMethod, savDecidesAloneNow, splitRefund, type Agreement } from "./actionRules";
 import type { SavReturnFile } from "./returnFiles";
 import type { Decision, SavLine } from "./rules";
 
 const decision = (over: Partial<Decision>): Decision => ({ action: "CANCEL", lineId: "L1", verdict: "OK", title: "t", reason: "raison", amount: 150, steps: [], ...over });
 const ask = (over: Partial<Parameters<typeof authorizeAction>[0]>) =>
-  authorizeAction({ kind: "CANCEL", lineId: "L1", amount: null, role: "sav", decisions: [decision({})], agreements: [], gesturesDone: 0, currency: "CHF", ...over });
+  authorizeAction({ kind: "CANCEL", lineId: "L1", amount: null, role: "sav", decisions: [decision({})], agreements: [], gesturesDone: 0, currency: "CHF", savDecidesAlone: false, ...over });
 const agreement = (over: Partial<Agreement> = {}): Agreement => ({ id: "R1", action: "CANCEL", lineId: "L1", amount: null, ...over });
 
 describe("who may press the button", () => {
@@ -78,7 +78,7 @@ describe("refunding a return file from the order file", () => {
     ...over,
   });
   const inTime: Input["quote"] = { withinWindow: true, days: 4, windowDays: 14, gross: 150 };
-  const refund = (over: Partial<Input> = {}) => authorizeReturnRefund({ role: "sav", file: file(), quote: inTime, agreements: [], method: "CARD", ...over });
+  const refund = (over: Partial<Input> = {}) => authorizeReturnRefund({ role: "sav", savDecidesAlone: false, file: file(), quote: inTime, agreements: [], method: "CARD", ...over });
   const agreed = (over: Partial<Agreement> = {}): Agreement => ({ id: "R1", action: "RETURN_REFUND", lineId: "111", amount: null, ...over });
   const unmatched = file({ items: [{ ...paid, unitPrice: 160, lineId: null, priceFromOrder: false }], lineIds: [] });
   const worn = file({ inspection: { condition: "worn", restocked: false, note: "semelle sale" } });
@@ -296,5 +296,40 @@ describe("a delivery address", () => {
   it("a company can stand for the name; a foreign postcode is not held to four digits", () => {
     expect(checkAddress({ ...good, lastName: "", company: "Atelier SA" }).ok).toBe(true);
     expect(checkAddress({ ...good, countryCode: "FR", zip: "74000" }).ok).toBe(true);
+  });
+});
+
+describe("the SAV decides alone (decision of 2026-12-17)", () => {
+  const alone = (over: Partial<Parameters<typeof authorizeAction>[0]>) =>
+    authorizeAction({ kind: "CANCEL", lineId: "L1", amount: null, role: "sav", decisions: [decision({ verdict: "ASK" })], agreements: [], gesturesDone: 0, currency: "CHF", ...over });
+  it("by default the SAV does what the rules marked « ask the owner »", () => {
+    expect(savDecidesAloneNow({})).toBe(true);
+    expect(savDecidesAloneNow({ SAV_DECIDES_ALONE: "0" })).toBe(false);
+    expect(alone({})).toEqual({ ok: true, requestId: null });
+    expect(alone({ kind: "GESTURE", amount: 90, decisions: [decision({ action: "GESTURE", verdict: "OK", amount: 20 })] }).ok).toBe(true);
+  });
+  it("what is not possible stays closed, and so does any other role", () => {
+    expect(alone({ decisions: [decision({ verdict: "NO", reason: "Le colis est déjà parti." })] })).toEqual({ ok: false, reason: "Le colis est déjà parti." });
+    expect(alone({ role: "logistics" }).ok).toBe(false);
+  });
+  it("switched off, the SAV is back to asking Théo", () => {
+    expect(alone({ savDecidesAlone: false }).ok).toBe(false);
+  });
+  it("while she decides alone, the 1000 CHF ceiling, a defect, a worn pair and an unknown price are hers too", () => {
+    expect(alone({ amount: 1200, decisions: [decision({})] })).toEqual({ ok: true, requestId: null });
+    expect(alone({ amount: 200, totalRefunded: 900, decisions: [decision({})] })).toEqual({ ok: true, requestId: null });
+    const paid = { title: "Nike Dunk Low Panda", size: "42", sku: "DD1391-100-42", quantity: 1, unitPrice: 150, lineId: "111", priceFromOrder: true };
+    const file = (over: Partial<SavReturnFile> = {}): Parameters<typeof authorizeReturnRefund>[0]["file"] => ({ id: "r1", localStatus: "inspected", reasonCode: "SIZE_CHANGE", reasonLabel: null, lineIds: ["111"], inspection: { condition: "ok", restocked: true, note: null }, items: [paid], requestedAt: "2026-12-08T10:00:00Z", ...over });
+    const hers = (over: Partial<Parameters<typeof authorizeReturnRefund>[0]> = {}) => authorizeReturnRefund({ role: "sav", file: file(), quote: { withinWindow: true, days: 4, windowDays: 14, gross: 150 }, agreements: [], method: "CARD", ...over });
+    expect(hers({ quote: { withinWindow: true, days: 4, windowDays: 14, gross: 1200 } })).toEqual({ ok: true, requestId: null });
+    expect(hers({ totalRefunded: 900 })).toEqual({ ok: true, requestId: null });
+    expect(hers({ file: file({ reasonCode: "DEFECTIVE_ITEM" }) })).toEqual({ ok: true, requestId: null });
+    expect(hers({ file: file({ inspection: { condition: "worn", restocked: false, note: null } }) })).toEqual({ ok: true, requestId: null });
+    expect(hers({ quote: { withinWindow: true, days: 4, windowDays: 14, gross: 0 } })).toEqual({ ok: true, requestId: null });
+    expect(hers({ file: file({ undeliverable: true }), totalRefunded: 900 })).toEqual({ ok: true, requestId: null });
+    // Still closed: a parcel not yet checked, the other role, the store credit of an undelivered parcel.
+    expect(hers({ file: file({ localStatus: "pending_receipt" }) }).ok).toBe(false);
+    expect(hers({ file: file({ undeliverable: true }), method: "STORE_CREDIT" }).ok).toBe(false);
+    expect(hers({ role: "logistics" }).ok).toBe(false);
   });
 });

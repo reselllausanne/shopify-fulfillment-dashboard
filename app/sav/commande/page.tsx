@@ -314,7 +314,7 @@ function ReplyPanel({ file, kind, lineId, initialAmount, initialAddress, onKind 
 
 type ReplyState = { kind: ReplyKind; lineId: string | null; amount: string; address: string; seq: number };
 
-function OrderCard({ file, actionsEnabled, openReturnId, onChanged, onReload }: { file: FileRow; actionsEnabled: boolean; openReturnId?: string | null; onChanged: (file: FileRow) => void; onReload: () => void }) {
+function OrderCard({ file, actionsEnabled, decidesAlone, openReturnId, onChanged, onReload }: { file: FileRow; actionsEnabled: boolean; decidesAlone: boolean; openReturnId?: string | null; onChanged: (file: FileRow) => void; onReload: () => void }) {
   const { order, assessment } = file;
   const [topic, setTopic] = useState<Topic>("STATUS");
   const [reply, setReplyState] = useState<ReplyState>({ kind: assessment.late ? "DELAY_OFFER_CANCEL" : "STATUS", lineId: null, amount: "", address: "", seq: 0 });
@@ -599,7 +599,8 @@ function OrderCard({ file, actionsEnabled, openReturnId, onChanged, onReload }: 
         <ul className="space-y-3">
           {shown.map((d) => {
             const req = requestFor(d);
-            const allowed = d.verdict === "OK" || (d.verdict === "ASK" && req?.status === "APPROVED");
+            // « Accord de Théo » cases: the SAV decides them herself (decision of 2026-12-17), unless Théo refused this very one.
+            const allowed = d.verdict === "OK" || (d.verdict === "ASK" && (req?.status === "APPROVED" || (decidesAlone && req?.status !== "REFUSED")));
             return (
               <li key={`${d.action}:${d.lineId ?? "order"}`} className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
                 <div className="flex flex-wrap items-center gap-2">
@@ -607,6 +608,8 @@ function OrderCard({ file, actionsEnabled, openReturnId, onChanged, onReload }: 
                     <Chip tone="green">Accordé par Théo</Chip>
                   ) : d.verdict === "ASK" && req?.status === "REFUSED" ? (
                     <Chip tone="red">Refusé par Théo</Chip>
+                  ) : d.verdict === "ASK" && decidesAlone ? (
+                    <Chip tone="amber">À toi de décider</Chip>
                   ) : (
                     <Chip tone={VERDICT[d.verdict].tone}>{VERDICT[d.verdict].label}</Chip>
                   )}
@@ -628,8 +631,8 @@ function OrderCard({ file, actionsEnabled, openReturnId, onChanged, onReload }: 
                 ) : null}
                 <div className="mt-2 flex flex-wrap gap-2">
                   {d.verdict === "ASK" && !req ? (
-                    <Btn variant="primary" onClick={() => setAsk(askFromDecision(d))}>
-                      Demander à Théo
+                    <Btn variant={decidesAlone ? "plain" : "primary"} onClick={() => setAsk(askFromDecision(d))}>
+                      {decidesAlone ? "Demander à Théo (si tu hésites)" : "Demander à Théo"}
                     </Btn>
                   ) : null}
                   {allowed && (d.action === "RETURN" || d.action === "WRONG_ITEM") ? (
@@ -723,6 +726,7 @@ function OrderDesk() {
   const [files, setFiles] = useState<FileRow[] | null>(null);
   const [galaxus, setGalaxus] = useState<GalaxusFile[]>([]);
   const [actionsEnabled, setActionsEnabled] = useState(false);
+  const [decidesAlone, setDecidesAlone] = useState(false);
   // "s:<Shopify id>" or "g:<Galaxus id>"; empty = the first one found.
   const [selected, setSelected] = useState("");
   const [busy, setBusy] = useState(false);
@@ -738,12 +742,13 @@ function OrderDesk() {
       setError(null);
       try {
         const url = `/api/sav/order?q=${encodeURIComponent(text)}${need ? `&deadline=${encodeURIComponent(need)}` : ""}`;
-        const r = await savApi<{ files: FileRow[]; galaxus?: GalaxusFile[]; actionsEnabled: boolean }>(url);
+        const r = await savApi<{ files: FileRow[]; galaxus?: GalaxusFile[]; actionsEnabled: boolean; decidesAlone?: boolean }>(url);
         // A slower earlier search must not overwrite a newer one.
         if (call !== lastCall.current) return;
         setFiles(r.files ?? []);
         setGalaxus(r.galaxus ?? []);
         setActionsEnabled(r.actionsEnabled === true);
+        setDecidesAlone(r.decidesAlone === true);
         if (!keepSelection) setSelected("");
         router.replace(`/sav/commande?q=${encodeURIComponent(text)}${need ? `&deadline=${encodeURIComponent(need)}` : ""}`, { scroll: false });
       } catch (err) {
@@ -816,7 +821,7 @@ function OrderDesk() {
 
       {gFile ? <GalaxusCard key={gFile.id} file={gFile} onReload={() => void search(q, deadline, true)} onChanged={(next) => setGalaxus((all) => all.map((g) => (g.id === next.id ? next : g)))} /> : null}
 
-      {file ? <OrderCard key={file.shopifyOrderId} file={file} actionsEnabled={actionsEnabled} openReturnId={params.get("retour")} onReload={() => void search(q, deadline, true)} onChanged={(next) => setFiles((all) => (all ? all.map((f) => (f.shopifyOrderId === next.shopifyOrderId ? next : f)) : all))} /> : null}
+      {file ? <OrderCard key={file.shopifyOrderId} file={file} actionsEnabled={actionsEnabled} decidesAlone={decidesAlone} openReturnId={params.get("retour")} onReload={() => void search(q, deadline, true)} onChanged={(next) => setFiles((all) => (all ? all.map((f) => (f.shopifyOrderId === next.shopifyOrderId ? next : f)) : all))} /> : null}
     </div>
   );
 }

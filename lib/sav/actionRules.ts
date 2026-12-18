@@ -46,6 +46,18 @@ export function agreementTerms(item: { action: string | null; amount: number | n
 
 export type ActorRole = "admin" | "sav" | "logistics";
 
+/**
+ * Théo, 2026-12-17: « elle peut tout faire ». The SAV decides alone the cases the rules mark "ask the owner"
+ * (a pair already on its way, outside the return window, a worn pair, a gesture above the ceiling, an express fee
+ * on an order that is not late). What stays closed for everyone is unchanged: what the rules mark "not possible",
+ * what is not yet received and checked, and every purchase (a rebuy is never the SAV's). SAV_DECIDES_ALONE=0 in the
+ * server settings gives the decision back to Théo at once (no deploy): the SAV is then asked to use « Demander à Théo ».
+ */
+export const savDecidesAloneNow = (env: NodeJS.ProcessEnv = process.env): boolean => env.SAV_DECIDES_ALONE !== "0";
+const decidesAlone = (role: ActorRole, savDecidesAlone: boolean) => role === "admin" || (role === "sav" && savDecidesAlone);
+/** Who settles the doubts and may type the amount of a return refund: Théo, and the SAV while she decides alone. */
+export const actsAsOwner = (role: ActorRole, env: NodeJS.ProcessEnv = process.env): boolean => decidesAlone(role, savDecidesAloneNow(env));
+
 /** An owner agreement that has not been used yet. */
 export type Agreement = { id: string; action: string | null; lineId: string | null; amount: number | null };
 
@@ -98,16 +110,20 @@ export function authorizeAction(input: {
   currency: string;
   /** What the shop already refunded on this order: the SAV's own ceiling counts it (SAV_SELF_DECIDE_MAX_CHF). */
   totalRefunded?: number | null;
+  /** Tests: force the setting (default: SAV_DECIDES_ALONE in the server settings, on unless "0"). */
+  savDecidesAlone?: boolean;
 }): Authorization {
   const { kind, lineId, role } = input;
   if (role !== "admin" && role !== "sav") return { ok: false, reason: "Cette action est réservée au SAV et à Théo." };
+  const owner = decidesAlone(role, input.savDecidesAlone ?? savDecidesAloneNow());
   const decision = input.decisions.find((d) => d.action === kind && sameLine(d.lineId, lineId));
   if (!decision) return { ok: false, reason: "Cette action ne s'applique pas à cette commande dans son état actuel." };
   if (decision.verdict === "NO") return { ok: false, reason: decision.reason };
   const agreement = input.agreements.find((a) => a.action === kind && sameLine(a.lineId, lineId)) ?? null;
   // Money above what the SAV decides alone: Théo's agreement on this action opens it, nothing else does.
+  // While she decides alone (2026-12-17) the ceiling is hers too: it is said in the preview, not a lock.
   const capped = (auth: Authorization): Authorization => {
-    if (!auth.ok || auth.requestId !== null || kind === "ADDRESS_CHANGE") return auth;
+    if (owner || !auth.ok || auth.requestId !== null || kind === "ADDRESS_CHANGE") return auth;
     const over = overSelfDecideCap({ role, amount: input.amount, totalRefunded: input.totalRefunded, currency: input.currency });
     if (!over) return auth;
     if (agreement) return { ok: true, requestId: agreement.id };
@@ -115,7 +131,7 @@ export function authorizeAction(input: {
   };
 
   if (decision.verdict === "ASK") {
-    if (role === "admin") return { ok: true, requestId: agreement?.id ?? null };
+    if (owner) return { ok: true, requestId: agreement?.id ?? null };
     if (!agreement) return { ok: false, reason: "Il faut l'accord de Théo : utiliser « Demander à Théo », puis revenir ici une fois l'accord donné.", ask: "AGREEMENT" };
     if (kind !== "GESTURE") return { ok: true, requestId: agreement.id };
   }
@@ -126,7 +142,7 @@ export function authorizeAction(input: {
     const ceiling = decision.amount ?? 0;
     const total = round2(input.gesturesDone + amount);
     if (total <= ceiling) return capped({ ok: true, requestId: null });
-    if (role === "admin") return { ok: true, requestId: agreement?.id ?? null };
+    if (owner) return { ok: true, requestId: agreement?.id ?? null };
     if (agreement && agreement.amount !== null && amount <= agreement.amount) return { ok: true, requestId: agreement.id };
     const done = input.gesturesDone > 0 ? ` (déjà fait sur cette commande : ${input.gesturesDone.toFixed(2)} ${input.currency})` : "";
     return {
@@ -197,12 +213,15 @@ export function authorizeReturnRefund(input: {
   /** What the shop already refunded on this order (SAV_SELF_DECIDE_MAX_CHF counts it). */
   totalRefunded?: number | null;
   currency?: string;
+  /** Tests: force the setting (default: SAV_DECIDES_ALONE in the server settings, on unless "0"). */
+  savDecidesAlone?: boolean;
 }): Authorization {
   const { role, file, quote } = input;
   if (role !== "admin" && role !== "sav") return { ok: false, reason: "Cette action est réservée au SAV et à Théo." };
   const gate = returnFileGate(file, "le remboursement");
   if (gate) return gate;
-  const admin = role === "admin";
+  // Théo, or the SAV while she decides alone (2026-12-17): the doubts are listed, the amount is theirs.
+  const admin = decidesAlone(role, input.savDecidesAlone ?? savDecidesAloneNow());
   const currency = input.currency ?? "CHF";
   const fileKey = returnFileKey(file.id);
   const covers = (a: Agreement) => a.lineId !== null && (a.lineId === fileKey || file.lineIds.includes(a.lineId));
@@ -224,7 +243,7 @@ export function authorizeReturnRefund(input: {
         ? { ok: true, requestId: forReturn?.id ?? null }
         : { ok: false, reason: "Le prix des articles du colis est introuvable sur la commande : montant à confirmer par Théo. Demander l'accord de Théo, avec le montant à rembourser.", ask: "AMOUNT" };
     }
-    const over = overSelfDecideCap({ role, amount: amountShown, totalRefunded: input.totalRefunded, currency });
+    const over = admin ? null : overSelfDecideCap({ role, amount: amountShown, totalRefunded: input.totalRefunded, currency });
     if (over) return forReturn ? { ok: true, requestId: forReturn.id, ...(forReturn.amount !== null ? { maxAmount: forReturn.amount } : {}) } : { ok: false, reason: `${over} Demander l'accord de Théo.`, ask: "AGREEMENT" };
     return { ok: true, requestId: forReturn?.id ?? null };
   }
@@ -262,7 +281,7 @@ export function authorizeReturnRefund(input: {
       doubts.push({ text, amount: false });
     }
   }
-  if (!used && !doubts.length) {
+  if (!admin && !used && !doubts.length) {
     const over = overSelfDecideCap({ role, amount: amountShown, totalRefunded: input.totalRefunded, currency });
     if (over) {
       if (forReturn) used = forReturn;

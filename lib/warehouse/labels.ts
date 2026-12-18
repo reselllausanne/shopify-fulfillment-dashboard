@@ -22,6 +22,23 @@ export type PairLabelPayload = {
   depositorCode?: string | null;
   isReprint?: boolean;
 };
+/** One label for a box of identical pieces: the QR is the box code, the pieces carry none. */
+export type CaseLabelPayload = {
+  kind: "CASE";
+  code: string;
+  title: string;
+  sizeLabel: string | null;
+  /** Never printed: the box is permanent and its content changes. Kept for jobs queued before. */
+  quantity?: number;
+  depositorCode?: string | null;
+  isReprint?: boolean;
+};
+/** Size worth printing on a box label: a bare size system (« US US ») is no size. */
+export function caseSizeText(sizeLabel: string | null | undefined): string | null {
+  const raw = String(sizeLabel ?? "").trim();
+  const rest = raw.replace(/\b(US|EU|UK|FR|IT|JP|CM|INT)\b/gi, "").trim();
+  return rest ? raw : null;
+}
 export type LocationLabelPayload = { kind: "LOCATION"; code: string; shortCode: string; locationKind: string };
 export type TestLabelPayload = { kind: "TEST"; text: string; stationCode: string; printerName: string };
 /**
@@ -29,7 +46,7 @@ export type TestLabelPayload = { kind: "TEST"; text: string; stationCode: string
  * Kept in the job so a reprint or a late agent prints exactly the same file.
  */
 export type FileLabelPayload = { kind: "FILE"; title: string; pdfBase64: string };
-export type DrawnLabelPayload = PairLabelPayload | LocationLabelPayload | TestLabelPayload;
+export type DrawnLabelPayload = PairLabelPayload | CaseLabelPayload | LocationLabelPayload | TestLabelPayload;
 export type LabelPayload = DrawnLabelPayload | FileLabelPayload;
 
 export const LABEL_PROFILES = {
@@ -203,6 +220,40 @@ export function layoutLabel(payload: DrawnLabelPayload, widthMm: number, heightM
         texts.push({ x: widthMm - 1.5 - ownerW, y: baseline, sizePt: ownerPt, text: owner, bold: true });
       }
     }
+    return { widthMm, heightMm, rects, texts };
+  }
+
+  if (payload.kind === "CASE") {
+    // QR left, right column: « BOITE » as big as fits, model, size, then the box code small at the bottom.
+    // No quantity: the box label stays for good while pieces come and go.
+    const qr = qrDark(payload.code, 1.2, heightMm / 2, 5, 22);
+    rects.push(...qr.rects);
+    const tx = 1.2 + qr.side + 2 * qr.module;
+    const tw = widthMm - tx - 1.5;
+    const capMm = (pt: number) => pt * MM_PER_PT * 0.72;
+    const head = "BOITE";
+    const headPt = fitBoldSize(head, tw, 14, 8);
+    const size = caseSizeText(payload.sizeLabel);
+    const bodyPt = 7;
+    // The model on two lines at most, cut between words: it is what the picker reads.
+    const words = sanitize(payload.title).split(/\s+/).filter(Boolean);
+    let first = "";
+    while (words.length && boldWidthMm(first ? `${first} ${words[0]}` : words[0], bodyPt) <= tw) first = first ? `${first} ${words.shift()}` : words.shift()!;
+    const titleLines = [first, words.join(" ")].filter(Boolean);
+    const body = [...titleLines, sanitize(size ? `Taille ${size}` : "")].filter(Boolean);
+    const code = sanitize(payload.code);
+    const codePt = fitBoldSize(code, tw, 6.5, 5);
+    const gap = 1.6;
+    const block = capMm(headPt) + body.length * (gap + capMm(bodyPt)) + gap + capMm(codePt);
+    let y = Math.max(capMm(headPt) + 0.8, (heightMm - block) / 2 + capMm(headPt));
+    texts.push({ x: tx, y, sizePt: headPt, text: head, bold: true });
+    for (const line of body) {
+      y += gap + capMm(bodyPt);
+      texts.push({ x: tx, y, sizePt: bodyPt, text: fitBold(line, bodyPt, tw), bold: true });
+    }
+    texts.push({ x: tx, y: y + gap + capMm(codePt), sizePt: codePt, text: fitBold(code, codePt, tw), bold: true });
+    const owner = String(payload.depositorCode ?? "").trim().toUpperCase();
+    if (/^[A-Z]{3}$/.test(owner)) texts.push({ x: 1.2, y: heightMm - 1, sizePt: DEPOSITOR_CODE_PT * 0.8, text: owner, bold: true });
     return { widthMm, heightMm, rects, texts };
   }
 
