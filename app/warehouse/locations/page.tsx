@@ -416,7 +416,14 @@ function GenerateModal({ open, onClose, onDone }: { open: boolean; onClose: () =
         )
       }
     >
-      {result ? (
+      {result && result.levelCodes.length === 0 ? (
+        <Notice tone="amber">
+          <div className="font-semibold">Aucun nouveau niveau : ces emplacements existent déjà (secteur {sector}, rangée{rowTo > rowFrom ? `s ${rowFrom} à ${rowTo}` : ` ${rowFrom}`}).</div>
+          <div className="mt-1">
+            Rien n&apos;a changé, le type de rack non plus. Pour un nouveau rack, prenez un autre code de secteur (par ex. « JEU ») ou une rangée libre.
+          </div>
+        </Notice>
+      ) : result ? (
         <Notice tone="green">
           <div className="font-semibold">
             {result.created} emplacement(s) créé(s), {result.skipped} déjà existant(s).
