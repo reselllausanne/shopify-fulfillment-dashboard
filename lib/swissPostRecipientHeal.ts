@@ -9,6 +9,7 @@
 import {
   sanitizeStreetForSwissPost,
   sanitizeSwissPostName,
+  splitSwissPostStreetAccessNote,
   truncateSwissPostName,
 } from "@/lib/swissPostRecipient";
 
@@ -73,6 +74,8 @@ function healRecipientValue(field: string, current: string): string | null {
 
 /** Comma tail of a street that the sanitizer drops (e.g. "Code bâtiment 1910"). */
 function streetCommaTail(original: string, healed: string): string | null {
+  const note = splitSwissPostStreetAccessNote(original).note;
+  if (note && !healed.includes(note)) return note;
   if (!original.includes(",")) return null;
   const tail = original.split(",").slice(1).join(",").trim();
   if (!tail || healed.includes(tail)) return null;
