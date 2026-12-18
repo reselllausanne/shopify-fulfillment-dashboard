@@ -44,6 +44,8 @@ function entrepotGroup(shipLive: boolean): NavGroup {
         links: [
           { label: "Prélèvement", href: "/warehouse/prelevement" },
           { label: shipLive ? "Emballage" : "Emballage (à blanc)", href: "/warehouse/emballage" },
+          { label: "Départ", href: "/warehouse/depart" },
+          { label: "Réception", href: "/warehouse/reception" },
           { label: "Arrivages", href: "/warehouse/receiving" },
           { label: "Rangement", href: "/warehouse/putaway" },
           { label: "Retours", href: "/warehouse/returns" },

@@ -647,6 +647,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         sizeEU: string | null;
         productName: string | null;
         purchaseDate: string | null;
+        stockxOrderNumber: string | null;
         stockxAccountKey: string | null;
       };
     } | null = null;
@@ -681,6 +682,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
             sizeEU: pkg.sizeEU ?? null,
             productName: pkg.productName ?? null,
             purchaseDate: pkg.purchaseDate ? new Date(pkg.purchaseDate).toISOString() : null,
+            stockxOrderNumber: pkg.stockxOrderNumber ?? null,
             stockxAccountKey: pkg.stockxAccountKey ?? null,
           },
         };

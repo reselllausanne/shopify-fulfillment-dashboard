@@ -309,6 +309,30 @@ export type ScanResult = {
     orderCancelledAt: string | null;
   } | null;
   shopifyMatchSuppressed?: boolean;
+  /**
+   * AWB with no pre-link: the last inbound StockX packages matched against open Shopify lines. `package` is the
+   * parcel as StockX describes it (SKU, size, name), set whenever the AWB names a known inbound package.
+   */
+  shopifyAwbFallback?: {
+    status: "exact" | "ambiguous" | "none";
+    reason?: string;
+    package?: {
+      awb: string;
+      sku: string | null;
+      sizeEU: string | null;
+      productName: string | null;
+      purchaseDate?: string | null;
+      stockxOrderNumber?: string | null;
+      stockxAccountKey?: string | null;
+    };
+  } | null;
+  /** Live StockX lookup of an unknown carrier number: the buy it belongs to, and whether a Galaxus order claims it. */
+  stockxLive?: {
+    found: boolean;
+    reason?: string;
+    stockxOrderNumber?: string | null;
+    galaxusLinked?: { galaxusOrderId: string } | null;
+  } | null;
   error?: { message?: string; code?: string };
 };
 
