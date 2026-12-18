@@ -90,7 +90,7 @@ export function linesFromUnits(units: UnitLike[], quantities: Map<string, number
         countryCode: u.countryCode,
         express: u.express,
         orderDate: u.orderedAt.toISOString(),
-        labelScreen: CHANNEL_LABEL_SCREEN[u.channel as Channel] ?? "/scan",
+        labelScreen: CHANNEL_LABEL_SCREEN[u.channel as Channel] ?? "/warehouse/emballage",
         lineQuantity: quantities.get(key) ?? 0,
         units: [],
       } satisfies ShippingLineInput);

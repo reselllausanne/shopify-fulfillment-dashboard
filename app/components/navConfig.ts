@@ -126,7 +126,10 @@ const ADMIN: NavGroup = {
   ],
 };
 
-/** Every other screen, kept reachable for the owner but out of the views. Nothing here is deleted. */
+/**
+ * Every other screen, kept reachable for the owner but out of the views. Nothing here is deleted, but a page that
+ * now redirects to a new desk is never listed (REDIRECTED_PAGES).
+ */
 const LEGACY: NavGroup = {
   key: "legacy",
   label: "Legacy",
@@ -135,7 +138,11 @@ const LEGACY: NavGroup = {
   collapsed: true,
   sections: [
     {
-      title: "Commandes",
+      // Old screens kept for the tools nobody rebuilt: Shopify matching (Reconcile, manual costs), Galaxus EDI ingest /
+      // DELR / SSCC, direct-delivery unship, Decathlon address edit, restock. The screens that only duplicated a new
+      // desk (/scan, /scan/direct-delivery, /scan/stats, /dashboard, /galaxus/dashboard, /galaxus/management) now
+      // redirect and are never listed here.
+      title: "Anciens écrans (outils)",
       links: [
         { label: "À traiter", href: "/ops/a-traiter" },
         { label: "Ancien accueil Shopify (matching)", href: "/" },
@@ -144,14 +151,6 @@ const LEGACY: NavGroup = {
         { label: "Galaxus entrepôt", href: "/galaxus/warehouse" },
         { label: "Galaxus expéditions", href: "/galaxus/warehouse-shipments" },
         { label: "Commandes Decathlon", href: "/decathlon/orders" },
-      ],
-    },
-    {
-      title: "Scan",
-      links: [
-        { label: "Scan", href: "/scan" },
-        { label: "Scan direct delivery", href: "/scan/direct-delivery" },
-        { label: "Statistiques de scan", href: "/scan/stats" },
         { label: "Restock", href: "/restock" },
       ],
     },
@@ -203,10 +202,7 @@ const LEGACY: NavGroup = {
     {
       title: "Anciens tableaux",
       links: [
-        { label: "Dashboard", href: "/dashboard" },
         { label: "Decathlon (vue générale)", href: "/decathlon" },
-        { label: "Galaxus dashboard", href: "/galaxus/dashboard" },
-        { label: "Galaxus gestion", href: "/galaxus/management" },
         { label: "Galaxus factures", href: "/galaxus/invoices" },
         { label: "Galaxus base de données", href: "/galaxus/db" },
         { label: "Écran TV", href: "/tv" },
@@ -264,6 +260,9 @@ const LEGACY: NavGroup = {
 };
 
 export const VIEW_STORAGE_KEY = "staff_nav_view_v1";
+
+/** Old pages that only send to a new desk (lot 8): /scan* once the warehouse ships for real, the rest always. */
+export const REDIRECTED_PAGES = ["/scan", "/scan/direct-delivery", "/scan/stats", "/dashboard", "/galaxus/dashboard", "/galaxus/management"] as const;
 
 const groups = (shipLive: boolean): NavGroup[] => [entrepotGroup(shipLive), SAV, ADMIN, LEGACY];
 

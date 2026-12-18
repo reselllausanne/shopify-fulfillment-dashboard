@@ -43,7 +43,7 @@ export default function ActionBar({
       </a>
 
       <a
-        href="/dashboard"
+        href="/admin"
         target="_blank"
         rel="noopener noreferrer"
         className="flex items-center justify-center gap-2 px-4 py-3 bg-orange-600 text-white rounded-lg hover:bg-orange-700 font-medium shadow"

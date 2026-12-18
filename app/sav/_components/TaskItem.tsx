@@ -9,19 +9,14 @@ import { Btn, Chip, WHO, btnCls, fieldCls, fmtDay, fmtDayTime, savApi } from "./
 export const CHANNEL_WORD: Record<string, string> = { SHOPIFY: "Shopify", GALAXUS: "Galaxus", GALAXUS_DIRECT: "Galaxus direct", GALAXUS_WAREHOUSE: "Galaxus entrepôt", DECATHLON: "Decathlon" };
 const QC_WORD: Record<string, string> = { PENDING: "contrôle à faire", QUARANTINE: "quarantaine", PASSED: "contrôlée" };
 
-/** Where the order can be looked at: the order file for Shopify and Galaxus (by its number), the channel's page otherwise. */
+/** Where the order can be looked at: the order file, whatever the channel (it searches Shopify, Galaxus and Decathlon). */
 export function orderHref(channel: string | null | undefined, orderName: string): string | null {
-  const ch = String(channel ?? "").toUpperCase();
-  if (!channel || ch.startsWith("SHOPIFY")) return `/sav/commande?q=${encodeURIComponent(orderName)}`;
-  if (ch.startsWith("GALAXUS") && /^#?\d{7,12}$/.test(orderName.trim())) return `/sav/commande?q=${encodeURIComponent(orderName.trim().replace(/^#/, ""))}`;
-  if (ch === "GALAXUS_DIRECT") return "/galaxus/direct-delivery";
-  if (ch === "GALAXUS") return "/galaxus/warehouse";
-  if (ch === "GALAXUS_WAREHOUSE") return "/galaxus/warehouse";
-  if (ch === "DECATHLON") return "/decathlon/orders";
-  return null;
+  const ref = String(channel ?? "").toUpperCase().startsWith("GALAXUS") ? orderName.trim().replace(/^#/, "") : orderName.trim();
+  if (!ref) return null;
+  return `/sav/commande?q=${encodeURIComponent(ref)}`;
 }
 
-export const orderLinkWord = (channel: string | null | undefined) => (channel && !String(channel).toUpperCase().startsWith("SHOPIFY") ? "Voir les commandes du canal" : "Fiche commande");
+export const orderLinkWord = (_channel?: string | null | undefined) => "Fiche commande";
 
 const workingDays = (n: number) => `${n} jour${n > 1 ? "s" : ""} ouvré${n > 1 ? "s" : ""}`;
 

@@ -365,7 +365,7 @@ async function shopifyDrafts(now: number, last: Map<string, VerdictRow>, warning
       rank: t.rank,
       express: p.express,
       stockxOrderNumber: p.stockxOrderNumber,
-      links: { dashboard: "/", shopifyAdmin: shopifyAdminUrl(o?.shopifyOrderId) },
+      links: { dashboard: "/admin", shopifyAdmin: shopifyAdminUrl(o?.shopifyOrderId) },
     });
   };
 
@@ -627,7 +627,7 @@ async function galaxusDrafts(now: number, last: Map<string, VerdictRow>, warehou
           rank: t.rank,
           express: Boolean(o.expressDelivery),
           stockxOrderNumber: m?.stockxOrderNumber ?? null,
-          links: { dashboard: channel === "galaxus_wh" ? "/galaxus/warehouse" : "/galaxus/direct-delivery", shopifyAdmin: null },
+          links: { dashboard: `/sav/commande?q=${encodeURIComponent(o.galaxusOrderId)}`, shopifyAdmin: null },
         });
       }
     }
