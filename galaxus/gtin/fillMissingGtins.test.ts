@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   barcodesGgBudgetLeft,
   fillMissingGtinsForProduct,
@@ -100,6 +100,9 @@ describe("barcodes.gg answers", () => {
 });
 
 describe("fillMissingGtinsForProduct", () => {
+  beforeAll(() => {
+    process.env.GTIN_FILL_MIN_INTERVAL_MS = "0";
+  });
   beforeEach(() => resetBarcodesGgBudgetForTests());
   function io(rows: GtinFillRow[]): GtinFillIo & { applied: unknown[]; notFound: string[][] } {
     const applied: unknown[] = [];
