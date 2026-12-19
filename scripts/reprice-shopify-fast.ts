@@ -90,6 +90,7 @@ const CONCURRENCY = Math.max(1, Math.min(24, Math.floor(num("concurrency", 1))))
  */
 const ONLY_DRIFTED = process.argv.includes("--only-drifted");
 const MAX_PRODUCTS = Math.max(1, Math.floor(num("max-products", 1_000_000)));
+const ONLY_PRODUCT = process.argv.find((a) => a.startsWith("--product="))?.split("=")[1]?.trim() ?? "";
 const DRIFT_WINDOW_HOURS = Math.max(1, num("drift-window-hours", 12));
 const VERIFY_BULK = process.argv.includes("--verify-bulk");
 const FULL_READ = process.argv.includes("--full-read");
@@ -349,6 +350,10 @@ async function main() {
     SHARDS > 1
       ? `AND (abs(hashtextextended(sss."shopifyProductId", 0)) % ${SHARDS}) = ${SHARD}`
       : "";
+  // --product=<shopify product id or gid>: one product only (checks, repairs).
+  const productClause = ONLY_PRODUCT
+    ? `AND sss."shopifyProductId" IN ('${ONLY_PRODUCT.replace(/[^0-9]/g, "")}', 'gid://shopify/Product/${ONLY_PRODUCT.replace(/[^0-9]/g, "")}')`
+    : "";
   const skipFreshClause = SKIP_FRESH_HOURS && !VERIFY_BULK
     ? `AND (cls."lastSyncedAt" IS NULL OR cls."lastSyncedAt" < NOW() - INTERVAL '${Math.round(SKIP_FRESH_HOURS)} hours')`
     : "";
@@ -427,6 +432,7 @@ async function main() {
       AND sss."shopifyProductId" IS NOT NULL
       ${ONLY_CLS_STOCK ? `AND cls."lastPushedStock" > 0` : ""}
       ${shardClause}
+      ${productClause}
       ${skipFreshClause}
       ${onlyUnpricedClause}
       ${onlyDriftedClause}
@@ -479,12 +485,15 @@ async function main() {
     WHERE ${INCLUDE_SOLD_OUT ? "TRUE" : "sv.stock > 0"}
       AND sv."manualLock" IS DISTINCT FROM TRUE
       AND sv."supplierVariantId" LIKE 'stx_%'
-      AND sv."gtin" IS NULL
+      -- No barcode, OR a barcode the catalogue size does not carry (first query cannot see those):
+      -- 2026-12-18 an adidas size priced 139 sold for 207 because it fell in neither query.
+      AND (sv."gtin" IS NULL OR (kv."gtin" IS DISTINCT FROM sv."gtin" AND kv."ean" IS DISTINCT FROM sv."gtin"))
       AND COALESCE(sv."standardBuyPrice", sv.price) > 0
       AND sss."syncStatus" = 'synced'
       AND sss."shopifyProductId" IS NOT NULL
       ${ONLY_CLS_STOCK ? `AND cls."lastPushedStock" > 0` : ""}
       ${shardClause}
+      ${productClause}
       ${pendingSkipFresh}
       ${pendingOnlyUnpriced}
       ${pendingOnlyDrifted}
@@ -990,6 +999,20 @@ async function main() {
     }
 
     for (const r of bucket.rows) if (!matchedSv.has(r.supplierVariantId)) variantsNoMatch += 1;
+
+    if (ONLY_PRODUCT) {
+      // --product: say what each size does (checks and repairs of one product).
+      for (const { row, node, via } of pairings) {
+        const sell = computeStxSellPrices({
+          stxRow: { deliveryType: row.deliveryType, price: row.price, standardBuyPrice: row.standardBuyPrice, expressBuyPrice: row.expressBuyPrice, supplierProductName: row.supplierProductName, supplierBrand: row.supplierBrand },
+          productHandle: row.productHandle,
+        });
+        console.log(`  [size] ${String(row.sizeEu ?? row.sizeRaw).padEnd(8)} via ${via.padEnd(7)} shopify ${node.price ?? "?"} -> ${sell.normalSell ?? "?"}  (StockX ${row.standardBuyPrice ?? row.price}, stock ${row.stock})`);
+      }
+      for (const r of bucket.rows) {
+        if (!matchedSv.has(r.supplierVariantId)) console.log(`  [size] ${String(r.sizeEu ?? r.sizeRaw).padEnd(8)} NO MATCH on the Shopify product (StockX ${r.standardBuyPrice ?? r.price}, stock ${r.stock})`);
+      }
+    }
 
     if (APPLY) await stampListingState(verified, productGid);
 
