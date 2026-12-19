@@ -24,11 +24,26 @@ import type {
 import {
   applyUnitChangeTx,
   assertExpectedVersion,
+  countCaseInBoxTx,
+  createCaseTx,
   createUnitTx,
+  ensureCaseTaskTx,
   getUnitSummary,
+  getUnitSummaries,
+  insertCaseEventTx,
+  lockCaseForRefillTx,
+  lockCaseOfPieceTx,
+  lockCasePiecesTx,
+  lockCaseTx,
   lockUnitTx,
+  MAX_CASE_QTY,
+  moveCaseTx,
   moveOccupancyTx,
+  placeCaseTx,
   releaseActiveTaskTx,
+  releaseTaskKeepBoxTx,
+  type CaseRow,
+  type UnitRow,
 } from "./units";
 
 /**
@@ -348,7 +363,8 @@ async function requireOpenBatchTx(tx: WarehouseTx, batchId: string, kind: BatchK
 export type ReceiveUnitInput = {
   opKey: string;
   batchId: string;
-  itemId: string;
+  /** Variant received. May be omitted when refilling a box (`caseCode`): the box gives it. */
+  itemId?: string | null;
   /** Expected line confirmed by the operator (otherwise matched on the variant). */
   lineId?: string | null;
   /** Override of the batch's temporary position (another cart). */
@@ -362,6 +378,12 @@ export type ReceiveUnitInput = {
   hold?: boolean;
   /** Ask for the pair label on the active station (default true). */
   print?: boolean;
+  /** Identical pieces in this box (default 1). Above 1: one box label, one unit per piece. */
+  quantity?: number | null;
+  /** New box even for a single piece (the box is permanent, refilled later). */
+  asBox?: boolean;
+  /** Existing box being refilled: the pieces join it, nothing is printed (its label is already on it). */
+  caseCode?: string | null;
 };
 
 export type ReceiveUnitResult = {
@@ -371,7 +393,89 @@ export type ReceiveUnitResult = {
   line: { id: string; lineNo: number; expectedQty: number | null; receivedQty: number } | null;
   /** SURPLUS when the box matches no expected line of a batch with a known content. */
   exception: { id: string; type: string } | null;
+  /** Box received under one label (`unit` is its first new piece). */
+  case?: ReceivedCase | null;
 };
+
+/**
+ * `quantity` pieces just added; `total` = pieces in the box now (at its place); `refilled` = box already existed;
+ * `locationShortCode` = where the box stands (a refill puts the pieces straight into it, on its shelf).
+ */
+export type ReceivedCase = { id: string; code: string; quantity: number; total: number; refilled: boolean; unitIds: string[]; locationShortCode: string | null };
+
+const REFILL_NO_PRINT: PrintOutcome = { status: "NOT_QUEUED", reason: "NO_STATION", message: "Boîte déjà étiquetée : rien à imprimer." };
+
+/**
+ * Where the pieces go: into an existing box (refill — straight into it, on its place), into a new box set down at the
+ * gesture's position, or loose there (a single pair). `placedHere`: the box took its place at the gesture's position
+ * in this gesture (new, or an old box that had none), so it is put away from here as one.
+ */
+async function boxForPiecesTx(
+  tx: WarehouseTx,
+  batch: { id: string; siteId: string; siteCode: string; ownerKind: OwnerKind; ownerPartnerId: string | null; agreementId: string | null },
+  input: { itemId?: string | null; quantity: number; asBox?: boolean; caseCode?: string | null; locationId: string; force?: boolean; ownerUnknown?: boolean }
+): Promise<{ itemId: string; box: CaseRow | null; refilled: boolean; placedHere: boolean; locationId: string }> {
+  if (input.caseCode) {
+    const c = await lockCaseForRefillTx(tx, { code: input.caseCode, siteId: batch.siteId, itemId: input.itemId });
+    // The pieces take the box's owner: a batch of another owner must not fill it (they would be sold under the wrong terms).
+    if (!input.ownerUnknown && (c.ownerKind !== batch.ownerKind || (c.ownerPartnerId ?? null) !== (batch.ownerPartnerId ?? null))) {
+      throw conflict("CONFLICT", `${c.code} appartient à un autre propriétaire que ce lot : rien n'a été ajouté. Recevoir ces pièces dans une autre boîte.`, { caseOwnerKind: c.ownerKind });
+    }
+    if (c.locationId) return { itemId: c.itemId, box: c, refilled: true, placedHere: false, locationId: c.locationId };
+    // A box recorded before boxes had a place of their own: it takes one where it is refilled.
+    await placeCaseTx(tx, c, input.locationId, { force: true });
+    return { itemId: c.itemId, box: { ...c, locationId: input.locationId }, refilled: true, placedHere: true, locationId: input.locationId };
+  }
+  if (!input.itemId) throw invalid("Variante requise.");
+  const item = await tx.$queryRaw<{ id: string; status: string }[]>(Prisma.sql`SELECT "id", "status" FROM "WarehouseItem" WHERE "id" = ${input.itemId}`);
+  if (!item[0] || item[0].status === "MERGED") throw notFound("Article");
+  if (!(input.quantity > 1 || input.asBox)) return { itemId: item[0].id, box: null, refilled: false, placedHere: false, locationId: input.locationId };
+  const owner = input.ownerUnknown
+    ? { ownerKind: "UNKNOWN" as const, ownerPartnerId: null, agreementId: null }
+    : { ownerKind: batch.ownerKind, ownerPartnerId: batch.ownerPartnerId, agreementId: batch.agreementId };
+  const created = await createCaseTx(tx, {
+    siteId: batch.siteId,
+    siteCode: batch.siteCode,
+    itemId: item[0].id,
+    originBatchId: batch.id,
+    quantity: input.quantity,
+    locationId: input.locationId,
+    ...owner,
+    force: input.force,
+  });
+  const box = await lockCaseTx(tx, { id: created.id });
+  return { itemId: item[0].id, box, refilled: false, placedHere: true, locationId: input.locationId };
+}
+
+/** The box's journal line for pieces put in it by a reception or a count, and the answer's box block. */
+async function recordPiecesInBoxTx(
+  tx: WarehouseTx,
+  target: { box: CaseRow | null; refilled: boolean },
+  input: { quantity: number; unitIds: string[]; batchId: string; gesture: "RECEIVE" | "STOCK_TAKE"; opKey: string },
+  ctx: ActorContext
+): Promise<ReceivedCase | null> {
+  const box = target.box;
+  if (!box) return null;
+  const total = await countCaseInBoxTx(tx, box.id);
+  await insertCaseEventTx(
+    tx,
+    {
+      caseId: box.id,
+      type: target.refilled ? "ADD" : "CREATE",
+      delta: input.quantity,
+      quantityAfter: total,
+      toLocationId: box.locationId,
+      batchId: input.batchId,
+      details: { gesture: input.gesture },
+      opKey: input.opKey,
+    },
+    ctx
+  );
+  const place = box.locationId
+    ? (await tx.$queryRaw<{ shortCode: string }[]>(Prisma.sql`SELECT "shortCode" FROM "WarehouseLocation" WHERE "id" = ${box.locationId}`))[0]?.shortCode ?? null
+    : null;
+  return { id: box.id, code: box.code, quantity: input.quantity, total, refilled: target.refilled, unitIds: input.unitIds, locationShortCode: place };
+}
 
 /**
  * One confirmed box = one new permanent identity. The same GTIN scanned for ten boxes gives ten
@@ -379,7 +483,8 @@ export type ReceiveUnitResult = {
  * print job).
  */
 export async function receiveUnit(db: WarehouseDb, input: ReceiveUnitInput, ctx: ActorContext): Promise<OperationResult<ReceiveUnitResult>> {
-  const received = await runOperation(db, { opKey: input.opKey, kind: "RECEIVE_UNIT", request: input, ctx }, async (tx) => {
+  const big = (input.quantity ?? 1) > 1;
+  const received = await runOperation(db, { opKey: input.opKey, kind: "RECEIVE_UNIT", request: input, ctx, timeoutMs: big ? 120_000 : undefined }, async (tx) => {
     const batch = await requireOpenBatchTx(tx, input.batchId, "RECEIVING");
     const locationId = input.locationId ?? batch.receivingLocationId;
     if (!locationId) throw invalid("Zone de réception manquante sur le lot.");
@@ -391,27 +496,40 @@ export async function receiveUnit(db: WarehouseDb, input: ReceiveUnitInput, ctx:
     if (!["RECEIVING", "CART", "QUARANTINE"].includes(loc.kind)) {
       throw conflict("WRONG_CODE_TYPE", `${loc.code} : une réception se pose en zone de réception, sur un chariot ou en quarantaine. Le rayon vient au rangement.`);
     }
-    const item = await tx.$queryRaw<{ id: string; gtin: string | null; status: string }[]>(Prisma.sql`
-      SELECT "id", "gtin", "status" FROM "WarehouseItem" WHERE "id" = ${input.itemId}`);
-    if (!item[0] || item[0].status === "MERGED") throw notFound("Article");
+    const quantity = input.quantity ?? 1;
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_CASE_QTY) throw invalid(`Quantité de la boîte : de 1 à ${MAX_CASE_QTY} pièces.`);
+    // A pair that is not new, or whose box is not perfect, is not for sale as is: it is set aside until the
+    // depositor has validated it (condition drives the hold, no second tick for the operator).
+    const needsCheck = (input.condition ?? "NEW") !== "NEW" || (input.boxCondition ?? "GOOD") !== "GOOD";
+    const hold = Boolean(input.hold) || needsCheck || loc.kind === "QUARANTINE";
+    if (input.caseCode && hold) {
+      throw conflict("UNIT_STATE_CONFLICT", "Pièces à contrôler : elles ne vont pas dans la boîte. Les recevoir à part, sans la boîte.");
+    }
+    // A box of identical pieces: one code for the box, one unit per piece, one label printed once for good. A refill
+    // puts the pieces straight into the box, on its place: nothing to put away, nothing to print.
+    const target = await boxForPiecesTx(tx, batch, { itemId: input.itemId, quantity, asBox: input.asBox, caseCode: input.caseCode, locationId: loc.id });
+    const box = target.box;
+    const item = await tx.$queryRaw<{ id: string; gtin: string | null }[]>(Prisma.sql`
+      SELECT "id", "gtin" FROM "WarehouseItem" WHERE "id" = ${target.itemId}`);
 
     // Expected line: explicit, else first open line of this variant with room left.
-    let line: { id: string; lineNo: number; expectedQty: number | null; receivedQty: number } | null = null;
-    if (input.lineId) {
-      const rows = await tx.$queryRaw<any[]>(Prisma.sql`
-        SELECT bl."id", bl."lineNo", bl."expectedQty", bl."receivedQty", bl."status",
-               (bl."itemId" = ${item[0].id} OR (bl."itemId" IS NULL AND bl."gtin" IS NOT NULL AND bl."gtin" IN (
-                  SELECT "value" FROM "WarehouseItemAlias" WHERE "itemId" = ${item[0].id} AND "namespace" = 'GTIN'))) AS "sameVariant"
-        FROM "WarehouseBatchLine" bl
-        WHERE bl."id" = ${input.lineId} AND bl."batchId" = ${batch.id} FOR UPDATE OF bl`);
-      if (!rows[0]) throw notFound("Ligne attendue");
-      // A line named by hand is still checked: a box is never counted against another variant's line.
-      if (rows[0].status !== "OPEN") throw conflict("CONFLICT", `La ligne ${rows[0].lineNo} est close : la boîte n'y est pas rattachée.`, { lineId: rows[0].id });
-      if (!rows[0].sameVariant) {
-        throw conflict("CONFLICT", `La ligne ${rows[0].lineNo} attend une autre variante que cette boîte. Rien n'a été enregistré.`, { lineId: rows[0].id, wrongVariant: true });
+    const takeLine = async (): Promise<{ id: string; lineNo: number; expectedQty: number | null; receivedQty: number } | null> => {
+      if (input.lineId) {
+        const rows = await tx.$queryRaw<any[]>(Prisma.sql`
+          SELECT bl."id", bl."lineNo", bl."expectedQty", bl."receivedQty", bl."status",
+                 (bl."itemId" = ${item[0].id} OR (bl."itemId" IS NULL AND bl."gtin" IS NOT NULL AND bl."gtin" IN (
+                    SELECT "value" FROM "WarehouseItemAlias" WHERE "itemId" = ${item[0].id} AND "namespace" = 'GTIN'))) AS "sameVariant"
+          FROM "WarehouseBatchLine" bl
+          WHERE bl."id" = ${input.lineId} AND bl."batchId" = ${batch.id} FOR UPDATE OF bl`);
+        if (!rows[0]) throw notFound("Ligne attendue");
+        // A line named by hand is still checked: a box is never counted against another variant's line.
+        if (rows[0].status !== "OPEN") throw conflict("CONFLICT", `La ligne ${rows[0].lineNo} est close : la boîte n'y est pas rattachée.`, { lineId: rows[0].id });
+        if (!rows[0].sameVariant) {
+          throw conflict("CONFLICT", `La ligne ${rows[0].lineNo} attend une autre variante que cette boîte. Rien n'a été enregistré.`, { lineId: rows[0].id, wrongVariant: true });
+        }
+        return rows[0];
       }
-      line = rows[0];
-    } else if (batch.expectedKnown) {
+      if (!batch.expectedKnown) return null;
       const rows = await tx.$queryRaw<any[]>(Prisma.sql`
         SELECT "id", "lineNo", "expectedQty", "receivedQty" FROM "WarehouseBatchLine"
         WHERE "batchId" = ${batch.id} AND "status" = 'OPEN'
@@ -419,62 +537,85 @@ export async function receiveUnit(db: WarehouseDb, input: ReceiveUnitInput, ctx:
                 SELECT "value" FROM "WarehouseItemAlias" WHERE "itemId" = ${item[0].id} AND "namespace" = 'GTIN')))
           AND ("expectedQty" IS NULL OR "receivedQty" < "expectedQty")
         ORDER BY "lineNo" LIMIT 1 FOR UPDATE`);
-      line = rows[0] ?? null;
-    }
-    const surplus = batch.expectedKnown && !line;
-    // A pair that is not new, or whose box is not perfect, is not for sale as is: it is set aside until the
-    // depositor has validated it (condition drives the hold, no second tick for the operator).
-    const needsCheck = (input.condition ?? "NEW") !== "NEW" || (input.boxCondition ?? "GOOD") !== "GOOD";
-    const hold = Boolean(input.hold) || needsCheck || loc.kind === "QUARANTINE";
+      return rows[0] ?? null;
+    };
 
-    const { unit } = await createUnitTx(
-      tx,
-      {
-        siteId: batch.siteId,
-        siteCode: batch.siteCode,
-        itemId: item[0].id,
-        // A23: an unexpected box inherits no supposed owner, price or right.
-        ownerKind: surplus ? "UNKNOWN" : batch.ownerKind,
-        ownerPartnerId: surplus ? null : batch.ownerPartnerId,
-        agreementId: surplus ? null : batch.agreementId,
-        originType: FLOW_ORIGIN[batch.flow],
-        originBatchId: batch.id,
-        originLineId: line?.id ?? null,
-        locationId: loc.id,
-        condition: input.condition,
-        boxCondition: input.boxCondition,
-        boxProfile: input.boxProfile,
-        conditionNote: input.conditionNote?.trim() || null,
-        // The operator just looked at the pair and its box to fill in their state: that IS the control. A pair
-        // with a doubt waits in quarantine, an unexpected box waits for its owner; nothing else needs a click.
-        qcState: hold ? "QUARANTINE" : surplus ? "PENDING" : "PASSED",
-        saleState: hold || surplus ? "BLOCKED" : "STORAGE_ONLY",
-        movementType: "RECEIVE",
-      },
-      ctx,
-      input.opKey
-    );
-
-    if (line) {
-      await tx.$executeRaw(Prisma.sql`
-        UPDATE "WarehouseBatchLine" SET "receivedQty" = "receivedQty" + 1, "updatedAt" = now() WHERE "id" = ${line.id}`);
-      line = { ...line, receivedQty: line.receivedQty + 1 };
-    }
+    const refillBox = box && target.refilled ? box : null;
+    let first: UnitRow | null = null;
+    let line: { id: string; lineNo: number; expectedQty: number | null; receivedQty: number } | null = null;
     let exception: ReceiveUnitResult["exception"] = null;
-    if (surplus) {
-      const id = await openExceptionTx(
+    let taskId: string | null = null;
+    const unitIds: string[] = [];
+    for (let i = 0; i < quantity; i += 1) {
+      const pieceLine = await takeLine();
+      const surplus = batch.expectedKnown && !pieceLine;
+      const { unit } = await createUnitTx(
         tx,
-        { siteId: batch.siteId, type: "SURPLUS", unitId: unit.id, batchId: batch.id, locationId: loc.id, details: { itemId: item[0].id, gtin: item[0].gtin }, opKey: `${input.opKey}:surplus` },
-        ctx
+        {
+          siteId: batch.siteId,
+          siteCode: batch.siteCode,
+          itemId: item[0].id,
+          // A23: an unexpected box inherits no supposed owner, price or right. A piece put in an existing box takes the
+          // box's own owner and terms (the box is one owner's; the surplus check still opens below).
+          ownerKind: refillBox ? refillBox.ownerKind : surplus ? "UNKNOWN" : batch.ownerKind,
+          ownerPartnerId: refillBox ? refillBox.ownerPartnerId : surplus ? null : batch.ownerPartnerId,
+          agreementId: refillBox ? refillBox.agreementId : surplus ? null : batch.agreementId,
+          originType: FLOW_ORIGIN[batch.flow],
+          originBatchId: batch.id,
+          originLineId: pieceLine?.id ?? null,
+          locationId: target.locationId,
+          condition: input.condition,
+          boxCondition: input.boxCondition,
+          boxProfile: input.boxProfile,
+          conditionNote: input.conditionNote?.trim() || null,
+          // The operator just looked at the pair and its box to fill in their state: that IS the control. A pair
+          // with a doubt waits in quarantine, an unexpected box waits for its owner; nothing else needs a click.
+          qcState: hold ? "QUARANTINE" : surplus ? "PENDING" : "PASSED",
+          saleState: hold || surplus ? "BLOCKED" : "STORAGE_ONLY",
+          movementType: "RECEIVE",
+          caseId: box?.id ?? null,
+        },
+        ctx,
+        input.opKey
       );
-      exception = { id, type: "SURPLUS" };
-    }
-    const taskId = hold
-      ? null
-      : await ensurePutawayTaskTx(tx, { unitId: unit.id, siteId: batch.siteId, batchId: batch.id, fromLocationId: loc.id, fromKind: loc.kind }, ctx);
+      unitIds.push(unit.id);
+      first ??= unit;
 
-    const print: PrintOutcome =
-      input.print === false
+      if (pieceLine) {
+        await tx.$executeRaw(Prisma.sql`
+          UPDATE "WarehouseBatchLine" SET "receivedQty" = "receivedQty" + 1, "updatedAt" = now() WHERE "id" = ${pieceLine.id}`);
+        line = { ...pieceLine, receivedQty: pieceLine.receivedQty + 1 };
+      }
+      // One surplus check per box, not one per piece.
+      if (surplus && !exception) {
+        const id = await openExceptionTx(
+          tx,
+          {
+            siteId: batch.siteId,
+            type: "SURPLUS",
+            unitId: unit.id,
+            batchId: batch.id,
+            locationId: target.locationId,
+            details: { itemId: item[0].id, gtin: item[0].gtin, ...(box ? { caseCode: box.code, quantity } : {}) },
+            opKey: `${input.opKey}:surplus`,
+          },
+          ctx
+        );
+        exception = { id, type: "SURPLUS" };
+      }
+    }
+    const unit = first!;
+    // A single pair is put away from here; a box is put away as one (one task, on one of its pieces) while it stands
+    // at the reception desk or on a cart. A box refilled on its shelf has nothing to put away.
+    if (!hold) {
+      taskId = box
+        ? await ensureCaseTaskTx(tx, box, { batchId: batch.id, firstNewUnitId: unit.id }, ctx)
+        : await ensurePutawayTaskTx(tx, { unitId: unit.id, siteId: batch.siteId, batchId: batch.id, fromLocationId: loc.id, fromKind: loc.kind }, ctx);
+    }
+
+    const print: PrintOutcome = target.refilled
+      ? REFILL_NO_PRINT
+      : input.print === false
         ? { status: "NOT_QUEUED", reason: "NO_STATION", message: "Impression non demandée." }
         : await enqueuePrintJobTx(
             tx,
@@ -490,13 +631,28 @@ export async function receiveUnit(db: WarehouseDb, input: ReceiveUnitInput, ctx:
             },
             ctx
           );
-    return { unit: await getUnitSummary(tx, unit.id), print, taskId, line, exception };
+    return {
+      unit: await getUnitSummary(tx, unit.id),
+      print,
+      taskId,
+      line,
+      exception,
+      case: await recordPiecesInBoxTx(tx, target, { quantity, unitIds, batchId: batch.id, gesture: "RECEIVE", opKey: input.opKey }, ctx),
+    };
   });
   // Whoever waits for this pair hears it (receiveHook.ts: its supplier-order line closes by itself). Never throws,
   // not even on a replayed answer stored without its pair: the reception is already committed.
   const unit = received.unit as ReceiveUnitResult["unit"] | undefined;
   if (unit?.id) {
-    await notifyUnitReceived(db, { unitId: unit.id, batchId: input.batchId, gtin: unit.itemGtin ?? null, size: unit.itemSizeLabel ?? null, actor: ctx.role ?? null });
+    const facts = (unitId: string) => ({ unitId, batchId: input.batchId, gtin: unit.itemGtin ?? null, size: unit.itemSizeLabel ?? null, actor: ctx.role ?? null });
+    await notifyUnitReceived(db, facts(unit.id));
+    const rest = (received.case?.unitIds ?? []).filter((id) => id !== unit.id);
+    // The other pieces of a box are told in the background, one after the other: the scan does not wait for them.
+    if (rest.length) {
+      void (async () => {
+        for (const id of rest) await notifyUnitReceived(db, facts(id));
+      })();
+    }
   }
   return received;
 }
@@ -534,13 +690,14 @@ export async function getCountSession(conn: WarehouseConn, sessionId: string): P
     WHERE cs."id" = ${sessionId}`);
   const s = rows[0];
   if (!s) throw notFound("Session de comptage");
-  const scans = await conn.$queryRaw<{ unitId: string; result: any; createdAt: Date }[]>(Prisma.sql`
+  // The scans and the pairs not yet scanned are read side by side, then every pair in one read (not one each).
+  const [scans, missing] = await Promise.all([
+    conn.$queryRaw<{ unitId: string; result: any; createdAt: Date }[]>(Prisma.sql`
     SELECT c."unitId", c."result", c."createdAt" FROM "WarehouseCountScan" c
     WHERE c."sessionId" = ${sessionId}
       AND NOT EXISTS (SELECT 1 FROM "WarehouseMovement" m WHERE m."unitId" = c."unitId" AND m."type" = 'VOID_SCAN')
-    ORDER BY c."createdAt" DESC LIMIT 500`);
-  const scanned = await Promise.all(scans.map(async (sc) => ({ unitId: sc.unitId, result: sc.result, scannedAt: new Date(sc.createdAt).toISOString(), unit: await getUnitSummary(conn, sc.unitId) })));
-  const missing = await conn.$queryRaw<{ id: string }[]>(Prisma.sql`
+    ORDER BY c."createdAt" DESC LIMIT 500`),
+    conn.$queryRaw<{ id: string }[]>(Prisma.sql`
     SELECT u."id" FROM "WarehouseUnit" u
     WHERE u."currentLocationId" = ${s.locationId} AND u."presence" = 'PRESENT'
       AND NOT EXISTS (SELECT 1 FROM "WarehouseCountScan" c WHERE c."sessionId" = ${sessionId} AND c."unitId" = u."id")
@@ -548,7 +705,10 @@ export async function getCountSession(conn: WarehouseConn, sessionId: string): P
         SELECT 1 FROM "WarehouseCountScan" prev
         JOIN "WarehouseCountSession" ps ON ps."id" = prev."sessionId"
         WHERE prev."unitId" = u."id" AND ps."locationId" = ${s.locationId} AND ps."status" = 'CLOSED' AND ps."id" <> ${sessionId})
-    ORDER BY u."receivedAt" LIMIT 500`);
+    ORDER BY u."receivedAt" LIMIT 500`),
+  ]);
+  const [scanUnits, notYetScanned] = await Promise.all([getUnitSummaries(conn, scans.map((sc) => sc.unitId)), getUnitSummaries(conn, missing.map((m) => m.id))]);
+  const scanned = scans.map((sc, i) => ({ unitId: sc.unitId, result: sc.result, scannedAt: new Date(sc.createdAt).toISOString(), unit: scanUnits[i] }));
   return {
     ...s,
     openedAt: iso(s.openedAt),
@@ -556,7 +716,7 @@ export async function getCountSession(conn: WarehouseConn, sessionId: string): P
     scans: scanned,
     // Derived from the scans (voided ones excluded), never from the stored counter: a stored counter drifts.
     countedUnits: scanned.length,
-    notYetScanned: await Promise.all(missing.map((m) => getUnitSummary(conn, m.id))),
+    notYetScanned,
   };
 }
 
@@ -710,7 +870,8 @@ async function recordCountScanTx(tx: WarehouseTx, session: OpenSession, unitId: 
 export type StockTakeCreateInput = {
   opKey: string;
   sessionId: string;
-  itemId: string;
+  /** Variant found. May be omitted when adding pieces to a box (`caseCode`). */
+  itemId?: string | null;
   condition?: UnitCondition;
   boxCondition?: BoxCondition;
   conditionNote?: string | null;
@@ -718,6 +879,12 @@ export type StockTakeCreateInput = {
   ownerUncertain?: boolean;
   boxProfile?: string | null;
   print?: boolean;
+  /** Identical pieces in this box (default 1). Above 1: one box label, one unit per piece. */
+  quantity?: number | null;
+  /** New box even for a single piece. */
+  asBox?: boolean;
+  /** Existing box found with more pieces: they join it, nothing is printed. */
+  caseCode?: string | null;
 };
 
 export type StockTakeCreateResult = {
@@ -727,6 +894,8 @@ export type StockTakeCreateResult = {
   /** Declared line this box was compared with (batch with a declared content), else null. */
   line: { id: string; lineNo: number; expectedQty: number | null; receivedQty: number } | null;
   exceptions: { id: string; type: string }[];
+  /** Box recorded under one label (`unit` is its first new piece). */
+  case?: ReceivedCase | null;
 };
 
 /**
@@ -735,67 +904,117 @@ export type StockTakeCreateResult = {
  * Reality wins over the configured capacity. A new box in hand is controlled by the scan itself.
  */
 export async function stockTakeCreateUnit(db: WarehouseDb, input: StockTakeCreateInput, ctx: ActorContext): Promise<OperationResult<StockTakeCreateResult>> {
-  return runOperation(db, { opKey: input.opKey, kind: "STOCK_TAKE_CREATE", request: input, ctx }, async (tx) => {
+  const quantity = input.quantity ?? 1;
+  return runOperation(db, { opKey: input.opKey, kind: "STOCK_TAKE_CREATE", request: input, ctx, timeoutMs: quantity > 1 ? 120_000 : undefined }, async (tx) => {
     const session = await requireOpenSessionTx(tx, input.sessionId, ctx);
     const batch = await requireOpenBatchTx(tx, session.batchId, "STOCK_TAKE");
-    const item = await tx.$queryRaw<{ id: string; status: string }[]>(Prisma.sql`SELECT "id", "status" FROM "WarehouseItem" WHERE "id" = ${input.itemId}`);
-    if (!item[0] || item[0].status === "MERGED") throw notFound("Article");
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_CASE_QTY) throw invalid(`Quantité de la boîte : de 1 à ${MAX_CASE_QTY} pièces.`);
     const uncertain = Boolean(input.ownerUncertain);
-    // A08: compare with the declared list when there is one. Reality wins: an undeclared box is
-    // still recorded where it stands, and flagged.
-    const line = await takeDeclaredLineTx(tx, batch.id, item[0].id);
-    const undeclared = batch.expectedKnown && !line;
-    const { unit } = await createUnitTx(
-      tx,
-      {
-        siteId: batch.siteId,
-        siteCode: batch.siteCode,
-        itemId: item[0].id,
-        ownerKind: uncertain ? "UNKNOWN" : batch.ownerKind,
-        ownerPartnerId: uncertain ? null : batch.ownerPartnerId,
-        agreementId: uncertain ? null : batch.agreementId,
-        originType: "STOCK_TAKE",
-        originBatchId: batch.id,
-        originLineId: line?.id ?? null,
-        locationId: session.locationId,
-        forceOccupancy: true,
-        condition: input.condition,
-        boxCondition: input.boxCondition,
-        boxProfile: input.boxProfile,
-        conditionNote: input.conditionNote?.trim() || null,
-        saleState: uncertain ? "BLOCKED" : "STORAGE_ONLY",
-        // The pair is in hand, on the rack, and the label is stuck now: that is the control.
-        qcState: uncertain || (input.condition ?? "NEW") !== "NEW" || (input.boxCondition ?? "GOOD") !== "GOOD" ? "PENDING" : "PASSED",
-        movementType: "STOCK_TAKE",
-      },
-      ctx,
-      input.opKey
-    );
-    await recordCountScanTx(tx, session, unit.id, "CREATED");
+    const target = await boxForPiecesTx(tx, batch, {
+      itemId: input.itemId,
+      quantity,
+      asBox: input.asBox,
+      caseCode: input.caseCode,
+      locationId: session.locationId,
+      force: true,
+      ownerUnknown: uncertain,
+    });
+    const box = target.box;
+    const item = [{ id: target.itemId }];
+    if (box && target.locationId !== session.locationId) {
+      // The box is in hand on this level while the system places it elsewhere: the count is the address (A40). It
+      // moves here whole, and what it holds is counted with it.
+      const { pieces } = await moveCaseTx(
+        tx,
+        box,
+        { id: session.locationId, siteId: session.siteId },
+        { force: true, movement: { type: "STOCK_TAKE", batchId: batch.id, reason: "Constat de reprise : adresse réelle (boîte)" } },
+        ctx,
+        input.opKey
+      );
+      for (const p of pieces) await recordCountScanTx(tx, session, p.id, "MOVED_HERE");
+      target.locationId = session.locationId;
+    } else if (box && target.refilled) {
+      // The box is in hand here: what it already holds is counted with it (one scan, the whole box).
+      for (const p of await lockCasePiecesTx(tx, box)) await recordCountScanTx(tx, session, p.id, "FOUND_HERE");
+    }
     const exceptions: { id: string; type: string }[] = [];
-    if (uncertain) {
-      exceptions.push({
-        type: "OWNER_SUSPECT",
-        id: await openExceptionTx(tx, { siteId: batch.siteId, type: "OWNER_SUSPECT", unitId: unit.id, batchId: batch.id, locationId: session.locationId, opKey: `${input.opKey}:owner` }, ctx),
-      });
+    const refillBox = box && target.refilled ? box : null;
+    let first: UnitRow | null = null;
+    let line: StockTakeCreateResult["line"] = null;
+    const unitIds: string[] = [];
+    for (let i = 0; i < quantity; i += 1) {
+      // A08: compare with the declared list when there is one. Reality wins: an undeclared box is
+      // still recorded where it stands, and flagged.
+      const pieceLine = await takeDeclaredLineTx(tx, batch.id, item[0].id);
+      if (pieceLine) line = pieceLine;
+      const undeclared = batch.expectedKnown && !pieceLine;
+      const { unit } = await createUnitTx(
+        tx,
+        {
+          siteId: batch.siteId,
+          siteCode: batch.siteCode,
+          itemId: item[0].id,
+          ownerKind: refillBox ? refillBox.ownerKind : uncertain ? "UNKNOWN" : batch.ownerKind,
+          ownerPartnerId: refillBox ? refillBox.ownerPartnerId : uncertain ? null : batch.ownerPartnerId,
+          agreementId: refillBox ? refillBox.agreementId : uncertain ? null : batch.agreementId,
+          originType: "STOCK_TAKE",
+          originBatchId: batch.id,
+          originLineId: pieceLine?.id ?? null,
+          locationId: session.locationId,
+          forceOccupancy: true,
+          condition: input.condition,
+          boxCondition: input.boxCondition,
+          boxProfile: input.boxProfile,
+          conditionNote: input.conditionNote?.trim() || null,
+          saleState: uncertain ? "BLOCKED" : "STORAGE_ONLY",
+          // The pair is in hand, on the rack, and the label is stuck now: that is the control.
+          qcState: uncertain || (input.condition ?? "NEW") !== "NEW" || (input.boxCondition ?? "GOOD") !== "GOOD" ? "PENDING" : "PASSED",
+          movementType: "STOCK_TAKE",
+          caseId: box?.id ?? null,
+        },
+        ctx,
+        input.opKey
+      );
+      unitIds.push(unit.id);
+      first ??= unit;
+      await recordCountScanTx(tx, session, unit.id, "CREATED");
+      // One check per box, not one per piece.
+      if (uncertain && i === 0) {
+        exceptions.push({
+          type: "OWNER_SUSPECT",
+          id: await openExceptionTx(tx, { siteId: batch.siteId, type: "OWNER_SUSPECT", unitId: unit.id, batchId: batch.id, locationId: session.locationId, opKey: `${input.opKey}:owner` }, ctx),
+        });
+      }
+      // Scanned onto this level: the count may pass the written capacity. No exception, the pair stays.
+      if (undeclared && !exceptions.some((e) => e.type === "SURPLUS")) {
+        exceptions.push({
+          type: "SURPLUS",
+          id: await openExceptionTx(
+            tx,
+            {
+              siteId: batch.siteId,
+              type: "SURPLUS",
+              unitId: unit.id,
+              batchId: batch.id,
+              locationId: session.locationId,
+              details: { itemId: item[0].id, undeclared: true, ...(box ? { caseCode: box.code, quantity } : {}) },
+              opKey: `${input.opKey}:surplus`,
+            },
+            ctx
+          ),
+        });
+      }
     }
-    // Scanned onto this level: the count may pass the written capacity. No exception, the pair stays.
-    if (undeclared) {
-      exceptions.push({
-        type: "SURPLUS",
-        id: await openExceptionTx(
-          tx,
-          { siteId: batch.siteId, type: "SURPLUS", unitId: unit.id, batchId: batch.id, locationId: session.locationId, details: { itemId: item[0].id, undeclared: true }, opKey: `${input.opKey}:surplus` },
-          ctx
-        ),
-      });
-    }
-    // A box left on a cart / receiving zone during a stock-take still has to be put away.
-    if (session.locationKind === "RECEIVING" || session.locationKind === "CART") {
+    const unit = first!;
+    // A pair or a box left on a cart / receiving zone during a stock-take still has to be put away (a box as one).
+    if (box) await ensureCaseTaskTx(tx, box, { batchId: batch.id, firstNewUnitId: unit.id }, ctx);
+    else if (session.locationKind === "RECEIVING" || session.locationKind === "CART") {
       await ensurePutawayTaskTx(tx, { unitId: unit.id, siteId: batch.siteId, batchId: batch.id, fromLocationId: session.locationId, fromKind: session.locationKind }, ctx);
     }
-    const print: PrintOutcome =
-      input.print === false
+    const print: PrintOutcome = target.refilled
+      ? REFILL_NO_PRINT
+      : input.print === false
         ? { status: "NOT_QUEUED", reason: "NO_STATION", message: "Impression non demandée." }
         : await enqueuePrintJobTx(
             tx,
@@ -812,7 +1031,14 @@ export async function stockTakeCreateUnit(db: WarehouseDb, input: StockTakeCreat
             ctx
           );
     const counted = await tx.$queryRaw<{ countedUnits: number }[]>(Prisma.sql`SELECT "countedUnits" FROM "WarehouseCountSession" WHERE "id" = ${session.id}`);
-    return { unit: await getUnitSummary(tx, unit.id), print, countedInSession: counted[0].countedUnits, line, exceptions };
+    return {
+      unit: await getUnitSummary(tx, unit.id),
+      print,
+      countedInSession: counted[0].countedUnits,
+      line,
+      exceptions,
+      case: await recordPiecesInBoxTx(tx, target, { quantity, unitIds, batchId: batch.id, gesture: "STOCK_TAKE", opKey: input.opKey }, ctx),
+    };
   });
 }
 
@@ -923,6 +1149,8 @@ export async function stockTakeScanUnit(
       );
     }
 
+    // A piece scanned in its box stands for the box: the whole box is counted (or moved here) with this one scan.
+    const box = await lockCaseOfPieceTx(tx, unit);
     if (here) {
       await recordCountScanTx(tx, session, unit.id, "FOUND_HERE");
       if (!unit.labelVerifiedAt) {
@@ -930,15 +1158,26 @@ export async function stockTakeScanUnit(
       }
     } else {
       await releaseActiveTaskTx(tx, unit.id, "STOCK_TAKE_MOVE");
-      await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: session.locationId, force: true });
-      await applyUnitChangeTx(
-        tx,
-        unit,
-        { presence: "PRESENT", currentLocationId: session.locationId, currentSiteId: session.siteId, labelVerifiedAt: unit.labelVerifiedAt ?? new Date() },
-        { type: "STOCK_TAKE", batchId: batch.id, reason: "Constat de reprise : adresse réelle", changes: { previousPresence: unit.presence } },
-        ctx,
-        input.opKey
-      );
+      if (box) {
+        await moveCaseTx(
+          tx,
+          box,
+          { id: session.locationId, siteId: session.siteId },
+          { force: true, movement: { type: "STOCK_TAKE", batchId: batch.id, reason: "Constat de reprise : adresse réelle (boîte)", changes: { previousPresence: unit.presence } } },
+          ctx,
+          input.opKey
+        );
+      } else {
+        await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: session.locationId, force: true, unitId: unit.id });
+        await applyUnitChangeTx(
+          tx,
+          unit,
+          { presence: "PRESENT", currentLocationId: session.locationId, currentSiteId: session.siteId, labelVerifiedAt: unit.labelVerifiedAt ?? new Date() },
+          { type: "STOCK_TAKE", batchId: batch.id, reason: "Constat de reprise : adresse réelle", changes: { previousPresence: unit.presence } },
+          ctx,
+          input.opKey
+        );
+      }
       await recordCountScanTx(tx, session, unit.id, "MOVED_HERE");
       if (countedElsewhere[0]) {
         exceptions.push({
@@ -951,6 +1190,14 @@ export async function stockTakeScanUnit(
         });
       }
       // Same rule: the scan is the address. Passing the written capacity does not open an exception.
+    }
+    // The other pieces in the box are counted with it (moved with it above when the box was elsewhere).
+    let boxCounted = 0;
+    for (const sib of box ? await lockCasePiecesTx(tx, box) : []) {
+      if (sib.id === unit.id) continue;
+      if (!(await recordCountScanTx(tx, session, sib.id, here ? "FOUND_HERE" : "MOVED_HERE"))) continue;
+      if (sib.originBatchId !== batch.id && !ownerDiffers) await takeDeclaredLineTx(tx, batch.id, sib.itemId);
+      boxCounted += 1;
     }
     if (unit.originBatchId !== batch.id && !ownerDiffers) {
       const firstInBatch = await tx.$queryRaw<{ n: number }[]>(Prisma.sql`
@@ -972,7 +1219,9 @@ export async function stockTakeScanUnit(
       unit: await getUnitSummary(tx, unit.id),
       countedInSession: await counted(),
       exceptions,
-      message: here ? "Comptée à sa place." : `Adresse corrigée : ${session.locationCode}.`,
+      message:
+        (here ? "Comptée à sa place." : `Adresse corrigée : ${session.locationCode}.`) +
+        (boxCounted ? ` Boîte : ${boxCounted + 1} pièces comptées d'un coup.` : ""),
     };
   });
 }
@@ -1035,8 +1284,8 @@ export async function closeCountSession(db: WarehouseDb, input: { sessionId: str
       await tx.$executeRaw(Prisma.sql`
         UPDATE "WarehouseBatch" SET "activeLocationId" = NULL, "updatedAt" = now() WHERE "id" = ${s.batchId} AND "activeLocationId" = ${s.locationId}`);
       if (s.locationKind === "LEVEL") await markCountedLevelFullTx(tx, s.locationId);
-      const toPrint = await tx.$queryRaw<{ id: string; labelCode: string; createdAt: Date }[]>(Prisma.sql`
-        SELECT u."id", u."labelCode", c."createdAt"
+      const scanned = await tx.$queryRaw<{ id: string; labelCode: string; createdAt: Date; caseId: string | null }[]>(Prisma.sql`
+        SELECT u."id", u."labelCode", c."createdAt", u."caseId"
         FROM "WarehouseCountScan" c
         JOIN "WarehouseUnit" u ON u."id" = c."unitId"
         WHERE c."sessionId" = ${s.id} AND c."result" = 'CREATED'
@@ -1045,7 +1294,19 @@ export async function closeCountSession(db: WarehouseDb, input: { sessionId: str
             SELECT 1 FROM "WarehousePrintJob" j
             WHERE j."objectType" = 'UNIT' AND j."objectId" = u."id" AND j."labelKind" = 'PAIR'
               AND j."status" IN ('QUEUED', 'CLAIMED', 'SENT', 'UNCERTAIN', 'CONFIRMED'))
+          AND NOT EXISTS (
+            SELECT 1 FROM "WarehousePrintJob" j JOIN "WarehouseUnit" o ON o."id" = j."objectId"
+            WHERE u."caseId" IS NOT NULL AND o."caseId" = u."caseId" AND j."objectType" = 'UNIT' AND j."labelKind" = 'PAIR'
+              AND j."status" IN ('QUEUED', 'CLAIMED', 'SENT', 'UNCERTAIN', 'CONFIRMED'))
         ORDER BY c."createdAt", c."id"`);
+      // A box of pieces has one label: its first piece carries the print job.
+      const boxes = new Set<string>();
+      const toPrint = scanned.filter((u) => {
+        if (!u.caseId) return true;
+        if (boxes.has(u.caseId)) return false;
+        boxes.add(u.caseId);
+        return true;
+      });
       for (let i = 0; i < toPrint.length; i += 1) {
         const u = toPrint[i];
         const outcome = await enqueuePrintJobTx(
@@ -1235,6 +1496,24 @@ export async function getBatchDetail(conn: WarehouseConn, batchId: string): Prom
 const VOID_SCAN_REASON = "Scan annulé avant clôture du lot";
 
 /**
+ * A box born by mistake: created by this batch and every piece it ever held voided. It gives its place back and
+ * leaves service (its code stays in the registry, it resolves to a retired box). A box with any real history stays.
+ */
+async function retireVoidedCaseTx(tx: WarehouseTx, caseId: string, batchId: string | null, opKey: string, ctx: ActorContext): Promise<void> {
+  const box = await lockCaseTx(tx, { id: caseId });
+  if (box.status !== "ACTIVE" || !batchId || box.originBatchId !== batchId) return;
+  const real = await tx.$queryRaw<{ n: number }[]>(Prisma.sql`
+    SELECT count(*)::int AS n FROM "WarehouseUnit" u
+    WHERE u."caseId" = ${box.id}
+      AND NOT EXISTS (SELECT 1 FROM "WarehouseMovement" m WHERE m."unitId" = u."id" AND m."type" = 'VOID_SCAN')`);
+  if (real[0].n > 0) return;
+  const from = box.locationId;
+  await placeCaseTx(tx, box, null);
+  await tx.$executeRaw(Prisma.sql`UPDATE "WarehouseCase" SET "status" = 'RETIRED', "retiredAt" = now(), "updatedAt" = now() WHERE "id" = ${box.id}`);
+  await insertCaseEventTx(tx, { caseId: box.id, type: "RETIRE", quantityAfter: 0, fromLocationId: from, reason: "Scans de la boîte annulés", batchId, opKey }, ctx);
+}
+
+/**
  * A box scanned twice (one physical pair) is cancelled while its receiving batch is still open or paused.
  * The row stays: the printed QR must keep resolving to this record, now out of stock, and it no longer counts
  * in the batch. Scanning the barcode again creates a new pair. Refused once the batch is closed.
@@ -1273,8 +1552,8 @@ export async function voidReceivedScan(
     if (active[0]) throw conflict("ALREADY_ALLOCATED", "Paire engagée sur une vente : traiter la réservation avant d'annuler le scan.");
 
     if (unit.presence !== "OUT") {
-      await releaseActiveTaskTx(tx, unit.id, "VOID_SCAN");
-      if (unit.presence === "PRESENT") await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: null });
+      await releaseTaskKeepBoxTx(tx, unit, "VOID_SCAN", ctx);
+      if (unit.presence === "PRESENT") await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: null, unitId: unit.id, correction: true });
       await applyUnitChangeTx(
         tx,
         unit,
@@ -1309,6 +1588,7 @@ export async function voidReceivedScan(
       SET "status" = 'DISMISSED', "resolution" = 'Scan annulé', "resolutionReason" = ${reason.slice(0, 2000)},
           "resolvedAt" = now(), "updatedAt" = now()
       WHERE "unitId" = ${unit.id} AND "status" = 'OPEN'`);
+    if (unit.caseId) await retireVoidedCaseTx(tx, unit.caseId, unit.originBatchId, input.opKey, ctx);
     return { unit: await getUnitSummary(tx, unit.id), alreadyVoided: false };
   });
   // Whoever counted this pair forgets it (receiveHook.ts: its supplier-order receipt is undone). Never throws: the void

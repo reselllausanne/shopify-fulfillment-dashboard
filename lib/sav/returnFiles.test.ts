@@ -41,6 +41,33 @@ const row = (over: Partial<ReturnRow> = {}): ReturnRow => ({
   ...over,
 });
 
+describe("a parcel that came back undelivered, as a return file", () => {
+  const back = () =>
+    row({
+      id: "u1",
+      externalReturnId: "undeliverable:9960123456",
+      returnReasonCode: "UNDELIVERABLE",
+      returnReasonLabel: "Colis non livré, revenu à l'expéditeur",
+      returnAmount: 0,
+      rawJson: { kind: "UNDELIVERABLE", lineItems: [{ title: "Nike Dunk Low Panda", sku: "DD1391-100-42", variantTitle: "42", quantity: 1, unitAmount: null }], opsInspection: { condition: "ok", restocked: true, note: null } },
+    });
+  it("is marked undeliverable, by its return id or by the kind in its data, and priced at what was paid", () => {
+    const f = toReturnFile(back(), [line()]);
+    expect(f.undeliverable).toBe(true);
+    expect(f.items[0]).toMatchObject({ lineId: "111", unitPrice: 135, priceFromOrder: true });
+    expect(toReturnFile(row({ externalReturnId: "undeliverable:1", rawJson: {} }), [line()]).undeliverable).toBe(true);
+    expect(toReturnFile(row(), [line()]).undeliverable).toBe(false);
+  });
+  it("is paid back in full: no fee on the card, no bonus as store credit", () => {
+    const q = quoteReturnFile(toReturnFile(back(), [line()]), { currency: "CHF", countryCode: "CH" });
+    expect(q).toMatchObject({ gross: 135, card: { amount: 135, fee: 0, feePercent: 0 }, storeCredit: { amount: 135, bonus: 0, bonusPercent: 0 } });
+  });
+  it("a defect takes no fee on the card and keeps the store credit bonus", () => {
+    const q = quoteReturnFile(toReturnFile(row({ returnReasonCode: "DEFECTIVE_ITEM" }), [line()]), { currency: "CHF", countryCode: "CH" });
+    expect(q).toMatchObject({ gross: 135, card: { amount: 135, fee: 0, feePercent: 0 }, storeCredit: { amount: 141.75, bonus: 6.75, bonusPercent: 5 } });
+  });
+});
+
 describe("a return file on the order file", () => {
   it("prices the article at what was paid on the order, not the catalogue price", () => {
     const f = toReturnFile(row(), [line()]);

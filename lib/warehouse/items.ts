@@ -134,6 +134,9 @@ export async function findCatalogCandidatesByGtin(conn: WarehouseConn, gtin: str
       altGtins: [],
     });
   }
+  const merged = mergeSameVariant(out);
+  out.length = 0;
+  out.push(...merged);
   // The other GTINs of each variant (US UPC, EU EAN, other suppliers' codes): shown to the operator, registered on creation.
   for (const c of out.slice(0, 5)) {
     const known = await findVariantGtins(conn, { kickdbVariantId: c.kickdbVariantId, supplierVariantId: c.supplierVariantId });
@@ -144,6 +147,45 @@ export async function findCatalogCandidatesByGtin(conn: WarehouseConn, gtin: str
       if (n && !own.has(n) && !alts.has(gtinKey(n))) alts.set(gtinKey(n), n);
     }
     c.altGtins = [...alts.values()].slice(0, MAX_VARIANT_GTINS);
+  }
+  return out;
+}
+
+/** "EU 41 1/3", "41 1/3", "eu41.5" → "411/3" / "41.5": the size written without system or spaces. */
+function bareSize(c: CatalogCandidate): string {
+  const raw = c.sizeEu ?? (c.sizeSystem === "US" ? null : c.sizeLabel) ?? "";
+  return String(raw).toLowerCase().replace(/^\s*eu\b/, "").replace(/\s+/g, "").replace(",", ".");
+}
+
+/**
+ * One pair = one choice. The same barcode is often in StockX's catalogue AND in one or two suppliers' feeds (same style
+ * code, same size, other names): shown as 3 « fiches » for one shoe. Rows of the same style code and the same size are
+ * merged into one, the StockX row first (clean name, picture), keeping a supplier row's id for the links.
+ */
+export function mergeSameVariant(candidates: CatalogCandidate[]): CatalogCandidate[] {
+  const out: CatalogCandidate[] = [];
+  const keyOf = (c: CatalogCandidate) => {
+    const style = String(c.styleCode ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    const size = bareSize(c);
+    return style && size ? `${style}|${size}` : null;
+  };
+  const rank = (c: CatalogCandidate) => (c.source === "KICKDB" ? 0 : c.imageUrl ? 1 : 2);
+  const sorted = [...candidates].sort((a, b) => rank(a) - rank(b));
+  const byKey = new Map<string, CatalogCandidate>();
+  for (const c of sorted) {
+    const key = keyOf(c);
+    const kept = key ? byKey.get(key) : undefined;
+    if (!kept) {
+      const copy = { ...c };
+      out.push(copy);
+      if (key) byKey.set(key, copy);
+      continue;
+    }
+    kept.supplierVariantId = kept.supplierVariantId ?? c.supplierVariantId;
+    kept.kickdbVariantId = kept.kickdbVariantId ?? c.kickdbVariantId;
+    kept.imageUrl = kept.imageUrl ?? c.imageUrl;
+    kept.brand = kept.brand ?? c.brand;
+    kept.colorway = kept.colorway ?? c.colorway;
   }
   return out;
 }
@@ -296,8 +338,34 @@ const norm = (v: string | null | undefined) => String(v ?? "").trim().toLowerCas
  * Candidates "agree" when they describe the same style and the same size. Different styles or
  * sizes behind one GTIN = two variants disputing a code (A12): the operator must arbitrate.
  */
+/** The words of a product name that carry meaning (brand, model, colour): lower-case, 3+ characters, no sizes. */
+function nameTokens(name: string | null | undefined): Set<string> {
+  return new Set(
+    String(name ?? "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .split(" ")
+      .filter((w) => w.length >= 3 && !/^\d+$/.test(w))
+  );
+}
+
+/**
+ * Two names describe the same shoe when they share a good part of their words. Sources word the same pair
+ * differently ("Yeezy Slide Slate Marine" / "adidas Yeezy Slide 'Slate Marine'"): only a clear miss counts.
+ */
+export function namesAgree(a: string | null | undefined, b: string | null | undefined): boolean {
+  const ta = nameTokens(a);
+  const tb = nameTokens(b);
+  if (ta.size === 0 || tb.size === 0) return true;
+  let shared = 0;
+  for (const w of ta) if (tb.has(w)) shared += 1;
+  return shared / Math.min(ta.size, tb.size) >= 0.4;
+}
+
 export function candidatesAgree(candidates: CatalogCandidate[]): boolean {
   if (candidates.length <= 1) return true;
+  // Names are compared as well as codes: a wrong barcode on one source gives another shoe's name.
+  for (let i = 1; i < candidates.length; i += 1) if (!namesAgree(candidates[0].name, candidates[i].name)) return false;
   const styles = new Set(candidates.map((c) => norm(c.styleCode)).filter(Boolean));
   const sizeKey = (c: CatalogCandidate) => norm(c.sizeUs ? `us${c.sizeUs}` : c.sizeEu ? `eu${c.sizeEu}` : c.sizeLabel);
   // KickDB (US / EU) and supplier rows (raw label) write sizes differently: compare within a source
@@ -307,7 +375,14 @@ export function candidatesAgree(candidates: CatalogCandidate[]): boolean {
 }
 
 export type GtinResolution =
-  | { status: "ITEM"; gtin: string; checksumValid: boolean; item: ItemSummary }
+  | {
+      status: "ITEM";
+      gtin: string;
+      checksumValid: boolean;
+      item: ItemSummary;
+      /** Set when the catalogue sources (StockX, suppliers) describe another shoe or size under this barcode. */
+      warning: string | null;
+    }
   | { status: "AMBIGUOUS_ITEMS"; gtin: string; checksumValid: boolean; items: ItemSummary[] }
   | { status: "CANDIDATES"; gtin: string; checksumValid: boolean; candidates: CatalogCandidate[]; agree: boolean }
   /** Carton / inner-pack code: ask for the box barcode. `containedGtin` is shown as a hint only (A15). */
@@ -358,6 +433,57 @@ async function runLiveLookup(gtin: string): Promise<{ outcome: LiveLookupOutcome
   }
 }
 
+const bareEu = (v: string | null | undefined) => String(v ?? "").toLowerCase().replace(/^\s*eu\b\.?/, "").replace(/\s+/g, "").replace(",", ".").replace(/\.0$/, "");
+const describe = (c: { name: string | null; sizeLabel: string | null; sizeEu: string | null }) =>
+  `« ${c.name ?? "?"}${c.sizeEu ? ` EU ${c.sizeEu}` : c.sizeLabel ? ` ${c.sizeLabel}` : ""} »`;
+
+/**
+ * A known barcode is cross-checked against what the catalogue sources say for it (StockX / KickDB, supplier feeds):
+ * another style code, another EU size or another name under the same code means one of them is wrong (a wrong GTIN on
+ * StockX happens). Read-only, cheap (two indexed reads), never blocks: the operator gets a warning to read the box.
+ */
+export async function itemCrossCheck(conn: WarehouseConn, gtin: string, item: ItemSummary): Promise<string | null> {
+  const variants = gtinLookupVariants(gtin);
+  if (variants.length === 0) return null;
+  try {
+    const [kick, supplier] = await Promise.all([
+      conn.$queryRaw<{ name: string | null; styleId: string | null; sizeEu: string | null }[]>(Prisma.sql`
+        SELECT p."name", p."styleId", v."sizeEu" FROM "KickDBVariant" v JOIN "KickDBProduct" p ON p."id" = v."productId"
+        WHERE (v."gtin" IN (${Prisma.join(variants)}) OR v."ean" IN (${Prisma.join(variants)})) AND v."notFound" = false LIMIT 5`),
+      conn.$queryRaw<{ name: string | null; sku: string | null; sizeRaw: string | null; providerKey: string | null }[]>(Prisma.sql`
+        SELECT "supplierProductName" AS "name", "supplierSku" AS "sku", "sizeRaw", "providerKey" FROM "SupplierVariant"
+        WHERE "gtin" IN (${Prisma.join(variants)}) LIMIT 5`),
+    ]);
+    const itemStyle = norm(item.styleCode);
+    const itemSize = bareEu(item.sizeEu ?? (item.sizeSystem === "US" ? null : item.sizeLabel));
+    const problems: string[] = [];
+    for (const k of kick) {
+      const style = norm(k.styleId);
+      const size = bareEu(k.sizeEu);
+      const nameOk = namesAgree(item.name, k.name);
+      if ((itemStyle && style && style !== itemStyle) || (itemSize && size && size !== itemSize) || !nameOk) {
+        problems.push(`StockX / KickDB : ${describe({ name: k.name, sizeLabel: null, sizeEu: k.sizeEu })}`);
+      }
+    }
+    for (const s of supplier) {
+      const style = norm(s.sku);
+      const raw = String(s.sizeRaw ?? "");
+      // Supplier sizes are compared only when written as an EU size (StockX feeds write "EU 42"); letters and US sizes are not.
+      const size = /^\s*eu\b/i.test(raw) || /^\d{2}(\.\d)?$/.test(raw.trim()) ? bareEu(raw) : "";
+      const nameOk = namesAgree(item.name, s.name);
+      if ((itemStyle && style && style !== itemStyle) || (itemSize && size && size !== itemSize) || !nameOk) {
+        const who = s.providerKey && /^stx/i.test(s.providerKey) ? "StockX" : "fournisseur";
+        problems.push(`${who} : ${describe({ name: s.name, sizeLabel: s.sizeRaw, sizeEu: null })}`);
+      }
+    }
+    if (problems.length === 0) return null;
+    const unique = [...new Set(problems)].slice(0, 3);
+    return `Les sources ne décrivent pas la même paire sous ce code-barres. Entrepôt : ${describe(item)} — ${unique.join(" ; ")}. Lisez la boîte avant de confirmer ; si l'étiquette est fausse, signalez-le.`;
+  } catch {
+    return null;
+  }
+}
+
 export const PACKAGING_GTIN_MESSAGE = "Code de carton (emballage collectif) : scanner le code-barres de la boîte, ou chercher le modèle.";
 
 /** Read-only: what does this GTIN designate? Never creates anything. */
@@ -366,7 +492,7 @@ export async function resolveGtin(conn: WarehouseConn, rawGtin: string): Promise
   if (!gtin) throw invalid("GTIN attendu : 8 à 14 chiffres, lus comme du texte (zéros initiaux conservés).");
   const checksumValid = isValidGtinChecksum(gtin);
   const items = await findItemsByGtin(conn, gtin);
-  if (items.length === 1) return { status: "ITEM", gtin, checksumValid, item: items[0] };
+  if (items.length === 1) return { status: "ITEM", gtin, checksumValid, item: items[0], warning: await itemCrossCheck(conn, gtin, items[0]) };
   if (items.length > 1) return { status: "AMBIGUOUS_ITEMS", gtin, checksumValid, items };
   // A carton code never identifies one box — unless someone registered it deliberately as an alias (handled above).
   if (isPackagingGtin(gtin)) return { status: "PACKAGING", gtin, checksumValid, containedGtin: containedUnitGtin(gtin), message: PACKAGING_GTIN_MESSAGE };

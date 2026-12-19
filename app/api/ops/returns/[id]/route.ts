@@ -5,11 +5,10 @@ import {
   fetchOrderPayment,
   fetchSuggestedRefund,
   inspectShopifyReturn,
-  refundShopifyReturn,
-  refuseShopifyReturn,
   restockInspectedShopifyReturn,
+  returnPairsFor,
+  skipReturnIntake,
   type InspectionCondition,
-  type RefundMethod,
 } from "@/shopify/returns/opsReturnFlow";
 import { returnFeeRuleFor } from "@/shopify/returns/restockingFee";
 import { prisma } from "@/app/lib/prisma";
@@ -20,14 +19,13 @@ export const dynamic = "force-dynamic";
 type Params = { params: Promise<{ id: string }> };
 
 const CONDITIONS: InspectionCondition[] = ["ok", "worn", "damaged", "wrong_item"];
-const METHODS: RefundMethod[] = ["store_credit", "original"];
 const ROLE_LABEL: Record<OpsRole, string> = { admin: "Admin", logistics: "Logistique", sav: "SAV" };
 
 const CAN: Record<string, OpsRole[]> = {
   inspect: ["admin", "logistics"],
   restock: ["admin", "sav"],
-  refund: ["admin", "sav"],
-  refuse: ["admin", "sav"],
+  pairs: ["admin", "logistics"],
+  "intake-skip": ["admin", "logistics"],
 };
 
 // Payment summary of the order (what the customer paid, what is left to refund), and the return rule for its
@@ -52,6 +50,14 @@ export async function POST(req: NextRequest, { params }: Params) {
   const { id } = await params;
   const body = await req.json().catch(() => ({}));
   const action = String(body?.action ?? "");
+  // One door for the money: a returned pair is refunded (or refused) only from the SAV order sheet
+  // (`/sav/commande`, action RETURN_REFUND), never from this console.
+  if (action === "refund" || action === "refuse") {
+    return NextResponse.json(
+      { ok: false, message: "Remboursement uniquement depuis la fiche SAV (/sav/commande)." },
+      { status: 403 },
+    );
+  }
   const role = await getOpsRoleFromRequest(req);
   if (!role || !CAN[action]?.includes(role)) {
     return NextResponse.json({ ok: false, message: "Action non autorisée pour ce compte" }, { status: 403 });
@@ -65,17 +71,16 @@ export async function POST(req: NextRequest, { params }: Params) {
         await inspectShopifyReturn({ id, condition, boxOk: Boolean(body?.boxOk), note: String(body?.note ?? ""), by }),
       );
     }
+    if (action === "pairs") {
+      return NextResponse.json(await returnPairsFor({ id }));
+    }
+    if (action === "intake-skip") {
+      return NextResponse.json(await skipReturnIntake({ id, by }));
+    }
     if (action === "restock") {
       return NextResponse.json(await restockInspectedShopifyReturn({ id, by }));
     }
-    if (action === "refund") {
-      const method = String(body?.method ?? "") as RefundMethod;
-      if (!METHODS.includes(method)) throw new OpsReturnError("Méthode inconnue");
-      return NextResponse.json(
-        await refundShopifyReturn({ id, method, amount: Number(body?.amount), reason: String(body?.reason ?? ""), by }),
-      );
-    }
-    return NextResponse.json(await refuseShopifyReturn({ id, reason: String(body?.reason ?? ""), by }));
+    throw new OpsReturnError("Action inconnue");
   } catch (error) {
     if (error instanceof OpsReturnError) {
       return NextResponse.json({ ok: false, message: error.message }, { status: error.status });

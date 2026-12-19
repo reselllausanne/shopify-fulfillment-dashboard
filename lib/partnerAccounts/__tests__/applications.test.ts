@@ -74,6 +74,9 @@ describe("applications", () => {
     expect(db.tables.partnerUser[0]).toMatchObject({ email: "lea@sneaker-corner.ch", accountRole: "OWNER", status: "INVITED", partnerId: res.partner.id });
     expect(db.tables.partnerApplication[0]).toMatchObject({ status: "ACCEPTED", partnerId: res.partner.id, decidedBy: "staff:admin" });
     expect(sent[0].to).toBe("lea@sneaker-corner.ch");
+    // Version 1 of the deposit agreement, ACTIVE, with the defaults: his pairs can be received and sold at once.
+    expect(db.tables.warehouseDepositAgreement).toHaveLength(1);
+    expect(db.tables.warehouseDepositAgreement[0]).toMatchObject({ partnerId: res.partner.id, version: 1, status: "ACTIVE", saleAllowed: true, commissionRate: null, payoutFrequency: "BIWEEKLY", returnWindowDays: 14, minPayoutRappen: 5000 });
   });
 
   it("accept is refused when the key exists in any case, and nothing is left half done", async () => {
@@ -93,6 +96,7 @@ describe("applications", () => {
     // the public form drops it; staff may still receive the same person through another application row
     db.tables.partnerApplication.push({ id: "app-1", kind: "PERSON", companyName: null, contactName: "Léa", email: "lea@sneaker-corner.ch", phone: "+41 79 1", expectedVolume: "UNDER_50", categories: ["OTHER"], note: null, status: "PENDING", ipHash: "h", createdAt: T0, decidedAt: null, decidedBy: null, decisionNote: null, partnerId: null });
     await expect(acceptApplication(db.as(), { id: "app-1", key: "LEA", decidedBy: "staff:admin" }, { now: T0, mailer })).rejects.toMatchObject({ code: "EMAIL_TAKEN" });
+    expect(db.tables.warehouseDepositAgreement).toHaveLength(0);
     expect(db.tables.partnerApplication[0].status).toBe("PENDING");
     expect(db.tables.partner.map((p) => p.key)).toEqual(["OTHER"]);
   });

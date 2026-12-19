@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
 import { getPartnerSession } from "@/app/lib/partnerAuth";
+import { dropshippingGuard } from "@/lib/partnerPortal/dropshippingGuard";
 import {
   normalizeSize,
   normalizeSku,
@@ -71,6 +72,8 @@ export async function POST(req: NextRequest) {
     if (!session) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+    const dropshippingBlocked = dropshippingGuard(session);
+    if (dropshippingBlocked) return dropshippingBlocked;
     const partnerKey = normalizeProviderKey(session.partnerKey);
     if (!partnerKey) {
       return NextResponse.json(

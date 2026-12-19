@@ -6,8 +6,8 @@ import type { PostEvent } from "@/app/api/admin/post-alerts/route";
 import type { PostAlertReport, PostAlertRow } from "@/lib/lostParcel/postAlerts";
 import { POST_ALERT_LABEL, type PostAlertKind } from "@/lib/lostParcel/postAlertRules";
 
-export const POST_KINDS: PostAlertKind[] = ["RETURNED", "STUCK", "PICKUP", "NOT_POSTED"];
-const SHORT: Record<PostAlertKind, string> = { RETURNED: "Colis retour", STUCK: "Bloqué en route", PICKUP: "Pas retiré", NOT_POSTED: "Jamais déposé" };
+export const POST_KINDS: PostAlertKind[] = ["RETURNED", "STUCK", "PICKUP", "NOT_POSTED", "NOT_HANDED_OVER"];
+const SHORT: Record<PostAlertKind, string> = { RETURNED: "Colis retour", STUCK: "Bloqué en route", PICKUP: "Pas retiré", NOT_POSTED: "Jamais déposé", NOT_HANDED_OVER: "Pas scanné au départ" };
 const FIRST = 30;
 const when = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString("fr-CH", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Zurich" }) : "";

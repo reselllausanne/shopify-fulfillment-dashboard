@@ -6,7 +6,7 @@ import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { BOX_PROFILE_LABEL, LEVEL_BADGE, LEVEL_PROFILES } from "@/lib/warehouse/boxProfiles";
 import type { PutawayIssue } from "@/lib/warehouse/heal";
 import type { CounterDrift, SiteStructure } from "@/lib/warehouse/locations";
-import { FAMILY_LABEL, PRODUCT_FAMILIES, familyLabel, type ProductFamily } from "@/lib/warehouse/productFamily";
+import { LEVEL_FAMILIES, LEVEL_FAMILY_LABEL, familyLabel, type LevelFamily } from "@/lib/warehouse/productFamily";
 import type { PrintOutcome } from "@/lib/warehouse/printing";
 import type { LocationSummary, UnitSummary } from "@/lib/warehouse/types";
 import { errorMessage, newOpKey, whGet, whPatch, whPost, whUrl } from "../_lib/api";
@@ -416,7 +416,14 @@ function GenerateModal({ open, onClose, onDone }: { open: boolean; onClose: () =
         )
       }
     >
-      {result ? (
+      {result && result.levelCodes.length === 0 ? (
+        <Notice tone="amber">
+          <div className="font-semibold">Aucun nouveau niveau : ces emplacements existent déjà (secteur {sector}, rangée{rowTo > rowFrom ? `s ${rowFrom} à ${rowTo}` : ` ${rowFrom}`}).</div>
+          <div className="mt-1">
+            Rien n&apos;a changé, le type de rack non plus. Pour un nouveau rack, prenez un autre code de secteur (par ex. « JEU ») ou une rangée libre.
+          </div>
+        </Notice>
+      ) : result ? (
         <Notice tone="green">
           <div className="font-semibold">
             {result.created} emplacement(s) créé(s), {result.skipped} déjà existant(s).
@@ -442,8 +449,8 @@ function GenerateModal({ open, onClose, onDone }: { open: boolean; onClose: () =
             {num("capacityPerLevel", "Paires par niveau")}
             <Field label="Type de rack">
               <select value={f.productFamily} onChange={(e) => setF({ ...f, productFamily: e.target.value })} className={inputCls}>
-                {PRODUCT_FAMILIES.map((v) => (
-                  <option key={v} value={v}>{FAMILY_LABEL[v]}</option>
+                {LEVEL_FAMILIES.map((v) => (
+                  <option key={v} value={v}>{LEVEL_FAMILY_LABEL[v]}</option>
                 ))}
               </select>
             </Field>
@@ -843,8 +850,8 @@ function FormatModal({ open, levels, onClose, onDone }: { open: boolean; levels:
 
 // ───────────── page ─────────────
 
-function FamilyModal({ open, levels, onClose, onDone }: { open: boolean; levels: LocationSummary[]; onClose: () => void; onDone: (n: number, family: ProductFamily) => void }) {
-  const [value, setValue] = useState<ProductFamily>("SHOES");
+function FamilyModal({ open, levels, onClose, onDone }: { open: boolean; levels: LocationSummary[]; onClose: () => void; onDone: (n: number, family: LevelFamily) => void }) {
+  const [value, setValue] = useState<LevelFamily>("SHOES");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const occupied = levels.reduce((n, l) => n + l.occupiedCount, 0);
@@ -863,10 +870,10 @@ function FamilyModal({ open, levels, onClose, onDone }: { open: boolean; levels:
   return (
     <Modal open={open} onClose={onClose} title={`Type de rack : ${plural(levels.length, "niveau", "niveaux")}`}>
       <div className="space-y-3">
-        <Field label="Réservé à" hint="Seuls les articles de ce type seront rangés sur ces niveaux, et ils n'iront pas ailleurs.">
-          <select value={value} onChange={(e) => setValue(e.target.value as ProductFamily)} className={inputCls}>
-            {PRODUCT_FAMILIES.map((f) => (
-              <option key={f} value={f}>{FAMILY_LABEL[f]}</option>
+        <Field label="Réservé à" hint="Seuls les articles de ce type seront rangés sur ces niveaux, et ils n'iront pas ailleurs. « Boîtes » : uniquement des boîtes de pièces identiques, jamais de paires.">
+          <select value={value} onChange={(e) => setValue(e.target.value as LevelFamily)} className={inputCls}>
+            {LEVEL_FAMILIES.map((f) => (
+              <option key={f} value={f}>{LEVEL_FAMILY_LABEL[f]}</option>
             ))}
           </select>
         </Field>
@@ -1279,7 +1286,7 @@ function LocationsInner() {
                                     </label>
                                     {l.productFamily !== "SHOES" ? (
                                       <Chip tone="amber" title={`Réservé à : ${familyLabel(l.productFamily)}`} className="!px-1 !py-0 !text-[10px]">
-                                        {l.productFamily === "POKEMON" ? "Poké" : l.productFamily === "APPAREL" ? "Vêt." : "Jeux"}
+                                        {l.productFamily === "POKEMON" ? "Poké" : l.productFamily === "APPAREL" ? "Vêt." : l.productFamily === "BOXES" ? "Boîtes" : "Jeux"}
                                       </Chip>
                                     ) : null}
                                     {LEVEL_BADGE[l.sizeProfile] ? (
@@ -1401,7 +1408,7 @@ function LocationsInner() {
         onDone={(n, family) => {
           setFamilyOpen(false);
           setSelected(new Set());
-          setFlash({ tone: "green", text: `${plural(n, "niveau", "niveaux")} : type « ${FAMILY_LABEL[family]} ».` });
+          setFlash({ tone: "green", text: `${plural(n, "niveau", "niveaux")} : type « ${LEVEL_FAMILY_LABEL[family]} ».` });
           if (row) void loadLevels(row, null);
         }}
       />

@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import * as batches from "../batches";
 import * as boxRules from "../boxRules";
+import * as cases from "../cases";
 import * as heal from "../heal";
 import * as inbound from "../inbound";
 import { isSalesLinkEnabled, isWarehouseWritesEnabled, warehouseFlagsSnapshot } from "../config";
@@ -8,6 +9,7 @@ import { WarehouseError, invalid } from "../errors";
 import * as exceptions from "../exceptions";
 import * as imports from "../imports";
 import * as items from "../items";
+import * as gtinSecondOpinion from "../gtinSecondOpinion";
 import * as journal from "../journal";
 import { LABEL_PROFILES, renderLabelSvg, renderLabelsPdf, type LabelPayload } from "../labels";
 import * as locations from "../locations";
@@ -17,12 +19,18 @@ import { getOverview, getStockReconciliation } from "../overview";
 import * as pricing from "../pricing";
 import * as printing from "../printing";
 import * as putaway from "../putaway";
+import * as receptionDesk from "../receptionDesk";
 import * as saleLines from "../saleLines";
+import * as ownPrices from "../ownPrices";
+import * as returnIntake from "../returnIntake";
 import * as sales from "../sales";
+import { departure } from "../departureHook";
 import { getShippingBoardSince, reserveForShipping, scanForShipping, searchShipping } from "../shipping";
 import { getShopStockGaps, toStockScope } from "../shopStock";
+import { surplusLookup } from "../surplus";
 import * as transfers from "../transfers";
 import * as units from "../units";
+import { returnDeskSeen } from "../returnDesk";
 import { openReturnTask } from "../returnHook";
 import {
   bool,
@@ -163,6 +171,39 @@ const routes: StaffRoute[] = [
   { method: "GET", path: "shipping/board", handler: (c) => getShippingBoardSince(c.db, { fresh: c.query.get("fresh") === "1", since: c.query.get("v") }) },
   { method: "GET", path: "shipping/scan", handler: (c) => scanForShipping(c.db, c.query.get("code") ?? "", { shared: true }) },
   { method: "GET", path: "shipping/search", handler: (c) => searchShipping(c.query.get("q") ?? "") },
+  // The order book's side of the surplus verdict (lib/warehouse/surplus.ts): every unit the code ever named, and the
+  // catalogue barcode of a StockX SKU + size when the parcel carries none.
+  { method: "GET", path: "shipping/surplus", handler: (c) => surplusLookup({ code: c.query.get("code") ?? "", sku: str(c.query.get("sku")), size: str(c.query.get("size")) }) },
+  // ---- reception desk ----
+  { method: "GET", path: "reception/today", handler: (c) => receptionDesk.listReceivedToday(c.db, reqStr(c.query.get("siteId"), "Site")) },
+  {
+    method: "POST",
+    path: "reception/receive",
+    operator: true,
+    handler: (c) =>
+      afterIssue(
+        c,
+        receptionDesk.deskReceive(
+          c.db,
+          {
+            opKey: reqStr(c.body.opKey, "opKey"),
+            siteId: reqStr(c.body.siteId, "Site"),
+            itemId: reqStr(c.body.itemId, "Variante"),
+            ownerKind: c.body.ownerKind === "PARTNER" ? "PARTNER" : "OWN",
+            ownerPartnerId: str(c.body.ownerPartnerId) ?? null,
+            grade: reqStr(c.body.grade, "Grade") as receptionDesk.DeskGrade,
+            boxCondition: (str(c.body.boxCondition) as any) ?? null,
+            note: str(c.body.note) ?? null,
+            boxProfile: str(c.body.boxProfile) ?? null,
+            print: c.body.print === undefined ? true : bool(c.body.print),
+          },
+          c.ctx
+        )
+      ),
+  },
+  // The door: what left today and what is still here (lib/warehouse/departure.ts).
+  { method: "GET", path: "shipping/depart", handler: () => departure.board() },
+  { method: "POST", path: "shipping/depart", operator: true, handler: (c) => departure.scan(c.db, { code: reqStr(c.body.code, "Code") }, c.ctx) },
   {
     method: "POST",
     path: "shipping/reserve",
@@ -408,6 +449,17 @@ const routes: StaffRoute[] = [
   { method: "GET", path: "items/search", handler: (c) => items.searchItems(c.db, c.query.get("q") ?? "", int(c.query.get("limit")) ?? 25) },
   { method: "GET", path: "items/catalog", handler: (c) => items.searchCatalog(c.db, c.query.get("q") ?? "", int(c.query.get("limit")) ?? 80) },
   {
+    // Second opinion (Google) on a barcode the catalogue names: read-only, asked by the scan screen in the background.
+    method: "GET",
+    path: "items/gtin-check",
+    handler: (c) =>
+      gtinSecondOpinion.secondOpinion(c.query.get("gtin") ?? "", {
+        name: c.query.get("name") ?? "",
+        styleCode: c.query.get("style"),
+        brand: c.query.get("brand"),
+      }),
+  },
+  {
     method: "POST",
     path: "items/:id/remember-gtin",
     operator: true,
@@ -529,8 +581,8 @@ const routes: StaffRoute[] = [
     path: "units/:id/label",
     handler: async (c) => {
       const payload = await printing.buildPairLabelPayload(c.db, c.params.id, bool(c.query.get("reprint")));
-      // The fallback PDF follows the same rule as the station queue (C01).
-      await journal.assertLabelProtected(c.db, payload.code);
+      // The fallback PDF follows the same rule as the station queue (C01). A box label names the box, not a pair identity.
+      if (payload.kind === "PAIR") await journal.assertLabelProtected(c.db, payload.code);
       return labelFile([{ payload, widthMm: LABEL_PROFILES.PAIR.widthMm, heightMm: LABEL_PROFILES.PAIR.heightMm }], str(c.query.get("format")), `etiquette-${payload.code.slice(0, 8)}`);
     },
   },
@@ -570,7 +622,7 @@ const routes: StaffRoute[] = [
         case "relocate":
           return putaway.relocateUnit(
             c.db,
-            { ...base, toLocationId: reqStr(c.body.toLocationId, "Destination"), force: bool(c.body.force), acceptProfileMismatch: bool(c.body.acceptProfileMismatch), acceptManualFull: bool(c.body.acceptManualFull) },
+            { ...base, toLocationId: reqStr(c.body.toLocationId, "Destination"), force: bool(c.body.force), acceptProfileMismatch: bool(c.body.acceptProfileMismatch), acceptManualFull: bool(c.body.acceptManualFull), pieceOnly: bool(c.body.pieceOnly) },
             c.ctx
           );
         case "duplicate-label":
@@ -581,6 +633,90 @@ const routes: StaffRoute[] = [
           return printing.confirmUnitLabelScan(c.db, { opKey: base.opKey, unitId: base.unitId }, c.ctx);
         case "external-ref":
           return units.addUnitExternalRef(c.db, { unitId: base.unitId, namespace: reqStr(c.body.namespace, "Type de référence"), value: reqStr(c.body.value, "Valeur"), note: base.note });
+        default:
+          throw new WarehouseError("NOT_FOUND", "Geste inconnu.", 404);
+      }
+    },
+  },
+
+  // ---- boxes of identical pieces (« Boîtes ») ----
+  {
+    method: "GET",
+    path: "cases",
+    handler: (c) =>
+      cases.listCases(c.db, {
+        siteId: str(c.query.get("siteId")) ?? null,
+        search: str(c.query.get("search")) ?? null,
+        status: (str(c.query.get("status")) as any) ?? null,
+        limit: int(c.query.get("limit")) ?? null,
+      }),
+  },
+  {
+    method: "POST",
+    path: "cases",
+    operator: true,
+    handler: (c) =>
+      afterIssue(
+        c,
+        cases.createCase(
+          c.db,
+          {
+            opKey: reqStr(c.body.opKey, "opKey"),
+            siteId: reqStr(c.body.siteId, "Site"),
+            itemId: reqStr(c.body.itemId, "Article"),
+            locationId: reqStr(c.body.locationId, "Emplacement"),
+            quantity: reqInt(c.body.quantity, "Pièces dans la boîte"),
+            ownerKind: (str(c.body.ownerKind) as any) ?? null,
+            ownerPartnerId: str(c.body.ownerPartnerId) ?? null,
+            condition: (str(c.body.condition) as any) ?? null,
+            note: str(c.body.note) ?? null,
+            print: c.body.print === undefined ? true : bool(c.body.print),
+            acceptManualFull: bool(c.body.acceptManualFull),
+          },
+          c.ctx
+        )
+      ),
+  },
+  { method: "GET", path: "cases/:code", handler: (c) => cases.getCaseDetail(c.db, c.params.code) },
+  {
+    method: "GET",
+    path: "cases/:code/label",
+    handler: async (c) => {
+      const box = await cases.getCaseDetail(c.db, c.params.code);
+      // A box label names the box, not a pair identity: no journal rule (its pieces are journaled one by one).
+      const { siteId: _site, ...payload } = await printing.buildCaseLabelPayload(c.db, box.id, bool(c.query.get("reprint")));
+      return labelFile([{ payload, widthMm: LABEL_PROFILES.PAIR.widthMm, heightMm: LABEL_PROFILES.PAIR.heightMm }], str(c.query.get("format")), `etiquette-${box.code}`);
+    },
+  },
+  {
+    method: "POST",
+    path: "cases/:code/:action",
+    operator: true,
+    handler: async (c) => {
+      const opKey = reqStr(c.body.opKey, "opKey");
+      const code = c.params.code;
+      const note = str(c.body.note) ?? null;
+      switch (c.params.action) {
+        case "add":
+          return afterIssue(c, cases.addToCase(c.db, { opKey, code, quantity: reqInt(c.body.quantity, "Pièces ajoutées"), condition: (str(c.body.condition) as any) ?? null, note }, c.ctx));
+        case "remove":
+          return cases.removeFromCase(
+            c.db,
+            { opKey, code, quantity: reqInt(c.body.quantity, "Pièces retirées"), outReason: reqStr(c.body.outReason, "Motif de sortie") as any, reason: reqStr(c.body.reason, "Motif"), note },
+            c.ctx
+          );
+        case "count":
+          return afterIssue(c, cases.countCase(c.db, { opKey, code, counted: reqInt(c.body.counted, "Nombre compté"), reason: str(c.body.reason) ?? null, note }, c.ctx));
+        case "move":
+          return cases.moveCase(
+            c.db,
+            { opKey, code, toLocationId: reqStr(c.body.toLocationId, "Destination"), reason: str(c.body.reason) ?? null, acceptManualFull: bool(c.body.acceptManualFull), force: bool(c.body.force) },
+            c.ctx
+          );
+        case "print":
+          return cases.reprintCaseLabel(c.db, { opKey, code, reason: reqStr(c.body.reason, "Motif de réimpression") }, c.ctx);
+        case "retire":
+          return cases.retireCase(c.db, { opKey, code, reason: reqStr(c.body.reason, "Motif") }, c.ctx);
         default:
           throw new WarehouseError("NOT_FOUND", "Geste inconnu.", 404);
       }
@@ -666,7 +802,7 @@ const routes: StaffRoute[] = [
           {
             opKey: reqStr(c.body.opKey, "opKey"),
             batchId: c.params.id,
-            itemId: reqStr(c.body.itemId, "Variante"),
+            itemId: str(c.body.caseCode) ? str(c.body.itemId) ?? null : reqStr(c.body.itemId, "Variante"),
             lineId: str(c.body.lineId) ?? null,
             locationId: str(c.body.locationId) ?? null,
             condition: str(c.body.condition) as any,
@@ -675,6 +811,9 @@ const routes: StaffRoute[] = [
             boxProfile: str(c.body.boxProfile) ?? null,
             hold: bool(c.body.hold),
             print: c.body.print === undefined ? true : bool(c.body.print),
+            quantity: int(c.body.quantity) ?? null,
+            asBox: bool(c.body.asBox),
+            caseCode: str(c.body.caseCode) ?? null,
           },
           c.ctx
         )
@@ -699,13 +838,16 @@ const routes: StaffRoute[] = [
           {
             opKey: reqStr(c.body.opKey, "opKey"),
             sessionId: c.params.id,
-            itemId: reqStr(c.body.itemId, "Variante"),
+            itemId: str(c.body.caseCode) ? str(c.body.itemId) ?? null : reqStr(c.body.itemId, "Variante"),
             condition: str(c.body.condition) as any,
             boxCondition: str(c.body.boxCondition) as any,
             conditionNote: str(c.body.conditionNote) ?? null,
             boxProfile: str(c.body.boxProfile) ?? null,
             ownerUncertain: bool(c.body.ownerUncertain),
             print: c.body.print === undefined ? true : bool(c.body.print),
+            quantity: int(c.body.quantity) ?? null,
+            asBox: bool(c.body.asBox),
+            caseCode: str(c.body.caseCode) ?? null,
           },
           c.ctx
         )
@@ -1166,6 +1308,9 @@ const routes: StaffRoute[] = [
       const kind = c.body.kind === "SHIPMENT_CANCELLED" ? "SHIPMENT_CANCELLED" : "CUSTOMER_RETURN";
       const returnRef = str(c.body.returnRef) ?? null;
       const note = str(c.body.note) ?? null;
+      // The desk says what it saw in the four words of the return file (ok / worn / damaged / wrong_item); the older
+      // callers still send a control state.
+      const seen = returnDeskSeen(str(c.body.condition) ?? null, str(c.body.qcState) ?? null, c.body.boxOk);
       const r = await sales.returnUnitToStock(
         c.db,
         {
@@ -1173,9 +1318,9 @@ const routes: StaffRoute[] = [
           unitId: reqStr(c.body.unitId, "Paire"),
           locationId: reqStr(c.body.locationId, "Emplacement"),
           kind,
-          qcState: (str(c.body.qcState) as any) ?? "PENDING",
-          condition: str(c.body.condition) as any,
-          boxCondition: str(c.body.boxCondition) as any,
+          qcState: seen.qcState,
+          condition: seen.condition,
+          boxCondition: seen.boxCondition,
           returnRef,
           note,
         },
@@ -1204,11 +1349,79 @@ const routes: StaffRoute[] = [
           labelCode: r.pair.labelCode,
           warehouseUnitId: r.unitId,
           soldChf,
+          ...(seen.inspection ? { inspection: { ...seen.inspection, note, by: c.ctx.operatorId ?? c.ctx.role, at: new Date().toISOString(), restocked: seen.qcState === "PASSED" } } : {}),
         },
         by: c.ctx.role,
       });
       const savTask = opened.task;
-      return { ...r, savTask, savTaskError: opened.error };
+      // Back at the receiving zone and checked: its rack level is reserved now (its family, same model first), or
+      // the answer says no level of its family has room (a rack has to be added).
+      let placed: Awaited<ReturnType<typeof returnIntake.placeReturnedPair>> | null = null;
+      if (r.putawayTaskId) {
+        try {
+          const u = await units.getUnitSummary(c.db, r.unitId);
+          placed = await returnIntake.placeReturnedPair(c.db, { siteId: u.currentSiteId!, unitId: r.unitId, itemId: u.itemId }, c.ctx);
+        } catch {
+          placed = null;
+        }
+      }
+      return { ...r, savTask, savTaskError: opened.error, place: placed?.place ?? null, noRoom: placed?.noRoom ?? null };
+    },
+  },
+  {
+    method: "POST",
+    path: "sales/return-intake",
+    operator: true,
+    handler: async (c) => {
+      const returnRef = str(c.body.returnRef) ?? null;
+      const orderRef = str(c.body.orderRef) ?? null;
+      const r = await returnIntake.intakeCustomerReturn(
+        c.db,
+        {
+          opKey: reqStr(c.body.opKey, "opKey"),
+          gtin: reqStr(c.body.gtin, "Code-barres"),
+          name: reqStr(c.body.name, "Article"),
+          brand: str(c.body.brand) ?? null,
+          styleCode: str(c.body.styleCode) ?? null,
+          sizeLabel: str(c.body.sizeLabel) ?? null,
+          imageUrl: str(c.body.imageUrl) ?? null,
+          ok: c.body.ok === true,
+          orderRef,
+          returnRef,
+          note: str(c.body.note) ?? null,
+          origin: c.body.origin === "NO_ORDER" ? "NO_ORDER" : "CUSTOMER_RETURN",
+          externalRefs: Array.isArray(c.body.externalRefs)
+            ? c.body.externalRefs.slice(0, 10).map((r: any) => ({ namespace: String(r?.namespace ?? ""), value: String(r?.value ?? ""), note: str(r?.note) ?? null }))
+            : [],
+        },
+        c.ctx
+      );
+      // The pair now has its label and its place: the task of the return file (opened at the control) learns it.
+      const opened = returnRef
+        ? await openReturnTask({
+            channel: str(c.body.channel) ?? null,
+            orderRef,
+            orderName: orderRef,
+            lineId: null,
+            marketplaceReturnId: returnRef,
+            details: {
+              seenBy: "WAREHOUSE",
+              productName: r.unit.itemName,
+              sizeLabel: r.unit.itemSizeLabel,
+              gtin: r.unit.itemGtin,
+              returnKind: "CUSTOMER_RETURN",
+              qcState: r.unit.qcState,
+              condition: r.unit.condition,
+              boxCondition: r.unit.boxCondition,
+              location: r.place?.code ?? r.receivingCode,
+              returnRef,
+              labelCode: r.unit.labelCode,
+              warehouseUnitId: r.unit.id,
+            },
+            by: c.ctx.role,
+          })
+        : { task: null, error: null };
+      return { ...r, savTask: opened.task, savTaskError: opened.error };
     },
   },
   {
@@ -1253,6 +1466,15 @@ const routes: StaffRoute[] = [
           fixedFee: c.body.fixedFee ?? null,
           currency: str(c.body.currency),
           notes: str(c.body.notes) ?? null,
+          // Payout terms: undefined = keep the previous active version's value (pricing.saveAgreement).
+          commissionMinRappen: c.body.commissionMinRappen,
+          handlingFeeRappen: c.body.handlingFeeRappen,
+          returnWindowDays: c.body.returnWindowDays,
+          minPayoutRappen: c.body.minPayoutRappen,
+          payoutFrequency: c.body.payoutFrequency,
+          refundFeesOnReturn: typeof c.body.refundFeesOnReturn === "boolean" ? c.body.refundFeesOnReturn : undefined,
+          priceBasis: c.body.priceBasis,
+          commissionVatRateBp: c.body.commissionVatRateBp,
         },
         c.ctx
       ),
@@ -1268,6 +1490,24 @@ const routes: StaffRoute[] = [
         limit: int(c.query.get("limit")),
         cursor: str(c.query.get("cursor")) ?? null,
       }),
+  },
+  {
+    // Our own pairs: one price per model and size, else the catalogue price (admin).
+    method: "GET",
+    path: "own-prices",
+    handler: (c) =>
+      ownPrices.listOwnPrices(c.db, {
+        search: str(c.query.get("search")),
+        only: str(c.query.get("only")) as any,
+        limit: int(c.query.get("limit")),
+        offset: int(c.query.get("offset")),
+      }),
+  },
+  {
+    method: "POST",
+    path: "own-prices/item",
+    handler: (c) =>
+      ownPrices.setOwnItemPrice(c.db, { opKey: reqStr(c.body.opKey, "opKey"), itemId: reqStr(c.body.itemId, "Modèle"), publicPrice: c.body.publicPrice ?? null, note: str(c.body.note) ?? null }, c.ctx),
   },
   {
     method: "POST",

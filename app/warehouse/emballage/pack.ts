@@ -77,25 +77,26 @@ export const isShelfPair = (r: ShippingRow): boolean => r.step === "PICK" && r.p
 export const SHELF_PAIR_NEEDS_LABEL = "Paire de rayon : scanner son étiquette.";
 
 /**
- * Exact pair, the owner's rule: a shelf pair leaves only for the line it was chosen for (reserved or picked for it,
- * or the one pair the board proposes for it: "cheapest pair wins", the depositors are paid on that pair). Any other
- * free pair of the same model is refused with the location of the expected one, and is never reserved in its place.
+ * A shelf pair leaves for the line it was chosen for, or in place of an IDENTICAL pair (same article, same owner, same
+ * price: the owner's rule of 2026-12-18, "any of the 21 identical pieces"). The server swaps the reservation and
+ * refuses a pair that is not identical, so a depositor is never paid on another pair than the one that left.
  */
 export const wrongPairMessage = (expected: ShippingPair | null): string => (expected ? `Pas la bonne paire. Paire attendue : ${locationLabel(expected)}.` : "Pas la bonne paire : cette commande n'attend pas cette paire.");
 
 /**
- * The carton route picks the order line by itself (oldest first). Once a shelf pair's label was scanned, the line it
- * picked must be the one this pair is chosen for; otherwise the pair is refused (and never reserved for that line).
+ * The carton route picks the order line by itself (oldest first, by the barcode of the pair in hand). Once a shelf
+ * pair's label was scanned, that line takes it when it is served by a shelf pair: the very pair, or an identical one
+ * the reservation swaps in (same article, owner and price: the server decides, and refuses any other).
  */
 export function routeLineTakesPair(row: ShippingRow | undefined, unitId: string | null): { ok: true } | { ok: false; message: string } {
   if (!unitId) return { ok: true };
   if (!row) return { ok: false, message: "Commande inconnue du tableau : réessayer dans un instant." };
-  if (row.pair?.unitId === unitId) return { ok: true };
-  return { ok: false, message: wrongPairMessage(row.step === "PICK" ? row.pair : null) };
+  if (row.pair?.unitId === unitId || isShelfPair(row)) return { ok: true };
+  return { ok: false, message: wrongPairMessage(null) };
 }
 
 /**
- * Exact pair, always: a pair of the shelves is accepted only by its own label, never by a product barcode (EAN)
+ * A pair of the shelves is accepted only by its own label, never by a product barcode (EAN)
  * or a parcel number, which name a model or a supplier parcel and not one pair. `unitId` is the pair whose label
  * was scanned (null when the scan was not a pair label). The check also guards the carton route, which picks the
  * line itself: if it picked a unit the board serves with a shelf pair, a code without a label may not take it.
@@ -120,18 +121,26 @@ export function chooseRow(scan: ShippingScan, taken: ReadonlySet<string>, pairsI
     case "PAIR": {
       const pair = scan.pair;
       if (!pair) return no("Étiquette inconnue dans le stock.", "error");
-      if (pairsInParcels.has(pair.unitId)) return no("Cette paire est déjà dans un colis.");
-      const mine = (r: ShippingRow) => r.pair?.unitId === pair.unitId && Boolean(r.pair.allocationId);
+      // A box label: any piece of the box still out of a parcel answers it.
+      const box = pair.boxUnitIds ? new Set(pair.boxUnitIds.filter((id) => !pairsInParcels.has(id))) : null;
+      if (box && box.size === 0) return no("Toutes les pièces de cette boîte sont déjà dans un colis.");
+      const named = (id: string | undefined) => Boolean(id) && (box ? box.has(id!) : id === pair.unitId);
+      if (!box && pairsInParcels.has(pair.unitId)) return no("Cette paire est déjà dans un colis.");
+      const mine = (r: ShippingRow) => named(r.pair?.unitId) && Boolean(r.pair?.allocationId);
       const held = free.find(mine);
-      if (held) return { ok: true, row: held, unitId: pair.unitId };
+      if (held) return { ok: true, row: held, unitId: held.pair!.unitId };
+      const boxProposed = box ? free.find((r) => r.step === "PICK" && named(r.pair?.unitId)) : undefined;
+      if (boxProposed) return { ok: true, row: boxProposed, unitId: boxProposed.pair!.unitId };
       if (scan.rows.some(mine)) return no("Cette paire est déjà dans un colis.");
       if (pair.blockers.length) return no(`Cette paire ne peut pas partir : ${pair.blockers.join(", ")}.`, "error");
-      // Exact pair: only the pair the board chose for a line (proposed, not reserved yet) takes that line.
-      const proposed = free.find((r) => r.step === "PICK" && r.pair?.unitId === pair.unitId);
-      if (proposed) return { ok: true, row: proposed, unitId: pair.unitId };
-      // Any other free pair of the model is not the one for the line: refused, and it names the expected pair.
-      const expected = free.find((r) => r.step === "PICK" && r.pair);
-      if (expected?.pair) return no(wrongPairMessage(expected.pair), "error");
+      // The pair the board chose for a line (proposed, not reserved yet) takes that line.
+      const proposed = free.find((r) => r.step === "PICK" && named(r.pair?.unitId));
+      if (proposed) return { ok: true, row: proposed, unitId: proposed.pair!.unitId };
+      // Any identical pair of the model takes the most urgent line that waits for one (the server lists the lines
+      // without a reserved pair first): the reservation moves to the pair in hand, or refuses it when it is not
+      // identical (other owner or price), and says so.
+      const twin = box ? undefined : free.find((r) => r.step === "PICK" && r.pair && !pairsInParcels.has(r.pair.unitId));
+      if (twin) return { ok: true, row: twin, unitId: pair.unitId };
       return no(allTaken ? "Cette paire est déjà dans un colis." : "Aucune commande n'attend cette paire.");
     }
     case "PARCEL": {
@@ -271,7 +280,7 @@ export function boxEntriesOf(session: ScanSessionEntry[], rows: ShippingRow[]): 
       countryCode: null,
       express: false,
       orderDate: e.orderDate,
-      labelScreen: "/scan",
+      labelScreen: "/warehouse/emballage",
       key,
       unitNo: e.unitIndex + 1,
       unitCount: e.unitIndex + 1,

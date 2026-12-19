@@ -5,13 +5,16 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { addressOneLine, type AddressFields, type SavActionKind } from "@/lib/sav/actionRules";
 import type { ActionPreview, SavActionRow } from "@/lib/sav/actions";
+import type { GalaxusFile } from "@/lib/sav/galaxusFile";
 import type { OrderFile } from "@/lib/sav/orderFile";
 import { REPLY_LABELS, REPLY_USES_AMOUNT, draftReply, suggestedReply, type Lang, type ReplyKind } from "@/lib/sav/replies";
 import type { SavRequestRow } from "@/lib/sav/requests";
 import { REQUEST_DATE_UNKNOWN, quoteReturnFile, returnRequestDate, type SavReturnFile } from "@/lib/sav/returnFiles";
 import { stageLabel, type ActionId, type Decision, type LineStage, type SavLine, type Verdict } from "@/lib/sav/rules";
 import { ActionModal, type ActionTarget } from "../_components/ActionModal";
+import { AskModal, type AskState } from "../_components/AskModal";
 import { Banner, Btn, Chip, RequestLine, WHO, btnCls, cardCls, fieldCls, fmtDay, fmtDayTime, fmtMoney, savApi } from "../_components/ui";
+import { GalaxusCard } from "./GalaxusCard";
 
 type FileRow = OrderFile & { requests: SavRequestRow[]; actions: SavActionRow[] };
 
@@ -63,6 +66,7 @@ const ACTION_BUTTON: Record<SavActionKind, string> = {
   REFUND_SHIPPING: "Rembourser la livraison",
   ADDRESS_CHANGE: "Changer l'adresse",
   RETURN_REFUND: "Rembourser le retour",
+  RETURN_REFUSE: "Refuser le retour",
 };
 const ACTION_DONE: Record<SavActionRow["mode"], string> = {
   CANCEL_ORDER: "Commande annulée",
@@ -73,6 +77,7 @@ const ACTION_DONE: Record<SavActionRow["mode"], string> = {
   RETURN_CARD: "Retour remboursé sur la carte",
   RETURN_STORE_CREDIT: "Retour remboursé en avoir",
   RETURN_CREDIT_BONUS: "Bonus avoir du retour",
+  RETURN_REFUSE: "Retour refusé, fermé sans remboursement",
 };
 /** A bonus attempt left « in progress » this long was cut short: the retry looks at the account before crediting. */
 const BONUS_STALE_MS = 10 * 60_000;
@@ -102,8 +107,9 @@ const RETURN_TONE: Record<string, "green" | "amber" | "red" | "slate" | "blue"> 
 };
 const CONDITION_WORD: Record<string, string> = { ok: "bon état", worn: "portée", damaged: "abîmée", wrong_item: "pas la paire vendue" };
 
-/** The reply that goes with an action, once done: the same one is shown in the preview. */
-function replyForAction(preview: ActionPreview, newAddress: AddressFields | null): { kind: ReplyKind; lineId: string | null; amount: string; address: string } {
+/** The reply that goes with an action, once done: the same one is shown in the preview. Null: no prepared reply (a refusal is written by hand). */
+function replyForAction(preview: ActionPreview, newAddress: AddressFields | null): { kind: ReplyKind; lineId: string | null; amount: string; address: string } | null {
+  if (preview.mode === "RETURN_REFUSE") return null;
   if (preview.mode === "ADDRESS_CHANGE") return { kind: "ADDRESS_CHANGED", lineId: null, amount: "", address: newAddress ? addressOneLine(newAddress).split(", ").join("\n") : "" };
   if (preview.mode === "CANCEL_ORDER" || preview.mode === "CANCEL_LINE") return { kind: "CANCEL_CONFIRMED", lineId: preview.mode === "CANCEL_LINE" ? preview.lineId : null, amount: preview.amount > 0 ? preview.amount.toFixed(2) : "", address: "" };
   if (preview.mode === "RETURN_CARD") return { kind: "RETURN_REFUNDED", lineId: null, amount: preview.amount.toFixed(2), address: "" };
@@ -111,7 +117,6 @@ function replyForAction(preview: ActionPreview, newAddress: AddressFields | null
   return { kind: "REFUND_DONE", lineId: null, amount: preview.amount.toFixed(2), address: "" };
 }
 
-type AskState = { action: string | null; lineId: string | null; text: string; amount: number | null; urgent: boolean };
 const askFromDecision = (d: Decision): AskState => ({ action: d.action, lineId: d.lineId, text: `${d.title}. ${d.reason}`, amount: null, urgent: d.action === "REBUY" });
 const ACTION_STATUS: Record<SavActionRow["status"], { label: string; tone: "green" | "amber" | "red" }> = {
   DONE: { label: "Fait", tone: "green" },
@@ -127,7 +132,7 @@ const lineName = (l: SavLine) => articleName(l.title, l.size);
  * of 2026-12-09 (card −5 %, store credit +5 %, EU in full). The button opens the preview of the refund; the server
  * recomputes everything and refuses until the parcel is received and checked.
  */
-function ReturnFilesCard({ file, onRefund }: { file: FileRow; onRefund: (r: SavReturnFile) => void }) {
+function ReturnFilesCard({ file, onRefund, onRefuse }: { file: FileRow; onRefund: (r: SavReturnFile) => void; onRefuse: (r: SavReturnFile) => void }) {
   const { order } = file;
   const country = order.shippingCountry ?? file.address?.countryCode ?? null;
   // The store credit refund made from the file and its bonus, credited apart.
@@ -144,8 +149,8 @@ function ReturnFilesCard({ file, onRefund }: { file: FileRow; onRefund: (r: SavR
     <section className={`${cardCls} space-y-2`} id="retours">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Dossiers de retour</h2>
-        <Link href="/ops/retours" className="text-sm underline">
-          Suivi des retours
+        <Link href="/ops/retours" className="text-sm underline" title="Réception et contrôle des colis retour : l'argent, lui, part d'ici">
+          Suivi des colis retour
         </Link>
       </div>
       <ul className="space-y-2">
@@ -178,13 +183,17 @@ function ReturnFilesCard({ file, onRefund }: { file: FileRow; onRefund: (r: SavR
                   {r.inspection.note ? ` (${r.inspection.note})` : ""}
                 </div>
               ) : null}
-              {open ? (
+              {open && r.undeliverable ? (
+                <div className="mt-1 text-slate-700 dark:text-slate-200">
+                  Colis revenu non livré : pas de retour Shopify derrière ce dossier. Remboursé en entier, sans frais, sur le moyen de paiement d&apos;origine : {fmtMoney(q.card.amount, order.currency)} (ou réexpédier depuis /scan).
+                </div>
+              ) : open ? (
                 <div className="mt-1 text-slate-700 dark:text-slate-200">
                   {q.days === null
                     ? `Date de livraison inconnue : délai de ${q.windowDays} jours pas vérifiable, le remboursement passe par Théo. `
                     : `Livré le ${fmtDay(r.deliveredAt)}, retour ${asked.known ? "demandé" : "ouvert"} ${q.days} jour${q.days > 1 ? "s" : ""} après${q.withinWindow ? "" : ` : hors délai de ${q.windowDays} jours`}${asked.known ? "" : ` (${REQUEST_DATE_UNKNOWN})`}. `}
                   Sur la carte {fmtMoney(q.card.amount, order.currency)}
-                  {q.eu ? " (UE, sans frais)" : ` (−${q.card.feePercent} %)`} · en avoir {fmtMoney(q.storeCredit.amount, order.currency)}
+                  {q.eu ? " (UE, sans frais)" : q.card.feePercent > 0 ? ` (−${q.card.feePercent} %)` : " (sans frais : défaut ou mauvais article)"} · en avoir {fmtMoney(q.storeCredit.amount, order.currency)}
                   {q.storeCredit.bonus > 0 ? ` (+${q.storeCredit.bonusPercent} %)` : ""}
                 </div>
               ) : null}
@@ -197,8 +206,13 @@ function ReturnFilesCard({ file, onRefund }: { file: FileRow; onRefund: (r: SavR
               {open ? (
                 <div className="mt-2 flex flex-wrap gap-2">
                   <Btn variant={r.localStatus === "inspected" ? "primary" : "plain"} onClick={() => onRefund(r)}>
-                    {r.localStatus === "inspected" ? "Rembourser le retour" : "Voir le remboursement prévu"}
+                    {r.localStatus === "inspected" ? (r.undeliverable ? "Rembourser le colis revenu" : "Rembourser le retour") : "Voir le remboursement prévu"}
                   </Btn>
+                  {r.localStatus === "inspected" && !r.undeliverable ? (
+                    <Btn variant="plain" onClick={() => onRefuse(r)}>
+                      Refuser le retour
+                    </Btn>
+                  ) : null}
                 </div>
               ) : null}
             </li>
@@ -206,49 +220,6 @@ function ReturnFilesCard({ file, onRefund }: { file: FileRow; onRefund: (r: SavR
         })}
       </ul>
     </section>
-  );
-}
-
-function AskModal({ order, currency, draft, onClose, onSent }: { order: string; currency: string; draft: AskState; onClose: () => void; onSent: (item: SavRequestRow, pushed: boolean) => void }) {
-  const { amount } = draft;
-  const [text, setText] = useState(draft.text);
-  const [urgent, setUrgent] = useState(draft.urgent);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const send = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const r = await savApi<{ item: SavRequestRow; pushed: boolean }>("/api/sav/requests", { order, lineId: draft.lineId, action: draft.action, text, amount, urgent });
-      onSent(r.item, r.pushed);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-4 sm:items-center" onClick={onClose}>
-      <div className={`${cardCls} w-full max-w-lg space-y-3`} role="dialog" aria-modal="true" aria-label="Demander à Théo" onClick={(e) => e.stopPropagation()}>
-        <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Demander à Théo, commande {order}</h2>
-        <p className="text-sm text-slate-600 dark:text-slate-300">
-          La question reste visible jusqu&apos;à sa réponse ; la réponse s&apos;affiche sur cette fiche.
-          {amount !== null ? ` L'accord vaudra pour ${fmtMoney(amount, currency)} au plus.` : ""}
-        </p>
-        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} className={fieldCls} autoFocus aria-label="Question" />
-        <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
-          <input type="checkbox" checked={urgent} onChange={(e) => setUrgent(e.target.checked)} />
-          Urgent (le client attend une réponse aujourd&apos;hui)
-        </label>
-        {error ? <Banner tone="red">{error}</Banner> : null}
-        <div className="flex justify-end gap-2">
-          <Btn onClick={onClose}>Fermer</Btn>
-          <Btn variant="primary" busy={busy} disabled={text.trim().length < 5} onClick={() => void send()}>
-            Envoyer à Théo
-          </Btn>
-        </div>
-      </div>
-    </div>
   );
 }
 
@@ -343,7 +314,7 @@ function ReplyPanel({ file, kind, lineId, initialAmount, initialAddress, onKind 
 
 type ReplyState = { kind: ReplyKind; lineId: string | null; amount: string; address: string; seq: number };
 
-function OrderCard({ file, actionsEnabled, onChanged, onReload }: { file: FileRow; actionsEnabled: boolean; onChanged: (file: FileRow) => void; onReload: () => void }) {
+function OrderCard({ file, actionsEnabled, decidesAlone, openReturnId, onChanged, onReload }: { file: FileRow; actionsEnabled: boolean; decidesAlone: boolean; openReturnId?: string | null; onChanged: (file: FileRow) => void; onReload: () => void }) {
   const { order, assessment } = file;
   const [topic, setTopic] = useState<Topic>("STATUS");
   const [reply, setReplyState] = useState<ReplyState>({ kind: assessment.late ? "DELAY_OFFER_CANCEL" : "STATUS", lineId: null, amount: "", address: "", seq: 0 });
@@ -352,6 +323,26 @@ function OrderCard({ file, actionsEnabled, onChanged, onReload }: { file: FileRo
   const [act, setAct] = useState<ActionTarget | null>(null);
   const [notice, setNotice] = useState<{ tone: "green" | "amber" | "red"; text: string } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  const refundTarget = (r: SavReturnFile): ActionTarget => ({
+    kind: "RETURN_REFUND",
+    lineId: r.lineIds[0] ?? null,
+    title: `${r.name ?? (r.undeliverable ? "Colis revenu" : "Retour")} : ${r.items.map((i) => `${i.quantity > 1 ? `${i.quantity} × ` : ""}${articleName(i.title, i.size)}`).join(", ")}`,
+    returnId: r.id,
+    method: r.undeliverable ? "CARD" : "STORE_CREDIT",
+  });
+  // Opened from a task (« Rembourser depuis la fiche »): the refund window of that file is already up.
+  const openedFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!openReturnId || openedFor.current === openReturnId) return;
+    openedFor.current = openReturnId;
+    const r = file.returns.find((x) => x.id === openReturnId);
+    if (!r) return;
+    if (r.localStatus === "inspected") setAct(refundTarget(r));
+    else setNotice({ tone: "amber", text: `Dossier de retour ${r.name ?? ""} : ${r.status}. Le remboursement se fait ici une fois le colis reçu et contrôlé.` });
+    document.getElementById("retours")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openReturnId, file.returns]);
 
   const stageOf = (lineId: string | null) => order.lines.find((l) => l.id === lineId)?.stage ?? null;
   const requestFor = (d: Decision) => file.requests.find((r) => r.action === d.action && (r.lineId ?? null) === (d.lineId ?? null) && r.status !== "WITHDRAWN") ?? null;
@@ -506,15 +497,8 @@ function OrderCard({ file, actionsEnabled, onChanged, onReload }: { file: FileRo
       {file.returns.length > 0 ? (
         <ReturnFilesCard
           file={file}
-          onRefund={(r) =>
-            setAct({
-              kind: "RETURN_REFUND",
-              lineId: r.lineIds[0] ?? null,
-              title: `${r.name ?? "Retour"} : ${r.items.map((i) => `${i.quantity > 1 ? `${i.quantity} × ` : ""}${articleName(i.title, i.size)}`).join(", ")}`,
-              returnId: r.id,
-              method: "STORE_CREDIT",
-            })
-          }
+          onRefund={(r) => setAct(refundTarget(r))}
+          onRefuse={(r) => setAct({ ...refundTarget(r), kind: "RETURN_REFUSE", method: null })}
         />
       ) : null}
 
@@ -615,7 +599,8 @@ function OrderCard({ file, actionsEnabled, onChanged, onReload }: { file: FileRo
         <ul className="space-y-3">
           {shown.map((d) => {
             const req = requestFor(d);
-            const allowed = d.verdict === "OK" || (d.verdict === "ASK" && req?.status === "APPROVED");
+            // « Accord de Théo » cases: the SAV decides them herself (decision of 2026-12-17), unless Théo refused this very one.
+            const allowed = d.verdict === "OK" || (d.verdict === "ASK" && (req?.status === "APPROVED" || (decidesAlone && req?.status !== "REFUSED")));
             return (
               <li key={`${d.action}:${d.lineId ?? "order"}`} className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
                 <div className="flex flex-wrap items-center gap-2">
@@ -623,6 +608,8 @@ function OrderCard({ file, actionsEnabled, onChanged, onReload }: { file: FileRo
                     <Chip tone="green">Accordé par Théo</Chip>
                   ) : d.verdict === "ASK" && req?.status === "REFUSED" ? (
                     <Chip tone="red">Refusé par Théo</Chip>
+                  ) : d.verdict === "ASK" && decidesAlone ? (
+                    <Chip tone="amber">À toi de décider</Chip>
                   ) : (
                     <Chip tone={VERDICT[d.verdict].tone}>{VERDICT[d.verdict].label}</Chip>
                   )}
@@ -644,8 +631,8 @@ function OrderCard({ file, actionsEnabled, onChanged, onReload }: { file: FileRo
                 ) : null}
                 <div className="mt-2 flex flex-wrap gap-2">
                   {d.verdict === "ASK" && !req ? (
-                    <Btn variant="primary" onClick={() => setAsk(askFromDecision(d))}>
-                      Demander à Théo
+                    <Btn variant={decidesAlone ? "plain" : "primary"} onClick={() => setAsk(askFromDecision(d))}>
+                      {decidesAlone ? "Demander à Théo (si tu hésites)" : "Demander à Théo"}
                     </Btn>
                   ) : null}
                   {allowed && (d.action === "RETURN" || d.action === "WRONG_ITEM") ? (
@@ -693,7 +680,7 @@ function OrderCard({ file, actionsEnabled, onChanged, onReload }: { file: FileRo
           }}
           customerMessage={(preview, newAddress) => {
             const r = replyForAction(preview, newAddress);
-            return draftReply({ kind: r.kind, lang: file.language, order, customerFirstName: file.customer.firstName, lineId: r.lineId, amount: r.amount ? Number(r.amount) : null, newAddress: r.address || null });
+            return r ? draftReply({ kind: r.kind, lang: file.language, order, customerFirstName: file.customer.firstName, lineId: r.lineId, amount: r.amount ? Number(r.amount) : null, newAddress: r.address || null }) : null;
           }}
           onDone={(message, _action, preview, newAddress, partial) => {
             setAct(null);
@@ -701,8 +688,9 @@ function OrderCard({ file, actionsEnabled, onChanged, onReload }: { file: FileRo
               // The reply announces the bonus: it waits until the bonus is credited.
               setNotice({ tone: "amber", text: `${message} La réponse au client attend le bonus : « Réessayer le bonus » dans « Fait sur cette commande ».` });
             } else {
-              setNotice({ tone: "green", text: `${message} La réponse au client est prête plus bas.` });
-              setReply(replyForAction(preview, newAddress));
+              const r = replyForAction(preview, newAddress);
+              setNotice({ tone: "green", text: r ? `${message} La réponse au client est prête plus bas.` : `${message} Écrire la décision au client (pas de réponse préparée pour un refus).` });
+              if (r) setReply(r);
             }
             onReload();
           }}
@@ -736,8 +724,11 @@ function OrderDesk() {
   const [q, setQ] = useState(params.get("q") ?? "");
   const [deadline, setDeadline] = useState(params.get("deadline") ?? "");
   const [files, setFiles] = useState<FileRow[] | null>(null);
+  const [galaxus, setGalaxus] = useState<GalaxusFile[]>([]);
   const [actionsEnabled, setActionsEnabled] = useState(false);
-  const [selected, setSelected] = useState(0);
+  const [decidesAlone, setDecidesAlone] = useState(false);
+  // "s:<Shopify id>" or "g:<Galaxus id>"; empty = the first one found.
+  const [selected, setSelected] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const lastCall = useRef(0);
@@ -751,16 +742,19 @@ function OrderDesk() {
       setError(null);
       try {
         const url = `/api/sav/order?q=${encodeURIComponent(text)}${need ? `&deadline=${encodeURIComponent(need)}` : ""}`;
-        const r = await savApi<{ files: FileRow[]; actionsEnabled: boolean }>(url);
+        const r = await savApi<{ files: FileRow[]; galaxus?: GalaxusFile[]; actionsEnabled: boolean; decidesAlone?: boolean }>(url);
         // A slower earlier search must not overwrite a newer one.
         if (call !== lastCall.current) return;
-        setFiles(r.files);
+        setFiles(r.files ?? []);
+        setGalaxus(r.galaxus ?? []);
         setActionsEnabled(r.actionsEnabled === true);
-        if (!keepSelection) setSelected(0);
+        setDecidesAlone(r.decidesAlone === true);
+        if (!keepSelection) setSelected("");
         router.replace(`/sav/commande?q=${encodeURIComponent(text)}${need ? `&deadline=${encodeURIComponent(need)}` : ""}`, { scroll: false });
       } catch (err) {
         if (call !== lastCall.current) return;
         setFiles(null);
+        setGalaxus([]);
         setError((err as Error).message);
       } finally {
         if (call === lastCall.current) setBusy(false);
@@ -778,13 +772,16 @@ function OrderDesk() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const file = files?.[selected] ?? null;
+  const choices = [...(files ?? []).map((f) => ({ id: `s:${f.shopifyOrderId}`, label: `${f.order.name} · ${fmtDay(f.order.createdAt)}` })), ...galaxus.map((g) => ({ id: `g:${g.id}`, label: `Galaxus ${g.galaxusOrderId} · ${fmtDay(g.orderedAt)}` }))];
+  const current = choices.find((c) => c.id === selected)?.id ?? choices[0]?.id ?? "";
+  const file = current.startsWith("s:") ? ((files ?? []).find((f) => `s:${f.shopifyOrderId}` === current) ?? null) : null;
+  const gFile = current.startsWith("g:") ? (galaxus.find((g) => `g:${g.id}` === current) ?? null) : null;
 
   return (
     <div className="mx-auto max-w-5xl space-y-4 p-4">
       <div>
         <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Fiche commande</h1>
-        <p className="text-sm text-slate-600 dark:text-slate-300">Numéro de commande ou e-mail du client : où en est chaque article, ce qui peut être fait, et la réponse à envoyer.</p>
+        <p className="text-sm text-slate-600 dark:text-slate-300">Numéro de commande (Shopify ou Galaxus) ou e-mail du client : où en est chaque article, ce qui peut être fait, et la réponse à envoyer.</p>
       </div>
       <form
         className={`${cardCls} flex flex-wrap items-end gap-3`}
@@ -795,7 +792,7 @@ function OrderDesk() {
       >
         <label className="min-w-[14rem] flex-1 text-sm">
           <span className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">Commande ou e-mail</span>
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="#8101 ou client@exemple.ch" className={fieldCls} autoFocus />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="#8101, 214108517 (Galaxus) ou client@exemple.ch" className={fieldCls} autoFocus />
         </label>
         <label className="text-sm">
           <span className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">Le client en a besoin pour le (facultatif)</span>
@@ -807,20 +804,24 @@ function OrderDesk() {
       </form>
 
       {error ? <Banner tone="red">{error}</Banner> : null}
-      {files && files.length === 0 ? <Banner tone="amber">Aucune commande trouvée. Vérifier le numéro (4 chiffres après le #) ou l&apos;e-mail utilisé à l&apos;achat.</Banner> : null}
+      {files && choices.length === 0 ? (
+        <Banner tone="amber">Aucune commande trouvée. Vérifier le numéro (4 chiffres après le # pour le site, 9 chiffres pour Galaxus) ou l&apos;e-mail utilisé à l&apos;achat.</Banner>
+      ) : null}
 
-      {files && files.length > 1 ? (
-        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Commandes du client">
-          <span className="text-sm text-slate-600 dark:text-slate-300">{files.length} commandes :</span>
-          {files.map((f, i) => (
-            <button key={f.shopifyOrderId} type="button" onClick={() => setSelected(i)} aria-pressed={selected === i} className={btnCls(selected === i ? "primary" : "plain")}>
-              {f.order.name} · {fmtDay(f.order.createdAt)}
+      {choices.length > 1 ? (
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Commandes trouvées">
+          <span className="text-sm text-slate-600 dark:text-slate-300">{choices.length} commandes :</span>
+          {choices.map((c) => (
+            <button key={c.id} type="button" onClick={() => setSelected(c.id)} aria-pressed={current === c.id} className={btnCls(current === c.id ? "primary" : "plain")}>
+              {c.label}
             </button>
           ))}
         </div>
       ) : null}
 
-      {file ? <OrderCard key={file.shopifyOrderId} file={file} actionsEnabled={actionsEnabled} onReload={() => void search(q, deadline, true)} onChanged={(next) => setFiles((all) => (all ? all.map((f) => (f.shopifyOrderId === next.shopifyOrderId ? next : f)) : all))} /> : null}
+      {gFile ? <GalaxusCard key={gFile.id} file={gFile} onReload={() => void search(q, deadline, true)} onChanged={(next) => setGalaxus((all) => all.map((g) => (g.id === next.id ? next : g)))} /> : null}
+
+      {file ? <OrderCard key={file.shopifyOrderId} file={file} actionsEnabled={actionsEnabled} decidesAlone={decidesAlone} openReturnId={params.get("retour")} onReload={() => void search(q, deadline, true)} onChanged={(next) => setFiles((all) => (all ? all.map((f) => (f.shopifyOrderId === next.shopifyOrderId ? next : f)) : all))} /> : null}
     </div>
   );
 }

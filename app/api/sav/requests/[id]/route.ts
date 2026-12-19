@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getOpsRoleFromRequest } from "@/app/lib/opsActor";
+import { noteOwnerAnswer } from "@/lib/sav/gorgiasSync";
 import { SavRequestError, changeSavRequest } from "@/lib/sav/requests";
 
 export const runtime = "nodejs";
@@ -25,7 +26,10 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
   }
   try {
     const item = await changeSavRequest(id, { action: action as "approve" | "refuse" | "withdraw" | "reopen", answer: body.answer ? String(body.answer) : null, by: role });
-    return NextResponse.json({ ok: true, item });
+    // Asked from a Gorgias ticket: the answer goes back on it (note + reopened). The answer is saved either way.
+    const gorgias = action === "approve" || action === "refuse" ? await noteOwnerAnswer(item) : null;
+    if (gorgias) console.warn("[sav] answer not written on the Gorgias ticket:", gorgias);
+    return NextResponse.json({ ok: true, item, ...(gorgias ? { gorgiasWarning: `Réponse enregistrée, mais pas écrite dans le ticket Gorgias : ${gorgias}` } : {}) });
   } catch (err) {
     if (err instanceof SavRequestError) return NextResponse.json({ ok: false, error: err.message }, { status: err.status });
     console.error("[sav] request change:", (err as Error)?.message ?? err);

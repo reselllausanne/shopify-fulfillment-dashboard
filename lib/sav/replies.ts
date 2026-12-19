@@ -97,12 +97,15 @@ function statusLine(l: SavLine, lang: Lang): string {
         de: `${a}: noch nicht versendet. Wir beschaffen den Artikel gerade und nennen Ihnen das Versanddatum, sobald wir es haben.`,
         en: `${a}: not shipped yet. We are getting it for you and will give you the shipping date as soon as we have it.`,
       }[lang];
-    case "SUPPLIER_CANCELLED":
+    case "SUPPLIER_CANCELLED": {
+      // Same promise as the automatic mails (lib/unbuyableRefund): a new seller, else a refund on a known day.
+      const when = l.autoRefundOn ? fmtDate(l.autoRefundOn, lang) : null;
       return {
-        fr: `${a} : un problème d'approvisionnement est survenu, nous revenons vers vous sous 24 h avec une solution.`,
-        de: `${a}: bei der Beschaffung ist ein Problem aufgetreten, wir melden uns innert 24 Stunden mit einer Lösung.`,
-        en: `${a}: a sourcing problem occurred; we will get back to you within 24 hours with a solution.`,
+        fr: `${a} : le vendeur n'a pas pu l'expédier. Nous cherchons un autre vendeur ; sans vendeur ${when ? `d'ici le ${when}` : "dans les 5 jours"}, vous êtes remboursé automatiquement et recevez un e-mail de confirmation.`,
+        de: `${a}: Der Verkäufer konnte nicht liefern. Wir suchen einen anderen Verkäufer; ohne Verkäufer ${when ? `bis ${when}` : "innert 5 Tagen"} erhalten Sie automatisch eine Rückerstattung und eine Bestätigung per E-Mail.`,
+        en: `${a}: the seller could not ship it. We are looking for another seller; without one ${when ? `by ${when}` : "within 5 days"}, you are refunded automatically and get a confirmation email.`,
       }[lang];
+    }
     case "REMOVED":
       return { fr: `${a} : annulé et remboursé.`, de: `${a}: storniert und erstattet.`, en: `${a}: cancelled and refunded.` }[lang];
   }
@@ -179,9 +182,9 @@ export function draftReply(input: ReplyInput): string {
       en: `We are sorry: the ${policy.returnWindowDays}-day return period after delivery has passed for your order ${ref}, so we can no longer accept this return.`,
     },
     SUPPLY_PROBLEM: {
-      fr: `Nous sommes désolés : un problème d'approvisionnement est survenu sur votre commande ${ref}${line ? ` (${article(line)})` : ""}. Nous regardons dès aujourd'hui si nous pouvons vous procurer l'article rapidement ; sinon nous vous remboursons intégralement. Vous avez notre réponse sous 24 h. Si vous préférez être remboursé tout de suite, dites-le-nous.`,
-      de: `Es tut uns leid: Bei Ihrer Bestellung ${ref}${line ? ` (${article(line)})` : ""} ist ein Beschaffungsproblem aufgetreten. Wir prüfen heute, ob wir den Artikel rasch besorgen können; andernfalls erstatten wir den vollen Betrag. Sie erhalten unsere Antwort innert 24 Stunden. Wenn Sie lieber sofort eine Rückerstattung möchten, lassen Sie es uns wissen.`,
-      en: `We are sorry: a sourcing problem occurred on your order ${ref}${line ? ` (${article(line)})` : ""}. We are checking today whether we can get the item quickly; otherwise we will refund you in full. You will have our answer within 24 hours. If you prefer an immediate refund, just let us know.`,
+      fr: `Nous sommes désolés : le vendeur n'a pas pu expédier un article de votre commande ${ref}.\n${lines.map((l) => `- ${statusLine(l, "fr")}`).join("\n")}\n\nVous n'avez rien à faire. Si vous préférez être remboursé tout de suite, dites-le-nous en réponse à ce message.`,
+      de: `Es tut uns leid: Der Verkäufer konnte einen Artikel Ihrer Bestellung ${ref} nicht liefern.\n${lines.map((l) => `- ${statusLine(l, "de")}`).join("\n")}\n\nSie müssen nichts tun. Wenn Sie lieber sofort eine Rückerstattung möchten, antworten Sie einfach auf diese Nachricht.`,
+      en: `We are sorry: the seller could not ship an item of your order ${ref}.\n${lines.map((l) => `- ${statusLine(l, "en")}`).join("\n")}\n\nYou don't need to do anything. If you would rather be refunded right away, just reply to this message.`,
     },
     ADDRESS_CHANGED: {
       fr: `L'adresse de livraison de votre commande ${ref} a été modifiée :\n${input.newAddress ?? "[nouvelle adresse]"}`,

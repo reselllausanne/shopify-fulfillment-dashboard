@@ -4,6 +4,7 @@ import { LEFT_STATES, OPEN_STATES } from "@/lib/orderbook/types";
 import { DEFAULT_SAV_POLICY } from "@/lib/sav/rules";
 import { isWarehouseModuleEnabled } from "@/lib/warehouse/config";
 import { getWarehouseDb } from "@/lib/warehouse/db";
+import { departureSummary } from "@/lib/departure";
 import { listActiveAllocations, listSaleCandidates, type SaleAllocationView } from "@/lib/warehouse/sales";
 import { buildShippingRows, withDepositSaleFacts, type ShippingCandidate } from "@/lib/warehouse/shipping";
 import { buildTvBoard, type TvBoard, type TvGroup, type TvRow, type TvShipped } from "@/lib/warehouse/tvBoard";
@@ -29,7 +30,7 @@ export function tvGroupOf(channel: string): string {
   return channel.charAt(0) + channel.slice(1).toLowerCase();
 }
 
-/** NER ships its own Galaxus lines (SKU NER_…): never in our hands, so never on the wall. */
+/** NER ships its own Galaxus lines (SKU NER_…), except a pair NER left on our shelf (shipping board: PICK). */
 export function isPartnerShipped(u: { channel: string; sku: string | null }): boolean {
   return u.channel.startsWith("GALAXUS") && /^NER_/i.test(String(u.sku ?? "").trim());
 }
@@ -47,7 +48,7 @@ export async function readTvBoard(now: Date = new Date()): Promise<TvAnswer | nu
   if (!(await bookTablesExist(prisma).catch(() => false))) return null;
   const warnings: string[] = [];
 
-  const units = (await listOpenUnits(prisma)).filter((u) => !isPartnerShipped(u));
+  const units = await listOpenUnits(prisma);
   const states = new Map(units.map((u) => [`${u.channel}:${u.lineRef}:${u.unitIndex}`, u.state]));
   const lines = linesFromUnits(units);
 
@@ -64,16 +65,19 @@ export async function readTvBoard(now: Date = new Date()): Promise<TvAnswer | nu
       warnings.push("Stock étiqueté illisible.");
     }
   }
-  const rows: TvRow[] = buildShippingRows(lines, candidates, allocations, now.getTime()).map((r) => ({ ...r, state: states.get(r.key) ?? null }));
+  const rows: TvRow[] = buildShippingRows(lines, candidates, allocations, now.getTime())
+    // A NER line stays off the wall unless its pair is here (NER's own pair on our shelf, or one reserved for it).
+    .filter((r) => r.step === "PICK" || !isPartnerShipped(r))
+    .map((r) => ({ ...r, state: states.get(r.key) ?? null }));
 
   // Left = the first time a unit still to prepare is seen labelled, handed over or confirmed. A unit the book
   // met already gone (no state before) is history being loaded, not a parcel of today.
   const events = await prisma.orderBookEvent.findMany({
     where: { kind: "STATE", at: { gte: new Date(now.getTime() - SHIPPED_WINDOW_MS) }, toState: { in: [...LEFT_STATES] }, fromState: { in: [...OPEN_STATES] } },
-    select: { unitId: true, at: true, unit: { select: { channel: true, sku: true } } },
+    select: { unitId: true, at: true, fromState: true, unit: { select: { channel: true, sku: true } } },
     orderBy: { at: "asc" },
   });
-  const shipped: TvShipped[] = events.filter((e) => !isPartnerShipped(e.unit)).map((e) => ({ unitKey: e.unitId, channel: e.unit.channel, at: e.at.toISOString() }));
+  const shipped: TvShipped[] = events.filter((e) => !isPartnerShipped(e.unit) || e.fromState === "PICKED" || e.fromState === "PACKED").map((e) => ({ unitKey: e.unitId, channel: e.unit.channel, at: e.at.toISOString() }));
 
   const board = buildTvBoard({
     rows,
@@ -83,8 +87,9 @@ export async function readTvBoard(now: Date = new Date()): Promise<TvAnswer | nu
     policy: { lateAfterBusinessDays: DEFAULT_SAV_POLICY.lateAfterBusinessDays, lateAfterBusinessDaysExpress: DEFAULT_SAV_POLICY.lateAfterBusinessDaysExpress },
     now: now.getTime(),
   });
-  const seen = await lastSeenAt(prisma);
-  return { ...board, dataAt: seen ? seen.toISOString() : null, warnings };
+  // The door's figures are a bonus on the wall: unreadable, the tile just stays empty.
+  const [seen, departure] = await Promise.all([lastSeenAt(prisma), departureSummary(now).catch(() => undefined)]);
+  return { ...board, departure, dataAt: seen ? seen.toISOString() : null, warnings };
 }
 
 const CACHE_MS = 10_000;

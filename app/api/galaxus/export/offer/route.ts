@@ -69,7 +69,7 @@ import {
   type PhysicalStockRow,
 } from "@/shopify/inventory/physicalAvailability";
 import { loadGalaxusPhysicalStockByGtin } from "@/lib/warehouseChannelStock/feedOverlay";
-import { offerStockWithWarehouse, physicalAfterElection, warehouseOfferTerms } from "@/lib/warehouseChannelStock/feedRules";
+import { offerStockWithWarehouse, physicalAfterElection, warehouseOfferTerms, assortmentBlockWithWarehouse } from "@/lib/warehouseChannelStock/feedRules";
 import { parseNumber, resolveGalaxusRowPriceExVat } from "@/galaxus/exports/offerRowPrice";
 
 export const runtime = "nodejs";
@@ -297,7 +297,10 @@ export async function GET(request: Request) {
     if (deadBlocked && !baeWarehouseOk) {
       continue;
     }
-    const assortmentBlock = galaxusAssortmentBlockReasonForCandidate(candidate, stxSizeMedianIndex);
+    const assortmentBlock = assortmentBlockWithWarehouse(
+      galaxusAssortmentBlockReasonForCandidate(candidate, stxSizeMedianIndex),
+      physicalByGtin.get(String(candidate?.mapping?.gtin ?? "").trim())
+    );
     if (assortmentBlock) {
       assortmentStats[assortmentBlock] += 1;
       continue;

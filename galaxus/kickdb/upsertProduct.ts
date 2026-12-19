@@ -9,6 +9,7 @@ import {
   zeroStxStockForKickdbProduct,
 } from "@/galaxus/jobs/stxSync";
 import { syncShopifyStxStockForKickdbProduct } from "@/shopify/stx/stxStockShopify";
+import { fillMissingGtinsForProduct } from "@/galaxus/gtin/fillMissingGtins";
 
 export type KickdbUpsertBody = {
   data?: unknown;
@@ -145,7 +146,7 @@ export async function upsertKickdbProductPayload(body: KickdbUpsertBody): Promis
     .map((v) => {
       const kickdbVariantId = pickString(v?.id);
       if (!kickdbVariantId) return null;
-      const { sizeEu, sizeUs } = pickPersistedKickdbSizes(v);
+      const { sizeEu, sizeUs } = pickPersistedKickdbSizes(v, { brand: digest.brand, gender: digest.gender });
       const { gtin, ean } = pickPersistedKickdbBarcodes(v);
       return { kickdbVariantId, sizeEu, sizeUs, gtin, ean };
     })
@@ -213,6 +214,20 @@ export async function upsertKickdbProductPayload(body: KickdbUpsertBody): Promis
   const ingest = await ingestStxFromRawPayload(data, kickdbProductId, {
     skipShopifyPriceSync: body?.skipShopifyPriceSync === true,
   });
+
+  // Barcodes known on one table and not the other, or only on Barcodes.gg, are added (never overwritten):
+  // a size without a barcode on the catalogue side was invisible to the Shopify price worker.
+  // Full fetches only (price ticks do not carry barcodes); a failure here never blocks the ingest.
+  if (!priceOnly && process.env.GTIN_FILL !== "0") {
+    try {
+      const filled = await fillMissingGtinsForProduct(productRowId, digest.styleId ?? null);
+      if (filled.kvFilled > 0 || filled.svFilled > 0) {
+        console.info("[gtin-fill]", JSON.stringify({ kickdbProductId, styleId: digest.styleId ?? null, ...filled }));
+      }
+    } catch (err) {
+      console.warn("[gtin-fill] failed", kickdbProductId, err instanceof Error ? err.message : err);
+    }
+  }
 
   return {
     ok: true,

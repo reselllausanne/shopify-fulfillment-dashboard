@@ -20,6 +20,8 @@ const BASIS: Record<string, string> = {
   UNCONFIRMED: "À confirmer",
 };
 
+const FREQUENCY: Record<string, string> = { WEEKLY: "Chaque semaine", BIWEEKLY: "Toutes les deux semaines", MONTHLY: "Chaque mois" };
+
 const percent = (rate: string | null): string | null => (rate === null ? null : `${(Number(rate) * 100).toLocaleString("fr-CH", { maximumFractionDigits: 2 })} %`);
 
 function rowsOf(a: AgreementSummary): [string, string][] {
@@ -30,10 +32,14 @@ function rowsOf(a: AgreementSummary): [string, string][] {
   if (a.channels.length > 0) rows.push(["Canaux", a.channels.join(", ")]);
   rows.push(["Prix", a.pricingMode === "STOCKX_BUYNOW_FACTOR" ? `StockX × ${a.pricingFactor ?? "?"}` : "Saisis par vous"]);
   rows.push(["Le prix s'entend", BASIS[a.pricingBasisIs] ?? a.pricingBasisIs]);
-  const commission = percent(a.commissionRate);
-  if (commission) rows.push(["Commission", commission]);
+  // No commission in the agreement = the default of 10 % applies (the same rule as the settlement).
+  rows.push(["Commission", percent(a.commissionRate) ?? "10 % (défaut)"]);
   const fee = formatMoney(a.fixedFee, a.currency);
   if (fee && Number(a.fixedFee) > 0) rows.push(["Frais fixes", fee]);
+  if (a.handlingFeeRappen > 0) rows.push(["Frais de manutention par paire vendue", formatMoney(String(a.handlingFeeRappen / 100), a.currency) ?? ""]);
+  rows.push(["Versements", FREQUENCY[a.payoutFrequency] ?? a.payoutFrequency]);
+  rows.push(["Délai de retour avant versement", `${a.returnWindowDays} jours`]);
+  rows.push(["Minimum par versement", formatMoney(String(a.minPayoutRappen / 100), a.currency) ?? ""]);
   const from = formatDate(a.validFrom);
   if (from) rows.push(["Valable dès le", from]);
   const to = formatDate(a.validTo);

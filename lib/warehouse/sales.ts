@@ -6,7 +6,7 @@ import { conflict, invalid, isUniqueViolation, notFound } from "./errors";
 import { runOperation, type OperationResult } from "./operations";
 import { bestSellablePair, comparePairs, depositorGaps, frozenSaleTerms, gtinKey, pairPrice, pairSaleBlocker, type PairBlocker } from "./pairChoice";
 import type { ActorContext, BoxCondition, LocationKind, UnitCondition } from "./types";
-import { applyUnitChangeTx, ensurePutawayTaskTx, lockUnitTx, moveOccupancyTx, releaseActiveTaskTx, type UnitRow } from "./units";
+import { applyUnitChangeTx, ensurePutawayTaskTx, lockUnitTx, moveOccupancyTx, releaseTaskKeepBoxTx, type UnitRow } from "./units";
 
 /**
  * Sales seam (lot 2), warehouse side only: which physical pair leaves for which order line, and how a
@@ -201,8 +201,8 @@ async function shipTx(tx: WarehouseTx, unit: UnitRow, allocation: SaleAllocation
   if (unit.presence !== "PRESENT") {
     throw conflict("UNIT_NOT_PRESENT", "Paire non présente : la retrouver (ou la déclarer manquante) avant d'enregistrer sa sortie.", { presence: unit.presence });
   }
-  await releaseActiveTaskTx(tx, unit.id, "OUT");
-  await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: null });
+  await releaseTaskKeepBoxTx(tx, unit, "OUT", ctx);
+  await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: null, unitId: unit.id });
   await applyUnitChangeTx(
     tx,
     unit,
@@ -253,6 +253,69 @@ export async function reserveUnitForLine(
     if (active && sameLine(active, line)) return { allocationId: active.id, unitId: unit.id, warnings: [] };
     const r = await reserveTx(tx, unit, line, input, ctx, input.opKey);
     return { allocationId: r.allocationId, unitId: unit.id, warnings: r.warnings };
+  });
+}
+
+/**
+ * Two pairs nobody can tell apart and that pay the same person the same: the same article (model and size), the same
+ * owner, and for a depositor the same validated price. One may leave in the other's place: the operator takes any of
+ * the identical pieces on the shelf, not only the one the board happened to name. Our own pairs of one article are
+ * always interchangeable; a depositor's pair only with another of HIS pairs at the SAME price (he is paid on the
+ * reserved pair, so the swap never changes what he gets).
+ */
+export async function pairsInterchangeable(conn: WarehouseConn, aId: string, bId: string): Promise<boolean> {
+  if (aId === bId) return true;
+  const rows = await conn.$queryRaw<{ id: string; itemId: string; ownerKind: string; ownerPartnerId: string | null; price: string | null }[]>(Prisma.sql`
+    SELECT u."id", u."itemId", u."ownerKind", u."ownerPartnerId",
+           (SELECT max(p."publicPrice")::text FROM "WarehouseUnitPrice" p
+            WHERE p."unitId" = u."id" AND p."status" = 'VALIDATED' AND upper(coalesce(p."currency", 'CHF')) = 'CHF') AS "price"
+    FROM "WarehouseUnit" u WHERE u."id" IN (${aId}, ${bId})`);
+  const a = rows.find((r) => r.id === aId);
+  const b = rows.find((r) => r.id === bId);
+  if (!a || !b || a.itemId !== b.itemId || a.ownerKind !== b.ownerKind) return false;
+  if (a.ownerKind === "OWN") return true;
+  if (a.ownerKind !== "PARTNER" || a.ownerPartnerId !== b.ownerPartnerId) return false;
+  return a.price !== null && b.price !== null && Number(a.price) === Number(b.price);
+}
+
+/**
+ * "This pair leaves instead of the reserved one": the line keeps one reservation, now on the pair in hand. One
+ * gesture, one transaction: the old pair is released (it stays on its shelf, free again) and the new one reserved,
+ * with its own frozen terms. Interchangeability is checked here, inside the transaction.
+ */
+export async function swapReservationForLine(
+  db: WarehouseDb,
+  input: ReserveInput & { fromAllocationId: string },
+  ctx: ActorContext
+): Promise<OperationResult<{ allocationId: string; unitId: string; releasedAllocationId: string; warnings: string[] }>> {
+  const line = normalizeLine(input);
+  const { catalogPriceChf: _readNow, ...identified } = input;
+  return runOperation(db, { opKey: input.opKey, kind: "SALE_SWAP", request: identified, ctx }, async (tx) => {
+    const rows = await tx.$queryRaw<any[]>(Prisma.sql`
+      SELECT "id", "unitId", "channel", "orderRef", "lineRef", "status", "terms", "createdAt", "releasedAt", "shippedAt"
+      FROM "WarehouseSaleAllocation" WHERE "id" = ${input.fromAllocationId} FOR UPDATE`);
+    const from = rows[0] ? toAllocation(rows[0]) : null;
+    if (!from || from.status !== "ACTIVE" || !sameLine(from, line)) {
+      throw conflict("CONFLICT", "La réservation à remplacer n'est plus active pour cette commande : recharger.");
+    }
+    if (from.unitId === input.unitId) return { allocationId: from.id, unitId: from.unitId, releasedAllocationId: from.id, warnings: [] };
+    if (!(await pairsInterchangeable(tx, from.unitId, input.unitId))) {
+      throw conflict("CONFLICT", "Cette paire ne peut pas remplacer la paire réservée : autre article, autre propriétaire ou autre prix.");
+    }
+    const old = await lockUnitTx(tx, from.unitId);
+    await tx.$executeRaw(Prisma.sql`
+      UPDATE "WarehouseSaleAllocation" SET "status" = 'RELEASED', "releasedAt" = now(), "updatedAt" = now() WHERE "id" = ${from.id} AND "status" = 'ACTIVE'`);
+    await applyUnitChangeTx(
+      tx,
+      old,
+      {},
+      { type: "RELEASE", reason: `Remplacée par une paire identique (${String(input.unitId).slice(0, 8)}) pour ${line.orderRef}`, changes: { allocationId: from.id } },
+      ctx,
+      input.opKey
+    );
+    const unit = await lockUnitTx(tx, input.unitId);
+    const r = await reserveTx(tx, unit, line, input, ctx, input.opKey);
+    return { allocationId: r.allocationId, unitId: unit.id, releasedAllocationId: from.id, warnings: r.warnings };
   });
 }
 
@@ -384,7 +447,7 @@ export async function returnUnitToStock(
     const loc = await tx.$queryRaw<{ id: string; siteId: string; kind: LocationKind; code: string }[]>(Prisma.sql`
       SELECT "id", "siteId", "kind", "code" FROM "WarehouseLocation" WHERE "id" = ${input.locationId}`);
     if (!loc[0]) throw notFound("Emplacement");
-    await moveOccupancyTx(tx, { fromId: null, toId: loc[0].id });
+    await moveOccupancyTx(tx, { fromId: null, toId: loc[0].id, unitId: unit.id });
     const last = await tx.$queryRaw<{ id: string; channel: string; orderRef: string; lineRef: string | null; terms: unknown }[]>(Prisma.sql`
       SELECT "id", "channel", "orderRef", "lineRef", "terms" FROM "WarehouseSaleAllocation"
       WHERE "unitId" = ${unit.id} AND "status" = 'SHIPPED' ORDER BY "shippedAt" DESC NULLS LAST LIMIT 1`);
@@ -401,8 +464,9 @@ export async function returnUnitToStock(
         outReason: null,
         outAt: null,
         qcState,
-        // The sale right is never given back by a return: it is a decision, taken after the control.
-        saleState: qcState === "QUARANTINE" ? "BLOCKED" : "STORAGE_ONLY",
+        // Checked « ok » at the desk: a pair that was for sale goes straight back on sale (a depositor's pair at its
+        // own price, ours at our price or the catalogue's). A doubt blocks it; « to be checked » keeps it in storage.
+        saleState: qcState === "QUARANTINE" ? "BLOCKED" : qcState === "PASSED" && unit.saleState === "SALE_AUTHORIZED" ? "SALE_AUTHORIZED" : "STORAGE_ONLY",
         ...(input.condition ? { condition: input.condition } : {}),
         ...(input.boxCondition ? { boxCondition: input.boxCondition } : {}),
         ...(note && qcState === "QUARANTINE" ? { conditionNote: note } : {}),
@@ -481,7 +545,7 @@ export async function cancelShipment(
       throw conflict("LOCATION_NOT_USABLE", `L'emplacement ${loc[0].code} n'existe plus : scanner l'endroit où la paire se trouve.`, { locationRequired: true });
     }
     // The pair is physically there: the count follows the fact, even on a level that filled up meanwhile.
-    await moveOccupancyTx(tx, { fromId: null, toId: loc[0].id, force: true });
+    await moveOccupancyTx(tx, { fromId: null, toId: loc[0].id, force: true, unitId: unit.id });
     const before = String(allocation.terms?.saleStateAtAllocation ?? "");
     await applyUnitChangeTx(
       tx,
@@ -562,7 +626,7 @@ export function setCatalogPriceSource(next: CatalogPriceSource | null): void {
  * Catalogue prices of these barcodes, one batch. `strict`: a failing reader throws (the reservation gesture must not
  * pick a pair on a guess); otherwise it answers « unknown » for all (a list or a screen still shows).
  */
-async function readCatalogPrices(gtins: string[], strict: boolean): Promise<Map<string, number>> {
+export async function readCatalogPrices(gtins: string[], strict: boolean): Promise<Map<string, number>> {
   if (!catalogPriceSource || gtins.length === 0) return new Map();
   try {
     return await catalogPriceSource(gtins);
@@ -585,6 +649,8 @@ export type SaleCandidate = {
   itemImageUrl: string | null;
   ownerKind: string;
   ownerName: string | null;
+  /** The depositor's 3-letter key (NER, MLO…) of a partner pair; null for our own. */
+  ownerPartnerKey?: string | null;
   /** Always PRESENT here: the list only holds pairs on site. */
   presence: string;
   qcState: string;
@@ -646,7 +712,7 @@ export async function listSaleCandidates(
   if (asked.size === 0) return [];
   const rows = await conn.$queryRaw<any[]>(Prisma.sql`
     SELECT u."id" AS "unitId", u."labelCode", a."value" AS "aliasGtin", u."itemId", i."name" AS "itemName", i."brand" AS "itemBrand",
-           i."sizeLabel" AS "itemSizeLabel", i."imageUrl" AS "itemImageUrl", u."ownerKind", p."name" AS "ownerName",
+           i."sizeLabel" AS "itemSizeLabel", i."imageUrl" AS "itemImageUrl", u."ownerKind", p."name" AS "ownerName", p."key" AS "ownerPartnerKey",
            u."presence", u."qcState", u."saleState", s."code" AS "siteCode", u."currentLocationId" AS "locationId",
            l."code" AS "locationCode", l."shortCode" AS "locationShortCode", l."kind" AS "locationKind",
            l."walkSequence" AS "locationWalkSequence", u."receivedAt",
@@ -694,6 +760,7 @@ export async function listSaleCandidates(
       itemImageUrl: r.itemImageUrl,
       ownerKind: r.ownerKind,
       ownerName: r.ownerName,
+      ownerPartnerKey: r.ownerPartnerKey ?? null,
       presence: r.presence,
       qcState: r.qcState,
       saleState: r.saleState,

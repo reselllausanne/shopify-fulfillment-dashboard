@@ -117,3 +117,46 @@ describe("delay mail HTML placement", () => {
     expect(html).not.toMatch(/background:rgba\(0,0,0/);
   });
 });
+
+describe("CANCEL_REFUNDED (no seller found, the pair is refunded)", () => {
+  const refund = { amount: 238, currency: "CHF", orderContinues: true };
+
+  it("says what was refunded, never the supplier, and promises nothing else", () => {
+    const n = buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "fr", refund);
+    expect(n.subject).toBe("Commande #9999 — ta paire est remboursée");
+    expect(n.etaLabel).toBe("Remboursement");
+    expect(n.etaLine).toBe("CHF 238.00 · 3 à 5 jours ouvrés");
+    expect(n.activeStepLabel).toBe("Remboursée");
+    const all = n.bodyParagraphs.join(" ");
+    expect(all).toContain("CHF 238.00");
+    expect(all).toContain("Le reste de ta commande suit son cours");
+    expect(all.toLowerCase()).not.toContain("stockx");
+    expect(all).not.toMatch(/nouvelle date|autre vendeur pour toi/i);
+  });
+
+  it("does not say the order goes on when the last line was refunded", () => {
+    const n = buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "fr", { ...refund, orderContinues: false });
+    expect(n.bodyParagraphs.join(" ")).not.toContain("suit son cours");
+  });
+
+  it("gives the 10 % code when there is one, in each language", () => {
+    const fr = buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "fr", { ...refund, promoCode: "EXCUSE-ABCDEFGH" });
+    expect(fr.bodyParagraphs.at(-1)).toBe("Pour nous excuser : le code EXCUSE-ABCDEFGH te donne 10 % sur ta prochaine commande (une fois, valable 6 mois).");
+    expect(buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "de", { ...refund, promoCode: "EXCUSE-X" }).bodyParagraphs.join(" ")).toContain("EXCUSE-X gibt dir 10 %");
+    expect(buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "fr", refund).bodyParagraphs.join(" ")).not.toContain("code");
+  });
+
+  it("exists in German and English", () => {
+    expect(buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "de", refund).headline).toBe("Wir haben dir dieses Paar zurückerstattet");
+    expect(buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "en", refund).etaLine).toBe("CHF 238.00 · 3 to 5 working days");
+  });
+
+  it("the page has no parcel tracker (nothing to follow), the delay page keeps it", () => {
+    const refunded = buildClientPreviewHtml(baseCase(), buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "fr", refund));
+    const delayed = buildClientPreviewHtml(baseCase(), buildCustomerNarrative(baseCase(), "ORDER_CANCELED", "fr"));
+    expect(refunded).not.toContain("Authentification en cours");
+    expect(refunded).toContain("CHF 238.00 · 3 à 5 jours ouvrés");
+    expect(delayed).toContain("Authentification en cours");
+  });
+});
+

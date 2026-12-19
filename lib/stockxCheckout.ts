@@ -1,3 +1,4 @@
+import { stripUsTitlePrefix } from "@/galaxus/kickdb/sizeResolve";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
@@ -36,6 +37,7 @@ import {
   classifyEmptyLaneReason,
   classifyLaneLabel,
   isNoSellersPage,
+  isBidModeBody,
   isSizeGridBody,
   euSizeTilePattern,
   usSizeTilePattern,
@@ -51,7 +53,7 @@ import {
   parseLaneCardsFromText,
   parseSingleXpressItemPriceChf,
 } from "@/lib/stockxAutoCheckout/chooseLane";
-import { liveQuoteDrift, type LiveQuoteHint } from "@/lib/stockxAutoCheckout/liveQuote";
+import { laneTotalMoved, liveQuoteDrift, type LiveQuoteHint } from "@/lib/stockxAutoCheckout/liveQuote";
 import { ensureStockxDisplayChf } from "@/lib/stockxAutoCheckout/displayCurrency";
 import {
   detectShopifyExpress,
@@ -66,6 +68,7 @@ import {
   stockxCheckoutSizeToken,
   stockxSizeQueryFromKickdbLabel,
   inferBrandFromTitle,
+  preferPlainKickdbUsOverYouth,
 } from "@/lib/stockxAutoCheckout/sizeUsFallback";
 import { linkStockxBuyToShopify } from "@/lib/stockxAutoCheckout/linkAfterBuy";
 import { galaxusLinkFailResult, linkStockxBuyToGalaxus } from "@/lib/stockxAutoCheckout/linkAfterBuyGalaxus";
@@ -995,6 +998,12 @@ export async function selectAndVerifyStockxLane(
   }
   let body = await page.locator("body").innerText().catch(() => "");
   let lanes = await parseLanesFromPage(page);
+  if (!lanes.length && isBidModeBody(body) && (await clickBuyNow(page))) {
+    console.warn("[STOCKX-CHECKOUT] page opened on the bid tab → clicked Acheter maintenant");
+    await waitShipBody(15_000);
+    body = await page.locator("body").innerText().catch(() => "");
+    lanes = await parseLanesFromPage(page);
+  }
   // Extra settle polls — SPA often injects cards after shell chrome.
   for (let i = 0; !lanes.length && i < 4; i += 1) {
     await page.waitForTimeout(2000);
@@ -1447,7 +1456,7 @@ export async function loadShopifyLine(
     title: String(line.title || ""),
     sku: String(line.sku || "").trim(),
     gtin: String(line.gtin || line.barcode || "").trim() || null,
-    sizeEU: String(line.sizeEU || line.variantTitle || "").replace(/^EU\s*/i, "EU ").trim() || "EU ?",
+    sizeEU: stripUsTitlePrefix(String(line.sizeEU || line.variantTitle || "")).replace(/^EU\s*/i, "EU ").trim() || "EU ?",
     saleChf: moneyToNumber(String(line.totalPrice ?? line.price ?? "")),
     createdAt: line.createdAt ? String(line.createdAt) : null,
     customerEmail: line.customerEmail ? String(line.customerEmail) : null,
@@ -2312,7 +2321,7 @@ async function runStockxAutoCheckoutForOrderCore(options: {
       });
     }
 
-    if (Math.abs(totalChf - pick.lane.totalChf) > 0.5) {
+    if (laneTotalMoved(pick.lane.totalChf, totalChf, options.liveQuote, pick.lane.label)) {
       return fail("price_moved", {
         lanes,
         recommended: pick.lane,
@@ -2647,11 +2656,14 @@ export async function runStockxAutoCheckoutForGalaxusLine(options: {
 
   const sizeUS =
     stockxSizeQueryFromKickdbLabel(c.sizeUsLabel) ??
-    convertEuToUs(c.sizeEU, {
-    title: c.productName,
-    brand: inferBrandFromTitle(c.productName),
-    slug: c.slug,
-  });
+    preferPlainKickdbUsOverYouth(
+      c.sizeUsLabel,
+      convertEuToUs(c.sizeEU, {
+        title: c.productName,
+        brand: inferBrandFromTitle(c.productName),
+        slug: c.slug,
+      })
+    );
   // Hard checkout deep-link — same path every time (lane pick + Place Order).
   const checkoutUrl = buildStockxCheckoutBuyUrl(c.slug, stockxCheckoutSizeToken(sizeUS, c.sizeEU));
 
@@ -2775,7 +2787,7 @@ export async function runStockxAutoCheckoutForGalaxusLine(options: {
         pickReason: selected.pickReason,
       };
     }
-    if (Math.abs(totalChf - selected.lane.totalChf) > 0.5) {
+    if (laneTotalMoved(selected.lane.totalChf, totalChf, options.liveQuote, selected.lane.label)) {
       return {
         kind: "needs_human",
         reason: "price_moved",

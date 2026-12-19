@@ -10,7 +10,7 @@ import {
   convertEuToUs,
   inferBrandFromTitle,
 } from "@/lib/stockxAutoCheckout/sizeUsFallback";
-import type { StockxDesiredLane } from "@/lib/stockxAutoCheckout/types";
+import { MAX_LOSS_PCT, type StockxDesiredLane } from "@/lib/stockxAutoCheckout/types";
 import { rebuyEtaWindow } from "@/lib/stockxDelayRebuy/eta";
 import { resolveDelayMailProductImage } from "@/lib/stockxDelayRebuy/productImage";
 import type { DelayRebuyCase } from "@/lib/stockxDelayRebuy/types";
@@ -76,6 +76,8 @@ export async function buildDelayRebuyCase(orderMatchId: string): Promise<DelayRe
       saleChf,
     },
     desiredLane: rebuyLane,
+    // Same loss the checkout accepts on a rebuy (MAX_LOSS_PCT, 10 %), not the default +5 % margin floor.
+    marginFloorPct: -MAX_LOSS_PCT,
   });
 
   const styleId = styleIdFromSku(sku);

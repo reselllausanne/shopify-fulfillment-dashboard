@@ -45,6 +45,15 @@ export type SavLine = {
   returnStatus: string | null;
   /** Article reference, to find the line again in a return file. */
   sku?: string | null;
+  /** Bought with the express delivery option (line attribute `_delivery`). */
+  express?: boolean;
+  /** What one unit costs in standard delivery today (the variant's price): the express price is the unit price paid. */
+  standardUnitPrice?: number | null;
+  /**
+   * Supplier-cancelled line: the day it is refunded by itself (lib/unbuyableRefund) if nothing is bought again, counted
+   * from the "looking for another seller" mail. Null: that mail is not sent yet (it goes out on the next pass).
+   */
+  autoRefundOn?: string | null;
 };
 
 export type SavOrder = {
@@ -72,6 +81,11 @@ export type SavPolicy = {
   /** A goodwill refund up to this amount (and this share of the line) needs no agreement. */
   gestureMaxChf: number;
   gestureMaxPercent: number;
+  /**
+   * Late order (2026-12-15, Théo): the customer gets back the difference between the express price paid and the
+   * standard price, however large; with no such difference (standard order, or same price), this fixed amount.
+   */
+  lateCompensationFlatChf: number;
   /** After this many working days without shipping, the order is late: cancellation is offered. */
   lateAfterBusinessDays: number;
   /** Same, for an order paid with express delivery. */
@@ -87,11 +101,19 @@ export const DEFAULT_SAV_POLICY: SavPolicy = {
   returnStoreCreditBonusPercent: RETURN_FEE_POLICY.storeCreditBonusPercent,
   gestureMaxChf: 20,
   gestureMaxPercent: 10,
+  lateCompensationFlatChf: 20,
   lateAfterBusinessDays: 10,
   lateAfterBusinessDaysExpress: 4,
   lostParcelAfterDays: 10,
   refundBankDelay: "3 à 5 jours ouvrés",
 };
+
+/**
+ * The SAV decides alone up to this amount refunded per order (Théo, 2026-12-15); above it she asks him with
+ * « Demander à Théo ». A working rule shown on /ops/regles and in the playbook, not a lock in code: the locks are
+ * the return inspection and the gesture ceiling.
+ */
+export const SAV_SELF_DECIDE_MAX_CHF = 1000;
 
 /** OK: she does it. ASK: the owner decides. NO: not possible (the reason says what to do instead). */
 export type Verdict = "OK" | "ASK" | "NO";
@@ -162,8 +184,8 @@ function cancelDecision(order: SavOrder, line: SavLine, now: Date, policy: SavPo
       return {
         ...base,
         verdict: "OK",
-        reason: "L'approvisionnement a échoué et le client n'a rien reçu : s'il préfère être remboursé, on rembourse.",
-        steps: ["Vérifier d'abord si un rachat est en cours (voir « Racheter »).", ...refundSteps],
+        reason: `L'approvisionnement a échoué. Remboursement automatique ${autoDay(line)} si rien n'est racheté : seulement si le client demande à être remboursé avant.`,
+        steps: ["Annuler ici, une seule fois : le remboursement automatique ne fera alors plus rien (pas de second mail).", ...refundSteps],
       };
     case "BOUGHT":
     case "ARRIVED": {
@@ -275,16 +297,46 @@ function wrongItemDecision(order: SavOrder, line: SavLine): Decision | null {
   };
 }
 
-function gestureDecision(order: SavOrder, policy: SavPolicy): Decision | null {
+/**
+ * What a late order is owed, by Théo's rule of 2026-12-15: for each article still waiting, the express price paid
+ * minus the standard price (however large); an article with no such difference counts the fixed amount once for
+ * the order. Null when the order is not late. The standard price is the variant's price today: said in the text.
+ */
+export type LateCompensation = { amount: number; text: string };
+export function lateCompensation(order: SavOrder, now: Date, policy: SavPolicy = DEFAULT_SAV_POLICY): LateCompensation | null {
+  if (!isOrderLate(order, now, policy)) return null;
+  const waiting = order.lines.filter((l) => !["SHIPPED", "REMOVED"].includes(l.stage));
+  let diff = 0;
+  let flat = false;
+  const parts: string[] = [];
+  for (const l of waiting) {
+    const std = l.standardUnitPrice ?? null;
+    const gap = l.express && std !== null && std > 0 ? round2((l.unitPrice - std) * l.quantity) : 0;
+    if (gap > 0) {
+      diff += gap;
+      parts.push(`${lineLabel(l)} : express ${l.unitPrice.toFixed(2)} − standard ${std!.toFixed(2)} = ${gap.toFixed(2)} ${order.currency}`);
+    } else flat = true;
+  }
+  if (flat) parts.push(`aucune différence express / standard sur au moins un article : ${policy.lateCompensationFlatChf.toFixed(2)} ${order.currency} fixes`);
+  const amount = round2(diff + (flat ? policy.lateCompensationFlatChf : 0));
+  if (amount <= 0) return null;
+  return { amount, text: parts.join(" ; ") };
+}
+
+function gestureDecision(order: SavOrder, policy: SavPolicy, now: Date): Decision | null {
   const paidLeft = round2(order.totalPaid - order.totalRefunded);
   if (order.cancelledAt || paidLeft <= 0) return null;
-  const ceiling = round2(Math.min(policy.gestureMaxChf, (paidLeft * policy.gestureMaxPercent) / 100));
+  const base = round2(Math.min(policy.gestureMaxChf, (paidLeft * policy.gestureMaxPercent) / 100));
+  const late = lateCompensation(order, now, policy);
+  const ceiling = late ? round2(Math.max(base, Math.min(late.amount, paidLeft))) : base;
   return {
     action: "GESTURE",
     lineId: null,
     verdict: "OK",
-    title: "Geste commercial",
-    reason: `Jusqu'à ${ceiling.toFixed(2)} ${order.currency} sans accord (retard, désagrément). Au-delà : demander à Théo.`,
+    title: late ? "Geste pour retard" : "Geste commercial",
+    reason: late
+      ? `Commande en retard : ${late.text}. Montant dû ${late.amount.toFixed(2)} ${order.currency}, sans accord de Théo. Autre geste : jusqu'à ${base.toFixed(2)} ${order.currency}.`
+      : `Jusqu'à ${ceiling.toFixed(2)} ${order.currency} sans accord (désagrément). Au-delà : demander à Théo.`,
     amount: ceiling,
     steps: [`Rembourser le montant choisi (maximum ${ceiling.toFixed(2)} ${order.currency}) dans Shopify, avec une note.`, "Le dire au client : montant, date, délai bancaire."],
   };
@@ -304,16 +356,29 @@ function shippingRefundDecision(order: SavOrder, now: Date, policy: SavPolicy): 
   };
 }
 
+/** "le 24.12" when the automatic refund day is known, else "dans les 5 jours". */
+function autoDay(line: SavLine): string {
+  if (!line.autoRefundOn) return "dans les 5 jours";
+  const d = new Date(line.autoRefundOn);
+  return `le ${String(d.getUTCDate()).padStart(2, "0")}.${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
 function rebuyDecision(line: SavLine): Decision | null {
   if (line.stage !== "SUPPLIER_CANCELLED") return null;
   return {
     action: "REBUY",
     lineId: line.id,
-    verdict: "ASK",
-    title: `Racheter : ${lineLabel(line)}`,
-    reason: "L'approvisionnement a été annulé. Un rachat se décide par Théo (prix du moment, perte maximale de 10 %). Le SAV ne lance jamais d'achat.",
+    verdict: "OK",
+    title: `Automatique : nouveau vendeur ou remboursement ${autoDay(line)} — ${lineLabel(line)}`,
+    reason:
+      "Le vendeur a annulé. L'acheteur automatique cherche un autre vendeur (perte acceptée jusqu'à 10 %). Le client a reçu le mail « on cherche un autre vendeur » ; " +
+      `sans rachat, il est remboursé ${autoDay(line)} avec un mail et un code de 10 %, sans personne.`,
     amount: null,
-    steps: ["Prévenir Théo en urgent (bouton « Demander à Théo »).", "Dire la vérité au client sans nommer de fournisseur : problème d'approvisionnement, réponse sous 24 h, rachat ou remboursement."],
+    steps: [
+      "Ne rien écrire de toi-même au client sur cette paire : les mails partent tout seuls.",
+      "S'il écrit : lui répondre avec la réponse préparée (rachat en cours, sinon remboursement automatique à la date).",
+      "S'il veut être remboursé tout de suite : « Annuler et rembourser » ci-dessous, et rien d'autre ne partira.",
+    ],
   };
 }
 
@@ -382,7 +447,7 @@ export function assessOrder(order: SavOrder, opts: { now?: Date; policy?: SavPol
   decisions.push(addressDecision(order));
   const shipping = shippingRefundDecision(order, now, policy);
   if (shipping) decisions.push(shipping);
-  const gesture = gestureDecision(order, policy);
+  const gesture = gestureDecision(order, policy, now);
   if (gesture) decisions.push(gesture);
 
   const parts = live.map((l) => `${lineLabel(l)} : ${STAGE_WORDS[l.stage]}`);

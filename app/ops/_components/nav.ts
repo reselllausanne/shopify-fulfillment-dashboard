@@ -25,10 +25,10 @@ export type NavItem = {
 };
 
 export const PRIMARY_NAV: NavItem[] = [
-  { key: "inbox", label: "À traiter", href: "/ops/a-traiter", icon: Inbox, roles: ["owner", "sav", "logistics"], shortcut: "G T" },
-  { key: "orders", label: "Commandes", href: "/ops/commandes", icon: ReceiptText, roles: ["owner", "sav"], shortcut: "G C" },
-  { key: "incoming", label: "Arrivages", href: "/ops/arrivages", icon: PackagePlus, roles: ["owner", "sav", "logistics"], shortcut: "G A" },
-  { key: "cancels", label: "Annulations", href: "/ops/annulations", icon: Ban, roles: ["owner", "sav"] },
+  { key: "inbox", label: "À traiter", href: "/ops/a-traiter", icon: Inbox, roles: ["owner", "logistics"], shortcut: "G T" },
+  { key: "orders", label: "Commandes", href: "/ops/commandes", icon: ReceiptText, roles: ["owner"], shortcut: "G C" },
+  { key: "incoming", label: "Arrivages", href: "/ops/arrivages", icon: PackagePlus, roles: ["owner", "logistics"], shortcut: "G A" },
+  { key: "cancels", label: "Annulations", href: "/ops/annulations", icon: Ban, roles: ["owner"] },
   { key: "returns", label: "Retours", href: "/ops/retours", icon: Undo2, roles: ["owner", "sav", "logistics"], shortcut: "G R" },
   { key: "logistics", label: "Logistique", href: "/ops/logistique", icon: Package, roles: ["owner", "logistics"], shortcut: "G L" },
   { key: "sav", label: "Assistant SAV", href: "/sav", icon: MessagesSquare, roles: ["owner", "sav"], external: true },

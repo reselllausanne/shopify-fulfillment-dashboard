@@ -137,7 +137,7 @@ Chaque paire créée écrit, dans la même transaction, une ligne dans `Warehous
 
 ## 7. Ce qui est testé, ce qui reste à tester, ce qui est hors lot
 
-**Testé dans le code** : tout le §6 marqué « Code », les 69 cas M2 du lot 1 marqués « déjà couvert » ([`M2-CASES.md`](M2-CASES.md)), la migration rejouée depuis zéro, les mesures du §3, la restauration du §4.
+**Testé dans le code** : tout le §6 marqué « Code », les 69 cas M2 du lot 1 marqués « déjà couvert » ([`M2-CASES.md`](M2-CASES.md)), la migration rejouée depuis zéro, les mesures du §3, la restauration du §4. Boîtes (W-55) : `cases.int.test.ts` et `box-label.int.test.ts` (créer 12, scanner, en retirer 1 → 11, rejouer la clé ; boîte vide scannable puis remplie ; prix recopié ; compte en plus / en moins ; boîte déplacée entière ou une pièce seule ; une boîte = une place au recomptage) ; écrans Boîtes passés au navigateur sans écran (Playwright) sur la base de recette locale : liste, scan d'une boîte, retrait, ajout par scan de deux pièces, refus d'un autre article, compte en moins, déplacement par scan de la place, remplissage d'une boîte vide, scan global, création complète.
 
 **À tester sur le matériel du dépôt** (rien de tout cela n'a pu l'être depuis un poste de développement) :
 
@@ -149,6 +149,7 @@ Chaque paire créée écrit, dans la même transaction, une ligne dans `Warehous
 6. Cadence réelle d'un opérateur sur un niveau complet : l'écran du lot l'affiche (cas C49).
 7. Mesure de charge contre le VPS, module activé sur un site de test (cas C37).
 8. Lecture des écrans sur l'écran du poste et sur un téléphone, avec des gants si c'est l'usage.
+9. Boîtes (W-55) : imprimer l'étiquette d'une boîte sur l'imprimante thermique, la scanner à la douchette (la fiche de la boîte s'ouvre avec son contenu), scanner le code-barres fabricant d'une pièce pour l'ajouter, retirer une pièce, compter.
 
 **Hors lot 1** (79 cas M2 reportés, lots 2 à 7) : publication et réservation sur Shopify et Galaxus, rapprochement des commandes, préparation et expédition, retours clients, retraits physiques par le partenaire, versements et factures, application mobile, mode hors ligne. Les options correspondantes du portail partenaire sont présentes et grisées, chacune avec son motif ; aucun montant n'est inventé.
 

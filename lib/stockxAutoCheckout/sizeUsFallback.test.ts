@@ -6,6 +6,7 @@ import {
   convertEuToUs,
   inferBrandFromTitle,
   isStockxOneSizeToken,
+  preferPlainKickdbUsOverYouth,
   stockxCheckoutSizeToken,
   stockxSizeQueryFromKickdbLabel,
 } from "@/lib/stockxAutoCheckout/sizeUsFallback";
@@ -108,7 +109,8 @@ describe("buildStockxCheckoutBuyUrl", () => {
 });
 
 describe("convertEuToUs assumeUsIfSmall", () => {
-  const title = "361 Degrees Joker 1 GT SE NYC";
+  // A brand with no chart (361 Degrees got one on 2026-12-17).
+  const title = "John Geiger GF-01 Low";
   it("returns null without the flag when brand has no chart", () => {
     expect(convertEuToUs("11", { title })).toBeNull();
   });
@@ -117,7 +119,7 @@ describe("convertEuToUs assumeUsIfSmall", () => {
     expect(convertEuToUs("9.5", { title, assumeUsIfSmall: true })).toBe("9.5");
   });
   it("adds W suffix for women's titles", () => {
-    expect(convertEuToUs("8", { title: "361 Degrees Wmns Runner", assumeUsIfSmall: true })).toBe("8W");
+    expect(convertEuToUs("8", { title: "John Geiger Wmns GF-01", assumeUsIfSmall: true })).toBe("8W");
   });
   it("never treats an adult EU size as US", () => {
     expect(convertEuToUs("44", { title, assumeUsIfSmall: true })).toBeNull();
@@ -140,6 +142,20 @@ describe("stockxSizeQueryFromKickdbLabel", () => {
   });
 });
 
+describe("preferPlainKickdbUsOverYouth (UGG Lowmel Sand Kids: StockX sizes 4, 6)", () => {
+  it("replaces a chart youth token with KickDB's plain US size", () => {
+    expect(preferPlainKickdbUsOverYouth("US 4", "4Y")).toBe("4");
+    expect(preferPlainKickdbUsOverYouth("US 6", "6Y")).toBe("6");
+  });
+  it("leaves women's, men's, suffixed labels and missing labels alone", () => {
+    expect(preferPlainKickdbUsOverYouth("US 8", "8W")).toBe("8W");
+    expect(preferPlainKickdbUsOverYouth("US 9", "9")).toBe("9");
+    expect(preferPlainKickdbUsOverYouth("US 6Y", "6Y")).toBe("6Y");
+    expect(preferPlainKickdbUsOverYouth(null, "6Y")).toBe("6Y");
+    expect(preferPlainKickdbUsOverYouth("US 6", null)).toBe(null);
+  });
+});
+
 describe("one size checkout token", () => {
   it("drops OS / One Size / empty / bare US and keeps real sizes", () => {
     expect(isStockxOneSizeToken("OS")).toBe(true);
@@ -158,5 +174,29 @@ describe("one size checkout token", () => {
     expect(buildStockxCheckoutBuyUrl("nike-pro-hyperwarm-hood-balaclava-white-black", null)).toBe(
       "https://stockx.com/fr-fr/buy/nike-pro-hyperwarm-hood-balaclava-white-black"
     );
+  });
+});
+
+describe("Shopify sizes titled \"US 9\" (footwear with no EU chart)", () => {
+  it("are the US size itself, with or without the small-number flag", () => {
+    expect(convertEuToUs("US 9", { title: "John Geiger GF-01 Low" })).toBe("9");
+    expect(convertEuToUs("US 10.5", { title: "John Geiger GF-01 Low", assumeUsIfSmall: true })).toBe("10.5");
+    expect(convertEuToUs("US 8", { title: "John Geiger Wmns GF-01" })).toBe("8W");
+  });
+  it("never go through an EU chart", () => {
+    // "US 16" is not EU 16 (a toddler size on kids charts).
+    expect(convertEuToUs("US 16", { title: "Nike LeBron 21" })).toBe("16");
+  });
+});
+
+describe("brand found by whole word in the title", () => {
+  it("Anta is not inside Santa or Atlanta", () => {
+    expect(inferBrandFromTitle("Anta KAI 1 Speed")).toBe("anta");
+    expect(inferBrandFromTitle("Santa Cruz Classic Dot")).not.toBe("anta");
+    expect(inferBrandFromTitle("Nike Dunk Low Atlanta")).toBe("nike");
+  });
+  it("new charts convert EU back to US for the buyer", () => {
+    expect(convertEuToUs("42 1/3", { title: "Li-Ning Way of Wade 10" })).toBe("9");
+    expect(convertEuToUs("43", { title: "Merrell Moab 3" })).toBe("9");
   });
 });

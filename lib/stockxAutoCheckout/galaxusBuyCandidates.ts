@@ -154,6 +154,7 @@ export async function resolveGalaxusStxBuyCandidate(input: {
     id: string;
     galaxusOrderId: string;
     orderDate?: Date | null;
+    deliveryType?: string | null;
   };
   line: {
     id: string;
@@ -175,19 +176,25 @@ export async function resolveGalaxusStxBuyCandidate(input: {
   slug?: string | null;
   /** Collectible / no size chart. Forces OS and drops any KickDB size label. */
   oneSize?: boolean;
+  /** Line-override from the user: buy even if the never-buy list blocks it. */
+  forced?: boolean;
 }): Promise<
   | { ok: true; candidate: GalaxusBuyCandidate }
   | { ok: false; reason: string }
 > {
   const { order, line } = input;
   if (
-    isNeverBuyStockx({
-      title: line.productName,
-      sku: line.supplierSku,
-      gtin: line.gtin,
-      supplierPid: line.supplierPid,
-      providerKey: line.providerKey,
-    }).blocked
+    !input.forced &&
+    isNeverBuyStockx(
+      {
+        title: line.productName,
+        sku: line.supplierSku,
+        gtin: line.gtin,
+        supplierPid: line.supplierPid,
+        providerKey: line.providerKey,
+      },
+      { directDelivery: order.deliveryType === "direct_delivery" }
+    ).blocked
   ) {
     return { ok: false, reason: NEVER_BUY_STOCKX_REASON };
   }
@@ -199,8 +206,8 @@ export async function resolveGalaxusStxBuyCandidate(input: {
   }
   // Never buy on StockX what we already hold. The night buyer checked this before calling;
   // the batch-buy CLI did not (17 GTIN / 19 units were exposed on 2026-12-10). An explicit
-  // forced slug is an operator decision and bypasses the check.
-  if (!input.slug && line.gtin && ownedStockBlocks(await loadOwnedStockIndex(), { gtin: line.gtin })) {
+  // forced slug or line-override is an operator decision and bypasses the check.
+  if (!input.slug && !input.forced && line.gtin && ownedStockBlocks(await loadOwnedStockIndex(), { gtin: line.gtin })) {
     return { ok: false, reason: LOCAL_STOCK_REASON };
   }
 

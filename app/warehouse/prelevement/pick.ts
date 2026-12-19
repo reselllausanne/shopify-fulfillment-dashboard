@@ -66,17 +66,18 @@ export type PickDecision =
   | { kind: "PICK"; line: PickLine; unitId: string }
   | { kind: "LOCATION_FIRST"; label: string }
   | { kind: "ALREADY_PICKED"; line: PickLine }
-  /** Another pair than the expected one (same model or not): refused, with where the expected pair is. */
-  | { kind: "WRONG_PAIR"; line: PickLine; expected: string }
+  /** An identical pair (same model and size) in place of the expected one: the reservation moves to it (server-checked). */
+  | { kind: "PICK_TWIN"; line: PickLine; unitId: string }
   | { kind: "NOT_EXPECTED" };
 
 /**
- * What a scan means. A pair is only taken at the location the operator has just scanned; a pair that has no
- * location has nothing to scan first. `active` is the code of that location.
+ * What a scan means. The expected pair is only taken at the location the operator has just scanned; a pair that has
+ * no location has nothing to scan first. `active` is the code of that location.
  *
- * Exact pair, always: every pair has its own label, and the line expects one pair (the reserved one, or the one
- * the board proposes). Only that pair's label takes it. Another box of the same model or size, even on the same
- * shelf, is refused and told where the expected pair is: there is no substitution by model.
+ * Any identical pair will do (the owner's rule, 2026-12-18): the line names one pair, but another pair of the same
+ * model and size, wherever it stands, takes its place; its label says where it is, so no location is asked first.
+ * The server swaps the reservation, and refuses a pair of another owner or price (a depositor is paid on the pair
+ * that leaves).
  */
 export function decidePick(rows: ShippingRow[], active: string | null, scan: ScannedLocation | ScannedUnit): PickDecision {
   const lines = linesToPick(rows);
@@ -91,13 +92,13 @@ export function decidePick(rows: ShippingRow[], active: string | null, scan: Sca
   }
   const done = linesPicked(rows).find((l) => l.pair.unitId === scan.unitId);
   if (done) return { kind: "ALREADY_PICKED", line: done };
-  // Not the pair of any line: if it is a box of a model the walk still needs, say where the expected pair is
-  // (the line at the shelf the operator stands at first), never take this one instead.
+  // Not the pair of any line: an identical pair takes the place of the expected one (the line at the shelf the
+  // operator stands at first, else the next one of the walk).
   const key = digitsKey(scan.gtin);
   if (key) {
     const sameModel = lines.filter((l) => digitsKey(l.gtin) === key);
     const line = sameModel.find((l) => active && l.pair.locationCode === active) ?? sameModel[0];
-    if (line) return { kind: "WRONG_PAIR", line, expected: locationLabel(line.pair) };
+    if (line) return { kind: "PICK_TWIN", line, unitId: scan.unitId };
   }
   return { kind: "NOT_EXPECTED" };
 }
@@ -108,4 +109,25 @@ export function nextStop(rows: ShippingRow[], taken: PickLine): string | null {
   if (!rest.length) return null;
   const here = rest.find((l) => l.pair.locationCode === taken.pair.locationCode);
   return locationLabel((here ?? rest[0]).pair);
+}
+
+export type BoxPickDecision =
+  /** Every piece of the box this order still needs here: taken with one scan of the box label. */
+  | { kind: "PICK_BOX"; lines: PickLine[] }
+  | { kind: "LOCATION_FIRST"; label: string }
+  /** No line to pick wants a piece of this box. */
+  | { kind: "NONE" };
+
+/**
+ * A box label names several identical pieces. One scan takes, for the most urgent order that waits for pieces of this
+ * box, every piece that order needs (its quantity), at the location the operator stands at.
+ */
+export function decideBoxPick(rows: ShippingRow[], active: string | null, boxUnitIds: string[]): BoxPickDecision {
+  const inBox = new Set(boxUnitIds);
+  const lines = linesToPick(rows).filter((l) => inBox.has(l.pair.unitId));
+  if (!lines.length) return { kind: "NONE" };
+  const first = lines.find((l) => !l.pair.locationCode || l.pair.locationCode === active) ?? lines[0];
+  if (first.pair.locationCode && first.pair.locationCode !== active) return { kind: "LOCATION_FIRST", label: locationLabel(first.pair) };
+  const order = lines.filter((l) => l.channel === first.channel && l.orderRef === first.orderRef && l.pair.locationCode === first.pair.locationCode);
+  return { kind: "PICK_BOX", lines: order };
 }

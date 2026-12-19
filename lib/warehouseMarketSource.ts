@@ -1,6 +1,6 @@
 import { Pool } from "pg";
 import { readOnlyQuery, transactionPoolerReason } from "@/lib/localChannelMirror";
-import type { MarketOffer } from "@/lib/warehouse/pricing";
+import { styleSpellings, type MarketOffer, type MarketOffersReader } from "@/lib/warehouse/pricing";
 import type { LocalGtinHit } from "@/shopify/restock/scanRestockOrchestrator";
 
 /**
@@ -82,15 +82,20 @@ export function marketQuery(): (<T = Record<string, unknown>>(sql: string, param
   return async <T>(sql: string, params: unknown[] = []) => (await readOnlyQuery(marketPool(url), sql, params)).rows as T[];
 }
 
-export function marketOffersReader(): ((gtins: string[]) => Promise<MarketOffer[]>) | null {
+export function marketOffersReader(): MarketOffersReader | null {
   const url = process.env.WAREHOUSE_MARKET_DATABASE_URL?.trim();
   if (!url) return null;
-  return async (gtins) => {
-    if (gtins.length === 0) return [];
+  return async (gtins, styleCodes = []) => {
+    if (gtins.length === 0 && styleCodes.length === 0) return [];
     const r = await readOnlyQuery<MarketOffer>(
       marketPool(url),
-      `SELECT "gtin", "price"::text AS "price", "providerKey", "lastSyncAt" FROM "SupplierVariant" WHERE "gtin" = ANY($1::text[]) AND "stock" > 0 AND "price" > 0`,
-      [gtins]
+      // Two index scans (barcode, style code as stored): upper("supplierSku") would scan the whole table.
+      `SELECT "gtin", "price"::text AS "price", "providerKey", "lastSyncAt", "supplierSku", "sizeRaw", "sizeNormalized" FROM "SupplierVariant"
+       WHERE "gtin" = ANY($1::text[]) AND "stock" > 0 AND "price" > 0
+       UNION
+       SELECT "gtin", "price"::text AS "price", "providerKey", "lastSyncAt", "supplierSku", "sizeRaw", "sizeNormalized" FROM "SupplierVariant"
+       WHERE "supplierSku" = ANY($2::text[]) AND "stock" > 0 AND "price" > 0`,
+      [gtins, styleSpellings(styleCodes)]
     );
     return r.rows;
   };

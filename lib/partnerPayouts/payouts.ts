@@ -295,15 +295,19 @@ export async function exportPayouts(
 }
 
 /** SENT (or APPROVED, paid by hand) → PAID, with the bank's reference. */
-export async function markPaid(db: PayoutDb, payoutId: string, input: { actor: string; now: Date; bankReference: string }): Promise<{ id: string; status: PayoutStatus }> {
+export type MarkPaidResult = { id: string; status: PayoutStatus; partnerId: string; statementNumber: string; amountRappen: number; moved: boolean };
+
+/** SENT (or APPROVED, paid by hand) → PAID, with the bank's reference. `moved` is false when it already was PAID (a repeated click). */
+export async function markPaid(db: PayoutDb, payoutId: string, input: { actor: string; now: Date; bankReference: string }): Promise<MarkPaidResult> {
   const ref = String(input.bankReference ?? "").replace(/\s+/g, " ").trim();
   if (ref.length < 3) throw invalid("Référence bancaire requise.");
   return withTx(db, async (tx) => {
     const p = await lockPayoutTx(tx, payoutId);
-    if (p.status === "PAID") return { id: p.id, status: p.status };
+    const base = { id: p.id, partnerId: p.partnerId, statementNumber: p.statementNumber, amountRappen: p.amountRappen };
+    if (p.status === "PAID") return { ...base, status: p.status, moved: false };
     const next = assertTransition(p, "MARK_PAID");
     await tx.$executeRaw(Prisma.sql`UPDATE "PartnerPayout" SET "status" = ${next}, "bankReference" = ${ref.slice(0, 140)}, "paidAt" = ${ts(input.now)}, "updatedAt" = now() WHERE "id" = ${p.id}`);
-    return { id: p.id, status: next };
+    return { ...base, status: next, moved: true };
   });
 }
 

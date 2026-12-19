@@ -242,24 +242,6 @@ export default function DecathlonOrdersPage() {
     }
   }, []);
 
-  const restockReturnLine = async (lineId: string) => {
-    setRestockingId(lineId);
-    setError(null);
-    try {
-      const res = await fetch(`/api/decathlon/returns/${encodeURIComponent(lineId)}/restock`, {
-        method: "POST",
-        cache: "no-store",
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.ok) throw new Error((data as any).error ?? `Restock failed (${res.status})`);
-      await loadReturns();
-    } catch (err: any) {
-      setError(err?.message ?? "Restock failed");
-    } finally {
-      setRestockingId(null);
-    }
-  };
-
   /** Clears DB restock flags only (does not touch SupplierVariant stock). */
   const clearReturnRestockFlags = async (lineId: string) => {
     setRestockingId(lineId);
@@ -1087,10 +1069,7 @@ export default function DecathlonOrdersPage() {
                   const restocked = Boolean(item.restockAppliedAt);
                   const skuLower = String(item.offerSku ?? "").toLowerCase();
                   const isStx = skuLower.startsWith("stx_");
-                  const canRestockStatus = status === "CLOSED" || status === "RECEIVED";
                   const restockBusy = restockingId === item.id;
-                  const restockEnabled =
-                    !restocked && canRestockStatus && isStx && !restockBusy && !loadingReturns;
                   const statusLabel = status || "PENDING";
                   const statusTone =
                     status === "CLOSED"
@@ -1150,26 +1129,16 @@ export default function DecathlonOrdersPage() {
                                 {restockBusy ? "…" : "Reset"}
                               </button>
                             </>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={!restockEnabled}
-                              title={
-                                !isStx
-                                  ? "STX_ on order line missing"
-                                  : !canRestockStatus
-                                    ? "CLOSED or RECEIVED required"
-                                    : "Add qty to stock"
-                              }
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void restockReturnLine(item.id);
-                              }}
-                              className="rounded border border-gray-900 bg-gray-900 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white disabled:cursor-not-allowed disabled:opacity-40"
+                          ) : isStx ? (
+                            <a
+                              href="/warehouse/returns"
+                              onClick={(e) => e.stopPropagation()}
+                              title="La paire revient en stock en la scannant au comptoir Retours de l'entrepôt (plus de bouton ici)."
+                              className="rounded border border-gray-300 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-gray-700 hover:bg-gray-50"
                             >
-                              {restockBusy ? "…" : "Restock"}
-                            </button>
-                          )}
+                              Retours entrepôt
+                            </a>
+                          ) : null}
                         </div>
                       </div>
                       <div className="text-gray-500 mt-1 space-y-0.5">

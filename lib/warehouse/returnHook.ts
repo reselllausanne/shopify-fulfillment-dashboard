@@ -7,7 +7,11 @@
 export type ReturnTaskInput = {
   channel: string | null;
   orderRef: string | null;
+  /** The order as customer service names it, when the caller knows it (the return file's order name). */
+  orderName?: string | null;
   lineId: string | null;
+  /** The customer's return file the parcel belongs to, when the desk worked from one. */
+  marketplaceReturnId?: string | null;
   details: Record<string, unknown>;
   by: string;
 };

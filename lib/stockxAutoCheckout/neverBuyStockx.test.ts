@@ -65,7 +65,6 @@ describe("NEVER_BUY_STOCKX", () => {
       "Ugg Classic Ultra Mini Platform (36)",
       "UGG Classic Ultra Mini Platform Boot Chestnut",
       "UGG Classic Mini Dipper (38)",
-      "Ugg Mini Bailey Bow II (38)",
       "UGG Cityfunc Ultra Mini Boot Black (Women's)",
     ]) {
       expect(isNeverBuyStockx({ title }).blocked, title).toBe(true);
@@ -73,6 +72,23 @@ describe("NEVER_BUY_STOCKX", () => {
     expect(isNeverBuyStockx({ sku: "1016222-CHE-39" }).blocked).toBe(true);
     expect(isNeverBuyStockx({ title: "Ugg Classic Ultra Mini (38)" }).label).toBe("classic_ultra_mini");
     expect(isNeverBuyStockx({ sku: "1137391-BLK" }).blocked).toBe(true);
+  });
+
+  it("Bailey Bow is bought on StockX (2026-12-17)", () => {
+    expect(isNeverBuyStockx({ title: "Ugg Mini Bailey Bow II (38)" }).blocked).toBe(false);
+    expect(isNeverBuyStockx({ title: "UGG Bailey Bow II Boot Chestnut (Women's)" }).blocked).toBe(false);
+  });
+
+  it("Galaxus direct delivery buys UGG stock lines; warehouse keeps the rule (2026-12-17)", () => {
+    for (const title of ["Ugg Lowmel (40)", "Ugg Classic Ultra Mini (39)", "Ugg Classic Mini Dipper (37)", "Ugg Mini Bailey Button II (37)"]) {
+      expect(isNeverBuyStockx({ title }, { directDelivery: true }).blocked, title).toBe(false);
+      expect(isNeverBuyStockx({ title }).blocked, title).toBe(true);
+    }
+    expect(isNeverBuyStockx({ gtin: "196565724335" }, { directDelivery: true }).blocked).toBe(false);
+    // Non-UGG rules still apply on direct delivery.
+    expect(isNeverBuyStockx({ title: "Arc'teryx Bird Head Toque (One size)" }, { directDelivery: true }).blocked).toBe(true);
+    expect(isNeverBuyStockx({ title: "SAXX Boxer Vibe Xtra Soft" }, { directDelivery: true }).blocked).toBe(true);
+    expect(isNeverBuyStockx({ gtin: "191448538825" }, { directDelivery: true }).blocked).toBe(true);
   });
 
   it("keeps other UGG and non-UGG minis buyable", () => {

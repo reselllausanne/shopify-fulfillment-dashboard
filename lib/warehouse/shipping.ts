@@ -7,10 +7,20 @@ import { DEPOSIT_NO_AGREEMENT } from "./depositSale";
 import { conflict, invalid, notFound } from "./errors";
 import { assertWritesEnabled } from "./operations";
 import { recordOpenLines } from "./saleLines";
-import { bestSaleCandidate, listActiveAllocations, listSaleCandidates, reserveUnitForLine, type SaleAllocationView, type SaleCandidate } from "./sales";
+import {
+  bestSaleCandidate,
+  listActiveAllocations,
+  listSaleCandidates,
+  orderSaleCandidates,
+  pairsInterchangeable,
+  reserveUnitForLine,
+  swapReservationForLine,
+  type SaleAllocationView,
+  type SaleCandidate,
+} from "./sales";
 import { gtinKey } from "./shopStock";
 import type { ActorContext } from "./types";
-import { resolveScan } from "./units";
+import { getUnitSummary, resolveScan } from "./units";
 
 /**
  * Everything that still has to be shipped, and where each pair is.
@@ -221,6 +231,22 @@ export function notFreeToSellReason(c: SaleCandidate): string | null {
 export const isFreeToSell = (c: SaleCandidate): boolean => notFreeToSellReason(c) === null;
 
 /**
+ * Suppliers whose stock stands in our own building (NER): their lines are packed here like an arrived pair,
+ * listed « à emballer », with no supplier note and no « paire dans tes mains ? » question.
+ */
+export const SAME_BUILDING_SUPPLIERS: ReadonlySet<string> = new Set(["NER"]);
+
+/** The 3-letter depositor key a channel SKU starts with (NER_195… → NER), or "" for none. */
+export const skuDepositorKey = (sku: string | null | undefined): string => {
+  const m = /^([A-Z]{3})_/i.exec(String(sku ?? "").trim());
+  return m ? m[1].toUpperCase() : "";
+};
+
+/** The depositor sold its own offer (line SKU NER_…) and this is its pair: it goes, sale right or not. */
+export const isDepositorOwnSale = (sku: string | null | undefined, c: SaleCandidate): boolean =>
+  c.ownerKind === "PARTNER" && !c.blockers.length && Boolean(c.ownerPartnerKey) && skuDepositorKey(sku) === String(c.ownerPartnerKey).toUpperCase();
+
+/**
  * Kept for the callers that still ask for it (the wall screen): a candidate now carries the depositor facts itself
  * (partnerActive, agreementActive, validatedPrice, sellable), so nothing is read here any more.
  */
@@ -272,6 +298,24 @@ export function buildShippingRows(
     if (isFreeToSell(c)) free.set(key, [...(free.get(key) ?? []), c]);
     else if (c.blockers.length === 0) kept.set(key, (kept.get(key) ?? 0) + 1);
   }
+  // A depositor's own pairs here, by depositor and barcode: a line the depositor sold itself (NER_… on Galaxus)
+  // whose pair it left with us is ours to ship, sale right or not (the depositor made the sale).
+  const depositorShelf = new Map<string, SaleCandidate[]>();
+  for (const c of candidates) {
+    if (c.ownerKind !== "PARTNER" || !c.ownerPartnerKey || c.blockers.length) continue;
+    const key = `${c.ownerPartnerKey.toUpperCase()}:${gtinKey(c.gtin)}`;
+    depositorShelf.set(key, [...(depositorShelf.get(key) ?? []), c]);
+  }
+  const takeDepositorPair = (supplier: string | undefined, sku: string | null, gtin: string): SaleCandidate | null => {
+    const who = String(supplier ?? "").trim().toUpperCase();
+    if (!who || skuDepositorKey(sku) !== who || !gtin) return null;
+    const pair = depositorShelf.get(`${who}:${gtin}`)?.shift() ?? null;
+    if (pair) {
+      const list = free.get(gtin);
+      if (list) free.set(gtin, list.filter((c) => c.unitId !== pair.unitId));
+    }
+    return pair;
+  };
   const reserved = new Map<string, SaleAllocationView[]>();
   for (const a of allocations) {
     if (a.status !== "ACTIVE") continue;
@@ -299,10 +343,19 @@ export function buildShippingRows(
       let step: ShippingStep;
       let pair: ShippingPair | null = null;
       let note: string | null = null;
+      let depositorPair: SaleCandidate | null = null;
       const allocation = held.get(i);
       if (allocation) {
         step = "PICK";
         pair = pairFromAllocation(allocation);
+      } else if (unit.stage === "OTHER_SUPPLIER" && (depositorPair = takeDepositorPair(unit.supplierName, line.sku, key))) {
+        // The depositor sold its own offer and its pair is on our shelf: it cannot send it, we do.
+        step = "PICK";
+        pair = pairFromCandidate(depositorPair);
+        note = `Paire de ${unit.supplierName} déposée chez nous : à expédier d'ici.`;
+      } else if (unit.stage === "OTHER_SUPPLIER" && SAME_BUILDING_SUPPLIERS.has(String(unit.supplierName ?? "").trim().toUpperCase())) {
+        // Its stock stands in our building and we pack it (owner, 2026-12-18): here, like an arrived pair, no note.
+        step = "ARRIVED";
       } else if (unit.stage === "OTHER_SUPPLIER") {
         // Someone else may be sending it: offering a shelf pair here could ship the order twice.
         step = "OTHER_STOCK";
@@ -413,6 +466,8 @@ export type ScannedPair = {
   locationCode: string | null;
   /** Why this pair cannot serve an order, in words; empty when it can. */
   blockers: string[];
+  /** Box label scanned: every piece of the box still in stock (any of them answers the scan). */
+  boxUnitIds?: string[];
 };
 
 export type ShippingScan = {
@@ -452,14 +507,27 @@ export async function scanForShipping(conn: WarehouseConn, rawCode: string, opts
   if (!board.available) return nothing(board.reason);
 
   const kind = classifyScan(code).kind;
-  if (kind === "UNIT_LABEL") {
-    const scan = await resolveScan(conn, code);
-    if (scan.kind !== "UNIT") return nothing("Étiquette inconnue dans le stock.");
+  if (kind === "UNIT_LABEL" || kind === "CASE_LABEL") {
+    const resolved = await resolveScan(conn, code);
+    if (resolved.kind === "CASE") return nothing(`Boîte ${resolved.case.code} vide : aucune pièce à prélever dedans.`);
+    if (resolved.kind !== "UNIT") return nothing("Étiquette inconnue dans le stock.");
+    if (resolved.case && resolved.case.present === 0) return nothing("Boîte vide : toutes ses pièces sont sorties du stock.");
     const gtins = await conn.$queryRaw<{ value: string }[]>(Prisma.sql`
-      SELECT "value" FROM "WarehouseItemAlias" WHERE "itemId" = ${scan.unit.itemId} AND "namespace" = 'GTIN'`);
+      SELECT "value" FROM "WarehouseItemAlias" WHERE "itemId" = ${resolved.unit.itemId} AND "namespace" = 'GTIN'`);
     const candidates = await listSaleCandidates(conn, gtins.map((g) => g.value), { allowStorageOnly: true });
+    // A box label names the box, not one piece: the piece is the one already reserved for an open order, else the
+    // piece the order book would choose among the box's free pieces.
+    let scan = resolved;
+    if (resolved.case) {
+      const inBox = new Set(resolved.case.presentUnitIds);
+      const heldId = board.rows.find((r) => r.pair?.allocationId && inBox.has(r.pair.unitId))?.pair?.unitId;
+      const free = orderSaleCandidates(candidates.filter((c) => inBox.has(c.unitId) && isFreeToSell(c)));
+      const pick = heldId ?? free[0]?.unitId ?? null;
+      if (pick && pick !== resolved.unit.id) scan = { ...resolved, unit: await getUnitSummary(conn, pick) };
+    }
     const mine = candidates.find((c) => c.unitId === scan.unit.id) ?? null;
-    const held = board.rows.filter((r) => r.pair?.unitId === scan.unit.id && r.pair.allocationId);
+    const box = resolved.case ? new Set(resolved.case.presentUnitIds) : null;
+    const held = board.rows.filter((r) => r.pair && (box ? box.has(r.pair.unitId) : r.pair.unitId === scan.unit.id) && r.pair.allocationId);
     const pair: ScannedPair = {
       unitId: scan.unit.id,
       shortRef: String(scan.unit.id).slice(0, 8),
@@ -467,14 +535,22 @@ export async function scanForShipping(conn: WarehouseConn, rawCode: string, opts
       sizeLabel: scan.unit.itemSizeLabel,
       locationCode: scan.unit.currentLocationCode,
       blockers: held.length ? [] : !mine ? ["paire sortie du stock ou déjà réservée"] : [notFreeToSellReason(mine)].filter((x): x is string => x !== null),
+      ...(resolved.case ? { boxUnitIds: resolved.case.presentUnitIds } : {}),
     };
-    if (held.length) return { kind: "PAIR", message: "Cette paire est réservée pour cette commande.", pair, rows: held };
+    if (held.length) {
+      if (!box) return { kind: "PAIR", message: "Cette paire est réservée pour cette commande.", pair, rows: held };
+      const proposed = board.rows.filter((r) => r.pair && box.has(r.pair.unitId) && !r.pair.allocationId && r.step === "PICK");
+      return { kind: "PAIR", message: `Boîte : ${held.length} pièce(s) réservée(s) pour des commandes.`, pair, rows: [...held, ...proposed] };
+    }
     const keys = new Set(gtins.map((g) => gtinKey(g.value)));
     const same = board.rows.filter((r) => r.gtin && keys.has(gtinKey(r.gtin)) && !r.pair?.allocationId);
     // An order whose own bought pair is already here does not wait for a shelf pair: shown last, for the record.
     const settled = (r: ShippingRow) => r.step === "ARRIVED" || r.step === "OTHER_STOCK";
     const waiting = same.filter((r) => !settled(r));
-    const rows = [...waiting, ...same.filter(settled)];
+    // Lines already holding an identical pair (reserved, maybe picked): the pair in hand may take its place at the
+    // packing desk (the reservation swaps when both pairs are identical). After the lines without a pair.
+    const twins = board.rows.filter((r) => r.gtin && keys.has(gtinKey(r.gtin)) && r.step === "PICK" && r.pair?.allocationId && r.pair.unitId !== scan.unit.id);
+    const rows = [...waiting, ...twins, ...same.filter(settled)];
     const message = !waiting.length
       ? "Aucune commande n'attend cette paire."
       : pair.blockers.length
@@ -529,8 +605,9 @@ export async function reserveForShipping(
   // strictCatalog: the pair is chosen on the catalogue price of our own pairs: never on a guess when it cannot be read.
   const candidates = await listSaleCandidates(db, [line.gtin], { allowStorageOnly: true, strictCatalog: true });
   const pair = candidates.find((c) => c.unitId === input.unitId);
+  const depositorSale = Boolean(pair && isDepositorOwnSale(line.sku, pair));
   // A pair already reserved or gone is left to the reservation itself, which answers a repeated gesture.
-  if (pair && !isFreeToSell(pair)) {
+  if (pair && !depositorSale && !isFreeToSell(pair)) {
     throw conflict("UNIT_STATE_CONFLICT", `Paire non réservable : ${notFreeToSellReason(pair)}.`);
   }
   if (!pair) {
@@ -539,15 +616,25 @@ export async function reserveForShipping(
       WHERE u."id" = ${input.unitId} AND ltrim(a."value", '0') = ${gtinKey(line.gtin)} LIMIT 1`);
     if (!same.length) throw conflict("CONFLICT", "Cette paire n'est pas le modèle et la taille de la commande.");
   }
-  const taken = await db.$queryRaw<{ unitId: string }[]>(Prisma.sql`
-    SELECT "unitId" FROM "WarehouseSaleAllocation" WHERE "channel" = ${line.channel} AND "lineRef" = ${line.lineRef} AND "status" = 'ACTIVE'`);
+  const taken = await db.$queryRaw<{ id: string; unitId: string }[]>(Prisma.sql`
+    SELECT "id", "unitId" FROM "WarehouseSaleAllocation" WHERE "channel" = ${line.channel} AND "lineRef" = ${line.lineRef} AND "status" = 'ACTIVE'
+    ORDER BY "createdAt" DESC`);
+  // The line already has its pair(s): an identical pair in hand (same article, same owner, same price) takes the place
+  // of one of them, which goes back to being free on its shelf. Any other pair is refused.
+  let swapFrom: string | null = null;
   if (taken.length >= line.units.length && !taken.some((t) => t.unitId === input.unitId)) {
-    throw conflict("ALREADY_ALLOCATED", "Cette commande a déjà sa paire : la libérer avant d'en choisir une autre.");
+    for (const t of taken) {
+      if (await pairsInterchangeable(db, t.unitId, input.unitId)) {
+        swapFrom = t.id;
+        break;
+      }
+    }
+    if (!swapFrom) throw conflict("ALREADY_ALLOCATED", "Cette commande a déjà sa paire, et celle-ci n'est pas identique (article, propriétaire ou prix) : la libérer avant d'en choisir une autre.");
   }
-  // The pair that sells is exactly the one the choice names (cheapest sellable, then ours, then the earliest received),
-  // never another, not even at the same price: a depositor is paid for the pair that was reserved.
+  // The pair that sells is the one the choice names (cheapest sellable, then ours, then the earliest received), or a
+  // pair identical to it: same article, same owner, same price, so nobody is paid differently.
   const best = bestSaleCandidate(line.gtin, candidates);
-  if (pair && best && best.unitId !== pair.unitId) {
+  if (pair && !depositorSale && !swapFrom && best && best.unitId !== pair.unitId && !(await pairsInterchangeable(db, best.unitId, pair.unitId))) {
     throw conflict(
       "UNIT_STATE_CONFLICT",
       `Ce n'est pas la paire à vendre : prendre la moins chère (${best.shortRef}${best.locationCode ? `, ${best.locationCode}` : ""}).`,
@@ -569,18 +656,16 @@ export async function reserveForShipping(
       openQuantity: line.units.length,
     },
   ]);
-  return reserveUnitForLine(
-    db,
-    {
-      opKey: input.opKey,
-      unitId: input.unitId,
-      channel: line.channel,
-      orderRef: line.orderRef,
-      lineRef: line.lineRef,
-      allowStorageOnly: true,
-      terms: { orderDate: line.orderDate },
-      catalogPriceChf: pair?.catalogPriceChf ?? null,
-    },
-    ctx
-  );
+  const reserve = {
+    opKey: input.opKey,
+    unitId: input.unitId,
+    channel: line.channel,
+    orderRef: line.orderRef,
+    lineRef: line.lineRef,
+    allowStorageOnly: true,
+    terms: { orderDate: line.orderDate },
+    catalogPriceChf: pair?.catalogPriceChf ?? null,
+  };
+  if (swapFrom) return swapReservationForLine(db, { ...reserve, fromAllocationId: swapFrom }, ctx);
+  return reserveUnitForLine(db, reserve, ctx);
 }

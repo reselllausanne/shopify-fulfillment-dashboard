@@ -4,6 +4,7 @@ import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { addBusinessDays, PUBLIC_RETURN_FULFILL_TO_DELIVERY_BUSINESS_DAYS } from "@/shopify/returns/returnWindow";
 import type { AddressFields } from "./actionRules";
 import { isServiceLine, lineStage, toOrderSearch, type MatchFacts } from "./orderFacts";
+import { autoRefundDue } from "@/lib/unbuyableRefund/decide";
 import { toReturnFile, type SavReturnFile } from "./returnFiles";
 import { assessOrder, type SavAssessment, type SavLine, type SavOrder } from "./rules";
 
@@ -72,6 +73,8 @@ query SavOrderFile($q: String!) {
           quantity
           currentQuantity
           unfulfilledQuantity
+          customAttributes { key value }
+          variant { price }
           discountedUnitPriceAfterAllDiscountsSet { shopMoney { amount } }
         }
       }
@@ -103,13 +106,14 @@ export async function loadOrderFiles(input: string, opts: { now?: Date; customer
   const [matches, returns] = await Promise.all([
     prisma.orderMatch.findMany({
       where: { OR: [{ shopifyOrderId: { in: [...orderIds, ...nodes.map((n) => String(n.id))] } }, { shopifyOrderName: { in: names } }] },
-      select: { shopifyOrderName: true, shopifyLineItemId: true, stockxStatus: true, matchType: true, stockxOrderNumber: true, lastMilestoneKey: true, stockxLatestEstimatedDelivery: true, localStockLotId: true },
+      select: { id: true, shopifyOrderName: true, shopifyLineItemId: true, stockxStatus: true, matchType: true, stockxOrderNumber: true, lastMilestoneKey: true, stockxLatestEstimatedDelivery: true, localStockLotId: true },
     }),
     prisma.marketplaceReturn.findMany({
       where: { platform: "shopify", externalOrderId: { in: names } },
       orderBy: { createdAt: "desc" },
       select: {
         id: true,
+        externalReturnId: true,
         externalOrderId: true,
         externalOrderLineId: true,
         productId: true,
@@ -129,6 +133,18 @@ export async function loadOrderFiles(input: string, opts: { now?: Date; customer
   ]);
   const matchByLine = new Map<string, MatchFacts>();
   for (const m of matches) matchByLine.set(numericId(String(m.shopifyLineItemId)), m);
+  // Supplier-cancelled lines: the "looking for another seller" mail starts the clock of the automatic refund.
+  const cancelMails = matches.length
+    ? await prisma.stockXStatusEvent.findMany({
+        where: { orderMatchId: { in: matches.map((m) => m.id) }, milestoneKey: "CUSTOMER_ORDER_CANCELED", emailedAt: { not: null } },
+        select: { orderMatchId: true, emailedAt: true },
+      })
+    : [];
+  const autoRefundByLine = new Map<string, string>();
+  for (const e of cancelMails) {
+    const m = matches.find((x) => x.id === e.orderMatchId);
+    if (m && e.emailedAt) autoRefundByLine.set(numericId(String(m.shopifyLineItemId)), autoRefundDue(e.emailedAt).toISOString());
+  }
 
   return nodes.map((n) => {
     const currency = n.totalPriceSet?.shopMoney?.currencyCode ?? "CHF";
@@ -170,6 +186,9 @@ export async function loadOrderFiles(input: string, opts: { now?: Date; customer
         etaEnd: match?.stockxLatestEstimatedDelivery ? new Date(match.stockxLatestEstimatedDelivery).toISOString() : null,
         returnStatus: null,
         sku: li.sku ? String(li.sku) : null,
+        autoRefundOn: stage === "SUPPLIER_CANCELLED" ? (autoRefundByLine.get(id) ?? null) : null,
+        express: Array.isArray(li.customAttributes) && li.customAttributes.some((a: any) => a?.key === "_delivery" && /express/i.test(String(a?.value ?? ""))),
+        standardUnitPrice: li.variant?.price != null && num(li.variant.price) > 0 ? num(li.variant.price) : null,
       };
     });
     // Return files, newest first; each line shows the newest file it is in.

@@ -22,6 +22,7 @@ const UNIT_LABEL_RE =
 const UUID_SUFFIX_RE =
   /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-([A-Z0-9]{2,8})$/;
 const LOCATION_CODE_RE = /^[A-Z]{2}[0-9]{2}(-[A-Z0-9]{1,8}){1,6}$/;
+const CASE_CODE_RE = /^BOX-([A-Z]{2}[0-9]{2})-([0-9A-F]{8})$/;
 const GTIN_RE = /^[0-9]{8,14}$/;
 
 export function isSiteCode(value: string): boolean {
@@ -38,6 +39,22 @@ export function buildUnitLabelCode(unitId: string, issuingSiteCode: string): str
   if (!UUID_V4_RE.test(id)) throw new Error(`Not a UUID v4: ${unitId}`);
   if (!SITE_CODE_RE.test(site)) throw new Error(`Invalid site code: ${issuingSiteCode}`);
   return `${id}-${site}`;
+}
+
+/**
+ * Box label (several identical pieces under one QR): `BOX-<site>-<8 hex>`, e.g. BOX-CH01-7F3A9C21.
+ * The pieces still exist one by one in the stock; only the box carries a label.
+ */
+export function buildCaseCode(caseId: string, siteCode: string): string {
+  const hex = caseId.replace(/-/g, "").slice(0, 8).toUpperCase();
+  const site = siteCode.toUpperCase();
+  if (!/^[0-9A-F]{8}$/.test(hex)) throw new Error(`Not a hex id: ${caseId}`);
+  if (!SITE_CODE_RE.test(site)) throw new Error(`Invalid site code: ${siteCode}`);
+  return `BOX-${site}-${hex}`;
+}
+
+export function isCaseCode(value: string): boolean {
+  return classifyScan(value).kind === "CASE_LABEL";
 }
 
 /** Human-readable reference printed next to the QR: first 8 hex chars, grouped. Not unique by itself. */
@@ -78,6 +95,7 @@ export function compensateWedgeLayout(cleaned: string): string {
   const lower = candidate.toLowerCase();
   if (UUID_ANY_RE.test(lower.slice(0, 36)) && (candidate.length === 36 || /^-[A-Za-z0-9]{2,8}$/.test(candidate.slice(36)))) return candidate;
   if (LOCATION_CODE_RE.test(candidate.toUpperCase())) return candidate;
+  if (CASE_CODE_RE.test(candidate.toUpperCase())) return candidate;
   return cleaned;
 }
 
@@ -91,6 +109,8 @@ export type ScanClass =
   /** UUID-shaped code that is not ours (wrong version nibble or unknown suffix): external reference. */
   | { kind: "EXTERNAL_UUID_REF"; code: string }
   | { kind: "LOCATION"; code: string; siteCode: string }
+  /** Box of identical pieces: one QR for the whole box. */
+  | { kind: "CASE_LABEL"; code: string }
   /** `packaging`: GTIN-14 with a packaging indicator 1–8 — a carton / inner pack, not one box (A15). */
   | { kind: "GTIN"; gtin: string; checksumValid: boolean; packaging: boolean }
   /** A spreadsheet mangled a GTIN (1.98481E+11): refuse, never guess the digits. */
@@ -128,6 +148,7 @@ export function classifyScan(rawInput: string): ScanClass {
   }
 
   const upper = cleaned.toUpperCase();
+  if (CASE_CODE_RE.test(upper)) return { kind: "CASE_LABEL", code: upper };
   if (LOCATION_CODE_RE.test(upper)) {
     return { kind: "LOCATION", code: upper, siteCode: upper.slice(0, 4) };
   }

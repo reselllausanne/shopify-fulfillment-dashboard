@@ -44,6 +44,8 @@ function entrepotGroup(shipLive: boolean): NavGroup {
         links: [
           { label: "Prélèvement", href: "/warehouse/prelevement" },
           { label: shipLive ? "Emballage" : "Emballage (à blanc)", href: "/warehouse/emballage" },
+          { label: "Départ", href: "/warehouse/depart" },
+          { label: "Réception", href: "/warehouse/reception" },
           { label: "Arrivages", href: "/warehouse/receiving" },
           { label: "Rangement", href: "/warehouse/putaway" },
           { label: "Retours", href: "/warehouse/returns" },
@@ -72,21 +74,18 @@ function entrepotGroup(shipLive: boolean): NavGroup {
 const SAV: NavGroup = {
   key: "sav",
   label: "SAV",
-  // The customer-service account only: the SAV work happens in Gorgias (card beside each ticket, docs/sav/GORGIAS-WIDGET.md).
-  // The owner has no SAV view (Théo, 2026-12-11): questions to answer are in Admin, the pages stay in Legacy.
+  // The customer-service account only. The SAV works in Gorgias (docs/sav/CADRE-SAV.md): every task is a ticket there,
+  // the card beside it says what to do. The app keeps what Gorgias cannot do: money with its locks (order file), returns,
+  // the rules, and the read-only assistant. The day, tasks and questions screens stay reachable but are no longer in the menu.
   roles: ["sav"],
-  home: "/sav",
+  home: "/sav/commande",
   sections: [
     {
       title: "Service client",
       links: [
-        { label: "Aujourd'hui", href: "/sav" },
         { label: "Fiche commande", href: "/sav/commande" },
-        { label: "Gorgias", href: "/sav/gorgias" },
-        { label: "Carte Gorgias", href: "/sav/carte" },
-        { label: "Demandes à Théo", href: "/sav/demandes" },
-        { label: "Tâches", href: "/sav/taches" },
         { label: "Retours", href: "/ops/retours" },
+        { label: "Règles", href: "/ops/regles" },
         { label: "Assistant", href: "/sav/assistant" },
       ],
     },
@@ -129,7 +128,10 @@ const ADMIN: NavGroup = {
   ],
 };
 
-/** Every other screen, kept reachable for the owner but out of the views. Nothing here is deleted. */
+/**
+ * Every other screen, kept reachable for the owner but out of the views. Nothing here is deleted, but a page that
+ * now redirects to a new desk is never listed (REDIRECTED_PAGES).
+ */
 const LEGACY: NavGroup = {
   key: "legacy",
   label: "Legacy",
@@ -138,7 +140,11 @@ const LEGACY: NavGroup = {
   collapsed: true,
   sections: [
     {
-      title: "Commandes",
+      // Old screens kept for the tools nobody rebuilt: Shopify matching (Reconcile, manual costs), Galaxus EDI ingest /
+      // DELR / SSCC, direct-delivery unship, Decathlon address edit, restock. The screens that only duplicated a new
+      // desk (/scan, /scan/direct-delivery, /scan/stats, /dashboard, /galaxus/dashboard, /galaxus/management) now
+      // redirect and are never listed here.
+      title: "Anciens écrans (outils)",
       links: [
         { label: "À traiter", href: "/ops/a-traiter" },
         { label: "Ancien accueil Shopify (matching)", href: "/" },
@@ -147,14 +153,6 @@ const LEGACY: NavGroup = {
         { label: "Galaxus entrepôt", href: "/galaxus/warehouse" },
         { label: "Galaxus expéditions", href: "/galaxus/warehouse-shipments" },
         { label: "Commandes Decathlon", href: "/decathlon/orders" },
-      ],
-    },
-    {
-      title: "Scan",
-      links: [
-        { label: "Scan", href: "/scan" },
-        { label: "Scan direct delivery", href: "/scan/direct-delivery" },
-        { label: "Statistiques de scan", href: "/scan/stats" },
         { label: "Restock", href: "/restock" },
       ],
     },
@@ -206,10 +204,7 @@ const LEGACY: NavGroup = {
     {
       title: "Anciens tableaux",
       links: [
-        { label: "Dashboard", href: "/dashboard" },
         { label: "Decathlon (vue générale)", href: "/decathlon" },
-        { label: "Galaxus dashboard", href: "/galaxus/dashboard" },
-        { label: "Galaxus gestion", href: "/galaxus/management" },
         { label: "Galaxus factures", href: "/galaxus/invoices" },
         { label: "Galaxus base de données", href: "/galaxus/db" },
         { label: "Écran TV", href: "/tv" },
@@ -267,6 +262,9 @@ const LEGACY: NavGroup = {
 };
 
 export const VIEW_STORAGE_KEY = "staff_nav_view_v1";
+
+/** Old pages that only send to a new desk (lot 8): /scan* once the warehouse ships for real, the rest always. */
+export const REDIRECTED_PAGES = ["/scan", "/scan/direct-delivery", "/scan/stats", "/dashboard", "/galaxus/dashboard", "/galaxus/management"] as const;
 
 const groups = (shipLive: boolean): NavGroup[] => [entrepotGroup(shipLive), SAV, ADMIN, LEGACY];
 

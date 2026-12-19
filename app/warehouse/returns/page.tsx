@@ -9,8 +9,10 @@ import { PRESENCE, QC, SALE, fmtDateTime, itemTitle, ownerLabel, ownerTone } fro
 import { useLoad } from "../_lib/hooks";
 import { PairRef, ReturnModal, saleChannelName } from "../_components/sales";
 import { FeedbackBanner, ScanInput, useScanFlow } from "../_components/scan";
-import { Btn, Card, Chip, EmptyState, ErrorNote, Loading, PageHeader, Thumb } from "../_components/ui";
+import { Btn, Card, Chip, EmptyState, ErrorNote, Loading, Modal, PageHeader, Thumb } from "../_components/ui";
 import { InspectReturnModal } from "./InspectReturnModal";
+import { ReturnIntakePairs, fetchReturnPairs } from "./ReturnIntake";
+import type { ReturnPair } from "@/shopify/returns/returnPairs";
 import { fileMatchesModel } from "./match";
 
 type ScanAnswer = { scan: ScanResolution; sale: { active: SaleAllocationView | null; lastSale: SaleAllocationView | null } | null };
@@ -30,6 +32,7 @@ type CustomerReturn = {
   imageFallbackUrl?: string | null;
   receivedAt?: string | null;
   post?: { state: "DELIVERED" | "ON_THE_WAY" | "NOT_POSTED"; title: string | null; at: string | null; expectedFrom: string | null; expectedTo: string | null } | null;
+  intake?: { expected: number; done: number; skipped: boolean } | null;
 };
 const dayOf = (iso: string) => new Date(/^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso}T12:00:00Z` : iso).toLocaleDateString("fr-CH", { weekday: "short", day: "2-digit", month: "2-digit", timeZone: "Europe/Zurich" });
 /** Where La Poste has the return parcel, in a few words. */
@@ -54,12 +57,20 @@ async function findCustomerReturns(code: string): Promise<CustomerReturn[]> {
     return [];
   }
 }
-async function listAwaitedReturns(): Promise<{ items: CustomerReturn[] }> {
-  const res = await fetch("/api/ops/returns", { cache: "no-store" });
+async function listAwaitedReturns(): Promise<{ items: CustomerReturn[]; toTakeIn: CustomerReturn[] }> {
+  // Every channel's return files: a Decathlon or Galaxus parcel is controlled at this desk like a shop one.
+  const res = await fetch("/api/ops/returns?scope=warehouse", { cache: "no-store" });
   const d = await res.json().catch(() => null);
   if (!d?.ok) throw new Error(d?.message ?? "Les dossiers retours clients ne répondent pas.");
-  return { items: (d.rows as CustomerReturn[]).filter((r) => AWAITED.has(r.localStatus) && (r.platform ?? "shopify") === "shopify") };
+  const rows = d.rows as CustomerReturn[];
+  return {
+    items: rows.filter((r) => AWAITED.has(r.localStatus)),
+    // Checked « ok » but not yet a warehouse pair (before the warehouse became the stock, or put back by customer service).
+    toTakeIn: rows.filter((r) => r.intake && !r.intake.skipped && r.intake.done < r.intake.expected),
+  };
 }
+const CHANNEL_WORD: Record<string, string> = { shopify: "boutique", decathlon: "Decathlon", galaxus: "Galaxus" };
+const channelWord = (r: CustomerReturn) => CHANNEL_WORD[String(r.platform ?? "shopify").toLowerCase()] ?? r.platform ?? "boutique";
 const returnProduct = (r: CustomerReturn) => {
   const first = r.lineItems[0];
   return first?.title ? `${first.title}${first.variantTitle ? ` · ${first.variantTitle}` : ""}${r.lineItems.length > 1 ? ` (+${r.lineItems.length - 1})` : ""}` : (r.productTitle ?? "Article");
@@ -70,7 +81,26 @@ export default function WarehouseReturnsPage() {
   const wh = useWarehouse();
   const [returning, setReturning] = useState<SaleAllocationView | null>(null);
   const list = useLoad<{ items: SaleReturnRow[] }>(() => whGet("sales/returns", { limit: 80 }), []);
-  const awaited = useLoad<{ items: CustomerReturn[] }>(listAwaitedReturns, []);
+  const awaited = useLoad<{ items: CustomerReturn[]; toTakeIn: CustomerReturn[] }>(listAwaitedReturns, []);
+  // A return checked « ok » whose pairs are taken in now: their pairs, read from Shopify.
+  const [takingIn, setTakingIn] = useState<{ file: CustomerReturn; pairs: ReturnPair[] } | null>(null);
+  const [takeInError, setTakeInError] = useState<string | null>(null);
+  const startTakeIn = async (r: CustomerReturn) => {
+    setTakeInError(null);
+    try {
+      setTakingIn({ file: r, pairs: await fetchReturnPairs(r.id) });
+    } catch (err) {
+      setTakeInError(`${r.orderName} : ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  const skipTakeIn = async (r: CustomerReturn) => {
+    if (!window.confirm(`${r.orderName} : la paire n'est pas sur place (vendue entre-temps, jamais revenue) ? Elle quitte cette liste.`)) return;
+    setTakeInError(null);
+    const res = await fetch(`/api/ops/returns/${r.id}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "intake-skip" }) });
+    const d = await res.json().catch(() => null);
+    if (!res.ok || d?.ok === false) setTakeInError(String(d?.message ?? `Erreur ${res.status}`));
+    void awaited.reload();
+  };
   // The customer file of the pair being returned, to inspect it once the pair is put down.
   const [file, setFile] = useState<CustomerReturn | null>(null);
   const [inspecting, setInspecting] = useState<CustomerReturn | null>(null);
@@ -99,7 +129,16 @@ export default function WarehouseReturnsPage() {
       } else if (hits.length > 1) {
         flow.notify("warn", `${label} : ${hits.length} retours annoncés pour ce modèle (commandes ${hits.map((h) => h.orderName).join(", ")}).`, "Choisir le bon dans la liste « Colis retour attendus » et cliquer sur Contrôler.");
       } else {
-        flow.notify("warn", `${label} : aucun retour annoncé pour ce modèle.`, "Scanner l'étiquette de la paire (ou le suivi du colis), sinon la chercher dans Stock.");
+        // Already checked « ok » (or a parcel refused by the customer and checked) but not yet a warehouse pair: take it in.
+        const toTake = (awaited.data?.toTakeIn ?? []).filter((r) => fileMatchesModel(r, { brand: model.brand ?? null, name: model.name ?? "", sizeLabel: model.sizeLabel ?? null, sizeEu: "sizeEu" in model ? model.sizeEu : null }));
+        if (toTake.length === 1) {
+          flow.notify("info", `${label} : retour contrôlé de la commande ${toTake[0].orderName}, à rentrer en stock.`);
+          void startTakeIn(toTake[0]);
+        } else if (toTake.length > 1) {
+          flow.notify("warn", `${label} : ${toTake.length} retours contrôlés à rentrer (commandes ${toTake.map((h) => h.orderName).join(", ")}).`, "Choisir le bon dans « À rentrer en stock ».");
+        } else {
+          flow.notify("warn", `${label} : aucun retour ouvert pour ce modèle (annoncé, colis refusé ou à rentrer).`, "Scanner le suivi du colis ou le n° de commande ; sinon la chercher dans Stock.");
+        }
       }
       return;
     }
@@ -109,9 +148,8 @@ export default function WarehouseReturnsPage() {
       const found = files.find((f) => AWAITED.has(f.localStatus)) ?? files[0];
       if (found) {
         if (!AWAITED.has(found.localStatus)) flow.notify("warn", `Le retour de la commande ${found.orderName} a déjà été contrôlé.`);
-        else if ((found.platform ?? "shopify") !== "shopify") flow.notify("warn", `Retour ${found.orderName} (hors boutique) : mettre le colis de côté.`, "Le service client s'en occupe.");
         else {
-          flow.notify("info", `Colis retour de la commande ${found.orderName} : ${returnProduct(found)}.`);
+          flow.notify("info", `Colis retour ${channelWord(found)}, commande ${found.orderName} : ${returnProduct(found)}.`);
           setInspecting(found);
         }
         return;
@@ -163,6 +201,7 @@ export default function WarehouseReturnsPage() {
                     {r.tracking ? ` · suivi ${r.tracking}` : ""}
                   </div>
                 </div>
+                {(r.platform ?? "shopify") !== "shopify" ? <Chip tone="blue">{channelWord(r)}</Chip> : null}
                 {r.post ? <Chip tone={postWords(r.post).tone}>{postWords(r.post).text}</Chip> : null}
                 {r.localStatus === "failed" ? <Chip tone="red">À reprendre</Chip> : null}
                 <Btn disabled={wh.readOnly} onClick={() => setInspecting(r)}>
@@ -173,6 +212,38 @@ export default function WarehouseReturnsPage() {
           </ul>
         )}
       </Card>
+
+      {(awaited.data?.toTakeIn.length ?? 0) > 0 ? (
+        <Card
+          title={`À rentrer en stock (${awaited.data!.toTakeIn.length})`}
+          subtitle="Retours contrôlés « ok » qui ne sont pas encore des paires de l'entrepôt : imprimer l'étiquette et ranger à la place donnée."
+          flush
+          className="mb-4"
+        >
+          {takeInError ? <p className="px-4 pt-3 text-sm font-medium text-red-600">{takeInError}</p> : null}
+          <ul>
+            {awaited.data!.toTakeIn.slice(0, 60).map((r) => (
+              <li key={r.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-100 px-4 py-3 last:border-0 dark:border-slate-800">
+                <Thumb src={r.imageUrl} fallback={r.imageFallbackUrl} size={56} />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">{returnProduct(r)}</div>
+                  <div className="text-xs text-slate-500">
+                    Commande {r.orderName}
+                    {r.receivedAt ? ` · contrôlé le ${fmtDateTime(r.receivedAt)}` : ""}
+                    {r.intake && r.intake.done > 0 ? ` · ${r.intake.done}/${r.intake.expected} déjà rentrée(s)` : ""}
+                  </div>
+                </div>
+                <Btn variant="primary" disabled={wh.readOnly} onClick={() => void startTakeIn(r)}>
+                  Rentrer en stock
+                </Btn>
+                <Btn disabled={wh.readOnly} onClick={() => void skipTakeIn(r)}>
+                  Pas sur place
+                </Btn>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      ) : null}
 
       <Card title="Paires revenues" subtitle="Les plus récentes d'abord, avec leur état actuel." flush>
         {list.loading && !list.data ? (
@@ -231,10 +302,38 @@ export default function WarehouseReturnsPage() {
         }}
       />
 
+      {takingIn ? (
+        <Modal
+          open
+          title={`Retour ${takingIn.file.orderName} : en stock`}
+          onClose={() => {
+            setTakingIn(null);
+            void awaited.reload();
+            void list.reload();
+          }}
+          footer={
+            <div className="flex justify-end">
+              <Btn
+                variant="primary"
+                onClick={() => {
+                  setTakingIn(null);
+                  void awaited.reload();
+                  void list.reload();
+                }}
+              >
+                Terminé
+              </Btn>
+            </div>
+          }
+        >
+          <ReturnIntakePairs key={takingIn.file.id} returnId={takingIn.file.id} orderName={takingIn.file.orderName} pairs={takingIn.pairs} imageUrl={takingIn.file.imageUrl} />
+        </Modal>
+      ) : null}
+
       {inspecting ? (
         <InspectReturnModal
           key={inspecting.id}
-          target={{ id: inspecting.id, orderName: inspecting.orderName, product: returnProduct(inspecting), imageUrl: inspecting.imageUrl }}
+          target={{ id: inspecting.id, orderName: inspecting.orderName, product: returnProduct(inspecting), imageUrl: inspecting.imageUrl, platform: inspecting.platform ?? "shopify" }}
           onClose={() => setInspecting(null)}
           onDone={(message) => {
             setInspecting(null);

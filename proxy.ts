@@ -236,14 +236,15 @@ export async function proxy(req: NextRequest) {
       return NextResponse.next();
     }
 
-    // SAV: the SAV agent page, the ops console, and their APIs.
+    // SAV: its pages, the returns and rules of the ops console, and their APIs (docs/sav/CADRE-SAV.md, 2026-12-15).
     if (role === "sav") {
       if (
         pathname === "/sav" ||
         pathname.startsWith("/sav/") ||
         pathname.startsWith("/api/sav/") ||
-        pathname === "/ops" ||
-        pathname.startsWith("/ops/") ||
+        pathname === "/ops/retours" ||
+        pathname.startsWith("/ops/retours/") ||
+        pathname === "/ops/regles" ||
         pathname === "/api/ops/me" ||
         pathname === "/api/ops/returns" ||
         pathname.startsWith("/api/ops/returns/")
@@ -253,7 +254,7 @@ export async function proxy(req: NextRequest) {
       if (isApiPath) {
         return NextResponse.json({ ok: false, error: "Forbidden" }, { status: 403 });
       }
-      return NextResponse.redirect(new URL("/sav", req.url));
+      return NextResponse.redirect(new URL("/sav/commande", req.url));
     }
 
     if (isApiPath) {

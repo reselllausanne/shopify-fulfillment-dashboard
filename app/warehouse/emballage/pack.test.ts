@@ -95,19 +95,16 @@ describe("packing — the unit a scan puts in a parcel", () => {
     expect(chooseRow(scan("PAIR", [coming], "u9"), NONE)).toMatchObject({ ok: false, message: "Aucune commande n'attend cette paire." });
   });
 
-  it("exact pair, owner's rule: another FREE pair of the same model is refused with the location of the expected pair, never taken in its place", () => {
+  it("any identical pair: another pair of the same model takes the most urgent line (the server swaps or refuses)", () => {
     const expected = row("2", { step: "PICK", bookState: "ORDERED", pair: pair("u1", { locationCode: "CH01-B-R02-T03-N04", locationShortCode: "B-02-03" }) });
-    const refused = chooseRow(scan("PAIR", [expected], "u2"), NONE);
-    expect(refused.ok).toBe(false);
-    expect(refused).toEqual({ ok: false, tone: "error", message: wrongPairMessage(expected.pair) });
-    expect(!refused.ok && refused.message).toMatch(/^Pas la bonne paire\. Paire attendue : .*B-02-03/);
-    // Even when the order's line is the only one of the model and the pair in hand is perfectly sellable.
-    expect(chooseRow(scan("PAIR", [expected, row("3", { step: "ON_THE_WAY" })], "u2"), NONE)).toMatchObject({ ok: false, tone: "error" });
-    // Several lines wait: the pair expected is the one of the most urgent line (the server lists it first).
+    expect(chooseRow(scan("PAIR", [expected], "u2"), NONE)).toMatchObject({ ok: true, row: { orderRef: "#2" }, unitId: "u2" });
+    // Several lines wait: the most urgent one (the server lists it first).
     const second = row("4", { step: "PICK", pair: pair("u4", { locationCode: "CH01-C-R01-T01-N01" }) });
-    expect(chooseRow(scan("PAIR", [expected, second], "u7"), NONE)).toEqual({ ok: false, tone: "error", message: wrongPairMessage(expected.pair) });
-    // Its own pair is still accepted, and then it is the one reserved.
-    expect(chooseRow(scan("PAIR", [expected, second], "u4"), NONE)).toMatchObject({ ok: true, unitId: "u4" });
+    expect(chooseRow(scan("PAIR", [expected, second], "u7"), NONE)).toMatchObject({ ok: true, row: { orderRef: "#2" }, unitId: "u7" });
+    // Its own pair still takes its own line.
+    expect(chooseRow(scan("PAIR", [expected, second], "u4"), NONE)).toMatchObject({ ok: true, unitId: "u4", row: { orderRef: "#4" } });
+    // A line whose pair is already in a parcel is not taken again.
+    expect(chooseRow(scan("PAIR", [expected], "u2"), NONE, new Set(["u1"]))).toMatchObject({ ok: false });
   });
 
   it("exact pair: a free pair never takes a line nothing was chosen for (to buy, purchase cancelled)", () => {
@@ -125,12 +122,12 @@ describe("packing — the unit a scan puts in a parcel", () => {
     expect(d.ok && [d.row.orderRef, d.unitId]).toEqual(["#8", "u8"]);
   });
 
-  it("exact pair at the carton: the line the route picked must be the pair's own, else the pair is refused and not reserved", () => {
+  it("at the carton: the line the route picked takes the pair in hand when it is served by a shelf pair (identical pairs swap)", () => {
     const oldest = row("1", { channel: "GALAXUS_WAREHOUSE", key: "GALAXUS_WAREHOUSE:l1:0", lineRef: "l1", step: "PICK", pair: pair("u1", { locationCode: "CH01-A-R01-T02-N01" }) });
     const ours = row("2", { channel: "GALAXUS_WAREHOUSE", key: "GALAXUS_WAREHOUSE:l2:0", lineRef: "l2", step: "PICK", pair: pair("u2") });
     const arrived = row("3", { channel: "GALAXUS_WAREHOUSE", key: "GALAXUS_WAREHOUSE:l3:0", lineRef: "l3" });
     expect(routeLineTakesPair(ours, "u2")).toEqual({ ok: true });
-    expect(routeLineTakesPair(oldest, "u2")).toEqual({ ok: false, message: wrongPairMessage(oldest.pair) });
+    expect(routeLineTakesPair(oldest, "u2")).toEqual({ ok: true });
     expect(routeLineTakesPair(arrived, "u2")).toEqual({ ok: false, message: "Pas la bonne paire : cette commande n'attend pas cette paire." });
     expect(routeLineTakesPair(undefined, "u2")).toMatchObject({ ok: false });
     // No label scanned: nothing to compare (the shelf-pair rule handles a product barcode).
@@ -299,7 +296,7 @@ describe("packing — the cartons are the shared packing session", () => {
   const gw = (lineId: string, extra: Partial<ShippingRow> = {}) => row(lineId, { channel: "GALAXUS_WAREHOUSE", channelLabel: "Galaxus entrepôt", lineRef: lineId, key: `GALAXUS_WAREHOUSE:${lineId}:0`, ...extra });
 
   it("keeps the scan screen's storage key for the browser copy, and both screens use the shared store", () => {
-    const scanScreen = readFileSync(join(process.cwd(), "app", "scan", "page.tsx"), "utf8");
+    const scanScreen = readFileSync(join(process.cwd(), "app", "scan", "LegacyScanPage.tsx"), "utf8");
     const desk = readFileSync(join(process.cwd(), "app", "warehouse", "emballage", "page.tsx"), "utf8");
     expect(SCAN_SESSION_KEY).toBe("scan.packingSession.entries.v1");
     expect(PACKING_SESSION_STORAGE_KEY).toBe(SCAN_SESSION_KEY);

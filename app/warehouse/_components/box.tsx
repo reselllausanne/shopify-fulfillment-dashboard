@@ -20,14 +20,14 @@ export type Ident =
   | { step: "candidates"; gtin: string; checksumValid: boolean; candidates: CatalogCandidate[]; agree: boolean }
   | { step: "items"; gtin: string; checksumValid: boolean; items: ItemSummary[] }
   | { step: "unknown"; gtin: string | null; checksumValid: boolean; liveLookup?: LiveLookupOutcome }
-  | { step: "ready"; gtin: string | null; item: ItemSummary | null; candidate: CatalogCandidate | null };
+  | { step: "ready"; gtin: string | null; item: ItemSummary | null; candidate: CatalogCandidate | null; warning?: string | null };
 
 export const NO_IDENT: Ident = { step: "none" };
 
 export function identFromGtin(res: GtinResolution): Ident {
   switch (res.status) {
     case "ITEM":
-      return { step: "ready", gtin: res.gtin, item: res.item, candidate: null };
+      return { step: "ready", gtin: res.gtin, item: res.item, candidate: null, warning: res.warning ?? null };
     case "AMBIGUOUS_ITEMS":
       return { step: "items", gtin: res.gtin, checksumValid: res.checksumValid, items: res.items };
     case "CANDIDATES":
@@ -359,8 +359,18 @@ export function IdentifyPanel({ ident, onPick, onCancel, busy }: { ident: Ident;
  * `boxProfile`: AUTO (the rule table proposes — normal case, nothing to click) or a format chosen by hand
  * (STANDARD | LARGE | SMALL | OTHER). Only levels of that format are proposed at putaway.
  */
-export type BoxOptions = { condition: UnitCondition; boxCondition: BoxCondition; boxProfile: "AUTO" | BoxProfile; flag: boolean };
-export const DEFAULT_BOX_OPTIONS: BoxOptions = { condition: "NEW", boxCondition: "GOOD", boxProfile: "AUTO", flag: false };
+export type BoxOptions = {
+  condition: UnitCondition;
+  boxCondition: BoxCondition;
+  boxProfile: "AUTO" | BoxProfile;
+  flag: boolean;
+  /** Identical pieces in the box (1 = a single pair). Above 1: one box label, no label per piece. */
+  quantity: number;
+  /** A permanent box even for one piece: its label carries no quantity, pieces are added later. */
+  asBox?: boolean;
+};
+export const DEFAULT_BOX_OPTIONS: BoxOptions = { condition: "NEW", boxCondition: "GOOD", boxProfile: "AUTO", flag: false, quantity: 1 };
+export const MAX_BOX_PIECES = 200;
 
 /** Same rule as the server (receiveUnit): anything but new + good box waits for the depositor's OK. */
 export const needsCheck = (o: Pick<BoxOptions, "condition" | "boxCondition">) => o.condition !== "NEW" || o.boxCondition !== "GOOD";
@@ -401,6 +411,7 @@ export function ConfirmBoxCard({
   confirmLabel,
   onConfirm,
   onCancel,
+  onWrongModel,
   busy,
   disabled,
   disabledReason,
@@ -413,6 +424,8 @@ export function ConfirmBoxCard({
   confirmLabel: string;
   onConfirm: () => void;
   onCancel: () => void;
+  /** The barcode points to another model (a wrong code on StockX happens): search the right one, keeping the code read. */
+  onWrongModel?: () => void;
   busy: boolean;
   disabled?: boolean;
   disabledReason?: string;
@@ -430,6 +443,11 @@ export function ConfirmBoxCard({
   return (
     <div className="rounded-lg border-2 border-amber-400 bg-white p-4 dark:bg-slate-900">
       <ItemHero item={view} gtin={ident.gtin} />
+      {ident.warning ? (
+        <Notice tone="amber" className="mt-3">
+          {ident.warning}
+        </Notice>
+      ) : null}
       {!ident.item && ident.candidate ? <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">Fiche du catalogue : la variante sera ajoutée à l'entrepôt à la confirmation.</p> : null}
 
       <div className="mt-4 flex flex-wrap items-end gap-x-4 gap-y-3">
@@ -486,6 +504,23 @@ export function ConfirmBoxCard({
             </div>
           ) : null}
         </div>
+        <div>
+          <div className="mb-1 text-xs font-medium text-slate-600 dark:text-slate-300">Pièces dans la boîte</div>
+          <input
+            type="number"
+            inputMode="numeric"
+            min={1}
+            max={MAX_BOX_PIECES}
+            value={options.quantity}
+            onChange={(e) => {
+              const n = Math.floor(Number(e.target.value));
+              onOptions({ ...options, quantity: Number.isFinite(n) ? Math.min(MAX_BOX_PIECES, Math.max(1, n)) : 1 });
+            }}
+            className={inputCls + " w-28 text-lg font-semibold tabular-nums"}
+            data-testid="box-quantity"
+          />
+          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">{options.asBox || options.quantity > 1 ? "Une étiquette BOÎTE, sans quantité : la boîte reste, le stock bouge." : "1 = une paire, une étiquette."}</div>
+        </div>
         {flagLabel ? (
           <div>
             <Toggle checked={options.flag} onChange={(flag) => onOptions({ ...options, flag })} label={flagLabel} />
@@ -500,13 +535,18 @@ export function ConfirmBoxCard({
 
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <Btn variant="primary" size="xl" className="min-w-[260px] flex-1 sm:flex-none" busy={busy} disabled={disabled} onClick={onConfirm}>
-          {confirmLabel}
+          {options.asBox || options.quantity > 1 ? confirmLabel.replace("la paire", `la boîte (${options.quantity} pièce${options.quantity > 1 ? "s" : ""})`) : confirmLabel}
           <kbd className="ml-1 hidden rounded border border-slate-900/30 px-1.5 py-0.5 text-xs font-medium sm:inline">Entrée</kbd>
         </Btn>
         <Btn size="xl" disabled={busy} onClick={onCancel}>
           Annuler
           <kbd className="ml-1 hidden rounded border border-slate-300 px-1.5 py-0.5 text-xs font-medium dark:border-slate-600 sm:inline">Échap</kbd>
         </Btn>
+        {onWrongModel && ident.gtin ? (
+          <Btn size="xl" disabled={busy} onClick={onWrongModel} title="Le code-barres sera rattaché au modèle choisi : les prochains scans le trouveront.">
+            Pas ce modèle
+          </Btn>
+        ) : null}
         {disabled && disabledReason ? <span className="text-sm text-amber-700 dark:text-amber-400">{disabledReason}</span> : null}
       </div>
     </div>

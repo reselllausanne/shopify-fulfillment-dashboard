@@ -13,13 +13,18 @@ import { startStxSnapshotReconcileLoop } from "@/galaxus/ops/stxSnapshotReconcil
 import { startAlertsLoop } from "@/lib/alerts/loop";
 import { startInboundParcelsLoop } from "@/lib/inboundParcels/loop";
 import { startLostParcelLoop } from "@/lib/lostParcel/loop";
+import { startOutboundTrackingLoop } from "@/lib/outboundTracking/loop";
+import { startSavGorgiasLoop } from "@/lib/sav/gorgiasSyncLoop";
+import { startUnbuyableRefundLoop } from "@/lib/unbuyableRefund/loop";
 import { startOrderBookLoop } from "@/lib/orderbook/loop";
 import { startGoatFollowLoop } from "@/lib/goat/follow";
 import { startGalaxusPortalLoop } from "@/lib/galaxus/portalDownload";
 import { startPartnerPayoutsLoop } from "@/lib/partnerPayouts/loop";
+import { startPartnerAutoPricesLoop } from "@/lib/partnerPortal/autoPricesLoop";
 import { startMailTrackingLoop } from "@/lib/orderbook/mailTracking";
 import { startStockxSyncLoop } from "@/lib/orderbook/stockxSync";
 import { startWarehouseChannelStockLoop } from "@/lib/warehouseChannelStock/loop";
+import { startShopifyCategorySyncLoop } from "@/shopify/classify/categorySync";
 import {
   OPS_GLD_REFRESH_JOB,
   OPS_IMAGE_SYNC_JOB,
@@ -60,11 +65,23 @@ async function run() {
   startStockxSyncLoop();
   // Off unless WAREHOUSE_GALAXUS_MIRROR is set (shadow | live): shelves → WarehouseChannelStock → Galaxus feed.
   startWarehouseChannelStockLoop(defaultOrigin);
+  // Off unless PARTNER_AUTO_PRICES=1: depositors' automatic prices follow the market every 30 min, not only when they open the portal.
+  startPartnerAutoPricesLoop();
   startAlertsLoop();
   // Off unless LOST_PARCEL_SCAN=1: shipped parcels silent at La Poste for 3 business days → SAV task.
   startLostParcelLoop();
+  // On when the Swiss Post tracking credentials exist: parcels we sent, followed until delivered or back to us
+  // (a parcel coming back → return file + SAV task). OUTBOUND_TRACKING_ENABLED=0 switches it off.
+  startOutboundTrackingLoop();
+  // Off unless SAV_GORGIAS_TICKETS=1: returns received, stuck parcels and late orders → Gorgias tickets.
+  startSavGorgiasLoop();
+  // On unless UNBUYABLE_REFUND=off: a cancelled StockX buy with nothing linked again after 5 days is refunded, with a mail and a 10 % code (lib/unbuyableRefund).
+  startUnbuyableRefundLoop();
   // Off unless PARTNER_PAYOUTS=1: shipped sales of depositor pairs → ledger entries (lib/partnerPayouts).
   startPartnerPayoutsLoop();
+  // On unless SHOPIFY_CATEGORY_SYNC=0: each night, products whose Shopify category contradicts
+  // StockX's own category path (a figurine under "Sneakers") are corrected (shopify/classify).
+  startShopifyCategorySyncLoop();
 
   for (;;) {
     let claimed = false;

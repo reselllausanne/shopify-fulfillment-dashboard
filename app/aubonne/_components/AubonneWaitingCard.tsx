@@ -5,6 +5,7 @@ import type { AubonneOpportunities } from "@/lib/aubonne/opportunity";
 import { Card } from "@/components/ui/card";
 import { BoughtAtAubonne } from "./BoughtAtAubonne";
 import { BuyerWaitNote } from "./BuyerWaitNote";
+import { NotHereButton } from "./NotHereButton";
 
 type Waiting = AubonneOpportunities["openOrders"][number];
 
@@ -53,9 +54,16 @@ export function AubonneWaitingCard() {
                   {o.deadline ? ` · à livrer avant le ${new Date(o.deadline).toLocaleDateString("fr-CH")}` : ""}
                   {o.netChf != null ? ` · rentable sous ${Math.floor(o.netChf)} CHF` : ""}
                 </div>
-                <BuyerWaitNote until={o.buyerWaitsUntil} shopify={o.channel === "SHOPIFY"} />
+                <BuyerWaitNote until={o.buyerWaitsUntil} shopify={o.channel === "SHOPIFY"} pending={o.checkStatus === "pending"} />
               </div>
-              {o.lineId ? <BoughtAtAubonne lineId={o.lineId} /> : <span className="text-xs text-muted-foreground">Commande Shopify : à saisir sur la page Shopify</span>}
+              {o.lineId ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <BoughtAtAubonne lineId={o.lineId} />
+                  {o.checkStatus === "pending" ? <NotHereButton lineId={o.lineId} onDone={() => setOrders((cur) => cur?.filter((x) => x.lineId !== o.lineId) ?? cur)} /> : null}
+                </div>
+              ) : (
+                <span className="text-xs text-muted-foreground">Commande Shopify : à saisir sur la page Shopify</span>
+              )}
             </li>
           ))}
         </ul>

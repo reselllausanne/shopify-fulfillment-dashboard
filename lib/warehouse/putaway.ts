@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { getPutawayBacklog, type PutawayBacklog } from "./boxRules";
 import { itemFamilyOnSite } from "./familyFilter";
-import { familyLabel } from "./productFamily";
+import { BOXES_FAMILY, familyLabel } from "./productFamily";
 import { reservationTtlMinutes } from "./config";
 import { withTx, type WarehouseConn, type WarehouseDb, type WarehouseTx } from "./db";
 import { WarehouseError, conflict, invalid, notFound } from "./errors";
@@ -14,7 +14,9 @@ import {
   assertExpectedVersion,
   ensurePutawayTaskTx,
   getUnitSummary,
+  lockCaseOfPieceTx,
   lockUnitTx,
+  moveCaseTx,
   moveOccupancyTx,
   releaseActiveTaskTx,
   type UnitRow,
@@ -55,18 +57,19 @@ export { ensurePutawayTaskTx };
 type Slot = { id: string; code: string; shortCode: string };
 
 /**
- * Atomically reserve one place on the first usable level in walk order (same variant first, so
- * identical models end up together). The box format is NOT a filter (W-53): any box fits any level, the
+ * Atomically reserve one place on the first usable level, rack A first then in walk order (same variant first, where
+ * its twins are or are going, then the same model: identical pieces end up together). The box format is NOT a filter (W-53): any box fits any level, the
  * format is only shown to the operator. The product family (W-54) IS a filter. Returns null when no level is free.
  */
 async function reserveSlotTx(
   tx: WarehouseTx,
-  input: { siteId: string; itemId: string; excludeLocationIds: string[] }
+  input: { siteId: string; itemId: string; excludeLocationIds: string[]; asBox?: boolean }
 ): Promise<Slot | null> {
   const exclude = input.excludeLocationIds.length
     ? Prisma.sql`AND l."id" NOT IN (${Prisma.join(input.excludeLocationIds)})`
     : Prisma.empty;
-  const family = await itemFamilyOnSite(tx, input.siteId, input.itemId);
+  // A box is put away as one, on a level reserved for boxes; a pair never goes on one (W-54).
+  const family = input.asBox ? BOXES_FAMILY : await itemFamilyOnSite(tx, input.siteId, input.itemId);
   const free = Prisma.sql`
     l."productFamily" = ${family} AND l."siteId" = ${input.siteId} AND l."holdsUnits" = true AND l."status" = 'ACTIVE' AND l."kind" = 'LEVEL'
     AND l."capacity" IS NOT NULL AND l."occupiedCount" + l."reservedCount" < l."capacity" AND l."manuallyFull" = false ${exclude}`;
@@ -77,17 +80,36 @@ async function reserveSlotTx(
         AND "status" = 'ACTIVE' AND "manuallyFull" = false AND "occupiedCount" + "reservedCount" < "capacity"
       RETURNING "id", "code", "shortCode"`);
 
+  // Rack by rack, the first rack (A) first: every rack restarts its walk numbers at 10101, so the walk sequence alone
+  // would send a pair to the first level of the last rack (C-01-01-1) while a hole waits on rack B.
+  // A place freed by a pair that left (level still holding pairs) comes before an empty level.
+  const order = Prisma.sql`(l."occupiedCount" = 0), l."sector" NULLS LAST, l."walkSequence", l."code"`;
+  // Where its twins already are, or are going (a pair still waiting on the table holds its reserved place):
+  // four identical bags received together end up on one level, not three.
+  const twinsOf = (items: Prisma.Sql) => Prisma.sql`
+    SELECT u."currentLocationId" FROM "WarehouseUnit" u
+    WHERE u."itemId" IN (${items}) AND u."presence" = 'PRESENT' AND u."currentSiteId" = ${input.siteId} AND u."currentLocationId" IS NOT NULL
+    UNION
+    SELECT t."proposedLocationId" FROM "WarehousePutawayTask" t JOIN "WarehouseUnit" u ON u."id" = t."unitId"
+    WHERE u."itemId" IN (${items}) AND t."status" = 'RESERVED' AND t."siteId" = ${input.siteId} AND t."proposedLocationId" IS NOT NULL`;
   const sameItem = Prisma.sql`
     SELECT l."id" FROM "WarehouseLocation" l
-    WHERE ${free} AND l."id" IN (
-      SELECT u."currentLocationId" FROM "WarehouseUnit" u
-      WHERE u."itemId" = ${input.itemId} AND u."presence" = 'PRESENT' AND u."currentSiteId" = ${input.siteId})
-    ORDER BY l."walkSequence", l."code" LIMIT 1`;
+    WHERE ${free} AND l."id" IN (${twinsOf(Prisma.sql`${input.itemId}`)})
+    ORDER BY ${order} LIMIT 1`;
+  // Then the same model in another size or under another reference (same style code): only an order, never more room.
+  const sameModel = Prisma.sql`
+    SELECT l."id" FROM "WarehouseLocation" l
+    WHERE ${free} AND l."id" IN (${twinsOf(Prisma.sql`
+      SELECT o."id" FROM "WarehouseItem" o, "WarehouseItem" me
+      WHERE me."id" = ${input.itemId} AND length(btrim(coalesce(me."styleCode", ''))) >= 4
+        AND upper(btrim(o."styleCode")) = upper(btrim(me."styleCode")) AND o."id" <> me."id"`)})
+    ORDER BY ${order} LIMIT 1`;
   const anyLevel = Prisma.sql`
-    SELECT l."id" FROM "WarehouseLocation" l WHERE ${free} ORDER BY l."walkSequence", l."code" LIMIT 1`;
+    SELECT l."id" FROM "WarehouseLocation" l WHERE ${free} ORDER BY ${order} LIMIT 1`;
 
   for (const [candidate, skipLocked] of [
     [sameItem, true],
+    [sameModel, true],
     [anyLevel, true],
     // Every free level may be momentarily locked by the other station: wait for the first one instead of giving up.
     [anyLevel, false],
@@ -96,6 +118,14 @@ async function reserveSlotTx(
     if (rows[0]) return rows[0];
   }
   return null;
+}
+
+/** The piece carries its box's putaway task: it is in an active box standing where the piece stands. */
+async function isBoxCarrierTx(tx: WarehouseTx, unitId: string): Promise<boolean> {
+  const rows = await tx.$queryRaw<{ n: number }[]>(Prisma.sql`
+    SELECT 1 AS "n" FROM "WarehouseUnit" u JOIN "WarehouseCase" c ON c."id" = u."caseId"
+    WHERE u."id" = ${unitId} AND u."presence" = 'PRESENT' AND c."status" = 'ACTIVE' AND c."locationId" = u."currentLocationId"`);
+  return rows.length > 0;
 }
 
 async function reserveForTaskTx(
@@ -108,6 +138,7 @@ async function reserveForTaskTx(
     siteId: task.siteId,
     itemId,
     excludeLocationIds: opts.excludeLocationIds ?? [],
+    asBox: await isBoxCarrierTx(tx, task.unitId),
   });
   if (!slot) {
     await tx.$executeRaw(Prisma.sql`
@@ -174,7 +205,9 @@ export type PutawayScope = { siteId: string; batchId?: string | null; cartLocati
 function scopeSql(scope: PutawayScope): Prisma.Sql {
   const parts: Prisma.Sql[] = [Prisma.sql`t."siteId" = ${scope.siteId}`, Prisma.sql`t."status" IN ('PENDING', 'RESERVED')`];
   if (scope.batchId) parts.push(Prisma.sql`t."batchId" = ${scope.batchId}`);
-  if (scope.cartLocationId) parts.push(Prisma.sql`t."cartLocationId" = ${scope.cartLocationId}`);
+  // A zone tile (cart or receiving zone) covers the pairs sitting there: cart tasks carry
+  // cartLocationId, pairs landed on a receiving zone (returns, stock-take) only fromLocationId.
+  if (scope.cartLocationId) parts.push(Prisma.sql`COALESCE(t."cartLocationId", t."fromLocationId") = ${scope.cartLocationId}`);
   if (scope.fromLocationId) parts.push(Prisma.sql`t."fromLocationId" = ${scope.fromLocationId}`);
   return Prisma.join(parts, " AND ");
 }
@@ -275,7 +308,7 @@ export async function proposeDestinations(
       const task = await getActiveTaskTx(tx, p.unitId);
       if (!task || task.id !== p.id || task.status !== "PENDING") return "SKIP" as const;
       if (unit.presence !== "PRESENT" || unit.qcState === "QUARANTINE") return "SKIP" as const;
-      const family = await itemFamilyOnSite(tx, input.siteId, unit.itemId);
+      const family = (await isBoxCarrierTx(tx, unit.id)) ? BOXES_FAMILY : await itemFamilyOnSite(tx, input.siteId, unit.itemId);
       if (fullFamilies.has(family)) {
         await tx.$executeRaw(Prisma.sql`UPDATE "WarehousePutawayTask" SET "holdReason" = 'NO_SLOT', "updatedAt" = now() WHERE "id" = ${task.id}`);
         return "NO_ROOM" as const;
@@ -313,8 +346,15 @@ async function getLocTx(tx: WarehouseTx, locationId: string): Promise<LocRow> {
  */
 
 /** W-54: a rack level only takes its own product family. Storage zones, carts and other positions take anything. */
-async function assertFamilyFits(tx: WarehouseTx, loc: LocRow, itemId: string): Promise<void> {
+async function assertFamilyFits(tx: WarehouseTx, loc: LocRow, itemId: string, asBox = false): Promise<void> {
   if (loc.kind !== "LEVEL") return;
+  if (asBox) {
+    if (loc.productFamily === BOXES_FAMILY) return;
+    throw conflict("FAMILY_MISMATCH", `${loc.shortCode} n'est pas un niveau de boîtes : une boîte se range sur un niveau « Boîtes » (Emplacements › Type de rack).`, {
+      locationFamily: loc.productFamily,
+      itemFamily: BOXES_FAMILY,
+    });
+  }
   const family = await itemFamilyOnSite(tx, loc.siteId, itemId);
   if (family === loc.productFamily) return;
   throw conflict("FAMILY_MISMATCH", `${loc.shortCode} est réservé à « ${familyLabel(loc.productFamily)} » : cet article va dans « ${familyLabel(family)} ».`, {
@@ -330,6 +370,8 @@ export type ConfirmPutawayResult = {
   /** True when the pair was planned elsewhere and the operator confirmed the deviation. */
   deviated: boolean;
   remainingInScope: number;
+  /** Other pieces of the same box moved with it (0 for a single pair). */
+  boxPieces?: number;
 };
 
 /**
@@ -347,9 +389,11 @@ export async function confirmPutaway(
   input: { opKey: string; unitId: string; locationId: string; acceptMismatch?: boolean; acceptProfileMismatch?: boolean; acceptManualFull?: boolean; expectedVersion?: number | null; note?: string | null },
   ctx: ActorContext
 ): Promise<OperationResult<ConfirmPutawayResult>> {
-  return runOperation(db, { opKey: input.opKey, kind: "PUTAWAY_CONFIRM", request: input, ctx }, async (tx) => {
+  return runOperation(db, { opKey: input.opKey, kind: "PUTAWAY_CONFIRM", request: input, ctx, timeoutMs: 120_000 }, async (tx) => {
     const unit = await lockUnitTx(tx, input.unitId);
     assertExpectedVersion(unit, input.expectedVersion);
+    // A piece scanned in its box puts the whole box away: the box's one place moves, its pieces follow.
+    const box = await lockCaseOfPieceTx(tx, unit);
     const loc = await getLocTx(tx, input.locationId);
     const task = await getActiveTaskTx(tx, unit.id);
     const remaining = async () => {
@@ -378,7 +422,7 @@ export async function confirmPutaway(
       throw conflict("UNIT_STATE_CONFLICT", "Paire en quarantaine : elle ne se range pas en rayon avant décision.");
     }
 
-    await assertFamilyFits(tx, loc, unit.itemId);
+    await assertFamilyFits(tx, loc, unit.itemId, Boolean(box));
 
     let consume = false;
     let deviated = false;
@@ -397,14 +441,34 @@ export async function confirmPutaway(
       deviated = true;
     }
 
-    await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: loc.id, consumeReservation: consume, acceptManualFull: input.acceptManualFull });
-    if (task) {
+    const closeTask = async () => {
+      if (!task) return;
       await tx.$executeRaw(Prisma.sql`
         UPDATE "WarehousePutawayTask"
         SET "status" = 'DONE', "confirmedLocationId" = ${loc.id}, "confirmedAt" = now(), "operatorId" = ${ctx.operatorId ?? null},
             "holdReason" = NULL, "updatedAt" = now()
         WHERE "id" = ${task.id}`);
+    };
+    if (box) {
+      const { pieces } = await moveCaseTx(
+        tx,
+        box,
+        loc,
+        {
+          movement: { type: "PUTAWAY", taskId: task?.id ?? null, batchId: task?.batchId ?? null, note: input.note, changes: deviated ? { deviatedFrom: task?.proposedLocationId } : null },
+          consumeReservation: consume,
+          acceptManualFull: input.acceptManualFull,
+          taskUnitId: unit.id,
+        },
+        ctx,
+        input.opKey
+      );
+      await closeTask();
+      return { result: "MOVED" as const, unit: await getUnitSummary(tx, unit.id), locationCode: loc.code, deviated, remainingInScope: await remaining(), boxPieces: Math.max(pieces.length - 1, 0) };
     }
+
+    await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: loc.id, consumeReservation: consume, acceptManualFull: input.acceptManualFull, unitId: unit.id });
+    await closeTask();
     await applyUnitChangeTx(
       tx,
       unit,
@@ -419,7 +483,7 @@ export async function confirmPutaway(
       ctx,
       input.opKey
     );
-    return { result: "MOVED" as const, unit: await getUnitSummary(tx, unit.id), locationCode: loc.code, deviated, remainingInScope: await remaining() };
+    return { result: "MOVED" as const, unit: await getUnitSummary(tx, unit.id), locationCode: loc.code, deviated, remainingInScope: await remaining(), boxPieces: 0 };
   });
 }
 
@@ -449,12 +513,26 @@ export type RelocateResult = { result: "MOVED" | "ALREADY_THERE"; unit: UnitSumm
  */
 export async function relocateUnit(
   db: WarehouseDb,
-  input: { opKey: string; unitId: string; toLocationId: string; reason?: string | null; force?: boolean; acceptProfileMismatch?: boolean; acceptManualFull?: boolean; expectedVersion?: number | null; note?: string | null },
+  input: {
+    opKey: string;
+    unitId: string;
+    toLocationId: string;
+    reason?: string | null;
+    force?: boolean;
+    acceptProfileMismatch?: boolean;
+    acceptManualFull?: boolean;
+    expectedVersion?: number | null;
+    note?: string | null;
+    /** Piece of a box: move this piece only (the rest of the box stays). */
+    pieceOnly?: boolean;
+  },
   ctx: ActorContext
 ): Promise<OperationResult<RelocateResult>> {
-  return runOperation(db, { opKey: input.opKey, kind: "UNIT_RELOCATE", request: input, ctx }, async (tx) => {
+  return runOperation(db, { opKey: input.opKey, kind: "UNIT_RELOCATE", request: input, ctx, timeoutMs: 120_000 }, async (tx) => {
     const unit = await lockUnitTx(tx, input.unitId);
     assertExpectedVersion(unit, input.expectedVersion);
+    // A piece scanned in its box moves the whole box, unless that one piece is taken out of it on purpose.
+    const box = input.pieceOnly ? null : await lockCaseOfPieceTx(tx, unit);
     const loc = await getLocTx(tx, input.toLocationId);
     if (unit.presence === "PRESENT" && unit.currentLocationId === loc.id) {
       return { result: "ALREADY_THERE" as const, unit: await getUnitSummary(tx, unit.id), taskId: null, overCapacity: false };
@@ -472,14 +550,36 @@ export async function relocateUnit(
       throw invalid(found ? "Motif requis : où et comment la paire a été retrouvée." : "Motif requis pour sortir une paire de son niveau ou forcer une position.");
     }
 
-    if (!input.force) await assertFamilyFits(tx, loc, unit.itemId);
+    if (!input.force) await assertFamilyFits(tx, loc, unit.itemId, Boolean(box));
 
     const temporary = loc.kind === "RECEIVING" || loc.kind === "CART";
     let taskId: string | null = null;
     if (!temporary) await releaseActiveTaskTx(tx, unit.id, isStorageKind(loc.kind) ? "MANUAL_MOVE" : `MOVED_TO_${loc.kind}`);
-
-    const { overCapacity } = await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: loc.id, force: Boolean(input.force), acceptManualFull: input.acceptManualFull });
     const quarantine = loc.kind === "QUARANTINE";
+
+    if (box) {
+      const { overCapacity } = await moveCaseTx(
+        tx,
+        box,
+        loc,
+        {
+          movement: { type: "RELOCATE", reason: reason || null, note: input.note },
+          force: Boolean(input.force),
+          acceptManualFull: input.acceptManualFull,
+          quarantine,
+          taskUnitId: temporary ? unit.id : null,
+        },
+        ctx,
+        input.opKey
+      );
+      // Left on a cart or at the reception desk, the box still has to be put away (as one).
+      if (temporary && !quarantine && unit.qcState !== "QUARANTINE") {
+        taskId = await ensurePutawayTaskTx(tx, { unitId: unit.id, siteId: loc.siteId, batchId: unit.originBatchId, fromLocationId: loc.id, fromKind: loc.kind }, ctx);
+      }
+      return { result: "MOVED" as const, unit: await getUnitSummary(tx, unit.id), taskId, overCapacity };
+    }
+
+    const { overCapacity } = await moveOccupancyTx(tx, { fromId: unit.currentLocationId, toId: loc.id, force: Boolean(input.force), acceptManualFull: input.acceptManualFull, unitId: unit.id });
     await applyUnitChangeTx(
       tx,
       unit,
@@ -559,13 +659,17 @@ async function lockFullLevelTx(tx: WarehouseTx, locationId: string): Promise<Ful
 /**
  * W-49 — mark a level full by hand (nothing more fits on the shelf). It is never proposed again,
  * the places reserved on it are given back (their tasks go back to PENDING and are re-proposed).
- * Pairs already there stay. The mark clears itself when a pair leaves the level (moveOccupancyTx),
- * or by hand (`setLevelFullTx(…, false)`). Different from BLOCKED (shelf unusable).
+ * Pairs already there stay and become its capacity. The mark clears itself when a pair leaves the
+ * level (moveOccupancyTx), which then has exactly one free place, or by hand (`setLevelFullTx(…, false)`,
+ * one free place). Different from BLOCKED (shelf unusable).
  */
 async function setLevelFullTx(tx: WarehouseTx, loc: FullLevelRow, full: boolean, reason: string | null): Promise<number> {
   if (!full) {
+    // "Libérer": there is room for one more pair than it holds now.
     await tx.$executeRaw(Prisma.sql`
-      UPDATE "WarehouseLocation" SET "manuallyFull" = false, "fullSetAt" = NULL, "fullReason" = NULL, "updatedAt" = now() WHERE "id" = ${loc.id}`);
+      UPDATE "WarehouseLocation" SET "manuallyFull" = false, "fullSetAt" = NULL, "fullReason" = NULL,
+        "capacity" = CASE WHEN "capacity" IS NULL THEN NULL ELSE GREATEST("capacity", "occupiedCount" + "reservedCount" + 1) END, "updatedAt" = now()
+      WHERE "id" = ${loc.id}`);
     return 0;
   }
   const released = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
@@ -576,7 +680,9 @@ async function setLevelFullTx(tx: WarehouseTx, loc: FullLevelRow, full: boolean,
   await tx.$executeRaw(Prisma.sql`
     UPDATE "WarehouseLocation"
     SET "manuallyFull" = true, "fullSetAt" = CASE WHEN "manuallyFull" THEN "fullSetAt" ELSE now() END,
-        "fullReason" = ${reason}, "reservedCount" = 0, "updatedAt" = now()
+        "fullReason" = ${reason}, "reservedCount" = 0,
+        -- What it holds now is its real size: the next pair that leaves opens exactly one place.
+        "capacity" = CASE WHEN "capacity" IS NULL THEN NULL ELSE "occupiedCount" END, "updatedAt" = now()
     WHERE "id" = ${loc.id}`);
   return released.length;
 }

@@ -136,3 +136,24 @@ export async function applyStaffUserAction(
       throw new AccountError("UNKNOWN_ACTION", "Action inconnue.", 400);
   }
 }
+
+/**
+ * Switches a partner on or off. Off: his users cannot sign in (any spelling of the key), his pairs are no longer
+ * offered by the channel mirror, nothing else changes. Partner rows are never deleted (history, ledger).
+ */
+export async function setPartnerActive(db: AccountsDb, input: { partnerId: string; active: boolean }, now: Date = new Date()): Promise<{ id: string; key: string; active: boolean }> {
+  const partner = await db.partner.findUnique({ where: { id: input.partnerId }, select: { id: true, key: true, active: true } });
+  if (!partner) throw notFound("Partenaire introuvable.");
+  if (Boolean(partner.active) === input.active) return { id: String(partner.id), key: String(partner.key), active: input.active };
+  await db.partner.update({ where: { id: partner.id }, data: { active: input.active } });
+  if (!input.active) {
+    // Open sessions of his users end now.
+    const users = await db.partnerUser.findMany({ where: { partnerId: input.partnerId }, select: { id: true } });
+    for (const u of users) {
+      await db.partnerUser.update({ where: { id: u.id }, data: { sessionVersion: { increment: 1 } } });
+      await revokeTokens(db, String(u.id), now);
+      invalidateSessionCache(String(u.id));
+    }
+  }
+  return { id: String(partner.id), key: String(partner.key), active: input.active };
+}

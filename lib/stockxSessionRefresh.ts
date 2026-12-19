@@ -355,11 +355,18 @@ export async function refreshStockxToken(
     return result;
   }
 
+  // StockX renews the bearer only after it expires: a near-expiry run often captures the same one again.
+  const sameBearer = Boolean(existingExpiresAt && expiresAt && expiresAt.getTime() <= existingExpiresAt.getTime());
+  if (sameBearer) {
+    console.warn(
+      `[STOCKX-REFRESH] account=${account} reason=${remintReason}: same bearer captured again (exp ${expiresAt?.toISOString()}), not renewed`
+    );
+  }
   await markWarmToken(account).catch(() => undefined);
   return {
     ok: true,
     token,
-    reused: Boolean(payload?.reused),
+    reused: Boolean(payload?.reused) || sameBearer,
     expiresAt,
     profileReset: false,
     needsManualLogin: false,

@@ -436,6 +436,11 @@ def main():
             processed += 1
             continue
 
+        # EU sizes other suppliers list for the same GTINs (size resolver step 2, see size_resolution.py).
+        if isinstance(row.get("euByGtin"), dict) and row["euByGtin"]:
+            raw = dict(raw)
+            raw["__eu_by_gtin__"] = row["euByGtin"]
+
         slug = (raw.get("slug") or row.get("urlKey") or kickdb_product_id or "").strip()
 
         # Pre-flight: park rows with no images BEFORE any Shopify work. KicksDB

@@ -387,7 +387,7 @@ export async function buildNightQueue(opts: {
     return null;
   });
   const forces = opts.forceLines ?? [];
-  const waitEntry = (r: QueueRow) => ({ gtin: r.gtin, orderedAt: r.orderDate, express: isGalaxusLineExpress(r.express, r.orderDate, r.deadline), deadline: r.deadline });
+  const waitEntry = (r: QueueRow) => ({ gtin: r.gtin, orderedAt: r.orderDate, express: isGalaxusLineExpress(r.express, r.orderDate, r.deadline), deadline: r.deadline, lineId: r.lineId });
   const aubonneWait = await aubonneWaitCheck(rows.map(waitEntry), log);
   for (const r of rows) {
     const orderId = String(r.galaxusOrderId);
@@ -408,7 +408,8 @@ export async function buildNightQueue(opts: {
       log(`galaxus skip ${orderId} zippo`);
       continue;
     }
-    if (!forced && isNeverBuyStockx({ title: r.productName, gtin: r.gtin }).blocked) {
+    const directDelivery = r.deliveryType === "direct_delivery";
+    if (!forced && isNeverBuyStockx({ title: r.productName, gtin: r.gtin }, { directDelivery }).blocked) {
       log(`galaxus skip ${orderId} never_buy`);
       continue;
     }
@@ -789,14 +790,17 @@ export async function resolvePair(
     galaxusOrderId: order.galaxusOrderId,
     gtin: line.gtin,
   });
-  const nb = isClearlyNotStockxBuyable({
-    title: line.productName,
-    sku: line.supplierSku,
-    gtin: line.gtin,
-    supplierPid: line.supplierPid,
-  });
-  if (!forced?.slug && nb.notBuyable) return { ok: false, status: "not_stockx", reason: nb.label ?? "not_stockx" };
-  if (!forced?.slug && line.gtin && ownedStockBlocks(await loadOwnedStockIndex(), { gtin: line.gtin })) {
+  const nb = isClearlyNotStockxBuyable(
+    {
+      title: line.productName,
+      sku: line.supplierSku,
+      gtin: line.gtin,
+      supplierPid: line.supplierPid,
+    },
+    { directDelivery: order.deliveryType === "direct_delivery" }
+  );
+  if (!forced && nb.notBuyable) return { ok: false, status: "not_stockx", reason: nb.label ?? "not_stockx" };
+  if (!forced && line.gtin && ownedStockBlocks(await loadOwnedStockIndex(), { gtin: line.gtin })) {
     return { ok: false, status: "not_stockx", reason: "local_stock" };
   }
   const r = await resolveGalaxusStxBuyCandidate({
@@ -804,6 +808,7 @@ export async function resolvePair(
     line,
     slug: forced?.slug,
     oneSize: forced?.oneSize,
+    forced: Boolean(forced),
   });
   if (r.ok) return r;
   const notStockx = ["not_stx_line", "warehouse_stock_hint", "never_buy_stockx", "local_stock"].includes(

@@ -6,6 +6,7 @@ import { isGalaxusLineExpress } from "@/galaxus/orders/expressDelivery";
 import { prisma } from "@/app/lib/prisma";
 import { GALAXUS_STX_FIXED_BOX_AND_SHIPPING_CHF, GALAXUS_STX_VAT_FLAT_RATE } from "@/galaxus/exports/pricing";
 import { aubonneWaitUntil, shelfSeenRecently } from "@/lib/aubonne/buyerWait";
+import { pendingWaitUntil, readShelfChecks } from "@/lib/aubonne/shelfStore";
 import { gtinLeadingZeroVariants, stripGtinLeadingZeros } from "@/lib/aubonne/gtinLeadingZeros";
 import {
   AUBONNE_LOOKBACK_DAYS,
@@ -530,6 +531,8 @@ export type AubonneOpportunities = {
       levelCheckedAt: string;
       /** The auto buyer leaves this order alone until then. Null: it may buy it now. */
       buyerWaitsUntil: string | null;
+      /** Galaxus: pending = waiting for a person's answer; no = Pas dispo; yes = bought in store. */
+      checkStatus: "pending" | "no" | "yes" | null;
     }
   >;
   visit: VisitStyle[];
@@ -543,6 +546,8 @@ export const loadAubonneOpportunities = cached(SHORT_TTL_MS, async (): Promise<A
   const [index, open, store] = await Promise.all([loadSalesIndex(), loadOpenOrders(), loadStoreInStock()]);
   const storeByGtin = new Map(store.map((r) => [r.gtin, r]));
   const costs = await stockxCostByGtin(storeByGtin.keys());
+  const checks = await readShelfChecks();
+  const checkOf = (lineId: string | null) => (lineId ? checks[lineId] ?? null : null);
 
   const openOrders = open
     .filter((o) => storeByGtin.has(o.gtin))
@@ -558,9 +563,12 @@ export const loadAubonneOpportunities = cached(SHORT_TTL_MS, async (): Promise<A
         sizeEu: s.sizeEu,
         stockxCostChf: costs.get(o.gtin)?.priceChf ?? null,
         levelCheckedAt: s.lastCheckedAt,
-        buyerWaitsUntil: shelfSeenRecently(s.lastCheckedAt)
-          ? aubonneWaitUntil({ orderedAt: o.at, express: o.express, deadline: o.deadline })?.toISOString() ?? null
-          : null,
+        buyerWaitsUntil: checkOf(o.lineId)?.status === "pending" && !o.express
+          ? pendingWaitUntil(checkOf(o.lineId)!)?.toISOString() ?? null
+          : shelfSeenRecently(s.lastCheckedAt)
+            ? aubonneWaitUntil({ orderedAt: o.at, express: o.express, deadline: o.deadline })?.toISOString() ?? null
+            : null,
+        checkStatus: checkOf(o.lineId)?.status ?? null,
       };
     })
     .sort((a, b) => a.at.localeCompare(b.at));

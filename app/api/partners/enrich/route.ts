@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getPartnerSession } from "@/app/lib/partnerAuth";
+import { dropshippingGuard } from "@/lib/partnerPortal/dropshippingGuard";
 import { normalizeProviderKey } from "@/galaxus/supplier/providerKey";
 import { enqueueJob } from "@/galaxus/jobs/queue";
 import { runPartnerUploadEnrich } from "@/galaxus/partners/enrichUploadJob";
@@ -13,6 +14,8 @@ export async function POST(request: NextRequest) {
     if (!session) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+    const dropshippingBlocked = dropshippingGuard(session);
+    if (dropshippingBlocked) return dropshippingBlocked;
 
     const { searchParams } = new URL(request.url);
     const mode = (searchParams.get("mode") ?? "new").toLowerCase();

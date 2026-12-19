@@ -7,6 +7,8 @@ export type PartnerInfo = {
   id: string;
   key: string;
   name: string;
+  /** Dropshipping mode open for this partner (feed, orders, invoices). Locked pages otherwise. */
+  dropshipping?: boolean;
 };
 
 /** The signed-in person of an account session (email + password). Quick-access sessions have none. */

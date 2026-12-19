@@ -1,4 +1,5 @@
 import { FALLBACK_SIZE_CHARTS, type SizeChartEntry } from "@/galaxus/kickdb/sizeCharts";
+import { stripUsTitlePrefix } from "@/galaxus/kickdb/sizeResolve";
 
 function normalizeBrand(brand?: string | null): string | null {
   if (!brand) return null;
@@ -7,7 +8,10 @@ function normalizeBrand(brand?: string | null): string | null {
   if (lower.includes("jordan")) return "air jordan";
   if (lower.includes("yeezy") || lower.includes("yzy")) return "adidas";
   for (const entry of FALLBACK_SIZE_CHARTS) {
-    if (lower.includes(entry.brand.toLowerCase())) return entry.brand.toLowerCase();
+    // Whole words only: "anta" is not inside "Santa Cruz" or "Atlanta", "on" not inside "Converse".
+    const name = entry.brand.toLowerCase();
+    const re = new RegExp(`(^|[^a-z0-9])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^a-z0-9])`);
+    if (re.test(lower)) return name;
   }
   return lower;
 }
@@ -93,6 +97,9 @@ export function convertEuToUs(
     assumeUsIfSmall?: boolean;
   }
 ): string | null {
+  // Shopify "US 9" = a footwear size with no EU chart: already the US size.
+  const explicitUs = stripUsTitlePrefix(sizeEU) !== sizeEU;
+  sizeEU = stripUsTitlePrefix(sizeEU);
   const eu = normalizeEu(sizeEU);
   if (!eu) return null;
   const letter = apparelLetterSize(eu);
@@ -101,9 +108,10 @@ export function convertEuToUs(
   const genderSource = [opts?.genderHint, opts?.title, opts?.slug].filter(Boolean).join(" ");
   const chart = getChart(brand, genderSource || null, sizeEU);
   const key = euKey(eu);
-  const index = chart ? chart.sizes.EU.findIndex((entry) => euKey(entry) === key) : -1;
+  const index = chart && !explicitUs ? chart.sizes.EU.findIndex((entry) => euKey(entry) === key) : -1;
   const us = chart && index >= 0 && index < chart.sizes.US.length ? chart.sizes.US[index] : null;
-  const alreadyUs = !us && opts?.assumeUsIfSmall && /^\d{1,2}(\.5)?$/.test(eu) && Number(eu) < 20 ? eu : null;
+  const alreadyUs =
+    !us && (explicitUs || (opts?.assumeUsIfSmall && /^\d{1,2}(\.5)?$/.test(eu) && Number(eu) < 20)) ? eu : null;
   if (!us && !alreadyUs) return null;
   const usStr = String(us ?? alreadyUs).trim();
   // StockX women's footwear deep-links use "8W" not "8" (buy URL ?size=8W).
@@ -129,6 +137,17 @@ export function stockxSizeQueryFromKickdbLabel(raw: string | null | undefined): 
   if (/^[0-9]+(?:\.[0-9]+)?W$/i.test(t)) return t.toUpperCase().replace(/\s/g, "");
   if (/^[0-9]+(?:\.[0-9]+)?$/.test(t)) return t;
   return null;
+}
+
+/**
+ * Some kids products (UGG Lowmel Sand Kids) use plain StockX sizes "4", "6" while the EU chart
+ * says youth ("4Y"). KickDB's plain "US 4" for that exact GTIN is the real token: `?size=4Y`
+ * opens a US-only picker with no "4Y" tile. Only overrides a youth token, never W or men's.
+ */
+export function preferPlainKickdbUsOverYouth(kickdbLabel: string | null | undefined, converted: string | null): string | null {
+  const plain = /^US\s*([0-9]+(?:\.[0-9]+)?)$/i.exec(String(kickdbLabel ?? "").trim())?.[1];
+  if (plain && converted && /^[0-9]+(?:\.[0-9]+)?Y$/i.test(converted)) return plain;
+  return converted;
 }
 
 /**

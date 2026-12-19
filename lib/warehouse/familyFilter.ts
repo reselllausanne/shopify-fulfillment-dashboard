@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import type { WarehouseConn, WarehouseTx } from "./db";
-import { resolveProductFamily, type FamilyFacts, type ProductFamily } from "./productFamily";
+import { BOXES_FAMILY, resolveProductFamily, type FamilyFacts, type ProductFamily } from "./productFamily";
 
 /** Families that have their own rack on the site (a blocked or full level still counts: nothing overflows). */
 export async function dedicatedFamilies(conn: WarehouseConn, siteId: string): Promise<Set<string>> {
@@ -25,16 +25,18 @@ export async function itemFamilyOnSite(conn: WarehouseConn, siteId: string, item
 /** After a rack or item type change: places reserved on a level of the wrong family go back to the queue. */
 export async function releaseWrongFamilyReservationsTx(tx: WarehouseTx, siteId: string): Promise<number> {
   const dedicated = await dedicatedFamilies(tx, siteId);
-  const rows = await tx.$queryRaw<(FamilyFacts & { taskId: string; locationId: string; levelFamily: string })[]>(Prisma.sql`
+  const rows = await tx.$queryRaw<(FamilyFacts & { taskId: string; locationId: string; levelFamily: string; asBox: boolean })[]>(Prisma.sql`
     SELECT t."id" AS "taskId", l."id" AS "locationId", l."productFamily" AS "levelFamily",
-           i."productFamily" AS "override", i."brand", i."name", i."sizeLabel", i."sizeEu"
+           i."productFamily" AS "override", i."brand", i."name", i."sizeLabel", i."sizeEu",
+           EXISTS (SELECT 1 FROM "WarehouseCase" c WHERE c."id" = u."caseId" AND c."status" = 'ACTIVE' AND c."locationId" = u."currentLocationId") AS "asBox"
     FROM "WarehousePutawayTask" t
     JOIN "WarehouseUnit" u ON u."id" = t."unitId"
     JOIN "WarehouseItem" i ON i."id" = u."itemId"
     JOIN "WarehouseLocation" l ON l."id" = t."proposedLocationId"
     WHERE t."siteId" = ${siteId} AND t."status" = 'RESERVED' AND l."kind" = 'LEVEL'
     ORDER BY t."id" FOR UPDATE OF t`);
-  const wrong = rows.filter((r) => effectiveFamily(r, dedicated) !== r.levelFamily);
+  // A box is put away as one, on a boxes level; a pair never goes on one.
+  const wrong = rows.filter((r) => (r.asBox ? BOXES_FAMILY : effectiveFamily(r, dedicated)) !== r.levelFamily);
   for (const r of wrong) {
     await tx.$executeRaw(Prisma.sql`
       UPDATE "WarehousePutawayTask" SET "status" = 'PENDING', "proposedLocationId" = NULL, "reservedAt" = NULL,

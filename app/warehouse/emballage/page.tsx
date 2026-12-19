@@ -9,6 +9,9 @@ import { looksLikeManualQuery, shouldAllowScanAutoActions } from "@/app/scan/sca
 import { classifyScan } from "@/lib/warehouse/codes";
 import type { SearchHit, ShippingBoard, ShippingBoardAnswer, ShippingRow, ShippingScan } from "@/lib/warehouse/shipping";
 import { errorMessage, newOpKey, whGesture, whGet, whPost } from "../_lib/api";
+import { surplusVerdict } from "../_lib/surplus";
+import { surplusWords } from "@/lib/warehouse/surplus";
+import { SurplusCard, type SurplusTrue } from "../_components/SurplusCard";
 import { markBook } from "../_lib/book";
 import { setAutoPrintKinds } from "../_lib/autoPrint";
 import { useWarehouse } from "../_lib/context";
@@ -106,6 +109,9 @@ export default function PackingPage() {
   const [search, setSearch] = useState("");
   /** A product barcode nothing answers to: the person says which pair it is, the app remembers it. */
   const [unknownCode, setUnknownCode] = useState<string | null>(null);
+  /** A pair in hand no order wants (cancelled, double buy, no order): the card that puts it in stock. One per scan. */
+  const [surplus, setSurplus] = useState<{ code: string; verdict: SurplusTrue; seq: number } | null>(null);
+  const surplusSeq = useRef(0);
   /** An order with several open pairs: which ones leave in this parcel (null = wait for the others). */
   const [pairsRequest, setPairsRequest] = useState<OrderPairsRequest | null>(null);
   const pairsResolve = useRef<((keys: string[] | null) => void) | null>(null);
@@ -540,8 +546,17 @@ export default function PackingPage() {
   const flow = useScanFlow(async (code) => {
     setWhy(null);
     setUnknownCode(null);
+    // The surplus card waits for the box barcode: this scan names the pair, nothing else happens.
+    if (surplus?.verdict.needsBarcode && isGtinCode(code)) {
+      const gtin = code.replace(/\D/g, "");
+      setSurplus({ ...surplus, verdict: { ...surplus.verdict, needsBarcode: false, identity: { ...surplus.verdict.identity, gtin } } });
+      flow.notify("ok", "Code-barres pris : vérifier la paire, puis « Mettre en stock ».");
+      return;
+    }
+    setSurplus(null);
     // Our own pair label: the exact pair, reserved for its line.
-    if (classifyScan(code).kind === "UNIT_LABEL") return scanPairLabel(code);
+    const own = classifyScan(code).kind;
+    if (own === "UNIT_LABEL" || own === "CASE_LABEL") return scanPairLabel(code);
     // Typed by hand (SKU, style code, name): a search, never an action.
     if (looksLikeManualQuery(code)) return searchFor(code);
     const auto = shouldAllowScanAutoActions({ code, fromScannerBurst: true });
@@ -600,18 +615,29 @@ export default function PackingPage() {
       }
     }
     if (!acted) {
-      // Nothing left: say why (shipped, cancelled, not linked, unknown), from the scan and from the order book.
-      const registry = await whGet<ShippingScan>("shipping/scan", { code })
-        .then((r) => (r.kind === "NOTHING" && /^Rien à expédier/.test(r.message) ? r.message : null))
-        .catch(() => null);
-      const explanation = explainNothing(scan, code, registry);
-      setWhy({ explanation, scan });
-      flow.notify("warn", explanation.title, explanation.lines[0]);
-      const unknownBarcode = isGtinCode(code) && !scan.gtin?.orders?.length && !registry;
-      if (unknownBarcode) {
-        setUnknownCode(code.replace(/\D/g, ""));
-        setSearch("");
-      } else if (!registry && !scan.gtin?.orders?.length) setSearch(code);
+      // Nothing left: say why (shipped, cancelled, not linked, unknown), from the scan and from the order book, and
+      // when the pair in hand has no order any more (cancelled, double buy, buy without order), the card that puts it in stock.
+      const [registry, verdict] = await Promise.all([
+        whGet<ShippingScan>("shipping/scan", { code })
+          .then((r) => (r.kind === "NOTHING" && /^Rien à expédier/.test(r.message) ? r.message : null))
+          .catch(() => null),
+        surplusVerdict(code, scan),
+      ]);
+      if (verdict.surplus) {
+        const words = surplusWords(verdict);
+        setSurplus({ code, verdict, seq: ++surplusSeq.current });
+        flow.notify("warn", words.title, verdict.needsBarcode ? "Scanne le code-barres de la boîte." : words.detail);
+        // A bare barcode may be another code than the order's: the list offers « C'est cette paire » (the code is remembered).
+        if (verdict.evidence === "NONE" && verdict.identity.gtin) {
+          setUnknownCode(verdict.identity.gtin);
+          setSearch("");
+        }
+      } else {
+        const explanation = explainNothing(scan, code, registry);
+        setWhy({ explanation, scan });
+        flow.notify("warn", explanation.title, explanation.lines[0]);
+        if (!registry && !scan.gtin?.orders?.length) setSearch(code);
+      }
       setShown(PAGE);
       setTab("all");
     }
@@ -631,13 +657,16 @@ export default function PackingPage() {
     });
     if (!linked) return;
     setUnknownCode(null);
+    setSurplus(null);
     setSearch("");
     flow.submit(code);
   };
 
-  /** "Mettre en colis" from the list: the pair in hand has no readable label. */
+  /**
+   * "Mettre en colis" from the list: the pair in hand has no readable label. Whatever the list says of its
+   * supply (« Pas encore là », no date): the pair is in hand, it ships — no question asked (owner, 2026-12-18).
+   */
   const addByHand = async (row: ShippingRow) => {
-    if (row.step !== "ARRIVED" && !window.confirm(`La paire de ${row.orderRef} (${headOf(row)}) est-elle bien dans tes mains ?`)) return;
     const { taken } = await takenNow();
     if (taken.has(row.key)) return flow.notify("warn", "Cette paire est déjà dans un colis.");
     await orderScan(row, null, null, "MANUAL", rowsRef.current);
@@ -754,9 +783,9 @@ export default function PackingPage() {
         actions={
           <span className="flex flex-wrap items-center gap-2">
             {shipLive ? null : <ShadowBadge />}
-            <a className="text-xs text-slate-500 underline hover:text-slate-900 dark:hover:text-slate-100" href="/scan/direct-delivery">Direct Delivery</a>
-            <a className="text-xs text-slate-500 underline hover:text-slate-900 dark:hover:text-slate-100" href="/galaxus/warehouse-shipments">Envois Galaxus entrepôt</a>
-            <a className="text-xs text-slate-500 underline hover:text-slate-900 dark:hover:text-slate-100" href="/scan/stats">Stats</a>
+            <a className="text-xs text-slate-500 underline hover:text-slate-900 dark:hover:text-slate-100" href="/scan/direct-delivery">Ancien écran : Direct Delivery</a>
+            <a className="text-xs text-slate-500 underline hover:text-slate-900 dark:hover:text-slate-100" href="/galaxus/warehouse-shipments">Ancien écran : envois Galaxus entrepôt</a>
+            <a className="text-xs text-slate-500 underline hover:text-slate-900 dark:hover:text-slate-100" href="/warehouse/tv">TV</a>
             <Btn size="sm" onClick={() => setPrintSetup(true)}>Imprimantes</Btn>
           </span>
         }
@@ -908,14 +937,17 @@ export default function PackingPage() {
               }}
             />
           </div>
-          {unknownCode ? (
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-amber-400 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-100" role="status">
-              <span>
-                <b>Code-barres inconnu : {unknownCode}.</b> Cherche le modèle et la taille, puis « C&apos;est cette paire ». La plus vieille commande part, et le code est retenu.
-              </span>
-              <Btn size="sm" onClick={() => setUnknownCode(null)}>
-                Annuler
-              </Btn>
+          {surplus ? (
+            <div className="mt-3">
+              <SurplusCard
+                key={`${surplus.code}-${surplus.seq}`}
+                code={surplus.code}
+                verdict={surplus.verdict}
+                onClose={() => {
+                  setSurplus(null);
+                  setUnknownCode(null);
+                }}
+              />
             </div>
           ) : null}
           <Card flush className="mt-3">

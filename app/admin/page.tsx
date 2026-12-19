@@ -11,10 +11,13 @@ import type { OpenOrderRow } from "@/lib/admin/openOrderStages";
 import { sectionOf } from "@/lib/orderbook/todoEntries";
 import type { SavToday } from "@/lib/sav/today";
 import { GalaxusPortalProblems } from "./_components/GalaxusPortal";
+import { MarginTiles } from "./_components/MarginTiles";
 import { usePoll } from "./_components/usePoll";
+import { PARTNER_TAB, PartnerRequestList, partnerRequestTabs } from "./_components/PartnerRequests";
 import { PostAlertList, postAlertTabs } from "./_components/PostAlerts";
 import { OpenOrdersTable } from "./_components/OpenOrdersTable";
 import type { PostAlertReport } from "@/lib/lostParcel/postAlerts";
+import type { PartnerRequestReport } from "@/app/api/admin/partner-requests/route";
 import type { PortalStatus } from "@/lib/galaxus/portalDownload";
 import type { PortalSummary } from "@/lib/galaxus/portalReports";
 
@@ -22,7 +25,7 @@ import type { PortalSummary } from "@/lib/galaxus/portalReports";
  * The owner's home: only what went wrong and what he can fix. The pairs the automatic buyer could not buy, with
  * its log and the gestures; the pairs still to buy; the purchases on their way (folded: nothing to do but wait);
  * the returns to handle. Packing belongs to the warehouse and is not here; a pair already with the customer is
- * never a problem here.
+ * never a problem here. At the bottom, the figures kept from the old /dashboard (sales, margin, net after ads).
  */
 
 const EVERY_MS = 120_000;
@@ -111,6 +114,7 @@ export default function AdminDashboard() {
   }, []);
   const [failure, setFailure] = useState<string | null>(null);
   const post = usePoll<{ ok: true } & PostAlertReport>("/api/admin/post-alerts", 10 * 60_000);
+  const partnerReq = usePoll<{ ok: true } & PartnerRequestReport>("/api/admin/partner-requests", 5 * 60_000);
   const [search, setSearch] = useState("");
 
   const units = todo.data?.units;
@@ -132,7 +136,7 @@ export default function AdminDashboard() {
   const readAt = todo.data?.at ? TIME.format(new Date(todo.data.at)) : null;
   const todoError = todo.error ? (todo.error instanceof Error ? todo.error.message : String(todo.error)) : null;
   const tabs: Array<[Tab, string, number | null, "red" | "amber" | "slate"]> = [
-    ["problemes", "Problèmes", todo.data ? problems + (post.data?.alerts.length ?? 0) : null, "red"],
+    ["problemes", "Problèmes", todo.data ? problems + (post.data?.alerts.length ?? 0) + (partnerReq.data?.requests.length ?? 0) : null, "red"],
     ["achats", "À acheter", todo.data ? toBuy : null, "amber"],
     ["transit", "En route", orders.data ? transit.length : null, "slate"],
     ["retours", "Retours", sav.data ? returnTasks.length + returnFiles.length : null, "amber"],
@@ -220,7 +224,10 @@ export default function AdminDashboard() {
             section="PROBLEM"
             todo={todo}
             onChanged={reloadOrders}
-            extra={{ tabs: postAlertTabs(post.data ?? null), render: (id) => <PostAlertList report={post.data ?? null} error={post.error ?? null} tab={id} /> }}
+            extra={{
+              tabs: [...postAlertTabs(post.data ?? null), ...partnerRequestTabs(partnerReq.data ?? null)],
+              render: (id) => (id === PARTNER_TAB ? <PartnerRequestList report={partnerReq.data ?? null} error={partnerReq.error ?? null} /> : <PostAlertList report={post.data ?? null} error={post.error ?? null} tab={id} />),
+            }}
           />
         </Section>
       ) : null}
@@ -266,6 +273,8 @@ export default function AdminDashboard() {
           </Section>
         </>
       ) : null}
+
+      <MarginTiles />
     </div>
   );
 }

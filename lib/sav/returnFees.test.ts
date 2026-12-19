@@ -1,8 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { RETURN_FEE_POLICY, daysSinceDelivery, isEuCountry, isVoluntaryReturnReason, lastReturnDay, quoteReturnRefund, roundMoney, splitStoreCredit, swissDay } from "./returnFees";
+import { RETURN_FEE_POLICY, daysSinceDelivery, feePolicyFor, isEuCountry, isVoluntaryReturnReason, lastReturnDay, quoteReturnRefund, roundMoney, splitStoreCredit, swissDay } from "./returnFees";
 
 const quote = (over: Partial<Parameters<typeof quoteReturnRefund>[0]> = {}) =>
   quoteReturnRefund({ items: [{ unitPrice: 150, quantity: 1 }], deliveredAt: "2026-12-01T10:00:00Z", requestedAt: "2026-12-05T10:00:00Z", countryCode: "CH", currency: "CHF", ...over });
+
+describe("the fee policy of one file", () => {
+  it("a voluntary return keeps the rule, our fault drops the fee, an undelivered parcel drops fee and bonus", () => {
+    expect(feePolicyFor({ reasonCode: "SIZE_CHANGE" })).toEqual(RETURN_FEE_POLICY);
+    expect(feePolicyFor({ reasonCode: "DEFECTIVE_ITEM" })).toEqual({ ...RETURN_FEE_POLICY, cardFeePercent: 0 });
+    expect(feePolicyFor({ reasonCode: "wrong item" })).toMatchObject({ cardFeePercent: 0, storeCreditBonusPercent: 5 });
+    expect(feePolicyFor({ reasonCode: "UNDELIVERABLE", undeliverable: true })).toMatchObject({ cardFeePercent: 0, storeCreditBonusPercent: 0 });
+    expect(feePolicyFor({ reasonCode: "SIZE_CHANGE", undeliverable: true })).toMatchObject({ cardFeePercent: 0, storeCreditBonusPercent: 0 });
+    expect(quote({ policy: feePolicyFor({ reasonCode: "DEFECTIVE_ITEM" }) })).toMatchObject({ card: { amount: 150, fee: 0 }, storeCredit: { amount: 157.5 } });
+  });
+});
 
 describe("the 14-day window", () => {
   it("day 14 is still in time, day 15 is not", () => {

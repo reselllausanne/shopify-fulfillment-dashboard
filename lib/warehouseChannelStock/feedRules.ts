@@ -72,3 +72,15 @@ export function physicalAfterElection(
   }
   return warehouseWins({ warehouseQty: qty, warehousePriceChf: priceChf, electedPriceChf, electedInStock }) ? physical : withoutWarehouse;
 }
+
+/** The assortment reasons that are only about price (the 300 CHF cap and the outlier checks). */
+const PRICE_ONLY_BLOCKS: ReadonlySet<string> = new Set(["price_outlier", "shoe_over_cap", "size_price_outlier"]);
+
+/**
+ * Théo, 2026-12-17: the price caps never hide a pair we hold in the warehouse (it is ours, on the shelf, ready
+ * in 48 hours). Every other reason (category, brand, food…) still applies. PURE.
+ */
+export function assortmentBlockWithWarehouse<R extends string>(reason: R | null, physical: PhysicalStockRow | null | undefined): R | null {
+  if (!reason) return null;
+  return PRICE_ONLY_BLOCKS.has(reason) && warehouseOfferTerms(physical).qty > 0 ? null : reason;
+}

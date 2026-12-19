@@ -2,19 +2,26 @@ import type { NextRequest } from "next/server";
 import { listCupsQueues, matchCupsQueue } from "@/lib/cupsQueues";
 import { isLocalStation, printLabelLocally } from "@/lib/printEnv";
 import { openReturnDecisionTask, type SavTaskDetails } from "@/lib/sav/tasks";
+import { findReturnFileForOrder, receiveReturnFileByPairScan } from "@/shopify/returns/opsReturnFlow";
 import { closeSupplierLineFromReceivedUnit, undoSupplierReceiptOfVoidedUnit } from "@/lib/supplierOrders/autoReceive";
 import { cachedLookupGtinOnline, lookupStyleOnline } from "@/lib/warehouseGtinLookup";
 import { handleStaffRequest } from "@/lib/warehouse/api/http";
 import { staffRoutes } from "@/lib/warehouse/api/staff";
 import { setLiveCatalogLookup, setStyleCatalogLookup } from "@/lib/warehouse/items";
+import { setSecondOpinionSearch } from "@/lib/warehouse/gtinSecondOpinion";
+import { serpApiSearch } from "@/shopify/restock/findBrandPageByGtin";
 import { setReceivedUnitListener, setVoidedUnitListener } from "@/lib/warehouse/receiveHook";
 import { setReturnTaskOpener } from "@/lib/warehouse/returnHook";
+import { setDepartureHandlers } from "@/lib/warehouse/departureHook";
+import { departureBoard, scanDeparture } from "@/lib/departure";
 import { setSaleLineSource } from "@/lib/warehouse/saleLines";
 import { setCatalogPriceSource } from "@/lib/warehouse/sales";
 import { setShippingSource } from "@/lib/warehouse/shipping";
 import { setShopStockSource } from "@/lib/warehouse/shopStock";
+import { setSurplusSource } from "@/lib/warehouse/surplus";
 import { channelSaleLineSource } from "@/lib/warehouseOrders/source";
 import { shippingSource } from "@/lib/warehouseShipping/source";
+import { surplusSource } from "@/lib/warehouseShipping/surplusSource";
 import { warehouseCatalogPriceSource } from "@/lib/warehouseCatalogPrices";
 import { shopStockSource } from "@/lib/warehouseShopStockSource";
 import { setCupsQueueLister, setLocalPrintSender } from "@/lib/warehouse/printing";
@@ -59,8 +66,13 @@ setCupsQueueLister(async () => (isLocalStation() ? listCupsQueues() : []));
  * cascade as the restock scan) before the operator is asked to search by hand. Read-only; see warehouseGtinLookup.
  */
 setLiveCatalogLookup(cachedLookupGtinOnline);
+// The door: departure scan and its board, outside the module (carrier tracking table + order book).
+setDepartureHandlers({ scan: (conn, input, ctx) => scanDeparture(conn, input, ctx), board: () => departureBoard() });
 /** A typed style code (HQ8716) asks KickDB for the model and every size. */
 setStyleCatalogLookup(lookupStyleOnline);
+/** Second opinion on a barcode StockX names (StockX can be wrong; Barcodes.gg copies it): one Google search per code. */
+const serpKey = process.env.SERPAPI_KEY?.trim();
+setSecondOpinionSearch(serpKey ? serpApiSearch(serpKey) : null);
 
 /**
  * Sales link (WAREHOUSE_SALES_LINK_ENABLED, off by default): the order lines to ship from our stock come from
@@ -68,7 +80,22 @@ setStyleCatalogLookup(lookupStyleOnline);
  */
 setSaleLineSource(channelSaleLineSource);
 // A pair scanned back opens a task for customer service (lib/sav), plugged in here to keep lib/warehouse isolated.
-setReturnTaskOpener((input) => openReturnDecisionTask({ ...input, details: input.details as SavTaskDetails }));
+// A labelled pair the customer had announced: its return file is received and controlled by that same scan, and the
+// task is the file's (one thread from the parcel to the refund). Looking up the file never blocks the return.
+setReturnTaskOpener(async (input) => {
+  const details = input.details as SavTaskDetails;
+  let fileId = input.marketplaceReturnId ?? null;
+  if (!fileId && details.seenBy === "WAREHOUSE" && details.inspection) {
+    const file = await findReturnFileForOrder(input.channel, input.orderRef).catch(() => null);
+    if (file) {
+      fileId = file.id;
+      await receiveReturnFileByPairScan({ id: file.id, inspection: details.inspection, by: input.by, labelCode: details.labelCode ?? null }).catch((err) =>
+        console.warn("[warehouse] return file not received by the scan:", (err as Error)?.message ?? err)
+      );
+    }
+  }
+  return openReturnDecisionTask({ ...input, marketplaceReturnId: fileId, details });
+});
 // A pair received may be one a supplier order waits for (lib/supplierOrders): its line closes by itself, no button.
 // Plugged in here to keep lib/warehouse isolated; never breaks nor slows the reception.
 setReceivedUnitListener((db, facts) => closeSupplierLineFromReceivedUnit(db, facts));
@@ -83,6 +110,8 @@ setVoidedUnitListener((db, facts) => undoSupplierReceiptOfVoidedUnit(db, facts))
 setShopStockSource(shopStockSource);
 // The shipping screen: every line still to ship on every channel, read-only.
 setShippingSource(shippingSource);
+// The order book's side of « this pair has no order any more » (packing and reception desks).
+setSurplusSource(surplusSource);
 /**
  * The catalogue price of our own pairs without a validated price (the price the Galaxus price file publishes): the
  * cheapest pair of a barcode, ours or a depositor's, is chosen on it. Read-only, one read per batch of barcodes.

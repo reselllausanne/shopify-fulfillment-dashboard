@@ -333,7 +333,7 @@ export function decideLine(f: LineFacts, now: number): LineDecision {
         slaHours: 24,
         ageHours: hours(age),
         cause: `Fournisseur a annulé ${f.link.stockxOrderNumber ?? "l'achat"}`,
-        explanation: `${text} Le client ne le sait pas.`,
+        explanation: `${text} Client prévenu par mail automatique ; sans achat lié 5 jours après ce mail, remboursement + mail + code 10 % automatiques.`,
         suggestedAction: reason === "pending" ? "Attendre le rachat automatique" : reason === "window" || reason === "no_slug" ? "Passer à la SAV" : "Forcer le rachat",
         actions: reason === "pending" ? ["hold"] : ["release", "accept_cap", "to_sav", "link_manual"],
         numbers,

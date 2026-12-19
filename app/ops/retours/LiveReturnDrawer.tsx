@@ -2,17 +2,16 @@
 
 import * as React from "react";
 import { toast } from "sonner";
-import { ArrowUpRight, Ban, CheckCheck, Download, Loader2, PackageCheck, PackagePlus, Wallet, X } from "lucide-react";
+import { ArrowUpRight, CheckCheck, Download, Loader2, PackageCheck, PackagePlus, Wallet, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input, Textarea } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/input";
 import { Checkbox, Label, RadioCard, RadioGroup } from "@/components/ui/misc";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/dialog";
 import { DescriptionList, Stepper } from "@/components/ops/patterns";
 import { cn } from "@/lib/cn";
 import { chf, dateTimeLabel } from "../_lib/format";
-import type { ReturnFeeRule } from "@/shopify/returns/restockingFee";
-import { CONDITION, METHOD, STAGE, refundRuleHint, stageOf, type Condition, type LiveReturn, type LiveRole } from "./live";
+import { CONDITION, METHOD, STAGE, stageOf, type Condition, type LiveReturn, type LiveRole } from "./live";
 import { SavCleanupPanel } from "./SavCleanupPanel";
 
 const STEPS = ["Demandé", "En route", "Contrôle", "Remboursement", "Terminé"];
@@ -153,9 +152,9 @@ export function LiveReturnDrawer({
                 ))}
               {shopifyRow && stage === "refund" &&
                 (canRefund ? (
-                  <RefundPanel key={ret.id} ret={ret} onDone={onChanged} />
+                  <RefundHandoff key={ret.id} ret={ret} />
                 ) : (
-                  <WaitingNote text="Contrôle fait. Le SAV vérifie le montant et rembourse le client." />
+                  <WaitingNote text="Contrôle fait. Le SAV décide du remboursement sur la fiche SAV de la commande." />
                 ))}
             </div>
 
@@ -195,9 +194,7 @@ function InspectPanel({ ret, onDone }: { ret: LiveReturn; onDone: () => void }) 
       const res = await post(ret.id, { action: "inspect", condition, boxOk, note });
       toast.success(`${ret.orderName} contrôlé`, {
         description: res.restocked
-          ? res.restockOk === false
-            ? "Remise en stock partielle : vérifier le stock."
-            : "Paire remise en stock. Le SAV peut rembourser."
+          ? "Paire bonne pour le stock : l'entrepôt la rentre (Retours › À rentrer en stock). Le SAV peut rembourser."
           : "Paire mise de côté. Le SAV décide.",
       });
       onDone();
@@ -241,179 +238,25 @@ function InspectPanel({ ret, onDone }: { ret: LiveReturn; onDone: () => void }) 
   );
 }
 
-type Payment = { paid: number; refunded: number; refundable: Array<{ id: string; gateway: string; remaining: number }>; currency: string };
-
-function RefundPanel({ ret, onDone }: { ret: LiveReturn; onDone: () => void }) {
-  const [method, setMethod] = React.useState<"store_credit" | "original">("store_credit");
-  const [amount, setAmount] = React.useState(ret.suggestedRefund.toFixed(2));
-  const [correction, setCorrection] = React.useState("");
-  const [refusing, setRefusing] = React.useState(false);
-  const [refusal, setRefusal] = React.useState("");
-  const [busy, setBusy] = React.useState(false);
-  const [payment, setPayment] = React.useState<Payment | null>(null);
-  const [rule, setRule] = React.useState<ReturnFeeRule | null>(null);
-  const [suggested, setSuggested] = React.useState<{ net: number; source: "shopify" | "local" }>({
-    net: ret.suggestedRefund,
-    source: "local",
-  });
-  const [loaded, setLoaded] = React.useState(false);
-  const edited = React.useRef(false);
-
-  React.useEffect(() => {
-    let alive = true;
-    fetch(`/api/ops/returns/${ret.id}`, { cache: "no-store" })
-      .then((r) => r.json())
-      .then((d) => {
-        if (!alive || !d?.ok) return;
-        setPayment(d.payment);
-        if (d.rule) setRule(d.rule);
-        if (d.suggested?.net > 0) {
-          setSuggested({ net: d.suggested.net, source: d.suggested.source });
-          if (!edited.current) setAmount(Number(d.suggested.net).toFixed(2));
-        }
-      })
-      .catch(() => {})
-      .finally(() => alive && setLoaded(true));
-    return () => {
-      alive = false;
-    };
-  }, [ret.id]);
-
-  const refundableOriginal = payment ? payment.refundable.reduce((s, t) => s + t.remaining, 0) : null;
-  const value = Number(amount.replace(",", "."));
-  const overOriginal = method === "original" && refundableOriginal != null && value > refundableOriginal + 0.001;
-  const valid = Number.isFinite(value) && value > 0 && !overOriginal;
-  const corrected = valid && Math.abs(value - suggested.net) >= 0.01;
+/** One door for the money: the refund (or the refusal) is decided on the SAV order sheet, never here. */
+function RefundHandoff({ ret }: { ret: LiveReturn }) {
   const flagged = ret.inspection && ret.inspection.condition !== "ok";
-
-  const run = async (body: Record<string, unknown>, success: string) => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await post(ret.id, body);
-      toast.success(success);
-      onDone();
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
-    <div className="space-y-4 rounded-lg border p-4">
-      <div className="flex items-center gap-2 text-sm font-semibold">
+    <div className="space-y-3 rounded-lg border p-4">
+      <div className="flex items-center gap-2 text-sm font-medium">
         <Wallet className="size-4" />
         Remboursement
       </div>
-      {flagged && (
-        <div className="space-y-2 rounded-md border border-warning/30 bg-warning/5 px-3 py-2 text-sm">
-          <div>
-            Contrôle : <strong>{CONDITION[ret.inspection!.condition].label}</strong>
-            {ret.inspection!.note ? ` · ${ret.inspection!.note.replace(/\.\s*$/, "")}` : ""}. Décide d&apos;une retenue ou d&apos;un refus.
-          </div>
-          {!ret.inspection!.restocked && (
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={busy}
-              onClick={() => run({ action: "restock" }, "Paire remise en stock")}
-            >
-              <PackagePlus />
-              Remettre en stock quand même
-            </Button>
-          )}
-        </div>
-      )}
-      <RadioGroup value={method} onValueChange={(v) => setMethod(v as typeof method)} className="grid gap-2">
-        {(Object.keys(METHOD) as Array<keyof typeof METHOD>).map((m) => (
-          <RadioCard key={m} value={m} title={METHOD[m].label} description={METHOD[m].description} />
-        ))}
-      </RadioGroup>
-      {rule && <p className="text-xs text-muted-foreground">{refundRuleHint(rule, method)}</p>}
-
-      <div className="rounded-md bg-muted/60 px-3 py-2 text-sm">
-        <div className="flex justify-between">
-          <span className="text-muted-foreground">Prix catalogue</span>
-          <span className="tabular-nums">{chf(ret.gross)}</span>
-        </div>
-        <div className="mt-1 flex justify-between border-t pt-1 font-medium">
-          <span>{suggested.source === "shopify" ? "Proposé par Shopify (prix payé − frais de retour)" : "Montant proposé (estimation)"}</span>
-          <span className="tabular-nums">{loaded ? chf(suggested.net) : "…"}</span>
-        </div>
-        {payment && (
-          <div className="mt-2 border-t pt-1 text-xs text-muted-foreground">
-            Payé par le client : {chf(payment.paid)}
-            {payment.refunded > 0 ? ` · déjà remboursé ${chf(payment.refunded)}` : ""}
-            {refundableOriginal != null ? ` · reste sur le paiement ${chf(refundableOriginal)}` : ""}
-          </div>
-        )}
-      </div>
-
-      <div className="grid gap-3 sm:grid-cols-[140px_1fr]">
-        <div className="space-y-1.5">
-          <Label htmlFor="refund-amount">Montant remboursé</Label>
-          <Input
-            id="refund-amount"
-            inputMode="decimal"
-            value={amount}
-            onChange={(e) => {
-              edited.current = true;
-              setAmount(e.target.value);
-            }}
-            className={cn("tabular-nums", !valid && "border-danger")}
-          />
-        </div>
-        {corrected && (
-          <div className="space-y-1.5">
-            <Label htmlFor="refund-why">Pourquoi ce montant ? (obligatoire)</Label>
-            <Input id="refund-why" value={correction} onChange={(e) => setCorrection(e.target.value)} placeholder="Ex. défaut réel, sans frais" />
-          </div>
-        )}
-      </div>
-      {overOriginal && <p className="text-xs text-danger">Plus que ce qui reste sur le paiement d&apos;origine.</p>}
-
-      {refusing ? (
-        <div className="space-y-2 rounded-md border border-danger/30 p-3">
-          <Label htmlFor="refuse-why">Motif du refus (gardé dans l&apos;historique)</Label>
-          <Textarea id="refuse-why" rows={2} value={refusal} onChange={(e) => setRefusal(e.target.value)} />
-          <p className="text-xs text-muted-foreground">Le retour est fermé sur Shopify sans remboursement. Préviens le client toi-même.</p>
-          <div className="flex gap-2">
-            <Button variant="ghost" size="sm" onClick={() => setRefusing(false)}>
-              Annuler
-            </Button>
-            <Button
-              variant="destructive"
-              size="sm"
-              className="ml-auto"
-              disabled={!refusal.trim() || busy}
-              onClick={() => run({ action: "refuse", reason: refusal }, `${ret.orderName} refusé`)}
-            >
-              Refuser le retour
-            </Button>
-          </div>
-        </div>
-      ) : (
-        <div className="flex gap-2">
-          <Button variant="destructive-ghost" size="sm" onClick={() => setRefusing(true)} disabled={busy}>
-            <Ban />
-            Refuser
-          </Button>
-          <Button
-            className="ml-auto"
-            disabled={!loaded || !valid || (corrected && !correction.trim()) || busy}
-            onClick={() =>
-              run(
-                { action: "refund", method, amount: value, reason: correction },
-                `${chf(value)} remboursés (${METHOD[method].label.toLowerCase()})`,
-              )
-            }
-          >
-            {busy ? <Loader2 className="animate-spin" /> : <Wallet />}
-            Rembourser {valid ? chf(value) : ""}
-          </Button>
-        </div>
-      )}
+      <p className="text-sm text-muted-foreground">
+        Paire contrôlée{flagged ? ` (${CONDITION[ret.inspection!.condition].label.toLowerCase()})` : ""}. Le remboursement, ou le
+        refus, se décide uniquement sur la fiche SAV de la commande : montant proposé, frais, avoir ou carte.
+      </p>
+      <Button asChild>
+        <a href={`/sav/commande?q=${encodeURIComponent(ret.orderName)}`}>
+          Ouvrir la fiche SAV {ret.orderName}
+          <ArrowUpRight />
+        </a>
+      </Button>
     </div>
   );
 }

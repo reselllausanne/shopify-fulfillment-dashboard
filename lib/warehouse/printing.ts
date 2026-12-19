@@ -5,7 +5,7 @@ import { withTx, type WarehouseConn, type WarehouseDb, type WarehouseTx } from "
 import { conflict, invalid, isUniqueViolation, notFound } from "./errors";
 import { openExceptionTx } from "./exceptions";
 import { resolveOwnerCode } from "./depositorCodes";
-import { LABEL_PROFILES, renderLabelsPdf, type FileLabelPayload, type LabelPayload, type LocationLabelPayload, type PairLabelPayload } from "./labels";
+import { LABEL_PROFILES, renderLabelsPdf, type FileLabelPayload, type LabelPayload, type CaseLabelPayload, type LocationLabelPayload, type PairLabelPayload } from "./labels";
 import { assertValidOpKey, assertWritesEnabled, runOperation, type OperationResult } from "./operations";
 import type { ActorContext, LabelKind, PrintJobKind, PrintJobStatus, PrinterAdapter } from "./types";
 import { applyUnitChangeTx, lockUnitTx } from "./units";
@@ -520,7 +520,7 @@ export type EnqueueInput = {
   siteId: string;
   stationId: string | null | undefined;
   labelKind: PrintJobKind;
-  objectType: "UNIT" | "LOCATION" | "PRINTER" | "PARCEL";
+  objectType: "UNIT" | "CASE" | "LOCATION" | "PRINTER" | "PARCEL";
   objectId: string;
   labelCode: string | null;
   payload: LabelPayload;
@@ -598,19 +598,47 @@ export async function enqueuePrintJobTx(tx: WarehouseTx, input: EnqueueInput, ct
   return { status: "QUEUED", jobId: id, printerName: printer.name, stationCode: st.code, deduplicated: false };
 }
 
-export async function buildPairLabelPayload(conn: WarehouseConn, unitId: string, isReprint = false): Promise<PairLabelPayload> {
+/** The label a unit is printed under: its own pair label, or the label of its box when it came in a box of pieces. */
+export async function buildPairLabelPayload(conn: WarehouseConn, unitId: string, isReprint = false): Promise<PairLabelPayload | CaseLabelPayload> {
   const rows = await conn.$queryRaw<
-    { labelCode: string; brand: string | null; name: string; sizeLabel: string | null; styleCode: string | null; ownerKind: string; ownerPartnerId: string | null }[]
+    {
+      labelCode: string;
+      brand: string | null;
+      name: string;
+      sizeLabel: string | null;
+      styleCode: string | null;
+      ownerKind: string;
+      ownerPartnerId: string | null;
+      caseCode: string | null;
+      caseQty: number | null;
+    }[]
   >(
-    Prisma.sql`SELECT u."labelCode", i."brand", i."name", i."sizeLabel", i."styleCode", u."ownerKind", u."ownerPartnerId"
-               FROM "WarehouseUnit" u JOIN "WarehouseItem" i ON i."id" = u."itemId" WHERE u."id" = ${unitId}`
+    Prisma.sql`SELECT u."labelCode", i."brand", i."name", i."sizeLabel", i."styleCode", u."ownerKind", u."ownerPartnerId",
+                      c."code" AS "caseCode", c."initialQty" AS "caseQty"
+               FROM "WarehouseUnit" u JOIN "WarehouseItem" i ON i."id" = u."itemId"
+               LEFT JOIN "WarehouseCase" c ON c."id" = u."caseId"
+               WHERE u."id" = ${unitId}`
   );
   const r = rows[0];
   if (!r) throw notFound("Paire");
   const title = r.brand && !r.name.toLowerCase().startsWith(r.brand.toLowerCase()) ? `${r.brand} ${r.name}` : r.name;
   // W-52: the owner is resolved NOW (a reprint after an owner change or a code change shows the current code).
   const depositorCode = await resolveOwnerCode(conn, r);
+  if (r.caseCode) return { kind: "CASE", code: r.caseCode, title, sizeLabel: r.sizeLabel, depositorCode, isReprint };
   return { kind: "PAIR", code: r.labelCode, unitId, title, sizeLabel: r.sizeLabel, styleCode: r.styleCode, depositorCode, isReprint };
+}
+
+/** The label of a box of identical pieces, read from the box itself (an empty box is relabelled too). No quantity. */
+export async function buildCaseLabelPayload(conn: WarehouseConn, caseId: string, isReprint = false): Promise<CaseLabelPayload & { siteId: string }> {
+  const rows = await conn.$queryRaw<{ code: string; siteId: string; brand: string | null; name: string; sizeLabel: string | null; ownerKind: string; ownerPartnerId: string | null }[]>(
+    Prisma.sql`SELECT c."code", c."siteId", i."brand", i."name", i."sizeLabel", c."ownerKind", c."ownerPartnerId"
+               FROM "WarehouseCase" c JOIN "WarehouseItem" i ON i."id" = c."itemId" WHERE c."id" = ${caseId}`
+  );
+  const r = rows[0];
+  if (!r) throw notFound("Boîte");
+  const title = r.brand && !r.name.toLowerCase().startsWith(r.brand.toLowerCase()) ? `${r.brand} ${r.name}` : r.name;
+  const depositorCode = await resolveOwnerCode(conn, r);
+  return { kind: "CASE", code: r.code, title, sizeLabel: r.sizeLabel, depositorCode, isReprint, siteId: r.siteId };
 }
 
 const KIND_FR: Record<string, string> = {
@@ -690,15 +718,21 @@ export async function reprintSessionLabels(
 ): Promise<{ queued: number; skipped: number }> {
   assertValidOpKey(input.opKey);
   const reason = String(input.reason ?? "").trim() || "Réimpression du niveau";
-  const rows = await db.$queryRaw<{ unitId: string }[]>(Prisma.sql`
-    SELECT c."unitId"
+  const rows = await db.$queryRaw<{ unitId: string; caseId: string | null }[]>(Prisma.sql`
+    SELECT c."unitId", u."caseId"
     FROM "WarehouseCountScan" c
     JOIN "WarehouseUnit" u ON u."id" = c."unitId"
     WHERE c."sessionId" = ${input.sessionId} AND c."result" = 'CREATED' AND u."presence" <> 'OUT'
     ORDER BY c."createdAt", c."id"`);
   let queued = 0;
   let skipped = 0;
+  const boxes = new Set<string>();
   for (const row of rows) {
+    // A box of pieces has one label.
+    if (row.caseId) {
+      if (boxes.has(row.caseId)) continue;
+      boxes.add(row.caseId);
+    }
     const out = await reprintUnitLabel(db, { opKey: `${input.opKey}:${row.unitId}`, unitId: row.unitId, stationId: ctx.stationId ?? null, reason }, ctx);
     if (out.print.status === "QUEUED") queued += 1;
     else skipped += 1;
@@ -802,6 +836,11 @@ export async function enqueueFilePrint(
 
 /** CLAIMED jobs past their deadline become UNCERTAIN (+ an alert). They are never re-sent automatically. */
 export async function sweepPrintTimeouts(db: WarehouseDb): Promise<{ uncertain: number }> {
+  // Called on every claim (each station, every second) and every overview: almost always nothing is due.
+  // One plain read answers that, instead of a transaction (three round trips to the database) for nothing.
+  const due = await db.$queryRaw<{ one: number }[]>(Prisma.sql`
+    SELECT 1 AS "one" FROM "WarehousePrintJob" WHERE "status" = 'CLAIMED' AND "timeoutAt" < now() LIMIT 1`);
+  if (due.length === 0) return { uncertain: 0 };
   return withTx(db, async (tx) => {
     const rows = await tx.$queryRaw<{ id: string; siteId: string; objectType: string; objectId: string; labelCode: string | null }[]>(Prisma.sql`
       UPDATE "WarehousePrintJob"
@@ -853,7 +892,7 @@ export async function claimNextPrintJob(
       SELECT j."id" FROM "WarehousePrintJob" j
       JOIN "WarehousePrinter" p ON p."id" = j."printerId"
       WHERE j."stationId" = ${input.stationId} AND j."status" = 'QUEUED' AND p."status" = 'ACTIVE' AND p."adapter" = ${input.adapter ?? "QZ_TRAY"}
-        AND (${!enforce} OR j."labelKind" <> 'PAIR' OR EXISTS (
+        AND (${!enforce} OR j."labelKind" <> 'PAIR' OR j."objectType" = 'CASE' OR EXISTS (
               SELECT 1 FROM "WarehouseLabelJournal" lj WHERE lj."code" = j."labelCode" AND lj."exportedAt" IS NOT NULL))
       ORDER BY j."createdAt", j."id"
       FOR UPDATE OF j SKIP LOCKED LIMIT 1)
@@ -1119,7 +1158,8 @@ export async function actOnPrintJob(
         if (printer[0]?.adapter !== "PDF_MANUAL") {
           throw conflict("PRINT_STATE_CONFLICT", "Cette imprimante est pilotée par le poste : l'envoi est déclaré par l'agent d'impression.");
         }
-        if (isLabelJournalEnforced() && job.labelKind === "PAIR" && job.labelCode) {
+        // A box label (objectType CASE) names the box, not a pair identity: its pieces are journaled one by one.
+        if (isLabelJournalEnforced() && job.labelKind === "PAIR" && job.objectType !== "CASE" && job.labelCode) {
           const protectedRow = await tx.$queryRaw<{ n: number }[]>(Prisma.sql`
             SELECT count(*)::int AS n FROM "WarehouseLabelJournal" WHERE "code" = ${job.labelCode} AND "exportedAt" IS NOT NULL`);
           if (protectedRow[0].n === 0) {

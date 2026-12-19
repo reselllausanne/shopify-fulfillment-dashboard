@@ -1,4 +1,5 @@
 import { orderHasInvoiceBlock } from "@/galaxus/warehouse/supersedeWrongItemShipment";
+import { galaxusLineVatRate } from "./vatRate";
 import { holdCustomForOrder, holdForOrder } from "./invoiceHoldApply";
 import { heldText } from "./invoiceHoldRules";
 import { prisma } from "@/app/lib/prisma";
@@ -1156,7 +1157,7 @@ function extractLines(data: any) {
       gtin: internationalPid ?? undefined,
       providerKey: supplierPid ?? undefined,
       quantity: Number(getNestedValue(item, ["QUANTITY"]) ?? 1),
-      vatRate: getNestedValue(item, ["TAX_RATE"]) ?? "0",
+      vatRate: galaxusLineVatRate(getNestedValue(item, ["TAX_RATE"]), taxAmount, unitPrice),
       taxAmountPerUnit: taxAmount ?? undefined,
       unitNetPrice: unitPrice ?? "0",
       lineNetAmount: priceLineAmount ?? getNestedValue(item, ["LINE_TOTAL_AMOUNT"]) ?? "0",

@@ -5,13 +5,14 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { PartnerShell } from "./_components/PartnerShell";
 import { PartnerApiError, isModuleDisabled, partnerApi, type PartnerStockSummary } from "./_lib/api";
 import { PageSkeleton } from "./_components/Skeleton";
+import { DROPSHIPPING_ACCESS_PATH, isLockedDropshippingPath } from "@/lib/partnerPortal/dropshipping";
 import { PartnerPortalProvider, type PartnerInfo, type PartnerPortalValue, type PartnerUserInfo, type StockModuleState } from "./_lib/portal";
 
 /** Remembers, for this browser tab, whether the stock area was shown — avoids a menu flicker. */
 const NAV_HINT_KEY = "rl-partner-stock-nav";
 
 /** Pages visited before signing in: no portal shell, no session check. */
-const PUBLIC_PREFIXES = ["/partners/login", "/partners/apply", "/partners/forgot-password", "/partners/set-password"];
+const PUBLIC_PREFIXES = ["/partners/login", "/partners/apply", "/partners/inscription", "/partners/forgot-password", "/partners/set-password"];
 const TERMS_PATH = "/partners/account/terms";
 
 function readNavHint(): boolean {
@@ -52,6 +53,11 @@ export default function PartnerLayout({ children }: { children: React.ReactNode 
   useEffect(() => {
     setNavHint(readNavHint());
   }, []);
+
+  // Dropshipping pages are locked for a partner without that mode: he is sent to the access page.
+  useEffect(() => {
+    if (partner && partner.dropshipping === false && isLockedDropshippingPath(pathname)) router.replace(DROPSHIPPING_ACCESS_PATH);
+  }, [partner, pathname, router]);
 
   // On the login screen nothing of a previous session may remain in memory.
   useEffect(() => {

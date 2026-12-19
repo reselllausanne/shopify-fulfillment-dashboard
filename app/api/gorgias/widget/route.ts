@@ -15,7 +15,7 @@ export async function GET(req: NextRequest) {
   if (!caller) return NextResponse.json({ ok: false, error: widgetToken() ? "Non autorisé." : "GORGIAS_WIDGET_TOKEN absent sur le serveur." }, { status: widgetToken() ? 401 : 503 });
   const email = req.nextUrl.searchParams.get("email") ?? "";
   try {
-    const widget = await buildGorgiasWidget(email);
+    const widget = await buildGorgiasWidget(email, { ticketId: req.nextUrl.searchParams.get("ticket") });
     return NextResponse.json({ ok: true, ...widget }, { headers: { "Cache-Control": "no-store" } });
   } catch (err) {
     console.error("[gorgias widget]", (err as Error)?.message ?? err);

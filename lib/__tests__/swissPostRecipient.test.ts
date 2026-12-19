@@ -6,6 +6,7 @@ import {
   galaxusEndCustomerDisplayName,
   sanitizeStreetForSwissPost,
   sanitizeSwissPostName,
+  splitSwissPostStreetAccessNote,
 } from "@/lib/swissPostRecipient";
 
 describe("sanitizeSwissPostName", () => {
@@ -281,5 +282,38 @@ describe("buildSwissPostRecipient", () => {
     expect(recipient.personallyAddressed).toBe(false);
     expect(recipient.name1).toBe("THE LAB CONCEPT");
     expect(recipient.name2).toBe("Jean Dupont");
+  });
+});
+
+describe("access note inside address1 (Galaxus 216575896: Rue de la Navigation 21bis. Appt: 3.05)", () => {
+  it("street stops at the house number; the apartment goes to name2", () => {
+    const recipient = buildSwissPostRecipientFromGalaxusOrder({
+      recipientName: "Ernestine Fontein / Raitsidis",
+      recipientAddress1: "Rue de la Navigation 21bis. Appt: 3.05",
+      recipientAddress2: null,
+      recipientPostalCode: "1201",
+      recipientCity: "Geneve",
+      recipientCountryCode: "CH",
+      customerName: "Ernestine Fontein / Raitsidis",
+      customerType: "private_customer",
+    });
+    expect(recipient.street).toBe("Rue de la Navigation 21bis");
+    expect(recipient.firstName).toBe("Ernestine");
+    expect(recipient.name1).toBe("Fontein / Raitsidis");
+    expect(recipient.name2).toBe("Appt 3.05");
+  });
+
+  it("splits floors and apartments in FR/DE forms, keeps plain streets whole", () => {
+    expect(splitSwissPostStreetAccessNote("Bahnhofstrasse 4 3. Stock")).toEqual({ street: "Bahnhofstrasse 4", note: "3. Stock" });
+    expect(splitSwissPostStreetAccessNote("Avenue de Morges 12A 2e étage")).toEqual({ street: "Avenue de Morges 12A", note: "2e étage" });
+    expect(splitSwissPostStreetAccessNote("Rue X 10 c/o Famille Dupont")).toEqual({ street: "Rue X 10", note: "c/o Famille Dupont" });
+    expect(splitSwissPostStreetAccessNote("11 rue Porte Neuve")).toEqual({ street: "11 rue Porte Neuve", note: null });
+    expect(splitSwissPostStreetAccessNote("Chemin du Stock 5")).toEqual({ street: "Chemin du Stock 5", note: null });
+    expect(splitSwissPostStreetAccessNote("Rue des Maraîchers, 8")).toEqual({ street: "Rue des Maraîchers, 8", note: null });
+  });
+
+  it("drops punctuation left after the house number", () => {
+    expect(sanitizeStreetForSwissPost("Rue des Finettes 10.")).toBe("Rue des Finettes 10");
+    expect(sanitizeStreetForSwissPost("Rue de la Navigation 21bis. Appt: 3.05")).toBe("Rue de la Navigation 21bis");
   });
 });

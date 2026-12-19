@@ -1,4 +1,5 @@
 import { prisma } from "@/app/lib/prisma";
+import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { gorgiasReadCache, isGorgiasConfigured, searchTicketsByEmail } from "./gorgias";
 import { normalizeOrderName } from "./orderFacts";
 import type { SavTaskRow } from "./tasks";
@@ -32,6 +33,22 @@ export async function customerEmailForOrder(channel: string | null | undefined, 
     return valid(o?.customerEmail) ?? valid(o?.recipientEmail);
   }
   return null;
+}
+
+/**
+ * The customer's e-mail as the shop has it, for a Shopify order our tables do not link to a customer (orders served
+ * from our own stock have no OrderMatch: 19 of 35 late orders on 2026-12-15). One read query; null when not found.
+ */
+export async function shopifyOrderEmail(orderName: string | null | undefined): Promise<string | null> {
+  const name = normalizeOrderName(String(orderName ?? "").trim());
+  if (!name) return null;
+  const { data } = await shopifyGraphQL<{ orders: { nodes: { email: string | null }[] } }>(
+    `query($q: String!) { orders(first: 1, query: $q) { nodes { email } } }`,
+    { q: `name:${name}` },
+    { estimatedQueryCost: 5, maxAttempts: 2 },
+  );
+  const e = String(data?.orders?.nodes?.[0]?.email ?? "").trim().toLowerCase();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) ? e : null;
 }
 
 /**

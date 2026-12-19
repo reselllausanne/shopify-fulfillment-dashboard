@@ -54,6 +54,7 @@ import { priceMovedReads, stablePageTotal, trustStablePage } from "@/lib/stockxB
 import { maybeDailyShopifySla, noteShopifySla, reviewPush, slaCause, type SlaLine } from "@/lib/stockxBuyer/slaAlert";
 import { notifyNtfy } from "@/lib/notify/ntfy";
 import { listStockxAccountTokens } from "@/lib/stockxToken";
+import { refreshStockxToken } from "@/lib/stockxSessionRefresh";
 import { recoverShopifyPaidNoNumber } from "@/lib/stockxBuyer/recoverShopifyBuy";
 import { maybeMorningReport } from "@/lib/stockxBuyer/morningReport";
 import { CARD_DECLINED_HALT_REASON } from "@/lib/stockxPaymentDiag";
@@ -134,6 +135,7 @@ import {
   type ShopifyJob,
 } from "@/lib/stockxBuyer/shopifyQueue";
 import { aubonneWaitCheck } from "@/lib/aubonne/buyerWait";
+import { syncShelfChecks } from "@/lib/aubonne/shelfSync";
 
 export type SupervisorConfig = {
   dryRun: boolean;
@@ -971,6 +973,10 @@ async function galaxusPhase(rt: Runtime, beforeMs: number | null = null): Promis
       }
       liveQuote = await withStablePage(rt, key, gated.hint, ledger);
       if (gated.detail) log(`live gate galaxus ${pair.galaxusOrderId} u${pair.unitIndex} ok — ${gated.detail}`);
+    } else if (forced && rt.cfg.liveGate) {
+      // An override buys past the gate, but its live quote still has to vouch for the page total.
+      liveQuote = (await galaxusLiveGate(rt, pair)).hint;
+      if (liveQuote) log(`live quote galaxus ${pair.galaxusOrderId} u${pair.unitIndex} (override) lanes=${JSON.stringify(liveQuote.lanes)}`);
     }
     if (!forced && !caps.has(String(pair.galaxusOrderId)) && (await galaxusGoatHold(rt, pair, key))) continue;
     const before = night[pairKey(pair)];
@@ -1314,6 +1320,8 @@ export async function runCycle(rt: Runtime): Promise<CycleResult> {
   let shopifyQueue = 0;
 
   await runRefundAndRebuyWatch(rt);
+  // Sold pairs on the Aubonne shelf: open the check and notify the phone, even while the buyer is halted.
+  await syncShelfChecks(log).catch((e) => log(`aubonne check sync failed: ${(e as Error)?.message || e}`));
 
   if (await capAlreadyHit(rt)) {
     rt.phase = "idle";
@@ -1419,10 +1427,35 @@ export function createRuntime(cfg: SupervisorConfig, states: Map<string, JobStat
   };
 }
 
-/** No valid StockX token = the duplicate check cannot run, so nothing gets bought. Say it instead of parking lines silently. */
+/**
+ * StockX only renews the bearer once it has expired, so the hourly cron keeps copying the old one and the
+ * buyer stops dead at expiry (2026-12-17 12:00Z). With no valid token left, remint the Galaxus account
+ * from its persistent profile, between cycles, after closing the buyer's own Chrome (one Chrome per profile).
+ */
+const TOKEN_REMINT_EVERY_MS = 20 * 60_000;
+let lastTokenRemintAt = 0;
+
+/** No valid StockX token = the duplicate check cannot run, so nothing gets bought. Remint, else say it. */
 async function checkStockxTokens(): Promise<void> {
   const n = (await listStockxAccountTokens().catch(() => [])).length;
   if (n > 0) return;
+  if (Date.now() - lastTokenRemintAt >= TOKEN_REMINT_EVERY_MS) {
+    lastTokenRemintAt = Date.now();
+    log("no valid StockX token: remint galaxus account");
+    await closeGalaxusSession().catch(() => undefined);
+    await killLeftoverChrome();
+    const r = await refreshStockxToken({ account: "galaxus", force: true, maxWaitMs: 300_000 }).catch((e: any) => ({
+      ok: false as const,
+      expiresAt: null,
+      error: String(e?.message || e),
+    }));
+    await killLeftoverChrome();
+    if (r.ok) {
+      log(`token reminted (galaxus) exp=${r.expiresAt?.toISOString() ?? "?"}`);
+      return;
+    }
+    log(`token remint failed: ${String(r.error ?? "").slice(0, 200)}`);
+  }
   log("no valid StockX token: duplicate check impossible, lines retry");
   await notifyNtfy({
     title: "Tokens StockX expirés",
@@ -1518,7 +1551,7 @@ export async function runSupervisor(cfg: SupervisorConfig): Promise<void> {
           continue;
         } else if (check.orphans) log(`sentinel: ${check.orphans} unlinked StockX order(s), no duplicate`);
       }
-      if (!cfg.dryRun && Date.now() - lastTokenCheckAt >= 15 * 60_000) {
+      if (!cfg.dryRun && Date.now() - lastTokenCheckAt >= 5 * 60_000) {
         lastTokenCheckAt = Date.now();
         await checkStockxTokens();
         if (!cfg.once) await maybeMorningReport(rt.states.values());

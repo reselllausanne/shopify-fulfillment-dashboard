@@ -10,7 +10,7 @@ import { shortRefOf } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
 import { FeedbackBanner, ScanInput, useScanFlow } from "../_components/scan";
 import { Card, Chip, EmptyState, ErrorNote, Loading, Notice, PageHeader, ShadowBadge, Tabs, Thumb, cx } from "../_components/ui";
-import { decidePick, linesPicked, linesToPick, locationLabel, nextStop, stopsOf, type PickLine } from "./pick";
+import { decideBoxPick, decidePick, linesPicked, linesToPick, locationLabel, nextStop, stopsOf, type PickLine } from "./pick";
 
 type TabId = "todo" | "done";
 type Place = { code: string; label: string };
@@ -65,17 +65,34 @@ export default function PickingPage() {
     return () => window.clearTimeout(timer);
   }, [doubt]);
 
-  // The pair scanned is always the one the line expects (decidePick refuses any other): it is reserved for the
-  // line when the board only proposed it.
-  const take = async (line: PickLine, unitId: string) => {
-    if (line.pair.allocationId === null) {
+  // The pair scanned is the one the line expects, or an identical one: it is reserved for the line when the board only
+  // proposed a pair, and the reservation moves to it when it is another identical pair (the server refuses any other).
+  const take = async (line: PickLine, unitId: string, where?: string | null) => {
+    if (line.pair.allocationId === null || line.pair.unitId !== unitId) {
       await whGesture("shipping/reserve", { opKey: newOpKey("pk"), unitId, channel: line.channel, lineRef: line.lineRef });
     }
-    const book = await markBook(line, "PICKED", { note: `Prélevée en rayon (${locationLabel(line.pair)}).` });
+    const book = await markBook(line, "PICKED", { note: `Prélevée en rayon (${where ?? locationLabel(line.pair)}).` });
     const next = nextStop(rows, line);
     const head = `${line.orderRef} · ${line.productName}${line.sizeLabel ? ` ${line.sizeLabel}` : ""}`;
     if (book.ok) flow.notify("ok", "Prélevée", next ? `${head} · suivant : ${next}` : head);
     else flow.notify("warn", "Paire réservée, carnet non mis à jour", book.error);
+    await board.reload();
+  };
+
+  // One scan of a box label takes every piece the order needs from that box (its quantity).
+  const takeBox = async (lines: PickLine[]) => {
+    const first = lines[0];
+    let failed: string | null = null;
+    for (const line of lines) {
+      if (line.pair.allocationId === null) {
+        await whGesture("shipping/reserve", { opKey: newOpKey("pk"), unitId: line.pair.unitId, channel: line.channel, lineRef: line.lineRef });
+      }
+      const book = await markBook(line, "PICKED", { note: `Prélevée dans la boîte (${locationLabel(line.pair)}).` });
+      if (!book.ok) failed = book.error ?? "carnet non mis à jour";
+    }
+    const head = `${first.orderRef} · ${first.productName}${first.sizeLabel ? ` ${first.sizeLabel}` : ""} · ${lines.length} pièce${lines.length > 1 ? "s" : ""}`;
+    if (failed) flow.notify("warn", "Pièces réservées, carnet non mis à jour", failed);
+    else flow.notify("ok", `Prélevé dans la boîte : ${lines.length} pièce${lines.length > 1 ? "s" : ""}`, head);
     await board.reload();
   };
 
@@ -84,6 +101,17 @@ export default function PickingPage() {
     if (res.kind !== "LOCATION" && res.kind !== "UNIT") {
       flow.notify("warn", "Scanner un emplacement ou une paire.", "hint" in res ? res.hint : undefined);
       return;
+    }
+    if (res.kind === "UNIT" && res.case) {
+      const box = decideBoxPick(rows, place?.code ?? null, res.case.presentUnitIds);
+      if (box.kind === "LOCATION_FIRST") {
+        flow.notify("warn", "Scanner d'abord l'emplacement.", box.label);
+        return;
+      }
+      if (box.kind === "PICK_BOX") {
+        await takeBox(box.lines);
+        return;
+      }
     }
     const decision = decidePick(
       rows,
@@ -105,8 +133,8 @@ export default function PickingPage() {
       case "ALREADY_PICKED":
         flow.notify("info", "Déjà prélevée.", decision.line.orderRef);
         return;
-      case "WRONG_PAIR":
-        flow.notify("error", "Pas la bonne paire.", `${decision.line.orderRef} · ${decision.line.productName}${decision.line.sizeLabel ? ` ${decision.line.sizeLabel}` : ""} · paire attendue : ${decision.expected}`);
+      case "PICK_TWIN":
+        await take(decision.line, decision.unitId, res.kind === "UNIT" ? (res.unit.currentLocationShortCode ?? res.unit.currentLocationCode ?? null) : null);
         return;
       case "NOT_EXPECTED":
         flow.notify("error", "Cette paire n'est pas à prélever.", res.kind === "UNIT" ? `${res.unit.itemName}${res.unit.itemSizeLabel ? ` ${res.unit.itemSizeLabel}` : ""}` : undefined);

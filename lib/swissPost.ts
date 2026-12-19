@@ -43,6 +43,17 @@ const COUNTRY_DIAL_CODES: Record<string, string> = {
   AT: "43",
 };
 
+/**
+ * Swiss Post only accepts a recipient phone from Switzerland or Liechtenstein (error E2042: it must start with 0, +41,
+ * 0041, +423 or 00423, 10 to 20 characters). A foreign mobile (+44…, +33…) makes it answer WITHOUT a parcel number.
+ * The phone is optional on a label: any other country is left out.
+ */
+const SWISS_POST_PHONE_PREFIXES = ["+41", "+423"];
+export function isSwissPostAcceptedPhone(phone: string | null | undefined): boolean {
+  const p = String(phone ?? "").trim();
+  return SWISS_POST_PHONE_PREFIXES.some((prefix) => p.startsWith(prefix)) && p.length >= 10 && p.length <= 20;
+}
+
 export { formatSwissPostNetworkError, isSwissPostConnectTimeout };
 
 export function normalizeSwissPostRecipientPhone(
@@ -60,7 +71,7 @@ export function normalizeSwissPostRecipientPhone(
 
   if (compact.startsWith("+")) {
     const normalized = `+${compact.slice(1).replace(/\D/g, "")}`;
-    return E164_PHONE_REGEX.test(normalized) ? normalized : null;
+    return E164_PHONE_REGEX.test(normalized) && isSwissPostAcceptedPhone(normalized) ? normalized : null;
   }
 
   const digits = compact.replace(/\D/g, "");
@@ -72,8 +83,18 @@ export function normalizeSwissPostRecipientPhone(
   const local = digits.startsWith("0") ? digits.slice(1) : digits;
   if (!local) return null;
   const normalized = `+${dialCode}${local}`;
-  return E164_PHONE_REGEX.test(normalized) ? normalized : null;
+  return E164_PHONE_REGEX.test(normalized) && isSwissPostAcceptedPhone(normalized) ? normalized : null;
 }
+
+/** Swiss Post sometimes answers 200 with `item.errors` and no parcel number: nothing was created. */
+export function swissPostItemErrors(data: any): { code: string; message: string }[] {
+  const item = Array.isArray(data?.item) ? data.item[0] : data?.item;
+  if (!item || item.identCode) return [];
+  const list = Array.isArray(item.errors) ? item.errors : [];
+  return list.map((e: any) => ({ code: String(e?.code ?? "").trim(), message: String(e?.message ?? "").trim() })).filter((e: { code: string; message: string }) => e.code || e.message);
+}
+
+const isPhoneItemError = (e: { code: string; message: string }) => e.code === "E2042" || /telefon|téléphone|telephone|phone/i.test(e.message);
 
 function getTokenEndpoint() {
   return process.env.SWISS_POST_TOKEN_URL || "https://api.post.ch/OAuth/token";
@@ -216,7 +237,34 @@ export async function requestSwissPostLabel(payload: Record<string, any>) {
   }
 
   const token = await getSwissPostToken();
-  const first = await postSwissPostLabelOnce(endpoint, token, payload);
+  let first = await postSwissPostLabelOnce(endpoint, token, payload);
+
+  // 200 without a parcel number: Swiss Post refused a field (no label was made). A phone it does not accept is left
+  // out and the label asked once more with the same itemID; anything else is reported as a refusal the desk can read.
+  if (first.ok) {
+    const itemErrors = swissPostItemErrors(first.data);
+    if (itemErrors.length > 0) {
+      const recipient = payload?.item?.recipient;
+      if (itemErrors.every(isPhoneItemError) && recipient && recipient.phone) {
+        const { phone: _dropped, ...rest } = recipient;
+        const retryPayload = { ...payload, item: { ...payload.item, recipient: rest } };
+        console.warn("[SWISS POST] phone refused, retrying once without it", { codes: itemErrors.map((e) => e.code) });
+        const second = await postSwissPostLabelOnce(endpoint, token, retryPayload);
+        if (!second.ok || swissPostItemErrors(second.data).length === 0) {
+          return { ...second, healedFields: ["phone"], validationErrors: [] as SwissPostValidationError[] };
+        }
+        first = second;
+      }
+      const errors = swissPostItemErrors(first.data);
+      return {
+        ok: false,
+        status: 400,
+        data: first.data,
+        healedFields: [] as string[],
+        validationErrors: errors.map((e) => ({ field: isPhoneItemError(e) ? "item.recipient.phone" : "item", error: `${e.code} ${e.message}`.trim() })),
+      };
+    }
+  }
   if (first.ok || first.status !== 400) {
     return { ...first, healedFields: [] as string[], validationErrors: [] as SwissPostValidationError[] };
   }

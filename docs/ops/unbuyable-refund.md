@@ -1,0 +1,49 @@
+# Paire introuvable : remboursement automatique
+
+Règle de Théo (2026-12-19) : ces cas ne se gèrent pas à la main. Le système écrit au client, cherche, rembourse et offre un code ; le SAV n'écrit rien de lui-même.
+
+## Ce que fait la règle
+
+Une commande Shopify dont l'achat StockX a été annulé par le vendeur, et qui n'a plus d'achat lié :
+
+1. **Annulation** : le client reçoit le mail « le vendeur n'a pas expédié, on cherche un autre vendeur, sinon tu es remboursé » (`CUSTOMER_ORDER_CANCELED`, `lib/stockxDelayRebuy`). Si ce mail n'est jamais parti, la règle l'envoie d'abord et compte les 5 jours depuis là.
+2. **Recherche** : le balayage de rachat (`lib/stockxBuyer/shopifyQueue.ts`) repasse toutes les 15 min. Il accepte une perte jusqu'à 10 % sur la vente (`MAX_LOSS_PCT`), comme l'achat lui-même. S'il trouve, il rachète et le client reçoit le mail « article remplacé ».
+3. **Remboursement** (`lib/unbuyableRefund`) : **5 jours après le mail d'annulation**, si aucun achat n'est lié à la paire, la ligne est annulée dans Shopify avec remboursement (action SAV `CANCEL`, journal `SavAction`, clé `unbuyable-<unité>`, une seule fois). Puis :
+   - un code promo de 10 % est créé dans Shopify (`EXCUSE-XXXXXXXX`, une utilisation, valable 6 mois, même code à chaque essai) ;
+   - le client reçoit le mail « ta paire est remboursée » avec le montant et le code (`CUSTOMER_CANCEL_REFUNDED`, FR / DE / EN).
+
+Au plus 5 remboursements par passage, les plus anciennes annulations d'abord.
+
+## Pas de double mail avec le SAV
+
+- Le dossier SAV de la commande affiche « Automatique : nouveau vendeur ou remboursement le JJ.MM » et « Ne rien écrire de toi-même au client ».
+- Les réponses toutes faites du SAV donnent cette même date.
+- Ces paires ne tombent plus dans la liste « Retard » et n'ouvrent plus de ticket Gorgias « Retard ».
+- Si un ticket Gorgias « Retard » est encore ouvert, la règle y pose une note interne (une fois) : d'abord « géré automatiquement, ne rien écrire », puis « remboursé + code envoyé ».
+
+## Ce que la règle laisse à une personne
+
+- une ligne de plusieurs paires (le remboursement prendrait toute la ligne) ;
+- un mail d'annulation impossible à envoyer (pas d'adresse) ;
+- une demande SAV ouverte sur cette paire (la règle attend) ;
+- un achat en cours sur la ligne (la règle attend).
+
+Une commande annulée, remboursée ou non payée est ignorée. Galaxus et Decathlon ont leur propre règle (note de crédit, CANR).
+
+Après un redémarrage, si la dernière réponse de l'acheteur date d'avant, la règle attend jusqu'à 24 h qu'il repasse avec ses règles à jour.
+
+## Réglages
+
+La règle tourne seule dans `worker-ops-background`, un passage toutes les 30 min en journée (08:00-19:00 Zurich), journal des jobs `unbuyable-refund`.
+
+| Variable | Effet |
+|---|---|
+| `UNBUYABLE_REFUND=off` | arrête la règle |
+| `UNBUYABLE_REFUND=dry` | rapporte seulement, ne touche à rien |
+| `UNBUYABLE_REFUND_AFTER_DAYS` | délai après le mail (5 par défaut) |
+| `UNBUYABLE_REFUND_MAX` | remboursements par passage (5 par défaut) |
+
+Le remboursement demande aussi `SAV_ACTIONS_ENABLED=1` (déjà en place).
+
+Voir ce que ferait le prochain passage, sans rien écrire :
+`docker compose exec -T worker-ops-background npx tsx scripts/unbuyable-refund-pass.ts`

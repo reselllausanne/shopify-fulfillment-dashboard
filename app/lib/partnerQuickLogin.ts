@@ -34,17 +34,18 @@ export function accessCodeMatches(expected: string, provided: string | null | un
 }
 
 /**
- * ONE row among the rows that match a key case-insensitively. The row whose key is exactly what was typed
- * comes first: before this guard the typed key chose the row, and production has duplicates whose data sits
- * on the lower-case row (xnt holds the uploads, XNT almost none), so switching rows would hide a partner's
- * own data. Then the upper-case key, then the first by key. Never invents a row.
+ * ONE row among the rows that match a key case-insensitively: the UPPERCASE key is the canonical row (the
+ * accounts module creates partners under it and the duplicates are merged into it with
+ * scripts/partners/merge-partner-duplicate.ts). A lower-case key typed exactly never wins over the upper-case
+ * row when both exist; without an upper-case row, the row whose key is exactly what was typed, then the first
+ * by key. Never invents a row.
  */
 export function pickCanonicalPartner<T extends { key: string }>(rows: T[], typedKey?: string): T | null {
   if (!rows.length) return null;
-  const exact = typedKey ? rows.find((r) => r.key === typedKey) : undefined;
-  if (exact) return exact;
   const upper = rows.find((r) => r.key === r.key.toUpperCase());
   if (upper) return upper;
+  const exact = typedKey ? rows.find((r) => r.key === typedKey) : undefined;
+  if (exact) return exact;
   return [...rows].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))[0];
 }
 

@@ -1,9 +1,11 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
 import {
+  actsAsOwner,
   addressOneLine,
   authorizeAction,
   authorizeReturnRefund,
+  authorizeReturnRefuse,
   cancelMode,
   checkAddress,
   splitRefund,
@@ -50,8 +52,11 @@ export class SavActionError extends Error {
 
 export const isSavActionsEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => ["1", "true", "yes", "on"].includes(String(env.SAV_ACTIONS_ENABLED ?? "").trim().toLowerCase());
 
-/** RETURN_CREDIT_BONUS: the bonus of a store credit refund, journaled apart (never a preview of its own). */
-export type ActionMode = "CANCEL_ORDER" | "CANCEL_LINE" | "REFUND_SHIPPING" | "GESTURE" | "ADDRESS_CHANGE" | "RETURN_CARD" | "RETURN_STORE_CREDIT" | "RETURN_CREDIT_BONUS";
+/**
+ * RETURN_CREDIT_BONUS: the bonus of a store credit refund, journaled apart (never a preview of its own).
+ * RETURN_REFUSE: a received return closed without money back.
+ */
+export type ActionMode = "CANCEL_ORDER" | "CANCEL_LINE" | "REFUND_SHIPPING" | "GESTURE" | "ADDRESS_CHANGE" | "RETURN_CARD" | "RETURN_STORE_CREDIT" | "RETURN_CREDIT_BONUS" | "RETURN_REFUSE";
 
 export type ActionInput = {
   orderName: string;
@@ -62,6 +67,8 @@ export type ActionInput = {
   /** Return refund: the return file (MarketplaceReturn id) and how the money goes back. */
   returnId?: string | null;
   method?: ReturnRefundMethod | null;
+  /** Execution only: the internal note; for a refusal, the reason (required). */
+  note?: string | null;
 };
 
 export type ActionPreview = {
@@ -89,6 +96,8 @@ export type ActionPreview = {
   returnId: string | null;
   method: ReturnRefundMethod | null;
   returnQuote: ReturnRefundQuote | null;
+  /** Théo on a return refund: the amount is his, he may type another one (sent back as `amount`). */
+  amountEditable: boolean;
 };
 
 export type SavActionRow = {
@@ -138,6 +147,13 @@ export type SavActionDeps = {
    * processed and closed in Shopify, its file is marked refunded). Throws with a status on refusal.
    */
   refundReturn: (input: { id: string; method: "original" | "store_credit"; amount: number; reason: string; by: string }) => Promise<{ ok: boolean; shopifyStatus?: string | null }>;
+  /** Close a received Shopify return without money back (returnClose, file rejected, SAV task closed). Throws with a status on refusal. */
+  refuseReturn: (input: { id: string; reason: string; by: string }) => Promise<{ ok: boolean }>;
+  /**
+   * An undelivered parcel's file, once its refund went through the order (refundCreate): the file is marked
+   * refunded and its SAV task closed. Never throws (the refund is done whatever happens here).
+   */
+  completeReturnFile: (input: { id: string; amount: number; currency: string; reason: string; by: string; refundId: string | null }) => Promise<boolean>;
 };
 
 const PREVIEW_QUERY = /* GraphQL */ `
@@ -260,6 +276,8 @@ type Plan = {
   returnFile: SavReturnFile | null;
   /** Store credit refund of a return: what the return refunds, and the bonus credited apart. */
   split: { refund: number; bonus: number } | null;
+  /** Undelivered parcel refunded through the order: the order lines given back (restockType NO_RESTOCK). */
+  refundLines: { lineItemId: string; quantity: number }[] | null;
 };
 
 const DAY_FMT = new Intl.DateTimeFormat("fr-CH", { timeZone: "Europe/Zurich", day: "2-digit", month: "2-digit", year: "numeric" });
@@ -290,39 +308,102 @@ export const storeCreditBonusLabel = (bonusPercent: number, capped: boolean): st
  * a deduction he decided on a worn pair is what goes back, never more than the rule gives.
  * Store credit is shown as it is done: the return refunds the paid price, the bonus is credited apart.
  */
-function planReturnRefund(args: {
+async function planReturnRefund(args: {
   input: ActionInput;
   role: ActorRole;
   file: OrderFile;
   agreements: Agreement[];
   done: { action: string; result: Prisma.JsonValue | null }[];
   enabled: boolean;
-}): Plan {
+  gql: SavActionDeps["gql"];
+}): Promise<Plan> {
   const { input, file } = args;
   const { order } = file;
   const ret = (file.returns ?? []).find((r) => r.id === String(input.returnId ?? "")) ?? null;
   if (!ret) throw new SavActionError("Dossier de retour introuvable sur cette commande.", 404);
   const method: ReturnRefundMethod | null = input.method === "CARD" || input.method === "STORE_CREDIT" ? input.method : null;
   if (!method) throw new SavActionError("Choisir comment rembourser : sur la carte ou en avoir.");
+  // Théo, or the SAV while she decides alone (2026-12-17): the doubts are hers, and so is the amount.
+  const admin = actsAsOwner(args.role);
   const country = order.shippingCountry ?? file.address?.countryCode ?? null;
   const quote = quoteReturnFile(ret, { currency: order.currency, countryCode: country });
   const asked = returnRequestDate(ret);
   const already = args.done.some((d) => d.action === "RETURN_REFUND" && journalReturnId(d.result) === ret.id);
-  let authorization: Authorization = already ? { ok: false, reason: "Ce retour a déjà été remboursé depuis la fiche." } : authorizeReturnRefund({ role: args.role, file: ret, quote, agreements: args.agreements, method });
+  let authorization: Authorization = already
+    ? { ok: false, reason: "Ce retour a déjà été remboursé depuis la fiche." }
+    : authorizeReturnRefund({ role: args.role, file: ret, quote, agreements: args.agreements, method, totalRefunded: order.totalRefunded, currency: order.currency });
   // Store credit goes to the customer's account: an order without one cannot take it.
   if (authorization.ok && method === "STORE_CREDIT" && !file.customer.id) {
     authorization = { ok: false, reason: "Cette commande n'a pas de compte client : un avoir n'est pas possible. Rembourser sur la carte, ou voir avec Théo." };
   }
+  // Théo's own amount, typed in the window: it replaces the rule's (a deduction on a worn pair, a price the order does not give).
+  const typed = admin && input.amount !== null && input.amount !== undefined && Number.isFinite(Number(input.amount)) && Number(input.amount) > 0 ? round2(Number(input.amount)) : null;
   const cap = authorization.ok && authorization.maxAmount !== undefined ? authorization.maxAmount : null;
   const capAt = (n: number) => (cap !== null ? Math.min(n, cap) : n);
-  const card = capAt(quote.card.amount);
-  const credit = capAt(quote.storeCredit.amount);
-  const amount = method === "CARD" ? card : credit;
-  const split = method === "STORE_CREDIT" ? splitStoreCredit(credit, quote.gross) : null;
   const money = (n: number) => `${n.toFixed(2)} ${order.currency}`;
-
   const summary: string[] = [`Retour${ret.name ? ` ${ret.name}` : ""} : ${ret.items.map((i) => `${i.quantity > 1 ? `${i.quantity} × ` : ""}${itemLabel(i.title, i.size)}`).join(", ")}, payé ${money(quote.gross)}.`];
+  const items = ret.items.map((i) => ({ label: `${itemLabel(i.title, i.size)}${i.priceFromOrder ? "" : " (prix catalogue)"}`, quantity: i.quantity, amount: round2(i.unitPrice * i.quantity) }));
+  const base = { kind: "RETURN_REFUND" as const, orderName: order.name, lineId: ret.lineIds[0] ?? null, currency: order.currency, items, reversible: false, enabled: args.enabled, returnId: ret.id, method, returnQuote: quote, amountEditable: admin };
+  const rest = { file, quantity: 0, address: null, cancelReason: "CUSTOMER" as const, returnFile: ret };
+
+  if (ret.undeliverable) {
+    // No Shopify return behind the file: the order itself refunds the lines (refundCreate), in full.
+    summary.push(`Colis revenu non livré (${ret.reasonLabel ?? "retour à l'expéditeur"}), reçu au comptoir le ${dayOf(ret.createdAt)} : remboursé en entier, sans frais de retour, sur le moyen de paiement d'origine.`);
+    const lines = ret.items.filter((i) => i.lineId);
+    if (authorization.ok && lines.length === 0) authorization = { ok: false, reason: "Les articles du colis ne sont pas retrouvés sur la commande : rien à rembourser depuis la fiche. Voir avec Théo." };
+    let parts: RefundPart[] = [];
+    let amount = typed ?? quote.card.amount;
+    if (lines.length) {
+      const { data, errors } = await args.gql<{ order: { suggestedRefund: any } | null }>(
+        PREVIEW_QUERY,
+        { id: orderGid(file.shopifyOrderId), lines: lines.map((i) => ({ lineItemId: lineGid(i.lineId!), quantity: i.quantity, restockType: "NO_RESTOCK" })), shipping: false, full: null },
+        { estimatedQueryCost: 30, maxAttempts: 2 }
+      );
+      const suggested = data?.order?.suggestedRefund;
+      if (errors?.length || !suggested) throw new SavActionError("La boutique n'a pas pu calculer le remboursement : réessayer dans un instant.", 502);
+      const sources = ((suggested.suggestedTransactions ?? []) as any[])
+        .filter((t) => t?.parentTransaction?.id && t?.gateway)
+        .map((t) => ({ parentId: String(t.parentTransaction.id), gateway: String(t.gateway), label: String(t.formattedGateway ?? t.gateway).replace(/\s+/g, " ").trim(), max: num(t.maximumRefundableSet?.shopMoney?.amount ?? t.amountSet?.shopMoney?.amount) }));
+      const byShop = round2(num(suggested.amountSet?.shopMoney?.amount));
+      // What the shop computes for these lines is what it will accept; Théo's amount or his cap can only lower it.
+      amount = capAt(typed !== null ? Math.min(typed, byShop > 0 ? byShop : typed) : byShop > 0 ? byShop : quote.card.amount);
+      const split = amount > 0 ? splitRefund(amount, sources) : null;
+      if (amount > 0 && !split) {
+        if (authorization.ok) authorization = { ok: false, reason: `Ce montant dépasse ce qui peut encore être remboursé sur cette commande (${round2(sources.reduce((a, s) => a + s.max, 0)).toFixed(2)} ${order.currency}).` };
+      } else parts = split ?? [];
+      if (byShop > 0 && Math.abs(byShop - quote.gross) > 0.005 && typed === null) summary.push(`La boutique compte ${money(byShop)} pour ces articles (prix payé après remises) : c'est ce montant qui est remboursé.`);
+    }
+    if (typed !== null) summary.push(`Montant de Théo : ${money(amount)}${amount < quote.card.amount ? ` (la règle donne ${money(quote.card.amount)})` : ""}.`);
+    if (cap !== null) summary.push(`Accord de Théo sur le montant : ${money(cap)} au plus.`);
+    summary.push("Les frais de livraison ne sont pas remboursés ici (bouton « Rembourser la livraison » si besoin). La paire n'est pas remise en stock par ce remboursement : le comptoir retours l'a déjà reprise.");
+    summary.push("Le dossier est ensuite marqué remboursé et sa tâche SAV se ferme toute seule.");
+    if (amount > 0) summary.push("Un remboursement ne peut pas être repris une fois lancé.");
+    return {
+      ...rest,
+      preview: {
+        ...base,
+        mode: "RETURN_CARD",
+        amount,
+        methods: parts.map((p) => ({ label: p.label, amount: p.amount })),
+        summary,
+        customerNotice: "Par défaut, la boutique envoie au client son e-mail de remboursement.",
+        authorization,
+      },
+      parts,
+      split: null,
+      refundLines: lines.map((i) => ({ lineItemId: lineGid(i.lineId!), quantity: i.quantity })),
+    };
+  }
+
+  const card = typed ?? capAt(quote.card.amount);
+  const credit = typed ?? capAt(quote.storeCredit.amount);
+  const amount = method === "CARD" ? card : credit;
+  const split = method === "STORE_CREDIT" ? splitStoreCredit(credit, quote.gross > 0 ? quote.gross : credit) : null;
+  const voluntary = quote.card.feePercent > 0 || quote.eu;
+  const byTheo = typed !== null ? "montant de Théo" : "montant confirmé par Théo";
+
   if (ret.items.some((i) => !i.priceFromOrder)) summary.push("Article pas retrouvé sur la commande : prix catalogue du dossier de retour, pas forcément le prix payé.");
+  if (!voluntary) summary.push(`Motif « ${ret.reasonLabel || ret.reasonCode || "défaut"} » : pas un retour volontaire, remboursé sans frais de retour.`);
   const askedOn = asked.known ? `retour demandé le ${dayOf(asked.at)}` : `dossier de retour ouvert le ${dayOf(asked.at)} (${REQUEST_DATE_UNKNOWN})`;
   summary.push(
     quote.days === null
@@ -332,19 +413,22 @@ function planReturnRefund(args: {
   if (ret.inspection && ret.inspection.condition !== "ok") summary.push(`Au contrôle, la paire est ${CONDITION_WORDS[ret.inspection.condition] ?? ret.inspection.condition}${ret.inspection.note ? ` (${ret.inspection.note})` : ""}.`);
   if (!authorization.ok && authorization.ask === "AMOUNT") summary.push("Montant à confirmer par Théo : les montants ci-dessous ne sont que le calcul de la règle.");
   if (cap !== null) summary.push(`Accord de Théo sur le montant : ${money(cap)} au plus.`);
+  if (typed !== null) summary.push(`Montant de Théo : ${money(typed)} (la règle donne ${money(method === "CARD" ? quote.card.amount : quote.storeCredit.amount)}).`);
   if (method === "CARD") {
     summary.push(
-      card < quote.card.amount
-        ? `${money(card)} remboursés sur le moyen de paiement d'origine : montant confirmé par Théo (la règle donne ${money(quote.card.amount)}).`
+      card !== quote.card.amount
+        ? `${money(card)} remboursés sur le moyen de paiement d'origine : ${byTheo} (la règle donne ${money(quote.card.amount)}).`
         : quote.eu
           ? `Client livré dans l'UE (${String(country).toUpperCase()}) : ${money(card)} remboursés en entier sur le moyen de paiement d'origine, sans frais.`
-          : `${money(card)} remboursés sur le moyen de paiement d'origine : ${money(quote.gross)} moins ${quote.card.feePercent} % de frais de retour (${money(quote.card.fee)}).`
+          : quote.card.feePercent > 0
+            ? `${money(card)} remboursés sur le moyen de paiement d'origine : ${money(quote.gross)} moins ${quote.card.feePercent} % de frais de retour (${money(quote.card.fee)}).`
+            : `${money(card)} remboursés en entier sur le moyen de paiement d'origine, sans frais de retour.`
     );
     summary.push(`L'autre choix du client : un avoir de ${money(credit)}.`);
   } else {
     summary.push(
-      credit < quote.storeCredit.amount
-        ? `Avoir de ${money(credit)} sur le compte client : montant confirmé par Théo (la règle donne ${money(quote.storeCredit.amount)}).`
+      credit !== quote.storeCredit.amount
+        ? `Avoir de ${money(credit)} sur le compte client : ${byTheo} (la règle donne ${money(quote.storeCredit.amount)}).`
         : `Avoir de ${money(credit)} sur le compte client${quote.storeCredit.bonus > 0 ? ` : ${money(quote.gross)} plus ${quote.storeCredit.bonusPercent} % de bonus (${money(quote.storeCredit.bonus)})` : ""}, utilisable tout de suite dans la boutique.`
     );
     if (split && split.bonus > 0) {
@@ -352,42 +436,75 @@ function planReturnRefund(args: {
     }
     summary.push(`L'autre choix du client : ${money(card)} sur la carte.`);
   }
-  summary.push("Le retour est ensuite fermé dans Shopify et marqué remboursé dans « Suivi des retours ».");
+  summary.push("Le retour est ensuite fermé dans Shopify, le dossier marqué remboursé et sa tâche SAV se ferme toute seule.");
   if (amount > 0) summary.push("Un remboursement ne peut pas être repris une fois lancé.");
+  if (authorization.ok && !(amount > 0)) authorization = { ok: false, reason: admin ? "Montant à rembourser inconnu : taper le montant dans la case « Montant »." : "Montant à rembourser inconnu : demander l'accord de Théo, avec le montant.", ask: admin ? undefined : "AMOUNT" };
 
   const methods =
     split === null
       ? [{ label: RETURN_METHOD_LABEL[method], amount }]
       : [{ label: STORE_CREDIT_REFUND_LABEL, amount: split.refund }, ...(split.bonus > 0 ? [{ label: storeCreditBonusLabel(quote.storeCredit.bonusPercent, split.bonus < quote.storeCredit.bonus), amount: split.bonus }] : [])];
   return {
-    file,
+    ...rest,
     preview: {
-      kind: "RETURN_REFUND",
+      ...base,
       mode: method === "CARD" ? "RETURN_CARD" : "RETURN_STORE_CREDIT",
-      orderName: order.name,
-      lineId: ret.lineIds[0] ?? null,
       amount,
-      currency: order.currency,
       methods,
-      items: ret.items.map((i) => ({ label: `${itemLabel(i.title, i.size)}${i.priceFromOrder ? "" : " (prix catalogue)"}`, quantity: i.quantity, amount: round2(i.unitPrice * i.quantity) })),
       summary,
       customerNotice:
         split && split.bonus > 0
           ? `La boutique envoie au client son e-mail de remboursement pour ${money(split.refund)}. Le bonus de ${money(split.bonus)} est crédité sans e-mail de la boutique : la réponse préparée annonce le total.`
           : "La boutique envoie au client son e-mail de remboursement (toujours, pour un retour).",
+      authorization,
+    },
+    parts: [],
+    split,
+    refundLines: null,
+  };
+}
+
+/** Closing a received return without money back, from the sheet: what will happen, and who may do it. */
+function planReturnRefuse(args: { input: ActionInput; role: ActorRole; file: OrderFile; enabled: boolean }): Plan {
+  const { input, file } = args;
+  const { order } = file;
+  const ret = (file.returns ?? []).find((r) => r.id === String(input.returnId ?? "")) ?? null;
+  if (!ret) throw new SavActionError("Dossier de retour introuvable sur cette commande.", 404);
+  const authorization = authorizeReturnRefuse({ role: args.role, file: ret });
+  const summary = [
+    `Retour${ret.name ? ` ${ret.name}` : ""} : ${ret.items.map((i) => `${i.quantity > 1 ? `${i.quantity} × ` : ""}${itemLabel(i.title, i.size)}`).join(", ")}.`,
+    ...(ret.inspection ? [`Au contrôle, la paire est ${ret.inspection.condition === "ok" ? "en bon état" : (CONDITION_WORDS[ret.inspection.condition] ?? ret.inspection.condition)}${ret.inspection.note ? ` (${ret.inspection.note})` : ""}.`] : []),
+    "Le retour est fermé dans Shopify sans remboursement, le dossier marqué refusé et sa tâche SAV se ferme toute seule, avec la raison.",
+    "La raison est obligatoire : elle reste dans le journal et sur le dossier. La paire reste chez nous : voir avec le client si elle lui est renvoyée (à ses frais) ou gardée.",
+  ];
+  return {
+    file,
+    preview: {
+      kind: "RETURN_REFUSE",
+      mode: "RETURN_REFUSE",
+      orderName: order.name,
+      lineId: ret.lineIds[0] ?? null,
+      amount: 0,
+      currency: order.currency,
+      methods: [],
+      items: ret.items.map((i) => ({ label: itemLabel(i.title, i.size), quantity: i.quantity, amount: round2(i.unitPrice * i.quantity) })),
+      summary,
+      customerNotice: "La boutique n'envoie rien au client : lui écrire la décision avec la réponse préparée.",
       reversible: false,
       enabled: args.enabled,
       authorization,
       returnId: ret.id,
-      method,
-      returnQuote: quote,
+      method: null,
+      returnQuote: null,
+      amountEditable: false,
     },
     parts: [],
     quantity: 0,
     address: null,
     cancelReason: "CUSTOMER",
     returnFile: ret,
-    split,
+    split: null,
+    refundLines: null,
   };
 }
 
@@ -483,15 +600,20 @@ export function createSavActions(deps: SavActionDeps) {
     ]);
     const used = new Set(done.map((d) => d.requestId).filter(Boolean));
     const agreements: Agreement[] = approved.filter((r) => !used.has(r.id)).map((r) => ({ id: r.id, action: r.action, lineId: r.lineId, amount: r.amount === null ? null : Number(r.amount.toString()) }));
-    if (input.kind === "RETURN_REFUND") return planReturnRefund({ input, role, file, agreements, done, enabled: deps.enabled() });
+    if (input.kind === "RETURN_REFUND") return planReturnRefund({ input, role, file, agreements, done, enabled: deps.enabled(), gql: deps.gql });
+    if (input.kind === "RETURN_REFUSE") return planReturnRefuse({ input, role, file, enabled: deps.enabled() });
     const gesturesDone = round2(done.filter((d) => d.action === "GESTURE").reduce((a, d) => a + (d.amount ? Number(d.amount.toString()) : 0), 0));
     const wanted = input.amount === null || input.amount === undefined ? null : round2(Number(input.amount));
     // The shop may take a moment to show a cancellation: what the journal says was done is not offered again.
     const repeated = (input.kind === "CANCEL" || input.kind === "REFUND_SHIPPING") && done.some((d) => d.action === input.kind && (d.lineId ?? null) === lineId);
-    const authorization: Authorization = repeated
-      ? { ok: false, reason: input.kind === "CANCEL" ? "Cet article a déjà été annulé depuis la fiche : recharger la page dans un instant." : "La livraison a déjà été remboursée depuis la fiche." }
-      : authorizeAction({ kind: input.kind, lineId, amount: wanted, role, decisions: file.assessment.decisions, agreements, gesturesDone, currency: order.currency });
-    const base = { kind: input.kind, orderName, lineId, currency: order.currency, enabled: deps.enabled(), authorization, returnId: null, method: null, returnQuote: null };
+    // The SAV's own ceiling (SAV_SELF_DECIDE_MAX_CHF) counts what the shop already refunded plus this action: for a
+    // cancellation or the delivery fee the amount is the shop's, known only after its quote, so the rules are asked again then.
+    const authorize = (amount: number | null): Authorization =>
+      repeated
+        ? { ok: false, reason: input.kind === "CANCEL" ? "Cet article a déjà été annulé depuis la fiche : recharger la page dans un instant." : "La livraison a déjà été remboursée depuis la fiche." }
+        : authorizeAction({ kind: input.kind, lineId, amount, role, decisions: file.assessment.decisions, agreements, gesturesDone, currency: order.currency, totalRefunded: order.totalRefunded });
+    const authorization = authorize(wanted);
+    const base = { kind: input.kind, orderName, lineId, currency: order.currency, enabled: deps.enabled(), authorization, returnId: null, method: null, returnQuote: null, amountEditable: false };
     const lineItem = (l: (typeof order.lines)[number]) => ({ label: itemLabel(l.title, l.size), quantity: l.quantity, amount: round2(l.unitPrice * l.quantity) });
 
     if (input.kind === "ADDRESS_CHANGE") {
@@ -519,6 +641,7 @@ export function createSavActions(deps: SavActionDeps) {
         cancelReason: "CUSTOMER",
         returnFile: null,
         split: null,
+        refundLines: null,
       };
     }
 
@@ -589,13 +712,14 @@ export function createSavActions(deps: SavActionDeps) {
           : "Par défaut, la boutique envoie au client son e-mail de remboursement.";
     return {
       file,
-      preview: { ...base, mode, amount, methods: parts.map((p) => ({ label: p.label, amount: p.amount })), items, summary, customerNotice, reversible: false },
+      preview: { ...base, authorization: mode === "GESTURE" ? authorization : authorize(amount), mode, amount, methods: parts.map((p) => ({ label: p.label, amount: p.amount })), items, summary, customerNotice, reversible: false },
       parts,
       quantity: line?.quantity ?? 0,
       address: null,
       cancelReason: line?.stage === "SUPPLIER_CANCELLED" ? "INVENTORY" : "CUSTOMER",
       returnFile: null,
       split: null,
+      refundLines: null,
     };
   }
 
@@ -850,7 +974,7 @@ export function createSavActions(deps: SavActionDeps) {
     input: ActionInput & { opKey: string; notifyCustomer?: boolean; note?: string | null; expectedAmount?: number | null },
     role: ActorRole
   ): Promise<{ message: string; action: SavActionRow; repeated: boolean; bonus: ReturnBonusOutcome | null }> {
-    if (!deps.enabled()) throw new SavActionError(`${SAV_ACTIONS_OFF} : rien n'a été fait. Faire l'opération là où elle se fait aujourd'hui (Shopify, « Suivi des retours »), avec les montants de l'aperçu.`, 403);
+    if (!deps.enabled()) throw new SavActionError(`${SAV_ACTIONS_OFF} : rien n'a été fait. Demander à Théo de les activer (SAV_ACTIONS_ENABLED) ; en attendant, rien ne se fait ailleurs sans lui.`, 403);
     const opKey = String(input.opKey ?? "").trim();
     if (!/^[A-Za-z0-9_-]{8,80}$/.test(opKey) || opKey.toLowerCase().startsWith(BONUS_KEY_PREFIX)) throw new SavActionError("Clé d'opération invalide : recharger la page.");
     const note = String(input.note ?? "").trim().slice(0, 300) || null;
@@ -863,6 +987,7 @@ export function createSavActions(deps: SavActionDeps) {
 
     const p = await plan(input, role);
     if (!p.preview.authorization.ok) throw new SavActionError(p.preview.authorization.reason, 403);
+    if (p.preview.mode === "RETURN_REFUSE" && !note) throw new SavActionError("Indiquer la raison du refus : elle est écrite sur le dossier et dans la tâche SAV.");
     // What is done is what was shown: if the amount moved since the preview, the person reads it again.
     if (input.expectedAmount !== null && input.expectedAmount !== undefined && Math.abs(input.expectedAmount - p.preview.amount) > 0.005) {
       throw new SavActionError(`Le montant a changé depuis l'aperçu (${p.preview.amount.toFixed(2)} ${p.preview.currency} maintenant) : relire avant de confirmer.`, 409);
@@ -884,7 +1009,7 @@ export function createSavActions(deps: SavActionDeps) {
       lineId: p.preview.lineId,
       action: p.preview.kind,
       mode: p.preview.mode,
-      amount: p.preview.mode === "ADDRESS_CHANGE" ? null : new Prisma.Decimal((split ? split.refund : p.preview.amount).toFixed(2)),
+      amount: p.preview.mode === "ADDRESS_CHANGE" || p.preview.mode === "RETURN_REFUSE" ? null : new Prisma.Decimal((split ? split.refund : p.preview.amount).toFixed(2)),
       currency: p.preview.currency,
       note,
       status: "PENDING",
@@ -937,8 +1062,22 @@ export function createSavActions(deps: SavActionDeps) {
         if (errs.length || !r.data?.orderCancel) return await fail(`La boutique a refusé : ${errs.map((e) => e.message).join(" ; ") || "réponse vide"}`, 422);
         result = { jobId: r.data.orderCancel.job?.id ?? null };
         message = p.preview.amount > 0 ? `Commande annulée : ${p.preview.amount.toFixed(2)} ${p.preview.currency} en cours de remboursement.` : "Commande annulée (rien à rembourser).";
-      } else if (p.returnFile) {
-        // Through the return itself: Shopify processes and closes it, « Suivi des retours » shows it refunded.
+      } else if (p.preview.mode === "RETURN_REFUSE" && p.returnFile) {
+        try {
+          const res = await deps.refuseReturn({ id: p.returnFile.id, reason: note!, by: role === "admin" ? "Admin (fiche SAV)" : "SAV (fiche)" });
+          if (!res?.ok) return await fail("Le retour n'a pas été refusé : réponse vide. Recharger la fiche avant de recommencer.", 502);
+        } catch (err) {
+          const status = typeof (err as { status?: unknown })?.status === "number" ? (err as { status: number }).status : null;
+          if (status === null) {
+            console.error("[sav] return refuse:", (err as Error)?.message ?? err);
+            return await fail("Pas de réponse claire de Shopify pour ce retour : recharger la fiche et vérifier l'état du dossier avant de recommencer.");
+          }
+          return await fail(`Le retour n'a pas été refusé : ${(err as Error).message}`, status >= 500 ? 502 : status);
+        }
+        result = { returnId: p.returnFile.id, refused: true, reason: note };
+        message = "Retour refusé : fermé dans Shopify sans remboursement.";
+      } else if (p.returnFile && !p.refundLines) {
+        // Through the return itself: Shopify processes and closes it, the order sheet shows the file refunded.
         // Store credit: the return refunds the paid price at most (Shopify refuses more); the bonus comes after.
         const card = p.preview.method === "CARD";
         const q = p.preview.returnQuote;
@@ -967,11 +1106,11 @@ export function createSavActions(deps: SavActionDeps) {
           if (status === null) {
             // No clear answer: Shopify may have processed it. The return flow refuses a return already processed.
             console.error("[sav] return refund:", (err as Error)?.message ?? err);
-            return await fail("Pas de réponse claire de Shopify pour ce retour : vérifier dans « Suivi des retours » et dans Shopify avant de recommencer.");
+            return await fail("Pas de réponse claire de Shopify pour ce retour : vérifier la commande dans Shopify et recharger la fiche avant de recommencer.");
           }
           return await fail(`Le retour n'a pas été remboursé : ${(err as Error).message}`, status >= 500 ? 502 : status);
         }
-        if (!res?.ok) return await fail("Le retour n'a pas été remboursé : réponse vide. Vérifier dans « Suivi des retours ».", 502);
+        if (!res?.ok) return await fail("Le retour n'a pas été remboursé : réponse vide. Recharger la fiche et vérifier la commande dans Shopify.", 502);
         result = { returnId: p.returnFile.id, method: p.preview.method, shopifyStatus: res.shopifyStatus ?? null, ...creditFacts };
         message = card ? `Retour remboursé : ${p.preview.amount.toFixed(2)} ${p.preview.currency} sur le moyen de paiement d'origine.` : `Avoir de ${refunded.toFixed(2)} ${p.preview.currency} créé pour le client.`;
       } else {
@@ -983,6 +1122,8 @@ export function createSavActions(deps: SavActionDeps) {
         };
         if (p.preview.mode === "CANCEL_LINE") refund.refundLineItems = [{ lineItemId: lineGid(p.preview.lineId!), quantity: p.quantity, restockType: "CANCEL" }];
         if (p.preview.mode === "REFUND_SHIPPING") refund.shipping = { fullRefund: true };
+        // Undelivered parcel: the lines come back through the order, the desk already took the pair in (no restock here).
+        if (p.refundLines) refund.refundLineItems = p.refundLines.map((l) => ({ ...l, restockType: "NO_RESTOCK" }));
         const r = await deps.gql<{ refundCreate: { refund: { id: string; totalRefundedSet?: { shopMoney?: { amount?: string } } } | null; userErrors: { message: string }[] } | null }>(
           REFUND_MUTATION,
           { input: refund, key: opKey },
@@ -990,13 +1131,21 @@ export function createSavActions(deps: SavActionDeps) {
         );
         const errs = [...(r.errors ?? []), ...(r.data?.refundCreate?.userErrors ?? [])];
         if (errs.length || !r.data?.refundCreate?.refund) return await fail(`La boutique a refusé : ${errs.map((e) => e.message).join(" ; ") || "réponse vide"}`, 422);
-        result = { refundId: r.data.refundCreate.refund.id, refunded: num(r.data.refundCreate.refund.totalRefundedSet?.shopMoney?.amount) };
+        result = { refundId: r.data.refundCreate.refund.id, refunded: num(r.data.refundCreate.refund.totalRefundedSet?.shopMoney?.amount), ...(p.returnFile ? { returnId: p.returnFile.id, method: p.preview.method, undeliverable: true } : {}) };
         message =
           p.preview.mode === "CANCEL_LINE"
             ? `Article annulé : ${p.preview.amount.toFixed(2)} ${p.preview.currency} remboursés.`
             : p.preview.mode === "REFUND_SHIPPING"
               ? `Livraison remboursée : ${p.preview.amount.toFixed(2)} ${p.preview.currency}.`
-              : `Geste de ${p.preview.amount.toFixed(2)} ${p.preview.currency} remboursé.`;
+              : p.returnFile
+                ? `Colis revenu remboursé : ${p.preview.amount.toFixed(2)} ${p.preview.currency} sur le moyen de paiement d'origine.`
+                : `Geste de ${p.preview.amount.toFixed(2)} ${p.preview.currency} remboursé.`;
+        if (p.returnFile) {
+          // The refund is done: the file and its task follow, and a miss here is said, never retried through the shop.
+          const closed = await deps.completeReturnFile({ id: p.returnFile.id, amount: p.preview.amount, currency: p.preview.currency, reason: `Colis revenu non livré, remboursé depuis la fiche SAV${note ? ` : ${note}` : ""}`, by: role === "admin" ? "Admin (fiche SAV)" : "SAV (fiche)", refundId: String(result.refundId ?? "") || null }).catch(() => false);
+          if (!closed) message += " Le dossier de retour n'a pas pu être marqué remboursé : le fermer à la main (« Vérifier / remettre à plat »).";
+          result.fileCompleted = closed;
+        }
       }
     } catch (err) {
       if (err instanceof SavActionError) throw err;
@@ -1030,7 +1179,9 @@ export function createSavActions(deps: SavActionDeps) {
       }
     }
 
-    if (p.preview.mode !== "ADDRESS_CHANGE") {
+    if (p.preview.mode === "RETURN_REFUSE") {
+      await deps.notify({ title: `SAV ${p.preview.orderName} : retour refusé`, message: `${message} Raison : ${note}. Fait par ${role === "admin" ? "Théo" : "le SAV"}.` }).catch(() => undefined);
+    } else if (p.preview.mode !== "ADDRESS_CHANGE") {
       const line = p.preview.lineId ? file.order.lines.find((l) => l.id === p.preview.lineId) : null;
       const keeps = line && (line.stage === "BOUGHT" || line.stage === "ARRIVED") ? ` La paire achetée (${line.title}${line.size ? `, ${line.size}` : ""}) reste chez nous.` : "";
       await deps

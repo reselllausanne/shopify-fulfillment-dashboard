@@ -66,13 +66,14 @@ export function explainNothing(scan: ScanResult, code: string, registry: string 
     if (s.orderCancelledAt) return { title: `Colis StockX ${s.stockxOrderNumber ?? ""} : la commande ${ref ?? ""} est annulée.`.replace(/\s+/g, " "), lines: [`Annulée le ${day(s.orderCancelledAt)} : ne pas l'expédier, la ranger.`] };
     if (!ref) return { title: `Colis StockX ${s.stockxOrderNumber ?? ""} reconnu, mais lié à aucune commande client.`.replace(/\s+/g, " "), lines: ["Achat sans commande en face : le ranger en stock, ou le lier à sa commande sur la page Galaxus entrepôt."] };
   }
-  if (scan.shopifyMatchSuppressed) lines.push("Une commande Shopify ressemble à ce colis, mais le lien n'est pas sûr : chercher la commande dans la liste.");
+  // The engine drops a Shopify link whose order is already fulfilled, cancelled or too old: nothing to ship for it.
+  if (scan.shopifyMatchSuppressed) lines.push("Ce colis était lié à une commande Shopify déjà expédiée, annulée ou trop ancienne : rien à expédier pour elle. La paire rentre en stock.");
   if (scan.error?.message) lines.push(`Moteur de scan : ${scan.error.message}`);
   if (registry) return { title: registry, lines };
   const gtinLike = /^\d{8}$|^\d{12,14}$/.test(code.replace(/\s+/g, ""));
   return {
-    title: gtinLike ? "Code-barres inconnu : aucune commande ne porte ce code." : "Code inconnu : ni colis attendu, ni commande.",
-    lines: lines.length ? lines : [gtinLike ? "Chercher le modèle et la taille dans la liste, puis « C'est cette paire » : le code sera retenu." : "Vérifier le numéro (étiquette StockX, UPS, DHL) ou chercher la commande par SKU ou nom."],
+    title: gtinLike ? "Aucune commande à expédier ne porte ce code-barres." : "Code inconnu : ni colis attendu, ni commande.",
+    lines: lines.length ? lines : [gtinLike ? "Autre code que la commande : chercher le modèle et la taille, puis « C'est cette paire ». Sinon : « Rentrer en stock »." : "Vérifier le numéro (étiquette StockX, UPS, DHL) ou chercher la commande par SKU ou nom."],
   };
 }
 

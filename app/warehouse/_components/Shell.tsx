@@ -27,10 +27,14 @@ const icon = (d: string) => (
 export const WAREHOUSE_NAV: NavEntry[] = [
   { group: "Sortant", href: "/warehouse/prelevement", label: "Prélèvement", short: "Prélèvement", icon: icon("M4 5h16M4 12h16M4 19h16M9 5v14M15 5v14M10.5 15.5l1.5 1.5 3-3.5") },
   { group: "Sortant", href: "/warehouse/emballage", label: "Emballage", short: "Emballage", icon: icon("M3 8l9-5 9 5v8l-9 5-9-5V8Zm9 5 9-5M12 13v8M12 13 3 8M7.5 5.5l9 5") },
+  { group: "Sortant", href: "/warehouse/depart", label: "Départ", short: "Départ", icon: icon("M3 12h13M11 6l6 6-6 6M19 5v14") },
+  { group: "Entrant", href: "/warehouse/reception", label: "Réception", short: "Réception", icon: icon("M12 3v12m0 0 4-4m-4 4-4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2") },
   { group: "Entrant", href: "/warehouse/receiving", label: "Arrivages", short: "Arrivages", icon: icon("M3 8l9-5 9 5v8l-9 5-9-5V8Zm9 5 9-5M12 13v8M12 13 3 8") },
   { group: "Entrant", href: "/warehouse/putaway", label: "Rangement", short: "Rangement", icon: icon("M4 5h16M4 12h16M4 19h16M8 5v14M16 5v14") },
   { group: "Entrant", href: "/warehouse/returns", label: "Retours", short: "Retours", icon: icon("M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3") },
   { group: "Stock", href: "/warehouse/stock", label: "Stock", short: "Stock", icon: icon("M3 17c3 0 5-1 7-4l2 1.5c1.5 1 3 1.5 5 1.5h2a2 2 0 0 1 2 2v1H3v-2Zm7-4-1-3") },
+  { group: "Stock", href: "/warehouse/boites", label: "Boîtes", short: "Boîtes", icon: icon("M3 7.5h18v12H3v-12Zm0 0L5.5 4h13L21 7.5M9.5 11.5h5") },
+  { group: "Stock", href: "/warehouse/prix", label: "Prix du stock", short: "Prix", icon: icon("M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8ZM7.5 7.5h.01") },
   { group: "Stock", href: "/warehouse/locations", label: "Emplacements", short: "Emplacements", icon: icon("M12 21s7-6.2 7-11.5A7 7 0 0 0 5 9.5C5 14.8 12 21 12 21Zm0-9a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z") },
   { group: "Stock", href: "/warehouse/exceptions", label: "Écarts", short: "Écarts", icon: icon("M12 9v4m0 4h.01M10.3 3.9 2.6 17.5A2 2 0 0 0 4.3 20.5h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z") },
 ];
@@ -65,7 +69,12 @@ function GlobalScan() {
     setNote(null);
     try {
       const res = await whGet<ScanResolution>("scan", { code });
-      if (res.kind === "UNIT") {
+      const boxCode = res.kind === "CASE" ? res.case.code : res.kind === "UNIT" && res.via === "CASE" && res.case ? res.case.code : null;
+      if (boxCode) {
+        // A box label opens the box: what it holds, and the gestures on it.
+        setValue("");
+        router.push(`/warehouse/boites/${encodeURIComponent(boxCode)}`);
+      } else if (res.kind === "UNIT") {
         setValue("");
         router.push(`/warehouse/stock/${res.unit.id}`);
       } else if (res.kind === "LOCATION") {
@@ -107,7 +116,7 @@ function GlobalScan() {
           setValue(e.target.value);
           setNote(null);
         }}
-        placeholder={busy ? "Recherche…" : "Scanner ou chercher une paire, un niveau"}
+        placeholder={busy ? "Recherche…" : "Scanner ou chercher une paire, une boîte, un niveau"}
         aria-label="Scanner ou chercher"
         autoComplete="off"
         spellCheck={false}

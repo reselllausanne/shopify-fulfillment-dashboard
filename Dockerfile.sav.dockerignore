@@ -1,0 +1,19 @@
+# Build context of the SAV assistant image only (BuildKit reads <Dockerfile>.dockerignore before .dockerignore).
+# Same as .dockerignore, plus every .env file: the assistant runs shell commands, it must not find the keys on disk.
+.git
+.data
+node_modules
+.next
+coverage
+*.log
+.DS_Store
+.cursor
+tmp
+**/__tests__/**
+**/*.test.ts
+**/*.spec.ts
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
