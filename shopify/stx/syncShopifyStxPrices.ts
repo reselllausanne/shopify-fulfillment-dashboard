@@ -305,6 +305,14 @@ export function sharesSizeToken(a: string | null | undefined, b: string | null |
   return sizeTokens(b).some((t) => aSet.has(t));
 }
 
+function exactSizeLabel(value: string | null | undefined): string {
+  return String(value ?? "")
+    .toLowerCase()
+    .replace(/^(eu|size)\s*/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 /**
  * Pick the single Shopify variant that matches size EU (title) or US (metafield).
  * Returns null when 0 or >1 candidates — never guess under ambiguity.
@@ -316,6 +324,13 @@ export function pickShopifyVariantBySize<
     usSize?: { value: string | null } | null;
   },
 >(variants: T[], sizeEu?: string | null, sizeUs?: string | null): T | null {
+  // The size label itself first: "38" and "38 2/3" share the token 38, which made every whole size of a
+  // product that also has its two-thirds size impossible to pair (2026-12-18: 6 of 14 sizes unmatched).
+  const wanted = exactSizeLabel(sizeEu);
+  if (wanted) {
+    const exact = variants.filter((v) => exactSizeLabel(v.title) === wanted);
+    if (exact.length === 1) return exact[0]!;
+  }
   const byEu = variants.filter((v) => sharesSizeToken(v.title, sizeEu));
   if (byEu.length === 1) return byEu[0]!;
   if (byEu.length > 1) return null;

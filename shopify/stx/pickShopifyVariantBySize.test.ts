@@ -41,4 +41,15 @@ describe("pickShopifyVariantBySize", () => {
       expect.objectContaining({ title: "37.5" })
     );
   });
+
+  it("pairs whole sizes by their exact label when the two-thirds size sits beside them", () => {
+    const variants = [
+      { title: "38", sku: "a", usSize: { value: "5.5" } },
+      { title: "38 2/3", sku: "b", usSize: { value: "6" } },
+      { title: "41 1/3", sku: "c", usSize: { value: "8" } },
+    ];
+    expect(pickShopifyVariantBySize(variants, "38", "5.5")).toBe(variants[0]);
+    expect(pickShopifyVariantBySize(variants, "38 2/3", "6")).toBe(variants[1]);
+    expect(pickShopifyVariantBySize(variants, "EU 41 1/3", "8")).toBe(variants[2]);
+  });
 });
