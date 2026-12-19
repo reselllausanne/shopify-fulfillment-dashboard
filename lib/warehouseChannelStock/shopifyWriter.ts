@@ -1,0 +1,98 @@
+import { shopifyGraphQL } from "@/lib/shopifyAdmin";
+import { setInventoryQuantity } from "@/shopify/catalog/graphql";
+import { LOCATIONS, ONLINE_LOCATION } from "@/shopify/inventory/locationConfig";
+import { upsertLocationStockRow } from "@/shopify/inventory/locationMirror";
+import { syncPhysicalInStockMetafieldForProduct } from "@/shopify/inventory/physicalInStockMetafield";
+import { DELIVERY_48H_METAFIELD, ensureDelivery48hMetafieldDefinition } from "@/shopify/restock/bussignyDeliveryMetafield";
+import { applyVariantSalePrice, findShopifyVariantByGtin, getInventoryAvailableAtLocation } from "@/shopify/restock/shopifyRestockInventory";
+import type { ResolvedVariant, ShopifyChange, ShopifyWriter } from "./shopify";
+
+/**
+ * The Shopify side of the warehouse mirror: the same helpers as the restock scan and the convergence job, so a
+ * quantity, a flag or a price is written the one way this codebase writes it.
+ */
+
+export const STOCK_OWNER_METAFIELD = { namespace: "custom", key: "stock_owner" } as const;
+
+const SET_METAFIELDS = /* GraphQL */ `
+mutation WarehouseMirrorFlags($metafields: [MetafieldsSetInput!]!) {
+  metafieldsSet(metafields: $metafields) {
+    userErrors { field message }
+  }
+}
+`;
+
+const DELETE_METAFIELDS = /* GraphQL */ `
+mutation WarehouseMirrorClearOwner($metafields: [MetafieldIdentifierInput!]!) {
+  metafieldsDelete(metafields: $metafields) {
+    userErrors { field message }
+  }
+}
+`;
+
+export function bussignyLocation() {
+  const loc = LOCATIONS.find((l) => l.name === "Warehouse Bussigny") ?? LOCATIONS[0];
+  if (!loc) throw new Error("Warehouse Bussigny location unknown (shopify/inventory/locationConfig)");
+  return loc;
+}
+
+async function setFlags(variantId: string, flags: { delivery48h: boolean; priceLocked: boolean; owner: string | null }): Promise<void> {
+  await ensureDelivery48hMetafieldDefinition();
+  const metafields: Record<string, string>[] = [
+    { ownerId: variantId, namespace: DELIVERY_48H_METAFIELD.namespace, key: DELIVERY_48H_METAFIELD.key, type: "boolean", value: flags.delivery48h ? "true" : "false" },
+    { ownerId: variantId, namespace: "custom", key: "price_locked", type: "boolean", value: flags.priceLocked ? "true" : "false" },
+  ];
+  if (flags.owner) metafields.push({ ownerId: variantId, namespace: STOCK_OWNER_METAFIELD.namespace, key: STOCK_OWNER_METAFIELD.key, type: "single_line_text_field", value: flags.owner });
+  const { errors, data } = await shopifyGraphQL<{ metafieldsSet: { userErrors: { message: string }[] } }>(SET_METAFIELDS, { metafields });
+  if (errors?.length) throw new Error(errors.map((e) => e.message).join("; "));
+  const ue = data?.metafieldsSet?.userErrors ?? [];
+  if (ue.length) throw new Error(ue.map((e) => e.message).join("; "));
+  if (!flags.owner) {
+    // No pair here any more: the owner goes, instead of naming a depositor on an empty size.
+    const del = await shopifyGraphQL<{ metafieldsDelete: { userErrors: { message: string }[] } }>(DELETE_METAFIELDS, {
+      metafields: [{ ownerId: variantId, namespace: STOCK_OWNER_METAFIELD.namespace, key: STOCK_OWNER_METAFIELD.key }],
+    });
+    const dErrors = (del.data?.metafieldsDelete?.userErrors ?? []).map((e) => e.message).filter((m) => !/not found|does not exist|couldn't find/i.test(m));
+    if (dErrors.length) throw new Error(dErrors.join("; "));
+  }
+}
+
+export function realShopifyWriter(): ShopifyWriter {
+  const bussigny = bussignyLocation();
+  return {
+    async resolveVariant(gtin): Promise<ResolvedVariant | { error: "NOT_ON_SHOPIFY" | "AMBIGUOUS" }> {
+      const found = await findShopifyVariantByGtin(gtin);
+      if (!found.match) return { error: "NOT_ON_SHOPIFY" };
+      if (found.ambiguous) return { error: "AMBIGUOUS" };
+      if (!found.match.inventoryItemId) return { error: "NOT_ON_SHOPIFY" };
+      return { variantId: found.match.variantId, productId: found.match.productId, inventoryItemId: found.match.inventoryItemId };
+    },
+
+    async apply(c: ShopifyChange): Promise<void> {
+      const { target: t, variant: v } = c;
+      const qty = Math.max(0, t.qty);
+      // 1. The shelf count, as an absolute: the warehouse is the only source of this location.
+      await setInventoryQuantity({ inventoryItemId: v.inventoryItemId, locationId: bussigny.id, quantity: qty });
+      await upsertLocationStockRow(bussigny, { shopifyVariantId: v.variantId, inventoryItemId: v.inventoryItemId, sku: null, gtin: t.gtin, available: qty }).catch(() => undefined);
+      // 2. A pair here: the dropship pool (Chemin) must not sell the same size at the StockX price.
+      if (qty > 0 && ONLINE_LOCATION?.id) {
+        const online = (await getInventoryAvailableAtLocation({ inventoryItemId: v.inventoryItemId, locationId: ONLINE_LOCATION.id })) ?? 0;
+        if (online > 0) {
+          await setInventoryQuantity({ inventoryItemId: v.inventoryItemId, locationId: ONLINE_LOCATION.id, quantity: 0 });
+          await upsertLocationStockRow(ONLINE_LOCATION, { shopifyVariantId: v.variantId, inventoryItemId: v.inventoryItemId, sku: null, gtin: t.gtin, available: 0 }).catch(() => undefined);
+        }
+      }
+      // 3. The flags: 48 h while a pair is here; the price lock while that pair carries a validated price; the owner.
+      const locked = qty > 0 && t.priceChf != null;
+      await setFlags(v.variantId, { delivery48h: qty > 0, priceLocked: locked, owner: qty > 0 ? t.owner : null });
+      // 4. The pair's own price. Without one, the repricer's StockX price stands (and comes back once the pair is gone).
+      if (c.setPrice && t.priceChf != null && v.productId) {
+        await applyVariantSalePrice({ productId: v.productId, variantId: v.variantId, salePrice: t.priceChf, compareAtPrice: null });
+      }
+    },
+
+    async syncProducts(productIds: string[]): Promise<void> {
+      for (const id of productIds) await syncPhysicalInStockMetafieldForProduct(id);
+    },
+  };
+}

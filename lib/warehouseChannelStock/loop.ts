@@ -1,7 +1,8 @@
 import { prisma } from "@/app/lib/prisma";
-import { mirrorIntervalMs, warehouseGalaxusMirrorMode } from "./config";
+import { mirrorIntervalMs, warehouseGalaxusMirrorMode, warehouseShopifyMirrorMode } from "./config";
 import type { Query } from "./load";
 import { runWarehouseChannelMirror, type Exec, type MirrorPush } from "./mirror";
+import { runWarehouseShopifyLeg } from "./shopify";
 
 /**
  * Keeps WarehouseChannelStock in step with the shelves from inside the background worker
@@ -36,12 +37,33 @@ function pushThroughFeedQueue(origin: string): MirrorPush {
   };
 }
 
+/**
+ * Shopify leg (WAREHOUSE_SHOPIFY_MIRROR shadow | live): the table the first leg wrote, made true on Shopify (the
+ * Bussigny location, 48 h, price lock, owner). Its own report row; a failure here never touches the Galaxus leg.
+ */
+async function shopifyLeg(): Promise<void> {
+  if (warehouseShopifyMirrorMode() === "off") return;
+  try {
+    const { bussignyLocation, realShopifyWriter } = await import("./shopifyWriter");
+    const r = await runWarehouseShopifyLeg({ q, exec, shop: realShopifyWriter(), bussignyLocationId: bussignyLocation().id });
+    if (r.skipped) console.warn(`[warehouse-shopify-stock] nothing done: ${r.skipped}`);
+    else
+      console.info("[warehouse-shopify-stock] pass", {
+        mode: r.mode, ms: r.ms, targets: r.targets, orphans: r.orphans, resolvedNow: r.resolvedNow, notOnShopify: r.notOnShopify, ambiguous: r.ambiguous,
+        pending: r.pending, applied: r.applied, failed: r.failed, ...(r.errors.length ? { errors: r.errors.slice(0, 3) } : {}),
+      });
+  } catch (err) {
+    console.error("[warehouse-shopify-stock] pass failed", err instanceof Error ? err.message : String(err));
+  }
+}
+
 export function startWarehouseChannelStockLoop(origin: string): void {
   const mode = warehouseGalaxusMirrorMode();
   if (mode === "off") {
     console.info("[warehouse-channel-stock] off (WAREHOUSE_GALAXUS_MIRROR unset)");
     return;
   }
+  console.info("[warehouse-shopify-stock]", warehouseShopifyMirrorMode() === "off" ? "off (WAREHOUSE_SHOPIFY_MIRROR unset)" : `mode ${warehouseShopifyMirrorMode()}`);
   const intervalMs = mirrorIntervalMs();
   const push = pushThroughFeedQueue(origin);
   const tick = async () => {
@@ -73,6 +95,9 @@ export function startWarehouseChannelStockLoop(origin: string): void {
       }
     } catch (err) {
       console.error("[warehouse-channel-stock] pass failed", err instanceof Error ? err.message : String(err));
+    }
+    try {
+      await shopifyLeg();
     } finally {
       setTimeout(() => void tick(), next).unref?.();
     }

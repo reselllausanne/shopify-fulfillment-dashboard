@@ -117,6 +117,8 @@ export type MirrorRow = {
   priceSource: "WAREHOUSE_PRICE" | "CATALOG";
   /** The pair that sells next, whose price this is. Null when nothing is left to sell. */
   nextUnitId: string | null;
+  /** Who owns that pair: "OWN" or the depositor key (NER, TONY…). Null when nothing is left to sell. */
+  nextOwner: string | null;
   /** False when no catalogue entry is known for any barcode of the article (when the catalogue was asked). */
   inCatalog: boolean | null;
   unitIds: string[];
@@ -212,6 +214,7 @@ export function planWarehouseChannelStock(input: {
         priceChf: null,
         priceSource: "CATALOG",
         nextUnitId: null,
+        nextOwner: null,
         inCatalog: catalog ? catalog.has(chosen) : null,
         unitIds: [],
         allKeys: new Set(),
@@ -261,6 +264,7 @@ export function planWarehouseChannelStock(input: {
       priceChf: next && price?.source === "VALIDATED" ? price.priceChf : null,
       priceSource: next && price?.source === "VALIDATED" ? "WAREHOUSE_PRICE" : "CATALOG",
       nextUnitId: held < row.onHand ? (next?.unitId ?? null) : null,
+      nextOwner: held < row.onHand && next ? ownerLabel(next) : null,
       unitIds: [...row.unitIds].sort(),
     });
   }
@@ -297,7 +301,13 @@ export type StoredRow = {
   partnerQty: number;
   priceChf: number | null;
   priceSource: string;
+  /** "OWN" or the depositor key of the pair that sells next; null when nothing is left. */
+  nextOwner?: string | null;
 };
+
+/** The owner as the channel may name it: our own stock, or the depositor's key. */
+export const ownerLabel = (u: { ownerKind: string; partnerKey: string | null }): string =>
+  u.ownerKind === "OWN" ? "OWN" : String(u.partnerKey ?? "PARTNER").toUpperCase();
 
 const sameMoney = (a: number | null, b: number | null) => (a == null || b == null ? a == b : Math.abs(a - b) < 0.005);
 
@@ -326,7 +336,8 @@ export function diffMirrorRows(
     const offerSame = b != null && b.qty === n.qty && priceSame;
     const same =
       offerSame && b.onHand === n.onHand && b.held === n.held && b.ownQty === n.ownQty && b.partnerQty === n.partnerQty &&
-      b.priceSource === n.priceSource && b.gtin === n.gtin && b.name === n.name && (b.sizeLabel ?? null) === (n.sizeLabel ?? null);
+      b.priceSource === n.priceSource && b.gtin === n.gtin && b.name === n.name && (b.sizeLabel ?? null) === (n.sizeLabel ?? null) &&
+      (b.nextOwner ?? null) === (n.nextOwner ?? null);
     if (!same) upserts.push(n);
     // A row born at zero changes nothing for the channel.
     if (offerSame || (b == null && n.qty === 0)) return;
@@ -337,13 +348,13 @@ export function diffMirrorRows(
     seen.add(r.gtinKey);
     consider({
       gtinKey: r.gtinKey, gtin: r.gtin, name: r.name, sizeLabel: r.sizeLabel, onHand: r.onHand, held: r.held, qty: r.qty,
-      ownQty: r.ownQty, partnerQty: r.partnerQty, priceChf: r.priceChf, priceSource: r.priceSource,
+      ownQty: r.ownQty, partnerQty: r.partnerQty, priceChf: r.priceChf, priceSource: r.priceSource, nextOwner: r.nextOwner,
     });
   }
   for (const b of current) {
     if (seen.has(b.gtinKey)) continue;
     if (b.onHand === 0 && b.qty === 0 && b.held === 0) continue;
-    consider({ ...b, onHand: 0, held: 0, qty: 0, ownQty: 0, partnerQty: 0, priceChf: null, priceSource: "CATALOG" });
+    consider({ ...b, onHand: 0, held: 0, qty: 0, ownQty: 0, partnerQty: 0, priceChf: null, priceSource: "CATALOG", nextOwner: null });
   }
   return { upserts, channelChanged, offerChanged };
 }
