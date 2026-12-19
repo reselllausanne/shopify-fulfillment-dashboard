@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import { getPartnerSession } from "@/app/lib/partnerAuth";
+import { dropshippingGuard } from "@/lib/partnerPortal/dropshippingGuard";
 import { parseCsv } from "@/app/lib/csv";
 import {
   ALTERNATIVE_PRODUCT_ALLOWED_HEADERS,
@@ -91,6 +92,8 @@ export async function POST(req: NextRequest) {
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  const dropshippingBlocked = dropshippingGuard(session);
+  if (dropshippingBlocked) return dropshippingBlocked;
   if (!isAlternativeProductsPartnerKey(session.partnerKey)) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }

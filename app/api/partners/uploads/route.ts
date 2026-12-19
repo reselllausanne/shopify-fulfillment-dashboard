@@ -3,6 +3,7 @@ import path from "path";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import { getPartnerSession } from "@/app/lib/partnerAuth";
+import { dropshippingGuard } from "@/lib/partnerPortal/dropshippingGuard";
 import { enqueueJob } from "@/galaxus/jobs/queue";
 import {
   partnerCsvQueueFilePath,
@@ -19,6 +20,8 @@ export async function POST(req: NextRequest) {
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  const dropshippingBlocked = dropshippingGuard(session);
+  if (dropshippingBlocked) return dropshippingBlocked;
 
   const { searchParams } = new URL(req.url);
   const dryRun = ["1", "true", "yes"].includes((searchParams.get("dryRun") ?? "").toLowerCase());

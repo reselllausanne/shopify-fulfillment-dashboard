@@ -5,7 +5,7 @@
  * (comma-separated, case-insensitive); default: the historical dropshipping partners. The API they feed is not
  * affected by this: it is a navigation and page gate only.
  */
-const DEFAULT_KEYS = ["NER", "XNT", "THE"];
+const DEFAULT_KEYS = ["NER"];
 
 export function partnerHasDropshipping(partnerKey: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
   if (!partnerKey) return false;
