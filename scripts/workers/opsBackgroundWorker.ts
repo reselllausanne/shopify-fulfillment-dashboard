@@ -15,6 +15,7 @@ import { startInboundParcelsLoop } from "@/lib/inboundParcels/loop";
 import { startLostParcelLoop } from "@/lib/lostParcel/loop";
 import { startOutboundTrackingLoop } from "@/lib/outboundTracking/loop";
 import { startSavGorgiasLoop } from "@/lib/sav/gorgiasSyncLoop";
+import { startUnbuyableRefundLoop } from "@/lib/unbuyableRefund/loop";
 import { startOrderBookLoop } from "@/lib/orderbook/loop";
 import { startGoatFollowLoop } from "@/lib/goat/follow";
 import { startGalaxusPortalLoop } from "@/lib/galaxus/portalDownload";
@@ -74,6 +75,8 @@ async function run() {
   startOutboundTrackingLoop();
   // Off unless SAV_GORGIAS_TICKETS=1: returns received, stuck parcels and late orders → Gorgias tickets.
   startSavGorgiasLoop();
+  // Off unless UNBUYABLE_REFUND=dry|live: a cancelled StockX buy nobody can buy again is refunded after a wait, the customer told (lib/unbuyableRefund).
+  startUnbuyableRefundLoop();
   // Off unless PARTNER_PAYOUTS=1: shipped sales of depositor pairs → ledger entries (lib/partnerPayouts).
   startPartnerPayoutsLoop();
   // On unless SHOPIFY_CATEGORY_SYNC=0: each night, products whose Shopify category contradicts

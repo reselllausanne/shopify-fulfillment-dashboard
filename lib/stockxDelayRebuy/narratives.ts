@@ -152,10 +152,14 @@ function greeting(name: string, language: MailLanguage): string {
 }
 
 /** Client-facing copy. Never mention StockX. Delay warning does not claim a new purchase. */
+/** What the "refunded" mail needs beyond the case: the money back and whether the rest of the order goes on. */
+export type RefundMailFacts = { amount: number; currency: string; orderContinues: boolean };
+
 export function buildCustomerNarrative(
   c: DelayRebuyCase,
   kind: DelayNarrativeKind,
-  language: MailLanguage = "fr"
+  language: MailLanguage = "fr",
+  refund?: RefundMailFacts
 ): CustomerNarrative {
   const chrome = delayMailChrome(language);
   const name = (c.customerFirstName || "").trim();
@@ -312,6 +316,68 @@ export function buildCustomerNarrative(
       activeStepLabel: chrome.steps[0],
       etaLabel: chrome.etaPrefix,
       etaLine: rebuyEtaRange,
+      shippingLabel,
+    };
+  }
+
+  if (kind === "CANCEL_REFUNDED") {
+    const money = refund ? `${refund.currency} ${refund.amount.toFixed(2)}` : "";
+    const goesOn = refund?.orderContinues ?? false;
+    const copy =
+      language === "de"
+        ? {
+            subject: `Bestellung ${c.shopifyOrderName} — dein Paar wurde zurückerstattet`,
+            headline: "Wir haben dir dieses Paar zurückerstattet",
+            statusLine: "Kein Verkäufer konnte es uns liefern.",
+            label: "Rückerstattung",
+            line: `${money} · 3 bis 5 Werktage`,
+            step: "Zurückerstattet",
+            body: [
+              `Wir haben mehrere Tage nach einem anderen Verkäufer gesucht (gleiches Modell, gleiche Grösse), leider ohne Erfolg. Deshalb haben wir dir ${money} auf dein ursprüngliches Zahlungsmittel zurückerstattet.`,
+              goesOn ? "Der Rest deiner Bestellung läuft normal weiter. Das tut uns leid für das Warten." : "Das tut uns leid für das Warten.",
+            ],
+            next: ["Du musst nichts tun.", "Der Betrag erscheint innerhalb von 3 bis 5 Werktagen auf deinem Zahlungsmittel."],
+          }
+        : language === "en"
+          ? {
+              subject: `Order ${c.shopifyOrderName} — your pair has been refunded`,
+              headline: "We refunded this pair",
+              statusLine: "No seller could supply it.",
+              label: "Refund",
+              line: `${money} · 3 to 5 working days`,
+              step: "Refunded",
+              body: [
+                `We looked for another seller for several days (same model, same size) and could not find one. So we refunded ${money} to your original payment method.`,
+                goesOn ? "The rest of your order carries on as planned. Sorry for the wait." : "Sorry for the wait.",
+              ],
+              next: ["You don't need to do anything.", "The amount reaches your payment method within 3 to 5 working days."],
+            }
+          : {
+              subject: `Commande ${c.shopifyOrderName} — ta paire est remboursée`,
+              headline: "On t'a remboursé cette paire",
+              statusLine: "Aucun vendeur n'a pu nous la fournir.",
+              label: "Remboursement",
+              line: `${money} · 3 à 5 jours ouvrés`,
+              step: "Remboursée",
+              body: [
+                `Nous avons cherché un autre vendeur pendant plusieurs jours (même modèle, même taille), sans en trouver. Nous t'avons donc remboursé ${money} sur ton moyen de paiement d'origine.`,
+                goesOn ? "Le reste de ta commande suit son cours. Désolés pour l'attente." : "Désolés pour l'attente.",
+              ],
+              next: ["Tu n'as rien à faire.", "Le montant arrive sur ton moyen de paiement d'origine sous 3 à 5 jours ouvrés."],
+            };
+    return {
+      kind,
+      language,
+      chrome,
+      subject: copy.subject,
+      headline: copy.headline,
+      statusLine: copy.statusLine,
+      greeting: hello,
+      bodyParagraphs: copy.body,
+      nextLines: copy.next,
+      activeStepLabel: copy.step,
+      etaLabel: copy.label,
+      etaLine: copy.line,
       shippingLabel,
     };
   }
