@@ -72,14 +72,14 @@ describe("planGtinFill, the size run of the style", () => {
     const rows = [row({ sizeEu: "38 2/3" }), row({ sizeEu: "41 1/3", svGtin: G38_23 })];
     expect(planGtinFill(rows, style).filter((a) => a.kind === "sv")).toEqual([]);
   });
-  it("leaves out-of-stock sizes and sizes looked up in vain less than 14 days ago", () => {
+  it("leaves out-of-stock sizes and sizes looked up in vain less than 60 days ago", () => {
     const now = Date.now();
     const rows = [
       row({ sizeEu: "38 2/3", svStock: 0 }),
       row({ sizeEu: "41 1/3", mappingStatus: "NOT_FOUND", mappingUpdatedAt: new Date(now - 3 * 86400_000) }),
     ];
     expect(rowsNeedingLookup(rows, now)).toEqual([]);
-    const old = row({ sizeEu: "41 1/3", mappingStatus: "NOT_FOUND", mappingUpdatedAt: new Date(now - 20 * 86400_000) });
+    const old = row({ sizeEu: "41 1/3", mappingStatus: "NOT_FOUND", mappingUpdatedAt: new Date(now - 70 * 86400_000) });
     expect(rowsNeedingLookup([old], now)).toHaveLength(1);
   });
 });

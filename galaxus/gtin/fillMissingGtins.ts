@@ -13,7 +13,7 @@ import { lookupBarcodesByStyle, normalizeEuSize, type BarcodesGgStyleAnswer } fr
  *   2. Sizes still without any barcode that are in stock: Barcodes.gg answers the whole size run of the
  *      style in one call; only verified barcodes of the same EU size are taken.
  *
- * A style Barcodes.gg does not know marks the size NOT_FOUND on its VariantMapping (retried after 14 days).
+ * A style Barcodes.gg does not know marks the size NOT_FOUND on its VariantMapping (retried after 60 days).
  */
 
 export type GtinFillRow = {
@@ -32,7 +32,8 @@ export type GtinFillAction =
   | { kind: "kv"; kvId: string; gtin: string }
   | { kind: "sv"; svId: string; kvId: string; gtin: string; source: "local" | "barcodes.gg" };
 
-export const NOT_FOUND_RETRY_MS = 14 * 24 * 60 * 60 * 1000;
+/** A size Barcodes.gg did not know is not asked again for two months: no loop over products that never get a barcode. */
+export const NOT_FOUND_RETRY_MS = 60 * 24 * 60 * 60 * 1000;
 
 /** GTIN-8/12/13/14 with a correct check digit (a typo or a size-run guess rarely survives it). */
 export function isGoodGtin(value: string | null | undefined): boolean {
@@ -218,7 +219,7 @@ export async function fillMissingGtinsForProduct(
     out.fromBarcodesGg = actions.filter((a) => a.kind === "sv" && a.source === "barcodes.gg").length;
   }
   if (styleSizes) {
-    // Sizes the style answer did not cover stay NOT_FOUND for two weeks instead of costing a call each time.
+    // Sizes the style answer did not cover stay NOT_FOUND for two months instead of costing a call each time.
     const covered = new Set(actions.filter((a) => a.kind === "sv").map((a) => (a as { svId: string }).svId));
     const missed = needing.map((r) => r.svId as string).filter((id) => !covered.has(id));
     if (missed.length > 0) {
