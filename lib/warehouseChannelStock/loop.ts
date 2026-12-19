@@ -74,6 +74,11 @@ export function startWarehouseChannelStockLoop(origin: string): void {
     } catch (err) {
       console.error("[warehouse-channel-stock] pass failed", err instanceof Error ? err.message : String(err));
     } finally {
+      // Warehouse stock → Galaxus catalogue (our own product rows for barcodes nothing else lists), every few passes.
+      // Not awaited: its online lookups must never delay the next stock pass.
+      void import("@/lib/warehouseCatalog/loop")
+        .then(({ warehouseCatalogTick }) => warehouseCatalogTick(origin))
+        .catch((err) => console.error("[warehouse-galaxus-catalog] tick failed", err instanceof Error ? err.message : String(err)));
       setTimeout(() => void tick(), next).unref?.();
     }
   };

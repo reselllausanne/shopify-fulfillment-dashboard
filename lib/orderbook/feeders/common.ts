@@ -67,6 +67,8 @@ export function supplyFromOutside(buy: { supplierName: string | null; supplierOr
 export function otherSupplier(line: { providerKey: string | null; supplierPid: string | null; supplierVariantId: string | null }): string | null {
   const keys = [line.providerKey, line.supplierPid, line.supplierVariantId].map((k) => String(k ?? "").trim()).filter(Boolean);
   if (!keys.length || keys.some((k) => /^stx_/i.test(k))) return null;
+  // Our own warehouse row (WHS_ / whs:): the pair is on our shelf, nobody else sends it.
+  if (keys.some((k) => /^whs[_:]/i.test(k))) return null;
   const prefix = /^([A-Za-z]{2,6})_/.exec(keys[0])?.[1];
   return prefix ? prefix.toUpperCase() : null;
 }

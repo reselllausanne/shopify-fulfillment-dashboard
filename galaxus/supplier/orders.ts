@@ -75,7 +75,8 @@ export async function placeSupplierOrderForGalaxusOrder(orderId: string): Promis
     const resolvedLines = await resolveLines(order.lines);
     // Golden/GLD: manual procurement only for now (ops places dropship later).
     const goldenLines: typeof resolvedLines = [];
-    const partnerLines = resolvedLines.filter((line) => line.supplierKey !== "golden");
+    // Our warehouse (whs): picked from our own shelf, no partner to assign.
+    const partnerLines = resolvedLines.filter((line) => line.supplierKey !== "golden" && line.supplierKey !== "whs");
     const skippedGolden = resolvedLines.filter((line) => line.supplierKey === "golden");
     if (skippedGolden.length > 0) {
       await prisma.orderStatusEvent.create({

@@ -79,6 +79,16 @@ export async function POST(request: Request, { params }: { params: Promise<{ ord
     }
 
     const whHint = galaxusLineWarehouseStockHint(line as any);
+    if (whHint === "WAREHOUSE") {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "Ligne WHS_ : la paire est sur notre étagère (Etoy), elle part de l'entrepôt — rien à acheter sur StockX.",
+          reason: "warehouse_shelf_WHS_",
+        },
+        { status: 400 }
+      );
+    }
     if (whHint === "GOLDEN") {
       return NextResponse.json(
         {

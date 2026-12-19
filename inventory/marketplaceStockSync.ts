@@ -36,7 +36,7 @@ function cleanKeys(keys: Array<string | null | undefined>): string[] {
 }
 
 /** Keep ChannelListingState in step with the stock we just pushed. */
-async function markListings(providerKeys: string[]): Promise<number> {
+async function markListings(providerKeys: string[], galaxusOnly = false): Promise<number> {
   const prismaAny = prisma as any;
   const variants = await prismaAny.supplierVariant.findMany({
     where: { providerKey: { in: providerKeys } },
@@ -58,7 +58,7 @@ async function markListings(providerKeys: string[]): Promise<number> {
     if (!providerKey || !supplierVariantId) continue;
     const available = stockById.get(supplierVariantId) ?? 0;
 
-    for (const channel of ["GALAXUS", "DECATHLON"] as const) {
+    for (const channel of galaxusOnly ? (["GALAXUS"] as const) : (["GALAXUS", "DECATHLON"] as const)) {
       // Decathlon sales halt: never mark DECATHLON listings live from inventory push.
       const decathlonPaused = channel === "DECATHLON" && isDecathlonSalesPaused();
       const pushedStock = decathlonPaused ? 0 : available;
@@ -105,8 +105,11 @@ export function scheduleMarketplaceStockPush(params: {
 export async function pushMarketplaceStockForProviderKeys(params: {
   providerKeys: Array<string | null | undefined>;
   origin?: string | null;
+  /** Keys only Galaxus lists (our warehouse rows, WHS_): no Decathlon sync, no Decathlon listing line. */
+  galaxusOnly?: boolean;
 }): Promise<MarketplaceStockSyncResult> {
   const providerKeys = cleanKeys(params.providerKeys);
+  const galaxusOnly = Boolean(params.galaxusOnly);
   if (providerKeys.length === 0) {
     return { ok: true, providerKeys: [], listingsMarked: 0 };
   }
@@ -124,7 +127,9 @@ export async function pushMarketplaceStockForProviderKeys(params: {
   }
 
   try {
-    if (isDecathlonSalesPaused()) {
+    if (galaxusOnly) {
+      out.decathlon = { ok: true, error: "galaxus_only" };
+    } else if (isDecathlonSalesPaused()) {
       out.decathlon = { ok: true, error: "decathlon_sales_permanently_disabled" };
     } else {
       await runDecathlonStockSync({ ensureProviderKeys: providerKeys });
@@ -163,7 +168,7 @@ export async function pushMarketplaceStockForProviderKeys(params: {
   }
 
   try {
-    out.listingsMarked = await markListings(providerKeys);
+    out.listingsMarked = await markListings(providerKeys, galaxusOnly);
   } catch (err: any) {
     console.warn("[inventory][marketplace-stock-sync] listing mark failed", {
       providerKeys,

@@ -95,6 +95,8 @@ export async function assignGtinToVariantExclusive(input: {
       });
       for (const row of dupRows) {
         if (isPartnerCatalogSupplierVariantId(row.supplierVariantId)) continue;
+        // Our warehouse row (WHS_<gtin>) is keyed by GTIN like STX: it never loses its barcode to a shop SKU.
+        if (/^whs:/i.test(String(row.supplierVariantId ?? ""))) continue;
         const key = String(row.providerKey ?? "").trim();
         // STX rows are keyed by GTIN (STX_<gtin>), never by Shopify SKU.
         const isGtinKeyedStxOwner = key === `STX_${gtin}`;

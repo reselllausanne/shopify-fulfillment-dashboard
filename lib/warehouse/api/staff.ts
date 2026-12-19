@@ -27,6 +27,7 @@ import * as sales from "../sales";
 import { departure } from "../departureHook";
 import { getShippingBoardSince, reserveForShipping, scanForShipping, searchShipping } from "../shipping";
 import { getShopStockGaps, toStockScope } from "../shopStock";
+import { marketCatalogReport } from "../marketCatalogHook";
 import { surplusLookup } from "../surplus";
 import * as transfers from "../transfers";
 import * as units from "../units";
@@ -215,6 +216,7 @@ const routes: StaffRoute[] = [
         c.ctx
       ),
   },
+  { method: "GET", path: "market-catalog", handler: (c) => marketCatalogReport(c.db) },
   { method: "GET", path: "shop-stock/gaps", handler: (c) => getShopStockGaps(c.db, { scope: toStockScope(c.query.get("scope")), location: str(c.query.get("location")) }) },
   { method: "GET", path: "operations/:opKey", handler: (c) => getOperationResult(c.db, c.params.opKey) },
   { method: "GET", path: "scan", handler: (c) => units.resolveScan(c.db, c.query.get("code") ?? "") },

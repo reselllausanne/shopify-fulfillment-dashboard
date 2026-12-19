@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { loadPublishableWarehouseKeys } from "@/lib/warehouseCatalog/publishable";
 import { resolveManualLockStock } from "@/inventory/manualLockStock";
 import { prisma } from "@/app/lib/prisma";
 import { toCsv } from "@/galaxus/exports/csv";
@@ -208,9 +209,12 @@ export async function GET(request: Request) {
       select: { name: true, brand: true, retailPrice: true },
     },
   };
+  // Our warehouse rows (WHS_) go out only once Galaxus has their product (lib/warehouseCatalog/publishable.ts).
+  const publishableWarehouseKeys = await loadPublishableWarehouseKeys();
   const electionOptions: Parameters<typeof accumulateBestCandidates>[2] = {
     keyBy: "gtin",
     normalizeGtinKey: true,
+    publishableWarehouseKeys,
     requireProductName: false,
     // Must match master/catalog-ready: otherwise a cheaper no-image rival
     // (often NER) wins the GTIN, then isGalaxusCatalogReady drops it → GTIN empty.

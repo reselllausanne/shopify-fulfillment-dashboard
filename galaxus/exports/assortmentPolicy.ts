@@ -1,3 +1,4 @@
+import { isWarehouseSupplier } from "@/galaxus/exports/warehouseSupplier";
 /**
  * Galaxus assortment policy (requested by Galaxus category management, Oct 2026):
  *
@@ -216,7 +217,7 @@ const CATEGORY_BLOCK_EXEMPT_PROVIDER_KEYS = galaxusCategoryBlockExemptProviderKe
 const HOBBY_TOY_EXEMPT_PROVIDER_KEYS = galaxusHobbyToyExemptProviderKeys();
 /** Absolute 300 CHF price-cap holes — same ledger. */
 const PRICE_CAP_EXEMPT_PROVIDER_KEYS = galaxusPriceCapExemptProviderKeys();
-const FASHION_UNKNOWN_KIND_SUPPLIERS = new Set(["stx", "ner", "gld"]);
+const FASHION_UNKNOWN_KIND_SUPPLIERS = new Set(["stx", "ner", "gld", "whs"]);
 const APPAREL_SIZE_RE = /^(?:[2-5]?X{0,3}[SL]|XS|M|\d{2,3}(?:\/\d{2,3})?\s*cm)$/i;
 const APPAREL_TEXT_RE =
   /\b(t-?shirts?|tees?|shirts?|hoodies?|sweat\w*|pullover|crewneck|beanies?|m[uü]tze|caps?|hats?|slides?|jackets?|jacke|hosen?|cordhose|pants|shorts|jeans|socks?|socken|leggings?|tights|dress|kleid|body|strampler)\b/i;
@@ -669,7 +670,34 @@ export function isGalaxusFashionKept(
   return FASHION_EXTRA_LEAVES.has(path.split(">").pop()!.trim());
 }
 
+/**
+ * The reasons that only express what we chose (or Galaxus asked, 2026-10-13: « fashion only ») to list from DROPSHIP
+ * catalogues. With WAREHOUSE_GALAXUS_ALL_GOODS=1 they no longer hide a pair on our own shelf (Pokémon, gear, anything
+ * the warehouse sells). Still applied to our shelf: manual blocks, category blocks, food and gift cards.
+ */
+const WAREHOUSE_ALL_GOODS_LIFTS: ReadonlySet<GalaxusAssortmentBlockReason> = new Set([
+  "non_fashion",
+  "hobby_toy",
+  "plush",
+  "lego",
+  "electronics",
+  "bulky_shipping",
+  "product_type_block",
+]);
+
+export function isWarehouseAllGoodsEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return ["1", "true", "yes", "on"].includes(String(env.WAREHOUSE_GALAXUS_ALL_GOODS ?? "").trim().toLowerCase());
+}
+
 export function galaxusAssortmentBlockReason(
+  input: GalaxusAssortmentInput
+): GalaxusAssortmentBlockReason | null {
+  const reason = galaxusAssortmentBlockReasonRaw(input);
+  if (reason && WAREHOUSE_ALL_GOODS_LIFTS.has(reason) && isWarehouseAllGoodsEnabled() && isWarehouseSupplier(input)) return null;
+  return reason;
+}
+
+function galaxusAssortmentBlockReasonRaw(
   input: GalaxusAssortmentInput
 ): GalaxusAssortmentBlockReason | null {
   if (!isGalaxusAssortmentPolicyEnabled()) return null;

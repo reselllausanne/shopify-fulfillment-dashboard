@@ -37,7 +37,8 @@ export async function retailReferenceChf(supplierVariantId: string | null | unde
   const gtin = String(sv?.gtin ?? "").trim();
   if (!gtin) return null;
   const rows = await prisma.supplierVariant.findMany({
-    where: { gtin, NOT: [{ supplierVariantId: { startsWith: "stx_" } }, { providerKey: { startsWith: "STX_" } }] },
+    // Our warehouse rows (whs:) carry our own Galaxus price, not a retail reference.
+    where: { gtin, NOT: [{ supplierVariantId: { startsWith: "stx_" } }, { providerKey: { startsWith: "STX_" } }, { supplierVariantId: { startsWith: "whs:" } }] },
     select: { price: true },
   });
   const prices = rows.map((r) => Number(r.price)).filter((p) => Number.isFinite(p) && p > 0);
