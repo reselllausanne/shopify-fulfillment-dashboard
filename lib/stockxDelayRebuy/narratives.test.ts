@@ -139,6 +139,13 @@ describe("CANCEL_REFUNDED (no seller found, the pair is refunded)", () => {
     expect(n.bodyParagraphs.join(" ")).not.toContain("suit son cours");
   });
 
+  it("gives the 10 % code when there is one, in each language", () => {
+    const fr = buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "fr", { ...refund, promoCode: "EXCUSE-ABCDEFGH" });
+    expect(fr.bodyParagraphs.at(-1)).toBe("Pour nous excuser : le code EXCUSE-ABCDEFGH te donne 10 % sur ta prochaine commande (une fois, valable 6 mois).");
+    expect(buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "de", { ...refund, promoCode: "EXCUSE-X" }).bodyParagraphs.join(" ")).toContain("EXCUSE-X gibt dir 10 %");
+    expect(buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "fr", refund).bodyParagraphs.join(" ")).not.toContain("code");
+  });
+
   it("exists in German and English", () => {
     expect(buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "de", refund).headline).toBe("Wir haben dir dieses Paar zurückerstattet");
     expect(buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "en", refund).etaLine).toBe("CHF 238.00 · 3 to 5 working days");

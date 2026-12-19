@@ -6,10 +6,9 @@ import { runUnbuyablePass } from "./scan";
  * The unbuyable-pair refund from inside the background worker (scripts/workers/opsBackgroundWorker.ts): one pass
  * every 30 minutes, in the daytime in Zurich only (the customer reads the mail, the SAV is awake).
  *
- *   UNBUYABLE_REFUND=dry    only logs and journals what it would refund (first, on the server)
- *   UNBUYABLE_REFUND=live   refunds and writes to the customer
- *   (anything else: off; nothing starts on deploy)
- *   UNBUYABLE_REFUND_AFTER_DAYS=7  UNBUYABLE_REFUND_MAX=5  UNBUYABLE_VERDICT_MAX_AGE_H=72: see decide.ts
+ *   on by default (Théo, 2026-12-19): refunds, makes the 10 % code and writes to the customer
+ *   UNBUYABLE_REFUND=off    stops it      UNBUYABLE_REFUND=dry    only reports (journal "unbuyable-refund")
+ *   UNBUYABLE_REFUND_AFTER_DAYS=5  UNBUYABLE_REFUND_MAX=5: see decide.ts
  */
 
 export const DAY_START_HOUR = 8;
@@ -24,7 +23,7 @@ export function inDaytime(now: Date): boolean {
 export function startUnbuyableRefundLoop(): void {
   const cfg = configFromEnv();
   if (cfg.mode === "off") {
-    console.info("[unbuyable-refund] off (UNBUYABLE_REFUND=dry|live switches it on; dry first: scripts/unbuyable-refund-pass.ts)");
+    console.info("[unbuyable-refund] off (UNBUYABLE_REFUND=off)");
     return;
   }
   const tickMs = 30 * 60_000;
@@ -35,7 +34,8 @@ export function startUnbuyableRefundLoop(): void {
     try {
       if (inDaytime(new Date())) {
         const r = await runUnbuyablePass({ cfg });
-        console.info("[unbuyable-refund] pass", { mode: r.mode, considered: r.considered, refunded: r.refunded.length, wouldRefund: r.wouldRefund.length, waiting: r.waiting.length, people: r.people.length, errors: r.errors.length });
+        console.info("[unbuyable-refund] pass", { mode: r.mode, considered: r.considered, refunded: r.refunded.length, noticed: r.noticed.length, wouldAct: r.wouldAct.length, waiting: r.waiting.length, people: r.people.length, errors: r.errors.length });
+        for (const x of [...r.refunded, ...r.noticed]) console.info("[unbuyable-refund]", x.order, x.pair, x.text);
         for (const e of r.errors) console.error("[unbuyable-refund] error", e.order, e.text);
       }
     } catch (err) {

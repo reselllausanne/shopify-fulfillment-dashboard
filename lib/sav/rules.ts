@@ -49,6 +49,11 @@ export type SavLine = {
   express?: boolean;
   /** What one unit costs in standard delivery today (the variant's price): the express price is the unit price paid. */
   standardUnitPrice?: number | null;
+  /**
+   * Supplier-cancelled line: the day it is refunded by itself (lib/unbuyableRefund) if nothing is bought again, counted
+   * from the "looking for another seller" mail. Null: that mail is not sent yet (it goes out on the next pass).
+   */
+  autoRefundOn?: string | null;
 };
 
 export type SavOrder = {
@@ -179,8 +184,8 @@ function cancelDecision(order: SavOrder, line: SavLine, now: Date, policy: SavPo
       return {
         ...base,
         verdict: "OK",
-        reason: "L'approvisionnement a échoué et le client n'a rien reçu : s'il préfère être remboursé, on rembourse.",
-        steps: ["Vérifier d'abord si un rachat est en cours (voir « Racheter »).", ...refundSteps],
+        reason: `L'approvisionnement a échoué. Remboursement automatique ${autoDay(line)} si rien n'est racheté : seulement si le client demande à être remboursé avant.`,
+        steps: ["Annuler ici, une seule fois : le remboursement automatique ne fera alors plus rien (pas de second mail).", ...refundSteps],
       };
     case "BOUGHT":
     case "ARRIVED": {
@@ -351,16 +356,29 @@ function shippingRefundDecision(order: SavOrder, now: Date, policy: SavPolicy): 
   };
 }
 
+/** "le 24.12" when the automatic refund day is known, else "dans les 5 jours". */
+function autoDay(line: SavLine): string {
+  if (!line.autoRefundOn) return "dans les 5 jours";
+  const d = new Date(line.autoRefundOn);
+  return `le ${String(d.getUTCDate()).padStart(2, "0")}.${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
 function rebuyDecision(line: SavLine): Decision | null {
   if (line.stage !== "SUPPLIER_CANCELLED") return null;
   return {
     action: "REBUY",
     lineId: line.id,
-    verdict: "ASK",
-    title: `Racheter : ${lineLabel(line)}`,
-    reason: "L'approvisionnement a été annulé. Un rachat se décide par Théo (prix du moment, perte maximale de 10 %). Le SAV ne lance jamais d'achat.",
+    verdict: "OK",
+    title: `Automatique : nouveau vendeur ou remboursement ${autoDay(line)} — ${lineLabel(line)}`,
+    reason:
+      "Le vendeur a annulé. L'acheteur automatique cherche un autre vendeur (perte acceptée jusqu'à 10 %). Le client a reçu le mail « on cherche un autre vendeur » ; " +
+      `sans rachat, il est remboursé ${autoDay(line)} avec un mail et un code de 10 %, sans personne.`,
     amount: null,
-    steps: ["Prévenir Théo en urgent (bouton « Demander à Théo »).", "Dire la vérité au client sans nommer de fournisseur : problème d'approvisionnement, réponse sous 24 h, rachat ou remboursement."],
+    steps: [
+      "Ne rien écrire de toi-même au client sur cette paire : les mails partent tout seuls.",
+      "S'il écrit : lui répondre avec la réponse préparée (rachat en cours, sinon remboursement automatique à la date).",
+      "S'il veut être remboursé tout de suite : « Annuler et rembourser » ci-dessous, et rien d'autre ne partira.",
+    ],
   };
 }
 

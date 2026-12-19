@@ -1,67 +1,61 @@
 import { describe, expect, it } from "vitest";
-import { configFromEnv, decideUnbuyable, type UnbuyableFacts } from "./decide";
+import { autoRefundDue, configFromEnv, decideUnbuyable, type UnbuyableFacts } from "./decide";
 
-const cfg = { afterDays: 7, verdictMaxAgeHours: 72 };
+const cfg = { afterDays: 5 };
 const NOW = new Date("2026-12-26T10:00:00Z");
-const h = (hours: number) => new Date(NOW.getTime() - hours * 3_600_000);
+const ago = (days: number) => new Date(NOW.getTime() - days * 86_400_000);
 
 const facts = (over: Partial<UnbuyableFacts> = {}): UnbuyableFacts => ({
   now: NOW,
   channel: "SHOPIFY",
   unitState: "ORDERED",
-  pairsOnLine: 1,
   orderOpen: true,
-  personOnIt: false,
-  handledAt: null,
-  verdict: { status: "no_sellers", reason: "rebuy_sold_out", decidedAt: h(2) },
-  cancelMailSentAt: h(24 * 8),
+  pairsOnLine: 1,
+  linked: false,
+  buyInProgress: false,
+  questionOnPair: false,
+  cancelMailSentAt: ago(6),
+  canMail: true,
   ...over,
 });
 
 describe("decideUnbuyable", () => {
-  it("refunds a pair nobody can buy once the wait since the mail is over", () => {
+  it("refunds a pair nothing is linked to, 5 days after the customer was told", () => {
     expect(decideUnbuyable(facts(), cfg).act).toBe("REFUND");
+    expect(decideUnbuyable(facts({ cancelMailSentAt: ago(5.01) }), cfg).act).toBe("REFUND");
   });
 
-  it("waits until 7 days after the mail, not after the cancellation", () => {
-    const d = decideUnbuyable(facts({ cancelMailSentAt: h(24 * 3) }), cfg);
+  it("waits during the 5 days and says until when", () => {
+    const d = decideUnbuyable(facts({ cancelMailSentAt: ago(2) }), cfg);
     expect(d.act).toBe("WAIT");
-    expect(d.act === "WAIT" && d.dueAt?.toISOString()).toBe("2026-12-30T10:00:00.000Z");
-    expect(decideUnbuyable(facts({ cancelMailSentAt: h(24 * 7 - 1) }), cfg).act).toBe("WAIT");
-    expect(decideUnbuyable(facts({ cancelMailSentAt: h(24 * 7 + 1) }), cfg).act).toBe("REFUND");
+    expect(d.act === "WAIT" && d.dueAt?.toISOString()).toBe("2026-12-29T10:00:00.000Z");
   });
 
-  it("never refunds before the customer was told", () => {
+  it("tells the customer first when the 'looking for another seller' mail never left, and only then waits", () => {
     const d = decideUnbuyable(facts({ cancelMailSentAt: null }), cfg);
-    expect(d.act).toBe("PERSON");
+    expect(d).toMatchObject({ act: "MAIL_FIRST" });
+    expect(d.act === "MAIL_FIRST" && d.dueAt.toISOString()).toBe("2026-12-31T10:00:00.000Z");
+    expect(decideUnbuyable(facts({ cancelMailSentAt: null, canMail: false }), cfg).act).toBe("PERSON");
   });
 
-  it("leaves a price decision to a person: a seller exists above the cap", () => {
-    const d = decideUnbuyable(facts({ verdict: { status: "too_expensive", reason: "rebuy_too_expensive", decidedAt: h(1) } }), cfg);
-    expect(d).toMatchObject({ act: "PERSON" });
+  it("does nothing once a purchase is linked again (rebuy, GOAT, manual link)", () => {
+    expect(decideUnbuyable(facts({ linked: true }), cfg).act).toBe("SKIP");
   });
 
-  it("leaves any other block to a person (missing size, no slug, window)", () => {
-    const d = decideUnbuyable(facts({ verdict: { status: "needs_review", reason: "rebuy_no_sku_or_size", decidedAt: h(1) } }), cfg);
-    expect(d).toMatchObject({ act: "PERSON" });
+  it("never refunds under a checkout in progress, nor while a question to Théo is open on the pair", () => {
+    expect(decideUnbuyable(facts({ buyInProgress: true }), cfg).act).toBe("WAIT");
+    expect(decideUnbuyable(facts({ questionOnPair: true }), cfg).act).toBe("WAIT");
   });
 
-  it("waits when the buyer has not looked yet, or its 'no seller' is too old (a seller may be back)", () => {
-    expect(decideUnbuyable(facts({ verdict: null }), cfg).act).toBe("WAIT");
-    expect(decideUnbuyable(facts({ verdict: { status: "no_sellers", reason: "rebuy_sold_out", decidedAt: h(73) } }), cfg).act).toBe("WAIT");
-    expect(decideUnbuyable(facts({ verdict: { status: "no_sellers", reason: "rebuy_sold_out", decidedAt: h(71) } }), cfg).act).toBe("REFUND");
+  it("after a deploy, lets the buyer look once with its new rules (up to a day) before refunding", () => {
+    const since = new Date(NOW.getTime() - 2 * 3_600_000);
+    expect(decideUnbuyable(facts({ since, buyerLookedAt: ago(1) }), cfg).act).toBe("WAIT");
+    expect(decideUnbuyable(facts({ since, buyerLookedAt: new Date(since.getTime() + 60_000) }), cfg).act).toBe("REFUND");
+    expect(decideUnbuyable(facts({ since, buyerLookedAt: null }), cfg).act).toBe("REFUND");
+    expect(decideUnbuyable(facts({ since: ago(1.5), buyerLookedAt: ago(3) }), cfg).act).toBe("REFUND");
   });
 
-  it("stands aside when a person is on the order", () => {
-    expect(decideUnbuyable(facts({ personOnIt: true }), cfg).act).toBe("PERSON");
-  });
-
-  it("pauses 7 days after a person pressed « Client prévenu »", () => {
-    expect(decideUnbuyable(facts({ handledAt: h(24 * 2) }), cfg).act).toBe("WAIT");
-    expect(decideUnbuyable(facts({ handledAt: h(24 * 8) }), cfg).act).toBe("REFUND");
-  });
-
-  it("does not take a line of several pairs: the refund would take the whole line", () => {
+  it("leaves a line of several pairs to a person: the refund would take the whole line", () => {
     expect(decideUnbuyable(facts({ pairsOnLine: 2 }), cfg).act).toBe("PERSON");
   });
 
@@ -73,16 +67,16 @@ describe("decideUnbuyable", () => {
 });
 
 describe("configFromEnv", () => {
-  it("is off unless dry or live is written", () => {
-    expect(configFromEnv({}).mode).toBe("off");
-    expect(configFromEnv({ UNBUYABLE_REFUND: "1" }).mode).toBe("off");
-    expect(configFromEnv({ UNBUYABLE_REFUND: "dry" }).mode).toBe("dry");
-    expect(configFromEnv({ UNBUYABLE_REFUND: " LIVE " }).mode).toBe("live");
+  it("is on by default; off or dry only when written", () => {
+    expect(configFromEnv({}).mode).toBe("live");
+    expect(configFromEnv({ UNBUYABLE_REFUND: "off" }).mode).toBe("off");
+    expect(configFromEnv({ UNBUYABLE_REFUND: "0" }).mode).toBe("off");
+    expect(configFromEnv({ UNBUYABLE_REFUND: " DRY " }).mode).toBe("dry");
   });
 
-  it("has safe defaults and clamps bad numbers", () => {
-    expect(configFromEnv({})).toMatchObject({ afterDays: 7, maxPerPass: 5, verdictMaxAgeHours: 72 });
-    expect(configFromEnv({ UNBUYABLE_REFUND_AFTER_DAYS: "abc", UNBUYABLE_REFUND_MAX: "-3" })).toMatchObject({ afterDays: 7, maxPerPass: 1 });
-    expect(configFromEnv({ UNBUYABLE_REFUND_AFTER_DAYS: "0" }).afterDays).toBe(1);
+  it("waits 5 days by default and clamps bad numbers", () => {
+    expect(configFromEnv({})).toMatchObject({ afterDays: 5, maxPerPass: 5 });
+    expect(configFromEnv({ UNBUYABLE_REFUND_AFTER_DAYS: "abc", UNBUYABLE_REFUND_MAX: "-3" })).toMatchObject({ afterDays: 5, maxPerPass: 1 });
+    expect(autoRefundDue(new Date("2026-12-18T03:18:00Z"), 5).toISOString()).toBe("2026-12-23T03:18:00.000Z");
   });
 });

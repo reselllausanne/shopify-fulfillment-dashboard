@@ -203,7 +203,10 @@ export async function lateUnits(now: Date): Promise<LateUnit[]> {
     orderBy: [{ orderedAt: "asc" }],
     take: 2000,
   });
-  return sortLate(rows.map((u) => toLate(u, now)).filter((u): u is LateUnit => u !== null));
+  // A Shopify pair whose StockX buy was cancelled is the machine's (lib/unbuyableRefund): new seller or refund, with
+  // its own mails. Kept out of the late list and its Gorgias tickets so the SAV never writes a second time.
+  const machineOwned = (u: BookUnit) => u.channel === "SHOPIFY" && u.state === "ORDERED" && u.supplyCancelledAt != null;
+  return sortLate(rows.filter((u) => !machineOwned(u)).map((u) => toLate(u, now)).filter((u): u is LateUnit => u !== null));
 }
 
 /**

@@ -153,7 +153,7 @@ function greeting(name: string, language: MailLanguage): string {
 
 /** Client-facing copy. Never mention StockX. Delay warning does not claim a new purchase. */
 /** What the "refunded" mail needs beyond the case: the money back and whether the rest of the order goes on. */
-export type RefundMailFacts = { amount: number; currency: string; orderContinues: boolean };
+export type RefundMailFacts = { amount: number; currency: string; orderContinues: boolean; promoCode?: string | null };
 
 export function buildCustomerNarrative(
   c: DelayRebuyCase,
@@ -365,6 +365,14 @@ export function buildCustomerNarrative(
               ],
               next: ["Tu n'as rien à faire.", "Le montant arrive sur ton moyen de paiement d'origine sous 3 à 5 jours ouvrés."],
             };
+    const code = refund?.promoCode?.trim();
+    const promo = code
+      ? language === "de"
+        ? `Als Entschuldigung: ${code} gibt dir 10 % auf deine nächste Bestellung (einmal einlösbar, 6 Monate gültig).`
+        : language === "en"
+          ? `To make up for it: ${code} gives you 10 % off your next order (single use, valid 6 months).`
+          : `Pour nous excuser : le code ${code} te donne 10 % sur ta prochaine commande (une fois, valable 6 mois).`
+      : null;
     return {
       kind,
       language,
@@ -373,7 +381,7 @@ export function buildCustomerNarrative(
       headline: copy.headline,
       statusLine: copy.statusLine,
       greeting: hello,
-      bodyParagraphs: copy.body,
+      bodyParagraphs: promo ? [...copy.body, promo] : copy.body,
       nextLines: copy.next,
       activeStepLabel: copy.step,
       etaLabel: copy.label,

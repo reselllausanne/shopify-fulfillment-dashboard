@@ -4,6 +4,7 @@
  * Order lines are cached on disk: lines never change after the sale, and the Shopify
  * API throttle (~150 points) makes re-scanning 400+ orders take minutes.
  */
+import { MAX_LOSS_PCT } from "@/lib/stockxAutoCheckout/types";
 import { stripUsTitlePrefix } from "@/galaxus/kickdb/sizeResolve";
 import path from "node:path";
 import { prisma } from "@/app/lib/prisma";
@@ -745,9 +746,12 @@ export async function buildCancelRebuyJobs(opts: {
     }
     let precheck: string | null = null;
     try {
+      // A rebuy may lose up to MAX_LOSS_PCT (10 %) of the sale, like the checkout's own cap (Théo, 2026-12-19);
+      // the precheck's default floor (+5 % margin) refused rebuys the checkout would have made.
       const p = await precheckStockxBuyability({
         line: { sku, sizeEU, title: m.shopifyProductTitle, saleChf: Number(m.shopifyTotalPrice) || null },
         desiredLane: "STANDARD",
+        marginFloorPct: -MAX_LOSS_PCT,
       });
       precheck = p.status;
     } catch (e: any) {

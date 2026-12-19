@@ -5,94 +5,120 @@ import { runPass, type Candidate, type LoadedCandidate, type PassDeps } from "./
 vi.mock("@/app/lib/prisma", () => ({ prisma: {} }));
 
 const NOW = new Date("2026-12-26T10:00:00Z");
-const live: UnbuyableConfig = { mode: "live", afterDays: 7, maxPerPass: 2, verdictMaxAgeHours: 72 };
+const live: UnbuyableConfig = { mode: "live", afterDays: 5, maxPerPass: 2 };
+const ago = (days: number) => new Date(NOW.getTime() - days * 86_400_000);
 
-const cand = (n: number, cancelledDaysAgo = 9): Candidate => ({
+const cand = (n: number, cancelledDaysAgo: number): Candidate => ({
   unitId: `unit-${n}`,
   orderName: `#80${n}`,
   lineRef: `gid://shopify/LineItem/${n}`,
   productName: "Nike Cortez",
   sizeLabel: "41",
-  supplierRef: `03-X${n}`,
-  supplyCancelledAt: new Date(NOW.getTime() - cancelledDaysAgo * 86_400_000),
+  supplyCancelledAt: ago(cancelledDaysAgo),
   matchId: `match-${n}`,
 });
 
-const due = (n: number, over: Partial<LoadedCandidate["facts"]> = {}, cancelledDaysAgo = 9): LoadedCandidate => ({
+const item = (n: number, over: Partial<LoadedCandidate["facts"]> = {}, cancelledDaysAgo = 9): LoadedCandidate => ({
   candidate: cand(n, cancelledDaysAgo),
-  facts: {
-    channel: "SHOPIFY",
-    unitState: "ORDERED",
-    pairsOnLine: 1,
-    orderOpen: true,
-    personOnIt: false,
-    handledAt: null,
-    verdict: { status: "no_sellers", reason: "rebuy_sold_out", decidedAt: new Date(NOW.getTime() - 3_600_000) },
-    cancelMailSentAt: new Date(NOW.getTime() - 8 * 86_400_000),
-    ...over,
-  },
+  facts: { channel: "SHOPIFY", unitState: "ORDERED", orderOpen: true, pairsOnLine: 1, linked: false, buyInProgress: false, questionOnPair: false, cancelMailSentAt: ago(8), canMail: true, ...over },
 });
 
-const deps = (loaded: LoadedCandidate[], over: Partial<PassDeps> = {}): PassDeps & { refund: ReturnType<typeof vi.fn>; mail: ReturnType<typeof vi.fn> } => ({
-  load: async () => loaded,
-  refund: vi.fn(async () => ({ amount: 238, currency: "CHF", mode: "CANCEL_LINE", repeated: false })),
-  mail: vi.fn(async () => ({ sent: true })),
-  ...over,
-}) as never;
+type Mocked = PassDeps & { [K in keyof PassDeps]: ReturnType<typeof vi.fn> };
+const deps = (loaded: LoadedCandidate[], over: Partial<PassDeps> = {}): Mocked =>
+  ({
+    load: vi.fn(async () => loaded),
+    notice: vi.fn(async () => ({ sent: true })),
+    refund: vi.fn(async () => ({ amount: 238, currency: "CHF", mode: "CANCEL_LINE", repeated: false })),
+    promo: vi.fn(async () => "EXCUSE-ABCDEFGH"),
+    mail: vi.fn(async () => ({ sent: true })),
+    noteSav: vi.fn(async () => true),
+    ...over,
+  }) as never;
 
 describe("runPass", () => {
   it("does nothing when off", async () => {
-    const d = deps([due(1)]);
-    const r = await runPass(d, { ...live, mode: "off" }, NOW);
-    expect(r.considered).toBe(0);
+    const d = deps([item(1)]);
+    await runPass(d, { ...live, mode: "off" }, NOW);
+    expect(d.load).not.toHaveBeenCalled();
     expect(d.refund).not.toHaveBeenCalled();
   });
 
-  it("dry run reports what it would refund and touches nothing", async () => {
-    const d = deps([due(1), due(2, { personOnIt: true })]);
-    const r = await runPass(d, { ...live, mode: "dry" }, NOW);
-    expect(r.wouldRefund.map((l) => l.order)).toEqual(["#801"]);
-    expect(r.people.map((l) => l.order)).toEqual(["#802"]);
-    expect(d.refund).not.toHaveBeenCalled();
-    expect(d.mail).not.toHaveBeenCalled();
-  });
-
-  it("live: refunds the line with a stable key, then writes to the customer once", async () => {
-    const d = deps([due(1)]);
+  it("refunds, makes the code, then writes one mail with the amount and the code", async () => {
+    const d = deps([item(1)]);
     const r = await runPass(d, live, NOW);
-    expect(d.refund).toHaveBeenCalledTimes(1);
     expect(d.refund.mock.calls[0][0].unitId).toBe("unit-1");
     expect(d.refund.mock.calls[0][1]).toContain("Remboursement automatique");
-    expect(d.mail).toHaveBeenCalledWith(expect.objectContaining({ unitId: "unit-1" }), { amount: 238, currency: "CHF", orderContinues: true });
-    expect(r.refunded).toHaveLength(1);
-    expect(r.refunded[0].text).toContain("238.00 CHF");
-    expect(r.refunded[0].text).toContain("client prévenu par mail");
+    expect(d.mail).toHaveBeenCalledTimes(1);
+    expect(d.mail).toHaveBeenCalledWith(expect.objectContaining({ unitId: "unit-1" }), { amount: 238, currency: "CHF", orderContinues: true, promoCode: "EXCUSE-ABCDEFGH" });
+    expect(r.refunded[0].text).toBe("238.00 CHF remboursés, client prévenu par mail (code EXCUSE-ABCDEFGH)");
   });
 
-  it("says the whole order goes when the last line was refunded", async () => {
-    const d = deps([due(1)], { refund: vi.fn(async () => ({ amount: 526, currency: "CHF", mode: "CANCEL_ORDER", repeated: false })) });
+  it("says the order is over when the last line was refunded", async () => {
+    const d = deps([item(1)], { refund: vi.fn(async () => ({ amount: 526, currency: "CHF", mode: "CANCEL_ORDER", repeated: false })) });
     await runPass(d, live, NOW);
     expect(d.mail).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ orderContinues: false }));
   });
 
+  it("never writes twice: a refund already done (SAV or an earlier pass) sends no mail and no code", async () => {
+    const d = deps([item(1)], { refund: vi.fn(async () => ({ amount: 238, currency: "CHF", mode: "CANCEL_LINE", repeated: true })) });
+    const r = await runPass(d, live, NOW);
+    expect(d.promo).not.toHaveBeenCalled();
+    expect(d.mail).not.toHaveBeenCalled();
+    expect(r.refunded[0].text).toContain("déjà remboursés");
+  });
+
+  it("a refusal (line refunded by hand, shipped…) sends nothing and the next pair goes on", async () => {
+    const refund = vi.fn().mockRejectedValueOnce(new Error("Cet article a déjà été annulé depuis la fiche")).mockResolvedValueOnce({ amount: 100, currency: "CHF", mode: "CANCEL_LINE", repeated: false });
+    const d = deps([item(1, {}, 20), item(2, {}, 15)], { refund });
+    const r = await runPass(d, live, NOW);
+    expect(r.errors[0].text).toContain("déjà été annulé");
+    expect(d.mail).toHaveBeenCalledTimes(1);
+    expect(d.mail.mock.calls[0][0].unitId).toBe("unit-2");
+  });
+
+  it("without a code (shop refused), the mail still leaves and the report says why", async () => {
+    const d = deps([item(1)], { promo: vi.fn(async () => Promise.reject(new Error("code promo non créé : Access denied"))) });
+    const r = await runPass(d, live, NOW);
+    expect(d.mail).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ promoCode: null }));
+    expect(r.refunded[0].text).toContain("Access denied");
+  });
+
+  it("tells the customer first when the cancel mail never left, and refunds nothing yet", async () => {
+    const d = deps([item(1, { cancelMailSentAt: null })]);
+    const r = await runPass(d, live, NOW);
+    expect(d.notice).toHaveBeenCalledTimes(1);
+    expect(d.refund).not.toHaveBeenCalled();
+    expect(r.noticed[0].text).toContain("remboursement le 31.12");
+  });
+
   it("caps the refunds of one pass, oldest cancellation first", async () => {
-    const d = deps([due(3, {}, 9), due(1, {}, 20), due(2, {}, 15)]);
+    const d = deps([item(3, {}, 9), item(1, {}, 20), item(2, {}, 15)]);
     const r = await runPass(d, live, NOW);
     expect(d.refund.mock.calls.map((c) => c[0].unitId)).toEqual(["unit-1", "unit-2"]);
-    expect(r.refunded).toHaveLength(2);
     expect(r.waiting.map((l) => l.order)).toEqual(["#803"]);
   });
 
-  it("a refusal goes to the errors, the other orders go on, a failed mail does not undo the refund", async () => {
-    const refund = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("La boutique a refusé"))
-      .mockResolvedValueOnce({ amount: 100, currency: "CHF", mode: "CANCEL_LINE", repeated: false });
-    const mail = vi.fn().mockRejectedValue(new Error("postmark down"));
-    const r = await runPass({ load: async () => [due(1, {}, 20), due(2, {}, 15)], refund, mail } as never, live, NOW);
-    expect(r.errors).toHaveLength(1);
-    expect(r.errors[0].text).toContain("La boutique a refusé");
+  it("dry run touches nothing", async () => {
+    const d = deps([item(1), item(2, { cancelMailSentAt: null }), item(3, { cancelMailSentAt: ago(1) })]);
+    const r = await runPass(d, { ...live, mode: "dry" }, NOW);
+    expect(r.wouldAct).toHaveLength(2);
+    for (const f of [d.refund, d.mail, d.notice, d.promo, d.noteSav]) expect(f).not.toHaveBeenCalled();
+  });
+
+  it("tells the SAV in her « Retard » ticket that the machine has the pair, then that it is refunded", async () => {
+    const d = deps([item(1), item(2, { cancelMailSentAt: ago(1) })]);
+    await runPass(d, live, NOW);
+    const calls = d.noteSav.mock.calls.map((c) => [c[0].unitId, c[1], c[2]]);
+    expect(calls).toContainEqual(["unit-2", "OWNED", expect.stringContaining("Ne rien écrire au client")]);
+    expect(calls).toContainEqual(["unit-2", "OWNED", expect.stringContaining("le 30.12")]);
+    expect(calls).toContainEqual(["unit-1", "REFUNDED", expect.stringContaining("238.00 CHF")]);
+  });
+
+  it("a Gorgias failure never stops the refund nor the mail", async () => {
+    const d = deps([item(1)], { noteSav: vi.fn(async () => Promise.reject(new Error("Gorgias 503"))) });
+    const r = await runPass(d, live, NOW);
+    expect(d.mail).toHaveBeenCalledTimes(1);
     expect(r.refunded).toHaveLength(1);
-    expect(r.refunded[0].text).toContain("mail en échec");
+    expect(r.errors[0].text).toContain("Gorgias 503");
   });
 });

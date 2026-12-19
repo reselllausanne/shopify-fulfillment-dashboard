@@ -75,7 +75,7 @@ async function run() {
   startOutboundTrackingLoop();
   // Off unless SAV_GORGIAS_TICKETS=1: returns received, stuck parcels and late orders → Gorgias tickets.
   startSavGorgiasLoop();
-  // Off unless UNBUYABLE_REFUND=dry|live: a cancelled StockX buy nobody can buy again is refunded after a wait, the customer told (lib/unbuyableRefund).
+  // On unless UNBUYABLE_REFUND=off: a cancelled StockX buy with nothing linked again after 5 days is refunded, with a mail and a 10 % code (lib/unbuyableRefund).
   startUnbuyableRefundLoop();
   // Off unless PARTNER_PAYOUTS=1: shipped sales of depositor pairs → ledger entries (lib/partnerPayouts).
   startPartnerPayoutsLoop();

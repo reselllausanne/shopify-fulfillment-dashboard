@@ -68,7 +68,11 @@ describe("cancel and refund", () => {
   it("is refused once the parcel left, and offered when our sourcing failed", () => {
     expect(pick(order([line("SHIPPED")]), "CANCEL").verdict).toBe("NO");
     expect(pick(order([line("SUPPLIER_CANCELLED")]), "CANCEL").verdict).toBe("OK");
-    expect(pick(order([line("SUPPLIER_CANCELLED")]), "REBUY").verdict).toBe("ASK");
+    // The machine owns a cancelled supply (lib/unbuyableRefund): nothing to ask, nothing to write.
+    const rebuy = pick(order([line("SUPPLIER_CANCELLED")]), "REBUY");
+    expect(rebuy.verdict).toBe("OK");
+    expect(rebuy.title).toMatch(/^Automatique/);
+    expect(rebuy.steps[0]).toMatch(/Ne rien écrire/);
   });
   it("says nothing to do on a cancelled order", () => {
     const a = assessOrder(order([line("REMOVED")], { cancelledAt: "2026-12-05T08:00:00Z", totalRefunded: 150 }), { now: NOW });

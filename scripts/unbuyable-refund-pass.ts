@@ -1,10 +1,10 @@
 /**
  * The unbuyable-pair refund by hand (lib/unbuyableRefund). The background worker runs it every 30 minutes in the
- * daytime when UNBUYABLE_REFUND=dry|live; this script is for looking at one pass first.
+ * daytime (on unless UNBUYABLE_REFUND=off); this script shows what the next pass does.
  *
  *   npx tsx scripts/unbuyable-refund-pass.ts           dry run: reads the order book, writes nothing (no journal line either)
  *   npx tsx scripts/unbuyable-refund-pass.ts --journal dry run, and leaves its line in the job log
- *   --after-days=7   days between the "looking for another seller" mail and the refund
+ *   --after-days=5   days between the "looking for another seller" mail and the refund
  *
  * On the VPS: docker compose exec -T worker-ops-background npx tsx scripts/unbuyable-refund-pass.ts
  * This script never refunds and never writes to a customer, whatever UNBUYABLE_REFUND says.
@@ -25,7 +25,7 @@ async function main() {
     for (const r of rows) console.log(`  ${r.order.padEnd(7)} ${r.pair.slice(0, 52).padEnd(52)} ${r.text}`);
   };
   console.log(`Paires annulées chez le fournisseur : ${report.considered} · délai ${cfg.afterDays} j · ${report.skipped} hors règle`);
-  show("Seraient remboursées", report.wouldRefund);
+  show("Le prochain passage agirait", report.wouldAct);
   show("En attente", report.waiting);
   show("Pour une personne", report.people);
   show("Erreurs", report.errors);
