@@ -8,7 +8,7 @@ import {
   buildClientPreviewText,
 } from "@/lib/stockxDelayRebuy/emails";
 import { customerDelayMailToOverride } from "@/lib/stockxDelayRebuy/flags";
-import { buildCustomerNarrative } from "@/lib/stockxDelayRebuy/narratives";
+import { buildCustomerNarrative, type RefundMailFacts } from "@/lib/stockxDelayRebuy/narratives";
 import type { DelayNarrativeKind } from "@/lib/stockxDelayRebuy/types";
 
 /** StockXStatusEvent.milestoneKey — separate from AWB milestone progression. */
@@ -19,6 +19,7 @@ export const CUSTOMER_DELAY_MILESTONE_KEYS: Record<
   SUPPLIER_CHANGE_DELAY: "CUSTOMER_DELAY_SUPPLIER_CHANGE",
   ORDER_CANCELED: "CUSTOMER_ORDER_CANCELED",
   CANCEL_REBUY_LEGIT: "CUSTOMER_CANCEL_REBUY",
+  CANCEL_REFUNDED: "CUSTOMER_CANCEL_REFUNDED",
 };
 
 export type SendCustomerDelayOptions = {
@@ -35,6 +36,8 @@ export type SendCustomerDelayOptions = {
   testMode?: boolean;
   /** Log only — no Postmark, no emailedAt stamp. */
   dryRun?: boolean;
+  /** CANCEL_REFUNDED only: what was refunded and whether the rest of the order goes on. */
+  refund?: RefundMailFacts;
 };
 
 export type SendCustomerDelayResult = {
@@ -69,7 +72,8 @@ export async function sendCustomerDelayMail(
   const narrative = buildCustomerNarrative(
     c,
     opts.kind,
-    mailLanguageFromLocale(locale) ?? "fr"
+    mailLanguageFromLocale(locale) ?? "fr",
+    opts.refund
   );
 
   const event = await prisma.stockXStatusEvent.upsert({

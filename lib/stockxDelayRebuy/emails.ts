@@ -156,11 +156,16 @@ export function buildClientPreviewHtml(
             </table>
           </td>
         </tr>
-        <tr>
+        ${
+          // A refund has no parcel to follow: the four-step tracker would say "authentication in progress".
+          narrative.kind === "CANCEL_REFUNDED"
+            ? ""
+            : `<tr>
           <td style="background:#ffffff;padding:22px 16px 8px 16px;">
             <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr>${steps}</tr></table>
           </td>
-        </tr>
+        </tr>`
+        }
         <tr>
           <td style="background:#ffffff;padding:8px 18px 0 18px;">
             <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:#f6f6f8;border-radius:12px;">

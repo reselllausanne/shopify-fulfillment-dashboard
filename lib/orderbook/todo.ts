@@ -139,7 +139,7 @@ export function issueOf(u: UnitFacts, now: Date, shelf: ShelfWord = null): TodoI
   // A pair on the shelves serves it: the warehouse picks it, nothing to buy.
   if (shelf === "SERVED") return null;
   if (u.state === "IN_STOCK" && shelf === "SHORT") return { kind: "TO_BUY", text: "Vendue sur stock, plus de paire en rayon." };
-  if (u.supplyCancelledAt && u.state === "ORDERED") return { kind: "SUPPLIER_CANCELLED", text: `Achat annulé par le fournisseur le ${day(u.supplyCancelledAt)} : on cherche un nouveau vendeur (rachat automatique, client prévenu).` };
+  if (u.supplyCancelledAt && u.state === "ORDERED") return { kind: "SUPPLIER_CANCELLED", text: `Achat annulé par le fournisseur le ${day(u.supplyCancelledAt)} : on cherche un nouveau vendeur (rachat automatique, client prévenu). Sans achat lié, remboursement automatique 5 jours après le mail au client.` };
   if (u.state === "ORDERED") return { kind: "TO_BUY", text: age === 0 ? "Pas encore achetée." : `Pas encore achetée, commandée il y a ${age} j.` };
   // The supplier (its account, its mail, the parcel tracking) says delivered, no scan at the desk since: the pair is somewhere.
   if (u.state === "ARRIVED" && u.stateSource !== "SCAN" && u.stateSource !== "OPERATOR" && businessDaysBetween(u.stateAt, now) > ARRIVED_UNSCANNED_AFTER_BUSINESS_DAYS) {
