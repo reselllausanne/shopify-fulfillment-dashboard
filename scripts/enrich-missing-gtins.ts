@@ -55,7 +55,7 @@ async function nextCandidates(after: string, take: number): Promise<Candidate[]>
       ORDER BY p."id"
       LIMIT ${take}
     `;
-  });
+  }, { timeout: 130_000, maxWait: 30_000 });
 }
 
 async function main() {
