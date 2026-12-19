@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import { getPartnerSession } from "@/app/lib/partnerAuth";
+import { dropshippingGuard } from "@/lib/partnerPortal/dropshippingGuard";
 import { isNerPartnerKey } from "@/app/lib/alternativeProducts";
 import { assertMappingIntegrity, normalizeProviderKey } from "@/galaxus/supplier/providerKey";
 import { requestFeedPush } from "@/galaxus/ops/feedPipeline";
@@ -94,6 +95,8 @@ export async function PATCH(
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  const dropshippingBlocked = dropshippingGuard(session);
+  if (dropshippingBlocked) return dropshippingBlocked;
   const isNer = isNerPartnerKey(session.partnerKey);
 
   const { supplierVariantId } = await params;
@@ -146,6 +149,8 @@ export async function DELETE(
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  const dropshippingBlocked = dropshippingGuard(session);
+  if (dropshippingBlocked) return dropshippingBlocked;
   const isNer = isNerPartnerKey(session.partnerKey);
 
   const { supplierVariantId } = await params;

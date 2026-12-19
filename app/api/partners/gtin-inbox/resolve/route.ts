@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import { getPartnerSession } from "@/app/lib/partnerAuth";
+import { dropshippingGuard } from "@/lib/partnerPortal/dropshippingGuard";
 import { assertMappingIntegrity, buildProviderKey, normalizeProviderKey } from "@/galaxus/supplier/providerKey";
 import { inboxRowSupplierVariantId } from "@/app/lib/partnerImport";
 import { normalizeSize, normalizeSku, validateGtin } from "@/app/lib/normalize";
@@ -20,6 +21,8 @@ export async function POST(request: NextRequest) {
     if (!session) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+    const dropshippingBlocked = dropshippingGuard(session);
+    if (dropshippingBlocked) return dropshippingBlocked;
 
     const body = (await request.json()) as ResolveBody;
     const rowId = body.rowId?.trim() ?? "";

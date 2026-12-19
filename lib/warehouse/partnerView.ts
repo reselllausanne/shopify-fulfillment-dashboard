@@ -85,7 +85,10 @@ const STATUS_SQL = Prisma.sql`
     ELSE 'STORED'
   END`;
 
-const owned = (partnerId: string) => Prisma.sql`u."ownerPartnerId" = ${partnerId} AND u."ownerKind" = 'PARTNER'`;
+// A scan removed from its lot before closing (movement VOID_SCAN) was never a pair of the depositor's: it must not
+// show up in his stock, his counts or his « sorties ».
+const owned = (partnerId: string) =>
+  Prisma.sql`u."ownerPartnerId" = ${partnerId} AND u."ownerKind" = 'PARTNER' AND NOT EXISTS (SELECT 1 FROM "WarehouseMovement" vm WHERE vm."unitId" = u."id" AND vm."type" = 'VOID_SCAN')`;
 
 /** The channel status is the application's business (env switches of the channel modules): it hands a reader over. */
 export type PartnerChannelView = { id: string; name: string; active: boolean; note: string };
