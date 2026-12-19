@@ -5,7 +5,7 @@
  * - product: tag `test-retours`, not published on any sales channel (not visible on the storefront)
  * - order: created paid (manual transaction), tag `test-retours`, no e-mail sent to anybody
  *
- * Usage: npx tsx scripts/create-returns-test-order.ts [email] [countryCode]
+ * Usage: [PAIRS=3] [PRODUCT_ID=gid://...] npx tsx scripts/create-returns-test-order.ts [email] [countryCode]
  * Clean up afterwards: cancel the order and archive the product (both carry the tag `test-retours`).
  */
 import "dotenv/config";
@@ -14,6 +14,9 @@ import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 const EMAIL = process.argv[2] || "contact@resell-lausanne.ch";
 const COUNTRY = (process.argv[3] || "CH").toUpperCase();
 const TAG = "test-retours";
+// Number of pairs (order lines, one per size) in the order: 1 to 3. Default 1.
+const PAIRS = Math.min(3, Math.max(1, Number(process.env.PAIRS || 1)));
+const SIZES = ["42", "43", "44"];
 
 type UserError = { field?: string[] | null; message?: string | null };
 
@@ -71,7 +74,7 @@ async function main() {
         productType: "Test",
         status: "ACTIVE",
         tags: [TAG],
-        productOptions: [{ name: "Taille", values: [{ name: "42" }, { name: "43" }] }],
+        productOptions: [{ name: "Taille", values: SIZES.map((name) => ({ name })) }],
       },
     }
   );
@@ -79,9 +82,10 @@ async function main() {
   const product = created.productCreate.product!;
   console.log("product", product.id, product.handle, product.variants.nodes.map((v) => v.title));
 
-  // productCreate with options makes the first value only; add the second size.
+  // productCreate with options makes the first value only; add the missing sizes.
   let variants = product.variants.nodes;
-  if (!variants.some((v) => v.title === "43")) {
+  const missing = SIZES.filter((size) => !variants.some((v) => v.title === size));
+  if (missing.length) {
     const added = await gql<{
       productVariantsBulkCreate: {
         productVariants?: Array<{ id: string; title: string; inventoryItem: { id: string } }> | null;
@@ -96,7 +100,7 @@ async function main() {
       }`,
       {
         productId: product.id,
-        variants: [{ optionValues: [{ optionName: "Taille", name: "43" }], price: "1.00" }],
+        variants: missing.map((size) => ({ optionValues: [{ optionName: "Taille", name: size }], price: "1.00" })),
       }
     );
     assertNoErrors("productVariantsBulkCreate", added.productVariantsBulkCreate.userErrors);
@@ -151,7 +155,7 @@ async function main() {
   );
   console.log("published on channels:", pubs.product.resourcePublicationsCount.count);
 
-  const size42 = variants.find((v) => v.title === "42") ?? variants[0];
+  const orderedVariants = SIZES.slice(0, PAIRS).map((size) => variants.find((v) => v.title === size)!);
   // orderCreate (write_orders): the app has no draft-order scope. Paid by a manual transaction, no e-mail.
   const placed = await gql<{
     orderCreate: { order?: { id: string; name: string } | null; userErrors: UserError[] };
@@ -165,10 +169,10 @@ async function main() {
         currency: "CHF",
         tags: [TAG],
         note: "Commande de test du portail retours. A annuler apres les essais.",
-        lineItems: [{ variantId: size42.id, quantity: 1 }],
+        lineItems: orderedVariants.map((v) => ({ variantId: v.id, quantity: 1 })),
         financialStatus: "PAID",
         transactions: [
-          { kind: "SALE", status: "SUCCESS", gateway: "manual", amountSet: { shopMoney: { amount: "1.00", currencyCode: "CHF" } } },
+          { kind: "SALE", status: "SUCCESS", gateway: "manual", amountSet: { shopMoney: { amount: String(PAIRS) + ".00", currencyCode: "CHF" } } },
         ],
         shippingAddress: {
           firstName: "Test",
@@ -219,7 +223,7 @@ async function main() {
   console.log("\nTEST ORDER READY");
   console.log("  order number:", order.name);
   console.log("  e-mail:      ", EMAIL);
-  console.log("  sizes:        42 (ordered), 43 (replacement), stock 5 each, CHF 1.00");
+  console.log(`  pairs:        ${orderedVariants.map((v) => v.title).join(", ")} (sizes ${SIZES.join("/")}, stock 5 each, CHF 1.00 each)`);
 }
 
 main().catch((e) => {
