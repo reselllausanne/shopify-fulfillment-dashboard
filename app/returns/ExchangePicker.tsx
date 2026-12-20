@@ -70,6 +70,7 @@ export function ExchangePicker({
   const [variantsLoading, setVariantsLoading] = useState<Record<string, boolean>>({});
   // A request token so a slow earlier search never overwrites a newer one.
   const reqToken = useRef(0);
+  const resultsByQuery = useRef(new Map<string, CatalogProduct[]>());
 
   useEffect(() => {
     if (sizeReason) setMode("size");
@@ -78,8 +79,16 @@ export function ExchangePicker({
   // The "other pair" tab: load the available catalogue once, then search as the customer types.
   useEffect(() => {
     if (mode !== "other") return;
-    const q = query.trim();
+    const typed = query.trim().toLowerCase();
+    const q = typed.length >= 2 ? typed : "";
     const token = ++reqToken.current;
+    const known = resultsByQuery.current.get(q);
+    if (known) {
+      setProducts(known);
+      setSearching(false);
+      if (!q) setBrowseLoaded(true);
+      return;
+    }
     setSearching(true);
     const run = () => {
       void fetch("/api/shopify/returns/catalog-search", {
@@ -89,8 +98,10 @@ export function ExchangePicker({
       })
         .then((r) => r.json())
         .then((data) => {
+          const list: CatalogProduct[] = Array.isArray(data?.products) ? data.products : [];
+          if (data?.success !== false) resultsByQuery.current.set(q, list);
           if (token !== reqToken.current) return;
-          setProducts(Array.isArray(data?.products) ? data.products : []);
+          setProducts(list);
           if (!q) setBrowseLoaded(true);
         })
         .catch(() => {
@@ -101,7 +112,7 @@ export function ExchangePicker({
         });
     };
     // Browse (empty query) fires at once; typing is debounced so autocomplete feels instant but light.
-    const delay = q.length ? 160 : 0;
+    const delay = q.length ? 200 : 0;
     const handle = window.setTimeout(run, delay);
     return () => window.clearTimeout(handle);
   }, [mode, query, orderNumber, email]);
@@ -134,7 +145,7 @@ export function ExchangePicker({
     [sizeOptions, currentSize, reason]
   );
 
-  const emptySearch = Boolean(query.trim()) && !searching && browseLoaded && products.length === 0;
+  const emptySearch = query.trim().length >= 2 && !searching && browseLoaded && products.length === 0;
 
   return (
     <div className="space-y-3">
@@ -214,7 +225,7 @@ export function ExchangePicker({
           </label>
 
           <p className="text-xs text-neutral-500">
-            {query.trim() ? copy.catalogResultsLabel : copy.catalogBrowseLabel}
+            {query.trim().length >= 2 ? copy.catalogResultsLabel : copy.catalogBrowseLabel}
           </p>
 
           {emptySearch ? <p className="text-sm text-neutral-500">{copy.catalogSearchEmpty}</p> : null}

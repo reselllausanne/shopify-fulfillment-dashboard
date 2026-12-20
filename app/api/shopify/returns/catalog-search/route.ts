@@ -125,7 +125,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: true, variants }, { status: 200, headers });
     }
     const q = String(body?.q ?? "").trim();
-    const products = q.length >= 1 ? await searchShopCatalog(q, 24) : await browseShopCatalog(24);
+    const products = q.length >= 2 ? await searchShopCatalog(q) : await browseShopCatalog(24);
     return NextResponse.json({ success: true, products }, { status: 200, headers });
   } catch (error: unknown) {
     if (error instanceof ShopifyReturnRequestError) {
