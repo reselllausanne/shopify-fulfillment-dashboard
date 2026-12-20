@@ -36,7 +36,6 @@ export const WAREHOUSE_NAV: NavEntry[] = [
   { group: "Stock", href: "/warehouse/boites", label: "Boîtes", short: "Boîtes", icon: icon("M3 7.5h18v12H3v-12Zm0 0L5.5 4h13L21 7.5M9.5 11.5h5") },
   { group: "Stock", href: "/warehouse/prix", label: "Prix du stock", short: "Prix", icon: icon("M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8ZM7.5 7.5h.01") },
   { group: "Stock", href: "/warehouse/locations", label: "Emplacements", short: "Emplacements", icon: icon("M12 21s7-6.2 7-11.5A7 7 0 0 0 5 9.5C5 14.8 12 21 12 21Zm0-9a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z") },
-  { group: "Stock", href: "/warehouse/galaxus", label: "Sur Galaxus", short: "Galaxus", icon: icon("M4 4h16v16H4zM4 9h16M9 9v11") },
   { group: "Stock", href: "/warehouse/exceptions", label: "Écarts", short: "Écarts", icon: icon("M12 9v4m0 4h.01M10.3 3.9 2.6 17.5A2 2 0 0 0 4.3 20.5h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z") },
 ];
 

@@ -18,8 +18,6 @@ import { setSaleLineSource } from "@/lib/warehouse/saleLines";
 import { setCatalogPriceSource } from "@/lib/warehouse/sales";
 import { setShippingSource } from "@/lib/warehouse/shipping";
 import { setShopStockSource } from "@/lib/warehouse/shopStock";
-import { setMarketCatalogReport } from "@/lib/warehouse/marketCatalogHook";
-import { getWarehouseGalaxusReport } from "@/lib/warehouseCatalog/report";
 import { setSurplusSource } from "@/lib/warehouse/surplus";
 import { channelSaleLineSource } from "@/lib/warehouseOrders/source";
 import { shippingSource } from "@/lib/warehouseShipping/source";
@@ -110,8 +108,6 @@ setVoidedUnitListener((db, facts) => undoSupplierReceiptOfVoidedUnit(db, facts))
  * copies it. The warehouse module only receives the lines; it reads no shop table itself.
  */
 setShopStockSource(shopStockSource);
-// « Sur Galaxus » (read only): each barcode on the shelf and where it stands on Galaxus (lib/warehouseCatalog).
-setMarketCatalogReport(getWarehouseGalaxusReport);
 // The shipping screen: every line still to ship on every channel, read-only.
 setShippingSource(shippingSource);
 // The order book's side of « this pair has no order any more » (packing and reception desks).
