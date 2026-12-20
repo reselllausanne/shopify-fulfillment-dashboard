@@ -1,22 +1,25 @@
 /**
  * Live view of the public shop for the returns portal, so a customer can pick another pair to exchange.
  *
- * One source, one cache: the public products.json (same catalogue the storefront lists). We page through it once,
- * build an in-memory index (title, image, price, sizes, availability) and keep it ~2 min. Everything else is local:
- * - browseShopCatalog(): the available catalogue to propose pairs before the customer types;
- * - searchShopCatalog(q): instant title match, no network per keystroke;
- * - fetchShopProductVariants(handle): the sizes of one product, straight from the index.
+ * - searchShopCatalog(q): the storefront's own predictive search (/search/suggest.json), so results and ranking are
+ *   exactly what the customer gets in the shop search bar. The catalogue is ~20k products: indexing it locally is not
+ *   an option. Cached per query, in-flight dedup, retry on throttle.
+ * - browseShopCatalog(): newest available pairs (products.json page 1), cached, to propose pairs before typing.
+ * - fetchShopProductVariants(handle): sizes of one product from the Admin API (authenticated, not throttled like the
+ *   public products/<handle>.js), cached briefly.
  *
- * Why not products/<handle>.js or search/suggest.json: the shop rate-limits those per connection (HTTP 429), and a
- * long-lived server hitting them on every keystroke / card throttles itself. products.json is one cached read.
- * Stock can move, but the real availability and price are re-checked server-side when the exchange is previewed or
- * opened; a couple of minutes stale in the picker is fine.
+ * Stock can move: the real availability and price are re-checked server-side when the exchange is previewed/opened.
  */
 
+import { shopifyGraphQL } from "@/lib/shopifyAdmin";
+
 const SHOP_ORIGIN = "https://www.resell-lausanne.ch";
-const PAGE_SIZE = 250;
-const MAX_PAGES = 8; // up to ~2000 products
-const CACHE_TTL_MS = 120_000;
+const SUGGEST_LIMIT = 10; // Shopify predictive search maximum
+const BROWSE_PAGE_SIZE = 250;
+const SEARCH_TTL_MS = 5 * 60_000;
+const BROWSE_TTL_MS = 10 * 60_000;
+const VARIANTS_TTL_MS = 60_000;
+const MAX_CACHE_ENTRIES = 500;
 
 export type ShopCatalogVariant = {
   variantId: string;
@@ -27,7 +30,6 @@ export type ShopCatalogVariant = {
   available: boolean;
 };
 
-/** A product card in the search / browse list (sizes travel with it but the list UI ignores them until opened). */
 export type ShopCatalogProduct = {
   productId: string;
   handle: string;
@@ -36,165 +38,244 @@ export type ShopCatalogProduct = {
   price: number | null;
 };
 
-type IndexedProduct = ShopCatalogProduct & {
-  titleLower: string;
-  variants: ShopCatalogVariant[];
+type CacheEntry<T> = { at: number; value: T };
+
+const globalForCatalog = globalThis as typeof globalThis & {
+  __shopCatalogCache?: Map<string, CacheEntry<unknown>>;
+  __shopCatalogInflight?: Map<string, Promise<unknown>>;
 };
+const cache = (globalForCatalog.__shopCatalogCache ??= new Map());
+const inflight = (globalForCatalog.__shopCatalogInflight ??= new Map());
+
+/** Fresh hit, else one shared load; a failed load (null) falls back to the stale value instead of an empty list. */
+async function cached<T>(key: string, ttlMs: number, load: () => Promise<T | null>): Promise<T | null> {
+  const hit = cache.get(key) as CacheEntry<T> | undefined;
+  if (hit && Date.now() - hit.at < ttlMs) return hit.value;
+  const pending = inflight.get(key) as Promise<T | null> | undefined;
+  if (pending) return pending;
+  const run = load()
+    .then((value) => {
+      if (value == null) return hit?.value ?? null;
+      if (cache.size >= MAX_CACHE_ENTRIES) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) cache.delete(oldest);
+      }
+      cache.set(key, { at: Date.now(), value });
+      return value;
+    })
+    .finally(() => inflight.delete(key));
+  inflight.set(key, run);
+  return run;
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** null on failure (throttle/network) so the caller can keep a stale value. */
+async function shopJson<T>(url: string): Promise<T | null> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch(url, {
+        headers: {
+          Accept: "application/json",
+          "Accept-Language": "fr-CH,fr;q=0.9",
+          "User-Agent":
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36",
+        },
+        signal: AbortSignal.timeout(8000),
+        cache: "no-store",
+      });
+      if (res.ok) return ((await res.json().catch(() => null)) as T | null) ?? null;
+      if (res.status !== 429 && res.status < 500) return null;
+    } catch {
+      // network / timeout: retry
+    }
+    await sleep(400 * (attempt + 1));
+  }
+  return null;
+}
+
+function money(raw: unknown): number | null {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return Number(n.toFixed(2));
+}
+
+const ALIASES: Record<string, string> = {
+  af1: "air force 1",
+  nb: "new balance",
+  yzy: "yeezy",
+};
+
+/** What customers type → what the shop titles say: "aj5"/"jordan5" → "jordan 5", "af1" → "air force 1". */
+export function normalizeCatalogQuery(query: string): string {
+  return String(query ?? "")
+    .toLowerCase()
+    .trim()
+    .slice(0, 80)
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((token) => {
+      if (ALIASES[token]) return ALIASES[token];
+      const aj = token.match(/^aj(\d{1,2})$/);
+      if (aj) return `jordan ${aj[1]}`;
+      const glued = token.match(/^([a-z]{3,})(\d+)$/);
+      if (glued) return `${glued[1]} ${glued[2]}`;
+      return token;
+    })
+    .join(" ");
+}
+
+type SuggestJson = {
+  resources?: {
+    results?: {
+      products?: Array<{
+        id?: number;
+        handle?: string;
+        title?: string;
+        price?: string;
+        price_min?: string;
+        available?: boolean;
+        image?: string | null;
+        featured_image?: { url?: string | null } | null;
+      }>;
+    };
+  };
+};
+
+function absoluteImage(url: string | null | undefined): string | null {
+  const raw = String(url ?? "").trim();
+  if (!raw) return null;
+  return raw.startsWith("//") ? `https:${raw}` : raw;
+}
+
+/** The shop's own search: same results and ranking as the storefront search bar, available pairs only. */
+export async function searchShopCatalog(query: string, limit = SUGGEST_LIMIT): Promise<ShopCatalogProduct[]> {
+  const q = normalizeCatalogQuery(query);
+  if (q.length < 2) return [];
+  const params = new URLSearchParams({
+    q,
+    "resources[type]": "product",
+    "resources[limit]": String(SUGGEST_LIMIT),
+    "resources[options][unavailable_products]": "hide",
+  });
+  const products = await cached(`search:${q}`, SEARCH_TTL_MS, async () => {
+    const data = await shopJson<SuggestJson>(`${SHOP_ORIGIN}/search/suggest.json?${params}`);
+    const raw = data?.resources?.results?.products;
+    if (!raw) return null;
+    return raw
+      .filter((p) => p.handle && p.id && p.available !== false)
+      .map((p) => ({
+        productId: `gid://shopify/Product/${p.id}`,
+        handle: p.handle!,
+        title: p.title || p.handle!,
+        imageUrl: absoluteImage(p.featured_image?.url ?? p.image),
+        price: money(p.price_min ?? p.price),
+      }));
+  });
+  return (products ?? []).slice(0, Math.max(1, limit));
+}
 
 type ProductsJson = {
   products?: Array<{
     id?: number;
     title?: string;
     handle?: string;
+    product_type?: string | null;
     images?: Array<{ src?: string }>;
-    variants?: Array<{
-      id?: number;
-      title?: string | null;
-      option1?: string | null;
-      sku?: string | null;
-      price?: string | number | null;
-      available?: boolean;
-    }>;
+    variants?: Array<{ price?: string | null; available?: boolean }>;
   }>;
 };
 
-/** Major units already (e.g. "134.00" → 134). products.json gives prices as major-unit strings. */
-function moneyMajor(raw: number | string | null | undefined): number | null {
-  const n = Number(raw);
-  if (!Number.isFinite(n) || n < 0) return null;
-  return Number(n.toFixed(2));
+const PAIR_TYPE_RE = /sneaker|shoe|chaussure|schuh|boot|slide/i;
+
+/** Newest available pairs (shoes only, the shop also sells streetwear and collectibles), before the customer types. */
+export async function browseShopCatalog(limit = 24): Promise<ShopCatalogProduct[]> {
+  const products = await cached("browse:pairs", BROWSE_TTL_MS, async () => {
+    const data = await shopJson<ProductsJson>(`${SHOP_ORIGIN}/products.json?limit=${BROWSE_PAGE_SIZE}&page=1`);
+    if (!data?.products) return null;
+    const out: ShopCatalogProduct[] = [];
+    for (const p of data.products) {
+      if (!p.handle || !p.id || !PAIR_TYPE_RE.test(p.product_type ?? "")) continue;
+      const prices = (p.variants ?? [])
+        .filter((v) => v.available)
+        .map((v) => money(v.price))
+        .filter((n): n is number => n != null);
+      if (!prices.length) continue;
+      out.push({
+        productId: `gid://shopify/Product/${p.id}`,
+        handle: p.handle,
+        title: p.title || p.handle,
+        imageUrl: p.images?.[0]?.src ?? null,
+        price: Math.min(...prices),
+      });
+    }
+    return out;
+  });
+  return (products ?? []).slice(0, Math.max(1, limit));
 }
 
-const globalForCatalog = globalThis as typeof globalThis & {
-  __shopCatalogIndex?: { at: number; products: IndexedProduct[] } | null;
-  __shopCatalogInflight?: Promise<IndexedProduct[]> | null;
-};
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-/** null = request failed (throttle/network): caller should retry, not treat as end of catalogue. [] = genuine end. */
-async function fetchPageOnce(page: number): Promise<NonNullable<ProductsJson["products"]> | null> {
-  try {
-    const res = await fetch(`${SHOP_ORIGIN}/products.json?limit=${PAGE_SIZE}&page=${page}`, {
-      headers: {
-        Accept: "application/json",
-        "Accept-Language": "fr-CH,fr;q=0.9",
-        "User-Agent":
-          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36",
-      },
-      signal: AbortSignal.timeout(10_000),
-      cache: "no-store",
-    });
-    if (res.status === 429 || !res.ok) return null;
-    const data = (await res.json().catch(() => null)) as ProductsJson | null;
-    return data?.products ?? [];
-  } catch {
-    return null;
+const PRODUCT_VARIANTS_BY_HANDLE = /* GraphQL */ `
+  query ExchangeCatalogVariants($q: String!) {
+    products(first: 1, query: $q) {
+      nodes {
+        handle
+        status
+        variants(first: 250) {
+          nodes {
+            id
+            sku
+            title
+            price
+            availableForSale
+            selectedOptions {
+              name
+              value
+            }
+          }
+        }
+      }
+    }
   }
-}
+`;
 
-function indexProducts(raw: NonNullable<ProductsJson["products"]>): IndexedProduct[] {
-  const out: IndexedProduct[] = [];
-  for (const p of raw) {
-    if (!p.handle || !p.id) continue;
-    const variants: ShopCatalogVariant[] = (p.variants ?? [])
-      .filter((v) => v.id && v.available)
+const HANDLE_RE = /^[a-z0-9][a-z0-9-]{0,254}$/;
+
+/** Sizes of one product that can be sold right now. */
+export async function fetchShopProductVariants(handle: string): Promise<ShopCatalogVariant[]> {
+  const clean = String(handle ?? "").trim().toLowerCase();
+  if (!HANDLE_RE.test(clean)) return [];
+  const variants = await cached(`variants:${clean}`, VARIANTS_TTL_MS, async () => {
+    const { data, errors } = await shopifyGraphQL<{
+      products?: {
+        nodes?: Array<{
+          handle: string;
+          status: string;
+          variants?: {
+            nodes?: Array<{
+              id: string;
+              sku: string | null;
+              title: string | null;
+              price: string | null;
+              availableForSale: boolean;
+              selectedOptions?: Array<{ name?: string; value?: string }> | null;
+            }>;
+          };
+        }>;
+      };
+    }>(PRODUCT_VARIANTS_BY_HANDLE, { q: `handle:${clean}` });
+    if (errors?.length) return null;
+    const product = (data?.products?.nodes ?? []).find((p) => p.handle === clean);
+    if (!product || product.status !== "ACTIVE") return [];
+    return (product.variants?.nodes ?? [])
+      .filter((v) => v.id && v.availableForSale)
       .map((v) => ({
-        variantId: `gid://shopify/ProductVariant/${v.id}`,
+        variantId: v.id,
         sku: v.sku ?? null,
         title: v.title ?? null,
-        optionLabel: v.option1 || v.title || null,
-        unitPrice: moneyMajor(v.price),
+        optionLabel: v.selectedOptions?.[0]?.value || v.title || null,
+        unitPrice: money(v.price),
         available: true,
       }));
-    if (variants.length === 0) continue; // nothing buyable → not an exchange option
-    const prices = variants.map((v) => v.unitPrice).filter((n): n is number => n != null);
-    const title = p.title || p.handle;
-    out.push({
-      productId: `gid://shopify/Product/${p.id}`,
-      handle: p.handle,
-      title,
-      titleLower: title.toLowerCase(),
-      imageUrl: p.images?.[0]?.src ?? null,
-      price: prices.length ? Math.min(...prices) : null,
-      variants,
-    });
-  }
-  return out;
-}
-
-async function buildIndex(): Promise<IndexedProduct[]> {
-  // Sequential, gentle pacing: the shop throttles bursts, so one page at a time with a short gap and a couple of
-  // retries on a throttle. Runs once per cache refresh. A genuinely empty page ends the catalogue.
-  const products: IndexedProduct[] = [];
-  for (let page = 1; page <= MAX_PAGES; page++) {
-    let batch: NonNullable<ProductsJson["products"]> | null = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      batch = await fetchPageOnce(page);
-      if (batch !== null) break;
-      await sleep(500 * (attempt + 1));
-    }
-    if (batch === null) break; // still throttled after retries: keep what we have
-    if (batch.length === 0) break; // end of catalogue
-    products.push(...indexProducts(batch));
-    if (batch.length < PAGE_SIZE) break; // last page
-    await sleep(250);
-  }
-  return products;
-}
-
-async function getIndex(): Promise<IndexedProduct[]> {
-  const now = Date.now();
-  const cached = globalForCatalog.__shopCatalogIndex;
-  if (cached && now - cached.at < CACHE_TTL_MS && cached.products.length) return cached.products;
-  if (globalForCatalog.__shopCatalogInflight) return globalForCatalog.__shopCatalogInflight;
-
-  const inflight = buildIndex()
-    .then((products) => {
-      // Keep the last good index if a refresh came back empty (shop hiccup / throttle).
-      if (products.length) {
-        globalForCatalog.__shopCatalogIndex = { at: Date.now(), products };
-        return products;
-      }
-      return cached?.products ?? [];
-    })
-    .finally(() => {
-      globalForCatalog.__shopCatalogInflight = null;
-    });
-  globalForCatalog.__shopCatalogInflight = inflight;
-  return inflight;
-}
-
-function toCard(p: IndexedProduct): ShopCatalogProduct {
-  return { productId: p.productId, handle: p.handle, title: p.title, imageUrl: p.imageUrl, price: p.price };
-}
-
-/** Instant title match over the cached index: every typed word must appear in the product title. */
-export async function searchShopCatalog(query: string, limit = 24): Promise<ShopCatalogProduct[]> {
-  const q = String(query ?? "").trim().toLowerCase().slice(0, 80);
-  if (q.length < 1) return [];
-  const tokens = q.split(/\s+/).filter(Boolean);
-  const index = await getIndex();
-  const hits: ShopCatalogProduct[] = [];
-  for (const p of index) {
-    if (tokens.every((t) => p.titleLower.includes(t))) {
-      hits.push(toCard(p));
-      if (hits.length >= limit) break;
-    }
-  }
-  return hits;
-}
-
-/** The available catalogue, newest first, to propose pairs before the customer types. */
-export async function browseShopCatalog(limit = 24): Promise<ShopCatalogProduct[]> {
-  const index = await getIndex();
-  return index.slice(0, Math.max(1, limit)).map(toCard);
-}
-
-/** Sizes of one product, available only, straight from the cached index (no extra network). */
-export async function fetchShopProductVariants(handle: string): Promise<ShopCatalogVariant[]> {
-  const clean = String(handle ?? "").trim();
-  if (!clean) return [];
-  const index = await getIndex();
-  return index.find((p) => p.handle === clean)?.variants ?? [];
+  });
+  return variants ?? [];
 }
