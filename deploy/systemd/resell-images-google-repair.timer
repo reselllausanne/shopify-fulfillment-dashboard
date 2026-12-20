@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly Google image_too_small photo repair
+
+[Timer]
+OnCalendar=Mon *-*-* 04:40:00
+Persistent=true
+Unit=resell-images-google-repair.service
+
+[Install]
+WantedBy=timers.target

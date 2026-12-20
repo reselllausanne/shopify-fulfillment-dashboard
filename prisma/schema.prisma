@@ -2736,6 +2736,29 @@ model GalaxusJobQueue {
   @@schema("public")
 }
 
+/// Galaxus « Assortment errors » (supplier portal), downloaded every day (lib/galaxus/assortmentErrors.ts): each
+/// product Galaxus keeps offline and why. Replaced as a whole by each download.
+model GalaxusAssortmentError {
+  providerKey String
+  errorTitle  String
+  further     String   @default("")
+  gtin        String?
+  brand       String?
+  productName String?
+  category    String?
+  errorValue  String?
+  feedField   String?
+  actionType  String?
+  failureDate String?
+  reportDay   String
+  createdAt   DateTime @default(now())
+
+  @@id([providerKey, errorTitle, further])
+  @@index([gtin])
+  @@index([errorTitle])
+  @@schema("public")
+}
+
 model GalaxusExportManifest {
   id                   String   @id @default(uuid())
   runId                String
@@ -4983,6 +5006,53 @@ model WarehouseChannelStockMeta {
   lastError String?
   report    Json?
   updatedAt DateTime  @default(now()) @updatedAt
+
+  @@schema("public")
+}
+
+/// Warehouse stock → Galaxus (lib/warehouseCatalog): per barcode on the shelf, whether it is live on Galaxus and,
+/// when it is not, the reason in plain words. Rewritten by every pass; nothing is ever silently left out.
+model WarehouseGalaxusStatus {
+  gtinKey       String    @id
+  gtin          String
+  name          String    @default("")
+  owners        String    @default("")
+  pairs         Int       @default(0)
+  sellableQty   Int       @default(0)
+  /// LIVE | WAITING | NOT_SELLABLE | BLOCKED | MISSING_DATA
+  state         String
+  reason        String?
+  detail        String?
+  /// The ProviderKey Galaxus sells this barcode under, when live.
+  liveKey       String?
+  /// Our own warehouse catalogue row (WHS_<gtin>), when one was made.
+  whsKey        String?
+  masterSeenAt  DateTime?
+  /// First product-file upload that carried whsKey: from then on its stock and price may go out.
+  productSentAt DateTime?
+  stateSince    DateTime  @default(now())
+  checkedAt     DateTime  @default(now())
+  updatedAt     DateTime  @default(now()) @updatedAt
+
+  @@index([state])
+  @@index([whsKey])
+  @@schema("public")
+}
+
+/// Data found online (shop, KickDB, Google…) for a barcode of the warehouse the catalogue lacks: images, brand, name.
+model WarehouseCatalogEnrichment {
+  gtinKey     String    @id
+  /// FOUND | PARTIAL | NOT_FOUND | ERROR
+  status      String
+  brand       String?
+  name        String?
+  images      Json?
+  sources     String?
+  attempts    Int       @default(0)
+  lastTriedAt DateTime?
+  error       String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @default(now()) @updatedAt
 
   @@schema("public")
 }

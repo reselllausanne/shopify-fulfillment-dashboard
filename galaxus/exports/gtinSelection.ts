@@ -8,6 +8,7 @@ import { shouldOmitStxFromGalaxusFeed } from "@/galaxus/exports/stxFeedGate";
 import { hasGalaxusPrimaryImage } from "@/galaxus/exports/variantImagePresence";
 import { gtinCore } from "@/galaxus/exports/gtinElection";
 import { resolveManualLockStock } from "@/inventory/manualLockStock";
+import { isWarehouseSupplier } from "@/galaxus/exports/warehouseSupplier";
 
 export type VariantCandidate = {
   mapping: any;
@@ -18,6 +19,8 @@ export type VariantCandidate = {
   sellPriceExVat: number;
   stock: number;
   updatedAt: Date;
+  /** Our own warehouse row (WHS_): pairs on our shelf. */
+  warehouse?: boolean;
 };
 
 function parseNumber(value: unknown): number | null {
@@ -48,6 +51,7 @@ type CandidateExcludeReason =
   | "INVALID_PRICE"
   | "INVALID_PROVIDER_KEY"
   | "SUPPLIER_BLOCKED"
+  | "WAREHOUSE_PRODUCT_PENDING"
   ;
 
 type AccumulateOptions = {
@@ -72,6 +76,12 @@ type AccumulateOptions = {
   }) => void;
   /** Valid candidate that lost its GTIN to a better one (only multi-supplier GTINs call this). */
   onLoser?: (candidate: VariantCandidate) => void;
+  /**
+   * Stock and price files only: the warehouse ProviderKeys (WHS_) Galaxus already received in a product file. A WHS_
+   * row not in it is left out of the election (the barcode keeps its other offers), so Galaxus never gets a stock or
+   * price line for a product it does not know yet. Absent (product and specs files): every WHS_ row competes.
+   */
+  publishableWarehouseKeys?: ReadonlySet<string>;
 };
 
 function extractSupplierKey(supplierVariantId?: string | null): string | null {
@@ -93,19 +103,29 @@ export type SlimGtinWinner = {
   sellPriceExVat: number;
   stock: number;
   updatedAtMs: number;
+  warehouse?: boolean;
 };
 
 type RankableCandidate = {
   sellPriceExVat: number;
   stock: number;
   updatedAtMs: number;
+  warehouse?: boolean;
 };
 
-function isBetterRankable(
+/**
+ * A warehouse row (WHS_) carries stock only when no other catalogue row puts the barcode on Galaxus
+ * (lib/warehouseCatalog): then it wins the barcode in every file, whatever the price, so the product, price and
+ * stock files all speak of the same ProviderKey. Out of stock it ranks like any row.
+ */
+const warehouseInStock = (c: RankableCandidate) => Boolean(c.warehouse) && c.stock > 0;
+
+export function isBetterRankable(
   candidate: RankableCandidate,
   existing: RankableCandidate,
   preferInStock: boolean
 ): boolean {
+  if (warehouseInStock(candidate) !== warehouseInStock(existing)) return warehouseInStock(candidate);
   if (preferInStock) {
     const existingInStock = existing.stock > 0;
     const candidateInStock = candidate.stock > 0;
@@ -279,6 +299,11 @@ function tryBuildVariantCandidate(
     });
     return null;
   }
+  const warehouse = isWarehouseSupplier({ supplierKey, supplierVariantId: variant?.supplierVariantId, providerKey });
+  if (warehouse && options?.publishableWarehouseKeys && !options.publishableWarehouseKeys.has(providerKey)) {
+    options?.onExclude?.({ reason: "WAREHOUSE_PRODUCT_PENDING", supplierKey, mapping, variant });
+    return null;
+  }
 
   return {
     mapping,
@@ -289,6 +314,7 @@ function tryBuildVariantCandidate(
     sellPriceExVat,
     stock: Number.isFinite(stock) ? stock : 0,
     updatedAt,
+    ...(warehouse ? { warehouse: true } : {}),
   };
 }
 
@@ -329,16 +355,8 @@ export function accumulateBestCandidates(
 
     if (
       isBetterRankable(
-        {
-          sellPriceExVat: candidate.sellPriceExVat,
-          stock: candidate.stock,
-          updatedAtMs: candidate.updatedAt.getTime(),
-        },
-        {
-          sellPriceExVat: existing.sellPriceExVat,
-          stock: existing.stock,
-          updatedAtMs: existing.updatedAt.getTime(),
-        },
+        rankableOf(candidate),
+        rankableOf(existing),
         preferInStock
       )
     ) {
@@ -387,6 +405,7 @@ export function accumulateSlimGtinWinners(
       sellPriceExVat: candidate.sellPriceExVat,
       stock: candidate.stock,
       updatedAtMs: candidate.updatedAt.getTime(),
+      ...(candidate.warehouse ? { warehouse: true } : {}),
     };
     const existing = bestByGtin.get(candidate.gtin);
     if (!existing) {
@@ -422,6 +441,7 @@ function rankableOf(candidate: VariantCandidate): RankableCandidate {
     sellPriceExVat: candidate.sellPriceExVat,
     stock: candidate.stock,
     updatedAtMs: candidate.updatedAt.getTime(),
+    warehouse: Boolean(candidate.warehouse),
   };
 }
 

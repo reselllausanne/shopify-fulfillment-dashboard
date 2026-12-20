@@ -1,6 +1,7 @@
 import { GALAXUS_FEED_SUPPLIER_ALLOWLIST, GALAXUS_FEED_SUPPLIER_BLOCKLIST } from "@/galaxus/config";
 import { accumulateBestCandidates, type VariantCandidate } from "@/galaxus/exports/gtinSelection";
 import { resolveGalaxusRowPriceExVat } from "@/galaxus/exports/offerRowPrice";
+import { isWarehouseSupplier } from "@/galaxus/exports/warehouseSupplier";
 import { FEED_ELIGIBLE_MAPPING_STATUSES } from "@/galaxus/exports/trmExport";
 import { gtinKey } from "@/lib/warehouse/pairChoice";
 import { gtinForms, type Query } from "./load";
@@ -89,6 +90,8 @@ export function catalogPricesFromRows(
   for (const r of rows) {
     for (const k of r.partnerKeys ?? []) if (k) partnerKeys.add(String(k).toLowerCase());
     const supplierKey = r.supplierKey ? String(r.supplierKey).trim().toLowerCase() : null;
+    // Our own warehouse row carries the price of our pair: it is never the market our pair is priced against.
+    if (isWarehouseSupplier({ supplierKey, supplierVariantId: r.supplierVariantId })) continue;
     if (allow.size && !(supplierKey && allow.has(supplierKey))) continue;
     if (supplierKey && block.has(supplierKey)) continue;
     mappings.push({

@@ -35,7 +35,8 @@ export async function rebuyBlockReason(link: RefundLink): Promise<string | null>
     const gtin = normStockGtin(row.orderLine.gtin);
     if (gtin && sale > 0) {
       const variant = await prisma.supplierVariant.findFirst({
-        where: { gtin: { in: [gtin, gtin.padStart(13, "0"), gtin.padStart(14, "0")] } },
+        // Our warehouse rows (whs:) have no buy price: they would hide the « too expensive » check.
+        where: { gtin: { in: [gtin, gtin.padStart(13, "0"), gtin.padStart(14, "0")] }, NOT: { supplierVariantId: { startsWith: "whs:" } } },
         select: { standardBuyPrice: true, expressBuyPrice: true },
       });
       const prices = [variant?.standardBuyPrice, variant?.expressBuyPrice]

@@ -17,11 +17,13 @@ import { xlsxRows } from "./xlsxRows";
  *   GALAXUS_PORTAL_AUTOCLOSE=0       do not close in our base the positions Galaxus no longer lists (on by default)
  */
 
-const DIR = path.join(process.cwd(), ".data", "galaxus-portal");
-const SESSION = path.join(DIR, "session.json");
+export const PORTAL_DIR = path.join(process.cwd(), ".data", "galaxus-portal");
+const DIR = PORTAL_DIR;
+export const PORTAL_SESSION = path.join(DIR, "session.json");
+const SESSION = PORTAL_SESSION;
 const STATUS = path.join(DIR, "status.json");
-const PORTAL = "https://partner.galaxus.ch";
-const UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+export const PORTAL = "https://partner.galaxus.ch";
+export const UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 export type PortalCookie = { name: string; value: string; domain: string; path?: string; expires?: number };
@@ -91,7 +93,7 @@ export function autoPostForm(html: string, base: URL): { action: URL; body: URLS
 }
 
 /** GET a portal URL like a browser: redirects followed, the sign-in form posted back, cookies kept in the jar. */
-async function browse(jar: CookieJar, start: string): Promise<Response> {
+export async function browse(jar: CookieJar, start: string): Promise<Response> {
   let url = new URL(start);
   let method = "GET";
   let body: URLSearchParams | null = null;
@@ -128,7 +130,7 @@ async function browse(jar: CookieJar, start: string): Promise<Response> {
 
 export class SessionExpired extends Error {}
 
-async function readSession(): Promise<PortalCookie[]> {
+export async function readSession(): Promise<PortalCookie[]> {
   try {
     const raw = JSON.parse(await fs.readFile(SESSION, "utf8")) as { cookies?: PortalCookie[] } | PortalCookie[];
     const cookies = Array.isArray(raw) ? raw : raw.cookies ?? [];
@@ -139,7 +141,7 @@ async function readSession(): Promise<PortalCookie[]> {
   }
 }
 
-async function writeJson(file: string, value: unknown, mode = 0o600): Promise<void> {
+export async function writeJson(file: string, value: unknown, mode = 0o600): Promise<void> {
   await fs.mkdir(DIR, { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   await fs.writeFile(tmp, JSON.stringify(value), { mode });
@@ -218,6 +220,19 @@ export function startGalaxusPortalLoop(): void {
       }
     } catch (err) {
       console.error("[galaxus-portal] failed", err instanceof Error ? err.message : String(err));
+    }
+    // Products Galaxus keeps offline, and why (portal « Assortment errors » report): once a day too.
+    try {
+      if (process.env.GALAXUS_ASSORTMENT_ERRORS !== "0") {
+        const { assortmentErrorsDue, downloadAssortmentErrors, loadAssortmentErrorStatus } = await import("./assortmentErrors");
+        const now = new Date();
+        if (zurich(now).hour >= hour && assortmentErrorsDue(now, await loadAssortmentErrorStatus())) {
+          const s = await downloadAssortmentErrors(now);
+          console.info("[galaxus-portal] assortment errors", { day: s.day, products: s.products, lines: s.lines, bySupplier: s.bySupplier, byError: s.byError });
+        }
+      }
+    } catch (err) {
+      console.error("[galaxus-portal] assortment errors failed", err instanceof Error ? err.message : String(err));
     } finally {
       setTimeout(() => void tick(), 20 * 60_000).unref?.();
     }

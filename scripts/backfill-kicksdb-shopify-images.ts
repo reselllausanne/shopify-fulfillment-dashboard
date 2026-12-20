@@ -12,6 +12,11 @@
  *   npx tsx scripts/backfill-kicksdb-shopify-images.ts --limit=20
  *   npx tsx scripts/backfill-kicksdb-shopify-images.ts --limit=20 --handle=air-jordan-1
  *   npx tsx scripts/backfill-kicksdb-shopify-images.ts --limit=20 --apply --confirm=REPLACE_KICKDB_HERO --wait
+ *   --product-ids-file=ids.txt  only these Shopify product ids (one numeric id or gid per line),
+ *                               e.g. offers Google disapproved for image_too_small
+ *   --from-google               same as --product-ids-file, list read live from Google Merchant
+ *   --goat-fallback             when StockX has no usable photo (placeholder only), use the
+ *                               GOAT photo of the exact same style code (pckt cached catalog)
  */
 import "dotenv/config";
 
@@ -36,6 +41,8 @@ import {
   evaluatePostWriteVerification,
   urlMatchLoose,
 } from "@/scripts/lib/kicksdbShopifyPostWrite";
+import { goatHeroCandidates } from "@/scripts/lib/goatHeroCandidate";
+import { fetchGoogleImageTooSmallProductIds } from "@/scripts/lib/googleImageTooSmall";
 
 const APPLY_CONFIRM = "REPLACE_KICKDB_HERO";
 const DEFAULT_LIMIT = 100;
@@ -192,9 +199,35 @@ async function fetchProductView(productGid: string): Promise<ShopifyProductView 
   };
 }
 
+/** StockX's grey "no image" picture, copied to Shopify when StockX has no photo. */
+function isStockxPlaceholderUrl(url: string | null | undefined): boolean {
+  return /product-placeholder-default/i.test(String(url ?? ""));
+}
+
+async function deleteMedia(productId: string, mediaIds: string[]): Promise<void> {
+  if (!mediaIds.length) return;
+  const result = await shopifyGraphQL<{
+    productDeleteMedia: { mediaUserErrors: Array<{ message: string }> } | null;
+  }>(
+    `mutation DropPlaceholderMedia($productId: ID!, $mediaIds: [ID!]!) {
+      productDeleteMedia(productId: $productId, mediaIds: $mediaIds) {
+        mediaUserErrors { message }
+      }
+    }`,
+    { productId, mediaIds },
+    { estimatedQueryCost: 10 }
+  );
+  if (result.errors?.length) throw new Error(result.errors.map((e) => e.message).join("; "));
+  const errors = result.data?.productDeleteMedia?.mediaUserErrors ?? [];
+  if (errors.length) throw new Error(errors.map((e) => e.message).join("; "));
+}
+
 function needsRepair(view: ShopifyProductView): { needs: boolean; reason: string } {
   if (!view.featuredUrl || view.media.length === 0) {
     return { needs: true, reason: "no_featured_media" };
+  }
+  if (isStockxPlaceholderUrl(view.featuredUrl)) {
+    return { needs: true, reason: "featured_stockx_placeholder" };
   }
   const hero: ProductMediaImage = {
     id: view.featuredMediaId ?? "hero",
@@ -362,6 +395,25 @@ async function main() {
   const confirm = stringFlag("confirm");
   const handleFilter = stringFlag("handle")?.trim() || null;
   const brandFilter = stringFlag("brand")?.trim() || null;
+  const idsFile = stringFlag("product-ids-file")?.trim() || null;
+  const goatFallback = hasFlag("goat-fallback");
+  const fromGoogle = hasFlag("from-google");
+  const idFilter: string[] | null = idsFile
+    ? (await readFile(path.resolve(idsFile), "utf8"))
+        .split(/\r?\n/)
+        .map((line) => legacyProductId(line.trim()))
+        .filter((id) => /^\d+$/.test(id))
+    : fromGoogle
+      ? await fetchGoogleImageTooSmallProductIds()
+      : null;
+  if (idFilter && idFilter.length === 0) {
+    if (fromGoogle) {
+      console.info(JSON.stringify({ event: "google.image_too_small.none" }));
+      return;
+    }
+    throw new Error(`No product ids in ${idsFile}`);
+  }
+  if (fromGoogle) console.info(JSON.stringify({ event: "google.image_too_small.products", count: idFilter?.length ?? 0 }));
   const progressPath = path.resolve(
     stringFlag("progress") ?? "tmp/kicksdb-image-backfill-progress.jsonl"
   );
@@ -401,8 +453,9 @@ async function main() {
       AND p."notFound" = false
       AND (${handleFilter}::text IS NULL OR s."shopifyHandle" = ${handleFilter})
       AND (${brandFilter}::text IS NULL OR p."brand" ILIKE ${brandFilter})
+      AND (${idFilter}::text[] IS NULL OR regexp_replace(s."shopifyProductId", '^.*/', '') = ANY(${idFilter}::text[]))
     ORDER BY s."shopifySyncedAt" DESC NULLS LAST, s."updatedAt" DESC
-    LIMIT ${onlyNeedsRepair && !handleFilter ? scanCap : limit}
+    LIMIT ${idFilter ? idFilter.length : onlyNeedsRepair && !handleFilter ? scanCap : limit}
   `;
 
   const counters = {
@@ -451,6 +504,13 @@ async function main() {
 
     const repair = needsRepair(view);
     if (!repair.needs) {
+      const leftovers = view.media
+        .filter((m) => m.id !== view.featuredMediaId && isStockxPlaceholderUrl(m.image?.url))
+        .map((m) => m.id);
+      if (apply && leftovers.length) {
+        await deleteMedia(productId, leftovers);
+        console.info(JSON.stringify({ event: "placeholder.deleted", handle: view.handle, count: leftovers.length }));
+      }
       counters.skippedValid += 1;
       if (!onlyNeedsRepair) {
         // still count toward limit when scanning all
@@ -465,6 +525,22 @@ async function main() {
       logContext: { kickdbProductId: row.kickdbProductId, mode: "backfill" },
       maxProbes: 3,
     });
+
+    let goatPick: { url: string; longEdge: number | null; source: string } | null = null;
+    if (!expected.url && goatFallback) {
+      try {
+        const goat = await goatHeroCandidates(row.rawJson);
+        for (const url of goat?.urls.slice(0, 2) ?? []) {
+          const verified = await verifyKickdbImageUrl(url, { minPx: KICKDB_GOOGLE_MIN_PX });
+          if (verified.ok) {
+            goatPick = { url: verified.url, longEdge: verified.longEdge, source: `goat_${verified.source}` };
+            break;
+          }
+        }
+      } catch (error) {
+        console.warn(JSON.stringify({ event: "goat.fallback_failed", handle: view.handle, error: String(error).slice(0, 200) }));
+      }
+    }
 
     const reorderDecision = chooseHeroRepair(
       view.media,
@@ -524,6 +600,11 @@ async function main() {
       candidateUrl = verified.url;
       candidateLongEdge = verified.longEdge;
       candidateSource = verified.source;
+    } else if (goatPick) {
+      action = "upload_reorder";
+      candidateUrl = goatPick.url;
+      candidateLongEdge = goatPick.longEdge;
+      candidateSource = goatPick.source;
     } else {
       counters.refusedUnverified += 1;
       const record: ProgressRecord = {
@@ -624,7 +705,13 @@ async function main() {
         expectedSourceUrl: candidateUrl,
         mode: action === "upload_reorder" ? "upload_reorder" : "reorder",
       });
-      if (!verified.ok) {
+      const goatAccepted =
+        !verified.ok &&
+        String(candidateSource ?? "").startsWith("goat_") &&
+        verified.reason === "featured_url_mismatch" &&
+        verified.actualFeaturedMediaId === promoteId &&
+        Math.max(Number(verified.width ?? 0), Number(verified.height ?? 0)) >= GOOGLE_IMAGE_MIN_PX;
+      if (!verified.ok && !goatAccepted) {
         counters.failedPostWrite += 1;
         const record: ProgressRecord = {
           ...base,
@@ -648,14 +735,19 @@ async function main() {
         continue;
       }
 
+      const placeholderIds = view.media
+        .filter((m) => m.id !== promoteId && isStockxPlaceholderUrl(m.image?.url))
+        .map((m) => m.id);
+      if (placeholderIds.length) await deleteMedia(productId, placeholderIds);
+
       counters.repairedVerified += 1;
       const record: ProgressRecord = {
         ...base,
         jobId,
         status: "repaired_verified",
-        newHeroUrl: verified.view.featuredUrl,
-        newHeroWidth: verified.view.featuredWidth,
-        newHeroHeight: verified.view.featuredHeight,
+        newHeroUrl: verified.view?.featuredUrl ?? verified.actualFeaturedUrl ?? null,
+        newHeroWidth: verified.view?.featuredWidth ?? verified.width ?? null,
+        newHeroHeight: verified.view?.featuredHeight ?? verified.height ?? null,
       };
       await appendFile(progressPath, `${JSON.stringify(record)}\n`);
       if (examples.length < 40) examples.push(record);

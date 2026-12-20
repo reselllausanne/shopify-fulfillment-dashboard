@@ -742,7 +742,9 @@ export default function WarehouseBulkPage() {
                         !isShipped &&
                         (proc?.source === "local_stock" ||
                           proc?.source === "ner_stock" ||
-                          proc?.warehouseStockHint === "NER_STOCK");
+                          proc?.source === "warehouse_shelf" ||
+                          proc?.warehouseStockHint === "NER_STOCK" ||
+                          proc?.warehouseStockHint === "WAREHOUSE");
                       const shipBusy = busy === `ship-${line.id}`;
                       const revenueChf = galaxusLineNetRevenueChf(line);
                       const totalUnitCost = unitsList
@@ -830,6 +832,10 @@ export default function WarehouseBulkPage() {
                                 {proc?.warehouseStockHint === "NER_STOCK" ? (
                                   <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-amber-100 text-amber-950 shrink-0">
                                     NER_ · partner stock
+                                  </span>
+                                ) : proc?.warehouseStockHint === "WAREHOUSE" ? (
+                                  <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-950 shrink-0">
+                                    WHS_ · stock entrepôt
                                   </span>
                                 ) : proc?.warehouseStockHint === "GOLDEN" ? (
                                   <span

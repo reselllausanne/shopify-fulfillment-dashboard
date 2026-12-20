@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { GALAXUS_FEED_SUPPLIER_ALLOWLIST, GALAXUS_FEED_SUPPLIER_BLOCKLIST } from "@/galaxus/config";
+import { WAREHOUSE_SUPPLIER_KEY } from "@/galaxus/exports/warehouseSupplier";
 
 export const FEED_ELIGIBLE_MAPPING_STATUSES = ["MATCHED", "SUPPLIER_GTIN", "PARTNER_GTIN"] as const;
 
@@ -13,6 +14,20 @@ export type TrmFeedExclusionStats = Record<TrmFeedExclusionReason, number>;
 
 function normalizeSupplierKey(value: string): string {
   return value.trim().toLowerCase();
+}
+
+/**
+ * GALAXUS_FEED_SUPPLIER_ALLOWLIST / _BLOCKLIST as keys. Our own warehouse (whs) is always in scope: its pairs are on
+ * our shelf, and a supplier list written before it existed must never hide them.
+ */
+export function feedSupplierAllowlist(raw: string = GALAXUS_FEED_SUPPLIER_ALLOWLIST): string[] {
+  const keys = raw.split(",").map(normalizeSupplierKey).filter(Boolean);
+  if (keys.length > 0 && !keys.includes(WAREHOUSE_SUPPLIER_KEY)) keys.push(WAREHOUSE_SUPPLIER_KEY);
+  return keys;
+}
+
+export function feedSupplierBlocklist(raw: string = GALAXUS_FEED_SUPPLIER_BLOCKLIST): string[] {
+  return raw.split(",").map(normalizeSupplierKey).filter((k) => Boolean(k) && k !== WAREHOUSE_SUPPLIER_KEY);
 }
 
 function buildSupplierKeyFilter(keys: string[]) {
@@ -44,9 +59,7 @@ function buildSupplierBlocklistFilter(keys: string[]) {
 
 export function buildFeedMappingsWhere(supplier?: string | null, includeTrmDiagnostics = true) {
   const normalizedSupplier = supplier ? normalizeSupplierKey(supplier) : "";
-  const allowlistKeys = GALAXUS_FEED_SUPPLIER_ALLOWLIST.split(",")
-    .map(normalizeSupplierKey)
-    .filter(Boolean);
+  const allowlistKeys = feedSupplierAllowlist();
   const allowlistFilter = buildSupplierScopeFilter(allowlistKeys);
   const supplierFilter = normalizedSupplier ? buildSupplierScopeFilter([normalizedSupplier]) : null;
   const combinedSupplierFilter =
@@ -54,9 +67,7 @@ export function buildFeedMappingsWhere(supplier?: string | null, includeTrmDiagn
       ? { AND: [allowlistFilter, supplierFilter] }
       : allowlistFilter || supplierFilter;
 
-  const blocklistKeys = GALAXUS_FEED_SUPPLIER_BLOCKLIST.split(",")
-    .map(normalizeSupplierKey)
-    .filter(Boolean);
+  const blocklistKeys = feedSupplierBlocklist();
   const blocklistFilter = buildSupplierBlocklistFilter(blocklistKeys);
   const supplierScope =
     combinedSupplierFilter && blocklistFilter
@@ -92,12 +103,8 @@ export function buildFeedMappingsWhereSql(
   includeTrmDiagnostics = true
 ): Prisma.Sql {
   const normalizedSupplier = supplier ? normalizeSupplierKey(supplier) : "";
-  const allowlistKeys = GALAXUS_FEED_SUPPLIER_ALLOWLIST.split(",")
-    .map(normalizeSupplierKey)
-    .filter(Boolean);
-  const blocklistKeys = GALAXUS_FEED_SUPPLIER_BLOCKLIST.split(",")
-    .map(normalizeSupplierKey)
-    .filter(Boolean);
+  const allowlistKeys = feedSupplierAllowlist();
+  const blocklistKeys = feedSupplierBlocklist();
 
   const parts: Prisma.Sql[] = [];
   if (allowlistKeys.length > 0) {

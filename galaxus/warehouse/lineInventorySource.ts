@@ -80,8 +80,22 @@ export function isGalaxusGldSupplierLine(line: {
  * Galaxus offer / provider prefix:
  * - `NER_` — partner in-stock (no StockX)
  * - `GLD_` / `golden:` — Golden dropship (manual order later; no StockX)
+ * - `WHS_` / `whs:` — our own warehouse shelf (lib/warehouseCatalog): picked and shipped from Etoy, never bought
  */
-export type GalaxusWarehouseStockHint = "NER_STOCK" | "GOLDEN";
+export type GalaxusWarehouseStockHint = "NER_STOCK" | "GOLDEN" | "WAREHOUSE";
+
+/** Our own warehouse catalogue row (WHS_<gtin> / whs:<gtin>). */
+export function isGalaxusWarehouseShelfLine(line: {
+  supplierPid?: string | null;
+  supplierVariantId?: string | null;
+  providerKey?: string | null;
+  supplierSku?: string | null;
+  offerSupplierSku?: string | null;
+}): boolean {
+  return [line?.providerKey, line?.supplierPid, line?.supplierSku, line?.offerSupplierSku, line?.supplierVariantId].some((k) =>
+    /^whs[_:]/i.test(String(k ?? "").trim())
+  );
+}
 
 export function isNerWarehouseSupplierSku(sku: string | null | undefined): boolean {
   return /^NER_/i.test(String(sku ?? "").trim());
@@ -118,6 +132,7 @@ export function galaxusLineWarehouseStockHint(line: {
   const buyOverride = resolveGalaxusBuySourceOverride(line);
   if (buyOverride?.hint === "GOLDEN") return "GOLDEN";
   if (isGalaxusGldSupplierLine(line)) return "GOLDEN";
+  if (isGalaxusWarehouseShelfLine(line)) return "WAREHOUSE";
   const offer =
     String(line?.offerSupplierSku ?? "").trim() ||
     resolveGalaxusLineOfferSupplierSku({

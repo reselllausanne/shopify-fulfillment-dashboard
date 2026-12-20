@@ -1,6 +1,7 @@
 import { prisma } from "@/app/lib/prisma";
 import { ddmm } from "@/lib/alerts/time";
 import { configFromEnv, decideUnbuyable, type UnbuyableConfig, type UnbuyableDecision, type UnbuyableFacts } from "./decide";
+import { ELSEWHERE_PAID_PER_PASS, type FoundElsewhere } from "./elsewhere";
 
 /**
  * One pass of the "unbuyable pair" refund. Every Shopify pair whose StockX buy was cancelled is looked at:
@@ -25,6 +26,10 @@ export type Candidate = {
   sizeLabel: string | null;
   supplyCancelledAt: Date;
   matchId: string | null;
+  gtin?: string | null;
+  sku?: string | null;
+  /** Sale price of this pair in CHF (the Shopify line), for the 10 % cap of an offer found elsewhere. */
+  saleChf?: number | null;
 };
 
 export type LoadedCandidate = { candidate: Candidate; facts: Omit<UnbuyableFacts, "now"> };
@@ -43,6 +48,13 @@ export type PassDeps = {
    * machine has it and does not write too. False when there is no such ticket or it was already noted.
    */
   noteSav: (c: Candidate, kind: "OWNED" | "REFUNDED", text: string) => Promise<boolean>;
+  /**
+   * The shops of the world, searched for the pair (a stored search of the last 48 h, else a paid one when
+   * `allowPaid`). `searched` false: no search could be made this pass. Absent: no search (tests, old callers).
+   */
+  elsewhere?: (c: Candidate, allowPaid: boolean) => Promise<{ searched: boolean; paid: boolean; found: FoundElsewhere | null }>;
+  /** One phone notification per pair and shop when a pair is found elsewhere. */
+  alertFound?: (c: Candidate, found: FoundElsewhere) => Promise<void>;
 };
 
 export type PassLine = { order: string; pair: string; text: string };
@@ -77,8 +89,26 @@ export async function runPass(deps: PassDeps, cfg: UnbuyableConfig, now: Date = 
   const loaded = (await deps.load()).sort((a, b) => a.candidate.supplyCancelledAt.getTime() - b.candidate.supplyCancelledAt.getTime());
   report.considered = loaded.length;
   let refunds = 0;
+  let paidLeft = ELSEWHERE_PAID_PER_PASS;
   for (const { candidate: c, facts } of loaded) {
-    const d: UnbuyableDecision = decideUnbuyable({ ...facts, now }, cfg);
+    let d: UnbuyableDecision = decideUnbuyable({ ...facts, now }, cfg);
+    // Before any refund (and while waiting for it), the shops of the world are searched once every 48 h.
+    if (deps.elsewhere && (d.act === "REFUND" || (d.act === "WAIT" && d.dueAt))) {
+      let e: Awaited<ReturnType<NonNullable<PassDeps["elsewhere"]>>> | null = null;
+      try {
+        e = await deps.elsewhere(c, paidLeft > 0);
+        if (e.paid) paidLeft -= 1;
+      } catch (err) {
+        report.errors.push(line(c, `recherche ailleurs : ${msg(err)}`));
+      }
+      if (e?.found) {
+        d = decideUnbuyable({ ...facts, now, foundElsewhere: e.found }, cfg);
+        if (deps.alertFound) await deps.alertFound(c, e.found).catch(() => undefined);
+      } else if (d.act === "REFUND" && !e?.searched) {
+        // Never refund a pair nobody looked for elsewhere.
+        d = { act: "WAIT", reason: "Recherche dans les autres boutiques au prochain passage.", dueAt: d.dueAt };
+      }
+    }
     if (d.act === "SKIP") {
       report.skipped += 1;
       continue;
@@ -200,6 +230,23 @@ export function liveDeps(): PassDeps {
       });
       return posted;
     },
+    elsewhere: async (c, allowPaid) => {
+      const { searchElsewhere, bestElsewhere } = await import("./elsewhere");
+      const r = await searchElsewhere({ gtin: c.gtin ?? null, name: c.productName, size: c.sizeLabel, sku: c.sku ?? null }, allowPaid);
+      if (!r) return { searched: false, paid: false, found: null };
+      return { searched: true, paid: r.paid, found: bestElsewhere(r.offers, c.saleChf ?? null) };
+    },
+    alertFound: async (c, f) => {
+      const { notifyNtfy } = await import("@/lib/notify/ntfy");
+      const ship = f.shipChf != null ? ` + port ${Math.round(f.shipChf)}` : "";
+      await notifyNtfy({
+        title: `Paire trouvée ailleurs ${c.orderName}`,
+        message: `${pairOf(c)} : ${f.seller} ≈ ${Math.round(f.priceChf)} CHF${ship} (vente ${c.saleChf != null ? Math.round(c.saleChf) : "?"} CHF), livre ${f.where}. À acheter et lier, sinon remboursement bloqué. ${f.url}`,
+        priority: "high",
+        tags: ["mag"],
+        dedupeKey: `elsewhere:${c.unitId}:${f.seller}`,
+      });
+    },
   };
 }
 
@@ -209,7 +256,7 @@ export async function loadCandidates(): Promise<LoadedCandidate[]> {
   const { isTerminalStockxBuyStatus } = await import("@/lib/stockxBuyer/refundRelease");
   const units = await prisma.orderBookUnit.findMany({
     where: { channel: "SHOPIFY", state: "ORDERED", supplyCancelledAt: { not: null }, closedAt: null },
-    select: { id: true, orderRef: true, lineRef: true, productName: true, sizeLabel: true, supplyCancelledAt: true },
+    select: { id: true, orderRef: true, lineRef: true, productName: true, sizeLabel: true, supplyCancelledAt: true, gtin: true, sku: true },
     orderBy: { supplyCancelledAt: "asc" },
     take: 200,
   });
@@ -218,7 +265,7 @@ export async function loadCandidates(): Promise<LoadedCandidate[]> {
   for (const u of units) {
     const names = orderNameVariants(u.orderRef);
     const [match, pairsOnLine, order, question, recentBuy, lastLook] = await Promise.all([
-      prisma.orderMatch.findFirst({ where: { shopifyLineItemId: u.lineRef }, orderBy: { updatedAt: "desc" }, select: { id: true, stockxStatus: true } }),
+      prisma.orderMatch.findFirst({ where: { shopifyLineItemId: u.lineRef }, orderBy: { updatedAt: "desc" }, select: { id: true, stockxStatus: true, shopifyTotalPrice: true } }),
       prisma.orderBookUnit.count({ where: { channel: "SHOPIFY", lineRef: u.lineRef, closedAt: null } }),
       prisma.shopifyOrder.findFirst({ where: { orderName: { in: names } }, select: { cancelledAt: true, financialStatus: true } }),
       prisma.savRequest.count({ where: { orderName: { in: names }, lineId: numericId(u.lineRef), status: "OPEN" } }),
@@ -231,7 +278,18 @@ export async function loadCandidates(): Promise<LoadedCandidate[]> {
       ? await prisma.stockXStatusEvent.findUnique({ where: { orderMatchId_milestoneKey: { orderMatchId: match.id, milestoneKey: "CUSTOMER_ORDER_CANCELED" } }, select: { emailedAt: true } })
       : null;
     out.push({
-      candidate: { unitId: u.id, orderName: u.orderRef, lineRef: u.lineRef, productName: u.productName, sizeLabel: u.sizeLabel, supplyCancelledAt: u.supplyCancelledAt!, matchId: match?.id ?? null },
+      candidate: {
+        unitId: u.id,
+        orderName: u.orderRef,
+        lineRef: u.lineRef,
+        productName: u.productName,
+        sizeLabel: u.sizeLabel,
+        supplyCancelledAt: u.supplyCancelledAt!,
+        matchId: match?.id ?? null,
+        gtin: u.gtin ?? null,
+        sku: u.sku ?? null,
+        saleChf: match?.shopifyTotalPrice != null ? Number(match.shopifyTotalPrice) || null : null,
+      },
       facts: {
         channel: "SHOPIFY",
         unitState: "ORDERED",

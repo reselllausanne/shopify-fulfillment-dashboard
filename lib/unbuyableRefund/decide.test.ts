@@ -80,3 +80,13 @@ describe("configFromEnv", () => {
     expect(autoRefundDue(new Date("2026-12-18T03:18:00Z"), 5).toISOString()).toBe("2026-12-23T03:18:00.000Z");
   });
 });
+
+describe("found elsewhere", () => {
+  it("goes to a person instead of the refund", () => {
+    const d = decideUnbuyable(
+      { now: new Date("2026-12-26T10:00:00Z"), channel: "SHOPIFY", unitState: "ORDERED", orderOpen: true, pairsOnLine: 1, linked: false, buyInProgress: false, questionOnPair: false, cancelMailSentAt: new Date("2026-12-10T10:00:00Z"), canMail: true, foundElsewhere: { seller: "SporTipTop", priceChf: 192.8, shipChf: 20, where: "CH" } },
+      { afterDays: 5 }
+    );
+    expect(d).toEqual({ act: "PERSON", reason: expect.stringContaining("Trouvée ailleurs : SporTipTop, ≈ 193 CHF + port 20 CHF, livre en Suisse") });
+  });
+});

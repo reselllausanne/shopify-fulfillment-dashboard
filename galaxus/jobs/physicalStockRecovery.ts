@@ -209,6 +209,8 @@ async function removeRedundantPhysicalRows(normalizedGtins: string[]): Promise<n
       sv."supplierSku"
     FROM "public"."SupplierVariant" sv
     WHERE regexp_replace(sv."gtin", '^0+', '') = ANY(${normalizedGtins}::text[])
+      -- Our warehouse rows (whs:) come and go with the shelf: never the keeper that deletes a NER row.
+      AND sv."supplierVariantId" NOT LIKE 'whs:%'
   `;
 
   const byGtin = new Map<string, typeof rows>();
@@ -331,6 +333,8 @@ export async function recoverPhysicalStockForGalaxus(
           ON vm."supplierVariantId" = sv."supplierVariantId"
          AND vm."status" IN ('MATCHED','SUPPLIER_GTIN','PARTNER_GTIN')
         WHERE regexp_replace(sv."gtin", '^0+', '') = ANY(${normalizedGtins}::text[])
+          -- Our warehouse rows (whs:) never stand for the shop's physical stock.
+          AND sv."supplierVariantId" NOT LIKE 'whs:%'
         ORDER BY regexp_replace(sv."gtin", '^0+', ''),
                  (vm."id" IS NULL),
                  (sv."providerKey" LIKE 'STX_%') DESC,

@@ -311,6 +311,8 @@ export function buildBestSource(input: BestSourceInput): BestSourceResult {
 
   for (const row of input.rows) {
     const key = supplierKeyOf(row.supplierVariantId, row.providerKey) ?? "?";
+    // Our own warehouse row (whs:<gtin>) is our shelf at our sale price, not a supplier to buy from.
+    if (key === "whs") continue;
     const isStockx = key === "stx";
     // A StockX row locked by hand has a frozen ask count and price (inventory/manualLockStock.ts): no live offer.
     if (isStockx && row.manualLock) {
