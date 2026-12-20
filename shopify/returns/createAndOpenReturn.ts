@@ -1603,7 +1603,10 @@ export async function createAndOpenReturnFromFormData(
         }
       : null;
     // The file waits for the customer's payment of the difference before anything else happens.
-    const awaitingExchangePayment = isCustomerExchange && priceDifferenceDue > 0 && !staffMode;
+    // Only an exchange processed at once waits for the payment before the label. The usual one is processed after
+    // the warehouse check (lib/sav/exchange.ts): the label goes now (an exchange never costs the customer the label)
+    // and the difference is asked at the release.
+    const awaitingExchangePayment = isCustomerExchange && priceDifferenceDue > 0 && !staffMode && nativeExchangeResult?.processed === true;
     // A label we pay for is only sent once the difference is paid; `none` = the customer buys the label at the Post.
     const deferLabelUntilExchangePayment = awaitingExchangePayment && labelMode !== "none";
 
@@ -1709,6 +1712,9 @@ export async function createAndOpenReturnFromFormData(
           priceCreditDue: priceCreditDue > 0 ? priceCreditDue : null,
           creditRefundPreference: exchangeCreditRefundPreference,
           paymentRequired: priceDifferenceDue > 0,
+          /** waiting_return → (warehouse check ok) awaiting_payment | released. See lib/sav/exchangeState.ts. */
+          state: nativeExchangeResult?.processed ? ("released" as const) : ("waiting_return" as const),
+          openedBy: staffMode ? ("staff" as const) : ("customer" as const),
           exchangePaymentStatus: awaitingExchangePayment
             ? ("pending" as const)
             : ("not_required" as const),

@@ -20,6 +20,8 @@ import { recordVerdict } from "@/lib/stockxBuyer/verdictStore";
 import { isTerminalStockxBuyStatus } from "@/lib/stockxBuyer/terminalStatus";
 import { notifyNtfy } from "@/lib/notify/ntfy";
 import { slugKindConflict } from "@/lib/stockxBuyer/slugSanity";
+import { loadBuyerExchangeView } from "@/lib/sav/exchangeBuyer";
+import { lineLockedByExchange, type BuyerExchangeView } from "@/lib/sav/exchangeState";
 
 export type ShopifyJob = {
   key: string;
@@ -392,8 +394,19 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
   });
   const cache = await readJson<Cache>(LINES_CACHE, {});
   const names = opts.only ? Array.from(new Set([...opts.only].flatMap((n) => [n, n.replace(/^#/, ""), normName(n)]))) : null;
+  // Size exchanges (lib/sav/exchange.ts): a new size handed over is bought even on an order older than the window;
+  // a new size not handed over yet (pair not back and checked ok, difference not paid) is never bought.
+  const exchanges: BuyerExchangeView | null = await loadBuyerExchangeView().catch((e: Error) => {
+    log(`shopify exchanges lookup failed: ${e.message}`);
+    return null;
+  });
+  const exchangeOrders = exchanges ? [...exchanges.released.keys()].flatMap((n) => [n, n.replace(/^#/, "")]) : [];
   const orders = await prisma.shopifyOrder.findMany({
-    where: { createdAt: { gte: opts.since }, cancelledAt: null, ...(names ? { orderName: { in: names } } : {}) },
+    where: {
+      cancelledAt: null,
+      ...(names ? { orderName: { in: names } } : {}),
+      OR: [{ createdAt: { gte: opts.since } }, ...(exchangeOrders.length ? [{ orderName: { in: exchangeOrders } }] : [])],
+    },
     select: {
       orderName: true,
       createdAt: true,
@@ -444,6 +457,9 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
     const orderName = normName(order.orderName);
     if (skipOrders.has(orderName)) continue;
     const isLinked = linkedNames.has(order.orderName);
+    // Lines read before a size exchange was handed over do not have the new size: read again.
+    const releasedAt = exchanges?.released.get(orderName) ?? 0;
+    if (cache[orderName] && cache[orderName]!.at < releasedAt) delete cache[orderName];
     let lines: CachedLine[] | undefined = cacheEntryFresh(cache[orderName], Date.now(), order.createdAt.getTime())
       ? cache[orderName]!.lines
       : undefined;
@@ -467,6 +483,10 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
     for (const line of lines) {
       if (line.skip) {
         log(`shopify skip ${orderName} line_skip ${line.title.slice(0, 60)}`);
+        continue;
+      }
+      if (exchanges && lineLockedByExchange(exchanges, orderName, { lineItemId: line.lineItemId, sku: line.sku })) {
+        log(`shopify skip ${orderName} exchange_not_released ${line.title.slice(0, 60)}`);
         continue;
       }
       if (owned && ownedStockBlocks(owned, { gtin: line.gtin, sku: line.sku })) {

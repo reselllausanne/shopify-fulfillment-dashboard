@@ -8,6 +8,7 @@ import { resolveProcessReturnLineItems } from "@/shopify/returns/returnLineItems
 import { computeReturnRestockingFeeTotal } from "@/shopify/returns/restockingFee";
 import { applyShopifyReturnToOrderMatches } from "@/shopify/returns/applyReturnToOrderMatch";
 import { resolveReturnPairs, type ReturnPair } from "@/shopify/returns/returnPairs";
+import { cancelExchangePart, releaseExchangeAfterCheck } from "@/lib/sav/exchange";
 
 /**
  * Two-step return handling for the ops console, every channel's return file (Shopify, Decathlon, Galaxus):
@@ -340,6 +341,8 @@ export async function inspectShopifyReturn(input: {
       },
     });
     const savTask = await openTaskForInspectedFile(row, raw, inspection, side?.pairs ?? []);
+    // A size exchange checked ok: the new size goes to the buyer now (never on a pair that came back not ok).
+    if (restocked) await releaseExchangeAfterCheck(row.id, input.by);
     return { ok: true, restocked, returnId: row.id, platform: row.platform, orderName: raw?.order?.name ?? row.externalOrderId, pairs: side?.pairs ?? [], savTask };
   } catch (error) {
     await prisma.marketplaceReturn.update({
@@ -566,6 +569,9 @@ export async function refundShopifyReturn(input: {
 
   await claim(row.id, ["inspected"], "refunding");
   try {
+    // An exchange the SAV refunds instead (pair not ok): the new size comes off the return first.
+    const cancelledExchange = await cancelExchangePart({ fileId: row.id, by: input.by, why: "remboursé à la place de l'échange" });
+    if (cancelledExchange) raw.customerExchange = cancelledExchange;
     const resolved = await resolveProcessReturnLineItems({ rawJson: raw, returnId: row.externalReturnId });
     if (!resolved.items.length) throw new OpsReturnError("Lignes du retour introuvables sur Shopify", 502);
     const processResult = await shopifyGraphQL<{
@@ -661,6 +667,7 @@ export async function refuseShopifyReturn(input: { id: string; reason: string; b
   if (row.localStatus !== "inspected") throw new OpsReturnError("Le refus se fait après le contrôle du colis.", 409);
   await claim(row.id, ["inspected"], "refunding");
   try {
+    const cancelledExchange = await cancelExchangePart({ fileId: row.id, by: input.by, why: `refusé : ${reason}` });
     const close = await shopifyGraphQL<{
       returnClose?: { return?: { status?: string | null } | null; userErrors?: Array<{ message?: string | null }> };
     }>(RETURN_CLOSE_MUTATION, { id: row.externalReturnId });
@@ -668,6 +675,7 @@ export async function refuseShopifyReturn(input: { id: string; reason: string; b
     if (closeError) throw new OpsReturnError(`Shopify : ${closeError}`, 502);
     const now = new Date();
     const raw = (row.rawJson as any) || {};
+    if (cancelledExchange) raw.customerExchange = cancelledExchange;
     await prisma.marketplaceReturn.update({
       where: { id: row.id },
       data: {
@@ -788,5 +796,6 @@ export async function receiveReturnFileByPairScan(input: { id: string; inspectio
     await prisma.marketplaceReturn.update({ where: { id: row.id }, data: { localStatus: row.localStatus, failureMessage: error instanceof Error ? error.message : String(error) } });
     throw error;
   }
+  if (restocked) await releaseExchangeAfterCheck(row.id, input.by);
   return true;
 }
