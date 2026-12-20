@@ -167,6 +167,8 @@ async function main() {
       order: {
         email: EMAIL,
         currency: "CHF",
+        // Like real web orders (TTC prices). Without it Shopify adds VAT on top of exchange lines.
+        taxesIncluded: true,
         tags: [TAG],
         note: "Commande de test du portail retours. A annuler apres les essais.",
         lineItems: orderedVariants.map((v) => ({ variantId: v.id, quantity: 1 })),
