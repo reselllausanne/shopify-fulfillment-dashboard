@@ -74,6 +74,8 @@ export type ReturnsCopy = {
   catalogSearchPlaceholder: string;
   catalogSearchEmpty: string;
   catalogSearchLoading: string;
+  catalogBrowseLabel: string;
+  catalogResultsLabel: string;
   catalogPickSize: string;
   replacementLabel: string;
   replacementLoading: string;
@@ -267,6 +269,8 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     catalogSearchPlaceholder: "Dunk, Samba, Jordan…",
     catalogSearchEmpty: "Aucune paire en stock pour cette recherche.",
     catalogSearchLoading: "Recherche…",
+    catalogBrowseLabel: "Nos paires disponibles",
+    catalogResultsLabel: "Résultats",
     catalogPickSize: "Choisissez la taille",
     replacementLabel: "Tailles proches de la votre",
     replacementLoading: "Chargement des tailles…",
@@ -436,6 +440,8 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     catalogSearchPlaceholder: "Dunk, Samba, Jordan…",
     catalogSearchEmpty: "No in-stock pair for this search.",
     catalogSearchLoading: "Searching…",
+    catalogBrowseLabel: "Available pairs",
+    catalogResultsLabel: "Results",
     catalogPickSize: "Pick the size",
     replacementLabel: "Sizes close to yours",
     replacementLoading: "Loading sizes…",
@@ -603,6 +609,8 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     catalogSearchPlaceholder: "Dunk, Samba, Jordan…",
     catalogSearchEmpty: "Kein Paar auf Lager fuer diese Suche.",
     catalogSearchLoading: "Suche…",
+    catalogBrowseLabel: "Verfuegbare Paare",
+    catalogResultsLabel: "Ergebnisse",
     catalogPickSize: "Groesse waehlen",
     replacementLabel: "Groessen nahe Ihrer",
     replacementLoading: "Groessen laden…",

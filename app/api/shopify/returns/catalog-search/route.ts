@@ -4,7 +4,11 @@ import {
   ShopifyReturnRequestError,
 } from "@/shopify/returns/createAndOpenReturn";
 import { toPublicReturnsErrorMessage } from "@/shopify/returns/publicApiErrors";
-import { searchShopCatalog } from "@/shopify/returns/shopCatalogSearch";
+import {
+  browseShopCatalog,
+  fetchShopProductVariants,
+  searchShopCatalog,
+} from "@/shopify/returns/shopCatalogSearch";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -114,7 +118,14 @@ export async function POST(request: Request) {
     // Same gate as the rest of the portal: only a customer who can open his order may search.
     await getReturnableItemsForOrder({ orderNumber: body?.orderNumber, email: body?.email });
 
-    const products = await searchShopCatalog(String(body?.q ?? ""), 8);
+    // One card opened → its sizes. A query → the storefront autocomplete. Nothing typed → the available catalogue.
+    const handle = String(body?.handle ?? "").trim();
+    if (handle) {
+      const variants = await fetchShopProductVariants(handle);
+      return NextResponse.json({ success: true, variants }, { status: 200, headers });
+    }
+    const q = String(body?.q ?? "").trim();
+    const products = q.length >= 1 ? await searchShopCatalog(q, 24) : await browseShopCatalog(24);
     return NextResponse.json({ success: true, products }, { status: 200, headers });
   } catch (error: unknown) {
     if (error instanceof ShopifyReturnRequestError) {

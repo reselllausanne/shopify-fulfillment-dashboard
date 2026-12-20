@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReturnsCopy } from "@/app/returns/copy";
 import { sortSizesForExchange } from "@/shopify/returns/exchangeSizeOrder";
 import { unitPriceDelta } from "@/shopify/returns/refundPreference";
@@ -16,10 +16,10 @@ export type ExchangeSizeOption = {
 
 type CatalogProduct = {
   productId: string;
+  handle: string;
   title: string;
   imageUrl: string | null;
   price: number | null;
-  variants: ExchangeSizeOption[];
 };
 
 type Mode = "size" | "other";
@@ -60,25 +60,28 @@ export function ExchangePicker({
   onPick: (variantId: string, label: string, unitPrice: number | null) => void;
 }) {
   const sizeReason = reason === "SIZE_TOO_SMALL" || reason === "SIZE_TOO_LARGE";
-  const [mode, setMode] = useState<Mode>(sizeReason ? "size" : "size");
+  const [mode, setMode] = useState<Mode>("size");
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
+  const [browseLoaded, setBrowseLoaded] = useState(false);
   const [products, setProducts] = useState<CatalogProduct[]>([]);
-  const [openProduct, setOpenProduct] = useState<CatalogProduct | null>(null);
+  const [openHandle, setOpenHandle] = useState<string | null>(null);
+  const [variantsByHandle, setVariantsByHandle] = useState<Record<string, ExchangeSizeOption[]>>({});
+  const [variantsLoading, setVariantsLoading] = useState<Record<string, boolean>>({});
+  // A request token so a slow earlier search never overwrites a newer one.
+  const reqToken = useRef(0);
 
   useEffect(() => {
     if (sizeReason) setMode("size");
   }, [sizeReason, reason]);
 
+  // The "other pair" tab: load the available catalogue once, then search as the customer types.
   useEffect(() => {
     if (mode !== "other") return;
     const q = query.trim();
-    if (q.length < 2) {
-      setProducts([]);
-      return;
-    }
-    const handle = window.setTimeout(() => {
-      setSearching(true);
+    const token = ++reqToken.current;
+    setSearching(true);
+    const run = () => {
       void fetch("/api/shopify/returns/catalog-search", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -86,18 +89,52 @@ export function ExchangePicker({
       })
         .then((r) => r.json())
         .then((data) => {
+          if (token !== reqToken.current) return;
           setProducts(Array.isArray(data?.products) ? data.products : []);
+          if (!q) setBrowseLoaded(true);
         })
-        .catch(() => setProducts([]))
-        .finally(() => setSearching(false));
-    }, 280);
+        .catch(() => {
+          if (token === reqToken.current) setProducts([]);
+        })
+        .finally(() => {
+          if (token === reqToken.current) setSearching(false);
+        });
+    };
+    // Browse (empty query) fires at once; typing is debounced so autocomplete feels instant but light.
+    const delay = q.length ? 160 : 0;
+    const handle = window.setTimeout(run, delay);
     return () => window.clearTimeout(handle);
   }, [mode, query, orderNumber, email]);
+
+  async function openCatalogProduct(product: CatalogProduct) {
+    const next = openHandle === product.handle ? null : product.handle;
+    setOpenHandle(next);
+    if (!next || variantsByHandle[next] || variantsLoading[next]) return;
+    setVariantsLoading((prev) => ({ ...prev, [next]: true }));
+    try {
+      const res = await fetch("/api/shopify/returns/catalog-search", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ orderNumber, email, handle: next }),
+      });
+      const data = await res.json().catch(() => ({}));
+      setVariantsByHandle((prev) => ({
+        ...prev,
+        [next]: Array.isArray(data?.variants) ? data.variants : [],
+      }));
+    } catch {
+      setVariantsByHandle((prev) => ({ ...prev, [next]: [] }));
+    } finally {
+      setVariantsLoading((prev) => ({ ...prev, [next]: false }));
+    }
+  }
 
   const nearby = useMemo(
     () => sortSizesForExchange(sizeOptions ?? [], currentSize, reason),
     [sizeOptions, currentSize, reason]
   );
+
+  const emptySearch = Boolean(query.trim()) && !searching && browseLoaded && products.length === 0;
 
   return (
     <div className="space-y-3">
@@ -157,72 +194,101 @@ export function ExchangePicker({
         <div className="space-y-3">
           <label className="block">
             <span className="mb-1 block text-sm font-medium">{copy.catalogSearchLabel}</span>
-            <input
-              value={query}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                setOpenProduct(null);
-              }}
-              placeholder={copy.catalogSearchPlaceholder}
-              className="min-h-12 w-full rounded-sm border border-neutral-300 px-3 text-base outline-none focus:border-neutral-900"
-            />
-          </label>
-          {searching ? <p className="text-sm text-neutral-500">{copy.catalogSearchLoading}</p> : null}
-          {!searching && query.trim().length >= 2 && products.length === 0 ? (
-            <p className="text-sm text-neutral-500">{copy.catalogSearchEmpty}</p>
-          ) : null}
-          <div className="space-y-2">
-            {products.map((product) => (
-              <button
-                key={product.productId}
-                type="button"
-                onClick={() => setOpenProduct(product)}
-                className={`flex w-full items-center gap-3 rounded-sm border p-2 text-left ${
-                  openProduct?.productId === product.productId ? "border-neutral-900" : "border-neutral-200"
-                }`}
-              >
-                {product.imageUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={product.imageUrl} alt="" className="h-14 w-14 object-contain" />
-                ) : (
-                  <span className="h-14 w-14 bg-neutral-100" />
-                )}
-                <span className="min-w-0 flex-1">
-                  <span className="block text-sm font-medium leading-snug">{product.title}</span>
-                  {product.price != null ? (
-                    <span className="text-sm text-neutral-500">CHF {product.price.toFixed(2)}</span>
-                  ) : null}
+            <div className="relative">
+              <input
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setOpenHandle(null);
+                }}
+                placeholder={copy.catalogSearchPlaceholder}
+                autoComplete="off"
+                className="min-h-12 w-full rounded-sm border border-neutral-300 px-3 pr-10 text-base outline-none focus:border-neutral-900"
+              />
+              {searching ? (
+                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-neutral-400">
+                  {copy.catalogSearchLoading}
                 </span>
-              </button>
-            ))}
-          </div>
-          {openProduct ? (
-            <div>
-              <p className="mb-2 text-sm font-medium">{copy.catalogPickSize}</p>
-              <div className="flex flex-wrap gap-2">
-                {sortSizesForExchange(openProduct.variants, currentSize, reason).map((opt) => {
-                  const on = selectedVariantId === opt.variantId;
-                  return (
-                    <button
-                      key={opt.variantId}
-                      type="button"
-                      onClick={() =>
-                        onPick(opt.variantId, `${openProduct.title} · ${sizeText(opt)}`, opt.unitPrice)
-                      }
-                      className={`min-h-11 min-w-14 rounded-sm px-3 text-sm font-semibold ${
-                        on ? "bg-neutral-900 text-white" : "border border-neutral-300 bg-white"
-                      }`}
-                    >
-                      {sizeText(opt)}
-                      <span className={`mt-0.5 block text-[11px] font-normal ${on ? "text-white/80" : "text-neutral-500"}`}>
-                        {deltaLabel(paidUnit, opt.unitPrice, copy)}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+              ) : null}
             </div>
-          ) : null}
+          </label>
+
+          <p className="text-xs text-neutral-500">
+            {query.trim() ? copy.catalogResultsLabel : copy.catalogBrowseLabel}
+          </p>
+
+          {emptySearch ? <p className="text-sm text-neutral-500">{copy.catalogSearchEmpty}</p> : null}
+
+          <div className="max-h-[22rem] space-y-2 overflow-y-auto pr-1">
+            {products.map((product) => {
+              const isOpen = openHandle === product.handle;
+              const variants = variantsByHandle[product.handle];
+              const loadingVariants = Boolean(variantsLoading[product.handle]);
+              return (
+                <div
+                  key={product.handle}
+                  className={`rounded-sm border ${isOpen ? "border-neutral-900" : "border-neutral-200"}`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => void openCatalogProduct(product)}
+                    className="flex w-full items-center gap-3 p-2 text-left"
+                  >
+                    {product.imageUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={product.imageUrl}
+                        alt=""
+                        loading="lazy"
+                        className="h-16 w-16 shrink-0 rounded-sm border border-neutral-100 bg-white object-contain p-1"
+                      />
+                    ) : (
+                      <span className="h-16 w-16 shrink-0 rounded-sm bg-neutral-100" />
+                    )}
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-sm font-medium leading-snug">{product.title}</span>
+                      {product.price != null ? (
+                        <span className="text-sm text-neutral-500">CHF {product.price.toFixed(2)}</span>
+                      ) : null}
+                    </span>
+                    <span className="shrink-0 text-neutral-400">{isOpen ? "−" : "+"}</span>
+                  </button>
+                  {isOpen ? (
+                    <div className="border-t border-neutral-100 p-3">
+                      {loadingVariants ? (
+                        <p className="text-sm text-neutral-500">{copy.replacementLoading}</p>
+                      ) : variants && variants.length > 0 ? (
+                        <div className="flex flex-wrap gap-2">
+                          {sortSizesForExchange(variants, currentSize, reason).map((opt) => {
+                            const on = selectedVariantId === opt.variantId;
+                            return (
+                              <button
+                                key={opt.variantId}
+                                type="button"
+                                onClick={() =>
+                                  onPick(opt.variantId, `${product.title} · ${sizeText(opt)}`, opt.unitPrice)
+                                }
+                                className={`min-h-11 min-w-14 rounded-sm px-3 text-sm font-semibold ${
+                                  on ? "bg-neutral-900 text-white" : "border border-neutral-300 bg-white"
+                                }`}
+                              >
+                                {sizeText(opt)}
+                                <span className={`mt-0.5 block text-[11px] font-normal ${on ? "text-white/80" : "text-neutral-500"}`}>
+                                  {deltaLabel(paidUnit, opt.unitPrice, copy)}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <p className="text-sm text-amber-800">{copy.replacementNoneOutOfStock}</p>
+                      )}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>
