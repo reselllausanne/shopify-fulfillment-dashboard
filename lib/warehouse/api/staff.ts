@@ -1506,6 +1506,12 @@ const routes: StaffRoute[] = [
     },
   },
   {
+    // Sold pairs of our own stock, with the price recorded at the sale (admin).
+    method: "GET",
+    path: "own-sales",
+    handler: (c) => ownPrices.listOwnSales(c.db, { limit: int(c.query.get("limit")), offset: int(c.query.get("offset")) }),
+  },
+  {
     // Fixed price, automatic rule (under the lowest price) or back to the catalogue price, for one or several models.
     method: "POST",
     path: "own-prices/apply",

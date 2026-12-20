@@ -2,7 +2,7 @@
 
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
-import type { OwnPriceRow } from "@/lib/warehouse/ownPrices";
+import type { OwnPriceRow, OwnSalesAnswer } from "@/lib/warehouse/ownPrices";
 import { WarehouseProvider, useWarehouse } from "@/app/warehouse/_lib/context";
 import { errorMessage, newOpKey, whGet, whPost } from "@/app/warehouse/_lib/api";
 import { fmtDateTime, itemTitle } from "@/app/warehouse/_lib/format";
@@ -119,6 +119,7 @@ function Row({ row, readOnly, selected, saving, onToggle, onApply }: { row: OwnP
       <Td className="text-right tabular-nums">
         {row.present}
         {row.sellable < row.present ? <div className="text-xs text-amber-700">{row.present - row.sellable} pas en vente</div> : null}
+        {row.sold > 0 ? <div className="text-xs text-slate-500">{row.sold} vendue{row.sold > 1 ? "s" : ""}</div> : null}
         {row.returnedToPrice > 0 ? (
           <div className="mt-1">
             <Chip tone="amber">{row.returnedToPrice > 1 ? `${row.returnedToPrice} retours` : "Retour"} : prix à revoir</Chip>
@@ -156,7 +157,96 @@ function Row({ row, readOnly, selected, saving, onToggle, onApply }: { row: OwnP
   );
 }
 
+function SalesView() {
+  const [data, setData] = useState<OwnSalesAnswer | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [more, setMore] = useState(false);
+  useEffect(() => {
+    whGet<OwnSalesAnswer>("own-sales", { limit: 100 }).then(setData).catch(setError);
+  }, []);
+  const loadMore = async () => {
+    if (!data) return;
+    setMore(true);
+    try {
+      const r = await whGet<OwnSalesAnswer>("own-sales", { limit: 100, offset: data.items.length });
+      setData({ ...r, items: [...data.items, ...r.items] });
+    } catch (e) {
+      setError(e);
+    } finally {
+      setMore(false);
+    }
+  };
+  if (error) return <ErrorNote error={error} />;
+  if (!data) return <Loading />;
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Card><div className="text-xs text-slate-500">Paires vendues</div><div className="text-2xl font-semibold tabular-nums">{data.total}</div></Card>
+        <Card><div className="text-xs text-slate-500">30 derniers jours</div><div className="text-2xl font-semibold tabular-nums">{data.last30Days}</div></Card>
+        <Card><div className="text-xs text-slate-500">Chiffre d&apos;affaires enregistré</div><div className="text-2xl font-semibold tabular-nums">{chf(data.revenueChf)}</div></Card>
+        <Card><div className="text-xs text-slate-500">Ventes avec un prix</div><div className="text-2xl font-semibold tabular-nums">{data.pricedSales} / {data.total}</div></Card>
+      </div>
+      <Card flush>
+        {data.items.length === 0 ? (
+          <EmptyState title="Aucune vente">Les paires de notre stock qui partent apparaîtront ici.</EmptyState>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className={tableCls}>
+              <thead className={theadCls}>
+                <tr>
+                  <Th>Vendue le</Th>
+                  <Th>Article</Th>
+                  <Th>Taille</Th>
+                  <Th>Canal</Th>
+                  <Th>Commande</Th>
+                  <Th className="text-right">Prix</Th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.items.map((r) => (
+                  <tr key={r.unitId} className={rowCls}>
+                    <Td>{r.soldAt ? fmtDateTime(r.soldAt) : "—"}</Td>
+                    <Td>
+                      <div className="flex items-center gap-3">
+                        <Thumb src={r.itemImageUrl} size={36} />
+                        <div className="min-w-0">
+                          <div className="truncate font-medium text-slate-900 dark:text-slate-100">{itemTitle(r.itemBrand, r.itemName)}</div>
+                          <div className="font-mono text-xs text-slate-500">{r.itemStyleCode ?? ""}</div>
+                        </div>
+                      </div>
+                    </Td>
+                    <Td>{r.itemSizeLabel ?? "—"}</Td>
+                    <Td>{r.channel ?? <span className="text-xs text-slate-500">{r.note ?? "—"}</span>}</Td>
+                    <Td className="font-mono text-xs">{r.orderRef ?? "—"}</Td>
+                    <Td className="text-right tabular-nums">{r.priceChf == null ? <span className="text-slate-400">—</span> : chf(r.priceChf)}</Td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {data.items.length < data.total ? (
+          <div className="border-t border-slate-100 p-3 text-center dark:border-slate-800">
+            <Btn onClick={() => void loadMore()} busy={more}>Afficher plus ({data.total - data.items.length})</Btn>
+          </div>
+        ) : null}
+      </Card>
+    </div>
+  );
+}
+
 function Screen() {
+  const params = useSearchParams();
+  const [view, setView] = useState<"prix" | "ventes">(params.get("vue") === "ventes" ? "ventes" : "prix");
+  return (
+    <div className="space-y-4">
+      <Segmented<"prix" | "ventes"> value={view} onChange={setView} options={[{ value: "prix", label: "Prix et stock" }, { value: "ventes", label: "Ventes" }]} />
+      {view === "prix" ? <PricesView /> : <SalesView />}
+    </div>
+  );
+}
+
+function PricesView() {
   const wh = useWarehouse();
   const params = useSearchParams();
   const [search, setSearch] = useState("");

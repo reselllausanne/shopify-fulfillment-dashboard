@@ -33,6 +33,18 @@ const TODAY = new Intl.DateTimeFormat("fr-CH", { timeZone: "Europe/Zurich", week
 const TIME = new Intl.DateTimeFormat("fr-CH", { timeZone: "Europe/Zurich", hour: "2-digit", minute: "2-digit" });
 const fmtDate = (iso: string) => new Date(iso).toLocaleDateString("fr-CH", { day: "2-digit", month: "2-digit", year: "2-digit", timeZone: "Europe/Zurich" });
 
+/** The gestures the owner reaches for most, one tap from the home. */
+const SHORTCUTS: [string, string, string][] = [
+  ["/admin/prix-stock", "Prix du stock", "Repricer, nos paires"],
+  ["/admin/prix-stock?vue=ventes", "Ventes du stock", "Ce qui est parti"],
+  ["/admin/achats", "À acheter", "Achats et acheteur"],
+  ["/admin/commandes", "Commandes", "Toutes les commandes"],
+  ["/sav/demandes", "SAV", "Questions et retours"],
+  ["/warehouse/partners", "Déposants", "Accords et tarifs"],
+  ["/warehouse/partners/accounts", "Comptes", "Accès partenaires"],
+  ["/admin/releve-prix", "Prix magasin", "Relevé en boutique"],
+];
+
 type Tab = "problemes" | "achats" | "transit" | "retours" | "toutes";
 type Today = SavToday & { role: string };
 
@@ -175,6 +187,15 @@ export default function AdminDashboard() {
           </Btn>
         </div>
       </div>
+
+      <nav aria-label="Raccourcis" className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
+        {SHORTCUTS.map(([href, label, hint]) => (
+          <Link key={href} href={href} className={`${cardCls} block !p-3 transition hover:border-slate-400 dark:hover:border-slate-500`}>
+            <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">{label}</span>
+            <span className="block text-xs text-slate-500 dark:text-slate-400">{hint}</span>
+          </Link>
+        ))}
+      </nav>
 
       {todoError ? <Banner tone="red">Carnet indisponible : {todoError}</Banner> : null}
       {failure ? <Banner tone="red">{failure}</Banner> : null}
