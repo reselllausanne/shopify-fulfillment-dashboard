@@ -16,6 +16,7 @@ import { startLostParcelLoop } from "@/lib/lostParcel/loop";
 import { startOutboundTrackingLoop } from "@/lib/outboundTracking/loop";
 import { startSavGorgiasLoop } from "@/lib/sav/gorgiasSyncLoop";
 import { startUnbuyableRefundLoop } from "@/lib/unbuyableRefund/loop";
+import { startExchangeLoop } from "@/lib/sav/exchangeLoop";
 import { startOrderBookLoop } from "@/lib/orderbook/loop";
 import { startGoatFollowLoop } from "@/lib/goat/follow";
 import { startGalaxusPortalLoop } from "@/lib/galaxus/portalDownload";
@@ -77,6 +78,8 @@ async function run() {
   startSavGorgiasLoop();
   // On unless UNBUYABLE_REFUND=off: a cancelled StockX buy with nothing linked again after 5 days is refunded, with a mail and a 10 % code (lib/unbuyableRefund).
   startUnbuyableRefundLoop();
+  // Size exchanges: release the ones checked ok, hand the paid ones to the buyer (lib/sav/exchange.ts).
+  startExchangeLoop();
   // Off unless PARTNER_PAYOUTS=1: shipped sales of depositor pairs → ledger entries (lib/partnerPayouts).
   startPartnerPayoutsLoop();
   // On unless SHOPIFY_CATEGORY_SYNC=0: each night, products whose Shopify category contradicts

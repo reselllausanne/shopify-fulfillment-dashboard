@@ -13,6 +13,7 @@ import { REQUEST_DATE_UNKNOWN, quoteReturnFile, returnRequestDate, type SavRetur
 import { stageLabel, type ActionId, type Decision, type LineStage, type SavLine, type Verdict } from "@/lib/sav/rules";
 import { ActionModal, type ActionTarget } from "../_components/ActionModal";
 import { AskModal, type AskState } from "../_components/AskModal";
+import { ExchangeModal } from "../_components/ExchangeModal";
 import { Banner, Btn, Chip, RequestLine, WHO, btnCls, cardCls, fieldCls, fmtDay, fmtDayTime, fmtMoney, savApi } from "../_components/ui";
 import { GalaxusCard } from "./GalaxusCard";
 
@@ -132,7 +133,7 @@ const lineName = (l: SavLine) => articleName(l.title, l.size);
  * of 2026-12-09 (card −5 %, store credit +5 %, EU in full). The button opens the preview of the refund; the server
  * recomputes everything and refuses until the parcel is received and checked.
  */
-function ReturnFilesCard({ file, onRefund, onRefuse }: { file: FileRow; onRefund: (r: SavReturnFile) => void; onRefuse: (r: SavReturnFile) => void }) {
+function ReturnFilesCard({ file, onRefund, onRefuse, onExchange, onForceExchange, busyId }: { file: FileRow; onRefund: (r: SavReturnFile) => void; onRefuse: (r: SavReturnFile) => void; onExchange: (r: SavReturnFile) => void; onForceExchange: (r: SavReturnFile) => void; busyId: string | null }) {
   const { order } = file;
   const country = order.shippingCountry ?? file.address?.countryCode ?? null;
   // The store credit refund made from the file and its bonus, credited apart.
@@ -159,6 +160,11 @@ function ReturnFilesCard({ file, onRefund, onRefuse }: { file: FileRow; onRefund
           const asked = returnRequestDate(r);
           const open = !["completed", "rejected", "canceled"].includes(r.localStatus) && !r.localStatus.endsWith("_on_shopify");
           const bonus = bonusLine(r);
+          const ex = r.exchange;
+          const exchangeWaiting = ex?.state === "waiting_return";
+          // A plain return still open, one pair, no money back yet: it can become a size exchange (lib/sav/exchange.ts).
+          const canExchange = open && !r.undeliverable && !ex && !r.refund && ["pending_receipt", "failed", "inspected"].includes(r.localStatus) && r.items.length === 1 && r.items[0].quantity === 1;
+          const notOk = r.localStatus === "inspected" && r.inspection && r.inspection.condition !== "ok";
           return (
             <li key={r.id} className="rounded-lg border border-slate-200 px-3 py-2 text-sm dark:border-slate-700">
               <div className="flex flex-wrap items-center gap-2">
@@ -183,7 +189,8 @@ function ReturnFilesCard({ file, onRefund, onRefuse }: { file: FileRow; onRefund
                   {r.inspection.note ? ` (${r.inspection.note})` : ""}
                 </div>
               ) : null}
-              {open && r.undeliverable ? (
+              {ex ? <div className={`mt-1 ${ex.state === "cancelled" ? "text-slate-500" : notOk && exchangeWaiting ? "text-red-700 dark:text-red-300" : "text-indigo-700 dark:text-indigo-300"}`}>{ex.word}</div> : null}
+              {open && exchangeWaiting && !notOk ? null : open && r.undeliverable ? (
                 <div className="mt-1 text-slate-700 dark:text-slate-200">
                   Colis revenu non livré : pas de retour Shopify derrière ce dossier. Remboursé en entier, sans frais, sur le moyen de paiement d&apos;origine : {fmtMoney(q.card.amount, order.currency)} (ou réexpédier depuis /scan).
                 </div>
@@ -205,9 +212,21 @@ function ReturnFilesCard({ file, onRefund, onRefuse }: { file: FileRow; onRefund
               {bonus ? <div className={`mt-1 ${bonus.tone}`}>{bonus.text}</div> : null}
               {open ? (
                 <div className="mt-2 flex flex-wrap gap-2">
-                  <Btn variant={r.localStatus === "inspected" ? "primary" : "plain"} onClick={() => onRefund(r)}>
-                    {r.localStatus === "inspected" ? (r.undeliverable ? "Rembourser le colis revenu" : "Rembourser le retour") : "Voir le remboursement prévu"}
+                  {canExchange ? (
+                    <Btn variant={r.localStatus === "inspected" ? "plain" : "primary"} disabled={busyId !== null} onClick={() => onExchange(r)}>
+                      Changer en échange
+                    </Btn>
+                  ) : null}
+                  {exchangeWaiting && notOk ? (
+                    <Btn variant="primary" busy={busyId === `exchange:${r.id}`} disabled={busyId !== null} onClick={() => onForceExchange(r)}>
+                      Échanger quand même
+                    </Btn>
+                  ) : null}
+                  {exchangeWaiting && !notOk ? null : (
+                  <Btn variant={r.localStatus === "inspected" && !exchangeWaiting ? "primary" : "plain"} onClick={() => onRefund(r)}>
+                    {r.localStatus === "inspected" ? (r.undeliverable ? "Rembourser le colis revenu" : exchangeWaiting ? "Rembourser à la place (retenue possible)" : "Rembourser le retour") : "Voir le remboursement prévu"}
                   </Btn>
+                  )}
                   {r.localStatus === "inspected" && !r.undeliverable ? (
                     <Btn variant="plain" onClick={() => onRefuse(r)}>
                       Refuser le retour
@@ -323,6 +342,22 @@ function OrderCard({ file, actionsEnabled, decidesAlone, openReturnId, onChanged
   const [act, setAct] = useState<ActionTarget | null>(null);
   const [notice, setNotice] = useState<{ tone: "green" | "amber" | "red"; text: string } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [exchangeFor, setExchangeFor] = useState<SavReturnFile | null>(null);
+
+  // The pair came back not ok and the SAV gives the new size anyway: processed now, the buy follows.
+  const forceExchange = async (r: SavReturnFile) => {
+    if (!window.confirm(`Échanger quand même vers ${r.exchange?.sizes.join(", ") ?? "la nouvelle taille"} ? La paire revenue n'est pas en bon état ; la nouvelle taille part à l'achat.`)) return;
+    setBusyId(`exchange:${r.id}`);
+    try {
+      const res = await savApi<{ message: string }>("/api/sav/exchange", { file: r.id, action: "release" });
+      setNotice({ tone: "green", text: res.message });
+      onReload();
+    } catch (err) {
+      setNotice({ tone: "red", text: (err as Error).message });
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const refundTarget = (r: SavReturnFile): ActionTarget => ({
     kind: "RETURN_REFUND",
@@ -499,6 +534,9 @@ function OrderCard({ file, actionsEnabled, decidesAlone, openReturnId, onChanged
           file={file}
           onRefund={(r) => setAct(refundTarget(r))}
           onRefuse={(r) => setAct({ ...refundTarget(r), kind: "RETURN_REFUSE", method: null })}
+          onExchange={(r) => setExchangeFor(r)}
+          onForceExchange={(r) => void forceExchange(r)}
+          busyId={busyId}
         />
       ) : null}
 
@@ -667,6 +705,19 @@ function OrderCard({ file, actionsEnabled, decidesAlone, openReturnId, onChanged
       </section>
 
       <ReplyPanel key={reply.seq} file={file} kind={reply.kind} lineId={reply.lineId} initialAmount={reply.amount} initialAddress={reply.address} onKind={(kind) => setReplyState((r) => ({ ...r, kind }))} />
+
+      {exchangeFor ? (
+        <ExchangeModal
+          fileId={exchangeFor.id}
+          title={`${exchangeFor.name ?? "Retour"} : ${exchangeFor.items.map((i) => articleName(i.title, i.size)).join(", ")}`}
+          onClose={() => setExchangeFor(null)}
+          onDone={(message) => {
+            setExchangeFor(null);
+            setNotice({ tone: "green", text: message });
+            onReload();
+          }}
+        />
+      ) : null}
 
       {act ? (
         <ActionModal

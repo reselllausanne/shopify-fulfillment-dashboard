@@ -1,0 +1,639 @@
+import { Prisma } from "@prisma/client";
+import { prisma } from "@/app/lib/prisma";
+import { shopifyGraphQL } from "@/lib/shopifyAdmin";
+import { assertNoErrors, refundInput, resolveReturnReasonDefinitionId, suggestedOutcome } from "@/shopify/returns/customerNativeExchange";
+import { sortSizesForExchange } from "@/shopify/returns/exchangeSizeOrder";
+import { generateShopifyReturnLabel } from "@/shopify/returns/label";
+import { ORIGINAL_PAYMENT_REFUND_MAX_CHF } from "@/shopify/returns/refundPreference";
+import { exchangeOf, releaseStep, type ExchangeInfo, type ExchangeState } from "./exchangeState";
+import { closeReturnTasksForFile } from "./tasks";
+
+/**
+ * Size exchanges, done by the SAV alone (rule of 2026-12-20, Théo):
+ *
+ *   1. « Changer en échange » on a return file: the Shopify return becomes an exchange (same pair back, the new size
+ *      out), with the label the customer already has. No label yet (the customer was to buy it): we send a prepaid
+ *      one, an exchange never costs the customer the label.
+ *   2. Nothing is bought then. The warehouse receives the pair and checks it (ops console or pair scan).
+ *   3. Checked « ok »: the exchange is processed in Shopify (releaseExchange): the new size becomes a line of the order,
+ *      the StockX buyer takes it (lib/stockxBuyer/shopifyQueue.ts), Shopify mails the customer. A cheaper size: the
+ *      difference goes back (card up to 50 CHF, store credit above). A dearer one: Shopify invoices it and the buy
+ *      waits until it is paid (sweepExchanges watches the order).
+ *   4. Checked not ok: nothing happens by itself. The SAV validates the exchange anyway, or refunds with a deduction /
+ *      refuses from the order file (the exchange part is then taken off the return: cancelExchangePart).
+ *
+ * The state lives in the return file (MarketplaceReturn.rawJson.customerExchange), read by lib/sav/exchangeState.ts.
+ */
+
+export class ExchangeError extends Error {
+  status: number;
+  constructor(message: string, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
+
+type Audit = Record<string, unknown>;
+const pushAudit = (existing: unknown, entry: Audit) => [...(Array.isArray(existing) ? existing : []), entry];
+const obj = (v: unknown): Record<string, any> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, any>) : {});
+const money = (v: unknown): number => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+};
+
+const RETURN_QUERY = /* GraphQL */ `
+  query SavExchangeReturn($id: ID!) {
+    return(id: $id) {
+      id
+      name
+      status
+      createdAt
+      order {
+        id
+        name
+        email
+        totalOutstandingSet { shopMoney { amount currencyCode } }
+      }
+      returnLineItems(first: 20) {
+        nodes {
+          id
+          quantity
+          processableQuantity
+          returnReasonNote
+          returnReasonDefinition { id handle }
+          ... on ReturnLineItem {
+            fulfillmentLineItem {
+              id
+              lineItem {
+                id
+                title
+                sku
+                variantTitle
+                variant { id }
+                product { id }
+                discountedUnitPriceAfterAllDiscountsSet { shopMoney { amount currencyCode } }
+              }
+            }
+          }
+        }
+      }
+      exchangeLineItems(first: 20) {
+        nodes { id quantity processableQuantity processedQuantity variantId lineItems { id sku } }
+      }
+      reverseFulfillmentOrders(first: 5) {
+        nodes {
+          id
+          status
+          reverseDeliveries(first: 3) {
+            nodes {
+              id
+              deliverable {
+                ... on ReverseDeliveryShippingDeliverable {
+                  tracking { number url }
+                  label { publicFileUrl }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
+type ShopifyReturnNode = {
+  id: string;
+  name: string | null;
+  status: string;
+  createdAt: string | null;
+  order: { id: string; name: string; email: string | null; totalOutstandingSet?: { shopMoney?: { amount?: string } } | null };
+  returnLineItems: {
+    nodes: Array<{
+      id: string;
+      quantity: number;
+      processableQuantity: number;
+      returnReasonNote?: string | null;
+      returnReasonDefinition?: { id: string; handle: string } | null;
+      fulfillmentLineItem?: {
+        id: string;
+        lineItem?: {
+          id: string;
+          title: string | null;
+          sku: string | null;
+          variantTitle: string | null;
+          variant?: { id: string } | null;
+          product?: { id: string } | null;
+          discountedUnitPriceAfterAllDiscountsSet?: { shopMoney?: { amount?: string; currencyCode?: string } } | null;
+        } | null;
+      } | null;
+    }>;
+  };
+  exchangeLineItems: { nodes: Array<{ id: string; quantity: number; processableQuantity: number; processedQuantity: number; variantId: string | null; lineItems?: Array<{ id: string; sku: string | null }> | null }> };
+  reverseFulfillmentOrders: {
+    nodes: Array<{
+      id: string;
+      status: string;
+      reverseDeliveries?: { nodes?: Array<{ id: string; deliverable?: { tracking?: { number?: string | null; url?: string | null } | null; label?: { publicFileUrl?: string | null } | null } | null }> } | null;
+    }>;
+  };
+};
+
+async function readReturn(id: string): Promise<ShopifyReturnNode> {
+  const res = await shopifyGraphQL<{ return?: ShopifyReturnNode | null }>(RETURN_QUERY, { id });
+  if (res.errors?.length) throw new ExchangeError(`Shopify : ${JSON.stringify(res.errors).slice(0, 200)}`, 502);
+  const node = res.data?.return;
+  if (!node?.id) throw new ExchangeError("Retour introuvable sur Shopify.", 404);
+  return node;
+}
+
+const VARIANTS_QUERY = /* GraphQL */ `
+  query SavExchangeVariants($id: ID!) {
+    product(id: $id) {
+      id
+      title
+      variants(first: 100) {
+        nodes { id sku title price selectedOptions { name value } }
+      }
+    }
+  }
+`;
+
+const VARIANT_QUERY = /* GraphQL */ `
+  query SavExchangeVariant($id: ID!) {
+    productVariant(id: $id) { id sku title displayName price product { id } }
+  }
+`;
+
+const RETURN_CANCEL = /* GraphQL */ `
+  mutation SavExchangeReturnCancel($id: ID!) {
+    returnCancel(id: $id) { return { id status } userErrors { field message code } }
+  }
+`;
+
+const RETURN_CREATE = /* GraphQL */ `
+  mutation SavExchangeReturnCreate($returnInput: ReturnInput!) {
+    returnCreate(returnInput: $returnInput) {
+      return {
+        id
+        name
+        status
+        exchangeLineItems(first: 20) { nodes { id quantity variantId } }
+        reverseFulfillmentOrders(first: 5) { nodes { id } }
+      }
+      userErrors { field message code }
+    }
+  }
+`;
+
+const REVERSE_DELIVERY_CREATE = /* GraphQL */ `
+  mutation SavExchangeReverseDelivery($rfo: ID!, $labelFileUrl: URL!, $trackingNumber: String, $trackingUrl: URL, $notifyCustomer: Boolean!) {
+    reverseDeliveryCreateWithShipping(
+      reverseFulfillmentOrderId: $rfo
+      labelInput: { fileUrl: $labelFileUrl }
+      reverseDeliveryLineItems: []
+      trackingInput: { number: $trackingNumber, url: $trackingUrl }
+      notifyCustomer: $notifyCustomer
+    ) {
+      reverseDelivery { id }
+      userErrors { field message code }
+    }
+  }
+`;
+
+const RETURN_PROCESS = /* GraphQL */ `
+  mutation SavExchangeReturnProcess($input: ReturnProcessInput!) {
+    returnProcess(input: $input) { return { id status } userErrors { field message code } }
+  }
+`;
+
+const RETURN_CLOSE = /* GraphQL */ `
+  mutation SavExchangeReturnClose($id: ID!) {
+    returnClose(id: $id) { return { id status } userErrors { field message code } }
+  }
+`;
+
+const REMOVE_FROM_RETURN = /* GraphQL */ `
+  mutation SavExchangeRemove($returnId: ID!, $exchangeLineItems: [ExchangeLineItemRemoveFromReturnInput!]) {
+    removeFromReturn(returnId: $returnId, exchangeLineItems: $exchangeLineItems) { return { id status } userErrors { field message code } }
+  }
+`;
+
+const ORDER_INVOICE_SEND = /* GraphQL */ `
+  mutation SavExchangeInvoice($id: ID!, $email: EmailInput) {
+    orderInvoiceSend(id: $id, email: $email) { order { id } userErrors { field message } }
+  }
+`;
+
+const ORDER_OUTSTANDING = /* GraphQL */ `
+  query SavExchangeOutstanding($id: ID!) {
+    order(id: $id) { id totalOutstandingSet { shopMoney { amount } } }
+  }
+`;
+
+async function mutate<T>(step: string, query: string, variables: Record<string, unknown>, pick: (d: any) => { userErrors?: Array<{ message: string; code?: string | null; field?: string[] | null }> } | undefined): Promise<T> {
+  const res = await shopifyGraphQL<any>(query, variables);
+  try {
+    assertNoErrors(step, res.errors, pick(res.data)?.userErrors);
+  } catch (err) {
+    throw new ExchangeError(`Shopify (${step}) : ${(err as Error).message}`, 502);
+  }
+  return res.data as T;
+}
+
+/** A return file of the shop that can still change (not refunded, not refused, not a parcel of ours that came back). */
+async function loadOpenShopifyFile(fileId: string) {
+  const row = await prisma.marketplaceReturn.findUnique({ where: { id: fileId } });
+  if (!row || row.platform !== "shopify") throw new ExchangeError("Dossier de retour introuvable.", 404);
+  const raw = obj(row.rawJson);
+  if (raw.kind === "UNDELIVERABLE" || String(row.externalReturnId).startsWith("undeliverable:")) {
+    throw new ExchangeError("Colis revenu non livré : pas d'échange possible, réexpédier depuis /scan.");
+  }
+  return { row, raw };
+}
+
+export type ExchangeOption = { variantId: string; sku: string | null; size: string; price: number | null; delta: number | null };
+
+export type ExchangeOptions = {
+  fileId: string;
+  orderName: string;
+  current: { title: string; size: string | null; paid: number | null; currency: string };
+  options: ExchangeOption[];
+};
+
+/** The sizes the SAV can offer for the pair of a return file, the likeliest first (too small → bigger first). */
+export async function exchangeOptions(fileId: string): Promise<ExchangeOptions> {
+  const { row } = await loadOpenShopifyFile(fileId);
+  const ret = await readReturn(row.externalReturnId);
+  const lines = ret.returnLineItems.nodes.filter((l) => l.fulfillmentLineItem?.lineItem);
+  if (lines.length !== 1 || lines[0].quantity !== 1) throw new ExchangeError("Échange possible pour un retour d'une seule paire : sinon, demander à Théo.");
+  const li = lines[0].fulfillmentLineItem!.lineItem!;
+  if (!li.product?.id) throw new ExchangeError("Produit introuvable sur Shopify (supprimé ?) : pas d'échange possible.");
+  const paidRaw = li.discountedUnitPriceAfterAllDiscountsSet?.shopMoney;
+  const paid = paidRaw?.amount !== undefined ? money(paidRaw.amount) : null;
+  const res = await shopifyGraphQL<{ product?: { variants?: { nodes?: Array<{ id: string; sku: string | null; title: string | null; price: string | null; selectedOptions?: Array<{ name: string; value: string }> }> } } | null }>(VARIANTS_QUERY, { id: li.product.id });
+  if (res.errors?.length) throw new ExchangeError("Tailles introuvables sur Shopify : réessayer dans un instant.", 502);
+  const currentVariant = li.variant?.id ?? null;
+  const options = (res.data?.product?.variants?.nodes ?? [])
+    .filter((v) => v.id && v.id !== currentVariant)
+    .map((v) => {
+      const price = v.price === null || v.price === undefined ? null : money(v.price);
+      const size = (v.selectedOptions ?? []).map((o) => o.value).filter(Boolean).join(" / ") || v.title || v.sku || v.id;
+      return { variantId: v.id, sku: v.sku ?? null, size, price, delta: price !== null && paid !== null ? money(price - paid) : null, optionLabel: size };
+    });
+  const reason = String(lines[0].returnReasonDefinition?.handle ?? "");
+  const sorted = sortSizesForExchange(options, li.variantTitle, reason === "too-small" ? "SIZE_TOO_SMALL" : reason === "too-big" ? "SIZE_TOO_LARGE" : null);
+  return {
+    fileId,
+    orderName: ret.order.name,
+    current: { title: li.title ?? "Article", size: li.variantTitle, paid, currency: paidRaw?.currencyCode ?? row.currency ?? "CHF" },
+    options: sorted.map(({ optionLabel: _o, ...rest }) => rest),
+  };
+}
+
+/**
+ * Turns an open return into an exchange towards another size of the same pair. Shopify cannot add a size to an open
+ * return, so the return is cancelled and opened again with the exchange, and the label the customer already has is
+ * put back on it (same parcel number: the parcel still finds its file at the desk). Nothing is bought here.
+ * Already checked ok at the warehouse: released at once.
+ */
+export async function convertReturnToExchange(input: { fileId: string; variantId: string; by: string; publicBaseUrl?: string | null }): Promise<{ message: string; exchange: ExchangeInfo; released: boolean }> {
+  const { row, raw } = await loadOpenShopifyFile(input.fileId);
+  if (exchangeOf(raw)) throw new ExchangeError("Ce dossier est déjà un échange.", 409);
+  if (!["pending_receipt", "failed", "inspected"].includes(row.localStatus) || raw.opsRefund || raw.storeCredit) {
+    throw new ExchangeError("Ce retour n'est plus ouvert (remboursé, refusé ou en cours) : pas d'échange possible.", 409);
+  }
+  const variantId = String(input.variantId ?? "").trim();
+  if (!variantId.startsWith("gid://shopify/ProductVariant/")) throw new ExchangeError("Choisir la nouvelle taille.");
+
+  const old = await readReturn(row.externalReturnId);
+  if (String(old.status).toUpperCase() !== "OPEN") throw new ExchangeError(`Retour ${old.name ?? ""} pas ouvert sur Shopify (${old.status}) : le remettre à plat d'abord.`, 409);
+  const lines = old.returnLineItems.nodes.filter((l) => l.fulfillmentLineItem?.id);
+  if (lines.length !== 1 || lines[0].quantity !== 1) throw new ExchangeError("Échange possible pour un retour d'une seule paire : sinon, demander à Théo.");
+  const line = lines[0];
+  const li = line.fulfillmentLineItem!.lineItem!;
+
+  const variantRes = await shopifyGraphQL<{ productVariant?: { id: string; sku: string | null; title: string | null; displayName: string | null; price: string | null; product?: { id: string } | null } | null }>(VARIANT_QUERY, { id: variantId });
+  const variant = variantRes.data?.productVariant;
+  if (!variant?.id) throw new ExchangeError("Taille introuvable sur Shopify.", 404);
+  if (li.product?.id && variant.product?.id !== li.product.id) throw new ExchangeError("La nouvelle taille doit être du même modèle.");
+  if (variant.id === li.variant?.id) throw new ExchangeError("C'est la taille déjà commandée.");
+  const paid = li.discountedUnitPriceAfterAllDiscountsSet?.shopMoney?.amount;
+  const price = variant.price === null || variant.price === undefined ? null : money(variant.price);
+  const delta = price !== null && paid !== undefined ? money(price - money(paid)) : null;
+
+  // The label of the old return: put back on the new one. None (the customer was to buy it): a prepaid one.
+  const oldDelivery = old.reverseFulfillmentOrders.nodes.flatMap((rfo) => rfo.reverseDeliveries?.nodes ?? []).find((d) => d.deliverable?.label?.publicFileUrl) ?? null;
+  const labelUrl = oldDelivery?.deliverable?.label?.publicFileUrl ?? raw.reverseDelivery?.labelPublicFileUrl ?? raw.generatedLabel?.url ?? null;
+  const tracking = oldDelivery?.deliverable?.tracking?.number ?? row.returnLabelNumber ?? null;
+  const trackingUrl = oldDelivery?.deliverable?.tracking?.url ?? raw.reverseDelivery?.trackingUrl ?? null;
+
+  const reasonId = line.returnReasonDefinition?.id ?? (await resolveReturnReasonDefinitionId("OTHER"));
+  const at = new Date();
+
+  await mutate("returnCancel", RETURN_CANCEL, { id: old.id }, (d) => d?.returnCancel);
+  let created: { id: string; name: string; status: string; exchangeLineItems: { nodes: Array<{ id: string }> }; reverseFulfillmentOrders: { nodes: Array<{ id: string }> } };
+  try {
+    const data = await mutate<any>(
+      "returnCreate",
+      RETURN_CREATE,
+      {
+        returnInput: {
+          orderId: old.order.id,
+          requestedAt: old.createdAt ?? at.toISOString(),
+          returnLineItems: [{ fulfillmentLineItemId: line.fulfillmentLineItem!.id, quantity: 1, returnReasonDefinitionId: reasonId, returnReasonNote: `Échange vers ${variant.title ?? variant.sku ?? "autre taille"}`.slice(0, 255) }],
+          exchangeLineItems: [{ variantId: variant.id, quantity: 1 }],
+        },
+      },
+      (d) => d?.returnCreate
+    );
+    created = data.returnCreate.return;
+    if (!created?.id) throw new ExchangeError("Shopify n'a pas créé l'échange.", 502);
+  } catch (err) {
+    // The old return is cancelled and the new one did not open: said loudly on the file, the SAV reopens it in Shopify.
+    const message = `Échange pas créé, l'ancien retour ${old.name ?? ""} est annulé sur Shopify : le rouvrir dans Shopify ou demander à Théo. (${(err as Error).message})`;
+    await prisma.marketplaceReturn.update({ where: { id: row.id }, data: { failureMessage: message.slice(0, 500), auditLogJson: pushAudit(row.auditLogJson, { at: at.toISOString(), step: "exchange_convert_failed", ok: false, by: input.by, error: message }) } });
+    throw new ExchangeError(message, 502);
+  }
+
+  const rfo = created.reverseFulfillmentOrders.nodes[0]?.id ?? null;
+  let label = { url: labelUrl as string | null, tracking: tracking as string | null, trackingUrl: trackingUrl as string | null, key: null as string | null, storage: null as string | null, sentNow: false };
+  let labelError: string | null = null;
+  try {
+    if (!rfo) throw new Error("pas de retour à expédier sur Shopify");
+    if (!label.url) {
+      const base = String(input.publicBaseUrl || process.env.RETURNS_PUBLIC_BASE_URL || "").trim();
+      const made = await generateShopifyReturnLabel({ reference: created.name || old.order.name, publicBaseUrl: base });
+      label = { url: made.labelPublicUrl, tracking: made.trackingNumber, trackingUrl: made.trackingUrl, key: made.labelKey, storage: made.labelStorageUrl, sentNow: true };
+    }
+    await mutate("reverseDeliveryCreateWithShipping", REVERSE_DELIVERY_CREATE, { rfo, labelFileUrl: label.url, trackingNumber: label.tracking, trackingUrl: label.trackingUrl, notifyCustomer: label.sentNow }, (d) => d?.reverseDeliveryCreateWithShipping);
+  } catch (err) {
+    labelError = (err as Error).message;
+  }
+
+  const exchange = {
+    intent: "exchange" as const,
+    state: "waiting_return" as ExchangeState,
+    openedBy: "staff" as const,
+    lines: [{ fulfillmentLineItemId: line.fulfillmentLineItem!.id, replacementVariantId: variant.id, replacementSku: variant.sku, replacementTitle: variant.displayName ?? variant.title, unitPriceDelta: delta }],
+    priceDifferenceDue: delta !== null && delta > 0 ? delta : 0,
+    priceCreditDue: delta !== null && delta < 0 ? -delta : 0,
+    paymentRequired: delta !== null && delta > 0,
+    convertedFrom: { returnId: old.id, name: old.name },
+    by: input.by,
+    at: at.toISOString(),
+  };
+  await prisma.marketplaceReturn.update({
+    where: { id: row.id },
+    data: {
+      externalReturnId: created.id,
+      returnReasonCode: "EXCHANGE",
+      returnReasonLabel: "Échange de taille",
+      miraklStatus: created.status,
+      ...(label.tracking ? { returnLabelNumber: label.tracking } : {}),
+      ...(label.key ? { labelKey: label.key, labelStorageUrl: label.storage } : {}),
+      failureMessage: labelError ? `Échange créé mais étiquette pas rattachée sur Shopify : ${labelError}`.slice(0, 500) : null,
+      rawJson: {
+        ...raw,
+        customerExchange: exchange,
+        return: { id: created.id, name: created.name, status: created.status, createdAt: old.createdAt ?? raw.return?.createdAt ?? null },
+        reverseFulfillmentOrderId: rfo,
+        reverseDelivery: { ...(obj(raw.reverseDelivery)), labelPublicFileUrl: label.url, trackingNumber: label.tracking, trackingUrl: label.trackingUrl },
+        form: { ...obj(raw.form), labelMode: "return_license" },
+      } as Prisma.InputJsonValue,
+      auditLogJson: pushAudit(row.auditLogJson, { at: at.toISOString(), step: "exchange_converted", ok: true, by: input.by, from: old.id, to: created.id, variant: variant.id, delta, labelReused: !label.sentNow, labelError }),
+    },
+  });
+
+  const size = variant.displayName ?? variant.title ?? "la nouvelle taille";
+  let released = false;
+  if (row.localStatus === "inspected" && obj(raw.opsInspection).condition === "ok") {
+    try {
+      await releaseExchange({ fileId: row.id, by: input.by });
+      released = true;
+    } catch (err) {
+      console.error("[sav-exchange] release after convert", row.id, (err as Error).message);
+    }
+  }
+  const after = exchangeOf((await prisma.marketplaceReturn.findUnique({ where: { id: row.id }, select: { rawJson: true } }))?.rawJson) ?? exchangeOf({ customerExchange: exchange })!;
+  const money_ = delta === null ? "" : delta > 0 ? ` Le client paiera ${delta.toFixed(2)} de plus après le contrôle.` : delta < 0 ? ` ${(-delta).toFixed(2)} lui seront rendus après le contrôle.` : "";
+  const message = released
+    ? `Échange vers ${size} validé : la paire était déjà contrôlée ok, la nouvelle taille part à l'achat.`
+    : `Échange vers ${size} enregistré. ${label.sentNow ? "Étiquette prépayée envoyée au client." : "Même étiquette pour le client."} La nouvelle taille sera achetée dès que la paire revenue est contrôlée ok.${money_}${labelError ? ` Attention : étiquette pas rattachée sur Shopify (${labelError}).` : ""}`;
+  return { message, exchange: after, released };
+}
+
+/**
+ * Processes an exchange once its pair is checked ok (or when the SAV validates it anyway: force): the new size becomes
+ * a line of the order and the difference is settled. Never twice: the file is claimed while it runs.
+ */
+export async function releaseExchange(input: { fileId: string; by: string; force?: boolean }): Promise<{ state: ExchangeState; message: string }> {
+  const { row, raw } = await loadOpenShopifyFile(input.fileId);
+  const ex = exchangeOf(raw);
+  if (!ex) throw new ExchangeError("Ce dossier n'est pas un échange.");
+  if (ex.state !== "waiting_return") return { state: ex.state, message: "Échange déjà traité." };
+  const condition = obj(raw.opsInspection).condition ? String(raw.opsInspection.condition) : null;
+  const step = releaseStep({ localStatus: row.localStatus, inspectionCondition: condition, exchange: ex });
+  if (input.force ? row.localStatus !== "inspected" : step !== "release") {
+    throw new ExchangeError(row.localStatus === "inspected" ? "La paire n'est pas en bon état au contrôle : à la SAV de décider." : "La paire n'est pas encore reçue et contrôlée à l'entrepôt.", 409);
+  }
+
+  const claimed = await prisma.marketplaceReturn.updateMany({ where: { id: row.id, localStatus: "inspected" }, data: { localStatus: "refunding" } });
+  if (claimed.count !== 1) throw new ExchangeError("Ce retour a changé d'état entre-temps. Recharger la page.", 409);
+  const at = new Date();
+  try {
+    const ret = await readReturn(row.externalReturnId);
+    const returnLineItems = ret.returnLineItems.nodes.filter((l) => l.processableQuantity > 0).map((l) => ({ id: l.id, quantity: l.processableQuantity }));
+    const exchangeLineItems = ret.exchangeLineItems.nodes.filter((l) => l.processableQuantity > 0).map((l) => ({ id: l.id, quantity: l.processableQuantity }));
+    if (!exchangeLineItems.length) throw new ExchangeError("Plus de nouvelle taille sur ce retour Shopify : demander à Théo.", 409);
+
+    let outcome = await suggestedOutcome({ returnId: ret.id, returnLineItems, exchangeLineItems, allocation: "ORIGINAL_PAYMENT_METHODS" });
+    let transfer: Record<string, unknown> | null = null;
+    let settled: { kind: "refund" | "invoice" | "none"; amount: number; method?: string } = { kind: "none", amount: 0 };
+    if (outcome?.__typename === "RefundReturnOutcome") {
+      const amount = money(outcome.amount.presentmentMoney?.amount ?? outcome.amount.shopMoney.amount);
+      if (amount > 0) {
+        // Up to 50 CHF back on the card, above as store credit (shopify/returns/refundPreference.ts).
+        if (amount > ORIGINAL_PAYMENT_REFUND_MAX_CHF) {
+          outcome = await suggestedOutcome({ returnId: ret.id, returnLineItems, exchangeLineItems, allocation: "STORE_CREDIT" });
+          if (outcome?.__typename !== "RefundReturnOutcome") throw new ExchangeError("Shopify ne propose pas l'avoir pour la différence.", 502);
+          settled = { kind: "refund", amount, method: "store_credit" };
+        } else {
+          settled = { kind: "refund", amount, method: "original" };
+        }
+        transfer = refundInput(outcome);
+      }
+    } else if (outcome?.__typename === "InvoiceReturnOutcome") {
+      settled = { kind: "invoice", amount: money(outcome.amount.presentmentMoney?.amount ?? outcome.amount.shopMoney.amount) };
+    }
+
+    const processed = await mutate<any>(
+      "returnProcess",
+      RETURN_PROCESS,
+      { input: { returnId: ret.id, returnLineItems, exchangeLineItems, notifyCustomer: true, note: `Échange validé après contrôle à l'entrepôt${input.force ? " (validé par la SAV malgré l'état)" : ""}`, ...(transfer ? { financialTransfer: transfer } : {}) } },
+      (d) => d?.returnProcess
+    );
+    if (String(processed?.returnProcess?.return?.status ?? "").toUpperCase() !== "CLOSED") {
+      const close = await shopifyGraphQL<any>(RETURN_CLOSE, { id: ret.id });
+      if (close.errors?.length || close.data?.returnClose?.userErrors?.length) console.warn("[sav-exchange] returnClose soft-fail", row.id);
+    }
+
+    const after = await readReturn(ret.id);
+    const newLineItemIds = after.exchangeLineItems.nodes.flatMap((l) => (l.lineItems ?? []).map((x) => x.id));
+    const outstanding = money(after.order.totalOutstandingSet?.shopMoney?.amount ?? 0);
+    let state: ExchangeState = "released";
+    if (outstanding > 0.004) {
+      state = "awaiting_payment";
+      const inv = await shopifyGraphQL<any>(ORDER_INVOICE_SEND, {
+        id: after.order.id,
+        email: after.order.email ? { to: after.order.email, customMessage: "Votre paire est bien revenue : votre échange est validé. Réglez la différence et nous commandons votre nouvelle taille aussitôt." } : null,
+      });
+      if (inv.errors?.length || inv.data?.orderInvoiceSend?.userErrors?.length) console.warn("[sav-exchange] invoice send soft-fail", row.id, JSON.stringify(inv.errors ?? inv.data?.orderInvoiceSend?.userErrors).slice(0, 200));
+    }
+
+    await prisma.marketplaceReturn.update({
+      where: { id: row.id },
+      data: {
+        localStatus: "completed",
+        processStep: "close_done",
+        completedAt: at,
+        failureMessage: null,
+        miraklStatus: "CLOSED",
+        rawJson: {
+          ...raw,
+          customerExchange: {
+            ...obj(raw.customerExchange),
+            state,
+            releasedAt: state === "released" ? at.toISOString() : null,
+            processedAt: at.toISOString(),
+            processedBy: input.by,
+            newLineItemIds,
+            settled,
+            outstanding,
+            ...(input.force ? { forcedBy: input.by } : {}),
+          },
+        } as Prisma.InputJsonValue,
+        auditLogJson: pushAudit(row.auditLogJson, { at: at.toISOString(), step: "exchange_released", ok: true, by: input.by, force: Boolean(input.force), state, settled, newLineItemIds }),
+      },
+    });
+    const size = ex.lines.map((l) => l.replacementTitle ?? l.replacementSku).join(", ");
+    const words =
+      state === "released"
+        ? `Échange validé : ${size} lancé à l'achat.${settled.kind === "refund" ? ` ${settled.amount.toFixed(2)} rendus ${settled.method === "store_credit" ? "en avoir" : "sur la carte"}.` : ""}`
+        : `Échange validé, différence de ${outstanding.toFixed(2)} facturée au client : ${size} sera acheté dès le paiement.`;
+    try {
+      await closeReturnTasksForFile(row.id, words, input.by);
+    } catch (err) {
+      console.warn("[sav-exchange] task close soft-fail", row.id, (err as Error).message);
+    }
+    return { state, message: words };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await prisma.marketplaceReturn.update({
+      where: { id: row.id },
+      data: { localStatus: "inspected", failureMessage: `Échange pas validé : ${message}`.slice(0, 500), auditLogJson: pushAudit(row.auditLogJson, { at: at.toISOString(), step: "exchange_release_failed", ok: false, by: input.by, error: message }) },
+    });
+    throw err instanceof ExchangeError ? err : new ExchangeError(`Échange pas validé : ${message}`, 502);
+  }
+}
+
+/**
+ * Before a refund or a refusal of an exchange not processed yet (the pair came back not ok and the SAV decided):
+ * the new size is taken off the Shopify return, so it can be refunded or closed like a plain return.
+ * No-op on a plain return.
+ */
+export async function cancelExchangePart(input: { fileId: string; by: string; why: string }): Promise<Record<string, unknown> | null> {
+  const row = await prisma.marketplaceReturn.findUnique({ where: { id: input.fileId } });
+  if (!row || row.platform !== "shopify") return null;
+  const raw = obj(row.rawJson);
+  const ex = exchangeOf(raw);
+  if (!ex || ex.state !== "waiting_return") return null;
+  const ret = await readReturn(row.externalReturnId);
+  const items = ret.exchangeLineItems.nodes.filter((l) => l.processableQuantity > 0).map((l) => ({ exchangeLineItemId: l.id, quantity: l.processableQuantity }));
+  if (items.length) await mutate("removeFromReturn", REMOVE_FROM_RETURN, { returnId: ret.id, exchangeLineItems: items }, (d) => d?.removeFromReturn);
+  const at = new Date().toISOString();
+  const customerExchange = { ...obj(raw.customerExchange), state: "cancelled", cancelledAt: at, cancelledBy: input.by, cancelledWhy: input.why };
+  await prisma.marketplaceReturn.update({
+    where: { id: row.id },
+    data: {
+      rawJson: { ...raw, customerExchange } as Prisma.InputJsonValue,
+      auditLogJson: pushAudit(row.auditLogJson, { at, step: "exchange_cancelled", ok: true, by: input.by, why: input.why }),
+    },
+  });
+  // The caller writes the file again from what it read before: it must carry this state, not the old one.
+  return customerExchange;
+}
+
+/** Exchange files still moving: not released, not cancelled. */
+async function movingExchanges() {
+  const rows = await prisma.marketplaceReturn.findMany({
+    where: { platform: "shopify", rawJson: { path: ["customerExchange", "intent"], equals: "exchange" } },
+    select: { id: true, externalOrderId: true, localStatus: true, rawJson: true },
+    orderBy: { createdAt: "asc" },
+    take: 500,
+  });
+  return rows.filter((r) => {
+    const ex = exchangeOf(r.rawJson);
+    return ex && (ex.state === "waiting_return" || ex.state === "awaiting_payment");
+  });
+}
+
+/** The difference of a processed exchange is paid: the new size goes to the buyer. */
+async function checkPayment(row: { id: string; rawJson: unknown }): Promise<boolean> {
+  const raw = obj(row.rawJson);
+  const orderId = String(raw.order?.id ?? "");
+  if (!orderId.startsWith("gid://shopify/Order/")) return false;
+  const res = await shopifyGraphQL<{ order?: { totalOutstandingSet?: { shopMoney?: { amount?: string } } } | null }>(ORDER_OUTSTANDING, { id: orderId });
+  if (res.errors?.length || !res.data?.order) return false;
+  if (money(res.data.order.totalOutstandingSet?.shopMoney?.amount ?? 0) > 0.004) return false;
+  const at = new Date().toISOString();
+  const fresh = await prisma.marketplaceReturn.findUnique({ where: { id: row.id }, select: { rawJson: true, auditLogJson: true } });
+  const freshRaw = obj(fresh?.rawJson);
+  if (exchangeOf(freshRaw)?.state !== "awaiting_payment") return false;
+  await prisma.marketplaceReturn.update({
+    where: { id: row.id },
+    data: {
+      rawJson: { ...freshRaw, customerExchange: { ...obj(freshRaw.customerExchange), state: "released", releasedAt: at, paidAt: at } } as Prisma.InputJsonValue,
+      auditLogJson: pushAudit(fresh?.auditLogJson, { at, step: "exchange_paid", ok: true }),
+    },
+  });
+  return true;
+}
+
+/**
+ * The background pass (scripts/workers/opsBackgroundWorker.ts, every 15 minutes): releases the exchanges checked ok
+ * whose release did not go through at the check, and hands over the ones whose difference got paid.
+ */
+export async function sweepExchanges(by = "auto"): Promise<{ released: string[]; paid: string[]; errors: Array<{ id: string; error: string }> }> {
+  const out = { released: [] as string[], paid: [] as string[], errors: [] as Array<{ id: string; error: string }> };
+  for (const row of await movingExchanges()) {
+    const ex = exchangeOf(row.rawJson)!;
+    try {
+      if (ex.state === "awaiting_payment") {
+        if (await checkPayment(row)) out.paid.push(row.externalOrderId);
+        continue;
+      }
+      const condition = obj(obj(row.rawJson).opsInspection).condition ?? null;
+      if (releaseStep({ localStatus: row.localStatus, inspectionCondition: condition ? String(condition) : null, exchange: ex }) !== "release") continue;
+      await releaseExchange({ fileId: row.id, by });
+      out.released.push(row.externalOrderId);
+    } catch (err) {
+      out.errors.push({ id: row.id, error: (err as Error).message });
+    }
+  }
+  return out;
+}
+
+/** Right after a check: an exchange checked ok is released at once (the sweep retries when this fails). */
+export async function releaseExchangeAfterCheck(fileId: string, by: string): Promise<void> {
+  try {
+    const row = await prisma.marketplaceReturn.findUnique({ where: { id: fileId }, select: { localStatus: true, rawJson: true } });
+    if (!row) return;
+    const ex = exchangeOf(row.rawJson);
+    const condition = obj(obj(row.rawJson).opsInspection).condition ?? null;
+    if (releaseStep({ localStatus: row.localStatus, inspectionCondition: condition ? String(condition) : null, exchange: ex }) !== "release") return;
+    await releaseExchange({ fileId, by });
+  } catch (err) {
+    console.error("[sav-exchange] release after check", fileId, (err as Error).message);
+  }
+}
+

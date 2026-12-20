@@ -80,11 +80,16 @@ export type ReturnFileRow = {
 
 const RETURN_FILE_OPEN = ["pending_receipt", "received", "inspected", "canceled_on_shopify", "closed_on_shopify", "missing_on_shopify"];
 
-function returnFileWord(localStatus: string, receivedAt: Date | null, processStep: string | null): { owner: ReturnFileRow["owner"]; word: string } {
+function returnFileWord(localStatus: string, receivedAt: Date | null, processStep: string | null, reasonCode: string | null = null): { owner: ReturnFileRow["owner"]; word: string } {
   if (localStatus === "canceled_on_shopify") return { owner: "SAV", word: "Annulé sur Shopify mais encore ouvert chez nous : à remettre à plat (SAV)." };
   if (localStatus === "closed_on_shopify") return { owner: "SAV", word: "Fermé sur Shopify mais encore ouvert chez nous : à remettre à plat (SAV)." };
   if (localStatus === "missing_on_shopify") return { owner: "SAV", word: "Introuvable sur Shopify : à vérifier puis fermer (SAV)." };
   if (processStep === "awaiting_exchange_payment") return { owner: "SAV", word: "Échange : le client doit encore payer la différence." };
+  // A size exchange (lib/sav/exchange.ts): checked ok, it goes by itself; the file stays open only when the pair was not ok.
+  if (reasonCode === "EXCHANGE") {
+    if (receivedAt) return { owner: "SAV", word: "Échange : paire arrivée. En bon état, la nouvelle taille part seule à l'achat ; sinon le SAV décide sur la fiche." };
+    return { owner: "WAREHOUSE", word: "Échange : pas encore arrivé. La nouvelle taille sera achetée après le contrôle à l'entrepôt." };
+  }
   if (receivedAt) return { owner: "SAV", word: "Arrivé à l'entrepôt : le SAV décide et rembourse." };
   return { owner: "WAREHOUSE", word: "Pas encore arrivé : l'entrepôt le scanne à l'arrivée (Retours), puis le SAV décide." };
 }
@@ -94,7 +99,7 @@ async function openReturnFiles(): Promise<ReturnFileRow[]> {
     where: { localStatus: { in: RETURN_FILE_OPEN } },
     orderBy: { createdAt: "desc" },
     take: 300,
-    select: { id: true, platform: true, externalOrderId: true, productTitle: true, returnLabelNumber: true, localStatus: true, processStep: true, createdAt: true, receivedAt: true },
+    select: { id: true, platform: true, externalOrderId: true, productTitle: true, returnLabelNumber: true, localStatus: true, processStep: true, returnReasonCode: true, createdAt: true, receivedAt: true },
   });
   return rows.map((r) => ({
     id: r.id,
@@ -105,7 +110,7 @@ async function openReturnFiles(): Promise<ReturnFileRow[]> {
     localStatus: r.localStatus,
     createdAt: r.createdAt.toISOString(),
     receivedAt: r.receivedAt ? r.receivedAt.toISOString() : null,
-    ...returnFileWord(r.localStatus, r.receivedAt, r.processStep),
+    ...returnFileWord(r.localStatus, r.receivedAt, r.processStep, r.returnReasonCode),
   }));
 }
 

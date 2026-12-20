@@ -69,7 +69,7 @@ type SuggestedTransaction = {
   parentTransaction?: { id: string } | null;
 };
 
-type FinancialOutcome =
+export type FinancialOutcome =
   | {
       __typename: "InvoiceReturnOutcome";
       amount: MoneyBag;
@@ -279,7 +279,7 @@ mutation CustomerExchangeInvoiceSend($id: ID!, $email: EmailInput) {
 }
 `;
 
-function assertNoErrors(step: string, graphqlErrors: unknown, userErrors: UserError[] | undefined) {
+export function assertNoErrors(step: string, graphqlErrors: unknown, userErrors: UserError[] | undefined) {
   if (Array.isArray(graphqlErrors) && graphqlErrors.length > 0) {
     throw new ShopifyReturnRequestError(
       "SERVER_ERROR",
@@ -318,7 +318,7 @@ const RETURN_REASON_HANDLES: Record<string, string> = {
 
 const returnReasonDefinitionCache = new Map<string, string>();
 
-async function resolveReturnReasonDefinitionId(reason: string): Promise<string> {
+export async function resolveReturnReasonDefinitionId(reason: string): Promise<string> {
   const handle = RETURN_REASON_HANDLES[String(reason).toUpperCase()] ?? "other-reason";
   const cached = returnReasonDefinitionCache.get(handle);
   if (cached) return cached;
@@ -407,7 +407,7 @@ export async function quoteCustomerExchange(input: {
   });
 }
 
-async function suggestedOutcome(input: {
+export async function suggestedOutcome(input: {
   returnId: string;
   returnLineItems: Array<{ id: string; quantity: number }>;
   exchangeLineItems: Array<{ id: string; quantity: number }>;
@@ -429,7 +429,7 @@ async function suggestedOutcome(input: {
   return result.data?.return?.suggestedFinancialOutcome?.financialTransfer ?? null;
 }
 
-function refundInput(outcome: Extract<FinancialOutcome, { __typename: "RefundReturnOutcome" }>) {
+export function refundInput(outcome: Extract<FinancialOutcome, { __typename: "RefundReturnOutcome" }>) {
   const credit = amountFromBag(outcome.amount);
   if (credit <= ORIGINAL_PAYMENT_REFUND_MAX_CHF) {
     const orderTransactions = outcome.suggestedTransactions
@@ -485,12 +485,24 @@ function refundInput(outcome: Extract<FinancialOutcome, { __typename: "RefundRet
   };
 }
 
+/**
+ * Opens a Shopify exchange: the return of the pair and the replacement size, in one return.
+ *
+ * Not processed here (rule of 2026-12-20, « verrou sur contrôle entrepôt »): Shopify only creates the replacement
+ * line, and so the buy, when the return is processed. That happens once the warehouse has checked the returned pair
+ * « ok » (lib/sav/exchange.ts, releaseExchange): a pair that comes back worn or wrong never triggers a second buy.
+ * The price difference is settled at that moment too (refund to the card or store credit, or an invoice to pay).
+ * `processNow` keeps the old behaviour (processed at once) for callers that ask for it.
+ */
 export async function openNativeCustomerExchange(input: {
   orderId: string;
   customerEmail: string;
   returnLines: NativeReturnLine[];
   exchangeLines: NativeExchangeLine[];
+  processNow?: boolean;
 }): Promise<{
+  /** False: created only, processed later by the release (see above). */
+  processed: boolean;
   return: NativeReturnShape;
   reverseFulfillmentOrderId: string;
   priceDifferenceDue: number;
@@ -575,6 +587,22 @@ export async function openNativeCustomerExchange(input: {
       quantity: line.quantity,
     })),
   });
+
+  if (!input.processNow) {
+    const reverseFulfillmentOrderId = created.reverseFulfillmentOrders?.nodes?.[0]?.id ?? "";
+    if (!reverseFulfillmentOrderId) {
+      throw new ShopifyReturnRequestError("SERVER_ERROR", "Shopify native exchange has no reverse fulfillment order", 502);
+    }
+    return {
+      processed: false,
+      return: created,
+      reverseFulfillmentOrderId,
+      priceDifferenceDue: paidPairQuote.priceDifferenceDue,
+      priceCreditDue: paidPairQuote.priceCreditDue,
+      invoiceUrl: null,
+      refundPreference: null,
+    };
+  }
 
   let outcome = await suggestedOutcome({
     returnId: created.id,
@@ -668,6 +696,7 @@ export async function openNativeCustomerExchange(input: {
   }
 
   return {
+    processed: true,
     return: processed,
     reverseFulfillmentOrderId,
     priceDifferenceDue: due,

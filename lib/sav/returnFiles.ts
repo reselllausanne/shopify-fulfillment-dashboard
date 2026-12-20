@@ -1,5 +1,6 @@
 import { feePolicyFor, quoteReturnRefund, type ReturnRefundQuote } from "./returnFees";
 import type { SavLine } from "./rules";
+import { exchangeOf, exchangeWord, type ExchangeState } from "./exchangeState";
 
 /**
  * A Shopify return file (MarketplaceReturn) as the SAV order file shows it: which articles went back, at what
@@ -56,6 +57,8 @@ export type SavReturnFile = {
    * so the refund goes through the order itself (refundCreate), in full, never through returnProcess.
    */
   undeliverable: boolean;
+  /** A size exchange (lib/sav/exchangeState.ts): where it stands, in words. Null: a plain return. */
+  exchange: { state: ExchangeState; word: string; sizes: string[]; forced: boolean } | null;
 };
 
 export type ReturnRow = {
@@ -202,5 +205,17 @@ export function toReturnFile(row: ReturnRow, lines: SavLine[], fallbackCurrency 
     inspection: inspection.condition ? { condition: String(inspection.condition), restocked: inspection.restocked === true, note: inspection.note ? String(inspection.note) : null } : null,
     refund: refundAmount !== undefined && refundAmount !== null ? { method: String(refund.method ?? (legacyCredit.amount !== undefined ? "store_credit" : "original")), amount: num(refundAmount) } : null,
     undeliverable: isUndeliverableReturnRow(row),
+    exchange: exchangeFile(raw, row.localStatus, inspection.condition ? String(inspection.condition) : null),
+  };
+}
+
+function exchangeFile(raw: Record<string, any>, localStatus: string, condition: string | null): SavReturnFile["exchange"] {
+  const ex = exchangeOf(raw);
+  if (!ex) return null;
+  return {
+    state: ex.state,
+    word: exchangeWord(ex, { localStatus, inspectionCondition: condition }),
+    sizes: ex.lines.map((l) => l.replacementTitle ?? l.replacementSku ?? "nouvelle taille"),
+    forced: Boolean(ex.forcedBy),
   };
 }

@@ -690,12 +690,14 @@ export async function syncShopifyReturnsFromAdmin(options: {
       }, 0);
       const returnAmount = Number.isFinite(totalAmount) ? Number(totalAmount.toFixed(2)) : 0;
       const reverseDelivery = extractReverseDeliveryFromReturn(returnNode);
-      const returnReasonCode = firstLine.returnReason ?? "OTHER";
-      const returnReasonLabel = firstLine.returnReasonLabel ?? "Other";
       const existingRaw = ((existing?.rawJson as Record<string, unknown> | null) ?? {}) as Record<
         string,
         unknown
       >;
+      // An exchange stays an exchange: the sync must not turn it back into « too small » (lib/sav/exchangeState.ts).
+      const isExchange = (existingRaw.customerExchange as { intent?: unknown } | undefined)?.intent === "exchange";
+      const returnReasonCode = isExchange ? "EXCHANGE" : firstLine.returnReason ?? "OTHER";
+      const returnReasonLabel = isExchange ? "Échange de taille" : firstLine.returnReasonLabel ?? "Other";
       const mergedLineItems = mergeReturnLineItemsForStorage(existingRaw.lineItems, lineItems);
       const existingOrder =
         existingRaw.order && typeof existingRaw.order === "object" ? (existingRaw.order as Record<string, unknown>) : {};
