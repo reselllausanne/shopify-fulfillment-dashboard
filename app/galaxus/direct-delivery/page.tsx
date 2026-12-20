@@ -1035,7 +1035,7 @@ export default function GalaxusDirectDeliveryPage() {
   const lineNeedsManualTracking = (line: any, match: any, proc: any, procOk: boolean) => {
     if (!procOk || line.physicalStock) return false;
     const hint = proc?.warehouseStockHint;
-    if (hint === "GOLDEN" || hint === "NER_STOCK") return false;
+    if (hint === "GOLDEN" || hint === "NER_STOCK" || hint === "WAREHOUSE") return false;
     const status = String(match?.stockxStatus ?? "").trim().toUpperCase();
     if (status === "LOCAL_STOCK" || status === "ESSENTIAL_STOCK") return false;
     const awb = firstNonEmptyText(match?.stockxAwb, proc?.awb);
@@ -1058,6 +1058,7 @@ export default function GalaxusDirectDeliveryPage() {
       return "GLD/Golden — no StockX";
     }
     if (proc?.warehouseStockHint === "NER_STOCK") return "NER_ partner stock";
+    if (proc?.warehouseStockHint === "WAREHOUSE") return "Stock entrepôt (Etoy)";
     if (line.physicalStock) return "Warehouse stock";
     if (proc?.source === "external_buy") {
       return `Linked ${proc?.supplierKey ?? "EXT"} ${proc?.stockxOrderNumber ?? ""}`.trim();

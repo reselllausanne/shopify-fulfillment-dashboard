@@ -1,3 +1,4 @@
+import { isWarehouseSupplier } from "@/galaxus/exports/warehouseSupplier";
 import {
   meetsGalaxusStockMoq,
   resolveGalaxusStockMoq,
@@ -98,6 +99,8 @@ export function shouldForceGalaxusStockZero(input: {
   if (allow.size === 0) return false;
   const prefix = resolveSupplierKeyPrefix(input);
   if (!prefix) return true;
+  // Our own warehouse: the quantity is the pairs on our shelf, never forced to zero by the supplier list.
+  if (isWarehouseSupplier(input)) return false;
   return !(allow.has(prefix) || allow.has(String(input.supplierKey ?? "").trim().toLowerCase()));
 }
 

@@ -204,6 +204,9 @@ export async function attachAvailableStock<T extends SupplierVariantLike>(
     .map((variant) => String(variant?.supplierVariantId ?? "").trim())
     .filter(Boolean);
   const deltas = await loadInventoryDeltasBySupplierVariantId(ids);
+  // Our warehouse rows (whs:<gtin>) are rewritten every few minutes from the shelf, sold and reserved pairs already
+  // out: a sale subtracted again would hide a pair that is there.
+  for (const id of [...deltas.keys()]) if (/^whs:/i.test(id)) deltas.delete(id);
   const stockBySupplierVariantId = new Map<string, number>();
 
   const maxAgeDays = supplierStockMaxAgeDays();

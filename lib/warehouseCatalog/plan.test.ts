@@ -1,0 +1,213 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { brandFromName, decideWarehouseCatalog, topNotSellableReason, uniqueImages, type ArticleFacts, type SiblingRow } from "./plan";
+
+const GTIN = "196149312347";
+
+function article(over: Partial<ArticleFacts> = {}): ArticleFacts {
+  return {
+    gtinKey: GTIN,
+    gtin: GTIN,
+    name: "Nike Dunk Low Panda",
+    brand: "Nike",
+    styleCode: "DD1391-100",
+    colorway: "White/Black",
+    sizeLabel: "42",
+    sizeEu: "42",
+    imageUrl: null,
+    productFamily: "FOOTWEAR",
+    kickdbVariantId: null,
+    pairs: 2,
+    owners: ["OWN"],
+    skipReasons: {},
+    ...over,
+  };
+}
+
+function sibling(over: Partial<SiblingRow> = {}): SiblingRow {
+  return {
+    supplierVariantId: `stx_${GTIN}`,
+    providerKey: `STX_${GTIN}`,
+    supplierKey: "stx",
+    mappingGtin: GTIN,
+    mappingStatus: "MATCHED",
+    price: 120,
+    stock: 0,
+    brand: "Nike",
+    name: "Nike Dunk Low Retro White Black",
+    productType: "Sneakers",
+    colorway: null,
+    gender: "men",
+    sizeRaw: "US 8.5",
+    images: ["https://img.example/stx.jpg"],
+    rawImages: ["https://img.example/stx.jpg"],
+    inMaster: true,
+    inOffer: false,
+    stockQty: 0,
+    ...over,
+  };
+}
+
+const base = {
+  mirror: { qty: 2, onHand: 2, priceChf: 110 },
+  siblings: [] as SiblingRow[],
+  kickdb: null,
+  enrichment: null,
+  prior: null,
+  catalogPriceChf: null,
+  env: {},
+};
+
+describe("decideWarehouseCatalog", () => {
+  beforeEach(() => {
+    process.env.GALAXUS_FASHION_ONLY = "1";
+    process.env.GALAXUS_MAX_RETAIL_CHF = "5000";
+  });
+  afterEach(() => {
+    delete process.env.GALAXUS_FASHION_ONLY;
+    delete process.env.GALAXUS_MAX_RETAIL_CHF;
+    delete process.env.WAREHOUSE_GALAXUS_ALL_GOODS;
+  });
+
+  it("an article without a barcode is named, never dropped", () => {
+    const d = decideWarehouseCatalog({ ...base, article: article({ gtinKey: "item:abc", gtin: "" }) });
+    expect(d.state).toBe("NOT_SELLABLE");
+    expect(d.reason).toBe("sans code-barres");
+  });
+
+  it("no sellable pair: the biggest reason is given, and the live offer of someone else is named", () => {
+    const d = decideWarehouseCatalog({
+      ...base,
+      article: article({ skipReasons: { PARTNER_NO_PRICE: 3, BOX: 1 } }),
+      mirror: { qty: 0, onHand: 4, priceChf: null },
+      siblings: [sibling({ inOffer: true, stockQty: 5 })],
+    });
+    expect(d.state).toBe("NOT_SELLABLE");
+    expect(d.reason).toBe("déposant : pas de prix saisi");
+    expect(d.liveKey).toBe(`STX_${GTIN}`);
+    expect(d.whs).toBeNull();
+  });
+
+  it("all pairs reserved: says so", () => {
+    const d = decideWarehouseCatalog({ ...base, article: article(), mirror: { qty: 0, onHand: 2, priceChf: 110 } });
+    expect(d.reason).toMatch(/réservées/);
+  });
+
+  it("another catalogue row already live carries our pairs: no row of our own", () => {
+    const d = decideWarehouseCatalog({ ...base, article: article(), siblings: [sibling({ inOffer: true, stockQty: 3 })] });
+    expect(d.state).toBe("LIVE");
+    expect(d.liveKey).toBe(`STX_${GTIN}`);
+    expect(d.whs).toBeNull();
+  });
+
+  it("a row in the product file but without price/stock lines does not count as live: our row takes over, with its data", () => {
+    const d = decideWarehouseCatalog({ ...base, article: article(), siblings: [sibling()] });
+    expect(d.state).toBe("WAITING");
+    expect(d.whs).toMatchObject({
+      supplierVariantId: `whs:${GTIN}`,
+      providerKey: `WHS_${GTIN}`,
+      gtin: GTIN,
+      supplierSku: "DD1391-100",
+      brand: "Nike",
+      name: "Nike Dunk Low Retro White Black",
+      productType: "Sneakers",
+      sizeRaw: "US 8.5",
+      images: ["https://img.example/stx.jpg"],
+      price: 110,
+      stock: 2,
+    });
+  });
+
+  it("an article nothing else lists is created from the shelf data (NER manual product)", () => {
+    const d = decideWarehouseCatalog({
+      ...base,
+      article: article({ name: "New Balance 1906R Silver", brand: null, styleCode: null, imageUrl: "https://img.example/ner.jpg", owners: ["NER"] }),
+    });
+    expect(d.state).toBe("WAITING");
+    expect(d.whs).toMatchObject({ brand: "New Balance", name: "New Balance 1906R Silver", supplierSku: `WHS-${GTIN}`, sizeRaw: "EU 42", productType: "Sneakers" });
+  });
+
+  it("price falls back to the catalogue price, then to the shop price without VAT", () => {
+    const one = decideWarehouseCatalog({ ...base, article: article({ imageUrl: "https://img.example/a.jpg" }), mirror: { qty: 1, onHand: 1, priceChf: null }, catalogPriceChf: 95 });
+    expect(one.whs?.price).toBe(95);
+    const two = decideWarehouseCatalog({
+      ...base,
+      article: article({ imageUrl: "https://img.example/a.jpg" }),
+      mirror: { qty: 1, onHand: 1, priceChf: null },
+      enrichment: { status: "FOUND", brand: null, name: null, images: [], shopPriceChf: 108.1, lastTriedAt: new Date() },
+    });
+    expect(two.whs?.price).toBe(100);
+  });
+
+  it("missing data asks for an online lookup, then says it was searched", () => {
+    const first = decideWarehouseCatalog({ ...base, article: article({ brand: null, name: "Mystery thing" }) });
+    expect(first.state).toBe("MISSING_DATA");
+    expect(first.reason).toBe("manque : photo, marque");
+    expect(first.needsEnrichment).toBe(true);
+    expect(first.detail).toMatch(/en cours/);
+
+    const after = decideWarehouseCatalog({
+      ...base,
+      article: article({ brand: null, name: "Mystery thing" }),
+      enrichment: { status: "NOT_FOUND", brand: null, name: null, images: [], shopPriceChf: null, lastTriedAt: new Date() },
+    });
+    expect(after.detail).toMatch(/sans résultat/);
+  });
+
+  it("online pictures complete the row", () => {
+    const d = decideWarehouseCatalog({
+      ...base,
+      article: article(),
+      enrichment: { status: "FOUND", brand: "Nike", name: null, images: ["https://img.example/g.jpg"], shopPriceChf: null, lastTriedAt: new Date() },
+    });
+    expect(d.state).toBe("WAITING");
+    expect(d.whs?.images).toEqual(["https://img.example/g.jpg"]);
+  });
+
+  it("a bad check digit is reported, not guessed", () => {
+    const d = decideWarehouseCatalog({ ...base, article: article({ gtinKey: "196149312345", gtin: "196149312345" }) });
+    expect(d.state).toBe("MISSING_DATA");
+    expect(d.reason).toMatch(/chiffre de contrôle/);
+  });
+
+  it("a Pokémon card is blocked by the fashion-only rule, with the switch named; the switch lifts it", () => {
+    const pokemon = article({ name: "Pokémon TCG Scarlet & Violet 151 Booster Box", brand: "Pokémon", productFamily: "POKEMON", imageUrl: "https://img.example/p.jpg", styleCode: null });
+    const blocked = decideWarehouseCatalog({ ...base, article: pokemon });
+    expect(blocked.state).toBe("BLOCKED");
+    expect(blocked.detail).toMatch(/WAREHOUSE_GALAXUS_ALL_GOODS=1/);
+    expect(blocked.whs).toBeNull();
+
+    process.env.WAREHOUSE_GALAXUS_ALL_GOODS = "1";
+    const lifted = decideWarehouseCatalog({ ...base, article: pokemon, env: { WAREHOUSE_GALAXUS_ALL_GOODS: "1" } });
+    expect(lifted.state).toBe("WAITING");
+    expect(lifted.whs?.productType).toBe("Trading Cards");
+  });
+
+  it("our own row live: LIVE under WHS_", () => {
+    const ours = sibling({ supplierVariantId: `whs:${GTIN}`, providerKey: `WHS_${GTIN}`, supplierKey: "whs", inOffer: true, stockQty: 2, stock: 2 });
+    const d = decideWarehouseCatalog({ ...base, article: article({ imageUrl: "https://img.example/a.jpg" }), siblings: [ours] });
+    expect(d.state).toBe("LIVE");
+    expect(d.liveKey).toBe(`WHS_${GTIN}`);
+  });
+
+  it("waiting detail follows the product file: created → in the snapshot → received by Galaxus", () => {
+    const a = article({ imageUrl: "https://img.example/a.jpg" });
+    expect(decideWarehouseCatalog({ ...base, article: a }).detail).toMatch(/prochain passage/);
+    expect(decideWarehouseCatalog({ ...base, article: a, prior: { state: "WAITING", masterSeenAt: new Date(), productSentAt: null } }).detail).toMatch(/chaque nuit/);
+    expect(decideWarehouseCatalog({ ...base, article: a, prior: { state: "WAITING", masterSeenAt: new Date(), productSentAt: new Date() } }).detail).toMatch(/a reçu la fiche/);
+  });
+});
+
+describe("helpers", () => {
+  it("uniqueImages drops duplicates (query ignored) and non-URLs", () => {
+    expect(uniqueImages([["https://a/x.jpg?w=1", "nope", null], ["https://a/x.jpg?w=2", "https://a/y.jpg"]])).toEqual(["https://a/x.jpg?w=1", "https://a/y.jpg"]);
+  });
+  it("brandFromName reads the start of the name", () => {
+    expect(brandFromName("Air Jordan 1 Low")).toBe("Jordan");
+    expect(brandFromName("New Balance 9060")).toBe("New Balance");
+    expect(brandFromName("Something else")).toBeNull();
+  });
+  it("topNotSellableReason picks the reason with most pairs", () => {
+    expect(topNotSellableReason({ BOX: 1, NOT_NEW: 3 })).toBe("état : pas neuve");
+    expect(topNotSellableReason({})).toBeNull();
+  });
+});

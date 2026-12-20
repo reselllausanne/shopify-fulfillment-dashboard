@@ -277,6 +277,10 @@ export async function rebuildMasterSpecsSnapshot(params?: {
   // emptied, so the snapshot stays ready for uploads during the whole rebuild.
   // Legacy (GALAXUS_FEED_SNAPSHOT_FULL_REBUILD=1): invalidate, wipe, reinsert everything.
   const diff = useDiffSnapshotRebuild() ? new MasterSpecsDiffWriter() : undefined;
+  if (!diff && (Boolean(supplier) || (providerKeys?.length ?? 0) > 0)) {
+    // The legacy mode wipes the tables first: a scoped run would leave only its own rows.
+    throw new Error("Scoped master/specs rebuild needs the diff snapshot mode (GALAXUS_FEED_SNAPSHOT_FULL_REBUILD is set)");
+  }
   if (!diff) {
     // Invalidate before wipe so a mid-rebuild crash cannot serve truncated tables as ready.
     await prismaAny.galaxusFeedSnapshotMeta.updateMany({
@@ -438,6 +442,20 @@ export async function rebuildMasterSpecsSnapshot(params?: {
   specsById.clear();
   unionIds.length = 0;
   maybeExposeGc();
+
+  // Scoped rebuilds (one supplier, a key list: the warehouse patch) write a few rows into the full snapshot: they never
+  // sweep it and never replace its counts or dates (the health check reads those for the whole catalogue).
+  const scopedRun = Boolean(supplier) || (providerKeys?.length ?? 0) > 0;
+  if (scopedRun) {
+    console.info("[GALAXUS][FEED][SNAPSHOT][MASTER_SPECS] scoped patch", {
+      supplier,
+      providerKeys: providerKeys?.length ?? 0,
+      masterRowCount,
+      specsRowCount,
+      ms: Date.now() - startedAt,
+    });
+    return { masterRows: masterRowCount, specsRows: specsRowCount, ms: Date.now() - startedAt, criticalGtinIssues, invalidSupplierVariantIds };
+  }
 
   if (masterRowCount <= 0 || specsRowCount <= 0) {
     throw new Error(

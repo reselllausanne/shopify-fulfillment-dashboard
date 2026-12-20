@@ -38,7 +38,8 @@ export async function loadSimpleCatalogSourceByGtin(
   const p = prisma as any;
 
   const sv = await p.supplierVariant.findFirst({
-    where: { gtin: { in: cands } },
+    // Our warehouse rows (whs:<gtin>, Galaxus feed only) never seed a shop product: they carry the Galaxus price.
+    where: { gtin: { in: cands }, NOT: { supplierVariantId: { startsWith: "whs:" } } },
     select: {
       supplierVariantId: true,
       providerKey: true,
