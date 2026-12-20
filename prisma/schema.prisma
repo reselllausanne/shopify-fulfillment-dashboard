@@ -2736,6 +2736,29 @@ model GalaxusJobQueue {
   @@schema("public")
 }
 
+/// Galaxus « Assortment errors » (supplier portal), downloaded every day (lib/galaxus/assortmentErrors.ts): each
+/// product Galaxus keeps offline and why. Replaced as a whole by each download.
+model GalaxusAssortmentError {
+  providerKey String
+  errorTitle  String
+  further     String   @default("")
+  gtin        String?
+  brand       String?
+  productName String?
+  category    String?
+  errorValue  String?
+  feedField   String?
+  actionType  String?
+  failureDate String?
+  reportDay   String
+  createdAt   DateTime @default(now())
+
+  @@id([providerKey, errorTitle, further])
+  @@index([gtin])
+  @@index([errorTitle])
+  @@schema("public")
+}
+
 model GalaxusExportManifest {
   id                   String   @id @default(uuid())
   runId                String
