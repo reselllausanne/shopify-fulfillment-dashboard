@@ -19,6 +19,8 @@ export type ReturnsCopy = {
   continue: string;
   checking: string;
   back: string;
+  /** Highlighted promo bar at the very top of the portal. */
+  promoBanner: string;
   /** Conditions shown on the entry step, before anything starts (like Wethenew). */
   entryRulesTitle: string;
   entryRules: ReturnsEntryRule[];
@@ -199,6 +201,7 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     continue: "Continuer",
     checking: "Verification en cours...",
     back: "Retour",
+    promoBanner: "Échange ou avoir magasin : +10 CHF offerts sur votre avoir et étiquette de retour gratuite.",
     entryRulesTitle: "Échange et retour, en clair",
     entryRules: [
       { tone: "green", text: "Échange ou avoir magasin : étiquette de retour offerte, et 10 CHF offerts en plus sur l'avoir." },
@@ -371,6 +374,7 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     continue: "Continue",
     checking: "Checking...",
     back: "Back",
+    promoBanner: "Exchange or store credit: +CHF 10 extra on your credit and a free return label.",
     entryRulesTitle: "Exchanges and returns, made simple",
     entryRules: [
       { tone: "green", text: "Exchange or store credit: free prepaid return label, plus CHF 10 extra on the credit." },
@@ -540,6 +544,7 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     continue: "Weiter",
     checking: "Pruefung...",
     back: "Zurueck",
+    promoBanner: "Umtausch oder Guthaben: +CHF 10 extra auf Ihr Guthaben und gratis Retourenlabel.",
     entryRulesTitle: "Umtausch und Retoure, kurz erklaert",
     entryRules: [
       { tone: "green", text: "Umtausch oder Guthaben: Retourenlabel geschenkt, plus CHF 10 extra auf das Guthaben." },

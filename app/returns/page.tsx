@@ -716,6 +716,9 @@ function PublicReturnsWizard() {
             : "returns-shell-inner mx-auto w-full max-w-3xl px-5 py-8 md:px-8 md:py-12"
         }
       >
+        <div className="mb-6 rounded-sm bg-emerald-600 px-4 py-2.5 text-center text-sm font-semibold text-white md:text-base">
+          {copy.promoBanner}
+        </div>
         {!embed ? (
           <header className="mb-8 flex flex-wrap items-center justify-between gap-4">
             <a
