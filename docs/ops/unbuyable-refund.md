@@ -7,12 +7,23 @@ Règle de Théo (2026-12-19) : ces cas ne se gèrent pas à la main. Le système
 Une commande Shopify dont l'achat StockX a été annulé par le vendeur, et qui n'a plus d'achat lié :
 
 1. **Annulation** : le client reçoit le mail « le vendeur n'a pas expédié, on cherche un autre vendeur, sinon tu es remboursé » (`CUSTOMER_ORDER_CANCELED`, `lib/stockxDelayRebuy`). Si ce mail n'est jamais parti, la règle l'envoie d'abord et compte les 5 jours depuis là.
-2. **Recherche** : le balayage de rachat (`lib/stockxBuyer/shopifyQueue.ts`) repasse toutes les 15 min. Il accepte une perte jusqu'à 10 % sur la vente (`MAX_LOSS_PCT`), comme l'achat lui-même. S'il trouve, il rachète et le client reçoit le mail « article remplacé ».
+2. **Recherche** : le balayage de rachat (`lib/stockxBuyer/shopifyQueue.ts`) repasse toutes les 15 min, sauf si `STOCKX_BUYER_REBUY=0` dans `buyer.env` (le cas depuis le 2026-12-07) ou si l'acheteur est arrêté. Il accepte une perte jusqu'à 10 % sur la vente (`MAX_LOSS_PCT`), comme l'achat lui-même. S'il trouve, il rachète et le client reçoit le mail « article remplacé ».
 3. **Remboursement** (`lib/unbuyableRefund`) : **5 jours après le mail d'annulation**, si aucun achat n'est lié à la paire, la ligne est annulée dans Shopify avec remboursement (action SAV `CANCEL`, journal `SavAction`, clé `unbuyable-<unité>`, une seule fois). Puis :
    - un code promo de 10 % est créé dans Shopify (`EXCUSE-XXXXXXXX`, une utilisation, valable 6 mois, même code à chaque essai) ;
    - le client reçoit le mail « ta paire est remboursée » avec le montant et le code (`CUSTOMER_CANCEL_REFUNDED`, FR / DE / EN).
 
 Au plus 5 remboursements par passage, les plus anciennes annulations d'abord.
+
+## Recherche dans les autres boutiques (avant tout remboursement)
+
+Depuis le 2026-12-20, la règle cherche la paire ailleurs pendant l'attente et juste avant de rembourser (`lib/unbuyableRefund/elsewhere.ts`) :
+
+- Google Shopping de 8 pays (`BUY_ELSEWHERE_COUNTRIES`, par défaut ch, fr, de, it, at, gb, nl, us), puis chaque page de boutique est lue : même code-barres ou notre taille en stock.
+- Livraison : la page de la boutique (pays de livraison publiés), la liste des pays d'une boutique Shopify (`/meta.json`), sinon Google qui la montre aux acheteurs suisses ou français.
+- Prix converti en francs (taux BCE du jour), port compris quand la boutique le donne.
+- Une offre sûre, livrée en Suisse ou en France, à au plus la vente + 10 % : **pas de remboursement**, la paire passe « Pour une personne » et le téléphone reçoit une notification (ntfy). Une personne l'achète et lie l'achat.
+- Une recherche sert 48 h ; au plus 3 nouvelles recherches payantes par passage. Une paire n'est jamais remboursée sans recherche.
+- Les boutiques qui bloquent la lecture (403, 429) restent de simples pistes à vérifier à la main, dans l'écran « Où acheter » (section « Autres pistes »).
 
 ## Pas de double mail avec le SAV
 
@@ -46,4 +57,4 @@ La règle tourne seule dans `worker-ops-background`, un passage toutes les 30 mi
 Le remboursement demande aussi `SAV_ACTIONS_ENABLED=1` (déjà en place).
 
 Voir ce que ferait le prochain passage, sans rien écrire :
-`docker compose exec -T worker-ops-background npx tsx scripts/unbuyable-refund-pass.ts`
+`docker compose exec -T worker-ops-background npx tsx scripts/unbuyable-refund-pass.ts` (ajouter `--search` pour payer jusqu'à 3 nouvelles recherches).

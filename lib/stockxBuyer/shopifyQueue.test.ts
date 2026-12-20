@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/app/lib/prisma", () => ({ prisma: {} }));
 
-import { EMPTY_LINES_TTL_MS, EMPTY_LINES_YOUNG_TTL_MS, YOUNG_ORDER_MS, parseLineItemsResponse, cacheEntryFresh, isCancelledStatus, normName, orderIsBuyable, skuCandidates } from "@/lib/stockxBuyer/shopifyQueue";
+import { EMPTY_LINES_TTL_MS, EMPTY_LINES_YOUNG_TTL_MS, YOUNG_ORDER_MS, parseLineItemsResponse, cacheEntryFresh, isCancelledStatus, normName, orderIsBuyable, rebuySizeEU, skuCandidates } from "@/lib/stockxBuyer/shopifyQueue";
 
 describe("skuCandidates", () => {
   it("tries the full colour-coded style id first, then shorter prefixes", () => {
@@ -94,5 +94,18 @@ describe("skuStyleParts (compound KickDB style ids)", () => {
   it("ignores fragments too short to be a style id", async () => {
     const { skuStyleParts } = await import("./shopifyQueue");
     expect(skuStyleParts("AB-38")).toEqual([]);
+  });
+});
+
+describe("rebuySizeEU", () => {
+  it("keeps the Shopify size", () => {
+    expect(rebuySizeEU({ shopifySizeEU: "EU 42.5", stockxSizeEU: "EU 43", shopifySku: "X-43" })).toBe("42.5");
+  });
+  it("falls back to the StockX size when Shopify has none (#7505)", () => {
+    expect(rebuySizeEU({ shopifySizeEU: null, stockxSizeEU: "EU 45 1/3", shopifySku: "IE7165-45 1/3" })).toBe("45 1/3");
+  });
+  it("falls back to the SKU tail", () => {
+    expect(rebuySizeEU({ shopifySizeEU: null, stockxSizeEU: null, shopifySku: "IE7165-44,5" })).toBe("44.5");
+    expect(rebuySizeEU({ shopifySizeEU: null, stockxSizeEU: null, shopifySku: "IE7165" })).toBe("");
   });
 });

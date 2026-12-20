@@ -1,4 +1,4 @@
-import { hostOf, type BuyableOffer, type BuyElsewhereResult, type ShopListing, type Verdict } from "./buyElsewhere";
+import { hostOf, type BuyableOffer, type BuyElsewhereResult, type Delivery, type ShopListing, type Verdict } from "./buyElsewhere";
 import { decimalToNumber, normalizeCurrency, normalizeGtin, normalizePrice, normalizeSize, normalizeText, normalizeUrl, type JsonValue, type ObservationRow } from "@/lib/priceObservations/normalize";
 import { isMissingTableError, recordPriceObservations, type PriceDb } from "@/lib/priceObservations/store";
 
@@ -50,6 +50,9 @@ type WtbDetails = {
   direct?: boolean;
   evidence?: string;
   sizeSeen?: string | null;
+  priceChf?: number | null;
+  shipChf?: number | null;
+  delivery?: Delivery | null;
 };
 
 export type SearchSummary = Pick<BuyElsewhereResult, "offers" | "listings" | "dropped" | "checked" | "query" | "size" | "notes">;
@@ -80,7 +83,7 @@ export function observationsFromSearch(rec: SearchRecord): ObservationRow[] {
     notes: rec.result.notes.slice(0, 10),
   };
   const offers = rec.result.offers.slice(0, MAX_OFFERS).map((o, rank): ObservationRow => {
-    const details: WtbDetails = { ...common, list: "offer", rank, isSelf: o.isSelf, verdict: o.verdict, checkoutUrl: o.checkoutUrl, direct: o.direct, evidence: o.evidence, sizeSeen: o.sizeSeen };
+    const details: WtbDetails = { ...common, list: "offer", rank, isSelf: o.isSelf, verdict: o.verdict, checkoutUrl: o.checkoutUrl, direct: o.direct, evidence: o.evidence, sizeSeen: o.sizeSeen, priceChf: o.priceChf ?? null, shipChf: o.shipChf ?? null, delivery: o.delivery ?? null };
     return {
       gtin,
       sku,
@@ -163,7 +166,16 @@ function readDetails(v: unknown): WtbDetails | null {
     direct: v.direct === true,
     evidence: typeof v.evidence === "string" ? v.evidence : "",
     sizeSeen: strOrNull(v.sizeSeen),
+    priceChf: typeof v.priceChf === "number" && Number.isFinite(v.priceChf) ? v.priceChf : null,
+    shipChf: typeof v.shipChf === "number" && Number.isFinite(v.shipChf) ? v.shipChf : null,
+    delivery: readDelivery(v.delivery),
   };
+}
+
+function readDelivery(v: unknown): Delivery | null {
+  if (!isObj(v) || !["page", "shopify", "google"].includes(String(v.source))) return null;
+  const b = (x: unknown) => (x === true ? true : x === false ? false : null);
+  return { CH: b(v.CH), FR: b(v.FR), source: v.source as Delivery["source"] };
 }
 
 /**
@@ -195,6 +207,10 @@ export function selectFreshSearch(rows: StoredRow[], key: string, nowMs: number,
           sizeSeen: d.sizeSeen ?? null,
           evidence: d.evidence || r.notes || "",
           isSelf: d.isSelf,
+          // Searches stored before 2026-12-20 carry none of these: left out rather than null.
+          ...(d.priceChf != null ? { priceChf: d.priceChf } : {}),
+          ...(d.shipChf != null ? { shipChf: d.shipChf } : {}),
+          ...(d.delivery ? { delivery: d.delivery } : {}),
         },
       ];
     });
