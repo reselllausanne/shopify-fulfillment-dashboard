@@ -1,0 +1,199 @@
+import { describe, expect, it } from "vitest";
+import {
+  conditionCodeOf,
+  estimate,
+  isWorthIt,
+  normSize,
+  parseInput,
+  parseSearchItem,
+  pollIntervalSec,
+  queryFromTitle,
+  refPricesFromStockx,
+  refusal,
+  vintedCheckoutUrl,
+  vintedMarketRef,
+  type VintedListing,
+} from "./core";
+
+const RAW = {
+  id: 11277926169,
+  title: "Nike Dunk Low Panda (GS) Zwart / Wit - Maat 39",
+  item_box: { first_line: "Nike", second_line: "39 · Bon état" },
+  price: { amount: "15.00", currency_code: "EUR" },
+  total_item_price: { amount: "16.45", currency_code: "EUR" },
+  url: "/items/11277926169-nike-dunk-low-panda-gs-zwart-wit-maat-39",
+  user: { business: false, login: "jurgenvb" },
+  photo: { url: "https://images1.vinted.net/t/x/f800/y.webp" },
+  promoted: false,
+};
+
+const RULES = { query: "nike dunk low panda", strictWords: true, excludeWords: [], sizes: [], conditions: [], minPrice: null, maxPrice: null };
+
+function listing(over: Partial<VintedListing> = {}): VintedListing {
+  return { ...parseSearchItem(RAW)!, ...over };
+}
+
+describe("parseSearchItem", () => {
+  it("reads brand, size, condition and both prices from a search row", () => {
+    expect(parseSearchItem(RAW)).toMatchObject({
+      itemId: "11277926169",
+      brand: "Nike",
+      sizeLabel: "39",
+      conditionCode: "GOOD",
+      conditionLabel: "Bon état",
+      price: 15,
+      totalPrice: 16.45,
+      currency: "EUR",
+      sellerLogin: "jurgenvb",
+    });
+  });
+  it("keeps a row without a size", () => {
+    expect(parseSearchItem({ ...RAW, item_box: { first_line: "Nike", second_line: "Neuf avec étiquette" } })).toMatchObject({ sizeLabel: null, conditionCode: "NEW_TAGS" });
+  });
+  it("refuses a row without id or price", () => {
+    expect(parseSearchItem({ title: "x" })).toBeNull();
+    expect(parseSearchItem({ ...RAW, price: {} })).toBeNull();
+  });
+});
+
+describe("conditionCodeOf", () => {
+  it("maps the French labels", () => {
+    expect(conditionCodeOf("Neuf sans étiquette")).toBe("NEW");
+    expect(conditionCodeOf("Très bon état")).toBe("VERY_GOOD");
+    expect(conditionCodeOf("Satisfaisant")).toBe("FAIR");
+    expect(conditionCodeOf("42")).toBeNull();
+  });
+});
+
+describe("refusal", () => {
+  it("passes when every word is in the title or the brand", () => {
+    expect(refusal(listing({ title: "Dunk Low Panda", brand: "Nike" }), RULES)).toBeNull();
+  });
+  it("refuses a title missing a word, unless strict is off", () => {
+    const l = listing({ title: "Dunk Low noir et blanc", brand: "Nike" });
+    expect(refusal(l, RULES)).toMatch("panda");
+    expect(refusal(l, { ...RULES, strictWords: false })).toBeNull();
+  });
+  it("does not match a word inside another word", () => {
+    expect(refusal(listing({ title: "Nike Dunk Lowrider Panda" }), RULES)).toMatch("low");
+  });
+  it("applies excluded words, sizes, conditions and price bounds", () => {
+    expect(refusal(listing(), { ...RULES, excludeWords: ["gs"] })).toMatch("exclu");
+    expect(refusal(listing(), { ...RULES, sizes: ["42"] })).toBe("taille");
+    expect(refusal(listing({ sizeLabel: "M / 39 / 6" }), { ...RULES, sizes: ["39"] })).toBeNull();
+    expect(refusal(listing({ sizeLabel: "42,5" }), { ...RULES, sizes: ["42.5"] })).toBeNull();
+    expect(refusal(listing(), { ...RULES, conditions: ["NEW", "NEW_TAGS"] })).toBe("état");
+    expect(refusal(listing(), { ...RULES, maxPrice: 16 })).toBe("prix trop haut");
+    expect(refusal(listing(), { ...RULES, maxPrice: 16.45 })).toBeNull();
+  });
+});
+
+describe("reference prices and profit", () => {
+  const product = {
+    variants: [
+      { base_size: "6.5", sizes: [{ size: "US M 6.5", type: "us m" }, { size: "EU 39", type: "eu" }], price: [{ lowest_ask: 120 }, { lowest_ask: 0 }, { lowest_ask: 131 }] },
+      { base_size: "7", sizes: [{ size: "EU 40", type: "eu" }], price: [{ lowest_ask: 0 }] },
+      { base_size: "8", sizes: [{ size: "EU 41", type: "eu" }], price: [{ lowest_ask: 100 }] },
+    ],
+  };
+  const ref = refPricesFromStockx(product, "CH", "CHF", new Date("2026-12-20T10:00:00Z"));
+  it("keeps the lowest ask per EU size and skips sizes without an ask", () => {
+    expect(ref.bySize).toEqual({ "39": 120, "41": 100 });
+    expect(ref.fallback).toBe(110);
+  });
+  const ctx = { resaleCurrency: "CHF", eurToResale: 0.94, shippingEur: 4 };
+  const rules = { resaleMode: "STOCKX", resalePrice: null, resalePercent: 85, minProfit: 20, refPrices: ref };
+  it("uses the price of the listing's size", () => {
+    const e = estimate(listing(), rules, ctx);
+    // 120 × 0.85 − (16.45 + 4) × 0.94 = 102 − 19.22
+    expect(e).toEqual({ refPrice: 120, refCurrency: "CHF", refBySize: true, profit: 82.78 });
+    expect(isWorthIt(e, rules)).toBe(true);
+  });
+  it("falls back to the median when the size is unknown", () => {
+    expect(estimate(listing({ sizeLabel: null }), rules, ctx)).toMatchObject({ refPrice: 110, refBySize: false });
+  });
+  it("refuses a listing under the minimum profit, and one without any reference", () => {
+    const e = estimate(listing({ totalPrice: 95 }), rules, ctx);
+    expect(e.profit).toBeLessThan(20);
+    expect(isWorthIt(e, rules)).toBe(false);
+    const none = estimate(listing(), { ...rules, refPrices: null }, ctx);
+    expect(none.profit).toBeNull();
+    expect(isWorthIt(none, rules)).toBe(false);
+  });
+  it("keeps everything when the watch has no price reference", () => {
+    const r = { ...rules, resaleMode: "NONE" };
+    expect(isWorthIt(estimate(listing(), r, ctx), r)).toBe(true);
+  });
+  it("manual resale price", () => {
+    expect(estimate(listing(), { ...rules, resaleMode: "MANUAL", resalePrice: 50, resalePercent: 100 }, { ...ctx, eurToResale: 1 }).profit).toBe(29.55);
+  });
+});
+
+describe("usual Vinted price", () => {
+  const now = new Date("2026-12-20T10:00:00Z");
+  const some = (n: number, from = 0) => Array.from({ length: n }, (_, i) => ({ itemId: String(1000 + from + i), totalPrice: 20 + from + i }));
+  it("gives no price under 8 comparable listings", () => {
+    const ref = vintedMarketRef(null, some(7), "EUR", now);
+    expect(ref.fallback).toBeNull();
+    expect(ref.sample).toHaveLength(7);
+  });
+  it("is the median of the sample, each listing counted once across polls", () => {
+    const first = vintedMarketRef(null, some(9), "EUR", now); // 20..28
+    expect(first).toMatchObject({ market: "VINTED", currency: "EUR", fallback: 24 });
+    const second = vintedMarketRef(first, [...some(9), ...some(2, 9)], "EUR", now); // 20..30
+    expect(second.sample).toHaveLength(11);
+    expect(second.fallback).toBe(25);
+  });
+  it("starts again from a StockX reference", () => {
+    const stockx = { market: "FR", currency: "EUR", fetchedAt: "", bySize: { "39": 100 }, fallback: 100 };
+    expect(vintedMarketRef(stockx, some(3), "EUR", now).sample).toHaveLength(3);
+  });
+  it("profit against the usual price: no selling fee, shipping paid once", () => {
+    const ref = vintedMarketRef(null, some(9), "EUR", now);
+    const rules = { resaleMode: "VINTED", resalePrice: null, resalePercent: 100, minProfit: 5, refPrices: ref };
+    const ctx = { resaleCurrency: "EUR", eurToResale: 1, shippingEur: 4 };
+    const cheap = estimate(listing({ totalPrice: 12 }), rules, ctx);
+    expect(cheap).toMatchObject({ refPrice: 24, refCurrency: "EUR", profit: 8 });
+    expect(isWorthIt(cheap, rules)).toBe(true);
+    expect(isWorthIt(estimate(listing({ totalPrice: 18 }), rules, ctx), rules)).toBe(false);
+    // Resale currency CHF (StockX watches) changes nothing here: both sides are euros.
+    expect(estimate(listing({ totalPrice: 12 }), rules, { ...ctx, resaleCurrency: "CHF", eurToResale: 0.93 }).profit).toBe(8);
+    const thin = { ...rules, refPrices: vintedMarketRef(null, some(3), "EUR", now) };
+    expect(isWorthIt(estimate(listing({ totalPrice: 1 }), thin, ctx), thin)).toBe(false);
+  });
+});
+
+describe("parseInput", () => {
+  it("reads a Vinted listing link", () => {
+    expect(parseInput("regarde https://www.vinted.fr/items/11277750252-nike-dunk-low-panda?referrer=catalog")).toMatchObject({ kind: "vinted-item", region: "FR", itemId: "11277750252" });
+  });
+  it("reads a Vinted search link with its price and notes the filters it cannot keep", () => {
+    expect(parseInput("https://www.vinted.be/catalog?search_text=sac%20longchamp&price_to=40&brand_ids[]=12")).toMatchObject({ kind: "vinted-search", region: "BE", query: "sac longchamp", maxPrice: 40, ignoredFilters: true });
+  });
+  it("reads a StockX link with or without a locale", () => {
+    expect(parseInput("https://stockx.com/fr-fr/nike-dunk-low-retro-white-black-2021")).toMatchObject({ kind: "stockx", slug: "nike-dunk-low-retro-white-black-2021" });
+    expect(parseInput("https://stockx.com/air-jordan-4-retro-white-cement-2025?size=9")).toMatchObject({ kind: "stockx", slug: "air-jordan-4-retro-white-cement-2025" });
+  });
+  it("takes anything else as words", () => {
+    expect(parseInput("  sac   longchamp ")).toEqual({ kind: "text", query: "sac longchamp" });
+  });
+});
+
+describe("helpers", () => {
+  it("builds a short search from a product title", () => {
+    expect(queryFromTitle("Nike Dunk Low Retro White Black Panda (2021)")).toBe("Nike Dunk Low White Black Panda");
+  });
+  it("normalizes sizes", () => {
+    expect(normSize("EU 42,5")).toBe("42.5");
+    expect(normSize(" m ")).toBe("M");
+  });
+  it("stretches the interval to the daily budget", () => {
+    expect(pollIntervalSec(1, 1200)).toBe(120);
+    expect(pollIntervalSec(5, 1200)).toBe(360);
+    expect(pollIntervalSec(20, 1200)).toBe(1440);
+    expect(pollIntervalSec(0, 1200)).toBe(120);
+  });
+  it("builds the checkout link on the storefront of the watch", () => {
+    expect(vintedCheckoutUrl("BE", "123")).toBe("https://www.vinted.be/transaction/buy/new?source_screen=item&transaction%5Bitem_id%5D=123");
+  });
+});

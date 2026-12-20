@@ -9,6 +9,8 @@ export async function POST(req: NextRequest) {
     const adminPass = process.env.ADMIN_PASSWORD;
     const logisticsPass = process.env.LOGISTICS_PASSWORD;
     const savPass = process.env.SAV_PASSWORD;
+    // Guest of the Vinted monitor (/vinted only, see proxy.ts). Unset = no such login.
+    const vintedPass = String(process.env.VINTED_PASSWORD ?? "").trim();
     const jwtSecret = process.env.JWT_SECRET;
 
     if (!adminPass || !logisticsPass || !jwtSecret) {
@@ -19,7 +21,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    let role: "admin" | "logistics" | "sav" | null = null;
+    let role: "admin" | "logistics" | "sav" | "vinted" | null = null;
 
     if (password === adminPass) {
       role = "admin";
@@ -27,6 +29,8 @@ export async function POST(req: NextRequest) {
       role = "logistics";
     } else if (savPass && password === savPass) {
       role = "sav";
+    } else if (vintedPass.length >= 8 && password === vintedPass && vintedPass !== adminPass && vintedPass !== logisticsPass) {
+      role = "vinted";
     }
 
     if (!role) {
@@ -45,7 +49,7 @@ export async function POST(req: NextRequest) {
       success: true,
       role,
       // Logistics lands on Emballage when the warehouse module is on (à blanc until WAREHOUSE_SHIP_LIVE=1).
-      redirect: role === "logistics" ? (isWarehouseModuleEnabled() ? "/warehouse/emballage" : "/scan") : role === "sav" ? "/sav/commande" : role === "admin" ? "/admin" : "/",
+      redirect: role === "logistics" ? (isWarehouseModuleEnabled() ? "/warehouse/emballage" : "/scan") : role === "sav" ? "/sav/commande" : role === "vinted" ? "/vinted" : role === "admin" ? "/admin" : "/",
     });
 
     // Set HTTP-only cookie

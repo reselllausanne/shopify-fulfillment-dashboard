@@ -5636,3 +5636,112 @@ model PackingCartonEntry {
   @@index([closedAt])
   @@schema("public")
 }
+
+/// Vinted monitor (page /vinted): one saved search, polled through pckt.sh, newest listings first.
+model VintedWatch {
+  id            String    @id @default(uuid())
+  name          String
+  /// Free label chosen by the user to group searches ("Sneakers", "Sacs").
+  category      String?
+  query         String
+  /// Vinted storefront, two letters (FR, BE, DE…).
+  region        String    @default("FR")
+  enabled       Boolean   @default(true)
+  /// Every word of the query must be in the listing title or brand.
+  strictWords   Boolean   @default(true)
+  excludeWords  String[]  @default([])
+  /// Accepted sizes ("42", "42.5", "M"); empty = any.
+  sizes         String[]  @default([])
+  /// Accepted conditions (NEW_TAGS, NEW, VERY_GOOD, GOOD, FAIR); empty = any.
+  conditions    String[]  @default([])
+  /// Listing price bounds, in the listing currency, buyer protection included.
+  minPrice      Decimal?  @db.Decimal(10, 2)
+  maxPrice      Decimal?  @db.Decimal(10, 2)
+  /// NONE = alert on every match | VINTED = usual Vinted price of the search | MANUAL = resalePrice | STOCKX = lowest ask of the linked product.
+  resaleMode    String    @default("NONE")
+  /// Manual resale price, in the resale currency of the settings.
+  resalePrice   Decimal?  @db.Decimal(10, 2)
+  /// Share of the reference price kept after selling fees.
+  resalePercent Int       @default(100)
+  /// Minimum profit (resale currency) for a listing to be kept.
+  minProfit     Decimal?  @db.Decimal(10, 2)
+  stockxId      String?
+  stockxSlug    String?
+  stockxTitle   String?
+  stockxSku     String?
+  stockxImage   String?
+  /// { market, currency, fetchedAt, bySize: { "42": 120 }, fallback: 110, sample? } — market "VINTED" = median of the search itself.
+  refPrices     Json?
+  sourceUrl     String?
+  /// Highest Vinted listing id already seen: only listings above it ring the phone.
+  lastItemId    String?
+  lastPolledAt  DateTime?
+  lastOkAt      DateTime?
+  lastError     String?
+  pollCount     Int       @default(0)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  hits VintedHit[]
+
+  @@index([enabled, lastPolledAt])
+  @@schema("public")
+}
+
+/// A Vinted listing that passed the filters of a watch.
+model VintedHit {
+  id             String    @id @default(uuid())
+  watchId        String
+  /// Vinted listing id.
+  itemId         String
+  title          String
+  brand          String?
+  sizeLabel      String?
+  conditionLabel String?
+  conditionCode  String?
+  price          Decimal   @db.Decimal(10, 2)
+  /// Price with Vinted buyer protection.
+  totalPrice     Decimal   @db.Decimal(10, 2)
+  currency       String    @default("EUR")
+  photoUrl       String?
+  /// Path on the storefront ("/items/123-slug").
+  path           String
+  region         String    @default("FR")
+  sellerLogin    String?
+  sellerBusiness Boolean   @default(false)
+  /// Reference resale price and estimated profit, in refCurrency.
+  refPrice       Decimal?  @db.Decimal(10, 2)
+  refCurrency    String?
+  /// The reference price is the one of this exact size.
+  refBySize      Boolean   @default(false)
+  profit         Decimal?  @db.Decimal(10, 2)
+  /// NEW | SAVED | HIDDEN | BOUGHT
+  status         String    @default("NEW")
+  firstSeenAt    DateTime  @default(now())
+  notifiedAt     DateTime?
+
+  watch VintedWatch @relation(fields: [watchId], references: [id], onDelete: Cascade)
+
+  @@unique([watchId, itemId])
+  @@index([status, firstSeenAt])
+  @@schema("public")
+}
+
+/// Single row ("default"): settings and daily call counter of the Vinted monitor.
+model VintedMonitorSettings {
+  id           String    @id @default("default")
+  /// ntfy topic the phone subscribes to; null = no push.
+  ntfyTopic    String?
+  /// Market of the StockX reference prices and resale currency: FR (EUR) or CH (CHF).
+  resaleMarket String    @default("FR")
+  /// Shipping added to every Vinted price, in EUR.
+  shippingEur  Decimal   @default(4) @db.Decimal(10, 2)
+  /// Day (Europe/Zurich, YYYY-MM-DD) and number of Vinted searches made that day.
+  pollsDay     String?
+  pollsToday   Int       @default(0)
+  eurChfRate   Decimal?  @db.Decimal(10, 5)
+  eurChfAt     DateTime?
+  updatedAt    DateTime  @updatedAt
+
+  @@schema("public")
+}

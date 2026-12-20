@@ -1,0 +1,358 @@
+/**
+ * Vinted monitor — database and network side: settings, EUR→CHF rate, StockX reference prices, one poll of one
+ * watch (pckt Vinted search, newest first), the phone push (ntfy) and the loop started by the ops background worker.
+ *
+ *   VINTED_MONITOR=0                    switches the loop off (on by default; it does nothing without a watch)
+ *   VINTED_MONITOR_MAX_POLLS_PER_DAY    Vinted searches allowed per day, all watches together (default 1200,
+ *                                       0.8 pckt credit each). The polling interval stretches to fit.
+ *   VINTED_MONITOR_MIN_INTERVAL_SEC     fastest polling of one watch (default 120)
+ *   VINTED_EUR_CHF                      fallback rate when the ECB rate cannot be fetched (default 0.94)
+ */
+import type { Prisma, VintedHit, VintedMonitorSettings, VintedWatch } from "@prisma/client";
+import { prisma } from "@/app/lib/prisma";
+import { pcktClient } from "@/pckt/client";
+import { pcktCurrencyForMarket } from "@/pckt/config";
+import {
+  estimate,
+  isWorthIt,
+  parseSearchItem,
+  pollIntervalSec,
+  refPricesFromStockx,
+  refusal,
+  vintedMarketRef,
+  vintedCheckoutUrl,
+  vintedItemUrl,
+  zurichDay,
+  type RefPrices,
+  type VintedListing,
+} from "./core";
+
+const REF_MAX_AGE_MS = 6 * 3_600_000;
+const FX_MAX_AGE_MS = 24 * 3_600_000;
+
+export function maxPollsPerDay(): number {
+  const n = Number(process.env.VINTED_MONITOR_MAX_POLLS_PER_DAY ?? 1200);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 1200;
+}
+
+export function minIntervalSec(): number {
+  const n = Number(process.env.VINTED_MONITOR_MIN_INTERVAL_SEC ?? 120);
+  return Number.isFinite(n) && n >= 30 ? Math.floor(n) : 120;
+}
+
+export async function getSettings(): Promise<VintedMonitorSettings> {
+  return prisma.vintedMonitorSettings.upsert({ where: { id: "default" }, update: {}, create: { id: "default" } });
+}
+
+export function resaleCurrencyOf(settings: Pick<VintedMonitorSettings, "resaleMarket">): string {
+  return pcktCurrencyForMarket(settings.resaleMarket || "FR");
+}
+
+/** EUR → CHF, ECB rate refreshed once a day; the last known rate, then the env fallback, when the fetch fails. */
+export async function eurChfRate(settings: VintedMonitorSettings): Promise<number> {
+  const known = settings.eurChfRate ? Number(settings.eurChfRate) : null;
+  if (known && settings.eurChfAt && Date.now() - settings.eurChfAt.getTime() < FX_MAX_AGE_MS) return known;
+  try {
+    const res = await fetch("https://api.frankfurter.dev/v1/latest?base=EUR&symbols=CHF", { signal: AbortSignal.timeout(8000) });
+    const j = (await res.json()) as { rates?: { CHF?: number } };
+    const rate = Number(j?.rates?.CHF);
+    if (res.ok && Number.isFinite(rate) && rate > 0.5 && rate < 2) {
+      await prisma.vintedMonitorSettings.update({ where: { id: "default" }, data: { eurChfRate: rate, eurChfAt: new Date() } });
+      return rate;
+    }
+  } catch {
+    // fall through
+  }
+  if (known) return known;
+  const env = Number(process.env.VINTED_EUR_CHF ?? 0.94);
+  return Number.isFinite(env) && env > 0 ? env : 0.94;
+}
+
+/** Listing currency (EUR) → resale currency. */
+export async function eurToResale(settings: VintedMonitorSettings): Promise<number> {
+  return resaleCurrencyOf(settings) === "CHF" ? eurChfRate(settings) : 1;
+}
+
+export function refPricesOf(watch: Pick<VintedWatch, "refPrices">): RefPrices | null {
+  const r = watch.refPrices as unknown as RefPrices | null;
+  return r && typeof r === "object" && r.bySize && typeof r.bySize === "object" ? r : null;
+}
+
+/** StockX prices of the linked product for the resale market (pckt cached catalog, 0.4 credit). */
+export async function fetchRefPrices(stockxIdOrSlug: string, market: string): Promise<{ ref: RefPrices; product: { id: string; slug: string; title: string; sku: string; image_url?: string } }> {
+  const product = await pcktClient().getCatalogProduct(stockxIdOrSlug, market);
+  const ref = refPricesFromStockx(product, market, pcktCurrencyForMarket(market), new Date());
+  return { ref, product };
+}
+
+async function freshRefPrices(watch: VintedWatch, settings: VintedMonitorSettings): Promise<RefPrices | null> {
+  if (watch.resaleMode !== "STOCKX") return null;
+  const current = refPricesOf(watch);
+  const market = settings.resaleMarket || "FR";
+  const fresh = current && current.market === market && Date.now() - new Date(current.fetchedAt).getTime() < REF_MAX_AGE_MS;
+  if (fresh) return current;
+  const key = watch.stockxId || watch.stockxSlug;
+  if (!key) return current;
+  try {
+    const { ref } = await fetchRefPrices(key, market);
+    await prisma.vintedWatch.update({ where: { id: watch.id }, data: { refPrices: ref as unknown as Prisma.InputJsonValue } });
+    return ref;
+  } catch (err) {
+    console.warn("[vinted-monitor] reference prices not refreshed", { watch: watch.name, error: (err as Error)?.message });
+    return current;
+  }
+}
+
+function rulesOf(watch: VintedWatch) {
+  return {
+    query: watch.query,
+    strictWords: watch.strictWords,
+    excludeWords: watch.excludeWords,
+    sizes: watch.sizes,
+    conditions: watch.conditions,
+    minPrice: watch.minPrice === null ? null : Number(watch.minPrice),
+    maxPrice: watch.maxPrice === null ? null : Number(watch.maxPrice),
+  };
+}
+
+function biggerId(a: string | null, b: string): boolean {
+  if (!a) return true;
+  try {
+    return BigInt(b) > BigInt(a);
+  } catch {
+    return true;
+  }
+}
+
+async function pushHit(topic: string, watch: VintedWatch, l: VintedListing, profit: number | null, currency: string | null): Promise<boolean> {
+  try {
+    const buy = vintedCheckoutUrl(watch.region, l.itemId);
+    const see = vintedItemUrl(watch.region, l.path);
+    const gain = profit !== null && currency ? ` · +${Math.round(profit)} ${currency === "EUR" ? "€" : currency}` : "";
+    const headers: Record<string, string> = {
+      // HTTP headers are latin-1 only: ntfy reads RFC 2047 for anything else.
+      Title: `=?UTF-8?B?${Buffer.from(`${l.totalPrice.toFixed(2).replace(".", ",")} €${gain} · ${watch.name}`.slice(0, 120)).toString("base64")}?=`,
+      Click: see,
+      Tags: "shopping_bags",
+      Actions: `view, Acheter, ${buy}; view, Voir, ${see}`,
+    };
+    if (l.photoUrl) headers.Attach = l.photoUrl;
+    const body = [l.title, [l.brand, l.sizeLabel, l.conditionLabel].filter(Boolean).join(" · ")].filter(Boolean).join("\n");
+    const res = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, { method: "POST", headers, body, signal: AbortSignal.timeout(8000) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export type PollResult = { ok: boolean; seen: number; kept: number; fresh: number; notified: number; error?: string };
+
+/**
+ * One Vinted search for one watch. Listings that pass the filters (and the profit, when the watch has a price
+ * reference) are stored once. Only listings newer than the last poll ring the phone; the very first poll rings nothing.
+ */
+export async function pollWatch(watchId: string): Promise<PollResult> {
+  const watch = await prisma.vintedWatch.findUnique({ where: { id: watchId } });
+  if (!watch) return { ok: false, seen: 0, kept: 0, fresh: 0, notified: 0, error: "recherche introuvable" };
+  const now = new Date();
+  try {
+    const settings = await countPoll(now);
+    const [stockxRef, rate] = await Promise.all([freshRefPrices(watch, settings), eurToResale(settings)]);
+    const res = await pcktClient().searchVinted(watch.query, { region: watch.region, language: "FR", perPage: 50 });
+    const listings = (res.items ?? []).map(parseSearchItem).filter((l): l is VintedListing => l !== null);
+    const rules = rulesOf(watch);
+    const firstPoll = watch.lastItemId === null;
+    let refPrices = stockxRef;
+    if (watch.resaleMode === "VINTED") {
+      // Usual price of this search on Vinted: the comparable listings are the ones passing her filters, whatever their price.
+      const anyPrice = { ...rules, minPrice: null, maxPrice: null };
+      let comparable = listings.filter((l) => !refusal(l, anyPrice));
+      if (firstPoll) {
+        // The newest 50 alone are a thin sample: add once the 50 Vinted ranks first for these words.
+        await countPoll(now);
+        const more = await pcktClient().searchVinted(watch.query, { region: watch.region, language: "FR", perPage: 50, sort: "VINTED_SORT_RELEVANCE" });
+        comparable = comparable.concat((more.items ?? []).map(parseSearchItem).filter((l): l is VintedListing => l !== null && !refusal(l, anyPrice)));
+      }
+      refPrices = vintedMarketRef(refPricesOf(watch), comparable, listings[0]?.currency ?? "EUR", now);
+      await prisma.vintedWatch.update({ where: { id: watch.id }, data: { refPrices: refPrices as unknown as Prisma.InputJsonValue } });
+    }
+    const resale = {
+      resaleMode: watch.resaleMode,
+      resalePrice: watch.resalePrice === null ? null : Number(watch.resalePrice),
+      resalePercent: watch.resalePercent,
+      minProfit: watch.minProfit === null ? null : Number(watch.minProfit),
+      refPrices,
+    };
+    const ctx = { resaleCurrency: resaleCurrencyOf(settings), eurToResale: rate, shippingEur: Number(settings.shippingEur) };
+    let top = watch.lastItemId;
+    const kept: Array<{ l: VintedListing; est: ReturnType<typeof estimate>; isNew: boolean }> = [];
+    for (const l of listings) {
+      const isNew = !firstPoll && biggerId(watch.lastItemId, l.itemId);
+      if (biggerId(top, l.itemId)) top = l.itemId;
+      if (refusal(l, rules)) continue;
+      const est = estimate(l, resale, ctx);
+      if (!isWorthIt(est, resale)) continue;
+      kept.push({ l, est, isNew });
+    }
+    const known = kept.length
+      ? new Set((await prisma.vintedHit.findMany({ where: { watchId: watch.id, itemId: { in: kept.map((k) => k.l.itemId) } }, select: { itemId: true } })).map((h) => h.itemId))
+      : new Set<string>();
+    const toCreate = kept.filter((k) => !known.has(k.l.itemId));
+    let notified = 0;
+    for (const k of toCreate) {
+      let notifiedAt: Date | null = null;
+      if (k.isNew && settings.ntfyTopic && notified < 5) {
+        if (await pushHit(settings.ntfyTopic, watch, k.l, k.est.profit, k.est.refCurrency)) {
+          notifiedAt = new Date();
+          notified += 1;
+        }
+      }
+      await prisma.vintedHit
+        .create({
+          data: {
+            watchId: watch.id,
+            itemId: k.l.itemId,
+            title: k.l.title.slice(0, 300),
+            brand: k.l.brand,
+            sizeLabel: k.l.sizeLabel,
+            conditionLabel: k.l.conditionLabel,
+            conditionCode: k.l.conditionCode,
+            price: k.l.price,
+            totalPrice: k.l.totalPrice,
+            currency: k.l.currency,
+            photoUrl: k.l.photoUrl,
+            path: k.l.path,
+            region: watch.region,
+            sellerLogin: k.l.sellerLogin,
+            sellerBusiness: k.l.sellerBusiness,
+            refPrice: k.est.refPrice,
+            refCurrency: k.est.refCurrency,
+            refBySize: k.est.refBySize,
+            profit: k.est.profit,
+            notifiedAt,
+          },
+        })
+        .catch((err: { code?: string }) => {
+          if (err?.code !== "P2002") throw err; // another poll stored it meanwhile
+        });
+    }
+    await prisma.vintedWatch.update({
+      where: { id: watch.id },
+      data: { lastItemId: top, lastPolledAt: now, lastOkAt: now, lastError: null, pollCount: { increment: 1 } },
+    });
+    return { ok: true, seen: listings.length, kept: kept.length, fresh: toCreate.length, notified };
+  } catch (err) {
+    const message = String((err as Error)?.message ?? err).slice(0, 300);
+    await prisma.vintedWatch.update({ where: { id: watch.id }, data: { lastPolledAt: now, lastError: message } }).catch(() => undefined);
+    return { ok: false, seen: 0, kept: 0, fresh: 0, notified: 0, error: message };
+  }
+}
+
+/** Counts one Vinted search on today's counter (Europe/Zurich day) and returns the settings. */
+async function countPoll(now: Date): Promise<VintedMonitorSettings> {
+  const settings = await getSettings();
+  const day = zurichDay(now);
+  return prisma.vintedMonitorSettings.update({
+    where: { id: "default" },
+    data: settings.pollsDay === day ? { pollsToday: { increment: 1 } } : { pollsDay: day, pollsToday: 1 },
+  });
+}
+
+export async function pollsLeftToday(now = new Date()): Promise<number> {
+  const s = await getSettings();
+  const used = s.pollsDay === zurichDay(now) ? s.pollsToday : 0;
+  return Math.max(0, maxPollsPerDay() - used);
+}
+
+/** The enabled watch polled longest ago, when its turn has come. */
+export async function pollDueWatch(now = new Date()): Promise<{ polled: string | null; result?: PollResult; intervalSec: number }> {
+  const active = await prisma.vintedWatch.count({ where: { enabled: true } });
+  const intervalSec = pollIntervalSec(active, maxPollsPerDay(), minIntervalSec());
+  if (active === 0) return { polled: null, intervalSec };
+  if ((await pollsLeftToday(now)) <= 0) return { polled: null, intervalSec };
+  const due = await prisma.vintedWatch.findFirst({
+    where: { enabled: true, OR: [{ lastPolledAt: null }, { lastPolledAt: { lt: new Date(now.getTime() - intervalSec * 1000) } }] },
+    orderBy: [{ lastPolledAt: { sort: "asc", nulls: "first" } }],
+    select: { id: true, name: true },
+  });
+  if (!due) return { polled: null, intervalSec };
+  const result = await pollWatch(due.id);
+  return { polled: due.name, result, intervalSec };
+}
+
+async function tablesExist(): Promise<boolean> {
+  const rows = await prisma.$queryRaw<{ ok: boolean }[]>`SELECT to_regclass('public."VintedWatch"') IS NOT NULL AND to_regclass('public."VintedHit"') IS NOT NULL AND to_regclass('public."VintedMonitorSettings"') IS NOT NULL AS ok`;
+  return rows[0]?.ok === true;
+}
+
+let started = false;
+
+/** Started by the ops background worker: every 15 s, poll the watch whose turn it is (one at a time). */
+export function startVintedMonitorLoop(): void {
+  if (started) return;
+  if (String(process.env.VINTED_MONITOR ?? "1").trim() === "0") {
+    console.info("[vinted-monitor] off (VINTED_MONITOR=0)");
+    return;
+  }
+  if (!String(process.env.PCKT_API_KEY ?? "").trim()) {
+    console.info("[vinted-monitor] off (no PCKT_API_KEY)");
+    return;
+  }
+  started = true;
+  let ready = false;
+  const tick = async () => {
+    let next = 15_000;
+    try {
+      if (!ready) ready = await tablesExist();
+      if (!ready) {
+        console.warn("[vinted-monitor] tables absent: run the vinted_monitor migration; retry in 10 min");
+        next = 10 * 60_000;
+      } else {
+        // Several watches can be due at once (after a restart): take up to 5 in a row, then breathe.
+        for (let i = 0; i < 5; i += 1) {
+          const r = await pollDueWatch();
+          if (!r.polled) break;
+          if (r.result && (!r.result.ok || r.result.fresh > 0)) {
+            console.info("[vinted-monitor] poll", { watch: r.polled, ...r.result });
+          }
+        }
+        // Hidden listings and old ones nobody kept are of no use after two weeks.
+        if (Math.random() < 0.002) {
+          await prisma.vintedHit.deleteMany({ where: { status: { in: ["NEW", "HIDDEN"] }, firstSeenAt: { lt: new Date(Date.now() - 14 * 86_400_000) } } });
+        }
+      }
+    } catch (err) {
+      console.warn("[vinted-monitor] tick failed", (err as Error)?.message ?? err);
+      next = 60_000;
+    }
+    setTimeout(tick, next).unref?.();
+  };
+  setTimeout(tick, 20_000).unref?.();
+  console.info("[vinted-monitor] loop started", { maxPollsPerDay: maxPollsPerDay(), minIntervalSec: minIntervalSec() });
+}
+
+export type HitView = Omit<VintedHit, "price" | "totalPrice" | "refPrice" | "profit"> & {
+  price: number;
+  totalPrice: number;
+  refPrice: number | null;
+  profit: number | null;
+  itemUrl: string;
+  checkoutUrl: string;
+  watchName: string;
+  category: string | null;
+};
+
+export function hitView(h: VintedHit & { watch: { name: string; category: string | null } }): HitView {
+  const { watch, ...rest } = h;
+  return {
+    ...rest,
+    price: Number(h.price),
+    totalPrice: Number(h.totalPrice),
+    refPrice: h.refPrice === null ? null : Number(h.refPrice),
+    profit: h.profit === null ? null : Number(h.profit),
+    itemUrl: vintedItemUrl(h.region, h.path),
+    checkoutUrl: vintedCheckoutUrl(h.region, h.itemId),
+    watchName: watch.name,
+    category: watch.category,
+  };
+}
