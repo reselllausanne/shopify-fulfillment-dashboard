@@ -78,6 +78,8 @@ export type SavPolicy = {
   returnCardFeePercent: number;
   /** Return taken as store credit: this share is added. */
   returnStoreCreditBonusPercent: number;
+  /** Return taken as store credit: this flat CHF amount is offered on top (rule of 2026-12-20). */
+  returnStoreCreditBonusFlatChf: number;
   /** A goodwill refund up to this amount (and this share of the line) needs no agreement. */
   gestureMaxChf: number;
   gestureMaxPercent: number;
@@ -99,6 +101,7 @@ export const DEFAULT_SAV_POLICY: SavPolicy = {
   returnWindowDays: RETURN_FEE_POLICY.windowDays,
   returnCardFeePercent: RETURN_FEE_POLICY.cardFeePercent,
   returnStoreCreditBonusPercent: RETURN_FEE_POLICY.storeCreditBonusPercent,
+  returnStoreCreditBonusFlatChf: RETURN_FEE_POLICY.storeCreditBonusFlat,
   gestureMaxChf: 20,
   gestureMaxPercent: 10,
   lateCompensationFlatChf: 20,
@@ -239,6 +242,7 @@ export const returnFeePolicyOf = (policy: SavPolicy): ReturnFeePolicy => ({
   windowDays: policy.returnWindowDays,
   cardFeePercent: policy.returnCardFeePercent,
   storeCreditBonusPercent: policy.returnStoreCreditBonusPercent,
+  storeCreditBonusFlat: policy.returnStoreCreditBonusFlatChf,
 });
 
 function returnDecision(order: SavOrder, line: SavLine, now: Date, policy: SavPolicy): Decision {
@@ -270,8 +274,10 @@ function returnDecision(order: SavOrder, line: SavLine, now: Date, policy: SavPo
   const until = quote.lastDay ? ` (jusqu'au ${swissDay(quote.lastDay)})` : " (date de livraison inconnue : délai à vérifier avec le client)";
   const card = quote.eu
     ? `Client livré dans l'UE : remboursement intégral sur la carte, ${money(quote.card.amount)}`
-    : `Sur la carte : ${money(quote.card.amount)} (frais de retour de ${quote.card.feePercent} % : ${money(quote.card.fee)})`;
-  const credit = `en avoir : ${money(quote.storeCredit.amount)}${quote.storeCredit.bonus > 0 ? ` (bonus de ${quote.storeCredit.bonusPercent} %)` : ""}`;
+    : quote.card.feePercent <= 0
+      ? `Remboursement intégral sur la carte, ${money(quote.card.amount)}`
+      : `Sur la carte : ${money(quote.card.amount)} (frais de retour de ${quote.card.feePercent} % : ${money(quote.card.fee)})`;
+  const credit = `en avoir : ${money(quote.storeCredit.amount)}${quote.storeCredit.bonus > 0 ? ` (bonus de ${money(quote.storeCredit.bonus)})` : ""}`;
   return {
     ...base,
     verdict: "OK",

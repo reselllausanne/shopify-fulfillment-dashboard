@@ -1,10 +1,10 @@
 /**
  * Return fees on Shopify returns, by the rule Théo decided on 2026-12-09 (it replaces the old 10 %):
  * - a return is asked within 14 days of delivery (public portal: shopify/returns/returnWindow.ts);
- * - money back to the card / original payment (TWINT): 5 % return fee. It is set as the restocking fee of the
- *   Shopify return, so Shopify's suggested refund already deducts it;
- * - store credit: 5 % bonus. Shopify refuses a store-credit refund above what the order can still refund, so the
- *   bonus cannot ride on the return's refund (to credit apart, not done here);
+ * - money back to the card / original payment (TWINT): no return fee (rule of 2026-12-20: the customer already
+ *   paid, the money stays in the shop);
+ * - store credit (or an exchange): CHF 10 offered on top and a prepaid return label. Shopify refuses a store-credit
+ *   refund above what the order can still refund, so the bonus is credited apart (not done here);
  * - delivered in the EU: full refund, no fee.
  * Same numbers as lib/sav/returnFees.ts (SAV order file, PR #730): keep both in step until one imports the other.
  *
@@ -12,8 +12,10 @@
  * each call, never at import, so the ops pages can import the constants of this file.
  */
 
-export const RETURN_CARD_FEE_PERCENT = 5;
-export const RETURN_STORE_CREDIT_BONUS_PERCENT = 5;
+export const RETURN_CARD_FEE_PERCENT = 0;
+export const RETURN_STORE_CREDIT_BONUS_PERCENT = 0;
+/** Offered on top of a store-credit refund (rule of 2026-12-20). */
+export const RETURN_STORE_CREDIT_BONUS_CHF = 10;
 
 /** The 27 member states (ISO 3166-1 alpha-2, as Shopify writes them). Switzerland and Liechtenstein are not in it. */
 export const EU_COUNTRY_CODES: ReadonlySet<string> = new Set([
@@ -29,7 +31,7 @@ type Env = Record<string, string | undefined>;
 
 /**
  * Card fee in percent: SHOPIFY_RETURN_RESTOCKING_FEE_PERCENT when it is a number from 0 to 100 (the override
- * wins), else the rule (5 %). Unset, empty or not a number: the rule.
+ * wins), else the rule (0 %). Unset, empty or not a number: the rule.
  */
 export function resolveReturnRestockingFeePercent(env: Env = process.env): number {
   const raw = String(env.SHOPIFY_RETURN_RESTOCKING_FEE_PERCENT ?? "").trim();
@@ -61,8 +63,10 @@ export type ReturnFeeRule = {
   eu: boolean;
   /** Deducted when the money goes back to the card / original payment (0 in the EU). */
   cardFeePercent: number;
-  /** Added by the rule when the customer takes store credit. */
+  /** Added by the rule when the customer takes store credit (percent). */
   storeCreditBonusPercent: number;
+  /** Flat CHF offered on top of a store-credit refund. */
+  storeCreditBonusChf: number;
 };
 
 /** The rule for one delivery country, with this server's card fee: what the ops pages show next to an amount. */
@@ -73,6 +77,7 @@ export function returnFeeRuleFor(countryCode?: string | null, env: Env = process
     eu: isEuCountry(code),
     cardFeePercent: defaultReturnRestockingFeePercent(code, env),
     storeCreditBonusPercent: RETURN_STORE_CREDIT_BONUS_PERCENT,
+    storeCreditBonusChf: RETURN_STORE_CREDIT_BONUS_CHF,
   };
 }
 

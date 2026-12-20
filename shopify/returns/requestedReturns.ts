@@ -870,10 +870,12 @@ function refundChoiceOfLines(lines: RequestedShopifyReturnLine[]): CustomerRefun
 }
 
 /**
- * Who pays the return label by default: the customer (voluntary return: bought at the Post, Shopify e-mails the
- * instructions), or us when the reason is on our side (defect, damaged, wrong / non-conform item).
+ * Who pays the return label by default (rule of 2026-12-20):
+ * - store credit chosen, or the reason is on our side (defect, wrong item): we send a prepaid label;
+ * - card refund on a voluntary return: the customer buys his label at the Post (Shopify e-mails the instructions).
  */
 function defaultLabelModeOfLines(lines: RequestedShopifyReturnLine[]): ReturnLabelMode {
+  if (refundChoiceOfLines(lines) === "store_credit") return "return_license";
   return lines.every((line) => isVoluntaryReturnReason(line.returnReason ?? line.returnReasonLabel))
     ? "none"
     : "return_license";

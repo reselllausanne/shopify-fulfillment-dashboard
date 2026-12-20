@@ -19,7 +19,7 @@ import {
 } from "./actionRules";
 import { normalizeOrderName } from "./orderFacts";
 import type { OrderFile } from "./orderFile";
-import { splitStoreCredit, type ReturnRefundQuote } from "./returnFees";
+import { isVoluntaryReturnReason, splitStoreCredit, type ReturnRefundQuote } from "./returnFees";
 import { REQUEST_DATE_UNKNOWN, quoteReturnFile, returnRequestDate, type SavReturnFile } from "./returnFiles";
 
 /**
@@ -299,7 +299,8 @@ const RETURN_METHOD_LABEL: Record<ReturnRefundMethod, string> = {
 
 /** The two lines of a store credit refund, in the preview. */
 export const STORE_CREDIT_REFUND_LABEL = "Remboursement en avoir";
-export const storeCreditBonusLabel = (bonusPercent: number, capped: boolean): string => (capped ? "Bonus avoir (plafonné par l'accord de Théo)" : `Bonus avoir ${bonusPercent} %`);
+export const storeCreditBonusLabel = (bonusPercent: number, capped: boolean): string =>
+  capped ? "Bonus avoir (plafonné par l'accord de Théo)" : bonusPercent > 0 ? `Bonus avoir ${bonusPercent} %` : "Bonus avoir";
 
 /**
  * A received return, refunded by the rule of 2026-12-09. Reads only: the amounts come from the paid price of the
@@ -399,7 +400,7 @@ async function planReturnRefund(args: {
   const credit = typed ?? capAt(quote.storeCredit.amount);
   const amount = method === "CARD" ? card : credit;
   const split = method === "STORE_CREDIT" ? splitStoreCredit(credit, quote.gross > 0 ? quote.gross : credit) : null;
-  const voluntary = quote.card.feePercent > 0 || quote.eu;
+  const voluntary = isVoluntaryReturnReason(ret.reasonCode);
   const byTheo = typed !== null ? "montant de Théo" : "montant confirmé par Théo";
 
   if (ret.items.some((i) => !i.priceFromOrder)) summary.push("Article pas retrouvé sur la commande : prix catalogue du dossier de retour, pas forcément le prix payé.");
@@ -429,7 +430,7 @@ async function planReturnRefund(args: {
     summary.push(
       credit !== quote.storeCredit.amount
         ? `Avoir de ${money(credit)} sur le compte client : ${byTheo} (la règle donne ${money(quote.storeCredit.amount)}).`
-        : `Avoir de ${money(credit)} sur le compte client${quote.storeCredit.bonus > 0 ? ` : ${money(quote.gross)} plus ${quote.storeCredit.bonusPercent} % de bonus (${money(quote.storeCredit.bonus)})` : ""}, utilisable tout de suite dans la boutique.`
+        : `Avoir de ${money(credit)} sur le compte client${quote.storeCredit.bonus > 0 ? ` : ${money(quote.gross)} plus un bonus de ${money(quote.storeCredit.bonus)}` : ""}, utilisable tout de suite dans la boutique.`
     );
     if (split && split.bonus > 0) {
       summary.push(`En deux temps : le retour rembourse ${money(split.refund)} en avoir (Shopify ne rembourse pas plus que le prix payé), puis le bonus de ${money(split.bonus)} est crédité à part sur le compte d'avoir du client, une seule fois.`);
@@ -1089,8 +1090,12 @@ export function createSavActions(deps: SavActionDeps) {
             : card
               ? q?.eu
                 ? "client UE, remboursement intégral"
-                : `carte −${q?.card.feePercent ?? 5} %`
-              : `avoir +${q?.storeCredit.bonusPercent ?? 5} %`;
+                : (q?.card.feePercent ?? 0) > 0
+                  ? `carte −${q?.card.feePercent} %`
+                  : "carte, remboursement intégral"
+              : (q?.storeCredit.bonus ?? 0) > 0
+                ? `avoir, bonus de ${(q?.storeCredit.bonus ?? 0).toFixed(2)}`
+                : "avoir";
         const apart = split && split.bonus > 0 ? ` ; ${split.refund.toFixed(2)} remboursés par le retour, bonus de ${split.bonus.toFixed(2)} crédité à part` : "";
         let res: { ok: boolean; shopifyStatus?: string | null };
         try {

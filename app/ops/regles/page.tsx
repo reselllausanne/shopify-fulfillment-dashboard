@@ -75,9 +75,9 @@ const RULES = [
   {
     id: "RETOURS",
     icon: Percent,
-    title: `Frais de retour : carte −${F.cardFeePercent} %, avoir +${F.storeCreditBonusPercent} %, client UE sans frais`,
-    body: `Retour demandé dans les ${F.windowDays} jours après la livraison. Remboursé sur la carte ou TWINT : ${F.cardFeePercent} % de frais. En avoir : ${F.storeCreditBonusPercent} % de bonus (pas encore versé par le bouton). Client livré dans l'UE : remboursé en entier. Le SAV propose les deux au client. Règle du 9.12.2026.`,
-    example: `Paire payée ${chf(EXAMPLE_PAID)} : ${chf((EXAMPLE_PAID * (100 - F.cardFeePercent)) / 100)} sur la carte ou ${chf((EXAMPLE_PAID * (100 + F.storeCreditBonusPercent)) / 100)} en avoir. Client livré en France : ${chf(EXAMPLE_PAID)} sur la carte.`,
+    title: `Retour : carte intégral (étiquette au client), avoir +${F.storeCreditBonusFlat} CHF et étiquette offerte`,
+    body: `Retour demandé dans les ${F.windowDays} jours après la livraison. Remboursé sur la carte ou TWINT : intégral, le client achète son étiquette à la Poste. En avoir : ${F.storeCreditBonusFlat} CHF offerts en plus et étiquette prépayée (le bonus n'est pas encore versé par le bouton). Échange : étiquette prépayée. Client livré dans l'UE : remboursé en entier. Règle du 20.12.2026.`,
+    example: `Paire payée ${chf(EXAMPLE_PAID)} : ${chf(EXAMPLE_PAID)} sur la carte, ou ${chf(EXAMPLE_PAID + F.storeCreditBonusFlat)} en avoir avec étiquette offerte.`,
   },
   {
     id: "SAV",

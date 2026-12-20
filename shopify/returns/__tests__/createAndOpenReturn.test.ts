@@ -31,7 +31,7 @@ import {
 } from "../createAndOpenReturn";
 
 function setupHappyPathGraphqlMocks(opts: { restockingFee?: unknown; countryCode?: string | null } = {}) {
-  const expectedFee = "restockingFee" in opts ? opts.restockingFee : { percentage: 5 };
+  const expectedFee = "restockingFee" in opts ? opts.restockingFee : undefined;
   mockGenerateShopifyReturnLabel.mockResolvedValue({
     labelKey: "abc123.pdf",
     labelPublicUrl: "https://solution.resell-lausanne.ch/api/shopify/returns/label/abc123.pdf",
@@ -476,9 +476,7 @@ describe("createAndOpenReturnFromFormData", () => {
       String(call[0]).includes("mutation ReturnRequestCreate")
     );
     expect(returnRequestCall?.[1]?.input?.returnLineItems?.[0]?.quantity).toBe(1);
-    expect(returnRequestCall?.[1]?.input?.returnLineItems?.[0]?.restockingFee).toEqual({
-      percentage: 5,
-    });
+    expect(returnRequestCall?.[1]?.input?.returnLineItems?.[0]?.restockingFee).toBeUndefined();
 
     const upsertPayload = prismaMock.marketplaceReturn.upsert.mock.calls[0][0];
     expect(upsertPayload.create.returnAmount).toBe(100);
@@ -621,7 +619,7 @@ describe("createAndOpenReturnFromFormData", () => {
     );
 
     const requestCall = mockShopifyGraphQL.mock.calls.find(([q]) => String(q).includes("mutation ReturnRequestCreate"));
-    expect(requestCall?.[1].input.returnLineItems[0].restockingFee).toEqual({ percentage: 5 });
+    expect(requestCall?.[1].input.returnLineItems[0].restockingFee).toBeUndefined();
     const approveCall = mockShopifyGraphQL.mock.calls.find(([q]) => String(q).includes("mutation ReturnApproveRequest"));
     expect(approveCall?.[1].input.notifyCustomer).toBe(false);
     expect(mockGenerateShopifyReturnLabel.mock.calls.at(-1)?.[0].frankingLicenseOverride).toBeUndefined();
@@ -644,15 +642,15 @@ describe("createAndOpenReturnFromFormData", () => {
     const credit = await run("store_credit", { countryCode: "CH", restockingFee: undefined });
     expect(credit.result).toMatchObject({ success: true, requestPending: true, refundChoice: "store_credit" });
     expect(credit.line.restockingFee).toBeUndefined();
-    expect(credit.line.customerNote).toContain("avoir magasin +5 %");
+    expect(credit.line.customerNote).toContain("avoir magasin +10 CHF");
     expect(
       mockShopifyGraphQL.mock.calls.some(([q]) => String(q).includes("mutation ReturnApproveRequest"))
     ).toBe(false);
     expect(mockGenerateShopifyReturnLabel).not.toHaveBeenCalled();
     expect(prismaMock.marketplaceReturn.upsert).not.toHaveBeenCalled();
 
-    const card = await run("original_payment", { countryCode: "CH" });
-    expect(card.line.restockingFee).toEqual({ percentage: 5 });
+    const card = await run("original_payment", { countryCode: "CH", restockingFee: undefined });
+    expect(card.line.restockingFee).toBeUndefined();
     expect(card.line.customerNote).toContain("remboursement carte/TWINT");
 
     const cardEu = await run("original_payment", { countryCode: "FR", restockingFee: undefined });
@@ -766,11 +764,11 @@ describe("createAndOpenReturnFromFormData", () => {
 
     setupHappyPathGraphqlMocks({ countryCode: "CH" });
     const ch = await getReturnableItemsForOrderAdmin({ orderNumber: "1234" });
-    expect(ch).toMatchObject({ countryCode: "CH", defaultRestockingFeePercent: 5 });
+    expect(ch).toMatchObject({ countryCode: "CH", defaultRestockingFeePercent: 0 });
 
     setupHappyPathGraphqlMocks();
     const unknown = await getReturnableItemsForOrderAdmin({ orderNumber: "1234" });
-    expect(unknown).toMatchObject({ countryCode: null, defaultRestockingFeePercent: 5 });
+    expect(unknown).toMatchObject({ countryCode: null, defaultRestockingFeePercent: 0 });
   });
 
   it("restockingFeePercent 0 sends no restocking fee", async () => {

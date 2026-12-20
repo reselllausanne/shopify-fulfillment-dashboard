@@ -12,12 +12,8 @@ import {
 import type { ProductSizeFit } from "@/shopify/returns/productSizeFit";
 import { customerSizeFitLine } from "@/shopify/returns/productSizeFit";
 import { unitPriceDelta } from "@/shopify/returns/refundPreference";
-
-function formatDeltaLabel(delta: number | null, copy: ReturnsCopy): string {
-  if (delta == null || Math.abs(delta) < 0.005) return copy.priceDiffSame;
-  if (delta > 0) return copy.priceDiffPlus.replace("{amount}", delta.toFixed(2));
-  return copy.priceDiffMinus.replace("{amount}", Math.abs(delta).toFixed(2));
-}
+import { RETURN_STORE_CREDIT_BONUS_CHF, isEuCountry } from "@/shopify/returns/restockingFee";
+import { ExchangePicker } from "@/app/returns/ExchangePicker";
 
 /** "Taille: 37.5" / "Size: 42" → "37.5" for recap template. */
 function sizeTokenFromReplacementLabel(label: string | null | undefined): string {
@@ -75,6 +71,13 @@ type ReturnReason =
   | "COLOR"
   | "OTHER";
 
+/** Our-fault reasons: apology panel, free label, replacement-first nudge, photos by e-mail. */
+const PROBLEM_REASONS: ReadonlySet<ReturnReason> = new Set([
+  "WRONG_ITEM",
+  "DEFECTIVE",
+  "NOT_AS_DESCRIBED",
+]);
+
 type SubmitState =
   | { type: "idle" }
   | { type: "loading" }
@@ -88,6 +91,7 @@ type SubmitState =
       priceDifferenceDue?: number | null;
       priceCreditDue?: number | null;
       labelPendingPayment?: boolean;
+      problemReason?: boolean;
     }
   | { type: "error"; message: string; code?: string };
 
@@ -181,7 +185,7 @@ function PublicReturnsWizard() {
   const [orderEmail, setOrderEmail] = useState("");
   const [orderNumberError, setOrderNumberError] = useState<string | null>(null);
   const [emailError, setEmailError] = useState<string | null>(null);
-  const [flowPath, setFlowPath] = useState<FlowPath>("return");
+  const [flowPath, setFlowPath] = useState<FlowPath>("exchange");
   const [reason, setReason] = useState<ReturnReason>("SIZE_TOO_SMALL");
   const isExchangeFlow = flowPath === "exchange";
   const [details, setDetails] = useState("");
@@ -191,7 +195,13 @@ function PublicReturnsWizard() {
   const [selectedItems, setSelectedItems] = useState<
     Record<
       string,
-      { checked: boolean; quantity: number; replacementVariantId?: string | null }
+      {
+        checked: boolean;
+        quantity: number;
+        replacementVariantId?: string | null;
+        replacementLabel?: string | null;
+        replacementUnitPrice?: number | null;
+      }
     >
   >({});
   const [replacementOptions, setReplacementOptions] = useState<
@@ -208,7 +218,7 @@ function PublicReturnsWizard() {
   const [consentAccepted, setConsentAccepted] = useState(false);
   // Return path: nothing pre-selected, the customer picks how he wants the money back.
   const [refundChoice, setRefundChoice] = useState<"original_payment" | "store_credit" | null>(null);
-  const [cardFeePercent, setCardFeePercent] = useState(5);
+  const [cardFeePercent, setCardFeePercent] = useState(0);
   const [euDelivery, setEuDelivery] = useState(false);
   const [consentError, setConsentError] = useState<string | null>(null);
 
@@ -347,15 +357,19 @@ function PublicReturnsWizard() {
       setReturnableItems(items);
       setExcludedItems(excluded);
       setCardFeePercent(
-        typeof data?.defaultRestockingFeePercent === "number" ? data.defaultRestockingFeePercent : 5
+        typeof data?.defaultRestockingFeePercent === "number" ? data.defaultRestockingFeePercent : 0
       );
-      setEuDelivery(
-        typeof data?.defaultRestockingFeePercent === "number" && data.defaultRestockingFeePercent === 0
-      );
+      setEuDelivery(isEuCountry(data?.countryCode));
       setRefundChoice(null);
       const defaults: Record<
         string,
-        { checked: boolean; quantity: number; replacementVariantId?: string | null }
+        {
+        checked: boolean;
+        quantity: number;
+        replacementVariantId?: string | null;
+        replacementLabel?: string | null;
+        replacementUnitPrice?: number | null;
+      }
       > = {};
       for (const item of items) {
         defaults[item.fulfillmentLineItemId] = {
@@ -460,10 +474,11 @@ function PublicReturnsWizard() {
           typeof data?.priceDifferenceDue === "number" ? data.priceDifferenceDue : null,
         priceCreditDue: typeof data?.priceCreditDue === "number" ? data.priceCreditDue : null,
         labelPendingPayment: Boolean(data?.labelPendingPayment),
+        problemReason: PROBLEM_REASONS.has(reason),
       });
       setOrderDigits("");
       setOrderEmail("");
-      setFlowPath("return");
+      setFlowPath("exchange");
       setReason("SIZE_TOO_SMALL");
       setReplacementOptions({});
       setReplacementLoading({});
@@ -493,6 +508,8 @@ function PublicReturnsWizard() {
 
   function replacementLabelForLine(fulfillmentLineItemId: string, variantId: string | null | undefined) {
     if (!variantId) return null;
+    const stored = selectedItems[fulfillmentLineItemId]?.replacementLabel;
+    if (stored) return stored;
     const opt = (replacementOptions[fulfillmentLineItemId] ?? []).find(
       (o) => o.variantId === variantId
     );
@@ -508,7 +525,10 @@ function PublicReturnsWizard() {
         const opt = (replacementOptions[item.fulfillmentLineItemId] ?? []).find(
           (o) => o.variantId === state.replacementVariantId
         );
-        const unit = unitPriceDelta(item.unitAmount, opt?.unitPrice ?? null);
+        const unit = unitPriceDelta(
+          item.unitAmount,
+          state.replacementUnitPrice ?? opt?.unitPrice ?? null
+        );
         lineDelta =
           unit != null ? Number((unit * state.quantity).toFixed(2)) : null;
       }
@@ -553,7 +573,12 @@ function PublicReturnsWizard() {
     setSelectedItems((prev) => {
       const out = { ...prev };
       for (const key of Object.keys(out)) {
-        out[key] = { ...out[key], replacementVariantId: null };
+        out[key] = {
+          ...out[key],
+          replacementVariantId: null,
+          replacementLabel: null,
+          replacementUnitPrice: null,
+        };
       }
       return out;
     });
@@ -577,8 +602,11 @@ function PublicReturnsWizard() {
     returnRefundEstimate != null
       ? roundChf(returnRefundEstimate * (1 - cardFeePercent / 100))
       : null;
+  // Store credit: the paid amount plus the flat CHF 10 bonus (rule of 2026-12-20).
   const returnCreditAmount =
-    returnRefundEstimate != null ? roundChf(returnRefundEstimate * 1.05) : null;
+    returnRefundEstimate != null && returnRefundEstimate > 0
+      ? roundChf(returnRefundEstimate + RETURN_STORE_CREDIT_BONUS_CHF)
+      : null;
 
   async function goToStep3() {
     if (selectedCount === 0) {
@@ -590,28 +618,6 @@ function PublicReturnsWizard() {
       return;
     }
     if (isExchangeFlow) {
-      for (const item of returnableItems) {
-        const st = selectedItems[item.fulfillmentLineItemId];
-        if (!st?.checked) continue;
-        const opts = replacementOptions[item.fulfillmentLineItemId];
-        const stocked = inStockOptions(opts);
-        if (opts && opts.length === 0) {
-          setSubmitState({
-            type: "error",
-            code: "VALIDATION_ERROR",
-            message: copy.replacementNone,
-          });
-          return;
-        }
-        if (opts && stocked.length === 0) {
-          setSubmitState({
-            type: "error",
-            code: "VALIDATION_ERROR",
-            message: copy.replacementNoneOutOfStock,
-          });
-          return;
-        }
-      }
       const missing = Object.entries(selectedItems).some(
         ([, value]) =>
           value.checked && value.quantity > 0 && !String(value.replacementVariantId ?? "").trim()
@@ -677,7 +683,7 @@ function PublicReturnsWizard() {
     setStep(1);
     setOrderDigits("");
     setOrderEmail("");
-    setFlowPath("return");
+    setFlowPath("exchange");
     setReason("SIZE_TOO_SMALL");
     setDetails("");
     setReplacementOptions({});
@@ -770,6 +776,37 @@ function PublicReturnsWizard() {
 
           {step === 1 && (
             <div className="mt-6 space-y-5">
+              <div className="rounded-sm border border-neutral-200 bg-neutral-50 p-4">
+                <h2 className="text-base font-semibold text-neutral-900">{copy.entryRulesTitle}</h2>
+                <ul className="mt-3 space-y-2">
+                  {copy.entryRules.map((rule) => (
+                    <li key={rule.text} className="flex items-start gap-2.5 text-sm leading-snug">
+                      <span
+                        aria-hidden
+                        className={`mt-1 h-2.5 w-2.5 shrink-0 rounded-full ${
+                          rule.tone === "green"
+                            ? "bg-emerald-500"
+                            : rule.tone === "red"
+                              ? "bg-red-500"
+                              : "bg-neutral-300"
+                        }`}
+                      />
+                      <span
+                        className={
+                          rule.tone === "green"
+                            ? "font-medium text-emerald-900"
+                            : rule.tone === "red"
+                              ? "text-red-900"
+                              : "text-neutral-700"
+                        }
+                      >
+                        {rule.text}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
               <label className="block">
                 <span className="mb-2 block text-base font-medium">{copy.orderNumberLabel}</span>
                 <div
@@ -851,28 +888,63 @@ function PublicReturnsWizard() {
 
               <div>
                 <span className="mb-2 block text-base font-medium">{copy.pathTitle}</span>
-                <div className="grid grid-cols-2 gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setFlowPathAndLoad("return")}
-                    className={
-                      flowPath === "return"
-                        ? "min-h-14 rounded-sm bg-neutral-900 px-4 text-base font-semibold text-white"
-                        : "min-h-14 rounded-sm border border-neutral-300 bg-white px-4 text-base font-medium text-neutral-900"
-                    }
-                  >
-                    {copy.pathReturnTitle}
-                  </button>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <button
                     type="button"
                     onClick={() => setFlowPathAndLoad("exchange")}
                     className={
                       flowPath === "exchange"
-                        ? "min-h-14 rounded-sm bg-neutral-900 px-4 text-base font-semibold text-white"
-                        : "min-h-14 rounded-sm border border-neutral-300 bg-white px-4 text-base font-medium text-neutral-900"
+                        ? "rounded-sm border-2 border-neutral-900 bg-neutral-900 px-4 py-3 text-left text-white"
+                        : "rounded-sm border-2 border-neutral-200 bg-white px-4 py-3 text-left text-neutral-900"
                     }
                   >
-                    {copy.pathExchangeTitle}
+                    <span className="block text-base font-semibold">{copy.pathExchangeTitle}</span>
+                    <span className={`mt-1 block text-sm ${flowPath === "exchange" ? "text-white/80" : "text-neutral-500"}`}>
+                      {copy.pathExchangeHint}
+                    </span>
+                    <span
+                      className={`mt-2 inline-block rounded-sm px-2 py-0.5 text-xs font-semibold ${
+                        flowPath === "exchange"
+                          ? "bg-emerald-400/20 text-emerald-300"
+                          : "bg-emerald-50 text-emerald-700"
+                      }`}
+                    >
+                      {copy.pathExchangeBadge}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFlowPathAndLoad("return")}
+                    className={
+                      flowPath === "return"
+                        ? "rounded-sm border-2 border-neutral-900 bg-neutral-900 px-4 py-3 text-left text-white"
+                        : "rounded-sm border-2 border-neutral-200 bg-white px-4 py-3 text-left text-neutral-900"
+                    }
+                  >
+                    <span className="block text-base font-semibold">{copy.pathReturnTitle}</span>
+                    <span className={`mt-1 block text-sm ${flowPath === "return" ? "text-white/80" : "text-neutral-500"}`}>
+                      {copy.pathReturnHint}
+                    </span>
+                    <span className="mt-2 flex flex-wrap gap-1.5">
+                      <span
+                        className={`inline-block rounded-sm px-2 py-0.5 text-xs font-semibold ${
+                          flowPath === "return"
+                            ? "bg-emerald-400/20 text-emerald-300"
+                            : "bg-emerald-50 text-emerald-700"
+                        }`}
+                      >
+                        {copy.pathReturnBadgeCredit}
+                      </span>
+                      <span
+                        className={`inline-block rounded-sm px-2 py-0.5 text-xs font-semibold ${
+                          flowPath === "return"
+                            ? "bg-red-400/20 text-red-300"
+                            : "bg-red-50 text-red-700"
+                        }`}
+                      >
+                        {copy.pathReturnBadgeCard}
+                      </span>
+                    </span>
                   </button>
                 </div>
               </div>
@@ -894,6 +966,39 @@ function PublicReturnsWizard() {
                   ))}
                 </select>
               </label>
+
+              {PROBLEM_REASONS.has(reason) ? (
+                <div className="rounded-sm border border-emerald-200 bg-emerald-50 p-4">
+                  <h3 className="text-base font-semibold text-emerald-950">{copy.problemTitle}</h3>
+                  <p className="mt-1.5 text-sm text-emerald-900">{copy.problemBody}</p>
+                  <p className="mt-2 text-sm text-emerald-900">{copy.problemPhotoHint}</p>
+                  <p className="mt-3 text-sm font-semibold text-emerald-950">{copy.problemPrefTitle}</p>
+                  <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      onClick={() => setFlowPathAndLoad("exchange")}
+                      className={`min-h-11 rounded-sm px-3 text-sm font-semibold ${
+                        flowPath === "exchange"
+                          ? "bg-neutral-900 text-white"
+                          : "border border-neutral-300 bg-white text-neutral-900"
+                      }`}
+                    >
+                      {copy.problemPrefReplacement}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFlowPathAndLoad("return")}
+                      className={`min-h-11 rounded-sm px-3 text-sm font-medium ${
+                        flowPath === "return"
+                          ? "bg-neutral-900 text-white"
+                          : "border border-neutral-300 bg-white text-neutral-900"
+                      }`}
+                    >
+                      {copy.problemPrefRefund}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
 
               <div>
                 <h3 className="text-lg font-semibold">{copy.productsTitle}</h3>
@@ -983,76 +1088,36 @@ function PublicReturnsWizard() {
                                   )}
                                 </div>
                               ) : null}
-                              <span className="mb-2 block text-sm font-medium">
-                                {copy.replacementLabel}
-                              </span>
-                              {(() => {
-                                const rawOpts =
-                                  replacementOptions[item.fulfillmentLineItemId];
-                                const loaded = Object.prototype.hasOwnProperty.call(
-                                  replacementOptions,
-                                  item.fulfillmentLineItemId
-                                );
-                                const loading = Boolean(
-                                  replacementLoading[item.fulfillmentLineItemId]
-                                );
-                                const stocked = inStockOptions(rawOpts);
-                                if (loading || (!loaded && isExchangeFlow)) {
-                                  return (
-                                    <p className="text-sm text-neutral-500">
-                                      {copy.replacementLoading}
-                                    </p>
-                                  );
+                              <ExchangePicker
+                                copy={copy}
+                                reason={reason}
+                                currentSize={item.variantLabel}
+                                paidUnit={item.unitAmount}
+                                orderNumber={orderNumber}
+                                email={orderEmail.trim().toLowerCase()}
+                                sizeOptions={inStockOptions(
+                                  replacementOptions[item.fulfillmentLineItemId]
+                                )}
+                                sizeLoading={
+                                  Boolean(replacementLoading[item.fulfillmentLineItemId]) ||
+                                  !Object.prototype.hasOwnProperty.call(
+                                    replacementOptions,
+                                    item.fulfillmentLineItemId
+                                  )
                                 }
-                                if (loaded && (!rawOpts || rawOpts.length === 0)) {
-                                  return (
-                                    <p className="text-sm text-amber-800">
-                                      {copy.replacementNone}
-                                    </p>
-                                  );
-                                }
-                                if (loaded && stocked.length === 0) {
-                                  return (
-                                    <p className="text-sm text-amber-800">
-                                      {copy.replacementNoneOutOfStock}
-                                    </p>
-                                  );
-                                }
-                                return (
-                                  <select
-                                    value={state.replacementVariantId ?? ""}
-                                    onChange={(e) => {
-                                      const replacementVariantId = e.target.value || null;
-                                      setSelectedItems((prev) => ({
-                                        ...prev,
-                                        [item.fulfillmentLineItemId]: {
-                                          ...state,
-                                          replacementVariantId,
-                                        },
-                                      }));
-                                    }}
-                                    className="min-h-12 w-full rounded-sm border border-neutral-300 px-3 text-sm"
-                                  >
-                                    <option value="">—</option>
-                                    {stocked.map((opt) => {
-                                      const delta = unitPriceDelta(
-                                        item.unitAmount,
-                                        opt.unitPrice
-                                      );
-                                      const label =
-                                        opt.optionLabel ||
-                                        opt.title ||
-                                        opt.sku ||
-                                        opt.variantId;
-                                      return (
-                                        <option key={opt.variantId} value={opt.variantId}>
-                                          {label} · {formatDeltaLabel(delta, copy)}
-                                        </option>
-                                      );
-                                    })}
-                                  </select>
-                                );
-                              })()}
+                                selectedVariantId={state.replacementVariantId ?? null}
+                                onPick={(variantId, label, unitPrice) => {
+                                  setSelectedItems((prev) => ({
+                                    ...prev,
+                                    [item.fulfillmentLineItemId]: {
+                                      ...state,
+                                      replacementVariantId: variantId,
+                                      replacementLabel: label,
+                                      replacementUnitPrice: unitPrice,
+                                    },
+                                  }));
+                                }}
+                              />
                             </div>
                           ) : null}
                         </div>
@@ -1175,6 +1240,8 @@ function PublicReturnsWizard() {
                           returnCreditAmount != null
                             ? copy.refundChoiceCredit.replace("{amount}", returnCreditAmount.toFixed(2))
                             : copy.refundChoiceCreditShort,
+                        badge: copy.refundChoiceCreditBadge,
+                        green: true,
                       },
                       {
                         value: "original_payment" as const,
@@ -1185,15 +1252,19 @@ function PublicReturnsWizard() {
                                 returnCardAmount.toFixed(2)
                               )
                             : copy.refundChoiceCardShort,
+                        badge: copy.refundChoiceCardBadge,
+                        green: false,
                       },
                     ]
                   ).map((option) => (
                     <label
                       key={option.value}
-                      className={`flex cursor-pointer items-start gap-3 rounded-sm border p-3 text-base ${
+                      className={`flex cursor-pointer items-start gap-3 rounded-sm border-2 p-3 text-base ${
                         refundChoice === option.value
-                          ? "border-neutral-900 bg-neutral-50"
-                          : "border-neutral-300"
+                          ? option.green
+                            ? "border-emerald-600 bg-emerald-50"
+                            : "border-neutral-900 bg-neutral-50"
+                          : "border-neutral-200"
                       }`}
                     >
                       <input
@@ -1207,25 +1278,28 @@ function PublicReturnsWizard() {
                         }}
                         className="mt-1 h-5 w-5 shrink-0"
                       />
-                      <span>{option.text}</span>
+                      <span className="min-w-0">
+                        <span className="block font-medium">{option.text}</span>
+                        <span
+                          className={`mt-1.5 inline-block rounded-sm px-2 py-0.5 text-xs font-semibold ${
+                            option.green
+                              ? "bg-emerald-100 text-emerald-800"
+                              : "bg-red-50 text-red-700"
+                          }`}
+                        >
+                          {option.badge}
+                        </span>
+                      </span>
                     </label>
                   ))}
                 </fieldset>
               ) : null}
 
-              <div className="rounded-sm border border-neutral-200 bg-neutral-50 p-4">
-                <h3 className="text-base font-semibold">{copy.rulesTitle}</h3>
-                <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-neutral-700">
-                  {(isExchangeFlow
-                    ? copy.rulesExchange
-                    : euDelivery
-                      ? copy.rulesReturnEu
-                      : copy.rulesReturn
-                  ).map((rule) => (
-                    <li key={rule}>{rule}</li>
-                  ))}
-                </ul>
-              </div>
+              {PROBLEM_REASONS.has(reason) ? (
+                <div className="rounded-sm border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
+                  {copy.problemPhotoHint}
+                </div>
+              ) : null}
 
               <label className="block">
                 <span className="mb-1.5 flex items-baseline gap-2">
@@ -1381,6 +1455,12 @@ function PublicReturnsWizard() {
                   </ol>
                 </div>
               )}
+
+              {submitState.problemReason ? (
+                <div className="rounded-sm border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
+                  {copy.problemSuccessHint}
+                </div>
+              ) : null}
 
               {submitState.trackingNumber ? (
                 <p className="text-sm text-neutral-700">

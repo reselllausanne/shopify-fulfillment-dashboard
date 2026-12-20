@@ -82,13 +82,13 @@ describe("cancel and refund", () => {
 });
 
 describe("returns", () => {
-  it("is open for 14 days after delivery: card −5 %, store credit +5 % (rule of 2026-12-09)", () => {
+  it("is open for 14 days after delivery: card in full, store credit +10 CHF (rule of 2026-12-20)", () => {
     const d = pick(order([line("SHIPPED")]), "RETURN");
-    expect(d).toMatchObject({ verdict: "OK", amount: 142.5 });
+    expect(d).toMatchObject({ verdict: "OK", amount: 150 });
     expect(d.reason).toMatch(/jusqu'au 17\.12\.2026/);
-    expect(d.reason).toMatch(/142\.50 CHF \(frais de retour de 5 % : 7\.50 CHF\)/);
-    expect(d.reason).toMatch(/157\.50 CHF \(bonus de 5 %\)/);
-    expect(d.steps.join(" ")).toMatch(/142\.50 CHF sur la carte, ou 157\.50 CHF en avoir/);
+    expect(d.reason).toMatch(/Remboursement intégral sur la carte, 150\.00 CHF/);
+    expect(d.reason).toMatch(/160\.00 CHF \(bonus de 10\.00 CHF\)/);
+    expect(d.steps.join(" ")).toMatch(/150\.00 CHF sur la carte, ou 160\.00 CHF en avoir/);
   });
   it("refunds an EU customer in full on the card", () => {
     const d = pick(order([line("SHIPPED")], { shippingCountry: "FR" }), "RETURN");

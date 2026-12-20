@@ -70,8 +70,8 @@ describe("return replies (rule of 2026-12-09)", () => {
   it("explains both choices, and the full refund for an EU customer", () => {
     const ch = draftReply({ kind: "RETURN_HOW", lang: "fr", order: order() });
     expect(ch).toContain("14 jours");
-    expect(ch).toContain("5 % de frais de retour déduits");
-    expect(ch).toContain("5 % de bonus");
+    expect(ch).toContain("remboursement intégral");
+    expect(ch).toContain("10 CHF offerts en plus");
     const eu = draftReply({ kind: "RETURN_HOW", lang: "de", order: { ...order(), shippingCountry: "DE" } });
     expect(eu).toContain("volle Rückerstattung");
     expect(eu).not.toContain("Rücksendegebühr");
@@ -80,12 +80,12 @@ describe("return replies (rule of 2026-12-09)", () => {
     const card = draftReply({ kind: "RETURN_REFUNDED", lang: "fr", order: order(), amount: 142.5, refundDate: "2026-12-10T09:00:00Z" });
     expect(card).toContain("142.50 CHF");
     expect(card).toContain("10.12.2026");
-    expect(card).toContain("frais de retour de 5 % déduits");
+    expect(card).not.toContain("frais de retour");
     expect(card).toContain("3 à 5 jours ouvrés");
     expect(draftReply({ kind: "RETURN_REFUNDED", lang: "en", order: { ...order(), shippingCountry: "IT" }, amount: 150 })).not.toContain("fee");
     const credit = draftReply({ kind: "RETURN_STORE_CREDIT", lang: "en", order: order(), amount: 157.5 });
     expect(credit).toContain("157.50 CHF");
-    expect(credit).toContain("5 % bonus");
+    expect(credit).toContain("including the bonus");
   });
 });
 

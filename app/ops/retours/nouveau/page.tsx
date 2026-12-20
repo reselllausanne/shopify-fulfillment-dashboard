@@ -463,7 +463,7 @@ function NewReturn() {
                 <p className="text-xs text-muted-foreground">
                   {eu
                     ? `Client livré dans l'UE${lookup?.countryCode ? ` (${lookup.countryCode})` : ""} : remboursement intégral, sans frais.`
-                    : `Règle du 9.12 : carte ou TWINT −${ruleFee} %, avoir +${REFUND_POLICY.storeCreditBonusPct} %. Le client choisit au remboursement.`}
+                    : `Règle du 20.12 : carte ou TWINT intégral (étiquette au client), avoir +${REFUND_POLICY.storeCreditBonusChf} CHF avec étiquette offerte. Le client choisit au remboursement.`}
                 </p>
               </div>
               <div className="grid gap-1.5">

@@ -64,7 +64,7 @@ describe("a parcel that came back undelivered, as a return file", () => {
   });
   it("a defect takes no fee on the card and keeps the store credit bonus", () => {
     const q = quoteReturnFile(toReturnFile(row({ returnReasonCode: "DEFECTIVE_ITEM" }), [line()]), { currency: "CHF", countryCode: "CH" });
-    expect(q).toMatchObject({ gross: 135, card: { amount: 135, fee: 0, feePercent: 0 }, storeCredit: { amount: 141.75, bonus: 6.75, bonusPercent: 5 } });
+    expect(q).toMatchObject({ gross: 135, card: { amount: 135, fee: 0, feePercent: 0 }, storeCredit: { amount: 145, bonus: 10, bonusPercent: 0 } });
   });
 });
 
@@ -115,7 +115,7 @@ describe("the request date the 14 days are counted to", () => {
     // Delivered on the 4th; asked in Shopify on the 10th (day 6); accepted and filed on the 20th (day 16).
     const raw = { return: { name: "#8101-R1", createdAt: "2026-12-10T09:00:00Z" }, lineItems: [{ title: "Nike Dunk Low Panda", sku: "DD1391-100-42", quantity: 1, unitAmount: 150 }] };
     const f = toReturnFile(row({ createdAt: new Date("2026-12-20T10:00:00Z"), rawJson: raw }), [line()]);
-    expect(quoteReturnFile(f, { currency: "CHF", countryCode: "CH" })).toMatchObject({ days: 6, withinWindow: true, gross: 135, card: { amount: 128.25 } });
+    expect(quoteReturnFile(f, { currency: "CHF", countryCode: "CH" })).toMatchObject({ days: 6, withinWindow: true, gross: 135, card: { amount: 135 } });
   });
   it("unknown: the file date stands in, and the words to say so are fixed", () => {
     const f = toReturnFile(row({ createdAt: new Date("2026-12-20T10:00:00Z") }), [line()]);

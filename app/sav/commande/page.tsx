@@ -193,7 +193,7 @@ function ReturnFilesCard({ file, onRefund, onRefuse }: { file: FileRow; onRefund
                     ? `Date de livraison inconnue : délai de ${q.windowDays} jours pas vérifiable, le remboursement passe par Théo. `
                     : `Livré le ${fmtDay(r.deliveredAt)}, retour ${asked.known ? "demandé" : "ouvert"} ${q.days} jour${q.days > 1 ? "s" : ""} après${q.withinWindow ? "" : ` : hors délai de ${q.windowDays} jours`}${asked.known ? "" : ` (${REQUEST_DATE_UNKNOWN})`}. `}
                   Sur la carte {fmtMoney(q.card.amount, order.currency)}
-                  {q.eu ? " (UE, sans frais)" : q.card.feePercent > 0 ? ` (−${q.card.feePercent} %)` : " (sans frais : défaut ou mauvais article)"} · en avoir {fmtMoney(q.storeCredit.amount, order.currency)}
+                  {q.eu ? " (UE, sans frais)" : q.card.feePercent > 0 ? ` (−${q.card.feePercent} %)` : " (sans frais)"} · en avoir {fmtMoney(q.storeCredit.amount, order.currency)}
                   {q.storeCredit.bonus > 0 ? ` (+${q.storeCredit.bonusPercent} %)` : ""}
                 </div>
               ) : null}

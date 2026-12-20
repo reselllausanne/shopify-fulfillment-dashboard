@@ -106,7 +106,8 @@ export const METHOD = {
  */
 export function refundRuleHint(rule: ReturnFeeRule, method: keyof typeof METHOD): string {
   if (method === "store_credit") {
-    return `Règle : avoir sans frais, plus ${rule.storeCreditBonusPercent} % de bonus. Le bonus n'est pas encore versé par ce bouton : Shopify limite l'avoir au montant payé.`;
+    const bonus = rule.storeCreditBonusChf > 0 ? `${rule.storeCreditBonusChf} CHF offerts` : `${rule.storeCreditBonusPercent} % de bonus`;
+    return `Règle : avoir sans frais, plus ${bonus}. Le bonus n'est pas encore versé par ce bouton : Shopify limite l'avoir au montant payé.`;
   }
   if (rule.eu) return `Client livré dans l'UE${rule.countryCode ? ` (${rule.countryCode})` : ""} : remboursement intégral, sans frais.`;
   return rule.cardFeePercent > 0

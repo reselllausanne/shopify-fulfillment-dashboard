@@ -3,14 +3,14 @@ import { REFUND_POLICY, defaultRefund } from "./vocabulary";
 
 describe("REFUND_POLICY (return rule of 2026-12-09)", () => {
   it("is 14 days, card −5 %, store credit +5 % (no more 10 %)", () => {
-    expect(REFUND_POLICY).toMatchObject({ windowDays: 14, feePct: 5, storeCreditBonusPct: 5, defaultMethod: "store_credit" });
+    expect(REFUND_POLICY).toMatchObject({ windowDays: 14, feePct: 0, storeCreditBonusPct: 0, storeCreditBonusChf: 10, defaultMethod: "store_credit" });
   });
 });
 
 describe("defaultRefund", () => {
-  it("deducts 5 % on the card", () => {
-    expect(defaultRefund(200, "original")).toEqual({ gross: 200, fee: 10, bonus: 0, amount: 190, method: "original" });
-    expect(defaultRefund(139.9, "original", "CH")).toMatchObject({ fee: 7, amount: 132.9 });
+  it("refunds the card in full", () => {
+    expect(defaultRefund(200, "original")).toEqual({ gross: 200, fee: 0, bonus: 0, amount: 200, method: "original" });
+    expect(defaultRefund(139.9, "original", "CH")).toMatchObject({ fee: 0, amount: 139.9 });
   });
 
   it("refunds an EU delivery in full on the card", () => {

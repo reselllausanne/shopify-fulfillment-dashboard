@@ -4,7 +4,7 @@ import { refundRuleHint } from "./live";
 
 describe("refundRuleHint", () => {
   it("states the 5 % card fee for a Swiss delivery", () => {
-    expect(refundRuleHint(returnFeeRuleFor("CH", {}), "original")).toBe("Règle : 5 % de frais de retour sur la carte ou TWINT.");
+    expect(refundRuleHint(returnFeeRuleFor("CH", {}), "original")).toBe("Règle : remboursement sur la carte ou TWINT sans frais.");
   });
 
   it("shows the server's card fee when it is overridden", () => {
@@ -20,7 +20,7 @@ describe("refundRuleHint", () => {
   it("tells that the store-credit bonus is not paid by the button yet", () => {
     for (const country of ["CH", "FR", null]) {
       const hint = refundRuleHint(returnFeeRuleFor(country, {}), "store_credit");
-      expect(hint).toContain("plus 5 % de bonus");
+      expect(hint).toContain("plus 10 CHF offerts");
       expect(hint).toContain("pas encore versé");
     }
   });

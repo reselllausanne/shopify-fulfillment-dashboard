@@ -31,7 +31,9 @@ export function normalizeRefundChoice(value: unknown): CustomerRefundChoice | nu
 }
 
 const CHOICE_NOTE_CARD = "[Choix client : remboursement carte/TWINT]";
-const CHOICE_NOTE_CREDIT = "[Choix client : avoir magasin +5 %]";
+const CHOICE_NOTE_CREDIT = "[Choix client : avoir magasin +10 CHF]";
+/** Older notes, written before the +10 CHF rule (2026-12-20): still parsed. */
+const CHOICE_NOTE_CREDIT_LEGACY = "[Choix client : avoir magasin +5 %]";
 
 /** Marker written in the customer note of each return line: it travels with the return on Shopify, to the SAV file. */
 export function refundChoiceNote(choice: CustomerRefundChoice): string {
@@ -40,7 +42,7 @@ export function refundChoiceNote(choice: CustomerRefundChoice): string {
 
 export function parseRefundChoiceFromNote(note: string | null | undefined): CustomerRefundChoice | null {
   const text = String(note ?? "");
-  if (text.includes(CHOICE_NOTE_CREDIT)) return "store_credit";
+  if (text.includes(CHOICE_NOTE_CREDIT) || text.includes(CHOICE_NOTE_CREDIT_LEGACY)) return "store_credit";
   if (text.includes(CHOICE_NOTE_CARD)) return "original_payment";
   return null;
 }

@@ -296,7 +296,7 @@ describe("requestedReturns", () => {
     expect(prismaMock.marketplaceReturn.upsert).toHaveBeenCalledTimes(1);
   });
 
-  it("voluntary return: no label of ours, Shopify e-mails the instructions, customer's refund choice is kept", async () => {
+  it("voluntary return: card choice leaves the label to the customer, store credit gets our prepaid label", async () => {
     const detail = (handle: string, note: string) => ({
       data: {
         return: {
@@ -370,14 +370,23 @@ describe("requestedReturns", () => {
       return { result, approveCall };
     };
 
-    const voluntary = await run("size-too-small", "[Choix client : avoir magasin +5 %]");
-    expect(voluntary.result.labelMode).toBe("none");
-    expect(voluntary.result.refundChoice).toBe("store_credit");
-    expect(voluntary.result.returnLabelUrl).toBeNull();
+    const voluntaryCard = await run("size-too-small", "[Choix client : remboursement carte/TWINT]");
+    expect(voluntaryCard.result.labelMode).toBe("none");
+    expect(voluntaryCard.result.refundChoice).toBe("original_payment");
+    expect(voluntaryCard.result.returnLabelUrl).toBeNull();
     expect(mockGenerateShopifyReturnLabel).not.toHaveBeenCalled();
-    expect(voluntary.approveCall?.[1].input.notifyCustomer).toBe(true);
-    const stored = prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)?.[0];
-    expect(stored.create.rawJson.form).toEqual({ labelMode: "none", refundChoice: "store_credit" });
+    expect(voluntaryCard.approveCall?.[1].input.notifyCustomer).toBe(true);
+    const storedCard = prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)?.[0];
+    expect(storedCard.create.rawJson.form).toEqual({ labelMode: "none", refundChoice: "original_payment" });
+
+    // Store credit chosen (rule of 2026-12-20): we send the prepaid label; legacy +5 % notes still count.
+    const voluntaryCredit = await run("size-too-small", "[Choix client : avoir magasin +5 %]");
+    expect(voluntaryCredit.result.labelMode).toBe("return_license");
+    expect(voluntaryCredit.result.refundChoice).toBe("store_credit");
+    expect(mockGenerateShopifyReturnLabel).toHaveBeenCalledTimes(1);
+    expect(voluntaryCredit.approveCall?.[1].input.notifyCustomer).toBe(false);
+    const storedCredit = prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)?.[0];
+    expect(storedCredit.create.rawJson.form).toEqual({ labelMode: "return_license", refundChoice: "store_credit" });
 
     const defect = await run("defective", "");
     expect(defect.result.labelMode).toBe("return_license");

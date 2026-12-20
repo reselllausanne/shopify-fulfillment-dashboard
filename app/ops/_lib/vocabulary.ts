@@ -23,7 +23,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { BadgeTone } from "@/components/ui/badge";
-import { RETURN_CARD_FEE_PERCENT, RETURN_STORE_CREDIT_BONUS_PERCENT, isEuCountry } from "@/shopify/returns/restockingFee";
+import { RETURN_CARD_FEE_PERCENT, RETURN_STORE_CREDIT_BONUS_CHF, RETURN_STORE_CREDIT_BONUS_PERCENT, isEuCountry } from "@/shopify/returns/restockingFee";
 import { PUBLIC_RETURN_WINDOW_DAYS } from "@/shopify/returns/returnWindow";
 import type {
   CancelRequestState,
@@ -122,23 +122,27 @@ export const REFUND_METHOD: Record<RefundMethod, { label: string; description: s
 };
 
 /**
- * Return rule decided by Théo on 2026-12-09 (it replaced the 10 % fee): asked within 14 days of delivery; back to
- * the card or TWINT minus 5 %; store credit plus 5 %; delivered in the EU: in full, no fee. Numbers from
- * shopify/returns/restockingFee.ts (same as lib/sav/returnFees.ts). On the server
- * SHOPIFY_RETURN_RESTOCKING_FEE_PERCENT can change the card fee: the live pages show the server's numbers.
- * The amount stays editable per return.
+ * Return rule decided by Théo on 2026-12-20: asked within 14 days of delivery; back to the card or TWINT in
+ * full (no fee, the customer buys his return label at the Post); store credit plus CHF 10 offered and a prepaid
+ * label; delivered in the EU: in full, no fee. Numbers from shopify/returns/restockingFee.ts (same as
+ * lib/sav/returnFees.ts). On the server SHOPIFY_RETURN_RESTOCKING_FEE_PERCENT can change the card fee: the live
+ * pages show the server's numbers. The amount stays editable per return.
  */
 export const REFUND_POLICY = {
   windowDays: PUBLIC_RETURN_WINDOW_DAYS,
   feePct: RETURN_CARD_FEE_PERCENT,
   storeCreditBonusPct: RETURN_STORE_CREDIT_BONUS_PERCENT,
+  storeCreditBonusChf: RETURN_STORE_CREDIT_BONUS_CHF,
   defaultMethod: "store_credit" as RefundMethod,
 };
 
 /** What the rule gives back on `paid`: card minus the fee (in full for an EU delivery), store credit plus the bonus. */
 export function defaultRefund(paid: number, method: RefundMethod, countryCode?: string | null) {
   const fee = method === "original" && !isEuCountry(countryCode) ? Math.round(paid * REFUND_POLICY.feePct) / 100 : 0;
-  const bonus = method === "store_credit" ? Math.round(paid * REFUND_POLICY.storeCreditBonusPct) / 100 : 0;
+  const bonus =
+    method === "store_credit" && paid > 0
+      ? Math.round(paid * REFUND_POLICY.storeCreditBonusPct) / 100 + REFUND_POLICY.storeCreditBonusChf
+      : 0;
   return { gross: paid, fee, bonus, amount: Math.round((paid - fee + bonus) * 100) / 100, method };
 }
 
