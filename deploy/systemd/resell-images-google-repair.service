@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly repair of product photos Google refuses as too small (StockX placeholder -> GOAT photo)
+After=network.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/resell
+ExecStart=/usr/bin/env bash -lc 'docker compose exec -T web npm run images:repair-google'
+StandardOutput=journal
+StandardError=journal

@@ -14,6 +14,7 @@
  *   npx tsx scripts/backfill-kicksdb-shopify-images.ts --limit=20 --apply --confirm=REPLACE_KICKDB_HERO --wait
  *   --product-ids-file=ids.txt  only these Shopify product ids (one numeric id or gid per line),
  *                               e.g. offers Google disapproved for image_too_small
+ *   --from-google               same as --product-ids-file, list read live from Google Merchant
  *   --goat-fallback             when StockX has no usable photo (placeholder only), use the
  *                               GOAT photo of the exact same style code (pckt cached catalog)
  */
@@ -41,6 +42,7 @@ import {
   urlMatchLoose,
 } from "@/scripts/lib/kicksdbShopifyPostWrite";
 import { goatHeroCandidates } from "@/scripts/lib/goatHeroCandidate";
+import { fetchGoogleImageTooSmallProductIds } from "@/scripts/lib/googleImageTooSmall";
 
 const APPLY_CONFIRM = "REPLACE_KICKDB_HERO";
 const DEFAULT_LIMIT = 100;
@@ -395,13 +397,23 @@ async function main() {
   const brandFilter = stringFlag("brand")?.trim() || null;
   const idsFile = stringFlag("product-ids-file")?.trim() || null;
   const goatFallback = hasFlag("goat-fallback");
+  const fromGoogle = hasFlag("from-google");
   const idFilter: string[] | null = idsFile
     ? (await readFile(path.resolve(idsFile), "utf8"))
         .split(/\r?\n/)
         .map((line) => legacyProductId(line.trim()))
         .filter((id) => /^\d+$/.test(id))
-    : null;
-  if (idFilter && idFilter.length === 0) throw new Error(`No product ids in ${idsFile}`);
+    : fromGoogle
+      ? await fetchGoogleImageTooSmallProductIds()
+      : null;
+  if (idFilter && idFilter.length === 0) {
+    if (fromGoogle) {
+      console.info(JSON.stringify({ event: "google.image_too_small.none" }));
+      return;
+    }
+    throw new Error(`No product ids in ${idsFile}`);
+  }
+  if (fromGoogle) console.info(JSON.stringify({ event: "google.image_too_small.products", count: idFilter?.length ?? 0 }));
   const progressPath = path.resolve(
     stringFlag("progress") ?? "tmp/kicksdb-image-backfill-progress.jsonl"
   );

@@ -21,7 +21,8 @@
     "ads": "tsx scripts/ads-analytics.ts",
     "galaxus:delr-fees": "tsx scripts/sync-galaxus-delr-fulfillment-expenses.ts",
     "shopify:fulfill-fees": "tsx scripts/sync-shopify-fulfillment-expenses.ts",
-    "health": "tsx scripts/health-data.ts"
+    "health": "tsx scripts/health-data.ts",
+    "images:repair-google": "tsx scripts/backfill-kicksdb-shopify-images.ts --from-google --goat-fallback --limit=3000 --apply --confirm=REPLACE_KICKDB_HERO --wait"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
