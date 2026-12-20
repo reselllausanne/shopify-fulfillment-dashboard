@@ -3,9 +3,11 @@
  * watch (pckt Vinted search, newest first), the phone push (ntfy) and the loop started by the ops background worker.
  *
  *   VINTED_MONITOR=0                    switches the loop off (on by default; it does nothing without a watch)
- *   VINTED_MONITOR_MAX_POLLS_PER_DAY    Vinted searches allowed per day, all watches together (default 1200,
- *                                       0.8 pckt credit each). The polling interval stretches to fit.
+ *   VINTED_MONITOR_MAX_POLLS_PER_DAY    Vinted searches allowed per day, all watches together (default 2500,
+ *                                       0.8 pckt credit each, so 2 000 credits a day at most). The polling
+ *                                       interval stretches to fit: 23 searches → every 10 min.
  *   VINTED_MONITOR_MIN_INTERVAL_SEC     fastest polling of one watch (default 120)
+ *   VINTED_MONITOR_QUIET_HOURS          "1-7" (default): nothing is checked from 01:00 to 07:00, Paris time; "off" = never
  *   VINTED_EUR_CHF                      fallback rate when the ECB rate cannot be fetched (default 0.94)
  */
 import type { Prisma, VintedHit, VintedMonitorSettings, VintedWatch } from "@prisma/client";
@@ -14,7 +16,12 @@ import { pcktClient } from "@/pckt/client";
 import { pcktCurrencyForMarket } from "@/pckt/config";
 import {
   estimate,
+  expandQueries,
+  isQuiet,
   isWorthIt,
+  matchModeOf,
+  parseQuietHours,
+  quietLength,
   parseSearchItem,
   pollIntervalSec,
   refPricesFromStockx,
@@ -31,13 +38,29 @@ const REF_MAX_AGE_MS = 6 * 3_600_000;
 const FX_MAX_AGE_MS = 24 * 3_600_000;
 
 export function maxPollsPerDay(): number {
-  const n = Number(process.env.VINTED_MONITOR_MAX_POLLS_PER_DAY ?? 1200);
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 1200;
+  const n = Number(process.env.VINTED_MONITOR_MAX_POLLS_PER_DAY ?? 2500);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 2500;
 }
 
 export function minIntervalSec(): number {
   const n = Number(process.env.VINTED_MONITOR_MIN_INTERVAL_SEC ?? 120);
   return Number.isFinite(n) && n >= 30 ? Math.floor(n) : 120;
+}
+
+export function quietHours(): { from: number; to: number } | null {
+  const raw = String(process.env.VINTED_MONITOR_QUIET_HOURS ?? "1-7").trim();
+  return parseQuietHours(raw);
+}
+
+/** Vinted calls one round of all enabled watches costs: one per variant of each search. */
+export async function activeQueryCount(): Promise<number> {
+  const rows = await prisma.vintedWatch.findMany({ where: { enabled: true }, select: { query: true } });
+  return rows.reduce((n, r) => n + Math.max(1, expandQueries(r.query).length), 0);
+}
+
+/** Seconds between two checks of one watch, for the page and the loop. */
+export async function currentIntervalSec(): Promise<number> {
+  return pollIntervalSec(await activeQueryCount(), maxPollsPerDay(), minIntervalSec(), 24 - quietLength(quietHours()));
 }
 
 export async function getSettings(): Promise<VintedMonitorSettings> {
@@ -106,7 +129,7 @@ async function freshRefPrices(watch: VintedWatch, settings: VintedMonitorSetting
 function rulesOf(watch: VintedWatch) {
   return {
     query: watch.query,
-    strictWords: watch.strictWords,
+    matchMode: matchModeOf(watch.matchMode),
     excludeWords: watch.excludeWords,
     sizes: watch.sizes,
     conditions: watch.conditions,
@@ -158,10 +181,25 @@ export async function pollWatch(watchId: string): Promise<PollResult> {
   try {
     const settings = await countPoll(now);
     const [stockxRef, rate] = await Promise.all([freshRefPrices(watch, settings), eurToResale(settings)]);
-    const res = await pcktClient().searchVinted(watch.query, { region: watch.region, language: "FR", perPage: 50 });
-    const listings = (res.items ?? []).map(parseSearchItem).filter((l): l is VintedListing => l !== null);
-    const rules = rulesOf(watch);
     const firstPoll = watch.lastItemId === null;
+    const variants = expandQueries(watch.query);
+    if (variants.length === 0) variants.push(watch.query);
+    const byId = new Map<string, VintedListing>();
+    let first = true;
+    for (const q of variants) {
+      for (let page = 1; page <= 2; page += 1) {
+        if (!first) await countPoll(now);
+        first = false;
+        const res = await pcktClient().searchVinted(q, { region: watch.region, language: "FR", perPage: 50, page });
+        const rows = (res.items ?? []).map(parseSearchItem).filter((l): l is VintedListing => l !== null);
+        for (const l of rows) if (!byId.has(l.itemId)) byId.set(l.itemId, l);
+        // A full page of listings all newer than the last check: more came out in between, read one page further.
+        const allNew = !firstPoll && rows.length >= 40 && rows.every((l) => l.promoted || biggerId(watch.lastItemId, l.itemId));
+        if (!allNew) break;
+      }
+    }
+    const listings = Array.from(byId.values());
+    const rules = rulesOf(watch);
     let refPrices = stockxRef;
     if (watch.resaleMode === "VINTED") {
       // Usual price of this search on Vinted: the comparable listings are the ones passing her filters, whatever their price.
@@ -170,7 +208,7 @@ export async function pollWatch(watchId: string): Promise<PollResult> {
       if (firstPoll) {
         // The newest 50 alone are a thin sample: add once the 50 Vinted ranks first for these words.
         await countPoll(now);
-        const more = await pcktClient().searchVinted(watch.query, { region: watch.region, language: "FR", perPage: 50, sort: "VINTED_SORT_RELEVANCE" });
+        const more = await pcktClient().searchVinted(variants[0] ?? watch.query, { region: watch.region, language: "FR", perPage: 50, sort: "VINTED_SORT_RELEVANCE" });
         comparable = comparable.concat((more.items ?? []).map(parseSearchItem).filter((l): l is VintedListing => l !== null && !refusal(l, anyPrice)));
       }
       refPrices = vintedMarketRef(refPricesOf(watch), comparable, listings[0]?.currency ?? "EUR", now);
@@ -201,7 +239,7 @@ export async function pollWatch(watchId: string): Promise<PollResult> {
     let notified = 0;
     for (const k of toCreate) {
       let notifiedAt: Date | null = null;
-      if (k.isNew && settings.ntfyTopic && notified < 5) {
+      if (k.isNew && watch.notify && settings.ntfyTopic && notified < 5) {
         if (await pushHit(settings.ntfyTopic, watch, k.l, k.est.profit, k.est.refCurrency)) {
           notifiedAt = new Date();
           notified += 1;
@@ -264,11 +302,10 @@ export async function pollsLeftToday(now = new Date()): Promise<number> {
   return Math.max(0, maxPollsPerDay() - used);
 }
 
-/** The enabled watch polled longest ago, when its turn has come. */
+/** The enabled watch polled longest ago, when its turn has come. Nothing during the quiet hours. */
 export async function pollDueWatch(now = new Date()): Promise<{ polled: string | null; result?: PollResult; intervalSec: number }> {
-  const active = await prisma.vintedWatch.count({ where: { enabled: true } });
-  const intervalSec = pollIntervalSec(active, maxPollsPerDay(), minIntervalSec());
-  if (active === 0) return { polled: null, intervalSec };
+  const intervalSec = await currentIntervalSec();
+  if (isQuiet(now, quietHours())) return { polled: null, intervalSec };
   if ((await pollsLeftToday(now)) <= 0) return { polled: null, intervalSec };
   const due = await prisma.vintedWatch.findFirst({
     where: { enabled: true, OR: [{ lastPolledAt: null }, { lastPolledAt: { lt: new Date(now.getTime() - intervalSec * 1000) } }] },
@@ -316,9 +353,9 @@ export function startVintedMonitorLoop(): void {
             console.info("[vinted-monitor] poll", { watch: r.polled, ...r.result });
           }
         }
-        // Hidden listings and old ones nobody kept are of no use after two weeks.
-        if (Math.random() < 0.002) {
-          await prisma.vintedHit.deleteMany({ where: { status: { in: ["NEW", "HIDDEN"] }, firstSeenAt: { lt: new Date(Date.now() - 14 * 86_400_000) } } });
+        // Listings she neither kept nor bought are of no use after a week (they are sold or stale by then).
+        if (Math.random() < 0.005) {
+          await prisma.vintedHit.deleteMany({ where: { status: { in: ["NEW", "HIDDEN"] }, firstSeenAt: { lt: new Date(Date.now() - 7 * 86_400_000) } } });
         }
       }
     } catch (err) {

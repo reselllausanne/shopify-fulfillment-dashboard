@@ -72,7 +72,8 @@ function HitCard({ hit, fresh, onStatus }: { hit: Hit; fresh: boolean; onStatus:
 export default function VintedPage() {
   const [tab, setTab] = useState<Tab>("feed");
   const [view, setView] = useState<View>("new");
-  const [sort, setSort] = useState<"recent" | "profit">("recent");
+  const [more, setMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [filter, setFilter] = useState<{ category?: string; watchId?: string }>({});
   const [watches, setWatches] = useState<Watch[] | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -98,22 +99,51 @@ export default function VintedPage() {
     setPace(r.pace);
   }, []);
 
+  const hitsUrl = useCallback(
+    (before?: string) => {
+      const q = new URLSearchParams({ view });
+      if (filter.watchId) q.set("watchId", filter.watchId);
+      if (filter.category) q.set("category", filter.category);
+      if (before) q.set("before", before);
+      return `/api/vinted/hits?${q}`;
+    },
+    [view, filter]
+  );
+
   const loadHits = useCallback(async () => {
-    const q = new URLSearchParams({ view, sort });
-    if (filter.watchId) q.set("watchId", filter.watchId);
-    if (filter.category) q.set("category", filter.category);
-    const r = await api<{ hits: Hit[] }>(`/api/vinted/hits?${q}`);
+    const r = await api<{ hits: Hit[]; more: boolean }>(hitsUrl());
     if (!r.ok) return;
     if (view === "new") {
       // Listings that appeared since this page was opened get a "Nouveau" mark.
       if (seen.current) {
-        const added = r.hits.filter((h) => !seen.current!.has(h.id)).map((h) => h.id);
+        const added = r.hits.filter((h) => !seen.current!.has(h.itemId)).map((h) => h.itemId);
         if (added.length) setFreshIds((prev) => new Set([...prev, ...added]));
       }
-      seen.current = new Set([...(seen.current ?? []), ...r.hits.map((h) => h.id)]);
+      seen.current = new Set([...(seen.current ?? []), ...r.hits.map((h) => h.itemId)]);
     }
-    setHits(r.hits);
-  }, [view, sort, filter]);
+    // Keep what "Voir plus" already loaded under the refreshed first page.
+    setHits((prev) => {
+      const top = new Set(r.hits.map((h) => h.itemId));
+      const oldest = r.hits[r.hits.length - 1]?.firstSeenAt;
+      const tail = prev && oldest ? prev.filter((h) => !top.has(h.itemId) && h.firstSeenAt < oldest) : [];
+      if (tail.length === 0) setMore(r.more);
+      return [...r.hits, ...tail];
+    });
+  }, [hitsUrl, view]);
+
+  const loadMore = async () => {
+    const last = hits?.[hits.length - 1];
+    if (!last) return;
+    setLoadingMore(true);
+    const r = await api<{ hits: Hit[]; more: boolean }>(hitsUrl(last.firstSeenAt));
+    setLoadingMore(false);
+    if (!r.ok) return;
+    setHits((prev) => {
+      const have = new Set((prev ?? []).map((h) => h.itemId));
+      return [...(prev ?? []), ...r.hits.filter((h) => !have.has(h.itemId))];
+    });
+    setMore(r.more && r.hits.length > 0);
+  };
 
   useEffect(() => {
     void loadState();
@@ -135,8 +165,7 @@ export default function VintedPage() {
   }, [freshIds]);
 
   const categories = useMemo(() => Array.from(new Set((watches ?? []).map((w) => w.category).filter((c): c is string => Boolean(c)))).sort(), [watches]);
-  const currency = settings?.resaleCurrency ?? "EUR";
-
+  
   const setStatus = async (hit: Hit, status: Hit["status"]) => {
     setHits((list) => (list ?? []).map((h) => (h.id === hit.id ? { ...h, status } : h)).filter((h) => (view === "new" ? h.status === "NEW" : view === "saved" ? h.status === "SAVED" : h.status === "BOUGHT")));
     const r = await api(`/api/vinted/hits/${hit.id}`, { method: "PATCH", body: { status } });
@@ -148,10 +177,7 @@ export default function VintedPage() {
 
   const hideAll = async () => {
     if (!hits?.length || !window.confirm(`Masquer ces ${hits.length} annonces ?`)) return;
-    const q = new URLSearchParams();
-    if (filter.watchId) q.set("watchId", filter.watchId);
-    if (filter.category) q.set("category", filter.category);
-    await api(`/api/vinted/hits?${q}`, { method: "DELETE" });
+    await api(hitsUrl(), { method: "DELETE" });
     setFreshIds(new Set());
     void loadHits();
     void loadState();
@@ -186,7 +212,7 @@ export default function VintedPage() {
     await loadState();
   };
 
-  const paceText = pace && watches && watches.some((w) => w.enabled) ? `Je regarde Vinted toutes les ${Math.max(1, Math.round(pace.intervalSec / 60))} min` : "Aucune recherche active";
+  const paceText = !pace || !watches || !watches.some((w) => w.enabled) ? "Aucune recherche active" : pace.quiet ? `Je dors jusqu'à ${pace.quietHours?.to ?? 7} h 😴` : `Je regarde Vinted toutes les ${Math.max(1, Math.round(pace.intervalSec / 60))} min`;
 
   return (
     <div className="min-h-screen overflow-x-hidden bg-[#fff7f1] pb-28 text-[#3b2f2a]" style={{ colorScheme: "light" }}>
@@ -237,16 +263,13 @@ export default function VintedPage() {
                 </button>
               ))}
             </div>
-            <div className="mb-3 flex items-center justify-between text-[13px] font-semibold">
-              <button onClick={() => setSort(sort === "recent" ? "profit" : "recent")} className="text-[#0a8f8f]">
-                {sort === "recent" ? "↓ Les plus récentes" : "↓ Le plus gros gain"}
-              </button>
-              {view === "new" && (hits?.length ?? 0) > 0 && (
+            {view === "new" && (hits?.length ?? 0) > 0 && (
+              <div className="mb-3 text-right text-[13px] font-semibold">
                 <button onClick={hideAll} className="text-[#b09c8e]">
                   Tout masquer
                 </button>
-              )}
-            </div>
+              </div>
+            )}
 
             {hits === null || watches === null ? (
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
@@ -258,7 +281,7 @@ export default function VintedPage() {
               <div className="mt-10 rounded-[28px] bg-white p-8 text-center shadow-sm ring-1 ring-[#f6e6da]">
                 <p className="text-5xl">🧸</p>
                 <p className="mt-3 text-[18px] font-bold">Bienvenue !</p>
-                <p className="mx-auto mt-1 max-w-sm text-[14px] text-[#7a6557]">Crée ta première recherche : colle un lien Vinted ou écris ce que tu cherches. Je surveille les nouvelles annonces et je te montre les bonnes affaires.</p>
+                <p className="mx-auto mt-1 max-w-sm text-[14px] text-[#7a6557]">Écris ce que tu cherches (ou colle toute ta liste) : je surveille Vinted et je te montre chaque nouvelle annonce dès qu'elle sort.</p>
                 <button onClick={() => setEditing("new")} className="mt-5 rounded-2xl bg-[#0a8f8f] px-6 py-3 text-[15px] font-bold text-white shadow-md shadow-[#0a8f8f]/25">
                   Créer une recherche
                 </button>
@@ -271,8 +294,13 @@ export default function VintedPage() {
             ) : (
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
                 {hits.map((h) => (
-                  <HitCard key={h.id} hit={h} fresh={freshIds.has(h.id)} onStatus={(s) => setStatus(h, s)} />
+                  <HitCard key={h.id} hit={h} fresh={freshIds.has(h.itemId)} onStatus={(s) => setStatus(h, s)} />
                 ))}
+                {more && (
+                  <button onClick={loadMore} disabled={loadingMore} className="col-span-full mt-2 rounded-2xl bg-white py-3 text-[14px] font-semibold text-[#0a8f8f] ring-1 ring-[#f6e6da] disabled:opacity-50">
+                    {loadingMore ? "Un instant…" : "Voir plus"}
+                  </button>
+                )}
               </div>
             )}
           </>
@@ -282,43 +310,54 @@ export default function VintedPage() {
           <div className="space-y-3">
             {(watches ?? []).length === 0 && <p className="mt-10 text-center text-[15px] text-[#7a6557]">Pas encore de recherche. Appuie sur « + Recherche ».</p>}
             {(watches ?? []).map((w) => (
-              <div key={w.id} className={`rounded-3xl bg-white p-4 shadow-sm ring-1 ring-[#f6e6da] ${w.enabled ? "" : "opacity-60"}`}>
-                <div className="flex items-start gap-3">
-                  {w.stockxImage ? <img src={w.stockxImage} alt="" className="h-12 w-16 shrink-0 rounded-xl bg-[#faf1ea] object-contain" /> : <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#fdeee4] text-xl">🔎</div>}
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[16px] font-bold">{w.name}</p>
-                    <p className="truncate text-[13px] text-[#9b8778]">
-                      {w.category ? `${w.category} · ` : ""}« {w.query} »
+              <div key={w.id} className={`rounded-3xl bg-white p-3.5 shadow-sm ring-1 ring-[#f6e6da] ${w.enabled ? "" : "opacity-60"}`}>
+                <div className="flex items-center gap-3">
+                  <button onClick={() => { setFilter({ watchId: w.id }); setView("new"); setTab("feed"); }} className="min-w-0 flex-1 text-left">
+                    <p className="truncate text-[16px] font-bold">
+                      {w.notify ? "🔔 " : ""}
+                      {w.name}
                     </p>
-                  </div>
+                    <p className="truncate text-[12px] text-[#9b8778]">
+                      {[
+                        w.category,
+                        w.openHits > 0 ? `${w.openHits} nouvelle${w.openHits > 1 ? "s" : ""}` : null,
+                        w.lastError ? "dernière vérification ratée, je réessaie" : `vérifiée ${ago(w.lastOkAt)}`,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                  </button>
                   <button onClick={() => toggleWatch(w)} role="switch" aria-checked={w.enabled} aria-label={w.enabled ? "Mettre en pause" : "Activer"} className={`relative h-7 w-12 shrink-0 rounded-full transition ${w.enabled ? "bg-[#0a8f8f]" : "bg-[#e2d3c7]"}`}>
                     <span className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${w.enabled ? "left-[22px]" : "left-0.5"}`} />
                   </button>
                 </div>
-                <div className="mt-3 flex flex-wrap gap-1.5 text-[12px] font-semibold text-[#7a6557]">
-                  {w.maxPrice !== null && <span className="rounded-full bg-[#faf1ea] px-2.5 py-1">≤ {money(w.maxPrice, "EUR")}</span>}
-                  {w.sizes.length > 0 && <span className="rounded-full bg-[#faf1ea] px-2.5 py-1">T. {w.sizes.join(", ")}</span>}
-                  {w.conditions.length > 0 && <span className="rounded-full bg-[#faf1ea] px-2.5 py-1">{w.conditions.map((c) => CONDITION_LABEL[c] ?? c).join(", ")}</span>}
-                  {w.resaleMode === "VINTED" && (
-                    <span className="rounded-full bg-[#e3f5f3] px-2.5 py-1 text-[#0a6f6f]">{w.refPrices?.fallback ? `Prix habituel ~${money(w.refPrices.fallback, "EUR")}` : w.lastOkAt ? "Prix habituel : pas assez d'annonces" : "Prix habituel : en cours"}</span>
-                  )}
-                  {w.resaleMode === "STOCKX" && <span className="rounded-full bg-[#e3f5f3] px-2.5 py-1 text-[#0a6f6f]">StockX {w.refPrices?.fallback ? `~${money(w.refPrices.fallback, w.refPrices.currency)}` : ""}</span>}
-                  {w.resaleMode === "MANUAL" && w.resalePrice !== null && <span className="rounded-full bg-[#e3f5f3] px-2.5 py-1 text-[#0a6f6f]">Revente {money(w.resalePrice, currency)}</span>}
-                  {w.resaleMode !== "NONE" && w.minProfit !== null && <span className="rounded-full bg-[#d9f5e8] px-2.5 py-1 text-[#127a50]">Gain ≥ {money(w.minProfit, currency)}</span>}
-                  {w.openHits > 0 && <span className="rounded-full bg-[#ffe1e7] px-2.5 py-1 text-[#d6455d]">{w.openHits} annonce{w.openHits > 1 ? "s" : ""}</span>}
-                </div>
-                {w.lastError ? <p className="mt-2 text-[12px] text-[#d6455d]">Dernière vérification ratée ({ago(w.lastPolledAt)}). Je réessaie toute seule.</p> : <p className="mt-2 text-[12px] text-[#b09c8e]">Vérifiée {ago(w.lastOkAt)}</p>}
-                <div className="mt-3 grid grid-cols-4 gap-2 text-[13px] font-semibold">
-                  <button onClick={() => { setFilter({ watchId: w.id }); setView("new"); setTab("feed"); }} className="rounded-xl bg-[#faf1ea] py-2 text-[#3b2f2a]">
-                    Voir
-                  </button>
-                  <button onClick={() => checkNow(w)} className="rounded-xl bg-[#faf1ea] py-2 text-[#3b2f2a]">
-                    Vérifier
-                  </button>
-                  <button onClick={() => setEditing(w)} className="rounded-xl bg-[#faf1ea] py-2 text-[#3b2f2a]">
+                {(() => {
+                  const chips = [
+                    w.maxPrice !== null ? `≤ ${money(w.maxPrice, "EUR")}` : null,
+                    w.sizes.length > 0 ? `T. ${w.sizes.join(", ")}` : null,
+                    w.conditions.length > 0 ? w.conditions.map((c) => CONDITION_LABEL[c] ?? c).join(", ") : null,
+                    w.matchMode !== "SOME" ? (w.matchMode === "ANY" ? "Très large" : "Précis") : null,
+                    w.excludeWords.length > 0 ? `sans ${w.excludeWords.join(", ")}` : null,
+                    w.variants.length > 1 ? `${w.variants.length} variantes` : null,
+                  ].filter((c): c is string => Boolean(c));
+                  return chips.length === 0 ? null : (
+                    <div className="mt-2 flex flex-wrap gap-1.5 text-[12px] font-semibold text-[#7a6557]">
+                      {chips.map((c) => (
+                        <span key={c} className="rounded-full bg-[#faf1ea] px-2.5 py-1">
+                          {c}
+                        </span>
+                      ))}
+                    </div>
+                  );
+                })()}
+                <div className="mt-2.5 flex gap-4 text-[13px] font-semibold">
+                  <button onClick={() => setEditing(w)} className="text-[#0a8f8f]">
                     Modifier
                   </button>
-                  <button onClick={() => removeWatch(w)} className="rounded-xl bg-[#faf1ea] py-2 text-[#d6455d]">
+                  <button onClick={() => checkNow(w)} className="text-[#0a8f8f]">
+                    Vérifier maintenant
+                  </button>
+                  <button onClick={() => removeWatch(w)} className="ml-auto text-[#d6455d]">
                     Supprimer
                   </button>
                 </div>
@@ -356,34 +395,19 @@ export default function VintedPage() {
                   >
                     {settings.ntfyTopic} <span className="float-right font-sans text-[12px] font-semibold text-[#0a8f8f]">Copier</span>
                   </button>
-                  <p className="mt-2 text-[13px] text-[#9b8778]">Chaque nouvelle annonce arrive avec un bouton « Acheter ». Garde ce nom pour toi.</p>
+                  <p className="mt-2 text-[13px] text-[#9b8778]">Ensuite, active la cloche 🔔 sur les recherches qui comptent (dans « Modifier ») : leurs nouvelles annonces arrivent avec un bouton « Acheter ». Garde ce nom pour toi.</p>
                   <button onClick={() => patchSettings({ notifications: false })} className="mt-3 text-[13px] font-semibold text-[#d6455d]">
                     Désactiver les notifications
                   </button>
                 </>
               ) : (
                 <>
-                  <p className="mt-1 text-[14px] text-[#7a6557]">Reçois chaque nouvelle trouvaille sur ton téléphone, avec le bouton pour acheter.</p>
+                  <p className="mt-1 text-[14px] text-[#7a6557]">Pour les recherches que tu choisis, reçois chaque nouvelle annonce sur ton téléphone, avec le bouton pour acheter.</p>
                   <button onClick={() => patchSettings({ notifications: true })} className="mt-3 rounded-2xl bg-[#0a8f8f] px-5 py-3 text-[14px] font-bold text-white">
                     Activer
                   </button>
                 </>
               )}
-            </div>
-
-            <div className="rounded-3xl bg-white p-5 shadow-sm ring-1 ring-[#f6e6da]">
-              <p className="text-[16px] font-bold">Calcul du gain 💸</p>
-              <p className="mt-1 text-[13px] text-[#9b8778]">Gain = prix de revente − prix de l'annonce (protection acheteur incluse) − livraison.</p>
-              <label className="mt-3 block text-[13px] font-semibold text-[#7a6557]">
-                Livraison que je paie en moyenne par achat (€)
-                <input
-                  inputMode="decimal"
-                  defaultValue={settings.shippingEur}
-                  onBlur={(e) => Number(e.target.value.replace(",", ".")) !== settings.shippingEur && patchSettings({ shippingEur: e.target.value })}
-                  className="mt-1.5 w-full rounded-2xl border border-[#f0dfd3] bg-white px-3 py-3 text-[15px] text-[#3b2f2a]"
-                />
-              </label>
-              {settings.resaleCurrency === "CHF" && settings.eurChfRate && <p className="mt-2 text-[12px] text-[#b09c8e]">1 € = {settings.eurChfRate.toFixed(3)} CHF aujourd'hui</p>}
             </div>
 
             <div className="rounded-3xl bg-white p-5 shadow-sm ring-1 ring-[#f6e6da]">
@@ -442,7 +466,6 @@ export default function VintedPage() {
         <WatchEditor
           watch={editing === "new" ? null : editing}
           categories={categories}
-          currency={currency}
           onClose={() => setEditing(null)}
           onSaved={(message) => {
             setEditing(null);

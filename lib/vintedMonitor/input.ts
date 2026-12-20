@@ -1,10 +1,10 @@
 /**
- * Vinted monitor — what the page sends: cleaning a watch form, and turning a pasted link or words into a
- * ready-to-save suggestion (with StockX products to pick a price reference from).
+ * Vinted monitor — what the page sends: cleaning a watch form, and turning what she typed or pasted (one search
+ * per line, or Vinted links) into searches ready to save.
  */
 import type { Prisma } from "@prisma/client";
 import { pcktClient } from "@/pckt/client";
-import { CONDITIONS, parseInput, queryFromTitle, fold, normSize, type RefPrices } from "./core";
+import { CONDITIONS, expandQueries, fold, guessCategory, matchModeOf, normSize, parseInput, queryFromTitle, searchLines } from "./core";
 import { fetchRefPrices } from "./service";
 
 function text(v: unknown, max: number): string {
@@ -36,7 +36,8 @@ export type WatchInput = Partial<{
   query: string;
   region: string;
   enabled: boolean;
-  strictWords: boolean;
+  notify: boolean;
+  matchMode: string;
   excludeWords: string[];
   sizes: string[];
   conditions: string[];
@@ -48,9 +49,6 @@ export type WatchInput = Partial<{
   minProfit: number | null;
   stockxId: string | null;
   stockxSlug: string | null;
-  stockxTitle: string | null;
-  stockxSku: string | null;
-  stockxImage: string | null;
   sourceUrl: string | null;
 }>;
 
@@ -61,12 +59,13 @@ export function cleanWatchInput(body: Record<string, unknown>): WatchInput {
   if ("category" in body) out.category = text(body.category, 40) || null;
   if ("query" in body) {
     out.query = text(body.query, 120);
-    if (out.query.length < 2) throw new Error("Écris au moins deux lettres à chercher.");
+    if (expandQueries(out.query).length === 0) throw new Error("Écris au moins deux lettres à chercher.");
   }
   // She buys on vinted.fr, delivered in France: the storefront is not a choice.
   if ("region" in body) out.region = "FR";
   if ("enabled" in body) out.enabled = body.enabled === true;
-  if ("strictWords" in body) out.strictWords = body.strictWords !== false;
+  if ("notify" in body) out.notify = body.notify === true;
+  if ("matchMode" in body) out.matchMode = matchModeOf(body.matchMode);
   if ("excludeWords" in body) out.excludeWords = list(body.excludeWords, 20, (s) => fold(s).slice(0, 40));
   if ("sizes" in body) out.sizes = list(body.sizes, 30, (s) => normSize(s).slice(0, 12));
   if ("conditions" in body) out.conditions = list(body.conditions, 5, (s) => (CONDITION_CODES.has(s) ? s : ""));
@@ -82,113 +81,56 @@ export function cleanWatchInput(body: Record<string, unknown>): WatchInput {
     out.resalePercent = Number.isFinite(n) ? Math.min(100, Math.max(10, n)) : 100;
   }
   if ("minProfit" in body) out.minProfit = money(body.minProfit);
-  for (const k of ["stockxId", "stockxSlug", "stockxTitle", "stockxSku", "stockxImage", "sourceUrl"] as const) {
+  for (const k of ["stockxId", "stockxSlug", "sourceUrl"] as const) {
     if (k in body) out[k] = text(body[k], 500) || null;
   }
   return out;
 }
 
-export type StockxCandidate = { id: string; slug: string; title: string; sku: string | null; image: string | null; lowestAsk: number | null };
-
-export type Suggestion = {
-  kind: "vinted-item" | "vinted-search" | "stockx" | "text";
-  name: string;
-  query: string;
-  region: string;
-  minPrice: number | null;
-  maxPrice: number | null;
-  sourceUrl: string | null;
-  note: string | null;
-  /** Set when a StockX link was pasted: the reference is already chosen. */
-  stockx: (StockxCandidate & { refPrices: RefPrices }) | null;
-  candidates: StockxCandidate[];
-  currency: string;
-};
-
-/**
- * StockX products matching the words. The KicksDB-compatible search is the one that ranks by relevance (the cached
- * catalog search returns loosely related products, and only answers for the US and DE markets).
- */
-async function findStockxCandidates(query: string, market: string): Promise<StockxCandidate[]> {
-  if (query.length < 3) return [];
-  try {
-    const res = await pcktClient().searchKdb(query, { market, limit: 6 });
-    return (res.data ?? [])
-      .filter((r) => r && typeof r.id === "string" && typeof r.slug === "string")
-      .slice(0, 6)
-      .map((r) => ({
-        id: String(r.id),
-        slug: String(r.slug),
-        title: String(r.title ?? r.slug),
-        sku: r.sku ? String(r.sku) : null,
-        image: r.image ? String(r.image) : r.image_url ? String(r.image_url) : null,
-        lowestAsk: Number(r.min_price) > 0 ? Number(r.min_price) : null,
-      }));
-  } catch {
-    return [];
-  }
-}
-
 function titleCase(s: string): string {
-  return s.replace(/(^|\s)\p{L}/gu, (c) => c.toUpperCase());
+  return s.replace(/(^|[\s/])\p{L}/gu, (c) => c.toUpperCase());
 }
 
+export type WatchSeed = { name: string; query: string; category: string | null; maxPrice: number | null; minPrice: number | null; sourceUrl: string | null };
+
 /**
- * A pasted link or a few words → a watch she only has to confirm. `withStockx` also looks the words up on StockX
- * (asked only when she picks a StockX price reference: most of her searches are second-hand goods StockX ignores).
+ * What she typed or pasted → one search per line. A line can be words ("botte cavalière", "doudoune/puffer
+ * patagonia"), a Vinted search link (its words and prices are kept) or a Vinted listing link (a search made from
+ * its title, one pckt call).
  */
-export async function suggestFrom(raw: string, market: string, currency: string, withStockx = false): Promise<Suggestion> {
-  const parsed = parseInput(raw);
-  const stockxCandidates = withStockx ? findStockxCandidates : async () => [] as StockxCandidate[];
-  const base: Suggestion = { kind: parsed.kind, name: "", query: "", region: "FR", minPrice: null, maxPrice: null, sourceUrl: null, note: null, stockx: null, candidates: [], currency };
-
-  if (parsed.kind === "stockx") {
-    const { ref, product } = await fetchRefPrices(parsed.slug, market);
-    const query = queryFromTitle(product.title);
-    return {
-      ...base,
-      name: product.title.slice(0, 80),
-      query,
-      sourceUrl: parsed.url,
-      note: "Les vendeurs Vinted n'écrivent pas le nom officiel : garde seulement les mots qu'ils utilisent vraiment (ex. « dunk low panda »).",
-      stockx: { id: product.id, slug: product.slug, title: product.title, sku: product.sku || null, image: product.image_url || null, lowestAsk: ref.fallback, refPrices: ref },
-    };
+export async function seedsFromText(raw: string, max = 30): Promise<WatchSeed[]> {
+  const seeds: WatchSeed[] = [];
+  for (const line of searchLines(raw).slice(0, max)) {
+    const parsed = parseInput(line);
+    let query = "";
+    let maxPrice: number | null = null;
+    let minPrice: number | null = null;
+    let sourceUrl: string | null = null;
+    if (parsed.kind === "text") {
+      query = parsed.query;
+    } else if (parsed.kind === "vinted-search") {
+      query = parsed.query;
+      maxPrice = parsed.maxPrice;
+      minPrice = parsed.minPrice;
+      sourceUrl = parsed.url;
+    } else if (parsed.kind === "vinted-item") {
+      const res = await pcktClient().getVintedListing(parsed.itemId, { region: "FR", language: "FR" });
+      const item = (res.item ?? {}) as Record<string, unknown>;
+      const title = String(item.title ?? "").trim();
+      if (!title) throw new Error("Cette annonce Vinted est introuvable (vendue ou supprimée ?).");
+      const brand = String(((item.brand_dto ?? {}) as Record<string, unknown>).title ?? "").trim();
+      query = queryFromTitle(title);
+      if (brand && !fold(query).includes(fold(brand))) query = `${brand} ${query}`.trim();
+      sourceUrl = parsed.url;
+    } else {
+      throw new Error("Colle un lien Vinted, ou écris ce que tu cherches.");
+    }
+    query = text(query.replace(/\([^)]*\)/g, " "), 120);
+    if (expandQueries(query).length === 0) continue;
+    if (seeds.some((s) => s.query.toLowerCase() === query.toLowerCase())) continue;
+    seeds.push({ name: titleCase(query).slice(0, 80), query, category: guessCategory(query), maxPrice, minPrice, sourceUrl });
   }
-
-  if (parsed.kind === "vinted-item") {
-    const res = await pcktClient().getVintedListing(parsed.itemId, { region: parsed.region, language: "FR" });
-    const item = (res.item ?? {}) as Record<string, unknown>;
-    const title = String(item.title ?? "").trim();
-    if (!title) throw new Error("Cette annonce Vinted est introuvable (vendue ou supprimée ?).");
-    const brand = String(((item.brand_dto ?? {}) as Record<string, unknown>).title ?? "").trim();
-    let query = queryFromTitle(title);
-    if (brand && !fold(query).includes(fold(brand))) query = `${brand} ${query}`.trim();
-    return {
-      ...base,
-      name: titleCase(query).slice(0, 80),
-      query,
-      sourceUrl: parsed.url,
-      note: "Recherche créée à partir du titre de l'annonce : corrige les mots si besoin.",
-      candidates: await stockxCandidates(query, market),
-    };
-  }
-
-  if (parsed.kind === "vinted-search") {
-    if (!parsed.query) throw new Error("Ce lien Vinted ne contient pas de mots recherchés. Écris les mots à chercher.");
-    return {
-      ...base,
-      name: titleCase(parsed.query).slice(0, 80),
-      query: parsed.query,
-      minPrice: parsed.minPrice,
-      maxPrice: parsed.maxPrice,
-      sourceUrl: parsed.url,
-      note: parsed.ignoredFilters ? "Les filtres du lien (marque, catégorie, taille) ne sont pas repris : règle la taille et l'état ici." : null,
-      candidates: await stockxCandidates(parsed.query, market),
-    };
-  }
-
-  if (parsed.query.length < 2) throw new Error("Colle un lien Vinted ou StockX, ou écris ce que tu cherches.");
-  return { ...base, name: titleCase(parsed.query).slice(0, 80), query: parsed.query, candidates: await stockxCandidates(parsed.query, market) };
+  return seeds;
 }
 
 /** Database fields for a watch linked to a StockX product (reference prices fetched now). */

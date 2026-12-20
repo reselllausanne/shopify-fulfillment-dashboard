@@ -5,7 +5,10 @@ export type Watch = {
   query: string;
   region: string;
   enabled: boolean;
-  strictWords: boolean;
+  matchMode: "ANY" | "SOME" | "ALL";
+  notify: boolean;
+  /** The Vinted searches this line stands for ("doudoune/puffer x" = 2). */
+  variants: string[];
   excludeWords: string[];
   sizes: string[];
   conditions: string[];
@@ -55,22 +58,7 @@ export type Hit = {
 };
 
 export type Settings = { ntfyTopic: string | null; resaleMarket: string; resaleCurrency: string; shippingEur: number; eurChfRate: number | null };
-export type Pace = { intervalSec: number; pollsToday: number; maxPollsPerDay: number };
-
-export type Candidate = { id: string; slug: string; title: string; sku: string | null; image: string | null; lowestAsk: number | null };
-export type Suggestion = {
-  kind: string;
-  name: string;
-  query: string;
-  region: string;
-  minPrice: number | null;
-  maxPrice: number | null;
-  sourceUrl: string | null;
-  note: string | null;
-  stockx: Candidate | null;
-  candidates: Candidate[];
-  currency: string;
-};
+export type Pace = { intervalSec: number; pollsToday: number; maxPollsPerDay: number; quiet: boolean; quietHours: { from: number; to: number } | null };
 
 export async function api<T = Record<string, unknown>>(url: string, init?: { method?: string; body?: unknown }): Promise<T & { ok: boolean; error?: string }> {
   try {

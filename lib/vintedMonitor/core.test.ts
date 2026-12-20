@@ -2,6 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   conditionCodeOf,
   estimate,
+  expandQueries,
+  guessCategory,
+  hasWord,
+  isQuiet,
+  parseQuietHours,
+  quietLength,
+  searchLines,
   isWorthIt,
   normSize,
   parseInput,
@@ -27,7 +34,7 @@ const RAW = {
   promoted: false,
 };
 
-const RULES = { query: "nike dunk low panda", strictWords: true, excludeWords: [], sizes: [], conditions: [], minPrice: null, maxPrice: null };
+const RULES = { query: "nike dunk low panda", matchMode: "ALL" as const, excludeWords: [], sizes: [], conditions: [], minPrice: null, maxPrice: null };
 
 function listing(over: Partial<VintedListing> = {}): VintedListing {
   return { ...parseSearchItem(RAW)!, ...over };
@@ -66,16 +73,46 @@ describe("conditionCodeOf", () => {
 });
 
 describe("refusal", () => {
-  it("passes when every word is in the title or the brand", () => {
+  it("ALL: passes when every word is in the title or the brand", () => {
     expect(refusal(listing({ title: "Dunk Low Panda", brand: "Nike" }), RULES)).toBeNull();
+    expect(refusal(listing({ title: "Dunk Low noir et blanc", brand: "Nike" }), RULES)).toBe("mots absents");
+    expect(refusal(listing({ title: "Nike Dunk Lowrider Panda" }), RULES)).toBe("mots absents");
   });
-  it("refuses a title missing a word, unless strict is off", () => {
-    const l = listing({ title: "Dunk Low noir et blanc", brand: "Nike" });
-    expect(refusal(l, RULES)).toMatch("panda");
-    expect(refusal(l, { ...RULES, strictWords: false })).toBeNull();
+  it("ANY: keeps whatever Vinted returned", () => {
+    expect(refusal(listing({ title: "Botas altas con cremallera", brand: "My Botega" }), { ...RULES, query: "botte cavalière", matchMode: "ANY" })).toBeNull();
   });
-  it("does not match a word inside another word", () => {
-    expect(refusal(listing({ title: "Nike Dunk Lowrider Panda" }), RULES)).toMatch("low");
+  it("SOME: the main word is in the title, so titles in another language drop out", () => {
+    const r = { ...RULES, query: "botte cavalière", matchMode: "SOME" as const };
+    expect(refusal(listing({ title: "Bottes hautes à lacets Max Mara", brand: "Max Mara" }), r)).toBeNull();
+    expect(refusal(listing({ title: "Botas altas con cremallera", brand: "My Botega" }), r)).toBe("mots absents");
+    expect(refusal(listing({ title: "Damen Overknee-Stiefel in Cognacbraun", brand: "Shein" }), r)).toBe("mots absents");
+  });
+  it("SOME: the main word is the first one that says something", () => {
+    const r = { ...RULES, query: "manteau long en laine", matchMode: "SOME" as const };
+    expect(refusal(listing({ title: "Pull long en laine", brand: "Zara" }), r)).toBe("mots absents");
+    expect(refusal(listing({ title: "Manteau vintage caban rouge", brand: "Vintage" }), r)).toBeNull();
+    const bag = { ...RULES, query: "sac cuir / the genuine leather", matchMode: "SOME" as const };
+    expect(refusal(listing({ title: "Vintage Brown Leather Biker Jacket", brand: "Vintage Dressing" }), bag)).toBe("mots absents");
+    expect(refusal(listing({ title: "Sac à main", brand: "Mango" }), bag)).toBeNull();
+    expect(refusal(listing({ title: "Borsa a mano in vera pelle", brand: "The Genuine Leather" }), bag)).toBeNull();
+  });
+  it("SOME: the brand she named is not enough when she also named the item", () => {
+    const r = { ...RULES, query: "doudoune/puffer ralph lauren", matchMode: "SOME" as const };
+    expect(refusal(listing({ title: "Polo Ralph Lauren Daunenjacke Winterjacke", brand: "Polo Ralph Lauren" }), r)).toBe("mots absents");
+    expect(refusal(listing({ title: "Doudoune Ralph lauren", brand: "Ralph Lauren" }), r)).toBeNull();
+    expect(refusal(listing({ title: "Polo Ralph Lauren Shiny Black Puffer Jacket", brand: "Ralph Lauren" }), r)).toBeNull();
+  });
+  it("SOME: a brand-only search passes on the brand", () => {
+    const r = { ...RULES, query: "ugg", matchMode: "SOME" as const };
+    expect(refusal(listing({ title: "Bottines fourrées marron", brand: "UGG" }), r)).toBeNull();
+    expect(refusal(listing({ title: "Bottines fourrées marron", brand: "Inuikii" }), r)).toBe("mots absents");
+  });
+  it("forgives a plural and a one-letter typo", () => {
+    expect(hasWord(["mocassins", "cuir"], "moccassin")).toBe(true);
+    expect(hasWord(["bottes"], "botte")).toBe(true);
+    expect(hasWord(["bottines"], "botte")).toBe(false);
+    expect(hasWord(["sacs"], "sac")).toBe(true);
+    expect(hasWord(["sec"], "sac")).toBe(false);
   });
   it("applies excluded words, sizes, conditions and price bounds", () => {
     expect(refusal(listing(), { ...RULES, excludeWords: ["gs"] })).toMatch("exclu");
@@ -85,6 +122,28 @@ describe("refusal", () => {
     expect(refusal(listing(), { ...RULES, conditions: ["NEW", "NEW_TAGS"] })).toBe("état");
     expect(refusal(listing(), { ...RULES, maxPrice: 16 })).toBe("prix trop haut");
     expect(refusal(listing(), { ...RULES, maxPrice: 16.45 })).toBeNull();
+  });
+});
+
+describe("her list", () => {
+  it("a slash glued to a word swaps that word, a spaced slash splits the search", () => {
+    expect(expandQueries("Doudoune/puffer Ralph Lauren (unisexe)")).toEqual(["doudoune ralph lauren", "puffer ralph lauren"]);
+    expect(expandQueries("Doudoune/ puffer Ralph Lauren")).toEqual(["doudoune ralph lauren", "puffer ralph lauren"]);
+    expect(expandQueries("sac cuir / the genuine leather")).toEqual(["sac cuir", "the genuine leather"]);
+    expect(expandQueries("Bottes fourrure/fourré")).toEqual(["bottes fourrure", "bottes fourré"]);
+    expect(expandQueries("Botte haute")).toEqual(["botte haute"]);
+    expect(expandQueries("a/b/c/d/e x")).toHaveLength(4);
+    expect(expandQueries(" / ")).toEqual([]);
+  });
+  it("reads a pasted note: bullets and duplicates dropped", () => {
+    expect(searchLines("– botte à talon plat\n- Botte cavalière\n• Ugg\n\n1. Veste en cuir (unisexe)\n– ugg")).toEqual(["botte à talon plat", "Botte cavalière", "Ugg", "Veste en cuir (unisexe)"]);
+  });
+  it("guesses a category from the words", () => {
+    expect(guessCategory("Bottes fourrure/fourré")).toBe("Chaussures");
+    expect(guessCategory("Moccassin cuir homme")).toBe("Chaussures");
+    expect(guessCategory("Doudoune/puffer Moncler")).toBe("Vêtements");
+    expect(guessCategory("sac cuir / the genuine leather")).toBe("Sacs");
+    expect(guessCategory("montre casio")).toBeNull();
   });
 });
 
@@ -187,11 +246,25 @@ describe("helpers", () => {
     expect(normSize("EU 42,5")).toBe("42.5");
     expect(normSize(" m ")).toBe("M");
   });
-  it("stretches the interval to the daily budget", () => {
+  it("stretches the interval to the daily budget, spent over the awake hours", () => {
     expect(pollIntervalSec(1, 1200)).toBe(120);
     expect(pollIntervalSec(5, 1200)).toBe(360);
     expect(pollIntervalSec(20, 1200)).toBe(1440);
     expect(pollIntervalSec(0, 1200)).toBe(120);
+    expect(pollIntervalSec(20, 1200, 120, 18)).toBe(1080);
+  });
+  it("quiet hours in Paris time", () => {
+    const q = parseQuietHours("1-7");
+    expect(q).toEqual({ from: 1, to: 7 });
+    expect(quietLength(q)).toBe(6);
+    expect(isQuiet(new Date("2026-12-20T02:30:00Z"), q)).toBe(true); // 03:30 in Paris
+    expect(isQuiet(new Date("2026-12-20T06:30:00Z"), q)).toBe(false); // 07:30
+    expect(isQuiet(new Date("2026-12-20T23:30:00Z"), q)).toBe(false); // 00:30
+    const night = parseQuietHours("23-6");
+    expect(quietLength(night)).toBe(7);
+    expect(isQuiet(new Date("2026-12-20T22:30:00Z"), night)).toBe(true);
+    expect(parseQuietHours("off")).toBeNull();
+    expect(isQuiet(new Date(), null)).toBe(false);
   });
   it("builds the checkout link on the storefront of the watch", () => {
     expect(vintedCheckoutUrl("BE", "123")).toBe("https://www.vinted.be/transaction/buy/new?source_screen=item&transaction%5Bitem_id%5D=123");

@@ -155,9 +155,17 @@ export function sizeTokens(label: unknown): string[] {
     .filter(Boolean);
 }
 
+/** ANY = everything Vinted returns | SOME = the main word (the first one) is in the title | ALL = every word. */
+export type MatchMode = "ANY" | "SOME" | "ALL";
+
+export function matchModeOf(raw: unknown): MatchMode {
+  const m = String(raw ?? "").toUpperCase();
+  return m === "ANY" || m === "ALL" ? m : "SOME";
+}
+
 export type WatchRules = {
   query: string;
-  strictWords: boolean;
+  matchMode: MatchMode;
   excludeWords: string[];
   sizes: string[];
   conditions: string[];
@@ -171,14 +179,89 @@ function words(text: string): string[] {
     .filter((w) => w.length > 0);
 }
 
-/** Why a listing is refused by the watch, or null when it passes. */
-export function refusal(listing: VintedListing, rules: WatchRules): string | null {
-  const hay = ` ${words(`${listing.title} ${listing.brand ?? ""}`).join(" ")} `;
-  if (rules.strictWords) {
-    for (const w of words(rules.query)) {
-      if (!hay.includes(` ${w} `) && !hay.includes(` ${w}s `)) return `mot absent: ${w}`;
+/** Small words that say nothing about the item ("botte à talon plat" → botte, talon, plat). */
+const STOPWORDS = new Set(["a", "au", "aux", "de", "des", "du", "d", "en", "et", "le", "la", "les", "l", "un", "une", "pour", "avec", "sans", "ou", "the", "and", "of", "for", "with"]);
+
+export function meaningfulWords(text: string): string[] {
+  const all = words(text);
+  const kept = all.filter((w) => !STOPWORDS.has(w));
+  return kept.length > 0 ? kept : all;
+}
+
+function singular(w: string): string {
+  return w.length > 3 && (w.endsWith("s") || w.endsWith("x")) ? w.slice(0, -1) : w;
+}
+
+/** One letter added, removed or changed ("moccassin" ~ "mocassin"). Only for words long enough to mean it. */
+function nearlySame(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (Math.min(a.length, b.length) < 6 || Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i += 1;
+  const [long, short] = a.length >= b.length ? [a, b] : [b, a];
+  return long.length === short.length ? long.slice(i + 1) === short.slice(i + 1) : long.slice(i + 1) === short.slice(i);
+}
+
+/** Is the word in the text? Plural and a one-letter typo count. */
+export function hasWord(hay: string[], word: string): boolean {
+  const w = singular(word);
+  return hay.some((h) => nearlySame(singular(h), w));
+}
+
+/**
+ * The searches one line stands for: "doudoune/puffer ralph lauren" = "doudoune ralph lauren" and "puffer ralph lauren"
+ * (a slash glued to a word swaps that word); "sac cuir / the genuine leather" = two separate searches (a slash with
+ * a space on both sides). At most 4, each one is a Vinted call at every check.
+ */
+export function expandQueries(raw: string): string[] {
+  const text = String(raw ?? "")
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/(\S)\/\s+(?=\S)/g, "$1/")
+    .replace(/(\S)\s+\/(?=\S)/g, "$1/")
+    .replace(/\s+/g, " ")
+    .trim();
+  const out: string[] = [];
+  for (const phrase of text.split(" / ")) {
+    let variants: string[] = [""];
+    for (const token of phrase.split(" ").filter(Boolean)) {
+      const options = token.split("/").map((t) => t.trim()).filter(Boolean);
+      if (options.length === 0) continue;
+      variants = variants.flatMap((v) => options.map((o) => `${v} ${o}`.trim())).slice(0, 4);
+    }
+    for (const v of variants) {
+      const q = v.toLowerCase();
+      if (q.length >= 2 && !out.includes(q)) out.push(q);
     }
   }
+  return out.slice(0, 4);
+}
+
+function matchesWords(listing: VintedListing, query: string, mode: MatchMode): boolean {
+  if (mode === "ANY") return true;
+  const title = words(listing.title);
+  const brand = words(listing.brand ?? "");
+  const both = [...title, ...brand];
+  for (const alt of expandQueries(query)) {
+    const wanted = meaningfulWords(alt);
+    if (wanted.length === 0) continue;
+    if (mode === "ALL") {
+      if (wanted.every((w) => hasWord(both, w))) return true;
+      continue;
+    }
+    // SOME: the main word of the search, its first one ("botte cavalière" → botte), is in the title. Vinted's own
+    // search is loose (same kind of item in any language, any item of a named brand): this keeps what she named and
+    // drops the rest. When every word is the listing's brand ("ugg", "the genuine leather") the brand is enough.
+    const beyondBrand = wanted.filter((w) => !hasWord(brand, w));
+    if (beyondBrand.length === 0) return true;
+    if (hasWord(title, beyondBrand[0]!)) return true;
+  }
+  return false;
+}
+
+/** Why a listing is refused by the watch, or null when it passes. */
+export function refusal(listing: VintedListing, rules: WatchRules): string | null {
+  if (!matchesWords(listing, rules.query, rules.matchMode)) return "mots absents";
+  const hay = ` ${words(`${listing.title} ${listing.brand ?? ""}`).join(" ")} `;
   for (const ex of rules.excludeWords) {
     const w = words(ex).join(" ");
     if (w && hay.includes(` ${w} `)) return `mot exclu: ${w}`;
@@ -194,6 +277,35 @@ export function refusal(listing: VintedListing, rules: WatchRules): string | nul
   if (rules.minPrice !== null && listing.totalPrice < rules.minPrice) return "prix trop bas";
   if (rules.maxPrice !== null && listing.totalPrice > rules.maxPrice) return "prix trop haut";
   return null;
+}
+
+const CATEGORY_HINTS: Array<[string, string[]]> = [
+  ["Chaussures", ["botte", "bottine", "boots", "boot", "mocassin", "moccassin", "ugg", "chaussure", "basket", "sneaker", "escarpin", "sandale", "derby", "santiag"]],
+  ["Sacs", ["sac", "pochette", "cabas", "besace", "bag"]],
+  ["Vêtements", ["doudoune", "puffer", "veste", "manteau", "pull", "jean", "robe", "blouson", "trench", "chemise", "gilet", "polaire", "pantalon", "jupe", "sweat", "parka"]],
+];
+
+/** A category for a new search, from its first telling word; null when nothing tells. */
+export function guessCategory(query: string): string | null {
+  const w = words(query);
+  for (const [category, hints] of CATEGORY_HINTS) {
+    if (hints.some((h) => hasWord(w, h))) return category;
+  }
+  return null;
+}
+
+/** A pasted note → one search per line: bullets, numbering and parentheses dropped ("– Veste en cuir (unisexe)"). */
+export function searchLines(text: string): string[] {
+  const out: string[] = [];
+  for (const raw of String(text ?? "").split(/\r?\n/)) {
+    const line = raw
+      .replace(/^\s*(?:[-–—•*·▪◦]+|\d+[.)])\s*/, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    const key = line.toLowerCase();
+    if (line.length >= 2 && !out.some((o) => o.toLowerCase() === key)) out.push(line);
+  }
+  return out;
 }
 
 export type RefPrices = {
@@ -383,11 +495,35 @@ export function queryFromTitle(title: string): string {
     .join(" ");
 }
 
-/** Seconds between two polls of one watch so that all active watches stay within the daily call budget. */
-export function pollIntervalSec(activeWatches: number, maxPollsPerDay: number, minSec = 120): number {
-  if (activeWatches <= 0) return minSec;
+/**
+ * Seconds between two checks of one search so that all active searches stay within the daily call budget, the
+ * budget being spent over the hours the monitor is awake.
+ */
+export function pollIntervalSec(activeQueries: number, maxPollsPerDay: number, minSec = 120, awakeHours = 24): number {
+  if (activeQueries <= 0) return minSec;
   const budget = Math.max(1, maxPollsPerDay);
-  return Math.max(minSec, Math.ceil((86_400 * activeWatches) / budget));
+  const awake = Math.min(24, Math.max(1, awakeHours)) * 3600;
+  return Math.max(minSec, Math.ceil((awake * activeQueries) / budget));
+}
+
+/** Quiet hours "1-7" = from 01:00 to 07:00, Paris time, nothing is checked. Null = never quiet. */
+export function parseQuietHours(raw: unknown): { from: number; to: number } | null {
+  const m = String(raw ?? "").trim().match(/^(\d{1,2})\s*-\s*(\d{1,2})$/);
+  if (!m) return null;
+  const from = Number(m[1]);
+  const to = Number(m[2]);
+  return from >= 0 && from < 24 && to >= 0 && to <= 24 && from !== to ? { from, to: to % 24 } : null;
+}
+
+export function quietLength(q: { from: number; to: number } | null): number {
+  if (!q) return 0;
+  return q.to > q.from ? q.to - q.from : 24 - q.from + q.to;
+}
+
+export function isQuiet(now: Date, q: { from: number; to: number } | null): boolean {
+  if (!q) return false;
+  const hour = Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Paris", hour: "2-digit", hourCycle: "h23" }).format(now));
+  return q.to > q.from ? hour >= q.from && hour < q.to : hour >= q.from || hour < q.to;
 }
 
 export function zurichDay(now: Date): string {

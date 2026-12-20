@@ -7,7 +7,7 @@ import { getSettings } from "@/lib/vintedMonitor/service";
 export const dynamic = "force-dynamic";
 
 /** Fields whose change makes the stored listings of the watch meaningless: they are cleared and the search starts again. */
-const RESET_ON = ["query", "region", "strictWords", "excludeWords", "sizes", "conditions", "minPrice", "maxPrice", "resaleMode", "resalePrice", "resalePercent", "minProfit", "stockxId", "stockxSlug"];
+const RESET_ON = ["query", "region", "matchMode", "excludeWords", "sizes", "conditions", "minPrice", "maxPrice", "resaleMode", "resalePrice", "resalePercent", "minProfit", "stockxId", "stockxSlug"];
 
 export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   try {
@@ -16,10 +16,7 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
     if (!existing) return NextResponse.json({ ok: false, error: "Recherche introuvable." }, { status: 404 });
     const body = (await req.json()) as Record<string, unknown>;
     const input = cleanWatchInput(body);
-    const { stockxId, stockxSlug, stockxTitle, stockxSku, stockxImage, ...rest } = input;
-    void stockxTitle;
-    void stockxSku;
-    void stockxImage;
+    const { stockxId, stockxSlug, ...rest } = input;
     let link = {};
     const mode = rest.resaleMode ?? existing.resaleMode;
     const key = stockxId || stockxSlug;
@@ -31,7 +28,15 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
     if (mode === "MANUAL" && !(rest.resalePrice ?? (existing.resalePrice === null ? null : Number(existing.resalePrice)))) {
       return NextResponse.json({ ok: false, error: "Indique ton prix de revente." }, { status: 400 });
     }
-    const reset = RESET_ON.some((k) => k in body);
+    // The form sends every field: only a value that really changed restarts the search.
+    const before = existing as unknown as Record<string, unknown>;
+    const after = { ...rest, stockxId, stockxSlug } as Record<string, unknown>;
+    const norm = (v: unknown): string => {
+      if (v === null || v === undefined) return "";
+      if (Array.isArray(v)) return v.join("|");
+      return typeof v === "object" ? String(Number(v)) : String(v); // object = a Decimal read from the database
+    };
+    const reset = RESET_ON.some((k) => k in after && after[k] !== undefined && norm(after[k]) !== norm(before[k]));
     await prisma.$transaction(async (tx) => {
       await tx.vintedWatch.update({
         where: { id },

@@ -5643,12 +5643,15 @@ model VintedWatch {
   name          String
   /// Free label chosen by the user to group searches ("Sneakers", "Sacs").
   category      String?
+  /// What she typed. A slash gives variants ("doudoune/puffer ralph lauren"): each is one Vinted search.
   query         String
   /// Vinted storefront, two letters (FR, BE, DE…).
   region        String    @default("FR")
   enabled       Boolean   @default(true)
-  /// Every word of the query must be in the listing title or brand.
-  strictWords   Boolean   @default(true)
+  /// ANY = all Vinted returns | SOME = one of the words in the title | ALL = every word (lib/vintedMonitor/core.ts).
+  matchMode     String    @default("SOME")
+  /// New listings of this search ring the phone (when notifications are on).
+  notify        Boolean   @default(false)
   excludeWords  String[]  @default([])
   /// Accepted sizes ("42", "42.5", "M"); empty = any.
   sizes         String[]  @default([])

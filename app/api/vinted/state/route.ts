@@ -1,19 +1,19 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
-import { pollIntervalSec, zurichDay } from "@/lib/vintedMonitor/core";
-import { getSettings, maxPollsPerDay, minIntervalSec, resaleCurrencyOf } from "@/lib/vintedMonitor/service";
+import { expandQueries, isQuiet, zurichDay } from "@/lib/vintedMonitor/core";
+import { currentIntervalSec, getSettings, maxPollsPerDay, quietHours, resaleCurrencyOf } from "@/lib/vintedMonitor/service";
 
 export const dynamic = "force-dynamic";
 
 /** Everything the page needs besides the listings: the searches, the settings, how often it checks. */
 export async function GET() {
-  const [watches, settings, counts] = await Promise.all([
-    prisma.vintedWatch.findMany({ orderBy: [{ createdAt: "desc" }] }),
+  const [watches, settings, counts, intervalSec] = await Promise.all([
+    prisma.vintedWatch.findMany({ orderBy: [{ category: { sort: "asc", nulls: "last" } }, { name: "asc" }] }),
     getSettings(),
-    prisma.vintedHit.groupBy({ by: ["watchId"], where: { status: { in: ["NEW", "SAVED"] } }, _count: { _all: true } }),
+    prisma.vintedHit.groupBy({ by: ["watchId"], where: { status: "NEW" }, _count: { _all: true } }),
+    currentIntervalSec(),
   ]);
   const byWatch = new Map(counts.map((c) => [c.watchId, c._count._all]));
-  const active = watches.filter((w) => w.enabled).length;
   const used = settings.pollsDay === zurichDay(new Date()) ? settings.pollsToday : 0;
   return NextResponse.json({
     ok: true,
@@ -24,6 +24,7 @@ export async function GET() {
       resalePrice: w.resalePrice === null ? null : Number(w.resalePrice),
       minProfit: w.minProfit === null ? null : Number(w.minProfit),
       openHits: byWatch.get(w.id) ?? 0,
+      variants: expandQueries(w.query),
     })),
     settings: {
       ntfyTopic: settings.ntfyTopic,
@@ -32,6 +33,6 @@ export async function GET() {
       shippingEur: Number(settings.shippingEur),
       eurChfRate: settings.eurChfRate === null ? null : Number(settings.eurChfRate),
     },
-    pace: { intervalSec: pollIntervalSec(active, maxPollsPerDay(), minIntervalSec()), pollsToday: used, maxPollsPerDay: maxPollsPerDay() },
+    pace: { intervalSec, pollsToday: used, maxPollsPerDay: maxPollsPerDay(), quiet: isQuiet(new Date(), quietHours()), quietHours: quietHours() },
   });
 }
