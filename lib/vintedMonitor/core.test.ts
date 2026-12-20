@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  addClockSample,
+  DEFAULT_IDS_PER_HOUR,
+  estimateListedAt,
+  idsPerHour,
   conditionCodeOf,
   estimate,
   expandQueries,
@@ -268,5 +272,34 @@ describe("helpers", () => {
   });
   it("builds the checkout link on the storefront of the watch", () => {
     expect(vintedCheckoutUrl("BE", "123")).toBe("https://www.vinted.be/transaction/buy/new?source_screen=item&transaction%5Bitem_id%5D=123");
+  });
+});
+
+describe("id clock", () => {
+  const H = 3_600_000;
+  const t0 = Date.parse("2026-12-20T08:00:00Z");
+  it("knows nothing before the first check, then uses the default rate", () => {
+    const now = new Date(t0);
+    expect(estimateListedAt("11278000000", null, now)).toEqual(now);
+    const clock = addClockSample(null, t0, "11278000000");
+    expect(idsPerHour(clock)).toBe(DEFAULT_IDS_PER_HOUR);
+    const age = now.getTime() - estimateListedAt(String(11278000000 - 2 * DEFAULT_IDS_PER_HOUR), clock, now).getTime();
+    expect(Math.round(age / H)).toBe(2);
+  });
+  it("learns the rate from the best id of each hour, not from a quiet search", () => {
+    let clock = null as ReturnType<typeof addClockSample> | null;
+    for (let h = 0; h <= 4; h += 1) {
+      clock = addClockSample(clock, t0 + h * H, String(11_000_000_000 + h * 600_000));
+      clock = addClockSample(clock, t0 + h * H + 60_000, "10900000000"); // a quiet search's newest listing, days old
+    }
+    expect(Math.round(idsPerHour(clock))).toBe(600_000);
+    const now = new Date(t0 + 4 * H);
+    const listed = estimateListedAt(String(11_000_000_000 + 4 * 600_000 - 1_800_000), clock, now);
+    expect((now.getTime() - listed.getTime()) / H).toBeCloseTo(3, 1);
+  });
+  it("never puts a listing in the future and forgets samples older than 3 days", () => {
+    const clock = addClockSample(addClockSample(null, t0 - 4 * 86_400_000, "1"), t0, "11278000000");
+    expect(clock.samples).toHaveLength(1);
+    expect(estimateListedAt("11279000000", clock, new Date(t0)).getTime()).toBe(t0);
   });
 });

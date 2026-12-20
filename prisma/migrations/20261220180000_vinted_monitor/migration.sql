@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS "VintedHit" (
   "refBySize" BOOLEAN NOT NULL DEFAULT false,
   "profit" DECIMAL(10,2),
   "status" TEXT NOT NULL DEFAULT 'NEW',
+  "listedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "firstSeenAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "notifiedAt" TIMESTAMP(3),
   CONSTRAINT "VintedHit_pkey" PRIMARY KEY ("id"),
@@ -66,6 +67,7 @@ CREATE TABLE IF NOT EXISTS "VintedHit" (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS "VintedHit_watchId_itemId_key" ON "VintedHit" ("watchId", "itemId");
 CREATE INDEX IF NOT EXISTS "VintedHit_status_firstSeenAt_idx" ON "VintedHit" ("status", "firstSeenAt");
+CREATE INDEX IF NOT EXISTS "VintedHit_status_listedAt_idx" ON "VintedHit" ("status", "listedAt");
 ALTER TABLE "VintedHit" ENABLE ROW LEVEL SECURITY;
 
 CREATE TABLE IF NOT EXISTS "VintedMonitorSettings" (
@@ -75,6 +77,7 @@ CREATE TABLE IF NOT EXISTS "VintedMonitorSettings" (
   "shippingEur" DECIMAL(10,2) NOT NULL DEFAULT 4,
   "pollsDay" TEXT,
   "pollsToday" INTEGER NOT NULL DEFAULT 0,
+  "idClock" JSONB,
   "eurChfRate" DECIMAL(10,5),
   "eurChfAt" TIMESTAMP(3),
   "updatedAt" TIMESTAMP(3) NOT NULL,

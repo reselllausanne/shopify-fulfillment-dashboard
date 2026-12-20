@@ -64,10 +64,10 @@ export default function WatchEditor({
       return onSaved("Recherche mise à jour ✨");
     }
     // No category chosen: each line gets the one its words suggest (bottes → Chaussures).
-    const r = await api<{ created: number; found: number; skipped: number }>("/api/vinted/watches", { method: "POST", body: { ...common, text, ...(category ? { category } : {}) } });
+    const r = await api<{ created: number; skipped: number }>("/api/vinted/watches", { method: "POST", body: { ...common, text, ...(category ? { category } : {}) } });
     setBusy(false);
     if (!r.ok) return setError(r.error ?? "Ça n'a pas marché.");
-    onSaved(`${r.created} recherche${r.created > 1 ? "s" : ""} lancée${r.created > 1 ? "s" : ""} · ${r.found} annonce${r.found > 1 ? "s" : ""} déjà là 🎉`);
+    onSaved(`${r.created} recherche${r.created > 1 ? "s" : ""} lancée${r.created > 1 ? "s" : ""} 🎉 Les annonces des 3 derniers jours arrivent dans une minute.`);
   };
 
   const toggleCondition = (code: string) => setConditions((c) => (c.includes(code) ? c.filter((x) => x !== code) : [...c, code]));

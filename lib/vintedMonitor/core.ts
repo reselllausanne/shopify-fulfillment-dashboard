@@ -529,3 +529,66 @@ export function isQuiet(now: Date, q: { from: number; to: number } | null): bool
 export function zurichDay(now: Date): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Zurich", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
 }
+
+/**
+ * Vinted gives no upload time in its search, but listing ids grow with time (one counter for the whole site). The
+ * monitor learns how fast from its own checks: each check gives (time, highest id seen). The highest ids over time
+ * draw the "id clock"; a listing's age = (id now − its id) ÷ ids per hour.
+ */
+export type IdClock = { samples: Array<[number, string]> };
+
+/** Measured 2026-12-20 (uncached searches, a few minutes apart): ~750k to 1M new ids an hour. Used until the clock has learned. */
+export const DEFAULT_IDS_PER_HOUR = 800_000;
+const CLOCK_KEEP_MS = 3 * 86_400_000;
+
+export function addClockSample(clock: IdClock | null, atMs: number, maxId: string): IdClock {
+  const samples = (clock?.samples ?? []).filter(([t]) => atMs - t < CLOCK_KEEP_MS);
+  samples.push([atMs, maxId]);
+  samples.sort((a, b) => a[0] - b[0]);
+  return { samples: samples.slice(-600) };
+}
+
+/** Highest id of each hour: a quiet search's newest listing can be days old, the hour's best one is close to "now". */
+function hourlyPeaks(clock: IdClock | null): Array<[number, bigint]> {
+  const byHour = new Map<number, [number, bigint]>();
+  for (const [t, raw] of clock?.samples ?? []) {
+    let id: bigint;
+    try {
+      id = BigInt(raw);
+    } catch {
+      continue;
+    }
+    const h = Math.floor(t / 3_600_000);
+    const cur = byHour.get(h);
+    if (!cur || id > cur[1]) byHour.set(h, [t, id]);
+  }
+  return Array.from(byHour.values()).sort((a, b) => a[0] - b[0]);
+}
+
+export function idsPerHour(clock: IdClock | null): number {
+  const peaks = hourlyPeaks(clock);
+  if (peaks.length < 3) return DEFAULT_IDS_PER_HOUR;
+  const [t0, id0] = peaks[0]!;
+  const [t1, id1] = peaks[peaks.length - 1]!;
+  const hours = (t1 - t0) / 3_600_000;
+  if (hours < 2 || id1 <= id0) return DEFAULT_IDS_PER_HOUR;
+  const rate = Number(id1 - id0) / hours;
+  return Math.min(5_000_000, Math.max(200_000, rate));
+}
+
+/** Estimated upload time of a listing; `now` when the clock knows nothing yet. Never in the future. */
+export function estimateListedAt(itemId: string, clock: IdClock | null, now: Date): Date {
+  const peaks = hourlyPeaks(clock);
+  if (peaks.length === 0) return now;
+  let id: bigint;
+  try {
+    id = BigInt(itemId);
+  } catch {
+    return now;
+  }
+  const rate = idsPerHour(clock);
+  const [lastT, lastId] = peaks.reduce((best, p) => (p[1] > best[1] ? p : best));
+  const idNow = Number(lastId) + (rate * (now.getTime() - lastT)) / 3_600_000;
+  const ageMs = Math.max(0, ((idNow - Number(id)) / rate) * 3_600_000);
+  return new Date(now.getTime() - ageMs);
+}

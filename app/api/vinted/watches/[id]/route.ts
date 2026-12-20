@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
 import { cleanWatchInput, stockxLinkData } from "@/lib/vintedMonitor/input";
-import { getSettings } from "@/lib/vintedMonitor/service";
+import { getSettings, pollWatch } from "@/lib/vintedMonitor/service";
 
 export const dynamic = "force-dynamic";
 
@@ -41,11 +41,13 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
       await tx.vintedWatch.update({
         where: { id },
         // The usual Vinted price belongs to the old words and filters: it is measured again from scratch.
-        data: { ...rest, ...(reset && mode !== "STOCKX" ? { refPrices: Prisma.DbNull } : {}), ...link, ...(reset ? { lastItemId: null, lastPolledAt: null, lastError: null } : {}) } as never,
+        data: { ...rest, ...(reset && mode !== "STOCKX" ? { refPrices: Prisma.DbNull } : {}), ...link, ...(reset ? { lastItemId: null, lastPolledAt: new Date(), lastError: null } : {}) } as never,
       });
       // Listings she saved or bought stay; the rest was judged with the old rules.
       if (reset) await tx.vintedHit.deleteMany({ where: { watchId: id, status: { in: ["NEW", "HIDDEN"] } } });
     });
+    // New words or filters: the history is read again right away, in the background.
+    if (reset) void pollWatch(id).catch(() => undefined);
     return NextResponse.json({ ok: true, reset });
   } catch (err) {
     return NextResponse.json({ ok: false, error: String((err as Error)?.message ?? err).slice(0, 300) }, { status: 400 });

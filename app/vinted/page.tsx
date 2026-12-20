@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import WatchEditor from "./WatchEditor";
-import { ago, api, money, type Hit, type Pace, type Settings, type Watch } from "./types";
+import { ago, api, listedAgo, money, type Hit, type Pace, type Settings, type Watch } from "./types";
 
 type Tab = "feed" | "watches" | "settings";
 type View = "new" | "saved" | "bought";
@@ -34,7 +34,7 @@ function HitCard({ hit, fresh, onStatus }: { hit: Hit; fresh: boolean; onStatus:
       <div className="p-3">
         <div className="flex items-baseline justify-between gap-2">
           <span className="text-[18px] font-extrabold text-[#3b2f2a]">{money(hit.totalPrice, hit.currency)}</span>
-          <span className="text-[11px] text-[#b09c8e]">{ago(hit.firstSeenAt)}</span>
+          <span className="text-[11px] text-[#b09c8e]" title="Mise en ligne (estimée)">{listedAgo(hit.listedAt)}</span>
         </div>
         <p className="mt-0.5 line-clamp-2 min-h-[2.5em] text-[13px] leading-tight text-[#5a483e]">{hit.title}</p>
         <p className="mt-1 truncate text-[12px] text-[#9b8778]">{[hit.brand, hit.sizeLabel, hit.conditionLabel].filter(Boolean).join(" · ")}</p>
@@ -124,8 +124,8 @@ export default function VintedPage() {
     // Keep what "Voir plus" already loaded under the refreshed first page.
     setHits((prev) => {
       const top = new Set(r.hits.map((h) => h.itemId));
-      const oldest = r.hits[r.hits.length - 1]?.firstSeenAt;
-      const tail = prev && oldest ? prev.filter((h) => !top.has(h.itemId) && h.firstSeenAt < oldest) : [];
+      const oldest = r.hits[r.hits.length - 1]?.listedAt;
+      const tail = prev && oldest ? prev.filter((h) => !top.has(h.itemId) && h.listedAt < oldest) : [];
       if (tail.length === 0) setMore(r.more);
       return [...r.hits, ...tail];
     });
@@ -135,7 +135,7 @@ export default function VintedPage() {
     const last = hits?.[hits.length - 1];
     if (!last) return;
     setLoadingMore(true);
-    const r = await api<{ hits: Hit[]; more: boolean }>(hitsUrl(last.firstSeenAt));
+    const r = await api<{ hits: Hit[]; more: boolean }>(hitsUrl(last.listedAt));
     setLoadingMore(false);
     if (!r.ok) return;
     setHits((prev) => {
@@ -253,7 +253,7 @@ export default function VintedPage() {
             <div className="mb-3 mt-1 flex rounded-full bg-[#f6e9df] p-1 text-[13px] font-semibold">
               {(
                 [
-                  ["new", "Nouvelles"],
+                  ["new", pace ? `${pace.historyHours} dernières h` : "Nouvelles"],
                   ["saved", "♥ Gardées"],
                   ["bought", "Achetées"],
                 ] as const

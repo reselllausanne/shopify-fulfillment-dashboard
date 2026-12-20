@@ -4,12 +4,21 @@ import { cleanWatchInput, seedsFromText, stockxLinkData } from "@/lib/vintedMoni
 import { getSettings, pollWatch } from "@/lib/vintedMonitor/service";
 
 export const dynamic = "force-dynamic";
+
+/** One search after the other: the id clock is shared and the pckt pacing too. */
+async function fillInBackground(ids: string[]): Promise<void> {
+  for (const id of ids) {
+    const r = await pollWatch(id).catch((err) => ({ ok: false, error: String((err as Error)?.message ?? err) }));
+    if (!r.ok) console.warn("[vinted-monitor] first fill failed", { id, error: (r as { error?: string }).error });
+  }
+}
 const MAX_WATCHES = 60;
 
 /**
  * Create searches. `text` = what she typed or pasted: one search per line (words or Vinted links). The other
- * fields (category, price, sizes…) apply to all of them. Each new search is run once at once, so the first
- * listings show without waiting for the loop.
+ * fields (category, price, sizes…) apply to all of them. The new searches then fill their history (the last
+ * VINTED_HISTORY_HOURS, up to 20 Vinted pages each) one after the other in the background: the answer comes at once
+ * and the listings appear on the page as they arrive.
  */
 export async function POST(req: NextRequest) {
   try {
@@ -51,12 +60,14 @@ export async function POST(req: NextRequest) {
           maxPrice: rest.maxPrice ?? seed.maxPrice,
           minPrice: rest.minPrice ?? seed.minPrice,
           sourceUrl: seed.sourceUrl,
+          // Taken by the background fill below; the loop takes it back if that fill dies (deploy).
+          lastPolledAt: new Date(),
         } as never,
       });
       ids.push(watch.id);
     }
-    const results = await Promise.all(ids.map((id) => pollWatch(id)));
-    return NextResponse.json({ ok: true, created: ids.length, skipped: seeds.length - fresh.length, found: results.reduce((n, r) => n + r.kept, 0) });
+    void fillInBackground(ids);
+    return NextResponse.json({ ok: true, created: ids.length, skipped: seeds.length - fresh.length });
   } catch (err) {
     const message = String((err as Error)?.message ?? err);
     return NextResponse.json({ ok: false, error: (message.startsWith("pckt") ? "Vinted n'a pas répondu, réessaie." : message).slice(0, 300) }, { status: 400 });

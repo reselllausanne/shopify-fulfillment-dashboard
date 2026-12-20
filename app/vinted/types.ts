@@ -53,12 +53,14 @@ export type Hit = {
   profit: number | null;
   status: "NEW" | "SAVED" | "HIDDEN" | "BOUGHT";
   firstSeenAt: string;
+  /** Estimated upload time on Vinted. */
+  listedAt: string;
   itemUrl: string;
   checkoutUrl: string;
 };
 
 export type Settings = { ntfyTopic: string | null; resaleMarket: string; resaleCurrency: string; shippingEur: number; eurChfRate: number | null };
-export type Pace = { intervalSec: number; pollsToday: number; maxPollsPerDay: number; quiet: boolean; quietHours: { from: number; to: number } | null };
+export type Pace = { intervalSec: number; pollsToday: number; maxPollsPerDay: number; quiet: boolean; quietHours: { from: number; to: number } | null; historyHours: number };
 
 export async function api<T = Record<string, unknown>>(url: string, init?: { method?: string; body?: unknown }): Promise<T & { ok: boolean; error?: string }> {
   try {
@@ -93,4 +95,11 @@ export function ago(iso: string | null): string {
   if (s < 3600) return `il y a ${Math.floor(s / 60)} min`;
   if (s < 86_400) return `il y a ${Math.floor(s / 3600)} h`;
   return `il y a ${Math.floor(s / 86_400)} j`;
+}
+
+/** Upload time is estimated: "~" except for the last minutes. */
+export function listedAgo(iso: string): string {
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 600) return "à l'instant";
+  return `~${ago(iso).replace("il y a ", "")}`;
 }

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import { expandQueries, isQuiet, zurichDay } from "@/lib/vintedMonitor/core";
-import { currentIntervalSec, getSettings, maxPollsPerDay, quietHours, resaleCurrencyOf } from "@/lib/vintedMonitor/service";
+import { currentIntervalSec, getSettings, historyHours, maxPollsPerDay, quietHours, resaleCurrencyOf } from "@/lib/vintedMonitor/service";
 
 export const dynamic = "force-dynamic";
 
@@ -10,7 +10,7 @@ export async function GET() {
   const [watches, settings, counts, intervalSec] = await Promise.all([
     prisma.vintedWatch.findMany({ orderBy: [{ category: { sort: "asc", nulls: "last" } }, { name: "asc" }] }),
     getSettings(),
-    prisma.vintedHit.groupBy({ by: ["watchId"], where: { status: "NEW" }, _count: { _all: true } }),
+    prisma.vintedHit.groupBy({ by: ["watchId"], where: { status: "NEW", listedAt: { gte: new Date(Date.now() - historyHours() * 3_600_000) } }, _count: { _all: true } }),
     currentIntervalSec(),
   ]);
   const byWatch = new Map(counts.map((c) => [c.watchId, c._count._all]));
@@ -33,6 +33,6 @@ export async function GET() {
       shippingEur: Number(settings.shippingEur),
       eurChfRate: settings.eurChfRate === null ? null : Number(settings.eurChfRate),
     },
-    pace: { intervalSec, pollsToday: used, maxPollsPerDay: maxPollsPerDay(), quiet: isQuiet(new Date(), quietHours()), quietHours: quietHours() },
+    pace: { intervalSec, pollsToday: used, maxPollsPerDay: maxPollsPerDay(), quiet: isQuiet(new Date(), quietHours()), quietHours: quietHours(), historyHours: historyHours() },
   });
 }

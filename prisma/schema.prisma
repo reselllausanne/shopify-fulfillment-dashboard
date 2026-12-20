@@ -5720,6 +5720,8 @@ model VintedHit {
   profit         Decimal?  @db.Decimal(10, 2)
   /// NEW | SAVED | HIDDEN | BOUGHT
   status         String    @default("NEW")
+  /// Estimated upload time on Vinted (from the listing id, see IdClock in lib/vintedMonitor/core.ts).
+  listedAt       DateTime  @default(now())
   firstSeenAt    DateTime  @default(now())
   notifiedAt     DateTime?
 
@@ -5727,6 +5729,7 @@ model VintedHit {
 
   @@unique([watchId, itemId])
   @@index([status, firstSeenAt])
+  @@index([status, listedAt])
   @@schema("public")
 }
 
@@ -5742,6 +5745,8 @@ model VintedMonitorSettings {
   /// Day (Europe/Zurich, YYYY-MM-DD) and number of Vinted searches made that day.
   pollsDay     String?
   pollsToday   Int       @default(0)
+  /// Samples (time, highest listing id) the age of a listing is estimated from.
+  idClock      Json?
   eurChfRate   Decimal?  @db.Decimal(10, 5)
   eurChfAt     DateTime?
   updatedAt    DateTime  @updatedAt

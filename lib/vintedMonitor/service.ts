@@ -8,6 +8,7 @@
  *                                       interval stretches to fit: 23 searches → every 10 min.
  *   VINTED_MONITOR_MIN_INTERVAL_SEC     fastest polling of one watch (default 120)
  *   VINTED_MONITOR_QUIET_HOURS          "1-7" (default): nothing is checked from 01:00 to 07:00, Paris time; "off" = never
+ *   VINTED_HISTORY_HOURS                how far back a new search looks, and how old a listing can be to show (default 72)
  *   VINTED_EUR_CHF                      fallback rate when the ECB rate cannot be fetched (default 0.94)
  */
 import type { Prisma, VintedHit, VintedMonitorSettings, VintedWatch } from "@prisma/client";
@@ -15,7 +16,9 @@ import { prisma } from "@/app/lib/prisma";
 import { pcktClient } from "@/pckt/client";
 import { pcktCurrencyForMarket } from "@/pckt/config";
 import {
+  addClockSample,
   estimate,
+  estimateListedAt,
   expandQueries,
   isQuiet,
   isWorthIt,
@@ -30,6 +33,7 @@ import {
   vintedCheckoutUrl,
   vintedItemUrl,
   zurichDay,
+  type IdClock,
   type RefPrices,
   type VintedListing,
 } from "./core";
@@ -46,6 +50,14 @@ export function minIntervalSec(): number {
   const n = Number(process.env.VINTED_MONITOR_MIN_INTERVAL_SEC ?? 120);
   return Number.isFinite(n) && n >= 30 ? Math.floor(n) : 120;
 }
+
+export function historyHours(): number {
+  const n = Number(process.env.VINTED_HISTORY_HOURS ?? 72);
+  return Number.isFinite(n) && n >= 6 && n <= 240 ? n : 72;
+}
+
+/** A new search reads at most this many pages (50 listings each) per variant to fill its history. */
+const BACKFILL_MAX_PAGES = 20;
 
 export function quietHours(): { from: number; to: number } | null {
   const raw = String(process.env.VINTED_MONITOR_QUIET_HOURS ?? "1-7").trim();
@@ -184,20 +196,38 @@ export async function pollWatch(watchId: string): Promise<PollResult> {
     const firstPoll = watch.lastItemId === null;
     const variants = expandQueries(watch.query);
     if (variants.length === 0) variants.push(watch.query);
+    let clock = (settings.idClock as unknown as IdClock | null) ?? null;
+    const horizon = now.getTime() - historyHours() * 3_600_000;
     const byId = new Map<string, VintedListing>();
     let first = true;
     for (const q of variants) {
-      for (let page = 1; page <= 2; page += 1) {
+      // First check of a search: go back page after page until the listings are older than the history asked
+      // (Vinted stops at 20 pages). Afterwards: one page, two when the first one is entirely new.
+      const maxPages = firstPoll ? BACKFILL_MAX_PAGES : 2;
+      for (let page = 1; page <= maxPages; page += 1) {
         if (!first) await countPoll(now);
         first = false;
         const res = await pcktClient().searchVinted(q, { region: watch.region, language: "FR", perPage: 50, page });
         const rows = (res.items ?? []).map(parseSearchItem).filter((l): l is VintedListing => l !== null);
         for (const l of rows) if (!byId.has(l.itemId)) byId.set(l.itemId, l);
+        const organic = rows.filter((l) => !l.promoted);
+        if (page === 1 && organic.length > 0) {
+          const top = organic.reduce((m, l) => (biggerId(m, l.itemId) ? l.itemId : m), organic[0]!.itemId);
+          clock = addClockSample(clock, now.getTime(), top);
+        }
+        if (rows.length < 40) break;
+        if (firstPoll) {
+          // Median of the page rather than its oldest: "newest first" still mixes in a few old, bumped listings.
+          const ages = organic.map((l) => estimateListedAt(l.itemId, clock, now).getTime()).sort((x, y) => x - y);
+          if (ages.length === 0 || ages[Math.floor(ages.length / 2)]! < horizon) break;
+          continue;
+        }
         // A full page of listings all newer than the last check: more came out in between, read one page further.
-        const allNew = !firstPoll && rows.length >= 40 && rows.every((l) => l.promoted || biggerId(watch.lastItemId, l.itemId));
+        const allNew = organic.length > 0 && organic.every((l) => biggerId(watch.lastItemId, l.itemId));
         if (!allNew) break;
       }
     }
+    await prisma.vintedMonitorSettings.update({ where: { id: "default" }, data: { idClock: clock as unknown as Prisma.InputJsonValue } });
     const listings = Array.from(byId.values());
     const rules = rulesOf(watch);
     let refPrices = stockxRef;
@@ -223,14 +253,17 @@ export async function pollWatch(watchId: string): Promise<PollResult> {
     };
     const ctx = { resaleCurrency: resaleCurrencyOf(settings), eurToResale: rate, shippingEur: Number(settings.shippingEur) };
     let top = watch.lastItemId;
-    const kept: Array<{ l: VintedListing; est: ReturnType<typeof estimate>; isNew: boolean }> = [];
+    const kept: Array<{ l: VintedListing; est: ReturnType<typeof estimate>; isNew: boolean; listedAt: Date }> = [];
     for (const l of listings) {
       const isNew = !firstPoll && biggerId(watch.lastItemId, l.itemId);
-      if (biggerId(top, l.itemId)) top = l.itemId;
+      if (!l.promoted && biggerId(top, l.itemId)) top = l.itemId;
+      // Older than the history she wants (promoted old listings, bumped ones): not shown.
+      const listedAt = estimateListedAt(l.itemId, clock, now);
+      if (listedAt.getTime() < horizon) continue;
       if (refusal(l, rules)) continue;
       const est = estimate(l, resale, ctx);
       if (!isWorthIt(est, resale)) continue;
-      kept.push({ l, est, isNew });
+      kept.push({ l, est, isNew, listedAt });
     }
     const known = kept.length
       ? new Set((await prisma.vintedHit.findMany({ where: { watchId: watch.id, itemId: { in: kept.map((k) => k.l.itemId) } }, select: { itemId: true } })).map((h) => h.itemId))
@@ -267,6 +300,7 @@ export async function pollWatch(watchId: string): Promise<PollResult> {
             refCurrency: k.est.refCurrency,
             refBySize: k.est.refBySize,
             profit: k.est.profit,
+            listedAt: k.listedAt,
             notifiedAt,
           },
         })
@@ -353,9 +387,9 @@ export function startVintedMonitorLoop(): void {
             console.info("[vinted-monitor] poll", { watch: r.polled, ...r.result });
           }
         }
-        // Listings she neither kept nor bought are of no use after a week (they are sold or stale by then).
-        if (Math.random() < 0.005) {
-          await prisma.vintedHit.deleteMany({ where: { status: { in: ["NEW", "HIDDEN"] }, firstSeenAt: { lt: new Date(Date.now() - 7 * 86_400_000) } } });
+        // Listings she neither kept nor bought leave once past the history (a day of margin).
+        if (Math.random() < 0.01) {
+          await prisma.vintedHit.deleteMany({ where: { status: { in: ["NEW", "HIDDEN"] }, listedAt: { lt: new Date(Date.now() - (historyHours() + 24) * 3_600_000) } } });
         }
       }
     } catch (err) {
