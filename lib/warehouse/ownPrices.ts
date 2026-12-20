@@ -2,7 +2,7 @@ import { Prisma } from "@prisma/client";
 import type { WarehouseConn, WarehouseDb } from "./db";
 import { invalid, notFound } from "./errors";
 import { runOperation, type OperationResult } from "./operations";
-import { setUnitPrice } from "./pricing";
+import { OWN_PRICING_SCOPE, applyPartnerPricing, listPricingRules, marketForItems, refreshAutoPrices, requireAdmin, setUnitPrice, type PartnerPricingLine } from "./pricing";
 import type { ActorContext } from "./types";
 import { readCatalogPrices } from "./sales";
 
@@ -36,6 +36,14 @@ export type OwnPriceRow = {
   /** Cheapest price of a depositor's pair of the same variant, when one is for sale: the one the channel picks first if lower. */
   partnerPrice: number | null;
   lastReceivedAt: string | null;
+  /** Own pairs of this model and size already sold (whatever the channel). */
+  sold: number;
+  /** Lowest price another seller (StockX or a supplier feed) asks for the same pair, and who asks it. Null: none found. */
+  marketLowest: number | null;
+  marketOffers: number;
+  marketSource: string | null;
+  /** The automatic rule of the line (stay `amount` CHF or % under the lowest price), when there is one. */
+  rule: { mode: "UNDERCUT_CHF" | "UNDERCUT_PCT"; amount: number } | null;
   /**
    * Own pairs of the line that came back from a customer since our price was last set (or that never had one): the
    * return asks for a look at the price here; nothing is discounted by itself.
@@ -93,6 +101,9 @@ export async function listOwnPrices(
       CROSS JOIN LATERAL (${RETURNED_AT_SQL}) rt
       WHERE u."ownerKind" = 'OWN' AND u."presence" = 'PRESENT'
       GROUP BY u."itemId"),
+    sd AS (
+      SELECT u."itemId", count(*)::int AS "sold" FROM "WarehouseUnit" u
+      WHERE u."ownerKind" = 'OWN' AND u."presence" = 'OUT' AND u."outReason" = 'SOLD' GROUP BY u."itemId"),
     p AS (
       SELECT u."itemId", min(v."publicPrice")::float8 AS "partnerPrice"
       FROM "WarehouseUnit" u JOIN "WarehouseUnitPrice" v ON v."unitId" = u."id" AND v."status" = 'VALIDATED' AND v."publicPrice" > 0
@@ -100,13 +111,19 @@ export async function listOwnPrices(
       GROUP BY u."itemId")
     SELECT g."itemId", i."gtin", i."name" AS "itemName", i."brand" AS "itemBrand", i."styleCode" AS "itemStyleCode", i."sizeLabel" AS "itemSizeLabel",
            i."imageUrl" AS "itemImageUrl", g."present", g."sellable", g."ourPrice", g."mixed", p."partnerPrice", g."lastReceivedAt", g."returnedToPrice", g."lastReturnedAt",
-           count(*) OVER ()::int AS "total"
-    FROM g JOIN "WarehouseItem" i ON i."id" = g."itemId" LEFT JOIN p ON p."itemId" = g."itemId"
+           coalesce(sd."sold", 0)::int AS "sold", count(*) OVER ()::int AS "total"
+    FROM g JOIN "WarehouseItem" i ON i."id" = g."itemId" LEFT JOIN p ON p."itemId" = g."itemId" LEFT JOIN sd ON sd."itemId" = g."itemId"
     ${filter}
     ORDER BY i."name", i."sizeLabel", g."itemId" LIMIT ${limit} OFFSET ${offset}`);
   const catalog = await readCatalogPrices(rows.map((r) => r.gtin).filter((g): g is string => Boolean(g)), false);
-  const items = rows.map(({ total: _t, ...r }) => ({
+  const itemIds = rows.map((r) => r.itemId);
+  const [market, rules] = await Promise.all([marketForItems(conn, itemIds, { partnerId: OWN_PRICING_SCOPE }).catch(() => ({})), listPricingRules(conn, OWN_PRICING_SCOPE, itemIds).catch(() => ({}))]);
+  const items: OwnPriceRow[] = rows.map(({ total: _t, ...r }) => ({
     ...r,
+    marketLowest: (market as any)[r.itemId]?.lowest ?? null,
+    marketOffers: (market as any)[r.itemId]?.offers ?? 0,
+    marketSource: (market as any)[r.itemId]?.providerKey ?? null,
+    rule: (rules as any)[r.itemId] ? { mode: (rules as any)[r.itemId].mode, amount: Number((rules as any)[r.itemId].amount) } : null,
     ourPrice: r.ourPrice == null ? null : Number(r.ourPrice),
     partnerPrice: r.partnerPrice == null ? null : Number(r.partnerPrice),
     catalogPrice: catalogFor(catalog, r.gtin),
@@ -154,4 +171,83 @@ export async function setOwnItemPrice(
       WHERE "unitId" IN (${Prisma.join(units.map((u) => u.id))}) AND "status" IN ('PROPOSED', 'VALIDATED')`);
     return { itemId: input.itemId, units: units.length, publicPrice: null };
   });
+}
+
+/**
+ * The same gestures as a depositor's « Mes prix » for our own pairs: a fixed price, or an automatic rule (stay X CHF
+ * or X % under the lowest price, never more than 30 % under it, kept up to date by the auto-prices loop), or back to
+ * the catalogue price. Admin only. Rules and prices live in the depositor tables under OWN_PRICING_SCOPE.
+ */
+export async function applyOwnPricing(
+  db: WarehouseDb,
+  input: { opKey: string; itemIds: string[]; mode: "FIXED" | "UNDERCUT_CHF" | "UNDERCUT_PCT" | "CLEAR"; value?: number | string | null },
+  ctx: ActorContext
+): Promise<{ updated: number; units: number; lines: Pick<PartnerPricingLine, "itemId" | "newPublicPrice" | "market" | "skipped">[] }> {
+  requireAdmin(ctx, "Fixer un prix");
+  const ids = [...new Set((input.itemIds ?? []).filter(Boolean))].slice(0, 300);
+  if (ids.length === 0) throw invalid("Aucun modèle sélectionné.");
+  if (input.mode === "CLEAR") {
+    let units = 0;
+    for (const itemId of ids) {
+      const r = await setOwnItemPrice(db, { opKey: `${input.opKey}:${itemId}`, itemId, publicPrice: null }, ctx).catch(() => null);
+      if (r && "units" in r) units += r.units;
+    }
+    await db.$executeRaw(Prisma.sql`DELETE FROM "WarehousePricingRule" WHERE "partnerId" = ${OWN_PRICING_SCOPE} AND "itemId" IN (${Prisma.join(ids)})`);
+    return { updated: ids.length, units, lines: ids.map((itemId) => ({ itemId, newPublicPrice: null, market: null, skipped: null })) };
+  }
+  const r = await applyPartnerPricing(db, { opKey: input.opKey, partnerId: OWN_PRICING_SCOPE, itemIds: ids, mode: input.mode, value: input.value ?? "" }, ctx);
+  return { updated: r.updated, units: r.units, lines: r.lines.map((l) => ({ itemId: l.itemId, newPublicPrice: l.newPublicPrice, market: l.market, skipped: l.skipped })) };
+}
+
+/** Brings the automatic prices of our own pairs up to date with the market (throttled to 2 minutes unless forced). */
+export const refreshOwnAutoPrices = (db: WarehouseDb, opts: { force?: boolean } = {}) => refreshAutoPrices(db, OWN_PRICING_SCOPE, opts);
+
+export type OwnSaleRow = {
+  unitId: string;
+  itemName: string;
+  itemBrand: string | null;
+  itemStyleCode: string | null;
+  itemSizeLabel: string | null;
+  itemImageUrl: string | null;
+  soldAt: string;
+  /** Channel and order of the sale, when the exit came from an order (GALAXUS_DIRECT, SHOPIFY…). */
+  channel: string | null;
+  orderRef: string | null;
+  /** Price the pair was sold at, when the sale recorded it. */
+  priceChf: number | null;
+  /** The reason written at the exit, for the pairs that left without an order (« Bonnets… tous vendus »). */
+  note: string | null;
+};
+
+export type OwnSalesAnswer = { items: OwnSaleRow[]; total: number; revenueChf: number; pricedSales: number; last30Days: number };
+
+/** Sold pairs of our own stock, newest first, with the price recorded at the sale. Read only. */
+export async function listOwnSales(conn: WarehouseConn, input: { limit?: number; offset?: number } = {}): Promise<OwnSalesAnswer> {
+  const limit = Math.min(300, Math.max(1, input.limit ?? 100));
+  const offset = Math.max(0, input.offset ?? 0);
+  const rows = await conn.$queryRaw<any[]>(Prisma.sql`
+    SELECT u."id" AS "unitId", i."name" AS "itemName", i."brand" AS "itemBrand", i."styleCode" AS "itemStyleCode", i."sizeLabel" AS "itemSizeLabel",
+           i."imageUrl" AS "itemImageUrl", u."outAt" AS "soldAt", a."channel", a."orderRef", (a."terms"->>'priceChf')::float8 AS "priceChf",
+           CASE WHEN a."id" IS NULL THEN (SELECT m."reason" FROM "WarehouseMovement" m WHERE m."unitId" = u."id" AND m."type" = 'OUT' ORDER BY m."seq" DESC LIMIT 1) END AS "note"
+    FROM "WarehouseUnit" u
+    JOIN "WarehouseItem" i ON i."id" = u."itemId"
+    LEFT JOIN LATERAL (SELECT x."id", x."channel", x."orderRef", x."terms" FROM "WarehouseSaleAllocation" x WHERE x."unitId" = u."id" ORDER BY x."createdAt" DESC LIMIT 1) a ON true
+    WHERE u."ownerKind" = 'OWN' AND u."presence" = 'OUT' AND u."outReason" = 'SOLD'
+    ORDER BY u."outAt" DESC NULLS LAST, u."id" DESC LIMIT ${limit} OFFSET ${offset}`);
+  const tot = await conn.$queryRaw<{ total: number; revenue: number | null; priced: number; recent: number }[]>(Prisma.sql`
+    SELECT count(*)::int AS "total",
+           sum((a."terms"->>'priceChf')::float8) AS "revenue",
+           count(*) FILTER (WHERE a."terms"->>'priceChf' IS NOT NULL)::int AS "priced",
+           count(*) FILTER (WHERE u."outAt" >= now() - interval '30 days')::int AS "recent"
+    FROM "WarehouseUnit" u
+    LEFT JOIN LATERAL (SELECT x."terms" FROM "WarehouseSaleAllocation" x WHERE x."unitId" = u."id" ORDER BY x."createdAt" DESC LIMIT 1) a ON true
+    WHERE u."ownerKind" = 'OWN' AND u."presence" = 'OUT' AND u."outReason" = 'SOLD'`);
+  const t = tot[0];
+  return {
+    items: rows.map((r) => ({ ...r, soldAt: r.soldAt ? new Date(r.soldAt).toISOString() : "", priceChf: r.priceChf == null ? null : Number(r.priceChf) })),
+    total: t?.total ?? 0,
+    revenueChf: Math.round(Number(t?.revenue ?? 0) * 100) / 100,
+    pricedSales: t?.priced ?? 0,
+    last30Days: t?.recent ?? 0,
+  };
 }

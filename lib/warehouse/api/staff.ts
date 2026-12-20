@@ -1492,22 +1492,40 @@ const routes: StaffRoute[] = [
       }),
   },
   {
-    // Our own pairs: one price per model and size, else the catalogue price (admin).
+    // Our own pairs: one line per model and size, with the market and the automatic rule (admin).
     method: "GET",
     path: "own-prices",
-    handler: (c) =>
-      ownPrices.listOwnPrices(c.db, {
+    handler: async (c) => {
+      await ownPrices.refreshOwnAutoPrices(c.db).catch(() => undefined);
+      return ownPrices.listOwnPrices(c.db, {
         search: str(c.query.get("search")),
         only: str(c.query.get("only")) as any,
         limit: int(c.query.get("limit")),
         offset: int(c.query.get("offset")),
-      }),
+      });
+    },
   },
   {
+    // Sold pairs of our own stock, with the price recorded at the sale (admin).
+    method: "GET",
+    path: "own-sales",
+    handler: (c) => ownPrices.listOwnSales(c.db, { limit: int(c.query.get("limit")), offset: int(c.query.get("offset")) }),
+  },
+  {
+    // Fixed price, automatic rule (under the lowest price) or back to the catalogue price, for one or several models.
     method: "POST",
-    path: "own-prices/item",
+    path: "own-prices/apply",
     handler: (c) =>
-      ownPrices.setOwnItemPrice(c.db, { opKey: reqStr(c.body.opKey, "opKey"), itemId: reqStr(c.body.itemId, "Modèle"), publicPrice: c.body.publicPrice ?? null, note: str(c.body.note) ?? null }, c.ctx),
+      ownPrices.applyOwnPricing(
+        c.db,
+        {
+          opKey: reqStr(c.body.opKey, "opKey"),
+          itemIds: Array.isArray(c.body.itemIds) ? c.body.itemIds.map(String) : [],
+          mode: reqStr(c.body.mode, "Méthode") as any,
+          value: c.body.value ?? null,
+        },
+        c.ctx
+      ),
   },
   {
     method: "POST",

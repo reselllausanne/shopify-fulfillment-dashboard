@@ -197,7 +197,7 @@ export default function WarehouseOverviewPage() {
             byType.map(([type, n]) => <Stat key={type} label={exceptionLabel(type)} value={n} tone="amber" />)
           )}
           {o.returnsToPrice > 0 ? (
-            <Link href="/warehouse/prix?only=RETURNED" className="mt-3 block text-sm font-medium text-amber-700 underline dark:text-amber-400">
+            <Link href="/admin/prix-stock?only=RETURNED" className="mt-3 block text-sm font-medium text-amber-700 underline dark:text-amber-400">
               {o.returnsToPrice} paire{o.returnsToPrice > 1 ? "s" : ""} revenue{o.returnsToPrice > 1 ? "s" : ""} d&apos;un client : prix à revoir (Prix du stock)
             </Link>
           ) : null}
