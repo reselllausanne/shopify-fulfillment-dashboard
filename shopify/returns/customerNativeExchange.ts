@@ -645,7 +645,7 @@ export async function openNativeCustomerExchange(input: {
       email: {
         to: input.customerEmail,
         customMessage:
-          "Votre échange est enregistré. Réglez la différence pour recevoir votre étiquette de retour.",
+          "Votre échange est enregistré. Le montant à payer correspond uniquement à la différence de prix : les articles que vous gardez sont déjà payés (ligne « Déjà payé »). Dès le paiement reçu, vous recevez votre étiquette de retour.",
       },
     });
     assertNoErrors(
