@@ -2,7 +2,7 @@ import { Prisma } from "@prisma/client";
 import type { WarehouseConn, WarehouseDb } from "./db";
 import { invalid, notFound } from "./errors";
 import { runOperation, type OperationResult } from "./operations";
-import { setUnitPrice } from "./pricing";
+import { OWN_PRICING_SCOPE, applyPartnerPricing, listPricingRules, marketForItems, refreshAutoPrices, requireAdmin, setUnitPrice, type PartnerPricingLine } from "./pricing";
 import type { ActorContext } from "./types";
 import { readCatalogPrices } from "./sales";
 
@@ -36,6 +36,12 @@ export type OwnPriceRow = {
   /** Cheapest price of a depositor's pair of the same variant, when one is for sale: the one the channel picks first if lower. */
   partnerPrice: number | null;
   lastReceivedAt: string | null;
+  /** Lowest price another seller (StockX or a supplier feed) asks for the same pair, and who asks it. Null: none found. */
+  marketLowest: number | null;
+  marketOffers: number;
+  marketSource: string | null;
+  /** The automatic rule of the line (stay `amount` CHF or % under the lowest price), when there is one. */
+  rule: { mode: "UNDERCUT_CHF" | "UNDERCUT_PCT"; amount: number } | null;
   /**
    * Own pairs of the line that came back from a customer since our price was last set (or that never had one): the
    * return asks for a look at the price here; nothing is discounted by itself.
@@ -105,8 +111,14 @@ export async function listOwnPrices(
     ${filter}
     ORDER BY i."name", i."sizeLabel", g."itemId" LIMIT ${limit} OFFSET ${offset}`);
   const catalog = await readCatalogPrices(rows.map((r) => r.gtin).filter((g): g is string => Boolean(g)), false);
-  const items = rows.map(({ total: _t, ...r }) => ({
+  const itemIds = rows.map((r) => r.itemId);
+  const [market, rules] = await Promise.all([marketForItems(conn, itemIds, { partnerId: OWN_PRICING_SCOPE }).catch(() => ({})), listPricingRules(conn, OWN_PRICING_SCOPE, itemIds).catch(() => ({}))]);
+  const items: OwnPriceRow[] = rows.map(({ total: _t, ...r }) => ({
     ...r,
+    marketLowest: (market as any)[r.itemId]?.lowest ?? null,
+    marketOffers: (market as any)[r.itemId]?.offers ?? 0,
+    marketSource: (market as any)[r.itemId]?.providerKey ?? null,
+    rule: (rules as any)[r.itemId] ? { mode: (rules as any)[r.itemId].mode, amount: Number((rules as any)[r.itemId].amount) } : null,
     ourPrice: r.ourPrice == null ? null : Number(r.ourPrice),
     partnerPrice: r.partnerPrice == null ? null : Number(r.partnerPrice),
     catalogPrice: catalogFor(catalog, r.gtin),
@@ -155,3 +167,32 @@ export async function setOwnItemPrice(
     return { itemId: input.itemId, units: units.length, publicPrice: null };
   });
 }
+
+/**
+ * The same gestures as a depositor's « Mes prix » for our own pairs: a fixed price, or an automatic rule (stay X CHF
+ * or X % under the lowest price, never more than 30 % under it, kept up to date by the auto-prices loop), or back to
+ * the catalogue price. Admin only. Rules and prices live in the depositor tables under OWN_PRICING_SCOPE.
+ */
+export async function applyOwnPricing(
+  db: WarehouseDb,
+  input: { opKey: string; itemIds: string[]; mode: "FIXED" | "UNDERCUT_CHF" | "UNDERCUT_PCT" | "CLEAR"; value?: number | string | null },
+  ctx: ActorContext
+): Promise<{ updated: number; units: number; lines: Pick<PartnerPricingLine, "itemId" | "newPublicPrice" | "market" | "skipped">[] }> {
+  requireAdmin(ctx, "Fixer un prix");
+  const ids = [...new Set((input.itemIds ?? []).filter(Boolean))].slice(0, 300);
+  if (ids.length === 0) throw invalid("Aucun modèle sélectionné.");
+  if (input.mode === "CLEAR") {
+    let units = 0;
+    for (const itemId of ids) {
+      const r = await setOwnItemPrice(db, { opKey: `${input.opKey}:${itemId}`, itemId, publicPrice: null }, ctx).catch(() => null);
+      if (r && "units" in r) units += r.units;
+    }
+    await db.$executeRaw(Prisma.sql`DELETE FROM "WarehousePricingRule" WHERE "partnerId" = ${OWN_PRICING_SCOPE} AND "itemId" IN (${Prisma.join(ids)})`);
+    return { updated: ids.length, units, lines: ids.map((itemId) => ({ itemId, newPublicPrice: null, market: null, skipped: null })) };
+  }
+  const r = await applyPartnerPricing(db, { opKey: input.opKey, partnerId: OWN_PRICING_SCOPE, itemIds: ids, mode: input.mode, value: input.value ?? "" }, ctx);
+  return { updated: r.updated, units: r.units, lines: r.lines.map((l) => ({ itemId: l.itemId, newPublicPrice: l.newPublicPrice, market: l.market, skipped: l.skipped })) };
+}
+
+/** Brings the automatic prices of our own pairs up to date with the market (throttled to 2 minutes unless forced). */
+export const refreshOwnAutoPrices = (db: WarehouseDb, opts: { force?: boolean } = {}) => refreshAutoPrices(db, OWN_PRICING_SCOPE, opts);

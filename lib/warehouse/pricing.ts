@@ -28,7 +28,7 @@ function money(value: unknown, label: string, opts: { nullable?: boolean } = {})
 }
 
 /** Agreements and prices are staff gestures (one staff level since 2026-12-10); a partner session never reaches here. */
-function requireAdmin(ctx: ActorContext, what: string): void {
+export function requireAdmin(ctx: ActorContext, what: string): void {
   if (ctx.role !== "admin" && ctx.role !== "logistics" && ctx.role !== "system") {
     throw new WarehouseError("FORBIDDEN", `${what} : réservé au personnel.`, 403);
   }
@@ -286,8 +286,22 @@ export function computeStockxProposal(input: {
 
 type PricedUnit = { id: string; itemId: string; ownerKind: string; ownerPartnerId: string | null; presence: string };
 
+/**
+ * Our own stock (ownerKind OWN) is priced like a depositor's: same modes, same automatic rules, same market reference.
+ * It stands in the partner functions under this reserved id (no Partner row, no agreement, no commission).
+ */
+export const OWN_PRICING_SCOPE = "__OWN__";
+
+/** The pairs a pricing scope covers: the pairs of one depositor, or all of our own. `a` is the table alias, "" for none. */
+export function scopedUnits(scope: string, a = "u"): Prisma.Sql {
+  const col = (c: string) => Prisma.raw(a ? `${a}."${c}"` : `"${c}"`);
+  return scope === OWN_PRICING_SCOPE
+    ? Prisma.sql`${col("ownerKind")} = 'OWN'`
+    : Prisma.sql`${col("ownerPartnerId")} = ${scope} AND ${col("ownerKind")} = 'PARTNER'`;
+}
+
 async function agreementTermsTx(tx: WarehouseTx, partnerId: string | null) {
-  if (!partnerId) return null;
+  if (!partnerId || partnerId === OWN_PRICING_SCOPE) return null;
   const rows = await tx.$queryRaw<{ id: string; commissionRate: string | null; fixedFee: string | null; currency: string; pricingBasisIs: any; pricingFactor: string | null }[]>(
     Prisma.sql`SELECT "id", "commissionRate"::text AS "commissionRate", "fixedFee"::text AS "fixedFee", "currency", "pricingBasisIs", "pricingFactor"::text AS "pricingFactor"
                FROM "WarehouseDepositAgreement" WHERE "partnerId" = ${partnerId} AND "status" = 'ACTIVE' LIMIT 1`
@@ -778,7 +792,7 @@ async function planPartnerPricing(conn: WarehouseConn, input: PartnerPricingInpu
     SELECT u."itemId", count(*)::int AS "units", max(v."publicPrice")::text AS "current"
     FROM "WarehouseUnit" u
     LEFT JOIN "WarehouseUnitPrice" v ON v."unitId" = u."id" AND v."status" = 'VALIDATED'
-    WHERE u."ownerPartnerId" = ${input.partnerId} AND u."ownerKind" = 'PARTNER' AND u."presence" <> 'OUT' AND u."itemId" IN (${Prisma.join(ids)})
+    WHERE ${scopedUnits(input.partnerId)} AND u."presence" <> 'OUT' AND u."itemId" IN (${Prisma.join(ids)})
     GROUP BY u."itemId"`);
   // Only the market modes need the market (a « Je reçois » price must not wait for it).
   const needsMarket = input.mode === "MARKET" || isAuto(input.mode);
@@ -821,9 +835,9 @@ async function writePricesTx(tx: WarehouseTx, input: PartnerPricingInput, terms:
   // One round trip each, whatever the number of models (mass edit): lock the pairs, retire their prices, insert the new ones.
   const pairs = await tx.$queryRaw<PricedUnit[]>(Prisma.sql`
     SELECT "id", "itemId", "ownerKind", "ownerPartnerId", "presence" FROM "WarehouseUnit"
-    WHERE "ownerPartnerId" = ${input.partnerId} AND "ownerKind" = 'PARTNER' AND "itemId" IN (${Prisma.join(priced.map((l) => l.itemId))}) AND "presence" <> 'OUT'
+    WHERE ${scopedUnits(input.partnerId, "")} AND "itemId" IN (${Prisma.join(priced.map((l) => l.itemId))}) AND "presence" <> 'OUT'
     ORDER BY "id" FOR UPDATE`);
-  const note = `Fixé par le déposant (${input.mode}${input.mode === "FIXED" ? "" : ` ${plan.value}`})`.slice(0, 500);
+  const note = `${input.partnerId === OWN_PRICING_SCOPE ? "Fixé par nous" : "Fixé par le déposant"} (${input.mode}${input.mode === "FIXED" ? "" : ` ${plan.value}`})`.slice(0, 500);
   const byItem = new Map(priced.map((l) => [l.itemId, l]));
   const now = new Date();
   const values = pairs.map((unit) => {
@@ -831,7 +845,7 @@ async function writePricesTx(tx: WarehouseTx, input: PartnerPricingInput, terms:
     const b = computeBreakdown(Number(line.newPublicPrice), terms);
     const basis = fromMarket ? line.market : null;
     return Prisma.sql`(${randomUUID()}, ${unit.id}, ${unit.itemId}, ${terms?.id ?? null}, ${currency}, ${b.publicPrice}::numeric, ${b.sellerNet}::numeric,
-      ${b.fees}::numeric, ${b.margin}::numeric, ${fromMarket ? "PARTNER_MARKET" : "PARTNER"}, ${basis}::numeric, ${fromMarket ? "CHF" : null},
+      ${b.fees}::numeric, ${b.margin}::numeric, ${fromMarket ? "PARTNER_MARKET" : input.partnerId === OWN_PRICING_SCOPE ? "MANUAL" : "PARTNER"}, ${basis}::numeric, ${fromMarket ? "CHF" : null},
       ${null}, ${null}, ${null}::timestamp, ${null}::numeric, 'VALIDATED', ${note}, ${ctx.role}, ${ctx.operatorId ?? null}, ${now})`;
   });
   if (pairs.length) {
