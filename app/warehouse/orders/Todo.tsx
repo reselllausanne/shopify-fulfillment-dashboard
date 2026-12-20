@@ -27,6 +27,15 @@ const KIND: Record<TodoIssueKind, { label: string; tone: "red" | "amber" | "slat
 };
 const ORDER: TodoIssueKind[] = ["SUPPLIER_CANCELLED", "TO_BUY", "LATE", "ARRIVED_UNSCANNED", "NO_TRACKING", "OLD"];
 const chf = (v: number | null) => (v == null ? "—" : `${Math.round(v)} CHF`);
+
+/** Delivery to Switzerland / France of a shop offer, and how we know (its page, its Shopify settings, Google). */
+function DeliveryChip({ d }: { d?: { CH: boolean | null; FR: boolean | null; source: string } | null }) {
+  const how = d?.source === "google" ? "Google la montre aux acheteurs de ce pays" : d?.source === "shopify" ? "liste des pays de la boutique (Shopify)" : "fiche produit de la boutique";
+  if (!d) return <Chip tone="amber" title="La boutique ne dit pas où elle livre : vérifier avant d'acheter">livraison CH/FR à vérifier</Chip>;
+  if (d.CH) return <Chip tone="green" title={how}>livre en Suisse</Chip>;
+  if (d.FR) return <Chip tone="blue" title={how}>livre en France</Chip>;
+  return <Chip tone="slate" title={how}>ne livre ni CH ni FR</Chip>;
+}
 const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("fr-CH", { day: "2-digit", month: "2-digit", timeZone: "Europe/Zurich" }) : null);
 const JSON_HEADERS = { "content-type": "application/json" };
 
@@ -643,10 +652,10 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo, search, extr
             {shops.u.task?.bestBuyChf != null ? ` Meilleur achat StockX connu : ${chf(shops.u.task.bestBuyChf)}.` : ""}
           </p>
           {!shops.result ? (
-            <Loading label="Recherche des boutiques, puis lecture de chaque fiche produit (jusqu'à 30 secondes)…" />
+            <Loading label="Recherche des boutiques dans 8 pays, puis lecture de chaque fiche produit (jusqu'à une minute)…" />
           ) : !shops.result.ok ? (
             <Notice tone="amber">{shops.result.error}</Notice>
-          ) : shops.result.offers.length === 0 ? (
+          ) : shops.result.offers.length === 0 && !shops.result.listings?.length ? (
             <EmptyState title="Aucune boutique ne vend ce code-barres.">
               {shops.result.checked > 0 ? `${shops.result.checked} fiche(s) de boutique lue(s).` : "Google ne connaît aucune boutique pour cet article."}
             </EmptyState>
@@ -664,9 +673,14 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo, search, extr
                           {o.seller}
                           {o.isSelf ? <Chip tone="slate" className="ml-1.5">nous</Chip> : null}
                         </span>
-                        <span className="tabular-nums">{o.price != null ? `${o.price.toFixed(2)} ${o.currency ?? "(devise à vérifier)"}` : "prix sur la boutique"}</span>
+                        <span className="tabular-nums">
+                          {o.price != null ? `${o.price.toFixed(2)} ${o.currency ?? "(devise à vérifier)"}` : "prix sur la boutique"}
+                          {o.priceChf != null && o.currency !== "CHF" ? <span className="ml-1 text-xs text-slate-500 dark:text-slate-400">≈ {chf(o.priceChf)}</span> : null}
+                          {o.shipChf != null ? <span className="ml-1 text-xs text-slate-500 dark:text-slate-400">+ port {chf(o.shipChf)}</span> : null}
+                        </span>
+                        <DeliveryChip d={o.delivery} />
                         {o.verdict === "GTIN_IN_STOCK" ? <Chip tone="green" title={o.evidence}>code-barres identique, en stock</Chip> : o.verdict === "SIZE_IN_STOCK" ? <Chip tone="blue" title={o.evidence}>taille {o.sizeSeen ?? ""} vue en stock</Chip> : <Chip tone="amber" title={o.evidence}>code-barres vu, stock non vérifié</Chip>}
-                        {o.price != null && o.currency === "CHF" && shops.u.task?.bestBuyChf != null && o.price < shops.u.task.bestBuyChf ? <Chip tone="green">moins cher que StockX</Chip> : null}
+                        {o.priceChf != null && shops.u.task?.bestBuyChf != null && o.priceChf < shops.u.task.bestBuyChf ? <Chip tone="green">moins cher que StockX</Chip> : null}
                         {o.title ? <span className="min-w-0 flex-1 truncate text-xs text-slate-500 dark:text-slate-400" title={o.title}>{o.title}</span> : null}
                         {o.checkoutUrl ? (
                           <a
@@ -682,6 +696,25 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo, search, extr
                         <Btn size="sm" className="ml-auto" onClick={() => setEntering({ u: shops.u, form: emptySupply(shops.u, o.seller) })}>
                           Acheté ici
                         </Btn>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
+              {shops.result.listings?.length ? (
+                <section>
+                  <h3 className="mb-1 text-sm font-semibold text-slate-900 dark:text-slate-100">Autres pistes Google Shopping, tous pays (non vérifiées)</h3>
+                  <ul className="divide-y divide-slate-100 text-sm dark:divide-slate-800">
+                    {shops.result.listings.map((l, i) => (
+                      <li key={`${l.seller}-${i}`} className="flex flex-wrap items-center gap-3 py-1.5">
+                        <span className="min-w-[10rem] font-semibold">{l.seller ?? "Boutique"}</span>
+                        <span className="tabular-nums">{l.priceChf != null ? `≈ ${chf(l.priceChf)}` : "prix à voir"}</span>
+                        {l.title ? <span className="min-w-0 flex-1 truncate text-xs text-slate-500 dark:text-slate-400" title={l.title}>{l.title}</span> : null}
+                        {l.url ? (
+                          <a className="text-sm underline" href={l.url} target="_blank" rel="noopener noreferrer" title="Taille, stock et livraison à vérifier sur la boutique">
+                            {l.searchLink ? "Chercher →" : "Voir →"}
+                          </a>
+                        ) : null}
                       </li>
                     ))}
                   </ul>

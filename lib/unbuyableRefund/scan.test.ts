@@ -122,3 +122,40 @@ describe("runPass", () => {
     expect(r.errors[0].text).toContain("Gorgias 503");
   });
 });
+
+describe("searched elsewhere before any refund", () => {
+  const found = { seller: "SporTipTop", priceChf: 193, shipChf: 20, url: "https://shop.example/p", where: "CH" as const };
+
+  it("a pair found elsewhere is not refunded: a person buys it, the phone is told", async () => {
+    const alertFound = vi.fn(async () => undefined);
+    const d = deps([item(1)], { elsewhere: vi.fn(async () => ({ searched: true, paid: true, found })), alertFound });
+    const r = await runPass(d, live, NOW);
+    expect(d.refund).not.toHaveBeenCalled();
+    expect(r.people[0].text).toContain("Trouvée ailleurs : SporTipTop");
+    expect(alertFound).toHaveBeenCalledWith(expect.objectContaining({ unitId: "unit-1" }), found);
+  });
+
+  it("nothing found: refunded as before", async () => {
+    const d = deps([item(1)], { elsewhere: vi.fn(async () => ({ searched: true, paid: false, found: null })) });
+    const r = await runPass(d, live, NOW);
+    expect(d.refund).toHaveBeenCalledTimes(1);
+    expect(r.refunded).toHaveLength(1);
+  });
+
+  it("never refunds a pair nobody searched for; at most 3 paid searches a pass", async () => {
+    const elsewhere = vi.fn(async (_c: Candidate, allowPaid: boolean) => (allowPaid ? { searched: true, paid: true, found: null } : { searched: false, paid: false, found: null }));
+    const d = deps([item(1), item(2), item(3), item(4)], { elsewhere });
+    const r = await runPass(d, { ...live, maxPerPass: 10 }, NOW);
+    expect(elsewhere.mock.calls.map((c) => c[1])).toEqual([true, true, true, false]);
+    expect(d.refund).toHaveBeenCalledTimes(3);
+    expect(r.waiting.map((w) => w.text).join(" ")).toContain("Recherche dans les autres boutiques au prochain passage");
+  });
+
+  it("searches while waiting too, so a person can buy before the refund date", async () => {
+    const elsewhere = vi.fn(async () => ({ searched: true, paid: true, found }));
+    const d = deps([item(1, { cancelMailSentAt: ago(1) })], { elsewhere });
+    const r = await runPass(d, live, NOW);
+    expect(elsewhere).toHaveBeenCalledTimes(1);
+    expect(r.people).toHaveLength(1);
+  });
+});

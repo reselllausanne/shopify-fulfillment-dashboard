@@ -597,6 +597,22 @@ export async function fulfillmentByLineId(ids: string[]): Promise<Map<string, st
   return map;
 }
 
+const cleanSize = (raw: string | null | undefined): string =>
+  stripUsTitlePrefix(String(raw ?? "")).replace(/^EU\s*/i, "").trim();
+
+/**
+ * EU size of a cancelled line to re-buy. Some old lines carry no Shopify size (title "… - 45 1/3"): fall back to
+ * the size the first StockX buy used, then to the size at the end of the SKU ("IE7165-45 1/3").
+ */
+export function rebuySizeEU(m: { shopifySizeEU?: string | null; stockxSizeEU?: string | null; shopifySku?: string | null }): string {
+  const own = cleanSize(m.shopifySizeEU);
+  if (own) return own;
+  const stx = cleanSize(m.stockxSizeEU);
+  if (/^\d/.test(stx)) return stx;
+  const tail = /-(\d{2}(?:[.,]5| [12]\/3)?)$/.exec(String(m.shopifySku ?? "").trim());
+  return tail ? tail[1].replace(",", ".") : "";
+}
+
 export async function buildCancelRebuyJobs(opts: {
   sinceDays?: number;
   log?: (msg: string) => void;
@@ -638,6 +654,7 @@ export async function buildCancelRebuyJobs(opts: {
     shopifyProductTitle: true,
     shopifySku: true,
     shopifySizeEU: true,
+    stockxSizeEU: true,
     shopifyCreatedAt: true,
     shopifyTotalPrice: true,
     stockxStatus: true,
@@ -695,7 +712,7 @@ export async function buildCancelRebuyJobs(opts: {
       continue;
     }
     const sku = m.shopifySku ?? "";
-    const sizeEU = stripUsTitlePrefix(String(m.shopifySizeEU ?? "")).replace(/^EU\s*/i, "").trim();
+    const sizeEU = rebuySizeEU(m);
     if (!sku || !sizeEU) {
       log(`rebuy skip ${m.shopifyOrderName}: no_sku_or_size`);
       await rebuySkip("no_sku_or_size", sku || null);
@@ -724,7 +741,7 @@ export async function buildCancelRebuyJobs(opts: {
   const { precheckStockxBuyability } = await import("@/lib/stockxAutoCheckout/precheckAvailability");
   for (const m of ready) {
     const sku = m.shopifySku ?? "";
-    const sizeEU = stripUsTitlePrefix(String(m.shopifySizeEU ?? "")).replace(/^EU\s*/i, "").trim();
+    const sizeEU = rebuySizeEU(m);
     const slug = await urlKeyForSku(sku, m.shopifyProductTitle);
     if (!slug) continue;
     const lineStatus = fulfilled.get(m.shopifyLineItemId) ?? fulfilled.get(m.shopifyLineItemId.replace(/\D/g, ""));

@@ -62,6 +62,8 @@ export type UnbuyableFacts = {
   buyerLookedAt?: Date | null;
   /** When this code started (deploy): the buyer gets a look with the rules of this version before any refund. */
   since?: Date | null;
+  /** A shop elsewhere sells it, delivers to CH/FR, within the 10 % loss (lib/unbuyableRefund/elsewhere.ts). */
+  foundElsewhere?: { seller: string; priceChf: number; shipChf: number | null; where: "CH" | "FR" } | null;
 };
 
 export type UnbuyableDecision =
@@ -85,6 +87,12 @@ export function decideUnbuyable(f: UnbuyableFacts, cfg: Pick<UnbuyableConfig, "a
     return f.canMail
       ? { act: "MAIL_FIRST", dueAt: autoRefundDue(f.now, cfg.afterDays) }
       : { act: "PERSON", reason: "Aucun achat StockX lié : impossible d'écrire le mail automatique." };
+  }
+  // Found in a shop elsewhere: a person buys it; no refund while that offer stands.
+  if (f.foundElsewhere) {
+    const e = f.foundElsewhere;
+    const ship = e.shipChf != null ? ` + port ${Math.round(e.shipChf)} CHF` : "";
+    return { act: "PERSON", reason: `Trouvée ailleurs : ${e.seller}, ≈ ${Math.round(e.priceChf)} CHF${ship}, livre ${e.where === "CH" ? "en Suisse" : "en France"}. L'acheter et lier l'achat : pas de remboursement tant que cette offre existe.` };
   }
   const dueAt = autoRefundDue(f.cancelMailSentAt, cfg.afterDays);
   if (f.now.getTime() < dueAt.getTime()) return { act: "WAIT", reason: "Recherche d'un autre vendeur.", dueAt };

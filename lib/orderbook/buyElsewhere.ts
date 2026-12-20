@@ -1,4 +1,5 @@
 import { MARKET_COUNTRY, SERPAPI_KEY } from "@/market-pricing/config";
+import { chfRates, currencyOfPriceText, toChf } from "@/lib/fx/chf";
 
 /**
  * Where else a pair can be bought, with proof. Google (through SerpAPI) only says which shops talk about an
@@ -31,7 +32,40 @@ export type BuyableOffer = {
   /** Short words for the screen: what was checked and how. */
   evidence: string;
   isSelf: boolean;
+  /** The price in Swiss francs (converted at the ECB rate when the shop sells in another currency). */
+  priceChf?: number | null;
+  /** Whether the shop delivers to Switzerland and France, and how we know; null when nothing says. */
+  delivery?: Delivery | null;
+  /** Shipping to Switzerland (else France) in CHF, when the shop's page gives it. */
+  shipChf?: number | null;
 };
+
+/**
+ * Delivery to Switzerland / France. true: the shop says so (its page or its Shopify settings) or Google shows the
+ * offer to buyers in that country; false: the shop's own list leaves the country out; null: nothing says.
+ */
+export type Delivery = { CH: boolean | null; FR: boolean | null; source: "page" | "shopify" | "google" };
+
+/** Countries searched on Google Shopping when none are given: ours first, then the shops that ship to us. */
+export const DEFAULT_COUNTRIES = ["ch", "fr", "de", "it", "at", "gb", "nl", "us"];
+
+export function countriesFromEnv(env: NodeJS.ProcessEnv = process.env): string[] {
+  const raw = String(env.BUY_ELSEWHERE_COUNTRIES ?? "").trim();
+  const list = raw ? raw.split(",").map((c) => c.trim().toLowerCase()).filter((c) => /^[a-z]{2}$/.test(c)) : DEFAULT_COUNTRIES;
+  return list.length ? [...new Set(list)] : [MARKET_COUNTRY.toLowerCase()];
+}
+
+/** A list of country codes read as delivery to CH / FR. */
+export function deliveryFromCountries(countries: string[] | null | undefined, source: Delivery["source"]): Delivery | null {
+  if (!countries?.length) return null;
+  const set = new Set(countries.map((c) => c.trim().toUpperCase()));
+  return { CH: set.has("CH"), FR: set.has("FR"), source };
+}
+
+/** Delivers to Switzerland or France, as far as we know. */
+export function deliversChOrFr(d: Delivery | null | undefined): boolean {
+  return Boolean(d && (d.CH || d.FR));
+}
 
 /** A plain Google Shopping listing: a lead, not checked. */
 /** `searchLink`: the url is a search for the article, not the shop's own page of it. */
@@ -64,6 +98,10 @@ export type BuyElsewhereOptions = {
   serpKey?: string | null;
   /** Ask Google for the sellers of its shopping products when a listing has no merchant link (one call each). */
   deep?: boolean;
+  /** Google Shopping countries (gl codes). Default: ours only; countriesFromEnv() for the wide search. */
+  countries?: string[];
+  /** CHF per unit of each currency (tests); default the ECB rates. */
+  rates?: Record<string, number>;
   log?: (line: string) => void;
 };
 
@@ -328,7 +366,31 @@ export function jsonLdBlocks(html: string): unknown[] {
   return out;
 }
 
-export type LdOffer = { title: string | null; url: string | null; price: number | null; currency: string | null; inStock: boolean; gtins: string[]; sizes: string[] };
+export type LdOffer = { title: string | null; url: string | null; price: number | null; currency: string | null; inStock: boolean; gtins: string[]; sizes: string[]; shipsTo?: string[] | null; shipRates?: Record<string, { value: number; currency: string | null }> };
+
+/**
+ * Countries an offer's structured data says it ships to (OfferShippingDetails → shippingDestination), with the
+ * shipping price of each when the shop gives it.
+ */
+export function shippingOf(offer: Json): { countries: string[] | null; rates: Record<string, { value: number; currency: string | null }> } {
+  const out: string[] = [];
+  const rates: Record<string, { value: number; currency: string | null }> = {};
+  for (const d of asArray(offer.shippingDetails as Json | Json[] | undefined)) {
+    if (!isObj(d)) continue;
+    const rate = isObj(d.shippingRate) ? d.shippingRate : null;
+    const value = rate ? Number(typeof rate.value === "string" ? rate.value.replace(",", ".") : rate.value) : NaN;
+    for (const dest of asArray(d.shippingDestination as Json | Json[] | undefined)) {
+      if (!isObj(dest)) continue;
+      for (const c of asArray(dest.addressCountry as unknown)) {
+        const code = (typeof c === "string" ? c : isObj(c) ? str(c.name) ?? str(c["@id"]) : null)?.trim().toUpperCase();
+        if (!code || !/^[A-Z]{2}$/.test(code)) continue;
+        out.push(code);
+        if (Number.isFinite(value) && value >= 0 && !(code in rates)) rates[code] = { value, currency: rate ? str(rate.currency)?.toUpperCase() ?? null : null };
+      }
+    }
+  }
+  return { countries: out.length ? [...new Set(out)] : null, rates };
+}
 
 const PRODUCT_TYPES = new Set(["Product", "ProductGroup", "ProductModel", "IndividualProduct", "SomeProducts", "Vehicle"]);
 const GTIN_KEYS = ["gtin13", "gtin12", "gtin14", "gtin8", "gtin", "isbn", "sku", "mpn", "productID"];
@@ -402,6 +464,7 @@ export function jsonLdOffers(html: string): LdOffer[] {
         inStock: /InStock|InStoreOnly|OnlineOnly/i.test(availability),
         gtins: [...new Set([...ctx.gtins, ...gtinsOf(o), ...(item ? gtinsOf(item) : [])])],
         sizes: [...new Set([...ctx.sizes, ...(item ? sizesOf(item) : []), ...(ctx.title ? [ctx.title] : [])])],
+        ...((sh) => ({ shipsTo: sh.countries, shipRates: sh.rates }))(shippingOf(o)),
       });
     }
     for (const v of asArray(p.hasVariant as Json | Json[] | undefined)) if (isObj(v)) visitProduct(v, { ...ctx, title: ctx.title });
@@ -603,7 +666,9 @@ type Candidate = { url: string; seller: string | null; title: string | null };
  * One shop page, read: what it sells of our article. Shopify first (its variants are the truth), then the
  * page's structured data, then the barcode merely seen on the page.
  */
-async function verifyPage(f: Fetcher, c: Candidate, want: { gtin: string | null; name: string; size: string | null }, timeoutMs: number, log?: (l: string) => void): Promise<{ offer: BuyableOffer | null; fetched: boolean }> {
+type ShopMeta = { ships_to_countries?: string[] };
+
+async function verifyPage(f: Fetcher, c: Candidate, want: { gtin: string | null; name: string; size: string | null }, timeoutMs: number, log?: (l: string) => void, rates: Record<string, number> = {}): Promise<{ offer: BuyableOffer | null; fetched: boolean }> {
   const host = hostOf(c.url);
   if (!host) return { offer: null, fetched: false };
   const page = await fetchPage(f, c.url, timeoutMs);
@@ -634,9 +699,12 @@ async function verifyPage(f: Fetcher, c: Candidate, want: { gtin: string | null;
         log?.(`${host}: ${m.evidence}`);
         return { offer: null, fetched: true };
       }
+      // Every Shopify shop publishes the countries it ships to.
+      const meta = await fetchJsonAt<ShopMeta>(f, `${origin}/meta.json`, timeoutMs);
       return {
         fetched: true,
         offer: {
+          delivery: deliveryFromCountries(meta?.ships_to_countries, "shopify"),
           seller: c.seller ?? host,
           title: product.title ?? c.title,
           url: `${origin}/products/${h}`,
@@ -661,9 +729,13 @@ async function verifyPage(f: Fetcher, c: Candidate, want: { gtin: string | null;
       return { offer: null, fetched: true };
     }
     const url = ld.offer.url && /^https?:\/\//i.test(ld.offer.url) ? ld.offer.url : ld.offer.url?.startsWith("/") ? `${origin}${ld.offer.url}` : page.url;
+    const shipRate = ld.offer.shipRates?.CH ?? ld.offer.shipRates?.FR ?? null;
     return {
       fetched: true,
-      offer: { seller: c.seller ?? host, title: ld.offer.title ?? c.title, url: page.url, checkoutUrl: url, direct: false, verdict: ld.verdict, price: ld.offer.price, currency: ld.offer.currency ?? currencyFromHtml, sizeSeen: ld.sizeSeen, evidence: ld.evidence, isSelf },
+      offer: {
+        delivery: deliveryFromCountries(ld.offer.shipsTo, "page"),
+        shipChf: shipRate ? toChf(shipRate.value, shipRate.currency ?? ld.offer.currency ?? currencyFromHtml, rates) : null,
+        seller: c.seller ?? host, title: ld.offer.title ?? c.title, url: page.url, checkoutUrl: url, direct: false, verdict: ld.verdict, price: ld.offer.price, currency: ld.offer.currency ?? currencyFromHtml, sizeSeen: ld.sizeSeen, evidence: ld.evidence, isSelf },
     };
   }
 
@@ -688,7 +760,7 @@ export async function findBuyableOffers(input: BuyElsewhereInput, opts: BuyElsew
   const key = opts.serpKey === undefined ? SERPAPI_KEY ?? null : opts.serpKey;
   const serpTimeout = opts.serpTimeoutMs ?? 10_000;
   const pageTimeout = opts.pageTimeoutMs ?? 8_000;
-  const maxHosts = opts.maxHosts ?? 10;
+  const maxHosts = opts.maxHosts ?? ((opts.countries?.length ?? 1) > 1 ? 20 : 10);
   const deadline = Date.now() + (opts.budgetMs ?? 32_000);
   const log = opts.log;
   const notes: string[] = [];
@@ -696,10 +768,16 @@ export async function findBuyableOffers(input: BuyElsewhereInput, opts: BuyElsew
   const size = input.sizeLabel?.trim() || sizeFromName(input.name);
   const gtinDigits = gtinKey(input.gtin) ? String(input.gtin).replace(/\D/g, "") : null;
   const want = { gtin: gtinDigits, name, size };
-  const gl = MARKET_COUNTRY.toLowerCase();
-  const serp = (params: Record<string, string>) => `https://serpapi.com/search.json?${new URLSearchParams({ ...params, gl, hl: "fr", api_key: key ?? "" }).toString()}`;
+  const home = MARKET_COUNTRY.toLowerCase();
+  const countries = [...new Set((opts.countries?.length ? opts.countries : [home]).map((c) => c.toLowerCase()))];
+  const ratesP = opts.rates ? Promise.resolve(opts.rates) : chfRates(f as typeof fetch);
+  const serpIn = (gl: string, params: Record<string, string>) => `https://serpapi.com/search.json?${new URLSearchParams({ ...params, gl, hl: "fr", api_key: key ?? "" }).toString()}`;
+  const serp = (params: Record<string, string>) => serpIn(home, params);
 
-  const shoppingP: Promise<SerpShoppingResponse | null> = key && name ? fetchJsonAt<SerpShoppingResponse>(f, serp({ engine: "google_shopping", q: name, currency: "CHF" }), serpTimeout) : Promise.resolve(null);
+  // Google Shopping in every country asked: a shop shown to buyers of a country says it delivers there.
+  const shoppingP: Promise<Array<{ gl: string; res: SerpShoppingResponse | null }>> = key && name
+    ? Promise.all(countries.map(async (gl) => ({ gl, res: await fetchJsonAt<SerpShoppingResponse>(f, serpIn(gl, { engine: "google_shopping", q: name, ...(gl === home ? { currency: "CHF" } : {}) }), serpTimeout) })))
+    : Promise.resolve([]);
   const webP: Promise<SerpWebResponse | null> = key && gtinDigits ? fetchJsonAt<SerpWebResponse>(f, serp({ engine: "google", q: `"${gtinDigits}"`, num: "10" }), serpTimeout) : Promise.resolve(null);
   const shops = [...new Set([...(opts.shops ?? []), ...envShops()])];
   const suggestP = Promise.all(
@@ -710,20 +788,41 @@ export async function findBuyableOffers(input: BuyElsewhereInput, opts: BuyElsew
         })
       : []
   );
-  const [shopping, web, suggested] = await Promise.all([shoppingP, webP, suggestP]);
+  const [shoppingByCountry, web, suggested, rates] = await Promise.all([shoppingP, webP, suggestP, ratesP]);
+  const shopping = shoppingByCountry.find((s) => s.gl === home)?.res ?? shoppingByCountry[0]?.res ?? null;
   if (!key) notes.push("Clé SerpAPI absente : seules les boutiques connues ont été interrogées.");
   // "No results" is an ordinary answer for a barcode nobody wrote on a page; other errors are worth a word.
   const noResults = /hasn't returned any results/i;
   if (shopping?.error && !noResults.test(shopping.error)) notes.push(`Google Shopping n'a pas répondu (${shopping.error}).`);
   if (web?.error && !noResults.test(web.error)) notes.push(`La recherche Google sur le code-barres n'a pas répondu (${web.error}).`);
 
-  // Google Shopping listings: leads, kept when they look like the article.
-  const rows = (shopping?.shopping_results ?? []).filter((r) => !r.second_hand_condition && !BLOCKED.test(`${r.source ?? ""} ${r.link ?? ""}`));
+  // Google Shopping listings of every country: leads, kept when they look like the article.
+  type Row = SerpShopping & { gl: string };
+  const rows: Row[] = shoppingByCountry
+    .flatMap(({ gl, res }) => (res?.shopping_results ?? []).map((r) => ({ ...r, gl })))
+    .filter((r) => !r.second_hand_condition && !BLOCKED.test(`${r.source ?? ""} ${r.link ?? ""}`));
   const kept = rows.filter((r) => looksLikeArticle(name, r.title));
   const dropped = rows.length - kept.length;
-  const priceOf = (r: SerpShopping) => (typeof r.extracted_price === "number" ? r.extracted_price : parseChf(r.price));
+  /** Shops (name and host) Google shows to the buyers of each country. */
+  const shownIn = new Map<string, Set<string>>();
+  for (const r of kept) {
+    const set = shownIn.get(r.gl) ?? new Set<string>();
+    if (r.source) set.add(sellerKey(r.source));
+    const h = hostOf(merchantLink(r.link));
+    if (h) set.add(h.replace(/^www\./, ""));
+    shownIn.set(r.gl, set);
+  }
+  const shown = (gl: string, seller: string | null, url: string | null) => {
+    const set = shownIn.get(gl);
+    if (!set) return false;
+    const h = hostOf(url)?.replace(/^www\./, "");
+    return Boolean((seller && set.has(sellerKey(seller))) || (h && set.has(h)));
+  };
+  const localPrice = (r: SerpShopping) => (typeof r.extracted_price === "number" ? r.extracted_price : parseChf(r.price));
+  const currencyOf = (r: Row) => currencyOfPriceText(r.price) ?? (r.gl === home ? "CHF" : null);
+  const priceOf = (r: Row) => toChf(localPrice(r), currencyOf(r), rates);
   // One line per shop: its cheapest listing (StockX alone would fill the list, one line per country).
-  const perShop = new Map<string, SerpShopping>();
+  const perShop = new Map<string, Row>();
   for (const r of [...kept].sort((a, b) => (priceOf(a) ?? Infinity) - (priceOf(b) ?? Infinity))) {
     if (!((priceOf(r) ?? 0) > 0)) continue;
     const shop = sellerKey(r.source) || `${r.title}`;
@@ -731,7 +830,7 @@ export async function findBuyableOffers(input: BuyElsewhereInput, opts: BuyElsew
   }
   const cheapest = [...perShop.values()];
   /** The shop's own link of a listing, learnt from Google's product page. */
-  const storeLinks = new Map<SerpShopping, string>();
+  const storeLinks = new Map<Row, string>();
 
   // Candidate shop pages, one per host.
   const candidates: Candidate[] = [];
@@ -770,10 +869,20 @@ export async function findBuyableOffers(input: BuyElsewhereInput, opts: BuyElsew
       skipped += 1;
       return { offer: null, fetched: false };
     }
-    return verifyPage(f, c, want, pageTimeout, log);
+    return verifyPage(f, c, want, pageTimeout, log, rates);
   });
   if (skipped) notes.push(`${skipped} boutique(s) non lue(s), temps écoulé.`);
-  const offers = rankOffers(results.map((r) => r.offer).filter((o): o is BuyableOffer => Boolean(o)));
+  const offers = rankOffers(
+    results
+      .map((r) => r.offer)
+      .filter((o): o is BuyableOffer => Boolean(o))
+      .map((o) => {
+        const currency = o.currency ?? (/\.ch$/i.test(hostOf(o.url) ?? "") ? "CHF" : null);
+        // No word from the shop itself: Google showing it to Swiss or French buyers is the proof left.
+        const google: Delivery | null = shownIn.size && (shown("ch", o.seller, o.url) || shown("fr", o.seller, o.url)) ? { CH: shown("ch", o.seller, o.url) || null, FR: shown("fr", o.seller, o.url) || null, source: "google" } : null;
+        return { ...o, priceChf: toChf(o.price, currency, rates), delivery: o.delivery ?? google };
+      })
+  );
   const checked = results.filter((r) => r.fetched).length;
   if (hosts.has("galaxus.ch") || hosts.has("digitec.ch")) notes.push("Galaxus liste aussi nos propres offres : vérifier le vendeur sur la page.");
   const listings: ShopListing[] = cheapest.map((r): ShopListing => {

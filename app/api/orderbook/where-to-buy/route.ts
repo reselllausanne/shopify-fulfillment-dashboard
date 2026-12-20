@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/app/lib/prisma";
 import { getStaffRoleFromRequest } from "@/app/lib/staffAuth";
-import { exactOffers, findBuyableOffers, type BuyableOffer, type Verdict } from "@/lib/orderbook/buyElsewhere";
+import { countriesFromEnv, exactOffers, findBuyableOffers, type BuyableOffer, type ShopListing, type Verdict } from "@/lib/orderbook/buyElsewhere";
 import { isFresh, readFreshSearch, recordSearch, whereToBuyKey, type StoredSearch } from "@/lib/orderbook/buyElsewhereStore";
 import { SERPAPI_KEY } from "@/market-pricing/config";
 import { aubonneShelfForGtin } from "@/lib/aubonne/opportunity";
@@ -24,6 +24,8 @@ export type WhereToBuyResult =
       /** Shop pages that were opened and read. */
       checked: number;
       notes: string[];
+      /** Google Shopping listings of every country searched, cheapest first: leads a person checks. */
+      listings: ShopListing[];
     }
   | { ok: false; error: string };
 
@@ -32,7 +34,7 @@ const cache = new Map<string, Fresh>();
 const NO_STORE = { "Cache-Control": "no-store" };
 
 function toFresh(r: StoredSearch, cached: boolean, want: { gtin: string | null; name: string }): Fresh {
-  return { ok: true, offers: exactOffers(r.offers, want), query: r.query, size: r.size, cached, at: r.at, checked: r.checked, notes: r.notes };
+  return { ok: true, offers: exactOffers(r.offers, want), query: r.query, size: r.size, cached, at: r.at, checked: r.checked, notes: r.notes, listings: r.listings.filter((l) => !l.isSelf).sort((a, b) => (a.priceChf ?? Infinity) - (b.priceChf ?? Infinity)).slice(0, 15) };
 }
 
 /**
@@ -74,13 +76,14 @@ export async function GET(req: NextRequest) {
 
   if (!SERPAPI_KEY && !String(process.env.BUY_ELSEWHERE_SHOPS ?? "").trim()) {
     if (aubonne) {
-      const only: Fresh = { ok: true, offers: [aubonne], query: name, size, cached: false, at: new Date().toISOString(), checked: 0, notes: ["Recherche Google non configurée sur ce serveur : seul le magasin Nike Aubonne est proposé."] };
+      const only: Fresh = { ok: true, offers: [aubonne], query: name, size, cached: false, at: new Date().toISOString(), checked: 0, notes: ["Recherche Google non configurée sur ce serveur : seul le magasin Nike Aubonne est proposé."], listings: [] };
       return NextResponse.json(only satisfies WhereToBuyResult, { headers: { "Cache-Control": "no-store" } });
     }
     return NextResponse.json({ ok: false, error: "Recherche de boutiques non configurée sur ce serveur (clé SerpAPI absente)." }, { status: 503 });
   }
   try {
-    const r = await findBuyableOffers({ gtin: gtin || null, name, sizeLabel: size });
+    // Google Shopping of every country of BUY_ELSEWHERE_COUNTRIES (Théo 2026-12-20: "Google Shopping monde").
+    const r = await findBuyableOffers({ gtin: gtin || null, name, sizeLabel: size }, { countries: countriesFromEnv(), budgetMs: 45_000 });
     const at = new Date();
     const fresh = toFresh({ ...r, at: at.toISOString() }, false, { gtin: gtin || null, name });
     cache.set(key, fresh);
