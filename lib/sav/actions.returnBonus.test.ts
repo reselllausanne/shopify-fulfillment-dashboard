@@ -1,5 +1,5 @@
 /**
- * Store credit +5 % on a return: the return refunds the paid price, the bonus is credited apart, once.
+ * Store credit +10 CHF on a return: the return refunds the paid price, the bonus is credited apart, once.
  * The journal is an in-memory table that keeps the opKey unique and the updatedAt of every write, like Postgres does,
  * so double clicks and retries race for real. The shop is a fake that keeps the store credit it was asked for.
  * Nothing here reaches a real shop or a real base.
@@ -153,7 +153,7 @@ function setup(opts: { enabled?: boolean } = {}) {
       const amount = String(variables.creditInput.creditAmount.amount);
       if (step === "ok") {
         const t = credit(amount, "ADJUSTMENT");
-        return { data: { storeCreditAccountCredit: { storeCreditAccountTransaction: { id: t.id, amount: t.amount, account: { id: "gid://shopify/StoreCreditAccount/3", balance: { amount: "157.50", currencyCode: "CHF" } } }, userErrors: [] } } };
+        return { data: { storeCreditAccountCredit: { storeCreditAccountTransaction: { id: t.id, amount: t.amount, account: { id: "gid://shopify/StoreCreditAccount/3", balance: { amount: "160.00", currencyCode: "CHF" } } }, userErrors: [] } } };
       }
       if (step === "refuse") return { data: { storeCreditAccountCredit: { storeCreditAccountTransaction: null, userErrors: [{ field: ["creditInput"], message: "Store credit limit exceeded" }] } } };
       if (step === "throttled") return { data: null, errors: [{ message: "Throttled", extensions: { code: "THROTTLED" } }] };
@@ -189,7 +189,7 @@ function setup(opts: { enabled?: boolean } = {}) {
   return { actions, shop, gql, refundReturn, notify, enabled, bonusesCredited };
 }
 
-const refundAsk = (opKey = "op-key-credit-1") => ({ orderName: "#8101", kind: "RETURN_REFUND" as const, returnId: "r1", method: "STORE_CREDIT" as const, opKey, expectedAmount: 157.5 });
+const refundAsk = (opKey = "op-key-credit-1") => ({ orderName: "#8101", kind: "RETURN_REFUND" as const, returnId: "r1", method: "STORE_CREDIT" as const, opKey, expectedAmount: 160 });
 const retryAsk = { orderName: "#8101", returnId: "r1" };
 const bonusRow = () => journal.rows.find((r) => r.opKey === returnBonusKey("r1")) ?? null;
 const refundRow = () => journal.rows.find((r) => r.mode === "RETURN_STORE_CREDIT") ?? null;
@@ -204,22 +204,22 @@ beforeEach(() => {
 });
 
 describe("store credit refund of a return: happy path", () => {
-  it("the return refunds 150.00, then the bonus of 7.50 is credited apart, each with its journal row", async () => {
+  it("the return refunds 150.00, then the bonus of 10.00 is credited apart, each with its journal row", async () => {
     const { actions, refundReturn, gql, notify, bonusesCredited } = setup();
     const p = await actions.preview(refundAsk(), "sav");
     expect(p.methods).toEqual([
       { label: "Remboursement en avoir", amount: 150 },
-      { label: "Bonus avoir 5 %", amount: 7.5 },
+      { label: "Bonus avoir", amount: 10 },
     ]);
     expect(gql).not.toHaveBeenCalled();
 
     const done = await actions.execute(refundAsk(), "sav");
-    expect(done.message).toBe("Avoir de 157.50 CHF créé pour le client : 150.00 CHF remboursés par le retour et 7.50 CHF de bonus.");
-    expect(done.bonus).toMatchObject({ status: "DONE", amount: 7.5, currency: "CHF", error: null });
+    expect(done.message).toBe("Avoir de 160.00 CHF créé pour le client : 150.00 CHF remboursés par le retour et 10.00 CHF de bonus.");
+    expect(done.bonus).toMatchObject({ status: "DONE", amount: 10, currency: "CHF", error: null });
     expect(refundReturn).toHaveBeenCalledTimes(1);
     expect(refundReturn.mock.calls[0][0]).toMatchObject({ method: "store_credit", amount: 150 });
     expect(bonusesCredited()).toBe(1);
-    expect(gql).toHaveBeenCalledWith(expect.stringContaining("storeCreditAccountCredit"), { id: "gid://shopify/Customer/77", creditInput: { creditAmount: { amount: "7.50", currencyCode: "CHF" } } }, { estimatedQueryCost: 10, maxAttempts: 1 });
+    expect(gql).toHaveBeenCalledWith(expect.stringContaining("storeCreditAccountCredit"), { id: "gid://shopify/Customer/77", creditInput: { creditAmount: { amount: "10.00", currencyCode: "CHF" } } }, { estimatedQueryCost: 10, maxAttempts: 1 });
     // The bonus is asked only once the refund row says DONE.
     expect(refundRow()).toMatchObject({ status: "DONE", amount: new Prisma.Decimal("150.00") });
     expect(refundRow()!.updatedAt.getTime()).toBeLessThan(bonusRow()!.createdAt.getTime());
@@ -231,8 +231,8 @@ describe("store credit refund of a return: happy path", () => {
     await actions.execute(refundAsk(), "sav");
     const { listSavActions } = await import("./actions");
     const rows = await listSavActions(["#8101"]);
-    expect(rows.find((r) => r.mode === "RETURN_STORE_CREDIT")).toMatchObject({ amount: 150, returnId: "r1", bonusDue: 7.5, status: "DONE" });
-    expect(rows.find((r) => r.mode === "RETURN_CREDIT_BONUS")).toMatchObject({ amount: 7.5, returnId: "r1", bonusDue: null, status: "DONE" });
+    expect(rows.find((r) => r.mode === "RETURN_STORE_CREDIT")).toMatchObject({ amount: 150, returnId: "r1", bonusDue: 10, status: "DONE" });
+    expect(rows.find((r) => r.mode === "RETURN_CREDIT_BONUS")).toMatchObject({ amount: 10, returnId: "r1", bonusDue: null, status: "DONE" });
   });
   it("the refund through the return fails: no bonus is asked", async () => {
     const { actions, refundReturn, gql } = setup();
@@ -249,8 +249,8 @@ describe("the bonus fails after the refund went through", () => {
     const { actions, shop, refundReturn, notify, bonusesCredited } = setup();
     shop.plan = ["refuse"];
     const done = await actions.execute(refundAsk(), "sav");
-    expect(done.message).toBe("Remboursement en avoir de 150.00 CHF fait. Le bonus de 7.50 CHF n'a pas été crédité : La boutique a refusé le bonus : Store credit limit exceeded");
-    expect(done.bonus).toMatchObject({ status: "FAILED", amount: 7.5, error: "La boutique a refusé le bonus : Store credit limit exceeded" });
+    expect(done.message).toBe("Remboursement en avoir de 150.00 CHF fait. Le bonus de 10.00 CHF n'a pas été crédité : La boutique a refusé le bonus : Store credit limit exceeded");
+    expect(done.bonus).toMatchObject({ status: "FAILED", amount: 10, error: "La boutique a refusé le bonus : Store credit limit exceeded" });
     expect(done.action).toMatchObject({ status: "DONE", mode: "RETURN_STORE_CREDIT" });
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "SAV #8101 : 150.00 CHF, bonus pas crédité" }));
     expect(bonusRow()).toMatchObject({ status: "FAILED", result: { refused: true } });
@@ -258,14 +258,14 @@ describe("the bonus fails after the refund went through", () => {
 
     // A clear « no »: nothing was credited, the retry credits at once, without looking first.
     const retried = await actions.retryReturnBonus(retryAsk, "sav");
-    expect(retried).toMatchObject({ message: "Bonus de 7.50 CHF crédité sur le compte d'avoir du client.", bonus: { status: "DONE" }, repeated: false });
+    expect(retried).toMatchObject({ message: "Bonus de 10.00 CHF crédité sur le compte d'avoir du client.", bonus: { status: "DONE" }, repeated: false });
     expect(shop.lookups).toBe(0);
     expect(bonusesCredited()).toBe(1);
     expect(bonusRow()).toMatchObject({ status: "DONE", result: { attempts: 2 } });
 
     // Again: already credited, the shop is not asked.
     const again = await actions.retryReturnBonus(retryAsk, "sav");
-    expect(again).toMatchObject({ message: "Le bonus de 7.50 CHF est déjà crédité sur le compte d'avoir du client.", bonus: { status: "DONE" }, repeated: true });
+    expect(again).toMatchObject({ message: "Le bonus de 10.00 CHF est déjà crédité sur le compte d'avoir du client.", bonus: { status: "DONE" }, repeated: true });
     expect(shop.creditCalls).toBe(2);
     expect(bonusesCredited()).toBe(1);
     expect(refundReturn).toHaveBeenCalledTimes(1);
@@ -316,7 +316,7 @@ describe("the bonus fails after the refund went through", () => {
   });
   it("a credit of the same amount from before the first attempt is not taken for the bonus", async () => {
     const { actions, shop, bonusesCredited } = setup();
-    shop.movements.push({ id: "gid://shopify/StoreCreditAccountCreditTransaction/99", amount: { amount: "7.50", currencyCode: "CHF" }, createdAt: "2026-12-01T10:00:00Z", event: "ADJUSTMENT" });
+    shop.movements.push({ id: "gid://shopify/StoreCreditAccountCreditTransaction/99", amount: { amount: "10.00", currencyCode: "CHF" }, createdAt: "2026-12-01T10:00:00Z", event: "ADJUSTMENT" });
     shop.plan = ["unreached"];
     await actions.execute(refundAsk(), "sav");
     later(3);
@@ -417,9 +417,9 @@ describe("switched off, or not allowed", () => {
   });
   it("a card refund has no bonus: nothing is credited apart", async () => {
     const { actions, gql, refundReturn } = setup();
-    const done = await actions.execute({ ...refundAsk(), method: "CARD", expectedAmount: 142.5 }, "sav");
+    const done = await actions.execute({ ...refundAsk(), method: "CARD", expectedAmount: 150 }, "sav");
     expect(done.bonus).toBeNull();
-    expect(refundReturn.mock.calls[0][0]).toMatchObject({ method: "original", amount: 142.5 });
+    expect(refundReturn.mock.calls[0][0]).toMatchObject({ method: "original", amount: 150 });
     expect(gql).not.toHaveBeenCalled();
     expect(bonusRow()).toBeNull();
   });
@@ -432,9 +432,9 @@ describe("review of PR #730", () => {
     await actions.execute(refundAsk(), "sav"); // the answer never reached the screen
     const again = await actions.execute(refundAsk(), "sav");
     expect(again.repeated).toBe(true);
-    expect(again.bonus).toMatchObject({ status: "FAILED", amount: 7.5, returnId: "r1", error: "La boutique a refusé le bonus : Store credit limit exceeded" });
-    expect(again.message).toBe("Remboursement en avoir de 150.00 CHF déjà fait. Le bonus de 7.50 CHF n'est pas crédité : La boutique a refusé le bonus : Store credit limit exceeded");
-    expect(again.message).not.toMatch(/157\.50/);
+    expect(again.bonus).toMatchObject({ status: "FAILED", amount: 10, returnId: "r1", error: "La boutique a refusé le bonus : Store credit limit exceeded" });
+    expect(again.message).toBe("Remboursement en avoir de 150.00 CHF déjà fait. Le bonus de 10.00 CHF n'est pas crédité : La boutique a refusé le bonus : Store credit limit exceeded");
+    expect(again.message).not.toMatch(/160\.00/);
     expect(refundReturn).toHaveBeenCalledTimes(1);
     expect(shop.creditCalls).toBe(1);
     expect(bonusesCredited()).toBe(0);
@@ -443,7 +443,7 @@ describe("review of PR #730", () => {
     await actions.retryReturnBonus(retryAsk, "sav");
     const third = await actions.execute(refundAsk(), "sav");
     expect(third.bonus).toMatchObject({ status: "DONE" });
-    expect(third.message).toMatch(/157\.50 CHF/);
+    expect(third.message).toMatch(/160\.00 CHF/);
   });
   it("same key again while the bonus row is missing (cut before it was written): not credited, retry offered", async () => {
     const { actions } = setup();
@@ -454,7 +454,7 @@ describe("review of PR #730", () => {
   });
   it("a card refund asked again has no bonus state", async () => {
     const { actions } = setup();
-    const ask = { ...refundAsk(), method: "CARD" as const, expectedAmount: 142.5 };
+    const ask = { ...refundAsk(), method: "CARD" as const, expectedAmount: 150 };
     await actions.execute(ask, "sav");
     const again = await actions.execute(ask, "sav");
     expect(again).toMatchObject({ repeated: true, bonus: null, message: "Cette action a déjà été faite." });
@@ -466,7 +466,7 @@ describe("review of PR #730", () => {
     await actions.execute(refundAsk(), "sav");
     later(1);
     // Another return of the same customer, same price: its bonus is credited and recorded on its own row.
-    const other = { id: `gid://shopify/StoreCreditAccountCreditTransaction/${shop.movements.length + 1}`, amount: { amount: "7.50", currencyCode: "CHF" }, createdAt: now.toISOString(), event: "ADJUSTMENT" };
+    const other = { id: `gid://shopify/StoreCreditAccountCreditTransaction/${shop.movements.length + 1}`, amount: { amount: "10.00", currencyCode: "CHF" }, createdAt: now.toISOString(), event: "ADJUSTMENT" };
     shop.movements.push(other);
     journal.rows.push({ id: "other", opKey: returnBonusKey("r2"), mode: "RETURN_CREDIT_BONUS", action: "RETURN_REFUND", status: "DONE", orderName: "#8102", result: { returnId: "r2", customerId: "gid://shopify/Customer/77", transactionId: other.id }, createdAt: now, updatedAt: now });
     later(3);
@@ -483,7 +483,7 @@ describe("review of PR #730", () => {
     shop.plan = ["refuse", "unreached"];
     await actions.execute(refundAsk(), "sav"); // clear no: nothing credited
     later(60);
-    shop.movements.push({ id: "gid://shopify/StoreCreditAccountCreditTransaction/50", amount: { amount: "7.50", currencyCode: "CHF" }, createdAt: now.toISOString(), event: "ADJUSTMENT" });
+    shop.movements.push({ id: "gid://shopify/StoreCreditAccountCreditTransaction/50", amount: { amount: "10.00", currencyCode: "CHF" }, createdAt: now.toISOString(), event: "ADJUSTMENT" });
     later(60);
     expect((await actions.retryReturnBonus(retryAsk, "sav")).bonus.status).toBe("FAILED"); // unclear
     expect(Date.parse(bonusRow()!.result.firstUnclearAt)).toBeGreaterThanOrEqual(now.getTime());
@@ -521,7 +521,7 @@ describe("review of PR #730", () => {
     journal.rows.push({ id: "forged", opKey: returnBonusKey("r1"), mode: "GESTURE", action: "GESTURE", status: "DONE", orderName: "#8101", shopifyOrderId: "8101", result: null, createdAt: at, updatedAt: at });
     const done = await actions.execute(refundAsk(), "sav");
     expect(done.bonus).toMatchObject({ status: "FAILED", error: expect.stringMatching(/occupé par une autre action/) });
-    expect(done.message).not.toMatch(/157\.50/);
+    expect(done.message).not.toMatch(/160\.00/);
     await expect(actions.retryReturnBonus(retryAsk, "sav")).rejects.toMatchObject({ status: 422, message: expect.stringMatching(/occupé par une autre action/) });
     const again = await actions.execute(refundAsk(), "sav");
     expect(again.bonus).toMatchObject({ status: "FAILED", action: null });
@@ -536,8 +536,8 @@ describe("review of PR #730", () => {
     const done = await actions.execute(refundAsk(), "sav");
     expect(done.action).toMatchObject({ status: "DONE", mode: "RETURN_STORE_CREDIT" });
     expect(done.bonus).toMatchObject({ status: "FAILED", error: BONUS_SCOPE_MISSING });
-    expect(done.message).toBe(`Remboursement en avoir de 150.00 CHF fait. Le bonus de 7.50 CHF n'a pas été crédité : ${BONUS_SCOPE_MISSING}`);
-    expect(done.message).not.toMatch(/157\.50/);
+    expect(done.message).toBe(`Remboursement en avoir de 150.00 CHF fait. Le bonus de 10.00 CHF n'a pas été crédité : ${BONUS_SCOPE_MISSING}`);
+    expect(done.message).not.toMatch(/160\.00/);
     expect(BONUS_SCOPE_MISSING).toMatch(/droit Shopify manquant/);
     expect(bonusRow()).toMatchObject({ status: "FAILED", result: { refused: true } });
     // Scope added: the retry credits at once (nothing was credited, no lookup needed).

@@ -1,10 +1,11 @@
 /**
- * What a returned article gives back to the customer, by the rule Théo decided on 2026-12-09 (it replaces the
- * old 10 % fee):
+ * What a returned article gives back to the customer (rule of 2026-12-20):
  * - a voluntary return is accepted within 14 days of delivery: delivered on the 1st, asked on the 15th is still in
  *   time (day 14), on the 16th it is not (day 15). Days are counted on the Swiss calendar;
- * - back to the original payment (card, TWINT): 5 % return fee deducted;
- * - store credit: 5 % bonus added. The SAV always offers both;
+ * - back to the original payment (card, TWINT): full amount, no return fee, but the customer buys his return
+ *   label at the Post;
+ * - store credit (or an exchange): CHF 10 offered on top, and we pay the prepaid return label. The SAV always
+ *   offers both;
  * - delivered in the EU: back to the original payment in full, no fee.
  * An amount with a fee or a bonus is rounded to 0.05 CHF; a full refund stays exact (it is what was paid).
  *
@@ -17,8 +18,10 @@ export type ReturnFeePolicy = {
   windowDays: number;
   /** Deducted when the money goes back to the card / original payment. */
   cardFeePercent: number;
-  /** Added when the customer takes store credit instead. */
+  /** Added when the customer takes store credit instead (percent of the amount). */
   storeCreditBonusPercent: number;
+  /** Flat amount (in the order currency) added when the customer takes store credit. */
+  storeCreditBonusFlat: number;
   /** Delivered in the EU: no fee on the original payment. */
   euFullRefund: boolean;
   /** Delivered in the EU: store credit still carries the bonus. Not said in the rule of 2026-12-09: to confirm with Théo. */
@@ -27,8 +30,9 @@ export type ReturnFeePolicy = {
 
 export const RETURN_FEE_POLICY: ReturnFeePolicy = {
   windowDays: 14,
-  cardFeePercent: 5,
-  storeCreditBonusPercent: 5,
+  cardFeePercent: 0,
+  storeCreditBonusPercent: 0,
+  storeCreditBonusFlat: 10,
   euFullRefund: true,
   euStoreCreditBonus: true,
 };
@@ -49,12 +53,12 @@ export function isVoluntaryReturnReason(code: string | null | undefined): boolea
 
 /**
  * The fee policy of one return file (2026-12-17):
- * - a voluntary return: the rule as it stands (card −5 %, store credit +5 %, EU in full);
+ * - a voluntary return: the rule as it stands (card in full, store credit +5 %, EU in full);
  * - a defect or a wrong article (our fault): no fee on the card, the store credit bonus stays (the customer's choice);
  * - a parcel that came back undelivered (no Shopify return behind it): what was paid, in full, no fee and no bonus.
  */
 export function feePolicyFor(file: { reasonCode: string | null | undefined; undeliverable?: boolean | null }, policy: ReturnFeePolicy = RETURN_FEE_POLICY): ReturnFeePolicy {
-  if (file.undeliverable) return { ...policy, cardFeePercent: 0, storeCreditBonusPercent: 0 };
+  if (file.undeliverable) return { ...policy, cardFeePercent: 0, storeCreditBonusPercent: 0, storeCreditBonusFlat: 0 };
   if (!isVoluntaryReturnReason(file.reasonCode)) return { ...policy, cardFeePercent: 0 };
   return policy;
 }
@@ -153,8 +157,14 @@ export function quoteReturnRefund(input: ReturnRefundInput): ReturnRefundQuote {
   const days = daysSinceDelivery(input.deliveredAt, input.requestedAt ?? new Date());
   const feePercent = eu && policy.euFullRefund ? 0 : Math.max(0, policy.cardFeePercent);
   const bonusPercent = eu && !policy.euStoreCreditBonus ? 0 : Math.max(0, policy.storeCreditBonusPercent);
+  const bonusFlatCents = eu && !policy.euStoreCreditBonus ? 0 : Math.round(Math.max(0, policy.storeCreditBonusFlat ?? 0) * 100);
   const cardCents = feePercent > 0 ? Math.min(grossCents, roundCents((grossCents * (100 - feePercent)) / 100, currency)) : grossCents;
-  const creditCents = bonusPercent > 0 ? roundCents((grossCents * (100 + bonusPercent)) / 100, currency) : grossCents;
+  const creditCents =
+    grossCents <= 0
+      ? 0
+      : bonusPercent > 0
+        ? roundCents((grossCents * (100 + bonusPercent)) / 100, currency) + bonusFlatCents
+        : grossCents + bonusFlatCents;
   return {
     currency,
     gross: grossCents / 100,

@@ -1,5 +1,7 @@
 export type ReturnsLocale = "fr" | "en" | "de";
 
+export type ReturnsEntryRule = { tone: "green" | "red" | "neutral"; text: string };
+
 export type ReturnsCopy = {
   brand: string;
   pageTitle: string;
@@ -17,6 +19,11 @@ export type ReturnsCopy = {
   continue: string;
   checking: string;
   back: string;
+  /** Highlighted promo bar at the very top of the portal. */
+  promoBanner: string;
+  /** Conditions shown on the entry step, before anything starts (like Wethenew). */
+  entryRulesTitle: string;
+  entryRules: ReturnsEntryRule[];
   productsTitle: string;
   productsHint: string;
   noEligibleProducts: string;
@@ -26,6 +33,7 @@ export type ReturnsCopy = {
   returnPolicyExcluded: string;
   quantity: string;
   max: string;
+  orderedSizeLabel: string;
   reasonLabel: string;
   reasons: Record<string, string>;
   commentLabel: string;
@@ -50,40 +58,136 @@ export type ReturnsCopy = {
   orderHelpTitle: string;
   orderHelpIntro: string;
   orderHelpItems: string[];
+  pathTitle: string;
+  pathReturnTitle: string;
+  pathReturnHint: string;
+  /** Green line on the return card: store credit = free label + CHF 10. */
+  pathReturnBadgeCredit: string;
+  /** Red line on the return card: card refund = label at the customer's cost. */
+  pathReturnBadgeCard: string;
+  pathExchangeTitle: string;
+  pathExchangeHint: string;
+  /** Green line on the exchange card: free prepaid label. */
+  pathExchangeBadge: string;
+  exchangeModeTitle: string;
+  exchangeModeSize: string;
+  exchangeModeOther: string;
+  catalogSearchLabel: string;
+  catalogSearchPlaceholder: string;
+  catalogSearchEmpty: string;
+  catalogSearchLoading: string;
+  catalogBrowseLabel: string;
+  catalogResultsLabel: string;
+  catalogPickSize: string;
+  replacementLabel: string;
+  replacementLoading: string;
+  replacementNone: string;
+  replacementNoneOutOfStock: string;
+  exchangeMultiQtyHint: string;
+  replacementPickRequired: string;
+  exchangePriceDiffDue: string;
+  payExchangeDiff: string;
+  validateExchange: string;
+  successTitleExchange: string;
+  successBodyExchange: string;
+  successNextExchange: string[];
+  exchangePayBeforeLabelTitle: string;
+  exchangePayBeforeLabelBody: string;
+  /** Lead-in before mailto contact on payment-pending success. */
+  exchangePayBeforeLabelContact: string;
+  exchangeContactEmail: string;
+  /** One line after the pay button when label waits on payment. */
+  exchangePayBeforeLabelAfterPay: string;
+  exchangePayBeforeLabelNext: string[];
+  successRequestReceivedTitle: string;
+  successRequestReceivedBody: string;
+  successEmailHint: string;
+  successPayEmailHint: string;
+  exchangeCreditDue: string;
+  /** Our-fault reasons (wrong item, defect): apology panel + preference. */
+  problemTitle: string;
+  problemBody: string;
+  problemPhotoHint: string;
+  problemPrefTitle: string;
+  problemPrefReplacement: string;
+  problemPrefRefund: string;
+  problemSuccessHint: string;
+  confirmSummaryTitle: string;
+  confirmEditProducts: string;
+  confirmReason: string;
+  confirmReplacement: string;
+  /** Recap line: "Echange pour la {size}" */
+  confirmExchangeForSize: string;
+  confirmPathReturn: string;
+  confirmPathExchange: string;
+  /** Size picker: only show Δ vs ordered pair */
+  priceDiffSame: string;
+  priceDiffPlus: string;
+  priceDiffMinus: string;
+  confirmMoneyTitle: string;
+  confirmAmountDue: string;
+  confirmAmountSave: string;
+  confirmAmountEven: string;
+  confirmPayBeforeShip: string;
+  confirmRefundOriginal: string;
+  confirmRefundStoreCredit: string;
+  confirmRefundRuleHint: string;
+  confirmReturnRefundTitle: string;
+  confirmReturnRefundAmount: string;
+  /** Return path: how the customer wants the money back (required choice, nothing pre-selected). */
+  refundChoiceTitle: string;
+  refundChoiceRequired: string;
+  refundChoiceCredit: string;
+  refundChoiceCreditBadge: string;
+  refundChoiceCard: string;
+  refundChoiceCardBadge: string;
+  refundChoiceCardEu: string;
+  refundChoiceCreditShort: string;
+  refundChoiceCardShort: string;
+  returnAlreadyInProgress: string;
 };
 
 const REASONS_FR = {
-  SIZE_CHANGE: "Mauvaise taille",
-  CHANGE_OF_MIND: "Je change d'avis",
-  DEFECTIVE_ITEM: "Article abime ou defectueux",
-  WRONG_ITEM_RECEIVED: "Mauvais article recu",
-  NON_CONFORMITY: "Article pas conforme",
+  SIZE_TOO_SMALL: "Taille trop petite",
+  SIZE_TOO_LARGE: "Taille trop grande",
+  UNWANTED: "Changement d’avis",
+  NOT_AS_DESCRIBED: "Article non conforme à la description",
+  WRONG_ITEM: "Mauvais article reçu",
+  DEFECTIVE: "Article endommagé ou défectueux",
+  STYLE: "Style ne convient pas",
+  COLOR: "Couleur ne convient pas",
   OTHER: "Autre raison",
 };
 
 const REASONS_EN = {
-  SIZE_CHANGE: "Wrong size",
-  CHANGE_OF_MIND: "I changed my mind",
-  DEFECTIVE_ITEM: "Damaged or defective item",
-  WRONG_ITEM_RECEIVED: "Wrong item received",
-  NON_CONFORMITY: "Item not as described",
+  SIZE_TOO_SMALL: "Size was too small",
+  SIZE_TOO_LARGE: "Size was too large",
+  UNWANTED: "Changed my mind",
+  NOT_AS_DESCRIBED: "Item not as described",
+  WRONG_ITEM: "Wrong item received",
+  DEFECTIVE: "Damaged or defective",
+  STYLE: "Style",
+  COLOR: "Color",
   OTHER: "Other reason",
 };
 
 const REASONS_DE = {
-  SIZE_CHANGE: "Falsche Groesse",
-  CHANGE_OF_MIND: "Ich habe meine Meinung geaendert",
-  DEFECTIVE_ITEM: "Beschaedigter oder defekter Artikel",
-  WRONG_ITEM_RECEIVED: "Falscher Artikel erhalten",
-  NON_CONFORMITY: "Artikel nicht wie beschrieben",
+  SIZE_TOO_SMALL: "Groesse war zu klein",
+  SIZE_TOO_LARGE: "Groesse war zu gross",
+  UNWANTED: "Meinung geaendert",
+  NOT_AS_DESCRIBED: "Artikel nicht wie beschrieben",
+  WRONG_ITEM: "Falscher Artikel erhalten",
+  DEFECTIVE: "Beschaedigt oder defekt",
+  STYLE: "Stil",
+  COLOR: "Farbe",
   OTHER: "Anderer Grund",
 };
 
 export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
   fr: {
     brand: "Resell Lausanne",
-    pageTitle: "Demande de retours",
-    pageSubtitle: "Demandez votre retours en ligne rapidement",
+    pageTitle: "Resell Lausanne",
+    pageSubtitle: "",
     steps: { order: "1. Commande", products: "2. Article", confirm: "3. Confirmer" },
     langLabel: "Langue",
     orderNumberLabel: "Numero de commande",
@@ -97,7 +201,15 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     continue: "Continuer",
     checking: "Verification en cours...",
     back: "Retour",
-    productsTitle: "Quel article voulez-vous retourner ?",
+    promoBanner: "Échange ou avoir magasin : +10 CHF offerts sur votre avoir et étiquette de retour gratuite.",
+    entryRulesTitle: "Échange et retour, en clair",
+    entryRules: [
+      { tone: "green", text: "Échange ou avoir magasin : étiquette de retour offerte, et 10 CHF offerts en plus sur l'avoir." },
+      { tone: "red", text: "Remboursement sur votre carte : montant intégral, mais l'étiquette de retour est à votre charge (env. 7 CHF à la Poste)." },
+      { tone: "neutral", text: "14 jours après la livraison, paire non portée, dans sa boîte d'origine." },
+      { tone: "neutral", text: "Mauvais article ou défaut ? On prend tout en charge, étiquette offerte." },
+    ],
+    productsTitle: "Quel article est concerné ?",
     productsHint: "Cochez le ou les produits concernés.",
     noEligibleProducts: "Aucun article disponible pour un retour sur cette commande.",
     excludedTitle: "Articles non eligibles au retour",
@@ -108,7 +220,8 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
       "Aucun article de cette commande n'est eligible au retour en ligne (Soldes/promo ou prix > CHF 650).",
     quantity: "Quantite",
     max: "max",
-    reasonLabel: "Pourquoi retournez-vous ?",
+    orderedSizeLabel: "Taille",
+    reasonLabel: "Pourquoi ce retour ?",
     reasons: REASONS_FR,
     commentLabel: "Remarque",
     commentHint: "Facultatif",
@@ -124,14 +237,13 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     validating: "Envoi en cours...",
     selectOneProduct: "Cochez au moins un article.",
     successTitle: "Votre retour est enregistre",
-    successBody: "Prochaine etape : imprimez l'etiquette, emballez l'article, allez a la Poste.",
+    successBody: "Prochaine etape : suivez l'e-mail de confirmation.",
     successNextTitle: "Que faire maintenant ?",
     successNext: [
-      "Imprimez l'etiquette de retour.",
-      "Mettez l'article dans sa boite d'origine.",
-      "Collez l'etiquette sur le colis (bien visible).",
-      "Deposez le colis a la Poste.",
-      "Apres controle, vous recevez un avoir magasin.",
+      "Attendez notre e-mail de validation (1 a 2 jours ouvres) : il contient l'adresse de retour et, si vous avez choisi l'avoir, votre etiquette prepayee. N'envoyez rien avant.",
+      "Gardez la paire non portee, dans sa boite d'origine, avec tous ses accessoires.",
+      "Deposez le colis a la Poste. Avoir choisi : rien a payer. Remboursement carte : vous payez l'envoi au guichet.",
+      "Des que la paire est controlee, votre remboursement ou votre avoir (+10 CHF offerts) part.",
     ],
     downloadLabel: "Telecharger l'etiquette PDF",
     tracking: "Numero de suivi",
@@ -145,11 +257,110 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
       "Dans votre compte client > Mes commandes.",
       "Sur la facture PDF recue par e-mail.",
     ],
+    pathTitle: "Que voulez-vous faire ?",
+    pathReturnTitle: "Me faire rembourser",
+    pathReturnHint: "Avoir magasin ou remboursement sur votre carte.",
+    pathReturnBadgeCredit: "Avoir : +10 CHF offerts, étiquette offerte",
+    pathReturnBadgeCard: "Carte : étiquette à votre charge (env. 7 CHF)",
+    pathExchangeTitle: "Échanger ma paire",
+    pathExchangeHint: "Autre taille ou autre modèle, on s'occupe du reste.",
+    pathExchangeBadge: "Étiquette de retour offerte",
+    exchangeModeTitle: "Vous voulez quoi a la place ?",
+    exchangeModeSize: "Une autre taille",
+    exchangeModeOther: "Une autre paire",
+    catalogSearchLabel: "Chercher sur le site",
+    catalogSearchPlaceholder: "Dunk, Samba, Jordan…",
+    catalogSearchEmpty: "Aucune paire en stock pour cette recherche.",
+    catalogSearchLoading: "Recherche…",
+    catalogBrowseLabel: "Nos paires disponibles",
+    catalogResultsLabel: "Résultats",
+    catalogPickSize: "Choisissez la taille",
+    replacementLabel: "Tailles proches de la votre",
+    replacementLoading: "Chargement des tailles…",
+    replacementNone: "Aucune variante disponible pour un echange en ligne.",
+    replacementNoneOutOfStock:
+      "Les autres tailles de ce modele sont en rupture de stock pour un echange en ligne.",
+    exchangeMultiQtyHint:
+      "Plusieurs paires sur cette ligne : une seule nouvelle taille s'appliquera a toutes les quantites retournees.",
+    replacementPickRequired: "Choisissez une variante de remplacement pour chaque article.",
+    exchangePriceDiffDue: "Différence à régler : CHF {amount}",
+    payExchangeDiff: "Payer la différence (lien sécurisé)",
+    validateExchange: "Valider mon échange",
+    successTitleExchange: "Demande d'echange prise en compte",
+    successBodyExchange:
+      "Merci. Votre demande est enregistree. Vous allez recevoir un e-mail avec la suite.",
+    successNextExchange: [
+      "Surveillez votre e-mail : votre etiquette de retour prepayee et les instructions arrivent.",
+      "Emballez la paire non portee dans sa boite d'origine.",
+      "Deposez le colis a la Poste — rien a payer, l'etiquette est offerte.",
+      "Des que la paire est controlee, votre nouvelle paire part.",
+    ],
+    exchangePayBeforeLabelTitle: "Demande d'échange enregistrée",
+    exchangePayBeforeLabelBody:
+      "Merci, vous recevrez un e-mail avec les informations de paiement séparément. Si vous voulez un traitement prioritaire de votre commande, vous pouvez finaliser le paiement directement sur cette page. Veuillez noter que vous recevrez l'étiquette prépayée pour renvoyer la paire uniquement après le paiement de la différence.",
+    exchangePayBeforeLabelContact:
+      "Si vous avez des questions, contactez-nous par e-mail avec la référence du retour :",
+    exchangeContactEmail: "contact@resell-lausanne.ch",
+    exchangePayBeforeLabelAfterPay:
+      "Une fois le paiement validé, vous recevrez par e-mail l'étiquette prépayée pour renvoyer la paire et les instructions.",
+    exchangePayBeforeLabelNext: [
+      "Une fois le paiement validé, vous recevrez par e-mail l'étiquette prépayée pour renvoyer la paire et les instructions.",
+    ],
+    successRequestReceivedTitle: "Demande prise en compte",
+    successRequestReceivedBody:
+      "Votre demande est enregistree. Nous la validons (en general sous 1 a 2 jours ouvres) puis vous recevez par e-mail l'adresse de retour et les instructions. N'envoyez rien avant notre accord.",
+    successEmailHint: "Verifiez votre boite mail (et les spams).",
+    successPayEmailHint: "",
+    exchangeCreditDue: "Avoir prevu apres controle : CHF {amount}",
+    problemTitle: "Désolés pour ce souci — on règle ça vite.",
+    problemBody:
+      "Ce n'est pas normal, et c'est pour nous : l'étiquette de retour est offerte et votre dossier passe en priorité.",
+    problemPhotoHint:
+      "Pour accélérer le traitement : répondez à l'e-mail de confirmation avec 2–3 photos du problème (paire et boîte).",
+    problemPrefTitle: "Que préférez-vous ?",
+    problemPrefReplacement: "Recevoir la bonne paire (recommandé)",
+    problemPrefRefund: "Être remboursé",
+    problemSuccessHint:
+      "Pour accélérer : répondez à notre e-mail de confirmation avec 2–3 photos du problème (paire et boîte).",
+    confirmSummaryTitle: "Recapitulatif",
+    confirmEditProducts: "Modifier",
+    confirmReason: "Motif",
+    confirmReplacement: "Remplacement",
+    confirmExchangeForSize: "Echange pour la {size}",
+    confirmPathReturn: "Retour",
+    confirmPathExchange: "Echange",
+    priceDiffSame: "Même prix",
+    priceDiffPlus: "+ CHF {amount}",
+    priceDiffMinus: "− CHF {amount}",
+    confirmMoneyTitle: "Différence de prix",
+    confirmAmountDue: "CHF {amount}",
+    confirmAmountSave: "Économie CHF {amount}",
+    confirmAmountEven: "CHF 0.00",
+    confirmPayBeforeShip:
+      "Pas d'expedition / etiquette avant reglement de la difference.",
+    confirmRefundOriginal:
+      "Remboursement de CHF {amount} sur votre moyen de paiement initial (ecart ≤ CHF 50).",
+    confirmRefundStoreCredit:
+      "Avoir magasin de CHF {amount} (ecart > CHF 50).",
+    confirmRefundRuleHint:
+      "Ecart ≤ CHF 50 → remboursement sur le moyen de paiement d'origine. Au-dela → avoir magasin.",
+    confirmReturnRefundTitle: "Montant apres controle",
+    confirmReturnRefundAmount: "Montant estime : CHF {amount}",
+    refundChoiceTitle: "Comment voulez-vous etre rembourse ?",
+    refundChoiceRequired: "Choisissez avoir magasin ou remboursement.",
+    refundChoiceCredit: "Avoir magasin : CHF {amount}",
+    refundChoiceCreditBadge: "+10 CHF offerts · étiquette de retour offerte",
+    refundChoiceCard: "Remboursement carte / TWINT : CHF {amount}",
+    refundChoiceCardBadge: "Étiquette de retour à votre charge (env. 7 CHF à la Poste)",
+    refundChoiceCardEu: "Remboursement integral carte / TWINT : CHF {amount} (livraison standard incluse)",
+    refundChoiceCreditShort: "Avoir magasin",
+    refundChoiceCardShort: "Remboursement carte",
+    returnAlreadyInProgress: "Un retour est deja en cours pour cette commande. Verifiez vos e-mails ou ecrivez-nous : contact@resell-lausanne.ch",
   },
   en: {
     brand: "Resell Lausanne",
-    pageTitle: "Return request",
-    pageSubtitle: "Request your return online quickly",
+    pageTitle: "Resell Lausanne",
+    pageSubtitle: "",
     steps: { order: "1. Order", products: "2. Item", confirm: "3. Confirm" },
     langLabel: "Language",
     orderNumberLabel: "Order number",
@@ -163,7 +374,15 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     continue: "Continue",
     checking: "Checking...",
     back: "Back",
-    productsTitle: "Which item do you want to return?",
+    promoBanner: "Exchange or store credit: +CHF 10 extra on your credit and a free return label.",
+    entryRulesTitle: "Exchanges and returns, made simple",
+    entryRules: [
+      { tone: "green", text: "Exchange or store credit: free prepaid return label, plus CHF 10 extra on the credit." },
+      { tone: "red", text: "Refund to your card: full amount, but the return label is at your cost (about CHF 7 at the Post Office)." },
+      { tone: "neutral", text: "Within 14 days of delivery, unworn, in the original box." },
+      { tone: "neutral", text: "Wrong item or defect? On us, free label, priority handling." },
+    ],
+    productsTitle: "Which item is concerned?",
     productsHint: "Tick the product(s) concerned.",
     noEligibleProducts: "No returnable items found for this order.",
     excludedTitle: "Items not eligible for return",
@@ -173,7 +392,8 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
       "No item on this order is eligible for an online return (sale/promo or price over CHF 650).",
     quantity: "Quantity",
     max: "max",
-    reasonLabel: "Why are you returning?",
+    orderedSizeLabel: "Size",
+    reasonLabel: "Why this return?",
     reasons: REASONS_EN,
     commentLabel: "Note",
     commentHint: "Optional",
@@ -189,14 +409,13 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     validating: "Sending...",
     selectOneProduct: "Please select at least one item.",
     successTitle: "Your return is registered",
-    successBody: "Next: print the label, pack the item, go to the Post Office.",
+    successBody: "Next: follow the confirmation email.",
     successNextTitle: "What to do now?",
     successNext: [
-      "Print the return label.",
-      "Put the item in its original box.",
-      "Stick the label clearly on the parcel.",
-      "Drop the parcel at the Post Office.",
-      "After inspection, you receive store credit.",
+      "Wait for our validation e-mail (1 to 2 working days): it has the return address and, if you chose store credit, your prepaid label. Do not send anything before.",
+      "Keep the pair unworn, in its original box, with all accessories.",
+      "Drop the parcel at the Post Office. Store credit: nothing to pay. Card refund: you pay the shipping at the counter.",
+      "As soon as the pair is checked, your refund or store credit (+CHF 10 extra) goes out.",
     ],
     downloadLabel: "Download PDF label",
     tracking: "Tracking number",
@@ -210,11 +429,108 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
       "In your customer account > My orders.",
       "On the PDF invoice sent by email.",
     ],
+    pathTitle: "What would you like to do?",
+    pathReturnTitle: "Get refunded",
+    pathReturnHint: "Store credit, or refund to your card.",
+    pathReturnBadgeCredit: "Credit: +CHF 10 extra, free label",
+    pathReturnBadgeCard: "Card: label at your cost (about CHF 7)",
+    pathExchangeTitle: "Exchange my pair",
+    pathExchangeHint: "Another size or another model — we handle the rest.",
+    pathExchangeBadge: "Free prepaid return label",
+    exchangeModeTitle: "What do you want instead?",
+    exchangeModeSize: "Another size",
+    exchangeModeOther: "Another pair",
+    catalogSearchLabel: "Search the shop",
+    catalogSearchPlaceholder: "Dunk, Samba, Jordan…",
+    catalogSearchEmpty: "No in-stock pair for this search.",
+    catalogSearchLoading: "Searching…",
+    catalogBrowseLabel: "Available pairs",
+    catalogResultsLabel: "Results",
+    catalogPickSize: "Pick the size",
+    replacementLabel: "Sizes close to yours",
+    replacementLoading: "Loading sizes…",
+    replacementNone: "No variant available online.",
+    replacementNoneOutOfStock:
+      "Other sizes of this model are out of stock for an online exchange.",
+    exchangeMultiQtyHint:
+      "Multiple pairs on this line: one replacement size applies to all returned units.",
+    replacementPickRequired: "Pick a replacement for each item.",
+    exchangePriceDiffDue: "Amount due: CHF {amount}",
+    payExchangeDiff: "Pay the difference (secure link)",
+    validateExchange: "Confirm exchange",
+    successTitleExchange: "Exchange request received",
+    successBodyExchange:
+      "Thanks — your request is registered. You will get an email with next steps.",
+    successNextExchange: [
+      "Watch your e-mail: your prepaid return label and the instructions are on the way.",
+      "Pack the unworn pair in its original box.",
+      "Drop the parcel at the Post Office — nothing to pay, the label is on us.",
+      "As soon as the pair is checked, your new pair ships.",
+    ],
+    exchangePayBeforeLabelTitle: "Exchange request registered",
+    exchangePayBeforeLabelBody:
+      "Thank you — you will receive a separate email with the payment details. For priority processing, you can complete payment directly on this page. Please note: you will only receive the prepaid return label after the price difference is paid.",
+    exchangePayBeforeLabelContact:
+      "If you have questions, email us with your return reference:",
+    exchangeContactEmail: "contact@resell-lausanne.ch",
+    exchangePayBeforeLabelAfterPay:
+      "Once payment is confirmed, you will receive the prepaid return label and instructions by email.",
+    exchangePayBeforeLabelNext: [
+      "Once payment is confirmed, you will receive the prepaid return label and instructions by email.",
+    ],
+    successRequestReceivedTitle: "Request received",
+    successRequestReceivedBody:
+      "Your request is registered. We review it (usually within 1 to 2 working days), then you receive the return address and instructions by e-mail. Do not send anything before we agree.",
+    successEmailHint: "Check your inbox (and spam).",
+    successPayEmailHint: "",
+    exchangeCreditDue: "Store credit after inspection: CHF {amount}",
+    problemTitle: "Sorry about that — we'll fix it fast.",
+    problemBody:
+      "This is on us: the return label is free and your case gets priority handling.",
+    problemPhotoHint:
+      "To speed things up: reply to the confirmation e-mail with 2–3 photos of the issue (pair and box).",
+    problemPrefTitle: "What would you prefer?",
+    problemPrefReplacement: "Get the right pair (recommended)",
+    problemPrefRefund: "Get refunded",
+    problemSuccessHint:
+      "To speed things up: reply to our confirmation e-mail with 2–3 photos of the issue (pair and box).",
+    confirmSummaryTitle: "Summary",
+    confirmEditProducts: "Edit",
+    confirmReason: "Reason",
+    confirmReplacement: "Replacement",
+    confirmExchangeForSize: "Exchange for size {size}",
+    confirmPathReturn: "Return",
+    confirmPathExchange: "Exchange",
+    priceDiffSame: "Same price",
+    priceDiffPlus: "+ CHF {amount}",
+    priceDiffMinus: "− CHF {amount}",
+    confirmMoneyTitle: "Price difference",
+    confirmAmountDue: "CHF {amount}",
+    confirmAmountSave: "You save CHF {amount}",
+    confirmAmountEven: "CHF 0.00",
+    confirmPayBeforeShip: "No label / shipping until the difference is paid.",
+    confirmRefundOriginal:
+      "CHF {amount} refunded to your original payment method (gap ≤ CHF 50).",
+    confirmRefundStoreCredit: "CHF {amount} store credit (gap > CHF 50).",
+    confirmRefundRuleHint:
+      "Gap ≤ CHF 50 → refund to original payment. Above → store credit.",
+    confirmReturnRefundTitle: "Amount after inspection",
+    confirmReturnRefundAmount: "Estimated amount: CHF {amount}",
+    refundChoiceTitle: "How do you want to be refunded?",
+    refundChoiceRequired: "Choose store credit or refund.",
+    refundChoiceCredit: "Store credit: CHF {amount}",
+    refundChoiceCreditBadge: "+CHF 10 extra · free prepaid return label",
+    refundChoiceCard: "Refund to card / TWINT: CHF {amount}",
+    refundChoiceCardBadge: "Return label at your cost (about CHF 7 at the Post Office)",
+    refundChoiceCardEu: "Full refund to card / TWINT: CHF {amount} (standard delivery included)",
+    refundChoiceCreditShort: "Store credit",
+    refundChoiceCardShort: "Card refund",
+    returnAlreadyInProgress: "A return is already in progress for this order. Check your e-mail or write to us: contact@resell-lausanne.ch",
   },
   de: {
     brand: "Resell Lausanne",
-    pageTitle: "Retourenanfrage",
-    pageSubtitle: "Retoure schnell online anfragen",
+    pageTitle: "Resell Lausanne",
+    pageSubtitle: "",
     steps: { order: "1. Bestellung", products: "2. Artikel", confirm: "3. Bestaetigen" },
     langLabel: "Sprache",
     orderNumberLabel: "Bestellnummer",
@@ -228,7 +544,15 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     continue: "Weiter",
     checking: "Pruefung...",
     back: "Zurueck",
-    productsTitle: "Welchen Artikel wollen Sie zuruecksenden?",
+    promoBanner: "Umtausch oder Guthaben: +CHF 10 extra auf Ihr Guthaben und gratis Retourenlabel.",
+    entryRulesTitle: "Umtausch und Retoure, kurz erklaert",
+    entryRules: [
+      { tone: "green", text: "Umtausch oder Guthaben: Retourenlabel geschenkt, plus CHF 10 extra auf das Guthaben." },
+      { tone: "red", text: "Rueckerstattung auf Ihre Karte: voller Betrag, aber das Retourenlabel geht zu Ihren Lasten (ca. CHF 7 bei der Post)." },
+      { tone: "neutral", text: "Innert 14 Tagen nach Lieferung, ungetragen, in der Originalbox." },
+      { tone: "neutral", text: "Falscher Artikel oder Defekt? Geht auf uns, Label geschenkt, prioritaere Bearbeitung." },
+    ],
+    productsTitle: "Welcher Artikel ist betroffen?",
     productsHint: "Produkt(e) ankreuzen.",
     noEligibleProducts: "Keine rueckgabefaehigen Artikel fuer diese Bestellung.",
     excludedTitle: "Nicht rueckgabefaehige Artikel",
@@ -238,7 +562,8 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
       "Kein Artikel dieser Bestellung ist online rueckgabefaehig (Sale/Promo oder Preis > CHF 650).",
     quantity: "Menge",
     max: "max",
-    reasonLabel: "Warum senden Sie zurueck?",
+    orderedSizeLabel: "Groesse",
+    reasonLabel: "Warum diese Retoure?",
     reasons: REASONS_DE,
     commentLabel: "Bemerkung",
     commentHint: "Optional",
@@ -254,14 +579,13 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     validating: "Wird gesendet...",
     selectOneProduct: "Bitte mindestens einen Artikel waehlen.",
     successTitle: "Ihre Retoure ist erfasst",
-    successBody: "Naechster Schritt: Label drucken, Artikel verpacken, zur Post gehen.",
+    successBody: "Naechster Schritt: Folgen Sie der Bestaetigungs-E-Mail.",
     successNextTitle: "Was jetzt tun?",
     successNext: [
-      "Retourenlabel drucken.",
-      "Artikel in Originalbox legen.",
-      "Label gut sichtbar aufkleben.",
-      "Paket bei der Post abgeben.",
-      "Nach Kontrolle erhalten Sie Store-Guthaben.",
+      "Warten Sie auf unsere Bestaetigungs-E-Mail (1 bis 2 Werktage): Sie enthaelt die Rueckadresse und, falls Sie das Guthaben gewaehlt haben, Ihr vorbezahltes Label. Vorher nichts senden.",
+      "Paar ungetragen in der Originalbox mit allem Zubehoer aufbewahren.",
+      "Paket bei der Post abgeben. Guthaben: nichts zu zahlen. Kartenrueckerstattung: Sie zahlen den Versand am Schalter.",
+      "Sobald das Paar geprueft ist, geht Ihre Rueckerstattung oder Ihr Guthaben (+CHF 10 extra) raus.",
     ],
     downloadLabel: "PDF-Label herunterladen",
     tracking: "Sendungsnummer",
@@ -275,6 +599,103 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
       "Im Kundenkonto > Meine Bestellungen.",
       "Auf der PDF-Rechnung per E-Mail.",
     ],
+    pathTitle: "Was moechten Sie tun?",
+    pathReturnTitle: "Geld zurueck",
+    pathReturnHint: "Guthaben oder Rueckerstattung auf Ihre Karte.",
+    pathReturnBadgeCredit: "Guthaben: +CHF 10 extra, Label geschenkt",
+    pathReturnBadgeCard: "Karte: Label zu Ihren Lasten (ca. CHF 7)",
+    pathExchangeTitle: "Paar tauschen",
+    pathExchangeHint: "Andere Groesse oder anderes Modell — wir kuemmern uns um den Rest.",
+    pathExchangeBadge: "Retourenlabel geschenkt",
+    exchangeModeTitle: "Was moechten Sie stattdessen?",
+    exchangeModeSize: "Eine andere Groesse",
+    exchangeModeOther: "Ein anderes Paar",
+    catalogSearchLabel: "Im Shop suchen",
+    catalogSearchPlaceholder: "Dunk, Samba, Jordan…",
+    catalogSearchEmpty: "Kein Paar auf Lager fuer diese Suche.",
+    catalogSearchLoading: "Suche…",
+    catalogBrowseLabel: "Verfuegbare Paare",
+    catalogResultsLabel: "Ergebnisse",
+    catalogPickSize: "Groesse waehlen",
+    replacementLabel: "Groessen nahe Ihrer",
+    replacementLoading: "Groessen laden…",
+    replacementNone: "Keine Variante online verfuegbar.",
+    replacementNoneOutOfStock:
+      "Andere Groessen dieses Modells sind fuer einen Online-Umtausch nicht auf Lager.",
+    exchangeMultiQtyHint:
+      "Mehrere Paare in dieser Zeile: eine Ersatzgroesse gilt fuer alle zurueckgesendeten Stueck.",
+    replacementPickRequired: "Ersatz pro Artikel waehlen.",
+    exchangePriceDiffDue: "Zu zahlen: CHF {amount}",
+    payExchangeDiff: "Differenz bezahlen (sichere Zahlung)",
+    validateExchange: "Umtausch bestaetigen",
+    successTitleExchange: "Umtausch-Anfrage erhalten",
+    successBodyExchange:
+      "Danke — Ihre Anfrage ist erfasst. Sie erhalten eine E-Mail mit den naechsten Schritten.",
+    successNextExchange: [
+      "E-Mail beachten: Ihr vorbezahltes Retourenlabel und die Anleitung sind unterwegs.",
+      "Paar ungetragen in der Originalbox verpacken.",
+      "Paket bei der Post abgeben — nichts zu zahlen, das Label geht auf uns.",
+      "Sobald das Paar geprueft ist, geht Ihr neues Paar raus.",
+    ],
+    exchangePayBeforeLabelTitle: "Umtausch-Anfrage erfasst",
+    exchangePayBeforeLabelBody:
+      "Danke — Sie erhalten eine separate E-Mail mit den Zahlungsinformationen. Fuer eine prioritaere Bearbeitung koennen Sie die Zahlung direkt auf dieser Seite abschliessen. Bitte beachten Sie: Das vorbezahlte Retourenlabel erhalten Sie erst nach Zahlung der Differenz.",
+    exchangePayBeforeLabelContact:
+      "Bei Fragen kontaktieren Sie uns per E-Mail mit Ihrer Retourenreferenz:",
+    exchangeContactEmail: "contact@resell-lausanne.ch",
+    exchangePayBeforeLabelAfterPay:
+      "Nach bestaetigter Zahlung erhalten Sie per E-Mail das vorbezahlte Retourenlabel und die Anweisungen.",
+    exchangePayBeforeLabelNext: [
+      "Nach bestaetigter Zahlung erhalten Sie per E-Mail das vorbezahlte Retourenlabel und die Anweisungen.",
+    ],
+    successRequestReceivedTitle: "Anfrage erhalten",
+    successRequestReceivedBody:
+      "Ihre Anfrage ist registriert. Wir pruefen sie (meist in 1 bis 2 Werktagen), danach erhalten Sie Rueckadresse und Anleitung per E-Mail. Vorher bitte nichts senden.",
+    successEmailHint: "Posteingang und Spam pruefen.",
+    successPayEmailHint: "",
+    exchangeCreditDue: "Guthaben nach Kontrolle: CHF {amount}",
+    problemTitle: "Das tut uns leid — wir regeln das schnell.",
+    problemBody:
+      "Das geht auf uns: Das Retourenlabel ist geschenkt und Ihr Fall wird prioritaer behandelt.",
+    problemPhotoHint:
+      "Zur Beschleunigung: Antworten Sie auf die Bestaetigungs-E-Mail mit 2–3 Fotos des Problems (Paar und Box).",
+    problemPrefTitle: "Was moechten Sie lieber?",
+    problemPrefReplacement: "Das richtige Paar erhalten (empfohlen)",
+    problemPrefRefund: "Geld zurueck",
+    problemSuccessHint:
+      "Zur Beschleunigung: Antworten Sie auf unsere Bestaetigungs-E-Mail mit 2–3 Fotos des Problems (Paar und Box).",
+    confirmSummaryTitle: "Zusammenfassung",
+    confirmEditProducts: "Aendern",
+    confirmReason: "Grund",
+    confirmReplacement: "Ersatz",
+    confirmExchangeForSize: "Umtausch fuer Groesse {size}",
+    confirmPathReturn: "Retoure",
+    confirmPathExchange: "Umtausch",
+    priceDiffSame: "Gleicher Preis",
+    priceDiffPlus: "+ CHF {amount}",
+    priceDiffMinus: "− CHF {amount}",
+    confirmMoneyTitle: "Preisdifferenz",
+    confirmAmountDue: "CHF {amount}",
+    confirmAmountSave: "Ersparnis CHF {amount}",
+    confirmAmountEven: "CHF 0.00",
+    confirmPayBeforeShip: "Kein Label / Versand vor Zahlung der Differenz.",
+    confirmRefundOriginal:
+      "CHF {amount} Rueckerstattung auf die urspruengliche Zahlung (Differenz ≤ CHF 50).",
+    confirmRefundStoreCredit: "CHF {amount} Store-Guthaben (Differenz > CHF 50).",
+    confirmRefundRuleHint:
+      "Differenz ≤ CHF 50 → Rueckerstattung auf Originalzahlung. Darueber → Store-Guthaben.",
+    confirmReturnRefundTitle: "Betrag nach Kontrolle",
+    confirmReturnRefundAmount: "Geschaetzter Betrag: CHF {amount}",
+    refundChoiceTitle: "Wie moechten Sie das Geld zurueck?",
+    refundChoiceRequired: "Guthaben oder Rueckerstattung waehlen.",
+    refundChoiceCredit: "Guthaben: CHF {amount}",
+    refundChoiceCreditBadge: "+CHF 10 extra · Retourenlabel geschenkt",
+    refundChoiceCard: "Rueckerstattung Karte / TWINT: CHF {amount}",
+    refundChoiceCardBadge: "Retourenlabel zu Ihren Lasten (ca. CHF 7 bei der Post)",
+    refundChoiceCardEu: "Volle Rueckerstattung Karte / TWINT: CHF {amount} (Standardversand inklusive)",
+    refundChoiceCreditShort: "Guthaben",
+    refundChoiceCardShort: "Kartenrueckerstattung",
+    returnAlreadyInProgress: "Fuer diese Bestellung laeuft bereits eine Rueckgabe. Pruefen Sie Ihre E-Mails oder schreiben Sie uns: contact@resell-lausanne.ch",
   },
 };
 

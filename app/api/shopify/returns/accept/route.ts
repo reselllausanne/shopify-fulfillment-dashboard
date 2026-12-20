@@ -20,7 +20,14 @@ export async function POST(request: Request) {
       String(process.env.RETURNS_PUBLIC_BASE_URL || "").trim() ||
       String(new URL(request.url).origin || "").trim();
 
-    const result = await acceptRequestedShopifyReturn(returnId, { publicBaseUrl });
+    // Default by reason: customer-paid label for a voluntary return, our label for a defect / wrong item.
+    const labelModeRaw = String(body?.labelMode ?? "").trim();
+    const labelMode =
+      labelModeRaw === "none" || labelModeRaw === "return_license" || labelModeRaw === "standard_license"
+        ? labelModeRaw
+        : undefined;
+
+    const result = await acceptRequestedShopifyReturn(returnId, { publicBaseUrl, labelMode });
     return NextResponse.json({ ok: true, ...result }, { status: 200 });
   } catch (error) {
     if (error instanceof ShopifyReturnRequestError) {

@@ -1,6 +1,17 @@
 import { prisma } from "@/app/lib/prisma";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { generateShopifyReturnLabel } from "@/shopify/returns/label";
+import {
+  computeUnitPriceDelta,
+  snapshotReplacementVariant,
+  type PublicCustomerExchangeLine,
+} from "@/shopify/returns/publicCustomerExchange";
+import {
+  normalizeRefundChoice,
+  refundChoiceNote,
+  refundPreferenceForAmount,
+  type CustomerRefundChoice,
+} from "@/shopify/returns/refundPreference";
 import { fetchShopifyReturnLineItems } from "@/shopify/returns/returnLineItemsForReceipt";
 import {
   defaultReturnRestockingFeeInput,
@@ -17,16 +28,27 @@ import {
   splitReturnableByEligibility,
   type ReturnExcludeReason,
 } from "@/shopify/returns/returnEligibility";
+import { isPackageProtectionShopifyLine } from "@/app/utils/matching";
+
+export type CustomerReturnIntent = "return" | "exchange";
 
 export type ReturnFormReason =
   | "WRONG_SIZE"
   | "WRONG_ITEM"
   | "DAMAGED"
   | "SIZE_CHANGE"
+  | "EXCHANGE_SIZE_OR_MODEL"
   | "CHANGE_OF_MIND"
   | "DEFECTIVE_ITEM"
   | "WRONG_ITEM_RECEIVED"
   | "NON_CONFORMITY"
+  | "SIZE_TOO_SMALL"
+  | "SIZE_TOO_LARGE"
+  | "UNWANTED"
+  | "NOT_AS_DESCRIBED"
+  | "DEFECTIVE"
+  | "STYLE"
+  | "COLOR"
   | "OTHER";
 
 export type ShopifyReturnRequestInput = {
@@ -35,6 +57,9 @@ export type ShopifyReturnRequestInput = {
   customerProvidedEmail?: string;
   reason: ReturnFormReason | string;
   details: string;
+  intent?: CustomerReturnIntent | string;
+  /** Public portal: money back to the payment method (5 % fee outside the EU) or store credit (+5 %). */
+  refundChoice?: CustomerRefundChoice | string;
   items?: Array<{
     fulfillmentLineItemId?: string;
     lineItemId?: string;
@@ -42,6 +67,7 @@ export type ShopifyReturnRequestInput = {
     quantity?: number;
     reason?: ReturnFormReason | string;
     details?: string;
+    replacementVariantId?: string;
   }>;
 };
 
@@ -75,8 +101,14 @@ type ReturnableLine = {
   quantity: number;
   title: string | null;
   sku: string | null;
+  variantId: string | null;
+  variantLabel: string | null;
+  imageUrl: string | null;
   lineItemId: string | null;
+  /** Paid-pair unit for Δ (fallback to list price when Shopify line is 0). */
   unitAmount: number | null;
+  /** Raw Shopify discounted unit (may be 0 on staff/gratis orders). */
+  shopifyPaidUnitAmount: number | null;
   currencyCode: string | null;
   compareAtPrice: number | null;
   delivery48h: string | null;
@@ -99,6 +131,7 @@ type NormalizedRequestedItem = {
   quantity: number;
   reason: string | null;
   details: string | null;
+  replacementVariantId: string | null;
 };
 
 export type ShopifyReturnableItem = {
@@ -106,6 +139,9 @@ export type ShopifyReturnableItem = {
   lineItemId: string | null;
   sku: string | null;
   title: string | null;
+  variantId: string | null;
+  variantLabel: string | null;
+  imageUrl: string | null;
   quantity: number;
   unitAmount: number | null;
   currencyCode: string | null;
@@ -162,44 +198,64 @@ query OrderLookupForReturn($first: Int!, $query: String!) {
 }
 `;
 
+/** Shared line fields — keep cheap (Shopify cost was ~900+ and throttled). */
+const RETURNABLE_LINE_ITEM_FIELDS = /* GraphQL */ `
+  id
+  title
+  sku
+  variantTitle
+  image {
+    url(transform: { maxWidth: 128, maxHeight: 128 })
+  }
+  originalUnitPriceSet {
+    shopMoney {
+      amount
+      currencyCode
+    }
+  }
+  discountedUnitPriceAfterAllDiscountsSet {
+    shopMoney {
+      amount
+      currencyCode
+    }
+  }
+  variant {
+    id
+    title
+    compareAtPrice
+    selectedOptions {
+      name
+      value
+    }
+    delivery48h: metafield(namespace: "custom", key: "delivery_48h") {
+      value
+    }
+    priceLocked: metafield(namespace: "custom", key: "price_locked") {
+      value
+    }
+    product {
+      id
+      tags
+      collections(first: 5) {
+        nodes {
+          handle
+        }
+      }
+    }
+  }
+`;
+
 const FULFILLED_LINE_ITEMS_QUERY = /* GraphQL */ `
 query FulfilledLineItemsForOrder($orderId: ID!) {
   order(id: $orderId) {
-    fulfillments(first: 20) {
-      fulfillmentLineItems(first: 100) {
+    fulfillments(first: 10) {
+      fulfillmentLineItems(first: 40) {
         edges {
           node {
             id
             quantity
             lineItem {
-              id
-              title
-              sku
-              originalUnitPriceSet {
-                shopMoney {
-                  amount
-                  currencyCode
-                }
-              }
-              variant {
-                id
-                compareAtPrice
-                delivery48h: metafield(namespace: "custom", key: "delivery_48h") {
-                  value
-                }
-                priceLocked: metafield(namespace: "custom", key: "price_locked") {
-                  value
-                }
-                product {
-                  id
-                  tags
-                  collections(first: 20) {
-                    nodes {
-                      handle
-                    }
-                  }
-                }
-              }
+              ${RETURNABLE_LINE_ITEM_FIELDS}
             }
           }
         }
@@ -215,41 +271,14 @@ query ReturnableFulfillmentsForOrder($orderId: ID!, $first: Int!) {
     edges {
       node {
         id
-        returnableFulfillmentLineItems(first: 100) {
+        returnableFulfillmentLineItems(first: 40) {
           edges {
             node {
               quantity
               fulfillmentLineItem {
                 id
                 lineItem {
-                  id
-                  title
-                  sku
-                  originalUnitPriceSet {
-                    shopMoney {
-                      amount
-                      currencyCode
-                    }
-                  }
-                  variant {
-                    id
-                    compareAtPrice
-                    delivery48h: metafield(namespace: "custom", key: "delivery_48h") {
-                      value
-                    }
-                    priceLocked: metafield(namespace: "custom", key: "price_locked") {
-                      value
-                    }
-                    product {
-                      id
-                      tags
-                      collections(first: 20) {
-                        nodes {
-                          handle
-                        }
-                      }
-                    }
-                  }
+                  ${RETURNABLE_LINE_ITEM_FIELDS}
                 }
               }
             }
@@ -376,22 +405,38 @@ const RETURN_REASON_LABELS: Record<string, string> = {
   WRONG_ITEM: "Wrong item",
   DAMAGED: "Damaged item",
   SIZE_CHANGE: "Changement de taille",
+  EXCHANGE_SIZE_OR_MODEL: "Echange taille ou modele",
   CHANGE_OF_MIND: "Changement d'avis",
   DEFECTIVE_ITEM: "Article recu defectueux",
   WRONG_ITEM_RECEIVED: "Mauvais article recu",
   NON_CONFORMITY: "Non-conformite",
+  SIZE_TOO_SMALL: "Taille trop petite",
+  SIZE_TOO_LARGE: "Taille trop grande",
+  UNWANTED: "Changement d'avis",
+  NOT_AS_DESCRIBED: "Article non conforme",
+  DEFECTIVE: "Article endommage ou defectueux",
+  STYLE: "Style",
+  COLOR: "Couleur",
   OTHER: "Autre",
 };
 
 const RETURN_REASON_MAP: Record<string, string> = {
   WRONG_SIZE: "SIZE_TOO_SMALL",
   SIZE_CHANGE: "SIZE_TOO_SMALL",
+  EXCHANGE_SIZE_OR_MODEL: "SIZE_TOO_SMALL",
   WRONG_ITEM: "WRONG_ITEM",
   WRONG_ITEM_RECEIVED: "WRONG_ITEM",
   DAMAGED: "DEFECTIVE",
   DEFECTIVE_ITEM: "DEFECTIVE",
-  CHANGE_OF_MIND: "OTHER",
-  NON_CONFORMITY: "OTHER",
+  CHANGE_OF_MIND: "UNWANTED",
+  NON_CONFORMITY: "NOT_AS_DESCRIBED",
+  SIZE_TOO_SMALL: "SIZE_TOO_SMALL",
+  SIZE_TOO_LARGE: "SIZE_TOO_LARGE",
+  UNWANTED: "UNWANTED",
+  NOT_AS_DESCRIBED: "NOT_AS_DESCRIBED",
+  DEFECTIVE: "DEFECTIVE",
+  STYLE: "STYLE",
+  COLOR: "COLOR",
   OTHER: "OTHER",
 };
 
@@ -407,6 +452,34 @@ export class ShopifyReturnRequestError extends Error {
     this.status = status;
     this.details = details;
   }
+}
+
+function isShopifyThrottleErrors(errors: unknown): boolean {
+  if (!Array.isArray(errors)) return false;
+  return errors.some((entry) => {
+    const code = String((entry as { extensions?: { code?: string } })?.extensions?.code ?? "")
+      .trim()
+      .toUpperCase();
+    const message = String((entry as { message?: string })?.message ?? "").toLowerCase();
+    return code === "THROTTLED" || message.includes("throttled");
+  });
+}
+
+function throwShopifyLookupFailed(kind: string, errors: unknown): never {
+  if (isShopifyThrottleErrors(errors)) {
+    throw new ShopifyReturnRequestError(
+      "RATE_LIMITED",
+      "Shopify is busy — wait a few seconds and try again.",
+      503,
+      errors
+    );
+  }
+  throw new ShopifyReturnRequestError(
+    "SERVER_ERROR",
+    `Shopify ${kind} lookup failed`,
+    502,
+    errors
+  );
 }
 
 export function normalizeOrderNumber(value: string): string {
@@ -453,6 +526,54 @@ function orderNodeEmail(node: ShopifyOrderNode) {
   );
 }
 
+const SIZE_OPTION_NAME = /^(taille|size|größe|grosse|pointure)$/i;
+
+export function normalizeVariantSizeToken(value: string): string {
+  return value.trim().toLowerCase().replace(",", ".");
+}
+
+export function variantSizeTokensFromOptions(
+  selectedOptions?: Array<{ name?: string | null; value?: string | null } | null> | null
+): string[] {
+  const tokens: string[] = [];
+  for (const o of selectedOptions ?? []) {
+    const name = String(o?.name ?? "").trim();
+    const value = String(o?.value ?? "").trim();
+    if (!value) continue;
+    if (SIZE_OPTION_NAME.test(name)) {
+      tokens.push(normalizeVariantSizeToken(value));
+    }
+  }
+  return [...new Set(tokens.filter(Boolean))];
+}
+
+export function lineItemVariantLabel(
+  lineItem: {
+    sku?: string | null;
+    variantTitle?: string | null;
+    variant?: {
+      title?: string | null;
+      selectedOptions?: Array<{ name?: string | null; value?: string | null } | null> | null;
+    } | null;
+  } | null
+  | undefined
+): string | null {
+  for (const o of lineItem?.variant?.selectedOptions ?? []) {
+    const name = String(o?.name ?? "").trim();
+    const value = String(o?.value ?? "").trim();
+    if (value && SIZE_OPTION_NAME.test(name)) return value;
+  }
+  const variantTitle = String(lineItem?.variantTitle ?? "").trim();
+  if (variantTitle) return variantTitle;
+  const title = String(lineItem?.variant?.title ?? "").trim();
+  if (title && title !== "Default Title") return title;
+  const sku = String(lineItem?.sku ?? "").trim();
+  const fromSku = sku.match(/-(\d+(?:\.\d+)?)$/);
+  if (fromSku?.[1]) return fromSku[1];
+  return null;
+}
+
+
 /** Delivery country of the order (two letters), null when Shopify has no shipping address. */
 function orderShippingCountry(node: ShopifyOrderNode): string | null {
   return String(node.shippingAddress?.countryCodeV2 ?? "").trim().toUpperCase() || null;
@@ -462,21 +583,42 @@ type ReturnLineItemFields = {
   id?: string | null;
   title?: string | null;
   sku?: string | null;
+  variantTitle?: string | null;
+  image?: { url?: string | null } | null;
   originalUnitPriceSet?: {
+    shopMoney?: { amount?: string | null; currencyCode?: string | null } | null;
+  } | null;
+  /** What the customer actually paid per unit after line + order discounts (excludes other lines). */
+  discountedUnitPriceAfterAllDiscountsSet?: {
     shopMoney?: { amount?: string | null; currencyCode?: string | null } | null;
   } | null;
   variant?: {
     id?: string | null;
+    title?: string | null;
+    selectedOptions?: Array<{ name?: string | null; value?: string | null } | null> | null;
     compareAtPrice?: string | null;
+    image?: { url?: string | null } | null;
     delivery48h?: { value?: string | null } | null;
     priceLocked?: { value?: string | null } | null;
     product?: {
       id?: string | null;
       tags?: string[] | null;
+      featuredMedia?: { preview?: { image?: { url?: string | null } | null } | null } | null;
       collections?: { nodes?: Array<{ handle?: string | null } | null> | null } | null;
     } | null;
   } | null;
 };
+
+function lineItemImageUrl(lineItem: ReturnLineItemFields | null | undefined): string | null {
+  const fromLine = String(lineItem?.image?.url ?? "").trim();
+  if (fromLine) return fromLine;
+  const fromVariant = String(lineItem?.variant?.image?.url ?? "").trim();
+  if (fromVariant) return fromVariant;
+  const fromProduct = String(
+    lineItem?.variant?.product?.featuredMedia?.preview?.image?.url ?? ""
+  ).trim();
+  return fromProduct || null;
+}
 
 export type CreateReturnOptions = {
   publicBaseUrl?: string;
@@ -490,6 +632,11 @@ export type CreateReturnOptions = {
    * return without a label and lets Shopify email the return instructions.
    */
   labelMode?: ReturnLabelMode;
+  /**
+   * Public return: only send the request to Shopify (status REQUESTED). The SAV accepts it in the Retours list,
+   * then the customer gets the instructions. No approval, no label, no file here.
+   */
+  requestOnly?: boolean;
   /**
    * Restocking fee per line, in percent. Default: the shop rule (5 %, SHOPIFY_RETURN_RESTOCKING_FEE_PERCENT
    * overrides it), none for an order delivered in the EU. 0 = no fee.
@@ -507,6 +654,44 @@ type ReverseDeliveryNode = {
   } | null;
 };
 
+function moneyAmount(
+  set:
+    | { shopMoney?: { amount?: string | null; currencyCode?: string | null } | null }
+    | null
+    | undefined
+): { amount: number | null; currencyCode: string | null } {
+  const amountRaw = Number(set?.shopMoney?.amount ?? NaN);
+  const currencyCode = set?.shopMoney?.currencyCode
+    ? String(set.shopMoney.currencyCode)
+    : null;
+  return {
+    amount: Number.isFinite(amountRaw) ? amountRaw : null,
+    currencyCode,
+  };
+}
+
+/**
+ * Paid unit for this line only (after cart/order discounts).
+ * Not order total — package protection / upsells are other line items.
+ * If line was 100% discounted (staff gratis), fall back to checkout list unit
+ * so exchange Δ stays meaningful vs replacement catalog price.
+ */
+export function paidUnitAmountFromLineItem(
+  lineItem: ReturnLineItemFields | null | undefined
+): { amount: number | null; currencyCode: string | null } {
+  const paid = moneyAmount(lineItem?.discountedUnitPriceAfterAllDiscountsSet);
+  const list = moneyAmount(lineItem?.originalUnitPriceSet);
+  if (paid.amount != null && paid.amount > 0.009) {
+    return { amount: paid.amount, currencyCode: paid.currencyCode ?? list.currencyCode };
+  }
+  if (list.amount != null) {
+    return list;
+  }
+  return paid.amount != null
+    ? { amount: paid.amount, currencyCode: paid.currencyCode }
+    : { amount: null, currencyCode: null };
+}
+
 function buildReturnableLine(
   fulfillmentLineItemId: string,
   quantity: number,
@@ -514,7 +699,14 @@ function buildReturnableLine(
 ): ReturnableLine | null {
   if (!fulfillmentLineItemId || quantity <= 0) return null;
 
-  const amountRaw = Number(lineItem?.originalUnitPriceSet?.shopMoney?.amount ?? NaN);
+  // Protection colis / shipping protection = separate SKU — never exchange base.
+  if (isPackageProtectionShopifyLine(lineItem?.title, lineItem?.sku)) {
+    return null;
+  }
+
+  const paid = paidUnitAmountFromLineItem(lineItem);
+  const shopifyPaid = moneyAmount(lineItem?.discountedUnitPriceAfterAllDiscountsSet);
+  const list = moneyAmount(lineItem?.originalUnitPriceSet);
   const compareAtRaw = Number(lineItem?.variant?.compareAtPrice ?? NaN);
   const collectionHandles = (lineItem?.variant?.product?.collections?.nodes ?? [])
     .map((node) => String(node?.handle ?? "").trim())
@@ -528,9 +720,14 @@ function buildReturnableLine(
     quantity,
     title: lineItem?.title ?? null,
     sku: lineItem?.sku ?? null,
+    variantId: lineItem?.variant?.id ?? null,
+    variantLabel: lineItemVariantLabel(lineItem),
+    imageUrl: lineItemImageUrl(lineItem),
     lineItemId: lineItem?.id ?? null,
-    unitAmount: Number.isFinite(amountRaw) ? amountRaw : null,
-    currencyCode: lineItem?.originalUnitPriceSet?.shopMoney?.currencyCode ?? null,
+    // Exchange Δ = replacement catalog − what customer paid for this pair.
+    unitAmount: paid.amount,
+    shopifyPaidUnitAmount: shopifyPaid.amount,
+    currencyCode: paid.currencyCode ?? list.currencyCode,
     compareAtPrice: Number.isFinite(compareAtRaw) ? compareAtRaw : null,
     delivery48h: lineItem?.variant?.delivery48h?.value ?? null,
     priceLocked: lineItem?.variant?.priceLocked?.value ?? null,
@@ -550,6 +747,9 @@ function validateInput(input: ShopifyReturnRequestInput, staffMode = false) {
   const details =
     String(input.details ?? "").trim() || (staffMode ? "Return opened by staff." : "");
   const requestedItems = normalizeRequestedItems(input.items);
+  const intentRaw = String(input.intent ?? "").trim().toLowerCase();
+  const intent: CustomerReturnIntent =
+    reason === "EXCHANGE_SIZE_OR_MODEL" || intentRaw === "exchange" ? "exchange" : "return";
 
   if (!orderNumber) {
     throw new ShopifyReturnRequestError(
@@ -573,7 +773,21 @@ function validateInput(input: ShopifyReturnRequestInput, staffMode = false) {
     );
   }
 
-  return { orderNumber, email, customerProvidedEmail, reason, details, requestedItems };
+  if (!staffMode && intent === "exchange" && requestedItems.length > 0) {
+    for (const item of requestedItems) {
+      if (!item.replacementVariantId) {
+        throw new ShopifyReturnRequestError(
+          "VALIDATION_ERROR",
+          "Exchange requires a replacement variant for each selected item",
+          400
+        );
+      }
+    }
+  }
+
+  const refundChoice = normalizeRefundChoice(input.refundChoice);
+
+  return { orderNumber, email, customerProvidedEmail, reason, details, requestedItems, intent, refundChoice };
 }
 
 function normalizeRequestedItems(input: ShopifyReturnRequestInput["items"]): NormalizedRequestedItem[] {
@@ -595,7 +809,17 @@ function normalizeRequestedItems(input: ShopifyReturnRequestInput["items"]): Nor
     }
     const reason = String(item?.reason ?? "").trim().toUpperCase() || null;
     const details = String(item?.details ?? "").trim() || null;
-    normalized.push({ fulfillmentLineItemId, lineItemId, sku, quantity, reason, details });
+    const replacementVariantId =
+      String(item?.replacementVariantId ?? "").trim() || null;
+    normalized.push({
+      fulfillmentLineItemId,
+      lineItemId,
+      sku,
+      quantity,
+      reason,
+      details,
+      replacementVariantId,
+    });
   }
   return normalized;
 }
@@ -685,6 +909,9 @@ function toPublicReturnableItem(line: ReturnableLine): ShopifyReturnableItem {
     lineItemId: line.lineItemId,
     sku: line.sku,
     title: line.title,
+    variantId: line.variantId,
+    variantLabel: line.variantLabel,
+    imageUrl: line.imageUrl,
     quantity: line.quantity,
     unitAmount: line.unitAmount,
     currencyCode: line.currencyCode,
@@ -724,25 +951,7 @@ async function listReturnableLineItems(orderId: string): Promise<ReturnableLine[
                 quantity: number;
                 fulfillmentLineItem: {
                   id: string;
-                  lineItem?: {
-                    id?: string | null;
-                    title?: string | null;
-                    sku?: string | null;
-                    originalUnitPriceSet?: {
-                      shopMoney?: { amount?: string | null; currencyCode?: string | null } | null;
-                    } | null;
-                    variant?: {
-                      id?: string | null;
-                      compareAtPrice?: string | null;
-                      delivery48h?: { value?: string | null } | null;
-                      priceLocked?: { value?: string | null } | null;
-                      product?: {
-                        id?: string | null;
-                        tags?: string[] | null;
-                        collections?: { nodes?: Array<{ handle?: string | null } | null> | null } | null;
-                      } | null;
-                    } | null;
-                  } | null;
+                  lineItem?: ReturnLineItemFields | null;
                 };
               };
             }>;
@@ -750,15 +959,10 @@ async function listReturnableLineItems(orderId: string): Promise<ReturnableLine[
         };
       }>;
     };
-  }>(RETURNABLE_FULFILLMENTS_QUERY, { orderId, first: 20 });
+  }>(RETURNABLE_FULFILLMENTS_QUERY, { orderId, first: 10 });
 
   if (errors?.length) {
-    throw new ShopifyReturnRequestError(
-      "SERVER_ERROR",
-      "Shopify returnable items lookup failed",
-      502,
-      errors
-    );
+    throwShopifyLookupFailed("returnable items", errors);
   }
 
   const lines: ReturnableLine[] = [];
@@ -779,6 +983,17 @@ async function listReturnableLineItems(orderId: string): Promise<ReturnableLine[
   }
 
   if (!lines.length) {
+    // Nothing left to return: either everything is already in a return (customer request waiting for the SAV, or a
+    // return the SAV opened) — then say so, the same return must not be opened twice — or nothing was fulfilled.
+    const active = await activeReturnsOnOrder(orderId);
+    if (active.length) {
+      throw new ShopifyReturnRequestError(
+        "RETURN_ALREADY_IN_PROGRESS",
+        `A return is already in progress for this order (${active.map((r) => r.name).join(", ")}).`,
+        409,
+        { returns: active }
+      );
+    }
     throw new ShopifyReturnRequestError(
       "NO_RETURNABLE_ITEMS",
       "No returnable items available on this order",
@@ -787,6 +1002,40 @@ async function listReturnableLineItems(orderId: string): Promise<ReturnableLine[
   }
 
   return lines;
+}
+
+const ACTIVE_RETURNS_QUERY = /* GraphQL */ `
+query ActiveReturnsOnOrder($id: ID!) {
+  order(id: $id) {
+    returns(first: 20) {
+      edges { node { id name status } }
+    }
+  }
+}
+`;
+
+/** Returns of the order still alive on Shopify: asked by the customer (REQUESTED) or accepted and not closed (OPEN). */
+async function activeReturnsOnOrder(
+  orderId: string
+): Promise<Array<{ id: string; name: string; status: string }>> {
+  let result;
+  try {
+    result = await shopifyGraphQL<{
+      order?: { returns?: { edges?: Array<{ node?: { id: string; name?: string | null; status?: string | null } | null }> } | null } | null;
+    }>(ACTIVE_RETURNS_QUERY, { id: orderId });
+  } catch {
+    return []; // best effort: only sharpens the error message, never blocks
+  }
+  const { data, errors } = result;
+  if (errors?.length) return [];
+  const out: Array<{ id: string; name: string; status: string }> = [];
+  for (const edge of data?.order?.returns?.edges ?? []) {
+    const node = edge?.node;
+    const status = String(node?.status ?? "").toUpperCase();
+    if (!node?.id || (status !== "REQUESTED" && status !== "OPEN")) continue;
+    out.push({ id: node.id, name: String(node.name ?? node.id), status });
+  }
+  return out;
 }
 
 /** Staff-only fallback when Shopify returnableFulfillments is empty (e.g. outside store window). */
@@ -808,12 +1057,7 @@ async function listFulfilledLineItemsFromOrder(orderId: string): Promise<Returna
   }>(FULFILLED_LINE_ITEMS_QUERY, { orderId });
 
   if (errors?.length) {
-    throw new ShopifyReturnRequestError(
-      "SERVER_ERROR",
-      "Shopify fulfilled items lookup failed",
-      502,
-      errors
-    );
+    throwShopifyLookupFailed("fulfilled items", errors);
   }
 
   const byLineId = new Map<string, ReturnableLine>();
@@ -980,6 +1224,35 @@ type CreateAndOpenResult = {
   returnLabelUrl?: string | null;
   returnTrackingNumber?: string | null;
   reverseDeliveryId?: string | null;
+  intent?: CustomerReturnIntent;
+  priceDifferenceDue?: number | null;
+  priceCreditDue?: number | null;
+  exchangeInvoiceUrl?: string | null;
+  labelPendingPayment?: boolean;
+  /** True when the return waits for the SAV acceptance (request only). */
+  requestPending?: boolean;
+  refundChoice?: CustomerRefundChoice | null;
+};
+
+type OpenedShopifyReturn = {
+  id: string;
+  name: string;
+  status: string;
+  createdAt?: string | null;
+  reverseFulfillmentOrders?: {
+    edges?: Array<{ node?: { id?: string | null } | null }>;
+    nodes?: Array<{ id?: string | null }>;
+  } | null;
+  order?: {
+    id: string;
+    name: string;
+    statusPageUrl?: string | null;
+    customer?: {
+      id?: string | null;
+      email?: string | null;
+      defaultEmailAddress?: { emailAddress?: string | null } | null;
+    } | null;
+  } | null;
 };
 
 type ReturnableItemsResult = {
@@ -988,9 +1261,9 @@ type ReturnableItemsResult = {
   orderName: string;
   items: ShopifyReturnableItem[];
   excludedItems?: ShopifyExcludedReturnItem[];
-  /** Staff lookup only: delivery country of the order (two letters), null when unknown. */
+  /** Delivery country of the order (two letters), null when unknown. */
   countryCode?: string | null;
-  /** Staff lookup only: fee a return gets when none is chosen (shop rule, none in the EU). */
+  /** Fee a return gets when none is chosen (shop rule, none in the EU). */
   defaultRestockingFeePercent?: number;
 };
 
@@ -1020,6 +1293,9 @@ export async function getReturnableItemsForOrder(input: {
       ...toPublicReturnableItem(line),
       excludeReason: line.excludeReason,
     })),
+    // The customer's own order (e-mail checked): the portal shows him the fee that applies to his country.
+    countryCode: orderShippingCountry(order),
+    defaultRestockingFeePercent: defaultReturnRestockingFeePercent(orderShippingCountry(order)),
   };
 }
 
@@ -1075,107 +1351,185 @@ export async function createAndOpenReturnFromFormData(
     validated.details
   );
 
+  const isCustomerExchange = !staffMode && validated.intent === "exchange";
   const labelMode: ReturnLabelMode = options.labelMode ?? "return_license";
   const countryCode = orderShippingCountry(order);
   const feePercent = options.restockingFeePercent;
-  // No fee chosen: the shop rule (env override wins), none for an EU delivery. A chosen fee is kept as is.
-  const restockingFee =
-    feePercent == null
-      ? defaultReturnRestockingFeeInput(countryCode)
-      : feePercent > 0
-        ? { percentage: feePercent }
-        : undefined;
-  const returnLineItems = selectedLines.map((entry) => ({
-    fulfillmentLineItemId: entry.line.fulfillmentLineItemId,
-    quantity: entry.quantity,
-    returnReason: entry.reason,
-    customerNote: entry.customerNote,
-    ...(restockingFee ? { restockingFee } : {}),
-  }));
 
-  const requestResult = await shopifyGraphQL<{
-    returnRequest: {
-      return?: { id: string; name: string; status: string; createdAt?: string | null; order?: { id: string; name: string } | null } | null;
-      userErrors: ShopifyReturnUserError[];
-    };
-  }>(RETURN_REQUEST_MUTATION, {
-    input: {
+  let requestedReturn: OpenedShopifyReturn;
+  let approvedReturn: OpenedShopifyReturn;
+  let nativeReverseFulfillmentOrderId: string | null = null;
+  let nativeExchangeResult:
+    | Awaited<
+        ReturnType<
+          typeof import("@/shopify/returns/customerNativeExchange").openNativeCustomerExchange
+        >
+      >
+    | null = null;
+
+  if (isCustomerExchange) {
+    const requestedByFli = new Map(
+      validated.requestedItems
+        .filter((item) => item.fulfillmentLineItemId)
+        .map((item) => [item.fulfillmentLineItemId!, item])
+    );
+    const { openNativeCustomerExchange } = await import(
+      "@/shopify/returns/customerNativeExchange"
+    );
+    const nativeExchangeLines = [];
+    for (const entry of selectedLines) {
+      const replacementVariantId = String(
+        requestedByFli.get(entry.line.fulfillmentLineItemId)?.replacementVariantId ?? ""
+      ).trim();
+      if (!replacementVariantId) {
+        throw new ShopifyReturnRequestError(
+          "VALIDATION_ERROR",
+          "Exchange requires a replacement variant for each selected item",
+          400
+        );
+      }
+      const snap = await snapshotReplacementVariant(replacementVariantId);
+      const displayPaid = entry.line.unitAmount;
+      const shopifyPaid = entry.line.shopifyPaidUnitAmount;
+      const discountPerUnit =
+        displayPaid != null && shopifyPaid != null
+          ? Math.max(0, Number((displayPaid - shopifyPaid).toFixed(2)))
+          : displayPaid != null && (shopifyPaid == null || shopifyPaid < 0.01)
+            ? displayPaid
+            : 0;
+      nativeExchangeLines.push({
+        variantId: replacementVariantId,
+        quantity: entry.quantity,
+        unitPrice: snap.unitPrice,
+        currencyCode: entry.line.currencyCode ?? "CHF",
+        appliedDiscountAmount:
+          discountPerUnit > 0
+            ? Number((discountPerUnit * entry.quantity).toFixed(2))
+            : 0,
+      });
+    }
+    nativeExchangeResult = await openNativeCustomerExchange({
       orderId: order.id,
-      returnLineItems,
-    },
-  });
+      customerEmail: orderNodeEmail(order),
+      returnLines: selectedLines.map((entry) => ({
+        fulfillmentLineItemId: entry.line.fulfillmentLineItemId,
+        quantity: entry.quantity,
+        returnReason: entry.reason,
+        paidUnitAmount: entry.line.unitAmount,
+        reasonNote: [mapReasonLabel(entry.reason), entry.customerNote]
+          .filter(Boolean)
+          .join(" — "),
+      })),
+      exchangeLines: nativeExchangeLines,
+    });
+    requestedReturn = nativeExchangeResult.return;
+    approvedReturn = nativeExchangeResult.return;
+    nativeReverseFulfillmentOrderId = nativeExchangeResult.reverseFulfillmentOrderId;
+  } else {
+    // No fee chosen: the shop rule (env override wins), none for an EU delivery. A chosen fee is kept as is.
+    // Store credit asked by the customer: no card fee (the +5 % bonus is added by the SAV when it credits).
+    const restockingFee =
+      feePercent == null
+        ? validated.refundChoice === "store_credit"
+          ? undefined
+          : defaultReturnRestockingFeeInput(countryCode)
+        : feePercent > 0
+          ? { percentage: feePercent }
+          : undefined;
+    const choiceNote = validated.refundChoice ? refundChoiceNote(validated.refundChoice) : null;
+    const returnLineItems = selectedLines.map((entry) => ({
+      fulfillmentLineItemId: entry.line.fulfillmentLineItemId,
+      quantity: entry.quantity,
+      returnReason: entry.reason,
+      customerNote: [entry.customerNote, choiceNote].filter(Boolean).join(" ").slice(0, 300) || undefined,
+      ...(restockingFee ? { restockingFee } : {}),
+    }));
 
-  if (requestResult.errors?.length) {
-    throw new ShopifyReturnRequestError(
-      "SERVER_ERROR",
-      "Shopify returnRequest failed",
-      502,
-      requestResult.errors
+    const requestResult = await shopifyGraphQL<{
+      returnRequest: {
+        return?: OpenedShopifyReturn | null;
+        userErrors: ShopifyReturnUserError[];
+      };
+    }>(RETURN_REQUEST_MUTATION, {
+      input: {
+        orderId: order.id,
+        returnLineItems,
+      },
+    });
+
+    if (requestResult.errors?.length) {
+      throw new ShopifyReturnRequestError(
+        "SERVER_ERROR",
+        "Shopify returnRequest failed",
+        502,
+        requestResult.errors
+      );
+    }
+
+    assertNoReturnUserErrors("returnRequest", requestResult.data?.returnRequest?.userErrors);
+    const requested = requestResult.data?.returnRequest?.return;
+    if (!requested?.id) {
+      throw new ShopifyReturnRequestError(
+        "SERVER_ERROR",
+        "Shopify returnRequest returned no return id",
+        502
+      );
+    }
+    requestedReturn = requested;
+
+    if (options.requestOnly && !staffMode) {
+      return {
+        success: true,
+        returnId: requested.id,
+        status: requested.status,
+        orderId: order.id,
+        name: requested.name ?? requested.id,
+        intent: "return",
+        requestPending: true,
+        refundChoice: validated.refundChoice,
+      };
+    }
+
+    const approveResult = await shopifyGraphQL<{
+      returnApproveRequest: {
+        return?: OpenedShopifyReturn | null;
+        userErrors: ShopifyReturnUserError[];
+      };
+    }>(RETURN_APPROVE_MUTATION, {
+      input: { id: requestedReturn.id, notifyCustomer: labelMode === "none" },
+    });
+
+    if (approveResult.errors?.length) {
+      throw new ShopifyReturnRequestError(
+        "SERVER_ERROR",
+        "Shopify returnApproveRequest failed",
+        502,
+        approveResult.errors
+      );
+    }
+
+    assertNoReturnUserErrors(
+      "returnApproveRequest",
+      approveResult.data?.returnApproveRequest?.userErrors
     );
-  }
 
-  assertNoReturnUserErrors("returnRequest", requestResult.data?.returnRequest?.userErrors);
-  const requestedReturn = requestResult.data?.returnRequest?.return;
-  if (!requestedReturn?.id) {
-    throw new ShopifyReturnRequestError(
-      "SERVER_ERROR",
-      "Shopify returnRequest returned no return id",
-      502
-    );
-  }
-
-  const approveResult = await shopifyGraphQL<{
-    returnApproveRequest: {
-      return?: {
-        id: string;
-        name: string;
-        status: string;
-        reverseFulfillmentOrders?: { edges?: Array<{ node?: { id?: string | null } | null }> } | null;
-        order?: {
-          id: string;
-          name: string;
-          customer?: {
-            id?: string | null;
-            email?: string | null;
-            defaultEmailAddress?: { emailAddress?: string | null } | null;
-          } | null;
-        } | null;
-      } | null;
-      userErrors: ShopifyReturnUserError[];
-    };
-  }>(RETURN_APPROVE_MUTATION, {
-    input: { id: requestedReturn.id, notifyCustomer: labelMode === "none" },
-  });
-
-  if (approveResult.errors?.length) {
-    throw new ShopifyReturnRequestError(
-      "SERVER_ERROR",
-      "Shopify returnApproveRequest failed",
-      502,
-      approveResult.errors
-    );
-  }
-
-  assertNoReturnUserErrors(
-    "returnApproveRequest",
-    approveResult.data?.returnApproveRequest?.userErrors
-  );
-
-  const approvedReturn = approveResult.data?.returnApproveRequest?.return;
-  if (!approvedReturn?.id) {
-    throw new ShopifyReturnRequestError(
-      "SERVER_ERROR",
-      "Shopify returnApproveRequest returned no return id",
-      502
-    );
-  }
-  if (String(approvedReturn.status).toUpperCase() !== "OPEN") {
-    throw new ShopifyReturnRequestError(
-      "SHOPIFY_USER_ERROR",
-      "Return was created but not opened",
-      422,
-      { returnId: approvedReturn.id, status: approvedReturn.status }
-    );
+    const approved = approveResult.data?.returnApproveRequest?.return;
+    if (!approved?.id) {
+      throw new ShopifyReturnRequestError(
+        "SERVER_ERROR",
+        "Shopify returnApproveRequest returned no return id",
+        502
+      );
+    }
+    approvedReturn = approved;
+    if (String(approvedReturn.status).toUpperCase() !== "OPEN") {
+      throw new ShopifyReturnRequestError(
+        "SHOPIFY_USER_ERROR",
+        "Return was created but not opened",
+        422,
+        { returnId: approvedReturn.id, status: approvedReturn.status }
+      );
+    }
   }
 
   // The return is open on Shopify from here: whatever fails next (label, reverse delivery), our file must exist,
@@ -1183,7 +1537,9 @@ export async function createAndOpenReturnFromFormData(
   let rowWritten = false;
   try {
     let reverseFulfillmentOrderId =
-      approvedReturn.reverseFulfillmentOrders?.edges?.[0]?.node?.id ?? null;
+      nativeReverseFulfillmentOrderId ??
+      approvedReturn.reverseFulfillmentOrders?.edges?.[0]?.node?.id ??
+      null;
     if (!reverseFulfillmentOrderId) {
       const reverseResult = await shopifyGraphQL<{
         return?: { reverseFulfillmentOrders?: { edges?: Array<{ node?: { id?: string | null } | null }> } | null } | null;
@@ -1208,9 +1564,52 @@ export async function createAndOpenReturnFromFormData(
     }
 
     const publicBaseUrl = String(options.publicBaseUrl || "").trim();
+
+    // Exchange bookkeeping: what the replacement pair costs more / less than the returned one.
+    const exchangeLines: PublicCustomerExchangeLine[] = [];
+    const priceDifferenceDue = nativeExchangeResult?.priceDifferenceDue ?? 0;
+    const priceCreditDue = nativeExchangeResult?.priceCreditDue ?? 0;
+    if (isCustomerExchange) {
+      const byFli = new Map(
+        validated.requestedItems
+          .filter((item) => item.fulfillmentLineItemId)
+          .map((item) => [item.fulfillmentLineItemId!, item])
+      );
+      for (const entry of selectedLines) {
+        const req = byFli.get(entry.line.fulfillmentLineItemId);
+        const replacementVariantId = req?.replacementVariantId;
+        if (!replacementVariantId) continue;
+        const snap = await snapshotReplacementVariant(replacementVariantId);
+        const unitDelta = computeUnitPriceDelta(entry.line.unitAmount, snap.unitPrice);
+        exchangeLines.push({
+          fulfillmentLineItemId: entry.line.fulfillmentLineItemId,
+          replacementVariantId,
+          replacementSku: snap.sku,
+          replacementTitle: snap.title,
+          unitPriceDelta: unitDelta,
+        });
+      }
+    }
+    const exchangePayment: {
+      orderId: string;
+      orderName: string | null;
+      invoiceUrl: string | null;
+    } | null = nativeExchangeResult
+      ? {
+          // Native exchange invoice belongs to the original order.
+          orderId: order.id,
+          orderName: order.name,
+          invoiceUrl: nativeExchangeResult.invoiceUrl,
+        }
+      : null;
+    // The file waits for the customer's payment of the difference before anything else happens.
+    const awaitingExchangePayment = isCustomerExchange && priceDifferenceDue > 0 && !staffMode;
+    // A label we pay for is only sent once the difference is paid; `none` = the customer buys the label at the Post.
+    const deferLabelUntilExchangePayment = awaitingExchangePayment && labelMode !== "none";
+
     let label: Awaited<ReturnType<typeof generateShopifyReturnLabel>> | null = null;
     let reverseDelivery: ReverseDeliveryNode | null = null;
-    if (labelMode !== "none") {
+    if (labelMode !== "none" && !deferLabelUntilExchangePayment) {
       const standardLicense = String(process.env.SWISS_POST_FRANKING_LICENSE || "").trim();
       if (labelMode === "standard_license" && !standardLicense) {
         throw new ShopifyReturnRequestError(
@@ -1298,6 +1697,28 @@ export async function createAndOpenReturnFromFormData(
       ? `Customer declared order email: ${validated.customerProvidedEmail}`
       : null;
 
+    const exchangeCreditRefundPreference =
+      isCustomerExchange && priceCreditDue > 0
+        ? nativeExchangeResult?.refundPreference ?? refundPreferenceForAmount(priceCreditDue)
+        : null;
+    const customerExchangePayload = isCustomerExchange
+      ? {
+          intent: "exchange" as const,
+          lines: exchangeLines,
+          priceDifferenceDue,
+          priceCreditDue: priceCreditDue > 0 ? priceCreditDue : null,
+          creditRefundPreference: exchangeCreditRefundPreference,
+          paymentRequired: priceDifferenceDue > 0,
+          exchangePaymentStatus: awaitingExchangePayment
+            ? ("pending" as const)
+            : ("not_required" as const),
+          publicBaseUrl: publicBaseUrl || null,
+          /** Native Shopify exchange balance on the original order. */
+          paymentOrder: exchangePayment,
+        }
+      : undefined;
+    const processStep = awaitingExchangePayment ? "awaiting_exchange_payment" : "pending";
+
     const rawJson = {
       order: {
         id: order.id,
@@ -1306,6 +1727,7 @@ export async function createAndOpenReturnFromFormData(
         customerId,
         countryCode,
       },
+      customerExchange: customerExchangePayload,
       // Request date from the returnRequest payload (the approve payload has none): the 14-day window counts to it.
       return: { ...approvedReturn, createdAt: requestedReturn.createdAt ?? null },
       reverseFulfillmentOrderId,
@@ -1328,6 +1750,7 @@ export async function createAndOpenReturnFromFormData(
       form: {
         reason: String(validated.reason).toUpperCase(),
         details: validated.details,
+        intent: validated.intent,
         customerProvidedEmail: validated.customerProvidedEmail || null,
         comment: customerEmailComment,
         labelMode,
@@ -1350,16 +1773,61 @@ export async function createAndOpenReturnFromFormData(
       labelStorageUrl: label?.labelStorageUrl ?? null,
       returnAmount,
       currency,
-      returnReasonCode: String(validated.reason).toUpperCase(),
-      returnReasonLabel: mapReasonLabel(validated.reason),
+      returnReasonCode: isCustomerExchange
+        ? "EXCHANGE"
+        : String(validated.reason).toUpperCase(),
+      returnReasonLabel: isCustomerExchange
+        ? "Échange client"
+        : mapReasonLabel(validated.reason),
       miraklStatus: approvedReturn.status,
       localStatus: "pending_receipt",
-      processStep: "pending",
+      processStep,
       syncedAt: new Date(),
       quantity: selectedLines.reduce((sum, entry) => sum + entry.quantity, 0),
       apiSource: "shopify-admin-graphql",
       rawJson,
     };
+
+    const auditEntries: object[] = [
+      {
+        at: new Date().toISOString(),
+        step: "shopify_return_auto_open",
+        ok: true,
+        requestReturnId: requestedReturn.id,
+        status: approvedReturn.status,
+      },
+    ];
+    if (awaitingExchangePayment) {
+      auditEntries.push({
+        at: new Date().toISOString(),
+        step: "exchange_payment_required",
+        ok: true,
+        priceDifferenceDue,
+        labelMode,
+        orderId: exchangePayment?.orderId ?? order.id,
+      });
+    }
+    if (reverseDelivery && label) {
+      auditEntries.push({
+        at: new Date().toISOString(),
+        step: "shopify_reverse_delivery_label_created",
+        ok: true,
+        reverseDeliveryId: reverseDelivery.id,
+        reverseFulfillmentOrderId,
+        trackingNumber: label.trackingNumber,
+        labelPublicUrl: label.labelPublicUrl,
+        labelMode,
+        customerProvidedEmail: validated.customerProvidedEmail || null,
+      });
+    } else if (!deferLabelUntilExchangePayment) {
+      auditEntries.push({
+        at: new Date().toISOString(),
+        step: "shopify_return_opened_without_label",
+        ok: true,
+        reverseFulfillmentOrderId,
+        customerProvidedEmail: validated.customerProvidedEmail || null,
+      });
+    }
 
     rowWritten = true;
     await prisma.marketplaceReturn.upsert({
@@ -1373,34 +1841,7 @@ export async function createAndOpenReturnFromFormData(
         platform: "shopify",
         externalReturnId: approvedReturn.id,
         ...sharedFields,
-        auditLogJson: [
-          {
-            at: new Date().toISOString(),
-            step: "shopify_return_auto_open",
-            ok: true,
-            requestReturnId: requestedReturn.id,
-            status: approvedReturn.status,
-          },
-          reverseDelivery && label
-            ? {
-                at: new Date().toISOString(),
-                step: "shopify_reverse_delivery_label_created",
-                ok: true,
-                reverseDeliveryId: reverseDelivery.id,
-                reverseFulfillmentOrderId,
-                trackingNumber: label.trackingNumber,
-                labelPublicUrl: label.labelPublicUrl,
-                labelMode,
-                customerProvidedEmail: validated.customerProvidedEmail || null,
-              }
-            : {
-                at: new Date().toISOString(),
-                step: "shopify_return_opened_without_label",
-                ok: true,
-                reverseFulfillmentOrderId,
-                customerProvidedEmail: validated.customerProvidedEmail || null,
-              },
-        ],
+        auditLogJson: auditEntries,
       },
       update: {
         ...sharedFields,
@@ -1416,9 +1857,14 @@ export async function createAndOpenReturnFromFormData(
       status: approvedReturn.status,
       orderId: order.id,
       name: approvedReturn.name ?? approvedReturn.id,
-      returnLabelUrl: labelPublicFileUrl,
-      returnTrackingNumber: labelTrackingNumber,
+      returnLabelUrl: deferLabelUntilExchangePayment ? null : labelPublicFileUrl,
+      returnTrackingNumber: deferLabelUntilExchangePayment ? null : labelTrackingNumber,
       reverseDeliveryId: reverseDelivery?.id || null,
+      intent: validated.intent,
+      priceDifferenceDue: isCustomerExchange ? priceDifferenceDue : null,
+      priceCreditDue: isCustomerExchange && priceCreditDue > 0 ? priceCreditDue : null,
+      exchangeInvoiceUrl: exchangePayment?.invoiceUrl ?? null,
+      labelPendingPayment: deferLabelUntilExchangePayment,
     };
   } catch (error) {
     if (!rowWritten) {

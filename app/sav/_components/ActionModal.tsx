@@ -280,7 +280,9 @@ export function ActionModal({
                     : m === "CARD"
                       ? quote.eu
                         ? "UE : intégral, sans frais"
-                        : `−${quote.card.feePercent} % de frais (${fmtMoney(quote.card.fee, currency)})`
+                        : quote.card.feePercent > 0
+                          ? `−${quote.card.feePercent} % de frais (${fmtMoney(quote.card.fee, currency)})`
+                          : "intégral, sans frais"
                       : quote.storeCredit.bonus > 0
                         ? `+${quote.storeCredit.bonusPercent} % de bonus (${fmtMoney(quote.storeCredit.bonus, currency)})`
                         : "sans bonus";

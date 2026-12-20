@@ -31,7 +31,7 @@ import {
 } from "../createAndOpenReturn";
 
 function setupHappyPathGraphqlMocks(opts: { restockingFee?: unknown; countryCode?: string | null } = {}) {
-  const expectedFee = "restockingFee" in opts ? opts.restockingFee : { percentage: 5 };
+  const expectedFee = "restockingFee" in opts ? opts.restockingFee : undefined;
   mockGenerateShopifyReturnLabel.mockResolvedValue({
     labelKey: "abc123.pdf",
     labelPublicUrl: "https://solution.resell-lausanne.ch/api/shopify/returns/label/abc123.pdf",
@@ -223,8 +223,11 @@ describe("createAndOpenReturnFromFormData", () => {
     expect(mapFormReasonToShopify("WRONG_ITEM_RECEIVED")).toBe("WRONG_ITEM");
     expect(mapFormReasonToShopify("DAMAGED")).toBe("DEFECTIVE");
     expect(mapFormReasonToShopify("DEFECTIVE_ITEM")).toBe("DEFECTIVE");
-    expect(mapFormReasonToShopify("CHANGE_OF_MIND")).toBe("OTHER");
-    expect(mapFormReasonToShopify("NON_CONFORMITY")).toBe("OTHER");
+    expect(mapFormReasonToShopify("CHANGE_OF_MIND")).toBe("UNWANTED");
+    expect(mapFormReasonToShopify("NON_CONFORMITY")).toBe("NOT_AS_DESCRIBED");
+    expect(mapFormReasonToShopify("SIZE_TOO_LARGE")).toBe("SIZE_TOO_LARGE");
+    expect(mapFormReasonToShopify("STYLE")).toBe("STYLE");
+    expect(mapFormReasonToShopify("COLOR")).toBe("COLOR");
     expect(mapFormReasonToShopify("OTHER")).toBe("OTHER");
     expect(mapFormReasonToShopify("RANDOM")).toBe("OTHER");
   });
@@ -318,6 +321,64 @@ describe("createAndOpenReturnFromFormData", () => {
         details: "need return",
       })
     ).rejects.toMatchObject({ code: "NO_RETURNABLE_ITEMS" });
+  });
+
+  it("RETURN_ALREADY_IN_PROGRESS when every line is already in a return (customer request or SAV opened), staff too", async () => {
+    mockShopifyGraphQL.mockImplementation(async (query: string) => {
+      if (query.includes("query OrderLookupForReturn")) {
+        return {
+          data: {
+            orders: {
+              edges: [
+                {
+                  node: {
+                    id: "gid://shopify/Order/1",
+                    name: "#1234",
+                    email: "customer@example.com",
+                    customer: { id: "gid://shopify/Customer/1", email: "customer@example.com" },
+                  },
+                },
+              ],
+            },
+          },
+        };
+      }
+      if (query.includes("query ReturnableFulfillmentsForOrder")) {
+        return { data: { returnableFulfillments: { edges: [] } } };
+      }
+      if (query.includes("query ActiveReturnsOnOrder")) {
+        return {
+          data: {
+            order: {
+              returns: {
+                edges: [
+                  { node: { id: "gid://shopify/Return/5", name: "#1234-R1", status: "REQUESTED" } },
+                  { node: { id: "gid://shopify/Return/4", name: "#1234-R0", status: "CLOSED" } },
+                ],
+              },
+            },
+          },
+        };
+      }
+      throw new Error("Unexpected query");
+    });
+
+    await expect(
+      createAndOpenReturnFromFormData({
+        orderNumber: "#1234",
+        email: "customer@example.com",
+        reason: "OTHER",
+        details: "again",
+      })
+    ).rejects.toMatchObject({ code: "RETURN_ALREADY_IN_PROGRESS", details: { returns: [{ name: "#1234-R1" }] } });
+
+    // The SAV staff form must not open a second return over the customer's pending request.
+    await expect(
+      createAndOpenReturnFromFormData(
+        { orderNumber: "#1234", reason: "OTHER", details: "" },
+        { publicBaseUrl: "https://solution.resell-lausanne.ch", staffMode: true }
+      )
+    ).rejects.toMatchObject({ code: "RETURN_ALREADY_IN_PROGRESS" });
   });
 
   it("creates and approves return then upserts marketplace return row", async () => {
@@ -415,9 +476,7 @@ describe("createAndOpenReturnFromFormData", () => {
       String(call[0]).includes("mutation ReturnRequestCreate")
     );
     expect(returnRequestCall?.[1]?.input?.returnLineItems?.[0]?.quantity).toBe(1);
-    expect(returnRequestCall?.[1]?.input?.returnLineItems?.[0]?.restockingFee).toEqual({
-      percentage: 5,
-    });
+    expect(returnRequestCall?.[1]?.input?.returnLineItems?.[0]?.restockingFee).toBeUndefined();
 
     const upsertPayload = prismaMock.marketplaceReturn.upsert.mock.calls[0][0];
     expect(upsertPayload.create.returnAmount).toBe(100);
@@ -560,10 +619,42 @@ describe("createAndOpenReturnFromFormData", () => {
     );
 
     const requestCall = mockShopifyGraphQL.mock.calls.find(([q]) => String(q).includes("mutation ReturnRequestCreate"));
-    expect(requestCall?.[1].input.returnLineItems[0].restockingFee).toEqual({ percentage: 5 });
+    expect(requestCall?.[1].input.returnLineItems[0].restockingFee).toBeUndefined();
     const approveCall = mockShopifyGraphQL.mock.calls.find(([q]) => String(q).includes("mutation ReturnApproveRequest"));
     expect(approveCall?.[1].input.notifyCustomer).toBe(false);
     expect(mockGenerateShopifyReturnLabel.mock.calls.at(-1)?.[0].frankingLicenseOverride).toBeUndefined();
+  });
+
+  it("requestOnly (public return): only a return request, no approval, no file, fee by the customer's choice", async () => {
+    const run = async (refundChoice: string, mocks: { restockingFee?: unknown; countryCode?: string | null }) => {
+      setupHappyPathGraphqlMocks(mocks);
+      mockGenerateShopifyReturnLabel.mockClear();
+      prismaMock.marketplaceReturn.upsert.mockClear();
+      mockShopifyGraphQL.mockClear();
+      const result = await createAndOpenReturnFromFormData(
+        { orderNumber: "#1234", reason: "WRONG_SIZE", details: "Too small", refundChoice },
+        { publicBaseUrl: "https://solution.resell-lausanne.ch", requestOnly: true, labelMode: "none" }
+      );
+      const requestCall = mockShopifyGraphQL.mock.calls.find(([q]) => String(q).includes("mutation ReturnRequestCreate"));
+      return { result, line: requestCall?.[1].input.returnLineItems[0] };
+    };
+
+    const credit = await run("store_credit", { countryCode: "CH", restockingFee: undefined });
+    expect(credit.result).toMatchObject({ success: true, requestPending: true, refundChoice: "store_credit" });
+    expect(credit.line.restockingFee).toBeUndefined();
+    expect(credit.line.customerNote).toContain("avoir magasin +10 CHF");
+    expect(
+      mockShopifyGraphQL.mock.calls.some(([q]) => String(q).includes("mutation ReturnApproveRequest"))
+    ).toBe(false);
+    expect(mockGenerateShopifyReturnLabel).not.toHaveBeenCalled();
+    expect(prismaMock.marketplaceReturn.upsert).not.toHaveBeenCalled();
+
+    const card = await run("original_payment", { countryCode: "CH", restockingFee: undefined });
+    expect(card.line.restockingFee).toBeUndefined();
+    expect(card.line.customerNote).toContain("remboursement carte/TWINT");
+
+    const cardEu = await run("original_payment", { countryCode: "FR", restockingFee: undefined });
+    expect(cardEu.line.restockingFee).toBeUndefined();
   });
 
   it("labelMode none opens the return without a label and lets Shopify notify the customer", async () => {
@@ -673,11 +764,11 @@ describe("createAndOpenReturnFromFormData", () => {
 
     setupHappyPathGraphqlMocks({ countryCode: "CH" });
     const ch = await getReturnableItemsForOrderAdmin({ orderNumber: "1234" });
-    expect(ch).toMatchObject({ countryCode: "CH", defaultRestockingFeePercent: 5 });
+    expect(ch).toMatchObject({ countryCode: "CH", defaultRestockingFeePercent: 0 });
 
     setupHappyPathGraphqlMocks();
     const unknown = await getReturnableItemsForOrderAdmin({ orderNumber: "1234" });
-    expect(unknown).toMatchObject({ countryCode: null, defaultRestockingFeePercent: 5 });
+    expect(unknown).toMatchObject({ countryCode: null, defaultRestockingFeePercent: 0 });
   });
 
   it("restockingFeePercent 0 sends no restocking fee", async () => {

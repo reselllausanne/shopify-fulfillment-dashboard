@@ -19,5 +19,17 @@ export function toPublicReturnsErrorMessage(
   if (error.code === "RETURN_POLICY_EXCLUDED") {
     return "These items cannot be returned online (sale/promo or price over CHF 650).";
   }
+  if (error.code === "RETURN_ALREADY_IN_PROGRESS") {
+    return "A return is already in progress for this order. Check your e-mail or contact us.";
+  }
+  if (error.code === "ITEM_NOT_RETURNABLE") {
+    return "This line is not eligible for an exchange on this order.";
+  }
+  if (error.code === "RATE_LIMITED") {
+    return error.message || "Too many requests — wait a few seconds and try again.";
+  }
+  if (error.code === "SERVER_ERROR") {
+    return error.message || "Temporary server error. Try again in a moment.";
+  }
   return error.message || fallback;
 }

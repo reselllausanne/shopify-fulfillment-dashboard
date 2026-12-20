@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   EU_COUNTRY_CODES,
   RETURN_CARD_FEE_PERCENT,
+  RETURN_STORE_CREDIT_BONUS_CHF,
   RETURN_STORE_CREDIT_BONUS_PERCENT,
   computeReturnRestockingFeeTotal,
   defaultReturnRestockingFeeInput,
@@ -22,10 +23,11 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe("return fee rule of 2026-12-09", () => {
-  it("card −5 %, store credit +5 % (same numbers as lib/sav/returnFees.ts)", () => {
-    expect(RETURN_CARD_FEE_PERCENT).toBe(5);
-    expect(RETURN_STORE_CREDIT_BONUS_PERCENT).toBe(5);
+describe("return rule of 2026-12-20", () => {
+  it("card in full, store credit +10 CHF flat (same numbers as lib/sav/returnFees.ts)", () => {
+    expect(RETURN_CARD_FEE_PERCENT).toBe(0);
+    expect(RETURN_STORE_CREDIT_BONUS_PERCENT).toBe(0);
+    expect(RETURN_STORE_CREDIT_BONUS_CHF).toBe(10);
   });
 
   it("knows the 27 EU members, not Switzerland or its neighbours outside the EU", () => {
@@ -40,7 +42,7 @@ describe("return fee rule of 2026-12-09", () => {
 
 describe("resolveReturnRestockingFeePercent", () => {
   it("defaults to the 5 % card fee", () => {
-    expect(resolveReturnRestockingFeePercent({})).toBe(5);
+    expect(resolveReturnRestockingFeePercent({})).toBe(0);
   });
 
   it("lets SHOPIFY_RETURN_RESTOCKING_FEE_PERCENT win, 0 included", () => {
@@ -51,7 +53,7 @@ describe("resolveReturnRestockingFeePercent", () => {
 
   it("falls back to the rule when the override is empty or not a percentage", () => {
     for (const raw of ["", "  ", "abc", "-1", "150"]) {
-      expect(resolveReturnRestockingFeePercent({ [ENV_KEY]: raw })).toBe(5);
+      expect(resolveReturnRestockingFeePercent({ [ENV_KEY]: raw })).toBe(0);
     }
   });
 
@@ -59,16 +61,16 @@ describe("resolveReturnRestockingFeePercent", () => {
     vi.stubEnv(ENV_KEY, "12");
     expect(resolveReturnRestockingFeePercent()).toBe(12);
     vi.stubEnv(ENV_KEY, "");
-    expect(resolveReturnRestockingFeePercent()).toBe(5);
+    expect(resolveReturnRestockingFeePercent()).toBe(0);
   });
 });
 
 describe("default fee of a new return", () => {
   it("is 5 % outside the EU and when the country is unknown", () => {
-    expect(defaultReturnRestockingFeePercent("CH", {})).toBe(5);
-    expect(defaultReturnRestockingFeePercent(null, {})).toBe(5);
-    expect(defaultReturnRestockingFeeInput("CH", {})).toEqual({ percentage: 5 });
-    expect(defaultReturnRestockingFeeInput(undefined, {})).toEqual({ percentage: 5 });
+    expect(defaultReturnRestockingFeePercent("CH", {})).toBe(0);
+    expect(defaultReturnRestockingFeePercent(null, {})).toBe(0);
+    expect(defaultReturnRestockingFeeInput("CH", {})).toBeUndefined();
+    expect(defaultReturnRestockingFeeInput(undefined, {})).toBeUndefined();
   });
 
   it("is none for an EU delivery, even with an override", () => {
@@ -90,15 +92,15 @@ describe("default fee of a new return", () => {
 
 describe("returnFeeRuleFor", () => {
   it("gives the card fee and the store-credit bonus for a Swiss delivery", () => {
-    expect(returnFeeRuleFor("ch", {})).toEqual({ countryCode: "CH", eu: false, cardFeePercent: 5, storeCreditBonusPercent: 5 });
+    expect(returnFeeRuleFor("ch", {})).toEqual({ countryCode: "CH", eu: false, cardFeePercent: 0, storeCreditBonusPercent: 0, storeCreditBonusChf: 10 });
   });
 
   it("gives a full refund for an EU delivery", () => {
-    expect(returnFeeRuleFor("FR", { [ENV_KEY]: "10" })).toEqual({ countryCode: "FR", eu: true, cardFeePercent: 0, storeCreditBonusPercent: 5 });
+    expect(returnFeeRuleFor("FR", { [ENV_KEY]: "10" })).toEqual({ countryCode: "FR", eu: true, cardFeePercent: 0, storeCreditBonusPercent: 0, storeCreditBonusChf: 10 });
   });
 
   it("keeps the card fee when the country is unknown", () => {
-    expect(returnFeeRuleFor(null, { [ENV_KEY]: "10" })).toEqual({ countryCode: null, eu: false, cardFeePercent: 10, storeCreditBonusPercent: 5 });
+    expect(returnFeeRuleFor(null, { [ENV_KEY]: "10" })).toEqual({ countryCode: null, eu: false, cardFeePercent: 10, storeCreditBonusPercent: 0, storeCreditBonusChf: 10 });
   });
 });
 
@@ -115,15 +117,15 @@ describe("computeReturnRestockingFeeTotal", () => {
     });
   });
 
-  it("applies the default 5 % when no line fee is configured", () => {
+  it("applies no default fee when no line fee is configured", () => {
     const result = computeReturnRestockingFeeTotal({
       grossAmount: 189,
       lineItems: [{ unitAmount: 189, quantity: 1, sku: "1167431-DCT-38" }],
     });
     expect(result).toEqual({
-      restockingFeeTotal: 9.45,
-      netAmount: 179.55,
-      appliedDefaultPercent: true,
+      restockingFeeTotal: 0,
+      netAmount: 189,
+      appliedDefaultPercent: false,
     });
   });
 

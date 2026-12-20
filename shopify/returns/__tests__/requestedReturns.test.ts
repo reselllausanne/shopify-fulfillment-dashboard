@@ -34,11 +34,14 @@ vi.mock("@/shopify/returns/label", () => ({
   }),
 }));
 
+import { generateShopifyReturnLabel } from "@/shopify/returns/label";
 import {
   acceptRequestedShopifyReturn,
   listRequestedShopifyReturns,
   syncShopifyReturnsFromAdmin,
 } from "../requestedReturns";
+
+const mockGenerateShopifyReturnLabel = vi.mocked(generateShopifyReturnLabel);
 
 describe("requestedReturns", () => {
   beforeEach(() => {
@@ -284,12 +287,111 @@ describe("requestedReturns", () => {
 
     const result = await acceptRequestedShopifyReturn("gid://shopify/Return/99", {
       publicBaseUrl: "https://solution.resell-lausanne.ch",
+      labelMode: "return_license",
     });
 
     expect(result.success).toBe(true);
     expect(result.name).toBe("#6141-R1");
     expect(result.returnTrackingNumber).toBe("99.6000.1234.5678.90");
     expect(prismaMock.marketplaceReturn.upsert).toHaveBeenCalledTimes(1);
+  });
+
+  it("voluntary return: card choice leaves the label to the customer, store credit gets our prepaid label", async () => {
+    const detail = (handle: string, note: string) => ({
+      data: {
+        return: {
+          id: "gid://shopify/Return/77",
+          name: "#6200-R1",
+          status: "REQUESTED",
+          returnLineItems: {
+            edges: [
+              {
+                node: {
+                  id: "gid://shopify/ReturnLineItem/7",
+                  quantity: 1,
+                  customerNote: note,
+                  returnReasonDefinition: { handle, name: handle },
+                  fulfillmentLineItem: {
+                    id: "gid://shopify/FulfillmentLineItem/7",
+                    lineItem: {
+                      id: "gid://shopify/LineItem/7",
+                      title: "Nike Dunk",
+                      sku: "SKU-7",
+                      variantTitle: "43",
+                      originalUnitPriceSet: { shopMoney: { amount: "150.00", currencyCode: "CHF" } },
+                    },
+                  },
+                },
+              },
+            ],
+          },
+          order: { id: "gid://shopify/Order/6200", name: "#6200", customer: { id: "gid://shopify/Customer/2" } },
+        },
+      },
+    });
+    const run = async (handle: string, note: string) => {
+      mockGenerateShopifyReturnLabel.mockClear();
+      mockShopifyGraphQL.mockImplementation(async (query: string) => {
+        if (query.includes("query ReturnDetailForAccept")) return detail(handle, note);
+        if (query.includes("mutation ReturnApproveRequest")) {
+          return {
+            data: {
+              returnApproveRequest: {
+                return: {
+                  id: "gid://shopify/Return/77",
+                  name: "#6200-R1",
+                  status: "OPEN",
+                  reverseFulfillmentOrders: { edges: [{ node: { id: "gid://shopify/ReverseFulfillmentOrder/7" } }] },
+                  order: { id: "gid://shopify/Order/6200", name: "#6200", customer: { id: "gid://shopify/Customer/2" } },
+                },
+                userErrors: [],
+              },
+            },
+          };
+        }
+        if (query.includes("mutation CreateReverseDeliveryWithExternalLabel")) {
+          return {
+            data: {
+              reverseDeliveryCreateWithShipping: {
+                reverseDelivery: { id: "gid://shopify/ReverseDelivery/7" },
+                userErrors: [],
+              },
+            },
+          };
+        }
+        return { data: {} };
+      });
+      const result = await acceptRequestedShopifyReturn("gid://shopify/Return/77", {
+        publicBaseUrl: "https://solution.resell-lausanne.ch",
+      });
+      const approveCall = mockShopifyGraphQL.mock.calls
+        .filter(([q]) => String(q).includes("mutation ReturnApproveRequest"))
+        .at(-1);
+      return { result, approveCall };
+    };
+
+    const voluntaryCard = await run("size-too-small", "[Choix client : remboursement carte/TWINT]");
+    expect(voluntaryCard.result.labelMode).toBe("none");
+    expect(voluntaryCard.result.refundChoice).toBe("original_payment");
+    expect(voluntaryCard.result.returnLabelUrl).toBeNull();
+    expect(mockGenerateShopifyReturnLabel).not.toHaveBeenCalled();
+    expect(voluntaryCard.approveCall?.[1].input.notifyCustomer).toBe(true);
+    const storedCard = prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)?.[0];
+    expect(storedCard.create.rawJson.form).toEqual({ labelMode: "none", refundChoice: "original_payment" });
+
+    // Store credit chosen (rule of 2026-12-20): we send the prepaid label; legacy +5 % notes still count.
+    const voluntaryCredit = await run("size-too-small", "[Choix client : avoir magasin +5 %]");
+    expect(voluntaryCredit.result.labelMode).toBe("return_license");
+    expect(voluntaryCredit.result.refundChoice).toBe("store_credit");
+    expect(mockGenerateShopifyReturnLabel).toHaveBeenCalledTimes(1);
+    expect(voluntaryCredit.approveCall?.[1].input.notifyCustomer).toBe(false);
+    const storedCredit = prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)?.[0];
+    expect(storedCredit.create.rawJson.form).toEqual({ labelMode: "return_license", refundChoice: "store_credit" });
+
+    const defect = await run("defective", "");
+    expect(defect.result.labelMode).toBe("return_license");
+    expect(mockGenerateShopifyReturnLabel).toHaveBeenCalledTimes(1);
+    expect(defect.approveCall?.[1].input.notifyCustomer).toBe(false);
   });
 
   /** Shopify answers for the accept flow; `requestedAt` is the request date of the detail read (absent when undefined). */

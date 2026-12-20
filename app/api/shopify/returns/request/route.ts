@@ -13,7 +13,7 @@ const DEFAULT_ALLOWED_ORIGINS = [
   "https://www.resell-lausanne.ch",
 ];
 const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
-const RATE_LIMIT_MAX_REQUESTS = 10;
+const RATE_LIMIT_MAX_REQUESTS = 60;
 
 const globalForRateLimit = globalThis as typeof globalThis & {
   __shopifyReturnsRateLimit?: Map<string, number[]>;
@@ -139,8 +139,17 @@ export async function POST(request: Request) {
       customerProvidedEmail: body?.customerProvidedEmail,
       reason: body?.reason,
       details: body?.details,
+      intent: body?.intent,
+      refundChoice: body?.refundChoice,
       items: Array.isArray(body?.items) ? body.items : undefined,
-    }, { publicBaseUrl });
+    }, {
+      publicBaseUrl,
+      // Return: request only, the SAV accepts it. Who pays the label is decided at accept from the customer's
+      // refund choice (credit: prepaid label; card: bought at the Post). Exchange: opened at once with our
+      // prepaid label (rule of 2026-12-20: an exchange never costs the customer the label).
+      requestOnly: true,
+      labelMode: String(body?.intent ?? "").toLowerCase() === "exchange" ? "return_license" : "none",
+    });
 
     return NextResponse.json(result, { status: 200, headers });
   } catch (error: any) {

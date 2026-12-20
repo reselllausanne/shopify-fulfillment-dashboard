@@ -8,10 +8,10 @@ describe("the fee policy of one file", () => {
   it("a voluntary return keeps the rule, our fault drops the fee, an undelivered parcel drops fee and bonus", () => {
     expect(feePolicyFor({ reasonCode: "SIZE_CHANGE" })).toEqual(RETURN_FEE_POLICY);
     expect(feePolicyFor({ reasonCode: "DEFECTIVE_ITEM" })).toEqual({ ...RETURN_FEE_POLICY, cardFeePercent: 0 });
-    expect(feePolicyFor({ reasonCode: "wrong item" })).toMatchObject({ cardFeePercent: 0, storeCreditBonusPercent: 5 });
-    expect(feePolicyFor({ reasonCode: "UNDELIVERABLE", undeliverable: true })).toMatchObject({ cardFeePercent: 0, storeCreditBonusPercent: 0 });
-    expect(feePolicyFor({ reasonCode: "SIZE_CHANGE", undeliverable: true })).toMatchObject({ cardFeePercent: 0, storeCreditBonusPercent: 0 });
-    expect(quote({ policy: feePolicyFor({ reasonCode: "DEFECTIVE_ITEM" }) })).toMatchObject({ card: { amount: 150, fee: 0 }, storeCredit: { amount: 157.5 } });
+    expect(feePolicyFor({ reasonCode: "wrong item" })).toMatchObject({ cardFeePercent: 0, storeCreditBonusFlat: 10 });
+    expect(feePolicyFor({ reasonCode: "UNDELIVERABLE", undeliverable: true })).toMatchObject({ cardFeePercent: 0, storeCreditBonusPercent: 0, storeCreditBonusFlat: 0 });
+    expect(feePolicyFor({ reasonCode: "SIZE_CHANGE", undeliverable: true })).toMatchObject({ cardFeePercent: 0, storeCreditBonusPercent: 0, storeCreditBonusFlat: 0 });
+    expect(quote({ policy: feePolicyFor({ reasonCode: "DEFECTIVE_ITEM" }) })).toMatchObject({ card: { amount: 150, fee: 0 }, storeCredit: { amount: 160 } });
   });
 });
 
@@ -40,24 +40,24 @@ describe("the 14-day window", () => {
   });
 });
 
-describe("card −5 %, store credit +5 %", () => {
-  it("in Switzerland, the card loses 5 % and store credit gains 5 %", () => {
+describe("card in full, store credit +10 CHF", () => {
+  it("in Switzerland, the card gets everything back and store credit gains CHF 10", () => {
     const q = quote();
     expect(q.gross).toBe(150);
     expect(q.eu).toBe(false);
-    expect(q.card).toEqual({ amount: 142.5, fee: 7.5, feePercent: 5 });
-    expect(q.storeCredit).toEqual({ amount: 157.5, bonus: 7.5, bonusPercent: 5 });
+    expect(q.card).toEqual({ amount: 150, fee: 0, feePercent: 0 });
+    expect(q.storeCredit).toEqual({ amount: 160, bonus: 10, bonusPercent: 0 });
   });
   it("in the EU the card gets everything back, store credit keeps its bonus", () => {
     const q = quote({ countryCode: "FR" });
     expect(q.eu).toBe(true);
     expect(q.card).toEqual({ amount: 150, fee: 0, feePercent: 0 });
-    expect(q.storeCredit.amount).toBe(157.5);
+    expect(q.storeCredit.amount).toBe(160);
     expect(quote({ countryCode: "de" }).card.fee).toBe(0);
     expect(quote({ countryCode: "FR", policy: { ...RETURN_FEE_POLICY, euStoreCreditBonus: false } }).storeCredit).toEqual({ amount: 150, bonus: 0, bonusPercent: 0 });
   });
-  it("Switzerland, Liechtenstein and an unknown country pay the fee", () => {
-    for (const country of ["CH", "LI", "NO", "GB", null, ""]) expect(quote({ countryCode: country }).card.amount, String(country)).toBe(142.5);
+  it("Switzerland, Liechtenstein and an unknown country get the full card amount", () => {
+    for (const country of ["CH", "LI", "NO", "GB", null, ""]) expect(quote({ countryCode: country }).card.amount, String(country)).toBe(150);
     expect(isEuCountry("AT")).toBe(true);
     expect(isEuCountry(" it ")).toBe(true);
     expect(isEuCountry("CH")).toBe(false);
@@ -65,7 +65,7 @@ describe("card −5 %, store credit +5 %", () => {
   it("the window does not change the amounts: it decides who may say yes", () => {
     const late = quote({ requestedAt: "2026-12-20T10:00:00Z" });
     expect(late.withinWindow).toBe(false);
-    expect(late.card.amount).toBe(142.5);
+    expect(late.card.amount).toBe(150);
   });
 });
 
@@ -74,8 +74,8 @@ describe("partial returns", () => {
     expect(quote({ items: [{ unitPrice: 120, quantity: 1 }] }).gross).toBe(120);
     const two = quote({ items: [{ unitPrice: 99.9, quantity: 1 }, { unitPrice: 149.9, quantity: 1 }] });
     expect(two.gross).toBe(249.8);
-    expect(two.card.amount).toBe(237.3); // 237.31 → 237.30
-    expect(two.storeCredit.amount).toBe(262.3); // 262.29 → 262.30
+    expect(two.card.amount).toBe(249.8);
+    expect(two.storeCredit.amount).toBe(259.8); // 249.80 + 10
   });
   it("adds several units of the same article without float noise", () => {
     expect(quote({ items: [{ unitPrice: 49.9, quantity: 3 }] }).gross).toBe(149.7);
@@ -87,18 +87,18 @@ describe("partial returns", () => {
 });
 
 describe("rounding to 0.05 CHF", () => {
-  it("rounds the amount that carries a fee or a bonus, to the nearest 5 centimes", () => {
+  it("adds the flat bonus exactly, no rounding noise", () => {
     const q = quote({ items: [{ unitPrice: 149.9, quantity: 1 }] });
-    expect(q.card.amount).toBe(142.4); // 142.405
-    expect(q.card.fee).toBe(7.5);
-    expect(q.storeCredit.amount).toBe(157.4); // 157.395
+    expect(q.card.amount).toBe(149.9);
+    expect(q.card.fee).toBe(0);
+    expect(q.storeCredit.amount).toBe(159.9); // 149.90 + 10
     const odd = quote({ items: [{ unitPrice: 149.99, quantity: 1 }] });
-    expect(odd.card.amount).toBe(142.5); // 142.4905
-    expect(odd.card.fee).toBe(7.49);
-    expect(odd.storeCredit.amount).toBe(157.5); // 157.4895
+    expect(odd.card.amount).toBe(149.99);
+    expect(odd.card.fee).toBe(0);
+    expect(odd.storeCredit.amount).toBe(159.99); // 149.99 + 10
   });
   it("a half goes up, to the customer", () => {
-    expect(quote({ items: [{ unitPrice: 129.5, quantity: 1 }] }).card.amount).toBe(123.05); // 123.025
+    expect(quote({ items: [{ unitPrice: 129.5, quantity: 1 }] }).card.amount).toBe(129.5);
     expect(roundMoney(142.425)).toBe(142.45);
     expect(roundMoney(142.42)).toBe(142.4);
     expect(roundMoney(0.024)).toBe(0);
@@ -108,7 +108,7 @@ describe("rounding to 0.05 CHF", () => {
     expect(quote({ items: [{ unitPrice: 0.1, quantity: 1 }] }).card.amount).toBeLessThanOrEqual(0.1);
   });
   it("other currencies round to the cent", () => {
-    expect(quote({ currency: "EUR", items: [{ unitPrice: 149.99, quantity: 1 }] }).card.amount).toBe(142.49);
+    expect(quote({ currency: "EUR", items: [{ unitPrice: 149.99, quantity: 1 }] }).card.amount).toBe(149.99);
     expect(roundMoney(142.4905, "EUR")).toBe(142.49);
   });
 });
@@ -122,10 +122,10 @@ describe("voluntary or our fault", () => {
 
 describe("store credit, as Shopify takes it", () => {
   it("the return refunds what was paid, the bonus is credited apart", () => {
-    expect(splitStoreCredit(157.5, 150)).toEqual({ refund: 150, bonus: 7.5 });
-    // 149.90 + 5 % = 157.395, rounded to 157.40: the bonus is what is left above the paid price.
+    expect(splitStoreCredit(160, 150)).toEqual({ refund: 150, bonus: 10 });
+    // 149.90 + 10 = 159.90: the bonus is what is left above the paid price.
     const q = quote({ items: [{ unitPrice: 149.9, quantity: 1 }] });
-    expect(splitStoreCredit(q.storeCredit.amount, q.gross)).toEqual({ refund: 149.9, bonus: 7.5 });
+    expect(splitStoreCredit(q.storeCredit.amount, q.gross)).toEqual({ refund: 149.9, bonus: 10 });
   });
   it("Théo's cap shrinks the bonus first, then the refund; nothing is ever negative", () => {
     expect(splitStoreCredit(155, 150)).toEqual({ refund: 150, bonus: 5 });
