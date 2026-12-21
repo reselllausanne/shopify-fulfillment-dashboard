@@ -152,6 +152,7 @@ const LEGACY: NavGroup = {
         { label: "Commandes Galaxus", href: "/galaxus" },
         { label: "Galaxus direct delivery", href: "/galaxus/direct-delivery" },
         { label: "Galaxus entrepôt", href: "/galaxus/warehouse" },
+        { label: "EDI fichiers (marketplace)", href: "/galaxus/edi" },
         { label: "Galaxus expéditions", href: "/galaxus/warehouse-shipments" },
         { label: "Commandes Decathlon", href: "/decathlon/orders" },
         { label: "Restock", href: "/restock" },
