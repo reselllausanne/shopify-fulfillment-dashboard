@@ -37,7 +37,7 @@ type Mode =
   | { kind: "idle" }
   | { kind: "surplus"; code: string; verdict: SurplusTrue; seq: number }
   | { kind: "order"; orderRef: string | null; words: string }
-  | { kind: "return"; files: CustomerReturn[]; label: string }
+  | { kind: "return"; files: CustomerReturn[]; label: string; code: string }
   | { kind: "new"; gtin: string; ident: Ident; seq: number };
 
 const GRADE_WORDS: Record<DeskGrade, string> = { A: "A · neuve, boîte bonne", B: "B · neuve, boîte abîmée ou absente", C: "C · portée ou abîmée" };
@@ -218,7 +218,7 @@ export default function ReceptionPage() {
       const label = model ? `${itemTitle(model.brand ?? null, model.name ?? null)}${model.sizeLabel ? ` · ${model.sizeLabel}` : ""}` : `code ${gtin}`;
       const files = model ? awaited.filter((r) => fileMatchesModel(r, { brand: model.brand ?? null, name: model.name ?? "", sizeLabel: model.sizeLabel ?? null, sizeEu: "sizeEu" in model ? model.sizeEu : null })) : [];
       if (files.length) {
-        setMode({ kind: "return", files, label });
+        setMode({ kind: "return", files, label, code: gtin });
         flow.notify("info", `${label} : retour client annoncé (${files.map((f) => f.orderName).join(", ")}).`, "Le contrôler sur la page Retours.");
         return;
       }
@@ -248,7 +248,7 @@ export default function ReceptionPage() {
     }
     const files = await returnsByCode(code);
     if (files.length) {
-      setMode({ kind: "return", files, label: `colis ${code}` });
+      setMode({ kind: "return", files, label: `colis ${code}`, code });
       flow.notify("info", `Colis retour de la commande ${files[0].orderName} : ${returnProduct(files[0])}.`, "Le contrôler sur la page Retours.");
       return;
     }
@@ -296,7 +296,7 @@ export default function ReceptionPage() {
               </div>
             </div>
             <span className="flex gap-2">
-              <Link href="/warehouse/returns" className="inline-flex min-h-[44px] items-center rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-700">
+              <Link href={`/warehouse/returns?code=${encodeURIComponent(mode.code)}`} className="inline-flex min-h-[44px] items-center rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-700">
                 Ouvrir Retours
               </Link>
               <Btn onClick={() => setMode({ kind: "idle" })}>Fermer</Btn>
