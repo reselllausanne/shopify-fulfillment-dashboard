@@ -109,7 +109,8 @@ export async function listOwnPrices(
       FROM "WarehouseUnit" u JOIN "WarehouseUnitPrice" v ON v."unitId" = u."id" AND v."status" = 'VALIDATED' AND v."publicPrice" > 0
       WHERE u."ownerKind" = 'PARTNER' AND u."presence" = 'PRESENT' AND u."saleState" = 'SALE_AUTHORIZED'
       GROUP BY u."itemId")
-    SELECT g."itemId", i."gtin", i."name" AS "itemName", i."brand" AS "itemBrand", i."styleCode" AS "itemStyleCode", i."sizeLabel" AS "itemSizeLabel",
+    SELECT g."itemId", i."gtin", i."name" AS "itemName", i."brand" AS "itemBrand", i."styleCode" AS "itemStyleCode", CASE WHEN coalesce(i."sizeEu", '') <> '' AND (i."sizeLabel" ILIKE 'US%' OR i."sizeLabel" ILIKE 'UK%')
+           THEN 'EU ' || i."sizeEu" || ' (' || i."sizeLabel" || ')' ELSE i."sizeLabel" END AS "itemSizeLabel",
            i."imageUrl" AS "itemImageUrl", g."present", g."sellable", g."ourPrice", g."mixed", p."partnerPrice", g."lastReceivedAt", g."returnedToPrice", g."lastReturnedAt",
            coalesce(sd."sold", 0)::int AS "sold", count(*) OVER ()::int AS "total"
     FROM g JOIN "WarehouseItem" i ON i."id" = g."itemId" LEFT JOIN p ON p."itemId" = g."itemId" LEFT JOIN sd ON sd."itemId" = g."itemId"
@@ -226,7 +227,8 @@ export async function listOwnSales(conn: WarehouseConn, input: { limit?: number;
   const limit = Math.min(300, Math.max(1, input.limit ?? 100));
   const offset = Math.max(0, input.offset ?? 0);
   const rows = await conn.$queryRaw<any[]>(Prisma.sql`
-    SELECT u."id" AS "unitId", i."name" AS "itemName", i."brand" AS "itemBrand", i."styleCode" AS "itemStyleCode", i."sizeLabel" AS "itemSizeLabel",
+    SELECT u."id" AS "unitId", i."name" AS "itemName", i."brand" AS "itemBrand", i."styleCode" AS "itemStyleCode", CASE WHEN coalesce(i."sizeEu", '') <> '' AND (i."sizeLabel" ILIKE 'US%' OR i."sizeLabel" ILIKE 'UK%')
+           THEN 'EU ' || i."sizeEu" || ' (' || i."sizeLabel" || ')' ELSE i."sizeLabel" END AS "itemSizeLabel",
            i."imageUrl" AS "itemImageUrl", u."outAt" AS "soldAt", a."channel", a."orderRef", (a."terms"->>'priceChf')::float8 AS "priceChf",
            CASE WHEN a."id" IS NULL THEN (SELECT m."reason" FROM "WarehouseMovement" m WHERE m."unitId" = u."id" AND m."type" = 'OUT' ORDER BY m."seq" DESC LIMIT 1) END AS "note"
     FROM "WarehouseUnit" u

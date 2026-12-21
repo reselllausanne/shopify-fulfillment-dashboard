@@ -283,7 +283,8 @@ export async function linkGtinsTx(
   for (const raw of values) {
     if (!raw) continue;
     const gtin = normalizeGtin(String(raw));
-    if (!gtin) {
+    // An all-zero code passes the check digit but names no product (junk catalogue rows carry it).
+    if (!gtin || gtinLookupVariants(gtin).length === 0) {
       report.skipped.push({ value: String(raw).slice(0, 40), reason: "INVALID" });
       continue;
     }
@@ -551,6 +552,29 @@ async function linkVariantGtinsTx(tx: WarehouseTx, itemId: string, input: Create
   return linkGtinsTx(tx, itemId, values, { ctx });
 }
 
+/** Pure: the one EU size the catalogue rows agree on, or null (none, or rows that disagree). */
+export function agreedSizeEu(values: (string | null | undefined)[]): string | null {
+  const sizes = [...new Set(values.map((v) => String(v ?? "").trim().replace(/^eu\s*/i, "").replace(/,/g, ".")).filter(Boolean))];
+  return sizes.length === 1 ? sizes[0] : null;
+}
+
+/**
+ * EU size of these barcodes in KickDB, when every row agrees on one. StockX and the supplier feeds often give the size in
+ * US only (« US M 8 », « US W 8 ») while KickDB holds the EU size of the same barcode: without it the pair shows « US 8 »,
+ * finds no EU offer and cannot match an EU order line (Dr. Martens 1461 and Hoka Clifton 10, received 2026-12-05).
+ */
+export async function kickdbSizeEuForGtins(conn: WarehouseConn, gtins: (string | null | undefined)[]): Promise<string | null> {
+  const variants = [...new Set(gtins.flatMap((g) => (g ? gtinLookupVariants(String(g)) : [])))];
+  if (variants.length === 0) return null;
+  const rows = await conn
+    .$queryRaw<{ sizeEu: string | null }[]>(Prisma.sql`
+      SELECT DISTINCT v."sizeEu" FROM "KickDBVariant" v
+      WHERE (v."gtin" IN (${Prisma.join(variants)}) OR v."ean" IN (${Prisma.join(variants)}))
+        AND v."notFound" = false AND v."sizeEu" IS NOT NULL AND v."sizeEu" <> '' LIMIT 5`)
+    .catch(() => []);
+  return agreedSizeEu(rows.map((r) => r.sizeEu));
+}
+
 export async function createItemTx(tx: WarehouseTx, input: CreateItemInput, ctx?: ActorContext): Promise<CreateItemResult> {
   const name = String(input.name ?? "").trim();
   if (!name) throw invalid("Nom de l'article requis.");
@@ -570,6 +594,11 @@ export async function createItemTx(tx: WarehouseTx, input: CreateItemInput, ctx?
 
   const id = randomUUID();
   const status = input.provisional || !gtin ? "PROVISIONAL" : "ACTIVE";
+  // A size given in US only: the EU size of the same barcode, from KickDB, when it is certain.
+  if (!input.sizeEu?.trim() && gtin) {
+    const eu = await kickdbSizeEuForGtins(tx, [gtin, ...(input.altGtins ?? [])]);
+    if (eu) input = { ...input, sizeEu: eu };
+  }
   await tx.$executeRaw(Prisma.sql`
     INSERT INTO "WarehouseItem"
       ("id", "gtin", "brand", "name", "styleCode", "colorway", "sizeSystem", "sizeLabel", "sizeEu", "sizeUs", "imageUrl",

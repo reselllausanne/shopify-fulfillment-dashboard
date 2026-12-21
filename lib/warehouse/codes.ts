@@ -193,8 +193,11 @@ export function normalizeGtin(value: string): string | null {
 
 /** GTIN variants that designate the same trade item (EAN-13 ⇄ UPC-12 ⇄ GTIN-14 with leading zeros). */
 export function gtinLookupVariants(gtin: string): string[] {
+  const stripped = String(gtin ?? "").replace(/^0+/, "");
+  // "", "0000000000000": no product. Padding it gave all-zero codes that matched a junk StockX row
+  // (STX_0000000000000) as « the market » of any item whose KickDB variant had no EAN (2026-12-21).
+  if (!stripped) return [];
   const out = new Set<string>([gtin]);
-  const stripped = gtin.replace(/^0+/, "");
   for (const len of [8, 12, 13, 14]) {
     if (stripped.length <= len) out.add(stripped.padStart(len, "0"));
   }
