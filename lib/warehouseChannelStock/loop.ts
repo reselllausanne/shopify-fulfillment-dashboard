@@ -57,6 +57,33 @@ async function shopifyLeg(): Promise<void> {
   }
 }
 
+/**
+ * Shopify pages for the barcodes the mirror found nowhere (lib/warehouseChannelStock/createMissing.ts): every 10
+ * minutes at most, a few models per run, never two runs at once (the StockX pipeline takes minutes per page).
+ */
+const CREATE_EVERY_MS = 10 * 60_000;
+let createRunning = false;
+let createLastAt = 0;
+function createMissingTick(): void {
+  if (createRunning || Date.now() - createLastAt < CREATE_EVERY_MS) return;
+  createRunning = true;
+  createLastAt = Date.now();
+  void (async () => {
+    try {
+      const { createMissingMode, runCreateMissing, summarizeCreateReport } = await import("./createMissing");
+      if (createMissingMode() === "off") return;
+      const r = await runCreateMissing({ q, exec });
+      if (r.skipped) {
+        if (!/switch off/.test(r.skipped)) console.warn(`[warehouse-shopify-create] nothing done: ${r.skipped}`);
+      } else if (r.groupsTried) console.info("[warehouse-shopify-create] run", summarizeCreateReport(r));
+    } catch (err) {
+      console.error("[warehouse-shopify-create] run failed", err instanceof Error ? err.message : String(err));
+    } finally {
+      createRunning = false;
+    }
+  })();
+}
+
 export function startWarehouseChannelStockLoop(origin: string): void {
   const mode = warehouseGalaxusMirrorMode();
   if (mode === "off") {
@@ -99,6 +126,8 @@ export function startWarehouseChannelStockLoop(origin: string): void {
     try {
       await shopifyLeg();
     } finally {
+      // Pages for the barcodes Shopify lacks: in the background, the stock passes never wait for it.
+      if (warehouseShopifyMirrorMode() === "live") createMissingTick();
       // Warehouse stock → Galaxus catalogue (our own product rows for barcodes nothing else lists), every few passes.
       // Not awaited: its online lookups must never delay the next stock pass.
       void import("@/lib/warehouseCatalog/loop")

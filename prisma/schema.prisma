@@ -5026,6 +5026,26 @@ model WarehouseShopifyListing {
   @@schema("public")
 }
 
+/// A warehouse barcode with no Shopify page: what the automatic creation did (lib/warehouseChannelStock/createMissing.ts).
+model WarehouseShopifyCreation {
+  gtinKey     String    @id
+  gtin        String
+  /// DONE | FAILED | NEEDS_DATA
+  status      String
+  /// stockx | stockx-style | existing | data | already
+  via         String?
+  slug        String?
+  productId   String?
+  variantId   String?
+  detail      String?
+  attempts    Int       @default(0)
+  lastTriedAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @default(now()) @updatedAt
+
+  @@schema("public")
+}
+
 /// One row: when the worker last refreshed WarehouseChannelStock. The exports ignore a table left stale.
 model WarehouseChannelStockMeta {
   id        String    @id @default("default")
