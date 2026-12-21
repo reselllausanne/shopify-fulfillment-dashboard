@@ -35,14 +35,43 @@ export async function fetchReturnPairs(returnId: string): Promise<ReturnPair[]> 
  * reserved (a level of its family, same model first). When its family has no free level, it says so: add a rack.
  * Runs by itself when shown; a failed pair can be tried again.
  */
-export function ReturnIntakePairs({ returnId, orderName, pairs, imageUrl }: { returnId: string; orderName: string; pairs: ReturnPair[]; imageUrl?: string | null }) {
-  const [rows, setRows] = useState<PairState[]>(() => pairs.map((pair) => ({ pair, busy: false, done: null, error: pair.problem })));
+export function ReturnIntakePairs({
+  returnId,
+  orderName,
+  pairs: given,
+  imageUrl,
+  scannedGtin,
+  fallbackName,
+}: {
+  returnId: string;
+  orderName: string;
+  pairs: ReturnPair[];
+  imageUrl?: string | null;
+  /** The box barcode just scanned for this return: it fills the one pair the file knows without a barcode. */
+  scannedGtin?: string | null;
+  /** The file's article, for a file that lists no pair at all (with the scanned barcode, it is the pair). */
+  fallbackName?: string | null;
+}) {
+  // A file that knows a pair without its barcode (a parcel that came back undelivered, a marketplace line): the box
+  // barcode scanned here gives it, never a trip to Réception (which sends a return back to this page).
+  const [pairs, setPairs] = useState<ReturnPair[]>(() => {
+    const missing = given.filter((p) => !p.gtin);
+    const code = String(scannedGtin ?? "").replace(/\D/g, "");
+    if (!given.length && code && fallbackName) return [{ key: "scan:0", sku: null, gtin: code, name: fallbackName, sizeLabel: null, styleCode: null, imageUrl: null, problem: null }];
+    return missing.length === 1 && code ? given.map((p) => (p.gtin ? p : { ...p, gtin: code, problem: null })) : given;
+  });
+  const [rows, setRows] = useState<PairState[]>(() => pairs.map((pair) => ({ pair, busy: false, done: null, error: pair.gtin ? pair.problem : null })));
+  const [codes, setCodes] = useState<Record<string, string>>({});
   const started = useRef(false);
 
   const take = useCallback(
-    async (index: number) => {
-      const pair = pairs[index];
+    async (index: number, gtinOverride?: string) => {
+      const pair = gtinOverride ? { ...pairs[index], gtin: gtinOverride } : pairs[index];
       if (!pair.gtin) return;
+      if (gtinOverride) {
+        setPairs((ps) => ps.map((p, i) => (i === index ? pair : p)));
+        setRows((rs) => rs.map((r, i) => (i === index ? { ...r, pair } : r)));
+      }
       setRows((rs) => rs.map((r, i) => (i === index ? { ...r, busy: true, error: null } : r)));
       try {
         const done = await whGesture<IntakeAnswer>("sales/return-intake", {
@@ -72,7 +101,7 @@ export function ReturnIntakePairs({ returnId, orderName, pairs, imageUrl }: { re
     })();
   }, [pairs, take]);
 
-  if (!pairs.length) return <p className="text-sm text-amber-700">Aucune paire lisible dans ce retour : la rentrer sur la page Réception (scan du code-barres de la boîte).</p>;
+  if (!pairs.length) return <p className="text-sm text-amber-700">Aucune paire lisible dans ce retour : scanner le code-barres de la boîte en haut de cette page (Retours).</p>;
   return (
     <ul className="space-y-2">
       {rows.map((r, i) => (
@@ -109,12 +138,29 @@ export function ReturnIntakePairs({ returnId, orderName, pairs, imageUrl }: { re
                 )}
               </>
             ) : null}
-            {r.error && !r.busy ? (
-              <div className="text-sm text-red-700">
-                {r.error}
-                {!r.pair.gtin ? " — la rentrer sur la page Réception en scannant le code-barres de la boîte." : null}
-              </div>
+            {!r.pair.gtin && !r.done ? (
+              <form
+                className="flex flex-wrap items-center gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const code = String(codes[r.pair.key] ?? "").replace(/\D/g, "");
+                  if (code.length >= 8) void take(i, code);
+                }}
+              >
+                <span className="text-sm text-amber-800">Code-barres inconnu du dossier : scanner celui de la boîte.</span>
+                <input
+                  autoFocus
+                  inputMode="numeric"
+                  className="h-10 w-48 rounded-lg border-2 border-slate-300 px-2 font-mono focus:border-[#02C73A] focus:outline-none dark:border-slate-600 dark:bg-slate-900"
+                  placeholder="Code-barres de la boîte"
+                  value={codes[r.pair.key] ?? ""}
+                  onChange={(e) => setCodes((c) => ({ ...c, [r.pair.key]: e.target.value }))}
+                  aria-label="Code-barres de la boîte"
+                />
+                <Btn type="submit">Rentrer en stock</Btn>
+              </form>
             ) : null}
+            {r.error && !r.busy ? <div className="text-sm text-red-700">{r.error}</div> : null}
           </div>
           {r.error && r.pair.gtin && !r.busy ? <Btn onClick={() => void take(i)}>Réessayer</Btn> : null}
         </li>

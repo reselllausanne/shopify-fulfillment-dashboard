@@ -220,4 +220,35 @@ describe("printStationTestLabel local-only", () => {
     expect(result.ok).toBe(true);
     expect(print).toHaveBeenCalledTimes(1);
   });
+
+  it("test print finds the Inateck under the name Windows gives it", async () => {
+    const print = vi.fn(async () => undefined);
+    const create = vi.fn(() => ({}));
+    (window as any).qz = {
+      websocket: { connect: async () => undefined, isActive: () => true }, // pragma: allowlist secret
+      printers: { find: async () => ["Microsoft Print to PDF", "Inateck PR40 Label Printer"] },
+      configs: { create },
+      print,
+      security: { setCertificatePromise: () => undefined, setSignaturePromise: () => undefined },
+    };
+    const { printStationTestLabel } = await import("@/app/lib/printStationClient");
+    const result = await printStationTestLabel(defaultPrintStationConfig({ printerName: "Inateck PR40" }));
+    expect(result.ok).toBe(true); // pragma: allowlist secret
+    expect(create.mock.calls[0][0]).toBe("Inateck PR40 Label Printer");
+    expect(print).toHaveBeenCalledTimes(1);
+  });
+
+  it("test print failure lists the printers this computer sees", async () => {
+    (window as any).qz = {
+      websocket: { connect: async () => undefined, isActive: () => true }, // pragma: allowlist secret
+      printers: { find: async () => ["Microsoft Print to PDF", "HP LaserJet"] },
+      configs: { create: () => ({}) },
+      print: vi.fn(),
+      security: { setCertificatePromise: () => undefined, setSignaturePromise: () => undefined },
+    };
+    const { printStationTestLabel } = await import("@/app/lib/printStationClient");
+    const result = await printStationTestLabel(defaultPrintStationConfig({ printerName: "Inateck PR40" }));
+    expect(result.ok).toBe(false); // pragma: allowlist secret
+    expect(result.error).toContain("Microsoft Print to PDF, HP LaserJet");
+  });
 });

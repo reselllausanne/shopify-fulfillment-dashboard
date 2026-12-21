@@ -399,14 +399,23 @@ type BoxMatch = {
 export type BoxAnswer = { ok: true; entry: ScanSessionEntry } | { ok: false; reason: string };
 
 /**
- * Which carton a pair goes into: the scan screen's own route decides (oldest order first, one carton per
- * warehouse), told every pair already in the shared session. The answer is the entry the scan screen would store.
+ * The carton route matches the reserved unit when supplied, otherwise uses its normal scan order.
  */
-export async function addToBox(scanCode: string, session: ScanSessionEntry[], warehouseUnitId: string | null = null): Promise<BoxAnswer> {
+export async function addToBox(
+  scanCode: string,
+  session: ScanSessionEntry[],
+  warehouseUnitId: string | null = null,
+  target: Pick<ShippingRow, "lineRef" | "unitNo"> | null = null
+): Promise<BoxAnswer> {
   const res = await whFetch("/api/scan-awb/packing-session", {
     method: "POST",
     headers: JSON_HEADERS,
-    body: JSON.stringify({ scanCode, scanSessionKey: null, session: sessionPayload(session) }),
+    body: JSON.stringify({
+      scanCode,
+      scanSessionKey: null,
+      session: sessionPayload(session),
+      ...(target ? { galaxusOrderLineId: target.lineRef, galaxusUnitIndex: target.unitNo - 1 } : {}),
+    }),
   });
   const d = await readJson<BoxMatch>(res);
   const m = d.ok ? d.matched : null;

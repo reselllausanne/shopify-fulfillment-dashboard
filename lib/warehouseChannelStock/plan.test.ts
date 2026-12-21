@@ -227,7 +227,7 @@ describe("plan", () => {
 describe("what a pass must write", () => {
   const stored = (over: Partial<StoredRow> = {}): StoredRow => ({
     gtinKey: "196149312345", gtin: "196149312345", name: "Nike Dunk Low Panda", sizeLabel: "EU 42",
-    onHand: 2, held: 0, qty: 2, ownQty: 2, partnerQty: 0, priceChf: null, priceSource: "CATALOG", ...over,
+    onHand: 2, held: 0, qty: 2, ownQty: 2, partnerQty: 0, priceChf: null, priceSource: "CATALOG", nextOwner: "OWN", ...over,
   });
   const planned = (units: MirrorUnit[], demand?: Map<string, number>) => planWarehouseChannelStock({ units, policy: POLICY, demand }).rows;
 
@@ -245,7 +245,7 @@ describe("what a pass must write", () => {
 
   it("the last pair gone: the barcode stays, at zero, and both files change", () => {
     const d = diffMirrorRows([stored()], []);
-    expect(d.upserts).toEqual([stored({ onHand: 0, held: 0, qty: 0, ownQty: 0 })]);
+    expect(d.upserts).toEqual([stored({ onHand: 0, held: 0, qty: 0, ownQty: 0, nextOwner: null })]);
     expect(d.channelChanged).toEqual(["196149312345"]);
     expect(d.offerChanged).toEqual(["196149312345"]);
     // …and the next pass has nothing more to say about it.
@@ -259,6 +259,15 @@ describe("what a pass must write", () => {
     const held = diffMirrorRows([stored()], planned([unit(), unit()], new Map([["196149312345", 1]])));
     expect(held.upserts[0]).toMatchObject({ onHand: 2, held: 1, qty: 1 });
     expect(held.offerChanged).toEqual([]);
+  });
+
+  it("the next pair to sell changes hands: Shopify must learn the new owner, the channels have nothing new", () => {
+    // Own pair sold: the next one out is Tony's.
+    const d = diffMirrorRows([stored({ onHand: 2, qty: 2, ownQty: 1, partnerQty: 1, priceChf: 180, priceSource: "PARTNER" })], planned([partner()]));
+    expect(d.upserts[0]).toMatchObject({ nextOwner: "TONY", qty: 1 });
+    // Every pair held for an order: nobody is next.
+    const held = diffMirrorRows([stored()], planned([unit(), unit()], new Map([["196149312345", 2]])));
+    expect(held.upserts[0]).toMatchObject({ qty: 0, nextOwner: null });
   });
 
   it("a barcode entered with every pair held changes nothing for the channel", () => {

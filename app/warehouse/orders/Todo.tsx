@@ -94,6 +94,18 @@ function BuyerWord({ u }: { u: TodoUnit }) {
   );
 }
 
+/** Where else the pair was seen (a shop, GOAT), from the stored searches: one tag with its link. Greyed above the sale + 10 %. */
+function ElsewhereChip({ tag }: { tag: TodoUnit["elsewhere"] }) {
+  if (!tag) return null;
+  return (
+    <a href={tag.url} target="_blank" rel="noopener noreferrer" className="inline-flex self-center" onClick={(e) => e.stopPropagation()}>
+      <Chip tone={tag.fits === false ? "slate" : "green"} title={tag.title}>
+        {tag.label} →
+      </Chip>
+    </a>
+  );
+}
+
 /** Every pass of the automatic buyer over the line, newest first, folded under one line. */
 function BuyerLog({ u }: { u: TodoUnit }) {
   const log = u.task?.history ?? [];
@@ -405,6 +417,7 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo, search, extr
             Accepter un prix
           </Btn>
         ) : null}
+        {u.issue.kind === "TO_BUY" || u.issue.kind === "SUPPLIER_CANCELLED" ? <ElsewhereChip tag={u.elsewhere} /> : null}
         {u.issue.kind === "TO_BUY" || u.issue.kind === "SUPPLIER_CANCELLED" ? (
           <Btn size="sm" busy={busy === u.id} onClick={() => openSource(u)} title="Le fournisseur connu le moins cher pour cette paire, l'économie par rapport à StockX et la marge nette">
             Meilleure source
@@ -531,6 +544,7 @@ export function TodoBody({ isAdmin, only, section, onChanged, todo, search, extr
                             </Chip>
                           ) : null}
                           {e.units.some((u) => u.express) ? <Chip tone="blue">Express</Chip> : null}
+                          <ElsewhereChip tag={e.units.find((u) => u.elsewhere)?.elsewhere ?? null} />
                         </div>
                         <div className="text-xs text-slate-500 dark:text-slate-400">
                           {[`${new Set(e.units.map((u) => `${u.channel}:${u.orderRef}`)).size} commande(s)`, `la plus ancienne ${fmtAge(e.units.reduce((a, u) => (u.orderedAt < a ? u.orderedAt : a), e.units[0].orderedAt))}`, e.group.onShelf > 0 ? `${e.group.onShelf} en rayon, déjà prises` : null].filter(Boolean).join(" · ")}

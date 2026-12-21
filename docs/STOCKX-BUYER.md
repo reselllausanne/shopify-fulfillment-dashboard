@@ -60,7 +60,8 @@ product, cached 4 min in-process): one all-in per lane, the same numbers the lan
 
 Before each buy, the pckt cached GOAT catalog (`/v1/catalog/goat/search` + `/product`, USD, US
 size; KicksDB `/goat/products` only when `STX_DATA_SOURCE` is not `pckt`) gives the lowest ask. All-in estimate =
-`(ask + GOAT_SHIP_USD) * GOAT_USD_CHF * (1 + GOAT_IMPORT_VAT)`. If it beats the StockX all-in by
+`(ask + GOAT_SHIP_USD) * GOAT_USD_CHF * (1 + GOAT_IMPORT_VAT) + GOAT_IMPORT_FEE_CHF` (defaults 50 USD,
+0.80, 8.1 %, 20 CHF: Théo's rule 2026-12-21). If it beats the StockX all-in by
 `GOAT_MIN_SAVING_CHF` (30) and `GOAT_MIN_SAVING_PCT` (12%): Slack alert, StockX buy of that pair
 pauses `GOAT_HOLD_MINUTES` (30), then resumes by itself. `buyer_hold` blocks it for good.
 The buyer never buys on GOAT.
@@ -122,7 +123,7 @@ each `run`; read at process start only, so `stop` + `start` after editing it).
 `session-spend.json`; when hit the buyer halts, `resume` alone re-halts: raise the cap in
 `buyer.env` then `stop` + `start`) ·
 `STOCKX_BUYER_LIVE_GATE` (1) · `STOCKX_BUYER_GOAT_WATCH` (1) ·
-`GOAT_USD_CHF` `GOAT_SHIP_USD` `GOAT_IMPORT_VAT` `GOAT_MIN_SAVING_CHF` `GOAT_MIN_SAVING_PCT` `GOAT_HOLD_MINUTES`.
+`GOAT_USD_CHF` `GOAT_SHIP_USD` `GOAT_IMPORT_VAT` `GOAT_IMPORT_FEE_CHF` `GOAT_MIN_SAVING_CHF` `GOAT_MIN_SAVING_PCT` `GOAT_HOLD_MINUTES`.
 
 Data files next to `buyer.env`: `line-overrides.json` (forced Galaxus lines, the only way
 warehouse lines get bought: `lineId`, `capChf`, `maxUnits`), `line-caps.json` (cap per Galaxus

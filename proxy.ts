@@ -258,6 +258,17 @@ export async function proxy(req: NextRequest) {
       return NextResponse.redirect(new URL("/sav/commande", req.url));
     }
 
+    // Vinted monitor guest (VINTED_PASSWORD): that page and its API, nothing else of the dashboard.
+    if (role === "vinted") {
+      if (pathname === "/vinted" || pathname.startsWith("/vinted/") || pathname.startsWith("/api/vinted/")) {
+        return NextResponse.next();
+      }
+      if (isApiPath) {
+        return NextResponse.json({ ok: false, error: "Forbidden" }, { status: 403 });
+      }
+      return NextResponse.redirect(new URL("/vinted", req.url));
+    }
+
     if (isApiPath) {
       return NextResponse.json(
         { ok: false, error: "Forbidden", details: "Unknown or unauthorized role." },

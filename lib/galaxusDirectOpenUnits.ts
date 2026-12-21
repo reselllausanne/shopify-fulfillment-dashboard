@@ -89,6 +89,8 @@ export async function listGalaxusDirectOpenUnits(params: {
       cancelledAt: true,
       archivedAt: true,
       lines: {
+        // A line Galaxus cancelled has no open unit.
+        where: { closedAt: null },
         orderBy: { lineNumber: "asc" },
         select: {
           id: true,

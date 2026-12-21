@@ -84,3 +84,25 @@ export function mirrorSellablePolicy(env: Env = process.env): SellablePolicy {
       .filter(Boolean),
   };
 }
+
+/**
+ * Warehouse stock → Shopify (the « Warehouse Bussigny » location, the 48 h flag, the pair's price, its owner).
+ *
+ *   WAREHOUSE_SHOPIFY_MIRROR   unset / 0   off
+ *                              shadow      the differences are computed and reported (heartbeat row « shopify »),
+ *                                          Shopify is only read (which variant carries which barcode)
+ *                              1 / live    Shopify is written — only with WAREHOUSE_SHIP_LIVE=1 too, else « shadow »
+ *   WAREHOUSE_SHOPIFY_MIRROR_BATCH   variants written per pass (default 60, 1–500): the first pass after a reset
+ *                                    spreads over a few ticks instead of one burst
+ */
+export function warehouseShopifyMirrorMode(env: Env = process.env): MirrorMode {
+  const v = word(env, "WAREHOUSE_SHOPIFY_MIRROR");
+  if (v === "shadow") return "shadow";
+  if ([...ON, "live"].includes(v)) return ON.includes(word(env, "WAREHOUSE_SHIP_LIVE")) ? "live" : "shadow";
+  return "off";
+}
+
+export function shopifyMirrorBatch(env: Env = process.env): number {
+  const n = Number(env.WAREHOUSE_SHOPIFY_MIRROR_BATCH ?? 60);
+  return Number.isFinite(n) && n >= 1 ? Math.min(500, Math.trunc(n)) : 60;
+}

@@ -1,3 +1,4 @@
+import { pickOpenOrderMatch } from "@/app/lib/pickOpenOrderMatch";
 import { withCatalogImages } from "@/lib/orderbook/images";
 import { equivalentGtins } from "@/lib/barcodeAlias";
 import { NextRequest, NextResponse } from "next/server";
@@ -352,14 +353,17 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // Shopify auto-fulfill (would print a wrong customer label from a stale
     // OrderMatch row that shares the same AWB).
     const [
-      match,
+      shopifyMatchRows,
       decathlonMatch,
       galaxusMatch,
       galaxusWarehouseShipment,
       decathlonWarehouseShipment,
       stxInboundBuyUnit,
     ] = await Promise.all([
-      prisma.orderMatch.findFirst({
+      // One parcel may carry several pairs for several orders (shared AWB): read them all, pick the one that waits.
+      prisma.orderMatch.findMany({
+        take: 25,
+        orderBy: { shopifyCreatedAt: "asc" },
         where: {
           AND: [
             {
@@ -539,6 +543,20 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       }),
     ]);
 
+    const match = await (async () => {
+      if (shopifyMatchRows.length <= 1) return shopifyMatchRows[0] ?? null;
+      const ids = [...new Set(shopifyMatchRows.map((r) => r.shopifyOrderId))];
+      const [fulfilled, cancelled] = await Promise.all([
+        prisma.shopifyFulfillmentRecord.findMany({ where: { shopifyOrderId: { in: ids } }, select: { shopifyOrderId: true } }),
+        prisma.shopifyOrder.findMany({
+          where: { shopifyOrderId: { in: ids }, OR: [{ cancelledAt: { not: null } }, { financialStatus: { in: ["REFUNDED", "VOIDED"] } }] },
+          select: { shopifyOrderId: true },
+        }),
+      ]);
+      const closed = new Set([...fulfilled, ...cancelled].map((r) => r.shopifyOrderId));
+      return pickOpenOrderMatch(shopifyMatchRows, closed);
+    })();
+
     if (!inboundHomeRoute && match?.shopifyOrderName) {
       inboundHomeRoute = await findStockxInboundHomeRouteByShopifyOrderName(match.shopifyOrderName);
     }
@@ -573,16 +591,18 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           deliveryType: true,
           cancelledAt: true,
           lines: {
-            select: { id: true, gtin: true, providerKey: true },
+            select: { id: true, gtin: true, providerKey: true, closedAt: true },
           },
         },
       });
       const deliveryTypeRaw = String(parent?.deliveryType ?? "").toLowerCase();
       const isDirect = deliveryTypeRaw === "direct_delivery";
       const unitGtin = String(stxInboundBuyUnit.gtin ?? "").trim();
+      // An open line with this pair's EAN first: a line Galaxus closed only matches when no open one wants the pair.
+      const byOpenFirst = [...(parent?.lines ?? [])].sort((a, b) => Number(Boolean(a.closedAt)) - Number(Boolean(b.closedAt)));
       const matchedLine =
-        (parent?.lines ?? []).find((l) => String(l.gtin ?? "").trim() === unitGtin) ??
-        (parent?.lines ?? []).find((l) => String(l.providerKey ?? "").trim() === unitGtin) ??
+        byOpenFirst.find((l) => String(l.gtin ?? "").trim() === unitGtin) ??
+        byOpenFirst.find((l) => String(l.providerKey ?? "").trim() === unitGtin) ??
         null;
       const stxDirectOpen =
         isDirect && parent?.id
@@ -605,7 +625,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         deliveryType: parent?.deliveryType ?? null,
         isDirectDelivery: isDirect,
         isWarehouse: !isDirect && Boolean(parent),
-        orderCancelledAt: parent?.cancelledAt ? parent.cancelledAt.toISOString() : null,
+        // A line Galaxus closed on a live order is as cancelled as the order: the pair is not for it.
+        orderCancelledAt: parent?.cancelledAt ? parent.cancelledAt.toISOString() : matchedLine?.closedAt ? matchedLine.closedAt.toISOString() : null,
       };
     }
 

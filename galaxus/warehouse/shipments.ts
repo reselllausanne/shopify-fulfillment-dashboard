@@ -93,6 +93,9 @@ export async function createShipmentsForOrder(options: CreateShipmentsOptions): 
   if (shipmentBlockedByCancelledOrder([order])) {
     return { status: "error", shipments: [], message: CANCELLED_ORDER_SHIP_MESSAGE };
   }
+  if (!order.lines.length) {
+    return { status: "error", shipments: [], message: NO_OPEN_LINE_SHIP_MESSAGE };
+  }
 
   // Wrong-item shipments are kept for audit only; they never block a (re)ship.
   const existingShipments = excludeSuperseded(
@@ -261,6 +264,9 @@ export async function createManualShipmentsForOrder(
   }
   if (shipmentBlockedByCancelledOrder([order])) {
     return { status: "error", shipments: [], message: CANCELLED_ORDER_SHIP_MESSAGE };
+  }
+  if (!order.lines.length) {
+    return { status: "error", shipments: [], message: NO_OPEN_LINE_SHIP_MESSAGE };
   }
   const existingShipments = await prisma.shipment.findMany({
     where: { orderId: order.id },
@@ -692,7 +698,7 @@ export async function createCompositeWarehouseShipment(
     if (!orderMap.has(row.sourceOrderId)) {
       const o = await prismaAny.galaxusOrder.findUnique({
         where: { id: row.sourceOrderId },
-        include: { lines: true },
+        include: { lines: { where: { closedAt: null } } },
       });
       if (!o) {
         return { status: "error", shipments: [], message: `Order not found: ${row.sourceOrderId}` };
@@ -1392,17 +1398,24 @@ function buildDeliveryNoteNumber(order: GalaxusOrder): string {
   return `${base}-${normalized}`;
 }
 
+/**
+ * The order with its OPEN lines only: a line Galaxus cancelled (closedAt, CANR accepted, EOLN, portal) never gets a
+ * parcel, a label or a DELR, even when the other lines of the order are still alive.
+ */
 async function resolveOrder(orderIdOrRef: string) {
+  const include = { lines: { where: { closedAt: null } } };
   const order = await prisma.galaxusOrder.findUnique({
     where: { id: orderIdOrRef },
-    include: { lines: true },
+    include,
   });
   if (order) return order;
   return prisma.galaxusOrder.findUnique({
     where: { galaxusOrderId: orderIdOrRef },
-    include: { lines: true },
+    include,
   });
 }
+
+export const NO_OPEN_LINE_SHIP_MESSAGE = "Every line of this order is closed — nothing to ship";
 
 function validateOrderLines(lines: Array<any>) {
   for (const line of lines) {

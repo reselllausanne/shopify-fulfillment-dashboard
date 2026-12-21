@@ -204,6 +204,7 @@ export function boxRejectWords(reason: string): string {
   if (/another Galaxus order/i.test(r)) return "Ce colis appartient à une autre commande Galaxus.";
   if (/direct-delivery/i.test(r)) return "Commande en livraison directe : pas de carton.";
   if (/No pending warehouse pair/i.test(r)) return "Aucune paire Galaxus entrepôt n'attend ce code.";
+  if (/Pinned warehouse line does not match/i.test(r)) return "Cette paire ne correspond pas à la commande choisie.";
   if (/not a recognizable|Missing scan code/i.test(r)) return "Code non reconnu.";
   return r || "Paire refusée.";
 }

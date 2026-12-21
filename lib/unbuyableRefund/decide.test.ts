@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { autoRefundDue, configFromEnv, decideUnbuyable, type UnbuyableFacts } from "./decide";
+import { autoRefundDue, configFromEnv, decideUnbuyable, zurichDay, type UnbuyableFacts } from "./decide";
 
 const cfg = { afterDays: 5 };
 const NOW = new Date("2026-12-26T10:00:00Z");
@@ -74,9 +74,9 @@ describe("configFromEnv", () => {
     expect(configFromEnv({ UNBUYABLE_REFUND: " DRY " }).mode).toBe("dry");
   });
 
-  it("waits 5 days by default and clamps bad numbers", () => {
-    expect(configFromEnv({})).toMatchObject({ afterDays: 5, maxPerPass: 5 });
-    expect(configFromEnv({ UNBUYABLE_REFUND_AFTER_DAYS: "abc", UNBUYABLE_REFUND_MAX: "-3" })).toMatchObject({ afterDays: 5, maxPerPass: 1 });
+  it("waits 7 days by default and clamps bad numbers", () => {
+    expect(configFromEnv({})).toMatchObject({ afterDays: 7, maxPerPass: 5 });
+    expect(configFromEnv({ UNBUYABLE_REFUND_AFTER_DAYS: "abc", UNBUYABLE_REFUND_MAX: "-3" })).toMatchObject({ afterDays: 7, maxPerPass: 1 });
     expect(autoRefundDue(new Date("2026-12-18T03:18:00Z"), 5).toISOString()).toBe("2026-12-23T03:18:00.000Z");
   });
 });
@@ -90,3 +90,30 @@ describe("found elsewhere", () => {
     expect(d).toEqual({ act: "PERSON", reason: expect.stringContaining("Trouvée ailleurs : SporTipTop, ≈ 193 CHF + port 20 CHF, livre en Suisse") });
   });
 });
+
+describe("automatic refund only for orders from its start day on", () => {
+  const since = zurichDay("2026-12-21");
+  it("reads the start day as midnight in Zurich, and ignores anything else", () => {
+    expect(since?.toISOString()).toBe("2026-12-20T23:00:00.000Z");
+    expect(zurichDay("21.12.2026")).toBeNull();
+    expect(zurichDay(undefined)).toBeNull();
+  });
+  it("refunds a due pair ordered on or after the start day", () => {
+    expect(decideUnbuyable(facts({ orderedAt: new Date("2026-12-21T08:00:00Z") }), { afterDays: 7, ordersSince: since }).act).toBe("WAIT");
+    const late = facts({ now: new Date("2027-01-05T10:00:00Z"), cancelMailSentAt: new Date("2026-12-22T10:00:00Z"), orderedAt: new Date("2026-12-21T08:00:00Z") });
+    expect(decideUnbuyable(late, { afterDays: 7, ordersSince: since }).act).toBe("REFUND");
+  });
+  it("hands an older order to a person instead of refunding it", () => {
+    const d = decideUnbuyable(facts({ orderedAt: new Date("2026-12-15T08:00:00Z") }), { afterDays: 5, ordersSince: since });
+    expect(d.act).toBe("PERSON");
+    expect(decideUnbuyable(facts({ orderedAt: null }), { afterDays: 5, ordersSince: since }).act).toBe("PERSON");
+  });
+  it("keeps refunding every order when no start day is set", () => {
+    expect(decideUnbuyable(facts({ orderedAt: new Date("2026-12-15T08:00:00Z") }), { afterDays: 5, ordersSince: null }).act).toBe("REFUND");
+  });
+  it("reads the start day from UNBUYABLE_REFUND_ORDERS_SINCE", () => {
+    expect(configFromEnv({ UNBUYABLE_REFUND_ORDERS_SINCE: "2026-12-21" } as NodeJS.ProcessEnv).ordersSince?.toISOString()).toBe("2026-12-20T23:00:00.000Z");
+    expect(configFromEnv({} as NodeJS.ProcessEnv).ordersSince).toBeNull();
+  });
+});
+

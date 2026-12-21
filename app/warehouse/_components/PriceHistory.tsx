@@ -6,7 +6,7 @@ import { fmtAge, fmtDateTime, fmtMoney, type Tone } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
 import { Chip, ErrorNote, Loading } from "./ui";
 
-const KIND_TONE: Record<SourceKind, Tone> = { google_shopping: "slate", shop_page: "blue", store_manual: "green", supplier_csv: "amber" };
+const KIND_TONE: Record<SourceKind, Tone> = { google_shopping: "slate", shop_page: "blue", store_manual: "green", supplier_csv: "amber", goat: "slate" };
 
 async function loadHistory(gtin: string): Promise<PriceObservationView[]> {
   const res = await fetch(`/api/price-observations?view=latest&gtin=${encodeURIComponent(gtin)}`, { cache: "no-store" });

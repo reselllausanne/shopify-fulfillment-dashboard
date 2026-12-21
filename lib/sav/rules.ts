@@ -8,6 +8,7 @@
  * Every threshold is in SavPolicy so it can be changed in one place.
  */
 
+import { DEFAULT_AFTER_DAYS } from "@/lib/unbuyableRefund/decide";
 import { RETURN_FEE_POLICY, quoteReturnRefund, swissDay, type ReturnFeePolicy } from "./returnFees";
 
 export type LineStage =
@@ -54,6 +55,8 @@ export type SavLine = {
    * from the "looking for another seller" mail. Null: that mail is not sent yet (it goes out on the next pass).
    */
   autoRefundOn?: string | null;
+  /** Ordered before the automatic refund started (UNBUYABLE_REFUND_ORDERS_SINCE): nothing refunds it by itself. */
+  noAutoRefund?: boolean;
 };
 
 export type SavOrder = {
@@ -187,7 +190,9 @@ function cancelDecision(order: SavOrder, line: SavLine, now: Date, policy: SavPo
       return {
         ...base,
         verdict: "OK",
-        reason: `L'approvisionnement a échoué. Remboursement automatique ${autoDay(line)} si rien n'est racheté : seulement si le client demande à être remboursé avant.`,
+        reason: line.noAutoRefund
+          ? "L'approvisionnement a échoué et la commande date d'avant le remboursement automatique : rien ne se fera tout seul. Rembourser si le client le demande."
+          : `L'approvisionnement a échoué. Remboursement automatique ${autoDay(line)} si rien n'est racheté : seulement si le client demande à être remboursé avant.`,
         steps: ["Annuler ici, une seule fois : le remboursement automatique ne fera alors plus rien (pas de second mail).", ...refundSteps],
       };
     case "BOUGHT":
@@ -362,15 +367,31 @@ function shippingRefundDecision(order: SavOrder, now: Date, policy: SavPolicy): 
   };
 }
 
-/** "le 24.12" when the automatic refund day is known, else "dans les 5 jours". */
+/** "le 24.12" when the automatic refund day is known, else "dans les 7 jours". */
 function autoDay(line: SavLine): string {
-  if (!line.autoRefundOn) return "dans les 5 jours";
+  if (!line.autoRefundOn) return `dans les ${DEFAULT_AFTER_DAYS} jours`;
   const d = new Date(line.autoRefundOn);
   return `le ${String(d.getUTCDate()).padStart(2, "0")}.${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
 }
 
 function rebuyDecision(line: SavLine): Decision | null {
   if (line.stage !== "SUPPLIER_CANCELLED") return null;
+  if (line.noAutoRefund) {
+    return {
+      action: "REBUY",
+      lineId: line.id,
+      verdict: "OK",
+      title: `À racheter ailleurs ou rembourser — ${lineLabel(line)}`,
+      reason:
+        "Le vendeur a annulé. L'acheteur automatique la rachète dès qu'un vendeur StockX la propose ; sinon elle est à acheter ailleurs. " +
+        "Commande d'avant le remboursement automatique : rien ne sera remboursé tout seul.",
+      amount: null,
+      steps: [
+        "S'il écrit : lui répondre avec la réponse préparée (on cherche un autre vendeur).",
+        "S'il veut être remboursé : « Annuler et rembourser » ci-dessous.",
+      ],
+    };
+  }
   return {
     action: "REBUY",
     lineId: line.id,

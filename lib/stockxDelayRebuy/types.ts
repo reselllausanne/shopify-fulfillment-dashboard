@@ -12,7 +12,9 @@ export type DelayNarrativeKind =
   /** Cancelled and NOT rebuyable (OOS / margin) — ops only for now. */
   | "CANCEL_NO_REBUY"
   /** No seller found for the cancelled pair: the line was refunded (lib/unbuyableRefund). */
-  | "CANCEL_REFUNDED";
+  | "CANCEL_REFUNDED"
+  /** The first seller did not ship; the supplier moved the order to a new seller, with a new date. Not a cancel. */
+  | "SELLER_REPLACED";
 
 export type DelayRebuyCase = {
   orderMatchId: string;

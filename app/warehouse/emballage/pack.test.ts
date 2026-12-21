@@ -137,6 +137,7 @@ describe("packing — the unit a scan puts in a parcel", () => {
   it("exact pair: the desk reserves a pair only after the pair was accepted for its own line, and never frees another line's reservation for it", () => {
     const desk = readFileSync(join(process.cwd(), "app", "warehouse", "emballage", "page.tsx"), "utf8");
     expect(desk).toContain("routeLineTakesPair(");
+    expect(desk).toContain("packBox(scanCode, picked.unitId, code.trim(), false, cartons, reserved)");
     expect(desk).not.toContain("allocations/");
     expect(desk).not.toContain("Paire mise dans le carton d'une commande plus ancienne");
     // The reservation comes after the claim of the pair in the shared session, never before.
