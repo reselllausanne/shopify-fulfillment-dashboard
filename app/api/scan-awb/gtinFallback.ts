@@ -160,6 +160,7 @@ async function loadGalaxusGtinOrders(gtinCandidates: string[]): Promise<GtinOrde
         { gtin: { in: gtinCandidates } },
         { providerKey: { in: gtinCandidates.map((g) => `STX_${g}`) } },
       ],
+      closedAt: null,
       order: { cancelledAt: null, archivedAt: null },
     },
     orderBy: [{ order: { orderDate: "asc" } }, { order: { createdAt: "asc" } }],

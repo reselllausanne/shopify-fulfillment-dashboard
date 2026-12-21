@@ -304,6 +304,7 @@ async function listGalaxusForPhysicalGtins(
     where: {
       gtin: { in: gtinCandidates },
       warehouseMarkedShippedAt: null,
+      closedAt: null,
       order: {
         cancelledAt: null,
         archivedAt: null,
