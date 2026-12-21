@@ -4990,11 +4990,39 @@ model WarehouseChannelStock {
   priceSource String   @default("CATALOG")
   /// The channel has not been told yet: STOCK (quantity) | OFFER (quantity, price and delivery route). NULL = told.
   pendingPush String?
+  /// Who owns the pair that sells next: OWN or the depositor key (NER, TONY…). NULL = nothing to sell.
+  nextOwner   String?
   changedAt   DateTime @default(now())
   createdAt   DateTime @default(now())
   updatedAt   DateTime @default(now()) @updatedAt
 
   @@index([qty])
+  @@schema("public")
+}
+
+/// Warehouse stock → Shopify: per barcode, the Shopify variant and what Shopify was last told (lib/warehouseChannelStock/shopify.ts).
+model WarehouseShopifyListing {
+  gtinKey         String    @id
+  gtin            String
+  variantId       String?
+  productId       String?
+  inventoryItemId String?
+  /// NOT_ON_SHOPIFY | AMBIGUOUS | error message; NULL once resolved.
+  resolveError    String?
+  resolvedAt      DateTime?
+  /// What Shopify was last told; NULL qty = never pushed.
+  qty             Int?
+  priceChf        Decimal?  @db.Decimal(10, 2)
+  owner           String?
+  delivery48h     Boolean   @default(false)
+  pushedAt        DateTime?
+  lastError       String?
+  attempts        Int       @default(0)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @default(now()) @updatedAt
+
+  @@index([variantId])
+  @@index([productId])
   @@schema("public")
 }
 
