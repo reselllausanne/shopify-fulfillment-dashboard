@@ -58,8 +58,23 @@ export async function materializeItem(ident: Ident): Promise<ItemSummary> {
     return ident.item;
   }
   if (!ident.candidate) throw new Error("Aucune variante identifiée.");
-  const res = await whPost<{ item: ItemSummary; created: boolean }>("items/from-candidate", { candidate: ident.candidate, scannedGtin: ident.gtin ?? undefined });
+  const candidate = withAskedSize(ident.candidate);
+  const res = await whPost<{ item: ItemSummary; created: boolean }>("items/from-candidate", { candidate, scannedGtin: ident.gtin ?? undefined });
   return res.item;
+}
+
+/**
+ * No source gave the size of this barcode (the lookup leaves shoes without size instead of « Unique »):
+ * the size printed on the box label is asked once, never guessed.
+ */
+function withAskedSize(c: CatalogCandidate): CatalogCandidate {
+  if (c.sizeLabel || c.sizeEu || c.sizeUs) return c;
+  const typed = window.prompt(`Pointure écrite sur l'étiquette de la boîte (EU) pour :\n${itemTitle(c.brand, c.name)}`)?.trim() ?? "";
+  if (!typed) throw new Error("Pointure requise : lis-la sur l'étiquette de la boîte.");
+  const v = typed.replace(/^EU\s*/i, "").replace(",", ".").replace(/\s*½$/, ".5");
+  const n = Number(v);
+  if (/^\d{2}(?:\.5)?$/.test(v) && n >= 15 && n <= 52) return { ...c, sizeSystem: "EU", sizeLabel: `EU ${v}`, sizeEu: v };
+  return { ...c, sizeLabel: typed };
 }
 
 /** The pair is shelved and sold in EU: show the catalogue's EU size first when it has one, the source's own size after. */
