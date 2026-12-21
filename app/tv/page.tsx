@@ -325,25 +325,24 @@ export default function TvPage() {
           </div>
 
           <div className="tv-card tv-month rounded-[2vh] border border-amber-300/25 bg-gradient-to-r from-amber-400/15 via-orange-400/10 to-fuchsia-500/15 px-[1.5vw] py-[1.2vh]">
-            <div className="tv-label font-medium uppercase text-amber-100/70">
-              Total du mois
-              <span className="tv-label-note normal-case tracking-normal text-amber-100/45">
-                {" "}
-                (toutes ventes · après pub)
-              </span>
-            </div>
-            <div className="flex min-w-0 flex-wrap items-baseline gap-[2vw] leading-none">
-              <div className="flex items-baseline gap-[0.6vw]">
-                <Big value={feed?.month?.salesChf ?? 0} className="tv-month-sales text-[5.5vh] font-black tabular-nums text-amber-100" />
-                <span className="tv-unit-sm font-bold text-amber-100/40">CHF ventes</span>
+            <div className="flex min-w-0 flex-wrap items-end gap-[3vw] leading-none">
+              <div>
+                <div className="tv-label font-medium uppercase text-amber-100/70">Total du mois</div>
+                <div className="flex items-baseline gap-[0.6vw]">
+                  <Big value={feed?.month?.salesChf ?? 0} className="tv-month-sales text-[5.5vh] font-black tabular-nums text-amber-100" />
+                  <span className="tv-unit-sm font-bold text-amber-100/40">CHF ventes</span>
+                </div>
               </div>
-              <div className="flex items-baseline gap-[0.6vw]">
-                <Big
-                  digits={2}
-                  value={feed?.month?.netMarginChf ?? feed?.month?.marginChf ?? 0}
-                  className="tv-month-margin text-[5.5vh] font-black tabular-nums text-amber-200"
-                />
-                <span className="tv-unit-sm font-bold text-amber-100/40">CHF après pub</span>
+              <div>
+                <div className="tv-label font-medium uppercase text-amber-100/70">Bénéfice après pub</div>
+                <div className="flex items-baseline gap-[0.6vw]">
+                  <Big
+                    digits={2}
+                    value={feed?.month?.netMarginChf ?? feed?.month?.marginChf ?? 0}
+                    className="tv-month-margin text-[5.5vh] font-black tabular-nums text-amber-200"
+                  />
+                  <span className="tv-unit-sm font-bold text-amber-100/40">CHF</span>
+                </div>
               </div>
             </div>
           </div>
@@ -392,6 +391,10 @@ export default function TvPage() {
                 : "border-sky-300/60 bg-sky-400/15 shadow-sky-400/30"
             }`}
           >
+            {flash.imageUrl && (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={flash.imageUrl} alt="" referrerPolicy="no-referrer" className="h-[28vh] w-[28vh] rounded-[2vh] object-cover" />
+            )}
             <div className="tv-flash-kicker font-bold uppercase text-white/80">
               Nouvelle vente · {flash.channel === "shopify" ? "Shopify" : "Galaxus"}
             </div>
@@ -588,8 +591,7 @@ export default function TvPage() {
         }
         @container tv (max-height: 560px) {
           .tv-kicker,
-          .tv-date,
-          .tv-sale-img {
+          .tv-date {
             display: none;
           }
           .tv-hero-num {
@@ -673,7 +675,7 @@ function SaleRow({ sale, fresh, now }: { sale: Sale; fresh: boolean; now: number
       <div className="tv-sale-img flex shrink-0 items-center justify-center overflow-hidden rounded-[1.2vh] bg-white/10">
         {sale.imageUrl ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={sale.imageUrl} alt="" className="h-full w-full object-cover" />
+          <img src={sale.imageUrl} alt="" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
         ) : (
           <span>{shop ? "🛍️" : "📦"}</span>
         )}

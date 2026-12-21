@@ -13,6 +13,7 @@ import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { loadStxQuotes, pickBuyChf } from "@/app/lib/tvLiveBuy";
 import { buildTvMonthTotals } from "@/app/lib/tvMonthTotals";
 import { resolveGtinsBySku } from "@/app/lib/tvResolveGtin";
+import { loadImagesByGtin } from "@/app/lib/tvSaleImages";
 import { restateStoredBuyChf } from "@/app/lib/stockxAllIn";
 import { detectShopifyExpress } from "@/lib/stockxAutoCheckout/detectShopifyExpress";
 import { isPhysicalFulfillmentLocationName } from "@/shopify/orders/physicalFulfillmentLocations";
@@ -420,7 +421,7 @@ async function build() {
   // ---- Galaxus ----
   const gxOrders = new Map<
     string,
-    { ref: string; title: string; lines: number; sales: number; margin: number; hasMargin: boolean; estimated: boolean; at: Date }
+    { ref: string; title: string; gtin: string | null; lines: number; sales: number; margin: number; hasMargin: boolean; estimated: boolean; at: Date }
   >();
   let galaxusSales = 0;
   let galaxusMargin = 0;
@@ -492,6 +493,7 @@ async function build() {
       {
         ref: line.order?.orderNumber ?? line.order?.galaxusOrderId ?? key.slice(0, 8),
         title: line.productName,
+        gtin: line.gtin,
         lines: 0,
         sales: 0,
         margin: 0,
@@ -521,6 +523,25 @@ async function build() {
       marginEstimated: g.estimated,
       at: g.at.toISOString(),
     });
+  }
+
+  const imageByGtin = await loadImagesByGtin([
+    ...galaxusLines.map((l) => l.gtin),
+    ...(shopifyLive ?? []).flatMap((o) => (o.lineItems?.nodes ?? []).map((li) => li.variant?.barcode)),
+  ]).catch(() => new Map<string, string>());
+  const gtinByShopify = new Map<string, string>();
+  for (const o of shopifyLive ?? []) {
+    const g = (o.lineItems?.nodes ?? []).map((li) => li.variant?.barcode).find((x) => x);
+    if (g) gtinByShopify.set(`shopify:${o.name}`, g);
+  }
+  for (const sale of sales) {
+    if (sale.imageUrl) continue;
+    const gtin =
+      sale.channel === "galaxus"
+        ? gxOrders.get(sale.id.slice("galaxus:".length))?.gtin
+        : gtinByShopify.get(sale.id);
+    const url = gtin ? imageByGtin.get(String(gtin)) : undefined;
+    if (url) sale.imageUrl = url;
   }
 
   sales.sort((a, b) => b.at.localeCompare(a.at));
