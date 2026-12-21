@@ -48,8 +48,29 @@ function formatWhen(iso: string | undefined | null): string {
 
 function orderDeskHref(order: OrderListItem): string | null {
   if (!order.id) return null;
-  if (order.deliveryType === "direct_delivery") return "/galaxus/direct-delivery";
+  if (order.deliveryType === "direct_delivery") {
+    return `/galaxus/direct-delivery?orderId=${encodeURIComponent(order.id)}`;
+  }
   return `/galaxus/warehouse?orderId=${encodeURIComponent(order.id)}`;
+}
+
+async function fetchAllEdiFilePages(query: Record<string, string>): Promise<EdiFileRow[]> {
+  const limit = 500;
+  const merged: EdiFileRow[] = [];
+  let offset = 0;
+  for (;;) {
+    const params = new URLSearchParams({ ...query, limit: String(limit), offset: String(offset) });
+    const res = await fetch(`/api/galaxus/edi/files?${params.toString()}`, { cache: "no-store" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.ok) {
+      throw new Error(data?.error ?? "Failed to load EDI files");
+    }
+    merged.push(...(Array.isArray(data.items) ? (data.items as EdiFileRow[]) : []));
+    const nextOffset = data.nextOffset as number | null | undefined;
+    if (nextOffset == null) break;
+    offset = nextOffset;
+  }
+  return merged;
 }
 
 function cellStatusForOrder(files: EdiFileRow[], orderId: string, docType: OutDocType): DocCellStatus {
@@ -106,15 +127,31 @@ export default function GalaxusEdiPage() {
     setLoadingOrders(Boolean(1));
     setError(null);
     try {
-      const res = await fetch(
-        "/api/galaxus/orders?view=active&limit=100&sort=orderdate&includeInvoice=0&includeLinked=0&includeWarehouse=0",
-        { cache: "no-store" }
-      );
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.ok) throw new Error(data?.error ?? "Failed to load orders");
-      const items = Array.isArray(data.items) ? (data.items as OrderListItem[]) : [];
-      setOrders(items);
-      setSelectedOrderId((prev) => prev || items[0]?.id || "");
+      const pageLimit = 100;
+      const allItems: OrderListItem[] = [];
+      let offset = 0;
+      let nextOffset: number | null = 0;
+      while (nextOffset !== null) {
+        const params = new URLSearchParams({
+          view: "active",
+          limit: String(pageLimit),
+          offset: String(offset),
+          sort: "orderdate",
+          includeInvoice: "0",
+          includeLinked: "0",
+          includeWarehouse: "0",
+        });
+        const res = await fetch(`/api/galaxus/orders?${params.toString()}`, { cache: "no-store" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.ok) throw new Error(data?.error ?? "Failed to load orders");
+        const page = Array.isArray(data.items) ? (data.items as OrderListItem[]) : [];
+        allItems.push(...page);
+        nextOffset = typeof data.nextOffset === "number" ? data.nextOffset : null;
+        if (nextOffset === null) break;
+        offset = nextOffset;
+      }
+      setOrders(allItems);
+      setSelectedOrderId((prev) => prev || allItems[0]?.id || "");
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to load orders");
     } finally {
@@ -125,30 +162,13 @@ export default function GalaxusEdiPage() {
   const loadOutMatrixFiles = useCallback(async () => {
     setLoadingOut(Boolean(1));
     try {
-      const res = await fetch(
-        "/api/galaxus/edi/files?direction=OUT&limit=500&docType=ORDR",
-        { cache: "no-store" }
-      );
-      const delr = await fetch("/api/galaxus/edi/files?direction=OUT&limit=500&docType=DELR", {
-        cache: "no-store",
-      });
-      const invo = await fetch("/api/galaxus/edi/files?direction=OUT&limit=500&docType=INVO", {
-        cache: "no-store",
-      });
-      const [ordrData, delrData, invoData] = await Promise.all([
-        res.json().catch(() => ({})),
-        delr.json().catch(() => ({})),
-        invo.json().catch(() => ({})),
+      const base = { direction: "OUT" };
+      const [ordr, delr, invo] = await Promise.all([
+        fetchAllEdiFilePages({ ...base, docType: "ORDR" }),
+        fetchAllEdiFilePages({ ...base, docType: "DELR" }),
+        fetchAllEdiFilePages({ ...base, docType: "INVO" }),
       ]);
-      if (!res.ok || !ordrData?.ok) throw new Error(ordrData?.error ?? "Failed to load ORDR files");
-      if (!delr.ok || !delrData?.ok) throw new Error(delrData?.error ?? "Failed to load DELR files");
-      if (!invo.ok || !invoData?.ok) throw new Error(invoData?.error ?? "Failed to load INVO files");
-      const merged = [
-        ...(Array.isArray(ordrData.items) ? ordrData.items : []),
-        ...(Array.isArray(delrData.items) ? delrData.items : []),
-        ...(Array.isArray(invoData.items) ? invoData.items : []),
-      ] as EdiFileRow[];
-      setOutFiles(merged);
+      setOutFiles([...ordr, ...delr, ...invo]);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to load OUT documents");
     } finally {
