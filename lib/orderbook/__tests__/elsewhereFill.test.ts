@@ -124,6 +124,22 @@ describe("the fill pass", () => {
     expect(d.searchCalls).toHaveLength(3);
   });
 
+  it("stops GOAT lookups for the pass when the first ones all fail (answers that cannot be kept)", async () => {
+    const list = Array.from({ length: 10 }, () => unit());
+    let calls = 0;
+    const d = deps({
+      list,
+      goat: async () => {
+        calls += 1;
+        throw new Error("violates check constraint");
+      },
+    });
+    const r = await runFillPass(d, { now: new Date("2026-12-21T09:00:00Z") });
+    expect(calls).toBe(3);
+    expect(r.goatFailed).toBe(3);
+    expect(r.errors.some((e) => /arrêt pour ce passage/.test(e))).toBe(true);
+  });
+
   it("a stored search costs nothing; a pair paid for is not paid again by the next pass", async () => {
     const list = Array.from({ length: 4 }, (_, i) => unit({ orderedAt: `2026-12-0${i + 1}T10:00:00Z` }));
     const memo = new Map<string, number>();
