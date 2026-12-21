@@ -17,6 +17,9 @@ const MATCH = [
   { mode: "ALL", label: "Précis", hint: "Tous tes mots sont dans le titre de l'annonce." },
 ] as const;
 
+/** Her buying ceiling (Théo, 12-22): about 20–25 €, buyer protection included. */
+const DEFAULT_MAX_PRICE = "25";
+
 const BASE_CATEGORIES = ["Chaussures", "Vêtements", "Sacs"];
 
 const field = "w-full rounded-2xl border border-[#f0dfd3] bg-white px-4 py-3 text-[16px] text-[#3b2f2a] outline-none placeholder:text-[#c4b2a6] focus:border-[#0a8f8f] focus:ring-2 focus:ring-[#0a8f8f]/20";
@@ -39,7 +42,7 @@ export default function WatchEditor({
 }) {
   const [text, setText] = useState(watch?.query ?? "");
   const [category, setCategory] = useState(watch?.category ?? "");
-  const [maxPrice, setMaxPrice] = useState(watch?.maxPrice != null ? String(watch.maxPrice) : "");
+  const [maxPrice, setMaxPrice] = useState(watch ? (watch.maxPrice != null ? String(watch.maxPrice) : "") : DEFAULT_MAX_PRICE);
   const [sizes, setSizes] = useState((watch?.sizes ?? []).join(", "));
   const [conditions, setConditions] = useState<string[]>(watch?.conditions ?? []);
   const [excludeWords, setExcludeWords] = useState((watch?.excludeWords ?? []).join(", "));
@@ -111,14 +114,14 @@ export default function WatchEditor({
         </div>
 
         <button type="button" onClick={() => setMore(!more)} className="mt-4 text-[13px] font-semibold text-[#0a8f8f]">
-          {more ? "− Moins d'options" : "+ Prix max, taille, état…"}
+          {more ? "− Moins d'options" : `+ Prix max${maxPrice ? ` (${maxPrice} €)` : ""}, taille, état…`}
         </button>
 
         {more && (
           <div className="mt-3 space-y-4">
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className={label}>Prix max (€)</label>
+                <label className={label}>Prix max (€, protection incluse)</label>
                 <input inputMode="decimal" value={maxPrice} onChange={(e) => setMaxPrice(e.target.value)} className={field} placeholder="40" />
               </div>
               <div>
