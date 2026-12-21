@@ -8,6 +8,7 @@ import { GALAXUS_STX_FIXED_BOX_AND_SHIPPING_CHF, GALAXUS_STX_VAT_FLAT_RATE } fro
 import { aubonneWaitUntil, shelfSeenRecently } from "@/lib/aubonne/buyerWait";
 import { pendingWaitUntil, readShelfChecks } from "@/lib/aubonne/shelfStore";
 import { gtinLeadingZeroVariants, stripGtinLeadingZeros } from "@/lib/aubonne/gtinLeadingZeros";
+import type { CatalogCandidate } from "@/lib/warehouse/types";
 import {
   AUBONNE_LOOKBACK_DAYS,
   aubonneVerdict,
@@ -358,8 +359,38 @@ export type ScanSize = {
   demand: Demand;
   verdict: AubonneVerdict;
   openOrders: OpenOrder[];
+  /** Pairs of this size already on our shelf (warehouse) or in the old in-hand stock. */
   ownedUnits: number;
+  /** What we list this size at today, per channel (last price pushed), null when we never listed it. */
+  ours: OurListing;
 };
+
+export type OurListing = { galaxusChf: number | null; galaxusStock: number | null; shopifyChf: number | null; shopifyStock: number | null };
+
+const noListing = (): OurListing => ({ galaxusChf: null, galaxusStock: null, shopifyChf: null, shopifyStock: null });
+
+/** Our live listings per barcode: the last price and stock pushed to Galaxus and to the shop (ChannelListingState). */
+async function ourListingsByGtin(gtins: string[]): Promise<Map<string, OurListing>> {
+  const spellings = gtinLeadingZeroVariants(gtins);
+  const out = new Map<string, OurListing>();
+  if (!spellings.length) return out;
+  const rows = await prisma.$queryRawUnsafe<Array<{ gtin: string; channel: string; price: unknown; stock: unknown; status: string | null; at: Date | null }>>(
+    `SELECT gtin, channel, "lastPushedPrice" AS price, "lastPushedStock" AS stock, status, "lastSyncedAt" AS at
+       FROM "ChannelListingState" WHERE gtin = ANY($1::text[]) AND channel IN ('GALAXUS', 'SHOPIFY') ORDER BY "lastSyncedAt" DESC NULLS LAST`,
+    spellings
+  );
+  for (const r of rows) {
+    const k = stripGtinLeadingZeros(r.gtin);
+    const cur = out.get(k) ?? noListing();
+    const price = num(r.price);
+    const stock = num(r.stock);
+    // Newest row per channel wins (rows come newest first).
+    if (r.channel === "GALAXUS" && cur.galaxusChf == null && cur.galaxusStock == null) Object.assign(cur, { galaxusChf: price, galaxusStock: stock });
+    if (r.channel === "SHOPIFY" && cur.shopifyChf == null && cur.shopifyStock == null) Object.assign(cur, { shopifyChf: price, shopifyStock: stock });
+    out.set(k, cur);
+  }
+  return out;
+}
 
 export type ScanResult =
   | {
@@ -384,7 +415,10 @@ async function ownedUnitsByGtin(gtins: string[]): Promise<Map<string, number>> {
        WHERE "sourceType" = 'physical' AND available > 0 AND gtin = ANY($1::text[]) GROUP BY gtin
      UNION ALL
      SELECT gtin, sum("qtyAvailable")::int AS n FROM "LocalStockLot"
-       WHERE status = 'OPEN' AND "qtyAvailable" > 0 AND gtin = ANY($1::text[]) GROUP BY gtin`,
+       WHERE status = 'OPEN' AND "qtyAvailable" > 0 AND gtin = ANY($1::text[]) GROUP BY gtin
+     UNION ALL
+     SELECT i.gtin, count(*)::int AS n FROM "WarehouseUnit" u JOIN "WarehouseItem" i ON i.id = u."itemId"
+       WHERE u.presence = 'PRESENT' AND i.gtin = ANY($1::text[]) GROUP BY i.gtin`,
     spellings
   );
   for (const r of rows) {
@@ -399,16 +433,51 @@ const SIZE_ORDER = (s: string | null) => {
   return Number.isFinite(n) ? n : 999;
 };
 
+type SizeRow = { sizeEu: string | null; level: string | null; checkedAt: string | null; name: string | null; imageUrl: string | null };
+
+/** Every size KickDB knows for a style code, by barcode. */
+async function kickdbSizes(styleColor: string): Promise<Array<{ gtin: string; sizeEu: string | null }>> {
+  return prisma.$queryRawUnsafe<Array<{ gtin: string; sizeEu: string | null }>>(
+    `SELECT v.gtin, v."sizeEu" FROM "KickDBProduct" p JOIN "KickDBVariant" v ON v."productId" = p.id
+     WHERE upper(p."styleId") = $1 AND COALESCE(v.gtin, '') <> '' LIMIT 60`,
+    styleColor.toUpperCase()
+  );
+}
+
+/** A code typed by hand that is neither a barcode nor a Nike style: any brand's style code, looked up online. */
+function freeStyleCode(raw: string): string | null {
+  const text = String(raw ?? "").trim();
+  return /^[A-Z0-9][A-Z0-9 .\-_/]{3,19}$/i.test(text) && /\d/.test(text) ? text : null;
+}
+
+const brandFromName = (name: string | null | undefined): string | null => {
+  const n = String(name ?? "");
+  if (/jordan/i.test(n)) return "Jordan";
+  if (/\bnike\b/i.test(n)) return "Nike";
+  if (/adidas|yeezy/i.test(n)) return "adidas";
+  if (/new balance/i.test(n)) return "New Balance";
+  if (/\basics\b/i.test(n)) return "ASICS";
+  return null;
+};
+
+/**
+ * One box barcode (any brand, any shop) or one style code → the pair, every size of its colourway, what StockX asks,
+ * what we list it at today, our demand, and the verdict against the tag price. Local tables first (store scan,
+ * KickDB, our catalogue); a barcode nobody knows goes through the online cascade (pckt/KickDB, shop, Google).
+ */
 export async function scanAubonneCode(raw: string): Promise<ScanResult> {
   const parsed = parseScanCode(raw);
-  if (!parsed) return { ok: false, error: "Code non reconnu : scanne le code-barres de la boîte ou tape le code style (ex. JA1369-001)." };
+  const typedStyle = parsed ? null : freeStyleCode(raw);
+  if (!parsed && !typedStyle) return { ok: false, error: "Code non reconnu : scanne le code-barres de la boîte ou tape le code style (ex. JA1369-001)." };
 
   const [index, open, store] = await Promise.all([loadSalesIndex(), loadOpenOrders(), loadStoreInStock()]);
 
   let styleColor: string | null = null;
   let scannedGtin: string | null = null;
   let product: ProductInfo | null = null;
-  if (parsed.kind === "gtin") {
+  let online: CatalogCandidate | null = null;
+  const onlineSizes: CatalogCandidate[] = [];
+  if (parsed?.kind === "gtin") {
     scannedGtin = parsed.gtin;
     product = (await productsByGtin([parsed.gtin])).get(parsed.gtin) ?? null;
     const storeRow = store.find((r) => r.gtin === parsed.gtin);
@@ -418,35 +487,55 @@ export async function scanAubonneCode(raw: string): Promise<ScanResult> {
     } else {
       styleColor = product?.styleColor ?? storeRow.styleColor;
     }
-  } else {
+    if (!product && !styleColor) {
+      // Unknown to every local table: identify it online (one cascade, cached), then the style gives the sizes.
+      const { lookupGtinOnline } = await import("@/lib/warehouseGtinLookup");
+      online = (await lookupGtinOnline(parsed.gtin).catch(() => []))[0] ?? null;
+      styleColor = online?.styleCode ? online.styleCode.toUpperCase() : null;
+    }
+  } else if (parsed) {
     styleColor = parsed.style;
+  } else if (typedStyle) {
+    const { lookupStyleOnline } = await import("@/lib/warehouseGtinLookup");
+    onlineSizes.push(...(await lookupStyleOnline(typedStyle).catch(() => [])));
+    online = onlineSizes[0] ?? null;
+    styleColor = (online?.styleCode ?? typedStyle).replace(/\s+/g, "").toUpperCase();
   }
 
-  // Sizes of the colourway: the store scan (all levels), else KickDB.
+  // Sizes of the colourway: the store scan (all levels), else KickDB, else what the online lookup listed.
   const storeAll = styleColor
     ? await prisma.aubonneStoreStock.findMany({ where: { styleColor: { equals: styleColor, mode: "insensitive" } } })
     : [];
-  const sizeRows = new Map<string, { sizeEu: string | null; level: string | null; checkedAt: string | null; name: string | null; imageUrl: string | null }>();
+  const sizeRows = new Map<string, SizeRow>();
   for (const r of storeAll) {
     sizeRows.set(stripGtinLeadingZeros(r.gtin), { sizeEu: r.sizeEu, level: r.level, checkedAt: r.lastCheckedAt.toISOString(), name: r.name, imageUrl: r.imageUrl });
   }
   if (!sizeRows.size && styleColor) {
-    const kick = await prisma.$queryRawUnsafe<Array<{ gtin: string; sizeEu: string | null }>>(
-      `SELECT v.gtin, v."sizeEu" FROM "KickDBProduct" p JOIN "KickDBVariant" v ON v."productId" = p.id
-       WHERE upper(p."styleId") = $1 AND COALESCE(v.gtin, '') <> '' LIMIT 60`,
-      styleColor
-    );
-    for (const k of kick) sizeRows.set(stripGtinLeadingZeros(k.gtin), { sizeEu: k.sizeEu, level: null, checkedAt: null, name: null, imageUrl: null });
+    for (const k of await kickdbSizes(styleColor)) sizeRows.set(stripGtinLeadingZeros(k.gtin), { sizeEu: k.sizeEu, level: null, checkedAt: null, name: null, imageUrl: null });
   }
-  if (scannedGtin && !sizeRows.has(scannedGtin)) sizeRows.set(scannedGtin, { sizeEu: product?.sizeEu ?? null, level: null, checkedAt: null, name: null, imageUrl: null });
-  if (!sizeRows.size) return { ok: false, error: `Rien trouvé pour ${raw.trim()} : ni dans le stock Aubonne, ni dans notre catalogue.` };
+  if (!sizeRows.size && styleColor && !onlineSizes.length) {
+    // A style our tables never saw (another brand, a new release): ask the online catalogue for its sizes.
+    const { lookupStyleOnline } = await import("@/lib/warehouseGtinLookup");
+    onlineSizes.push(...(await lookupStyleOnline(styleColor).catch(() => [])));
+    online = online ?? onlineSizes[0] ?? null;
+  }
+  if (!sizeRows.size) {
+    for (const c of onlineSizes) {
+      if (c.gtin) sizeRows.set(stripGtinLeadingZeros(c.gtin), { sizeEu: c.sizeEu, level: null, checkedAt: null, name: c.name, imageUrl: c.imageUrl });
+    }
+  }
+  if (scannedGtin && !sizeRows.has(scannedGtin)) {
+    sizeRows.set(scannedGtin, { sizeEu: product?.sizeEu ?? online?.sizeEu ?? null, level: null, checkedAt: null, name: online?.name ?? null, imageUrl: online?.imageUrl ?? null });
+  }
+  if (!sizeRows.size) return { ok: false, error: `Rien trouvé pour ${raw.trim()} : ni dans le stock Aubonne, ni dans notre catalogue, ni en ligne.` };
 
   const gtins = [...sizeRows.keys()];
-  const [products, costs, owned] = await Promise.all([productsByGtin(gtins), stockxCostByGtin(gtins), ownedUnitsByGtin(gtins)]);
+  const [products, costs, owned, ours] = await Promise.all([productsByGtin(gtins), stockxCostByGtin(gtins), ownedUnitsByGtin(gtins), ourListingsByGtin(gtins)]);
   const first = scannedGtin ? products.get(scannedGtin) : products.get(gtins[0]);
   product = product ?? first ?? null;
   const anyStore = [...sizeRows.values()].find((s) => s.name || s.imageUrl);
-  const brand = product?.brand ?? (/jordan/i.test(product?.name ?? anyStore?.name ?? "") ? "Jordan" : "Nike");
+  // Only the Nike store scan makes a nameless pair a Nike: anything else keeps the brand we can read, or none.
+  const brand = product?.brand ?? online?.brand ?? brandFromName(product?.name ?? anyStore?.name) ?? (storeAll.length ? "Nike" : null);
 
   const sizes: ScanSize[] = gtins.map((g) => {
     const s = sizeRows.get(g)!;
@@ -465,6 +554,7 @@ export async function scanAubonneCode(raw: string): Promise<ScanResult> {
       verdict: aubonneVerdict({ resale, demand }),
       openOrders: open.filter((o) => o.gtin === g),
       ownedUnits: owned.get(g) ?? 0,
+      ours: ours.get(g) ?? noListing(),
     };
   });
   sizes.sort((a, b) => SIZE_ORDER(a.sizeEu) - SIZE_ORDER(b.sizeEu));
@@ -472,13 +562,13 @@ export async function scanAubonneCode(raw: string): Promise<ScanResult> {
   return {
     ok: true,
     code: raw.trim(),
-    kind: parsed.kind,
+    kind: parsed?.kind ?? "style",
     product: {
-      name: product?.name ?? anyStore?.name ?? null,
+      name: product?.name ?? anyStore?.name ?? online?.name ?? null,
       brand,
       styleColor,
       modelCode: nikeModelCode(styleColor),
-      imageUrl: product?.imageUrl ?? anyStore?.imageUrl ?? null,
+      imageUrl: product?.imageUrl ?? anyStore?.imageUrl ?? online?.imageUrl ?? null,
       retailPrice: product?.retailPrice ?? null,
     },
     scanned: scannedGtin ? sizes.find((s) => s.gtin === scannedGtin) ?? null : null,

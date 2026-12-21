@@ -24,6 +24,8 @@ export type MarketOffer = {
   totalChf: number | null;
   availability: OfferAvailability;
   productUrl: string | null;
+  /** The listing's picture when the source gives one. */
+  imageUrl?: string | null;
   /** True when this offer is our own listing (so we can exclude ourselves). */
   isSelf: boolean;
   observedAt: string;

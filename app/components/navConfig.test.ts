@@ -59,9 +59,9 @@ describe("single staff menu", () => {
   });
 
   it("gives Admin the open orders, the SAV questions, the purchases and the warehouse settings", () => {
-    expect(groupHrefs("admin")).toEqual(["/admin", "/admin/commandes", "/sav/demandes", "/admin/achats", "/admin/fournisseurs", "/admin/releve-prix", "/admin/prix-stock", "/warehouse/stations", "/warehouse/partners", "/warehouse/partners/accounts", "/warehouse/partners/applications"]);
+    expect(groupHrefs("admin")).toEqual(["/admin", "/admin/commandes", "/sav/demandes", "/admin/achats", "/aubonne/scanner", "/admin/fournisseurs", "/admin/releve-prix", "/admin/prix-stock", "/warehouse/stations", "/warehouse/partners", "/warehouse/partners/accounts", "/warehouse/partners/applications"]);
     // Module off: the warehouse settings go away, the purchases stay.
-    expect(groupHrefs("admin", false)).toEqual(["/admin", "/admin/commandes", "/sav/demandes", "/admin/achats", "/admin/fournisseurs", "/admin/releve-prix", "/admin/prix-stock"]);
+    expect(groupHrefs("admin", false)).toEqual(["/admin", "/admin/commandes", "/sav/demandes", "/admin/achats", "/aubonne/scanner", "/admin/fournisseurs", "/admin/releve-prix", "/admin/prix-stock"]);
   });
 
   it("keeps every older page in Legacy, nothing in the views", () => {

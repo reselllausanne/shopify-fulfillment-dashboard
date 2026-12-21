@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ScanResult, ScanSize } from "@/lib/aubonne/opportunity";
 import { aubonneVerdict, type AubonneVerdict, type VerdictCode } from "@/lib/aubonne/verdict";
+import { ProfitPanel } from "../_components/ProfitPanel";
+import { verdictAtTag, type AnyScan } from "@/lib/market/anyScanRules";
 
 type Ok = Extract<ScanResult, { ok: true }>;
 
@@ -70,6 +72,7 @@ export default function AubonneScannerPage() {
   const [tags, setTags] = useState<Record<string, number>>({});
   const [tagText, setTagText] = useState("");
   const [list, setList] = useState<Picked[]>([]);
+  const [anyScan, setAnyScan] = useState<AnyScan | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const readerRef = useRef<{ reset: () => void } | null>(null);
   const lastCodeRef = useRef<{ code: string; at: number }>({ code: "", at: 0 });
@@ -188,7 +191,12 @@ export default function AubonneScannerPage() {
   };
 
   const size = result ? result.sizes.find((s) => s.gtin === selected) ?? result.scanned ?? null : null;
+  // A pair StockX prices gets the pair verdict; anything else (Lego, electronics…) the market one.
+  const hasStx = size?.stockxCostChf != null;
   const verdict = size ? verdictAt(size, tag) : null;
+  const marketVerdict = anyScan && anyScan.gtin === size?.gtin ? verdictAtTag(anyScan.advice, tag) : null;
+  const productName = result?.product.name ?? (anyScan?.gtin === size?.gtin ? anyScan?.name : null) ?? null;
+  const productImage = result?.product.imageUrl ?? (anyScan?.gtin === size?.gtin ? anyScan?.imageUrl : null) ?? null;
 
   const add = () => {
     if (!result || !size || tag == null || !verdict) return;
@@ -197,11 +205,11 @@ export default function AubonneScannerPage() {
         key: `${size.gtin}-${Date.now()}`,
         gtin: size.gtin,
         styleColor: result.product.styleColor,
-        name: result.product.name,
+        name: productName,
         sizeEu: size.sizeEu,
         tagChf: tag,
-        code: verdict.code,
-        profitChf: verdict.profitChf,
+        code: hasStx || !marketVerdict ? verdict.code : marketVerdict.code,
+        profitChf: hasStx || !marketVerdict ? verdict.profitChf : marketVerdict.profitChf,
         at: new Date().toISOString(),
       },
       ...prev,
@@ -233,11 +241,12 @@ export default function AubonneScannerPage() {
       <div className="max-w-xl mx-auto space-y-4">
         <header className="flex items-end justify-between gap-2">
           <div>
-            <a href="/aubonne" className="text-sm text-zinc-400 hover:text-white">
-              Aubonne
+            <a href="/admin" className="text-sm text-zinc-400 hover:text-white">
+              Admin
             </a>
-            <h1 className="text-xl font-semibold">Scanner Aubonne</h1>
+            <h1 className="text-xl font-semibold">Scanner magasin</h1>
             <p className="text-xs text-zinc-400">
+              N&apos;importe quel magasin : scanne la boîte, tape le prix de l&apos;étiquette.{" "}
               {warm === "loading" ? "Chargement de nos ventes…" : warm === "ready" ? "Nos ventes 180 j sont chargées." : "Ventes non chargées : le premier scan sera plus lent."}
             </p>
           </div>
@@ -282,21 +291,26 @@ export default function AubonneScannerPage() {
         {result ? (
           <section className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-900 p-3">
             <div className="flex gap-3">
-              {result.product.imageUrl ? (
+              {productImage ? (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={result.product.imageUrl} alt="" className="h-20 w-20 rounded bg-white object-contain" />
+                <img src={productImage} alt="" className="h-20 w-20 rounded bg-white object-contain" />
               ) : (
                 <div className="h-20 w-20 rounded bg-zinc-800" />
               )}
               <div className="min-w-0">
-                <div className="font-medium leading-tight">{result.product.name ?? "Article inconnu"}</div>
+                <div className="font-medium leading-tight">{productName ?? "Article inconnu"}</div>
                 <div className="text-xs text-zinc-400">
                   {[result.product.brand, result.product.styleColor, result.product.retailPrice ? `retail ${result.product.retailPrice}` : null].filter(Boolean).join(" · ")}
                 </div>
                 {size ? (
                   <div className="mt-1 text-sm">
-                    EU {size.sizeEu ?? "?"} ·{" "}
-                    <span className={LEVEL[size.level ?? ""] ?? "text-zinc-400"}>{size.level ? `Nike ${size.level}` : "pas vu par notre scan"}</span>
+                    EU {size.sizeEu ?? "?"}
+                    {size.level ? (
+                      <>
+                        {" · "}
+                        <span className={LEVEL[size.level] ?? "text-zinc-400"}>Aubonne {size.level}</span>
+                      </>
+                    ) : null}
                     {size.ownedUnits > 0 ? <span className="text-amber-300"> · déjà {size.ownedUnits} chez nous</span> : null}
                   </div>
                 ) : (
@@ -316,25 +330,49 @@ export default function AubonneScannerPage() {
               />
             </label>
 
+            {size && hasStx ? (
+              <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded border border-zinc-800 bg-zinc-950/60 p-2 text-sm">
+                <dt className="text-zinc-400">StockX, achat</dt>
+                <dd className="text-right">
+                  {chf(size.stockxCostChf)}
+                  {size.stockxCostChf != null && !size.stockxLive ? <span className="text-amber-300"> (sans offre)</span> : null}
+                </dd>
+                <dt className="text-zinc-400">Galaxus, notre prix (HT)</dt>
+                <dd className="text-right">{chf(size.resale.sellExVatChf)}</dd>
+                <dt className="text-zinc-400">Galaxus, en ligne aujourd&apos;hui</dt>
+                <dd className="text-right">{size.ours.galaxusChf != null ? `${chf(size.ours.galaxusChf)} · stock ${size.ours.galaxusStock ?? "?"}` : <span className="text-zinc-500">pas listée</span>}</dd>
+                <dt className="text-zinc-400">Site, en ligne aujourd&apos;hui</dt>
+                <dd className="text-right">{size.ours.shopifyChf != null ? `${chf(size.ours.shopifyChf)} · stock ${size.ours.shopifyStock ?? "?"}` : <span className="text-zinc-500">pas listée</span>}</dd>
+                <dt className="text-zinc-400">Nous laisse avant l&apos;achat</dt>
+                <dd className="text-right font-medium">{chf(size.resale.netRevenueChf)}</dd>
+              </dl>
+            ) : null}
+
+            {size ? <ProfitPanel gtin={size.gtin} name={result.product.name} styleColor={result.product.styleColor} sizeEu={size.sizeEu} tagChf={tag} onScan={setAnyScan} /> : null}
+
             {size && verdict ? (
               <>
-                <div className={`rounded-lg px-4 py-4 text-center ${BANNER[verdict.code]}`}>
-                  <div className="text-2xl font-bold">{verdict.code === "PRIX" ? verdict.title : verdict.title.toUpperCase()}</div>
-                  {verdict.code !== "PRIX" && verdict.profitChf != null ? (
-                    <div className="text-sm opacity-90">
-                      Gain {chf(verdict.profitChf)} · {verdict.margin != null ? `${Math.round(verdict.margin * 100)} %` : ""}
+                {hasStx ? (
+                  <>
+                    <div className={`rounded-lg px-4 py-4 text-center ${BANNER[verdict.code]}`}>
+                      <div className="text-2xl font-bold">{verdict.code === "PRIX" ? verdict.title : verdict.title.toUpperCase()}</div>
+                      {verdict.code !== "PRIX" && verdict.profitChf != null ? (
+                        <div className="text-sm opacity-90">
+                          Gain {chf(verdict.profitChf)} · {verdict.margin != null ? `${Math.round(verdict.margin * 100)} %` : ""}
+                        </div>
+                      ) : null}
+                      <div className="mt-1 text-xs opacity-90">
+                        Achat max {chf(verdict.maxBuyChf)} · potentiel max {chf(verdict.maxPotentialChf)}
+                      </div>
                     </div>
-                  ) : null}
-                  <div className="mt-1 text-xs opacity-90">
-                    Achat max {chf(verdict.maxBuyChf)} · potentiel max {chf(verdict.maxPotentialChf)}
-                  </div>
-                </div>
-                <ul className="space-y-1 text-sm text-zinc-300">
-                  {verdict.reasons.map((r) => (
-                    <li key={r}>{r}</li>
-                  ))}
-                  {size.stockxCostChf != null && !size.stockxLive ? <li className="text-amber-300">Prix StockX sans offre en ce moment : à prendre avec prudence.</li> : null}
-                </ul>
+                    <ul className="space-y-1 text-sm text-zinc-300">
+                      {verdict.reasons.map((r) => (
+                        <li key={r}>{r}</li>
+                      ))}
+                      {size.stockxCostChf != null && !size.stockxLive ? <li className="text-amber-300">Prix StockX sans offre en ce moment : à prendre avec prudence.</li> : null}
+                    </ul>
+                  </>
+                ) : null}
                 {size.openOrders.length ? (
                   <div className="rounded border border-emerald-800 bg-emerald-950/40 p-2 text-sm">
                     {size.openOrders.map((o) => (
