@@ -175,10 +175,17 @@ describe("warehouse → Shopify: one pass", () => {
   });
 
   it("two Shopify variants for one barcode: ambiguous, never written", async () => {
-    const w = world({ table: [row()], known: [{ gtin: "196149312345", ...V }, { gtin: "196149312345", ...V, variantId: "gid://shopify/ProductVariant/2" }] });
+    const w = world({ table: [row()], known: [{ gtin: "196149312345", ...V }, { gtin: "196149312345", ...V, variantId: "gid://shopify/ProductVariant/2" }], shopify: { "196149312345": "AMBIGUOUS" } });
     const r = await runWarehouseShopifyLeg({ ...w, bussignyLocationId: BUSSIGNY, env: live });
     expect(r).toMatchObject({ ambiguous: 1, pending: 0, applied: 0 });
     expect(w.states.get("196149312345")).toMatchObject({ resolveError: "AMBIGUOUS", variantId: null });
+  });
+
+  it("two variants in this database but one on Shopify (stale rows): Shopify's answer wins", async () => {
+    const w = world({ table: [row()], known: [{ gtin: "196149312345", ...V }, { gtin: "196149312345", ...V, variantId: "gid://shopify/ProductVariant/2" }], shopify: { "196149312345": V as any } });
+    const r = await runWarehouseShopifyLeg({ ...w, bussignyLocationId: BUSSIGNY, env: live });
+    expect(r).toMatchObject({ ambiguous: 0, resolvedNow: 1 });
+    expect(w.lookups).toEqual(["196149312345"]);
   });
 
   it("a refused write is recorded on its barcode and retried; the others go through; the batch is bounded", async () => {
