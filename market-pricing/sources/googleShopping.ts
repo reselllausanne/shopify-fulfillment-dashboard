@@ -16,6 +16,7 @@ type SerpShoppingResult = {
   extracted_price?: number;
   price?: string;
   second_hand_condition?: string;
+  thumbnail?: string;
 };
 
 type SerpResponse = {
@@ -71,6 +72,7 @@ export const googleShoppingSource: PriceSource = {
             totalChf: null,
             availability: "unknown" as const,
             productUrl: r.product_link ?? r.link ?? null,
+            imageUrl: r.thumbnail ?? null,
             isSelf: isSelfSeller(seller, input.selfSellerNames),
             observedAt,
           };
