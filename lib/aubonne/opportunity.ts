@@ -513,6 +513,12 @@ export async function scanAubonneCode(raw: string): Promise<ScanResult> {
   if (!sizeRows.size && styleColor) {
     for (const k of await kickdbSizes(styleColor)) sizeRows.set(stripGtinLeadingZeros(k.gtin), { sizeEu: k.sizeEu, level: null, checkedAt: null, name: null, imageUrl: null });
   }
+  if (!sizeRows.size && styleColor && !onlineSizes.length) {
+    // A style our tables never saw (another brand, a new release): ask the online catalogue for its sizes.
+    const { lookupStyleOnline } = await import("@/lib/warehouseGtinLookup");
+    onlineSizes.push(...(await lookupStyleOnline(styleColor).catch(() => [])));
+    online = online ?? onlineSizes[0] ?? null;
+  }
   if (!sizeRows.size) {
     for (const c of onlineSizes) {
       if (c.gtin) sizeRows.set(stripGtinLeadingZeros(c.gtin), { sizeEu: c.sizeEu, level: null, checkedAt: null, name: c.name, imageUrl: c.imageUrl });
