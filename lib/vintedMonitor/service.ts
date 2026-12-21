@@ -3,14 +3,17 @@
  * watch (pckt Vinted search, newest first), the phone push (ntfy) and the loop started by the ops background worker.
  *
  *   VINTED_MONITOR=0                    switches the loop off (on by default; it does nothing without a watch)
- *   VINTED_MONITOR_MAX_POLLS_PER_DAY    Vinted searches allowed per day, all watches together (default 2500,
- *                                       0.8 pckt credit each, so 2 000 credits a day at most). The polling
- *                                       interval stretches to fit: 23 searches → every 10 min.
+ *   VINTED_MONITOR_INTERVAL_MIN         each search is checked every N minutes (default 10)
+ *   VINTED_MONITOR_MAX_POLLS_PER_DAY    safety cap on Vinted searches per day, all watches together (default 4000,
+ *                                       0.8 pckt credit each). Past it the interval stretches. Her 15 lines (23
+ *                                       Vinted searches) every 10 min over 18 h ≈ 2 500 calls ≈ 2 000 credits.
+ *   VINTED_PAGE_URL                     link of the notifications that group several listings (default <NEXT_PUBLIC_BASE_URL>/vinted)
  *   VINTED_MONITOR_MIN_INTERVAL_SEC     fastest polling of one watch (default 120)
  *   VINTED_MONITOR_QUIET_HOURS          "1-7" (default): nothing is checked from 01:00 to 07:00, Paris time; "off" = never
  *   VINTED_HISTORY_HOURS                how far back a new search looks, and how old a listing can be to show (default 72)
  *   VINTED_EUR_CHF                      fallback rate when the ECB rate cannot be fetched (default 0.94)
  */
+import { randomBytes } from "node:crypto";
 import type { Prisma, VintedHit, VintedMonitorSettings, VintedWatch } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
 import { pcktClient } from "@/pckt/client";
@@ -42,8 +45,8 @@ const REF_MAX_AGE_MS = 6 * 3_600_000;
 const FX_MAX_AGE_MS = 24 * 3_600_000;
 
 export function maxPollsPerDay(): number {
-  const n = Number(process.env.VINTED_MONITOR_MAX_POLLS_PER_DAY ?? 2500);
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 2500;
+  const n = Number(process.env.VINTED_MONITOR_MAX_POLLS_PER_DAY ?? 4000);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 4000;
 }
 
 export function minIntervalSec(): number {
@@ -71,12 +74,31 @@ export async function activeQueryCount(): Promise<number> {
 }
 
 /** Seconds between two checks of one watch, for the page and the loop. */
-export async function currentIntervalSec(): Promise<number> {
-  return pollIntervalSec(await activeQueryCount(), maxPollsPerDay(), minIntervalSec(), 24 - quietLength(quietHours()));
+export function baseIntervalSec(): number {
+  const n = Number(process.env.VINTED_MONITOR_INTERVAL_MIN ?? 10);
+  return Math.round((Number.isFinite(n) && n >= 2 ? n : 10) * 60);
 }
 
+/** Every VINTED_MONITOR_INTERVAL_MIN, longer only when the daily safety cap would be passed. */
+export async function currentIntervalSec(): Promise<number> {
+  const budget = pollIntervalSec(await activeQueryCount(), maxPollsPerDay(), minIntervalSec(), 24 - quietLength(quietHours()));
+  return Math.max(baseIntervalSec(), budget);
+}
+
+function pageUrl(): string {
+  const explicit = String(process.env.VINTED_PAGE_URL ?? "").trim();
+  if (explicit) return explicit;
+  const base = String(process.env.NEXT_PUBLIC_BASE_URL ?? "https://solution.resell-lausanne.ch").trim().replace(/\/$/, "");
+  return `${base}/vinted`;
+}
+
+/** The settings row; created with a private notification topic, so notifications work as soon as the phone subscribes. */
 export async function getSettings(): Promise<VintedMonitorSettings> {
-  return prisma.vintedMonitorSettings.upsert({ where: { id: "default" }, update: {}, create: { id: "default" } });
+  return prisma.vintedMonitorSettings.upsert({
+    where: { id: "default" },
+    update: {},
+    create: { id: "default", ntfyTopic: `vinted-${randomBytes(9).toString("base64url")}` },
+  });
 }
 
 export function resaleCurrencyOf(settings: Pick<VintedMonitorSettings, "resaleMarket">): string {
@@ -165,14 +187,38 @@ async function pushHit(topic: string, watch: VintedWatch, l: VintedListing, prof
     const see = vintedItemUrl(watch.region, l.path);
     const gain = profit !== null && currency ? ` · +${Math.round(profit)} ${currency === "EUR" ? "€" : currency}` : "";
     const headers: Record<string, string> = {
-      // HTTP headers are latin-1 only: ntfy reads RFC 2047 for anything else.
-      Title: `=?UTF-8?B?${Buffer.from(`${l.totalPrice.toFixed(2).replace(".", ",")} €${gain} · ${watch.name}`.slice(0, 120)).toString("base64")}?=`,
+      Title: utf8Header(`${l.totalPrice.toFixed(2).replace(".", ",")} €${gain} · ${watch.name}`),
       Click: see,
       Tags: "shopping_bags",
       Actions: `view, Acheter, ${buy}; view, Voir, ${see}`,
     };
     if (l.photoUrl) headers.Attach = l.photoUrl;
     const body = [l.title, [l.brand, l.sizeLabel, l.conditionLabel].filter(Boolean).join(" · ")].filter(Boolean).join("\n");
+    const res = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, { method: "POST", headers, body, signal: AbortSignal.timeout(8000) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+function utf8Header(text: string): string {
+  // HTTP headers are latin-1 only: ntfy reads RFC 2047 for anything else.
+  return `=?UTF-8?B?${Buffer.from(text.slice(0, 120)).toString("base64")}?=`;
+}
+
+/** Several new listings at once: one notification that opens the page, instead of a burst. */
+async function pushSummary(topic: string, watch: VintedWatch, listings: VintedListing[]): Promise<boolean> {
+  try {
+    const cheapest = listings.reduce((m, l) => (l.totalPrice < m ? l.totalPrice : m), Infinity);
+    const headers: Record<string, string> = {
+      Title: utf8Header(`${listings.length} nouveaux articles · ${watch.name}`),
+      Click: pageUrl(),
+      Tags: "shopping_bags",
+      Actions: `view, Voir, ${pageUrl()}`,
+    };
+    const photo = listings.find((l) => l.photoUrl)?.photoUrl;
+    if (photo) headers.Attach = photo;
+    const body = `À partir de ${cheapest.toFixed(2).replace(".", ",")} €\n${listings.slice(0, 3).map((l) => `• ${l.title}`).join("\n")}`;
     const res = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, { method: "POST", headers, body, signal: AbortSignal.timeout(8000) });
     return res.ok;
   } catch {
@@ -269,18 +315,13 @@ export async function pollWatch(watchId: string): Promise<PollResult> {
       ? new Set((await prisma.vintedHit.findMany({ where: { watchId: watch.id, itemId: { in: kept.map((k) => k.l.itemId) } }, select: { itemId: true } })).map((h) => h.itemId))
       : new Set<string>();
     const toCreate = kept.filter((k) => !known.has(k.l.itemId));
-    let notified = 0;
-    for (const k of toCreate) {
-      let notifiedAt: Date | null = null;
-      if (k.isNew && watch.notify && settings.ntfyTopic && notified < 5) {
-        if (await pushHit(settings.ntfyTopic, watch, k.l, k.est.profit, k.est.refCurrency)) {
-          notifiedAt = new Date();
-          notified += 1;
-        }
-      }
-      await prisma.vintedHit
-        .create({
-          data: {
+    // New article = newer than the last check and put online in the last 3 hours (not an old listing pushed up).
+    const ring = toCreate.filter((k) => k.isNew && !k.l.promoted && now.getTime() - k.listedAt.getTime() < 3 * 3_600_000);
+    // Stored first, notified after: only the rows this check really inserted ring (a concurrent check of the same
+    // search, page reload + loop, stores nothing twice and rings nothing twice).
+    const inserted = toCreate.length
+      ? await prisma.vintedHit.createManyAndReturn({
+          data: toCreate.map((k) => ({
             watchId: watch.id,
             itemId: k.l.itemId,
             title: k.l.title.slice(0, 300),
@@ -301,18 +342,36 @@ export async function pollWatch(watchId: string): Promise<PollResult> {
             refBySize: k.est.refBySize,
             profit: k.est.profit,
             listedAt: k.listedAt,
-            notifiedAt,
-          },
+          })),
+          skipDuplicates: true,
+          select: { id: true, itemId: true },
         })
-        .catch((err: { code?: string }) => {
-          if (err?.code !== "P2002") throw err; // another poll stored it meanwhile
-        });
+      : [];
+    const rowOf = new Map(inserted.map((r) => [r.itemId, r.id]));
+    const toRing = ring.filter((k) => rowOf.has(k.l.itemId));
+    let notified = 0;
+    const notifiedRows: string[] = [];
+    if (watch.notify && settings.ntfyTopic && toRing.length > 0) {
+      if (toRing.length > 3) {
+        if (await pushSummary(settings.ntfyTopic, watch, toRing.map((k) => k.l))) {
+          notified = 1;
+          notifiedRows.push(...toRing.map((k) => rowOf.get(k.l.itemId)!));
+        }
+      } else {
+        for (const k of toRing) {
+          if (await pushHit(settings.ntfyTopic, watch, k.l, k.est.profit, k.est.refCurrency)) {
+            notified += 1;
+            notifiedRows.push(rowOf.get(k.l.itemId)!);
+          }
+        }
+      }
+      if (notifiedRows.length) await prisma.vintedHit.updateMany({ where: { id: { in: notifiedRows } }, data: { notifiedAt: new Date() } });
     }
     await prisma.vintedWatch.update({
       where: { id: watch.id },
       data: { lastItemId: top, lastPolledAt: now, lastOkAt: now, lastError: null, pollCount: { increment: 1 } },
     });
-    return { ok: true, seen: listings.length, kept: kept.length, fresh: toCreate.length, notified };
+    return { ok: true, seen: listings.length, kept: kept.length, fresh: inserted.length, notified };
   } catch (err) {
     const message = String((err as Error)?.message ?? err).slice(0, 300);
     await prisma.vintedWatch.update({ where: { id: watch.id }, data: { lastPolledAt: now, lastError: message } }).catch(() => undefined);
@@ -426,4 +485,32 @@ export function hitView(h: VintedHit & { watch: { name: string; category: string
     watchName: watch.name,
     category: watch.category,
   };
+}
+
+let refreshing = false;
+
+/**
+ * She opened or reloaded the page: check now the enabled searches not checked in the last 3 minutes, one after the
+ * other, in the background. Marked first so the loop does not take the same ones meanwhile. Returns how many.
+ */
+export async function refreshStale(now = new Date()): Promise<number> {
+  if (refreshing) return 0;
+  // Also at night: the quiet hours only stop the automatic checks.
+  if ((await pollsLeftToday(now)) <= 0) return 0;
+  const stale = await prisma.vintedWatch.findMany({
+    where: { enabled: true, OR: [{ lastPolledAt: null }, { lastPolledAt: { lt: new Date(now.getTime() - 3 * 60_000) } }] },
+    select: { id: true },
+    orderBy: [{ lastPolledAt: { sort: "asc", nulls: "first" } }],
+  });
+  if (stale.length === 0) return 0;
+  await prisma.vintedWatch.updateMany({ where: { id: { in: stale.map((w) => w.id) } }, data: { lastPolledAt: now } });
+  refreshing = true;
+  void (async () => {
+    try {
+      for (const w of stale) await pollWatch(w.id).catch(() => undefined);
+    } finally {
+      refreshing = false;
+    }
+  })();
+  return stale.length;
 }

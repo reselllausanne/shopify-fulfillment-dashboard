@@ -29,7 +29,7 @@ export async function POST(req: NextRequest) {
       role = "logistics";
     } else if (savPass && password === savPass) {
       role = "sav";
-    } else if (vintedPass.length >= 8 && password === vintedPass && vintedPass !== adminPass && vintedPass !== logisticsPass) {
+    } else if (vintedPass.length >= 6 && password === vintedPass && vintedPass !== adminPass && vintedPass !== logisticsPass) {
       role = "vinted";
     }
 

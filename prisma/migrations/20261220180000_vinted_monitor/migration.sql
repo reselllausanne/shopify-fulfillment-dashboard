@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS "VintedWatch" (
   "region" TEXT NOT NULL DEFAULT 'FR',
   "enabled" BOOLEAN NOT NULL DEFAULT true,
   "matchMode" TEXT NOT NULL DEFAULT 'SOME',
-  "notify" BOOLEAN NOT NULL DEFAULT false,
+  "notify" BOOLEAN NOT NULL DEFAULT true,
   "excludeWords" TEXT[] DEFAULT ARRAY[]::TEXT[],
   "sizes" TEXT[] DEFAULT ARRAY[]::TEXT[],
   "conditions" TEXT[] DEFAULT ARRAY[]::TEXT[],

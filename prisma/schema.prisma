@@ -5651,7 +5651,7 @@ model VintedWatch {
   /// ANY = all Vinted returns | SOME = one of the words in the title | ALL = every word (lib/vintedMonitor/core.ts).
   matchMode     String    @default("SOME")
   /// New listings of this search ring the phone (when notifications are on).
-  notify        Boolean   @default(false)
+  notify        Boolean   @default(true)
   excludeWords  String[]  @default([])
   /// Accepted sizes ("42", "42.5", "M"); empty = any.
   sizes         String[]  @default([])

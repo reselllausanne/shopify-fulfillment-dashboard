@@ -151,12 +151,27 @@ export default function VintedPage() {
     return () => clearInterval(t);
   }, [loadState]);
 
+  // Opening or reloading the page checks Vinted now; the listings found arrive over the next minute.
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshUntil = useRef(0);
+  useEffect(() => {
+    void api<{ started: number }>("/api/vinted/refresh", { method: "POST" }).then((r) => {
+      if (r.ok && r.started > 0) {
+        refreshUntil.current = Date.now() + 90_000;
+        setRefreshing(true);
+        setTimeout(() => setRefreshing(false), 90_000);
+      }
+    });
+  }, []);
+
   useEffect(() => {
     setHits(null);
     void loadHits();
     const t = setInterval(() => {
-      if (document.visibilityState === "visible") void loadHits();
-    }, 20_000);
+      if (document.visibilityState !== "visible") return;
+      // Every 5 s while a check runs, every 30 s otherwise.
+      if (Date.now() < refreshUntil.current || Date.now() % 30_000 < 5_000) void loadHits();
+    }, 5_000);
     return () => clearInterval(t);
   }, [loadHits]);
 
@@ -189,15 +204,6 @@ export default function VintedPage() {
     void loadState();
   };
 
-  const checkNow = async (w: Watch) => {
-    say("Je vérifie…");
-    const r = await api<{ result?: { fresh: number }; skipped?: boolean }>(`/api/vinted/watches/${w.id}/poll`, { method: "POST" });
-    if (!r.ok) return say(r.error ?? "Vinted n'a pas répondu.");
-    say(r.skipped ? "Déjà vérifié à l'instant ✨" : r.result?.fresh ? `${r.result.fresh} nouvelle${r.result.fresh > 1 ? "s" : ""} annonce${r.result.fresh > 1 ? "s" : ""} 🎉` : "Rien de nouveau pour l'instant");
-    void loadState();
-    void loadHits();
-  };
-
   const removeWatch = async (w: Watch) => {
     if (!window.confirm(`Supprimer « ${w.name} » et ses annonces ?`)) return;
     await api(`/api/vinted/watches/${w.id}`, { method: "DELETE" });
@@ -212,7 +218,13 @@ export default function VintedPage() {
     await loadState();
   };
 
-  const paceText = !pace || !watches || !watches.some((w) => w.enabled) ? "Aucune recherche active" : pace.quiet ? `Je dors jusqu'à ${pace.quietHours?.to ?? 7} h 😴` : `Je regarde Vinted toutes les ${Math.max(1, Math.round(pace.intervalSec / 60))} min`;
+  const paceText = !pace || !watches || !watches.some((w) => w.enabled)
+    ? "Aucune recherche active"
+    : refreshing
+      ? "Je regarde Vinted… 🔎"
+      : pace.quiet
+        ? `Pause la nuit, je reprends à ${pace.quietHours?.to ?? 7} h 😴`
+        : `Mis à jour toutes les ${Math.max(1, Math.round(pace.intervalSec / 60))} min · recharge la page pour vérifier`;
 
   return (
     <div className="min-h-screen overflow-x-hidden bg-[#fff7f1] pb-28 text-[#3b2f2a]" style={{ colorScheme: "light" }}>
@@ -314,7 +326,6 @@ export default function VintedPage() {
                 <div className="flex items-center gap-3">
                   <button onClick={() => { setFilter({ watchId: w.id }); setView("new"); setTab("feed"); }} className="min-w-0 flex-1 text-left">
                     <p className="truncate text-[16px] font-bold">
-                      {w.notify ? "🔔 " : ""}
                       {w.name}
                     </p>
                     <p className="truncate text-[12px] text-[#9b8778]">
@@ -354,9 +365,6 @@ export default function VintedPage() {
                   <button onClick={() => setEditing(w)} className="text-[#0a8f8f]">
                     Modifier
                   </button>
-                  <button onClick={() => checkNow(w)} className="text-[#0a8f8f]">
-                    Vérifier maintenant
-                  </button>
                   <button onClick={() => removeWatch(w)} className="ml-auto text-[#d6455d]">
                     Supprimer
                   </button>
@@ -395,14 +403,14 @@ export default function VintedPage() {
                   >
                     {settings.ntfyTopic} <span className="float-right font-sans text-[12px] font-semibold text-[#0a8f8f]">Copier</span>
                   </button>
-                  <p className="mt-2 text-[13px] text-[#9b8778]">Ensuite, active la cloche 🔔 sur les recherches qui comptent (dans « Modifier ») : leurs nouvelles annonces arrivent avec un bouton « Acheter ». Garde ce nom pour toi.</p>
+                  <p className="mt-2 text-[13px] text-[#9b8778]">C'est tout : chaque nouvel article arrive sur ton téléphone avec un bouton « Acheter » (s'il y en a beaucoup d'un coup, un seul message les regroupe). Garde ce nom pour toi.</p>
                   <button onClick={() => patchSettings({ notifications: false })} className="mt-3 text-[13px] font-semibold text-[#d6455d]">
                     Désactiver les notifications
                   </button>
                 </>
               ) : (
                 <>
-                  <p className="mt-1 text-[14px] text-[#7a6557]">Pour les recherches que tu choisis, reçois chaque nouvelle annonce sur ton téléphone, avec le bouton pour acheter.</p>
+                  <p className="mt-1 text-[14px] text-[#7a6557]">Reçois chaque nouvel article sur ton téléphone, avec le bouton pour acheter.</p>
                   <button onClick={() => patchSettings({ notifications: true })} className="mt-3 rounded-2xl bg-[#0a8f8f] px-5 py-3 text-[14px] font-bold text-white">
                     Activer
                   </button>
@@ -411,15 +419,10 @@ export default function VintedPage() {
             </div>
 
             <div className="rounded-3xl bg-white p-5 shadow-sm ring-1 ring-[#f6e6da]">
-              <p className="text-[16px] font-bold">Rythme ⏱️</p>
+              <p className="text-[16px] font-bold">Mises à jour ⏱️</p>
               <p className="mt-1 text-[14px] text-[#7a6557]">
-                {paceText}. Plus il y a de recherches actives, plus le tour est long : mets en pause celles qui ne servent plus.
+                Je regarde Vinted toutes les {pace ? Math.max(1, Math.round(pace.intervalSec / 60)) : 10} min de {pace?.quietHours?.to ?? 7} h à {pace?.quietHours?.from ?? 1} h. Pour vérifier tout de suite, recharge la page.
               </p>
-              {pace && (
-                <p className="mt-1 text-[12px] text-[#b09c8e]">
-                  {pace.pollsToday} vérifications aujourd'hui sur {pace.maxPollsPerDay}
-                </p>
-              )}
             </div>
 
             <button

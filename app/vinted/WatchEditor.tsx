@@ -44,7 +44,6 @@ export default function WatchEditor({
   const [conditions, setConditions] = useState<string[]>(watch?.conditions ?? []);
   const [excludeWords, setExcludeWords] = useState((watch?.excludeWords ?? []).join(", "));
   const [matchMode, setMatchMode] = useState<string>(watch?.matchMode ?? "SOME");
-  const [notify, setNotify] = useState(watch?.notify ?? false);
   const [more, setMore] = useState(Boolean(watch));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -55,7 +54,7 @@ export default function WatchEditor({
   const save = async () => {
     setBusy(true);
     setError(null);
-    const common = { maxPrice, sizes, conditions, excludeWords, matchMode, notify };
+    const common = { maxPrice, sizes, conditions, excludeWords, matchMode };
     if (watch) {
       const query = lines.join(" ");
       const r = await api(`/api/vinted/watches/${watch.id}`, { method: "PATCH", body: { ...common, query, name: query, category } });
@@ -159,10 +158,6 @@ export default function WatchEditor({
               <input value={excludeWords} onChange={(e) => setExcludeWords(e.target.value)} className={field} placeholder="enfant, fille, abîmé" />
             </div>
 
-            <label className="flex items-center justify-between rounded-2xl bg-white px-4 py-3 text-[14px] font-semibold text-[#3b2f2a] ring-1 ring-[#f0dfd3]">
-              🔔 Me prévenir sur le téléphone
-              <input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} className="h-5 w-5 accent-[#0a8f8f]" />
-            </label>
           </div>
         )}
 
