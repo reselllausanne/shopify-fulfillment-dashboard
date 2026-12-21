@@ -49,11 +49,23 @@ export function stockxNotAnOption(u: Pick<TodoUnit, "issue" | "task" | "stockx">
   return NOT_STOCKX_CODES.has(String(u.task?.code ?? "").replace(/^rebuy_/, ""));
 }
 
-/** Pure: the units the fill looks for, oldest order first. */
+/**
+ * Pure: who is looked up first. Cancelled StockX buys (a customer already told), then too expensive / no seller,
+ * then "not on StockX" (often our own stock, e.g. Alo Yoga): the 3 paid searches of a pass go to the first ones.
+ */
+function fillRank(u: Pick<TodoUnit, "issue" | "task" | "stockx">): number {
+  if (u.issue.kind === "SUPPLIER_CANCELLED" || u.stockx?.word === "CANCELLED") return 0;
+  const last = u.task?.history[0];
+  const cause = last ? slaCause(last.status, last.code) : null;
+  const code = String(u.task?.code ?? "").replace(/^rebuy_/, "");
+  return cause === "not_stockx" || code === "not_stockx" ? 2 : 1;
+}
+
+/** Pure: the units the fill looks for, cancelled buys first, then oldest order first. */
 export function pickCandidates(units: TodoUnit[]): TodoUnit[] {
   return units
     .filter((u) => (u.issue.kind === "TO_BUY" || u.issue.kind === "SUPPLIER_CANCELLED") && stockxNotAnOption(u))
-    .sort((a, b) => a.orderedAt.localeCompare(b.orderedAt));
+    .sort((a, b) => fillRank(a) - fillRank(b) || a.orderedAt.localeCompare(b.orderedAt));
 }
 
 export type FillDeps = {

@@ -78,6 +78,13 @@ describe("which pairs StockX cannot supply", () => {
     const older = unit({ orderedAt: "2026-12-01T10:00:00Z", issue: { kind: "SUPPLIER_CANCELLED", text: "" } });
     expect(pickCandidates([late, newer, older]).map((u) => u.id)).toEqual([older.id, newer.id]);
   });
+
+  it("cancelled buys first, our own stock (not on StockX) last", () => {
+    const ownStock = unit({ orderedAt: "2026-11-01T10:00:00Z", task: task("not_stockx") });
+    const tooDear = unit({ orderedAt: "2026-11-15T10:00:00Z", task: task("too_expensive") });
+    const cancelled = unit({ orderedAt: "2026-12-20T10:00:00Z", issue: { kind: "SUPPLIER_CANCELLED", text: "" } });
+    expect(pickCandidates([ownStock, tooDear, cancelled]).map((u) => u.id)).toEqual([cancelled.id, tooDear.id, ownStock.id]);
+  });
 });
 
 describe("the fill pass", () => {
