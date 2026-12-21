@@ -280,6 +280,17 @@ async function tierBarcodesGg(gtin: string, d: LiveDeps): Promise<CatalogCandida
   ];
 }
 
+/**
+ * Shop SKUs are « <style>-<size> » (« 1168717-SPHL-38 », « KJ3431-40 2/3 ») or an internal id (« 24c5d47d-…-36 »):
+ * the brand's style code is the part before the size, and an internal id is no style code at all.
+ */
+export function styleFromShopSku(sku: string | null | undefined): string | null {
+  const raw = String(sku ?? "").trim();
+  if (!raw || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(raw)) return null;
+  const style = raw.replace(/-(?:EU\s*)?\d{1,2}(?:[.,]\d)?(?:\s*[123]\/[23])?[CYW]?$/i, "").trim();
+  return style.length >= 4 ? style : null;
+}
+
 async function tierShop(gtin: string, d: LiveDeps): Promise<CatalogCandidate[]> {
   const { match } = await d.shopifyByGtin(gtin);
   if (!match) return [];
@@ -293,7 +304,7 @@ async function tierShop(gtin: string, d: LiveDeps): Promise<CatalogCandidate[]> 
     {
       ...base(gtin, "ONLINE"),
       name,
-      styleCode: match.sku,
+      styleCode: styleFromShopSku(match.sku),
       imageUrl,
       // The shop catalog titles its shoe variants with the EU size; single-variant items use "Default Title".
       ...(isDefault ? { sizeLabel: "Unique" } : sizeFields(null, size)),

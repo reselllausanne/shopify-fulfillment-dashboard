@@ -433,6 +433,26 @@ async function runLiveLookup(gtin: string): Promise<{ outcome: LiveLookupOutcome
   }
 }
 
+/**
+ * Style codes are compared on the brand's code only: a size glued at the end (« DD1503-801-38.5 », « KJ3431-40 2/3 »)
+ * is dropped, and « 315122-001/CW2288-001 » holds two codes, either one matching is enough.
+ */
+function styleParts(v: string | null | undefined): string[] {
+  const s = String(v ?? "").trim().replace(/[-\s]\d{1,2}(?:[.,]\d)?(?:\s*[123]\/[23])?$/, "");
+  return s.split("/").map((x) => norm(x)).filter((x) => x.length >= 4);
+}
+
+export function stylesAgree(a: string | null | undefined, b: string | null | undefined): boolean {
+  const pa = styleParts(a);
+  const pb = styleParts(b);
+  if (pa.length === 0 || pb.length === 0) return true;
+  return pa.some((x) => pb.some((y) => x === y || (Math.min(x.length, y.length) >= 6 && (x.startsWith(y) || y.startsWith(x)))));
+}
+
+/** Only StockX feeds carry the brand's style code; other suppliers use their own article numbers (« 10950 », « p0000005310301 »). */
+const supplierStyle = (sku: string | null, providerKey: string | null) =>
+  providerKey && /^stx/i.test(providerKey) && sku && !/\s/.test(sku.trim()) ? sku : null;
+
 const bareEu = (v: string | null | undefined) => String(v ?? "").toLowerCase().replace(/^\s*eu\b\.?/, "").replace(/\s+/g, "").replace(",", ".").replace(/\.0$/, "");
 const describe = (c: { name: string | null; sizeLabel: string | null; sizeEu: string | null }) =>
   `« ${c.name ?? "?"}${c.sizeEu ? ` EU ${c.sizeEu}` : c.sizeLabel ? ` ${c.sizeLabel}` : ""} »`;
@@ -454,24 +474,25 @@ export async function itemCrossCheck(conn: WarehouseConn, gtin: string, item: It
         SELECT "supplierProductName" AS "name", "supplierSku" AS "sku", "sizeRaw", "providerKey" FROM "SupplierVariant"
         WHERE "gtin" IN (${Prisma.join(variants)}) LIMIT 5`),
     ]);
-    const itemStyle = norm(item.styleCode);
     const itemSize = bareEu(item.sizeEu ?? (item.sizeSystem === "US" ? null : item.sizeLabel));
     const problems: string[] = [];
+    // Same style code = same product, whatever the wording of the name (languages, collab titles); the name decides only without codes.
+    const sameProduct = (style: string | null, name: string | null) =>
+      styleParts(item.styleCode).length && styleParts(style).length ? stylesAgree(item.styleCode, style) : namesAgree(item.name, name);
+    const confirmedByStockx = kick.some((k) => sameProduct(k.styleId, k.name) && (!itemSize || !k.sizeEu || bareEu(k.sizeEu) === itemSize));
     for (const k of kick) {
-      const style = norm(k.styleId);
       const size = bareEu(k.sizeEu);
-      const nameOk = namesAgree(item.name, k.name);
-      if ((itemStyle && style && style !== itemStyle) || (itemSize && size && size !== itemSize) || !nameOk) {
+      if (!sameProduct(k.styleId, k.name) || (itemSize && size && size !== itemSize)) {
         problems.push(`StockX / KickDB : ${describe({ name: k.name, sizeLabel: null, sizeEu: k.sizeEu })}`);
       }
     }
     for (const s of supplier) {
-      const style = norm(s.sku);
       const raw = String(s.sizeRaw ?? "");
       // Supplier sizes are compared only when written as an EU size (StockX feeds write "EU 42"); letters and US sizes are not.
       const size = /^\s*eu\b/i.test(raw) || /^\d{2}(\.\d)?$/.test(raw.trim()) ? bareEu(raw) : "";
-      const nameOk = namesAgree(item.name, s.name);
-      if ((itemStyle && style && style !== itemStyle) || (itemSize && size && size !== itemSize) || !nameOk) {
+      // A shop feed names the product its own way (« Arizona EVA Badelatschen Herren »): once StockX confirms the pair, only its size is compared.
+      const nameCounts = !confirmedByStockx || supplierStyle(s.sku, s.providerKey) !== null;
+      if ((nameCounts && !sameProduct(supplierStyle(s.sku, s.providerKey), s.name)) || (itemSize && size && size !== itemSize)) {
         const who = s.providerKey && /^stx/i.test(s.providerKey) ? "StockX" : "fournisseur";
         problems.push(`${who} : ${describe({ name: s.name, sizeLabel: s.sizeRaw, sizeEu: null })}`);
       }

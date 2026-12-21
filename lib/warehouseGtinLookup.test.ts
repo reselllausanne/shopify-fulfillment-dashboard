@@ -7,7 +7,7 @@ vi.mock("@/galaxus/kickdb/client", async () => {
   return { ...real, searchStockxProducts: vi.fn(), searchUnifiedGtins: vi.fn(async () => { throw new Error("Missing KICKDB_API_KEY"); }) };
 });
 
-import { cachedLookupGtinOnline, clearGtinLookupCache, lookupGtinOnline } from "./warehouseGtinLookup";
+import { cachedLookupGtinOnline, clearGtinLookupCache, lookupGtinOnline, styleFromShopSku } from "./warehouseGtinLookup";
 
 const GTIN = "196152183019";
 const noLocal = async () => null;
@@ -411,3 +411,15 @@ describe("a shoe named by its barcode never stays without size (12-15 reception:
     expect(found[0]).toMatchObject({ name: "New Balance 1906 White Red Donna", sizeLabel: null, sizeEu: null });
   });
 });
+
+describe("styleFromShopSku", () => {
+  it("keeps the brand code, drops the size and internal ids", () => {
+    expect(styleFromShopSku("1168717-SPHL-38")).toBe("1168717-SPHL");
+    expect(styleFromShopSku("KJ3431-40 2/3")).toBe("KJ3431");
+    expect(styleFromShopSku("DD1503-801-38.5")).toBe("DD1503-801");
+    expect(styleFromShopSku("DD1503-801")).toBe("DD1503-801");
+    expect(styleFromShopSku("24c5d47d-9ca7-477d-8aba-b7de142bb364-36")).toBeNull();
+    expect(styleFromShopSku(null)).toBeNull();
+  });
+});
+
