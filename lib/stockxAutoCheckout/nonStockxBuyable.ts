@@ -39,8 +39,12 @@ const STOCKX_PLAUSIBLE_RE =
  * Prefer patterns over one-off SKUs. Extend carefully — streetwear tees CAN be on StockX.
  */
 const NON_STOCKX_PATTERNS: ReadonlyArray<{ re: RegExp; label: string }> = [
-  // Own in-stock apparel (user 2026-11-11, Alo hoodies): never auto-buy on StockX.
-  { re: /\balo\s+yoga\b/i, label: "alo_yoga_in_stock" },
+  // Alo bags and 1/4 zips always come from the supplier (user 2026-12-21): never StockX. Every other Alo item is bought
+  // on StockX like any product (the 2026-11-11 rule blocked all of Alo).
+  {
+    re: /\balo\b[\s\S]{0,80}\b(?:bags?|totes?|shopper|backpacks?|duffel|duffle|1\/4[\s-]*zip|quarter[\s-]*zip)\b/i,
+    label: "alo_bag_or_quarter_zip",
+  },
   { re: /\bwatch\s*face\b[\s\S]{0,40}\btee\b|\btee\b[\s\S]{0,40}\bwatch\s*face\b/i, label: "watch_face_tee" },
   { re: /\baudemars\b[\s\S]{0,60}\btee\b|\btee\b[\s\S]{0,60}\baudemars\b/i, label: "audemars_merch_tee" },
   {
