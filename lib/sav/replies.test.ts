@@ -102,3 +102,13 @@ describe("the reply that goes with a decision", () => {
     expect(suggestedReply({ action: "LOST_PARCEL", verdict: "ASK" })).toBe("CHECKING");
   });
 });
+
+describe("supplier-cancelled line ordered before the automatic refund", () => {
+  it("promises no refund date", () => {
+    for (const lang of ["fr", "de", "en"] as Lang[]) {
+      const text = draftReply({ kind: "STATUS", lang, order: order([line({ stage: "SUPPLIER_CANCELLED", noAutoRefund: true })]), customerFirstName: "Ana" });
+      expect(text).not.toMatch(/5 jours|5 Tagen|5 days|automatiquement|automatisch|automatically/);
+      expect(text).toMatch(/autre vendeur|anderen Verkäufer|another seller/);
+    }
+  });
+});

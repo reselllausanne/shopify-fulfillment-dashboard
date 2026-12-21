@@ -19,7 +19,8 @@ export type UnbuyableConfig = {
   ordersSince?: Date | null;
 };
 
-export const DEFAULT_AFTER_DAYS = 5;
+/** Théo, 2026-12-21: 7 days to find another seller (goal: back to 5 once a person buys elsewhere every day). */
+export const DEFAULT_AFTER_DAYS = 7;
 const DAY = 86_400_000;
 /** How long after a start the buyer has to look again before a refund. */
 export const BUYER_GRACE_MS = DAY;

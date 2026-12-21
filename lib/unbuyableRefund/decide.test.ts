@@ -74,9 +74,9 @@ describe("configFromEnv", () => {
     expect(configFromEnv({ UNBUYABLE_REFUND: " DRY " }).mode).toBe("dry");
   });
 
-  it("waits 5 days by default and clamps bad numbers", () => {
-    expect(configFromEnv({})).toMatchObject({ afterDays: 5, maxPerPass: 5 });
-    expect(configFromEnv({ UNBUYABLE_REFUND_AFTER_DAYS: "abc", UNBUYABLE_REFUND_MAX: "-3" })).toMatchObject({ afterDays: 5, maxPerPass: 1 });
+  it("waits 7 days by default and clamps bad numbers", () => {
+    expect(configFromEnv({})).toMatchObject({ afterDays: 7, maxPerPass: 5 });
+    expect(configFromEnv({ UNBUYABLE_REFUND_AFTER_DAYS: "abc", UNBUYABLE_REFUND_MAX: "-3" })).toMatchObject({ afterDays: 7, maxPerPass: 1 });
     expect(autoRefundDue(new Date("2026-12-18T03:18:00Z"), 5).toISOString()).toBe("2026-12-23T03:18:00.000Z");
   });
 });

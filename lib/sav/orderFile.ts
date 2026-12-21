@@ -196,6 +196,7 @@ export async function loadOrderFiles(input: string, opts: { now?: Date; customer
         sku: li.sku ? String(li.sku) : null,
         // Orders placed before the automatic refund started (UNBUYABLE_REFUND_ORDERS_SINCE) are refunded by a person.
         autoRefundOn: stage === "SUPPLIER_CANCELLED" && !beforeAutoRefund(n.createdAt) ? (autoRefundByLine.get(id) ?? null) : null,
+        noAutoRefund: stage === "SUPPLIER_CANCELLED" && beforeAutoRefund(n.createdAt),
         express: Array.isArray(li.customAttributes) && li.customAttributes.some((a: any) => a?.key === "_delivery" && /express/i.test(String(a?.value ?? ""))),
         standardUnitPrice: li.variant?.price != null && num(li.variant.price) > 0 ? num(li.variant.price) : null,
       };
