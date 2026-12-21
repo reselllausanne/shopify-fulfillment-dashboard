@@ -2992,6 +2992,84 @@ def delete_default_variant(product_id):
         print(f"[INFO] Keeping default variant as it's the only one")
 
 
+# ---------------------------------------------------------------------------
+# Barcode guard (2026-12-22, Théo: « the GTIN must stay correct »).
+# StockX's barcode → size tables contain errors (Hoka Challenger 8 1168717-BSHD: 198605189425 on 38 2/3 instead of 38).
+# 1. A barcode already on a Shopify variant is never replaced by StockX data (filled only when empty).
+# 2. A barcode is never written when another variant already carries it (no duplicates).
+# Only the physical scan of the pair (warehouse truth) may write a barcode that is elsewhere; the TS side then
+# clears the other holders (assignGtinToVariantExclusive) and marks the variant custom.barcode_verified.
+# ---------------------------------------------------------------------------
+_FORCED_BARCODE = None
+
+
+def set_forced_barcode(gtin):
+    """The barcode of the pair being scanned at the warehouse: the only one allowed past the guard."""
+    global _FORCED_BARCODE
+    _FORCED_BARCODE = _barcode_digits(gtin) or None
+
+
+def _barcode_digits(value):
+    return re.sub(r"\D", "", str(value or "")).lstrip("0")
+
+
+def _is_forced_barcode(value):
+    d = _barcode_digits(value)
+    return bool(d and _FORCED_BARCODE and d == _FORCED_BARCODE)
+
+
+def barcode_holders(barcodes):
+    """digits -> set of variant ids carrying that barcode anywhere in the shop (leading zeros ignored)."""
+    wanted = sorted({_barcode_digits(b) for b in barcodes if _barcode_digits(b)})
+    holders = {d: set() for d in wanted}
+    query = """
+    query($q: String!) {
+      productVariants(first: 250, query: $q) { nodes { id barcode } }
+    }
+    """
+    for i in range(0, len(wanted), 20):
+        chunk = wanted[i:i + 20]
+        terms = []
+        for d in chunk:
+            terms.append(f"barcode:{d}")
+            terms.append(f"barcode:0{d}")
+        data = _run_query(query, {"q": " OR ".join(terms)})
+        for node in ((data.get("productVariants") or {}).get("nodes") or []):
+            d = _barcode_digits(node.get("barcode"))
+            if d in holders:
+                holders[d].add(node.get("id"))
+    return holders
+
+
+def guard_barcode_writes(rows, id_key=None):
+    """
+    Drops, in place, every barcode in `rows` that another variant already carries (or that appears twice in rows).
+    `id_key`: the key holding the row's own variant id (updates); creations have none. Returns the dropped count.
+    On a lookup failure nothing is written (no barcode is better than a wrong one).
+    """
+    pending = [r for r in rows if r.get("barcode") and not _is_forced_barcode(r.get("barcode"))]
+    if not pending:
+        return 0
+    try:
+        holders = barcode_holders([r["barcode"] for r in pending])
+    except Exception as e:
+        print(f"[BARCODE GUARD] lookup failed ({e}): no barcode written this time")
+        holders = None
+    dropped = 0
+    seen = set()
+    for r in pending:
+        d = _barcode_digits(r["barcode"])
+        own = r.get(id_key) if id_key else None
+        others = None if holders is None else {v for v in holders.get(d, set()) if v != own}
+        if holders is None or others or d in seen:
+            print(f"[BARCODE KEPT] {r.get('size') or r.get(id_key) or ''}: {r['barcode']} not written (already on {', '.join(sorted(others or [])) or 'another row'})")
+            r["barcode"] = ""
+            dropped += 1
+        else:
+            seen.add(d)
+    return dropped
+
+
 def create_variants_bulk(product_id, option_id, variants):
     """
     Creates multiple variants at once using productVariantsBulkCreate.
@@ -3013,6 +3091,8 @@ def create_variants_bulk(product_id, option_id, variants):
     """
     location_id = get_first_location_id()
     variants_input = []
+    variants = [dict(v) for v in variants]
+    guard_barcode_writes(variants)
 
     for v in variants:
         price = float(v["price"])
@@ -3133,6 +3213,8 @@ def update_variants_bulk(product_id, variants):
     }
     """
     variants_input = []
+    variants = [dict(v) for v in variants]
+    guard_barcode_writes(variants, id_key="id")
     for v in variants:
         price = float(v["price"])
         # Use pre-calculated cost from variant data if available
@@ -3510,6 +3592,9 @@ def get_product_variants(product_id, include_lock=False):
                   priceLocked: metafield(namespace: "custom", key: "price_locked") {
                     value
                   }
+                  barcodeVerified: metafield(namespace: "custom", key: "barcode_verified") {
+                    value
+                  }
                 }
               }
             }
@@ -3533,6 +3618,9 @@ def get_product_variants(product_id, include_lock=False):
                     id
                     tracked
                     unitCost { amount currencyCode }
+                  }
+                  barcodeVerified: metafield(namespace: "custom", key: "barcode_verified") {
+                    value
                   }
                 }
               }
@@ -3559,6 +3647,8 @@ def get_product_variants(product_id, include_lock=False):
                 "tracked": inv["tracked"] if inv else None,
                 "unitCost": (inv["unitCost"]["amount"] if inv and inv.get("unitCost") else None),
                 "price_locked": _parse_bool_metafield(locked_raw) if include_lock else False,
+                # Barcode confirmed by the warehouse (a pair scanned and identified): StockX data never moves it.
+                "barcode_verified": _parse_bool_metafield((n.get("barcodeVerified") or {}).get("value")),
             })
         print(f"[DEBUG] Retrieved {len(variants)} variants for product {product_id}")
         return variants
