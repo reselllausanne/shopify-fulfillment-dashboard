@@ -276,6 +276,31 @@ export async function listMerchantSources(
   return { backend: "merchantapi_v1beta", sources, rawResponse: raw };
 }
 
+/**
+ * One page of a Merchant Reports query (read-only, `reports:search`), e.g.
+ * `SELECT report_country_code, id, offer_id, price, benchmark_price FROM
+ * price_competitiveness_product_view WHERE report_country_code = 'CH'` (that view
+ * requires report_country_code and id in the SELECT).
+ */
+export async function searchMerchantReportPage(
+  merchantId: string,
+  query: string,
+  pageToken?: string | null,
+  pageSize = 1000
+): Promise<{ results: Record<string, unknown>[]; nextPageToken: string | null }> {
+  const body: Record<string, unknown> = { query, pageSize };
+  if (pageToken) body.pageToken = pageToken;
+  const raw = await requestJson(
+    `https://merchantapi.googleapis.com/reports/v1/accounts/${merchantId}/reports:search`,
+    "POST",
+    body,
+    5
+  );
+  const results = Array.isArray(raw.results) ? (raw.results as Record<string, unknown>[]) : [];
+  const next = typeof raw.nextPageToken === "string" && raw.nextPageToken ? raw.nextPageToken : null;
+  return { results, nextPageToken: next };
+}
+
 export function sourcePlanHash(payload: unknown): string {
   return createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 16);
 }

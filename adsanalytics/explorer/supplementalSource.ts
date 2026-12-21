@@ -35,22 +35,34 @@ function normalizeRefs(rawRefs: unknown): Array<Record<string, unknown>> {
 export async function ensureExplorerSupplementalSource(
   merchantId: string
 ): Promise<EnsureSupplementalSourceResult> {
+  return ensureSupplementalSource(merchantId, EXPLORER_SOURCE_NAME);
+}
+
+/**
+ * Same as `ensureExplorerSupplementalSource`, for any named supplemental API source
+ * (the market-gap PUSH marker lives in its own source so it never replaces the
+ * explorer's label 3 input).
+ */
+export async function ensureSupplementalSource(
+  merchantId: string,
+  sourceName: string
+): Promise<EnsureSupplementalSourceResult> {
   const sources = await listMerchantSources(merchantId);
   let explorerSource = sources.sources.find((s) => {
     const input = String(s.raw.input ?? "").toUpperCase();
-    return s.name.trim().toLowerCase() === EXPLORER_SOURCE_NAME.toLowerCase() && input === "API";
+    return s.name.trim().toLowerCase() === sourceName.toLowerCase() && input === "API";
   });
   let sourceCreated = false;
   if (!explorerSource) {
-    const created = await createSupplementalApiDataSource(merchantId, EXPLORER_SOURCE_NAME);
+    const created = await createSupplementalApiDataSource(merchantId, sourceName);
     const createdName = String(created.name ?? "");
     if (!createdName) throw new Error("Failed to create supplemental API data source");
     explorerSource = {
       id: createdName,
-      name: EXPLORER_SOURCE_NAME,
+      name: sourceName,
       backend: "merchantapi_v1beta",
       primaryGuess: false,
-      explorerGuess: true,
+      explorerGuess: sourceName === EXPLORER_SOURCE_NAME,
       raw: created,
     };
     sourceCreated = true;
