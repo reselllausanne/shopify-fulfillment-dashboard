@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ScanResult } from "@/app/lib/scanEngine/types";
 import type { ShippingRow } from "@/lib/warehouse/shipping";
 import PrintStationWizard from "@/app/scan/PrintStationWizard";
@@ -514,13 +514,67 @@ export const tickable = (s: Sibling): boolean => s.state === "ARRIVED" || s.stat
  * An order with several open pairs: one checkbox per pair, each says where it is (here, on its way with its date, not
  * bought). The ticked pairs leave in ONE parcel with one label; « Attendre » keeps the parcel open for the others.
  */
-export function OrderPairsDialog({ request, onDone }: { request: OrderPairsRequest | null; onDone: (keys: string[] | null) => void }) {
+export function OrderPairsDialog({
+  request,
+  onDone,
+  onScan,
+}: {
+  request: OrderPairsRequest | null;
+  onDone: (keys: string[] | null) => void;
+  /** A code scanned while the window is open: the pair it names joins the parcel (green) or the reason it does not. */
+  onScan?: (code: string) => Promise<{ ok: boolean; text: string }>;
+}) {
   const [on, setOn] = useState<Set<string>>(new Set());
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
+  const input = useRef<HTMLInputElement | null>(null);
+  const openFor = useRef<string | null>(null);
+  // Opened for an order: every pair already here is ticked. Updated by a scan: the ticks stay, minus the pairs scanned in.
   useEffect(() => {
-    if (request) setOn(new Set(request.siblings.filter(tickable).map((s) => s.row.key)));
+    if (!request) {
+      openFor.current = null;
+      setSaid(null);
+      setCode("");
+      return;
+    }
+    if (openFor.current !== request.orderLabel) {
+      openFor.current = request.orderLabel;
+      setOn(new Set(request.siblings.filter(tickable).map((s) => s.row.key)));
+    } else setOn((prev) => new Set([...prev].filter((k) => request.siblings.some((s) => s.row.key === k))));
   }, [request]);
+  // The scanner types wherever the focus is: a key typed while a checkbox or a button has it goes to the scan field.
+  useEffect(() => {
+    if (!request || !onScan) return;
+    const t = window.setTimeout(() => input.current?.focus({ preventScroll: true }), 50);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
+      const el = e.target as HTMLElement | null;
+      if (el === input.current || (el?.tagName === "INPUT" && (el as HTMLInputElement).type === "text")) return;
+      input.current?.focus({ preventScroll: true });
+    };
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      window.clearTimeout(t);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, [request, onScan]);
   if (!request) return null;
   const count = request.inParcel.length + on.size;
+  const submit = async () => {
+    const c = code.trim();
+    if (!c || busy || !onScan) return;
+    setBusy(true);
+    setCode("");
+    try {
+      setSaid(await onScan(c));
+    } catch (err) {
+      setSaid({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusy(false);
+      input.current?.focus({ preventScroll: true });
+    }
+  };
   return (
     <Modal
       open
@@ -530,12 +584,34 @@ export function OrderPairsDialog({ request, onDone }: { request: OrderPairsReque
       footer={
         <div className="flex justify-end gap-2">
           <Btn onClick={() => onDone(null)}>Attendre les autres paires</Btn>
-          <Btn variant="primary" onClick={() => onDone([...on])}>
+          <Btn variant="primary" onClick={() => onDone([...on].filter((k) => request.siblings.some((s) => s.row.key === k)))}>
             {count > 1 ? `Expédier ${count} paires ensemble` : "Expédier cette paire seule"}
           </Btn>
         </div>
       }
     >
+      {onScan ? (
+        <form
+          className="mb-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit();
+          }}
+        >
+          <input
+            ref={input}
+            type="text"
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            disabled={busy}
+            autoComplete="off"
+            placeholder="Scanner les autres paires de la commande"
+            aria-label="Scanner une autre paire de la commande"
+            className="h-12 w-full rounded-lg border-2 border-slate-300 px-3 font-mono text-lg focus:border-[#02C73A] focus:outline-none dark:border-slate-600 dark:bg-slate-900"
+          />
+          {said ? <p className={cx("mt-1 text-sm font-medium", said.ok ? "text-emerald-700 dark:text-emerald-400" : "text-red-700 dark:text-red-400")}>{said.text}</p> : null}
+        </form>
+      ) : null}
       <ul className="space-y-2">
         {request.inParcel.map((e) => (
           <li key={e.key} className="flex items-center gap-3 rounded-md border border-emerald-400 bg-emerald-50/60 px-3 py-2 text-sm dark:bg-emerald-950/40">

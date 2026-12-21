@@ -86,6 +86,24 @@ export function siblingsOf(parcelKey: string, rows: ShippingRow[], inParcel: Rea
   });
 }
 
+const digits = (v: string | null | undefined) => String(v ?? "").replace(/\D/g, "").replace(/^0+/, "");
+
+/**
+ * A product barcode or a carrier number scanned while the « quelles paires dans ce colis » window is open: the other
+ * pair of the order it names. A pair that arrived (or came in the same inbound parcel) is taken by its barcode or its
+ * parcel number; a shelf pair only by its own label (handled by the caller), never by a barcode that merely matches.
+ */
+export function siblingForCode(code: string, siblings: Sibling[]): { ok: true; sibling: Sibling } | { ok: false; message: string } {
+  const takes = (s: Sibling) => s.state === "ARRIVED" || s.state === "SAME_PARCEL";
+  const gtin = isGtinCode(code) ? digits(code) : "";
+  const named = siblings.filter((s) => (gtin ? digits(s.row.gtin) === gtin : sameTracking(code, s.row.tracking)));
+  const free = named.find(takes);
+  if (free) return { ok: true, sibling: free };
+  if (named.some((s) => s.state === "PICKED" || s.state === "SHELF")) return { ok: false, message: SHELF_PAIR_NEEDS_LABEL };
+  if (named.length) return { ok: false, message: "Cette paire de la commande n'est pas encore là." };
+  return { ok: false, message: "Ce code n'est pas une autre paire de cette commande." };
+}
+
 /** What to tell the person when a parcel is not whole: the pairs to take with it, or why it can leave alone. */
 export function siblingAdvice(siblings: Sibling[]): { tone: "ok" | "warn"; text: string } | null {
   if (!siblings.length) return null;
