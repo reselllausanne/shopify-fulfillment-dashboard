@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReturnsCopy } from "@/app/returns/copy";
 import { sortSizesForExchange } from "@/shopify/returns/exchangeSizeOrder";
 import { unitPriceDelta } from "@/shopify/returns/refundPreference";
+import { EXCHANGE_OFFER_BELOW } from "@/shopify/returns/exchangeOffer";
 
 export type ExchangeSizeOption = {
   variantId: string;
@@ -26,7 +27,8 @@ type Mode = "size" | "other";
 
 function deltaLabel(paid: number | null, price: number | null, copy: ReturnsCopy): string {
   const delta = unitPriceDelta(paid, price);
-  if (delta == null || Math.abs(delta) < 0.005) return copy.priceDiffSame;
+  // Under 20 more is offered (shopify/returns/exchangeOffer.ts): the customer sees the same price.
+  if (delta == null || Math.abs(delta) < 0.005 || (delta > 0 && delta < EXCHANGE_OFFER_BELOW)) return copy.priceDiffSame;
   if (delta > 0) return copy.priceDiffPlus.replace("{amount}", delta.toFixed(2));
   return copy.priceDiffMinus.replace("{amount}", Math.abs(delta).toFixed(2));
 }

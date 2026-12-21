@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import type { ExchangeOptions } from "@/lib/sav/exchange";
 import { Banner, Btn, fieldCls, fmtMoney, savApi } from "./ui";
+import { EXCHANGE_OFFER_BELOW } from "@/shopify/returns/exchangeOffer";
 
 /**
  * « Changer en échange » on a return file (lib/sav/exchange.ts): the SAV picks the new size, sees the difference,
@@ -63,7 +64,7 @@ export function ExchangeModal({ fileId, title, onClose, onDone }: { fileId: stri
                   {data.options.map((o) => (
                     <option key={o.variantId} value={o.variantId}>
                       {o.size}
-                      {o.delta === null ? "" : o.delta > 0 ? ` (+${fmtMoney(o.delta, currency)})` : o.delta < 0 ? ` (−${fmtMoney(-o.delta, currency)})` : " (même prix)"}
+                      {o.delta === null ? "" : o.delta >= EXCHANGE_OFFER_BELOW ? ` (+${fmtMoney(o.delta, currency)} à payer)` : o.delta > 0 ? ` (+${fmtMoney(o.delta, currency)} offert)` : o.delta < 0 ? ` (−${fmtMoney(-o.delta, currency)})` : " (même prix)"}
                     </option>
                   ))}
                 </select>
@@ -75,7 +76,9 @@ export function ExchangeModal({ fileId, title, onClose, onDone }: { fileId: stri
               <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700 dark:text-slate-300">
                 <li>Le client garde la même étiquette de retour (sinon une étiquette prépayée lui est envoyée). Pas de frais.</li>
                 <li>Rien n&apos;est acheté maintenant : la nouvelle taille part à l&apos;achat dès que la paire revenue est contrôlée en bon état à l&apos;entrepôt.</li>
-                {chosen.delta !== null && chosen.delta > 0 ? <li>Taille plus chère : le client reçoit une facture de {fmtMoney(chosen.delta, currency)} après le contrôle ; l&apos;achat attend le paiement.</li> : null}
+                {chosen.delta !== null && chosen.delta >= EXCHANGE_OFFER_BELOW ? <li>Taille plus chère : le client reçoit une facture de {fmtMoney(chosen.delta, currency)} après le contrôle, relancée toute seule ; l&apos;achat attend le paiement.</li> : null}
+                {chosen.delta !== null && chosen.delta > 0 && chosen.delta < EXCHANGE_OFFER_BELOW ? <li>Différence de {fmtMoney(chosen.delta, currency)} offerte (moins de {EXCHANGE_OFFER_BELOW}) : rien à payer.</li> : null}
+                <li>Le client reçoit un mail automatique avec la nouvelle taille et le prix : rien à lui écrire.</li>
                 {chosen.delta !== null && chosen.delta < 0 ? <li>Taille moins chère : {fmtMoney(-chosen.delta, currency)} lui sont rendus après le contrôle (carte jusqu&apos;à 50 CHF, avoir au-delà).</li> : null}
                 <li>Paire revenue abîmée ou portée : rien ne part tout seul, la décision revient à la SAV.</li>
               </ul>
