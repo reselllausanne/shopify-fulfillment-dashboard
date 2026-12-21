@@ -1,3 +1,4 @@
+import { DEFAULT_AFTER_DAYS } from "@/lib/unbuyableRefund/decide";
 import { isEuCountry } from "./returnFees";
 import { DEFAULT_SAV_POLICY, type Decision, type LineStage, type SavLine, type SavOrder, type SavPolicy } from "./rules";
 
@@ -100,10 +101,17 @@ function statusLine(l: SavLine, lang: Lang): string {
     case "SUPPLIER_CANCELLED": {
       // Same promise as the automatic mails (lib/unbuyableRefund): a new seller, else a refund on a known day.
       const when = l.autoRefundOn ? fmtDate(l.autoRefundOn, lang) : null;
+      if (l.noAutoRefund) {
+        return {
+          fr: `${a} : le vendeur n'a pas pu l'expédier. Nous cherchons un autre vendeur et vous écrivons dès que nous avons une date. Si vous préférez être remboursé, dites-le-nous.`,
+          de: `${a}: Der Verkäufer konnte nicht liefern. Wir suchen einen anderen Verkäufer und melden uns, sobald wir ein Datum haben. Möchten Sie lieber eine Rückerstattung, sagen Sie es uns.`,
+          en: `${a}: the seller could not ship it. We are looking for another seller and will write as soon as we have a date. If you would rather have a refund, just tell us.`,
+        }[lang];
+      }
       return {
-        fr: `${a} : le vendeur n'a pas pu l'expédier. Nous cherchons un autre vendeur ; sans vendeur ${when ? `d'ici le ${when}` : "dans les 5 jours"}, vous êtes remboursé automatiquement et recevez un e-mail de confirmation.`,
-        de: `${a}: Der Verkäufer konnte nicht liefern. Wir suchen einen anderen Verkäufer; ohne Verkäufer ${when ? `bis ${when}` : "innert 5 Tagen"} erhalten Sie automatisch eine Rückerstattung und eine Bestätigung per E-Mail.`,
-        en: `${a}: the seller could not ship it. We are looking for another seller; without one ${when ? `by ${when}` : "within 5 days"}, you are refunded automatically and get a confirmation email.`,
+        fr: `${a} : le vendeur n'a pas pu l'expédier. Nous cherchons un autre vendeur ; sans vendeur ${when ? `d'ici le ${when}` : `dans les ${DEFAULT_AFTER_DAYS} jours`}, vous êtes remboursé automatiquement et recevez un e-mail de confirmation.`,
+        de: `${a}: Der Verkäufer konnte nicht liefern. Wir suchen einen anderen Verkäufer; ohne Verkäufer ${when ? `bis ${when}` : `innert ${DEFAULT_AFTER_DAYS} Tagen`} erhalten Sie automatisch eine Rückerstattung und eine Bestätigung per E-Mail.`,
+        en: `${a}: the seller could not ship it. We are looking for another seller; without one ${when ? `by ${when}` : `within ${DEFAULT_AFTER_DAYS} days`}, you are refunded automatically and get a confirmation email.`,
       }[lang];
     }
     case "REMOVED":

@@ -256,7 +256,7 @@ export async function loadCandidates(): Promise<LoadedCandidate[]> {
   const { isTerminalStockxBuyStatus } = await import("@/lib/stockxBuyer/refundRelease");
   const units = await prisma.orderBookUnit.findMany({
     where: { channel: "SHOPIFY", state: "ORDERED", supplyCancelledAt: { not: null }, closedAt: null },
-    select: { id: true, orderRef: true, lineRef: true, productName: true, sizeLabel: true, supplyCancelledAt: true, gtin: true, sku: true },
+    select: { id: true, orderRef: true, lineRef: true, productName: true, sizeLabel: true, supplyCancelledAt: true, gtin: true, sku: true, orderedAt: true },
     orderBy: { supplyCancelledAt: "asc" },
     take: 200,
   });
@@ -302,6 +302,7 @@ export async function loadCandidates(): Promise<LoadedCandidate[]> {
         canMail: Boolean(match),
         buyerLookedAt: lastLook?.decidedAt ?? null,
         since: PROCESS_STARTED_AT,
+        orderedAt: u.orderedAt ?? null,
       },
     });
   }

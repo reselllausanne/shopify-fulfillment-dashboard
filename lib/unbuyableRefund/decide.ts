@@ -12,9 +12,15 @@ export type UnbuyableConfig = {
   afterDays: number;
   /** Refunds made in one pass at most. */
   maxPerPass: number;
+  /**
+   * Orders placed before this day are never refunded by themselves (a person handles them): Théo, 2026-12-21, the
+   * automatic refund starts with that day's orders. Null = every order.
+   */
+  ordersSince?: Date | null;
 };
 
-export const DEFAULT_AFTER_DAYS = 5;
+/** Théo, 2026-12-21: 7 days to find another seller (goal: back to 5 once a person buys elsewhere every day). */
+export const DEFAULT_AFTER_DAYS = 7;
 const DAY = 86_400_000;
 /** How long after a start the buyer has to look again before a refund. */
 export const BUYER_GRACE_MS = DAY;
@@ -32,7 +38,16 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): UnbuyableCo
     mode: ["off", "0", "false", "no"].includes(raw) ? "off" : raw === "dry" ? "dry" : "live",
     afterDays: num(env.UNBUYABLE_REFUND_AFTER_DAYS, DEFAULT_AFTER_DAYS, 1, 60),
     maxPerPass: Math.round(num(env.UNBUYABLE_REFUND_MAX, 5, 1, 50)),
+    ordersSince: zurichDay(env.UNBUYABLE_REFUND_ORDERS_SINCE),
   };
+}
+
+/** "2026-12-21" → that day's midnight in Zurich (winter time, the rule's season); anything else → null. */
+export function zurichDay(raw: string | undefined): Date | null {
+  const s = String(raw ?? "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+  const d = new Date(`${s}T00:00:00+01:00`);
+  return Number.isFinite(d.getTime()) ? d : null;
 }
 
 /** Pure: when a pair whose customer got the "looking for another seller" mail at `mailAt` is refunded. */
@@ -62,6 +77,8 @@ export type UnbuyableFacts = {
   buyerLookedAt?: Date | null;
   /** When this code started (deploy): the buyer gets a look with the rules of this version before any refund. */
   since?: Date | null;
+  /** When the customer ordered (the order book unit). */
+  orderedAt?: Date | null;
   /** A shop elsewhere sells it, delivers to CH/FR, within the 10 % loss (lib/unbuyableRefund/elsewhere.ts). */
   foundElsewhere?: { seller: string; priceChf: number; shipChf: number | null; where: "CH" | "FR" } | null;
 };
@@ -74,7 +91,7 @@ export type UnbuyableDecision =
   | { act: "SKIP"; reason: string };
 
 /** Pure: what the rule does with one cancelled pair right now. */
-export function decideUnbuyable(f: UnbuyableFacts, cfg: Pick<UnbuyableConfig, "afterDays">): UnbuyableDecision {
+export function decideUnbuyable(f: UnbuyableFacts, cfg: Pick<UnbuyableConfig, "afterDays" | "ordersSince">): UnbuyableDecision {
   if (f.channel !== "SHOPIFY") return { act: "SKIP", reason: "Pas une commande de la boutique." };
   if (f.unitState !== "ORDERED") return { act: "SKIP", reason: "La paire n'est plus à acheter." };
   if (!f.orderOpen) return { act: "SKIP", reason: "Commande annulée, remboursée ou non payée." };
@@ -100,6 +117,9 @@ export function decideUnbuyable(f: UnbuyableFacts, cfg: Pick<UnbuyableConfig, "a
   // with the new rules, up to a day; a buyer that does not run at all does not block the refund longer than that.
   if (f.since && f.buyerLookedAt && f.buyerLookedAt.getTime() < f.since.getTime() && f.now.getTime() - f.since.getTime() < BUYER_GRACE_MS) {
     return { act: "WAIT", reason: "L'acheteur repasse d'abord avec ses règles à jour (perte jusqu'à 10 %).", dueAt: new Date(f.since.getTime() + BUYER_GRACE_MS) };
+  }
+  if (cfg.ordersSince && (!f.orderedAt || f.orderedAt.getTime() < cfg.ordersSince.getTime())) {
+    return { act: "PERSON", reason: "Commande d'avant le remboursement automatique : à racheter ailleurs ou rembourser à la main." };
   }
   return { act: "REFUND", dueAt };
 }

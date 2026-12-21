@@ -3,7 +3,8 @@
  * store, a partner CSV line), in one shape. Pure: no database, no network; safe to import from a page.
  */
 
-export const SOURCE_KINDS = ["google_shopping", "shop_page", "store_manual", "supplier_csv"] as const;
+/** `goat`: the lowest GOAT ask of one size, in USD (lib/orderbook/elsewhereFill.ts); price null when none. */
+export const SOURCE_KINDS = ["google_shopping", "shop_page", "store_manual", "supplier_csv", "goat"] as const;
 export type SourceKind = (typeof SOURCE_KINDS)[number];
 
 export const SOURCE_KIND_LABELS: Record<SourceKind, string> = {
@@ -11,6 +12,7 @@ export const SOURCE_KIND_LABELS: Record<SourceKind, string> = {
   shop_page: "Boutique en ligne",
   store_manual: "Magasin",
   supplier_csv: "Fournisseur",
+  goat: "GOAT",
 };
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };

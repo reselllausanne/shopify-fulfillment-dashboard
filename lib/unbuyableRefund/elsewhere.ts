@@ -32,7 +32,7 @@ export function bestElsewhere(offers: BuyableOffer[], saleChf: number | null): F
 export type ElsewhereInput = { gtin: string | null; name: string; size: string | null; sku?: string | null };
 
 /** The stored search of the last 48 h, else a new paid one (recorded); null when no paid search is left. */
-export async function searchElsewhere(input: ElsewhereInput, allowPaid: boolean): Promise<{ offers: BuyableOffer[]; paid: boolean } | null> {
+export async function searchElsewhere(input: ElsewhereInput, allowPaid: boolean, opts: { observedBy?: string } = {}): Promise<{ offers: BuyableOffer[]; paid: boolean } | null> {
   const [{ prisma }, store, be] = await Promise.all([import("@/app/lib/prisma"), import("@/lib/orderbook/buyElsewhereStore"), import("@/lib/orderbook/buyElsewhere")]);
   const key = store.whereToBuyKey(input);
   const stored = await store.readFreshSearch(prisma, { key, gtin: input.gtin, ttlMs: ELSEWHERE_TTL_MS }).catch(() => null);
@@ -42,7 +42,7 @@ export async function searchElsewhere(input: ElsewhereInput, allowPaid: boolean)
   const r = await be.findBuyableOffers({ gtin: input.gtin, name: input.name, sizeLabel: input.size }, { countries: be.countriesFromEnv(), budgetMs: 90_000, pageTimeoutMs: 12_000 });
   const at = new Date();
   await store
-    .recordSearch(prisma, { key, run: randomUUID(), at, input: { gtin: input.gtin, sku: input.sku ?? null, name: input.name, size: input.size }, result: r, observedBy: "unbuyable-refund" })
+    .recordSearch(prisma, { key, run: randomUUID(), at, input: { gtin: input.gtin, sku: input.sku ?? null, name: input.name, size: input.size }, result: r, observedBy: opts.observedBy ?? "unbuyable-refund" })
     .catch(() => null);
   return { offers: be.exactOffers(r.offers, { gtin: input.gtin, name: input.name }), paid: true };
 }

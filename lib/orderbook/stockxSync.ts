@@ -29,7 +29,9 @@ export function wordFor(statusKey: string | null | undefined, statusTitle?: stri
   if (key === "AC_SHIPPED" || key === "SHIPPED" || key === "OUT_FOR_DELIVERY" || key === "IN_TRANSIT" || key === "SHIPPED_TO_BUYER") return "SHIPPED";
   if (!key) return "UNKNOWN";
   // Everything before the parcel leaves StockX: order created, seller shipping to StockX, verification, staged.
-  if (/^(ORDER_CREATED|CREATED|ORDERED|PENDING|MATCHED|SELLER_|AC_RECEIVED|AC_AUTHENTICATION|AC_STAGED|AC_VERIF|AC_PROCESS)/.test(key)) return "PENDING";
+  // LINKED_ORDER ("Order Update"): the first seller did not ship and StockX moved the order to a new seller, with a new
+  // date. Not a cancel: the pair is still coming.
+  if (/^(ORDER_CREATED|CREATED|ORDERED|PENDING|MATCHED|SELLER_|AC_RECEIVED|AC_AUTHENTICATION|AC_STAGED|AC_VERIF|AC_PROCESS|LINKED_ORDER)/.test(key)) return "PENDING";
   return "UNKNOWN";
 }
 
@@ -120,7 +122,15 @@ const etaOf = (node: StockxBuyingNode) => {
  */
 export async function syncBookFromStockxBuying(
   db: BookDb,
-  opts: { tokens?: Array<{ token: string }>; now?: Date; dryRun?: boolean; detailsBudget?: number; actor?: string | null } = {}
+  opts: {
+    tokens?: Array<{ token: string }>;
+    now?: Date;
+    dryRun?: boolean;
+    detailsBudget?: number;
+    actor?: string | null;
+    /** Tells the Shopify customer that StockX found a new seller (once per purchase link). Default: the delay mail. */
+    notifySellerReplaced?: (stockxOrderNumber: string) => Promise<void>;
+  } = {}
 ): Promise<StockxSyncResult> {
   const now = opts.now ?? new Date();
   const dryRun = Boolean(opts.dryRun);
@@ -193,7 +203,7 @@ export async function syncBookFromStockxBuying(
         say(`${label} : expédiée par StockX (${statusKey})${awb ? `, colis ${awb}` : ""} → en transit${etaMax && !u.eta ? `, livraison attendue le ${frDate(etaMax)}` : ""}.`);
         if (!dryRun) await setUnitSupply(db, { unitId: u.id, source: "STOCKX", actor: opts.actor ?? null, shippedAt: at ?? now, ...(awb && !u.tracking ? { tracking: awb } : {}), ...(etaMax && !u.eta ? { eta: etaMax } : {}), note: `Expédiée selon le compte StockX (${statusKey}${at ? `, ${frDate(at)}` : ""})${awb ? `, colis ${awb}` : ""}.` }, now);
       }
-    } else if (word === "PENDING" && !u.eta && etaMax) {
+    } else if (word === "PENDING" && etaMax && (!u.eta || (statusKey === "LINKED_ORDER" && new Date(u.eta).getTime() !== etaMax.getTime()))) {
       result.etaSet += 1;
       say(`${label} : encore chez StockX (${statusKey}), livraison attendue le ${frDate(etaMax)}.`);
       if (!dryRun) await setUnitSupply(db, { unitId: u.id, source: "STOCKX", actor: opts.actor ?? null, eta: etaMax, note: `Livraison attendue le ${frDate(etaMax)} selon le compte StockX (${statusKey}).` }, now);
@@ -203,14 +213,16 @@ export async function syncBookFromStockxBuying(
     if (statusKey) statusByNumber.set(num, { statusKey, awb, etaMin, etaMax });
   }
 
-  // The channel copies of the purchase get the same word (not the hand-made rows: MANUAL, LOCAL_STOCK, LINKED_ORDER).
+  // The channel copies of the purchase get the same word (not the hand-made rows: MANUAL, LOCAL_STOCK). LINKED_ORDER
+  // is StockX's own word for "new seller found", not a hand-made row: it was skipped here, so those purchases froze.
+  // A new date from StockX is written too, even when the word did not change.
   if (!dryRun && statusByNumber.size) {
     const any = db as unknown as Record<string, { updateMany: (args: unknown) => Promise<{ count: number }> }>;
     for (const table of ["galaxusStockxMatch", "orderMatch", "decathlonStockxMatch"]) {
       for (const [num, s] of statusByNumber) {
         try {
           const r = await any[table].updateMany({
-            where: { stockxOrderNumber: num, NOT: { stockxStatus: { in: [s.statusKey, "MANUAL", "LOCAL_STOCK", "LINKED_ORDER"] } } },
+            where: channelCopyWhere(table, num, s),
             data: { stockxStatus: s.statusKey, updatedAt: now, ...(s.awb ? { stockxAwb: s.awb } : {}), ...(s.etaMin ? { stockxEstimatedDelivery: s.etaMin } : {}), ...(s.etaMax ? { stockxLatestEstimatedDelivery: s.etaMax } : {}) },
           });
           result.matchRowsUpdated += r.count;
@@ -220,6 +232,19 @@ export async function syncBookFromStockxBuying(
       }
     }
   }
+  // StockX moved a purchase to a new seller: the Shopify customer hears it with the new date (once per link).
+  if (!dryRun) {
+    const notify = opts.notifySellerReplaced ?? notifySellerReplacedByMail;
+    for (const [num, s] of statusByNumber) {
+      if (s.statusKey !== "LINKED_ORDER") continue;
+      try {
+        await notify(num);
+      } catch (err) {
+        result.errors.push(`${num} : mail « nouveau vendeur » non envoyé (${err instanceof Error ? err.message : String(err)})`);
+      }
+    }
+  }
+
   // Only when both lists were read whole: otherwise "not listed" means nothing.
   if (!dryRun && !lists.errors.length) {
     const mail = await learnFromMail(db, unlisted.slice(0, 60), now);
@@ -229,6 +254,55 @@ export async function syncBookFromStockxBuying(
 
   result.ok = result.errors.length === 0;
   return result;
+}
+
+const HAND_MADE = ["MANUAL", "LOCAL_STOCK"];
+const TABLES_WITH_LATEST_ETA = new Set(["galaxusStockxMatch", "orderMatch"]);
+
+/** Pure: which rows of a channel table take StockX's word (and date) for one purchase. */
+export function channelCopyWhere(
+  table: string,
+  num: string,
+  s: { statusKey: string; etaMax: Date | null }
+): Record<string, unknown> {
+  const base = { stockxOrderNumber: num, NOT: { stockxStatus: { in: HAND_MADE } } };
+  if (!s.etaMax || !TABLES_WITH_LATEST_ETA.has(table)) return { ...base, AND: [{ NOT: { stockxStatus: s.statusKey } }] };
+  return {
+    ...base,
+    OR: [
+      { NOT: { stockxStatus: s.statusKey } },
+      { stockxLatestEstimatedDelivery: null },
+      { NOT: { stockxLatestEstimatedDelivery: s.etaMax } },
+    ],
+  };
+}
+
+/** Default customer notice for a purchase StockX moved to a new seller: the SELLER_REPLACED mail, once per link. */
+async function notifySellerReplacedByMail(stockxOrderNumber: string): Promise<void> {
+  const [{ prisma }, { isCustomerDelayMailEnabled }, { sendCustomerDelayMail }] = await Promise.all([
+    import("@/app/lib/prisma"),
+    import("@/lib/stockxDelayRebuy/flags"),
+    import("@/lib/stockxDelayRebuy/sendCustomer"),
+  ]);
+  if (!isCustomerDelayMailEnabled()) return;
+  const rows = await prisma.orderMatch.findMany({
+    where: { stockxOrderNumber },
+    select: { id: true, shopifyOrderName: true, shopifyLineItemId: true },
+  });
+  if (!rows.length) return;
+  // Only a customer still waiting for this pair: order open, line not shipped yet.
+  const { fulfillmentByLineId } = await import("@/lib/stockxBuyer/shopifyQueue");
+  const shipped = await fulfillmentByLineId(rows.map((r) => r.shopifyLineItemId)).catch(() => new Map<string, string | null>());
+  for (const r of rows) {
+    const order = await prisma.shopifyOrder.findFirst({
+      where: { orderName: { in: [r.shopifyOrderName, r.shopifyOrderName.replace(/^#/, "")] } },
+      select: { cancelledAt: true, financialStatus: true },
+    });
+    if (order?.cancelledAt || /REFUNDED|VOIDED/.test(String(order?.financialStatus ?? "").toUpperCase().replace("PARTIALLY_REFUNDED", ""))) continue;
+    const line = shipped.get(r.shopifyLineItemId) ?? shipped.get(r.shopifyLineItemId.replace(/\D/g, ""));
+    if (String(line ?? "").toUpperCase() === "FULFILLED") continue;
+    await sendCustomerDelayMail({ orderMatchId: r.id, kind: "SELLER_REPLACED" });
+  }
 }
 
 export function startStockxSyncLoop(): void {
