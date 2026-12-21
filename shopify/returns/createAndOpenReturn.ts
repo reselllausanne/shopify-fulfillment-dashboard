@@ -1,3 +1,4 @@
+import { exchangeSplit } from "@/shopify/returns/exchangeOffer";
 import { prisma } from "@/app/lib/prisma";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { generateShopifyReturnLabel } from "@/shopify/returns/label";
@@ -1359,6 +1360,8 @@ export async function createAndOpenReturnFromFormData(
   let requestedReturn: OpenedShopifyReturn;
   let approvedReturn: OpenedShopifyReturn;
   let nativeReverseFulfillmentOrderId: string | null = null;
+  /** What the shop offered on the exchange lines (under 20 more per pair). */
+  let nativeExchangeLinesOffered = 0;
   let nativeExchangeResult:
     | Awaited<
         ReturnType<
@@ -1397,16 +1400,21 @@ export async function createAndOpenReturnFromFormData(
           : displayPaid != null && (shopifyPaid == null || shopifyPaid < 0.01)
             ? displayPaid
             : 0;
+      // Under 20 more per pair: offered (shopify/returns/exchangeOffer.ts), on top of the paid-price adjustment.
+      const offeredPerUnit =
+        displayPaid != null && snap.unitPrice != null
+          ? exchangeSplit(snap.unitPrice - displayPaid).offered
+          : 0;
+      const discountTotal = (discountPerUnit + offeredPerUnit) * entry.quantity;
       nativeExchangeLines.push({
         variantId: replacementVariantId,
         quantity: entry.quantity,
         unitPrice: snap.unitPrice,
         currencyCode: entry.line.currencyCode ?? "CHF",
-        appliedDiscountAmount:
-          discountPerUnit > 0
-            ? Number((discountPerUnit * entry.quantity).toFixed(2))
-            : 0,
+        appliedDiscountAmount: discountTotal > 0 ? Number(discountTotal.toFixed(2)) : 0,
+        offeredAmount: offeredPerUnit > 0 ? Number((offeredPerUnit * entry.quantity).toFixed(2)) : 0,
       });
+      nativeExchangeLinesOffered += offeredPerUnit * entry.quantity;
     }
     nativeExchangeResult = await openNativeCustomerExchange({
       orderId: order.id,
@@ -1709,6 +1717,7 @@ export async function createAndOpenReturnFromFormData(
           intent: "exchange" as const,
           lines: exchangeLines,
           priceDifferenceDue,
+          priceOffered: Number(nativeExchangeLinesOffered.toFixed(2)),
           priceCreditDue: priceCreditDue > 0 ? priceCreditDue : null,
           creditRefundPreference: exchangeCreditRefundPreference,
           paymentRequired: priceDifferenceDue > 0,

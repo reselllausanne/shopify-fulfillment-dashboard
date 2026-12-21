@@ -32,6 +32,8 @@ type NativeExchangeLine = {
    * (needed when the original line was 100% discounted / staff gratis).
    */
   appliedDiscountAmount?: number | null;
+  /** Part of appliedDiscountAmount the shop offers (a dearer size under 20 more): the customer owes it not. */
+  offeredAmount?: number | null;
   currencyCode?: string | null;
 };
 
@@ -494,6 +496,14 @@ export function refundInput(outcome: Extract<FinancialOutcome, { __typename: "Re
  * The price difference is settled at that moment too (refund to the card or store credit, or an invoice to pay).
  * `processNow` keeps the old behaviour (processed at once) for callers that ask for it.
  */
+/** The replacement's unit price less what the shop offers on it (the customer's own difference). */
+function offeredUnitPrice(line: NativeExchangeLine | undefined): number | null {
+  if (!line || line.unitPrice == null) return null;
+  const offered = Number(line.offeredAmount ?? 0);
+  const qty = line.quantity > 0 ? line.quantity : 1;
+  return offered > 0 ? Number((line.unitPrice - offered / qty).toFixed(2)) : line.unitPrice;
+}
+
 export async function openNativeCustomerExchange(input: {
   orderId: string;
   customerEmail: string;
@@ -583,7 +593,7 @@ export async function openNativeCustomerExchange(input: {
     currencyCode: input.exchangeLines[0]?.currencyCode ?? "CHF",
     lines: input.returnLines.map((line, index) => ({
       paidUnitAmount: line.paidUnitAmount ?? null,
-      replacementUnitPrice: input.exchangeLines[index]?.unitPrice ?? null,
+      replacementUnitPrice: offeredUnitPrice(input.exchangeLines[index]),
       quantity: line.quantity,
     })),
   });

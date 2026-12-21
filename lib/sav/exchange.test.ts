@@ -1,18 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { prismaMock, gql, mockCloseTasks, mockLabel } = vi.hoisted(() => ({
+const { prismaMock, gql, mockCloseTasks, mockLabel, mockSend } = vi.hoisted(() => ({
   prismaMock: {
     marketplaceReturn: { findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
   },
   gql: vi.fn(),
   mockCloseTasks: vi.fn(),
   mockLabel: vi.fn(),
+  mockSend: vi.fn(),
 }));
 
 vi.mock("@/app/lib/prisma", () => ({ prisma: prismaMock }));
 vi.mock("@/lib/shopifyAdmin", () => ({ shopifyGraphQL: (...a: any[]) => gql(...a) }));
 vi.mock("@/lib/sav/tasks", () => ({ closeReturnTasksForFile: (...a: any[]) => mockCloseTasks(...a), openReturnDecisionTask: vi.fn() }));
 vi.mock("@/shopify/returns/label", () => ({ generateShopifyReturnLabel: (...a: any[]) => mockLabel(...a) }));
+vi.mock("@/app/lib/mailer", () => ({ getMailer: () => ({ sendRawEmail: (...a: any[]) => mockSend(...a) }) }));
 
 import { cancelExchangePart, convertReturnToExchange, releaseExchange, sweepExchanges } from "./exchange";
 
@@ -49,10 +51,11 @@ function shopReturn(over: Record<string, unknown> = {}) {
 }
 
 /** The shop, answering by operation name. */
-function shop(opts: { ret?: any; outcome?: any; afterProcess?: any; createFails?: boolean; outstanding?: string } = {}) {
+function shop(opts: { ret?: any; outcome?: any; afterProcess?: any; createFails?: boolean; outstanding?: string; price?: string; currency?: string; locale?: string } = {}) {
   gql.mockImplementation(async (query: string, vars: any) => {
+    if (query.includes("SavExchangeMailFacts(")) return { data: { order: { id: "gid://shopify/Order/1", email: "client@example.ch", customerLocale: opts.locale ?? "fr-CH", presentmentCurrencyCode: opts.currency ?? "CHF", customer: { firstName: "Léa" } } } };
     if (query.includes("SavExchangeReturn(")) return { data: { return: vars.id === NEW && opts.afterProcess ? opts.afterProcess : opts.ret ?? shopReturn() } };
-    if (query.includes("SavExchangeVariant(")) return { data: { productVariant: { id: VARIANT_39, sku: "FV2295-002-39", title: "39", displayName: "Nike Zoom Vomero Roam Triple Black - 39", price: "172.80", product: { id: "gid://shopify/Product/3" } } } };
+    if (query.includes("SavExchangeVariant(")) return { data: { productVariant: { id: VARIANT_39, sku: "FV2295-002-39", title: "39", displayName: "Nike Zoom Vomero Roam Triple Black - 39", price: opts.price ?? "172.80", product: { id: "gid://shopify/Product/3" } } } };
     if (query.includes("returnCancel")) return { data: { returnCancel: { return: { id: OLD, status: "CANCELED" }, userErrors: [] } } };
     if (query.includes("returnCreate")) return opts.createFails ? { data: { returnCreate: { return: null, userErrors: [{ message: "Line not returnable" }] } } } : { data: { returnCreate: { return: { id: NEW, name: "#7969-R2", status: "OPEN", exchangeLineItems: { nodes: [{ id: "x1" }] }, reverseFulfillmentOrders: { nodes: [{ id: "gid://shopify/ReverseFulfillmentOrder/2" }] } }, userErrors: [] } } };
     if (query.includes("reverseDeliveryCreateWithShipping")) return { data: { reverseDeliveryCreateWithShipping: { reverseDelivery: { id: "rd2" }, userErrors: [] } } };
@@ -88,7 +91,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   prismaMock.marketplaceReturn.update.mockResolvedValue({});
   prismaMock.marketplaceReturn.updateMany.mockResolvedValue({ count: 1 });
+  mockSend.mockResolvedValue({ ok: true, provider: "postmark", to: "client@example.ch" });
 });
+const convertUpdate = () => prismaMock.marketplaceReturn.update.mock.calls.map((c) => c[0]).find((u) => u.data?.rawJson?.customerExchange)!;
 
 describe("convertReturnToExchange", () => {
   it("swaps the return for an exchange on the same label, buys nothing", async () => {
@@ -110,12 +115,59 @@ describe("convertReturnToExchange", () => {
     expect(mockLabel).not.toHaveBeenCalled();
     expect(called("returnProcess")).toHaveLength(0);
 
-    const data = lastUpdate().data;
+    const data = convertUpdate().data;
     expect(data).toMatchObject({ externalReturnId: NEW, returnReasonCode: "EXCHANGE", returnLabelNumber: "990100025900000109", failureMessage: null });
     expect(data.rawJson.customerExchange).toMatchObject({ intent: "exchange", state: "waiting_return", openedBy: "staff", priceDifferenceDue: 0, convertedFrom: { returnId: OLD, name: "#7969-R1" } });
     expect(data.rawJson.lineItems).toEqual([{ sku: "FV2295-002-38.5" }]);
     expect(done.released).toBe(false);
-    expect(done.message).toMatch(/Même étiquette.*contrôlée ok/);
+    expect(done.message).toMatch(/Même étiquette.*contrôlée ok.*prévenu par mail/);
+    // Same price: no discount, one mail saying it is free.
+    expect(create[1].returnInput.exchangeLineItems[0].appliedDiscount).toBeUndefined();
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    const mail = mockSend.mock.calls[0][0];
+    expect(mail).toMatchObject({ to: "client@example.ch", subject: "Votre échange de taille – commande #7969" });
+    expect(mail.textBody).toMatch(/Bonjour Léa,[\s\S]*taille 39 à la place de la taille 38\.5[\s\S]*sans frais[\s\S]*que vous avez déjà reçue/);
+  });
+
+  it("a dearer size under 20 more: offered as a discount on the new line, nothing to pay", async () => {
+    shop({ price: "181.00" });
+    prismaMock.marketplaceReturn.findUnique.mockResolvedValueOnce(fileRow()).mockResolvedValue(null);
+    const done = await convertReturnToExchange({ fileId: "f1", variantId: VARIANT_39, by: "SAV" });
+    expect(called("returnCreate")[0][1].returnInput.exchangeLineItems[0]).toEqual({
+      variantId: VARIANT_39,
+      quantity: 1,
+      appliedDiscount: { description: "Différence offerte (échange de taille)", value: { amount: { amount: "8.20", currencyCode: "CHF" } } },
+    });
+    expect(convertUpdate().data.rawJson.customerExchange).toMatchObject({ priceDifferenceDue: 0, priceOffered: 8.2, paymentRequired: false });
+    expect(mockSend.mock.calls[0][0].textBody).toMatch(/nous vous offrons la différence de CHF 8\.20/);
+    expect(done.message).toMatch(/8\.20 offerte/);
+  });
+
+  it("20 or more: billed after the check, the customer is told now, in his language", async () => {
+    shop({ price: "216.00", locale: "de-CH" });
+    prismaMock.marketplaceReturn.findUnique.mockResolvedValueOnce(fileRow()).mockResolvedValue(null);
+    const done = await convertReturnToExchange({ fileId: "f1", variantId: VARIANT_39, by: "SAV" });
+    expect(called("returnCreate")[0][1].returnInput.exchangeLineItems[0].appliedDiscount).toBeUndefined();
+    expect(convertUpdate().data.rawJson.customerExchange).toMatchObject({ priceDifferenceDue: 43.2, priceOffered: 0, paymentRequired: true });
+    const mail = mockSend.mock.calls[0][0];
+    expect(mail.subject).toBe("Ihr Grössenumtausch – Bestellung #7969");
+    expect(mail.textBody).toMatch(/CHF 43\.20 mehr[\s\S]*Rechnung/);
+    expect(done.message).toMatch(/paiera 43\.20/);
+  });
+
+  it("an order paid in another currency: the offered part goes as a percentage", async () => {
+    shop({ price: "181.00", currency: "EUR" });
+    prismaMock.marketplaceReturn.findUnique.mockResolvedValueOnce(fileRow()).mockResolvedValue(null);
+    await convertReturnToExchange({ fileId: "f1", variantId: VARIANT_39, by: "SAV" });
+    expect(called("returnCreate")[0][1].returnInput.exchangeLineItems[0].appliedDiscount.value).toEqual({ percentage: 4.5304 });
+  });
+
+  it("the mail does not go: said to the SAV, the exchange stays", async () => {
+    shop();
+    mockSend.mockResolvedValue({ ok: false, provider: "postmark", to: "x", error: "Postmark HTTP 422" });
+    prismaMock.marketplaceReturn.findUnique.mockResolvedValueOnce(fileRow()).mockResolvedValue(null);
+    const done = await convertReturnToExchange({ fileId: "f1", variantId: VARIANT_39, by: "SAV" });
+    expect(done.message).toMatch(/Mail au client pas parti \(Postmark HTTP 422\)/);
   });
 
   it("no label on the old return (the customer was to buy it): a prepaid one is made and sent", async () => {
@@ -125,7 +177,8 @@ describe("convertReturnToExchange", () => {
     prismaMock.marketplaceReturn.findUnique.mockResolvedValueOnce(fileRow({ returnLabelNumber: null })).mockResolvedValueOnce(null);
     const done = await convertReturnToExchange({ fileId: "f1", variantId: VARIANT_39, by: "SAV", publicBaseUrl: "https://app" });
     expect(called("reverseDeliveryCreateWithShipping")[0][1]).toMatchObject({ labelFileUrl: "https://files/new.pdf", trackingNumber: "990100099", notifyCustomer: true });
-    expect(lastUpdate().data).toMatchObject({ returnLabelNumber: "990100099", labelKey: "k" });
+    expect(convertUpdate().data).toMatchObject({ returnLabelNumber: "990100099", labelKey: "k" });
+    expect(mockSend.mock.calls[0][0].textBody).toMatch(/que vous recevez par un mail séparé/);
     expect(done.message).toMatch(/Étiquette prépayée envoyée/);
   });
 
@@ -204,6 +257,14 @@ describe("releaseExchange (after the warehouse check)", () => {
     expect(done.state).toBe("awaiting_payment");
   });
 
+  it("an offered difference leaving a few cents (other currency): released, never invoiced", async () => {
+    shopFor(null, "0.03");
+    prismaMock.marketplaceReturn.findUnique.mockResolvedValueOnce(fileRow({ externalReturnId: NEW, localStatus: "inspected" }, { ...exchangeRaw("waiting_return", { priceOffered: 8.2 }), opsInspection: { condition: "ok" } }));
+    const done = await releaseExchange({ fileId: "f1", by: "Logistique" });
+    expect(done.state).toBe("released");
+    expect(called("orderInvoiceSend")).toHaveLength(0);
+  });
+
   it("a pair not ok is never released by itself; the SAV can force it", async () => {
     prismaMock.marketplaceReturn.findUnique.mockResolvedValueOnce(inspectedExchange("worn"));
     await expect(releaseExchange({ fileId: "f1", by: "auto" })).rejects.toThrow(/pas en bon état/);
@@ -252,5 +313,26 @@ describe("cancelExchangePart and the sweep", () => {
     expect((await sweepExchanges()).paid).toEqual(["#7969"]);
     expect(lastUpdate().data.rawJson.customerExchange).toMatchObject({ state: "released" });
     expect(lastUpdate().data.rawJson.customerExchange.releasedAt).toBeTruthy();
+  });
+
+  it("an unpaid difference: the invoice goes again after 3 and 7 days, in the daytime, then never", async () => {
+    const processedAt = "2026-12-10T09:00:00Z";
+    const unpaid = (reminders: unknown[] = []) => fileRow({ externalReturnId: NEW, localStatus: "completed" }, exchangeRaw("awaiting_payment", { processedAt, reminders }));
+    shop({ outstanding: "43.20", locale: "de-CH" });
+    const day = (d: string) => new Date(d);
+
+    prismaMock.marketplaceReturn.findMany.mockResolvedValue([unpaid()]);
+    expect((await sweepExchanges("auto", day("2026-12-12T10:00:00Z"))).reminded).toEqual([]); // 2 days
+    expect((await sweepExchanges("auto", day("2026-12-13T21:00:00Z"))).reminded).toEqual([]); // 3 days, 22:00 in Zurich
+    prismaMock.marketplaceReturn.findUnique.mockResolvedValueOnce({ rawJson: unpaid().rawJson, auditLogJson: [] });
+    expect((await sweepExchanges("auto", day("2026-12-13T10:00:00Z"))).reminded).toEqual(["#7969"]);
+    expect(called("orderInvoiceSend")[0][1]).toMatchObject({ id: "gid://shopify/Order/1", email: { to: "client@example.ch", customMessage: expect.stringMatching(/^Erinnerung/) } });
+    expect(lastUpdate().data.rawJson.customerExchange.reminders).toHaveLength(1);
+
+    prismaMock.marketplaceReturn.findMany.mockResolvedValue([unpaid([{ at: "x", ok: true }])]);
+    expect((await sweepExchanges("auto", day("2026-12-15T10:00:00Z"))).reminded).toEqual([]); // 5 days: second one waits for day 7
+    prismaMock.marketplaceReturn.findMany.mockResolvedValue([unpaid([{ at: "x", ok: true }, { at: "y", ok: true }])]);
+    expect((await sweepExchanges("auto", day("2026-12-30T10:00:00Z"))).reminded).toEqual([]);
+    expect(called("orderInvoiceSend")).toHaveLength(1);
   });
 });

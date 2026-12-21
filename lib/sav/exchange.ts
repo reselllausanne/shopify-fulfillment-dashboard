@@ -5,8 +5,12 @@ import { assertNoErrors, refundInput, resolveReturnReasonDefinitionId, suggested
 import { sortSizesForExchange } from "@/shopify/returns/exchangeSizeOrder";
 import { generateShopifyReturnLabel } from "@/shopify/returns/label";
 import { ORIGINAL_PAYMENT_REFUND_MAX_CHF } from "@/shopify/returns/refundPreference";
+import { exchangeSplit, type ExchangeSplit } from "@/shopify/returns/exchangeOffer";
+import { mailLanguageFromEmailDomain, mailLanguageFromLocale } from "@/app/lib/mailer/language";
+import { buildExchangeMail, sendExchangeMailWithShopMailer } from "./exchangeMail";
 import { exchangeOf, releaseStep, type ExchangeInfo, type ExchangeState } from "./exchangeState";
 import { closeReturnTasksForFile } from "./tasks";
+import { zurichParts } from "@/lib/alerts/time";
 
 /**
  * Size exchanges, done by the SAV alone (rule of 2026-12-20, Théo):
@@ -19,6 +23,9 @@ import { closeReturnTasksForFile } from "./tasks";
  *      the StockX buyer takes it (lib/stockxBuyer/shopifyQueue.ts), Shopify mails the customer. A cheaper size: the
  *      difference goes back (card up to 50 CHF, store credit above). A dearer one: Shopify invoices it and the buy
  *      waits until it is paid (sweepExchanges watches the order).
+ *   Price difference (2026-12-21, shopify/returns/exchangeOffer.ts): under 20 more is offered (discount on the
+ *   exchange line), 20 or more is invoiced after the check, then reminded by itself (3 and 7 days). The customer gets
+ *   one mail when the exchange is recorded, saying which (lib/sav/exchangeMail.ts): the SAV writes nothing.
  *   4. Checked not ok: nothing happens by itself. The SAV validates the exchange anyway, or refunds with a deduction /
  *      refuses from the order file (the exchange part is then taken off the return: cancelExchangePart).
  *
@@ -163,6 +170,26 @@ const VARIANT_QUERY = /* GraphQL */ `
     productVariant(id: $id) { id sku title displayName price product { id } }
   }
 `;
+
+const MAIL_FACTS_QUERY = /* GraphQL */ `
+  query SavExchangeMailFacts($id: ID!) {
+    order(id: $id) { id email customerLocale presentmentCurrencyCode customer { firstName } }
+  }
+`;
+
+type MailFacts = { email: string | null; locale: string | null; currency: string | null; firstName: string | null };
+
+/** Best effort: a missing customer scope or a timeout must not stop the exchange. */
+async function readMailFacts(orderId: string): Promise<MailFacts | null> {
+  try {
+    const res = await shopifyGraphQL<{ order?: { email?: string | null; customerLocale?: string | null; presentmentCurrencyCode?: string | null; customer?: { firstName?: string | null } | null } | null }>(MAIL_FACTS_QUERY, { id: orderId });
+    const o = res.data?.order;
+    if (!o) return null;
+    return { email: o.email ?? null, locale: o.customerLocale ?? null, currency: o.presentmentCurrencyCode ?? null, firstName: o.customer?.firstName ?? null };
+  } catch {
+    return null;
+  }
+}
 
 const RETURN_CANCEL = /* GraphQL */ `
   mutation SavExchangeReturnCancel($id: ID!) {
@@ -320,6 +347,19 @@ export async function convertReturnToExchange(input: { fileId: string; variantId
   const paid = li.discountedUnitPriceAfterAllDiscountsSet?.shopMoney?.amount;
   const price = variant.price === null || variant.price === undefined ? null : money(variant.price);
   const delta = price !== null && paid !== undefined ? money(price - money(paid)) : null;
+  const split = exchangeSplit(delta);
+  const shopCurrency = li.discountedUnitPriceAfterAllDiscountsSet?.shopMoney?.currencyCode ?? row.currency ?? "CHF";
+  const facts = await readMailFacts(old.order.id);
+  // The offered part: a discount on the new line, so Shopify asks nothing. In the order's own currency when it is the
+  // shop's (an amount); another currency (EU checkout): the same share as a percentage of the new size's price.
+  const sameCurrency = !facts?.currency || facts.currency === shopCurrency;
+  const appliedDiscount =
+    split.offered > 0 && price
+      ? {
+          description: "Différence offerte (échange de taille)",
+          value: sameCurrency ? { amount: { amount: split.offered.toFixed(2), currencyCode: shopCurrency } } : { percentage: Math.round((split.offered / price) * 1_000_000) / 10_000 },
+        }
+      : null;
 
   // The label of the old return: put back on the new one. None (the customer was to buy it): a prepaid one.
   const oldDelivery = old.reverseFulfillmentOrders.nodes.flatMap((rfo) => rfo.reverseDeliveries?.nodes ?? []).find((d) => d.deliverable?.label?.publicFileUrl) ?? null;
@@ -341,7 +381,7 @@ export async function convertReturnToExchange(input: { fileId: string; variantId
           orderId: old.order.id,
           requestedAt: old.createdAt ?? at.toISOString(),
           returnLineItems: [{ fulfillmentLineItemId: line.fulfillmentLineItem!.id, quantity: 1, returnReasonDefinitionId: reasonId, returnReasonNote: `Échange vers ${variant.title ?? variant.sku ?? "autre taille"}`.slice(0, 255) }],
-          exchangeLineItems: [{ variantId: variant.id, quantity: 1 }],
+          exchangeLineItems: [{ variantId: variant.id, quantity: 1, ...(appliedDiscount ? { appliedDiscount } : {}) }],
         },
       },
       (d) => d?.returnCreate
@@ -374,10 +414,11 @@ export async function convertReturnToExchange(input: { fileId: string; variantId
     intent: "exchange" as const,
     state: "waiting_return" as ExchangeState,
     openedBy: "staff" as const,
-    lines: [{ fulfillmentLineItemId: line.fulfillmentLineItem!.id, replacementVariantId: variant.id, replacementSku: variant.sku, replacementTitle: variant.displayName ?? variant.title, unitPriceDelta: delta }],
-    priceDifferenceDue: delta !== null && delta > 0 ? delta : 0,
-    priceCreditDue: delta !== null && delta < 0 ? -delta : 0,
-    paymentRequired: delta !== null && delta > 0,
+    lines: [{ fulfillmentLineItemId: line.fulfillmentLineItem!.id, replacementVariantId: variant.id, replacementSku: variant.sku, replacementTitle: variant.displayName ?? variant.title, unitPriceDelta: delta, offered: split.offered }],
+    priceDifferenceDue: split.due,
+    priceOffered: split.offered,
+    priceCreditDue: split.credit,
+    paymentRequired: split.due > 0,
     convertedFrom: { returnId: old.id, name: old.name },
     by: input.by,
     at: at.toISOString(),
@@ -400,7 +441,7 @@ export async function convertReturnToExchange(input: { fileId: string; variantId
         reverseDelivery: { ...(obj(raw.reverseDelivery)), labelPublicFileUrl: label.url, trackingNumber: label.tracking, trackingUrl: label.trackingUrl },
         form: { ...obj(raw.form), labelMode: "return_license" },
       } as Prisma.InputJsonValue,
-      auditLogJson: pushAudit(row.auditLogJson, { at: at.toISOString(), step: "exchange_converted", ok: true, by: input.by, from: old.id, to: created.id, variant: variant.id, delta, labelReused: !label.sentNow, labelError }),
+      auditLogJson: pushAudit(row.auditLogJson, { at: at.toISOString(), step: "exchange_converted", ok: true, by: input.by, from: old.id, to: created.id, variant: variant.id, delta, offered: split.offered, labelReused: !label.sentNow, labelError }),
     },
   });
 
@@ -414,12 +455,49 @@ export async function convertReturnToExchange(input: { fileId: string; variantId
       console.error("[sav-exchange] release after convert", row.id, (err as Error).message);
     }
   }
+  // The customer is told once, by us (Shopify's own mails come at the release). Not when released at once:
+  // Shopify's processing mail (and its invoice, if any) is then the news.
+  let mailWords = "";
+  if (!released) {
+    const mail = await mailCustomer({ row, facts, orderName: old.order.name, orderEmail: old.order.email, product: li.title ?? "Article", oldSize: li.variantTitle, newSize: variant.title ?? variant.sku ?? "nouvelle taille", split, currency: facts?.currency ?? shopCurrency, newLabelSent: label.sentNow, by: input.by });
+    mailWords = mail.sent ? " Le client est prévenu par mail." : ` Mail au client pas parti (${mail.reason ?? "?"}) : le prévenir.`;
+  }
   const after = exchangeOf((await prisma.marketplaceReturn.findUnique({ where: { id: row.id }, select: { rawJson: true } }))?.rawJson) ?? exchangeOf({ customerExchange: exchange })!;
-  const money_ = delta === null ? "" : delta > 0 ? ` Le client paiera ${delta.toFixed(2)} de plus après le contrôle.` : delta < 0 ? ` ${(-delta).toFixed(2)} lui seront rendus après le contrôle.` : "";
+  const money_ = split.due > 0 ? ` Le client paiera ${split.due.toFixed(2)} de plus après le contrôle.` : split.offered > 0 ? ` Différence de ${split.offered.toFixed(2)} offerte (moins de 20).` : split.credit > 0 ? ` ${split.credit.toFixed(2)} lui seront rendus après le contrôle.` : "";
   const message = released
-    ? `Échange vers ${size} validé : la paire était déjà contrôlée ok, la nouvelle taille part à l'achat.`
-    : `Échange vers ${size} enregistré. ${label.sentNow ? "Étiquette prépayée envoyée au client." : "Même étiquette pour le client."} La nouvelle taille sera achetée dès que la paire revenue est contrôlée ok.${money_}${labelError ? ` Attention : étiquette pas rattachée sur Shopify (${labelError}).` : ""}`;
+    ? `Échange vers ${size} validé : la paire était déjà contrôlée ok, la nouvelle taille part à l'achat.${money_}`
+    : `Échange vers ${size} enregistré. ${label.sentNow ? "Étiquette prépayée envoyée au client." : "Même étiquette pour le client."} La nouvelle taille sera achetée dès que la paire revenue est contrôlée ok.${money_}${mailWords}${labelError ? ` Attention : étiquette pas rattachée sur Shopify (${labelError}).` : ""}`;
   return { message, exchange: after, released };
+}
+
+async function mailCustomer(input: {
+  row: { id: string; auditLogJson: unknown };
+  facts: MailFacts | null;
+  orderName: string;
+  orderEmail: string | null;
+  product: string;
+  oldSize: string | null;
+  newSize: string;
+  split: ExchangeSplit;
+  currency: string;
+  newLabelSent: boolean;
+  by: string;
+}): Promise<{ sent: boolean; reason?: string }> {
+  const to = String(input.facts?.email ?? input.orderEmail ?? "").trim();
+  let result: { sent: boolean; reason?: string };
+  if (!to) result = { sent: false, reason: "pas d'adresse mail sur la commande" };
+  else {
+    const lang = mailLanguageFromLocale(input.facts?.locale) ?? mailLanguageFromEmailDomain(to);
+    const mail = buildExchangeMail({ orderName: input.orderName, firstName: input.facts?.firstName ?? null, product: input.product, oldSize: input.oldSize, newSize: input.newSize, split: input.split, currency: input.currency, newLabelSent: input.newLabelSent }, lang);
+    result = await sendExchangeMailWithShopMailer(to, mail);
+  }
+  try {
+    const fresh = await prisma.marketplaceReturn.findUnique({ where: { id: input.row.id }, select: { auditLogJson: true } });
+    await prisma.marketplaceReturn.update({ where: { id: input.row.id }, data: { auditLogJson: pushAudit(fresh?.auditLogJson ?? input.row.auditLogJson, { at: new Date().toISOString(), step: "exchange_customer_mail", ok: result.sent, by: input.by, reason: result.reason ?? null }) } });
+  } catch {
+    /* the journal line is a nicety */
+  }
+  return result;
 }
 
 /**
@@ -480,8 +558,10 @@ export async function releaseExchange(input: { fileId: string; by: string; force
     const after = await readReturn(ret.id);
     const newLineItemIds = after.exchangeLineItems.nodes.flatMap((l) => (l.lineItems ?? []).map((x) => x.id));
     const outstanding = money(after.order.totalOutstandingSet?.shopMoney?.amount ?? 0);
+    // An offered difference given as a percentage (other currency) can leave a few cents: never invoiced.
+    const offered = money(obj(raw.customerExchange).priceOffered ?? 0);
     let state: ExchangeState = "released";
-    if (outstanding > 0.004) {
+    if (outstanding > (offered > 0 ? 0.5 : 0.004)) {
       state = "awaiting_payment";
       const inv = await shopifyGraphQL<any>(ORDER_INVOICE_SEND, {
         id: after.order.id,
@@ -599,17 +679,60 @@ async function checkPayment(row: { id: string; rawJson: unknown }): Promise<bool
   return true;
 }
 
+/** Unpaid difference: the invoice goes again 3 and 7 days after the release, in the daytime in Zurich. Then no more. */
+export const PAYMENT_REMINDER_DAYS = [3, 7];
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const REMINDER_WORDS: Record<"fr" | "de" | "en", string> = {
+  fr: "Rappel : votre paire est bien revenue et votre échange est validé. Il reste la différence à régler : dès le paiement, nous commandons votre nouvelle taille. Vous préférez un crédit boutique ou un remboursement ? Répondez simplement à ce mail.",
+  de: "Erinnerung: Ihr Paar ist bei uns eingetroffen und Ihr Umtausch ist bestätigt. Es fehlt nur noch die Differenz: Sobald sie bezahlt ist, bestellen wir Ihre neue Grösse. Lieber einen Shop-Gutschein oder eine Rückerstattung? Antworten Sie einfach auf diese E-Mail.",
+  en: "Reminder: your pair is back and your exchange is confirmed. Only the difference is left to pay: as soon as it is paid, we order your new size. Would you rather have store credit or a refund? Just reply to this email.",
+};
+
+/** Sends the invoice again when a reminder is due. True when one went out. */
+async function remindPayment(row: { id: string; rawJson: unknown }, now: Date): Promise<boolean> {
+  const raw = obj(row.rawJson);
+  const ex = obj(raw.customerExchange);
+  const since = Date.parse(String(ex.processedAt ?? ""));
+  if (!Number.isFinite(since)) return false;
+  const done = Array.isArray(ex.reminders) ? ex.reminders.length : 0;
+  if (done >= PAYMENT_REMINDER_DAYS.length) return false;
+  if (now.getTime() - since < PAYMENT_REMINDER_DAYS[done] * DAY_MS) return false;
+  const hour = zurichParts(now).hour;
+  if (hour < 9 || hour >= 19) return false;
+  const orderId = String(raw.order?.id ?? "");
+  if (!orderId.startsWith("gid://shopify/Order/")) return false;
+  const facts = await readMailFacts(orderId);
+  const lang = mailLanguageFromLocale(facts?.locale) ?? (facts?.email ? mailLanguageFromEmailDomain(facts.email) : "fr");
+  const inv = await shopifyGraphQL<any>(ORDER_INVOICE_SEND, { id: orderId, email: facts?.email ? { to: facts.email, customMessage: REMINDER_WORDS[lang] } : null });
+  const ok = !inv.errors?.length && !inv.data?.orderInvoiceSend?.userErrors?.length;
+  const at = now.toISOString();
+  const fresh = await prisma.marketplaceReturn.findUnique({ where: { id: row.id }, select: { rawJson: true, auditLogJson: true } });
+  const freshRaw = obj(fresh?.rawJson);
+  const freshEx = obj(freshRaw.customerExchange);
+  // A failed send counts too: never a reminder every 15 minutes.
+  await prisma.marketplaceReturn.update({
+    where: { id: row.id },
+    data: {
+      rawJson: { ...freshRaw, customerExchange: { ...freshEx, reminders: [...(Array.isArray(freshEx.reminders) ? freshEx.reminders : []), { at, ok }] } } as Prisma.InputJsonValue,
+      auditLogJson: pushAudit(fresh?.auditLogJson, { at, step: "exchange_payment_reminder", ok }),
+    },
+  });
+  return ok;
+}
+
 /**
  * The background pass (scripts/workers/opsBackgroundWorker.ts, every 15 minutes): releases the exchanges checked ok
  * whose release did not go through at the check, and hands over the ones whose difference got paid.
  */
-export async function sweepExchanges(by = "auto"): Promise<{ released: string[]; paid: string[]; errors: Array<{ id: string; error: string }> }> {
-  const out = { released: [] as string[], paid: [] as string[], errors: [] as Array<{ id: string; error: string }> };
+export async function sweepExchanges(by = "auto", now: Date = new Date()): Promise<{ released: string[]; paid: string[]; reminded: string[]; errors: Array<{ id: string; error: string }> }> {
+  const out = { released: [] as string[], paid: [] as string[], reminded: [] as string[], errors: [] as Array<{ id: string; error: string }> };
   for (const row of await movingExchanges()) {
     const ex = exchangeOf(row.rawJson)!;
     try {
       if (ex.state === "awaiting_payment") {
         if (await checkPayment(row)) out.paid.push(row.externalOrderId);
+        else if (await remindPayment(row, now)) out.reminded.push(row.externalOrderId);
         continue;
       }
       const condition = obj(obj(row.rawJson).opsInspection).condition ?? null;

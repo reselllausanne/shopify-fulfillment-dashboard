@@ -17,7 +17,7 @@ export function startExchangeLoop(): void {
     running = true;
     try {
       const r = await sweepExchanges();
-      if (r.released.length || r.paid.length || r.errors.length) console.info("[sav-exchange] sweep", { released: r.released, paid: r.paid, errors: r.errors.length });
+      if (r.released.length || r.paid.length || r.reminded.length || r.errors.length) console.info("[sav-exchange] sweep", { released: r.released, paid: r.paid, reminded: r.reminded, errors: r.errors.length });
       for (const e of r.errors) console.error("[sav-exchange] error", e.id, e.error);
     } catch (err) {
       console.error("[sav-exchange] sweep failed", err instanceof Error ? err.message : String(err));
