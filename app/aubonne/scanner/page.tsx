@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ScanResult, ScanSize } from "@/lib/aubonne/opportunity";
 import { aubonneVerdict, type AubonneVerdict, type VerdictCode } from "@/lib/aubonne/verdict";
+import { MarketPanel } from "../_components/MarketPanel";
 
 type Ok = Extract<ScanResult, { ok: true }>;
 
@@ -339,6 +340,8 @@ export default function AubonneScannerPage() {
                 <dd className="text-right font-medium">{chf(size.resale.netRevenueChf)}</dd>
               </dl>
             ) : null}
+
+            {size ? <MarketPanel styleColor={result.product.styleColor} sizeEu={size.sizeEu} gtin={size.gtin} name={result.product.name} tagChf={tag} /> : null}
 
             {size && verdict ? (
               <>
