@@ -1,0 +1,172 @@
+{% comment %}
+  Notification Shopify : Confirmation de commande (de)
+  Objet à coller dans le champ « Objet » :
+  Bestellung {{ name }} bestätigt
+  Fichier généré par npm run mails:shopify, ne pas modifier à la main.
+{% endcomment %}
+{%- assign first_name = customer.first_name | default: shipping_address.first_name | default: billing_address.first_name -%}
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
+<meta name="color-scheme" content="light"/><meta name="supported-color-schemes" content="light"/>
+<title>Bestellung {{ name }} bestätigt</title>
+<style type="text/css">
+  html,body{margin:0!important;padding:0!important}
+  img{border:0;outline:none;text-decoration:none}
+  @media screen and (max-width:640px){
+    .container{width:100%!important}
+    .px{padding-left:18px!important;padding-right:18px!important}
+    .stack{display:block!important;width:100%!important;padding-right:0!important}
+    .half{display:block!important;width:auto!important}
+    .prod{margin:0 0 14px 0!important}
+    .h1{font-size:24px!important;line-height:30px!important}
+  }
+</style></head>
+<body style="margin:0;padding:0;background:#f3f2ef;">
+<div style="display:none;font-size:1px;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;">Vielen Dank für Ihre Bestellung. So geht es jetzt weiter.</div>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" bgcolor="#f3f2ef" style="background:#f3f2ef;">
+  <tr><td align="center" style="padding:24px 10px 32px 10px;">
+    <table role="presentation" class="container" width="600" cellspacing="0" cellpadding="0" border="0" style="width:600px;max-width:600px;">
+      <tr><td class="px" style="padding:0 28px 16px 28px;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr>
+      <td align="left" valign="middle"><a href="{{ shop.url }}" style="text-decoration:none;"><span style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:21px;line-height:28px;color:#111111;font-weight:800;letter-spacing:-.2px;">{{ shop.name | escape }}</span></a></td>
+      <td align="right" valign="middle" style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:13px;line-height:18px;color:#6b7280;">Bestellung <strong style="color:#111111;">{{ name }}</strong></td>
+    </tr></table>
+  </td></tr><tr><td bgcolor="#ffffff" style="background:#ffffff;border-radius:16px;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+      <tr><td class="px" style="padding:30px 28px 18px 28px;">
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:15px;line-height:22px;color:#111111;">{%- if first_name != blank -%}Guten Tag {{ first_name | escape }},{%- else -%}Guten Tag,{%- endif -%}</div>
+    <div style="height:12px;line-height:12px;font-size:12px;">&nbsp;</div>
+    <div class="h1" style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:27px;line-height:33px;color:#111111;font-weight:800;">Vielen Dank, Ihre Bestellung ist bestätigt</div>
+    <div style="height:8px;line-height:8px;font-size:8px;">&nbsp;</div>
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:15px;line-height:23px;color:#374151;">Wir haben Ihre Bestellung {{ name }} erhalten. Hier finden Sie die Details und die nächsten Schritte.</div>
+  </td></tr>
+      <tr><td class="px" style="padding:0 28px 20px 28px;"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">{%- assign has_h48 = false -%}{%- assign has_express = false -%}{%- assign has_standard = false -%}{%- assign promised_lines = 0 -%}
+{%- for line in subtotal_line_items -%}
+{%- assign img = '' -%}
+{%- if line.image -%}
+  {%- assign img = line.image | img_url: 'medium' -%}
+  {%- assign img_start = img | slice: 0, 2 -%}
+  {%- if img_start == '//' -%}{%- assign img = img | prepend: 'https:' -%}{%- endif -%}
+  {%- if img contains '?' -%}{%- assign img = img | append: '&format=jpg' -%}{%- else -%}{%- assign img = img | append: '?format=jpg' -%}{%- endif -%}
+{%- endif -%}
+{%- assign p_est = '' -%}{%- assign p_label = '' -%}{%- assign p_mode = '' -%}
+{%- for prop in line.properties -%}
+  {%- if prop.first == '_estimation_livraison' -%}{%- assign p_est = prop.last | append: '' | strip -%}{%- endif -%}
+  {%- if prop.first == '_delivery' -%}{%- assign p_mode = prop.last | append: '' | downcase -%}{%- endif -%}
+  {%- if prop.first contains 'Mode d' -%}{%- assign p_label = prop.last | append: '' | strip -%}{%- endif -%}
+{%- endfor -%}
+{%- assign p_probe = p_est | append: ' ' | append: p_label | downcase | remove: ' ' -%}
+{%- assign p_label_l = p_label | downcase -%}
+{%- assign promise = '' -%}
+{%- if p_probe contains '48h' -%}{%- assign promise = 'h48' -%}
+{%- elsif p_mode contains 'express' -%}{%- assign promise = 'express' -%}
+{%- elsif p_mode contains 'standard' or p_mode contains 'normal' -%}{%- assign promise = 'standard' -%}
+{%- elsif p_label_l contains 'express' -%}{%- assign promise = 'express' -%}
+{%- elsif p_label_l contains 'standard' or p_label_l contains 'normal' -%}{%- assign promise = 'standard' -%}
+{%- endif -%}
+{%- if promise == 'express' and p_est == '' and p_label == '' -%}
+  {%- assign p_flag = line.variant.metafields.custom.delivery_48h | append: '' | downcase -%}
+  {%- if p_flag == 'true' -%}{%- assign promise = 'h48' -%}{%- endif -%}
+{%- endif -%}
+{%- assign line_title = line.product.title | default: line.title -%}
+<tr><td style="padding:14px 0;border-bottom:1px solid #e7e5e0;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr>
+    {%- if img != '' -%}<td width="76" valign="top" style="width:76px;padding-right:14px;"><img src="{{ img }}" width="76" alt="" style="display:block;width:76px;height:auto;border-radius:8px;border:1px solid #e7e5e0;background:#ffffff;" /></td>{%- endif -%}
+    <td valign="top">
+      <div style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:15px;line-height:21px;color:#111111;font-weight:700;">{{ line_title | escape }}</div>
+      {%- if line.variant.title != blank and line.variant.title != 'Default Title' -%}<div style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:13px;line-height:19px;color:#6b7280;">Grösse: {{ line.variant.title | escape }}</div>{%- endif -%}
+      {%- if line.quantity > 1 -%}<div style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:13px;line-height:19px;color:#6b7280;">Menge: {{ line.quantity }}</div>{%- endif -%}
+      {%- if promise != '' -%}<div style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:13px;line-height:19px;color:#6b7280;">Lieferung: <strong style="color:#111111;">{%- case promise -%}{%- when 'h48' -%}Express 48 h{%- when 'express' -%}Express, 2 bis 5 Werktage{%- else -%}Standard{%- endcase -%}</strong></div>{%- endif -%}
+    </td>
+    <td align="right" valign="top" style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:20px;color:#111111;font-weight:600;white-space:nowrap;padding-left:10px;">{{ line.final_line_price | money }}</td>
+  </tr></table>
+</td></tr>
+{%- if promise == 'h48' -%}{%- assign has_h48 = true -%}{%- endif -%}
+{%- if promise == 'express' -%}{%- assign has_express = true -%}{%- endif -%}
+{%- if promise == 'standard' -%}{%- assign has_standard = true -%}{%- endif -%}
+{%- if promise != '' -%}{%- assign promised_lines = promised_lines | plus: line.quantity -%}{%- endif -%}
+{%- endfor -%}</table></td></tr>
+<tr><td class="px" style="padding:0 28px 20px 28px;">{%- assign pay = '' -%}
+{%- for transaction in transactions -%}
+  {%- if transaction.status == 'success' -%}
+    {%- if transaction.kind == 'sale' or transaction.kind == 'authorization' or transaction.kind == 'capture' -%}
+      {%- assign pay_name = transaction.gateway_display_name | default: transaction.gateway | append: '' -%}
+      {%- if pay_name != '' -%}{%- unless pay contains pay_name -%}
+        {%- if pay != '' -%}{%- assign pay = pay | append: ', ' -%}{%- endif -%}
+        {%- assign pay = pay | append: pay_name -%}
+      {%- endunless -%}{%- endif -%}
+    {%- endif -%}
+  {%- endif -%}
+{%- endfor -%}
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+  <tr>
+    <td style="padding:5px 0;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:20px;color:#6b7280;">Zwischensumme</td>
+    <td align="right" style="padding:5px 0;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:20px;color:#111111;">{{ subtotal_price | money }}</td>
+  </tr>
+  {%- if total_discounts > 0 -%}<tr>
+    <td style="padding:5px 0;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:20px;color:#6b7280;">Abgezogener Rabatt</td>
+    <td align="right" style="padding:5px 0;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:20px;color:#111111;">{{ total_discounts | money }}</td>
+  </tr>{%- endif -%}
+  {%- if requires_shipping -%}<tr>
+    <td style="padding:5px 0;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:20px;color:#6b7280;">Versand</td>
+    <td align="right" style="padding:5px 0;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:20px;color:#111111;">{{ shipping_price | money }}</td>
+  </tr>{%- endif -%}
+  <tr>
+    <td style="padding:5px 0;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:15px;line-height:20px;color:#111111;font-weight:700;">Total</td>
+    <td align="right" style="padding:5px 0;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:15px;line-height:20px;color:#111111;font-weight:700;">{{ total_price | money_with_currency }}</td>
+  </tr>
+  {%- if pay != '' -%}<tr>
+    <td style="padding:5px 0;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:20px;color:#6b7280;">Zahlung</td>
+    <td align="right" style="padding:5px 0;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:20px;color:#111111;">{{ pay | escape }}</td>
+  </tr>{%- endif -%}
+</table></td></tr>
+{%- if has_h48 or has_express or has_standard -%}<tr><td class="px" style="padding:0 28px 10px 28px;"><div style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:15px;line-height:21px;color:#111111;font-weight:700;padding:0 0 8px 0;">Ihre Lieferung</div>
+    {%- if has_h48 -%}<p style="margin:0 0 10px 0;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:22px;color:#111111;">Express 48 h: Ihr Artikel ist in unserem Lager vorrätig und wird direkt von uns verschickt.</p>{%- endif -%}
+    {%- if has_express -%}<p style="margin:0 0 10px 0;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:22px;color:#111111;">Express: Lieferung in 2 bis 5 Werktagen.</p>{%- endif -%}
+    {%- if has_standard -%}<p style="margin:0 0 10px 0;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:22px;color:#111111;">Standard: Sie erhalten das voraussichtliche Lieferdatum per E-Mail, sobald es feststeht.</p>{%- endif -%}
+    {%- if promised_lines > 1 -%}<p style="margin:0 0 10px 0;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:22px;color:#111111;">Enthält Ihre Bestellung mehrere Artikel, können diese in getrennten Paketen ankommen.</p>{%- endif -%}</td></tr>{%- endif -%}
+<tr><td class="px" style="padding:6px 28px 20px 28px;"><div style="height:1px;line-height:1px;font-size:1px;background:#e7e5e0;">&nbsp;</div>
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:15px;line-height:21px;color:#111111;font-weight:700;padding:18px 0 8px 0;">So geht es weiter</div>
+    {%- if has_express or has_standard -%}<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr>
+        <td width="22" valign="top" style="width:22px;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:22px;color:#6b7280;font-weight:700;">1.</td>
+        <td valign="top" style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:22px;color:#111111;">Wir reservieren Ihren Artikel bei einem geprüften Verkäufer.</td>
+      </tr></table><table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr>
+        <td width="22" valign="top" style="width:22px;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:22px;color:#6b7280;font-weight:700;">2.</td>
+        <td valign="top" style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:22px;color:#111111;">Er durchläuft eine Echtheitsprüfung.</td>
+      </tr></table><table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr>
+        <td width="22" valign="top" style="width:22px;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:22px;color:#6b7280;font-weight:700;">3.</td>
+        <td valign="top" style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:22px;color:#111111;">Wir bereiten den Versand vor und übergeben das Paket dem Versanddienst: Sie erhalten die Sendungsnummer per E-Mail.</td>
+      </tr></table>{%- else -%}<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr>
+        <td width="22" valign="top" style="width:22px;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:22px;color:#6b7280;font-weight:700;">1.</td>
+        <td valign="top" style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:22px;color:#111111;">Wir bereiten Ihre Bestellung vor.</td>
+      </tr></table><table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr>
+        <td width="22" valign="top" style="width:22px;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:22px;color:#6b7280;font-weight:700;">2.</td>
+        <td valign="top" style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:22px;color:#111111;">Sobald sie dem Versanddienst übergeben ist, erhalten Sie die Sendungsnummer per E-Mail.</td>
+      </tr></table>{%- endif -%}</td></tr>
+<tr><td class="px" align="left" style="padding:0 28px 24px 28px;">
+    <table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr>
+      <td align="center" bgcolor="#111111" style="background:#111111;border-radius:10px;">
+        <a href="{{ order_status_url }}" style="display:inline-block;padding:13px 24px;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:15px;line-height:20px;color:#ffffff;font-weight:700;text-decoration:none;">Bestellung ansehen</a>
+      </td>
+    </tr></table>
+  </td></tr>
+{%- if requires_shipping and shipping_address -%}<tr><td class="px" style="padding:0 28px 20px 28px;"><div style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:15px;line-height:21px;color:#111111;font-weight:700;padding:0 0 8px 0;">Lieferadresse</div><div style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:21px;color:#111111;">{{ shipping_address | format_address }}</div></td></tr>{%- endif -%}
+<tr><td class="px" style="padding:0 28px 24px 28px;"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" bgcolor="#f7f6f3" style="background:#f7f6f3;border-radius:12px;"><tr>
+      <td class="half" valign="top" width="50%" style="width:50%;padding:14px 16px;">
+            <div style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:13px;line-height:18px;color:#111111;font-weight:700;">Echtheit geprüft</div>
+            <div style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:13px;line-height:19px;color:#6b7280;padding-top:2px;">Jeder Artikel wird geprüft, bevor er an Sie verschickt wird.</div>
+          </td><td class="half" valign="top" width="50%" style="width:50%;padding:14px 16px;">
+            <div style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:13px;line-height:18px;color:#111111;font-weight:700;">Rückgabe und Umtausch</div>
+            <div style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:13px;line-height:19px;color:#6b7280;padding-top:2px;">Die Bedingungen finden Sie auf unserer Hilfe-Seite.</div>
+          </td>
+    </tr></table></td></tr>
+<tr><td class="px" style="padding:0 28px 26px 28px;"><p style="margin:0 0 10px 0;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:22px;color:#111111;">Vielen Dank für Ihr Vertrauen. Haben Sie eine Frage zu Ihrer Bestellung? Antworten Sie einfach auf diese Nachricht, wir lesen mit.</p><div style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:22px;color:#111111;font-weight:700;">Théo, Gründer von {{ shop.name | escape }}</div></td></tr>
+    </table>
+  </td></tr><tr><td class="px" style="padding:20px 28px 8px 28px;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:12px;line-height:18px;color:#6b7280;">
+    <a href="https://www.resell-lausanne.ch/de/pages/faq" style="color:#6b7280;text-decoration:underline;">Hilfe, Lieferfristen und Rückgabe</a> &middot; <a href="mailto:{{ shop.email }}" style="color:#6b7280;text-decoration:underline;">{{ shop.email }}</a><br/>
+    Resell Lausanne, Chemin de Bas de Plan 6, 1030 Bussigny, Schweiz
+  </td></tr>
+    </table>
+  </td></tr>
+</table>
+</body></html>

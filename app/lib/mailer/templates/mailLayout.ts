@@ -68,7 +68,7 @@ export function mailImageUrl(raw: string | null | undefined): string {
   }
 }
 
-const FONT = "-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif";
+export const MAIL_FONT = "-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif";
 
 function spacer(px: number): string {
   return `<div style="height:${px}px;line-height:${px}px;font-size:${px}px;">&nbsp;</div>`;
@@ -87,9 +87,9 @@ function trackerHtml(t: NonNullable<MailDoc["tracker"]>, b: MailBrand): string {
       const text = on ? b.colors.ink : b.colors.muted;
       return `<td align="center" valign="top" width="${width}%" style="width:${width}%;padding:0 4px;">
         <table role="presentation" cellspacing="0" cellpadding="0" border="0" align="center"><tr>
-          <td align="center" valign="middle" width="28" height="28" bgcolor="${fill}" style="width:28px;height:28px;border-radius:14px;border:1px solid ${border};font-family:${FONT};font-size:13px;line-height:28px;font-weight:700;color:${ink};">${done ? "&#10003;" : n}</td>
+          <td align="center" valign="middle" width="28" height="28" bgcolor="${fill}" style="width:28px;height:28px;border-radius:14px;border:1px solid ${border};font-family:${MAIL_FONT};font-size:13px;line-height:28px;font-weight:700;color:${ink};">${done ? "&#10003;" : n}</td>
         </tr></table>
-        <div style="font-family:${FONT};font-size:12px;line-height:16px;padding-top:8px;color:${text};font-weight:${on ? 700 : 400};">${esc(label)}</div>
+        <div style="font-family:${MAIL_FONT};font-size:12px;line-height:16px;padding-top:8px;color:${text};font-weight:${on ? 700 : 400};">${esc(label)}</div>
       </td>`;
     })
     .join("");
@@ -104,8 +104,8 @@ function productHtml(p: NonNullable<MailDoc["product"]>, b: MailBrand): string {
     .filter(([, value]) => String(value || "").trim())
     .map(
       ([label, value], i, all) => `<tr>
-        <td style="padding:9px 0;${i === all.length - 1 ? "" : `border-bottom:1px solid ${b.colors.line};`}font-family:${FONT};font-size:13px;line-height:18px;color:${b.colors.muted};">${esc(label)}</td>
-        <td align="right" style="padding:9px 0;${i === all.length - 1 ? "" : `border-bottom:1px solid ${b.colors.line};`}font-family:${FONT};font-size:14px;line-height:18px;color:${b.colors.ink};font-weight:600;">${esc(value)}</td>
+        <td style="padding:9px 0;${i === all.length - 1 ? "" : `border-bottom:1px solid ${b.colors.line};`}font-family:${MAIL_FONT};font-size:13px;line-height:18px;color:${b.colors.muted};">${esc(label)}</td>
+        <td align="right" style="padding:9px 0;${i === all.length - 1 ? "" : `border-bottom:1px solid ${b.colors.line};`}font-family:${MAIL_FONT};font-size:14px;line-height:18px;color:${b.colors.ink};font-weight:600;">${esc(value)}</td>
       </tr>`
     )
     .join("");
@@ -120,7 +120,7 @@ function productHtml(p: NonNullable<MailDoc["product"]>, b: MailBrand): string {
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr>
           ${photo}
           <td class="stack" valign="top">
-            <div style="font-family:${FONT};font-size:17px;line-height:23px;color:${b.colors.ink};font-weight:700;padding-bottom:6px;">${esc(p.title)}</div>
+            <div style="font-family:${MAIL_FONT};font-size:17px;line-height:23px;color:${b.colors.ink};font-weight:700;padding-bottom:6px;">${esc(p.title)}</div>
             <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">${rows}</table>
           </td>
         </tr></table>
@@ -129,18 +129,19 @@ function productHtml(p: NonNullable<MailDoc["product"]>, b: MailBrand): string {
   </td></tr>`;
 }
 
-function footerHtml(doc: MailDoc, b: MailBrand): string {
+export function mailFooterHtml(doc: Pick<MailDoc, "lang" | "footnote">, b: MailBrand): string {
   const c = chromeCopy(doc.lang);
   const support = b.supportEmail
     ? ` &middot; <a href="mailto:${esc(b.supportEmail)}" style="color:${b.colors.muted};text-decoration:underline;">${esc(b.supportEmail)}</a>`
     : "";
-  return `<tr><td class="px" style="padding:20px 28px 8px 28px;font-family:${FONT};font-size:12px;line-height:18px;color:${b.colors.muted};">
+  return `<tr><td class="px" style="padding:20px 28px 8px 28px;font-family:${MAIL_FONT};font-size:12px;line-height:18px;color:${b.colors.muted};">
     ${doc.footnote ? `${esc(doc.footnote)}<br/>` : ""}<a href="${esc(faqUrl(b, doc.lang))}" style="color:${b.colors.muted};text-decoration:underline;">${esc(c.helpLink)}</a>${support}<br/>
     ${esc(brandAddressLine(b, doc.lang))}
   </td></tr>`;
 }
 
-function shell(doc: MailDoc, b: MailBrand, inner: string): string {
+/** Outer document. Subject and preheader may hold Liquid when the mail is a Shopify template. */
+export function mailShellHtml(doc: Pick<MailDoc, "lang" | "subject" | "preheader">, b: MailBrand, inner: string): string {
   return `<!doctype html>
 <html lang="${doc.lang}"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
 <meta name="color-scheme" content="light"/><meta name="supported-color-schemes" content="light"/>
@@ -152,6 +153,7 @@ function shell(doc: MailDoc, b: MailBrand, inner: string): string {
     .container{width:100%!important}
     .px{padding-left:18px!important;padding-right:18px!important}
     .stack{display:block!important;width:100%!important;padding-right:0!important}
+    .half{display:block!important;width:auto!important}
     .prod{margin:0 0 14px 0!important}
     .h1{font-size:24px!important;line-height:30px!important}
   }
@@ -172,21 +174,21 @@ function paragraphsHtml(lines: readonly string[], b: MailBrand): string {
   return lines
     .map(
       (p) =>
-        `<p style="margin:0 0 12px 0;font-family:${FONT};font-size:15px;line-height:23px;color:${b.colors.ink};">${esc(p)}</p>`
+        `<p style="margin:0 0 12px 0;font-family:${MAIL_FONT};font-size:15px;line-height:23px;color:${b.colors.ink};">${esc(p)}</p>`
     )
     .join("");
 }
 
 function plainHtml(doc: MailDoc, b: MailBrand): string {
   const body = [doc.greeting, doc.lead, ...(doc.paragraphs ?? [])].filter((p): p is string => Boolean(p && p.trim()));
-  const sign = doc.signature ? `<p style="margin:18px 0 0 0;font-family:${FONT};font-size:15px;line-height:23px;color:${b.colors.ink};white-space:pre-line;">${esc(doc.signature)}</p>` : "";
-  return shell(
+  const sign = doc.signature ? `<p style="margin:18px 0 0 0;font-family:${MAIL_FONT};font-size:15px;line-height:23px;color:${b.colors.ink};white-space:pre-line;">${esc(doc.signature)}</p>` : "";
+  return mailShellHtml(
     doc,
     b,
     `<tr><td class="px" bgcolor="${b.colors.card}" style="background:${b.colors.card};border-radius:14px;padding:30px 28px;">
       ${paragraphsHtml(body, b)}${sign}
     </td></tr>
-    ${footerHtml(doc, b)}`
+    ${mailFooterHtml(doc, b)}`
   );
 }
 
@@ -195,14 +197,14 @@ export function renderMailHtml(doc: MailDoc, brand: MailBrand = mailBrand()): st
   const b = brand;
   const c = chromeCopy(doc.lang);
   const order = doc.orderName
-    ? `<td align="right" valign="middle" style="font-family:${FONT};font-size:13px;line-height:18px;color:${b.colors.muted};">${esc(c.order)} <strong style="color:${b.colors.ink};">${esc(doc.orderName)}</strong></td>`
+    ? `<td align="right" valign="middle" style="font-family:${MAIL_FONT};font-size:13px;line-height:18px;color:${b.colors.muted};">${esc(c.order)} <strong style="color:${b.colors.ink};">${esc(doc.orderName)}</strong></td>`
     : "";
   const header = `<tr><td class="px" style="padding:0 28px 16px 28px;">
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr>
       <td align="left" valign="middle"><a href="${esc(b.homeUrl)}" style="text-decoration:none;">${
         b.logoUrl
-          ? `<img src="${esc(b.logoUrl)}" height="34" alt="${esc(b.name)}" style="display:block;height:34px;width:auto;max-width:220px;font-family:${FONT};font-size:20px;font-weight:800;color:${b.colors.ink};" />`
-          : `<span style="font-family:${FONT};font-size:21px;line-height:28px;font-weight:800;letter-spacing:-.2px;color:${b.colors.ink};">${esc(b.name)}</span>`
+          ? `<img src="${esc(b.logoUrl)}" height="34" alt="${esc(b.name)}" style="display:block;height:34px;width:auto;max-width:220px;font-family:${MAIL_FONT};font-size:20px;font-weight:800;color:${b.colors.ink};" />`
+          : `<span style="font-family:${MAIL_FONT};font-size:21px;line-height:28px;font-weight:800;letter-spacing:-.2px;color:${b.colors.ink};">${esc(b.name)}</span>`
       }</a></td>
       ${order}
     </tr></table>
@@ -211,9 +213,9 @@ export function renderMailHtml(doc: MailDoc, brand: MailBrand = mailBrand()): st
   const band = doc.band
     ? `<tr><td class="px" style="padding:0 28px 20px 28px;">
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border:1px solid ${b.colors.line};border-radius:12px;"><tr><td style="padding:14px 18px;">
-          <div style="font-family:${FONT};font-size:11px;line-height:14px;letter-spacing:.5px;text-transform:uppercase;color:${b.colors.muted};font-weight:700;">${esc(doc.band.label)}</div>
-          <div style="font-family:${FONT};font-size:18px;line-height:25px;color:${b.colors.ink};font-weight:700;padding-top:4px;">${esc(doc.band.value)}</div>
-          ${doc.band.hint ? `<div style="font-family:${FONT};font-size:13px;line-height:19px;color:${b.colors.muted};padding-top:2px;">${esc(doc.band.hint)}</div>` : ""}
+          <div style="font-family:${MAIL_FONT};font-size:11px;line-height:14px;letter-spacing:.5px;text-transform:uppercase;color:${b.colors.muted};font-weight:700;">${esc(doc.band.label)}</div>
+          <div style="font-family:${MAIL_FONT};font-size:18px;line-height:25px;color:${b.colors.ink};font-weight:700;padding-top:4px;">${esc(doc.band.value)}</div>
+          ${doc.band.hint ? `<div style="font-family:${MAIL_FONT};font-size:13px;line-height:19px;color:${b.colors.muted};padding-top:2px;">${esc(doc.band.hint)}</div>` : ""}
         </td></tr></table>
       </td></tr>`
     : "";
@@ -221,9 +223,9 @@ export function renderMailHtml(doc: MailDoc, brand: MailBrand = mailBrand()): st
   const code = doc.code
     ? `<tr><td class="px" style="padding:0 28px 20px 28px;">
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" bgcolor="${b.colors.soft}" style="background:${b.colors.soft};border-radius:12px;"><tr><td align="center" style="padding:16px 18px;">
-          <div style="font-family:${FONT};font-size:12px;line-height:16px;color:${b.colors.muted};">${esc(doc.code.label)}</div>
+          <div style="font-family:${MAIL_FONT};font-size:12px;line-height:16px;color:${b.colors.muted};">${esc(doc.code.label)}</div>
           <div style="font-family:'SFMono-Regular',Menlo,Consolas,monospace;font-size:20px;line-height:28px;letter-spacing:1px;color:${b.colors.ink};font-weight:700;padding-top:4px;">${esc(doc.code.value)}</div>
-          ${doc.code.hint ? `<div style="font-family:${FONT};font-size:12px;line-height:17px;color:${b.colors.muted};padding-top:4px;">${esc(doc.code.hint)}</div>` : ""}
+          ${doc.code.hint ? `<div style="font-family:${MAIL_FONT};font-size:12px;line-height:17px;color:${b.colors.muted};padding-top:4px;">${esc(doc.code.hint)}</div>` : ""}
         </td></tr></table>
       </td></tr>`
     : "";
@@ -232,7 +234,7 @@ export function renderMailHtml(doc: MailDoc, brand: MailBrand = mailBrand()): st
     ? `<tr><td class="px" align="left" style="padding:0 28px 24px 28px;">
         <table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr>
           <td align="center" bgcolor="${b.colors.accent}" style="background:${b.colors.accent};border-radius:10px;">
-            <a href="${esc(doc.cta.href)}" style="display:inline-block;padding:13px 24px;font-family:${FONT};font-size:15px;line-height:20px;font-weight:700;color:${b.colors.onAccent};text-decoration:none;">${esc(doc.cta.label)}</a>
+            <a href="${esc(doc.cta.href)}" style="display:inline-block;padding:13px 24px;font-family:${MAIL_FONT};font-size:15px;line-height:20px;font-weight:700;color:${b.colors.onAccent};text-decoration:none;">${esc(doc.cta.label)}</a>
           </td>
         </tr></table>
       </td></tr>`
@@ -245,12 +247,12 @@ export function renderMailHtml(doc: MailDoc, brand: MailBrand = mailBrand()): st
   const next = doc.next?.lines.length
     ? `<tr><td class="px" style="padding:6px 28px 20px 28px;">
         <div style="height:1px;line-height:1px;font-size:1px;background:${b.colors.line};">&nbsp;</div>
-        <div style="font-family:${FONT};font-size:15px;line-height:21px;color:${b.colors.ink};font-weight:700;padding:18px 0 8px 0;">${esc(doc.next.title)}</div>
+        <div style="font-family:${MAIL_FONT};font-size:15px;line-height:21px;color:${b.colors.ink};font-weight:700;padding:18px 0 8px 0;">${esc(doc.next.title)}</div>
         ${doc.next.lines
           .map(
             (line, i) => `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr>
-              <td width="22" valign="top" style="width:22px;font-family:${FONT};font-size:14px;line-height:22px;color:${b.colors.muted};font-weight:700;">${i + 1}.</td>
-              <td valign="top" style="font-family:${FONT};font-size:14px;line-height:22px;color:${b.colors.ink};">${esc(line)}</td>
+              <td width="22" valign="top" style="width:22px;font-family:${MAIL_FONT};font-size:14px;line-height:22px;color:${b.colors.muted};font-weight:700;">${i + 1}.</td>
+              <td valign="top" style="font-family:${MAIL_FONT};font-size:14px;line-height:22px;color:${b.colors.ink};">${esc(line)}</td>
             </tr></table>`
           )
           .join("")}
@@ -262,9 +264,9 @@ export function renderMailHtml(doc: MailDoc, brand: MailBrand = mailBrand()): st
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" bgcolor="${b.colors.soft}" style="background:${b.colors.soft};border-radius:12px;"><tr>
           ${c.reassurance
             .map(
-              (r) => `<td class="stack" valign="top" width="50%" style="width:50%;padding:14px 16px;">
-                <div style="font-family:${FONT};font-size:13px;line-height:18px;color:${b.colors.ink};font-weight:700;">${esc(r.title)}</div>
-                <div style="font-family:${FONT};font-size:13px;line-height:19px;color:${b.colors.muted};padding-top:2px;">${esc(r.text)}</div>
+              (r) => `<td class="half" valign="top" width="50%" style="width:50%;padding:14px 16px;">
+                <div style="font-family:${MAIL_FONT};font-size:13px;line-height:18px;color:${b.colors.ink};font-weight:700;">${esc(r.title)}</div>
+                <div style="font-family:${MAIL_FONT};font-size:13px;line-height:19px;color:${b.colors.muted};padding-top:2px;">${esc(r.text)}</div>
               </td>`
             )
             .join("")}
@@ -273,15 +275,15 @@ export function renderMailHtml(doc: MailDoc, brand: MailBrand = mailBrand()): st
     : "";
 
   const sign = doc.signature
-    ? `<tr><td class="px" style="padding:0 28px 24px 28px;font-family:${FONT};font-size:15px;line-height:23px;color:${b.colors.ink};white-space:pre-line;">${esc(doc.signature)}</td></tr>`
+    ? `<tr><td class="px" style="padding:0 28px 24px 28px;font-family:${MAIL_FONT};font-size:15px;line-height:23px;color:${b.colors.ink};white-space:pre-line;">${esc(doc.signature)}</td></tr>`
     : "";
 
   const card = `<tr><td bgcolor="${b.colors.card}" style="background:${b.colors.card};border-radius:16px;">
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
       <tr><td class="px" style="padding:30px 28px 18px 28px;">
-        ${doc.greeting ? `<div style="font-family:${FONT};font-size:15px;line-height:22px;color:${b.colors.ink};">${esc(doc.greeting)}</div>${spacer(12)}` : ""}
-        <div class="h1" style="font-family:${FONT};font-size:27px;line-height:33px;font-weight:800;color:${b.colors.ink};">${esc(doc.headline)}</div>
-        ${doc.lead ? `${spacer(8)}<div style="font-family:${FONT};font-size:15px;line-height:23px;color:#374151;">${esc(doc.lead)}</div>` : ""}
+        ${doc.greeting ? `<div style="font-family:${MAIL_FONT};font-size:15px;line-height:22px;color:${b.colors.ink};">${esc(doc.greeting)}</div>${spacer(12)}` : ""}
+        <div class="h1" style="font-family:${MAIL_FONT};font-size:27px;line-height:33px;font-weight:800;color:${b.colors.ink};">${esc(doc.headline)}</div>
+        ${doc.lead ? `${spacer(8)}<div style="font-family:${MAIL_FONT};font-size:15px;line-height:23px;color:#374151;">${esc(doc.lead)}</div>` : ""}
       </td></tr>
       ${band}
       ${doc.tracker ? trackerHtml(doc.tracker, b) : ""}
@@ -295,7 +297,7 @@ export function renderMailHtml(doc: MailDoc, brand: MailBrand = mailBrand()): st
     </table>
   </td></tr>`;
 
-  return shell(doc, b, `${header}${card}${footerHtml(doc, b)}`);
+  return mailShellHtml(doc, b, `${header}${card}${mailFooterHtml(doc, b)}`);
 }
 
 export function renderMailText(doc: MailDoc, brand: MailBrand = mailBrand()): string {

@@ -1,0 +1,95 @@
+{% comment %}
+  Notification Shopify : Commande annulée (en)
+  Objet à coller dans le champ « Objet » :
+  Order {{ name }} cancelled
+  Fichier généré par npm run mails:shopify, ne pas modifier à la main.
+{% endcomment %}
+{%- assign first_name = customer.first_name | default: shipping_address.first_name | default: billing_address.first_name -%}
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
+<meta name="color-scheme" content="light"/><meta name="supported-color-schemes" content="light"/>
+<title>Order {{ name }} cancelled</title>
+<style type="text/css">
+  html,body{margin:0!important;padding:0!important}
+  img{border:0;outline:none;text-decoration:none}
+  @media screen and (max-width:640px){
+    .container{width:100%!important}
+    .px{padding-left:18px!important;padding-right:18px!important}
+    .stack{display:block!important;width:100%!important;padding-right:0!important}
+    .half{display:block!important;width:auto!important}
+    .prod{margin:0 0 14px 0!important}
+    .h1{font-size:24px!important;line-height:30px!important}
+  }
+</style></head>
+<body style="margin:0;padding:0;background:#f3f2ef;">
+<div style="display:none;font-size:1px;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;">Your order is cancelled.</div>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" bgcolor="#f3f2ef" style="background:#f3f2ef;">
+  <tr><td align="center" style="padding:24px 10px 32px 10px;">
+    <table role="presentation" class="container" width="600" cellspacing="0" cellpadding="0" border="0" style="width:600px;max-width:600px;">
+      <tr><td class="px" style="padding:0 28px 16px 28px;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr>
+      <td align="left" valign="middle"><a href="{{ shop.url }}" style="text-decoration:none;"><span style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:21px;line-height:28px;color:#111111;font-weight:800;letter-spacing:-.2px;">{{ shop.name | escape }}</span></a></td>
+      <td align="right" valign="middle" style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:13px;line-height:18px;color:#6b7280;">Order <strong style="color:#111111;">{{ name }}</strong></td>
+    </tr></table>
+  </td></tr><tr><td bgcolor="#ffffff" style="background:#ffffff;border-radius:16px;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+      <tr><td class="px" style="padding:30px 28px 18px 28px;">
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:15px;line-height:22px;color:#111111;">{%- if first_name != blank -%}Hello {{ first_name | escape }},{%- else -%}Hello,{%- endif -%}</div>
+    <div style="height:12px;line-height:12px;font-size:12px;">&nbsp;</div>
+    <div class="h1" style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:27px;line-height:33px;color:#111111;font-weight:800;">Your order is cancelled</div>
+    <div style="height:8px;line-height:8px;font-size:8px;">&nbsp;</div>
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:15px;line-height:23px;color:#374151;">Your order {{ name }} has been cancelled.</div>
+  </td></tr>
+      {%- if financial_status == 'refunded' or financial_status == 'partially_refunded' -%}<tr><td class="px" style="padding:0 28px 10px 28px;"><p style="margin:0 0 10px 0;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:22px;color:#111111;">The amount paid is refunded to the payment method used. Depending on your bank, it appears within 10 working days at most.</p></td></tr>{%- elsif financial_status == 'voided' -%}<tr><td class="px" style="padding:0 28px 10px 28px;"><p style="margin:0 0 10px 0;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:22px;color:#111111;">No amount was charged.</p></td></tr>{%- endif -%}
+<tr><td class="px" style="padding:0 28px 0 28px;"><div style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:15px;line-height:21px;color:#111111;font-weight:700;padding:0 0 8px 0;">Cancelled items</div></td></tr>
+<tr><td class="px" style="padding:0 28px 20px 28px;"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">{%- for line in subtotal_line_items -%}
+{%- assign img = '' -%}
+{%- if line.image -%}
+  {%- assign img = line.image | img_url: 'medium' -%}
+  {%- assign img_start = img | slice: 0, 2 -%}
+  {%- if img_start == '//' -%}{%- assign img = img | prepend: 'https:' -%}{%- endif -%}
+  {%- if img contains '?' -%}{%- assign img = img | append: '&format=jpg' -%}{%- else -%}{%- assign img = img | append: '?format=jpg' -%}{%- endif -%}
+{%- endif -%}
+{%- assign p_est = '' -%}{%- assign p_label = '' -%}{%- assign p_mode = '' -%}
+{%- for prop in line.properties -%}
+  {%- if prop.first == '_estimation_livraison' -%}{%- assign p_est = prop.last | append: '' | strip -%}{%- endif -%}
+  {%- if prop.first == '_delivery' -%}{%- assign p_mode = prop.last | append: '' | downcase -%}{%- endif -%}
+  {%- if prop.first contains 'Mode d' -%}{%- assign p_label = prop.last | append: '' | strip -%}{%- endif -%}
+{%- endfor -%}
+{%- assign p_probe = p_est | append: ' ' | append: p_label | downcase | remove: ' ' -%}
+{%- assign p_label_l = p_label | downcase -%}
+{%- assign promise = '' -%}
+{%- if p_probe contains '48h' -%}{%- assign promise = 'h48' -%}
+{%- elsif p_mode contains 'express' -%}{%- assign promise = 'express' -%}
+{%- elsif p_mode contains 'standard' or p_mode contains 'normal' -%}{%- assign promise = 'standard' -%}
+{%- elsif p_label_l contains 'express' -%}{%- assign promise = 'express' -%}
+{%- elsif p_label_l contains 'standard' or p_label_l contains 'normal' -%}{%- assign promise = 'standard' -%}
+{%- endif -%}
+{%- if promise == 'express' and p_est == '' and p_label == '' -%}
+  {%- assign p_flag = line.variant.metafields.custom.delivery_48h | append: '' | downcase -%}
+  {%- if p_flag == 'true' -%}{%- assign promise = 'h48' -%}{%- endif -%}
+{%- endif -%}
+{%- assign line_title = line.product.title | default: line.title -%}
+<tr><td style="padding:14px 0;border-bottom:1px solid #e7e5e0;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr>
+    {%- if img != '' -%}<td width="76" valign="top" style="width:76px;padding-right:14px;"><img src="{{ img }}" width="76" alt="" style="display:block;width:76px;height:auto;border-radius:8px;border:1px solid #e7e5e0;background:#ffffff;" /></td>{%- endif -%}
+    <td valign="top">
+      <div style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:15px;line-height:21px;color:#111111;font-weight:700;">{{ line_title | escape }}</div>
+      {%- if line.variant.title != blank and line.variant.title != 'Default Title' -%}<div style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:13px;line-height:19px;color:#6b7280;">Size: {{ line.variant.title | escape }}</div>{%- endif -%}
+      {%- if line.quantity > 1 -%}<div style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:13px;line-height:19px;color:#6b7280;">Quantity: {{ line.quantity }}</div>{%- endif -%}
+      
+    </td>
+    <td align="right" valign="top" style="font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:20px;color:#111111;font-weight:600;white-space:nowrap;padding-left:10px;">{{ line.final_line_price | money }}</td>
+  </tr></table>
+</td></tr>
+{%- endfor -%}</table></td></tr>
+<tr><td class="px" style="padding:0 28px 14px 28px;"><p style="margin:0 0 10px 0;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:14px;line-height:22px;color:#111111;">Any question? Reply to this message and we will take care of it.</p></td></tr>
+    </table>
+  </td></tr><tr><td class="px" style="padding:20px 28px 8px 28px;font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:12px;line-height:18px;color:#6b7280;">
+    <a href="https://www.resell-lausanne.ch/en/pages/faq" style="color:#6b7280;text-decoration:underline;">Help, delivery times and returns</a> &middot; <a href="mailto:{{ shop.email }}" style="color:#6b7280;text-decoration:underline;">{{ shop.email }}</a><br/>
+    Resell Lausanne, Chemin de Bas de Plan 6, 1030 Bussigny, Switzerland
+  </td></tr>
+    </table>
+  </td></tr>
+</table>
+</body></html>

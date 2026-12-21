@@ -139,7 +139,7 @@ describe("CANCEL_REFUNDED (no seller found, the pair is refunded)", () => {
 
   it("says what was refunded, never the supplier, and promises nothing else", () => {
     const n = buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "fr", refund);
-    expect(n.subject).toBe("Commande #9999 — votre paire est remboursée");
+    expect(n.subject).toBe("Commande #9999 — votre article est remboursé");
     expect(n.etaLabel).toBe("Remboursement");
     expect(n.etaLine).toBe("CHF 238.00 · jusqu'à 10 jours ouvrés");
     expect(n.activeStepLabel).toBe("Remboursée");
@@ -170,7 +170,7 @@ describe("CANCEL_REFUNDED (no seller found, the pair is refunded)", () => {
   });
 
   it("exists in German and English", () => {
-    expect(buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "de", refund).headline).toBe("Wir haben Ihnen dieses Paar zurückerstattet");
+    expect(buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "de", refund).headline).toBe("Wir haben Ihnen diesen Artikel zurückerstattet");
     expect(buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "en", refund).etaLine).toBe("CHF 238.00 · up to 10 working days");
   });
 

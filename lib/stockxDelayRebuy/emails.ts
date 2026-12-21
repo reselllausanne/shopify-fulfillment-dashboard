@@ -7,7 +7,7 @@ import {
 } from "@/lib/stockxDelayRebuy/narratives";
 import type { DelayNarrativeKind, DelayRebuyCase } from "@/lib/stockxDelayRebuy/types";
 import { chromeCopy, money, titleWithoutSize } from "@/app/lib/mailer/templates/copy";
-import { renderMailHtml, renderMailText, type MailDoc } from "@/app/lib/mailer/templates/layout";
+import { renderMailHtml, renderMailText, type MailDoc } from "@/app/lib/mailer/templates/mailLayout";
 
 export function activeStepIndexFromLabel(label: string, steps: readonly string[] = []): 1 | 2 | 3 | 4 {
   const idx = steps.indexOf(label);
@@ -17,7 +17,7 @@ export function activeStepIndexFromLabel(label: string, steps: readonly string[]
 
 /**
  * Customer mail for a delay, a seller change, a cancelled buy or a refund, as data for the shared layout
- * (app/lib/mailer/templates/layout.ts): greeting, one-line status, date band, order summary, short body.
+ * (app/lib/mailer/templates/mailLayout.ts): greeting, one-line status, date band, order summary, short body.
  */
 export function buildDelayMailDoc(c: DelayRebuyCase, narrative: CustomerNarrative): MailDoc {
   const chrome = chromeCopy(narrative.language);

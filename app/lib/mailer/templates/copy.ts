@@ -38,7 +38,7 @@ const CHROME: Record<MailLanguage, ChromeCopy> = {
     nextTitle: "La suite",
     steps: ["Commande confirmée", "Contrôle d'authenticité", "Préparation de l'envoi", "Remise à La Poste"],
     reassurance: [
-      { title: "Authenticité contrôlée", text: "Chaque paire est vérifiée avant de vous être envoyée." },
+      { title: "Authenticité contrôlée", text: "Chaque article est vérifié avant de vous être envoyé." },
       { title: "Retours et échanges", text: "Les conditions figurent sur notre page d'aide." },
     ],
     team: "L'équipe",
@@ -57,7 +57,7 @@ const CHROME: Record<MailLanguage, ChromeCopy> = {
     nextTitle: "So geht es weiter",
     steps: ["Bestellung bestätigt", "Echtheitsprüfung", "Versandvorbereitung", "Übergabe an die Post"],
     reassurance: [
-      { title: "Echtheit geprüft", text: "Jedes Paar wird geprüft, bevor es an Sie verschickt wird." },
+      { title: "Echtheit geprüft", text: "Jeder Artikel wird geprüft, bevor er an Sie verschickt wird." },
       { title: "Rückgabe und Umtausch", text: "Die Bedingungen finden Sie auf unserer Hilfe-Seite." },
     ],
     team: "Ihr Team von",
@@ -76,7 +76,7 @@ const CHROME: Record<MailLanguage, ChromeCopy> = {
     nextTitle: "What happens next",
     steps: ["Order confirmed", "Authenticity check", "Preparing shipment", "Handed to Swiss Post"],
     reassurance: [
-      { title: "Authenticity checked", text: "Every pair is verified before it is sent to you." },
+      { title: "Authenticity checked", text: "Every item is verified before it is sent to you." },
       { title: "Returns and exchanges", text: "The conditions are on our help page." },
     ],
     team: "The team at",

@@ -88,7 +88,7 @@ const WORDS: Record<MailLanguage, Words> = {
       statusLine: "Même article, même taille. Votre commande reste active.",
       latest: (d) => `au plus tard le ${d}`,
       body: [
-        "Le premier vendeur n'a pas expédié votre paire à temps. Un autre vendeur vérifié la prend en charge, même modèle, même taille.",
+        "Le premier vendeur n'a pas expédié votre article à temps. Un autre vendeur vérifié le prend en charge, même modèle, même taille.",
         "La date de livraison change, elle est indiquée ci-dessus.",
       ],
       next: ["Vous recevez un e-mail automatique à chaque étape.", "Si la date change encore, nous vous écrivons."],
@@ -108,9 +108,9 @@ const WORDS: Record<MailLanguage, Words> = {
       ],
     },
     refunded: {
-      subject: (o) => `Commande ${o} — votre paire est remboursée`,
-      headline: "Nous vous avons remboursé cette paire",
-      statusLine: "Aucun vendeur n'a pu nous la fournir.",
+      subject: (o) => `Commande ${o} — votre article est remboursé`,
+      headline: "Nous vous avons remboursé cet article",
+      statusLine: "Aucun vendeur n'a pu nous le fournir.",
       label: "Remboursement",
       line: (m) => `${m} · jusqu'à 10 jours ouvrés`,
       step: "Remboursée",
@@ -164,7 +164,7 @@ const WORDS: Record<MailLanguage, Words> = {
       statusLine: "Gleicher Artikel, gleiche Grösse. Ihre Bestellung bleibt aktiv.",
       latest: (d) => `spätestens am ${d}`,
       body: [
-        "Der erste Verkäufer hat Ihr Paar nicht rechtzeitig verschickt. Ein anderer geprüfter Verkäufer übernimmt, gleiches Modell, gleiche Grösse.",
+        "Der erste Verkäufer hat Ihren Artikel nicht rechtzeitig verschickt. Ein anderer geprüfter Verkäufer übernimmt, gleiches Modell, gleiche Grösse.",
         "Das Lieferdatum ändert sich, es steht oben.",
       ],
       next: ["Sie erhalten bei jedem Schritt eine automatische E-Mail.", "Ändert sich das Datum noch einmal, schreiben wir Ihnen."],
@@ -184,9 +184,9 @@ const WORDS: Record<MailLanguage, Words> = {
       ],
     },
     refunded: {
-      subject: (o) => `Bestellung ${o} — Ihr Paar wurde zurückerstattet`,
-      headline: "Wir haben Ihnen dieses Paar zurückerstattet",
-      statusLine: "Kein Verkäufer konnte es uns liefern.",
+      subject: (o) => `Bestellung ${o} — Ihr Artikel wurde zurückerstattet`,
+      headline: "Wir haben Ihnen diesen Artikel zurückerstattet",
+      statusLine: "Kein Verkäufer konnte ihn uns liefern.",
       label: "Rückerstattung",
       line: (m) => `${m} · bis zu 10 Werktage`,
       step: "Zurückerstattet",
@@ -240,7 +240,7 @@ const WORDS: Record<MailLanguage, Words> = {
       statusLine: "Same item, same size. Your order stays open.",
       latest: (d) => `by ${d} at the latest`,
       body: [
-        "The first seller did not ship your pair in time. Another verified seller takes over, same model, same size.",
+        "The first seller did not ship your item in time. Another verified seller takes over, same model, same size.",
         "The delivery date changes; it is shown above.",
       ],
       next: ["You get an automatic email at each step.", "If the date changes again, we will email you."],
@@ -260,8 +260,8 @@ const WORDS: Record<MailLanguage, Words> = {
       ],
     },
     refunded: {
-      subject: (o) => `Order ${o} — your pair has been refunded`,
-      headline: "We refunded this pair",
+      subject: (o) => `Order ${o} — your item has been refunded`,
+      headline: "We refunded this item",
       statusLine: "No seller could supply it.",
       label: "Refund",
       line: (m) => `${m} · up to 10 working days`,

@@ -2,7 +2,8 @@
 
 Every mail a Shopify customer gets, who sends it, and where its text lives. Decisions of 2026-12-22:
 formal address everywhere ("vous" / "Sie"), three languages (fr, de, en), no promotion in order mails,
-the supplier is never named.
+the supplier is never named. The texts say "article" / "Artikel" / "item", never "pair": the shop also sells
+clothing and collectibles.
 
 ## Who sends what
 
@@ -14,7 +15,7 @@ the supplier is never named.
 
 ## The app's mails
 
-One layout for all of them: `app/lib/mailer/templates/layout.ts`. A mail is described as data (`MailDoc`);
+One layout for all of them: `app/lib/mailer/templates/mailLayout.ts`. A mail is described as data (`MailDoc`);
 the HTML and the plain-text version both come from that description.
 
 - `brand.ts`: shop name, logo, address, founder's name, colours. A change of shop name is one edit here, or
@@ -35,6 +36,28 @@ the HTML and the plain-text version both come from that description.
 Preview of every mail in the three languages, with made-up orders: `/admin/mails`. Its only action sends
 the sample to the shop's own inbox (`MAIL_PREVIEW_TO`, else `STOCKX_ALERT_EMAIL`). The list is
 `app/lib/mailer/templates/catalog.ts`: a new mail goes there too, so the tests and the preview cover it.
+
+## Shopify's mails
+
+`shopify/notifications/source.ts` writes them as Liquid, in the same look: order confirmation, shipping
+confirmation and update, out for delivery, delivered, refund, cancellation. One complete template per
+language, because Shopify gives a template no language variable and picks the translated copy itself.
+`npm run mails:shopify` writes the files to paste into `shopify/notifications/dist/`; the paste steps
+are in `shopify/notifications/README.md`. A test fails when `dist/` is out of date.
+
+The order confirmation reads the promise of each line with the same rule as `resolveDeliveryPromise()`,
+written in Liquid, and adapts "what happens next": warehouse steps when everything is 48 h stock, seller
+and authenticity steps otherwise. A standard line states no number of days until `standardDays` is set in
+`brand.ts` (`BRAND_STANDARD_DAYS="8-14"` for the app's mails). Measured on 2026-12-22 over 120 days, from
+order to handover to the Post, in working days: standard median 10, three quarters within 13, nine in ten
+within 18.
+
+The preview (`/admin/mails`, group "Mails envoyés par Shopify") renders the templates with liquidjs and a
+made-up order (`shopify/notifications/preview.ts`): close to Shopify, not Shopify. The return
+notifications are not redesigned yet.
+
+Never name a file `layout.ts` under `app/`: Next takes it for a route layout and the build fails. The mail
+layout is `mailLayout.ts` for that reason.
 
 ## Delivery promise: three cases
 

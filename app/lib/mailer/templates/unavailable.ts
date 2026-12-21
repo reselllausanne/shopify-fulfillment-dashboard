@@ -1,7 +1,7 @@
 import type { MailLanguage } from "@/app/lib/mailer/language";
 import { mailBrand, type MailBrand } from "@/app/lib/mailer/templates/brand";
 import { greeting, money, teamSignature } from "@/app/lib/mailer/templates/copy";
-import { renderMail, type MailDoc, type RenderedMail } from "@/app/lib/mailer/templates/layout";
+import { renderMail, type MailDoc, type RenderedMail } from "@/app/lib/mailer/templates/mailLayout";
 
 /**
  * "Item could not be sourced": the customer chooses between a refund and store credit with a bonus.

@@ -7,7 +7,7 @@ import {
   money,
   titleWithoutSize,
 } from "@/app/lib/mailer/templates/copy";
-import { renderMail, type MailDoc, type RenderedMail } from "@/app/lib/mailer/templates/layout";
+import { renderMail, type MailDoc, type RenderedMail } from "@/app/lib/mailer/templates/mailLayout";
 import type { StockXMilestoneEmailInput } from "@/app/lib/mailer/types";
 import type { StockXState } from "@/app/lib/stockxTracking";
 import { resolveSwissPostCustomerTracking } from "@/app/lib/swissPostCustomerTracking";
@@ -93,31 +93,31 @@ type StepCopy = { headline: string; lead: string };
 const STEP_COPY: Record<MailLanguage, Record<string, StepCopy>> = {
   fr: {
     PURCHASE_CONFIRMED: {
-      headline: "Votre paire est commandée",
-      lead: "Nous l'avons commandée auprès d'un vendeur vérifié. Prochaine étape : le contrôle d'authenticité.",
+      headline: "Votre article est commandé",
+      lead: "Nous l'avons commandé auprès d'un vendeur vérifié. Prochaine étape : le contrôle d'authenticité.",
     },
     EXPRESS_CONFIRMED: {
-      headline: "Votre paire est commandée",
+      headline: "Votre article est commandé",
       lead: "Votre commande Express suit un parcours accéléré vers la Suisse.",
     },
     SELLER_SHIPPED_TO_STOCKX: {
-      headline: "Votre paire part au contrôle",
-      lead: "Le vendeur l'a expédiée vers le centre de contrôle d'authenticité.",
+      headline: "Votre article part au contrôle",
+      lead: "Le vendeur l'a expédié vers le centre de contrôle d'authenticité.",
     },
     STOCKX_VERIFIED_AND_SHIPPED: {
       headline: "Contrôle d'authenticité en cours",
-      lead: "Votre paire est examinée avant de partir vers la Suisse.",
+      lead: "Votre article est examiné avant de partir vers la Suisse.",
     },
     DELIVERED_TO_SWISS_DISTRIBUTOR: {
       headline: "Authenticité confirmée",
-      lead: "Votre paire a passé le contrôle. Elle est préparée pour son envoi vers la Suisse.",
+      lead: "Votre article a passé le contrôle. Il est préparé pour son envoi vers la Suisse.",
     },
     EXPRESS_SHIPPED_TO_SWISS: {
-      headline: "Votre paire est en route vers la Suisse",
-      lead: "Elle voyage en acheminement accéléré.",
+      headline: "Votre article est en route vers la Suisse",
+      lead: "Il voyage en acheminement accéléré.",
     },
     EXPRESS_DELIVERED_TO_SWISS: {
-      headline: "Votre paire est arrivée en Suisse",
+      headline: "Votre article est arrivé en Suisse",
       lead: "Nous préparons sa remise à La Poste.",
     },
     CUSTOMER_SHIPPED_LA_POSTE: {
@@ -127,31 +127,31 @@ const STEP_COPY: Record<MailLanguage, Record<string, StepCopy>> = {
   },
   de: {
     PURCHASE_CONFIRMED: {
-      headline: "Ihr Paar ist bestellt",
-      lead: "Wir haben es bei einem geprüften Verkäufer bestellt. Nächster Schritt: die Echtheitsprüfung.",
+      headline: "Ihr Artikel ist bestellt",
+      lead: "Wir haben ihn bei einem geprüften Verkäufer bestellt. Nächster Schritt: die Echtheitsprüfung.",
     },
     EXPRESS_CONFIRMED: {
-      headline: "Ihr Paar ist bestellt",
+      headline: "Ihr Artikel ist bestellt",
       lead: "Ihre Express-Bestellung ist auf dem beschleunigten Weg in die Schweiz.",
     },
     SELLER_SHIPPED_TO_STOCKX: {
-      headline: "Ihr Paar ist unterwegs zur Prüfung",
-      lead: "Der Verkäufer hat es an das Prüfzentrum verschickt.",
+      headline: "Ihr Artikel ist unterwegs zur Prüfung",
+      lead: "Der Verkäufer hat ihn an das Prüfzentrum verschickt.",
     },
     STOCKX_VERIFIED_AND_SHIPPED: {
       headline: "Echtheitsprüfung läuft",
-      lead: "Ihr Paar wird geprüft, bevor es in die Schweiz verschickt wird.",
+      lead: "Ihr Artikel wird geprüft, bevor er in die Schweiz verschickt wird.",
     },
     DELIVERED_TO_SWISS_DISTRIBUTOR: {
       headline: "Echtheit bestätigt",
-      lead: "Ihr Paar hat die Prüfung bestanden. Der Versand in die Schweiz wird vorbereitet.",
+      lead: "Ihr Artikel hat die Prüfung bestanden. Der Versand in die Schweiz wird vorbereitet.",
     },
     EXPRESS_SHIPPED_TO_SWISS: {
-      headline: "Ihr Paar ist unterwegs in die Schweiz",
-      lead: "Es reist auf dem beschleunigten Weg.",
+      headline: "Ihr Artikel ist unterwegs in die Schweiz",
+      lead: "Er reist auf dem beschleunigten Weg.",
     },
     EXPRESS_DELIVERED_TO_SWISS: {
-      headline: "Ihr Paar ist in der Schweiz angekommen",
+      headline: "Ihr Artikel ist in der Schweiz angekommen",
       lead: "Wir bereiten die Übergabe an die Post vor.",
     },
     CUSTOMER_SHIPPED_LA_POSTE: {
@@ -161,31 +161,31 @@ const STEP_COPY: Record<MailLanguage, Record<string, StepCopy>> = {
   },
   en: {
     PURCHASE_CONFIRMED: {
-      headline: "Your pair is ordered",
+      headline: "Your item is ordered",
       lead: "We ordered it from a verified seller. Next step: the authenticity check.",
     },
     EXPRESS_CONFIRMED: {
-      headline: "Your pair is ordered",
+      headline: "Your item is ordered",
       lead: "Your Express order is on the fast route to Switzerland.",
     },
     SELLER_SHIPPED_TO_STOCKX: {
-      headline: "Your pair is on its way to the check",
+      headline: "Your item is on its way to the check",
       lead: "The seller has shipped it to the authenticity centre.",
     },
     STOCKX_VERIFIED_AND_SHIPPED: {
       headline: "Authenticity check in progress",
-      lead: "Your pair is being examined before it leaves for Switzerland.",
+      lead: "Your item is being examined before it leaves for Switzerland.",
     },
     DELIVERED_TO_SWISS_DISTRIBUTOR: {
       headline: "Authenticity confirmed",
-      lead: "Your pair passed the check. It is being prepared for shipment to Switzerland.",
+      lead: "Your item passed the check. It is being prepared for shipment to Switzerland.",
     },
     EXPRESS_SHIPPED_TO_SWISS: {
-      headline: "Your pair is on its way to Switzerland",
+      headline: "Your item is on its way to Switzerland",
       lead: "It is travelling on the fast route.",
     },
     EXPRESS_DELIVERED_TO_SWISS: {
-      headline: "Your pair has arrived in Switzerland",
+      headline: "Your item has arrived in Switzerland",
       lead: "We are preparing the handover to Swiss Post.",
     },
     CUSTOMER_SHIPPED_LA_POSTE: {

@@ -1,7 +1,7 @@
 import type { MailLanguage } from "@/app/lib/mailer/language";
 import { mailBrand, type MailBrand } from "@/app/lib/mailer/templates/brand";
 import { chromeCopy, greeting, money } from "@/app/lib/mailer/templates/copy";
-import { renderMail, type MailDoc, type RenderedMail } from "@/app/lib/mailer/templates/layout";
+import { renderMail, type MailDoc, type RenderedMail } from "@/app/lib/mailer/templates/mailLayout";
 
 /**
  * One mail per refund reason, so the customer reads why the money moves and where it goes.

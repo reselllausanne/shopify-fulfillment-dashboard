@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { MailLanguage } from "@/app/lib/mailer/language";
 import { MAIL_CATALOG, catalogMail } from "@/app/lib/mailer/templates/catalog";
 import { buildFounderNoteMail } from "@/app/lib/mailer/templates/founderNote";
-import { mailImageUrl, renderMail } from "@/app/lib/mailer/templates/layout";
+import { mailImageUrl, renderMail } from "@/app/lib/mailer/templates/mailLayout";
 import { buildRefundMail } from "@/app/lib/mailer/templates/refund";
 
 const LANGS: MailLanguage[] = ["fr", "de", "en"];
@@ -38,7 +38,9 @@ describe("every customer mail, in the three languages", () => {
 
   it("each mail has its own subject: an inbox never shows two identical lines for one order", () => {
     for (const lang of LANGS) {
-      const subjects = MAIL_CATALOG.filter((m) => !m.id.startsWith("step-confirmed") && !m.id.startsWith("exchange")).map((m) => m.render(lang).subject);
+      const subjects = MAIL_CATALOG.filter(
+        (m) => !m.id.startsWith("step-confirmed") && !m.id.startsWith("exchange") && !m.id.startsWith("shopify-order-confirmation-")
+      ).map((m) => m.render(lang).subject);
       expect(new Set(subjects).size).toBe(subjects.length);
     }
   });
@@ -64,14 +66,14 @@ describe("the shop name lives in one place", () => {
 
 describe("order-step mails", () => {
   it("say what just happened in the subject, per step", () => {
-    expect(catalogMail("step-confirmed-standard")!.render("fr").subject).toBe("Commande #8123 — votre paire est commandée");
+    expect(catalogMail("step-confirmed-standard")!.render("fr").subject).toBe("Commande #8123 — votre article est commandé");
     expect(catalogMail("step-verified")!.render("de").subject).toBe("Bestellung #8123 — Echtheit bestätigt");
     expect(catalogMail("step-posted")!.render("en").subject).toBe("Order #8123 — your parcel is with Swiss Post");
   });
 
   it("the first mail no longer claims the pair has arrived at the check", () => {
     const r = catalogMail("step-confirmed-standard")!.render("fr");
-    expect(r.text).toContain("Nous l'avons commandée auprès d'un vendeur vérifié");
+    expect(r.text).toContain("Nous l'avons commandé auprès d'un vendeur vérifié");
     expect(r.text).not.toMatch(/arriv/i);
   });
 

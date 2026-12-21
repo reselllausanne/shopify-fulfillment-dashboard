@@ -13,6 +13,11 @@ export type MailBrand = {
   /** Postal address of the sender, one line, without the country. */
   address: string;
   founderName: string;
+  /**
+   * Usual delivery time of a standard order, in working days, e.g. [7, 12]. Null until the shop owner
+   * gives it (BRAND_STANDARD_DAYS="7-12"): no mail states a window that nobody decided.
+   */
+  standardDays: readonly [number, number] | null;
   colors: {
     canvas: string;
     card: string;
@@ -25,8 +30,10 @@ export type MailBrand = {
   };
 };
 
-function env(name: string, fallback: string): string {
-  const v = String(process.env[name] || "").trim();
+type EnvSource = Record<string, string | undefined>;
+
+function read(source: EnvSource, name: string, fallback: string): string {
+  const v = String(source[name] || "").trim();
   return v || fallback;
 }
 
@@ -35,7 +42,17 @@ function publicUrl(raw: string): string {
   return /^https?:\/\//i.test(v) ? v : `https://${v}`;
 }
 
-export function mailBrand(): MailBrand {
+function dayRange(raw: string): readonly [number, number] | null {
+  const m = raw.match(/^\s*(\d{1,2})\s*[-–]\s*(\d{1,2})\s*$/);
+  if (!m) return null;
+  const min = Number(m[1]);
+  const max = Number(m[2]);
+  return min > 0 && max >= min ? [min, max] : null;
+}
+
+/** `source` is the environment by default; pass `{}` for the shop's built-in settings only. */
+export function mailBrand(source: EnvSource = process.env): MailBrand {
+  const env = (name: string, fallback: string) => read(source, name, fallback);
   return {
     name: env("BRAND_NAME", "Resell Lausanne"),
     homeUrl: publicUrl(env("BRAND_SHOP_URL", "https://www.resell-lausanne.ch")),
@@ -43,6 +60,7 @@ export function mailBrand(): MailBrand {
     supportEmail: env("SUPPORT_EMAIL", env("POSTMARK_FROM_EMAIL", "")),
     address: env("BRAND_ADDRESS", "Chemin de Bas de Plan 6, 1030 Bussigny"),
     founderName: env("BRAND_FOUNDER_NAME", "Théo"),
+    standardDays: dayRange(env("BRAND_STANDARD_DAYS", "")),
     colors: {
       canvas: "#f3f2ef",
       card: "#ffffff",

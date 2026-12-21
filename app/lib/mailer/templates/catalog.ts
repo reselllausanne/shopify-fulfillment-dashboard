@@ -1,6 +1,6 @@
 import type { MailLanguage } from "@/app/lib/mailer/language";
 import { buildFounderNoteMail } from "@/app/lib/mailer/templates/founderNote";
-import type { RenderedMail } from "@/app/lib/mailer/templates/layout";
+import type { RenderedMail } from "@/app/lib/mailer/templates/mailLayout";
 import { buildOrderStepMail } from "@/app/lib/mailer/templates/orderSteps";
 import { buildRefundMail, type RefundMailKind } from "@/app/lib/mailer/templates/refund";
 import { buildUnavailableMail } from "@/app/lib/mailer/templates/unavailable";
@@ -10,7 +10,9 @@ import { buildExchangeMail } from "@/lib/sav/exchangeMail";
 import { buildDelayMailDoc } from "@/lib/stockxDelayRebuy/emails";
 import { buildCustomerNarrative, type RefundMailFacts } from "@/lib/stockxDelayRebuy/narratives";
 import type { DelayNarrativeKind, DelayRebuyCase } from "@/lib/stockxDelayRebuy/types";
-import { renderMail } from "@/app/lib/mailer/templates/layout";
+import { renderMail } from "@/app/lib/mailer/templates/mailLayout";
+import { previewShopifyNotification, type ShopifySampleCase } from "@/shopify/notifications/preview";
+import type { ShopifyNotificationId } from "@/shopify/notifications/source";
 
 /**
  * Every customer mail of the app, each with a made-up order, for the preview page (/admin/mails) and for
@@ -20,7 +22,13 @@ export type CatalogMail = {
   id: string;
   /** Shown to the shop owner, in French. */
   title: string;
-  group: "Étapes de commande" | "Retard et vendeur" | "Remboursements" | "Retours et échanges" | "Relation client";
+  group:
+    | "Étapes de commande"
+    | "Retard et vendeur"
+    | "Remboursements"
+    | "Retours et échanges"
+    | "Relation client"
+    | "Mails envoyés par Shopify";
   /** When the mail goes out, in one sentence. */
   when: string;
   render: (lang: MailLanguage) => RenderedMail;
@@ -129,6 +137,20 @@ function exchange(lang: MailLanguage, split: { due: number; offered: number; cre
   );
   return { subject: m.subject, html: m.htmlBody, text: m.textBody };
 }
+
+/** Shopify's own notifications (shopify/notifications), rendered here with a made-up order. */
+const SHOPIFY_SAMPLES: ReadonlyArray<readonly [ShopifyNotificationId, ShopifySampleCase, string, string]> = [
+  ["order-confirmation", "h48", "Confirmation de commande, Express 48 h", "Juste après l'achat, pour toutes les commandes."],
+  ["order-confirmation", "express", "Confirmation de commande, Express 2 à 5 jours", "Juste après l'achat."],
+  ["order-confirmation", "standard", "Confirmation de commande, standard", "Juste après l'achat."],
+  ["order-confirmation", "mixed", "Confirmation de commande, plusieurs articles", "Un article en 48 h, un en standard, la protection du colis."],
+  ["shipping-confirmation", "standard", "Colis expédié", "Quand le colis est remis au transporteur."],
+  ["shipping-update", "standard", "Suivi mis à jour", "Quand le numéro de suivi change."],
+  ["out-for-delivery", "standard", "En cours de livraison", "Le jour de la livraison (à activer dans Shopify)."],
+  ["delivered", "standard", "Colis livré", "Quand le transporteur annonce la remise (à activer dans Shopify)."],
+  ["order-refund", "standard", "Remboursement", "À chaque remboursement fait dans Shopify."],
+  ["order-canceled", "standard", "Commande annulée", "Quand une commande est annulée dans Shopify."],
+];
 
 export const MAIL_CATALOG: CatalogMail[] = [
   {
@@ -279,6 +301,15 @@ export const MAIL_CATALOG: CatalogMail[] = [
     when: "Une fois, quelques heures après la première commande. Éteint par défaut (FOUNDER_NOTE).",
     render: (l) => buildFounderNoteMail({ lang: l, firstName: FIRST_NAME[l], orderName: "#8123" }),
   },
+  ...SHOPIFY_SAMPLES.map(
+    ([id, kind, title, when]): CatalogMail => ({
+      id: `shopify-${id}${kind === "standard" ? "" : `-${kind}`}`,
+      title,
+      group: "Mails envoyés par Shopify",
+      when,
+      render: (l) => previewShopifyNotification(id, l, kind),
+    })
+  ),
 ];
 
 export function catalogMail(id: string): CatalogMail | null {
