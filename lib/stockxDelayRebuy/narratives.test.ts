@@ -51,7 +51,7 @@ describe("buildCustomerNarrative", () => {
     const n = buildCustomerNarrative(baseCase(), "SUPPLIER_CHANGE_DELAY");
     expect(n.subject).toContain("#9999");
     expect(n.greeting).toBe("Bonjour Alex,");
-    expect(n.headline).toBe("Ça prend plus de temps que prévu");
+    expect(n.headline).toBe("Plus de temps que prévu");
     expect(n.etaLine).toBe("Peut changer");
     expect(n.bodyParagraphs.join(" ")).toMatch(/plus de temps que prévu/i);
     expect(n.bodyParagraphs.join(" ").toLowerCase()).not.toContain("stockx");
@@ -74,9 +74,9 @@ describe("buildCustomerNarrative", () => {
     const n = buildCustomerNarrative(baseCase(), "SUPPLIER_CHANGE_DELAY", "de");
     expect(n.language).toBe("de");
     expect(n.headline).toBe("Dauert länger als geplant");
-    expect(n.greeting).toBe("Hallo Alex,");
+    expect(n.greeting).toBe("Guten Tag Alex,");
     expect(n.bodyParagraphs.join(" ").toLowerCase()).not.toContain("stockx");
-    expect(n.chrome.faqUrl).toContain("/de/pages/faq");
+    expect(buildClientPreviewHtml(baseCase(), n)).toContain("/de/pages/faq");
   });
 
   it("cancel-rebuy uses rebuy ETA window", () => {
@@ -90,8 +90,24 @@ describe("buildCustomerNarrative", () => {
 
   it("express lane is a summary label, not a sentence", () => {
     const n = buildCustomerNarrative(baseCase({ rebuyLane: "EXPRESS" }), "SUPPLIER_CHANGE_DELAY");
-    expect(n.shippingLabel).toBe("Prioritaire");
-    expect(n.bodyParagraphs.join(" ")).not.toMatch(/prioritaire/i);
+    expect(n.shippingLabel).toBe("Express, 2 à 5 jours ouvrés");
+    expect(n.bodyParagraphs.join(" ")).not.toMatch(/express/i);
+  });
+
+  it("the line read on the order wins over the supplier lane: a 48 h pair is never called standard", () => {
+    const n = buildCustomerNarrative(baseCase(), "SUPPLIER_CHANGE_DELAY", "fr", undefined, "h48");
+    expect(n.shippingLabel).toBe("Express 48 h");
+  });
+
+  it("addresses the customer formally in French and German", () => {
+    for (const kind of ["SUPPLIER_CHANGE_DELAY", "ORDER_CANCELED", "SELLER_REPLACED", "CANCEL_REBUY_LEGIT", "CANCEL_REFUNDED"] as const) {
+      const fr = JSON.stringify(buildCustomerNarrative(baseCase(), kind, "fr", { amount: 1, currency: "CHF", orderContinues: true, promoCode: "X" }));
+      const de = JSON.stringify(buildCustomerNarrative(baseCase(), kind, "de", { amount: 1, currency: "CHF", orderContinues: true, promoCode: "X" }));
+      // Whole words only, accents included: "êtes" must not count as "tes".
+      const words = (text: string) => new Set(text.toLowerCase().split(/[^\p{L}]+/u));
+      for (const w of ["tu", "ta", "ton", "tes", "toi", "te"]) expect(words(fr).has(w), `${kind} fr "${w}"`).toBe(false);
+      for (const w of ["du", "dir", "dich", "dein", "deine", "deiner", "deinem", "deinen"]) expect(words(de).has(w), `${kind} de "${w}"`).toBe(false);
+    }
   });
 });
 
@@ -104,9 +120,9 @@ describe("delay mail HTML placement", () => {
     const n = buildCustomerNarrative(c, "SUPPLIER_CHANGE_DELAY");
     const html = buildClientPreviewHtml(c, n);
     const greetingAt = html.indexOf("Bonjour Alex,");
-    const etaAt = html.indexOf("Livraison");
-    const imgAt = html.indexOf('width="200"');
-    const bodyAt = html.indexOf("On suit le dossier");
+    const etaAt = html.indexOf(">Peut changer</div>");
+    const imgAt = html.indexOf('width="168"');
+    const bodyAt = html.indexOf("Nous suivons le dossier");
     expect(greetingAt).toBeGreaterThan(0);
     expect(etaAt).toBeGreaterThan(greetingAt);
     expect(imgAt).toBeGreaterThan(etaAt);
@@ -123,13 +139,13 @@ describe("CANCEL_REFUNDED (no seller found, the pair is refunded)", () => {
 
   it("says what was refunded, never the supplier, and promises nothing else", () => {
     const n = buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "fr", refund);
-    expect(n.subject).toBe("Commande #9999 — ta paire est remboursée");
+    expect(n.subject).toBe("Commande #9999 — votre paire est remboursée");
     expect(n.etaLabel).toBe("Remboursement");
-    expect(n.etaLine).toBe("CHF 238.00 · 3 à 5 jours ouvrés");
+    expect(n.etaLine).toBe("CHF 238.00 · jusqu'à 10 jours ouvrés");
     expect(n.activeStepLabel).toBe("Remboursée");
     const all = n.bodyParagraphs.join(" ");
     expect(all).toContain("CHF 238.00");
-    expect(all).toContain("Le reste de ta commande suit son cours");
+    expect(all).toContain("Le reste de votre commande suit son cours");
     expect(all.toLowerCase()).not.toContain("stockx");
     expect(all).not.toMatch(/nouvelle date|autre vendeur pour toi/i);
   });
@@ -141,22 +157,32 @@ describe("CANCEL_REFUNDED (no seller found, the pair is refunded)", () => {
 
   it("gives the 10 % code when there is one, in each language", () => {
     const fr = buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "fr", { ...refund, promoCode: "EXCUSE-ABCDEFGH" });
-    expect(fr.bodyParagraphs.at(-1)).toBe("Pour nous excuser : le code EXCUSE-ABCDEFGH te donne 10 % sur ta prochaine commande (une fois, valable 6 mois).");
-    expect(buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "de", { ...refund, promoCode: "EXCUSE-X" }).bodyParagraphs.join(" ")).toContain("EXCUSE-X gibt dir 10 %");
-    expect(buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "fr", refund).bodyParagraphs.join(" ")).not.toContain("code");
+    expect(fr.promo).toEqual({
+      label: "Pour nous excuser : 10 % sur votre prochaine commande",
+      code: "EXCUSE-ABCDEFGH",
+      hint: "Utilisable une fois, valable 6 mois",
+    });
+    const html = buildClientPreviewHtml(baseCase(), fr);
+    expect(html).toContain("EXCUSE-ABCDEFGH");
+    expect(html).toContain("10 % sur votre prochaine commande");
+    expect(buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "de", { ...refund, promoCode: "EXCUSE-X" }).promo?.label).toContain("10 % auf Ihre nächste Bestellung");
+    expect(buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "fr", refund).promo).toBeNull();
   });
 
   it("exists in German and English", () => {
-    expect(buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "de", refund).headline).toBe("Wir haben dir dieses Paar zurückerstattet");
-    expect(buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "en", refund).etaLine).toBe("CHF 238.00 · 3 to 5 working days");
+    expect(buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "de", refund).headline).toBe("Wir haben Ihnen dieses Paar zurückerstattet");
+    expect(buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "en", refund).etaLine).toBe("CHF 238.00 · up to 10 working days");
   });
 
   it("the page has no parcel tracker (nothing to follow), the delay page keeps it", () => {
     const refunded = buildClientPreviewHtml(baseCase(), buildCustomerNarrative(baseCase(), "CANCEL_REFUNDED", "fr", refund));
     const delayed = buildClientPreviewHtml(baseCase(), buildCustomerNarrative(baseCase(), "ORDER_CANCELED", "fr"));
-    expect(refunded).not.toContain("Authentification en cours");
-    expect(refunded).toContain("CHF 238.00 · 3 à 5 jours ouvrés");
-    expect(delayed).toContain("Authentification en cours");
+    expect(refunded).not.toContain("Contrôle d&#39;authenticité");
+    expect(refunded).not.toContain("Contrôle d'authenticité");
+    expect(refunded).toContain("CHF 238.00 · jusqu'à 10 jours ouvrés");
+    expect(delayed).toContain("Contrôle d'authenticité");
+    // No picture is loaded from the supplier's servers any more.
+    expect(delayed.toLowerCase()).not.toContain("stockx");
   });
   it("tells the customer a new seller took over, with the new latest date, never naming the supplier", () => {
     const fr = buildCustomerNarrative(baseCase({ etaEnd: new Date("2026-12-28T12:00:00Z") }), "SELLER_REPLACED");

@@ -86,7 +86,7 @@ Wired into `opsAlertsOnly` / AWB opsAlerts path (`lib/stockxDelayRebuy`). Defaul
 
 Dedup: `StockXStatusEvent` keys `CUSTOMER_DELAY_SUPPLIER_CHANGE` / `CUSTOMER_CANCEL_REBUY`. Baseline seed never customer-mails.
 
-Delay / cancel-rebuy mails send Postmark HtmlBody (not the `normal-ship` / `express-ship` TemplateAlias). Layout keeps that chrome — 640px, tracker, summary rows, footer — with purchase-confirm placement: greeting, one-line status, ETA band, product image in the summary, short body under the card. Supplier is never named. TEST: `npx tsx scripts/send-customer-delay-mails-test.ts --order=7602 --to=ops@example.com`.
+Delay / cancel-rebuy mails are rendered with the shared customer layout (`app/lib/mailer/templates`, see `docs/ops/customer-mails.md`): greeting, one-line status, date band, product summary, short body. Supplier is never named. TEST: `npx tsx scripts/send-customer-delay-mails-test.ts --order=7602 --to=ops@example.com`.
 
 **Avoid** crontab `--force-refresh` every few hours while Auth0 is healthy — thrashing cold Chromium elevates Turnstile to interactive checkbox.
 

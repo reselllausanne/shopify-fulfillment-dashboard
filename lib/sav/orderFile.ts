@@ -1,4 +1,5 @@
 import { prisma } from "@/app/lib/prisma";
+import { resolveDeliveryPromise } from "@/app/lib/shopifyLineItemDelivery";
 import { refreshSwissPostTrackingUrl } from "@/app/lib/swissPostCustomerTracking";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { addBusinessDays, PUBLIC_RETURN_FULFILL_TO_DELIVERY_BUSINESS_DAYS } from "@/shopify/returns/returnWindow";
@@ -198,6 +199,7 @@ export async function loadOrderFiles(input: string, opts: { now?: Date; customer
         autoRefundOn: stage === "SUPPLIER_CANCELLED" && !beforeAutoRefund(n.createdAt) ? (autoRefundByLine.get(id) ?? null) : null,
         noAutoRefund: stage === "SUPPLIER_CANCELLED" && beforeAutoRefund(n.createdAt),
         express: Array.isArray(li.customAttributes) && li.customAttributes.some((a: any) => a?.key === "_delivery" && /express/i.test(String(a?.value ?? ""))),
+        deliveryPromise: resolveDeliveryPromise({ customAttributes: Array.isArray(li.customAttributes) ? li.customAttributes : [] }),
         standardUnitPrice: li.variant?.price != null && num(li.variant.price) > 0 ? num(li.variant.price) : null,
       };
     });

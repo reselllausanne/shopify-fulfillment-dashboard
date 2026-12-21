@@ -466,6 +466,7 @@ function OrderCard({ file, actionsEnabled, decidesAlone, openReturnId, onChanged
                 {lineName(l)}
               </span>
               <span className="text-slate-600 dark:text-slate-300">{fmtMoney(l.unitPrice * l.quantity, order.currency)}</span>
+              {l.deliveryPromise === "h48" ? <Chip tone="amber">48 h</Chip> : l.deliveryPromise === "express" ? <Chip tone="amber">Express</Chip> : null}
               <Chip tone={STAGE_TONE[l.stage]}>{stageLabel(l.stage)}</Chip>
               <span className="w-full text-xs text-slate-500 dark:text-slate-400">
                 {l.stage === "SHIPPED" ? (

@@ -43,6 +43,7 @@ const SHORTCUTS: [string, string, string][] = [
   ["/warehouse/partners", "Déposants", "Accords et tarifs"],
   ["/warehouse/partners/accounts", "Comptes", "Accès partenaires"],
   ["/admin/releve-prix", "Prix magasin", "Relevé en boutique"],
+  ["/admin/mails", "Mails clients", "Aperçu des mails envoyés"],
 ];
 
 type Tab = "problemes" | "achats" | "transit" | "retours" | "toutes";

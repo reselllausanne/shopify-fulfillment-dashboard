@@ -1,495 +1,357 @@
 import type { MailLanguage } from "@/app/lib/mailer/language";
+import { chromeCopy, deliveryPromiseLabel, greeting, money } from "@/app/lib/mailer/templates/copy";
+import type { DeliveryPromise } from "@/app/lib/shopifyLineItemDelivery";
 import { formatMailDate } from "@/lib/stockxDelayRebuy/eta";
 import type { DelayNarrativeKind, DelayRebuyCase } from "@/lib/stockxDelayRebuy/types";
-
-export type DelayMailChrome = {
-  lang: MailLanguage;
-  steps: [string, string, string, string];
-  topNote: string;
-  orderWord: string;
-  etaLabel: string;
-  styleId: string;
-  size: string;
-  orderNumber: string;
-  shipping: string;
-  price: string;
-  nextTitle: string;
-  faqIntro: string;
-  faqLink: string;
-  faqUrl: string;
-  rights: string;
-  sender: string;
-  help: string;
-  standard: string;
-  express: string;
-  dateToConfirm: string;
-  etaPrefix: string;
-  product: string;
-  status: string;
-};
-
-const CHROME: Record<MailLanguage, DelayMailChrome> = {
-  fr: {
-    lang: "fr",
-    steps: [
-      "Commande confirmée",
-      "Authentification en cours",
-      "Préparation expédition",
-      "Expédiée via La Poste",
-    ],
-    topNote: "Mise à jour de ta commande.",
-    orderWord: "Commande",
-    etaLabel: "Livraison",
-    styleId: "ID de style",
-    size: "Taille",
-    orderNumber: "Numéro de commande",
-    shipping: "Livraison",
-    price: "Prix",
-    nextTitle: "Et ensuite",
-    faqIntro: "FAQ, délais et retours :",
-    faqLink: "Voir la page d'aide",
-    faqUrl: "https://www.resell-lausanne.ch/pages/faq",
-    rights: "Tous droits réservés.",
-    sender: "Expéditeur : Resell Lausanne, Chemin de Bas de Plan 6, 1030 Bussigny, Suisse.",
-    help: "Besoin d'aide ?",
-    standard: "Standard",
-    express: "Prioritaire",
-    dateToConfirm: "Date à confirmer",
-    etaPrefix: "Arrivée estimée",
-    product: "Produit",
-    status: "Statut",
-  },
-  de: {
-    lang: "de",
-    steps: [
-      "Bestellung bestätigt",
-      "Authentifizierung läuft",
-      "Versand wird vorbereitet",
-      "Unterwegs mit der Schweizerischen Post",
-    ],
-    topNote: "Update zu deiner Bestellung.",
-    orderWord: "Bestellung",
-    etaLabel: "Lieferung",
-    styleId: "Style-ID",
-    size: "Grösse",
-    orderNumber: "Bestellnummer",
-    shipping: "Lieferung",
-    price: "Preis",
-    nextTitle: "Wie weiter",
-    faqIntro: "FAQ, Fristen und Retouren:",
-    faqLink: "Hilfe-Seite öffnen",
-    faqUrl: "https://www.resell-lausanne.ch/de/pages/faq",
-    rights: "Alle Rechte vorbehalten.",
-    sender: "Absender: Resell Lausanne, Chemin de Bas de Plan 6, 1030 Bussigny, Schweiz.",
-    help: "Brauchst du Hilfe?",
-    standard: "Standard",
-    express: "Priorität",
-    dateToConfirm: "Datum folgt",
-    etaPrefix: "Voraussichtliche Ankunft",
-    product: "Produkt",
-    status: "Status",
-  },
-  en: {
-    lang: "en",
-    steps: [
-      "Order confirmed",
-      "Authentication in progress",
-      "Preparing shipment",
-      "Shipped via Swiss Post",
-    ],
-    topNote: "Update on your order.",
-    orderWord: "Order",
-    etaLabel: "Delivery",
-    styleId: "Style ID",
-    size: "Size",
-    orderNumber: "Order number",
-    shipping: "Delivery",
-    price: "Price",
-    nextTitle: "What happens next",
-    faqIntro: "FAQ, delays and returns:",
-    faqLink: "Open help page",
-    faqUrl: "https://www.resell-lausanne.ch/en/pages/faq",
-    rights: "All rights reserved.",
-    sender: "Sender: Resell Lausanne, Chemin de Bas de Plan 6, 1030 Bussigny, Switzerland.",
-    help: "Need help?",
-    standard: "Standard",
-    express: "Priority",
-    dateToConfirm: "Date to be confirmed",
-    etaPrefix: "Estimated arrival",
-    product: "Product",
-    status: "Status",
-  },
-};
-
-export function delayMailChrome(language: MailLanguage = "fr"): DelayMailChrome {
-  return CHROME[language];
-}
 
 export type CustomerNarrative = {
   kind: DelayNarrativeKind;
   language: MailLanguage;
-  chrome: DelayMailChrome;
   subject: string;
-  /** Short status title. Sits above the ETA band, not inside a paragraph. */
+  /** Short status title. Sits above the date band, not inside a paragraph. */
   headline: string;
   /** One sentence under the title. Never the full apology. */
   statusLine: string;
   greeting: string;
-  /** Two short paragraphs under the order summary. */
+  /** Short paragraphs under the order summary. */
   bodyParagraphs: string[];
   nextLines: string[];
   activeStepLabel: string;
   etaLabel: string;
   etaLine: string;
-  /** Standard or Prioritaire — order-summary row, not prose. */
+  /** What the customer paid for: an order-summary row, not prose. */
   shippingLabel: string;
+  /** Apology code of the "refunded" mail, shown in a box of its own. */
+  promo: { label: string; code: string; hint: string } | null;
 };
 
-function greeting(name: string, language: MailLanguage): string {
-  if (language === "de") return name ? `Hallo ${name},` : "Hallo,";
-  if (language === "en") return name ? `Hi ${name},` : "Hi,";
-  return name ? `Bonjour ${name},` : "Bonjour,";
-}
-
-/** Client-facing copy. Never mention StockX. Delay warning does not claim a new purchase. */
 /** What the "refunded" mail needs beyond the case: the money back and whether the rest of the order goes on. */
 export type RefundMailFacts = { amount: number; currency: string; orderContinues: boolean; promoCode?: string | null };
+
+type Block = {
+  subject: (order: string) => string;
+  headline: string;
+  statusLine: string;
+  body: string[];
+  next: string[];
+};
+
+type Words = {
+  canceled: Block & { eta: string };
+  delay: Block & { eta: string };
+  sellerReplaced: Block & { latest: (date: string) => string };
+  rebuy: Block;
+  refunded: {
+    subject: (order: string) => string;
+    headline: string;
+    statusLine: string;
+    label: string;
+    line: (money: string) => string;
+    step: string;
+    searched: (money: string) => string;
+    sorry: string;
+    sorryRestGoesOn: string;
+    next: string[];
+    promoLabel: string;
+    promoHint: string;
+  };
+  fallback: Block;
+};
+
+/** Client-facing copy, formal address. The supplier is never named. The delay warning does not claim a new purchase. */
+const WORDS: Record<MailLanguage, Words> = {
+  fr: {
+    canceled: {
+      subject: (o) => `Commande ${o} — le vendeur n'a pas expédié`,
+      headline: "Le vendeur n'a pas pu expédier",
+      statusLine: "Nous cherchons un autre vendeur pour le même article.",
+      eta: "Nouvelle date à venir",
+      body: [
+        "Le vendeur n'a pas expédié votre commande dans le délai. Cet achat est annulé.",
+        "Nous cherchons un autre vendeur, même article, même taille. Si nous le trouvons, nous vous écrivons avec la nouvelle date. Sinon, vous êtes remboursé sur votre moyen de paiement.",
+      ],
+      next: ["Vous n'avez rien à faire.", "Le prochain e-mail donne la nouvelle date, ou le remboursement."],
+    },
+    delay: {
+      subject: (o) => `Commande ${o} — plus de temps que prévu`,
+      headline: "Plus de temps que prévu",
+      statusLine: "Le vendeur n'a pas encore expédié votre article.",
+      eta: "Peut changer",
+      body: [
+        "Votre commande prend plus de temps que prévu. Nous suivons le dossier et nous vous écrivons si la date de livraison change.",
+      ],
+      next: ["Vous n'avez rien à faire.", "Nous vous écrivons si la date change."],
+    },
+    sellerReplaced: {
+      subject: (o) => `Commande ${o} — nouveau vendeur, nouvelle date`,
+      headline: "Nouveau vendeur trouvé",
+      statusLine: "Même article, même taille. Votre commande reste active.",
+      latest: (d) => `au plus tard le ${d}`,
+      body: [
+        "Le premier vendeur n'a pas expédié votre paire à temps. Un autre vendeur vérifié la prend en charge, même modèle, même taille.",
+        "La date de livraison change, elle est indiquée ci-dessus.",
+      ],
+      next: ["Vous recevez un e-mail automatique à chaque étape.", "Si la date change encore, nous vous écrivons."],
+    },
+    rebuy: {
+      subject: (o) => `Commande ${o} — article remplacé`,
+      headline: "Article remplacé",
+      statusLine: "Même référence recommandée. Nouvelle date ci-dessous.",
+      body: [
+        "Le premier achat n'a pas abouti (vendeur qui n'a pas expédié ou article refusé au contrôle). Nous avons immédiatement commandé le même modèle, même taille, auprès d'un autre vendeur vérifié.",
+        "Nous sommes désolés pour ce contretemps. Votre commande reste active, vous n'avez rien à faire.",
+      ],
+      next: [
+        "Vous recevez un e-mail automatique à chaque étape.",
+        "La nouvelle date de livraison figure ci-dessus.",
+        "Si rien n'est livré 48 h après cette date, écrivez-nous avec votre numéro de commande.",
+      ],
+    },
+    refunded: {
+      subject: (o) => `Commande ${o} — votre paire est remboursée`,
+      headline: "Nous vous avons remboursé cette paire",
+      statusLine: "Aucun vendeur n'a pu nous la fournir.",
+      label: "Remboursement",
+      line: (m) => `${m} · jusqu'à 10 jours ouvrés`,
+      step: "Remboursée",
+      searched: (m) =>
+        `Nous avons cherché un autre vendeur pendant plusieurs jours (même modèle, même taille), sans en trouver. Nous vous avons donc remboursé ${m} sur votre moyen de paiement d'origine.`,
+      sorry: "Nous sommes désolés pour l'attente.",
+      sorryRestGoesOn: "Le reste de votre commande suit son cours. Nous sommes désolés pour l'attente.",
+      next: [
+        "Vous n'avez rien à faire.",
+        "Selon votre banque, le montant apparaît sur votre moyen de paiement d'origine sous 10 jours ouvrés au plus.",
+      ],
+      promoLabel: "Pour nous excuser : 10 % sur votre prochaine commande",
+      promoHint: "Utilisable une fois, valable 6 mois",
+    },
+    fallback: {
+      subject: (o) => `Commande ${o} — mise à jour importante`,
+      headline: "Commande non finalisée",
+      statusLine: "Nous vous recontactons avec une solution.",
+      body: [
+        "Le vendeur n'a pas pu finaliser cette commande. Nous vous recontactons très vite avec un nouvel article ou un remboursement.",
+        "Nous sommes désolés pour ce contretemps.",
+      ],
+      next: [],
+    },
+  },
+  de: {
+    canceled: {
+      subject: (o) => `Bestellung ${o} — Verkäufer hat nicht verschickt`,
+      headline: "Verkäufer hat nicht verschickt",
+      statusLine: "Wir suchen einen anderen Verkäufer für denselben Artikel.",
+      eta: "Neues Datum folgt",
+      body: [
+        "Der Verkäufer hat nicht rechtzeitig verschickt. Dieser Kauf ist annulliert.",
+        "Wir suchen einen anderen Verkäufer, gleiches Modell, gleiche Grösse. Finden wir einen, senden wir Ihnen das neue Datum. Sonst erstatten wir den Betrag auf Ihr Zahlungsmittel zurück.",
+      ],
+      next: ["Sie müssen nichts tun.", "Die nächste E-Mail bringt das neue Datum oder die Rückerstattung."],
+    },
+    delay: {
+      subject: (o) => `Bestellung ${o} — dauert länger als geplant`,
+      headline: "Dauert länger als geplant",
+      statusLine: "Der Verkäufer hat Ihren Artikel noch nicht verschickt.",
+      eta: "Kann sich ändern",
+      body: [
+        "Ihre Bestellung dauert länger als geplant. Wir bleiben dran und schreiben Ihnen, wenn sich das Lieferdatum ändert.",
+      ],
+      next: ["Sie müssen nichts tun.", "Wir schreiben Ihnen, wenn sich das Datum ändert."],
+    },
+    sellerReplaced: {
+      subject: (o) => `Bestellung ${o} — neuer Verkäufer, neues Datum`,
+      headline: "Neuer Verkäufer gefunden",
+      statusLine: "Gleicher Artikel, gleiche Grösse. Ihre Bestellung bleibt aktiv.",
+      latest: (d) => `spätestens am ${d}`,
+      body: [
+        "Der erste Verkäufer hat Ihr Paar nicht rechtzeitig verschickt. Ein anderer geprüfter Verkäufer übernimmt, gleiches Modell, gleiche Grösse.",
+        "Das Lieferdatum ändert sich, es steht oben.",
+      ],
+      next: ["Sie erhalten bei jedem Schritt eine automatische E-Mail.", "Ändert sich das Datum noch einmal, schreiben wir Ihnen."],
+    },
+    rebuy: {
+      subject: (o) => `Bestellung ${o} — Artikel ersetzt`,
+      headline: "Artikel ersetzt",
+      statusLine: "Gleicher Artikel. Neues Datum unten.",
+      body: [
+        "Der erste Kauf ist nicht zustande gekommen (Verkäufer hat nicht verschickt oder Artikel bei der Prüfung abgelehnt). Wir haben sofort dasselbe Modell, dieselbe Grösse, bei einem anderen geprüften Verkäufer bestellt.",
+        "Das tut uns leid. Ihre Bestellung bleibt aktiv, Sie müssen nichts tun.",
+      ],
+      next: [
+        "Sie erhalten bei jedem Schritt eine automatische E-Mail.",
+        "Das neue Lieferdatum steht oben.",
+        "Kommt 48 Stunden danach nichts an, schreiben Sie uns mit Ihrer Bestellnummer.",
+      ],
+    },
+    refunded: {
+      subject: (o) => `Bestellung ${o} — Ihr Paar wurde zurückerstattet`,
+      headline: "Wir haben Ihnen dieses Paar zurückerstattet",
+      statusLine: "Kein Verkäufer konnte es uns liefern.",
+      label: "Rückerstattung",
+      line: (m) => `${m} · bis zu 10 Werktage`,
+      step: "Zurückerstattet",
+      searched: (m) =>
+        `Wir haben mehrere Tage nach einem anderen Verkäufer gesucht (gleiches Modell, gleiche Grösse), leider ohne Erfolg. Deshalb haben wir Ihnen ${m} auf Ihr ursprüngliches Zahlungsmittel zurückerstattet.`,
+      sorry: "Wir entschuldigen uns für das Warten.",
+      sorryRestGoesOn: "Der Rest Ihrer Bestellung läuft normal weiter. Wir entschuldigen uns für das Warten.",
+      next: [
+        "Sie müssen nichts tun.",
+        "Je nach Bank erscheint der Betrag innerhalb von höchstens 10 Werktagen auf Ihrem Zahlungsmittel.",
+      ],
+      promoLabel: "Als Entschuldigung: 10 % auf Ihre nächste Bestellung",
+      promoHint: "Einmal einlösbar, 6 Monate gültig",
+    },
+    fallback: {
+      subject: (o) => `Bestellung ${o} — wichtiges Update`,
+      headline: "Bestellung nicht abgeschlossen",
+      statusLine: "Wir melden uns mit einer Lösung.",
+      body: [
+        "Der Verkäufer konnte diese Bestellung nicht abschliessen. Wir melden uns bald mit einem neuen Artikel oder einer Rückerstattung.",
+        "Das tut uns leid.",
+      ],
+      next: [],
+    },
+  },
+  en: {
+    canceled: {
+      subject: (o) => `Order ${o} — the seller did not ship`,
+      headline: "The seller could not ship",
+      statusLine: "We are looking for another seller for the same item.",
+      eta: "New date to follow",
+      body: [
+        "The seller did not ship your order in time. That purchase is cancelled.",
+        "We are looking for another seller, same item, same size. If we find one, we will email you the new date. If we cannot, you get a refund to your original payment method.",
+      ],
+      next: ["You do not need to do anything.", "The next email brings either the new date or the refund."],
+    },
+    delay: {
+      subject: (o) => `Order ${o} — taking longer than expected`,
+      headline: "Taking longer than expected",
+      statusLine: "The seller has not shipped your item yet.",
+      eta: "May change",
+      body: [
+        "Your order is taking longer than expected. We are following it and will email you if the delivery date changes.",
+      ],
+      next: ["You do not need to do anything.", "We will email you if the date changes."],
+    },
+    sellerReplaced: {
+      subject: (o) => `Order ${o} — new seller, new date`,
+      headline: "New seller found",
+      statusLine: "Same item, same size. Your order stays open.",
+      latest: (d) => `by ${d} at the latest`,
+      body: [
+        "The first seller did not ship your pair in time. Another verified seller takes over, same model, same size.",
+        "The delivery date changes; it is shown above.",
+      ],
+      next: ["You get an automatic email at each step.", "If the date changes again, we will email you."],
+    },
+    rebuy: {
+      subject: (o) => `Order ${o} — item replaced`,
+      headline: "Item replaced",
+      statusLine: "Same item. New date below.",
+      body: [
+        "The first purchase fell through (the seller did not ship, or the item failed the check). We immediately ordered the same model and size from another verified seller.",
+        "We are sorry about the delay. Your order stays open and you do not need to do anything.",
+      ],
+      next: [
+        "You get an automatic email at each step.",
+        "The new delivery date is shown above.",
+        "If nothing arrives 48 hours after that date, write to us with your order number.",
+      ],
+    },
+    refunded: {
+      subject: (o) => `Order ${o} — your pair has been refunded`,
+      headline: "We refunded this pair",
+      statusLine: "No seller could supply it.",
+      label: "Refund",
+      line: (m) => `${m} · up to 10 working days`,
+      step: "Refunded",
+      searched: (m) =>
+        `We looked for another seller for several days (same model, same size) and could not find one. So we refunded ${m} to your original payment method.`,
+      sorry: "We are sorry for the wait.",
+      sorryRestGoesOn: "The rest of your order carries on as planned. We are sorry for the wait.",
+      next: [
+        "You do not need to do anything.",
+        "Depending on your bank, the amount reaches your payment method within 10 working days at most.",
+      ],
+      promoLabel: "To make up for it: 10% off your next order",
+      promoHint: "Single use, valid 6 months",
+    },
+    fallback: {
+      subject: (o) => `Order ${o} — important update`,
+      headline: "Order not completed",
+      statusLine: "We will write again with a solution.",
+      body: [
+        "The seller could not complete this order. We will contact you shortly with a replacement or a refund.",
+        "We are sorry about this.",
+      ],
+      next: [],
+    },
+  },
+};
 
 export function buildCustomerNarrative(
   c: DelayRebuyCase,
   kind: DelayNarrativeKind,
   language: MailLanguage = "fr",
-  refund?: RefundMailFacts
+  refund?: RefundMailFacts,
+  /** What the customer paid for, read on the Shopify line. Without it the supplier lane is the best guess. */
+  promise?: DeliveryPromise | null
 ): CustomerNarrative {
-  const chrome = delayMailChrome(language);
-  const name = (c.customerFirstName || "").trim();
-  const hello = greeting(name, language);
-  const shippingLabel = c.rebuyLane === "EXPRESS" ? chrome.express : chrome.standard;
-  const rebuyEtaRange = `${formatMailDate(c.rebuyEtaStart, language)} – ${formatMailDate(c.rebuyEtaEnd, language)}`;
+  const chrome = chromeCopy(language);
+  const w = WORDS[language];
+  const shippingLabel = deliveryPromiseLabel(promise ?? (c.rebuyLane === "EXPRESS" ? "express" : "standard"), language);
+  const base = {
+    kind,
+    language,
+    greeting: greeting(c.customerFirstName, language),
+    shippingLabel,
+    activeStepLabel: chrome.steps[0] as string,
+    promo: null,
+  };
+  const from = (b: Block, etaLabel: string, etaLine: string): CustomerNarrative => ({
+    ...base,
+    subject: b.subject(c.shopifyOrderName),
+    headline: b.headline,
+    statusLine: b.statusLine,
+    bodyParagraphs: b.body,
+    nextLines: b.next,
+    etaLabel,
+    etaLine,
+  });
 
-  if (kind === "SUPPLIER_CHANGE_DELAY" || kind === "ORDER_CANCELED") {
-    const canceled = kind === "ORDER_CANCELED";
-    const copy = canceled
-      ? language === "de"
-        ? {
-            subject: `Bestellung ${c.shopifyOrderName} — Verkäufer hat nicht verschickt`,
-            headline: "Verkäufer hat nicht verschickt",
-            statusLine: "Wir suchen einen anderen Verkäufer für denselben Artikel.",
-            eta: "Neues Datum folgt",
-            body: [
-              "Der Verkäufer hat nicht rechtzeitig verschickt. Dieser Kauf ist annulliert.",
-              "Wir suchen einen anderen Verkäufer, gleiches Modell, gleiche Grösse. Finden wir einen, schicken wir das neue Datum. Sonst erstatten wir auf dein Zahlungsmittel.",
-            ],
-            next: ["Du musst nichts tun.", "Die nächste E-Mail bringt das neue Datum oder die Rückerstattung."],
-          }
-        : language === "en"
-          ? {
-              subject: `Order ${c.shopifyOrderName} — the seller did not ship`,
-              headline: "The seller could not ship",
-              statusLine: "We're looking for another seller for the same item.",
-              eta: "New date to follow",
-              body: [
-                "The seller did not ship your order in time. That purchase is canceled.",
-                "We're looking for another seller, same item, same size. If we find one, we'll email the new date. If we can't, you get a refund to your original payment method.",
-              ],
-              next: ["You don't need to do anything.", "The next email brings either the new date or the refund."],
-            }
-          : {
-              subject: `Commande ${c.shopifyOrderName} — le vendeur n'a pas expédié`,
-              headline: "Le vendeur n'a pas pu expédier",
-              statusLine: "On cherche un autre vendeur pour le même article.",
-              eta: "Nouvelle date à venir",
-              body: [
-                "Le vendeur n'a pas expédié ta commande dans le délai. Cet achat est annulé.",
-                "On cherche un autre vendeur, même article, même taille. Si on le trouve, on t'écrit avec la nouvelle date. Sinon, tu es remboursé sur ton moyen de paiement.",
-              ],
-              next: ["Tu n'as rien à faire.", "Le prochain e-mail donne la nouvelle date, ou le remboursement."],
-            }
-      : language === "de"
-        ? {
-            subject: `Bestellung ${c.shopifyOrderName} — dauert länger als geplant`,
-            headline: "Dauert länger als geplant",
-            statusLine: "Der Verkäufer hat deinen Artikel noch nicht verschickt.",
-            eta: "Kann sich ändern",
-            body: [
-              "Deine Bestellung dauert länger als geplant. Wir bleiben dran und schreiben dir, wenn sich das Lieferdatum ändert.",
-              "Du musst gerade nichts tun.",
-            ],
-            next: ["Du musst nichts tun.", "Wir schreiben, wenn sich das Datum ändert."],
-          }
-        : language === "en"
-          ? {
-              subject: `Order ${c.shopifyOrderName} — taking longer than expected`,
-              headline: "Taking longer than expected",
-              statusLine: "The seller has not shipped your item yet.",
-              eta: "May change",
-              body: [
-                "Your order is taking longer than expected. We're on it and we'll email you if the delivery date changes.",
-                "You don't need to do anything right now.",
-              ],
-              next: ["You don't need to do anything.", "We'll email you if the date changes."],
-            }
-          : {
-              subject: `Commande ${c.shopifyOrderName} — ça prend plus de temps que prévu`,
-              headline: "Ça prend plus de temps que prévu",
-              statusLine: "Le vendeur n'a pas encore expédié ton article.",
-              eta: "Peut changer",
-              body: [
-                "Ta commande prend plus de temps que prévu. On suit le dossier et on t'écrit si la date de livraison change.",
-                "Tu n'as rien à faire pour l'instant.",
-              ],
-              next: ["Tu n'as rien à faire.", "On t'écrit si la date change."],
-            };
-    return {
-      kind,
-      language,
-      chrome,
-      subject: copy.subject,
-      headline: copy.headline,
-      statusLine: copy.statusLine,
-      greeting: hello,
-      bodyParagraphs: copy.body,
-      nextLines: copy.next,
-      activeStepLabel: chrome.steps[0],
-      etaLabel: chrome.etaLabel,
-      etaLine: copy.eta,
-      shippingLabel,
-    };
-  }
+  if (kind === "ORDER_CANCELED") return from(w.canceled, chrome.delivery, w.canceled.eta);
+  if (kind === "SUPPLIER_CHANGE_DELAY") return from(w.delay, chrome.delivery, w.delay.eta);
 
   if (kind === "SELLER_REPLACED") {
-    const latest = c.etaEnd ? formatMailDate(c.etaEnd, language) : null;
-    const copy =
-      language === "de"
-        ? {
-            subject: `Bestellung ${c.shopifyOrderName} — neuer Verkäufer, neues Datum`,
-            headline: "Neuer Verkäufer gefunden",
-            statusLine: "Gleicher Artikel, gleiche Grösse. Deine Bestellung bleibt aktiv.",
-            eta: latest ? `spätestens am ${latest}` : chrome.dateToConfirm,
-            body: [
-              "Der erste Verkäufer hat dein Paar nicht rechtzeitig verschickt. Ein anderer geprüfter Verkäufer übernimmt, gleiches Modell, gleiche Grösse.",
-              "Das Lieferdatum ändert sich, es steht oben. Du musst nichts tun.",
-            ],
-            next: ["Du erhältst bei jedem Schritt eine automatische E-Mail.", "Ändert sich das Datum noch einmal, schreiben wir dir."],
-          }
-        : language === "en"
-          ? {
-              subject: `Order ${c.shopifyOrderName} — new seller, new date`,
-              headline: "New seller found",
-              statusLine: "Same item, same size. Your order stays open.",
-              eta: latest ? `by ${latest} at the latest` : chrome.dateToConfirm,
-              body: [
-                "The first seller did not ship your pair in time. Another verified seller takes over, same model, same size.",
-                "The delivery date changes; it is shown above. You don't need to do anything.",
-              ],
-              next: ["You get an automatic email at each step.", "If the date changes again, we'll email you."],
-            }
-          : {
-              subject: `Commande ${c.shopifyOrderName} — nouveau vendeur, nouvelle date`,
-              headline: "Nouveau vendeur trouvé",
-              statusLine: "Même article, même taille. Ta commande reste active.",
-              eta: latest ? `au plus tard le ${latest}` : chrome.dateToConfirm,
-              body: [
-                "Le premier vendeur n'a pas expédié ta paire à temps. Un autre vendeur vérifié la prend en charge, même modèle, même taille.",
-                "La date de livraison change, elle est indiquée ci-dessus. Tu n'as rien à faire.",
-              ],
-              next: ["Un e-mail automatique part à chaque étape.", "Si la date change encore, on t'écrit."],
-            };
-    return {
-      kind,
-      language,
-      chrome,
-      subject: copy.subject,
-      headline: copy.headline,
-      statusLine: copy.statusLine,
-      greeting: hello,
-      bodyParagraphs: copy.body,
-      nextLines: copy.next,
-      activeStepLabel: chrome.steps[0],
-      etaLabel: chrome.etaPrefix,
-      etaLine: copy.eta,
-      shippingLabel,
-    };
+    const latest = c.etaEnd ? w.sellerReplaced.latest(formatMailDate(c.etaEnd, language)) : chrome.dateToConfirm;
+    return from(w.sellerReplaced, chrome.estimatedArrival, latest);
   }
 
   if (kind === "CANCEL_REBUY_LEGIT") {
-    const copy =
-      language === "de"
-        ? {
-            subject: `Bestellung ${c.shopifyOrderName} — Artikel ersetzt`,
-            headline: "Artikel ersetzt",
-            statusLine: "Gleicher Artikel. Neues Datum unten.",
-            body: [
-              "Der erste Kauf ist nicht zustande gekommen (Verkäufer hat nicht verschickt oder Artikel bei der Prüfung abgelehnt). Wir haben sofort dasselbe Modell, dieselbe Grösse, bei einem anderen geprüften Verkäufer bestellt.",
-              "Das tut uns leid. Deine Bestellung bleibt aktiv. Du musst nichts tun.",
-            ],
-            next: [
-              "Du erhältst bei jedem Schritt eine automatische E-Mail.",
-              "Das neue Lieferdatum steht oben.",
-              "Kommt 48 Stunden danach nichts an, schreib uns mit deiner Bestellnummer.",
-            ],
-          }
-        : language === "en"
-          ? {
-              subject: `Order ${c.shopifyOrderName} — item replaced`,
-              headline: "Item replaced",
-              statusLine: "Same item. New date below.",
-              body: [
-                "The first purchase fell through (the seller did not ship, or the item failed the check). We immediately ordered the same model and size from another verified seller.",
-                "Sorry about the delay. Your order stays open. Nothing to do on your side.",
-              ],
-              next: [
-                "You get an automatic email at each step.",
-                "The new delivery date is shown above.",
-                "If nothing arrives 48 hours after that date, reply with your order number.",
-              ],
-            }
-          : {
-              subject: `Commande ${c.shopifyOrderName} — article remplacé`,
-              headline: "Article remplacé",
-              statusLine: "Même référence recommandée. Nouvelle date ci-dessous.",
-              body: [
-                "Le premier achat n'a pas abouti (vendeur qui n'a pas expédié ou article refusé au contrôle). Nous avons immédiatement commandé le même modèle, même taille, auprès d'un autre vendeur vérifié.",
-                "Nous sommes désolés pour ce contretemps. Ta commande reste active. Aucune action de ton côté.",
-              ],
-              next: [
-                "Un e-mail automatique part à chaque étape.",
-                "La nouvelle date de livraison figure ci-dessus.",
-                "Si rien n'est livré 48 h après cette date, contacte-nous avec ton numéro de commande.",
-              ],
-            };
-    return {
-      kind,
-      language,
-      chrome,
-      subject: copy.subject,
-      headline: copy.headline,
-      statusLine: copy.statusLine,
-      greeting: hello,
-      bodyParagraphs: copy.body,
-      nextLines: copy.next,
-      activeStepLabel: chrome.steps[0],
-      etaLabel: chrome.etaPrefix,
-      etaLine: rebuyEtaRange,
-      shippingLabel,
-    };
+    const range = `${formatMailDate(c.rebuyEtaStart, language)} – ${formatMailDate(c.rebuyEtaEnd, language)}`;
+    return from(w.rebuy, chrome.estimatedArrival, range);
   }
 
   if (kind === "CANCEL_REFUNDED") {
-    const money = refund ? `${refund.currency} ${refund.amount.toFixed(2)}` : "";
-    const goesOn = refund?.orderContinues ?? false;
-    const copy =
-      language === "de"
-        ? {
-            subject: `Bestellung ${c.shopifyOrderName} — dein Paar wurde zurückerstattet`,
-            headline: "Wir haben dir dieses Paar zurückerstattet",
-            statusLine: "Kein Verkäufer konnte es uns liefern.",
-            label: "Rückerstattung",
-            line: `${money} · 3 bis 5 Werktage`,
-            step: "Zurückerstattet",
-            body: [
-              `Wir haben mehrere Tage nach einem anderen Verkäufer gesucht (gleiches Modell, gleiche Grösse), leider ohne Erfolg. Deshalb haben wir dir ${money} auf dein ursprüngliches Zahlungsmittel zurückerstattet.`,
-              goesOn ? "Der Rest deiner Bestellung läuft normal weiter. Das tut uns leid für das Warten." : "Das tut uns leid für das Warten.",
-            ],
-            next: ["Du musst nichts tun.", "Der Betrag erscheint innerhalb von 3 bis 5 Werktagen auf deinem Zahlungsmittel."],
-          }
-        : language === "en"
-          ? {
-              subject: `Order ${c.shopifyOrderName} — your pair has been refunded`,
-              headline: "We refunded this pair",
-              statusLine: "No seller could supply it.",
-              label: "Refund",
-              line: `${money} · 3 to 5 working days`,
-              step: "Refunded",
-              body: [
-                `We looked for another seller for several days (same model, same size) and could not find one. So we refunded ${money} to your original payment method.`,
-                goesOn ? "The rest of your order carries on as planned. Sorry for the wait." : "Sorry for the wait.",
-              ],
-              next: ["You don't need to do anything.", "The amount reaches your payment method within 3 to 5 working days."],
-            }
-          : {
-              subject: `Commande ${c.shopifyOrderName} — ta paire est remboursée`,
-              headline: "On t'a remboursé cette paire",
-              statusLine: "Aucun vendeur n'a pu nous la fournir.",
-              label: "Remboursement",
-              line: `${money} · 3 à 5 jours ouvrés`,
-              step: "Remboursée",
-              body: [
-                `Nous avons cherché un autre vendeur pendant plusieurs jours (même modèle, même taille), sans en trouver. Nous t'avons donc remboursé ${money} sur ton moyen de paiement d'origine.`,
-                goesOn ? "Le reste de ta commande suit son cours. Désolés pour l'attente." : "Désolés pour l'attente.",
-              ],
-              next: ["Tu n'as rien à faire.", "Le montant arrive sur ton moyen de paiement d'origine sous 3 à 5 jours ouvrés."],
-            };
+    const r = w.refunded;
+    const amount = refund ? money(refund.amount, refund.currency) : "";
     const code = refund?.promoCode?.trim();
-    const promo = code
-      ? language === "de"
-        ? `Als Entschuldigung: ${code} gibt dir 10 % auf deine nächste Bestellung (einmal einlösbar, 6 Monate gültig).`
-        : language === "en"
-          ? `To make up for it: ${code} gives you 10 % off your next order (single use, valid 6 months).`
-          : `Pour nous excuser : le code ${code} te donne 10 % sur ta prochaine commande (une fois, valable 6 mois).`
-      : null;
     return {
-      kind,
-      language,
-      chrome,
-      subject: copy.subject,
-      headline: copy.headline,
-      statusLine: copy.statusLine,
-      greeting: hello,
-      bodyParagraphs: promo ? [...copy.body, promo] : copy.body,
-      nextLines: copy.next,
-      activeStepLabel: copy.step,
-      etaLabel: copy.label,
-      etaLine: copy.line,
-      shippingLabel,
+      ...base,
+      subject: r.subject(c.shopifyOrderName),
+      headline: r.headline,
+      statusLine: r.statusLine,
+      bodyParagraphs: [r.searched(amount), refund?.orderContinues ? r.sorryRestGoesOn : r.sorry],
+      nextLines: r.next,
+      activeStepLabel: r.step,
+      etaLabel: r.label,
+      etaLine: r.line(amount),
+      promo: code ? { label: r.promoLabel, code, hint: r.promoHint } : null,
     };
   }
 
-  const fallback =
-    language === "de"
-      ? {
-          subject: `Bestellung ${c.shopifyOrderName} — wichtiges Update`,
-          headline: "Bestellung nicht abgeschlossen",
-          statusLine: "Wir melden uns mit einer Lösung.",
-          body: [
-            "Der Verkäufer konnte diese Bestellung nicht abschliessen. Wir melden uns bald mit einem neuen Artikel oder einer Rückerstattung.",
-            "Das tut uns leid.",
-          ],
-        }
-      : language === "en"
-        ? {
-            subject: `Order ${c.shopifyOrderName} — important update`,
-            headline: "Order not completed",
-            statusLine: "We'll write again with a solution.",
-            body: [
-              "The seller could not complete this order. We'll contact you shortly with a replacement or a refund.",
-              "Sorry about this.",
-            ],
-          }
-        : {
-            subject: `Commande ${c.shopifyOrderName} — mise à jour importante`,
-            headline: "Commande non finalisée",
-            statusLine: "Nous te recontactons avec une solution.",
-            body: [
-              "Le vendeur n'a pas pu finaliser cette commande. Nous te recontactons très vite avec un nouvel article ou un remboursement.",
-              "Nous sommes désolés pour ce contretemps.",
-            ],
-          };
-  return {
-    kind,
-    language,
-    chrome,
-    subject: fallback.subject,
-    headline: fallback.headline,
-    statusLine: fallback.statusLine,
-    greeting: hello,
-    bodyParagraphs: fallback.body,
-    nextLines: [],
-    activeStepLabel: chrome.steps[0],
-    etaLabel: chrome.etaLabel,
-    etaLine: chrome.dateToConfirm,
-    shippingLabel,
-  };
+  return from(w.fallback, chrome.delivery, chrome.dateToConfirm);
 }
 
 export function fmtPct(pct: number | null): string {

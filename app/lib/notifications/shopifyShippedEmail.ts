@@ -1,6 +1,6 @@
 import { prisma } from "@/app/lib/prisma";
 import { getMailer } from "@/app/lib/mailer";
-import { fetchShopifyCustomerLocale } from "@/app/lib/mailer/orderLocale";
+import { fetchShopifyCustomerLocale, fetchShopifyLineDeliveryPromise } from "@/app/lib/mailer/orderLocale";
 import { CUSTOMER_SHIPPED_LA_POSTE_KEY } from "@/app/lib/stockxStatus";
 import {
   resolveSwissPostCustomerTracking,
@@ -46,7 +46,20 @@ function shippedStates(): StockXState[] {
   }));
 }
 
+/**
+ * Shopify sends its own shipping confirmation for every fulfilment, so customers with a supplier-linked
+ * order get two "shipped" mails. CUSTOMER_SHIPPED_POSTMARK_MAIL=0 stops ours; to be switched off once the
+ * redesigned Shopify template (shopify/notifications) is live. On by default: nothing changes until then.
+ */
+export function customerShippedPostmarkMailEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  const raw = String(env.CUSTOMER_SHIPPED_POSTMARK_MAIL ?? "").trim().toLowerCase();
+  return !(raw === "0" || raw === "off" || raw === "false" || raw === "no");
+}
+
 export async function notifyCustomerShippedViaLaPoste(input: NotifyInput): Promise<NotifyResult> {
+  if (!customerShippedPostmarkMailEnabled()) {
+    return { ok: true, sent: 0, skipped: 1, reason: "shopify_notification_only", errors: [] };
+  }
   const tracking = resolveSwissPostCustomerTracking({
     trackingNumber: input.trackingNumber,
     trackingUrl: input.trackingUrl,
@@ -63,6 +76,7 @@ export async function notifyCustomerShippedViaLaPoste(input: NotifyInput): Promi
       : { shopifyOrderId: { in: orderIds } },
     select: {
       id: true,
+      shopifyLineItemId: true,
       shopifyOrderName: true,
       shopifyProductTitle: true,
       shopifySku: true,
@@ -128,9 +142,11 @@ export async function notifyCustomerShippedViaLaPoste(input: NotifyInput): Promi
     const customerLocale = await fetchShopifyCustomerLocale(
       input.shopifyOrderId
     );
+    const deliveryPromise = await fetchShopifyLineDeliveryPromise(input.shopifyOrderId, match.shopifyLineItemId);
     const sendRes = await mailer.sendStockXMilestoneEmail({
       to,
       customerLocale,
+      deliveryPromise,
       stockxStates: states,
       match: {
         id: match.id,

@@ -48,6 +48,8 @@ export type SavLine = {
   sku?: string | null;
   /** Bought with the express delivery option (line attribute `_delivery`). */
   express?: boolean;
+  /** What the customer was promised on this line: 48 h (pair in our warehouse), express 2 to 5 days, or standard. */
+  deliveryPromise?: "h48" | "express" | "standard" | null;
   /** What one unit costs in standard delivery today (the variant's price): the express price is the unit price paid. */
   standardUnitPrice?: number | null;
   /**

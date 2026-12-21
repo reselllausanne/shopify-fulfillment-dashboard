@@ -6,7 +6,7 @@ import {
 } from "@/app/lib/stockxStatus";
 import { StockXState } from "@/app/lib/stockxTracking";
 import { getMailer } from "@/app/lib/mailer";
-import { fetchShopifyCustomerLocale } from "@/app/lib/mailer/orderLocale";
+import { fetchShopifyCustomerLocale, fetchShopifyLineDeliveryPromise } from "@/app/lib/mailer/orderLocale";
 
 type SendOptions = {
   matchId: string;
@@ -80,6 +80,7 @@ export async function sendMilestoneEmailForMatch({
       id: true,
       createdAt: true,
       shopifyOrderId: true,
+      shopifyLineItemId: true,
       shopifyOrderName: true,
       shopifyCreatedAt: true,
       matchType: true,
@@ -226,9 +227,11 @@ export async function sendMilestoneEmailForMatch({
     };
   }
   const customerLocale = await fetchShopifyCustomerLocale(match.shopifyOrderId);
+  const deliveryPromise = await fetchShopifyLineDeliveryPromise(match.shopifyOrderId, match.shopifyLineItemId);
   const sendRes = await mailer.sendStockXMilestoneEmail({
     to,
     customerLocale,
+    deliveryPromise,
     stockxStates: states,
     match: {
       id: match.id,

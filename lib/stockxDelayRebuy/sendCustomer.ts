@@ -1,7 +1,7 @@
 import { prisma } from "@/app/lib/prisma";
 import { getMailer } from "@/app/lib/mailer";
 import { mailLanguageFromLocale } from "@/app/lib/mailer/language";
-import { fetchShopifyCustomerLocale } from "@/app/lib/mailer/orderLocale";
+import { fetchShopifyCustomerLocale, fetchShopifyLineDeliveryPromise } from "@/app/lib/mailer/orderLocale";
 import { buildDelayRebuyCase } from "@/lib/stockxDelayRebuy/buildCase";
 import {
   buildClientPreviewHtml,
@@ -59,9 +59,8 @@ export type SendCustomerDelayResult = {
 
 /**
  * Shopify customer delay / cancel-rebuy mail (supplier never named).
- * HTML follows normal-ship / express-ship chrome, with purchase-confirm
- * placement: greeting, one-line status, ETA band, product summary, short body.
- * Sent as Postmark HtmlBody so the apology is not dumped into the ship-template hero.
+ * Rendered with the shared customer layout (app/lib/mailer/templates): greeting, one-line status,
+ * date band, product summary, short body.
  * Dedup via StockXStatusEvent.
  */
 export async function sendCustomerDelayMail(
@@ -70,11 +69,13 @@ export async function sendCustomerDelayMail(
   const milestoneKey = CUSTOMER_DELAY_MILESTONE_KEYS[opts.kind];
   const c = await buildDelayRebuyCase(opts.orderMatchId);
   const locale = await fetchShopifyCustomerLocale(c.shopifyOrderId);
+  const promise = await fetchShopifyLineDeliveryPromise(c.shopifyOrderId, c.shopifyLineItemId);
   const narrative = buildCustomerNarrative(
     c,
     opts.kind,
     mailLanguageFromLocale(locale) ?? "fr",
-    opts.refund
+    opts.refund,
+    promise
   );
 
   const event = await prisma.stockXStatusEvent.upsert({
@@ -168,14 +169,7 @@ export async function sendCustomerDelayMail(
   });
 
   if (process.env.STOCKX_DELAY_MAIL_LOG_TEXT === "1") {
-    console.log(
-      testMode
-        ? text.replace(
-            "— Resell Lausanne",
-            `— Resell Lausanne [TEST → ${to}; client serait ${customer || "n/a"}]`
-          )
-        : text
-    );
+    console.log(testMode ? `${text}\n[TEST → ${to}; client serait ${customer || "n/a"}]` : text);
   }
 
   if (!sendRes.ok) {

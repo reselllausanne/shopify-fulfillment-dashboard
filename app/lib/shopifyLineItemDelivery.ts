@@ -1,7 +1,17 @@
 export type ShopifyDeliveryMode = "express" | "standard";
 
+/**
+ * What the customer was promised at checkout. Three cases: the storefront sells "Express 48H" (pair held
+ * in our warehouse) and "Express 2 à 5 jours ouvrés" with the same `_delivery=express`, so the mode alone
+ * cannot tell them apart. For what we say to the customer only: buying and Swiss Post labels keep using
+ * `deliveryMode`.
+ */
+export type DeliveryPromise = "h48" | "express" | "standard";
+
 export type ShopifyLineItemDeliveryInfo = {
   deliveryMode: ShopifyDeliveryMode | null;
+  /** Null when the line carries no delivery attribute at all (old orders, draft orders). */
+  deliveryPromise: DeliveryPromise | null;
   deliveryModeLabel: string | null;
   deliveryEstimate: string | null;
   expressAvailable: boolean | null;
@@ -45,6 +55,30 @@ function normalizeDeliveryMode(raw: string | null | undefined): ShopifyDeliveryM
   return null;
 }
 
+const IS_48H = /48\s*h/i;
+
+/**
+ * The promise shown to the customer on this line. Order of trust: the estimate written on the line at
+ * checkout, then the visible shipping label, then the variant's `custom.delivery_48h` flag (current
+ * state of the stock, so only used when the line itself says express and nothing more).
+ */
+export function resolveDeliveryPromise(input: {
+  customAttributes?: CustomAttribute[] | null;
+  delivery48hMetafield?: string | boolean | null;
+}): DeliveryPromise | null {
+  const attrs = input.customAttributes ?? [];
+  const estimate = attrValue(attrs, "_estimation_livraison") ?? attrValue(attrs, "Estimation livraison");
+  const label = attrValue(attrs, "Mode d'expédition");
+  if ((estimate && IS_48H.test(estimate)) || (label && IS_48H.test(label))) return "h48";
+  const mode = normalizeDeliveryMode(attrValue(attrs, "_delivery")) ?? normalizeDeliveryMode(label);
+  if (mode === "standard") return "standard";
+  if (mode === "express") {
+    const flag = String(input.delivery48hMetafield ?? "").trim().toLowerCase() === "true";
+    return !estimate && !label && flag ? "h48" : "express";
+  }
+  return null;
+}
+
 function parseExpressPriceMetafield(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const trimmed = String(raw).trim();
@@ -78,6 +112,7 @@ export function parseShopifyLineItemDelivery(input: {
   customAttributes?: CustomAttribute[] | null;
   expressAvailableMetafield?: string | null;
   expressPriceMetafield?: string | null;
+  delivery48hMetafield?: string | boolean | null;
 }): ShopifyLineItemDeliveryInfo {
   const attrs = input.customAttributes ?? [];
   const deliveryFromHidden = normalizeDeliveryMode(attrValue(attrs, "_delivery"));
@@ -88,7 +123,13 @@ export function parseShopifyLineItemDelivery(input: {
     attrValue(attrs, "Mode d'expédition") ??
     (deliveryMode === "express" ? "Express" : deliveryMode === "standard" ? "Standard" : null);
 
-  const deliveryEstimate = attrValue(attrs, "Estimation livraison");
+  // The storefront writes the hidden `_estimation_livraison`; the older visible key is kept as a fallback.
+  const deliveryEstimate =
+    attrValue(attrs, "_estimation_livraison") ?? attrValue(attrs, "Estimation livraison");
+  const deliveryPromise = resolveDeliveryPromise({
+    customAttributes: attrs,
+    delivery48hMetafield: input.delivery48hMetafield,
+  });
 
   const expressPriceFromAttr = attrValue(attrs, "_express_price");
   const variantExpressPrice = parseExpressPriceMetafield(input.expressPriceMetafield);
@@ -105,6 +146,7 @@ export function parseShopifyLineItemDelivery(input: {
 
   return {
     deliveryMode,
+    deliveryPromise,
     deliveryModeLabel,
     deliveryEstimate,
     expressAvailable,

@@ -1,4 +1,7 @@
 import type { MailLanguage } from "@/app/lib/mailer/language";
+import { mailBrand } from "@/app/lib/mailer/templates/brand";
+import { greeting, teamSignature } from "@/app/lib/mailer/templates/copy";
+import { renderMail } from "@/app/lib/mailer/templates/layout";
 import type { ExchangeSplit } from "@/shopify/returns/exchangeOffer";
 
 /**
@@ -22,9 +25,7 @@ export type ExchangeMail = { subject: string; textBody: string; htmlBody: string
 
 const amt = (n: number, currency: string) => `${currency} ${n.toFixed(2)}`;
 
-const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-
-function lines(f: ExchangeMailFacts, lang: MailLanguage): { subject: string; hello: string; body: string[]; sign: string } {
+function lines(f: ExchangeMailFacts, lang: MailLanguage): { subject: string; headline: string; body: string[] } {
   const { split, currency } = f;
   if (lang === "de") {
     const money = split.due > 0
@@ -36,13 +37,12 @@ function lines(f: ExchangeMailFacts, lang: MailLanguage): { subject: string; hel
           : `Der Umtausch ist kostenlos.`;
     return {
       subject: `Ihr Grössenumtausch – Bestellung ${f.orderName}`,
-      hello: f.firstName ? `Guten Tag ${f.firstName}` : "Guten Tag",
+      headline: "Ihr Umtausch ist erfasst",
       body: [
-        `Ihr Umtausch ist erfasst: ${f.product}, Grösse ${f.newSize}${f.oldSize ? ` anstelle von Grösse ${f.oldSize}` : ""}.`,
+        `${f.product}, Grösse ${f.newSize}${f.oldSize ? ` anstelle von Grösse ${f.oldSize}` : ""}.`,
         money,
         `Bitte senden Sie uns das Paar mit dem Rücksendeetikett zurück${f.newLabelSent ? ", das Sie in einer separaten E-Mail erhalten" : ", das Sie bereits erhalten haben"}. Sobald es bei uns eingetroffen und geprüft ist, bestellen wir die neue Grösse und Sie erhalten die Sendungsverfolgung per E-Mail.`,
       ],
-      sign: "Ihr Team von Resell Lausanne",
     };
   }
   if (lang === "en") {
@@ -55,13 +55,12 @@ function lines(f: ExchangeMailFacts, lang: MailLanguage): { subject: string; hel
           : `The exchange is free of charge.`;
     return {
       subject: `Your size exchange – order ${f.orderName}`,
-      hello: f.firstName ? `Hello ${f.firstName}` : "Hello",
+      headline: "Your exchange is recorded",
       body: [
-        `Your exchange is recorded: ${f.product}, size ${f.newSize}${f.oldSize ? ` instead of size ${f.oldSize}` : ""}.`,
+        `${f.product}, size ${f.newSize}${f.oldSize ? ` instead of size ${f.oldSize}` : ""}.`,
         money,
         `Please send the pair back with the return label${f.newLabelSent ? " you receive in a separate email" : " you already received"}. As soon as it has arrived and been checked, we order the new size and you get the tracking by email.`,
       ],
-      sign: "The Resell Lausanne team",
     };
   }
   const money = split.due > 0
@@ -73,25 +72,34 @@ function lines(f: ExchangeMailFacts, lang: MailLanguage): { subject: string; hel
         : `L'échange est sans frais.`;
   return {
     subject: `Votre échange de taille – commande ${f.orderName}`,
-    hello: f.firstName ? `Bonjour ${f.firstName}` : "Bonjour",
+    headline: "Votre échange est enregistré",
     body: [
-      `Votre échange est enregistré : ${f.product}, taille ${f.newSize}${f.oldSize ? ` à la place de la taille ${f.oldSize}` : ""}.`,
+      `${f.product}, taille ${f.newSize}${f.oldSize ? ` à la place de la taille ${f.oldSize}` : ""}.`,
       money,
       `Renvoyez-nous la paire avec l'étiquette de retour${f.newLabelSent ? " que vous recevez par un mail séparé" : " que vous avez déjà reçue"}. Dès qu'elle est arrivée et contrôlée chez nous, nous commandons la nouvelle taille et vous recevez le suivi par mail.`,
     ],
-    sign: "L'équipe Resell Lausanne",
   };
 }
 
 export function buildExchangeMail(f: ExchangeMailFacts, lang: MailLanguage): ExchangeMail {
   const l = lines(f, lang);
-  const textBody = [`${l.hello},`, "", ...l.body.flatMap((p) => [p, ""]), l.sign].join("\n");
-  const htmlBody = `<div style="font-family:-apple-system,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.5;color:#1a1a1a;max-width:560px">
-<p>${esc(l.hello)},</p>
-${l.body.map((p) => `<p>${esc(p)}</p>`).join("\n")}
-<p>${esc(l.sign)}</p>
-</div>`;
-  return { subject: l.subject, textBody, htmlBody };
+  const [summary, ...rest] = l.body;
+  const brand = mailBrand();
+  const mail = renderMail(
+    {
+      lang,
+      subject: l.subject,
+      preheader: summary,
+      orderName: f.orderName,
+      greeting: greeting(f.firstName, lang),
+      headline: l.headline,
+      lead: summary,
+      paragraphs: rest,
+      signature: teamSignature(brand.name, lang),
+    },
+    brand
+  );
+  return { subject: mail.subject, textBody: mail.text, htmlBody: mail.html };
 }
 
 export type ExchangeMailSender = (to: string, mail: ExchangeMail) => Promise<{ sent: boolean; reason?: string }>;
