@@ -3342,6 +3342,7 @@ def get_product_seo(product_id):
         vendor
         productType
         seo { title description }
+        contentVersion: metafield(namespace: "custom", key: "content_version") { value }
         media(first: 50) {
           nodes {
             id
@@ -3432,6 +3433,11 @@ def sync_product_listing_enrichment(product_id, title, brand=None, product_type=
         return summary
 
     product = get_product_seo(product_id) or {}
+    # Texts written by the product page generator (shopify/content) carry this mark:
+    # their Google title, description and alt texts are never replaced by the templates, forced pass included.
+    if ((product.get("contentVersion") or {}).get("value") or "").strip():
+        summary["skipped"].append("generated_content")
+        return summary
     current_seo = product.get("seo") or {}
     cur_title = str(current_seo.get("title") or "").strip()
     cur_desc = str(current_seo.get("description") or "").strip()
