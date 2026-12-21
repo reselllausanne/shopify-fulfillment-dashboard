@@ -111,6 +111,7 @@ const ADMIN: NavGroup = {
       title: "Achats",
       links: [
         { label: "À acheter", href: "/admin/achats" },
+        { label: "Scanner magasin", href: "/aubonne/scanner" },
         { label: "Commandes fournisseur", href: "/admin/fournisseurs" },
         { label: "Prix magasin", href: "/admin/releve-prix" },
         { label: "Prix du stock", href: "/admin/prix-stock" },
@@ -216,7 +217,6 @@ const LEGACY: NavGroup = {
       links: [
         { label: "Sites scrapés", href: "/scraper" },
         { label: "Nike Aubonne", href: "/aubonne" },
-        { label: "Scanner Aubonne", href: "/aubonne/scanner" },
       ],
     },
     {
