@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { OpenOrdersAnswer } from "@/app/api/admin/open-orders/route";
 import { ReturnFileLine } from "@/app/sav/_components/ReturnFileLine";
 import { TaskItem } from "@/app/sav/_components/TaskItem";
@@ -24,9 +24,9 @@ import type { PortalStatus } from "@/lib/galaxus/portalDownload";
 import type { PortalSummary } from "@/lib/galaxus/portalReports";
 
 /**
- * The owner's home, in reading order: what stopped running (Systèmes), what waits for him (one card per pile,
- * the pile opens below), the figures (sales and margin, the warehouse as a depositor would see it), and the
- * tools. Only piles he handles himself are here: packing belongs to the warehouse, a pair already with the
+ * The owner's home, in reading order: what stopped running (Systèmes), what waits for him (one card per pile),
+ * the figures (sales and margin, the warehouse as a depositor would see it), the tools, then the list of the pile
+ * chosen above (long lists stay at the bottom so the head of the page always fits on one screen). Only piles he handles himself are here: packing belongs to the warehouse, a pair already with the
  * customer is never a problem, the SAV decides alone inside Gorgias and its order file.
  */
 
@@ -187,7 +187,11 @@ export default function AdminDashboard() {
   const readAt = todo.data?.at ? TIME.format(new Date(todo.data.at)) : null;
   const todoError = todo.error ? (todo.error instanceof Error ? todo.error.message : String(todo.error)) : null;
 
-  const open = (v: View) => () => setView(v);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const open = (v: View) => () => {
+    setView(v);
+    requestAnimationFrame(() => listRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  };
 
   return (
     <div className="mx-auto max-w-6xl space-y-4 p-4">
@@ -241,6 +245,26 @@ export default function AdminDashboard() {
         <Pile label="Toutes" count={orders.data ? orders.data.rows.length : null} tone="slate" hint="Commandes ouvertes" active={view === "toutes"} onClick={open("toutes")} />
       </nav>
 
+      <MarginTiles />
+
+      <section className="space-y-2" aria-label="Stock">
+        <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Stock de l&apos;entrepôt</h2>
+        <StockTiles />
+      </section>
+
+      <nav aria-label="Outils" className="space-y-2">
+        <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Outils</h2>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+          {TOOLS.map(([href, label, hint]) => (
+            <Link key={href} href={href} className={`${cardCls} block !p-3 transition hover:border-slate-400 dark:hover:border-slate-500`}>
+              <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">{label}</span>
+              <span className="block text-xs text-slate-500 dark:text-slate-400">{hint}</span>
+            </Link>
+          ))}
+        </div>
+      </nav>
+
+      <div ref={listRef} className="scroll-mt-4 space-y-4">
       {view === "problemes" ? (
         <Section
           title="Problèmes"
@@ -305,27 +329,7 @@ export default function AdminDashboard() {
         </>
       ) : null}
 
-      <section className="space-y-2" aria-label="Ventes et marge">
-        <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Ventes et marge</h2>
-        <MarginTiles />
-      </section>
-
-      <section className="space-y-2" aria-label="Stock">
-        <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Stock de l&apos;entrepôt</h2>
-        <StockTiles />
-      </section>
-
-      <nav aria-label="Outils" className="space-y-2">
-        <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Outils</h2>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-          {TOOLS.map(([href, label, hint]) => (
-            <Link key={href} href={href} className={`${cardCls} block !p-3 transition hover:border-slate-400 dark:hover:border-slate-500`}>
-              <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">{label}</span>
-              <span className="block text-xs text-slate-500 dark:text-slate-400">{hint}</span>
-            </Link>
-          ))}
-        </div>
-      </nav>
+      </div>
     </div>
   );
 }

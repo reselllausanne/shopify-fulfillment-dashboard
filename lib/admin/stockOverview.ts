@@ -6,15 +6,8 @@ import { prisma } from "@/app/lib/prisma";
  * Counts only, indexed tables, every read soft: a missing table gives null, never an error page.
  */
 
-export type GalaxusStateCount = { state: string; barcodes: number; pairs: number };
-
-export type StockOverview = {
-  at: string;
-  present: { own: number; partner: number };
-  /** null: the catalogue table is absent or never filled (the pass did not run yet). */
-  galaxus: { states: GalaxusStateCount[]; checkedAt: string | null; topReason: string | null } | null;
-  sold: { own7: number; own30: number; partner7: number; partner30: number; ownRevenue30Chf: number };
-};
+import type { StockOverview } from "./stockShape";
+export { galaxusSplit, type GalaxusStateCount, type StockOverview } from "./stockShape";
 
 type Query = <T = unknown>(sql: string, params?: unknown[]) => Promise<T[]>;
 
@@ -76,15 +69,4 @@ export async function readStockOverview(q: Query = defaultQuery, now = new Date(
     }),
   ]);
   return { at: now.toISOString(), present, galaxus, sold };
-}
-
-/** Pairs Galaxus sells, and pairs it does not, from the state counts. */
-export function galaxusSplit(states: GalaxusStateCount[] | null | undefined): { live: number; notLive: number } {
-  let live = 0;
-  let notLive = 0;
-  for (const s of states ?? []) {
-    if (s.state === "LIVE") live += s.pairs;
-    else notLive += s.pairs;
-  }
-  return { live, notLive };
 }

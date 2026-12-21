@@ -2,8 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import type { StockOverview } from "@/lib/admin/stockOverview";
-import { galaxusSplit } from "@/lib/admin/stockOverview";
+import { galaxusSplit, type StockOverview } from "@/lib/admin/stockShape";
 import { cardCls } from "@/app/sav/_components/ui";
 import { usePoll } from "./usePoll";
 
@@ -49,7 +48,7 @@ export function StockTiles() {
     fetch("/api/warehouse/own-prices?only=UNPRICED&limit=1", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((b) => {
-        if (!cancelled) setUnpriced(typeof b?.total === "number" ? b.total : null);
+        if (!cancelled) setUnpriced(typeof b?.data?.total === "number" ? b.data.total : null);
       })
       .catch(() => undefined);
     return () => {
@@ -81,7 +80,7 @@ export function StockTiles() {
         href="/admin/prix-stock"
       />
       <Tile label="Vendues 7 j / 30 j" value={`${NUM.format(data.sold.own7 + data.sold.partner7)} / ${NUM.format(data.sold.own30 + data.sold.partner30)}`} hint={`à nous ${data.sold.own30} sur 30 j · ${NUM.format(data.sold.ownRevenue30Chf)} CHF encaissés`} href="/admin/prix-stock?vue=ventes" />
-      <Tile label="Nos lignes sans prix" value={unpriced == null ? "—" : NUM.format(unpriced)} hint={unpriced ? "elles partent au prix catalogue" : "tout a un prix"} tone={unpriced ? "amber" : "slate"} href="/admin/prix-stock?only=UNPRICED" />
+      <Tile label="Nos lignes sans prix" value={unpriced == null ? "—" : NUM.format(unpriced)} hint={unpriced == null ? "illisible pour l'instant" : unpriced > 0 ? "elles partent au prix catalogue" : "tout a un prix"} tone={unpriced ? "amber" : "slate"} href="/admin/prix-stock?only=UNPRICED" />
     </div>
   );
 }
