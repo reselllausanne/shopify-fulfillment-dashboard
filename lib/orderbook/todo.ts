@@ -6,6 +6,7 @@ import { LATE_SUPPLY_AFTER_DAYS } from "@/lib/sav/today";
 import { BLOCKED_AFTER_DAYS, NO_TRACKING_AFTER_DAYS } from "@/lib/warehouse/shipping";
 import { allocateShelf, productKey, type Allocation, type Shelf } from "./allocation";
 import { listOpenUnits, type BookDb, type BookUnit } from "./book";
+import { loadElsewhereTags, type ElsewhereTag } from "./elsewhereTag";
 import { gtinCodeKey } from "./rules";
 import { loadShelf } from "./shelf";
 import { wordFor, type StockxWord } from "./stockxSync";
@@ -23,6 +24,8 @@ export type TodoIssue = { kind: TodoIssueKind; text: string };
 export type TodoTask = {
   type: OpsTaskType;
   reason: string;
+  /** The buyer's reason code behind `reason` ("too_expensive", "rebuy_no_sellers"…). */
+  code: string;
   explanation: string;
   suggestedAction: string;
   actions: OpsAction[];
@@ -45,6 +48,8 @@ export type TodoVerdict = {
   at: string;
   status: string;
   reason: string | null;
+  /** The buyer's reason code behind `reason` ("margin", "oos_no_ask"…). */
+  code: string | null;
   detail: string | null;
   source: string;
   cheapestChf: number | null;
@@ -91,6 +96,8 @@ export type TodoUnit = {
   excludedWord: string | null;
   /** The StockX purchase behind this unit, when there is one. */
   stockx: TodoStockx | null;
+  /** To buy or to rebuy: where else the pair was seen (a shop, GOAT), from the stored searches. Null: nothing known. */
+  elsewhere: ElsewhereTag | null;
 };
 
 /** The units to buy of one article and size, as one line: "× 8". */
@@ -189,6 +196,7 @@ function toTask(t: OpsTaskDto): TodoTask {
   return {
     type: t.type,
     reason: reasonWords(t.reason),
+    code: t.reason,
     explanation: t.explanation,
     suggestedAction: t.suggestedAction,
     actions: t.actions,
@@ -202,7 +210,7 @@ function toTask(t: OpsTaskDto): TodoTask {
     gapPct: t.numbers?.gapPct ?? null,
     stockxOrderNumber: t.stockxOrderNumber,
     lastVerdictAt: t.history?.[0]?.at ?? null,
-    history: (t.history ?? []).slice(0, 12).map((h) => ({ at: h.at, status: h.status, reason: h.reason ? reasonWords(h.reason) : null, detail: h.detail, source: h.source, cheapestChf: h.cheapestChf, lane: h.chosenLane, pageTotalChf: h.pageTotalChf })),
+    history: (t.history ?? []).slice(0, 12).map((h) => ({ at: h.at, status: h.status, reason: h.reason ? reasonWords(h.reason) : null, code: h.reason ?? null, detail: h.detail, source: h.source, cheapestChf: h.cheapestChf, lane: h.chosenLane, pageTotalChf: h.pageTotalChf })),
   };
 }
 
@@ -317,7 +325,8 @@ export async function findRestock(db: BookDb, now: Date = new Date()): Promise<T
   return groupToBuy(rows, allocation).filter((g) => g.oversold > 0);
 }
 
-export async function buildTodo(db: BookDb, now: Date = new Date()): Promise<TodoResult> {
+/** `elsewhere` false: no tag read (the background fill reads the list to know what to search). */
+export async function buildTodo(db: BookDb, now: Date = new Date(), opts: { elsewhere?: boolean } = {}): Promise<TodoResult> {
   const warnings: string[] = [];
   let idx = indexTasks([]);
   let buyer: OpsBuyerStatusDto | null = null;
@@ -371,8 +380,12 @@ export async function buildTodo(db: BookDb, now: Date = new Date()): Promise<Tod
       task: taskFor(u, idx),
       excludedWord: isStockxAutoBuyExcluded({ title: u.productName, sku: u.sku }).keyword ?? null,
       stockx: null,
+      elsewhere: null,
     });
   }
+  // Where else the pairs to buy were seen: stored searches only, a short read, no tag when it fails. Read beside the StockX word.
+  const wanted = opts.elsewhere === false ? [] : units.filter((u) => u.issue.kind === "TO_BUY" || u.issue.kind === "SUPPLIER_CANCELLED");
+  const tagsRead = loadElsewhereTags(db, wanted.map((u) => ({ id: u.id, gtin: u.gtin, sku: u.sku, productName: u.productName, sizeLabel: u.sizeLabel, saleChf: u.task?.sellChf ?? null })), { now }).catch(() => new Map<string, ElsewhereTag>());
   // What the StockX account says about each purchase: shipped, pending, cancelled.
   try {
     const stockx = await loadStockxStatus(db, units.map((u) => (u.supplier.name === "STOCKX" ? u.supplier.ref : u.task?.stockxOrderNumber) ?? ""));
@@ -383,6 +396,8 @@ export async function buildTodo(db: BookDb, now: Date = new Date()): Promise<Tod
   } catch (err) {
     warnings.push(`Le statut StockX des achats n'est pas lisible pour le moment : ${err instanceof Error ? err.message : String(err)}`);
   }
+  const tags = await tagsRead;
+  for (const u of wanted) u.elsewhere = tags.get(u.id) ?? null;
   // Express first, then the buyer's urgent ones, then the oldest orders.
   units.sort((a, b) => Number(b.express) - Number(a.express) || SEVERITY_RANK[a.task?.severity ?? "low"] - SEVERITY_RANK[b.task?.severity ?? "low"] || a.orderedAt.localeCompare(b.orderedAt));
   const counts = { TO_BUY: 0, SUPPLIER_CANCELLED: 0, NO_TRACKING: 0, LATE: 0, ARRIVED_UNSCANNED: 0, OLD: 0, total: units.length, express: 0, restock: 0 };

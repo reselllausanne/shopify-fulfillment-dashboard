@@ -222,7 +222,7 @@ export function selectFreshSearch(rows: StoredRow[], key: string, nowMs: number,
 }
 
 /** Resolves to null when `ms` passes first; a late rejection of `p` is swallowed, never unhandled. */
-async function within<T>(p: Promise<T>, ms: number): Promise<T | null> {
+export async function within<T>(p: Promise<T>, ms: number): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<null>((resolve) => {
     timer = setTimeout(() => resolve(null), ms);

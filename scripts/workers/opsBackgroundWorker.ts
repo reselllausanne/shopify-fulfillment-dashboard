@@ -16,6 +16,7 @@ import { startLostParcelLoop } from "@/lib/lostParcel/loop";
 import { startOutboundTrackingLoop } from "@/lib/outboundTracking/loop";
 import { startSavGorgiasLoop } from "@/lib/sav/gorgiasSyncLoop";
 import { startUnbuyableRefundLoop } from "@/lib/unbuyableRefund/loop";
+import { startElsewhereFillLoop } from "@/lib/orderbook/elsewhereFill";
 import { startExchangeLoop } from "@/lib/sav/exchangeLoop";
 import { startOrderBookLoop } from "@/lib/orderbook/loop";
 import { startGoatFollowLoop } from "@/lib/goat/follow";
@@ -79,6 +80,9 @@ async function run() {
   startSavGorgiasLoop();
   // On unless UNBUYABLE_REFUND=off: a cancelled StockX buy with nothing linked again after 5 days is refunded, with a mail and a 10 % code (lib/unbuyableRefund).
   startUnbuyableRefundLoop();
+  // On unless ELSEWHERE_FILL=0: pairs StockX cannot supply, looked up on GOAT and in the shops (3 paid searches a
+  // pass at most), 08:00–20:00, so « À acheter » shows where else each was found. Never buys (lib/orderbook/elsewhereFill.ts).
+  startElsewhereFillLoop();
   // Size exchanges: release the ones checked ok, hand the paid ones to the buyer (lib/sav/exchange.ts).
   startExchangeLoop();
   // Off unless PARTNER_PAYOUTS=1: shipped sales of depositor pairs → ledger entries (lib/partnerPayouts).
