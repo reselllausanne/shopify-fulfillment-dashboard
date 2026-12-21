@@ -1093,6 +1093,15 @@ export default function PackingPage() {
       <OrderPairsDialog
         request={pairsRequest}
         onScan={wh.readOnly ? undefined : scanIntoDialog}
+        express={(() => {
+          const r = pairsRequest?.inParcel[0]?.row;
+          if (!r || r.channel !== "SHOPIFY" || (r.countryCode && r.countryCode !== "CH" && r.countryCode !== "LI")) return null;
+          return expressOrders.has(orderParcelKey(r));
+        })()}
+        onExpress={(on) => {
+          const r = pairsRequest?.inParcel[0]?.row;
+          if (r) toggleExpress(orderParcelKey(r), on);
+        }}
         onDone={(keys) => {
           setPairsRequest(null);
           pairsResolve.current?.(keys);

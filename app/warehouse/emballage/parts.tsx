@@ -518,9 +518,14 @@ export function OrderPairsDialog({
   request,
   onDone,
   onScan,
+  express,
+  onExpress,
 }: {
   request: OrderPairsRequest | null;
   onDone: (keys: string[] | null) => void;
+  /** Swiss Post A-Post for this parcel (Shopify, Switzerland): null when the order cannot take it. */
+  express?: boolean | null;
+  onExpress?: (on: boolean) => void;
   /** A code scanned while the window is open: the pair it names joins the parcel (green) or the reason it does not. */
   onScan?: (code: string) => Promise<{ ok: boolean; text: string }>;
 }) {
@@ -582,7 +587,13 @@ export function OrderPairsDialog({
       title={`Commande ${request.orderLabel} : quelles paires dans ce colis ?`}
       onClose={() => onDone(null)}
       footer={
-        <div className="flex justify-end gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {express != null && onExpress ? (
+            <label className="mr-auto inline-flex cursor-pointer items-center gap-2 text-sm font-medium text-amber-800 dark:text-amber-300" title="Étiquette La Poste en A-Post (PostPac Priority)">
+              <input type="checkbox" className="h-5 w-5 accent-amber-500" checked={express} onChange={(e) => onExpress(e.target.checked)} />
+              Express A-Post
+            </label>
+          ) : null}
           <Btn onClick={() => onDone(null)}>Attendre les autres paires</Btn>
           <Btn variant="primary" onClick={() => onDone([...on].filter((k) => request.siblings.some((s) => s.row.key === k)))}>
             {count > 1 ? `Expédier ${count} paires ensemble` : "Expédier cette paire seule"}
