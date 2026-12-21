@@ -93,7 +93,7 @@ export function parseSupplierInput(body: Body, partial: boolean): Partial<Suppli
     out.channel = channel;
   }
   if (want("phone")) {
-    const phone = oneLine(body.phone, 40);
+    const phone = cleanPhone(body.phone);
     if (phone && !/^[+\d\s().-]{4,40}$/.test(phone)) throw new SupplierOrderError("Numéro : chiffres, espaces et + seulement (ex. +86 138 0013 8000).");
     out.phone = phone;
   }
@@ -215,6 +215,21 @@ export function parseLineInput(body: Body, partial: boolean): Partial<LineInput>
     out.orderBookUnitId = null;
   }
   return out;
+}
+
+
+/**
+ * A number pasted from WhatsApp or a phone's contact card carries invisible marks (text direction U+202A/U+202C,
+ * U+2066–U+2069, zero-width spaces) and typographic spaces or dashes: drop the marks, keep plain spaces and dashes.
+ */
+export function cleanPhone(v: unknown): string {
+  return String(v ?? "")
+    .replace(/\p{Cf}/gu, "")
+    .replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, " ")
+    .replace(/[\u2010-\u2015\u2212]/g, "-")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 40);
 }
 
 /** New lines typed by hand (at most 200 at once); a refusal names the line. */
