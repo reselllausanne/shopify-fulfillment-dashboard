@@ -7,6 +7,7 @@ import { createProductFullFlow } from "@/shopify/restock/createProductFullFlow";
 import { ensureManualSizeVariant, isManualPriceRequiredError } from "@/shopify/restock/createManualVariant";
 import { publishToSalesChannels } from "@/shopify/restock/createSimpleCatalogProduct";
 import { assignGtinToVariantExclusive } from "@/shopify/restock/gtinResolution";
+import { standardGtin } from "@/shopify/restock/gtinNormalize";
 import { resolveGtinFromLocalSources } from "@/shopify/restock/scanRestockOrchestrator";
 import {
   findExistingShopifyProductForCatalogIdentifier,
@@ -93,7 +94,7 @@ const MISSING_SQL = `
   ) i ON true
   LEFT JOIN "WarehouseCatalogEnrichment" e ON e."gtinKey" = l."gtinKey"
   LEFT JOIN "WarehouseShopifyCreation" s ON s."gtinKey" = l."gtinKey"
-  WHERE l."resolveError" = 'NOT_ON_SHOPIFY' AND c."qty" > 0
+  WHERE l."resolveError" IN ('NOT_ON_SHOPIFY', 'AMBIGUOUS') AND c."qty" > 0
   ORDER BY c."qty" DESC, l."gtinKey"`;
 
 
@@ -280,7 +281,7 @@ async function createFromData(group: MissingArticle[], dry: boolean): Promise<Ar
     variants: listing.variants.map((v) => ({
       optionValues: [{ optionName, name: v.option ?? "Default Title" }],
       price: v.price.toFixed(2),
-      barcode: v.gtin,
+      barcode: standardGtin(v.gtin) || v.gtin,
       inventoryPolicy: "DENY",
       inventoryItem: { sku: v.sku, tracked: true },
     })),
@@ -314,6 +315,31 @@ async function createFromData(group: MissingArticle[], dry: boolean): Promise<Ar
   return out;
 }
 
+/** "ner:DD1503-801-38.5" → "DD1503801" (reference without size, partner prefix, separators). */
+export function skuReference(sku: string | null | undefined): string {
+  const raw = String(sku ?? "").replace(/^[a-z]{2,5}:/i, "").trim();
+  const noSize = raw.replace(/-[^-]+$/, "");
+  return noSize.toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+async function settleAmbiguous(
+  a: MissingArticle,
+  holders: Array<{ variantId: string; productId: string; sku: string | null }>,
+  dry: boolean,
+): Promise<ArticleOutcome> {
+  const ref = String(a.styleCode ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const products = new Set(holders.filter((h) => ref && skuReference(h.sku).includes(ref)).map((h) => h.productId));
+  const chosen = products.size === 1 ? holders.find((h) => products.has(h.productId)) ?? null : null;
+  if (!chosen) {
+    return { gtin: a.gtin, name: a.name, status: "NEEDS_DATA", via: "already", detail: `code-barres sur ${holders.length} pages, aucune ne porte la référence de la boîte (${a.styleCode ?? "?"}) : à trancher` };
+  }
+  if (!dry) await assignGtinToVariantExclusive({ gtin: a.gtin, chosenVariantId: chosen.variantId });
+  return {
+    gtin: a.gtin, name: a.name, status: "DONE", via: "already", productId: chosen.productId, variantId: chosen.variantId,
+    detail: `${dry ? "[essai] " : ""}code-barres gardé sur ${chosen.sku ?? chosen.variantId}, retiré des ${holders.length - 1} autre(s) page(s)`,
+  };
+}
+
 async function processGroup(group: MissingArticle[], shelfKeys: Set<string>, dry: boolean, styleProducts: Map<string, any[]>): Promise<ArticleOutcome[]> {
   const out: ArticleOutcome[] = [];
   const pending: MissingArticle[] = [];
@@ -321,6 +347,10 @@ async function processGroup(group: MissingArticle[], shelfKeys: Set<string>, dry
     const found = await findShopifyVariantByGtin(a.gtin).catch(() => null);
     if (found?.match && !found.ambiguous) {
       out.push({ gtin: a.gtin, name: a.name, status: "DONE", via: "already", productId: found.match.productId, variantId: found.match.variantId, detail: "déjà sur Shopify" });
+    } else if (found?.ambiguous) {
+      // Already on several pages: never a new one. The box decides: the page whose reference is the box's keeps the
+      // barcode, the others lose it (one barcode = one size on one page, owner 2026-12-22).
+      out.push(await settleAmbiguous(a, found.rawMatches, dry));
     } else pending.push(a);
   }
   if (!pending.length) return out;

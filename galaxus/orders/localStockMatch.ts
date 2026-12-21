@@ -6,6 +6,7 @@ import {
 } from "@/shopify/inventory/orderLinePhysicalStock";
 import type { OrderLinePhysicalStock } from "@/shopify/inventory/orderLinePhysicalStock.types";
 import { resolveInStockFixedPrice } from "@/shopify/inventory/inStockFixedPrice";
+import { gtinCandidates } from "@/shopify/restock/gtinNormalize";
 
 /** Stable ops ref for Galaxus lines fulfilled from local/physical stock (not a StockX buy). */
 export function localStockMatchRef(galaxusOrderId: string, lineNumber: number | string | null | undefined): string {
@@ -340,19 +341,27 @@ async function loadShopifySkuByGtin(gtins: string[]): Promise<Map<string, string
     new Set(gtins.map((g) => String(g ?? "").trim()).filter((g) => g.length > 0))
   );
   if (cleaned.length === 0) return new Map();
+  // Every written form (0196… / 196…): the site's barcode may carry fewer or more leading zeros than the order's.
+  const forms = Array.from(new Set(cleaned.flatMap((g) => gtinCandidates(g))));
   const rows = await prisma.$queryRaw<Array<{ gtin: string; sku: string | null }>>`
     SELECT DISTINCT ON (s."gtin") s."gtin" AS gtin, s."sku" AS sku
     FROM "public"."ShopifyVariantLocationStock" s
-    WHERE s."gtin" = ANY(${cleaned}::text[])
+    WHERE s."gtin" = ANY(${forms}::text[])
       AND s."sku" IS NOT NULL
       AND length(trim(s."sku")) > 0
     ORDER BY s."gtin", s."priority" ASC, s."available" DESC
   `.catch(() => []);
-  const out = new Map<string, string>();
+  const skuByKey = new Map<string, string>();
   for (const row of rows) {
-    const gtin = String(row?.gtin ?? "").trim();
+    const key = String(row?.gtin ?? "").trim().replace(/^0+/, "");
     const sku = String(row?.sku ?? "").trim();
-    if (gtin && sku) out.set(gtin, sku);
+    if (key && sku && !skuByKey.has(key)) skuByKey.set(key, sku);
+  }
+  // Keyed by the caller's own form of each barcode.
+  const out = new Map<string, string>();
+  for (const g of cleaned) {
+    const sku = skuByKey.get(g.replace(/^0+/, ""));
+    if (sku) out.set(g, sku);
   }
   return out;
 }

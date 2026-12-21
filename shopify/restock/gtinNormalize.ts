@@ -3,6 +3,20 @@ export function cleanGtin(value: string): string {
   return String(value ?? "").replace(/\D/g, "").trim();
 }
 
+/**
+ * The ONE form a barcode is written in on Shopify (owner 2026-12-22): leading zeros dropped, a UPC kept at 12 digits
+ * ("0198605189425" / "00198605189425" → "198605189425"), an EAN-13 such as "4068…" unchanged, an 8-digit EAN unchanged.
+ * Same rule as portable_product_upsert/shopifyAPI_GQL.py standard_gtin.
+ */
+export function standardGtin(value: string | null | undefined): string {
+  const digits = cleanGtin(String(value ?? ""));
+  if (!digits) return "";
+  if (digits.length <= 8) return digits;
+  const core = digits.replace(/^0+/, "");
+  if (!core) return "";
+  return core.length <= 12 ? core.padStart(12, "0") : core;
+}
+
 /** GTIN digit-comparison tolerant to leading zeros (UPC-A vs EAN-13). */
 export function gtinEquals(a: string | null | undefined, b: string | null | undefined): boolean {
   const ca = cleanGtin(String(a ?? "")).replace(/^0+/, "");
