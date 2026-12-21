@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findBrandPageByGtin, gtinSearchVariants, productFromGtinSearch, type SearchFn } from "./findBrandPageByGtin";
+import { findBrandPageByGtin, gtinSearchVariants, productFromGtinSearch, sizeFromShopifyStorePages, type SearchFn } from "./findBrandPageByGtin";
 
 const nikeUrl = "https://www.nike.com/ch/t/court-borough-low-2-schuh-fur-babys-und-kleinkinder-NsKtlb/BQ5453-001";
 
@@ -121,3 +121,52 @@ describe("findBrandPageByGtin", () => {
     expect(r).toMatchObject({ ok: true, brand: "adidas", styleCode: "JI0188" });
   });
 });
+
+describe("size of the scanned barcode from search results (real 12-15 misses)", () => {
+  it("Polish « rozmiar 37 » is a size (Allegro, New Balance 9060)", () => {
+    const p = productFromGtinSearch("198689436286", [
+      { link: "https://allegro.pl/produkt/x", title: "Buty New Balance 9060 G90602QL czarne - Sportowe", snippet: "New Balance buty sportowe skóra naturalna czarny rozmiar 37 za 500.94PLN, kod producenta: 198689436286" },
+    ]);
+    expect(p).toMatchObject({ sizeEu: "37", sizeLabel: "EU 37" });
+  });
+
+  it("a size table « 38.5, GTIN code ; 39, GTIN other » takes the size of this code only", () => {
+    const p = productFromGtinSearch("4571633471902", [
+      { link: "https://shop.example/p", title: "Asics Novablast 5", snippet: "Product details ; 38.5, GTIN 4571633471902 ; 39, GTIN 4571633471872 ; 40, GTIN 4571633471810" },
+    ]);
+    expect(p).toMatchObject({ sizeEu: "38.5" });
+  });
+
+  it("a bare US/UK number in a table is not taken for an EU size", () => {
+    const p = productFromGtinSearch("4571633471902", [
+      { link: "https://shop.example/p", title: "Asics Mens Novablast 5", snippet: "Product details ; 8.5, GTIN 4571633471902 ; 9, GTIN 4571633471872" },
+    ]);
+    expect(p?.sizeEu ?? null).toBeNull();
+  });
+
+  it("reads the variant carrying the barcode from a Shopify shop's product JSON (Taglia 37½ → EU 37.5)", async () => {
+    const fetchJson = async (url: string) => {
+      expect(url).toBe("https://newayciampino.it/products/unisex-1906-g19065ak-649660.js");
+      return {
+        options: [{ name: "Taglia", values: ["36", "37", "37½"] }],
+        variants: [
+          { barcode: "198687900635", option1: "36" },
+          { barcode: "198687900918", option1: "37" },
+          { barcode: "198687901144", option1: "37½" },
+        ],
+      };
+    };
+    const size = await sizeFromShopifyStorePages(
+      "198687901144",
+      [{ link: "https://newayciampino.it/products/unisex-1906-g19065ak-649660?srsltid=abc", title: "New Balance 1906" }],
+      fetchJson,
+    );
+    expect(size).toMatchObject({ sizeEu: "37.5", sizeLabel: "EU 37.5" });
+  });
+
+  it("a shop page without this barcode gives nothing", async () => {
+    const size = await sizeFromShopifyStorePages("198687901144", [{ link: "https://a.example/products/h", title: "x" }], async () => ({ options: ["Size"], variants: [{ barcode: "1", option1: "40" }] }));
+    expect(size).toBeNull();
+  });
+});
+

@@ -3,7 +3,8 @@ import { kickdbVariantMatchesGtin, searchPcktProductsByBarcode, searchStockxProd
 import { stxDataSource } from "@/pckt/config";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { gtinEquals } from "@/shopify/restock/gtinNormalize";
-import { findBrandPageByGtin, productFromGtinSearch, serpApiSearch } from "@/shopify/restock/findBrandPageByGtin";
+import { findBrandPageByGtin, productFromGtinSearch, serpApiSearch, sizeFromShopifyStorePages } from "@/shopify/restock/findBrandPageByGtin";
+import { kindOf } from "@/lib/warehouseChannelStock/createMissingPlan";
 import { fetchNikeProduct } from "@/shopify/restock/parseNikeProduct";
 import { findShopifyVariantByGtin } from "@/shopify/restock/shopifyRestockInventory";
 import { resolveGtinFromLocalSources } from "@/shopify/restock/scanRestockOrchestrator";
@@ -52,6 +53,8 @@ type LiveDeps = {
   stxSource: () => "pckt" | "kickdb";
   brandPage: (gtin: string) => ReturnType<typeof findBrandPageByGtin> | null;
   nikePage: typeof fetchNikeProduct;
+  /** Size of this barcode read from Shopify shops found in the search results (their public product JSON). */
+  storeSize: typeof sizeFromShopifyStorePages;
   /** Main picture of a shop product (the operator checks the box against it). Null when none / unavailable. */
   shopImage: (productId: string) => Promise<string | null>;
 };
@@ -158,6 +161,7 @@ const defaultDeps: LiveDeps = {
     return key ? findBrandPageByGtin(gtin, serpApiSearch(key), { resolveOfficialPage: false }) : null;
   },
   nikePage: fetchNikeProduct,
+  storeSize: sizeFromShopifyStorePages,
   shopImage: shopProductImage,
 };
 
@@ -487,11 +491,21 @@ async function tierBrandPage(gtin: string, d: LiveDeps): Promise<CatalogCandidat
   // KickDB and the Nike size chart missed. A page that contains the barcode still names the thing.
   const web = productFromGtinSearch(gtin, found.results ?? []);
   if (!web) return [];
-  // Toys / accessories often have no pointure: warehouse UI still needs a size label ("Unique").
+  // The page that names the product by its barcode also knows the size of that barcode: a shop's own product data first.
+  if (!web.sizeEu && !web.sizeUs) {
+    const store = await withBudget(d.storeSize(gtin, found.results ?? []), 6_000).catch(() => null);
+    if (store) Object.assign(web, { sizeLabel: store.sizeLabel, sizeEu: store.sizeEu, sizeUs: store.sizeUs });
+  }
+  // A shoe never gets "Unique": no size found → null, the next source is asked and the operator types it last.
+  // Toys / accessories have no pointure: there the warehouse still needs a label ("Unique").
   const sized =
     web.sizeEu || web.sizeUs
       ? sizeFields(web.sizeUs, web.sizeEu)
-      : { sizeSystem: null, sizeLabel: web.sizeLabel?.trim() || "Unique", sizeEu: null, sizeUs: null };
+      : web.sizeLabel?.trim()
+        ? { sizeSystem: null, sizeLabel: web.sizeLabel.trim(), sizeEu: null, sizeUs: null }
+        : looksLikeShoe(web.name, web.brand)
+          ? { sizeSystem: null, sizeLabel: null, sizeEu: null, sizeUs: null }
+          : { sizeSystem: null, sizeLabel: "Unique", sizeEu: null, sizeUs: null };
   return [
     {
       ...base(gtin, "ONLINE"),
@@ -503,6 +517,15 @@ async function tierBrandPage(gtin: string, d: LiveDeps): Promise<CatalogCandidat
     },
   ];
 }
+
+/** Footwear by name/brand (a sizeless shoe is an unfinished answer, a sizeless game is complete). */
+export function looksLikeShoe(name: string | null | undefined, brand: string | null | undefined): boolean {
+  if (/\b(bag|sac|backpack|rucksack|cap|casquette|bonnet|beanie|hat|m[üu]tze|gloves?|gants?|ball|ballon|bottle|gourde|keychain|porte-cl[ée]s)\b/i.test(name ?? "")) return false;
+  return kindOf({ name: name ?? "", brand: brand ?? null, sizeLabel: null }) === "shoes";
+}
+
+const lacksShoeSize = (rows: CatalogCandidate[]) =>
+  rows.length > 0 && rows.every((c) => !c.sizeEu && !c.sizeUs && !c.sizeLabel && looksLikeShoe(c.name, c.brand));
 
 /**
  * Tiers in order; the first one that identifies the variant wins. Exported for tests (injectable deps).
@@ -521,16 +544,23 @@ export async function lookupGtinOnline(gtin: string, deps: Partial<LiveDeps> = {
     ["brand-page", tierBrandPage, true, BRAND_PAGE_BUDGET_MS],
     ["barcodes-gg", tierBarcodesGg, true, TIER_BUDGET_MS],
   ];
+  // A shoe identified without its size is kept aside: a later source may know the size of this exact barcode.
+  let sizeless: CatalogCandidate[] | null = null;
   for (const [label, tier, online, budget] of tiers) {
     try {
       const found = await withBudget(tier(gtin, d), budget);
       if (online) onlineAnswered++;
+      if (found.length && lacksShoeSize(found)) {
+        sizeless ??= found;
+        continue;
+      }
       if (found.length) return found;
     } catch (error) {
       // One tier failing (missing key, rate limit, timeout) never blocks the next one.
       console.warn("[WAREHOUSE][GTIN-LOOKUP] tier failed", { tier: label, error: error instanceof Error ? error.message : String(error) });
     }
   }
+  if (sizeless) return sizeless;
   if (onlineAnswered === 0) throw new Error("no online source answered");
   return [];
 }
