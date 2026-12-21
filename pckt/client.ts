@@ -251,6 +251,35 @@ export class PcktClient {
     });
   }
 
+  // ---- Vinted (0.8 credit a call, live) — used by the Vinted monitor (lib/vintedMonitor) ----
+
+  /** Listings of one storefront, newest first by default. `region` and `language` are two letters ("FR"). */
+  searchVinted(
+    query: string,
+    opts: { region?: string; language?: string; page?: number; perPage?: number; sort?: string } = {}
+  ): Promise<{ items?: Array<Record<string, unknown>>; pagination?: Record<string, unknown> }> {
+    return this.get("/v1/vinted/search", {
+      query,
+      region: `VINTED_REGION_${(opts.region ?? "FR").toUpperCase()}`,
+      language: `VINTED_LANGUAGE_${(opts.language ?? "FR").toUpperCase()}`,
+      page: opts.page,
+      per_page: opts.perPage ?? 50,
+      sort: opts.sort ?? "VINTED_SORT_NEWEST_FIRST",
+    });
+  }
+
+  /** One listing by its id (title, brand, condition, price, seller). */
+  getVintedListing(
+    id: string,
+    opts: { region?: string; language?: string } = {}
+  ): Promise<{ item?: Record<string, unknown> }> {
+    return this.get("/v1/vinted/product", {
+      id,
+      region: `VINTED_REGION_${(opts.region ?? "FR").toUpperCase()}`,
+      language: `VINTED_LANGUAGE_${(opts.language ?? "FR").toUpperCase()}`,
+    });
+  }
+
   // ---- KicksDB-compatible bridge (0.6 credit, marked deprecated by pckt) ----
 
   /** Same JSON as KicksDB `GET /v3/stockx/products/{id}`; used where callers still need that shape. */
