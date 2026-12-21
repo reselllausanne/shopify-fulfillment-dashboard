@@ -249,6 +249,9 @@ export function adviseResale(input: {
   };
 }
 
+/** A price seen elsewhere under this share of ours turns « ACHETER » into « POTENTIEL ». */
+export const UNDERCUT_RISK = 0.6;
+
 export type TagVerdict = {
   code: "ACHETER" | "POTENTIEL" | "NON" | "PRIX";
   profitChf: number | null;
@@ -265,7 +268,9 @@ export function verdictAtTag(a: Advice, tagChf: number | null): TagVerdict {
   const margin = a.sellInclChf
     ? Math.round((profit / (a.sellInclChf / (1 + CH_VAT))) * 100)
     : null;
-  const strong = a.volume === "FORT" || a.volume === "MOYEN";
+  // Sold far cheaper elsewhere (under 60 % of our price): buyers may go there, so never a plain « buy ».
+  const undercut = a.cheapest != null && a.sellInclChf != null && a.cheapest.priceChf < UNDERCUT_RISK * a.sellInclChf;
+  const strong = (a.volume === "FORT" || a.volume === "MOYEN") && !undercut;
   if (profit >= a.minProfitChf)
     return {
       code: strong ? "ACHETER" : "POTENTIEL",

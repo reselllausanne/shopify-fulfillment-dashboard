@@ -135,6 +135,11 @@ describe("resale advice and verdict", () => {
       priceChf: 120,
     });
   });
+  it("never says « buy » when it sells far cheaper elsewhere", () => {
+    const a = adviseResale({ shops: [{ seller: "galaxus.ch", priceChf: 210, url: null, title: null }], amazonChf: 70, pairEstimateChf: null, signals: { ...quiet, amazonBought: 1000, shopsCh: 1 }, shipChf: 7 });
+    expect(a.volume).toBe("FORT");
+    expect(verdictAtTag(a, 120).code).toBe("POTENTIEL");
+  });
   it("uses the pair's sales, then Amazon, when no Swiss shop sells it", () => {
     expect(
       adviseResale({
