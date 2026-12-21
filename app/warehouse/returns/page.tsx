@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { SaleAllocationView, SaleReturnRow } from "@/lib/warehouse/sales";
 import type { ScanResolution } from "@/lib/warehouse/units";
 import { whGet } from "../_lib/api";
@@ -83,12 +83,14 @@ export default function WarehouseReturnsPage() {
   const list = useLoad<{ items: SaleReturnRow[] }>(() => whGet("sales/returns", { limit: 80 }), []);
   const awaited = useLoad<{ items: CustomerReturn[]; toTakeIn: CustomerReturn[] }>(listAwaitedReturns, []);
   // A return checked « ok » whose pairs are taken in now: their pairs, read from Shopify.
-  const [takingIn, setTakingIn] = useState<{ file: CustomerReturn; pairs: ReturnPair[] } | null>(null);
+  const [takingIn, setTakingIn] = useState<{ file: CustomerReturn; pairs: ReturnPair[]; scannedGtin: string | null } | null>(null);
   const [takeInError, setTakeInError] = useState<string | null>(null);
-  const startTakeIn = async (r: CustomerReturn) => {
+  /** The box barcode scanned for the file being checked: it gives the pair its barcode when the file has none. */
+  const [scannedGtin, setScannedGtin] = useState<{ fileId: string; gtin: string } | null>(null);
+  const startTakeIn = async (r: CustomerReturn, gtin: string | null = null) => {
     setTakeInError(null);
     try {
-      setTakingIn({ file: r, pairs: await fetchReturnPairs(r.id) });
+      setTakingIn({ file: r, pairs: await fetchReturnPairs(r.id), scannedGtin: gtin });
     } catch (err) {
       setTakeInError(`${r.orderName} : ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -125,6 +127,7 @@ export default function WarehouseReturnsPage() {
       const hits = expected.filter((r) => fileMatchesModel(r, { brand: model.brand ?? null, name: model.name ?? "", sizeLabel: model.sizeLabel ?? null, sizeEu: "sizeEu" in model ? model.sizeEu : null }));
       if (hits.length === 1) {
         flow.notify("info", `${label} : colis retour de la commande ${hits[0].orderName}.`);
+        setScannedGtin({ fileId: hits[0].id, gtin: g.gtin });
         setInspecting(hits[0]);
       } else if (hits.length > 1) {
         flow.notify("warn", `${label} : ${hits.length} retours annoncés pour ce modèle (commandes ${hits.map((h) => h.orderName).join(", ")}).`, "Choisir le bon dans la liste « Colis retour attendus » et cliquer sur Contrôler.");
@@ -133,7 +136,7 @@ export default function WarehouseReturnsPage() {
         const toTake = (awaited.data?.toTakeIn ?? []).filter((r) => fileMatchesModel(r, { brand: model.brand ?? null, name: model.name ?? "", sizeLabel: model.sizeLabel ?? null, sizeEu: "sizeEu" in model ? model.sizeEu : null }));
         if (toTake.length === 1) {
           flow.notify("info", `${label} : retour contrôlé de la commande ${toTake[0].orderName}, à rentrer en stock.`);
-          void startTakeIn(toTake[0]);
+          void startTakeIn(toTake[0], g.gtin);
         } else if (toTake.length > 1) {
           flow.notify("warn", `${label} : ${toTake.length} retours contrôlés à rentrer (commandes ${toTake.map((h) => h.orderName).join(", ")}).`, "Choisir le bon dans « À rentrer en stock ».");
         } else {
@@ -170,6 +173,16 @@ export default function WarehouseReturnsPage() {
     }
     flow.notify("warn", "Cette paire n'est pas sortie pour une vente : ouvrir sa fiche pour la remettre en stock.", `${itemTitle(unit.itemBrand, unit.itemName)} ${unit.itemSizeLabel ?? ""}`);
   });
+
+  // Opened from Réception with the code it just scanned (?code=): the same scan runs here, once the files are read.
+  const handed = useRef(false);
+  useEffect(() => {
+    if (handed.current || !awaited.data) return;
+    const code = new URLSearchParams(window.location.search).get("code");
+    if (!code) return;
+    handed.current = true;
+    void flow.submit(code);
+  }, [awaited.data, flow]);
 
   return (
     <>
@@ -326,7 +339,15 @@ export default function WarehouseReturnsPage() {
             </div>
           }
         >
-          <ReturnIntakePairs key={takingIn.file.id} returnId={takingIn.file.id} orderName={takingIn.file.orderName} pairs={takingIn.pairs} imageUrl={takingIn.file.imageUrl} />
+          <ReturnIntakePairs
+            key={takingIn.file.id}
+            returnId={takingIn.file.id}
+            orderName={takingIn.file.orderName}
+            pairs={takingIn.pairs}
+            imageUrl={takingIn.file.imageUrl}
+            scannedGtin={takingIn.scannedGtin}
+            fallbackName={returnProduct(takingIn.file)}
+          />
         </Modal>
       ) : null}
 
@@ -334,6 +355,7 @@ export default function WarehouseReturnsPage() {
         <InspectReturnModal
           key={inspecting.id}
           target={{ id: inspecting.id, orderName: inspecting.orderName, product: returnProduct(inspecting), imageUrl: inspecting.imageUrl, platform: inspecting.platform ?? "shopify" }}
+          scannedGtin={scannedGtin?.fileId === inspecting.id ? scannedGtin.gtin : null}
           onClose={() => setInspecting(null)}
           onDone={(message) => {
             setInspecting(null);

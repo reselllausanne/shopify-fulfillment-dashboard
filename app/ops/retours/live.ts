@@ -38,6 +38,8 @@ export type LiveReturn = {
   failureMessage: string | null;
   stale: boolean;
   platform: string;
+  /** A parcel of ours that came back undelivered: not a return. It lives in the SAV's « Colis revenus » only. */
+  undeliverable?: boolean;
   /** Why the file must be put flat (« À remettre à plat »), in plain French; empty when fine. */
   cleanup: Array<{ code: string; text: string }>;
   /** SAV actions the file offers now. */

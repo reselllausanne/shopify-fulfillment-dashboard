@@ -20,7 +20,7 @@ export function nextStepWords(platform: string | null | undefined, restocked: bo
  * amounts, no refund: customer service does those from its own file (its task opens by itself from this gesture,
  * whatever the channel). Same server action as that file.
  */
-export function InspectReturnModal({ target, onClose, onDone }: { target: InspectTarget; onClose: () => void; onDone: (message: string) => void }) {
+export function InspectReturnModal({ target, onClose, onDone, scannedGtin }: { target: InspectTarget; onClose: () => void; onDone: (message: string) => void; scannedGtin?: string | null }) {
   const [condition, setCondition] = useState<Condition | null>(null);
   const [boxOk, setBoxOk] = useState(true);
   const [note, setNote] = useState("");
@@ -68,7 +68,7 @@ export function InspectReturnModal({ target, onClose, onDone }: { target: Inspec
           </div>
         }
       >
-        <ReturnIntakePairs returnId={target.id} orderName={intake.orderName} pairs={intake.pairs} imageUrl={target.imageUrl} />
+        <ReturnIntakePairs returnId={target.id} orderName={intake.orderName} pairs={intake.pairs} imageUrl={target.imageUrl} scannedGtin={scannedGtin ?? null} fallbackName={target.product} />
       </Modal>
     );
   }
