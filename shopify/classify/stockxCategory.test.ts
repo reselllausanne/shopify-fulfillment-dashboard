@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { categoryFits, classifyStockxCategory, productTypeFix } from "./stockxCategory";
-import { categorySyncDue, planCategoryChange } from "./categorySync";
+import { categorySyncDue, planCategoryChange, planVendorOnly } from "./categorySync";
+import { audienceFor, canonicalVendor } from "./audienceVendor";
 
 const cls = (categories: unknown, title = "", extra: Record<string, string> = {}) =>
   classifyStockxCategory({ categories, title, ...extra });
@@ -72,15 +73,41 @@ describe("productTypeFix", () => {
 });
 
 describe("planCategoryChange", () => {
-  it("writes nothing when category and type already fit", () => {
+  const shoe = { productType: "Sneakers", categoryId: "gid://shopify/TaxonomyCategory/aa-8-8", vendor: "Nike", audience: "homme" };
+  it("writes nothing when category, type, vendor and audience already fit", () => {
     expect(
-      planCategoryChange("gid://shopify/Product/1", { productType: "Sneakers", categoryId: "gid://shopify/TaxonomyCategory/aa-8-8" }, { cat: ["sneakers", "lifestyle"], pt: "sneakers", t: "Nike Dunk", b: "Nike", g: "men" })
+      planCategoryChange("gid://shopify/Product/1", shoe, { cat: ["sneakers", "lifestyle"], pt: "sneakers", t: "Nike Dunk", b: "Nike", g: "men" })
     ).toBeNull();
   });
-  it("plans category and type together", () => {
+  it("plans category and type together, and clears an audience on a collectible", () => {
     expect(
-      planCategoryChange("gid://shopify/Product/2", { productType: "Sneakers", categoryId: "gid://shopify/TaxonomyCategory/aa-8-8" }, { cat: ["collectibles", "figures"], pt: "collectibles", t: "Bearbrick 400%", b: "Bearbrick", g: "unisex" })
-    ).toEqual({ productId: "gid://shopify/Product/2", from: "aa-8-8", fromType: "Sneakers", category: "tg-5-8-1", productType: "Collectibles", rule: "collectibles/figures" });
+      planCategoryChange("gid://shopify/Product/2", { ...shoe, vendor: "Bearbrick", audience: "mixte" }, { cat: ["collectibles", "figures"], pt: "collectibles", t: "Bearbrick 400%", b: "Bearbrick", g: "unisex" })
+    ).toEqual({
+      productId: "gid://shopify/Product/2",
+      from: "aa-8-8",
+      fromType: "Sneakers",
+      category: "tg-5-8-1",
+      productType: "Collectibles",
+      fromVendor: "Bearbrick",
+      vendor: null,
+      fromAudience: "mixte",
+      audience: null,
+      clearAudience: true,
+      rule: "collectibles/figures",
+    });
+  });
+  it("sets the audience and the vendor spelling", () => {
+    const c = planCategoryChange("gid://shopify/Product/3", { ...shoe, vendor: "Hoka", audience: null }, { cat: ["sneakers", "performance"], pt: "sneakers", t: "Hoka Clifton 9 (W)", b: "Hoka", g: "women" })!;
+    expect(c.vendor).toBe("Hoka One One");
+    expect(c.audience).toBe("femme");
+    expect(c.category).toBeNull();
+  });
+  it("never clears an audience when StockX has no path", () => {
+    expect(planCategoryChange("gid://shopify/Product/4", shoe, { cat: null, pt: null, t: "x", b: "Nike", g: null })).toBeNull();
+  });
+  it("fixes the vendor of products StockX does not know", () => {
+    expect(planVendorOnly("gid://shopify/Product/5", { ...shoe, vendor: "Resell_lausanne " })?.vendor).toBe("Resell Lausanne");
+    expect(planVendorOnly("gid://shopify/Product/6", shoe)).toBeNull();
   });
 });
 
@@ -91,5 +118,31 @@ describe("categorySyncDue", () => {
     expect(categorySyncDue(at("2026-12-17T01:30:00Z"), {}, 2)).toBe(true); // 02:30 Zurich
     expect(categorySyncDue(at("2026-12-17T05:00:00Z"), { lastOkDay: "2026-12-17" }, 2)).toBe(false);
     expect(categorySyncDue(at("2026-12-17T05:00:00Z"), { lastTryAt: "2026-12-17T04:00:00Z", error: "x" }, 2)).toBe(false);
+  });
+});
+
+describe("audienceFor", () => {
+  it("only wearables get an audience, from StockX's gender", () => {
+    expect(audienceFor(["sneakers", "lifestyle"], "men")).toBe("homme");
+    expect(audienceFor(["apparel", "tops"], "women")).toBe("femme");
+    expect(audienceFor(["shoes", "slippers"], "kids")).toBe("enfant");
+    expect(audienceFor(["accessories", "bags"], "unisex")).toBe("mixte");
+    expect(audienceFor(["collectibles", "figures"], "unisex")).toBeNull();
+    expect(audienceFor(["trading-cards"], "unisex")).toBeNull();
+    expect(audienceFor(["sneakers"], null)).toBeNull();
+    expect(audienceFor(undefined, "men")).toBeNull();
+  });
+});
+
+describe("canonicalVendor", () => {
+  it("folds known spellings, leaves real sub-brands", () => {
+    expect(canonicalVendor("Hoka")).toBe("Hoka One One");
+    expect(canonicalVendor("Hoka One One")).toBeNull();
+    expect(canonicalVendor("Mont Blanc")).toBe("Montblanc");
+    expect(canonicalVendor("Resell_lausanne")).toBe("Resell Lausanne");
+    expect(canonicalVendor("Carhartt WIP")).toBeNull();
+    expect(canonicalVendor("Comme des Garcons PLAY")).toBeNull();
+    expect(canonicalVendor("Nike ")).toBe("Nike");
+    expect(canonicalVendor("")).toBeNull();
   });
 });
