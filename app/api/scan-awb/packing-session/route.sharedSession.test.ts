@@ -110,4 +110,42 @@ describe("packing session shared by the scan screen and the packing desk", () =>
     lineFindManyMock.mockResolvedValueOnce([line(2)]);
     expect(await scanAgain([inCarton()])).toMatchObject({ ok: true, matched: { lineId: "line-1", unitIndex: 1 } });
   });
+
+  it("a reserved shelf pair stays on its line, even when an older order wants the same model", async () => {
+    const older = {
+      ...line(1),
+      id: "line-old",
+      order: { ...line(1).order, id: "order-old", galaxusOrderId: "G-OLD", orderDate: new Date("2026-11-23T00:00:00Z"), createdAt: new Date("2026-11-23T00:00:00Z") },
+    };
+    const reserved = {
+      ...line(1),
+      id: "line-reserved",
+      order: { ...line(1).order, id: "order-new", galaxusOrderId: "G-NEW", orderDate: new Date("2026-11-24T00:00:00Z"), createdAt: new Date("2026-11-24T00:00:00Z") },
+    };
+    lineFindManyMock.mockResolvedValueOnce([older, reserved]);
+    const { POST } = await import("./route");
+    const fifo = await POST(new NextRequest("http://localhost/api/scan-awb/packing-session", { method: "POST", body: JSON.stringify({ scanCode: GTIN, session: [] }) }));
+    expect(await fifo.json()).toMatchObject({ ok: true, matched: { lineId: "line-old" } });
+
+    lineFindManyMock.mockResolvedValueOnce([older, reserved]);
+    const pinned = await POST(
+      new NextRequest("http://localhost/api/scan-awb/packing-session", {
+        method: "POST",
+        body: JSON.stringify({ scanCode: GTIN, session: [], galaxusOrderLineId: "line-reserved" }),
+      })
+    );
+    expect(await pinned.json()).toMatchObject({ ok: true, matched: { lineId: "line-reserved", galaxusOrderId: "G-NEW" } });
+  });
+
+  it("refuses a pin that is not an open warehouse line of this scan", async () => {
+    lineFindManyMock.mockResolvedValueOnce([line(1)]);
+    const { POST } = await import("./route");
+    const res = await POST(
+      new NextRequest("http://localhost/api/scan-awb/packing-session", {
+        method: "POST",
+        body: JSON.stringify({ scanCode: GTIN, session: [], galaxusOrderLineId: "line-other" }),
+      })
+    );
+    expect(await res.json()).toMatchObject({ ok: false, rejected: { reason: "Pinned warehouse line does not match this scan" } });
+  });
 });

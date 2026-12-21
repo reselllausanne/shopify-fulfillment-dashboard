@@ -402,11 +402,21 @@ export type BoxAnswer = { ok: true; entry: ScanSessionEntry } | { ok: false; rea
  * Which carton a pair goes into: the scan screen's own route decides (oldest order first, one carton per
  * warehouse), told every pair already in the shared session. The answer is the entry the scan screen would store.
  */
-export async function addToBox(scanCode: string, session: ScanSessionEntry[], warehouseUnitId: string | null = null): Promise<BoxAnswer> {
+export async function addToBox(
+  scanCode: string,
+  session: ScanSessionEntry[],
+  warehouseUnitId: string | null = null,
+  lineId: string | null = null
+): Promise<BoxAnswer> {
   const res = await whFetch("/api/scan-awb/packing-session", {
     method: "POST",
     headers: JSON_HEADERS,
-    body: JSON.stringify({ scanCode, scanSessionKey: null, session: sessionPayload(session) }),
+    body: JSON.stringify({
+      scanCode,
+      scanSessionKey: null,
+      session: sessionPayload(session),
+      ...(lineId ? { galaxusOrderLineId: lineId } : {}),
+    }),
   });
   const d = await readJson<BoxMatch>(res);
   const m = d.ok ? d.matched : null;

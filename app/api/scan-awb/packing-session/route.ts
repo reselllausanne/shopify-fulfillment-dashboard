@@ -92,6 +92,8 @@ export async function POST(req: NextRequest): Promise<NextResponse<ResponseBody>
     if (!scanCodeRaw) {
       return reject("Missing scan code", "");
     }
+    // Shelf-pair label: the warehouse already chose the line (the reservation). Oldest-first must not override it.
+    const linePin = String(body?.galaxusOrderLineId ?? "").trim();
 
     const rawSession = Array.isArray(body?.session) ? body.session : [];
     const session: SessionEntry[] = rawSession
@@ -339,6 +341,13 @@ export async function POST(req: NextRequest): Promise<NextResponse<ResponseBody>
           "AWB belongs to another Galaxus order — not a pending warehouse line on that order",
           scanCodeRaw
         );
+      }
+    }
+
+    if (linePin) {
+      filtered = filtered.filter((l) => l.id === linePin);
+      if (filtered.length === 0) {
+        return reject("Pinned warehouse line does not match this scan", scanCodeRaw);
       }
     }
 
