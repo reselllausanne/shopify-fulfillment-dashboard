@@ -25,6 +25,8 @@ export const FILL_TICK_MS = 30 * 60_000;
 export const GOAT_RECHECK_MS = 24 * 3_600_000;
 /** GOAT lookups per pass; the others wait for the next pass. */
 export const GOAT_PER_PASS = 30;
+/** This many GOAT failures and no success in a pass: no more GOAT lookups in it. */
+export const GOAT_FAILS_TO_STOP = 3;
 /** A paid search that stored nothing (no listing at all) is not paid again before this, in this process. */
 const PAID_MEMO_MS = 48 * 3_600_000;
 
@@ -101,6 +103,11 @@ export async function runFillPass(deps: FillDeps, opts: { now?: Date; goatMax?: 
     const asked = new Set<string>();
     for (const u of units) {
       if (report.goatChecked + report.goatFailed >= goatMax) break;
+      // Nothing works (GOAT down, or its answers cannot be kept): stop paying for lookups this pass.
+      if (report.goatChecked === 0 && report.goatFailed >= GOAT_FAILS_TO_STOP) {
+        report.errors.push(`GOAT : ${report.goatFailed} échecs de suite, arrêt pour ce passage`);
+        break;
+      }
       const key = goatKeyOf(u);
       if (!key || fresh.has(key) || asked.has(key)) continue;
       asked.add(key);
