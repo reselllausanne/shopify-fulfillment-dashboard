@@ -7,6 +7,7 @@ import { openExceptionTx } from "./exceptions";
 import { releaseWrongFamilyReservationsTx } from "./familyFilter";
 import { isProductFamily } from "./productFamily";
 import { assertWritesEnabled, runOperation, type OperationResult } from "./operations";
+import { chartSizeEu, cleanSizeLabel, euFromLabel, labelFromKickdbUs } from "./sizeEu";
 import type { ActorContext, CatalogCandidate, ItemSummary } from "./types";
 
 /**
@@ -88,7 +89,7 @@ export async function findCatalogCandidatesByGtin(conn: WarehouseConn, gtin: str
       styleCode: k.styleId,
       colorway: k.colorway,
       sizeSystem: k.sizeEu ? "EU" : k.sizeUs ? "US" : null,
-      sizeLabel: k.sizeEu ? `EU ${k.sizeEu}` : k.sizeUs ? `US ${k.sizeUs}` : null,
+      sizeLabel: k.sizeEu ? `EU ${k.sizeEu}` : labelFromKickdbUs(k.sizeUs),
       sizeEu: k.sizeEu,
       sizeUs: k.sizeUs,
       imageUrl: k.imageUrl,
@@ -594,9 +595,14 @@ export async function createItemTx(tx: WarehouseTx, input: CreateItemInput, ctx?
 
   const id = randomUUID();
   const status = input.provisional || !gtin ? "PROVISIONAL" : "ACTIVE";
-  // A size given in US only: the EU size of the same barcode, from KickDB, when it is certain.
-  if (!input.sizeEu?.trim() && gtin) {
-    const eu = await kickdbSizeEuForGtins(tx, [gtin, ...(input.altGtins ?? [])]);
+  // « US US M » → « M ». The EU size: the one the label already states (« 40.5 »), else KickDB for the same barcode
+  // when it is certain, else the brand chart for a US size (kids « Y »/« C » sizes included).
+  input = { ...input, sizeLabel: cleanSizeLabel(input.sizeLabel) };
+  if (!input.sizeEu?.trim()) {
+    const eu =
+      euFromLabel(input.sizeLabel) ??
+      (gtin ? await kickdbSizeEuForGtins(tx, [gtin, ...(input.altGtins ?? [])]) : null) ??
+      chartSizeEu({ brand: input.brand, name, sizeLabel: input.sizeLabel });
     if (eu) input = { ...input, sizeEu: eu };
   }
   await tx.$executeRaw(Prisma.sql`
@@ -925,7 +931,7 @@ async function searchCatalogTables(conn: WarehouseConn, needles: string[], limit
     styleCode: k.styleId,
     colorway: k.colorway,
     sizeSystem: k.sizeEu ? "EU" : k.sizeUs ? "US" : null,
-    sizeLabel: k.sizeEu ? `EU ${k.sizeEu}` : k.sizeUs ? `US ${k.sizeUs}` : null,
+    sizeLabel: k.sizeEu ? `EU ${k.sizeEu}` : labelFromKickdbUs(k.sizeUs),
     sizeEu: k.sizeEu,
     sizeUs: k.sizeUs,
     imageUrl: k.imageUrl,
