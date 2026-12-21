@@ -320,24 +320,23 @@ export default function PackingPage() {
    * A pair enters its Galaxus warehouse carton: reserved line first, otherwise oldest matching order.
    * `quiet`: another channel already took the scan, only a real packing conflict is told (as /scan).
    */
-  const packBox = async (scanCode: string, unitId: string | null, labelCode: string | null, quiet = false, cartons?: ScanSessionEntry[], lineId: string | null = null): Promise<{ entry: PackEntry; boxed: ScanSessionEntry; known: ShippingRow[] } | null> => {
+  const packBox = async (scanCode: string, unitId: string | null, labelCode: string | null, quiet = false, cartons?: ScanSessionEntry[], target: ShippingRow | null = null): Promise<{ entry: PackEntry; boxed: ScanSessionEntry; known: ShippingRow[] } | null> => {
     let known = rowsRef.current;
     // Two rounds at most: when another station took the unit the route chose meanwhile, the session is read again
     // and the route is asked once more (it then gives the next unit).
     // The open cartons, read now (or just read by the caller: not read twice for one scan).
     let current = cartons ?? (await packing.store.refresh()).all;
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const answer = await addToBox(scanCode, current, unitId, lineId);
+      const answer = await addToBox(scanCode, current, unitId, target);
       if (!answer.ok) {
         if (!quiet || /already|assigned|packed|remaining/i.test(answer.reason)) flow.notify(quiet ? "warn" : "error", boxRejectWords(answer.reason));
         return null;
       }
-      // Label scan: the board already named the line. A different line from the carton route is refused, never reserved.
-      if (lineId && answer.entry.lineId !== lineId) {
-        flow.notify("error", "Pas la bonne commande : cette paire part sur la ligne choisie au scan.");
+      const unitKey = sessionUnitKey(answer.entry);
+      if (target && unitKey !== target.key) {
+        flow.notify("error", "Le carton ne correspond pas à la réservation de cette paire.");
         return null;
       }
-      const unitKey = sessionUnitKey(answer.entry);
       if (!known.some((r) => r.key === unitKey)) known = await knownRows(unitKey);
       // If the routed unit is served by a pair of
       // the shelves, a product barcode or a parcel number may not take it: only that pair's own label does.
@@ -535,8 +534,8 @@ export default function PackingPage() {
         flow.notify("error", "Ligne sans code-barres.", picked.row.orderRef);
         return;
       }
-      const reservedLine = picked.row.pair?.allocationId && picked.row.pair.unitId === picked.unitId ? picked.row.lineRef : null;
-      const got = await packBox(scanCode, picked.unitId, code.trim(), false, cartons, reservedLine);
+      const reserved = picked.row.pair?.allocationId && picked.row.pair.unitId === picked.unitId ? picked.row : null;
+      const got = await packBox(scanCode, picked.unitId, code.trim(), false, cartons, reserved);
       if (got) await afterClaim(got.entry, got.boxed, null, got.known);
       return;
     }

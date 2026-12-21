@@ -109,7 +109,11 @@ describe("the warehouse marker", () => {
     await returnToHome("1Z1");
     await warehouseShipmentLabel("s1");
     await addToBox("4006381333931", []);
-    await addToBox("4006381333931", [], "unit-1", "line-reserved");
+    await addToBox("4006381333931", [], "unit-1", { lineRef: "line-reserved", unitNo: 2 });
+    expect(JSON.parse(String(calls.at(-1)?.init.body))).toMatchObject({
+      galaxusOrderLineId: "line-reserved",
+      galaxusUnitIndex: 1,
+    });
     await closeBox([{ orderDbId: "g", orderId: "G", lineId: "L", unitIndex: 0, supplierPid: "P", gtin: null, deliveryNote: false, scanCode: "c" }]);
     const urls = new Set(calls.map((c) => c.url.replace(/\?.*$/, "")));
     for (const u of ["/api/fulfill-from-awb", "/api/scan-galaxus-direct-label", "/api/decathlon/orders/D1/ship", "/api/decathlon/orders/D1/documents/label", "/api/scan-return-to-home", "/api/galaxus/warehouse-shipments/s1/label", "/api/scan-awb/packing-session", "/api/scan-awb/packing-session/finalize"]) {

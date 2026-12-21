@@ -94,6 +94,10 @@ export async function POST(req: NextRequest): Promise<NextResponse<ResponseBody>
     }
     // Shelf-pair label: the warehouse already chose the line (the reservation). Oldest-first must not override it.
     const linePin = String(body?.galaxusOrderLineId ?? "").trim();
+    const unitPin = body?.galaxusUnitIndex;
+    if (linePin && (!Number.isInteger(unitPin) || unitPin < 0)) {
+      return reject("Invalid pinned warehouse unit", scanCodeRaw);
+    }
 
     const rawSession = Array.isArray(body?.session) ? body.session : [];
     const session: SessionEntry[] = rawSession
@@ -439,6 +443,11 @@ export async function POST(req: NextRequest): Promise<NextResponse<ResponseBody>
         if (pinnedTakenInSession) continue;
         if (pinned < cov.shipped || pinned >= cov.ordered) continue;
         unitIndex = pinned;
+      }
+      if (linePin) {
+        if (unitPin < cov.shipped + cov.reserved || unitPin >= cov.ordered || takenInSession.has(unitPin)) continue;
+        if (awbPin?.unitIndex != null && unitIndex !== unitPin) continue;
+        unitIndex = unitPin;
       }
       const gtin = line.gtin ?? null;
       const supplierPid = line.supplierPid ?? line.buyerPid ?? "";

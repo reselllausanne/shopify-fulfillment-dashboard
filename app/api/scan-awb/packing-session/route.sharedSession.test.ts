@@ -118,7 +118,7 @@ describe("packing session shared by the scan screen and the packing desk", () =>
       order: { ...line(1).order, id: "order-old", galaxusOrderId: "G-OLD", orderDate: new Date("2026-11-23T00:00:00Z"), createdAt: new Date("2026-11-23T00:00:00Z") },
     };
     const reserved = {
-      ...line(1),
+      ...line(2),
       id: "line-reserved",
       order: { ...line(1).order, id: "order-new", galaxusOrderId: "G-NEW", orderDate: new Date("2026-11-24T00:00:00Z"), createdAt: new Date("2026-11-24T00:00:00Z") },
     };
@@ -131,10 +131,10 @@ describe("packing session shared by the scan screen and the packing desk", () =>
     const pinned = await POST(
       new NextRequest("http://localhost/api/scan-awb/packing-session", {
         method: "POST",
-        body: JSON.stringify({ scanCode: GTIN, session: [], galaxusOrderLineId: "line-reserved" }),
+        body: JSON.stringify({ scanCode: GTIN, session: [], galaxusOrderLineId: "line-reserved", galaxusUnitIndex: 1 }),
       })
     );
-    expect(await pinned.json()).toMatchObject({ ok: true, matched: { lineId: "line-reserved", galaxusOrderId: "G-NEW" } });
+    expect(await pinned.json()).toMatchObject({ ok: true, matched: { lineId: "line-reserved", unitIndex: 1, galaxusOrderId: "G-NEW" } });
   });
 
   it("refuses a pin that is not an open warehouse line of this scan", async () => {
@@ -143,9 +143,19 @@ describe("packing session shared by the scan screen and the packing desk", () =>
     const res = await POST(
       new NextRequest("http://localhost/api/scan-awb/packing-session", {
         method: "POST",
-        body: JSON.stringify({ scanCode: GTIN, session: [], galaxusOrderLineId: "line-other" }),
+        body: JSON.stringify({ scanCode: GTIN, session: [], galaxusOrderLineId: "line-other", galaxusUnitIndex: 0 }),
       })
     );
     expect(await res.json()).toMatchObject({ ok: false, rejected: { reason: "Pinned warehouse line does not match this scan" } });
+  });
+
+  it("does not substitute a different unit when the pinned unit is already in a carton", async () => {
+    lineFindManyMock.mockResolvedValueOnce([line(2)]);
+    const { POST } = await import("./route");
+    const res = await POST(new NextRequest("http://localhost/api/scan-awb/packing-session", {
+      method: "POST",
+      body: JSON.stringify({ scanCode: GTIN, session: sessionPayload([inCarton()]), galaxusOrderLineId: "line-1", galaxusUnitIndex: 0 }),
+    }));
+    expect(await res.json()).toMatchObject({ ok: false });
   });
 });
