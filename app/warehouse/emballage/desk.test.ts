@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ShippingPair, ShippingRow } from "@/lib/warehouse/shipping";
-import { isGtinCode, rowForTarget, sameId, sameTracking, siblingAdvice, siblingsOf } from "./desk";
+import { isGtinCode, rowForTarget, sameId, sameTracking, siblingAdvice, siblingForCode, siblingsOf, type Sibling } from "./desk";
 import { orderParcelKey } from "./pack";
 
 const pair = (unitId: string, extra: Partial<ShippingPair> = {}): ShippingPair => ({ unitId, shortRef: unitId, locationCode: "CH01-A-R01-T01-N01", locationShortCode: "A-01-01", ownerName: null, allocationId: null, imageUrl: null, walkSequence: 1, ...extra });
@@ -101,5 +101,26 @@ describe("the other pairs of the order", () => {
   it("a sibling in another open parcel is shown as such", () => {
     const s = siblingsOf(key, [scanned, toBuy], new Set([scanned.key]), new Set([toBuy.key]));
     expect(s[0].state).toBe("IN_PARCEL");
+  });
+});
+
+describe("siblingForCode (scan inside the « quelles paires » window)", () => {
+  const sib = (state: Sibling["state"], r: ShippingRow): Sibling => ({ row: r, state, here: true, words: "" });
+  const arrived = sib("ARRIVED", row("2", 0, { gtin: "195866123458", tracking: "1ZAAA111111111" }));
+  const shelf = sib("PICKED", row("3", 0, { gtin: "0198729269256", pair: pair("u3") }));
+  const away = sib("ON_THE_WAY", row("4", 0, { gtin: "0190000000017" }));
+
+  it("takes an arrived pair by its barcode (leading zeros aside) or by its parcel number", () => {
+    expect(siblingForCode("0195866123458", [shelf, arrived])).toMatchObject({ ok: true, sibling: arrived });
+    expect(siblingForCode("1ZAAA111111111", [arrived])).toMatchObject({ ok: true, sibling: arrived });
+  });
+
+  it("never takes a shelf pair by a barcode: its own label only", () => {
+    expect(siblingForCode("198729269256", [shelf])).toEqual({ ok: false, message: "Paire de rayon : scanner son étiquette." });
+  });
+
+  it("says when the pair is not there yet, or not of this order", () => {
+    expect(siblingForCode("0190000000017", [away])).toMatchObject({ ok: false, message: "Cette paire de la commande n'est pas encore là." });
+    expect(siblingForCode("4006381333931", [arrived, shelf])).toMatchObject({ ok: false, message: "Ce code n'est pas une autre paire de cette commande." });
   });
 });
