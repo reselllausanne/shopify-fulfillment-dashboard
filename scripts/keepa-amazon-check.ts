@@ -104,7 +104,16 @@ type TokenStatus = { tokensLeft: number; refillIn: number; refillRate: number };
 async function keepa(path: string, params: Record<string, string | number>, need = 1): Promise<any> {
   const qs = new URLSearchParams({ key: KEY!, ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])) });
   for (let attempt = 0; ; attempt++) {
-    const res = await fetch(`https://api.keepa.com/${path}?${qs}`);
+    let res: Response;
+    try {
+      res = await fetch(`https://api.keepa.com/${path}?${qs}`);
+    } catch (e) {
+      // Network blip (seen after ~1 h of calls): wait and retry the same batch; nothing was charged.
+      if (attempt >= 20) throw e;
+      console.log(`  Keepa: network error (${e instanceof Error ? e.message : e}), retry in 30 s`);
+      await sleep(30_000);
+      continue;
+    }
     const body = await res.json().catch(() => ({}));
     if (res.status === 429 && attempt < 20) {
       const wait = waitMsForTokens(body as TokenStatus, need);
