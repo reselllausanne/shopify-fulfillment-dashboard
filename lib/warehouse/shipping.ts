@@ -155,6 +155,8 @@ export type ShippingPair = {
   imageUrl: string | null;
   /** Place of the pair's location on the walk through the racks; null when it has no location. */
   walkSequence?: number | null;
+  /** A piece of a box of identical pieces (« Boîtes »): picked by scanning the box label or the article barcode. */
+  caseCode?: string | null;
 };
 
 export type ShippingRow = Omit<ShippingLineInput, "units"> & {
@@ -264,6 +266,7 @@ const pairFromCandidate = (c: SaleCandidate): ShippingPair => ({
   allocationId: null,
   imageUrl: c.itemImageUrl ?? null,
   walkSequence: c.locationWalkSequence ?? null,
+  caseCode: c.caseCode ?? null,
 });
 
 const pairFromAllocation = (a: SaleAllocationView): ShippingPair => ({
@@ -275,6 +278,7 @@ const pairFromAllocation = (a: SaleAllocationView): ShippingPair => ({
   allocationId: a.id,
   imageUrl: a.itemImageUrl ?? null,
   walkSequence: a.locationWalkSequence ?? null,
+  caseCode: a.caseCode ?? null,
 });
 
 /** Express first, then the oldest order: the order in which pairs are given and rows are shown. */

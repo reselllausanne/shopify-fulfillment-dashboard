@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ShippingPair, ShippingRow } from "@/lib/warehouse/shipping";
-import { decidePick, isPicked, linesPicked, linesToPick, nextStop, stopsOf } from "./pick";
+import { decideBoxPick, decideGtinPick, decidePick, isPicked, linesPicked, linesToPick, nextStop, stopsOf } from "./pick";
 
 const pair = (unitId: string, loc: string | null, walk: number | null, extra: Partial<ShippingPair> = {}): ShippingPair => ({
   unitId,
@@ -166,5 +166,56 @@ describe("picking — what a scan means", () => {
 
   it("says a pair scanned twice is already picked", () => {
     expect(decidePick(rows, B, unit("u6")).kind).toBe("ALREADY_PICKED");
+  });
+});
+
+describe("picking — a box of identical pieces (22.12: 21 cagoules in one box, one label)", () => {
+  const BOX = "BOX-CH01-A309E52F";
+  const HOOD = "887791072221";
+  const piece = (unitId: string, extra: Partial<ShippingPair> = {}) => pair(unitId, A, 1, { caseCode: BOX, ...extra });
+  // Order #900 wants 3 hoods, order #901 one; a pair with its own label waits elsewhere with the same barcode.
+  const rows = [
+    row("900", piece("p1"), { gtin: HOOD, key: "SHOPIFY:L900:0", unitNo: 1, unitCount: 3 }),
+    row("900", piece("p2"), { gtin: HOOD, key: "SHOPIFY:L900:1", unitNo: 2, unitCount: 3 }),
+    row("900", piece("p3"), { gtin: HOOD, key: "SHOPIFY:L900:2", unitNo: 3, unitCount: 3 }),
+    row("901", piece("p4"), { gtin: HOOD, key: "SHOPIFY:L901:0", orderDate: "2026-12-06T10:00:00Z" }),
+  ];
+  const inBox = ["p1", "p2", "p3", "p4", "p5"];
+
+  it("one scan of the box label takes ONE piece and says how many the order still needs", () => {
+    const d = decideBoxPick(rows, inBox);
+    expect(d).toMatchObject({ kind: "PICK_BOX", left: 2, total: 3 });
+    expect(d.kind === "PICK_BOX" && d.line.pair.unitId).toBe("p1");
+  });
+
+  it("the next scan takes the next piece once the first is picked, then the next order", () => {
+    const afterOne = rows.map((r) => (r.pair?.unitId === "p1" ? { ...r, bookState: "PICKED", pair: { ...r.pair!, allocationId: "a1" } } : r));
+    expect(decideBoxPick(afterOne, inBox)).toMatchObject({ kind: "PICK_BOX", left: 1, total: 2 });
+    const orderDone = rows.map((r) => (r.orderRef === "#900" ? { ...r, bookState: "PICKED", pair: { ...r.pair!, allocationId: `a-${r.key}` } } : r));
+    const d = decideBoxPick(orderDone, inBox);
+    expect(d).toMatchObject({ kind: "PICK_BOX", left: 0, total: 1 });
+    expect(d.kind === "PICK_BOX" && d.line.orderRef).toBe("#901");
+  });
+
+  it("the box label needs no location scan first: the box has one place", () => {
+    expect(decideBoxPick(rows, inBox).kind).toBe("PICK_BOX");
+  });
+
+  it("nothing to take from this box → NONE", () => {
+    expect(decideBoxPick(rows, ["p9"])).toEqual({ kind: "NONE" });
+  });
+
+  it("the article barcode takes a piece of the box like its label (any spelling of the code)", () => {
+    expect(decideGtinPick(rows, null, ["0887791072221"])).toMatchObject({ kind: "PICK_BOX", left: 2, total: 3 });
+  });
+
+  it("the article barcode of a pair with its own label asks for that label (the barcode does not say which pair)", () => {
+    const shoe = [row("950", pair("s1", B, 2), { gtin: "0195866123456" })];
+    expect(decideGtinPick(shoe, B, ["195866123456"])).toEqual({ kind: "SCAN_PAIR_LABEL", label: "A-R01-T02-N01" });
+  });
+
+  it("a barcode nobody waits for → NONE", () => {
+    expect(decideGtinPick(rows, null, ["4006381333931"])).toEqual({ kind: "NONE" });
+    expect(decideGtinPick(rows, null, [null])).toEqual({ kind: "NONE" });
   });
 });
