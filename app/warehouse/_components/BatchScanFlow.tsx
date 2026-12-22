@@ -264,7 +264,7 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
     if (stockTake && !session) return;
     const label = identLabel(ready);
     const item = await materializeItem(ready);
-    const common = { itemId: item.id, condition: options.condition, boxCondition: options.boxCondition, boxProfile: options.boxProfile, print: !stockTake, quantity: options.quantity, asBox: Boolean(options.asBox) };
+    const common = { itemId: item.id, condition: options.condition, boxCondition: options.boxCondition, boxProfile: options.boxProfile, print: true, quantity: options.quantity, asBox: Boolean(options.asBox) };
     const r = stockTake
       ? await gesture.send(`sessions/${session!.id}/create-unit`, { ...common, ownerUncertain: options.flag }, `Création : ${label} sur ${session!.locationShortCode}`, {
           prefix: "stc",
@@ -665,7 +665,7 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
           options={options}
           onOptions={setOptions}
           flagLabel={stockTake ? "Propriétaire incertain" : undefined}
-          confirmLabel={stockTake ? "Créer la paire" : "Créer la paire et imprimer"}
+          confirmLabel="Créer la paire et imprimer"
           onConfirm={() => void confirmBox()}
           onCancel={cancelBox}
           onWrongModel={wrongModel}
