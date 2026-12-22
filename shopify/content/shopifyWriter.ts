@@ -148,6 +148,8 @@ export async function writePage(
   const version = `${CONTENT_PROMPT_VERSION}|${CONTENT_MODEL}`;
   const fr = renderPage(f, c, "fr");
   if (!opts.force && state.version?.value === version && state.descriptionHtml === fr.descriptionHtml) return { status: "unchanged" };
+  // A page written by another model or prompt is kept: a cheaper pass never replaces a better one.
+  if (!opts.force && state.version?.value && state.version.value !== version) return { status: "skipped", detail: `already written (${state.version.value})` };
 
   await saveBackup(opts.backupDir, state);
 

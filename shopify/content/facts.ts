@@ -19,6 +19,10 @@ export type ShopifyProductInput = {
   release?: { value?: string | null } | null;
   mediaCount?: { count?: number | null } | null;
   variants?: Array<{ title?: string | null; inventoryQuantity?: number | null }>;
+  /** Only in the light export used for the long tail (`factsFromShopify`). */
+  model?: { value?: string | null } | null;
+  country?: { value?: string | null } | null;
+  featuredMedia?: { preview?: { image?: { url?: string | null } | null } | null } | null;
 };
 
 export type ProductFacts = {
@@ -174,6 +178,37 @@ export async function buildFacts(product: ShopifyProductInput): Promise<ProductF
     heroImageUrl: heroImage(stockx, goat),
     imageCount: product.mediaCount?.count ?? 0,
     sources: { stockx: Boolean(stockx), goat: Boolean(goat) },
+  };
+}
+
+/**
+ * Facts from the Shopify product alone: no call to pckt, so no data credit is spent.
+ * Used for the long tail of the catalogue; the page then rests on the product's own
+ * fields and its photo.
+ */
+export function factsFromShopify(product: ShopifyProductInput): ProductFacts {
+  const category = clean(product.category?.fullName);
+  const photo = clean(product.featuredMedia?.preview?.image?.url);
+  return {
+    shopifyId: product.id,
+    handle: product.handle,
+    title: product.title.trim(),
+    brand: product.vendor.trim(),
+    kind: kindOf(category, product.productType ?? null),
+    category,
+    model: clean(product.model?.value),
+    colorway: clean(product.colorway?.value),
+    mainColor: null,
+    styleCode: clean(product.style?.value),
+    releaseDate: isoDate(product.release?.value),
+    gender: null,
+    countryOfManufacture: clean(product.country?.value),
+    designer: null,
+    sourceTexts: { stockx: null, goat: null },
+    sizesInStock: [],
+    heroImageUrl: photo ? photo.replace(/\?.*$/, "") + "?width=1000" : null,
+    imageCount: product.mediaCount?.count ?? 0,
+    sources: { stockx: false, goat: false },
   };
 }
 

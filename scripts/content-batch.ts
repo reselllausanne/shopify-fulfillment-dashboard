@@ -4,7 +4,9 @@
  * more with the checker's remarks, and saves the result. Writes nothing to Shopify:
  * `content-write.ts` does that from `results.jsonl`.
  *
- *   npx tsx scripts/content-batch.ts --in products.json --out run-dir --max-usd 25 [--limit 500]
+ *   npx tsx scripts/content-batch.ts --in products.json --out run-dir --max-usd 25 [--limit 500] [--facts shopify]
+ *
+ * `--facts shopify` builds facts from the Shopify product only (no pckt credit); default `pckt`.
  *
  * Everything is kept in --out, so a stopped run continues where it was and a page is
  * never paid twice. `--max-usd` is the ceiling for the whole folder, past runs included.
@@ -12,7 +14,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
-import { buildFacts, hasEnoughFacts, type ProductFacts, type ShopifyProductInput } from "@/shopify/content/facts";
+import { buildFacts, factsFromShopify, hasEnoughFacts, type ProductFacts, type ShopifyProductInput } from "@/shopify/content/facts";
 import { buildRequest, ContentSchema, CONTENT_MODEL, CONTENT_PROMPT_VERSION, type GeneratedContent, type GenerationUsage } from "@/shopify/content/generate";
 import { validateContent } from "@/shopify/content/validate";
 
@@ -32,7 +34,8 @@ const BATCH_PRICES: Record<string, { input: number; output: number }> = {
 };
 /** Planned cost of one request before its real usage is known. */
 const ESTIMATE_USD = Number(process.env.PRODUCT_CONTENT_ESTIMATE_USD ?? 0.035);
-const BATCH_SIZE = 4000;
+const BATCH_SIZE = Number(process.env.PRODUCT_CONTENT_BATCH_SIZE ?? 4000);
+const FACTS_MODE = arg("facts", "pckt");
 const MAX_SENDS = 3;
 const POLL_MS = 60_000;
 
@@ -100,7 +103,11 @@ async function main() {
     const id = numericId(p.id);
     const file = path.join(factsDir, `${p.handle}.json`);
     try {
-      const facts: ProductFacts = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : await buildFacts(p);
+      const facts: ProductFacts = fs.existsSync(file)
+        ? JSON.parse(fs.readFileSync(file, "utf8"))
+        : FACTS_MODE === "shopify"
+          ? factsFromShopify(p)
+          : await buildFacts(p);
       if (!fs.existsSync(file)) fs.writeFileSync(file, JSON.stringify(facts));
       state.products[id] = { handle: p.handle, stage: "todo", sends: 0, withImage: Boolean(facts.heroImageUrl) };
       if (!hasEnoughFacts(facts)) {
@@ -195,7 +202,16 @@ async function main() {
           const { model, max_tokens, system, output_config, messages } = buildRequest(factsOf(p.handle), { withImage: p.withImage, feedback: p.feedback });
           return { custom_id: `p${id}-s${p.sends + 1}`, params: { model, max_tokens, system, output_config, messages } };
         });
-        const batch = await client.messages.batches.create({ requests });
+        let batch;
+        try {
+          batch = await client.messages.batches.create({ requests });
+        } catch (e) {
+          // Too many requests queued for the account: wait for running batches to finish.
+          if (!(e instanceof Anthropic.RateLimitError) || !inFlight) throw e;
+          console.log(`batch queue full (${inFlight} pages in flight); waiting`);
+          await new Promise((r) => setTimeout(r, POLL_MS * 5));
+          continue;
+        }
         for (const [, p] of chunk) Object.assign(p, { stage: "sent", sends: p.sends + 1, batchId: batch.id });
         state.batches.push({ id: batch.id, sentAt: new Date().toISOString(), count: chunk.length, collected: false });
         save();

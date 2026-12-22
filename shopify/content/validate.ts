@@ -95,7 +95,9 @@ export function validateContent(f: ProductFacts, c: GeneratedContent): string[] 
       if (m) problems.push(`${lang}: ${why} ("${m[0]}")`);
     }
     for (const brand of BRANDS) {
-      const re = new RegExp(`(?<![\\p{L}-])${brand.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}-])`, "iu");
+      // "off-white" in lowercase is a colour; the brand is written "Off-White".
+      const flags = brand === "Off-White" ? "u" : "iu";
+      const re = new RegExp(`(?<![\\p{L}-])${brand.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}-])`, flags);
       if (re.test(text) && !blob.includes(brand.toLowerCase())) problems.push(`${lang}: names "${brand}", which is not in the facts`);
     }
     for (const year of text.match(/\b(19[5-9]\d|20[0-4]\d)\b/g) ?? []) {
