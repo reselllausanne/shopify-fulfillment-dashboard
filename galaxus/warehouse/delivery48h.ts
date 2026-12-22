@@ -40,6 +40,8 @@ export const GALAXUS_48H_ROUTE_GTIN_ALLOWLIST: ReadonlySet<string> = new Set([
   "191448430921", // Crocs McQueen 38-39
   "887791072221", // Nike Pro Hyperwarm Hood Black/White
   "198480965312", // Nike Varsity Elite 32L HM9965-010
+  "19649518050", // NeeDoh Teenie Funky Pups Set of 3 (stock propre Bussigny)
+  "19649507689", // NeeDoh Nice Ice Baby Set of 4 (dépôt XNT, Bussigny)
 ]);
 
 function normalizeGtin(gtin: string | null | undefined): string {
