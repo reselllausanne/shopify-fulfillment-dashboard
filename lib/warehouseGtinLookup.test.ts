@@ -7,7 +7,7 @@ vi.mock("@/galaxus/kickdb/client", async () => {
   return { ...real, searchStockxProducts: vi.fn(), searchUnifiedGtins: vi.fn(async () => { throw new Error("Missing KICKDB_API_KEY"); }) };
 });
 
-import { cachedLookupGtinOnline, clearGtinLookupCache, lookupGtinOnline } from "./warehouseGtinLookup";
+import { cachedLookupGtinOnline, clearGtinLookupCache, lookupGtinOnline, styleFromShopSku } from "./warehouseGtinLookup";
 
 const GTIN = "196152183019";
 const noLocal = async () => null;
@@ -28,6 +28,7 @@ const missOnline = {
   brandPage: noPage,
   pcktByBarcode: async () => [],
   stxSource: () => "kickdb" as const,
+  storeSize: async () => null,
 };
 
 const kickProduct = (variants: any[]) => ({
@@ -377,3 +378,48 @@ describe("cachedLookupGtinOnline", () => {
     expect(findShopifyVariantByGtin).not.toHaveBeenCalled();
   });
 });
+
+describe("a shoe named by its barcode never stays without size (12-15 reception: 6 pairs stored « Unique »)", () => {
+  const NB = "198687901144";
+  const nbPage = (gtin: string) => async () => ({
+    ok: false, brand: "new balance", styleCode: null, url: null, evidence: [], error: "style_code_not_found",
+    results: [{ link: "https://newayciampino.it/products/unisex-new-balance-1906-white-red-donna-g19065ak-649660?srsltid=x", title: "New Balance 1906 White Red Donna", snippet: `... ${gtin}","requires_selling_plan":false` }],
+  });
+
+  it("reads the size of this barcode from the shop's own product data (New Balance 1906 → EU 37.5)", async () => {
+    const storeSize = vi.fn(async () => ({ sizeLabel: "EU 37.5", sizeEu: "37.5", sizeUs: null, url: "x" }));
+    const found = await lookupGtinOnline(NB, { ...missOnline, brandPage: nbPage(NB), storeSize });
+    expect(found[0]).toMatchObject({ name: "New Balance 1906 White Red Donna", sizeLabel: "EU 37.5", sizeEu: "37.5" });
+  });
+
+  it("a sizeless shoe asks Barcodes.gg next and takes its size (Novablast 4571633471902 → EU 43.5)", async () => {
+    const barcodesGg = vi.fn(async () => ({
+      product: { product_name: "ASICS Novablast 5 Sunny Sizzle", product_brand: "ASICS" },
+      barcode: { product_size: { us: "9.5", uk: "8.5", eu: "43.5" } },
+    }));
+    const found = await lookupGtinOnline("4571633471902", {
+      ...missOnline,
+      barcodesGg,
+      brandPage: async () => ({ ok: false, brand: "asics", styleCode: null, url: null, evidence: [], results: [{ link: "https://www.decathlon.it/p/x", title: "Scarpe Running Asics Novablast 5 Adulto", snippet: "Codice EAN: 4571633471902" }] }),
+    });
+    expect(barcodesGg).toHaveBeenCalled();
+    expect(found[0]).toMatchObject({ sizeEu: "43.5" });
+  });
+
+  it("when no source knows the size, the shoe comes back with no size (the operator types it), never « Unique »", async () => {
+    const found = await lookupGtinOnline(NB, { ...missOnline, brandPage: nbPage(NB) });
+    expect(found[0]).toMatchObject({ name: "New Balance 1906 White Red Donna", sizeLabel: null, sizeEu: null });
+  });
+});
+
+describe("styleFromShopSku", () => {
+  it("keeps the brand code, drops the size and internal ids", () => {
+    expect(styleFromShopSku("1168717-SPHL-38")).toBe("1168717-SPHL");
+    expect(styleFromShopSku("KJ3431-40 2/3")).toBe("KJ3431");
+    expect(styleFromShopSku("DD1503-801-38.5")).toBe("DD1503-801");
+    expect(styleFromShopSku("DD1503-801")).toBe("DD1503-801");
+    expect(styleFromShopSku("24c5d47d-9ca7-477d-8aba-b7de142bb364-36")).toBeNull();
+    expect(styleFromShopSku(null)).toBeNull();
+  });
+});
+

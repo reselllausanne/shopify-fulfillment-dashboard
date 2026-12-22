@@ -2992,6 +2992,108 @@ def delete_default_variant(product_id):
         print(f"[INFO] Keeping default variant as it's the only one")
 
 
+
+# ---------------------------------------------------------------------------
+# One barcode = one size on one page (owner 2026-12-22).
+# A barcode is written in ONE standard form (leading zeros dropped, UPC kept at
+# 12 digits) and never written on a variant when another product already holds
+# it: StockX sometimes lists the same GTIN on two pages (renamed listing, GS vs
+# adult, Special Box); the first page keeps it.
+# ---------------------------------------------------------------------------
+def standard_gtin(value):
+    """'0198605189425' / '00198605189425' -> '198605189425'; EAN-13 '4…' kept; 8-digit EAN kept."""
+    digits = "".join(ch for ch in str(value or "") if ch.isdigit())
+    if not digits:
+        return ""
+    if len(digits) <= 8:
+        return digits
+    core = digits.lstrip("0")
+    if not core:
+        return ""
+    return core.zfill(12) if len(core) <= 12 else core
+
+
+def _gtin_forms(value):
+    core = standard_gtin(value).lstrip("0")
+    if not core:
+        return []
+    forms = {core, standard_gtin(value)}
+    for n in (12, 13, 14):
+        if len(core) <= n:
+            forms.add(core.zfill(n))
+    return sorted(forms)
+
+
+# The barcode of the pair being scanned at the warehouse (truth): the only one allowed onto a size while another
+# size still carries it; the TS side then clears the others (assignGtinToVariantExclusive, custom.barcode_verified).
+_FORCED_BARCODE = None
+
+
+def set_forced_barcode(gtin):
+    global _FORCED_BARCODE
+    _FORCED_BARCODE = standard_gtin(gtin).lstrip("0") or None
+
+
+def _is_forced_barcode(value):
+    k = standard_gtin(value).lstrip("0")
+    return bool(k and _FORCED_BARCODE and k == _FORCED_BARCODE)
+
+
+def barcode_holders(barcodes):
+    """{gtin key (no leading zeros): set((product id, variant id))} for the given barcodes, any written form."""
+    keys = sorted({standard_gtin(b).lstrip("0") for b in barcodes if standard_gtin(b)})
+    out = {}
+    query = """
+    query($q: String!) {
+      productVariants(first: 250, query: $q) {
+        edges { node { id barcode product { id } } }
+      }
+    }
+    """
+    for i in range(0, len(keys), 10):
+        chunk = keys[i:i + 10]
+        terms = [f"barcode:{f}" for k in chunk for f in _gtin_forms(k)]
+        data = _run_query(query, {"q": " OR ".join(terms)})
+        for edge in ((data.get("productVariants") or {}).get("edges") or []):
+            node = edge.get("node") or {}
+            k = standard_gtin(node.get("barcode")).lstrip("0")
+            if k in chunk:
+                out.setdefault(k, set()).add((((node.get("product") or {}).get("id")) or "", node.get("id") or ""))
+    return out
+
+
+def barcodes_for_product(product_id, barcodes, variant_ids=None):
+    """
+    Standard form of each barcode, or '' when any other size already holds it: another page, or another size of
+    this same page (StockX tables shift barcodes by a size: Hoka Challenger 8 BSHD 198605189425 on 38 2/3, not 38).
+    `variant_ids`: the variant each barcode is meant for (updates), so a size rewriting its own barcode passes.
+    One barcode is written once per call. The scanned pair (set_forced_barcode) always passes.
+    """
+    std = [standard_gtin(b) for b in barcodes]
+    own = list(variant_ids or [None] * len(std))
+    try:
+        holders = barcode_holders([b for b in std if b and not _is_forced_barcode(b)])
+    except Exception as e:  # lookup failed: write nothing rather than risk a duplicate
+        print(f"[BARCODE] holder lookup failed ({e}); barcodes left empty")
+        return [b if _is_forced_barcode(b) else "" for b in std]
+    out = []
+    seen = set()
+    for b, vid in zip(std, own):
+        k = b.lstrip("0")
+        if not b or _is_forced_barcode(b):
+            out.append(b)
+            continue
+        others = {(p, v) for (p, v) in holders.get(k, set()) if v != vid}
+        if others or k in seen:
+            where = sorted(others)[0] if others else ("another row", "")
+            print(f"[BARCODE] {b} already on {where[0]} {where[1]}: not written on {product_id} {vid or ''}")
+            out.append("")
+        else:
+            seen.add(k)
+            out.append(b)
+    return out
+
+
 def create_variants_bulk(product_id, option_id, variants):
     """
     Creates multiple variants at once using productVariantsBulkCreate.
@@ -3013,14 +3115,15 @@ def create_variants_bulk(product_id, option_id, variants):
     """
     location_id = get_first_location_id()
     variants_input = []
+    safe_barcodes = barcodes_for_product(product_id, [v.get("barcode", "") for v in variants])
 
-    for v in variants:
+    for v, safe_barcode in zip(variants, safe_barcodes):
         price = float(v["price"])
         # Use pre-calculated cost from variant data (StockX price * 1.07 + 20)
         cost = v.get("cost", {}).get("amount", price * 0.80)  # fallback to 80% if not provided
         variants_input.append({
             "price": str(price),
-            "barcode": v.get("barcode", ""),
+            "barcode": safe_barcode,
             # Note: weight must be set separately after variant creation using productVariantUpdate
             "optionValues": [{
                 "optionId": option_id,
@@ -3133,7 +3236,9 @@ def update_variants_bulk(product_id, variants):
     }
     """
     variants_input = []
-    for v in variants:
+    wanted = [v.get("barcode") or "" for v in variants]
+    safe_barcodes = barcodes_for_product(product_id, wanted, [v.get("id") for v in variants]) if any(wanted) else wanted
+    for v, safe_barcode in zip(variants, safe_barcodes):
         price = float(v["price"])
         # Use pre-calculated cost from variant data if available
         cost = v.get("inventoryItem", {}).get("cost", price * 0.80)
@@ -3147,9 +3252,9 @@ def update_variants_bulk(product_id, variants):
         # Note: weight cannot be updated via productVariantsBulkUpdate
         # Weight must be set during creation or via separate productVariantUpdate mutation
         # Add barcode if provided
-        if v.get("barcode"):
-            variant_data["barcode"] = v["barcode"]
-            print(f"[BARCODE UPDATE] Adding barcode {v['barcode']} to variant {v['id']}")
+        if safe_barcode:
+            variant_data["barcode"] = safe_barcode
+            print(f"[BARCODE UPDATE] Adding barcode {safe_barcode} to variant {v['id']}")
         compare_at = v.get("compare_at_price")
         if compare_at is not None and float(compare_at) > float(price):
             variant_data["compareAtPrice"] = str(compare_at)
@@ -3342,6 +3447,7 @@ def get_product_seo(product_id):
         vendor
         productType
         seo { title description }
+        contentVersion: metafield(namespace: "custom", key: "content_version") { value }
         media(first: 50) {
           nodes {
             id
@@ -3432,6 +3538,11 @@ def sync_product_listing_enrichment(product_id, title, brand=None, product_type=
         return summary
 
     product = get_product_seo(product_id) or {}
+    # Texts written by the product page generator (shopify/content) carry this mark:
+    # their Google title, description and alt texts are never replaced by the templates, forced pass included.
+    if ((product.get("contentVersion") or {}).get("value") or "").strip():
+        summary["skipped"].append("generated_content")
+        return summary
     current_seo = product.get("seo") or {}
     cur_title = str(current_seo.get("title") or "").strip()
     cur_desc = str(current_seo.get("description") or "").strip()
@@ -3510,6 +3621,9 @@ def get_product_variants(product_id, include_lock=False):
                   priceLocked: metafield(namespace: "custom", key: "price_locked") {
                     value
                   }
+                  barcodeVerified: metafield(namespace: "custom", key: "barcode_verified") {
+                    value
+                  }
                 }
               }
             }
@@ -3533,6 +3647,9 @@ def get_product_variants(product_id, include_lock=False):
                     id
                     tracked
                     unitCost { amount currencyCode }
+                  }
+                  barcodeVerified: metafield(namespace: "custom", key: "barcode_verified") {
+                    value
                   }
                 }
               }
@@ -3559,6 +3676,8 @@ def get_product_variants(product_id, include_lock=False):
                 "tracked": inv["tracked"] if inv else None,
                 "unitCost": (inv["unitCost"]["amount"] if inv and inv.get("unitCost") else None),
                 "price_locked": _parse_bool_metafield(locked_raw) if include_lock else False,
+                # Barcode confirmed by the warehouse (a pair scanned and identified): StockX data never moves it.
+                "barcode_verified": _parse_bool_metafield((n.get("barcodeVerified") or {}).get("value")),
             })
         print(f"[DEBUG] Retrieved {len(variants)} variants for product {product_id}")
         return variants
@@ -3602,11 +3721,12 @@ def find_variant_by_barcode(barcode: str):
     }
     """
     try:
-        data = _run_query(query, {"q": f"barcode:{bc}"})
+        forms = _gtin_forms(bc) or [bc]
+        data = _run_query(query, {"q": " OR ".join(f"barcode:{f}" for f in forms)})
         edges = ((data.get("productVariants") or {}).get("edges") or [])
         for edge in edges:
             node = edge.get("node") or {}
-            if str(node.get("barcode") or "").strip() == bc:
+            if standard_gtin(node.get("barcode")) == standard_gtin(bc):
                 return {
                     "variant_id": node.get("id"),
                     "barcode": node.get("barcode"),

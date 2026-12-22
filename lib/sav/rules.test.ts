@@ -74,6 +74,12 @@ describe("cancel and refund", () => {
     expect(rebuy.title).toMatch(/^Automatique/);
     expect(rebuy.steps[0]).toMatch(/Ne rien écrire/);
   });
+  it("promises no automatic refund on orders from before it started", () => {
+    const old = order([line("SUPPLIER_CANCELLED", { noAutoRefund: true })]);
+    const rebuy = pick(old, "REBUY");
+    expect(rebuy.title).toMatch(/^À racheter ailleurs ou rembourser/);
+    expect(`${rebuy.reason} ${pick(old, "CANCEL").reason}`).not.toMatch(/dans les 5 jours|Remboursement automatique/);
+  });
   it("says nothing to do on a cancelled order", () => {
     const a = assessOrder(order([line("REMOVED")], { cancelledAt: "2026-12-05T08:00:00Z", totalRefunded: 150 }), { now: NOW });
     expect(a.decisions).toEqual([]);

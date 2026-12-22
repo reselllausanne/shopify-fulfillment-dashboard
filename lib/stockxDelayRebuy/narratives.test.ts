@@ -158,5 +158,13 @@ describe("CANCEL_REFUNDED (no seller found, the pair is refunded)", () => {
     expect(refunded).toContain("CHF 238.00 · 3 à 5 jours ouvrés");
     expect(delayed).toContain("Authentification en cours");
   });
+  it("tells the customer a new seller took over, with the new latest date, never naming the supplier", () => {
+    const fr = buildCustomerNarrative(baseCase({ etaEnd: new Date("2026-12-28T12:00:00Z") }), "SELLER_REPLACED");
+    expect(fr.headline).toBe("Nouveau vendeur trouvé");
+    expect(fr.etaLine).toContain("au plus tard le 28 décembre 2026");
+    const all = [fr, buildCustomerNarrative(baseCase(), "SELLER_REPLACED", "de"), buildCustomerNarrative(baseCase(), "SELLER_REPLACED", "en")];
+    for (const n of all) expect(JSON.stringify(n)).not.toMatch(/stockx/i);
+    expect(buildCustomerNarrative(baseCase({ etaEnd: null }), "SELLER_REPLACED", "en").etaLine).toBe("Date to be confirmed");
+  });
 });
 

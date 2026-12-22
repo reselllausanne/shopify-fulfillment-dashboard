@@ -2,7 +2,8 @@ import { prisma } from "@/app/lib/prisma";
 import { normalizeSize, validateGtin } from "@/app/lib/normalize";
 import { assertMappingIntegrity, buildProviderKey } from "@/galaxus/supplier/providerKey";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
-import { updateVariantPricingAndIdentity } from "@/shopify/catalog/graphql";
+import { findShopifyVariantsByGtin, updateVariantPricingAndIdentity } from "@/shopify/catalog/graphql";
+import { standardGtin } from "@/shopify/restock/gtinNormalize";
 import { buildRestockFixedPriceNote } from "@/shopify/restock/operatorRestockPrice";
 import { buildShopifyListing } from "@/shopify/restock/buildShopifyListing";
 import { publishToSalesChannels } from "@/shopify/restock/createSimpleCatalogProduct";
@@ -315,6 +316,16 @@ export async function createProductFromData(
     return { ...base, rows, ok: false, error: "gtin_already_in_catalog" };
   }
 
+  // One barcode = one size on one page (owner 2026-12-22): a barcode already on the site, whatever its leading
+  // zeros, means the page exists; nothing is created.
+  for (const r of rows) {
+    const held = await findShopifyVariantsByGtin(r.gtin);
+    if (held.length) {
+      warnings.push(`GTIN ${r.gtin} déjà sur le site (${held[0].sku ?? held[0].variantId}) : utiliser cette page`);
+      return { ...base, rows, ok: false, error: "gtin_already_on_shopify" };
+    }
+  }
+
   const loc = await resolvePhysicalLocationId(options.locationId ?? null);
   if (!loc.locationId) {
     return { ...base, rows, ok: false, error: "physical_location_not_found" };
@@ -358,7 +369,7 @@ export async function createProductFromData(
       variants: rows.slice(1).map((r) => ({
         price: data.sellPrice.toFixed(2),
         ...(data.compareAt && data.compareAt > data.sellPrice ? { compareAtPrice: data.compareAt.toFixed(2) } : {}),
-        barcode: r.gtin,
+        barcode: standardGtin(r.gtin) || r.gtin,
         optionValues: [{ optionName: listing.option, name: r.sizeRaw }],
         inventoryItem: { sku: listing.variantSku(r.sizeRaw), tracked: true },
       })),
@@ -379,10 +390,10 @@ export async function createProductFromData(
     { id: productId }
   );
   const byBarcode = new Map(
-    (vdata?.product?.variants.nodes ?? []).map((v) => [String(v.barcode ?? "").trim(), v])
+    (vdata?.product?.variants.nodes ?? []).map((v) => [standardGtin(v.barcode), v])
   );
   for (const r of rows) {
-    const v = byBarcode.get(r.gtin) ?? (r === first ? (vdata?.product?.variants.nodes ?? []).find((n) => n.title === r.sizeRaw) : undefined);
+    const v = byBarcode.get(standardGtin(r.gtin)) ?? (r === first ? (vdata?.product?.variants.nodes ?? []).find((n) => n.title === r.sizeRaw) : undefined);
     if (!v?.inventoryItem?.id) {
       warnings.push(`Variante Shopify introuvable pour GTIN ${r.gtin}`);
       continue;

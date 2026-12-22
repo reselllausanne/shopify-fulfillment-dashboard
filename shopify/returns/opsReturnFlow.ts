@@ -146,7 +146,7 @@ export function pairsFromMarketplaceRow(row: MarketplaceRowLike): ReturnPair[] {
         sizeLabel: String(l?.variantTitle ?? "").trim() || null,
         styleCode: null,
         imageUrl: String(l?.imageUrl ?? "").trim() || null,
-        problem: gtin ? null : "Code-barres inconnu : la rentrer par Réception en scannant la boîte",
+        problem: gtin ? null : "Code-barres inconnu du dossier : scanner celui de la boîte sur la page Retours",
       }));
     });
   }
@@ -164,7 +164,7 @@ export function pairsFromMarketplaceRow(row: MarketplaceRowLike): ReturnPair[] {
     sizeLabel,
     styleCode: null,
     imageUrl: null,
-    problem: gtin ? null : "Code-barres inconnu : la rentrer par Réception en scannant la boîte",
+    problem: gtin ? null : "Code-barres inconnu du dossier : scanner celui de la boîte sur la page Retours",
   }));
 }
 
@@ -309,7 +309,7 @@ export async function inspectShopifyReturn(input: {
     const restocked = input.condition === "ok";
     // Shopify: the order-match ledger records the return and the pairs are read from the shop. A marketplace file
     // has no ledger line: its pairs come from the offer SKU.
-    const side = restocked ? (shopify ? await backToStock(row, raw, lineItems) : { orderMatchApply: null, pairs: pairsFromMarketplaceRow(row) }) : null;
+    const side = restocked ? (shopify ? await backToStock(row, raw, lineItems) : { orderMatchApply: null, pairs: await filePairsWithBarcodes(row) }) : null;
     const now = new Date();
     const inspection = {
       condition: input.condition,
@@ -364,7 +364,7 @@ export async function restockInspectedShopifyReturn(input: { id: string; by: str
   await claim(row.id, ["inspected"], "inspecting");
   try {
     const lineItems = Array.isArray(raw.lineItems) ? raw.lineItems : [];
-    const side = row.platform === "shopify" && !isUndeliverableFile(row) ? await backToStock(row, raw, lineItems) : { orderMatchApply: null, pairs: pairsFromMarketplaceRow(row) };
+    const side = row.platform === "shopify" && !isUndeliverableFile(row) ? await backToStock(row, raw, lineItems) : { orderMatchApply: null, pairs: await filePairsWithBarcodes(row) };
     const now = new Date();
     await prisma.marketplaceReturn.update({
       where: { id: row.id },
@@ -393,14 +393,30 @@ export async function restockInspectedShopifyReturn(input: { id: string; by: str
 }
 
 /** The pairs of a return put back to stock, for the warehouse desk to take them in (labels, rack places). */
+/**
+ * The pairs of a file that has no Shopify return behind it (an undelivered parcel of ours, a marketplace line), with
+ * their barcodes: from the file, and for a shop order whose file knows no barcode, from the shop by SKU (the variant's
+ * barcode). Without it the desk had no barcode to take the pair in with (2026-12-21, #7901).
+ */
+export async function filePairsWithBarcodes(row: MarketplaceRowLike & { platform?: string | null }): Promise<ReturnPair[]> {
+  const raw = (row.rawJson as any) || {};
+  const pairs = pairsFromMarketplaceRow(row);
+  if (String(row.platform ?? "") !== "shopify" || (pairs.length && pairs.every((p) => p.gtin))) return pairs;
+  const fromShop = await resolveReturnPairs(Array.isArray(raw.lineItems) ? raw.lineItems : []).catch(() => [] as ReturnPair[]);
+  return fromShop.length && fromShop.filter((p) => p.gtin).length >= pairs.filter((p) => p.gtin).length ? fromShop : pairs;
+}
+
 export async function returnPairsFor(input: { id: string }) {
   const row = await prisma.marketplaceReturn.findUnique({ where: { id: input.id } });
   if (!row) throw new OpsReturnError("Retour introuvable", 404);
   const raw = (row.rawJson as any) || {};
   if (!raw.opsInspection?.restocked) throw new OpsReturnError("Cette paire n'a pas été remise en stock au contrôle.", 409);
   const stored = Array.isArray(raw.warehousePairs) ? (raw.warehousePairs as ReturnPair[]) : null;
-  const pairs = stored && stored.length ? stored : row.platform === "shopify" && !isUndeliverableFile(row) ? await resolveReturnPairs(Array.isArray(raw.lineItems) ? raw.lineItems : []) : pairsFromMarketplaceRow(row);
-  if (!stored?.length && pairs.length) {
+  // Pairs kept from an earlier read are reused only when every one has its barcode: a pair kept without one (an
+  // undeliverable parcel read from its file, 2026-12-21 #7901) is read again from Shopify by its SKU.
+  const complete = Boolean(stored?.length && stored.every((p) => p.gtin));
+  const pairs = complete ? stored! : row.platform === "shopify" && !isUndeliverableFile(row) ? await resolveReturnPairs(Array.isArray(raw.lineItems) ? raw.lineItems : []) : await filePairsWithBarcodes(row);
+  if (!complete && pairs.length) {
     await prisma.marketplaceReturn.update({ where: { id: row.id }, data: { rawJson: { ...raw, warehousePairs: pairs } } });
   }
   return { ok: true, returnId: row.id, orderName: raw?.order?.name ?? row.externalOrderId, pairs };

@@ -223,6 +223,7 @@ const LEGACY: NavGroup = {
       title: "Outils",
       links: [
         { label: "Publicités", href: "/admin/ads-analytics" },
+        { label: "Moniteur Vinted", href: "/vinted" },
         { label: "Session fournisseur", href: "/admin/stockx-login" },
         { label: "Rattrapage des suivis", href: "/admin/awb-backfill" },
       ],

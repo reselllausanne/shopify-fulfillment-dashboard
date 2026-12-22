@@ -117,6 +117,8 @@ export async function POST(req: NextRequest) {
         orderNumber: true,
         deliveryType: true,
         lines: {
+          // Lines Galaxus cancelled are not part of what can be labelled.
+          where: { closedAt: null },
           select: {
             id: true,
             quantity: true,

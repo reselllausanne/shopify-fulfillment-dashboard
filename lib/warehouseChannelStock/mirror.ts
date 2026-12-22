@@ -54,14 +54,14 @@ const UTC_NOW = `(now() AT TIME ZONE 'UTC')`;
 
 const UPSERT_SQL = `
   INSERT INTO "WarehouseChannelStock" AS s
-    ("gtinKey", "gtin", "name", "sizeLabel", "onHand", "held", "qty", "ownQty", "partnerQty", "priceChf", "priceSource", "pendingPush", "changedAt", "updatedAt")
-  SELECT r."gtinKey", r."gtin", r."name", r."sizeLabel", r."onHand", r."held", r."qty", r."ownQty", r."partnerQty", r."priceChf", r."priceSource", r."pendingPush", ${UTC_NOW}, ${UTC_NOW}
+    ("gtinKey", "gtin", "name", "sizeLabel", "onHand", "held", "qty", "ownQty", "partnerQty", "priceChf", "priceSource", "pendingPush", "nextOwner", "changedAt", "updatedAt")
+  SELECT r."gtinKey", r."gtin", r."name", r."sizeLabel", r."onHand", r."held", r."qty", r."ownQty", r."partnerQty", r."priceChf", r."priceSource", r."pendingPush", r."nextOwner", ${UTC_NOW}, ${UTC_NOW}
   FROM jsonb_to_recordset($1::jsonb) AS r("gtinKey" text, "gtin" text, "name" text, "sizeLabel" text, "onHand" int, "held" int, "qty" int,
-                                         "ownQty" int, "partnerQty" int, "priceChf" numeric, "priceSource" text, "pendingPush" text)
+                                         "ownQty" int, "partnerQty" int, "priceChf" numeric, "priceSource" text, "pendingPush" text, "nextOwner" text)
   ON CONFLICT ("gtinKey") DO UPDATE SET
     "gtin" = excluded."gtin", "name" = excluded."name", "sizeLabel" = excluded."sizeLabel", "onHand" = excluded."onHand",
     "held" = excluded."held", "qty" = excluded."qty", "ownQty" = excluded."ownQty", "partnerQty" = excluded."partnerQty",
-    "priceChf" = excluded."priceChf", "priceSource" = excluded."priceSource",
+    "priceChf" = excluded."priceChf", "priceSource" = excluded."priceSource", "nextOwner" = excluded."nextOwner",
     "pendingPush" = CASE WHEN 'OFFER' IN (excluded."pendingPush", s."pendingPush") THEN 'OFFER' ELSE coalesce(excluded."pendingPush", s."pendingPush") END,
     "changedAt" = excluded."changedAt", "updatedAt" = excluded."updatedAt"`;
 
@@ -83,7 +83,7 @@ const HEARTBEAT_SQL = `
 
 export async function readStoredRows(q: Query): Promise<StoredRow[]> {
   const rows = await q<any>(
-    `SELECT "gtinKey", "gtin", "name", "sizeLabel", "onHand", "held", "qty", "ownQty", "partnerQty", "priceChf"::float8 AS "priceChf", "priceSource"
+    `SELECT "gtinKey", "gtin", "name", "sizeLabel", "onHand", "held", "qty", "ownQty", "partnerQty", "priceChf"::float8 AS "priceChf", "priceSource", "nextOwner"
      FROM "WarehouseChannelStock"`
   );
   return rows.map((r) => ({
@@ -98,6 +98,7 @@ export async function readStoredRows(q: Query): Promise<StoredRow[]> {
     partnerQty: Number(r.partnerQty),
     priceChf: r.priceChf == null ? null : Number(r.priceChf),
     priceSource: String(r.priceSource ?? "CATALOG"),
+    nextOwner: r.nextOwner == null ? null : String(r.nextOwner),
   }));
 }
 

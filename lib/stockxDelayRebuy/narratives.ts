@@ -257,6 +257,61 @@ export function buildCustomerNarrative(
     };
   }
 
+  if (kind === "SELLER_REPLACED") {
+    const latest = c.etaEnd ? formatMailDate(c.etaEnd, language) : null;
+    const copy =
+      language === "de"
+        ? {
+            subject: `Bestellung ${c.shopifyOrderName} — neuer Verkäufer, neues Datum`,
+            headline: "Neuer Verkäufer gefunden",
+            statusLine: "Gleicher Artikel, gleiche Grösse. Deine Bestellung bleibt aktiv.",
+            eta: latest ? `spätestens am ${latest}` : chrome.dateToConfirm,
+            body: [
+              "Der erste Verkäufer hat dein Paar nicht rechtzeitig verschickt. Ein anderer geprüfter Verkäufer übernimmt, gleiches Modell, gleiche Grösse.",
+              "Das Lieferdatum ändert sich, es steht oben. Du musst nichts tun.",
+            ],
+            next: ["Du erhältst bei jedem Schritt eine automatische E-Mail.", "Ändert sich das Datum noch einmal, schreiben wir dir."],
+          }
+        : language === "en"
+          ? {
+              subject: `Order ${c.shopifyOrderName} — new seller, new date`,
+              headline: "New seller found",
+              statusLine: "Same item, same size. Your order stays open.",
+              eta: latest ? `by ${latest} at the latest` : chrome.dateToConfirm,
+              body: [
+                "The first seller did not ship your pair in time. Another verified seller takes over, same model, same size.",
+                "The delivery date changes; it is shown above. You don't need to do anything.",
+              ],
+              next: ["You get an automatic email at each step.", "If the date changes again, we'll email you."],
+            }
+          : {
+              subject: `Commande ${c.shopifyOrderName} — nouveau vendeur, nouvelle date`,
+              headline: "Nouveau vendeur trouvé",
+              statusLine: "Même article, même taille. Ta commande reste active.",
+              eta: latest ? `au plus tard le ${latest}` : chrome.dateToConfirm,
+              body: [
+                "Le premier vendeur n'a pas expédié ta paire à temps. Un autre vendeur vérifié la prend en charge, même modèle, même taille.",
+                "La date de livraison change, elle est indiquée ci-dessus. Tu n'as rien à faire.",
+              ],
+              next: ["Un e-mail automatique part à chaque étape.", "Si la date change encore, on t'écrit."],
+            };
+    return {
+      kind,
+      language,
+      chrome,
+      subject: copy.subject,
+      headline: copy.headline,
+      statusLine: copy.statusLine,
+      greeting: hello,
+      bodyParagraphs: copy.body,
+      nextLines: copy.next,
+      activeStepLabel: chrome.steps[0],
+      etaLabel: chrome.etaPrefix,
+      etaLine: copy.eta,
+      shippingLabel,
+    };
+  }
+
   if (kind === "CANCEL_REBUY_LEGIT") {
     const copy =
       language === "de"
@@ -265,7 +320,7 @@ export function buildCustomerNarrative(
             headline: "Artikel ersetzt",
             statusLine: "Gleicher Artikel. Neues Datum unten.",
             body: [
-              "Bei der Echtheitsprüfung wurde der Artikel nicht freigegeben. Wir haben sofort dasselbe Modell, dieselbe Grösse, bei einem anderen geprüften Verkäufer bestellt.",
+              "Der erste Kauf ist nicht zustande gekommen (Verkäufer hat nicht verschickt oder Artikel bei der Prüfung abgelehnt). Wir haben sofort dasselbe Modell, dieselbe Grösse, bei einem anderen geprüften Verkäufer bestellt.",
               "Das tut uns leid. Deine Bestellung bleibt aktiv. Du musst nichts tun.",
             ],
             next: [
@@ -280,7 +335,7 @@ export function buildCustomerNarrative(
               headline: "Item replaced",
               statusLine: "Same item. New date below.",
               body: [
-                "The item did not pass authentication. We immediately ordered the same model and size from another verified seller.",
+                "The first purchase fell through (the seller did not ship, or the item failed the check). We immediately ordered the same model and size from another verified seller.",
                 "Sorry about the delay. Your order stays open. Nothing to do on your side.",
               ],
               next: [
@@ -294,7 +349,7 @@ export function buildCustomerNarrative(
               headline: "Article remplacé",
               statusLine: "Même référence recommandée. Nouvelle date ci-dessous.",
               body: [
-                "Lors du contrôle d'authenticité, l'article n'a pas été validé. Nous avons immédiatement commandé le même modèle, même taille, auprès d'un autre vendeur vérifié.",
+                "Le premier achat n'a pas abouti (vendeur qui n'a pas expédié ou article refusé au contrôle). Nous avons immédiatement commandé le même modèle, même taille, auprès d'un autre vendeur vérifié.",
                 "Nous sommes désolés pour ce contretemps. Ta commande reste active. Aucune action de ton côté.",
               ],
               next: [

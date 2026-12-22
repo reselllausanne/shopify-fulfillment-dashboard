@@ -160,6 +160,7 @@ async function loadGalaxusGtinOrders(gtinCandidates: string[]): Promise<GtinOrde
         { gtin: { in: gtinCandidates } },
         { providerKey: { in: gtinCandidates.map((g) => `STX_${g}`) } },
       ],
+      closedAt: null,
       order: { cancelledAt: null, archivedAt: null },
     },
     orderBy: [{ order: { orderDate: "asc" } }, { order: { createdAt: "asc" } }],
@@ -588,34 +589,20 @@ function autoChannelOf(row: GtinOrderRow): GtinAutoChannel | null {
 }
 
 /**
- * Decide whether GTIN scan may auto-claim a fulfill channel.
- * Galaxus warehouse + direct ambiguity blocks auto **Galaxus direct** only —
- * Shopify/Decathlon FIFO must still win when they are the oldest open row.
+ * Decide which channel a GTIN scan claims: the oldest open order ships first, whatever its channel or supplier
+ * (Théo, 2026-12-16: "c'est la commande la plus ancienne qui part"; NER pairs sit in our warehouse and ship from
+ * our bulk like ours). When the oldest open line is a Galaxus warehouse order, no label channel is claimed: the
+ * pair goes into that warehouse's packing box. Never asks the operator to choose.
  */
 export function decideGtinAutoChannel(params: {
   openDirect: number;
   openWarehouse: number;
   autoRowChannel: GtinAutoChannel | null;
+  /** The oldest open line is a Galaxus warehouse line (older than any label-channel line). */
+  oldestIsWarehouse?: boolean;
 }): { autoChannel: GtinAutoChannel | null; requiresChannelChoice: boolean } {
-  const galaxusWarehouseDirectConflict =
-    params.openDirect > 0 && params.openWarehouse > 0;
-
-  if (params.autoRowChannel === "shopify" || params.autoRowChannel === "decathlon") {
-    return { autoChannel: params.autoRowChannel, requiresChannelChoice: false };
-  }
-
-  if (params.autoRowChannel === "galaxus_direct" && galaxusWarehouseDirectConflict) {
-    return { autoChannel: null, requiresChannelChoice: true };
-  }
-
-  if (!params.autoRowChannel && galaxusWarehouseDirectConflict) {
-    return { autoChannel: null, requiresChannelChoice: true };
-  }
-
-  return {
-    autoChannel: params.autoRowChannel,
-    requiresChannelChoice: false,
-  };
+  if (params.oldestIsWarehouse) return { autoChannel: null, requiresChannelChoice: false };
+  return { autoChannel: params.autoRowChannel, requiresChannelChoice: false };
 }
 
 const AUTO_FULFILL_CHANNEL_RANK: Record<GtinAutoChannel, number> = {
@@ -683,10 +670,12 @@ export async function resolveGtinFallback(
     autoRow?.channel === "decathlon" && autoRow.decathlonOrderId
       ? autoRow
       : openOrders.find((o) => o.channel === "decathlon" && o.decathlonOrderId) ?? null;
+  const oldestOpen = openOrders[0] ?? null;
   const { autoChannel, requiresChannelChoice } = decideGtinAutoChannel({
     openDirect,
     openWarehouse,
     autoRowChannel: autoRow ? autoChannelOf(autoRow) : null,
+    oldestIsWarehouse: Boolean(oldestOpen && oldestOpen.channel === "galaxus" && !oldestOpen.isDirectDelivery),
   });
 
   // Reprint pointer: latest Decathlon shipment for this GTIN when nothing left to ship.

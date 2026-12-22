@@ -112,6 +112,18 @@ export function barcodesGgBudgetLeft(max: number, now = new Date()): number {
   if (now.getTime() < budget.pausedUntil) return 0;
   return Math.max(0, max - budget.used);
 }
+/**
+ * Barcodes.gg allows about 60 calls a minute: calls of this process leave at least this long between them
+ * (GTIN_FILL_MIN_INTERVAL_MS, default 1100 ms). Products that need no call are never delayed.
+ */
+let gate: Promise<void> = Promise.resolve();
+function waitForBarcodesGgSlot(): Promise<void> {
+  const minMs = Math.max(0, Number(process.env.GTIN_FILL_MIN_INTERVAL_MS ?? 1100));
+  const mine = gate.then(() => new Promise<void>((resolve) => setTimeout(resolve, minMs)));
+  gate = mine;
+  return mine;
+}
+
 export function resetBarcodesGgBudgetForTests(): void {
   budget.day = "";
   budget.used = 0;
@@ -199,6 +211,7 @@ export async function fillMissingGtinsForProduct(
   const style = String(styleCode ?? "").trim();
   if (needing.length > 0 && style && dailyMax > 0 && barcodesGgBudgetLeft(dailyMax) > 0) {
     budget.used += 1;
+    await waitForBarcodesGgSlot();
     const answer = await (options.lookup ?? lookupBarcodesByStyle)(style);
     out.lookedUp = true;
     if (answer.ok) {

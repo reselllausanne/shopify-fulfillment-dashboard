@@ -1,3 +1,4 @@
+import { galaxusLineBulkUnitCostChf } from "@/inventory/bulkUnitCost";
 import { NextResponse } from "next/server";
 import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
 import { prisma } from "@/app/lib/prisma";
@@ -13,6 +14,7 @@ import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { loadStxQuotes, pickBuyChf } from "@/app/lib/tvLiveBuy";
 import { buildTvMonthTotals } from "@/app/lib/tvMonthTotals";
 import { resolveGtinsBySku } from "@/app/lib/tvResolveGtin";
+import { loadImagesByGtin } from "@/app/lib/tvSaleImages";
 import { restateStoredBuyChf } from "@/app/lib/stockxAllIn";
 import { detectShopifyExpress } from "@/lib/stockxAutoCheckout/detectShopifyExpress";
 import { isPhysicalFulfillmentLocationName } from "@/shopify/orders/physicalFulfillmentLocations";
@@ -275,7 +277,7 @@ async function build() {
         providerKey: true,
         supplierPid: true,
         supplierVariantId: true,
-        order: { select: { orderDate: true, galaxusOrderId: true, orderNumber: true } },
+        order: { select: { orderDate: true, deliveryType: true, galaxusOrderId: true, orderNumber: true } },
         stockxMatches: {
           orderBy: { updatedAt: "desc" },
           select: {
@@ -420,7 +422,7 @@ async function build() {
   // ---- Galaxus ----
   const gxOrders = new Map<
     string,
-    { ref: string; title: string; lines: number; sales: number; margin: number; hasMargin: boolean; estimated: boolean; at: Date }
+    { ref: string; title: string; gtin: string | null; lines: number; sales: number; margin: number; hasMargin: boolean; estimated: boolean; at: Date }
   >();
   let galaxusSales = 0;
   let galaxusMargin = 0;
@@ -446,6 +448,7 @@ async function build() {
         description: line.description,
         supplierSku: line.supplierSku,
       });
+      const bulkUnitCost = galaxusLineBulkUnitCostChf(line, line.order);
       const warehouse =
         fixed != null ||
         line.stockxMatches.some(isLocal) ||
@@ -454,7 +457,7 @@ async function build() {
         revenue,
         qty,
         warehouse,
-        fixedUnitCostChf: fixed?.costChf ?? null,
+        fixedUnitCostChf: fixed?.costChf ?? bulkUnitCost,
       });
       if (warehouseMargin != null) {
         margin = warehouseMargin;
@@ -465,7 +468,9 @@ async function build() {
           line.stockxMatches.filter((m) => !isLocal(m) && Number(m.stockxAmount) > 0).map((m) => m.unitIndex)
         ).size;
         const realCost = costById.get(line.id) ?? 0;
-        const bought = realCost > 0 ? Math.min(qty, Math.max(1, boughtUnits)) : 0;
+        // With a bulk unit cost, realCost already covers every unit of the line.
+        const bought =
+          realCost > 0 ? (bulkUnitCost != null ? qty : Math.min(qty, Math.max(1, boughtUnits))) : 0;
         const owned = Math.min(qty - bought, ownedUnits);
         const rest = Math.max(0, qty - bought - owned);
         let m: number | null = owned * unitRev;
@@ -492,6 +497,7 @@ async function build() {
       {
         ref: line.order?.orderNumber ?? line.order?.galaxusOrderId ?? key.slice(0, 8),
         title: line.productName,
+        gtin: line.gtin,
         lines: 0,
         sales: 0,
         margin: 0,
@@ -521,6 +527,25 @@ async function build() {
       marginEstimated: g.estimated,
       at: g.at.toISOString(),
     });
+  }
+
+  const imageByGtin = await loadImagesByGtin([
+    ...galaxusLines.map((l) => l.gtin),
+    ...(shopifyLive ?? []).flatMap((o) => (o.lineItems?.nodes ?? []).map((li) => li.variant?.barcode)),
+  ]).catch(() => new Map<string, string>());
+  const gtinByShopify = new Map<string, string>();
+  for (const o of shopifyLive ?? []) {
+    const g = (o.lineItems?.nodes ?? []).map((li) => li.variant?.barcode).find((x) => x);
+    if (g) gtinByShopify.set(`shopify:${o.name}`, g);
+  }
+  for (const sale of sales) {
+    if (sale.imageUrl) continue;
+    const gtin =
+      sale.channel === "galaxus"
+        ? gxOrders.get(sale.id.slice("galaxus:".length))?.gtin
+        : gtinByShopify.get(sale.id);
+    const url = gtin ? imageByGtin.get(String(gtin)) : undefined;
+    if (url) sale.imageUrl = url;
   }
 
   sales.sort((a, b) => b.at.localeCompare(a.at));

@@ -29,6 +29,7 @@ import {
   type PrintFlowEvent,
   type PrintStationConfig,
 } from "@/lib/printStation";
+import { matchPrinterName } from "../warehouse/_lib/printerMatch";
 import {
   planAfterLabelCreated,
   planAfterSilentFailure,
@@ -408,17 +409,32 @@ export function setLabelPrinter(printerName: string | null): PrintStationConfig 
   return next;
 }
 
+/**
+ * The name this computer's QZ Tray gives the configured printer: exact name, else the one printer carrying the same
+ * words (« Inateck PR40 » on the Mac, « Inateck PR40 Label Printer » on Windows). Null when none or several fit.
+ */
+export async function resolveQzPrinterName(printerName: string, printers?: string[]): Promise<string | null> {
+  const name = String(printerName || "").trim();
+  if (!name) return null;
+  const pick = (list: string[]) => matchPrinterName(name, list).match;
+  if (printers) return pick(printers);
+  const kept = pick(await listQzPrinters());
+  if (kept) return kept;
+  // Not in the kept list: the printer may have been switched on since. Ask QZ once more.
+  return pick(await listQzPrinters({ fresh: true })); // pragma: allowlist secret
+}
+
 export async function isConfiguredPrinterFound(
   printerName: string,
   printers?: string[]
 ): Promise<boolean> {
-  const name = String(printerName || "").trim().toLowerCase();
-  if (!name) return false;
-  const has = (list: string[]) => list.some((p) => String(p).trim().toLowerCase() === name);
-  if (printers) return has(printers);
-  if (has(await listQzPrinters())) return true;
-  // Not in the kept list: the printer may have been switched on since. Ask QZ once more.
-  return has(await listQzPrinters({ fresh: true }));
+  return Boolean(await resolveQzPrinterName(printerName, printers));
+}
+
+/** Why a printer was not found: what this computer has, so the right one can be picked. */
+async function printerNotFoundMessage(printerName: string): Promise<string> {
+  const seen = await listQzPrinters();
+  return matchPrinterName(printerName, seen).error ?? `Printer not found: ${printerName}`;
 }
 
 export type PrintStationProbeStatus = {
@@ -636,12 +652,12 @@ async function qzPrintPdf(
   }
   const printer = String(config.printerName || "").trim();
   if (!printer) return { ok: false, error: "No printer configured" };
-  const found = await isConfiguredPrinterFound(printer);
-  if (!found) return { ok: false, error: `Printer not found: ${printer}` };
+  const resolved = await resolveQzPrinterName(printer);
+  if (!resolved) return { ok: false, error: await printerNotFoundMessage(printer) }; // pragma: allowlist secret
 
   try {
     const qzConfig = window.qz.configs.create(
-      printer,
+      resolved,
       buildQzConfigOptions(config, job.copies ?? 1)
     );
     const pdfOptions = buildQzPdfDataOptions(config);
@@ -670,9 +686,10 @@ export async function qzPrintPdfOnPrinter(printerName: string, base64: string): 
   if (!printer) return { ok: false, error: "no_printer" };
   const ready = await ensureQzConnected();
   if (!ready || !window.qz) return { ok: false, error: "qz_not_connected" };
-  if (!(await isConfiguredPrinterFound(printer))) return { ok: false, error: "printer_not_found" };
+  const resolved = await resolveQzPrinterName(printer);
+  if (!resolved) return { ok: false, error: "printer_not_found" }; // pragma: allowlist secret
   try {
-    const qzConfig = window.qz.configs.create(printer, { copies: 1, colorType: "grayscale", scaleContent: true });
+    const qzConfig = window.qz.configs.create(resolved, { copies: 1, colorType: "grayscale", scaleContent: true }); // pragma: allowlist secret
     await window.qz.print(qzConfig, [{ type: "pixel", format: "pdf", flavor: "base64", data: base64 }]);
     return { ok: true };
   } catch (err: any) {

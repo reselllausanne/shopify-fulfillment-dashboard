@@ -55,7 +55,7 @@ async function nextCandidates(after: string, take: number): Promise<Candidate[]>
       ORDER BY p."id"
       LIMIT ${take}
     `;
-  });
+  }, { timeout: 130_000, maxWait: 30_000 });
 }
 
 async function main() {
@@ -71,7 +71,19 @@ async function main() {
   };
 
   while (seen < LIMIT) {
-    const batch = await nextCandidates(after, Math.min(200, LIMIT - seen));
+    // The pooler drops now and then (P1001 killed a 3 h run at 18 000 products): wait and ask again.
+    let batch: Candidate[] = [];
+    for (let attempt = 1; ; attempt++) {
+      try {
+        batch = await nextCandidates(after, Math.min(200, LIMIT - seen));
+        break;
+      } catch (err) {
+        if (attempt >= 8) throw err;
+        console.warn(`  candidate query failed (try ${attempt}/8), waiting 30 s:`, err instanceof Error ? err.message.split("\n")[0] : err);
+        await prisma.$disconnect().catch(() => undefined);
+        await sleep(30_000);
+      }
+    }
     if (batch.length === 0) break;
     after = batch[batch.length - 1].id;
     seen += batch.length;

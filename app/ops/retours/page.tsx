@@ -107,8 +107,9 @@ function ReturnsView({ role }: { role: LiveRole }) {
   const everything = rows ?? [];
   const canFlat = role === "admin" || role === "sav";
   const flat = everything.filter((r) => r.cleanup?.length > 0);
-  // Other marketplaces only show in « À remettre à plat ».
-  const all = everything.filter((r) => r.platform === "shopify");
+  // Other marketplaces only show in « À remettre à plat ». A parcel of ours that came back undelivered is not a return
+  // (nothing to refund from a return, amount 0.00): the SAV handles it in « Colis revenus » only (owner, 2026-12-21).
+  const all = everything.filter((r) => r.platform === "shopify" && !r.undeliverable);
   const open = everything.find((r) => r.id === openId) ?? null;
   const canInspect = role === "admin" || role === "logistics";
   const todoStages: Stage[] =

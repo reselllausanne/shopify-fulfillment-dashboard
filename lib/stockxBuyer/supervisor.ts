@@ -186,7 +186,9 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): SupervisorC
     once: false,
     shopify: bool(env.STOCKX_BUYER_SHOPIFY, true),
     galaxus: bool(env.STOCKX_BUYER_GALAXUS, true),
-    rebuy: bool(env.STOCKX_BUYER_REBUY, true),
+    // Théo, 2026-12-21: a cancelled pair is always bought again when StockX allows it. No switch: STOCKX_BUYER_REBUY=0
+    // kept every cancel waiting from 2026-12-07 to 2026-12-21.
+    rebuy: true,
     shopifySince: env.STOCKX_BUYER_SHOPIFY_SINCE?.trim()
       ? day(env.STOCKX_BUYER_SHOPIFY_SINCE, "")
       : shopifyLookbackStart(num(env.STOCKX_BUYER_SHOPIFY_LOOKBACK_DAYS, 45)),

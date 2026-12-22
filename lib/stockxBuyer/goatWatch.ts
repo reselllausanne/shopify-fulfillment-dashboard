@@ -27,17 +27,25 @@ export type GoatProduct = {
   id?: number | string;
   sku?: string | null;
   slug?: string | null;
+  /** The product's page on goat.com (pckt gives it inside an affiliate link). */
+  url?: string | null;
   name?: string | null;
   variants?: GoatVariant[] | null;
 };
 
+/**
+ * GOAT all-in to Switzerland (Théo, 2026-12-21): (lowest ask + 50 USD shipping) in CHF, plus 8.1 % Swiss VAT,
+ * plus an average import fee (customs clearance), flat. An estimate: the real fees vary per parcel.
+ */
 export type GoatCostModel = {
   /** USD→CHF. Env GOAT_USD_CHF, default 0.80. */
   usdChf: number;
-  /** Flat GOAT shipping to CH in USD. Env GOAT_SHIP_USD, default 25. */
+  /** Flat GOAT shipping to CH in USD. Env GOAT_SHIP_USD, default 50. */
   shipUsd: number;
   /** Swiss import VAT on goods + shipping. Env GOAT_IMPORT_VAT, default 0.081. */
   vat: number;
+  /** Average import fee per parcel in CHF, flat. Env GOAT_IMPORT_FEE_CHF, default 20. */
+  importFeeChf: number;
   /** Alert only if GOAT all-in is at least this much below StockX all-in. */
   minSavingChf: number;
   minSavingPct: number;
@@ -50,8 +58,9 @@ export function goatCostModelFromEnv(env: NodeJS.ProcessEnv = process.env): Goat
   };
   return {
     usdChf: n(env.GOAT_USD_CHF, 0.8),
-    shipUsd: n(env.GOAT_SHIP_USD, 25),
+    shipUsd: n(env.GOAT_SHIP_USD, 50),
     vat: n(env.GOAT_IMPORT_VAT, 0.081),
+    importFeeChf: n(env.GOAT_IMPORT_FEE_CHF, 20),
     minSavingChf: n(env.GOAT_MIN_SAVING_CHF, 30),
     minSavingPct: n(env.GOAT_MIN_SAVING_PCT, 0.12),
   };
@@ -59,7 +68,7 @@ export function goatCostModelFromEnv(env: NodeJS.ProcessEnv = process.env): Goat
 
 /** Pure: GOAT estimated all-in in CHF for one lowest ask (USD). */
 export function goatAllInChf(askUsd: number, m: GoatCostModel): number {
-  return Math.round((askUsd + m.shipUsd) * m.usdChf * (1 + m.vat) * 100) / 100;
+  return Math.round(((askUsd + m.shipUsd) * m.usdChf * (1 + m.vat) + m.importFeeChf) * 100) / 100;
 }
 
 /** Pure: normalise "DZ5485-612" / "DZ5485 612" for sku compare. */
@@ -129,7 +138,20 @@ export function compareGoat(input: {
 /** GOAT market the cached catalog is read in (prices in USD, US sizes). */
 const GOAT_MARKET = (process.env.GOAT_CATALOG_MARKET ?? "US").toUpperCase();
 
-type PcktGoatSearchRow = { id?: number | string; sku?: string | null; slug?: string | null; title?: string | null; lowest_ask?: number | null };
+type PcktGoatSearchRow = { id?: number | string; sku?: string | null; slug?: string | null; title?: string | null; lowest_ask?: number | null; link?: string | null };
+
+/** Pure: the goat.com page behind pckt's link (an affiliate redirect carrying it in `u`), or null. */
+export function goatLinkTarget(link: string | null | undefined): string | null {
+  const isGoat = (u: URL) => /(^|\.)goat\.com$/i.test(u.hostname) && u.protocol === "https:";
+  try {
+    const u = new URL(String(link ?? ""));
+    if (isGoat(u)) return u.toString();
+    const inner = new URL(u.searchParams.get("u") ?? "");
+    return isGoat(inner) ? inner.toString() : null;
+  } catch {
+    return null;
+  }
+}
 type PcktGoatProduct = {
   goat_id?: number | string;
   sku?: string | null;
@@ -149,7 +171,7 @@ export async function fetchGoatProductsViaPckt(sku: string): Promise<GoatProduct
     market: GOAT_MARKET,
   });
   const list: PcktGoatSearchRow[] = Array.isArray(rows) ? rows : Array.isArray(rows?.items) ? rows.items : [];
-  const shaped: GoatProduct[] = list.map((r) => ({ id: r.id, sku: r.sku ?? null, slug: r.slug ?? null, name: r.title ?? null, variants: null }));
+  const shaped: GoatProduct[] = list.map((r) => ({ id: r.id, sku: r.sku ?? null, slug: r.slug ?? null, url: goatLinkTarget(r.link), name: r.title ?? null, variants: null }));
   const hit = pickGoatProduct(shaped, sku);
   if (!hit || (hit.id == null && !hit.slug)) return shaped;
   const p = await client.get<PcktGoatProduct>("/v1/catalog/goat/product", { id: String(hit.id ?? hit.slug), market: GOAT_MARKET });
@@ -160,7 +182,7 @@ export async function fetchGoatProductsViaPckt(sku: string): Promise<GoatProduct
     currency: "USD",
     available: v.available ?? null,
   }));
-  return [{ id: p?.goat_id ?? hit.id, sku: p?.sku ?? hit.sku, slug: p?.slug ?? hit.slug, name: p?.title ?? hit.name, variants }];
+  return [{ id: p?.goat_id ?? hit.id, sku: p?.sku ?? hit.sku, slug: p?.slug ?? hit.slug, url: hit.url ?? null, name: p?.title ?? hit.name, variants }];
 }
 
 export async function fetchGoatProducts(
@@ -179,6 +201,51 @@ export async function fetchGoatProducts(
   if (!res.ok) throw new Error(`KickDB goat ${res.status}`);
   const json = (await res.json()) as { data?: GoatProduct[] };
   return Array.isArray(json.data) ? json.data : [];
+}
+
+/** Pure: the style id of a sku that may end with its size ("DZ5485-612-44" → "DZ5485-612"). */
+export function goatStyleId(sku: string | null | undefined): string {
+  return String(sku ?? "")
+    .trim()
+    .replace(/-(\d{2}(?:\.\d)?|OS)$/i, "");
+}
+
+/** Pure: the GOAT page of a product (its slug), else a GOAT search of the style id. */
+export function goatUrl(slug: string | null | undefined, styleId: string): string {
+  const s = String(slug ?? "").trim();
+  return s ? `https://www.goat.com/sneakers/${encodeURIComponent(s)}` : `https://www.goat.com/search?query=${encodeURIComponent(styleId)}`;
+}
+
+/** The lowest GOAT ask (USD) of one pair, or why there is none. `failed`: the lookup itself did not work. */
+export type GoatAsk =
+  | { kind: "ask"; askUsd: number; styleId: string; sizeUs: string; product: string | null; slug: string | null; url: string }
+  | { kind: "none"; reason: "no_sku" | "no_us_size" | "no_product" | "no_ask"; styleId?: string; sizeUs?: string; product?: string | null; slug?: string | null; url?: string }
+  | { kind: "failed"; reason: string };
+
+/** One pair on GOAT: product by style id, variant by US size. Never throws, never cached (the callers cache). */
+export async function lookupGoatAsk(input: {
+  sku: string | null | undefined;
+  sizeEU: string;
+  title?: string | null;
+  slug?: string | null;
+  fetchImpl?: typeof fetch;
+}): Promise<GoatAsk> {
+  const styleId = goatStyleId(input.sku);
+  if (!styleId) return { kind: "none", reason: "no_sku" };
+  try {
+    const sizeUs = convertEuToUs(input.sizeEU, { title: input.title, slug: input.slug });
+    if (!sizeUs) return { kind: "none", reason: "no_us_size", styleId };
+    const product = pickGoatProduct(await fetchGoatProducts(styleId, input.fetchImpl), styleId);
+    if (!product) return { kind: "none", reason: "no_product", styleId, sizeUs };
+    // GOAT names a women's style "Wmns" where our title may not: its US size is then on the women's chart.
+    const women = /\b(wmns|women'?s?)\b/i;
+    const sizeUsHere = women.test(product.name ?? "") && !women.test(`${input.title ?? ""} ${input.slug ?? ""}`) ? (convertEuToUs(input.sizeEU, { title: input.title, slug: input.slug, genderHint: "women" }) ?? sizeUs) : sizeUs;
+    const variant = pickGoatVariant(product, sizeUsHere);
+    const found = { styleId, sizeUs: sizeUsHere, product: product.name ?? null, slug: product.slug ?? null, url: product.url ?? goatUrl(product.slug, styleId) };
+    return variant ? { kind: "ask", askUsd: Number(variant.lowest_ask), ...found } : { kind: "none", reason: "no_ask", ...found };
+  } catch (e) {
+    return { kind: "failed", reason: String((e as Error)?.message || e).slice(0, 80) };
+  }
 }
 
 const cache = new Map<string, { at: number; v: GoatVerdict }>();
@@ -204,24 +271,18 @@ export async function checkGoat(input: {
   const ck = `${normSku(sku)}|${input.sizeEU}`;
   const hit = cache.get(ck);
   if (hit && now - hit.at < CACHE_MS) return hit.v;
-  try {
-    const sizeUs = convertEuToUs(input.sizeEU, { title: input.title, slug: input.slug });
-    if (!sizeUs) return { kind: "no_goat", reason: "no_us_size" };
-    const rows = await fetchGoatProducts(sku.replace(/-(\d{2}(?:\.\d)?|OS)$/i, ""), input.fetchImpl);
-    const product = pickGoatProduct(rows, sku.replace(/-(\d{2}(?:\.\d)?|OS)$/i, ""));
-    if (!product) return { kind: "no_goat", reason: "no_product" };
-    const variant = pickGoatVariant(product, sizeUs);
-    const v = compareGoat({
-      stockxAllInChf: input.stockxAllInChf,
-      askUsd: variant ? Number(variant.lowest_ask) : null,
-      model: input.model ?? goatCostModelFromEnv(),
-    });
-    const out = { ...v, product: product.name ?? undefined, sizeUs };
-    cache.set(ck, { at: now, v: out });
-    return out;
-  } catch (e) {
-    return { kind: "no_goat", reason: `lookup_failed:${String((e as Error)?.message || e).slice(0, 80)}` };
-  }
+  const a = await lookupGoatAsk({ sku, sizeEU: input.sizeEU, title: input.title, slug: input.slug, fetchImpl: input.fetchImpl });
+  if (a.kind === "failed") return { kind: "no_goat", reason: `lookup_failed:${a.reason}` };
+  // No size, no product: not cached (as before). No ask at this size: cached like any answer.
+  if (a.kind === "none" && a.reason !== "no_ask") return { kind: "no_goat", reason: a.reason };
+  const v = compareGoat({
+    stockxAllInChf: input.stockxAllInChf,
+    askUsd: a.kind === "ask" ? a.askUsd : null,
+    model: input.model ?? goatCostModelFromEnv(),
+  });
+  const out = { ...v, product: a.product ?? undefined, sizeUs: a.sizeUs };
+  cache.set(ck, { at: now, v: out });
+  return out;
 }
 
 /** Pure: alert text for Slack / mail. */
@@ -238,7 +299,7 @@ export function goatAlertText(input: {
   const holdMinutes = input.holdMinutes ?? 30;
   return (
     `GOAT moins cher: ${input.orderRef} ${input.title} EU ${input.sizeEU}${input.sizeUs ? ` (US ${input.sizeUs})` : ""}\n` +
-    `StockX ~${v.stockxChf} CHF vs GOAT ~${v.goatChf} CHF (ask ${v.askUsd} USD + ship + TVA). ` +
+    `StockX ~${v.stockxChf} CHF vs GOAT ~${v.goatChf} CHF (ask ${v.askUsd} USD + port + TVA + import). ` +
     `Gain ~${v.savingChf} CHF (${Math.round(v.savingPct * 100)}%).\n` +
     `Achat StockX en pause ${holdMinutes} min. GOAT a la main: buyer_hold (bloque pour de bon). ` +
     `Sinon StockX reprend tout seul.`

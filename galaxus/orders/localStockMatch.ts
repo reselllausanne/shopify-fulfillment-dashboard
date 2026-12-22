@@ -5,7 +5,9 @@ import {
   buildPhysicalStockByGtinMap,
 } from "@/shopify/inventory/orderLinePhysicalStock";
 import type { OrderLinePhysicalStock } from "@/shopify/inventory/orderLinePhysicalStock.types";
+import { resolveBulkUnitCost } from "@/inventory/bulkUnitCost";
 import { resolveInStockFixedPrice } from "@/shopify/inventory/inStockFixedPrice";
+import { gtinCandidates } from "@/shopify/restock/gtinNormalize";
 
 /** Stable ops ref for Galaxus lines fulfilled from local/physical stock (not a StockX buy). */
 export function localStockMatchRef(galaxusOrderId: string, lineNumber: number | string | null | undefined): string {
@@ -162,6 +164,8 @@ export function shouldAutoLocalStockMatch(line: {
   shopifySku?: string | null;
   gtin?: string | null;
   warehouseMarkedShippedAt?: Date | string | null;
+  /** Order date: decides whether the bulk unit cost applies. */
+  orderDate?: Date | string | null;
 }): { ok: boolean; reason: string; costChf: number } {
   const localQty = Number(line?.physicalStock?.qty ?? 0);
   const hasLiveStock = Number.isFinite(localQty) && localQty > 0;
@@ -170,7 +174,14 @@ export function shouldAutoLocalStockMatch(line: {
   // once physical stock is gone (that unit gets bought on StockX).
   const fixed = resolveGalaxusLocalStockCostChf({ ...line, gtin: null });
   // Owned-unit COGS also resolves by GTIN (generic Galaxus names).
-  const ownedCostChf = resolveGalaxusLocalStockCostChf(line)?.costChf ?? 0;
+  const ownedCostChf =
+    resolveGalaxusLocalStockCostChf(line)?.costChf ??
+    resolveBulkUnitCost({
+      title: line.productName ?? line.description,
+      gtin: line.gtin,
+      soldAt: line.orderDate ?? null,
+    })?.costChf ??
+    0;
 
   // Known warehouse apparel lane (Essentials / Bape / AP / boxers) → always LOCAL_STOCK
   // on Galaxus even if mirror qty already hit 0 after the sale reserved the unit.
@@ -322,10 +333,15 @@ export async function upsertLocalStockMatchAfterMarketplaceSale(params: {
 
   const soldLoc = (params.locations ?? []).find((l) => Number(l.delta) < 0) ?? params.locations?.[0];
   const fixed = resolveGalaxusLocalStockCostChf(line);
+  const bulk = resolveBulkUnitCost({
+    title: line.productName ?? line.description,
+    gtin: line.gtin,
+    soldAt: order.orderDate,
+  });
   await upsertGalaxusLocalStockMatch({
     order,
     line,
-    stockxAmount: fixed?.costChf ?? 0,
+    stockxAmount: fixed?.costChf ?? bulk?.costChf ?? 0,
     reason: fixed
       ? `LOCAL_PHYSICAL_STOCK_AFTER_MARKETPLACE_SALE:${fixed.matchReason}`
       : "LOCAL_PHYSICAL_STOCK_AFTER_MARKETPLACE_SALE",
@@ -340,19 +356,27 @@ async function loadShopifySkuByGtin(gtins: string[]): Promise<Map<string, string
     new Set(gtins.map((g) => String(g ?? "").trim()).filter((g) => g.length > 0))
   );
   if (cleaned.length === 0) return new Map();
+  // Every written form (0196… / 196…): the site's barcode may carry fewer or more leading zeros than the order's.
+  const forms = Array.from(new Set(cleaned.flatMap((g) => gtinCandidates(g))));
   const rows = await prisma.$queryRaw<Array<{ gtin: string; sku: string | null }>>`
     SELECT DISTINCT ON (s."gtin") s."gtin" AS gtin, s."sku" AS sku
     FROM "public"."ShopifyVariantLocationStock" s
-    WHERE s."gtin" = ANY(${cleaned}::text[])
+    WHERE s."gtin" = ANY(${forms}::text[])
       AND s."sku" IS NOT NULL
       AND length(trim(s."sku")) > 0
     ORDER BY s."gtin", s."priority" ASC, s."available" DESC
   `.catch(() => []);
-  const out = new Map<string, string>();
+  const skuByKey = new Map<string, string>();
   for (const row of rows) {
-    const gtin = String(row?.gtin ?? "").trim();
+    const key = String(row?.gtin ?? "").trim().replace(/^0+/, "");
     const sku = String(row?.sku ?? "").trim();
-    if (gtin && sku) out.set(gtin, sku);
+    if (key && sku && !skuByKey.has(key)) skuByKey.set(key, sku);
+  }
+  // Keyed by the caller's own form of each barcode.
+  const out = new Map<string, string>();
+  for (const g of cleaned) {
+    const sku = skuByKey.get(g.replace(/^0+/, ""));
+    if (sku) out.set(g, sku);
   }
   return out;
 }
@@ -363,7 +387,7 @@ async function loadShopifySkuByGtin(gtins: string[]): Promise<Map<string, string
  * - match the warehouse in-stock fixed-price lane (Essentials / Bape / AP / boxers), OR
  * - were already warehouse-shipped without a StockX buy
  *
- * COGS for the fixed-price lane come from `inStockFixedPrice.ts` (tee 26 / hoodie 42 / Bape 35 / AP 40 / boxers 20).
+ * COGS for the fixed-price lane come from `inStockFixedPrice.ts` and `inventory/bulkUnitCost.ts`.
  */
 export async function ensureLocalStockMatchesForOrder(params: {
   order: {
@@ -413,6 +437,7 @@ export async function ensureLocalStockMatchesForOrder(params: {
     const decision = shouldAutoLocalStockMatch({
       ...line,
       shopifySku,
+      orderDate: params.order.orderDate ?? null,
     });
     if (!decision.ok) continue;
 
@@ -448,8 +473,8 @@ export async function ensureLocalStockMatchesForOrder(params: {
         existingMatch.stockxAmount != null && Number.isFinite(Number(existingMatch.stockxAmount))
           ? Number(existingMatch.stockxAmount)
           : null;
-      // Refresh when lane COGS is known and match amount is missing or stale.
-      if (isLocal && decision.costChf > 0 && existingAmt !== decision.costChf) {
+      // Fill a missing cost only: a recorded one is history, a new unit cost must not rewrite it.
+      if (isLocal && decision.costChf > 0 && !(existingAmt != null && existingAmt > 0)) {
         await upsertGalaxusLocalStockMatch({
           order: params.order,
           line: { ...line, shopifySku },

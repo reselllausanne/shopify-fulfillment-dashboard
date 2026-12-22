@@ -11,6 +11,7 @@ import time
 import random
 from decimal import Decimal, ROUND_HALF_UP
 from shopifyAPI_GQL import (
+    standard_gtin,
     get_all_products,
     get_product_by_handle,
     find_product_by_stockx_slug,
@@ -53,6 +54,7 @@ from shopifyAPI_GQL import (
     delete_variants_bulk,
     delete_product_media,
     RateLimitException,
+    set_forced_barcode,
     _run_query
 )
 location_id = get_first_location_id()
@@ -250,6 +252,7 @@ def set_physical_restock_gtin(gtin):
     global _PHYSICAL_RESTOCK_GTIN
     digits = re.sub(r"\D", "", str(gtin or ""))
     _PHYSICAL_RESTOCK_GTIN = digits or None
+    set_forced_barcode(digits)
 
 
 def _gtin_digits_match(a, b):
@@ -1769,10 +1772,15 @@ def update_product_enhanced(url, title, product_info, existing_product):
                 }
                 if not TS_OWNS_PRICES and variant.get("compare_at_price") and float(variant["compare_at_price"]) > float(effective_price or 0):
                     update_data["compare_at_price"] = variant["compare_at_price"]
-                # Add barcode if provided from StockX and not already set or different
-                if new_barcode and (not matched_variant.get("barcode") or matched_variant.get("barcode") != new_barcode):
-                    update_data["barcode"] = new_barcode
-                    print(f"[INFO] Updating barcode for {size_title}: {new_barcode}")
+                # StockX barcode only fills an empty variant: an existing barcode is never replaced
+                # (StockX's tables have errors; the warehouse scan is the truth). The pair being scanned is the exception.
+                current_barcode = matched_variant.get("barcode")
+                if new_barcode and not _gtin_digits_match(current_barcode, new_barcode):
+                    if not current_barcode or (_is_physical_scan_barcode(new_barcode) and not matched_variant.get("barcode_verified")):
+                        update_data["barcode"] = new_barcode
+                        print(f"[INFO] Setting barcode for {size_title}: {new_barcode}")
+                    else:
+                        print(f"[BARCODE KEPT] {title} - Size {size_title}: Shopify {current_barcode} kept (StockX says {new_barcode})")
                 variants_to_update.append(update_data)
                 if TS_OWNS_PRICES:
                     pass  # express_price / express_available metafields: reprice-shopify-fast

@@ -4,7 +4,15 @@ import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { addBusinessDays, PUBLIC_RETURN_FULFILL_TO_DELIVERY_BUSINESS_DAYS } from "@/shopify/returns/returnWindow";
 import type { AddressFields } from "./actionRules";
 import { isServiceLine, lineStage, toOrderSearch, type MatchFacts } from "./orderFacts";
-import { autoRefundDue } from "@/lib/unbuyableRefund/decide";
+import { autoRefundDue, configFromEnv } from "@/lib/unbuyableRefund/decide";
+
+/** The order predates the automatic refund of unbuyable pairs: no automatic date to show. */
+function beforeAutoRefund(orderCreatedAt: string | null | undefined): boolean {
+  const since = configFromEnv().ordersSince;
+  if (!since) return false;
+  const t = Date.parse(String(orderCreatedAt ?? ""));
+  return !Number.isFinite(t) || t < since.getTime();
+}
 import { toReturnFile, type SavReturnFile } from "./returnFiles";
 import { assessOrder, type SavAssessment, type SavLine, type SavOrder } from "./rules";
 
@@ -186,7 +194,9 @@ export async function loadOrderFiles(input: string, opts: { now?: Date; customer
         etaEnd: match?.stockxLatestEstimatedDelivery ? new Date(match.stockxLatestEstimatedDelivery).toISOString() : null,
         returnStatus: null,
         sku: li.sku ? String(li.sku) : null,
-        autoRefundOn: stage === "SUPPLIER_CANCELLED" ? (autoRefundByLine.get(id) ?? null) : null,
+        // Orders placed before the automatic refund started (UNBUYABLE_REFUND_ORDERS_SINCE) are refunded by a person.
+        autoRefundOn: stage === "SUPPLIER_CANCELLED" && !beforeAutoRefund(n.createdAt) ? (autoRefundByLine.get(id) ?? null) : null,
+        noAutoRefund: stage === "SUPPLIER_CANCELLED" && beforeAutoRefund(n.createdAt),
         express: Array.isArray(li.customAttributes) && li.customAttributes.some((a: any) => a?.key === "_delivery" && /express/i.test(String(a?.value ?? ""))),
         standardUnitPrice: li.variant?.price != null && num(li.variant.price) > 0 ? num(li.variant.price) : null,
       };

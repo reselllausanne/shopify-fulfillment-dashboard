@@ -4990,11 +4990,59 @@ model WarehouseChannelStock {
   priceSource String   @default("CATALOG")
   /// The channel has not been told yet: STOCK (quantity) | OFFER (quantity, price and delivery route). NULL = told.
   pendingPush String?
+  /// Who owns the pair that sells next: OWN or the depositor key (NER, TONY…). NULL = nothing to sell.
+  nextOwner   String?
   changedAt   DateTime @default(now())
   createdAt   DateTime @default(now())
   updatedAt   DateTime @default(now()) @updatedAt
 
   @@index([qty])
+  @@schema("public")
+}
+
+/// Warehouse stock → Shopify: per barcode, the Shopify variant and what Shopify was last told (lib/warehouseChannelStock/shopify.ts).
+model WarehouseShopifyListing {
+  gtinKey         String    @id
+  gtin            String
+  variantId       String?
+  productId       String?
+  inventoryItemId String?
+  /// NOT_ON_SHOPIFY | AMBIGUOUS | error message; NULL once resolved.
+  resolveError    String?
+  resolvedAt      DateTime?
+  /// What Shopify was last told; NULL qty = never pushed.
+  qty             Int?
+  priceChf        Decimal?  @db.Decimal(10, 2)
+  owner           String?
+  delivery48h     Boolean   @default(false)
+  pushedAt        DateTime?
+  lastError       String?
+  attempts        Int       @default(0)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @default(now()) @updatedAt
+
+  @@index([variantId])
+  @@index([productId])
+  @@schema("public")
+}
+
+/// A warehouse barcode with no Shopify page: what the automatic creation did (lib/warehouseChannelStock/createMissing.ts).
+model WarehouseShopifyCreation {
+  gtinKey     String    @id
+  gtin        String
+  /// DONE | FAILED | NEEDS_DATA
+  status      String
+  /// stockx | stockx-style | existing | data | already
+  via         String?
+  slug        String?
+  productId   String?
+  variantId   String?
+  detail      String?
+  attempts    Int       @default(0)
+  lastTriedAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @default(now()) @updatedAt
+
   @@schema("public")
 }
 
@@ -5634,5 +5682,122 @@ model PackingCartonEntry {
 
   @@index([cartonId])
   @@index([closedAt])
+  @@schema("public")
+}
+
+/// Vinted monitor (page /vinted): one saved search, polled through pckt.sh, newest listings first.
+model VintedWatch {
+  id            String    @id @default(uuid())
+  name          String
+  /// Free label chosen by the user to group searches ("Sneakers", "Sacs").
+  category      String?
+  /// What she typed. A slash gives variants ("doudoune/puffer ralph lauren"): each is one Vinted search.
+  query         String
+  /// Vinted storefront, two letters (FR, BE, DE…).
+  region        String    @default("FR")
+  enabled       Boolean   @default(true)
+  /// ANY = all Vinted returns | SOME = one of the words in the title | ALL = every word (lib/vintedMonitor/core.ts).
+  matchMode     String    @default("SOME")
+  /// New listings of this search ring the phone (when notifications are on).
+  notify        Boolean   @default(true)
+  excludeWords  String[]  @default([])
+  /// Accepted sizes ("42", "42.5", "M"); empty = any.
+  sizes         String[]  @default([])
+  /// Accepted conditions (NEW_TAGS, NEW, VERY_GOOD, GOOD, FAIR); empty = any.
+  conditions    String[]  @default([])
+  /// Listing price bounds, in the listing currency, buyer protection included.
+  minPrice      Decimal?  @db.Decimal(10, 2)
+  maxPrice      Decimal?  @db.Decimal(10, 2)
+  /// NONE = alert on every match | VINTED = usual Vinted price of the search | MANUAL = resalePrice | STOCKX = lowest ask of the linked product.
+  resaleMode    String    @default("NONE")
+  /// Manual resale price, in the resale currency of the settings.
+  resalePrice   Decimal?  @db.Decimal(10, 2)
+  /// Share of the reference price kept after selling fees.
+  resalePercent Int       @default(100)
+  /// Minimum profit (resale currency) for a listing to be kept.
+  minProfit     Decimal?  @db.Decimal(10, 2)
+  stockxId      String?
+  stockxSlug    String?
+  stockxTitle   String?
+  stockxSku     String?
+  stockxImage   String?
+  /// { market, currency, fetchedAt, bySize: { "42": 120 }, fallback: 110, sample? } — market "VINTED" = median of the search itself.
+  refPrices     Json?
+  sourceUrl     String?
+  /// Highest Vinted listing id already seen: only listings above it ring the phone.
+  lastItemId    String?
+  lastPolledAt  DateTime?
+  lastOkAt      DateTime?
+  lastError     String?
+  pollCount     Int       @default(0)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  hits VintedHit[]
+
+  @@index([enabled, lastPolledAt])
+  @@schema("public")
+}
+
+/// A Vinted listing that passed the filters of a watch.
+model VintedHit {
+  id             String    @id @default(uuid())
+  watchId        String
+  /// Vinted listing id.
+  itemId         String
+  title          String
+  brand          String?
+  sizeLabel      String?
+  conditionLabel String?
+  conditionCode  String?
+  price          Decimal   @db.Decimal(10, 2)
+  /// Price with Vinted buyer protection.
+  totalPrice     Decimal   @db.Decimal(10, 2)
+  currency       String    @default("EUR")
+  photoUrl       String?
+  /// Path on the storefront ("/items/123-slug").
+  path           String
+  region         String    @default("FR")
+  sellerLogin    String?
+  sellerBusiness Boolean   @default(false)
+  /// Reference resale price and estimated profit, in refCurrency.
+  refPrice       Decimal?  @db.Decimal(10, 2)
+  refCurrency    String?
+  /// The reference price is the one of this exact size.
+  refBySize      Boolean   @default(false)
+  profit         Decimal?  @db.Decimal(10, 2)
+  /// NEW | SAVED | HIDDEN | BOUGHT
+  status         String    @default("NEW")
+  /// Estimated upload time on Vinted (from the listing id, see IdClock in lib/vintedMonitor/core.ts).
+  listedAt       DateTime  @default(now())
+  firstSeenAt    DateTime  @default(now())
+  notifiedAt     DateTime?
+
+  watch VintedWatch @relation(fields: [watchId], references: [id], onDelete: Cascade)
+
+  @@unique([watchId, itemId])
+  @@index([status, firstSeenAt])
+  @@index([status, listedAt])
+  @@schema("public")
+}
+
+/// Single row ("default"): settings and daily call counter of the Vinted monitor.
+model VintedMonitorSettings {
+  id           String    @id @default("default")
+  /// ntfy topic the phone subscribes to; null = no push.
+  ntfyTopic    String?
+  /// Market of the StockX reference prices and resale currency: FR (EUR) or CH (CHF).
+  resaleMarket String    @default("FR")
+  /// Shipping added to every Vinted price, in EUR.
+  shippingEur  Decimal   @default(4) @db.Decimal(10, 2)
+  /// Day (Europe/Zurich, YYYY-MM-DD) and number of Vinted searches made that day.
+  pollsDay     String?
+  pollsToday   Int       @default(0)
+  /// Samples (time, highest listing id) the age of a listing is estimated from.
+  idClock      Json?
+  eurChfRate   Decimal?  @db.Decimal(10, 5)
+  eurChfAt     DateTime?
+  updatedAt    DateTime  @updatedAt
+
   @@schema("public")
 }

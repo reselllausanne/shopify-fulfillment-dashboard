@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { candidatesAgree, namesAgree } from "../items";
+import { candidatesAgree, itemCrossCheck, namesAgree, stylesAgree } from "../items";
 import { bareMarketSize } from "../pricing";
 import type { CatalogCandidate } from "../types";
 
@@ -48,3 +48,44 @@ describe("market size matching", () => {
     expect(bareMarketSize(null)).toBe("");
   });
 });
+
+describe("itemCrossCheck (stock audit 21.12: 43 of 45 warnings were false)", () => {
+  const conn = (kick: any[], supplier: any[]) => {
+    let n = 0;
+    return { $queryRaw: async () => (n++ === 0 ? kick : supplier) } as any;
+  };
+  const item = (over: any) => ({ id: "i", gtin: "198328213803", brand: null, name: "x", styleCode: null, colorway: null, sizeSystem: "EU", sizeLabel: null, sizeEu: null, sizeUs: null, ...over });
+
+  it("a size glued to the style code is the same product (DD1503-801-38.5 = DD1503-801)", async () => {
+    const msg = await itemCrossCheck(
+      conn([{ name: "Nike Dunk Low Peach Cream (Women's)", styleId: "DD1503-801", sizeEu: "38.5" }], [{ name: "Nike Dunk Low Peach Cream (Women's)", sku: "DD1503-801", sizeRaw: "EU 38.5", providerKey: "STX_196152002709" }]),
+      "196152002709",
+      item({ name: "Nike Dunk Low Peach Cream (Women's)", styleCode: "DD1503-801-38.5", sizeLabel: "EU 38.5", sizeEu: "38.5" }),
+    );
+    expect(msg).toBeNull();
+  });
+
+  it("a shop's own article number and wording are not another product once StockX confirms the pair (Birkenstock)", async () => {
+    const msg = await itemCrossCheck(
+      conn([{ name: "Birkenstock Arizona Essentials EVA Black", styleId: "0129421/0129423", sizeEu: "44" }], [{ name: "Arizona EVA Badelatschen Herren normal - schwarz", sku: "p0000005310301", sizeRaw: "44", providerKey: "NER_4052001426514" }]),
+      "4052001426514",
+      item({ name: "Birkenstock Arizona Essentials EVA Black", styleCode: "0129421/0129423", sizeLabel: "EU 44", sizeEu: "44" }),
+    );
+    expect(msg).toBeNull();
+  });
+
+  it("still flags another size under the same barcode (Speedgoat 7: EU 43 1/3 vs EU 44)", async () => {
+    const msg = await itemCrossCheck(
+      conn([{ name: "Hoka One One Speedgoat 7 Bay Leaf Sea Glass", styleId: "1171928-BFS", sizeEu: "44" }], []),
+      "198605520563",
+      item({ name: "Hoka One One Speedgoat 7 Bay Leaf Sea Glass", styleCode: "1171928-BFS", sizeLabel: "EU 43 1/3", sizeEu: "43 1/3" }),
+    );
+    expect(msg).toContain("EU 44");
+  });
+
+  it("still flags another colourway (Challenger 8 SPHL vs BSHD)", async () => {
+    expect(stylesAgree("1168717-SPHL-38", "1168717-BSHD")).toBe(false);
+    expect(stylesAgree("315122-001/CW2288-001", "CW2288-001")).toBe(true);
+  });
+});
+
