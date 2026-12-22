@@ -3,7 +3,9 @@ import { kickdbVariantMatchesGtin, searchPcktProductsByBarcode, searchStockxProd
 import { stxDataSource } from "@/pckt/config";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { gtinEquals } from "@/shopify/restock/gtinNormalize";
-import { findBrandPageByGtin, productFromGtinSearch, serpApiSearch, sizeFromShopifyStorePages } from "@/shopify/restock/findBrandPageByGtin";
+import { findBrandPageByGtin, productFromGtinSearch, serpApiSearch, sizeFromShopifyStorePages, type SearchResult } from "@/shopify/restock/findBrandPageByGtin";
+import { cleanRetailName, fetchShopHtml, productLinks, variantForGtin, variantsFromProductHtml } from "@/lib/warehouseProductPage";
+import { ownDataByGtin, ownDataByText } from "@/lib/warehouseGtinEverywhere";
 import { kindOf } from "@/lib/warehouseChannelStock/createMissingPlan";
 import { fetchNikeProduct } from "@/shopify/restock/parseNikeProduct";
 import { findShopifyVariantByGtin } from "@/shopify/restock/shopifyRestockInventory";
@@ -17,12 +19,19 @@ import { marketCatalogReader } from "@/lib/warehouseMarketSource";
  * key or a slow third party only skips that tier:
  *
  *   1. wider local tables (VariantMapping, STX/partner catalogs) — database, milliseconds;
- *   2. KickDB GTIN index (`/unified/gtin`) — shoes / streetwear barcode, exact size;
- *   3. Open Food Facts — free, food/drink cans & packs, durable front photo (no SerpAPI);
- *   4. shop barcode (Shopify variant carrying that GTIN);
- *   5. Google (SerpAPI, **one** call) → name/brand/photo for anything else (toys, stickers, gear…);
- *      if a sneaker style code appears, KickDB resolves the size of THIS code;
- *   6. Barcodes.gg — sneaker catalogue fallback when Google had no usable size.
+ *   2. every other table of ours with a barcode (StockX purchases, order book, Galaxus / Decathlon orders, supplier
+ *      orders, Aubonne, partners, price observations) — database, milliseconds;
+ *   3. KickDB GTIN index (`/unified/gtin`) — shoes / streetwear barcode, exact size;
+ *   4. Open Food Facts — free, food/drink cans & packs, durable front photo (no SerpAPI);
+ *   5. shop barcode (Shopify variant carrying that GTIN);
+ *   6. Google (SerpAPI) → name/brand/photo for anything else (toys, stickers, gear…); if a sneaker style code appears,
+ *      KickDB resolves the size of THIS code; the shop pages Google names are opened (their product data carries the
+ *      barcode, the size and the photo);
+ *   7. Barcodes.gg — sneaker catalogue.
+ *
+ * 1–5 cost nothing and run at the same time; 6–7 (paid) run together only when 1–5 found no sized answer. The first
+ * sized answer in that order wins. The whole search ends on a deadline the scan screen still waits for: what was
+ * found by then is returned, never thrown away.
  *
  * KickDB "search by raw digits" is skipped: a barcode almost never matches a title/SKU and burned a call for nothing.
  * Answers are cached (positive 1 h, negative 1 min) and concurrent scans of one code share one lookup.
@@ -30,7 +39,9 @@ import { marketCatalogReader } from "@/lib/warehouseMarketSource";
 
 /** Per-tier cap. Keep short so SerpAPI (last tier) still runs inside the overall live-lookup budget. */
 const TIER_BUDGET_MS = 3_500;
-const BRAND_PAGE_BUDGET_MS = 12_000;
+const BRAND_PAGE_BUDGET_MS = 20_000;
+/** Whole lookup. The scan screen waits longer (SCAN_TIMEOUT_MS), so the answer always reaches the operator. */
+export const LOOKUP_DEADLINE_MS = 30_000;
 /** Barcode index + the style's variant list (two calls). */
 const KICKDB_BUDGET_MS = 9_000;
 const HIT_TTL_MS = 60 * 60_000;
@@ -57,6 +68,12 @@ type LiveDeps = {
   storeSize: typeof sizeFromShopifyStorePages;
   /** Main picture of a shop product (the operator checks the box against it). Null when none / unavailable. */
   shopImage: (productId: string) => Promise<string | null>;
+  /** Every other table of ours that carries this barcode (orders, purchases, partners…). */
+  ownData: (gtin: string) => Promise<CatalogCandidate[]>;
+  /** HTML of a shop page named by Google. Null when the shop blocks the warehouse server. */
+  shopHtml: (url: string) => Promise<string | null>;
+  /** Google hits for a style code a GTIN page already named. */
+  styleWeb: (styleCode: string) => Promise<SearchResult[]>;
 };
 
 type OpenFoodFactsProduct = {
@@ -163,6 +180,13 @@ const defaultDeps: LiveDeps = {
   nikePage: fetchNikeProduct,
   storeSize: sizeFromShopifyStorePages,
   shopImage: shopProductImage,
+  ownData: (gtin) => ownDataByGtin(gtin),
+  shopHtml: fetchShopHtml,
+  styleWeb: async (styleCode) => {
+    const key = process.env.SERPAPI_KEY?.trim();
+    if (!key) return [];
+    return serpApiSearch(key)(`"${styleCode}"`);
+  },
 };
 
 function withBudget<T>(work: Promise<T>, ms = TIER_BUDGET_MS): Promise<T> {
@@ -221,6 +245,10 @@ async function tierLocal(gtin: string, d: LiveDeps): Promise<CatalogCandidate[]>
       ...(kick ? sizeFields(hit.sizeUs, hit.sizeEu) : { sizeLabel: size }),
     },
   ];
+}
+
+async function tierOwnData(gtin: string, d: LiveDeps): Promise<CatalogCandidate[]> {
+  return d.ownData(gtin);
 }
 
 async function tierOpenFoodFacts(gtin: string, d: LiveDeps): Promise<CatalogCandidate[]> {
@@ -499,6 +527,10 @@ async function tierBrandPage(gtin: string, d: LiveDeps): Promise<CatalogCandidat
       }
     }
   }
+  // Google named a shop, or only a style. Open the pages: their product data carries this barcode, the size and the photo.
+  const fromPage = await candidateFromShopPages(gtin, found.results ?? [], found.styleCode, d).catch(() => null);
+  if (fromPage) return [fromPage];
+
   // KickDB and the Nike size chart missed. A page that contains the barcode still names the thing.
   const web = productFromGtinSearch(gtin, found.results ?? []);
   if (!web) return [];
@@ -521,12 +553,46 @@ async function tierBrandPage(gtin: string, d: LiveDeps): Promise<CatalogCandidat
     {
       ...base(gtin, "ONLINE"),
       brand: web.brand,
-      name: web.name,
+      name: cleanRetailName(web.name, web.brand, null),
       styleCode: web.styleCode ?? found.styleCode,
       imageUrl: web.imageUrl,
       ...sized,
     },
   ];
+}
+
+function candidateFromPageVariant(gtin: string, hit: NonNullable<ReturnType<typeof variantForGtin>>): CatalogCandidate {
+  return {
+    ...base(gtin, "ONLINE"),
+    origin: "Boutique en ligne",
+    brand: hit.brand,
+    name: hit.name,
+    styleCode: hit.styleCode,
+    colorway: hit.colorway,
+    imageUrl: hit.imageUrl,
+    sizeLabel: hit.sizeLabel?.trim() || (looksLikeShoe(hit.name, hit.brand) ? null : "Unique"),
+  };
+}
+
+/** The shop pages of the GTIN search (and of the style it named), opened at the same time; the first in Google's order that lists this barcode wins. */
+async function candidateFromShopPages(gtin: string, results: SearchResult[], styleCode: string | null, d: LiveDeps): Promise<CatalogCandidate | null> {
+  const links = productLinks(results);
+  if (styleCode) {
+    try {
+      for (const link of productLinks(await withBudget(d.styleWeb(styleCode), 5_000))) {
+        if (!links.includes(link)) links.push(link);
+      }
+    } catch {
+      // Style search is extra: the GTIN pages already collected still get opened.
+    }
+  }
+  const pages = await Promise.all(links.slice(0, 6).map((link) => d.shopHtml(link).catch(() => null)));
+  for (const html of pages) {
+    if (!html) continue;
+    const hit = variantForGtin(html, gtin);
+    if (hit?.name) return candidateFromPageVariant(gtin, hit);
+  }
+  return null;
 }
 
 /** Footwear by name/brand (a sizeless shoe is an unfinished answer, a sizeless game is complete). */
@@ -538,41 +604,80 @@ export function looksLikeShoe(name: string | null | undefined, brand: string | n
 const lacksShoeSize = (rows: CatalogCandidate[]) =>
   rows.length > 0 && rows.every((c) => !c.sizeEu && !c.sizeUs && !c.sizeLabel && looksLikeShoe(c.name, c.brand));
 
+type Tier = [label: string, run: (g: string, deps: LiveDeps) => Promise<CatalogCandidate[]>, online: boolean, budgetMs: number];
+
+/** Badge shown to the operator when a tier does not name its own origin. */
+const TIER_ORIGIN: Record<string, string> = {
+  "open-food-facts": "Open Food Facts",
+  shop: "Boutique Shopify",
+  "brand-page": "Google",
+  "barcodes-gg": "Barcodes.gg",
+};
+
 /**
- * Tiers in order; the first one that identifies the variant wins. Exported for tests (injectable deps).
+ * Tiers by priority, in three waves (our database, free sources, paid sources); the first sized answer wins. Exported for tests (injectable deps).
  * Throws when no online tier could answer at all (no key, no network): the caller reports "lookup failed",
  * which is not the same as "searched, nothing found", and a failure is never cached.
  */
-export async function lookupGtinOnline(gtin: string, deps: Partial<LiveDeps> = {}): Promise<CatalogCandidate[]> {
+export async function lookupGtinOnline(gtin: string, deps: Partial<LiveDeps> = {}, opts: { deadlineMs?: number } = {}): Promise<CatalogCandidate[]> {
   const d: LiveDeps = { ...defaultDeps, ...deps };
-  let onlineAnswered = 0;
-  // Order = cheap / exact first. SerpAPI once near the end. No KickDB-raw-by-digits (never hits, burns quota).
-  const tiers: [string, (g: string, deps: LiveDeps) => Promise<CatalogCandidate[]>, boolean, number][] = [
+  const deadline = Date.now() + (opts.deadlineMs ?? LOOKUP_DEADLINE_MS);
+  let answered = 0;
+  // Our own database first (milliseconds, no quota spent when it knows the box).
+  const ours: Tier[] = [
     ["local", tierLocal, false, TIER_BUDGET_MS],
+    ["own-data", tierOwnData, false, TIER_BUDGET_MS],
+  ];
+  // Then the free sources, all at once. No KickDB-raw-by-digits (never hits, burns quota).
+  const free: Tier[] = [
     ["stockx-gtin", tierKickdbGtin, true, KICKDB_BUDGET_MS],
     ["open-food-facts", tierOpenFoodFacts, true, TIER_BUDGET_MS],
     ["shop", tierShop, true, TIER_BUDGET_MS],
+  ];
+  // Paid sources, together, only when the free ones gave no sized answer.
+  const paid: Tier[] = [
     ["brand-page", tierBrandPage, true, BRAND_PAGE_BUDGET_MS],
     ["barcodes-gg", tierBarcodesGg, true, TIER_BUDGET_MS],
   ];
   // A shoe identified without its size is kept aside: a later source may know the size of this exact barcode.
   let sizeless: CatalogCandidate[] | null = null;
-  for (const [label, tier, online, budget] of tiers) {
-    try {
-      const found = await withBudget(tier(gtin, d), budget);
-      if (online) onlineAnswered++;
-      if (found.length && lacksShoeSize(found)) {
-        sizeless ??= found;
+
+  const runGroup = async (group: Tier[]): Promise<CatalogCandidate[] | null> => {
+    const started = group.map(([label, tier, online, budget]) => ({
+      label,
+      online,
+      result: withBudget(tier(gtin, d), Math.max(0, Math.min(budget, deadline - Date.now()))).then(
+        (rows) => ({ ok: true as const, rows }),
+        (error: unknown) => ({ ok: false as const, error })
+      ),
+    }));
+    for (const { label, online, result } of started) {
+      const r = await result;
+      if (!r.ok) {
+        // One tier failing (missing key, rate limit, timeout) never blocks the others.
+        console.warn("[WAREHOUSE][GTIN-LOOKUP] tier failed", { tier: label, error: r.error instanceof Error ? r.error.message : String(r.error) });
         continue;
       }
-      if (found.length) return found;
-    } catch (error) {
-      // One tier failing (missing key, rate limit, timeout) never blocks the next one.
-      console.warn("[WAREHOUSE][GTIN-LOOKUP] tier failed", { tier: label, error: error instanceof Error ? error.message : String(error) });
+      if (online) answered++;
+      const rows = r.rows.map((c) => (c.origin || !TIER_ORIGIN[label] ? c : { ...c, origin: TIER_ORIGIN[label] }));
+      // Our order tables often lose the size (and the brand that tells a shoe): such a row is kept aside like a
+      // sizeless shoe, and the next sources still search for the size of this exact barcode.
+      if (rows.length && (lacksShoeSize(rows) || (label === "own-data" && rows.every((c) => !c.sizeLabel)))) {
+        sizeless ??= rows;
+        continue;
+      }
+      if (rows.length) return rows;
     }
+    return null;
+  };
+
+  for (const group of [ours, free, paid]) {
+    if (Date.now() >= deadline) break;
+    const found = await runGroup(group);
+    if (found) return found;
   }
   if (sizeless) return sizeless;
-  if (onlineAnswered === 0) throw new Error("no online source answered");
+  if (answered === 0) throw new Error("no online source answered");
   return [];
 }
 
@@ -593,7 +698,18 @@ export async function lookupStyleOnline(query: string): Promise<CatalogCandidate
     return rows.map((row) => candidateFromUnified(compact, row)).filter((c): c is CatalogCandidate => c !== null).slice(0, 20);
   }
   const styleLike = /^[A-Z0-9]{5,16}$/.test(compact) && /[A-Z]/.test(compact) && /\d/.test(compact);
-  const res = await searchStockxProducts(styleLike ? compact : trimmed, { includeVariants: true });
+  let res: Awaited<ReturnType<typeof searchStockxProducts>> | null = null;
+  try {
+    res = await searchStockxProducts(styleLike ? compact : trimmed, { includeVariants: true });
+  } catch {
+    res = null;
+  }
+  if (styleLike && !(res?.data ?? []).length) {
+    // Not on StockX (apparel, team wear…): the shop pages Google gives for that style list every size and its barcode.
+    // Keep the dash: shops and Google index HV8291-100, not HV8291100.
+    const web = await candidatesFromStylePages(trimmed.replace(/\s+/g, "").toUpperCase());
+    if (web.length) return web;
+  }
   const out: CatalogCandidate[] = [];
   for (const product of (res?.data ?? []).slice(0, 4)) {
     const raw = product as { sku?: string; style_id?: string; styleId?: string; title?: string; name?: string; colorway?: string; color?: string; variants?: unknown[] };
@@ -626,6 +742,48 @@ export async function lookupStyleOnline(query: string): Promise<CatalogCandidate
     }
   }
   return out;
+}
+
+/** Style search on the shop pages Google returns for that style: every size barcode they publish. */
+async function candidatesFromStylePages(styleCode: string): Promise<CatalogCandidate[]> {
+  let results: SearchResult[] = [];
+  try {
+    results = await withBudget(defaultDeps.styleWeb(styleCode), 6_000);
+  } catch {
+    return [];
+  }
+  const want = styleCode.replace(/[\s-]/g, "");
+  const pages = await Promise.all(productLinks(results).map((link) => fetchShopHtml(link).catch(() => null)));
+  const out: CatalogCandidate[] = [];
+  const seen = new Set<string>();
+  for (const html of pages) {
+    if (!html) continue;
+    for (const hit of variantsFromProductHtml(html)) {
+      if (hit.styleCode && hit.styleCode.replace(/[\s-]/g, "") !== want) continue;
+      if (!hit.sizeLabel || seen.has(hit.gtin.replace(/^0+/, ""))) continue;
+      seen.add(hit.gtin.replace(/^0+/, ""));
+      out.push(candidateFromPageVariant(hit.gtin, hit));
+      if (out.length >= 40) return out;
+    }
+    if (out.length) return out;
+  }
+  return out;
+}
+
+/**
+ * Manual search of the identify panel, everywhere: our own tables (what we bought, sold, ordered, saw) and the
+ * StockX catalogue / Google style pages, at the same time. One source failing never empties the other.
+ */
+export async function lookupStyleEverywhere(query: string): Promise<CatalogCandidate[]> {
+  const [own, online] = await Promise.all([
+    ownDataByText(query).catch(() => [] as CatalogCandidate[]),
+    withBudget(lookupStyleOnline(query), 16_000).catch((error) => {
+      console.warn("[WAREHOUSE][STYLE-LOOKUP] online failed", error instanceof Error ? error.message : String(error));
+      return [] as CatalogCandidate[];
+    }),
+  ]);
+  const seen = new Set(online.map((c) => (c.gtin ?? "").replace(/^0+/, "")).filter(Boolean));
+  return [...online, ...own.filter((c) => !seen.has((c.gtin ?? "").replace(/^0+/, "")))];
 }
 
 export async function cachedLookupGtinOnline(gtin: string): Promise<CatalogCandidate[]> {

@@ -6,7 +6,7 @@ import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Overview } from "@/lib/warehouse/overview";
 import type { SaleBoard } from "@/lib/warehouse/saleLines";
 import type { ScanResolution } from "@/lib/warehouse/units";
-import { errorMessage, isWhError, whGet } from "../_lib/api";
+import { errorMessage, isWhError, whGet, SCAN_TIMEOUT_MS } from "../_lib/api";
 import { Face } from "./face";
 import { useWarehouse } from "../_lib/context";
 import { useLoad, useOnline, useStockChanged } from "../_lib/hooks";
@@ -67,7 +67,7 @@ function GlobalScan() {
     setBusy(true);
     setNote(null);
     try {
-      const res = await whGet<ScanResolution>("scan", { code });
+      const res = await whGet<ScanResolution>("scan", { code }, { timeoutMs: SCAN_TIMEOUT_MS });
       const boxCode = res.kind === "CASE" ? res.case.code : res.kind === "UNIT" && res.via === "CASE" && res.case ? res.case.code : null;
       if (boxCode) {
         // A box label opens the box: what it holds, and the gestures on it.

@@ -6,7 +6,7 @@ import { useRef, useState } from "react";
 import type { CreateCaseResult } from "@/lib/warehouse/cases";
 import type { LocationSummary, UnitCondition } from "@/lib/warehouse/types";
 import type { ScanResolution } from "@/lib/warehouse/units";
-import { isWhError, newOpKey, whGet } from "../../_lib/api";
+import { isWhError, newOpKey, whGet, SCAN_TIMEOUT_MS } from "../../_lib/api";
 import { useWarehouse } from "../../_lib/context";
 import { LOCATION_KIND_LABELS, plural } from "../../_lib/format";
 import { PendingGestureCard, useGesture } from "../../_lib/gesture";
@@ -103,7 +103,7 @@ export default function NewBoxPage() {
     const current = identRef.current;
     if (done) return flow.notify("info", `Boîte ${done.code} déjà créée.`, "« Nouvelle boîte » pour en commencer une autre.");
     if (isArticleBarcode(code, articleGtins(current))) return onPiece();
-    const res = await whGet<ScanResolution>("scan", { code });
+    const res = await whGet<ScanResolution>("scan", { code }, { timeoutMs: SCAN_TIMEOUT_MS });
     const boxCode = caseCodeOf(res);
     if (boxCode) {
       return flow.notify(

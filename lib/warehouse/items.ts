@@ -398,8 +398,11 @@ export type LiveLookupOutcome = "OFF" | "MISS" | "ERROR";
  */
 export type LiveCatalogLookup = (gtin: string) => Promise<CatalogCandidate[]>;
 
-/** Whole live lookup budget: early tiers are short; SerpAPI/brand-page needs ~12s reserved at the end. */
-export const LIVE_LOOKUP_BUDGET_MS = 28_000;
+/**
+ * Safety net around the live lookup, which ends on its own deadline (30 s) and returns what it found by then.
+ * The scan screens wait 45 s (SCAN_TIMEOUT_MS), so whatever the search finds reaches the operator.
+ */
+export const LIVE_LOOKUP_BUDGET_MS = 34_000;
 
 let liveCatalogLookup: LiveCatalogLookup | null = null;
 /** Style / SKU search (HQ8716) against KickDB. Injected by the API layer; the module does not call the network itself. */
@@ -841,8 +844,6 @@ export function catalogSearchNeedles(query: string): string[] {
   return out;
 }
 
-const styleCodeLike = (value: string) => /^[A-Za-z0-9]{5,16}$/.test(value) && /[A-Za-z]/.test(value) && /\d/.test(value);
-
 function catalogKey(c: CatalogCandidate): string {
   return `${(c.styleCode ?? "").replace(/[\s-]/g, "").toUpperCase()}|${c.sizeLabel ?? ""}|${c.name}`;
 }
@@ -859,13 +860,14 @@ export async function searchCatalog(conn: WarehouseConn, query: string, limit = 
   const local = await searchCatalogTables(conn, needles, cap);
   const compact = needles[needles.length - 1];
   const covered = local.some((c) => (c.styleCode ?? "").replace(/[\s-]/g, "").toUpperCase().includes(compact.toUpperCase()));
-  // Local tables miss uncommon products. A name ("tasse send"), a style code, or a typed barcode all ask KickDB.
-  const onlineQuery = styleCodeLike(compact) || /^\d{8,14}$/.test(compact) ? compact : query.trim();
-  if (covered || !styleCatalogLookup || onlineQuery.length < 3) return local.slice(0, cap);
+  // Local tables miss uncommon products. A name ("tasse send"), a style code, or a typed barcode all ask the injected
+  // search (our order / purchase tables, KickDB, Google style pages). The query keeps its dash: shops index HV8291-100.
+  const onlineQuery = query.trim();
+  if (covered || !styleCatalogLookup || compact.length < 3) return local.slice(0, cap);
   try {
     const online = await Promise.race([
       styleCatalogLookup(onlineQuery),
-      new Promise<CatalogCandidate[]>((resolve) => setTimeout(() => resolve([]), 8_000)),
+      new Promise<CatalogCandidate[]>((resolve) => setTimeout(() => resolve([]), 20_000)),
     ]);
     const seen = new Set(local.map(catalogKey));
     const merged = [...local];

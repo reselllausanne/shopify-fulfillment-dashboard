@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import type { PrintOutcome } from "@/lib/warehouse/printing";
 import { isStorageKind, type ItemSummary, type LocationSummary } from "@/lib/warehouse/types";
 import type { ScanResolution, UnitDetail } from "@/lib/warehouse/units";
-import { errorMessage, isWhError, lookupOperation, newOpKey, whGet, whPost } from "../_lib/api";
+import { errorMessage, isWhError, lookupOperation, newOpKey, whGet, whPost, SCAN_TIMEOUT_MS } from "../_lib/api";
 import { useWarehouse } from "../_lib/context";
 import { BOX_LABELS, CONDITION_LABELS, LOCATION_KIND_LABELS, OUT_REASON_LABELS, itemTitle } from "../_lib/format";
 import { IdentifyPanel, materializeItem, type Ident } from "./box";
@@ -158,7 +158,7 @@ export default function UnitActionModal({ action, detail, onClose, onDone }: { a
     if (!code) return;
     setError(null);
     try {
-      const res = await whGet<ScanResolution>("scan", { code });
+      const res = await whGet<ScanResolution>("scan", { code }, { timeoutMs: SCAN_TIMEOUT_MS });
       if (res.kind === "LOCATION") {
         if (!res.location.holdsUnits) setError(`${res.location.code} est un repère de structure, pas un emplacement de paires.`);
         else setDest(res.location);

@@ -7,7 +7,7 @@ import { surplusWords } from "@/lib/warehouse/surplus";
 import type { BoxCondition } from "@/lib/warehouse/types";
 import type { ScanResolution } from "@/lib/warehouse/units";
 import { classifyScan } from "@/lib/warehouse/codes";
-import { errorMessage, newOpKey, whGesture, whGet } from "../_lib/api";
+import { errorMessage, newOpKey, whGesture, whGet, SCAN_TIMEOUT_MS } from "../_lib/api";
 import { useWarehouse } from "../_lib/context";
 import { fmtTime, itemTitle, ownerLabel, ownerTone } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
@@ -112,7 +112,7 @@ function NewPairForm({ gtin, ident, onIdent, onDone, onCancel }: { gtin: string;
               Annuler
             </Btn>
           </div>
-          <ItemHero item={view} gtin={gtin} />
+          <ItemHero item={view} gtin={gtin || (ident.step === "ready" ? ident.gtin : null)} />
           {ident.warning ? <Notice tone="amber" className="mt-3">{ident.warning}</Notice> : null}
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
             <Field label="À qui est la paire ?">
@@ -179,7 +179,7 @@ export default function ReceptionPage() {
     }
     setLastDone(null);
     if (classifyScan(code).kind === "UNIT_LABEL") {
-      const res = await whGet<ScanResolution>("scan", { code });
+      const res = await whGet<ScanResolution>("scan", { code }, { timeoutMs: SCAN_TIMEOUT_MS });
       if (res.kind !== "UNIT") return flow.notify("warn", "Étiquette inconnue dans le stock.");
       const u = res.unit;
       setMode({ kind: "idle" });
@@ -205,7 +205,16 @@ export default function ReceptionPage() {
     }
     if (isGtinCode(code)) {
       const gtin = code.replace(/\D/g, "");
-      const [res, scan, awaited] = await Promise.all([whGet<ScanResolution>("scan", { code: gtin }).catch(() => null), runScanEngine(gtin), awaitedReturns()]);
+      // The search failing (timeout, source down) is said, never shown as « unknown ».
+      let lookupFailed = false;
+      const [res, scan, awaited] = await Promise.all([
+        whGet<ScanResolution>("scan", { code: gtin }, { timeoutMs: SCAN_TIMEOUT_MS }).catch(() => {
+          lookupFailed = true;
+          return null;
+        }),
+        runScanEngine(gtin),
+        awaitedReturns(),
+      ]);
       const verdict = await surplusVerdict(gtin, scan);
       if (!verdict.surplus && verdict.why === "OPEN_ORDER") {
         setMode({ kind: "order", orderRef: verdict.orderRef, words: `La commande ${verdict.orderRef ?? ""} attend cette paire : à emballer, pas à ranger.` });
@@ -228,9 +237,10 @@ export default function ReceptionPage() {
         return;
       }
       // Nothing waits for it: a new pair.
-      const ident: Ident = g ? identFromGtin(g) : { step: "unknown", gtin, checksumValid: true };
+      const ident: Ident = g ? identFromGtin(g) : { step: "unknown", gtin, checksumValid: true, liveLookup: lookupFailed ? "ERROR" : undefined };
       setMode({ kind: "new", gtin, ident, seq: ++seq.current });
-      flow.notify("info", ident.step === "ready" ? `${label} : paire neuve, dire à qui elle est et son état.` : `Code ${gtin} : identifier la paire.`);
+      if (lookupFailed) flow.notify("error", `Code ${gtin} : la recherche n'a pas abouti.`, "Rescannez dans un instant, ou cherchez le modèle ci-dessous.");
+      else flow.notify("info", ident.step === "ready" ? `${label} : paire neuve, dire à qui elle est et son état.` : `Code ${gtin} : cherché partout, introuvable. Identifier la paire.`);
       return;
     }
     // A parcel number or a StockX order number.
@@ -250,6 +260,12 @@ export default function ReceptionPage() {
     if (files.length) {
       setMode({ kind: "return", files, label: `colis ${code}`, code });
       flow.notify("info", `Colis retour de la commande ${files[0].orderName} : ${returnProduct(files[0])}.`, "Le contrôler sur la page Retours.");
+      return;
+    }
+    // Typed text (a model, a reference such as HV8291-100): not a parcel, a search. It starts right away, everywhere.
+    if (/[a-z]/i.test(code) && code.trim().length >= 3 && classifyScan(code).kind === "UNKNOWN") {
+      setMode({ kind: "new", gtin: "", ident: { step: "unknown", gtin: null, checksumValid: true, query: code.trim() }, seq: ++seq.current });
+      flow.notify("info", `Recherche de « ${code.trim()} » : catalogue, nos achats et commandes, Google.`, "Ni colis ni commande à ce nom. Choisissez la variante, puis scannez le code-barres de la boîte si elle en a un.");
       return;
     }
     setMode({ kind: "idle" });

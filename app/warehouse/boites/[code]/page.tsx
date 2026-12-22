@@ -7,7 +7,7 @@ import type { CaseDetail, CaseHistoryEntry } from "@/lib/warehouse/cases";
 import type { PrintOutcome } from "@/lib/warehouse/printing";
 import type { LocationSummary } from "@/lib/warehouse/types";
 import type { ScanResolution } from "@/lib/warehouse/units";
-import { isWhError, newOpKey, whGet } from "../../_lib/api";
+import { isWhError, newOpKey, whGet, SCAN_TIMEOUT_MS } from "../../_lib/api";
 import { useWarehouse } from "../../_lib/context";
 import { LOCATION_KIND_LABELS, MOVEMENT_LABELS, OUT_REASON_LABELS, fmtDateTime, itemTitle, plural } from "../../_lib/format";
 import { PendingGestureCard, useGesture } from "../../_lib/gesture";
@@ -230,7 +230,7 @@ export default function CasePage() {
     if (gesture.pending) return flow.notify("warn", "Une action attend d'être vérifiée : utilisez « Vérifier » avant de scanner.");
     if (confirm) return flow.notify("warn", "Confirmez ou annulez d'abord l'action affichée.");
     if (isArticleBarcode(scan, d.gtins)) return onPiece();
-    const res = await whGet<ScanResolution>("scan", { code: scan });
+    const res = await whGet<ScanResolution>("scan", { code: scan }, { timeoutMs: SCAN_TIMEOUT_MS });
     const boxCode = caseCodeOf(res);
     if (boxCode) {
       if (boxCode === d.code) {

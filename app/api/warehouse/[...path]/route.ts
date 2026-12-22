@@ -4,7 +4,7 @@ import { isLocalStation, printLabelLocally } from "@/lib/printEnv";
 import { openReturnDecisionTask, type SavTaskDetails } from "@/lib/sav/tasks";
 import { findReturnFileForOrder, receiveReturnFileByPairScan } from "@/shopify/returns/opsReturnFlow";
 import { closeSupplierLineFromReceivedUnit, undoSupplierReceiptOfVoidedUnit } from "@/lib/supplierOrders/autoReceive";
-import { cachedLookupGtinOnline, lookupStyleOnline } from "@/lib/warehouseGtinLookup";
+import { cachedLookupGtinOnline, lookupStyleEverywhere } from "@/lib/warehouseGtinLookup";
 import { handleStaffRequest } from "@/lib/warehouse/api/http";
 import { staffRoutes } from "@/lib/warehouse/api/staff";
 import { setLiveCatalogLookup, setStyleCatalogLookup } from "@/lib/warehouse/items";
@@ -69,7 +69,7 @@ setLiveCatalogLookup(cachedLookupGtinOnline);
 // The door: departure scan and its board, outside the module (carrier tracking table + order book).
 setDepartureHandlers({ scan: (conn, input, ctx) => scanDeparture(conn, input, ctx), board: () => departureBoard() });
 /** A typed style code (HQ8716) asks KickDB for the model and every size. */
-setStyleCatalogLookup(lookupStyleOnline);
+setStyleCatalogLookup(lookupStyleEverywhere);
 /** Second opinion on a barcode StockX names (StockX can be wrong; Barcodes.gg copies it): one Google search per code. */
 const serpKey = process.env.SERPAPI_KEY?.trim();
 setSecondOpinionSearch(serpKey ? serpApiSearch(serpKey) : null);
