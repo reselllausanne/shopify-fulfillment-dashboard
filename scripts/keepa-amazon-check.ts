@@ -14,7 +14,9 @@
  *
  * Answers are cached per market in <out>/keepa-<market>.jsonl, so a stopped run resumes without paying twice.
  */
-import "dotenv/config";
+import { config as loadEnv } from "dotenv";
+loadEnv({ path: ".env.local" });
+loadEnv();
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { prismaDirect } from "@/app/lib/prisma";
