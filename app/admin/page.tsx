@@ -10,6 +10,7 @@ import { BuyerStatusWord, TodoBody, useTodo } from "@/app/warehouse/orders/Todo"
 import type { OpenOrderRow } from "@/lib/admin/openOrderStages";
 import { sectionOf } from "@/lib/orderbook/todoEntries";
 import type { SavToday } from "@/lib/sav/today";
+import { AllLinks } from "./_components/AllLinks";
 import { GalaxusPortalProblems } from "./_components/GalaxusPortal";
 import { MarginTiles } from "./_components/MarginTiles";
 import { OpenOrdersTable } from "./_components/OpenOrdersTable";
@@ -24,9 +25,9 @@ import type { PortalStatus } from "@/lib/galaxus/portalDownload";
 import type { PortalSummary } from "@/lib/galaxus/portalReports";
 
 /**
- * The owner's home, in reading order: what stopped running (Systèmes), what waits for him (one card per pile),
- * the figures (sales and margin, the warehouse as a depositor would see it), the tools, then the list of the pile
- * chosen above (long lists stay at the bottom so the head of the page always fits on one screen). Only piles he handles himself are here: packing belongs to the warehouse, a pair already with the
+ * The owner's home, in reading order: every page one click away (Théo, 22.12: a page of links, no need for the
+ * top menu), what stopped running (Systèmes), what waits for him (one card per pile, its list opens on click and
+ * closes on a second click, so the page stays short), then the figures (sales and margin, the warehouse stock). Only piles he handles himself are here: packing belongs to the warehouse, a pair already with the
  * customer is never a problem, the SAV decides alone inside Gorgias and its order file.
  */
 
@@ -35,19 +36,6 @@ const TODAY = new Intl.DateTimeFormat("fr-CH", { timeZone: "Europe/Zurich", week
 const TIME = new Intl.DateTimeFormat("fr-CH", { timeZone: "Europe/Zurich", hour: "2-digit", minute: "2-digit" });
 const fmtDate = (iso: string) => new Date(iso).toLocaleDateString("fr-CH", { day: "2-digit", month: "2-digit", year: "2-digit", timeZone: "Europe/Zurich" });
 
-/** The screens he opens most, one tap from the home. */
-const TOOLS: [string, string, string][] = [
-  ["/aubonne/scanner", "Scanner magasin", "Code-barres → prix de revente, achat ou pas"],
-  ["/admin/prix-stock", "Prix du stock", "Repricer nos paires comme un déposant"],
-  ["/admin/prix-stock?vue=ventes", "Ventes du stock", "Ce qui est parti du rayon"],
-  ["/admin/achats", "Achats", "Acheteur automatique, sources, achats à la main"],
-  ["/admin/commandes", "Commandes", "Toutes les commandes ouvertes"],
-  ["/admin/fournisseurs", "Fournisseurs", "Commandes passées à la main"],
-  ["/warehouse/partners", "Déposants", "Accords, tarifs, paiements"],
-  ["/warehouse/partners/accounts", "Comptes", "Accès des partenaires"],
-  ["/admin/releve-prix", "Prix magasin", "Relevés faits en boutique"],
-  ["/admin/ads-analytics", "Pubs", "Dépenses et retour des campagnes"],
-];
 
 type View = "problemes" | "achats" | "retours" | "transit" | "toutes";
 type Today = SavToday & { role: string };
@@ -159,12 +147,12 @@ export default function AdminDashboard() {
   const portal = usePoll<{ ok: true; summary: PortalSummary | null; status: PortalStatus | null }>("/api/admin/galaxus-portal", 10 * 60_000);
   const post = usePoll<{ ok: true } & PostAlertReport>("/api/admin/post-alerts", 10 * 60_000);
   const partnerReq = usePoll<{ ok: true } & PartnerRequestReport>("/api/admin/partner-requests", 5 * 60_000);
-  const [view, setView] = useState<View>("problemes");
+  const [view, setView] = useState<View | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   useEffect(() => {
     const tab = new URLSearchParams(window.location.search).get("tab");
-    if (tab === "toutes" || tab === "achats" || tab === "retours" || tab === "transit") setView(tab);
+    if (tab === "problemes" || tab === "toutes" || tab === "achats" || tab === "retours" || tab === "transit") setView(tab);
   }, []);
 
   const units = todo.data?.units;
@@ -189,6 +177,10 @@ export default function AdminDashboard() {
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const open = (v: View) => () => {
+    if (view === v) {
+      setView(null);
+      return;
+    }
     setView(v);
     requestAnimationFrame(() => listRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
   };
@@ -197,7 +189,7 @@ export default function AdminDashboard() {
     <div className="mx-auto max-w-6xl space-y-4 p-4">
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Pilotage</h1>
+          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Accueil</h1>
           <p className="text-sm text-slate-600 dark:text-slate-300">
             {TODAY.format(now)}
             {readAt ? ` · carnet lu à ${readAt}` : ""}
@@ -214,7 +206,7 @@ export default function AdminDashboard() {
             onChange={(e) => {
               setSearch(e.target.value);
               // The problems and purchases lists filter themselves; elsewhere the search opens every order.
-              if (view === "transit" || view === "retours") setView("toutes");
+              if (view === null || view === "transit" || view === "retours") setView("toutes");
             }}
             placeholder="Chercher : n° de commande ou client"
             aria-label="Chercher une commande"
@@ -225,6 +217,8 @@ export default function AdminDashboard() {
           </Btn>
         </div>
       </div>
+
+      <AllLinks />
 
       <Systems />
 
@@ -252,17 +246,6 @@ export default function AdminDashboard() {
         <StockTiles />
       </section>
 
-      <nav aria-label="Outils" className="space-y-2">
-        <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Outils</h2>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-          {TOOLS.map(([href, label, hint]) => (
-            <Link key={href} href={href} className={`${cardCls} block !p-3 transition hover:border-slate-400 dark:hover:border-slate-500`}>
-              <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">{label}</span>
-              <span className="block text-xs text-slate-500 dark:text-slate-400">{hint}</span>
-            </Link>
-          ))}
-        </div>
-      </nav>
 
       <div ref={listRef} className="scroll-mt-4 space-y-4">
       {view === "problemes" ? (

@@ -13,7 +13,7 @@ const groupHrefs = (key: string, warehouse = true, shipLive = false) =>
 describe("single staff menu", () => {
   it("links only to pages that exist", () => {
     for (const href of hrefs("admin")) {
-      const page = join(process.cwd(), "app", href, "page.tsx");
+      const page = join(process.cwd(), "app", href.split("?")[0], "page.tsx");
       expect(existsSync(page), href).toBe(true);
     }
   });
@@ -59,9 +59,9 @@ describe("single staff menu", () => {
   });
 
   it("gives Admin the open orders, the SAV questions, the purchases and the warehouse settings", () => {
-    expect(groupHrefs("admin")).toEqual(["/admin", "/admin/commandes", "/sav/demandes", "/admin/achats", "/aubonne/scanner", "/admin/fournisseurs", "/admin/releve-prix", "/admin/prix-stock", "/warehouse/stations", "/warehouse/partners", "/warehouse/partners/accounts", "/warehouse/partners/applications"]);
+    expect(groupHrefs("admin")).toEqual(["/admin", "/admin/commandes", "/sav/demandes", "/admin/achats", "/aubonne/scanner", "/admin/fournisseurs", "/admin/releve-prix", "/admin/prix-stock", "/admin/prix-stock?vue=ventes", "/admin/ads-analytics", "/warehouse/stations", "/warehouse/partners", "/warehouse/partners/accounts", "/warehouse/partners/applications"]);
     // Module off: the warehouse settings go away, the purchases stay.
-    expect(groupHrefs("admin", false)).toEqual(["/admin", "/admin/commandes", "/sav/demandes", "/admin/achats", "/aubonne/scanner", "/admin/fournisseurs", "/admin/releve-prix", "/admin/prix-stock"]);
+    expect(groupHrefs("admin", false)).toEqual(["/admin", "/admin/commandes", "/sav/demandes", "/admin/achats", "/aubonne/scanner", "/admin/fournisseurs", "/admin/releve-prix", "/admin/prix-stock", "/admin/prix-stock?vue=ventes", "/admin/ads-analytics"]);
   });
 
   it("keeps every older page in Legacy, nothing in the views", () => {
