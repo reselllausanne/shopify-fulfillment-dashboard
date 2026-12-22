@@ -2,6 +2,7 @@ import { galaxusAssortmentBlockReason, isWarehouseAllGoodsEnabled, type GalaxusA
 import { isWarehouseSupplier, warehouseProviderKey, warehouseSupplierVariantId, WAREHOUSE_SUPPLIER_KEY } from "@/galaxus/exports/warehouseSupplier";
 import { isValidGtin } from "@/galaxus/exports/feedValidation";
 import { SKIP_REASONS } from "@/lib/warehouseChannelStock/plan";
+import { classifyGalaxusProductKind } from "@/galaxus/exports/productClassification";
 
 /**
  * Warehouse stock → Galaxus catalogue. PURE: for one barcode on our shelf, given what the catalogue, the Galaxus files
@@ -246,7 +247,8 @@ export function decideWarehouseCatalog(input: {
     clean(article.brand) ??
     clean(enrichment?.brand) ??
     brandFromName(kickdb?.name ?? article.name);
-  const name = clean(kickdb?.name) ?? clean(byPref.find((s) => clean(s.name))?.name) ?? clean(enrichment?.name) ?? clean(article.name);
+  // The article's own name goes before the one a web search returned (search titles carry shop noise).
+  const name = clean(kickdb?.name) ?? clean(byPref.find((s) => clean(s.name))?.name) ?? clean(article.name) ?? clean(enrichment?.name);
   const shopExVat = enrichment?.shopPriceChf && enrichment.shopPriceChf > 0 ? Math.round((enrichment.shopPriceChf / (1 + VAT)) * 100) / 100 : null;
   const price = (mirror?.priceChf && mirror.priceChf > 0 ? mirror.priceChf : null) ?? (input.catalogPriceChf && input.catalogPriceChf > 0 ? input.catalogPriceChf : null) ?? shopExVat;
 
@@ -286,6 +288,18 @@ export function decideWarehouseCatalog(input: {
     stock: qty,
     kickdbVariantId: kickdb?.kickdbVariantId ?? article.kickdbVariantId ?? null,
   };
+
+  // A product the classifier cannot name would go out under the fallback category « Sneakers » (a lamp, a board
+  // game…): held until its name or type says what it is. A known shoe keeps the fallback.
+  const kind = classifyGalaxusProductKind({ title: row.name, brand: row.brand, sizeRaw: row.sizeRaw, supplierKey: WAREHOUSE_SUPPLIER_KEY, supplierProductType: row.productType });
+  if (kind === "unknown" && family !== "FOOTWEAR") {
+    return {
+      ...base,
+      state: "MISSING_DATA",
+      reason: "catégorie inconnue",
+      detail: "Ni chaussure ni type de produit reconnu : la fiche partirait dans « Sneakers ». Corriger le nom ou le type de l'article.",
+    };
+  }
 
   const block = galaxusAssortmentBlockReason({
     providerKey: row.providerKey,

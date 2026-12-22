@@ -182,6 +182,22 @@ describe("decideWarehouseCatalog", () => {
     expect(lifted.whs?.productType).toBe("Trading Cards");
   });
 
+  it("a product the classifier cannot name is held (it would go out as « Sneakers »); a known shoe is not", () => {
+    const lamp = decideWarehouseCatalog({ ...base, article: article({ name: "LUXULA Lampe LED G9, 7 W", brand: "LUXULA", productFamily: null, sizeLabel: null, sizeEu: null, imageUrl: "https://img.example/lamp.jpg" }) });
+    expect(lamp).toMatchObject({ state: "MISSING_DATA", reason: "catégorie inconnue", whs: null });
+    const shoe = decideWarehouseCatalog({ ...base, article: article({ name: "Anta Kai 3 Mother's Love", brand: "Anta", imageUrl: "https://img.example/kai.jpg" }) });
+    expect(shoe.state).toBe("WAITING");
+  });
+
+  it("the article's own name goes before the name a web search returned", () => {
+    const d = decideWarehouseCatalog({
+      ...base,
+      article: article({ name: "Jordan Luka 4 Gone Ranching", brand: "Jordan", imageUrl: "https://img.example/luka.jpg" }),
+      enrichment: { status: "FOUND", brand: "Jordan", name: "Jordan Luka 4 Gone IB7903-100 Specifikacija i karakteristike", images: [], shopPriceChf: null, lastTriedAt: new Date() },
+    });
+    expect(d.whs?.name).toBe("Jordan Luka 4 Gone Ranching");
+  });
+
   it("our own row live: LIVE under WHS_", () => {
     const ours = sibling({ supplierVariantId: `whs:${GTIN}`, providerKey: `WHS_${GTIN}`, supplierKey: "whs", inOffer: true, stockQty: 2, stock: 2 });
     const d = decideWarehouseCatalog({ ...base, article: article({ imageUrl: "https://img.example/a.jpg" }), siblings: [ours] });
