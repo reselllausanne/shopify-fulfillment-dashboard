@@ -1,3 +1,4 @@
+import { galaxusLineBulkUnitCostChf } from "@/inventory/bulkUnitCost";
 import { prisma } from "@/app/lib/prisma";
 import { toNumberSafe } from "@/app/utils/numbers";
 import { shopifySellDateUtcWindow } from "@/app/utils/shopifySellDate";
@@ -119,6 +120,7 @@ export async function buildTvMonthTotals(input: {
         providerKey: true,
         supplierPid: true,
         supplierVariantId: true,
+        order: { select: { orderDate: true, deliveryType: true } },
         stockxMatches: {
           select: {
             unitIndex: true,
@@ -207,6 +209,7 @@ export async function buildTvMonthTotals(input: {
       description: line.description,
       supplierSku: line.supplierSku,
     });
+    const bulkUnitCost = galaxusLineBulkUnitCostChf(line, line.order);
     const warehouse =
       fixed != null ||
       line.stockxMatches.some(isLocal) ||
@@ -215,7 +218,7 @@ export async function buildTvMonthTotals(input: {
       revenue,
       qty,
       warehouse,
-      fixedUnitCostChf: fixed?.costChf ?? null,
+      fixedUnitCostChf: fixed?.costChf ?? bulkUnitCost,
     });
     if (warehouseMargin != null) {
       pastGalaxusMargin += warehouseMargin;

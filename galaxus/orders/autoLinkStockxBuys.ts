@@ -8,9 +8,11 @@ import {
 import { applyStockxDetailsToDecathlonMatchFields } from "@/decathlon/stx/manualStockxEnrich";
 import {
   extractStockxVariantId,
+  fetchStockxBuyOrderDetailsFull,
   synthesizeBuyOrderDetailsFromListNode,
   type StockxBuyingNode,
 } from "@/galaxus/stx/stockxClient";
+import { resolvePaidAmount } from "@/galaxus/stx/paidAmount";
 import { getCachedStockxBuyingOrders } from "@/galaxus/stx/buyingOrdersCache";
 import {
   computeCausalTimeDiffHours,
@@ -278,10 +280,6 @@ export async function autoLinkUnclaimedStockxBuysForGalaxusOrder(
       });
       const stockxOrderNumber =
         String(auto.stockxOrderNumber ?? node.orderNumber ?? buyOrderId).trim() || buyOrderId;
-      const stockxAmount =
-        auto.stockxAmount != null && Number.isFinite(Number(auto.stockxAmount))
-          ? Number(auto.stockxAmount)
-          : null;
 
       // Belt-and-suspenders vs the claim index: a StockX buy already linked to a Shopify
       // line (e.g. linked after the index was built) must never also back a Galaxus line.
@@ -298,6 +296,10 @@ export async function autoLinkUnclaimedStockxBuysForGalaxusOrder(
         });
         continue;
       }
+
+      // The list gives the bare ask for recent buys: read the amount really paid, fees included.
+      const paid = await resolvePaidAmount(node, (params) => fetchStockxBuyOrderDetailsFull(token, params));
+      const stockxAmount = paid?.amount ?? null;
 
       const linkResult = await linkOldestPendingStxUnit({
         galaxusOrderId: order.galaxusOrderId,
@@ -398,7 +400,7 @@ export async function autoLinkUnclaimedStockxBuysForGalaxusOrder(
         matchConfidence: "high",
         matchScore: 1,
         matchType: "AUTO_LINK",
-        matchReasons: JSON.stringify(["AUTO_LINK_ON_FETCH"]),
+        matchReasons: JSON.stringify(["AUTO_LINK_ON_FETCH", `COST_${(paid?.source ?? "unknown").toUpperCase()}`]),
         timeDiffHours: computeTimeDiffHours(orderDateIso, node.purchaseDate ?? node.creationDate),
         updatedAt: new Date(),
       };

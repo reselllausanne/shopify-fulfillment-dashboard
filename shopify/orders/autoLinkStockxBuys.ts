@@ -33,7 +33,8 @@ import {
 } from "@/app/utils/matching";
 import { toShopifyCreatedAtStorage } from "@/app/utils/shopifySellDate";
 import { getCachedStockxBuyingOrders } from "@/galaxus/stx/buyingOrdersCache";
-import type { StockxBuyingNode } from "@/galaxus/stx/stockxClient";
+import { resolvePaidAmount } from "@/galaxus/stx/paidAmount";
+import { fetchStockxBuyOrderDetailsFull, type StockxBuyingNode } from "@/galaxus/stx/stockxClient";
 import { shopifyGraphQL, type ShopifyGraphQLResult } from "@/lib/shopifyAdmin";
 import { listStockxAccountTokens, resolveStockxBearerToken } from "@/lib/stockxToken";
 import { tokensForShopifyAutoLink } from "@/lib/stockxBuyer/shopifyStockxAccount";
@@ -613,7 +614,22 @@ export async function runShopifyStockxAutoLinkSweep(
   result.unmatchedLines = lines.length;
   if (lines.length === 0) return result;
 
-  const fetched = options?.prefetchedBuys ?? (await Promise.all(tokens.map((token) => fetchShopifyAccountBuys(token)))).flat();
+  /** Bearer of the account that made each buy: the order page is only readable with it. */
+  const tokenByBuy = new Map<string, string>();
+  const fetched =
+    options?.prefetchedBuys ??
+    (
+      await Promise.all(
+        tokens.map(async (token) => {
+          const nodes = await fetchShopifyAccountBuys(token);
+          for (const node of nodes) {
+            const key = String(node.orderNumber || node.orderId || "");
+            if (key && !tokenByBuy.has(key)) tokenByBuy.set(key, token);
+          }
+          return nodes;
+        })
+      )
+    ).flat();
   const deduped = new Map<string, StockxBuyingNode>();
   for (const node of fetched) {
     const key = String(node.orderNumber || node.orderId || "");
@@ -698,10 +714,6 @@ export async function runShopifyStockxAutoLinkSweep(
     const lineItemGid = toLineItemGid(pick.line.lineItemId);
     const shopifyOrderId = toShopifyOrderGid(pick.line.shopifyOrderId);
     const revenue = Number(pick.line.totalPrice) || 0;
-    const supplierCost = pick.suggestedCost;
-    const marginAmount = Number((revenue - supplierCost).toFixed(2));
-    const marginPercent =
-      revenue > 0 ? Number(((marginAmount / revenue) * 100).toFixed(2)) : 0;
 
     if (dryRun) {
       result.dryRunWouldLink += 1;
@@ -740,6 +752,23 @@ export async function runShopifyStockxAutoLinkSweep(
         continue;
       }
 
+      // The list gives the bare ask for recent buys: read the amount really paid, fees included.
+      const buyToken = tokenByBuy.get(stockxOrderNumber) ?? options?.token ?? null;
+      const paid = await resolvePaidAmount(
+        {
+          chainId: pick.supplier.chainId,
+          orderId: pick.supplier.orderId,
+          amount: pick.suggestedCost,
+          currencyCode: pick.supplier.currencyCode,
+        },
+        buyToken ? (params) => fetchStockxBuyOrderDetailsFull(buyToken, params) : null
+      );
+      const supplierCost = paid?.amount ?? pick.suggestedCost;
+      const matchReasons = JSON.stringify([...pick.reasons, `COST_${(paid?.source ?? "list").toUpperCase()}`]);
+      const marginAmount = Number((revenue - supplierCost).toFixed(2));
+      const marginPercent =
+        revenue > 0 ? Number(((marginAmount / revenue) * 100).toFixed(2)) : 0;
+
       const match = await prisma.orderMatch.upsert({
         where: { shopifyLineItemId: lineItemGid },
         create: {
@@ -769,7 +798,7 @@ export async function runShopifyStockxAutoLinkSweep(
           matchConfidence: "high",
           matchScore: pick.score,
           matchType: "STOCKX_CRON_AUTO_LINK",
-          matchReasons: JSON.stringify(pick.reasons),
+          matchReasons,
           timeDiffHours: pick.timeDiffHours,
           stockxStatus: pick.supplier.statusKey || "ORDERED",
           stockxEstimatedDelivery: pick.supplier.estimatedDeliveryDate
@@ -802,7 +831,7 @@ export async function runShopifyStockxAutoLinkSweep(
           matchConfidence: "high",
           matchScore: pick.score,
           matchType: "STOCKX_CRON_AUTO_LINK",
-          matchReasons: JSON.stringify(pick.reasons),
+          matchReasons,
           timeDiffHours: pick.timeDiffHours,
           stockxStatus: pick.supplier.statusKey || undefined,
           supplierCost,
