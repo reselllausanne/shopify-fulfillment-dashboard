@@ -154,7 +154,9 @@ def match_existing_variant(existing_variants, size_title, legacy_title=None, bar
     """
     want = _digits(barcode)
     if want:
-        hits = [v for v in existing_variants if _digits(v.get("barcode")) == want]
+        # A barcode confirmed by the warehouse (custom.barcode_verified) may differ from StockX's table:
+        # that variant is matched by its size title only, so StockX's error never moves price or stock onto it.
+        hits = [v for v in existing_variants if _digits(v.get("barcode")) == want and not v.get("barcode_verified")]
         if len(hits) == 1:
             return hits[0]
     for v in existing_variants:

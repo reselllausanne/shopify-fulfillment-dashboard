@@ -91,6 +91,17 @@ class Matching(unittest.TestCase):
         self.assertEqual(match_existing_variant(dup, "41", None, "9")["id"], "y")
 
 
+class VerifiedBarcode(unittest.TestCase):
+    def test_warehouse_verified_barcode_is_matched_by_title_only(self):
+        # Hoka Challenger 8 BSHD: StockX puts 198605189425 on 38 2/3; the warehouse proved it is the EU 38 pair.
+        existing = [
+            {"id": "v38", "title": "38", "barcode": "198605189425", "barcode_verified": True},
+            {"id": "v38_23", "title": "38 2/3", "barcode": ""},
+        ]
+        self.assertEqual(match_existing_variant(existing, "38 2/3", None, "0198605189425")["id"], "v38_23")
+        self.assertEqual(match_existing_variant(existing, "38", None, "0198605189999")["id"], "v38")
+
+
 class UsFallback(unittest.TestCase):
     def test_shoe_without_eu_reads_us(self):
         self.assertTrue(wants_us_title("9", "sneakers"))
