@@ -577,7 +577,8 @@ const ALLOCATION_VIEW = Prisma.sql`
   SELECT x."id", x."unitId", x."channel", x."orderRef", x."lineRef", x."status", x."terms", x."createdAt", x."releasedAt", x."shippedAt",
          i."name" AS "itemName", i."brand" AS "itemBrand", i."sizeLabel" AS "itemSizeLabel", i."gtin" AS "itemGtin", i."imageUrl" AS "itemImageUrl",
          u."ownerKind", p."name" AS "ownerName", u."presence", u."outReason", l."code" AS "locationCode", l."shortCode" AS "locationShortCode",
-         l."walkSequence" AS "locationWalkSequence"
+         l."walkSequence" AS "locationWalkSequence",
+         (SELECT c."code" FROM "WarehouseCase" c WHERE c."id" = u."caseId") AS "caseCode"
   FROM "WarehouseSaleAllocation" x
   JOIN "WarehouseUnit" u ON u."id" = x."unitId"
   JOIN "WarehouseItem" i ON i."id" = u."itemId"
@@ -662,6 +663,8 @@ export type SaleCandidate = {
   locationKind: string | null;
   /** Place of the location on the walk through the racks. */
   locationWalkSequence?: number | null;
+  /** The box of identical pieces this piece belongs to (« Boîtes »); null for a pair with its own label. */
+  caseCode?: string | null;
   receivedAt: string;
   /** Depositor side (pairChoice): partner active, agreement ACTIVE, validated CHF price (the pair's own or the depositor's). */
   partnerActive: boolean;
@@ -716,6 +719,7 @@ export async function listSaleCandidates(
            u."presence", u."qcState", u."saleState", s."code" AS "siteCode", u."currentLocationId" AS "locationId",
            l."code" AS "locationCode", l."shortCode" AS "locationShortCode", l."kind" AS "locationKind",
            l."walkSequence" AS "locationWalkSequence", u."receivedAt",
+           (SELECT c."code" FROM "WarehouseCase" c WHERE c."id" = u."caseId") AS "caseCode",
            p."active" AS "partnerActive",
            EXISTS (SELECT 1 FROM "WarehouseDepositAgreement" ag WHERE ag."partnerId" = u."ownerPartnerId" AND ag."status" = 'ACTIVE') AS "agreementActive",
            (SELECT min(pr."publicPrice")::float8 FROM "WarehouseUnitPrice" pr
@@ -770,6 +774,7 @@ export async function listSaleCandidates(
       locationShortCode: r.locationShortCode,
       locationKind: r.locationKind,
       locationWalkSequence: r.locationWalkSequence === null || r.locationWalkSequence === undefined ? null : Number(r.locationWalkSequence),
+      caseCode: r.caseCode ?? null,
       receivedAt: iso(r.receivedAt) as string,
       partnerActive: depositor.partnerActive,
       agreementActive: depositor.agreementActive,
@@ -800,6 +805,8 @@ export type SaleAllocationView = SaleAllocationRow & {
   locationShortCode: string | null;
   /** Place of the location on the walk through the racks. */
   locationWalkSequence?: number | null;
+  /** The box of identical pieces this piece belongs to; null for a pair with its own label. */
+  caseCode?: string | null;
 };
 
 function toAllocationView(r: any): SaleAllocationView {
@@ -818,6 +825,7 @@ function toAllocationView(r: any): SaleAllocationView {
     locationCode: r.locationCode,
     locationShortCode: r.locationShortCode,
     locationWalkSequence: r.locationWalkSequence === null || r.locationWalkSequence === undefined ? null : Number(r.locationWalkSequence),
+    caseCode: r.caseCode ?? null,
   };
 }
 

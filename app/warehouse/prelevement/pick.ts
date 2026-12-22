@@ -112,22 +112,45 @@ export function nextStop(rows: ShippingRow[], taken: PickLine): string | null {
 }
 
 export type BoxPickDecision =
-  /** Every piece of the box this order still needs here: taken with one scan of the box label. */
-  | { kind: "PICK_BOX"; lines: PickLine[] }
-  | { kind: "LOCATION_FIRST"; label: string }
-  /** No line to pick wants a piece of this box. */
+  /**
+   * One piece of the box taken for this line: one scan, one piece. `left` = pieces the same order still needs from this
+   * box after this one (the operator scans again, the box label or the article barcode, until it is 0).
+   */
+  | { kind: "PICK_BOX"; line: PickLine; left: number; total: number }
+  /** The barcode names pairs to pick, but each has its own label: that label is scanned, not the barcode. */
+  | { kind: "SCAN_PAIR_LABEL"; label: string }
+  /** No line to pick wants a piece of this box / this barcode. */
   | { kind: "NONE" };
 
+const piecesOfOrderIn = (lines: PickLine[], first: PickLine) =>
+  lines.filter((l) => l.channel === first.channel && l.orderRef === first.orderRef && l.pair.caseCode === first.pair.caseCode);
+
 /**
- * A box label names several identical pieces. One scan takes, for the most urgent order that waits for pieces of this
- * box, every piece that order needs (its quantity), at the location the operator stands at.
+ * A box label names several identical pieces. One scan takes ONE piece for the most urgent order that waits for pieces
+ * of this box; the next scan the next one, until the order has its quantity. The box label is on the box, and the box
+ * has one place: no location is scanned first.
  */
-export function decideBoxPick(rows: ShippingRow[], active: string | null, boxUnitIds: string[]): BoxPickDecision {
+export function decideBoxPick(rows: ShippingRow[], boxUnitIds: string[]): BoxPickDecision {
   const inBox = new Set(boxUnitIds);
   const lines = linesToPick(rows).filter((l) => inBox.has(l.pair.unitId));
   if (!lines.length) return { kind: "NONE" };
-  const first = lines.find((l) => !l.pair.locationCode || l.pair.locationCode === active) ?? lines[0];
-  if (first.pair.locationCode && first.pair.locationCode !== active) return { kind: "LOCATION_FIRST", label: locationLabel(first.pair) };
-  const order = lines.filter((l) => l.channel === first.channel && l.orderRef === first.orderRef && l.pair.locationCode === first.pair.locationCode);
-  return { kind: "PICK_BOX", lines: order };
+  const order = piecesOfOrderIn(lines, lines[0]);
+  return { kind: "PICK_BOX", line: order[0], left: order.length - 1, total: order.length };
+}
+
+/**
+ * The article barcode scanned at picking (the piece in hand, or its box). A piece of a box is taken like with the box
+ * label (one scan, one piece; the box at the place the operator stands at first). A pair with its own label is not:
+ * the barcode does not say which pair (owner, price), its label does.
+ */
+export function decideGtinPick(rows: ShippingRow[], active: string | null, gtins: (string | null | undefined)[]): BoxPickDecision {
+  const keys = new Set(gtins.map(digitsKey).filter(Boolean));
+  if (!keys.size) return { kind: "NONE" };
+  const lines = linesToPick(rows).filter((l) => keys.has(digitsKey(l.gtin)));
+  if (!lines.length) return { kind: "NONE" };
+  const pieces = lines.filter((l) => l.pair.caseCode);
+  if (!pieces.length) return { kind: "SCAN_PAIR_LABEL", label: locationLabel(lines[0].pair) };
+  const first = pieces.find((l) => active && l.pair.locationCode === active) ?? pieces[0];
+  const order = piecesOfOrderIn(pieces, first);
+  return { kind: "PICK_BOX", line: order[0], left: order.length - 1, total: order.length };
 }
