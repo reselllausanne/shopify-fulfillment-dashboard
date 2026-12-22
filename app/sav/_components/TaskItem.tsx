@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useState } from "react";
 import { TRACKING_STOP_DAYS, businessDaysSince, silentSince } from "@/lib/lostParcel/stuck";
-import { inspectionWords, type LostParcelFacts, type SavTaskRow } from "@/lib/sav/tasks";
+import { inspectionWords } from "@/lib/sav/inspection";
+import type { LostParcelFacts, SavTaskRow } from "@/lib/sav/tasks";
 import { Btn, Chip, WHO, btnCls, fieldCls, fmtDay, fmtDayTime, savApi } from "./ui";
 
 export const CHANNEL_WORD: Record<string, string> = { SHOPIFY: "Shopify", GALAXUS: "Galaxus", GALAXUS_DIRECT: "Galaxus direct", GALAXUS_WAREHOUSE: "Galaxus entrepôt", DECATHLON: "Decathlon" };

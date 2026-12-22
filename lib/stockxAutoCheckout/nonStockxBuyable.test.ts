@@ -94,3 +94,21 @@ describe("manual GOAT hold", () => {
     ).toBe(false);
   });
 });
+
+describe("Alo Yoga (user 2026-12-21: bags and 1/4 zips from the supplier, the rest on StockX)", () => {
+  it("keeps bags and 1/4 zips off StockX", () => {
+    for (const title of [
+      "Alo Yoga Iconic Shopper Tote Bag Grey Tiedye",
+      "Alo Accolade 1/4 Zip Pullover Black",
+      "Alo Yoga Accolade Quarter-Zip Pullover Navy (M)",
+      "Alo Yoga Explorer Backpack Black",
+    ]) {
+      expect(isClearlyNotStockxBuyable({ title }), title).toEqual({ notBuyable: true, label: "alo_bag_or_quarter_zip" });
+    }
+  });
+  it("lets every other Alo item go to StockX", () => {
+    for (const title of ["Alo Yoga Accolade Hoodie Black (M)", "Alo Yoga Airlift High-Waist Legging Black (S)", "Alo Yoga Accolade Crew Neck Pullover"]) {
+      expect(isClearlyNotStockxBuyable({ title }).notBuyable, title).toBe(false);
+    }
+  });
+});

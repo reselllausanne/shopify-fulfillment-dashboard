@@ -6,6 +6,7 @@ import { findReturnFileForOrder, receiveReturnFileByPairScan } from "@/shopify/r
 import { closeSupplierLineFromReceivedUnit, undoSupplierReceiptOfVoidedUnit } from "@/lib/supplierOrders/autoReceive";
 import { cachedLookupGtinOnline, lookupStyleOnline } from "@/lib/warehouseGtinLookup";
 import { handleStaffRequest } from "@/lib/warehouse/api/http";
+import "@/lib/warehouseSizeCharts";
 import { staffRoutes } from "@/lib/warehouse/api/staff";
 import { setLiveCatalogLookup, setStyleCatalogLookup } from "@/lib/warehouse/items";
 import { setSecondOpinionSearch } from "@/lib/warehouse/gtinSecondOpinion";

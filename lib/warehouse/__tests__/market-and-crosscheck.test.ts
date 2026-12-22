@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { candidatesAgree, itemCrossCheck, namesAgree, stylesAgree } from "../items";
+import { gtinLookupVariants } from "../codes";
+import { agreedSizeEu, candidatesAgree, itemCrossCheck, namesAgree, stylesAgree } from "../items";
 import { bareMarketSize } from "../pricing";
 import type { CatalogCandidate } from "../types";
 
@@ -89,3 +90,27 @@ describe("itemCrossCheck (stock audit 21.12: 43 of 45 warnings were false)", () 
   });
 });
 
+
+describe("junk barcodes", () => {
+  it("never turns an empty or all-zero code into lookups (junk STX_0000000000000 row taken as the market)", () => {
+    expect(gtinLookupVariants("")).toEqual([]);
+    expect(gtinLookupVariants("0000000000000")).toEqual([]);
+    expect(gtinLookupVariants("00000000")).toEqual([]);
+  });
+  it("still pads a real code", () => {
+    expect(gtinLookupVariants("883985393578")).toEqual(expect.arrayContaining(["883985393578", "0883985393578", "00883985393578"]));
+  });
+});
+
+describe("EU size from the barcode", () => {
+  it("takes the one size the catalogue rows agree on", () => {
+    expect(agreedSizeEu(["41", "41", null])).toBe("41");
+    expect(agreedSizeEu(["EU 40", "40"])).toBe("40");
+    expect(agreedSizeEu(["42,5"])).toBe("42.5");
+  });
+  it("gives nothing when rows disagree or are empty", () => {
+    expect(agreedSizeEu(["40", "40.5"])).toBeNull();
+    expect(agreedSizeEu([null, ""])).toBeNull();
+    expect(agreedSizeEu([])).toBeNull();
+  });
+});

@@ -135,18 +135,51 @@ export function shopifyUnits(orders: ShopOrderNode[], links: Map<string, Purchas
   return out;
 }
 
-/** The units of a line the shop no longer has (quantity lowered, article removed) are cancelled. */
-export function removedUnits(known: Array<{ lineRef: string; unitIndex: number }>, seen: UnitObservation[], orders: Map<string, ShopOrderNode>, unitsByLine: Map<string, { orderKey: string }>): UnitObservation[] {
+/** What the book already knows of a unit: enough to speak of it when the shop no longer lists its line. */
+export type KnownShopUnit = Pick<
+  UnitObservation,
+  "orderRef" | "orderKey" | "channelOrderId" | "productName" | "sizeLabel" | "gtin" | "sku" | "imageUrl" | "customerName" | "countryCode" | "express" | "orderedAt"
+>;
+
+/**
+ * The units of a line the shop no longer has (quantity lowered, article removed) are cancelled. A cancelled or refunded
+ * order brings every line to quantity 0, so no unit of it is observed at all: the book's own copy of the unit speaks for
+ * it (#8012 and #8137, refunded 16 and 20.12, stayed « à acheter » until 21.12).
+ */
+export function removedUnits(
+  known: Array<{ lineRef: string; unitIndex: number; unit?: KnownShopUnit }>,
+  seen: UnitObservation[],
+  orders: Map<string, ShopOrderNode>,
+  unitsByLine: Map<string, { orderKey: string }>
+): UnitObservation[] {
   const present = new Set(seen.map((o) => `${o.lineRef}:${o.unitIndex}`));
   const byLine = new Map(seen.map((o) => [o.lineRef, o]));
   const out: UnitObservation[] = [];
   for (const k of known) {
     if (present.has(`${k.lineRef}:${k.unitIndex}`)) continue;
     const orderKey = unitsByLine.get(k.lineRef)?.orderKey;
-    if (!orderKey || !orders.has(orderKey)) continue;
+    const order = orderKey ? orders.get(orderKey) : undefined;
+    if (!order) continue;
     const sibling = byLine.get(k.lineRef);
-    if (!sibling) continue;
-    out.push({ ...sibling, unitIndex: k.unitIndex, channelState: "CANCELLED", channelNote: "Article retiré de la commande.", outTracking: null, supply: NO_SUPPLY });
+    if (sibling) {
+      out.push({ ...sibling, unitIndex: k.unitIndex, channelState: "CANCELLED", channelNote: "Article retiré de la commande.", outTracking: null, supply: NO_SUPPLY });
+      continue;
+    }
+    // No unit of the line left in the shop's answer: the whole order is cancelled/refunded, or the line was emptied.
+    const dead = Boolean(order.cancelledAt) || DEAD.has(String(order.displayFinancialStatus ?? ""));
+    const li = order.lineItems.nodes.find((l) => l.id === k.lineRef);
+    const emptied = Boolean(li) && Math.max(0, Number(li!.unfulfilledQuantity ?? 0)) === 0 && Number(li!.currentQuantity ?? 0) <= 0;
+    if (!k.unit || !(dead || emptied)) continue;
+    out.push({
+      ...k.unit,
+      channel: "SHOPIFY",
+      lineRef: k.lineRef,
+      unitIndex: k.unitIndex,
+      channelState: "CANCELLED",
+      channelNote: dead ? (order.cancelledAt ? "Commande annulée." : "Commande remboursée.") : "Article retiré de la commande.",
+      outTracking: null,
+      supply: NO_SUPPLY,
+    });
   }
   return out;
 }
@@ -236,7 +269,24 @@ export async function feedShopify(db: BookDb, now: number = Date.now()): Promise
   const links = await loadLinks(orders.flatMap((o) => o.lineItems.nodes.map((l) => l.id)));
   const observations = shopifyUnits(orders, links);
   const removed = removedUnits(
-    unsettled.map((u) => ({ lineRef: u.lineRef, unitIndex: u.unitIndex })),
+    unsettled.map((u) => ({
+      lineRef: u.lineRef,
+      unitIndex: u.unitIndex,
+      unit: {
+        orderRef: u.orderRef,
+        orderKey: u.orderKey,
+        channelOrderId: u.channelOrderId,
+        productName: u.productName,
+        sizeLabel: u.sizeLabel,
+        gtin: u.gtin,
+        sku: u.sku,
+        imageUrl: u.imageUrl,
+        customerName: u.customerName,
+        countryCode: u.countryCode,
+        express: u.express,
+        orderedAt: u.orderedAt,
+      },
+    })),
     observations,
     new Map(orders.map((o) => [o.id, o])),
     new Map(unsettled.map((u) => [u.lineRef, { orderKey: toOrderGid(u.orderKey) }]))

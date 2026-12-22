@@ -20,29 +20,8 @@ export type SavTaskStatus = "OPEN" | "DONE" | "DISMISSED";
 export type ReturnSeenBy = "WAREHOUSE" | "ORDERBOOK";
 export type ReturnKind = "CUSTOMER_RETURN" | "SHIPMENT_CANCELLED";
 
-/** What the returns desk saw when it opened the parcel (the same four words as the return file's control). */
-export type ReturnInspectionCondition = "ok" | "worn" | "damaged" | "wrong_item";
-export type ReturnInspection = {
-  condition: ReturnInspectionCondition;
-  /** Original box in good state; null when the desk did not say. */
-  boxOk: boolean | null;
-  note: string | null;
-  by?: string | null;
-  at?: string | null;
-  /** Checked « ok »: the pair is back on the shelves (or about to be, label printed at the desk). */
-  restocked?: boolean;
-};
-
-const INSPECTION_WORD: Record<ReturnInspectionCondition, string> = { ok: "bon état", worn: "portée", damaged: "abîmée", wrong_item: "mauvais article (pas la paire vendue)" };
-
-/** Pure: the desk's control in one line, for the person who decides. */
-export function inspectionWords(i: ReturnInspection): string {
-  const parts = [INSPECTION_WORD[i.condition] ?? i.condition];
-  if (i.boxOk === false) parts.push("boîte abîmée ou absente");
-  else if (i.boxOk === true) parts.push("boîte d'origine ok");
-  const head = parts.join(", ");
-  return i.note ? `${head} : ${i.note}` : head;
-}
+export { inspectionWords, type ReturnInspection, type ReturnInspectionCondition } from "./inspection";
+import { inspectionWords, type ReturnInspection } from "./inspection";
 
 /** A parcel the carrier has not scanned for a while (task kind LOST_PARCEL). Dates are ISO strings. */
 export type LostParcelFacts = {

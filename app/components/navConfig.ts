@@ -102,7 +102,7 @@ const ADMIN: NavGroup = {
     {
       title: "Commandes",
       links: [
-        { label: "Tableau de bord", href: "/admin" },
+        { label: "Accueil", href: "/admin" },
         { label: "Commandes ouvertes", href: "/admin/commandes" },
         { label: "Questions du SAV", href: "/sav/demandes" },
       ],
@@ -111,9 +111,17 @@ const ADMIN: NavGroup = {
       title: "Achats",
       links: [
         { label: "À acheter", href: "/admin/achats" },
+        { label: "Scanner magasin", href: "/aubonne/scanner" },
         { label: "Commandes fournisseur", href: "/admin/fournisseurs" },
         { label: "Prix magasin", href: "/admin/releve-prix" },
         { label: "Prix du stock", href: "/admin/prix-stock" },
+      ],
+    },
+    {
+      title: "Ventes",
+      links: [
+        { label: "Ventes du stock", href: "/admin/prix-stock?vue=ventes" },
+        { label: "Publicités", href: "/admin/ads-analytics" },
       ],
     },
     {
@@ -216,13 +224,11 @@ const LEGACY: NavGroup = {
       links: [
         { label: "Sites scrapés", href: "/scraper" },
         { label: "Nike Aubonne", href: "/aubonne" },
-        { label: "Scanner Aubonne", href: "/aubonne/scanner" },
       ],
     },
     {
       title: "Outils",
       links: [
-        { label: "Publicités", href: "/admin/ads-analytics" },
         { label: "Moniteur Vinted", href: "/vinted" },
         { label: "Session fournisseur", href: "/admin/stockx-login" },
         { label: "Rattrapage des suivis", href: "/admin/awb-backfill" },

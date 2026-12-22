@@ -1,6 +1,7 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { expandGtinCandidates } from "@/lib/gtinCandidates";
 import { createItemTx, findItemsByGtin, linkGtinsTx } from "@/lib/warehouse/items";
+import "@/lib/warehouseSizeCharts";
 
 /**
  * The barcodes we have learned. A box often carries another barcode than the order line (ASICS, Puma have several per
