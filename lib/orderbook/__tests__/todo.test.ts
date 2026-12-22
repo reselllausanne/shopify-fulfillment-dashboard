@@ -250,11 +250,15 @@ describe("the to-do once the shelves are counted", () => {
     expect(rows.at(-1)).toMatchObject({ oversold: false, issue: { kind: "TO_BUY" } });
     expect(groupToBuy(rows, allocation)).toEqual([expect.objectContaining({ key: "g:623555572947", quantity: 5, oversold: 5, onShelf: 3, orders: 1, productName: "Arc'teryx Bird Head Toque (One size)" })]);
   });
-  it("puts a unit the channel calls in stock among the units to buy when the shelf is empty", () => {
+  it("never puts a unit linked to our own stock among the units to buy, labelled pair or not", () => {
+    // Shopify #8160 (Air Max Plus Lisboa): sold from physical stock (PHYS- link), no labelled pair in the warehouse.
     const stock = bookUnit({ id: "s", state: "IN_STOCK", orderedAt: ago(30) });
     expect(describeUnits([stock], shelfOf([pair("p1")]), now).rows).toEqual([]);
-    const { rows } = describeUnits([stock], shelfOf([], [], []), now);
-    expect(rows).toEqual([expect.objectContaining({ oversold: true, issue: { kind: "TO_BUY", text: "Vendue sur stock, plus de paire en rayon." } })]);
+    expect(describeUnits([stock], shelfOf([], [], []), now).rows).toEqual([]);
+    // It still takes the pair there is: an order behind it is short, not served twice.
+    const { rows, allocation } = describeUnits([stock, bookUnit({ id: "o", lineRef: "L2", orderedAt: ago(1) })], shelfOf([pair("p1")]), now);
+    expect(allocation?.served.get("s")).toBe("p1");
+    expect(rows.map((r) => [r.unit.id, r.issue.kind])).toEqual([["o", "TO_BUY"]]);
   });
   it("judges units on their purchase alone where the warehouse is not installed", () => {
     const { rows, allocation } = describeUnits([...beanies(2), bookUnit({ id: "s", state: "IN_STOCK", lineRef: "L2" })], null, now);

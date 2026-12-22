@@ -76,6 +76,11 @@ function OfferChips({ o, express }: { o: BestSourceOffer; express: boolean }) {
         </Chip>
       ) : null}
       {express && o.fitsExpress === false ? <Chip tone="amber">trop lent pour l'express</Chip> : null}
+      {o.otherBarcode ? (
+        <Chip tone="amber" title="Même modèle et même taille selon KickDB, sous un autre code-barres : vérifier la paire avant d'acheter">
+          autre code-barres
+        </Chip>
+      ) : null}
     </>
   );
 }
