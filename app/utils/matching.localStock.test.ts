@@ -89,11 +89,12 @@ describe("matchShopifyToSupplier local stock", () => {
     expect(result.bestMatch?.reasons).toContain("Origin ESSENTIALS");
   });
 
+  // 3a809ec2: the Bape lane matches only the warehouse retail titles (Trial Camo is dropship now).
   it("does not create an ESS match from BAPE title without exact physical stock", () => {
     const result = matchShopifyToSupplier(
       {
         ...shopifyItem,
-        title: "BAPE Trial Camo Big Ape Head Tee Black/Green - M",
+        title: "BAPE Big Ape Head Tee White - M",
         sku: "1L30-110-034-M",
         physicalStockQty: 0,
       },
@@ -108,7 +109,7 @@ describe("matchShopifyToSupplier local stock", () => {
     const result = matchShopifyToSupplier(
       {
         ...shopifyItem,
-        title: "BAPE Trial Camo Big Ape Head Tee Black/Green - M",
+        title: "BAPE Big Ape Head Tee White - M",
         sku: "1L30-110-034-M",
         physicalStockQty: 1,
         physicalStockLocation: "Warehouse Bussigny",
