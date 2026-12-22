@@ -137,6 +137,12 @@ async function main() {
       const result = entry.result;
       if (result.type === "errored") {
         const why = JSON.stringify(result.error).slice(0, 300);
+        // Out of credit: not the page's fault. Back in the queue without counting the send.
+        if (/credit balance|billing/i.test(why)) {
+          product.sends = Math.max(0, product.sends - 1);
+          product.stage = "todo";
+          continue;
+        }
         // Most often a picture the API could not fetch: write from the facts alone.
         if (product.withImage) again({ withImage: false }, row("error", [why], null));
         else finish(id, row("error", [why], null));
@@ -207,6 +213,10 @@ async function main() {
           batch = await client.messages.batches.create({ requests });
         } catch (e) {
           // Too many requests queued for the account: wait for running batches to finish.
+          if (e instanceof Anthropic.BadRequestError && /credit balance/i.test(String(e.message))) {
+            console.log(`no Anthropic credit left: ${todo.length} pages not sent; add credit, then run the same command again`);
+            break;
+          }
           if (!(e instanceof Anthropic.RateLimitError) || !inFlight) throw e;
           console.log(`batch queue full (${inFlight} pages in flight); waiting`);
           await new Promise((r) => setTimeout(r, POLL_MS * 5));
