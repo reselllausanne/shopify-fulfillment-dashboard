@@ -110,6 +110,26 @@ describe("the shop's units", () => {
     expect(removed.map((u) => [u.lineRef, u.unitIndex, u.channelState])).toEqual([["L1", 1, "CANCELLED"]]);
     expect(removed[0].channelNote).toContain("retiré");
   });
+  it("cancels the units of a refunded or cancelled order whose lines all fell to 0 (#8012, #8137)", () => {
+    const known = (lineRef: string, unitIndex = 0) => ({
+      lineRef,
+      unitIndex,
+      unit: { orderRef: "#8137", orderKey: "gid://shopify/Order/1", channelOrderId: "1", productName: "Modèle", sizeLabel: "44 2/3", gtin: null, sku: null, imageUrl: null, customerName: null, countryCode: "CH", express: false, orderedAt: new Date("2026-12-10T00:00:00Z") },
+    });
+    const refunded = order({ cancelledAt: "2026-12-20T13:39:28Z", closed: true, displayFinancialStatus: "REFUNDED", lineItems: { nodes: [item("L1", { currentQuantity: 0, unfulfilledQuantity: 0 })] } });
+    const seen = shopifyUnits([refunded], new Map());
+    expect(seen).toEqual([]);
+    const lines = new Map([["L1", { orderKey: refunded.id }]]);
+    const removed = removedUnits([known("L1")], seen, new Map([[refunded.id, refunded]]), lines);
+    expect(removed.map((u) => [u.channel, u.orderRef, u.lineRef, u.unitIndex, u.channelState, u.channelNote])).toEqual([["SHOPIFY", "#8137", "L1", 0, "CANCELLED", "Commande annulée."]]);
+    // A live order whose line was emptied: the article was removed.
+    const live = order({ lineItems: { nodes: [item("L1", { currentQuantity: 0, unfulfilledQuantity: 0 })] } });
+    expect(removedUnits([known("L1")], [], new Map([[live.id, live]]), new Map([["L1", { orderKey: live.id }]]))[0].channelNote).toContain("retiré");
+    // A live order that does not list the line (more lines than read): left as it is.
+    expect(removedUnits([known("L7")], [], new Map([[live.id, live]]), new Map([["L7", { orderKey: live.id }]]))).toEqual([]);
+    // Without the book's copy of the unit nothing is invented.
+    expect(removedUnits([{ lineRef: "L1", unitIndex: 0 }], seen, new Map([[refunded.id, refunded]]), lines)).toEqual([]);
+  });
 });
 
 // ───────────────────────────── Galaxus ─────────────────────────────
