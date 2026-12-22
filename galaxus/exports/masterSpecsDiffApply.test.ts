@@ -7,6 +7,14 @@ vi.mock("@/app/lib/prisma", () => ({
     $queryRawUnsafe: (...args: unknown[]) => queryRawUnsafe(...args),
     $executeRawUnsafe: (...args: unknown[]) => executeRawUnsafe(...args),
   },
+  // bc2aab28 (#495): sweep reads run in a prismaDirect transaction with SET LOCAL statement_timeout = 0.
+  prismaDirect: {
+    $transaction: (run: (tx: unknown) => Promise<unknown>) =>
+      run({
+        $queryRawUnsafe: (...args: unknown[]) => queryRawUnsafe(...args),
+        $executeRawUnsafe: async () => 0,
+      }),
+  },
 }));
 
 import { MasterSpecsDiffWriter } from "@/galaxus/exports/masterSpecsDiffApply";
