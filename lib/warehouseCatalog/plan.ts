@@ -2,7 +2,8 @@ import { galaxusAssortmentBlockReason, isWarehouseAllGoodsEnabled, type GalaxusA
 import { isWarehouseSupplier, warehouseProviderKey, warehouseSupplierVariantId, WAREHOUSE_SUPPLIER_KEY } from "@/galaxus/exports/warehouseSupplier";
 import { isValidGtin } from "@/galaxus/exports/feedValidation";
 import { SKIP_REASONS } from "@/lib/warehouseChannelStock/plan";
-import { classifyGalaxusProductKind } from "@/galaxus/exports/productClassification";
+import { classifyGalaxusProductKind, WAREHOUSE_KIND_PREFIX } from "@/galaxus/exports/productClassification";
+import { SNEAKER_DEFAULT_SUPPLIERS, type GalaxusProductKind } from "@/galaxus/exports/galaxusCategoryPaths";
 
 /**
  * Warehouse stock → Galaxus catalogue. PURE: for one barcode on our shelf, given what the catalogue, the Galaxus files
@@ -198,6 +199,51 @@ function rowGtin(article: ArticleFacts, siblings: SiblingRow[]): string | null {
   return isValidGtin(article.gtin) ? article.gtin : null;
 }
 
+/** Kinds a warehouse title names when no generic rule does (stock the dropship catalogues never list). */
+const WAREHOUSE_TITLE_KINDS: Array<[RegExp, GalaxusProductKind]> = [
+  [/\b(fidget|squishy|needoh)\b/i, "fidget_toy"],
+  [/\b(vr headset|meta quest|vr[- ]brille)\b/i, "vr_headset"],
+  [/\b(displayport|hdmi)\b/i, "video_cable"],
+  [/\busb[- ]?c?\b.*\b(ports?|adapter|adaptateur|fiche|stecker|hub)\b/i, "usb_cable"],
+  [/\b(lampe|leuchtmittel|ampoule|bulb)\b.*\b(led|g9|e27|e14|gu10)\b|\b(led|g9|e27|e14|gu10)\b.*\b(lampe|leuchtmittel|ampoule|bulb)\b/i, "light_bulb"],
+  [/\b(funkmodul|rauchmelder|rauchwarnmelder)\b/i, "alarm_system"],
+  [/\b(puzzles?|\d{3,4}\s*(bitar|teile|pieces|pièces))\b/i, "puzzle"],
+  [/\b(kartenspiele?|card games?|jeu de cartes)\b/i, "cardgame"],
+  [/\b(gesellschaftsspiele?|brettspiele?|board games?|jeu de société)\b/i, "boardgame"],
+  [/\b(socks?|socken|chaussettes|skarpety)\b/i, "socks"],
+];
+
+/** Barcodes whose article name says nothing of the product (kind given by hand; keep short). */
+const WAREHOUSE_KIND_BY_GTIN: Record<string, GalaxusProductKind> = {
+  "198729006998": "socks", // Nike Everyday Elevated (crew socks)
+};
+
+/**
+ * The kind of our row. `own` = what the classifier reads from the row as it stands; `named` = the kind our row must
+ * carry itself because `own` is unknown: by barcode, else from a catalogue row of another supplier (never a
+ * sneaker-default supplier: its « unknown » already means sneakers), else by warehouse title rule.
+ */
+export function resolveWarehouseKind(
+  row: Pick<WhsRow, "name" | "brand" | "sizeRaw" | "productType">,
+  others: SiblingRow[],
+  gtinKey: string
+): { own: GalaxusProductKind; named: GalaxusProductKind | null } {
+  const own = classifyGalaxusProductKind({ title: row.name, brand: row.brand, sizeRaw: row.sizeRaw, supplierKey: WAREHOUSE_SUPPLIER_KEY, supplierProductType: row.productType });
+  if (own !== "unknown") return { own, named: null };
+  const byGtin = WAREHOUSE_KIND_BY_GTIN[gtinKey];
+  if (byGtin) return { own, named: byGtin };
+  for (const s of others) {
+    const key = String(s.supplierKey ?? String(s.providerKey ?? "").split("_")[0]).trim().toLowerCase();
+    if (!key || SNEAKER_DEFAULT_SUPPLIERS.has(key)) continue;
+    const k = classifyGalaxusProductKind({ title: s.name ?? row.name, brand: s.brand ?? row.brand, sizeRaw: s.sizeRaw, supplierKey: key, supplierProductType: s.productType });
+    if (k !== "unknown") return { own, named: k };
+  }
+  // Then the warehouse rules: on the title, then on the product types the other rows give (« Puzzles », « Board Games »).
+  const texts = [row.name, ...others.map((s) => String(s.productType ?? ""))].filter(Boolean);
+  for (const text of texts) for (const [re, k] of WAREHOUSE_TITLE_KINDS) if (re.test(text)) return { own, named: k };
+  return { own, named: null };
+}
+
 export function decideWarehouseCatalog(input: {
   article: ArticleFacts;
   mirror: MirrorFacts;
@@ -289,10 +335,13 @@ export function decideWarehouseCatalog(input: {
     kickdbVariantId: kickdb?.kickdbVariantId ?? article.kickdbVariantId ?? null,
   };
 
-  // A product the classifier cannot name would go out under the fallback category « Sneakers » (a lamp, a board
-  // game…): held until its name or type says what it is. A known shoe keeps the fallback.
-  const kind = classifyGalaxusProductKind({ title: row.name, brand: row.brand, sizeRaw: row.sizeRaw, supplierKey: WAREHOUSE_SUPPLIER_KEY, supplierProductType: row.productType });
-  if (kind === "unknown" && family !== "FOOTWEAR") {
+  // What the product is. The title often says it; otherwise the catalogue row of another supplier for the same barcode
+  // (a games shop, an electronics shop…) or a warehouse rule does, and our row then carries the kind itself
+  // (« kind:<kind> », read back by classifyGalaxusProductKind). A product nothing can name would go out under the
+  // fallback category « Sneakers » (a lamp, a board game…): held. A known shoe keeps the fallback.
+  const kind = resolveWarehouseKind(row, byPref, article.gtinKey);
+  if (kind.named) row.productType = `${WAREHOUSE_KIND_PREFIX}${kind.named}`;
+  else if (kind.own === "unknown" && family !== "FOOTWEAR") {
     return {
       ...base,
       state: "MISSING_DATA",
