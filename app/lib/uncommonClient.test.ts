@@ -189,7 +189,8 @@ describe("computeUncommonLandedCost", () => {
   it("adds ship under free threshold", () => {
     const c = computeUncommonLandedCost(14.95)!;
     expect(c.shippingChf).toBe(7);
-    expect(c.sellPriceChf).toBeCloseTo((14.95 + 7) * 1.2, 2);
+    // f858fb49 + 80b6a8a2 (#62): TUS margin is 30% minimum (was 20%).
+    expect(c.sellPriceChf).toBeCloseTo((14.95 + 7) * 1.3, 2);
   });
 
   it("waives ship at/above CHF 79", () => {

@@ -35,6 +35,8 @@ function installMinimalBrowserGlobals() {
         dataset: {} as Record<string, string>,
         onload: null as null | (() => void),
         onerror: null as null | (() => void),
+        // 40148cda (#815): a failed QZ script load removes its <script> so the next call retries.
+        remove: () => undefined,
         addEventListener: (type: string, fn: () => void) => {
           if (type === "error") el.onerror = fn;
           if (type === "load") el.onload = fn;

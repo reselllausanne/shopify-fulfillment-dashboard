@@ -73,7 +73,19 @@ setDepartureHandlers({ scan: (conn, input, ctx) => scanDeparture(conn, input, ct
 setStyleCatalogLookup(lookupStyleOnline);
 /** Second opinion on a barcode StockX names (StockX can be wrong; Barcodes.gg copies it): one Google search per code. */
 const serpKey = process.env.SERPAPI_KEY?.trim();
-setSecondOpinionSearch(serpKey ? serpApiSearch(serpKey) : null);
+const serpSearch = serpKey ? serpApiSearch(serpKey) : null;
+setSecondOpinionSearch(
+  serpSearch
+    ? async (query) => {
+        try {
+          return await serpSearch(query);
+        } catch (error) {
+          console.warn("[WAREHOUSE][GTIN-2ND] search failed", error instanceof Error ? error.message : String(error));
+          throw error;
+        }
+      }
+    : null
+);
 
 /**
  * Sales link (WAREHOUSE_SALES_LINK_ENABLED, off by default): the order lines to ship from our stock come from

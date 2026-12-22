@@ -50,7 +50,10 @@ describe("Meilleure source", () => {
     expect(html).toContain("de moins que StockX");
     expect(html).toContain("Marge nette");
     expect(html).toContain("Référence StockX");
-    expect(html).toContain("Toutes les offres en stock (4)");
+    // StockX row: standard (150), expedited express (expressBuyPrice 250) and the seller-ships lane it is listed on
+    // (express_standard, 250) are three distinct lanes since #756, plus the two NER offers.
+    expect(html).toContain("Toutes les offres en stock (5)");
+    expect(html).toContain("StockX · express vendeur");
     expect(html).toContain("taille 44 à vérifier");
     expect(html).toContain("trop lent pour l&#x27;express");
     expect(html).toContain("Comment c&#x27;est calculé");
