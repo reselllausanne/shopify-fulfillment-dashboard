@@ -237,7 +237,8 @@ export async function runWarehouseShopifyLeg(deps: {
       const known = new Map<string, ResolvedVariant>();
       const forms = gtinForms(toResolve.map((t) => t.gtin));
       const knownRows = await deps.q<{ gtin: string; variantId: string | null; productId: string | null; inventoryItemId: string | null }>(KNOWN_VARIANTS_SQL, [forms]).catch(() => []);
-      // Several Shopify variants for one barcode = a duplicate listing: not decided here (AMBIGUOUS, never written).
+      // Several variants for one barcode in this database = maybe stale rows: Shopify itself is asked (below); only its
+      // answer makes a barcode AMBIGUOUS (never written; createMissing settles it by the box's reference).
       const seen = new Map<string, Set<string>>();
       for (const k of knownRows) {
         const key = gtinKey(k.gtin);
@@ -251,7 +252,7 @@ export async function runWarehouseShopifyLeg(deps: {
       let liveLookups = 0;
       for (const t of toResolve) {
         const dup = (seen.get(t.gtinKey)?.size ?? 0) > 1;
-        let found: ResolvedVariant | { error: "NOT_ON_SHOPIFY" | "AMBIGUOUS" } | null = dup ? { error: "AMBIGUOUS" } : (known.get(t.gtinKey) ?? null);
+        let found: ResolvedVariant | { error: "NOT_ON_SHOPIFY" | "AMBIGUOUS" } | null = dup ? null : (known.get(t.gtinKey) ?? null);
         // The database knows the variant but not its product (location mirror rows): Shopify is asked once, the answer is kept.
         if (found && !("error" in found) && !found.productId) found = null;
         if (!found && liveLookups < 40) {

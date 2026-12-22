@@ -277,6 +277,68 @@ function normalizeSizeToken(raw: string): ExtractedSize {
   return { sizeLabel: s, sizeEu: null, sizeUs: null };
 }
 
+/** "37½" / "37,5" / "42" → "37.5" / "42" when it can only be an EU shoe size (30-52), else null. */
+function euFromBare(raw: string): string | null {
+  const v = raw.replace(/\s*½/, ".5").replace(",", ".").trim();
+  if (!/^\d{2}(?:\.5)?$/.test(v)) return null;
+  const n = Number(v);
+  return n >= 30 && n <= 52 ? v : null;
+}
+
+const SIZE_OPTION_NAME = /size|taille|gr[oö][ßs]e|pointure|rozmiar|taglia|talla|tamanho|maat|storlek|st[øo]rrelse|koko|velikost|m[ée]ret|eu/i;
+
+/**
+ * Shop pages in the results that run on Shopify publish every variant with its barcode at /products/<handle>.js.
+ * The variant whose barcode is this code names its size exactly ("New Balance 1906 … Taglia 37½").
+ */
+export async function sizeFromShopifyStorePages(
+  gtin: string,
+  results: SearchResult[],
+  fetchJson: (url: string) => Promise<any | null> = defaultFetchJson,
+): Promise<(ExtractedSize & { url: string }) | null> {
+  const digits = gtinSearchVariants(gtin);
+  const seen = new Set<string>();
+  const pages: string[] = [];
+  for (const r of results) {
+    let u: URL;
+    try {
+      u = new URL(r.link);
+    } catch {
+      continue;
+    }
+    const m = /\/products\/([^/?#]+)/.exec(u.pathname);
+    if (!m || SKIP_HOST.test(u.hostname)) continue;
+    const url = `${u.origin}${u.pathname.slice(0, m.index)}/products/${m[1].replace(/\.(?:js|json)$/, "")}.js`;
+    if (seen.has(url)) continue;
+    seen.add(url);
+    pages.push(url);
+    if (pages.length >= 4) break;
+  }
+  for (const url of pages) {
+    const product = await fetchJson(url).catch(() => null);
+    const variants: any[] = Array.isArray(product?.variants) ? product.variants : [];
+    const variant = variants.find((v) => digits.some((d) => String(v?.barcode ?? "").replace(/\D/g, "").replace(/^0+/, "") === d.replace(/^0+/, "")));
+    if (!variant) continue;
+    const options: any[] = Array.isArray(product?.options) ? product.options : [];
+    const idx = options.findIndex((o) => SIZE_OPTION_NAME.test(String(o?.name ?? o ?? "")));
+    const raw = String(
+      (idx >= 0 ? variant[`option${idx + 1}`] : options.length <= 1 ? variant.option1 ?? variant.title : null) ?? "",
+    ).trim();
+    if (!raw || /^default title$/i.test(raw)) continue;
+    const eu = euFromBare(raw.replace(/^EU\s*/i, ""));
+    if (eu) return { sizeLabel: `EU ${eu}`, sizeEu: eu, sizeUs: null, url };
+    const token = normalizeSizeToken(raw);
+    if (token.sizeEu || token.sizeUs) return { ...token, url };
+  }
+  return null;
+}
+
+async function defaultFetchJson(url: string): Promise<any | null> {
+  const res = await fetch(url, { signal: AbortSignal.timeout(5_000), headers: { accept: "application/json" } });
+  if (!res.ok) return null;
+  return res.json().catch(() => null);
+}
+
 function sizeBesideGtin(text: string, digits: string[]): ExtractedSize | null {
   // Strongest signal: a size written right before this code with nothing in between ("UK 8.5 2116917472859").
   // Pages list several sizes, each followed by its own code: the neighbour's size must never be taken.
@@ -284,6 +346,12 @@ function sizeBesideGtin(text: string, digits: string[]): ExtractedSize | null {
     const re = new RegExp(`\\b((?:UK|EU|EUR|FR|US)\\s*\\d{1,2}(?:[.,]\\d)?(?:\\s*[123]\\/[23])?[CYW]?)\\s*[.:|,;-]?\\s*${d}\\b`, "i");
     const m = re.exec(text);
     if (m) return normalizeSizeToken(m[1]);
+    // Size tables written "38.5, GTIN 4571633471902 ; 39, GTIN …": a bare number is only trusted as EU (30-52).
+    const table = new RegExp(`(?:^|[\\s;,(])(\\d{2}(?:[.,]5)?|\\d{2}\\s?½)\\s*[,:]?\\s*(?:GTIN|EAN|UPC)\\s*[:#]?\\s*${d}\\b`, "i").exec(text);
+    if (table) {
+      const eu = euFromBare(table[1]);
+      if (eu) return { sizeLabel: `EU ${eu}`, sizeEu: eu, sizeUs: null };
+    }
   }
   const candidates: Array<{ index: number; len: number; size: ExtractedSize }> = [];
   const patterns: Array<[RegExp, (m: RegExpMatchArray) => ExtractedSize]> = [
@@ -326,7 +394,7 @@ function sizeFromBlob(text: string): ExtractedSize {
   const euUs = text.match(/\b((?:EU|EUR|FR|US)\s*\d{1,2}(?:[.,]\d)?(?:\s*[123]\/[23])?[CYW]?)\b/i);
   if (euUs) return normalizeSizeToken(euUs[1]);
   // 3. Labeled size ("Size M", "Taille 42", "Größe XL", "Size: 10")
-  const labeled = text.match(/\b(?:size|taille|gr[oö][ßs]e|pointure)\s*[,:#]?\s*(XXS|XS|S\/M|M\/L|L\/XL|S-M|M-L|L-XL|XXL|2XL|3XL|XL|S|M|L|ONE\s*SIZE|TAILLE\s*UNIQUE|\d{2}(?:[.,]\d)?(?:\s*-\s*\d{2})?)\b/i);
+  const labeled = text.match(/\b(?:size|taille|gr[oö][ßs]e|pointure|rozmiar|taglia|talla|tamanho|maat|storlek|st[øo]rrelse|koko|velikost|m[ée]ret)\s*[,:#]?\s*(XXS|XS|S\/M|M\/L|L\/XL|S-M|M-L|L-XL|XXL|2XL|3XL|XL|S|M|L|ONE\s*SIZE|TAILLE\s*UNIQUE|\d{2}(?:[.,]\d)?(?:\s*-\s*\d{2})?)\b/i);
   if (labeled) {
     const val = labeled[1].trim();
     if (/^\d{2}(?:[.,]\d)?$/.test(val) && Number(val.replace(",", ".")) >= 30 && Number(val.replace(",", ".")) <= 52) {

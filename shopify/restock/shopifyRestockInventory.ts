@@ -1,6 +1,7 @@
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { findShopifyVariantsByGtin } from "@/shopify/catalog/graphql";
 import { expandGtinLookupCandidates } from "@/shopify/restock/gtinAliasLookup";
+import { standardGtin } from "@/shopify/restock/gtinNormalize";
 import { getLocationConfig } from "@/shopify/inventory/locationConfig";
 import { isEssentialsShopifyVariant } from "@/shopify/inventory/essentialsProduct";
 import { isInStockFixedPriceProduct } from "@/shopify/inventory/inStockFixedPrice";
@@ -394,7 +395,8 @@ export async function findShopifyVariantByGtin(gtin: string): Promise<{
   const seenVariant = new Set<string>();
   const rawMatches: Array<{ variantId: string; productId: string; sku: string | null }> = [];
 
-  for (const candidate of lookupCandidates) {
+  // findShopifyVariantsByGtin already searches every zero-padded form: one call per distinct article code.
+  for (const candidate of new Set(lookupCandidates.map((c) => standardGtin(c) || c))) {
     const rows = await findShopifyVariantsByGtin(candidate);
     for (const r of rows) {
       if (seenVariant.has(r.variantId)) continue;
@@ -419,7 +421,8 @@ export async function listShopifyVariantsByGtinDetailed(gtin: string): Promise<S
   const lookupCandidates = await expandGtinLookupCandidates(gtin);
   const seenVariant = new Set<string>();
   const variantIds: string[] = [];
-  for (const candidate of lookupCandidates) {
+  // findShopifyVariantsByGtin already searches every zero-padded form: one call per distinct article code.
+  for (const candidate of new Set(lookupCandidates.map((c) => standardGtin(c) || c))) {
     const rows = await findShopifyVariantsByGtin(candidate);
     for (const r of rows) {
       if (seenVariant.has(r.variantId)) continue;
@@ -582,7 +585,7 @@ export async function setVariantBarcode(input: {
     };
   }>(VARIANT_BARCODE_MUTATION, {
     productId: input.productId,
-    variants: [{ id: input.variantId, barcode: input.barcode }],
+    variants: [{ id: input.variantId, barcode: standardGtin(input.barcode) || input.barcode }],
   });
   if (errors?.length) {
     throw new Error(`Shopify barcode update failed: ${errors.map((e) => e.message).join("; ")}`);

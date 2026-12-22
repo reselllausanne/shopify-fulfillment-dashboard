@@ -240,7 +240,7 @@ export async function resolveGtinsForLineItems(items: OrderPaidLineItem[]): Prom
         SELECT DISTINCT sv."gtin"
         FROM "public"."SupplierVariant" sv
         INNER JOIN "public"."ShopifyVariantLocationStock" s
-          ON s."gtin" = sv."gtin"
+          ON ltrim(s."gtin", '0') = ltrim(sv."gtin", '0')
         WHERE sv."supplierSku" = ${sku}
           AND s."shopifyVariantId" = ${gid}
           AND sv."gtin" IS NOT NULL

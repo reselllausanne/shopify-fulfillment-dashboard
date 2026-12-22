@@ -2,6 +2,7 @@ import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { applyVariantSalePrice } from "@/shopify/restock/shopifyRestockInventory";
 import { resolvePhysicalRestockPricing } from "@/shopify/restock/physicalRestockPricing";
 import { sizeTitlesMatch, isValidEuSizeForCreate } from "@/shopify/restock/shopifyExistingProduct";
+import { standardGtin } from "@/shopify/restock/gtinNormalize";
 
 const PRODUCT_FOR_MANUAL_VARIANT_QUERY = /* GraphQL */ `
 query ProductForManualVariant($id: ID!) {
@@ -201,7 +202,7 @@ export async function ensureManualSizeVariant(input: {
     variants: [
       {
         price: sellPrice.toFixed(2),
-        barcode: input.gtin,
+        barcode: standardGtin(input.gtin) || input.gtin,
         optionValues: [{ optionId, name: sizeTitle }],
         inventoryItem,
       },

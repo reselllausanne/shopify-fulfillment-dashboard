@@ -10,8 +10,13 @@ type View = "new" | "saved" | "bought";
 const CONDITION_LABEL: Record<string, string> = { NEW_TAGS: "Neuf étiq.", NEW: "Neuf", VERY_GOOD: "Très bon", GOOD: "Bon", FAIR: "Satisfaisant" };
 
 function Chip({ on, children, onClick }: { on: boolean; children: React.ReactNode; onClick: () => void }) {
+  // After a reload the chosen chip may sit far right in the row: bring it into view.
+  const ref = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (on) ref.current?.scrollIntoView({ block: "nearest", inline: "center" });
+  }, [on]);
   return (
-    <button onClick={onClick} className={`shrink-0 whitespace-nowrap rounded-full px-4 py-2 text-[13px] font-semibold transition ${on ? "bg-[#3b2f2a] text-white" : "bg-white text-[#7a6557] ring-1 ring-[#f0dfd3]"}`}>
+    <button ref={ref} onClick={onClick} className={`shrink-0 whitespace-nowrap rounded-full px-4 py-2 text-[13px] font-semibold transition ${on ? "bg-[#3b2f2a] text-white" : "bg-white text-[#7a6557] ring-1 ring-[#f0dfd3]"}`}>
       {children}
     </button>
   );
@@ -82,6 +87,30 @@ export default function VintedPage() {
   const [editing, setEditing] = useState<Watch | null | "new">(null);
   const [toast, setToast] = useState<string | null>(null);
   const [freshIds, setFreshIds] = useState<Set<string>>(new Set());
+  // Tab, list and chip live in the address: reloading the page keeps her where she was.
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    const t = q.get("tab");
+    if (t === "watches" || t === "settings") setTab(t);
+    const v = q.get("view");
+    if (v === "saved" || v === "bought") setView(v);
+    const w = q.get("w");
+    const c = q.get("cat");
+    if (w) setFilter({ watchId: w });
+    else if (c) setFilter({ category: c });
+    setReady(true);
+  }, []);
+  useEffect(() => {
+    if (!ready) return;
+    const q = new URLSearchParams();
+    if (tab !== "feed") q.set("tab", tab);
+    if (view !== "new") q.set("view", view);
+    if (filter.watchId) q.set("w", filter.watchId);
+    else if (filter.category) q.set("cat", filter.category);
+    const s = q.toString();
+    window.history.replaceState(null, "", s ? `?${s}` : window.location.pathname);
+  }, [ready, tab, view, filter]);
   const seen = useRef<Set<string> | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -165,6 +194,7 @@ export default function VintedPage() {
   }, []);
 
   useEffect(() => {
+    if (!ready) return;
     setHits(null);
     void loadHits();
     const t = setInterval(() => {
@@ -173,11 +203,16 @@ export default function VintedPage() {
       if (Date.now() < refreshUntil.current || Date.now() % 30_000 < 5_000) void loadHits();
     }, 5_000);
     return () => clearInterval(t);
-  }, [loadHits]);
+  }, [loadHits, ready]);
 
   useEffect(() => {
     document.title = freshIds.size > 0 ? `(${freshIds.size}) Mes trouvailles Vinted` : "Mes trouvailles Vinted";
   }, [freshIds]);
+
+  // A search deleted since the address was saved: back to everything.
+  useEffect(() => {
+    if (watches && filter.watchId && !watches.some((w) => w.id === filter.watchId)) setFilter({});
+  }, [watches, filter.watchId]);
 
   const categories = useMemo(() => Array.from(new Set((watches ?? []).map((w) => w.category).filter((c): c is string => Boolean(c)))).sort(), [watches]);
   

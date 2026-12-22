@@ -1,5 +1,6 @@
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { LOCATIONS } from "@/shopify/inventory/locationConfig";
+import { gtinCandidates, standardGtin } from "@/shopify/restock/gtinNormalize";
 
 type ShopifyUserError = {
   field?: string[] | null;
@@ -217,10 +218,10 @@ export async function findShopifyVariantsByGtin(gtin: string): Promise<
     sku: string | null;
   }>
 > {
-  const cleaned = String(gtin).trim();
-  if (!cleaned) return [];
-  const escaped = cleaned.replace(/"/g, '\\"');
-  return searchProductVariants(`barcode:${escaped}`, 5);
+  const forms = gtinCandidates(String(gtin));
+  if (!forms.length) return [];
+  // Every written form (0196… / 196…): one barcode = one size on one page, whatever the zeros.
+  return searchProductVariants(forms.map((f) => `barcode:${f}`).join(" OR "), 10);
 }
 
 export function describeGtinSkuConflict(
@@ -308,7 +309,7 @@ export async function updateVariantPricingAndIdentity(input: {
     },
   };
   if (input.barcode) {
-    variantPayload.barcode = input.barcode;
+    variantPayload.barcode = standardGtin(input.barcode) || input.barcode;
   }
 
   const { data, errors } = await shopifyGraphQL<{

@@ -11,6 +11,7 @@ import time
 import random
 from decimal import Decimal, ROUND_HALF_UP
 from shopifyAPI_GQL import (
+    standard_gtin,
     get_all_products,
     get_product_by_handle,
     find_product_by_stockx_slug,
