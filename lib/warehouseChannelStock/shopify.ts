@@ -2,6 +2,7 @@ import { gtinForms, tableExists, type Query } from "./load";
 import { gtinKey } from "./plan";
 import type { Exec } from "./mirror";
 import { shopifyMirrorBatch, warehouseShopifyMirrorMode, type MirrorMode } from "./config";
+import { resolveInStockFixedPrice } from "@/shopify/inventory/inStockFixedPrice";
 
 /**
  * Warehouse stock → Shopify, the second leg of the mirror. It reads what the first leg wrote (WarehouseChannelStock:
@@ -12,6 +13,8 @@ import { shopifyMirrorBatch, warehouseShopifyMirrorMode, type MirrorMode } from 
  *   - variant metafields: custom.delivery_48h = qty > 0 (the storefront's « Livraison 48 h »), custom.price_locked =
  *     a pair with a validated price is here (the StockX repricer leaves it alone), custom.stock_owner = OWN / NER / TONY;
  *   - the variant price = the pair's validated price, when it has one; otherwise the repricer's StockX price stands;
+ *     never for a product whose site price is set elsewhere (siteKeepsOwnPrice): the warehouse price then goes to
+ *     Galaxus only;
  *   - when the last pair leaves (sold, reserved, withdrawn): qty 0, 48 h off, lock off, owner cleared — the repricer
  *     then puts the StockX price and the Website stock back within its next run.
  *
@@ -146,6 +149,16 @@ const HEARTBEAT_SQL = `
     "lastError" = excluded."lastError", "report" = excluded."report", "updatedAt" = excluded."updatedAt"`;
 
 const sameMoney = (a: number | null, b: number | null) => (a == null || b == null ? a == b : Math.abs(a - b) < 0.005);
+
+/**
+ * The site keeps its own price, the warehouse price is for Galaxus only (owner 2026-12-22: Essentials 69 on Galaxus,
+ * 129 on the site): a product of a fixed site-price lane (shopify/inventory/inStockFixedPrice, sellChf) and every
+ * Fear of God Essentials piece. The quantity, the 48 h flag and the owner are still written.
+ */
+export function siteKeepsOwnPrice(t: Pick<ShopifyTarget, "name" | "gtin">, productId: string | null | undefined): boolean {
+  if (/\bfear of god essentials\b|^essentials\b/i.test(t.name ?? "")) return true;
+  return resolveInStockFixedPrice({ productId: productId ?? null, title: t.name ?? null, gtin: t.gtin })?.sellChf != null;
+}
 
 /** Shopify must be told when the quantity, the 48 h flag, the price in force or the owner differ from what it was last told. */
 export function needsPush(t: ShopifyTarget, s: Pick<ListingState, "qty" | "priceChf" | "owner" | "delivery48h"> | null): boolean {
@@ -295,7 +308,7 @@ export async function runWarehouseShopifyLeg(deps: {
         if (before && before.qty === 0) continue;
       } else if (!needsPush(t, before)) continue;
       if (s && s.lastError && !retryDue(s, now())) continue;
-      const setPrice = t.qty > 0 && t.priceChf != null && !sameMoney(before?.priceChf ?? null, t.priceChf);
+      const setPrice = t.qty > 0 && t.priceChf != null && !sameMoney(before?.priceChf ?? null, t.priceChf) && !siteKeepsOwnPrice(t, variant.productId);
       changes.push({ target: t, variant, before, setPrice });
     }
     report.pending = changes.length;

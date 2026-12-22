@@ -1,3 +1,4 @@
+import { galaxusLineBulkUnitCostChf } from "@/inventory/bulkUnitCost";
 import { NextResponse } from "next/server";
 import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
 import { prisma } from "@/app/lib/prisma";
@@ -276,7 +277,7 @@ async function build() {
         providerKey: true,
         supplierPid: true,
         supplierVariantId: true,
-        order: { select: { orderDate: true, galaxusOrderId: true, orderNumber: true } },
+        order: { select: { orderDate: true, deliveryType: true, galaxusOrderId: true, orderNumber: true } },
         stockxMatches: {
           orderBy: { updatedAt: "desc" },
           select: {
@@ -447,6 +448,7 @@ async function build() {
         description: line.description,
         supplierSku: line.supplierSku,
       });
+      const bulkUnitCost = galaxusLineBulkUnitCostChf(line, line.order);
       const warehouse =
         fixed != null ||
         line.stockxMatches.some(isLocal) ||
@@ -455,7 +457,7 @@ async function build() {
         revenue,
         qty,
         warehouse,
-        fixedUnitCostChf: fixed?.costChf ?? null,
+        fixedUnitCostChf: fixed?.costChf ?? bulkUnitCost,
       });
       if (warehouseMargin != null) {
         margin = warehouseMargin;
@@ -466,7 +468,9 @@ async function build() {
           line.stockxMatches.filter((m) => !isLocal(m) && Number(m.stockxAmount) > 0).map((m) => m.unitIndex)
         ).size;
         const realCost = costById.get(line.id) ?? 0;
-        const bought = realCost > 0 ? Math.min(qty, Math.max(1, boughtUnits)) : 0;
+        // With a bulk unit cost, realCost already covers every unit of the line.
+        const bought =
+          realCost > 0 ? (bulkUnitCost != null ? qty : Math.min(qty, Math.max(1, boughtUnits))) : 0;
         const owned = Math.min(qty - bought, ownedUnits);
         const rest = Math.max(0, qty - bought - owned);
         let m: number | null = owned * unitRev;

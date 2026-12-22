@@ -651,7 +651,10 @@ export async function marketForItems(
   if (ids.length === 0) return {};
   // A depositor's own dropshipping feed lists the very pairs he left with us: undercutting it would undercut himself
   // (owner, 2026-12-18 — « Plus bas : 107, votre flux dropshipping » on NER's Stan Smith). His offers are left out.
-  const ownFeed = opts.partnerId ? await ownFeedPrefix(conn, opts.partnerId) : null;
+  const ownFeed = opts.partnerId && opts.partnerId !== OWN_PRICING_SCOPE ? await ownFeedPrefix(conn, opts.partnerId) : null;
+  // Our own stock is priced against StockX only (owner 2026-12-22, « 30 % sous StockX »): the other supplier rows are
+  // purchase prices (wel_/tus_…), not a market a customer sees.
+  const stockxOnly = opts.partnerId === OWN_PRICING_SCOPE;
   const [aliases, items] = await Promise.all([
     conn.$queryRaw<{ itemId: string; value: string }[]>(Prisma.sql`
       SELECT "itemId", "value" FROM "WarehouseItemAlias" WHERE "namespace" = 'GTIN' AND "itemId" IN (${Prisma.join(ids)})`),
@@ -704,6 +707,7 @@ export async function marketForItems(
     const price = Number(o.price);
     if (!(price > 0)) return;
     if (ownFeed && offerFeedPrefix(o.providerKey) === ownFeed) return;
+    if (stockxOnly && offerFeedPrefix(o.providerKey) !== "STX") return;
     const cur = out[itemId];
     if (!cur) out[itemId] = { itemId, lowest: price, currency: "CHF", offers: 1, providerKey: o.providerKey, observedAt: iso(o.lastSyncAt), matchedBy };
     else {

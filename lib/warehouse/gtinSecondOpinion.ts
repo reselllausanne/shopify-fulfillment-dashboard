@@ -144,8 +144,8 @@ export async function secondOpinion(rawGtin: string, expected: SecondOpinionExpe
   try {
     const results = await searchOnce(gtin);
     return { ...judgeSecondOpinion(gtin, expected, results), search: "OK" };
-  } catch (error) {
-    console.warn("[WAREHOUSE][GTIN-2ND] search failed", error instanceof Error ? error.message : String(error));
+  } catch {
+    // The failure is logged by the search injected from the API layer (C22: the module logs from one place).
     return { verdict: "UNVERIFIED", webTitle: null, missing: [], search: "ERROR" };
   }
 }

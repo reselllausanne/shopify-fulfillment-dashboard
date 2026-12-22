@@ -1,16 +1,17 @@
 import { prisma } from "@/app/lib/prisma";
 import { getStxLinkStatusForOrder } from "@/galaxus/stx/purchaseUnits";
+import { completeLineCostWithBulk, galaxusLineBulkUnitCostChf } from "@/inventory/bulkUnitCost";
 import { attachProcurementToLines } from "@/galaxus/orders/lineProcurement";
 
 /**
  * Same StockX COGS resolution as Galaxus order API / warehouse UI (`attachProcurementToLines`),
- * batched for margin metrics.
+ * batched for margin metrics. Units without a recorded cost take the bulk unit cost when we have one.
  */
 export async function galaxusLineStockxCostChfByLineId(
   lines: Array<{
     id: string;
     orderId: string;
-    order?: { galaxusOrderId?: string | null } | null;
+    order?: { galaxusOrderId?: string | null; [key: string]: unknown } | null;
     [key: string]: unknown;
   }>
 ): Promise<Map<string, number>> {
@@ -88,6 +89,19 @@ export async function galaxusLineStockxCostChfByLineId(
     buysByOrderId.set(oid, arr);
   }
 
+  // Callers select different columns: read what the bulk cost needs here.
+  const facts: any[] = await prismaAny.galaxusOrderLine.findMany({
+    where: { id: { in: lineIds } },
+    select: {
+      id: true,
+      productName: true,
+      description: true,
+      gtin: true,
+      order: { select: { orderDate: true, deliveryType: true } },
+    },
+  });
+  const factsById = new Map<string, any>(facts.map((f) => [String(f.id), f]));
+
   const linesByOrderId = new Map<string, typeof lines>();
   for (const line of lines) {
     const oid = String(line.orderId);
@@ -106,7 +120,13 @@ export async function galaxusLineStockxCostChfByLineId(
     const obuy = buysByOrderId.get(orderDbId) ?? [];
     const enriched = attachProcurementToLines(olines as any[], st, omatches, units, obuy);
     for (const row of enriched) {
-      const c = row.procurement?.stockxCostChf;
+      const fact = factsById.get(String(row.id));
+      const bulkUnitCostChf = fact ? galaxusLineBulkUnitCostChf({ ...row, ...fact }, fact.order) : null;
+      const c = completeLineCostWithBulk({
+        recordedCostChf: row.procurement?.stockxCostChf ?? null,
+        units: row.procurement?.units ?? [],
+        bulkUnitCostChf,
+      });
       if (c != null && Number.isFinite(Number(c)) && Number(c) > 0) {
         out.set(String(row.id), Number(c));
       }

@@ -6,6 +6,7 @@ import { findReturnFileForOrder, receiveReturnFileByPairScan } from "@/shopify/r
 import { closeSupplierLineFromReceivedUnit, undoSupplierReceiptOfVoidedUnit } from "@/lib/supplierOrders/autoReceive";
 import { cachedLookupGtinOnline, lookupStyleEverywhere } from "@/lib/warehouseGtinLookup";
 import { handleStaffRequest } from "@/lib/warehouse/api/http";
+import "@/lib/warehouseSizeCharts";
 import { staffRoutes } from "@/lib/warehouse/api/staff";
 import { setLiveCatalogLookup, setStyleCatalogLookup } from "@/lib/warehouse/items";
 import { setSecondOpinionSearch } from "@/lib/warehouse/gtinSecondOpinion";
@@ -72,7 +73,19 @@ setDepartureHandlers({ scan: (conn, input, ctx) => scanDeparture(conn, input, ct
 setStyleCatalogLookup(lookupStyleEverywhere);
 /** Second opinion on a barcode StockX names (StockX can be wrong; Barcodes.gg copies it): one Google search per code. */
 const serpKey = process.env.SERPAPI_KEY?.trim();
-setSecondOpinionSearch(serpKey ? serpApiSearch(serpKey) : null);
+const serpSearch = serpKey ? serpApiSearch(serpKey) : null;
+setSecondOpinionSearch(
+  serpSearch
+    ? async (query) => {
+        try {
+          return await serpSearch(query);
+        } catch (error) {
+          console.warn("[WAREHOUSE][GTIN-2ND] search failed", error instanceof Error ? error.message : String(error));
+          throw error;
+        }
+      }
+    : null
+);
 
 /**
  * Sales link (WAREHOUSE_SALES_LINK_ENABLED, off by default): the order lines to ship from our stock come from

@@ -93,9 +93,15 @@ const SIBLINGS_SQL = `
          m."status" AS "mappingStatus", sv."gtin" AS "svGtin", sv."price"::float8 AS "price", sv."stock", sv."supplierBrand" AS "brand",
          sv."supplierProductName" AS "name", sv."supplierProductType" AS "productType", sv."supplierColorway" AS "colorway",
          sv."supplierGender" AS "gender", sv."sizeRaw", sv."images", sv."sourceImageUrl", sv."hostedImageUrl", sv."imageSyncStatus"
-  FROM "SupplierVariant" sv
-  LEFT JOIN "VariantMapping" m ON m."supplierVariantId" = sv."supplierVariantId"
-  WHERE sv."gtin" = ANY($1::text[]) OR m."gtin" = ANY($1::text[])`;
+  FROM (
+    SELECT "supplierVariantId" FROM "SupplierVariant" WHERE "gtin" = ANY($1::text[])
+    UNION
+    SELECT "supplierVariantId" FROM "VariantMapping" WHERE "gtin" = ANY($1::text[])
+  ) ids
+  JOIN "SupplierVariant" sv ON sv."supplierVariantId" = ids."supplierVariantId"
+  LEFT JOIN "VariantMapping" m ON m."supplierVariantId" = sv."supplierVariantId"`;
+// The two barcode lookups stay separate (UNION): an OR across the join makes Postgres scan every catalogue row and the
+// pass hits the statement timeout on prod.
 
 /** Every catalogue row of these barcodes (any spelling), and whether each is in the product / price / stock files. */
 export async function loadSiblings(q: Query, gtinKeys: string[]): Promise<Map<string, SiblingRow[]>> {

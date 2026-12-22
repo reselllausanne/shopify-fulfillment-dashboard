@@ -1,4 +1,5 @@
 import { prisma } from "@/app/lib/prisma";
+import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import {
   isPartnerCatalogSupplierVariantId,
   STX_SUPPLIER_VARIANT_WHERE,
@@ -13,6 +14,31 @@ import { releasePhysicalLiquidationLocksBeforeDetach } from "@/shopify/inventory
 
 function cleanGtin(value: string): string {
   return String(value ?? "").replace(/\D/g, "").trim();
+}
+
+const BARCODE_VERIFIED_MUTATION = /* GraphQL */ `
+mutation SetBarcodeVerified($metafields: [MetafieldsSetInput!]!) {
+  metafieldsSet(metafields: $metafields) { userErrors { field message } }
+}`;
+
+/**
+ * custom.barcode_verified on the variant that physically carries this barcode (warehouse scan = truth).
+ * The StockX importer then never matches that variant by barcode nor rewrites it (portable_product_upsert).
+ */
+export async function markBarcodeVerified(verified: string[], cleared: string[] = []): Promise<void> {
+  const metafields = [
+    ...verified.map((ownerId) => ({ ownerId, namespace: "custom", key: "barcode_verified", type: "boolean", value: "true" })),
+    ...cleared.map((ownerId) => ({ ownerId, namespace: "custom", key: "barcode_verified", type: "boolean", value: "false" })),
+  ];
+  for (let i = 0; i < metafields.length; i += 25) {
+    const { errors, data } = await shopifyGraphQL<{ metafieldsSet: { userErrors: Array<{ message: string }> } }>(
+      BARCODE_VERIFIED_MUTATION,
+      { metafields: metafields.slice(i, i + 25) },
+    );
+    if (errors?.length) throw new Error(errors.map((e) => e.message).join("; "));
+    const ue = data?.metafieldsSet?.userErrors ?? [];
+    if (ue.length) throw new Error(ue.map((e) => e.message).join("; "));
+  }
 }
 
 /**
@@ -64,6 +90,13 @@ export async function assignGtinToVariantExclusive(input: {
         `Failed clearing GTIN on ${loser.sku ?? loser.variantId}: ${err?.message ?? err}`
       );
     }
+  }
+
+  try {
+    const losers = all.filter((v) => v.variantId !== chosenVariantId).map((v) => v.variantId);
+    await markBarcodeVerified([chosenVariantId], losers);
+  } catch (err: any) {
+    warnings.push(`barcode_verified not set: ${err?.message ?? err}`);
   }
 
   // DB mirror: drop gtin from loser rows (chosen row gets gtin on next mirror upsert).

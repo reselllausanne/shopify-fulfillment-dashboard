@@ -152,8 +152,10 @@ async function refreshOneLinkedUnit(
   const checkoutType =
     typeof details.order?.checkoutType === "string" ? details.order.checkoutType : null;
   const settledRaw = details.order?.payment?.settledAmount;
+  // An estimate (order page unreadable) never replaces a recorded amount.
+  const estimateOnly = details.order?.payment?.estimatedFromAsk === true && hadSettled;
   const stockxSettledAmount =
-    settledRaw?.value != null && Number.isFinite(Number(settledRaw.value))
+    !estimateOnly && settledRaw?.value != null && Number.isFinite(Number(settledRaw.value))
       ? Number(settledRaw.value)
       : null;
   const stockxSettledCurrency =

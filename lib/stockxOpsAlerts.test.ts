@@ -77,10 +77,11 @@ describe("detectUnlinkedGalaxusOrders", () => {
     expect(res).toHaveLength(0);
   });
 
-  it("ignores warehouse-stock (THE_/NER_) lines — not a StockX repurchase risk", () => {
+  // 57edb292 (#773): THE_ is a removed dead supplier, no longer warehouse stock; NER_ still is.
+  it("ignores warehouse-stock (NER_) lines — not a StockX repurchase risk", () => {
     const orders = [{ id: "o-wh", galaxusOrderId: "GWH", orderNumber: "GWH", orderDate: "2026-10-12" }];
     const lines = [
-      stxLine("o-wh", "l-wh", { supplierPid: "THE_ABC", providerKey: "THE_ABC", supplierSku: "THE_ABC" }),
+      stxLine("o-wh", "l-wh", { supplierPid: "NER_ABC", providerKey: "NER_ABC", supplierSku: "NER_ABC" }),
     ];
     const res = detectUnlinkedGalaxusOrders({ orders, lines, stockxMatches: [], stxUnits: [], externalBuys: [] });
     expect(res).toHaveLength(0);

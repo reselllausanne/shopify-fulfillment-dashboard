@@ -10,7 +10,7 @@ import { shortRefOf } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
 import { FeedbackBanner, ScanInput, useScanFlow } from "../_components/scan";
 import { Card, Chip, EmptyState, ErrorNote, Loading, Notice, PageHeader, ShadowBadge, Tabs, Thumb, cx } from "../_components/ui";
-import { decideBoxPick, decidePick, linesPicked, linesToPick, locationLabel, nextStop, stopsOf, type PickLine } from "./pick";
+import { decideBoxPick, decideGtinPick, decidePick, linesPicked, linesToPick, locationLabel, nextStop, stopsOf, type PickLine } from "./pick";
 
 type TabId = "todo" | "done";
 type Place = { code: string; label: string };
@@ -79,37 +79,38 @@ export default function PickingPage() {
     await board.reload();
   };
 
-  // One scan of a box label takes every piece the order needs from that box (its quantity).
-  const takeBox = async (lines: PickLine[]) => {
-    const first = lines[0];
-    let failed: string | null = null;
-    for (const line of lines) {
-      if (line.pair.allocationId === null) {
-        await whGesture("shipping/reserve", { opKey: newOpKey("pk"), unitId: line.pair.unitId, channel: line.channel, lineRef: line.lineRef });
-      }
-      const book = await markBook(line, "PICKED", { note: `Prélevée dans la boîte (${locationLabel(line.pair)}).` });
-      if (!book.ok) failed = book.error ?? "carnet non mis à jour";
+  // A box of identical pieces: one scan (box label or article barcode) takes ONE piece; the screen says how many are left.
+  const takeBox = async (line: PickLine, left: number, total: number) => {
+    if (line.pair.allocationId === null) {
+      await whGesture("shipping/reserve", { opKey: newOpKey("pk"), unitId: line.pair.unitId, channel: line.channel, lineRef: line.lineRef });
     }
-    const head = `${first.orderRef} · ${first.productName}${first.sizeLabel ? ` ${first.sizeLabel}` : ""} · ${lines.length} pièce${lines.length > 1 ? "s" : ""}`;
-    if (failed) flow.notify("warn", "Pièces réservées, carnet non mis à jour", failed);
-    else flow.notify("ok", `Prélevé dans la boîte : ${lines.length} pièce${lines.length > 1 ? "s" : ""}`, head);
+    const book = await markBook(line, "PICKED", { note: `Prélevée dans la boîte ${line.pair.caseCode ?? ""} (${locationLabel(line.pair)}).` });
+    const head = `${line.orderRef} · ${line.productName}${line.sizeLabel ? ` ${line.sizeLabel}` : ""}`;
+    const next = nextStop(rows, line);
+    if (!book.ok) flow.notify("warn", "Pièce réservée, carnet non mis à jour", book.error);
+    else if (left > 0) flow.notify("info", `Pièce ${total - left}/${total} prise : encore ${left} à scanner`, `${head} · même boîte (${locationLabel(line.pair)})`);
+    else flow.notify("ok", total > 1 ? `Les ${total} pièces sont prises` : "Pièce prise", next ? `${head} · suivant : ${next}` : head);
     await board.reload();
   };
 
   const flow = useScanFlow(async (code) => {
     const res = await whGet<ScanResolution>("scan", { code }, { timeoutMs: SCAN_TIMEOUT_MS });
+    if (res.kind === "GTIN") {
+      // The article barcode: a piece of a box is taken like with the box label; a pair is taken by its own label.
+      const g = res.resolution;
+      const box = decideGtinPick(rows, place?.code ?? null, [g.gtin, g.status === "ITEM" ? g.item.gtin : null]);
+      if (box.kind === "PICK_BOX") return takeBox(box.line, box.left, box.total);
+      if (box.kind === "SCAN_PAIR_LABEL") return flow.notify("warn", "Scanner l'étiquette de la paire, pas le code-barres de la boîte.", box.label);
+      return flow.notify("error", "Ce code-barres n'est pas à prélever.", `Code lu : ${g.gtin}`);
+    }
     if (res.kind !== "LOCATION" && res.kind !== "UNIT") {
       flow.notify("warn", "Scanner un emplacement ou une paire.", "hint" in res ? res.hint : undefined);
       return;
     }
     if (res.kind === "UNIT" && res.case) {
-      const box = decideBoxPick(rows, place?.code ?? null, res.case.presentUnitIds);
-      if (box.kind === "LOCATION_FIRST") {
-        flow.notify("warn", "Scanner d'abord l'emplacement.", box.label);
-        return;
-      }
+      const box = decideBoxPick(rows, res.case.presentUnitIds);
       if (box.kind === "PICK_BOX") {
-        await takeBox(box.lines);
+        await takeBox(box.line, box.left, box.total);
         return;
       }
     }

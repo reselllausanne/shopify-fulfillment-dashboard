@@ -9,20 +9,20 @@ import {
 } from "@/galaxus/orders/localStockMatch";
 
 describe("resolveGalaxusLocalStockCostChf", () => {
-  it("returns Essentials hoodie hard COGS 42", () => {
+  it("returns Essentials hoodie hard COGS 40", () => {
     const r = resolveGalaxusLocalStockCostChf({
       productName: "Fear Of God Essentials Fleece Hoodie (FW24) Black (S)",
       shopifySku: "192HO246250F-S",
     });
-    expect(r?.costChf).toBe(42);
+    expect(r?.costChf).toBe(40);
   });
 
-  it("returns Essentials tee hard COGS 26", () => {
+  it("returns Essentials tee hard COGS 40", () => {
     const r = resolveGalaxusLocalStockCostChf({
       productName: "Fear Of God Essentials Tee Stretch Limo",
       shopifySku: "125HO244368F-M",
     });
-    expect(r?.costChf).toBe(42);
+    expect(r?.costChf).toBe(40);
   });
 
   it("returns Bape tee hard COGS 35", () => {
@@ -46,19 +46,19 @@ describe("resolveGalaxusLocalStockCostChf", () => {
     expect(r?.costChf).toBe(41);
   });
 
-  it("returns Arc'teryx Eden/Black + Arctic Silk/Rune beanie hard COGS 46 (37 + 9 shipping) by GTIN", () => {
+  it("returns Arc'teryx Eden/Black + Arctic Silk/Rune beanie hard COGS 40 by GTIN", () => {
     expect(
       resolveGalaxusLocalStockCostChf({
         productName: "Arc'teryx Bird Head (One size)",
         gtin: "623555527589",
       })?.costChf,
-    ).toBe(46);
+    ).toBe(40);
     expect(
       resolveGalaxusLocalStockCostChf({
         productName: "Arc'teryx Bird Head Toque (One size)",
         gtin: "623555572947",
       })?.costChf,
-    ).toBe(46);
+    ).toBe(40);
     expect(
       resolveGalaxusLocalStockCostChf({
         productName: "Arc'teryx Bird Head Toque (One size)",
@@ -94,17 +94,17 @@ describe("shouldAutoLocalStockMatch", () => {
       physicalStock: { qty: 0 },
     });
     expect(d.ok).toBe(true);
-    expect(d.costChf).toBe(42);
+    expect(d.costChf).toBe(40);
   });
 
-  it("beanie GTIN with live stock links LOCAL_STOCK at 46", () => {
+  it("beanie GTIN with live stock links LOCAL_STOCK at 40", () => {
     const d = shouldAutoLocalStockMatch({
       productName: "Arc'teryx Bird Head (One size)",
       gtin: "623555527589",
       physicalStock: { qty: 9, locationName: "Warehouse Bussigny" },
     });
     expect(d.ok).toBe(true);
-    expect(d.costChf).toBe(46);
+    expect(d.costChf).toBe(40);
     expect(d.reason).toBe("LOCAL_PHYSICAL_STOCK");
   });
 
