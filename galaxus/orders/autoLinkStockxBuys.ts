@@ -11,6 +11,7 @@ import {
   synthesizeBuyOrderDetailsFromListNode,
   type StockxBuyingNode,
 } from "@/galaxus/stx/stockxClient";
+import { paidAmountFromList } from "@/galaxus/stx/paidAmount";
 import { getCachedStockxBuyingOrders } from "@/galaxus/stx/buyingOrdersCache";
 import {
   computeCausalTimeDiffHours,
@@ -261,7 +262,7 @@ export async function autoLinkUnclaimedStockxBuysForGalaxusOrder(
       .sort((a, b) => (a.timeDiff ?? 0) - (b.timeDiff ?? 0));
 
     let searchFrom = 0;
-    for (const { node, token } of candidates) {
+    for (const { node } of candidates) {
       const unitIndex = nextUnlinkedUnitIndex(String(line.id), qty, existingMatches, searchFrom);
       if (unitIndex == null) break;
 
@@ -278,10 +279,6 @@ export async function autoLinkUnclaimedStockxBuysForGalaxusOrder(
       });
       const stockxOrderNumber =
         String(auto.stockxOrderNumber ?? node.orderNumber ?? buyOrderId).trim() || buyOrderId;
-      const stockxAmount =
-        auto.stockxAmount != null && Number.isFinite(Number(auto.stockxAmount))
-          ? Number(auto.stockxAmount)
-          : null;
 
       // Belt-and-suspenders vs the claim index: a StockX buy already linked to a Shopify
       // line (e.g. linked after the index was built) must never also back a Galaxus line.
@@ -299,6 +296,11 @@ export async function autoLinkUnclaimedStockxBuysForGalaxusOrder(
         continue;
       }
 
+      // The list gives the bare ask for recent buys: the match gets the all-in estimate, and the unit keeps
+      // no settled amount, so the linked-unit refresh reads the amount really paid (no extra call here).
+      const paid = paidAmountFromList(node.amount, node.currencyCode);
+      const stockxAmount = paid?.amount ?? null;
+
       const linkResult = await linkOldestPendingStxUnit({
         galaxusOrderId: order.galaxusOrderId,
         supplierVariantId,
@@ -308,7 +310,7 @@ export async function autoLinkUnclaimedStockxBuysForGalaxusOrder(
         awb: auto.stockxAwb,
         etaMin: auto.stockxEstimatedDelivery,
         etaMax: auto.stockxLatestEstimatedDelivery,
-        stockxSettledAmount: stockxAmount,
+        stockxSettledAmount: paid?.source === "estimated" ? null : stockxAmount,
         stockxSettledCurrency: auto.stockxCurrencyCode,
         allowMissingEta: true,
       });
@@ -398,7 +400,7 @@ export async function autoLinkUnclaimedStockxBuysForGalaxusOrder(
         matchConfidence: "high",
         matchScore: 1,
         matchType: "AUTO_LINK",
-        matchReasons: JSON.stringify(["AUTO_LINK_ON_FETCH"]),
+        matchReasons: JSON.stringify(["AUTO_LINK_ON_FETCH", `COST_${(paid?.source ?? "unknown").toUpperCase()}`]),
         timeDiffHours: computeTimeDiffHours(orderDateIso, node.purchaseDate ?? node.creationDate),
         updatedAt: new Date(),
       };

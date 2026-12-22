@@ -129,4 +129,11 @@ describe("Galaxus auto-link vs Shopify claims", () => {
     expect(mocks.linkUnit).not.toHaveBeenCalled();
     expect(mocks.gxMatchUpsert).not.toHaveBeenCalled();
   });
+
+  it("records the all-in estimate, not the bare list ask, and leaves the unit to be settled", async () => {
+    const res = await run();
+    expect(res.linked).toBe(1);
+    expect(mocks.gxMatchUpsert.mock.calls[0][0].create.stockxAmount).toBe(127.5);
+    expect(mocks.linkUnit.mock.calls[0][0].stockxSettledAmount).toBeNull();
+  });
 });

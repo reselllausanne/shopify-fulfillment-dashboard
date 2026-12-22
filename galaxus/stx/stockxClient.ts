@@ -15,6 +15,7 @@ import {
   type StockxPersistedHashes,
 } from "@/app/lib/stockxPersistedHashes";
 import { extractAwbFromTrackingUrl } from "@/app/lib/stockxTracking";
+import { paidAmountFromList } from "@/galaxus/stx/paidAmount";
 import { nextScraperProxyUrl, scraperProxyPool } from "@/app/lib/scraperProxy";
 import {
   GALAXUS_STOCKX_PERSISTED_HASHES_FILE,
@@ -53,6 +54,7 @@ export type StockxBuyingNode = {
 /**
  * When GET_BUY_ORDER fails (WAF/403) but Buying list hit succeeded, synthesize the
  * same shape `applyStockxDetailsToDecathlonMatchFields` / auto-link expect.
+ * The list gives the bare ask for recent buys: the fees are added (`payment.estimatedFromAsk`).
  */
 export function synthesizeBuyOrderDetailsFromListNode(listNode: StockxBuyingNode): {
   order: any;
@@ -62,10 +64,8 @@ export function synthesizeBuyOrderDetailsFromListNode(listNode: StockxBuyingNode
 } {
   const etaMinRaw = listNode.estimatedDeliveryDateRange?.estimatedDeliveryDate ?? null;
   const etaMaxRaw = listNode.estimatedDeliveryDateRange?.latestEstimatedDeliveryDate ?? null;
-  const amount =
-    listNode.amount != null && Number.isFinite(Number(listNode.amount))
-      ? Number(listNode.amount)
-      : null;
+  const paid = paidAmountFromList(listNode.amount, listNode.currencyCode);
+  const amount = paid?.amount ?? null;
   const currency =
     typeof listNode.currencyCode === "string" && listNode.currencyCode.trim()
       ? listNode.currencyCode.trim()
@@ -93,7 +93,10 @@ export function synthesizeBuyOrderDetailsFromListNode(listNode: StockxBuyingNode
       },
       payment:
         amount != null
-          ? { settledAmount: { value: String(amount), currency } }
+          ? {
+              settledAmount: { value: String(amount), currency },
+              ...(paid?.source === "estimated" ? { estimatedFromAsk: true } : {}),
+            }
           : null,
       shipping: { shipment: { trackingUrl: null } },
     },

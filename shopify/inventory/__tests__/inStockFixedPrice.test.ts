@@ -7,7 +7,7 @@ import {
 describe("inStockFixedPrice", () => {
   it("resolves Essentials tee by productId with fixed COGS and sell 59/89", () => {
     const r = resolveInStockFixedPrice({ productId: "15340411617666" });
-    expect(r?.costChf).toBe(42);
+    expect(r?.costChf).toBe(40);
     expect(r?.sellChf).toBe(59);
     expect(r?.expressChf).toBe(89);
     expect(r?.label).toMatch(/T-Shirt/i);
@@ -17,14 +17,14 @@ describe("inStockFixedPrice", () => {
     const r = resolveInStockFixedPrice({
       title: "Essentials Shorts Stretch Limo (SS22)",
     });
-    expect(r?.costChf).toBe(42);
+    expect(r?.costChf).toBe(40);
     expect(r?.sellChf).toBe(59);
     expect(r?.expressChf).toBe(89);
   });
 
   it("resolves Light Heather hoodie by SKU base with fixed COGS and sell 129/169", () => {
     const r = resolveInStockFixedPrice({ sku: "192HO246258F-M" });
-    expect(r?.costChf).toBe(42);
+    expect(r?.costChf).toBe(40);
     expect(r?.sellChf).toBe(129);
     expect(r?.expressChf).toBeUndefined();
     expect(r?.noExpress).toBe(true);
@@ -37,15 +37,15 @@ describe("inStockFixedPrice", () => {
     expect(r?.noExpress).toBe(true);
   });
 
-  it("resolves the FW24 hoodie by title and Crocs warehouse at 42", () => {
+  it("resolves the FW24 hoodie by title and Crocs warehouse at 35", () => {
     expect(
       resolveInStockFixedPrice({
         title: "Fear of God Essentials Fleece Hoodie (FW24) Black",
       })?.costChf
-    ).toBe(42);
+    ).toBe(40);
     expect(
       resolveInStockFixedPrice({ title: "Crocs Lightning McQueen (41, 42)" })?.costChf
-    ).toBe(42);
+    ).toBe(35);
   });
 
   it("resolves Bape by productId with fixed COGS and sell 69/99", () => {
@@ -171,11 +171,11 @@ describe("inStockFixedPrice", () => {
     }
   });
 
-  it("resolves Arc'teryx Eden/Black + Arctic Silk/Rune beanies at 46 all-in (productId or GTIN)", () => {
-    expect(resolveInStockFixedPrice({ productId: "15233996095874" })?.costChf).toBe(46);
-    expect(resolveInStockFixedPrice({ productId: "15240946155906" })?.costChf).toBe(46);
-    expect(resolveInStockFixedPrice({ gtin: "623555527589" })?.costChf).toBe(46);
-    expect(resolveInStockFixedPrice({ gtin: "623555572947" })?.costChf).toBe(46);
+  it("resolves Arc'teryx Eden/Black + Arctic Silk/Rune beanies at 40 all-in (productId or GTIN)", () => {
+    expect(resolveInStockFixedPrice({ productId: "15233996095874" })?.costChf).toBe(40);
+    expect(resolveInStockFixedPrice({ productId: "15240946155906" })?.costChf).toBe(40);
+    expect(resolveInStockFixedPrice({ gtin: "623555527589" })?.costChf).toBe(40);
+    expect(resolveInStockFixedPrice({ gtin: "623555572947" })?.costChf).toBe(40);
     // Other Bird Head colorways are dropship: no fixed cost.
     expect(resolveInStockFixedPrice({ gtin: "623555000000" })).toBeNull();
   });

@@ -4,8 +4,8 @@
  * Express 48h ship while physical > 0; price is manual — never StockX −30%.
  * Match by productId first (sizes share one product), then SKU base, then title.
  *
- * COGS: Essentials 42 all-in, Crocs Lightning McQueen 42, Bape 40, AP×Travis 41, boxers 20,
- * Arc'teryx Eden/Arctic Silk beanies 46 (37 + 9 shipping), Nike Tech grey 49.
+ * COGS: Essentials 40 all-in, Crocs Lightning McQueen 35, Bape 40, AP×Travis 41, boxers 20,
+ * Arc'teryx Eden/Arctic Silk beanies 40, Nike Tech grey 49.
  * Sell prices stay fixed (Essentials tee/shorts 59/89, hoodies 129/169, Bape 69/99, AP×Travis 89/109, boxers 49/69).
  * Never StockX −30% soldes / never soldes-48h collection (`delivery_48h`).
  */
@@ -77,18 +77,18 @@ export type InStockFixedPriceRule = InStockFixedPriceConfig & {
   gtins?: string[];
 };
 
-/** Owned warehouse cost per unit (CHF). Essentials 42 all-in, Crocs 42, Bape 40. */
-const ESSENTIALS_COST_CHF = 42;
-const ESSENTIALS_HOODIE_COST_CHF = 42;
-const CROCS_MCQUEEN_COST_CHF = 42;
+/** Owned warehouse cost per unit, all-in CHF (user, 2026-12-22): Essentials 40, Crocs 35. Bape 40. */
+const ESSENTIALS_COST_CHF = 40;
+const ESSENTIALS_HOODIE_COST_CHF = 40;
+const CROCS_MCQUEEN_COST_CHF = 35;
 const BAPE_COST_CHF = 40;
 /** AP×Travis tees: 41 all-in per unit (user, 2026-12-01). */
 const AUDEMARS_TRAVIS_COST_CHF = 41;
 const SUPREME_BOXER_COST_CHF = 20;
 /** PLACEHOLDER (= boxers): real socks COGS not given yet. Only feeds margin reporting, never the price. */
 const SUPREME_SOCKS_WHITE_COST_CHF = 20;
-/** Arc'teryx beanies Eden/Black + Arctic Silk/Rune: USD 45 = CHF 37 purchase + 9 shipping = 46 all-in per unit (user, 2026-12-01). */
-const EDEN_BEANIE_COST_CHF = 46;
+/** Arc'teryx beanies Eden/Black + Arctic Silk/Rune: 40 all-in per unit (user, 2026-12-22; was 46 on 2026-12-01). */
+const EDEN_BEANIE_COST_CHF = 40;
 /** Nike Tech grey windrunner + joggers: 49 all-in per unit (user, 2026-12-01). */
 const NIKE_TECH_GREY_COST_CHF = 49;
 
@@ -116,7 +116,7 @@ export const IN_STOCK_FIXED_PRICE_RULES: InStockFixedPriceRule[] = [
     sellChf: ESSENTIALS_SELL_CHF,
     expressChf: ESSENTIALS_EXPRESS_CHF,
     label: "Essential T-Shirt (in stock)",
-    matchReason: "Essential T-Shirt (fixed 59/89, cost 42)",
+    matchReason: "Essential T-Shirt (fixed 59/89, cost 40)",
     productIds: [
       "15340411617666", // Tee Stretch Limo SS22
       "15349630501250", // Tee Light Oatmeal (SS22)
@@ -135,7 +135,7 @@ export const IN_STOCK_FIXED_PRICE_RULES: InStockFixedPriceRule[] = [
     sellChf: ESSENTIALS_SELL_CHF,
     expressChf: ESSENTIALS_EXPRESS_CHF,
     label: "Essential Shorts (in stock)",
-    matchReason: "Essential Shorts (fixed 59/89, cost 42)",
+    matchReason: "Essential Shorts (fixed 59/89, cost 40)",
     productIds: [
       "15340410732930", // Shorts Stretch Limo (SS22)
       "15340410831234", // Shorts Dark Oatmeal (SS22)
@@ -252,7 +252,7 @@ export const IN_STOCK_FIXED_PRICE_RULES: InStockFixedPriceRule[] = [
   {
     costChf: CROCS_MCQUEEN_COST_CHF,
     label: "Crocs Lightning McQueen (warehouse)",
-    matchReason: "Crocs Lightning McQueen warehouse buy 42",
+    matchReason: "Crocs Lightning McQueen warehouse buy 35",
     titlePatterns: [/Crocs Lightning McQueen/i],
   },
 ];
