@@ -49,10 +49,27 @@ const OUT = args.out ?? "tmp/keepa-amazon-check";
 const DRY = "dry" in args;
 const FROM_CACHE = "from-cache" in args;
 const KEY = process.env.KEEPA_API_KEY?.trim();
+/** sold = barcodes we sold (default); catalog = random sample of StockX sizes we could list. */
+const SOURCE = args.source === "catalog" ? "catalog" : "sold";
+const TAG = SOURCE === "catalog" ? `${market.key}-catalog` : market.key;
 
 type Candidate = { gtin: string; sold: number; costChf: number; name: string; brand: string; size: string };
 
 async function loadCandidates(): Promise<Candidate[]> {
+  if (SOURCE === "catalog") {
+    // TABLESAMPLE reads ~3 % of the table's pages instead of sorting a million rows.
+    return prismaDirect.$queryRawUnsafe<Candidate[]>(
+      `
+      SELECT DISTINCT ON (v.gtin) v.gtin, 0 AS sold, v."standardBuyPrice"::float8 AS "costChf",
+             COALESCE(v."supplierProductName", '') AS name, COALESCE(v."supplierBrand", '') AS brand,
+             COALESCE(v."sizeNormalized", v."sizeRaw", '') AS size
+        FROM "SupplierVariant" v TABLESAMPLE SYSTEM (3) REPEATABLE (42)
+       WHERE starts_with(v."supplierVariantId", 'stx_') AND v."standardBuyPrice" > 0 AND v.gtin IS NOT NULL
+       ORDER BY v.gtin
+       LIMIT $1::int`,
+      LIMIT,
+    );
+  }
   return prismaDirect.$queryRawUnsafe<Candidate[]>(
     `
     WITH sold AS (
@@ -142,7 +159,7 @@ async function main() {
   mkdirSync(OUT, { recursive: true });
   const candidates = await loadCandidates();
   const units = candidates.reduce((s, c) => s + c.sold, 0);
-  console.log(`Candidates: ${candidates.length} barcodes sold in ${DAYS} days with a StockX buy price (${units} units)`);
+  console.log(SOURCE === "catalog" ? `Candidates: ${candidates.length} StockX sizes sampled from the catalog` : `Candidates: ${candidates.length} barcodes sold in ${DAYS} days with a StockX buy price (${units} units)`);
   if (DRY) {
     console.table(candidates.slice(0, 15));
     return;
@@ -210,11 +227,11 @@ async function main() {
     rentableByBrand: Object.fromEntries(Object.entries(byBrand).sort((a, b) => b[1] - a[1]).slice(0, 15)),
   };
 
-  writeFileSync(join(OUT, `amazon-${market.key}.csv`), toCsv(rows.sort((a, b) => num(b.marginChf) - num(a.marginChf))));
-  writeFileSync(join(OUT, `summary-${market.key}.json`), JSON.stringify(summary, null, 2));
+  writeFileSync(join(OUT, `amazon-${TAG}.csv`), toCsv(rows.sort((a, b) => num(b.marginChf) - num(a.marginChf))));
+  writeFileSync(join(OUT, `summary-${TAG}.json`), JSON.stringify(summary, null, 2));
   console.log(summary);
   console.table(winners.slice(0, 25).map((r) => ({ brand: r.brand, name: r.name.slice(0, 40), size: r.size, cost: r.stockxCostChf, amazon: r.amazonPrice, margin: r.marginChf, drops30: r.rankDrops30, offers: r.newOffers })));
-  console.log(`CSV: ${join(OUT, `amazon-${market.key}.csv`)}`);
+  console.log(`CSV: ${join(OUT, `amazon-${TAG}.csv`)}`);
 }
 
 const num = (v: number | string) => (typeof v === "number" ? v : -1e9);
