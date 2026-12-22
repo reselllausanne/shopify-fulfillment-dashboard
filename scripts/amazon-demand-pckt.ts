@@ -15,7 +15,7 @@ loadEnv();
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { prismaDirect } from "@/app/lib/prisma";
-import { pcktClient } from "@/pckt/client";
+import { PcktClient } from "@/pckt/client";
 import { amazonMargin, toCsv } from "@/lib/keepa/amazonCheck";
 import { chfRates } from "@/lib/fx/chf";
 import { matchesModel, parseBoughtLastMonth, searchQueryFor } from "@/lib/keepa/amazonSearchMatch";
@@ -88,7 +88,8 @@ async function main() {
   }
   const cacheFile = join(OUT, `pckt-amazon-${DOMAIN.toLowerCase()}.jsonl`);
   const cache = readCache(cacheFile);
-  const pckt = pcktClient();
+  // Key read here, not at import time: imports run before loadEnv() above.
+  const pckt = new PcktClient({ apiKey: process.env.PCKT_API_KEY, rps: Number(process.env.PCKT_RPS ?? 3) });
   let done = 0;
   for (const m of models) {
     const query = searchQueryFor(m.name);
