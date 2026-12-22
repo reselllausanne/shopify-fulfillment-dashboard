@@ -53,7 +53,15 @@ async function main() {
 
   const resultsFile = arg("results");
   const raw = fs.readFileSync(resultsFile, "utf8");
-  const rows = (resultsFile.endsWith(".jsonl") ? raw.split("\n").filter(Boolean).map((l) => JSON.parse(l)) : JSON.parse(raw)) as Row[];
+  // A batch run may be appending to the file: an unfinished last line is ignored.
+  const parseLine = (l: string) => {
+    try {
+      return JSON.parse(l);
+    } catch {
+      return null;
+    }
+  };
+  const rows = (resultsFile.endsWith(".jsonl") ? raw.split("\n").filter(Boolean).map(parseLine).filter(Boolean) : JSON.parse(raw)) as Row[];
   const progressFile = path.join(path.dirname(resultsFile), "written.json");
   const progress: Record<string, WriteResult & { at: string }> = fs.existsSync(progressFile) ? JSON.parse(fs.readFileSync(progressFile, "utf8")) : {};
   const handle = arg("handle", "");
