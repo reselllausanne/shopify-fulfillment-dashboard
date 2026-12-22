@@ -93,8 +93,8 @@ describe("processProductsUpdatePayload (express reprice sync)", () => {
     });
 
     expect(res.changed).toHaveLength(1);
-    // 260 + 20 surcharge, ceil whole franc = 280
-    expect(res.changed[0].expressPrice).toEqual({ from: 220, to: 280 });
+    // e04c9424 (#393) dropped the express +20 surcharge: floor = current price 260.
+    expect(res.changed[0].expressPrice).toEqual({ from: 220, to: 260 });
     expect(res.changed[0].expressAvailable).toBeUndefined(); // already false, physical 0
 
     const setCall = mockedGraphQL.mock.calls.find((c) => String(c[0]).includes("metafieldsSet"));
@@ -104,7 +104,7 @@ describe("processProductsUpdatePayload (express reprice sync)", () => {
       type: "money",
     });
     expect(JSON.parse(setCall?.[1]?.metafields?.[0]?.value)).toEqual({
-      amount: "280.00",
+      amount: "260.00",
       currency_code: "CHF",
     });
   });
