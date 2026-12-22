@@ -182,11 +182,28 @@ describe("decideWarehouseCatalog", () => {
     expect(lifted.whs?.productType).toBe("Trading Cards");
   });
 
-  it("a product the classifier cannot name is held (it would go out as « Sneakers »); a known shoe is not", () => {
-    const lamp = decideWarehouseCatalog({ ...base, article: article({ name: "LUXULA Lampe LED G9, 7 W", brand: "LUXULA", productFamily: null, sizeLabel: null, sizeEu: null, imageUrl: "https://img.example/lamp.jpg" }) });
-    expect(lamp).toMatchObject({ state: "MISSING_DATA", reason: "catégorie inconnue", whs: null });
+  it("a product nothing can name is held (it would go out as « Sneakers »); a known shoe is not", () => {
+    const junk = decideWarehouseCatalog({ ...base, article: article({ name: "Konami Digital Entertainment B", brand: "Konami Digital", productFamily: null, sizeLabel: null, sizeEu: null, imageUrl: "https://img.example/k.jpg" }) });
+    expect(junk).toMatchObject({ state: "MISSING_DATA", reason: "catégorie inconnue", whs: null });
     const shoe = decideWarehouseCatalog({ ...base, article: article({ name: "Anta Kai 3 Mother's Love", brand: "Anta", imageUrl: "https://img.example/kai.jpg" }) });
     expect(shoe.state).toBe("WAITING");
+    expect(shoe.whs?.productType).toBe("Sneakers");
+  });
+
+  it("a non-shoe gets its kind from a warehouse rule or from the shop that lists the barcode, and carries it", () => {
+    process.env.WAREHOUSE_GALAXUS_ALL_GOODS = "1";
+    const off = { productFamily: null, sizeLabel: null, sizeEu: null, styleCode: null, imageUrl: "https://img.example/x.jpg" };
+    const needoh = decideWarehouseCatalog({ ...base, article: article({ ...off, name: "NeeDoh Teenie Funky Pups Squishy Fidget Toy Set of 3 Multicolor", brand: "NeeDoh" }) });
+    expect(needoh).toMatchObject({ state: "WAITING", whs: { productType: "kind:fidget_toy" } });
+    const quest = decideWarehouseCatalog({ ...base, article: article({ ...off, name: "Meta Quest 3 512GB VR Headset (US) Plug", brand: "Meta" }) });
+    expect(quest.whs?.productType).toBe("kind:vr_headset");
+    const dice = decideWarehouseCatalog({
+      ...base,
+      article: article({ ...off, name: "Dice Set: Translucent - Red/White - 12mm - d6 (36)", brand: "Chessex" }),
+      siblings: [sibling({ supplierVariantId: `wel_${GTIN}`, providerKey: `WEL_${GTIN}`, supplierKey: "wel", brand: "Chessex", name: "Dice Set: Translucent - Red/White - 12mm - d6 (36)", productType: "Accessories", gender: null, sizeRaw: null, inMaster: false })],
+    });
+    expect(dice.state).toBe("WAITING");
+    expect(dice.whs?.productType).toMatch(/^kind:(dice|game_accessory)$/);
   });
 
   it("the article's own name goes before the name a web search returned", () => {

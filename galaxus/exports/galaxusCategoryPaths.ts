@@ -139,6 +139,7 @@ export type GalaxusProductKind =
   | "microphone"
   | "mixer"
   | "vr_headset"
+  | "fidget_toy"
   | "printer_3d"
   | "toner"
   | "soundbar"
@@ -499,6 +500,8 @@ export const GALAXUS_CATEGORY_PATHS: Record<GalaxusProductKind, string> = {
   football_boots: "Sport > Ballsport > Fussball > Fussballschuhe",
   // Producttypes.xlsx: Toys > Dolls + Soft toys > Collectable figures
   collectible_figure: "Spielzeug > Puppen + Kuscheltiere > Sammelfiguren",
+  // Galaxus product type « Fidget Toys » (NeeDoh, squishies): warehouse stock only.
+  fidget_toy: "Spielzeug > Fidget Toys",
   gloves: "Mode > Alles in Mode > Accessoires > Handschuhe",
   scarf: "Mode > Alles in Mode > Accessoires > Schals + Tücher",
   dress: "Mode > Alles in Mode > Bekleidung > Kleider",

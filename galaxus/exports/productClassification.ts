@@ -4,6 +4,7 @@
 
 import {
   type GalaxusProductKind,
+  GALAXUS_CATEGORY_PATHS,
   galaxusCategoryPathForKind,
   defaultGalaxusProductKind,
 } from "@/galaxus/exports/galaxusCategoryPaths";
@@ -433,9 +434,25 @@ function refineGenericKindByTitle(kind: GalaxusProductKind, title: string, leafA
   return kind;
 }
 
+/**
+ * A warehouse catalogue row (supplier whs) may name its kind itself: supplierProductType « kind:<kind> », written by
+ * lib/warehouseCatalog/plan.ts when the title alone does not say what the product is.
+ */
+export const WAREHOUSE_KIND_PREFIX = "kind:";
+export function warehouseKindFromType(supplierProductType: string | null | undefined): GalaxusProductKind | null {
+  const m = /^kind:([a-z0-9_]+)$/.exec(String(supplierProductType ?? "").trim().toLowerCase());
+  if (!m || m[1] === "unknown") return null;
+  return Object.prototype.hasOwnProperty.call(GALAXUS_CATEGORY_PATHS, m[1]) ? (m[1] as GalaxusProductKind) : null;
+}
+
 export function classifyGalaxusProductKind(input: ClassificationInput): GalaxusProductKind {
   const supplierKey = String(input.supplierKey ?? "").toLowerCase();
   const brand = sanitizeText(input.brand ?? "").toLowerCase();
+
+  if (supplierKey === "whs") {
+    const named = warehouseKindFromType(input.supplierProductType);
+    if (named) return named;
+  }
 
   if (supplierKey === "wel") {
     return classifyWelProductKind({
