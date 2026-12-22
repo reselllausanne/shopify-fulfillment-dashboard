@@ -8,7 +8,7 @@ import type { PutawayBacklog } from "@/lib/warehouse/boxRules";
 import type { ConfirmPutawayResult, PutawayTaskView, RelocateResult } from "@/lib/warehouse/putaway";
 import { isStorageKind, type LocationSummary, type UnitSummary } from "@/lib/warehouse/types";
 import type { ScanResolution } from "@/lib/warehouse/units";
-import { isWhError, newOpKey, whGet, whPost } from "../_lib/api";
+import { isWhError, newOpKey, whGet, whPost, SCAN_TIMEOUT_MS } from "../_lib/api";
 import { useWarehouse } from "../_lib/context";
 import { LOCATION_KIND_LABELS, boxTone, itemTitle, plural } from "../_lib/format";
 import { PendingGestureCard, useGesture } from "../_lib/gesture";
@@ -249,7 +249,7 @@ function PutawayInner() {
       flow.notify("warn", "Une action attend d'être vérifiée : utilisez « Vérifier » avant de scanner.");
       return;
     }
-    const res = await whGet<ScanResolution>("scan", { code });
+    const res = await whGet<ScanResolution>("scan", { code }, { timeoutMs: SCAN_TIMEOUT_MS });
     switch (res.kind) {
       case "EMPTY":
         return;

@@ -236,6 +236,8 @@ export type ItemSummary = {
 export type CatalogCandidate = {
   /** ONLINE = found live outside our tables (brand page, shop barcode…): shown to the operator like any candidate. */
   source: "KICKDB" | "SUPPLIER_VARIANT" | "ONLINE";
+  /** Where the barcode was met when it is not the catalogue (« Achat StockX », « Commande Galaxus », « Google »…). Shown as the badge. */
+  origin?: string;
   gtin: string;
   brand: string | null;
   name: string;

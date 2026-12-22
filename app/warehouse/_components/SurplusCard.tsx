@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { surplusOpKey, surplusWords, type SurplusVerdict } from "@/lib/warehouse/surplus";
 import type { ScanResolution } from "@/lib/warehouse/units";
-import { errorMessage, newOpKey, whGesture, whGet } from "../_lib/api";
+import { errorMessage, newOpKey, whGesture, whGet, SCAN_TIMEOUT_MS } from "../_lib/api";
 import { unitLabelUrl } from "./units";
 import { Btn, Chip, Thumb, Toggle } from "./ui";
 
@@ -57,7 +57,7 @@ export function SurplusCard({ code, verdict, onClose, onDone }: { code: string; 
     }
     let dead = false;
     setPair(undefined);
-    whGet<ScanResolution>("scan", { code: gtin })
+    whGet<ScanResolution>("scan", { code: gtin }, { timeoutMs: SCAN_TIMEOUT_MS })
       .then((r) => !dead && setPair(pairOf(r)))
       .catch(() => !dead && setPair(null));
     return () => {

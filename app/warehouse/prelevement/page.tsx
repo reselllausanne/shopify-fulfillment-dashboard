@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { ShippingBoard } from "@/lib/warehouse/shipping";
 import type { ScanResolution } from "@/lib/warehouse/units";
-import { errorMessage, newOpKey, whGesture, whGet } from "../_lib/api";
+import { errorMessage, newOpKey, whGesture, whGet, SCAN_TIMEOUT_MS } from "../_lib/api";
 import { markBook } from "../_lib/book";
 import { useWarehouse } from "../_lib/context";
 import { shortRefOf } from "../_lib/format";
@@ -94,7 +94,7 @@ export default function PickingPage() {
   };
 
   const flow = useScanFlow(async (code) => {
-    const res = await whGet<ScanResolution>("scan", { code });
+    const res = await whGet<ScanResolution>("scan", { code }, { timeoutMs: SCAN_TIMEOUT_MS });
     if (res.kind === "GTIN") {
       // The article barcode: a piece of a box is taken like with the box label; a pair is taken by its own label.
       const g = res.resolution;

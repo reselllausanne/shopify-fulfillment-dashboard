@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import type { CaseListRow } from "@/lib/warehouse/cases";
 import type { ScanResolution } from "@/lib/warehouse/units";
-import { whGet } from "../_lib/api";
+import { whGet, SCAN_TIMEOUT_MS } from "../_lib/api";
 import { useWarehouse } from "../_lib/context";
 import { LOCATION_KIND_LABELS, fmtAge, itemTitle } from "../_lib/format";
 import { useLoad, useStockChanged } from "../_lib/hooks";
@@ -35,7 +35,7 @@ function BoxesInner() {
 
   // A box label opens the box; an article barcode or a place filters the list.
   const flow = useScanFlow(async (code) => {
-    const res = await whGet<ScanResolution>("scan", { code });
+    const res = await whGet<ScanResolution>("scan", { code }, { timeoutMs: SCAN_TIMEOUT_MS });
     const boxCode = caseCodeOf(res);
     if (boxCode) {
       router.push(caseHref(boxCode));

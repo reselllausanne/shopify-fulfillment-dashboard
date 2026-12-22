@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/shopify/restock/scanRestockOrchestrator", () => ({ resolveGtinFromLocalSources: vi.fn() }));
 vi.mock("@/shopify/restock/shopifyRestockInventory", () => ({ findShopifyVariantByGtin: vi.fn() }));
+vi.mock("@/lib/warehouseGtinEverywhere", () => ({ ownDataByGtin: vi.fn(async () => []), ownDataByText: vi.fn(async () => []) }));
 vi.mock("@/galaxus/kickdb/client", async () => {
   const real = await vi.importActual<any>("@/galaxus/kickdb/client").catch(() => ({}));
   return { ...real, searchStockxProducts: vi.fn(), searchUnifiedGtins: vi.fn(async () => { throw new Error("Missing KICKDB_API_KEY"); }) };
@@ -29,6 +30,9 @@ const missOnline = {
   pcktByBarcode: async () => [],
   stxSource: () => "kickdb" as const,
   storeSize: async () => null,
+  ownData: async () => [],
+  shopHtml: async () => null,
+  styleWeb: async () => [],
 };
 
 const kickProduct = (variants: any[]) => ({
@@ -423,3 +427,87 @@ describe("styleFromShopSku", () => {
   });
 });
 
+
+describe("searches everywhere (22.12: a scan must not give up before the screen gets the answer)", () => {
+  const ownShoe = {
+    source: "ONLINE" as const,
+    origin: "Commande Galaxus",
+    gtin: GTIN,
+    brand: null,
+    name: "Nike Total 90",
+    styleCode: null,
+    colorway: null,
+    sizeSystem: "EU",
+    sizeLabel: "EU 48.5",
+    sizeEu: "48.5",
+    sizeUs: null,
+    imageUrl: null,
+    kickdbVariantId: null,
+    supplierVariantId: null,
+  };
+
+  it("a barcode in one of our own tables (a Galaxus order) answers before any network source is asked", async () => {
+    const kick = vi.fn(noKickGtin);
+    const shop = vi.fn(noShop);
+    const found = await lookupGtinOnline(GTIN, { ...missOnline, ownData: async () => [ownShoe], kickdbByGtin: kick, shopifyByGtin: shop as any });
+    expect(found[0]).toMatchObject({ name: "Nike Total 90", sizeEu: "48.5", origin: "Commande Galaxus" });
+    expect(kick).not.toHaveBeenCalled();
+    expect(shop).not.toHaveBeenCalled();
+  });
+
+  it("the deadline returns what was found by then (a sizeless shoe), never an error, when a source hangs", async () => {
+    const sizeless = { ...ownShoe, name: "Air Jordan 1 Retro High OG", sizeSystem: null, sizeLabel: null, sizeEu: null };
+    const t0 = Date.now();
+    const found = await lookupGtinOnline(
+      GTIN,
+      { ...missOnline, ownData: async () => [sizeless], kickdbByGtin: () => new Promise(() => undefined) },
+      { deadlineMs: 150 }
+    );
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    expect(found[0]).toMatchObject({ name: "Air Jordan 1 Retro High OG", sizeLabel: null });
+  });
+
+  it("Google and Barcodes.gg run together: a slow Google costs no extra wait once Barcodes.gg knows the size", async () => {
+    let googleStarted = 0;
+    let barcodesStarted = 0;
+    const found = await lookupGtinOnline(GTIN, {
+      ...missOnline,
+      brandPage: () => {
+        googleStarted = Date.now();
+        return new Promise((resolve) => setTimeout(() => resolve({ ok: false, brand: null, styleCode: null, url: null, evidence: [], results: [] } as any), 80));
+      },
+      barcodesGg: async () => {
+        barcodesStarted = Date.now();
+        return { product: { product_name: "Air Jordan 1 Retro High OG", product_brand: "Jordan" }, barcode: { product_size: { eu: "42", us: "8.5" } } };
+      },
+    });
+    expect(barcodesStarted - googleStarted).toBeLessThan(40);
+    expect(found[0]).toMatchObject({ name: "Air Jordan 1 Retro High OG", sizeEu: "42", origin: "Barcodes.gg" });
+  });
+
+  it("opens the shop page Google named and keeps size, photo and a clean title (Nike Park III shorts)", async () => {
+    const html = `<script type="application/ld+json">[{"@type":"ProductGroup","name":"Šortky Nike Dri-FIT Park III","productID":"hv8291-100","brand":{"name":"Nike"},"color":"white","image":["https://img.example/park.png"],"hasVariant":[{"@type":"Product","gtin":"198488483238","offers":{"url":"https://shop.example/p?size=m"}}]}]</script>`;
+    const found = await lookupGtinOnline("198488483238", {
+      ...missOnline,
+      brandPage: async () => ({
+        ok: false,
+        brand: "nike",
+        styleCode: "HV8291-100",
+        url: null,
+        evidence: [],
+        results: [{ link: "https://www.sportli.sk/tovar/x", title: "Šortky Nike Dri-FIT Park III hv8291-100 Veľkosť M", snippet: "EAN: 198488483238" }],
+      }) as any,
+      styleWeb: async () => [{ link: "https://11teamsports.ie/p/nike-park-iii-short-hv8291-100", title: "Shorts Nike Dri-FIT Park III" }],
+      shopHtml: async (url) => (url.includes("11teamsports") ? html : null),
+    });
+    expect(found[0]).toMatchObject({
+      source: "ONLINE",
+      origin: "Boutique en ligne",
+      name: "Nike Dri-FIT Park III White",
+      styleCode: "HV8291-100",
+      sizeLabel: "M",
+      imageUrl: "https://img.example/park.png",
+      gtin: "198488483238",
+    });
+  });
+});

@@ -7,7 +7,7 @@ import type { LocationSummary, UnitSummary } from "@/lib/warehouse/types";
 import type { CaseDetail } from "@/lib/warehouse/cases";
 import type { ScanResolution } from "@/lib/warehouse/units";
 import type { SecondOpinion } from "@/lib/warehouse/gtinSecondOpinion";
-import { isWhError, newOpKey, whGet, whPost } from "../_lib/api";
+import { isWhError, newOpKey, whGet, whPost, SCAN_TIMEOUT_MS } from "../_lib/api";
 import { useWarehouse } from "../_lib/context";
 import { LOCATION_KIND_LABELS, exceptionLabel, itemTitle, plural } from "../_lib/format";
 import { PendingGestureCard, useGesture } from "../_lib/gesture";
@@ -344,7 +344,7 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
       flow.notify("error", "Boîte en cours : terminez-la avant le prochain scan. Rien n'a été créé.");
       return;
     }
-    const res = await whGet<ScanResolution>("scan", { code });
+    const res = await whGet<ScanResolution>("scan", { code }, { timeoutMs: SCAN_TIMEOUT_MS });
 
     if (stockTake && session && res.kind === "LOCATION" && res.location.id === session.locationId) {
       // Scanning the level again proves where the operator stands: it resumes a count left idle
@@ -492,13 +492,17 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
       case "UNKNOWN": {
         // Lock until « Annuler cette boîte » — a follow-up wedge read must not count the next pair.
         const digits = code.replace(/\D/g, "");
+        // Typed text (a model, a reference such as HV8291-100): not a code, a search. It starts right away, everywhere.
+        const typed = res.kind === "UNKNOWN" && /[a-z]/i.test(code) && code.trim().length >= 3 ? code.trim() : undefined;
         setIdent({
           step: "unknown",
           gtin: digits.length >= 8 && digits.length <= 14 ? digits : null,
           checksumValid: true,
-          liveLookup: "MISS",
+          liveLookup: typed ? undefined : "MISS",
+          query: typed,
         });
-        flow.notify("error", res.hint, `Code lu : ${code}`);
+        if (typed) flow.notify("warn", `Recherche de « ${typed} » : catalogue, nos achats et commandes, Google.`, "Choisissez la variante dans la liste.");
+        else flow.notify("error", res.hint, `Code lu : ${code}`);
         return;
       }
     }

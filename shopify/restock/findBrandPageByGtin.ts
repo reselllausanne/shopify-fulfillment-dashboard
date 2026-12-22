@@ -394,7 +394,7 @@ function sizeFromBlob(text: string): ExtractedSize {
   const euUs = text.match(/\b((?:EU|EUR|FR|US)\s*\d{1,2}(?:[.,]\d)?(?:\s*[123]\/[23])?[CYW]?)\b/i);
   if (euUs) return normalizeSizeToken(euUs[1]);
   // 3. Labeled size ("Size M", "Taille 42", "Größe XL", "Size: 10")
-  const labeled = text.match(/\b(?:size|taille|gr[oö][ßs]e|pointure|rozmiar|taglia|talla|tamanho|maat|storlek|st[øo]rrelse|koko|velikost|m[ée]ret)\s*[,:#]?\s*(XXS|XS|S\/M|M\/L|L\/XL|S-M|M-L|L-XL|XXL|2XL|3XL|XL|S|M|L|ONE\s*SIZE|TAILLE\s*UNIQUE|\d{2}(?:[.,]\d)?(?:\s*-\s*\d{2})?)\b/i);
+  const labeled = text.match(/\b(?:size|taille|gr[oö][ßs]e|pointure|rozmiar|taglia|talla|tamanho|maat|storlek|st[øo]rrelse|koko|velikost|ve[lľ]kos[tť]|m[ée]ret)\s*[,:#]?\s*(XXS|XS|S\/M|M\/L|L\/XL|S-M|M-L|L-XL|XXL|2XL|3XL|XL|S|M|L|ONE\s*SIZE|TAILLE\s*UNIQUE|\d{2}(?:[.,]\d)?(?:\s*-\s*\d{2})?)\b/i);
   if (labeled) {
     const val = labeled[1].trim();
     if (/^\d{2}(?:[.,]\d)?$/.test(val) && Number(val.replace(",", ".")) >= 30 && Number(val.replace(",", ".")) <= 52) {

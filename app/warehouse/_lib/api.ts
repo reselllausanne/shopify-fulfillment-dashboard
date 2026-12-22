@@ -121,6 +121,11 @@ type RequestOptions = {
 };
 
 const DEFAULT_TIMEOUT_MS = 25_000;
+/**
+ * A scan of an unknown barcode searches every source (our tables, StockX, Shopify, Google, Barcodes.gg) for up to 30 s
+ * on the server: the screen waits longer, so the answer is shown instead of a timeout.
+ */
+export const SCAN_TIMEOUT_MS = 45_000;
 
 async function request<T>(method: "GET" | "POST" | "PATCH", path: string, body: unknown, opts: RequestOptions = {}, attempt = 0): Promise<T> {
   const headers: Record<string, string> = { accept: "application/json" };
