@@ -6,17 +6,17 @@
  *
  * COGS: Essentials 40 all-in, Crocs Lightning McQueen 35, Bape 40, AP×Travis 41, boxers 20,
  * Arc'teryx Eden/Arctic Silk beanies 40, Nike Tech grey 49.
- * Sell prices stay fixed (Essentials tee/shorts 59/89, hoodies 129/169, Bape 69/99, AP×Travis 89/109, boxers 49/69).
+ * Sell prices stay fixed (Essentials tee/shorts 69/89, hoodies 69/169 (owner 2026-12-22), Bape 69/99, AP×Travis 89/109, boxers 49/69).
  * Never StockX −30% soldes / never soldes-48h collection (`delivery_48h`).
  */
 
-/** Essentials in-stock Shopify sell price (CHF). Never overwritten by StockX. */
-export const ESSENTIALS_SELL_CHF = 59;
+/** Essentials in-stock Shopify sell price (CHF). Never overwritten by StockX. Owner 2026-12-22: every Essentials 69. */
+export const ESSENTIALS_SELL_CHF = 69;
 /** Essentials express metafield price (CHF). Never overwritten by StockX. */
 export const ESSENTIALS_EXPRESS_CHF = 89;
 
-/** Light Heather + FW24 Black hoodies — Shopify shelf 129, express 169. */
-export const ESSENTIALS_HOODIE_SELL_CHF = 129;
+/** Light Heather + FW24 Black hoodies — Shopify shelf 69 (owner 2026-12-22, was 129), express 169. */
+export const ESSENTIALS_HOODIE_SELL_CHF = 69;
 export const ESSENTIALS_HOODIE_EXPRESS_CHF = 169;
 /** Galaxus invoice. Sync job writes this, never the Shopify 129. */
 export const ESSENTIALS_HOODIE_GALAXUS_EX_VAT_CHF = 69;
@@ -50,7 +50,7 @@ export type InStockFixedPriceConfig = {
   costChf: number;
   label: string;
   matchReason: string;
-  /** Shopify sell price when this lane is listed (Essentials = 59). */
+  /** Shopify sell price when this lane is listed (Essentials = 69). */
   sellChf?: number;
   /** Shopify custom.express_price when this lane is listed (Essentials = 89). */
   expressChf?: number;
@@ -99,7 +99,7 @@ export const IN_STOCK_FIXED_PRICE_RULES: InStockFixedPriceRule[] = [
     noExpress: true,
     galaxusExVatChf: ESSENTIALS_HOODIE_GALAXUS_EX_VAT_CHF,
     label: "Essential Hoodie (in stock)",
-    matchReason: "Essential Hoodie (Shopify 129, Galaxus 69)",
+    matchReason: "Essential Hoodie (Shopify 69, Galaxus 69)",
     productIds: [
       "15139794682242", // Fleece Hoodie Light Heather Gray
       "15139794616706", // Fleece Hoodie (FW24) Black
@@ -116,7 +116,7 @@ export const IN_STOCK_FIXED_PRICE_RULES: InStockFixedPriceRule[] = [
     sellChf: ESSENTIALS_SELL_CHF,
     expressChf: ESSENTIALS_EXPRESS_CHF,
     label: "Essential T-Shirt (in stock)",
-    matchReason: "Essential T-Shirt (fixed 59/89, cost 40)",
+    matchReason: "Essential T-Shirt (fixed 69/89, cost 40)",
     productIds: [
       "15340411617666", // Tee Stretch Limo SS22
       "15349630501250", // Tee Light Oatmeal (SS22)
@@ -135,7 +135,7 @@ export const IN_STOCK_FIXED_PRICE_RULES: InStockFixedPriceRule[] = [
     sellChf: ESSENTIALS_SELL_CHF,
     expressChf: ESSENTIALS_EXPRESS_CHF,
     label: "Essential Shorts (in stock)",
-    matchReason: "Essential Shorts (fixed 59/89, cost 40)",
+    matchReason: "Essential Shorts (fixed 69/89, cost 40)",
     productIds: [
       "15340410732930", // Shorts Stretch Limo (SS22)
       "15340410831234", // Shorts Dark Oatmeal (SS22)
@@ -338,7 +338,7 @@ export function resolveInStockFixedPrice(input: {
   };
 }
 
-/** True when rule is Essentials lane (fixed 59 / express 89). */
+/** True when rule is Essentials lane (fixed 69 / express 89). */
 export function isEssentialsFixedSellRule(rule: InStockFixedPriceConfig | null | undefined): boolean {
   return rule?.sellChf === ESSENTIALS_SELL_CHF && rule?.expressChf === ESSENTIALS_EXPRESS_CHF;
 }

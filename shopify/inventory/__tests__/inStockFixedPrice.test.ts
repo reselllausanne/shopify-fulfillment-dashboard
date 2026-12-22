@@ -5,35 +5,35 @@ import {
 } from "@/shopify/inventory/inStockFixedPrice";
 
 describe("inStockFixedPrice", () => {
-  it("resolves Essentials tee by productId with fixed COGS and sell 59/89", () => {
+  it("resolves Essentials tee by productId with fixed COGS and sell 69/89", () => {
     const r = resolveInStockFixedPrice({ productId: "15340411617666" });
     expect(r?.costChf).toBe(40);
-    expect(r?.sellChf).toBe(59);
+    expect(r?.sellChf).toBe(69);
     expect(r?.expressChf).toBe(89);
     expect(r?.label).toMatch(/T-Shirt/i);
   });
 
-  it("resolves Essentials shorts by title with fixed COGS and sell 59/89", () => {
+  it("resolves Essentials shorts by title with fixed COGS and sell 69/89", () => {
     const r = resolveInStockFixedPrice({
       title: "Essentials Shorts Stretch Limo (SS22)",
     });
     expect(r?.costChf).toBe(40);
-    expect(r?.sellChf).toBe(59);
+    expect(r?.sellChf).toBe(69);
     expect(r?.expressChf).toBe(89);
   });
 
-  it("resolves Light Heather hoodie by SKU base with fixed COGS and sell 129/169", () => {
+  it("resolves Light Heather hoodie by SKU base with fixed COGS and sell 69/169", () => {
     const r = resolveInStockFixedPrice({ sku: "192HO246258F-M" });
     expect(r?.costChf).toBe(40);
-    expect(r?.sellChf).toBe(129);
+    expect(r?.sellChf).toBe(69);
     expect(r?.expressChf).toBeUndefined();
     expect(r?.noExpress).toBe(true);
     expect(r?.galaxusExVatChf).toBe(69);
   });
 
-  it("resolves FW24 Black hoodie by SKU base with sell 129/169", () => {
+  it("resolves FW24 Black hoodie by SKU base with sell 69/169", () => {
     const r = resolveInStockFixedPrice({ sku: "192HO246250F-S" });
-    expect(r?.sellChf).toBe(129);
+    expect(r?.sellChf).toBe(69);
     expect(r?.noExpress).toBe(true);
   });
 
@@ -84,7 +84,7 @@ describe("inStockFixedPrice", () => {
       title: "Essentials Fear of God Jersey Crewneck T-Shirt Black (XS)",
       sku: "125HO244360F",
     });
-    expect(r?.sellChf).toBe(59);
+    expect(r?.sellChf).toBe(69);
     expect(r?.expressChf).toBe(89);
   });
 
