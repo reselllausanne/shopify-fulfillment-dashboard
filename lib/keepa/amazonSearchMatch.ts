@@ -16,8 +16,8 @@ const words = (s: string) =>
     .filter((w) => w.length >= 2);
 
 /**
- * A result is our model when its title carries the brand, the first model word after the brand and any model
- * number among the next two words ("Nike Air Max 270 Black" → "air", "270"; "UGG Lowmel Sand" → "lowmel").
+ * A result is our model when its title carries the brand, the first model word after the brand and every model
+ * or set number of the name ("Nike Air Max 270 Black" → "air", "270"; "LEGO … Set 10280" → "10280").
  * Colours get translated on Amazon, so they never count. Titles glue words ("LowmelSneaker"), so words are
  * looked for inside the squashed title.
  */
@@ -26,7 +26,8 @@ export function matchesModel(name: string, brand: string, title: string): boolea
   const brandWords = words(brand);
   if (!brandWords.length || !brandWords.every((w) => t.includes(w))) return false;
   const model = words(searchQueryFor(name)).filter((w) => !brandWords.includes(w));
-  const key = model.length ? [model[0], ...model.slice(1, 3).filter((w) => /\d/.test(w))] : [];
+  // Model and set numbers ("270", "990v6", LEGO "10280") must match wherever they sit in the name.
+  const key = model.length ? [model[0], ...model.slice(1).filter((w) => /\d/.test(w))] : [];
   return key.length > 0 && key.every((w) => t.includes(w));
 }
 

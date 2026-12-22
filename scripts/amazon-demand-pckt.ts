@@ -113,7 +113,9 @@ async function main() {
     const bought = hits.map((h) => parseBoughtLastMonth(h.bought_last_month)).filter((n): n is number => n != null);
     const prices = hits.map((h) => h.price ?? 0).filter((p) => p > 0).sort((a, b) => a - b);
     const low = prices[0];
-    const margin = low ? amazonMargin({ priceInclVat: low, vatRate: vat, referralFeeRate: 0.15, chfPerUnit: chfPerEur, costChf: m.minCostChf }) : null;
+    // Median, not lowest: the lowest card is often a kids size or a different item.
+    const mid = prices.length ? prices[Math.floor(prices.length / 2)] : undefined;
+    const margin = mid ? amazonMargin({ priceInclVat: mid, vatRate: vat, referralFeeRate: 0.15, chfPerUnit: chfPerEur, costChf: m.minCostChf }) : null;
     return {
       brand: m.brand,
       model: m.name,
@@ -126,7 +128,7 @@ async function main() {
       boughtLastMonth: bought.reduce((s, n) => s + n, 0) || "",
       amazonLowPrice: low ?? "",
       amazonMedianPrice: prices.length ? prices[Math.floor(prices.length / 2)] : "",
-      marginAtLowChf: margin?.marginChf ?? "",
+      marginAtMedianChf: margin?.marginChf ?? "",
       topTitle: hits[0]?.title?.slice(0, 120) ?? "",
       searched: cache.has(searchQueryFor(m.name)) ? "yes" : "no",
     };
@@ -141,7 +143,7 @@ async function main() {
     notOnAmazon: searched.length - found.length,
     withBoughtBadge: withDemand.length,
     boughtLastMonthTotal: withDemand.reduce((s, r) => s + Number(r.boughtLastMonth), 0),
-    profitableAtLowestPrice: found.filter((r) => typeof r.marginAtLowChf === "number" && r.marginAtLowChf >= 15).length,
+    profitableAtMedianPrice: found.filter((r) => typeof r.marginAtMedianChf === "number" && r.marginAtMedianChf >= 15).length,
   };
   writeFileSync(join(OUT, `pckt-amazon-${DOMAIN.toLowerCase()}.csv`), toCsv(rows));
   writeFileSync(join(OUT, `pckt-summary-${DOMAIN.toLowerCase()}.json`), JSON.stringify(summary, null, 2));
