@@ -21,7 +21,8 @@ describe("computeExlibrisLandedCost", () => {
     expect(cost?.shippingChf).toBe(5);
     expect(cost?.landedChf).toBe(6.9);
     expect(cost?.marginMode).toBe("min_abs_floor");
-    expect(cost?.sellPriceChf).toBe(9.9);
+    // f858fb49: buy < CHF 10 sells at least landed + 5 (cheap floor), not landed + 3.
+    expect(cost?.sellPriceChf).toBe(11.9);
   });
 });
 
