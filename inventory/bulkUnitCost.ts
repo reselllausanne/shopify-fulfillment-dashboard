@@ -41,6 +41,13 @@ export const BULK_UNIT_COST_RULES: BulkUnitCostRule[] = [
   // Galaxus names ("Crocs Classic Clog Lightning McQueen (45, 46)") miss the fixed-price lane title.
   { label: "Crocs Lightning McQueen", costChf: 35, title: /\bcrocs\b.*\blightning mcqueen\b/i },
   { label: "Nike basketball backpack black HM9965-010", costChf: 69, gtins: ["198480965312"] },
+  {
+    label: "Alo Yoga Iconic Shopper Tote Grey Tiedye",
+    costChf: 69,
+    gtins: ["884913527317"],
+    from: "2026-11-01",
+    warehouseOnly: true,
+  },
   { label: "Nike Therma-FIT hood black", costChf: 10, gtins: ["887791072221"] },
 ];
 

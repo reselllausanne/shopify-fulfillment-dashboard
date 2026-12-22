@@ -44,12 +44,6 @@ vi.mock("@/galaxus/stx/buyingOrdersCache", () => ({
   getCachedStockxBuyingOrders: vi.fn().mockResolvedValue({ nodes: [], fromCache: true, durationMs: 0 }),
 }));
 
-const fetchDetails = vi.hoisted(() => vi.fn());
-vi.mock("@/galaxus/stx/stockxClient", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/galaxus/stx/stockxClient")>()),
-  fetchStockxBuyOrderDetailsFull: fetchDetails,
-}));
-
 import { autoLinkUnclaimedStockxBuysForGalaxusOrder } from "@/galaxus/orders/autoLinkStockxBuys";
 
 const buyNode = {
@@ -66,7 +60,6 @@ const buyNode = {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  fetchDetails.mockResolvedValue({ order: { payment: { settledAmount: { value: "128.13", currency: "CHF" } } } });
   mocks.resolveOrder.mockResolvedValue({
     id: "gx-db-1",
     galaxusOrderId: "215509412",
@@ -137,16 +130,10 @@ describe("Galaxus auto-link vs Shopify claims", () => {
     expect(mocks.gxMatchUpsert).not.toHaveBeenCalled();
   });
 
-  it("records the amount really paid (fees included), not the list ask", async () => {
-    await run();
-    expect(fetchDetails).toHaveBeenCalledWith("t", { chainId: "chain-8047", orderId: "ord-8047" });
-    expect(mocks.gxMatchUpsert.mock.calls[0][0].create.stockxAmount).toBe(128.13);
-  });
-
-  it("falls back on the all-in estimate when StockX refuses the order page", async () => {
-    fetchDetails.mockRejectedValue(new Error("429"));
+  it("records the all-in estimate, not the bare list ask, and leaves the unit to be settled", async () => {
     const res = await run();
     expect(res.linked).toBe(1);
     expect(mocks.gxMatchUpsert.mock.calls[0][0].create.stockxAmount).toBe(127.5);
+    expect(mocks.linkUnit.mock.calls[0][0].stockxSettledAmount).toBeNull();
   });
 });

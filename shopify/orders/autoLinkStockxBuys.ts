@@ -728,6 +728,19 @@ export async function runShopifyStockxAutoLinkSweep(
     }
 
     try {
+      // The list gives the bare ask for recent buys: read the amount really paid, fees included.
+      // Done before the claim checks, so that nothing slow sits between them and the write.
+      const buyToken = tokenByBuy.get(stockxOrderNumber) ?? options?.token ?? null;
+      const paid = await resolvePaidAmount(
+        {
+          chainId: pick.supplier.chainId,
+          orderId: pick.supplier.orderId,
+          amount: pick.suggestedCost,
+          currencyCode: pick.supplier.currencyCode,
+        },
+        buyToken ? (params) => fetchStockxBuyOrderDetailsFull(buyToken, params) : null
+      );
+
       const existing = await prisma.orderMatch.findUnique({
         where: { shopifyLineItemId: lineItemGid },
         select: { id: true, stockxOrderNumber: true },
@@ -752,17 +765,6 @@ export async function runShopifyStockxAutoLinkSweep(
         continue;
       }
 
-      // The list gives the bare ask for recent buys: read the amount really paid, fees included.
-      const buyToken = tokenByBuy.get(stockxOrderNumber) ?? options?.token ?? null;
-      const paid = await resolvePaidAmount(
-        {
-          chainId: pick.supplier.chainId,
-          orderId: pick.supplier.orderId,
-          amount: pick.suggestedCost,
-          currencyCode: pick.supplier.currencyCode,
-        },
-        buyToken ? (params) => fetchStockxBuyOrderDetailsFull(buyToken, params) : null
-      );
       const supplierCost = paid?.amount ?? pick.suggestedCost;
       const matchReasons = JSON.stringify([...pick.reasons, `COST_${(paid?.source ?? "list").toUpperCase()}`]);
       const marginAmount = Number((revenue - supplierCost).toFixed(2));

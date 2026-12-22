@@ -17,6 +17,7 @@ describe("resolveBulkUnitCost", () => {
     expect(cost("UGG Classic Mini II Boot Black (Women's) (38)")).toBe(90);
     expect(cost("", { gtin: "198480965312" })).toBe(69);
     expect(cost("", { gtin: "00887791072221" })).toBe(10);
+    expect(cost("Alo Yoga Iconic Shopper Tote Bag Grey Tiedye", { gtin: "884913527317" })).toBe(69);
     expect(cost("Arc'teryx Bird Head", { gtin: "623555527589" })).toBe(40);
     expect(cost("Crocs Lightning McQueen (42)")).toBe(35);
     expect(cost("Crocs Classic Clog Lightning McQueen (45, 46)")).toBe(35);
@@ -30,6 +31,8 @@ describe("resolveBulkUnitCost", () => {
     expect(cost("UGG Lowmel Chestnut", { soldAt: "2026-10-31" })).toBeNull();
     expect(cost("UGG Lowmel Chestnut", { soldAt: null })).toBeNull();
     expect(cost("UGG Lowmel Chestnut", { deliveryType: "direct_delivery" })).toBeNull();
+    expect(cost("Alo Yoga Tote", { gtin: "884913527317", deliveryType: "direct_delivery" })).toBeNull();
+    expect(cost("Alo Yoga Alo Accolade 1/4 Zip Pullover Black (M)", { gtin: "191677498570" })).toBeNull();
   });
   it("does not turn a bulk model into a fixed-price lane (price, stock link, StockX buy)", () => {
     expect(isInStockFixedPriceProduct({ title: "UGG Lowmel Chestnut (Women's)" })).toBe(false);

@@ -8,11 +8,10 @@ import {
 import { applyStockxDetailsToDecathlonMatchFields } from "@/decathlon/stx/manualStockxEnrich";
 import {
   extractStockxVariantId,
-  fetchStockxBuyOrderDetailsFull,
   synthesizeBuyOrderDetailsFromListNode,
   type StockxBuyingNode,
 } from "@/galaxus/stx/stockxClient";
-import { resolvePaidAmount } from "@/galaxus/stx/paidAmount";
+import { paidAmountFromList } from "@/galaxus/stx/paidAmount";
 import { getCachedStockxBuyingOrders } from "@/galaxus/stx/buyingOrdersCache";
 import {
   computeCausalTimeDiffHours,
@@ -263,7 +262,7 @@ export async function autoLinkUnclaimedStockxBuysForGalaxusOrder(
       .sort((a, b) => (a.timeDiff ?? 0) - (b.timeDiff ?? 0));
 
     let searchFrom = 0;
-    for (const { node, token } of candidates) {
+    for (const { node } of candidates) {
       const unitIndex = nextUnlinkedUnitIndex(String(line.id), qty, existingMatches, searchFrom);
       if (unitIndex == null) break;
 
@@ -297,8 +296,9 @@ export async function autoLinkUnclaimedStockxBuysForGalaxusOrder(
         continue;
       }
 
-      // The list gives the bare ask for recent buys: read the amount really paid, fees included.
-      const paid = await resolvePaidAmount(node, (params) => fetchStockxBuyOrderDetailsFull(token, params));
+      // The list gives the bare ask for recent buys: the match gets the all-in estimate, and the unit keeps
+      // no settled amount, so the linked-unit refresh reads the amount really paid (no extra call here).
+      const paid = paidAmountFromList(node.amount, node.currencyCode);
       const stockxAmount = paid?.amount ?? null;
 
       const linkResult = await linkOldestPendingStxUnit({
@@ -310,7 +310,7 @@ export async function autoLinkUnclaimedStockxBuysForGalaxusOrder(
         awb: auto.stockxAwb,
         etaMin: auto.stockxEstimatedDelivery,
         etaMax: auto.stockxLatestEstimatedDelivery,
-        stockxSettledAmount: stockxAmount,
+        stockxSettledAmount: paid?.source === "estimated" ? null : stockxAmount,
         stockxSettledCurrency: auto.stockxCurrencyCode,
         allowMissingEta: true,
       });
