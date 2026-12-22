@@ -233,11 +233,12 @@ export default function AubonneScannerPage() {
       <div className="max-w-xl mx-auto space-y-4">
         <header className="flex items-end justify-between gap-2">
           <div>
-            <a href="/aubonne" className="text-sm text-zinc-400 hover:text-white">
-              Aubonne
+            <a href="/admin" className="text-sm text-zinc-400 hover:text-white">
+              Admin
             </a>
-            <h1 className="text-xl font-semibold">Scanner Aubonne</h1>
+            <h1 className="text-xl font-semibold">Scanner magasin</h1>
             <p className="text-xs text-zinc-400">
+              N&apos;importe quel magasin : scanne la boîte, tape le prix de l&apos;étiquette.{" "}
               {warm === "loading" ? "Chargement de nos ventes…" : warm === "ready" ? "Nos ventes 180 j sont chargées." : "Ventes non chargées : le premier scan sera plus lent."}
             </p>
           </div>
@@ -295,8 +296,13 @@ export default function AubonneScannerPage() {
                 </div>
                 {size ? (
                   <div className="mt-1 text-sm">
-                    EU {size.sizeEu ?? "?"} ·{" "}
-                    <span className={LEVEL[size.level ?? ""] ?? "text-zinc-400"}>{size.level ? `Nike ${size.level}` : "pas vu par notre scan"}</span>
+                    EU {size.sizeEu ?? "?"}
+                    {size.level ? (
+                      <>
+                        {" · "}
+                        <span className={LEVEL[size.level] ?? "text-zinc-400"}>Aubonne {size.level}</span>
+                      </>
+                    ) : null}
                     {size.ownedUnits > 0 ? <span className="text-amber-300"> · déjà {size.ownedUnits} chez nous</span> : null}
                   </div>
                 ) : (
@@ -315,6 +321,24 @@ export default function AubonneScannerPage() {
                 className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-3 text-2xl font-semibold"
               />
             </label>
+
+            {size ? (
+              <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded border border-zinc-800 bg-zinc-950/60 p-2 text-sm">
+                <dt className="text-zinc-400">StockX, achat</dt>
+                <dd className="text-right">
+                  {chf(size.stockxCostChf)}
+                  {size.stockxCostChf != null && !size.stockxLive ? <span className="text-amber-300"> (sans offre)</span> : null}
+                </dd>
+                <dt className="text-zinc-400">Galaxus, notre prix (HT)</dt>
+                <dd className="text-right">{chf(size.resale.sellExVatChf)}</dd>
+                <dt className="text-zinc-400">Galaxus, en ligne aujourd&apos;hui</dt>
+                <dd className="text-right">{size.ours.galaxusChf != null ? `${chf(size.ours.galaxusChf)} · stock ${size.ours.galaxusStock ?? "?"}` : <span className="text-zinc-500">pas listée</span>}</dd>
+                <dt className="text-zinc-400">Site, en ligne aujourd&apos;hui</dt>
+                <dd className="text-right">{size.ours.shopifyChf != null ? `${chf(size.ours.shopifyChf)} · stock ${size.ours.shopifyStock ?? "?"}` : <span className="text-zinc-500">pas listée</span>}</dd>
+                <dt className="text-zinc-400">Nous laisse avant l&apos;achat</dt>
+                <dd className="text-right font-medium">{chf(size.resale.netRevenueChf)}</dd>
+              </dl>
+            ) : null}
 
             {size && verdict ? (
               <>
