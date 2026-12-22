@@ -354,7 +354,7 @@ describe("convergeVariant — 48h/soldes coupled to liquidation lock", () => {
     expect(result.changes.some((c) => c.includes("67"))).toBe(false);
   });
 
-  it("Essential Hoodie warehouse stock — hard-locks 69 retail (owner 2026-12-22)", async () => {
+  it("Essential Hoodie warehouse stock — hard-locks 129 retail, never 59/89", async () => {
     mockedStxFindFirst.mockResolvedValue({
       id: "sv-hoodie",
       supplierVariantId: "stx_hoodie",
@@ -402,7 +402,7 @@ describe("convergeVariant — 48h/soldes coupled to liquidation lock", () => {
     });
     expect(priceWrites.some((call) => {
       const vars = call[1] as { variants?: Array<{ price?: string; compareAtPrice?: string | null }> };
-      return vars?.variants?.[0]?.price === "69.00" && vars?.variants?.[0]?.compareAtPrice == null;
+      return vars?.variants?.[0]?.price === "129.00" && vars?.variants?.[0]?.compareAtPrice == null;
     })).toBe(true);
     expect(mockedWrite48h).toHaveBeenCalledWith("gid://shopify/ProductVariant/1", false);
     expect(mockedGraphQL.mock.calls.some((c) => String(c[0]).includes("soldes_48h"))).toBe(true);

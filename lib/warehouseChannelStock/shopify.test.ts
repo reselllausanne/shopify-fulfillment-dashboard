@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Query } from "./load";
-import { needsPush, orderChanges, resolveDue, retryDue, runWarehouseShopifyLeg, type ShopifyChange, type ShopifyWriter } from "./shopify";
+import { needsPush, orderChanges, resolveDue, retryDue, runWarehouseShopifyLeg, siteKeepsOwnPrice, type ShopifyChange, type ShopifyWriter } from "./shopify";
 
 const BUSSIGNY = "gid://shopify/Location/1";
 
@@ -140,6 +140,27 @@ describe("warehouse → Shopify: one pass", () => {
     const again = await runWarehouseShopifyLeg({ ...w, bussignyLocationId: BUSSIGNY, env: live });
     expect(again).toMatchObject({ pending: 0, applied: 0 });
     expect(w.applied).toHaveLength(1);
+  });
+
+  it("Essentials: Galaxus gets the warehouse 69, the site keeps its 129 (quantity and flags still written)", async () => {
+    const w = world({ table: [row({ name: "Fear of God Essentials Fleece Hoodie Light Heather Gray", priceChf: 69 })], known: [{ gtin: "196149312345", ...V }] });
+    const r = await runWarehouseShopifyLeg({ ...w, bussignyLocationId: BUSSIGNY, env: live });
+    expect(r).toMatchObject({ applied: 1, failed: 0 });
+    expect(w.applied[0]).toMatchObject({ target: { qty: 1, priceChf: 69 }, setPrice: false });
+    // A later price move on the warehouse side still never rewrites the site price.
+    const w2 = world({ table: [row({ name: "Fear of God Essentials Fleece Hoodie Light Heather Gray", priceChf: 59 })], known: [{ gtin: "196149312345", ...V }],
+      states: [{ gtinKey: "196149312345", gtin: "196149312345", variantId: V.variantId, productId: V.productId, inventoryItemId: V.inventoryItemId, resolvedAt: "2026-12-19 10:00:00", qty: 1, priceChf: 69, owner: "OWN", delivery48h: true }] });
+    await runWarehouseShopifyLeg({ ...w2, bussignyLocationId: BUSSIGNY, env: live });
+    expect(w2.applied[0]).toMatchObject({ target: { priceChf: 59 }, setPrice: false });
+  });
+
+  it("which products keep their own site price", () => {
+    expect(siteKeepsOwnPrice({ name: "Fear of God Essentials Fleece Essential Sweatpant (FW24) Black", gtin: "1" }, null)).toBe(true);
+    expect(siteKeepsOwnPrice({ name: "Essentials Shorts Light Oatmeal (SS22)", gtin: "1" }, null)).toBe(true);
+    expect(siteKeepsOwnPrice({ name: "Bape Tee", gtin: "1" }, "gid://shopify/Product/15139794682242")).toBe(true); // a lane product id
+    expect(siteKeepsOwnPrice({ name: "Birkenstock Arizona Essentials EVA Black", gtin: "1" }, null)).toBe(false);
+    expect(siteKeepsOwnPrice({ name: "Crocs Classic Clog Lightning McQueen", gtin: "1" }, null)).toBe(false); // lane without a site price
+    expect(siteKeepsOwnPrice({ name: "Nike Dunk Low Panda", gtin: "1" }, V.productId)).toBe(false);
   });
 
   it("a variant the location mirror knows without its product is asked to Shopify once, then kept", async () => {
