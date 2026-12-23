@@ -50,6 +50,16 @@ describe("streamCsvToFile matches toCsvBuffer byte-for-byte", () => {
     }
   });
 
+  it("writes one line per row: line breaks inside a text become one space", () => {
+    const csv = toCsvBuffer(headers, [
+      { ProviderKey: "STX_5", Gtin: "5", ProductTitle_de: "Air Max\r\n 90", LongDescription_de: "a\n\nb, c\rd" },
+    ]).toString("utf8");
+    expect(csv.split("\n")).toEqual([
+      "ProviderKey,Gtin,ProductTitle_de,LongDescription_de",
+      'STX_5,5,Air Max 90,"a b, c d"',
+    ]);
+  });
+
   it("derives supplier keys from ProviderKey prefixes", async () => {
     const rows = [
       { ProviderKey: "STX_1", Gtin: "1", ProductTitle_de: "a", LongDescription_de: "" },

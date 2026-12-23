@@ -99,6 +99,25 @@ describe("decideWarehouseCatalog", () => {
     expect(d.whs).toBeNull();
   });
 
+  it("a StockX key Galaxus already sold under keeps the barcode: no new WHS_ key (Galaxus would not activate it)", () => {
+    const d = decideWarehouseCatalog({ ...base, article: article(), siblings: [sibling({ inMaster: false, stock: 13, galaxusSold: 10 })] });
+    expect(d.state).toBe("LIVE");
+    expect(d.liveKey).toBe(`STX_${GTIN}`);
+    expect(d.whs).toBeNull();
+    expect(d.detail).toMatch(/déjà vendue sur Galaxus/);
+  });
+
+  it("a key never sold on Galaxus, or a partner key that sold, does not keep the barcode", () => {
+    for (const s of [
+      sibling({ galaxusSold: 0 }),
+      sibling({ supplierVariantId: `ner_${GTIN}`, providerKey: `NER_${GTIN}`, supplierKey: "ner", galaxusSold: 4 }),
+      sibling({ galaxusSold: 3, price: null }),
+    ]) {
+      const d = decideWarehouseCatalog({ ...base, article: article(), siblings: [s] });
+      expect(d.whs?.providerKey).toBe(`WHS_${GTIN}`);
+    }
+  });
+
   it("a row in the product file but without price/stock lines does not count as live: our row takes over, with its data", () => {
     const d = decideWarehouseCatalog({ ...base, article: article(), siblings: [sibling()] });
     expect(d.state).toBe("WAITING");

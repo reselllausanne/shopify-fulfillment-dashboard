@@ -5,8 +5,9 @@ type CsvValue = string | number | boolean | null | undefined;
 
 function escapeCsvValue(value: CsvValue): string {
   if (value === null || value === undefined) return "";
-  const text = String(value);
-  if (!/[",\n\r]/.test(text)) return text;
+  // Galaxus reads one line per row: a line break inside a text (title, description) becomes a space.
+  const text = String(value).replace(/\s*(?:\r\n|\r|\n)\s*/g, " ");
+  if (!/[",]/.test(text)) return text;
   return `"${text.replace(/"/g, '""')}"`;
 }
 

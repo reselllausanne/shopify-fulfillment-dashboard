@@ -61,6 +61,8 @@ export type SiblingRow = {
   inMaster: boolean;
   inOffer: boolean;
   stockQty: number | null;
+  /** Units Galaxus customers bought under this ProviderKey (GalaxusOrderLine): Galaxus had it in its assortment. */
+  galaxusSold?: number;
 };
 
 export type KickdbFacts = {
@@ -171,6 +173,22 @@ export function isLiveRow(r: Pick<SiblingRow, "inMaster" | "inOffer" | "stockQty
   return r.inMaster && r.inOffer && (r.stockQty ?? 0) > 0;
 }
 
+/**
+ * A StockX row Galaxus has already sold under. Since ~10.09.2026 Galaxus no longer activates a key it did not have
+ * in its assortment (a new WHS_ key stays an empty record, "not present in the Assortment defining file"), so such a
+ * row keeps the barcode even when our own row had taken it: our pairs ride on its key (feedOverlay), as for a live
+ * row. StockX only: that is the key our 48h pairs already ride on; a partner key (NER_, REI_…) routes orders elsewhere.
+ */
+export function isKnownGalaxusCarrier(r: Pick<SiblingRow, "supplierVariantId" | "providerKey" | "mappingGtin" | "price" | "galaxusSold">): boolean {
+  return (
+    /^stx/i.test(r.supplierVariantId) &&
+    /^STX_/i.test(String(r.providerKey ?? "")) &&
+    (r.galaxusSold ?? 0) > 0 &&
+    (r.price ?? 0) > 0 &&
+    isValidGtin(String(r.mappingGtin ?? ""))
+  );
+}
+
 /** The first reason (most pairs) why pairs are not offered, in words. */
 export function topNotSellableReason(skip: Record<string, number>): string | null {
   const top = Object.entries(skip).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1])[0];
@@ -279,6 +297,17 @@ export function decideWarehouseCatalog(input: {
 
   if (liveOther) {
     return { ...base, state: "LIVE", reason: null, detail: `Vendu sous ${liveOther.providerKey} (nos paires passent dessus).`, liveKey: liveOther.providerKey };
+  }
+
+  const knownCarrier = others.find(isKnownGalaxusCarrier) ?? null;
+  if (knownCarrier) {
+    return {
+      ...base,
+      state: "LIVE",
+      reason: null,
+      detail: `Vendu sous ${knownCarrier.providerKey}, fiche déjà vendue sur Galaxus (nos paires passent dessus ; une nouvelle fiche ne serait pas activée).`,
+      liveKey: knownCarrier.providerKey,
+    };
   }
 
   // No other row puts the barcode on Galaxus: our own row must.

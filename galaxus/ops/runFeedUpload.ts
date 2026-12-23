@@ -1,4 +1,5 @@
 import { randomUUID, createHash } from "crypto";
+import { warehouseBarcodeDuplicateKeys } from "@/galaxus/exports/warehouseBarcodeDuplicates";
 import { prisma } from "@/app/lib/prisma";
 import {
   GALAXUS_FEED_UPLOADS_DISABLED,
@@ -168,6 +169,25 @@ function collectProviderKeysFromCsv(csv: string): Set<string> {
     if (key) out.add(key);
   }
   return out;
+}
+
+/** Keys of these CSVs that carry the barcode of one of our in-stock WHS_ rows (warehouseBarcodeDuplicates). */
+async function loadWarehouseBarcodeDuplicateKeys(csvs: string[]): Promise<string[]> {
+  const fileKeys = new Set<string>();
+  for (const csv of csvs) for (const key of collectProviderKeysFromCsv(csv)) fileKeys.add(key);
+  const whsInFiles = [...fileKeys].filter((key) => /^WHS_/i.test(key));
+  if (!whsInFiles.length) return [];
+  try {
+    const rows = await prisma.supplierVariant.findMany({
+      where: { providerKey: { in: whsInFiles }, stock: { gt: 0 } },
+      select: { providerKey: true },
+    });
+    const inStock = new Set(rows.map((r) => String(r.providerKey ?? "")).filter(Boolean));
+    return warehouseBarcodeDuplicateKeys(fileKeys, inStock);
+  } catch (err) {
+    console.warn("[GALAXUS][FEEDS][UPLOAD] warehouse barcode check skipped", err instanceof Error ? err.message : err);
+    return [];
+  }
 }
 
 /** Drop rows whose ProviderKey is not in `keep` (header preserved). */
@@ -499,6 +519,15 @@ export async function runFeedUpload(input: FeedUploadInput): Promise<FeedUploadR
     for (const key of welPokemonOmitKeys) blockedProviderKeys.add(key);
     const stxGateOmitKeys = await loadStxFeedGateProviderKeys();
     for (const key of stxGateOmitKeys) blockedProviderKeys.add(key);
+    // One barcode, one offer: a key carrying the barcode of our in-stock WHS_ row leaves the stock/price files.
+    const warehouseDuplicateKeys = await loadWarehouseBarcodeDuplicateKeys([stockCsv, offerCsv]);
+    if (warehouseDuplicateKeys.length > 0) {
+      for (const key of warehouseDuplicateKeys) blockedProviderKeys.add(key);
+      console.warn("[GALAXUS][FEEDS][UPLOAD] Left out keys whose barcode our warehouse row carries", {
+        count: warehouseDuplicateKeys.length,
+        sample: warehouseDuplicateKeys.slice(0, 10),
+      });
+    }
     const omittedByFeed: Record<string, number> = {};
     if (blockedProviderKeys.size > 0) {
       // Prefer row-level filter + Buffer re-serialize for master-specs (string filter OOMs).

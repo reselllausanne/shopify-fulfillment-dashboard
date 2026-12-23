@@ -228,8 +228,15 @@ export async function runWarehouseCatalogPass(deps: CatalogDeps): Promise<Catalo
     if (sentAt(k) && (offer || !prior.get(k)?.productSentAt)) offerKeys.push(d.whs.providerKey);
   }
   const zero: SiblingRow[] = [];
-  for (const list of siblings.values()) {
-    for (const s of list) if (isWarehouseSupplier({ supplierVariantId: s.supplierVariantId }) && !wanted.has(s.supplierVariantId) && s.stock > 0) zero.push(s);
+  // A barcode our row hands back: the key that takes it gets its stock/price lines now, not at the next full run.
+  const takers: string[] = [];
+  for (const [k, list] of siblings) {
+    for (const s of list) {
+      if (!isWarehouseSupplier({ supplierVariantId: s.supplierVariantId }) || wanted.has(s.supplierVariantId) || s.stock <= 0) continue;
+      zero.push(s);
+      const taker = decisions.get(k)?.liveKey;
+      if (taker && !/^WHS_/i.test(taker)) takers.push(taker);
+    }
   }
 
   if (mode === "live") {
@@ -255,7 +262,7 @@ export async function runWarehouseCatalogPass(deps: CatalogDeps): Promise<Catalo
         report.errors.push(`fichier produit: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
-    const pushKeys = [...new Set([...offerKeys, ...zero.filter((s) => s.inOffer || (s.stockQty ?? 0) > 0).map((s) => String(s.providerKey))])].filter(Boolean);
+    const pushKeys = [...new Set([...offerKeys, ...zero.filter((s) => s.inOffer || (s.stockQty ?? 0) > 0).map((s) => String(s.providerKey)), ...takers])].filter(Boolean);
     if (pushKeys.length && deps.push) {
       try {
         await deps.push(pushKeys);

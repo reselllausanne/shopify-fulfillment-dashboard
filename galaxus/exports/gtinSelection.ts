@@ -116,7 +116,7 @@ type RankableCandidate = {
 /**
  * A warehouse row (WHS_) carries stock only when no other catalogue row puts the barcode on Galaxus
  * (lib/warehouseCatalog): then it wins the barcode in every file, whatever the price, so the product, price and
- * stock files all speak of the same ProviderKey. Out of stock it ranks like any row.
+ * stock files all speak of the same ProviderKey. Out of stock it gives way to any other row.
  */
 const warehouseInStock = (c: RankableCandidate) => Boolean(c.warehouse) && c.stock > 0;
 
@@ -126,6 +126,10 @@ export function isBetterRankable(
   preferInStock: boolean
 ): boolean {
   if (warehouseInStock(candidate) !== warehouseInStock(existing)) return warehouseInStock(candidate);
+  // A warehouse row without pairs never takes a barcode from another row (it exists only to carry our pairs): the
+  // other key stays, and the pairs that come back ride on it.
+  const emptyWarehouse = (c: RankableCandidate) => Boolean(c.warehouse) && c.stock <= 0;
+  if (emptyWarehouse(candidate) !== emptyWarehouse(existing)) return emptyWarehouse(existing);
   if (preferInStock) {
     const existingInStock = existing.stock > 0;
     const candidateInStock = candidate.stock > 0;

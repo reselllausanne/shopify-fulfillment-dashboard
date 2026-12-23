@@ -113,6 +113,10 @@ export async function loadSiblings(q: Query, gtinKeys: string[]): Promise<Map<st
   const stock = new Map(
     (await chunked(keys, (part) => q<any>(`SELECT "providerKey", "rowJson"->>'QuantityOnStock' AS q FROM "GalaxusFeedStockSnapshot" WHERE "providerKey" = ANY($1::text[])`, [part]))).map((r) => [String(r.providerKey), Number(r.q)])
   );
+  // Units Galaxus customers bought under each key: a key Galaxus has sold under is one it activated.
+  const sold = new Map(
+    (await chunked(keys, (part) => q<any>(`SELECT "providerKey", SUM("quantity")::int AS n FROM "GalaxusOrderLine" WHERE "providerKey" = ANY($1::text[]) GROUP BY 1`, [part]))).map((r) => [String(r.providerKey), Number(r.n) || 0])
+  );
   const out = new Map<string, SiblingRow[]>();
   const seen = new Set<string>();
   for (const r of raw) {
@@ -141,6 +145,7 @@ export async function loadSiblings(q: Query, gtinKeys: string[]): Promise<Map<st
       inMaster: pk ? inMaster.has(pk) : false,
       inOffer: pk ? inOffer.has(pk) : false,
       stockQty: pk && stock.has(pk) ? stock.get(pk)! : null,
+      galaxusSold: pk ? (sold.get(pk) ?? 0) : 0,
     };
     out.set(key, [...(out.get(key) ?? []), row]);
   }
