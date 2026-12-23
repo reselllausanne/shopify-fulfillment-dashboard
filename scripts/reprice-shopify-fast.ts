@@ -620,6 +620,23 @@ async function main() {
       )
     ).map((r) => r.id)
   );
+  // Shopify pages that several catalogue products of different lot sizes point to (a single and its
+  // "4x Lot"). A size of such a page is never priced from its stamp: the page is read so the lot-size
+  // guard below sees its real handle. 2026-12-23: a 4x Lot page sold at the single's 155 instead of 362,
+  // the drift pass pushed the single's stamp onto it between two nightly checks.
+  const mixedLotProducts = new Set(
+    (
+      await prisma.$queryRawUnsafe<Array<{ id: string; handles: string[] }>>(
+        `SELECT "shopifyProductId" AS id, array_agg(DISTINCT "shopifyHandle") AS handles
+           FROM "ShopifySyncState"
+          WHERE "syncStatus" = 'synced' AND "shopifyProductId" IS NOT NULL AND "shopifyHandle" IS NOT NULL
+          GROUP BY 1
+         HAVING count(DISTINCT "kickdbProductId") > 1`
+      )
+    )
+      .filter((r) => new Set((r.handles ?? []).map((h) => lotCountFromHandle(h))).size > 1)
+      .map((r) => toProductGid(r.id))
+  );
   let nextIdx = 0;
 
   // ---- Bulk feed: writes are collected here and sent as bulk operations after the walk. ----
@@ -670,8 +687,11 @@ async function main() {
     };
   }
 
-  function canPushFromStamp(bucket: { rows: Row[] }): boolean {
+  function canPushFromStamp(productGid: string, bucket: { rows: Row[] }): boolean {
     if (!NO_READ) return false;
+    // A page shared by a single and a lot: only its real handle says which rows may price it.
+    if (mixedLotProducts.has(productGid)) return false;
+    if (bucket.rows.some((r) => lotCountFromHandle(r.productHandle) > 1)) return false;
     // Two sizes stamped on one Shopify variant: Shopify refuses the whole product
     // ("Duplicated input value"), so read it and let the barcode say which one is right.
     const sizeOfVariant = new Map<string, string>();
@@ -708,7 +728,7 @@ async function main() {
         return;
       }
       productData = { product: { id: productGid, variants: { pageInfo: { hasNextPage: false }, nodes: fromSnapshot } } };
-    } else if (canPushFromStamp(bucket)) {
+    } else if (canPushFromStamp(productGid, bucket)) {
       productsFromStamp += 1;
       // The catalogue join can return one size twice: send each variant once.
       const oncePerVariant = [...new Map(bucket.rows.map((r) => [r.externalVariantId, r])).values()];
@@ -758,11 +778,18 @@ async function main() {
 
     const nodes = productData?.product?.variants?.nodes ?? [];
 
+    let lotGuardSkipped = false;
     // Several KickDB slugs (single, 2x-lot, 4x-lot…) can share one Shopify product.
     // Only price rows whose slug has the same lot size as the Shopify product handle,
     // else the single's price lands on the lot (order #7821: 207 instead of 583).
     const lotSizes = new Set(bucket.rows.map((r) => lotCountFromHandle(r.productHandle)));
-    if (!stampPairings && (lotSizes.size > 1 || bucket.rows.some((r) => lotCountFromHandle(r.productHandle) > 1))) {
+    // A bucket holding only the single still needs the check when the page is shared with a lot.
+    if (
+      !stampPairings &&
+      (lotSizes.size > 1 ||
+        mixedLotProducts.has(productGid) ||
+        bucket.rows.some((r) => lotCountFromHandle(r.productHandle) > 1))
+    ) {
       let shopHandle = productData?.product?.handle ?? null;
       if (!shopHandle) {
         try {
@@ -783,6 +810,7 @@ async function main() {
       }
       if (bucket.rows.length < before) {
         console.log(`  lot-size guard: ${productGid} ${shopHandle} skipped ${before - bucket.rows.length} mismatched row(s)`);
+        lotGuardSkipped = true;
       }
     }
     const bulkVariants: Array<{ id: string; price: string }> = [];
@@ -999,6 +1027,18 @@ async function main() {
     }
 
     for (const r of bucket.rows) if (!matchedSv.has(r.supplierVariantId)) variantsNoMatch += 1;
+
+    // Sizes the guard left without any row of their own lot size: nothing backs them, so they leave the
+    // site (2026-12-23: Spider-Man Prerelease 4x Lot sellable at the single's 177 while the lot was sold out).
+    if (lotGuardSkipped) {
+      for (const node of nodes) {
+        if (claimedVariantIds.has(node.id) || pairedVariantIds.has(node.id)) continue;
+        if (physicalVariantIds.has(node.id) || truthy(node.priceLocked?.value) || isAdminOnlyShopifyVariant(node.id, productGid)) continue;
+        if (!node.inventoryItemId || node.onlineAvailable == null || node.onlineAvailable <= 0) continue;
+        stockUpdates.push({ inventoryItemId: node.inventoryItemId, quantity: 0 });
+        if (ONLY_PRODUCT) console.log(`  [size] ${node.title ?? node.id} no row of this lot size -> Website stock 0`);
+      }
+    }
 
     if (ONLY_PRODUCT) {
       // --product: say what each size does (checks and repairs of one product).
