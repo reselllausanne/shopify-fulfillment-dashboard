@@ -8,6 +8,8 @@ import {
 } from "@/galaxus/exports/productClassification";
 import { defaultGalaxusProductKind } from "@/galaxus/exports/galaxusCategoryPaths";
 import { FALLBACK_SIZE_CHARTS } from "@/galaxus/kickdb/sizeCharts";
+import "@/lib/warehouseSizeCharts";
+import { chartSizeEu } from "@/lib/warehouse/sizeEu";
 
 export const GALAXUS_CLOTHING_SIZE_KEY = "Clothing size";
 export const GALAXUS_SHOE_SIZE_KEY = "Shoe size (EU)";
@@ -217,10 +219,42 @@ function isEuNumericSize(value: string): boolean {
   return n >= 35 && n <= 52;
 }
 
+const KIDS_TITLE_RE = /\((?:GS|PS|TD|Kids?|Little Kids?|Big Kids?|Toddler|Infant|Baby|Preschool|Youth)\)|\bGS\b|\bkids?\b/i;
+const GARMENT_SIZE_RE = /^(?:XXS|XS|S|M|L|XL|XXL|XXXL|[2-5]XL|Small|Medium|Large)$/i;
+/** A US shoe size as StockX writes it: « 10.5 », « 9.5W », « 5.5Y », « 13C », « 4K », « 10 2E », « 9.5 Wide ». */
+const US_SHOE_SIZE_RE = /^(\d{1,2}(?:\.5)?)\s*([WYCK])?$/i;
+
+/**
+ * A bare number is an EU size from 19 up (EU kids sizes start there, US sizes stop at 18), a US size up to 15, and
+ * between 16 and 18 EU only on a kids' shoe.
+ */
+function bareNumberIsEu(value: string, title?: string | null): boolean {
+  const n = Number.parseFloat(value);
+  if (n >= 19) return true;
+  if (n <= 15) return false;
+  return KIDS_TITLE_RE.test(String(title ?? ""));
+}
+
+/**
+ * EU size of a US shoe size from the brand charts shared with the site (portable_product_upsert/size_charts.json):
+ * « W » = women, « Y »/« C » = kids, « K » = kids (C from 10 up, Y below), else the title decides (« (Women's) », « (GS) »).
+ * Null when no chart knows it: a US size is never sent in the EU field.
+ */
+function usShoeSizeToEu(value: string, brand?: string | null, title?: string | null): string | null {
+  const cleaned = value.replace(/\s+(?:Wide|\d?E{1,4}|[24]E|B|D)$/i, "").trim();
+  const m = US_SHOE_SIZE_RE.exec(cleaned);
+  if (!m?.[1]) return null;
+  let letter = (m[2] ?? "").toUpperCase();
+  if (letter === "K") letter = Number.parseFloat(m[1]) >= 10 ? "C" : "Y";
+  const eu = chartSizeEu({ brand, name: title ?? null, sizeLabel: `US ${m[1]}${letter}` });
+  return eu ? convertFractionalEuSizeForGalaxus(eu) : null;
+}
+
 export function formatGalaxusSizeSpecValue(
   sizeRaw: string | null | undefined,
   kind: GalaxusProductKind,
-  brand?: string | null
+  brand?: string | null,
+  title?: string | null
 ): string | null {
   const trimmed = String(sizeRaw ?? "").trim();
   if (!trimmed) return null;
@@ -237,13 +271,21 @@ export function formatGalaxusSizeSpecValue(
     const withoutPrefix = normalizeFootwearEuSizeLabel(trimmed);
     if (!withoutPrefix) return null;
     if (/^(OS|ONE\s*SIZE)$/i.test(withoutPrefix)) return null;
+    // A garment size on a shoe row is a classification slip: no shoe size rather than « L ».
+    if (GARMENT_SIZE_RE.test(withoutPrefix)) return null;
+    if (/^EU\s+/i.test(trimmed) || FRACTIONAL_EU_SIZE_RE.test(withoutPrefix)) {
+      return convertFractionalEuSizeForGalaxus(withoutPrefix);
+    }
     const usToEuChart = usToEuChartForBrand(brand);
     if (usToEuChart) {
-      if (/^EU\s+/i.test(trimmed) || FRACTIONAL_EU_SIZE_RE.test(withoutPrefix)) {
-        return convertFractionalEuSizeForGalaxus(withoutPrefix);
-      }
       if (isEuNumericSize(withoutPrefix)) return withoutPrefix;
-      return lookupUsToEu(usToEuChart, withoutPrefix);
+      const fromBrandChart = lookupUsToEu(usToEuChart, withoutPrefix);
+      if (fromBrandChart) return fromBrandChart;
+      return usShoeSizeToEu(withoutPrefix, brand, title);
+    }
+    if (/^\d+(\.\d+)?$/.test(withoutPrefix) && bareNumberIsEu(withoutPrefix, title)) return withoutPrefix;
+    if (US_SHOE_SIZE_RE.test(withoutPrefix.replace(/\s+(?:Wide|\d?E{1,4}|[24]E|B|D)$/i, "").trim())) {
+      return usShoeSizeToEu(withoutPrefix, brand, title);
     }
     return convertFractionalEuSizeForGalaxus(withoutPrefix);
   }
@@ -316,8 +358,8 @@ export function buildGalaxusSizeSpecRow(input: {
   if (!requiresSizeSpec) return null;
 
   const sizeValue =
-    formatGalaxusSizeSpecValue(input.sizeRaw, kind, input.brand) ??
-    formatGalaxusSizeSpecValue(input.sizeNormalized, kind, input.brand);
+    formatGalaxusSizeSpecValue(input.sizeRaw, kind, input.brand, input.supplierTitle ?? input.kickdbTitle) ??
+    formatGalaxusSizeSpecValue(input.sizeNormalized, kind, input.brand, input.supplierTitle ?? input.kickdbTitle);
   if (!sizeValue) return null;
   const isNer = String(input.supplierKey ?? "").toLowerCase() === "ner";
 
