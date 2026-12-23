@@ -26,10 +26,16 @@ function normalizeHandle(value: string): string {
     .toLowerCase();
 }
 
+/** "hors soldes" / "ohne Sale" / "not on sale" say the opposite: the item is NOT on sale (e.g. noel-10-hors-soldes, 2026-12-23). */
+function saysNotOnSale(value: string): boolean {
+  return /(^|[-_\s])(hors|sans|pas|non|ohne|keine?|not|no|excl\w*)[-_\s]*(en[-_\s]*)?(solde|sale|liquidation|archive)/.test(value);
+}
+
 /** Soldes / liquidation / archive collection handles + loose match. */
 export function isSaleCollectionHandle(handle: string): boolean {
   const h = normalizeHandle(handle);
   if (!h) return false;
+  if (saysNotOnSale(h)) return false;
   if (
     h === "soldes" ||
     h === "soldes-48h" ||
@@ -46,7 +52,7 @@ export function isSaleCollectionHandle(handle: string): boolean {
 export function hasSaleTag(tags: string[] | null | undefined): boolean {
   for (const tag of tags ?? []) {
     const t = normalizeHandle(tag);
-    if (!t) continue;
+    if (!t || saysNotOnSale(t)) continue;
     if (t.includes("solde") || t.includes("liquidation") || t.includes("archive")) return true;
   }
   return false;

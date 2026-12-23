@@ -4,6 +4,7 @@ import {
   hasCompareAtPromo,
   isPriceOverReturnLimit,
   isSaleCollectionHandle,
+  hasSaleTag,
   isSaleOrPromoItem,
   resolveReturnExcludeReason,
   splitReturnableByEligibility,
@@ -19,6 +20,12 @@ describe("returnEligibility", () => {
   it("detects soldes collections and tags", () => {
     expect(isSaleCollectionHandle("soldes-48h")).toBe(true);
     expect(isSaleCollectionHandle("new-arrivals")).toBe(false);
+    // "hors soldes" = not on sale: the Christmas collection must stay returnable (order #8040, 2026-12-23).
+    expect(isSaleCollectionHandle("noel-10-hors-soldes")).toBe(false);
+    expect(isSaleCollectionHandle("ohne-sale")).toBe(false);
+    expect(isSaleCollectionHandle("soldes-hiver")).toBe(true);
+    expect(hasSaleTag(["hors soldes"])).toBe(false);
+    expect(hasSaleTag(["liquidation"])).toBe(true);
     expect(isSaleOrPromoItem({ unitAmount: 120, productTags: ["Soldes"] })).toBe(true);
     expect(isSaleOrPromoItem({ unitAmount: 120, delivery48h: "true" })).toBe(true);
     expect(isSaleOrPromoItem({ unitAmount: 120, priceLocked: "true" })).toBe(true);
