@@ -12,12 +12,13 @@ const CONDITIONS = [
 ];
 
 const MATCH = [
-  { mode: "ANY", label: "Très large", hint: "Tout ce que Vinted propose pour ces mots, même les titres dans une autre langue." },
+  { mode: "ANY", label: "Très large", hint: "Tout ce que Vinted propose pour ces mots." },
   { mode: "SOME", label: "Large", hint: "Ton mot principal (le premier, ex. « botte ») est dans le titre de l'annonce." },
   { mode: "ALL", label: "Précis", hint: "Tous tes mots sont dans le titre de l'annonce." },
 ] as const;
 
-/** Her buying ceiling (Théo, 12-22): about 20–25 €, buyer protection included. */
+/** Her budget (Théo, 12-23): 1 to 25 €, buyer protection included. */
+const DEFAULT_MIN_PRICE = "1";
 const DEFAULT_MAX_PRICE = "25";
 
 const BASE_CATEGORIES = ["Chaussures", "Vêtements", "Sacs"];
@@ -43,6 +44,7 @@ export default function WatchEditor({
   const [text, setText] = useState(watch?.query ?? "");
   const [category, setCategory] = useState(watch?.category ?? "");
   const [maxPrice, setMaxPrice] = useState(watch ? (watch.maxPrice != null ? String(watch.maxPrice) : "") : DEFAULT_MAX_PRICE);
+  const [minPrice, setMinPrice] = useState(watch ? (watch.minPrice != null ? String(watch.minPrice) : "") : DEFAULT_MIN_PRICE);
   const [sizes, setSizes] = useState((watch?.sizes ?? []).join(", "));
   const [conditions, setConditions] = useState<string[]>(watch?.conditions ?? []);
   const [excludeWords, setExcludeWords] = useState((watch?.excludeWords ?? []).join(", "));
@@ -57,7 +59,7 @@ export default function WatchEditor({
   const save = async () => {
     setBusy(true);
     setError(null);
-    const common = { maxPrice, sizes, conditions, excludeWords, matchMode };
+    const common = { minPrice, maxPrice, sizes, conditions, excludeWords, matchMode };
     if (watch) {
       const query = lines.join(" ");
       const r = await api(`/api/vinted/watches/${watch.id}`, { method: "PATCH", body: { ...common, query, name: query, category } });
@@ -114,20 +116,22 @@ export default function WatchEditor({
         </div>
 
         <button type="button" onClick={() => setMore(!more)} className="mt-4 text-[13px] font-semibold text-[#0a8f8f]">
-          {more ? "− Moins d'options" : `+ Prix max${maxPrice ? ` (${maxPrice} €)` : ""}, taille, état…`}
+          {more ? "− Moins d'options" : `+ Budget${maxPrice ? ` (${minPrice || 0}–${maxPrice} €)` : ""}, taille, état…`}
         </button>
 
         {more && (
           <div className="mt-3 space-y-4">
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className={label}>Prix max (€, protection incluse)</label>
-                <input inputMode="decimal" value={maxPrice} onChange={(e) => setMaxPrice(e.target.value)} className={field} placeholder="40" />
+            <div>
+              <label className={label}>Budget (€, protection acheteur incluse)</label>
+              <div className="flex items-center gap-2">
+                <input inputMode="decimal" value={minPrice} onChange={(e) => setMinPrice(e.target.value)} className={field} placeholder="1" aria-label="Prix min" />
+                <span className="text-[14px] text-[#9b8778]">à</span>
+                <input inputMode="decimal" value={maxPrice} onChange={(e) => setMaxPrice(e.target.value)} className={field} placeholder="25" aria-label="Prix max" />
               </div>
-              <div>
-                <label className={label}>Tailles</label>
-                <input value={sizes} onChange={(e) => setSizes(e.target.value)} className={field} placeholder="38, 39  ou  S, M" />
-              </div>
+            </div>
+            <div>
+              <label className={label}>Tailles</label>
+              <input value={sizes} onChange={(e) => setSizes(e.target.value)} className={field} placeholder="38, 39  ou  S, M" />
             </div>
 
             <div>

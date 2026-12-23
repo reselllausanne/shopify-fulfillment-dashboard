@@ -2,6 +2,7 @@
  * Vinted monitor — pure rules (no database, no network): reading a Vinted search row, the filters of a watch,
  * the profit estimate, the links, and what a pasted URL means. Tested in core.test.ts.
  */
+import { foreignLanguage } from "./language";
 
 export const VINTED_REGIONS: Record<string, { domain: string; label: string }> = {
   FR: { domain: "www.vinted.fr", label: "France" },
@@ -261,6 +262,9 @@ function matchesWords(listing: VintedListing, query: string, mode: MatchMode): b
 /** Why a listing is refused by the watch, or null when it passes. */
 export function refusal(listing: VintedListing, rules: WatchRules): string | null {
   if (!matchesWords(listing, rules.query, rules.matchMode)) return "mots absents";
+  // Vinted France also lists sellers abroad: their title in another language gives them away (Théo, 12-23).
+  const abroad = foreignLanguage(listing.title, [listing.brand ?? "", rules.query]);
+  if (abroad) return `vendeur à l'étranger (${abroad})`;
   const hay = ` ${words(`${listing.title} ${listing.brand ?? ""}`).join(" ")} `;
   for (const ex of rules.excludeWords) {
     const w = words(ex).join(" ");

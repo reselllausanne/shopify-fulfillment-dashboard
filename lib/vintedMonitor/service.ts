@@ -18,6 +18,7 @@ import type { Prisma, VintedHit, VintedMonitorSettings, VintedWatch } from "@pri
 import { prisma } from "@/app/lib/prisma";
 import { pcktClient } from "@/pckt/client";
 import { pcktCurrencyForMarket } from "@/pckt/config";
+import { foreignLanguage } from "./language";
 import {
   addClockSample,
   estimate,
@@ -418,6 +419,19 @@ async function tablesExist(): Promise<boolean> {
 let started = false;
 
 /** Started by the ops background worker: every 15 s, poll the watch whose turn it is (one at a time). */
+/**
+ * Once per start: listings stored before a rule existed (foreign titles, 12-23) leave the feed. Only those she did not
+ * keep or buy; the same rule then refuses them at every poll.
+ */
+async function sweepForeignHits(): Promise<void> {
+  const watches = await prisma.vintedWatch.findMany({ select: { id: true, query: true } });
+  const queryOf = new Map(watches.map((w) => [w.id, w.query]));
+  const rows = await prisma.vintedHit.findMany({ where: { status: { in: ["NEW", "HIDDEN"] } }, select: { id: true, watchId: true, title: true, brand: true } });
+  const ids = rows.filter((h) => foreignLanguage(h.title, [h.brand ?? "", queryOf.get(h.watchId) ?? ""])).map((h) => h.id);
+  for (let i = 0; i < ids.length; i += 1000) await prisma.vintedHit.deleteMany({ where: { id: { in: ids.slice(i, i + 1000) } } });
+  if (ids.length) console.info("[vinted-monitor] foreign listings removed", { count: ids.length, of: rows.length });
+}
+
 export function startVintedMonitorLoop(): void {
   if (started) return;
   if (String(process.env.VINTED_MONITOR ?? "1").trim() === "0") {
@@ -430,6 +444,7 @@ export function startVintedMonitorLoop(): void {
   }
   started = true;
   let ready = false;
+  let swept = false;
   const tick = async () => {
     let next = 15_000;
     try {
@@ -438,6 +453,10 @@ export function startVintedMonitorLoop(): void {
         console.warn("[vinted-monitor] tables absent: run the vinted_monitor migration; retry in 10 min");
         next = 10 * 60_000;
       } else {
+        if (!swept) {
+          swept = true;
+          await sweepForeignHits().catch((err) => console.warn("[vinted-monitor] sweep failed", String((err as Error)?.message ?? err)));
+        }
         // Several watches can be due at once (after a restart): take up to 5 in a row, then breathe.
         for (let i = 0; i < 5; i += 1) {
           const r = await pollDueWatch();
