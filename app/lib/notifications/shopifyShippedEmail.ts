@@ -1,5 +1,6 @@
 import { prisma } from "@/app/lib/prisma";
 import { getMailer } from "@/app/lib/mailer";
+import type { MailSendResult } from "@/app/lib/mailer/types";
 import { fetchShopifyCustomerLocale } from "@/app/lib/mailer/orderLocale";
 import { CUSTOMER_SHIPPED_LA_POSTE_KEY } from "@/app/lib/stockxStatus";
 import {
@@ -128,7 +129,18 @@ export async function notifyCustomerShippedViaLaPoste(input: NotifyInput): Promi
     const customerLocale = await fetchShopifyCustomerLocale(
       input.shopifyOrderId
     );
-    const sendRes = await mailer.sendStockXMilestoneEmail({
+    // Shopify fires several fulfillment webhooks for one parcel, and the scan route
+    // calls this too: only the caller that takes the claim sends, the others skip.
+    const claim = await prisma.stockXStatusEvent.updateMany({
+      where: { id: event.id, emailedAt: null },
+      data: { emailedAt: new Date() },
+    });
+    if (claim.count === 0) {
+      skipped += 1;
+      continue;
+    }
+    const sendRes: MailSendResult = await mailer
+      .sendStockXMilestoneEmail({
       to,
       customerLocale,
       stockxStates: states,
@@ -159,7 +171,8 @@ export async function notifyCustomerShippedViaLaPoste(input: NotifyInput): Promi
         title: "Expédiée via La Poste",
         description: "Expédiée via La Poste",
       },
-    });
+    })
+      .catch((err) => ({ ok: false, provider: "postmark", to, error: (err as Error)?.message || "send failed" }));
 
     if (sendRes.ok) {
       await prisma.stockXStatusEvent.update({
@@ -186,6 +199,8 @@ export async function notifyCustomerShippedViaLaPoste(input: NotifyInput): Promi
     await prisma.stockXStatusEvent.update({
       where: { id: event.id },
       data: {
+        // Release the claim so the next webhook or scan can try again.
+        emailedAt: null,
         emailTo: sendRes.to,
         emailProvider: sendRes.provider,
         emailError: sendRes.error.slice(0, 1000),
