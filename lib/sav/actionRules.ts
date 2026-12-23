@@ -11,7 +11,7 @@ import { SAV_SELF_DECIDE_MAX_CHF, type Decision, type SavOrder } from "./rules";
 export type SavActionKind = "CANCEL" | "GESTURE" | "REFUND_SHIPPING" | "ADDRESS_CHANGE" | "RETURN_REFUND" | "RETURN_REFUSE";
 export const SAV_ACTION_KINDS: readonly SavActionKind[] = ["CANCEL", "GESTURE", "REFUND_SHIPPING", "ADDRESS_CHANGE", "RETURN_REFUND", "RETURN_REFUSE"];
 
-/** How a returned article is paid back: to the card / original payment (−5 %), or as store credit (+5 %). */
+/** How a returned article is paid back: to the card / original payment (in full), or as store credit (+10 CHF). */
 export type ReturnRefundMethod = "CARD" | "STORE_CREDIT";
 export const RETURN_REFUND_METHODS: readonly ReturnRefundMethod[] = ["CARD", "STORE_CREDIT"];
 

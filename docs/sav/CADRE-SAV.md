@@ -127,7 +127,7 @@ sont des files dans Gorgias.
 
 Décision de Théo (16 décembre) : **tout remboursement passe par le SAV, par un clic d'une personne, jamais
 automatiquement, et une seule porte dans l'appli** : la fiche commande (`/sav/commande`, action « Rembourser le
-retour »). Elle applique les règles (frais carte, avoir avec bonus, UE en entier) et le verrou « pas de
+retour »). Elle applique la règle finale du 20 décembre (carte en entier, avoir +10 CHF, UE en entier) et le verrou « pas de
 remboursement avant le scan ». La console des retours (`/ops/retours`) ne rembourse ni ne refuse plus : une fois la
 paire contrôlée, elle renvoie vers la fiche SAV de la commande ; sa route répond 403. Fermer un retour sans
 remboursement reste possible dans « À remettre à plat » (aucun argent ne bouge). Le scan d'un retour à l'entrepôt
@@ -166,7 +166,7 @@ modèles Gorgias sont synchronisés depuis une seule liste. Le PDF se réduit à
 | --- | --- | --- |
 | Annulation avant achat | oui | — |
 | Annulation après achat, paire en route | oui, 5 % de frais ou avoir +5 % | — |
-| Retour volontaire, contrôlé, dans les 14 jours | oui, carte −5 % ou avoir +5 % (UE intégral) | paire portée, abîmée, hors délai |
+| Retour volontaire, contrôlé, dans les 14 jours | oui, règle finale du 20 décembre : carte en entier (le client paie son étiquette), avoir +10 CHF avec étiquette offerte, échange de taille gratuit avec étiquette offerte (UE : remboursement intégral) | paire portée, abîmée, hors délai |
 | Commande en retard | oui : express − standard, sinon 20 CHF | — |
 | Autre geste | jusqu'à 10 % et 20 CHF | au-delà |
 | Tout remboursement | jusqu'à 1 000 CHF par commande | au-delà |

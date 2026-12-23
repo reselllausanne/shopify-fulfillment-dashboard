@@ -53,7 +53,7 @@ export function isVoluntaryReturnReason(code: string | null | undefined): boolea
 
 /**
  * The fee policy of one return file (2026-12-17):
- * - a voluntary return: the rule as it stands (card in full, store credit +5 %, EU in full);
+ * - a voluntary return: the rule as it stands (card in full, store credit +10 CHF, EU in full);
  * - a defect or a wrong article (our fault): no fee on the card, the store credit bonus stays (the customer's choice);
  * - a parcel that came back undelivered (no Shopify return behind it): what was paid, in full, no fee and no bonus.
  */

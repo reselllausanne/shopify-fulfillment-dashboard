@@ -130,7 +130,7 @@ const lineName = (l: SavLine) => articleName(l.title, l.size);
 
 /**
  * The Shopify return files of the order: what went back, at what paid price, and what the customer gets by the rule
- * of 2026-12-09 (card −5 %, store credit +5 %, EU in full). The button opens the preview of the refund; the server
+ * of 2026-12-20 (card in full, store credit +10 CHF, EU in full). The button opens the preview of the refund; the server
  * recomputes everything and refuses until the parcel is received and checked.
  */
 function ReturnFilesCard({ file, onRefund, onRefuse, onExchange, onForceExchange, busyId }: { file: FileRow; onRefund: (r: SavReturnFile) => void; onRefuse: (r: SavReturnFile) => void; onExchange: (r: SavReturnFile) => void; onForceExchange: (r: SavReturnFile) => void; busyId: string | null }) {
