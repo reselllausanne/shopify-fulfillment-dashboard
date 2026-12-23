@@ -103,7 +103,8 @@ function chipsFor(g: PictureGroup, top: number): { chips: Chip[]; height: number
   let x = TEXT_X;
   let y = top;
   for (const s of g.sizes) {
-    const text = `${s.sizeLabel ?? "One size"}  ×${s.quantity}`;
+    // Said in words, like the WhatsApp text: "38 ×24" alone reads like a count, not a size.
+    const text = `${s.sizeLabel ? `Size ${s.sizeLabel}` : "Size not specified"} · ${pairs(s.quantity)}`;
     const w = Math.ceil(text.length * CHIP_SIZE * GLYPH) + 32;
     if (x > TEXT_X && x + w > TEXT_X + TEXT_W) {
       x = TEXT_X;

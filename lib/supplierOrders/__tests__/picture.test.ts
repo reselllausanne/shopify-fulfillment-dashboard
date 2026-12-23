@@ -34,13 +34,14 @@ describe("order picture for WhatsApp (Théo 23.12)", () => {
     expect(cut[1].endsWith("…")).toBe(true);
   });
 
-  it("draws a slot per model, escapes the text, says « One size »", () => {
+  it("draws a slot per model, escapes the text, writes the size in words", () => {
     const groups = pictureGroups(lines);
     const layout = pictureLayout({ reference: "PO-1", dateText: "23 Dec 2026", page: 1, pages: 1, groups, totalModels: groups.length, totalPairs: 45 });
     expect(layout.photos).toHaveLength(3);
     expect(layout.svg).toContain("Beanie &amp; Co");
     expect(layout.svg).not.toContain("<b>");
-    expect(layout.svg).toContain("One size");
+    expect(layout.svg).toContain("Size EU 38 · 7 pairs");
+    expect(layout.svg).toContain("Size not specified · 10 pairs");
     expect(layout.svg).toContain("Total: 45 pairs");
     expect(layout.height).toBeGreaterThan(3 * 260);
   });
