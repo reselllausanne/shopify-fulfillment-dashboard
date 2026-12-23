@@ -37,6 +37,13 @@ extra unit gets a `BuyerLineVerdict` (`needs_review` / `qty_gt_1`, key `shopify:
 ops console shows « 2 unités commandées, 1 achetée ». Lines cached before this field existed count
 as 1 unit.
 
+## Orders delivered abroad
+
+Only orders delivered in Switzerland or Liechtenstein are bought automatically (Théo, 2026-12-22: each EU
+order is handled by hand). Any other country gets a `needs_review` / `abroad_by_hand` verdict (ops console)
+and one phone alert. To buy one: `scripts/stockx-buyer.ts … --orders=#8231`, a run on named orders skips this
+check. The rebuy sweep of a cancelled purchase is unchanged. Code: `shopifyQueue.ts` `shipsOutsideAutoBuy`.
+
 ## Live gate (pckt, before any browser)
 
 Before a pair reaches Chrome the supervisor reads the real StockX checkout totals for its exact
