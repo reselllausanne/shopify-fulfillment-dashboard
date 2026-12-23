@@ -8,10 +8,11 @@ import { gtinKey } from "./plan";
  * What the Galaxus stock and price exports read as "pairs on hand in our warehouse".
  *
  * Switch off or « shadow »: exactly the Shopify location copy, as before (loadPhysicalMirrorStockByGtin).
- * Switch « live »: for every barcode the warehouse module has counted, its count takes the place of the Shopify
- * location « Warehouse Bussigny » (WAREHOUSE_GALAXUS_MIRROR_COMBINE=replace, the default), and the row is marked
- * for the 2-day route. A barcode whose last pair left stays in the table at zero, so the warehouse's "none left"
- * wins over an older Shopify count.
+ * Switch « live » with WAREHOUSE_GALAXUS_MIRROR_COMBINE=replace (the default): the warehouse module is the only
+ * source of pairs on hand (Théo, 2026-12-23: « ce qui est en warehouse c'est juste, le reste c'est faux »). A barcode
+ * gets exactly the warehouse count, marked for the 2-day route; every other Shopify location (Antica, COLD BIEN,
+ * the Lab, a stale copy row) and every barcode the warehouse does not hold count for nothing.
+ * « max » / « add » keep the older blend with the Shopify copy.
  *
  * The overlay only says what the warehouse has. Whether our pair is published is decided per barcode in the two
  * routes (feedRules.physicalAfterElection, decided 2026-12-10): the cheapest in-stock offer wins, ours on ties.
@@ -24,17 +25,36 @@ import { gtinKey } from "./plan";
 
 export type WarehouseStockEntry = { qty: number; onHand: number; priceChf: number | null };
 
-/** Pure: lay the warehouse counts over the Shopify location copy. Barcodes the warehouse does not know are untouched. */
+/**
+ * Pure: what the feed counts as pairs on hand. « replace »: the warehouse counts alone. « max » / « add »: laid over
+ * the Shopify location copy, barcodes the warehouse does not know untouched.
+ */
 export function overlayWarehouseStock(
   base: PhysicalStockMap,
   requestedGtins: string[],
   entries: Map<string, WarehouseStockEntry>,
   opts: { combine: CombineMode; route48h: boolean; bussignyLocationId?: string }
 ): PhysicalStockMap {
-  const out: PhysicalStockMap = new Map(base);
+  const onlyWarehouse = opts.combine === "replace";
+  const out: PhysicalStockMap = onlyWarehouse ? new Map() : new Map(base);
   for (const gtin of new Set(requestedGtins)) {
     const entry = entries.get(gtinKey(gtin));
     if (!entry) continue;
+    if (onlyWarehouse) {
+      const ours = Math.max(0, Math.floor(Number(entry.qty) || 0));
+      if (ours <= 0) continue;
+      out.set(gtin, {
+        qty: ours,
+        bussignyQty: ours,
+        preferredLocationId: opts.bussignyLocationId ?? base.get(gtin)?.preferredLocationId ?? null,
+        preferredLocationName: "Warehouse Bussigny",
+        warehouseQty: ours,
+        route48h: opts.route48h,
+        warehousePriceChf: entry.priceChf,
+        withoutWarehouse: null,
+      });
+      continue;
+    }
     const row = base.get(gtin);
     const shopBussigny = Math.max(0, Math.floor(Number(row?.bussignyQty ?? 0)));
     const shopElsewhere = Math.max(0, Math.floor(Number(row?.qty ?? 0)) - shopBussigny);

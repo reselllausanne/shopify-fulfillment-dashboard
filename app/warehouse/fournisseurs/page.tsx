@@ -22,7 +22,7 @@ const TAB_STATUSES: Record<OrderTab, PoStatus[]> = {
 };
 
 const EMPTY: Record<OrderTab, { title: string; text: string }> = {
-  active: { title: "Aucune commande en cours", text: "« Créer depuis les commandes à acheter » prépare un brouillon avec les paires des clients que personne n'a encore achetées." },
+  active: { title: "Aucune commande en cours", text: "« Créer depuis les commandes ou le stock » prépare un brouillon avec les commandes client en cours ou du réassort du stock." },
   received: { title: "Aucune commande reçue", text: "Les commandes arrivées à l'entrepôt s'affichent ici." },
   cancelled: { title: "Aucune commande annulée", text: "" },
 };
@@ -64,7 +64,7 @@ function NewOrderModal({ open, suppliers, onClose, onCreated }: { open: boolean;
       }
     >
       <div className="space-y-3">
-        <p className="text-sm text-slate-600 dark:text-slate-300">Un brouillon vide : les lignes s&apos;ajoutent ensuite, à la main ou depuis les commandes à acheter.</p>
+        <p className="text-sm text-slate-600 dark:text-slate-300">Un brouillon vide : les lignes s&apos;ajoutent ensuite, à la main, depuis les commandes client ou en réassort du stock.</p>
         {error ? <Notice tone="red">{error}</Notice> : null}
         {active.length ? (
           <Field label="Fournisseur">
@@ -230,7 +230,7 @@ export default function SupplierOrdersPage() {
               Nouvelle commande
             </Btn>
             <Btn variant="primary" onClick={() => setPicker(true)} disabled={!anyActive}>
-              Créer depuis les commandes à acheter
+              Créer depuis les commandes ou le stock
             </Btn>
           </>
         }

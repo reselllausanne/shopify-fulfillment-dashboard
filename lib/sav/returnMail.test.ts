@@ -1,0 +1,100 @@
+import { describe, expect, it } from "vitest";
+import { buildReturnAcceptedMail, buildReturnRefundedMail, returnMailCase, type ReturnAcceptedFacts } from "./returnMail";
+
+const base: ReturnAcceptedFacts = {
+  kind: "card",
+  orderName: "#7994",
+  firstName: "Julia",
+  items: ["Nike Air Max 270, 38"],
+  labelUrl: "https://solution.resell-lausanne.ch/api/shopify/returns/label/abc.pdf",
+  trackingNumber: "990100025900000119",
+  amount: 162,
+  bonus: 0,
+  currency: "CHF",
+};
+
+describe("returnMailCase", () => {
+  it("picks the mail from the customer's choice and the reason", () => {
+    expect(returnMailCase({ refundChoice: "original_payment", voluntary: true })).toBe("card");
+    expect(returnMailCase({ refundChoice: null, voluntary: true })).toBe("card");
+    expect(returnMailCase({ refundChoice: "store_credit", voluntary: true })).toBe("store_credit");
+    expect(returnMailCase({ refundChoice: "store_credit", voluntary: false })).toBe("store_credit");
+    expect(returnMailCase({ refundChoice: null, voluntary: false })).toBe("our_fault");
+    expect(returnMailCase({ refundChoice: "store_credit", voluntary: true, exchange: true })).toBe("exchange");
+  });
+});
+
+describe("buildReturnAcceptedMail", () => {
+  it("card: the customer pays the postage, the price comes back on the payment method (German, Sie)", () => {
+    const m = buildReturnAcceptedMail(base, "de");
+    expect(m.subject).toBe("Ihre Rücksendung ist genehmigt – Bestellung #7994");
+    expect(m.textBody).toContain("Guten Tag Julia,");
+    expect(m.textBody).toContain("Sie bezahlen sie am Schalter");
+    expect(m.textBody).toContain("erstatten wir Ihnen CHF 162.00 auf das Zahlungsmittel der Bestellung");
+    expect(m.textBody).toContain(base.labelUrl!);
+    expect(m.textBody).toContain("990100025900000119");
+    expect(m.textBody).not.toMatch(/\bdu\b|\bdein/i);
+    expect(m.htmlBody).toContain(`href="${base.labelUrl}"`);
+  });
+
+  it("store credit: prepaid label, the credit with its bonus, said before the parcel leaves", () => {
+    const m = buildReturnAcceptedMail({ ...base, kind: "store_credit", bonus: 10 }, "fr");
+    expect(m.textBody).toContain("étiquette prépayée");
+    expect(m.textBody).toContain("l'envoi est gratuit pour vous");
+    expect(m.textBody).toContain("un avoir de CHF 172.00 : CHF 162.00 pour votre article et CHF 10.00 offerts");
+    expect(m.textBody).not.toContain("guichet");
+    expect(m.textBody).not.toMatch(/\bton\b|\bta\b|\btu\b/i);
+  });
+
+  it("exchange: prepaid label and what the new size costs", () => {
+    const due = buildReturnAcceptedMail({ ...base, kind: "exchange", exchange: { due: 43.2, offered: 0, credit: 0 } }, "en");
+    expect(due.subject).toBe("Your exchange – order #7994");
+    expect(due.textBody).toContain("prepaid label");
+    expect(due.textBody).toContain("costs CHF 43.20 more");
+    const offered = buildReturnAcceptedMail({ ...base, kind: "exchange", exchange: { due: 0, offered: 8.2, credit: 0 } }, "fr");
+    expect(offered.textBody).toContain("nous vous offrons la différence de CHF 8.20");
+    const plain = buildReturnAcceptedMail({ ...base, kind: "exchange" }, "fr");
+    expect(plain.textBody).toContain("nous vous envoyons la nouvelle taille");
+  });
+
+  it("our fault: prepaid, no cost, we write after the check", () => {
+    const m = buildReturnAcceptedMail({ ...base, kind: "our_fault" }, "fr");
+    expect(m.textBody).toContain("étiquette prépayée");
+    expect(m.textBody).toContain("sans aucun frais pour vous");
+  });
+
+  it("no label: our address is written out", () => {
+    const m = buildReturnAcceptedMail({ ...base, labelUrl: null, trackingNumber: null, address: "Solutions Manzinali, Chemin de bas de plan 6, 1030 Bussigny" }, "fr");
+    expect(m.textBody).toContain("1030 Bussigny");
+    expect(m.htmlBody).not.toContain("<a ");
+  });
+
+  it("escapes what comes from the order in the HTML", () => {
+    const m = buildReturnAcceptedMail({ ...base, firstName: "<b>x</b>", items: ['Tee "A&B"'] }, "fr");
+    expect(m.htmlBody).not.toContain("<b>x</b>");
+    expect(m.htmlBody).toContain("A&amp;B");
+  });
+});
+
+describe("buildReturnRefundedMail", () => {
+  it("card: the amount and the bank delay", () => {
+    const m = buildReturnRefundedMail({ kind: "card", orderName: "#7994", firstName: null, amount: 162, bonus: 0, currency: "CHF" }, "fr");
+    expect(m.subject).toBe("Votre retour est remboursé – commande #7994");
+    expect(m.textBody).toContain("Nous avons remboursé CHF 162.00");
+    expect(m.textBody).toContain("3 à 10 jours ouvrables");
+  });
+
+  it("store credit: the total, its bonus and how to use it", () => {
+    const m = buildReturnRefundedMail({ kind: "store_credit", orderName: "#7994", firstName: "Julia", amount: 172, bonus: 10, currency: "CHF" }, "de");
+    expect(m.subject).toBe("Ihr Guthaben ist verfügbar – Bestellung #7994");
+    expect(m.textBody).toContain("Shop-Guthaben von CHF 172.00");
+    expect(m.textBody).toContain("CHF 162.00 für Ihren Artikel und CHF 10.00 geschenkt");
+    expect(m.textBody).toContain("Kundenkonto");
+  });
+
+  it("store credit without the bonus (not credited): only what is really on the account", () => {
+    const m = buildReturnRefundedMail({ kind: "store_credit", orderName: "#7994", firstName: null, amount: 162, bonus: 0, currency: "CHF" }, "fr");
+    expect(m.textBody).toContain("avoir de CHF 162.00");
+    expect(m.textBody).not.toContain("offerts");
+  });
+});

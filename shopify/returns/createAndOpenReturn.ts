@@ -1,7 +1,10 @@
 import { exchangeSplit } from "@/shopify/returns/exchangeOffer";
 import { prisma } from "@/app/lib/prisma";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
-import { generateShopifyReturnLabel } from "@/shopify/returns/label";
+import { frankingLicenseForLabelMode, generateShopifyReturnLabel } from "@/shopify/returns/label";
+import { buildReturnAcceptedMail, returnMailCase, sendReturnMail } from "@/lib/sav/returnMail";
+import { mailLanguageFromLocale, mailLanguageFromEmailDomain } from "@/app/lib/mailer/language";
+import { RETURN_FEE_POLICY, isEuCountry, isVoluntaryReturnReason } from "@/lib/sav/returnFees";
 import {
   computeUnitPriceDelta,
   snapshotReplacementVariant,
@@ -77,8 +80,10 @@ type ShopifyOrderNode = {
   name: string;
   email?: string | null;
   createdAt?: string | null;
+  customerLocale?: string | null;
   customer?: {
     id?: string | null;
+    firstName?: string | null;
     email?: string | null;
     defaultEmailAddress?: { emailAddress?: string | null } | null;
   } | null;
@@ -169,8 +174,10 @@ query OrderLookupForReturn($first: Int!, $query: String!) {
         name
         email
         createdAt
+        customerLocale
         customer {
           id
+          firstName
           email
           defaultEmailAddress {
             emailAddress
@@ -332,8 +339,10 @@ mutation ReturnApproveRequest($input: ReturnApproveRequestInput!) {
       order {
         id
         name
+        customerLocale
         customer {
           id
+          firstName
           email
           defaultEmailAddress {
             emailAddress
@@ -635,6 +644,13 @@ export type CreateReturnOptions = {
    * return without a label and lets Shopify email the return instructions.
    */
   labelMode?: ReturnLabelMode;
+  /**
+   * Public portal: with `requestOnly`, a voluntary return is still accepted at once (label and mail leave now);
+   * only a defect / wrong article waits for the SAV.
+   */
+  autoAcceptVoluntary?: boolean;
+  /** Staff only: which mail the customer gets (e.g. "exchange" when the SAV opens the return for a size exchange). */
+  mailCase?: import("@/lib/sav/returnMail").ReturnMailCase;
   /**
    * Public return: only send the request to Shopify (status REQUESTED). The SAV accepts it in the Retours list,
    * then the customer gets the instructions. No approval, no label, no file here.
@@ -1356,7 +1372,22 @@ export async function createAndOpenReturnFromFormData(
   );
 
   const isCustomerExchange = !staffMode && validated.intent === "exchange";
-  const labelMode: ReturnLabelMode = options.labelMode ?? "return_license";
+  // A voluntary return asked on the portal is accepted at once (Théo, 2026-12-23, against his rule of 12-14): the
+  // customer already chose everything, and money only moves after the warehouse check. A defect or a wrong article
+  // stays a request for the SAV: that reason gives the prepaid label, so it is checked by a person first.
+  const autoAccept =
+    Boolean(options.autoAcceptVoluntary) &&
+    !staffMode &&
+    !isCustomerExchange &&
+    selectedLines.length > 0 &&
+    selectedLines.every((entry) => isVoluntaryReturnReason(entry.reason)) &&
+    // The Post label only works from Switzerland and Liechtenstein: a return from abroad stays with the SAV.
+    ["CH", "LI"].includes(orderShippingCountry(order) ?? "CH");
+  const labelMode: ReturnLabelMode = autoAccept
+    ? validated.refundChoice === "store_credit"
+      ? "standard_license"
+      : "return_license"
+    : options.labelMode ?? "return_license";
   const countryCode = orderShippingCountry(order);
   const feePercent = options.restockingFeePercent;
 
@@ -1488,7 +1519,7 @@ export async function createAndOpenReturnFromFormData(
     }
     requestedReturn = requested;
 
-    if (options.requestOnly && !staffMode) {
+    if (options.requestOnly && !staffMode && !autoAccept) {
       return {
         success: true,
         returnId: requested.id,
@@ -1622,21 +1653,55 @@ export async function createAndOpenReturnFromFormData(
     const deferLabelUntilExchangePayment = awaitingExchangePayment && labelMode !== "none";
 
     let label: Awaited<ReturnType<typeof generateShopifyReturnLabel>> | null = null;
+    let ourMail: { sent: boolean; reason?: string } = { sent: false };
     let reverseDelivery: ReverseDeliveryNode | null = null;
     if (labelMode !== "none" && !deferLabelUntilExchangePayment) {
-      const standardLicense = String(process.env.SWISS_POST_FRANKING_LICENSE || "").trim();
-      if (labelMode === "standard_license" && !standardLicense) {
-        throw new ShopifyReturnRequestError(
-          "SERVER_ERROR",
-          "SWISS_POST_FRANKING_LICENSE is not set",
-          500
-        );
+      let license: string | undefined;
+      try {
+        license = frankingLicenseForLabelMode(labelMode);
+      } catch (err) {
+        throw new ShopifyReturnRequestError("SERVER_ERROR", (err as Error).message, 500);
       }
       label = await generateShopifyReturnLabel({
         reference: approvedReturn.name || validated.orderNumber,
         publicBaseUrl,
-        frankingLicenseOverride: labelMode === "standard_license" ? standardLicense : undefined,
+        frankingLicenseOverride: license,
       });
+
+      // Our own mail, one per case (card, store credit, exchange, our fault), in the customer's language. Sent
+      // before Shopify is told about the label: if it does not leave, Shopify's label e-mail goes out instead.
+      const mailTo = orderNodeEmail(order);
+      const voluntary = selectedLines.every((entry) => isVoluntaryReturnReason(entry.reason));
+      const gross = selectedLines.reduce((sum, entry) => sum + (entry.line.unitAmount ?? 0) * entry.quantity, 0);
+      const prepaid = labelMode === "standard_license";
+      const asked = options.mailCase ?? returnMailCase({
+        refundChoice: validated.refundChoice,
+        voluntary,
+        exchange: validated.intent === "exchange",
+      });
+      // The mail follows the label really sent: "our fault, at no cost" is never said with a label he pays.
+      const kind = asked === "our_fault" && !prepaid ? "card" : asked;
+      const bonusOk = !isEuCountry(countryCode) || RETURN_FEE_POLICY.euStoreCreditBonus;
+      const mail = buildReturnAcceptedMail(
+        {
+          kind,
+          orderName: order.name,
+          firstName: order.customer?.firstName ?? null,
+          items: selectedLines.map((entry) => [entry.line.title, entry.line.variantLabel].filter(Boolean).join(", ")),
+          labelUrl: label.labelPublicUrl,
+          prepaid,
+          trackingNumber: label.trackingNumber,
+          amount: gross > 0 ? Number(gross.toFixed(2)) : null,
+          bonus: kind === "store_credit" && bonusOk ? RETURN_FEE_POLICY.storeCreditBonusFlat : 0,
+          currency: selectedLines.find((entry) => entry.line.currencyCode)?.line.currencyCode ?? "CHF",
+          exchange: isCustomerExchange
+            ? { due: priceDifferenceDue, offered: Number(nativeExchangeLinesOffered.toFixed(2)), credit: priceCreditDue }
+            : null,
+        },
+        mailLanguageFromLocale(order.customerLocale) ?? mailLanguageFromEmailDomain(mailTo)
+      );
+      ourMail = await sendReturnMail(mailTo, mail).catch((err) => ({ sent: false, reason: (err as Error)?.message }));
+      if (!ourMail.sent) console.warn("[RETURN_MAIL] accepted mail not sent, Shopify notifies instead", { order: order.name, reason: ourMail.reason });
 
       const reverseDeliveryResult = await shopifyGraphQL<{
         reverseDeliveryCreateWithShipping: {
@@ -1648,7 +1713,7 @@ export async function createAndOpenReturnFromFormData(
         labelFileUrl: label.labelPublicUrl,
         trackingNumber: label.trackingNumber,
         trackingUrl: label.trackingUrl,
-        notifyCustomer: true,
+        notifyCustomer: !ourMail.sent,
       });
       if (reverseDeliveryResult.errors?.length) {
         throw new ShopifyReturnRequestError(

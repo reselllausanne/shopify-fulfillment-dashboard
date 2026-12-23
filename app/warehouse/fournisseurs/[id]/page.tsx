@@ -5,12 +5,14 @@ import { useParams, useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { BookReport } from "@/lib/supplierOrders/book";
 import { buildWhatsAppMessage, whatsappLink } from "@/lib/supplierOrders/message";
+import { pictureGroups, picturePages } from "@/lib/supplierOrders/picture";
 import type { OrderDto, OrderLineDto, SupplierDto } from "@/lib/supplierOrders/orders";
 import { CURRENCIES, PO_STATUS_LABEL, type HistoryEntry, type PoStatus } from "@/lib/supplierOrders/types";
 import { fmtDate, fmtDateTime, fmtMoney, plural, type Tone } from "../../_lib/format";
 import { useLoad } from "../../_lib/hooks";
 import { Btn, Card, Chip, DefList, EmptyState, ErrorNote, Field, Loading, Modal, Notice, PageHeader, Td, Th, Thumb, cx, inputCls, rowCls, tableCls, theadCls } from "../../_components/ui";
 import { bookWords, copyText, dateInputValue, soFetch, takeNote, useSupplierOrdersBase } from "../client";
+import { OrderPictureModal } from "../OrderPicture";
 import { OverflowMenu, StatusChip, ToBuyPicker, receivedWords } from "../parts";
 
 type OrderAnswer = { order: OrderDto; book?: BookReport | null; skipped?: { text: string }[] };
@@ -319,6 +321,7 @@ export default function SupplierOrderPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [ask, setAsk] = useState<Ask | null>(null);
   const [picker, setPicker] = useState(false);
+  const [picture, setPicture] = useState(false);
 
   useEffect(() => {
     const note = takeNote(id);
@@ -336,6 +339,11 @@ export default function SupplierOrderPage() {
     [order]
   );
   const wa = useMemo(() => whatsappLink(order?.supplier.phone ?? null, message), [order, message]);
+  const noSize = useMemo(() => (order ? order.lines.filter((l) => l.status !== "CANCELLED" && !l.sizeLabel).length : 0), [order]);
+  const picturePageCount = useMemo(
+    () => (order ? picturePages(pictureGroups(order.lines.map((l) => ({ productName: l.productName, sizeLabel: l.sizeLabel, sku: l.sku, quantity: l.quantity, status: l.status }))).length) : 1),
+    [order]
+  );
 
   const apply = (r: OrderAnswer, done?: string) => {
     load.setData({ order: r.order });
@@ -617,7 +625,7 @@ export default function SupplierOrderPage() {
     setAsk({
       title: "Ajouter une ligne",
       confirm: "Ajouter",
-      text: <p>Une paire pour le stock (sans commande client). Pour une commande client, passer par « Ajouter des commandes à acheter ».</p>,
+      text: <p>Une paire pour le stock (sans commande client). Pour une commande client ou du réassort du stock, passer par « Ajouter des commandes ou du réassort ».</p>,
       fields: LINE_FORM.map((f) => (f.key === "quantity" ? { ...f, initial: "1" } : f)),
       submit: (v) => call("/lines", "POST", { lines: [v] }, "Ligne ajoutée."),
     });
@@ -711,7 +719,7 @@ export default function SupplierOrderPage() {
                       Ajouter une ligne
                     </Btn>
                     <Btn size="sm" variant="primary" onClick={() => setPicker(true)}>
-                      Ajouter des commandes à acheter
+                      Ajouter des commandes ou du réassort
                     </Btn>
                   </>
                 ) : null}
@@ -724,7 +732,7 @@ export default function SupplierOrderPage() {
             }
           >
             {!order.lines.length ? (
-              <EmptyState title="Aucune ligne">« Ajouter des commandes à acheter » reprend les paires des clients que personne n&apos;a encore achetées.</EmptyState>
+              <EmptyState title="Aucune ligne">« Ajouter des commandes ou du réassort » reprend les commandes client en cours ou des articles du stock.</EmptyState>
             ) : (
               <div className="overflow-x-auto">
                 <table className={tableCls}>
@@ -757,7 +765,7 @@ export default function SupplierOrderPage() {
                             </div>
                           </div>
                         </Td>
-                        <Td>{l.sizeLabel ?? "—"}</Td>
+                        <Td>{l.sizeLabel ?? <span className="text-amber-700 dark:text-amber-400">manquante</span>}</Td>
                         <Td className="text-right tabular-nums">{l.quantity}</Td>
                         <Td className="text-right tabular-nums">
                           {fmtMoney(l.unitPrice, order.currency)}
@@ -827,11 +835,14 @@ export default function SupplierOrderPage() {
           {order.status !== "CANCELLED" && order.lines.some((l) => l.status !== "CANCELLED") ? (
             <Card
               title="Message WhatsApp"
-              subtitle="L'application n'envoie rien : copier le message ou ouvrir WhatsApp, puis appuyer soi-même sur Envoyer."
+              subtitle="L'application n'envoie rien : copier le message ou ouvrir WhatsApp, et joindre l'image avec photos, puis appuyer soi-même sur Envoyer."
               actions={
                 <>
                   <Btn size="sm" variant="primary" onClick={() => void copy()}>
                     Copier le message WhatsApp
+                  </Btn>
+                  <Btn size="sm" onClick={() => setPicture(true)}>
+                    Image avec photos
                   </Btn>
                   <a
                     href={wa.url}
@@ -845,6 +856,12 @@ export default function SupplierOrderPage() {
               }
             >
               <div className="space-y-3">
+                {noSize ? (
+                  <Notice tone="amber">
+                    {noSize} {noSize === 1 ? "ligne n'a" : "lignes n'ont"} pas de taille : le fournisseur ne saura pas quoi envoyer. Ajouter la taille sur la ligne
+                    (Modifier) avant d'envoyer, sauf article sans taille (sac, LEGO…).
+                  </Notice>
+                ) : null}
                 {!wa.direct ? (
                   <Notice tone="amber">
                     Numéro WhatsApp du fournisseur absent ou pas au format international (+86…) : WhatsApp demandera à qui envoyer. Le corriger dans Fournisseurs.
@@ -887,6 +904,7 @@ export default function SupplierOrderPage() {
       </div>
 
       <AskModal ask={ask} onClose={() => setAsk(null)} />
+      <OrderPictureModal open={picture} onClose={() => setPicture(false)} orderId={order.id} reference={order.reference} pages={picturePageCount} />
       {draft ? (
         <ToBuyPicker
           open={picker}

@@ -101,6 +101,8 @@ export type ReturnsCopy = {
   exchangePayBeforeLabelNext: string[];
   successRequestReceivedTitle: string;
   successRequestReceivedBody: string;
+  /** A voluntary return accepted at once: the label is on the page and in the mail. */
+  successAcceptedBody: string;
   successEmailHint: string;
   successPayEmailHint: string;
   exchangeCreditDue: string;
@@ -240,7 +242,7 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     successBody: "Prochaine étape : suivez l'e-mail de confirmation.",
     successNextTitle: "Que faire maintenant ?",
     successNext: [
-      "Attendez notre e-mail de validation (1 à 2 jours ouvrés) : il contient l'adresse de retour et, si vous avez choisi l'avoir, votre étiquette prépayée. N'envoyez rien avant.",
+      "Attendez notre e-mail de validation (1 à 2 jours ouvrés) : il contient votre étiquette de retour La Poste : prépayée si vous avez choisi l'avoir, à payer au guichet pour un remboursement sur votre moyen de paiement. N'envoyez rien avant.",
       "Gardez la paire non portée, dans sa boîte d'origine, avec tous ses accessoires.",
       "Déposez le colis à la Poste. Avoir choisi : rien à payer. Remboursement carte : vous payez l'envoi au guichet.",
       "Dès que la paire est contrôlée, votre remboursement ou votre avoir (+10 CHF offerts) part.",
@@ -306,9 +308,11 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     exchangePayBeforeLabelNext: [
       "Une fois le paiement validé, vous recevrez par e-mail l'étiquette prépayée pour renvoyer la paire et les instructions.",
     ],
+    successAcceptedBody:
+      "Votre retour est accepté. Votre étiquette de retour est ci-dessous et dans l'e-mail que nous venons de vous envoyer, avec toutes les instructions. Le remboursement ou l'avoir suit dès que le colis est arrivé et contrôlé chez nous.",
     successRequestReceivedTitle: "Demande prise en compte",
     successRequestReceivedBody:
-      "Votre demande est enregistrée. Nous la validons (en général sous 1 à 2 jours ouvrés) puis vous recevez par e-mail l'adresse de retour et les instructions. N'envoyez rien avant notre accord.",
+      "Votre demande est enregistrée. Nous la validons (en général sous 1 à 2 jours ouvrés) puis vous recevez par e-mail votre étiquette de retour et les instructions. N'envoyez rien avant notre accord.",
     successEmailHint: "Vérifiez votre boîte mail (et les spams).",
     successPayEmailHint: "",
     exchangeCreditDue: "Avoir prévu après contrôle : CHF {amount}",
@@ -412,7 +416,7 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     successBody: "Next: follow the confirmation email.",
     successNextTitle: "What to do now?",
     successNext: [
-      "Wait for our validation e-mail (1 to 2 working days): it has the return address and, if you chose store credit, your prepaid label. Do not send anything before.",
+      "Wait for our validation e-mail (1 to 2 working days): it has your Swiss Post return label: prepaid if you chose store credit, to be paid at the counter for a refund to your payment method. Do not send anything before.",
       "Keep the pair unworn, in its original box, with all accessories.",
       "Drop the parcel at the Post Office. Store credit: nothing to pay. Card refund: you pay the shipping at the counter.",
       "As soon as the pair is checked, your refund or store credit (+CHF 10 extra) goes out.",
@@ -478,9 +482,11 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     exchangePayBeforeLabelNext: [
       "Once payment is confirmed, you will receive the prepaid return label and instructions by email.",
     ],
+    successAcceptedBody:
+      "Your return is approved. Your return label is below and in the email we just sent you, with all the instructions. The refund or store credit follows as soon as the parcel has arrived and been checked.",
     successRequestReceivedTitle: "Request received",
     successRequestReceivedBody:
-      "Your request is registered. We review it (usually within 1 to 2 working days), then you receive the return address and instructions by e-mail. Do not send anything before we agree.",
+      "Your request is registered. We review it (usually within 1 to 2 working days), then you receive your return label and instructions by e-mail. Do not send anything before we agree.",
     successEmailHint: "Check your inbox (and spam).",
     successPayEmailHint: "",
     exchangeCreditDue: "Store credit after inspection: CHF {amount}",
@@ -582,7 +588,7 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     successBody: "Nächster Schritt: Folgen Sie der Bestätigungs-E-Mail.",
     successNextTitle: "Was jetzt tun?",
     successNext: [
-      "Warten Sie auf unsere Bestätigungs-E-Mail (1 bis 2 Werktage): Sie enthält die Rückadresse und, falls Sie das Guthaben gewählt haben, Ihr vorbezahltes Label. Vorher nichts senden.",
+      "Warten Sie auf unsere Bestätigungs-E-Mail (1 bis 2 Werktage): Sie enthält Ihr Retourenlabel der Post: vorbezahlt, falls Sie das Guthaben gewählt haben, am Schalter zu bezahlen bei einer Rückerstattung auf Ihr Zahlungsmittel. Vorher nichts senden.",
       "Paar ungetragen in der Originalbox mit allem Zubehör aufbewahren.",
       "Paket bei der Post abgeben. Guthaben: nichts zu zahlen. Kartenrückerstattung: Sie zahlen den Versand am Schalter.",
       "Sobald das Paar geprüft ist, geht Ihre Rückerstattung oder Ihr Guthaben (+CHF 10 extra) raus.",
@@ -648,9 +654,11 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     exchangePayBeforeLabelNext: [
       "Nach bestätigter Zahlung erhalten Sie per E-Mail das vorbezahlte Retourenlabel und die Anweisungen.",
     ],
+    successAcceptedBody:
+      "Ihre Rücksendung ist genehmigt. Ihr Retourenlabel finden Sie unten und in der E-Mail, die wir Ihnen soeben gesendet haben, mit allen Anweisungen. Die Rückerstattung oder das Guthaben folgt, sobald das Paket bei uns eingetroffen und geprüft ist.",
     successRequestReceivedTitle: "Anfrage erhalten",
     successRequestReceivedBody:
-      "Ihre Anfrage ist registriert. Wir prüfen sie (meist in 1 bis 2 Werktagen), danach erhalten Sie Rückadresse und Anleitung per E-Mail. Vorher bitte nichts senden.",
+      "Ihre Anfrage ist registriert. Wir prüfen sie (meist in 1 bis 2 Werktagen), danach erhalten Sie Ihr Retourenlabel und die Anleitung per E-Mail. Vorher bitte nichts senden.",
     successEmailHint: "Posteingang und Spam prüfen.",
     successPayEmailHint: "",
     exchangeCreditDue: "Guthaben nach Kontrolle: CHF {amount}",

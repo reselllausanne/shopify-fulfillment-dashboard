@@ -611,7 +611,10 @@ export async function syncAllLocationsBulk(options: { timeoutMs?: number } = {})
   const results: LocationSyncResult[] = [];
   for (const location of PHYSICAL_LOCATIONS) {
     const seen = Array.from(seenByLocation.get(location.id) ?? []);
-    const zeroedOut = await zeroOutUnseen(location, seen, now, { allowEmptySeen: false });
+    // The export walked every physical level (the guard above stops a run that saw none at all), so a location
+    // with nothing seen is really empty: clear its last rows. Refusing here kept Antica 1 + COLD BIEN 6 pairs in
+    // the copy from 12-12 to 12-23 after Shopify had emptied them, and Galaxus kept publishing them.
+    const zeroedOut = await zeroOutUnseen(location, seen, now, { allowEmptySeen: totalStocked > 0 });
     results.push({
       locationName: location.name,
       sourceType: location.sourceType,

@@ -1,9 +1,11 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
-import { CHANNEL_LABEL, STATE_LABEL, type Channel, type UnitState } from "@/lib/orderbook/types";
+import { CHANNEL_LABEL, OPEN_STATES, STATE_LABEL, type Channel, type UnitState } from "@/lib/orderbook/types";
 import { orderConflicts, unitWarning, type BookLineFacts, type BookUnitFacts } from "./bookPlan";
 import { entry, historyOf, withEntry } from "./history";
 import { HEADER_LABEL, LINE_LABEL, oneLine, type HeaderInput, type LineInput, type SupplierInput } from "./input";
 import { sizeValue, whatsappNumber } from "./message";
+import { splitSizeFromName } from "./sizeInName";
+import { linksToOrder, stateText } from "./unitWords";
 import {
   SupplierOrderError,
   canChangeLines,
@@ -316,8 +318,7 @@ function toLineDto(l: LineRow, unit: UnitRow | null, reference: string, bookKnow
   return {
     id: l.id,
     lineNo: l.lineNo,
-    productName: l.productName,
-    sizeLabel: l.sizeLabel,
+    ...splitSizeFromName(l.productName, l.sizeLabel),
     gtin: l.gtin,
     sku: l.sku,
     imageUrl: l.imageUrl,
@@ -401,7 +402,8 @@ type LineDraft = LineInput & { orderBookUnitId: string | null };
 export type Skipped = { unitId: string; text: string };
 
 /** The model reference (style code) the catalogue knows for each barcode. Best effort: nothing when unreadable. */
-async function styleCodes(db: SoDb, gtins: (string | null)[]): Promise<Map<string, string>> {
+/** Style codes (KickDB) by GTIN key, for the lines and the pickers. Empty when KickDB is not readable. */
+export async function styleCodes(db: Pick<SoDb, "kickDBVariant">, gtins: (string | null)[]): Promise<Map<string, string>> {
   const keys = [...new Set(gtins.map(gtinKey).filter((k): k is string => Boolean(k)))];
   if (!keys.length) return new Map();
   const forms = new Set<string>();
@@ -432,8 +434,10 @@ async function styleCodes(db: SoDb, gtins: (string | null)[]): Promise<Map<strin
 }
 
 /**
- * One line per pair of a customer order a person picked among the pairs to buy. A pair already on a supplier
- * order, gone, or bought meanwhile is left out and said.
+ * One line per pair of a customer order a person picked. A pair nobody bought yet (commandée, en stock) is linked
+ * to its customer order. A pair already bought, on its way or on the shelves (Théo 23.12: every order is shown and
+ * can be ordered) goes on as restock, never linked, so the purchase the customer order has stays untouched. A pair
+ * already on a supplier order or gone is left out and said.
  */
 async function linesFromUnits(db: SoDb, ids: string[]): Promise<{ lines: LineDraft[]; skipped: Skipped[] }> {
   if (!ids.length) return { lines: [], skipped: [] };
@@ -460,23 +464,26 @@ async function linesFromUnits(db: SoDb, ids: string[]): Promise<{ lines: LineDra
       skipped.push({ unitId: id, text: `${head} : déjà sur ${onOrder}.` });
       continue;
     }
-    if (u.state !== "ORDERED" && u.state !== "IN_STOCK") {
+    if (!(OPEN_STATES as readonly string[]).includes(u.state)) {
       skipped.push({ unitId: id, text: `${head} : ${(STATE_LABEL[u.state as UnitState] ?? u.state).toLowerCase()}, plus rien à acheter.` });
       continue;
     }
+    const links = linksToOrder(u.state);
     const key = gtinKey(u.gtin);
+    // Galaxus orders carry the size only in the name ("… (38)"): the line gets its size, the name loses it.
+    const named = splitSizeFromName(u.productName, u.sizeLabel);
     picked.push({
       orderedAt: u.orderedAt,
       draft: {
-        productName: u.productName.slice(0, 200),
-        sizeLabel: u.sizeLabel ? u.sizeLabel.slice(0, 40) : null,
+        productName: named.productName.slice(0, 200),
+        sizeLabel: named.sizeLabel ? named.sizeLabel.slice(0, 40) : null,
         gtin: key ? String(u.gtin).replace(/\s+/g, "") : null,
         sku: key ? (styles.get(key) ?? null) : null,
         imageUrl: u.imageUrl && /^https?:\/\//i.test(u.imageUrl) ? u.imageUrl.slice(0, 500) : null,
         quantity: 1,
         unitPrice: null,
-        note: null,
-        orderBookUnitId: u.id,
+        note: links ? null : restockNote(u),
+        orderBookUnitId: links ? u.id : null,
       },
     });
   }
@@ -491,6 +498,12 @@ async function linesFromUnits(db: SoDb, ids: string[]): Promise<{ lines: LineDra
 }
 
 const manualDraft = (l: LineInput): LineDraft => ({ ...l, orderBookUnitId: null });
+
+/** Pure: the note of a restock line taken from a customer order already supplied (what it was, for the person). */
+export function restockNote(u: { orderRef: string; state: string; supplierName?: string | null; supplierRef?: string | null }): string {
+  const [label, ...who] = stateText(u).split(" · ");
+  return `Réassort · commande ${u.orderRef} déjà ${label.toLowerCase()}${who.length ? ` · ${who.join(" · ")}` : ""}`.slice(0, 500);
+}
 
 function lineData(d: LineDraft, orderId: string, lineNo: number): Prisma.SupplierPurchaseOrderLineCreateManyInput {
   return {

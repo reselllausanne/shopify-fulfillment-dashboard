@@ -367,13 +367,18 @@ export function euSizeTilePattern(size: string): RegExp {
  * Used when the product has no EU tab (Li-Ning: "Size: US M" only). "9.5" never matches "19.5".
  */
 export function usSizeTilePattern(token: string): RegExp {
-  const clean = String(token).replace(/^US\s*/i, "").replace(/^[MW]\s*/i, "").trim();
-  const esc = clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const raw = String(token).replace(/^US\s*/i, "").trim();
   const num = String.raw`[\d’'.,]+`;
-  return new RegExp(
-    String.raw`^US\s*(?:[MW]\s*)?${esc}\s+(?:CHF\s*${num}|${num}\s*CHF|[€$£]\s*${num}|${num}\s*[€$£]|${num}\s*EUR|Offer|Offre|Make an offer|Faire une offre)\s*$`,
-    "i"
-  );
+  const price = String.raw`(?:CHF\s*${num}|${num}\s*CHF|[€$£]\s*${num}|${num}\s*[€$£]|${num}\s*EUR|Offer|Offre|Make an offer|Faire une offre)`;
+  // Women's token "9W": StockX shows "US W 9". A bare "US 9" or the "2E Wide" tile is another size.
+  const women = raw.match(/^([0-9]+(?:\.[0-9]+)?)W$/i);
+  if (women) {
+    const esc = women[1]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(String.raw`^US\s*W\s*${esc}\s+${price}\s*$`, "i");
+  }
+  const clean = raw.replace(/^[MW]\s*/i, "").trim();
+  const esc = clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(String.raw`^US\s*(?:[MW]\s*)?${esc}\s+${price}\s*$`, "i");
 }
 
 export function classifyEmptyLaneReason(

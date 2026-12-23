@@ -15,7 +15,12 @@ export async function POST(request: Request) {
   const body = await request.json().catch(() => ({}));
   const orderNumber = String(body?.orderNumber ?? "").trim();
   const items = Array.isArray(body?.items) ? body.items : [];
-  const labelMode = String(body?.labelMode ?? "return_license") as ReturnLabelMode;
+  // What the customer wants back: card / original payment, store credit (+ bonus) or a size exchange. It sets the
+  // default label (card: Post label he pays; credit and exchange: prepaid) and the mail he receives.
+  const choiceRaw = String(body?.customerChoice ?? "").trim().toLowerCase();
+  const customerChoice = choiceRaw === "store_credit" || choiceRaw === "exchange" || choiceRaw === "card" ? choiceRaw : null;
+  const defaultLabel: ReturnLabelMode = customerChoice === "store_credit" || customerChoice === "exchange" ? "standard_license" : "return_license";
+  const labelMode = String(body?.labelMode ?? defaultLabel) as ReturnLabelMode;
   const feeRaw = body?.restockingFeePercent;
   const restockingFeePercent = feeRaw == null || feeRaw === "" ? undefined : Number(feeRaw);
 
@@ -43,8 +48,9 @@ export async function POST(request: Request) {
         reason: String(body?.reason ?? "OTHER").trim().toUpperCase() || "OTHER",
         details: String(body?.details ?? "").trim() || "Retour ouvert par le SAV.",
         items,
+        ...(customerChoice === "store_credit" ? { refundChoice: "store_credit" } : customerChoice === "card" ? { refundChoice: "original_payment" } : {}),
       },
-      { publicBaseUrl, staffMode: true, labelMode, restockingFeePercent },
+      { publicBaseUrl, staffMode: true, labelMode, restockingFeePercent, ...(customerChoice === "exchange" ? { mailCase: "exchange" as const } : {}) },
     );
     return NextResponse.json({ ok: true, ...result });
   } catch (error) {

@@ -540,6 +540,8 @@ export async function refundShopifyReturn(input: {
   amount: number;
   reason: string;
   by: string;
+  /** False when the shop sends its own mail for this refund (lib/sav/returnMail.ts). Default: Shopify notifies. */
+  notifyCustomer?: boolean;
 }) {
   const amount = Math.round(Number(input.amount) * 100) / 100;
   if (!(amount > 0)) throw new OpsReturnError("Montant invalide");
@@ -597,7 +599,7 @@ export async function refundShopifyReturn(input: {
         returnId: row.externalReturnId,
         returnLineItems: resolved.items,
         financialTransfer,
-        notifyCustomer: true,
+        notifyCustomer: input.notifyCustomer !== false,
       },
     });
     const processError =

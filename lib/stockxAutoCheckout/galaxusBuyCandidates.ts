@@ -312,7 +312,12 @@ export async function resolveGalaxusStxBuyCandidate(input: {
     ? "OS"
     : galaxusBuySizeEuOrOs(
         sizeEuFromGalaxusLine({
-          size: line.size ?? sv?.sizeRaw ?? null,
+          // The name carries the EU size Galaxus sold; sizeRaw is the StockX size ("9" = US W 9 on
+          // NB 990v5 W, EU 40.5). sizeRaw only when neither the line nor the name has a size.
+          size:
+            line.size ??
+            (sizeEuFromGalaxusLine({ productName: line.productName, description: line.description }) ? null : sv?.sizeRaw) ??
+            null,
           productName: line.productName,
           description: line.description,
         })

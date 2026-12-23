@@ -6,7 +6,8 @@ import type { Query } from "./load";
  * and every run moves the shelf products to the top, in the order they already had. Products that left the shelf
  * simply fall to just below the block; everything else keeps its place, new products join at the end.
  *
- * Collections by handle in WAREHOUSE_48H_FIRST_COLLECTIONS (comma list, default "express-delivery"; "off" disables).
+ * Collections by handle in WAREHOUSE_48H_FIRST_COLLECTIONS (comma list, default express-delivery, needoh, pokemon;
+ * "off" disables). NeeDoh: on 2026-12-23 our 166 squishies sat at places 50 and 81 of the collection.
  */
 
 export type Pin48hShop = {
@@ -21,8 +22,10 @@ export type Pin48hShop = {
 
 export type Pin48hReport = { handle: string; shelf: number; moves: number; switchedToManual: boolean; skipped: string | null };
 
+export const DEFAULT_48H_FIRST = "express-delivery,needoh,pokemon";
+
 export function pin48hCollections(raw = process.env.WAREHOUSE_48H_FIRST_COLLECTIONS): string[] {
-  const v = String(raw ?? "express-delivery").trim();
+  const v = String(raw ?? DEFAULT_48H_FIRST).trim();
   if (!v || v.toLowerCase() === "off") return [];
   return v.split(",").map((s) => s.trim()).filter(Boolean);
 }

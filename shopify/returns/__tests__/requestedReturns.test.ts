@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { mockShopifyGraphQL, prismaMock } = vi.hoisted(() => ({
+const { mockShopifyGraphQL, prismaMock, mockSendReturnMail } = vi.hoisted(() => ({
   mockShopifyGraphQL: vi.fn(),
+  mockSendReturnMail: vi.fn().mockResolvedValue({ sent: false, reason: "test" }),
   prismaMock: {
     marketplaceReturn: {
       findMany: vi.fn(),
@@ -22,7 +23,19 @@ vi.mock("@/app/lib/prisma", () => ({
   prisma: prismaMock,
 }));
 
+// The customer mail never leaves in tests: the sender is a mock (builders stay real).
+vi.mock("@/lib/sav/returnMail", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/sav/returnMail")>()),
+  sendReturnMail: (...args: any[]) => mockSendReturnMail(...args),
+}));
+
 vi.mock("@/shopify/returns/label", () => ({
+  frankingLicenseForLabelMode: (mode: string) => {
+    if (mode !== "standard_license") return undefined;
+    const standard = String(process.env.SWISS_POST_FRANKING_LICENSE || "").trim();
+    if (!standard) throw new Error("SWISS_POST_FRANKING_LICENSE is not set");
+    return standard;
+  },
   generateShopifyReturnLabel: vi.fn().mockResolvedValue({
     labelKey: "abc123.pdf",
     labelPublicUrl: "https://solution.resell-lausanne.ch/api/shopify/returns/label/abc123.pdf",
@@ -296,7 +309,7 @@ describe("requestedReturns", () => {
     expect(prismaMock.marketplaceReturn.upsert).toHaveBeenCalledTimes(1);
   });
 
-  it("voluntary return: card choice leaves the label to the customer, store credit gets our prepaid label", async () => {
+  it("voluntary return: card gets the Post label he pays, store credit and our faults get the prepaid label, each with its mail", async () => {
     const detail = (handle: string, note: string) => ({
       data: {
         return: {
@@ -367,31 +380,74 @@ describe("requestedReturns", () => {
       const approveCall = mockShopifyGraphQL.mock.calls
         .filter(([q]) => String(q).includes("mutation ReturnApproveRequest"))
         .at(-1);
-      return { result, approveCall };
+      const deliveryCall = mockShopifyGraphQL.mock.calls
+        .filter(([q]) => String(q).includes("mutation CreateReverseDeliveryWithExternalLabel"))
+        .at(-1);
+      return { result, approveCall, deliveryCall };
     };
 
+    // Card refund: the Post return label without postage (the customer pays at the counter), and our "card" mail.
+    process.env.SWISS_POST_FRANKING_LICENSE = "LIC-STANDARD";
+    mockSendReturnMail.mockResolvedValue({ sent: true });
     const voluntaryCard = await run("size-too-small", "[Choix client : remboursement carte/TWINT]");
-    expect(voluntaryCard.result.labelMode).toBe("none");
+    expect(voluntaryCard.result.labelMode).toBe("return_license");
     expect(voluntaryCard.result.refundChoice).toBe("original_payment");
-    expect(voluntaryCard.result.returnLabelUrl).toBeNull();
-    expect(mockGenerateShopifyReturnLabel).not.toHaveBeenCalled();
-    expect(voluntaryCard.approveCall?.[1].input.notifyCustomer).toBe(true);
+    expect(mockGenerateShopifyReturnLabel).toHaveBeenCalledTimes(1);
+    expect(mockGenerateShopifyReturnLabel.mock.calls[0][0].frankingLicenseOverride).toBeUndefined();
+    expect(voluntaryCard.approveCall?.[1].input.notifyCustomer).toBe(false);
+    // Our mail left: Shopify's label e-mail is switched off.
+    expect(voluntaryCard.deliveryCall?.[1].notifyCustomer).toBe(false);
+    const cardMail = mockSendReturnMail.mock.calls.at(-1)?.[1];
+    expect(cardMail.subject).toContain("#6200");
+    expect(cardMail.textBody).toContain("vous les payez au guichet");
+    expect(cardMail.textBody).toContain("https://solution.resell-lausanne.ch/api/shopify/returns/label/abc123.pdf");
     const storedCard = prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)?.[0];
-    expect(storedCard.create.rawJson.form).toEqual({ labelMode: "none", refundChoice: "original_payment" });
+    expect(storedCard.create.rawJson.form).toEqual({ labelMode: "return_license", refundChoice: "original_payment" });
+    expect(storedCard.create.rawJson.acceptedMail.by).toBe("shop");
 
-    // Store credit chosen (rule of 2026-12-20): we send the prepaid label; legacy +5 % notes still count.
+    // Store credit chosen: prepaid label on our shipping licence, and the "store credit + CHF 10" mail.
     const voluntaryCredit = await run("size-too-small", "[Choix client : avoir magasin +5 %]");
-    expect(voluntaryCredit.result.labelMode).toBe("return_license");
+    expect(voluntaryCredit.result.labelMode).toBe("standard_license");
     expect(voluntaryCredit.result.refundChoice).toBe("store_credit");
     expect(mockGenerateShopifyReturnLabel).toHaveBeenCalledTimes(1);
+    expect(mockGenerateShopifyReturnLabel.mock.calls[0][0].frankingLicenseOverride).toBe("LIC-STANDARD");
     expect(voluntaryCredit.approveCall?.[1].input.notifyCustomer).toBe(false);
+    const creditMail = mockSendReturnMail.mock.calls.at(-1)?.[1];
+    expect(creditMail.textBody).toContain("étiquette prépayée");
+    expect(creditMail.textBody).toContain("avoir de CHF 160.00");
+    expect(creditMail.textBody).toContain("CHF 10.00 offerts");
     const storedCredit = prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)?.[0];
-    expect(storedCredit.create.rawJson.form).toEqual({ labelMode: "return_license", refundChoice: "store_credit" });
+    expect(storedCredit.create.rawJson.form).toEqual({ labelMode: "standard_license", refundChoice: "store_credit" });
 
+    // Our mail does not leave: Shopify's label e-mail goes out instead.
+    mockSendReturnMail.mockResolvedValue({ sent: false, reason: "postmark down" });
     const defect = await run("defective", "");
-    expect(defect.result.labelMode).toBe("return_license");
+    expect(defect.result.labelMode).toBe("standard_license");
     expect(mockGenerateShopifyReturnLabel).toHaveBeenCalledTimes(1);
     expect(defect.approveCall?.[1].input.notifyCustomer).toBe(false);
+    expect(defect.deliveryCall?.[1].notifyCustomer).toBe(true);
+    expect(prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)?.[0].create.rawJson.acceptedMail.by).toBe("shopify");
+
+    // The SAV overrides the label of an "our fault" return to the one the customer pays: the mail follows the label,
+    // it never says "at no cost for you".
+    mockSendReturnMail.mockResolvedValue({ sent: true });
+    mockGenerateShopifyReturnLabel.mockClear();
+    mockShopifyGraphQL.mockImplementation(async (query: string) => {
+      if (query.includes("query ReturnDetailForAccept")) return detail("defective", "");
+      if (query.includes("mutation ReturnApproveRequest")) {
+        return { data: { returnApproveRequest: { return: { id: "gid://shopify/Return/77", name: "#6200-R1", status: "OPEN", reverseFulfillmentOrders: { edges: [{ node: { id: "gid://shopify/ReverseFulfillmentOrder/7" } }] }, order: { id: "gid://shopify/Order/6200", name: "#6200", customer: { id: "gid://shopify/Customer/2" } } }, userErrors: [] } } };
+      }
+      if (query.includes("mutation CreateReverseDeliveryWithExternalLabel")) {
+        return { data: { reverseDeliveryCreateWithShipping: { reverseDelivery: { id: "gid://shopify/ReverseDelivery/7" }, userErrors: [] } } };
+      }
+      return { data: {} };
+    });
+    const overridden = await acceptRequestedShopifyReturn("gid://shopify/Return/77", { publicBaseUrl: "https://solution.resell-lausanne.ch", labelMode: "return_license" });
+    expect(overridden.labelMode).toBe("return_license");
+    const overriddenMail = mockSendReturnMail.mock.calls.at(-1)?.[1];
+    expect(overriddenMail.textBody).toContain("vous les payez au guichet");
+    expect(overriddenMail.textBody).not.toContain("sans aucun frais");
+    mockSendReturnMail.mockResolvedValue({ sent: false, reason: "test" });
   });
 
   /** Shopify answers for the accept flow; `requestedAt` is the request date of the detail read (absent when undefined). */

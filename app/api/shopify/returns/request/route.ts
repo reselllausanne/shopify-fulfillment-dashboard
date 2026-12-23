@@ -144,11 +144,12 @@ export async function POST(request: Request) {
       items: Array.isArray(body?.items) ? body.items : undefined,
     }, {
       publicBaseUrl,
-      // Return: request only, the SAV accepts it. Who pays the label is decided at accept from the customer's
-      // refund choice (credit: prepaid label; card: bought at the Post). Exchange: opened at once with our
-      // prepaid label (rule of 2026-12-20: an exchange never costs the customer the label).
+      // Voluntary return: accepted at once, label and mail leave now (credit: prepaid label; card: Post label he
+      // pays at the counter). Defect / wrong article: a request the SAV accepts. RETURNS_AUTO_ACCEPT=0 sends every
+      // return back to the SAV. Exchange: opened at once with our prepaid label, on our shipping licence.
       requestOnly: true,
-      labelMode: String(body?.intent ?? "").toLowerCase() === "exchange" ? "return_license" : "none",
+      autoAcceptVoluntary: process.env.RETURNS_AUTO_ACCEPT !== "0",
+      labelMode: String(body?.intent ?? "").toLowerCase() === "exchange" ? "standard_license" : "return_license",
     });
 
     return NextResponse.json(result, { status: 200, headers });

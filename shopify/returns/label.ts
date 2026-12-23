@@ -109,6 +109,20 @@ export function resolveShopifyReturnFrankingLicense(inputOverride?: string) {
   return String(process.env.SWISS_POST_FRANKING_LICENSE || "").trim();
 }
 
+/**
+ * The Post licence a return label is printed on (Théo, 2026-12-23):
+ * - return_license: the return licence. A barcode label with our address and no postage: the customer pays at the
+ *   counter. For a refund on the card / original payment.
+ * - standard_license: our shipping licence, as when we ship a parcel, addressed to our warehouse: prepaid by us.
+ *   For store credit, an exchange, or a return that is our fault.
+ */
+export function frankingLicenseForLabelMode(mode: "return_license" | "standard_license"): string | undefined {
+  if (mode !== "standard_license") return undefined;
+  const standard = String(process.env.SWISS_POST_FRANKING_LICENSE || "").trim();
+  if (!standard) throw new Error("SWISS_POST_FRANKING_LICENSE is not set");
+  return standard;
+}
+
 export async function generateShopifyReturnLabel(input: GenerateShopifyReturnLabelInput) {
   const baseUrl = normalizeBaseUrl(input.publicBaseUrl);
   if (!baseUrl) {
