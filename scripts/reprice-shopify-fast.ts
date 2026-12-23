@@ -778,6 +778,7 @@ async function main() {
 
     const nodes = productData?.product?.variants?.nodes ?? [];
 
+    let lotGuardSkipped = false;
     // Several KickDB slugs (single, 2x-lot, 4x-lot…) can share one Shopify product.
     // Only price rows whose slug has the same lot size as the Shopify product handle,
     // else the single's price lands on the lot (order #7821: 207 instead of 583).
@@ -809,6 +810,7 @@ async function main() {
       }
       if (bucket.rows.length < before) {
         console.log(`  lot-size guard: ${productGid} ${shopHandle} skipped ${before - bucket.rows.length} mismatched row(s)`);
+        lotGuardSkipped = true;
       }
     }
     const bulkVariants: Array<{ id: string; price: string }> = [];
@@ -1025,6 +1027,18 @@ async function main() {
     }
 
     for (const r of bucket.rows) if (!matchedSv.has(r.supplierVariantId)) variantsNoMatch += 1;
+
+    // Sizes the guard left without any row of their own lot size: nothing backs them, so they leave the
+    // site (2026-12-23: Spider-Man Prerelease 4x Lot sellable at the single's 177 while the lot was sold out).
+    if (lotGuardSkipped) {
+      for (const node of nodes) {
+        if (claimedVariantIds.has(node.id) || pairedVariantIds.has(node.id)) continue;
+        if (physicalVariantIds.has(node.id) || truthy(node.priceLocked?.value) || isAdminOnlyShopifyVariant(node.id, productGid)) continue;
+        if (!node.inventoryItemId || node.onlineAvailable == null || node.onlineAvailable <= 0) continue;
+        stockUpdates.push({ inventoryItemId: node.inventoryItemId, quantity: 0 });
+        if (ONLY_PRODUCT) console.log(`  [size] ${node.title ?? node.id} no row of this lot size -> Website stock 0`);
+      }
+    }
 
     if (ONLY_PRODUCT) {
       // --product: say what each size does (checks and repairs of one product).
