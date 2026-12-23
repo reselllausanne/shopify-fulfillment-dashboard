@@ -117,6 +117,10 @@ export async function loadSiblings(q: Query, gtinKeys: string[]): Promise<Map<st
   const sold = new Map(
     (await chunked(keys, (part) => q<any>(`SELECT "providerKey", SUM("quantity")::int AS n FROM "GalaxusOrderLine" WHERE "providerKey" = ANY($1::text[]) GROUP BY 1`, [part]))).map((r) => [String(r.providerKey), Number(r.n) || 0])
   );
+  // Keys Galaxus received in a price/stock file before (one listing state per key and channel): it has their record.
+  const known = new Set(
+    (await chunked(keys, (part) => q<any>(`SELECT "providerKey" FROM "ChannelListingState" WHERE "channel" = 'GALAXUS' AND "providerKey" = ANY($1::text[])`, [part]))).map((r) => String(r.providerKey))
+  );
   const out = new Map<string, SiblingRow[]>();
   const seen = new Set<string>();
   for (const r of raw) {
@@ -146,6 +150,7 @@ export async function loadSiblings(q: Query, gtinKeys: string[]): Promise<Map<st
       inOffer: pk ? inOffer.has(pk) : false,
       stockQty: pk && stock.has(pk) ? stock.get(pk)! : null,
       galaxusSold: pk ? (sold.get(pk) ?? 0) : 0,
+      galaxusKnown: pk ? known.has(pk) : false,
     };
     out.set(key, [...(out.get(key) ?? []), row]);
   }

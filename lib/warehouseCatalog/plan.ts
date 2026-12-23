@@ -63,6 +63,8 @@ export type SiblingRow = {
   stockQty: number | null;
   /** Units Galaxus customers bought under this ProviderKey (GalaxusOrderLine): Galaxus had it in its assortment. */
   galaxusSold?: number;
+  /** Galaxus has received this ProviderKey in a price/stock file before (a ChannelListingState row): it has the record. */
+  galaxusKnown?: boolean;
 };
 
 export type KickdbFacts = {
@@ -174,16 +176,20 @@ export function isLiveRow(r: Pick<SiblingRow, "inMaster" | "inOffer" | "stockQty
 }
 
 /**
- * A StockX row Galaxus has already sold under. Since ~10.09.2026 Galaxus no longer activates a key it did not have
- * in its assortment (a new WHS_ key stays an empty record, "not present in the Assortment defining file"), so such a
+ * A StockX row Galaxus already has: it sold under it, or it received it in an earlier price/stock file. Since
+ * ~11.09.2026 Galaxus no longer activates a record it creates (a new WHS_ key stays an empty record, "not present in
+ * the Assortment defining file"), while an older record activates again as soon as it is back in the file. So such a
  * row keeps the barcode even when our own row had taken it: our pairs ride on its key (feedOverlay), as for a live
- * row. StockX only: that is the key our 48h pairs already ride on; a partner key (NER_, REI_…) routes orders elsewhere.
+ * row. A newer StockX record is no worse than a new WHS_ one (neither activates). StockX only: an order on that key
+ * still ships from our shelf (the buyer skips a barcode we hold); a partner key (NER_, REI_…) routes orders elsewhere.
  */
-export function isKnownGalaxusCarrier(r: Pick<SiblingRow, "supplierVariantId" | "providerKey" | "mappingGtin" | "price" | "galaxusSold">): boolean {
+export function isKnownGalaxusCarrier(
+  r: Pick<SiblingRow, "supplierVariantId" | "providerKey" | "mappingGtin" | "price" | "galaxusSold" | "galaxusKnown">
+): boolean {
   return (
     /^stx/i.test(r.supplierVariantId) &&
     /^STX_/i.test(String(r.providerKey ?? "")) &&
-    (r.galaxusSold ?? 0) > 0 &&
+    ((r.galaxusSold ?? 0) > 0 || r.galaxusKnown === true) &&
     (r.price ?? 0) > 0 &&
     isValidGtin(String(r.mappingGtin ?? ""))
   );
@@ -299,13 +305,14 @@ export function decideWarehouseCatalog(input: {
     return { ...base, state: "LIVE", reason: null, detail: `Vendu sous ${liveOther.providerKey} (nos paires passent dessus).`, liveKey: liveOther.providerKey };
   }
 
-  const knownCarrier = others.find(isKnownGalaxusCarrier) ?? null;
+  // A key Galaxus sold under first: that record is surely active once back in the file.
+  const knownCarrier = others.find((r) => isKnownGalaxusCarrier(r) && (r.galaxusSold ?? 0) > 0) ?? others.find(isKnownGalaxusCarrier) ?? null;
   if (knownCarrier) {
     return {
       ...base,
       state: "LIVE",
       reason: null,
-      detail: `Vendu sous ${knownCarrier.providerKey}, fiche déjà vendue sur Galaxus (nos paires passent dessus ; une nouvelle fiche ne serait pas activée).`,
+      detail: `Vendu sous ${knownCarrier.providerKey}, fiche ${(knownCarrier.galaxusSold ?? 0) > 0 ? "déjà vendue" : "déjà connue"} sur Galaxus (nos paires passent dessus ; une nouvelle fiche ne serait pas activée).`,
       liveKey: knownCarrier.providerKey,
     };
   }
