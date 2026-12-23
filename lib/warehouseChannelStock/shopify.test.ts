@@ -8,7 +8,7 @@ const BUSSIGNY = "gid://shopify/Location/1";
 function world(init: {
   table?: any[];
   states?: any[];
-  bussigny?: { gtin: string; variantId: string; inventoryItemId: string; available: number }[];
+  bussigny?: { gtin: string | null; variantId: string; inventoryItemId: string; available: number }[];
   known?: { gtin: string; variantId: string; productId: string | null; inventoryItemId: string }[];
   shopify?: Record<string, { variantId: string; productId: string; inventoryItemId: string } | "AMBIGUOUS" | undefined>;
   tables?: string[];
@@ -21,7 +21,7 @@ function world(init: {
     if (sql.includes("to_regclass")) return [{ ok: [...tables].some((t) => String(params[0]).includes(`"${t}"`)) ? "yes" : null }];
     if (sql.includes('FROM "WarehouseChannelStock"')) return init.table ?? [];
     if (sql.includes('FROM "WarehouseShopifyListing"')) return [...states.values()];
-    if (sql.includes('FROM "ShopifyVariantLocationStock" s\n  WHERE s."locationId"')) return (init.bussigny ?? []).filter((b) => params[0] === BUSSIGNY);
+    if (sql.includes('FROM "ShopifyVariantLocationStock" s\n  WHERE s."locationId"')) return (init.bussigny ?? []).filter((b) => params[0] === BUSSIGNY && b.available > 0);
     if (sql.includes('UNION ALL')) return (init.known ?? []).filter((k) => (params[0] as string[]).includes(k.gtin));
     throw new Error(`unexpected read: ${sql.slice(0, 80)}`);
   }) as unknown as Query & ReturnType<typeof vi.fn>;
@@ -40,6 +40,7 @@ function world(init: {
     return 1;
   });
   const applied: ShopifyChange[] = [];
+  const zeroed: string[] = [];
   const synced: string[][] = [];
   const lookups: string[] = [];
   const shop: ShopifyWriter = {
@@ -53,12 +54,18 @@ function world(init: {
     async apply(c) {
       if (init.failApply?.(c.target.gtin)) throw new Error("Shopify said no");
       applied.push(c);
+      // Like the real writer: the mirror row follows the push.
+      for (const b of init.bussigny ?? []) if (b.variantId === c.variant.variantId) b.available = Math.max(0, c.target.qty);
+    },
+    async zeroBussigny(v) {
+      zeroed.push(v.variantId);
+      for (const b of init.bussigny ?? []) if (b.variantId === v.variantId) b.available = 0;
     },
     async syncProducts(ids) {
       synced.push(ids);
     },
   };
-  return { q, exec, shop, states, heartbeats, applied, synced, lookups };
+  return { q, exec, shop, states, heartbeats, applied, synced, lookups, zeroed };
 }
 
 const row = (over: Record<string, unknown> = {}) => ({ gtinKey: "196149312345", gtin: "196149312345", name: "Nike Dunk Low Panda", sizeLabel: "EU 42", qty: 1, priceChf: 149, nextOwner: "OWN", ...over });
@@ -190,9 +197,40 @@ describe("warehouse → Shopify: one pass", () => {
     const orphan = w.applied.find((c) => c.target.orphan)!;
     expect(orphan).toMatchObject({ target: { qty: 0, priceChf: null, owner: null }, variant: { variantId: "gid://shopify/ProductVariant/9" }, setPrice: false });
     expect(w.lookups).toEqual([]);
-    // Still shown by the (not yet refreshed) mirror: already told, not told twice.
+    // The mirror row now says 0: nothing left to tell. (Shown again later by Shopify: zeroed again, see below.)
     const again = await runWarehouseShopifyLeg({ ...w, bussignyLocationId: BUSSIGNY, env: live });
-    expect(again).toMatchObject({ orphans: 1, pending: 0 });
+    expect(again).toMatchObject({ orphans: 0, pending: 0 });
+  });
+
+  it("Shopify shows more than the warehouse for a barcode already told: pushed again, downwards only (2026-12-23)", async () => {
+    const told = { gtinKey: "196149312345", gtin: "196149312345", ...V, resolveError: null, resolvedAt: "2026-12-21 15:40:00", qty: 0, priceChf: null, owner: null, delivery48h: false, pushedAt: "2026-12-21 15:40:00", lastError: null };
+    const w = world({ table: [row({ qty: 0, priceChf: null, nextOwner: null })], states: [told], bussigny: [{ gtin: "196149312345", variantId: V.variantId, inventoryItemId: V.inventoryItemId, available: 1 }] });
+    const r = await runWarehouseShopifyLeg({ ...w, bussignyLocationId: BUSSIGNY, env: live });
+    expect(r).toMatchObject({ excess: 1, pending: 1, applied: 1 });
+    expect(w.applied[0]).toMatchObject({ target: { qty: 0 }, variant: { variantId: V.variantId } });
+    // Shopify below the warehouse (a sale on its way): never pushed back up from here.
+    const w2 = world({ table: [row({ qty: 1 })], states: [{ ...told, qty: 1, priceChf: 149, owner: "OWN", delivery48h: true }], bussigny: [] });
+    expect(await runWarehouseShopifyLeg({ ...w2, bussignyLocationId: BUSSIGNY, env: live })).toMatchObject({ pending: 0, applied: 0 });
+  });
+
+  it("Bussigny stock with no warehouse barcode behind it (no barcode, a second page) goes to zero; the pair's own variant stays", async () => {
+    const w = world({
+      table: [row()],
+      states: [{ gtinKey: "196149312345", gtin: "196149312345", ...V, resolveError: null, resolvedAt: "2026-12-21 15:40:00", qty: 1, priceChf: 149, owner: "OWN", delivery48h: true, pushedAt: "2026-12-21 15:40:00", lastError: null }],
+      bussigny: [
+        { gtin: "196149312345", variantId: V.variantId, inventoryItemId: V.inventoryItemId, available: 1 },
+        { gtin: "196149312345", variantId: "gid://shopify/ProductVariant/77", inventoryItemId: "gid://shopify/InventoryItem/77", available: 1 },
+        { gtin: null, variantId: "gid://shopify/ProductVariant/88", inventoryItemId: "gid://shopify/InventoryItem/88", available: 4 },
+      ],
+    });
+    const r = await runWarehouseShopifyLeg({ ...w, bussignyLocationId: BUSSIGNY, env: live });
+    expect(r).toMatchObject({ strays: 2, pending: 0 });
+    expect(w.zeroed.sort()).toEqual(["gid://shopify/ProductVariant/77", "gid://shopify/ProductVariant/88"]);
+    expect((await runWarehouseShopifyLeg({ ...w, bussignyLocationId: BUSSIGNY, env: live })).strays).toBe(0);
+    // Shadow: counted, not written.
+    const w3 = world({ table: [], bussigny: [{ gtin: null, variantId: "gid://shopify/ProductVariant/88", inventoryItemId: "gid://shopify/InventoryItem/88", available: 4 }] });
+    expect(await runWarehouseShopifyLeg({ ...w3, bussignyLocationId: BUSSIGNY, env: { WAREHOUSE_SHOPIFY_MIRROR: "shadow" } })).toMatchObject({ strays: 1 });
+    expect(w3.zeroed).toEqual([]);
   });
 
   it("two Shopify variants for one barcode: ambiguous, never written", async () => {

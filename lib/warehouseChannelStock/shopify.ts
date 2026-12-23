@@ -66,6 +66,11 @@ export type ShopifyWriter = {
   apply(change: ShopifyChange): Promise<void>;
   /** Product-level « physical in stock » flag for the products touched, from the mirror rows. */
   syncProducts(productIds: string[]): Promise<void>;
+  /**
+   * A Bussigny quantity no barcode of the warehouse stands behind — a variant without a barcode, or a second page of a
+   * barcode the warehouse publishes on another one — set to 0 (mirror row included). Throws on failure.
+   */
+  zeroBussigny?(v: { variantId: string; inventoryItemId: string }): Promise<void>;
 };
 
 export type ShopifyChange = {
@@ -82,6 +87,10 @@ export type ShopifyLegReport = {
   skipped?: string;
   targets: number;
   orphans: number;
+  /** Bussigny quantities with no warehouse barcode behind them (no barcode, or a duplicate page): set to 0. */
+  strays?: number;
+  /** Barcodes the warehouse knows whose Bussigny count on Shopify was above the warehouse's: pushed again. */
+  excess?: number;
   resolvedNow: number;
   notOnShopify: number;
   ambiguous: number;
@@ -109,7 +118,7 @@ const STATES_SQL = `
 const BUSSIGNY_SQL = `
   SELECT s."gtin", s."shopifyVariantId" AS "variantId", s."inventoryItemId", sum(s."available")::int AS "available"
   FROM "ShopifyVariantLocationStock" s
-  WHERE s."locationId" = $1 AND s."available" > 0 AND s."gtin" IS NOT NULL
+  WHERE s."locationId" = $1 AND s."available" > 0
   GROUP BY 1, 2, 3`;
 
 /** The variant of a barcode, from what this database already knows of Shopify (no API call). */
@@ -224,10 +233,14 @@ export async function runWarehouseShopifyLeg(deps: {
 
     // Orphans: a Bussigny quantity for a barcode the warehouse does not publish. The warehouse is the only source of
     // that location: they go to zero (the 8 lines left from the old flow, and anything typed by hand later).
-    const bussigny = await deps.q<{ gtin: string; variantId: string; inventoryItemId: string; available: number }>(BUSSIGNY_SQL, [deps.bussignyLocationId]).catch(() => []);
+    const bussigny = await deps.q<{ gtin: string | null; variantId: string; inventoryItemId: string; available: number }>(BUSSIGNY_SQL, [deps.bussignyLocationId]).catch(() => []);
+    // What Shopify shows at Bussigny today, by variant: anything above the warehouse count is taken back (2026-12-23:
+    // 15 sizes set to 0 on 12-21 were back at 1, e.g. a Crocs nobody remembered; the push-on-change never looked again).
+    const shopAvailable = new Map<string, number>();
+    for (const b of bussigny) shopAvailable.set(String(b.variantId), (shopAvailable.get(String(b.variantId)) ?? 0) + Number(b.available));
     const orphanVariants = new Map<string, ResolvedVariant>();
     for (const b of bussigny) {
-      const k = gtinKey(b.gtin);
+      const k = b.gtin ? gtinKey(b.gtin) : "";
       if (!k || targets.has(k)) continue;
       targets.set(k, { gtinKey: k, gtin: String(b.gtin), name: "", sizeLabel: null, qty: 0, priceChf: null, owner: null, orphan: true });
       orphanVariants.set(k, { variantId: String(b.variantId), productId: "", inventoryItemId: String(b.inventoryItemId) });
@@ -304,9 +317,12 @@ export async function runWarehouseShopifyLeg(deps: {
       const variant = orphanVariants.get(t.gtinKey) ?? (s?.variantId && s.inventoryItemId ? { variantId: s.variantId, productId: s.productId ?? "", inventoryItemId: s.inventoryItemId } : null);
       if (!variant) continue;
       const before = s && s.qty != null ? { qty: s.qty, priceChf: s.priceChf, owner: s.owner, delivery48h: s.delivery48h } : null;
-      if (t.orphan) {
-        if (before && before.qty === 0) continue;
-      } else if (!needsPush(t, before)) continue;
+      // Only downwards: a count below the warehouse's may be a sale in flight, never pushed back up from here.
+      const excess = (shopAvailable.get(variant.variantId) ?? 0) > t.qty;
+      if (!t.orphan && !needsPush(t, before)) {
+        if (!excess) continue;
+        report.excess = (report.excess ?? 0) + 1;
+      }
       if (s && s.lastError && !retryDue(s, now())) continue;
       const setPrice = t.qty > 0 && t.priceChf != null && !sameMoney(before?.priceChf ?? null, t.priceChf) && !siteKeepsOwnPrice(t, variant.productId);
       changes.push({ target: t, variant, before, setPrice });
@@ -315,8 +331,15 @@ export async function runWarehouseShopifyLeg(deps: {
     const ordered = orderChanges(changes);
     report.sample = ordered.slice(0, 20).map((c) => ({ gtin: c.target.gtin, name: c.target.name, qty: c.target.qty, before: c.before?.qty ?? null, price: c.target.qty > 0 ? c.target.priceChf : null, owner: c.target.qty > 0 ? c.target.owner : null }));
 
+    // Strays: Bussigny stock on a variant no warehouse barcode resolves to (no barcode, or a second page of the barcode).
+    const owned = new Set<string>();
+    for (const st of states.values()) if (st.variantId && targets.has(st.gtinKey)) owned.add(st.variantId);
+    for (const v of orphanVariants.values()) owned.add(v.variantId);
+    const strays = bussigny.filter((b) => Number(b.available) > 0 && !owned.has(String(b.variantId)) && b.inventoryItemId);
+    report.strays = strays.length;
+
     // 4. Shopify is written in « live » only, a batch per pass; « shadow » stops here with the report.
-    if (mode !== "live" || !ordered.length) {
+    if (mode !== "live" || (!ordered.length && !strays.length)) {
       await heartbeat(null);
       return done();
     }
@@ -337,6 +360,17 @@ export async function runWarehouseShopifyLeg(deps: {
         report.failed += 1;
         if (report.errors.length < 10) report.errors.push(`${c.target.gtin}: ${message}`);
         if (states.has(c.target.gtinKey)) await deps.exec(RECORD_FAILURE_SQL, [c.target.gtinKey, message]).catch(() => undefined);
+      }
+    }
+    if (deps.shop.zeroBussigny) {
+      for (const b of strays.slice(0, shopifyMirrorBatch(env))) {
+        try {
+          await deps.shop.zeroBussigny({ variantId: String(b.variantId), inventoryItemId: String(b.inventoryItemId) });
+          report.applied += 1;
+        } catch (err) {
+          report.failed += 1;
+          if (report.errors.length < 10) report.errors.push(`stray ${b.variantId}: ${err instanceof Error ? err.message.slice(0, 200) : String(err)}`);
+        }
       }
     }
     if (products.size) await deps.shop.syncProducts([...products]).catch((err) => report.errors.push(`products: ${err instanceof Error ? err.message.slice(0, 200) : String(err)}`));
