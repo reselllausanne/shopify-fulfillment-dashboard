@@ -41,4 +41,24 @@ describe("returnEligibility", () => {
       "PRICE_OVER_LIMIT"
     );
   });
+  describe("a discount is never a sale (Théo, 23.12)", () => {
+    it("« hors soldes » collections and tags are not sale ones (#8040 Moon Boot in noel-10-hors-soldes)", () => {
+      expect(isSaleCollectionHandle("noel-10-hors-soldes")).toBe(false);
+      expect(isSaleCollectionHandle("non-soldes")).toBe(false);
+      expect(isSaleCollectionHandle("sans-les-soldes")).toBe(false);
+      expect(isSaleCollectionHandle("soldes")).toBe(true);
+      expect(isSaleCollectionHandle("black-friday-soldes")).toBe(true);
+      expect(isSaleOrPromoItem({ unitAmount: 278.1, listUnitAmount: 309, collectionHandles: ["noel-10-hors-soldes"] })).toBe(false);
+      expect(isSaleOrPromoItem({ unitAmount: 278.1, productTags: ["hors-soldes"] })).toBe(false);
+    });
+
+    it("judges a struck price against the price before discounts (FIRST10, Google GSF-SPD)", () => {
+      // compare-at equal to the list price, 10 % code at checkout: not a sale.
+      expect(isSaleOrPromoItem({ unitAmount: 278.1, listUnitAmount: 309, compareAtPrice: 309 })).toBe(false);
+      // A real struck price stays a sale, with or without a code on top.
+      expect(isSaleOrPromoItem({ unitAmount: 225, listUnitAmount: 250, compareAtPrice: 320 })).toBe(true);
+      // Old callers without the list price keep the previous behaviour.
+      expect(isSaleOrPromoItem({ unitAmount: 278.1, compareAtPrice: 309 })).toBe(true);
+    });
+  });
 });
