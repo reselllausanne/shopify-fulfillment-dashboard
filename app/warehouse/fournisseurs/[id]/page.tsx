@@ -5,12 +5,14 @@ import { useParams, useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { BookReport } from "@/lib/supplierOrders/book";
 import { buildWhatsAppMessage, whatsappLink } from "@/lib/supplierOrders/message";
+import { pictureGroups, picturePages } from "@/lib/supplierOrders/picture";
 import type { OrderDto, OrderLineDto, SupplierDto } from "@/lib/supplierOrders/orders";
 import { CURRENCIES, PO_STATUS_LABEL, type HistoryEntry, type PoStatus } from "@/lib/supplierOrders/types";
 import { fmtDate, fmtDateTime, fmtMoney, plural, type Tone } from "../../_lib/format";
 import { useLoad } from "../../_lib/hooks";
 import { Btn, Card, Chip, DefList, EmptyState, ErrorNote, Field, Loading, Modal, Notice, PageHeader, Td, Th, Thumb, cx, inputCls, rowCls, tableCls, theadCls } from "../../_components/ui";
 import { bookWords, copyText, dateInputValue, soFetch, takeNote, useSupplierOrdersBase } from "../client";
+import { OrderPictureModal } from "../OrderPicture";
 import { OverflowMenu, StatusChip, ToBuyPicker, receivedWords } from "../parts";
 
 type OrderAnswer = { order: OrderDto; book?: BookReport | null; skipped?: { text: string }[] };
@@ -319,6 +321,7 @@ export default function SupplierOrderPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [ask, setAsk] = useState<Ask | null>(null);
   const [picker, setPicker] = useState(false);
+  const [picture, setPicture] = useState(false);
 
   useEffect(() => {
     const note = takeNote(id);
@@ -336,6 +339,10 @@ export default function SupplierOrderPage() {
     [order]
   );
   const wa = useMemo(() => whatsappLink(order?.supplier.phone ?? null, message), [order, message]);
+  const picturePageCount = useMemo(
+    () => (order ? picturePages(pictureGroups(order.lines.map((l) => ({ productName: l.productName, sizeLabel: l.sizeLabel, sku: l.sku, quantity: l.quantity, status: l.status }))).length) : 1),
+    [order]
+  );
 
   const apply = (r: OrderAnswer, done?: string) => {
     load.setData({ order: r.order });
@@ -827,11 +834,14 @@ export default function SupplierOrderPage() {
           {order.status !== "CANCELLED" && order.lines.some((l) => l.status !== "CANCELLED") ? (
             <Card
               title="Message WhatsApp"
-              subtitle="L'application n'envoie rien : copier le message ou ouvrir WhatsApp, puis appuyer soi-même sur Envoyer."
+              subtitle="L'application n'envoie rien : copier le message ou ouvrir WhatsApp, et joindre l'image avec photos, puis appuyer soi-même sur Envoyer."
               actions={
                 <>
                   <Btn size="sm" variant="primary" onClick={() => void copy()}>
                     Copier le message WhatsApp
+                  </Btn>
+                  <Btn size="sm" onClick={() => setPicture(true)}>
+                    Image avec photos
                   </Btn>
                   <a
                     href={wa.url}
@@ -887,6 +897,7 @@ export default function SupplierOrderPage() {
       </div>
 
       <AskModal ask={ask} onClose={() => setAsk(null)} />
+      <OrderPictureModal open={picture} onClose={() => setPicture(false)} orderId={order.id} reference={order.reference} pages={picturePageCount} />
       {draft ? (
         <ToBuyPicker
           open={picker}
