@@ -84,6 +84,32 @@ function createMissingTick(): void {
   })();
 }
 
+/**
+ * 48 h flags left from the old stock (./stale48h.ts): every 6 hours, a quarter of an hour after start. Live with the
+ * Shopify mirror; a refused or failed sweep says so and waits for the next one.
+ */
+const STALE_48H_EVERY_MS = 6 * 3_600_000;
+let stale48hRunning = false;
+let stale48hLastAt = Date.now() - STALE_48H_EVERY_MS + 15 * 60_000;
+function stale48hTick(): void {
+  if (stale48hRunning || Date.now() - stale48hLastAt < STALE_48H_EVERY_MS) return;
+  stale48hRunning = true;
+  stale48hLastAt = Date.now();
+  void (async () => {
+    try {
+      const [{ sweepStale48h }, { realStale48hShop }] = await Promise.all([import("./stale48h"), import("./shopifyWriter")]);
+      const r = await sweepStale48h({ q, shop: realStale48hShop(), live: warehouseShopifyMirrorMode() === "live" });
+      const line = { mode: r.mode, products: r.products, cleared: r.cleared, added: r.added, applied: r.applied, ...(r.refused ? { refused: r.refused } : {}), ...(r.errors.length ? { errors: r.errors.slice(0, 3) } : {}) };
+      if (r.refused) console.error("[warehouse-48h-sweep] REFUSED", line);
+      else console.info("[warehouse-48h-sweep] pass", line);
+    } catch (err) {
+      console.error("[warehouse-48h-sweep] failed", err instanceof Error ? err.message : String(err));
+    } finally {
+      stale48hRunning = false;
+    }
+  })();
+}
+
 export function startWarehouseChannelStockLoop(origin: string): void {
   const mode = warehouseGalaxusMirrorMode();
   if (mode === "off") {
@@ -128,6 +154,7 @@ export function startWarehouseChannelStockLoop(origin: string): void {
     } finally {
       // Pages for the barcodes Shopify lacks: in the background, the stock passes never wait for it.
       if (warehouseShopifyMirrorMode() === "live") createMissingTick();
+      if (warehouseShopifyMirrorMode() !== "off") stale48hTick();
       // Warehouse stock → Galaxus catalogue (our own product rows for barcodes nothing else lists), every few passes.
       // Not awaited: its online lookups must never delay the next stock pass.
       void import("@/lib/warehouseCatalog/loop")

@@ -96,3 +96,69 @@ export function realShopifyWriter(): ShopifyWriter {
     },
   };
 }
+
+const COLLECTION_PRODUCT_IDS = /* GraphQL */ `
+query Stale48hCollection($handle: String!, $after: String) {
+  collectionByHandle(handle: $handle) {
+    products(first: 250, after: $after) { pageInfo { hasNextPage endCursor } nodes { id } }
+  }
+}
+`;
+
+const PRODUCT_48H_FLAGS = /* GraphQL */ `
+query Stale48hProduct($id: ID!) {
+  product(id: $id) {
+    status
+    physicalInStock: metafield(namespace: "custom", key: "physical_in_stock") { value }
+    variants(first: 100) { nodes { id delivery48h: metafield(namespace: "custom", key: "delivery_48h") { value } } }
+  }
+}
+`;
+
+/** Shopify side of the 48 h sweep (./stale48h.ts). */
+export function realStale48hShop(): import("./stale48h").Stale48hShop {
+  return {
+    async collectionProductIds(handle) {
+      const ids: string[] = [];
+      let after: string | null = null;
+      for (let page = 0; page < 20; page++) {
+        const r: { data?: { collectionByHandle: { products: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: { id: string }[] } } | null }; errors?: { message: string }[] } =
+          await shopifyGraphQL(COLLECTION_PRODUCT_IDS, { handle, after });
+        if (r.errors?.length) throw new Error(r.errors.map((e) => e.message).join("; "));
+        const products = r.data?.collectionByHandle?.products;
+        if (!products) break;
+        ids.push(...products.nodes.map((n) => n.id));
+        if (!products.pageInfo.hasNextPage) break;
+        after = products.pageInfo.endCursor;
+      }
+      return ids;
+    },
+    async readProduct(id) {
+      const r = await shopifyGraphQL<{
+        product: { status: string; physicalInStock: { value: string | null } | null; variants: { nodes: { id: string; delivery48h: { value: string | null } | null }[] } } | null;
+      }>(PRODUCT_48H_FLAGS, { id });
+      if (r.errors?.length) throw new Error(r.errors.map((e) => e.message).join("; "));
+      const p = r.data?.product;
+      if (!p) return null;
+      return {
+        status: p.status,
+        physicalInStock: String(p.physicalInStock?.value ?? "").toLowerCase() === "true",
+        variants: p.variants.nodes.map((v) => ({ id: v.id, delivery48h: String(v.delivery48h?.value ?? "").toLowerCase() === "true" })),
+      };
+    },
+    async setFlags(writes) {
+      await ensureDelivery48hMetafieldDefinition();
+      let ok = 0;
+      const errors: string[] = [];
+      for (let i = 0; i < writes.length; i += 25) {
+        const slice = writes.slice(i, i + 25);
+        const metafields = slice.map((w) => ({ ownerId: w.ownerId, namespace: "custom", key: w.key, type: "boolean", value: w.value ? "true" : "false" }));
+        const { errors: e, data } = await shopifyGraphQL<{ metafieldsSet: { userErrors: { message: string }[] } }>(SET_METAFIELDS, { metafields });
+        const msgs = [...(e ?? []).map((x) => x.message), ...(data?.metafieldsSet?.userErrors ?? []).map((x) => x.message)];
+        if (msgs.length) errors.push(msgs.join("; "));
+        else ok += slice.length;
+      }
+      return { ok, errors };
+    },
+  };
+}
