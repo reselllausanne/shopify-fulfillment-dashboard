@@ -339,6 +339,7 @@ export default function SupplierOrderPage() {
     [order]
   );
   const wa = useMemo(() => whatsappLink(order?.supplier.phone ?? null, message), [order, message]);
+  const noSize = useMemo(() => (order ? order.lines.filter((l) => l.status !== "CANCELLED" && !l.sizeLabel).length : 0), [order]);
   const picturePageCount = useMemo(
     () => (order ? picturePages(pictureGroups(order.lines.map((l) => ({ productName: l.productName, sizeLabel: l.sizeLabel, sku: l.sku, quantity: l.quantity, status: l.status }))).length) : 1),
     [order]
@@ -764,7 +765,7 @@ export default function SupplierOrderPage() {
                             </div>
                           </div>
                         </Td>
-                        <Td>{l.sizeLabel ?? "—"}</Td>
+                        <Td>{l.sizeLabel ?? <span className="text-amber-700 dark:text-amber-400">manquante</span>}</Td>
                         <Td className="text-right tabular-nums">{l.quantity}</Td>
                         <Td className="text-right tabular-nums">
                           {fmtMoney(l.unitPrice, order.currency)}
@@ -855,6 +856,12 @@ export default function SupplierOrderPage() {
               }
             >
               <div className="space-y-3">
+                {noSize ? (
+                  <Notice tone="amber">
+                    {noSize} {noSize === 1 ? "ligne n'a" : "lignes n'ont"} pas de taille : le fournisseur ne saura pas quoi envoyer. Ajouter la taille sur la ligne
+                    (Modifier) avant d'envoyer, sauf article sans taille (sac, LEGO…).
+                  </Notice>
+                ) : null}
                 {!wa.direct ? (
                   <Notice tone="amber">
                     Numéro WhatsApp du fournisseur absent ou pas au format international (+86…) : WhatsApp demandera à qui envoyer. Le corriger dans Fournisseurs.
