@@ -1,4 +1,4 @@
-/** Public portal: FAQ exclusions (CHF 650+ and Soldes / promo). */
+/** Public portal: every item is returnable since 23.12 (see resolveReturnExcludeReason); the CHF 650 mark is kept for reporting. */
 export const PUBLIC_RETURN_MAX_UNIT_PRICE_CHF = 650;
 
 export type ReturnExcludeReason = "PRICE_OVER_LIMIT" | "SALE_OR_PROMO";
@@ -96,11 +96,14 @@ export function isSaleOrPromoItem(input: ReturnEligibilityInput): boolean {
   return false;
 }
 
+/**
+ * Théo, 23.12: every item can be returned (« on va accepter tous les retours, ça sera plus simple »): soldes, 48 h
+ * pairs, our own stock, discounts, prices over CHF 650. Only the 14-day window after delivery applies (returnWindow.ts).
+ * The detectors above (sale, struck price, price limit) stay for reporting; they no longer exclude anything.
+ */
 export function resolveReturnExcludeReason(
-  input: ReturnEligibilityInput
+  _input: ReturnEligibilityInput
 ): ReturnExcludeReason | null {
-  if (isPriceOverReturnLimit(input.unitAmount, input.currencyCode)) return "PRICE_OVER_LIMIT";
-  if (isSaleOrPromoItem(input)) return "SALE_OR_PROMO";
   return null;
 }
 

@@ -29,17 +29,17 @@ describe("returnEligibility", () => {
     expect(hasCompareAtPromo(199, 199)).toBe(false);
   });
 
-  it("splits lines and prefers price reason first", () => {
+  it("accepts every item since 23.12: soldes, 48 h, own stock, discounts, over CHF 650 (Théo)", () => {
     const { allowed, excluded } = splitReturnableByEligibility([
       { unitAmount: 100, currencyCode: "CHF" },
       { unitAmount: 700, currencyCode: "CHF", delivery48h: "true" },
       { unitAmount: 180, currencyCode: "CHF", collectionHandles: ["soldes"] },
+      { unitAmount: 120, currencyCode: "CHF", priceLocked: "true" },
+      { unitAmount: 149, currencyCode: "CHF", compareAtPrice: 199 },
     ]);
-    expect(allowed).toHaveLength(1);
-    expect(excluded.map((e) => e.excludeReason)).toEqual(["PRICE_OVER_LIMIT", "SALE_OR_PROMO"]);
-    expect(resolveReturnExcludeReason({ unitAmount: 700, currencyCode: "CHF", delivery48h: "true" })).toBe(
-      "PRICE_OVER_LIMIT"
-    );
+    expect(allowed).toHaveLength(5);
+    expect(excluded).toHaveLength(0);
+    expect(resolveReturnExcludeReason({ unitAmount: 700, currencyCode: "CHF", delivery48h: "true" })).toBeNull();
   });
   describe("a discount is never a sale (Théo, 23.12)", () => {
     it("« hors soldes » collections and tags are not sale ones (#8040 Moon Boot in noel-10-hors-soldes)", () => {
