@@ -99,6 +99,46 @@ describe("decideWarehouseCatalog", () => {
     expect(d.whs).toBeNull();
   });
 
+  it("a StockX key Galaxus already sold under keeps the barcode: no new WHS_ key (Galaxus would not activate it)", () => {
+    const d = decideWarehouseCatalog({ ...base, article: article(), siblings: [sibling({ inMaster: false, stock: 13, galaxusSold: 10 })] });
+    expect(d.state).toBe("LIVE");
+    expect(d.liveKey).toBe(`STX_${GTIN}`);
+    expect(d.whs).toBeNull();
+    expect(d.detail).toMatch(/déjà vendue sur Galaxus/);
+  });
+
+  it("a StockX key Galaxus received before, never sold, keeps the barcode too", () => {
+    const d = decideWarehouseCatalog({ ...base, article: article(), siblings: [sibling({ inMaster: false, stock: 0, galaxusSold: 0, galaxusKnown: true })] });
+    expect(d.state).toBe("LIVE");
+    expect(d.liveKey).toBe(`STX_${GTIN}`);
+    expect(d.whs).toBeNull();
+    expect(d.detail).toMatch(/déjà connue sur Galaxus/);
+  });
+
+  it("the key Galaxus sold under wins over one it only received", () => {
+    const d = decideWarehouseCatalog({
+      ...base,
+      article: article(),
+      siblings: [
+        sibling({ supplierVariantId: "stx_a", providerKey: "STX_0" + GTIN, galaxusKnown: true }),
+        sibling({ supplierVariantId: "stx_b", galaxusSold: 2 }),
+      ],
+    });
+    expect(d.liveKey).toBe(`STX_${GTIN}`);
+  });
+
+  it("a key Galaxus never received nor sold, or a partner key Galaxus knows, does not keep the barcode", () => {
+    for (const s of [
+      sibling({ galaxusSold: 0 }),
+      sibling({ supplierVariantId: `ner_${GTIN}`, providerKey: `NER_${GTIN}`, supplierKey: "ner", galaxusKnown: true }),
+      sibling({ supplierVariantId: `ner_${GTIN}`, providerKey: `NER_${GTIN}`, supplierKey: "ner", galaxusSold: 4 }),
+      sibling({ galaxusSold: 3, price: null }),
+    ]) {
+      const d = decideWarehouseCatalog({ ...base, article: article(), siblings: [s] });
+      expect(d.whs?.providerKey).toBe(`WHS_${GTIN}`);
+    }
+  });
+
   it("a row in the product file but without price/stock lines does not count as live: our row takes over, with its data", () => {
     const d = decideWarehouseCatalog({ ...base, article: article(), siblings: [sibling()] });
     expect(d.state).toBe("WAITING");

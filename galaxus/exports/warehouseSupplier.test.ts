@@ -45,12 +45,23 @@ describe("warehouse supplier (WHS_)", () => {
     expect(isWarehouseSupplier({ supplierKey: "stx", providerKey: `STX_${GTIN}` })).toBe(false);
   });
 
-  it("an in-stock warehouse row wins the barcode over a cheaper in-stock row; out of stock it ranks like any row", () => {
+  it("an in-stock warehouse row wins the barcode over a cheaper in-stock row; out of stock it gives way", () => {
     const wh = { sellPriceExVat: 200, stock: 1, updatedAtMs: 1, warehouse: true };
     const other = { sellPriceExVat: 100, stock: 5, updatedAtMs: 2 };
     expect(isBetterRankable(wh, other, true)).toBe(true);
     expect(isBetterRankable(other, wh, true)).toBe(false);
     expect(isBetterRankable({ ...wh, stock: 0 }, other, true)).toBe(false);
+  });
+
+  it("an empty warehouse row never takes a barcode, even cheaper than a sold-out row (the squishy STX key stays)", () => {
+    const emptyWh = { sellPriceExVat: 33, stock: 0, updatedAtMs: 9, warehouse: true };
+    const soldOutStx = { sellPriceExVat: 56, stock: 0, updatedAtMs: 1 };
+    for (const preferInStock of [true, false]) {
+      expect(isBetterRankable(emptyWh, soldOutStx, preferInStock)).toBe(false);
+      expect(isBetterRankable(soldOutStx, emptyWh, preferInStock)).toBe(true);
+    }
+    // Two empty warehouse rows: the usual order (price).
+    expect(isBetterRankable(emptyWh, { ...emptyWh, sellPriceExVat: 40 }, true)).toBe(true);
   });
 
   it("stock/price files: a WHS_ row Galaxus has no product for yet stays out, the barcode keeps its other offer", () => {

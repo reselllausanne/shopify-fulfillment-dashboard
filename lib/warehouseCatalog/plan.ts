@@ -61,6 +61,10 @@ export type SiblingRow = {
   inMaster: boolean;
   inOffer: boolean;
   stockQty: number | null;
+  /** Units Galaxus customers bought under this ProviderKey (GalaxusOrderLine): Galaxus had it in its assortment. */
+  galaxusSold?: number;
+  /** Galaxus has received this ProviderKey in a price/stock file before (a ChannelListingState row): it has the record. */
+  galaxusKnown?: boolean;
 };
 
 export type KickdbFacts = {
@@ -171,6 +175,26 @@ export function isLiveRow(r: Pick<SiblingRow, "inMaster" | "inOffer" | "stockQty
   return r.inMaster && r.inOffer && (r.stockQty ?? 0) > 0;
 }
 
+/**
+ * A StockX row Galaxus already has: it sold under it, or it received it in an earlier price/stock file. Since
+ * ~11.09.2026 Galaxus no longer activates a record it creates (a new WHS_ key stays an empty record, "not present in
+ * the Assortment defining file"), while an older record activates again as soon as it is back in the file. So such a
+ * row keeps the barcode even when our own row had taken it: our pairs ride on its key (feedOverlay), as for a live
+ * row. A newer StockX record is no worse than a new WHS_ one (neither activates). StockX only: an order on that key
+ * still ships from our shelf (the buyer skips a barcode we hold); a partner key (NER_, REI_…) routes orders elsewhere.
+ */
+export function isKnownGalaxusCarrier(
+  r: Pick<SiblingRow, "supplierVariantId" | "providerKey" | "mappingGtin" | "price" | "galaxusSold" | "galaxusKnown">
+): boolean {
+  return (
+    /^stx/i.test(r.supplierVariantId) &&
+    /^STX_/i.test(String(r.providerKey ?? "")) &&
+    ((r.galaxusSold ?? 0) > 0 || r.galaxusKnown === true) &&
+    (r.price ?? 0) > 0 &&
+    isValidGtin(String(r.mappingGtin ?? ""))
+  );
+}
+
 /** The first reason (most pairs) why pairs are not offered, in words. */
 export function topNotSellableReason(skip: Record<string, number>): string | null {
   const top = Object.entries(skip).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1])[0];
@@ -279,6 +303,18 @@ export function decideWarehouseCatalog(input: {
 
   if (liveOther) {
     return { ...base, state: "LIVE", reason: null, detail: `Vendu sous ${liveOther.providerKey} (nos paires passent dessus).`, liveKey: liveOther.providerKey };
+  }
+
+  // A key Galaxus sold under first: that record is surely active once back in the file.
+  const knownCarrier = others.find((r) => isKnownGalaxusCarrier(r) && (r.galaxusSold ?? 0) > 0) ?? others.find(isKnownGalaxusCarrier) ?? null;
+  if (knownCarrier) {
+    return {
+      ...base,
+      state: "LIVE",
+      reason: null,
+      detail: `Vendu sous ${knownCarrier.providerKey}, fiche ${(knownCarrier.galaxusSold ?? 0) > 0 ? "déjà vendue" : "déjà connue"} sur Galaxus (nos paires passent dessus ; une nouvelle fiche ne serait pas activée).`,
+      liveKey: knownCarrier.providerKey,
+    };
   }
 
   // No other row puts the barcode on Galaxus: our own row must.
