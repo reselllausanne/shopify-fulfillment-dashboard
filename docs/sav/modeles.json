@@ -71,10 +71,10 @@
   },
   {
    "key": "6",
-   "title": "Retour refusé (hors délai / hygiène / scellé ouvert / liquidation)",
+   "title": "Retour refusé (hors délai / hygiène / scellé ouvert)",
    "text": {
-    "fr": "Nous sommes désolés, mais ce retour ne peut pas être accepté : [raison : délai de 14 jours dépassé / article d'hygiène / emballage scellé ouvert / article en liquidation ou soldé / article de plus de 650 CHF, non retournable selon nos conditions générales].",
-    "de": "Leider können wir diese Rücksendung nicht akzeptieren: [Grund: Frist von 14 Tagen überschritten / Hygieneartikel / Siegel geöffnet / Liquidations- oder Sale-Artikel / Artikel über 650 CHF, laut AGB nicht rückgabefähig]."
+    "fr": "Nous sommes désolés, mais ce retour ne peut pas être accepté : [raison : délai de 14 jours dépassé / article d'hygiène / emballage scellé ouvert, non retournable selon nos conditions générales].",
+    "de": "Leider können wir diese Rücksendung nicht akzeptieren: [Grund: Frist von 14 Tagen überschritten / Hygieneartikel / Siegel geöffnet, laut AGB nicht rückgabefähig]."
    }
   },
   {
