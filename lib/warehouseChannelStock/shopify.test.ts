@@ -233,6 +233,51 @@ describe("warehouse → Shopify: one pass", () => {
     expect(w3.zeroed).toEqual([]);
   });
 
+  it("two barcodes of one size on one page (EU code in the warehouse, US code on Shopify): that page is ours, never zeroed (2026-12-23)", async () => {
+    // The pair is in the warehouse under its EU code; the page shows the US code; the old US-code row says 0.
+    const eu = { gtinKey: "4066755585779", gtin: "4066755585779", ...V, resolveError: null, resolvedAt: "2026-12-22 17:00:00", qty: 1, priceChf: 149, owner: "OWN", delivery48h: true, pushedAt: "2026-12-22 17:00:00", lastError: null };
+    const us = { ...eu, gtinKey: "196472997259", gtin: "196472997259", qty: 0, priceChf: null, owner: null, delivery48h: false, pushedAt: "2026-12-21 15:40:00" };
+    const w = world({
+      table: [row({ gtinKey: "4066755585779", gtin: "4066755585779" })],
+      states: [eu, us],
+      bussigny: [{ gtin: "196472997259", variantId: V.variantId, inventoryItemId: V.inventoryItemId, available: 1 }],
+    });
+    const r = await runWarehouseShopifyLeg({ ...w, bussignyLocationId: BUSSIGNY, env: live });
+    expect(r).toMatchObject({ orphans: 0, strays: 0, pending: 0, applied: 0 });
+    expect(w.zeroed).toEqual([]);
+  });
+
+  it("several warehouse barcodes on one variant: written once, with their summed count, recorded on each", async () => {
+    const a = { gtinKey: "4066755585779", gtin: "4066755585779", ...V, resolveError: null, resolvedAt: "2026-12-22 17:00:00", qty: null, priceChf: null, owner: null, delivery48h: false, pushedAt: null, lastError: null };
+    const b = { ...a, gtinKey: "196472997259", gtin: "196472997259" };
+    const w = world({
+      table: [row({ gtinKey: "4066755585779", gtin: "4066755585779", qty: 1 }), row({ gtinKey: "196472997259", gtin: "196472997259", qty: 2 })],
+      states: [a, b],
+    });
+    const r = await runWarehouseShopifyLeg({ ...w, bussignyLocationId: BUSSIGNY, env: live });
+    expect(r).toMatchObject({ pending: 1, applied: 1 });
+    expect(w.applied[0]).toMatchObject({ target: { qty: 3, gtinKey: "196472997259" }, variant: { variantId: V.variantId } });
+    expect(w.states.get("4066755585779")).toMatchObject({ qty: 3, delivery48h: true });
+    expect(w.states.get("196472997259")).toMatchObject({ qty: 3, delivery48h: true });
+    expect(await runWarehouseShopifyLeg({ ...w, bussignyLocationId: BUSSIGNY, env: live })).toMatchObject({ pending: 0 });
+    // One of the two sells out: the variant goes to the other's count, never to 0.
+    const w2 = world({
+      table: [row({ gtinKey: "4066755585779", gtin: "4066755585779", qty: 0 }), row({ gtinKey: "196472997259", gtin: "196472997259", qty: 2 })],
+      states: [...w.states.values()].map((s) => ({ ...s })),
+      bussigny: [{ gtin: "196472997259", variantId: V.variantId, inventoryItemId: V.inventoryItemId, available: 3 }],
+    });
+    await runWarehouseShopifyLeg({ ...w2, bussignyLocationId: BUSSIGNY, env: live });
+    expect(w2.applied.map((c) => c.target.qty)).toEqual([2]);
+  });
+
+  it("a barcode still waiting for its variant: the Bussigny row of that barcode is left alone this pass", async () => {
+    const w = world({ table: [row()], bussigny: [{ gtin: "196149312345", variantId: V.variantId, inventoryItemId: V.inventoryItemId, available: 1 }] });
+    // No known variant, Shopify lookups exhausted: simulate by NOT_ON_SHOPIFY for now → unresolved.
+    const r = await runWarehouseShopifyLeg({ ...w, bussignyLocationId: BUSSIGNY, env: live });
+    expect(r).toMatchObject({ orphans: 0, strays: 0 });
+    expect(w.zeroed).toEqual([]);
+  });
+
   it("two Shopify variants for one barcode: ambiguous, never written", async () => {
     const w = world({ table: [row()], known: [{ gtin: "196149312345", ...V }, { gtin: "196149312345", ...V, variantId: "gid://shopify/ProductVariant/2" }], shopify: { "196149312345": "AMBIGUOUS" } });
     const r = await runWarehouseShopifyLeg({ ...w, bussignyLocationId: BUSSIGNY, env: live });
