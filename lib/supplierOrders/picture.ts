@@ -1,4 +1,5 @@
 import { groupForMessage, type MessageGroup, type MessageLine } from "./message";
+import { splitSizeFromName } from "./sizeInName";
 
 /**
  * The picture of a supplier order for WhatsApp (Théo 23.12: the supplier wants the photos next to the models, like
@@ -25,7 +26,7 @@ export function pictureGroups(lines: PictureLine[]): PictureGroup[] {
   for (const l of lines) {
     if (l.status === "CANCELLED") continue;
     const url = squash(l.imageUrl);
-    const k = groupKey(l.productName, l.sku);
+    const k = groupKey(splitSizeFromName(l.productName, l.sizeLabel).productName, l.sku);
     if (url && /^https?:\/\//i.test(url) && !photo.has(k)) photo.set(k, url);
   }
   return groupForMessage(lines).map((g, i) => ({ ...g, no: i + 1, imageUrl: photo.get(groupKey(g.productName, g.sku)) ?? null }));
