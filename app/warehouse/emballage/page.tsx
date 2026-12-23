@@ -123,15 +123,15 @@ export default function PackingPage() {
       setPairsRequest(req);
     });
   const [shown, setShown] = useState(PAGE);
-  /** Orders the person ticked « Express » (Swiss Post A-Post), by order parcel key: read when the parcel ships. */
-  const [expressOrders, setExpressOrders] = useState<ReadonlySet<string>>(new Set());
-  const expressRef = useRef(expressOrders);
-  expressRef.current = expressOrders;
+  /** Shopify leaves in Swiss Post A-Post by default. Orders the person unticked « Express A-Post » (back to what the order says), by order parcel key: read when the parcel ships. */
+  const [notExpressOrders, setNotExpressOrders] = useState<ReadonlySet<string>>(new Set());
+  const notExpressRef = useRef(notExpressOrders);
+  notExpressRef.current = notExpressOrders;
   const toggleExpress = (key: string, on: boolean) =>
-    setExpressOrders((prev) => {
+    setNotExpressOrders((prev) => {
       const next = new Set(prev);
-      if (on) next.add(key);
-      else next.delete(key);
+      if (on) next.delete(key);
+      else next.add(key);
       return next;
     });
   /** The parcels closed at this desk, kept in this browser (reprint after a reload too). */
@@ -224,7 +224,7 @@ export default function PackingPage() {
     // This station's pairs of the parcel, as the session holds them right now.
     const inside = orders.store.getSnapshot().mine.filter((e) => keys.has(e.key));
     const codes: ParcelCode[] = parcel.entries.filter((e) => e.scanCode && e.via && e.via !== "LABEL").map((e) => ({ key: e.key, lineRef: e.row.lineRef, code: e.scanCode!, via: e.via as ParcelCode["via"] }));
-    const express = parcel.entries.some((e) => expressRef.current.has(orderParcelKey(e.row)));
+    const express = !parcel.entries.some((e) => notExpressRef.current.has(orderParcelKey(e.row)));
     const result = await shipParcel(
       parcel.entries.map((e) => e.row),
       codes,
@@ -590,6 +590,7 @@ export default function PackingPage() {
       selectedUnits,
       unitSelectionConfirmed: several || a.unitSelectionConfirmed,
       gtinFulfill: a.gtinFulfill,
+      forceExpress: true,
       trackingUrl: m.trackingUrl ?? null,
       idempotencyKey: shopifyScanIdempotencyKey(awb, scannedId, selectedUnits, "emballage"),
     });
@@ -1072,7 +1073,7 @@ export default function PackingPage() {
                               <input
                                 type="checkbox"
                                 className="h-4 w-4 accent-amber-500"
-                                checked={expressOrders.has(orderParcelKey(r))}
+                                checked={!notExpressOrders.has(orderParcelKey(r))}
                                 onChange={(e) => toggleExpress(orderParcelKey(r), e.target.checked)}
                               />
                               Express A-Post
@@ -1101,7 +1102,7 @@ export default function PackingPage() {
         express={(() => {
           const r = pairsRequest?.inParcel[0]?.row;
           if (!r || r.channel !== "SHOPIFY" || (r.countryCode && r.countryCode !== "CH" && r.countryCode !== "LI")) return null;
-          return expressOrders.has(orderParcelKey(r));
+          return !notExpressOrders.has(orderParcelKey(r));
         })()}
         onExpress={(on) => {
           const r = pairsRequest?.inParcel[0]?.row;
