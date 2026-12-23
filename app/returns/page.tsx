@@ -275,7 +275,7 @@ function PublicReturnsWizard() {
         const code = String(data?.error ?? (response.ok ? "" : "HTTP_ERROR"));
         const fallback =
           response.status === 404
-            ? "Service echange indisponible (API). Rechargez la page."
+            ? "Service d'échange indisponible. Rechargez la page."
             : copy.lookupFailed;
         setSubmitState({
           type: "error",

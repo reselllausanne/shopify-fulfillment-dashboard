@@ -548,7 +548,7 @@ export async function openNativeCustomerExchange(input: {
           ...(discount > 0.009
             ? {
                 appliedDiscount: {
-                  description: "Ajustement echange — prix paire paye",
+                  description: "Ajustement échange — prix paire payé",
                   value: {
                     amount: {
                       amount: discount.toFixed(2),
