@@ -73,7 +73,7 @@ export function ReturnRequestsPanel({
       !window.confirm(
         `Accepter le retour ${r.orderName} ? ` +
           (labelMode === "none"
-            ? "Le client reçoit par e-mail une étiquette à notre adresse, non affranchie : il paie l'envoi à la Poste."
+            ? "Le client reçoit l'adresse et les instructions par e-mail, et paie son étiquette à la Poste."
             : "Le client reçoit notre étiquette de retour par e-mail (à nos frais).")
       )
     )

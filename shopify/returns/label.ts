@@ -5,8 +5,6 @@ import { buildSwissPostPayloadToHome, extractSwissPostLabelPayload } from "@/lib
 import { requestSwissPostLabel } from "@/lib/swissPost";
 import { createS3Storage } from "@/galaxus/storage/s3Storage";
 import { buildSwissPostTrackingUrl } from "@/app/lib/swissPostCustomerTracking";
-import { resolveFulfillmentHomeAddress, type FulfillmentHomeAddress } from "@/app/lib/fulfillmentHomeAddress";
-import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf-lib";
 
 const DEFAULT_LABEL_DIR = path.join(process.cwd(), ".data", "shopify-return-labels");
 const LABEL_STORAGE_PREFIX = "return-labels";
@@ -132,20 +130,9 @@ export async function generateShopifyReturnLabel(input: GenerateShopifyReturnLab
     throw new Error("Swiss Post response missing label content");
   }
 
-  const stored = await storeReturnLabelFile(Buffer.from(labelPayload.base64, "base64"), labelPayload.extension, baseUrl);
-  const trackingNumber = labelPayload.identCode || null;
-  return {
-    ...stored,
-    trackingNumber,
-    trackingUrl: resolveTrackingUrl(trackingNumber),
-    swissResponse: swissResult.data,
-  };
-}
-
-/** Stores a label file (Supabase first, local disk as fallback) and gives the public URL Shopify links to. */
-async function storeReturnLabelFile(labelBuffer: Buffer, extension: string, baseUrl: string) {
-  const key = `${crypto.randomUUID().replace(/-/g, "")}.${extension}`;
+  const key = `${crypto.randomUUID().replace(/-/g, "")}.${labelPayload.extension}`;
   const labelKey = sanitizeLabelKey(key);
+  const labelBuffer = Buffer.from(labelPayload.base64, "base64");
 
   // Primary store: Supabase (private bucket, return-labels/ prefix). Durable across
   // container rebuilds and gives a single source of truth for the download URL.
@@ -168,94 +155,15 @@ async function storeReturnLabelFile(labelBuffer: Buffer, extension: string, base
   await fs.writeFile(filePath, labelBuffer);
 
   const labelPublicUrl = `${baseUrl}/api/shopify/returns/label/${encodeURIComponent(labelKey)}`;
-  return { labelKey, labelPublicUrl, labelStorageUrl, filePath, mimeType: extensionToMimeType(extension) };
-}
-
-/** Keeps what the standard PDF fonts can draw (WinAnsi: accents and umlauts are fine). */
-function winAnsi(value: string): string {
-  return String(value ?? "")
-    .normalize("NFC")
-    .replace(/[\u2018\u2019]/g, "'")
-    .replace(/[\u201C\u201D]/g, '"')
-    .replace(/[^\x20-\x7E\u00A0-\u00FF\u2013\u2014\u20AC]/g, "");
-}
-
-function drawWrapped(page: PDFPage, text: string, opts: { x: number; y: number; width: number; size: number; font: PDFFont; lineGap?: number }): number {
-  const words = winAnsi(text).split(/\s+/).filter(Boolean);
-  let line = "";
-  let y = opts.y;
-  const step = opts.size + (opts.lineGap ?? 2);
-  for (const word of words) {
-    const next = line ? `${line} ${word}` : word;
-    if (line && opts.font.widthOfTextAtSize(next, opts.size) > opts.width) {
-      page.drawText(line, { x: opts.x, y, size: opts.size, font: opts.font });
-      y -= step;
-      line = word;
-    } else {
-      line = next;
-    }
-  }
-  if (line) {
-    page.drawText(line, { x: opts.x, y, size: opts.size, font: opts.font });
-    y -= step;
-  }
-  return y;
-}
-
-/**
- * The label of a return the customer pays for (card refund, rule of 2026-12-20): our address, the return
- * reference, no postage. The customer sticks it on the parcel and pays at the Post counter. A6, in FR/DE/EN.
- */
-export async function buildUnpaidReturnLabelPdf(input: { reference: string; address: FulfillmentHomeAddress }): Promise<Uint8Array> {
-  const doc = await PDFDocument.create();
-  const page = doc.addPage([297.64, 419.53]); // A6 portrait
-  const regular = await doc.embedFont(StandardFonts.Helvetica);
-  const bold = await doc.embedFont(StandardFonts.HelveticaBold);
-  const left = 18;
-  const width = 297.64 - 2 * left;
-  let y = 395;
-
-  page.drawRectangle({ x: left - 6, y: y - 46, width: width + 12, height: 58, borderColor: rgb(0, 0, 0), borderWidth: 1.5 });
-  y = drawWrapped(page, "NON AFFRANCHI – à affranchir à la Poste", { x: left, y, width, size: 11, font: bold });
-  y = drawWrapped(page, "Nicht frankiert – bitte an der Post frankieren", { x: left, y, width, size: 9, font: regular });
-  y = drawWrapped(page, "Not prepaid – pay the postage at the Post Office", { x: left, y, width, size: 9, font: regular });
-
-  y -= 22;
-  page.drawText("Expéditeur / Absender / Sender", { x: left, y, size: 7.5, font: regular });
-  for (let i = 0; i < 3; i += 1) {
-    y -= 16;
-    page.drawLine({ start: { x: left, y }, end: { x: left + width, y }, thickness: 0.5, color: rgb(0.5, 0.5, 0.5) });
-  }
-
-  y -= 26;
-  page.drawText("Destinataire / Empfänger / To", { x: left, y, size: 7.5, font: regular });
-  y -= 18;
-  const a = input.address;
-  const country = String(a.country || "CH").toUpperCase() === "CH" ? "SUISSE / SCHWEIZ / SWITZERLAND" : a.country;
-  for (const line of [a.name1, a.name2, a.street, `${a.zip} ${a.city}`, country]) {
-    if (!line) continue;
-    y = drawWrapped(page, line, { x: left + 10, y, width: width - 10, size: line === country ? 9 : 13, font: line === country ? regular : bold });
-  }
-
-  y -= 16;
-  page.drawText("Retour / Rücksendung / Return", { x: left, y, size: 7.5, font: regular });
-  y -= 22;
-  y = drawWrapped(page, input.reference, { x: left, y, width, size: 20, font: bold });
-
-  y -= 8;
-  y = drawWrapped(page, "Collez cette étiquette sur le colis, payez l'envoi au guichet et gardez le récépissé.", { x: left, y, width, size: 7, font: regular, lineGap: 1.5 });
-  y = drawWrapped(page, "Etikett aufs Paket kleben, Porto am Schalter bezahlen, Quittung aufbewahren.", { x: left, y, width, size: 7, font: regular, lineGap: 1.5 });
-  drawWrapped(page, "Stick this label on the parcel, pay at the counter and keep the receipt.", { x: left, y, width, size: 7, font: regular, lineGap: 1.5 });
-
-  return doc.save();
-}
-
-/** Builds and stores the label of a return the customer pays for (no tracking: he gets his own at the Post). */
-export async function generateUnpaidReturnLabel(input: { reference: string; publicBaseUrl: string }) {
-  const baseUrl = normalizeBaseUrl(input.publicBaseUrl);
-  if (!baseUrl) {
-    throw new Error("Missing public base URL for return label");
-  }
-  const pdf = await buildUnpaidReturnLabelPdf({ reference: input.reference, address: resolveFulfillmentHomeAddress() });
-  return storeReturnLabelFile(Buffer.from(pdf), "pdf", baseUrl);
+  const trackingNumber = labelPayload.identCode || null;
+  return {
+    labelKey,
+    labelPublicUrl,
+    labelStorageUrl,
+    trackingNumber,
+    trackingUrl: resolveTrackingUrl(trackingNumber),
+    filePath,
+    mimeType: extensionToMimeType(labelPayload.extension),
+    swissResponse: swissResult.data,
+  };
 }

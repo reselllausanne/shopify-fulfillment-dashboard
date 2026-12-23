@@ -23,13 +23,6 @@ vi.mock("@/app/lib/prisma", () => ({
 }));
 
 vi.mock("@/shopify/returns/label", () => ({
-  generateUnpaidReturnLabel: vi.fn().mockResolvedValue({
-    labelKey: "unpaid1.pdf",
-    labelPublicUrl: "https://solution.resell-lausanne.ch/api/shopify/returns/label/unpaid1.pdf",
-    labelStorageUrl: null,
-    filePath: "/tmp/unpaid1.pdf",
-    mimeType: "application/pdf",
-  }),
   generateShopifyReturnLabel: vi.fn().mockResolvedValue({
     labelKey: "abc123.pdf",
     labelPublicUrl: "https://solution.resell-lausanne.ch/api/shopify/returns/label/abc123.pdf",
@@ -41,7 +34,7 @@ vi.mock("@/shopify/returns/label", () => ({
   }),
 }));
 
-import { generateShopifyReturnLabel, generateUnpaidReturnLabel } from "@/shopify/returns/label";
+import { generateShopifyReturnLabel } from "@/shopify/returns/label";
 import {
   acceptRequestedShopifyReturn,
   listRequestedShopifyReturns,
@@ -49,7 +42,6 @@ import {
 } from "../requestedReturns";
 
 const mockGenerateShopifyReturnLabel = vi.mocked(generateShopifyReturnLabel);
-const mockGenerateUnpaidReturnLabel = vi.mocked(generateUnpaidReturnLabel);
 
 describe("requestedReturns", () => {
   beforeEach(() => {
@@ -357,7 +349,7 @@ describe("requestedReturns", () => {
             },
           };
         }
-        if (query.includes("mutation CreateReverseDeliveryWithExternalLabel") || query.includes("mutation CreateReverseDeliveryWithUnpaidLabel")) {
+        if (query.includes("mutation CreateReverseDeliveryWithExternalLabel")) {
           return {
             data: {
               reverseDeliveryCreateWithShipping: {
@@ -375,31 +367,17 @@ describe("requestedReturns", () => {
       const approveCall = mockShopifyGraphQL.mock.calls
         .filter(([q]) => String(q).includes("mutation ReturnApproveRequest"))
         .at(-1);
-      const unpaidCall = mockShopifyGraphQL.mock.calls
-        .filter(([q]) => String(q).includes("mutation CreateReverseDeliveryWithUnpaidLabel"))
-        .at(-1);
-      return { result, approveCall, unpaidCall };
+      return { result, approveCall };
     };
 
-    // Card refund: the customer pays the postage; he gets our address on a label to frank at the Post (2026-12-23).
     const voluntaryCard = await run("size-too-small", "[Choix client : remboursement carte/TWINT]");
     expect(voluntaryCard.result.labelMode).toBe("none");
     expect(voluntaryCard.result.refundChoice).toBe("original_payment");
-    expect(voluntaryCard.result.returnLabelUrl).toBe("https://solution.resell-lausanne.ch/api/shopify/returns/label/unpaid1.pdf");
-    expect(voluntaryCard.result.returnTrackingNumber).toBeNull();
+    expect(voluntaryCard.result.returnLabelUrl).toBeNull();
     expect(mockGenerateShopifyReturnLabel).not.toHaveBeenCalled();
-    expect(voluntaryCard.approveCall?.[1].input.notifyCustomer).toBe(false);
-    expect(voluntaryCard.unpaidCall?.[1]).toMatchObject({ notifyCustomer: true, labelFileUrl: "https://solution.resell-lausanne.ch/api/shopify/returns/label/unpaid1.pdf" });
+    expect(voluntaryCard.approveCall?.[1].input.notifyCustomer).toBe(true);
     const storedCard = prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)?.[0];
     expect(storedCard.create.rawJson.form).toEqual({ labelMode: "none", refundChoice: "original_payment" });
-    expect(storedCard.create.labelKey).toBeNull();
-    expect(storedCard.create.returnLabelNumber).toBeNull();
-
-    // No unpaid label (storage down): Shopify's own "approved" e-mail still goes out.
-    mockGenerateUnpaidReturnLabel.mockRejectedValueOnce(new Error("storage down"));
-    const cardFallback = await run("size-too-small", "[Choix client : remboursement carte/TWINT]");
-    expect(cardFallback.result.returnLabelUrl).toBeNull();
-    expect(cardFallback.approveCall?.[1].input.notifyCustomer).toBe(true);
 
     // Store credit chosen (rule of 2026-12-20): we send the prepaid label; legacy +5 % notes still count.
     const voluntaryCredit = await run("size-too-small", "[Choix client : avoir magasin +5 %]");
@@ -467,7 +445,7 @@ describe("requestedReturns", () => {
           },
         };
       }
-      if (query.includes("mutation CreateReverseDeliveryWithExternalLabel") || query.includes("mutation CreateReverseDeliveryWithUnpaidLabel")) {
+      if (query.includes("mutation CreateReverseDeliveryWithExternalLabel")) {
         return {
           data: {
             reverseDeliveryCreateWithShipping: {

@@ -362,10 +362,9 @@ export async function convertReturnToExchange(input: { fileId: string; variantId
       : null;
 
   // The label of the old return: put back on the new one. None (the customer was to buy it): a prepaid one.
-  // Only a prepaid label has a tracking number: the unpaid one of a card refund (customer franks it) is never reused.
-  const oldDelivery = old.reverseFulfillmentOrders.nodes.flatMap((rfo) => rfo.reverseDeliveries?.nodes ?? []).find((d) => d.deliverable?.label?.publicFileUrl && d.deliverable?.tracking?.number) ?? null;
-  const tracking = oldDelivery?.deliverable?.tracking?.number ?? row.returnLabelNumber ?? raw.reverseDelivery?.trackingNumber ?? null;
-  const labelUrl = tracking ? oldDelivery?.deliverable?.label?.publicFileUrl ?? raw.reverseDelivery?.labelPublicFileUrl ?? raw.generatedLabel?.url ?? null : null;
+  const oldDelivery = old.reverseFulfillmentOrders.nodes.flatMap((rfo) => rfo.reverseDeliveries?.nodes ?? []).find((d) => d.deliverable?.label?.publicFileUrl) ?? null;
+  const labelUrl = oldDelivery?.deliverable?.label?.publicFileUrl ?? raw.reverseDelivery?.labelPublicFileUrl ?? raw.generatedLabel?.url ?? null;
+  const tracking = oldDelivery?.deliverable?.tracking?.number ?? row.returnLabelNumber ?? null;
   const trackingUrl = oldDelivery?.deliverable?.tracking?.url ?? raw.reverseDelivery?.trackingUrl ?? null;
 
   const reasonId = line.returnReasonDefinition?.id ?? (await resolveReturnReasonDefinitionId("OTHER"));

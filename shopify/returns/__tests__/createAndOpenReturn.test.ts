@@ -1,8 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { mockShopifyGraphQL, prismaMock, mockGenerateShopifyReturnLabel, mockGenerateUnpaidReturnLabel } = vi.hoisted(() => ({
+const { mockShopifyGraphQL, prismaMock, mockGenerateShopifyReturnLabel } = vi.hoisted(() => ({
   mockShopifyGraphQL: vi.fn(),
-  mockGenerateUnpaidReturnLabel: vi.fn(),
   prismaMock: {
     marketplaceReturn: {
       upsert: vi.fn(),
@@ -21,7 +20,6 @@ vi.mock("@/app/lib/prisma", () => ({
 
 vi.mock("@/shopify/returns/label", () => ({
   generateShopifyReturnLabel: (...args: any[]) => mockGenerateShopifyReturnLabel(...args),
-  generateUnpaidReturnLabel: (...args: any[]) => mockGenerateUnpaidReturnLabel(...args),
 }));
 
 import {
@@ -178,19 +176,6 @@ function setupHappyPathGraphqlMocks(opts: { restockingFee?: unknown; countryCode
                 },
               ],
             },
-          },
-        },
-      };
-    }
-    if (query.includes("mutation CreateReverseDeliveryWithUnpaidLabel")) {
-      return {
-        data: {
-          reverseDeliveryCreateWithShipping: {
-            reverseDelivery: {
-              id: "gid://shopify/ReverseDelivery/9",
-              deliverable: { label: { publicFileUrl: "https://solution.resell-lausanne.ch/api/shopify/returns/label/unpaid1.pdf" } },
-            },
-            userErrors: [],
           },
         },
       };
@@ -672,43 +657,9 @@ describe("createAndOpenReturnFromFormData", () => {
     expect(cardEu.line.restockingFee).toBeUndefined();
   });
 
-  it("labelMode none sends the unpaid label (our address, customer franks it) instead of Shopify's bare e-mail", async () => {
+  it("labelMode none opens the return without a label and lets Shopify notify the customer", async () => {
     setupHappyPathGraphqlMocks();
     mockGenerateShopifyReturnLabel.mockClear();
-    mockGenerateUnpaidReturnLabel.mockReset();
-    mockGenerateUnpaidReturnLabel.mockResolvedValue({
-      labelKey: "unpaid1.pdf",
-      labelPublicUrl: "https://solution.resell-lausanne.ch/api/shopify/returns/label/unpaid1.pdf",
-      labelStorageUrl: null,
-      filePath: "/tmp/unpaid1.pdf",
-      mimeType: "application/pdf",
-    });
-    prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
-
-    const result = await createAndOpenReturnFromFormData(
-      { orderNumber: "1234", reason: "WRONG_SIZE", details: "" },
-      { publicBaseUrl: "https://solution.resell-lausanne.ch", staffMode: true, labelMode: "none" }
-    );
-
-    expect(result.success).toBe(true);
-    expect(result.returnTrackingNumber).toBeNull();
-    expect(mockGenerateShopifyReturnLabel).not.toHaveBeenCalled();
-    expect(mockGenerateUnpaidReturnLabel).toHaveBeenCalledTimes(1);
-    const approveCall = mockShopifyGraphQL.mock.calls.find(([q]) => String(q).includes("mutation ReturnApproveRequest"));
-    expect(approveCall?.[1].input.notifyCustomer).toBe(false);
-    const unpaidCall = mockShopifyGraphQL.mock.calls.find(([q]) => String(q).includes("mutation CreateReverseDeliveryWithUnpaidLabel"));
-    expect(unpaidCall?.[1]).toMatchObject({ labelFileUrl: "https://solution.resell-lausanne.ch/api/shopify/returns/label/unpaid1.pdf", notifyCustomer: true });
-    const upsertArgs = prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)?.[0];
-    expect(upsertArgs.create.returnLabelNumber).toBeNull();
-    expect(upsertArgs.create.labelKey ?? null).toBeNull();
-    expect(upsertArgs.create.rawJson.unpaidLabel).toEqual({ key: "unpaid1.pdf", url: "https://solution.resell-lausanne.ch/api/shopify/returns/label/unpaid1.pdf" });
-    expect(upsertArgs.create.auditLogJson[1].step).toBe("customer_pays_return_label");
-  });
-
-  it("labelMode none falls back to Shopify's own e-mail when the unpaid label cannot be made", async () => {
-    setupHappyPathGraphqlMocks();
-    mockGenerateUnpaidReturnLabel.mockReset();
-    mockGenerateUnpaidReturnLabel.mockRejectedValue(new Error("storage down"));
     prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
 
     const result = await createAndOpenReturnFromFormData(
@@ -718,10 +669,15 @@ describe("createAndOpenReturnFromFormData", () => {
 
     expect(result.success).toBe(true);
     expect(result.returnLabelUrl).toBeNull();
+    expect(result.returnTrackingNumber).toBeNull();
+    expect(mockGenerateShopifyReturnLabel).not.toHaveBeenCalled();
+    expect(
+      mockShopifyGraphQL.mock.calls.some(([q]) => String(q).includes("mutation CreateReverseDeliveryWithExternalLabel"))
+    ).toBe(false);
     const approveCall = mockShopifyGraphQL.mock.calls.find(([q]) => String(q).includes("mutation ReturnApproveRequest"));
     expect(approveCall?.[1].input.notifyCustomer).toBe(true);
-    expect(mockShopifyGraphQL.mock.calls.some(([q]) => String(q).includes("CreateReverseDelivery"))).toBe(false);
     const upsertArgs = prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)?.[0];
+    expect(upsertArgs.create.returnLabelNumber).toBeNull();
     expect(upsertArgs.create.auditLogJson[1].step).toBe("shopify_return_opened_without_label");
   });
 

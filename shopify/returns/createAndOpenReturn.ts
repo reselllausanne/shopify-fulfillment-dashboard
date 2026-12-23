@@ -1,8 +1,7 @@
 import { exchangeSplit } from "@/shopify/returns/exchangeOffer";
 import { prisma } from "@/app/lib/prisma";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
-import { generateShopifyReturnLabel, generateUnpaidReturnLabel } from "@/shopify/returns/label";
-import { REVERSE_DELIVERY_UNPAID_MUTATION } from "@/shopify/returns/unpaidReverseDelivery";
+import { generateShopifyReturnLabel } from "@/shopify/returns/label";
 import {
   computeUnitPriceDelta,
   snapshotReplacementVariant,
@@ -1360,7 +1359,6 @@ export async function createAndOpenReturnFromFormData(
 
   let requestedReturn: OpenedShopifyReturn;
   let approvedReturn: OpenedShopifyReturn;
-  let unpaidLabel: Awaited<ReturnType<typeof generateUnpaidReturnLabel>> | null = null;
   let nativeReverseFulfillmentOrderId: string | null = null;
   /** What the shop offered on the exchange lines (under 20 more per pair). */
   let nativeExchangeLinesOffered = 0;
@@ -1500,29 +1498,13 @@ export async function createAndOpenReturnFromFormData(
       };
     }
 
-    // Card refund (rule of 2026-12-20): a label with our address the customer franks at the Post. Made before the
-    // approval: if it fails, Shopify's own "approved" e-mail goes out as before.
-    if (labelMode === "none") {
-      try {
-        unpaidLabel = await generateUnpaidReturnLabel({
-          reference: requested.name || validated.orderNumber,
-          publicBaseUrl: String(options.publicBaseUrl || "").trim(),
-        });
-      } catch (err) {
-        console.error("[RETURN_LABEL] unpaid label failed, Shopify notifies without it", {
-          returnId: requested.id,
-          error: err instanceof Error ? err.message : err,
-        });
-      }
-    }
-
     const approveResult = await shopifyGraphQL<{
       returnApproveRequest: {
         return?: OpenedShopifyReturn | null;
         userErrors: ShopifyReturnUserError[];
       };
     }>(RETURN_APPROVE_MUTATION, {
-      input: { id: requestedReturn.id, notifyCustomer: labelMode === "none" && !unpaidLabel },
+      input: { id: requestedReturn.id, notifyCustomer: labelMode === "none" },
     });
 
     if (approveResult.errors?.length) {
@@ -1687,28 +1669,8 @@ export async function createAndOpenReturnFromFormData(
         );
       }
     }
-    if (unpaidLabel) {
-      const unpaidResult = await shopifyGraphQL<{
-        reverseDeliveryCreateWithShipping: {
-          reverseDelivery?: ReverseDeliveryNode | null;
-          userErrors: ShopifyReturnUserError[];
-        };
-      }>(REVERSE_DELIVERY_UNPAID_MUTATION, {
-        reverseFulfillmentOrderId,
-        labelFileUrl: unpaidLabel.labelPublicUrl,
-        notifyCustomer: true,
-      });
-      if (unpaidResult.errors?.length) {
-        throw new ShopifyReturnRequestError("SERVER_ERROR", "Shopify reverseDeliveryCreateWithShipping failed", 502, unpaidResult.errors);
-      }
-      assertNoReturnUserErrors("reverseDeliveryCreateWithShipping", unpaidResult.data?.reverseDeliveryCreateWithShipping?.userErrors);
-      reverseDelivery = unpaidResult.data?.reverseDeliveryCreateWithShipping?.reverseDelivery ?? null;
-      if (!reverseDelivery?.id) {
-        throw new ShopifyReturnRequestError("SERVER_ERROR", "Reverse delivery was not created", 502);
-      }
-    }
     const labelPublicFileUrl =
-      reverseDelivery?.deliverable?.label?.publicFileUrl || label?.labelPublicUrl || unpaidLabel?.labelPublicUrl || null;
+      reverseDelivery?.deliverable?.label?.publicFileUrl || label?.labelPublicUrl || null;
     const labelTrackingNumber =
       reverseDelivery?.deliverable?.tracking?.number || label?.trackingNumber || null;
     const labelTrackingUrl =
@@ -1800,8 +1762,6 @@ export async function createAndOpenReturnFromFormData(
             mimeType: label.mimeType,
           }
         : null,
-      // The label the customer franks himself (card refund): never a prepaid one, so an exchange later makes its own.
-      unpaidLabel: unpaidLabel ? { key: unpaidLabel.labelKey, url: unpaidLabel.labelPublicUrl } : null,
       form: {
         reason: String(validated.reason).toUpperCase(),
         details: validated.details,
@@ -1872,16 +1832,6 @@ export async function createAndOpenReturnFromFormData(
         trackingNumber: label.trackingNumber,
         labelPublicUrl: label.labelPublicUrl,
         labelMode,
-        customerProvidedEmail: validated.customerProvidedEmail || null,
-      });
-    } else if (unpaidLabel && reverseDelivery) {
-      auditEntries.push({
-        at: new Date().toISOString(),
-        step: "customer_pays_return_label",
-        ok: true,
-        reverseDeliveryId: reverseDelivery.id,
-        reverseFulfillmentOrderId,
-        unpaidLabelUrl: unpaidLabel.labelPublicUrl,
         customerProvidedEmail: validated.customerProvidedEmail || null,
       });
     } else if (!deferLabelUntilExchangePayment) {
