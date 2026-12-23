@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { RETURN_FEE_POLICY, daysSinceDelivery, feePolicyFor, isEuCountry, isVoluntaryReturnReason, lastReturnDay, quoteReturnRefund, roundMoney, splitStoreCredit, swissDay } from "./returnFees";
+import { RETURN_FEE_POLICY, daysSinceDelivery, feePolicyFor, isEuCountry, isEuWithdrawal, isVoluntaryReturnReason, lastReturnDay, quoteReturnRefund, roundMoney, splitStoreCredit, swissDay, withdrawalReceivedAt } from "./returnFees";
 
 const quote = (over: Partial<Parameters<typeof quoteReturnRefund>[0]> = {}) =>
   quoteReturnRefund({ items: [{ unitPrice: 150, quantity: 1 }], deliveredAt: "2026-12-01T10:00:00Z", requestedAt: "2026-12-05T10:00:00Z", countryCode: "CH", currency: "CHF", ...over });
@@ -132,5 +132,26 @@ describe("store credit, as Shopify takes it", () => {
     expect(splitStoreCredit(100, 150)).toEqual({ refund: 100, bonus: 0 });
     expect(splitStoreCredit(150, 150)).toEqual({ refund: 150, bonus: 0 });
     expect(splitStoreCredit(0, 150)).toEqual({ refund: 0, bonus: 0 });
+  });
+});
+
+describe("the EU withdrawal", () => {
+  it("is a voluntary return for money back on an order delivered in the EU, nothing else", () => {
+    expect(isEuWithdrawal({ countryCode: "DE", reasonCodes: ["SIZE_TOO_SMALL", "UNWANTED"] })).toBe(true);
+    expect(isEuWithdrawal({ countryCode: "fr", reasonCodes: ["OTHER"] })).toBe(true);
+    for (const country of ["CH", "LI", "GB", null]) expect(isEuWithdrawal({ countryCode: country, reasonCodes: ["UNWANTED"] }), String(country)).toBe(false);
+    // A defect or a wrong article is a claim, even next to a voluntary line; an exchange is not a withdrawal.
+    expect(isEuWithdrawal({ countryCode: "DE", reasonCodes: ["UNWANTED", "DEFECTIVE"] })).toBe(false);
+    expect(isEuWithdrawal({ countryCode: "DE", reasonCodes: ["WRONG_ITEM"] })).toBe(false);
+    expect(isEuWithdrawal({ countryCode: "DE", reasonCodes: ["SIZE_TOO_SMALL"], exchange: true })).toBe(false);
+    expect(isEuWithdrawal({ countryCode: "DE", reasonCodes: [] })).toBe(false);
+  });
+  it("says when it reached us on the Swiss clock, with the time zone, winter and summer", () => {
+    expect(withdrawalReceivedAt("2026-12-23T13:05:40Z", "fr")).toBe("le 23.12.2026 à 14:05 (heure suisse, UTC+1)");
+    expect(withdrawalReceivedAt("2026-12-23T13:05:40Z", "de")).toBe("am 23.12.2026 um 14:05 Uhr (Schweizer Zeit, UTC+1)");
+    expect(withdrawalReceivedAt(new Date("2026-12-23T23:30:00Z"), "en")).toBe("on 24.12.2026 at 00:30 (Swiss time, UTC+1)");
+    expect(withdrawalReceivedAt("2026-07-01T22:30:00Z", "en")).toBe("on 02.07.2026 at 00:30 (Swiss time, UTC+2)");
+    expect(withdrawalReceivedAt("not a date")).toBe("");
+    expect(withdrawalReceivedAt(null)).toBe("");
   });
 });

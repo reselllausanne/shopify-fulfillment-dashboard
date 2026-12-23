@@ -120,6 +120,34 @@ export function quoteReturnFile(
   });
 }
 
+/** A file that brings nothing back: refused, cancelled, or lost on the shop's side. */
+const NO_RETURN_STATUS = new Set(["rejected", "failed", "canceled", "canceled_on_shopify", "declined_on_shopify", "missing_on_shopify"]);
+
+/**
+ * Does this return bring back the whole order? Asked for an EU withdrawal: the standard delivery cost is refunded
+ * only when the customer keeps nothing of the order (lib/sav/returnFees.ts).
+ * - WHOLE: every article still on the order is sent and is in this file, in full quantity. A line already removed
+ *   (cancelled, or returned and refunded earlier) no longer counts: the customer does not hold it;
+ * - PARTIAL: the customer keeps an article, still has one to come, or exchanges one;
+ * - OTHER_RETURNS: the rest of the order sits in other return files that are not refused (an undelivered parcel
+ *   that came back counts): whole only if they all come back;
+ * - UNKNOWN: an article of the file is not found on the order, or no line is left to compare with.
+ * The sheet says OTHER_RETURNS and UNKNOWN as they are, it never guesses.
+ */
+export type ReturnCoverage = "WHOLE" | "PARTIAL" | "OTHER_RETURNS" | "UNKNOWN";
+
+export function returnCoverage(file: Pick<SavReturnFile, "id" | "items">, lines: Pick<SavLine, "id" | "quantity" | "stage">[], others: Pick<SavReturnFile, "id" | "lineIds" | "localStatus" | "exchange">[] = []): ReturnCoverage {
+  if (file.items.some((i) => !i.lineId)) return "UNKNOWN";
+  const held = lines.filter((l) => l.stage !== "REMOVED");
+  if (held.length === 0) return "UNKNOWN";
+  const inFile = (lineId: string) => file.items.reduce((n, i) => (i.lineId === lineId ? n + i.quantity : n), 0);
+  const rest = held.filter((l) => inFile(l.id) < l.quantity);
+  if (rest.length === 0) return "WHOLE";
+  if (rest.some((l) => l.stage !== "SHIPPED")) return "PARTIAL";
+  const elsewhere = new Set(others.filter((o) => o.id !== file.id && !o.exchange && !NO_RETURN_STATUS.has(o.localStatus)).flatMap((o) => o.lineIds));
+  return rest.every((l) => elsewhere.has(l.id)) ? "OTHER_RETURNS" : "PARTIAL";
+}
+
 /** A parcel of ours that came back undelivered: a return file with no Shopify return behind it. */
 export const isUndeliverableReturnRow = (row: Pick<ReturnRow, "externalReturnId" | "rawJson">): boolean => {
   const raw = obj(row.rawJson);

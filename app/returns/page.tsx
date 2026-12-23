@@ -1,7 +1,8 @@
 "use client";
 
 import { FormEvent, Suspense, useEffect, useState } from "react";
-import { RETURNS_LOCALES, type ReturnsCopy } from "@/app/returns/copy";
+import { useSearchParams } from "next/navigation";
+import { RETURNS_LOCALES, fillAmount, type ReturnsCopy } from "@/app/returns/copy";
 import { useReturnsEmbed } from "@/app/returns/EmbedBootstrap";
 import { useReturnsLocale } from "@/app/returns/locale";
 import {
@@ -13,6 +14,7 @@ import type { ProductSizeFit } from "@/shopify/returns/productSizeFit";
 import { customerSizeFitLine } from "@/shopify/returns/productSizeFit";
 import { unitPriceDelta } from "@/shopify/returns/refundPreference";
 import { RETURN_STORE_CREDIT_BONUS_CHF, isEuCountry } from "@/shopify/returns/restockingFee";
+import { isVoluntaryReturnReason, withdrawalReceivedAt } from "@/lib/sav/returnFees";
 import { ExchangePicker } from "@/app/returns/ExchangePicker";
 
 /** "Taille: 37.5" / "Size: 42" → "37.5" for recap template. */
@@ -92,6 +94,8 @@ type SubmitState =
       priceCreditDue?: number | null;
       labelPendingPayment?: boolean;
       problemReason?: boolean;
+      /** EU withdrawal: what the server acknowledged (articles, moment of receipt, whether its mail left). */
+      withdrawal?: { receivedAt: string; items: string[]; mailSent: boolean } | null;
     }
   | { type: "error"; message: string; code?: string };
 
@@ -105,7 +109,23 @@ type ReturnableItem = {
   quantity: number;
   unitAmount: number | null;
   currencyCode: string | null;
+  /** The unit price in the currency the customer paid in (EUR on an EU order). */
+  presentmentUnitAmount?: number | null;
+  presentmentCurrencyCode?: string | null;
 };
+
+/**
+ * What the customer paid for one unit, in his own currency when the order was not paid in the shop's (an EU order
+ * paid in EUR): a refund amount is never shown as a CHF figure he did not pay. A CHF order: the shop's amount.
+ */
+function paidUnit(item: ReturnableItem): { amount: number | null; currency: string } {
+  const shop = item.currencyCode || "CHF";
+  const own = item.presentmentCurrencyCode;
+  if (own && own !== shop && item.presentmentUnitAmount != null) {
+    return { amount: item.presentmentUnitAmount, currency: own };
+  }
+  return { amount: item.unitAmount, currency: shop };
+}
 
 function ReturnLineProductHead({
   title,
@@ -179,6 +199,8 @@ export default function PublicReturnsPage() {
 
 function PublicReturnsWizard() {
   const embed = useReturnsEmbed();
+  // ?intent=withdrawal (the shop's footer link): the entry screen is titled as the withdrawal function, nothing else changes.
+  const withdrawalEntry = useSearchParams().get("intent") === "withdrawal";
   const { locale, setLocale, copy } = useReturnsLocale();
   const [step, setStep] = useState<FlowStep>(1);
   const [orderDigits, setOrderDigits] = useState("");
@@ -221,6 +243,9 @@ function PublicReturnsWizard() {
   const [cardFeePercent, setCardFeePercent] = useState(0);
   const [euDelivery, setEuDelivery] = useState(false);
   const [consentError, setConsentError] = useState<string | null>(null);
+  // EU withdrawal (lib/sav/returnFees.ts): delivered in the EU, sent back of his own will, for money back. The
+  // server decides the same way and acknowledges it. Switzerland and Liechtenstein never get here.
+  const euWithdrawal = euDelivery && !isExchangeFlow && isVoluntaryReturnReason(reason);
 
   function excludeReasonMessage(reason: ExcludedReturnItem["excludeReason"]): string {
     if (reason === "PRICE_OVER_LIMIT") return copy.excludedPriceOverLimit;
@@ -475,6 +500,14 @@ function PublicReturnsWizard() {
         priceCreditDue: typeof data?.priceCreditDue === "number" ? data.priceCreditDue : null,
         labelPendingPayment: Boolean(data?.labelPendingPayment),
         problemReason: PROBLEM_REASONS.has(reason),
+        withdrawal:
+          data?.withdrawal && typeof data.withdrawal.receivedAt === "string"
+            ? {
+                receivedAt: data.withdrawal.receivedAt,
+                items: Array.isArray(data.withdrawal.items) ? data.withdrawal.items.map(String) : [],
+                mailSent: data.withdrawal.mailSent === true,
+              }
+            : null,
       });
       setOrderDigits("");
       setOrderEmail("");
@@ -520,6 +553,7 @@ function PublicReturnsWizard() {
     .map((item) => {
       const state = selectedItems[item.fulfillmentLineItemId];
       if (!state?.checked || state.quantity <= 0) return null;
+      const paid = paidUnit(item).amount;
       let lineDelta: number | null = null;
       if (isExchangeFlow && state.replacementVariantId) {
         const opt = (replacementOptions[item.fulfillmentLineItemId] ?? []).find(
@@ -540,10 +574,7 @@ function PublicReturnsWizard() {
           ? replacementLabelForLine(item.fulfillmentLineItemId, state.replacementVariantId)
           : null,
         lineDelta,
-        returnAmount:
-          item.unitAmount != null
-            ? Number((item.unitAmount * state.quantity).toFixed(2))
-            : null,
+        returnAmount: paid != null ? Number((paid * state.quantity).toFixed(2)) : null,
       };
     })
     .filter(Boolean) as Array<{
@@ -597,15 +628,20 @@ function PublicReturnsWizard() {
     return Number(sum.toFixed(2));
   })();
 
-  const roundChf = (n: number) => Math.round(n * 20) / 20;
+  // The refund amounts are shown in the currency the customer paid in: CHF, or EUR on an EU order.
+  const refundCurrency = returnableItems.length ? paidUnit(returnableItems[0]).currency : "CHF";
+  // CHF is rounded to 0.05, any other currency to the cent (as lib/sav/returnFees.ts does).
+  const roundPaid = (n: number) =>
+    refundCurrency === "CHF" ? Math.round(n * 20) / 20 : Math.round(n * 100) / 100;
   const returnCardAmount =
     returnRefundEstimate != null
-      ? roundChf(returnRefundEstimate * (1 - cardFeePercent / 100))
+      ? roundPaid(returnRefundEstimate * (1 - cardFeePercent / 100))
       : null;
-  // Store credit: the paid amount plus the flat CHF 10 bonus (rule of 2026-12-20).
+  // Store credit: the paid amount plus the flat CHF 10 bonus (rule of 2026-12-20). The bonus is in CHF: on an order
+  // paid in another currency the amount shown is what was paid, and the badge names the bonus.
   const returnCreditAmount =
     returnRefundEstimate != null && returnRefundEstimate > 0
-      ? roundChf(returnRefundEstimate + RETURN_STORE_CREDIT_BONUS_CHF)
+      ? roundPaid(returnRefundEstimate + (refundCurrency === "CHF" ? RETURN_STORE_CREDIT_BONUS_CHF : 0))
       : null;
 
   async function goToStep3() {
@@ -779,6 +815,14 @@ function PublicReturnsWizard() {
 
           {step === 1 && (
             <div className="mt-6 space-y-5">
+              {withdrawalEntry ? (
+                <div>
+                  <h1 className="text-2xl font-semibold tracking-tight text-neutral-900">
+                    {copy.withdrawalEntryTitle}
+                  </h1>
+                  <p className="mt-2 text-base text-neutral-700">{copy.withdrawalEntryHint}</p>
+                </div>
+              ) : null}
               <div className="rounded-sm border border-neutral-200 bg-neutral-50 p-4">
                 <h2 className="text-base font-semibold text-neutral-900">{copy.entryRulesTitle}</h2>
                 <ul className="mt-3 space-y-2">
@@ -1241,21 +1285,22 @@ function PublicReturnsWizard() {
                         value: "store_credit" as const,
                         text:
                           returnCreditAmount != null
-                            ? copy.refundChoiceCredit.replace("{amount}", returnCreditAmount.toFixed(2))
+                            ? fillAmount(copy.refundChoiceCredit, returnCreditAmount, refundCurrency)
                             : copy.refundChoiceCreditShort,
-                        badge: copy.refundChoiceCreditBadge,
+                        badge: euDelivery ? copy.refundChoiceCreditBadgeEu : copy.refundChoiceCreditBadge,
                         green: true,
                       },
                       {
                         value: "original_payment" as const,
                         text:
                           returnCardAmount != null
-                            ? (euDelivery ? copy.refundChoiceCardEu : copy.refundChoiceCard).replace(
-                                "{amount}",
-                                returnCardAmount.toFixed(2)
+                            ? fillAmount(
+                                euDelivery ? copy.refundChoiceCardEu : copy.refundChoiceCard,
+                                returnCardAmount,
+                                refundCurrency
                               )
                             : copy.refundChoiceCardShort,
-                        badge: copy.refundChoiceCardBadge,
+                        badge: euDelivery ? copy.refundChoiceCardBadgeEu : copy.refundChoiceCardBadge,
                         green: false,
                       },
                     ]
@@ -1344,6 +1389,10 @@ function PublicReturnsWizard() {
                 ) : null}
               </div>
 
+              {euWithdrawal ? (
+                <p className="text-sm leading-relaxed text-neutral-700">{copy.withdrawalNotice}</p>
+              ) : null}
+
               <div className="grid grid-cols-2 gap-3">
                 <button type="button" onClick={() => setStep(2)} className={btnSecondary}>
                   {copy.back}
@@ -1357,7 +1406,9 @@ function PublicReturnsWizard() {
                     ? copy.validating
                     : isExchangeFlow
                       ? copy.validateExchange
-                      : copy.validateReturn}
+                      : euWithdrawal
+                        ? copy.withdrawalConfirm
+                        : copy.validateReturn}
                 </button>
               </div>
             </form>
@@ -1374,19 +1425,39 @@ function PublicReturnsWizard() {
                     ? copy.exchangePayBeforeLabelTitle
                     : submitState.intent === "exchange"
                       ? copy.successTitleExchange
-                      : submitState.labelUrl
-                        ? copy.successTitle
-                        : copy.successRequestReceivedTitle}
+                      : submitState.withdrawal
+                        ? copy.withdrawalReceivedTitle
+                        : submitState.labelUrl
+                          ? copy.successTitle
+                          : copy.successRequestReceivedTitle}
                 </h3>
                 <p className="mt-3 text-base leading-relaxed text-neutral-700">
                   {submitState.labelPendingPayment
                     ? copy.exchangePayBeforeLabelBody
                     : submitState.intent === "exchange"
                       ? copy.successBodyExchange
-                      : submitState.labelUrl
-                        ? copy.successAcceptedBody
-                        : copy.successRequestReceivedBody}
+                      : submitState.withdrawal
+                        ? copy.withdrawalReceivedBody.replace(
+                            "{at}",
+                            withdrawalReceivedAt(submitState.withdrawal.receivedAt, locale)
+                          )
+                        : submitState.labelUrl
+                          ? copy.successAcceptedBody
+                          : copy.successRequestReceivedBody}
                 </p>
+                {submitState.withdrawal ? (
+                  <div className="mt-3 text-base text-neutral-700">
+                    <p className="font-medium text-neutral-900">{copy.withdrawalReceivedItems}</p>
+                    <ul className="mt-1 list-disc space-y-1 pl-5">
+                      {submitState.withdrawal.items.map((item, index) => (
+                        <li key={`${index}-${item}`}>{item}</li>
+                      ))}
+                    </ul>
+                    {submitState.withdrawal.mailSent ? (
+                      <p className="mt-3">{copy.withdrawalReceivedMail}</p>
+                    ) : null}
+                  </div>
+                ) : null}
                 {submitState.labelPendingPayment ? (
                   <p className="mt-3 text-sm text-neutral-600">
                     {copy.exchangePayBeforeLabelContact}{" "}
@@ -1444,7 +1515,7 @@ function PublicReturnsWizard() {
                 <p className="text-base text-neutral-700">
                   {copy.exchangePayBeforeLabelAfterPay}
                 </p>
-              ) : (
+              ) : submitState.withdrawal ? null : (
                 <div>
                   <h4 className="text-base font-semibold text-neutral-900">
                     {copy.successNextTitle}

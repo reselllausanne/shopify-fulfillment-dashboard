@@ -1,4 +1,5 @@
 import type { MailLanguage } from "@/app/lib/mailer/language";
+import { withdrawalReceivedAt } from "./returnFees";
 
 /**
  * The mails of a return, one per case (Théo, 2026-12-23): the customer always knows what he sends back, with which
@@ -10,6 +11,10 @@ import type { MailLanguage } from "@/app/lib/mailer/language";
  *   exchange     : prepaid Post label, the new size leaves after the check;
  *   our_fault    : prepaid Post label (defect, wrong article), we come back to him after the check.
  * - refunded: the money went back (card) or the store credit is on the account (with its bonus).
+ * - withdrawal received: an order delivered in the EU, sent back of the customer's own will for money back. The
+ *   acknowledgement the law asks for (art. 11a of the Consumer Rights Directive, § 356a BGB): that the withdrawal
+ *   reached us, the articles it covers, the date and time of receipt. It leaves when the customer confirms on the
+ *   portal, before the SAV accepts anything.
  *
  * Formal address everywhere (vous / Sie, Théo 2026-12-22). "Article", never "pair": the shop also sells clothing.
  * Pure builders; the sender is apart and can be replaced in tests.
@@ -48,6 +53,15 @@ export type ReturnRefundedFacts = {
   /** Store credit: the bonus inside `amount` (0 when none or not credited). */
   bonus: number;
   currency: string;
+};
+
+export type WithdrawalReceivedFacts = {
+  orderName: string;
+  firstName: string | null;
+  /** The articles the withdrawal covers, with the size and the quantity. */
+  items: string[];
+  /** When the withdrawal reached us: said on the Swiss clock, with the time zone. */
+  receivedAt: string | Date;
 };
 
 export type ReturnMail = { subject: string; textBody: string; htmlBody: string };
@@ -89,6 +103,10 @@ const T = {
     credited: (o: string, total: string) => `Votre retour pour la commande ${o} est bien arrivé et a été contrôlé. Votre avoir de ${total} est disponible.`,
     creditedSplit: (price: string, bonus: string) => `Il comprend ${price} pour votre article et ${bonus} offerts.`,
     creditUse: "L'avoir est enregistré sur votre compte client : connectez-vous avec cette adresse e-mail sur resell-lausanne.ch, il se déduit au moment du paiement.",
+    withdrawalSubject: (o: string) => `Accusé de réception de votre rétractation – commande ${o}`,
+    withdrawalReceived: (o: string, at: string) => `Nous avons bien reçu votre rétractation pour la commande ${o} ${at}.`,
+    withdrawalItems: (items: string[]) => `Articles concernés par la rétractation : ${items.join(" ; ")}.`,
+    withdrawalNext: "Les instructions pour nous renvoyer les articles suivent par e-mail, en général sous 1 à 2 jours ouvrés.",
   },
   de: {
     hello: (n: string | null) => (n ? `Guten Tag ${n}` : "Guten Tag"),
@@ -121,6 +139,10 @@ const T = {
     credited: (o: string, total: string) => `Ihre Rücksendung zur Bestellung ${o} ist bei uns eingetroffen und wurde geprüft. Ihr Shop-Guthaben von ${total} ist verfügbar.`,
     creditedSplit: (price: string, bonus: string) => `Es umfasst ${price} für Ihren Artikel und ${bonus} geschenkt.`,
     creditUse: "Das Guthaben ist Ihrem Kundenkonto gutgeschrieben: Melden Sie sich mit dieser E-Mail-Adresse auf resell-lausanne.ch an, es wird an der Kasse abgezogen.",
+    withdrawalSubject: (o: string) => `Eingangsbestätigung Ihres Widerrufs – Bestellung ${o}`,
+    withdrawalReceived: (o: string, at: string) => `Wir haben Ihren Widerruf für die Bestellung ${o} ${at} erhalten.`,
+    withdrawalItems: (items: string[]) => `Vom Widerruf betroffene Artikel: ${items.join("; ")}.`,
+    withdrawalNext: "Die Anleitung für die Rücksendung der Artikel erhalten Sie per E-Mail, in der Regel innert 1 bis 2 Werktagen.",
   },
   en: {
     hello: (n: string | null) => (n ? `Hello ${n}` : "Hello"),
@@ -153,6 +175,10 @@ const T = {
     credited: (o: string, total: string) => `Your return for order ${o} has arrived and been checked. Your store credit of ${total} is available.`,
     creditedSplit: (price: string, bonus: string) => `It includes ${price} for your item and ${bonus} on us.`,
     creditUse: "The credit is on your customer account: log in with this email address on resell-lausanne.ch, it is deducted at checkout.",
+    withdrawalSubject: (o: string) => `Acknowledgement of your withdrawal – order ${o}`,
+    withdrawalReceived: (o: string, at: string) => `We received your withdrawal for order ${o} ${at}.`,
+    withdrawalItems: (items: string[]) => `Items covered by the withdrawal: ${items.join("; ")}.`,
+    withdrawalNext: "The instructions for sending the items back follow by email, usually within 1 to 2 working days.",
   },
 } as const;
 
@@ -220,6 +246,16 @@ export function buildReturnRefundedMail(f: ReturnRefundedFacts, lang: MailLangua
   }
   body.push(t.questions);
   return render({ subject: f.kind === "card" ? t.refundedSubject(f.orderName) : t.creditSubject(f.orderName), hello: t.hello(f.firstName), body, label: null, sign: t.sign });
+}
+
+/** The acknowledgement of an EU withdrawal: that it reached us, the articles it covers, the date and time of receipt. */
+export function buildWithdrawalReceivedMail(f: WithdrawalReceivedFacts, lang: MailLanguage): ReturnMail {
+  const t = T[lang] ?? T.fr;
+  const items = f.items.filter(Boolean);
+  const body: string[] = [t.withdrawalReceived(f.orderName, withdrawalReceivedAt(f.receivedAt, lang))];
+  if (items.length) body.push(t.withdrawalItems(items));
+  body.push(t.withdrawalNext, t.questions);
+  return render({ subject: t.withdrawalSubject(f.orderName), hello: t.hello(f.firstName), body, label: null, sign: t.sign });
 }
 
 /** Which mail a return gets, from what the customer chose and why he sends the article back. */
