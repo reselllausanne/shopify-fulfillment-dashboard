@@ -200,6 +200,7 @@ function rankFor(f: LineFacts, type: OpsTaskType): number {
 const REASON_FR: Record<string, string> = {
   no_slug: "Produit introuvable sur StockX (SKU sans correspondance)",
   qty_gt_1: "Plusieurs unités commandées, une seule achetée automatiquement",
+  abroad_by_hand: "Livraison à l'étranger : achat à faire à la main",
   no_size: "Taille absente sur la ligne",
   no_sku_or_size: "SKU ou taille absents",
   size_us_map: "Conversion de taille impossible",

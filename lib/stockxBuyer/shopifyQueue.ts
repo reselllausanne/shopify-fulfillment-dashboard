@@ -240,7 +240,32 @@ export function orderIsBuyable(o: {
   return true;
 }
 
-type Cache = Record<string, { at: number; lines: CachedLine[] }>;
+/** `shipCountry`: ISO code of the delivery address, null = order without address. Absent = not read yet. */
+type Cache = Record<string, { at: number; lines: CachedLine[]; shipCountry?: string | null }>;
+
+/** Countries the buyer serves on its own. Elsewhere Théo handles each order by hand (decision 2026-12-22). */
+const AUTO_BUY_COUNTRIES: ReadonlySet<string> = new Set(["CH", "LI"]);
+
+/** One phone alert per line, not one per day (the alert store forgets a key after 30 days). */
+const ABROAD_ALERT_TTL_MS = 30 * 24 * 3600_000;
+
+/** Pure. An order without a delivery address (in-store sale, pickup) is a Swiss one. */
+export function shipsOutsideAutoBuy(country: string | null | undefined): boolean {
+  const code = String(country ?? "").trim().toUpperCase();
+  return Boolean(code) && !AUTO_BUY_COUNTRIES.has(code);
+}
+
+/** Delivery country of an order, live from Shopify. Throws on API failure: the caller skips the order this cycle. */
+async function fetchShipCountry(shopifyOrderId: string): Promise<string | null> {
+  const id = shopifyOrderId.startsWith("gid://") ? shopifyOrderId : `gid://shopify/Order/${shopifyOrderId.replace(/\D/g, "")}`;
+  const res = await shopifyGraphQL<{ order: { shippingAddress: { countryCodeV2: string | null } | null } | null }>(
+    `query($id:ID!){ order(id:$id){ shippingAddress { countryCodeV2 } } }`,
+    { id },
+    { estimatedQueryCost: 3 }
+  );
+  if (!res.data?.order) throw new Error("order country unreadable");
+  return res.data.order.shippingAddress?.countryCodeV2 ?? null;
+}
 
 /**
  * Pure. order-by-name answers `{ lineItems: [] }` for a genuinely empty order (fulfilled,
@@ -408,6 +433,7 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
       OR: [{ createdAt: { gte: opts.since } }, ...(exchangeOrders.length ? [{ orderName: { in: exchangeOrders } }] : [])],
     },
     select: {
+      shopifyOrderId: true,
       orderName: true,
       createdAt: true,
       netSalesChf: true,
@@ -497,6 +523,16 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
       // must see "taille introuvable" / "pas sur StockX" instead of nothing.
       const queueSkip = async (status: string, reason: string, detail: string | null) => {
         // Never let an order sit silently for days: push one alert per line per day.
+        if (reason === "abroad_by_hand") {
+          await notifyNtfy({
+            title: `Commande ${orderName} hors Suisse: achat manuel`,
+            message: `${line.title.slice(0, 80)} (${line.sizeEU || "?"}) — ${detail ?? ""}`,
+            priority: "default",
+            tags: ["earth_africa"],
+            dedupeKey: `queueskip:${line.lineItemId ?? orderName}:${reason}`,
+            dedupeTtlMs: ABROAD_ALERT_TTL_MS,
+          }).catch(() => undefined);
+        }
         if (status === "needs_review" && (reason === "no_slug" || reason === "no_size")) {
           await notifyNtfy({
             title: `Shopify ${orderName} non achetable`,
@@ -526,6 +562,28 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
         continue;
       }
       if (line.lineItemId && (await lineLinkState(line.lineItemId)) !== "none") continue;
+      // Orders delivered abroad are bought by hand. A run started on named orders (`--orders=#8231`) is that hand.
+      if (!opts.only) {
+        const entry = cache[orderName];
+        let country = entry?.shipCountry;
+        if (country === undefined) {
+          try {
+            country = await fetchShipCountry(order.shopifyOrderId);
+          } catch (e: any) {
+            log(`shopify country fail ${orderName}: ${e?.message || e}`);
+            break;
+          }
+          if (entry) {
+            entry.shipCountry = country;
+            cacheDirty = true;
+          }
+        }
+        if (shipsOutsideAutoBuy(country)) {
+          log(`shopify skip ${orderName} abroad_by_hand ${country}`);
+          await queueSkip("needs_review", "abroad_by_hand", `Livraison ${country}`);
+          continue;
+        }
+      }
       if (!line.sizeEU) {
         log(`shopify skip ${orderName} no_size ${line.sku}`);
         await queueSkip("needs_review", "no_size", line.sku || null);
