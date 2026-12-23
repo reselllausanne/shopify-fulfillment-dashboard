@@ -13,7 +13,7 @@ const { prismaMock, gql, mockCloseTasks, mockLabel, mockSend } = vi.hoisted(() =
 vi.mock("@/app/lib/prisma", () => ({ prisma: prismaMock }));
 vi.mock("@/lib/shopifyAdmin", () => ({ shopifyGraphQL: (...a: any[]) => gql(...a) }));
 vi.mock("@/lib/sav/tasks", () => ({ closeReturnTasksForFile: (...a: any[]) => mockCloseTasks(...a), openReturnDecisionTask: vi.fn() }));
-vi.mock("@/shopify/returns/label", () => ({ generateShopifyReturnLabel: (...a: any[]) => mockLabel(...a) }));
+vi.mock("@/shopify/returns/label", () => ({ generateShopifyReturnLabel: (...a: any[]) => mockLabel(...a), frankingLicenseForLabelMode: () => "LIC-STANDARD" }));
 vi.mock("@/app/lib/mailer", () => ({ getMailer: () => ({ sendRawEmail: (...a: any[]) => mockSend(...a) }) }));
 
 import { cancelExchangePart, convertReturnToExchange, releaseExchange, sweepExchanges } from "./exchange";
@@ -98,7 +98,10 @@ const convertUpdate = () => prismaMock.marketplaceReturn.update.mock.calls.map((
 describe("convertReturnToExchange", () => {
   it("swaps the return for an exchange on the same label, buys nothing", async () => {
     shop();
-    prismaMock.marketplaceReturn.findUnique.mockResolvedValueOnce(fileRow()).mockResolvedValueOnce({ rawJson: { ...fileRow().rawJson, ...exchangeRaw() } });
+    // The old label was prepaid (our shipping licence): it is put back on the exchange. The Post return label of a
+    // card refund (paid by the customer at the counter) is never reused: see the next test.
+    const prepaidRow = () => fileRow({ rawJson: { ...fileRow().rawJson, form: { labelMode: "standard_license" } } });
+    prismaMock.marketplaceReturn.findUnique.mockResolvedValueOnce(prepaidRow()).mockResolvedValueOnce({ rawJson: { ...prepaidRow().rawJson, ...exchangeRaw() } });
     const done = await convertReturnToExchange({ fileId: "f1", variantId: VARIANT_39, by: "SAV" });
 
     const [cancel] = called("returnCancel");

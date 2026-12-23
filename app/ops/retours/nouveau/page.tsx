@@ -46,19 +46,38 @@ const reasonLabel = (v: string) => REASONS.find((r) => r.value === v)?.label ?? 
 type LabelMode = "return_license" | "standard_license" | "none";
 const LABEL_MODES: Record<LabelMode, { title: string; short: string; description: string }> = {
   return_license: {
-    title: "Étiquette retour La Poste (comme le formulaire client)",
-    short: "Étiquette retour La Poste",
-    description: "Même étiquette que le portail client aujourd'hui. Shopify l'envoie au client par mail avec le suivi.",
+    title: "Étiquette La Poste, à payer par le client",
+    short: "Étiquette La Poste (client paie)",
+    description: "Étiquette avec code-barres et suivi, sans affranchissement : le client paie l'envoi au guichet. Pour un remboursement sur carte.",
   },
   standard_license: {
     title: "Étiquette prépayée par nous",
     short: "Étiquette prépayée",
-    description: "Étiquette sur notre licence d'envoi La Poste. Shopify l'envoie au client par mail avec le suivi.",
+    description: "Étiquette sur notre licence d'envoi La Poste, gratuite pour le client. Pour un avoir, un échange ou une erreur de notre part.",
   },
   none: {
     title: "Pas d'étiquette",
     short: "Sans étiquette",
-    description: "Le client renvoie à ses frais. Shopify lui envoie les instructions de retour, sans étiquette.",
+    description: "Le client renvoie à ses frais, sans étiquette. Shopify lui envoie les instructions de retour.",
+  },
+};
+
+type CustomerChoice = "card" | "store_credit" | "exchange";
+const CHOICES: Record<CustomerChoice, { title: string; description: string; label: LabelMode }> = {
+  card: {
+    title: "Remboursement sur carte / TWINT / facture",
+    description: "Prix remboursé en entier après contrôle du colis. Le client paie l'envoi du retour.",
+    label: "return_license",
+  },
+  store_credit: {
+    title: "Avoir (bon d'achat)",
+    description: "Prix + bonus en avoir après contrôle du colis. Étiquette prépayée.",
+    label: "standard_license",
+  },
+  exchange: {
+    title: "Échange de taille",
+    description: "Étiquette prépayée. Une fois le retour ouvert, choisir la nouvelle taille sur sa fiche (bouton Échange).",
+    label: "standard_license",
   },
 };
 
@@ -148,6 +167,11 @@ function NewReturn() {
   const [fee, setFee] = React.useState<FeeChoice>("default");
   const [customFee, setCustomFee] = React.useState("");
   const [labelMode, setLabelMode] = React.useState<LabelMode>("return_license");
+  const [choice, setChoiceState] = React.useState<CustomerChoice>("card");
+  const setChoice = (c: CustomerChoice) => {
+    setChoiceState(c);
+    setLabelMode(CHOICES[c].label);
+  };
   const [note, setNote] = React.useState("");
 
   const [submitting, setSubmitting] = React.useState(false);
@@ -208,6 +232,7 @@ function NewReturn() {
         reason: first,
         details: note.trim(),
         labelMode,
+        customerChoice: choice,
         // Rule chosen: sent empty, the server applies its own rule for this order.
         restockingFeePercent: fee === "default" ? undefined : feePercent,
         items: selected.map((it) => ({
@@ -236,8 +261,11 @@ function NewReturn() {
           <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">
             Commande {lookup.orderName}, {selected.length > 1 ? `${selected.length} articles` : "1 article"}.{" "}
             {labelMode === "none"
-              ? "Shopify a envoyé les instructions de retour au client."
-              : "Shopify a envoyé l'étiquette et le suivi au client par mail."}
+              ? "Shopify a envoyé les instructions de retour au client, sans étiquette."
+              : labelMode === "standard_license"
+                ? "Le client a reçu par mail l'étiquette prépayée et la marche à suivre."
+                : "Le client a reçu par mail l'étiquette La Poste (envoi à sa charge) et la marche à suivre."}
+            {choice === "exchange" ? " Ouvrir maintenant la fiche du retour pour choisir la nouvelle taille (bouton Échange)." : ""}
           </p>
           {created.returnTrackingNumber && (
             <div className="mx-auto mt-4 inline-flex items-center gap-2 rounded-md border px-3 py-1.5 text-sm">
@@ -464,6 +492,23 @@ function NewReturn() {
                   {eu
                     ? `Client livré dans l'UE${lookup?.countryCode ? ` (${lookup.countryCode})` : ""} : remboursement intégral, sans frais.`
                     : `Règle du 20.12 : carte ou TWINT intégral (étiquette au client), avoir +${REFUND_POLICY.storeCreditBonusChf} CHF avec étiquette offerte. Le client choisit au remboursement.`}
+                </p>
+              </div>
+              <div className="grid gap-1.5">
+                <Label className="block">Ce que le client veut</Label>
+                <RadioGroup value={choice} onValueChange={(v) => setChoice(v as CustomerChoice)} className="grid gap-2">
+                  {(Object.keys(CHOICES) as CustomerChoice[]).map((c) => (
+                    <RadioCard
+                      key={c}
+                      value={c}
+                      icon={<Tag className="size-4 text-muted-foreground" />}
+                      title={c === "store_credit" && !eu ? `${CHOICES[c].title} +${REFUND_POLICY.storeCreditBonusChf} CHF` : CHOICES[c].title}
+                      description={CHOICES[c].description}
+                    />
+                  ))}
+                </RadioGroup>
+                <p className="text-xs text-muted-foreground">
+                  Le client reçoit le mail qui correspond à ce choix, dans sa langue, avec l&apos;étiquette.
                 </p>
               </div>
               <div className="grid gap-1.5">

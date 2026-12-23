@@ -15,6 +15,8 @@ import { chf, dateLabel } from "../_lib/format";
  * ours when the reason is on our side) or refuses (Shopify e-mails the customer the reason).
  */
 
+type LabelChoice = "return_license" | "standard_license" | "none";
+
 type RequestLine = {
   id: string;
   title: string;
@@ -33,7 +35,7 @@ export type ReturnRequest = {
   lineItems: RequestLine[];
   totalAmount: number | null;
   refundChoice?: "original_payment" | "store_credit" | null;
-  defaultLabelMode?: "none" | "return_license";
+  defaultLabelMode?: LabelChoice;
 };
 
 const REFUND_CHOICE_LABEL = {
@@ -63,8 +65,8 @@ export function ReturnRequestsPanel({
   const [reason, setReason] = React.useState<string>("OTHER");
   const [note, setNote] = React.useState("");
   // Label rule per request, default from the server (customer pays for a voluntary return, we pay for a defect).
-  const [labelOverride, setLabelOverride] = React.useState<Record<string, "none" | "return_license">>({});
-  const labelModeOf = (r: ReturnRequest) => labelOverride[r.returnId] ?? r.defaultLabelMode ?? "none";
+  const [labelOverride, setLabelOverride] = React.useState<Record<string, LabelChoice>>({});
+  const labelModeOf = (r: ReturnRequest) => labelOverride[r.returnId] ?? r.defaultLabelMode ?? "return_license";
 
   const act = async (r: ReturnRequest, action: "accept" | "decline") => {
     const labelMode = labelModeOf(r);
@@ -73,8 +75,10 @@ export function ReturnRequestsPanel({
       !window.confirm(
         `Accepter le retour ${r.orderName} ? ` +
           (labelMode === "none"
-            ? "Le client reçoit l'adresse et les instructions par e-mail, et paie son étiquette à la Poste."
-            : "Le client reçoit notre étiquette de retour par e-mail (à nos frais).")
+            ? "Le client reçoit les instructions par e-mail, sans étiquette."
+            : labelMode === "standard_license"
+              ? "Le client reçoit par e-mail notre étiquette prépayée (à nos frais)."
+              : "Le client reçoit par e-mail l'étiquette La Poste : il paie l'envoi au guichet.")
       )
     )
       return;
@@ -139,12 +143,13 @@ export function ReturnRequestsPanel({
                   </Badge>
                   <select
                     value={labelModeOf(r)}
-                    onChange={(e) => setLabelOverride((prev) => ({ ...prev, [r.returnId]: e.target.value as "none" | "return_license" }))}
+                    onChange={(e) => setLabelOverride((prev) => ({ ...prev, [r.returnId]: e.target.value as LabelChoice }))}
                     className="h-7 rounded-md border bg-background px-2 text-xs"
                     aria-label="Étiquette de retour"
                   >
-                    <option value="none">Étiquette à la charge du client (Poste)</option>
-                    <option value="return_license">Notre étiquette (à nos frais)</option>
+                    <option value="return_license">Étiquette La Poste, le client paie au guichet</option>
+                    <option value="standard_license">Étiquette prépayée (à nos frais)</option>
+                    <option value="none">Sans étiquette</option>
                   </select>
                 </div>
                 {r.lineItems.map((l) => (

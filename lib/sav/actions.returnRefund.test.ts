@@ -100,7 +100,7 @@ function fileOf(opts: { order?: Partial<SavOrder>; returns?: SavReturnFile[]; li
   };
 }
 
-function setup(file: OrderFile, opts: { enabled?: boolean; refund?: () => Promise<{ ok: boolean; shopifyStatus?: string | null }> } = {}) {
+function setup(file: OrderFile, opts: { enabled?: boolean; refund?: () => Promise<{ ok: boolean; shopifyStatus?: string | null }>; returnMail?: { ready: () => boolean; send: (...a: any[]) => Promise<{ sent: boolean; reason?: string }> } } = {}) {
   const gqlCalls: string[] = [];
   const gqlVariables: Record<string, unknown>[] = [];
   const bonusCalls: Record<string, any>[] = [];
@@ -129,6 +129,7 @@ function setup(file: OrderFile, opts: { enabled?: boolean; refund?: () => Promis
     },
     loadFile: async (name) => (name === file.order.name ? file : null),
     notify,
+    ...(opts.returnMail ? { returnMail: opts.returnMail } : {}),
     enabled: () => opts.enabled === true,
     now: () => NOW,
     refundReturn,
@@ -367,6 +368,29 @@ describe("return refund: confirmation", () => {
     expect(prismaMock.savAction.create).not.toHaveBeenCalled();
     expect(prismaMock.savAction.findUnique).not.toHaveBeenCalled();
   });
+  it("the shop's own mail tells the customer: Shopify's notification is off, the store credit mail carries the bonus", async () => {
+    const withMail = { ...fileOf(), customer: { ...fileOf().customer, email: "ana@example.com" } };
+    const send = vi.fn(async () => ({ sent: true }));
+    const { actions, refundReturn } = setup(withMail, { enabled: true, returnMail: { ready: () => true, send } });
+    const done = await actions.execute({ ...ask({ method: "STORE_CREDIT" }), opKey: "op-key-mail1", expectedAmount: 160 }, "sav");
+    expect(refundReturn.mock.calls[0][0]).toMatchObject({ method: "store_credit", amount: 150, notifyCustomer: false });
+    expect(send).toHaveBeenCalledTimes(1);
+    const [to, facts, language] = send.mock.calls[0] as unknown as [string, Record<string, unknown>, string];
+    expect(to).toBe("ana@example.com");
+    expect(facts).toMatchObject({ kind: "store_credit", amount: 160, bonus: 10, currency: "CHF" });
+    expect(language).toBe(withMail.language);
+    expect(done.message).not.toContain("mail de confirmation");
+  });
+
+  it("the shop's mail does not leave: the SAV is told to write to the customer", async () => {
+    const withMail = { ...fileOf(), customer: { ...fileOf().customer, email: "ana@example.com" } };
+    const send = vi.fn(async () => ({ sent: false, reason: "postmark down" }));
+    const { actions } = setup(withMail, { enabled: true, returnMail: { ready: () => true, send } });
+    const done = await actions.execute({ ...ask({ method: "CARD" }), opKey: "op-key-mail2", expectedAmount: 150 }, "sav");
+    expect(send.mock.calls[0][1]).toMatchObject({ kind: "card", amount: 150, bonus: 0 });
+    expect(done.message).toContain("Le mail de confirmation au client n'est pas parti");
+  });
+
   it("switched on: the return refunds the paid price as store credit, the bonus is credited apart, both journaled", async () => {
     const { actions, refundReturn, notify, bonusCalls } = setup(fileOf(), { enabled: true });
     const done = await actions.execute({ ...ask({ method: "STORE_CREDIT" }), opKey: "op-key-0001", expectedAmount: 160, note: "client content" }, "sav");
@@ -374,7 +398,7 @@ describe("return refund: confirmation", () => {
     expect(done.bonus).toMatchObject({ returnId: "r1", amount: 10, status: "DONE", error: null });
     // Never more than the paid price through the return: that is what Shopify refused at 160.00.
     expect(refundReturn).toHaveBeenCalledTimes(1);
-    expect(refundReturn).toHaveBeenCalledWith({ id: "r1", method: "store_credit", amount: 150, reason: expect.stringMatching(/avoir, bonus de 10\.00 ; 150\.00 remboursés par le retour, bonus de 10\.00 crédité à part.*client content/), by: "SAV (fiche)" });
+    expect(refundReturn).toHaveBeenCalledWith({ id: "r1", method: "store_credit", amount: 150, reason: expect.stringMatching(/avoir, bonus de 10\.00 ; 150\.00 remboursés par le retour, bonus de 10\.00 crédité à part.*client content/), by: "SAV (fiche)", notifyCustomer: true });
     expect(bonusCalls).toEqual([{ id: "gid://shopify/Customer/77", creditInput: { creditAmount: { amount: "10.00", currencyCode: "CHF" } } }]);
     const [refundRow, bonusRow] = prismaMock.savAction.create.mock.calls.map((c) => c[0].data);
     expect(refundRow).toMatchObject({ action: "RETURN_REFUND", mode: "RETURN_STORE_CREDIT", lineId: "111", status: "PENDING", result: { returnId: "r1", method: "STORE_CREDIT", refund: 150, bonus: 10, customerId: "gid://shopify/Customer/77" } });

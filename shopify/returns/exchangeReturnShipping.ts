@@ -1,6 +1,6 @@
 import { prisma } from "@/app/lib/prisma";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
-import { generateShopifyReturnLabel } from "@/shopify/returns/label";
+import { frankingLicenseForLabelMode, generateShopifyReturnLabel } from "@/shopify/returns/label";
 import type { OrderPaidPayload } from "@/shopify/orders/ordersPaidConvergence";
 
 const REVERSE_DELIVERY_CREATE_MUTATION = /* GraphQL */ `
@@ -92,9 +92,11 @@ export async function attachShopifyReturnShippingLabel(input: {
   returnLabelUrl: string | null;
   returnTrackingNumber: string | null;
 }> {
+  // An exchange never costs the customer the label: prepaid, on our shipping licence.
   const label = await generateShopifyReturnLabel({
     reference: input.reference,
     publicBaseUrl: input.publicBaseUrl,
+    frankingLicenseOverride: frankingLicenseForLabelMode("standard_license"),
   });
 
   const reverseDeliveryResult = await shopifyGraphQL<{

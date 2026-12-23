@@ -144,11 +144,11 @@ export async function POST(request: Request) {
       items: Array.isArray(body?.items) ? body.items : undefined,
     }, {
       publicBaseUrl,
-      // Return: request only, the SAV accepts it. Who pays the label is decided at accept from the customer's
-      // refund choice (credit: prepaid label; card: bought at the Post). Exchange: opened at once with our
-      // prepaid label (rule of 2026-12-20: an exchange never costs the customer the label).
+      // Return: request only, the SAV accepts it. The label is decided at accept from the customer's refund
+      // choice (credit: prepaid label; card: Post label he pays at the counter). Exchange: opened at once with our
+      // prepaid label, on our shipping licence (an exchange never costs the customer the label).
       requestOnly: true,
-      labelMode: String(body?.intent ?? "").toLowerCase() === "exchange" ? "return_license" : "none",
+      labelMode: String(body?.intent ?? "").toLowerCase() === "exchange" ? "standard_license" : "return_license",
     });
 
     return NextResponse.json(result, { status: 200, headers });
