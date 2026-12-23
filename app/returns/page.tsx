@@ -1374,14 +1374,18 @@ function PublicReturnsWizard() {
                     ? copy.exchangePayBeforeLabelTitle
                     : submitState.intent === "exchange"
                       ? copy.successTitleExchange
-                      : copy.successRequestReceivedTitle}
+                      : submitState.labelUrl
+                        ? copy.successTitle
+                        : copy.successRequestReceivedTitle}
                 </h3>
                 <p className="mt-3 text-base leading-relaxed text-neutral-700">
                   {submitState.labelPendingPayment
                     ? copy.exchangePayBeforeLabelBody
                     : submitState.intent === "exchange"
                       ? copy.successBodyExchange
-                      : copy.successRequestReceivedBody}
+                      : submitState.labelUrl
+                        ? copy.successAcceptedBody
+                        : copy.successRequestReceivedBody}
                 </p>
                 {submitState.labelPendingPayment ? (
                   <p className="mt-3 text-sm text-neutral-600">

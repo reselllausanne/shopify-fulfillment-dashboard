@@ -1060,7 +1060,11 @@ export async function acceptRequestedShopifyReturn(
     const mailTo = String(requestedReturn.order?.customer?.defaultEmailAddress?.emailAddress || requestedReturn.order?.email || "").trim();
     const voluntary = lineItems.every((line) => isVoluntaryReturnReason(line.returnReason ?? line.returnReasonLabel));
     const gross = lineItems.reduce((sum, line) => sum + (line.unitAmount ?? 0) * line.quantity, 0);
-    const kind = returnMailCase({ refundChoice, voluntary });
+    const prepaid = labelMode === "standard_license";
+    const asked = returnMailCase({ refundChoice, voluntary });
+    // The mail follows the label really sent (the SAV can change it): "our fault, at no cost" never goes with a
+    // label the customer pays.
+    const kind = asked === "our_fault" && !prepaid ? "card" : asked;
     const bonusOk = !isEuCountry(requestedReturn.order?.shippingAddress?.countryCodeV2) || RETURN_FEE_POLICY.euStoreCreditBonus;
     const mail = buildReturnAcceptedMail(
       {
@@ -1069,6 +1073,7 @@ export async function acceptRequestedShopifyReturn(
         firstName: requestedReturn.order?.customer?.firstName ?? null,
         items: lineItems.map((line) => [line.title, line.variantTitle].filter(Boolean).join(", ")),
         labelUrl: label.labelPublicUrl,
+        prepaid,
         trackingNumber: label.trackingNumber,
         amount: gross > 0 ? Number(gross.toFixed(2)) : null,
         bonus: kind === "store_credit" && bonusOk ? RETURN_FEE_POLICY.storeCreditBonusFlat : 0,

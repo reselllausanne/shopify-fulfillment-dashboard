@@ -25,6 +25,8 @@ export type ReturnAcceptedFacts = {
   items: string[];
   /** Where the customer opens his label (PDF). Null: no label, he gets our address in the text. */
   labelUrl: string | null;
+  /** True: the label is prepaid by us. False: the customer pays the postage at the counter. Default: by case. */
+  prepaid?: boolean;
   trackingNumber: string | null;
   /** What he paid for the returned articles. Null: not said. */
   amount: number | null;
@@ -174,7 +176,7 @@ ${paragraphs.join("\n")}
 export function buildReturnAcceptedMail(f: ReturnAcceptedFacts, lang: MailLanguage): ReturnMail {
   const t = T[lang] ?? T.fr;
   const items = f.items.filter(Boolean).join(", ");
-  const prepaid = f.kind !== "card";
+  const prepaid = f.prepaid ?? f.kind !== "card";
   const price = f.amount !== null && f.amount > 0 ? money(f.amount, f.currency) : null;
   const body: string[] = [];
   body.push(f.kind === "exchange" ? t.exchangeIntro(f.orderName, items) : t.accepted(f.orderName, items));
