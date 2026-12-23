@@ -379,7 +379,7 @@ export default function VintedPage() {
                 </div>
                 {(() => {
                   const chips = [
-                    w.maxPrice !== null ? `≤ ${money(w.maxPrice, "EUR")}` : null,
+                    w.maxPrice !== null ? (w.minPrice ? `${money(w.minPrice, "EUR")}–${money(w.maxPrice, "EUR")}` : `≤ ${money(w.maxPrice, "EUR")}`) : null,
                     w.sizes.length > 0 ? `T. ${w.sizes.join(", ")}` : null,
                     w.conditions.length > 0 ? w.conditions.map((c) => CONDITION_LABEL[c] ?? c).join(", ") : null,
                     w.matchMode !== "SOME" ? (w.matchMode === "ANY" ? "Très large" : "Précis") : null,

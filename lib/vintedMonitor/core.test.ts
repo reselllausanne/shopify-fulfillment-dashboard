@@ -28,11 +28,11 @@ import {
 
 const RAW = {
   id: 11277926169,
-  title: "Nike Dunk Low Panda (GS) Zwart / Wit - Maat 39",
+  title: "Nike Dunk Low Panda (GS) noir et blanc - taille 39",
   item_box: { first_line: "Nike", second_line: "39 · Bon état" },
   price: { amount: "15.00", currency_code: "EUR" },
   total_item_price: { amount: "16.45", currency_code: "EUR" },
-  url: "/items/11277926169-nike-dunk-low-panda-gs-zwart-wit-maat-39",
+  url: "/items/11277926169-nike-dunk-low-panda-gs-noir-et-blanc-taille-39",
   user: { business: false, login: "jurgenvb" },
   photo: { url: "https://images1.vinted.net/t/x/f800/y.webp" },
   promoted: false,
@@ -82,8 +82,9 @@ describe("refusal", () => {
     expect(refusal(listing({ title: "Dunk Low noir et blanc", brand: "Nike" }), RULES)).toBe("mots absents");
     expect(refusal(listing({ title: "Nike Dunk Lowrider Panda" }), RULES)).toBe("mots absents");
   });
-  it("ANY: keeps whatever Vinted returned", () => {
-    expect(refusal(listing({ title: "Botas altas con cremallera", brand: "My Botega" }), { ...RULES, query: "botte cavalière", matchMode: "ANY" })).toBeNull();
+  it("ANY: keeps whatever Vinted returned, except sellers abroad", () => {
+    expect(refusal(listing({ title: "Cuissardes en daim", brand: "My Botega" }), { ...RULES, query: "botte cavalière", matchMode: "ANY" })).toBeNull();
+    expect(refusal(listing({ title: "Botas altas con cremallera", brand: "My Botega" }), { ...RULES, query: "botte cavalière", matchMode: "ANY" })).toMatch("étranger");
   });
   it("SOME: the main word is in the title, so titles in another language drop out", () => {
     const r = { ...RULES, query: "botte cavalière", matchMode: "SOME" as const };
@@ -98,7 +99,8 @@ describe("refusal", () => {
     const bag = { ...RULES, query: "sac cuir / the genuine leather", matchMode: "SOME" as const };
     expect(refusal(listing({ title: "Vintage Brown Leather Biker Jacket", brand: "Vintage Dressing" }), bag)).toBe("mots absents");
     expect(refusal(listing({ title: "Sac à main", brand: "Mango" }), bag)).toBeNull();
-    expect(refusal(listing({ title: "Borsa a mano in vera pelle", brand: "The Genuine Leather" }), bag)).toBeNull();
+    expect(refusal(listing({ title: "Pochette The Genuine Leather", brand: "The Genuine Leather" }), bag)).toBeNull();
+    expect(refusal(listing({ title: "Borsa a mano in vera pelle", brand: "The Genuine Leather" }), bag)).toMatch("étranger");
   });
   it("SOME: the brand she named is not enough when she also named the item", () => {
     const r = { ...RULES, query: "doudoune/puffer ralph lauren", matchMode: "SOME" as const };
