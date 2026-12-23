@@ -72,7 +72,7 @@ describe("pin48hFirst", () => {
   });
 
   it("reads the collection list from the env, off disables", () => {
-    expect(pin48hCollections(undefined)).toEqual(["express-delivery"]);
+    expect(pin48hCollections(undefined)).toEqual(["express-delivery", "needoh", "pokemon"]);
     expect(pin48hCollections("off")).toEqual([]);
     expect(pin48hCollections("express-delivery, pokemon")).toEqual(["express-delivery", "pokemon"]);
   });
