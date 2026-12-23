@@ -11,6 +11,10 @@ describe("sizeEuFromGalaxusLine", () => {
     expect(sizeEuFromGalaxusLine({ size: "44" })).toBe("44");
   });
 
+  it("name EU size wins over a missing line size (sizeRaw fallback is the caller's job)", () => {
+    expect(sizeEuFromGalaxusLine({ size: null, productName: "New Balance 990v5 Made in USA (40.5)" })).toBe("40.5");
+  });
+
   it("parses trailing (44.5) from product name", () => {
     expect(
       sizeEuFromGalaxusLine({ productName: "New Balance BB480LGW (44.5)" })
