@@ -2,6 +2,7 @@ import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { findShopifyVariantByGtin } from "@/shopify/restock/shopifyRestockInventory";
 import { productFromGtinSearch, serpApiSearch } from "@/shopify/restock/findBrandPageByGtin";
 import { brandFromName, uniqueImages } from "./plan";
+import { cleanOnlineName, isJunkName, isMarketplaceImage, isThumbnailUrl } from "./onlineName";
 
 /**
  * Online data for a barcode of our shelf the catalogue lacks (pictures, brand, a clean name, a price), from the
@@ -34,19 +35,22 @@ export type EnrichDeps = {
 };
 
 const PRODUCT_QUERY = `query WarehouseCatalogShopProduct($id: ID!) {
-  product(id: $id) { title vendor images(first: 10) { nodes { url } } }
+  product(id: $id) { title vendor images(first: 10) { nodes { url width } } }
 }`;
 
 async function shopProduct(gtin: string) {
   const found = await findShopifyVariantByGtin(gtin);
   const v = found.match;
   if (!v?.productId) return null;
-  const res = await shopifyGraphQL<{ product: { title: string | null; vendor: string | null; images: { nodes: { url: string }[] } } | null }>(PRODUCT_QUERY, { id: v.productId });
+  const res = await shopifyGraphQL<{ product: { title: string | null; vendor: string | null; images: { nodes: { url: string; width: number | null }[] } } | null }>(PRODUCT_QUERY, { id: v.productId });
   const p = (res as any)?.data?.product ?? null;
   return {
     title: p?.title ?? v.productTitle ?? null,
     vendor: p?.vendor ?? null,
-    images: (p?.images?.nodes ?? []).map((n: { url: string }) => n.url).filter(Boolean),
+    // A page made from a search thumbnail (92 px) must not hand it on as a photo.
+    images: (p?.images?.nodes ?? [])
+      .filter((n: { url: string; width: number | null }) => n.url && (n.width == null || n.width >= 500))
+      .map((n: { url: string }) => n.url),
     priceChf: v.price != null && v.price > 0 ? v.price : null,
   };
 }
@@ -93,6 +97,8 @@ export function pickModelImages(hits: ImageHit[], input: { name: string | null; 
   const out: string[] = [];
   for (const h of hits) {
     if (h.width && h.width < 600) continue;
+    // Someone's listing photo (eBay, Vinted…) or a search thumbnail: never a product page picture.
+    if (isMarketplaceImage(h.original) || isThumbnailUrl(h.original)) continue;
     if (!/\.(jpe?g|png|webp)(\?|$)/i.test(h.original) && !/images|img|media|cdn/i.test(h.original)) continue;
     const title = h.title.toLowerCase();
     const flat = title.replace(/[^a-z0-9]/g, "");
@@ -111,6 +117,12 @@ export async function enrichBarcode(input: EnrichInput, deps: EnrichDeps = defau
   const errors: string[] = [];
   let brand = input.brand;
   let name: string | null = null;
+  // A listing name ("… - BRICKshop LEGO 4090…", "Happy Plugs. Varenummer") is cleaned before it names or searches.
+  const usable = (n: string | null | undefined, b: string | null | undefined) => {
+    const c = cleanOnlineName(n);
+    return c && !isJunkName(c, b) ? c : null;
+  };
+  const inputName = usable(input.name, input.brand);
   let images: string[] = [];
   let shopPriceChf: number | null = null;
 
@@ -118,7 +130,7 @@ export async function enrichBarcode(input: EnrichInput, deps: EnrichDeps = defau
     const shop = await deps.shop(input.gtin);
     if (shop) {
       sources.push("boutique");
-      name = shop.title ?? name;
+      name = usable(shop.title, shop.vendor) ?? name;
       brand = brand ?? shop.vendor ?? null;
       images = uniqueImages([images, shop.images]);
       shopPriceChf = shop.priceChf;
@@ -132,8 +144,8 @@ export async function enrichBarcode(input: EnrichInput, deps: EnrichDeps = defau
       const g = await deps.googleByGtin(input.gtin);
       if (g) {
         sources.push("google");
-        name = name ?? g.name;
         brand = brand ?? g.brand;
+        name = name ?? usable(g.name, brand);
       }
     } catch (e) {
       errors.push(`google: ${e instanceof Error ? e.message : String(e)}`);
@@ -141,8 +153,10 @@ export async function enrichBarcode(input: EnrichInput, deps: EnrichDeps = defau
   }
 
   if (images.length === 0) {
-    const ref = { name: name ?? input.name, styleCode: input.styleCode, gtin: input.gtin };
-    const queries = [input.gtin, [brand ?? input.brand, ref.name, input.styleCode].filter(Boolean).join(" ")].filter((s) => s.trim().length > 3);
+    const ref = { name: name ?? inputName, styleCode: input.styleCode, gtin: input.gtin };
+    // The clean model name finds the brand's own photos (lego.com 800 px); the bare barcode rarely does.
+    const byName = ref.name ? [ref.name.toLowerCase().startsWith(String(brand ?? "").toLowerCase()) ? null : brand, ref.name, input.styleCode].filter(Boolean).join(" ") : "";
+    const queries = [byName, input.gtin].filter((s) => s.trim().length > 3);
     for (const query of queries) {
       try {
         const picked = pickModelImages(await deps.googleImages(query), ref);
