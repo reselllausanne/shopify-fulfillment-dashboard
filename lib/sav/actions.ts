@@ -313,20 +313,25 @@ export const storeCreditBonusLabel = (bonusPercent: number, capped: boolean): st
 /**
  * EU withdrawal (delivered in the EU, voluntary return): what becomes of the delivery cost, said to the agent. The
  * return refund pays back the articles only; the standard delivery cost is owed too when the whole order comes back
- * (lib/sav/returnFees.ts). Words only: nothing is refunded from here, and the delivery button keeps its own rules.
+ * (lib/sav/returnFees.ts). Words only: nothing is refunded from here; the delivery button is offered by the order
+ * rules (lib/sav/rules.ts: whole order withdrawn, parcel back, no express paid).
  */
 function euDeliveryLine(file: OrderFile, ret: SavReturnFile, shippingRefunded: boolean): string {
   const { order } = file;
   const law = "Droit de rétractation UE";
   if (!(order.shippingPaid > 0)) return `${law} : la livraison était offerte sur cette commande, aucun frais de livraison à rembourser.`;
   if (shippingRefunded) return `${law} : les frais de livraison ont déjà été remboursés depuis la fiche.`;
+  if (order.shippingPaid - (order.shippingRefunded ?? 0) < 0.005) return `${law} : les frais de livraison ont déjà été remboursés.`;
   const coverage = returnCoverage(ret, order.lines, file.returns ?? []);
   if (coverage === "PARTIAL") return `${law}, retour partiel : les frais de livraison restent acquis pour les articles que le client garde, ils ne sont pas remboursés.`;
   const paid = `${order.shippingPaid.toFixed(2)} ${order.currency} de livraison ${order.express ? "express payés : seul le coût d'une livraison standard est dû" : "payés"}`;
   // The button exists only where the order rules offer it (lib/sav/rules.ts): the line never sends to a button that is not there.
-  const how = file.assessment.decisions.some((d) => d.action === "REFUND_SHIPPING" && d.verdict !== "NO")
-    ? "avec le bouton « Rembourser la livraison »"
-    : "dans l'admin Shopify (le bouton « Rembourser la livraison » n'est pas proposé sur cette commande)";
+  // An express order: the button refunds the whole delivery, more than the standard cost owed, so the admin it is.
+  const how = order.express
+    ? "dans l'admin Shopify, pour la part standard seulement (le bouton « Rembourser la livraison » rembourserait aussi le supplément express)"
+    : file.assessment.decisions.some((d) => d.action === "REFUND_SHIPPING" && d.verdict !== "NO")
+      ? "avec le bouton « Rembourser la livraison »"
+      : "dans l'admin Shopify (le bouton « Rembourser la livraison » n'est pas proposé sur cette commande)";
   const due = `les frais de livraison standard sont aussi à rembourser (${paid}), ${how}`;
   if (coverage === "WHOLE") return `${law} : toute la commande revient, ${due}.`;
   if (coverage === "OTHER_RETURNS") return `${law} : le reste de la commande est dans un autre dossier de retour. Si toute la commande revient, ${due}, une seule fois.`;

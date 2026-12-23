@@ -166,7 +166,7 @@ modèles Gorgias sont synchronisés depuis une seule liste. Le PDF se réduit à
 | --- | --- | --- |
 | Annulation avant achat | oui | — |
 | Annulation après achat, paire en route | oui, 5 % de frais ou avoir +5 % | — |
-| Retour volontaire, contrôlé, dans les 14 jours | oui, règle finale du 20 décembre : carte en entier (le client paie son étiquette), avoir +10 CHF avec étiquette offerte, échange de taille gratuit avec étiquette offerte (UE : remboursement intégral ; rétractation de toute la commande : les frais de livraison standard sont aussi à rembourser, la fiche le dit) | paire portée, abîmée, hors délai |
+| Retour volontaire, contrôlé, dans les 14 jours | oui, règle finale du 20 décembre : carte en entier (le client paie son étiquette), avoir +10 CHF avec étiquette offerte, échange de taille gratuit avec étiquette offerte (UE : remboursement intégral, jamais d'étiquette La Poste : le client renvoie à ses frais à notre adresse, donnée par e-mail ; rétractation de toute la commande : les frais de livraison standard sont aussi à rembourser, avec le bouton « Rembourser la livraison » une fois le colis reçu, la fiche le dit) | paire portée, abîmée, hors délai |
 | Commande en retard | oui : express − standard, sinon 20 CHF | — |
 | Autre geste | jusqu'à 10 % et 20 CHF | au-delà |
 | Tout remboursement | jusqu'à 1 000 CHF par commande | au-delà |

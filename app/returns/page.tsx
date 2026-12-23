@@ -2,7 +2,7 @@
 
 import { FormEvent, Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { RETURNS_LOCALES, fillAmount, type ReturnsCopy } from "@/app/returns/copy";
+import { RETURNS_LOCALES, consentNeeded, deliveryCopy, fillAmount, type ReturnsCopy } from "@/app/returns/copy";
 import { useReturnsEmbed } from "@/app/returns/EmbedBootstrap";
 import { useReturnsLocale } from "@/app/returns/locale";
 import {
@@ -15,6 +15,7 @@ import { customerSizeFitLine } from "@/shopify/returns/productSizeFit";
 import { unitPriceDelta } from "@/shopify/returns/refundPreference";
 import { RETURN_STORE_CREDIT_BONUS_CHF, isEuCountry } from "@/shopify/returns/restockingFee";
 import { isVoluntaryReturnReason, withdrawalReceivedAt } from "@/lib/sav/returnFees";
+import { euWithdrawalInstructions } from "@/lib/sav/returnAddress";
 import { ExchangePicker } from "@/app/returns/ExchangePicker";
 
 /** "Taille: 37.5" / "Size: 42" → "37.5" for recap template. */
@@ -246,6 +247,9 @@ function PublicReturnsWizard() {
   // EU withdrawal (lib/sav/returnFees.ts): delivered in the EU, sent back of his own will, for money back. The
   // server decides the same way and acknowledges it. Switzerland and Liechtenstein never get here.
   const euWithdrawal = euDelivery && !isExchangeFlow && isVoluntaryReturnReason(reason);
+  // Once the order is known (not on the entry screen): an EU order is shown nothing about a Post label.
+  const shown = deliveryCopy(copy, euDelivery && step !== 1);
+  const nextSteps = submitState.type !== "success" ? null : submitState.intent === "exchange" ? shown.successNextExchange : shown.successNext;
 
   function excludeReasonMessage(reason: ExcludedReturnItem["excludeReason"]): string {
     if (reason === "PRICE_OVER_LIMIT") return copy.excludedPriceOverLimit;
@@ -432,7 +436,7 @@ function PublicReturnsWizard() {
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
     if (!validateStep1()) return;
-    if (!consentAccepted) {
+    if (consentNeeded(euWithdrawal) && !consentAccepted) {
       setConsentError(copy.consentRequiredError);
       return;
     }
@@ -752,9 +756,11 @@ function PublicReturnsWizard() {
             : "returns-shell-inner mx-auto w-full max-w-3xl px-5 py-8 md:px-8 md:py-12"
         }
       >
-        <div className="mb-6 rounded-sm bg-emerald-600 px-4 py-2.5 text-center text-sm font-semibold text-white md:text-base">
-          {copy.promoBanner}
-        </div>
+        {shown.promoBanner ? (
+          <div className="mb-6 rounded-sm bg-emerald-600 px-4 py-2.5 text-center text-sm font-semibold text-white md:text-base">
+            {shown.promoBanner}
+          </div>
+        ) : null}
         {!embed ? (
           <header className="mb-8 flex flex-wrap items-center justify-between gap-4">
             <a
@@ -949,15 +955,17 @@ function PublicReturnsWizard() {
                     <span className={`mt-1 block text-sm ${flowPath === "exchange" ? "text-white/80" : "text-neutral-500"}`}>
                       {copy.pathExchangeHint}
                     </span>
-                    <span
-                      className={`mt-2 inline-block rounded-sm px-2 py-0.5 text-xs font-semibold ${
-                        flowPath === "exchange"
-                          ? "bg-emerald-400/20 text-emerald-300"
-                          : "bg-emerald-50 text-emerald-700"
-                      }`}
-                    >
-                      {copy.pathExchangeBadge}
-                    </span>
+                    {shown.pathExchangeBadge ? (
+                      <span
+                        className={`mt-2 inline-block rounded-sm px-2 py-0.5 text-xs font-semibold ${
+                          flowPath === "exchange"
+                            ? "bg-emerald-400/20 text-emerald-300"
+                            : "bg-emerald-50 text-emerald-700"
+                        }`}
+                      >
+                        {shown.pathExchangeBadge}
+                      </span>
+                    ) : null}
                   </button>
                   <button
                     type="button"
@@ -980,7 +988,7 @@ function PublicReturnsWizard() {
                             : "bg-emerald-50 text-emerald-700"
                         }`}
                       >
-                        {copy.pathReturnBadgeCredit}
+                        {shown.pathReturnBadgeCredit}
                       </span>
                       <span
                         className={`inline-block rounded-sm px-2 py-0.5 text-xs font-semibold ${
@@ -989,7 +997,7 @@ function PublicReturnsWizard() {
                             : "bg-red-50 text-red-700"
                         }`}
                       >
-                        {copy.pathReturnBadgeCard}
+                        {shown.pathReturnBadgeCard}
                       </span>
                     </span>
                   </button>
@@ -1017,7 +1025,7 @@ function PublicReturnsWizard() {
               {PROBLEM_REASONS.has(reason) ? (
                 <div className="rounded-sm border border-emerald-200 bg-emerald-50 p-4">
                   <h3 className="text-base font-semibold text-emerald-950">{copy.problemTitle}</h3>
-                  <p className="mt-1.5 text-sm text-emerald-900">{copy.problemBody}</p>
+                  <p className="mt-1.5 text-sm text-emerald-900">{shown.problemBody}</p>
                   <p className="mt-2 text-sm text-emerald-900">{copy.problemPhotoHint}</p>
                   <p className="mt-3 text-sm font-semibold text-emerald-950">{copy.problemPrefTitle}</p>
                   <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -1364,18 +1372,20 @@ function PublicReturnsWizard() {
               </label>
 
               <div className="space-y-3 rounded-sm border border-neutral-200 bg-neutral-50 p-4">
-                <label className="flex items-start gap-3 text-base text-neutral-800">
-                  <input
-                    type="checkbox"
-                    checked={consentAccepted}
-                    onChange={(e) => {
-                      setConsentAccepted(e.target.checked);
-                      if (e.target.checked) setConsentError(null);
-                    }}
-                    className="mt-1 h-5 w-5 shrink-0"
-                  />
-                  <span>{copy.consentLabel}</span>
-                </label>
+                {consentNeeded(euWithdrawal) ? (
+                  <label className="flex items-start gap-3 text-base text-neutral-800">
+                    <input
+                      type="checkbox"
+                      checked={consentAccepted}
+                      onChange={(e) => {
+                        setConsentAccepted(e.target.checked);
+                        if (e.target.checked) setConsentError(null);
+                      }}
+                      className="mt-1 h-5 w-5 shrink-0"
+                    />
+                    <span>{copy.consentLabel}</span>
+                  </label>
+                ) : null}
                 <a
                   href={copy.policyLinkHref}
                   target="_blank"
@@ -1399,7 +1409,7 @@ function PublicReturnsWizard() {
                 </button>
                 <button
                   type="submit"
-                  disabled={submitState.type === "loading" || !consentAccepted}
+                  disabled={submitState.type === "loading" || (consentNeeded(euWithdrawal) && !consentAccepted)}
                   className={btnPrimary}
                 >
                   {submitState.type === "loading"
@@ -1443,7 +1453,7 @@ function PublicReturnsWizard() {
                           )
                         : submitState.labelUrl
                           ? copy.successAcceptedBody
-                          : copy.successRequestReceivedBody}
+                          : shown.successRequestReceivedBody}
                 </p>
                 {submitState.withdrawal ? (
                   <div className="mt-3 text-base text-neutral-700">
@@ -1453,6 +1463,12 @@ function PublicReturnsWizard() {
                         <li key={`${index}-${item}`}>{item}</li>
                       ))}
                     </ul>
+                    <p className="mt-3 font-medium text-neutral-900">{copy.withdrawalReturnTitle}</p>
+                    <ol className="mt-1 list-decimal space-y-1 pl-5">
+                      {euWithdrawalInstructions(locale, orderNumber).map((line) => (
+                        <li key={line}>{line}</li>
+                      ))}
+                    </ol>
                     {submitState.withdrawal.mailSent ? (
                       <p className="mt-3">{copy.withdrawalReceivedMail}</p>
                     ) : null}
@@ -1515,16 +1531,13 @@ function PublicReturnsWizard() {
                 <p className="text-base text-neutral-700">
                   {copy.exchangePayBeforeLabelAfterPay}
                 </p>
-              ) : submitState.withdrawal ? null : (
+              ) : submitState.withdrawal || !nextSteps ? null : (
                 <div>
                   <h4 className="text-base font-semibold text-neutral-900">
                     {copy.successNextTitle}
                   </h4>
                   <ol className="mt-3 space-y-2 text-base text-neutral-700">
-                    {(submitState.intent === "exchange"
-                      ? copy.successNextExchange
-                      : copy.successNext
-                    ).map((item, index) => (
+                    {nextSteps.map((item, index) => (
                       <li key={item} className="flex gap-3">
                         <span className="font-semibold text-neutral-900">{index + 1}.</span>
                         <span>{item}</span>

@@ -941,9 +941,12 @@ function fulfillmentDeliveryHintsFromOrder(order: ShopifyOrderNode): Fulfillment
 /**
  * Public portal only: drop lines delivered more than 14 days ago.
  * Throws when every returnable line is outside the window.
+ * Delivered in the EU: counted from the real delivery only, never from the estimate (see returnWindow.ts).
  */
 function enforcePublicReturnWindow(order: ShopifyOrderNode, lines: ReturnableLine[]): ReturnableLine[] {
-  const deliveryByLineId = buildFulfillmentLineDeliveryMap(fulfillmentDeliveryHintsFromOrder(order));
+  const deliveryByLineId = buildFulfillmentLineDeliveryMap(fulfillmentDeliveryHintsFromOrder(order), {
+    realDeliveryOnly: isEuCountry(orderShippingCountry(order)),
+  });
   const { allowed, expired } = filterReturnableLinesByWindow(lines, deliveryByLineId);
   if (allowed.length > 0) return allowed;
   if (expired.length > 0) {

@@ -9,8 +9,10 @@
  * - delivered in the EU: back to the original payment in full, no fee. A voluntary return there is a withdrawal
  *   from the contract (Directive 2011/83/EU, art. 9 to 14): the articles are refunded and, when the whole order is
  *   withdrawn, the standard delivery cost too (art. 13; a dearer delivery the customer chose is not owed beyond
- *   the standard one). The return postage stays with the customer. The return refund itself pays back the
- *   articles only: the delivery cost is refunded apart, the SAV sheet says when (lib/sav/actions.ts).
+ *   the standard one). The return postage stays with the customer, and there is no Post label from the EU: he
+ *   sends the parcel to our address (lib/sav/returnAddress.ts). The return refund itself pays back the articles
+ *   only: the delivery cost is refunded apart, with « Rembourser la livraison » when the whole order is back
+ *   (lib/sav/rules.ts), and the SAV sheet says so (lib/sav/actions.ts).
  * An amount with a fee or a bonus is rounded to 0.05 CHF; a full refund stays exact (it is what was paid).
  *
  * Pure: no database, no network. Only voluntary returns follow this rule: a defect or a wrong article is our

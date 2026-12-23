@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { euWithdrawalInstructions } from "./returnAddress";
 import { buildReturnAcceptedMail, buildReturnRefundedMail, buildWithdrawalReceivedMail, returnMailCase, type ReturnAcceptedFacts } from "./returnMail";
 
 const base: ReturnAcceptedFacts = {
@@ -69,6 +70,32 @@ describe("buildReturnAcceptedMail", () => {
     expect(m.htmlBody).not.toContain("<a ");
   });
 
+  it("delivered in the EU: never a Post label, our address, the postage is the customer's, the customs note", () => {
+    const eu = { ...base, labelUrl: null, trackingNumber: null, euReturn: true };
+    const fr = buildReturnAcceptedMail(eu, "fr");
+    expect(fr.textBody).toContain("Envoyez le colis à vos frais à l'adresse suivante : Resell Lausanne – Solutions Manzinali, Chemin de Bas-de-Plan 6, 1030 Bussigny, Suisse.");
+    expect(fr.textBody).toContain("Glissez le numéro de commande #7994 dans le colis. Sur la déclaration en douane, indiquez « retour de marchandise ».");
+    expect(fr.textBody).toContain("nous vous remboursons CHF 162.00");
+    const de = buildReturnAcceptedMail({ ...eu, kind: "store_credit", bonus: 10 }, "de");
+    expect(de.textBody).toContain("Senden Sie das Paket auf eigene Kosten an folgende Adresse: Resell Lausanne – Solutions Manzinali, Chemin de Bas-de-Plan 6, 1030 Bussigny, Schweiz.");
+    expect(de.textBody).toContain("«Rücksendung – Retourware»");
+    const en = buildReturnAcceptedMail({ ...eu, amount: null }, "en");
+    expect(en.textBody).toContain("Send the parcel at your expense to this address: Resell Lausanne – Solutions Manzinali, Chemin de Bas-de-Plan 6, 1030 Bussigny, Switzerland.");
+    expect(en.textBody).toContain("we refund the price of the item");
+    for (const m of [fr, de, en]) {
+      expect(m.textBody).not.toMatch(/étiquette|Etikett|label|office de poste|Poststelle|post office|guichet|Schalter|counter/i);
+      expect(m.htmlBody).not.toContain("<a ");
+    }
+  });
+
+  it("delivered in the EU, our fault: the address, never « at your expense », still at no cost", () => {
+    const m = buildReturnAcceptedMail({ ...base, kind: "our_fault", labelUrl: null, trackingNumber: null, euReturn: true }, "fr");
+    expect(m.textBody).toContain("Envoyez le colis à l'adresse suivante : Resell Lausanne – Solutions Manzinali, Chemin de Bas-de-Plan 6, 1030 Bussigny, Suisse. Gardez le récépissé de l'envoi.");
+    expect(m.textBody).not.toContain("à vos frais");
+    expect(m.textBody).toContain("sans aucun frais pour vous");
+    expect(m.textBody).not.toMatch(/étiquette|office de poste/);
+  });
+
   it("escapes what comes from the order in the HTML", () => {
     const m = buildReturnAcceptedMail({ ...base, firstName: "<b>x</b>", items: ['Tee "A&B"'] }, "fr");
     expect(m.htmlBody).not.toContain("<b>x</b>");
@@ -122,5 +149,20 @@ describe("buildWithdrawalReceivedMail (EU withdrawal acknowledgement)", () => {
     expect(en.subject).toBe("Acknowledgement of your withdrawal – order #7994");
     expect(en.textBody).toContain("We received your withdrawal for order #7994 on 23.12.2026 at 14:05 (Swiss time, UTC+1).");
     expect(en.textBody).toContain("Items covered by the withdrawal: Nike Air Max 270, 38; adidas Samba OG, 40 × 2.");
+  });
+
+  it("gives the return instructions itself: nothing follows later, no approval is waited for", () => {
+    const fr = buildWithdrawalReceivedMail(facts, "fr").textBody;
+    for (const line of euWithdrawalInstructions("fr", "#7994")) expect(fr).toContain(line);
+    expect(fr).toContain("Chemin de Bas-de-Plan 6, 1030 Bussigny, Suisse");
+    expect(fr).toContain("« retour de marchandise »");
+    expect(fr).toContain("Les frais de renvoi sont à votre charge.");
+    const de = buildWithdrawalReceivedMail(facts, "de");
+    for (const line of euWithdrawalInstructions("de", "#7994")) expect(de.textBody).toContain(line);
+    // The HTML mail carries the same lines (quotes escaped).
+    expect(de.htmlBody).toContain("1030 Bussigny, Schweiz");
+    const en = buildWithdrawalReceivedMail(facts, "en").textBody;
+    for (const line of euWithdrawalInstructions("en", "#7994")) expect(en).toContain(line);
+    for (const text of [fr, de.textBody, en]) expect(text).not.toMatch(/1 à 2 jours|1 bis 2 Werktagen|1 to 2 working days|suivent par e-mail|follow by email/);
   });
 });

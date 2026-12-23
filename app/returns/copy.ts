@@ -65,6 +65,8 @@ export type ReturnsCopy = {
   pathReturnBadgeCredit: string;
   /** Red line on the return card: card refund = label at the customer's cost. */
   pathReturnBadgeCard: string;
+  /** EU delivery: the green line without the label (no Post label from the EU). */
+  pathReturnBadgeCreditEu: string;
   pathExchangeTitle: string;
   pathExchangeHint: string;
   /** Green line on the exchange card: free prepaid label. */
@@ -101,6 +103,8 @@ export type ReturnsCopy = {
   exchangePayBeforeLabelNext: string[];
   successRequestReceivedTitle: string;
   successRequestReceivedBody: string;
+  /** EU delivery: the same, without the Post label. */
+  successRequestReceivedBodyEu: string;
   /** A voluntary return accepted at once: the label is on the page and in the mail. */
   successAcceptedBody: string;
   successEmailHint: string;
@@ -109,6 +113,8 @@ export type ReturnsCopy = {
   /** Our-fault reasons (wrong item, defect): apology panel + preference. */
   problemTitle: string;
   problemBody: string;
+  /** EU delivery: the same, without the free label. */
+  problemBodyEu: string;
   problemPhotoHint: string;
   problemPrefTitle: string;
   problemPrefReplacement: string;
@@ -164,6 +170,8 @@ export type ReturnsCopy = {
   withdrawalReceivedBody: string;
   withdrawalReceivedItems: string;
   withdrawalReceivedMail: string;
+  /** Above the return instructions (lib/sav/returnAddress.ts), on the confirmation. */
+  withdrawalReturnTitle: string;
 };
 
 const REASONS_FR = {
@@ -281,6 +289,7 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     pathReturnHint: "Avoir magasin ou remboursement sur votre carte.",
     pathReturnBadgeCredit: "Avoir : +10 CHF offerts, étiquette offerte",
     pathReturnBadgeCard: "Carte : étiquette à votre charge (env. 7 CHF)",
+    pathReturnBadgeCreditEu: "Avoir : +10 CHF offerts",
     pathExchangeTitle: "Échanger ma paire",
     pathExchangeHint: "Autre taille ou autre modèle, on s'occupe du reste.",
     pathExchangeBadge: "Étiquette de retour offerte",
@@ -330,12 +339,15 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     successRequestReceivedTitle: "Demande prise en compte",
     successRequestReceivedBody:
       "Votre demande est enregistrée. Nous la validons (en général sous 1 à 2 jours ouvrés) puis vous recevez par e-mail votre étiquette de retour et les instructions. N'envoyez rien avant notre accord.",
+    successRequestReceivedBodyEu:
+      "Votre demande est enregistrée. Nous la validons (en général sous 1 à 2 jours ouvrés) puis vous recevez par e-mail les instructions de renvoi. N'envoyez rien avant notre accord.",
     successEmailHint: "Vérifiez votre boîte mail (et les spams).",
     successPayEmailHint: "",
     exchangeCreditDue: "Avoir prévu après contrôle : CHF {amount}",
     problemTitle: "Désolés pour ce souci — on règle ça vite.",
     problemBody:
       "Ce n'est pas normal, et c'est pour nous : l'étiquette de retour est offerte et votre dossier passe en priorité.",
+    problemBodyEu: "Ce n'est pas normal, et c'est pour nous : votre dossier passe en priorité.",
     problemPhotoHint:
       "Pour accélérer le traitement : répondez à l'e-mail de confirmation avec 2–3 photos du problème (paire et boîte).",
     problemPrefTitle: "Que préférez-vous ?",
@@ -386,9 +398,10 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
       "En cliquant sur « Confirmer la rétractation », vous déclarez vous rétracter du contrat pour les articles sélectionnés. Vous recevrez un accusé de réception par e-mail, avec la date et l'heure. Le remboursement couvre les articles et, si vous vous rétractez de toute la commande, les frais de livraison standard. Les frais de renvoi sont à votre charge.",
     withdrawalReceivedTitle: "Rétractation reçue",
     withdrawalReceivedBody:
-      "Nous avons bien reçu votre rétractation {at}. Les instructions pour nous renvoyer les articles suivent par e-mail, en général sous 1 à 2 jours ouvrés.",
+      "Nous avons bien reçu votre rétractation {at}.",
     withdrawalReceivedItems: "Articles concernés par la rétractation",
     withdrawalReceivedMail: "Un accusé de réception avec ces informations vient de vous être envoyé par e-mail.",
+    withdrawalReturnTitle: "Comment nous renvoyer les articles",
   },
   en: {
     brand: "Resell Lausanne",
@@ -467,6 +480,7 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     pathReturnHint: "Store credit, or refund to your card.",
     pathReturnBadgeCredit: "Credit: +CHF 10 extra, free label",
     pathReturnBadgeCard: "Card: label at your cost (about CHF 7)",
+    pathReturnBadgeCreditEu: "Credit: +CHF 10 extra",
     pathExchangeTitle: "Exchange my pair",
     pathExchangeHint: "Another size or another model — we handle the rest.",
     pathExchangeBadge: "Free prepaid return label",
@@ -516,12 +530,15 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     successRequestReceivedTitle: "Request received",
     successRequestReceivedBody:
       "Your request is registered. We review it (usually within 1 to 2 working days), then you receive your return label and instructions by e-mail. Do not send anything before we agree.",
+    successRequestReceivedBodyEu:
+      "Your request is registered. We review it (usually within 1 to 2 working days), then you receive the return instructions by e-mail. Do not send anything before we agree.",
     successEmailHint: "Check your inbox (and spam).",
     successPayEmailHint: "",
     exchangeCreditDue: "Store credit after inspection: CHF {amount}",
     problemTitle: "Sorry about that — we'll fix it fast.",
     problemBody:
       "This is on us: the return label is free and your case gets priority handling.",
+    problemBodyEu: "This is on us: your case gets priority handling.",
     problemPhotoHint:
       "To speed things up: reply to the confirmation e-mail with 2–3 photos of the issue (pair and box).",
     problemPrefTitle: "What would you prefer?",
@@ -570,9 +587,10 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
       "By clicking “Confirm withdrawal”, you declare that you withdraw from the contract for the selected items. You will receive an acknowledgement by e-mail, with the date and time. The refund covers the items and, if you withdraw from the whole order, the standard delivery cost. The cost of sending the items back is yours.",
     withdrawalReceivedTitle: "Withdrawal received",
     withdrawalReceivedBody:
-      "We received your withdrawal {at}. The instructions for sending the items back follow by e-mail, usually within 1 to 2 working days.",
+      "We received your withdrawal {at}.",
     withdrawalReceivedItems: "Items covered by the withdrawal",
     withdrawalReceivedMail: "An acknowledgement with this information has just been sent to you by e-mail.",
+    withdrawalReturnTitle: "How to send the items back",
   },
   de: {
     brand: "Resell Lausanne",
@@ -651,6 +669,7 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     pathReturnHint: "Guthaben oder Rückerstattung auf Ihre Karte.",
     pathReturnBadgeCredit: "Guthaben: +CHF 10 extra, Label geschenkt",
     pathReturnBadgeCard: "Karte: Label zu Ihren Lasten (ca. CHF 7)",
+    pathReturnBadgeCreditEu: "Guthaben: +CHF 10 extra",
     pathExchangeTitle: "Paar tauschen",
     pathExchangeHint: "Andere Grösse oder anderes Modell — wir kümmern uns um den Rest.",
     pathExchangeBadge: "Retourenlabel geschenkt",
@@ -700,12 +719,15 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     successRequestReceivedTitle: "Anfrage erhalten",
     successRequestReceivedBody:
       "Ihre Anfrage ist registriert. Wir prüfen sie (meist in 1 bis 2 Werktagen), danach erhalten Sie Ihr Retourenlabel und die Anleitung per E-Mail. Vorher bitte nichts senden.",
+    successRequestReceivedBodyEu:
+      "Ihre Anfrage ist registriert. Wir prüfen sie (meist in 1 bis 2 Werktagen), danach erhalten Sie die Anleitung für die Rücksendung per E-Mail. Vorher bitte nichts senden.",
     successEmailHint: "Posteingang und Spam prüfen.",
     successPayEmailHint: "",
     exchangeCreditDue: "Guthaben nach Kontrolle: CHF {amount}",
     problemTitle: "Das tut uns leid — wir regeln das schnell.",
     problemBody:
       "Das geht auf uns: Das Retourenlabel ist geschenkt und Ihr Fall wird prioritär behandelt.",
+    problemBodyEu: "Das geht auf uns: Ihr Fall wird prioritär behandelt.",
     problemPhotoHint:
       "Zur Beschleunigung: Antworten Sie auf die Bestätigungs-E-Mail mit 2–3 Fotos des Problems (Paar und Box).",
     problemPrefTitle: "Was möchten Sie lieber?",
@@ -754,9 +776,10 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
       "Mit einem Klick auf «Widerruf bestätigen» erklären Sie den Widerruf des Vertrags für die ausgewählten Artikel. Sie erhalten eine Eingangsbestätigung per E-Mail, mit Datum und Uhrzeit. Die Rückerstattung umfasst die Artikel und, wenn Sie die gesamte Bestellung widerrufen, die Kosten der Standardlieferung. Die Kosten der Rücksendung tragen Sie.",
     withdrawalReceivedTitle: "Widerruf eingegangen",
     withdrawalReceivedBody:
-      "Wir haben Ihren Widerruf {at} erhalten. Die Anleitung für die Rücksendung der Artikel erhalten Sie per E-Mail, in der Regel innert 1 bis 2 Werktagen.",
+      "Wir haben Ihren Widerruf {at} erhalten.",
     withdrawalReceivedItems: "Vom Widerruf betroffene Artikel",
     withdrawalReceivedMail: "Eine Eingangsbestätigung mit diesen Angaben wurde Ihnen soeben per E-Mail gesendet.",
+    withdrawalReturnTitle: "So senden Sie die Artikel zurück",
   },
 };
 
@@ -769,6 +792,53 @@ export function fillAmount(template: string, amount: number, currency?: string |
   const code = String(currency ?? "").trim().toUpperCase() || "CHF";
   return template.replace("CHF {amount}", `${code} {amount}`).replace("{amount}", amount.toFixed(2));
 }
+
+/** The portal texts that depend on where the order was delivered. Null: the line is not shown. */
+export type DeliveryCopy = {
+  promoBanner: string | null;
+  pathExchangeBadge: string | null;
+  pathReturnBadgeCredit: string;
+  pathReturnBadgeCard: string;
+  problemBody: string;
+  successRequestReceivedBody: string;
+  successNext: string[] | null;
+  successNextExchange: string[] | null;
+};
+
+/**
+ * Once the order is known to be delivered in the EU: the Post labels only work from Switzerland and Liechtenstein, so
+ * nothing shown promises a label, a Post counter or "about CHF 7". A Swiss order gets its texts as they are.
+ */
+export function deliveryCopy(copy: ReturnsCopy, euDelivery: boolean): DeliveryCopy {
+  if (!euDelivery) {
+    return {
+      promoBanner: copy.promoBanner,
+      pathExchangeBadge: copy.pathExchangeBadge,
+      pathReturnBadgeCredit: copy.pathReturnBadgeCredit,
+      pathReturnBadgeCard: copy.pathReturnBadgeCard,
+      problemBody: copy.problemBody,
+      successRequestReceivedBody: copy.successRequestReceivedBody,
+      successNext: copy.successNext,
+      successNextExchange: copy.successNextExchange,
+    };
+  }
+  return {
+    promoBanner: null,
+    pathExchangeBadge: null,
+    pathReturnBadgeCredit: copy.pathReturnBadgeCreditEu,
+    pathReturnBadgeCard: copy.refundChoiceCardBadgeEu,
+    problemBody: copy.problemBodyEu,
+    successRequestReceivedBody: copy.successRequestReceivedBodyEu,
+    successNext: null,
+    successNextExchange: null,
+  };
+}
+
+/**
+ * The consent box ("I accept the return conditions") gates every request but an EU withdrawal: a right given by the
+ * law is not tied to accepting conditions, the button alone confirms it.
+ */
+export const consentNeeded = (euWithdrawal: boolean): boolean => !euWithdrawal;
 
 export const RETURNS_LOCALES: ReturnsLocale[] = ["fr", "en", "de"];
 

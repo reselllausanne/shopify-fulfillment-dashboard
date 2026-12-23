@@ -40,7 +40,8 @@ export async function GET(req: NextRequest) {
 /**
  * One decision by a person. accept: approve on Shopify, return opened here. Card refund on a voluntary return: the
  * Post return label, the customer pays at the counter; store credit, defect or wrong item: our prepaid label. The
- * customer gets our mail for his case (lib/sav/returnMail.ts). `labelMode` overrides the default label.
+ * customer gets our mail for his case (lib/sav/returnMail.ts). `labelMode` overrides the default label. An order
+ * delivered in the EU never gets a label: the mail gives our return address.
  * decline: Shopify refuses the request and e-mails the customer the note.
  */
 export async function POST(req: NextRequest) {

@@ -36,6 +36,8 @@ export type ReturnRequest = {
   totalAmount: number | null;
   refundChoice?: "original_payment" | "store_credit" | null;
   defaultLabelMode?: LabelChoice;
+  /** Delivered in the EU: the server never makes a Post label, the customer gets our return address by mail. */
+  euDelivery?: boolean;
 };
 
 const REFUND_CHOICE_LABEL = {
@@ -74,7 +76,9 @@ export function ReturnRequestsPanel({
       action === "accept" &&
       !window.confirm(
         `Accepter le retour ${r.orderName} ? ` +
-          (labelMode === "none"
+          (r.euDelivery
+            ? "Commande livrée dans l'UE : pas d'étiquette. Le client reçoit par e-mail notre adresse de retour, l'envoi est à ses frais (sauf défaut ou mauvais article)."
+            : labelMode === "none"
             ? "Le client reçoit les instructions par e-mail, sans étiquette."
             : labelMode === "standard_license"
               ? "Le client reçoit par e-mail notre étiquette prépayée (à nos frais)."
@@ -141,16 +145,22 @@ export function ReturnRequestsPanel({
                   <Badge tone={r.refundChoice ? "info" : "warning"}>
                     {r.refundChoice ? REFUND_CHOICE_LABEL[r.refundChoice] : "Choix avoir / remboursement non précisé"}
                   </Badge>
-                  <select
-                    value={labelModeOf(r)}
-                    onChange={(e) => setLabelOverride((prev) => ({ ...prev, [r.returnId]: e.target.value as LabelChoice }))}
-                    className="h-7 rounded-md border bg-background px-2 text-xs"
-                    aria-label="Étiquette de retour"
-                  >
-                    <option value="return_license">Étiquette La Poste, le client paie au guichet</option>
-                    <option value="standard_license">Étiquette prépayée (à nos frais)</option>
-                    <option value="none">Sans étiquette</option>
-                  </select>
+                  {r.euDelivery ? (
+                    <span className="inline-flex h-7 items-center rounded-md border bg-background px-2 text-xs">
+                      Livraison UE : sans étiquette, notre adresse de retour par e-mail
+                    </span>
+                  ) : (
+                    <select
+                      value={labelModeOf(r)}
+                      onChange={(e) => setLabelOverride((prev) => ({ ...prev, [r.returnId]: e.target.value as LabelChoice }))}
+                      className="h-7 rounded-md border bg-background px-2 text-xs"
+                      aria-label="Étiquette de retour"
+                    >
+                      <option value="return_license">Étiquette La Poste, le client paie au guichet</option>
+                      <option value="standard_license">Étiquette prépayée (à nos frais)</option>
+                      <option value="none">Sans étiquette</option>
+                    </select>
+                  )}
                 </div>
                 {r.lineItems.map((l) => (
                   <div key={l.id} className="text-sm">
