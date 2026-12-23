@@ -427,6 +427,27 @@ describe("requestedReturns", () => {
     expect(defect.approveCall?.[1].input.notifyCustomer).toBe(false);
     expect(defect.deliveryCall?.[1].notifyCustomer).toBe(true);
     expect(prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)?.[0].create.rawJson.acceptedMail.by).toBe("shopify");
+
+    // The SAV overrides the label of an "our fault" return to the one the customer pays: the mail follows the label,
+    // it never says "at no cost for you".
+    mockSendReturnMail.mockResolvedValue({ sent: true });
+    mockGenerateShopifyReturnLabel.mockClear();
+    mockShopifyGraphQL.mockImplementation(async (query: string) => {
+      if (query.includes("query ReturnDetailForAccept")) return detail("defective", "");
+      if (query.includes("mutation ReturnApproveRequest")) {
+        return { data: { returnApproveRequest: { return: { id: "gid://shopify/Return/77", name: "#6200-R1", status: "OPEN", reverseFulfillmentOrders: { edges: [{ node: { id: "gid://shopify/ReverseFulfillmentOrder/7" } }] }, order: { id: "gid://shopify/Order/6200", name: "#6200", customer: { id: "gid://shopify/Customer/2" } } }, userErrors: [] } } };
+      }
+      if (query.includes("mutation CreateReverseDeliveryWithExternalLabel")) {
+        return { data: { reverseDeliveryCreateWithShipping: { reverseDelivery: { id: "gid://shopify/ReverseDelivery/7" }, userErrors: [] } } };
+      }
+      return { data: {} };
+    });
+    const overridden = await acceptRequestedShopifyReturn("gid://shopify/Return/77", { publicBaseUrl: "https://solution.resell-lausanne.ch", labelMode: "return_license" });
+    expect(overridden.labelMode).toBe("return_license");
+    const overriddenMail = mockSendReturnMail.mock.calls.at(-1)?.[1];
+    expect(overriddenMail.textBody).toContain("vous les payez au guichet");
+    expect(overriddenMail.textBody).not.toContain("sans aucun frais");
+    mockSendReturnMail.mockResolvedValue({ sent: false, reason: "test" });
   });
 
   /** Shopify answers for the accept flow; `requestedAt` is the request date of the detail read (absent when undefined). */

@@ -101,6 +101,8 @@ export type ReturnsCopy = {
   exchangePayBeforeLabelNext: string[];
   successRequestReceivedTitle: string;
   successRequestReceivedBody: string;
+  /** A voluntary return accepted at once: the label is on the page and in the mail. */
+  successAcceptedBody: string;
   successEmailHint: string;
   successPayEmailHint: string;
   exchangeCreditDue: string;
@@ -306,6 +308,8 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     exchangePayBeforeLabelNext: [
       "Une fois le paiement validé, vous recevrez par e-mail l'étiquette prépayée pour renvoyer la paire et les instructions.",
     ],
+    successAcceptedBody:
+      "Votre retour est accepté. Votre étiquette de retour est ci-dessous et dans l'e-mail que nous venons de vous envoyer, avec toutes les instructions. Le remboursement ou l'avoir suit dès que le colis est arrivé et contrôlé chez nous.",
     successRequestReceivedTitle: "Demande prise en compte",
     successRequestReceivedBody:
       "Votre demande est enregistrée. Nous la validons (en général sous 1 à 2 jours ouvrés) puis vous recevez par e-mail votre étiquette de retour et les instructions. N'envoyez rien avant notre accord.",
@@ -478,6 +482,8 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     exchangePayBeforeLabelNext: [
       "Once payment is confirmed, you will receive the prepaid return label and instructions by email.",
     ],
+    successAcceptedBody:
+      "Your return is approved. Your return label is below and in the email we just sent you, with all the instructions. The refund or store credit follows as soon as the parcel has arrived and been checked.",
     successRequestReceivedTitle: "Request received",
     successRequestReceivedBody:
       "Your request is registered. We review it (usually within 1 to 2 working days), then you receive your return label and instructions by e-mail. Do not send anything before we agree.",
@@ -648,6 +654,8 @@ export const RETURNS_COPY: Record<ReturnsLocale, ReturnsCopy> = {
     exchangePayBeforeLabelNext: [
       "Nach bestätigter Zahlung erhalten Sie per E-Mail das vorbezahlte Retourenlabel und die Anweisungen.",
     ],
+    successAcceptedBody:
+      "Ihre Rücksendung ist genehmigt. Ihr Retourenlabel finden Sie unten und in der E-Mail, die wir Ihnen soeben gesendet haben, mit allen Anweisungen. Die Rückerstattung oder das Guthaben folgt, sobald das Paket bei uns eingetroffen und geprüft ist.",
     successRequestReceivedTitle: "Anfrage erhalten",
     successRequestReceivedBody:
       "Ihre Anfrage ist registriert. Wir prüfen sie (meist in 1 bis 2 Werktagen), danach erhalten Sie Ihr Retourenlabel und die Anleitung per E-Mail. Vorher bitte nichts senden.",

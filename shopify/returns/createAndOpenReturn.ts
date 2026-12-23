@@ -644,6 +644,11 @@ export type CreateReturnOptions = {
    * return without a label and lets Shopify email the return instructions.
    */
   labelMode?: ReturnLabelMode;
+  /**
+   * Public portal: with `requestOnly`, a voluntary return is still accepted at once (label and mail leave now);
+   * only a defect / wrong article waits for the SAV.
+   */
+  autoAcceptVoluntary?: boolean;
   /** Staff only: which mail the customer gets (e.g. "exchange" when the SAV opens the return for a size exchange). */
   mailCase?: import("@/lib/sav/returnMail").ReturnMailCase;
   /**
@@ -1367,7 +1372,22 @@ export async function createAndOpenReturnFromFormData(
   );
 
   const isCustomerExchange = !staffMode && validated.intent === "exchange";
-  const labelMode: ReturnLabelMode = options.labelMode ?? "return_license";
+  // A voluntary return asked on the portal is accepted at once (Théo, 2026-12-23, against his rule of 12-14): the
+  // customer already chose everything, and money only moves after the warehouse check. A defect or a wrong article
+  // stays a request for the SAV: that reason gives the prepaid label, so it is checked by a person first.
+  const autoAccept =
+    Boolean(options.autoAcceptVoluntary) &&
+    !staffMode &&
+    !isCustomerExchange &&
+    selectedLines.length > 0 &&
+    selectedLines.every((entry) => isVoluntaryReturnReason(entry.reason)) &&
+    // The Post label only works from Switzerland and Liechtenstein: a return from abroad stays with the SAV.
+    ["CH", "LI"].includes(orderShippingCountry(order) ?? "CH");
+  const labelMode: ReturnLabelMode = autoAccept
+    ? validated.refundChoice === "store_credit"
+      ? "standard_license"
+      : "return_license"
+    : options.labelMode ?? "return_license";
   const countryCode = orderShippingCountry(order);
   const feePercent = options.restockingFeePercent;
 
@@ -1499,7 +1519,7 @@ export async function createAndOpenReturnFromFormData(
     }
     requestedReturn = requested;
 
-    if (options.requestOnly && !staffMode) {
+    if (options.requestOnly && !staffMode && !autoAccept) {
       return {
         success: true,
         returnId: requested.id,
@@ -1653,11 +1673,14 @@ export async function createAndOpenReturnFromFormData(
       const mailTo = orderNodeEmail(order);
       const voluntary = selectedLines.every((entry) => isVoluntaryReturnReason(entry.reason));
       const gross = selectedLines.reduce((sum, entry) => sum + (entry.line.unitAmount ?? 0) * entry.quantity, 0);
-      const kind = options.mailCase ?? returnMailCase({
+      const prepaid = labelMode === "standard_license";
+      const asked = options.mailCase ?? returnMailCase({
         refundChoice: validated.refundChoice,
         voluntary,
         exchange: validated.intent === "exchange",
       });
+      // The mail follows the label really sent: "our fault, at no cost" is never said with a label he pays.
+      const kind = asked === "our_fault" && !prepaid ? "card" : asked;
       const bonusOk = !isEuCountry(countryCode) || RETURN_FEE_POLICY.euStoreCreditBonus;
       const mail = buildReturnAcceptedMail(
         {
@@ -1666,6 +1689,7 @@ export async function createAndOpenReturnFromFormData(
           firstName: order.customer?.firstName ?? null,
           items: selectedLines.map((entry) => [entry.line.title, entry.line.variantLabel].filter(Boolean).join(", ")),
           labelUrl: label.labelPublicUrl,
+          prepaid,
           trackingNumber: label.trackingNumber,
           amount: gross > 0 ? Number(gross.toFixed(2)) : null,
           bonus: kind === "store_credit" && bonusOk ? RETURN_FEE_POLICY.storeCreditBonusFlat : 0,

@@ -43,7 +43,7 @@ import {
   normalizeOrderNumber,
 } from "../createAndOpenReturn";
 
-function setupHappyPathGraphqlMocks(opts: { restockingFee?: unknown; countryCode?: string | null } = {}) {
+function setupHappyPathGraphqlMocks(opts: { restockingFee?: unknown; countryCode?: string | null; expectedReason?: string } = {}) {
   const expectedFee = "restockingFee" in opts ? opts.restockingFee : undefined;
   mockGenerateShopifyReturnLabel.mockResolvedValue({
     labelKey: "abc123.pdf",
@@ -117,7 +117,7 @@ function setupHappyPathGraphqlMocks(opts: { restockingFee?: unknown; countryCode
       };
     }
     if (query.includes("mutation ReturnRequestCreate")) {
-      expect(variables.input.returnLineItems[0].returnReason).toBe("SIZE_TOO_SMALL");
+      expect(variables.input.returnLineItems[0].returnReason).toBe(opts.expectedReason ?? "SIZE_TOO_SMALL");
       expect(variables.input.returnLineItems[0].restockingFee).toEqual(expectedFee);
       return {
         data: {
@@ -636,6 +636,58 @@ describe("createAndOpenReturnFromFormData", () => {
     const approveCall = mockShopifyGraphQL.mock.calls.find(([q]) => String(q).includes("mutation ReturnApproveRequest"));
     expect(approveCall?.[1].input.notifyCustomer).toBe(false);
     expect(mockGenerateShopifyReturnLabel.mock.calls.at(-1)?.[0].frankingLicenseOverride).toBeUndefined();
+  });
+
+  it("autoAcceptVoluntary: a voluntary portal return is accepted at once with the right label and mail; our-fault and foreign returns wait for the SAV", async () => {
+    const previous = process.env.SWISS_POST_FRANKING_LICENSE;
+    process.env.SWISS_POST_FRANKING_LICENSE = "LIC-STANDARD";
+    const run = async (reason: string, refundChoice: string, countryCode = "CH") => {
+      setupHappyPathGraphqlMocks({ countryCode, expectedReason: reason === "DEFECTIVE" ? "DEFECTIVE" : "SIZE_TOO_SMALL" });
+      mockGenerateShopifyReturnLabel.mockClear();
+      prismaMock.marketplaceReturn.upsert.mockClear();
+      prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+      mockShopifyGraphQL.mockClear();
+      mockSendReturnMail.mockClear();
+      mockSendReturnMail.mockResolvedValue({ sent: true });
+      const result = await createAndOpenReturnFromFormData(
+        { orderNumber: "#1234", reason, details: "", refundChoice },
+        { publicBaseUrl: "https://solution.resell-lausanne.ch", requestOnly: true, autoAcceptVoluntary: true, labelMode: "return_license" }
+      );
+      const approved = mockShopifyGraphQL.mock.calls.some(([q]) => String(q).includes("mutation ReturnApproveRequest"));
+      return { result, approved };
+    };
+    try {
+      // Card: accepted at once, Post label he pays (return licence), the "card" mail.
+      const card = await run("WRONG_SIZE", "original_payment");
+      expect(card.approved).toBe(true);
+      expect(card.result.requestPending).toBeUndefined();
+      expect(card.result.returnLabelUrl).toBeTruthy();
+      expect(mockGenerateShopifyReturnLabel.mock.calls[0][0].frankingLicenseOverride).toBeUndefined();
+      expect(mockSendReturnMail.mock.calls[0][1].textBody).toContain("you pay it at the counter");
+      expect(prismaMock.marketplaceReturn.upsert).toHaveBeenCalledTimes(1);
+
+      // Store credit: accepted at once, prepaid label on our shipping licence, the "store credit" mail.
+      const credit = await run("WRONG_SIZE", "store_credit");
+      expect(credit.approved).toBe(true);
+      expect(mockGenerateShopifyReturnLabel.mock.calls[0][0].frankingLicenseOverride).toBe("LIC-STANDARD");
+      expect(mockSendReturnMail.mock.calls[0][1].textBody).toContain("prepaid label");
+      expect(mockSendReturnMail.mock.calls[0][1].textBody).toContain("store credit of");
+
+      // Defect: the reason gives the prepaid label, so a person checks it first.
+      const defect = await run("DEFECTIVE", "original_payment");
+      expect(defect.approved).toBe(false);
+      expect(defect.result.requestPending).toBe(true);
+      expect(mockSendReturnMail).not.toHaveBeenCalled();
+
+      // Delivered abroad: the Post label does not work from there.
+      const abroad = await run("WRONG_SIZE", "original_payment", "FR");
+      expect(abroad.approved).toBe(false);
+      expect(abroad.result.requestPending).toBe(true);
+    } finally {
+      mockSendReturnMail.mockResolvedValue({ sent: false, reason: "test" });
+      if (previous === undefined) delete process.env.SWISS_POST_FRANKING_LICENSE;
+      else process.env.SWISS_POST_FRANKING_LICENSE = previous;
+    }
   });
 
   it("requestOnly (public return): only a return request, no approval, no file, fee by the customer's choice", async () => {
