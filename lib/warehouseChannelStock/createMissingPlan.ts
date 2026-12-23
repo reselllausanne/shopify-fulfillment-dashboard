@@ -78,6 +78,8 @@ export function kindOf(a: Pick<MissingArticle, "name" | "sizeLabel" | "brand">):
   // A size range (« 38-42 », « EU 43-46 ») is a sock size.
   if (/^(EU\s*)?\d{2}(?:[.,]\d)?\s*-\s*\d{2}(?:[.,]\d)?$/i.test(size)) return "socks";
   if (/pok[eé]mon|trading card|booster|\btcg\b|display|elite trainer|collection box|coffret/.test(text)) return "cards";
+  // Toys, games and electronics: a shelf label like « 19.1 » must not turn a LEGO set into a sneaker page.
+  if (/\b(lego|puzzle|board ?games?|jeu de soci[eé]t[eé]|brettspiel|dice|sleeves|plush|peluche|toys?|jouets?|spielzeug|c[aâ]bles?|kabel|lampe?|adapter|chargeur|charger|headphones?|earbuds?|[eé]couteurs|funkmodul)\b/.test(text)) return "other";
   if (/\b(veste|jacket|jacke|hoodie|hooded|sweat|pullover|t-?shirt|tee|pants?|pantalon|shorts?|parka|doudoune|puffer|vest|gilet|fleece|polaire)\b/.test(text)) return "apparel";
   if (LETTER_SIZE.test(size)) return "apparel";
   if (euSizeOf(a as MissingArticle) || parseUsSize(size)) return "shoes";

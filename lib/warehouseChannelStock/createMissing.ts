@@ -3,6 +3,7 @@ import { kickdbVariantMatchesGtin, searchPcktProductsByBarcode, searchStockxProd
 import { stxDataSource } from "@/pckt/config";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { enrichBarcode } from "@/lib/warehouseCatalog/enrich";
+import { cleanOnlineName, isJunkName, isMarketplaceImage, isThumbnailUrl } from "@/lib/warehouseCatalog/onlineName";
 import { createProductFullFlow } from "@/shopify/restock/createProductFullFlow";
 import { ensureManualSizeVariant, isManualPriceRequiredError } from "@/shopify/restock/createManualVariant";
 import { publishToSalesChannels } from "@/shopify/restock/createSimpleCatalogProduct";
@@ -243,19 +244,32 @@ async function attachToSize(
 async function createFromData(group: MissingArticle[], dry: boolean): Promise<ArticleOutcome[]> {
   const out: ArticleOutcome[] = [];
   const head = group[0]!;
-  let pictures = [head.imageUrl, ...group.flatMap((g) => [g.imageUrl, ...g.enrichImages])].filter((u): u is string => !!u);
+  // Search thumbnails (SerpAPI, Google « tbn », 92 px) look blurred on a page: only real pictures count.
+  let pictures = [head.imageUrl, ...group.flatMap((g) => [g.imageUrl, ...g.enrichImages])].filter(
+    (u): u is string => !!u && !isThumbnailUrl(u) && !isMarketplaceImage(u)
+  );
+  // Shelf names come from online listings ("… - BRICKshop LEGO 4090…", "Happy Plugs. Varenummer"): cleaned, and a
+  // name that is only a company does not title a page.
+  const usable = (n: string | null | undefined, b: string | null | undefined) => {
+    const c = cleanOnlineName(n);
+    return c && !isJunkName(c, b) ? c : "";
+  };
+  const headName = usable(head.name, head.brand);
   let enrichName: string | null = null;
   let enrichBrand: string | null = null;
-  if (pictures.length < 2) {
+  if (pictures.length < 2 || !headName) {
     // More pictures (and a brand) for this barcode: the shop, Google by barcode, Google Images by exact model.
-    const found = await enrichBarcode({ gtin: head.gtin, name: head.name || null, brand: head.brand, styleCode: head.styleCode }).catch(() => null);
+    const found = await enrichBarcode({ gtin: head.gtin, name: headName || head.name || null, brand: head.brand, styleCode: head.styleCode }).catch(() => null);
     if (found) {
-      pictures = [...pictures, ...found.images];
+      pictures = [...pictures, ...found.images.filter((u) => !isThumbnailUrl(u) && !isMarketplaceImage(u))];
       enrichName = found.name;
       enrichBrand = found.brand;
     }
   }
-  const filled = group.map((g) => ({ ...g, name: g.name || enrichName || "", brand: g.brand ?? enrichBrand }));
+  const filled = group.map((g) => {
+    const brand = g.brand ?? enrichBrand;
+    return { ...g, name: usable(g.name, brand) || usable(enrichName, brand) || "", brand };
+  });
   const { listing, left } = buildDataListing(filled, pictures);
   for (const l of left) out.push({ gtin: l.a.gtin, name: l.a.name, status: "NEEDS_DATA", via: "data", detail: l.why });
   if (!listing) return out;
