@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { gtinLookupVariants } from "../codes";
 import { agreedSizeEu, candidatesAgree, itemCrossCheck, namesAgree, stylesAgree } from "../items";
 import { bareMarketSize } from "../pricing";
+import { namedLanguages, productLanguage } from "../productLanguage";
 import type { CatalogCandidate } from "../types";
 
 const cand = (over: Partial<CatalogCandidate>): CatalogCandidate => ({
@@ -112,5 +113,32 @@ describe("EU size from the barcode", () => {
     expect(agreedSizeEu(["40", "40.5"])).toBeNull();
     expect(agreedSizeEu([null, ""])).toBeNull();
     expect(agreedSizeEu([])).toBeNull();
+  });
+});
+
+describe("language editions under one barcode", () => {
+  const en = "Pokémon – Mega Evolution – 30th Celebration (ME5.5) – Booster Bundle — Sprache: Englisch";
+  const fr = "Pokémon TCG: 30e Anniversaire - Booster Bundle (FR)";
+  it("reads the language as each source writes it", () => {
+    expect(productLanguage(en)).toBe("anglais");
+    expect(productLanguage(fr)).toBe("français");
+    expect(productLanguage("Pokémon — Sprache: Französisch, Variation: Mew")).toBe("français");
+    expect(productLanguage("Trick or Trade Booster Bundle (English, Booster Pack)")).toBe("anglais");
+    expect(productLanguage("Nike Dunk Low Peach Cream (Women's)")).toBeNull();
+    expect(productLanguage("2026 Pokémon Booster Bundle 2x Lot")).toBeNull();
+  });
+  it("makes the operator choose when two sources name two languages", () => {
+    const rows = [cand({ source: "SUPPLIER_VARIANT", name: en, styleCode: null, sizeLabel: null, sizeEu: null }), cand({ source: "SUPPLIER_VARIANT", name: fr, styleCode: null, sizeLabel: null, sizeEu: null })];
+    expect(namedLanguages(rows)).toEqual(["anglais", "français"]);
+    expect(candidatesAgree(rows)).toBe(false);
+  });
+  it("warns on a known item whose language a supplier contradicts, and only then", async () => {
+    const check = (name: string) => {
+      let n = 0;
+      const conn = { $queryRaw: async () => (n++ === 0 ? [] : [{ name: fr, sku: "10937", sizeRaw: null, providerKey: "WEL_196214145221" }]) } as any;
+      return itemCrossCheck(conn, "196214145221", { id: "i", gtin: "196214145221", brand: null, name, styleCode: null, colorway: null, sizeSystem: null, sizeLabel: null, sizeEu: null, sizeUs: null } as any);
+    };
+    expect(await check(en)).toContain("langue : anglais à l'entrepôt, français");
+    expect(await check(fr)).toBeNull();
   });
 });

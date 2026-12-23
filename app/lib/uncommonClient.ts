@@ -248,11 +248,37 @@ export function resolveUncommonSellable(
   return { sellable: true, stock: parsed.qty, reason: "ok", stockSource: parsed.source };
 }
 
-export function extractUncommonGtinFromHtml(html: string): { gtin: string; source: string } | null {
+type UncommonVariantRef = { sku?: string | null; url?: string | null };
+
+/** "…/x/?attribute_pa_sprache=englisch" → its options ("attribute_pa_sprache=englisch"), "" when the link names none. */
+function variantOptions(url: unknown): string {
+  try {
+    const params = [...new URL(decodeUncommonHtml(String(url ?? ""))).searchParams].filter(([k]) => k.startsWith("attribute_"));
+    return params.map(([k, v]) => `${k}=${v.toLowerCase()}`).sort().join("&");
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Barcode of ONE product of the page. A page with several languages lists every variant with its own barcode
+ * (ProductGroup.hasVariant): only the variant with the asked SKU, else the asked options, may give it. A variant without
+ * a barcode, or that cannot be told apart, gives none: the first code of the page belongs to another language.
+ */
+export function extractUncommonGtinFromHtml(html: string, ref: UncommonVariantRef = {}): { gtin: string; source: string } | null {
+  const gtinOf = (obj: Record<string, unknown>) =>
+    normalizeUncommonGtin(
+      (typeof obj.gtin13 === "string" && obj.gtin13) ||
+        (typeof obj.gtin14 === "string" && obj.gtin14) ||
+        (typeof obj.gtin === "string" && obj.gtin) ||
+        null
+    );
+  const variants: Record<string, unknown>[] = [];
+  const products: Record<string, unknown>[] = [];
   const blocks = [...html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)];
   for (const match of blocks) {
     const raw = match[1]?.trim();
-    if (!raw || (!/gtin/i.test(raw) && !/"Product"/i.test(raw))) continue;
+    if (!raw || (!/gtin/i.test(raw) && !/"Product/i.test(raw))) continue;
     try {
       const data = JSON.parse(raw) as unknown;
       const nodes: unknown[] = Array.isArray(data)
@@ -263,21 +289,27 @@ export function extractUncommonGtinFromHtml(html: string): { gtin: string; sourc
       for (const node of nodes) {
         if (!node || typeof node !== "object") continue;
         const obj = node as Record<string, unknown>;
+        const list = Array.isArray(obj.hasVariant) ? obj.hasVariant : obj.hasVariant ? [obj.hasVariant] : [];
+        for (const v of list) if (v && typeof v === "object") variants.push(v as Record<string, unknown>);
         const type = obj["@type"];
-        const isProduct =
-          type === "Product" || (Array.isArray(type) && type.includes("Product"));
-        if (!isProduct && !obj.gtin && !obj.gtin13 && !obj.gtin14) continue;
-        const gtinRaw =
-          (typeof obj.gtin13 === "string" && obj.gtin13) ||
-          (typeof obj.gtin14 === "string" && obj.gtin14) ||
-          (typeof obj.gtin === "string" && obj.gtin) ||
-          null;
-        const normalized = normalizeUncommonGtin(gtinRaw);
-        if (normalized) return normalized;
+        const isProduct = type === "Product" || (Array.isArray(type) && type.includes("Product"));
+        if (isProduct || obj.gtin || obj.gtin13 || obj.gtin14) products.push(obj);
       }
     } catch {
       /* next */
     }
+  }
+  if (variants.length) {
+    const sku = String(ref.sku ?? "").trim().toLowerCase();
+    const options = variantOptions(ref.url);
+    const bySku = sku ? variants.filter((v) => String(v.sku ?? "").trim().toLowerCase() === sku) : [];
+    const byOptions = options ? (bySku.length ? bySku : variants).filter((v) => variantOptions(v.url) === options) : [];
+    const pick = bySku.length === 1 ? bySku[0] : byOptions.length === 1 ? byOptions[0] : variants.length === 1 ? variants[0] : null;
+    return pick ? gtinOf(pick) : null;
+  }
+  for (const obj of products) {
+    const gtin = gtinOf(obj);
+    if (gtin) return gtin;
   }
   const m =
     html.match(/"gtin13"\s*:\s*"(\d{8,14})"/i) ||
@@ -453,7 +485,7 @@ export class UncommonClient {
       stockSource = "pdp_html";
     }
 
-    const gtin = extractUncommonGtinFromHtml(html);
+    const gtin = extractUncommonGtinFromHtml(html, { sku: product.sku, url: productUrl });
     if (!gtin) return null;
 
     const brand = product.brands?.[0]?.name ? decodeUncommonHtml(product.brands[0].name) : null;
