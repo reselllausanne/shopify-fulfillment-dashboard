@@ -66,6 +66,11 @@ export type ShopifyWriter = {
   apply(change: ShopifyChange): Promise<void>;
   /** Product-level « physical in stock » flag for the products touched, from the mirror rows. */
   syncProducts(productIds: string[]): Promise<void>;
+  /**
+   * A Bussigny quantity no barcode of the warehouse stands behind — a variant without a barcode, or a second page of a
+   * barcode the warehouse publishes on another one — set to 0 (mirror row included). Throws on failure.
+   */
+  zeroBussigny?(v: { variantId: string; inventoryItemId: string }): Promise<void>;
 };
 
 export type ShopifyChange = {
@@ -75,6 +80,11 @@ export type ShopifyChange = {
   before: Pick<ListingState, "qty" | "priceChf" | "owner" | "delivery48h"> | null;
   /** The variant price must be written (a validated price appeared or moved). */
   setPrice: boolean;
+  /**
+   * Every warehouse barcode carried by this variant (an EU and a US code of one size often land on one page). The
+   * variant is written once, with their summed quantity, and each of them records that push.
+   */
+  members?: string[];
 };
 
 export type ShopifyLegReport = {
@@ -82,6 +92,10 @@ export type ShopifyLegReport = {
   skipped?: string;
   targets: number;
   orphans: number;
+  /** Bussigny quantities with no warehouse barcode behind them (no barcode, or a duplicate page): set to 0. */
+  strays?: number;
+  /** Barcodes the warehouse knows whose Bussigny count on Shopify was above the warehouse's: pushed again. */
+  excess?: number;
   resolvedNow: number;
   notOnShopify: number;
   ambiguous: number;
@@ -109,7 +123,7 @@ const STATES_SQL = `
 const BUSSIGNY_SQL = `
   SELECT s."gtin", s."shopifyVariantId" AS "variantId", s."inventoryItemId", sum(s."available")::int AS "available"
   FROM "ShopifyVariantLocationStock" s
-  WHERE s."locationId" = $1 AND s."available" > 0 AND s."gtin" IS NOT NULL
+  WHERE s."locationId" = $1 AND s."available" > 0
   GROUP BY 1, 2, 3`;
 
 /** The variant of a barcode, from what this database already knows of Shopify (no API call). */
@@ -224,15 +238,11 @@ export async function runWarehouseShopifyLeg(deps: {
 
     // Orphans: a Bussigny quantity for a barcode the warehouse does not publish. The warehouse is the only source of
     // that location: they go to zero (the 8 lines left from the old flow, and anything typed by hand later).
-    const bussigny = await deps.q<{ gtin: string; variantId: string; inventoryItemId: string; available: number }>(BUSSIGNY_SQL, [deps.bussignyLocationId]).catch(() => []);
-    const orphanVariants = new Map<string, ResolvedVariant>();
-    for (const b of bussigny) {
-      const k = gtinKey(b.gtin);
-      if (!k || targets.has(k)) continue;
-      targets.set(k, { gtinKey: k, gtin: String(b.gtin), name: "", sizeLabel: null, qty: 0, priceChf: null, owner: null, orphan: true });
-      orphanVariants.set(k, { variantId: String(b.variantId), productId: "", inventoryItemId: String(b.inventoryItemId) });
-      report.orphans += 1;
-    }
+    const bussigny = await deps.q<{ gtin: string | null; variantId: string; inventoryItemId: string; available: number }>(BUSSIGNY_SQL, [deps.bussignyLocationId]).catch(() => []);
+    // What Shopify shows at Bussigny today, by variant: anything above the warehouse count is taken back (2026-12-23:
+    // 15 sizes set to 0 on 12-21 were back at 1, e.g. a Crocs nobody remembered; the push-on-change never looked again).
+    const shopAvailable = new Map<string, number>();
+    for (const b of bussigny) shopAvailable.set(String(b.variantId), (shopAvailable.get(String(b.variantId)) ?? 0) + Number(b.available));
 
     const states = new Map<string, ListingState>();
     for (const r of await deps.q<any>(STATES_SQL)) {
@@ -245,7 +255,7 @@ export async function runWarehouseShopifyLeg(deps: {
     }
 
     // 2. Which variant carries each barcode: this database first (location mirror, listing states), then Shopify itself.
-    const toResolve = [...targets.values()].filter((t) => !orphanVariants.has(t.gtinKey) && resolveDue(states.get(t.gtinKey), now()));
+    const toResolve = [...targets.values()].filter((t) => resolveDue(states.get(t.gtinKey), now()));
     if (toResolve.length) {
       const known = new Map<string, ResolvedVariant>();
       const forms = gtinForms(toResolve.map((t) => t.gtin));
@@ -297,26 +307,77 @@ export async function runWarehouseShopifyLeg(deps: {
       if (s.resolveError === "AMBIGUOUS" && targets.get(s.gtinKey) && !toResolve.some((t) => t.gtinKey === s.gtinKey)) report.ambiguous += 1;
     }
 
-    // 3. The differences.
-    const changes: ShopifyChange[] = [];
+    // 3. Which variant each barcode the warehouse publishes lands on. Several barcodes can share one variant (the
+    // EU and the US code of one size, both known to StockX): that variant carries their summed count. Ownership is by
+    // variant, never by the barcode Shopify shows: on 12-21 and 12-23 a sibling barcode with no pair took 39 real
+    // pairs back to 0 because the page shows the other code.
+    const groups = new Map<string, { variant: ResolvedVariant; members: ShopifyTarget[] }>();
+    const unresolvedKeys = new Set<string>();
     for (const t of targets.values()) {
-      const s = states.get(t.gtinKey) ?? null;
-      const variant = orphanVariants.get(t.gtinKey) ?? (s?.variantId && s.inventoryItemId ? { variantId: s.variantId, productId: s.productId ?? "", inventoryItemId: s.inventoryItemId } : null);
-      if (!variant) continue;
-      const before = s && s.qty != null ? { qty: s.qty, priceChf: s.priceChf, owner: s.owner, delivery48h: s.delivery48h } : null;
-      if (t.orphan) {
-        if (before && before.qty === 0) continue;
-      } else if (!needsPush(t, before)) continue;
-      if (s && s.lastError && !retryDue(s, now())) continue;
-      const setPrice = t.qty > 0 && t.priceChf != null && !sameMoney(before?.priceChf ?? null, t.priceChf) && !siteKeepsOwnPrice(t, variant.productId);
-      changes.push({ target: t, variant, before, setPrice });
+      const s = states.get(t.gtinKey);
+      if (!s?.variantId || !s.inventoryItemId) {
+        unresolvedKeys.add(t.gtinKey);
+        continue;
+      }
+      const g = groups.get(s.variantId) ?? { variant: { variantId: s.variantId, productId: s.productId ?? "", inventoryItemId: s.inventoryItemId }, members: [] };
+      if (!g.variant.productId && s.productId) g.variant.productId = s.productId;
+      g.members.push(t);
+      groups.set(s.variantId, g);
     }
+
+    // Orphans and strays: a Bussigny quantity on a variant no warehouse barcode lands on. With a barcode the warehouse
+    // does not know: an orphan (zeroed, its state recorded). Without a barcode, or a barcode the warehouse publishes on
+    // another page: a stray (zeroed). A barcode still waiting for its variant is left for the pass that resolves it.
+    const orphans: { target: ShopifyTarget; variant: ResolvedVariant }[] = [];
+    const strays: { gtin: string | null; variantId: string; inventoryItemId: string; available: number }[] = [];
+    const seenLoose = new Set<string>();
+    for (const b of bussigny) {
+      const variantId = String(b.variantId);
+      if (!(Number(b.available) > 0) || groups.has(variantId) || seenLoose.has(variantId)) continue;
+      const k = b.gtin ? gtinKey(b.gtin) : "";
+      if (k && unresolvedKeys.has(k)) continue;
+      seenLoose.add(variantId);
+      if (k && !targets.has(k)) {
+        orphans.push({
+          target: { gtinKey: k, gtin: String(b.gtin), name: "", sizeLabel: null, qty: 0, priceChf: null, owner: null, orphan: true },
+          variant: { variantId, productId: "", inventoryItemId: String(b.inventoryItemId) },
+        });
+      } else if (b.inventoryItemId) {
+        strays.push(b);
+      }
+    }
+    report.orphans = orphans.length;
+    report.strays = strays.length;
+
+    // The differences, one per variant.
+    const changes: ShopifyChange[] = [];
+    for (const { variant, members } of groups.values()) {
+      const lead = [...members].sort((a, b) => b.qty - a.qty || Number(b.priceChf != null) - Number(a.priceChf != null) || a.gtinKey.localeCompare(b.gtinKey))[0];
+      const total = members.reduce((n, m) => n + Math.max(0, m.qty), 0);
+      const target: ShopifyTarget = { ...lead, qty: total, owner: total > 0 ? lead.owner : null };
+      const beforeOf = (m: ShopifyTarget) => {
+        const st = states.get(m.gtinKey);
+        return st && st.qty != null ? { qty: st.qty, priceChf: st.priceChf, owner: st.owner, delivery48h: st.delivery48h } : null;
+      };
+      const before = beforeOf(lead);
+      // Only downwards: a count below the warehouse's may be a sale in flight, never pushed back up from here.
+      const excess = (shopAvailable.get(variant.variantId) ?? 0) > total;
+      if (!members.some((m) => needsPush(target, beforeOf(m)))) {
+        if (!excess) continue;
+        report.excess = (report.excess ?? 0) + 1;
+      }
+      const leadState = states.get(lead.gtinKey);
+      if (leadState && leadState.lastError && !retryDue(leadState, now())) continue;
+      const setPrice = total > 0 && target.priceChf != null && !sameMoney(before?.priceChf ?? null, target.priceChf) && !siteKeepsOwnPrice(target, variant.productId);
+      changes.push({ target, variant, before, setPrice, members: members.map((m) => m.gtinKey) });
+    }
+    for (const o of orphans) changes.push({ target: o.target, variant: o.variant, before: null, setPrice: false });
     report.pending = changes.length;
     const ordered = orderChanges(changes);
     report.sample = ordered.slice(0, 20).map((c) => ({ gtin: c.target.gtin, name: c.target.name, qty: c.target.qty, before: c.before?.qty ?? null, price: c.target.qty > 0 ? c.target.priceChf : null, owner: c.target.qty > 0 ? c.target.owner : null }));
 
     // 4. Shopify is written in « live » only, a batch per pass; « shadow » stops here with the report.
-    if (mode !== "live" || !ordered.length) {
+    if (mode !== "live" || (!ordered.length && !strays.length)) {
       await heartbeat(null);
       return done();
     }
@@ -329,14 +390,29 @@ export async function runWarehouseShopifyLeg(deps: {
         if (c.target.orphan && !states.has(c.target.gtinKey)) {
           await deps.exec(UPSERT_RESOLUTION_SQL, [JSON.stringify([{ gtinKey: c.target.gtinKey, gtin: c.target.gtin, variantId: c.variant.variantId, productId: c.variant.productId || null, inventoryItemId: c.variant.inventoryItemId, resolveError: null }])]);
         }
-        await deps.exec(RECORD_PUSH_SQL, [c.target.gtinKey, c.target.qty, c.target.qty > 0 ? c.target.priceChf : null, c.target.qty > 0 ? c.target.owner : null, c.target.qty > 0]);
+        for (const key of c.members ?? [c.target.gtinKey]) {
+          await deps.exec(RECORD_PUSH_SQL, [key, c.target.qty, c.target.qty > 0 ? c.target.priceChf : null, c.target.qty > 0 ? c.target.owner : null, c.target.qty > 0]);
+        }
         report.applied += 1;
         if (c.variant.productId) products.add(c.variant.productId);
       } catch (err) {
         const message = err instanceof Error ? err.message.slice(0, 300) : String(err);
         report.failed += 1;
         if (report.errors.length < 10) report.errors.push(`${c.target.gtin}: ${message}`);
-        if (states.has(c.target.gtinKey)) await deps.exec(RECORD_FAILURE_SQL, [c.target.gtinKey, message]).catch(() => undefined);
+        for (const key of c.members ?? [c.target.gtinKey]) {
+          if (states.has(key)) await deps.exec(RECORD_FAILURE_SQL, [key, message]).catch(() => undefined);
+        }
+      }
+    }
+    if (deps.shop.zeroBussigny) {
+      for (const b of strays.slice(0, shopifyMirrorBatch(env))) {
+        try {
+          await deps.shop.zeroBussigny({ variantId: String(b.variantId), inventoryItemId: String(b.inventoryItemId) });
+          report.applied += 1;
+        } catch (err) {
+          report.failed += 1;
+          if (report.errors.length < 10) report.errors.push(`stray ${b.variantId}: ${err instanceof Error ? err.message.slice(0, 200) : String(err)}`);
+        }
       }
     }
     if (products.size) await deps.shop.syncProducts([...products]).catch((err) => report.errors.push(`products: ${err instanceof Error ? err.message.slice(0, 200) : String(err)}`));

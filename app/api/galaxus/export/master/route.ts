@@ -22,9 +22,9 @@ import { attachAvailableStock } from "@/inventory/availableStock";
 import { publishStxStockFromAsks } from "@/galaxus/stx/stockPublish";
 import { isStxMarketplacePublishableDeliveryType } from "@/galaxus/stx/variantPriceLanes";
 import { isGalaxusSellableStock } from "@/galaxus/exports/feedEligibility";
+import { loadGalaxusPhysicalStockByGtin } from "@/lib/warehouseChannelStock/feedOverlay";
 import {
   isPhysicalMergeEnabled,
-  loadPhysicalMirrorStockByGtin,
   mergePhysicalWithDropship,
   type PhysicalStockMap,
 } from "@/shopify/inventory/physicalAvailability";
@@ -389,7 +389,8 @@ export async function GET(request: Request) {
     const gtins = exportCandidates
       .map((c: any) => String(c?.mapping?.gtin ?? "").trim())
       .filter((g: string) => g.length > 0);
-    physicalByGtin = await loadPhysicalMirrorStockByGtin(gtins);
+    // Same pairs on hand as the stock and offer files: the warehouse module alone once its mirror is live.
+    physicalByGtin = await loadGalaxusPhysicalStockByGtin(gtins);
   }
   for (const candidate of exportCandidates) {
     const mapping = candidate.mapping;

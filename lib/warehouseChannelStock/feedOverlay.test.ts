@@ -16,23 +16,25 @@ const entries = (rows: Record<string, Partial<WarehouseStockEntry>>) =>
   new Map(Object.entries(rows).map(([k, r]) => [k, { qty: 0, onHand: 0, priceChf: null, ...r }]));
 
 describe("warehouse counts over the Shopify location copy", () => {
-  it("replace: the warehouse count is the on-hand quantity; other shops keep theirs; unknown barcodes are untouched", () => {
-    const base = shop({ "0196149312345": { qty: 3, bussignyQty: 2 }, "999": { qty: 4, bussignyQty: 4 } });
-    const out = overlayWarehouseStock(base, ["0196149312345", "999", "4066749735470"], entries({ "196149312345": { qty: 5, onHand: 5 }, "4066749735470": { qty: 1, onHand: 1, priceChf: 180 } }), {
+  it("replace: the warehouse alone; other shops, stale copy rows and unknown barcodes count for nothing", () => {
+    const base = shop({ "0196149312345": { qty: 3, bussignyQty: 2 }, "999": { qty: 4, bussignyQty: 4 }, "555": { qty: 1, bussignyQty: 0 } });
+    const out = overlayWarehouseStock(base, ["0196149312345", "999", "555", "4066749735470"], entries({ "196149312345": { qty: 5, onHand: 5 }, "4066749735470": { qty: 1, onHand: 1, priceChf: 180 } }), {
       combine: "replace",
       route48h: true,
     });
-    expect(out.get("0196149312345")).toMatchObject({ qty: 6, bussignyQty: 5, warehouseQty: 5, route48h: true, warehousePriceChf: null });
+    expect(out.get("0196149312345")).toMatchObject({ qty: 5, bussignyQty: 5, warehouseQty: 5, route48h: true, warehousePriceChf: null, withoutWarehouse: null });
     expect(out.get("4066749735470")).toMatchObject({ qty: 1, bussignyQty: 1, warehouseQty: 1, route48h: true, warehousePriceChf: 180 });
-    expect(out.get("999")).toBe(base.get("999"));
+    expect(out.has("999")).toBe(false);
+    expect(out.has("555")).toBe(false);
+    expect(out.size).toBe(2);
     expect(base.get("0196149312345")?.bussignyQty).toBe(2);
   });
 
-  it("the warehouse saying none left wins over an older Shopify count", () => {
+  it("the warehouse saying none left wins over any Shopify count", () => {
     const out = overlayWarehouseStock(shop({ "196149312345": { qty: 2, bussignyQty: 2 } }), ["196149312345"], entries({ "196149312345": { qty: 0, onHand: 1 } }), { combine: "replace", route48h: true });
     expect(out.has("196149312345")).toBe(false);
     const withShop = overlayWarehouseStock(shop({ "196149312345": { qty: 3, bussignyQty: 2 } }), ["196149312345"], entries({ "196149312345": { qty: 0 } }), { combine: "replace", route48h: true });
-    expect(withShop.get("196149312345")).toMatchObject({ qty: 1, bussignyQty: 0, warehouseQty: 0, route48h: false });
+    expect(withShop.has("196149312345")).toBe(false);
   });
 
   it("max and add are there for a stock that is not counted twice / is counted apart", () => {
@@ -120,11 +122,10 @@ describe("our pair or the elected offer (cheapest in-stock offer wins, ours on t
       expect(row?.route48h).toBe(true);
     });
 
-    it("the elected offer wins: the Shopify row from before the overlay, no warehouse price, quantity or route", () => {
+    it("the elected offer wins: no physical row at all (the old Shopify count is not ours), no warehouse price, quantity or route", () => {
       const row = physicalAfterElection(overlay, elected(150, true));
-      expect(row).toBe(base);
+      expect(row).toBeUndefined();
       expect(warehouseOfferTerms(row)).toEqual({ qty: 0, priceChf: null });
-      expect(row?.route48h).toBeUndefined();
       expect(offerStockWithWarehouse(0, row)).toBe(0);
     });
 
@@ -135,7 +136,7 @@ describe("our pair or the elected offer (cheapest in-stock offer wins, ours on t
       expect(inStock).not.toHaveBeenCalled();
       const seen = vi.fn(() => true);
       physicalAfterElection(overlay, { priceChf: () => 150, inStock: seen });
-      expect(seen).toHaveBeenCalledWith(base);
+      expect(seen).toHaveBeenCalledWith(undefined);
     });
 
     it("no Shopify row before the overlay: the elected offer wins with no physical row at all", () => {

@@ -94,6 +94,12 @@ export function realShopifyWriter(): ShopifyWriter {
     async syncProducts(productIds: string[]): Promise<void> {
       for (const id of productIds) await syncPhysicalInStockMetafieldForProduct(id);
     },
+
+    async zeroBussigny(v): Promise<void> {
+      await setInventoryQuantity({ inventoryItemId: v.inventoryItemId, locationId: bussigny.id, quantity: 0 });
+      await upsertLocationStockRow(bussigny, { shopifyVariantId: v.variantId, inventoryItemId: v.inventoryItemId, sku: null, gtin: null, available: 0 }).catch(() => undefined);
+      await setFlags(v.variantId, { delivery48h: false, priceLocked: false, owner: null });
+    },
   };
 }
 
