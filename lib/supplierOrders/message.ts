@@ -1,3 +1,5 @@
+import { splitSizeFromName } from "./sizeInName";
+
 /**
  * The message a person pastes into WhatsApp to pass a supplier order, and the wa.me link that opens WhatsApp with
  * it. Pure: the app never sends anything itself; WhatsApp opens with the text and the person presses send.
@@ -40,7 +42,9 @@ export function groupForMessage(lines: MessageLine[]): MessageGroup[] {
   for (const line of lines) {
     if (line.status === "CANCELLED") continue;
     const quantity = Math.floor(Number(line.quantity));
-    const name = squash(line.productName);
+    // Galaxus writes the size only in the name, "Ugg Classic Ultra Mini (38)": the size goes to its place.
+    const split = splitSizeFromName(line.productName, line.sizeLabel);
+    const name = split.productName;
     if (!name || !Number.isFinite(quantity) || quantity <= 0) continue;
     const sku = squash(line.sku) || null;
     const key = `${name.toLowerCase()}|${(sku ?? "").toLowerCase()}`;
@@ -49,7 +53,7 @@ export function groupForMessage(lines: MessageLine[]): MessageGroup[] {
       group = { productName: name, sku, quantity: 0, sizes: [], bySize: new Map() };
       groups.set(key, group);
     }
-    const size = squash(line.sizeLabel) || null;
+    const size = split.sizeLabel;
     const sizeKey = (size ?? "").toLowerCase();
     const known = group.bySize.get(sizeKey);
     if (known) known.quantity += quantity;

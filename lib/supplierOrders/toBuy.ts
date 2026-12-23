@@ -6,6 +6,7 @@ import { describeUnits, isOurSupply } from "@/lib/orderbook/todo";
 import { CHANNEL_LABEL, type Channel } from "@/lib/orderbook/types";
 import { styleCodes } from "./orders";
 import type { PoStatus } from "./types";
+import { splitSizeFromName } from "./sizeInName";
 import { linksToOrder, stateText } from "./unitWords";
 
 /**
@@ -91,7 +92,7 @@ export async function listToBuy(db: PrismaClient, now: Date = new Date()): Promi
     const key = productKey(u);
     let g = groups.get(key);
     if (!g) {
-      g = { key, productName: u.productName, sizeLabel: u.sizeLabel, gtin: u.gtin, styleCode: null, imageUrl: u.imageUrl, express: false, oldestOrderedAt: u.orderedAt.toISOString(), units: [] };
+      g = { key, ...splitSizeFromName(u.productName, u.sizeLabel), gtin: u.gtin, styleCode: null, imageUrl: u.imageUrl, express: false, oldestOrderedAt: u.orderedAt.toISOString(), units: [] };
       groups.set(key, g);
     }
     if (!g.imageUrl && u.imageUrl) g.imageUrl = u.imageUrl;
