@@ -153,4 +153,14 @@ describe("usSizeTilePattern (Li-Ning picker has US M tiles only)", () => {
     expect(usSizeTilePattern("9.5").test("US M 9\n\n75 CHF")).toBe(false);
     expect(usSizeTilePattern("M 9.5").test("US M 9.5\n\n72 CHF")).toBe(true);
   });
+
+  it("women's token 9W clicks US W 9 only (NB 990v5 W, 23.12)", () => {
+    const re = usSizeTilePattern("9W");
+    expect(re.test("US W 9\n\n185 CHF")).toBe(true);
+    expect(re.test("US W 9\n\nOffre")).toBe(true);
+    expect(re.test("US W 9.5\n\nOffre")).toBe(false);
+    expect(re.test("US W 9 2E Wide\n\n215 CHF")).toBe(false);
+    expect(re.test("US M 9\n\n150 CHF")).toBe(false);
+    expect(re.test("US W 19\n\n150 CHF")).toBe(false);
+  });
 });
