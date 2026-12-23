@@ -146,7 +146,15 @@ export type SavActionDeps = {
    * Refund a received Shopify return through the return itself (the return flow of the ops console: it is
    * processed and closed in Shopify, its file is marked refunded). Throws with a status on refusal.
    */
-  refundReturn: (input: { id: string; method: "original" | "store_credit"; amount: number; reason: string; by: string }) => Promise<{ ok: boolean; shopifyStatus?: string | null }>;
+  refundReturn: (input: { id: string; method: "original" | "store_credit"; amount: number; reason: string; by: string; notifyCustomer?: boolean }) => Promise<{ ok: boolean; shopifyStatus?: string | null }>;
+  /**
+   * The shop's own mail for a refunded return (lib/sav/returnMail.ts), in the customer's language. When `ready()`,
+   * Shopify's refund notification is switched off and this mail goes instead. Absent: Shopify notifies as before.
+   */
+  returnMail?: {
+    ready: () => boolean;
+    send: (to: string, facts: import("./returnMail").ReturnRefundedFacts, language: "fr" | "de" | "en") => Promise<{ sent: boolean; reason?: string }>;
+  };
   /** Close a received Shopify return without money back (returnClose, file rejected, SAV task closed). Throws with a status on refusal. */
   refuseReturn: (input: { id: string; reason: string; by: string }) => Promise<{ ok: boolean }>;
   /**
@@ -1039,6 +1047,8 @@ export function createSavActions(deps: SavActionDeps) {
     };
 
     let result: Record<string, unknown> = {};
+    /** True when the shop's own mail tells the customer about this return refund (Shopify's notification is then off). */
+    let ownReturnMail = false;
     let message: string;
     const staffNote = [`SAV (${role})`, note].filter(Boolean).join(" : ");
     try {
@@ -1098,6 +1108,7 @@ export function createSavActions(deps: SavActionDeps) {
                 : "avoir";
         const apart = split && split.bonus > 0 ? ` ; ${split.refund.toFixed(2)} remboursés par le retour, bonus de ${split.bonus.toFixed(2)} crédité à part` : "";
         let res: { ok: boolean; shopifyStatus?: string | null };
+        ownReturnMail = input.notifyCustomer !== false && Boolean(file.customer.email) && Boolean(deps.returnMail?.ready());
         try {
           res = await deps.refundReturn({
             id: p.returnFile.id,
@@ -1105,6 +1116,7 @@ export function createSavActions(deps: SavActionDeps) {
             amount: refunded,
             reason: `Règle de retour du 9.12.2026 : ${rule}${apart} (fiche SAV${note ? ` : ${note}` : ""})`,
             by: role === "admin" ? "Admin (fiche SAV)" : "SAV (fiche)",
+            notifyCustomer: !ownReturnMail,
           });
         } catch (err) {
           const status = typeof (err as { status?: unknown })?.status === "number" ? (err as { status: number }).status : null;
@@ -1182,6 +1194,20 @@ export function createSavActions(deps: SavActionDeps) {
         credited = split.refund;
         message = `Remboursement en avoir de ${money(split.refund)} fait. Le bonus de ${money(split.bonus)} n'a pas été crédité : ${bonus.error ?? "le reprendre avec « Réessayer le bonus »."}`;
       }
+    }
+
+    // The customer's mail for a refunded return: one per case (card, store credit with its bonus), in his language.
+    if (ownReturnMail && deps.returnMail && file.customer.email) {
+      const storeCredit = p.preview.mode === "RETURN_STORE_CREDIT";
+      const bonusPaid = storeCredit && bonus?.status === "DONE" && split ? split.bonus : 0;
+      const sent = await deps.returnMail
+        .send(
+          file.customer.email,
+          { kind: storeCredit ? "store_credit" : "card", orderName: p.preview.orderName, firstName: file.customer.firstName, amount: storeCredit ? credited : p.preview.amount, bonus: bonusPaid, currency: p.preview.currency },
+          file.language
+        )
+        .catch((err) => ({ sent: false, reason: (err as Error)?.message }));
+      if (!sent.sent) message += " Le mail de confirmation au client n'est pas parti : lui écrire depuis le ticket.";
     }
 
     if (p.preview.mode === "RETURN_REFUSE") {

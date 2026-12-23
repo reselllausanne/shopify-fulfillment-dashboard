@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { mockShopifyGraphQL, prismaMock, mockGenerateShopifyReturnLabel } = vi.hoisted(() => ({
+const { mockShopifyGraphQL, prismaMock, mockGenerateShopifyReturnLabel, mockSendReturnMail } = vi.hoisted(() => ({
   mockShopifyGraphQL: vi.fn(),
+  mockSendReturnMail: vi.fn().mockResolvedValue({ sent: false, reason: "test" }),
   prismaMock: {
     marketplaceReturn: {
       upsert: vi.fn(),
@@ -20,6 +21,18 @@ vi.mock("@/app/lib/prisma", () => ({
 
 vi.mock("@/shopify/returns/label", () => ({
   generateShopifyReturnLabel: (...args: any[]) => mockGenerateShopifyReturnLabel(...args),
+  frankingLicenseForLabelMode: (mode: string) => {
+    if (mode !== "standard_license") return undefined;
+    const standard = String(process.env.SWISS_POST_FRANKING_LICENSE || "").trim();
+    if (!standard) throw new Error("SWISS_POST_FRANKING_LICENSE is not set");
+    return standard;
+  },
+}));
+
+// The customer mail never leaves in tests: the sender is a mock (builders stay real).
+vi.mock("@/lib/sav/returnMail", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/sav/returnMail")>()),
+  sendReturnMail: (...args: any[]) => mockSendReturnMail(...args),
 }));
 
 import {

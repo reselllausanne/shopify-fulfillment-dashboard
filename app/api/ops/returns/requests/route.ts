@@ -38,9 +38,9 @@ export async function GET(req: NextRequest) {
 }
 
 /**
- * One decision by a person. accept: approve on Shopify, return opened here. Voluntary return: the customer buys his
- * label at the Post (Shopify e-mails him the instructions); defect / wrong item: our Swiss Post label. `labelMode`
- * overrides that default.
+ * One decision by a person. accept: approve on Shopify, return opened here. Card refund on a voluntary return: the
+ * Post return label, the customer pays at the counter; store credit, defect or wrong item: our prepaid label. The
+ * customer gets our mail for his case (lib/sav/returnMail.ts). `labelMode` overrides the default label.
  * decline: Shopify refuses the request and e-mails the customer the note.
  */
 export async function POST(req: NextRequest) {
@@ -53,7 +53,7 @@ export async function POST(req: NextRequest) {
     if (action === "accept") {
       const publicBaseUrl =
         String(process.env.RETURNS_PUBLIC_BASE_URL || "").trim() || String(new URL(req.url).origin || "").trim();
-      const labelMode = ["none", "return_license"].includes(body?.labelMode) ? (body.labelMode as "none" | "return_license") : undefined;
+      const labelMode = ["none", "return_license", "standard_license"].includes(body?.labelMode) ? (body.labelMode as "none" | "return_license" | "standard_license") : undefined;
       const r = await acceptRequestedShopifyReturn(returnId, { publicBaseUrl, labelMode });
       return NextResponse.json({ ok: true, name: r.name, tracking: r.returnTrackingNumber ?? null, labelMode: r.labelMode ?? null });
     }

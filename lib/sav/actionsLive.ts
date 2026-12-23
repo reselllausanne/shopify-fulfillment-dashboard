@@ -3,6 +3,7 @@ import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { completeUndeliverableReturnFile, refundShopifyReturn, refuseShopifyReturn } from "@/shopify/returns/opsReturnFlow";
 import { createSavActions, isSavActionsEnabled } from "./actions";
 import { loadOrderFiles } from "./orderFile";
+import { buildReturnRefundedMail, returnMailReady, sendReturnMail } from "./returnMail";
 
 /**
  * The SAV actions wired to the real shop, the live order file and the owner's notifications. A return is refunded
@@ -19,4 +20,5 @@ export const savActions = createSavActions({
   refundReturn: (input) => refundShopifyReturn(input),
   refuseReturn: (input) => refuseShopifyReturn(input),
   completeReturnFile: (input) => completeUndeliverableReturnFile(input),
+  returnMail: { ready: () => returnMailReady(), send: (to, facts, language) => sendReturnMail(to, buildReturnRefundedMail(facts, language)) },
 });

@@ -3,7 +3,7 @@ import { prisma } from "@/app/lib/prisma";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { assertNoErrors, refundInput, resolveReturnReasonDefinitionId, suggestedOutcome } from "@/shopify/returns/customerNativeExchange";
 import { sortSizesForExchange } from "@/shopify/returns/exchangeSizeOrder";
-import { generateShopifyReturnLabel } from "@/shopify/returns/label";
+import { frankingLicenseForLabelMode, generateShopifyReturnLabel } from "@/shopify/returns/label";
 import { ORIGINAL_PAYMENT_REFUND_MAX_CHF } from "@/shopify/returns/refundPreference";
 import { exchangeSplit, type ExchangeSplit } from "@/shopify/returns/exchangeOffer";
 import { mailLanguageFromEmailDomain, mailLanguageFromLocale } from "@/app/lib/mailer/language";
@@ -361,11 +361,13 @@ export async function convertReturnToExchange(input: { fileId: string; variantId
         }
       : null;
 
-  // The label of the old return: put back on the new one. None (the customer was to buy it): a prepaid one.
-  const oldDelivery = old.reverseFulfillmentOrders.nodes.flatMap((rfo) => rfo.reverseDeliveries?.nodes ?? []).find((d) => d.deliverable?.label?.publicFileUrl) ?? null;
-  const labelUrl = oldDelivery?.deliverable?.label?.publicFileUrl ?? raw.reverseDelivery?.labelPublicFileUrl ?? raw.generatedLabel?.url ?? null;
-  const tracking = oldDelivery?.deliverable?.tracking?.number ?? row.returnLabelNumber ?? null;
-  const trackingUrl = oldDelivery?.deliverable?.tracking?.url ?? raw.reverseDelivery?.trackingUrl ?? null;
+  // The label of the old return is put back on the new one only when it was prepaid (our shipping licence). The Post
+  // return label of a card refund is paid by the customer at the counter: an exchange gets a prepaid one instead.
+  const oldPrepaid = obj(raw.form).labelMode === "standard_license";
+  const oldDelivery = oldPrepaid ? old.reverseFulfillmentOrders.nodes.flatMap((rfo) => rfo.reverseDeliveries?.nodes ?? []).find((d) => d.deliverable?.label?.publicFileUrl) ?? null : null;
+  const labelUrl = oldPrepaid ? oldDelivery?.deliverable?.label?.publicFileUrl ?? raw.reverseDelivery?.labelPublicFileUrl ?? raw.generatedLabel?.url ?? null : null;
+  const tracking = oldPrepaid ? oldDelivery?.deliverable?.tracking?.number ?? row.returnLabelNumber ?? null : null;
+  const trackingUrl = oldPrepaid ? oldDelivery?.deliverable?.tracking?.url ?? raw.reverseDelivery?.trackingUrl ?? null : null;
 
   const reasonId = line.returnReasonDefinition?.id ?? (await resolveReturnReasonDefinitionId("OTHER"));
   const at = new Date();
@@ -402,7 +404,7 @@ export async function convertReturnToExchange(input: { fileId: string; variantId
     if (!rfo) throw new Error("pas de retour à expédier sur Shopify");
     if (!label.url) {
       const base = String(input.publicBaseUrl || process.env.RETURNS_PUBLIC_BASE_URL || "").trim();
-      const made = await generateShopifyReturnLabel({ reference: created.name || old.order.name, publicBaseUrl: base });
+      const made = await generateShopifyReturnLabel({ reference: created.name || old.order.name, publicBaseUrl: base, frankingLicenseOverride: frankingLicenseForLabelMode("standard_license") });
       label = { url: made.labelPublicUrl, tracking: made.trackingNumber, trackingUrl: made.trackingUrl, key: made.labelKey, storage: made.labelStorageUrl, sentNow: true };
     }
     await mutate("reverseDeliveryCreateWithShipping", REVERSE_DELIVERY_CREATE, { rfo, labelFileUrl: label.url, trackingNumber: label.tracking, trackingUrl: label.trackingUrl, notifyCustomer: label.sentNow }, (d) => d?.reverseDeliveryCreateWithShipping);
@@ -439,7 +441,7 @@ export async function convertReturnToExchange(input: { fileId: string; variantId
         return: { id: created.id, name: created.name, status: created.status, createdAt: old.createdAt ?? raw.return?.createdAt ?? null },
         reverseFulfillmentOrderId: rfo,
         reverseDelivery: { ...(obj(raw.reverseDelivery)), labelPublicFileUrl: label.url, trackingNumber: label.tracking, trackingUrl: label.trackingUrl },
-        form: { ...obj(raw.form), labelMode: "return_license" },
+        form: { ...obj(raw.form), labelMode: "standard_license" },
       } as Prisma.InputJsonValue,
       auditLogJson: pushAudit(row.auditLogJson, { at: at.toISOString(), step: "exchange_converted", ok: true, by: input.by, from: old.id, to: created.id, variant: variant.id, delta, offered: split.offered, labelReused: !label.sentNow, labelError }),
     },
