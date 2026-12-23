@@ -9,7 +9,8 @@ import {
   parseRefundChoiceFromNote,
   type CustomerRefundChoice,
 } from "@/shopify/returns/refundPreference";
-import { generateShopifyReturnLabel } from "@/shopify/returns/label";
+import { generateShopifyReturnLabel, generateUnpaidReturnLabel } from "@/shopify/returns/label";
+import { REVERSE_DELIVERY_UNPAID_MUTATION } from "@/shopify/returns/unpaidReverseDelivery";
 import {
   fetchShopifyReturnLineItems,
   mergeReturnLineItemsForStorage,
@@ -947,6 +948,24 @@ export async function acceptRequestedShopifyReturn(
 
   const refundChoice = refundChoiceOfLines(lineItems);
   const labelMode: ReturnLabelMode = options.labelMode ?? defaultLabelModeOfLines(lineItems);
+  const publicBaseUrl = String(options.publicBaseUrl || "").trim();
+
+  // Card refund (rule of 2026-12-20): the customer pays the postage, we send him a label with our address to frank
+  // at the Post. Made before the approval: if it fails, Shopify's own "approved" e-mail goes out as before.
+  let unpaidLabel: Awaited<ReturnType<typeof generateUnpaidReturnLabel>> | null = null;
+  if (labelMode === "none") {
+    try {
+      unpaidLabel = await generateUnpaidReturnLabel({
+        reference: requestedReturn.name || requestedReturn.order?.name || normalizedReturnId,
+        publicBaseUrl,
+      });
+    } catch (err) {
+      console.error("[RETURN_LABEL] unpaid label failed, Shopify notifies without it", {
+        returnId: normalizedReturnId,
+        error: err instanceof Error ? err.message : err,
+      });
+    }
+  }
 
   const approveResult = await shopifyGraphQL<{
     returnApproveRequest: {
@@ -967,7 +986,7 @@ export async function acceptRequestedShopifyReturn(
       userErrors: ShopifyReturnUserError[];
     };
   }>(RETURN_APPROVE_MUTATION, {
-    input: { id: normalizedReturnId, notifyCustomer: labelMode === "none" },
+    input: { id: normalizedReturnId, notifyCustomer: labelMode === "none" && !unpaidLabel },
   });
 
   if (approveResult.errors?.length) {
@@ -1029,7 +1048,6 @@ export async function acceptRequestedShopifyReturn(
     );
   }
 
-  const publicBaseUrl = String(options.publicBaseUrl || "").trim();
   let label: Awaited<ReturnType<typeof generateShopifyReturnLabel>> | null = null;
   let reverseDelivery: {
     id?: string | null;
@@ -1085,8 +1103,28 @@ export async function acceptRequestedShopifyReturn(
       );
     }
   }
+  if (unpaidLabel) {
+    const unpaidResult = await shopifyGraphQL<{
+      reverseDeliveryCreateWithShipping: {
+        reverseDelivery?: { id?: string | null; deliverable?: { label?: { publicFileUrl?: string | null } | null } | null } | null;
+        userErrors: ShopifyReturnUserError[];
+      };
+    }>(REVERSE_DELIVERY_UNPAID_MUTATION, {
+      reverseFulfillmentOrderId,
+      labelFileUrl: unpaidLabel.labelPublicUrl,
+      notifyCustomer: true,
+    });
+    if (unpaidResult.errors?.length) {
+      throw new ShopifyReturnRequestError("SERVER_ERROR", "Shopify reverseDeliveryCreateWithShipping failed", 502, unpaidResult.errors);
+    }
+    assertNoReturnUserErrors("reverseDeliveryCreateWithShipping", unpaidResult.data?.reverseDeliveryCreateWithShipping?.userErrors);
+    reverseDelivery = unpaidResult.data?.reverseDeliveryCreateWithShipping?.reverseDelivery ?? null;
+    if (!reverseDelivery?.id) {
+      throw new ShopifyReturnRequestError("SERVER_ERROR", "Reverse delivery was not created", 502);
+    }
+  }
   const labelPublicFileUrl =
-    reverseDelivery?.deliverable?.label?.publicFileUrl || label?.labelPublicUrl || null;
+    reverseDelivery?.deliverable?.label?.publicFileUrl || label?.labelPublicUrl || unpaidLabel?.labelPublicUrl || null;
   const labelTrackingNumber =
     reverseDelivery?.deliverable?.tracking?.number || label?.trackingNumber || null;
   const labelTrackingUrl =
@@ -1137,6 +1175,8 @@ export async function acceptRequestedShopifyReturn(
           mimeType: label.mimeType,
         }
       : null,
+    // The label the customer franks himself (card refund): never a prepaid one, so an exchange later makes its own.
+    unpaidLabel: unpaidLabel ? { key: unpaidLabel.labelKey, url: unpaidLabel.labelPublicUrl } : null,
     source: "shopify_return_request_accept",
     // What the customer asked for on the portal: the SAV credits / refunds accordingly (fees and bonus: lib/sav).
     form: { labelMode, refundChoice },
@@ -1206,6 +1246,8 @@ export async function acceptRequestedShopifyReturn(
               step: "customer_pays_return_label",
               ok: true,
               reverseFulfillmentOrderId,
+              unpaidLabelUrl: unpaidLabel?.labelPublicUrl ?? null,
+              reverseDeliveryId: reverseDelivery?.id ?? null,
             },
       ],
     },

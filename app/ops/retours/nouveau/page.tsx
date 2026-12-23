@@ -236,7 +236,9 @@ function NewReturn() {
           <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">
             Commande {lookup.orderName}, {selected.length > 1 ? `${selected.length} articles` : "1 article"}.{" "}
             {labelMode === "none"
-              ? "Shopify a envoyé les instructions de retour au client."
+              ? created.returnLabelUrl
+                ? "Le client a reçu par mail l'étiquette à notre adresse, à affranchir lui-même à la Poste."
+                : "Shopify a envoyé les instructions de retour au client."
               : "Shopify a envoyé l'étiquette et le suivi au client par mail."}
           </p>
           {created.returnTrackingNumber && (
