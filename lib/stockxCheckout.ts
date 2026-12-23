@@ -278,25 +278,25 @@ async function resolveBuyPageSizeGrid(
     // innerText keeps the newline between "EU 38" and the price (FR: "76 CHF", EN: "CHF 76"),
     // so "EU 38" never matches "EU 38.5" / "EU 3876 CHF" by accident.
     const marked = await page
+      // A real function: a string evaluate ignores its argument, so srcs was undefined and no tile
+      // was ever marked (NB 990v5 W, 23.12).
       .evaluate(
-        `({ srcs }) => {
+        (srcs: string[]) => {
           const res = srcs.map((s) => new RegExp(s, "i"));
           const nodes = Array.from(document.querySelectorAll("button,[role=option],[role=radio],[role=button],li,label,a,div,span"));
           // First pattern with a hit wins (EU tile, then the US tile when the product has no EU tab).
-          let hits = [];
+          let hits: Element[] = [];
           for (const re of res) {
-            hits = nodes.filter((n) => re.test(((n).innerText || "").trim()));
+            hits = nodes.filter((n) => re.test(((n as HTMLElement).innerText || "").trim()));
             if (hits.length) break;
           }
-          hits.sort((a, b) => (a.innerText || "").length - (b.innerText || "").length);
+          hits.sort((a, b) => ((a as HTMLElement).innerText || "").length - ((b as HTMLElement).innerText || "").length);
           document.querySelectorAll("[data-pw-size-tile]").forEach((n) => n.removeAttribute("data-pw-size-tile"));
           if (!hits[0]) return false;
           hits[0].setAttribute("data-pw-size-tile", "1");
           return true;
-        }`,
-        {
-          srcs: [euSizeTilePattern(size).source, ...(sizeUsToken ? [usSizeTilePattern(sizeUsToken).source] : [])],
-        }
+        },
+        [euSizeTilePattern(size).source, ...(sizeUsToken ? [usSizeTilePattern(sizeUsToken).source] : [])]
       )
       .catch(() => false);
     if (marked) {
@@ -414,19 +414,18 @@ async function selectSizeEuOrUs(
       // DOM evaluate fallback. Apparel tiles are often a plain div/span, not a button.
       const clicked = await page
         .evaluate(
-          `({ letter }) => {
-            const re = new RegExp("^(US\\\\s*)?" + letter + "$", "i");
+          (letter: string) => {
+            const re = new RegExp("^(US\\s*)?" + letter + "$", "i");
             const nodes = Array.from(document.querySelectorAll("button,a,div,span,li,label,p"));
-            const hits = nodes.filter((n) => re.test(((n.textContent || "").replace(/\\s+/g, " ").trim())));
+            const hits = nodes.filter((n) => re.test((n.textContent || "").replace(/\s+/g, " ").trim()));
             hits.sort((a, b) => (a.textContent || "").length - (b.textContent || "").length);
-            const n = hits[0];
-            if (!n) return false;
-            const el = n;
+            const el = hits[0] as HTMLElement | undefined;
+            if (!el) return false;
             if (typeof el.click === "function") el.click();
             el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
             return true;
-          }`,
-          { letter }
+          },
+          letter
         )
         .catch(() => false);
       if (clicked) {
