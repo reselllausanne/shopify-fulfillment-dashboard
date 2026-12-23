@@ -42,7 +42,7 @@ import {
   type PhysicalStockRow,
 } from "@/shopify/inventory/physicalAvailability";
 import { loadGalaxusPhysicalStockByGtin } from "@/lib/warehouseChannelStock/feedOverlay";
-import { physicalAfterElection, assortmentBlockWithWarehouse } from "@/lib/warehouseChannelStock/feedRules";
+import { physicalAfterElection, assortmentBlockWithWarehouse, ownOfferBlockedForWarehouse } from "@/lib/warehouseChannelStock/feedRules";
 import { resolveGalaxusRowPriceExVat } from "@/galaxus/exports/offerRowPrice";
 import {
   formatGalaxusStockMoqFields,
@@ -73,6 +73,7 @@ import {
   buildStxSizePriceMedianIndex,
   createGalaxusAssortmentStats,
   galaxusAssortmentBlockReasonForCandidate,
+  warehousePairLiftsAssortmentBlock,
   galaxusAssortmentStatsHeaderValue,
 } from "@/galaxus/exports/assortmentPolicy";
 import {
@@ -548,10 +549,14 @@ export async function GET(request: Request) {
       }
       return;
     }
+    const rawAssortmentBlock = galaxusAssortmentBlockReasonForCandidate(candidate, stxSizeMedianIndex);
     const assortmentBlock = assortmentBlockWithWarehouse(
-      galaxusAssortmentBlockReasonForCandidate(candidate, stxSizeMedianIndex),
-      physicalByGtin.get(String(candidate?.mapping?.gtin ?? "").trim())
+      rawAssortmentBlock,
+      physicalByGtin.get(String(candidate?.mapping?.gtin ?? "").trim()),
+      warehousePairLiftsAssortmentBlock
     );
+    // Our pair lifted a block on the row's own offer (supplier switched off…): only our pair may be published.
+    const ownOfferBlocked = ownOfferBlockedForWarehouse(rawAssortmentBlock, assortmentBlock);
     // Blocked rows stay in master/specs but are omitted from stock + offer.
     if (assortmentBlock) {
       assortmentStats[assortmentBlock] += 1;
@@ -656,7 +661,7 @@ export async function GET(request: Request) {
     // than our pair; otherwise the warehouse quantity and 2-day route apply.
     const physical = physicalAfterElection(gtinKey ? physicalByGtin.get(gtinKey) : undefined, {
       priceChf: () => resolveGalaxusRowPriceExVat(candidate),
-      inStock: (shopRow) => publishFor(shopRow).stockBeforeRoute > 0,
+      inStock: (shopRow) => !ownOfferBlocked && publishFor(shopRow).stockBeforeRoute > 0,
     });
     const published = publishFor(physical);
     let stock = published.stock;

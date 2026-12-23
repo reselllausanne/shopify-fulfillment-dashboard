@@ -127,6 +127,27 @@ describe("decideWarehouseCatalog", () => {
     expect(d.liveKey).toBe(`STX_${GTIN}`);
   });
 
+  it("an old REI_ or WEL_ record Galaxus has keeps the barcode; NER_, EXL_ and WEL Pokémon never do", () => {
+    const rei = decideWarehouseCatalog({ ...base, article: article(), siblings: [sibling({ supplierVariantId: `rei_${GTIN}`, providerKey: `REI_${GTIN}`, supplierKey: "rei", galaxusKnown: true })] });
+    expect(rei.state).toBe("LIVE");
+    expect(rei.liveKey).toBe(`REI_${GTIN}`);
+    expect(rei.whs).toBeNull();
+    for (const s of [
+      sibling({ supplierVariantId: `ner_${GTIN}`, providerKey: `NER_${GTIN}`, supplierKey: "ner", galaxusSold: 3 }),
+      sibling({ supplierVariantId: `exl_${GTIN}`, providerKey: `EXL_${GTIN}`, supplierKey: "exl", galaxusSold: 3 }),
+      sibling({ supplierVariantId: `wel_${GTIN}`, providerKey: `WEL_${GTIN}`, supplierKey: "wel", galaxusKnown: true, name: "Pokémon TCG Binder", brand: "The Pokemon Company" }),
+    ]) {
+      // Never their key; the Pokémon title then also makes the article a card (blocked on its own).
+      expect(decideWarehouseCatalog({ ...base, article: article(), siblings: [s] }).liveKey ?? null).toBeNull();
+    }
+  });
+
+  it("a StockX key wins over an old supplier record, unless only the supplier key sold", () => {
+    const rei = (over: Partial<SiblingRow> = {}) => sibling({ supplierVariantId: `rei_${GTIN}`, providerKey: `REI_${GTIN}`, supplierKey: "rei", galaxusKnown: true, ...over });
+    expect(decideWarehouseCatalog({ ...base, article: article(), siblings: [rei(), sibling({ galaxusKnown: true })] }).liveKey).toBe(`STX_${GTIN}`);
+    expect(decideWarehouseCatalog({ ...base, article: article(), siblings: [rei({ galaxusSold: 2 }), sibling({ galaxusKnown: true })] }).liveKey).toBe(`REI_${GTIN}`);
+  });
+
   it("a key Galaxus never received nor sold, or a partner key Galaxus knows, does not keep the barcode", () => {
     for (const s of [
       sibling({ galaxusSold: 0 }),

@@ -1,6 +1,7 @@
 import { galaxusAssortmentBlockReason, isWarehouseAllGoodsEnabled, type GalaxusAssortmentBlockReason } from "@/galaxus/exports/assortmentPolicy";
 import { isWarehouseSupplier, warehouseProviderKey, warehouseSupplierVariantId, WAREHOUSE_SUPPLIER_KEY } from "@/galaxus/exports/warehouseSupplier";
 import { isValidGtin } from "@/galaxus/exports/feedValidation";
+import { isWarehouseCarrierSupplierKey } from "@/galaxus/exports/warehouseCarrierKeys";
 import { SKIP_REASONS } from "@/lib/warehouseChannelStock/plan";
 import { classifyGalaxusProductKind, WAREHOUSE_KIND_PREFIX } from "@/galaxus/exports/productClassification";
 import { SNEAKER_DEFAULT_SUPPLIERS, type GalaxusProductKind } from "@/galaxus/exports/galaxusCategoryPaths";
@@ -176,23 +177,31 @@ export function isLiveRow(r: Pick<SiblingRow, "inMaster" | "inOffer" | "stockQty
 }
 
 /**
- * A StockX row Galaxus already has: it sold under it, or it received it in an earlier price/stock file. Since
- * ~11.09.2026 Galaxus no longer activates a record it creates (a new WHS_ key stays an empty record, "not present in
- * the Assortment defining file"), while an older record activates again as soon as it is back in the file. So such a
- * row keeps the barcode even when our own row had taken it: our pairs ride on its key (feedOverlay), as for a live
- * row. A newer StockX record is no worse than a new WHS_ one (neither activates). StockX only: an order on that key
- * still ships from our shelf (the buyer skips a barcode we hold); a partner key (NER_, REI_…) routes orders elsewhere.
+ * A row Galaxus already has: it sold under it, or it received it in an earlier price/stock file. Since ~11.09.2026
+ * Galaxus no longer activates a record it creates (a new WHS_ key stays an empty record, "not present in the
+ * Assortment defining file"), while an older record activates again as soon as it is back in the file. So such a row
+ * keeps the barcode even when our own row had taken it: our pairs ride on its key (feedOverlay), as for a live row.
+ * A newer record is no worse than a new WHS_ one (neither activates).
+ * StockX keys, and the old keys of plain dropship suppliers (REI_, WEL_: an order on them ships from our shelf
+ * when our pair was the one published, see galaxus/orders/warehouseCarrierLines). Never NER_ (partner portal and
+ * payouts) nor a WEL Pokémon row (never sent to Galaxus).
  */
 export function isKnownGalaxusCarrier(
-  r: Pick<SiblingRow, "supplierVariantId" | "providerKey" | "mappingGtin" | "price" | "galaxusSold" | "galaxusKnown">
+  r: Pick<SiblingRow, "supplierVariantId" | "providerKey" | "mappingGtin" | "price" | "galaxusSold" | "galaxusKnown" | "name" | "brand">
 ): boolean {
-  return (
-    /^stx/i.test(r.supplierVariantId) &&
-    /^STX_/i.test(String(r.providerKey ?? "")) &&
-    ((r.galaxusSold ?? 0) > 0 || r.galaxusKnown === true) &&
-    (r.price ?? 0) > 0 &&
-    isValidGtin(String(r.mappingGtin ?? ""))
-  );
+  const stx = /^stx/i.test(r.supplierVariantId) && /^STX_/i.test(String(r.providerKey ?? ""));
+  const supplier = isWarehouseCarrierSupplierKey(r.providerKey);
+  if (!stx && !supplier) return false;
+  // Same test as galaxus/exports/welFeedOmit (kept out of this pure module: that file reads the database).
+  if (/^WEL_/i.test(String(r.providerKey ?? "")) && /pok[eé]mon/i.test(`${r.name ?? ""} ${r.brand ?? ""}`)) return false;
+  return ((r.galaxusSold ?? 0) > 0 || r.galaxusKnown === true) && (r.price ?? 0) > 0 && isValidGtin(String(r.mappingGtin ?? ""));
+}
+
+/** Among the rows Galaxus already has: one it sold under first, then StockX (orders follow the barcode), then the rest. */
+export function pickKnownGalaxusCarrier<R extends Parameters<typeof isKnownGalaxusCarrier>[0]>(rows: R[]): R | null {
+  const known = rows.filter(isKnownGalaxusCarrier);
+  const rank = (r: R) => ((r.galaxusSold ?? 0) > 0 ? 0 : 2) + (/^STX_/i.test(String(r.providerKey ?? "")) ? 0 : 1);
+  return known.sort((a, b) => rank(a) - rank(b))[0] ?? null;
 }
 
 /** The first reason (most pairs) why pairs are not offered, in words. */
@@ -305,8 +314,7 @@ export function decideWarehouseCatalog(input: {
     return { ...base, state: "LIVE", reason: null, detail: `Vendu sous ${liveOther.providerKey} (nos paires passent dessus).`, liveKey: liveOther.providerKey };
   }
 
-  // A key Galaxus sold under first: that record is surely active once back in the file.
-  const knownCarrier = others.find((r) => isKnownGalaxusCarrier(r) && (r.galaxusSold ?? 0) > 0) ?? others.find(isKnownGalaxusCarrier) ?? null;
+  const knownCarrier = pickKnownGalaxusCarrier(others);
   if (knownCarrier) {
     return {
       ...base,

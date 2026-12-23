@@ -78,9 +78,25 @@ const PRICE_ONLY_BLOCKS: ReadonlySet<string> = new Set(["price_outlier", "shoe_o
 
 /**
  * Théo, 2026-12-17: the price caps never hide a pair we hold in the warehouse (it is ours, on the shelf, ready
- * in 48 hours). Every other reason (category, brand, food…) still applies. PURE.
+ * in 48 hours). Every other reason (category, brand, food…) still applies, except those `liftsWithOurPair` names:
+ * the reasons about the row's own supplier or kind that our WHS_ row is free of (assortmentPolicy
+ * warehousePairLiftsAssortmentBlock), for a row of another supplier that carries our pairs. PURE.
  */
-export function assortmentBlockWithWarehouse<R extends string>(reason: R | null, physical: PhysicalStockRow | null | undefined): R | null {
+export function assortmentBlockWithWarehouse<R extends string>(
+  reason: R | null,
+  physical: PhysicalStockRow | null | undefined,
+  liftsWithOurPair?: (reason: R) => boolean
+): R | null {
   if (!reason) return null;
-  return PRICE_ONLY_BLOCKS.has(reason) && warehouseOfferTerms(physical).qty > 0 ? null : reason;
+  if (warehouseOfferTerms(physical).qty <= 0) return reason;
+  if (PRICE_ONLY_BLOCKS.has(reason)) return null;
+  return liftsWithOurPair?.(reason) ? null : reason;
+}
+
+/**
+ * The row's own offer is blocked (its supplier is switched off, its kind is not sold…) and only our pair lifted the
+ * block: that offer must never keep the row, whatever its price — only our pair is published. PURE.
+ */
+export function ownOfferBlockedForWarehouse<R extends string>(rawReason: R | null, liftedReason: R | null): boolean {
+  return Boolean(rawReason) && !liftedReason && !PRICE_ONLY_BLOCKS.has(rawReason as string);
 }

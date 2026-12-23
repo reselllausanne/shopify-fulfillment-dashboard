@@ -689,6 +689,19 @@ export function isWarehouseAllGoodsEnabled(env: Record<string, string | undefine
   return ["1", "true", "yes", "on"].includes(String(env.WAREHOUSE_GALAXUS_ALL_GOODS ?? "").trim().toLowerCase());
 }
 
+/** Reasons about the supplier itself: our own pair riding on that supplier's row is free of them. */
+const WAREHOUSE_PAIR_SUPPLIER_LIFTS: ReadonlySet<GalaxusAssortmentBlockReason> = new Set(["supplier_disabled", "rei_not_allowlisted"]);
+
+/**
+ * Whether our pairs riding on another supplier's row (lib/warehouseCatalog: an old record Galaxus still has) lift
+ * this block, as they would on our WHS_ row: the supplier-level blocks always, the kinds of goods only when the
+ * warehouse sells all goods (WAREHOUSE_ALL_GOODS_LIFTS).
+ */
+export function warehousePairLiftsAssortmentBlock(reason: GalaxusAssortmentBlockReason): boolean {
+  if (WAREHOUSE_PAIR_SUPPLIER_LIFTS.has(reason)) return true;
+  return WAREHOUSE_ALL_GOODS_LIFTS.has(reason) && isWarehouseAllGoodsEnabled();
+}
+
 export function galaxusAssortmentBlockReason(
   input: GalaxusAssortmentInput
 ): GalaxusAssortmentBlockReason | null {

@@ -12,3 +12,20 @@ describe("assortmentBlockWithWarehouse (2026-12-17)", () => {
     expect(assortmentBlockWithWarehouse(null, held)).toBeNull();
   });
 });
+
+describe("our pair on another supplier's row (2026-12-23)", () => {
+  it("lifts the blocks it names, only with a pair behind the row; the row's own offer then never keeps it", async () => {
+    const { assortmentBlockWithWarehouse, ownOfferBlockedForWarehouse } = await import("./feedRules");
+    const held = { qty: 1, bussignyQty: 1, warehouseQty: 1, warehousePriceChf: 30 } as any;
+    const lifts = (r: string) => r === "supplier_disabled";
+    expect(assortmentBlockWithWarehouse("supplier_disabled", held, lifts)).toBeNull();
+    expect(assortmentBlockWithWarehouse("supplier_disabled", undefined, lifts)).toBe("supplier_disabled");
+    expect(assortmentBlockWithWarehouse("food", held, lifts)).toBe("food");
+    expect(assortmentBlockWithWarehouse("supplier_disabled", held)).toBe("supplier_disabled");
+    expect(ownOfferBlockedForWarehouse("supplier_disabled", null)).toBe(true);
+    expect(ownOfferBlockedForWarehouse("price_outlier", null)).toBe(false);
+    expect(ownOfferBlockedForWarehouse(null, null)).toBe(false);
+    expect(ownOfferBlockedForWarehouse("food", "food")).toBe(false);
+  });
+});
+
