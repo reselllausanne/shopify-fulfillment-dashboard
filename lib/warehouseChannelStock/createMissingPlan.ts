@@ -80,7 +80,7 @@ export function kindOf(a: Pick<MissingArticle, "name" | "sizeLabel" | "brand">):
   if (/pok[eé]mon|trading card|booster|\btcg\b|display|elite trainer|collection box|coffret/.test(text)) return "cards";
   // Toys, games and electronics: a shelf label like « 19.1 » must not turn a LEGO set into a sneaker page.
   if (/\b(lego|puzzle|board ?games?|jeu de soci[eé]t[eé]|brettspiel|dice|sleeves|plush|peluche|toys?|jouets?|spielzeug|c[aâ]bles?|kabel|lampe?|adapter|chargeur|charger|headphones?|earbuds?|[eé]couteurs|funkmodul)\b/.test(text)) return "other";
-  if (/\b(veste|jacket|jacke|hoodie|hooded|sweat|pullover|t-?shirt|tee|pants?|pantalon|shorts?|parka|doudoune|puffer|vest|gilet|fleece|polaire)\b/.test(text)) return "apparel";
+  if (/\b(veste|jacket|jacke|hoodie|hooded|sweat|pullover|t-?shirt|tee|pants?|pantalon|shorts?|parka|doudoune|puffer|vest|gilet|fleece|polaire|beanies?|bonnets?|m[uü]tzen?|caps?|casquettes?|hats?)\b/.test(text)) return "apparel";
   if (LETTER_SIZE.test(size)) return "apparel";
   if (euSizeOf(a as MissingArticle) || parseUsSize(size)) return "shoes";
   if (/\b(sneakers?|shoes?|chaussures?|schuhe|baskets?|buty|trainers?|boots?|runners?)\b/.test(text)) return "shoes";
@@ -354,6 +354,8 @@ export function creationDue(
 ): boolean {
   if (!state) return true;
   if (state.status === "DONE") return false;
+  // Kept off the site by the gate, which is asked again on every pass: due as soon as it lets the barcode through.
+  if (state.status === "OFF_SITE") return true;
   if (state.attempts >= 6) return false;
   if (!state.lastTriedAt) return true;
   const at = Date.parse(state.lastTriedAt.replace(" ", "T") + (/[zZ]|[+-]\d\d:?\d\d$/.test(state.lastTriedAt) ? "" : "Z"));

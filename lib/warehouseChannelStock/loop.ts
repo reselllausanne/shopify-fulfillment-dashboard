@@ -76,6 +76,13 @@ function createMissingTick(): void {
       if (r.skipped) {
         if (!/switch off/.test(r.skipped)) console.warn(`[warehouse-shopify-create] nothing done: ${r.skipped}`);
       } else if (r.groupsTried) console.info("[warehouse-shopify-create] run", summarizeCreateReport(r));
+      // Pages it made earlier that are not fashion nor a collectible go back to draft (./retireOffSite.ts).
+      if (createMissingMode() === "live") {
+        const [{ retireOffSitePages }, { realRetireShop }] = await Promise.all([import("./retireOffSite"), import("./shopifyWriter")]);
+        const rr = await retireOffSitePages({ q, shop: realRetireShop(), live: true });
+        if (rr.refused) console.error("[warehouse-site-scope] REFUSED", rr.refused);
+        else if (rr.drafted) console.info("[warehouse-site-scope] back to draft", { drafted: rr.drafted, pages: rr.offSite.map((p) => `${p.title} (${p.why})`).slice(0, 10) });
+      }
     } catch (err) {
       console.error("[warehouse-shopify-create] run failed", err instanceof Error ? err.message : String(err));
     } finally {

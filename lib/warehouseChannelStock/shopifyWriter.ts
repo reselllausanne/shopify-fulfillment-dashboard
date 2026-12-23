@@ -231,3 +231,25 @@ export function realPin48hShop(): import("./pin48hFirst").Pin48hShop {
     },
   };
 }
+
+const RETIRE_READ = /* GraphQL */ `
+query RetireOffSiteRead($ids: [ID!]!) { nodes(ids: $ids) { ... on Product { id title vendor productType status } } }
+`;
+const RETIRE_DRAFT = /* GraphQL */ `
+mutation RetireOffSiteDraft($product: ProductUpdateInput!) { productUpdate(product: $product) { userErrors { message } } }
+`;
+
+/** Shopify side of ./retireOffSite.ts. */
+export function realRetireShop(): import("./retireOffSite").RetireShop {
+  return {
+    async readProducts(ids) {
+      const r = await shopifyGraphQL<{ nodes: Array<{ id: string; title: string; vendor: string; productType: string; status: string } | null> }>(RETIRE_READ, { ids });
+      gqlErrors(r);
+      return (r.data?.nodes ?? []).filter((n): n is NonNullable<typeof n> => Boolean(n && n.id));
+    },
+    async setDraft(id) {
+      const r = await shopifyGraphQL<{ productUpdate: { userErrors: { message: string }[] } }>(RETIRE_DRAFT, { product: { id, status: "DRAFT" } });
+      gqlErrors(r, r.data?.productUpdate?.userErrors);
+    },
+  };
+}

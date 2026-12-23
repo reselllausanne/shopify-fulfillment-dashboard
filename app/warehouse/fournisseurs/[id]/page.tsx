@@ -617,7 +617,7 @@ export default function SupplierOrderPage() {
     setAsk({
       title: "Ajouter une ligne",
       confirm: "Ajouter",
-      text: <p>Une paire pour le stock (sans commande client). Pour une commande client, passer par « Ajouter des commandes à acheter ».</p>,
+      text: <p>Une paire pour le stock (sans commande client). Pour une commande client ou du réassort du stock, passer par « Ajouter des commandes ou du réassort ».</p>,
       fields: LINE_FORM.map((f) => (f.key === "quantity" ? { ...f, initial: "1" } : f)),
       submit: (v) => call("/lines", "POST", { lines: [v] }, "Ligne ajoutée."),
     });
@@ -711,7 +711,7 @@ export default function SupplierOrderPage() {
                       Ajouter une ligne
                     </Btn>
                     <Btn size="sm" variant="primary" onClick={() => setPicker(true)}>
-                      Ajouter des commandes à acheter
+                      Ajouter des commandes ou du réassort
                     </Btn>
                   </>
                 ) : null}
@@ -724,7 +724,7 @@ export default function SupplierOrderPage() {
             }
           >
             {!order.lines.length ? (
-              <EmptyState title="Aucune ligne">« Ajouter des commandes à acheter » reprend les paires des clients que personne n&apos;a encore achetées.</EmptyState>
+              <EmptyState title="Aucune ligne">« Ajouter des commandes ou du réassort » reprend les commandes client en cours ou des articles du stock.</EmptyState>
             ) : (
               <div className="overflow-x-auto">
                 <table className={tableCls}>

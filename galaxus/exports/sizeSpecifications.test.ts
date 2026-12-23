@@ -144,9 +144,49 @@ describe("buildGalaxusSizeSpecRow", () => {
     expect(formatGalaxusSizeSpecValue("6W", "sneakers", "Anta")).toBe("36.5"); // pragma: allowlist secret
   });
 
-  it("does not convert youth or unmapped US sizes for On and Timberland", () => {
-    expect(formatGalaxusSizeSpecValue("5Y", "sneakers", "timberland")).toBeNull(); // pragma: allowlist secret
-    expect(formatGalaxusSizeSpecValue("12.5", "sneakers", "timberland")).toBeNull(); // pragma: allowlist secret
+  it("converts youth and other US sizes for Timberland from the shared charts", () => {
+    expect(formatGalaxusSizeSpecValue("5Y", "sneakers", "timberland")).toBe("37.5"); // pragma: allowlist secret
+    expect(formatGalaxusSizeSpecValue("12.5", "sneakers", "timberland")).toBe("47"); // pragma: allowlist secret
+  });
+
+  // Galaxus assortment errors 23.12.2026: ~5,000 StockX shoes refused « Shoe size (EU) missing » because a US size
+  // (Nike « 10.5 », Saucony « 9.5W », kids « 5.5Y ») was sent in the EU field.
+  it("converts US sizes of every charted brand to EU", () => {
+    expect(formatGalaxusSizeSpecValue("10.5", "sneakers", "Nike", "Nike Air Max 1 Black")).toBe("44.5"); // pragma: allowlist secret
+    expect(formatGalaxusSizeSpecValue("13", "sneakers", "Converse", "Converse Chuck 70 Hi")).toBe("48"); // pragma: allowlist secret
+    expect(formatGalaxusSizeSpecValue("9.5W", "sneakers", "Saucony", "Saucony Shadow 6000 (Women's)")).toBe("41"); // pragma: allowlist secret
+    expect(formatGalaxusSizeSpecValue("8", "sneakers", "Saucony", "Saucony Shadow 6000 (Women's)")).toBe("39"); // pragma: allowlist secret
+  });
+
+  it("converts kids US sizes (Y, C, K) to EU", () => {
+    expect(formatGalaxusSizeSpecValue("3.5Y", "sneakers", "Nike", "Nike Dunk Low (GS)")).toBe("35.5"); // pragma: allowlist secret
+    expect(formatGalaxusSizeSpecValue("7C", "sneakers", "Nike", "Nike Dunk Low (TD)")).toBe("23.5"); // pragma: allowlist secret
+    expect(formatGalaxusSizeSpecValue("4K", "sneakers", "adidas", "adidas Samba OG (Kids)")).toBe(
+      formatGalaxusSizeSpecValue("4Y", "sneakers", "adidas", "adidas Samba OG (Kids)")
+    );
+  });
+
+  it("never sends a US size or a garment size in the EU field", () => {
+    expect(formatGalaxusSizeSpecValue("10.5", "sneakers", "Unknown Brand X")).toBeNull(); // pragma: allowlist secret
+    expect(formatGalaxusSizeSpecValue("L", "sneakers", "Nike")).toBeNull();
+  });
+
+  it("keeps bare EU numbers, ranges and kids EU sizes", () => {
+    expect(formatGalaxusSizeSpecValue("42", "sneakers", "Nike")).toBe("42"); // pragma: allowlist secret
+    expect(formatGalaxusSizeSpecValue("38-42", "sneakers", "Nike")).toBe("38-42"); // pragma: allowlist secret
+    expect(formatGalaxusSizeSpecValue("27", "sneakers", "Nike", "Nike Dunk Low (TD)")).toBe("27"); // pragma: allowlist secret
+  });
+
+  it("builds the row with the title so women's sizes use the women's chart", () => {
+    const row = buildGalaxusSizeSpecRow({
+      providerKey: "STX_1",
+      sizeRaw: "8",
+      supplierTitle: "Saucony Shadow 6000 (Women's)",
+      brand: "Saucony",
+      supplierKey: "stx",
+      productType: "sneakers",
+    });
+    expect(row).toEqual({ ProviderKey: "STX_1", SpecificationKey: "Shoe size (EU)", SpecificationValue: "39" });
   });
 
   it("builds ANTA shoe size spec row in EU", () => {

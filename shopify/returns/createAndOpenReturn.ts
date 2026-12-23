@@ -115,6 +115,8 @@ type ReturnableLine = {
   unitAmount: number | null;
   /** Raw Shopify discounted unit (may be 0 on staff/gratis orders). */
   shopifyPaidUnitAmount: number | null;
+  /** Unit price before any discount: a struck price is judged against it, never against the discounted price. */
+  listUnitAmount: number | null;
   currencyCode: string | null;
   compareAtPrice: number | null;
   delivery48h: string | null;
@@ -739,6 +741,7 @@ function buildReturnableLine(
     // Exchange Δ = replacement catalog − what customer paid for this pair.
     unitAmount: paid.amount,
     shopifyPaidUnitAmount: shopifyPaid.amount,
+    listUnitAmount: list.amount,
     currencyCode: paid.currencyCode ?? list.currencyCode,
     compareAtPrice: Number.isFinite(compareAtRaw) ? compareAtRaw : null,
     delivery48h: lineItem?.variant?.delivery48h?.value ?? null,

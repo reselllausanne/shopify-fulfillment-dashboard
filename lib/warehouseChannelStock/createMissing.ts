@@ -4,6 +4,7 @@ import { stxDataSource } from "@/pckt/config";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { enrichBarcode } from "@/lib/warehouseCatalog/enrich";
 import { cleanOnlineName, isJunkName, isMarketplaceImage, isThumbnailUrl } from "@/lib/warehouseCatalog/onlineName";
+import { siteScope } from "./siteScope";
 import { createProductFullFlow } from "@/shopify/restock/createProductFullFlow";
 import { ensureManualSizeVariant, isManualPriceRequiredError } from "@/shopify/restock/createManualVariant";
 import { publishToSalesChannels } from "@/shopify/restock/createSimpleCatalogProduct";
@@ -61,7 +62,8 @@ export function createMissingMode(env: Record<string, string | undefined> = proc
 export type ArticleOutcome = {
   gtin: string;
   name: string;
-  status: "DONE" | "FAILED" | "NEEDS_DATA";
+  /** OFF_SITE: not fashion nor a collectible (./siteScope.ts): no page on the website, Galaxus still sells it. */
+  status: "DONE" | "FAILED" | "NEEDS_DATA" | "OFF_SITE";
   via: "already" | "stockx" | "stockx-style" | "existing" | "data" | null;
   slug?: string | null;
   productId?: string | null;
@@ -70,6 +72,8 @@ export type ArticleOutcome = {
 };
 
 export type CreateMissingReport = {
+  /** Barcodes kept off the website by ./siteScope.ts this run. */
+  offSite?: number;
   mode: CreateMode;
   missing: number;
   due: number;
@@ -462,6 +466,7 @@ export async function runCreateMissing(deps: {
   const rows = await deps.q<any>(hasState ? MISSING_SQL : MISSING_SQL.replace(/LEFT JOIN "WarehouseShopifyCreation"[^\n]*\n/, "").replace(/s\."status" AS "createStatus", s\."attempts" AS "createAttempts", s\."lastTriedAt"::text AS "createLastTriedAt"/, 'NULL AS "createStatus", NULL AS "createAttempts", NULL AS "createLastTriedAt"'));
   const shelf = await deps.q<{ gtinKey: string }>(`SELECT "gtinKey" FROM "WarehouseChannelStock"`).catch(() => []);
   const shelfKeys = new Set(shelf.map((r) => String(r.gtinKey)));
+  const offSite: Array<{ gtinKey: string; gtin: string; name: string; why: string }> = [];
   const only = deps.onlyGtins?.length ? new Set(deps.onlyGtins.map((g) => g.replace(/\D/g, "").replace(/^0+/, ""))) : null;
 
   const articles: MissingArticle[] = [];
@@ -469,6 +474,13 @@ export async function runCreateMissing(deps: {
     report.missing += 1;
     if (only && !only.has(String(r.gtinKey))) continue;
     const state = r.createStatus ? { status: String(r.createStatus), attempts: Number(r.createAttempts ?? 0), lastTriedAt: r.createLastTriedAt ?? null } : null;
+    const scope = siteScope({ name: String(r.name ?? ""), brand: r.brand ?? null, enrichName: r.enrichName ?? null, sizeLabel: r.sizeLabel ?? null });
+    if (!scope.ok) {
+      // Recorded once; the gate runs again every pass, so a wider rule later picks the barcode up by itself.
+      if (state?.status !== "OFF_SITE") offSite.push({ gtinKey: String(r.gtinKey), gtin: String(r.gtin), name: String(r.name ?? ""), why: scope.why });
+      report.offSite = (report.offSite ?? 0) + 1;
+      continue;
+    }
     if (!deps.force && !creationDue(state, now())) continue;
     if (deps.force && state?.status === "DONE") continue;
     articles.push({
@@ -492,6 +504,10 @@ export async function runCreateMissing(deps: {
     });
   }
   report.due = articles.length;
+  for (const o of offSite) {
+    report.outcomes.push({ gtin: o.gtin, name: o.name, status: "OFF_SITE", via: null, detail: `hors site (${o.why}) : vendu sur Galaxus seulement` });
+    if (mode === "live") await deps.exec(RECORD_SQL, [o.gtinKey, o.gtin, "OFF_SITE", null, null, null, null, `hors site (${o.why})`]);
+  }
 
   const groups = new Map<string, MissingArticle[]>();
   for (const a of articles) {
@@ -539,6 +555,7 @@ export function summarizeCreateReport(r: CreateMissingReport): Record<string, un
     done: count("DONE"),
     needsData: count("NEEDS_DATA"),
     failed: count("FAILED"),
+    ...(r.offSite ? { offSite: r.offSite } : {}),
     ...(r.outcomes.length ? { sample: r.outcomes.slice(0, 6).map((o) => `${o.gtin} ${o.status} ${o.via ?? ""}: ${o.detail.slice(0, 120)}`) } : {}),
   };
 }
