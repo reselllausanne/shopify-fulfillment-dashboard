@@ -102,6 +102,11 @@ function stale48hTick(): void {
       const line = { mode: r.mode, products: r.products, cleared: r.cleared, added: r.added, applied: r.applied, ...(r.refused ? { refused: r.refused } : {}), ...(r.errors.length ? { errors: r.errors.slice(0, 3) } : {}) };
       if (r.refused) console.error("[warehouse-48h-sweep] REFUSED", line);
       else console.info("[warehouse-48h-sweep] pass", line);
+      // Then the shelf pairs to the top of the express collection (./pin48hFirst.ts), same live switch.
+      const [{ pin48hFirst }, { realPin48hShop }] = await Promise.all([import("./pin48hFirst"), import("./shopifyWriter")]);
+      for (const p of await pin48hFirst({ q, shop: realPin48hShop(), live: warehouseShopifyMirrorMode() === "live" })) {
+        console.info("[warehouse-48h-first]", { mode: warehouseShopifyMirrorMode(), ...p });
+      }
     } catch (err) {
       console.error("[warehouse-48h-sweep] failed", err instanceof Error ? err.message : String(err));
     } finally {

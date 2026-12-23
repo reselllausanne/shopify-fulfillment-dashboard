@@ -162,3 +162,72 @@ export function realStale48hShop(): import("./stale48h").Stale48hShop {
     },
   };
 }
+
+const PIN_COLLECTION = /* GraphQL */ `
+query Pin48hCollection($handle: String!) { collectionByHandle(handle: $handle) { id sortOrder } }
+`;
+const PIN_ORDERED_IDS = /* GraphQL */ `
+query Pin48hOrdered($id: ID!, $after: String) {
+  collection(id: $id) {
+    products(first: 250, after: $after, sortKey: COLLECTION_DEFAULT) { pageInfo { hasNextPage endCursor } nodes { id } }
+  }
+}
+`;
+const PIN_SET_MANUAL = /* GraphQL */ `
+mutation Pin48hManual($input: CollectionInput!) { collectionUpdate(input: $input) { userErrors { message } } }
+`;
+const PIN_REORDER = /* GraphQL */ `
+mutation Pin48hReorder($id: ID!, $moves: [MoveInput!]!) {
+  collectionReorderProducts(id: $id, moves: $moves) { job { id done } userErrors { message } }
+}
+`;
+const PIN_JOB = /* GraphQL */ `query Pin48hJob($id: ID!) { job(id: $id) { done } }`;
+
+function gqlErrors(r: { errors?: { message: string }[] }, userErrors?: { message: string }[]): void {
+  const msgs = [...(r.errors ?? []), ...(userErrors ?? [])].map((e) => e.message);
+  if (msgs.length) throw new Error(msgs.join("; "));
+}
+
+/** Shopify side of the « 48 h first » order (./pin48hFirst.ts). */
+export function realPin48hShop(): import("./pin48hFirst").Pin48hShop {
+  return {
+    async collection(handle) {
+      const r = await shopifyGraphQL<{ collectionByHandle: { id: string; sortOrder: string } | null }>(PIN_COLLECTION, { handle });
+      gqlErrors(r);
+      return r.data?.collectionByHandle ?? null;
+    },
+    async orderedProductIds(id) {
+      const ids: string[] = [];
+      let after: string | null = null;
+      for (let page = 0; page < 100; page++) {
+        const r: { data?: { collection: { products: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: { id: string }[] } } | null }; errors?: { message: string }[] } =
+          await shopifyGraphQL(PIN_ORDERED_IDS, { id, after });
+        gqlErrors(r);
+        const products = r.data?.collection?.products;
+        if (!products) break;
+        ids.push(...products.nodes.map((n) => n.id));
+        if (!products.pageInfo.hasNextPage) break;
+        after = products.pageInfo.endCursor;
+      }
+      return ids;
+    },
+    async setManualSort(id) {
+      const r = await shopifyGraphQL<{ collectionUpdate: { userErrors: { message: string }[] } }>(PIN_SET_MANUAL, { input: { id, sortOrder: "MANUAL" } });
+      gqlErrors(r, r.data?.collectionUpdate?.userErrors);
+    },
+    async reorder(id, moves) {
+      for (let i = 0; i < moves.length; i += 250) {
+        const slice = moves.slice(i, i + 250).map((m) => ({ id: m.id, newPosition: String(m.newPosition) }));
+        const r = await shopifyGraphQL<{ collectionReorderProducts: { job: { id: string; done: boolean } | null; userErrors: { message: string }[] } }>(PIN_REORDER, { id, moves: slice });
+        gqlErrors(r, r.data?.collectionReorderProducts?.userErrors);
+        const job = r.data?.collectionReorderProducts?.job;
+        // Positions of the next slice assume this one is applied: wait for the job (at most ~2 minutes).
+        for (let t = 0; job && !job.done && t < 60; t++) {
+          await new Promise((res) => setTimeout(res, 2000));
+          const j = await shopifyGraphQL<{ job: { done: boolean } | null }>(PIN_JOB, { id: job.id });
+          if (j.data?.job?.done) break;
+        }
+      }
+    },
+  };
+}
