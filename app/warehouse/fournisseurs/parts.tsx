@@ -2,11 +2,12 @@
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { SupplierDto } from "@/lib/supplierOrders/orders";
+import type { RestockItem, RestockResult } from "@/lib/supplierOrders/restock";
 import type { ToBuyGroup, ToBuyResult } from "@/lib/supplierOrders/toBuy";
 import { CURRENCIES, PO_STATUS_LABEL, SUPPLIER_CHANNELS, SUPPLIER_CHANNEL_LABEL, type PoStatus } from "@/lib/supplierOrders/types";
 import { fmtAge, type Tone } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
-import { Btn, Chip, EmptyState, ErrorNote, Field, Loading, Modal, Notice, Thumb, Toggle, cx, inputCls } from "../_components/ui";
+import { Btn, Chip, EmptyState, ErrorNote, Field, Loading, Modal, Notice, Segmented, Tabs, Thumb, Toggle, cx, inputCls } from "../_components/ui";
 import { soFetch } from "./client";
 
 export const STATUS_TONE: Record<PoStatus, Tone> = { DRAFT: "slate", ORDERED: "blue", PAID: "blue", SHIPPED: "amber", RECEIVED: "green", CANCELLED: "red" };
@@ -232,6 +233,12 @@ export function SupplierModal({ open, supplier, onClose, onSaved }: { open: bool
  * The customer pairs nobody has bought yet (« À acheter » of the Commandes page), to put on a supplier order.
  * `suppliers` given: a new draft (choose the supplier); absent: lines added to the draft `orderId`.
  */
+type PickerTab = "orders" | "restock";
+type Show = "all" | "toBuy";
+
+/** Pure: does a group or row answer the filter (name, size, barcode, style code, order number). */
+const matches = (q: string, values: (string | null | undefined)[]) => !q || values.some((v) => String(v ?? "").toLowerCase().includes(q));
+
 export function ToBuyPicker({
   open,
   onClose,
@@ -247,8 +254,14 @@ export function ToBuyPicker({
   onCreated?: (r: { id: string; reference: string; skipped: { text: string }[] }) => void;
   onAdded?: (r: { added: number; skipped: { text: string }[] }) => void;
 }) {
+  const [tab, setTab] = useState<PickerTab>("orders");
   const data = useLoad<ToBuyResult>(() => soFetch<ToBuyResult & { ok: boolean }>("/to-buy"), [], { enabled: open });
+  const stock = useLoad<RestockResult>(() => soFetch<RestockResult & { ok: boolean }>("/restock"), [], { enabled: open && tab === "restock" });
   const [picked, setPicked] = useState<Set<string>>(new Set());
+  /** Restock quantities by warehouse article. */
+  const [qty, setQty] = useState<Record<string, number>>({});
+  const [show, setShow] = useState<Show>("all");
+  const [onlyMany, setOnlyMany] = useState(true);
   const [supplierId, setSupplierId] = useState("");
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
@@ -260,16 +273,35 @@ export function ToBuyPicker({
   useEffect(() => {
     if (!open) return;
     setPicked(new Set());
+    setQty({});
     setError(null);
     setQuery("");
+    setTab("orders");
   }, [open]);
 
+  const q = query.trim().toLowerCase();
   const groups = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const all = data.data?.groups ?? [];
-    if (!q) return all;
-    return all.filter((g) => [g.productName, g.sizeLabel, g.gtin, ...g.units.map((u) => u.orderRef)].some((v) => String(v ?? "").toLowerCase().includes(q)));
-  }, [data.data, query]);
+    const all = (data.data?.groups ?? [])
+      .map((g) => (show === "toBuy" ? { ...g, units: g.units.filter((u) => u.toBuy) } : g))
+      .filter((g) => g.units.length);
+    return all.filter((g) => matches(q, [g.productName, g.sizeLabel, g.gtin, g.styleCode, ...g.units.map((u) => u.orderRef)]));
+  }, [data.data, query, show]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const items = useMemo(() => {
+    const all = stock.data?.items ?? [];
+    return all.filter((i) => (!onlyMany || i.received > 1 || (qty[i.itemId] ?? 0) > 0) && matches(q, [i.name, i.brand, i.styleCode, i.sizeLabel, i.gtin]));
+  }, [stock.data, query, onlyMany, qty]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const unitsById = useMemo(() => new Map((data.data?.groups ?? []).flatMap((g) => g.units.map((u) => [u.id, u] as const))), [data.data]);
+  const restockPicked = useMemo(() => {
+    const byId = new Map((stock.data?.items ?? []).map((i) => [i.itemId, i]));
+    return Object.entries(qty)
+      .filter(([, n]) => n > 0)
+      .map(([id, n]) => ({ item: byId.get(id), n }))
+      .filter((x): x is { item: RestockItem; n: number } => Boolean(x.item));
+  }, [qty, stock.data]);
+  const restockPieces = restockPicked.reduce((s, x) => s + x.n, 0);
+  const asRestock = [...picked].filter((id) => unitsById.get(id) && !unitsById.get(id)?.links).length;
 
   const free = (g: ToBuyGroup) => g.units.filter((u) => !u.onOrder);
   const toggle = (ids: string[], on: boolean) =>
@@ -281,18 +313,30 @@ export function ToBuyPicker({
       }
       return next;
     });
+  const setItemQty = (id: string, n: number) => setQty((prev) => ({ ...prev, [id]: Math.max(0, Math.min(999, Math.floor(Number.isFinite(n) ? n : 0))) }));
 
+  const total = picked.size + restockPieces;
   const creating = Boolean(suppliers);
   const submit = async () => {
     setBusy(true);
     setError(null);
     try {
       const unitIds = [...picked];
+      const lines = restockPicked.map(({ item, n }) => ({
+        productName: item.name,
+        sizeLabel: item.sizeLabel,
+        gtin: item.gtin,
+        sku: item.styleCode,
+        imageUrl: item.imageUrl,
+        quantity: n,
+        unitPrice: null,
+        note: "Réassort stock entrepôt",
+      }));
       if (creating) {
-        const r = await soFetch<{ id: string; reference: string; skipped: { text: string }[] }>("", { method: "POST", body: { supplierId: chosen, unitIds } });
+        const r = await soFetch<{ id: string; reference: string; skipped: { text: string }[] }>("", { method: "POST", body: { supplierId: chosen, unitIds, lines } });
         onCreated?.(r);
       } else {
-        const r = await soFetch<{ added: number; skipped: { text: string }[] }>(`/${orderId}/lines`, { method: "POST", body: { unitIds } });
+        const r = await soFetch<{ added: number; skipped: { text: string }[] }>(`/${orderId}/lines`, { method: "POST", body: { unitIds, lines } });
         onAdded?.(r);
       }
     } catch (err) {
@@ -303,28 +347,26 @@ export function ToBuyPicker({
     }
   };
 
-  const allFree = groups.flatMap((g) => free(g).map((u) => u.id));
-  const everything = allFree.length > 0 && allFree.every((id) => picked.has(id));
+  const allToBuy = groups.flatMap((g) => free(g).filter((u) => u.toBuy).map((u) => u.id));
+  const everything = allToBuy.length > 0 && allToBuy.every((id) => picked.has(id));
+  const pieces = (n: number) => `${n} ${n > 1 ? "pièces" : "pièce"}`;
 
   return (
     <Modal
       open={open}
       onClose={onClose}
       wide
-      title={creating ? "Créer depuis les commandes à acheter" : "Ajouter des commandes à acheter"}
+      title={creating ? "Créer depuis les commandes ou le stock" : "Ajouter des commandes ou du réassort"}
       footer={
         <>
           <Btn onClick={onClose}>Annuler</Btn>
-          <Btn variant="primary" busy={busy} disabled={!picked.size || (creating && !chosen)} onClick={() => void submit()}>
-            {creating ? `Créer le brouillon (${picked.size} ${picked.size > 1 ? "paires" : "paire"})` : `Ajouter ${picked.size} ${picked.size > 1 ? "paires" : "paire"}`}
+          <Btn variant="primary" busy={busy} disabled={!total || (creating && !chosen)} onClick={() => void submit()}>
+            {creating ? `Créer le brouillon (${pieces(total)})` : `Ajouter ${pieces(total)}`}
           </Btn>
         </>
       }
     >
       <div className="space-y-3">
-        <p className="text-sm text-slate-600 dark:text-slate-300">
-          Les paires des commandes client que personne n&apos;a achetées et qu&apos;aucune paire en rayon ne sert. Une ligne par paire : elle reste reliée à sa commande client.
-        </p>
         {creating ? (
           active.length ? (
             <Field label="Fournisseur">
@@ -340,69 +382,144 @@ export function ToBuyPicker({
             <Notice tone="amber">Aucun fournisseur actif : en ajouter un dans l&apos;onglet Fournisseurs.</Notice>
           )
         ) : null}
+        <Tabs
+          tabs={[
+            { id: "orders", label: "Commandes client", count: data.data ? data.data.total : null },
+            { id: "restock", label: "Réassort du stock", count: restockPieces || null, tone: "blue" },
+          ]}
+          value={tab}
+          onChange={setTab}
+        />
         {error ? <Notice tone="red">{error}</Notice> : null}
-        {data.data?.warnings.map((w) => (
-          <Notice key={w} tone="amber">
-            {w}
-          </Notice>
-        ))}
         <div className="flex flex-wrap items-center gap-2">
-          <input className={cx(inputCls, "max-w-xs")} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filtrer : modèle, taille, commande…" />
-          <Btn size="sm" disabled={!allFree.length} onClick={() => toggle(allFree, !everything)}>
-            {everything ? "Tout désélectionner" : "Tout sélectionner"}
-          </Btn>
-          <span className="text-xs text-slate-500 dark:text-slate-400">{data.data ? `${data.data.free} paire(s) à acheter libre(s) sur ${data.data.count}` : null}</span>
+          <input className={cx(inputCls, "max-w-xs")} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filtrer : modèle, référence, taille, commande…" />
+          {tab === "orders" ? (
+            <>
+              <Segmented
+                value={show}
+                onChange={setShow}
+                options={[
+                  { value: "all", label: `Toutes${data.data ? ` (${data.data.total})` : ""}` },
+                  { value: "toBuy", label: `À acheter${data.data ? ` (${data.data.count})` : ""}` },
+                ]}
+              />
+              <Btn size="sm" disabled={!allToBuy.length} onClick={() => toggle(allToBuy, !everything)}>
+                {everything ? "Tout désélectionner" : "Sélectionner tout l'« à acheter »"}
+              </Btn>
+            </>
+          ) : (
+            <Toggle checked={onlyMany} onChange={setOnlyMany} label="Articles stockés en plusieurs pièces" />
+          )}
         </div>
-        {data.loading && !data.data ? <Loading label="Lecture du carnet de commandes…" /> : null}
-        <ErrorNote error={data.error} onRetry={() => void data.reload()} />
-        {data.data && !groups.length ? <EmptyState title="Rien à acheter">Toutes les paires des commandes client sont achetées ou servies par le stock.</EmptyState> : null}
-        <div className="divide-y divide-slate-100 rounded-lg border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
-          {groups.map((g) => {
-            const ids = free(g).map((u) => u.id);
-            const all = ids.length > 0 && ids.every((id) => picked.has(id));
-            const some = ids.some((id) => picked.has(id));
-            return (
-              <div key={g.key} className="p-3">
-                <label className="flex cursor-pointer items-center gap-3">
-                  <input
-                    type="checkbox"
-                    className="h-5 w-5 accent-[#02C73A]"
-                    checked={all}
-                    ref={(el) => {
-                      if (el) el.indeterminate = some && !all;
-                    }}
-                    disabled={!ids.length}
-                    onChange={(e) => toggle(ids, e.target.checked)}
-                  />
-                  <Thumb src={g.imageUrl} size={40} />
+
+        {tab === "orders" ? (
+          <>
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              Toutes les commandes client en cours. Une paire que personne n&apos;a achetée reste reliée à sa commande. Une paire déjà achetée (StockX ou ailleurs) va sur la
+              commande fournisseur comme réassort : elle arrivera en stock, la commande client garde son achat.
+            </p>
+            {data.data?.warnings.map((w) => (
+              <Notice key={w} tone="amber">
+                {w}
+              </Notice>
+            ))}
+            {asRestock ? <Notice tone="blue">{`${asRestock} paire(s) choisie(s) déjà achetée(s) : ajoutée(s) comme réassort, pour le stock.`}</Notice> : null}
+            {data.loading && !data.data ? <Loading label="Lecture du carnet de commandes…" /> : null}
+            <ErrorNote error={data.error} onRetry={() => void data.reload()} />
+            {data.data && !groups.length ? <EmptyState title="Aucune commande">{q ? "Rien ne correspond au filtre." : "Aucune commande client en cours."}</EmptyState> : null}
+            <div className="divide-y divide-slate-100 rounded-lg border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+              {groups.map((g) => {
+                const ids = free(g).map((u) => u.id);
+                const all = ids.length > 0 && ids.every((id) => picked.has(id));
+                const some = ids.some((id) => picked.has(id));
+                const buy = g.units.filter((u) => u.toBuy).length;
+                return (
+                  <div key={g.key} className="p-3">
+                    <label className="flex cursor-pointer items-center gap-3">
+                      <input
+                        type="checkbox"
+                        className="h-5 w-5 accent-[#02C73A]"
+                        checked={all}
+                        ref={(el) => {
+                          if (el) el.indeterminate = some && !all;
+                        }}
+                        disabled={!ids.length}
+                        onChange={(e) => toggle(ids, e.target.checked)}
+                      />
+                      <Thumb src={g.imageUrl} size={40} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium text-slate-900 dark:text-slate-100">{g.productName}</span>
+                        <span className="block text-xs text-slate-500 dark:text-slate-400">
+                          {g.sizeLabel ? `Taille ${g.sizeLabel}` : "Taille non précisée"}
+                          {g.styleCode ? <span className="ml-2 font-mono">{g.styleCode}</span> : null}
+                          {g.gtin ? <span className="ml-2 font-mono">{g.gtin}</span> : null}
+                        </span>
+                      </span>
+                      {g.express ? <Chip tone="amber">Express</Chip> : null}
+                      {buy ? <Chip tone="blue">{`${buy} à acheter`}</Chip> : null}
+                      <Chip tone="slate">× {g.units.length}</Chip>
+                    </label>
+                    <ul className="mt-2 space-y-1 pl-8">
+                      {g.units.map((u) => (
+                        <li key={u.id} className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                          <input type="checkbox" className="h-4 w-4 accent-[#02C73A]" checked={picked.has(u.id)} disabled={Boolean(u.onOrder)} onChange={(e) => toggle([u.id], e.target.checked)} />
+                          <span className="font-medium text-slate-800 dark:text-slate-100">{u.orderRef}</span>
+                          <span>{u.channelLabel}</span>
+                          {u.customerName ? <span>· {u.customerName}</span> : null}
+                          <span>· {fmtAge(u.orderedAt)}</span>
+                          {u.express ? <Chip tone="amber">Express</Chip> : null}
+                          {u.issue === "SUPPLIER_CANCELLED" ? <Chip tone="red">Achat annulé</Chip> : u.toBuy ? <Chip tone="blue">À acheter</Chip> : <Chip tone="slate">{u.stateText}</Chip>}
+                          {!u.links && picked.has(u.id) ? <Chip tone="green">réassort</Chip> : null}
+                          {u.onOrder ? <Chip tone="slate">déjà sur {u.onOrder.reference}</Chip> : null}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        ) : (
+          <>
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              Les articles de notre stock entrepôt (pas ceux des déposants), commandés ou non : choisir la quantité à recommander. Ils vont sur la commande fournisseur comme
+              réassort, sans commande client.
+            </p>
+            {stock.loading && !stock.data ? <Loading label="Lecture du stock de l'entrepôt…" /> : null}
+            <ErrorNote error={stock.error} onRetry={() => void stock.reload()} />
+            {stock.data && !items.length ? <EmptyState title="Aucun article">{q ? "Rien ne correspond au filtre." : "Aucun article de notre stock."}</EmptyState> : null}
+            <div className="divide-y divide-slate-100 rounded-lg border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+              {items.slice(0, 400).map((i) => (
+                <div key={i.itemId} className="flex items-center gap-3 p-3">
+                  <Thumb src={i.imageUrl} size={40} />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium text-slate-900 dark:text-slate-100">{g.productName}</span>
+                    <span className="block truncate text-sm font-medium text-slate-900 dark:text-slate-100">{i.name}</span>
                     <span className="block text-xs text-slate-500 dark:text-slate-400">
-                      {g.sizeLabel ? `Taille ${g.sizeLabel}` : "Taille non précisée"}
-                      {g.gtin ? <span className="ml-2 font-mono">{g.gtin}</span> : null}
+                      {i.sizeLabel ? `Taille ${i.sizeLabel}` : "Taille non précisée"}
+                      {i.styleCode ? <span className="ml-2 font-mono">{i.styleCode}</span> : null}
+                      {i.gtin ? <span className="ml-2 font-mono">{i.gtin}</span> : null}
                     </span>
                   </span>
-                  {g.express ? <Chip tone="amber">Express</Chip> : null}
-                  <Chip tone={ids.length ? "blue" : "slate"}>× {g.units.length}</Chip>
-                </label>
-                <ul className="mt-2 space-y-1 pl-8">
-                  {g.units.map((u) => (
-                    <li key={u.id} className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-                      <input type="checkbox" className="h-4 w-4 accent-[#02C73A]" checked={picked.has(u.id)} disabled={Boolean(u.onOrder)} onChange={(e) => toggle([u.id], e.target.checked)} />
-                      <span className="font-medium text-slate-800 dark:text-slate-100">{u.orderRef}</span>
-                      <span>{u.channelLabel}</span>
-                      {u.customerName ? <span>· {u.customerName}</span> : null}
-                      <span>· {fmtAge(u.orderedAt)}</span>
-                      {u.express ? <Chip tone="amber">Express</Chip> : null}
-                      {u.issue === "SUPPLIER_CANCELLED" ? <Chip tone="red">Achat annulé</Chip> : null}
-                      {u.onOrder ? <Chip tone="slate">déjà sur {u.onOrder.reference}</Chip> : null}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            );
-          })}
-        </div>
+                  <Chip tone={i.onShelf ? "green" : "red"}>{`${i.onShelf} en rayon`}</Chip>
+                  <Chip tone="slate">{`${i.received} reçue${i.received > 1 ? "s" : ""}`}</Chip>
+                  {i.ordered ? <Chip tone="blue">{`${i.ordered} à acheter`}</Chip> : null}
+                  <input
+                    type="number"
+                    min={0}
+                    max={999}
+                    inputMode="numeric"
+                    aria-label={`Quantité à recommander : ${i.name}`}
+                    className={cx(inputCls, "w-20 text-right")}
+                    value={qty[i.itemId] ? String(qty[i.itemId]) : ""}
+                    placeholder="0"
+                    onChange={(e) => setItemQty(i.itemId, Number(e.target.value))}
+                  />
+                </div>
+              ))}
+            </div>
+            {items.length > 400 ? <p className="text-xs text-slate-500 dark:text-slate-400">{`${items.length - 400} autres articles : affiner le filtre.`}</p> : null}
+          </>
+        )}
       </div>
     </Modal>
   );
