@@ -39,10 +39,34 @@
   },
   {
    "key": "5",
-   "title": "Retour accepté — proposer le crédit boutique",
+   "title": "Retour accepté — présenter les trois choix",
    "text": {
-    "fr": "Vous pouvez retourner votre commande dans les 14 jours suivant la réception (article non porté, dans son emballage ; frais d'envoi à votre charge). Nous vous proposons un crédit boutique de [montant + 5 %], sans frais. Sinon, remboursement sur votre moyen de paiement, avec 5 % de frais. Adresse de retour : [adresse]. Dites-nous votre choix.",
-    "de": "Sie können Ihre Bestellung innerhalb von 14 Tagen nach Erhalt zurücksenden (ungetragen, in der Verpackung; Versandkosten zu Ihren Lasten). Wir bieten Ihnen einen Shop-Gutschein von [Betrag + 5 %] ohne Gebühren an. Alternativ erstatten wir den Betrag auf Ihr Zahlungsmittel, abzüglich 5 % Gebühren. Rücksendeadresse: [Adresse]. Teilen Sie uns Ihre Wahl mit."
+    "fr": "Vous pouvez retourner votre commande dans les 14 jours suivant la réception (article non porté, dans son emballage d'origine). Trois possibilités : un échange contre une autre taille, gratuit (nous vous envoyons l'étiquette de retour) ; un crédit boutique de [montant + 10 CHF], étiquette de retour offerte ; ou un remboursement intégral sur votre moyen de paiement, l'envoi du retour étant alors à votre charge. Dites-nous votre choix (et la taille souhaitée pour un échange).",
+    "de": "Sie können Ihre Bestellung innerhalb von 14 Tagen nach Erhalt zurücksenden (ungetragen, in der Originalverpackung). Drei Möglichkeiten: ein kostenloser Umtausch in eine andere Grösse (wir senden Ihnen das Rücksendeetikett); ein Shop-Gutschein über [Betrag + 10 CHF], Rücksendeetikett inklusive; oder eine vollständige Rückerstattung auf Ihr Zahlungsmittel, wobei die Rücksendung dann zu Ihren Lasten geht. Teilen Sie uns Ihre Wahl mit (und bei einem Umtausch die gewünschte Grösse)."
+   }
+  },
+  {
+   "key": "5b-1",
+   "title": "Échange de taille : demander la taille",
+   "text": {
+    "fr": "Merci pour votre retour. Nous pouvons vous échanger la paire contre une autre taille, gratuitement. Quelle taille souhaitez-vous ?",
+    "de": "Vielen Dank für Ihre Nachricht. Wir können Ihnen das Paar kostenlos in eine andere Grösse umtauschen. Welche Grösse wünschen Sie?"
+   }
+  },
+  {
+   "key": "5b-2",
+   "title": "Échange de taille : enregistré, même prix ou moins cher (si le mail automatique n'est pas parti)",
+   "text": {
+    "fr": "Votre échange est enregistré : [modèle] en taille [nouvelle taille] à la place de la taille [ancienne taille], sans frais. Renvoyez-nous la paire avec l'étiquette de retour [déjà reçue / que vous recevez par mail]. Dès qu'elle est arrivée et contrôlée chez nous, nous commandons la nouvelle taille et vous recevez le suivi par mail.[ Taille moins chère : la différence de [montant] CHF vous sera rendue à ce moment-là.][ Moins de 20 CHF de plus : nous vous offrons la différence.]",
+    "de": "Ihr Umtausch ist erfasst: [Modell] in Grösse [neue Grösse] anstelle von Grösse [alte Grösse], kostenlos. Bitte senden Sie uns das Paar mit dem Rücksendeetikett [das Sie bereits erhalten haben / das Sie per E-Mail erhalten] zurück. Sobald es bei uns eingetroffen und geprüft ist, bestellen wir die neue Grösse und Sie erhalten die Sendungsverfolgung per E-Mail.[ Günstigere Grösse: Die Differenz von [Betrag] CHF wird Ihnen dann zurückerstattet.][ Weniger als 20 CHF teurer: Die Differenz schenken wir Ihnen.]"
+   }
+  },
+  {
+   "key": "5b-3",
+   "title": "Échange de taille : taille plus chère de 20 CHF ou plus",
+   "text": {
+    "fr": "La taille [nouvelle taille] est actuellement à [prix] CHF, contre [prix payé] CHF payés pour votre paire : l'échange demande un supplément de [différence] CHF. Vous recevrez la facture du supplément par mail dès que la paire renvoyée aura été contrôlée chez nous, et nous commanderons la nouvelle taille après son paiement. Sinon, nous vous proposons un crédit boutique de [montant + 10 CHF] ou un remboursement intégral. Si vous préférez cette option, répondez simplement à ce mail.",
+    "de": "Die Grösse [neue Grösse] kostet derzeit [Preis] CHF, Sie haben für Ihr Paar [bezahlter Preis] CHF bezahlt: Für den Umtausch fällt ein Aufpreis von [Differenz] CHF an. Die Rechnung für den Aufpreis erhalten Sie per E-Mail, sobald das zurückgesendete Paar bei uns geprüft wurde, und wir bestellen die neue Grösse nach der Zahlung. Alternativ bieten wir Ihnen einen Shop-Gutschein über [Betrag + 10 CHF] oder eine vollständige Rückerstattung an. Antworten Sie dazu einfach auf diese E-Mail."
    }
   },
   {
@@ -81,8 +105,8 @@
    "key": "9",
    "title": "Annulation impossible (déjà arrivé chez nous / expédié)",
    "text": {
-    "fr": "Votre article est déjà arrivé chez nous et part chez vous : l'annulation n'est plus possible. Vous pourrez le retourner après réception (frais d'envoi à votre charge, dans les 14 jours), selon nos conditions de retour.",
-    "de": "Ihr Artikel ist bereits bei uns eingetroffen und unterwegs zu Ihnen; eine Stornierung ist nicht mehr möglich. Nach Erhalt können Sie ihn zurücksenden (Versandkosten zu Ihren Lasten, innerhalb von 14 Tagen), gemäss unseren Rückgabebedingungen."
+    "fr": "Votre article est déjà arrivé chez nous et part chez vous : l'annulation n'est plus possible. Vous pourrez le retourner ou l'échanger après réception, dans les 14 jours : échange de taille ou crédit boutique avec étiquette de retour offerte, ou remboursement intégral avec l'envoi du retour à votre charge.",
+    "de": "Ihr Artikel ist bereits bei uns eingetroffen und unterwegs zu Ihnen; eine Stornierung ist nicht mehr möglich. Nach Erhalt können Sie ihn innerhalb von 14 Tagen zurücksenden oder umtauschen: Grössenumtausch oder Shop-Gutschein mit kostenlosem Rücksendeetikett, oder vollständige Rückerstattung, wobei die Rücksendung zu Ihren Lasten geht."
    }
   },
   {

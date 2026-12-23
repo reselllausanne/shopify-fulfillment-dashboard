@@ -4,7 +4,8 @@
  *
  * Pure: no database, no network. The facts come from lib/sav/orderFile.ts (live order + purchase state).
  * Sources of the rules: sav-agent/workspace/SAV.md (playbook), docs/jarvis/memory/decisions.md, and the return
- * rule of 2026-12-09 in lib/sav/returnFees.ts (14 days, card −5 %, store credit +5 %, EU in full).
+ * rule of 2026-12-20 in lib/sav/returnFees.ts (14 days, card in full with the label paid by the customer, store credit +10 CHF
+ * with a free label, EU in full).
  * Every threshold is in SavPolicy so it can be changed in one place.
  */
 

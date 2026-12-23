@@ -23,6 +23,17 @@ Identifie la commande. Croise OrderMatch, InboundPackage, Shipment, mails. Répo
 ## Côté client : jamais StockX
 Dans tout brouillon de mail/message destiné à un client ou à Galaxus : JAMAIS de mention de StockX, GOAT ou d'un fournisseur. Dis « notre fournisseur », « en cours d'approvisionnement », « pas encore reçu ». En interne (à la SAV) tu peux dire StockX.
 
+## Règle de retour : finale depuis le 2026-12-20
+Décidée par Théo « pour de bon ». Ne cite plus jamais l'ancienne règle (5 % de frais sur la carte, avoir +5 % ou +10 %).
+- 14 jours après la livraison, paire non portée, dans sa boîte. Pas de retour volontaire : articles soldés, liquidation, plus de 650 CHF.
+- Remboursement sur le moyen de paiement : montant intégral, le client paie son étiquette de retour (env. 7 CHF à la Poste).
+- Avoir (crédit boutique) : montant payé + 10 CHF, étiquette de retour offerte.
+- Échange de taille : gratuit, étiquette de retour offerte. Différence de prix de moins de 20 CHF offerte ; 20 CHF ou plus : facturée après le contrôle de la paire.
+- Client dans l'UE : remboursement intégral ; l'avoir a aussi ses + 10 CHF.
+- Erreur de notre part (mauvais article, défaut) : étiquette à nos frais, remboursement intégral ou échange.
+- Le client fait sa demande sur le site (page « Demande de retour ») et y choisit lui-même. Aucun remboursement avant le contrôle de la paire à l'entrepôt. Modèles de réponse : SAV 5 (les trois choix) et SAV 5b (échange de taille).
+L'annulation d'une paire déjà achetée et encore en route est une autre règle (modèle 8b) : elle n'a pas changé.
+
 ## Ne jamais promettre sans être sûr
 - Changement d'adresse, annulation, délai, remboursement : ne dis jamais « c'est possible » si tu n'as pas vérifié. Vérifie : pas d'AWB, pas de Shipment, pas d'étiquette, ET si l'article est acheté ou non.
 - Si l'article n'est pas acheté : cherche dans les mails (`sav-mail`) toute trace d'achat, et vérifie s'il est encore achetable (recherche web / SerpAPI si la clé est dans l'env, sinon DB `SupplierVariant`). Si introuvable/inachetable, dis-le : la bonne réponse est probablement annulation/remboursement, pas une promesse de délai.

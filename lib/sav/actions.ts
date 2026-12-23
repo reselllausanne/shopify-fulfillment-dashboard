@@ -24,8 +24,8 @@ import { REQUEST_DATE_UNKNOWN, quoteReturnFile, returnRequestDate, type SavRetur
 
 /**
  * The SAV buttons that change an order in the shop: cancel and refund a line (or the whole order), refund
- * the delivery fee, goodwill refund, change the delivery address, refund a received return (card −5 % or
- * store credit +5 %, EU in full: rule of 2026-12-09, lib/sav/returnFees.ts).
+ * the delivery fee, goodwill refund, change the delivery address, refund a received return (card in full or
+ * store credit +10 CHF, EU in full: final rule of 2026-12-20, lib/sav/returnFees.ts).
  *
  * - Off unless SAV_ACTIONS_ENABLED is set: the preview always works (it only reads), the execution refuses.
  * - The rules are checked again on the live order at the moment of the click, whatever the screen showed.
@@ -33,7 +33,7 @@ import { REQUEST_DATE_UNKNOWN, quoteReturnFile, returnRequestDate, type SavRetur
  *   retry or a double click cannot refund twice (the key is also given to the shop for refunds; a return is
  *   also locked on its own file while it is processed).
  * - A refund cannot be taken back. An address change can: the journal keeps the previous address.
- * - Store credit +5 %: Shopify refunds at most what was paid, so the return refunds the paid price as store credit
+ * - Store credit bonus: Shopify refunds at most what was paid, so the return refunds the paid price as store credit
  *   and the bonus is credited apart (storeCreditAccountCredit), only once the refund went through. The bonus has
  *   its own journal row, keyed by the return file: it is credited once, whatever the retries.
  */
@@ -1160,7 +1160,7 @@ export function createSavActions(deps: SavActionDeps) {
 
     const saved = await prisma.savAction.update({ where: { id: row.id }, data: { status: "DONE", error: null, result: result as Prisma.InputJsonValue } });
 
-    // Store credit +5 %: the bonus, apart, only now that the refund went through. Whatever happens to it, the refund is done.
+    // Store credit bonus: apart, only now that the refund went through. Whatever happens to it, the refund is done.
     let bonus: ReturnBonusOutcome | null = null;
     let credited = p.preview.amount;
     if (p.returnFile && split && split.bonus > 0 && file.customer.id) {

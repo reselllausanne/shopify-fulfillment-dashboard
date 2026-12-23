@@ -76,7 +76,7 @@ export function ticketForTask(task: TaskForTicket, base: string): TicketDraft | 
         d?.stockWord ? `État : ${d.stockWord}.` : null,
         "",
         "À faire :",
-        "1. Ouvrir la fiche commande, bouton « Rembourser le retour » : carte sans frais ou avoir +5 %. L'appli calcule le montant ; paire portée, abîmée ou hors délai : elle demande l'accord de Théo.",
+        "1. Ouvrir la fiche commande, bouton « Rembourser le retour » : carte en entier ou avoir +10 CHF. L'appli calcule le montant ; paire portée, abîmée ou hors délai : elle demande l'accord de Théo.",
         "2. Répondre au client depuis ce ticket : modèle « SAV 7. Remboursement effectué ».",
         "3. Fermer le ticket : la tâche se ferme dans l'appli.",
         fiche ? `Fiche commande : ${fiche}` : null,
