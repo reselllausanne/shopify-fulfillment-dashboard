@@ -200,7 +200,12 @@ export type LocationSummary = {
   rackNo: number | null;
   levelNo: number | null;
   walkSequence: number;
+  /** Room the level is taken to have (putaway uses it): the stored size, or for an unsized shoe level the biggest level of its row. */
   capacity: number | null;
+  /** The number actually kept (typed, learnt from pairs put there, or what it held when marked full). */
+  storedCapacity: number | null;
+  /** A person gave the size (typed it, or « Plein » / « Pas de place ici »): it is never estimated. */
+  capacityConfirmed: boolean;
   sizeProfile: string;
   /** W-54: product family the level is dedicated to. */
   productFamily: string;

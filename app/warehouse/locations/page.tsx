@@ -148,8 +148,16 @@ function LocationDrawer({ id, onClose, onChanged }: { id: string | null; onClose
             </div>
             <div className="rounded-lg border border-slate-200 px-3 py-2 dark:border-slate-700">
               <div className="text-xs text-slate-500 dark:text-slate-400">Capacité</div>
-              <div className="text-2xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">{loc.capacity ?? "∞"}</div>
+              <div className="text-2xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                {loc.capacity !== null && loc.capacity !== loc.storedCapacity ? "≈ " : ""}
+                {loc.capacity ?? "∞"}
+              </div>
               {loc.freeCount !== null ? <div className="text-xs text-slate-500 dark:text-slate-400">libre : {loc.freeCount}</div> : null}
+              {loc.capacity !== null && loc.capacity !== loc.storedCapacity ? (
+                <div className="text-xs text-slate-500 dark:text-slate-400" title="Personne n'a donné la taille de ce niveau : il est pris aussi grand que le plus grand niveau de sa rangée. « Pas de place ici » ou une capacité tapée la fixent.">
+                  estimée (rangée)
+                </div>
+              ) : null}
             </div>
           </div>
           <OccupancyBar occupied={loc.occupiedCount} reserved={loc.reservedCount} capacity={loc.capacity} />
@@ -1309,7 +1317,7 @@ function LocationsInner() {
                                   >
                                     <div className="text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                                       {l.occupiedCount}
-                                      <span className="font-normal text-slate-500">/{l.capacity ?? "∞"}</span>
+                                      <span className="font-normal text-slate-500">/{l.capacity !== null && l.capacity !== l.storedCapacity ? "≈" : ""}{l.capacity ?? "∞"}</span>
                                       {l.reservedCount > 0 ? <span className="ml-1 text-xs font-medium text-amber-600 dark:text-amber-400">+{l.reservedCount}</span> : null}
                                     </div>
                                     <div className={cx("text-[10px] font-semibold leading-tight", l.manuallyFull ? "text-violet-700 dark:text-violet-300" : "text-slate-500 dark:text-slate-400")}>

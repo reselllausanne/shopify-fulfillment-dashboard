@@ -9,6 +9,7 @@ import { DEPOSIT_NO_PRICE } from "./depositSale";
 import { WarehouseError, conflict, invalid, notFound } from "./errors";
 import { openExceptionTx } from "./exceptions";
 import { listItemGtins, resolveGtin, type GtinResolution } from "./items";
+import { levelCapacitySql } from "./levelRoom";
 import { resolveLocationCode } from "./locations";
 import { assertSiteInPilot, assertWritesEnabled, runOperation, type OperationResult } from "./operations";
 import type {
@@ -781,7 +782,7 @@ export async function moveOccupancyTx(
         AND (${Boolean(input.force)} OR (
           l."status" = 'ACTIVE'
           AND (${Boolean(input.acceptManualFull)} OR (
-            (l."capacity" IS NULL OR l."occupiedCount" + l."reservedCount" - ${consume} < l."capacity")
+            (${levelCapacitySql("l")} IS NULL OR l."occupiedCount" + l."reservedCount" - ${consume} < ${levelCapacitySql("l")})
             AND NOT l."manuallyFull"))))
       RETURNING old."capacity", l."occupiedCount", l."reservedCount"`);
     if (updated.length === 0) {

@@ -796,7 +796,7 @@ export default function BatchScanFlow({ detail, onChanged }: { detail: BatchDeta
                   Plus de paires que la capacité déclarée : un écart est ouvert, le comptage continue.
                 </Notice>
               ) : null}
-              <Btn variant="secondary" size="lg" className="mt-4 w-full" disabled={flow.busy || readOnly || Boolean(gesture.pending)} onClick={() => void closeLevel()} title="Ferme le comptage et marque le niveau plein. Il se libère tout seul dès qu'une paire en sort.">
+              <Btn variant="secondary" size="lg" className="mt-4 w-full" disabled={flow.busy || readOnly || Boolean(gesture.pending)} onClick={() => void closeLevel()} title="Ferme le comptage de ce niveau. Il n'est pas marqué plein : s'il ne prend plus rien, « Pas de place ici » au rangement ou « Plein » dans Emplacements.">
                 Terminer ce niveau
               </Btn>
             </Card>
