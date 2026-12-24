@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { loadPublishableWarehouseKeys } from "@/lib/warehouseCatalog/publishable";
+import { loadWarehouseCarriedStxKeys } from "@/galaxus/exports/stxFeedGate";
 import { resolveManualLockStock } from "@/inventory/manualLockStock";
 import { prisma } from "@/app/lib/prisma";
 import { GALAXUS_PRICE_CURRENCY, GALAXUS_PRICE_MODEL } from "@/galaxus/edi/config";
@@ -148,10 +149,13 @@ export async function GET(request: Request) {
   };
   // Our warehouse rows (WHS_) go out only once Galaxus has their product (lib/warehouseCatalog/publishable.ts).
   const publishableWarehouseKeys = await loadPublishableWarehouseKeys();
+  // StockX keys carrying our pairs go out at our price: the StockX over-500 rule does not drop them.
+  const warehouseCarriedStxKeys = await loadWarehouseCarriedStxKeys();
   const electionOptions: Parameters<typeof accumulateBestCandidates>[2] = {
     keyBy: "gtin",
     normalizeGtinKey: true,
     publishableWarehouseKeys,
+    warehouseCarriedStxKeys,
     requireProductName: false,
     // Same gate as stock/master: no-image winners get dropped later → empty GTIN.
     requireImage: true,

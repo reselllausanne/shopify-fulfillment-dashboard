@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { loadWarehouseCarriedStxKeys } from "@/galaxus/exports/stxFeedGate";
 import { resolveManualLockStock } from "@/inventory/manualLockStock";
 import { prisma } from "@/app/lib/prisma";
 import { toCsv } from "@/galaxus/exports/csv";
@@ -279,6 +280,7 @@ export async function GET(request: Request) {
   const prismaAny = prisma as any;
   const partners = await prismaAny.partner.findMany({ select: PARTNER_KEY_SELECT });
   const galaxusPartnerKeysLower = partnerKeysLowerSet(partners);
+  const warehouseCarriedStxKeys = await loadWarehouseCarriedStxKeys();
 
   do {
     const baseWhere = {
@@ -327,6 +329,7 @@ export async function GET(request: Request) {
       requireProductName: false,
       requireImage: true,
       galaxusPartnerKeysLower,
+      warehouseCarriedStxKeys,
       onExclude: (payload) => {
         recordExclude(payload);
         if (payload.supplierKey === "trm") {

@@ -108,3 +108,36 @@ describe("accumulateBestCandidates preferInStock", () => {
     expect(Array.from(best.values())[0].providerKey).toBe("STX_0711719577171");
   });
 });
+
+describe("accumulateBestCandidates — StockX key carrying our warehouse pairs", () => {
+  // adidas Ultra Boost: StockX asks 569.93 (mainstream brand over 500 → dropped), our pair sells at 120 on that key.
+  const stxRow = () => {
+    const m = mapping("stx", 569.93, 1);
+    return { ...m, supplierVariant: { ...m.supplierVariant, providerKey: `STX_${GTIN}` } };
+  };
+  const rows = () => [
+    stxRow(),
+    {
+      gtin: GTIN,
+      supplierVariantId: `whs:${GTIN}`,
+      supplierKey: "whs",
+      supplierVariant: { ...mapping("stx", 120, 0).supplierVariant, supplierVariantId: `whs:${GTIN}`, providerKey: `WHS_${GTIN}` },
+    },
+  ];
+
+  it("without the carried set the StockX row is dropped and the never-activated WHS_ record keeps the barcode", () => {
+    const best = new Map();
+    accumulateBestCandidates(rows(), best, { preferInStock: true, requireImage: false });
+    expect(best.get(GTIN)?.providerKey).toBe(`WHS_${GTIN}`);
+  });
+
+  it("with the carried set the old StockX record wins the barcode", () => {
+    const best = new Map();
+    accumulateBestCandidates(rows(), best, {
+      preferInStock: true,
+      requireImage: false,
+      warehouseCarriedStxKeys: new Set([`STX_${GTIN}`]),
+    });
+    expect(best.get(GTIN)?.providerKey).toBe(`STX_${GTIN}`);
+  });
+});

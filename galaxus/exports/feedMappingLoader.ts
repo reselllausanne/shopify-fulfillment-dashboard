@@ -1,4 +1,5 @@
 import { prismaDirect } from "@/app/lib/prisma";
+import { loadWarehouseCarriedStxKeys } from "@/galaxus/exports/stxFeedGate";
 import { withTransientDbRetry } from "@/galaxus/exports/transientDbRetry";
 import { buildFeedMappingsWhere } from "@/galaxus/exports/trmExport";
 import {
@@ -165,6 +166,7 @@ export async function loadFeedExportCandidates(params: {
   const prismaAny = prismaDirect as any;
   const partners = await prismaAny.partner.findMany({ select: PARTNER_KEY_SELECT });
   const galaxusPartnerKeysLower = partnerKeysLowerSet(partners);
+  const warehouseCarriedStxKeys = await loadWarehouseCarriedStxKeys();
   const trmExclusionStats = createTrmFeedExclusionStats();
   const exclusionStats: Record<string, number> = {
     MISSING_GTIN: 0,
@@ -213,6 +215,7 @@ export async function loadFeedExportCandidates(params: {
       requireProductName: false,
       requireImage,
       galaxusPartnerKeysLower,
+      warehouseCarriedStxKeys,
       onExclude: (payload) => {
         const reason = String(payload?.reason ?? "UNKNOWN");
         if (reason in exclusionStats) {
@@ -268,6 +271,7 @@ export async function loadMasterAndSpecsExportCandidates(params: {
   const prismaAny = prismaDirect as any;
   const partners = await prismaAny.partner.findMany({ select: PARTNER_KEY_SELECT });
   const galaxusPartnerKeysLower = partnerKeysLowerSet(partners);
+  const warehouseCarriedStxKeys = await loadWarehouseCarriedStxKeys();
   const trmExclusionStats = createTrmFeedExclusionStats();
   const exclusionStats: Record<string, number> = {
     MISSING_GTIN: 0,
@@ -330,6 +334,7 @@ export async function loadMasterAndSpecsExportCandidates(params: {
       preferInStock: true,
       requireProductName: false,
       galaxusPartnerKeysLower,
+      warehouseCarriedStxKeys,
       onExclude: recordExclude,
     };
 
@@ -399,6 +404,7 @@ export async function scanSlimMasterSpecsWinners(params: {
   const prismaAny = prismaDirect as any;
   const partners = await prismaAny.partner.findMany({ select: PARTNER_KEY_SELECT });
   const galaxusPartnerKeysLower = partnerKeysLowerSet(partners);
+  const warehouseCarriedStxKeys = await loadWarehouseCarriedStxKeys();
   const trmExclusionStats = createTrmFeedExclusionStats();
   const exclusionStats: Record<string, number> = {
     MISSING_GTIN: 0,
@@ -461,6 +467,7 @@ export async function scanSlimMasterSpecsWinners(params: {
       keyBy: "gtin" as const,
       requireProductName: false,
       galaxusPartnerKeysLower,
+      warehouseCarriedStxKeys,
       onExclude: recordExclude,
     };
 
