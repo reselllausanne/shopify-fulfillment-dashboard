@@ -369,3 +369,24 @@ d("rule of 2026-12-24 — a count is not « full », a shoe level is as big as i
     expect((await lvl(w, r1)).capacity).toBe(2);
   });
 });
+
+d("« Remplir un niveau » — pairs already labelled and on the shelf", () => {
+  it("a waiting pair scanned onto a level is recorded there, even full or not the proposal; its task closes", async () => {
+    const w = await makeWorld({ levelsPerRack: 2, capacity: 5 });
+    const [l1, l2] = w.levels.map((l) => l.id);
+    await stored(w, l2);
+    await putaway.setLevelFull(w.db, { opKey: op("full"), locationIds: [l2], full: true }, w.ctx);
+    const p = await waiting(w);
+    expect(await proposedFor(w, p.batchId, p.unitId)).toBe(l1);
+    const body = { toLocationId: l2, reason: "Rangée en l2 (remplir un niveau)", acceptProfileMismatch: true, acceptManualFull: true };
+    const r = await putaway.relocateUnit(w.db, { opKey: op("fil"), unitId: p.unitId, ...body }, w.ctx);
+    expect(r.result).toBe("MOVED");
+    expect((await units.getUnitSummary(w.db, p.unitId)).currentLocationId).toBe(l2);
+    const q = await putaway.listPutawayQueue(w.db, { siteId: w.site.id, batchId: p.batchId });
+    expect(q.tasks.find((t) => t.unit.id === p.unitId)).toBeUndefined();
+    expect((await lvl(w, l1)).reservedCount).toBe(0);
+    // Scanned again: already there, nothing moves.
+    const again = await putaway.relocateUnit(w.db, { opKey: op("fil"), unitId: p.unitId, ...body }, w.ctx);
+    expect(again.result).toBe("ALREADY_THERE");
+  });
+});

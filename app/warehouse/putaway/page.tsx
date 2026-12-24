@@ -19,7 +19,9 @@ import { Btn, Card, Chip, EmptyState, ErrorNote, Field, Loading, Modal, Notice, 
 
 type Queue = { tasks: PutawayTaskView[]; counts: { total: number; reserved: number; pending: number; blocked: number }; backlog: PutawayBacklog };
 type Scope = { kind: "site" } | { kind: "batch"; id: string; label: string } | { kind: "cart"; id: string; label: string };
-type Mode = "putaway" | "move";
+type Mode = "putaway" | "move" | "fill";
+/** « Remplir un niveau »: one pair scanned onto the open level, as it was recorded. */
+type Filled = { unit: UnitSummary; ok: boolean; text: string };
 type Held = { unit: UnitSummary; task: PutawayTaskView | null };
 type ConfirmFlags = { acceptMismatch?: boolean; acceptProfileMismatch?: boolean; acceptManualFull?: boolean };
 type Mismatch = { opKey: string; unit: UnitSummary; location: LocationSummary; message: string; plannedShortCode: string | null; flags: ConfirmFlags; kind: "destination" | "profile" | "manualFull" };
@@ -47,6 +49,9 @@ function PutawayInner() {
   const [reasonFor, setReasonFor] = useState<{ unit: UnitSummary } | null>(null);
   const [reassignReason, setReassignReason] = useState("");
   const [proposeNote, setProposeNote] = useState<string | null>(null);
+  // « Remplir un niveau »: the level scanned once, then every labelled pair put on it.
+  const [fillLevel, setFillLevel] = useState<LocationSummary | null>(null);
+  const [filled, setFilled] = useState<Filled[]>([]);
 
   const zones = useLoad<{ items: LocationSummary[] }>(() => whGet("locations", { siteId, kinds: "RECEIVING,CART", limit: 200 }), [siteId], { enabled: Boolean(siteId) });
   const batches = useLoad<BatchRow[]>(() => whGet<BatchRow[]>("batches", { siteId, status: "OPEN,PAUSED,CLOSED", limit: 50 }), [siteId], { enabled: Boolean(siteId) });
@@ -240,6 +245,65 @@ function PutawayInner() {
     }
   };
 
+  /**
+   * « Remplir un niveau »: the pair is already on the shelf. It is recorded on the open level as it is
+   * (reality first: another place than proposed, another box format or a level marked full are accepted).
+   * Its putaway task, if any, is closed. No label is printed.
+   */
+  const fillOne = async (unit: UnitSummary, level: LocationSummary) => {
+    const push = (ok: boolean, text: string) => setFilled((list) => [{ unit, ok, text }, ...list].slice(0, 200));
+    if (unit.currentLocationId === level.id && unit.presence === "PRESENT") {
+      push(true, "déjà enregistrée ici");
+      flow.notify("ok", `Paire ${unit.shortRef} déjà enregistrée en ${level.shortCode}.`);
+      return;
+    }
+    try {
+      const r = (await gesture.send(
+        `units/${unit.id}/relocate`,
+        { toLocationId: level.id, reason: `Rangée en ${level.shortCode} (remplir un niveau)`, acceptProfileMismatch: true, acceptManualFull: true, expectedVersion: unit.version },
+        `Rangement de ${unit.shortRef} en ${level.shortCode}`,
+        { prefix: "fil" }
+      )) as RelocateResult | null;
+      if (!r) return;
+      const over = "overCapacity" in r && r.overCapacity;
+      push(true, r.result === "ALREADY_THERE" ? "déjà enregistrée ici" : `rangée${unit.currentLocationShortCode ? ` (venait de ${unit.currentLocationShortCode})` : ""}`);
+      flow.notify("ok", `${unit.shortRef} rangée en ${level.shortCode}.`, `${itemTitle(unit.itemBrand, unit.itemName)} · ${unit.itemSizeLabel ?? "—"}${over ? " · capacité dépassée" : ""}`);
+    } catch (err) {
+      if (!isWhError(err)) throw err;
+      push(false, err.message);
+      flow.notify("error", err.message, `${unit.shortRef} · ${itemTitle(unit.itemBrand, unit.itemName)}`);
+    }
+  };
+
+  async function handleFillScan(res: ScanResolution, code: string) {
+    switch (res.kind) {
+      case "EMPTY":
+        return;
+      case "LOCATION": {
+        const loc = res.location;
+        if (loc.kind === "CART" || loc.kind === "RECEIVING" || !loc.holdsUnits) {
+          flow.notify("error", `${loc.shortCode} n'est pas un niveau de rayon : scannez l'étiquette du niveau que vous remplissez.`);
+          return;
+        }
+        setFillLevel(loc);
+        setFilled([]);
+        flow.notify("ok", `Niveau ${loc.shortCode} ouvert : scannez chaque paire posée dessus.`, `${plural(loc.occupiedCount, "paire déjà enregistrée", "paires déjà enregistrées")} sur ce niveau.`);
+        return;
+      }
+      case "UNIT":
+        if (!fillLevel) {
+          flow.notify("error", "Scannez d'abord l'étiquette du niveau, une seule fois.", "Ensuite chaque paire posée dessus.");
+          return;
+        }
+        return fillOne(res.unit, fillLevel);
+      case "GTIN":
+        flow.notify("error", "Scannez l'étiquette de la paire (QR), pas le code-barres de la boîte.", "Le code-barres ne désigne pas une paire précise.");
+        return;
+      default:
+        flow.notify("error", "hint" in res ? res.hint : "Code non reconnu.", `Code lu : ${code}`);
+    }
+  }
+
   async function handleScan(code: string) {
     if (readOnly) {
       flow.notify("error", "Lecture seule : aucun geste n'est enregistré.");
@@ -250,6 +314,7 @@ function PutawayInner() {
       return;
     }
     const res = await whGet<ScanResolution>("scan", { code }, { timeoutMs: SCAN_TIMEOUT_MS });
+    if (mode === "fill") return handleFillScan(res, code);
     switch (res.kind) {
       case "EMPTY":
         return;
@@ -337,7 +402,11 @@ function PutawayInner() {
   const pendingLeft = queue.data?.counts.pending ?? null;
   const prompt = gesture.pending
     ? "Vérifiez l'action en attente"
-    : held
+    : mode === "fill"
+      ? fillLevel
+        ? `Scannez les paires posées sur ${fillLevel.shortCode}`
+        : "Scannez l'étiquette du niveau"
+      : held
       ? mode === "move"
         ? "Scannez la destination"
         : "Scannez le niveau"
@@ -355,10 +424,13 @@ function PutawayInner() {
             onChange={(m) => {
               setMode(m);
               setHeld(null);
+              setFillLevel(null);
+              setFilled([]);
               flow.clearFeedback();
             }}
             options={[
               { value: "putaway", label: "Ranger" },
+              { value: "fill", label: "Remplir un niveau" },
               { value: "move", label: "Déplacer une paire" },
             ]}
           />
@@ -449,7 +521,7 @@ function PutawayInner() {
                   flow.notify("info", "Paire reposée : rien n'a été enregistré.");
                 }
               }}
-              hint={held ? "Le niveau se scanne après la paire. Échap repose la paire." : mode === "move" ? "Étiquette de la paire à déplacer, puis emplacement de destination." : "Étiquette collée sur la boîte (QR), puis étiquette du niveau."}
+              hint={mode === "fill" ? "Les paires sont déjà sur le rayon : le niveau une fois, puis chaque étiquette. Rien n'est imprimé. Un autre niveau scanné devient le niveau en cours." : held ? "Le niveau se scanne après la paire. Échap repose la paire." : mode === "move" ? "Étiquette de la paire à déplacer, puis emplacement de destination." : "Étiquette collée sur la boîte (QR), puis étiquette du niveau."}
             />
           </div>
           <FeedbackBanner feedback={flow.feedback} />
@@ -565,6 +637,31 @@ function PutawayInner() {
             </Notice>
           ) : null}
         </div>
+
+        {mode === "fill" ? (
+          <Card title={fillLevel ? `Niveau ${fillLevel.shortCode}` : "Aucun niveau ouvert"} subtitle={fillLevel ? `${plural(filled.filter((f) => f.ok).length, "paire enregistrée", "paires enregistrées")} dans cette session` : "Scannez l'étiquette du niveau que vous remplissez."} flush>
+            {filled.length === 0 ? (
+              <EmptyState title={fillLevel ? "Scannez la première paire" : "Remplir un niveau"}>
+                Pour des paires déjà étiquetées et posées sur le rayon : chaque paire scannée est enregistrée sur ce niveau, où qu'elle ait été avant.
+              </EmptyState>
+            ) : (
+              <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+                {filled.map((f, i) => (
+                  <li key={`${f.unit.id}-${i}`} className="flex items-center gap-3 px-4 py-2">
+                    <Thumb src={f.unit.itemImageUrl} size={40} />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">{itemTitle(f.unit.itemBrand, f.unit.itemName)}</div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">
+                        <span className="font-mono">{f.unit.shortRef}</span> · {f.unit.itemSizeLabel ?? "—"}
+                      </div>
+                    </div>
+                    <span className={cx("max-w-[45%] text-right text-xs", f.ok ? "text-[#0A7A2C] dark:text-emerald-400" : "text-red-600")}>{f.text}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
+        ) : null}
 
         {mode === "putaway" ? (
           <Card
