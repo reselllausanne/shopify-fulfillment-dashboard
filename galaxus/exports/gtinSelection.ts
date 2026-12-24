@@ -82,6 +82,11 @@ type AccumulateOptions = {
    * price line for a product it does not know yet. Absent (product and specs files): every WHS_ row competes.
    */
   publishableWarehouseKeys?: ReadonlySet<string>;
+  /**
+   * StockX keys carrying our warehouse pairs (galaxus/exports/stxFeedGate `loadWarehouseCarriedStxKeys`): Galaxus gets
+   * our price on them, so the StockX "mainstream brand over 500 CHF" rule does not drop them. Absent: the rule applies.
+   */
+  warehouseCarriedStxKeys?: ReadonlySet<string>;
 };
 
 function extractSupplierKey(supplierVariantId?: string | null): string | null {
@@ -208,6 +213,7 @@ function tryBuildVariantCandidate(
       supplierVariantId: variant?.supplierVariantId ?? mapping?.supplierVariantId,
       supplierBrand: variant?.supplierBrand,
       price: variant?.price ?? null,
+      warehouseCarriedKeys: options?.warehouseCarriedStxKeys,
     });
     if (stxGate.omit) {
       options?.onExclude?.({
