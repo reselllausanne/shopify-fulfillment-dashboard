@@ -20,7 +20,7 @@ import {
 import { normalizeOrderName } from "./orderFacts";
 import type { OrderFile } from "./orderFile";
 import { isVoluntaryReturnReason, splitStoreCredit, type ReturnRefundQuote } from "./returnFees";
-import { REQUEST_DATE_UNKNOWN, quoteReturnFile, returnRequestDate, type SavReturnFile } from "./returnFiles";
+import { REQUEST_DATE_UNKNOWN, quoteReturnFile, returnCoverage, returnRequestDate, type SavReturnFile } from "./returnFiles";
 
 /**
  * The SAV buttons that change an order in the shop: cancel and refund a line (or the whole order), refund
@@ -311,6 +311,34 @@ export const storeCreditBonusLabel = (bonusPercent: number, capped: boolean): st
   capped ? "Bonus avoir (plafonné par l'accord de Théo)" : bonusPercent > 0 ? `Bonus avoir ${bonusPercent} %` : "Bonus avoir";
 
 /**
+ * EU withdrawal (delivered in the EU, voluntary return): what becomes of the delivery cost, said to the agent. The
+ * return refund pays back the articles only; the standard delivery cost is owed too when the whole order comes back
+ * (lib/sav/returnFees.ts). Words only: nothing is refunded from here; the delivery button is offered by the order
+ * rules (lib/sav/rules.ts: whole order withdrawn, parcel back, no express paid).
+ */
+function euDeliveryLine(file: OrderFile, ret: SavReturnFile, shippingRefunded: boolean): string {
+  const { order } = file;
+  const law = "Droit de rétractation UE";
+  if (!(order.shippingPaid > 0)) return `${law} : la livraison était offerte sur cette commande, aucun frais de livraison à rembourser.`;
+  if (shippingRefunded) return `${law} : les frais de livraison ont déjà été remboursés depuis la fiche.`;
+  if (order.shippingPaid - (order.shippingRefunded ?? 0) < 0.005) return `${law} : les frais de livraison ont déjà été remboursés.`;
+  const coverage = returnCoverage(ret, order.lines, file.returns ?? []);
+  if (coverage === "PARTIAL") return `${law}, retour partiel : les frais de livraison restent acquis pour les articles que le client garde, ils ne sont pas remboursés.`;
+  const paid = `${order.shippingPaid.toFixed(2)} ${order.currency} de livraison ${order.express ? "express payés : seul le coût d'une livraison standard est dû" : "payés"}`;
+  // The button exists only where the order rules offer it (lib/sav/rules.ts): the line never sends to a button that is not there.
+  // An express order: the button refunds the whole delivery, more than the standard cost owed, so the admin it is.
+  const how = order.express
+    ? "dans l'admin Shopify, pour la part standard seulement (le bouton « Rembourser la livraison » rembourserait aussi le supplément express)"
+    : file.assessment.decisions.some((d) => d.action === "REFUND_SHIPPING" && d.verdict !== "NO")
+      ? "avec le bouton « Rembourser la livraison »"
+      : "dans l'admin Shopify (le bouton « Rembourser la livraison » n'est pas proposé sur cette commande)";
+  const due = `les frais de livraison standard sont aussi à rembourser (${paid}), ${how}`;
+  if (coverage === "WHOLE") return `${law} : toute la commande revient, ${due}.`;
+  if (coverage === "OTHER_RETURNS") return `${law} : le reste de la commande est dans un autre dossier de retour. Si toute la commande revient, ${due}, une seule fois.`;
+  return `${law} : la fiche ne peut pas dire si toute la commande revient (les articles du retour ne sont pas tous retrouvés sur la commande). Si c'est le cas, ${due}.`;
+}
+
+/**
  * A received return, refunded by the rule of 2026-12-09. Reads only: the amounts come from the paid price of the
  * returned articles (lib/sav/returnFiles.ts), the delivery country, the delivery date and the customer's request
  * date (the file date when unknown, and the preview says so). An agreement of Théo on an amount caps the refund:
@@ -445,6 +473,7 @@ async function planReturnRefund(args: {
     }
     summary.push(`L'autre choix du client : ${money(card)} sur la carte.`);
   }
+  if (quote.eu && voluntary && !ret.exchange) summary.push(euDeliveryLine(file, ret, args.done.some((d) => d.action === "REFUND_SHIPPING")));
   summary.push("Le retour est ensuite fermé dans Shopify, le dossier marqué remboursé et sa tâche SAV se ferme toute seule.");
   if (amount > 0) summary.push("Un remboursement ne peut pas être repris une fois lancé.");
   if (authorization.ok && !(amount > 0)) authorization = { ok: false, reason: admin ? "Montant à rembourser inconnu : taper le montant dans la case « Montant »." : "Montant à rembourser inconnu : demander l'accord de Théo, avec le montant.", ask: admin ? undefined : "AMOUNT" };

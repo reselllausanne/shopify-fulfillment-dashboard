@@ -11,6 +11,7 @@
 
 import { DEFAULT_AFTER_DAYS } from "@/lib/unbuyableRefund/decide";
 import { RETURN_FEE_POLICY, quoteReturnRefund, swissDay, type ReturnFeePolicy } from "./returnFees";
+import { wholeOrderWithdrawn, type SavReturnFile } from "./returnFiles";
 
 export type LineStage =
   /** Nothing bought for this line yet. */
@@ -67,6 +68,8 @@ export type SavOrder = {
   totalPaid: number;
   totalRefunded: number;
   shippingPaid: number;
+  /** Delivery cost the shop already refunded (absent: none known). */
+  shippingRefunded?: number;
   express: boolean;
   cancelledAt: string | null;
   /** PAID, PARTIALLY_REFUNDED, REFUNDED, PENDING… as the shop says it. */
@@ -368,6 +371,26 @@ function shippingRefundDecision(order: SavOrder, now: Date, policy: SavPolicy): 
   };
 }
 
+/**
+ * EU withdrawal of the whole order, parcel back with us (lib/sav/returnFiles.ts says when): the standard delivery
+ * cost is owed to the customer too (lib/sav/returnFees.ts). The EU checkout has no express option, so the delivery
+ * paid is the standard cost. An order that did pay express is not offered here: only the standard part is owed, and
+ * the button refunds the whole delivery.
+ */
+function withdrawalShippingDecision(order: SavOrder, returns: SavReturnFile[]): Decision | null {
+  const left = round2(order.shippingPaid - (order.shippingRefunded ?? 0));
+  if (order.express || order.cancelledAt || left <= 0 || !wholeOrderWithdrawn(order, returns)) return null;
+  return {
+    action: "REFUND_SHIPPING",
+    lineId: null,
+    verdict: "OK",
+    title: "Rembourser la livraison (rétractation UE)",
+    reason: "Commande livrée dans l'UE et toute la commande revient (droit de rétractation) : les frais de livraison standard sont dus au client, en plus des articles.",
+    amount: left,
+    steps: [`Rembourser ${left.toFixed(2)} ${order.currency} de frais de livraison.`, "Le dire au client : montant, date, délai bancaire."],
+  };
+}
+
 /** "le 24.12" when the automatic refund day is known, else "dans les 7 jours". */
 function autoDay(line: SavLine): string {
   if (!line.autoRefundOn) return `dans les ${DEFAULT_AFTER_DAYS} jours`;
@@ -443,7 +466,8 @@ const STAGE_WORDS: Record<LineStage, string> = {
 };
 export const stageLabel = (stage: LineStage): string => STAGE_WORDS[stage];
 
-export function assessOrder(order: SavOrder, opts: { now?: Date; policy?: SavPolicy; customerDeadline?: string | null } = {}): SavAssessment {
+/** `returns`: the order's return files. An EU withdrawal of the whole order opens the delivery refund (withdrawalShippingDecision). */
+export function assessOrder(order: SavOrder, opts: { now?: Date; policy?: SavPolicy; customerDeadline?: string | null; returns?: SavReturnFile[] } = {}): SavAssessment {
   const now = opts.now ?? new Date();
   const policy = opts.policy ?? DEFAULT_SAV_POLICY;
   const deadline = opts.customerDeadline ? new Date(opts.customerDeadline) : null;
@@ -473,7 +497,7 @@ export function assessOrder(order: SavOrder, opts: { now?: Date; policy?: SavPol
     }
   }
   decisions.push(addressDecision(order));
-  const shipping = shippingRefundDecision(order, now, policy);
+  const shipping = shippingRefundDecision(order, now, policy) ?? withdrawalShippingDecision(order, opts.returns ?? []);
   if (shipping) decisions.push(shipping);
   const gesture = gestureDecision(order, policy, now);
   if (gesture) decisions.push(gesture);

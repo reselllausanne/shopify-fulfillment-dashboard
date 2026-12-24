@@ -10,7 +10,7 @@ import {
   type CustomerRefundChoice,
 } from "@/shopify/returns/refundPreference";
 import { frankingLicenseForLabelMode, generateShopifyReturnLabel } from "@/shopify/returns/label";
-import { buildReturnAcceptedMail, returnMailCase, sendReturnMail } from "@/lib/sav/returnMail";
+import { buildReturnAcceptedMail, returnMailCase, returnMailReady, sendReturnMail } from "@/lib/sav/returnMail";
 import { mailLanguageFromLocale, mailLanguageFromEmailDomain } from "@/app/lib/mailer/language";
 import { RETURN_FEE_POLICY, isEuCountry } from "@/lib/sav/returnFees";
 import {
@@ -55,6 +55,8 @@ export type RequestedShopifyReturn = {
   refundChoice: CustomerRefundChoice | null;
   /** Label rule applied on accept unless the SAV overrides it: customer pays (voluntary) or we pay (defect...). */
   defaultLabelMode: ReturnLabelMode;
+  /** Delivered in the EU: never a Post label (it only works from Switzerland and Liechtenstein), whatever is chosen. */
+  euDelivery: boolean;
 };
 
 type AcceptRequestedResult = {
@@ -177,6 +179,9 @@ query RequestedReturnsOrders($first: Int!, $query: String!, $after: String) {
         id
         name
         returnStatus
+        shippingAddress {
+          countryCodeV2
+        }
         returns(first: 5) {
           edges {
             node {
@@ -314,6 +319,7 @@ query ReturnDetailForAccept($id: ID!) {
       name
       email
       customerLocale
+      presentmentCurrencyCode
       shippingAddress {
         countryCodeV2
       }
@@ -459,7 +465,7 @@ function mapReturnLine(
 
 function buildRequestedReturn(
   returnNode: any,
-  orderNode: { id: string; name: string },
+  orderNode: { id: string; name: string; shippingAddress?: { countryCodeV2?: string | null } | null },
   trackedIds: Set<string>
 ): RequestedShopifyReturn | null {
   const status = String(returnNode?.status || "").toUpperCase();
@@ -491,6 +497,7 @@ function buildRequestedReturn(
     if (line.unitAmount == null) return sum;
     return sum + line.unitAmount * line.quantity;
   }, 0);
+  const euDelivery = isEuCountry(orderNode.shippingAddress?.countryCodeV2);
 
   return {
     returnId,
@@ -504,7 +511,8 @@ function buildRequestedReturn(
     currency,
     alreadyTracked: false,
     refundChoice: refundChoiceOfLines(lineItems),
-    defaultLabelMode: defaultLabelModeOfLines(lineItems),
+    defaultLabelMode: euDelivery ? "none" : defaultLabelModeOfLines(lineItems),
+    euDelivery,
   };
 }
 
@@ -954,7 +962,13 @@ export async function acceptRequestedShopifyReturn(
   }
 
   const refundChoice = refundChoiceOfLines(lineItems);
-  const labelMode: ReturnLabelMode = options.labelMode ?? defaultLabelModeOfLines(lineItems);
+  // Delivered in the EU: the Post labels only work from Switzerland and Liechtenstein. Never a label there, whatever
+  // was chosen: our mail gives the return address instead (lib/sav/returnAddress.ts).
+  const euDelivery = isEuCountry(requestedReturn.order?.shippingAddress?.countryCodeV2);
+  const labelMode: ReturnLabelMode = euDelivery ? "none" : options.labelMode ?? defaultLabelModeOfLines(lineItems);
+  // Without a label Shopify tells the customer at the approval. For the EU our own mail does: Shopify only speaks
+  // when our mailer cannot send.
+  const approveNotifies = euDelivery ? !returnMailReady() : labelMode === "none";
 
   const approveResult = await shopifyGraphQL<{
     returnApproveRequest: {
@@ -975,7 +989,7 @@ export async function acceptRequestedShopifyReturn(
       userErrors: ShopifyReturnUserError[];
     };
   }>(RETURN_APPROVE_MUTATION, {
-    input: { id: normalizedReturnId, notifyCustomer: labelMode === "none" },
+    input: { id: normalizedReturnId, notifyCustomer: approveNotifies },
   });
 
   if (approveResult.errors?.length) {
@@ -1048,6 +1062,45 @@ export async function acceptRequestedShopifyReturn(
     } | null;
   } | null = null;
 
+  // Our own mail, one per case (card, store credit, our fault), in the customer's language: with the label, or for
+  // an EU delivery with our return address and no label.
+  const sendAcceptedMail = async (made: Awaited<ReturnType<typeof generateShopifyReturnLabel>> | null) => {
+    const mailTo = String(requestedReturn.order?.customer?.defaultEmailAddress?.emailAddress || requestedReturn.order?.email || "").trim();
+    const voluntary = lineItems.every((line) => isVoluntaryReturnReason(line.returnReason ?? line.returnReasonLabel));
+    const gross = lineItems.reduce((sum, line) => sum + (line.unitAmount ?? 0) * line.quantity, 0);
+    const prepaid = labelMode === "standard_license";
+    const asked = returnMailCase({ refundChoice, voluntary });
+    // The mail follows the label really sent (the SAV can change it): "our fault, at no cost" never goes with a
+    // label the customer pays. From the EU there is no label at all: our fault stays our fault.
+    const kind = asked === "our_fault" && !prepaid && !euDelivery ? "card" : asked;
+    const bonusOk = !euDelivery || RETURN_FEE_POLICY.euStoreCreditBonus;
+    const currency = lineItems.find((line) => line.currencyCode)?.currencyCode ?? "CHF";
+    // An EU order paid in another currency (EUR): the shop's amount is not what the customer paid, so it is not said.
+    const paidIn = String(requestedReturn.order?.presentmentCurrencyCode ?? "").trim().toUpperCase();
+    const sayAmount = gross > 0 && !(euDelivery && paidIn && paidIn !== currency.toUpperCase());
+    const mail = buildReturnAcceptedMail(
+      {
+        kind,
+        orderName: requestedReturn.order?.name || approvedReturn.order?.name || "",
+        firstName: requestedReturn.order?.customer?.firstName ?? null,
+        items: lineItems.map((line) => [line.title, line.variantTitle].filter(Boolean).join(", ")),
+        labelUrl: made?.labelPublicUrl ?? null,
+        prepaid,
+        trackingNumber: made?.trackingNumber ?? null,
+        amount: sayAmount ? Number(gross.toFixed(2)) : null,
+        bonus: kind === "store_credit" && bonusOk ? RETURN_FEE_POLICY.storeCreditBonusFlat : 0,
+        currency,
+        euReturn: euDelivery,
+      },
+      mailLanguageFromLocale(requestedReturn.order?.customerLocale) ?? mailLanguageFromEmailDomain(mailTo)
+    );
+    return sendReturnMail(mailTo, mail).catch((err) => ({ sent: false, reason: (err as Error)?.message }));
+  };
+
+  if (euDelivery) {
+    ourMail = await sendAcceptedMail(null);
+    if (!ourMail.sent && !approveNotifies) console.warn("[RETURN_MAIL] EU accepted mail not sent and Shopify was not asked to notify: write to the customer", { returnId: normalizedReturnId, reason: ourMail.reason });
+  }
   if (labelMode !== "none") {
     label = await generateShopifyReturnLabel({
       reference: approvedReturn.name || requestedReturn.order?.name || normalizedReturnId,
@@ -1055,33 +1108,8 @@ export async function acceptRequestedShopifyReturn(
       frankingLicenseOverride: frankingLicenseForLabelMode(labelMode),
     });
 
-    // Our own mail, one per case (card, store credit, our fault), in the customer's language. Sent before Shopify
-    // is told about the label: if it does not leave, Shopify's label e-mail goes out instead.
-    const mailTo = String(requestedReturn.order?.customer?.defaultEmailAddress?.emailAddress || requestedReturn.order?.email || "").trim();
-    const voluntary = lineItems.every((line) => isVoluntaryReturnReason(line.returnReason ?? line.returnReasonLabel));
-    const gross = lineItems.reduce((sum, line) => sum + (line.unitAmount ?? 0) * line.quantity, 0);
-    const prepaid = labelMode === "standard_license";
-    const asked = returnMailCase({ refundChoice, voluntary });
-    // The mail follows the label really sent (the SAV can change it): "our fault, at no cost" never goes with a
-    // label the customer pays.
-    const kind = asked === "our_fault" && !prepaid ? "card" : asked;
-    const bonusOk = !isEuCountry(requestedReturn.order?.shippingAddress?.countryCodeV2) || RETURN_FEE_POLICY.euStoreCreditBonus;
-    const mail = buildReturnAcceptedMail(
-      {
-        kind,
-        orderName: requestedReturn.order?.name || approvedReturn.order?.name || "",
-        firstName: requestedReturn.order?.customer?.firstName ?? null,
-        items: lineItems.map((line) => [line.title, line.variantTitle].filter(Boolean).join(", ")),
-        labelUrl: label.labelPublicUrl,
-        prepaid,
-        trackingNumber: label.trackingNumber,
-        amount: gross > 0 ? Number(gross.toFixed(2)) : null,
-        bonus: kind === "store_credit" && bonusOk ? RETURN_FEE_POLICY.storeCreditBonusFlat : 0,
-        currency: lineItems.find((line) => line.currencyCode)?.currencyCode ?? "CHF",
-      },
-      mailLanguageFromLocale(requestedReturn.order?.customerLocale) ?? mailLanguageFromEmailDomain(mailTo)
-    );
-    ourMail = await sendReturnMail(mailTo, mail).catch((err) => ({ sent: false, reason: (err as Error)?.message }));
+    // Sent before Shopify is told about the label: if it does not leave, Shopify's label e-mail goes out instead.
+    ourMail = await sendAcceptedMail(label);
     if (!ourMail.sent) console.warn("[RETURN_MAIL] accepted mail not sent, Shopify notifies instead", { returnId: normalizedReturnId, reason: ourMail.reason });
 
     const reverseDeliveryResult = await shopifyGraphQL<{
@@ -1179,8 +1207,8 @@ export async function acceptRequestedShopifyReturn(
     source: "shopify_return_request_accept",
     // What the customer asked for on the portal: the SAV credits / refunds accordingly (fees and bonus: lib/sav).
     form: { labelMode, refundChoice },
-    // Which mail told the customer: ours (lib/sav/returnMail.ts) or Shopify's own notification.
-    acceptedMail: { by: ourMail.sent ? "shop" : "shopify", at: new Date().toISOString(), reason: ourMail.reason ?? null },
+    // Which mail told the customer: ours (lib/sav/returnMail.ts), Shopify's own notification, or none (EU, ours failed).
+    acceptedMail: { by: ourMail.sent ? "shop" : labelMode !== "none" || approveNotifies ? "shopify" : "none", at: new Date().toISOString(), reason: ourMail.reason ?? null },
     lineItems: storedLineItems,
   };
   const sharedFields = {

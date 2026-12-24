@@ -61,6 +61,7 @@ query SavOrderFile($q: String!) {
       totalPriceSet { shopMoney { amount currencyCode } }
       totalRefundedSet { shopMoney { amount } }
       totalShippingPriceSet { shopMoney { amount } }
+      totalRefundedShippingSet { shopMoney { amount } }
       shippingLine { title }
       customer { id firstName lastName }
       shippingAddress { name firstName lastName company phone address1 address2 zip city countryCodeV2 }
@@ -212,6 +213,7 @@ export async function loadOrderFiles(input: string, opts: { now?: Date; customer
       totalPaid: num(n.totalPriceSet?.shopMoney?.amount),
       totalRefunded: num(n.totalRefundedSet?.shopMoney?.amount),
       shippingPaid: num(n.totalShippingPriceSet?.shopMoney?.amount),
+      shippingRefunded: num(n.totalRefundedShippingSet?.shopMoney?.amount),
       express: /express/i.test(shippingTitle ?? ""),
       cancelledAt: n.cancelledAt ?? null,
       financialStatus: String(n.displayFinancialStatus ?? ""),
@@ -244,7 +246,7 @@ export async function loadOrderFiles(input: string, opts: { now?: Date; customer
       services,
       refunds: (n.refunds ?? []).map((r: any) => ({ at: String(r.createdAt), amount: num(r.totalRefundedSet?.shopMoney?.amount), note: r.note ?? null })),
       returns: returnFiles,
-      assessment: assessOrder(order, { now: opts.now, customerDeadline: opts.customerDeadline }),
+      assessment: assessOrder(order, { now: opts.now, customerDeadline: opts.customerDeadline, returns: returnFiles }),
     };
   });
 }

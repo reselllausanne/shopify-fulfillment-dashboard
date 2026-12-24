@@ -6,7 +6,13 @@
  *   label at the Post;
  * - store credit (or an exchange): CHF 10 offered on top, and we pay the prepaid return label. The SAV always
  *   offers both;
- * - delivered in the EU: back to the original payment in full, no fee.
+ * - delivered in the EU: back to the original payment in full, no fee. A voluntary return there is a withdrawal
+ *   from the contract (Directive 2011/83/EU, art. 9 to 14): the articles are refunded and, when the whole order is
+ *   withdrawn, the standard delivery cost too (art. 13; a dearer delivery the customer chose is not owed beyond
+ *   the standard one). The return postage stays with the customer, and there is no Post label from the EU: he
+ *   sends the parcel to our address (lib/sav/returnAddress.ts). The return refund itself pays back the articles
+ *   only: the delivery cost is refunded apart, with « Rembourser la livraison » when the whole order is back
+ *   (lib/sav/rules.ts), and the SAV sheet says so (lib/sav/actions.ts).
  * An amount with a fee or a bonus is rounded to 0.05 CHF; a full refund stays exact (it is what was paid).
  *
  * Pure: no database, no network. Only voluntary returns follow this rule: a defect or a wrong article is our
@@ -52,6 +58,16 @@ export function isVoluntaryReturnReason(code: string | null | undefined): boolea
 }
 
 /**
+ * An EU withdrawal: delivered in the EU, sent back of the customer's own will, for money back. Never an exchange,
+ * never a defect or a wrong article (our fault, other rules). It is the case the withdrawal function covers
+ * (Directive (EU) 2023/2673, art. 11a of the Consumer Rights Directive; § 356a BGB in Germany): a button
+ * "Confirm withdrawal", then an acknowledgement with the articles and the date and time of receipt.
+ */
+export function isEuWithdrawal(input: { countryCode: string | null | undefined; reasonCodes: (string | null | undefined)[]; exchange?: boolean }): boolean {
+  return isEuCountry(input.countryCode) && !input.exchange && input.reasonCodes.length > 0 && input.reasonCodes.every(isVoluntaryReturnReason);
+}
+
+/**
  * The fee policy of one return file (2026-12-17):
  * - a voluntary return: the rule as it stands (card in full, store credit +10 CHF, EU in full);
  * - a defect or a wrong article (our fault): no fee on the card, the store credit bonus stays (the customer's choice);
@@ -77,6 +93,27 @@ function zurichDay(d: Date): number {
   const parts = ZURICH_DAY.formatToParts(d);
   const get = (type: string) => Number(parts.find((p) => p.type === type)?.value);
   return Math.round(Date.UTC(get("year"), get("month") - 1, get("day")) / DAY);
+}
+
+const ZURICH_MINUTE = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Zurich", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const RECEIVED_AT: Record<"fr" | "de" | "en", (day: string, time: string, zone: string) => string> = {
+  fr: (day, time, zone) => `le ${day} à ${time} (heure suisse, ${zone})`,
+  de: (day, time, zone) => `am ${day} um ${time} Uhr (Schweizer Zeit, ${zone})`,
+  en: (day, time, zone) => `on ${day} at ${time} (Swiss time, ${zone})`,
+};
+
+/**
+ * When an EU withdrawal reached us, inside a sentence: "le 23.12.2026 à 14:05 (heure suisse, UTC+1)". Swiss clock
+ * (Europe/Zurich), and the time zone is always said (UTC+2 in summer). Empty when the moment is unreadable.
+ */
+export function withdrawalReceivedAt(at: string | Date | null | undefined, lang: "fr" | "de" | "en" = "fr"): string {
+  const d = toDate(at);
+  if (!d) return "";
+  const parts = ZURICH_MINUTE.formatToParts(d);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  const wall = Date.UTC(Number(get("year")), Number(get("month")) - 1, Number(get("day")), Number(get("hour")), Number(get("minute")));
+  const offset = Math.round((wall - d.getTime()) / 3_600_000);
+  return (RECEIVED_AT[lang] ?? RECEIVED_AT.fr)(`${get("day")}.${get("month")}.${get("year")}`, `${get("hour")}:${get("minute")}`, `UTC${offset < 0 ? "-" : "+"}${Math.abs(offset)}`);
 }
 
 /** Calendar days from the delivery day to `at` (Swiss calendar). Null when the delivery date is unknown. */

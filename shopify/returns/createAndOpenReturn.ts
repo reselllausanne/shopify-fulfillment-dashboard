@@ -2,9 +2,9 @@ import { exchangeSplit } from "@/shopify/returns/exchangeOffer";
 import { prisma } from "@/app/lib/prisma";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { frankingLicenseForLabelMode, generateShopifyReturnLabel } from "@/shopify/returns/label";
-import { buildReturnAcceptedMail, returnMailCase, sendReturnMail } from "@/lib/sav/returnMail";
+import { buildReturnAcceptedMail, buildWithdrawalReceivedMail, returnMailCase, sendReturnMail } from "@/lib/sav/returnMail";
 import { mailLanguageFromLocale, mailLanguageFromEmailDomain } from "@/app/lib/mailer/language";
-import { RETURN_FEE_POLICY, isEuCountry, isVoluntaryReturnReason } from "@/lib/sav/returnFees";
+import { RETURN_FEE_POLICY, isEuCountry, isEuWithdrawal, isVoluntaryReturnReason } from "@/lib/sav/returnFees";
 import {
   computeUnitPriceDelta,
   snapshotReplacementVariant,
@@ -81,6 +81,8 @@ type ShopifyOrderNode = {
   email?: string | null;
   createdAt?: string | null;
   customerLocale?: string | null;
+  /** The currency the customer paid in (EUR on an EU order); the lines carry the shop's (CHF). */
+  presentmentCurrencyCode?: string | null;
   customer?: {
     id?: string | null;
     firstName?: string | null;
@@ -153,6 +155,12 @@ export type ShopifyReturnableItem = {
   quantity: number;
   unitAmount: number | null;
   currencyCode: string | null;
+  /**
+   * Public portal, order not paid in the shop's currency (EUR on an EU order): the same unit price in the currency
+   * the customer paid in, which is what the portal shows him. Absent on a CHF order.
+   */
+  presentmentUnitAmount?: number | null;
+  presentmentCurrencyCode?: string | null;
 };
 
 export type ShopifyExcludedReturnItem = ShopifyReturnableItem & {
@@ -175,6 +183,7 @@ query OrderLookupForReturn($first: Int!, $query: String!) {
         email
         createdAt
         customerLocale
+        presentmentCurrencyCode
         customer {
           id
           firstName
@@ -292,6 +301,31 @@ query ReturnableFulfillmentsForOrder($orderId: ID!, $first: Int!) {
                 }
               }
             }
+          }
+        }
+      }
+    }
+  }
+}
+`;
+
+/** Unit prices in the currency the customer paid in. Asked only for an order not paid in the shop's currency. */
+const PRESENTMENT_UNIT_PRICES_QUERY = /* GraphQL */ `
+query PresentmentUnitPricesForReturn($orderId: ID!) {
+  order(id: $orderId) {
+    lineItems(first: 50) {
+      nodes {
+        id
+        originalUnitPriceSet {
+          presentmentMoney {
+            amount
+            currencyCode
+          }
+        }
+        discountedUnitPriceAfterAllDiscountsSet {
+          presentmentMoney {
+            amount
+            currencyCode
           }
         }
       }
@@ -907,9 +941,12 @@ function fulfillmentDeliveryHintsFromOrder(order: ShopifyOrderNode): Fulfillment
 /**
  * Public portal only: drop lines delivered more than 14 days ago.
  * Throws when every returnable line is outside the window.
+ * Delivered in the EU: counted from the real delivery only, never from the estimate (see returnWindow.ts).
  */
 function enforcePublicReturnWindow(order: ShopifyOrderNode, lines: ReturnableLine[]): ReturnableLine[] {
-  const deliveryByLineId = buildFulfillmentLineDeliveryMap(fulfillmentDeliveryHintsFromOrder(order));
+  const deliveryByLineId = buildFulfillmentLineDeliveryMap(fulfillmentDeliveryHintsFromOrder(order), {
+    realDeliveryOnly: isEuCountry(orderShippingCountry(order)),
+  });
   const { allowed, expired } = filterReturnableLinesByWindow(lines, deliveryByLineId);
   if (allowed.length > 0) return allowed;
   if (expired.length > 0) {
@@ -921,6 +958,33 @@ function enforcePublicReturnWindow(order: ShopifyOrderNode, lines: ReturnableLin
     );
   }
   return lines;
+}
+
+/**
+ * What the customer paid per unit in his own currency, by order line: only for an order not paid in the shop's
+ * currency (an EU order paid in EUR), so a Swiss order costs no extra call. Same rule as paidUnitAmountFromLineItem
+ * (the list price when the line was given for free). A failure leaves the portal on the shop's amounts, as before.
+ */
+async function presentmentUnitPrices(order: ShopifyOrderNode, shopCurrency: string): Promise<Map<string, { amount: number; currencyCode: string }>> {
+  const prices = new Map<string, { amount: number; currencyCode: string }>();
+  const own = String(order.presentmentCurrencyCode ?? "").trim().toUpperCase();
+  if (!own || own === shopCurrency.trim().toUpperCase()) return prices;
+  type Bag = { presentmentMoney?: { amount?: string | null; currencyCode?: string | null } | null } | null;
+  try {
+    const { data, errors } = await shopifyGraphQL<{
+      order?: { lineItems?: { nodes?: Array<{ id: string; originalUnitPriceSet?: Bag; discountedUnitPriceAfterAllDiscountsSet?: Bag }> } | null } | null;
+    }>(PRESENTMENT_UNIT_PRICES_QUERY, { orderId: order.id });
+    if (errors?.length) throw new Error(JSON.stringify(errors).slice(0, 300));
+    for (const node of data?.order?.lineItems?.nodes ?? []) {
+      const paid = Number(node.discountedUnitPriceAfterAllDiscountsSet?.presentmentMoney?.amount ?? NaN);
+      const list = Number(node.originalUnitPriceSet?.presentmentMoney?.amount ?? NaN);
+      const amount = paid > 0.009 ? paid : list;
+      if (Number.isFinite(amount)) prices.set(node.id, { amount, currencyCode: own });
+    }
+  } catch (err) {
+    console.warn("[SHOPIFY][RETURNS] presentment prices not read, the portal shows the shop's amounts", { order: order.name, reason: (err as Error)?.message });
+  }
+  return prices;
 }
 
 function toPublicReturnableItem(line: ReturnableLine): ShopifyReturnableItem {
@@ -1252,6 +1316,11 @@ type CreateAndOpenResult = {
   /** True when the return waits for the SAV acceptance (request only). */
   requestPending?: boolean;
   refundChoice?: CustomerRefundChoice | null;
+  /**
+   * EU withdrawal confirmed on the portal: what the acknowledgement says (articles, moment of receipt), and
+   * whether its mail left.
+   */
+  withdrawal?: { receivedAt: string; items: string[]; mailSent: boolean };
 };
 
 type OpenedShopifyReturn = {
@@ -1304,13 +1373,22 @@ export async function getReturnableItemsForOrder(input: {
   const order = await findOrderByNumberAndEmail(orderNumber, email);
   const windowLines = enforcePublicReturnWindow(order, await listReturnableLineItems(order.id));
   const { allowed, excluded } = enforcePublicReturnPolicy(windowLines);
+  // An order paid in another currency (EUR in the EU): the portal shows the customer what he paid, in that currency.
+  // All the lines or none: the portal never adds up two currencies.
+  const own = await presentmentUnitPrices(order, [...allowed, ...excluded].find((line) => line.currencyCode)?.currencyCode ?? "CHF");
+  const ownPrice = (line: ReturnableLine) => (line.lineItemId ? own.get(line.lineItemId) : undefined);
+  const complete = own.size > 0 && [...allowed, ...excluded].every((line) => ownPrice(line));
+  const toItem = (line: ReturnableLine): ShopifyReturnableItem => {
+    const paid = complete ? ownPrice(line) : undefined;
+    return { ...toPublicReturnableItem(line), ...(paid ? { presentmentUnitAmount: paid.amount, presentmentCurrencyCode: paid.currencyCode } : {}) };
+  };
   return {
     success: true,
     orderId: order.id,
     orderName: order.name,
-    items: allowed.map(toPublicReturnableItem),
+    items: allowed.map(toItem),
     excludedItems: excluded.map((line) => ({
-      ...toPublicReturnableItem(line),
+      ...toItem(line),
       excludeReason: line.excludeReason,
     })),
     // The customer's own order (e-mail checked): the portal shows him the fee that applies to his country.
@@ -1520,6 +1598,23 @@ export async function createAndOpenReturnFromFormData(
     requestedReturn = requested;
 
     if (options.requestOnly && !staffMode && !autoAccept) {
+      // EU withdrawal (lib/sav/returnFees.ts): the customer gets his acknowledgement now, by mail, with the
+      // articles and the date and time of receipt. A return from abroad always stops here, so it leaves from here.
+      let withdrawal: CreateAndOpenResult["withdrawal"];
+      if (isEuWithdrawal({ countryCode, reasonCodes: selectedLines.map((entry) => entry.reason) })) {
+        // The moment Shopify recorded the request: the same one the 14 days are counted to.
+        const recorded = new Date(requested.createdAt ?? "");
+        const receivedAt = (Number.isNaN(recorded.getTime()) ? new Date() : recorded).toISOString();
+        const items = selectedLines.map((entry) => `${[entry.line.title, entry.line.variantLabel].filter(Boolean).join(", ")}${entry.quantity > 1 ? ` × ${entry.quantity}` : ""}`);
+        const mailTo = orderNodeEmail(order);
+        const mail = buildWithdrawalReceivedMail(
+          { orderName: order.name, firstName: order.customer?.firstName ?? null, items, receivedAt },
+          mailLanguageFromLocale(order.customerLocale) ?? mailLanguageFromEmailDomain(mailTo)
+        );
+        const sent = await sendReturnMail(mailTo, mail).catch((err) => ({ sent: false, reason: (err as Error)?.message }));
+        if (!sent.sent) console.warn("[RETURN_MAIL] withdrawal acknowledgement not sent", { order: order.name, reason: sent.reason });
+        withdrawal = { receivedAt, items, mailSent: sent.sent };
+      }
       return {
         success: true,
         returnId: requested.id,
@@ -1529,6 +1624,7 @@ export async function createAndOpenReturnFromFormData(
         intent: "return",
         requestPending: true,
         refundChoice: validated.refundChoice,
+        ...(withdrawal ? { withdrawal } : {}),
       };
     }
 

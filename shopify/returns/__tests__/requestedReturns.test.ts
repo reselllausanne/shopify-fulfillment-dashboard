@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { mockShopifyGraphQL, prismaMock, mockSendReturnMail } = vi.hoisted(() => ({
   mockShopifyGraphQL: vi.fn(),
@@ -448,6 +448,162 @@ describe("requestedReturns", () => {
     expect(overriddenMail.textBody).toContain("vous les payez au guichet");
     expect(overriddenMail.textBody).not.toContain("sans aucun frais");
     mockSendReturnMail.mockResolvedValue({ sent: false, reason: "test" });
+  });
+
+  describe("an order delivered in the EU", () => {
+    const detail = (handle: string, note: string, order: Record<string, unknown> = {}) => ({
+      data: {
+        return: {
+          id: "gid://shopify/Return/88",
+          name: "#6300-R1",
+          status: "REQUESTED",
+          returnLineItems: {
+            edges: [
+              {
+                node: {
+                  id: "gid://shopify/ReturnLineItem/8",
+                  quantity: 1,
+                  customerNote: note,
+                  returnReasonDefinition: { handle, name: handle },
+                  fulfillmentLineItem: {
+                    id: "gid://shopify/FulfillmentLineItem/8",
+                    lineItem: { id: "gid://shopify/LineItem/8", title: "Nike Dunk", sku: "SKU-8", variantTitle: "43", originalUnitPriceSet: { shopMoney: { amount: "150.00", currencyCode: "CHF" } } },
+                  },
+                },
+              },
+            ],
+          },
+          order: {
+            id: "gid://shopify/Order/6300",
+            name: "#6300",
+            email: "kunde@example.de",
+            customerLocale: "de",
+            presentmentCurrencyCode: "EUR",
+            shippingAddress: { countryCodeV2: "DE" },
+            customer: { id: "gid://shopify/Customer/3", firstName: "Jonas" },
+            ...order,
+          },
+        },
+      },
+    });
+    const accept = async (handle: string, note: string, opts: { labelMode?: "none" | "return_license" | "standard_license"; order?: Record<string, unknown> } = {}) => {
+      mockGenerateShopifyReturnLabel.mockClear();
+      mockSendReturnMail.mockClear();
+      mockShopifyGraphQL.mockReset();
+      mockShopifyGraphQL.mockImplementation(async (query: string) => {
+        if (query.includes("query ReturnDetailForAccept")) return detail(handle, note, opts.order);
+        if (query.includes("mutation ReturnApproveRequest")) {
+          return { data: { returnApproveRequest: { return: { id: "gid://shopify/Return/88", name: "#6300-R1", status: "OPEN", reverseFulfillmentOrders: { edges: [{ node: { id: "gid://shopify/ReverseFulfillmentOrder/8" } }] }, order: { id: "gid://shopify/Order/6300", name: "#6300", customer: { id: "gid://shopify/Customer/3" } } }, userErrors: [] } } };
+        }
+        if (query.includes("mutation CreateReverseDeliveryWithExternalLabel")) throw new Error("no reverse delivery for an EU order");
+        return { data: {} };
+      });
+      const result = await acceptRequestedShopifyReturn("gid://shopify/Return/88", { publicBaseUrl: "https://solution.resell-lausanne.ch", labelMode: opts.labelMode });
+      const approve = mockShopifyGraphQL.mock.calls.find(([q]) => String(q).includes("mutation ReturnApproveRequest"));
+      return { result, approve, mail: mockSendReturnMail.mock.calls.at(-1)?.[1], stored: prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)?.[0].create };
+    };
+    const mailerReady = () => {
+      vi.stubEnv("POSTMARK_SERVER_TOKEN", "test-token");
+      vi.stubEnv("POSTMARK_FROM_EMAIL", "contact@example.com");
+      vi.stubEnv("RETURN_MAILS", "on");
+    };
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      mockSendReturnMail.mockResolvedValue({ sent: false, reason: "test" });
+    });
+
+    it("never gets a Post label, whatever the SAV picks: our mail gives the return address and says the postage is the customer's", async () => {
+      mailerReady();
+      mockSendReturnMail.mockResolvedValue({ sent: true });
+      for (const labelMode of [undefined, "return_license", "standard_license"] as const) {
+        const { result, approve, mail, stored } = await accept("size-too-small", "[Choix client : remboursement carte/TWINT]", { labelMode });
+        expect(result.labelMode).toBe("none");
+        expect(result.returnTrackingNumber ?? null).toBeNull();
+        expect(mockGenerateShopifyReturnLabel).not.toHaveBeenCalled();
+        // Our mail speaks: Shopify's own notification is switched off.
+        expect(approve?.[1].input.notifyCustomer).toBe(false);
+        expect(mockSendReturnMail).toHaveBeenCalledTimes(1);
+        expect(mockSendReturnMail.mock.calls[0][0]).toBe("kunde@example.de");
+        expect(mail.subject).toBe("Ihre Rücksendung ist genehmigt – Bestellung #6300");
+        expect(mail.textBody).toContain("Senden Sie das Paket auf eigene Kosten an folgende Adresse: Resell Lausanne – Solutions Manzinali, Chemin de Bas-de-Plan 6, 1030 Bussigny, Schweiz.");
+        expect(mail.textBody).toContain("Legen Sie die Bestellnummer #6300 in das Paket. Geben Sie auf der Zollerklärung «Rücksendung – Retourware» an.");
+        expect(mail.textBody).not.toMatch(/Etikett|Poststelle|Schalter|vorfrankiert/i);
+        // Paid in EUR: the shop's CHF amount is not said.
+        expect(mail.textBody).toContain("erstatten wir Ihnen den Preis des Artikels");
+        expect(mail.textBody).not.toContain("CHF");
+        expect(stored.rawJson.form).toEqual({ labelMode: "none", refundChoice: "original_payment" });
+        expect(stored.rawJson.acceptedMail.by).toBe("shop");
+        expect(stored.rawJson.generatedLabel).toBeNull();
+        expect(stored.returnLabelNumber).toBeNull();
+      }
+    });
+
+    it("store credit: no prepaid label either; an order paid in CHF keeps its amounts", async () => {
+      mailerReady();
+      mockSendReturnMail.mockResolvedValue({ sent: true });
+      const { result, mail } = await accept("size-too-small", "[Choix client : avoir magasin +5 %]", { order: { presentmentCurrencyCode: "CHF", customerLocale: "fr" } });
+      expect(result).toMatchObject({ labelMode: "none", refundChoice: "store_credit" });
+      expect(mockGenerateShopifyReturnLabel).not.toHaveBeenCalled();
+      expect(mail.textBody).toContain("Envoyez le colis à vos frais à l'adresse suivante : Resell Lausanne – Solutions Manzinali, Chemin de Bas-de-Plan 6, 1030 Bussigny, Suisse.");
+      expect(mail.textBody).toContain("avoir de CHF 160.00");
+      expect(mail.textBody).not.toMatch(/étiquette|office de poste/);
+    });
+
+    it("a defect or a wrong article: the address without « at your expense », still at no cost for the customer", async () => {
+      mailerReady();
+      mockSendReturnMail.mockResolvedValue({ sent: true });
+      const { result, mail } = await accept("defective", "", { order: { customerLocale: "fr" } });
+      expect(result.labelMode).toBe("none");
+      expect(mockGenerateShopifyReturnLabel).not.toHaveBeenCalled();
+      expect(mail.textBody).toContain("Envoyez le colis à l'adresse suivante : Resell Lausanne – Solutions Manzinali, Chemin de Bas-de-Plan 6, 1030 Bussigny, Suisse.");
+      expect(mail.textBody).not.toContain("à vos frais");
+      expect(mail.textBody).toContain("sans aucun frais pour vous");
+    });
+
+    it("our mailer cannot send: Shopify notifies at the approval; it fails on the way: the file says nobody told the customer", async () => {
+      // No mailer configured (the test default).
+      const off = await accept("size-too-small", "");
+      expect(off.approve?.[1].input.notifyCustomer).toBe(true);
+      expect(off.stored.rawJson.acceptedMail.by).toBe("shopify");
+      mailerReady();
+      mockSendReturnMail.mockResolvedValue({ sent: false, reason: "postmark down" });
+      const failed = await accept("size-too-small", "");
+      expect(failed.approve?.[1].input.notifyCustomer).toBe(false);
+      expect(failed.stored.rawJson.acceptedMail).toMatchObject({ by: "none", reason: "postmark down" });
+    });
+
+    it("the request list says so: no label to choose for an EU order, the Swiss default is untouched", async () => {
+      const orderNode = (country: string | null) => ({
+        node: {
+          id: `gid://shopify/Order/${country}`,
+          name: `#${country}`,
+          ...(country ? { shippingAddress: { countryCodeV2: country } } : {}),
+          returns: {
+            edges: [
+              {
+                node: {
+                  id: `gid://shopify/Return/${country}`,
+                  name: `#${country}-R1`,
+                  status: "REQUESTED",
+                  createdAt: "2026-12-20T10:00:00Z",
+                  reverseFulfillmentOrders: { edges: [] },
+                  returnLineItems: { edges: [{ node: { id: `gid://shopify/ReturnLineItem/${country}`, quantity: 1, customerNote: "[Choix client : avoir magasin +5 %]", returnReasonDefinition: { handle: "too-small", name: "Too small" }, fulfillmentLineItem: { lineItem: { title: "Nike Dunk", sku: "SKU", originalUnitPriceSet: { shopMoney: { amount: "150.00", currencyCode: "CHF" } } } } } }] },
+                },
+              },
+            ],
+          },
+        },
+      });
+      mockShopifyGraphQL.mockReset();
+      mockShopifyGraphQL.mockResolvedValueOnce({ data: { orders: { edges: [orderNode("FR"), orderNode("CH"), orderNode(null)] } } });
+      const { returns } = await listRequestedShopifyReturns();
+      const byOrder = Object.fromEntries(returns.map((r) => [r.orderName, { euDelivery: r.euDelivery, defaultLabelMode: r.defaultLabelMode }]));
+      expect(byOrder).toEqual({
+        "#FR": { euDelivery: true, defaultLabelMode: "none" },
+        "#CH": { euDelivery: false, defaultLabelMode: "standard_license" },
+        "#null": { euDelivery: false, defaultLabelMode: "standard_license" },
+      });
+    });
   });
 
   /** Shopify answers for the accept flow; `requestedAt` is the request date of the detail read (absent when undefined). */
