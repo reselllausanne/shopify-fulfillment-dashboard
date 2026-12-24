@@ -13,6 +13,9 @@ const offerUpserts: string[] = [];
 const stockDeletes: string[] = [];
 const offerDeletes: string[] = [];
 let siblings: Array<{ gtin: string; providerKey: string }> = [];
+/** Galaxus listing rows (ChannelListingState key → mapped GTIN of its supplier variant). */
+let listingGtins: Array<{ providerKey: string; gtin: string }> = [];
+const aliasLookups: string[][] = [];
 
 function csv(rows: Row[], headers: string[]): string {
   return [headers.join(","), ...rows.map((r) => headers.map((h) => r[h] ?? "").join(","))].join("\n");
@@ -34,6 +37,10 @@ vi.mock("@/galaxus/ops/internalExportGet", () => ({
 vi.mock("@/app/lib/prisma", () => ({
   prisma: {
     // Live patches write each table with one batched statement (upsertPatchedSnapshotRows).
+    $queryRawUnsafe: async (_sql: string, keys: string[]) => {
+      aliasLookups.push(keys);
+      return listingGtins.filter((r) => keys.includes(r.providerKey));
+    },
     $executeRawUnsafe: async (sql: string, keys: string[]) => {
       (sql.includes('"GalaxusFeedStockSnapshot"') ? stockUpserts : offerUpserts).push(...keys);
       return keys.length;
@@ -70,6 +77,41 @@ describe("patchFeedSnapshotsForProviderKeys GTIN election", () => {
       { gtin: G, providerKey: STX },
       { gtin: G, providerKey: NER },
     ];
+    listingGtins = [];
+    aliasLookups.length = 0;
+  });
+
+  it("a winner under a listing alias with another barcode still covers the product (loser not re-published)", async () => {
+    // Remapped StockX variant: Galaxus knows it as STX_4066748773039, the product barcode is G. Our WHS_ row lost.
+    const ALIAS = "STX_4066748773039";
+    const WHS = `WHS_${G}`;
+    siblings = [
+      { gtin: G, providerKey: STX },
+      { gtin: G, providerKey: WHS },
+    ];
+    listingGtins = [{ providerKey: ALIAS, gtin: G }];
+    exportImpl = (keys) =>
+      keys.includes(STX)
+        ? {
+            stock: [
+              { ProviderKey: ALIAS, QuantityOnStock: "1" },
+              { ProviderKey: STX, QuantityOnStock: "0" },
+            ],
+            offer: [{ ProviderKey: ALIAS, PurchasePriceExclVat_CHF: "120.00" }],
+          }
+        : {
+            // Solo export of the WHS_ row alone (what the old fallback re-published).
+            stock: [{ ProviderKey: WHS, QuantityOnStock: "1" }],
+            offer: [{ ProviderKey: WHS, PurchasePriceExclVat_CHF: "120.00" }],
+          };
+
+    await patchFeedSnapshotsForProviderKeys({ origin: "http://x", providerKeys: [WHS] });
+
+    expect(aliasLookups).toEqual([[ALIAS]]);
+    expect(exportCalls).toHaveLength(1);
+    expect(offerUpserts).toEqual([ALIAS]);
+    expect(stockDeletes).toEqual([WHS]);
+    expect(offerDeletes.sort()).toEqual([STX, WHS].sort());
   });
 
   it("STX refresh no longer re-publishes STX next to cheaper NER", async () => {

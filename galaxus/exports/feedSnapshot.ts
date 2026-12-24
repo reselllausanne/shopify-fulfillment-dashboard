@@ -18,6 +18,7 @@ import {
 import {
   expandProviderKeysWithGtinSiblings,
   findGtinElectionLosers,
+  loadListingAliasCores,
   gtinCoreOfProviderKey,
   liveWinnerKeyByGtin,
 } from "@/galaxus/exports/gtinElection";
@@ -487,15 +488,36 @@ export async function patchFeedSnapshotsForProviderKeys(params: {
   const first = await exportFor(exportKeys);
   const stockParsed = { rows: first.stock };
   const offerParsed = { rows: first.offer };
+  // A winner may go out under a listing alias whose digits name another barcode: without its product core the
+  // siblings look uncovered and a loser (e.g. our WHS_ row) would get its solo export back next to it.
+  let aliasCores = new Map<string, string[]>();
+  const knownCores = new Set(
+    [...exportKeys, ...publishedSiblings].map((k) => gtinCoreOfProviderKey(k)).filter(Boolean) as string[]
+  );
+  const foreignKeys = Array.from(
+    new Set(
+      [...stockParsed.rows, ...offerParsed.rows]
+        .map((row) => String(row.ProviderKey ?? "").trim())
+        .filter((key) => key && !knownCores.has(gtinCoreOfProviderKey(key) ?? ""))
+    )
+  );
+  if (foreignKeys.length > 0) {
+    try {
+      aliasCores = await loadListingAliasCores(foreignKeys);
+    } catch (err: any) {
+      console.warn("[snapshot-patch] listing alias cores unreadable", { message: err?.message ?? String(err) });
+    }
+  }
   const losers = findGtinElectionLosers(
     [...exportKeys, ...publishedSiblings],
     stockParsed.rows,
-    offerParsed.rows
+    offerParsed.rows,
+    aliasCores
   );
 
   // A requested key whose product has no live row only because siblings joined (winner blocked
   // or published at 0) gets its old solo export back, so the patch never darkens a product.
-  const liveCores = liveWinnerKeyByGtin(stockParsed.rows, offerParsed.rows);
+  const liveCores = liveWinnerKeyByGtin(stockParsed.rows, offerParsed.rows, aliasCores);
   const firstOfferKeys = new Set(offerParsed.rows.map((row) => String(row.ProviderKey ?? "").trim()));
   const soloKeys = keys.filter((key) => {
     if (!siblingsByKey.has(key) || losers.has(key) || firstOfferKeys.has(key)) return false;
