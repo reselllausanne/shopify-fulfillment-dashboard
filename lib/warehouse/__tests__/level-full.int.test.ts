@@ -1,4 +1,5 @@
 import { describe, expect, it, afterAll } from "vitest";
+import * as batches from "../batches";
 import * as locations from "../locations";
 import * as putaway from "../putaway";
 import * as transfers from "../transfers";
@@ -269,5 +270,123 @@ d("putaway — identical pieces and the same model end up together", () => {
     await stored(w, l3, size42.id);
     const p = await waiting(w, size39.id);
     expect(await proposedFor(w, p.batchId, p.unitId)).toBe(l3);
+  });
+});
+
+/** A size only learnt from counts (no person gave it): what production levels looked like before 2026-12-24. */
+const unsized = (id: string, capacity: number | null) =>
+  testDb().$executeRaw`UPDATE "WarehouseLocation" SET "capacity" = ${capacity}, "capacityConfirmed" = false WHERE "id" = ${id}`;
+
+d("rule of 2026-12-24 — a count is not « full », a shoe level is as big as its row", () => {
+  it("closing a count neither marks the level full nor caps it at what was counted", async () => {
+    const w = await makeWorld({ levelsPerRack: 2, capacity: 20 });
+    const [l1] = w.levels.map((l) => l.id);
+    const batch = await batches.createBatch(
+      w.db,
+      { siteId: w.site.id, kind: "STOCK_TAKE", flow: "CONSIGNMENT", ownerKind: "PARTNER", ownerPartnerId: w.partner.id, title: "Comptage" },
+      w.ctx
+    );
+    const { session } = await batches.openCountSession(w.db, { batchId: batch.id, locationId: l1 }, w.ctx);
+    for (let i = 0; i < 3; i += 1) await batches.stockTakeCreateUnit(w.db, { opKey: op("st"), sessionId: session.id, itemId: (await makeItem(w.db)).id }, w.ctx);
+    await batches.closeCountSession(w.db, { sessionId: session.id }, w.ctx);
+    const level = await lvl(w, l1);
+    expect(level).toMatchObject({ manuallyFull: false, occupiedCount: 3, capacity: 20, freeCount: 17 });
+    const next = await waiting(w);
+    expect(await proposedFor(w, next.batchId, next.unitId)).toBe(l1);
+  });
+
+  it("a shoe level sized only by counts takes the size of the biggest level of its row", async () => {
+    const w = await makeWorld({ levelsPerRack: 3, capacity: 5 });
+    const [l1, l2, l3] = w.levels.map((l) => l.id);
+    // The neighbours really held 22 and 15 pairs (marked full here so they take nothing themselves).
+    await testDb().$executeRaw`UPDATE "WarehouseLocation" SET "capacity" = 22, "capacityConfirmed" = false, "manuallyFull" = true WHERE "id" = ${l2}`;
+    await testDb().$executeRaw`UPDATE "WarehouseLocation" SET "capacity" = 15, "capacityConfirmed" = false, "manuallyFull" = true WHERE "id" = ${l3}`;
+    await unsized(l1, 1);
+    for (let i = 0; i < 6; i += 1) await stored(w, l1);
+    await unsized(l1, 6);
+    const level = await lvl(w, l1);
+    expect(level).toMatchObject({ storedCapacity: 6, capacity: 22, capacityConfirmed: false, freeCount: 16 });
+    const next = await waiting(w);
+    // l1 is first in the walk and holds pairs: it is proposed although its count said 6.
+    expect(await proposedFor(w, next.batchId, next.unitId)).toBe(l1);
+    // Putting the pair there needs no « confirm anyway ».
+    const done = await putaway.confirmPutaway(w.db, { opKey: op("put"), unitId: next.unitId, locationId: l1 }, w.ctx);
+    expect(done.result).toBe("MOVED");
+  });
+
+  it("« Libérer » gives the row size back, not one single place", async () => {
+    const w = await makeWorld({ levelsPerRack: 2, capacity: 18 });
+    const [l1] = w.levels.map((l) => l.id);
+    for (let i = 0; i < 3; i += 1) await stored(w, l1);
+    await putaway.setLevelFull(w.db, { opKey: op("full"), locationIds: [l1], full: true }, w.ctx);
+    expect(await lvl(w, l1)).toMatchObject({ capacity: 3, capacityConfirmed: true, freeCount: 0 });
+    await putaway.setLevelFull(w.db, { opKey: op("free"), locationIds: [l1], full: false }, w.ctx);
+    expect(await lvl(w, l1)).toMatchObject({ manuallyFull: false, capacityConfirmed: false, capacity: 18, freeCount: 15 });
+  });
+
+  it("« Pas de place » / « Plein » is a size given by a person: after a sale exactly one place, never the row size", async () => {
+    const w = await makeWorld({ levelsPerRack: 2, capacity: 5 });
+    const [l1, l2] = w.levels.map((l) => l.id);
+    const a = await stored(w, l1);
+    await stored(w, l1);
+    await stored(w, l1);
+    await unsized(l1, 3);
+    await unsized(l2, 12);
+    expect((await lvl(w, l1)).freeCount).toBe(9);
+    await putaway.setLevelFull(w.db, { opKey: op("full"), locationIds: [l1], full: true }, w.ctx);
+    await units.markUnitOut(w.db, { opKey: op("out"), unitId: a.unitId, outReason: "SOLD", reason: "Vendu" }, admin);
+    expect(await lvl(w, l1)).toMatchObject({ manuallyFull: false, capacityConfirmed: true, capacity: 3, occupiedCount: 2, freeCount: 1 });
+  });
+
+  it("the hole a sold pair left is filled before the room a level is only estimated to have", async () => {
+    const w = await makeWorld({ levelsPerRack: 2, capacity: 5 });
+    const [l1, l2] = w.levels.map((l) => l.id);
+    await stored(w, l1);
+    const sold = await stored(w, l2);
+    await stored(w, l2);
+    await putaway.setLevelFull(w.db, { opKey: op("full"), locationIds: [l2], full: true }, w.ctx);
+    await units.markUnitOut(w.db, { opKey: op("out"), unitId: sold.unitId, outReason: "SOLD", reason: "Vendu Galaxus" }, admin);
+    // l1 comes first in the walk and has estimated room (row size 2 > 1 pair), l2 has the known hole.
+    await unsized(l1, 1);
+    expect((await lvl(w, l1)).freeCount).toBe(1);
+    const next = await waiting(w);
+    expect(await proposedFor(w, next.batchId, next.unitId)).toBe(l2);
+  });
+
+  it("a new row nobody sized takes the usual shoe level of the site; pulls levels keep their own number", async () => {
+    const w = await makeWorld({ rows: 2, levelsPerRack: 1, capacity: 3 });
+    const byRow = new Map(w.levels.map((l) => [l.rowNo, l.id]));
+    const r1 = byRow.get(1) as string;
+    const r2 = byRow.get(2) as string;
+    await unsized(r2, null);
+    expect(await lvl(w, r2)).toMatchObject({ storedCapacity: null, capacity: 3, freeCount: 3 });
+    // Row 1 holds its 3 pairs: the next pair goes to the new row (a NULL size used to mean « never proposed »).
+    for (let i = 0; i < 3; i += 1) await stored(w, r1);
+    const next = await waiting(w);
+    expect(await proposedFor(w, next.batchId, next.unitId)).toBe(r2);
+
+    await testDb().$executeRaw`UPDATE "WarehouseLocation" SET "productFamily" = 'APPAREL', "capacity" = 2, "capacityConfirmed" = false WHERE "id" = ${r1}`;
+    expect((await lvl(w, r1)).capacity).toBe(2);
+  });
+});
+
+d("« Remplir un niveau » — pairs already labelled and on the shelf", () => {
+  it("a waiting pair scanned onto a level is recorded there, even full or not the proposal; its task closes", async () => {
+    const w = await makeWorld({ levelsPerRack: 2, capacity: 5 });
+    const [l1, l2] = w.levels.map((l) => l.id);
+    await stored(w, l2);
+    await putaway.setLevelFull(w.db, { opKey: op("full"), locationIds: [l2], full: true }, w.ctx);
+    const p = await waiting(w);
+    expect(await proposedFor(w, p.batchId, p.unitId)).toBe(l1);
+    const body = { toLocationId: l2, reason: "Rangée en l2 (remplir un niveau)", acceptProfileMismatch: true, acceptManualFull: true };
+    const r = await putaway.relocateUnit(w.db, { opKey: op("fil"), unitId: p.unitId, ...body }, w.ctx);
+    expect(r.result).toBe("MOVED");
+    expect((await units.getUnitSummary(w.db, p.unitId)).currentLocationId).toBe(l2);
+    const q = await putaway.listPutawayQueue(w.db, { siteId: w.site.id, batchId: p.batchId });
+    expect(q.tasks.find((t) => t.unit.id === p.unitId)).toBeUndefined();
+    expect((await lvl(w, l1)).reservedCount).toBe(0);
+    // Scanned again: already there, nothing moves.
+    const again = await putaway.relocateUnit(w.db, { opKey: op("fil"), unitId: p.unitId, ...body }, w.ctx);
+    expect(again.result).toBe("ALREADY_THERE");
   });
 });

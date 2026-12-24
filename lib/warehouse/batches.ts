@@ -7,7 +7,7 @@ import { WarehouseError, conflict, invalid, isUniqueViolation, notFound } from "
 import { openExceptionTx } from "./exceptions";
 import { assertSiteInPilot, assertWritesEnabled, runOperation, type OperationResult } from "./operations";
 import { buildPairLabelPayload, enqueuePrintJobTx, type PrintOutcome } from "./printing";
-import { ensurePutawayTaskTx, markCountedLevelFullTx } from "./putaway";
+import { ensurePutawayTaskTx } from "./putaway";
 import { notifyUnitReceived, notifyUnitVoided } from "./receiveHook";
 import type {
   ActorContext,
@@ -1283,7 +1283,8 @@ export async function closeCountSession(db: WarehouseDb, input: { sessionId: str
         UPDATE "WarehouseCountSession" SET "status" = 'CLOSED', "closedAt" = now() WHERE "id" = ${s.id}`);
       await tx.$executeRaw(Prisma.sql`
         UPDATE "WarehouseBatch" SET "activeLocationId" = NULL, "updatedAt" = now() WHERE "id" = ${s.batchId} AND "activeLocationId" = ${s.locationId}`);
-      if (s.locationKind === "LEVEL") await markCountedLevelFullTx(tx, s.locationId);
+      // Closing a count says nothing about room (rule of 2026-12-24): the level is not marked full and its
+      // capacity is not set to what was counted. « Pas de place ici » / « Plein » do that when the shelf is full.
       const scanned = await tx.$queryRaw<{ id: string; labelCode: string; createdAt: Date; caseId: string | null }[]>(Prisma.sql`
         SELECT u."id", u."labelCode", c."createdAt", u."caseId"
         FROM "WarehouseCountScan" c

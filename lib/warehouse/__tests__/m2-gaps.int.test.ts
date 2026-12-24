@@ -236,7 +236,8 @@ d("M2 — stock-take (A03, A08, A09, A28, A32, C49)", () => {
     expect(extra.unit.ownerPartnerId).toBe(w.partner.id);
 
     await batches.closeCountSession(w.db, { sessionId: session.id }, w.ctx);
-    expect((await locations.getLocation(w.db, w.levels[0].id)).manuallyFull).toBe(true);
+    // Rule of 2026-12-24: closing a count says nothing about room, the level is not marked full.
+    expect((await locations.getLocation(w.db, w.levels[0].id)).manuallyFull).toBe(false);
     const detail = await batches.getBatchDetail(w.db, batch.id);
     expect(detail.lines[0]).toMatchObject({ expectedQty: 2, receivedQty: 2 });
     expect(detail.totals.identified).toBe(3);

@@ -1,0 +1,45 @@
+import { Prisma } from "@prisma/client";
+
+/**
+ * How many pairs a level is taken to hold (rule of 2026-12-24).
+ *
+ * A size a person gave is kept as is: a capacity typed by hand, or « Plein » / « Pas de place ici »
+ * (the level holds what it holds now). Those set "capacityConfirmed".
+ *
+ * A shoe level nobody sized (its number only came from counts, or someone pressed « Libérer ») is taken
+ * as big as the biggest shoe level of its row: same shelving, and that size was really seen there.
+ * In a row where no level has a size yet, the usual shoe level of the site (median). A count of 6 pairs
+ * therefore never caps a shelf at 6. « Pas de place ici » corrects it on the spot (and confirms it).
+ *
+ * Other families (pulls, Pokémon, boxes) keep their stored capacity: their shelves are marked by hand.
+ * NULL means no limit known: such a level is never proposed by putaway.
+ *
+ * `alias` is the SQL alias of the "WarehouseLocation" row in the calling query (a fixed literal).
+ */
+export function levelCapacitySql(alias: string): Prisma.Sql {
+  if (!/^[a-z_][a-z0-9_]*$/i.test(alias)) throw new Error(`levelCapacitySql: bad alias ${alias}`);
+  const l = Prisma.raw(alias);
+  const shoeLevels = Prisma.sql`p."siteId" = ${l}."siteId" AND p."kind" = 'LEVEL' AND p."productFamily" = 'SHOES' AND p."status" <> 'RETIRED'`;
+  return Prisma.sql`(CASE
+    WHEN ${l}."kind" = 'LEVEL' AND ${l}."productFamily" = 'SHOES' AND NOT ${l}."capacityConfirmed" THEN
+      NULLIF(GREATEST(
+        COALESCE(${l}."capacity", 0),
+        COALESCE(
+          (SELECT max(p."capacity") FROM "WarehouseLocation" p
+            WHERE ${shoeLevels} AND p."sector" IS NOT DISTINCT FROM ${l}."sector" AND p."rowNo" IS NOT DISTINCT FROM ${l}."rowNo"),
+          (SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY p."capacity") FROM "WarehouseLocation" p
+            WHERE ${shoeLevels} AND p."capacity" > 0),
+          0)
+      ), 0)
+    ELSE ${l}."capacity" END)`;
+}
+
+/**
+ * A place known for sure: a pair left a level whose size is stored (sold, moved) and nothing took
+ * its place yet. Filled before the room a level is only estimated to have.
+ */
+export function knownHoleSql(alias: string): Prisma.Sql {
+  if (!/^[a-z_][a-z0-9_]*$/i.test(alias)) throw new Error(`knownHoleSql: bad alias ${alias}`);
+  const l = Prisma.raw(alias);
+  return Prisma.sql`(${l}."capacity" IS NOT NULL AND ${l}."occupiedCount" + ${l}."reservedCount" < ${l}."capacity")`;
+}
