@@ -27,6 +27,7 @@ import { startPartnerAutoPricesLoop } from "@/lib/partnerPortal/autoPricesLoop";
 import { startMailTrackingLoop } from "@/lib/orderbook/mailTracking";
 import { startStockxSyncLoop } from "@/lib/orderbook/stockxSync";
 import { startWarehouseChannelStockLoop } from "@/lib/warehouseChannelStock/loop";
+import { startWarehouseAutoReserveLoop } from "@/lib/warehouseOrders/autoReserveLoop";
 import { startShopifyCategorySyncLoop } from "@/shopify/classify/categorySync";
 import {
   OPS_GLD_REFRESH_JOB,
@@ -68,6 +69,9 @@ async function run() {
   startStockxSyncLoop();
   // Off unless WAREHOUSE_GALAXUS_MIRROR is set (shadow | live): shelves → WarehouseChannelStock → Galaxus feed.
   startWarehouseChannelStockLoop(defaultOrigin);
+  // On with the sales link unless WAREHOUSE_AUTO_RESERVE=0: every order line served from the stock gets its pair at once,
+  // cheapest sellable first, so a depositor's sale is his the moment the order arrives (lib/warehouse/autoReserve.ts).
+  startWarehouseAutoReserveLoop();
   // Off unless PARTNER_AUTO_PRICES=1: depositors' automatic prices follow the market every 30 min, not only when they open the portal.
   startPartnerAutoPricesLoop();
   startAlertsLoop();

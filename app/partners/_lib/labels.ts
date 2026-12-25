@@ -35,6 +35,12 @@ export const UNIT_STATUS: Record<PartnerUnitStatus, { label: string; tone: Tone;
     tone: "violet",
     explain: "Nous vérifions actuellement où se trouve cette paire. Son statut sera mis à jour dès la fin de la vérification.",
   },
+  RESERVED: {
+    label: "Vendu, en préparation",
+    tone: "green",
+    explain:
+      "Cette paire est vendue : la commande est arrivée et le colis est en préparation. Elle est à vous dès la commande (la paire la moins chère part en premier) ; le montant apparaît dans « Ventes et versements » à l'expédition.",
+  },
   SOLD: {
     label: "Vendu",
     tone: "green",
