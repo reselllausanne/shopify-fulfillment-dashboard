@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import type { WarehouseDb } from "./db";
 import { isWarehouseError } from "./errors";
@@ -21,6 +22,9 @@ import { SYSTEM_ACTOR } from "./types";
  */
 
 const AUTO_PREFIX = "auto-reserve:";
+/** Action key of one automatic reservation. Line refs may hold characters an action key refuses (gid://…/LineItem/…). */
+const reserveKey = (channel: string, lineRef: string, unitId: string) =>
+  `${AUTO_PREFIX}${channel.replace(/[^A-Za-z0-9_]/g, "").slice(0, 30)}:${createHash("sha256").update(`${lineRef}\u0000${unitId}`).digest("hex").slice(0, 40)}`;
 
 export type AutoReserveResult = {
   reserved: number;
@@ -51,7 +55,7 @@ export async function autoReserveOpenLines(db: WarehouseDb, opts: { seenSince: D
           db,
           {
             // One key per line and pair: a pair a person released from this line is never forced back on it (replay).
-            opKey: `${AUTO_PREFIX}${line.channel}:${line.lineRef}:${best.unitId}`,
+            opKey: reserveKey(line.channel, line.lineRef, best.unitId),
             unitId: best.unitId,
             channel: line.channel,
             orderRef: line.orderRef,

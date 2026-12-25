@@ -87,6 +87,20 @@ d("auto-reserve — an order line takes its pair the moment it arrives", () => {
     expect(await active(w, ch, "line-1001")).toHaveLength(1);
   });
 
+  it("reserves a line whose reference holds slashes (a channel global id)", async () => {
+    const w = await makeWorld();
+    const item = await makeItem(w.db);
+    const p = await shelved(w, item.id, 0, true, 100);
+    const src = fakeSource();
+    const ch = newChannel();
+    const ref = `gid://store/LineItem/${Date.now()}${Math.floor(Math.random() * 1e6)}`;
+    src.open = [{ ...line(ch, "7001", item.gtin as string), lineRef: ref }];
+    const r = await pass(w);
+    expect(r.problems.filter((x) => x.channel === ch)).toEqual([]);
+    const [a] = await active(w, ch, ref);
+    expect(a.unitId).toBe(p.id);
+  });
+
   it("a depositor's pair with no price loses to our own pair", async () => {
     const w = await makeWorld();
     const item = await makeItem(w.db);
