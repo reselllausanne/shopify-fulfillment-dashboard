@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily refunds and cancellations to Google Ads
+
+[Timer]
+OnCalendar=*-*-* 08:45:00
+Persistent=true
+Unit=resell-tracking-refund-adjustments.service
+
+[Install]
+WantedBy=timers.target
