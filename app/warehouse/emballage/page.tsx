@@ -46,6 +46,7 @@ import {
   type ScanSessionEntry,
 } from "./pack";
 import { explainNothing, oldestGalaxusTarget, orderRef, type Explanation } from "./explain";
+import { haystackOf, isQuickQuery, matchRank, rowMatches, searchTokens } from "./search";
 import { Article, carrierOf, EmptyBox, ExplainCard, OrderPairsDialog, ParcelCard, PendingDocs, PrintSetup, ShippedList, Where, type OrderPairsRequest, type ShippedItem } from "./parts";
 import { addToBox, closeBox, decathlonReprint, decathlonShip, fulfillShopify, galaxusDirectLabel, reprint, returnToHome, shipParcel, warehouseShipmentLabel, type ParcelCode, type ShipResult } from "./ship";
 
@@ -107,6 +108,15 @@ export default function PackingPage() {
   const board = useLoad<ShippingBoard>(readBoard, [], { intervalMs: 60_000 });
   const [tab, setTab] = useState<TabId>("here");
   const [search, setSearch] = useState("");
+  /** What is being typed in the scan bar, once the typing pauses: the open orders that match show right under it. */
+  const [typed, setTyped] = useState("");
+  const typedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onTyping = (v: string) => {
+    if (typedTimer.current) clearTimeout(typedTimer.current);
+    // A scanner types a whole code in a few milliseconds then Enter: the pause keeps its codes from flashing results.
+    typedTimer.current = setTimeout(() => setTyped(v), v ? 120 : 0);
+  };
+  const [clearScan, setClearScan] = useState(0);
   /** A product barcode nothing answers to: the person says which pair it is, the app remembers it. */
   const [unknownCode, setUnknownCode] = useState<string | null>(null);
   /** A pair in hand no order wants (cancelled, double buy, no order): the card that puts it in stock. One per scan. */
@@ -827,9 +837,34 @@ export default function PackingPage() {
   }, [parcels, rows, inParcel]);
   const emptyBoxes = useMemo(() => DEFAULT_BOXES.filter((b) => !parcels.some((p) => p.kind === "BOX" && !p.foreign && p.key === sessionParcelKey({ boxKey: b.key }))), [parcels]);
 
+  /** Everything each open row can be found by, read once per board. */
+  const haystacks = useMemo(() => new Map(rows.map((r) => [r.key, haystackOf(r)])), [rows]);
+  /** The open orders matching what is typed in the scan bar: best match first, then the ones to pack now. */
+  const quick = useMemo(() => {
+    if (!isQuickQuery(typed)) return null;
+    const tokens = searchTokens(typed);
+    const hits = rows.filter((r) => !inParcel.has(r.key) && rowMatches(r, tokens, haystacks.get(r.key)));
+    const ranked = hits
+      .map((r, i) => ({ r, i, rank: matchRank(r, tokens), here: isHere(r) ? 0 : 1 }))
+      .sort((a, b) => a.rank - b.rank || a.here - b.here || a.i - b.i)
+      .map((x) => x.r);
+    return { q: typed.trim(), rows: ranked.slice(0, 6), total: ranked.length };
+  }, [typed, rows, inParcel, haystacks]);
+  const listRef = useRef<HTMLDivElement>(null);
+  /** A result chosen under the scan bar: the list below shows that order, with its buttons. */
+  const showOrder = (r: ShippingRow) => {
+    setSearch(r.orderRef);
+    setTab("all");
+    setShown(PAGE);
+    setSuggestions([]);
+    setHistory([]);
+    setClearScan((n) => n + 1);
+    requestAnimationFrame(() => listRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  };
+
   const lists = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const match = (r: ShippingRow) => !q || [r.orderRef, r.channelOrderId, r.productName, r.sizeLabel, r.gtin, r.sku, r.customerName, r.tracking, r.supplierRef].some((v) => String(v ?? "").toLowerCase().includes(q));
+    const tokens = searchTokens(search);
+    const match = (r: ShippingRow) => rowMatches(r, tokens, haystacks.get(r.key));
     const open = rows.filter((r) => !inParcel.has(r.key) && match(r));
     const byTab: Record<TabId, ShippingRow[]> = {
       here: open.filter(isHere),
@@ -839,7 +874,7 @@ export default function PackingPage() {
       all: open,
     };
     return byTab;
-  }, [rows, inParcel, search]);
+  }, [rows, inParcel, search, haystacks]);
   const list = lists[tab];
 
   if (!board.data) return board.error ? <ErrorNote error={board.error} onRetry={() => void board.reload()} /> : <Loading label="Lecture des commandes…" />;
@@ -864,11 +899,41 @@ export default function PackingPage() {
       <div className="mb-4 space-y-3">
         <ScanInput
           prompt="Scanner un colis ou une paire"
-          hint="Numéro de colis (StockX, UPS, DHL, Poste…), code-barres de la paire, étiquette de rayon. Taper un SKU ou un nom pour chercher."
+          hint="Numéro de colis (StockX, UPS, DHL, Poste…), code-barres de la paire, étiquette de rayon. Taper un SKU, une référence, une commande ou un nom : les commandes ouvertes qui correspondent s'affichent tout de suite."
           busy={flow.busy}
           disabled={wh.readOnly}
           onScan={flow.submit}
+          onTyping={onTyping}
+          clearKey={clearScan}
         />
+        {quick && quick.total > 0 ? (
+          <Card flush>
+            <ul>
+              {quick.rows.map((r) => (
+                <li key={r.key} className="border-b border-slate-100 last:border-0 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => showOrder(r)}
+                    className="grid w-full grid-cols-1 items-center gap-2 px-4 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:gap-4"
+                  >
+                    <Article r={r} size={40} />
+                    <span className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold tabular-nums text-slate-900 dark:text-slate-100">{r.orderRef}</span>
+                      <Chip>{r.channelLabel}</Chip>
+                      {r.express ? <Chip tone="amber">Express</Chip> : null}
+                    </span>
+                    <Where r={r} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {quick.total > quick.rows.length ? (
+              <div className="border-t border-slate-100 px-4 py-2 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                {quick.total - quick.rows.length} autres : Entrée pour les voir toutes dans la liste.
+              </div>
+            ) : null}
+          </Card>
+        ) : null}
         <FeedbackBanner feedback={flow.feedback} />
         {why && (why.explanation.lines.length > 1 || (why.scan?.gtin?.orders?.length ?? 0) > 0) ? <ExplainCard explanation={why.explanation} scan={why.scan} onClose={() => setWhy(null)} /> : null}
         {!shared ? (
@@ -979,7 +1044,7 @@ export default function PackingPage() {
 
       {d ? (
         <>
-          <div className="flex flex-wrap items-end justify-between gap-3">
+          <div ref={listRef} className="flex scroll-mt-4 flex-wrap items-end justify-between gap-3">
             <div className="min-w-0 flex-1">
               <Tabs<TabId>
                 value={tab}
@@ -1003,6 +1068,8 @@ export default function PackingPage() {
               value={search}
               onChange={(e) => {
                 setSearch(e.target.value);
+                // A search looks in every order, not only the tab that was open.
+                if (e.target.value.trim()) setTab("all");
                 setShown(PAGE);
               }}
             />

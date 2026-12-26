@@ -49,7 +49,7 @@ export default function SavDecisionsPage() {
       {data && s ? (
         <>
           <section className={`${cardCls} space-y-1`}>
-            <p className="text-lg font-semibold text-slate-900 dark:text-slate-100">{fmtMoney(s.refunded)} rendus aux clients</p>
+            <p className="text-lg font-semibold text-slate-900 dark:text-slate-100">{fmtMoney(s.refunded)} rendus ou offerts aux clients</p>
             <p className="text-sm text-slate-600 dark:text-slate-300">{s.byMode.map((m) => `${m.count} × ${m.label.toLowerCase()}${m.amount > 0 ? ` (${fmtMoney(m.amount)})` : ""}`).join(" · ") || "Rien sur cette période."}</p>
             {data.openQuestions > 0 ? (
               <Link href="/sav/demandes" className="text-sm underline">

@@ -109,7 +109,8 @@ const T = {
     exNew: (items: string) => `En échange, vous recevez : ${items}.`,
     afterExchange: (x: string) => `Dès que le colis est arrivé et contrôlé chez nous, nous vous envoyons ${x} et vous recevez le suivi par mail.`,
     exDue: (a: string, x: string) => `${cap(x)} coûte ${a} de plus : vous recevrez la demande de paiement de cette différence par mail après le contrôle de l'article.`,
-    exOffered: (a: string, x: string) => `${cap(x)} coûte un peu plus cher : nous vous offrons la différence de ${a}.`,
+    exPart: (a: string, x: string) => `Pour ${x}, il vous reste ${a} à payer : vous recevrez la demande de paiement par mail après le contrôle de l'article.`,
+    exOffered: (a: string, x: string) => `${cap(x)} coûte plus cher : nous vous offrons la différence de ${a}.`,
     exCredit: (a: string, x: string) => `${cap(x)} coûte moins cher : ${a} vous seront rendus après le contrôle de l'article.`,
     afterFault: "Nous sommes désolés pour ce désagrément. Dès que le colis est arrivé et contrôlé chez nous, nous vous écrivons pour le remboursement ou le remplacement, sans aucun frais pour vous.",
     questions: "Une question ? Répondez simplement à ce mail.",
@@ -147,7 +148,8 @@ const T = {
     exNew: (items: string) => `Im Umtausch erhalten Sie: ${items}.`,
     afterExchange: (x: string) => `Sobald das Paket bei uns eingetroffen und geprüft ist, senden wir Ihnen ${x} und Sie erhalten die Sendungsverfolgung per E-Mail.`,
     exDue: (a: string, x: string) => `${cap(x).replace(/^Den neuen/, "Der neue")} kostet ${a} mehr: Die Zahlungsaufforderung für diese Differenz erhalten Sie per E-Mail, nachdem der Artikel geprüft wurde.`,
-    exOffered: (a: string, x: string) => `${cap(x).replace(/^Den neuen/, "Der neue")} ist etwas teurer: Die Differenz von ${a} schenken wir Ihnen.`,
+    exPart: (a: string, x: string) => `Für ${x} bleiben ${a} zu bezahlen: Die Zahlungsaufforderung erhalten Sie per E-Mail, nachdem der Artikel geprüft wurde.`,
+    exOffered: (a: string, x: string) => `${cap(x).replace(/^Den neuen/, "Der neue")} ist teurer: Die Differenz von ${a} schenken wir Ihnen.`,
     exCredit: (a: string, x: string) => `${cap(x).replace(/^Den neuen/, "Der neue")} ist günstiger: ${a} erhalten Sie nach der Prüfung des Artikels zurück.`,
     afterFault: "Wir entschuldigen uns für die Unannehmlichkeiten. Sobald das Paket bei uns eingetroffen und geprüft ist, melden wir uns bei Ihnen für die Rückerstattung oder den Ersatz, ohne Kosten für Sie.",
     questions: "Haben Sie eine Frage? Antworten Sie einfach auf diese E-Mail.",
@@ -185,7 +187,8 @@ const T = {
     exNew: (items: string) => `In exchange you receive: ${items}.`,
     afterExchange: (x: string) => `As soon as the parcel has arrived and been checked, we send you ${x} and you get the tracking by email.`,
     exDue: (a: string, x: string) => `${cap(x)} costs ${a} more: you will get the payment request for this difference by email once the item has been checked.`,
-    exOffered: (a: string, x: string) => `${cap(x)} costs a little more: the difference of ${a} is on us.`,
+    exPart: (a: string, x: string) => `For ${x}, you have ${a} left to pay: you will get the payment request by email once the item has been checked.`,
+    exOffered: (a: string, x: string) => `${cap(x)} costs more: the difference of ${a} is on us.`,
     exCredit: (a: string, x: string) => `${cap(x)} is cheaper: ${a} will be given back to you once the item is checked.`,
     afterFault: "We are sorry for the inconvenience. As soon as the parcel has arrived and been checked, we write to you about the refund or the replacement, at no cost to you.",
     questions: "Any question? Just reply to this email.",
@@ -243,7 +246,7 @@ export function buildReturnAcceptedMail(f: ReturnAcceptedFacts, lang: MailLangua
     const x = ex?.anotherModel ? t.newThing.model : t.newThing.size;
     const newItems = (ex?.newItems ?? []).filter(Boolean).join(", ");
     if (newItems) body.push(t.exNew(newItems));
-    if (ex && ex.due > 0) body.push(t.exDue(money(ex.due, f.currency), x));
+    if (ex && ex.due > 0) body.push((ex.offered > 0 ? t.exPart : t.exDue)(money(ex.due, f.currency), x));
     else if (ex && ex.offered > 0) body.push(t.exOffered(money(ex.offered, f.currency), x));
     else if (ex && ex.credit > 0) body.push(t.exCredit(money(ex.credit, f.currency), x));
     body.push(t.afterExchange(x));

@@ -24,7 +24,7 @@ import { readLearnings, renderLearnings, summarizeLearnings } from "@/lib/stockx
 import { RECHECK_MS, stateBlocks, type JobState } from "@/lib/stockxBuyer/policy";
 import { buildCancelRebuyJobs, buildShopifyJobs, normName } from "@/lib/stockxBuyer/shopifyQueue";
 import { configFromEnv } from "@/lib/stockxBuyer/supervisor";
-import { checkGoat, goatCostModelFromEnv } from "@/lib/stockxBuyer/goatWatch";
+import { checkGoat } from "@/lib/stockxBuyer/goatWatch";
 import { isChromeUsingProfile, killChromeForUserDataDir } from "@/lib/stockxBrowserProcess";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -205,7 +205,7 @@ export async function chromeHygiene(): Promise<Record<string, number>> {
 
 /** Ad-hoc GOAT price check for one style id + EU size. */
 export async function goat(sku: string, sizeEU: string, stockxAllInChf: number | null) {
-  return checkGoat({ sku, sizeEU, stockxAllInChf, model: goatCostModelFromEnv() });
+  return checkGoat({ sku, sizeEU, stockxAllInChf });
 }
 
 /** Cheap DB-only look: who bought what for an order name. */

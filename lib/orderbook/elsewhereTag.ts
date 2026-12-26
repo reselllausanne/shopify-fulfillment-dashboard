@@ -1,6 +1,6 @@
 import { decimalToNumber, normalizeGtin } from "@/lib/priceObservations/normalize";
 import type { PriceDb } from "@/lib/priceObservations/store";
-import { goatAllInChf, goatCostModelFromEnv, goatStyleId, normSku, type GoatCostModel } from "@/lib/stockxBuyer/goatWatch";
+import { goatAllInChf, goatCostModel, goatStyleId, normSku, type GoatCostModel } from "@/lib/stockxBuyer/goatWatch";
 import { MAX_LOSS_PCT } from "@/lib/stockxAutoCheckout/types";
 import { bestElsewhere, ELSEWHERE_TTL_MS } from "@/lib/unbuyableRefund/elsewhere";
 import { exactOffers, type BuyableOffer } from "./buyElsewhere";
@@ -153,7 +153,7 @@ export async function loadElsewhereTags(db: PriceDb, units: TagUnit[], opts: { n
     if (list) list.push(r);
     else bySearch.set(key, [r]);
   }
-  const model = opts.model ?? goatCostModelFromEnv();
+  const model = opts.model ?? (await goatCostModel());
   for (const u of units) {
     const key = whereToBuyKey({ gtin: u.gtin, name: u.productName, size: u.sizeLabel });
     const stored = bySearch.has(key) ? selectFreshSearch(bySearch.get(key)!, key, now.getTime(), TAG_MAX_AGE_MS) : null;

@@ -21,6 +21,9 @@ export type ExchangeLine = {
   replacementSku: string | null;
   replacementTitle: string | null;
   unitPriceDelta: number | null;
+  /** Where the SAV's screen saw it cheapest when the exchange was recorded, in words. */
+  seenAt: string | null;
+  seenUrl: string | null;
 };
 
 export type ExchangeInfo = {
@@ -30,6 +33,10 @@ export type ExchangeInfo = {
   priceDifferenceDue: number;
   /** What goes back to the customer (the replacement costs less), as quoted when it was opened. */
   priceCreditDue: number;
+  /** What the shop offers on the difference: under 20 by the rule, or more when the SAV chose it. */
+  priceOffered: number;
+  /** Bought by a person, elsewhere than StockX: the buyer never takes the new line, it only says so once released. */
+  buyByHand: boolean;
   /** When the new size was handed to the buyer (processed and paid). Null for the exchanges processed at once. */
   releasedAt: string | null;
   /** Order lines Shopify created for the replacement, once processed. */
@@ -64,6 +71,8 @@ export function exchangeOf(rawJson: unknown): ExchangeInfo | null {
       replacementSku: str(l?.replacementSku),
       replacementTitle: str(l?.replacementTitle),
       unitPriceDelta: l?.unitPriceDelta === null || l?.unitPriceDelta === undefined ? null : num(l.unitPriceDelta),
+      seenAt: num(l?.purchase?.chf) > 0 ? `≈ ${Math.round(num(l.purchase.chf))} CHF sur ${str(l.purchase.source) ?? "?"}${str(l.purchase.sizeUs) ? `, taille US ${str(l.purchase.sizeUs)}` : ""}` : null,
+      seenUrl: str(l?.purchase?.url),
     }))
     .filter((l: ExchangeLine) => l.replacementVariantId);
   const from = obj(ex.convertedFrom);
@@ -72,6 +81,8 @@ export function exchangeOf(rawJson: unknown): ExchangeInfo | null {
     lines,
     priceDifferenceDue: num(ex.priceDifferenceDue),
     priceCreditDue: num(ex.priceCreditDue),
+    priceOffered: num(ex.priceOffered),
+    buyByHand: ex.buyByHand === true,
     releasedAt: str(ex.releasedAt),
     newLineItemIds: (Array.isArray(ex.newLineItemIds) ? ex.newLineItemIds : []).map((x: unknown) => String(x)).filter(Boolean),
     openedBy: ex.openedBy === "customer" || ex.openedBy === "staff" ? ex.openedBy : null,
@@ -102,20 +113,26 @@ export function releaseStep(file: { localStatus: string; inspectionCondition: st
 /** The words of the SAV screens for an exchange. */
 export function exchangeWord(ex: ExchangeInfo, file: { localStatus: string; inspectionCondition: string | null }): string {
   const size = ex.lines.map((l) => l.replacementTitle ?? l.replacementSku ?? "nouvelle taille").join(", ");
-  const money =
-    ex.priceDifferenceDue > 0 ? ` Le client paiera ${ex.priceDifferenceDue.toFixed(2)} de plus après le contrôle.` : ex.priceCreditDue > 0 ? ` ${ex.priceCreditDue.toFixed(2)} lui seront rendus après le contrôle.` : "";
+  const money = [
+    ex.priceDifferenceDue > 0 ? ` Le client paiera ${ex.priceDifferenceDue.toFixed(2)} de plus après le contrôle.` : "",
+    ex.priceOffered > 0 ? ` Différence de ${ex.priceOffered.toFixed(2)} offerte.` : "",
+    ex.priceCreditDue > 0 ? ` ${ex.priceCreditDue.toFixed(2)} lui seront rendus après le contrôle.` : "",
+  ].join("");
+  const seen = ex.lines.map((l) => l.seenAt).filter(Boolean).join(", ");
+  const byHand = `à acheter à la main${seen ? ` (${seen})` : ""}`;
+  const bought = ex.buyByHand ? byHand : "acheté";
   switch (ex.state) {
     case "cancelled":
       return `Échange annulé (${size}).`;
     case "released":
-      return `Échange validé : ${size} part à l'achat${ex.releasedAt ? "" : " (échange ancien, traité tout de suite)"}.`;
+      return ex.buyByHand ? `Échange validé : ${size} ${byHand}.` : `Échange validé : ${size} part à l'achat${ex.releasedAt ? "" : " (échange ancien, traité tout de suite)"}.`;
     case "awaiting_payment":
-      return `Échange validé, en attente du paiement de la différence (${ex.priceDifferenceDue.toFixed(2)}) : ${size} sera acheté dès qu'il est payé.`;
+      return `Échange validé, en attente du paiement de la différence (${ex.priceDifferenceDue.toFixed(2)}) : ${size} sera ${bought} dès qu'il est payé.`;
     case "waiting_return": {
       const step = releaseStep({ localStatus: file.localStatus, inspectionCondition: file.inspectionCondition, exchange: ex });
       if (step === "sav_decides") return `Échange vers ${size} bloqué : la paire revenue n'est pas en bon état. À la SAV de décider (échanger quand même, rembourser avec retenue, ou refuser).`;
       if (step === "release") return `Échange vers ${size} : paire contrôlée ok, validation en cours.`;
-      return `Échange vers ${size} : acheté dès que la paire revenue est contrôlée ok à l'entrepôt.${money}`;
+      return `Échange vers ${size} : ${bought} dès que la paire revenue est contrôlée ok à l'entrepôt.${money}`;
     }
   }
 }
@@ -129,6 +146,8 @@ export type BuyerExchangeView = {
   lockedSkus: Map<string, Set<string>>;
   /** Order lines the buyer must not buy yet (replacement processed, difference not paid). */
   lockedLineIds: Set<string>;
+  /** SKUs (lower case) a person buys on that order, once the exchange is released: said, never bought by the buyer. */
+  byHandSkus: Map<string, Map<string, { seenAt: string | null; url: string | null }>>;
 };
 
 const orderKey = (name: string) => `#${String(name ?? "").trim().replace(/^#/, "")}`;
@@ -136,7 +155,7 @@ const numericId = (gid: string) => String(gid ?? "").replace(/^gid:\/\/shopify\/
 
 /** The exchanges as the StockX buyer needs them. Pure. */
 export function buyerExchangeView(rows: BuyerExchangeRow[]): BuyerExchangeView {
-  const view: BuyerExchangeView = { released: new Map(), lockedSkus: new Map(), lockedLineIds: new Set() };
+  const view: BuyerExchangeView = { released: new Map(), lockedSkus: new Map(), lockedLineIds: new Set(), byHandSkus: new Map() };
   for (const row of rows) {
     const ex = exchangeOf(row.rawJson);
     if (!ex) continue;
@@ -145,6 +164,11 @@ export function buyerExchangeView(rows: BuyerExchangeRow[]): BuyerExchangeView {
       if (!ex.releasedAt) continue;
       const at = new Date(ex.releasedAt).getTime();
       if (Number.isFinite(at)) view.released.set(order, Math.max(view.released.get(order) ?? 0, at));
+      if (ex.buyByHand) {
+        const byHand = view.byHandSkus.get(order) ?? new Map<string, { seenAt: string | null; url: string | null }>();
+        for (const l of ex.lines) if (l.replacementSku) byHand.set(l.replacementSku.toLowerCase(), { seenAt: l.seenAt, url: l.seenUrl });
+        view.byHandSkus.set(order, byHand);
+      }
       continue;
     }
     if (ex.state === "cancelled") continue;
@@ -164,4 +188,9 @@ export function lineLockedByExchange(view: BuyerExchangeView, orderName: string,
   if (line.lineItemId && (view.lockedLineIds.has(line.lineItemId) || view.lockedLineIds.has(numericId(line.lineItemId)))) return true;
   const skus = view.lockedSkus.get(orderKey(orderName));
   return Boolean(skus && line.sku && skus.has(line.sku.toLowerCase()));
+}
+
+/** Is this order line the new article of an exchange a person buys? Where it was seen, or null when it is not. Pure. */
+export function lineBoughtByHand(view: BuyerExchangeView, orderName: string, line: { sku: string | null }): { seenAt: string | null; url: string | null } | null {
+  return (line.sku && view.byHandSkus.get(orderKey(orderName))?.get(line.sku.toLowerCase())) || null;
 }

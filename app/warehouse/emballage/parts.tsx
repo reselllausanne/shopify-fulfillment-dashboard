@@ -19,13 +19,23 @@ import type { Reprint } from "./ship";
 
 const day = (iso: string) => new Date(iso).toLocaleDateString("fr-CH", { day: "2-digit", month: "2-digit", timeZone: "Europe/Zurich" });
 
-export function Article({ r, size = 56 }: { r: Pick<ShippingRow, "imageUrl" | "productName" | "sizeLabel" | "gtin" | "sku">; size?: number }) {
+/** The SKU when it says more than the style code and the barcode (a Galaxus SKU is only « STX_ » + the barcode; an internal id says nothing). */
+const extraSku = (r: { sku: string | null; gtin: string | null; styleCode?: string | null }): string | null => {
+  const sku = String(r.sku ?? "").trim();
+  const flat = (v: string | null | undefined) => String(v ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (!sku || /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(sku)) return null;
+  if (r.gtin && flat(r.gtin).length >= 8 && flat(sku).endsWith(flat(r.gtin).replace(/^0+/, ""))) return null;
+  if (r.styleCode && flat(sku).startsWith(flat(r.styleCode))) return null;
+  return sku;
+};
+
+export function Article({ r, size = 56 }: { r: Pick<ShippingRow, "imageUrl" | "productName" | "sizeLabel" | "gtin" | "sku"> & { styleCode?: string | null }; size?: number }) {
   return (
     <div className="flex min-w-0 items-center gap-3">
       <Thumb src={r.imageUrl} size={size} alt={r.productName} />
       <div className="min-w-0">
         <div className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">{r.productName}</div>
-        <div className="text-xs text-slate-500 dark:text-slate-400">{[r.sizeLabel, r.sku, r.gtin].filter(Boolean).join(" · ")}</div>
+        <div className="text-xs text-slate-500 dark:text-slate-400">{[r.sizeLabel, r.styleCode, extraSku(r), r.gtin].filter(Boolean).join(" · ")}</div>
       </div>
     </div>
   );

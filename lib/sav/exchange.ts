@@ -5,12 +5,16 @@ import { assertNoErrors, refundInput, resolveReturnReasonDefinitionId, suggested
 import { sortSizesForExchange } from "@/shopify/returns/exchangeSizeOrder";
 import { frankingLicenseForLabelMode, generateShopifyReturnLabel } from "@/shopify/returns/label";
 import { ORIGINAL_PAYMENT_REFUND_MAX_CHF } from "@/shopify/returns/refundPreference";
-import { exchangeSplit, type ExchangeSplit } from "@/shopify/returns/exchangeOffer";
+import { exchangeSplit, type ExchangeSplit, type PurchaseCost } from "@/shopify/returns/exchangeOffer";
+import { overSelfDecideCap, type ActorRole } from "./actionRules";
+import { purchaseCostOf, purchaseCosts } from "./exchangeCost";
+import { releasePaidExchangeFulfillmentHolds } from "@/shopify/returns/exchangeReturnShipping";
 import { mailLanguageFromEmailDomain, mailLanguageFromLocale } from "@/app/lib/mailer/language";
 import { buildExchangeMail, sendExchangeMailWithShopMailer } from "./exchangeMail";
 import { exchangeOf, releaseStep, type ExchangeInfo, type ExchangeState } from "./exchangeState";
 import { closeReturnTasksForFile } from "./tasks";
 import { zurichParts } from "@/lib/alerts/time";
+import { notifyNtfy } from "@/lib/notify/ntfy";
 import { isEuCountry } from "./returnFees";
 
 /**
@@ -25,7 +29,9 @@ import { isEuCountry } from "./returnFees";
  *      difference goes back (card up to 50 CHF, store credit above). A dearer one: Shopify invoices it and the buy
  *      waits until it is paid (sweepExchanges watches the order).
  *   Price difference (2026-12-21, shopify/returns/exchangeOffer.ts): under 20 more is offered (discount on the
- *   exchange line), 20 or more is invoiced after the check, then reminded by itself (3 and 7 days). The customer gets
+ *   exchange line), 20 or more is invoiced after the check, then reminded by itself (3 and 7 days), unless the SAV
+ *   offers it, all or part (2026-12-26). « Achat à la main »: the size costs less elsewhere, a person buys it, the
+ *   buyer leaves the new line alone and says so on the phone once the pair is checked. The customer gets
  *   one mail when the exchange is recorded, saying which (lib/sav/exchangeMail.ts): the SAV writes nothing.
  *   4. Checked not ok: nothing happens by itself. The SAV validates the exchange anyway, or refunds with a deduction /
  *      refuses from the order file (the exchange part is then taken off the return: cancelExchangePart).
@@ -172,7 +178,7 @@ const VARIANTS_QUERY = /* GraphQL */ `
       id
       title
       variants(first: 100) {
-        nodes { id sku title price selectedOptions { name value } }
+        nodes { id sku barcode title price availableForSale selectedOptions { name value } }
       }
     }
   }
@@ -291,7 +297,19 @@ async function loadOpenShopifyFile(fileId: string) {
   return { row, raw };
 }
 
-export type ExchangeOption = { variantId: string; sku: string | null; size: string; price: number | null; delta: number | null };
+export type ExchangeOption = {
+  variantId: string;
+  sku: string | null;
+  size: string;
+  price: number | null;
+  delta: number | null;
+  /** False: sold out on the site, so nowhere to buy it at our price. Shown, not offered. */
+  available: boolean;
+  /** What it costs us on StockX, when known: the amount proposed to the customer follows it. */
+  cost: PurchaseCost | null;
+  /** Far dearer on StockX, or not to be had there: GOAT is looked at once the size is picked. */
+  dear: boolean;
+};
 
 export type ExchangeOptions = {
   fileId: string;
@@ -311,7 +329,7 @@ export async function exchangeOptions(fileId: string): Promise<ExchangeOptions> 
   if (!li.product?.id) throw new ExchangeError("Produit introuvable sur Shopify (supprimé ?) : pas d'échange possible.");
   const paidRaw = li.discountedUnitPriceAfterAllDiscountsSet?.shopMoney;
   const paid = paidRaw?.amount !== undefined ? money(paidRaw.amount) : null;
-  const res = await shopifyGraphQL<{ product?: { variants?: { nodes?: Array<{ id: string; sku: string | null; title: string | null; price: string | null; selectedOptions?: Array<{ name: string; value: string }> }> } } | null }>(VARIANTS_QUERY, { id: li.product.id });
+  const res = await shopifyGraphQL<{ product?: { variants?: { nodes?: Array<{ id: string; sku: string | null; barcode?: string | null; title: string | null; price: string | null; availableForSale?: boolean; selectedOptions?: Array<{ name: string; value: string }> }> } } | null }>(VARIANTS_QUERY, { id: li.product.id });
   if (res.errors?.length) throw new ExchangeError("Tailles introuvables sur Shopify : réessayer dans un instant.", 502);
   const currentVariant = li.variant?.id ?? null;
   const options = (res.data?.product?.variants?.nodes ?? [])
@@ -319,15 +337,16 @@ export async function exchangeOptions(fileId: string): Promise<ExchangeOptions> 
     .map((v) => {
       const price = v.price === null || v.price === undefined ? null : money(v.price);
       const size = (v.selectedOptions ?? []).map((o) => o.value).filter(Boolean).join(" / ") || v.title || v.sku || v.id;
-      return { variantId: v.id, sku: v.sku ?? null, size, price, delta: price !== null && paid !== null ? money(price - paid) : null, optionLabel: size };
+      return { variantId: v.id, sku: v.sku ?? null, size, price, delta: price !== null && paid !== null ? money(price - paid) : null, available: v.availableForSale !== false, barcode: v.barcode ?? null, optionLabel: size };
     });
+  const { costs, dear } = await purchaseCosts({ title: li.title, paid }, options);
   const reason = String(lines[0].returnReasonDefinition?.handle ?? "");
   const sorted = sortSizesForExchange(options, li.variantTitle, reason === "too-small" ? "SIZE_TOO_SMALL" : reason === "too-big" ? "SIZE_TOO_LARGE" : null);
   return {
     fileId,
     orderName: ret.order.name,
     current: { title: li.title ?? "Article", size: li.variantTitle, paid, currency: paidRaw?.currencyCode ?? row.currency ?? "CHF" },
-    options: sorted.map(({ optionLabel: _o, ...rest }) => rest),
+    options: sorted.map(({ optionLabel: _o, barcode: _b, ...rest }) => ({ ...rest, cost: costs.get(rest.variantId) ?? null, dear: dear.has(rest.variantId) })),
   };
 }
 
@@ -337,7 +356,7 @@ export async function exchangeOptions(fileId: string): Promise<ExchangeOptions> 
  * put back on it (same parcel number: the parcel still finds its file at the desk). Nothing is bought here.
  * Already checked ok at the warehouse: released at once.
  */
-export async function convertReturnToExchange(input: { fileId: string; variantId: string; by: string; publicBaseUrl?: string | null }): Promise<{ message: string; exchange: ExchangeInfo; released: boolean }> {
+export async function convertReturnToExchange(input: { fileId: string; variantId: string; by: string; publicBaseUrl?: string | null; customerPays?: number | null; buyByHand?: boolean; role?: ActorRole }): Promise<{ message: string; exchange: ExchangeInfo; released: boolean }> {
   const { row, raw } = await loadOpenShopifyFile(input.fileId);
   if (exchangeOf(raw)) throw new ExchangeError("Ce dossier est déjà un échange.", 409);
   if (!["pending_receipt", "failed", "inspected"].includes(row.localStatus) || raw.opsRefund || raw.storeCredit) {
@@ -362,8 +381,10 @@ export async function convertReturnToExchange(input: { fileId: string; variantId
   const paid = li.discountedUnitPriceAfterAllDiscountsSet?.shopMoney?.amount;
   const price = variant.price === null || variant.price === undefined ? null : money(variant.price);
   const delta = price !== null && paid !== undefined ? money(price - money(paid)) : null;
-  const split = exchangeSplit(delta);
+  const split = exchangeSplit(delta, input.customerPays);
   const shopCurrency = li.discountedUnitPriceAfterAllDiscountsSet?.shopMoney?.currencyCode ?? row.currency ?? "CHF";
+  const tooMuch = overSelfDecideCap({ role: input.role ?? "admin", amount: split.offered, totalRefunded: null, currency: shopCurrency });
+  if (tooMuch) throw new ExchangeError(tooMuch, 403);
   const facts = await readMailFacts(old.order.id);
   // The offered part: a discount on the new line, so Shopify asks nothing. In the order's own currency when it is the
   // shop's (an amount); another currency (EU checkout): the same share as a percentage of the new size's price.
@@ -384,6 +405,8 @@ export async function convertReturnToExchange(input: { fileId: string; variantId
   const tracking = oldPrepaid ? oldDelivery?.deliverable?.tracking?.number ?? row.returnLabelNumber ?? null : null;
   const trackingUrl = oldPrepaid ? oldDelivery?.deliverable?.tracking?.url ?? raw.reverseDelivery?.trackingUrl ?? null : null;
 
+  // Where the new size is best bought and for how much: kept on the file, for the alert and the weekly list.
+  const purchase = split.offered > 0 || input.buyByHand ? await purchaseCostOf(variant.id, paid === undefined ? null : money(paid)) : null;
   const reasonId = line.returnReasonDefinition?.id ?? (await resolveReturnReasonDefinitionId("OTHER"));
   const at = new Date();
 
@@ -431,11 +454,14 @@ export async function convertReturnToExchange(input: { fileId: string; variantId
     intent: "exchange" as const,
     state: "waiting_return" as ExchangeState,
     openedBy: "staff" as const,
-    lines: [{ fulfillmentLineItemId: line.fulfillmentLineItem!.id, replacementVariantId: variant.id, replacementSku: variant.sku, replacementTitle: variant.displayName ?? variant.title, unitPriceDelta: delta, offered: split.offered }],
+    lines: [{ fulfillmentLineItemId: line.fulfillmentLineItem!.id, replacementVariantId: variant.id, replacementSku: variant.sku, replacementTitle: variant.displayName ?? variant.title, unitPriceDelta: delta, offered: split.offered, ...(purchase ? { purchase } : {}) }],
     priceDifferenceDue: split.due,
     priceOffered: split.offered,
     priceCreditDue: split.credit,
     paymentRequired: split.due > 0,
+    ...(input.customerPays != null && split.offered > 0 ? { offerChosen: true } : {}),
+    ...(input.buyByHand ? { buyByHand: true } : {}),
+    ...(purchase && paid !== undefined ? { realExtra: money(purchase.chf - money(paid)) } : {}),
     convertedFrom: { returnId: old.id, name: old.name },
     by: input.by,
     at: at.toISOString(),
@@ -480,10 +506,14 @@ export async function convertReturnToExchange(input: { fileId: string; variantId
     mailWords = mail.sent ? " Le client est prévenu par mail." : ` Mail au client pas parti (${mail.reason ?? "?"}) : le prévenir.`;
   }
   const after = exchangeOf((await prisma.marketplaceReturn.findUnique({ where: { id: row.id }, select: { rawJson: true } }))?.rawJson) ?? exchangeOf({ customerExchange: exchange })!;
-  const money_ = split.due > 0 ? ` Le client paiera ${split.due.toFixed(2)} de plus après le contrôle.` : split.offered > 0 ? ` Différence de ${split.offered.toFixed(2)} offerte (moins de 20).` : split.credit > 0 ? ` ${split.credit.toFixed(2)} lui seront rendus après le contrôle.` : "";
+  const money_ = [
+    split.due > 0 ? ` Le client paiera ${split.due.toFixed(2)} de plus après le contrôle.` : "",
+    split.offered > 0 ? ` Différence de ${split.offered.toFixed(2)} offerte.` : "",
+    split.credit > 0 ? ` ${split.credit.toFixed(2)} lui seront rendus après le contrôle.` : "",
+  ].join("");
   const message = released
-    ? `Échange vers ${size} validé : la paire était déjà contrôlée ok, la nouvelle taille part à l'achat.${money_}`
-    : `Échange vers ${size} enregistré. ${label.sentNow ? "Étiquette prépayée envoyée au client." : "Même étiquette pour le client."} La nouvelle taille sera achetée dès que la paire revenue est contrôlée ok.${money_}${mailWords}${labelError ? ` Attention : étiquette pas rattachée sur Shopify (${labelError}).` : ""}`;
+    ? `Échange vers ${size} validé : la paire était déjà contrôlée ok, la nouvelle taille ${input.buyByHand ? "est à acheter à la main" : "part à l'achat"}.${money_}`
+    : `Échange vers ${size} enregistré. ${label.sentNow ? "Étiquette prépayée envoyée au client." : "Même étiquette pour le client."} La nouvelle taille sera ${input.buyByHand ? "à acheter à la main" : "achetée"} dès que la paire revenue est contrôlée ok.${money_}${mailWords}${labelError ? ` Attention : étiquette pas rattachée sur Shopify (${labelError}).` : ""}`;
   return { message, exchange: after, released };
 }
 
@@ -587,6 +617,9 @@ export async function releaseExchange(input: { fileId: string; by: string; force
       if (inv.errors?.length || inv.data?.orderInvoiceSend?.userErrors?.length) console.warn("[sav-exchange] invoice send soft-fail", row.id, JSON.stringify(inv.errors ?? inv.data?.orderInvoiceSend?.userErrors).slice(0, 200));
     }
 
+    // Nothing to pay: the new article must be free to buy and ship. If Shopify does not answer, the sweep does it.
+    const holdClearedAt = state === "released" ? await clearHold(after.order.id, row.id) : null;
+
     await prisma.marketplaceReturn.update({
       where: { id: row.id },
       data: {
@@ -604,6 +637,7 @@ export async function releaseExchange(input: { fileId: string; by: string; force
             processedAt: at.toISOString(),
             processedBy: input.by,
             newLineItemIds,
+            holdClearedAt,
             settled,
             outstanding,
             ...(input.force ? { forcedBy: input.by } : {}),
@@ -615,8 +649,8 @@ export async function releaseExchange(input: { fileId: string; by: string; force
     const size = ex.lines.map((l) => l.replacementTitle ?? l.replacementSku).join(", ");
     const words =
       state === "released"
-        ? `Échange validé : ${size} lancé à l'achat.${settled.kind === "refund" ? ` ${settled.amount.toFixed(2)} rendus ${settled.method === "store_credit" ? "en avoir" : "sur la carte"}.` : ""}`
-        : `Échange validé, différence de ${outstanding.toFixed(2)} facturée au client : ${size} sera acheté dès le paiement.`;
+        ? `Échange validé : ${size} ${ex.buyByHand ? "à acheter à la main" : "lancé à l'achat"}.${settled.kind === "refund" ? ` ${settled.amount.toFixed(2)} rendus ${settled.method === "store_credit" ? "en avoir" : "sur la carte"}.` : ""}`
+        : `Échange validé, différence de ${outstanding.toFixed(2)} facturée au client : ${size} sera ${ex.buyByHand ? "à acheter à la main" : "acheté"} dès le paiement.`;
     try {
       await closeReturnTasksForFile(row.id, words, input.by);
     } catch (err) {
@@ -674,6 +708,95 @@ async function movingExchanges() {
   });
 }
 
+/** When the hold on the new article was lifted (or there was none), null when Shopify could not be asked. */
+async function clearHold(orderId: string, fileId: string): Promise<string | null> {
+  try {
+    const ids = await releasePaidExchangeFulfillmentHolds(orderId);
+    if (ids.length) console.info("[sav-exchange] hold lifted", fileId, ids.length);
+    return new Date().toISOString();
+  } catch (err) {
+    console.warn("[sav-exchange] hold not lifted", fileId, (err as Error).message);
+    return null;
+  }
+}
+
+const HANDED_OVER_WINDOW_MS = 60 * 24 * 60 * 60 * 1000;
+type HandedOver = { id: string; externalOrderId: string; rawJson: unknown };
+
+/** Exchanges given to the buyer in the last two months. */
+const handedOver = (now: Date): Promise<HandedOver[]> =>
+  prisma.marketplaceReturn.findMany({
+    where: { platform: "shopify", rawJson: { path: ["customerExchange", "state"], equals: "released" }, createdAt: { gte: new Date(now.getTime() - HANDED_OVER_WINDOW_MS) } },
+    select: { id: true, externalOrderId: true, rawJson: true },
+    take: 200,
+  });
+
+/** A new article still not bought this long after the hand-over: something is stuck. */
+const NOT_BOUGHT_AFTER_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * One phone alert per exchange whose new article is still to buy a day after the hand-over, in the daytime. #8058 sat
+ * there without a word, because the buyer did not even see the article. An article from our own stock is not « to buy ».
+ */
+async function alertNotBought(rows: HandedOver[], now: Date): Promise<string[]> {
+  const hour = zurichParts(now).hour;
+  if (hour < 9 || hour >= 19) return [];
+  const late = rows.filter((r) => {
+    const at = Date.parse(String(exchangeOf(r.rawJson)?.releasedAt ?? ""));
+    return Number.isFinite(at) && now.getTime() - at >= NOT_BOUGHT_AFTER_MS;
+  });
+  const ids = late.flatMap((r) => exchangeOf(r.rawJson)!.newLineItemIds);
+  if (!ids.length) return [];
+  const open = await prisma.orderBookUnit.findMany({ where: { channel: "SHOPIFY", lineRef: { in: ids }, state: "ORDERED", closedAt: null }, select: { lineRef: true } });
+  const toBuy = new Set(open.map((u) => u.lineRef));
+  const said: string[] = [];
+  for (const row of late) {
+    const ex = exchangeOf(row.rawJson)!;
+    if (!ex.newLineItemIds.some((id) => toBuy.has(id))) continue;
+    await notifyNtfy({
+      title: `Échange ${row.externalOrderId} : pas encore acheté`,
+      message: `${ex.lines.map((l) => l.replacementTitle ?? l.replacementSku ?? "nouvel article").join(", ")}. ${ex.buyByHand ? "À acheter à la main." : "L'acheteur ne l'a pas pris depuis plus de 24 h."}`,
+      priority: "default",
+      tags: ["arrows_counterclockwise"],
+      dedupeKey: `exchange-not-bought:${row.id}`,
+      dedupeTtlMs: 30 * 24 * 60 * 60 * 1000,
+    });
+    said.push(row.externalOrderId);
+  }
+  return said;
+}
+
+/**
+ * Exchanges handed to the buyer whose new article may still be on hold at Shopify: those released before this was done,
+ * and those Shopify did not answer for. `releasedAt` moves to now: the buyer reads the lines of the order again.
+ */
+async function liftForgottenHolds(rows: HandedOver[]): Promise<string[]> {
+  const lifted: string[] = [];
+  for (const row of rows) {
+    const raw = obj(row.rawJson);
+    const ex = obj(raw.customerExchange);
+    const orderId = String(raw.order?.id ?? "");
+    // No release date: an old exchange processed at once, the buyer does not follow it either.
+    if (!ex.releasedAt || ex.holdClearedAt || !orderId.startsWith("gid://shopify/Order/")) continue;
+    const res = await shopifyGraphQL<{ order?: { totalOutstandingSet?: { shopMoney?: { amount?: string } } } | null }>(ORDER_OUTSTANDING, { id: orderId });
+    if (res.errors?.length || !res.data?.order || money(res.data.order.totalOutstandingSet?.shopMoney?.amount ?? 0) > 0.5) continue;
+    const at = await clearHold(orderId, row.id);
+    if (!at) continue;
+    const fresh = await prisma.marketplaceReturn.findUnique({ where: { id: row.id }, select: { rawJson: true, auditLogJson: true } });
+    const freshRaw = obj(fresh?.rawJson);
+    if (exchangeOf(freshRaw)?.state !== "released") continue;
+    await prisma.marketplaceReturn.update({
+      where: { id: row.id },
+      data: {
+        rawJson: { ...freshRaw, customerExchange: { ...obj(freshRaw.customerExchange), holdClearedAt: at, releasedAt: at } } as Prisma.InputJsonValue,
+        auditLogJson: pushAudit(fresh?.auditLogJson, { at, step: "exchange_hold_lifted", ok: true }),
+      },
+    });
+    lifted.push(row.externalOrderId);
+  }
+  return lifted;
+}
+
 /** The difference of a processed exchange is paid: the new size goes to the buyer. */
 async function checkPayment(row: { id: string; rawJson: unknown }): Promise<boolean> {
   const raw = obj(row.rawJson);
@@ -682,6 +805,9 @@ async function checkPayment(row: { id: string; rawJson: unknown }): Promise<bool
   const res = await shopifyGraphQL<{ order?: { totalOutstandingSet?: { shopMoney?: { amount?: string } } } | null }>(ORDER_OUTSTANDING, { id: orderId });
   if (res.errors?.length || !res.data?.order) return false;
   if (money(res.data.order.totalOutstandingSet?.shopMoney?.amount ?? 0) > 0.004) return false;
+  // Before the hand-over: the buyer keeps what it reads of an order, it must not read the article while it is held.
+  const holdClearedAt = await clearHold(orderId, row.id);
+  if (!holdClearedAt) return false;
   const at = new Date().toISOString();
   const fresh = await prisma.marketplaceReturn.findUnique({ where: { id: row.id }, select: { rawJson: true, auditLogJson: true } });
   const freshRaw = obj(fresh?.rawJson);
@@ -689,7 +815,7 @@ async function checkPayment(row: { id: string; rawJson: unknown }): Promise<bool
   await prisma.marketplaceReturn.update({
     where: { id: row.id },
     data: {
-      rawJson: { ...freshRaw, customerExchange: { ...obj(freshRaw.customerExchange), state: "released", releasedAt: at, paidAt: at } } as Prisma.InputJsonValue,
+      rawJson: { ...freshRaw, customerExchange: { ...obj(freshRaw.customerExchange), state: "released", releasedAt: at, paidAt: at, holdClearedAt } } as Prisma.InputJsonValue,
       auditLogJson: pushAudit(fresh?.auditLogJson, { at, step: "exchange_paid", ok: true }),
     },
   });
@@ -740,10 +866,19 @@ async function remindPayment(row: { id: string; rawJson: unknown }, now: Date): 
 
 /**
  * The background pass (scripts/workers/opsBackgroundWorker.ts, every 15 minutes): releases the exchanges checked ok
- * whose release did not go through at the check, and hands over the ones whose difference got paid.
+ * whose release did not go through at the check, hands over the ones whose difference got paid, and lifts the holds
+ * Shopify left on articles already handed over.
  */
-export async function sweepExchanges(by = "auto", now: Date = new Date()): Promise<{ released: string[]; paid: string[]; reminded: string[]; errors: Array<{ id: string; error: string }> }> {
-  const out = { released: [] as string[], paid: [] as string[], reminded: [] as string[], errors: [] as Array<{ id: string; error: string }> };
+export async function sweepExchanges(by = "auto", now: Date = new Date()): Promise<{ released: string[]; paid: string[]; reminded: string[]; lifted: string[]; errors: Array<{ id: string; error: string }> }> {
+  const out = { released: [] as string[], paid: [] as string[], reminded: [] as string[], lifted: [] as string[], errors: [] as Array<{ id: string; error: string }> };
+  try {
+    const rows = await handedOver(now);
+    out.lifted = await liftForgottenHolds(rows);
+    // Just lifted: the buyer has not had its chance yet.
+    await alertNotBought(rows.filter((r) => !out.lifted.includes(r.externalOrderId)), now);
+  } catch (err) {
+    out.errors.push({ id: "handed-over", error: (err as Error).message });
+  }
   for (const row of await movingExchanges()) {
     const ex = exchangeOf(row.rawJson)!;
     try {

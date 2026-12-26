@@ -172,7 +172,15 @@ function isExchangePriceDifferenceOrder(payload: OrderPaidPayload): boolean {
   );
 }
 
-async function releasePaidExchangeFulfillmentHolds(orderId: string): Promise<string[]> {
+/** Put by Shopify on the new article of an exchange. Settled for us once the pair is checked and nothing is left to pay. */
+const EXCHANGE_HOLD_REASONS = new Set(["AWAITING_PAYMENT", "AWAITING_RETURN_ITEMS"]);
+
+/**
+ * Lifts the hold Shopify put on the new article. It does not go by itself when the customer pays, and a held article
+ * reads as « nothing to fulfil »: never bought, impossible to ship (order #8058, 2026-12-26). Only call it for an
+ * order with nothing left to pay. Throws when Shopify does not answer or refuses.
+ */
+export async function releasePaidExchangeFulfillmentHolds(orderId: string): Promise<string[]> {
   const holdResult = await shopifyGraphQL<{
     order?: {
       fulfillmentOrders?: {
@@ -191,9 +199,9 @@ async function releasePaidExchangeFulfillmentHolds(orderId: string): Promise<str
     .filter(
       (order) =>
         String(order.status).toUpperCase() === "ON_HOLD" &&
-        (order.fulfillmentHolds ?? []).some(
-          (hold) => String(hold.reason).toUpperCase() === "AWAITING_PAYMENT"
-        )
+        (order.fulfillmentHolds ?? []).length > 0 &&
+        // Held for anything else too (fraud, address…): a person put it, a person lifts it.
+        (order.fulfillmentHolds ?? []).every((hold) => EXCHANGE_HOLD_REASONS.has(String(hold.reason).toUpperCase()))
     )
     .map((order) => order.id);
 

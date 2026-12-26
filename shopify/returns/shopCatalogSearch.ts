@@ -28,6 +28,7 @@ export type ShopCatalogVariant = {
   optionLabel: string | null;
   unitPrice: number | null;
   available: boolean;
+  barcode?: string | null;
 };
 
 export type ShopCatalogProduct = {
@@ -224,6 +225,7 @@ const PRODUCT_VARIANTS_BY_HANDLE = /* GraphQL */ `
           nodes {
             id
             sku
+            barcode
             title
             price
             availableForSale
@@ -254,6 +256,7 @@ export async function fetchShopProductVariants(handle: string): Promise<ShopCata
             nodes?: Array<{
               id: string;
               sku: string | null;
+              barcode?: string | null;
               title: string | null;
               price: string | null;
               availableForSale: boolean;
@@ -271,6 +274,7 @@ export async function fetchShopProductVariants(handle: string): Promise<ShopCata
       .map((v) => ({
         variantId: v.id,
         sku: v.sku ?? null,
+        barcode: v.barcode ?? null,
         title: v.title ?? null,
         optionLabel: v.selectedOptions?.[0]?.value || v.title || null,
         unitPrice: money(v.price),
@@ -287,7 +291,7 @@ const SIZES_OF_VARIANT = /* GraphQL */ `
       product {
         title
         variants(first: 250) {
-          nodes { id sku title price availableForSale selectedOptions { name value } }
+          nodes { id sku barcode title price availableForSale selectedOptions { name value } }
         }
       }
     }
@@ -303,7 +307,7 @@ export async function fetchSizesOfVariantProduct(variantId: string): Promise<{ t
   const { data, errors } = await shopifyGraphQL<{
     productVariant?: {
       id: string;
-      product?: { title: string; variants?: { nodes?: Array<{ id: string; sku: string | null; title: string | null; price: string | null; availableForSale: boolean; selectedOptions?: Array<{ name?: string; value?: string }> | null }> } } | null;
+      product?: { title: string; variants?: { nodes?: Array<{ id: string; sku: string | null; barcode?: string | null; title: string | null; price: string | null; availableForSale: boolean; selectedOptions?: Array<{ name?: string; value?: string }> | null }> } } | null;
     } | null;
   }>(SIZES_OF_VARIANT, { id: variantId });
   if (errors?.length) throw new Error(errors.map((e: { message?: string }) => e.message).join("; ") || "Shopify variant lookup failed");
@@ -315,6 +319,7 @@ export async function fetchSizesOfVariantProduct(variantId: string): Promise<{ t
       .map((v) => ({
         variantId: v.id,
         sku: v.sku ?? null,
+        barcode: v.barcode ?? null,
         title: v.title ?? null,
         optionLabel: (v.selectedOptions ?? []).map((o) => o.value).filter(Boolean).join(" / ") || v.title || null,
         unitPrice: money(v.price),

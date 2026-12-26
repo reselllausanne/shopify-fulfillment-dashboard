@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { stockxSizeQueryFromKickdbLabel } from "@/lib/stockxAutoCheckout/sizeUsFallback";
 import {
+  codeSizeDisagrees,
+  labelFromChartToken,
   galaxusBuySizeEuOrOs,
   galaxusTitleMatchesProductName,
   sizeEuFromGalaxusLine,
@@ -135,5 +138,31 @@ describe("galaxusTitleMatchesProductName brand prefix", () => {
   });
   it("rejects long unrelated prefixes", () => {
     expect(galaxusTitleMatchesProductName("Some Very Long Prefix Mexico 66 Black White", "Mexico 66 Black White")).toBe(false);
+  });
+});
+
+describe("codeSizeDisagrees (2026-12-26 AF1 '07: barcode mis-sized at StockX)", () => {
+  it("StockX says EU 40 for the Nike EU 44 code: the sold size wins", () => {
+    expect(codeSizeDisagrees("40", "44")).toBe(true);
+    expect(codeSizeDisagrees("EU 45", "43")).toBe(true);
+  });
+  it("same size, any spelling: no conflict", () => {
+    expect(codeSizeDisagrees("44.5", "44,5")).toBe(false);
+    expect(codeSizeDisagrees("EU 38", "38")).toBe(false);
+  });
+  it("US numbers in an EU column, letters or missing sizes never count", () => {
+    expect(codeSizeDisagrees("10", "44")).toBe(false);
+    expect(codeSizeDisagrees("M", "44")).toBe(false);
+    expect(codeSizeDisagrees(null, "44")).toBe(false);
+    expect(codeSizeDisagrees("44", "OS")).toBe(false);
+  });
+});
+
+describe("labelFromChartToken", () => {
+  it("writes the chart token so the checkout reads it back unchanged", () => {
+    expect(stockxSizeQueryFromKickdbLabel(labelFromChartToken("10"))).toBe("10");
+    expect(stockxSizeQueryFromKickdbLabel(labelFromChartToken("9.5W"))).toBe("9.5W");
+    expect(stockxSizeQueryFromKickdbLabel(labelFromChartToken("6Y"))).toBe("6Y");
+    expect(stockxSizeQueryFromKickdbLabel(labelFromChartToken("13.5C"))).toBe("13.5C");
   });
 });

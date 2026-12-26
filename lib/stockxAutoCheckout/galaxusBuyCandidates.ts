@@ -13,6 +13,28 @@ import { isNeverBuyStockx, NEVER_BUY_STOCKX_REASON } from "@/lib/stockxAutoCheck
 import type { StockxDesiredLane } from "@/lib/stockxAutoCheckout/types";
 import { loadOwnedStockIndex, ownedStockBlocks } from "@/lib/stockxBuyer/ownedStock";
 import { stockxStatusNotTerminalWhere } from "@/lib/stockxBuyer/terminalStatus";
+import { kickdbSizeVerdict, normalizeEuLabel } from "@/lib/stockxAutoCheckout/kickdbSizeUs";
+
+/** Reason when the barcode's StockX size and the size Galaxus sold disagree and the chart cannot settle it. */
+export const SIZE_CONFLICT_REASON = "size_conflict";
+
+/**
+ * Pure. True when the EU size StockX/KickDB attaches to the barcode is not the EU size Galaxus
+ * sold. Both must be real EU numbers (16+): US numbers in an EU column (NB 9060) never count.
+ * 2026-12-26: StockX put 194500874961 (Nike: AF1 '07 EU 44) on EU 40, and 7 pairs were bought in
+ * 40 for orders in 44. Galaxus and Nike agree with each other; the sold size wins.
+ */
+export function codeSizeDisagrees(codeEu: string | null | undefined, soldEu: string | null | undefined): boolean {
+  const a = Number(normalizeEuLabel(String(codeEu ?? "")));
+  const b = Number(normalizeEuLabel(String(soldEu ?? "")));
+  if (!Number.isFinite(a) || !Number.isFinite(b) || a < 16 || b < 16) return false;
+  return Math.abs(a - b) > 0.01;
+}
+
+/** StockX ?size= token from a chart verdict, written so the checkout reads it back unchanged. */
+export function labelFromChartToken(us: string): string {
+  return /[CTY]$/i.test(us) ? `US ${us.toUpperCase()}` : us;
+}
 
 /** Reason when the pair is already in our own stock (warehouse mirror, local lot). */
 export const LOCAL_STOCK_REASON = "local_stock";
@@ -248,14 +270,17 @@ export async function resolveGalaxusStxBuyCandidate(input: {
   let slug: string | null = null;
   let styleId: string | null = null;
   let sizeUsLabel: string | null = null;
+  /** EU size on the same KickDB row as the label: what StockX says this barcode is. */
+  let codeEu: string | null = null;
   if (gtin) {
     const kv = await prisma.kickDBVariant
       .findFirst({
         where: { gtin: { in: gtinLookupVariants(gtin) }, sizeUs: { not: null } },
-        select: { sizeUs: true },
+        select: { sizeUs: true, sizeEu: true },
       })
       .catch(() => null);
     sizeUsLabel = kv?.sizeUs?.trim() || null;
+    if (sizeUsLabel) codeEu = kv?.sizeEu?.trim() || null;
   }
   if (sv?.supplierVariantId) {
     const mapped = await prisma.variantMapping.findFirst({
@@ -264,12 +289,16 @@ export async function resolveGalaxusStxBuyCandidate(input: {
         kickdbVariant: {
           select: {
             sizeUs: true,
+            sizeEu: true,
             product: { select: { urlKey: true, styleId: true } },
           },
         },
       },
     });
-    if (!sizeUsLabel) sizeUsLabel = mapped?.kickdbVariant?.sizeUs?.trim() || null;
+    if (!sizeUsLabel) {
+      sizeUsLabel = mapped?.kickdbVariant?.sizeUs?.trim() || null;
+      if (sizeUsLabel) codeEu = mapped?.kickdbVariant?.sizeEu?.trim() || null;
+    }
     slug = mapped?.kickdbVariant?.product?.urlKey?.trim() || null;
     styleId = mapped?.kickdbVariant?.product?.styleId?.trim() || null;
   }
@@ -322,6 +351,21 @@ export async function resolveGalaxusStxBuyCandidate(input: {
           description: line.description,
         })
       );
+
+  // The label belongs to the barcode, the EU size to what the customer bought. When they disagree
+  // the barcode is mis-sized at StockX: read the sold EU size on the product's own chart instead.
+  // Only a size Galaxus itself wrote (line or title) is the sold size; the StockX sizeRaw fallback
+  // is the same mis-sized source as the label, so a disagreement there cannot be settled.
+  if (!input.oneSize && sizeUsLabel && codeSizeDisagrees(codeEu, sizeEU)) {
+    const soldByGalaxus = sizeEuFromGalaxusLine({ size: line.size, productName: line.productName, description: line.description });
+    const verdict = soldByGalaxus ? await kickdbSizeVerdict(slug, sizeEU).catch(() => null) : null;
+    console.warn(
+      `[STOCKX-AUTO] galaxus size conflict ${order.galaxusOrderId} gtin=${gtin} code=EU ${codeEu} (${sizeUsLabel}) sold=EU ${sizeEU} from=${soldByGalaxus ? "galaxus" : "stockx"} chart=${verdict?.kind ?? "-"}`
+    );
+    if (verdict?.kind === "exact") sizeUsLabel = labelFromChartToken(verdict.us);
+    else if (verdict?.kind === "eu_only") sizeUsLabel = null;
+    else return { ok: false, reason: SIZE_CONFLICT_REASON };
+  }
 
   // expressBuyPrice is the web shop's lane (expedited); a Galaxus row may be express on the shipped lane only.
   const expressBuyChf =

@@ -201,12 +201,14 @@ const REASON_FR: Record<string, string> = {
   no_slug: "Produit introuvable sur StockX (SKU sans correspondance)",
   qty_gt_1: "Plusieurs unités commandées, une seule achetée automatiquement",
   abroad_by_hand: "Livraison à l'étranger : achat à faire à la main",
+  exchange_by_hand: "Échange, moins cher ailleurs : achat à faire à la main",
   no_size: "Taille absente sur la ligne",
   no_sku_or_size: "SKU ou taille absents",
   size_us_map: "Conversion de taille impossible",
   size_grid: "Taille absente de la grille StockX",
   slug: "Produit introuvable sur StockX",
   slug_unresolved: "Produit introuvable sur StockX",
+  size_conflict: "Taille du code-barres différente de la taille vendue",
   prebuy_dedupe: "Achat possible déjà fait, non lié",
   inflight_possible_buy: "Achat possible non lié : vérifier le compte StockX",
   paid_no_number: "Payé sans numéro de commande",
@@ -468,6 +470,8 @@ export function decideLine(f: LineFacts, now: number): LineDecision {
     default: {
       const r = String(v.reason ?? "");
       const transient = v.status === "retry" || v.status === "parked";
+      // The buyer never takes these: a person buys, then links. Starting the buyer again would change nothing.
+      const byHand = /_by_hand$/.test(r);
       if (transient && sinceVerdict < 3 * H) return { state: "to_buy", task: null };
       const label = reasonText(r) || (transient ? "Échecs de page répétés" : "À vérifier");
       return {
@@ -481,11 +485,13 @@ export function decideLine(f: LineFacts, now: number): LineDecision {
           cause: label,
           explanation: /inflight|paid_no_number|prebuy/.test(r)
             ? "Le buyer a peut-être payé sans pouvoir lier la commande. Vérifier le compte StockX avant toute relance, sinon double achat."
-            : transient
+            : byHand
+              ? "L'acheteur automatique n'y touche pas : acheter à la main, puis lier l'achat ici."
+              : transient
               ? `La page StockX a échoué ${v.detail ? `(${v.detail})` : "plusieurs fois"}. Relancer une fois ; si cela recommence, lier un achat manuel.`
               : `${label}. Corriger (SKU, taille, slug) puis relancer, ou lier un achat fait à la main.`,
-          suggestedAction: /inflight|paid_no_number|prebuy/.test(r) ? "Vérifier le compte StockX" : "Relancer l'achat",
-          actions: /inflight|paid_no_number|prebuy/.test(r) ? ["link_manual", "release", "hold"] : ["release", "link_manual", "hold"],
+          suggestedAction: /inflight|paid_no_number|prebuy/.test(r) ? "Vérifier le compte StockX" : byHand ? "Lier un achat manuel" : "Relancer l'achat",
+          actions: /inflight|paid_no_number|prebuy/.test(r) ? ["link_manual", "release", "hold"] : byHand ? ["link_manual", "hold"] : ["release", "link_manual", "hold"],
           rank: rankFor(f, "buyer_refused"),
           ...common,
         },

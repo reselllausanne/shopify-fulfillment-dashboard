@@ -2,13 +2,14 @@
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { SupplierDto } from "@/lib/supplierOrders/orders";
-import type { RestockItem, RestockResult } from "@/lib/supplierOrders/restock";
+import type { RestockResult } from "@/lib/supplierOrders/restock";
 import type { ToBuyGroup, ToBuyResult } from "@/lib/supplierOrders/toBuy";
 import { CURRENCIES, PO_STATUS_LABEL, SUPPLIER_CHANNELS, SUPPLIER_CHANNEL_LABEL, type PoStatus } from "@/lib/supplierOrders/types";
 import { fmtAge, type Tone } from "../_lib/format";
 import { useLoad } from "../_lib/hooks";
 import { Btn, Chip, EmptyState, ErrorNote, Field, Loading, Modal, Notice, Segmented, Tabs, Thumb, Toggle, cx, inputCls } from "../_components/ui";
 import { soFetch } from "./client";
+import { RestockTab, type RestockPick } from "./RestockTab";
 
 export const STATUS_TONE: Record<PoStatus, Tone> = { DRAFT: "slate", ORDERED: "blue", PAID: "blue", SHIPPED: "amber", RECEIVED: "green", CANCELLED: "red" };
 
@@ -258,8 +259,8 @@ export function ToBuyPicker({
   const data = useLoad<ToBuyResult>(() => soFetch<ToBuyResult & { ok: boolean }>("/to-buy"), [], { enabled: open });
   const stock = useLoad<RestockResult>(() => soFetch<RestockResult & { ok: boolean }>("/restock"), [], { enabled: open && tab === "restock" });
   const [picked, setPicked] = useState<Set<string>>(new Set());
-  /** Restock quantities by warehouse article. */
-  const [qty, setQty] = useState<Record<string, number>>({});
+  /** Restock quantities by size: warehouse article, size of the site or of the StockX catalogue, size typed by hand. */
+  const [picks, setPicks] = useState<Record<string, RestockPick>>({});
   const [show, setShow] = useState<Show>("all");
   const [onlyMany, setOnlyMany] = useState(true);
   const [supplierId, setSupplierId] = useState("");
@@ -273,7 +274,7 @@ export function ToBuyPicker({
   useEffect(() => {
     if (!open) return;
     setPicked(new Set());
-    setQty({});
+    setPicks({});
     setError(null);
     setQuery("");
     setTab("orders");
@@ -287,19 +288,8 @@ export function ToBuyPicker({
     return all.filter((g) => matches(q, [g.productName, g.sizeLabel, g.gtin, g.styleCode, ...g.units.map((u) => u.orderRef)]));
   }, [data.data, query, show]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const items = useMemo(() => {
-    const all = stock.data?.items ?? [];
-    return all.filter((i) => (!onlyMany || i.received > 1 || (qty[i.itemId] ?? 0) > 0) && matches(q, [i.name, i.brand, i.styleCode, i.sizeLabel, i.gtin]));
-  }, [stock.data, query, onlyMany, qty]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const unitsById = useMemo(() => new Map((data.data?.groups ?? []).flatMap((g) => g.units.map((u) => [u.id, u] as const))), [data.data]);
-  const restockPicked = useMemo(() => {
-    const byId = new Map((stock.data?.items ?? []).map((i) => [i.itemId, i]));
-    return Object.entries(qty)
-      .filter(([, n]) => n > 0)
-      .map(([id, n]) => ({ item: byId.get(id), n }))
-      .filter((x): x is { item: RestockItem; n: number } => Boolean(x.item));
-  }, [qty, stock.data]);
+  const restockPicked = useMemo(() => Object.values(picks).filter((p) => p.n > 0), [picks]);
   const restockPieces = restockPicked.reduce((s, x) => s + x.n, 0);
   const asRestock = [...picked].filter((id) => unitsById.get(id) && !unitsById.get(id)?.links).length;
 
@@ -313,7 +303,7 @@ export function ToBuyPicker({
       }
       return next;
     });
-  const setItemQty = (id: string, n: number) => setQty((prev) => ({ ...prev, [id]: Math.max(0, Math.min(999, Math.floor(Number.isFinite(n) ? n : 0))) }));
+  const setPick = (key: string, pick: RestockPick) => setPicks((prev) => ({ ...prev, [key]: pick }));
 
   const total = picked.size + restockPieces;
   const creating = Boolean(suppliers);
@@ -322,12 +312,12 @@ export function ToBuyPicker({
     setError(null);
     try {
       const unitIds = [...picked];
-      const lines = restockPicked.map(({ item, n }) => ({
-        productName: item.name,
-        sizeLabel: item.sizeLabel,
-        gtin: item.gtin,
-        sku: item.styleCode,
-        imageUrl: item.imageUrl,
+      const lines = restockPicked.map(({ line, n }) => ({
+        productName: line.productName,
+        sizeLabel: line.sizeLabel,
+        gtin: line.gtin,
+        sku: line.sku,
+        imageUrl: line.imageUrl,
         quantity: n,
         unitPrice: null,
         note: "Réassort stock entrepôt",
@@ -480,45 +470,7 @@ export function ToBuyPicker({
             </div>
           </>
         ) : (
-          <>
-            <p className="text-sm text-slate-600 dark:text-slate-300">
-              Les articles de notre stock entrepôt (pas ceux des déposants), commandés ou non : choisir la quantité à recommander. Ils vont sur la commande fournisseur comme
-              réassort, sans commande client.
-            </p>
-            {stock.loading && !stock.data ? <Loading label="Lecture du stock de l'entrepôt…" /> : null}
-            <ErrorNote error={stock.error} onRetry={() => void stock.reload()} />
-            {stock.data && !items.length ? <EmptyState title="Aucun article">{q ? "Rien ne correspond au filtre." : "Aucun article de notre stock."}</EmptyState> : null}
-            <div className="divide-y divide-slate-100 rounded-lg border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
-              {items.slice(0, 400).map((i) => (
-                <div key={i.itemId} className="flex items-center gap-3 p-3">
-                  <Thumb src={i.imageUrl} size={40} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium text-slate-900 dark:text-slate-100">{i.name}</span>
-                    <span className="block text-xs text-slate-500 dark:text-slate-400">
-                      {i.sizeLabel ? `Taille ${i.sizeLabel}` : "Taille non précisée"}
-                      {i.styleCode ? <span className="ml-2 font-mono">{i.styleCode}</span> : null}
-                      {i.gtin ? <span className="ml-2 font-mono">{i.gtin}</span> : null}
-                    </span>
-                  </span>
-                  <Chip tone={i.onShelf ? "green" : "red"}>{`${i.onShelf} en rayon`}</Chip>
-                  <Chip tone="slate">{`${i.received} reçue${i.received > 1 ? "s" : ""}`}</Chip>
-                  {i.ordered ? <Chip tone="blue">{`${i.ordered} à acheter`}</Chip> : null}
-                  <input
-                    type="number"
-                    min={0}
-                    max={999}
-                    inputMode="numeric"
-                    aria-label={`Quantité à recommander : ${i.name}`}
-                    className={cx(inputCls, "w-20 text-right")}
-                    value={qty[i.itemId] ? String(qty[i.itemId]) : ""}
-                    placeholder="0"
-                    onChange={(e) => setItemQty(i.itemId, Number(e.target.value))}
-                  />
-                </div>
-              ))}
-            </div>
-            {items.length > 400 ? <p className="text-xs text-slate-500 dark:text-slate-400">{`${items.length - 400} autres articles : affiner le filtre.`}</p> : null}
-          </>
+          <RestockTab stock={stock} query={query} onlyMany={onlyMany} picks={picks} onPick={setPick} />
         )}
       </div>
     </Modal>
