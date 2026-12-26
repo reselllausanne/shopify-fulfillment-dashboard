@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { prismaMock, gql, mockCloseTasks, mockLabel, mockSend } = vi.hoisted(() => ({
+const { prismaMock, gql, mockCloseTasks, mockLabel, mockSend, ntfy } = vi.hoisted(() => ({
+  ntfy: vi.fn(),
   prismaMock: {
     marketplaceReturn: { findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+    orderBookUnit: { findMany: vi.fn(async (): Promise<any[]> => []) },
   },
   gql: vi.fn(),
   mockCloseTasks: vi.fn(),
@@ -11,6 +13,7 @@ const { prismaMock, gql, mockCloseTasks, mockLabel, mockSend } = vi.hoisted(() =
 }));
 
 vi.mock("@/app/lib/prisma", () => ({ prisma: prismaMock }));
+vi.mock("@/lib/notify/ntfy", () => ({ notifyNtfy: async (...a: any[]) => ntfy(...a) }));
 vi.mock("@/lib/shopifyAdmin", () => ({ shopifyGraphQL: (...a: any[]) => gql(...a) }));
 vi.mock("@/lib/sav/tasks", () => ({ closeReturnTasksForFile: (...a: any[]) => mockCloseTasks(...a), openReturnDecisionTask: vi.fn() }));
 vi.mock("@/shopify/returns/label", () => ({ generateShopifyReturnLabel: (...a: any[]) => mockLabel(...a), frankingLicenseForLabelMode: () => "LIC-STANDARD" }));
@@ -51,7 +54,7 @@ function shopReturn(over: Record<string, unknown> = {}) {
 }
 
 /** The shop, answering by operation name. */
-function shop(opts: { ret?: any; outcome?: any; afterProcess?: any; createFails?: boolean; outstanding?: string; price?: string; currency?: string; locale?: string } = {}) {
+function shop(opts: { ret?: any; outcome?: any; afterProcess?: any; createFails?: boolean; outstanding?: string; price?: string; currency?: string; locale?: string; holds?: any[]; holdsDown?: boolean } = {}) {
   gql.mockImplementation(async (query: string, vars: any) => {
     if (query.includes("SavExchangeMailFacts(")) return { data: { order: { id: "gid://shopify/Order/1", email: "client@example.ch", customerLocale: opts.locale ?? "fr-CH", presentmentCurrencyCode: opts.currency ?? "CHF", customer: { firstName: "Léa" } } } };
     if (query.includes("SavExchangeReturn(")) return { data: { return: vars.id === NEW && opts.afterProcess ? opts.afterProcess : opts.ret ?? shopReturn() } };
@@ -64,6 +67,8 @@ function shop(opts: { ret?: any; outcome?: any; afterProcess?: any; createFails?
     if (query.includes("returnClose")) return { data: { returnClose: { return: { id: NEW, status: "CLOSED" }, userErrors: [] } } };
     if (query.includes("orderInvoiceSend")) return { data: { orderInvoiceSend: { order: { id: "o" }, userErrors: [] } } };
     if (query.includes("removeFromReturn")) return { data: { removeFromReturn: { return: { id: NEW, status: "OPEN" }, userErrors: [] } } };
+    if (query.includes("ExchangeAwaitingPaymentHolds")) return opts.holdsDown ? { errors: [{ message: "down" }] } : { data: { order: { fulfillmentOrders: { nodes: opts.holds ?? [] } } } };
+    if (query.includes("fulfillmentOrderReleaseHold")) return { data: { fulfillmentOrderReleaseHold: { fulfillmentOrder: { id: vars.id, status: "OPEN" }, userErrors: [] } } };
     if (query.includes("SavExchangeOutstanding")) return { data: { order: { id: "gid://shopify/Order/1", totalOutstandingSet: { shopMoney: { amount: opts.outstanding ?? "0.00" } } } } };
     throw new Error(`unexpected query ${query.slice(0, 60)}`);
   });
@@ -362,6 +367,60 @@ describe("cancelExchangePart and the sweep", () => {
     expect((await sweepExchanges()).paid).toEqual(["#7969"]);
     expect(lastUpdate().data.rawJson.customerExchange).toMatchObject({ state: "released" });
     expect(lastUpdate().data.rawJson.customerExchange.releasedAt).toBeTruthy();
+  });
+
+  const held = (id: string, ...reasons: string[]) => ({ id, status: "ON_HOLD", fulfillmentHolds: reasons.map((reason) => ({ reason })) });
+
+  it("paid: the hold Shopify left on the new article is lifted before the buyer gets it (#8058)", async () => {
+    const paid = fileRow({ externalReturnId: NEW, localStatus: "completed" }, exchangeRaw("awaiting_payment"));
+    prismaMock.marketplaceReturn.findMany.mockResolvedValue([paid]);
+    shop({ outstanding: "0.00", holdsDown: true });
+    expect((await sweepExchanges()).paid).toEqual([]);
+    expect(prismaMock.marketplaceReturn.update).not.toHaveBeenCalled();
+
+    shop({ outstanding: "0.00", holds: [{ id: "fo1", status: "IN_PROGRESS", fulfillmentHolds: [] }, held("fo2", "AWAITING_PAYMENT"), held("fo3", "AWAITING_PAYMENT", "HIGH_RISK_OF_FRAUD")] });
+    prismaMock.marketplaceReturn.findUnique.mockResolvedValueOnce({ rawJson: paid.rawJson, auditLogJson: [] });
+    expect((await sweepExchanges()).paid).toEqual(["#7969"]);
+    expect(called("fulfillmentOrderReleaseHold").map(([, v]) => v)).toEqual([{ id: "fo2" }]);
+    expect(lastUpdate().data.rawJson.customerExchange).toMatchObject({ state: "released", holdClearedAt: expect.any(String) });
+  });
+
+  it("handed over before the holds were lifted: lifted once, and read again by the buyer", async () => {
+    const stuck = fileRow({ externalReturnId: NEW, localStatus: "completed" }, exchangeRaw("released", { releasedAt: "2026-12-25T18:06:56Z" }));
+    prismaMock.marketplaceReturn.findMany.mockResolvedValue([stuck]);
+    shop({ outstanding: "0.00", holds: [held("fo2", "AWAITING_PAYMENT")] });
+    prismaMock.marketplaceReturn.findUnique.mockResolvedValueOnce({ rawJson: stuck.rawJson, auditLogJson: [] });
+    expect((await sweepExchanges()).lifted).toEqual(["#7969"]);
+    const ex = lastUpdate().data.rawJson.customerExchange;
+    expect(ex.releasedAt > "2026-12-25T18:06:56Z").toBe(true);
+
+    prismaMock.marketplaceReturn.findMany.mockResolvedValue([fileRow({}, { customerExchange: ex })]);
+    expect((await sweepExchanges()).lifted).toEqual([]);
+    expect(called("fulfillmentOrderReleaseHold")).toHaveLength(1);
+  });
+
+  it("still not bought a day after the hand-over: one alert, in the daytime, never for what is bought or from our stock", async () => {
+    const LINE = "gid://shopify/LineItem/77";
+    const row = fileRow({ localStatus: "completed" }, exchangeRaw("released", { releasedAt: "2026-12-25T10:00:00Z", holdClearedAt: "2026-12-25T10:00:00Z", newLineItemIds: [LINE] }));
+    prismaMock.marketplaceReturn.findMany.mockResolvedValue([row]);
+    shop();
+    prismaMock.orderBookUnit.findMany.mockResolvedValue([{ lineRef: LINE }]);
+    await sweepExchanges("auto", new Date("2026-12-26T08:30:00Z")); // 22 h 30
+    await sweepExchanges("auto", new Date("2026-12-26T21:00:00Z")); // 22:00 in Zurich
+    expect(ntfy).not.toHaveBeenCalled();
+    await sweepExchanges("auto", new Date("2026-12-26T11:00:00Z"));
+    expect(ntfy).toHaveBeenCalledTimes(1);
+    expect(ntfy.mock.calls[0][0]).toMatchObject({ title: "Échange #7969 : pas encore acheté", dedupeKey: "exchange-not-bought:f1" });
+    prismaMock.orderBookUnit.findMany.mockResolvedValue([]);
+    await sweepExchanges("auto", new Date("2026-12-26T12:00:00Z"));
+    expect(ntfy).toHaveBeenCalledTimes(1);
+  });
+
+  it("still something to pay on the order: the hold stays", async () => {
+    prismaMock.marketplaceReturn.findMany.mockResolvedValue([fileRow({}, exchangeRaw("released", { releasedAt: "2026-12-25T18:06:56Z" }))]);
+    shop({ outstanding: "25.00", holds: [held("fo2", "AWAITING_PAYMENT")] });
+    expect((await sweepExchanges()).lifted).toEqual([]);
+    expect(called("fulfillmentOrderReleaseHold")).toHaveLength(0);
   });
 
   it("an unpaid difference: the invoice goes again after 3 and 7 days, in the daytime, then never", async () => {

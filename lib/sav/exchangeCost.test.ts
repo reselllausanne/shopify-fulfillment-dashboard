@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { precheck, goat, prismaMock } = vi.hoisted(() => ({ precheck: vi.fn(), goat: vi.fn(), prismaMock: { supplierVariant: { findFirst: vi.fn() } } }));
+const { owned, precheck, goat, prismaMock } = vi.hoisted(() => ({ owned: vi.fn(), precheck: vi.fn(), goat: vi.fn(), prismaMock: { supplierVariant: { findFirst: vi.fn() } } }));
 vi.mock("@/app/lib/prisma", () => ({ prisma: prismaMock }));
 vi.mock("@/lib/shopifyAdmin", () => ({ shopifyGraphQL: vi.fn(async () => { throw new Error("down"); }) }));
-vi.mock("@/lib/stockxAutoCheckout/precheckAvailability", () => ({ precheckStockxBuyability: (...a: any[]) => precheck(...a) }));
+vi.mock("@/lib/stockxAutoCheckout/precheckAvailability", () => ({ precheckStockxBuyability: (...a: any[]) => precheck(...a), isStockxAutoBuyExcluded: ({ title }: any) => ({ excluded: /essentials/i.test(title ?? "") }) }));
+vi.mock("@/lib/stockxBuyer/ownedStock", async (original) => ({ ...(await original<object>()), loadOwnedStockIndex: () => owned() }));
 vi.mock("@/lib/stockxBuyer/goatWatch", async (original) => ({ ...(await original<object>()), fetchGoatProducts: (...a: any[]) => goat(...a) }));
 
 import { goatCostModelFromEnv } from "@/lib/stockxBuyer/goatWatch";
@@ -15,6 +16,7 @@ const shox = [{ sku: "AV3595 400", slug: "shox", name: "Nike Shox TL 'Hyper Roya
 
 beforeEach(() => {
   vi.clearAllMocks();
+  owned.mockResolvedValue({ gtins: new Set(), skus: new Set() });
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
 });
 
@@ -44,6 +46,14 @@ describe("purchaseCosts", () => {
     await purchaseCosts({ title: "Nike Shox TL Hyper Royal" }, sizes);
     expect(goat).toHaveBeenCalledTimes(1);
     expect(goat).toHaveBeenCalledWith("AV3595-400");
+  });
+  it("what we hold ourselves is not looked for elsewhere: nothing to buy", async () => {
+    goat.mockResolvedValue(shox);
+    precheck.mockResolvedValue({ expectedBuyChf: 300 });
+    owned.mockResolvedValue({ gtins: new Set(), skus: new Set(["av3595-400-43"]) });
+    const costs = await purchaseCosts({ title: "Nike Shox TL Hyper Royal" }, [size("43", 459), size("45", 223)]);
+    expect([...costs.keys()]).toEqual(["v45"]);
+    expect((await purchaseCosts({ title: "Fear of God Essentials Hoodie" }, [size("M", 129)])).size).toBe(0);
   });
   it("our own ids as SKU: the reference comes from the barcode", async () => {
     goat.mockResolvedValue([]);

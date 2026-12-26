@@ -8,11 +8,13 @@ import { ORIGINAL_PAYMENT_REFUND_MAX_CHF } from "@/shopify/returns/refundPrefere
 import { exchangeSplit, type ExchangeSplit, type PurchaseCost } from "@/shopify/returns/exchangeOffer";
 import { overSelfDecideCap, type ActorRole } from "./actionRules";
 import { purchaseCostOf, purchaseCosts } from "./exchangeCost";
+import { releasePaidExchangeFulfillmentHolds } from "@/shopify/returns/exchangeReturnShipping";
 import { mailLanguageFromEmailDomain, mailLanguageFromLocale } from "@/app/lib/mailer/language";
 import { buildExchangeMail, sendExchangeMailWithShopMailer } from "./exchangeMail";
 import { exchangeOf, releaseStep, type ExchangeInfo, type ExchangeState } from "./exchangeState";
 import { closeReturnTasksForFile } from "./tasks";
 import { zurichParts } from "@/lib/alerts/time";
+import { notifyNtfy } from "@/lib/notify/ntfy";
 import { isEuCountry } from "./returnFees";
 
 /**
@@ -613,6 +615,9 @@ export async function releaseExchange(input: { fileId: string; by: string; force
       if (inv.errors?.length || inv.data?.orderInvoiceSend?.userErrors?.length) console.warn("[sav-exchange] invoice send soft-fail", row.id, JSON.stringify(inv.errors ?? inv.data?.orderInvoiceSend?.userErrors).slice(0, 200));
     }
 
+    // Nothing to pay: the new article must be free to buy and ship. If Shopify does not answer, the sweep does it.
+    const holdClearedAt = state === "released" ? await clearHold(after.order.id, row.id) : null;
+
     await prisma.marketplaceReturn.update({
       where: { id: row.id },
       data: {
@@ -630,6 +635,7 @@ export async function releaseExchange(input: { fileId: string; by: string; force
             processedAt: at.toISOString(),
             processedBy: input.by,
             newLineItemIds,
+            holdClearedAt,
             settled,
             outstanding,
             ...(input.force ? { forcedBy: input.by } : {}),
@@ -700,6 +706,95 @@ async function movingExchanges() {
   });
 }
 
+/** When the hold on the new article was lifted (or there was none), null when Shopify could not be asked. */
+async function clearHold(orderId: string, fileId: string): Promise<string | null> {
+  try {
+    const ids = await releasePaidExchangeFulfillmentHolds(orderId);
+    if (ids.length) console.info("[sav-exchange] hold lifted", fileId, ids.length);
+    return new Date().toISOString();
+  } catch (err) {
+    console.warn("[sav-exchange] hold not lifted", fileId, (err as Error).message);
+    return null;
+  }
+}
+
+const HANDED_OVER_WINDOW_MS = 60 * 24 * 60 * 60 * 1000;
+type HandedOver = { id: string; externalOrderId: string; rawJson: unknown };
+
+/** Exchanges given to the buyer in the last two months. */
+const handedOver = (now: Date): Promise<HandedOver[]> =>
+  prisma.marketplaceReturn.findMany({
+    where: { platform: "shopify", rawJson: { path: ["customerExchange", "state"], equals: "released" }, createdAt: { gte: new Date(now.getTime() - HANDED_OVER_WINDOW_MS) } },
+    select: { id: true, externalOrderId: true, rawJson: true },
+    take: 200,
+  });
+
+/** A new article still not bought this long after the hand-over: something is stuck. */
+const NOT_BOUGHT_AFTER_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * One phone alert per exchange whose new article is still to buy a day after the hand-over, in the daytime. #8058 sat
+ * there without a word, because the buyer did not even see the article. An article from our own stock is not « to buy ».
+ */
+async function alertNotBought(rows: HandedOver[], now: Date): Promise<string[]> {
+  const hour = zurichParts(now).hour;
+  if (hour < 9 || hour >= 19) return [];
+  const late = rows.filter((r) => {
+    const at = Date.parse(String(exchangeOf(r.rawJson)?.releasedAt ?? ""));
+    return Number.isFinite(at) && now.getTime() - at >= NOT_BOUGHT_AFTER_MS;
+  });
+  const ids = late.flatMap((r) => exchangeOf(r.rawJson)!.newLineItemIds);
+  if (!ids.length) return [];
+  const open = await prisma.orderBookUnit.findMany({ where: { channel: "SHOPIFY", lineRef: { in: ids }, state: "ORDERED", closedAt: null }, select: { lineRef: true } });
+  const toBuy = new Set(open.map((u) => u.lineRef));
+  const said: string[] = [];
+  for (const row of late) {
+    const ex = exchangeOf(row.rawJson)!;
+    if (!ex.newLineItemIds.some((id) => toBuy.has(id))) continue;
+    await notifyNtfy({
+      title: `Échange ${row.externalOrderId} : pas encore acheté`,
+      message: `${ex.lines.map((l) => l.replacementTitle ?? l.replacementSku ?? "nouvel article").join(", ")}. ${ex.buyByHand ? "À acheter à la main." : "L'acheteur ne l'a pas pris depuis plus de 24 h."}`,
+      priority: "default",
+      tags: ["arrows_counterclockwise"],
+      dedupeKey: `exchange-not-bought:${row.id}`,
+      dedupeTtlMs: 30 * 24 * 60 * 60 * 1000,
+    });
+    said.push(row.externalOrderId);
+  }
+  return said;
+}
+
+/**
+ * Exchanges handed to the buyer whose new article may still be on hold at Shopify: those released before this was done,
+ * and those Shopify did not answer for. `releasedAt` moves to now: the buyer reads the lines of the order again.
+ */
+async function liftForgottenHolds(rows: HandedOver[]): Promise<string[]> {
+  const lifted: string[] = [];
+  for (const row of rows) {
+    const raw = obj(row.rawJson);
+    const ex = obj(raw.customerExchange);
+    const orderId = String(raw.order?.id ?? "");
+    // No release date: an old exchange processed at once, the buyer does not follow it either.
+    if (!ex.releasedAt || ex.holdClearedAt || !orderId.startsWith("gid://shopify/Order/")) continue;
+    const res = await shopifyGraphQL<{ order?: { totalOutstandingSet?: { shopMoney?: { amount?: string } } } | null }>(ORDER_OUTSTANDING, { id: orderId });
+    if (res.errors?.length || !res.data?.order || money(res.data.order.totalOutstandingSet?.shopMoney?.amount ?? 0) > 0.5) continue;
+    const at = await clearHold(orderId, row.id);
+    if (!at) continue;
+    const fresh = await prisma.marketplaceReturn.findUnique({ where: { id: row.id }, select: { rawJson: true, auditLogJson: true } });
+    const freshRaw = obj(fresh?.rawJson);
+    if (exchangeOf(freshRaw)?.state !== "released") continue;
+    await prisma.marketplaceReturn.update({
+      where: { id: row.id },
+      data: {
+        rawJson: { ...freshRaw, customerExchange: { ...obj(freshRaw.customerExchange), holdClearedAt: at, releasedAt: at } } as Prisma.InputJsonValue,
+        auditLogJson: pushAudit(fresh?.auditLogJson, { at, step: "exchange_hold_lifted", ok: true }),
+      },
+    });
+    lifted.push(row.externalOrderId);
+  }
+  return lifted;
+}
+
 /** The difference of a processed exchange is paid: the new size goes to the buyer. */
 async function checkPayment(row: { id: string; rawJson: unknown }): Promise<boolean> {
   const raw = obj(row.rawJson);
@@ -708,6 +803,9 @@ async function checkPayment(row: { id: string; rawJson: unknown }): Promise<bool
   const res = await shopifyGraphQL<{ order?: { totalOutstandingSet?: { shopMoney?: { amount?: string } } } | null }>(ORDER_OUTSTANDING, { id: orderId });
   if (res.errors?.length || !res.data?.order) return false;
   if (money(res.data.order.totalOutstandingSet?.shopMoney?.amount ?? 0) > 0.004) return false;
+  // Before the hand-over: the buyer keeps what it reads of an order, it must not read the article while it is held.
+  const holdClearedAt = await clearHold(orderId, row.id);
+  if (!holdClearedAt) return false;
   const at = new Date().toISOString();
   const fresh = await prisma.marketplaceReturn.findUnique({ where: { id: row.id }, select: { rawJson: true, auditLogJson: true } });
   const freshRaw = obj(fresh?.rawJson);
@@ -715,7 +813,7 @@ async function checkPayment(row: { id: string; rawJson: unknown }): Promise<bool
   await prisma.marketplaceReturn.update({
     where: { id: row.id },
     data: {
-      rawJson: { ...freshRaw, customerExchange: { ...obj(freshRaw.customerExchange), state: "released", releasedAt: at, paidAt: at } } as Prisma.InputJsonValue,
+      rawJson: { ...freshRaw, customerExchange: { ...obj(freshRaw.customerExchange), state: "released", releasedAt: at, paidAt: at, holdClearedAt } } as Prisma.InputJsonValue,
       auditLogJson: pushAudit(fresh?.auditLogJson, { at, step: "exchange_paid", ok: true }),
     },
   });
@@ -766,10 +864,19 @@ async function remindPayment(row: { id: string; rawJson: unknown }, now: Date): 
 
 /**
  * The background pass (scripts/workers/opsBackgroundWorker.ts, every 15 minutes): releases the exchanges checked ok
- * whose release did not go through at the check, and hands over the ones whose difference got paid.
+ * whose release did not go through at the check, hands over the ones whose difference got paid, and lifts the holds
+ * Shopify left on articles already handed over.
  */
-export async function sweepExchanges(by = "auto", now: Date = new Date()): Promise<{ released: string[]; paid: string[]; reminded: string[]; errors: Array<{ id: string; error: string }> }> {
-  const out = { released: [] as string[], paid: [] as string[], reminded: [] as string[], errors: [] as Array<{ id: string; error: string }> };
+export async function sweepExchanges(by = "auto", now: Date = new Date()): Promise<{ released: string[]; paid: string[]; reminded: string[]; lifted: string[]; errors: Array<{ id: string; error: string }> }> {
+  const out = { released: [] as string[], paid: [] as string[], reminded: [] as string[], lifted: [] as string[], errors: [] as Array<{ id: string; error: string }> };
+  try {
+    const rows = await handedOver(now);
+    out.lifted = await liftForgottenHolds(rows);
+    // Just lifted: the buyer has not had its chance yet.
+    await alertNotBought(rows.filter((r) => !out.lifted.includes(r.externalOrderId)), now);
+  } catch (err) {
+    out.errors.push({ id: "handed-over", error: (err as Error).message });
+  }
   for (const row of await movingExchanges()) {
     const ex = exchangeOf(row.rawJson)!;
     try {
