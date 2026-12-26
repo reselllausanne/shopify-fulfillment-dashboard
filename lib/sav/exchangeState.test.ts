@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buyerExchangeView, exchangeOf, exchangeWord, lineLockedByExchange, releaseStep } from "./exchangeState";
+import { buyerExchangeView, exchangeOf, exchangeWord, lineBoughtByHand, lineLockedByExchange, releaseStep } from "./exchangeState";
 
 const raw = (customerExchange: Record<string, unknown>) => ({ customerExchange: { intent: "exchange", lines: [{ replacementVariantId: "gid://shopify/ProductVariant/2", replacementSku: "FV2295-002-39", replacementTitle: "Vomero Roam - 39", unitPriceDelta: 0 }], ...customerExchange } });
 
@@ -55,6 +55,25 @@ describe("buyerExchangeView", () => {
     expect(view.released.get("#8002")).toBe(Date.parse("2026-12-21T09:00:00Z"));
     expect(lineLockedByExchange(view, "#8002", { lineItemId: "1", sku: "FV2295-002-39" })).toBe(false);
     expect(lineLockedByExchange(view, "#8004", { lineItemId: "1", sku: "FV2295-002-39" })).toBe(false);
+  });
+});
+
+describe("an exchange bought by hand", () => {
+  const byHand = (state: string, extra: object = {}) => buyerExchangeView([{ externalOrderId: "#8010", rawJson: raw({ state, buyByHand: true, ...extra }) }]);
+  it("locked like any other until the check, then said to be bought by hand, on that order and that article only", () => {
+    const before = byHand("waiting_return");
+    expect(lineLockedByExchange(before, "#8010", { lineItemId: "1", sku: "FV2295-002-39" })).toBe(true);
+    expect(lineBoughtByHand(before, "#8010", { sku: "FV2295-002-39" })).toBeNull();
+    const after = byHand("released", { releasedAt: "2026-12-27T09:00:00Z" });
+    expect(lineLockedByExchange(after, "#8010", { lineItemId: "1", sku: "FV2295-002-39" })).toBe(false);
+    expect(lineBoughtByHand(after, "8010", { sku: "fv2295-002-39" })).toEqual({ seenAt: null, url: null });
+    expect(lineBoughtByHand(after, "#8010", { sku: "OTHER" })).toBeNull();
+    expect(lineBoughtByHand(after, "#8011", { sku: "FV2295-002-39" })).toBeNull();
+  });
+  it("the file says it", () => {
+    const at = { localStatus: "pending_receipt", inspectionCondition: null };
+    expect(exchangeWord(exchangeOf(raw({ state: "waiting_return", buyByHand: true, priceDifferenceDue: 40, priceOffered: 242.6 }))!, at)).toMatch(/à acheter à la main dès que.*paiera 40\.00.*242\.60 offerte/);
+    expect(exchangeWord(exchangeOf(raw({ state: "released", releasedAt: "2026-12-27T09:00:00Z", buyByHand: true }))!, at)).toMatch(/à acheter à la main\.$/);
   });
 });
 

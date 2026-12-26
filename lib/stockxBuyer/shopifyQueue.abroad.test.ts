@@ -107,3 +107,33 @@ describe("a line the SAV cancelled and refunded", () => {
     expect(await build()).toHaveLength(1);
   });
 });
+
+describe("buildShopifyJobs and an exchange bought by hand", () => {
+  const file = (customerExchange: Record<string, unknown>) => ({ externalOrderId: "#9001", rawJson: { customerExchange: { intent: "exchange", state: "released", releasedAt: "2026-12-26T09:00:00Z", lines: [{ replacementVariantId: "v39", replacementSku: "FV2295-002-39" }], ...customerExchange } } });
+
+  it("never bought at the StockX price: problem list and one alert; a plain exchange is bought", async () => {
+    graphql.mockResolvedValue(address("CH"));
+    prismaMock.marketplaceReturn.findMany.mockResolvedValue([file({ buyByHand: true, lines: [{ replacementVariantId: "v39", replacementSku: "FV2295-002-39", purchase: { source: "GOAT", chf: 205.93, url: "https://goat.com/x" } }] })]);
+    expect(await build()).toEqual([]);
+    expect(ntfy.mock.calls[0][0]).toMatchObject({ click: "https://goat.com/x", message: expect.stringContaining("≈ 206 CHF sur GOAT") });
+    expect(verdicts).toHaveBeenCalledWith(expect.objectContaining({ orderRef: "#9001", status: "needs_review", reason: "exchange_by_hand" }));
+    expect(ntfy).toHaveBeenCalledTimes(1);
+    expect(ntfy.mock.calls[0][0].title).toBe("Échange #9001 : à acheter à la main");
+
+    prismaMock.marketplaceReturn.findMany.mockResolvedValue([file({})]);
+    expect((await build()).map((j) => j.orderName)).toEqual(["#9001"]);
+  });
+
+  it("once the purchase is linked, nothing is said any more", async () => {
+    graphql.mockResolvedValue(address("CH"));
+    prismaMock.marketplaceReturn.findMany.mockResolvedValue([file({ buyByHand: true })]);
+    prismaMock.orderMatch.findFirst.mockResolvedValue({ stockxOrderNumber: "GOAT-1", stockxStatus: "PENDING" });
+    expect(await build()).toEqual([]);
+    expect(ntfy).not.toHaveBeenCalled();
+  });
+
+  it("exchanges unreadable: the pass stops, nothing is bought by mistake", async () => {
+    prismaMock.marketplaceReturn.findMany.mockRejectedValue(new Error("db"));
+    await expect(build()).rejects.toThrow("db");
+  });
+});

@@ -222,6 +222,19 @@ export type GoatAsk =
   | { kind: "none"; reason: "no_sku" | "no_us_size" | "no_product" | "no_ask"; styleId?: string; sizeUs?: string; product?: string | null; slug?: string | null; url?: string }
   | { kind: "failed"; reason: string };
 
+/** Pure: the ask of one size in a product already read. */
+export function goatAskIn(product: GoatProduct, input: { styleId: string; sizeEU: string; title?: string | null; slug?: string | null }): GoatAsk {
+  const { styleId } = input;
+  const sizeUs = convertEuToUs(input.sizeEU, { title: input.title, slug: input.slug });
+  if (!sizeUs) return { kind: "none", reason: "no_us_size", styleId };
+  // GOAT names a women's style "Wmns" where our title may not: its US size is then on the women's chart.
+  const women = /\b(wmns|women'?s?)\b/i;
+  const sizeUsHere = women.test(product.name ?? "") && !women.test(`${input.title ?? ""} ${input.slug ?? ""}`) ? (convertEuToUs(input.sizeEU, { title: input.title, slug: input.slug, genderHint: "women" }) ?? sizeUs) : sizeUs;
+  const variant = pickGoatVariant(product, sizeUsHere);
+  const found = { styleId, sizeUs: sizeUsHere, product: product.name ?? null, slug: product.slug ?? null, url: product.url ?? goatUrl(product.slug, styleId) };
+  return variant ? { kind: "ask", askUsd: Number(variant.lowest_ask), ...found } : { kind: "none", reason: "no_ask", ...found };
+}
+
 /** One pair on GOAT: product by style id, variant by US size. Never throws, never cached (the callers cache). */
 export async function lookupGoatAsk(input: {
   sku: string | null | undefined;
@@ -237,12 +250,7 @@ export async function lookupGoatAsk(input: {
     if (!sizeUs) return { kind: "none", reason: "no_us_size", styleId };
     const product = pickGoatProduct(await fetchGoatProducts(styleId, input.fetchImpl), styleId);
     if (!product) return { kind: "none", reason: "no_product", styleId, sizeUs };
-    // GOAT names a women's style "Wmns" where our title may not: its US size is then on the women's chart.
-    const women = /\b(wmns|women'?s?)\b/i;
-    const sizeUsHere = women.test(product.name ?? "") && !women.test(`${input.title ?? ""} ${input.slug ?? ""}`) ? (convertEuToUs(input.sizeEU, { title: input.title, slug: input.slug, genderHint: "women" }) ?? sizeUs) : sizeUs;
-    const variant = pickGoatVariant(product, sizeUsHere);
-    const found = { styleId, sizeUs: sizeUsHere, product: product.name ?? null, slug: product.slug ?? null, url: product.url ?? goatUrl(product.slug, styleId) };
-    return variant ? { kind: "ask", askUsd: Number(variant.lowest_ask), ...found } : { kind: "none", reason: "no_ask", ...found };
+    return goatAskIn(product, { styleId, sizeEU: input.sizeEU, title: input.title, slug: input.slug });
   } catch (e) {
     return { kind: "failed", reason: String((e as Error)?.message || e).slice(0, 80) };
   }

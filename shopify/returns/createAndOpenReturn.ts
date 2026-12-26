@@ -1,4 +1,5 @@
 import { exchangeSplit } from "@/shopify/returns/exchangeOffer";
+import { overSelfDecideCap } from "@/lib/sav/actionRules";
 import { prisma } from "@/app/lib/prisma";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
 import { frankingLicenseForLabelMode, generateShopifyReturnLabel } from "@/shopify/returns/label";
@@ -688,6 +689,12 @@ export type CreateReturnOptions = {
    * himself on the shop gets what he paid. Kept on the file: the refund and the mails follow it.
    */
   storeCreditBonus?: boolean;
+  /**
+   * Staff only, never read from the customer's form: how an exchange towards a dearer article is settled (Théo,
+   * 2026-12-26). `customerPays` by fulfillment line: what is asked per article (0 = all offered), else the rule.
+   * `buyByHand`: a person buys it elsewhere, the StockX buyer leaves it alone.
+   */
+  exchangeTerms?: { customerPays?: Record<string, number>; buyByHand?: boolean; role?: import("@/lib/sav/actionRules").ActorRole };
   /** Staff only: which mail the customer gets (e.g. "exchange" when the SAV opens the return for a size exchange). */
   mailCase?: import("@/lib/sav/returnMail").ReturnMailCase;
   /**
@@ -1500,6 +1507,8 @@ export async function createAndOpenReturnFromFormData(
   let nativeReverseFulfillmentOrderId: string | null = null;
   /** What the shop offered on the exchange lines (under 20 more per pair). */
   let nativeExchangeLinesOffered = 0;
+  /** What the SAV settles on the exchange herself: only from the staff form. */
+  const exchangeTerms = staffMode ? options.exchangeTerms ?? null : null;
   /** What the customer gets instead, in words, and whether it is another article than the one he sends back. */
   const replacementTitles: string[] = [];
   let anotherModel = false;
@@ -1546,7 +1555,7 @@ export async function createAndOpenReturnFromFormData(
       // Under 20 more per pair: offered (shopify/returns/exchangeOffer.ts), on top of the paid-price adjustment.
       const offeredPerUnit =
         displayPaid != null && snap.unitPrice != null
-          ? exchangeSplit(snap.unitPrice - displayPaid).offered
+          ? exchangeSplit(snap.unitPrice - displayPaid, exchangeTerms?.customerPays?.[entry.line.fulfillmentLineItemId]).offered
           : 0;
       const discountTotal = (discountPerUnit + offeredPerUnit) * entry.quantity;
       nativeExchangeLines.push({
@@ -1559,6 +1568,10 @@ export async function createAndOpenReturnFromFormData(
       });
       nativeExchangeLinesOffered += offeredPerUnit * entry.quantity;
     }
+    const tooMuch = exchangeTerms?.role
+      ? overSelfDecideCap({ role: exchangeTerms.role, amount: nativeExchangeLinesOffered, totalRefunded: null, currency: "CHF" })
+      : null;
+    if (tooMuch) throw new ShopifyReturnRequestError("VALIDATION_ERROR", tooMuch, 403);
     nativeExchangeResult = await openNativeCustomerExchange({
       orderId: order.id,
       customerEmail: orderNodeEmail(order),
@@ -1736,6 +1749,8 @@ export async function createAndOpenReturnFromFormData(
 
     // Exchange bookkeeping: what the replacement pair costs more / less than the returned one.
     const exchangeLines: PublicCustomerExchangeLine[] = [];
+    /** What the new articles really cost us above what the customer paid; null when one cost is not known. */
+    let realExtra: number | null = isCustomerExchange && exchangeTerms ? 0 : null;
     const priceDifferenceDue = nativeExchangeResult?.priceDifferenceDue ?? 0;
     const priceCreditDue = nativeExchangeResult?.priceCreditDue ?? 0;
     if (isCustomerExchange) {
@@ -1750,12 +1765,15 @@ export async function createAndOpenReturnFromFormData(
         if (!replacementVariantId) continue;
         const snap = await snapshotReplacementVariant(replacementVariantId);
         const unitDelta = computeUnitPriceDelta(entry.line.unitAmount, snap.unitPrice);
+        const purchase = exchangeTerms && (nativeExchangeLinesOffered > 0 || exchangeTerms.buyByHand) ? await (await import("@/lib/sav/exchangeCost")).purchaseCostOf(replacementVariantId) : null;
+        realExtra = realExtra === null || !purchase || entry.line.unitAmount === null ? null : realExtra + (purchase.chf - entry.line.unitAmount) * entry.quantity;
         exchangeLines.push({
           fulfillmentLineItemId: entry.line.fulfillmentLineItemId,
           replacementVariantId,
           replacementSku: snap.sku,
           replacementTitle: snap.title,
           unitPriceDelta: unitDelta,
+          ...(purchase ? { purchase } : {}),
         });
       }
     }
@@ -1935,6 +1953,11 @@ export async function createAndOpenReturnFromFormData(
           /** waiting_return → (warehouse check ok) awaiting_payment | released. See lib/sav/exchangeState.ts. */
           state: nativeExchangeResult?.processed ? ("released" as const) : ("waiting_return" as const),
           openedBy: staffMode ? ("staff" as const) : ("customer" as const),
+          at: new Date().toISOString(),
+          ...(exchangeTerms?.role ? { by: exchangeTerms.role === "sav" ? "SAV" : "Admin" } : {}),
+          ...(nativeExchangeLinesOffered > 0 && Object.keys(exchangeTerms?.customerPays ?? {}).length ? { offerChosen: true } : {}),
+          ...(exchangeTerms?.buyByHand ? { buyByHand: true } : {}),
+          ...(realExtra !== null ? { realExtra: Number(realExtra.toFixed(2)) } : {}),
           exchangePaymentStatus: awaitingExchangePayment
             ? ("pending" as const)
             : ("not_required" as const),

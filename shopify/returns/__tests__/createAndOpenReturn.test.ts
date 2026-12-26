@@ -993,6 +993,36 @@ describe("createAndOpenReturnFromFormData", () => {
       expect(mockGenerateShopifyReturnLabel.mock.calls.at(-1)?.[0].frankingLicenseOverride).toBe("60000000");
     });
 
+    const openWithTerms = (options: Record<string, unknown>, orderNumber = "1234") =>
+      createAndOpenReturnFromFormData(
+        { orderNumber, reason: "SIZE_CHANGE", details: "", intent: "exchange", items: [{ fulfillmentLineItemId: FLI, quantity: 1, reason: "SIZE_CHANGE", replacementVariantId: VARIANT }] },
+        { publicBaseUrl: "https://solution.resell-lausanne.ch", labelMode: "standard_license", mailCase: "exchange", ...options }
+      );
+    const saved = () => prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)![0].create.rawJson.customerExchange;
+
+    it("the SAV asks a part of the difference and buys it elsewhere: discount for the rest, kept on the file", async () => {
+      withExchange("Nike Dunk", "415.00");
+      await openWithTerms({ staffMode: true, exchangeTerms: { customerPays: { [FLI]: 40 }, buyByHand: true, role: "sav" } });
+      expect(saved()).toMatchObject({ priceDifferenceDue: 40, priceOffered: 275, offerChosen: true, buyByHand: true, by: "SAV", paymentRequired: true });
+      // 275 offered, on top of the paid-price adjustment every exchange of this order carries (100).
+      expect(createCall()?.[1].returnInput.exchangeLineItems[0].appliedDiscount.value.amount.amount).toBe("375.00");
+      expect(mockSendReturnMail.mock.calls.at(-1)![1].textBody).toMatch(/40\.00/);
+    });
+
+    it("above 1000 offered: refused before Shopify is touched", async () => {
+      withExchange("Nike Dunk", "1500.00");
+      await expect(openWithTerms({ staffMode: true, exchangeTerms: { customerPays: { [FLI]: 0 }, role: "sav" } })).rejects.toThrow(/Théo/);
+      expect(createCall()).toBeUndefined();
+    });
+
+    it("the customer portal can never offer itself the difference", async () => {
+      withExchange("Nike Dunk", "415.00");
+      await openWithTerms({ staffMode: false, enforceReturnWindow: false, exchangeTerms: { customerPays: { [FLI]: 0 }, buyByHand: true, role: "admin" } }, "#1234");
+      expect(saved().priceDifferenceDue).toBeGreaterThan(100);
+      expect(saved().priceOffered).toBe(0);
+      expect(saved().buyByHand).toBeUndefined();
+    });
+
     it("another model: said on the file and in the mail", async () => {
       withExchange("Nike Shox TL", "115.00");
       await open({ reason: "STYLE" });

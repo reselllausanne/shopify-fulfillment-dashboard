@@ -27,10 +27,12 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 function lines(f: ExchangeMailFacts, lang: MailLanguage): { subject: string; hello: string; body: string[]; sign: string } {
   const { split, currency } = f;
   if (lang === "de") {
-    const money = split.due > 0
+    const money = split.due > 0 && split.offered > 0
+      ? `Für die neue Grösse bleiben ${amt(split.due, currency)} zu bezahlen. Die Rechnung erhalten Sie per E-Mail, sobald das zurückgesendete Paar bei uns geprüft wurde; wir bestellen die neue Grösse nach der Zahlung.`
+      : split.due > 0
       ? `Die neue Grösse kostet ${amt(split.due, currency)} mehr als Ihr Paar. Die Rechnung für diesen Aufpreis erhalten Sie per E-Mail, sobald das zurückgesendete Paar bei uns geprüft wurde; wir bestellen die neue Grösse nach der Zahlung. Möchten Sie den Aufpreis nicht bezahlen, antworten Sie einfach auf diese E-Mail: Wir bieten Ihnen dann einen Shop-Gutschein oder eine Rückerstattung an.`
       : split.offered > 0
-        ? `Die neue Grösse ist etwas teurer: Die Differenz von ${amt(split.offered, currency)} schenken wir Ihnen.`
+        ? `Die neue Grösse ist teurer: Die Differenz von ${amt(split.offered, currency)} schenken wir Ihnen.`
         : split.credit > 0
           ? `Die neue Grösse ist günstiger: ${amt(split.credit, currency)} erhalten Sie nach der Prüfung des Paares zurück.`
           : `Der Umtausch ist kostenlos.`;
@@ -46,10 +48,12 @@ function lines(f: ExchangeMailFacts, lang: MailLanguage): { subject: string; hel
     };
   }
   if (lang === "en") {
-    const money = split.due > 0
+    const money = split.due > 0 && split.offered > 0
+      ? `For the new size, you have ${amt(split.due, currency)} left to pay. You will get the invoice by email as soon as the returned pair has been checked; we order the new size once it is paid.`
+      : split.due > 0
       ? `The new size costs ${amt(split.due, currency)} more than your pair. You will get the invoice for this difference by email as soon as the returned pair has been checked; we order the new size once it is paid. If you would rather not pay it, just reply to this email and we will offer you store credit or a refund instead.`
       : split.offered > 0
-        ? `The new size costs a little more: the difference of ${amt(split.offered, currency)} is on us.`
+        ? `The new size costs more: the difference of ${amt(split.offered, currency)} is on us.`
         : split.credit > 0
           ? `The new size is cheaper: ${amt(split.credit, currency)} will be given back to you once the pair is checked.`
           : `The exchange is free of charge.`;
@@ -64,10 +68,12 @@ function lines(f: ExchangeMailFacts, lang: MailLanguage): { subject: string; hel
       sign: "The Resell Lausanne team",
     };
   }
-  const money = split.due > 0
+  const money = split.due > 0 && split.offered > 0
+    ? `Pour la nouvelle taille, il vous reste ${amt(split.due, currency)} à payer. Vous recevrez la facture par mail dès que la paire renvoyée aura été contrôlée chez nous ; nous commanderons la nouvelle taille après son paiement.`
+    : split.due > 0
     ? `La nouvelle taille coûte ${amt(split.due, currency)} de plus que votre paire. Vous recevrez la facture de ce supplément par mail dès que la paire renvoyée aura été contrôlée chez nous ; nous commanderons la nouvelle taille après son paiement. Si vous préférez ne pas payer ce supplément, répondez simplement à ce mail : nous vous proposerons un crédit boutique ou un remboursement.`
     : split.offered > 0
-      ? `La nouvelle taille coûte un peu plus cher : nous vous offrons la différence de ${amt(split.offered, currency)}.`
+      ? `La nouvelle taille coûte plus cher : nous vous offrons la différence de ${amt(split.offered, currency)}.`
       : split.credit > 0
         ? `La nouvelle taille est moins chère : ${amt(split.credit, currency)} vous seront rendus après le contrôle de la paire.`
         : `L'échange est sans frais.`;

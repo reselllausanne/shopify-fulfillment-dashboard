@@ -27,7 +27,8 @@ import { Input, Textarea } from "@/components/ui/input";
 import { Checkbox, Label, RadioCard, RadioGroup, Segmented } from "@/components/ui/misc";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { isEuCountry } from "@/shopify/returns/restockingFee";
-import { exchangeSplit } from "@/shopify/returns/exchangeOffer";
+import { EXCHANGE_OFFER_BELOW, exchangeSplit, suggestedCustomerPays, typedCustomerPays } from "@/shopify/returns/exchangeOffer";
+import { ByHandBox, DifferenceField } from "@/app/sav/_components/DifferenceField";
 import { chf } from "../../_lib/format";
 import { REFUND_POLICY } from "../../_lib/vocabulary";
 import { PageBody, TopBar } from "../../_components/parts";
@@ -200,14 +201,23 @@ function NewReturn() {
   const [choice, setChoiceState] = React.useState<CustomerChoice>("card");
   const [bonus, setBonus] = React.useState(true);
   /** Exchange: what each article is replaced with. */
-  const [replacements, setReplacements] = React.useState<Record<string, Replacement>>({});
+  const [replacements, setReplacementsState] = React.useState<Record<string, Replacement>>({});
+  /** Exchange towards a dearer article: what the customer pays on top, as typed. Absent: the rule. */
+  const [pays, setPays] = React.useState<Record<string, string | null>>({});
+  /** Null: untouched, by hand when GOAT is where the article is best bought. */
+  const [byHand, setByHand] = React.useState<boolean | null>(null);
+  const clearReplacements = () => {
+    setReplacementsState({});
+    setPays({});
+    setByHand(null);
+  };
   /** Exchange of size asked, size not said yet: chosen later on the return file. */
   const [sizeUnknown, setSizeUnknown] = React.useState(false);
   const labelFor = (c: CustomerChoice, why: Record<string, string>): LabelMode => (Object.values(why).some((r) => OUR_FAULT.has(r)) ? "standard_license" : CHOICES[c].label);
   const setChoice = (c: CustomerChoice) => {
     setChoiceState(c);
     setLabelMode(labelFor(c, reasons));
-    setReplacements({});
+    clearReplacements();
     setSizeUnknown(false);
   };
   const setReason = (id: string, value: string) => {
@@ -218,7 +228,7 @@ function NewReturn() {
     setChoiceState(c);
     setLabelMode(labelFor(c, next));
     setBonus(!Object.values(next).some((r) => NO_BONUS_REASONS.has(r)));
-    setReplacements({});
+    clearReplacements();
     setSizeUnknown(false);
   };
   const [note, setNote] = React.useState("");
@@ -265,13 +275,29 @@ function NewReturn() {
   const choices = CHOICE_ORDER.filter((c) => !(eu && CHOICES[c].exchange));
   const replaced = selected.every((it) => replacements[it.fulfillmentLineItemId]);
   const later = choice === "exchange_size" && sizeUnknown;
+  /** The difference of one article when it is dearer enough for the SAV to have a say, else null. */
+  const dearer = (it: ReturnableItem): number | null => {
+    const price = replacements[it.fulfillmentLineItemId]?.price ?? null;
+    if (!exchange || price === null || it.unitAmount === null) return null;
+    const delta = Math.round((price - it.unitAmount) * 100) / 100;
+    return delta >= EXCHANGE_OFFER_BELOW ? delta : null;
+  };
+  const costOf = (it: ReturnableItem) => replacements[it.fulfillmentLineItemId]?.cost ?? null;
+  const suggest = (it: ReturnableItem) => suggestedCustomerPays(it.unitAmount, dearer(it), costOf(it));
+  /** Per article. Null: the rule. Undefined: what is typed is not an amount. */
+  const customerPays = (it: ReturnableItem) => {
+    const delta = dearer(it);
+    return delta === null ? null : typedCustomerPays(pays[it.fulfillmentLineItemId] ?? null, delta, suggest(it));
+  };
+  const anyDearer = selected.some((it) => dearer(it) !== null);
+  const hand = anyDearer && (byHand ?? selected.some((it) => dearer(it) !== null && costOf(it)?.source === "GOAT"));
   /** Exchange: what the customer pays (+) or gets back (−) once the difference rule is applied, article by article. */
   const split = selected.reduce(
     (sum, it) => {
       const r = replacements[it.fulfillmentLineItemId];
       const qty = picked[it.fulfillmentLineItemId] ?? 1;
       if (!r || r.price === null || it.unitAmount === null) return sum;
-      const one = exchangeSplit(r.price - it.unitAmount);
+      const one = exchangeSplit(r.price - it.unitAmount, customerPays(it) ?? null);
       return { offered: sum.offered + one.offered * qty, due: sum.due + one.due * qty, credit: sum.credit + one.credit * qty };
     },
     { offered: 0, due: 0, credit: 0 },
@@ -281,7 +307,7 @@ function NewReturn() {
   const canNext =
     (step === 0 && !!lookup && items.length > 0) ||
     (step === 1 && selected.length > 0 && selected.every((it) => reasons[it.fulfillmentLineItemId])) ||
-    (step === 2 && (!exchange || later || replaced));
+    (step === 2 && (!exchange || later || (replaced && selected.every((it) => customerPays(it) !== undefined))));
 
   const submit = async () => {
     if (!lookup || submitting) return;
@@ -296,11 +322,12 @@ function NewReturn() {
         labelMode,
         customerChoice: exchange ? "exchange" : choice,
         storeCreditBonus: choice !== "store_credit" || bonus,
+        buyByHand: !later && hand,
         items: selected.map((it) => ({
           fulfillmentLineItemId: it.fulfillmentLineItemId,
           quantity: picked[it.fulfillmentLineItemId],
           reason: reasons[it.fulfillmentLineItemId],
-          ...(exchange && !later ? { replacementVariantId: replacements[it.fulfillmentLineItemId]?.variantId } : {}),
+          ...(exchange && !later ? { replacementVariantId: replacements[it.fulfillmentLineItemId]?.variantId, customerPays: customerPays(it) } : {}),
         })),
       });
       setCreated(data);
@@ -332,7 +359,7 @@ function NewReturn() {
             {later
               ? " Dès que tu connais la taille : fiche commande, « Changer en échange »."
               : exchange
-                ? ` Le nouvel article part à l'achat tout seul dès que la paire revenue est contrôlée.${split.due > 0 ? ` Le client reçoit alors la demande de paiement de ${chf(split.due)}.` : ""}`
+                ? ` Dès que la paire revenue est contrôlée, le nouvel article ${hand ? "est à acheter à la main" : "part à l'achat tout seul"}.${split.due > 0 ? ` Le client reçoit alors la demande de paiement de ${chf(split.due)}.` : ""}`
                 : ""}
           </p>
           {created.returnTrackingNumber && (
@@ -365,7 +392,7 @@ function NewReturn() {
                 setLookup(null);
                 setOrderNumber("");
                 setNote("");
-                setReplacements({});
+                clearReplacements();
                 setSizeUnknown(false);
                 setStep(0);
               }}
@@ -566,7 +593,9 @@ function NewReturn() {
                     const id = it.fulfillmentLineItemId;
                     const pick = (r: Replacement) => {
                       setSizeUnknown(false);
-                      setReplacements((p) => ({ ...p, [id]: r }));
+                      setReplacementsState((p) => ({ ...p, [id]: r }));
+                      setPays((p) => ({ ...p, [id]: null }));
+                      setByHand(null);
                     };
                     return (
                       <div key={id} className="grid gap-2">
@@ -587,19 +616,21 @@ function NewReturn() {
                         {replacements[id] && (
                           <p className="text-sm">
                             <Check className="mr-1 inline size-4 text-success" />
-                            {replacements[id].title}, {replacements[id].size} : {deltaWords(it.unitAmount, replacements[id].price)}
+                            {replacements[id].title}, {replacements[id].size} : {dearer(it) !== null ? `${chf(dearer(it)!)} de plus sur le site` : deltaWords(it.unitAmount, replacements[id].price)}
                           </p>
                         )}
+                        {dearer(it) !== null && <DifferenceField delta={dearer(it)!} cost={costOf(it)} suggested={suggest(it)} value={pays[id] ?? null} onChange={(v) => setPays((p) => ({ ...p, [id]: v }))} />}
                       </div>
                     );
                   })}
+                  {anyDearer && <ByHandBox checked={hand} onChange={setByHand} />}
                   {choice === "exchange_size" && (
                     <label className="flex cursor-pointer items-center gap-2 text-sm text-muted-foreground">
                       <Checkbox
                         checked={sizeUnknown}
                         onCheckedChange={(v) => {
                           setSizeUnknown(Boolean(v));
-                          if (v) setReplacements({});
+                          if (v) clearReplacements();
                         }}
                       />
                       Le client n&apos;a pas encore dit quelle taille : la choisir plus tard
@@ -692,19 +723,17 @@ function NewReturn() {
                           ? "À payer par le client, après contrôle"
                           : split.credit > 0
                             ? "Rendu au client, après contrôle"
-                            : split.offered > 0
-                              ? "Différence offerte par nous"
-                              : "Même prix, rien à payer"
+                            : "Même prix, rien à payer"
                         : choice === "store_credit"
                           ? "Avoir prévu"
                           : "Remboursement prévu"}
                   </span>
                   <span className="tabular-nums">
-                    {later ? "" : exchange ? (split.due || split.credit || split.offered ? chf(split.due || split.credit || split.offered) : "") : chf(choice === "store_credit" ? gross + creditBonus : gross)}
+                    {later ? "" : exchange ? (split.due || split.credit ? chf(split.due || split.credit) : "") : chf(choice === "store_credit" ? gross + creditBonus : gross)}
                   </span>
                 </div>
                 <div className="mt-1 text-xs text-muted-foreground">
-                  {exchange ? "Rien n'est acheté à l'ouverture : seulement quand la paire est revenue et contrôlée en bon état." : "Rien n'est remboursé à l'ouverture : seulement quand la paire est revenue et contrôlée."}
+                  {hand ? "Achat à la main, quand la paire est revenue et contrôlée en bon état." : exchange ? "Rien n'est acheté à l'ouverture : seulement quand la paire est revenue et contrôlée en bon état." : "Rien n'est remboursé à l'ouverture : seulement quand la paire est revenue et contrôlée."}
                 </div>
               </div>
               <div className="flex gap-2.5 rounded-lg border border-warning/30 bg-warning/[0.08] p-3 text-sm">
