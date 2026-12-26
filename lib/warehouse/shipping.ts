@@ -70,6 +70,8 @@ export type ShippingLineInput = {
   sizeLabel: string | null;
   gtin: string | null;
   sku: string | null;
+  /** The model's style code from the catalogue (« U1906980 »), so the line can be found by it; null when unknown. */
+  styleCode?: string | null;
   imageUrl: string | null;
   customerName: string | null;
   countryCode: string | null;

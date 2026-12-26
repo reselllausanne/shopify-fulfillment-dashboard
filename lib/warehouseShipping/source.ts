@@ -1,5 +1,6 @@
 import { prisma } from "@/app/lib/prisma";
 import { withCatalogImages } from "@/lib/orderbook/images";
+import { withCatalogStyles } from "@/lib/orderbook/styles";
 import { bookTablesExist, findUnitsByCode, lastSeenAt, listOpenUnits, oldestChannelReadAt, searchUnits, type BookUnit } from "@/lib/orderbook/book";
 import { targetState, trackingKeys } from "@/lib/orderbook/rules";
 import { getLastSyncReport, observeAll, syncOrderBook } from "@/lib/orderbook/sync";
@@ -221,8 +222,8 @@ export function hitsFromUnits(units: UnitLike[]): SearchHit[] {
   return [...hits.values()].sort((a, b) => Number(b.open > 0) - Number(a.open > 0) || b.orderDate.localeCompare(a.orderDate));
 }
 
-/** Marketplace lines rarely carry a photo: the catalogue gives one, by barcode then by style code. */
-const withPhotos = async (s: ShippingSnapshot): Promise<ShippingSnapshot> => ({ ...s, lines: await withCatalogImages(prisma, s.lines) });
+/** Marketplace lines rarely carry a photo or a style code: the catalogue gives them (by barcode, provider key, style code). */
+const withPhotos = async (s: ShippingSnapshot): Promise<ShippingSnapshot> => ({ ...s, lines: await withCatalogStyles(prisma, await withCatalogImages(prisma, s.lines)) });
 
 export const shippingSource: ShippingSource = {
   list: async (opts) => withPhotos(await ((await hasBook()) ? fromBook(Boolean(opts?.fresh)) : withoutBook(Boolean(opts?.fresh)))),
