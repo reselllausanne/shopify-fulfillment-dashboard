@@ -170,10 +170,13 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || data?.ok === false) {
-    throw new Error(String(data?.message || `Erreur ${res.status}`));
+    throw Object.assign(new Error(String(data?.message || `Erreur ${res.status}`)), { code: data?.code ?? null });
   }
   return data as T;
 }
+
+/** Every article is already in a return: a second one cannot be opened, the open one is changed on the order file. */
+const isAlreadyInReturn = (e: unknown): boolean => (e as { code?: unknown } | null)?.code === "RETURN_ALREADY_IN_PROGRESS";
 
 function lookupErrorMessage(message: string) {
   if (/not found|no order/i.test(message)) return "Commande introuvable sur Shopify.";
@@ -187,6 +190,8 @@ function NewReturn() {
   const [orderNumber, setOrderNumber] = React.useState(params.get("numero") ?? "");
   const [lookup, setLookup] = React.useState<Lookup | null>(null);
   const [lookupError, setLookupError] = React.useState<string | null>(null);
+  /** The order searched, when all its articles are already in an open return. */
+  const [alreadyOpen, setAlreadyOpen] = React.useState<string | null>(null);
   const [loading, setLoading] = React.useState(false);
 
   const [picked, setPicked] = React.useState<Record<string, number>>({});
@@ -227,6 +232,7 @@ function NewReturn() {
     if (!n) return;
     setLoading(true);
     setLookupError(null);
+    setAlreadyOpen(null);
     setLookup(null);
     setPicked({});
     setReasons({});
@@ -236,7 +242,8 @@ function NewReturn() {
       if (data.items.length === 1) setPicked({ [data.items[0].fulfillmentLineItemId]: data.items[0].quantity });
       if (data.items.length === 0) setLookupError("Aucun article retournable sur cette commande.");
     } catch (e) {
-      setLookupError(lookupErrorMessage(e instanceof Error ? e.message : String(e)));
+      if (isAlreadyInReturn(e)) setAlreadyOpen(n);
+      else setLookupError(lookupErrorMessage(e instanceof Error ? e.message : String(e)));
     } finally {
       setLoading(false);
     }
@@ -410,6 +417,20 @@ function NewReturn() {
                 <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/[0.06] p-3 text-sm">
                   <TriangleAlert className="mt-0.5 size-4 shrink-0 text-destructive" />
                   {lookupError}
+                </div>
+              )}
+              {alreadyOpen && (
+                <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/[0.08] p-3 text-sm">
+                  <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warning" />
+                  <div>
+                    <div className="font-medium">Un retour est déjà ouvert sur cette commande</div>
+                    <div className="mt-1 text-muted-foreground">Pour choisir une autre taille ou rembourser, continue dans la fiche de la commande.</div>
+                    <Button asChild size="sm" className="mt-2">
+                      <Link href={`/sav/commande?q=${encodeURIComponent(alreadyOpen)}`}>
+                        Ouvrir la fiche <ArrowRight />
+                      </Link>
+                    </Button>
+                  </div>
                 </div>
               )}
               {lookup && items.length > 0 && (
