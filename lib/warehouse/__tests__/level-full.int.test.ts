@@ -338,6 +338,22 @@ d("rule of 2026-12-24 — a count is not « full », a shoe level is as big as i
     expect(await lvl(w, l1)).toMatchObject({ manuallyFull: false, capacityConfirmed: true, capacity: 3, occupiedCount: 2, freeCount: 1 });
   });
 
+  it("rule of 2026-12-26: the first pair out of a full level fixes its size at what it held, even a wrong old number", async () => {
+    const w = await makeWorld({ levelsPerRack: 2, capacity: 5 });
+    const [l1] = w.levels.map((l) => l.id);
+    const pairs = [];
+    for (let i = 0; i < 4; i += 1) pairs.push(await stored(w, l1));
+    // A level marked full before 24.12: old number 2, never confirmed, 4 pairs on it.
+    await testDb().$executeRaw`UPDATE "WarehouseLocation" SET "capacity" = 2, "capacityConfirmed" = false, "manuallyFull" = true WHERE "id" = ${l1}`;
+    await units.markUnitOut(w.db, { opKey: op("out"), unitId: pairs[0].unitId, outReason: "SOLD", reason: "Vendu" }, admin);
+    expect(await lvl(w, l1)).toMatchObject({ manuallyFull: false, capacityConfirmed: true, storedCapacity: 4, occupiedCount: 3, freeCount: 1 });
+    // A second sale opens a second place; a pair put back fills one.
+    await units.markUnitOut(w.db, { opKey: op("out"), unitId: pairs[1].unitId, outReason: "SOLD", reason: "Vendu" }, admin);
+    expect(await lvl(w, l1)).toMatchObject({ storedCapacity: 4, freeCount: 2 });
+    await stored(w, l1);
+    expect(await lvl(w, l1)).toMatchObject({ storedCapacity: 4, freeCount: 1 });
+  });
+
   it("the hole a sold pair left is filled before the room a level is only estimated to have", async () => {
     const w = await makeWorld({ levelsPerRack: 2, capacity: 5 });
     const [l1, l2] = w.levels.map((l) => l.id);

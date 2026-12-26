@@ -757,10 +757,16 @@ export async function moveOccupancyTx(
       continue;
     }
     if (op.dir === -1) {
+      // Rule of 2026-12-26 (Théo): the first pair leaving a level marked full fixes its size at what it held just
+      // before (the most it takes); from then on each pair out opens one place, each pair in fills one.
       const left = await tx.$queryRaw<{ code: string; wasFull: boolean }[]>(Prisma.sql`
         UPDATE "WarehouseLocation" l
-        SET "occupiedCount" = GREATEST(l."occupiedCount" - 1, 0), "manuallyFull" = false, "fullSetAt" = NULL, "fullReason" = NULL, "updatedAt" = now()
-        FROM (SELECT "id", "manuallyFull" FROM "WarehouseLocation" WHERE "id" = ${op.id} FOR UPDATE) old
+        SET "occupiedCount" = GREATEST(l."occupiedCount" - 1, 0), "manuallyFull" = false, "fullSetAt" = NULL, "fullReason" = NULL,
+            "capacity" = CASE WHEN old."manuallyFull" AND l."kind" = 'LEVEL'
+                              THEN GREATEST(COALESCE(l."capacity", 0), old."occupiedCount" + old."reservedCount") ELSE l."capacity" END,
+            "capacityConfirmed" = CASE WHEN old."manuallyFull" AND l."kind" = 'LEVEL' THEN true ELSE l."capacityConfirmed" END,
+            "updatedAt" = now()
+        FROM (SELECT "id", "manuallyFull", "occupiedCount", "reservedCount" FROM "WarehouseLocation" WHERE "id" = ${op.id} FOR UPDATE) old
         WHERE l."id" = old."id"
         RETURNING l."code", old."manuallyFull" AS "wasFull"`);
       if (left[0]?.wasFull) releasedFullLevels.set(tx, [...(releasedFullLevels.get(tx) ?? []), { id: op.id, code: left[0].code }]);
