@@ -42,7 +42,7 @@ export function exchangeSplit(delta: number | null | undefined, customerPays?: n
 }
 
 /** What the new article really costs us, where it is best bought (lib/sav/exchangeCost.ts). CHF, all in, an estimate. */
-export type PurchaseCost = { source: "StockX" | "GOAT"; chf: number; stockxChf: number | null; goatChf: number | null; url: string | null };
+export type PurchaseCost = { source: "StockX" | "GOAT"; chf: number; stockxChf: number | null; goatChf: number | null; url: string | null; /** On GOAT: the ask, and the US size to order there. */ usd?: number | null; sizeUs?: string | null };
 
 /** Buying it costs less than this much more than the customer paid: he gets it at the same price. */
 export const SAME_PRICE_BELOW = 50;
@@ -61,8 +61,14 @@ export function suggestedCustomerPays(paid: number | null, delta: number | null,
 
 /** Where it is bought and for how much, in the SAV's words. */
 export function costWords(cost: PurchaseCost): string {
-  const other = cost.source === "GOAT" ? (cost.stockxChf !== null ? `StockX ≈ ${Math.round(cost.stockxChf)}` : null) : cost.goatChf !== null ? `GOAT ≈ ${Math.round(cost.goatChf)}` : null;
-  return `Nous coûte ≈ ${Math.round(cost.chf)} CHF sur ${cost.source}${other ? ` (${other})` : ""}`;
+  if (cost.source === "StockX") return `Nous coûte ≈ ${Math.round(cost.chf)} CHF sur StockX`;
+  const size = cost.sizeUs ? `, taille US ${cost.sizeUs}` : "";
+  return `Moins cher sur GOAT : ≈ ${Math.round(cost.chf)} CHF tout compris (neuf${size})${cost.stockxChf !== null ? `, contre ≈ ${Math.round(cost.stockxChf)} sur StockX` : ""}`;
+}
+
+/** What to tell the customer, word for word. */
+export function sayToCustomer(due: number, currency = "CHF"): string {
+  return due > 0 ? `À dire au client : ${due.toFixed(2)} ${currency} de plus` : "À dire au client : même prix, rien à payer";
 }
 
 /**

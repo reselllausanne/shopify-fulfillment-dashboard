@@ -71,7 +71,7 @@ export function exchangeOf(rawJson: unknown): ExchangeInfo | null {
       replacementSku: str(l?.replacementSku),
       replacementTitle: str(l?.replacementTitle),
       unitPriceDelta: l?.unitPriceDelta === null || l?.unitPriceDelta === undefined ? null : num(l.unitPriceDelta),
-      seenAt: num(l?.purchase?.chf) > 0 ? `≈ ${Math.round(num(l.purchase.chf))} CHF sur ${str(l.purchase.source) ?? "?"}` : null,
+      seenAt: num(l?.purchase?.chf) > 0 ? `≈ ${Math.round(num(l.purchase.chf))} CHF sur ${str(l.purchase.source) ?? "?"}${str(l.purchase.sizeUs) ? `, taille US ${str(l.purchase.sizeUs)}` : ""}` : null,
       seenUrl: str(l?.purchase?.url),
     }))
     .filter((l: ExchangeLine) => l.replacementVariantId);

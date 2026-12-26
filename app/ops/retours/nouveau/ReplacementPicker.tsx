@@ -75,13 +75,13 @@ export function SizePicker({ variantId, title, paid, currentSize, value, onPick 
       setVariants([]);
       return;
     }
-    ask<{ variants: Variant[] }>({ variantId })
+    ask<{ variants: Variant[] }>({ variantId, paid })
       .then((d) => live && setVariants(d.variants))
       .catch((e: Error) => live && setError(e.message));
     return () => {
       live = false;
     };
-  }, [variantId]);
+  }, [variantId, paid]);
   if (error) return <p className="text-sm text-destructive">{error}</p>;
   if (!variants) return <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />Lecture des tailles…</p>;
   if (!variants.length) return <p className="text-sm text-muted-foreground">Cet article n&apos;est plus sur le site : choisir un autre modèle.</p>;
@@ -125,7 +125,7 @@ export function ModelPicker({ paid, currentSize, value, onPick }: { paid: number
     const next = open === p.handle ? null : p.handle;
     setOpen(next);
     if (!next || sizes[next]) return;
-    ask<{ variants: Variant[] }>({ handle: next })
+    ask<{ variants: Variant[] }>({ handle: next, paid })
       .then((d) => setSizes((s) => ({ ...s, [next]: d.variants })))
       .catch((e: Error) => setError(e.message));
   };

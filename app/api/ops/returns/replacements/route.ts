@@ -11,9 +11,9 @@ export const dynamic = "force-dynamic";
  *   POST { variantId }   the sizes of the article bought
  *   POST { q }           articles of the shop, by name or by reference
  *   POST { handle }      the sizes of one of them
- * Each size comes with what it really costs us (`cost`, lib/sav/exchangeCost.ts) when it is known.
+ * `paid` with it: what the customer paid. Each size comes with what it really costs us (`cost`, lib/sav/exchangeCost.ts) when it is known.
  */
-async function withCosts(article: { title: string | null; slug?: string | null }, variants: ShopCatalogVariant[]) {
+async function withCosts(article: { title: string | null; paid: number | null }, variants: ShopCatalogVariant[]) {
   const costs = await purchaseCosts(article, variants.map((v) => ({ variantId: v.variantId, sku: v.sku, barcode: v.barcode, size: v.optionLabel ?? v.title, price: v.unitPrice, available: v.available })));
   return variants.map((v) => ({ ...v, cost: costs.get(v.variantId) ?? null }));
 }
@@ -22,14 +22,15 @@ export async function POST(req: NextRequest) {
   if (!(await getOpsRoleFromRequest(req))) return NextResponse.json({ ok: false, message: "Connexion requise." }, { status: 401 });
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   const text = (k: string) => String(body?.[k] ?? "").trim().slice(0, 255);
+  const paid = typeof body?.paid === "number" && body.paid > 0 ? body.paid : null;
   try {
     if (text("variantId")) {
       const { title, variants } = await fetchSizesOfVariantProduct(text("variantId"));
-      return NextResponse.json({ ok: true, title, variants: await withCosts({ title }, variants) });
+      return NextResponse.json({ ok: true, title, variants: await withCosts({ title, paid }, variants) });
     }
     if (text("handle")) {
       const handle = text("handle");
-      return NextResponse.json({ ok: true, variants: await withCosts({ title: handle.replace(/-/g, " "), slug: handle }, await fetchShopProductVariants(handle)) });
+      return NextResponse.json({ ok: true, variants: await withCosts({ title: handle.replace(/-/g, " "), paid }, await fetchShopProductVariants(handle)) });
     }
     return NextResponse.json({ ok: true, products: await searchShopCatalog(text("q")) });
   } catch (err) {

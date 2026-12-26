@@ -337,7 +337,7 @@ export async function exchangeOptions(fileId: string): Promise<ExchangeOptions> 
       const size = (v.selectedOptions ?? []).map((o) => o.value).filter(Boolean).join(" / ") || v.title || v.sku || v.id;
       return { variantId: v.id, sku: v.sku ?? null, size, price, delta: price !== null && paid !== null ? money(price - paid) : null, available: v.availableForSale !== false, barcode: v.barcode ?? null, optionLabel: size };
     });
-  const costs = await purchaseCosts({ title: li.title }, options);
+  const costs = await purchaseCosts({ title: li.title, paid }, options);
   const reason = String(lines[0].returnReasonDefinition?.handle ?? "");
   const sorted = sortSizesForExchange(options, li.variantTitle, reason === "too-small" ? "SIZE_TOO_SMALL" : reason === "too-big" ? "SIZE_TOO_LARGE" : null);
   return {
@@ -404,7 +404,7 @@ export async function convertReturnToExchange(input: { fileId: string; variantId
   const trackingUrl = oldPrepaid ? oldDelivery?.deliverable?.tracking?.url ?? raw.reverseDelivery?.trackingUrl ?? null : null;
 
   // Where the new size is best bought and for how much: kept on the file, for the alert and the weekly list.
-  const purchase = split.offered > 0 || input.buyByHand ? await purchaseCostOf(variant.id) : null;
+  const purchase = split.offered > 0 || input.buyByHand ? await purchaseCostOf(variant.id, paid === undefined ? null : money(paid)) : null;
   const reasonId = line.returnReasonDefinition?.id ?? (await resolveReturnReasonDefinitionId("OTHER"));
   const at = new Date();
 

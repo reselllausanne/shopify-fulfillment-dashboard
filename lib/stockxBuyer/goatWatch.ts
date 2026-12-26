@@ -30,6 +30,8 @@ export type GoatProduct = {
   /** The product's page on goat.com (pckt gives it inside an affiliate link). */
   url?: string | null;
   name?: string | null;
+  /** men, women, youth…, when the source says it. */
+  gender?: string | null;
   variants?: GoatVariant[] | null;
 };
 
@@ -38,7 +40,7 @@ export type GoatProduct = {
  * plus an average import fee (customs clearance), flat. An estimate: the real fees vary per parcel.
  */
 export type GoatCostModel = {
-  /** USD→CHF. Env GOAT_USD_CHF, default 0.80. */
+  /** USD→CHF. Env GOAT_USD_CHF, else the rate of the day (goatCostModel), else 0.87 (0.8648 on 2026-12-24). */
   usdChf: number;
   /** Flat GOAT shipping to CH in USD. Env GOAT_SHIP_USD, default 50. */
   shipUsd: number;
@@ -57,13 +59,34 @@ export function goatCostModelFromEnv(env: NodeJS.ProcessEnv = process.env): Goat
     return Number.isFinite(x) && x >= 0 ? x : d;
   };
   return {
-    usdChf: n(env.GOAT_USD_CHF, 0.8),
+    usdChf: n(env.GOAT_USD_CHF, 0.87),
     shipUsd: n(env.GOAT_SHIP_USD, 50),
     vat: n(env.GOAT_IMPORT_VAT, 0.081),
     importFeeChf: n(env.GOAT_IMPORT_FEE_CHF, 20),
     minSavingChf: n(env.GOAT_MIN_SAVING_CHF, 30),
     minSavingPct: n(env.GOAT_MIN_SAVING_PCT, 0.12),
   };
+}
+
+const RATE_URL = "https://api.frankfurter.dev/v1/latest?base=USD&symbols=CHF";
+const RATE_TTL_MS = 12 * 3600_000;
+let rate: { at: number; usdChf: number } | null = null;
+
+/** The cost model with the dollar of the day (European Central Bank). GOAT_USD_CHF set: that one. Never throws. */
+export async function goatCostModel(env: NodeJS.ProcessEnv = process.env, now: number = Date.now(), fetchImpl: typeof fetch = fetch): Promise<GoatCostModel> {
+  const model = goatCostModelFromEnv(env);
+  if (Number(env.GOAT_USD_CHF) > 0) return model;
+  if (!rate || now - rate.at > RATE_TTL_MS) {
+    try {
+      const res = await fetchImpl(RATE_URL, { signal: AbortSignal.timeout(4000) });
+      const chf = Number(((await res.json()) as { rates?: { CHF?: number } })?.rates?.CHF);
+      // Outside this range it is not a rate but an error of the source.
+      if (res.ok && chf > 0.6 && chf < 1.3) rate = { at: now, usdChf: chf };
+    } catch {
+      // keep the last rate, else the default
+    }
+  }
+  return rate ? { ...model, usdChf: rate.usdChf } : model;
 }
 
 /** Pure: GOAT estimated all-in in CHF for one lowest ask (USD). */
@@ -157,6 +180,7 @@ type PcktGoatProduct = {
   sku?: string | null;
   slug?: string | null;
   title?: string | null;
+  gender?: string | null;
   variants?: Array<{ size?: string | number | null; lowest_ask?: number | null; instant_lowest_ask?: number | null; available?: boolean | null; market?: string | null }> | null;
 };
 
@@ -182,7 +206,32 @@ export async function fetchGoatProductsViaPckt(sku: string): Promise<GoatProduct
     currency: "USD",
     available: v.available ?? null,
   }));
-  return [{ id: p?.goat_id ?? hit.id, sku: p?.sku ?? hit.sku, slug: p?.slug ?? hit.slug, url: hit.url ?? null, name: p?.title ?? hit.name, variants }];
+  return [{ id: p?.goat_id ?? hit.id, sku: p?.sku ?? hit.sku, slug: p?.slug ?? hit.slug, url: hit.url ?? null, name: p?.title ?? hit.name, gender: p?.gender ?? null, variants }];
+}
+
+type LiveAsk = { sizeOption?: { presentation?: string | null } | null; shoeCondition?: string | null; boxCondition?: string | null; lowestPriceCents?: { amountUsdCents?: number | null } | null };
+
+/** Pure: lowest ask in USD per US size, for a new pair in a good box only. */
+export function newPairAsks(rows: LiveAsk[]): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const r of rows) {
+    if (r.shoeCondition !== "new_no_defects" || r.boxCondition !== "good_condition") continue;
+    const usd = Number(r.lowestPriceCents?.amountUsdCents ?? 0) / 100;
+    const size = normGoatSize(r.sizeOption?.presentation);
+    if (!size || !(usd > 0)) continue;
+    out.set(size, Math.min(out.get(size) ?? Infinity, usd));
+  }
+  return out;
+}
+
+/**
+ * GOAT itself, now, for a delivery to Switzerland (1 credit). The cached catalog is hours old and in American prices,
+ * duties included: 19 % too high in the middle on 385 sizes, and a sold pair still on sale (measured 2026-12-26). The
+ * Swiss price is without VAT and duty: goatAllInChf adds them.
+ */
+export async function fetchGoatLiveAsks(productId: number | string): Promise<Map<string, number>> {
+  const res = await pcktClient().get<LiveAsk[] | { data?: LiveAsk[] }>("/v1/goat/price", { id: String(productId), country_code: "CH", currency_code: "USD" });
+  return newPairAsks(Array.isArray(res) ? res : Array.isArray(res?.data) ? res.data : []);
 }
 
 export async function fetchGoatProducts(
@@ -286,7 +335,7 @@ export async function checkGoat(input: {
   const v = compareGoat({
     stockxAllInChf: input.stockxAllInChf,
     askUsd: a.kind === "ask" ? a.askUsd : null,
-    model: input.model ?? goatCostModelFromEnv(),
+    model: input.model ?? (await goatCostModel()),
   });
   const out = { ...v, product: a.product ?? undefined, sizeUs: a.sizeUs };
   cache.set(ck, { at: now, v: out });
