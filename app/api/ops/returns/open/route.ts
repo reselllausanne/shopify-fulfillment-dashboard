@@ -55,8 +55,13 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true, ...result });
   } catch (error) {
     if (error instanceof ShopifyReturnRequestError) {
+      // Said to the SAV in French: an EU delivery is never exchanged (customs again, no Post label from there).
+      const message =
+        error.code === "EU_EXCHANGE_UNAVAILABLE"
+          ? "Commande livrée dans l'UE : pas d'échange. Ouvrir un retour remboursé, le client commande la taille voulue."
+          : error.message;
       return NextResponse.json(
-        { ok: false, code: error.code, message: error.message, details: error.details ?? null },
+        { ok: false, code: error.code, message, details: error.details ?? null },
         { status: error.status },
       );
     }

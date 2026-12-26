@@ -1469,7 +1469,7 @@ export async function createAndOpenReturnFromFormData(
   // customs again (import VAT a second time). So no exchange there: the customer sends the article back for a
   // refund and orders the size he wants. And never a label, whoever opens the return: our mail gives the address.
   const euDelivery = isEuCountry(countryCode);
-  if (euDelivery && isCustomerExchange) {
+  if (euDelivery && (isCustomerExchange || options.mailCase === "exchange")) {
     throw new ShopifyReturnRequestError(
       "EU_EXCHANGE_UNAVAILABLE",
       "Exchanges are not available for orders delivered in the EU: return the item for a refund, then order the size you want.",

@@ -946,6 +946,16 @@ describe("createAndOpenReturnFromFormData", () => {
 
     expect(mockShopifyGraphQL.mock.calls.some(([q]) => /^\s*mutation /m.test(String(q)))).toBe(false);
     expect(mockGenerateShopifyReturnLabel).not.toHaveBeenCalled();
+
+    // The SAV opening a return "for an exchange" on an EU order: refused the same way.
+    setupHappyPathGraphqlMocks({ countryCode: "AT" });
+    await expect(
+      createAndOpenReturnFromFormData(
+        { orderNumber: "1234", reason: "WRONG_SIZE", details: "" },
+        { publicBaseUrl: "https://solution.resell-lausanne.ch", staffMode: true, labelMode: "standard_license", mailCase: "exchange" }
+      )
+    ).rejects.toMatchObject({ code: "EU_EXCHANGE_UNAVAILABLE" });
+    expect(mockShopifyGraphQL.mock.calls.some(([q]) => /^\s*mutation /m.test(String(q)))).toBe(false);
   });
 
   it("labelMode standard_license uses the shipping franking license", async () => {
