@@ -60,6 +60,7 @@ import { isAdminOnlyShopifyVariant } from "@/shopify/protection/adminOnlyProduct
 import { cleanGtin } from "@/shopify/restock/gtinNormalize";
 import { ONLINE_LOCATION, PHYSICAL_LOCATIONS } from "@/shopify/inventory/locationConfig";
 import { readLastPushedExpress, sameShopifyPush, shopifyPushMetadata } from "@/shopify/stx/lastPushed";
+import { planWebStockSweep } from "@/shopify/stx/webStockSweepPlan";
 
 /** Zero-padding-tolerant GTIN key (UPC-A vs EAN-13 vs GTIN-14). */
 function gtinKey(value: string | null | undefined): string {
@@ -104,8 +105,10 @@ const MAX_READS = Math.max(0, Math.floor(num("max-reads", 300)));
 /** Drift mode: also sizes that fell to stock 0 (express removal + Website stock 0). */
 /** Most express options the verify sweep may remove in one pass (safety cap). */
 const EXPRESS_SWEEP_MAX = Math.max(0, num("express-sweep-max", 15000));
-/** Most Website-stock zeroings the verify sweep may send in one pass (safety cap). */
+/** Most Website-stock zeroings the verify sweep sends in one pass; the rest goes out the next pass. */
 const WEB_STOCK_SWEEP_MAX = Math.max(0, num("web-stock-sweep-max", 5000));
+/** Above this share of the in-stock catalogue the sweep list is treated as a broken query: nothing sent. */
+const WEB_STOCK_SWEEP_MAX_SHARE = Math.min(1, num("web-stock-sweep-max-share", 0.05));
 const INCLUDE_SOLD_OUT = ONLY_DRIFTED && process.argv.includes("--include-sold-out");
 /** Website-stock location written by the bulk feed (1 with an ask, 0 without). */
 const ONLINE_LOCATION_ID = ONLINE_LOCATION.id;
@@ -1292,14 +1295,25 @@ async function main() {
       );
       for (const r of rows) if (!r.keep) drop.push(r.id);
     }
-    if (drop.length > WEB_STOCK_SWEEP_MAX) {
-      console.error(`  [web stock sweep] ${drop.length} sizes > cap ${WEB_STOCK_SWEEP_MAX}: skipped, check the query`);
+    const plan = planWebStockSweep({
+      drop: drop.length,
+      candidates: candidates.size,
+      max: WEB_STOCK_SWEEP_MAX,
+      maxShare: WEB_STOCK_SWEEP_MAX_SHARE,
+    });
+    if (plan.blocked) {
+      console.error(
+        `  [web stock sweep] ${drop.length} of ${candidates.size} sizes (> ${WEB_STOCK_SWEEP_MAX_SHARE * 100} %): looks like a broken query or a StockX feed outage, nothing sent`
+      );
       return;
     }
-    console.log(`  [web stock sweep] ${drop.length} sizes sellable on the site with StockX sold out`);
+    console.log(
+      `  [web stock sweep] ${drop.length} sizes sellable on the site with StockX sold out` +
+        (plan.deferred > 0 ? `: ${plan.send} sent now (cap ${WEB_STOCK_SWEEP_MAX}), ${plan.deferred} next pass` : "")
+    );
     if (!APPLY) return;
-    for (const id of drop) bulkLines.stock.push(stockLine(candidates.get(id)!, 0));
-    stockWrites += drop.length;
+    for (const id of drop.slice(0, plan.send)) bulkLines.stock.push(stockLine(candidates.get(id)!, 0));
+    stockWrites += plan.send;
   }
 
   /**
