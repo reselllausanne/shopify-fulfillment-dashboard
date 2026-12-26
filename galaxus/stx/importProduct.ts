@@ -1,3 +1,4 @@
+import { officialGtin } from "@/galaxus/gtin/officialGtins";
 import { prisma } from "@/app/lib/prisma";
 import { validateGtin } from "@/app/lib/normalize";
 import {
@@ -468,6 +469,8 @@ export async function importStxProductByInput(
 
     const gtinRaw = pickString(extractVariantGtin(variant));
     let gtin = gtinRaw && validateGtin(gtinRaw) ? gtinRaw : null;
+    // StockX attaches some Nike codes to the wrong size or edition: the official code wins.
+    gtin = officialGtin({ urlKey: slug, sizeEu: pickString(variant?.size_eu) ?? pickSizeRawEuFirst(variant), gtin });
 
     // KickDB catalog often lacks barcodes. When the operator scanned a real
     // GTIN, stamp it onto the size they physically hold so the DB mirror and
