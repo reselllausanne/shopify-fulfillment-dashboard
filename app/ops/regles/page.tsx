@@ -82,7 +82,7 @@ const RULES = [
     id: "RETOURS",
     icon: Percent,
     title: `Retour : carte intégral (étiquette au client), avoir +${F.storeCreditBonusFlat} CHF et étiquette offerte`,
-    body: `Retour demandé dans les ${F.windowDays} jours après la livraison. Remboursé sur la carte ou TWINT : intégral, le client achète son étiquette à la Poste. En avoir : ${F.storeCreditBonusFlat} CHF offerts en plus et étiquette prépayée (le bonus n'est pas encore versé par le bouton). Échange de taille ou de modèle : étiquette prépayée, choisi en ouvrant le retour ; si le client préfère recommander lui-même, avoir au prix payé, sans les ${F.storeCreditBonusFlat} CHF. Client livré dans l'UE : remboursé en entier. Règle du 20.12.2026.`,
+    body: `Retour demandé dans les ${F.windowDays} jours après la livraison. Remboursé sur la carte ou TWINT : intégral, le client achète son étiquette à la Poste. En avoir : ${F.storeCreditBonusFlat} CHF offerts en plus et étiquette prépayée (le bonus n'est pas encore versé par le bouton). Échange de taille ou de modèle : étiquette prépayée, choisi en ouvrant le retour, différence de 20 CHF ou plus facturée ou offerte par le SAV ; si le client préfère recommander lui-même, avoir au prix payé, sans les ${F.storeCreditBonusFlat} CHF. Client livré dans l'UE : remboursé en entier. Règle du 20.12.2026.`,
     example: `Paire payée ${chf(EXAMPLE_PAID)} : ${chf(EXAMPLE_PAID)} sur la carte, ou ${chf(EXAMPLE_PAID + F.storeCreditBonusFlat)} en avoir avec étiquette offerte.`,
   },
   {

@@ -1,4 +1,6 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { getOpsRoleFromRequest } from "@/app/lib/opsActor";
+import { customerPaysFrom } from "@/shopify/returns/exchangeOffer";
 import {
   ShopifyReturnRequestError,
   createAndOpenReturnFromFormData,
@@ -11,7 +13,7 @@ export const dynamic = "force-dynamic";
 const LABEL_MODES: ReturnLabelMode[] = ["return_license", "standard_license", "none"];
 
 // Ops console (SAV): open a Shopify return for chosen lines, with label and fee choices.
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
   const body = await request.json().catch(() => ({}));
   const orderNumber = String(body?.orderNumber ?? "").trim();
   const items = Array.isArray(body?.items) ? body.items : [];
@@ -37,6 +39,15 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: false, message: "Frais de retour entre 0 et 100 %" }, { status: 400 });
   }
 
+  // Exchange towards a dearer article: what the SAV asks of the customer, article by article (0 = offered).
+  const customerPays: Record<string, number> = {};
+  for (const item of customerChoice === "exchange" ? items : []) {
+    const pays = customerPaysFrom(item?.customerPays);
+    if (pays === undefined) return NextResponse.json({ ok: false, message: "Montant à payer par le client illisible" }, { status: 400 });
+    if (pays !== null) customerPays[String(item?.fulfillmentLineItemId ?? "")] = pays;
+  }
+  const role = await getOpsRoleFromRequest(request);
+
   const reqUrl = new URL(request.url);
   const publicBaseUrl =
     String(process.env.RETURNS_PUBLIC_BASE_URL || "").trim() || `${reqUrl.protocol}//${reqUrl.host}`;
@@ -52,7 +63,7 @@ export async function POST(request: Request) {
         ...(customerChoice === "exchange" ? { intent: "exchange" } : {}),
         ...(customerChoice === "store_credit" ? { refundChoice: "store_credit" } : customerChoice === "card" ? { refundChoice: "original_payment" } : {}),
       },
-      { publicBaseUrl, staffMode: true, labelMode, restockingFeePercent, storeCreditBonus: body?.storeCreditBonus !== false, ...(customerChoice === "exchange" ? { mailCase: "exchange" as const } : {}) },
+      { publicBaseUrl, staffMode: true, labelMode, restockingFeePercent, storeCreditBonus: body?.storeCreditBonus !== false, ...(customerChoice === "exchange" ? { mailCase: "exchange" as const, exchangeTerms: { customerPays, buyByHand: body?.buyByHand === true, role: role ?? "sav" } } : {}) },
     );
     return NextResponse.json({ ok: true, ...result });
   } catch (error) {

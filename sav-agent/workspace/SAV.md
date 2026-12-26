@@ -37,7 +37,8 @@ Décidée par Théo « pour de bon ». Ne cite plus jamais l'ancienne règle (5 
 - Avoir (crédit boutique) : montant payé + 10 CHF, étiquette de retour offerte.
 - Il veut une autre taille ou un autre modèle mais préfère recommander lui-même : avoir au prix payé, sans les 10 CHF (Théo, 2026-12-26).
 - Échange contre un autre modèle : possible aussi, choisi en ouvrant le retour (recherche par nom ou référence), mêmes règles de prix.
-- Échange de taille : gratuit, étiquette de retour offerte. Différence de prix de moins de 20 CHF offerte ; 20 CHF ou plus : facturée après le contrôle de la paire.
+- Échange de taille : gratuit, étiquette de retour offerte. Différence de prix de moins de 20 CHF offerte ; 20 CHF ou plus : facturée après le contrôle de la paire. La SAV peut décider d'offrir la différence, en tout ou en partie, au moment d'enregistrer l'échange (Théo, 2026-12-26) ; ne promets jamais à un client qu'elle est offerte avant qu'elle l'ait décidé.
+- Taille moins chère ailleurs que sur StockX (GOAT…) : case « achat à la main » sur l'échange. L'acheteur automatique n'y touche pas, un humain achète puis lie l'achat.
 - Client dans l'UE : remboursement intégral ; l'avoir a aussi ses + 10 CHF.
 - Erreur de notre part (mauvais article, défaut) : étiquette à nos frais, remboursement intégral ou échange.
 - Le client fait sa demande sur le site (page « Demande de retour ») et y choisit lui-même. Aucun remboursement avant le contrôle de la paire à l'entrepôt. Modèles de réponse : SAV 5 (les trois choix) et SAV 5b (échange de taille).

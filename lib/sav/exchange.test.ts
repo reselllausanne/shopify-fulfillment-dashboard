@@ -158,6 +158,40 @@ describe("convertReturnToExchange", () => {
     expect(done.message).toMatch(/paiera 43\.20/);
   });
 
+  it("the SAV offers the whole difference: discount on the new line, nothing billed, said to the customer", async () => {
+    shop({ price: "455.40" });
+    prismaMock.marketplaceReturn.findUnique.mockResolvedValueOnce(fileRow()).mockResolvedValue(null);
+    const done = await convertReturnToExchange({ fileId: "f1", variantId: VARIANT_39, by: "SAV", role: "sav", customerPays: 0 });
+    expect(called("returnCreate")[0][1].returnInput.exchangeLineItems[0].appliedDiscount.value).toEqual({ amount: { amount: "282.60", currencyCode: "CHF" } });
+    const ex = convertUpdate().data.rawJson.customerExchange;
+    expect(ex).toMatchObject({ priceDifferenceDue: 0, priceOffered: 282.6, paymentRequired: false, offerChosen: true, by: "SAV" });
+    expect(ex.buyByHand).toBeUndefined();
+    expect(mockSend.mock.calls[0][0].textBody).toMatch(/nous vous offrons la différence de CHF 282\.60/);
+    expect(done.message).toMatch(/achetée dès que[\s\S]*282\.60 offerte/);
+  });
+
+  it("a part only, bought by hand elsewhere: the rest is billed, the buyer leaves it alone", async () => {
+    shop({ price: "455.40" });
+    prismaMock.marketplaceReturn.findUnique.mockResolvedValueOnce(fileRow()).mockResolvedValue(null);
+    const done = await convertReturnToExchange({ fileId: "f1", variantId: VARIANT_39, by: "SAV", role: "sav", customerPays: 40, buyByHand: true });
+    expect(called("returnCreate")[0][1].returnInput.exchangeLineItems[0].appliedDiscount.value).toEqual({ amount: { amount: "242.60", currencyCode: "CHF" } });
+    expect(convertUpdate().data.rawJson.customerExchange).toMatchObject({ priceDifferenceDue: 40, priceOffered: 242.6, paymentRequired: true, buyByHand: true });
+    const text = mockSend.mock.calls[0][0].textBody;
+    expect(text).toMatch(/il vous reste CHF 40\.00 à payer/);
+    expect(text).not.toMatch(/242\.60/);
+    expect(done.message).toMatch(/à acheter à la main/);
+  });
+
+  it("more than 1000 offered by the SAV: refused before anything is touched on Shopify; Théo can", async () => {
+    shop({ price: "1300.00" });
+    prismaMock.marketplaceReturn.findUnique.mockResolvedValueOnce(fileRow());
+    await expect(convertReturnToExchange({ fileId: "f1", variantId: VARIANT_39, by: "SAV", role: "sav", customerPays: 0 })).rejects.toThrow(/Théo/);
+    expect(called("returnCancel")).toHaveLength(0);
+    prismaMock.marketplaceReturn.findUnique.mockResolvedValueOnce(fileRow()).mockResolvedValue(null);
+    await convertReturnToExchange({ fileId: "f1", variantId: VARIANT_39, by: "Admin", role: "admin", customerPays: 0 });
+    expect(called("returnCreate")).toHaveLength(1);
+  });
+
   it("an order paid in another currency: the offered part goes as a percentage", async () => {
     shop({ price: "181.00", currency: "EUR" });
     prismaMock.marketplaceReturn.findUnique.mockResolvedValueOnce(fileRow()).mockResolvedValue(null);

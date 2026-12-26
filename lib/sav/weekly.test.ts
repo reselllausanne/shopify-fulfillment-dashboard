@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { summarize, weeklyDue, weeklyMessage } from "./weekly";
+import { offeredExchange, summarize, weeklyDue, weeklyMessage } from "./weekly";
 
 describe("what the SAV decided in the week", () => {
   const rows = [
@@ -20,12 +20,18 @@ describe("what the SAV decided in the week", () => {
     });
   });
   it("says the week in one push, and nothing for an empty week", () => {
-    expect(weeklyMessage(summarize(rows))).toEqual({ title: "SAV, 7 derniers jours : 482 CHF rendus", message: "1 × commande annulée (442 CHF), 2 × geste commercial (40 CHF)\n1 action pas aboutie." });
+    expect(weeklyMessage(summarize(rows))).toEqual({ title: "SAV, 7 derniers jours : 482 CHF rendus ou offerts", message: "1 × commande annulée (442 CHF), 2 × geste commercial (40 CHF)\n1 action pas aboutie." });
     expect(weeklyMessage(summarize([]))).toBeNull();
   });
   it("leaves on Monday morning, Zurich time", () => {
     expect(weeklyDue(new Date("2026-12-28T07:30:00Z"))).toBe("2026-12-28");
     expect(weeklyDue(new Date("2026-12-28T06:30:00Z"))).toBeNull();
     expect(weeklyDue(new Date("2026-12-29T07:30:00Z"))).toBeNull();
+  });
+  it("shows the price differences she chose to offer, not the ones the rule offers, nor Théo's", () => {
+    const since = new Date("2026-12-20T00:00:00Z");
+    const row = (ex: object) => ({ id: "f1", externalOrderId: "#7901", productTitle: "Nike Shox TL", currency: "CHF", rawJson: { customerExchange: { offerChosen: true, by: "SAV", at: "2026-12-26T10:00:00Z", priceOffered: 68.6, state: "waiting_return", ...ex } } });
+    expect(offeredExchange(row({}), since)).toMatchObject({ orderName: "#7901", mode: "EXCHANGE_OFFER", label: "Différence d'échange offerte", amount: 68.6, status: "DONE" });
+    for (const ex of [{ offerChosen: undefined }, { by: "Admin" }, { state: "cancelled" }, { at: "2026-12-10T10:00:00Z" }, { priceOffered: 0 }]) expect(offeredExchange(row(ex), since)).toBeNull();
   });
 });

@@ -6,6 +6,7 @@ import { sortSizesForExchange } from "@/shopify/returns/exchangeSizeOrder";
 import { frankingLicenseForLabelMode, generateShopifyReturnLabel } from "@/shopify/returns/label";
 import { ORIGINAL_PAYMENT_REFUND_MAX_CHF } from "@/shopify/returns/refundPreference";
 import { exchangeSplit, type ExchangeSplit } from "@/shopify/returns/exchangeOffer";
+import { overSelfDecideCap, type ActorRole } from "./actionRules";
 import { mailLanguageFromEmailDomain, mailLanguageFromLocale } from "@/app/lib/mailer/language";
 import { buildExchangeMail, sendExchangeMailWithShopMailer } from "./exchangeMail";
 import { exchangeOf, releaseStep, type ExchangeInfo, type ExchangeState } from "./exchangeState";
@@ -25,7 +26,9 @@ import { isEuCountry } from "./returnFees";
  *      difference goes back (card up to 50 CHF, store credit above). A dearer one: Shopify invoices it and the buy
  *      waits until it is paid (sweepExchanges watches the order).
  *   Price difference (2026-12-21, shopify/returns/exchangeOffer.ts): under 20 more is offered (discount on the
- *   exchange line), 20 or more is invoiced after the check, then reminded by itself (3 and 7 days). The customer gets
+ *   exchange line), 20 or more is invoiced after the check, then reminded by itself (3 and 7 days), unless the SAV
+ *   offers it, all or part (2026-12-26). « Achat à la main »: the size costs less elsewhere, a person buys it, the
+ *   buyer leaves the new line alone and says so on the phone once the pair is checked. The customer gets
  *   one mail when the exchange is recorded, saying which (lib/sav/exchangeMail.ts): the SAV writes nothing.
  *   4. Checked not ok: nothing happens by itself. The SAV validates the exchange anyway, or refunds with a deduction /
  *      refuses from the order file (the exchange part is then taken off the return: cancelExchangePart).
@@ -337,7 +340,7 @@ export async function exchangeOptions(fileId: string): Promise<ExchangeOptions> 
  * put back on it (same parcel number: the parcel still finds its file at the desk). Nothing is bought here.
  * Already checked ok at the warehouse: released at once.
  */
-export async function convertReturnToExchange(input: { fileId: string; variantId: string; by: string; publicBaseUrl?: string | null }): Promise<{ message: string; exchange: ExchangeInfo; released: boolean }> {
+export async function convertReturnToExchange(input: { fileId: string; variantId: string; by: string; publicBaseUrl?: string | null; customerPays?: number | null; buyByHand?: boolean; role?: ActorRole }): Promise<{ message: string; exchange: ExchangeInfo; released: boolean }> {
   const { row, raw } = await loadOpenShopifyFile(input.fileId);
   if (exchangeOf(raw)) throw new ExchangeError("Ce dossier est déjà un échange.", 409);
   if (!["pending_receipt", "failed", "inspected"].includes(row.localStatus) || raw.opsRefund || raw.storeCredit) {
@@ -362,8 +365,10 @@ export async function convertReturnToExchange(input: { fileId: string; variantId
   const paid = li.discountedUnitPriceAfterAllDiscountsSet?.shopMoney?.amount;
   const price = variant.price === null || variant.price === undefined ? null : money(variant.price);
   const delta = price !== null && paid !== undefined ? money(price - money(paid)) : null;
-  const split = exchangeSplit(delta);
+  const split = exchangeSplit(delta, input.customerPays);
   const shopCurrency = li.discountedUnitPriceAfterAllDiscountsSet?.shopMoney?.currencyCode ?? row.currency ?? "CHF";
+  const tooMuch = overSelfDecideCap({ role: input.role ?? "admin", amount: split.offered, totalRefunded: null, currency: shopCurrency });
+  if (tooMuch) throw new ExchangeError(tooMuch, 403);
   const facts = await readMailFacts(old.order.id);
   // The offered part: a discount on the new line, so Shopify asks nothing. In the order's own currency when it is the
   // shop's (an amount); another currency (EU checkout): the same share as a percentage of the new size's price.
@@ -436,6 +441,8 @@ export async function convertReturnToExchange(input: { fileId: string; variantId
     priceOffered: split.offered,
     priceCreditDue: split.credit,
     paymentRequired: split.due > 0,
+    ...(input.customerPays != null && split.offered > 0 ? { offerChosen: true } : {}),
+    ...(input.buyByHand ? { buyByHand: true } : {}),
     convertedFrom: { returnId: old.id, name: old.name },
     by: input.by,
     at: at.toISOString(),
@@ -480,10 +487,14 @@ export async function convertReturnToExchange(input: { fileId: string; variantId
     mailWords = mail.sent ? " Le client est prévenu par mail." : ` Mail au client pas parti (${mail.reason ?? "?"}) : le prévenir.`;
   }
   const after = exchangeOf((await prisma.marketplaceReturn.findUnique({ where: { id: row.id }, select: { rawJson: true } }))?.rawJson) ?? exchangeOf({ customerExchange: exchange })!;
-  const money_ = split.due > 0 ? ` Le client paiera ${split.due.toFixed(2)} de plus après le contrôle.` : split.offered > 0 ? ` Différence de ${split.offered.toFixed(2)} offerte (moins de 20).` : split.credit > 0 ? ` ${split.credit.toFixed(2)} lui seront rendus après le contrôle.` : "";
+  const money_ = [
+    split.due > 0 ? ` Le client paiera ${split.due.toFixed(2)} de plus après le contrôle.` : "",
+    split.offered > 0 ? ` Différence de ${split.offered.toFixed(2)} offerte.` : "",
+    split.credit > 0 ? ` ${split.credit.toFixed(2)} lui seront rendus après le contrôle.` : "",
+  ].join("");
   const message = released
-    ? `Échange vers ${size} validé : la paire était déjà contrôlée ok, la nouvelle taille part à l'achat.${money_}`
-    : `Échange vers ${size} enregistré. ${label.sentNow ? "Étiquette prépayée envoyée au client." : "Même étiquette pour le client."} La nouvelle taille sera achetée dès que la paire revenue est contrôlée ok.${money_}${mailWords}${labelError ? ` Attention : étiquette pas rattachée sur Shopify (${labelError}).` : ""}`;
+    ? `Échange vers ${size} validé : la paire était déjà contrôlée ok, la nouvelle taille ${input.buyByHand ? "est à acheter à la main" : "part à l'achat"}.${money_}`
+    : `Échange vers ${size} enregistré. ${label.sentNow ? "Étiquette prépayée envoyée au client." : "Même étiquette pour le client."} La nouvelle taille sera ${input.buyByHand ? "à acheter à la main" : "achetée"} dès que la paire revenue est contrôlée ok.${money_}${mailWords}${labelError ? ` Attention : étiquette pas rattachée sur Shopify (${labelError}).` : ""}`;
   return { message, exchange: after, released };
 }
 
@@ -615,8 +626,8 @@ export async function releaseExchange(input: { fileId: string; by: string; force
     const size = ex.lines.map((l) => l.replacementTitle ?? l.replacementSku).join(", ");
     const words =
       state === "released"
-        ? `Échange validé : ${size} lancé à l'achat.${settled.kind === "refund" ? ` ${settled.amount.toFixed(2)} rendus ${settled.method === "store_credit" ? "en avoir" : "sur la carte"}.` : ""}`
-        : `Échange validé, différence de ${outstanding.toFixed(2)} facturée au client : ${size} sera acheté dès le paiement.`;
+        ? `Échange validé : ${size} ${ex.buyByHand ? "à acheter à la main" : "lancé à l'achat"}.${settled.kind === "refund" ? ` ${settled.amount.toFixed(2)} rendus ${settled.method === "store_credit" ? "en avoir" : "sur la carte"}.` : ""}`
+        : `Échange validé, différence de ${outstanding.toFixed(2)} facturée au client : ${size} sera ${ex.buyByHand ? "à acheter à la main" : "acheté"} dès le paiement.`;
     try {
       await closeReturnTasksForFile(row.id, words, input.by);
     } catch (err) {

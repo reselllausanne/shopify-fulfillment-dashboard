@@ -73,6 +73,14 @@ describe("decideLine", () => {
     expect(old.task?.ownerRole).toBe("sav");
   });
 
+  it("an article bought by hand (abroad, or an exchange cheaper elsewhere) asks to link the purchase, never to start the buyer again", () => {
+    for (const reason of ["abroad_by_hand", "exchange_by_hand"]) {
+      const d = decideLine(facts({ lastVerdict: verdict({ status: "needs_review", reason, source: "queue_skip", liveLanes: null }) }), NOW);
+      expect(d.task).toMatchObject({ suggestedAction: "Lier un achat manuel", actions: ["link_manual", "hold"] });
+      expect(d.task?.cause).toMatch(/à la main/);
+    }
+  });
+
   it("queue skips (no_slug / no_size / non_stockx) become visible tasks", () => {
     const slug = decideLine(facts({ lastVerdict: verdict({ status: "needs_review", reason: "no_slug", source: "queue_skip", liveLanes: null }) }), NOW);
     expect(slug.task?.type).toBe("buyer_refused");

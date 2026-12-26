@@ -39,6 +39,7 @@ export const MODE_LABEL: Record<string, string> = {
   RETURN_STORE_CREDIT: "Retour en avoir",
   RETURN_CREDIT_BONUS: "Bonus avoir",
   RETURN_REFUSE: "Retour refusé",
+  EXCHANGE_OFFER: "Différence d'échange offerte",
 };
 export const modeLabel = (mode: string): string => MODE_LABEL[mode] ?? mode;
 
@@ -67,11 +68,16 @@ export function summarize(rows: Pick<DecisionRow, "mode" | "amount" | "status">[
 export async function loadSavDecisions(days = 7, now: Date = new Date()): Promise<{ days: number; limit: number; rows: DecisionRow[]; summary: WeeklySummary; openQuestions: number }> {
   const span = Math.min(Math.max(Math.floor(days) || 7, 1), 90);
   const since = new Date(now.getTime() - span * 86_400_000);
-  const [found, openQuestions] = await Promise.all([
+  const [found, exchanges, openQuestions] = await Promise.all([
     prisma.savAction.findMany({ where: { by: "sav", createdAt: { gte: since } }, orderBy: { createdAt: "desc" }, take: 500 }),
+    prisma.marketplaceReturn.findMany({
+      where: { platform: "shopify", updatedAt: { gte: since }, rawJson: { path: ["customerExchange", "offerChosen"], equals: true } },
+      select: { id: true, externalOrderId: true, productTitle: true, currency: true, rawJson: true },
+      take: 500,
+    }),
     prisma.savRequest.count({ where: { status: "OPEN" } }),
   ]);
-  const rows = found.map((r) => ({
+  const actions: DecisionRow[] = found.map((r) => ({
     id: r.id,
     orderName: r.orderName,
     mode: r.mode,
@@ -83,7 +89,17 @@ export async function loadSavDecisions(days = 7, now: Date = new Date()): Promis
     error: r.error,
     createdAt: r.createdAt.toISOString(),
   }));
+  const rows = [...actions, ...exchanges.flatMap((r) => offeredExchange(r, since) ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   return { days: span, limit: SAV_SELF_DECIDE_MAX_CHF, rows, summary: summarize(rows), openQuestions };
+}
+
+/** Pure: a price difference the SAV chose to offer on an exchange. The ones the rule offers (under 20) are not hers. */
+export function offeredExchange(row: { id: string; externalOrderId: string; productTitle: string | null; currency: string | null; rawJson: unknown }, since: Date): DecisionRow | null {
+  const ex = ((row.rawJson ?? {}) as { customerExchange?: Record<string, unknown> }).customerExchange ?? {};
+  const at = new Date(String(ex.at ?? ""));
+  const amount = Number(ex.priceOffered ?? 0);
+  if (ex.offerChosen !== true || ex.by !== "SAV" || ex.state === "cancelled" || !(amount > 0) || !(at.getTime() >= since.getTime())) return null;
+  return { id: `exchange:${row.id}`, orderName: row.externalOrderId, mode: "EXCHANGE_OFFER", label: modeLabel("EXCHANGE_OFFER"), amount: round2(amount), currency: row.currency ?? "CHF", note: row.productTitle, status: "DONE", error: null, createdAt: at.toISOString() };
 }
 
 /** Pure: the Monday push. Null when nothing happened: no message for an empty week. */
@@ -91,7 +107,7 @@ export function weeklyMessage(summary: WeeklySummary): { title: string; message:
   if (!summary.count && !summary.failed) return null;
   const parts = summary.byMode.map((m) => `${m.count} × ${m.label.toLowerCase()}${m.amount > 0 ? ` (${m.amount.toFixed(0)} CHF)` : ""}`);
   return {
-    title: `SAV, 7 derniers jours : ${summary.refunded.toFixed(0)} CHF rendus`,
+    title: `SAV, 7 derniers jours : ${summary.refunded.toFixed(0)} CHF rendus ou offerts`,
     message: [parts.join(", ") || "Rien de fait.", summary.failed ? `${summary.failed} action${summary.failed > 1 ? "s" : ""} pas aboutie${summary.failed > 1 ? "s" : ""}.` : ""].filter(Boolean).join("\n"),
   };
 }
