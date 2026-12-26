@@ -314,6 +314,8 @@ export type ExchangeOptions = {
   orderName: string;
   current: { title: string; size: string | null; paid: number | null; currency: string };
   options: ExchangeOption[];
+  /** GOAT did not answer: a size to pay may be cheaper there. */
+  goatDown: boolean;
 };
 
 /** The sizes the SAV can offer for the pair of a return file, the likeliest first (too small → bigger first). */
@@ -337,7 +339,7 @@ export async function exchangeOptions(fileId: string): Promise<ExchangeOptions> 
       const size = (v.selectedOptions ?? []).map((o) => o.value).filter(Boolean).join(" / ") || v.title || v.sku || v.id;
       return { variantId: v.id, sku: v.sku ?? null, size, price, delta: price !== null && paid !== null ? money(price - paid) : null, available: v.availableForSale !== false, barcode: v.barcode ?? null, optionLabel: size };
     });
-  const costs = await purchaseCosts({ title: li.title, paid }, options);
+  const { costs, goatDown } = await purchaseCosts({ title: li.title, paid }, options);
   const reason = String(lines[0].returnReasonDefinition?.handle ?? "");
   const sorted = sortSizesForExchange(options, li.variantTitle, reason === "too-small" ? "SIZE_TOO_SMALL" : reason === "too-big" ? "SIZE_TOO_LARGE" : null);
   return {
@@ -345,6 +347,7 @@ export async function exchangeOptions(fileId: string): Promise<ExchangeOptions> 
     orderName: ret.order.name,
     current: { title: li.title ?? "Article", size: li.variantTitle, paid, currency: paidRaw?.currencyCode ?? row.currency ?? "CHF" },
     options: sorted.map(({ optionLabel: _o, barcode: _b, ...rest }) => ({ ...rest, cost: costs.get(rest.variantId) ?? null })),
+    goatDown,
   };
 }
 

@@ -619,7 +619,7 @@ function NewReturn() {
                             {replacements[id].title}, {replacements[id].size} : {dearer(it) !== null ? `${chf(dearer(it)!)} de plus sur le site` : deltaWords(it.unitAmount, replacements[id].price)}
                           </p>
                         )}
-                        {dearer(it) !== null && <DifferenceField delta={dearer(it)!} cost={costOf(it)} suggested={suggest(it)} value={pays[id] ?? null} onChange={(v) => setPays((p) => ({ ...p, [id]: v }))} />}
+                        {dearer(it) !== null && <DifferenceField delta={dearer(it)!} unsure={replacements[id]?.unsure} cost={costOf(it)} suggested={suggest(it)} value={pays[id] ?? null} onChange={(v) => setPays((p) => ({ ...p, [id]: v }))} />}
                       </div>
                     );
                   })}

@@ -15,6 +15,7 @@ import { SAME_PRICE_BELOW, type PurchaseCost } from "@/shopify/returns/exchangeO
  * - the very same reference (no lookalike), found once and kept a day;
  * - the ask read on GOAT at that moment for Switzerland, new pair and good box only, kept ten minutes;
  * - the US size StockX gives for the barcode of our variant, same EU size, same men / women / kids sizing;
+ * - no answer from GOAT is said (`goatDown`): never a price that passes for the best one when half was not read;
  * - the dollar of the day, shipping, VAT and import fee on top (goatAllInChf).
  */
 
@@ -43,22 +44,33 @@ export function choosePurchase(input: { sitePrice: number; paid?: number | null;
 
 const PRODUCT_TTL_MS = 24 * 3600_000;
 const ASKS_TTL_MS = 10 * 60_000;
-const GOAT_WAIT_MS = 6000;
-const productCache = new Map<string, { at: number; value: GoatProduct | null }>();
-const asksCache = new Map<string, { at: number; value: Map<string, number> }>();
+/** Their search answers in 0.1 to 9 s (measured 2026-12-26). Longer: we stop waiting, it goes on and serves the retry. */
+const GOAT_WAIT_MS = 9000;
+type Kept<T> = { name: string; ttl: number; values: Map<string, { at: number; value: T }>; running: Map<string, Promise<T>> };
+const products: Kept<GoatProduct | null> = { name: "product", ttl: PRODUCT_TTL_MS, values: new Map(), running: new Map() };
+const liveAsks: Kept<Map<string, number>> = { name: "asks", ttl: ASKS_TTL_MS, values: new Map(), running: new Map() };
 
-async function keep<T>(cache: Map<string, { at: number; value: T }>, key: string, ttl: number, now: number, load: () => Promise<T>): Promise<T> {
-  const hit = cache.get(key);
-  if (hit && now - hit.at < ttl) return hit.value;
+async function keep<T>(kept: Kept<T>, key: string, now: number, load: () => Promise<T>): Promise<T> {
+  const hit = kept.values.get(key);
+  if (hit && now - hit.at < kept.ttl) return hit.value;
+  let run = kept.running.get(key);
+  if (!run) {
+    run = load()
+      .then((value) => {
+        if (kept.values.size > 500) kept.values.clear();
+        kept.values.set(key, { at: now, value });
+        return value;
+      })
+      .finally(() => kept.running.delete(key));
+    run.catch(() => undefined);
+    kept.running.set(key, run);
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("GOAT too slow")), GOAT_WAIT_MS);
+    timer = setTimeout(() => reject(new Error(`GOAT too slow (${kept.name})`)), GOAT_WAIT_MS);
   });
   try {
-    const value = await Promise.race([load(), late]);
-    if (cache.size > 500) cache.clear();
-    cache.set(key, { at: now, value });
-    return value;
+    return await Promise.race([run, late]);
   } finally {
     clearTimeout(timer);
   }
@@ -73,9 +85,9 @@ export function sameReference(rows: GoatProduct[], styleId: string): GoatProduct
 
 async function goatOf(styleId: string, now: number): Promise<{ product: GoatProduct; asks: Map<string, number> } | null> {
   const first = styleId.split("/")[0].trim();
-  const product = await keep(productCache, styleId, PRODUCT_TTL_MS, now, async () => sameReference(await fetchGoatProducts(first), styleId));
+  const product = await keep(products, styleId, now, async () => sameReference(await fetchGoatProducts(first), styleId));
   if (product?.id == null) return null;
-  return { product, asks: await keep(asksCache, String(product.id), ASKS_TTL_MS, now, () => fetchGoatLiveAsks(product.id!)) };
+  return { product, asks: await keep(liveAsks, String(product.id), now, () => fetchGoatLiveAsks(product.id!)) };
 }
 
 const gtinKey = (v: string | null | undefined) => String(v ?? "").replace(/\D/g, "").replace(/^0+/, "");
@@ -130,18 +142,29 @@ const soft = async <T>(what: string, run: () => Promise<T | null>): Promise<T | 
   }
 };
 
+/** `goatDown`: GOAT could not be read, a size may be cheaper there than what is said. */
+export type CostLookup = { costs: Map<string, PurchaseCost>; goatDown: boolean };
+
 /**
  * The sizes of one article, by variant id. Left out: a size neither place has, one not for sale on the site, and what
  * we hold ourselves (Essentials, Alo…): it leaves from our shelves, there is nothing to buy.
  */
-export async function purchaseCosts(article: { title: string | null; paid?: number | null }, sizes: SizeToPrice[], now: number = Date.now()): Promise<Map<string, PurchaseCost>> {
+export async function purchaseCosts(article: { title: string | null; paid?: number | null }, sizes: SizeToPrice[], now: number = Date.now()): Promise<CostLookup> {
   const out = new Map<string, PurchaseCost>();
   const owned = await soft("own stock", loadOwnedStockIndex);
   const ours = (s: SizeToPrice) => isStockxAutoBuyExcluded({ title: article.title, sku: s.sku }).excluded || Boolean(owned && ownedStockBlocks(owned, { gtin: s.barcode, sku: s.sku }));
   const wanted = sizes.filter((s) => s.available !== false && s.size && s.price !== null && s.price > 0 && !ours(s));
-  if (!wanted.length) return out;
+  if (!wanted.length) return { costs: out, goatDown: false };
   const [model, styleId, us] = await Promise.all([goatCostModel(), soft("reference", () => styleIdOf(wanted)), soft("sizes", () => usSizes(wanted))]);
-  const goat = styleId && us?.size ? soft("goat", () => goatOf(styleId, now)) : Promise.resolve(null);
+  let goatDown = us === null;
+  const goat =
+    styleId && us?.size
+      ? goatOf(styleId, now).catch((err: unknown) => {
+          goatDown = true;
+          console.warn("[sav-exchange] cost goat", err instanceof Error ? err.message.split("\n")[0].slice(0, 160) : String(err));
+          return null;
+        })
+      : Promise.resolve(null);
   const stockx = new Map<string, number | null>();
   for (let i = 0; i < wanted.length; i += 6) {
     await Promise.all(
@@ -169,7 +192,7 @@ export async function purchaseCosts(article: { title: string | null; paid?: numb
     });
     if (cost) out.set(s.variantId, cost);
   }
-  return out;
+  return { costs: out, goatDown };
 }
 
 const VARIANT_TO_PRICE = /* GraphQL */ `
@@ -185,6 +208,6 @@ export async function purchaseCostOf(variantId: string, paid: number | null = nu
     const v = res.data?.productVariant;
     if (!v) return null;
     const size = (v.selectedOptions ?? []).map((o) => o.value).filter(Boolean).join(" / ") || v.title;
-    return (await purchaseCosts({ title: v.product?.title ?? null, paid }, [{ variantId: v.id, sku: v.sku, barcode: v.barcode, size, price: Number(v.price) || null }])).get(v.id) ?? null;
+    return (await purchaseCosts({ title: v.product?.title ?? null, paid }, [{ variantId: v.id, sku: v.sku, barcode: v.barcode, size, price: Number(v.price) || null }])).costs.get(v.id) ?? null;
   });
 }

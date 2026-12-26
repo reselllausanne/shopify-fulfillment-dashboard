@@ -9,9 +9,9 @@ import { sortSizesForExchange } from "@/shopify/returns/exchangeSizeOrder";
 import { chf } from "../../_lib/format";
 
 /** What the customer gets instead of the article he sends back. */
-export type Replacement = { variantId: string; title: string; size: string; price: number | null; cost: PurchaseCost | null };
+export type Replacement = { variantId: string; title: string; size: string; price: number | null; cost: PurchaseCost | null; /** GOAT did not answer: it may be cheaper there. */ unsure?: boolean };
 
-type Variant = { variantId: string; sku: string | null; title: string | null; optionLabel: string | null; unitPrice: number | null; available: boolean; cost?: PurchaseCost | null };
+type Variant = { variantId: string; sku: string | null; title: string | null; optionLabel: string | null; unitPrice: number | null; available: boolean; cost?: PurchaseCost | null; unsure?: boolean };
 type Product = { productId: string; handle: string; title: string; imageUrl: string | null; price: number | null };
 
 async function ask<T>(body: Record<string, unknown>): Promise<T> {
@@ -21,13 +21,23 @@ async function ask<T>(body: Record<string, unknown>): Promise<T> {
   return data as T;
 }
 
+/** The sizes with their real cost. GOAT is slow at times: asked again twice before saying the price is not sure. */
+async function askSizes(body: Record<string, unknown>): Promise<Variant[]> {
+  for (let tries = 0; ; tries++) {
+    const d = await ask<{ variants: Variant[]; goatDown?: boolean }>(body);
+    if (!d.goatDown || tries >= 2) return d.variants.map((v) => ({ ...v, unsure: d.goatDown === true }));
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+}
+
 const priceDelta = (paid: number | null, price: number | null) => (paid === null || price === null ? null : Math.round((price - paid) * 100) / 100);
 
 /** What the article changes for the customer, as proposed (shopify/returns/exchangeOffer.ts): from our real cost when known. */
-export function deltaWords(paid: number | null, price: number | null, cost: PurchaseCost | null = null): string {
+export function deltaWords(paid: number | null, price: number | null, cost: PurchaseCost | null = null, unsure = false): string {
   const delta = priceDelta(paid, price);
   if (delta === null) return "prix à vérifier";
   const s = exchangeSplit(delta, suggestedCustomerPays(paid, delta, cost));
+  if (s.due > 0 && unsure) return "prix à vérifier";
   if (s.due > 0) return `+ ${chf(s.due)} à payer`;
   if (s.credit > 0) return `${chf(s.credit)} rendus`;
   return "même prix";
@@ -49,11 +59,11 @@ function Sizes({ variants, title, paid, currentSize, value, onPick }: { variants
               key={v.variantId}
               type="button"
               aria-pressed={on}
-              onClick={() => onPick({ variantId: v.variantId, title, size: label(v), price: v.unitPrice, cost: v.cost ?? null })}
+              onClick={() => onPick({ variantId: v.variantId, title, size: label(v), price: v.unitPrice, cost: v.cost ?? null, unsure: v.unsure })}
               className={cn("min-w-20 rounded-md border px-3 py-1.5 text-left text-sm transition-colors", on ? "border-primary bg-primary text-primary-foreground" : "hover:border-primary/60")}
             >
               <span className="block font-semibold tabular-nums">{label(v)}</span>
-              <span className={cn("block text-xs tabular-nums", on ? "opacity-80" : "text-muted-foreground")}>{deltaWords(paid, v.unitPrice, v.cost ?? null)}</span>
+              <span className={cn("block text-xs tabular-nums", on ? "opacity-80" : "text-muted-foreground")}>{deltaWords(paid, v.unitPrice, v.cost ?? null, v.unsure)}</span>
             </button>
           );
         })}
@@ -75,8 +85,8 @@ export function SizePicker({ variantId, title, paid, currentSize, value, onPick 
       setVariants([]);
       return;
     }
-    ask<{ variants: Variant[] }>({ variantId, paid })
-      .then((d) => live && setVariants(d.variants))
+    askSizes({ variantId, paid })
+      .then((list) => live && setVariants(list))
       .catch((e: Error) => live && setError(e.message));
     return () => {
       live = false;
@@ -125,8 +135,8 @@ export function ModelPicker({ paid, currentSize, value, onPick }: { paid: number
     const next = open === p.handle ? null : p.handle;
     setOpen(next);
     if (!next || sizes[next]) return;
-    ask<{ variants: Variant[] }>({ handle: next, paid })
-      .then((d) => setSizes((s) => ({ ...s, [next]: d.variants })))
+    askSizes({ handle: next, paid })
+      .then((list) => setSizes((s) => ({ ...s, [next]: list })))
       .catch((e: Error) => setError(e.message));
   };
 

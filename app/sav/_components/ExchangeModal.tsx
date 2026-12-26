@@ -22,7 +22,15 @@ export function ExchangeModal({ fileId, title, onClose, onDone }: { fileId: stri
 
   useEffect(() => {
     let live = true;
-    savApi<ExchangeOptions & { enabled: boolean }>(`/api/sav/exchange?file=${encodeURIComponent(fileId)}`)
+    // GOAT is slow at times: asked again twice before saying the price is not sure.
+    const read = async () => {
+      for (let tries = 0; ; tries++) {
+        const d = await savApi<ExchangeOptions & { enabled: boolean }>(`/api/sav/exchange?file=${encodeURIComponent(fileId)}`);
+        if (!d.goatDown || tries >= 2 || !live) return d;
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+    };
+    read()
       .then((d) => {
         if (!live) return;
         setData(d);
@@ -46,6 +54,7 @@ export function ExchangeModal({ fileId, title, onClose, onDone }: { fileId: stri
     if (!o.available) return " (épuisée)";
     if (o.delta === null) return "";
     const s = exchangeSplit(o.delta, suggest(o));
+    if (s.due > 0 && data?.goatDown) return " (prix à vérifier)";
     return s.due > 0 ? ` (+${fmtMoney(s.due, currency)} à payer)` : s.credit > 0 ? ` (−${fmtMoney(s.credit, currency)})` : " (même prix pour le client)";
   };
   const confirm = async () => {
@@ -67,7 +76,7 @@ export function ExchangeModal({ fileId, title, onClose, onDone }: { fileId: stri
       <div className="w-full max-w-lg space-y-3 rounded-xl bg-white p-4 shadow-xl dark:bg-slate-900">
         <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Changer en échange</h2>
         <p className="text-sm text-slate-700 dark:text-slate-300">{title}</p>
-        {!data && !error ? <p className="text-sm text-slate-500">Lecture des tailles…</p> : null}
+        {!data && !error ? <p className="text-sm text-slate-500">Lecture des tailles et des prix…</p> : null}
         {data ? (
           <>
             <p className="text-sm text-slate-700 dark:text-slate-300">
@@ -99,7 +108,7 @@ export function ExchangeModal({ fileId, title, onClose, onDone }: { fileId: stri
             )}
             {dearer ? (
               <div className="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
-                <DifferenceField delta={chosen.delta!} currency={currency} cost={chosen.cost} suggested={suggest(chosen)} value={pays} onChange={setPays} />
+                <DifferenceField delta={chosen.delta!} unsure={data.goatDown} currency={currency} cost={chosen.cost} suggested={suggest(chosen)} value={pays} onChange={setPays} />
                 <ByHandBox checked={hand} onChange={setByHand} />
               </div>
             ) : null}

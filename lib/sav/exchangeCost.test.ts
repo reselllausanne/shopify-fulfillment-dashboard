@@ -65,7 +65,8 @@ describe("purchaseCosts", () => {
   const sizes = [size("43", 459), size("45", 223), size("39", 352), size("38", 249, { available: false })];
 
   it("the 43 of #7901: read on GOAT now, with the size to order there; the 45 stays on StockX", async () => {
-    const costs = await purchaseCosts(shoe, sizes, later());
+    const { costs, goatDown } = await purchaseCosts(shoe, sizes, later());
+    expect(goatDown).toBe(false);
     expect(costs.get("v43")).toEqual({ source: "GOAT", chf: 206.97, stockxChf: 348.63, goatChf: 206.97, url: "https://goat.com/sneakers/shox", usd: 150, sizeUs: "9.5" });
     expect(costs.get("v45")).toMatchObject({ source: "StockX", chf: 156.1 });
     expect(costs.has("v39")).toBe(false);
@@ -84,7 +85,7 @@ describe("purchaseCosts", () => {
   });
 
   it("any doubt: GOAT is not said, StockX is", async () => {
-    const source = async () => (await purchaseCosts(shoe, [size("43", 459)], later())).get("v43")?.source;
+    const source = async () => (await purchaseCosts(shoe, [size("43", 459)], later())).costs.get("v43")?.source;
     expect(await source()).toBe("GOAT");
     goat.mockResolvedValueOnce(shox({ sku: "AV3595 401" }));
     expect(await source()).toBe("StockX"); // another colour
@@ -100,10 +101,32 @@ describe("purchaseCosts", () => {
     expect(await source()).toBe("StockX");
   });
 
+  it("GOAT too slow: said, never passed over; what it answers later serves the retry", async () => {
+    vi.useFakeTimers();
+    try {
+      let answer!: (v: unknown) => void;
+      goat.mockReturnValueOnce(new Promise((r) => (answer = r)));
+      const t = later();
+      const first = purchaseCosts(shoe, [size("43", 459)], t);
+      await vi.advanceTimersByTimeAsync(9100);
+      const slow = await first;
+      expect(slow.goatDown).toBe(true);
+      expect(slow.costs.get("v43")?.source).toBe("StockX");
+      answer(shox());
+      await vi.advanceTimersByTimeAsync(10);
+      const again = await purchaseCosts(shoe, [size("43", 459)], t + 11_000);
+      expect(again).toMatchObject({ goatDown: false });
+      expect(again.costs.get("v43")?.source).toBe("GOAT");
+      expect(goat).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("what we hold ourselves is not looked for elsewhere: nothing to buy", async () => {
     owned.mockResolvedValue({ gtins: new Set(), skus: new Set(["av3595-400-43"]) });
-    expect([...(await purchaseCosts(shoe, [size("43", 459), size("45", 223)], later())).keys()]).toEqual(["v45"]);
-    expect((await purchaseCosts({ title: "Fear of God Essentials Hoodie" }, [size("M", 129)], later())).size).toBe(0);
+    expect([...(await purchaseCosts(shoe, [size("43", 459), size("45", 223)], later())).costs.keys()]).toEqual(["v45"]);
+    expect((await purchaseCosts({ title: "Fear of God Essentials Hoodie" }, [size("M", 129)], later())).costs.size).toBe(0);
   });
 
   it("our own ids as SKU: the reference comes from the barcode", async () => {
@@ -115,7 +138,7 @@ describe("purchaseCosts", () => {
   it("everything down: cost unknown, never an error", async () => {
     precheck.mockRejectedValue(new Error("db"));
     goat.mockRejectedValue(new Error("down"));
-    expect((await purchaseCosts(shoe, [size("43", 459)], later())).size).toBe(0);
+    expect(await purchaseCosts(shoe, [size("43", 459)], later())).toEqual({ costs: new Map(), goatDown: true });
     expect(await purchaseCostOf("gid://shopify/ProductVariant/1")).toBeNull();
   });
 });
