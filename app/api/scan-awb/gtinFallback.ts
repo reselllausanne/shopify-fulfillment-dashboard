@@ -27,6 +27,7 @@ import { galaxusScanDisplayRecipient } from "@/lib/swissPostRecipient";
 import { expandGtinCandidates } from "@/lib/gtinCandidates";
 import { resolveShopifySkusForGtinCandidates } from "@/lib/shopifyGtinSkuResolve";
 import { searchLiveOpenShopifyLinesBySkus } from "@/lib/shopifyOpenOrdersBySku";
+import { lineIsScannedSize, loadScannedPair } from "@/lib/scannedPairSize";
 
 const DECATHLON_TERMINAL_STATES = new Set([
   "CANCELED",
@@ -325,6 +326,7 @@ async function loadShopifyGtinOrders(gtinCandidates: string[]): Promise<GtinOrde
   const expandedGtins = expandGtinCandidates(gtinCandidates);
   const skus = await resolveShopifySkusForGtinCandidates(gtinCandidates);
   if (skus.length === 0 && expandedGtins.length === 0) return [];
+  const pair = await loadScannedPair(gtinCandidates, skus);
 
   // Primary: live Admin open lines (includes Website-stock dropship with no OrderMatch).
   const liveLines =
@@ -342,6 +344,7 @@ async function loadShopifyGtinOrders(gtinCandidates: string[]): Promise<GtinOrde
   for (const live of liveLines) {
     const lineId = live.shopifyLineItemId;
     if (!lineId || rowsByLineId.has(lineId)) continue;
+    if (!lineIsScannedSize({ sku: live.shopifySku, size: live.sizeTitle, barcode: live.barcode, productName: live.productTitle }, pair)) continue;
     rowsByLineId.set(lineId, {
       channel: "shopify",
       // Prefer line-item id so fulfill works without an OrderMatch row.
@@ -397,6 +400,8 @@ async function loadShopifyGtinOrders(gtinCandidates: string[]): Promise<GtinOrde
         shopifyLineItemId: true,
         shopifySku: true,
         shopifyProductTitle: true,
+        shopifySizeEU: true,
+        localStockLot: { select: { gtin: true } },
         shopifyCreatedAt: true,
         shopifyCustomerFirstName: true,
         shopifyCustomerLastName: true,
@@ -426,6 +431,7 @@ async function loadShopifyGtinOrders(gtinCandidates: string[]): Promise<GtinOrde
       for (const m of matches) {
         const lineItemId = String(m.shopifyLineItemId ?? "").trim();
         if (!lineItemId || rowsByLineId.has(lineItemId)) continue;
+        if (!lineIsScannedSize({ sku: m.shopifySku, size: m.shopifySizeEU, barcode: m.localStockLot?.gtin, productName: m.shopifyProductTitle }, pair)) continue;
         if (!isShopifyOrderMatchFresh(m.shopifyCreatedAt)) continue;
         if (fulfilledOrderIds.has(m.shopifyOrderId)) continue;
         if (cancelledOrderIds.has(m.shopifyOrderId)) continue;
