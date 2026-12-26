@@ -958,6 +958,70 @@ describe("createAndOpenReturnFromFormData", () => {
     expect(mockShopifyGraphQL.mock.calls.some(([q]) => /^\s*mutation /m.test(String(q)))).toBe(false);
   });
 
+  describe("the SAV opens an exchange (2026-12-26)", () => {
+    const FLI = "gid://shopify/FulfillmentLineItem/77";
+    const VARIANT = "gid://shopify/ProductVariant/43";
+    const withExchange = (productTitle: string, price: string) => {
+      setupHappyPathGraphqlMocks({ countryCode: "CH" });
+      const usual = mockShopifyGraphQL.getMockImplementation()!;
+      mockShopifyGraphQL.mockImplementation(async (query: string, variables: any) => {
+        if (query.includes("query ExchangeVariantSnapshot")) return { data: { productVariant: { id: VARIANT, sku: "SKU-43", displayName: `${productTitle} - 43`, title: "43", price, product: { id: "gid://shopify/Product/9", title: productTitle } } } };
+        if (query.includes("ReturnReasonDefinitions")) return { data: { returnReasonDefinitions: { nodes: variables.handles.map((handle: string) => ({ id: `gid://shopify/ReturnReasonDefinition/${handle}`, handle, deleted: false })) } } };
+        if (query.includes("mutation CustomerExchangeReturnCreate"))
+          return { data: { returnCreate: { return: { id: "gid://shopify/Return/50", name: "#1234-R1", status: "OPEN", order: { id: "gid://shopify/Order/1", name: "#1234" }, returnLineItems: { nodes: [{ id: "r1", quantity: 1, processableQuantity: 1 }] }, exchangeLineItems: { nodes: [{ id: "e1", quantity: 1, processableQuantity: 1, variantId: VARIANT }] }, reverseFulfillmentOrders: { nodes: [{ id: "gid://shopify/ReverseFulfillmentOrder/88" }] } }, userErrors: [] } } };
+        return usual(query, variables);
+      });
+      prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+      process.env.SWISS_POST_FRANKING_LICENSE = "60000000";
+    };
+    const open = (over: Record<string, unknown> = {}) =>
+      createAndOpenReturnFromFormData(
+        { orderNumber: "1234", reason: "SIZE_CHANGE", details: "", intent: "exchange", items: [{ fulfillmentLineItemId: FLI, quantity: 1, reason: "SIZE_CHANGE", replacementVariantId: VARIANT }], ...over },
+        { publicBaseUrl: "https://solution.resell-lausanne.ch", staffMode: true, labelMode: "standard_license", mailCase: "exchange" }
+      );
+    const createCall = () => mockShopifyGraphQL.mock.calls.find(([q]) => String(q).includes("mutation CustomerExchangeReturnCreate"));
+
+    it("with the size chosen: a real Shopify exchange, bought once the return is checked, prepaid label, one mail that names the new article", async () => {
+      withExchange("Nike Dunk", "115.00");
+      await open();
+      expect(createCall()?.[1].returnInput.exchangeLineItems).toEqual([expect.objectContaining({ variantId: VARIANT, quantity: 1 })]);
+      const row = prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)![0].create;
+      expect(row).toMatchObject({ returnReasonCode: "EXCHANGE", returnReasonLabel: "Échange de taille", localStatus: "pending_receipt" });
+      expect(row.rawJson.customerExchange).toMatchObject({ intent: "exchange", state: "waiting_return", openedBy: "staff", lines: [expect.objectContaining({ replacementVariantId: VARIANT })] });
+      const mail = mockSendReturnMail.mock.calls.at(-1)![1];
+      expect(mail.textBody).toContain("Nike Dunk - 43");
+      expect(mockGenerateShopifyReturnLabel.mock.calls.at(-1)?.[0].frankingLicenseOverride).toBe("60000000");
+    });
+
+    it("another model: said on the file and in the mail", async () => {
+      withExchange("Nike Shox TL", "115.00");
+      await open({ reason: "STYLE" });
+      expect(prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)![0].create.returnReasonLabel).toBe("Échange contre un autre modèle");
+      expect(mockSendReturnMail.mock.calls.at(-1)![1].textBody).not.toMatch(/nouvelle taille|neue Grösse|new size/);
+    });
+
+    it("size not known yet: opened as a return with the exchange mail, turned into an exchange later on its file", async () => {
+      withExchange("Nike Dunk", "115.00");
+      await open({ items: [{ fulfillmentLineItemId: FLI, quantity: 1, reason: "SIZE_CHANGE" }] });
+      expect(createCall()).toBeUndefined();
+      expect(mockShopifyGraphQL.mock.calls.some(([q]) => String(q).includes("mutation ReturnRequestCreate"))).toBe(true);
+    });
+  });
+
+  it("store credit without the CHF 10 (size or model changed by the customer himself): kept on the file, not promised in the mail", async () => {
+    process.env.SWISS_POST_FRANKING_LICENSE = "60000000";
+    setupHappyPathGraphqlMocks({ countryCode: "CH", expectedReason: "STYLE" });
+    prismaMock.marketplaceReturn.upsert.mockResolvedValue({});
+    const go = (storeCreditBonus: boolean) =>
+      createAndOpenReturnFromFormData({ orderNumber: "1234", reason: "STYLE", details: "", refundChoice: "store_credit" }, { publicBaseUrl: "https://solution.resell-lausanne.ch", staffMode: true, labelMode: "standard_license", storeCreditBonus });
+    await go(false);
+    expect(prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)![0].create.rawJson.form).toMatchObject({ storeCreditBonus: false, refundChoice: "store_credit" });
+    expect(mockSendReturnMail.mock.calls.at(-1)![1].textBody).not.toMatch(/10\.00/);
+    await go(true);
+    expect(prismaMock.marketplaceReturn.upsert.mock.calls.at(-1)![0].create.rawJson.form).not.toHaveProperty("storeCreditBonus");
+    expect(mockSendReturnMail.mock.calls.at(-1)![1].textBody).toMatch(/10\.00/);
+  });
+
   it("labelMode standard_license uses the shipping franking license", async () => {
     setupHappyPathGraphqlMocks();
     prismaMock.marketplaceReturn.upsert.mockResolvedValue({});

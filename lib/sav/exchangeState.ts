@@ -115,7 +115,7 @@ export function exchangeWord(ex: ExchangeInfo, file: { localStatus: string; insp
       const step = releaseStep({ localStatus: file.localStatus, inspectionCondition: file.inspectionCondition, exchange: ex });
       if (step === "sav_decides") return `Échange vers ${size} bloqué : la paire revenue n'est pas en bon état. À la SAV de décider (échanger quand même, rembourser avec retenue, ou refuser).`;
       if (step === "release") return `Échange vers ${size} : paire contrôlée ok, validation en cours.`;
-      return `Échange vers ${size} : la nouvelle taille sera achetée dès que la paire revenue est contrôlée ok à l'entrepôt.${money}`;
+      return `Échange vers ${size} : acheté dès que la paire revenue est contrôlée ok à l'entrepôt.${money}`;
     }
   }
 }

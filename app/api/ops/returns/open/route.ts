@@ -48,9 +48,11 @@ export async function POST(request: Request) {
         reason: String(body?.reason ?? "OTHER").trim().toUpperCase() || "OTHER",
         details: String(body?.details ?? "").trim() || "Retour ouvert par le SAV.",
         items,
+        // Every article has its replacement: a real exchange, bought by itself once the return is checked.
+        ...(customerChoice === "exchange" ? { intent: "exchange" } : {}),
         ...(customerChoice === "store_credit" ? { refundChoice: "store_credit" } : customerChoice === "card" ? { refundChoice: "original_payment" } : {}),
       },
-      { publicBaseUrl, staffMode: true, labelMode, restockingFeePercent, ...(customerChoice === "exchange" ? { mailCase: "exchange" as const } : {}) },
+      { publicBaseUrl, staffMode: true, labelMode, restockingFeePercent, storeCreditBonus: body?.storeCreditBonus !== false, ...(customerChoice === "exchange" ? { mailCase: "exchange" as const } : {}) },
     );
     return NextResponse.json({ ok: true, ...result });
   } catch (error) {

@@ -35,6 +35,8 @@ Décidée par Théo « pour de bon ». Ne cite plus jamais l'ancienne règle (5 
 - 14 jours après la livraison, article non porté, dans sa boîte. Tout est retournable, soldes et articles chers compris (Théo, 2026-12-23).
 - Remboursement sur le moyen de paiement : montant intégral, le client paie son étiquette de retour (env. 7 CHF à la Poste).
 - Avoir (crédit boutique) : montant payé + 10 CHF, étiquette de retour offerte.
+- Il veut une autre taille ou un autre modèle mais préfère recommander lui-même : avoir au prix payé, sans les 10 CHF (Théo, 2026-12-26).
+- Échange contre un autre modèle : possible aussi, choisi en ouvrant le retour (recherche par nom ou référence), mêmes règles de prix.
 - Échange de taille : gratuit, étiquette de retour offerte. Différence de prix de moins de 20 CHF offerte ; 20 CHF ou plus : facturée après le contrôle de la paire.
 - Client dans l'UE : remboursement intégral ; l'avoir a aussi ses + 10 CHF.
 - Erreur de notre part (mauvais article, défaut) : étiquette à nos frais, remboursement intégral ou échange.

@@ -683,6 +683,11 @@ export type CreateReturnOptions = {
    * only a defect / wrong article waits for the SAV.
    */
   autoAcceptVoluntary?: boolean;
+  /**
+   * Staff only: store credit without the CHF 10 (Théo, 2026-12-26). A customer who changes size or model and picks it
+   * himself on the shop gets what he paid. Kept on the file: the refund and the mails follow it.
+   */
+  storeCreditBonus?: boolean;
   /** Staff only: which mail the customer gets (e.g. "exchange" when the SAV opens the return for a size exchange). */
   mailCase?: import("@/lib/sav/returnMail").ReturnMailCase;
   /**
@@ -1452,7 +1457,12 @@ export async function createAndOpenReturnFromFormData(
     validated.details
   );
 
-  const isCustomerExchange = !staffMode && validated.intent === "exchange";
+  // The SAV opens an exchange the same way as the customer, once the replacement is chosen for every article. An
+  // exchange whose size is not known yet is opened as a return, and turned into an exchange on its file later.
+  const isCustomerExchange =
+    validated.intent === "exchange" &&
+    (!staffMode || (validated.requestedItems.length > 0 && validated.requestedItems.every((item) => item.replacementVariantId)));
+  const creditBonus = !(staffMode && options.storeCreditBonus === false);
   // A voluntary return asked on the portal is accepted at once (Théo, 2026-12-23, against his rule of 12-14): the
   // customer already chose everything, and money only moves after the warehouse check. A defect or a wrong article
   // stays a request for the SAV: that reason gives the prepaid label, so it is checked by a person first.
@@ -1490,6 +1500,9 @@ export async function createAndOpenReturnFromFormData(
   let nativeReverseFulfillmentOrderId: string | null = null;
   /** What the shop offered on the exchange lines (under 20 more per pair). */
   let nativeExchangeLinesOffered = 0;
+  /** What the customer gets instead, in words, and whether it is another article than the one he sends back. */
+  const replacementTitles: string[] = [];
+  let anotherModel = false;
   let nativeExchangeResult:
     | Awaited<
         ReturnType<
@@ -1520,6 +1533,8 @@ export async function createAndOpenReturnFromFormData(
         );
       }
       const snap = await snapshotReplacementVariant(replacementVariantId);
+      if (snap.title) replacementTitles.push(snap.title);
+      if (snap.productTitle && entry.line.title && snap.productTitle.trim().toLowerCase() !== entry.line.title.trim().toLowerCase()) anotherModel = true;
       const displayPaid = entry.line.unitAmount;
       const shopifyPaid = entry.line.shopifyPaidUnitAmount;
       const discountPerUnit =
@@ -1572,7 +1587,7 @@ export async function createAndOpenReturnFromFormData(
         : feePercent > 0
           ? { percentage: feePercent }
           : undefined;
-    const choiceNote = validated.refundChoice ? refundChoiceNote(validated.refundChoice) : null;
+    const choiceNote = validated.refundChoice ? refundChoiceNote(validated.refundChoice, creditBonus) : null;
     const returnLineItems = selectedLines.map((entry) => ({
       fulfillmentLineItemId: entry.line.fulfillmentLineItemId,
       quantity: entry.quantity,
@@ -1798,10 +1813,10 @@ export async function createAndOpenReturnFromFormData(
           prepaid,
           trackingNumber: made?.trackingNumber ?? null,
           amount: sayAmount ? Number(gross.toFixed(2)) : null,
-          bonus: kind === "store_credit" && bonusOk ? RETURN_FEE_POLICY.storeCreditBonusFlat : 0,
+          bonus: kind === "store_credit" && bonusOk && creditBonus ? RETURN_FEE_POLICY.storeCreditBonusFlat : 0,
           currency,
           exchange: isCustomerExchange
-            ? { due: priceDifferenceDue, offered: Number(nativeExchangeLinesOffered.toFixed(2)), credit: priceCreditDue }
+            ? { due: priceDifferenceDue, offered: Number(nativeExchangeLinesOffered.toFixed(2)), credit: priceCreditDue, newItems: replacementTitles, anotherModel }
             : null,
           euReturn: euDelivery,
         },
@@ -1966,6 +1981,8 @@ export async function createAndOpenReturnFromFormData(
         comment: customerEmailComment,
         labelMode,
         restockingFeePercent: feePercent ?? null,
+        refundChoice: validated.refundChoice ?? null,
+        ...(creditBonus ? {} : { storeCreditBonus: false }),
       },
       swissPost: label?.swissResponse ?? null,
       lineItems: receiptLineItems,
@@ -1988,7 +2005,11 @@ export async function createAndOpenReturnFromFormData(
         ? "EXCHANGE"
         : String(validated.reason).toUpperCase(),
       returnReasonLabel: isCustomerExchange
-        ? "Échange client"
+        ? anotherModel
+          ? "Échange contre un autre modèle"
+          : staffMode
+            ? "Échange de taille"
+            : "Échange client"
         : mapReasonLabel(validated.reason),
       miraklStatus: approvedReturn.status,
       localStatus: "pending_receipt",

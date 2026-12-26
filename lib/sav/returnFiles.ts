@@ -57,6 +57,10 @@ export type SavReturnFile = {
    * so the refund goes through the order itself (refundCreate), in full, never through returnProcess.
    */
   undeliverable: boolean;
+  /** That parcel left again (lib/outboundTracking/resent.ts): the file is over, this is the number the customer has. */
+  resent: { trackingNumber: string } | null;
+  /** False: the SAV opened this return for store credit without the CHF 10 (size or model changed by the customer himself). */
+  creditBonus: boolean;
   /** A size exchange (lib/sav/exchangeState.ts): where it stands, in words. Null: a plain return. */
   exchange: { state: ExchangeState; word: string; sizes: string[]; forced: boolean } | null;
 };
@@ -94,6 +98,9 @@ export const RETURN_WORDS: Record<string, string> = {
   missing_on_shopify: "introuvable sur Shopify, à remettre à plat",
 };
 
+/** A parcel that came back undelivered, then left again: not a return. */
+export const RESENT_WORD = "colis revenu, renvoyé au client";
+
 /** Said wherever the window is counted from the file date because the request date is not known. */
 export const REQUEST_DATE_UNKNOWN = "date de demande inconnue, date du dossier utilisée";
 
@@ -107,7 +114,7 @@ export function returnRequestDate(file: Pick<SavReturnFile, "requestedAt" | "cre
  * A defect or a wrong article takes no fee; an undelivered parcel is paid back in full (lib/sav/returnFees.ts).
  */
 export function quoteReturnFile(
-  file: Pick<SavReturnFile, "items" | "deliveredAt" | "requestedAt" | "createdAt"> & Partial<Pick<SavReturnFile, "reasonCode" | "undeliverable">>,
+  file: Pick<SavReturnFile, "items" | "deliveredAt" | "requestedAt" | "createdAt"> & Partial<Pick<SavReturnFile, "reasonCode" | "undeliverable" | "creditBonus">>,
   order: { currency: string; countryCode: string | null }
 ): ReturnRefundQuote {
   return quoteReturnRefund({
@@ -116,7 +123,7 @@ export function quoteReturnFile(
     deliveredAt: file.deliveredAt,
     requestedAt: returnRequestDate(file).at,
     countryCode: order.countryCode,
-    policy: feePolicyFor({ reasonCode: file.reasonCode ?? null, undeliverable: file.undeliverable ?? false }),
+    policy: feePolicyFor({ reasonCode: file.reasonCode ?? null, undeliverable: file.undeliverable ?? false, creditBonus: file.creditBonus ?? null }),
   });
 }
 
@@ -235,7 +242,7 @@ export function toReturnFile(row: ReturnRow, lines: SavLine[], fallbackCurrency 
   return {
     id: row.id,
     name: raw.return?.name ? String(raw.return.name) : null,
-    status: RETURN_WORDS[row.localStatus] ?? row.localStatus,
+    status: raw.resent?.trackingNumber ? RESENT_WORD : (RETURN_WORDS[row.localStatus] ?? row.localStatus),
     localStatus: row.localStatus,
     createdAt: new Date(row.createdAt).toISOString(),
     requestedAt: isoOrNull(raw.return?.createdAt),
@@ -249,6 +256,8 @@ export function toReturnFile(row: ReturnRow, lines: SavLine[], fallbackCurrency 
     inspection: inspection.condition ? { condition: String(inspection.condition), restocked: inspection.restocked === true, note: inspection.note ? String(inspection.note) : null } : null,
     refund: refundAmount !== undefined && refundAmount !== null ? { method: String(refund.method ?? (legacyCredit.amount !== undefined ? "store_credit" : "original")), amount: num(refundAmount) } : null,
     undeliverable: isUndeliverableReturnRow(row),
+    resent: raw.resent?.trackingNumber ? { trackingNumber: String(raw.resent.trackingNumber) } : null,
+    creditBonus: obj(raw.form).storeCreditBonus !== false,
     exchange: exchangeFile(raw, row.localStatus, inspection.condition ? String(inspection.condition) : null),
   };
 }

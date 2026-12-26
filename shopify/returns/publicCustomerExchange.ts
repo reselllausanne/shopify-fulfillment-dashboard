@@ -416,6 +416,7 @@ export async function snapshotReplacementVariant(variantId: string) {
       data.productVariant.title ??
       data.productVariant.product?.title ??
       null,
+    productTitle: data.productVariant.product?.title ?? null,
     unitPrice: Number.isFinite(priceRaw) ? priceRaw : null,
   };
 }
