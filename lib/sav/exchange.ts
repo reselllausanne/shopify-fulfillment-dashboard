@@ -305,8 +305,10 @@ export type ExchangeOption = {
   delta: number | null;
   /** False: sold out on the site, so nowhere to buy it at our price. Shown, not offered. */
   available: boolean;
-  /** What it really costs us, when known: the amount proposed to the customer follows it. */
+  /** What it costs us on StockX, when known: the amount proposed to the customer follows it. */
   cost: PurchaseCost | null;
+  /** Far dearer on StockX, or not to be had there: GOAT is looked at once the size is picked. */
+  dear: boolean;
 };
 
 export type ExchangeOptions = {
@@ -337,14 +339,14 @@ export async function exchangeOptions(fileId: string): Promise<ExchangeOptions> 
       const size = (v.selectedOptions ?? []).map((o) => o.value).filter(Boolean).join(" / ") || v.title || v.sku || v.id;
       return { variantId: v.id, sku: v.sku ?? null, size, price, delta: price !== null && paid !== null ? money(price - paid) : null, available: v.availableForSale !== false, barcode: v.barcode ?? null, optionLabel: size };
     });
-  const costs = await purchaseCosts({ title: li.title, paid }, options);
+  const { costs, dear } = await purchaseCosts({ title: li.title, paid }, options);
   const reason = String(lines[0].returnReasonDefinition?.handle ?? "");
   const sorted = sortSizesForExchange(options, li.variantTitle, reason === "too-small" ? "SIZE_TOO_SMALL" : reason === "too-big" ? "SIZE_TOO_LARGE" : null);
   return {
     fileId,
     orderName: ret.order.name,
     current: { title: li.title ?? "Article", size: li.variantTitle, paid, currency: paidRaw?.currencyCode ?? row.currency ?? "CHF" },
-    options: sorted.map(({ optionLabel: _o, barcode: _b, ...rest }) => ({ ...rest, cost: costs.get(rest.variantId) ?? null })),
+    options: sorted.map(({ optionLabel: _o, barcode: _b, ...rest }) => ({ ...rest, cost: costs.get(rest.variantId) ?? null, dear: dear.has(rest.variantId) })),
   };
 }
 

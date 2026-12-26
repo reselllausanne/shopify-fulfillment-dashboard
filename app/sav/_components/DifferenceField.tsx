@@ -9,7 +9,7 @@ import { fmtMoney } from "./ui";
  * échange » and « Ouvrir un retour »). `value` null: untouched, the amount proposed from our real cost, or the whole
  * difference when that cost is not known.
  */
-export function DifferenceField({ delta, currency = "CHF", cost, suggested, value, onChange }: { delta: number; currency?: string; cost: PurchaseCost | null; suggested: number | null; value: string | null; onChange: (v: string | null) => void }) {
+export function DifferenceField({ delta, currency = "CHF", unsure = false, cost, suggested, value, onChange }: { delta: number; currency?: string; /** GOAT did not answer. */ unsure?: boolean; cost: PurchaseCost | null; suggested: number | null; value: string | null; onChange: (v: string | null) => void }) {
   const id = useId();
   const pays = typedCustomerPays(value, delta, suggested);
   const split = exchangeSplit(delta, pays ?? null);
@@ -39,6 +39,10 @@ export function DifferenceField({ delta, currency = "CHF", cost, suggested, valu
       </div>
       {pays === undefined ? (
         <p className="text-xs text-red-700 dark:text-red-300">Un montant entre 0 et {delta.toFixed(2)}.</p>
+      ) : unsure && split.due > 0 ? (
+        <p className="rounded-md border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
+          GOAT n&apos;a pas répondu : cette taille y est peut-être moins chère. Ne donne pas encore ce prix au client, choisis une autre taille puis celle-ci dans une minute.
+        </p>
       ) : cost ? (
         <>
           <p className="text-sm font-medium">{sayToCustomer(split.due, currency)}.</p>

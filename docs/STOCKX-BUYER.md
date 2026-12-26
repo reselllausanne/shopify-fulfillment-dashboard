@@ -70,7 +70,7 @@ size; KicksDB `/goat/products` only when `STX_DATA_SOURCE` is not `pckt`) gives 
 `(ask + GOAT_SHIP_USD) * GOAT_USD_CHF * (1 + GOAT_IMPORT_VAT) + GOAT_IMPORT_FEE_CHF` (defaults 50 USD,
 the dollar of the day from the ECB, 8.1 %, 20 CHF: Théo's rule 2026-12-21; the dollar was fixed at 0.80 until
 2026-12-26). This catalog carries American prices, about 19 % above what GOAT asks for Switzerland: the exchange screens
-of the SAV read GOAT live for Switzerland instead (`lib/sav/exchangeCost.ts`), the buyer's alert does not yet. If it beats the StockX all-in by
+of the SAV read GOAT live for Switzerland instead, only for the size picked and only when StockX is far too dear (`lib/sav/exchangeCost.ts`), the buyer's alert does not yet. If it beats the StockX all-in by
 `GOAT_MIN_SAVING_CHF` (30) and `GOAT_MIN_SAVING_PCT` (12%): Slack alert, StockX buy of that pair
 pauses `GOAT_HOLD_MINUTES` (30), then resumes by itself. `buyer_hold` blocks it for good.
 The buyer never buys on GOAT.

@@ -307,7 +307,7 @@ function NewReturn() {
   const canNext =
     (step === 0 && !!lookup && items.length > 0) ||
     (step === 1 && selected.length > 0 && selected.every((it) => reasons[it.fulfillmentLineItemId])) ||
-    (step === 2 && (!exchange || later || (replaced && selected.every((it) => customerPays(it) !== undefined))));
+    (step === 2 && (!exchange || later || (replaced && selected.every((it) => customerPays(it) !== undefined && !replacements[it.fulfillmentLineItemId]?.checking))));
 
   const submit = async () => {
     if (!lookup || submitting) return;
@@ -597,6 +597,8 @@ function NewReturn() {
                       setPays((p) => ({ ...p, [id]: null }));
                       setByHand(null);
                     };
+                    /** GOAT's answer, unless another size was picked meanwhile. */
+                    const checked = (r: Replacement) => setReplacementsState((p) => (p[id]?.variantId === r.variantId && p[id].checking ? { ...p, [id]: r } : p));
                     return (
                       <div key={id} className="grid gap-2">
                         <Label className="block">
@@ -609,9 +611,9 @@ function NewReturn() {
                           </span>
                         </Label>
                         {choice === "exchange_size" ? (
-                          <SizePicker variantId={it.variantId} title={it.title} paid={it.unitAmount} currentSize={sizeOf(it)} value={replacements[id] ?? null} onPick={pick} />
+                          <SizePicker variantId={it.variantId} title={it.title} paid={it.unitAmount} currentSize={sizeOf(it)} value={replacements[id] ?? null} onPick={pick} onChecked={checked} />
                         ) : (
-                          <ModelPicker paid={it.unitAmount} currentSize={sizeOf(it)} value={replacements[id] ?? null} onPick={pick} />
+                          <ModelPicker paid={it.unitAmount} currentSize={sizeOf(it)} value={replacements[id] ?? null} onPick={pick} onChecked={checked} />
                         )}
                         {replacements[id] && (
                           <p className="text-sm">
@@ -619,7 +621,8 @@ function NewReturn() {
                             {replacements[id].title}, {replacements[id].size} : {dearer(it) !== null ? `${chf(dearer(it)!)} de plus sur le site` : deltaWords(it.unitAmount, replacements[id].price)}
                           </p>
                         )}
-                        {dearer(it) !== null && <DifferenceField delta={dearer(it)!} cost={costOf(it)} suggested={suggest(it)} value={pays[id] ?? null} onChange={(v) => setPays((p) => ({ ...p, [id]: v }))} />}
+                        {replacements[id]?.checking && <p className="text-sm text-muted-foreground">Bien plus chère sur StockX : on regarde sur GOAT, quelques secondes…</p>}
+                        {dearer(it) !== null && !replacements[id]?.checking && <DifferenceField delta={dearer(it)!} unsure={replacements[id]?.unsure} cost={costOf(it)} suggested={suggest(it)} value={pays[id] ?? null} onChange={(v) => setPays((p) => ({ ...p, [id]: v }))} />}
                       </div>
                     );
                   })}
