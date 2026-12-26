@@ -1939,6 +1939,10 @@ export async function createAndOpenReturnFromFormData(
         countryCode,
       },
       customerExchange: customerExchangePayload,
+      // Who told the customer (our mail, or Shopify's as fallback): the SAV sees it without opening Postmark.
+      acceptedMail: label
+        ? { by: ourMail.sent ? "shop" : "shopify", at: new Date().toISOString(), reason: ourMail.reason ?? null }
+        : null,
       // Request date from the returnRequest payload (the approve payload has none): the 14-day window counts to it.
       return: { ...approvedReturn, createdAt: requestedReturn.createdAt ?? null },
       reverseFulfillmentOrderId,
