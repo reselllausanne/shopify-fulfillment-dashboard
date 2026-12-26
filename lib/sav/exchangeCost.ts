@@ -1,7 +1,8 @@
 import { prisma } from "@/app/lib/prisma";
 import { shopifyGraphQL } from "@/lib/shopifyAdmin";
-import { precheckStockxBuyability } from "@/lib/stockxAutoCheckout/precheckAvailability";
+import { isStockxAutoBuyExcluded, precheckStockxBuyability } from "@/lib/stockxAutoCheckout/precheckAvailability";
 import { fetchGoatProducts, goatAllInChf, goatAskIn, goatCostModelFromEnv, goatStyleId, pickGoatProduct, type GoatCostModel, type GoatProduct } from "@/lib/stockxBuyer/goatWatch";
+import { loadOwnedStockIndex, ownedStockBlocks } from "@/lib/stockxBuyer/ownedStock";
 import type { PurchaseCost } from "@/shopify/returns/exchangeOffer";
 
 /**
@@ -75,10 +76,15 @@ const soft = async <T>(what: string, run: () => Promise<T | null>): Promise<T | 
   }
 };
 
-/** The sizes of one article, by variant id. A size neither place has, or not for sale on the site, is left out. */
+/**
+ * The sizes of one article, by variant id. Left out: a size neither place has, one not for sale on the site, and what
+ * we hold ourselves (Essentials, Alo…): it leaves from our shelves, there is nothing to buy.
+ */
 export async function purchaseCosts(article: { title: string | null; slug?: string | null }, sizes: SizeToPrice[], now: number = Date.now()): Promise<Map<string, PurchaseCost>> {
   const out = new Map<string, PurchaseCost>();
-  const wanted = sizes.filter((s) => s.available !== false && s.size && s.price !== null && s.price > 0);
+  const owned = await soft("own stock", loadOwnedStockIndex);
+  const ours = (s: SizeToPrice) => isStockxAutoBuyExcluded({ title: article.title, sku: s.sku }).excluded || Boolean(owned && ownedStockBlocks(owned, { gtin: s.barcode, sku: s.sku }));
+  const wanted = sizes.filter((s) => s.available !== false && s.size && s.price !== null && s.price > 0 && !ours(s));
   if (!wanted.length) return out;
   const model = goatCostModelFromEnv();
   const styleId = await soft("reference", () => styleIdOf(wanted));
