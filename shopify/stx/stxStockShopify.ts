@@ -12,6 +12,7 @@
  *   - it is not price_locked and not an admin-only product.
  * Physical locations are never touched; unmatched / ambiguous sizes are skipped.
  */
+import { isHiddenStxVariant } from "@/galaxus/stx/variantPriceLanes";
 import crypto from "node:crypto";
 
 import { prisma } from "@/app/lib/prisma";
@@ -150,8 +151,9 @@ export function liveVariantsFromPayload(payload: any): LiveStxVariant[] {
       if (type === "eu") add(eu, entry?.size);
       else if (type === "us m" || type === "us") add(primary, entry?.size);
     }
-    // Only lanes the buyer can purchase from count as stock (never express_nextday / unknown).
-    const lanes = (Array.isArray(v?.prices) ? v.prices : []).filter(
+    // Only lanes the buyer can purchase from count as stock (never express_nextday / unknown),
+    // and never the leftover asks of a size StockX hides.
+    const lanes = (Array.isArray(v?.prices) && !isHiddenStxVariant(v) ? v.prices : []).filter(
       (p: any) => Number(p?.asks) > 0 && isStxBuyableLaneType(p?.type)
     );
     const asks = lanes.reduce((sum: number, p: any) => sum + Number(p.asks), 0);

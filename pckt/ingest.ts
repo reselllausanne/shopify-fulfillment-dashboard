@@ -10,6 +10,7 @@
  * scheduling, `stockChangedAt` for the Python consumer). Shopify prices are published by
  * scripts/shopify-price-publish-cron.sh, so the per-size inline push stays off.
  */
+import { isHiddenStxVariant } from "@/galaxus/stx/variantPriceLanes";
 import { prisma } from "@/app/lib/prisma";
 import { upsertKickdbProductPayload, type KickdbUpsertResult } from "@/galaxus/kickdb/upsertProduct";
 import { pcktClient, PcktNotFoundError } from "./client";
@@ -197,8 +198,9 @@ export async function ingestPcktPricesForProducts(
         const merged = {
           ...applyLanesToCompatPayload(existing as Record<string, unknown>, lanes, tickAt),
           price_rule: PCKT_PRICE_RULE,
+          hidden_sizes_dropped: true,
         };
-        if (skipUnchanged && !needsPriceRuleRewrite(existing, merged) && compatAskSignature(existing) === compatAskSignature(merged)) {
+        if (skipUnchanged && !needsPriceRuleRewrite(existing, merged) && !needsHiddenSizeRewrite(existing, merged) && compatAskSignature(existing) === compatAskSignature(merged)) {
           unchangedIds.push(productId);
           return;
         }
@@ -246,6 +248,16 @@ export function needsPriceRuleRewrite(existing: unknown, merged: unknown): boole
   return variants.some(
     (v) => Array.isArray(v.prices) && (v.prices as Array<Record<string, unknown>>).some((r) => String(r.type ?? "").startsWith("express"))
   );
+}
+
+/**
+ * Stored before hidden sizes were refused and still has asks on one: rewritten once so the
+ * size goes to stock 0 even though its asks did not move.
+ */
+export function needsHiddenSizeRewrite(existing: unknown, merged: unknown): boolean {
+  if ((existing as any)?.hidden_sizes_dropped === true) return false;
+  const variants = Array.isArray((merged as any)?.variants) ? ((merged as any).variants as Array<Record<string, unknown>>) : [];
+  return variants.some((v) => isHiddenStxVariant(v) && Number(v.total_asks ?? 0) > 0);
 }
 
 /**

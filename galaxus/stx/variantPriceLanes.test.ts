@@ -324,3 +324,19 @@ describe("isStxMarketplacePublishableDeliveryType", () => {
     ).toBe(true);
   });
 });
+
+describe("hidden StockX sizes", () => {
+  const prices = [
+    { type: "standard", price: 31, asks: 2 },
+    { type: "express_shipped", price: 31, asks: 2 },
+  ];
+
+  it("never prices a size StockX hides, whatever asks are left on it", () => {
+    expect(buildStxDualPriceFields({ prices, hidden: true }, {}, "Jordan 4 Retro Vivid Sulfur (Women's)")).toBeNull();
+  });
+
+  it("keeps the same size when it is visible or carries no flag", () => {
+    expect(buildStxDualPriceFields({ prices, hidden: false }, {}, "Jordan 4")?.stock).toBe(2);
+    expect(buildStxDualPriceFields({ prices }, {}, "Jordan 4")?.stock).toBe(2);
+  });
+});
