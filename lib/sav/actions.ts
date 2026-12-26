@@ -366,15 +366,15 @@ async function planReturnRefund(args: {
   const quote = quoteReturnFile(ret, { currency: order.currency, countryCode: country });
   const asked = returnRequestDate(ret);
   const already = args.done.some((d) => d.action === "RETURN_REFUND" && journalReturnId(d.result) === ret.id);
+  // The amount typed in the window: it replaces the rule's (a deduction on a worn pair, a price the order does not give).
+  const typed = admin && input.amount !== null && input.amount !== undefined && Number.isFinite(Number(input.amount)) && Number(input.amount) > 0 ? round2(Number(input.amount)) : null;
   let authorization: Authorization = already
     ? { ok: false, reason: "Ce retour a déjà été remboursé depuis la fiche." }
-    : authorizeReturnRefund({ role: args.role, file: ret, quote, agreements: args.agreements, method, totalRefunded: order.totalRefunded, currency: order.currency });
+    : authorizeReturnRefund({ role: args.role, file: ret, quote, agreements: args.agreements, method, totalRefunded: order.totalRefunded, currency: order.currency, typedAmount: typed });
   // Store credit goes to the customer's account: an order without one cannot take it.
   if (authorization.ok && method === "STORE_CREDIT" && !file.customer.id) {
     authorization = { ok: false, reason: "Cette commande n'a pas de compte client : un avoir n'est pas possible. Rembourser sur la carte, ou voir avec Théo." };
   }
-  // Théo's own amount, typed in the window: it replaces the rule's (a deduction on a worn pair, a price the order does not give).
-  const typed = admin && input.amount !== null && input.amount !== undefined && Number.isFinite(Number(input.amount)) && Number(input.amount) > 0 ? round2(Number(input.amount)) : null;
   const cap = authorization.ok && authorization.maxAmount !== undefined ? authorization.maxAmount : null;
   const capAt = (n: number) => (cap !== null ? Math.min(n, cap) : n);
   const money = (n: number) => `${n.toFixed(2)} ${order.currency}`;
@@ -728,7 +728,7 @@ export function createSavActions(deps: SavActionDeps) {
         summary.push(`« ${line!.title}${line!.size ? ` (${line!.size})` : ""} » est retiré de la commande. Le reste de la commande continue.`);
         summary.push(amount > 0 ? `${amount.toFixed(2)} ${order.currency} sont remboursés (la livraison n'est pas remboursée).` : "Rien à rembourser pour cette ligne.");
       }
-      if (line && (line.stage === "BOUGHT" || line.stage === "ARRIVED")) summary.push("La paire déjà achetée pour ce client reste chez nous : Théo est prévenu automatiquement.");
+      if (line && (line.stage === "BOUGHT" || line.stage === "ARRIVED")) summary.push("La paire déjà achetée pour ce client reste chez nous et entre dans notre stock : rien d'autre à faire.");
     }
     if (amount > 0) summary.push("Un remboursement ne peut pas être repris une fois lancé.");
     const shippingItem = { label: `Livraison${file.shippingTitle ? ` (${file.shippingTitle})` : ""}`, quantity: 1, amount: round2(order.shippingPaid) };

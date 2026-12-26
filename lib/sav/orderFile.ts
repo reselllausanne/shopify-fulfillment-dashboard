@@ -14,7 +14,8 @@ function beforeAutoRefund(orderCreatedAt: string | null | undefined): boolean {
   return !Number.isFinite(t) || t < since.getTime();
 }
 import { toReturnFile, type SavReturnFile } from "./returnFiles";
-import { assessOrder, type SavAssessment, type SavLine, type SavOrder } from "./rules";
+import { savDecidesAloneNow } from "./actionRules";
+import { assessOrder, settledBySav, type SavAssessment, type SavLine, type SavOrder } from "./rules";
 
 export { isServiceLine, lineStage, toOrderSearch };
 
@@ -155,6 +156,8 @@ export async function loadOrderFiles(input: string, opts: { now?: Date; customer
     if (m && e.emailedAt) autoRefundByLine.set(numericId(String(m.shopifyLineItemId)), autoRefundDue(e.emailedAt).toISOString());
   }
 
+  // While the SAV decides alone, the sheet and the Gorgias card speak to someone who decides (2026-12-26).
+  const settle = savDecidesAloneNow() ? settledBySav : (a: SavAssessment) => a;
   return nodes.map((n) => {
     const currency = n.totalPriceSet?.shopMoney?.currencyCode ?? "CHF";
     // First parcel that carries the line: its date, tracking and (estimated) delivery.
@@ -246,7 +249,7 @@ export async function loadOrderFiles(input: string, opts: { now?: Date; customer
       services,
       refunds: (n.refunds ?? []).map((r: any) => ({ at: String(r.createdAt), amount: num(r.totalRefundedSet?.shopMoney?.amount), note: r.note ?? null })),
       returns: returnFiles,
-      assessment: assessOrder(order, { now: opts.now, customerDeadline: opts.customerDeadline, returns: returnFiles }),
+      assessment: settle(assessOrder(order, { now: opts.now, customerDeadline: opts.customerDeadline, returns: returnFiles })),
     };
   });
 }

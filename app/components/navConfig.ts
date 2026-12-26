@@ -105,6 +105,7 @@ const ADMIN: NavGroup = {
         { label: "Accueil", href: "/admin" },
         { label: "Commandes ouvertes", href: "/admin/commandes" },
         { label: "Questions du SAV", href: "/sav/demandes" },
+        { label: "Décisions du SAV", href: "/sav/decisions" },
       ],
     },
     {

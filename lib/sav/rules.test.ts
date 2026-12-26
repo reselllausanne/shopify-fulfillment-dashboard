@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { draftReply, REPLY_LABELS, type Lang, type ReplyKind } from "./replies";
 import type { SavReturnFile } from "./returnFiles";
-import { assessOrder, businessDaysBetween, isOrderLate, type Decision, type LineStage, type SavLine, type SavOrder } from "./rules";
+import { assessOrder, businessDaysBetween, isOrderLate, settledBySav, type Decision, type LineStage, type SavLine, type SavOrder } from "./rules";
 
 const NOW = new Date("2026-12-08T10:00:00Z"); // a Tuesday
 
@@ -244,5 +244,32 @@ describe("late order compensation (Théo, 2026-12-15)", () => {
   });
   it("keeps the ordinary goodwill ceiling (10 %, 20 CHF max) when the order is not late", () => {
     expect(pick(order([line("BOUGHT", { express: true, unitPrice: 260, standardUnitPrice: 190 })], { createdAt: "2026-12-07T09:00:00Z" }), "GESTURE").amount).toBe(20);
+  });
+});
+
+describe("the SAV settles it alone (Théo, 2026-12-26)", () => {
+  const settled = (o: SavOrder) => settledBySav(assessOrder(o, { now: NOW }));
+  const cases: [string, SavOrder, Decision["action"]][] = [
+    ["a pair bought and on its way", order([line("BOUGHT")]), "CANCEL"],
+    ["a pair already with us", order([line("ARRIVED")]), "CANCEL"],
+    ["a return after the 14 days", order([line("SHIPPED", { deliveredAt: "2026-11-20T09:00:00Z" })]), "RETURN"],
+    ["a wrong or damaged article", order([line("SHIPPED")]), "WRONG_ITEM"],
+    ["a parcel never received", order([line("SHIPPED", { shippedAt: "2026-11-20T09:00:00Z" })]), "LOST_PARCEL"],
+    ["an express fee on an order in time", order([line("BOUGHT")], { express: true, shippingPaid: 15, createdAt: "2026-12-07T09:00:00Z" }), "REFUND_SHIPPING"],
+  ];
+  it.each(cases)("%s is hers to do", (_name, o, action) => {
+    const d = settled(o).decisions.find((x) => x.action === action)!;
+    expect(d.verdict).toBe("OK");
+    expect(d.steps.length).toBeGreaterThan(0);
+  });
+  it("nothing she can do sends her to Théo any more, and no ASK is left", () => {
+    for (const [, o] of cases) {
+      const open = settled(o).decisions.filter((d) => d.verdict !== "NO");
+      expect(open.some((d) => d.verdict === "ASK")).toBe(false);
+      for (const d of open) expect(`${d.reason} ${d.steps.join(" ")}`).not.toMatch(/Théo/);
+    }
+  });
+  it("what is not possible stays closed: a parcel already gone is not cancelled", () => {
+    expect(settled(order([line("SHIPPED")])).decisions.find((d) => d.action === "CANCEL")!.verdict).toBe("NO");
   });
 });

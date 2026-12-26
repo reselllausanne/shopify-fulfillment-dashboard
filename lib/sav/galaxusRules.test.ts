@@ -112,7 +112,7 @@ describe("where a Galaxus order stands", () => {
     const st = answer(f, "STATUS");
     expect(st.template).toMatch(/^SAV G2b\. /);
     expect(st.todo).toMatch(/^Achetée/);
-    expect(answer(facts({ lines: [line({ promisedBy: "2026-12-10T00:00:00Z" })] }), "STATUS").verdict).toBe("ASK");
+    expect(answer(facts({ lines: [line({ promisedBy: "2026-12-10T00:00:00Z" })] }), "STATUS").verdict).toBe("OK");
   });
   it("came back: the SAV makes the credit note unless Galaxus asks for a reship", () => {
     const f = shipped({ returns: [{ kind: "UNDELIVERABLE", status: "received", at: "2026-12-15T00:00:00Z", parcel: null }] });

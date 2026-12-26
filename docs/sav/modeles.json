@@ -87,26 +87,26 @@
   },
   {
    "key": "8",
-   "title": "Annulation avant achat",
+   "title": "Annulation confirmée, remboursement intégral",
    "text": {
-    "fr": "Votre commande n'étant pas encore passée chez notre fournisseur, nous l'annulons et vous remboursons intégralement.",
-    "de": "Da Ihre Bestellung noch nicht bei unserem Lieferanten aufgegeben wurde, stornieren wir sie und erstatten den vollen Betrag."
+    "fr": "C'est fait : votre commande est annulée et nous vous remboursons [montant] CHF, en entier, sur votre moyen de paiement. Selon votre banque, le montant apparaît sous 3 à 5 jours ouvrables. Si vous souhaitez un autre modèle ou une autre taille, nous vous aidons volontiers à le trouver.",
+    "de": "Erledigt: Ihre Bestellung ist storniert und wir erstatten Ihnen [Betrag] CHF vollständig auf Ihr Zahlungsmittel. Je nach Bank ist der Betrag in 3 bis 5 Werktagen sichtbar. Wünschen Sie ein anderes Modell oder eine andere Grösse, helfen wir Ihnen gerne bei der Suche."
    }
   },
   {
    "key": "8b",
-   "title": "Annulation : article déjà acheté, encore en route vers nous",
+   "title": "Changement de taille avant envoi : annuler et recommander",
    "text": {
-    "fr": "Votre article a déjà été commandé, mais il n'est pas encore arrivé chez nous : nous pouvons donc annuler. Remboursement sur votre moyen de paiement avec 5 % de frais d'annulation. Nous vous proposons aussi un crédit boutique de [montant + 5 %], sans frais. Quelle option préférez-vous ?",
-    "de": "Ihr Artikel wurde bereits bestellt, ist aber noch nicht bei uns eingetroffen; wir können daher stornieren. Rückerstattung auf Ihr Zahlungsmittel mit 5 % Stornogebühr. Wir bieten Ihnen auch einen Shop-Gutschein von [Betrag + 5 %] ohne Gebühren an. Welche Option bevorzugen Sie?"
+    "fr": "Votre commande n'est pas encore partie : nous pouvons donc encore corriger la taille. Le plus rapide : nous annulons la commande et vous remboursons en entier, puis vous commandez la bonne taille ici : [lien du produit]. Répondez simplement « oui » à ce mail et nous nous occupons de l'annulation tout de suite.",
+    "de": "Ihre Bestellung ist noch nicht versendet, wir können die Grösse also noch korrigieren. Am schnellsten geht es so: Wir stornieren die Bestellung und erstatten Ihnen den vollen Betrag, und Sie bestellen die richtige Grösse hier: [Produktlink]. Antworten Sie einfach mit «Ja» auf diese E-Mail, dann stornieren wir sofort."
    }
   },
   {
    "key": "9",
-   "title": "Annulation impossible (déjà arrivé chez nous / expédié)",
+   "title": "Annulation : colis déjà parti",
    "text": {
-    "fr": "Votre article est déjà arrivé chez nous et part chez vous : l'annulation n'est plus possible. Vous pourrez le retourner ou l'échanger après réception, dans les 14 jours : échange de taille ou crédit boutique avec étiquette de retour offerte, ou remboursement intégral avec l'envoi du retour à votre charge.",
-    "de": "Ihr Artikel ist bereits bei uns eingetroffen und unterwegs zu Ihnen; eine Stornierung ist nicht mehr möglich. Nach Erhalt können Sie ihn innerhalb von 14 Tagen zurücksenden oder umtauschen: Grössenumtausch oder Shop-Gutschein mit kostenlosem Rücksendeetikett, oder vollständige Rückerstattung, wobei die Rücksendung zu Ihren Lasten geht."
+    "fr": "Votre colis est déjà parti, nous ne pouvons plus l'arrêter. Mais rien n'est perdu : dès que vous l'avez reçu, vous pouvez nous le renvoyer dans les 14 jours. Échange de taille ou crédit boutique (+ 10 CHF) avec étiquette de retour offerte, ou remboursement intégral avec l'envoi du retour à votre charge. La demande se fait ici : [lien du formulaire de retour].",
+    "de": "Ihr Paket ist bereits unterwegs, wir können es nicht mehr stoppen. Das ist aber kein Problem: Sobald Sie es erhalten haben, können Sie es innerhalb von 14 Tagen zurücksenden. Grössenumtausch oder Shop-Gutschein (+ 10 CHF) mit kostenlosem Rücksendeetikett, oder vollständige Rückerstattung, wobei die Rücksendung zu Ihren Lasten geht. Die Anfrage stellen Sie hier: [Link zum Rücksendeformular]."
    }
   },
   {
@@ -129,8 +129,8 @@
    "key": "11",
    "title": "Paiement sur facture (PowerPay / CembraPay)",
    "text": {
-    "fr": "Le paiement a été effectué par facture via [PowerPay/CembraPay] : la facture et le QR-code sont envoyés directement par eux, pas par nous. Merci de contacter leur service client pour toute question sur la facture (délai d'envoi, QR-code, rappel). Si vous choisissez un crédit boutique, la facture reste due.",
-    "de": "Die Zahlung erfolgte per Rechnung über [PowerPay/CembraPay]; Rechnung und QR-Code werden direkt von dort zugestellt, nicht von uns. Bitte wenden Sie sich bei Fragen zur Rechnung (Versandzeitpunkt, QR-Code, Mahnung) an deren Kundendienst. Bei einem Shop-Gutschein bleibt die Rechnung geschuldet."
+    "fr": "Votre paiement a été fait par facture via [PowerPay/CembraPay], qui envoie la facture et les rappels directement. [Si remboursé : Nous avons remboursé [montant] CHF le [date] et leur demandons par écrit de corriger votre facture ; gardez ce mail comme preuve et ne payez pas la partie remboursée.] Si vous recevez encore un rappel, envoyez-le-nous : nous nous en occupons avec eux.",
+    "de": "Ihre Zahlung erfolgte per Rechnung über [PowerPay/CembraPay]; Rechnung und Mahnungen kommen direkt von dort. [Falls erstattet: Wir haben am [Datum] [Betrag] CHF erstattet und bitten sie schriftlich, Ihre Rechnung zu korrigieren; bewahren Sie diese E-Mail als Nachweis auf und bezahlen Sie den erstatteten Teil nicht.] Erhalten Sie noch eine Mahnung, senden Sie sie uns bitte: Wir klären das direkt mit ihnen."
    }
   },
   {

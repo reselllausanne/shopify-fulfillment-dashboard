@@ -120,8 +120,7 @@ export const DEFAULT_SAV_POLICY: SavPolicy = {
 
 /**
  * The SAV decides alone up to this amount refunded per order (Théo, 2026-12-15); above it she asks him with
- * « Demander à Théo ». A working rule shown on /ops/regles and in the playbook, not a lock in code: the locks are
- * the return inspection and the gesture ceiling.
+ * « Demander à Théo ». A lock in every case since 2026-12-26 (« plafond 1k dans tous les cas »): his agreement opens it.
  */
 export const SAV_SELF_DECIDE_MAX_CHF = 1000;
 
@@ -141,7 +140,20 @@ export type Decision = {
   amount: number | null;
   /** What to do, in order. */
   steps: string[];
+  /** The same case said for a person who decides alone (settledBySav): the SAV since 2026-12-17. */
+  alone?: { reason: string; steps: string[] };
 };
+
+/**
+ * Théo, 2026-12-26: the SAV settles everything alone, the customer is right by default. While she decides alone
+ * (SAV_DECIDES_ALONE, lib/sav/actionRules.ts) the cases marked ASK are hers: shown as possible, in words that tell her
+ * what to do, never « demander à Théo ». The amount limit (SAV_SELF_DECIDE_MAX_CHF) stays, checked at the click.
+ */
+export function settledBySav(assessment: SavAssessment): SavAssessment {
+  const decisions = assessment.decisions.map((d) => (d.verdict !== "NO" && d.alone ? { ...d, ...d.alone, verdict: "OK" as const, alone: undefined } : d));
+  const rank: Record<Verdict, number> = { OK: 0, ASK: 1, NO: 2 };
+  return { ...assessment, decisions: decisions.sort((a, b) => rank[a.verdict] - rank[b.verdict]) };
+}
 
 const DAY = 86_400_000;
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -208,7 +220,7 @@ function cancelDecision(order: SavOrder, line: SavLine, now: Date, policy: SavPo
           ...base,
           verdict: "OK",
           reason: late ? "La commande est en retard : on propose l'annulation avec remboursement." : "L'article n'arrivera pas avant l'échéance du client : on propose l'annulation avec remboursement.",
-          steps: [...refundSteps, "Signaler à Théo que la paire achetée reste chez nous (elle ira en stock)."],
+          steps: [...refundSteps, "Rien d'autre à faire : la paire achetée entre dans notre stock."],
         };
       }
       return {
@@ -219,6 +231,14 @@ function cancelDecision(order: SavOrder, line: SavLine, now: Date, policy: SavPo
             ? "La paire achetée pour ce client est arrivée et part sous 1 à 2 jours ouvrés : annuler nous laisse la paire sur les bras."
             : "La paire est déjà achetée pour ce client et en route : annuler nous laisse la paire sur les bras.",
         steps: ["Demander l'accord de Théo avant de répondre.", "En attendant : « nous vérifions et revenons vers vous aujourd'hui »."],
+        alone: {
+          reason: `${line.stage === "ARRIVED" ? "La paire est arrivée chez nous mais pas partie" : "La paire est achetée et en route vers nous"} : l'annulation reste possible, remboursée en entier, sans frais. La paire ira dans notre stock.`,
+          steps: [
+            "Si le client hésite : proposer d'abord l'avoir (+ 10 CHF) ou l'échange après réception. S'il veut annuler : on annule, sans insister.",
+            ...refundSteps,
+            "Rien d'autre à faire : la paire achetée entre dans notre stock.",
+          ],
+        },
       };
     }
   }
@@ -234,7 +254,7 @@ function addressDecision(order: SavOrder): Decision {
       ...base,
       verdict: "NO",
       reason: "Tout est déjà parti : l'adresse ne peut plus être changée chez nous.",
-      steps: ["Donner le numéro de suivi : le client peut demander une réexpédition à la Poste.", "Si le colis revient chez nous : le renvoyer à la bonne adresse (frais de port à voir avec Théo)."],
+      steps: ["Donner le numéro de suivi : le client peut demander une réexpédition à la Poste.", "Si le colis revient chez nous : le renvoyer à la bonne adresse (renvoi offert)."],
     };
   }
   return {
@@ -278,6 +298,14 @@ function returnDecision(order: SavOrder, line: SavLine, now: Date, policy: SavPo
       verdict: "ASK",
       reason: `Le délai de retour de ${policy.returnWindowDays} jours est dépassé (livré il y a ${quote.days} jours).`,
       steps: ["Demander à Théo s'il accepte une exception.", "Sinon : expliquer au client que le délai de retour est passé."],
+      alone: {
+        reason: `Le délai de ${policy.returnWindowDays} jours est dépassé (livré il y a ${quote.days} jours). À toi de juger : quelques jours de retard, une demande écrite faite à temps ou une faute de notre part, on accepte.`,
+        steps: [
+          "Regarder la date de la première demande écrite du client : c'est elle qui compte, pas celle de l'ouverture du dossier.",
+          "Accepté : « Ouvrir un retour », comme un retour normal (avoir + 10 CHF, échange, ou remboursement intégral).",
+          "Vraiment trop tard (plusieurs semaines, paire portée) : l'expliquer poliment, et proposer un geste.",
+        ],
+      },
     };
   }
   const until = quote.lastDay ? ` (jusqu'au ${swissDay(quote.lastDay)})` : " (date de livraison inconnue : délai à vérifier avec le client)";
@@ -309,6 +337,14 @@ function wrongItemDecision(order: SavOrder, line: SavLine): Decision | null {
     reason: "Mauvaise taille envoyée, défaut ou colis abîmé : le retour est à nos frais, sans retenue. Théo valide, sur photos.",
     amount: lineAmount(line),
     steps: ["Demander au client des photos (paire, étiquette de la boîte, colis).", "Envoyer les photos à Théo avec le numéro de commande.", "Après accord : ouvrir le retour sans frais et annoncer le remboursement complet ou l'échange."],
+    alone: {
+      reason: "Mauvaise taille envoyée, défaut ou colis abîmé : c'est notre faute. Retour à nos frais, sans retenue, et le client choisit : remboursement complet ou bon article.",
+      steps: [
+        "Une photo suffit (paire et étiquette de la boîte). Déjà envoyée ou erreur évidente : ne pas la redemander.",
+        "« Ouvrir un retour » avec le motif défaut ou mauvais article : étiquette prépayée. S'excuser, sans discuter.",
+        "Petit défaut et le client veut garder la paire : un geste (« Geste commercial »), au montant que tu juges juste.",
+      ],
+    },
   };
 }
 
@@ -354,6 +390,12 @@ function gestureDecision(order: SavOrder, policy: SavPolicy, now: Date): Decisio
       : `Jusqu'à ${ceiling.toFixed(2)} ${order.currency} sans accord (désagrément). Au-delà : demander à Théo.`,
     amount: ceiling,
     steps: [`Rembourser le montant choisi (maximum ${ceiling.toFixed(2)} ${order.currency}) dans Shopify, avec une note.`, "Le dire au client : montant, date, délai bancaire."],
+    alone: {
+      reason: late
+        ? `Commande en retard : ${late.text}. Montant dû ${late.amount.toFixed(2)} ${order.currency}. Tu peux aller plus haut si le client a vraiment été mal servi.`
+        : `Repère : ${ceiling.toFixed(2)} ${order.currency} pour un petit désagrément. Tu peux aller plus haut si le cas le mérite : c'est toi qui juges.`,
+      steps: ["Choisir le montant, avec une note d'une ligne qui dit pourquoi.", "Le dire au client : montant, date, délai bancaire."],
+    },
   };
 }
 
@@ -367,6 +409,14 @@ function shippingRefundDecision(order: SavOrder, now: Date, policy: SavPolicy): 
     title: "Rembourser la livraison express",
     reason: late ? "L'express a été payé et la commande est en retard : on rembourse les frais de livraison." : "L'express a été payé mais la commande n'est pas en retard : accord de Théo nécessaire.",
     amount: order.shippingPaid,
+    ...(late
+      ? {}
+      : {
+          alone: {
+            reason: "L'express a été payé et la commande n'est pas en retard : à rembourser seulement si l'express n'a pas servi (date manquée, option non tenue).",
+            steps: [`Rembourser ${order.shippingPaid.toFixed(2)} ${order.currency} de frais de livraison si le client a raison de se plaindre.`, "Le dire au client : montant, date, délai bancaire."],
+          },
+        }),
     steps: late ? [`Rembourser ${order.shippingPaid.toFixed(2)} ${order.currency} de frais de livraison dans Shopify.`, "Le dire au client avec des excuses pour le retard."] : ["Demander à Théo."],
   };
 }
@@ -445,6 +495,14 @@ function lostParcelDecision(line: SavLine, now: Date, policy: SavPolicy): Decisi
     reason: `Envoyé il y a ${days} jours. Si le suivi ne montre pas de livraison : enquête auprès du transporteur, puis renvoi ou remboursement décidé par Théo.`,
     amount: lineAmount(line),
     steps: ["Vérifier le suivi" + (line.trackingNumber ? ` (${line.trackingNumber})` : "") + ".", "Si « livré » : demander au client de vérifier boîte aux lettres, voisins, avis de retrait.", "Sinon : ouvrir une recherche à la Poste et prévenir Théo."],
+    alone: {
+      reason: `Envoyé il y a ${days} jours. Si le suivi ne montre pas de livraison, le client ne doit pas attendre la fin de l'enquête : on le rembourse.`,
+      steps: [
+        "Vérifier le suivi" + (line.trackingNumber ? ` (${line.trackingNumber})` : "") + ".",
+        "« Livré » mais pas reçu : demander de vérifier boîte aux lettres, voisins, avis de retrait.",
+        "Toujours rien : ouvrir la recherche à La Poste (post.ch) et rembourser le client avec « Geste commercial », au prix payé. L'enquête continue de notre côté.",
+      ],
+    },
   };
 }
 

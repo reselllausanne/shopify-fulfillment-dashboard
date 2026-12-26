@@ -38,13 +38,13 @@ const RULES = [
     id: "SAV",
     icon: Wallet,
     title: `Remboursement : seule jusqu'à ${chf(SAV_SELF_DECIDE_MAX_CHF)} par commande`,
-    body: `Le SAV décide seul jusqu'à ${chf(SAV_SELF_DECIDE_MAX_CHF)} remboursés par commande. Au-delà : « Demander à Théo » dans la carte Gorgias.`,
+    body: `Le client a raison par défaut : annulation, retour, défaut, geste, le SAV décide et le fait, sans demander, jusqu'à ${chf(SAV_SELF_DECIDE_MAX_CHF)} remboursés par commande. Au-delà, le bouton demande l'accord de Théo.`,
   },
   {
     id: "SAV",
     icon: Gift,
-    title: `Geste commercial : ${P.gestureMaxPercent} % de la commande, ${chf(P.gestureMaxChf)} maximum`,
-    body: `Sans accord, un geste va jusqu'à ${P.gestureMaxPercent} % du montant payé, plafonné à ${chf(P.gestureMaxChf)}. Plus : « Demander à Théo ».`,
+    title: `Geste commercial : ${chf(P.gestureMaxChf)} pour un petit désagrément, plus si le cas le mérite`,
+    body: `Repère : ${P.gestureMaxPercent} % du montant payé, ${chf(P.gestureMaxChf)} au plus, pour un petit désagrément. Pour une vraie erreur de notre part, le SAV choisit le montant et écrit pourquoi en une ligne.`,
   },
   {
     id: "SAV",
@@ -65,6 +65,12 @@ const RULES = [
     title: "Offre fournisseur pas passée après 5 jours : on peut annuler",
     body: "Quand l'article est trop cher, on place une offre d'achat chez le fournisseur. Si elle n'est pas acceptée 5 jours après, la commande peut être annulée et remboursée.",
     example: "Tuto avec captures à venir : comment poser l'offre, où voir si elle est passée.",
+  },
+  {
+    id: "SAV",
+    icon: Ban,
+    title: "Annulation : oui tant que le colis n'est pas parti",
+    body: "Pas achetée, en route vers nous ou déjà chez nous : on annule et on rembourse en entier, sans frais. La paire achetée entre dans notre stock. Colis parti : c'est un retour, gratuit en échange ou en avoir.",
   },
   {
     id: "RETOURS",

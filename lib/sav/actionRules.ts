@@ -50,7 +50,9 @@ export type ActorRole = "admin" | "sav" | "logistics";
  * Théo, 2026-12-17: « elle peut tout faire ». The SAV decides alone the cases the rules mark "ask the owner"
  * (a pair already on its way, outside the return window, a worn pair, a gesture above the ceiling, an express fee
  * on an order that is not late). What stays closed for everyone is unchanged: what the rules mark "not possible",
- * what is not yet received and checked, and every purchase (a rebuy is never the SAV's). SAV_DECIDES_ALONE=0 in the
+ * what is not yet received and checked, and every purchase (a rebuy is never the SAV's). Since 2026-12-26 (« plafond 1k
+ * dans tous les cas ») the amount limit per order holds for her in every case: above it, Théo's agreement opens it.
+ * SAV_DECIDES_ALONE=0 in the
  * server settings gives the decision back to Théo at once (no deploy): the SAV is then asked to use « Demander à Théo ».
  */
 export const savDecidesAloneNow = (env: NodeJS.ProcessEnv = process.env): boolean => env.SAV_DECIDES_ALONE !== "0";
@@ -121,9 +123,8 @@ export function authorizeAction(input: {
   if (decision.verdict === "NO") return { ok: false, reason: decision.reason };
   const agreement = input.agreements.find((a) => a.action === kind && sameLine(a.lineId, lineId)) ?? null;
   // Money above what the SAV decides alone: Théo's agreement on this action opens it, nothing else does.
-  // While she decides alone (2026-12-17) the ceiling is hers too: it is said in the preview, not a lock.
   const capped = (auth: Authorization): Authorization => {
-    if (owner || !auth.ok || auth.requestId !== null || kind === "ADDRESS_CHANGE") return auth;
+    if (!auth.ok || auth.requestId !== null || kind === "ADDRESS_CHANGE") return auth;
     const over = overSelfDecideCap({ role, amount: input.amount, totalRefunded: input.totalRefunded, currency: input.currency });
     if (!over) return auth;
     if (agreement) return { ok: true, requestId: agreement.id };
@@ -131,9 +132,9 @@ export function authorizeAction(input: {
   };
 
   if (decision.verdict === "ASK") {
-    if (owner) return { ok: true, requestId: agreement?.id ?? null };
-    if (!agreement) return { ok: false, reason: "Il faut l'accord de Théo : utiliser « Demander à Théo », puis revenir ici une fois l'accord donné.", ask: "AGREEMENT" };
-    if (kind !== "GESTURE") return { ok: true, requestId: agreement.id };
+    if (owner && kind !== "GESTURE") return capped({ ok: true, requestId: agreement?.id ?? null });
+    if (!owner && !agreement) return { ok: false, reason: "Il faut l'accord de Théo : utiliser « Demander à Théo », puis revenir ici une fois l'accord donné.", ask: "AGREEMENT" };
+    if (agreement && kind !== "GESTURE") return { ok: true, requestId: agreement.id };
   }
 
   if (kind === "GESTURE") {
@@ -142,8 +143,8 @@ export function authorizeAction(input: {
     const ceiling = decision.amount ?? 0;
     const total = round2(input.gesturesDone + amount);
     if (total <= ceiling) return capped({ ok: true, requestId: null });
-    if (owner) return { ok: true, requestId: agreement?.id ?? null };
     if (agreement && agreement.amount !== null && amount <= agreement.amount) return { ok: true, requestId: agreement.id };
+    if (owner) return capped({ ok: true, requestId: null });
     const done = input.gesturesDone > 0 ? ` (déjà fait sur cette commande : ${input.gesturesDone.toFixed(2)} ${input.currency})` : "";
     return {
       ok: false,
@@ -203,7 +204,17 @@ function returnFileGate(file: Pick<SavReturnFile, "localStatus">, what: "le remb
  * An agreement that names a choice (card or store credit) opens that choice only: « un avoir de 120 » is not 120 on
  * the card. Every doubt is listed in the refusal, so the question to Théo carries all of them.
  */
-export function authorizeReturnRefund(input: {
+export function authorizeReturnRefund(input: ReturnRefundQuestion): Authorization {
+  const auth = returnRefundRules(input);
+  // The amount limit holds for the SAV even while she decides alone (2026-12-26); an agreement of Théo opens it.
+  if (!auth.ok || auth.requestId !== null || input.role !== "sav") return auth;
+  const { quote } = input;
+  const byRule = input.method === "CARD" ? (quote.card?.amount ?? quote.gross) : (quote.storeCredit?.amount ?? quote.gross);
+  const over = overSelfDecideCap({ role: input.role, amount: input.typedAmount ? Math.min(input.typedAmount, byRule > 0 ? byRule : input.typedAmount) : byRule, totalRefunded: input.totalRefunded, currency: input.currency ?? "CHF" });
+  return over ? { ok: false, reason: `${over} Demander l'accord de Théo.`, ask: "AGREEMENT" } : auth;
+}
+
+type ReturnRefundQuestion = {
   role: ActorRole;
   file: Pick<SavReturnFile, "id" | "localStatus" | "reasonCode" | "reasonLabel" | "lineIds" | "inspection" | "items" | "requestedAt"> & Partial<Pick<SavReturnFile, "undeliverable">>;
   quote: Pick<ReturnRefundQuote, "withinWindow" | "days" | "windowDays" | "gross"> & Partial<Pick<ReturnRefundQuote, "card" | "storeCredit">>;
@@ -213,9 +224,13 @@ export function authorizeReturnRefund(input: {
   /** What the shop already refunded on this order (SAV_SELF_DECIDE_MAX_CHF counts it). */
   totalRefunded?: number | null;
   currency?: string;
+  /** Amount typed in the window by the person who decides (a deduction, a price the order does not give). */
+  typedAmount?: number | null;
   /** Tests: force the setting (default: SAV_DECIDES_ALONE in the server settings, on unless "0"). */
   savDecidesAlone?: boolean;
-}): Authorization {
+};
+
+function returnRefundRules(input: ReturnRefundQuestion): Authorization {
   const { role, file, quote } = input;
   if (role !== "admin" && role !== "sav") return { ok: false, reason: "Cette action est réservée au SAV et à Théo." };
   const gate = returnFileGate(file, "le remboursement");

@@ -18,6 +18,7 @@ import { startSavGorgiasLoop } from "@/lib/sav/gorgiasSyncLoop";
 import { startUnbuyableRefundLoop } from "@/lib/unbuyableRefund/loop";
 import { startElsewhereFillLoop } from "@/lib/orderbook/elsewhereFill";
 import { startExchangeLoop } from "@/lib/sav/exchangeLoop";
+import { startSavWeeklyLoop } from "@/lib/sav/weekly";
 import { startOrderBookLoop } from "@/lib/orderbook/loop";
 import { startGoatFollowLoop } from "@/lib/goat/follow";
 import { startGalaxusPortalLoop } from "@/lib/galaxus/portalDownload";
@@ -89,6 +90,8 @@ async function run() {
   startElsewhereFillLoop();
   // Size exchanges: release the ones checked ok, hand the paid ones to the buyer (lib/sav/exchange.ts).
   startExchangeLoop();
+  // Monday morning: what the SAV decided alone in the week (lib/sav/weekly.ts). SAV_WEEKLY=off stops it.
+  startSavWeeklyLoop();
   // Off unless PARTNER_PAYOUTS=1: shipped sales of depositor pairs → ledger entries (lib/partnerPayouts).
   startPartnerPayoutsLoop();
   // On unless SHOPIFY_CATEGORY_SYNC=0: each night, products whose Shopify category contradicts

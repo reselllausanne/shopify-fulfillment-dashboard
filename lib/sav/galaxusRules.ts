@@ -274,7 +274,7 @@ export function assessGalaxusOrder(f: GalaxusFacts, now: Date): GalaxusAssessmen
     answers.push({ topic: "STATUS", verdict: "OK", todo: `Donner la date : chez le client au plus tard le ${day(expected.toISOString())}.${late ? ` En retard sur la date promise${promisedWord} : Théo met la nouvelle date à jour sur le portail Galaxus, le prévenir.` : ""}`, template: "SAV G2. Galaxus : commande en cours, date de livraison" });
   } else {
     const what = situation === "NOT_BOUGHT" ? "Pas encore achetée en entier" : "Achetée, date d'arrivée chez nous inconnue";
-    answers.push({ topic: "STATUS", verdict: late ? "ASK" : "OK", todo: `${what} : répondre « en cours de traitement », sans date.${late ? ` En retard sur la date promise${promisedWord} : Demander à Théo avant de répondre.` : ""}`, template: "SAV G2b. Galaxus : commande en cours, sans date" });
+    answers.push({ topic: "STATUS", verdict: "OK", todo: `${what} : répondre « en cours de traitement », sans date.${late ? ` En retard sur la date promise${promisedWord} : s'excuser du retard, ne promettre aucune date.` : ""}`, template: "SAV G2b. Galaxus : commande en cours, sans date" });
   }
   // Cancellation asked by mail (the ones of the EDI flow are answered by the system).
   if (situation === "CANCELLED") {

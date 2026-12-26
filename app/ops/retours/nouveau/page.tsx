@@ -41,6 +41,8 @@ const REASONS = [
   { value: "NON_CONFORMITY", label: "Ne correspond pas à l'annonce" },
   { value: "OTHER", label: "Autre" },
 ] as const;
+/** Our fault: the return is on us, whatever the customer wants back (the choice of label stays open below). */
+const OUR_FAULT = new Set(["DEFECTIVE_ITEM", "WRONG_ITEM_RECEIVED", "NON_CONFORMITY"]);
 const reasonLabel = (v: string) => REASONS.find((r) => r.value === v)?.label ?? v;
 
 type LabelMode = "return_license" | "standard_license" | "none";
@@ -168,9 +170,15 @@ function NewReturn() {
   const [customFee, setCustomFee] = React.useState("");
   const [labelMode, setLabelMode] = React.useState<LabelMode>("return_license");
   const [choice, setChoiceState] = React.useState<CustomerChoice>("card");
+  const labelFor = (c: CustomerChoice, why: Record<string, string>): LabelMode => (Object.values(why).some((r) => OUR_FAULT.has(r)) ? "standard_license" : CHOICES[c].label);
   const setChoice = (c: CustomerChoice) => {
     setChoiceState(c);
-    setLabelMode(CHOICES[c].label);
+    setLabelMode(labelFor(c, reasons));
+  };
+  const setReason = (id: string, value: string) => {
+    const next = { ...reasons, [id]: value };
+    setReasons(next);
+    setLabelMode(labelFor(choice, next));
   };
   const [note, setNote] = React.useState("");
 
@@ -420,7 +428,7 @@ function NewReturn() {
                       <div className="mt-3 flex flex-wrap items-end gap-4 pl-7">
                         <div className="grid gap-1.5">
                           <Label>Motif</Label>
-                          <Select value={reasons[id] ?? ""} onValueChange={(v) => setReasons((p) => ({ ...p, [id]: v }))}>
+                          <Select value={reasons[id] ?? ""} onValueChange={(v) => setReason(id, v)}>
                             <SelectTrigger className="w-64">
                               <SelectValue placeholder="Choisir un motif" />
                             </SelectTrigger>
