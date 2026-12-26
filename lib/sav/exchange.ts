@@ -5,8 +5,9 @@ import { assertNoErrors, refundInput, resolveReturnReasonDefinitionId, suggested
 import { sortSizesForExchange } from "@/shopify/returns/exchangeSizeOrder";
 import { frankingLicenseForLabelMode, generateShopifyReturnLabel } from "@/shopify/returns/label";
 import { ORIGINAL_PAYMENT_REFUND_MAX_CHF } from "@/shopify/returns/refundPreference";
-import { exchangeSplit, type ExchangeSplit } from "@/shopify/returns/exchangeOffer";
+import { exchangeSplit, type ExchangeSplit, type PurchaseCost } from "@/shopify/returns/exchangeOffer";
 import { overSelfDecideCap, type ActorRole } from "./actionRules";
+import { purchaseCostOf, purchaseCosts } from "./exchangeCost";
 import { mailLanguageFromEmailDomain, mailLanguageFromLocale } from "@/app/lib/mailer/language";
 import { buildExchangeMail, sendExchangeMailWithShopMailer } from "./exchangeMail";
 import { exchangeOf, releaseStep, type ExchangeInfo, type ExchangeState } from "./exchangeState";
@@ -175,7 +176,7 @@ const VARIANTS_QUERY = /* GraphQL */ `
       id
       title
       variants(first: 100) {
-        nodes { id sku title price selectedOptions { name value } }
+        nodes { id sku barcode title price availableForSale selectedOptions { name value } }
       }
     }
   }
@@ -294,7 +295,17 @@ async function loadOpenShopifyFile(fileId: string) {
   return { row, raw };
 }
 
-export type ExchangeOption = { variantId: string; sku: string | null; size: string; price: number | null; delta: number | null };
+export type ExchangeOption = {
+  variantId: string;
+  sku: string | null;
+  size: string;
+  price: number | null;
+  delta: number | null;
+  /** False: sold out on the site, so nowhere to buy it at our price. Shown, not offered. */
+  available: boolean;
+  /** What it really costs us, when known: the amount proposed to the customer follows it. */
+  cost: PurchaseCost | null;
+};
 
 export type ExchangeOptions = {
   fileId: string;
@@ -314,7 +325,7 @@ export async function exchangeOptions(fileId: string): Promise<ExchangeOptions> 
   if (!li.product?.id) throw new ExchangeError("Produit introuvable sur Shopify (supprimé ?) : pas d'échange possible.");
   const paidRaw = li.discountedUnitPriceAfterAllDiscountsSet?.shopMoney;
   const paid = paidRaw?.amount !== undefined ? money(paidRaw.amount) : null;
-  const res = await shopifyGraphQL<{ product?: { variants?: { nodes?: Array<{ id: string; sku: string | null; title: string | null; price: string | null; selectedOptions?: Array<{ name: string; value: string }> }> } } | null }>(VARIANTS_QUERY, { id: li.product.id });
+  const res = await shopifyGraphQL<{ product?: { variants?: { nodes?: Array<{ id: string; sku: string | null; barcode?: string | null; title: string | null; price: string | null; availableForSale?: boolean; selectedOptions?: Array<{ name: string; value: string }> }> } } | null }>(VARIANTS_QUERY, { id: li.product.id });
   if (res.errors?.length) throw new ExchangeError("Tailles introuvables sur Shopify : réessayer dans un instant.", 502);
   const currentVariant = li.variant?.id ?? null;
   const options = (res.data?.product?.variants?.nodes ?? [])
@@ -322,15 +333,16 @@ export async function exchangeOptions(fileId: string): Promise<ExchangeOptions> 
     .map((v) => {
       const price = v.price === null || v.price === undefined ? null : money(v.price);
       const size = (v.selectedOptions ?? []).map((o) => o.value).filter(Boolean).join(" / ") || v.title || v.sku || v.id;
-      return { variantId: v.id, sku: v.sku ?? null, size, price, delta: price !== null && paid !== null ? money(price - paid) : null, optionLabel: size };
+      return { variantId: v.id, sku: v.sku ?? null, size, price, delta: price !== null && paid !== null ? money(price - paid) : null, available: v.availableForSale !== false, barcode: v.barcode ?? null, optionLabel: size };
     });
+  const costs = await purchaseCosts({ title: li.title }, options);
   const reason = String(lines[0].returnReasonDefinition?.handle ?? "");
   const sorted = sortSizesForExchange(options, li.variantTitle, reason === "too-small" ? "SIZE_TOO_SMALL" : reason === "too-big" ? "SIZE_TOO_LARGE" : null);
   return {
     fileId,
     orderName: ret.order.name,
     current: { title: li.title ?? "Article", size: li.variantTitle, paid, currency: paidRaw?.currencyCode ?? row.currency ?? "CHF" },
-    options: sorted.map(({ optionLabel: _o, ...rest }) => rest),
+    options: sorted.map(({ optionLabel: _o, barcode: _b, ...rest }) => ({ ...rest, cost: costs.get(rest.variantId) ?? null })),
   };
 }
 
@@ -389,6 +401,8 @@ export async function convertReturnToExchange(input: { fileId: string; variantId
   const tracking = oldPrepaid ? oldDelivery?.deliverable?.tracking?.number ?? row.returnLabelNumber ?? null : null;
   const trackingUrl = oldPrepaid ? oldDelivery?.deliverable?.tracking?.url ?? raw.reverseDelivery?.trackingUrl ?? null : null;
 
+  // Where the new size is best bought and for how much: kept on the file, for the alert and the weekly list.
+  const purchase = split.offered > 0 || input.buyByHand ? await purchaseCostOf(variant.id) : null;
   const reasonId = line.returnReasonDefinition?.id ?? (await resolveReturnReasonDefinitionId("OTHER"));
   const at = new Date();
 
@@ -436,13 +450,14 @@ export async function convertReturnToExchange(input: { fileId: string; variantId
     intent: "exchange" as const,
     state: "waiting_return" as ExchangeState,
     openedBy: "staff" as const,
-    lines: [{ fulfillmentLineItemId: line.fulfillmentLineItem!.id, replacementVariantId: variant.id, replacementSku: variant.sku, replacementTitle: variant.displayName ?? variant.title, unitPriceDelta: delta, offered: split.offered }],
+    lines: [{ fulfillmentLineItemId: line.fulfillmentLineItem!.id, replacementVariantId: variant.id, replacementSku: variant.sku, replacementTitle: variant.displayName ?? variant.title, unitPriceDelta: delta, offered: split.offered, ...(purchase ? { purchase } : {}) }],
     priceDifferenceDue: split.due,
     priceOffered: split.offered,
     priceCreditDue: split.credit,
     paymentRequired: split.due > 0,
     ...(input.customerPays != null && split.offered > 0 ? { offerChosen: true } : {}),
     ...(input.buyByHand ? { buyByHand: true } : {}),
+    ...(purchase && paid !== undefined ? { realExtra: money(purchase.chf - money(paid)) } : {}),
     convertedFrom: { returnId: old.id, name: old.name },
     by: input.by,
     at: at.toISOString(),

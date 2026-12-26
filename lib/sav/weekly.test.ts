@@ -32,6 +32,9 @@ describe("what the SAV decided in the week", () => {
     const since = new Date("2026-12-20T00:00:00Z");
     const row = (ex: object) => ({ id: "f1", externalOrderId: "#7901", productTitle: "Nike Shox TL", currency: "CHF", rawJson: { customerExchange: { offerChosen: true, by: "SAV", at: "2026-12-26T10:00:00Z", priceOffered: 68.6, state: "waiting_return", ...ex } } });
     expect(offeredExchange(row({}), since)).toMatchObject({ orderName: "#7901", mode: "EXCHANGE_OFFER", label: "Différence d'échange offerte", amount: 68.6, status: "DONE" });
+    // The real cost is known: what we lose, not the difference on the site. Nothing lost: not in the list.
+    expect(offeredExchange(row({ priceOffered: 282.6, realExtra: 29.53, priceDifferenceDue: 0 }), since)?.amount).toBe(29.53);
+    expect(offeredExchange(row({ priceOffered: 46.6, realExtra: -20.3 }), since)).toBeNull();
     for (const ex of [{ offerChosen: undefined }, { by: "Admin" }, { state: "cancelled" }, { at: "2026-12-10T10:00:00Z" }, { priceOffered: 0 }]) expect(offeredExchange(row(ex), since)).toBeNull();
   });
 });

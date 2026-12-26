@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EXCHANGE_OFFER_BELOW, customerPaysFrom, exchangeSplit, typedCustomerPays } from "./exchangeOffer";
+import { EXCHANGE_OFFER_BELOW, costWords, customerPaysFrom, exchangeSplit, suggestedCustomerPays, typedCustomerPays, type PurchaseCost } from "./exchangeOffer";
 
 describe("exchangeSplit", () => {
   it("offers a dearer size costing less than 20 more", () => {
@@ -30,6 +30,20 @@ describe("the SAV settles the difference herself", () => {
   it("never asks more than the difference, and changes nothing for a cheaper size", () => {
     expect(exchangeSplit(43.2, 500)).toEqual({ offered: 0, due: 43.2, credit: 0 });
     expect(exchangeSplit(-11.5, 40)).toEqual({ offered: 0, due: 0, credit: 11.5 });
+  });
+  it("proposes from our real cost, not from the price on the site", () => {
+    const cost = (chf: number, source: PurchaseCost["source"] = "StockX"): PurchaseCost => ({ source, chf, stockxChf: 348.63, goatChf: chf, url: null });
+    // #7901, paid 176.40: the 43 is +282.60 on the site, 205.93 on GOAT; the 45 is +46.60 and costs less than he paid.
+    expect(suggestedCustomerPays(176.4, 282.6, cost(205.93, "GOAT"))).toBe(0);
+    expect(suggestedCustomerPays(176.4, 46.6, cost(156.1))).toBe(0);
+    // Really dearer: what it costs us more, never above the difference on the site.
+    expect(suggestedCustomerPays(176.4, 137.6, cost(230.23))).toBe(54);
+    expect(suggestedCustomerPays(176.4, 60, cost(250))).toBe(60);
+    // Cost unknown, or under 20: the rule.
+    expect([suggestedCustomerPays(176.4, 282.6, null), suggestedCustomerPays(176.4, 8, cost(100)), suggestedCustomerPays(null, 282.6, cost(200))]).toEqual([null, null, null]);
+    expect(typedCustomerPays(null, 282.6, 0)).toBe(0);
+    expect(typedCustomerPays("30", 282.6, 0)).toBe(30);
+    expect(costWords(cost(205.93, "GOAT"))).toBe("Nous coûte ≈ 206 CHF sur GOAT (StockX ≈ 349)");
   });
   it("reads what she types: untouched is the rule, anything else than 0 to the difference is refused", () => {
     expect(typedCustomerPays(null, 282.6)).toBeNull();

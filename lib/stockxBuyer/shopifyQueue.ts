@@ -525,7 +525,7 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
       }
       // Lines that never become jobs still get a DB verdict (deduped 24 h): the ops console
       // must see "taille introuvable" / "pas sur StockX" instead of nothing.
-      const queueSkip = async (status: string, reason: string, detail: string | null) => {
+      const queueSkip = async (status: string, reason: string, detail: string | null, link?: string | null) => {
         // Never let an order sit silently for days: push one alert per line per day.
         if (reason === "abroad_by_hand" || reason === "exchange_by_hand") {
           const abroad = reason === "abroad_by_hand";
@@ -536,6 +536,7 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
             tags: [abroad ? "earth_africa" : "arrows_counterclockwise"],
             dedupeKey: `queueskip:${line.lineItemId ?? orderName}:${reason}`,
             dedupeTtlMs: BY_HAND_ALERT_TTL_MS,
+            ...(link ? { click: link } : {}),
           }).catch(() => undefined);
         }
         if (status === "needs_review" && (reason === "no_slug" || reason === "no_size")) {
@@ -568,9 +569,10 @@ export async function buildShopifyJobs(opts: BuildOpts): Promise<ShopifyJob[]> {
       }
       if (line.lineItemId && (await lineLinkState(line.lineItemId)) !== "none") continue;
       // Exchange the SAV recorded as « achat à la main » (cheaper elsewhere): never bought here at the StockX price.
-      if (!opts.only && lineBoughtByHand(exchanges, orderName, { sku: line.sku })) {
+      const byHand = opts.only ? null : lineBoughtByHand(exchanges, orderName, { sku: line.sku });
+      if (byHand) {
         log(`shopify skip ${orderName} exchange_by_hand ${line.title.slice(0, 60)}`);
-        await queueSkip("needs_review", "exchange_by_hand", "Paire revenue et contrôlée, moins cher ailleurs que sur StockX.");
+        await queueSkip("needs_review", "exchange_by_hand", `Paire revenue et contrôlée. ${byHand.seenAt ? `Vu à ${byHand.seenAt} à l'échange.` : "Moins cher ailleurs que sur StockX."}`, byHand.url);
         continue;
       }
       // Orders delivered abroad are bought by hand. A run started on named orders (`--orders=#8231`) is that hand.

@@ -21,6 +21,9 @@ export type ExchangeLine = {
   replacementSku: string | null;
   replacementTitle: string | null;
   unitPriceDelta: number | null;
+  /** Where the SAV's screen saw it cheapest when the exchange was recorded, in words. */
+  seenAt: string | null;
+  seenUrl: string | null;
 };
 
 export type ExchangeInfo = {
@@ -68,6 +71,8 @@ export function exchangeOf(rawJson: unknown): ExchangeInfo | null {
       replacementSku: str(l?.replacementSku),
       replacementTitle: str(l?.replacementTitle),
       unitPriceDelta: l?.unitPriceDelta === null || l?.unitPriceDelta === undefined ? null : num(l.unitPriceDelta),
+      seenAt: num(l?.purchase?.chf) > 0 ? `≈ ${Math.round(num(l.purchase.chf))} CHF sur ${str(l.purchase.source) ?? "?"}` : null,
+      seenUrl: str(l?.purchase?.url),
     }))
     .filter((l: ExchangeLine) => l.replacementVariantId);
   const from = obj(ex.convertedFrom);
@@ -113,12 +118,14 @@ export function exchangeWord(ex: ExchangeInfo, file: { localStatus: string; insp
     ex.priceOffered > 0 ? ` Différence de ${ex.priceOffered.toFixed(2)} offerte.` : "",
     ex.priceCreditDue > 0 ? ` ${ex.priceCreditDue.toFixed(2)} lui seront rendus après le contrôle.` : "",
   ].join("");
-  const bought = ex.buyByHand ? "à acheter à la main" : "acheté";
+  const seen = ex.lines.map((l) => l.seenAt).filter(Boolean).join(", ");
+  const byHand = `à acheter à la main${seen ? ` (${seen})` : ""}`;
+  const bought = ex.buyByHand ? byHand : "acheté";
   switch (ex.state) {
     case "cancelled":
       return `Échange annulé (${size}).`;
     case "released":
-      return ex.buyByHand ? `Échange validé : ${size} à acheter à la main.` : `Échange validé : ${size} part à l'achat${ex.releasedAt ? "" : " (échange ancien, traité tout de suite)"}.`;
+      return ex.buyByHand ? `Échange validé : ${size} ${byHand}.` : `Échange validé : ${size} part à l'achat${ex.releasedAt ? "" : " (échange ancien, traité tout de suite)"}.`;
     case "awaiting_payment":
       return `Échange validé, en attente du paiement de la différence (${ex.priceDifferenceDue.toFixed(2)}) : ${size} sera ${bought} dès qu'il est payé.`;
     case "waiting_return": {
@@ -140,7 +147,7 @@ export type BuyerExchangeView = {
   /** Order lines the buyer must not buy yet (replacement processed, difference not paid). */
   lockedLineIds: Set<string>;
   /** SKUs (lower case) a person buys on that order, once the exchange is released: said, never bought by the buyer. */
-  byHandSkus: Map<string, Set<string>>;
+  byHandSkus: Map<string, Map<string, { seenAt: string | null; url: string | null }>>;
 };
 
 const orderKey = (name: string) => `#${String(name ?? "").trim().replace(/^#/, "")}`;
@@ -158,8 +165,8 @@ export function buyerExchangeView(rows: BuyerExchangeRow[]): BuyerExchangeView {
       const at = new Date(ex.releasedAt).getTime();
       if (Number.isFinite(at)) view.released.set(order, Math.max(view.released.get(order) ?? 0, at));
       if (ex.buyByHand) {
-        const byHand = view.byHandSkus.get(order) ?? new Set<string>();
-        for (const l of ex.lines) if (l.replacementSku) byHand.add(l.replacementSku.toLowerCase());
+        const byHand = view.byHandSkus.get(order) ?? new Map<string, { seenAt: string | null; url: string | null }>();
+        for (const l of ex.lines) if (l.replacementSku) byHand.set(l.replacementSku.toLowerCase(), { seenAt: l.seenAt, url: l.seenUrl });
         view.byHandSkus.set(order, byHand);
       }
       continue;
@@ -183,7 +190,7 @@ export function lineLockedByExchange(view: BuyerExchangeView, orderName: string,
   return Boolean(skus && line.sku && skus.has(line.sku.toLowerCase()));
 }
 
-/** Is this order line the new article of an exchange a person buys? Pure. */
-export function lineBoughtByHand(view: BuyerExchangeView, orderName: string, line: { sku: string | null }): boolean {
-  return Boolean(line.sku && view.byHandSkus.get(orderKey(orderName))?.has(line.sku.toLowerCase()));
+/** Is this order line the new article of an exchange a person buys? Where it was seen, or null when it is not. Pure. */
+export function lineBoughtByHand(view: BuyerExchangeView, orderName: string, line: { sku: string | null }): { seenAt: string | null; url: string | null } | null {
+  return (line.sku && view.byHandSkus.get(orderKey(orderName))?.get(line.sku.toLowerCase())) || null;
 }

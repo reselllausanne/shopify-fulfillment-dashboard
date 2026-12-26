@@ -97,7 +97,9 @@ export async function loadSavDecisions(days = 7, now: Date = new Date()): Promis
 export function offeredExchange(row: { id: string; externalOrderId: string; productTitle: string | null; currency: string | null; rawJson: unknown }, since: Date): DecisionRow | null {
   const ex = ((row.rawJson ?? {}) as { customerExchange?: Record<string, unknown> }).customerExchange ?? {};
   const at = new Date(String(ex.at ?? ""));
-  const amount = Number(ex.priceOffered ?? 0);
+  // What it really costs us above what the customer paid and pays, when known: +282 on the site can be 30 for us.
+  const real = typeof ex.realExtra === "number" ? Math.max(0, ex.realExtra - Number(ex.priceDifferenceDue ?? 0)) : null;
+  const amount = real ?? Number(ex.priceOffered ?? 0);
   if (ex.offerChosen !== true || ex.by !== "SAV" || ex.state === "cancelled" || !(amount > 0) || !(at.getTime() >= since.getTime())) return null;
   return { id: `exchange:${row.id}`, orderName: row.externalOrderId, mode: "EXCHANGE_OFFER", label: modeLabel("EXCHANGE_OFFER"), amount: round2(amount), currency: row.currency ?? "CHF", note: row.productTitle, status: "DONE", error: null, createdAt: at.toISOString() };
 }

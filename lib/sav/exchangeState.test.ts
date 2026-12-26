@@ -63,12 +63,12 @@ describe("an exchange bought by hand", () => {
   it("locked like any other until the check, then said to be bought by hand, on that order and that article only", () => {
     const before = byHand("waiting_return");
     expect(lineLockedByExchange(before, "#8010", { lineItemId: "1", sku: "FV2295-002-39" })).toBe(true);
-    expect(lineBoughtByHand(before, "#8010", { sku: "FV2295-002-39" })).toBe(false);
+    expect(lineBoughtByHand(before, "#8010", { sku: "FV2295-002-39" })).toBeNull();
     const after = byHand("released", { releasedAt: "2026-12-27T09:00:00Z" });
     expect(lineLockedByExchange(after, "#8010", { lineItemId: "1", sku: "FV2295-002-39" })).toBe(false);
-    expect(lineBoughtByHand(after, "8010", { sku: "fv2295-002-39" })).toBe(true);
-    expect(lineBoughtByHand(after, "#8010", { sku: "OTHER" })).toBe(false);
-    expect(lineBoughtByHand(after, "#8011", { sku: "FV2295-002-39" })).toBe(false);
+    expect(lineBoughtByHand(after, "8010", { sku: "fv2295-002-39" })).toEqual({ seenAt: null, url: null });
+    expect(lineBoughtByHand(after, "#8010", { sku: "OTHER" })).toBeNull();
+    expect(lineBoughtByHand(after, "#8011", { sku: "FV2295-002-39" })).toBeNull();
   });
   it("the file says it", () => {
     const at = { localStatus: "pending_receipt", inspectionCondition: null };

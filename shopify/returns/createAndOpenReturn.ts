@@ -1749,6 +1749,8 @@ export async function createAndOpenReturnFromFormData(
 
     // Exchange bookkeeping: what the replacement pair costs more / less than the returned one.
     const exchangeLines: PublicCustomerExchangeLine[] = [];
+    /** What the new articles really cost us above what the customer paid; null when one cost is not known. */
+    let realExtra: number | null = isCustomerExchange && exchangeTerms ? 0 : null;
     const priceDifferenceDue = nativeExchangeResult?.priceDifferenceDue ?? 0;
     const priceCreditDue = nativeExchangeResult?.priceCreditDue ?? 0;
     if (isCustomerExchange) {
@@ -1763,12 +1765,15 @@ export async function createAndOpenReturnFromFormData(
         if (!replacementVariantId) continue;
         const snap = await snapshotReplacementVariant(replacementVariantId);
         const unitDelta = computeUnitPriceDelta(entry.line.unitAmount, snap.unitPrice);
+        const purchase = exchangeTerms && (nativeExchangeLinesOffered > 0 || exchangeTerms.buyByHand) ? await (await import("@/lib/sav/exchangeCost")).purchaseCostOf(replacementVariantId) : null;
+        realExtra = realExtra === null || !purchase || entry.line.unitAmount === null ? null : realExtra + (purchase.chf - entry.line.unitAmount) * entry.quantity;
         exchangeLines.push({
           fulfillmentLineItemId: entry.line.fulfillmentLineItemId,
           replacementVariantId,
           replacementSku: snap.sku,
           replacementTitle: snap.title,
           unitPriceDelta: unitDelta,
+          ...(purchase ? { purchase } : {}),
         });
       }
     }
@@ -1952,6 +1957,7 @@ export async function createAndOpenReturnFromFormData(
           ...(exchangeTerms?.role ? { by: exchangeTerms.role === "sav" ? "SAV" : "Admin" } : {}),
           ...(nativeExchangeLinesOffered > 0 && Object.keys(exchangeTerms?.customerPays ?? {}).length ? { offerChosen: true } : {}),
           ...(exchangeTerms?.buyByHand ? { buyByHand: true } : {}),
+          ...(realExtra !== null ? { realExtra: Number(realExtra.toFixed(2)) } : {}),
           exchangePaymentStatus: awaitingExchangePayment
             ? ("pending" as const)
             : ("not_required" as const),

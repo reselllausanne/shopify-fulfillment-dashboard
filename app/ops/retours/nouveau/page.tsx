@@ -27,7 +27,7 @@ import { Input, Textarea } from "@/components/ui/input";
 import { Checkbox, Label, RadioCard, RadioGroup, Segmented } from "@/components/ui/misc";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { isEuCountry } from "@/shopify/returns/restockingFee";
-import { EXCHANGE_OFFER_BELOW, exchangeSplit, typedCustomerPays } from "@/shopify/returns/exchangeOffer";
+import { EXCHANGE_OFFER_BELOW, exchangeSplit, suggestedCustomerPays, typedCustomerPays } from "@/shopify/returns/exchangeOffer";
 import { ByHandBox, DifferenceField } from "@/app/sav/_components/DifferenceField";
 import { chf } from "../../_lib/format";
 import { REFUND_POLICY } from "../../_lib/vocabulary";
@@ -204,11 +204,12 @@ function NewReturn() {
   const [replacements, setReplacementsState] = React.useState<Record<string, Replacement>>({});
   /** Exchange towards a dearer article: what the customer pays on top, as typed. Absent: the rule. */
   const [pays, setPays] = React.useState<Record<string, string | null>>({});
-  const [byHand, setByHand] = React.useState(false);
+  /** Null: untouched, by hand when GOAT is where the article is best bought. */
+  const [byHand, setByHand] = React.useState<boolean | null>(null);
   const clearReplacements = () => {
     setReplacementsState({});
     setPays({});
-    setByHand(false);
+    setByHand(null);
   };
   /** Exchange of size asked, size not said yet: chosen later on the return file. */
   const [sizeUnknown, setSizeUnknown] = React.useState(false);
@@ -281,13 +282,15 @@ function NewReturn() {
     const delta = Math.round((price - it.unitAmount) * 100) / 100;
     return delta >= EXCHANGE_OFFER_BELOW ? delta : null;
   };
+  const costOf = (it: ReturnableItem) => replacements[it.fulfillmentLineItemId]?.cost ?? null;
+  const suggest = (it: ReturnableItem) => suggestedCustomerPays(it.unitAmount, dearer(it), costOf(it));
   /** Per article. Null: the rule. Undefined: what is typed is not an amount. */
   const customerPays = (it: ReturnableItem) => {
     const delta = dearer(it);
-    return delta === null ? null : typedCustomerPays(pays[it.fulfillmentLineItemId] ?? null, delta);
+    return delta === null ? null : typedCustomerPays(pays[it.fulfillmentLineItemId] ?? null, delta, suggest(it));
   };
   const anyDearer = selected.some((it) => dearer(it) !== null);
-  const hand = anyDearer && byHand;
+  const hand = anyDearer && (byHand ?? selected.some((it) => dearer(it) !== null && costOf(it)?.source === "GOAT"));
   /** Exchange: what the customer pays (+) or gets back (−) once the difference rule is applied, article by article. */
   const split = selected.reduce(
     (sum, it) => {
@@ -592,7 +595,7 @@ function NewReturn() {
                       setSizeUnknown(false);
                       setReplacementsState((p) => ({ ...p, [id]: r }));
                       setPays((p) => ({ ...p, [id]: null }));
-                      setByHand(false);
+                      setByHand(null);
                     };
                     return (
                       <div key={id} className="grid gap-2">
@@ -613,14 +616,14 @@ function NewReturn() {
                         {replacements[id] && (
                           <p className="text-sm">
                             <Check className="mr-1 inline size-4 text-success" />
-                            {replacements[id].title}, {replacements[id].size} : {dearer(it) !== null ? `${chf(dearer(it)!)} de plus` : deltaWords(it.unitAmount, replacements[id].price)}
+                            {replacements[id].title}, {replacements[id].size} : {dearer(it) !== null ? `${chf(dearer(it)!)} de plus sur le site` : deltaWords(it.unitAmount, replacements[id].price)}
                           </p>
                         )}
-                        {dearer(it) !== null && <DifferenceField delta={dearer(it)!} value={pays[id] ?? null} onChange={(v) => setPays((p) => ({ ...p, [id]: v }))} />}
+                        {dearer(it) !== null && <DifferenceField delta={dearer(it)!} cost={costOf(it)} suggested={suggest(it)} value={pays[id] ?? null} onChange={(v) => setPays((p) => ({ ...p, [id]: v }))} />}
                       </div>
                     );
                   })}
-                  {anyDearer && <ByHandBox checked={byHand} onChange={setByHand} />}
+                  {anyDearer && <ByHandBox checked={hand} onChange={setByHand} />}
                   {choice === "exchange_size" && (
                     <label className="flex cursor-pointer items-center gap-2 text-sm text-muted-foreground">
                       <Checkbox
@@ -720,19 +723,16 @@ function NewReturn() {
                           ? "À payer par le client, après contrôle"
                           : split.credit > 0
                             ? "Rendu au client, après contrôle"
-                            : split.offered > 0
-                              ? "Différence offerte par nous"
-                              : "Même prix, rien à payer"
+                            : "Même prix, rien à payer"
                         : choice === "store_credit"
                           ? "Avoir prévu"
                           : "Remboursement prévu"}
                   </span>
                   <span className="tabular-nums">
-                    {later ? "" : exchange ? (split.due || split.credit || split.offered ? chf(split.due || split.credit || split.offered) : "") : chf(choice === "store_credit" ? gross + creditBonus : gross)}
+                    {later ? "" : exchange ? (split.due || split.credit ? chf(split.due || split.credit) : "") : chf(choice === "store_credit" ? gross + creditBonus : gross)}
                   </span>
                 </div>
                 <div className="mt-1 text-xs text-muted-foreground">
-                  {exchange && split.due > 0 && split.offered > 0 ? `Offert par nous : ${chf(split.offered)}. ` : ""}
                   {hand ? "Achat à la main, quand la paire est revenue et contrôlée en bon état." : exchange ? "Rien n'est acheté à l'ouverture : seulement quand la paire est revenue et contrôlée en bon état." : "Rien n'est remboursé à l'ouverture : seulement quand la paire est revenue et contrôlée."}
                 </div>
               </div>

@@ -28,6 +28,8 @@ export type PublicCustomerExchangeLine = {
   replacementSku?: string | null;
   replacementTitle?: string | null;
   unitPriceDelta?: number | null;
+  /** Where it is best bought and for how much, read when the SAV recorded the exchange. */
+  purchase?: import("@/shopify/returns/exchangeOffer").PurchaseCost;
 };
 
 function sizeFitMetafieldGraphqlFragment(): string {

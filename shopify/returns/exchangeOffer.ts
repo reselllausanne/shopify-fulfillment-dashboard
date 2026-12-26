@@ -41,9 +41,36 @@ export function exchangeSplit(delta: number | null | undefined, customerPays?: n
   return { offered: 0, due: 0, credit: d < 0 ? -d : 0 };
 }
 
-/** What the SAV typed. Null (nothing touched) → null, the rule; not an amount from 0 to the difference → undefined. */
-export function typedCustomerPays(text: string | null, delta: number): number | null | undefined {
-  if (text === null) return null;
+/** What the new article really costs us, where it is best bought (lib/sav/exchangeCost.ts). CHF, all in, an estimate. */
+export type PurchaseCost = { source: "StockX" | "GOAT"; chf: number; stockxChf: number | null; goatChf: number | null; url: string | null };
+
+/** Buying it costs less than this much more than the customer paid: he gets it at the same price. */
+export const SAME_PRICE_BELOW = 50;
+
+/**
+ * What to ask of the customer for a dearer article, from our real cost and not from the price on the site: a size at
+ * +282 on the site can cost us about what he paid (Théo, 2026-12-26, order #7901: « autant lui donner pour le même
+ * prix »). The same price while we lose less than SAME_PRICE_BELOW on what he paid, else what it really costs us more.
+ * Null: under 20 more, or cost unknown: the rule applies. The SAV can change it.
+ */
+export function suggestedCustomerPays(paid: number | null, delta: number | null, cost: PurchaseCost | null | undefined): number | null {
+  if (paid === null || delta === null || !cost || delta < EXCHANGE_OFFER_BELOW) return null;
+  const extra = round2(cost.chf - paid);
+  return extra < SAME_PRICE_BELOW ? 0 : Math.min(round2(delta), Math.ceil(extra));
+}
+
+/** Where it is bought and for how much, in the SAV's words. */
+export function costWords(cost: PurchaseCost): string {
+  const other = cost.source === "GOAT" ? (cost.stockxChf !== null ? `StockX ≈ ${Math.round(cost.stockxChf)}` : null) : cost.goatChf !== null ? `GOAT ≈ ${Math.round(cost.goatChf)}` : null;
+  return `Nous coûte ≈ ${Math.round(cost.chf)} CHF sur ${cost.source}${other ? ` (${other})` : ""}`;
+}
+
+/**
+ * What the customer pays: what the SAV typed, else (`text` null, nothing touched) the suggestion, null being the rule.
+ * Undefined: what is typed is not an amount from 0 to the difference.
+ */
+export function typedCustomerPays(text: string | null, delta: number, suggested: number | null = null): number | null | undefined {
+  if (text === null) return suggested;
   const t = text.trim().replace(/['’\s]/g, "").replace(",", ".");
   if (!/^\d+(\.\d{1,2})?$/.test(t)) return undefined;
   return Number(t) <= round2(delta) ? Number(t) : undefined;

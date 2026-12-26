@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { ExchangeOptions } from "@/lib/sav/exchange";
+import type { ExchangeOption, ExchangeOptions } from "@/lib/sav/exchange";
 import { Banner, Btn, fieldCls, fmtMoney, savApi } from "./ui";
 import { ByHandBox, DifferenceField } from "./DifferenceField";
-import { EXCHANGE_OFFER_BELOW, exchangeSplit, typedCustomerPays } from "@/shopify/returns/exchangeOffer";
+import { EXCHANGE_OFFER_BELOW, exchangeSplit, suggestedCustomerPays, typedCustomerPays } from "@/shopify/returns/exchangeOffer";
 
 /**
  * « Changer en échange » on a return file (lib/sav/exchange.ts): the SAV picks the new size, sees the difference,
@@ -16,7 +16,8 @@ export function ExchangeModal({ fileId, title, onClose, onDone }: { fileId: stri
   const [variantId, setVariantId] = useState("");
   /** What the customer pays on top, as typed. Null: the rule. */
   const [pays, setPays] = useState<string | null>(null);
-  const [byHand, setByHand] = useState(false);
+  /** Null: untouched, by hand when GOAT is where it is best bought. */
+  const [byHand, setByHand] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -25,7 +26,7 @@ export function ExchangeModal({ fileId, title, onClose, onDone }: { fileId: stri
       .then((d) => {
         if (!live) return;
         setData(d);
-        setVariantId(d.options[0]?.variantId ?? "");
+        setVariantId(d.options.find((o) => o.available)?.variantId ?? "");
       })
       .catch((e: Error) => live && setError(e.message));
     return () => {
@@ -36,9 +37,17 @@ export function ExchangeModal({ fileId, title, onClose, onDone }: { fileId: stri
   const chosen = data?.options.find((o) => o.variantId === variantId) ?? null;
   const currency = data?.current.currency ?? "CHF";
   const dearer = chosen !== null && chosen.delta !== null && chosen.delta >= EXCHANGE_OFFER_BELOW;
-  const customerPays = dearer ? typedCustomerPays(pays, chosen.delta!) : null;
+  const suggest = (o: ExchangeOption) => suggestedCustomerPays(data?.current.paid ?? null, o.delta, o.cost);
+  const customerPays = dearer ? typedCustomerPays(pays, chosen.delta!, suggest(chosen)) : null;
   const split = exchangeSplit(chosen?.delta, customerPays ?? null);
-  const hand = dearer && byHand;
+  const hand = dearer && (byHand ?? chosen.cost?.source === "GOAT");
+  /** What the size changes for the customer, as proposed. */
+  const words = (o: ExchangeOption): string => {
+    if (!o.available) return " (épuisée)";
+    if (o.delta === null) return "";
+    const s = exchangeSplit(o.delta, suggest(o));
+    return s.due > 0 ? ` (+${fmtMoney(s.due, currency)} à payer)` : s.credit > 0 ? ` (−${fmtMoney(s.credit, currency)})` : " (même prix pour le client)";
+  };
   const confirm = async () => {
     if (!chosen || customerPays === undefined) return;
     setBusy(true);
@@ -73,14 +82,14 @@ export function ExchangeModal({ fileId, title, onClose, onDone }: { fileId: stri
                   onChange={(e) => {
                     setVariantId(e.target.value);
                     setPays(null);
-                    setByHand(false);
+                    setByHand(null);
                   }}
                   className={fieldCls}
                 >
                   {data.options.map((o) => (
-                    <option key={o.variantId} value={o.variantId}>
+                    <option key={o.variantId} value={o.variantId} disabled={!o.available}>
                       {o.size}
-                      {o.delta === null ? "" : o.delta >= EXCHANGE_OFFER_BELOW ? ` (+${fmtMoney(o.delta, currency)} à payer)` : o.delta > 0 ? ` (+${fmtMoney(o.delta, currency)} offert)` : o.delta < 0 ? ` (−${fmtMoney(-o.delta, currency)})` : " (même prix)"}
+                      {words(o)}
                     </option>
                   ))}
                 </select>
@@ -90,8 +99,8 @@ export function ExchangeModal({ fileId, title, onClose, onDone }: { fileId: stri
             )}
             {dearer ? (
               <div className="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
-                <DifferenceField delta={chosen.delta!} currency={currency} value={pays} onChange={setPays} />
-                <ByHandBox checked={byHand} onChange={setByHand} />
+                <DifferenceField delta={chosen.delta!} currency={currency} cost={chosen.cost} suggested={suggest(chosen)} value={pays} onChange={setPays} />
+                <ByHandBox checked={hand} onChange={setByHand} />
               </div>
             ) : null}
             {chosen ? (
@@ -99,7 +108,7 @@ export function ExchangeModal({ fileId, title, onClose, onDone }: { fileId: stri
                 <li>Le client garde la même étiquette de retour (sinon une étiquette prépayée lui est envoyée). Pas de frais.</li>
                 <li>Rien n&apos;est acheté maintenant : la nouvelle taille {hand ? "est à acheter à la main" : "part à l'achat"} dès que la paire revenue est contrôlée en bon état à l&apos;entrepôt.</li>
                 {split.due > 0 ? <li>Le client reçoit une facture de {fmtMoney(split.due, currency)} après le contrôle, relancée toute seule ; l&apos;achat attend le paiement.</li> : null}
-                {split.offered > 0 && split.due === 0 ? <li>Différence de {fmtMoney(split.offered, currency)} offerte : rien à payer pour le client.</li> : null}
+                {split.offered > 0 && split.due === 0 ? <li>Même prix pour le client : rien à payer.</li> : null}
                 <li>Le client reçoit un mail automatique avec la nouvelle taille et le prix : rien à lui écrire.</li>
                 {chosen.delta !== null && chosen.delta < 0 ? <li>Taille moins chère : {fmtMoney(-chosen.delta, currency)} lui sont rendus après le contrôle (carte jusqu&apos;à 50 CHF, avoir au-delà).</li> : null}
                 <li>Paire revenue abîmée ou portée : rien ne part tout seul, la décision revient à la SAV.</li>

@@ -113,8 +113,9 @@ describe("buildShopifyJobs and an exchange bought by hand", () => {
 
   it("never bought at the StockX price: problem list and one alert; a plain exchange is bought", async () => {
     graphql.mockResolvedValue(address("CH"));
-    prismaMock.marketplaceReturn.findMany.mockResolvedValue([file({ buyByHand: true })]);
+    prismaMock.marketplaceReturn.findMany.mockResolvedValue([file({ buyByHand: true, lines: [{ replacementVariantId: "v39", replacementSku: "FV2295-002-39", purchase: { source: "GOAT", chf: 205.93, url: "https://goat.com/x" } }] })]);
     expect(await build()).toEqual([]);
+    expect(ntfy.mock.calls[0][0]).toMatchObject({ click: "https://goat.com/x", message: expect.stringContaining("≈ 206 CHF sur GOAT") });
     expect(verdicts).toHaveBeenCalledWith(expect.objectContaining({ orderRef: "#9001", status: "needs_review", reason: "exchange_by_hand" }));
     expect(ntfy).toHaveBeenCalledTimes(1);
     expect(ntfy.mock.calls[0][0].title).toBe("Échange #9001 : à acheter à la main");

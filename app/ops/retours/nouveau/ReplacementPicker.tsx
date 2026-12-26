@@ -4,14 +4,14 @@ import * as React from "react";
 import { Loader2, Search } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { Input } from "@/components/ui/input";
-import { exchangeSplit } from "@/shopify/returns/exchangeOffer";
+import { exchangeSplit, suggestedCustomerPays, type PurchaseCost } from "@/shopify/returns/exchangeOffer";
 import { sortSizesForExchange } from "@/shopify/returns/exchangeSizeOrder";
 import { chf } from "../../_lib/format";
 
 /** What the customer gets instead of the article he sends back. */
-export type Replacement = { variantId: string; title: string; size: string; price: number | null };
+export type Replacement = { variantId: string; title: string; size: string; price: number | null; cost: PurchaseCost | null };
 
-type Variant = { variantId: string; sku: string | null; title: string | null; optionLabel: string | null; unitPrice: number | null; available: boolean };
+type Variant = { variantId: string; sku: string | null; title: string | null; optionLabel: string | null; unitPrice: number | null; available: boolean; cost?: PurchaseCost | null };
 type Product = { productId: string; handle: string; title: string; imageUrl: string | null; price: number | null };
 
 async function ask<T>(body: Record<string, unknown>): Promise<T> {
@@ -23,12 +23,11 @@ async function ask<T>(body: Record<string, unknown>): Promise<T> {
 
 const priceDelta = (paid: number | null, price: number | null) => (paid === null || price === null ? null : Math.round((price - paid) * 100) / 100);
 
-/** The difference as the rule settles it (shopify/returns/exchangeOffer.ts): offered under 20, paid above, given back below. */
-export function deltaWords(paid: number | null, price: number | null): string {
+/** What the article changes for the customer, as proposed (shopify/returns/exchangeOffer.ts): from our real cost when known. */
+export function deltaWords(paid: number | null, price: number | null, cost: PurchaseCost | null = null): string {
   const delta = priceDelta(paid, price);
   if (delta === null) return "prix à vérifier";
-  const s = exchangeSplit(delta);
-  if (s.offered > 0) return `+ ${chf(s.offered)} offerts`;
+  const s = exchangeSplit(delta, suggestedCustomerPays(paid, delta, cost));
   if (s.due > 0) return `+ ${chf(s.due)} à payer`;
   if (s.credit > 0) return `${chf(s.credit)} rendus`;
   return "même prix";
@@ -50,11 +49,11 @@ function Sizes({ variants, title, paid, currentSize, value, onPick }: { variants
               key={v.variantId}
               type="button"
               aria-pressed={on}
-              onClick={() => onPick({ variantId: v.variantId, title, size: label(v), price: v.unitPrice })}
+              onClick={() => onPick({ variantId: v.variantId, title, size: label(v), price: v.unitPrice, cost: v.cost ?? null })}
               className={cn("min-w-20 rounded-md border px-3 py-1.5 text-left text-sm transition-colors", on ? "border-primary bg-primary text-primary-foreground" : "hover:border-primary/60")}
             >
               <span className="block font-semibold tabular-nums">{label(v)}</span>
-              <span className={cn("block text-xs tabular-nums", on ? "opacity-80" : "text-muted-foreground")}>{deltaWords(paid, v.unitPrice)}</span>
+              <span className={cn("block text-xs tabular-nums", on ? "opacity-80" : "text-muted-foreground")}>{deltaWords(paid, v.unitPrice, v.cost ?? null)}</span>
             </button>
           );
         })}
