@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { Loader2, Search } from "lucide-react";
+import { checkGoat } from "@/app/sav/_components/goatCheck";
 import { cn } from "@/lib/cn";
 import { Input } from "@/components/ui/input";
 import { exchangeSplit, suggestedCustomerPays, type PurchaseCost } from "@/shopify/returns/exchangeOffer";
@@ -9,9 +10,9 @@ import { sortSizesForExchange } from "@/shopify/returns/exchangeSizeOrder";
 import { chf } from "../../_lib/format";
 
 /** What the customer gets instead of the article he sends back. */
-export type Replacement = { variantId: string; title: string; size: string; price: number | null; cost: PurchaseCost | null; /** GOAT did not answer: it may be cheaper there. */ unsure?: boolean };
+export type Replacement = { variantId: string; title: string; size: string; price: number | null; cost: PurchaseCost | null; /** GOAT did not answer: it may be cheaper there. */ unsure?: boolean; /** Far dearer on StockX: being read on GOAT. */ checking?: boolean };
 
-type Variant = { variantId: string; sku: string | null; title: string | null; optionLabel: string | null; unitPrice: number | null; available: boolean; cost?: PurchaseCost | null; unsure?: boolean };
+type Variant = { variantId: string; sku: string | null; title: string | null; optionLabel: string | null; unitPrice: number | null; available: boolean; cost?: PurchaseCost | null; dear?: boolean };
 type Product = { productId: string; handle: string; title: string; imageUrl: string | null; price: number | null };
 
 async function ask<T>(body: Record<string, unknown>): Promise<T> {
@@ -21,14 +22,7 @@ async function ask<T>(body: Record<string, unknown>): Promise<T> {
   return data as T;
 }
 
-/** The sizes with their real cost. GOAT is slow at times: asked again twice before saying the price is not sure. */
-async function askSizes(body: Record<string, unknown>): Promise<Variant[]> {
-  for (let tries = 0; ; tries++) {
-    const d = await ask<{ variants: Variant[]; goatDown?: boolean }>(body);
-    if (!d.goatDown || tries >= 2) return d.variants.map((v) => ({ ...v, unsure: d.goatDown === true }));
-    await new Promise((r) => setTimeout(r, 1500));
-  }
-}
+const askSizes = async (body: Record<string, unknown>): Promise<Variant[]> => (await ask<{ variants: Variant[] }>(body)).variants;
 
 const priceDelta = (paid: number | null, price: number | null) => (paid === null || price === null ? null : Math.round((price - paid) * 100) / 100);
 
@@ -43,11 +37,22 @@ export function deltaWords(paid: number | null, price: number | null, cost: Purc
   return "même prix";
 }
 
-function Sizes({ variants, title, paid, currentSize, value, onPick }: { variants: Variant[]; title: string; paid: number | null; currentSize: string | null; value: Replacement | null; onPick: (r: Replacement) => void }) {
+function Sizes({ variants, title, paid, currentSize, value, onPick, onChecked }: { variants: Variant[]; title: string; paid: number | null; currentSize: string | null; value: Replacement | null; onPick: (r: Replacement) => void; onChecked: (r: Replacement) => void }) {
   const sorted = React.useMemo(() => sortSizesForExchange(variants, currentSize), [variants, currentSize]);
   const label = (v: Variant) => v.optionLabel || v.title || v.sku || "?";
   const inStock = sorted.filter((v) => v.available);
   const gone = sorted.filter((v) => !v.available);
+  const pick = (v: Variant) => {
+    const r: Replacement = { variantId: v.variantId, title, size: label(v), price: v.unitPrice, cost: v.cost ?? null, checking: v.dear === true };
+    onPick(r);
+    if (v.dear) void checkGoat(v.variantId, paid, r.cost).then((g) => onChecked({ ...r, ...g, checking: false }));
+  };
+  /** A dear size says its price once picked and read on GOAT, never before. */
+  const words = (v: Variant, on: boolean) => {
+    if (!v.dear) return deltaWords(paid, v.unitPrice, v.cost ?? null);
+    if (!on) return "bien plus chère";
+    return value!.checking ? "vérification…" : deltaWords(paid, v.unitPrice, value!.cost, value!.unsure);
+  };
   if (!inStock.length) return <p className="text-sm text-muted-foreground">Aucune taille disponible en ce moment.</p>;
   return (
     <div className="space-y-2">
@@ -59,11 +64,11 @@ function Sizes({ variants, title, paid, currentSize, value, onPick }: { variants
               key={v.variantId}
               type="button"
               aria-pressed={on}
-              onClick={() => onPick({ variantId: v.variantId, title, size: label(v), price: v.unitPrice, cost: v.cost ?? null, unsure: v.unsure })}
+              onClick={() => pick(v)}
               className={cn("min-w-20 rounded-md border px-3 py-1.5 text-left text-sm transition-colors", on ? "border-primary bg-primary text-primary-foreground" : "hover:border-primary/60")}
             >
               <span className="block font-semibold tabular-nums">{label(v)}</span>
-              <span className={cn("block text-xs tabular-nums", on ? "opacity-80" : "text-muted-foreground")}>{deltaWords(paid, v.unitPrice, v.cost ?? null, v.unsure)}</span>
+              <span className={cn("block text-xs tabular-nums", on ? "opacity-80" : "text-muted-foreground")}>{words(v, on)}</span>
             </button>
           );
         })}
@@ -74,7 +79,7 @@ function Sizes({ variants, title, paid, currentSize, value, onPick }: { variants
 }
 
 /** « Échange de taille »: the other sizes of the article bought. */
-export function SizePicker({ variantId, title, paid, currentSize, value, onPick }: { variantId: string | null; title: string; paid: number | null; currentSize: string | null; value: Replacement | null; onPick: (r: Replacement) => void }) {
+export function SizePicker({ variantId, title, paid, currentSize, value, onPick, onChecked }: { variantId: string | null; title: string; paid: number | null; currentSize: string | null; value: Replacement | null; onPick: (r: Replacement) => void; onChecked: (r: Replacement) => void }) {
   const [variants, setVariants] = React.useState<Variant[] | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   React.useEffect(() => {
@@ -95,11 +100,11 @@ export function SizePicker({ variantId, title, paid, currentSize, value, onPick 
   if (error) return <p className="text-sm text-destructive">{error}</p>;
   if (!variants) return <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />Lecture des tailles…</p>;
   if (!variants.length) return <p className="text-sm text-muted-foreground">Cet article n&apos;est plus sur le site : choisir un autre modèle.</p>;
-  return <Sizes variants={variants} title={title} paid={paid} currentSize={currentSize} value={value} onPick={onPick} />;
+  return <Sizes variants={variants} title={title} paid={paid} currentSize={currentSize} value={value} onPick={onPick} onChecked={onChecked} />;
 }
 
 /** « Échange contre un autre modèle »: search by name or reference, open an article, pick the size. */
-export function ModelPicker({ paid, currentSize, value, onPick }: { paid: number | null; currentSize: string | null; value: Replacement | null; onPick: (r: Replacement) => void }) {
+export function ModelPicker({ paid, currentSize, value, onPick, onChecked }: { paid: number | null; currentSize: string | null; value: Replacement | null; onPick: (r: Replacement) => void; onChecked: (r: Replacement) => void }) {
   const [q, setQ] = React.useState("");
   const [products, setProducts] = React.useState<Product[] | null>(null);
   const [searching, setSearching] = React.useState(false);
@@ -166,7 +171,7 @@ export function ModelPicker({ paid, currentSize, value, onPick }: { paid: number
               {open === p.handle && (
                 <div className="border-t p-3">
                   {sizes[p.handle] ? (
-                    <Sizes variants={sizes[p.handle]} title={p.title} paid={paid} currentSize={currentSize} value={value} onPick={onPick} />
+                    <Sizes variants={sizes[p.handle]} title={p.title} paid={paid} currentSize={currentSize} value={value} onPick={onPick} onChecked={onChecked} />
                   ) : (
                     <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />Lecture des tailles…</p>
                   )}

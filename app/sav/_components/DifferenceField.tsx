@@ -41,7 +41,7 @@ export function DifferenceField({ delta, currency = "CHF", unsure = false, cost,
         <p className="text-xs text-red-700 dark:text-red-300">Un montant entre 0 et {delta.toFixed(2)}.</p>
       ) : unsure && split.due > 0 ? (
         <p className="rounded-md border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
-          GOAT n&apos;a pas répondu : cette taille y est peut-être moins chère. Ne donne pas encore ce prix au client, rouvre la page dans une minute.
+          GOAT n&apos;a pas répondu : cette taille y est peut-être moins chère. Ne donne pas encore ce prix au client, choisis une autre taille puis celle-ci dans une minute.
         </p>
       ) : cost ? (
         <>

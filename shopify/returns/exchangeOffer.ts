@@ -47,6 +47,19 @@ export type PurchaseCost = { source: "StockX" | "GOAT"; chf: number; stockxChf: 
 /** Buying it costs less than this much more than the customer paid: he gets it at the same price. */
 export const SAME_PRICE_BELOW = 50;
 
+/** StockX asks this much more than the customer paid, or has none: only then is GOAT worth a look. */
+export const GOAT_CHECK_ABOVE = 100;
+
+/**
+ * Is GOAT worth a look for this size? Only when the exchange would hardly be possible otherwise (Théo, 2026-12-26:
+ * « pour toutes les paires, ça n'a aucun intérêt »): dearer on the site, and StockX has none or asks far more than
+ * what the customer paid. `stockxChf` null: not to be had there.
+ */
+export function worthGoat(paid: number | null | undefined, price: number | null, stockxChf: number | null): boolean {
+  if (paid == null || price === null || round2(price - paid) < EXCHANGE_OFFER_BELOW) return false;
+  return stockxChf === null || round2(stockxChf - paid) >= GOAT_CHECK_ABOVE;
+}
+
 /**
  * What to ask of the customer for a dearer article, from our real cost and not from the price on the site: a size at
  * +282 on the site can cost us about what he paid (Théo, 2026-12-26, order #7901: « autant lui donner pour le même

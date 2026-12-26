@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EXCHANGE_OFFER_BELOW, costWords, customerPaysFrom, exchangeSplit, sayToCustomer, suggestedCustomerPays, typedCustomerPays, type PurchaseCost } from "./exchangeOffer";
+import { EXCHANGE_OFFER_BELOW, costWords, customerPaysFrom, exchangeSplit, sayToCustomer, suggestedCustomerPays, typedCustomerPays, type PurchaseCost, worthGoat } from "./exchangeOffer";
 
 describe("exchangeSplit", () => {
   it("offers a dearer size costing less than 20 more", () => {
@@ -55,5 +55,19 @@ describe("the SAV settles the difference herself", () => {
   it("reads the request: absent is the rule, a text or a negative amount is refused", () => {
     expect([undefined, null, 0, 40].map(customerPaysFrom)).toEqual([null, null, 0, 40]);
     expect(["40", -1, Number.NaN, {}].map(customerPaysFrom)).toEqual([undefined, undefined, undefined, undefined]);
+  });
+});
+
+describe("worthGoat", () => {
+  it("only when StockX has none, or asks 100 more than what the customer paid", () => {
+    expect(worthGoat(176.4, 459, 348.63)).toBe(true);
+    expect(worthGoat(176.4, 459, null)).toBe(true);
+    expect(worthGoat(176.4, 459, 276.4)).toBe(true);
+    expect(worthGoat(176.4, 459, 276.3)).toBe(false);
+  });
+  it("never when the customer has nothing to pay anyway, or the price paid is unknown", () => {
+    expect(worthGoat(176.4, 190, null)).toBe(false);
+    expect(worthGoat(176.4, null, null)).toBe(false);
+    expect(worthGoat(null, 459, null)).toBe(false);
   });
 });

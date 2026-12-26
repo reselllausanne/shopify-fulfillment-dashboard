@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import type { ExchangeOption, ExchangeOptions } from "@/lib/sav/exchange";
 import { Banner, Btn, fieldCls, fmtMoney, savApi } from "./ui";
 import { ByHandBox, DifferenceField } from "./DifferenceField";
+import { checkGoat, type GoatCheck } from "./goatCheck";
 import { EXCHANGE_OFFER_BELOW, exchangeSplit, suggestedCustomerPays, typedCustomerPays } from "@/shopify/returns/exchangeOffer";
 
 /**
@@ -22,15 +23,7 @@ export function ExchangeModal({ fileId, title, onClose, onDone }: { fileId: stri
 
   useEffect(() => {
     let live = true;
-    // GOAT is slow at times: asked again twice before saying the price is not sure.
-    const read = async () => {
-      for (let tries = 0; ; tries++) {
-        const d = await savApi<ExchangeOptions & { enabled: boolean }>(`/api/sav/exchange?file=${encodeURIComponent(fileId)}`);
-        if (!d.goatDown || tries >= 2 || !live) return d;
-        await new Promise((r) => setTimeout(r, 1500));
-      }
-    };
-    read()
+    savApi<ExchangeOptions & { enabled: boolean }>(`/api/sav/exchange?file=${encodeURIComponent(fileId)}`)
       .then((d) => {
         if (!live) return;
         setData(d);
@@ -42,10 +35,23 @@ export function ExchangeModal({ fileId, title, onClose, onDone }: { fileId: stri
     };
   }, [fileId]);
 
-  const chosen = data?.options.find((o) => o.variantId === variantId) ?? null;
+  /** The dear sizes already read on GOAT, by variant id. Null: being read. */
+  const [goat, setGoat] = useState<Record<string, GoatCheck | null>>({});
+  const picked = data?.options.find((o) => o.variantId === variantId) ?? null;
+  const paid = data?.current.paid ?? null;
+  const toCheck = picked?.dear && !(picked.variantId in goat) ? picked : null;
+  useEffect(() => {
+    if (!toCheck) return;
+    setGoat((g) => ({ ...g, [toCheck.variantId]: null }));
+    void checkGoat(toCheck.variantId, paid, toCheck.cost).then((r) => setGoat((g) => ({ ...g, [toCheck.variantId]: r })));
+  }, [toCheck, paid]);
+
+  const chosen = picked ? { ...picked, cost: goat[picked.variantId]?.cost ?? picked.cost } : null;
+  const checking = Boolean(picked?.dear && !goat[picked.variantId]);
+  const unsure = Boolean(picked && goat[picked.variantId]?.unsure);
   const currency = data?.current.currency ?? "CHF";
   const dearer = chosen !== null && chosen.delta !== null && chosen.delta >= EXCHANGE_OFFER_BELOW;
-  const suggest = (o: ExchangeOption) => suggestedCustomerPays(data?.current.paid ?? null, o.delta, o.cost);
+  const suggest = (o: ExchangeOption) => suggestedCustomerPays(paid, o.delta, goat[o.variantId]?.cost ?? o.cost);
   const customerPays = dearer ? typedCustomerPays(pays, chosen.delta!, suggest(chosen)) : null;
   const split = exchangeSplit(chosen?.delta, customerPays ?? null);
   const hand = dearer && (byHand ?? chosen.cost?.source === "GOAT");
@@ -54,7 +60,8 @@ export function ExchangeModal({ fileId, title, onClose, onDone }: { fileId: stri
     if (!o.available) return " (épuisée)";
     if (o.delta === null) return "";
     const s = exchangeSplit(o.delta, suggest(o));
-    if (s.due > 0 && data?.goatDown) return " (prix à vérifier)";
+    if (s.due > 0 && o.dear && !goat[o.variantId]) return " (bien plus chère, prix vérifié si tu la choisis)";
+    if (s.due > 0 && goat[o.variantId]?.unsure) return " (prix à vérifier)";
     return s.due > 0 ? ` (+${fmtMoney(s.due, currency)} à payer)` : s.credit > 0 ? ` (−${fmtMoney(s.credit, currency)})` : " (même prix pour le client)";
   };
   const confirm = async () => {
@@ -89,7 +96,10 @@ export function ExchangeModal({ fileId, title, onClose, onDone }: { fileId: stri
                 <select
                   value={variantId}
                   onChange={(e) => {
-                    setVariantId(e.target.value);
+                    const id = e.target.value;
+                    setVariantId(id);
+                    // GOAT had not answered for it: asked again.
+                    setGoat((g) => (g[id]?.unsure ? Object.fromEntries(Object.entries(g).filter(([k]) => k !== id)) : g));
                     setPays(null);
                     setByHand(null);
                   }}
@@ -106,13 +116,14 @@ export function ExchangeModal({ fileId, title, onClose, onDone }: { fileId: stri
             ) : (
               <Banner tone="amber">Aucune autre taille sur la fiche du produit.</Banner>
             )}
-            {dearer ? (
+            {checking ? <p className="text-sm text-slate-500">Bien plus chère sur StockX : on regarde sur GOAT, quelques secondes…</p> : null}
+            {dearer && !checking ? (
               <div className="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
-                <DifferenceField delta={chosen.delta!} unsure={data.goatDown} currency={currency} cost={chosen.cost} suggested={suggest(chosen)} value={pays} onChange={setPays} />
+                <DifferenceField delta={chosen.delta!} unsure={unsure} currency={currency} cost={chosen.cost} suggested={suggest(chosen)} value={pays} onChange={setPays} />
                 <ByHandBox checked={hand} onChange={setByHand} />
               </div>
             ) : null}
-            {chosen ? (
+            {chosen && !checking ? (
               <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700 dark:text-slate-300">
                 <li>Le client garde la même étiquette de retour (sinon une étiquette prépayée lui est envoyée). Pas de frais.</li>
                 <li>Rien n&apos;est acheté maintenant : la nouvelle taille {hand ? "est à acheter à la main" : "part à l'achat"} dès que la paire revenue est contrôlée en bon état à l&apos;entrepôt.</li>
@@ -131,7 +142,7 @@ export function ExchangeModal({ fileId, title, onClose, onDone }: { fileId: stri
           <Btn onClick={onClose} disabled={busy}>
             Fermer
           </Btn>
-          <Btn variant="primary" busy={busy} disabled={!chosen || customerPays === undefined || !data?.enabled || busy} onClick={() => void confirm()}>
+          <Btn variant="primary" busy={busy} disabled={!chosen || checking || customerPays === undefined || !data?.enabled || busy} onClick={() => void confirm()}>
             Enregistrer l&apos;échange
           </Btn>
         </div>
