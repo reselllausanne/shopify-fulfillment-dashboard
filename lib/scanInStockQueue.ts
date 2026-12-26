@@ -520,6 +520,14 @@ async function listShopifyShipFromStock(): Promise<InStockShipItem[]> {
     fetchShopifyLiveOrderStatuses(matchOrderIds.filter((id) => !deadOrderIds.has(id) && !cancelledOrderIds.has(id))),
   ]);
 
+  // One SKU on several sizes: the barcode to scan is the one of the ordered size, read from the order book line.
+  const sharedLines = matches.filter((m) => skuMeta.get(String(m.shopifySku ?? "").trim().toUpperCase())?.shared).map((m) => String(m.shopifyLineItemId ?? "")).filter(Boolean);
+  const lineGtins = new Map<string, string | null>();
+  if (sharedLines.length) {
+    const units = await prisma.orderBookUnit.findMany({ where: { channel: "SHOPIFY", lineRef: { in: sharedLines } }, select: { lineRef: true, gtin: true } });
+    for (const u of units) if (u.gtin) lineGtins.set(String(u.lineRef), u.gtin);
+  }
+
   const out: InStockShipItem[] = [];
   const seenOrders = new Set<string>();
 
@@ -539,6 +547,7 @@ async function listShopifyShipFromStock(): Promise<InStockShipItem[]> {
     const lotGtin = text(m.localStockLot?.gtin);
     const gtin =
       lotGtin ??
+      text(lineGtins.get(String(m.shopifyLineItemId ?? ""))) ??
       text(skuInfo?.gtin) ??
       (sku && /^\d{8,14}$/.test(sku) ? sku : null);
     // Need a barcode to scan — skip rows with neither GTIN nor numeric SKU.
@@ -585,10 +594,12 @@ async function listShopifyShipFromStock(): Promise<InStockShipItem[]> {
   return out;
 }
 
+type PhysicalMeta = { gtin: string | null; first: string | null; shared: boolean; locationName: string; available: number };
+
 async function loadPhysicalMetaBySku(
   skus: string[]
-): Promise<Map<string, { gtin: string | null; locationName: string; available: number }>> {
-  const out = new Map<string, { gtin: string | null; locationName: string; available: number }>();
+): Promise<Map<string, PhysicalMeta>> {
+  const out = new Map<string, PhysicalMeta>();
   if (skus.length === 0) return out;
 
   // Case-insensitive SKU match; include available=0 so sold pairs still resolve GTIN/location.
@@ -618,8 +629,20 @@ async function loadPhysicalMetaBySku(
     const key = String(row.sku ?? "")
       .trim()
       .toUpperCase();
-    if (!key || out.has(key)) continue;
+    if (!key) continue;
+    const known = out.get(key);
+    if (known) {
+      // Another barcode under the same SKU: this SKU does not tell the size, no barcode is given for it.
+      const other = text(row.gtin)?.replace(/^0+/, "");
+      if (other && known.first && other !== known.first) {
+        known.shared = true;
+        known.gtin = null;
+      }
+      continue;
+    }
     out.set(key, {
+      first: text(row.gtin)?.replace(/^0+/, "") ?? null,
+      shared: false,
       gtin: text(row.gtin),
       locationName: text(row.locationName) ?? "Magasin",
       available: Math.max(0, Number(row.available ?? 0)),

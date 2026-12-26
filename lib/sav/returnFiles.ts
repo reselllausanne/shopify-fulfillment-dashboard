@@ -205,7 +205,9 @@ export function toReturnFile(row: ReturnRow, lines: SavLine[], fallbackCurrency 
   const articles = lines;
   const pick = (item: (typeof source)[number], index: number): SavLine | null => {
     const free = (l: SavLine) => !used.has(l.id);
-    const bySku = item.sku ? articles.find((l) => free(l) && l.sku && norm(l.sku) === norm(item.sku)) : undefined;
+    const sameSku = item.sku ? articles.filter((l) => free(l) && l.sku && norm(l.sku) === norm(item.sku)) : [];
+    // One SKU may cover every size of the model: the size decides when the order holds several.
+    const bySku = sameSku.find((l) => item.size !== null && norm(l.size) === norm(item.size)) ?? sameSku[0];
     if (bySku) return bySku;
     if (index === 0) {
       const byId = articles.find((l) => free(l) && (l.id === firstLineId || l.id === legacyLineId));

@@ -9,6 +9,7 @@ import {
 } from "@/app/api/scan-awb/catalogSkuLookup";
 import { expandGtinCandidates } from "@/lib/gtinCandidates";
 import { resolveShopifySkusForGtinCandidates } from "@/lib/shopifyGtinSkuResolve";
+import { lineIsScannedSize, loadScannedPair } from "@/lib/scannedPairSize";
 import { searchLiveOpenShopifyLinesBySkus } from "@/lib/shopifyOpenOrdersBySku";
 import {
   computeShipmentCoverageForOrders,
@@ -259,6 +260,8 @@ async function searchShopify(q: string, limit: number, signal: AbortSignal): Pro
     digits.length >= 8
       ? await resolveShopifySkusForGtinCandidates(expandGtinCandidates([digits]))
       : [];
+  // A scanned box only proposes the orders of its own size.
+  const pair = skusFromGtin.length > 0 ? await loadScannedPair([digits], skusFromGtin) : null;
   // Typed style SKU (JR3733) + GTIN-resolved SKUs → live Admin open lines.
   const liveSkuNeedles = Array.from(
     new Set(
@@ -342,6 +345,7 @@ async function searchShopify(q: string, limit: number, signal: AbortSignal): Pro
   for (const live of liveLines) {
     const lineId = live.shopifyLineItemId;
     if (!lineId || itemsByLineId.has(lineId)) continue;
+    if (pair && !lineIsScannedSize({ sku: live.shopifySku, size: live.sizeTitle, barcode: live.barcode, productName: live.productTitle }, pair)) continue;
     itemsByLineId.set(lineId, {
       id: `shopify:live:${lineId}`,
       kind: "shopify",
@@ -365,6 +369,7 @@ async function searchShopify(q: string, limit: number, signal: AbortSignal): Pro
     if (cancelledSet.has(row.shopifyOrderId)) continue;
     const lineId = String(row.shopifyLineItemId ?? "").trim();
     if (!lineId || itemsByLineId.has(lineId)) continue;
+    if (pair && !lineIsScannedSize({ sku: row.shopifySku, size: row.shopifySizeEU, productName: row.shopifyProductTitle }, pair)) continue;
     itemsByLineId.set(lineId, {
       id: `shopify:${row.id}`,
       kind: "shopify",

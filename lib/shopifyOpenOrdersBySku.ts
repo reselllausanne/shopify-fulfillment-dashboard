@@ -19,6 +19,8 @@ export type LiveShopifyOpenLine = {
   shopifySku: string | null;
   productTitle: string | null;
   sizeTitle: string | null;
+  /** Barcode of the ordered variant (the size sold). */
+  barcode?: string | null;
   createdAt: string;
   remainingQuantity: number;
   customerName: string | null;
@@ -230,6 +232,7 @@ export async function searchLiveOpenShopifyLinesBySkus(params: {
         shopifySku: lineSku,
         productTitle: li.title ?? null,
         sizeTitle: li.variant?.title ?? null,
+        barcode: li.variant?.barcode ?? null,
         createdAt: order.createdAt,
         remainingQuantity: remaining,
         customerName,
