@@ -1,7 +1,7 @@
 "use client";
 
 import { useId } from "react";
-import { costWords, exchangeSplit, typedCustomerPays, type PurchaseCost } from "@/shopify/returns/exchangeOffer";
+import { costWords, exchangeSplit, sayToCustomer, typedCustomerPays, type PurchaseCost } from "@/shopify/returns/exchangeOffer";
 import { fmtMoney } from "./ui";
 
 /**
@@ -40,7 +40,17 @@ export function DifferenceField({ delta, currency = "CHF", cost, suggested, valu
       {pays === undefined ? (
         <p className="text-xs text-red-700 dark:text-red-300">Un montant entre 0 et {delta.toFixed(2)}.</p>
       ) : cost ? (
-        <p className="text-xs text-slate-600 dark:text-slate-300">{costWords(cost)}.</p>
+        <>
+          <p className="text-sm font-medium">{sayToCustomer(split.due, currency)}.</p>
+          <p className="text-xs text-slate-600 dark:text-slate-300">
+            {costWords(cost)}.{" "}
+            {cost.url ? (
+              <a href={cost.url} target="_blank" rel="noreferrer" className="underline">
+                Voir sur GOAT
+              </a>
+            ) : null}
+          </p>
+        </>
       ) : split.offered > 0 ? (
         <p className="text-xs text-slate-600 dark:text-slate-300">Offert par nous : {fmtMoney(split.offered, currency)}. Prix d&apos;achat inconnu.</p>
       ) : null}

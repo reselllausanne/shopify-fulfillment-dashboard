@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EXCHANGE_OFFER_BELOW, costWords, customerPaysFrom, exchangeSplit, suggestedCustomerPays, typedCustomerPays, type PurchaseCost } from "./exchangeOffer";
+import { EXCHANGE_OFFER_BELOW, costWords, customerPaysFrom, exchangeSplit, sayToCustomer, suggestedCustomerPays, typedCustomerPays, type PurchaseCost } from "./exchangeOffer";
 
 describe("exchangeSplit", () => {
   it("offers a dearer size costing less than 20 more", () => {
@@ -43,7 +43,9 @@ describe("the SAV settles the difference herself", () => {
     expect([suggestedCustomerPays(176.4, 282.6, null), suggestedCustomerPays(176.4, 8, cost(100)), suggestedCustomerPays(null, 282.6, cost(200))]).toEqual([null, null, null]);
     expect(typedCustomerPays(null, 282.6, 0)).toBe(0);
     expect(typedCustomerPays("30", 282.6, 0)).toBe(30);
-    expect(costWords(cost(205.93, "GOAT"))).toBe("Nous coûte ≈ 206 CHF sur GOAT (StockX ≈ 349)");
+    expect(costWords({ ...cost(206.97, "GOAT"), sizeUs: "9.5" })).toBe("Moins cher sur GOAT : ≈ 207 CHF tout compris (neuf, taille US 9.5), contre ≈ 349 sur StockX");
+    expect(costWords(cost(156.1))).toBe("Nous coûte ≈ 156 CHF sur StockX");
+    expect([sayToCustomer(0), sayToCustomer(54)]).toEqual(["À dire au client : même prix, rien à payer", "À dire au client : 54.00 CHF de plus"]);
   });
   it("reads what she types: untouched is the rule, anything else than 0 to the difference is refused", () => {
     expect(typedCustomerPays(null, 282.6)).toBeNull();

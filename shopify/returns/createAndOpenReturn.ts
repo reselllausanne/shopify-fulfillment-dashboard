@@ -1765,7 +1765,7 @@ export async function createAndOpenReturnFromFormData(
         if (!replacementVariantId) continue;
         const snap = await snapshotReplacementVariant(replacementVariantId);
         const unitDelta = computeUnitPriceDelta(entry.line.unitAmount, snap.unitPrice);
-        const purchase = exchangeTerms && (nativeExchangeLinesOffered > 0 || exchangeTerms.buyByHand) ? await (await import("@/lib/sav/exchangeCost")).purchaseCostOf(replacementVariantId) : null;
+        const purchase = exchangeTerms && (nativeExchangeLinesOffered > 0 || exchangeTerms.buyByHand) ? await (await import("@/lib/sav/exchangeCost")).purchaseCostOf(replacementVariantId, entry.line.unitAmount) : null;
         realExtra = realExtra === null || !purchase || entry.line.unitAmount === null ? null : realExtra + (purchase.chf - entry.line.unitAmount) * entry.quantity;
         exchangeLines.push({
           fulfillmentLineItemId: entry.line.fulfillmentLineItemId,
